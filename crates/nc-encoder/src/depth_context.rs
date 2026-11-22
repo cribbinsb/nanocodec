@@ -39,6 +39,13 @@ pub(crate) struct DepthContext {
     frames: u64,
 }
 
+/// A node's cells and the record flag, saved before a trial.
+#[derive(Debug)]
+pub(crate) struct DepthSnapshot {
+    cells: Vec<u8>,
+    recorded: bool,
+}
+
 /// What the maps say around one node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NodeContext {
@@ -85,6 +92,43 @@ impl DepthContext {
             self.current[row * self.cols + col0..row * self.cols + col_end].fill(value);
         }
         self.recorded = true;
+    }
+
+    /// What coding `node` may change, for a trial that is undone
+    /// ([`DepthContext::restore`]; the label dump's tool trials).
+    pub fn save(&self, node: &Block) -> DepthSnapshot {
+        let mut cells = Vec::new();
+        self.for_rows(node, |range| cells.extend_from_slice(&self.current[range]));
+        DepthSnapshot {
+            cells,
+            recorded: self.recorded,
+        }
+    }
+
+    /// Put back what [`DepthContext::save`] saved of `node`.
+    pub fn restore(&mut self, node: &Block, snapshot: &DepthSnapshot) {
+        let mut offset = 0;
+        let mut ranges = Vec::new();
+        self.for_rows(node, |range| ranges.push(range));
+        for range in ranges {
+            let len = range.len();
+            self.current[range].copy_from_slice(&snapshot.cells[offset..offset + len]);
+            offset += len;
+        }
+        self.recorded = snapshot.recorded;
+    }
+
+    /// The index range of each row of cells `node` covers.
+    fn for_rows(&self, node: &Block, mut each: impl FnMut(std::ops::Range<usize>)) {
+        let (col0, row0) = (node.x >> CELL_LOG2, node.y >> CELL_LOG2);
+        if col0 >= self.cols || row0 >= self.rows {
+            return;
+        }
+        let cells = 1usize << node.log2_size().saturating_sub(CELL_LOG2);
+        let col_end = (col0 + cells).min(self.cols);
+        for row in row0..(row0 + cells).min(self.rows) {
+            each(row * self.cols + col0..row * self.cols + col_end);
+        }
     }
 
     /// Keep the co-located record through the frame being coded: an inter

@@ -36,7 +36,8 @@ def write_fixture(path: Path, clip: dict | None = None) -> Path:
                "coherence": [0.0], "block_variance": [[0, 0]], "static_share": [0.0],
                "still": [[0, 0]], "zero_sad": [0.0], "best_sad": [0.0], "motion": [[0, 0, 0, 0]],
                "search_vector": [[0, 0]], "residual_energy": [0.0], "patch": patch,
-               "residual": np.zeros((n_sb, 32, 32), np.int16)},
+               "residual": np.zeros((n_sb, 32, 32), np.int16), "tool_cost": [[10.0]],
+               "tool_ns": [[4000]]},
     }
     nan = np.nan
     costs = [[10.0, 12.0, nan, nan, nan, nan]] + [[3.0, nan, nan, nan, nan, nan]] * 4
@@ -44,6 +45,7 @@ def write_fixture(path: Path, clip: dict | None = None) -> Path:
                       "x": [0, 0, 32, 0, 32], "y": [0, 0, 0, 32, 32],
                       "log2": [6, 5, 5, 5, 5], "planned": [0, 255, 255, 255, 255],
                       "chosen": [0] * 5, "eligible": [3, 1, 1, 1, 1], "cost": costs,
+                      "plan_margin": [1.2] + [nan] * 4, "gates": [15] * 5, "context": [[0, 0]] * 5,
                       "ns": [[900, 2000, 0, 0, 0, 0]] + [[400, 0, 0, 0, 0, 0]] * 4}
     for table, columns in schema.COLUMNS.items():
         (path / table).mkdir(parents=True)
@@ -52,10 +54,11 @@ def write_fixture(path: Path, clip: dict | None = None) -> Path:
                     np.asarray(values[table][column.name], dtype=np.dtype(column.dtype)))
     (path / shard_io.LABELS_FILE).write_text(json.dumps(
         {"format_version": schema.FORMAT_VERSION, "codec": "hevc", "candidate_slots": 6,
-         "patch_side": 32}))
+         "patch_side": 32, "tools": ["preset"]}))
     (path / shard_io.META_FILE).write_text(json.dumps(
-        {"stream_identical": True, "job": {"clip_meta": clip, "codec": "hevc", "preset": "medium",
-                                           "rate": "qp-high", "width": 64, "height": 64}}))
+        {"stream_identical": True, "job": {"clip_meta": clip, "clip": clip["name"], "codec": "hevc",
+                                           "preset": "medium", "rate": "qp-high", "width": 64,
+                                           "height": 64, "start_frame": 0, "frames": 1}}))
     return path
 
 
@@ -121,12 +124,17 @@ def test_pack_round_trip(tmp_path):
 def test_release_is_immutable_and_verified(tmp_path):
     run = tmp_path / "run"
     write_fixture(run / "shards" / "hevc-medium-qp-high" / "c1@0")
+    write_fixture(run / "shards" / "hevc-slow-qp-high" / "c1@0")
     root = tmp_path / "nn-data"
     target = version.release(run, "v0", root)
+    stored = list((target / shard_io.PATCH_STORE).iterdir())
+    assert len(stored) == 1  # one source patch file for both rungs
+    np.testing.assert_array_equal(nndata.load_version("v0", root)[0]["sb"]["patch"],
+                                  np.full((1, 32, 32), 100, np.uint8))
     assert version.verify(target) == []
     with pytest.raises(version.VersionError, match="never edited"):
         version.release(run, "v0", root)
-    assert len(nndata.load_version("v0", root)) == 1
+    assert len(nndata.load_version("v0", root)) == 2
     labels = next(target.rglob(shard_io.LABELS_FILE))
     labels.write_text(labels.read_text() + " ")
     with pytest.raises(shard_io.ShardError, match="manifest"):

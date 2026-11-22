@@ -8,12 +8,39 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use nc_encoder::labels::{CANDIDATE_SLOTS, FrameLabels, PATCH_CELLS, PATCH_SIDE};
+use nc_encoder::ParamOverrides;
+use nc_encoder::labels::{CANDIDATE_SLOTS, FrameLabels, LabelTool, PATCH_CELLS, PATCH_SIDE};
 
 /// The shard layout's version: the reader refuses any other.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 3;
 /// `.npy` format 1.0 headers are padded to a multiple of this.
 const NPY_ALIGN: usize = 64;
+
+/// `--label-tool NAME:PARAM=VALUE[,PARAM=VALUE...]`, each.
+pub fn parse_tools(specs: &[&str]) -> Result<Vec<LabelTool>, String> {
+    specs
+        .iter()
+        .map(|spec| {
+            let (name, settings) = spec
+                .split_once(':')
+                .ok_or_else(|| format!("--label-tool {spec}: NAME:PARAM=VALUE[,...]"))?;
+            let mut overrides = ParamOverrides::default();
+            for setting in settings.split(',') {
+                let (param, value) = setting
+                    .split_once('=')
+                    .ok_or_else(|| format!("--label-tool {spec}: {setting} is not PARAM=VALUE"))?;
+                let value: f32 = value
+                    .parse()
+                    .map_err(|_| format!("--label-tool {spec}: {value} is not a number"))?;
+                overrides.set(param, value);
+            }
+            Ok(LabelTool {
+                name: name.to_string(),
+                overrides,
+            })
+        })
+        .collect()
+}
 
 /// One numpy element type.
 trait Element: Copy {
@@ -34,6 +61,7 @@ macro_rules! element {
 }
 
 element!(u8, "|u1");
+element!(i8, "|i1");
 element!(i16, "<i2");
 element!(u32, "<u4");
 element!(i32, "<i4");
@@ -43,14 +71,14 @@ element!(f32, "<f4");
 /// A column being gathered: its elements and the shape of one row.
 struct Column<T: Element> {
     values: Vec<T>,
-    row_shape: &'static [usize],
+    row_shape: Vec<usize>,
 }
 
 impl<T: Element> Column<T> {
-    fn new(row_shape: &'static [usize]) -> Self {
+    fn new(row_shape: &[usize]) -> Self {
         Self {
             values: Vec::new(),
-            row_shape,
+            row_shape: row_shape.to_vec(),
         }
     }
 
@@ -133,6 +161,8 @@ struct SuperblockTable {
     residual_energy: Column<f32>,
     patch: Column<u8>,
     residual: Column<i16>,
+    tool_cost: Column<f32>,
+    tool_ns: Column<u64>,
 }
 
 /// The `node/` table.
@@ -146,6 +176,9 @@ struct NodeTable {
     planned: Column<u8>,
     chosen: Column<u8>,
     eligible: Column<u8>,
+    plan_margin: Column<f32>,
+    gates: Column<u8>,
+    context: Column<i8>,
     cost: Column<f32>,
     ns: Column<u64>,
 }
@@ -153,15 +186,19 @@ struct NodeTable {
 /// A shard being gathered, written by [`LabelDump::finish`].
 pub struct LabelDump {
     dir: PathBuf,
+    /// The labelled tools' names, after the preset's own slot.
+    tools: Vec<String>,
     frames: FrameTable,
     sb: SuperblockTable,
     nodes: NodeTable,
 }
 
 impl LabelDump {
-    pub fn new(dir: PathBuf) -> Self {
+    pub fn new(dir: PathBuf, tools: Vec<String>) -> Self {
+        let slots = [tools.len() + 1];
         Self {
             dir,
+            tools,
             frames: FrameTable {
                 index: Column::new(SCALAR),
                 key: Column::new(SCALAR),
@@ -195,6 +232,8 @@ impl LabelDump {
                 residual_energy: Column::new(SCALAR),
                 patch: Column::new(PATCH),
                 residual: Column::new(PATCH),
+                tool_cost: Column::new(&slots),
+                tool_ns: Column::new(&slots),
             },
             nodes: NodeTable {
                 frame: Column::new(SCALAR),
@@ -206,6 +245,9 @@ impl LabelDump {
                 planned: Column::new(SCALAR),
                 chosen: Column::new(SCALAR),
                 eligible: Column::new(SCALAR),
+                plan_margin: Column::new(SCALAR),
+                gates: Column::new(SCALAR),
+                context: Column::new(PAIR),
                 cost: Column::new(SLOTS),
                 ns: Column::new(SLOTS),
             },
@@ -247,6 +289,9 @@ impl LabelDump {
                 n.planned.values.push(node.planned);
                 n.chosen.values.push(node.chosen);
                 n.eligible.values.push(node.eligible);
+                n.plan_margin.values.push(node.plan_margin);
+                n.gates.values.push(node.gates);
+                n.context.values.extend_from_slice(&node.context);
                 n.cost.values.extend_from_slice(&node.cost);
                 n.ns.values.extend_from_slice(&node.ns);
             }
@@ -277,6 +322,8 @@ impl LabelDump {
         debug_assert_eq!(s.patch.len(), PATCH_CELLS);
         t.patch.values.extend_from_slice(&s.patch[..]);
         t.residual.values.extend_from_slice(&s.residual[..]);
+        t.tool_cost.values.extend_from_slice(&s.tool_cost);
+        t.tool_ns.values.extend_from_slice(&s.tool_ns);
     }
 
     /// Write the shard: every column, then `labels.json` naming the format.
@@ -320,6 +367,8 @@ impl LabelDump {
         s.residual_energy.write(&d, "residual_energy")?;
         s.patch.write(&d, "patch")?;
         s.residual.write(&d, "residual")?;
+        s.tool_cost.write(&d, "tool_cost")?;
+        s.tool_ns.write(&d, "tool_ns")?;
         let d = table("node")?;
         let n = &self.nodes;
         n.frame.write(&d, "frame")?;
@@ -331,13 +380,21 @@ impl LabelDump {
         n.planned.write(&d, "planned")?;
         n.chosen.write(&d, "chosen")?;
         n.eligible.write(&d, "eligible")?;
+        n.plan_margin.write(&d, "plan_margin")?;
+        n.gates.write(&d, "gates")?;
+        n.context.write(&d, "context")?;
         n.cost.write(&d, "cost")?;
         n.ns.write(&d, "ns")?;
         let path = self.dir.join("labels.json");
         let mut out = fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let tools: Vec<String> = std::iter::once("preset")
+            .chain(self.tools.iter().map(String::as_str))
+            .map(|t| format!("\"{t}\""))
+            .collect();
         writeln!(
             out,
-            "{{\"format_version\": {FORMAT_VERSION}, \"codec\": \"{codec}\", \"candidate_slots\": {CANDIDATE_SLOTS}, \"patch_side\": {PATCH_SIDE}}}"
+            "{{\"format_version\": {FORMAT_VERSION}, \"codec\": \"{codec}\", \"candidate_slots\": {CANDIDATE_SLOTS}, \"patch_side\": {PATCH_SIDE}, \"tools\": [{}]}}",
+            tools.join(", ")
         )
         .map_err(|e| e.to_string())
     }

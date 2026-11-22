@@ -18,7 +18,7 @@ use nc_common::{Picture, PlaneIndex, PlaneView, RawFrame};
 use nc_dsp::Dsp;
 
 use crate::aq::{BlockAq, native_offset};
-use crate::labels::{FeatureInputs, FrameContext, FrameLabels, LabelConfig, Labeller};
+use crate::labels::{FeatureInputs, FrameContext, FrameLabels, LabelConfig, LabelTool, Labeller};
 use crate::backend::{
     BlockDecision, CodecBackend, FramePlan, FrameType, IntraChoice, PredictionMode, ReferenceChoice,
 };
@@ -705,8 +705,28 @@ impl<B: CodecBackend> Encoder<B> {
     /// Record decision labels from the next frame on (`labels.rs`): every
     /// superblock's inputs and coded cost, every searched node's candidate
     /// costs. Leaves the stream unchanged; costs encode time.
-    pub fn enable_labels(&mut self, config: LabelConfig) {
+    ///
+    /// # Errors
+    ///
+    /// A tool overriding a backend parameter the backend cannot change per
+    /// superblock (not in [`CodecBackend::SUPERBLOCK_PARAMS`]), or a name no
+    /// parameter has.
+    pub fn enable_labels(&mut self, config: LabelConfig) -> Result<(), String> {
+        let specs = crate::params::engine_specs();
+        for tool in &config.tools {
+            tool.overrides
+                .validate(&[specs.as_slice(), B::PARAM_SPECS].concat())
+                .map_err(|e| format!("label tool {}: {e}", tool.name))?;
+            let (_, backend) = tool.split();
+            if let Some(name) = backend.names().find(|n| !B::SUPERBLOCK_PARAMS.contains(n)) {
+                return Err(format!(
+                    "label tool {}: {name} cannot change per superblock in this codec",
+                    tool.name
+                ));
+            }
+        }
         self.labels = Some(Box::new(Labeller::new(config)));
+        Ok(())
     }
 
     /// The labels of the frames coded since the last call (none while the
@@ -1941,6 +1961,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_decision_params = decision_params;
         self.apply_backend_role(role, key);
         self.apply_light_role(index, &references, (role, key), analysis);
+        self.note_label_overrides(role, key);
         let inter_frame = frame_type == FrameType::Inter;
         self.apply_filter_effort((role, index), inter_frame, motion.filter(|_| inter_frame));
         if decision_params.noise_skip > 0.
@@ -2364,7 +2385,18 @@ impl<B: CodecBackend> Encoder<B> {
                     }
                     _ => None,
                 };
-                let started = self.open_superblock_label(&sb, (coded_source, reference, recon), inter);
+                let priced = self.open_superblock_label(&sb, (coded_source, reference), inter);
+                if priced == Some(true) {
+                    let pictures = FramePictures {
+                        source: coded_source,
+                        reference,
+                        secondary,
+                        recon: &mut *recon,
+                    };
+                    let light = light_params.is_some();
+                    self.label_tools(sb, plan.as_ref(), pictures, inter, (planner_params, light));
+                }
+                let started = priced.map(|priced| self.start_superblock_label(&sb, priced, recon));
                 let pictures = FramePictures {
                     source: coded_source,
                     reference,
@@ -2372,8 +2404,8 @@ impl<B: CodecBackend> Encoder<B> {
                     recon: &mut *recon,
                 };
                 self.code_superblock(sb, plan.as_ref(), pictures, inter, planner_params);
-                if let Some(started) = started {
-                    self.close_superblock_label(started, coded_source, recon);
+                if let (Some(started), Some(priced)) = (started, priced) {
+                    self.close_superblock_label((started, priced), coded_source, recon);
                 }
             }
         }
@@ -3505,14 +3537,15 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// Record superblock `sb`'s inputs before it is coded and open its
-    /// pricing where the backend can price it; returns the clock then.
+    /// Record superblock `sb`'s inputs before it is coded; returns whether
+    /// it is priced (inside the picture, the backend has node trials), or
+    /// `None` while the dump is off.
     fn open_superblock_label(
         &mut self,
         sb: &Block,
-        (source, reference, recon): (&Picture, &Picture, &Picture),
+        (source, reference): (&Picture, &Picture),
         inter: Option<&FrameInputs<'_>>,
-    ) -> Option<(u64, bool)> {
+    ) -> Option<bool> {
         if self.labels.is_none() || self.spatial.is_some() {
             return None;
         }
@@ -3524,16 +3557,126 @@ impl<B: CodecBackend> Encoder<B> {
             still: inter.and_then(|frame| frame.still),
             motion: inter.and_then(|frame| frame.motion),
         };
-        let record = crate::labels::superblock_record(&inputs, sb, inside);
-        // A superblock inside the picture is priced as one node: the
-        // backend's pricing scope around its whole coding.
-        let priced = inside && self.rd_split_applies();
+        let labeller = self.labels.as_mut()?;
+        let tools = labeller.config.tools.len();
+        let record = crate::labels::superblock_record(&inputs, sb, inside, tools);
+        labeller.current.superblocks.push(record);
+        Some(inside && self.rd_split_applies())
+    }
+
+    /// Open the pricing of the superblock's real coding (where `priced`: a
+    /// superblock is priced as one node) and return the clock.
+    fn start_superblock_label(&mut self, sb: &Block, priced: bool, recon: &Picture) -> u64 {
         if priced {
             self.backend.begin_node_pricing(sb, recon);
         }
-        let labeller = self.labels.as_mut()?;
-        labeller.current.superblocks.push(record);
-        Some((labeller.now(), priced))
+        self.labels.as_ref().map_or(0, |l| l.now())
+    }
+
+    /// Before superblock `sb` is coded, code it once as the preset does and
+    /// once per labelled tool, each a trial that is undone (`labels.rs`),
+    /// noting each coding's J and time.
+    fn label_tools(
+        &mut self,
+        sb: Block,
+        plan: Option<&Partition>,
+        pictures: FramePictures<'_>,
+        inter: Option<&FrameInputs<'_>>,
+        (planner_params, light): (&PlannerParams, bool),
+    ) {
+        let Some(labeller) = self.labels.as_mut() else {
+            return;
+        };
+        let tools: Vec<(ParamOverrides, ParamOverrides)> = std::iter::once(Default::default())
+            .chain(labeller.config.tools.iter().map(LabelTool::split))
+            .collect();
+        labeller.in_tool_trial = true;
+        let FramePictures {
+            source,
+            reference,
+            secondary,
+            recon,
+        } = pictures;
+        for (slot, (engine, backend)) in tools.iter().enumerate() {
+            self.backend.begin_node_trial(&sb, recon);
+            let mark = self.engine_mark();
+            let depths = self.depths.save(&sb);
+            let decision = self.frame_decision_params;
+            self.frame_decision_params = decision.with_overrides(engine);
+            let planner = planner_params.with_overrides(engine);
+            if !backend.is_empty() {
+                self.switch_label_backend(Some(backend), light);
+            }
+            let started = self.labels.as_ref().map_or(0, |l| l.now());
+            let pictures = FramePictures {
+                source,
+                reference,
+                secondary,
+                recon: &mut *recon,
+            };
+            self.code_superblock(sb, plan, pictures, inter, &planner);
+            let cost = self.backend.node_trial_cost(source, recon);
+            let ns = self.labels.as_ref().map_or(0, |l| l.now()).saturating_sub(started);
+            if !backend.is_empty() {
+                self.switch_label_backend(None, light);
+            }
+            self.frame_decision_params = decision;
+            self.backend.undo_node_trial(recon);
+            self.undo_engine(&mark);
+            self.depths.restore(&sb, &depths);
+            self.backend.end_node_trial();
+            if let Some(record) = self.labels.as_mut().and_then(|l| l.current.superblocks.last_mut()) {
+                record.tool_cost[slot] = cost;
+                record.tool_ns[slot] = ns;
+            }
+        }
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.in_tool_trial = false;
+        }
+    }
+
+    /// Code the next blocks with the backend's settings of this superblock
+    /// (`light` or regular) under `tool`'s overrides, or (`None`) put the
+    /// frame's settings back. The backend's light slot carries the tool's
+    /// settings meanwhile ([`CodecBackend::set_light_params`]).
+    fn switch_label_backend(&mut self, tool: Option<&ParamOverrides>, light: bool) {
+        let Some(labeller) = self.labels.as_ref() else {
+            return;
+        };
+        let frame_light = labeller.backend_light.clone();
+        let base = if light {
+            frame_light.clone().unwrap_or_else(|| labeller.backend_regular.clone())
+        } else {
+            labeller.backend_regular.clone()
+        };
+        self.backend.use_light_params(false);
+        match tool {
+            Some(tool) => {
+                self.backend.set_light_params(Some(&base.overlaid_with(tool)));
+                self.backend.use_light_params(true);
+            }
+            None => {
+                self.backend.set_light_params(frame_light.as_ref());
+                self.backend.use_light_params(light);
+            }
+        }
+    }
+
+    /// Keep the backend overrides the frame's superblocks are coded with,
+    /// for the tool trials ([`Encoder::switch_label_backend`]).
+    fn note_label_overrides(&mut self, role: FrameRole, key: bool) {
+        let Some(labeller) = self.labels.as_mut() else {
+            return;
+        };
+        labeller.backend_regular = match &self.effort_overlay {
+            Some(overlay) => overlay.backend_overrides(&self.config.params, role, key).clone(),
+            None => self.config.params.clone(),
+        };
+        labeller.backend_light = self
+            .frame_light
+            .as_ref()
+            .and(self.light_overlay.as_ref())
+            .map(|overlay| overlay.backend_overrides(role).clone());
     }
 
     /// Note the coded cost and time of the superblock last opened.

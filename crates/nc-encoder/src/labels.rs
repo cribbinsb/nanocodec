@@ -23,6 +23,7 @@ use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex};
 
 use crate::mv::Mv;
+use crate::params::ParamOverrides;
 use crate::partition::Block;
 use crate::shape::PartitionShape;
 
@@ -40,17 +41,62 @@ pub const SLOT_LEAF: u8 = 0;
 pub const SLOT_SPLIT: u8 = 1;
 /// No candidate (a node without a planned choice).
 pub const SLOT_NONE: u8 = u8::MAX;
+/// [`NodeLabel::gates`]: the margin gate lets a planned leaf try the split.
+pub const GATE_MARGIN_DEEPEN: u8 = 1;
+/// The margin gate lets a planned split try the leaf.
+pub const GATE_MARGIN_MERGE: u8 = 2;
+/// The context (and residual) gates let a planned leaf try the split.
+pub const GATE_CONTEXT_DEEPEN: u8 = 4;
+/// The context gate lets a planned split try the leaf.
+pub const GATE_CONTEXT_MERGE: u8 = 8;
 /// Pre-analysis and motion statistics are on an 8x8 grid.
 const GRID_LOG2: u8 = 3;
 /// Quarter samples per luma sample (encoder vectors).
 const QUARTER: isize = 4;
 
 /// What enables the dump.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct LabelConfig {
     /// A monotonic clock in nanoseconds, supplied by the front end so the
     /// engine itself never reads time.
     pub clock: fn() -> u64,
+    /// The tools labelled per superblock. Each superblock is also coded once
+    /// more as the preset codes it (tool slot 0), so every tool's J and time
+    /// compare with the preset's own on the same state.
+    pub tools: Vec<LabelTool>,
+}
+
+/// One tool labelled per superblock: the superblock is coded with these
+/// parameters on top of the preset's (the tool flipped from the preset's
+/// setting), the rest of the frame as the preset codes it.
+#[derive(Debug, Clone)]
+pub struct LabelTool {
+    /// Its name in the shard.
+    pub name: String,
+    /// The overrides. Engine groups (`decision.`, `planner.`) apply to the
+    /// superblock directly; anything else must be one of the backend's
+    /// [`CodecBackend::SUPERBLOCK_PARAMS`](crate::CodecBackend::SUPERBLOCK_PARAMS).
+    pub overrides: ParamOverrides,
+}
+
+/// Parameter groups the engine reads per superblock.
+pub(crate) const ENGINE_PREFIXES: [&str; 2] = ["decision.", "planner."];
+
+impl LabelTool {
+    /// Its engine and backend overrides.
+    pub(crate) fn split(&self) -> (ParamOverrides, ParamOverrides) {
+        let mut engine = ParamOverrides::default();
+        let mut backend = ParamOverrides::default();
+        for name in self.overrides.names() {
+            let value = self.overrides.get(name).expect("a listed name has a value");
+            if ENGINE_PREFIXES.iter().any(|p| name.starts_with(p)) {
+                engine.set(name, value);
+            } else {
+                backend.set(name, value);
+            }
+        }
+        (engine, backend)
+    }
 }
 
 /// The context of one coded frame.
@@ -125,8 +171,14 @@ pub struct SuperblockLabel {
     /// Coded J over the superblock (NaN where it is not priced: picture
     /// edges, codecs without node trials).
     pub cost: f32,
-    /// Wall time of coding it, nanoseconds.
+    /// Wall time of coding it, nanoseconds (with the dump's full search).
     pub ns: u64,
+    /// Per tool slot (0: the preset; then [`LabelConfig::tools`]): the
+    /// superblock's coded J and wall time coded so, the rest of the frame as
+    /// the preset codes it (NaN and 0 where not priced).
+    pub tool_cost: Vec<f32>,
+    /// As `tool_cost`, nanoseconds.
+    pub tool_ns: Vec<u64>,
 }
 
 /// One searched node's record.
@@ -153,6 +205,15 @@ pub struct NodeLabel {
     /// Bit `slot` set: the preset would have coded that candidate (the
     /// choice is the cheapest of these).
     pub eligible: u8,
+    /// The planner's margin at the node: its rejected cost over its chosen
+    /// one, at least 1 (1 where unknown; NaN below a planned leaf).
+    pub plan_margin: f32,
+    /// The preset's gates' verdicts (`GATE_*` bits; a gate that is off
+    /// allows).
+    pub gates: u8,
+    /// The depth context (`depth_context.rs`): the left/above neighbours'
+    /// and the co-located leaf log2 relative to the node's.
+    pub context: [i8; 2],
 }
 
 /// One frame's records.
@@ -178,6 +239,14 @@ pub(crate) struct Labeller {
     pub open: Vec<u32>,
     /// The next frame's noise estimate (set before its coding).
     pub noise_sigma: f32,
+    /// While a tool trial codes a superblock: the search codes as the preset
+    /// does and records no nodes.
+    pub in_tool_trial: bool,
+    /// The backend overrides of the frame's regular and light superblocks,
+    /// under a tool's backend overrides.
+    pub backend_regular: ParamOverrides,
+    /// As `backend_regular`, for light superblocks (`None`: none this frame).
+    pub backend_light: Option<ParamOverrides>,
 }
 
 impl Labeller {
@@ -188,6 +257,9 @@ impl Labeller {
             done: Vec::new(),
             open: Vec::new(),
             noise_sigma: 0.0,
+            in_tool_trial: false,
+            backend_regular: ParamOverrides::default(),
+            backend_light: None,
         }
     }
 
@@ -204,6 +276,12 @@ impl Labeller {
     /// The frame's kept coding is final.
     pub fn finish_frame(&mut self) {
         self.done.push(std::mem::take(&mut self.current));
+    }
+
+    /// Whether the search records its nodes (and codes every candidate):
+    /// not inside a tool trial.
+    pub fn records_nodes(&self) -> bool {
+        !self.in_tool_trial
     }
 
     pub fn now(&self) -> u64 {
@@ -225,6 +303,9 @@ impl Labeller {
             cost: [f32::NAN; CANDIDATE_SLOTS],
             ns: [0; CANDIDATE_SLOTS],
             eligible: 0,
+            plan_margin: f32::NAN,
+            gates: 0,
+            context: [0; 2],
         });
         self.open.push(index);
         index
@@ -259,7 +340,12 @@ pub(crate) struct FeatureInputs<'a> {
 }
 
 /// The record of superblock `sb` before it is coded (cost and time unset).
-pub(crate) fn superblock_record(inputs: &FeatureInputs<'_>, sb: &Block, inside: bool) -> SuperblockLabel {
+pub(crate) fn superblock_record(
+    inputs: &FeatureInputs<'_>,
+    sb: &Block,
+    inside: bool,
+    tools: usize,
+) -> SuperblockLabel {
     let mut features = SuperblockFeatures::default();
     let mut patch = Box::new([0u8; PATCH_CELLS]);
     let mut residual = Box::new([0i16; PATCH_CELLS]);
@@ -296,6 +382,8 @@ pub(crate) fn superblock_record(inputs: &FeatureInputs<'_>, sb: &Block, inside: 
         residual,
         cost: f32::NAN,
         ns: 0,
+        tool_cost: vec![f32::NAN; tools + 1],
+        tool_ns: vec![0; tools + 1],
     }
 }
 

@@ -308,6 +308,11 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "Decision labels for learned models: per superblock its inputs and coded cost, per searched node every candidate's coded cost and time, as .npy columns (docs/analysis/nn-dataset-schema.md). The stream is unchanged; encoding is slower.",
             ),
             opt(
+                "--label-tool",
+                "NAME:PARAM=VALUE[,...]",
+                "With --label-dump: also code every superblock with these parameters on top of the preset's, the rest of the frame as the preset codes it, recording its J and time (sb/tool_cost, sb/tool_ns); repeatable. Engine decision./planner. parameters, or the codec's per-superblock ones.",
+            ),
+            opt(
                 "--spatial-stats",
                 "FILE",
                 "JSON summary of per-layer bytes, rates and references.",

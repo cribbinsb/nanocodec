@@ -1,4 +1,4 @@
-# nn dataset: shard schema (format version 1)
+# nn dataset: shard schema (format version 3)
 
 The labelled dataset that learned encoder models train and are judged on
 (nn-lead's per-superblock policy network, the probe agent's trial gate and
@@ -25,7 +25,7 @@ read only through `eval/nceval/nndata` (no private parsers).
 A shard is one encode, as one directory:
 
 ```
-labels.json      {"format_version": 1, "codec", "candidate_slots": 6, "patch_side": 32}
+labels.json      {"format_version": 3, "codec", "candidate_slots": 6, "patch_side": 32, "tools": ["preset", ...]}
 meta.json        provenance (written by nceval.nndata; see below)
 frame/*.npy      one row per coded frame
 sb/*.npy         one row per superblock (CTU), coding order
@@ -58,7 +58,7 @@ All values are known before the superblock is coded, except `cost` and `ns`.
 | frame, x, y | u4 | input frame index, luma position |
 | inside | u1 | wholly inside the coded picture |
 | cost | f4 | coded J of the superblock; NaN at picture edges and where the backend has no node trials (H.264) |
-| ns | u8 | wall time of coding it (planning excluded), ns |
+| ns | u8 | wall time of the dump's coding of it (with the full candidate search, so slower than the preset; use tool_ns[0] for the preset's time), ns |
 | luma_mean, luma_variance | f4 | source luma |
 | gradient | f4 [2] | mean abs horizontal, vertical gradient |
 | coherence | f4 | gradient structure-tensor coherence |
@@ -72,6 +72,8 @@ All values are known before the superblock is coded, except `cost` and `ns`.
 | residual_energy | f4 | mean squared residual at the search vector |
 | patch | u1 [32,32] | source luma, averaged down from the superblock (64: 2x2 means) |
 | residual | i2 [32,32] | source minus reference at the whole-sample search vector, averaged the same way; 0 on key frames |
+| tool_cost | f4 [T] | per tool slot (labels.json `tools`: slot 0 `preset`, then each `--label-tool`): the superblock's coded J coded with that tool flipped from the preset's setting, everything else (the rest of the frame, the state before it) as the preset; NaN where unpriced |
+| tool_ns | u8 [T] | as tool_cost, wall time; slot 0 is the preset's real time (the search as the preset runs it, unlike `ns`) |
 
 Pre-analysis and motion statistics are 0 on key frames and on the first
 frame.
@@ -92,6 +94,9 @@ and its children are roots (parent -1).
 | planned | u1 | the slot the plan proposed, 255 for nodes below a planned leaf |
 | chosen | u1 | the slot chosen (always the cheapest eligible one) |
 | eligible | u1 | bit s: the preset would have coded slot s |
+| plan_margin | f4 | the planner's margin: its rejected over its chosen cost estimate, at least 1 (1 where unknown, NaN below a planned leaf); the margin gates compare it with `planner.rd_split_margin` / `key_rd_margin` |
+| gates | u1 | the preset's gates' verdicts at the node, bits: 1 the margin gate lets a planned leaf try the split, 2 a planned split try the leaf, 4 the context (and residual) gate lets a planned leaf try the split, 8 the context gate lets a planned split try the leaf; a gate that is off allows |
+| context | i1 [2] | the depth context (`depth_context.rs`): left/above neighbours' and co-located leaf log2 minus the node's (0 unknown; recorded only where the preset keeps the map, i.e. with `planner.rd_split_context`) |
 | cost | f4 [6] | coded J of each slot, coded in full; NaN where the slot is not a candidate |
 | ns | u8 [6] | wall time of coding each slot, ns |
 
@@ -102,7 +107,24 @@ The candidates are the preset's candidates plus those its gates leave out:
 the same depth window with no margin, context, residual or motion gate, and
 every legal shape where a leaf is tried. Static nodes keep the plan.
 
-### Reading the costs and times
+#### Tools (sb/tool_cost)
+
+Each superblock inside the picture is coded, before its real coding, once
+per tool slot as an undone trial: slot 0 exactly as the preset (its J equals
+`cost`; the validator checks it), and slot t with tool t flipped from the
+preset's value (on where the preset has it off, off where on), so
+`tool_cost[t] - tool_cost[0]` is what running (or dropping) that tool on that
+superblock alone changes, and `tool_ns[t] - tool_ns[0]` its time. The tools
+(`nceval.nndata.generate.TOOL_CATALOGUE`) are `planner.rd_split`,
+`planner.key_rd_split`, `quant.trellis`, `decision.winner_walk_steps`,
+`decision.final_stage`, `decision.intra_rd_modes`,
+`decision.intra_rd_transforms`. Labelled on the medium and slowest rungs.
+Frame-level only, so not labelled per superblock: the second reference
+(`refs.second`), the loop filters' searches (SAO, CDEF), `quant.trellis_states`
+and `quant.trellis_key`. AV1's intra_rd tools are not labelled yet: their
+trials leave state behind (the dump's stream then differs).
+
+## Reading the costs and times
 
 - **Split costs and times cover the whole subtree.** A split's children are
   searched by the same full rule, and its `ns` includes their searches. The
@@ -132,7 +154,7 @@ meta.json records:
   source kbps and the source file's sha256;
 - start frame and frame count.
 
-A version directory (`work/nn-data/vN/`) holds `manifest.json`, which lists
+A version directory (`nn-data/vN/`) holds `manifest.json`, which lists
 every shard's content hash, and a dataset card. A released version is never
 edited: changes make vN+1.
 
@@ -140,7 +162,6 @@ edited: changes make vN+1.
 
 - **Not recorded yet:**
   - leaf decisions (the final coded leaves' modes);
-  - per-tool on/off labels (trellis, intra RD stages, the winner walk);
   - instruction counts.
 - **H.264** has no node trials, so it gets `frame/` and `sb/` only, with no
   costs.

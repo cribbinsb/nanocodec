@@ -2,7 +2,10 @@
 
 A shard is one encode with `--label-dump`: `labels.json`, `meta.json` and the tables of
 nceval.nndata.schema, either as the encoder wrote them (`<table>/<column>.npy`) or packed
-into one compressed `tables.npz` (`pack`). Loading checks the format version and every
+into one compressed `tables.npz` (`pack`). In a released version the source patches
+(`sb.patch`) live once per clip, start frame and superblock size in the version's patch
+store (`store_patches`), since every rung and rate of a clip codes the same source; the
+loader puts them back, so readers always see the full table. Loading checks the format version and every
 column's dtype, row shape and row count against the schema, and raises ShardError on any
 mismatch: a shard is used whole and as specified, or not at all.
 """
@@ -18,6 +21,10 @@ import numpy as np
 from .schema import COLUMNS, FORMAT_VERSION, TABLES
 
 LABELS_FILE, META_FILE, PACKED_FILE = "labels.json", "meta.json", "tables.npz"
+#: The version's patch store, relative to the version (shards sit two levels below it).
+PATCH_STORE = "patches"
+#: meta.json key naming the shard's patch file in the store.
+PATCH_KEY = "patch_store_file"
 
 
 class ShardError(ValueError):
@@ -53,7 +60,7 @@ def _read_columns(path: Path) -> dict[str, dict[str, np.ndarray]]:
                 if (path / t / f"{c.name}.npy").exists()} for t in TABLES}
 
 
-def check_columns(path: Path, tables: dict[str, dict[str, np.ndarray]]) -> None:
+def check_columns(path: Path, tables: dict[str, dict[str, np.ndarray]], tools: int) -> None:
     """Every schema column present with its dtype and row shape, one row count per table,
     nothing extra."""
     for table, columns in COLUMNS.items():
@@ -68,9 +75,9 @@ def check_columns(path: Path, tables: dict[str, dict[str, np.ndarray]]) -> None:
                              f"{ {c.name: len(got[c.name]) for c in columns} }")
         for c in columns:
             array = got[c.name]
-            if array.dtype.str != c.dtype or array.shape[1:] != c.row_shape:
+            if array.dtype.str != c.dtype or array.shape[1:] != c.shape_for(tools):
                 raise ShardError(f"{path}: {table}.{c.name} is {array.dtype.str}{array.shape[1:]}, "
-                                 f"schema {c.dtype}{c.row_shape}")
+                                 f"schema {c.dtype}{c.shape_for(tools)}")
 
 
 def load(path: Path) -> Shard:
@@ -86,7 +93,12 @@ def load(path: Path) -> Shard:
     meta_path = path / META_FILE
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     tables = _read_columns(path)
-    check_columns(path, tables)
+    if PATCH_KEY in meta:
+        tables["sb"]["patch"] = _stored_patches(path, meta[PATCH_KEY], tables["sb"])
+    tools = labels.get("tools")
+    if not isinstance(tools, list) or not tools or tools[0] != "preset":
+        raise ShardError(f"{path}: labels.json tools {tools!r}: the preset's slot comes first")
+    check_columns(path, tables, len(tools))
     return Shard(path=path, labels=labels, meta=meta, tables=tables)
 
 
@@ -103,3 +115,54 @@ def pack(path: Path) -> Path:
             (path / table / f"{column.name}.npy").unlink()
         (path / table).rmdir()
     return packed
+
+
+def _patch_file(path: Path, name: str) -> Path:
+    return path.parents[1] / PATCH_STORE / name
+
+
+def _patch_index(sb: dict[str, np.ndarray], side: int) -> tuple[np.ndarray, ...]:
+    return sb["frame"].astype(np.int64), (sb["y"] // side).astype(np.int64), \
+        (sb["x"] // side).astype(np.int64)
+
+
+def _stored_patches(path: Path, name: str, sb: dict[str, np.ndarray]) -> np.ndarray:
+    with np.load(_patch_file(path, name)) as store:
+        patches, side = store["patches"], int(store["superblock"])
+    return patches[_patch_index(sb, side)]
+
+
+def store_patches(path: Path, store: Path) -> None:
+    """Move the packed shard's source patches into the version's `store`: one file per
+    clip, start frame and superblock size, indexed [frame, sb row, sb column]. A patch
+    already stored must be identical (the same source coded at another rung or rate);
+    anything else raises ShardError."""
+    shard = load(path)
+    job = shard.meta["job"]
+    side = 1 << int(shard["frame"]["superblock_log2"][0])
+    name = f"{job['clip']}@{job['start_frame']}~sb{side}.npz"
+    sb = shard["sb"]
+    index = _patch_index(sb, side)
+    file = store / name
+    if file.exists():
+        with np.load(file) as old:
+            patches, filled = old["patches"], old["filled"]
+    else:
+        frames = int(job["frames"])  # the shard's frames are numbered from 0
+        rows = -(-int(shard["frame"]["height"].max()) // side)
+        cols = -(-int(shard["frame"]["width"].max()) // side)
+        patches = np.zeros((frames, rows, cols, *sb["patch"].shape[1:]), np.uint8)
+        filled = np.zeros((frames, rows, cols), bool)
+    known = filled[index]
+    if not np.array_equal(patches[index][known], sb["patch"][known]):
+        raise ShardError(f"{path}: source patches differ from the store's {name}")
+    patches[index], filled[index] = sb["patch"], True
+    store.mkdir(parents=True, exist_ok=True)
+    partial = store / f".{name}.partial.npz"
+    np.savez_compressed(partial, patches=patches, filled=filled, superblock=np.int64(side))
+    partial.rename(file)
+    columns = {f"{t}.{c}": a for t, cols in shard.tables.items() for c, a in cols.items()
+               if (t, c) != ("sb", "patch")}
+    np.savez_compressed(path / PACKED_FILE, **columns)
+    shard.meta[PATCH_KEY] = name
+    (path / META_FILE).write_text(json.dumps(shard.meta, indent=1))

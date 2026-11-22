@@ -1,4 +1,4 @@
-"""The shard layout (format version 1): every table's columns, dtypes and row shapes.
+"""The shard layout (format version 3): every table's columns, dtypes and row shapes.
 
 The encoder writes shards (`nanocodec encode --label-dump`, crates/nc-cli/src/label_dump.rs);
 this module is the reader's copy of that layout, and the loader refuses any shard that does
@@ -10,14 +10,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 #: The shard format the encoder writes (label_dump.rs FORMAT_VERSION).
-FORMAT_VERSION = 1
+FORMAT_VERSION = 3
 #: Candidate slots of a node, in the encoder's order (labels.rs CANDIDATE_SLOTS).
 SLOTS = ("leaf", "split", "horizontal", "vertical", "horizontal_triple", "vertical_triple")
 SLOT_LEAF, SLOT_SPLIT = 0, 1
 #: A node below a planned leaf has no planned slot.
 SLOT_NONE = 255
+#: node.gates bits (labels.rs GATE_*): what the preset's gates allow at the node.
+GATE_MARGIN_DEEPEN, GATE_MARGIN_MERGE, GATE_CONTEXT_DEEPEN, GATE_CONTEXT_MERGE = 1, 2, 4, 8
 PATCH_SIDE = 32
 TABLES = ("frame", "sb", "node")
+
+
+#: A row-shape entry that is the shard's tool count (labels.json "tools": the preset's
+#: own slot, then each `--label-tool`).
+TOOLS = -1
 
 
 @dataclass(frozen=True)
@@ -25,6 +32,9 @@ class Column:
     name: str
     dtype: str
     row_shape: tuple[int, ...] = ()
+
+    def shape_for(self, tools: int) -> tuple[int, ...]:
+        return tuple(tools if d == TOOLS else d for d in self.row_shape)
 
 
 PAIR, QUAD, PATCH = (2,), (4,), (PATCH_SIDE, PATCH_SIDE)
@@ -45,11 +55,13 @@ COLUMNS: dict[str, tuple[Column, ...]] = {
         Column("best_sad", "<f4"), Column("motion", "<f4", QUAD),
         Column("search_vector", "<i2", PAIR), Column("residual_energy", "<f4"),
         Column("patch", "|u1", PATCH), Column("residual", "<i2", PATCH),
+        Column("tool_cost", "<f4", (TOOLS,)), Column("tool_ns", "<u8", (TOOLS,)),
     ),
     "node": (
         Column("frame", "<u4"), Column("sb", "<u4"), Column("parent", "<i4"), Column("x", "<u4"),
         Column("y", "<u4"), Column("log2", "|u1"), Column("planned", "|u1"),
-        Column("chosen", "|u1"), Column("eligible", "|u1"),
+        Column("chosen", "|u1"), Column("eligible", "|u1"), Column("plan_margin", "<f4"),
+        Column("gates", "|u1"), Column("context", "|i1", PAIR),
         Column("cost", "<f4", (len(SLOTS),)), Column("ns", "<u8", (len(SLOTS),)),
     ),
 }

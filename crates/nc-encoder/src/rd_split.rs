@@ -334,6 +334,29 @@ enum Candidate {
     Shape(PartitionShape),
 }
 
+/// What the search's gates allow at one node (`Encoder::gates`).
+#[derive(Debug, Clone, Copy)]
+struct Gates {
+    /// The margin gate lets a planned leaf try the split.
+    uncertain: bool,
+    /// The margin gate lets a planned split try the leaf.
+    merge_uncertain: bool,
+    /// The context and residual gates let a planned leaf try the split.
+    deepens: bool,
+    /// The context gate lets a planned split try the leaf.
+    merges: bool,
+}
+
+impl Gates {
+    /// The verdicts as the label dump's bits (`labels::GATE_*`).
+    fn bits(self) -> u8 {
+        u8::from(self.uncertain) * labels::GATE_MARGIN_DEEPEN
+            | u8::from(self.merge_uncertain) * labels::GATE_MARGIN_MERGE
+            | u8::from(self.deepens) * labels::GATE_CONTEXT_DEEPEN
+            | u8::from(self.merges) * labels::GATE_CONTEXT_MERGE
+    }
+}
+
 /// Most candidates of one node: leaf, split and four shapes.
 const MAX_CANDIDATES: usize = 2 + PartitionShape::ALL.len();
 
@@ -392,7 +415,7 @@ fn pruned(
 }
 
 /// The engine's own state a node trial must undo with the codec's.
-struct EngineMark {
+pub(super) struct EngineMark {
     block_offsets: usize,
     reuse: Option<usize>,
     evidence: BandEvidence,
@@ -607,7 +630,8 @@ impl<B: CodecBackend> Encoder<B> {
         // preset's gates leave out; they are recorded, never chosen.
         let extras = self
             .labels
-            .is_some()
+            .as_ref()
+            .is_some_and(|l| l.records_nodes())
             .then(|| self.ungated_extras(&node, planned, frame, rd, &candidates));
         let full = extras.is_some();
         let preset_count = candidates.len;
@@ -622,7 +646,7 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             self.backend.begin_node_trial(&node, recon);
         }
-        let label = self.open_node_label(&node, planned, candidates.as_slice()[0]);
+        let label = self.open_node_label(&node, planned, candidates.as_slice()[0], rd);
         let mark = self.engine_mark();
         let mut kept = EngineKept::default();
         let mut best: Option<(f32, Candidate)> = None;
@@ -755,23 +779,12 @@ impl<B: CodecBackend> Encoder<B> {
             list: [Candidate::Leaf; MAX_CANDIDATES],
             len: 0,
         };
-        // The margin gate: the planner's choice stands alone where the
-        // variance model preferred it by at least `rd.margin` (what it
-        // skips and its measured effect: docs/handoff/hevc.md "RD
-        // partition search").
-        let within = |margin: f32| {
-            margin <= 0.0
-                || self
-                    .plan_margins
-                    .as_ref()
-                    .is_none_or(|margins| margins.get(node) < margin)
-        };
-        let (uncertain, merge_uncertain) = (within(rd.margin), within(rd.merge_margin));
-        // The context gate (module docs).
-        let context = rd.context.map(|gate| (gate, self.depths.of(node)));
-        let deepens = context.is_none_or(|(gate, context)| gate.deepens(context))
-            && self.residual_deepens(node, planned, rd);
-        let merges = context.is_none_or(|(gate, context)| gate.merges(context));
+        let Gates {
+            uncertain,
+            merge_uncertain,
+            deepens,
+            merges,
+        } = self.gates(node, planned, rd);
         let (leaf, split, below) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {
                 candidates.push(Candidate::Leaf);
@@ -834,6 +847,30 @@ impl<B: CodecBackend> Encoder<B> {
             }
         }
         candidates
+    }
+
+    /// The gates' verdicts at `node` under `rd`.
+    fn gates(&self, node: &Block, planned: Planned<'_>, rd: RdSplit) -> Gates {
+        // The margin gate: the planner's choice stands alone where the
+        // variance model preferred it by at least `rd.margin` (what it
+        // skips and its measured effect: docs/handoff/hevc.md "RD
+        // partition search").
+        let within = |margin: f32| {
+            margin <= 0.0
+                || self
+                    .plan_margins
+                    .as_ref()
+                    .is_none_or(|margins| margins.get(node) < margin)
+        };
+        // The context gate (module docs).
+        let context = rd.context.map(|gate| (gate, self.depths.of(node)));
+        Gates {
+            uncertain: within(rd.margin),
+            merge_uncertain: within(rd.merge_margin),
+            deepens: context.is_none_or(|(gate, context)| gate.deepens(context))
+                && self.residual_deepens(node, planned, rd),
+            merges: context.is_none_or(|(gate, context)| gate.merges(context)),
+        }
     }
 
     /// The residual gate (`planner.rd_split_deepen_residual`): whether a
@@ -1064,7 +1101,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.rd_leaf_tally.skipped += u64::from(self.backend.last_cu_skipped());
     }
 
-    fn engine_mark(&self) -> EngineMark {
+    pub(super) fn engine_mark(&self) -> EngineMark {
         EngineMark {
             block_offsets: self.block_offsets.len(),
             reuse: self.layer.reuse.as_ref().map(ReuseTerm::coded_count),
@@ -1092,7 +1129,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.decision_scratch.evidence = kept.evidence;
     }
 
-    fn undo_engine(&mut self, mark: &EngineMark) {
+    pub(super) fn undo_engine(&mut self, mark: &EngineMark) {
         self.block_offsets.truncate(mark.block_offsets);
         if let (Some(term), Some(count)) = (self.layer.reuse.as_mut(), mark.reuse) {
             term.replace_coded_after(count, &[]);
@@ -1151,12 +1188,34 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Open the record of searched `node`, whose preset tries `first` first.
-    fn open_node_label(&mut self, node: &Block, planned: Planned<'_>, first: Candidate) -> Option<u32> {
-        let planned = match planned {
-            Planned::Plan(_) => label_slot(first),
-            Planned::Below(_) => labels::SLOT_NONE,
+    /// Its record holds the planner's margin, the depth context and the
+    /// gates' verdicts under the preset's `rd`.
+    fn open_node_label(
+        &mut self,
+        node: &Block,
+        planned: Planned<'_>,
+        first: Candidate,
+        rd: RdSplit,
+    ) -> Option<u32> {
+        if !self.labels.as_ref().is_some_and(|l| l.records_nodes()) {
+            return None;
+        }
+        let (slot, margin) = match planned {
+            Planned::Plan(_) => (
+                label_slot(first),
+                self.plan_margins.as_ref().map_or(f32::NAN, |m| m.get(node)),
+            ),
+            Planned::Below(_) => (labels::SLOT_NONE, f32::NAN),
         };
-        self.labels.as_mut().map(|l| l.open_node(node, planned))
+        let gates = self.gates(node, planned, rd).bits();
+        let context = self.depths.of(node);
+        let labeller = self.labels.as_mut()?;
+        let index = labeller.open_node(node, slot);
+        let record = labeller.node_mut(index);
+        record.plan_margin = margin;
+        record.gates = gates;
+        record.context = [context.neighbours, context.co_located];
+        Some(index)
     }
 
     /// Note `candidate`'s coded `cost` and its time since `started`.

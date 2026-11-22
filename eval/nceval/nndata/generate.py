@@ -44,14 +44,49 @@ QUANTIZERS = {"h264": (26, 36), "hevc": (27, 37), "vvc": (27, 37),
 #: CBR target: this share of the source bitrate, capped at CBR_BITS_PER_PIXEL.
 CBR_SOURCE_SHARE = 0.35
 CBR_BITS_PER_PIXEL = 0.06
-#: Rungs per codec: a faster one, medium, and the slowest (distillation pairs medium
-#: with it on identical superblock keys).
-RUNGS = {"h264": ("fast", "medium", "slower"), "hevc": ("fast", "medium", "veryslow"),
-         "vvc": ("fast", "medium", "slower"), "av1": ("fast", "medium", "slower"),
-         "vp9": ("fast", "medium", "slower"), "av2": ("fast", "medium", "slower")}
-#: The faster rung gets one rate (it is the least used for training), the others all.
-FAST_RATES = ("qp-high",)
+#: Rungs per codec, fastest first: two faster ones, medium and the slowest, all on the
+#: same clips and start frames, so distillation (slowest into medium and the fast rungs,
+#: nn-fast) pairs them on identical superblock keys.
+RUNGS = {"h264": ("faster", "fast", "medium", "slower"),
+         "hevc": ("faster", "fast", "medium", "veryslow"),
+         "vvc": ("faster", "fast", "medium", "veryslow"),
+         "av1": ("faster", "fast", "medium", "slower"),
+         "vp9": ("faster", "fast", "medium", "slower"),
+         "av2": ("faster", "fast", "medium", "slower")}
+#: The faster rungs code two rates (one fixed QP, CBR), medium and the slowest all three.
+FAST_RATES = ("qp-high", "cbr")
+#: Rungs whose superblocks get the tool labels (sb/tool_cost): the tools' gains are
+#: what the policy learns, and medium and the slowest are where they run.
+TOOL_RUNGS = 2
 QUARANTINE = "quarantine"
+#: Tools labelled per superblock (`--label-tool`): the parameter and its off and on
+#: values. A job flips each from the preset's own value (on where the preset has it off,
+#: off where on), so tool_cost[t] - tool_cost[0] is what running (or dropping) the tool
+#: on that superblock alone changes. Only parameters a superblock can change: engine
+#: decision./planner. ones and the codecs' SUPERBLOCK_PARAMS (quant.trellis in HEVC and
+#: AV1). Frame-level only, so not here: the second reference (refs.second), the loop
+#: filters' searches (SAO, CDEF), quant.trellis_states and quant.trellis_key.
+TOOL_CATALOGUE = {
+    "rd_split": ("planner.rd_split", 0.0, 1.0),
+    "key_rd_split": ("planner.key_rd_split", 0.0, 1.0),
+    "trellis": ("quant.trellis", 0.0, 1.0),
+    "winner_walk": ("decision.winner_walk_steps", 0.0, 2.0),
+    "final_stage": ("decision.final_stage", 0.0, 1.0),
+    "intra_rd_modes": ("decision.intra_rd_modes", 0.0, 4.0),
+    "intra_rd_transforms": ("decision.intra_rd_transforms", 0.0, 2.0),
+}
+#: Tools a codec's trials cannot label yet: their trial leaves state behind, so the
+#: dump's stream differs from the plain encode's (AV1 medium, 2026-11-22: the key-frame
+#: leaf searches; under investigation). The validator would quarantine every shard.
+TOOLS_UNSUPPORTED = {"av1": ("intra_rd_modes", "intra_rd_transforms"), "h264": tuple(TOOL_CATALOGUE)}
+
+
+def tools_for(codec: str, preset: str) -> tuple[str, ...]:
+    """The tools labelled at `preset`: every catalogue tool the codec supports, on every
+    rung but the faster one (the least used for training; it keeps the cost down)."""
+    if preset not in RUNGS[codec][-TOOL_RUNGS:]:
+        return ()
+    return tuple(t for t in TOOL_CATALOGUE if t not in TOOLS_UNSUPPORTED.get(codec, ()))
 
 
 @dataclass(frozen=True)
@@ -76,6 +111,8 @@ class Job:
     #: Parameter overrides over the preset (`--param NAME=VALUE`): the label-stability
     #: set toggles one landed lever.
     params: tuple[str, ...] = ()
+    #: Names in TOOL_CATALOGUE labelled per superblock.
+    tools: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -150,12 +187,12 @@ def plan(clips: list[Clip], codecs: list[str], data_root: Path, seed: str,
             low, high = QUANTIZERS[codec]
             rates = {"qp-low": (low, None), "qp-high": (high, None), "cbr": (None, cbr_kbps(clip))}
             for preset in RUNGS[codec]:
-                chosen = FAST_RATES if preset == RUNGS[codec][0] else tuple(rates)
+                chosen = tuple(rates) if preset in RUNGS[codec][-TOOL_RUNGS:] else FAST_RATES
                 for rate in chosen:
                     quantizer, kbps = rates[rate]
                     jobs.append(Job(codec, preset, rate, quantizer, kbps, clip.name,
                                     input_file, seek, clip.width, clip.height, clip.fps,
-                                    start, frames, meta))
+                                    start, frames, meta, tools=tools_for(codec, preset)))
     return jobs
 
 
@@ -166,6 +203,31 @@ def frames_command(job: Job, ffmpeg: str) -> list[str]:
             "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
 
 
+def preset_values(binary: Path, codec: str, preset: str) -> dict[str, float]:
+    """Every parameter's effective value at `preset` (`nanocodec params`)."""
+    listing = subprocess.run([str(binary), "params", "--codec", codec, "--preset", preset],
+                             capture_output=True, text=True, check=True).stdout
+    values = {}
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) >= 2:
+            try:
+                values[fields[0]] = float(fields[1])
+            except ValueError:
+                continue
+    return values
+
+
+def tool_flags(job: Job, values: dict[str, float]) -> list[str]:
+    """`--label-tool` for each of the job's tools, flipped from the preset's value."""
+    flags = []
+    for name in job.tools:
+        param, off, on = TOOL_CATALOGUE[name]
+        flipped = on if values.get(param, off) == off else off
+        flags += ["--label-tool", f"{name}:{param}={flipped:g}"]
+    return flags
+
+
 def encode_command(job: Job, binary: Path, output: Path, dump: Path | None) -> list[str]:
     rate = ["--qp", str(job.quantizer)] if job.quantizer is not None else \
         ["--bitrate", str(job.kbps)]
@@ -174,7 +236,10 @@ def encode_command(job: Job, binary: Path, output: Path, dump: Path | None) -> l
                "--fps", f"{job.fps:g}", "--frames", str(job.frames), *rate,
                "--output", str(output)]
     command += [arg for param in job.params for arg in ("--param", param)]
-    return command + (["--label-dump", str(dump)] if dump else [])
+    if dump is None:
+        return command
+    return command + ["--label-dump", str(dump)] + \
+        tool_flags(job, preset_values(binary, job.codec, job.preset))
 
 
 def _encode(job: Job, ffmpeg: str, command: list[str]) -> None:
@@ -256,7 +321,8 @@ def write_jobs(jobs: list[Job], path: Path) -> None:
 
 
 def read_jobs(path: Path) -> list[Job]:
-    return [Job(**(entry | {"params": tuple(entry.get("params", ()))}))
+    return [Job(**(entry | {"params": tuple(entry.get("params", ())),
+                            "tools": tuple(entry.get("tools", ()))}))
             for entry in json.loads(path.read_text())]
 
 

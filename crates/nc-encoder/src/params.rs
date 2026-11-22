@@ -253,6 +253,18 @@ macro_rules! param_group {
                     $( $field: overrides.value(specs.next().expect("one spec per field")), )*
                 }
             }
+
+            /// These values with `overrides` on top: only the parameters it
+            /// names change.
+            #[must_use]
+            pub fn with_overrides(self, overrides: &$crate::params::ParamOverrides) -> Self {
+                let mut specs = Self::SPECS.iter();
+                Self {
+                    $( $field: overrides
+                        .get(specs.next().expect("one spec per field").name)
+                        .unwrap_or(self.$field), )*
+                }
+            }
         }
 
         impl Default for $name {

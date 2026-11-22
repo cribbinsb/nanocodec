@@ -11,7 +11,9 @@ The checks, beyond the loader's schema check (columns, dtypes, shapes, row count
   size up and covering them; each child hangs under a coded split; each searched split
   that codes children has some;
 - choices: the chosen slot is eligible and the cheapest eligible one (the preset's rule);
-- costs: a superblock's cost equals its root node's chosen cost (relative REL_TOLERANCE);
+- costs: a superblock's cost equals its root node's chosen cost and its preset tool
+  trial's cost (the same choices on the same state; relative REL_TOLERANCE); every tool
+  slot is priced where the superblock is;
 - patches: residuals within the 8-bit difference range; the patch mean matches the
   superblock's luma mean (PATCH_MEAN_TOLERANCE, rounding of the averaged cells);
 - times: every coded candidate took a nonzero time;
@@ -101,9 +103,20 @@ def check_costs(shard: Shard) -> list[str]:
     rows = np.flatnonzero(root)
     chosen = node["cost"][rows, node["chosen"][rows]]
     expected = sb["cost"][node["sb"][rows]]
-    off = np.abs(expected - chosen) > REL_TOLERANCE * np.maximum(np.abs(chosen), 1.0)
-    return [f"sb.cost: {int(off.sum())} superblocks differ from their root node's chosen cost"] \
-        if off.any() else []
+    problems = []
+    if _differ(expected, chosen).any():
+        problems.append(f"sb.cost: {int(_differ(expected, chosen).sum())} superblocks differ "
+                        "from their root node's chosen cost")
+    priced = np.isfinite(sb["cost"])
+    if _differ(sb["cost"][priced], sb["tool_cost"][priced, 0]).any():
+        problems.append("sb.tool_cost: the preset slot differs from the superblock's cost")
+    if not np.isfinite(sb["tool_cost"][priced]).all():
+        problems.append("sb.tool_cost: a priced superblock with an unpriced tool slot")
+    return problems
+
+
+def _differ(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return np.abs(a - b) > REL_TOLERANCE * np.maximum(np.abs(b), 1.0)
 
 
 def check_patches(shard: Shard) -> list[str]:

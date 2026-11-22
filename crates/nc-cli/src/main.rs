@@ -127,6 +127,8 @@ struct EncodeArgs {
     filter_stats: Option<PathBuf>,
     /// `--label-dump`: the shard directory of the encoder's decision labels.
     label_dump: Option<PathBuf>,
+    /// `--label-tool NAME:PARAM=VALUE[,...]`: the tools labelled per superblock.
+    label_tools: Vec<nc_encoder::labels::LabelTool>,
     /// `--sse-log` and its `--sse-reference`: the shown pictures' errors.
     sse_log: Option<(PathBuf, PathBuf)>,
     width: usize,
@@ -341,6 +343,13 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         spatial_stats: get("--spatial-stats").map(PathBuf::from),
         filter_stats: get("--filter-stats").map(PathBuf::from),
         label_dump: get("--label-dump").map(PathBuf::from),
+        label_tools: label_dump::parse_tools(
+            &args
+                .windows(2)
+                .filter(|pair| pair[0] == "--label-tool")
+                .map(|pair| pair[1].as_str())
+                .collect::<Vec<_>>(),
+        )?,
         sse_log: match (get("--sse-log"), get("--sse-reference")) {
             (Some(log), Some(reference)) => Some((log.into(), reference.into())),
             (None, None) => None,
@@ -929,12 +938,17 @@ fn run<B: CodecBackend, S: FrameSink>(
         })
         .transpose()?;
     let mut recon_out = ReconOutputs::create(args)?;
-    let mut labels = args.label_dump.clone().map(|dir| {
-        encoder.enable_labels(nc_encoder::labels::LabelConfig {
-            clock: label_clock_ns,
-        });
-        label_dump::LabelDump::new(dir)
-    });
+    let mut labels = match args.label_dump.clone() {
+        Some(dir) => {
+            encoder.enable_labels(nc_encoder::labels::LabelConfig {
+                clock: label_clock_ns,
+                tools: args.label_tools.clone(),
+            })?;
+            let names = args.label_tools.iter().map(|t| t.name.clone()).collect();
+            Some(label_dump::LabelDump::new(dir, names))
+        }
+        None => None,
+    };
     let mut telemetry = SpatialTelemetry::default();
     input.look_ahead_second(&mut encoder)?;
     let mut pending = PendingChanges::new(args);

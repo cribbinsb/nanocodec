@@ -618,9 +618,9 @@ marker = false  # cargo owns the directory
 # --- the nn dataset (learned encoder models) ---------------------------------------------
 
 [[keep]]
-path = "work/nn-data"
+path = "nn-data"
 class = "durable"
-reader = "nceval.nndata (the only reader): nn-lead's policy network, the probe agent's trial gate and controller oracle train and judge on its released versions (docs/analysis/nn-dataset-schema.md)"
+reader = "nceval.nndata (the only reader; capped at 50 GB, not under work/ whose budget the caches use): nn-lead's policy network, the probe agent's trial gate and controller oracle train and judge on its released versions (docs/analysis/nn-dataset-schema.md)"
 regen = "re-encode every shard with --label-dump on rented boxes (a version's manifest names each shard's clip, preset, rate and commit); trained models name the version they saw, so a lost version cannot be reproduced bit for bit"
 
 [[regenerable]]

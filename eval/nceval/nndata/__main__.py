@@ -38,6 +38,7 @@ def one_per_family(clips):
 def cmd_plan(args) -> int:
     paths = load_paths()
     clips = one_per_family(load_pool(paths))
+    clips = clips[::max(1, args.every)]
     if args.limit:
         clips = clips[:args.limit]
     ffmpeg = str(generate.find_ffmpeg())
@@ -77,10 +78,15 @@ def cmd_release(args) -> int:
 def cmd_derive(args) -> int:
     jobs = generate.read_jobs(Path(args.jobs))
     clips = sorted({j.clip for j in jobs})[::max(1, args.every)]
-    chosen = [j for j in jobs if j.clip in clips and j.preset == args.preset and j.rate == args.rate
+    presets, rates = args.preset.split(","), args.rate.split(",")
+    chosen = [j for j in jobs if j.clip in clips and j.preset in presets and j.rate in rates
               and j.codec in args.codecs.split(",")]
     params = tuple(args.param)
-    derived = [replace(j, params=params) for j in chosen]
+    tools = tuple(args.tool)
+    unknown = set(tools) - set(generate.TOOL_CATALOGUE)
+    if unknown:
+        raise SystemExit(f"unknown tools {sorted(unknown)}; known: {sorted(generate.TOOL_CATALOGUE)}")
+    derived = [replace(j, params=params, tools=tools) for j in chosen]
     generate.write_jobs(derived, Path(args.out))
     Path(args.out).with_suffix(".inputs").write_text(
         "\n".join(sorted({str(Path.home() / j.input_file) for j in derived})) + "\n")
@@ -118,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     p = commands.add_parser("plan")
     p.add_argument("--codecs", default="av1,hevc")
     p.add_argument("--seed", required=True, help="start-frame draw seed (recorded per job)")
+    p.add_argument("--every", type=int, default=1, help="every Nth family only")
     p.add_argument("--limit", type=int, default=0, help="first N clips only (pipe-clean runs)")
     p.add_argument("--out", required=True)
     p.set_defaults(handler=cmd_plan)
@@ -141,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rate", default="qp-high")
     p.add_argument("--every", type=int, default=8, help="every Nth clip by name")
     p.add_argument("--param", action="append", default=[], help="NAME=VALUE (none: a repeat)")
+    p.add_argument("--tool", action="append", default=[], help="a TOOL_CATALOGUE name to label")
     p.add_argument("--out", required=True)
     p.set_defaults(handler=cmd_derive)
     p = commands.add_parser("compare")
