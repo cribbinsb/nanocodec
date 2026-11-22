@@ -83,6 +83,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .screen import RUNG_PARAMS_FLAG
 from . import checkrun, cloud, interval, jreal, key_shares, levels, levers, levers_ideas, pool
 from .budget import MAX_MINUTES
 from .cloud import RUN_CAP_MINUTES
@@ -446,6 +447,8 @@ def screen_command(arm: Arm, base: Base, check: str, json_out: Path,
     command += [x for p in checkrun.pairs(base_params) for x in ("--anchor-param", p)]
     if check == FINAL_CHECK:  # at every key share (nceval.key_shares), CPU at each share
         command += ["--final-frames", str(levels.LONG_FRAMES)]
+    # the rung's values are in the --param / --anchor-param lists already
+    command += [RUNG_PARAMS_FLAG]
     command += ["--preset", arm.preset] if base.k is None else ["--k", f"{base.k:g}"]
     if arm.dcpu_text() is not None:
         command += ["--dcpu", arm.dcpu_text()]

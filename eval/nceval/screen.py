@@ -77,9 +77,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import buildinfo, cloud, front_k, key_shares, levers, pool, tune
+from . import buildinfo, checkrun, cloud, front_k, key_shares, levers, pool, tune
 from .bdrate import bd_rate
 from .codecs import Codec
+from .encoders.nanocodec import MEDIUM, preset_values
 from .config import load_paths
 from .fingerprint import measurement_fingerprint
 from .budget import (MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes,
@@ -236,6 +237,52 @@ def parse_params(pairs: list[str]) -> dict[str, float]:
             raise SystemExit(f"--param needs name=value, got {pair!r}")
         overrides[name] = float(value)
     return overrides
+
+
+#: Set when the --param / --anchor-param lists already hold the rung's preset values
+#: (nceval.train passes them itself; the cloud offload passes them expanded).
+RUNG_PARAMS_FLAG = "--rung-params-included"
+
+
+def rung_params(binary: Path, codec: Codec, rung: str | None) -> list[str]:
+    """`rung`'s preset values for `binary`, from the presets of its own build (the
+    `presets/` directory beside a tools/dev/binary_for.sh build), as name=value
+    pairs ([] for medium, the engine defaults). Refuses a binary without them: a
+    screen of a rung must encode that rung on both sides, never medium."""
+    if not rung or rung == MEDIUM:
+        return []
+    presets = binary.resolve().parent / "presets"
+    if not presets.is_dir():
+        raise SystemExit(f"--preset {rung}: no presets/ beside {binary} (a binary_for.sh "
+                         "build directory has one), so the rung's parameters cannot be "
+                         f"applied; pass them with --param / --anchor-param and "
+                         f"{RUNG_PARAMS_FLAG}")
+    return checkrun.pairs(preset_values(presets, codec, rung))
+
+
+def missing_pairs(given: list[str], rung_pairs: list[str]) -> list[str]:
+    """The rung's pairs the caller did not set (the caller's values win)."""
+    named = {pair.partition("=")[0] for pair in given}
+    return [p for p in rung_pairs if p.partition("=")[0] not in named]
+
+
+def apply_rung(args: argparse.Namespace) -> list[str]:
+    """Both sides encode `--preset`'s rung: its preset values go under each side's
+    --param / --anchor-param (each side from its own build's presets). Returns the
+    arguments to add to the command line for a re-run (the offload)."""
+    if args.rung_params_included or not args.preset or args.preset == MEDIUM:
+        return []
+    codec = Codec(args.codec)
+    test = missing_pairs(args.param, rung_params(Path(args.binary), codec, args.preset))
+    anchor = missing_pairs(args.anchor_param, rung_params(
+        Path(args.anchor_binary or args.binary), codec, args.preset))
+    args.param = test + args.param
+    args.anchor_param = anchor + args.anchor_param
+    args.rung_params_included = True
+    print(f"rung {args.preset}: {len(test)} preset parameters added to the candidate, "
+          f"{len(anchor)} to the anchor", flush=True)
+    return ([x for p in test for x in ("--param", p)]
+            + [x for p in anchor for x in ("--anchor-param", p)] + [RUNG_PARAMS_FLAG])
 
 
 class Screen:
@@ -471,8 +518,13 @@ def main() -> None:
                    help="key periods in frames of the long-window L3 (default 150,300: "
                         "nceval.key_shares, which must include both)")
     p.add_argument("--preset",
-                   help="real mode: the rung the change is for; its front slope (nceval.front_k) "
-                        "is the CPU weight k of J_real")
+                   help="the rung screened: both sides encode its preset parameters (each "
+                        "from the presets/ beside its binary, under --param / --anchor-param), "
+                        "and in real mode its front slope (nceval.front_k) is the CPU weight "
+                        "k of J_real")
+    p.add_argument(RUNG_PARAMS_FLAG, action="store_true",
+                   help="the --param / --anchor-param lists already hold --preset's values "
+                        "(nceval.train, the cloud offload): do not add them again")
     p.add_argument("--k", type=float,
                    help="real mode: an explicit CPU weight k of J_real in place of the rung's "
                         "front slope (warned about loudly)")
@@ -480,11 +532,13 @@ def main() -> None:
                    help="fail at once unless --binary was built from this commit "
                         f"(also ${buildinfo.EXPECT_ENV}; nceval.buildinfo)")
     args = p.parse_args()
+    rung_argv = apply_rung(args)
     key_shares.apply_dcpu(args)
     args.k, args.k_source = cpu_charge(args)
     print(f"k {args.k:.4g}: {args.k_source}", flush=True)
     if args.mode == "real" and not cloud.runs_here(args.local):
-        cloud.offload("nceval.screen", sys.argv[1:], args.json, cloud.default_json("screen"))
+        cloud.offload("nceval.screen", sys.argv[1:] + rung_argv, args.json,
+                      cloud.default_json("screen"))
     builds = {"candidate": buildinfo.check(Path(args.binary), "candidate", args.expect_commit)}
     if args.anchor_binary:
         builds["anchor"] = buildinfo.check(Path(args.anchor_binary), "anchor", measured=False)
