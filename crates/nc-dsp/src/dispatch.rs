@@ -5923,7 +5923,11 @@ fn av2_txfm_fns(isa: Isa) -> Av2TxfmFns {
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => av2_txfm::avx2::av2_txfm_fns(),
         #[cfg(target_arch = "aarch64")]
-        Isa::Neon => av2_txfm::neon::av2_txfm_fns(),
+        Isa::Neon => {
+            let mut table = av2_txfm::neon::av2_txfm_fns();
+            av2_txfm::neon::install(&mut table);
+            table
+        }
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => av2_txfm::simd128::av2_txfm_fns(),
         #[allow(unreachable_patterns)]

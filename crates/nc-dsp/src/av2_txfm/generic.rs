@@ -230,14 +230,26 @@ pub(crate) unsafe fn forward<V: I32Lanes, const N: usize, const C: usize>(
     }
     // SAFETY: rows x0..x0 + LANES of `g` were written for every x0.
     let g = unsafe { written(&g, N * C) };
+    forward_rows::<V, N, C>(g, &mut x, &mut y, shifts.1, out);
+}
+
+/// Complete the wide row pass from the shared column-major layout.
+#[inline(always)]
+pub(super) fn forward_rows<V: I32Lanes, const N: usize, const C: usize>(
+    columns: &[i32],
+    x: &mut [V; N],
+    y: &mut [V; N],
+    shift: u32,
+    out: &mut [i32],
+) {
     let out = as_uninit(&mut out[..C * C]);
-    for k0 in (0..C).step_by(lanes) {
+    for k0 in (0..C).step_by(V::LANES) {
         for (column, lane) in x.iter_mut().enumerate() {
-            *lane = V::load(&g[column * C + k0..]);
+            *lane = V::load(&columns[column * C + k0..]);
         }
-        forward_dct::<Av2Basis, V, N>(&x, &mut y, C);
+        forward_dct::<Av2Basis, V, N>(x, y, C);
         for lane in &mut y[..C] {
-            *lane = lane.round_shift(shifts.1);
+            *lane = lane.round_shift(shift);
         }
         store_pass::<V>(&y[..C], k0, C, out);
     }

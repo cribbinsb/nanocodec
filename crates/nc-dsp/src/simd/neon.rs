@@ -1081,6 +1081,51 @@ impl I16FilterLanes for I16x8 {
     }
 }
 
+impl I16x8 {
+    /// Products for a forward-transform column group, split into the low
+    /// and high four lines. The caller's transform bounds keep sums in i32.
+    #[inline(always)]
+    pub(crate) fn matrix_dot<const H: usize>(input: &[Self; H], weights: &[i16; H]) -> [I32x4; 2] {
+        // SAFETY: NEON kernels only. The weights cover each group of four.
+        unsafe {
+            if H == 1 {
+                return input[0].mul_wide(weights[0]);
+            }
+            let (quads, tail) = input.as_chunks::<4>();
+            let (weight_quads, tail_weights) = weights.as_chunks::<4>();
+            let (mut lo, mut hi) = (vdupq_n_s32(0), vdupq_n_s32(0));
+            for (x, c) in quads.iter().zip(weight_quads) {
+                let c = vld1_s16(c.as_ptr());
+                lo = vmlal_lane_s16::<0>(lo, vget_low_s16(x[0].0), c);
+                hi = vmlal_high_lane_s16::<0>(hi, x[0].0, c);
+                lo = vmlal_lane_s16::<1>(lo, vget_low_s16(x[1].0), c);
+                hi = vmlal_high_lane_s16::<1>(hi, x[1].0, c);
+                lo = vmlal_lane_s16::<2>(lo, vget_low_s16(x[2].0), c);
+                hi = vmlal_high_lane_s16::<2>(hi, x[2].0, c);
+                lo = vmlal_lane_s16::<3>(lo, vget_low_s16(x[3].0), c);
+                hi = vmlal_high_lane_s16::<3>(hi, x[3].0, c);
+            }
+            for (x, &w) in tail.iter().zip(tail_weights) {
+                lo = vmlal_n_s16(lo, vget_low_s16(x.0), w);
+                hi = vmlal_high_n_s16(hi, x.0, w);
+            }
+            [I32x4(lo), I32x4(hi)]
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn mul_wide(self, weight: i16) -> [I32x4; 2] {
+        // SAFETY: NEON kernels only.
+        unsafe {
+            let weights = vdupq_n_s16(weight);
+            [
+                I32x4(vmull_s16(vget_low_s16(self.0), vget_low_s16(weights))),
+                I32x4(vmull_high_s16(self.0, weights)),
+            ]
+        }
+    }
+}
+
 impl I16Pairs for I16x8 {
     const FAST_PAIR_DOT: bool = false;
     type Pairs = I32x4;
