@@ -182,11 +182,13 @@ enum TreeReport {
     None,
     /// Yes: `planner.key_rd_leaf_pass` codes it again with the leaf search.
     ForLeafPass,
+    /// Yes: the partition transplant log files it (`transplant.rs`).
+    ForRecord,
 }
 
 impl TreeReport {
     fn wanted(self) -> bool {
-        self == Self::ForLeafPass
+        self != Self::None
     }
 }
 
@@ -447,6 +449,8 @@ impl<B: CodecBackend> Encoder<B> {
         planner_params: &PlannerParams,
     ) {
         let rd = match inter {
+            // A transplanted partition is coded as it is (`transplant.rs`).
+            Some(_) if self.replays_partitions() => None,
             Some(_) => RdSplit::of(planner_params),
             None => RdSplit::of_key(planner_params),
         }
@@ -467,14 +471,28 @@ impl<B: CodecBackend> Encoder<B> {
                 if inter.is_none() && rd.tree.wanted() && self.leaf_rd_applies() {
                     self.search_then_code_leaves(sb, plan, pictures, rd);
                 } else {
+                    let record = inter.is_some() && self.records_partitions();
                     let rd = RdSplit {
-                        tree: TreeReport::None,
+                        tree: if record {
+                            TreeReport::ForRecord
+                        } else {
+                            TreeReport::None
+                        },
                         ..rd
                     };
-                    self.search_node(sb, Planned::Plan(plan), pictures, inter, (rd, false));
+                    let searched =
+                        self.search_node(sb, Planned::Plan(plan), pictures, inter, (rd, false));
+                    if let Some(tree) = searched.tree.filter(|_| record) {
+                        self.record_partition(&sb, &tree);
+                    }
                 }
             }
-            _ => self.code_node(sb, plan, pictures, inter),
+            (plan, _) => {
+                if let Some(plan) = plan.filter(|_| inter.is_some()) {
+                    self.record_partition(&sb, plan);
+                }
+                self.code_node(sb, plan, pictures, inter);
+            }
         }
     }
 

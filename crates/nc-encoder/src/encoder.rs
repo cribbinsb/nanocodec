@@ -87,6 +87,7 @@ use crate::still_skip::StaticSkipTest;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::threshold_control::{BandEvidence, ThresholdControl, Tool};
 use crate::timeline::{FrameTime, Timeline};
+use crate::transplant::{PartitionLog, Transplant};
 use leaf_rd::LeafSearch;
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
 use rd_split::LeafTally;
@@ -286,6 +287,9 @@ pub struct Encoder<B: CodecBackend> {
     /// QP offsets per 8x8 cell imposed on the next key frame
     /// ([`Encoder::set_next_key_offsets`], `key_oracle.rs`).
     key_offsets: Option<Vec<f64>>,
+    /// The partition transplant oracle, when a caller asked for it
+    /// (`transplant.rs`).
+    transplant: Option<Transplant>,
     /// Long-term reference with feedback (`ltr.interval`), when enabled.
     ltr: Option<LongTermReference>,
     /// Receiver feedback: slot contents and repairs (`feedback.rs`).
@@ -538,6 +542,7 @@ impl<B: CodecBackend> Encoder<B> {
             force_keyframe: false,
             forced_quantizer: None,
             key_offsets: None,
+            transplant: None,
             ltr,
             feedback: LossFeedback::default(),
             refresh: None,
@@ -687,6 +692,34 @@ impl<B: CodecBackend> Encoder<B> {
     /// quantizers, and maps of another size, ignore it.
     pub fn set_next_key_offsets(&mut self, offsets: Option<Vec<f64>>) {
         self.key_offsets = offsets;
+    }
+
+    /// Record the partition coded in every inter superblock from now on
+    /// (`transplant.rs`, `nanocodec encode --partition-record`): an oracle
+    /// for measuring a partition guide, not a control. Read it back with
+    /// [`Encoder::take_partition_log`].
+    pub fn record_partitions(&mut self) {
+        self.transplant = Some(Transplant::Record(PartitionLog::default()));
+    }
+
+    /// Code `log`'s partitions in place of the plan in the inter superblocks
+    /// it holds (`transplant.rs`, `nanocodec encode --partition-replay`): an
+    /// oracle for measuring a partition guide, not a control. Those
+    /// superblocks skip the RD partition search.
+    pub fn replay_partitions(&mut self, log: PartitionLog) {
+        self.transplant = Some(Transplant::Replay(log));
+    }
+
+    /// The partitions recorded since [`Encoder::record_partitions`], ending
+    /// the recording; `None` when not recording.
+    pub fn take_partition_log(&mut self) -> Option<PartitionLog> {
+        match self.transplant.take() {
+            Some(Transplant::Record(log)) => Some(log),
+            other => {
+                self.transplant = other;
+                None
+            }
+        }
     }
 
     /// The analysis of the last frame the analyzer saw, per 8x8 luma cell:
@@ -2379,7 +2412,7 @@ impl<B: CodecBackend> Encoder<B> {
                             &partition,
                             &mut self.decision_scratch.evidence,
                         );
-                        Some(partition)
+                        Some(self.replayed(&sb).unwrap_or(partition))
                     }
                     None if splittable && key_mode != KeyPlanMode::Fixed => {
                         Some(self.plan_key_superblock(sb, coded_source, planner_params, key_mode))
@@ -2409,6 +2442,39 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_light = light;
         self.backend.filter_frame(coded_source, recon);
         self.backend.end_frame()
+    }
+
+    /// Inter superblock `sb`'s partition from the transplant log, when
+    /// replaying one that holds it in a form this encode can code
+    /// (`transplant.rs`).
+    fn replayed(&self, sb: &Block) -> Option<Partition> {
+        let Some(Transplant::Replay(log)) = &self.transplant else {
+            return None;
+        };
+        log.replay(self.next_index.saturating_sub(1), sb, |node| {
+            self.legal_shapes(node)
+        })
+    }
+
+    /// File inter superblock `sb`'s coded `partition` when recording
+    /// (`transplant.rs`).
+    pub(super) fn record_partition(&mut self, sb: &Block, partition: &Partition) {
+        let frame = self.next_index.saturating_sub(1);
+        if let Some(Transplant::Record(log)) = self.transplant.as_mut() {
+            log.record(frame, sb, partition);
+        }
+    }
+
+    /// Whether inter superblocks report their searched partition for the
+    /// transplant log.
+    pub(super) fn records_partitions(&self) -> bool {
+        matches!(self.transplant, Some(Transplant::Record(_)))
+    }
+
+    /// Whether inter superblocks code a transplanted partition, without the
+    /// RD partition search.
+    pub(super) fn replays_partitions(&self) -> bool {
+        matches!(self.transplant, Some(Transplant::Replay(_)))
     }
 
     /// The key plan of superblock `sb` (`key_plan.rs`); its margins are kept

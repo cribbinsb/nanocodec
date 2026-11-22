@@ -95,6 +95,7 @@ const ENCODE_INPUT_FLAGS: &[&str] = &[
     "--params",
     "--qp-replay",
     "--key-offsets",
+    "--partition-replay",
 ];
 /// `encode`/`session` path options written, any one of which may be stdout (`-`).
 const ENCODE_OUTPUT_FLAGS: &[&str] = &[
@@ -107,6 +108,7 @@ const ENCODE_OUTPUT_FLAGS: &[&str] = &[
     "--sse-log",
     "--rate-log",
     "--analysis-log",
+    "--partition-record",
     "--timestamps-out",
     "--display",
 ];
@@ -162,6 +164,11 @@ struct EncodeArgs {
     key_offsets: Option<key_oracle::KeyOffsets>,
     /// `--analysis-log`: every frame's analysis per 8x8 cell (`key_oracle.rs`).
     analysis_log: Option<PathBuf>,
+    /// `--partition-record`: where the inter superblocks' coded partitions go
+    /// (the transplant oracle, `nc_encoder::PartitionLog`).
+    partition_record: Option<PathBuf>,
+    /// `--partition-replay`: partitions coded in place of the plan.
+    partition_replay: Option<nc_encoder::PartitionLog>,
     /// Input frame times (`--timestamps`), microseconds.
     timestamps: Option<Vec<i64>>,
     timestamps_out: Option<PathBuf>,
@@ -328,6 +335,18 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             key_oracle::parse(&text)
         })
         .transpose()?;
+    let partition_replay = get("--partition-replay")
+        .map(|path| {
+            let mut bytes = Vec::new();
+            stdio::open(Path::new(&path))?
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("{path}: {e}"))?;
+            nc_encoder::PartitionLog::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))
+        })
+        .transpose()?;
+    if partition_replay.is_some() && get("--partition-record").is_some() {
+        return Err("--partition-record and --partition-replay are exclusive".into());
+    }
     if qp_replay.is_some() && rate_control.is_none() {
         return Err("--qp-replay needs --bitrate".into());
     }
@@ -388,6 +407,8 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         qp_replay,
         key_offsets,
         analysis_log: get("--analysis-log").map(PathBuf::from),
+        partition_record: get("--partition-record").map(PathBuf::from),
+        partition_replay,
         timestamps,
         timestamps_out: get("--timestamps-out").map(PathBuf::from),
         simulate_loss: get("--simulate-loss")
@@ -910,6 +931,12 @@ fn start_encoder<B: CodecBackend>(
             .set_rate_control(rate_control)
             .map_err(|error| error.to_string())?;
     }
+    if args.partition_record.is_some() {
+        encoder.record_partitions();
+    }
+    if let Some(log) = &args.partition_replay {
+        encoder.replay_partitions(log.clone());
+    }
     let labels = LabelDump::start(args.label_dump.as_deref(), &args.label_tools, &mut encoder)?;
     Ok((encoder, labels))
 }
@@ -1008,6 +1035,12 @@ fn run<B: CodecBackend, S: FrameSink>(
     }
     if let Some(path) = args.filter_stats.as_deref() {
         write_filter_stats(path, encoder.filter_outcome_stats())?;
+    }
+    if let (Some(path), Some(log)) = (&args.partition_record, encoder.take_partition_log()) {
+        let mut out = stdio::create(path)?;
+        out.write_all(&log.to_bytes())
+            .and_then(|()| out.flush())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     labels.map_or(Ok(()), |dump| dump.finish(&mut encoder, args.codec))?;
     recon_out.finish()?;

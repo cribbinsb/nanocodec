@@ -116,6 +116,7 @@ mod structure;
 pub mod symbol_cost;
 mod threshold_control;
 mod timeline;
+mod transplant;
 mod trellis;
 mod trial_inputs;
 pub mod undo_journal;
@@ -194,6 +195,7 @@ pub use still_skip::{
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 pub use threshold_control::SearchEvidence;
 pub use timeline::MICROS_PER_SECOND;
+pub use transplant::{PartitionLog, PartitionLogError};
 pub use trellis::{
     Candidates, CoeffRateModel, ForwardCoeffRateModel, ForwardTrellis, MAX_CANDIDATES,
     PackedTrellisDiagonal, Trellis, TrellisSettings, ZERO_CANDIDATE_MAX_LEVEL,

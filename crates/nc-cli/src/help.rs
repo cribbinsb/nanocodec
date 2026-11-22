@@ -329,6 +329,17 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                  `frame N`, then one line of offsets per cell row).",
             ),
             opt(
+                "--partition-record",
+                "FILE",
+                "Every inter superblock's coded partition (an oracle: the transplant log).",
+            ),
+            opt(
+                "--partition-replay",
+                "FILE",
+                "Code a --partition-record log's partitions in place of the plan, without the RD \
+                 partition search (an oracle: the partition transplant).",
+            ),
+            opt(
                 "--analysis-log",
                 "FILE",
                 "Every frame's analysis per 8x8 luma cell (binary: variance, motion SAD and vector).",
