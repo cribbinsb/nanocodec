@@ -2196,17 +2196,13 @@ impl CodecBackend for Av1Backend {
         }
         let tx =
             TxSize::new(block.log2_width, block.log2_height).expect("supported transform size");
-        if !tx.is_square() {
-            // A rectangle's luma mode has no ranking (its search is
-            // `choose_rect_key_intra_mode`'s); its transform types do.
-            return IntraChoice {
-                transform: (intra_luma_type_count(tx) - 1) as u8,
-                ..IntraChoice::default()
-            };
-        }
         let block_q_idx = self.block_qindex(decision.qp_offset);
         self.use_block_qindex(block_q_idx);
-        let ranking = self.rank_key_luma(block, source, recon);
+        let ranking = if tx.is_square() {
+            self.rank_key_luma(block, source, recon)
+        } else {
+            self.rank_rect_key_luma(block, source, recon)
+        };
         let alternatives = ranking.len().saturating_sub(1).min(usize::from(u8::MAX)) as u8;
         self.scratch.key_luma_ranking = Some((*block, ranking));
         IntraChoice {
@@ -4232,6 +4228,19 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
     ) -> LumaIntra {
+        self.rank_rect_key_luma(block, source, recon)[0].1
+    }
+
+    /// [`Self::choose_rect_key_intra_mode`]'s candidates, cheapest first
+    /// (the leaf search's luma alternatives of a rectangle): its choice,
+    /// then the other transform-costed candidates by their estimate, each
+    /// with its estimated cost.
+    fn rank_rect_key_luma(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> Vec<(f32, LumaIntra)> {
         let (width, height) = (block.width(), block.height());
         let edges = LumaIntra::block_edges(
             recon.plane(PlaneIndex::Y),
@@ -4248,42 +4257,50 @@ impl Av1Backend {
         // (`av1.keyframe_intra_rd_candidates`), as the squares' search.
         let keep = (self.params.keyframe_intra_rd_candidates.round() as usize).max(1);
         let candidates: Vec<LumaIntra> = ranked.iter().take(keep).map(|&(_, luma)| luma).collect();
-        let best = self.rect_rd_best(block, source, recon, &candidates);
-        if best.mode.nominal_angle().is_none() {
-            return best;
+        let mut ranking = self.rect_rd_ranking(block, source, recon, &candidates);
+        if ranking[0].1.mode.nominal_angle().is_some() {
+            // The best direction's angle deltas (`av1.keyframe_angle_deltas`).
+            let reach = self.params.keyframe_angle_deltas.round() as i8;
+            let best = ranking[0].1;
+            let deltas: Vec<LumaIntra> = (-reach..=reach)
+                .map(|angle_delta| LumaIntra {
+                    angle_delta,
+                    ..best
+                })
+                .collect();
+            ranking[0] = self.rect_rd_ranking(block, source, recon, &deltas)[0];
         }
-        // The best direction's angle deltas (`av1.keyframe_angle_deltas`).
-        let reach = self.params.keyframe_angle_deltas.round() as i8;
-        let deltas: Vec<LumaIntra> = (-reach..=reach)
-            .map(|angle_delta| LumaIntra {
-                angle_delta,
-                ..best
-            })
-            .collect();
-        self.rect_rd_best(block, source, recon, &deltas)
+        ranking
     }
 
-    /// The cheapest of `candidates` for rectangle `block` by
+    /// `candidates` for rectangle `block`, cheapest first by
     /// [`Self::luma_residual_rd`] (`DCT_DCT`) plus λ times the mode bits.
-    fn rect_rd_best(
+    fn rect_rd_ranking(
         &mut self,
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
         candidates: &[LumaIntra],
-    ) -> LumaIntra {
+    ) -> Vec<(f32, LumaIntra)> {
         let lambda = f64::from(self.lambda());
-        let mut best = (f64::INFINITY, LumaIntra::DC);
-        for &luma in candidates {
-            self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
-            let sse = self.luma_residual_of(block, source, recon);
-            let (cost, _) = self.luma_residual_rd(block, luma, Av1TxType::DctDct, sse);
-            let cost = cost + lambda * f64::from(self.key_mode_bits(block, luma));
-            if cost < best.0 {
-                best = (cost, luma);
-            }
-        }
-        best.1
+        let mut costed: Vec<(f64, LumaIntra)> = candidates
+            .iter()
+            .map(|&luma| {
+                self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
+                let sse = self.luma_residual_of(block, source, recon);
+                let (cost, _) = self.luma_residual_rd(block, luma, Av1TxType::DctDct, sse);
+                (
+                    cost + lambda * f64::from(self.key_mode_bits(block, luma)),
+                    luma,
+                )
+            })
+            .collect();
+        // Stable: ties keep the prediction-cost order.
+        costed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        costed
+            .into_iter()
+            .map(|(cost, luma)| (cost as f32, luma))
+            .collect()
     }
 
     /// Prediction SSE plus λ times the mode bits of rectangle `block`
