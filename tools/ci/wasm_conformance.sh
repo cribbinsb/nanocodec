@@ -9,8 +9,7 @@
 # per-slice split once failed DELTAQP_B_SONY_3 (four slices per picture).
 #
 # Run after tools/web/build.sh. H.264 must pass the streams the native decoder
-# must (tools/ci/h264_conformance_passing.txt); HEVC all but the known gaps in
-# tools/ci/wasm_conformance_known.txt, the others all. A corpus not fetched
+# must (tools/ci/h264_conformance_passing.txt), the others all. A corpus not fetched
 # (tools/dev/conformance_fetch.py) is skipped with a note. JOBS (default 8)
 # sets the parallel decodes; extra arguments go to every runner (e.g. --only).
 set -euo pipefail
@@ -20,10 +19,10 @@ RUNNER=$REPO/tools/web/conformance-runner.mjs
 status=0
 for pkg in "$REPO/web/pkg" "$REPO/web/pkg/relaxed"; do
     for suite in "h264 h264_conformance.json --must-pass $REPO/tools/ci/h264_conformance_passing.txt" \
-                 "hevc hevc_conformance_v1.json --known-failing $REPO/tools/ci/wasm_conformance_known.txt" \
+                 "hevc hevc_conformance_v1.json --ordered" \
                  "vvc vvc_conformance_v1.json" \
-                 "av1 av1_conformance_libaom.json" \
-                 "vp9 vp9_conformance_libvpx.json --known-failing $REPO/tools/ci/wasm_conformance_known.txt"; do
+                 "av1 av1_conformance_libaom.json --ordered" \
+                 "vp9 vp9_conformance_libvpx.json --ordered"; do
         read -r codec manifest extra <<< "$suite"
         if [[ ! -d $DATA/$codec/streams ]]; then
             echo "skipped $codec: no corpus in $DATA/$codec/streams" >&2
