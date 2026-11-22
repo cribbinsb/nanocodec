@@ -15,10 +15,10 @@ flip's value is the J it saves, per sample in units of the frame's lambda.
 
 The network is the nc-dsp `nn` kernels' arithmetic exactly (branch nn-kernel): inputs
 0..127 padded to 32, int8 weights, int32 bias, `clamp(sum >> SHIFT, 0, 127)`, then a
-linear int32 output. It is trained quantisation-aware (rounded weights and floored
-activations in the forward pass, straight-through gradients) as a gain-weighted
-classifier: flip or keep, each node weighted by the J at stake. The rung's price is the
-output threshold, chosen on the training side; the held-out side (whole source groups,
+linear int32 output. It predicts the flip's value (nn-lead's
+quantise.QuantNet: float, then quantisation-aware with straight-through rounding; the
+integer forward is intnet.forward). The rung's price is the value threshold above which
+it flips, chosen on the training side; the held-out side (whole source groups,
 nceval.nndata.split_of) reports:
 
 - the share of the oracle's flip gain kept (sum of the J saved by the flips it makes,
@@ -26,7 +26,7 @@ nceval.nndata.split_of) reports:
 - the same for the rule baseline (flip where the planner's margin is under a threshold);
 - per content class, the share kept and the worst class.
 
-The record (`--out`) holds the integer weights, the threshold, the dataset version and
+The record (`--out`, the network beside it as `.npz`, intnet's format) holds the threshold, the dataset version and
 manifest hash, the seed, this script's path and git commit, and every number above.
 """
 
@@ -45,17 +45,15 @@ import numpy as np
 #: The loader lives on branch nn-labels until it lands; its eval/ tree is imported.
 DEFAULT_NNDATA_TREE = Path.home() / "nanocodec-data/worktrees/nn-labels/eval"
 INPUTS = 11
-#: nc-dsp nn: a dense layer's input count is a multiple of this.
-INPUT_ALIGN = 32
 HIDDEN = (32, 8)
-#: Weight scale (int8 = round(64 w)) and the matching activation shift (>> 6).
-WEIGHT_SCALE = 64.0
+#: Each hidden layer's shift and the output scale (nn-lead's quantise.py defaults).
 SHIFT = 6
-ACT_MAX = 127.0
+OUTPUT_SCALE_LOG2 = 6
 SLOT_LEAF, SLOT_SPLIT = 0, 1
 EPOCHS = 30
-BATCH = 4096
-LEARNING_RATE = 3e-3
+#: Share of |gain| below which the training target is left as it is (the rest clipped).
+TARGET_CLIP_QUANTILE = 0.99
+DEFAULT_LEARNED_TREE = Path.home() / "nanocodec-data/worktrees/nn-lead/eval/learned"
 
 
 @dataclass
@@ -114,74 +112,29 @@ def kept_share(gain: np.ndarray, flip: np.ndarray) -> float:
 
 
 # --- the network --------------------------------------------------------------------
+# nn-lead's quantisation-aware trainer and exact integer forward (eval/learned on branch
+# nn-lead: quantise.QuantNet, intnet), shared rather than copied: one integer network
+# format, one export path (export_weights.py) to the nc-dsp nn kernels.
 
-def build(torch):
-    nn = torch.nn
-
-    class Quantised(nn.Module):
-        """The nc-dsp nn arithmetic with straight-through rounding."""
-
-        def __init__(self):
-            super().__init__()
-            sizes = (INPUTS, *HIDDEN, 1)
-            self.layers = nn.ModuleList(nn.Linear(a, b) for a, b in zip(sizes, sizes[1:]))
-
-        @staticmethod
-        def ste(x, q):
-            return x + (q - x).detach()
-
-        def forward(self, x):
-            for i, layer in enumerate(self.layers):
-                w = self.ste(layer.weight, torch.clamp(torch.round(layer.weight * WEIGHT_SCALE),
-                                                       -128, 127) / WEIGHT_SCALE)
-                b = self.ste(layer.bias, torch.round(layer.bias * WEIGHT_SCALE) / WEIGHT_SCALE)
-                x = x @ w.t() + b
-                if i + 1 < len(self.layers):
-                    x = self.ste(x, torch.floor(x)).clamp(0.0, ACT_MAX)
-            return x.squeeze(-1)
-
-        def integer(self) -> list[dict]:
-            out = []
-            for layer in self.layers:
-                w = torch.clamp(torch.round(layer.weight * WEIGHT_SCALE), -128, 127)
-                b = torch.round(layer.bias * WEIGHT_SCALE)
-                out.append({"weights": w.int().tolist(), "bias": b.int().tolist()})
-            return out
-
-    return Quantised
-
-
-def integer_forward(layers: list[dict], x: np.ndarray) -> np.ndarray:
-    """What the encoder computes: int8 weights, int32 sums, `clamp(s >> 6, 0, 127)`."""
-    a = x.astype(np.int64)
-    for i, layer in enumerate(layers):
-        s = a @ np.array(layer["weights"], np.int64).T + np.array(layer["bias"], np.int64)
-        a = np.clip(s >> SHIFT, 0, int(ACT_MAX)) if i + 1 < len(layers) else s
-    return a[:, 0]
-
-
-def train(train_rows: Rows, seed: int, device: str):
+def train(fit: Rows, seed: int, device: str, learned_tree: Path):
+    """A value network: the flip's J saved per sample over lambda, float then QAT."""
+    sys.path.insert(0, str(learned_tree))
     import torch
+    import intnet
+    import quantise
+    import train_node_mlp
     torch.manual_seed(seed)
-    model = build(torch)().to(device)
-    x = torch.tensor(train_rows.x, dtype=torch.float32, device=device)
-    target = torch.tensor(train_rows.gain > 0, dtype=torch.float32, device=device)
-    weight = torch.tensor(np.abs(train_rows.gain), dtype=torch.float32, device=device)
-    weight = weight / weight.mean()
-    opt = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
-    generator = torch.Generator(device="cpu").manual_seed(seed)
-    for _ in range(EPOCHS):
-        order = torch.randperm(len(x), generator=generator).to(device)
-        for start in range(0, len(x), BATCH):
-            batch = order[start:start + BATCH]
-            # Output in sixty-fourths: the logit is the integer output over the scale.
-            logit = model(x[batch]) / WEIGHT_SCALE
-            loss = (torch.nn.functional.binary_cross_entropy_with_logits(
-                logit, target[batch], reduction="none") * weight[batch]).mean()
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-    return model.integer()
+    x = torch.tensor(fit.x, dtype=torch.float32, device=device)
+    # The tails are a few huge nodes (edges, scene changes): clipped so the fit follows
+    # the bulk; the ranking, not the scale, decides.
+    limit = np.quantile(np.abs(fit.gain), TARGET_CLIP_QUANTILE)
+    y = torch.tensor(np.clip(fit.gain, -limit, limit), dtype=torch.float32, device=device)
+    sizes = (fit.x.shape[1], *HIDDEN, 1)
+    model = quantise.QuantNet(sizes, (SHIFT,) * len(HIDDEN), OUTPUT_SCALE_LOG2,
+                              x.mean(0).cpu(), x.std(0).cpu()).to(device)
+    quantise.train(model, x, y, EPOCHS, train_node_mlp.LEARNING_RATE, quantised=False)
+    quantise.train(model, x, y, quantise.QAT_EPOCHS, quantise.QAT_LEARNING_RATE, quantised=True)
+    return model.to_intnet(), intnet
 
 
 def best_threshold(scores: np.ndarray, gain: np.ndarray) -> float:
@@ -221,6 +174,8 @@ def main() -> None:
     p.add_argument("--nndata-tree", type=Path, default=DEFAULT_NNDATA_TREE)
     p.add_argument("--no-check", action="store_true", help="skip the manifest check")
     p.add_argument("--device", default="cuda")
+    p.add_argument("--learned-tree", type=Path, default=DEFAULT_LEARNED_TREE,
+                   help="nn-lead's eval/learned (quantise.py, intnet.py)")
     args = p.parse_args()
     sys.path.insert(0, str(args.nndata_tree))
     from nceval import nndata  # noqa: E402 (the loader's tree, above)
@@ -238,8 +193,8 @@ def main() -> None:
     held = np.array([sides.get(c) == nndata.HELD_OUT for c in rows.clip.tolist()])
     fit, test = subset(rows, ~held), subset(rows, held)
     seed = int(hashlib.sha256(args.seed.encode()).hexdigest()[:8], 16)
-    layers = train(fit, seed, args.device)
-    fit_scores = integer_forward(layers, fit.x)
+    net, intnet = train(fit, seed, args.device, args.learned_tree)
+    fit_scores = intnet.forward(net, fit.x)
     threshold = best_threshold(fit_scores, fit.gain)
     margins = np.unique(np.quantile(fit.margin, np.linspace(0, 1, 101)))
     rule = float(margins[int(np.nanargmax([kept_share(fit.gain, fit.margin < m) for m in margins]))])
@@ -248,15 +203,17 @@ def main() -> None:
         "dataset": {"version": args.version, "manifest_sha256": manifest,
                     "shards": len(shards)},
         "codec": args.codec, "rungs": args.rungs.split(","),
-        "network": {"inputs": INPUTS, "input_align": INPUT_ALIGN, "hidden": HIDDEN,
-                    "shift": SHIFT, "layers": layers, "threshold": threshold,
-                    "macs": INPUT_ALIGN * HIDDEN[0] + INPUT_ALIGN * HIDDEN[1] + INPUT_ALIGN},
+        "network": {"sizes": list(net.sizes), "shifts": net.shifts,
+                    "output_scale_log2": net.output_scale_log2, "threshold": threshold,
+                    "macs_padded": net.multiply_accumulates(pad=True),
+                    "file": str(args.out.with_suffix(".npz"))},
         "fit": report(fit, fit_scores > threshold),
-        "heldout": report(test, integer_forward(layers, test.x) > threshold),
+        "heldout": report(test, intnet.forward(net, test.x) > threshold),
         "rule": {"margin_below": rule, "fit": report(fit, fit.margin < rule),
                  "heldout": report(test, test.margin < rule)},
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    intnet.save(args.out.with_suffix(".npz"), net)
     args.out.write_text(json.dumps(result, indent=1))
     h, r = result["heldout"], result["rule"]["heldout"]
     print(f"{args.codec} {args.rungs}: held-out {h['nodes']} nodes / {h['clips']} clips; "
