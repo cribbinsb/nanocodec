@@ -201,9 +201,18 @@ preset's k with the candidate's CPU; final-check 600 f from frame 0, keys every 
 **Verdict.** On the pool, the shared gate value is at parity with the hand-tuned margins
 (L3 within -0.4..+0.6 %, final check -0.6..+0.25 %), worse on L3 at five rungs (AV1 / HEVC /
 VP9 medium, HEVC and VP9 slow), better on the 600-frame final check at nine. It passes one rung
-(AV2 slower). It does not retire the per-codec margins as it stands: the one-frame key wins
-(-0.6..-2.4 % key J) shrink to noise once P frames dominate, and at medium it costs 1-2.5 %
-whole-encode CPU. The mechanism stays landed off as the bar for a learned key evaluator
+(AV2 slower). It does not retire the per-codec margins, and no preset change follows (coordinator,
+2026-11-22).
+
+**Why the one-frame wins did not carry over (read this before re-running it).** The one-frame
+harness scores the key alone, where the gate gained 0.1-2.4 % key J. In a real encode the key is
+one frame in 150 (L3) or one per 10 s (final check), so its share of the stream's J is small:
+even a 2 % key gain becomes tenths of a percent overall, below the per-clip noise. The gate only
+changes which key nodes are trialled, so P frames gain nothing directly. Meanwhile at medium
+the gate trials more than margin 1.1 (that is where its key gain came from) and pays 0.4-2.5 %
+whole-encode CPU, which L3 charges at the preset's k. Net: parity at best, worse at medium on
+AV1, HEVC and VP9. Only a key-heavy use (very short key intervals, or the one-frame key chart
+itself) would show the harness's gain. The mechanism stays landed off as the bar for a learned key evaluator
 (`nn-key`).
 
 ## Part 2: a content-adaptive controller, oracle first
