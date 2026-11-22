@@ -182,6 +182,10 @@ REFERENCE_TOOL_FALLBACK = {"avm": Path("anchors/vp9-av2/bin/avmenc")}
 #: VVenC's low-delay configuration files, relative to the anchors prefix that
 #: holds bin/vvencFFapp (build_anchors.sh installs its cfg/ as share/vvenc/cfg).
 VVENC_CONFIG_DIR = Path("share/vvenc/cfg/experimental")
+#: The NTSC-style rates' denominator (30000/1001 ...), and how near a clip's stored
+#: rate (29.97) must be to one for VVenC to be given it.
+NTSC_SCALE = 1001
+VVENC_NTSC_TOLERANCE = 0.01
 #: Runs VVenC (`$@`) with the input file (`$0`) as its standard input (`-i -`).
 VVENC_STDIN_SCRIPT = 'exec "$@" <"$0"'
 #: VVenC and AVM code 8 bits here, like every encoder in the project.
@@ -377,6 +381,7 @@ class Family:
         num, den = fps_fraction(clip.fps)
         depth = str(REFERENCE_BIT_DEPTH)
         if self.kind == "vvenc":
+            num, den = vvenc_frame_rate(clip.fps)
             # vvencFFapp opens its input file twice (to size it, then to read), and a
             # FIFO (nceval.clipframes) serves its frames once: the second open waited
             # forever or failed (2026-11-22). Its standard input is opened once.
@@ -1062,6 +1067,16 @@ def option_args(options: list[str], joined: bool = False) -> tuple[str, ...]:
         else:
             args += [f"--{key}", value]
     return tuple(args)
+
+
+def vvenc_frame_rate(fps: float) -> tuple[int, int]:
+    """A clip's rate as VVenC takes it: it refuses a non-standard rate (2026-11-22,
+    "Detected non-standard Frame Rate 29970/1000" for a clip stored as 29.97 fps), so a
+    rate within VVENC_NTSC_TOLERANCE of an N*1000/1001 rate is given as that rate."""
+    num = round(fps * NTSC_SCALE / 1000) * 1000
+    if num and abs(fps - num / NTSC_SCALE) < VVENC_NTSC_TOLERANCE:
+        return num, NTSC_SCALE
+    return fps_fraction(fps)
 
 
 def anchor_tool(kind: str, paths: Paths) -> Path:
