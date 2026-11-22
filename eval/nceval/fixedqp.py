@@ -285,16 +285,24 @@ def probe_cpu(benches: Benches, families: list[Family], clips: list[Clip],
         return {f"{f.name}|{c.name}": t for (f, c), t in zip(jobs, executor.map(times, jobs))}
 
 
+def gap_families(names: list[str], binary: Path, paths: Paths, presets: Path,
+                 key_share: float | None) -> list[Family]:
+    """The families of a gap run as it codes them (also tools/dev/fixedqp_timing.py's,
+    which times a run's own encodes): with `key_share`, ours code the key at the walk's
+    quantizer (as `ab --key-share`)."""
+    families = [family_of(n, binary, paths, presets) for n in names]
+    if not key_share:
+        return families
+    return [replace(f, extra=f.extra + KEY_ARGS) if f.name.startswith(OWN_PREFIX)
+            else replace(f, info_sei=f.codec not in INFO_SEI_CODECS) for f in families]
+
+
 def gap(args: argparse.Namespace) -> dict:
     paths, binary = load_paths(), Path(args.binary)
     names = args.families.split(",") if args.families else plotted.plotted_names()
-    families = [family_of(n, binary, paths, Path(args.presets_dir)) for n in names]
-    if args.key_share:  # ours code the key at the walk's quantizer (as `ab --key-share`)
-        if args.frames != 1:
-            raise SystemExit("--key-share sizes one-frame runs: give --frames 1")
-        families = [replace(f, extra=f.extra + KEY_ARGS) if f.name.startswith(OWN_PREFIX)
-                    else replace(f, info_sei=f.codec not in INFO_SEI_CODECS)
-                    for f in families]
+    if args.key_share and args.frames != 1:
+        raise SystemExit("--key-share sizes one-frame runs: give --frames 1")
+    families = gap_families(names, binary, paths, Path(args.presets_dir), args.key_share)
     if args.clipset:
         clips = held_out_clips(args.clipset, args.clips, args.frames)
         print(f"clip set {args.clipset}: {len(clips)} clips; {len(families)} families",
@@ -315,6 +323,7 @@ def gap(args: argparse.Namespace) -> dict:
               flush=True)
     return {"rotation": None if args.clipset else args.rotation, "clipset": args.clipset,
             "level": None if args.clipset else args.level, "frames": args.frames,
+            "key_share": args.key_share,
             "clips": [{"clip": c.name, "start_frame": c.start_frame, "class": c.content_class}
                       for c in clips],
             "binary_commit": buildinfo.info_of(binary).get("commit"),

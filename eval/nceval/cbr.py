@@ -144,10 +144,18 @@ ANCHOR_PRESET_PREFIXES = {"svt": "svtav1-m", "x264": "x264-", "x265": "x265-",
 #:              key-frame headroom study (docs/analysis/key-frame-rdo-2026-11-21.md)
 #:   still, ra  SVT-AV1 without --rtc: `still` is its still-picture mode (--avif 1),
 #:              `ra` its default (random access) settings; one-frame runs only
+#:   cfg        VVenC's low-delay configuration file as it is: the profile that takes
+#:              `+Option=value` switches after it (`vvenc-ld-faster~cfg+MaxMTTDepth=1`),
+#:              to value its tools one at a time (vvencFFapp's later option wins)
+#:   flat,      VVenC with our fixed-QP picture structure in place of its GOP-8 QP
+#:   flat4      cascade: every inter picture at the base QP, from the previous picture
+#:              (flat) or the four previous ones (flat4); a second configuration file
+#:              (VVENC_STRUCTURES), and `+Option=value` switches after it as with cfg
 ANCHOR_PROFILES = {"x264": ("lookahead", "threads4", "psnr", "ssim"),
                    "x265": ("lookahead", "threads4", "psnr", "ssim"),
                    "svt": ("hier", "still", "ra"), "vpx": ("webrtc", "good", "ssim"),
-                   "aom": ("webrtc", "ssim", "good", "allintra"), "openh264": ("aq",), "nvenc": ("aq",)}
+                   "aom": ("webrtc", "ssim", "good", "allintra"), "openh264": ("aq",), "nvenc": ("aq",),
+                   "vvenc": ("cfg", "flat", "flat4")}
 WEBRTC_VPX_AOM = ("--aq-mode=3", "--max-q=52", "--min-q=2", "--undershoot-pct=50",
                   "--overshoot-pct=50")
 PROFILE_THREADS = "4"
@@ -159,9 +167,10 @@ PROFILE_SEPARATOR = "~"
 #: appended to the preset's: ablations that attribute a slow preset's lead to its
 #: tools (docs/analysis/fixed-qp-gap-2026-11-14.md). A bare name is a flag (`+no-rect`).
 OPTION_SEPARATOR = "+"
-OPTION_KINDS = ("x264", "x265", "aom", "svt")
-#: Kinds whose programs take a long option's value only as `--key=value` (aomenc).
-JOINED_OPTION_KINDS = ("aom",)
+OPTION_KINDS = ("x264", "x265", "aom", "svt", "vvenc")
+#: Kinds whose programs take a long option's value only as `--key=value` (aomenc; vvencFFapp
+#: reads `--Option value` too, but a negative value would be taken for an option).
+JOINED_OPTION_KINDS = ("aom", "vvenc")
 #: SVT-AV1 profiles that are not real-time (no --rtc, no low-delay structure).
 SVT_OFFLINE_PROFILES = ("still", "ra")
 #: libaom profiles that replace its --rt deadline, with the option of each.
@@ -182,6 +191,10 @@ REFERENCE_TOOL_FALLBACK = {"avm": Path("anchors/vp9-av2/bin/avmenc")}
 #: VVenC's low-delay configuration files, relative to the anchors prefix that
 #: holds bin/vvencFFapp (build_anchors.sh installs its cfg/ as share/vvenc/cfg).
 VVENC_CONFIG_DIR = Path("share/vvenc/cfg/experimental")
+#: The VVenC profiles' picture-structure files (tools/anchors/vvenc, installed beside
+#: VVenC's own by build_anchors.sh), read after the preset's file, by profile.
+VVENC_STRUCTURE_DIR = Path("share/vvenc/cfg/nanocodec")
+VVENC_STRUCTURES = {"flat": "structure-flat.cfg", "flat4": "structure-flat4.cfg"}
 #: The NTSC-style rates' denominator (30000/1001 ...), and how near a clip's stored
 #: rate (29.97) must be to one for VVenC to be given it.
 NTSC_SCALE = 1001
@@ -386,7 +399,8 @@ class Family:
             # FIFO (nceval.clipframes) serves its frames once: the second open waited
             # forever or failed (2026-11-22). Its standard input is opened once.
             return ["sh", "-c", VVENC_STDIN_SCRIPT, str(clip.yuv), str(self.tool),
-                    "-c", str(self.vvenc_config), "-i", "-",
+                    *(a for c in self.vvenc_configs for a in ("-c", str(c))),
+                    *self.extra, "-i", "-",
                     "-s", f"{clip.width}x{clip.height}", "--FrameRate", str(num),
                     "--FrameScale", str(den), "-f", str(frames), "-q", str(qp),
                     f"--InputBitDepth={depth}", f"--OutputBitDepth={depth}",
@@ -427,15 +441,19 @@ class Family:
                 "-f", NVENC_MUXERS[self.codec], "-y", str(out)]
 
     @property
-    def vvenc_config(self) -> Path:
-        """A VVenC family's low-delay configuration file, beside its program."""
-        return self.tool.parent.parent / VVENC_CONFIG_DIR / f"lowdelay_{self.preset}.cfg"
+    def vvenc_configs(self) -> tuple[Path, ...]:
+        """A VVenC family's configuration files, beside its program, in the order it
+        reads them: its preset's low-delay file, then its profile's picture structure."""
+        prefix = self.tool.parent.parent
+        structure = VVENC_STRUCTURES.get(self.profile)
+        return (prefix / VVENC_CONFIG_DIR / f"lowdelay_{self.preset}.cfg",
+                *((prefix / VVENC_STRUCTURE_DIR / structure,) if structure else ()))
 
     @property
     def program_files(self) -> tuple[Path, ...]:
         """The files the program needs besides its input: itself, and VVenC's
-        configuration file (staged with it to a measuring box)."""
-        return (self.tool, self.vvenc_config) if self.kind == "vvenc" else (self.tool,)
+        configuration files (staged with it to a measuring box)."""
+        return (self.tool, *self.vvenc_configs) if self.kind == "vvenc" else (self.tool,)
 
     @property
     def quantizer_grid(self) -> range:

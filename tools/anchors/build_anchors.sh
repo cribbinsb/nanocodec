@@ -359,6 +359,9 @@ build_vvenc() {
     mkdir -p "$PREFIX/share/vvenc"
     rm -rf "$PREFIX/share/vvenc/cfg"
     cp -r "$SRC/cfg" "$PREFIX/share/vvenc/cfg"
+    # our picture-structure overrides, read after a preset file (nceval.cbr ~flat)
+    mkdir -p "$PREFIX/share/vvenc/cfg/nanocodec"
+    install -m 644 "$SCRIPT_DIR"/vvenc/*.cfg "$PREFIX/share/vvenc/cfg/nanocodec/"
 }
 
 build_ffmpeg() {
