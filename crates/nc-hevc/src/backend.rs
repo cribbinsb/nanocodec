@@ -1302,6 +1302,38 @@ impl CodecBackend for HevcBackend {
         // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
         // and stays (coordinator decision); a screen of it alone is queued.
         ("rate.key_level_finer", 2.0),
+        // Motion and sub-pel exits as linear threshold shifts (G2,
+        // `linear_threshold.rs`; docs/analysis/g2-motion-thresholds-2026-11-22.md):
+        // exits looser on non-base frames, zero-vector seeds and noisy
+        // sources, base frames slightly stricter. Tuned for HEVC medium on
+        // 600 f windows (trial hevc_600f_t15); other codecs: AV1 medium's
+        // tuned point was flat (held-out L3 +0.01 %, 600 f -0.05 %). Judged
+        // at the front slope k 0.1827, with Zen 5 cycles (Graviton 4 saves
+        // more: -2.32 / -1.65 %): CPU 1/150 -1.96 %, 1/300 -1.19 %; final
+        // check (2026-11-22 draw) 1/150 J -0.42 % [-0.65, -0.19] (n 39),
+        // 1/300 J -0.27 % [-0.54, -0.01] (n 29); L3 150 f J -0.40 %
+        // [-0.68, -0.13] (n 108); quality alone -0.06 / -0.05 / -0.04 %; key
+        // pulse guarded <= +0.03 dB. Fast, Faster, Slow, Slower and Veryslow
+        // pin 0 (not screened).
+        ("analysis.window_exit_shift_bias", -0.103_662),
+        ("analysis.window_exit_shift_lambda", -0.291_233),
+        ("analysis.window_exit_shift_noise", 0.394_298),
+        ("analysis.window_exit_shift_nonbase", 0.444_587),
+        ("analysis.zero_gate_shift_bias", -0.020_961_7),
+        ("analysis.zero_gate_shift_lambda", 0.233_67),
+        ("analysis.zero_gate_shift_neighbour_mv", -0.061_071),
+        ("analysis.zero_gate_shift_noise", -0.521_622),
+        ("analysis.zero_gate_shift_nonbase", 0.749_672),
+        ("decision.skip_no_refine_shift_bias", 0.049_152_1),
+        ("decision.skip_no_refine_shift_lambda", -0.042_977_6),
+        ("decision.skip_no_refine_shift_noise", 0.021_140_3),
+        ("decision.skip_no_refine_shift_nonbase", -0.056_853_5),
+        ("decision.subpel_seed_shift_bias", -0.015_777_7),
+        ("decision.subpel_seed_shift_lambda", -0.028_532),
+        ("decision.subpel_seed_shift_noise", 0.011_911_3),
+        ("decision.subpel_seed_shift_nonbase", 0.046_694_7),
+        ("decision.subpel_seed_shift_size", -0.005_502_83),
+        ("decision.subpel_seed_shift_zero_mv", 0.041_685_9),
     ];
 
     // A flat field-by-field initialisation of the backend's state.
