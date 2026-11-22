@@ -183,18 +183,20 @@ impl ContextState {
     /// `LevelMap::range_sum`.
     #[inline]
     fn neighbour_sums(&self, at: Position) -> (u32, u32) {
+        const _: () = assert!(super::BASE_CONTEXT_LEVEL_MAX == 3);
         let next = self.magnitudes[usize::from(at.slots[1])].window(at.shift);
         let after = self.magnitudes[usize::from(at.slots[2])].window(at.shift);
         // (r, c+1), (r+1, c) on the next diagonal; (r+1, c+1) on the one
         // after; and the farther (r, c+2), (r+2, c) read by `coeff_base`.
-        let n0 = next & 0xF;
-        let n1 = (next >> 4) & 0xF;
-        let a0 = after & 0xF;
-        let a1 = (after >> 4) & 0xF;
-        let a2 = (after >> 8) & 0xF;
-        let cap = u32::from(super::BASE_CONTEXT_LEVEL_MAX);
-        let base = n0.min(cap) + n1.min(cap) + a0.min(cap) + a1.min(cap) + a2.min(cap);
-        let br = n0 + n1 + a1;
+        let next = next & 0xFF;
+        let five = next | ((after & 0xFFF) << 8);
+        // A nibble with either upper bit set saturates to 3. A multiplier
+        // with one bit in each nibble sums these five capped magnitudes
+        // into the fifth nibble without any carry (5 * 3 <= 15).
+        let above_three = ((five >> 2) | (five >> 3)) & 0x11111;
+        let saturated = (five | (above_three * 3)) & 0x33333;
+        let base = (saturated.wrapping_mul(0x11111) >> 16) & 15;
+        let br = (next & 15) + (next >> 4) + ((after >> 4) & 15);
         (base, br)
     }
 
