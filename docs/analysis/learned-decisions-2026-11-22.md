@@ -145,6 +145,67 @@ than its area says. Not screened on the pool levels; the medium preset change (p
 Retraining cost: a refit is one key dump (1530 one-frame runs: about 7 min for three codecs and
 5 min for two on the 96-vCPU build box) and a 10-minute fit; the held-out scoring adds 35 min.
 
+### Pool screens (planner.key_rd_gate=16 against each rung as shipped)
+
+Landed off at ff9548c0f. Stage 1 (`nceval.quick`, draw 2026-11-22: L1 150 f CBR n24, J % with
+90 % CI; probe 600 f keys every 10 s, n6) and whole-encode CPU (`aws_cpu_ab`, 150 f CBR with one
+key, cycles, zen5 / graviton4, 95 % CI under 0.5 points except where noted):
+
+| rung | margin it replaces | L1 J | worst L1 class | probe J | CPU zen5 / graviton4 |
+|---|---|---|---|---|---|
+| AV1 medium | 1.1 | -0.83 [-1.11, +0.27] | static +0.7 | +0.56 | +1.63 / +1.53 % |
+| AV1 slow | 1.2 | +0.13 [-0.04, +0.35] | texture +0.7 | +0.03 | -0.64 / -0.30 % |
+| AV1 slower | 1.2 | -0.40 [-0.58, +0.09] | crowd +0.4 | +0.15 | -0.17 / -0.25 % |
+| HEVC medium | 1.1 | +0.39 [-0.02, +0.66] | drone +1.8 | -0.42 | +1.07 / +0.91 % |
+| HEVC slow | 1.2 | +0.21 [-0.20, +0.64] | texture +1.7 | -0.95 | -0.06 / -0.07 % |
+| HEVC slower | 1.5 | +0.67 [+0.04, +1.18] | texture +3.7 | -0.69 | -1.06 / -0.82 % |
+| HEVC veryslow | 1.5 | -0.13 [-0.40, +0.20] | static +0.8 | +1.24 [+0.18, +1.85] | -1.02 / -0.72 % |
+| VP9 medium | 1.1 | -0.55 [-0.72, -0.30] | pan +0.2 | -0.13 | +1.87 / +1.40 % |
+| VP9 slow | 1.1 | +0.34 [0.00, +0.57] | drone +1.6 | 0.00 | +1.99 / +1.36 % |
+| VP9 slower | 1.5 | -0.19 [-0.43, +0.22] | bodycam +1.5 | +0.22 | -2.28 / -1.81 % |
+| VVC medium | 1.1 | +0.79 [-0.01, +1.30] | drone +4.1 | -0.15 | +2.49 / +1.89 % |
+| VVC slower | 1.5 | +0.59 [-0.06, +1.05] | drone +2.6 | +0.45 | -1.07 / -1.18 % |
+| VVC veryslow | 1.5 | +0.25 [-0.16, +0.53] | drone +1.4 | +0.10 | -0.34 / -0.61 % |
+| AV2 medium | 1.2 | +0.64 [-0.39, +0.97] | drone +6.5 | +0.52 | +0.43 / +0.24 % |
+| AV2 slower | 1.5 | +0.15 [-0.11, +0.31] | drone +1.3 | +0.41 [+0.13, +0.60] | +0.76 (CI +-0.7) / +0.02 % |
+
+At medium the gate costs 0.2-2.5 % whole-encode CPU and is mixed on J; at the slower rungs
+(margins 1.2-1.5) it is CPU-neutral or cheaper and within +-0.7 % J. The drone cells are one
+clip (roundabouthd_c004) at one rate point (89 kbps, 720p 15 fps); that clip is in the training
+dump. Re-coded with per-frame logs, its key is unchanged by the gate (same QP, PSNR-Y 31.98 vs
+31.98 VVC, 31.20 vs 31.20 AV2, key bytes -1.5 / -0.4 %); the difference is the later CBR
+trajectory at a starved rate (mean PSNR-Y VVC +0.08 dB, AV2 -0.17, HEVC -0.03): single-point
+noise, not a coverage gap.
+
+Stages 2-3 (`nceval.train`, base ff9548c0f, draw 2026-11-22; L3 150 f on 108 clips at the
+preset's k with the candidate's CPU; final-check 600 f from frame 0, keys every 10 s, n39):
+
+| rung | L3 J | final-check J | train verdict |
+|---|---|---|---|
+| AV1 medium | +0.29 [+0.10, +0.51] WORSE | +0.13 [-0.08, +0.36] | ejected |
+| AV1 slow | +0.07 [-0.16, +0.31] | -0.35 [-0.65, -0.05] BETTER | ejected (L3 ambiguous) |
+| AV1 slower | -0.18 [-0.69, +0.35] | -0.33 [-0.66, +0.03] BETTER | ejected (L3 ambiguous) |
+| HEVC medium | +0.17 [-0.42, +0.76] WORSE (key pulse +0.32 > 0.25) | -0.13 [-0.40, +0.15] BETTER | ejected |
+| HEVC slow | +0.47 [+0.05, +0.89] WORSE | -0.01 [-0.23, +0.20] | ejected |
+| HEVC slower | -0.02 [-0.28, +0.24] | -0.05 [-0.36, +0.25] BETTER | ejected (L3 ambiguous) |
+| HEVC veryslow | +0.57 [-0.27, +1.41] (drone +4.6) | -0.12 [-0.42, +0.18] BETTER | ejected |
+| VP9 medium | +0.56 [+0.18, +0.90] WORSE | +0.01 [-0.22, +0.22] | ejected |
+| VP9 slow | +0.25 [+0.05, +0.46] WORSE | -0.33 [-0.53, -0.14] BETTER | ejected |
+| VP9 slower | -0.10 [-0.49, +0.31] | +0.15 [-0.18, +0.46] | ejected |
+| VVC medium | -0.02 [-0.20, +0.14] | +0.05 [-0.17, +0.27] | ejected (ambiguous) |
+| VVC slower | +0.30 [+0.08, +0.50] WORSE | -0.11 [-0.31, +0.09] BETTER | ejected |
+| VVC veryslow | +0.12 [-0.09, +0.33] | -0.09 [-0.30, +0.12] BETTER | ejected (L3 ambiguous) |
+| AV2 medium | +0.06 [-0.21, +0.34] | -0.63 [-0.83, -0.44] BETTER | ejected (L3 ambiguous) |
+| AV2 slower | -0.39 [-0.70, -0.06] BETTER | +0.25 [-0.22, +0.73] | PASS |
+
+**Verdict.** On the pool, the shared gate value is at parity with the hand-tuned margins
+(L3 within -0.4..+0.6 %, final check -0.6..+0.25 %), worse on L3 at five rungs (AV1 / HEVC /
+VP9 medium, HEVC and VP9 slow), better on the 600-frame final check at nine. It passes one rung
+(AV2 slower). It does not retire the per-codec margins as it stands: the one-frame key wins
+(-0.6..-2.4 % key J) shrink to noise once P frames dominate, and at medium it costs 1-2.5 %
+whole-encode CPU. The mechanism stays landed off as the bar for a learned key evaluator
+(`nn-key`).
+
 ## Part 2: a content-adaptive controller, oracle first
 
 ### Method
