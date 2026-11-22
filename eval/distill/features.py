@@ -44,6 +44,8 @@ SHAPE_DEPTH = {2: 1, 3: 1, 4: 2, 5: 2}
 #: Depth maps hold one value per 8x8 cell; 0 = unknown.
 CELL_LOG2 = 3
 UNKNOWN = 0
+#: Where the context inputs come from (`--context`).
+CONTEXT_TWIN, CONTEXT_PLAIN = "twin", "plain"
 RUNGS = ("veryfast", "faster", "fast", "medium")
 CODECS = ("h264", "hevc", "vvc", "av1", "vp9", "av2")
 SB_STATS = ("luma_mean", "luma_variance", "gradient", "coherence", "block_variance",
@@ -71,10 +73,26 @@ def relative(value: int, log2: int) -> int:
     return 0 if value == UNKNOWN else value - log2
 
 
-def shard_rows(path: Path) -> dict:
-    """The rows of one shard (see the module doc), as numpy arrays."""
+def plain_twin(path: Path) -> Path:
+    """The plain rung's shard of the same clip excerpt as search twin `path`."""
+    job = path.parent.name.split(TWIN_MARK)[0]
+    # The version's parts split one job's clips differently: look in every part.
+    found = sorted(path.parent.parent.parent.glob(f"*/{job}/{path.name}"))
+    if not found:
+        raise FileNotFoundError(f"no plain shard {job}/{path.name} beside {path}")
+    return found[0]
+
+
+def shard_rows(path: Path, context: str = CONTEXT_TWIN) -> dict:
+    """The rows of one shard (see the module doc), as numpy arrays. `context`: where the
+    neighbours' costs come from (CONTEXT_TWIN: the twin's own coding; CONTEXT_PLAIN: the
+    plain rung's coding of the same excerpt, what a deployed guide sees; v0 records no
+    plain-rung inter depths, so the depth context and the previous decision are then
+    left out until v0.1)."""
     from nceval import nndata
     shard = nndata.load(path)
+    plain_sb = nndata.load(plain_twin(path), only={"sb.frame", "sb.x", "sb.y", "sb.cost"})["sb"] \
+        if context == CONTEXT_PLAIN else None
     job, meta = shard.meta["job"], shard.meta["job"]["clip_meta"]
     frame, sb, node = shard["frame"], shard["sb"], shard["node"]
     findex = frame["index"].tolist()
@@ -108,11 +126,15 @@ def shard_rows(path: Path) -> dict:
         area = float(1 << (2 * int(node["log2"][r])))
         return float((here - other) / (area * max(float(lam[fpos[int(node["frame"][r])]]), 1e-9)))
 
+    cost_table, cost_at = (sb, sb_at) if plain_sb is None else (
+        plain_sb, {(int(f), int(x), int(y)): i for i, (f, x, y) in
+                   enumerate(zip(plain_sb["frame"], plain_sb["x"], plain_sb["y"]))})
+
     def sb_cost(f: int, x: int, y: int) -> float:
-        i = sb_at.get((f, x, y))
-        if i is None or not np.isfinite(sb["cost"][i]):
+        i = cost_at.get((f, x, y))
+        if i is None or not np.isfinite(cost_table["cost"][i]):
             return np.nan
-        return float(sb["cost"][i] / ((1 << (2 * sb_log2)) * max(float(lam[fpos[f]]), 1e-9)))
+        return float(cost_table["cost"][i] / ((1 << (2 * sb_log2)) * max(float(lam[fpos[f]]), 1e-9)))
 
     rows = [r for r in range(len(node["frame"]))
             if node["has_inputs"][r] and int(node["planned"][r]) in (SLOT_LEAF, SLOT_SPLIT)
@@ -148,6 +170,9 @@ def shard_rows(path: Path) -> dict:
                                      relative(co, log2), float(left == UNKNOWN),
                                      float(above == UNKNOWN), float(co == UNKNOWN)])
         prev_value = flip_value(prev_node) if prev_node is not None else np.nan
+        if plain_sb is not None:
+            left = above = co = UNKNOWN
+            prev_value, prev_node = np.nan, None
         out["neighbours"].append([
             sb_cost(f, sbx - sb_side, sby), sb_cost(f, sbx, sby - sb_side),
             sb_cost(f - 1, sbx, sby),
@@ -176,12 +201,12 @@ def shard_rows(path: Path) -> dict:
     return {"arrays": arrays, "clip": meta, "preset": job["preset"], "rate": job["rate"]}
 
 
-def write_one(args: tuple[Path, Path]) -> str:
-    path, out = args
+def write_one(args: tuple[Path, Path, str]) -> str:
+    path, out, context = args
     target = out / f"{path.parent.parent.name}__{path.parent.name}__{path.name}.npz"
     if target.exists():
         return target.name
-    rows = shard_rows(path)
+    rows = shard_rows(path, context)
     np.savez_compressed(target, **rows["arrays"],
                         meta=np.array(json.dumps({k: rows[k] for k in ("clip", "preset", "rate")})))
     return target.name
@@ -194,12 +219,13 @@ def main() -> None:
     p.add_argument("--rungs", default="medium,fast,faster")
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--context", choices=(CONTEXT_TWIN, CONTEXT_PLAIN), default=CONTEXT_TWIN)
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     paths = twin_dirs(args.root, args.codec, set(args.rungs.split(",")))
     assert all(TWIN_MARK in q.parent.name for q in paths)
     with ProcessPoolExecutor(args.workers) as pool:
-        for i, name in enumerate(pool.map(write_one, [(q, args.out) for q in paths]), 1):
+        for i, name in enumerate(pool.map(write_one, [(q, args.out, args.context) for q in paths]), 1):
             if i % 100 == 0:
                 print(f"{i}/{len(paths)} {name}", flush=True)
     print(f"{len(paths)} shards -> {args.out}")
