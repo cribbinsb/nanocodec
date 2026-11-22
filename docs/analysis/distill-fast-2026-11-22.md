@@ -176,3 +176,46 @@ AV1 veryfast +1.9 % / +2.8 %. The guide's own cost (evidence computed, no flip):
 own leaf, lose; the splits gain a sliver. Why the closed loop disagrees with the labels is not
 known yet. This is the fifth offline lead of the day that did not carry (with nn-lead's value
 gate at the slow rungs); the learned fast-end line stops here (coordinator, 2026-11-22).
+
+## 3. The hand-tuned answer: the context-gated search at the fast rungs
+
+Coordinator's closing experiment: the shipped context-gated RD split search (`planner.rd_split=1`,
+`planner.rd_split_context=1`) at its default thresholds and two tighter settings, against the
+rung as shipped, and the step to the next slower rung (that rung's parameters set on top of the
+faster one: an approximation of the rung, since a preset's `light.` copies are mapped by name).
+J: `nceval.fixedqp ab --level quick` (draw 2026-11-22). Cycles: `aws_cpu_ab`, the four quick
+clips, CBR 600, 3 rounds. "Slope" is J per 100 × ln(1 + mean cycle change): the rung step sets the
+line a cheaper point must beat.
+
+| rung | arm | J | cycles G4 / Z5 | slope |
+|---|---|---|---|---|
+| HEVC fast | context gate | -4.0 % [-4.7, -3.6] | +30.0 / +30.3 % | -0.15 |
+| | + deepen -2, merge +1 | -0.3 % [-0.5, -0.2] | +4.3 / +4.5 % | -0.07 |
+| | + residual 1, merge-skipped | +0.0 % | +2.4 / +3.2 % | 0.00 |
+| | the step to medium | -14.3 % [-15.9, -12.6] | +56.4 / +57.6 % | -0.32 |
+| AV1 faster | context gate | -3.6 % [-3.8, -3.3] | +35.7 / +36.7 % | -0.12 |
+| | + deepen -2, merge +1 | -0.5 % [-0.7, -0.4] | +4.9 / +4.8 % | -0.11 |
+| | + residual 1, merge-skipped | -0.2 % [-0.3, -0.0] | +2.4 / +3.0 % | -0.07 |
+| | the step to fast | -7.7 % [-9.0, -6.1] | +18.6 / +19.4 % | -0.44 |
+| AV1 veryfast | context gate | -2.4 % [-2.7, -2.1] | +31.2 / +31.9 % | -0.09 |
+| | + deepen -2, merge +1 | -0.1 % [-0.2, -0.0] | +2.6 / +3.3 % | -0.03 |
+| | + residual 1, merge-skipped | -0.0 % | +2.3 / +2.8 % | 0.00 |
+| | the step to faster | -9.5 % [-11.1, -7.8] | +31.0 / +41.8 % | -0.31 |
+
+No point lands below the rung-to-rung line: the search buys a third or less of the J per cycle
+that the next slower rung's settings buy. The fast rungs gain more from their other settings than
+from the partition search; the search is no ladder candidate there.
+
+## 4. Conclusion
+
+- The prize is real (section 1): the slowest rung's partitions in the fast rung are worth
+  AV1 -3..-12 %, HEVC -7..-12 %, VVC -8..-10 % L1 J, and a perfect predictor would cost almost
+  nothing at AV1 medium / fast / faster (replay cycles within ±2 %).
+- No model reaches it without trials: the best offline model keeps 10-21 % of the zero-trial
+  flip oracle on held-out sources, and the deployable tree's 11-12 % turns into J ≈ 0 to +2 %
+  in the encoder (section 2). The hand-tuned context gate at the fast rungs is below the ladder's
+  own slope (section 3).
+- What stays: the transplant oracle (`--partition-record / --partition-replay`) and
+  `aws_cpu_ab` per-job inputs (landed 11867aa0b); `planner.flip_tree` / `flip_direction`
+  (default off, branch nn-fast) as the closed-loop harness for any later flip model.
+- Retires nothing: no hand-tuned parameter can be dropped on this evidence.
