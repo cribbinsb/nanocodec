@@ -354,7 +354,11 @@ pub(crate) fn superblock_record(
     if let Some(view) = luma.region(sb.x as isize, sb.y as isize, side, side) {
         let rows: Vec<&[u8]> = (0..side).map(|y| &view.row(y)[..side]).collect();
         source_statistics(&rows, &mut features);
-        downscale(side, |x, y| i32::from(rows[y][x]), |i, v| patch[i] = v as u8);
+        downscale(
+            side,
+            |x, y| i32::from(rows[y][x]),
+            |i, v| patch[i] = v as u8,
+        );
         if let Some((reference, mv)) = inputs.reference {
             let rx = sb.x as isize + isize::from(mv.x).div_euclid(QUARTER);
             let ry = sb.y as isize + isize::from(mv.y).div_euclid(QUARTER);
@@ -437,7 +441,10 @@ fn downscale(side: usize, at: impl Fn(usize, usize) -> i32, mut put: impl FnMut(
                     total += at(x, y);
                 }
             }
-            put(py * PATCH_SIDE + px, (2 * total + count).div_euclid(2 * count));
+            put(
+                py * PATCH_SIDE + px,
+                (2 * total + count).div_euclid(2 * count),
+            );
         }
     }
 }
@@ -487,11 +494,24 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
             }
         }
     }
-    let share = |count: usize| if total == 0 { 0.0 } else { count as f32 / total as f32 };
+    let share = |count: usize| {
+        if total == 0 {
+            0.0
+        } else {
+            count as f32 / total as f32
+        }
+    };
     f.block_variance = mean_std(&variances);
     f.static_share = share(statics);
-    f.still = [share(stills), if total == 0 { 0.0 } else { runs / total as f32 }];
-    f.zero_sad = if total == 0 { 0.0 } else { zero_sad / total as f32 };
+    f.still = [
+        share(stills),
+        if total == 0 { 0.0 } else { runs / total as f32 },
+    ];
+    f.zero_sad = if total == 0 {
+        0.0
+    } else {
+        zero_sad / total as f32
+    };
     if !mvx.is_empty() {
         let (x, y) = (mean_std(&mvx), mean_std(&mvy));
         f.motion = [x[0], y[0], x[1], y[1]];

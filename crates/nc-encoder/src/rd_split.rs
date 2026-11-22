@@ -334,26 +334,23 @@ enum Candidate {
     Shape(PartitionShape),
 }
 
-/// What the search's gates allow at one node (`Encoder::gates`).
+/// What the search's gates allow at one node (`Encoder::gates`), as the
+/// label dump's bits (`labels::GATE_*`).
 #[derive(Debug, Clone, Copy)]
-struct Gates {
-    /// The margin gate lets a planned leaf try the split.
-    uncertain: bool,
-    /// The margin gate lets a planned split try the leaf.
-    merge_uncertain: bool,
-    /// The context and residual gates let a planned leaf try the split.
-    deepens: bool,
-    /// The context gate lets a planned split try the leaf.
-    merges: bool,
-}
+struct Gates(u8);
 
 impl Gates {
-    /// The verdicts as the label dump's bits (`labels::GATE_*`).
-    fn bits(self) -> u8 {
-        u8::from(self.uncertain) * labels::GATE_MARGIN_DEEPEN
-            | u8::from(self.merge_uncertain) * labels::GATE_MARGIN_MERGE
-            | u8::from(self.deepens) * labels::GATE_CONTEXT_DEEPEN
-            | u8::from(self.merges) * labels::GATE_CONTEXT_MERGE
+    fn of(allowed: [(bool, u8); 4]) -> Self {
+        Self(
+            allowed
+                .iter()
+                .filter(|(on, _)| *on)
+                .fold(0, |bits, (_, bit)| bits | bit),
+        )
+    }
+
+    fn allows(self, bit: u8) -> bool {
+        self.0 & bit != 0
     }
 }
 
@@ -779,12 +776,15 @@ impl<B: CodecBackend> Encoder<B> {
             list: [Candidate::Leaf; MAX_CANDIDATES],
             len: 0,
         };
-        let Gates {
-            uncertain,
-            merge_uncertain,
-            deepens,
-            merges,
-        } = self.gates(node, planned, rd);
+        let gates = self.gates(node, planned, rd);
+        let (uncertain, merge_uncertain) = (
+            gates.allows(labels::GATE_MARGIN_DEEPEN),
+            gates.allows(labels::GATE_MARGIN_MERGE),
+        );
+        let (deepens, merges) = (
+            gates.allows(labels::GATE_CONTEXT_DEEPEN),
+            gates.allows(labels::GATE_CONTEXT_MERGE),
+        );
         let (leaf, split, below) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {
                 candidates.push(Candidate::Leaf);
@@ -864,13 +864,19 @@ impl<B: CodecBackend> Encoder<B> {
         };
         // The context gate (module docs).
         let context = rd.context.map(|gate| (gate, self.depths.of(node)));
-        Gates {
-            uncertain: within(rd.margin),
-            merge_uncertain: within(rd.merge_margin),
-            deepens: context.is_none_or(|(gate, context)| gate.deepens(context))
-                && self.residual_deepens(node, planned, rd),
-            merges: context.is_none_or(|(gate, context)| gate.merges(context)),
-        }
+        Gates::of([
+            (within(rd.margin), labels::GATE_MARGIN_DEEPEN),
+            (within(rd.merge_margin), labels::GATE_MARGIN_MERGE),
+            (
+                context.is_none_or(|(gate, context)| gate.deepens(context))
+                    && self.residual_deepens(node, planned, rd),
+                labels::GATE_CONTEXT_DEEPEN,
+            ),
+            (
+                context.is_none_or(|(gate, context)| gate.merges(context)),
+                labels::GATE_CONTEXT_MERGE,
+            ),
+        ])
     }
 
     /// The residual gate (`planner.rd_split_deepen_residual`): whether a
@@ -1207,7 +1213,7 @@ impl<B: CodecBackend> Encoder<B> {
             ),
             Planned::Below(_) => (labels::SLOT_NONE, f32::NAN),
         };
-        let gates = self.gates(node, planned, rd).bits();
+        let gates = self.gates(node, planned, rd).0;
         let context = self.depths.of(node);
         let labeller = self.labels.as_mut()?;
         let index = labeller.open_node(node, slot);
@@ -1219,7 +1225,13 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Note `candidate`'s coded `cost` and its time since `started`.
-    fn record_candidate(&mut self, label: Option<u32>, candidate: Candidate, (cost, started): (f32, u64), eligible: bool) {
+    fn record_candidate(
+        &mut self,
+        label: Option<u32>,
+        candidate: Candidate,
+        (cost, started): (f32, u64),
+        eligible: bool,
+    ) {
         let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) else {
             return;
         };

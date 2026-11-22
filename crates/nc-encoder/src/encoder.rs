@@ -18,7 +18,6 @@ use nc_common::{Picture, PlaneIndex, PlaneView, RawFrame};
 use nc_dsp::Dsp;
 
 use crate::aq::{BlockAq, native_offset};
-use crate::labels::{FeatureInputs, FrameContext, FrameLabels, LabelConfig, LabelTool, Labeller};
 use crate::backend::{
     BlockDecision, CodecBackend, FramePlan, FrameType, IntraChoice, PredictionMode, ReferenceChoice,
 };
@@ -41,6 +40,7 @@ use crate::input::write_raw;
 use crate::key_clock::KeyClock;
 use crate::key_oracle::{CellAnalysis, with_key_map};
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
+use crate::labels::{FeatureInputs, FrameContext, FrameLabels, LabelConfig, LabelTool, Labeller};
 use crate::layer::LayerPosition;
 use crate::layer_propagation::{LayerFrame, Period};
 use crate::ltr::{LongTermReference, LtrAction, long_term_slot};
@@ -700,7 +700,6 @@ impl<B: CodecBackend> Encoder<B> {
             .and_then(Analyzer::analysis)
             .map(CellAnalysis::of)
     }
-
 
     /// Record decision labels from the next frame on (`labels.rs`): every
     /// superblock's inputs and coded cost, every searched node's candidate
@@ -2385,28 +2384,20 @@ impl<B: CodecBackend> Encoder<B> {
                     }
                     _ => None,
                 };
-                let priced = self.open_superblock_label(&sb, (coded_source, reference), inter);
-                if priced == Some(true) {
-                    let pictures = FramePictures {
-                        source: coded_source,
-                        reference,
-                        secondary,
-                        recon: &mut *recon,
-                    };
-                    let light = light_params.is_some();
-                    self.label_tools(sb, plan.as_ref(), pictures, inter, (planner_params, light));
-                }
-                let started = priced.map(|priced| self.start_superblock_label(&sb, priced, recon));
                 let pictures = FramePictures {
                     source: coded_source,
                     reference,
                     secondary,
                     recon: &mut *recon,
                 };
-                self.code_superblock(sb, plan.as_ref(), pictures, inter, planner_params);
-                if let (Some(started), Some(priced)) = (started, priced) {
-                    self.close_superblock_label((started, priced), coded_source, recon);
-                }
+                let light = light_params.is_some();
+                self.code_labelled_superblock(
+                    sb,
+                    plan.as_ref(),
+                    pictures,
+                    inter,
+                    (planner_params, light),
+                );
             }
         }
         if light.is_some() {
@@ -3537,6 +3528,45 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
+    /// Code superblock `sb` (`code_superblock`); while the dump is on,
+    /// recording its inputs first, its tool trials, and its coded J and time.
+    fn code_labelled_superblock(
+        &mut self,
+        sb: Block,
+        plan: Option<&Partition>,
+        pictures: FramePictures<'_>,
+        inter: Option<&FrameInputs<'_>>,
+        (planner_params, light): (&PlannerParams, bool),
+    ) {
+        let FramePictures {
+            source,
+            reference,
+            secondary,
+            recon,
+        } = pictures;
+        let priced = self.open_superblock_label(&sb, (source, reference), inter);
+        if priced == Some(true) {
+            let pictures = FramePictures {
+                source,
+                reference,
+                secondary,
+                recon: &mut *recon,
+            };
+            self.label_tools(sb, plan, pictures, inter, (planner_params, light));
+        }
+        let started = priced.map(|priced| self.start_superblock_label(&sb, priced, recon));
+        let pictures = FramePictures {
+            source,
+            reference,
+            secondary,
+            recon: &mut *recon,
+        };
+        self.code_superblock(sb, plan, pictures, inter, planner_params);
+        if let (Some(started), Some(priced)) = (started, priced) {
+            self.close_superblock_label((started, priced), source, recon);
+        }
+    }
+
     /// Record superblock `sb`'s inputs before it is coded; returns whether
     /// it is priced (inside the picture, the backend has node trials), or
     /// `None` while the dump is off.
@@ -3616,7 +3646,11 @@ impl<B: CodecBackend> Encoder<B> {
             };
             self.code_superblock(sb, plan, pictures, inter, &planner);
             let cost = self.backend.node_trial_cost(source, recon);
-            let ns = self.labels.as_ref().map_or(0, |l| l.now()).saturating_sub(started);
+            let ns = self
+                .labels
+                .as_ref()
+                .map_or(0, |l| l.now())
+                .saturating_sub(started);
             if !backend.is_empty() {
                 self.switch_label_backend(None, light);
             }
@@ -3625,7 +3659,11 @@ impl<B: CodecBackend> Encoder<B> {
             self.undo_engine(&mark);
             self.depths.restore(&sb, &depths);
             self.backend.end_node_trial();
-            if let Some(record) = self.labels.as_mut().and_then(|l| l.current.superblocks.last_mut()) {
+            if let Some(record) = self
+                .labels
+                .as_mut()
+                .and_then(|l| l.current.superblocks.last_mut())
+            {
                 record.tool_cost[slot] = cost;
                 record.tool_ns[slot] = ns;
             }
@@ -3645,20 +3683,20 @@ impl<B: CodecBackend> Encoder<B> {
         };
         let frame_light = labeller.backend_light.clone();
         let base = if light {
-            frame_light.clone().unwrap_or_else(|| labeller.backend_regular.clone())
+            frame_light
+                .clone()
+                .unwrap_or_else(|| labeller.backend_regular.clone())
         } else {
             labeller.backend_regular.clone()
         };
         self.backend.use_light_params(false);
-        match tool {
-            Some(tool) => {
-                self.backend.set_light_params(Some(&base.overlaid_with(tool)));
-                self.backend.use_light_params(true);
-            }
-            None => {
-                self.backend.set_light_params(frame_light.as_ref());
-                self.backend.use_light_params(light);
-            }
+        if let Some(tool) = tool {
+            self.backend
+                .set_light_params(Some(&base.overlaid_with(tool)));
+            self.backend.use_light_params(true);
+        } else {
+            self.backend.set_light_params(frame_light.as_ref());
+            self.backend.use_light_params(light);
         }
     }
 
@@ -3669,7 +3707,9 @@ impl<B: CodecBackend> Encoder<B> {
             return;
         };
         labeller.backend_regular = match &self.effort_overlay {
-            Some(overlay) => overlay.backend_overrides(&self.config.params, role, key).clone(),
+            Some(overlay) => overlay
+                .backend_overrides(&self.config.params, role, key)
+                .clone(),
             None => self.config.params.clone(),
         };
         labeller.backend_light = self
@@ -3680,7 +3720,12 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Note the coded cost and time of the superblock last opened.
-    fn close_superblock_label(&mut self, (started, priced): (u64, bool), source: &Picture, recon: &Picture) {
+    fn close_superblock_label(
+        &mut self,
+        (started, priced): (u64, bool),
+        source: &Picture,
+        recon: &Picture,
+    ) {
         let cost = if priced {
             let cost = self.backend.node_trial_cost(source, recon);
             self.backend.end_node_trial();

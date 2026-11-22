@@ -8,13 +8,25 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use nc_encoder::ParamOverrides;
-use nc_encoder::labels::{CANDIDATE_SLOTS, FrameLabels, LabelTool, PATCH_CELLS, PATCH_SIDE};
+use nc_encoder::labels::{
+    CANDIDATE_SLOTS, FrameLabels, LabelConfig, LabelTool, PATCH_CELLS, PATCH_SIDE,
+};
+use nc_encoder::{Codec, CodecBackend, Encoder, ParamOverrides};
 
 /// The shard layout's version: the reader refuses any other.
 pub const FORMAT_VERSION: u32 = 3;
 /// `.npy` format 1.0 headers are padded to a multiple of this.
 const NPY_ALIGN: usize = 64;
+
+/// Every `--label-tool` of an encode's arguments.
+pub fn tools_from_args(args: &[String]) -> Result<Vec<LabelTool>, String> {
+    let specs: Vec<&str> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--label-tool")
+        .map(|pair| pair[1].as_str())
+        .collect();
+    parse_tools(&specs)
+}
 
 /// `--label-tool NAME:PARAM=VALUE[,PARAM=VALUE...]`, each.
 pub fn parse_tools(specs: &[&str]) -> Result<Vec<LabelTool>, String> {
@@ -95,8 +107,10 @@ impl<T: Element> Column<T> {
         } else {
             format!("({})", shape.join(", "))
         };
-        let mut header =
-            format!("{{'descr': '{}', 'fortran_order': False, 'shape': {shape}, }}", T::DESCR);
+        let mut header = format!(
+            "{{'descr': '{}', 'fortran_order': False, 'shape': {shape}, }}",
+            T::DESCR
+        );
         // Magic (6) + version (2) + length (2) + header + newline, aligned.
         let unpadded = 10 + header.len() + 1;
         header.push_str(&" ".repeat(unpadded.next_multiple_of(NPY_ALIGN) - unpadded));
@@ -194,7 +208,26 @@ pub struct LabelDump {
 }
 
 impl LabelDump {
-    pub fn new(dir: PathBuf, tools: Vec<String>) -> Self {
+    /// With `--label-dump DIR`: turn the encoder's labels on (with `tools`,
+    /// timed by `clock`) and gather a shard for `DIR`.
+    pub fn start<B: CodecBackend>(
+        dir: Option<&Path>,
+        tools: &[LabelTool],
+        encoder: &mut Encoder<B>,
+        clock: fn() -> u64,
+    ) -> Result<Option<Self>, String> {
+        let Some(dir) = dir else {
+            return Ok(None);
+        };
+        encoder.enable_labels(LabelConfig {
+            clock,
+            tools: tools.to_vec(),
+        })?;
+        let names = tools.iter().map(|t| t.name.clone()).collect();
+        Ok(Some(Self::new(dir.to_path_buf(), names)))
+    }
+
+    fn new(dir: PathBuf, tools: Vec<String>) -> Self {
         let slots = [tools.len() + 1];
         Self {
             dir,
@@ -280,9 +313,11 @@ impl LabelDump {
             for node in &frame.nodes {
                 n.frame.values.push(index);
                 n.sb.values.push(sb_base + node.superblock);
-                n.parent
-                    .values
-                    .push(if node.parent < 0 { -1 } else { node_base + node.parent });
+                n.parent.values.push(if node.parent < 0 {
+                    -1
+                } else {
+                    node_base + node.parent
+                });
                 n.x.values.push(node.x);
                 n.y.values.push(node.y);
                 n.log2.values.push(node.log2);
@@ -327,7 +362,8 @@ impl LabelDump {
     }
 
     /// Write the shard: every column, then `labels.json` naming the format.
-    pub fn finish(self, codec: &str) -> Result<(), String> {
+    pub fn finish(self, codec: Codec) -> Result<(), String> {
+        let codec = format!("{codec:?}").to_lowercase();
         let table = |name: &str| -> Result<PathBuf, String> {
             let dir = self.dir.join(name);
             fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

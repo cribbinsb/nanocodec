@@ -38,6 +38,7 @@ mod framing;
 mod help;
 mod input;
 mod key_oracle;
+mod label_dump;
 mod md5;
 #[cfg(test)]
 mod outcome_tests;
@@ -46,7 +47,6 @@ mod qp_replay;
 mod rate_control;
 mod session;
 mod spatial_stats;
-mod label_dump;
 mod sse_log;
 #[cfg(feature = "analysis")]
 mod stat;
@@ -343,13 +343,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         spatial_stats: get("--spatial-stats").map(PathBuf::from),
         filter_stats: get("--filter-stats").map(PathBuf::from),
         label_dump: get("--label-dump").map(PathBuf::from),
-        label_tools: label_dump::parse_tools(
-            &args
-                .windows(2)
-                .filter(|pair| pair[0] == "--label-tool")
-                .map(|pair| pair[1].as_str())
-                .collect::<Vec<_>>(),
-        )?,
+        label_tools: label_dump::tools_from_args(args)?,
         sse_log: match (get("--sse-log"), get("--sse-reference")) {
             (Some(log), Some(reference)) => Some((log.into(), reference.into())),
             (None, None) => None,
@@ -938,17 +932,12 @@ fn run<B: CodecBackend, S: FrameSink>(
         })
         .transpose()?;
     let mut recon_out = ReconOutputs::create(args)?;
-    let mut labels = match args.label_dump.clone() {
-        Some(dir) => {
-            encoder.enable_labels(nc_encoder::labels::LabelConfig {
-                clock: label_clock_ns,
-                tools: args.label_tools.clone(),
-            })?;
-            let names = args.label_tools.iter().map(|t| t.name.clone()).collect();
-            Some(label_dump::LabelDump::new(dir, names))
-        }
-        None => None,
-    };
+    let mut labels = label_dump::LabelDump::start(
+        args.label_dump.as_deref(),
+        &args.label_tools,
+        &mut encoder,
+        label_clock_ns,
+    )?;
     let mut telemetry = SpatialTelemetry::default();
     input.look_ahead_second(&mut encoder)?;
     let mut pending = PendingChanges::new(args);
@@ -1016,9 +1005,7 @@ fn run<B: CodecBackend, S: FrameSink>(
     if let Some(path) = args.filter_stats.as_deref() {
         write_filter_stats(path, encoder.filter_outcome_stats())?;
     }
-    if let Some(dump) = labels {
-        dump.finish(&format!("{:?}", args.codec).to_lowercase())?;
-    }
+    labels.map_or(Ok(()), |dump| dump.finish(args.codec))?;
     recon_out.finish()?;
     if let Some(out) = timestamps_out {
         out.finish().map_err(|e| e.to_string())?;
