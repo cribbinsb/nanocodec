@@ -4285,8 +4285,7 @@ impl Av1Backend {
     }
 
     /// `CfL` for a block whose luma is reconstructed: key-frame intra blocks
-    /// where it pays, or random slopes in the syntax stress test. Not on
-    /// rectangles (their chroma is DC).
+    /// where it pays, or random slopes in the syntax stress test.
     fn choose_cfl(
         &mut self,
         block: &Block,
@@ -4297,8 +4296,6 @@ impl Av1Backend {
     ) -> Option<ChromaFromLuma> {
         if self.random.is_some() {
             self.random_cfl(block, intra, source, recon)
-        } else if block.log2_width != block.log2_height {
-            None
         } else {
             self.choose_key_cfl(block, mode, source, recon)
         }
@@ -4337,7 +4334,10 @@ impl Av1Backend {
         source: &Picture,
         recon: &Picture,
     ) -> Option<ChromaFromLuma> {
-        if self.kind != FrameKind::Key || self.params.keyframe_cfl < 0.5 || block.log2_size() > 5 {
+        if self.kind != FrameKind::Key
+            || self.params.keyframe_cfl < 0.5
+            || block.log2_width.max(block.log2_height) > CFL_MAX_LOG2
+        {
             return None;
         }
         let cfl = ChromaFromLuma::search(&self.dsp, block, source, recon);
@@ -5080,9 +5080,10 @@ impl Av1Backend {
             }
             Prediction::ChromaFromLuma(cfl) => {
                 assert_ne!(plane, PlaneIndex::Y);
+                let (width, height) = (block.width() >> shift, block.height() >> shift);
                 let mut dst = recon
                     .plane_mut(plane)
-                    .region_mut(x as isize, y as isize, n, n)
+                    .region_mut(x as isize, y as isize, width, height)
                     .expect("block inside reconstruction");
                 cfl.predict(plane as usize - 1, &mut dst);
             }
