@@ -67,6 +67,9 @@ filter.usage_quiet_share = 0.75
 # stays off here: its k 0.6 charge on +3-4 % CPU (VVC faster, measured) outweighs the quick gain
 # (L1 +0.29 %, probe -0.47 %).
 layers.propagation = 0
-# Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
+# Medium's key RD search (2026-11-21) was screened on medium only. Medium's finer periodic
+# keys (rate.key_level_finer 3) are not pinned since keys are capped at 1.0 buffers here
+# (e84ef02c7): under the 0.8 cap periodic keys sat at the cap and the finer level could not
+# reach them (fast-end, 2026-11-22; docs/handoff/rate-control.md "The fast end under the
+# bound").
 planner.key_rd_split = 0
-rate.key_level_finer = 0

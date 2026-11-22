@@ -214,6 +214,14 @@ H.264 neither change costs J alone; both together cost it.
     [-0.41, -0.16], VVC faster 3 -0.10.
   - At 0.8: AV1 faster -0.10, AV2 fast -0.04.
   - VP9 fast 3 on a cap-1.0 base: +0.08. H.264 medium 3: -0.01.
+  - **Landed:** AV1 fast and VVC fast drop their `rate.key_level_finer = 0` pin and take
+    medium's 3. The train ran against base 346f03ee6 at the front k: final check (both shares)
+    AV1 -0.38 % [-0.44, -0.20] and VVC -0.28 % [-0.35, -0.16], both BETTER. L3 (150 f, one key,
+    where the term cannot act) was ±0.00 % [±0.00]: AV1 AMBIGUOUS, VVC "WORSE" on a zero-width
+    interval. It was landed on judgement as NEUTRAL, the 346f03ee6 rule for identical streams.
+    CPU A/B on graviton3/4 at both shares: cycles within ±0.3 %, instructions -0.05..0.00 %.
+    static_recovery 13/13. preset_identity: only AV1 fast and VVC fast change
+    (static_otw_homes390 cbr1200/k20).
 
 ## Still scenes refine while their repeats would be held (scene-sanity, 2026-11-22)
 

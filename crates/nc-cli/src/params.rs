@@ -316,10 +316,10 @@ mod tests {
         // docs/handoff/cheap-rdoq.md).
         expected.set("quant.rd_trim", 1.0);
         expected.set("quant.rd_trim_block", 1.0);
-        // Fast keeps keys without the RD search and finer periodic keys when
-        // the Default adopted them (2026-11-22).
+        // Fast keeps keys without the RD search when the Default adopted it
+        // (2026-11-22); it takes the Default's finer periodic keys since keys are
+        // capped at 1.0 buffers (fast-end, 2026-11-22).
         expected.set("planner.key_rd_split", 0.0);
-        expected.set("rate.key_level_finer", 0.0);
         expected.set("quant.trellis_key", 0.0);
         // Fast keeps the zero-vector gates' superblock average when the engine
         // default adopted the noise-relative cells (2026-11-22; not screened).
