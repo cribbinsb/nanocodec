@@ -488,6 +488,8 @@ async function start() {
     const renditions = exact ? viewSourceUrls() : panels.map(() => clipUrl(clip, Math.max(...panels.map(p => p.current.height))));
     panels.forEach((panel, i) => {
       panel.current = { ...panel.current, timed: !exact, rendition: kind === 'clip' ? renditions[i].split('/').pop() : null };
+      // "On clip start" keys where the clip loops (panel.js `atLoop`, encode-worker.js).
+      if (kind === 'clip' && Number.isFinite(loopLength)) panel.current = panel.atLoop(panel.current, loopLength);
     });
     comparison = new Comparison(panels, {
       onFrame: (results, originals, tick) => finishFrame(token, results, originals, tick),

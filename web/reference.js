@@ -48,18 +48,18 @@ export function pickerGroups(streams, clip) {
 }
 
 /** Seconds as the page shows them: whole, or to a tenth. */
-const seconds = value => `${Number(value.toFixed(1))} s`;
+export const secondsLabel = value => `${Number(value.toFixed(1))} s`;
 
 /**
  * When a stream's key frames come, as a pane shows it. A stream is one loop of its
  * clip and replays from its first (key) frame at every loop (`framesToDecode`), so
- * its keys come at least once per loop whatever its key interval: a live view keeps
- * coding across the loop and keys only by its own interval.
+ * its keys come at least once per loop whatever its key interval, as a live view's do
+ * "On clip start" (view-settings.js KEY_AT_CLIP_START).
  */
 export function keyCadence(entry) {
-  const loop = seconds(entry.loopTicks / SOURCE_FPS);
-  if (entry.keyInterval >= entry.frames) return `key at each loop start, every ${loop}`;
-  return `key every ${seconds(entry.keyInterval / entry.fps)}, restarting at each loop start (every ${loop})`;
+  const loop = secondsLabel(entry.loopTicks / SOURCE_FPS);
+  if (entry.keyInterval >= entry.frames) return `key at each clip start, every ${loop}`;
+  return `key every ${secondsLabel(entry.keyInterval / entry.fps)}, restarting at each clip start (every ${loop})`;
 }
 
 /** One line naming a stream in a picker: encoder, codec (one encoder name may cover several), size, rate, bitrate. */

@@ -86,6 +86,7 @@ TESTS = (
     PageTest("svc-operating-points.py", native=True),
     PageTest("debug-report.py", ("web/debug-report.js", "tools/web/replay-debug-report.py"), native=True),
     PageTest("still-camera.py", ("web/debug-report.js",), native=True),
+    PageTest("clip-start-keys.py", ("web/encode-worker.js", "web/options.js", "tools/web/replay-debug-report.py"), native=True),
     PageTest("original-view.py", ("web/original-worker.js",), native=True),
     PageTest("auto-restart.py"),
     PageTest("view-layout.py", ("web/layout.js", "web/view-zoom.js", "web/view-settings.js", "web/analysis-view.js")),

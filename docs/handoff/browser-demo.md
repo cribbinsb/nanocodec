@@ -120,10 +120,18 @@ The owner found the right view (a pre-encoded stream) keying every ~10 s while a
 keys every 30 s, with nothing on the page saying so. Cause: a reference stream is one loop of
 its clip (8.3-11.2 s; 49 of 53 have a single key) and replays from its key frame at every
 loop, whatever its key interval; a live view codes on across the loop and keys by its clock
-(default 30 s). Making the reference views key every 30 s would need streams three loops
-long (about 3x the 37.6 MiB set). Each view's rate line now ends with the settings a live
-and a pre-encoded view could differ in unseen: live "key every 30 s · peak 600 kbps, 1 s
-buffer · still-camera off"; pre-encoded "key at each loop start, every 10 s · 1 s buffer ·
+(default 30 s). Owner decision: a live view on a clip now keys "On clip start" by default
+(view-settings.js `KEY_AT_CLIP_START`, the key-interval picker's first choice), so both kinds
+key at the same frames; the webcam, scene and file do not loop, are not offered it and default
+to 30 s; the timed choices stay. On a loop of whole frames at the view's rate, the periodic
+interval is one loop (`--intra-period` alone reproduces it); otherwise the encode worker
+requests a key at the first frame it codes in each new loop (`keyRequested`, so the debug
+report replays it with `--keyframe`, and the CLI line lists them), and the encoder's longest
+interval (30 s) adds a key, which the rate line states. Match sets "On clip start" for a
+one-key stream. Tests: `web/tests/clip-start-keys.py`; unit tests in reference.test.js.
+Each view's rate line now ends with the settings a live
+and a pre-encoded view could differ in unseen: live "key at each clip start, every 10 s · peak 600 kbps, 1 s
+buffer · still-camera off"; pre-encoded "key at each clip start, every 10 s · 1 s buffer ·
 still-camera n/a" (`reference.js keyCadence`). Size, frame rate and codec were already in
 the summary line; a reference encoder's peak is in its rate-control fact (x26x VBV and NVENC
 peak at the target, where a live view's peak is 2x the target).
