@@ -598,10 +598,12 @@ fn choose_levels(
             VvcQuantizer::rect(quant.qp as u8, sides.0.ilog2() as u8, sides.1.ilog2() as u8);
         return crate::dep_quant::quantize(search, coefficients, &nearest, quant.qp, levels, sides);
     }
-    if dsp.vvc_quantize_from(coefficients, quantizer, levels) == 0 {
-        return false;
-    }
-    let mut coded = coded_groups(levels, size);
+    let mut coded = match dsp.vvc_quantize_from(coefficients, quantizer, levels) {
+        0 => return false,
+        // As in HEVC, the quantizer already counted all nonzero levels.
+        1 if levels[0] != 0 => CodedGroups::FIRST,
+        _ => coded_groups(levels, size),
+    };
     if quant.shave_gap > 0 && !shave_isolated_ones(levels, size, coded, quant.shave_gap) {
         return false;
     }
@@ -713,11 +715,7 @@ pub(crate) fn hide_signs(
     let spans = crate::scan::rect_positions(width, height)
         .as_chunks::<GROUP_SIZE>()
         .0;
-    for (index, span) in spans.iter().enumerate() {
-        // Most groups of a coded block are empty.
-        if !coded.contains(index) {
-            continue;
-        }
+    for span in coded.iter().map(|index| &spans[index]) {
         let nonzero = |n: &usize| levels[span[*n]] != 0;
         let (Some(first), Some(last)) = (
             (0..GROUP_SIZE).find(nonzero),
