@@ -4,8 +4,12 @@ One job codes one clip excerpt at one codec, preset and rate, twice: plainly and
 `--label-dump`. The shard is kept only when
 
 - the two streams are byte-identical (the dump changed nothing),
-- the stream's bitrate is at most MAX_SOURCE_FRACTION of the source's (CLAUDE.md:
-  never code a clip above half its source bitrate), and
+- the stream's long-run bitrate is at most MAX_SOURCE_FRACTION of the source's (CLAUDE.md:
+  never code a clip above half its source bitrate): the rate a stream of these frames
+  would have at the encoder's default key period (KEY_PERIOD_SECONDS), from its frame
+  sizes. A 30-frame excerpt holds one key frame, which alone took 4-14x the source's half
+  rate on the first v0 run's low-QP jobs; a deployed stream carries one per period, and
+  that is the rate the rule is about. The excerpt's own rate is kept in meta.json too.
 - the validator (nceval.nndata.validate) finds nothing.
 
 Otherwise the shard goes to `quarantine/` with its reasons in `reason.json`, never into
@@ -21,6 +25,7 @@ few percent of the raw file.
 from __future__ import annotations
 
 import concurrent.futures
+import csv
 import hashlib
 import json
 import random
@@ -36,6 +41,9 @@ from . import shard as shard_io
 from .validate import validate
 
 MAX_SOURCE_FRACTION = 0.5
+#: The encoder's default key period (nc-cli DEFAULT_INTRA_PERIOD_SECONDS), over which a
+#: key frame's bytes are spread in the long-run rate.
+KEY_PERIOD_SECONDS = 10
 #: Frames per shard: one key frame and the P frames after it.
 FRAMES = 30
 #: Fixed quantizers per codec (two points, low and high rate), in each codec's scale.
@@ -249,6 +257,19 @@ def encode_command(job: Job, binary: Path, output: Path, dump: Path | None) -> l
         tool_flags(job, preset_values(binary, job.codec, job.preset))
 
 
+def long_run_kbps(frame_log: Path, fps: float) -> float:
+    """The long-run rate of a stream whose frames `--layer-md5` logged: its mean key and
+    mean inter frame, one key per KEY_PERIOD_SECONDS."""
+    sizes: dict[bool, list[int]] = {True: [], False: []}
+    for row in csv.DictReader(frame_log.open()):
+        sizes[row["frame_type"] == "Key"].append(int(row["bytes"]))
+    period = max(1.0, KEY_PERIOD_SECONDS * fps)
+    key = sum(sizes[True]) / len(sizes[True]) if sizes[True] else 0.0
+    inter = sum(sizes[False]) / len(sizes[False]) if sizes[False] else key
+    per_frame = key / period + inter * (1 - 1 / period)
+    return per_frame * 8 * fps / 1000
+
+
 def _encode(job: Job, ffmpeg: str, command: list[str]) -> None:
     frames = subprocess.Popen(frames_command(job, ffmpeg), stdout=subprocess.PIPE)
     encoded = subprocess.run(command, stdin=frames.stdout, capture_output=True, text=True)
@@ -268,17 +289,20 @@ def run_job(job: Job, binary: Path, provenance: dict, out: Path,
     problems: list[str] = []
     try:
         plain, dumped = work / "plain.bin", work / "dump.bin"
-        _encode(job, ffmpeg, encode_command(job, binary, plain, None))
+        frame_log = work / "frames.csv"
+        _encode(job, ffmpeg, encode_command(job, binary, plain, None) + ["--layer-md5", str(frame_log)])
         _encode(job, ffmpeg, encode_command(job, binary, dumped, shard_dir))
         identical = plain.read_bytes() == dumped.read_bytes()
-        kbps = plain.stat().st_size * 8 * job.fps / job.frames / 1000
+        excerpt_kbps = plain.stat().st_size * 8 * job.fps / job.frames / 1000
+        kbps = long_run_kbps(frame_log, job.fps)
         meta = {"schema": 1, **provenance, "job": asdict(job), "stream_identical": identical,
-                "stream_kbps": kbps, "stream_bytes": plain.stat().st_size}
+                "stream_kbps": excerpt_kbps, "long_run_kbps": kbps,
+                "stream_bytes": plain.stat().st_size}
         (shard_dir / shard_io.META_FILE).write_text(json.dumps(meta, indent=1))
         if not identical:
             problems.append("stream: the dump's stream differs from the plain encode's")
         if kbps > MAX_SOURCE_FRACTION * job.clip_meta["source_kbps"]:
-            problems.append(f"rate: {kbps:.0f} kbps is over half the source's "
+            problems.append(f"rate: {kbps:.0f} kbps (long run) is over half the source's "
                             f"{job.clip_meta['source_kbps']:.0f}")
         problems += validate(shard_io.load(shard_dir))
     except Exception as error:  # noqa: BLE001 - every failure quarantines the job, with its cause

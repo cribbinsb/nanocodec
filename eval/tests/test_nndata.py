@@ -160,3 +160,15 @@ def test_balance_weights_even_easy_and_hard(tmp_path):
     shard = shard_io.load(write_fixture(tmp_path / "s"))
     assert not nndata.easy_rows(shard).any()  # a key frame is never easy
     assert nndata.balance_weights(shard).tolist() == [1.0]
+
+
+def test_long_run_rate_spreads_the_key_over_its_period(tmp_path):
+    from nceval.nndata import generate
+    log = tmp_path / "frames.csv"
+    rows = ["tu,spatial_id,temporal_layer,frame_type,width,height,bytes,md5,droppable,op_mask,inter_layer_ref",
+            "0,0,0,Key,64,64,30000,x,0,1,0"] + [f"{i},0,0,Inter,64,64,1000,x,0,1,0" for i in range(1, 30)]
+    log.write_text("\n".join(rows) + "\n")
+    fps = 30.0
+    period = generate.KEY_PERIOD_SECONDS * fps
+    expected = (30000 / period + 1000 * (1 - 1 / period)) * 8 * fps / 1000
+    assert generate.long_run_kbps(log, fps) == pytest.approx(expected)
