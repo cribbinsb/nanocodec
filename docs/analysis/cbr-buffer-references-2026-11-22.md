@@ -53,8 +53,9 @@ ceiling is to match roughly the tighter references' worst case (about 1.15 buffe
   openh264 would still be looser than us at our ceiling; SVT-AV1, libaom, libvpx and x264 are over
   1.15 on 1-3 % of points, so a hard 1.15 for every frame of ours is about level with them (they
   occasionally exceed it, we never would). A strict 1.0 would hold us tighter than every reference
-  on main, held-out and fresh (each exceeds 1.0 on 2-12 % of points at its own rate); on VC-1K
-  the references stay under 1.0 almost everywhere, so there it is level.
+  on held-out and fresh (each exceeds 1.0 on 2-13 % of points at its own rate; main 0-8 %,
+  openh264 32-44 % everywhere but VC-1K); on VC-1K the references stay under 1.0 almost
+  everywhere, so there it is level.
 - Whether this costs us BD was not measured here (0.6.1's points are not on the charts).
 
 ## Tables
