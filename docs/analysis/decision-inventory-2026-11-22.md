@@ -140,3 +140,29 @@ none was found. The generalisation options are proposals, each starting off. "me
   `merge_skipped`, `shape_gate`, `tt_margin`, `tail_satd`, `frame_period`, `key_rd_margin`,
   `key_rd_merge_margin` and `key_rd_gate`.
 - **G5, codec-local transform and skip gates (~20, per codec).**
+
+## Results, 2026-11-22 (nn-tools)
+
+**Method.** Each mechanism was tuned on real encodes (`nceval.tune search --window-frames 600`; the key studies also used `--second-key-share 5:150`), warm-started at the shipped point. The best trial-clip points were then held out: a long-window L3 at 1 key in 150 frames and at 1 key in 300 (`nceval.screen --levels final --final-frames`), with each share's CPU charged at the rung's front k.
+
+| mechanism | rung | trial clips | held out (mean of shares) | CPU 1/150, 1/300 | outcome |
+|---|---|---|---|---|---|
+| key RD search, cheap form | HEVC medium | t2 | -0.47 % [-0.82, -0.08] BETTER | Graviton +1.89 / +0.93; Zen 5 +2.67 / +1.95 | landed 35009d02a |
+| context-gate shift | HEVC slow | t4 | -0.13 % [-0.33, +0.15] BETTER (k 0.0697) | Graviton -3.28 / -2.67; Zen 5 -3.45 / -2.49 | landed fc351808e |
+| key RD search | VP9 medium | t7 | -0.09 % [-0.31, +0.04] | Graviton +6.60 / +2.22 | not landed: crosses 0 at a large key CPU |
+| split selector corrections (G1) | HEVC medium | t53 (-0.91 %) | -0.12 % [-0.32, +0.06], AMBIGUOUS at 1/300 | Graviton -0.61 / +0.53 | dropped |
+| post-trial stop | AV1 slow | t15 (-0.70 %) | +0.04 % [-0.30, +0.38] WORSE | Graviton -0.57 / -0.58 | rejected |
+| context-gate shift | AV1 slow | t36 (-0.64 %) | +0.09 % [-0.07, +0.23] AMBIGUOUS | Graviton -1.77 / -2.39 | not landed |
+| key-distance terms (v2) | HEVC medium vs head | t19 | +0.28 % [+0.06, +0.49] WORSE (1/150 +0.63 %) | Graviton -1.45 / -1.18; Zen 5 -1.77 / -1.50 | rejected |
+| key-distance terms (v2) | AV2 medium | t10 | -0.05 % [-0.19, +0.09] WORSE | Graviton +3.62 / +0.02; Zen 5 +4.60 / +0.25 | rejected |
+
+**Correction.** The commit messages of 35009d02a and fc351808e give their CPU as "Graviton 3/4 + Zen 5". That is wrong. `aws_cpu_ab`'s default targets are `graviton3,graviton4`, so those numbers are Graviton only. Zen 5 was measured afterwards and is in the table:
+- HEVC slow's saving holds.
+- HEVC medium's key search costs more on Zen 5. With equal Arm/x86 weight its held-out mean is about -0.35 %, still better.
+
+Always pass `--targets zen5,graviton3,graviton4`.
+
+**Lessons.**
+- 150-frame trial gains did not survive. AV1 medium G1 measured -1.55 % at 150 f, -0.34 % at 600 f, and held out lower still.
+- The tool's callgrind CPU estimate missed the key-frame cost at 1 key in 150: VP9 t7 and AV2 t10 measured +4 to +7 % there on rented cores.
+- `nceval.screen --preset` sets only k, not the rung's parameters. Pass the rung's preset file values to both arms; read them from the binary's own `presets/`.
