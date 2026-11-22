@@ -20,6 +20,7 @@ mod analysis_stats;
 pub use analysis_stats::{AnalysisBlock, AnalysisChanges, AnalysisSummary};
 
 pub mod av1_film_grain;
+#[allow(unsafe_code)]
 mod av1_forward;
 mod av1_intra;
 mod av1_inverse;

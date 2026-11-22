@@ -37,6 +37,8 @@
 //! saturated to 16 bits (8-bit residuals never reach the bound; `txfm`
 //! module "Ranges").
 
+use core::mem::MaybeUninit;
+
 use crate::av1_inverse::{Av1TxSize, Av1TxType, Kernel1d};
 use crate::simd::I32Lanes;
 use crate::txfm::{cospi, dct};
@@ -276,8 +278,12 @@ pub(crate) fn forward(
     let (vertical, horizontal) = kind.kernels();
     let two_to_one = width == 2 * height || height == 2 * width;
 
-    // Column outputs, row-major (`columns[r * width + c]`).
-    let mut columns = [0_i32; MAX_SIDE * MAX_SIDE];
+    // Column outputs, row-major (`columns[r * width + c]`), left
+    // uninitialised as the `txfm` drivers leave theirs: zeroing 16 KiB per
+    // call was a fifth of a key's instructions with rectangles on (memset,
+    // callgrind 2026-11-22); the column pass writes every one the row pass
+    // reads.
+    let mut columns = [MaybeUninit::<i32>::uninit(); MAX_SIDE * MAX_SIDE];
     let mut line = [0_i32; MAX_SIDE];
     let mut transformed = [0_i32; MAX_SIDE];
     for c in 0..width {
@@ -301,9 +307,14 @@ pub(crate) fn forward(
             c
         };
         for (r, &value) in transformed[..height].iter().enumerate() {
-            columns[r * width + column] = value.round_shift(mid_shift);
+            columns[r * width + column].write(value.round_shift(mid_shift));
         }
     }
+    // SAFETY: the column pass wrote all `width * height` leading entries
+    // (every column `c`, each row `r`), and `MaybeUninit<i32>` has the
+    // layout of `i32`.
+    let columns: &[i32] =
+        unsafe { core::slice::from_raw_parts(columns.as_ptr().cast(), width * height) };
 
     let coded_height = tx.coded_height();
     for r in 0..coded_height {
