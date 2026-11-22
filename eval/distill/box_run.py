@@ -70,10 +70,12 @@ def stage(directory: Path, codecs: list[str]) -> None:
                 (data / part.name / job.name).symlink_to(job)
 
 
-def job_command(codecs, contexts, models, ablation, threads) -> str:
+def job_command(codecs, contexts, models, ablation, threads, skip=()) -> str:
     runs = []
     for codec in codecs:
         for context in contexts:
+            if f"{codec}-{context}" in skip:
+                continue
             feat = f"{REMOTE}/feat-{codec}-{context}"
             out = f"{REMOTE}/out/{codec}-{context}"
             runs.append(
@@ -83,14 +85,17 @@ def job_command(codecs, contexts, models, ablation, threads) -> str:
                 f"--out {out}.json --models {models}{' --ablation' if ablation else ''}) "
                 f"> {out}.log 2>&1 &")
     threads = max(1, threads // max(1, len(runs)))
-    return (f"cd {REMOTE}/eval && mkdir -p {REMOTE}/out && export OMP_NUM_THREADS={threads} "
-            f"NC_DATA_ROOT={REMOTE} && {' '.join(runs)} wait; tail -n 40 {REMOTE}/out/*.log")
+    # Setup first, then the runs side by side: each `&` starts its own list, so a setup
+    # joined to the first run with `&&` would not hold for the others.
+    return (f"cd {REMOTE}/eval; mkdir -p {REMOTE}/out; export OMP_NUM_THREADS={threads} "
+            f"NC_DATA_ROOT={REMOTE}; {' '.join(runs)} wait; tail -n 40 {REMOTE}/out/*.log")
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--codecs", default="hevc,av1")
     p.add_argument("--contexts", default="twin,plain")
+    p.add_argument("--skip", default="", help="codec-context pairs to leave out (e.g. hevc-twin)")
     p.add_argument("--models", default="rule,trial_mlp,gbdt,wide_mlp")
     p.add_argument("--ablation", action="store_true")
     p.add_argument("--out", required=True, type=Path)
@@ -122,7 +127,7 @@ def run(box: Session, staged: Path, codecs: list[str], args) -> None:
     box.run_detached(SETUP, f"{REMOTE}/setup.log", timeout_minutes=20)
     with box.pulling(f"{REMOTE}/out", args.out, "distill-out"):
         box.run_detached(job_command(codecs, args.contexts.split(","), args.models,
-                                     args.ablation, args.threads),
+                                     args.ablation, args.threads, args.skip.split(",")),
                          f"{REMOTE}/run.log", timeout_minutes=args.lifetime - 25,
                          stall_minutes=60)
 
