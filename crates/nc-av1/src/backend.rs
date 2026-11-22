@@ -5308,10 +5308,8 @@ impl Av1Backend {
         let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
         let quantizer = self.plane_quantizer(plane, tx);
         let planned_min_level = self.planned_min_level(plane);
-        let trellis = self
-            .trellis_block(block, plane, prediction, true)
-            .filter(|_| tx.is_square());
-        // The trellis and the rate trim are square-transform tools.
+        let trellis = self.trellis_block(block, plane, prediction, true);
+        // The rate trim is a square-transform tool.
         let rd_trim = self.rd_trim_for(plane).filter(|_| tx.is_square());
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];

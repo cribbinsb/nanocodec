@@ -151,14 +151,6 @@ impl TxSize {
         1 << self.log2()
     }
 
-    /// The coefficient CDF set of a square transform (its `TX_SIZES`
-    /// index, equal to [`TxSize::context`]).
-    #[must_use]
-    pub fn index(self) -> usize {
-        debug_assert!(self.is_square(), "{self:?}: use context()");
-        self.context()
-    }
-
     /// Side length of a square transform's coded coefficient array: 64x64
     /// transforms code only their top-left 32x32 (libaom
     /// `av1_get_adjusted_tx_size`).

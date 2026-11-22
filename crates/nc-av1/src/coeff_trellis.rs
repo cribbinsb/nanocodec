@@ -174,7 +174,7 @@ impl<'a> RateModel<'a> {
         dc_negative: bool,
     ) -> Self {
         let mut counter = BitCounter::default();
-        let txs = tx.index();
+        let txs = tx.context();
         counter.add_q9(cdfs.txb_skip[txs][ctx.skip].cost_q9(0));
         if plane == PlaneType::Luma {
             cdfs.write_tx_type(&mut counter, tx, syntax);
@@ -196,14 +196,16 @@ impl<'a> RateModel<'a> {
     /// Coefficient index, row and column of scan position `scan_pos`.
     fn coordinates(&self, scan_pos: usize) -> (usize, usize, usize) {
         let pos = usize::from(self.scan[scan_pos]);
-        let row = pos & (self.tx.coded_size() - 1);
-        let col = pos >> self.tx.coded_log2();
+        // libaom layout: one column of the coded height after another.
+        let height_log2 = self.tx.coded_height_log2();
+        let row = pos & ((1 << height_log2) - 1);
+        let col = pos >> height_log2;
         (pos, row, col)
     }
 
     /// `coeff_br` symbols of `level` (> `NUM_BASE_LEVELS`), in 1/512 bit.
     fn range_cost_q9(&mut self, br_ctx: usize, level: u32) -> u32 {
-        let cdf = &mut self.cdfs.br[self.tx.index().min(3)][self.plane as usize][br_ctx];
+        let cdf = &mut self.cdfs.br[self.tx.context().min(3)][self.plane as usize][br_ctx];
         let base_range = level as i32 - 1 - NUM_BASE_LEVELS;
         let mut cost = 0;
         let mut idx = 0;
@@ -255,7 +257,7 @@ impl CoeffRateModel for RateModel<'_> {
         let bits = EOB_OFFSET_BITS[eob_pt];
         if bits > 0 {
             let top = ((eob - usize::from(EOB_GROUP_START[eob_pt])) >> (bits - 1)) & 1;
-            cost += self.cdfs.eob_extra[self.tx.index()][pt][eob_pt - 3].cost_q9(top);
+            cost += self.cdfs.eob_extra[self.tx.context()][pt][eob_pt - 3].cost_q9(top);
             cost += (bits - 1) * COST_UNITS_PER_BIT;
         }
         self.coded_block_bits + q9_to_bits(cost)
@@ -269,7 +271,7 @@ impl CoeffRateModel for RateModel<'_> {
         bits: &mut [f32],
     ) {
         let (pos, row, col) = self.coordinates(scan_pos);
-        let (txs, pt) = (self.tx.index(), self.plane as usize);
+        let (txs, pt) = (self.tx.context(), self.plane as usize);
         let last = state.diagonal == NO_DIAGONAL;
         // The contexts are shared by every candidate.
         let (base_ctx, br_sum) = if last {
@@ -312,7 +314,7 @@ impl CoeffRateModel for RateModel<'_> {
         let (pos, row, col) = self.coordinates(scan_pos);
         let (base_sum, _) = state.neighbour_sums(row, row + col);
         let ctx = base_context(pos, base_sum, self.nz_offsets[pos]);
-        let cost = self.cdfs.base[self.tx.index()][self.plane as usize][ctx].cost_q9(0);
+        let cost = self.cdfs.base[self.tx.context()][self.plane as usize][ctx].cost_q9(0);
         self.advance(state, scan_pos, 0);
         q9_to_bits(cost)
     }
@@ -331,7 +333,7 @@ impl CoeffRateModel for RateModel<'_> {
     }
 
     fn empty_rate(&mut self) -> f32 {
-        self.cdfs.txb_skip[self.tx.index()][self.ctx.skip].bits(1)
+        self.cdfs.txb_skip[self.tx.context()][self.ctx.skip].bits(1)
     }
 }
 
@@ -370,6 +372,14 @@ pub(crate) fn rate_trim(
 mod tests {
     use super::*;
 
+    /// The 2:1 rectangles (the coder's other shapes).
+    fn rectangles() -> Vec<TxSize> {
+        (2..=6_u8)
+            .flat_map(|w| [w + 1, w.wrapping_sub(1)].map(|h| TxSize::new(w, h)))
+            .flatten()
+            .collect()
+    }
+
     const SIZES: [TxSize; 5] = [
         TxSize::TX_4X4,
         TxSize::TX_8X8,
@@ -381,8 +391,8 @@ mod tests {
     /// The state is only exact if scans visit anti-diagonals in order.
     #[test]
     fn default_scans_visit_anti_diagonals_in_order() {
-        for tx in SIZES {
-            let n = tx.coded_size();
+        for tx in SIZES.into_iter().chain(rectangles()) {
+            let n = 1 << tx.coded_height_log2();
             let diagonals: Vec<usize> = scan(tx)
                 .iter()
                 .map(|&p| usize::from(p) % n + usize::from(p) / n)
@@ -399,9 +409,9 @@ mod tests {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
             seed >> 16
         };
-        for tx in SIZES {
+        for tx in SIZES.into_iter().chain(rectangles()) {
             for plane in [PlaneType::Luma, PlaneType::Chroma] {
-                let area = tx.coded_size() * tx.coded_size();
+                let area = tx.coded_area();
                 let mut levels = vec![0_i16; area];
                 for &p in &scan(tx)[..area.min(40)] {
                     let v = match next() % 8 {
