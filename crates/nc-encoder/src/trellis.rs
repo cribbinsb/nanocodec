@@ -233,6 +233,66 @@ pub trait CoeffRateModel {
     fn empty_rate(&mut self) -> f32;
 }
 
+/// A block whose only choice is one level of one (a "lone ±1": at scan
+/// position `pos` the candidates are 1 and 0, [`Candidates::around`]`(1, ..)`,
+/// and every other position of the block can only be zero), described by its
+/// distortions: of zero at each scan position (`zero_distortion`, one per
+/// position of the trellised slice, `pos` included) and of the level at `pos`.
+#[derive(Debug, Clone, Copy)]
+pub struct LoneLevel<'a> {
+    /// Scan position of the level.
+    pub pos: usize,
+    /// Distortion of a zero at each scan position, in sample-SSE units.
+    pub zero_distortion: &'a [f32],
+    /// Distortion of the level at `pos`.
+    pub level_distortion: f32,
+}
+
+/// Whether [`Trellis::quantize`] keeps the level of `block` (a block with
+/// that single choice): the same costs, summed in the same order, so the
+/// decision is the full search's bit for bit, at any `max_states`. The block
+/// either codes the level, ending at `pos` (its rate from `model`: the end of
+/// block, the level, the zeros below it, the final rate) or is empty.
+///
+/// Why: blocks the plain quantiser leaves with one ±1 are about half of the
+/// trellis calls on still and low-rate content (H.264: 35-50% on a videocall
+/// and a pan, 2026-11-22; HEVC and VVC 44-47%), and the search's candidate
+/// and survivor bookkeeping is most of their cost.
+pub fn lone_level_kept<M: CoeffRateModel>(
+    model: &mut M,
+    block: LoneLevel<'_>,
+    lambda: f32,
+) -> bool {
+    let LoneLevel {
+        pos,
+        zero_distortion,
+        level_distortion,
+    } = block;
+    let lambda = f64::from(lambda);
+    // The all-zero tail down to `pos`, accumulated in reverse scan order.
+    let mut tail = zero_distortion[pos + 1..]
+        .iter()
+        .rev()
+        .fold(0.0_f64, |t, &d| t + f64::from(d));
+    // The level starts the path at `pos` (`Trellis::price_tail`'s order).
+    let eob = model.eob_rate(pos);
+    let mut state = model.initial_state();
+    let mut rate = [0.0; 1];
+    model.last_level_rates(&state, pos, &[1], &mut rate);
+    let mut cost = tail + f64::from(level_distortion) + lambda * f64::from(rate[0] + eob);
+    tail += f64::from(zero_distortion[pos]);
+    model.advance(&mut state, pos, 1);
+    for (q, &d) in zero_distortion[..pos].iter().enumerate().rev() {
+        let d = f64::from(d);
+        cost += d + lambda * f64::from(model.zero_step(&mut state, q));
+        tail += d;
+    }
+    let cost = cost + lambda * f64::from(model.final_rate(&state));
+    let empty = tail + lambda * f64::from(model.empty_rate());
+    // The full search returns the empty block on a tie.
+    empty > cost
+}
+
 /// Marks a node that started at its own position (no earlier decision).
 const NO_PARENT: u32 = u32::MAX;
 
