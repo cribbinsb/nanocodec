@@ -898,18 +898,29 @@ impl ReconOutputs {
     }
 }
 
-/// Encode every input frame with backend `B` into `sink`.
-fn run<B: CodecBackend, S: FrameSink>(
+/// The encoder of `args` (rate control and, with `--label-dump`, the label
+/// dump on).
+fn start_encoder<B: CodecBackend>(
     args: &EncodeArgs,
     config: EncoderConfig,
-    mut sink: S,
-) -> Result<(), String> {
+) -> Result<(Encoder<B>, Option<LabelDump>), String> {
     let mut encoder = Encoder::<B>::new(config).map_err(|e| e.to_string())?;
     if let Some(rate_control) = args.rate_control {
         encoder
             .set_rate_control(rate_control)
             .map_err(|error| error.to_string())?;
     }
+    let labels = LabelDump::start(args.label_dump.as_deref(), &args.label_tools, &mut encoder)?;
+    Ok((encoder, labels))
+}
+
+/// Encode every input frame with backend `B` into `sink`.
+fn run<B: CodecBackend, S: FrameSink>(
+    args: &EncodeArgs,
+    config: EncoderConfig,
+    mut sink: S,
+) -> Result<(), String> {
+    let (mut encoder, labels) = start_encoder::<B>(args, config)?;
     let mut rate_log = args.rate_log.as_deref().map(stdio::create).transpose()?;
     if let Some(log) = &mut rate_log {
         writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames,width,height,budget_bits,predicted_bits,level_q,cadence_offset,static_fraction,excess_bits,debit_bits,capacity_bits,codings,encode_us,spatial_hint,temporal_hint,camera_motion,compensable").map_err(|error|error.to_string())?;
@@ -934,7 +945,6 @@ fn run<B: CodecBackend, S: FrameSink>(
         })
         .transpose()?;
     let mut recon_out = ReconOutputs::create(args)?;
-    let labels = LabelDump::start(&args.label_dump, &args.label_tools, &mut encoder)?;
     let mut telemetry = SpatialTelemetry::default();
     input.look_ahead_second(&mut encoder)?;
     let mut pending = PendingChanges::new(args);

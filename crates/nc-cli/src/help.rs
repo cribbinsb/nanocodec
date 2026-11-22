@@ -526,6 +526,7 @@ mod tests {
         include_str!("colour.rs"),
         include_str!("decode.rs"),
         include_str!("extract.rs"),
+        include_str!("label_dump.rs"),
         include_str!("session.rs"),
         include_str!("stat.rs"),
         include_str!("stdio.rs"),

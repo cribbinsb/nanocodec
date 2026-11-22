@@ -222,7 +222,7 @@ impl LabelDump {
     /// With `--label-dump DIR`: turn the encoder's labels on (with `tools`,
     /// timed by `clock`) and gather a shard for `DIR`.
     pub fn start<B: CodecBackend>(
-        dir: &Option<PathBuf>,
+        dir: Option<&Path>,
         tools: &[LabelTool],
         encoder: &mut Encoder<B>,
     ) -> Result<Option<Self>, String> {
