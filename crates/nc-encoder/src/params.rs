@@ -713,6 +713,8 @@ param_group! {
             "below this zero-vector SAD per pixel the full-pel search is the zero vector alone: higher is faster",
         skip_hme_sad_per_pixel: nc_analysis::motion::SKIP_HME_SAD_PER_PIXEL, [0.0, 8.0],
             "below this zero-vector SAD per pixel HME is skipped and the window centres on zero: higher is faster",
+        zero_gate_cell: 64.0, [0.0, 64.0],
+            "what the three zero-vector gates judge (`motion.rs` step 1): 64 the superblock's average zero-vector SAD per pixel, 8 or 16 its worst cell of that side, below 8 its worst 8x8 block among those pre-analysis' noise-relative test finds moving: the cells see a small mover the superblock average hides, at more motion search",
         // A disposable-frame lever (`nonbase.analysis.hme_from_seed` with
         // `decision.nonbase_disposable_only`): such a frame then builds no
         // pyramid either. Measured in docs/handoff/h264-faster.md.
@@ -964,6 +966,7 @@ impl AnalysisParams {
                 static_per_pixel: self.static_sad_per_pixel,
                 one_position_per_pixel: self.one_position_sad_per_pixel,
                 skip_hme_per_pixel: self.skip_hme_sad_per_pixel,
+                cell: nc_analysis::motion::GateCell::from_side(self.zero_gate_cell),
             },
         }
         .clamped()

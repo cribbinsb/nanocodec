@@ -15,6 +15,14 @@
 //!    Pre-analysis's static map is kept alongside SVT's 1-per-pixel test:
 //!    sensor noise alone often exceeds 1 per pixel on camera content, where
 //!    the noise-aware map still recognises still blocks.
+//!
+//!    With [`GateCell`] other than the SB (`analysis.zero_gate_cell`), an SB
+//!    whose average passes a gate is judged by its worst cell instead (the
+//!    zero-vector grid, which the static and one-position paths need anyway,
+//!    computed first), so a small mover on a still background is not averaged
+//!    away by the still area around it and one motion gets one verdict
+//!    whatever the SB size (scene-sanity 2026-11-22: 160 small movers over
+//!    still paving gave many movers the zero vector unsearched).
 //! 2. **Hierarchical search (HME)**: at quarter resolution the SB (16x16
 //!    there) is searched exhaustively over [`HME_RANGE_X`] x [`HME_RANGE_Y`]
 //!    (by default; [`SearchConfig`] can narrow it) around the centre, on
@@ -201,6 +209,8 @@ pub struct ZeroVectorGates {
     pub one_position_per_pixel: f32,
     /// Below this HME is skipped and the window centres on zero.
     pub skip_hme_per_pixel: f32,
+    /// What the thresholds judge: the SB average or its worst cell.
+    pub cell: GateCell,
 }
 
 impl Default for ZeroVectorGates {
@@ -209,6 +219,44 @@ impl Default for ZeroVectorGates {
             static_per_pixel: STATIC_SAD_PER_PIXEL,
             one_position_per_pixel: ONE_POSITION_SAD_PER_PIXEL,
             skip_hme_per_pixel: SKIP_HME_SAD_PER_PIXEL,
+            cell: GateCell::default(),
+        }
+    }
+}
+
+/// What the zero-vector gates judge (module doc, step 1). A cell's verdict
+/// does not depend on the SB size: an SB-wide average dilutes a small mover
+/// with the still area around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GateCell {
+    /// The SB's average zz SAD per pixel (SVT-AV1's 64x64 test).
+    #[default]
+    Superblock,
+    /// The worst 16x16 block's.
+    Block16,
+    /// The worst 8x8 block's.
+    Block8,
+    /// The worst 8x8 block's among those pre-analysis finds moving: its
+    /// noise-relative test (`preanalysis.rs`: the SAD against the difference
+    /// noise alone gives, each 4x4 quarter and chroma block on its own), so
+    /// camera noise does not read as motion and a small mover does; an SB
+    /// with no moving block is static.
+    Noise,
+}
+
+impl GateCell {
+    /// The cell for `analysis.zero_gate_cell`: a side of 8 or 16 samples,
+    /// 64 (or more) for the SB, below 8 the noise-relative blocks.
+    #[must_use]
+    pub fn from_side(side: f32) -> Self {
+        if side >= 64.0 {
+            Self::Superblock
+        } else if side >= 16.0 {
+            Self::Block16
+        } else if side >= 8.0 {
+            Self::Block8
+        } else {
+            Self::Noise
         }
     }
 }
@@ -293,6 +341,9 @@ pub struct SbStats {
     pub zz_sad: u32,
     /// Which search path the SB took.
     pub search: SbSearch,
+    /// The zz SAD per pixel the gates judged: the SB average, or its worst
+    /// cell's ([`GateCell`]).
+    pub gated_per_pixel: f32,
     /// Best total SAD at each block size [8x8, 16x16, 32x32, 64x64]: the
     /// sum over the SB of each block's own best SAD (SVT's `me_dist`).
     pub me_dist: [u32; 4],
@@ -615,11 +666,27 @@ impl SbSearchContext<'_, '_> {
         let per_pixel = zz_sad as f32 / (SB * SB) as f32;
 
         let gates = self.inputs.config.gates;
-        let (search, centre) = if per_pixel < gates.static_per_pixel || self.all_static() {
+        // Judged by its worst cell, an SB whose average passes a gate has its
+        // zero-vector grid first (the static and one-position paths reuse it).
+        let zero_grid = (gates.cell != GateCell::Superblock
+            && per_pixel < gates.skip_hme_per_pixel)
+            .then(|| self.zero_grid(&src, from_pre));
+        let (gated, still) = match &zero_grid {
+            Some(grid) => {
+                let worst = self.worst_cell_per_pixel(grid, gates.cell);
+                let noise_still = gates.cell != GateCell::Noise && self.all_static();
+                (worst, worst < gates.static_per_pixel || noise_still)
+            }
+            None => (
+                per_pixel,
+                per_pixel < gates.static_per_pixel || self.all_static(),
+            ),
+        };
+        let (search, centre) = if still {
             (SbSearch::Static, Mv::ZERO)
-        } else if per_pixel < gates.one_position_per_pixel {
+        } else if gated < gates.one_position_per_pixel {
             (SbSearch::OnePosition, Mv::ZERO)
-        } else if per_pixel < gates.skip_hme_per_pixel {
+        } else if gated < gates.skip_hme_per_pixel {
             (SbSearch::WindowAtZero, Mv::ZERO)
         } else {
             (SbSearch::Hierarchical, self.hme_or_seed(effort))
@@ -627,25 +694,53 @@ impl SbSearchContext<'_, '_> {
         effort.record_sb(search);
 
         let best = match search {
+            // One grid at zero: the SADs of the still blocks.
             SbSearch::Static | SbSearch::OnePosition => {
-                // One grid at zero: the SADs of the still blocks.
-                if from_pre {
-                    self.zero_grid_from_pre()
-                } else {
-                    let mut best = SbBest::default();
-                    self.evaluate(&src, Mv::ZERO, &self.visible(), &mut best);
-                    best
-                }
+                zero_grid.unwrap_or_else(|| self.zero_grid(&src, from_pre))
             }
             SbSearch::WindowAtZero | SbSearch::Hierarchical => self.full_pel(&src, centre, effort),
         };
         let stats = SbStats {
             zz_sad,
             search,
+            gated_per_pixel: gated,
             me_dist: best.me_dist(),
             cost_variance_8x8: best.cost_variance_8x8(),
         };
         (stats, centre, best)
+    }
+
+    /// The SB's zero-vector grid: from pre-analysis' 8x8 SADs, or measured.
+    fn zero_grid(&self, src: &PlaneView<'_>, from_pre: bool) -> SbBest {
+        if from_pre {
+            self.zero_grid_from_pre()
+        } else {
+            let mut grid = SbBest::default();
+            self.evaluate(src, Mv::ZERO, &self.visible(), &mut grid);
+            grid
+        }
+    }
+
+    /// The largest zz SAD per pixel of `grid`'s `cell` blocks (grid SADs are
+    /// full-scale: even-row grids double theirs); with [`GateCell::Noise`]
+    /// only of the 8x8 blocks pre-analysis finds moving (0 when none does).
+    fn worst_cell_per_pixel(&self, grid: &SbBest, cell: GateCell) -> f32 {
+        let per_pixel = |sad: u16, side: usize| f32::from(sad) / (side * side) as f32;
+        let largest = |sads: &[u16]| sads.iter().copied().max().unwrap_or(0);
+        match cell {
+            GateCell::Superblock => grid.0.sad(AT_64) as f32 / (SB * SB) as f32,
+            GateCell::Block16 => per_pixel(largest(&grid.0.small[AT_16..AT_32]), 2 * BLOCK),
+            GateCell::Block8 => per_pixel(largest(&grid.0.small[..AT_16]), BLOCK),
+            GateCell::Noise => {
+                let blocks = &self.inputs.pre.blocks;
+                let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
+                let moving = (0..AT_16).filter(|&i| {
+                    let (c, r) = (c0 + i % BLOCKS_PER_SB, r0 + i / BLOCKS_PER_SB);
+                    c < blocks.cols() && r < blocks.rows() && !blocks.get(c, r).is_static
+                });
+                per_pixel(moving.map(|i| grid.0.small[i]).max().unwrap_or(0), BLOCK)
+            }
+        }
     }
 
     /// Mask of the SB's 64 8x8 blocks inside the picture (`u16::MAX`) or

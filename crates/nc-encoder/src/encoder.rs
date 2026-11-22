@@ -4528,7 +4528,8 @@ fn configured_cadence<B: CodecBackend>(config: &EncoderConfig, backend: &B) -> Q
 
 /// The motion search's band evidence (`threshold_control.rs`, `adapt.motion`):
 /// each superblock that searched past the one-position exit `search` set is a
-/// run when its zero-vector SAD per sample was just above that exit, and a win
+/// run when the zero-vector SAD per sample the gates judged was just above that
+/// exit, and a win
 /// when its best 64x64 prediction saves at least [`MOTION_WIN_SHARE`] of the
 /// zero vector's SAD, which the exit would have kept.
 fn record_motion_evidence(
@@ -4536,7 +4537,6 @@ fn record_motion_evidence(
     search: &SearchConfig,
     evidence: &mut BandEvidence,
 ) {
-    let samples = (nc_analysis::motion::SB * nc_analysis::motion::SB) as f32;
     let threshold = search.gates.one_position_per_pixel;
     for stats in motion.sb.cells() {
         if matches!(stats.search, SbSearch::Static | SbSearch::OnePosition) {
@@ -4546,7 +4546,7 @@ fn record_motion_evidence(
         let best = stats.me_dist[ME_DIST_64X64] as f32;
         evidence.record_above(
             Tool::Motion,
-            zero / samples,
+            stats.gated_per_pixel,
             threshold,
             best < zero * (1.0 - MOTION_WIN_SHARE),
         );
