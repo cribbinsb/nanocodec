@@ -70,9 +70,24 @@ def stage(directory: Path, codecs: list[str]) -> None:
                 (data / part.name / job.name).symlink_to(job)
 
 
-def job_command(codecs, contexts, models, ablation, threads, skip=()) -> str:
+def deployable_runs(pairs: list[str]) -> list[str]:
+    """distill.deployable for each `codec:rung`, on the plain-context features."""
     runs = []
-    for codec in codecs:
+    for pair in pairs:
+        codec, rung = pair.split(":")
+        feat = f"{REMOTE}/feat-{codec}-plain"
+        out = f"{REMOTE}/out/tree-{codec}-{rung}"
+        runs.append(f"(test -d {feat} || ~/venv/bin/python -m distill.features --root "
+                    f"{REMOTE}/nn-data/v0 --codec {codec} --rungs {RUNGS[codec]} --context plain "
+                    f"--out {feat} --workers 24 > /dev/null; ~/venv/bin/python -m "
+                    f"distill.deployable --features {feat} --rung {rung} --out {out}.json) "
+                    f"> {out}.log 2>&1 &")
+    return runs
+
+
+def job_command(codecs, contexts, models, ablation, threads, skip=(), deployable=()) -> str:
+    runs = deployable_runs(list(deployable)) if deployable else []
+    for codec in codecs if not deployable else ():
         for context in contexts:
             if f"{codec}-{context}" in skip:
                 continue
@@ -96,6 +111,8 @@ def main() -> None:
     p.add_argument("--codecs", default="hevc,av1")
     p.add_argument("--contexts", default="twin,plain")
     p.add_argument("--skip", default="", help="codec-context pairs to leave out (e.g. hevc-twin)")
+    p.add_argument("--deployable", default="",
+                   help="instead of the study, fit distill.deployable for these codec:rung pairs")
     p.add_argument("--models", default="rule,trial_mlp,gbdt,wide_mlp")
     p.add_argument("--ablation", action="store_true")
     p.add_argument("--out", required=True, type=Path)
@@ -131,7 +148,8 @@ def run(box: Session, staged: Path, codecs: list[str], args) -> None:
     box.run_detached(SETUP, f"{REMOTE}/setup.log", timeout_minutes=20)
     with box.pulling(f"{REMOTE}/out", args.out, "distill-out"):
         box.run_detached(job_command(codecs, args.contexts.split(","), args.models,
-                                     args.ablation, args.threads, args.skip.split(",")),
+                                     args.ablation, args.threads, args.skip.split(","),
+                                     [d for d in args.deployable.split(",") if d]),
                          f"{REMOTE}/run.log", timeout_minutes=args.lifetime - 25,
                          stall_minutes=60)
 
