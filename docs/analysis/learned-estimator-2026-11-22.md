@@ -107,3 +107,39 @@ What would change this: per-candidate labels for mode decision's estimate stage 
 coefficient-price model. Neither is in v0.3. A dataset column for each candidate's estimate
 next to its coded parts would let the same study run where the estimate's spread may be
 smaller.
+
+## 5. At the encoder's cost limit (coordinator's request, 17:10)
+
+The coordinator asked for one encode test of the deployable correction. The model limit was
+64 trees of depth 4 (a few hundred cycles a node at medium) or a linear fit within a point.
+The VVC regret cut it cited (1.47 to 1.08-1.2) came from 400-tree, 63-leaf models, so it was
+first re-measured at that size, offline.
+
+Script: `eval/estimator/deployable.py`, with `--probe` for the wider input sets. It uses the
+same data and split as above, with the decision loss and one model shared by every codec.
+
+The inputs are integers the encoder computes exactly: trial bytes 0 and 3-10 (size and the
+SplitEvidence bytes, which do not depend on the margin or the choice), plus the leaf estimate
+per sample over lambda and lambda itself, as `log2_steps`.
+
+Held out, as agreement / regret %:
+
+| model | HEVC med twin | HEVC slow | AV1 med twin | AV1 slow | VVC med twin | VVC slow |
+|---|---|---|---|---|---|---|
+| today | .743/1.78 | .717/1.72 | .824/1.65 | .787/1.58 | .784/1.47 | .749/1.49 |
+| 64 trees of depth 4, planner bytes | .764/1.74 | .742/1.77 | .833/1.68 | .802/1.60 | .793/1.47 | .763/1.53 |
+| linear, planner bytes | .756/1.76 | .732/1.80 | .829/1.59 | .799/1.52 | .779/1.49 | .745/1.55 |
+| 64x4, superblock / pre-analysis / search stats | .759/1.76 | .735/1.86 | .832/1.68 | .799/1.61 | .780/1.51 | .751/1.60 |
+| 64x4, stats + planner bytes | .763/1.73 | .741/1.78 | .833/1.67 | .802/1.61 | .790/1.48 | .762/1.52 |
+| 64x4, stats + depth context | .767/1.70 | .740/1.72 | .837/1.54 | .808/1.43 | .796/1.45 | .762/1.48 |
+
+- **Under the cost limit the regret gain disappears.** Agreement still rises 1-2.5 points,
+  but regret moves -0.04 to +0.14 at VVC and HEVC, and VVC medium stays at 1.47.
+- **The only small model that cuts regret reads the depth context:** the final leaf sizes of
+  the left, above and co-located neighbours, which are coded context. It gains AV1 -7 % /
+  -9 % and HEVC medium -4 %, but only -1 % at VVC. Medium does not keep that depth map: it
+  exists only with `planner.rd_split_context`.
+- **Not wired.** With no offline regret gain at the allowed size for VVC / HEVC medium, the
+  encode A/B would test a regret-neutral model. The one candidate left is the depth-context
+  model at AV1 medium and slow. It needs the depth map kept at medium (its cost) and has not
+  been tried.

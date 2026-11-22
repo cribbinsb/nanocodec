@@ -148,13 +148,14 @@ def fit_correction(data: dict, train: np.ndarray, names: tuple[str, ...],
 
 class DecisionCorrection:
     """f fitted for the decision itself: a logistic model of "the leaf codes cheaper" whose
-    score starts at today's, `-k * log ratio` (k fitted alone first), boosted from zero with
-    each node weighted by what a wrong order there costs (|J leaf - J split| / lambda, in
-    bits). `predict` returns f in log-ratio units, so `x + f <= 0` keeps the leaf."""
+    score starts at today's, `-k * log ratio` (k fitted alone first), with a correction from
+    zero, each node weighted by what a wrong order there costs (|J leaf - J split| / lambda, in
+    bits). The correction is boosted trees (LightGBM, the box's venv; MIT licence) or, with
+    `linear`, an affine function of the inputs. `predict` returns f in log-ratio units, so
+    `x + f <= 0` keeps the leaf."""
 
-    def __init__(self, data: dict, train: np.ndarray, names: tuple[str, ...]):
-        import lightgbm  # the box's venv; MIT licence
-
+    def __init__(self, data: dict, train: np.ndarray, names: tuple[str, ...],
+                 trees: int = 400, depth: int = -1, linear: bool = False):
         f = data["features"]
         lab = data["label"]
         x = f[train, data["names"].index("est_log_ratio")].astype(np.float64)
@@ -162,12 +163,21 @@ class DecisionCorrection:
         gap = np.abs(lab["cost0"][train] - lab["cost1"][train]) / lab["lambda"][train]
         weight = np.minimum(gap, np.percentile(gap, 99.9))
         self.k = self._slope(x, leaf_wins, weight)
+        self.names = names
         self.col = [data["names"].index(n) for n in names]
-        self.model = lightgbm.LGBMClassifier(n_estimators=400, learning_rate=0.05, num_leaves=63,
+        inputs = f[train][:, self.col].astype(np.float64)
+        if linear:
+            self.model = None
+            self.weights = self._linear(inputs, leaf_wins, weight, -self.k * x)
+            return
+        import lightgbm
+
+        leaves = 2**depth if depth > 0 else 63
+        self.model = lightgbm.LGBMClassifier(n_estimators=trees, learning_rate=0.05,
+                                             num_leaves=leaves, max_depth=depth,
                                              min_child_samples=200, reg_lambda=1.0,
                                              subsample=0.5, subsample_freq=1, verbose=-1)
-        self.model.fit(f[train][:, self.col], leaf_wins, sample_weight=weight,
-                       init_score=-self.k * x)
+        self.model.fit(inputs, leaf_wins, sample_weight=weight, init_score=-self.k * x)
 
     @staticmethod
     def _slope(x: np.ndarray, y: np.ndarray, w: np.ndarray) -> float:
@@ -181,8 +191,37 @@ class DecisionCorrection:
 
         return float(minimize_scalar(loss, bounds=(0.05, 50), method="bounded").x)
 
+    @staticmethod
+    def _linear(z: np.ndarray, y: np.ndarray, w: np.ndarray, offset: np.ndarray) -> np.ndarray:
+        """Intercept and weights of the score's affine correction (raw input units)."""
+        from scipy.optimize import minimize
+
+        mean, std = z.mean(0), z.std(0) + 1e-9
+        zs = np.column_stack([np.ones(len(z)), (z - mean) / std])
+        sign = np.where(y > 0, 1.0, -1.0)
+
+        def loss(beta: np.ndarray) -> tuple[float, np.ndarray]:
+            score = sign * (offset + zs @ beta)
+            p = np.exp(-np.logaddexp(0, score))  # sigmoid(-score)
+            return float(np.sum(w * np.logaddexp(0, -score))), -(zs.T @ (w * p * sign))
+
+        beta = minimize(loss, np.zeros(zs.shape[1]), jac=True, method="L-BFGS-B").x
+        raw = beta[1:] / std
+        return np.concatenate([[beta[0] - np.sum(raw * mean)], raw])
+
+    def score(self, features: np.ndarray) -> np.ndarray:
+        z = features[:, self.col]
+        if self.model is None:
+            return self.weights[0] + z.astype(np.float64) @ self.weights[1:]
+        return self.model.predict(z, raw_score=True)
+
     def predict(self, features: np.ndarray) -> np.ndarray:
-        return -self.model.predict(features[:, self.col], raw_score=True) / self.k
+        return -self.score(features) / self.k
+
+    def coefficients(self) -> dict:
+        """The linear correction in log-ratio units: f = intercept + sum(w * input)."""
+        f = -self.weights / self.k
+        return {"intercept": float(f[0]), **{n: float(v) for n, v in zip(self.names, f[1:])}}
 
 
 def corrected(data: dict, model, names: tuple[str, ...], rows: np.ndarray) -> np.ndarray:
