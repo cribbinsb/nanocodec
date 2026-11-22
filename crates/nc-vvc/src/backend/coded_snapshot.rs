@@ -22,6 +22,7 @@
 
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::Block;
+use nc_encoder::trial_pixels::TrialPixels;
 
 use super::VvcBackend;
 use crate::coeff::BitCost;
@@ -34,7 +35,7 @@ use crate::syntax;
 #[derive(Debug, Default)]
 pub(super) struct CodedSnapshot {
     block: Option<Block>,
-    planes: [Vec<u8>; 3],
+    pixels: TrialPixels,
     grid: CuSnapshot,
     items: usize,
     /// The items recorded since the snapshot this one follows (a snapshot
@@ -99,14 +100,11 @@ impl VvcBackend {
         recon: &Picture,
         snapshot: &mut CodedSnapshot,
     ) {
-        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&mut snapshot.planes) {
-            let (x, y, w, h) = plane_rect(plane, block);
-            let view = recon.plane(plane).view();
-            saved.clear();
-            for row in 0..h {
-                saved.extend_from_slice(&view.row(y + row)[x..x + w]);
-            }
-        }
+        snapshot.pixels.save(
+            &self.dsp,
+            recon,
+            (block.x, block.y, block.width(), block.height()),
+        );
         self.motion.save_cu(block, &mut snapshot.grid);
         snapshot.block = Some(*block);
         snapshot.items = self.items.len();
@@ -130,14 +128,11 @@ impl VvcBackend {
         snapshot: &mut CodedSnapshot,
     ) {
         let block = before.block();
-        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&mut snapshot.planes) {
-            let (x, y, w, h) = plane_rect(plane, &block);
-            let view = recon.plane(plane).view();
-            saved.clear();
-            for row in 0..h {
-                saved.extend_from_slice(&view.row(y + row)[x..x + w]);
-            }
-        }
+        snapshot.pixels.save(
+            &self.dsp,
+            recon,
+            (block.x, block.y, block.width(), block.height()),
+        );
         self.motion
             .save_cu_after(&block, &before.grid, &mut snapshot.grid);
         snapshot.block = Some(block);
@@ -152,13 +147,11 @@ impl VvcBackend {
     /// Put back the coded state `snapshot` noted.
     pub(super) fn restore_coded(&mut self, recon: &mut Picture, snapshot: &mut CodedSnapshot) {
         let block = snapshot.block();
-        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&snapshot.planes) {
-            let (x, y, w, _) = plane_rect(plane, &block);
-            let mut view = recon.plane_mut(plane).view_mut();
-            for (row, samples) in saved.chunks_exact(w).enumerate() {
-                view.row_mut(y + row)[x..x + w].copy_from_slice(samples);
-            }
-        }
+        snapshot.pixels.restore(
+            &self.dsp,
+            recon,
+            (block.x, block.y, block.width(), block.height()),
+        );
         self.motion.restore_cu(&block, &snapshot.grid);
         self.items.truncate(snapshot.items);
         self.items.append(&mut snapshot.added_items);

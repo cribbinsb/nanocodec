@@ -23,6 +23,7 @@
 
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::Block;
+use nc_encoder::trial_pixels::TrialPixels;
 
 use super::{EarlyMergeHint, HevcBackend, Predictors, plane_rect};
 use crate::cabac::BinSink;
@@ -38,7 +39,7 @@ use crate::syntax::{
 #[derive(Debug, Default)]
 pub(super) struct CodedSnapshot {
     block: Option<Block>,
-    planes: [Vec<u8>; 3],
+    pixels: TrialPixels,
     cells: Vec<Cell>,
     items: usize,
     tus: usize,
@@ -77,14 +78,11 @@ impl CodedSnapshot {
 impl HevcBackend {
     /// Note the reconstruction and grid cells of `block` in `snapshot`.
     fn save_square(&self, block: &Block, recon: &Picture, snapshot: &mut CodedSnapshot) {
-        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&mut snapshot.planes) {
-            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
-            let view = recon.plane(plane).view();
-            saved.clear();
-            for row in 0..n {
-                saved.extend_from_slice(&view.row(y + row)[x..x + n]);
-            }
-        }
+        snapshot.pixels.save(
+            &self.dsp,
+            recon,
+            (block.x, block.y, block.width(), block.height()),
+        );
         self.grid.save_square(block, &mut snapshot.cells);
         snapshot.block = Some(*block);
         snapshot.next_cu = self.next_cu;
@@ -144,13 +142,11 @@ impl HevcBackend {
     /// Put back the coded state `snapshot` noted.
     pub(super) fn restore_coded(&mut self, recon: &mut Picture, snapshot: &CodedSnapshot) {
         let block = snapshot.block();
-        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&snapshot.planes) {
-            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
-            let mut view = recon.plane_mut(plane).view_mut();
-            for (row, samples) in saved.chunks_exact(n).enumerate() {
-                view.row_mut(y + row)[x..x + n].copy_from_slice(samples);
-            }
-        }
+        snapshot.pixels.restore(
+            &self.dsp,
+            recon,
+            (block.x, block.y, block.width(), block.height()),
+        );
         self.grid.restore_square(&block, &snapshot.cells);
         self.items.truncate(snapshot.items);
         self.items.extend_from_slice(&snapshot.added_items);

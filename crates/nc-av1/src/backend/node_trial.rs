@@ -40,6 +40,7 @@
 //! of the chroma λ scaling of the trellis) plus λ times the bits.
 
 use nc_common::{Picture, PlaneIndex};
+use nc_encoder::trial_pixels::TrialPixels;
 use nc_encoder::undo_journal::KeptRun;
 use nc_encoder::{Block, CodecBackend};
 
@@ -54,7 +55,7 @@ use crate::range_coder::{LiteralSlot, SymbolTail};
 #[derive(Debug, Default)]
 struct Snapshot {
     block: Option<Block>,
-    planes: [Vec<u8>; 3],
+    pixels: TrialPixels,
     cells: SavedCells,
     /// Coefficient contexts above and left, per plane.
     coeff_contexts: [Vec<u8>; 3],
@@ -124,14 +125,11 @@ impl Av1Backend {
     /// Note the coded state of `block` in `snapshot` (the symbol mark
     /// aside).
     fn save_node(&self, block: &Block, recon: &Picture, snapshot: &mut Snapshot) {
-        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&mut snapshot.planes) {
-            let (x, y, width, height) = plane_rect(plane, block);
-            let view = recon.plane(plane).view();
-            saved.clear();
-            for row in 0..height {
-                saved.extend_from_slice(&view.row(y + row)[x..x + width]);
-            }
-        }
+        snapshot.pixels.save(
+            &self.dsp,
+            recon,
+            (block.x, block.y, block.width(), block.height()),
+        );
         let (mi_col, mi_row) = (block.x >> MI_LOG2, block.y >> MI_LOG2);
         let size_mi = (block.width() >> MI_LOG2, block.height() >> MI_LOG2);
         self.grids
@@ -160,13 +158,11 @@ impl Av1Backend {
     /// Put back the coded state `snapshot` noted.
     fn restore_node(&mut self, recon: &mut Picture, snapshot: &Snapshot) {
         let block = snapshot.block();
-        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&snapshot.planes) {
-            let (x, y, width, _) = plane_rect(plane, &block);
-            let mut view = recon.plane_mut(plane).view_mut();
-            for (row, samples) in saved.chunks_exact(width).enumerate() {
-                view.row_mut(y + row)[x..x + width].copy_from_slice(samples);
-            }
-        }
+        snapshot.pixels.restore(
+            &self.dsp,
+            recon,
+            (block.x, block.y, block.width(), block.height()),
+        );
         let (mi_col, mi_row) = (block.x >> MI_LOG2, block.y >> MI_LOG2);
         let size_mi = (block.width() >> MI_LOG2, block.height() >> MI_LOG2);
         self.grids

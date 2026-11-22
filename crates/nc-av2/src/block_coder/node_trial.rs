@@ -44,6 +44,7 @@ use crate::delta_q::SuperblockQindex;
 use crate::entropy::{SymbolRun, Writer};
 use crate::partition::SavedPartitions;
 use nc_common::{Picture, PlaneIndex};
+use nc_encoder::trial_pixels::TrialPixels;
 
 /// A square node: top-left luma sample and side.
 type Node = ((usize, usize), usize);
@@ -52,7 +53,7 @@ type Node = ((usize, usize), usize);
 #[derive(Debug, Default)]
 struct Snapshot {
     node: Option<Node>,
-    planes: [Vec<u8>; 3],
+    pixels: TrialPixels,
     square: SavedSquare,
     partitions: SavedPartitions,
     superblock_qindex: SuperblockQindex,
@@ -129,15 +130,10 @@ fn start_mark(writer: &mut Writer) -> usize {
 impl BlockCoder {
     /// Note the coded state of `node` in `snapshot` (the marks aside).
     fn save_node(&self, node: Node, recon: &Picture, snapshot: &mut Snapshot, edge_mark: usize) {
-        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&mut snapshot.planes) {
-            let (x, y, n) = plane_square(plane, node);
-            let view = recon.plane(plane).view();
-            saved.clear();
-            for row in 0..n {
-                saved.extend_from_slice(&view.row(y + row)[x..x + n]);
-            }
-        }
         let ((x, y), size) = node;
+        snapshot
+            .pixels
+            .save(&self.quantizer.dsp, recon, (x, y, size, size));
         self.state
             .save_square((x, y), size, edge_mark, &mut snapshot.square);
         self.partitions
@@ -150,15 +146,10 @@ impl BlockCoder {
 
     /// Put back the coded state `snapshot` noted.
     fn restore_node(&mut self, recon: &mut Picture, snapshot: &Snapshot) {
-        let node = snapshot.node();
-        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&snapshot.planes) {
-            let (x, y, n) = plane_square(plane, node);
-            let mut view = recon.plane_mut(plane).view_mut();
-            for (row, samples) in saved.chunks_exact(n).enumerate() {
-                view.row_mut(y + row)[x..x + n].copy_from_slice(samples);
-            }
-        }
-        let ((x, y), size) = node;
+        let ((x, y), size) = snapshot.node();
+        snapshot
+            .pixels
+            .restore(&self.quantizer.dsp, recon, (x, y, size, size));
         self.state.restore_square((x, y), size, &snapshot.square);
         self.partitions
             .restore_square((x, y), size, &snapshot.partitions);

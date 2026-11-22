@@ -120,6 +120,7 @@ mod transplant;
 mod trellis;
 mod trial_gate;
 mod trial_inputs;
+pub mod trial_pixels;
 pub mod undo_journal;
 mod work_gate;
 mod zero_residual;
