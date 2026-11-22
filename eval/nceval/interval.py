@@ -12,6 +12,11 @@ Decision (owner, 2026-11-11; judged as a guideline):
   - L3 adopts when the interval favours the candidate: mean < 0 and the
     upper bound at most +ADOPT_UPPER_PCT; it rejects (WORSE) when the
     whole interval is above 0; otherwise AMBIGUOUS (not adopted).
+  - A level whose candidate and anchor code identical streams (every clip's J
+    delta 0, so the whole interval within IDENTICAL_PCT of 0) is NEUTRAL at
+    L3: it neither adopts nor rejects, and the decision falls to the other
+    measurement (`nceval.train`: a candidate that only changes periodic keys
+    leaves the 150-frame one-key L3 identical, coordinator 2026-11-22).
 Every level reports mean, interval and n, so "ambiguous at n=12" never
 reads as a false WORSE.
 """
@@ -31,7 +36,11 @@ STOP_LOWER_PCT = 0.5
 #: -0.00%, rounding) and the upper bound at most ADOPT_UPPER_PCT (percent J).
 ADOPT_UPPER_PCT = 0.3
 ADOPT_MIN_GAIN_PCT = 0.05
+#: An interval this close to 0 (percent J) on both sides is identical streams:
+#: the J deltas of identical points are 0 up to summation rounding (about 1e-14).
+IDENTICAL_PCT = 1e-9
 WORSE, BETTER, AMBIGUOUS, CONTINUE = "worse", "better", "ambiguous", "continue"
+NEUTRAL = "neutral"
 
 
 def clip_j(row: dict, dcpu_pct: float | None, k_cpu: float) -> float | None:
@@ -91,10 +100,19 @@ def resampling_groups(values: list[tuple[str, float]]) -> list[list[tuple[str, f
     return groups
 
 
+def identical(stats: dict) -> bool:
+    """Whether a level's interval is identical streams' (within IDENTICAL_PCT of 0)."""
+    return all(stats.get(key) is not None and abs(stats[key]) <= IDENTICAL_PCT
+               for key in ("mean", "lo", "hi"))
+
+
 def decide(stats: dict, final: bool) -> str:
-    """WORSE (stop), and at L3 BETTER or AMBIGUOUS; before L3 otherwise CONTINUE."""
+    """WORSE (stop), and at L3 BETTER, NEUTRAL (identical streams) or AMBIGUOUS;
+    before L3 otherwise CONTINUE."""
     if stats["mean"] is None:
         return AMBIGUOUS if final else CONTINUE
+    if identical(stats):
+        return NEUTRAL if final else CONTINUE
     if stats["lo"] > STOP_LOWER_PCT:
         return WORSE
     if not final:

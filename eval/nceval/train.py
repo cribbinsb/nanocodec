@@ -48,7 +48,8 @@ Each arm is two standard screens on the day's draw, run side by side:
                decided at the preset's k with a lone candidate's CPU (a bundle's CPU
                is not measured: judged on quality, measure it before landing).
 
-An arm passes when L3 is BETTER and the final check is not WORSE (a
+An arm passes when L3 is BETTER and the final check is not WORSE, or L3 is NEUTRAL
+(identical streams: the change touches only periodic keys) and the final check BETTER (a
 periodic-key pulse makes it WORSE). By default every screen runs on its own
 rented spot box (aws_measure.py: CPU scoring, cloud points kept in the cloud
 cache), all at once; --local runs them here through the slot engine.
@@ -670,8 +671,13 @@ def clip_js(result: dict, dcpu: float | None, k: float) -> dict[str, tuple[str, 
 
 
 def passes(entry: dict) -> bool:
-    return (level_of(entry[L3])["decision"] == interval.BETTER
-            and level_of(entry[FINAL_CHECK])["decision"] != interval.WORSE)
+    """L3 BETTER and the final check not WORSE; or, where L3's streams are identical
+    (NEUTRAL: the change touches only periodic keys, which the 150-frame one-key L3
+    does not have), the final check BETTER."""
+    l3, final = level_of(entry[L3])["decision"], level_of(entry[FINAL_CHECK])["decision"]
+    if l3 == interval.NEUTRAL:
+        return final == interval.BETTER
+    return l3 == interval.BETTER and final != interval.WORSE
 
 
 def failing(entry: dict) -> list[str]:

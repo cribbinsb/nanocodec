@@ -170,6 +170,18 @@ def test_a_passing_unit_is_marked_recorded_and_printed(world, capsys):
     assert {r["level"] for r in levers.load()} == {"L3"}
 
 
+def test_an_identical_l3_defers_to_a_better_final_check(world):
+    # A change only periodic keys see leaves the one-key L3 byte-identical
+    # (NEUTRAL): the final check at both key shares decides, and must be BETTER.
+    tmp_path, base = world
+    a = queue(tmp_path, "idea-a", {"a.x": 2.0})
+    passing = fake(lambda ideas: ("neutral", "better", [-0.5, -0.4, -0.6, -0.3], []))
+    assert train.run_unit([a], base, passing, cloud=True, rounds=3)["passed"]
+    b = queue(tmp_path, "idea-b", {"b.x": 2.0})
+    flat = fake(lambda ideas: ("neutral", "ambiguous", [-0.1, 0.1, 0.0, 0.0], []))
+    assert not train.run_unit([b], base, flat, cloud=True, rounds=3)["passed"]
+
+
 def test_local_failure_ejects_the_member_matching_the_failing_class(world, capsys):
     tmp_path, base = world
     a = queue(tmp_path, "idea-a", {"a.x": 2.0}, classes={"lowlight": 0.2})

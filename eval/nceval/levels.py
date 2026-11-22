@@ -154,7 +154,8 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
         if result["decision"] == interval.WORSE:
             break
     last = stages[-1]["decision"]
-    decision = last if last in (interval.WORSE, interval.BETTER, interval.AMBIGUOUS) else \
+    decision = last if last in (interval.WORSE, interval.BETTER, interval.AMBIGUOUS,
+                                interval.NEUTRAL) else \
         f"not adopted (stopped after {stages[-1]['stage']})"
     print(f"levels -> {decision.upper()}", flush=True)
     return {"clips": "adopt", "staged": True, "decision": decision, "levels": per_level,
