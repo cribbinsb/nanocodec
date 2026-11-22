@@ -21,11 +21,11 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     AngleDeltaSearch, Block, BlockDecision, CdefEffort, CodecBackend, ConfigError, EncoderConfig,
     FilterEffort, FlatGate, FramePlan, FrameReferences, FrameType, GateParams, IntraChoice,
-    IntraModeSet, LevelRateModel, LevelStats, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits,
-    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, SearchEvidence, SlotMask,
-    SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings, WorkGate, ZeroLimits,
-    copy_zero_vector_prediction, directions_by_orientation, residual_quantises_to_zero,
-    shortlist_intra, zero_vector_residual_is_zero,
+    IntraModeSet, LevelRateModel, LevelStats, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
+    PlaneZeroLimits, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, SearchEvidence,
+    ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings,
+    WorkGate, ZeroLimits, copy_zero_vector_prediction, directions_by_orientation,
+    residual_quantises_to_zero, shortlist_intra, zero_vector_residual_is_zero,
 };
 
 use crate::block_size::BlockSize as MiSize;
@@ -751,6 +751,10 @@ nc_encoder::param_group! {
             "key-frame intra luma transform type: 0 DCT_DCT, 1 the type the luma mode implies (AV1 Mode_To_Txfm) on transforms up to 16x16; the leaf search's transform axis (decision.intra_rd_transforms) tries the others",
         /// Off by default: measured in docs/analysis/key-frame-rdo-2026-11-21.md
         /// section 10.
+        /// Off by default: built 2026-11-22, docs/analysis/key-frame-rdo-2026-11-21.md
+        /// section 11.
+        key_rect_partitions: 0.0, [0.0, 1.0],
+            "key frames: 1 lets the RD partition search (planner.key_rd_shapes) code 16x16 to 64x64 nodes as two horizontal or vertical halves (AV1 PARTITION_HORZ / VERT)",
         keyframe_tx_type_search: 0.0, [0.0, 1.0],
             "key-frame intra luma transform type by estimated cost: 1 ranks the types up to 16x16 by a transform-domain RD estimate (forward, quantise, coefficient bits, remaining error) and codes the cheapest; the leaf search's transform axis then tries the next-ranked",
         keyframe_intra_rd_candidates: 3.0, [1.0, 16.0],
@@ -1106,6 +1110,39 @@ impl CodecBackend for Av1Backend {
     // edge; no temporal motion (`use_ref_frame_mvs` 0).
     const INTRA_REFRESH: bool = true;
     const NODE_TRIALS: bool = true;
+
+    const RECTANGULAR_LEAVES: bool = true;
+
+    /// Key frames' `PARTITION_HORZ` / `VERT` (`av1.key_rect_partitions`),
+    /// on nodes of 16x16 to 64x64 inside the picture: their halves are at
+    /// least 16x8, so no chroma block is below 4x4 (AV1's sub-8x8 chroma
+    /// sharing is not coded).
+    fn partition_shapes(&self, node: &Block) -> ShapeSet {
+        let applies = self.kind == FrameKind::Key
+            && self.params.key_rect_partitions >= 0.5
+            && self.random.is_none()
+            && (MIN_RECT_NODE_LOG2..=SUPERBLOCK_LOG2).contains(&node.log2_size())
+            && node.x + node.width() <= self.grids.width
+            && node.y + node.height() <= self.grids.height;
+        if applies {
+            ShapeSet::of(&[PartitionShape::Horizontal, PartitionShape::Vertical])
+        } else {
+            ShapeSet::EMPTY
+        }
+    }
+
+    fn shape_bits(&self, node: &Block, shape: PartitionShape) -> f32 {
+        match self.partition_symbol(node, shape_partition(shape)) {
+            PartitionSymbol::Full { ctx, .. } => {
+                self.cdfs.partition[ctx].bits(shape_partition(shape) as usize)
+            }
+            PartitionSymbol::Binary(_) | PartitionSymbol::Implied => 0.0,
+        }
+    }
+
+    fn write_shape(&mut self, node: &Block, shape: PartitionShape) {
+        self.write_partition_symbol(node, shape_partition(shape));
+    }
 
     /// The DC-aware intra test stays off for AV1: on VAL-150 (full gate) it
     /// loses VMAF v1 although PSNR gains. With every block also trying intra
@@ -2146,12 +2183,21 @@ impl CodecBackend for Av1Backend {
         if self.kind != FrameKind::Key || self.random.is_some() {
             return IntraChoice::default();
         }
+        let tx =
+            TxSize::new(block.log2_width, block.log2_height).expect("supported transform size");
+        if !tx.is_square() {
+            // A rectangle's luma mode has no ranking (its search is
+            // `choose_rect_key_intra_mode`'s); its transform types do.
+            return IntraChoice {
+                transform: (intra_luma_type_count(tx) - 1) as u8,
+                ..IntraChoice::default()
+            };
+        }
         let block_q_idx = self.block_qindex(decision.qp_offset);
         self.use_block_qindex(block_q_idx);
         let ranking = self.rank_key_luma(block, source, recon);
         let alternatives = ranking.len().saturating_sub(1).min(usize::from(u8::MAX)) as u8;
         self.scratch.key_luma_ranking = Some((*block, ranking));
-        let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
         IntraChoice {
             luma: alternatives,
             transform: (intra_luma_type_count(tx) - 1) as u8,
@@ -3536,7 +3582,7 @@ impl Av1Backend {
         rate: CoefficientRate,
     ) -> (f32, u32) {
         let n = tx.size();
-        let coded_area = tx.coded_size() * tx.coded_size();
+        let coded_area = tx.coded_area();
         let quantizer = self.plane_quantizer(plane, tx);
         let policy = self.forward_policy(false);
         let scratch = &mut self.scratch;
@@ -3641,7 +3687,7 @@ impl Av1Backend {
                     plane_type,
                     syntax,
                     ctx,
-                    &self.scratch.levels[plane][..tx.coded_size() * tx.coded_size()],
+                    &self.scratch.levels[plane][..tx.coded_area()],
                     residual.eob,
                 )
             };
@@ -3656,6 +3702,9 @@ impl Av1Backend {
         self.grids
             .mode_info
             .fill(block.y >> MI_LOG2, block.x >> MI_LOG2, info);
+        if !tx_split.split {
+            return;
+        }
         for &(dx, dy, tx_log2) in &tx_split.leaves(block.log2_size()) {
             if tx_log2 != block.log2_size() {
                 let leaf = ModeInfo {
@@ -3948,7 +3997,7 @@ impl Av1Backend {
         for (index, (dx, dy, log2)) in split.leaves(block.log2_size()).into_iter().enumerate() {
             let tx = TxSize::from_log2(log2).expect("supported transform size");
             let t = tx.size();
-            let coded_area = tx.coded_size() * tx.coded_size();
+            let coded_area = tx.coded_area();
             let (x, y) = ((block.x + dx) as isize, (block.y + dy) as isize);
             let size = BlockSize::new(t, t).expect("square transform size");
             let src = source
@@ -4116,7 +4165,7 @@ impl Av1Backend {
     fn write_luma_tree(&mut self, block: &Block, leaves: &[LumaLeaf]) {
         for leaf in leaves {
             let tx = TxSize::from_log2(leaf.log2).expect("supported transform size");
-            let coded_area = tx.coded_size() * tx.coded_size();
+            let coded_area = tx.coded_area();
             let units = tx.size() >> MI_LOG2;
             let span = ContextSpan {
                 x4: (block.x + leaf.dx) >> MI_LOG2,
@@ -4151,13 +4200,65 @@ impl Av1Backend {
         let filter_intra = self.filter_intra_enabled();
         match self.random.as_mut() {
             Some(random) => random.luma_intra(block.log2_size(), filter_intra),
+            None if self.kind == FrameKind::Key && block.log2_width != block.log2_height => {
+                self.choose_rect_key_intra_mode(block, source, recon)
+            }
             None if self.kind == FrameKind::Key => self.choose_key_intra_mode(block, source, recon),
             None => LumaIntra::DC,
         }
     }
 
+    /// The luma mode of a key-frame rectangle (`PARTITION_HORZ` / `VERT`
+    /// half): every mode at its nominal angle, predicted on the any-shape
+    /// path, by prediction SSE plus λ times the mode bits. Simpler than the
+    /// squares' search (no angle deltas, filter intra or transform-costed
+    /// candidates), whose estimates are written for squares.
+    fn choose_rect_key_intra_mode(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> LumaIntra {
+        let size = BlockSize::new(block.width(), block.height()).expect("an AV1 block size");
+        let lambda = self.lambda();
+        let edges = LumaIntra::block_edges(
+            recon.plane(PlaneIndex::Y),
+            (block.x, block.y),
+            (block.width(), block.height()),
+        );
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(
+                block.x as isize,
+                block.y as isize,
+                block.width(),
+                block.height(),
+            )
+            .expect("blocks lie inside the picture");
+        let mut best = (f32::INFINITY, LumaIntra::DC);
+        for mode in IntraMode::ALL {
+            let luma = LumaIntra::plain(mode);
+            let prediction = &mut self.scratch.luma_prediction[..block.width() * block.height()];
+            let mut dst = nc_common::PlaneViewMut::new(
+                prediction,
+                block.width(),
+                block.width(),
+                block.height(),
+            )
+            .expect("the scratch holds a block");
+            luma.predict_block(&self.dsp, &edges, &mut dst);
+            let sse = self.dsp.variance(size, &src, &dst.as_view()).sse as f32;
+            let cost = sse + lambda * self.key_mode_bits(block, luma);
+            if cost < best.0 {
+                best = (cost, luma);
+            }
+        }
+        best.1
+    }
+
     /// `CfL` for a block whose luma is reconstructed: key-frame intra blocks
-    /// where it pays, or random slopes in the syntax stress test.
+    /// where it pays, or random slopes in the syntax stress test. Not on
+    /// rectangles (their chroma is DC).
     fn choose_cfl(
         &mut self,
         block: &Block,
@@ -4168,6 +4269,8 @@ impl Av1Backend {
     ) -> Option<ChromaFromLuma> {
         if self.random.is_some() {
             self.random_cfl(block, intra, source, recon)
+        } else if block.log2_width != block.log2_height {
+            None
         } else {
             self.choose_key_cfl(block, mode, source, recon)
         }
@@ -4327,10 +4430,12 @@ impl Av1Backend {
         if self.kind != FrameKind::Key {
             return Av1TxType::DctDct;
         }
-        let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
+        let tx =
+            TxSize::new(block.log2_width, block.log2_height).expect("supported transform size");
         let mode_default = self.params.keyframe_mode_tx_type >= 0.5;
         let mut types = intra_luma_types(tx, luma.mode.symbol(), mode_default);
-        if types.len() > 1 && self.params.keyframe_tx_type_search >= 0.5 {
+        // The estimate is written for square transforms.
+        if types.len() > 1 && tx.is_square() && self.params.keyframe_tx_type_search >= 0.5 {
             types = match self.scratch.key_tx_ranking.take() {
                 Some((b, l, ranking)) if b == *block && l == luma => ranking,
                 _ => self.rank_key_tx_types(block, luma, &types, source, recon),
@@ -4359,7 +4464,7 @@ impl Av1Backend {
     ) -> Vec<Av1TxType> {
         let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
         let n = tx.size();
-        let coded_area = tx.coded_size() * tx.coded_size();
+        let coded_area = tx.coded_area();
         let size = BlockSize::new(n, n).expect("square AV1 block size");
         self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
         let pred = recon
@@ -4900,7 +5005,9 @@ impl Av1Backend {
     ) {
         let shift = usize::from(plane != PlaneIndex::Y);
         let (x, y) = (block.x >> shift, block.y >> shift);
-        let n = 1usize << (block.log2_size() - shift as u8);
+        // The side of a square block (rectangles are intra: the any-shape
+        // path below).
+        let n = block.width() >> shift;
         if plane == PlaneIndex::Y && self.cached_luma_stats(block, prediction).is_some() {
             let cached = PlaneView::new(&self.scratch.luma_prediction[..n * n], n, n, n)
                 .expect("cached prediction is tightly packed");
@@ -5655,7 +5762,7 @@ impl Av1Backend {
         let span = Self::plane_units(block, 0);
         let (above_ctx, left_ctx) = self.context_slices(0, span);
         let ctx = TxbContext::derive(PlaneType::Luma, true, above_ctx, left_ctx);
-        let levels = &self.scratch.levels[0][..tx.coded_size() * tx.coded_size()];
+        let levels = &self.scratch.levels[0][..tx.coded_area()];
         let coefficient_bits = distortion.coefficient_bits.unwrap_or_else(|| {
             if self.params.coeff_rate_linear >= 0.5 {
                 self.cdfs.coeff.eob_linear_bits(tx, ctx, luma.eob)
@@ -6308,6 +6415,20 @@ fn ref_count_contexts(above: Option<ModeInfo>, left: Option<ModeInfo>) -> (usize
 /// The `uv_mode` alphabet of a block: `CfL` is allowed for blocks up to
 /// 32x32 (AV1 §5.11.24 `is_cfl_allowed`). Returns the CDF index and the
 /// number of symbols.
+/// The AV1 partition of a rectangular shape (AV1 §6.10.4).
+fn shape_partition(shape: PartitionShape) -> Partition {
+    match shape {
+        PartitionShape::Horizontal => Partition::Horz,
+        PartitionShape::Vertical => Partition::Vert,
+        PartitionShape::HorizontalTriple | PartitionShape::VerticalTriple => {
+            unreachable!("AV1 declares only halves")
+        }
+    }
+}
+
+/// Smallest node (log2 side) that may split into halves on key frames.
+const MIN_RECT_NODE_LOG2: u8 = 4;
+
 /// Largest side (log2) of a block that may use chroma from luma.
 const CFL_MAX_LOG2: u8 = 5;
 

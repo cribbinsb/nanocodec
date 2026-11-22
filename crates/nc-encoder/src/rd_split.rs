@@ -204,7 +204,11 @@ impl RdSplit {
         (params.key_rd_split >= 0.5).then(|| Self {
             deeper: params.key_rd_deeper.round() as u8,
             shallower: params.key_rd_shallower.round() as u8,
-            shapes: ShapeReach::Planned,
+            shapes: if params.key_rd_shapes >= 0.5 {
+                ShapeReach::Leaves
+            } else {
+                ShapeReach::Planned
+            },
             shape_gate: 0.0,
             skip_exit: false,
             tt_margin: 0.0,
@@ -731,14 +735,21 @@ impl<B: CodecBackend> Encoder<B> {
             ShapeReach::PlannedLeaves => planned_leaf,
             ShapeReach::Leaves => leaf,
         };
-        // Rectangular leaves are inter syntax in every backend that has
-        // them (`CodecBackend::RECTANGULAR_LEAVES`).
-        if let Some(frame) = frame.filter(|_| shapes && B::RECTANGULAR_LEAVES) {
+        // The backend declares its rectangles (`CodecBackend::
+        // RECTANGULAR_LEAVES`); on inter frames the motion gate may keep
+        // them out, key frames (`planner.key_rd_shapes`) try them all.
+        if shapes && B::RECTANGULAR_LEAVES {
             for shape in self.legal_shapes(node).iter() {
                 let parts = shape.parts(node);
-                if rd.shape_gate <= 0.0
-                    || motion_separates(frame.motion, &parts[..shape.part_count()], rd.shape_gate)
-                {
+                let gated = frame.is_some_and(|frame| {
+                    rd.shape_gate > 0.0
+                        && !motion_separates(
+                            frame.motion,
+                            &parts[..shape.part_count()],
+                            rd.shape_gate,
+                        )
+                });
+                if !gated {
                     candidates.push(Candidate::Shape(shape));
                 }
             }

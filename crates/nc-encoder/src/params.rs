@@ -410,6 +410,10 @@ param_group! {
         /// docs/analysis/key-frame-rdo-2026-11-21.md.
         key_rd_split: 0.0, [0.0, 1.0],
             "key frames: 1 decides each node's partition by coding the leaf and the quad split near the key plan and keeping the cheaper coded one, 0 codes the planned partition: 1 is much slower on key frames only, better key partitions",
+        /// Off by default: AV1 key rectangles (`av1.key_rect_partitions`),
+        /// docs/analysis/key-frame-rdo-2026-11-21.md section 11.
+        key_rd_shapes: 0.0, [0.0, 1.0],
+            "key frames, with the key RD partition search on: 1 also tries the backend's rectangular partitions wherever a leaf is a candidate (each coded by coded cost)",
         key_rd_deeper: 1.0, [0.0, 3.0],
             "with the key-frame RD partition search on, quad splits are tried up to this many levels below the planned leaves (rounded): higher is slower, finer key partitions on offer",
         key_rd_shallower: 1.0, [0.0, 3.0],
