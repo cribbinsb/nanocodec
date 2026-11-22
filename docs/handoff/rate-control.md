@@ -65,6 +65,42 @@ section 6, the larger key recovers most of it.
 point (shipped 1.15-1.40 where it passed). No drift: the static clip (`pool_chad_4_109`) is 0.1-0.7
 dB PSNR-Y lower in every 150-frame segment; crowd and pan are identical, lowlight within +-0.2 dB.
 
+**Key RD search on the new base (landed 3ebca4466, medium).** `planner.key_rd_split` 1 behind the
+`planner.key_rd_margin` 1.1 gate, with `rate.key_level_finer` 2 (AV1, VVC 3), in AV1/HEVC/VVC/VP9/AV2
+DEFAULT_PARAMS; other rungs pin the search off. nceval.train against 64f412dc5, draw 2026-11-21, k 0.1,
+Zen 5 cycles +2.0..+3.9 % charged; L3 / final check: AV1 -0.37 / -0.35, HEVC -0.33 / -0.34, VVC -0.35 /
+-0.41, VP9 -0.10 / -0.64, AV2 -0.55 / -0.47 %, no guard.
+
+**Key size after the bundle (rc_oracle, medium, draw 2026-11-22; 150 f 24 clips / 600 f keys every 10 s
+6 clips; J % against cap 0.8):**
+
+| | cap 0.6 (150 / 600) | cap 1.0 (150 / 600) |
+|---|---|---|
+| AV1 | -0.02 / +0.76 | -0.31 / -0.38 |
+| HEVC | +0.02 / +0.41 | -0.44 / -1.19 |
+| VVC | +0.50 / +1.53 | -0.10 / -0.27 |
+| VP9 | +0.13 / +0.35 | +0.10 / -0.03 |
+| AV2 | +0.42 / +0.73 | +0.15 / -0.61 |
+| H.264 | +0.65 / +1.32 | +0.54 / -0.53 |
+
+- No point passes one buffer at cap 1.0 (VP9 at 0.8: one at 1.02). The re-code ceiling, not the cap,
+  holds the bound; before the bundle (draw 2026-11-21) AV1 at 1.0 had one point at 1.02.
+- `rate.key_level_finer` 0 / 2 / 4 / 6 is within +-0.1 % at 600 f in every codec, but not inert:
+  removing it changes `preset_identity`'s static_otw_homes390 at 1200 kbps with keys every 20 frames
+  in all five codecs (a short-GOP high-rate static key sits below the cap), so it stays.
+- Cap 1.0 on nceval.quick (L1 / probe, draw 2026-11-22): AV1 -0.06 / -0.85, HEVC -1.23 / -1.35, VVC
+  -0.35 / -0.55, VP9 +0.18 / -0.34, AV2 -0.14 / -0.58, H.264 -0.03 / -0.31; pulse -0.17..-0.24 dB.
+- Train (draw 2026-11-22, against a6a9688c0): cap 1.0 passes AV1 (L3 -0.07, final check -0.73) and
+  VP9 (-0.37 / -0.54); HEVC, VVC, AV2 are ambiguous at L3 (+0.30 / +0.04 / +0.01) with better final
+  checks (-0.52 / -0.53 / -0.85); H.264 is worse at L3 (+0.69, drone class +5.2) and better in the final
+  check (-0.85). The cap is one engine value without a codec reason to split it: it stays 0.8. The
+  larger key gains in long windows; the first key on drone clips pays.
+
+**Key tools adopted on the new base (69b1a05a4, b12904961):** AV1 medium `quant.trellis_key`; AV2
+medium key trellis with the 1/1 search at gate 1.2; slow key searches for AV1, AV2 and HEVC; VVC and
+AV2 slower with a 2/2 window at gate 1.5. Numbers in the commits; Zen 5 cycles +0.4..+5.4 % charged
+at k 0.1 (slower: k 0).
+
 **Streams changed (`preset_identity`, 355/387 identical; the tool's CBR points pass the old ceiling
 only on `static_otw_homes390`):** H.264 medium fast faster slow slower veryfast; HEVC medium slower;
 VVC medium slow; AV1 medium fast veryfast l2-fast l2-medium l3-fast l3-medium; VP9 medium fast faster
