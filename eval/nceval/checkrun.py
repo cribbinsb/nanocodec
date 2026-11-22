@@ -4,7 +4,7 @@ The three-stage checks (docs/PROCEDURES.md "Three-stage checks") judge a
 preset-level parameter set on one binary: the head build from the
 landed-commit cache (tools/dev/binary_for.sh), anchor = the preset as it is,
 candidate = the preset plus the change. This module holds what both stages
-need: that binary, the preset's values and CPU charge k, the combined CPU
+need: that binary, the preset's values and CPU charge k (its front slope), the combined CPU
 estimate, the stage plan's price, and a deadline that aborts a stage loudly
 instead of letting it hang.
 """
@@ -19,28 +19,21 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import jreal, levers, singlepoint
+from . import front_k, levers, singlepoint
 from .budget import MAX_MINUTES, estimate_minutes
 from .cbr import Family, clip_targets
 from .clips import Clip
 from .codecs import Codec
-from .encoders.nanocodec import MEDIUM, param_text, preset_values
+from .encoders.nanocodec import param_text, preset_values
 from .realuse import LADDER_KBPS, Runner, param_args
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_CACHE = REPO / "tools" / "dev" / "build_cache.py"
-#: The CPU charge k of each preset's J (PROCEDURES "Preset roles"): Default is the
-#: quality point (0.1), and so is Slow (its gated RD search was screened at the
-#: Default's k, docs/handoff/presets.md "The ladder"); Slower is judged on J at k 0
-#: inside its budget, every speed rung (fast, faster, veryfast) at the engine k
-#: (jreal.K_CPU, 0.6).
-PRESET_K = {MEDIUM: 0.1, "slow": 0.1, "slower": 0.0, "veryslow": 0.0}
-#: Exit status of a stage aborted by its deadline.
-DEADLINE_EXIT = 3
-
-
-def preset_k(preset: str) -> float:
-    return PRESET_K.get(preset, jreal.K_CPU)
+def preset_k(codec: str, preset: str, explicit: float | None = None) -> tuple[float, str]:
+    """The CPU charge k of a change at `codec`'s `preset` and its source: the rung's
+    front slope (nceval.front_k: accepted only if it improves the front, owner
+    2026-11-22), or an explicit --k, said loudly."""
+    return front_k.resolve(codec, preset, explicit)
 
 
 def landed_binary(commit: str = "HEAD") -> Path:

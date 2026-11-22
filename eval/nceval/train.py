@@ -252,8 +252,8 @@ def listing(args: argparse.Namespace) -> None:
              and (not args.codec or c.codec == args.codec)]
     targets = sorted({(c.codec, c.preset) for c in shown})
     for codec, preset in targets:
-        k = checkrun.preset_k(preset)
-        print(f"== {codec}@{preset} (k {k:g})")
+        k, source = checkrun.preset_k(codec, preset)
+        print(f"== {codec}@{preset} (k {k:.4g}: {source})")
         for candidate in sorted((c for c in shown if (c.codec, c.preset) == (codec, preset)),
                                 key=lambda c: (c.mechanism, c.stage1_j(k))):
             print("  " + describe(candidate, k))
@@ -404,6 +404,8 @@ class Base:
     commit: str
     presets: Path
     rotation: str
+    #: An explicit `train run --k`, in place of each rung's front slope (warned loudly).
+    k: float | None = None
 
 
 def screen_command(arm: Arm, base: Base, check: str, json_out: Path,
@@ -420,7 +422,7 @@ def screen_command(arm: Arm, base: Base, check: str, json_out: Path,
     if check == FINAL_CHECK:  # as levels.final_check: quality only, no CPU term
         command += ["--final-frames", str(levels.LONG_FRAMES)]
     else:
-        command += ["--k", f"{checkrun.preset_k(arm.preset):g}"]
+        command += ["--preset", arm.preset] if base.k is None else ["--k", f"{base.k:g}"]
         if arm.dcpu is not None:
             command += ["--dcpu", f"{arm.dcpu:.4f}"]
     return command
@@ -698,7 +700,8 @@ def record(arm: Arm, entry: dict, verdict: str, outcome: str | None) -> None:
 def commit_block(arm: Arm, entry: dict, base: Base, k: float, deferred: list) -> str:
     lines = [f"{arm.codec} {arm.preset}: " + ", ".join(sorted(arm.change)),
              "", f"Checked by nceval.train ({arm.role}, {arm.key}) against {base.commit[:12]} "
-                 f"on draw {base.rotation}, k {k:g}:"]
+                 f"on draw {base.rotation}, k {k:.4g} "
+                 f"({checkrun.preset_k(arm.codec, arm.preset, base.k)[1]}):"]
     for member in arm.members:
         lines.append(f"- {member.idea} ({member.mechanism}): "
                      f"{' '.join(checkrun.pairs(member.params))}; stage 1: "
@@ -848,9 +851,11 @@ class Unit:
     rivals: str = ""
 
 
-def prepare(group: list[Candidate], cloud: bool) -> list[Unit]:
-    """The group's bundle and, for each alternative, a unit of its own (rivals)."""
-    k = checkrun.preset_k(group[0].preset)
+def prepare(group: list[Candidate], cloud: bool, base: Base) -> list[Unit]:
+    """The group's bundle and, for each alternative, a unit of its own (rivals), at
+    the rung's CPU charge (its front slope, or the run's --k)."""
+    k, source = checkrun.preset_k(group[0].codec, group[0].preset, base.k)
+    print(f"{group[0].codec}@{group[0].preset}: k {k:.4g} ({source})", flush=True)
     members, alternatives = compose(group, k)
     rivals = min(c.id for c in group) if alternatives else ""
     for candidate in alternatives:
@@ -911,7 +916,7 @@ def settle(unit: Unit, found: dict | None, units_: list[Unit], everything: list,
 def run_unit(group: list[Candidate], base: Base, measure: Measure, cloud: bool,
              rounds: int) -> dict:
     """The group's outcome (with alternatives: the first unit's, the bundle's)."""
-    return run_units(prepare(group, cloud), base, measure, cloud, rounds)[0]
+    return run_units(prepare(group, cloud, base), base, measure, cloud, rounds)[0]
 
 
 @contextmanager
@@ -934,7 +939,7 @@ def target_units(codec: str, preset: str, base: Base, cloud: bool) -> list[Unit]
     print(f"== {codec}@{preset}: {len(queued)} candidate(s) in {len(groups)} independent "
           f"unit(s): " + "; ".join("+".join(f"{c.id}/{c.mechanism}" for c in g)
                                    for g in groups), flush=True)
-    return [unit for g in groups for unit in prepare(g, cloud)]
+    return [unit for g in groups for unit in prepare(g, cloud, base)]
 
 
 def targets_of(args: argparse.Namespace) -> list[tuple[str, str]]:
@@ -954,7 +959,7 @@ def run(args: argparse.Namespace, measure: Measure | None = None) -> list[dict]:
     binary = Path(args.binary).resolve() if args.binary else checkrun.landed_binary(args.base)
     from . import buildinfo
     base = Base(binary, buildinfo.info_of(binary).get("commit") or args.base,
-                checkrun.presets_beside(binary), pool.rotation_key(args.rotation))
+                checkrun.presets_beside(binary), pool.rotation_key(args.rotation), args.k)
     cloud = not args.local
     if measure is None:
         def measure(arms, base_):
@@ -1031,6 +1036,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--base", default="HEAD", help="commit of the base build (default HEAD)")
     r.add_argument("--binary", help="base build (default: the landed cache's --base)")
     r.add_argument("--rotation", help="pool rotation key (default: today, UTC)")
+    r.add_argument("--k", type=float,
+                   help="CPU charge for every target (default: each rung's front slope, "
+                        "nceval.front_k; an explicit k is warned about loudly)")
     r.add_argument("--budget", type=float, default=4.0, help="USD cap per box (aws_measure)")
     r.add_argument("--max-rounds", type=int, default=DEFAULT_ROUNDS, help="--local rounds")
     r.add_argument("--workers", type=int, default=DEFAULT_WORKERS)

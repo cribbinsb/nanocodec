@@ -164,7 +164,7 @@ def quick(args: argparse.Namespace) -> dict:
             **levers.pairs_to_dict(args.base_param)}
     change = levers.pairs_to_dict(args.param)
     checkrun.check_known(binary, args.codec, {**levers.pairs_to_dict(args.base_param), **change})
-    k = args.k if args.k is not None else checkrun.preset_k(args.preset)
+    k, k_source = checkrun.preset_k(args.codec, args.preset, args.k)
     dcpu = checkrun.combined_dcpu(args.dcpu, args.dcpu_jetson)
     anchor, test = checkrun.families(args.codec, binary, base, {**base, **change})
     draw = pool.draw(pool.load_pool(paths, levels.usable), pool.rotation_key(args.rotation),
@@ -178,8 +178,9 @@ def quick(args: argparse.Namespace) -> dict:
                             test_ladder=checkrun.single_rung(l1_clips)),
              checkrun.price(runners[1], anchor, test, probe, PROBE_FRAMES,
                             checkrun.rungs(PROBE_RUNGS), key_seconds=PROBE_KEY_SECONDS)]
-    print(f"quick {args.codec}@{args.preset} {' '.join(checkrun.pairs(change))} (k {k:g}, "
+    print(f"quick {args.codec}@{args.preset} {' '.join(checkrun.pairs(change))} (k {k:.4g}, "
           f"dCPU {dcpu if dcpu is not None else 'n/a'}), draw {draw.key}, build {binary}:\n"
+          f"  k     {k_source}\n"
           f"  L1     {len(l1_clips)} clips, {DEFAULT_FRAMES} f, single-point: "
           f"{costs[0][1]} new points\n"
           f"  probe  {len(probe)} clips ({', '.join(f'{c.name}/{c.content_class}' for c in probe)}),"
@@ -206,7 +207,8 @@ def quick(args: argparse.Namespace) -> dict:
     wall = time.monotonic() - started
     report = {"status": "done", "stage": "quick", "verdict": decision, "reasons": reasons,
               "codec": args.codec, "preset": args.preset, "params": change,
-              "binary": str(binary), "rotation": draw.key, "k": k, "dcpu": dcpu,
+              "binary": str(binary), "rotation": draw.key, "k": k, "k_source": k_source,
+              "dcpu": dcpu,
               "dcpu_x86": args.dcpu, "dcpu_jetson": args.dcpu_jetson, "l1": l1,
               "probe": {**probe_stats, "per_clip": rows}, "wall_seconds": round(wall),
               "screen": {"mode": "real", "codec": args.codec, "binary": str(binary),
@@ -226,6 +228,7 @@ def format_report(report: dict) -> str:
              f"{worst(l1['classes'])[0]} {worst(l1['classes'])[1]:+.2f}%",
              f"probe {interval.describe(probe)}; pulse {pulse}; worst class "
              f"{worst(probe['classes'])[0]} {worst(probe['classes'])[1]:+.2f}%",
+             f"k     {report['k']:.4g}: {report['k_source']}",
              f"quick -> {report['verdict']} ({report['wall_seconds'] / 60:.1f} min)"
              + (": " + "; ".join(report["reasons"]) if report["reasons"] else "")]
     return "\n".join(lines)
@@ -263,8 +266,8 @@ def main(argv: list[str] | None = None) -> None:
                    "candidate's rate settings): the change is judged on top of it")
     p.add_argument("--dcpu", type=float, help="x86 CPU change in %% (callgrind)")
     p.add_argument("--dcpu-jetson", type=float, help="Jetson CPU change in %% (cycles)")
-    p.add_argument("--k", type=float, help="CPU charge (default: the preset's, "
-                   "checkrun.PRESET_K)")
+    p.add_argument("--k", type=float, help="CPU charge (default: the rung's front slope, "
+                   "nceval.front_k; an explicit k is warned about loudly)")
     p.add_argument("--binary", help="build to measure (default: the landed cache's HEAD)")
     p.add_argument("--rotation", help="pool rotation key (default: today, UTC)")
     p.add_argument("--workers", type=int, default=DEFAULT_WORKERS)

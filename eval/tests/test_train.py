@@ -138,7 +138,7 @@ def test_alternatives_run_alone_and_only_the_best_net_j_passes(world, capsys):
         assert len(ideas) == 1, "alternatives must never be bundled"
         return ("better", "better", [-0.4] * 4 if "idea-a" in ideas else [-0.8] * 4, [])
     measure = fake(scenario)
-    outcomes = train.run_units(train.prepare([a, b], cloud=True), base, measure, cloud=True,
+    outcomes = train.run_units(train.prepare([a, b], cloud=True, base=base), base, measure, cloud=True,
                                rounds=3)
     status = {c.id: c.status for c in train.load_queue()}
     assert status == {a.id: train.QUEUED, b.id: train.PASSED}
@@ -226,6 +226,7 @@ def test_screen_commands_run_any_preset_as_params(world):
     assert fc[fc.index("--levels") + 1] == "final" and "--final-frames" in fc
     assert "--dcpu" not in fc and l3[l3.index("--dcpu") + 1] == "-1.0000"
     assert "a.x=2" in l3 and "quant.trellis=0" in l3 and "a.x=1" in l3  # test and anchor
+    assert l3[l3.index("--preset") + 1] == arm.preset and "--k" not in l3  # its front slope
 
 
 def test_a_rounds_screens_are_packed_and_one_targets_anchor_counted_once(world):
@@ -252,7 +253,7 @@ def test_a_failed_box_fails_only_its_units_after_one_retry(world, monkeypatch, c
     a = queue(tmp_path, "idea-a", {"a.x": 2.0}, mechanism="m1")
     b = queue(tmp_path, "idea-b", {"b.y": 1.0}, mechanism="m2")
     c = queue(tmp_path, "idea-c", {"c.z": 1.0}, mechanism="m3")
-    units_ = [u for g in train.units([a, b, c]) for u in train.prepare(g, cloud=True)]
+    units_ = [u for g in train.units([a, b, c]) for u in train.prepare(g, cloud=True, base=base)]
     arms = [arm for u in units_ for arm in u.arms]
     for arm in arms:
         train.freeze(arm, base.presets, tmp_path / "frozen")

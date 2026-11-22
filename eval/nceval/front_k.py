@@ -1,0 +1,213 @@
+"""The CPU charge k of a preset change: the slope of its codec's speed/quality front.
+
+A preset change is accepted if and only if it improves the Pareto front (owner,
+2026-11-22). The acceptance screens (nceval.quick, nceval.train, nceval.screen)
+judge J_real = quality + k * dCPU; a fixed k (0.1 at medium, 0.6 on the fast rungs)
+accepted CPU bought more dearly than the front between the rungs buys it (the
+2026-11-22 history frame: front J gap +1.0, speed 0.93x). So k at rung R is the
+front's own exchange rate around R, as `tune front` judges a between-rungs study
+(nceval.tune_pool.chord_of): moving along the front scores 0, below it negative.
+
+The slopes come from one history frame (tools/dev/history_chart.py: every shipped
+rung's BD-J against x264 and its c8a fps, on one basis), through each codec's own
+front (the frame's `codec_fronts`). For rung R:
+
+  * between two front points: the chord from the nearest slower to the nearest
+    faster front point (R itself excluded);
+  * at an end: the front's end chord on that side (R to its neighbour when R is on
+    the front, else the two front points nearest R).
+
+The chart's J is BD-rate against x264, a screen's J is BD-rate against the rung
+itself; a 1 % saving at the rung is (1 + J_R / 100) chart points, so
+k = -dJ_chart / ((1 + J_R / 100) * 100 * dln CPU), CPU = 1 / fps.
+
+The table is checked in (`TABLE`) and regenerated with each history frame
+(`python3 -m nceval.front_k generate`, also run by history_chart.py report) or
+preset change; every screen prints its source and date (`describe`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+from .encoders.nanocodec import MEDIUM
+
+REPO = Path(__file__).resolve().parents[2]
+TABLE = REPO / "eval" / "configs" / "front_k.json"
+HISTORY = REPO / "web" / "results" / "data" / "history.json"
+#: The k each rung used before front slopes (checkrun.PRESET_K then; reported only).
+FIXED_K_BEFORE = {MEDIUM: 0.1, "slow": 0.1, "slower": 0.0, "veryslow": 0.0}
+FIXED_K_SPEED_RUNGS = 0.6
+
+
+class NoSlope(SystemExit):
+    """The table has no slope for that rung: regenerate it, or give --k."""
+
+
+def chart_key(codec: str, rung: str) -> str:
+    """History's preset key: `hevc` for medium, `hevc@fast` otherwise."""
+    return codec if rung == MEDIUM else f"{codec}@{rung}"
+
+
+def rung_of(key: str) -> tuple[str, str]:
+    codec, _, rung = key.partition("@")
+    return codec, rung or MEDIUM
+
+
+def chord_k(slow: dict, fast: dict, j_rung: float) -> float:
+    """The chord's slope in screen units (J % at the rung per 1 % CPU); `slow` and
+    `fast` are {"j", "fps"}."""
+    dj = slow["j"] - fast["j"]
+    dln_cpu = math.log(fast["fps"] / slow["fps"])
+    return -dj / ((1 + j_rung / 100) * 100 * dln_cpu)
+
+
+def bracket(rung: str, points: dict[str, dict], front: list[str]) -> tuple[str, str]:
+    """The two front points whose chord prices `rung` (slower first; module doc)."""
+    fps = points[rung]["fps"]
+    others = sorted((p for p in front if p != rung), key=lambda p: points[p]["fps"])
+    slower = [p for p in others if points[p]["fps"] < fps]
+    faster = [p for p in others if points[p]["fps"] > fps]
+    on_front = rung in front
+    if slower and faster:
+        return slower[-1], faster[0]
+    if faster:
+        return (rung, faster[0]) if on_front else (faster[0], faster[1])
+    if slower:
+        return (slower[-1], rung) if on_front else (slower[-2], slower[-1])
+    raise NoSlope(f"{rung}: its codec's front has no other point")
+
+
+def one_sided(rung: str, points: dict[str, dict], front: list[str]) -> dict[str, float | None]:
+    """The chords from a front rung to its slower and faster neighbours (reported only)."""
+    if rung not in front:
+        return {"toward_slower": None, "toward_faster": None}
+    ordered = sorted(front, key=lambda p: points[p]["fps"])
+    i, j = ordered.index(rung), points[rung]["j"]
+    return {"toward_slower": chord_k(points[ordered[i - 1]], points[rung], j) if i else None,
+            "toward_faster": chord_k(points[rung], points[ordered[i + 1]], j)
+            if i + 1 < len(ordered) else None}
+
+
+def slopes(day: dict) -> dict[str, dict[str, dict]]:
+    """{codec: {rung: entry}} for every rung of a history day with J and fps."""
+    points = {k: {"j": v["j"], "fps": v["fps_x86"]} for k, v in day["values"].items()
+              if v.get("j") is not None and v.get("fps_x86")}
+    table: dict[str, dict[str, dict]] = {}
+    for key in sorted(points):
+        codec, rung = rung_of(key)
+        front = [p for p in day["codec_fronts"].get(codec, []) if p in points]
+        slow, fast = bracket(key, points, front)
+        table.setdefault(codec, {})[rung] = {
+            "k": round(chord_k(points[slow], points[fast], points[key]["j"]), 4),
+            "chord": [slow, fast], "on_front": key in front, "j": points[key]["j"],
+            "fps": points[key]["fps"],
+            **{side: None if v is None else round(v, 4)
+               for side, v in one_sided(key, points, front).items()}}
+    return table
+
+
+def generate(history: Path, day: str | None = None) -> dict:
+    record = json.loads(history.read_text())
+    days = record["days"] if day is None else [d for d in record["days"] if d["date"] == day]
+    if not days:
+        raise SystemExit(f"{history}: no day {day}")
+    try:
+        source = str(history.resolve().relative_to(REPO))
+    except ValueError:
+        source = str(history)
+    return generate_from(days[-1], source)
+
+
+def generate_from(chosen: dict, source: str) -> dict:
+    """The table of one history day (`source` names where it was read)."""
+    return {"source": source, "date": chosen["date"], "commit": chosen["commit"],
+            "basis": "BD-J vs x264 medium (28 held-out clips) and c8a fps of every shipped "
+                     "rung; k = -dJ / ((1 + J_rung/100) * 100 * dln CPU) on the codec's "
+                     "front (nceval.front_k)",
+            "rungs": slopes(chosen)}
+
+
+def load(path: Path = TABLE) -> dict:
+    if not path.is_file():
+        raise NoSlope(f"no front-slope table at {path}: python3 -m nceval.front_k generate")
+    return json.loads(path.read_text())
+
+
+def describe(table: dict) -> str:
+    return (f"front slopes of {table['date']} (build {table['commit']}, {table['source']}, "
+            f"{TABLE.relative_to(REPO)})")
+
+
+def rung_k(codec: str, rung: str, table: dict | None = None) -> tuple[float, str]:
+    """(k, its source) for a change at `codec`'s `rung`, from the checked-in table."""
+    table = table or load()
+    entry = table["rungs"].get(codec, {}).get(rung)
+    if entry is None:
+        raise NoSlope(f"{codec}@{rung}: not in {TABLE.relative_to(REPO)} ({describe(table)}); "
+                      f"regenerate it (python3 -m nceval.front_k generate) or give --k")
+    slow, fast = entry["chord"]
+    return entry["k"], f"front slope {slow} -> {fast}, {describe(table)}"
+
+
+def resolve(codec: str, rung: str | None, explicit: float | None) -> tuple[float, str]:
+    """The k a screen charges, and its source: an explicit --k (said loudly, as it is
+    not the front's), else the rung's front slope."""
+    if explicit is not None:
+        front = ""
+        if rung is not None:
+            try:
+                front = f"; the front slope at {codec}@{rung} is {rung_k(codec, rung)[0]:.4g}"
+            except NoSlope:
+                front = f"; {codec}@{rung} has no front slope"
+        print(f"!!! --k {explicit:g} overrides the front slope{front}: this verdict does not "
+              f"say whether the change improves the front", file=sys.stderr, flush=True)
+        return explicit, f"--k {explicit:g} (explicit, not the front slope)"
+    if rung is None:
+        raise NoSlope(f"no rung to price CPU at: give --preset RUNG (its front slope) or --k")
+    return rung_k(codec, rung)
+
+
+def fixed_k_before(rung: str) -> float:
+    return FIXED_K_BEFORE.get(rung, FIXED_K_SPEED_RUNGS)
+
+
+def show(table: dict) -> str:
+    lines = [describe(table),
+             f"{'codec':6} {'rung':9} {'J':>7} {'fps':>6} {'front k':>8} {'fixed k':>8} "
+             f"{'->slower':>8} {'->faster':>8}  chord"]
+    fmt = lambda v: f"{v:8.4f}" if v is not None else f"{'-':>8}"
+    for codec, rungs in table["rungs"].items():
+        for rung, e in sorted(rungs.items(), key=lambda r: r[1]["fps"]):
+            lines.append(f"{codec:6} {rung:9} {e['j']:+7.2f} {e['fps']:6.1f} {e['k']:8.4f} "
+                         f"{fixed_k_before(rung):8.2f} {fmt(e['toward_slower'])} "
+                         f"{fmt(e['toward_faster'])}  {' -> '.join(e['chord'])}"
+                         + ("" if e["on_front"] else "  (off the front)"))
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(prog="python3 -m nceval.front_k", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    g = sub.add_parser("generate", help=f"write {TABLE.relative_to(REPO)} from a history frame")
+    g.add_argument("--history", type=Path, default=HISTORY)
+    g.add_argument("--day", help="the frame's date (default: the last)")
+    g.add_argument("--out", type=Path, default=TABLE)
+    sub.add_parser("show", help="print the table against the fixed k used before")
+    args = p.parse_args(argv)
+    if args.command == "generate":
+        table = generate(args.history, args.day)
+        args.out.write_text(json.dumps(table, indent=1) + "\n")
+        print(f"wrote {args.out}")
+    else:
+        table = load()
+    print(show(table))
+
+
+if __name__ == "__main__":
+    main()

@@ -24,7 +24,8 @@ they were written (nanocodec.RUNG_RENAMES), so each series stays one ladder posi
           (TIMING_SESSIONS c8a.large sessions, one repeat).
   report  the stored frames plus the new one into web/results/data/history.json and
           docs/results/history-<last day>/ (history.json, README.md); `--out DIR` writes a
-          scratch copy instead. Fails when a point is missing, the basis would change, or
+          scratch copy instead; also regenerates the screens' front slopes (nceval.front_k,
+          eval/configs/front_k.json). Fails when a point is missing, the basis would change, or
           the references (recomputed from the store) differ from the stored ones.
   frames  PNG per day, GIF and MP4 from the page.
   add-day points, time, report and frames in order (each skips what is done).
@@ -58,7 +59,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from nceval import chart  # noqa: E402
+from nceval import chart, front_k  # noqa: E402
 from nceval.cbr import Family  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import load_paths  # noqa: E402
@@ -524,6 +525,9 @@ def report_cmd(args: argparse.Namespace) -> None:
     if not args.out:
         PAGE_DATA.write_text(text)
         stamp_page()
+        # the acceptance screens' CPU charge follows the page's newest front
+        front_k.TABLE.write_text(json.dumps(front_k.generate(PAGE_DATA), indent=1) + "\n")
+        print(f"front slopes -> {front_k.TABLE} (commit it with the frame)")
     print(f"history: {len(days)} frames, {args.day} new -> {out / 'history.json'}"
           + ("" if args.out else f", {PAGE_DATA}"))
 

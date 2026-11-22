@@ -1,0 +1,69 @@
+"""The CPU charge k of a preset change: its codec's front slope (nceval.front_k)."""
+import argparse
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nceval import checkrun, front_k, screen
+
+
+def day():
+    """A codec with four rungs on its front and one rung off it."""
+    values = {"x@slow": (-50.0, 50.0), "x": (-48.0, 100.0), "x@fast": (-44.0, 200.0),
+              "x@faster": (-40.0, 300.0), "x@slower": (-49.0, 40.0)}
+    return {"date": "2026-01-01", "commit": "abc",
+            "values": {k: {"j": j, "fps_x86": fps} for k, (j, fps) in values.items()},
+            "codec_fronts": {"x": ["x@slow", "x", "x@fast", "x@faster"]}}
+
+
+def test_a_chord_scores_zero_along_itself_in_the_rungs_own_units():
+    slow, fast = {"j": -50.0, "fps": 50.0}, {"j": -44.0, "fps": 200.0}
+    k = front_k.chord_k(slow, fast, -48.0)
+    # Moving from fast to slow: the chart gains 6 points, 6 / 0.52 % at a rung of J -48 %,
+    # for 100 ln 4 % more CPU.
+    assert k == pytest.approx(6 / 0.52 / (100 * math.log(4)))
+    assert -6 / 0.52 + k * 100 * math.log(4) == pytest.approx(0)
+
+
+def test_interior_rungs_take_their_neighbours_chord_and_ends_their_end_chord():
+    table = front_k.slopes(day())["x"]
+    assert table["medium"]["chord"] == ["x@slow", "x@fast"]
+    assert table["slow"]["chord"] == ["x@slow", "x"]
+    assert table["faster"]["chord"] == ["x@fast", "x@faster"]
+    # off the front and slowest: the front's slow end chord
+    assert table["slower"]["chord"] == ["x@slow", "x"] and not table["slower"]["on_front"]
+    assert table["medium"]["toward_slower"] == pytest.approx(
+        front_k.chord_k({"j": -50.0, "fps": 50.0}, {"j": -48.0, "fps": 100.0}, -48.0), abs=1e-4)
+
+
+def test_rung_k_names_its_source_and_a_missing_rung_fails_loudly():
+    table = front_k.generate_from(day(), "history.json")
+    k, source = front_k.rung_k("x", "medium", table)
+    assert k == table["rungs"]["x"]["medium"]["k"] and "2026-01-01" in source
+    with pytest.raises(front_k.NoSlope):
+        front_k.rung_k("x", "veryfast", table)
+
+
+def test_an_explicit_k_wins_and_is_warned_about(capsys):
+    k, source = front_k.resolve("h264", "medium", 0.6)
+    assert k == 0.6 and "explicit" in source
+    assert "!!!" in capsys.readouterr().err
+
+
+def test_the_checked_in_table_prices_every_shipped_rung_by_default():
+    for codec, rung in [("hevc", "medium"), ("av1", "fast"), ("vvc", "veryslow")]:
+        k, source = checkrun.preset_k(codec, rung)
+        assert k > 0 and "front slope" in source
+
+
+def test_the_screen_charges_cpu_only_with_a_rung_or_k():
+    args = lambda **kw: argparse.Namespace(**{"codec": "hevc", "preset": None, "k": None,
+                                              "dcpu": None, **kw})
+    assert screen.cpu_charge(args()) == (0.0, "no --dcpu: no CPU charge")
+    with pytest.raises(SystemExit):
+        screen.cpu_charge(args(dcpu=2.0))
+    assert screen.cpu_charge(args(dcpu=2.0, preset="medium")) == \
+        front_k.rung_k("hevc", "medium")

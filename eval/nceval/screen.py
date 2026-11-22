@@ -77,7 +77,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import buildinfo, cloud, levers, pool, tune
+from . import buildinfo, cloud, front_k, levers, pool, tune
 from .bdrate import bd_rate
 from .codecs import Codec
 from .config import load_paths
@@ -87,7 +87,6 @@ from .budget import (MAX_MINUTES, OverBudget, check as check_budget, estimate_mi
 from .cachefile import identity_cached, read_json
 from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, gate_arguments,
                          uniform_check)
-from .jreal import K_CPU
 from .stages import (ALL_FOUR, MARGIN_SIGMAS, METRICS, PART_FILL, STAGES, VAL_STAGES, Stage,
                      balanced_parts, cache_root, calibrated_plan, decide, history_path)
 from .sweep import payload_bytes
@@ -403,6 +402,17 @@ def pool_levels(spec: str) -> tuple[str, ...]:
     return tuple(level for level in pool.LEVELS if level in wanted)
 
 
+def cpu_charge(args: argparse.Namespace) -> tuple[float, str]:
+    """The CPU weight k and its source: without --dcpu none is charged; else --k, or
+    --preset's front slope."""
+    if args.dcpu is None:
+        return args.k or 0.0, "no --dcpu: no CPU charge"
+    if args.k is None and args.preset is None:
+        raise SystemExit("--dcpu needs --preset RUNG (its front slope prices the CPU) "
+                         "or an explicit --k")
+    return front_k.resolve(args.codec, args.preset, args.k)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="python3 -m nceval.screen", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -455,14 +465,18 @@ def main() -> None:
     p.add_argument("--dcpu", type=float,
                    help="real mode: the candidate's CPU change in %% (callgrind), folded "
                         "into J_real as k * dCPU")
-    p.add_argument("--k", type=float, default=K_CPU,
-                   help=f"real mode: the CPU weight k of J_real (default {K_CPU}, Fast and "
-                        "engine changes; 0.1 for Default quality arms, PROCEDURES "
-                        "\"Preset roles\")")
+    p.add_argument("--preset",
+                   help="real mode: the rung the change is for; its front slope (nceval.front_k) "
+                        "is the CPU weight k of J_real")
+    p.add_argument("--k", type=float,
+                   help="real mode: an explicit CPU weight k of J_real in place of the rung's "
+                        "front slope (warned about loudly)")
     p.add_argument("--expect-commit",
                    help="fail at once unless --binary was built from this commit "
                         f"(also ${buildinfo.EXPECT_ENV}; nceval.buildinfo)")
     args = p.parse_args()
+    args.k, args.k_source = cpu_charge(args)
+    print(f"k {args.k:.4g}: {args.k_source}", flush=True)
     if args.mode == "real" and not cloud.runs_here(args.local):
         cloud.offload("nceval.screen", sys.argv[1:], args.json, cloud.default_json("screen"))
     builds = {"candidate": buildinfo.check(Path(args.binary), "candidate", args.expect_commit)}
@@ -486,7 +500,7 @@ def main() -> None:
     except BaseException as error:
         write({"status": "error", "reason": f"{type(error).__name__}: {error}"})
         raise
-    write({"status": "done", **result, "build_info": builds})
+    write({"status": "done", **result, "k_source": args.k_source, "build_info": builds})
     levers.record(levers.screen_rows({**result, "build_info": builds},
                                      args.json or "nceval.screen"), "nceval.screen")
 
