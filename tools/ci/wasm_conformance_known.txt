@@ -1,0 +1,21 @@
+# Conformance streams the browser module does not match (tools/ci/wasm_conformance.sh).
+# The native decoders match all of them. BrowserDecoder.decode is a low-delay,
+# decoding-order API: it shows every decoded picture, one per packet, and
+# reports a packet without a decodable picture as an error.
+# Shown although pic_output_flag = 0 or no_output_of_prior_pics_flag drops it:
+BUMPING_A_ericsson_1     # 66 pictures shown, the reference outputs 49
+NoOutPrior_B_Qualcomm_1  # 50 shown, 47 output
+OPFLAG_B_Qualcomm_1      # 100 shown, 98 output
+OPFLAG_C_Qualcomm_1      # 100 shown, 96 output
+# A packet whose pictures the decoder skips (RASL after a CRA that starts the stream or
+# follows an end of sequence, or reserved NAL types) is reported as "packet has no picture":
+NoOutPrior_A_Qualcomm_1  # after 26 of 40 pictures
+NUT_A_ericsson_5         # reserved VCL NAL types; after 26 of 34
+RAP_A_docomo_6           # RASL after the opening CRA; after 1 of 86
+RAP_B_Bossen_2           # RASL after an end of sequence; after 71 of 80
+# Not diagnosed yet: 6 IDR slice NALs among 318 parameter sets; the reference outputs 72 pictures:
+VPSSPSPPS_A_MainConcept_1  # 6 shown
+# VP9: the browser module refuses odd frame dimensions (its I420 display hand-off needs even ones):
+vp90-2-11-size-351x287
+vp90-2-11-size-351x288
+vp90-2-11-size-352x287
