@@ -66,7 +66,7 @@ ratios mean anything)
 | RDOQ off | +1.4 | | trellis (`quant.trellis`; faster: off) |
 | LM chroma (CCLM) off | +0.9 | | **lack** |
 | dual tree (keys) off | +0.9 | | **lack** |
-| sign hiding off | +0.8 | | have? (trellis replaces it) |
+| sign hiding off | +0.8 | | have (SPS sign hiding on) |
 | CC-ALF off | +0.5 | | **lack** (luma ALF + APS have) |
 | ALF + CC-ALF off | -0.3 (PSNR +2.4, VMAF -5.4) | 0.75x | have luma ALF |
 | MTT depth 2 (P) on | **-8.2** | 4.8x | `vvc.mtt` 0 (measured +4.6 for us, 2026-11-20) |
