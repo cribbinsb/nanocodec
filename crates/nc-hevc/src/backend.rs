@@ -193,7 +193,7 @@ struct PlaneQuantization {
 struct TransformQuantization {
     quantizer: HevcQuantizer,
     zero_limit: u64,
-    pre_transform_zero_limit: u64,
+    pre_transform_sad_limit: u32,
     column_zero_limit: u32,
     /// Smallest level kept: 1 normally; past QP 51 the smallest level a
     /// quantiser at the planned step (`headroom_step` times the coded one,
@@ -253,11 +253,14 @@ impl FrameQuantization {
                             column_zero_limit: (zero_limit as f32 * column_zero_scale) as u32,
                             quantizer: HevcQuantizer::with_rounding(qp as u8, log2, rounding),
                             zero_limit,
-                            pre_transform_zero_limit: if intra == 0 {
-                                (zero_limit as f64 * f64::from(pre_transform_zero_scale)) as u64
-                            } else {
-                                zero_limit
-                            },
+                            pre_transform_sad_limit: crate::transform::forward_zero_sad_limit(
+                                log2,
+                                if intra == 0 {
+                                    (zero_limit as f64 * f64::from(pre_transform_zero_scale)) as u64
+                                } else {
+                                    zero_limit
+                                },
+                            ),
                         }
                     })
                 }),
@@ -2618,7 +2621,7 @@ impl HevcBackend {
         // over natural TRAIN; these are joint, not isolated, threshold results.
         // See docs/handoff/overnight.md (control-fulltrain).
         let abs_sum = self.dsp.sad(size, &src_block, &pred_block);
-        if forward_bound(log2, u64::from(abs_sum)) <= quantization.pre_transform_zero_limit {
+        if abs_sum < quantization.pre_transform_sad_limit {
             if predicted != Predicted::InterInPlace {
                 let mut out = recon.plane_mut(plane).view_mut();
                 copy_square(&mut out, (x, y), n, pred, pred_stride);
@@ -3217,18 +3220,31 @@ mod frame_quantization_tests {
                 let scaled = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, scale, 1.0);
                 for (a, b) in exact.planes.iter().zip(&scaled.planes) {
                     for intra in 0..2 {
-                        for (x, y) in a.transforms[intra].iter().zip(&b.transforms[intra]) {
+                        for (index, (x, y)) in a.transforms[intra]
+                            .iter()
+                            .zip(&b.transforms[intra])
+                            .enumerate()
+                        {
                             assert_eq!(x.zero_limit, y.zero_limit);
                             assert_eq!(x.column_zero_limit, y.column_zero_limit);
                             assert_eq!(x.quantizer, y.quantizer);
-                            assert_eq!(x.pre_transform_zero_limit, x.zero_limit);
-                            if intra == 1 {
-                                assert_eq!(x.pre_transform_zero_limit, y.pre_transform_zero_limit);
+                            let log2 = index as u8 + 2;
+                            let limit = if intra == 1 {
+                                x.zero_limit
                             } else {
-                                assert_eq!(
-                                    y.pre_transform_zero_limit,
-                                    (x.zero_limit as f64 * f64::from(scale)) as u64
-                                );
+                                (x.zero_limit as f64 * f64::from(scale)) as u64
+                            };
+                            for (threshold, limit) in [
+                                (x.pre_transform_sad_limit, x.zero_limit),
+                                (y.pre_transform_sad_limit, limit),
+                            ] {
+                                for sad in [0, threshold.saturating_sub(1), threshold] {
+                                    assert_eq!(
+                                        sad < threshold,
+                                        crate::transform::forward_bound(log2, u64::from(sad))
+                                            <= limit,
+                                    );
+                                }
                             }
                         }
                     }

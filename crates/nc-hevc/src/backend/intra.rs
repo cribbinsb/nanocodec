@@ -748,15 +748,18 @@ impl HevcBackend {
         // smaller transforms predicted from nearer samples.
         let try_split = tree.try_splits
             && flag_present
-            && self.residual_spread(
-                &source
-                    .plane(PlaneIndex::Y)
-                    .view()
-                    .sub_view(node.x, node.y, n, n)
-                    .expect("block inside the picture"),
-                &PlaneView::new(&pred, n, n, n).expect("prediction covers the block"),
-                n,
-            ) >= self.tools.intra_tu_split_spread;
+            && self
+                .residual_spread(
+                    &source
+                        .plane(PlaneIndex::Y)
+                        .view()
+                        .sub_view(node.x, node.y, n, n)
+                        .expect("block inside the picture"),
+                    &PlaneView::new(&pred, n, n, n).expect("prediction covers the block"),
+                    n,
+                )
+                .0
+                >= self.tools.intra_tu_split_spread;
         let residual = self.code_residual(
             PlaneIndex::Y,
             node.x,

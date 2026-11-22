@@ -21,7 +21,6 @@ use super::{HevcBackend, Scratch, transform_units};
 use crate::headers::LOG2_MIN_CB;
 use crate::predict::{self, ModeCode};
 use crate::scan::{ScanKind, coded_sub_blocks};
-use crate::transform::forward_bound;
 
 /// The forward transform's coefficients are `2^(7 − log2 n)` times the
 /// orthonormal ones (HM scaling, 8-bit: `15 − BitDepth − log2 n`).
@@ -84,7 +83,7 @@ impl HevcBackend {
     /// coefficients (`Σ (c − c′)²` scaled back to samples by the forward
     /// transform's gain): HEVC's DCT is orthogonal to within rounding, and
     /// this saves the inverse transform. An inter residual the SAD bound
-    /// proves zero (`pre_transform_zero_limit`, as `code_residual`) is not
+    /// proves zero (`pre_transform_sad_limit`, as `code_residual`) is not
     /// transformed.
     pub(super) fn luma_residual_cost(
         &self,
@@ -109,9 +108,7 @@ impl HevcBackend {
         } = &mut *scratch;
         let area = n * n;
         let abs_sum = self.dsp.residual_sad(size, src, pred, &mut residual[..], n);
-        if mode.is_none()
-            && forward_bound(log2, u64::from(abs_sum)) <= quantization.pre_transform_zero_limit
-        {
+        if mode.is_none() && abs_sum < quantization.pre_transform_sad_limit {
             return LumaCost {
                 distortion: residual[..area]
                     .iter()
