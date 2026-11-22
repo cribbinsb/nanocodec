@@ -906,10 +906,11 @@ impl CodecBackend for Av2Backend {
         ("planner.split_selector_scale", 0.5),
         ("av2.lambda_per_step_squared", 0.125),
         ("av2.chroma_delta_q_coarse", -12.0),
-        // Trellis quantisation on key frames, only with the key search below
-        // (alone it cost +0.55 % J at 150 f and overflowed once at 600 f,
-        // intra-cheap 2026-11-21).
-        ("quant.trellis_key", 1.0),
+        // No key-frame trellis at medium: 69b1a05a4 adopted it only together
+        // with the key-frame RD search, reverted 2026-11-22, and alone it cost
+        // +0.55 % J at 150 f and overflowed once at 600 f (intra-cheap
+        // 2026-11-21). Slow keeps it with its search.
+        ("quant.trellis_key", 0.0),
         ("rate.first_key_boost_scale", 3.0),
         // Start-up QP cadence (period 8, base frames 5 QP finer before AV2's
         // 0.7 cadence scale, for the first 100 frames after a key) and the
@@ -1033,24 +1034,14 @@ impl CodecBackend for Av2Backend {
         ("layers.propagation_flat", 1.0),
         ("layers.propagation_grid", 3.0),
         ("layers.propagation_prekey", 1.0),
-        // Key-frame RD partition search behind the near-tie gate
-        // (`planner.key_rd_margin` 1.1), with the periodic key planned 2 QP
-        // units finer than the inter level (`rate.key_level_finer`) so the key
-        // keeps what the search saves. nceval.train against 64f412dc5 (the
-        // 0.6.1 hard buffer; draw 2026-11-21, k 0.1, Zen 5 whole-encode cycles
-        // +3.09 % charged): L3 J -0.55% [-0.75, -0.37], final check (600 f,
-        // keys every 10 s) -0.47% [-0.80, -0.35], no guard. Slow screened its own
-        // window (2026-11-22); the other rungs pin both off (not screened).
-        // With the key trellis above, one level each way behind a 1.2 gate:
-        // nceval.train against 3ebca4466 (draw 2026-11-22, k 0.1), L3 J
-        // -0.65% [-1.01, -0.33], final check (600 f) -0.76% [-1.00, -0.53],
-        // no guard; Zen 5 cycles +3.32% [+2.82, +3.82]. Slow takes the same
-        // set (L3 -0.92% [-1.18, -0.66], final check -1.13% [-1.78, -0.46],
-        // cycles +5.38%); Fast and Faster pin the trellis and the search off.
-        ("planner.key_rd_split", 1.0),
-        ("planner.key_rd_margin", 1.2),
-        ("planner.key_rd_deeper", 1.0),
-        ("planner.key_rd_shallower", 1.0),
+        // Periodic keys planned 2 QP units finer than the inter level, adopted
+        // with the key-frame RD partition search (3ebca4466). The search itself
+        // is off at medium (reverted 2026-11-22): on the published front's chart
+        // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
+        // +9.1 %, VVC +5.9 % against the same head with the search, these finer
+        // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
+        // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
+        // and stays (coordinator decision); a screen of it alone is queued.
         ("rate.key_level_finer", 2.0),
     ];
 

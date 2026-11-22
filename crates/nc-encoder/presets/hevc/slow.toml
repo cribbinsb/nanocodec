@@ -34,3 +34,6 @@ planner.key_rd_shallower = 2
 # default 0 since the 2026-11-22 bundle): the noise-relative cells screened
 # L3 J +0.33 % [+0.02, +0.65] WORSE here (final check -0.07 %).
 analysis.zero_gate_cell = 64
+# The key-frame searches medium had (2026-11-22) stay on this rung, which
+# screened them in its own window; medium reverted them (chart-timing cost).
+planner.key_rd_split = 1

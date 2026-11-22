@@ -17,3 +17,10 @@ planner.rd_split_context = 1
 layers.propagation = 0
 # Slow takes the Default's key search and key trellis (2026-11-22, see the AV2
 # backend's DEFAULT_PARAMS).
+# The key-frame searches medium had (2026-11-22) stay on this rung, which
+# screened them in its own window; medium reverted them (chart-timing cost).
+planner.key_rd_split = 1
+planner.key_rd_margin = 1.2
+planner.key_rd_deeper = 1
+planner.key_rd_shallower = 1
+quant.trellis_key = 1

@@ -946,16 +946,14 @@ impl CodecBackend for VvcBackend {
         ("layers.propagation_flat", 1.0),
         ("layers.propagation_grid", 3.0),
         ("layers.propagation_prekey", 1.0),
-        // Key-frame RD partition search behind the near-tie gate
-        // (`planner.key_rd_margin` 1.1), with the periodic key planned 3 QP
-        // units finer than the inter level (`rate.key_level_finer`) so the key
-        // keeps what the search saves. nceval.train against 64f412dc5 (the
-        // 0.6.1 hard buffer; draw 2026-11-21, k 0.1, Zen 5 whole-encode cycles
-        // +3.59 % charged): L3 J -0.35% [-0.67, -0.05], final check (600 f,
-        // keys every 10 s) -0.41% [-0.74, -0.23], no guard. Medium only: every
-        // other rung pins both off (not screened).
-        ("planner.key_rd_split", 1.0),
-        ("planner.key_rd_margin", 1.1),
+        // Periodic keys planned 3 QP units finer than the inter level, adopted
+        // with the key-frame RD partition search (3ebca4466). The search itself
+        // is off at medium (reverted 2026-11-22): on the published front's chart
+        // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
+        // +9.1 %, VVC +5.9 % against the same head with the search, these finer
+        // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
+        // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
+        // and stays (coordinator decision); a screen of it alone is queued.
         ("rate.key_level_finer", 3.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[

@@ -1293,16 +1293,14 @@ impl CodecBackend for HevcBackend {
         // -0.36 % (docs/handoff/filter-effort.md). Fast, Faster, Slow,
         // Slower and Veryslow pin 0.
         ("filter.usage_quiet_share", 0.75),
-        // Key-frame RD partition search behind the near-tie gate
-        // (`planner.key_rd_margin` 1.1), with the periodic key planned 2 QP
-        // units finer than the inter level (`rate.key_level_finer`) so the key
-        // keeps what the search saves. nceval.train against 64f412dc5 (the
-        // 0.6.1 hard buffer; draw 2026-11-21, k 0.1, Zen 5 whole-encode cycles
-        // +2.04 % charged): L3 J -0.33% [-0.58, -0.08], final check (600 f,
-        // keys every 10 s) -0.34% [-0.63, -0.09], no guard. Slow screened its own
-        // window (2026-11-22); the other rungs pin both off (not screened).
-        ("planner.key_rd_split", 1.0),
-        ("planner.key_rd_margin", 1.1),
+        // Periodic keys planned 2 QP units finer than the inter level, adopted
+        // with the key-frame RD partition search (3ebca4466). The search itself
+        // is off at medium (reverted 2026-11-22): on the published front's chart
+        // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
+        // +9.1 %, VVC +5.9 % against the same head with the search, these finer
+        // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
+        // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
+        // and stays (coordinator decision); a screen of it alone is queued.
         ("rate.key_level_finer", 2.0),
     ];
 

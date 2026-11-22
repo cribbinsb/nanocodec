@@ -26,3 +26,6 @@ refs.second_hold_moving = 1
 # (600 f) -0.24% [-0.41, -0.06], no guard. One-frame key BD-J -5.0 %.
 planner.key_rd_split = 1
 rate.key_level_finer = 2
+# The key-frame searches medium had (2026-11-22) stay on this rung, which
+# screened them in its own window; medium reverted them (chart-timing cost).
+planner.key_rd_margin = 1.1
