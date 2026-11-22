@@ -20,10 +20,9 @@ from pathlib import Path
 import numpy as np
 
 from .balance import easy_rows
-from .splits import split_of
 from .shard import load as load_shard
+from .splits import split
 from .schema import SLOTS
-from .shard import Shard
 
 #: Motion bins: mean 8x8 vector length, luma samples per frame.
 MOTION_BINS = (0.0, 0.5, 2.0, 8.0, np.inf)
@@ -50,12 +49,16 @@ def _bin(values: np.ndarray, edges: tuple[float, ...]) -> Counter:
     return Counter({labels[i]: int(n) for i, n in zip(*np.unique(index, return_counts=True))})
 
 
-def report(shards: list[Shard], seed: str = "coverage") -> dict:
+def report(paths: list[Path], seed: str = "coverage") -> dict:
+    """The report over the shards at `paths`, read one at a time (a version holds
+    ~10^8 node rows: only one shard's columns are in memory at once)."""
     axes: dict[str, Counter] = defaultdict(Counter)
     nodes: Counter = Counter()
     noise_sb, easy_total, sb_total = 0, 0, 0
-    sides = split_of(shards, seed) if shards else {}
-    for shard in shards:
+    metas = [json.loads((p / "meta.json").read_text()) for p in paths]
+    sides = split([m["job"]["clip_meta"] for m in metas], seed) if metas else {}
+    for path in paths:
+        shard = load_shard(path, REPORT_COLUMNS)
         job = shard.meta["job"]
         clip = job["clip_meta"]
         n_sb = shard.rows("sb")
@@ -90,7 +93,7 @@ def report(shards: list[Shard], seed: str = "coverage") -> dict:
         share = count / sb_total if sb_total else 0.0
         if share < MIN_SHARE:
             gaps.append({"area": area, "share": share})
-    return {"shards": len(shards), "superblocks": sb_total, "easy_share": easy_total / max(sb_total, 1),
+    return {"shards": len(paths), "superblocks": sb_total, "easy_share": easy_total / max(sb_total, 1),
             "axes": {k: dict(v.most_common()) for k, v in axes.items()}, "nodes": dict(nodes),
             "gaps": gaps}
 
@@ -133,11 +136,7 @@ REPORT_COLUMNS = {"frame.index", "frame.key", "frame.noise_sigma", "sb.frame", "
                   "sb.static_share", "sb.zero_sad", "node.cost", "node.eligible"}
 
 
-def load_for_report(paths: list[Path]) -> list[Shard]:
-    return [load_shard(p, REPORT_COLUMNS) for p in paths]
-
-
-def write(directory: Path, version: str, shards: list[Shard], summary: dict | None,
+def write(directory: Path, version: str, shards: list[Path], summary: dict | None,
           manifest_sha: str | None, limitations: list[str],
           proposals: dict[str, list[str]]) -> dict:
     rep = report(shards)

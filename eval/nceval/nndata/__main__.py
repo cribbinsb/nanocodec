@@ -144,7 +144,7 @@ def cmd_quality(args) -> int:
 
 def cmd_card(args) -> int:
     root = Path(args.path)
-    shards = coverage.load_for_report(version.shard_dirs(root))
+    shards = version.shard_dirs(root)
     summary_path = root / "summary.json"
     summary = json.loads(summary_path.read_text()) if summary_path.exists() else None
     manifest_path = root / version.MANIFEST

@@ -145,10 +145,9 @@ def _stored_patches(path: Path, name: str, sb: dict[str, np.ndarray]) -> np.ndar
 
 def store_patches(path: Path, store: Path) -> None:
     """Move the packed shard's source patches into the version's `store`: one file per
-    clip, start frame, superblock size and coded size, indexed [frame, sb row, sb column]
-    (a shard whose coded size changes keeps its own). A patch
-    already stored must be identical (the same source coded at another rung or rate);
-    anything else raises ShardError."""
+    clip, start frame, superblock size and coded size, indexed [frame, sb row, sb column].
+    A shard whose coded size changes, or whose patches differ from those stored (a rung
+    that prefilters or rescales its input), keeps its own."""
     shard = load(path)
     job = shard.meta["job"]
     frames = shard["frame"]
@@ -173,7 +172,9 @@ def store_patches(path: Path, store: Path) -> None:
         filled = np.zeros((count, rows, cols), bool)
     known = filled[index]
     if not np.array_equal(patches[index][known], sb["patch"][known]):
-        raise ShardError(f"{path}: source patches differ from the store's {name}")
+        # The same source position coded other samples (a rung that filters or rescales
+        # its input before coding): this shard keeps its own patches.
+        return
     patches[index], filled[index] = sb["patch"], True
     store.mkdir(parents=True, exist_ok=True)
     partial = store / f".{name}.partial.npz"
