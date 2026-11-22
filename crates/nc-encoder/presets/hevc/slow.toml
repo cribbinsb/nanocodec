@@ -29,3 +29,8 @@ layers.propagation_prekey = 1
 planner.key_rd_margin = 1.2
 planner.key_rd_deeper = 1
 planner.key_rd_shallower = 2
+
+# The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
+# default 0 since the 2026-11-22 bundle): the noise-relative cells screened
+# L3 J +0.33 % [+0.02, +0.65] WORSE here (final check -0.07 %).
+analysis.zero_gate_cell = 64

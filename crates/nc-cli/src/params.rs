@@ -324,6 +324,9 @@ mod tests {
         // Fast keeps the plain inter-chroma SAD skip when the Default adopted
         // its zero-residual veto (2026-11-22; Fast not screened yet).
         expected.set("av1.chroma_skip_zero_scale", 0.0);
+        // Fast keeps the zero-vector gates' superblock average when the engine
+        // default adopted the noise-relative cells (2026-11-22; not screened).
+        expected.set("analysis.zero_gate_cell", 64.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

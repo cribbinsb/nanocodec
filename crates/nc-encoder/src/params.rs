@@ -713,7 +713,16 @@ param_group! {
             "below this zero-vector SAD per pixel the full-pel search is the zero vector alone: higher is faster",
         skip_hme_sad_per_pixel: nc_analysis::motion::SKIP_HME_SAD_PER_PIXEL, [0.0, 8.0],
             "below this zero-vector SAD per pixel HME is skipped and the window centres on zero: higher is faster",
-        zero_gate_cell: 64.0, [0.0, 64.0],
+        // Below 8: the noise-relative cells (worst moving 8x8 block, scene-sanity
+        // 2026-11-22). nceval.train against 64 (base 05225aed19dd, draw 2026-11-22),
+        // L3 / final check J: HEVC medium -0.06 / -0.36, slower -0.24 / -0.01;
+        // VVC medium -0.27 / -0.10, slow -0.10 / +0.20, slower -0.08 / -0.50;
+        // AV1 medium -0.41 / -0.40, slow -0.11 / -0.48, slower -0.42 / -0.49;
+        // VP9 medium -0.10 / -0.73, slow -0.09 / +0.07; AV2 medium +0.06 / -0.53,
+        // slow -0.41 / -0.31, slower -0.36 / +0.12 %. Cycles +0.5..+3.0 %. The
+        // demo's small-movers scene: BD-J -7.5 (HEVC, VVC) to -10.5 % (AV1).
+        // Rungs not screened (and HEVC slow, L3 +0.33 %) pin 64.
+        zero_gate_cell: 0.0, [0.0, 64.0],
             "what the three zero-vector gates judge (`motion.rs` step 1): 64 the superblock's average zero-vector SAD per pixel, 8 or 16 its worst cell of that side, below 8 its worst 8x8 block among those pre-analysis' noise-relative test finds moving: the cells see a small mover the superblock average hides, at more motion search",
         // A disposable-frame lever (`nonbase.analysis.hme_from_seed` with
         // `decision.nonbase_disposable_only`): such a frame then builds no

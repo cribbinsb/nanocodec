@@ -99,3 +99,7 @@ quant.trellis_key = 0
 # The inter-chroma skip's zero-residual veto (Default since 2026-11-22) is
 # not screened on this rung yet: off, as before.
 av1.chroma_skip_zero_scale = 0
+
+# The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
+# default 0 since the 2026-11-22 bundle): not screened on this rung.
+analysis.zero_gate_cell = 64
