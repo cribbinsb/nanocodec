@@ -80,7 +80,7 @@ from pathlib import Path
 from . import buildinfo, checkrun, cloud, front_k, key_shares, levers, pool, tune
 from .bdrate import bd_rate
 from .codecs import Codec
-from .encoders.nanocodec import MEDIUM, preset_values
+from .encoders.nanocodec import MEDIUM
 from .config import load_paths
 from .fingerprint import measurement_fingerprint
 from .budget import (MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes,
@@ -246,18 +246,13 @@ RUNG_PARAMS_FLAG = "--rung-params-included"
 
 def rung_params(binary: Path, codec: Codec, rung: str | None) -> list[str]:
     """`rung`'s preset values for `binary`, from the presets of its own build (the
-    `presets/` directory beside a tools/dev/binary_for.sh build), as name=value
-    pairs ([] for medium, the engine defaults). Refuses a binary without them: a
-    screen of a rung must encode that rung on both sides, never medium."""
+    `presets/` beside a tools/dev/binary_for.sh build, as nceval.quick reads them), as
+    name=value pairs ([] for medium, the engine defaults). A binary without them is
+    refused: a screen of a rung must encode that rung on both sides, never medium."""
     if not rung or rung == MEDIUM:
         return []
-    presets = binary.resolve().parent / "presets"
-    if not presets.is_dir():
-        raise SystemExit(f"--preset {rung}: no presets/ beside {binary} (a binary_for.sh "
-                         "build directory has one), so the rung's parameters cannot be "
-                         f"applied; pass them with --param / --anchor-param and "
-                         f"{RUNG_PARAMS_FLAG}")
-    return checkrun.pairs(preset_values(presets, codec, rung))
+    presets = checkrun.presets_beside(binary.resolve())
+    return checkrun.pairs(checkrun.preset_params(presets, codec.value, rung))
 
 
 def missing_pairs(given: list[str], rung_pairs: list[str]) -> list[str]:
