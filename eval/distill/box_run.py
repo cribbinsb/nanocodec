@@ -3,7 +3,7 @@ fits too heavy for the shared build box (2026-11-22: its load stood at 5x its co
 
     python3 eval/distill/box_run.py --codecs hevc,av1 --contexts twin,plain \\
         --models rule,trial_mlp,gbdt,wide_mlp,cnn [--ablation] --out DIR \\
-        [--instance-type c7a.48xlarge] [--budget 5] [--lifetime 120]
+        [--budget 6] [--lifetime 90] [--threads 60]
 
 Staged and uploaded: this tree's eval/ at HEAD (git archive), nn-lead's eval/learned, and
 the nn dataset v0's search twins and plain shards of the fast rungs with their patch
@@ -23,12 +23,17 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/dev"))
-from aws_session import BUILD_BOX_REGION, Session, SessionSpec, fallbacks_after  # noqa: E402
+from aws_session import BUILD_BOX_REGION, NoCapacity, Session, SessionSpec  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path.home() / "nanocodec-data"
 VERSION = DATA / "nn-data/v0"
 LEARNED = DATA / "worktrees/nn-lead/eval/learned"
+#: Spot types tried in order (coordinator, 2026-11-22: eu-north-1's quota is the build
+#: boxes'; 64 vCPU families with RAM for the samples, spilling to eu-west-1 / eu-central-1).
+SPOT_TYPES = ("r7i.16xlarge", "m7i.16xlarge", "c6a.16xlarge", "c7a.16xlarge")
+#: The on-demand fallback (approved for this study: up to $4/h, 1.5 h).
+ON_DEMAND_TYPE = "c7a.16xlarge"
 RUNGS = {"hevc": "medium,fast,faster", "av1": "medium,fast,faster,veryfast"}
 REMOTE = "~/distill"
 SETUP = ("sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "
@@ -65,7 +70,7 @@ def stage(directory: Path, codecs: list[str]) -> None:
                 (data / part.name / job.name).symlink_to(job)
 
 
-def job_command(codecs, contexts, models, ablation) -> str:
+def job_command(codecs, contexts, models, ablation, threads) -> str:
     runs = []
     for codec in codecs:
         for context in contexts:
@@ -77,7 +82,7 @@ def job_command(codecs, contexts, models, ablation) -> str:
                 f"&& ~/venv/bin/python -m distill.models --features {feat} --seed nn-fast-1 "
                 f"--out {out}.json --models {models}{' --ablation' if ablation else ''}) "
                 f"> {out}.log 2>&1 &")
-    threads = max(1, 180 // max(1, len(runs)))
+    threads = max(1, threads // max(1, len(runs)))
     return (f"cd {REMOTE}/eval && mkdir -p {REMOTE}/out && export OMP_NUM_THREADS={threads} "
             f"NC_DATA_ROOT={REMOTE} && {' '.join(runs)} wait; tail -n 40 {REMOTE}/out/*.log")
 
@@ -89,19 +94,27 @@ def main() -> None:
     p.add_argument("--models", default="rule,trial_mlp,gbdt,wide_mlp")
     p.add_argument("--ablation", action="store_true")
     p.add_argument("--out", required=True, type=Path)
-    p.add_argument("--instance-type", default="c7a.48xlarge")
-    p.add_argument("--budget", type=float, default=5.0)
-    p.add_argument("--lifetime", type=int, default=120)
+    p.add_argument("--budget", type=float, default=6.0)
+    p.add_argument("--lifetime", type=int, default=90)
+    p.add_argument("--threads", type=int, default=60, help="OMP threads across all fits")
     args = p.parse_args()
     codecs = args.codecs.split(",")
-    spec = SessionSpec(region=BUILD_BOX_REGION, instance_type=args.instance_type,
+    spot = SessionSpec(region=BUILD_BOX_REGION, instance_type=SPOT_TYPES[0],
                        purpose="nn-fast distillation study", lifetime_minutes=args.lifetime,
-                       budget_usd=args.budget, root_gb=120,
-                       fallback_types=fallbacks_after(args.instance_type))
+                       budget_usd=args.budget, root_gb=120, fallback_types=SPOT_TYPES[1:],
+                       launch_wait_minutes=10)
+    on_demand = SessionSpec(region=BUILD_BOX_REGION, instance_type=ON_DEMAND_TYPE,
+                            purpose="nn-fast distillation study (on demand)",
+                            lifetime_minutes=args.lifetime, budget_usd=args.budget,
+                            root_gb=120, on_demand=True)
     with tempfile.TemporaryDirectory(prefix="nanocodec-distill-") as tmp:
         stage(Path(tmp), codecs)  # before the box: a staging error costs nothing
-        with Session(spec) as box:
-            run(box, Path(tmp), codecs, args)
+        try:
+            with Session(spot) as box:
+                run(box, Path(tmp), codecs, args)
+        except NoCapacity:
+            with Session(on_demand) as box:
+                run(box, Path(tmp), codecs, args)
 
 
 def run(box: Session, staged: Path, codecs: list[str], args) -> None:
@@ -109,7 +122,7 @@ def run(box: Session, staged: Path, codecs: list[str], args) -> None:
     box.run_detached(SETUP, f"{REMOTE}/setup.log", timeout_minutes=20)
     with box.pulling(f"{REMOTE}/out", args.out, "distill-out"):
         box.run_detached(job_command(codecs, args.contexts.split(","), args.models,
-                                     args.ablation),
+                                     args.ablation, args.threads),
                          f"{REMOTE}/run.log", timeout_minutes=args.lifetime - 25,
                          stall_minutes=60)
 
