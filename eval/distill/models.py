@@ -65,6 +65,23 @@ def threshold(scores: np.ndarray, gain: np.ndarray) -> float:
     return float(candidates[int(np.nanargmax(kept))])
 
 
+#: Trial budgets of the gate form: shares of the nodes' area the search may code both ways.
+GATE_AREAS = (0.05, 0.10, 0.20)
+
+
+def gate_front(gain, scores, area) -> dict:
+    """The model as a trial gate: the highest-scoring nodes, up to each share of the area,
+    are coded both ways and take the better choice; the rest keep the plan."""
+    order = np.argsort(-scores)
+    cum = np.cumsum(area[order]) / area.sum()
+    best = gain[gain > 0].sum()
+    out = {}
+    for share in GATE_AREAS:
+        chosen = order[cum <= share]
+        out[f"{share:.0%}"] = round(float(np.maximum(gain[chosen], 0).sum() / best), 4)
+    return out
+
+
 def report(gain, flip, rung, cls) -> dict:
     per = lambda keys: {k: round(kept_share(gain[keys == k], flip[keys == k]), 4)
                         for k in sorted(set(keys.tolist()))}
@@ -202,12 +219,16 @@ def main() -> None:
               "right_flip_rate": round(float(y[test_idx].mean()), 4), "models": {}}
     rung, cls = data["rung_name"], data["cls"]
 
+    area = (2.0 ** (2 * data["node"][:, 0])).astype(np.float64)
+
     def record(name, fit_scores, test_scores, extra=None, fit_rows=None):
         fit_rows = fit_idx if fit_rows is None else fit_rows
         t = threshold(fit_scores, gain[fit_rows])
+        extra = {**(extra or {}), "gate_heldout": gate_front(gain[test_idx], test_scores,
+                                                             area[test_idx])}
         result["models"][name] = {"fit": report(gain[fit_rows], fit_scores > t, rung[fit_rows], cls[fit_rows]),
                                   "heldout": report(gain[test_idx], test_scores > t, rung[test_idx], cls[test_idx]),
-                                  **(extra or {})}
+                                  **extra}
         print(f"{name}: held-out kept {result['models'][name]['heldout']['kept']:.1%} "
               f"(fit {result['models'][name]['fit']['kept']:.1%}) "
               f"{time.time() - started:.0f}s", flush=True)
