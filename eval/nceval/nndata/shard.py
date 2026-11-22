@@ -137,13 +137,21 @@ def _stored_patches(path: Path, name: str, sb: dict[str, np.ndarray]) -> np.ndar
 
 def store_patches(path: Path, store: Path) -> None:
     """Move the packed shard's source patches into the version's `store`: one file per
-    clip, start frame and superblock size, indexed [frame, sb row, sb column]. A patch
+    clip, start frame, superblock size and coded size, indexed [frame, sb row, sb column]
+    (a shard whose coded size changes keeps its own). A patch
     already stored must be identical (the same source coded at another rung or rate);
     anything else raises ShardError."""
     shard = load(path)
     job = shard.meta["job"]
-    side = 1 << int(shard["frame"]["superblock_log2"][0])
-    name = f"{job['clip']}@{job['start_frame']}~sb{side}.npz"
+    frames = shard["frame"]
+    side = 1 << int(frames["superblock_log2"][0])
+    sizes = {(int(w), int(h)) for w, h in zip(frames["width"], frames["height"])}
+    if len(sizes) != 1:
+        # A stream that changed its coded size (adaptive resolution) codes other source
+        # samples under the same superblock keys: its patches stay in the shard.
+        return
+    (width, height), = sizes
+    name = f"{job['clip']}@{job['start_frame']}~sb{side}~{width}x{height}.npz"
     sb = shard["sb"]
     index = _patch_index(sb, side)
     file = store / name
@@ -151,11 +159,10 @@ def store_patches(path: Path, store: Path) -> None:
         with np.load(file) as old:
             patches, filled = old["patches"], old["filled"]
     else:
-        frames = int(job["frames"])  # the shard's frames are numbered from 0
-        rows = -(-int(shard["frame"]["height"].max()) // side)
-        cols = -(-int(shard["frame"]["width"].max()) // side)
-        patches = np.zeros((frames, rows, cols, *sb["patch"].shape[1:]), np.uint8)
-        filled = np.zeros((frames, rows, cols), bool)
+        count = int(job["frames"])  # the shard's frames are numbered from 0
+        rows, cols = -(-height // side), -(-width // side)
+        patches = np.zeros((count, rows, cols, *sb["patch"].shape[1:]), np.uint8)
+        filled = np.zeros((count, rows, cols), bool)
     known = filled[index]
     if not np.array_equal(patches[index][known], sb["patch"][known]):
         raise ShardError(f"{path}: source patches differ from the store's {name}")
@@ -170,4 +177,18 @@ def store_patches(path: Path, store: Path) -> None:
     np.savez_compressed(partial, **columns)
     partial.rename(path / PACKED_FILE)
     shard.meta[PATCH_KEY] = name
+    (path / META_FILE).write_text(json.dumps(shard.meta, indent=1))
+
+
+def unstore_patches(path: Path) -> None:
+    """Undo `store_patches` on one shard: its patches back inline, the store reference
+    dropped (a release interrupted after moving it)."""
+    shard = load(path)
+    if PATCH_KEY not in shard.meta:
+        return
+    partial = path / f".{PACKED_FILE}.partial.npz"
+    np.savez_compressed(partial, **{f"{t}.{c}": a for t, cols in shard.tables.items()
+                                    for c, a in cols.items()})
+    partial.rename(path / PACKED_FILE)
+    del shard.meta[PATCH_KEY]
     (path / META_FILE).write_text(json.dumps(shard.meta, indent=1))

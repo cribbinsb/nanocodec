@@ -89,7 +89,10 @@ def release(runs: list[Path], name: str, root: Path = ROOT, part: bool = False,
         raise VersionError(f"no shards in {[str(r) for r in runs]}")
     ensure_entry_marker(root)
     staging = root / f".{name}.partial"
-    shutil.rmtree(staging, ignore_errors=True)
+    if staging.exists():
+        # Shards are moved into it: an interrupted release's staging holds real shards.
+        raise VersionError(f"{staging} exists (an interrupted release): move its shards "
+                           "back into their run, or remove it after checking")
     # Moved, not copied: a run's output is disposable once released, and a copy of a
     # whole version would need its size again on the disk (v0: ~60 GB). Shards of one
     # clip share a patch store file, so each clip's shards go through one worker.
@@ -139,6 +142,19 @@ def merged_summary(runs: list[Path]) -> dict:
             merged["quarantine"] += summary["quarantine"]
             merged["problems"].update(summary["problems"])
     return merged
+
+
+def unstage(staging: Path, run: Path) -> int:
+    """Put the shards an interrupted release moved into `staging` back into `run`
+    (patches inline again); returns how many."""
+    moved = shard_dirs(staging)
+    for shard_dir in moved:
+        shard_io.unstore_patches(shard_dir)
+        target = run / "shards" / shard_dir.relative_to(staging)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(shard_dir, target)
+    shutil.rmtree(staging)
+    return len(moved)
 
 
 def verify(directory: Path) -> list[str]:
