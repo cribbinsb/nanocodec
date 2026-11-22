@@ -278,11 +278,6 @@ impl NodeMargins {
         }
     }
 
-    /// The superblock the margins are of.
-    pub fn superblock(&self) -> Block {
-        Block::square(self.sb_x, self.sb_y, self.sb_log2)
-    }
-
     /// The slot of square `node` of the superblock, if deep enough to hold.
     fn index(&self, node: &Block) -> Option<usize> {
         let depth = usize::from(self.sb_log2.checked_sub(node.log2_size())?);
@@ -563,9 +558,9 @@ impl<B: CodecBackend> Planner<'_, B> {
         if !FlipDirection::of(self.params.flip_direction).allows(planned_split) {
             return false;
         }
-        let Some(sb) = self.margins.borrow().as_ref().map(NodeMargins::superblock) else {
-            return false;
-        };
+        let sb_log2 = self.backend.superblock_log2();
+        let sb_mask = !((1usize << sb_log2) - 1);
+        let sb = Block::square(node.x & sb_mask, node.y & sb_mask, sb_log2);
         let margin = (rejected / chosen.max(f32::MIN_POSITIVE)).max(1.0);
         let inputs = TrialInputs::new(evidence, margin, planned_split);
         flip_guide::flips(guide, &inputs, (node, &sb), self.backend.lambda())
