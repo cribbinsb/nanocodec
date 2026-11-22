@@ -666,10 +666,12 @@ fn lost_marks_and_keys_are_refused_in_a_flat_chain() {
 }
 #[test]
 fn lost_keys_in_layered_long_term_streams_are_refused() {
-    // Keys at 16 and 32 are lost: the T0 pictures after them name the key
+    // Keys at 16 and 35 are lost: the T0 pictures after them name the key
     // as long-term index 0, which the receiver holds from frame 0 or 16
-    // unless the gap through frame_num 0 drops it.
-    lost_marks_and_keys_are_refused(3, &[16, 17, 18, 32]);
+    // unless the gap through frame_num 0 drops it. The loss of 16, reported
+    // at 19, is answered by a key there, which restarts the key schedule
+    // (`key_clock.rs`): the next scheduled key is 35, not 32.
+    lost_marks_and_keys_are_refused(3, &[16, 17, 18, 35]);
 }
 #[test]
 fn lost_marks_and_keys_are_refused_with_three_layers() {
