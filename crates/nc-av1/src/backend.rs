@@ -4221,10 +4221,11 @@ impl Av1Backend {
 
     /// The luma mode of a key-frame rectangle (`PARTITION_HORZ` / `VERT`
     /// half): every mode at its nominal angle, predicted on the any-shape
-    /// path, then the best direction's angle deltas, by prediction SSE plus
-    /// λ times the mode bits. Simpler than the squares' search (no filter
-    /// intra or transform-costed candidates), whose estimates are written
-    /// for squares.
+    /// path ranked by prediction SSE plus λ times the mode bits, the best
+    /// few of them and then the winner's angle deltas by the
+    /// transform-domain estimate. Simpler than the squares' search (no
+    /// filter intra, no SATD shortlist), whose estimates are written for
+    /// squares.
     fn choose_rect_key_intra_mode(
         &mut self,
         block: &Block,
@@ -4237,8 +4238,17 @@ impl Av1Backend {
             (block.x, block.y),
             (width, height),
         );
-        let nominal = IntraMode::ALL.map(LumaIntra::plain);
-        let best = self.cheapest_rect_luma(block, source, &edges, &nominal);
+        let mut ranked: Vec<(f32, LumaIntra)> = IntraMode::ALL
+            .map(LumaIntra::plain)
+            .into_iter()
+            .map(|luma| (self.rect_prediction_cost(block, source, &edges, luma), luma))
+            .collect();
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // The best few by the transform-domain estimate
+        // (`av1.keyframe_intra_rd_candidates`), as the squares' search.
+        let keep = (self.params.keyframe_intra_rd_candidates.round() as usize).max(1);
+        let candidates: Vec<LumaIntra> = ranked.iter().take(keep).map(|&(_, luma)| luma).collect();
+        let best = self.rect_rd_best(block, source, recon, &candidates);
         if best.mode.nominal_angle().is_none() {
             return best;
         }
@@ -4250,38 +4260,53 @@ impl Av1Backend {
                 ..best
             })
             .collect();
-        self.cheapest_rect_luma(block, source, &edges, &deltas)
+        self.rect_rd_best(block, source, recon, &deltas)
     }
 
-    /// The cheapest of `candidates` for rectangle `block` by prediction SSE
-    /// plus λ times the mode bits, predicted from `edges`.
-    fn cheapest_rect_luma(
+    /// The cheapest of `candidates` for rectangle `block` by
+    /// [`Self::luma_residual_rd`] (`DCT_DCT`) plus λ times the mode bits.
+    fn rect_rd_best(
         &mut self,
         block: &Block,
         source: &Picture,
-        edges: &nc_dsp::intra_prediction::av1_block::BlockEdges,
+        recon: &mut Picture,
         candidates: &[LumaIntra],
     ) -> LumaIntra {
-        let (width, height) = (block.width(), block.height());
-        let size = BlockSize::new(width, height).expect("an AV1 block size");
-        let lambda = self.lambda();
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, width, height)
-            .expect("blocks lie inside the picture");
-        let mut best = (f32::INFINITY, LumaIntra::DC);
+        let lambda = f64::from(self.lambda());
+        let mut best = (f64::INFINITY, LumaIntra::DC);
         for &luma in candidates {
-            let prediction = &mut self.scratch.luma_prediction[..width * height];
-            let mut dst = nc_common::PlaneViewMut::new(prediction, width, width, height)
-                .expect("the scratch holds a block");
-            luma.predict_block(&self.dsp, edges, &mut dst);
-            let sse = self.dsp.variance(size, &src, &dst.as_view()).sse as f32;
-            let cost = sse + lambda * self.key_mode_bits(block, luma);
+            self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
+            let sse = self.luma_residual_of(block, source, recon);
+            let (cost, _) = self.luma_residual_rd(block, luma, Av1TxType::DctDct, sse);
+            let cost = cost + lambda * f64::from(self.key_mode_bits(block, luma));
             if cost < best.0 {
                 best = (cost, luma);
             }
         }
         best.1
+    }
+
+    /// Prediction SSE plus λ times the mode bits of rectangle `block`
+    /// predicted with `luma` from `edges`.
+    fn rect_prediction_cost(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        edges: &nc_dsp::intra_prediction::av1_block::BlockEdges,
+        luma: LumaIntra,
+    ) -> f32 {
+        let (width, height) = (block.width(), block.height());
+        let size = BlockSize::new(width, height).expect("an AV1 block size");
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, width, height)
+            .expect("blocks lie inside the picture");
+        let prediction = &mut self.scratch.luma_prediction[..width * height];
+        let mut dst = nc_common::PlaneViewMut::new(prediction, width, width, height)
+            .expect("the scratch holds a block");
+        luma.predict_block(&self.dsp, edges, &mut dst);
+        let sse = self.dsp.variance(size, &src, &dst.as_view()).sse as f32;
+        sse + self.lambda() * self.key_mode_bits(block, luma)
     }
 
     /// `CfL` for a block whose luma is reconstructed: key-frame intra blocks
@@ -4490,24 +4515,62 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
     ) -> Vec<Av1TxType> {
-        let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
-        let n = tx.size();
-        let coded_area = tx.coded_area();
-        let size = BlockSize::new(n, n).expect("square AV1 block size");
         self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
-        let pred = recon
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("blocks lie inside the picture");
+        let sse = self.luma_residual_of(block, source, recon);
+        let mut costed = Vec::with_capacity(types.len());
+        for &kind in types {
+            let (cost, eob) = self.luma_residual_rd(block, luma, kind, sse);
+            // The early exit: where the encoder's own choice quantises to
+            // nothing, the residual is below the step and the other types
+            // are not tried (they would code at best a few levels the
+            // first type's λ judged not worth it).
+            if eob == 0 && costed.is_empty() {
+                return types.to_vec();
+            }
+            costed.push((cost, kind));
+        }
+        // Stable: ties keep the encoder's order, its own choice first.
+        costed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        costed.into_iter().map(|(_, kind)| kind).collect()
+    }
+
+    /// Put the luma residual of key-frame block `block` (its prediction
+    /// already in `recon`) into the scratch residual, row-major at the
+    /// block's width; returns its energy.
+    fn luma_residual_of(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f64 {
+        let (width, height) = (block.width(), block.height());
+        let size = BlockSize::new(width, height).expect("an AV1 block size");
         let src = source
             .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
+            .region(block.x as isize, block.y as isize, width, height)
+            .expect("blocks lie inside the picture");
+        let pred = recon
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, width, height)
             .expect("blocks lie inside the picture");
         self.dsp
-            .residual(size, &src, &pred, &mut self.scratch.residual, n);
-        let sse = f64::from(self.dsp.variance(size, &src, &pred).sse);
-        let span = Self::plane_units(block, 0);
-        let (above, left) = self.context_slices(0, span);
+            .residual(size, &src, &pred, &mut self.scratch.residual, width);
+        f64::from(self.dsp.variance(size, &src, &pred).sse)
+    }
+
+    /// The transform-domain RD estimate of coding the scratch residual of
+    /// key-frame intra block `block` (energy `sse`, predicted with `luma`)
+    /// as one `kind` transform: forward, quantised as coded, its
+    /// coefficient bits with the block's real contexts, and the error the
+    /// dequantised coefficients leave ([`crate::transform::coefficient_gain`]),
+    /// as libaom's and SVT-AV1's intra searches price them. Returns the cost
+    /// and the end of block.
+    fn luma_residual_rd(
+        &mut self,
+        block: &Block,
+        luma: LumaIntra,
+        kind: Av1TxType,
+        sse: f64,
+    ) -> (f64, usize) {
+        let tx =
+            TxSize::new(block.log2_width, block.log2_height).expect("supported transform size");
+        let coded_area = tx.coded_area();
+        let (above, left) = self.context_slices(0, Self::plane_units(block, 0));
         let ctx = TxbContext::derive(PlaneType::Luma, true, above, left);
         let quantizer = self.plane_quantizer(PlaneIndex::Y, tx);
         let lambda = f64::from(self.lambda());
@@ -4516,40 +4579,35 @@ impl Av1Backend {
             scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
         }
         let policy = ForwardPolicy::default();
-        let mut costed = Vec::with_capacity(types.len());
-        for &kind in types {
-            let original = &mut scratch.original_coefficients[..coded_area];
-            let levels = &mut scratch.levels[0][..coded_area];
-            forward_with(&self.dsp, policy, tx, kind, &scratch.residual, n, original);
-            let nonzero = quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
-            let eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
-            // The early exit: where the encoder's own choice quantises to
-            // nothing, the residual is below the step and the other types
-            // are not tried (they would code at best a few levels the
-            // first type's λ judged not worth it).
-            if eob == 0 && costed.is_empty() {
-                return types.to_vec();
-            }
-            let syntax = TypeSyntax::Intra {
-                dir: luma.intra_dir(),
-                kind,
-            };
-            let bits = self
-                .cdfs
-                .coeff
-                .cost(tx, PlaneType::Luma, syntax, ctx, levels, eob);
-            let gain = if eob == 0 {
-                0.0
-            } else {
-                let dequant = &mut scratch.dequant[..coded_area];
-                self.dsp.av1_dequantize(levels, &quantizer, dequant);
-                crate::transform::coefficient_gain(&self.dsp, tx, original, dequant)
-            };
-            costed.push(((sse - gain).max(0.0) + lambda * f64::from(bits), kind));
-        }
-        // Stable: ties keep the encoder's order, its own choice first.
-        costed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        costed.into_iter().map(|(_, kind)| kind).collect()
+        let original = &mut scratch.original_coefficients[..coded_area];
+        let levels = &mut scratch.levels[0][..coded_area];
+        forward_with(
+            &self.dsp,
+            policy,
+            tx,
+            kind,
+            &scratch.residual,
+            block.width(),
+            original,
+        );
+        let nonzero = quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
+        let eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
+        let syntax = TypeSyntax::Intra {
+            dir: luma.intra_dir(),
+            kind,
+        };
+        let bits = self
+            .cdfs
+            .coeff
+            .cost(tx, PlaneType::Luma, syntax, ctx, levels, eob);
+        let gain = if eob == 0 {
+            0.0
+        } else {
+            let dequant = &mut scratch.dequant[..coded_area];
+            self.dsp.av1_dequantize(levels, &quantizer, dequant);
+            crate::transform::coefficient_gain(&self.dsp, tx, original, dequant)
+        };
+        ((sse - gain).max(0.0) + lambda * f64::from(bits), eob)
     }
 
     /// The speed rungs' key-frame luma mode (`av1.keyframe_satd_modes`).
