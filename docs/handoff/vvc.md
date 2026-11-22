@@ -101,6 +101,36 @@ Tooling landed for this: ca5b0a7b6 (plan-pool on pool draws and VVenC; VVenC
 `~cfg+Option=value` switches and `~flat`/`~flat4` structures), 21ed52fa7 (VVenC
 non-standard clip rates), d76c15a26 (short clips timed on their own frames).
 
+## Fixed-QP cascade sweep (qp-cascade, 2026-11-22)
+
+Measured the "structure is VVenC's whole lead" lever above with existing parameters only.
+Build 376da53a (038043e0f), `nceval.fixedqp ab`, draw fixedqp-2026-11-22, J against medium;
+evidence `~/nanocodec-data/work/qp-cascade2/` (`ab*.json`).
+
+- **VVenC's shape is already ours for 104 frames.** `lowdelay_faster.cfg`: base POC 8 at
+  q+1, even POCs q+4+3, odd q+5+3 (the QPOffsetModel term), key q-1; each picture references
+  the previous one and the last three base pictures. Our medium's start-up cadence (period 8,
+  base -6, middle 0, leaf +1) is the same relative ladder. The `~flat` profile behind the
+  +21.6 also puts every inter picture at the key's level (key 1 QP finer), so it removes
+  VVenC's key-to-P gap; ours is 9-12 QP (`fixed_qp_key_offset`). Most of that +21.6 is the key
+  relation, which the 2026-11-10 qp-cascade work already took.
+- **Deeper is worse** (quick, n21-24; VVC / HEVC / AV1): period 8, base 6, leaf 1 throughout
+  +0.60 / +0.49 / +3.73 at 150 f, -0.91 / -1.43 / +1.12 at 600 f; base 8 +6.0 / +10.3 / +14.5;
+  leaf 3 +1.3 / +2.5 / +5.4; period 4 leaf 3 +0.5 / +1.8 / +0.3.
+- **References.** `refs.second 1` is a no-op beside `structure.unified 1` (every medium):
+  `TierPlan` keeps the second reference on high-quality frames whatever `refs.second` says
+  (streams identical). With unified 0 and `refs.second 1` (every frame references the last
+  HQ frame) J is -0.4 to -0.7 % at 150 and 600 f, at a second mode decision per block;
+  references to several base pictures (VVenC's 4) are not built.
+- **Gentler base, period 8:** period 8, base 4, leaf 1, no start-up gave -2.2 / -2.0 / -1.6 at
+  600 f on the quick draw, but on the adopt draw (n47-48) VVC -0.18 [-0.80, +0.43], HEVC -0.53
+  [-1.28, +0.11], AV1 -1.34 [-1.67, -0.99]; quick draw VP9 -1.53, AV2 -1.31, H.264 -0.12.
+  Held (ledger `fixed-qp-profile-period-8-base-4`) as a fixed-QP-profile candidate for
+  AV1 / VP9 / AV2.
+
+So at fixed QP there is no >= 3 % structure prize left on our engine; VVenC's lead at its CPU
+is its engine (RD, MTT) on top of a structure we already code.
+
 The [shared CABAC encoder trial](astra-shared-cabac.md) (2026-11-14) was
 byte-exact but rejected on the whole-encoder gate; no runtime was adopted.
 
