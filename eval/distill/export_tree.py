@@ -47,7 +47,7 @@ def tree_text(name: str, result: dict, model: str) -> str:
     commit = result["commit"] or subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
                                                 text=True, cwd=Path(__file__).parent).stdout.strip()
     nodes = m["tree"]["nodes"]
-    doc = (f"/// `{name}`: {model} for {result['rung']}, `{result['script']}` at {commit[:12]}, "
+    doc = (f"/// `{name}`: `{model}` for {result['rung']}, `{result['script']}` at {commit[:12]}, "
            f"seed `{result['seed']}`, features `{result['features']}`; held-out share of the flip "
            f"oracle kept {m['heldout']['kept']:.1%} (fit {m['fit']['kept']:.1%}), flip rate "
            f"{m['heldout']['flip_rate']:.1%}.")

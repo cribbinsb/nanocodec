@@ -7,10 +7,8 @@ use crate::flip_guide::{FlipTree, TreeNode};
 /// Every tree, in `planner.flip_tree` order.
 pub(crate) const TREES: [FlipTree; 2] = [HEVC_FAST, AV1_VERYFAST];
 
-/// `hevc_fast`: tree_depth_8 for fast, `eval/distill/deployable.py` at 180dc0900210, seed `nn-fast-1`, features `/home/ubuntu/distill/feat-hevc-plain`; held-out share of the flip oracle kept 11.3% (fit 18.1%), flip rate 16.2%.
-const HEVC_FAST: FlipTree = FlipTree {
-    nodes: &HEVC_FAST_NODES,
-};
+/// `hevc_fast`: `tree_depth_8` for fast, `eval/distill/deployable.py` at 6854de6ef3d3, seed `nn-fast-1`, features `/home/ubuntu/distill/feat-hevc-plain`; held-out share of the flip oracle kept 11.3% (fit 18.1%), flip rate 16.2%.
+const HEVC_FAST: FlipTree = FlipTree { nodes: &HEVC_FAST_NODES };
 #[rustfmt::skip]
 const HEVC_FAST_NODES: [TreeNode; 411] = [
     TreeNode::Inner { input: 3, threshold: 15.5_f32, left: 1, right: 224 },
@@ -426,10 +424,8 @@ const HEVC_FAST_NODES: [TreeNode; 411] = [
     TreeNode::Leaf(false),
 ];
 
-/// `av1_veryfast`: tree_depth_8 for veryfast, `eval/distill/deployable.py` at 180dc0900210, seed `nn-fast-1`, features `/home/ubuntu/distill/feat-av1-plain`; held-out share of the flip oracle kept 12.0% (fit 30.7%), flip rate 4.6%.
-const AV1_VERYFAST: FlipTree = FlipTree {
-    nodes: &AV1_VERYFAST_NODES,
-};
+/// `av1_veryfast`: `tree_depth_8` for veryfast, `eval/distill/deployable.py` at 6854de6ef3d3, seed `nn-fast-1`, features `/home/ubuntu/distill/feat-av1-plain`; held-out share of the flip oracle kept 12.0% (fit 30.7%), flip rate 4.6%.
+const AV1_VERYFAST: FlipTree = FlipTree { nodes: &AV1_VERYFAST_NODES };
 #[rustfmt::skip]
 const AV1_VERYFAST_NODES: [TreeNode; 423] = [
     TreeNode::Inner { input: 1, threshold: 63.5_f32, left: 1, right: 206 },
