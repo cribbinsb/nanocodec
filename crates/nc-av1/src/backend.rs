@@ -156,6 +156,9 @@ const AV1_MV_PER_ENGINE_MV: i32 = 2;
 /// Highest list position NEARMV can name (`RefMvIdx` 1 + two `drl_mode` bits).
 const MAX_NEAR_INDEX: usize = 3;
 const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
+/// Smallest block side the shared zero-residual test takes (its 8x8
+/// sub-blocks; `nc_encoder::residual_quantises_to_zero`).
+const ZERO_TEST_MIN_SIDE: usize = 8;
 /// One whole quantiser step in the 1/128-step rounding offsets.
 const ROUNDING_Q7_ONE: f32 = 128.0;
 /// Per-mille representation keeps the default key-step scale exactly equal
@@ -854,6 +857,14 @@ nc_encoder::param_group! {
             "minimum zeros before shaving a trailing +/-1 coefficient, rounded to an integer: 0 shaves contiguous ones (including DC), higher preserves more coefficients",
         chroma_skip_sad_num: 5.0, [0.0, 32.0],
             "inter-chroma sampled-SAD threshold numerator over 8, rounded to an integer: 0 disables skipping, higher skips more transforms",
+        /// The sampled SAD alone has no quantizer term and averages over
+        /// the block, so errors on its unsampled rows or in a corner, and
+        /// DC offsets diluted by a large block, stay uncoded frame after
+        /// frame on still backgrounds (scene-sanity one-mover V 57 -> 45.8
+        /// dB over 10 s). The shared zero-residual test vetoes exactly the
+        /// skips whose residual would code something. 0 (off) by default.
+        chroma_skip_zero_scale: 0.0, [0.0, 64.0],
+            "with the inter-chroma SAD skip on, a skip is kept only where the residual also passes the shared zero-residual test (its DC below the chroma DC zero limit, each 8x8 and the block gradient below this many squared AC zero limits; blocks under 8x8 keep the SAD test alone) (0: the SAD test alone): higher skips more",
         residual_rd_max_mv: 8.0, [0.0, 64.0],
             "luma residual RD check only where |vector| ≤ this (1/8 samples): higher checks more blocks",
         skip_bias_pct: 60.0, [40.0, 100.0],
@@ -1086,6 +1097,7 @@ impl CodecBackend for Av1Backend {
         "av1.pre_tx_luma_dominant",
         "av1.pre_tx_texture_scale",
         "av1.chroma_skip_sad_num",
+        "av1.chroma_skip_zero_scale",
         "av1.shave_min_zero_run",
         "av1.inter_intra_search",
         "quant.trellis",
@@ -5513,6 +5525,8 @@ impl Av1Backend {
             });
         let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
         let quantizer = self.plane_quantizer(plane, tx);
+        let chroma_skip_limits = (plane != PlaneIndex::Y && self.params.chroma_skip_zero_scale > 0.0)
+            .then(|| self.zero_limits(plane));
         let planned_min_level = self.planned_min_level(plane);
         let trellis = self.trellis_block(block, plane, prediction, true);
         // The rate trim is a square-transform tool.
@@ -5580,6 +5594,17 @@ impl Av1Backend {
             if inter
                 && plane != PlaneIndex::Y
                 && mds3::skip_chroma_residual(&scratch.residual, width, self.chroma_skip_sad_num)
+                && chroma_skip_limits.is_none_or(|limits| {
+                    !width.is_multiple_of(ZERO_TEST_MIN_SIDE)
+                        || residual_quantises_to_zero(
+                            &self.dsp,
+                            width,
+                            &src,
+                            &dst.as_view(),
+                            limits,
+                            self.params.chroma_skip_zero_scale,
+                        )
+                })
             {
                 return uncoded;
             }
