@@ -267,6 +267,11 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   `~/nanocodec-data/clips`, sent once and kept by size and time; the box deletes
   them before it shuts itself down, `nc-remote stop` before it terminates the box;
   owner, 2026-11-20: clips may go to our AWS boxes). `/mldata` is never sent.
+- **The exit status is your command line's** (checked 2026-11-22: a failing
+  `cargo test -p <wrong-name>` returns 101, as argv, `bash -c '...'` or one line).
+  A list's status is its last command's and a pipeline's its last stage's, so
+  `cargo test ...; echo done` or `cargo test ... | tail` reports success: join
+  with `&&`, and start a pipeline with `set -o pipefail;` (or check `PIPESTATUS`).
 - **Outputs that must survive the next sync** go under `remote-out/`
   (gitignored, so the sync's `--delete` leaves it alone); a lens run
   directory is used once (`local` skips staging when it exists), so give
