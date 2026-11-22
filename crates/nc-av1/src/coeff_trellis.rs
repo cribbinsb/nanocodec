@@ -110,15 +110,13 @@ impl TrellisQuantizer {
 /// Diagonals the context state holds: the current one and the two its
 /// contexts read.
 const STATE_DIAGONALS: usize = 3;
-/// `diagonal` of a state in which no level is coded yet.
-const NO_DIAGONAL: u16 = u16::MAX;
 
 /// The scan's geometry and context offsets, prepared with the encoder's
 /// magnitude walk. Slot 0 is the current anti-diagonal's storage.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Position {
     slots: [u8; STATE_DIAGONALS],
-    diagonal: u8,
+    starts_diagonal: bool,
     shift: u8,
     base_offset: u8,
     range_offset: u8,
@@ -126,18 +124,20 @@ pub(super) struct Position {
 }
 
 impl Position {
-    pub(super) const DC: Self = Self::new(0, 16, 0, 2, 0);
+    pub(super) const DC: Self = Self::new(0, 16, 0, 1, 2, 0);
 
     pub(super) const fn new(
         scan: usize,
         area: usize,
         pos: usize,
+        previous_pos: usize,
         height: u32,
         base_offset: u8,
     ) -> Self {
         let row = pos & ((1 << height) - 1);
         let col = pos >> height;
         let diagonal = row + col;
+        let previous_diagonal = (previous_pos & ((1 << height) - 1)) + (previous_pos >> height);
         let slots = [
             (diagonal % STATE_DIAGONALS) as u8,
             ((diagonal + 1) % STATE_DIAGONALS) as u8,
@@ -152,7 +152,7 @@ impl Position {
         };
         Self {
             slots,
-            diagonal: diagonal as u8,
+            starts_diagonal: previous_diagonal != diagonal,
             shift: (row * 4) as u8,
             base_offset,
             range_offset,
@@ -169,8 +169,6 @@ impl Position {
 /// comparisons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextState {
-    /// Anti-diagonal (`row + col`) of the last coded level.
-    diagonal: u16,
     /// Diagonal `d` lives in slot `d % STATE_DIAGONALS`; row `r` (`0..32`)
     /// occupies bits `4 * r .. 4 * r + 4`.
     magnitudes: [PackedTrellisDiagonal; STATE_DIAGONALS],
@@ -204,9 +202,10 @@ impl ContextState {
     #[inline]
     fn enter(&mut self, at: Position) -> &mut PackedTrellisDiagonal {
         let slot = &mut self.magnitudes[usize::from(at.slots[0])];
-        if self.diagonal != u16::from(at.diagonal) {
+        // Paths visit every position after starting, and a new path
+        // starts with all slots empty even if it starts mid-diagonal.
+        if at.starts_diagonal {
             *slot = PackedTrellisDiagonal::EMPTY;
-            self.diagonal = u16::from(at.diagonal);
         }
         slot
     }
@@ -295,7 +294,6 @@ impl CoeffRateModel for RateModel<'_> {
 
     fn initial_state(&self) -> ContextState {
         ContextState {
-            diagonal: NO_DIAGONAL,
             magnitudes: [PackedTrellisDiagonal::EMPTY; STATE_DIAGONALS],
         }
     }
@@ -329,23 +327,11 @@ impl CoeffRateModel for RateModel<'_> {
         let at = self.positions[scan_pos];
         let (txs, pt) = (self.context, self.plane as usize);
         let dc = scan_pos == 0;
-        let last = state.diagonal == NO_DIAGONAL;
-        // The contexts are shared by every candidate.
-        let (base_ctx, br_sum) = if last {
-            // The last coded level: `coeff_base_eob`, no neighbours.
-            (usize::from(at.eob_context), 0)
-        } else {
-            let (base_sum, br_sum) = state.neighbour_sums(at);
-            (base_context(scan_pos, base_sum, at.base_offset), br_sum)
-        };
+        let (base_sum, br_sum) = state.neighbour_sums(at);
+        let base_ctx = base_context(scan_pos, base_sum, at.base_offset);
         for (i, &level) in levels.iter().enumerate() {
             let base_symbol = level.min(3) as usize;
-            let mut cost = if last {
-                debug_assert!((1..=BASE_EOB_SYMBOLS).contains(&base_symbol));
-                self.cdfs.base_eob[txs][pt][base_ctx].cost_q9(base_symbol - 1)
-            } else {
-                self.cdfs.base[txs][pt][base_ctx].cost_q9(base_symbol)
-            };
+            let mut cost = self.cdfs.base[txs][pt][base_ctx].cost_q9(base_symbol);
             if level == 0 {
                 bits[i] = q9_to_bits(cost);
                 continue;
@@ -363,11 +349,36 @@ impl CoeffRateModel for RateModel<'_> {
         }
     }
 
+    fn last_level_rates(
+        &mut self,
+        _initial: &ContextState,
+        scan_pos: usize,
+        levels: &[u32],
+        bits: &mut [f32],
+    ) {
+        let at = self.positions[scan_pos];
+        let pt = self.plane as usize;
+        let sign = if scan_pos == 0 {
+            self.dc_sign_q9
+        } else {
+            COST_UNITS_PER_BIT
+        };
+        for (&level, bits) in levels.iter().zip(bits) {
+            let symbol = level.min(3) as usize;
+            debug_assert!((1..=BASE_EOB_SYMBOLS).contains(&symbol));
+            let mut cost = self.cdfs.base_eob[self.context][pt][usize::from(at.eob_context)]
+                .cost_q9(symbol - 1);
+            if level as i32 > NUM_BASE_LEVELS {
+                cost += self.range_cost_q9(usize::from(at.range_offset), level);
+            }
+            *bits = q9_to_bits(cost + sign) + golomb_bits(level) as f32;
+        }
+    }
+
     /// [`Self::level_rates`] of a zero (only its `coeff_base` symbol, under
     /// the survivor's context: a survivor has coded a level, so its state is
     /// never the initial one), then [`Self::advance`].
     fn zero_step(&mut self, state: &mut ContextState, scan_pos: usize) -> f32 {
-        debug_assert_ne!(state.diagonal, NO_DIAGONAL);
         let at = self.positions[scan_pos];
         let (base_sum, _) = state.neighbour_sums(at);
         let ctx = base_context(scan_pos, base_sum, at.base_offset);
@@ -487,7 +498,11 @@ mod tests {
                 for c in (0..eob).rev() {
                     let level = u32::from(levels[usize::from(scan(tx)[c])].unsigned_abs());
                     let mut level_bits = [0.0];
-                    model.level_rates(&state, c, &[level], &mut level_bits);
+                    if c == eob - 1 {
+                        model.last_level_rates(&state, c, &[level], &mut level_bits);
+                    } else {
+                        model.level_rates(&state, c, &[level], &mut level_bits);
+                    }
                     bits += level_bits[0];
                     model.advance(&mut state, c, level);
                 }

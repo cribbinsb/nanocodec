@@ -498,7 +498,12 @@ impl<const AREA: usize> ScanWalk<AREA> {
             // The column times the map stride plus the row.
             walk.at[c] = (pos + (pos >> log2) * (stride - height)) as u16;
             walk.nz_offset[c] = offsets[pos];
-            walk.trellis[c] = trellis::Position::new(c, AREA, pos, log2, offsets[pos]);
+            let previous = if c + 1 < AREA {
+                scan[c + 1] as usize
+            } else {
+                pos
+            };
+            walk.trellis[c] = trellis::Position::new(c, AREA, pos, previous, log2, offsets[pos]);
             c += 1;
         }
         walk

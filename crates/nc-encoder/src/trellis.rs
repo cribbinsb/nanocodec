@@ -177,9 +177,8 @@ pub trait CoeffRateModel {
 
     /// Bits of coding each of `levels` at `scan_pos` in `state`, sign
     /// included, into `bits` (one call per position and state, so a model
-    /// derives its contexts once for all candidates). From
-    /// [`Self::initial_state`] the position is the last coded one and the
-    /// levels are nonzero.
+    /// derives its contexts once for all candidates). The search calls
+    /// [`Self::last_level_rates`] separately for paths that start here.
     fn level_rates(
         &mut self,
         state: &Self::State,
@@ -187,6 +186,18 @@ pub trait CoeffRateModel {
         levels: &[u32],
         bits: &mut [f32],
     );
+
+    /// Price the candidates for the last coded position. The state is
+    /// the initial one and the levels are nonzero.
+    fn last_level_rates(
+        &mut self,
+        initial: &Self::State,
+        scan_pos: usize,
+        levels: &[u32],
+        bits: &mut [f32],
+    ) {
+        self.level_rates(initial, scan_pos, levels, bits);
+    }
 
     /// Move `state` past `level` coded at `scan_pos`.
     fn advance(&self, state: &mut Self::State, scan_pos: usize, level: u32);
@@ -328,7 +339,7 @@ impl<S: Clone + PartialEq> Trellis<S> {
                 let nonzero = cands.levels[..cands.count].partition_point(|&l| l > 0);
                 if nonzero > 0 {
                     let eob = model.eob_rate(pos);
-                    model.level_rates(&initial, pos, &cands.levels[..nonzero], &mut rates);
+                    model.last_level_rates(&initial, pos, &cands.levels[..nonzero], &mut rates);
                     rates[..nonzero].iter_mut().for_each(|r| *r += eob);
                 }
                 for ((level, distortion), &rate) in cands.iter().zip(&rates).take(nonzero) {
@@ -484,7 +495,7 @@ impl<S: Clone + PartialEq> Trellis<S> {
         }
         let state = model.initial_state();
         let mut rates = [0.0; MAX_CANDIDATES];
-        model.level_rates(&state, pos, &cands.levels[..nonzero], &mut rates);
+        model.last_level_rates(&state, pos, &cands.levels[..nonzero], &mut rates);
         rates[..nonzero].iter_mut().for_each(|r| *r += eob);
         Some((state, rates))
     }
