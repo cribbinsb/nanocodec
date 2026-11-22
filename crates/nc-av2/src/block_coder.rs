@@ -1675,6 +1675,10 @@ impl BlockCoder {
     /// λ-weighted mode bits, best first: the engine's shared set plus the
     /// neighbours' modes, or every nominal direction followed by the best
     /// one's angle deltas.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one ordered luma ranking with shared references for both scoring paths"
+    )]
     fn rank_luma(
         &mut self,
         (x, y): (usize, usize),
@@ -1701,16 +1705,6 @@ impl BlockCoder {
                 return vec![(0.0, Mode::Dc)];
             }
         }
-        let list = LumaList::new(context);
-        let bit_cost = self.lambda().sqrt();
-        let luma_cost = |coder: &mut Self, mode: Mode| {
-            let satd = coder.prediction_satd(pictures, 0, (x, y), size, mode);
-            (
-                f64::from(satd)
-                    + bit_cost * f64::from(intra_modes::luma_bits(&list, context, mode)),
-                mode,
-            )
-        };
         let set = match self.options.intra.modes {
             LumaCandidates::Shared(set) => Some(set),
             LumaCandidates::AllDirections => None,
@@ -1725,10 +1719,41 @@ impl BlockCoder {
                 .chain(Direction::ALL.map(Mode::nominal))
                 .collect(),
         };
-        let mut ranked: Vec<(f64, Mode)> = if modes.len() == 1 {
-            // Nothing to rank.
-            vec![(0.0, modes[0])]
-        } else if set.is_some() && !self.lossless() {
+        if modes.len() == 1 {
+            // A lone mode needs no comparison or reference samples.
+            return vec![(0.0, modes[0])];
+        }
+        let (source, recon) = pictures;
+        let position = (x, y);
+        let mut references = intra_edges::TrialReferences::luma(
+            recon.plane(PlaneIndex::Y),
+            &self.state,
+            position,
+            size,
+        );
+        let original = source
+            .plane(PlaneIndex::Y)
+            .view()
+            .sub_view(x, y, size, size)
+            .expect("intra block inside the picture");
+        let block = BlockSize::new(size, size).expect("intra blocks are 4..64 square");
+        let list = LumaList::new(context);
+        let bit_cost = self.lambda().sqrt();
+        let luma_cost = |coder: &mut Self,
+                         references: &mut intra_edges::TrialReferences,
+                         mode: Mode| {
+            let dsp = &coder.quantizer.dsp;
+            let predicted = &mut coder.mode_trial[..size * size];
+            references.predict(mode, dsp, predicted);
+            let predicted = PlaneView::new(predicted, size, size, size).expect("square prediction");
+            let satd = dsp.satd(block, &original, &predicted);
+            (
+                f64::from(satd)
+                    + bit_cost * f64::from(intra_modes::luma_bits(&list, context, mode)),
+                mode,
+            )
+        };
+        let mut ranked: Vec<(f64, Mode)> = if set.is_some() && !self.lossless() {
             // The shared set is ranked as AV1's key search ranks it: by the
             // rate and distortion of each prediction's coded residual.
             let keep = self.options.intra_split != SplitPolicy::Always
@@ -1737,7 +1762,17 @@ impl BlockCoder {
             let mut ranked = Vec::with_capacity(modes.len());
             for mode in modes {
                 let mode_bits = f64::from(intra_modes::luma_bits(&list, context, mode));
-                let (cost, coding) = self.luma_transform_cost(pictures, (x, y), size, mode);
+                references.predict(
+                    mode,
+                    &self.quantizer.dsp,
+                    &mut self.tx_prediction[..size * size],
+                );
+                let (distortion, bits, stats) =
+                    self.tx_prediction_cost(source, position, size, false);
+                let (cost, coding) = (
+                    distortion as f64 + self.lambda() * bits,
+                    stats.map(|s| (s, distortion)),
+                );
                 let cost = cost + self.lambda() * mode_bits;
                 if keep && cost.total_cmp(&best).is_lt() {
                     best = cost;
@@ -1754,14 +1789,18 @@ impl BlockCoder {
         } else {
             modes
                 .into_iter()
-                .map(|mode| luma_cost(self, mode))
+                .map(|mode| luma_cost(self, &mut references, mode))
                 .collect()
         };
         ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
         if let (None, Some(direction)) = (set, ranked[0].1.direction()) {
             let nominal = ranked[0].0;
             let mut try_delta = |coder: &mut Self, delta: i8| {
-                let cost = luma_cost(coder, Mode::Directional { direction, delta });
+                let cost = luma_cost(
+                    coder,
+                    &mut references,
+                    Mode::Directional { direction, delta },
+                );
                 ranked.push(cost);
                 cost.0
             };
@@ -1843,25 +1882,6 @@ impl BlockCoder {
                 (luma, chroma)
             })
             .collect()
-    }
-
-    /// Rate and distortion of coding `mode`'s luma prediction of the block
-    /// as one transform (the unsplit layout, DCT): the reconstruction's
-    /// squared error plus λ times the estimated coefficient bits under the
-    /// block's real coefficient contexts. Codes nothing.
-    fn luma_transform_cost(
-        &mut self,
-        (source, recon): (&Picture, &Picture),
-        (x, y): (usize, usize),
-        size: usize,
-        mode: Mode,
-    ) -> (f64, Option<(LevelStats, u64)>) {
-        self.predict_intra_luma(recon, (x, y), size, mode);
-        let (distortion, bits, stats) = self.tx_prediction_cost(source, (x, y), size, false);
-        (
-            distortion as f64 + self.lambda() * bits,
-            stats.map(|s| (s, distortion)),
-        )
     }
 
     /// `mode`'s luma prediction of the block from `recon` as one transform
