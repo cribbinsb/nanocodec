@@ -45,7 +45,7 @@ impl TrellisQuantizer {
     /// `max_states` survivors per scan position. On entry `levels` holds
     /// the plain quantiser's levels (`quantizer`, whose rounding is at most
     /// half a step) and `eob` their end of block; on return the chosen
-    /// levels. Each coefficient's candidates sit around its level rounded
+    /// levels and their end of block. Each coefficient's candidates sit around its level rounded
     /// to the nearest. The search spans the plain end of block only: a
     /// coefficient past it is under the plain rounding threshold, and coding
     /// it as the new last level rarely pays for the longer end of block,
@@ -61,7 +61,7 @@ impl TrellisQuantizer {
         max_states: usize,
         levels: &mut [i16],
         eob: usize,
-    ) -> u32 {
+    ) -> usize {
         let scan = &scan(model.tx)[..eob];
         let log_scale = quantizer.log_scale;
         // Coefficient-domain squared error to sample SSE.
@@ -95,16 +95,15 @@ impl TrellisQuantizer {
             max_states,
             &mut self.chosen,
         );
-        let mut nonzero = 0;
-        for (i, &p) in scan.iter().enumerate() {
+        // The search writes zeros beyond its chosen end of block.
+        for (&p, &level) in scan.iter().zip(&self.chosen) {
             let pos = usize::from(p);
             // Candidates never exceed the nearest level, which the capped
             // `max_level` keeps within 16 bits (`QuantSteps::quantizer`).
-            let level = if i < coded { self.chosen[i] as i16 } else { 0 };
+            let level = level as i16;
             levels[pos] = if coeffs[pos] < 0 { -level } else { level };
-            nonzero += u32::from(level != 0);
         }
-        nonzero
+        coded
     }
 }
 

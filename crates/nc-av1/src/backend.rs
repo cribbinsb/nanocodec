@@ -4014,6 +4014,7 @@ impl Av1Backend {
     /// Predict, transform, quantise and reconstruct the luma of an inter
     /// block coded with the transform tree `split`; the leaves' levels go
     /// to `scratch.tree_levels` in coding order.
+    #[allow(clippy::too_many_lines)] // Keep each leaf's quantization and reconstruction together.
     fn code_luma_tree(
         &mut self,
         block: &Block,
@@ -4053,7 +4054,7 @@ impl Av1Backend {
             let trellis = self.trellis_block(&leaf, PlaneIndex::Y, prediction, false);
             let scratch = &mut self.scratch;
             let quantizer = self.steps.quantizer(tx, self.rounding_q7);
-            let nonzero = if let Some((_, counts, _)) = trial {
+            let mut eob = if let Some((_, counts, _)) = trial {
                 match trellis {
                     // The split decision's coefficients (a fresh transform
                     // of the same residual under the same forward policy),
@@ -4069,7 +4070,13 @@ impl Av1Backend {
                         &scratch.tree_originals[offset..offset + coded_area],
                         &mut scratch.tree_levels[offset..offset + coded_area],
                     ),
-                    None => counts[index],
+                    None => quantized_eob(
+                        &self.dsp,
+                        tx,
+                        &scratch.tree_levels[offset..offset + coded_area],
+                        counts[index],
+                        policy,
+                    ),
                 }
             } else {
                 self.dsp
@@ -4094,11 +4101,11 @@ impl Av1Backend {
                     )
                 } else {
                     forward_dct_with(&self.dsp, policy, tx, &scratch.residual, t, levels);
-                    quantize_coded(&self.dsp, policy, tx, levels, &quantizer)
+                    let nonzero = quantize_coded(&self.dsp, policy, tx, levels, &quantizer);
+                    quantized_eob(&self.dsp, tx, levels, nonzero, policy)
                 }
             };
             let levels = &mut scratch.tree_levels[offset..offset + coded_area];
-            let mut eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
             if eob > 0 {
                 eob = mds3::shave_trailing_ones(
                     coefficient_scan(tx),
@@ -5488,11 +5495,11 @@ impl Av1Backend {
             Some(c) => c.originals.then_some(true),
             None => Some(false),
         };
-        let nonzero = if let Some(cached) = cached {
+        let quantized = if let Some(cached) = cached {
             if let Some(t) = trellis {
                 // The trial's coefficients (a fresh transform: same
                 // residual and forward policy), quantised by the trellis.
-                trellis_quantize(
+                QuantizedBlock::EndOfBlock(trellis_quantize(
                     &self.dsp,
                     (&mut self.cdfs.coeff, &self.grids.contexts),
                     &mut scratch.trellis,
@@ -5502,10 +5509,10 @@ impl Av1Backend {
                     &quantizer,
                     &scratch.intra_originals[..coded_area],
                     levels,
-                )
+                ))
             } else {
                 levels.copy_from_slice(&scratch.intra_levels[..coded_area]);
-                cached.nonzero
+                QuantizedBlock::Count(cached.nonzero)
             }
         } else {
             self.dsp
@@ -5534,7 +5541,7 @@ impl Av1Backend {
                     original,
                 );
                 match trellis {
-                    Some(t) => trellis_quantize(
+                    Some(t) => QuantizedBlock::EndOfBlock(trellis_quantize(
                         &self.dsp,
                         (&mut self.cdfs.coeff, &self.grids.contexts),
                         &mut scratch.trellis,
@@ -5544,10 +5551,10 @@ impl Av1Backend {
                         &quantizer,
                         original,
                         levels,
-                    ),
-                    None => {
-                        quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels)
-                    }
+                    )),
+                    None => QuantizedBlock::Count(quantize_coded_from(
+                        &self.dsp, policy, tx, original, &quantizer, levels,
+                    )),
                 }
             } else {
                 forward_with(
@@ -5562,19 +5569,23 @@ impl Av1Backend {
                 // Quantization already counts every nonzero level. Avoid
                 // walking the diagonal scan again for all-zero and DC-only
                 // blocks.
-                quantize_coded(&self.dsp, policy, tx, levels, &quantizer)
+                QuantizedBlock::Count(quantize_coded(&self.dsp, policy, tx, levels, &quantizer))
             }
         };
-        let nonzero = if headroom {
-            nc_encoder::apply_planned_dead_zone(levels, planned_min_level) as u32
+        let mut eob = if headroom {
+            let kept = nc_encoder::apply_planned_dead_zone(levels, planned_min_level) as u32;
+            quantized_eob(&self.dsp, tx, levels, kept, policy)
         } else {
-            nonzero
+            match quantized {
+                QuantizedBlock::Count(nonzero) => {
+                    quantized_eob(&self.dsp, tx, levels, nonzero, policy)
+                }
+                QuantizedBlock::EndOfBlock(eob) => eob,
+            }
         };
-        if nonzero == 0 {
+        if eob == 0 {
             return uncoded;
         }
-
-        let mut eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
         if inter && eob > 0 {
             eob = mds3::shave_trailing_ones(
                 coefficient_scan(tx),
@@ -6267,9 +6278,16 @@ enum PartitionSymbol {
     Implied,
 }
 
+/// The plain quantiser counts nonzeros; the trellis already knows the
+/// last coded scan position.
+enum QuantizedBlock {
+    Count(u32),
+    EndOfBlock(usize),
+}
+
 /// Trellis quantisation (`quant.trellis`) of one transform block's forward
 /// coefficients `coeffs` into `levels`, priced with `cdfs` as they stand.
-/// Returns the number of nonzero levels.
+/// Returns the end of block.
 #[allow(clippy::too_many_arguments)]
 fn trellis_quantize(
     dsp: &Dsp,
@@ -6281,19 +6299,15 @@ fn trellis_quantize(
     quantizer: &Av1Quantizer,
     coeffs: &[i16],
     levels: &mut [i16],
-) -> u32 {
+) -> usize {
     let nonzero = dsp.av1_quantize_from(coeffs, quantizer, levels);
     let eob = quantized_eob(dsp, tx, levels, nonzero, policy);
     if eob == 0 {
         return 0;
     }
     let (p, span, fills_block) = block.context;
-    let ctx = TxbContext::derive(
-        block.plane,
-        fills_block,
-        contexts.slices(p, span).0,
-        contexts.slices(p, span).1,
-    );
+    let (above, left) = contexts.slices(p, span);
+    let ctx = TxbContext::derive(block.plane, fills_block, above, left);
     let mut model = RateModel::new(cdfs, tx, block.plane, block.syntax, ctx, coeffs[0] < 0);
     let (lambda, states) = (block.lambda, block.max_states);
     trellis.quantize(&mut model, coeffs, quantizer, lambda, states, levels, eob)
