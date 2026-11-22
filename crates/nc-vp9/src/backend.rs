@@ -1513,6 +1513,8 @@ impl CodecBackend for Vp9Backend {
         // differs from the reconstruction's by transform rounding alone;
         // it skips the inverse transform of every planned leaf.
         let transform_domain = self.params.leaf_cost_transform_domain >= 0.5 && !self.lossless;
+        // Priced as the leaf is coded (`trim_levels`'s planned dead zone).
+        let min_level = transform::planned_min_level(Rounding::Intra, self.lambda_scale);
         for plane in PlaneIndex::ALL {
             let plane_tx = if plane == PlaneIndex::Y || self.lossless {
                 tx
@@ -1556,13 +1558,13 @@ impl CodecBackend for Vp9Backend {
                     coefficients,
                 );
                 let levels = &mut scratch.levels[..area];
-                let nonzero = transform::quantize(
+                let nonzero = transform::quantize_planned(
                     &self.dsp,
                     plane_tx,
                     self.lossless,
                     coefficients,
                     steps,
-                    (Rounding::Intra, 1),
+                    (Rounding::Intra, min_level),
                     levels,
                 );
                 let levels = if nonzero {

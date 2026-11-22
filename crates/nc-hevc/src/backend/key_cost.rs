@@ -120,9 +120,7 @@ impl HevcBackend {
         }
         self.dsp
             .hevc_forward(transform, &residual[..area], n, &mut coeffs[..area]);
-        let nonzero = self
-            .dsp
-            .hevc_quantize_from(&coeffs[..area], quantizer, &mut levels[..area]);
+        let nonzero = quantization.quantize(&self.dsp, &coeffs[..area], &mut levels[..area]);
         let mut bits = self.bin_bits(self.contexts.cbf_luma[1], nonzero > 0);
         let gain_shift = 2 * (FORWARD_GAIN_LOG2 - u32::from(log2));
         let error = if nonzero == 0 {

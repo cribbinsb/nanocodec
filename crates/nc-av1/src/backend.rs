@@ -3662,6 +3662,9 @@ impl Av1Backend {
         let coded_area = tx.coded_area();
         let quantizer = self.plane_quantizer(plane, tx);
         let policy = self.forward_policy(false);
+        // Priced as `code_plane` codes it: past qindex 255 with the planned
+        // step's dead zone.
+        let planned_min_level = (self.lambda_scale > 1.0).then(|| self.planned_min_level(plane));
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         if scratch.original_coefficients.is_empty() {
@@ -3675,7 +3678,12 @@ impl Av1Backend {
             None => (scratch.residual.as_slice(), n),
         };
         forward_dct_with(&self.dsp, policy, tx, residual, stride, original);
-        let nonzero = quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
+        let mut nonzero = quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
+        if let Some(min_level) = planned_min_level
+            && nonzero > 0
+        {
+            nonzero = nc_encoder::apply_planned_dead_zone(levels, min_level) as u32;
+        }
         let eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
         let plane_type = if plane == PlaneIndex::Y {
             PlaneType::Luma
@@ -4123,6 +4131,14 @@ impl Av1Backend {
             .filter(|(b, _, _)| *b == *block && split.quadrants == [false; 4])
             // The trellis needs the unquantised coefficients.
             .filter(|&(_, _, originals)| originals || self.trellis.is_none());
+        // Past qindex 255 the leaves are quantised as if at the planned step,
+        // as `code_plane` quantises a whole block: without it the ceiling
+        // split (`split_past_ceiling`) coded every 64x64 at plain qindex 255,
+        // so bits rose with the planned level and rate control ran to the
+        // top of its headroom (1080p, 150 kbps, Fast with the split search:
+        // level 362, the stream 18 % under its target).
+        let headroom = self.lambda_scale > 1.0;
+        let planned_min_level = self.planned_min_level(PlaneIndex::Y);
         let mut offset = 0;
         let mut leaves = Vec::with_capacity(4);
         for (index, (dx, dy, log2)) in split.leaves(block.log2_size()).into_iter().enumerate() {
@@ -4195,6 +4211,10 @@ impl Av1Backend {
                 }
             };
             let levels = &mut scratch.tree_levels[offset..offset + coded_area];
+            if headroom && eob > 0 {
+                let kept = nc_encoder::apply_planned_dead_zone(levels, planned_min_level) as u32;
+                eob = quantized_eob(&self.dsp, tx, levels, kept, policy);
+            }
             if eob > 0 {
                 eob = mds3::shave_trailing_ones(
                     coefficient_scan(tx),
@@ -7081,6 +7101,102 @@ mod parameter_tests {
             block_qp: false,
         });
         assert_eq!(backend.pre_tx_score_this_frame, 70.0);
+    }
+
+    /// The levels of the split leaves of one 64x64 inter block coded
+    /// at qindex 255 with `lambda_scale`, split from λ scale 1
+    /// (`ceiling_tx_split`), and the planned step's smallest kept level.
+    fn ceiling_leaf_levels(lambda_scale: f32) -> (Vec<i16>, i32) {
+        // A flat reference and a source with two horizontal cosines on top,
+        // per 32-sample leaf: at qindex 255 (32x32 steps of ~228 orthonormal
+        // units) the first codes a level of 1, the second of 3.
+        const FLAT: f32 = 128.0;
+        const LEAF: usize = 32;
+        const WAVES: [(f32, f32); 2] = [(1.0, 12.0), (3.0, 30.0)];
+        let mut backend = prediction_backend();
+        backend.params.inter_tx_split = 1.0;
+        backend.params.ceiling_tx_split = 1.0;
+        let plan = |index, frame_type, quantizer, lambda_scale| FramePlan {
+            index,
+            frame_type,
+            quantizer,
+            references: nc_encoder::FrameReferences::FLAT,
+            lambda_scale,
+            block_qp: false,
+        };
+        backend.begin_frame(&plan(0, FrameType::Key, 100, 1.0));
+        let _ = backend.end_frame();
+        backend.commit_frame();
+        backend.begin_frame(&plan(1, FrameType::Inter, 255, lambda_scale));
+        let mut reference = Picture::new(128, 128, 0).unwrap();
+        let mut source = Picture::new(128, 128, 0).unwrap();
+        for (picture, waves) in [(&mut reference, false), (&mut source, true)] {
+            let mut luma = picture.plane_mut(PlaneIndex::Y).view_mut();
+            for y in 0..128 {
+                for (x, sample) in luma.row_mut(y)[..128].iter_mut().enumerate() {
+                    let phase =
+                        core::f32::consts::PI * (2 * (x % LEAF) + 1) as f32 / (2 * LEAF) as f32;
+                    let wave: f32 = WAVES
+                        .iter()
+                        .map(|&(k, amplitude)| amplitude * (k * phase).cos())
+                        .sum();
+                    *sample = (FLAT + if waves { wave } else { 0.0 }).round() as u8;
+                }
+            }
+        }
+        let mut recon = Picture::new(128, 128, 0).unwrap();
+        let block = Block::square(0, 0, CEILING_SPLIT_LOG2);
+        let prediction = Prediction::Inter {
+            reference: &reference,
+            mv: Av1Mv::ZERO,
+        };
+        let (_, split, leaves) = backend.code_luma(&block, &prediction, true, &source, &mut recon);
+        assert!(split.split, "the ceiling split applies");
+        let levels = leaves
+            .iter()
+            .flat_map(|leaf| {
+                let area = TxSize::from_log2(leaf.log2).unwrap().coded_area();
+                backend.scratch.tree_levels[leaf.offset..leaf.offset + area].to_vec()
+            })
+            .collect();
+        (levels, backend.planned_min_level(PlaneIndex::Y))
+    }
+
+    /// Past qindex 255 the ceiling split's leaves keep the planned step's
+    /// dead zone, as a whole block does: the leaves at the coded step keep
+    /// levels of 1, those planned at twice the step none below its smallest
+    /// kept level. Without it the leaves coded at plain qindex 255, bits rose
+    /// with the planned level and starved CBR ran to the top of its headroom
+    /// (ideas ledger: av1-inter-tx-split-starved-cbr-level-overrun-open-bug).
+    #[test]
+    fn split_leaves_past_the_ceiling_keep_the_planned_dead_zone() {
+        const PLANNED_LAMBDA_SCALE: f32 = 4.0;
+        let nonzero = |levels: &[i16]| {
+            levels
+                .iter()
+                .copied()
+                .filter(|&l| l != 0)
+                .collect::<Vec<_>>()
+        };
+        let (coded, _) = ceiling_leaf_levels(1.0);
+        assert!(
+            coded.iter().any(|&l| l.abs() == 1),
+            "the coded step keeps levels of 1: {:?}",
+            nonzero(&coded)
+        );
+        let (planned, min_level) = ceiling_leaf_levels(PLANNED_LAMBDA_SCALE);
+        assert!(min_level > 1, "the planned step is coarser than qindex 255");
+        assert!(
+            planned
+                .iter()
+                .all(|&l| l == 0 || i32::from(l).abs() >= min_level),
+            "a leaf codes a level below {min_level}: {:?}",
+            nonzero(&planned)
+        );
+        assert!(
+            planned.iter().any(|&l| l != 0),
+            "the planned step still codes the strong wave"
+        );
     }
 
     #[test]

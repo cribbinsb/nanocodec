@@ -232,6 +232,23 @@ pub(crate) fn quantize(
     PlaneQuantization::new(tx, steps, quantization).quantize(dsp, lossless, coefficients, levels)
 }
 
+/// [`quantize`], then the planned step's dead zone ([`apply_planned_dead_zone`])
+/// past qindex 255 (`quantization.1` > 1): the levels as the coding path leaves
+/// them, for estimates priced like the block is coded.
+pub(crate) fn quantize_planned(
+    dsp: &nc_dsp::Dsp,
+    tx: TxSize,
+    lossless: bool,
+    coefficients: &[i16],
+    steps: Steps,
+    quantization: (Rounding, i32),
+    levels: &mut [i32],
+) -> bool {
+    let min_level = quantization.1;
+    quantize(dsp, tx, lossless, coefficients, steps, quantization, levels)
+        && (min_level <= 1 || apply_planned_dead_zone(tx, min_level, levels))
+}
+
 /// One plane's quantization of one transform size: its steps, rounding and
 /// dead zone with every per-block constant (the zero tests' thresholds and
 /// the DC and AC quantizers) derived once. A plane of a block codes up to

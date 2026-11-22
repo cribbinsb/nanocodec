@@ -202,6 +202,21 @@ struct TransformQuantization {
     planned_min_level: i32,
 }
 
+impl TransformQuantization {
+    /// Quantise `coeffs` into `levels` with the dead zone of the planned
+    /// step (past QP 51); returns the number of non-zero levels. The coding
+    /// path and the key-frame cost estimate share it, so decisions are
+    /// priced as blocks are coded.
+    fn quantize(&self, dsp: &Dsp, coeffs: &[i16], levels: &mut [i16]) -> u32 {
+        let nonzero = dsp.hevc_quantize_from(coeffs, &self.quantizer, levels);
+        if self.planned_min_level > 1 && nonzero > 0 {
+            nc_encoder::apply_planned_dead_zone(levels, self.planned_min_level) as u32
+        } else {
+            nonzero
+        }
+    }
+}
+
 impl FrameQuantization {
     /// The quantisation of `params` at `qp` for a frame planned at its
     /// coded quantizer (no λ headroom).
@@ -2741,13 +2756,7 @@ impl HevcBackend {
         scan: &Scan,
         quantisation: Quantisation,
     ) -> (u32, CodedGroups) {
-        let mut nonzero = self
-            .dsp
-            .hevc_quantize_from(coeffs, &quantization.quantizer, levels);
-        if quantization.planned_min_level > 1 {
-            nonzero =
-                nc_encoder::apply_planned_dead_zone(levels, quantization.planned_min_level) as u32;
-        }
+        let mut nonzero = quantization.quantize(&self.dsp, coeffs, levels);
         if nonzero == 0 {
             return (0, CodedGroups::default());
         }
