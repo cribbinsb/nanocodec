@@ -16,6 +16,7 @@
 //! overflow the buffer even at the maximum quantizer ([`RateController::should_drop`]).
 use crate::FrameRate;
 use crate::layer::LayerPosition;
+use crate::moving_camera::camera_motion_share;
 use crate::params::RateParams;
 use crate::period_ledger::fixed_camera;
 use crate::qp_cadence::{
@@ -110,7 +111,7 @@ impl RateControlConfig {
 pub const STRICT_RECODE_CEILING: f64 = 1.;
 /// The re-code ceiling a frame is held to: `ceiling` (a `rate.recode_overflow*`
 /// value, 0 = never re-code), or one buffer under `strict`.
-pub(crate) fn effective_recode_ceiling(ceiling: f64, strict: bool) -> f64 {
+fn effective_recode_ceiling(ceiling: f64, strict: bool) -> f64 {
     if strict {
         STRICT_RECODE_CEILING
     } else {
@@ -180,18 +181,53 @@ const H26X_SAMPLE_STEP_AT_QP0: f64 = 0.625;
 /// AV1 and VP9 AC quantiser values are in eighths of a sample step (their
 /// transforms scale coefficients by 8 relative to orthonormal).
 const AC_LOOKUP_PER_SAMPLE_STEP: f64 = 8.;
-/// The first-key cap of the start-up lookahead in force (0 = off):
-/// `rate.first_key_lookahead` when set, else the backend's
-/// (`RateModel::first_key_lookahead`); `rate.first_key_lookahead_off`
-/// turns it off.
-pub(crate) fn first_key_lookahead(params: &RateParams, model: &RateModel) -> f64 {
-    let explicit = f64::from(params.first_key_lookahead);
-    if params.first_key_lookahead_off >= 0.5 {
-        0.
-    } else if explicit > 0. {
-        explicit
-    } else {
-        model.first_key_lookahead
+/// The start-up lookahead's first-key cap: `rate.first_key_lookahead` when
+/// set, else the backend's (`RateModel::first_key_lookahead`; 0 = off,
+/// `rate.first_key_lookahead_off` turns it off), and how it eases in with
+/// the camera motion (`rate.first_key_full_motion`,
+/// `rate.first_key_fixed_camera`).
+#[derive(Debug, Clone, Copy)]
+struct FirstKeyLookahead {
+    cap: f64,
+    full_motion: f64,
+    fixed_camera: f64,
+}
+impl FirstKeyLookahead {
+    fn of(params: &RateParams, model: &RateModel) -> Self {
+        let explicit = f64::from(params.first_key_lookahead);
+        let cap = if params.first_key_lookahead_off >= 0.5 {
+            0.
+        } else if explicit > 0. {
+            explicit
+        } else {
+            model.first_key_lookahead
+        };
+        Self {
+            cap,
+            full_motion: f64::from(params.first_key_full_motion),
+            fixed_camera: f64::from(params.first_key_fixed_camera),
+        }
+    }
+
+    /// The first key's buffer share under start-up motion `peak_displacement`
+    /// with `still_share` unchanged blocks (0 = no cap): the cap at full
+    /// motion, easing linearly up to `key_cap_buffer` (the key cap in force
+    /// without it; one buffer when that is off) as the motion falls to one
+    /// sample per frame, and lifted towards it on a fixed camera. The
+    /// defaults are the step: the whole cap from one sample per frame.
+    fn cap_buffers(&self, peak_displacement: f64, still_share: f64, key_cap_buffer: f64) -> f64 {
+        let moving = camera_motion_share(peak_displacement, self.full_motion)
+            * (1. - self.fixed_camera * fixed_camera(still_share));
+        if moving <= 0. {
+            return 0.;
+        }
+        let uncapped = if key_cap_buffer > 0. {
+            key_cap_buffer
+        } else {
+            ONE_BUFFER
+        };
+        // Weighted so full motion gives the cap exactly.
+        moving * self.cap + (1. - moving) * uncapped
     }
 }
 /// The QP cadence rate control plans with: the configured one, scaled for
@@ -317,7 +353,7 @@ pub struct RatePlanTrace {
     /// The buffer capacity in bits (what the correction divides by).
     pub capacity_bits: f64,
     /// Times the frame was coded: 1, plus its re-codes
-    /// (`rate.recode_overflow`, at most `MAX_RECODES`).
+    /// (`rate.recode_overflow`, at most `rate.recode_max`).
     pub codings: u32,
 }
 /// A quantizer imposed on the next frame in place of the one rate control
@@ -508,10 +544,13 @@ const CAP_STEP_FRAMES: u32 = 8;
 const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
 /// Peak camera displacement per frame, in luma samples, from which the
 /// start-up lookahead treats the scene as moving
-/// ([`RateController::observe_startup_motion`]). At frame 1 of the TRAIN and
+/// ([`RateController::observe_startup_scene`]). At frame 1 of the TRAIN and
 /// VAL clips, still cameras (static, crowd) read at most 0.5 samples and
 /// panning, driving or handheld cameras 1.3-12; a stopped car reads 0.
 pub(crate) const STARTUP_CAMERA_MOTION: f64 = 1.0;
+/// The first-key cap a near-still start eases up to when
+/// `rate.key_cap_buffer` is off: the whole buffer (`FirstKeyLookahead::cap_buffers`).
+const ONE_BUFFER: f64 = 1.0;
 /// Range of the debt correction of a frame budget (`budget`): a buffer of
 /// debt quarters it, a buffer of credit doubles it at most.
 const MIN_BUDGET_CORRECTION: f64 = 0.25;
@@ -525,19 +564,51 @@ const MAX_BUDGET_CORRECTION: f64 = 2.;
 /// this many frames; a steady repeat (every other frame) reaches its two
 /// intervals per coded frame within about as many.
 const HELD_TIME_FRAMES: f64 = 8.;
-/// Re-codes `rate.recode_overflow` may spend on one frame.
-pub(crate) const MAX_RECODES: u32 = 2;
-/// Bits-versus-step slope the first re-code of a frame assumes. Static
-/// refinement bursts, which cause most overflows, are steep: VP9
-/// `static_chirla_s000c3_360p` qindex 177 -> 92 took 74 -> 12075 bytes, an
-/// exponent near 4. With the model's 1.1 the re-code came out 26x smaller
-/// than its room (H.264 `static_cam22` frame 4: 52.8 kbit, room 14.9 kbit,
-/// QP 44 -> 54, 2.0 kbit), wasting the refinement.
-pub(crate) const RECODE_FIRST_EXPONENT: f64 = 3.;
 /// Range of the slope a second re-code measures between two codings.
 const RECODE_EXPONENT_RANGE: (f64, f64) = (1., 4.);
-/// Share of the buffer room a re-code aims at, a margin for the slope's error.
-const RECODE_FILL: f64 = 0.9;
+/// When a frame is coded again into the buffer, and how: the ceiling
+/// (`rate.recode_overflow`, as a multiple of the capacity, 0 = off; inter
+/// frames `rate.recode_overflow_inter` when set), the share of the room the
+/// re-code aims at (`rate.recode_fill`), the bits-versus-step slope the
+/// first re-code assumes (`rate.recode_first_exponent`) and the re-codes
+/// one frame may spend (`rate.recode_max`). Under the buffer bound a static
+/// refinement burst is re-coded into its room, and every bit it lands short
+/// of the room is refinement lost (HEVC fast `fit_static_otw283` 600 kbps
+/// frame 8: room about 220 kbit, kept 114 kbit).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RecodeRule {
+    ceiling: f64,
+    ceiling_inter: f64,
+    pub(crate) fill: f64,
+    pub(crate) first_exponent: f64,
+    pub(crate) max: u32,
+}
+impl RecodeRule {
+    pub(crate) fn of(params: &RateParams) -> Self {
+        Self {
+            ceiling: f64::from(params.recode_overflow),
+            ceiling_inter: f64::from(params.recode_overflow_inter),
+            fill: f64::from(params.recode_fill),
+            first_exponent: f64::from(params.recode_first_exponent),
+            // A count, rounded: the tuner searches it as a real.
+            max: params.recode_max.round() as u32,
+        }
+    }
+
+    /// The re-code ceiling of a key or inter frame (0 = off), one buffer
+    /// under `strict` (`effective_recode_ceiling`). Keys are planned loans
+    /// whose size the budget already bounds; inter frames overflow through
+    /// unplanned static refinement bursts, which a backend may hold to a
+    /// tighter ceiling.
+    pub(crate) fn ceiling(&self, key: bool, strict: bool) -> f64 {
+        let ceiling = if key || self.ceiling_inter <= 0. {
+            self.ceiling
+        } else {
+            self.ceiling_inter
+        };
+        effective_recode_ceiling(ceiling, strict)
+    }
+}
 /// Largest debit term, in buffers: the bias it can cancel (frames coming in
 /// a third over their budgets leave the proportional correction a quarter
 /// buffer of excess). Unbounded, the excess of a key's start-up seconds
@@ -715,10 +786,10 @@ pub(crate) struct RateController {
     key_reserve: f64,
     /// Where the frame being planned stands against the key schedule.
     key_schedule: KeySchedule,
-    /// `rate.first_key_lookahead`, and the buffer share it caps the first
-    /// GOP's key at once the start-up lookahead saw camera motion (0 = no
-    /// cap; [`RateController::observe_startup_motion`]).
-    first_key_lookahead: f64,
+    /// The start-up lookahead's first-key cap, and the buffer share it caps
+    /// the first GOP's key at once the lookahead saw camera motion (0 = no
+    /// cap; [`RateController::observe_startup_scene`]).
+    first_key_lookahead: FirstKeyLookahead,
     first_key_cap_buffer: f64,
     /// `rate.key_still_boost`, the start-up lookahead's unchanged-block
     /// share (for the first key), and the boost the key being coded took
@@ -726,12 +797,8 @@ pub(crate) struct RateController {
     key_still_boost: f64,
     startup_still_share: f64,
     key_still_applied: f64,
-    /// `rate.recode_overflow`: the buffer fullness re-codes keep frames
-    /// under, as a multiple of the capacity; 0 is off.
-    recode_ceiling: f64,
-    /// `rate.recode_overflow_inter`: the same ceiling for inter frames
-    /// (`recode_ceiling` when 0).
-    recode_ceiling_inter: f64,
+    /// When and how frames are re-coded into the buffer.
+    recode: RecodeRule,
     /// `rate.key_recode_miss`: octaves a key may miss its budget by before
     /// it is coded again at the step the miss implies (0 = off).
     key_recode_miss: f64,
@@ -870,13 +937,12 @@ impl RateController {
             last_key_step: None,
             key_reserve: f64::from(params.key_reserve),
             key_schedule: KeySchedule::default(),
-            first_key_lookahead: first_key_lookahead(params, &calibration),
+            first_key_lookahead: FirstKeyLookahead::of(params, &calibration),
             first_key_cap_buffer: 0.,
             key_still_boost: f64::from(params.key_still_boost),
             startup_still_share: 0.,
             key_still_applied: 0.,
-            recode_ceiling: f64::from(params.recode_overflow),
-            recode_ceiling_inter: f64::from(params.recode_overflow_inter),
+            recode: RecodeRule::of(params),
             key_recode_miss: f64::from(params.key_recode_miss),
             coding: FrameCoding::default(),
             ladder,
@@ -1370,12 +1436,7 @@ impl RateController {
     /// overflow through unplanned static refinement bursts, which a backend
     /// may hold to a tighter ceiling (`rate.recode_overflow_inter`).
     fn recode_ceiling(&self, key: bool) -> f64 {
-        let ceiling = if key || self.recode_ceiling_inter <= 0. {
-            self.recode_ceiling
-        } else {
-            self.recode_ceiling_inter
-        };
-        effective_recode_ceiling(ceiling, self.settings.config.strict_buffer)
+        self.recode.ceiling(key, self.settings.config.strict_buffer)
     }
     /// Model slot of a frame: one for keys; one per temporal-layer role in
     /// a layered structure; one per cadence role for flat inter frames, or a
@@ -1965,28 +2026,33 @@ impl RateController {
     /// size (`relearn`); the first-frame guess reads the size.
     /// Whether the start-up lookahead is wanted (`rate.first_key_lookahead`).
     pub fn wants_startup_motion(&self) -> bool {
-        self.first_key_lookahead > 0.
-    }
-
-    /// The start-up lookahead's share of unchanged blocks between the first
-    /// two frames: how still the scene is before any inter frame
-    /// (`key_still_offset`).
-    pub fn observe_startup_still(&mut self, still_share: f64) {
-        self.startup_still_share = still_share;
+        self.first_key_lookahead.cap > 0.
     }
 
     /// Before the first frame: the peak camera displacement (luma samples)
-    /// from the first to the second source frame. Camera motion caps the
-    /// first GOP's key at `rate.first_key_lookahead` buffers, through
-    /// `key_bits_cap`, so the loan and its repayment follow the capped key.
-    /// The first key's 2.5x boost (`rate.first_key_boost_scale`) pays where
-    /// the picture persists: static and crowd scenes (a still camera) keep
-    /// it. Under camera motion the picture is replaced within seconds and a
-    /// smaller key (cap 0.2-0.3) won pan by 12-15% in a blanket screen,
-    /// which lost crowd by 2-11% (`rate.key_cap_buffer`).
-    pub fn observe_startup_motion(&mut self, peak_displacement: f64) {
-        if self.stats.frames == 0 && peak_displacement >= STARTUP_CAMERA_MOTION {
-            self.first_key_cap_buffer = self.first_key_lookahead;
+    /// from the first to the second source frame, and their share of
+    /// unchanged blocks (how still the scene is before any inter frame,
+    /// `key_still_offset`). Camera motion caps the first GOP's key at
+    /// `rate.first_key_lookahead` buffers, through `key_bits_cap`, so the
+    /// loan and its repayment follow the capped key. The first key's 2.5x
+    /// boost (`rate.first_key_boost_scale`) pays where the picture persists:
+    /// static and crowd scenes (a still camera) keep it. Under camera motion
+    /// the picture is replaced within seconds and a smaller key (cap
+    /// 0.2-0.3) won pan by 12-15% in a blanket screen, which lost crowd by
+    /// 2-11% (`rate.key_cap_buffer`).
+    ///
+    /// The cap eases in with the motion (`FirstKeyLookahead::cap_buffers`) instead of
+    /// switching at one sample per frame: a near-still dark clip whose
+    /// motion fit read 1.06 samples had its first key halved (HEVC
+    /// `pp22_dark`, 82 kbps).
+    pub fn observe_startup_scene(&mut self, peak_displacement: f64, still_share: f64) {
+        self.startup_still_share = still_share;
+        if self.stats.frames == 0 {
+            self.first_key_cap_buffer = self.first_key_lookahead.cap_buffers(
+                peak_displacement,
+                still_share,
+                self.key_cap_buffer,
+            );
         }
     }
 
@@ -2285,8 +2351,8 @@ impl RateController {
     /// strict-CBR overruns, but they also buy real quality, so the frame is
     /// re-coded only when the buffer cannot absorb it, and only as much
     /// coarser as it needs: the first re-code assumes the steep slope of
-    /// such bursts (`RECODE_FIRST_EXPONENT`), a second one (rare) the slope
-    /// measured between the two codings. At most `MAX_RECODES` per frame.
+    /// such bursts (`rate.recode_first_exponent`), a later one (rare) the slope
+    /// measured between the last two codings. At most `rate.recode_max` per frame.
     pub fn recode_quantizer(&mut self, bits: u64) -> Option<u32> {
         self.overflow_recode(bits)
             .or_else(|| self.key_size_recode(bits))
@@ -2300,19 +2366,19 @@ impl RateController {
         if self.coding.forced
             || size <= room
             || self.current >= self.settings.max
-            || self.coding.recodes >= MAX_RECODES
+            || self.coding.recodes >= self.recode.max
         {
             return None;
         }
         let current_step = self.steps[self.current as usize];
-        let exponent = self
-            .coding
-            .trial
-            .map_or(RECODE_FIRST_EXPONENT, |(step, trial_bits)| {
-                ((trial_bits / size).ln() / (current_step / step).ln())
-                    .clamp(RECODE_EXPONENT_RANGE.0, RECODE_EXPONENT_RANGE.1)
-            });
-        let goal = RECODE_FILL * room.max(1.);
+        let exponent =
+            self.coding
+                .trial
+                .map_or(self.recode.first_exponent, |(step, trial_bits)| {
+                    ((trial_bits / size).ln() / (current_step / step).ln())
+                        .clamp(RECODE_EXPONENT_RANGE.0, RECODE_EXPONENT_RANGE.1)
+                });
+        let goal = self.recode.fill * room.max(1.);
         let step = current_step * (size / goal).powf(1. / exponent);
         let quantizer = self.quantizer_for(step).max(self.current + 1);
         // The discarded coding is a real observation at its quantizer:
@@ -2343,7 +2409,7 @@ impl RateController {
             || self.key_recode_miss <= 0.
             || self.coding.forced
             || self.coding.key_retargeted
-            || self.coding.recodes >= MAX_RECODES
+            || self.coding.recodes >= self.recode.max
             || bits == 0
         {
             return None;
@@ -2351,7 +2417,7 @@ impl RateController {
         let size = bits as f64;
         let goal = self
             .last_budget
-            .min(RECODE_FILL * self.strict_room(true).max(1.));
+            .min(self.recode.fill * self.strict_room(true).max(1.));
         if (size / goal).log2().abs() <= self.key_recode_miss {
             return None;
         }
@@ -3317,8 +3383,8 @@ mod tests {
         let mut still = controller_with(500_000, &[("rate.first_key_lookahead", cap as f32)]);
         let mut moving = controller_with(500_000, &[("rate.first_key_lookahead", cap as f32)]);
         assert!(still.wants_startup_motion());
-        still.observe_startup_motion(STARTUP_CAMERA_MOTION / 2.);
-        moving.observe_startup_motion(STARTUP_CAMERA_MOTION * 2.);
+        still.observe_startup_scene(STARTUP_CAMERA_MOTION / 2., 0.);
+        moving.observe_startup_scene(STARTUP_CAMERA_MOTION * 2., 0.);
         assert!(still.key_bits_cap().is_infinite());
         assert!((moving.key_bits_cap() - cap * moving.settings.capacity).abs() < 1e-6);
         // A later scheduled key starts a GOP of its own, uncapped.
@@ -3326,6 +3392,29 @@ mod tests {
         moving.feedback(10_000);
         moving.select(true, 30, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         assert!(moving.key_bits_cap().is_infinite());
+    }
+
+    #[test]
+    fn first_key_cap_eases_in_with_camera_motion() {
+        let settings = [
+            ("rate.first_key_lookahead", 0.25),
+            ("rate.key_cap_buffer", 0.75),
+            ("rate.first_key_full_motion", 3.),
+            ("rate.first_key_fixed_camera", 1.),
+        ];
+        let cap_at = |motion: f64, still: f64| {
+            let mut c = controller_with(500_000, &settings);
+            c.observe_startup_scene(motion, still);
+            c.first_key_cap_buffer
+        };
+        assert_eq!(cap_at(STARTUP_CAMERA_MOTION / 2., 0.), 0.);
+        // Halfway from 1 to 3 samples: halfway from 0.75 to 0.25 buffers.
+        assert!((cap_at(2., 0.) - 0.5).abs() < 1e-9);
+        assert_eq!(cap_at(4., 0.), 0.25);
+        // Half a fixed camera lifts it halfway back to the key cap; a wholly
+        // unchanged picture leaves only the key cap itself.
+        assert!((cap_at(4., 0.9) - 0.5).abs() < 1e-9);
+        assert_eq!(cap_at(4., 1.), 0.);
     }
 
     #[test]

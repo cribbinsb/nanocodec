@@ -1255,6 +1255,10 @@ param_group! {
             "rate control: when the caller hands over the second frame before the first (`Encoder::look_ahead`) and it shows camera motion, the first key takes at most this many buffers of bits (0 = the backend's value): lower starts moving scenes coarser and spends the bits on the frames that follow",
         first_key_lookahead_off: 0.0, [0.0, 1.0],
             "1 turns the start-up lookahead's first-key cap off whatever the backend's value",
+        first_key_full_motion: 0.0, [0.0, 16.0],
+            "camera motion (luma samples per frame) at which the start-up lookahead's first-key cap takes its whole value: from 1 sample per frame up to it the cap eases down from `rate.key_cap_buffer` (one buffer when that is off); at most 1 (0 = today) switches the whole cap on at 1 sample per frame",
+        first_key_fixed_camera: 0.0, [0.0, 1.0],
+            "how far a fixed camera (the start-up lookahead's share of unchanged blocks above 0.8) lifts the first-key cap back towards `rate.key_cap_buffer`, whatever the motion fit reads: 1 lifts it wholly on a fully unchanged picture, 0 ignores the share",
         // 0.8, chosen under the 1.0 re-code ceiling (`rate.recode_overflow`,
         // now 1.15; 1.0 is `RateControlConfig::strict_buffer`): the key's
         // share of the buffer is ours. rc_oracle, medium, draw 2026-11-21 quick (24 clips
@@ -1401,6 +1405,17 @@ param_group! {
         /// searched-to-plan ratio, implies.
         key_plan_first: 0.0, [0.0, 1.0],
             "rate control, with the key size re-code on: a key frame with RD searches (partition or leaf) is coded first without them to learn its size, then once with them at the step rate control settles (1 = on): fewer searched codings of a key",
+        // The first exponent: static refinement bursts, which cause most
+        // overflows, are steep (VP9 `static_chirla_s000c3_360p` qindex 177 ->
+        // 92 took 74 -> 12075 bytes, an exponent near 4); with the model's 1.1
+        // the re-code came out 26x smaller than its room (H.264 `static_cam22`
+        // frame 4: 52.8 kbit, room 14.9 kbit, QP 44 -> 54, 2.0 kbit).
+        recode_fill: 0.9, [0.5, 1.0],
+            "rate control: share of the buffer room a re-code aims at, a margin for the slope's error: higher keeps more of a re-coded refinement burst, at more frames re-coded twice",
+        recode_first_exponent: 3.0, [1.0, 6.0],
+            "rate control: bits-versus-step slope the first re-code of a frame assumes (later ones measure it between the last two codings): higher re-codes less coarse, landing nearer its room on steep static bursts",
+        recode_max: 2.0, [1.0, 4.0],
+            "rate control: re-codes one frame may spend (rounded): more lands a burst nearer its room, at more codings of it",
         recode_overflow_inter: 0.0, [0.0, 2.0],
             "rate control: the re-code ceiling of inter frames, as a multiple of the buffer (0 = the main re-code ceiling): lower keeps static refinement bursts inside a strict-CBR receiver's buffer, at the refinement they would have bought",
         aq_max_offset: 8.0, [1.0, 12.0],

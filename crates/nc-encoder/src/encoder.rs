@@ -1932,8 +1932,7 @@ impl<B: CodecBackend> Encoder<B> {
         {
             self.moving_camera.observe_startup(peak, f64::from(still));
             if let Some(controller) = self.layer.rate_control.as_mut() {
-                controller.observe_startup_motion(peak);
-                controller.observe_startup_still(f64::from(still));
+                controller.observe_startup_scene(peak, f64::from(still));
             }
         }
         let motion = analysis.and_then(|a| a.motion.as_ref());

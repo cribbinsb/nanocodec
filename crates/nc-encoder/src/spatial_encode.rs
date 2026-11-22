@@ -33,8 +33,8 @@ use crate::inheritance::Inheritance;
 use crate::noise_skip::NoiseMap;
 use crate::params::{LayerParams, PersistParams, RateParams, RefParams, StructureParams};
 use crate::rate_control::{
-    LayerShare, MAX_RECODES, RECODE_FIRST_EXPONENT, RateControlConfig, RateControlError,
-    RateControlStats, RateController, RateModel, effective_recode_ceiling, quantizer_for_step,
+    LayerShare, RateControlConfig, RateControlError, RateControlStats, RateController, RateModel,
+    RecodeRule, quantizer_for_step,
 };
 use crate::reuse::{ReuseFrame, ReuseTerm};
 use crate::second_reference::{SecondReference, TierPlan};
@@ -198,8 +198,7 @@ pub(super) struct SpatialSession {
     /// Start-up `(full_res_peak_displacement, static_fraction)` measured once on
     /// `TU 0` from `S0`'s lookahead pair.
     startup_profile: Option<(f64, f32)>,
-    recode_ceiling: f64,
-    recode_ceiling_inter: f64,
+    recode: RecodeRule,
     pub(super) step_ref_stats: [SpatialReferenceStats; MAX_SPATIAL_LAYERS - 1],
 }
 
@@ -474,8 +473,7 @@ impl SpatialSession {
             current_tu_carry_to_s2: 0.0,
             current_tu_interval: None,
             startup_profile: None,
-            recode_ceiling: f64::from(rate_params.recode_overflow),
-            recode_ceiling_inter: f64::from(rate_params.recode_overflow_inter),
+            recode: RecodeRule::of(&rate_params),
             step_ref_stats: [SpatialReferenceStats::default(); MAX_SPATIAL_LAYERS - 1],
         };
         Ok((session, top_state))
@@ -620,13 +618,8 @@ impl SpatialSession {
     }
 
     fn recode_ceiling(&self, key: bool) -> f64 {
-        let ceiling = if key || self.recode_ceiling_inter <= 0.0 {
-            self.recode_ceiling
-        } else {
-            self.recode_ceiling_inter
-        };
         let strict = self.rate_config.is_some_and(|c| c.strict_buffer);
-        effective_recode_ceiling(ceiling, strict)
+        self.recode.ceiling(key, strict)
     }
 
     pub(super) fn combined_recode_step(
@@ -637,7 +630,7 @@ impl SpatialSession {
         rate_steps: &[f64],
         max_q: u32,
     ) -> Option<u32> {
-        if codings > MAX_RECODES || plan.quantizer >= max_q {
+        if codings > self.recode.max || plan.quantizer >= max_q {
             return None;
         }
         let cbr = self.combined_cbr.as_ref()?;
@@ -653,7 +646,7 @@ impl SpatialSession {
         }
         let current_step = rate_steps[plan.quantizer as usize];
         let target_step =
-            current_step * (layer_bits as f64 / room_layer).powf(1.0 / RECODE_FIRST_EXPONENT);
+            current_step * (layer_bits as f64 / room_layer).powf(1.0 / self.recode.first_exponent);
         Some(quantizer_for_step(
             rate_steps,
             (plan.quantizer + 1, max_q),
@@ -1341,8 +1334,7 @@ impl<B: CodecBackend> Encoder<B> {
             &next_base,
         ) {
             if let Some(rc) = self.layer.rate_control.as_mut() {
-                rc.observe_startup_motion(peak);
-                rc.observe_startup_still(f64::from(static_fraction));
+                rc.observe_startup_scene(peak, f64::from(static_fraction));
             }
             self.spatial.as_mut().expect("spatial mode").startup_profile =
                 Some((peak * scale_x, static_fraction));
@@ -1566,9 +1558,8 @@ impl<B: CodecBackend> Encoder<B> {
                 .map_or(self.layer.width, |s| s.config.full_size.0)
                 .max(1);
             let layer_peak = full_peak * (self.layer.width as f64 / full_w as f64);
-            rc.observe_startup_motion(layer_peak);
             // The still share is a fraction of blocks: the same at every layer.
-            rc.observe_startup_still(f64::from(still));
+            rc.observe_startup_scene(layer_peak, f64::from(still));
         }
         analyzer
     }
