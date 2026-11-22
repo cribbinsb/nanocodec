@@ -340,6 +340,8 @@ class Setup:
     #: The clips that get low rungs, fixed in advance (`--low-clips`: the history page's
     #: frozen basis); None: judged by the chart's rule on the ladder (`low_rung_clips`).
     fixed_low: frozenset[str] | None = None
+    #: A key every this many frames (a key share, nceval.key_shares; before key_seconds).
+    key_frames: int | None = None
 
     def low_rung_clips(self, curves: dict, clips: list[Clip] | None = None) -> list[Clip]:
         return low_rung_clips(curves, self.judges or self.families,
@@ -357,7 +359,8 @@ class Setup:
         """The judges' cached ladder curves on the run's clips (or `clips`)."""
         return self.runner.measure("held-out ladder", self.judges or self.families,
                                    self.clips if clips is None else clips,
-                                   self.frames, rungs, self.key_seconds, budgeted=False)
+                                   self.frames, rungs, self.key_seconds, budgeted=False,
+                                   key_frames=self.key_frames)
 
     def encode_low_clips(self, rungs: tuple[int, ...] | None) -> list[Clip]:
         """The clips whose low rungs `run` encodes: `fixed_low`; else, clip by clip, those
@@ -390,7 +393,7 @@ class Setup:
     def points(self, families: list[Family], clips: list[Clip], rungs=None,
                ladder=None) -> list:
         return self.runner.points(families, clips, self.frames, rungs, self.key_seconds,
-                                  ladder=ladder)
+                                  ladder=ladder, key_frames=self.key_frames)
 
     def extras(self) -> list:
         """The variants' ladder and low rungs, and every family's high rungs, on the
@@ -461,7 +464,8 @@ def setup(args: argparse.Namespace, workers: int = 1) -> Setup:
                  extra_clips, extra_families(families) if args.extras else [],
                  getattr(args, "frames", None) or DEFAULT_FRAMES,
                  getattr(args, "key_seconds", None), judges,
-                 frozenset(args.low_clips.split(",")) if args.low_clips else None)
+                 frozenset(args.low_clips.split(",")) if args.low_clips else None,
+                 getattr(args, "key_frames", None))
 
 
 def clip_names(text: str) -> list[str]:
@@ -595,8 +599,8 @@ def encoded_bytes(jobs: list) -> int:
     (rate-controlled, so its target bounds it), the low rungs included; QP points
     (no rate) at the ladder's top rung."""
     top = max(LADDER_KBPS)
-    return sum(int((point.kbps or top) * 1000 / 8 * min(DEFAULT_FRAMES, point.clip.frames)
-                   / point.clip.fps) for _, point in jobs)
+    return sum(int((point.kbps or top) * 1000 / 8 * min(bench.frames, point.clip.frames)
+                   / point.clip.fps) for bench, point in jobs)
 
 
 def check_decodes(streams: Path, clips: list[Clip], frames: int, decoded: str) -> None:
@@ -889,6 +893,8 @@ def remote_options(args: argparse.Namespace) -> str:
         options += f" --frames {args.frames}"
     if args.key_seconds:
         options += f" --key-seconds {args.key_seconds:g}"
+    if getattr(args, "key_frames", None):
+        options += f" --key-frames {args.key_frames}"
     return options
 
 
@@ -1117,6 +1123,9 @@ def main_parser() -> argparse.ArgumentParser:
                        help="frames per point (a longer window than the chart's 150)")
         p.add_argument("--key-seconds", type=float,
                        help="a key every this many seconds (default: one key, the chart's)")
+        p.add_argument("--key-frames", type=int,
+                       help="a key every this many frames (a key share, nceval.key_shares; "
+                            "before --key-seconds)")
         p.add_argument("--low-clips", help="comma-separated clips that get the low rungs, "
                        "instead of the chart's rule (the history page's frozen basis)")
         p.add_argument("--clip-list", help="only these clips of the set: comma-separated "

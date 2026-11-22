@@ -1421,10 +1421,17 @@ how much quality/cpu to put into the key ... at a minimum we must consider at le
 - **Tune finalists:** a long-window finalist L3 is judged at every share, its x86 CPU
   per share from callgrind with the key amortised over the share's period
   (`tune_pool.share_dcpu`), the rented cores' Arm change (one share) beside it.
+- **History chart:** each frame from 2026-11-22 also carries the 1/300 view
+  (history.json `key_share_300`; `tools/dev/history_chart.py share-points`, `share-time`,
+  `share-report` with `--record`, `--baseline-record` (every family on the 0.6.0 build),
+  `--binary`, `--baseline`). The frame's build and the baseline are both scored on 900 f
+  with a key every 300, and timed paired on one zen5 core in CBR at both shares
+  (`aws_cpu_ab.py --key-shares`). The fresh slice has no clip that long, so its 9 clips are
+  long tuning-pool clips (2 a class), not held out, and its fps are CPU time, not the
+  chart's timing.
 - **Not yet on the basis:** the tuner's callgrind CPU (`tune.instruction_cost`) prices a
-  periodic key by the first frame, at fixed QP; the history chart's speed and quality
-  are 150 f with one key (no periodic key), its timing at fixed QP while its quality is
-  CBR.
+  periodic key by the first frame, at fixed QP; the history chart's main view stays 150 f
+  with one key (no periodic key), its timing at fixed QP while its quality is CBR.
 
 ### Preset roles
 
