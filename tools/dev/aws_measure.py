@@ -372,14 +372,17 @@ def gap_inputs(command: Command, result: Plan, paths, layout: Layout) -> None:
         command.set("--presets-dir", remote)
     from nceval.conformance import DECODERS
     binary = Path(result.arms[0].binary) if result.arms else Path("nanocodec")
-    anchors = paths.anchors.resolve()
+    anchors = paths.anchors.absolute()
     for name in (command.get("--families") or "").split(","):
         if name and not name.startswith(fixedqp.OWN_PREFIX):
             family = fixedqp.family_of(name, binary, paths)
-            # its encoder, and the standard decoders its points are scored from (an
-            # anchor writes no reconstruction: nceval.conformance gates and decodes it)
-            for tool in (family.tool, *(d.binary(paths) for d in DECODERS[family.codec])):
-                tool = Path(tool).resolve()
+            # its encoder (and VVenC's configuration), and the standard decoders its points
+            # are scored from (an anchor writes no reconstruction: nceval.conformance gates
+            # and decodes it). A tool's place is its path under the anchors prefix, not
+            # its link target's (vpxenc and vpxdec link into anchors/vp9-av2): the
+            # staging uploads the target's file there.
+            for tool in (*family.program_files, *(d.binary(paths) for d in DECODERS[family.codec])):
+                tool = Path(tool).absolute()
                 if not tool.is_relative_to(anchors):
                     raise SystemExit(f"fixedqp gap: {name} needs {tool}, not an anchor tool")
                 result.inputs[f"{REMOTE_DATA}/anchors/x86_64/{tool.relative_to(anchors)}"] = tool

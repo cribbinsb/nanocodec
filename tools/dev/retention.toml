@@ -274,7 +274,7 @@ regen = "re-download (nceval.ctc.sequences)"
 [[keep]]
 path = "anchors/*"
 class = "tool"
-reader = "nceval.config Paths.anchors (x264, x265, SVT-AV1, aomenc, ffmpeg, JM, HM, VVdeC, avmdec ...); release.py AARCH64_TOOLS"
+reader = "nceval.config Paths.anchors (x264, x265, SVT-AV1, aomenc, vpxenc, VVenC, ffmpeg, JM, HM, VVdeC, avmdec ...); release.py AARCH64_TOOLS"
 regen = "tools/anchors/build_anchors.sh (~1 h of builds per machine)"
 release = true
 

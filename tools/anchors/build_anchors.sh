@@ -34,9 +34,12 @@
 #   installing only bin/vpxdec-hbd: the VP9 profile 2 (10/12-bit) reference
 #   of the vp9-libvpx conformance suite. Separate, so the 8-bit vpxdec of
 #   the landing gates is unchanged.
-#   Opt-in tools: libvpx avm dav2d vvdec ffmpeg aomsvc vpxsvc vpxhbd (not built by the default
-#   all-tools invocation). vvdec installs bin/vvdecapp, the VVC conformance
-#   gate's second decoder (eval/nceval/conformance.py). ffmpeg installs
+#   Opt-in tools: libvpx avm dav2d vvdec vvenc ffmpeg aomsvc vpxsvc vpxhbd (not built by
+#   the default all-tools invocation). vvdec installs bin/vvdecapp, the VVC conformance
+#   gate's second decoder (eval/nceval/conformance.py). vvenc installs
+#   bin/vvencFFapp and its configuration files under share/vvenc/cfg: the
+#   fixed-QP VVC reference (nceval.cbr vvenc-ld-<preset>). libvpx installs
+#   vpxenc / vpxdec, the VP9 anchor and gate decoder. ffmpeg installs
 #   bin/ffmpeg-decode, a static decode-only FFmpeg (with the pinned dav1d)
 #   that is the gates' libavcodec decoder for H.264/HEVC/VVC/AV1/VP9.
 # Default prefix: $HOME/nanocodec-data/anchors/$(uname -m)
@@ -45,7 +48,7 @@ set -Eeuo pipefail
 
 readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf aominspect)
-readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec ffmpeg aomsvc vpxsvc vpxhbd)
+readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec vvenc ffmpeg aomsvc vpxsvc vpxhbd)
 readonly HARNESS_DIR=$(cd "$SCRIPT_DIR/../openh264-harness" 2>/dev/null && pwd || true)
 # Minimum CMake that every CMake-based tool here accepts.
 readonly CMAKE_MIN_VERSION=3.16
@@ -343,6 +346,19 @@ build_vvdec() {
     cmake_configure "$BLD/tree" -DBUILD_SHARED_LIBS=OFF
     run cmake --build "$BLD" -j "$JOBS" --target vvdecapp
     install -m 755 "$BLD/tree/bin/release-static/vvdecapp" "$PREFIX/bin/vvdecapp"
+}
+
+build_vvenc() {
+    # Like VVdeC, VVenC writes its binaries into <source>/bin/<type>-<link>:
+    # built from a copy. Static, the full-featured app only (it reads the
+    # .cfg preset files, installed beside it).
+    copy_source_to_build
+    cmake_configure "$BLD/tree" -DBUILD_SHARED_LIBS=OFF
+    run cmake --build "$BLD" -j "$JOBS" --target vvencFFapp
+    install -m 755 "$BLD/tree/bin/release-static/vvencFFapp" "$PREFIX/bin/vvencFFapp"
+    mkdir -p "$PREFIX/share/vvenc"
+    rm -rf "$PREFIX/share/vvenc/cfg"
+    cp -r "$SRC/cfg" "$PREFIX/share/vvenc/cfg"
 }
 
 build_ffmpeg() {

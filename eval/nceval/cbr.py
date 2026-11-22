@@ -173,17 +173,15 @@ ANCHOR_CODECS = {"svt": Codec.AV1, "x264": Codec.H264, "x265": Codec.HEVC, "vpx"
 #: Fixed-QP-only references for the newer formats (nceval.fixedqp): VVenC with
 #: its low-delay configuration files (`vvenc-ld-faster`: cfg/experimental/
 #: lowdelay_faster.cfg, B slices from past pictures only, 4 references, GOP-8 QP
-#: offsets) and the AVM AV2 reference (`avm-ld-s<cpu-used>`, good deadline, no
-#: lag). Neither is installed by build_anchors.sh's default x86 prefix, so each
-#: has an environment override and a known fallback location.
-REFERENCE_TOOL_ENV = {"vvenc": "NC_VVENC_APP", "avm": "NC_AVMENC"}
-REFERENCE_TOOL_FALLBACK = {
-    "vvenc": Path("work/h266/vvenc/bin/release-static/vvencFFapp"),
-    "avm": Path("anchors/vp9-av2/bin/avmenc"),
-}
-#: VVenC's configuration files, relative to its install root (the tool's
-#: grandparent's parent: <root>/bin/release-static/vvencFFapp).
-VVENC_CONFIG_DIR = Path("cfg/experimental")
+#: offsets; `--frames 1` codes the preset's key picture alone) and the AVM AV2
+#: reference (`avm-ld-s<cpu-used>`, good deadline, no lag). VVenC is an anchor
+#: (build_anchors.sh vvenc); avmenc is not installed in the default x86 prefix,
+#: so it has an environment override and a known fallback location.
+REFERENCE_TOOL_ENV = {"avm": "NC_AVMENC"}
+REFERENCE_TOOL_FALLBACK = {"avm": Path("anchors/vp9-av2/bin/avmenc")}
+#: VVenC's low-delay configuration files, relative to the anchors prefix that
+#: holds bin/vvencFFapp (build_anchors.sh installs its cfg/ as share/vvenc/cfg).
+VVENC_CONFIG_DIR = Path("share/vvenc/cfg/experimental")
 #: VVenC and AVM code 8 bits here, like every encoder in the project.
 REFERENCE_BIT_DEPTH = 8
 #: NVIDIA NVENC through ffmpeg: fixed-function GPU hardware, a chart reference on the
@@ -377,7 +375,7 @@ class Family:
         num, den = fps_fraction(clip.fps)
         depth = str(REFERENCE_BIT_DEPTH)
         if self.kind == "vvenc":
-            config = self.tool.parents[2] / VVENC_CONFIG_DIR / f"lowdelay_{self.preset}.cfg"
+            config = self.vvenc_config
             return [str(self.tool), "-c", str(config), "-i", str(clip.yuv),
                     "-s", f"{clip.width}x{clip.height}", "--FrameRate", str(num),
                     "--FrameScale", str(den), "-f", str(frames), "-q", str(qp),
@@ -417,6 +415,17 @@ class Family:
                 "-bf", "0", "-rc-lookahead", "0", "-no-scenecut", "1", "-g", str(intra),
                 "-zerolatency", "1", "-delay", "0",
                 "-f", NVENC_MUXERS[self.codec], "-y", str(out)]
+
+    @property
+    def vvenc_config(self) -> Path:
+        """A VVenC family's low-delay configuration file, beside its program."""
+        return self.tool.parent.parent / VVENC_CONFIG_DIR / f"lowdelay_{self.preset}.cfg"
+
+    @property
+    def program_files(self) -> tuple[Path, ...]:
+        """The files the program needs besides its input: itself, and VVenC's
+        configuration file (staged with it to a measuring box)."""
+        return (self.tool, self.vvenc_config) if self.kind == "vvenc" else (self.tool,)
 
     @property
     def quantizer_grid(self) -> range:

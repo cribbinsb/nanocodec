@@ -81,7 +81,7 @@ def find_tool(name: str, paths: Paths | None = None) -> Path:
 #: The build_anchors.sh tool that installs an anchor binary, where the names differ.
 ANCHOR_BUILD_TOOLS = {"ffmpeg-decode": "ffmpeg", "TAppDecoder": "hm", "ldecod": "jm",
                       "vvdecapp": "vvdec", "aomdec": "libaom", "aomenc": "libaom",
-                      "vpxdec": "libvpx", "vpxenc": "libvpx", "avmdec": "avm",
+                      "vpxdec": "libvpx", "vpxenc": "libvpx", "avmdec": "avm", "vvencFFapp": "vvenc",
                       "SvtAv1EncApp": "svtav1", "openh264-harness": "harness"}
 
 
