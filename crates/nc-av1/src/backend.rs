@@ -5525,7 +5525,8 @@ impl Av1Backend {
             });
         let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
         let quantizer = self.plane_quantizer(plane, tx);
-        let chroma_skip_limits = (plane != PlaneIndex::Y && self.params.chroma_skip_zero_scale > 0.0)
+        let chroma_skip_limits = (plane != PlaneIndex::Y
+            && self.params.chroma_skip_zero_scale > 0.0)
             .then(|| self.zero_limits(plane));
         let planned_min_level = self.planned_min_level(plane);
         let trellis = self.trellis_block(block, plane, prediction, true);

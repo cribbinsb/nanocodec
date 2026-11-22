@@ -340,6 +340,11 @@ param_group! {
         /// 0 (off) by default.
         inter_floor_motion_gate: 0.0, [0.0, 16.0],
             "a block at the inter floor (`planner.inter_min_log2`) whose quadrants' motion-search vectors differ by at least this many whole samples may also be split one level below it (0: off): lower opens the floor more often, at more planning work",
+        /// Camera content rarely has quadrants that each match exactly at
+        /// their own vector; text that moved by whole samples does. The
+        /// vector test alone opened the floor on natural clips too.
+        inter_floor_sad_ratio: 1.0, [0.0, 1.0],
+            "with the motion-gated floor on, it opens only where the quadrants' own motion-search SADs sum to at most this fraction of the block's (1: no SAD test): lower opens it only where the quadrants' own vectors predict them much better",
         /// 2 vs fixed 16x16 (with `av1.keyframe_chroma_scaled`), AV1 TRAIN6
         /// 150f: PSNR-YUV/V1 BD −3.78%/−5.04%, every clip better on both;
         /// about +110–215M instructions per 720p key frame.

@@ -37,7 +37,10 @@
 //! below the floor, as with the plain floor. Why that is safe: a block
 //! whose quadrants share a vector is predicted as well by one vector, so
 //! the split could only buy residual detail, which the floor already gives
-//! up. The case it serves: screen text whose row pitch is not a multiple
+//! up. `planner.inter_floor_sad_ratio` also asks that the quadrants' own
+//! vectors predict them much better than the block's (their summed SADs a
+//! fraction of its SAD), the signature of content that moved by whole
+//! samples; camera noise and texture rarely show it. The case it serves: screen text whose row pitch is not a multiple
 //! of 16 (854x480 demo scene: 14.67 samples) jumps by 0 or 1 sample on
 //! different frames for different rows. Measured on that scene at QP 34:
 //! ledger idea `motion-gated-inter-floor`.
@@ -593,10 +596,31 @@ impl<B: CodecBackend> Planner<'_, B> {
         if gate <= 0.0 || node.log2_size() != floor || limits.min_log2 != floor {
             return false;
         }
-        let vectors = node
-            .quadrants()
-            .map(|quadrant| search_vector::<B>(self.motion, &quadrant));
-        any_pair_apart(&vectors, gate)
+        let quadrants = node.quadrants();
+        let vectors = quadrants.map(|quadrant| search_vector::<B>(self.motion, &quadrant));
+        any_pair_apart(&vectors, gate) && self.quadrants_predicted_apart(node)
+    }
+
+    /// Whether `node`'s quadrants, each at its own motion-search vector,
+    /// have a summed SAD of at most `planner.inter_floor_sad_ratio` of the
+    /// block's SAD at its one vector (the aggregated field's `split_sad`
+    /// against `whole_sad`).
+    fn quadrants_predicted_apart(&self, node: &Block) -> bool {
+        let ratio = self.params.inter_floor_sad_ratio;
+        if ratio >= 1.0 {
+            return true;
+        }
+        let log2 = node.log2_size();
+        let Some(field) = self.motion.and_then(|m| {
+            m.aggregated
+                .get(usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?))
+        }) else {
+            return false;
+        };
+        field
+            .blocks
+            .try_get((node.x >> log2) as isize, (node.y >> log2) as isize)
+            .is_some_and(|b| b.split_sad as f32 <= ratio * b.whole_sad as f32)
     }
 
     fn noise_quarters_disagree(&self, node: &Block) -> bool {
