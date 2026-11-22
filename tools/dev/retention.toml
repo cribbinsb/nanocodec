@@ -622,3 +622,8 @@ path = "work/nn-data"
 class = "durable"
 reader = "nceval.nndata (the only reader): nn-lead's policy network, the probe agent's trial gate and controller oracle train and judge on its released versions (docs/analysis/nn-dataset-schema.md)"
 regen = "re-encode every shard with --label-dump on rented boxes (a version's manifest names each shard's clip, preset, rate and commit); trained models name the version they saw, so a lost version cannot be reproduced bit for bit"
+
+[[regenerable]]
+path = "clips/nn-excerpts"
+reader = "nceval.nndata generate: lossless FFV1 excerpts of raw pool clips, sent to the labelling boxes with --clip"
+regen = "nceval.nndata plan rewrites any missing excerpt from its raw clip (seconds each)"

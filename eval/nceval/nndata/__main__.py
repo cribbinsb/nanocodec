@@ -1,0 +1,162 @@
+"""nceval.nndata command line.
+
+  plan      the jobs of a dataset version (one clip per pool family, sealed sets out)
+  run       run a job list (on a rented box: nc-remote run ... python3 -m nceval.nndata run)
+  validate  validate shards
+  release   copy a run's kept shards into an immutable version with its manifest
+  derive    jobs derived from a job list: a repeat (determinism, timing noise) or a lever
+            toggled (label stability), on a subset of its clips
+  compare   two shards of one job: determinism, timing noise and label shift
+  card      the coverage report and dataset card of a run or a version
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+from ..config import load_paths
+from ..pool import load_pool
+from dataclasses import replace
+
+from . import coverage, generate, quality, shard, version
+from .validate import validate
+
+
+def one_per_family(clips):
+    """One clip per source family: the encoded copy first (small to send), then by name."""
+    families = defaultdict(list)
+    for clip in clips:
+        families[clip.family].append(clip)
+    return [sorted(members, key=lambda c: (not c.encoded, c.name))[0]
+            for _, members in sorted(families.items())]
+
+
+def cmd_plan(args) -> int:
+    paths = load_paths()
+    clips = one_per_family(load_pool(paths))
+    if args.limit:
+        clips = clips[:args.limit]
+    ffmpeg = str(generate.find_ffmpeg())
+    jobs = generate.plan(clips, args.codecs.split(","), paths.data_root, args.seed,
+                         generate.EXCERPTS, ffmpeg)
+    generate.write_jobs(jobs, Path(args.out))
+    inputs = sorted({str(Path.home() / j.input_file) for j in jobs})
+    Path(args.out).with_suffix(".inputs").write_text("\n".join(inputs) + "\n")
+    print(f"{len(jobs)} jobs over {len(clips)} clips -> {args.out} (+ .inputs: {len(inputs)} files)")
+    return 0
+
+
+def cmd_run(args) -> int:
+    jobs = generate.read_jobs(Path(args.jobs))
+    binary = Path(args.binary).resolve()
+    tally = generate.run_jobs(jobs, binary, generate.binary_provenance(binary), Path(args.out),
+                              str(generate.find_ffmpeg()), args.workers)
+    print(json.dumps({k: v for k, v in tally.items() if k != "problems"}))
+    return 0
+
+
+def cmd_validate(args) -> int:
+    bad = 0
+    for path in args.paths:
+        problems = validate(shard.load(Path(path)))
+        bad += bool(problems)
+        print(f"{path}: {'ok' if not problems else '; '.join(problems)}")
+    return 1 if bad else 0
+
+
+def cmd_release(args) -> int:
+    target = version.release(Path(args.run), args.version)
+    print(f"released {target}")
+    return 0
+
+
+def cmd_derive(args) -> int:
+    jobs = generate.read_jobs(Path(args.jobs))
+    clips = sorted({j.clip for j in jobs})[::max(1, args.every)]
+    chosen = [j for j in jobs if j.clip in clips and j.preset == args.preset and j.rate == args.rate
+              and j.codec in args.codecs.split(",")]
+    params = tuple(args.param)
+    derived = [replace(j, params=params) for j in chosen]
+    generate.write_jobs(derived, Path(args.out))
+    Path(args.out).with_suffix(".inputs").write_text(
+        "\n".join(sorted({str(Path.home() / j.input_file) for j in derived})) + "\n")
+    print(f"{len(derived)} jobs -> {args.out}")
+    return 0
+
+
+def cmd_compare(args) -> int:
+    a, b = shard.load(Path(args.a)), shard.load(Path(args.b))
+    print(json.dumps({"determinism": quality.determinism(a, b),
+                      "timing_noise": quality.timing_noise(a, b),
+                      "label_shift": quality.label_shift(a, b)}, indent=1))
+    return 0
+
+
+def cmd_card(args) -> int:
+    root = Path(args.path)
+    shards = [shard.load(p) for p in version.shard_dirs(root)]
+    summary_path = root / "summary.json"
+    summary = json.loads(summary_path.read_text()) if summary_path.exists() else None
+    manifest_path = root / version.MANIFEST
+    manifest_sha = json.loads(manifest_path.read_text())["sha256"] if manifest_path.exists() else None
+    limitations = json.loads(Path(args.limitations).read_text()) if args.limitations else []
+    proposals = json.loads(Path(args.proposals).read_text()) if args.proposals else {}
+    out = Path(args.out or root)
+    rep = coverage.write(out, args.version, shards, summary, manifest_sha, limitations, proposals)
+    print(json.dumps({"shards": rep["shards"], "superblocks": rep["superblocks"], "gaps": rep["gaps"]}))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python3 -m nceval.nndata", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True)
+    p = commands.add_parser("plan")
+    p.add_argument("--codecs", default="av1,hevc")
+    p.add_argument("--seed", required=True, help="start-frame draw seed (recorded per job)")
+    p.add_argument("--limit", type=int, default=0, help="first N clips only (pipe-clean runs)")
+    p.add_argument("--out", required=True)
+    p.set_defaults(handler=cmd_plan)
+    p = commands.add_parser("run")
+    p.add_argument("--jobs", required=True)
+    p.add_argument("--binary", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--workers", type=int, default=8)
+    p.set_defaults(handler=cmd_run)
+    p = commands.add_parser("validate")
+    p.add_argument("paths", nargs="+")
+    p.set_defaults(handler=cmd_validate)
+    p = commands.add_parser("release")
+    p.add_argument("--run", required=True, help="a run's output directory (shards/ inside)")
+    p.add_argument("--version", required=True, help="vN")
+    p.set_defaults(handler=cmd_release)
+    p = commands.add_parser("derive")
+    p.add_argument("--jobs", required=True)
+    p.add_argument("--codecs", default="av1,hevc")
+    p.add_argument("--preset", default="medium")
+    p.add_argument("--rate", default="qp-high")
+    p.add_argument("--every", type=int, default=8, help="every Nth clip by name")
+    p.add_argument("--param", action="append", default=[], help="NAME=VALUE (none: a repeat)")
+    p.add_argument("--out", required=True)
+    p.set_defaults(handler=cmd_derive)
+    p = commands.add_parser("compare")
+    p.add_argument("a")
+    p.add_argument("b")
+    p.set_defaults(handler=cmd_compare)
+    p = commands.add_parser("card")
+    p.add_argument("path", help="a run (with summary.json) or a released version")
+    p.add_argument("--version", required=True)
+    p.add_argument("--limitations", help="JSON list of known limitations")
+    p.add_argument("--proposals", help="JSON {gap area: [clip, ...]}")
+    p.add_argument("--out", help="directory for CARD.md and coverage.json (default: path)")
+    p.set_defaults(handler=cmd_card)
+    args = parser.parse_args(argv)
+    return args.handler(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

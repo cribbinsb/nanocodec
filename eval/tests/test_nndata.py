@@ -1,0 +1,153 @@
+"""nceval.nndata: the loader's schema checks, the validator, packing, versions and splits,
+on a tiny fixture shard written to the encoder's layout."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from nceval import nndata
+from nceval.nndata import schema, shard as shard_io, splits as split_mod, version
+from nceval.nndata.validate import validate
+
+SB_LOG2 = 6
+
+
+def _clip(name: str, family: str, dataset: str = "cams", klass: str = "crowd") -> dict:
+    return {"name": name, "family": family, "dataset": dataset, "content_class": klass,
+            "sha256": f"sha-{name}", "source_kbps": 1000.0}
+
+
+def write_fixture(path: Path, clip: dict | None = None) -> Path:
+    """One key frame, one 64x64 superblock: a root that tried leaf and split, its split's
+    four leaves; the leaf won."""
+    clip = clip or _clip("c1", "fam1")
+    n_sb = 1
+    patch = np.full((n_sb, 32, 32), 100, np.uint8)
+    values = {
+        "frame": {"index": [0], "key": [1], "temporal_layer": [0], "quantizer": [32],
+                  "lambda": [58.0], "noise_sigma": [0.5], "width": [64], "height": [64],
+                  "superblock_log2": [SB_LOG2], "min_block_log2": [3]},
+        "sb": {"frame": [0], "x": [0], "y": [0], "inside": [1], "cost": [10.0], "ns": [5000],
+               "luma_mean": [100.0], "luma_variance": [0.0], "gradient": [[0, 0]],
+               "coherence": [0.0], "block_variance": [[0, 0]], "static_share": [0.0],
+               "still": [[0, 0]], "zero_sad": [0.0], "best_sad": [0.0], "motion": [[0, 0, 0, 0]],
+               "search_vector": [[0, 0]], "residual_energy": [0.0], "patch": patch,
+               "residual": np.zeros((n_sb, 32, 32), np.int16)},
+    }
+    nan = np.nan
+    costs = [[10.0, 12.0, nan, nan, nan, nan]] + [[3.0, nan, nan, nan, nan, nan]] * 4
+    values["node"] = {"frame": [0] * 5, "sb": [0] * 5, "parent": [-1, 0, 0, 0, 0],
+                      "x": [0, 0, 32, 0, 32], "y": [0, 0, 0, 32, 32],
+                      "log2": [6, 5, 5, 5, 5], "planned": [0, 255, 255, 255, 255],
+                      "chosen": [0] * 5, "eligible": [3, 1, 1, 1, 1], "cost": costs,
+                      "ns": [[900, 2000, 0, 0, 0, 0]] + [[400, 0, 0, 0, 0, 0]] * 4}
+    for table, columns in schema.COLUMNS.items():
+        (path / table).mkdir(parents=True)
+        for column in columns:
+            np.save(path / table / f"{column.name}.npy",
+                    np.asarray(values[table][column.name], dtype=np.dtype(column.dtype)))
+    (path / shard_io.LABELS_FILE).write_text(json.dumps(
+        {"format_version": schema.FORMAT_VERSION, "codec": "hevc", "candidate_slots": 6,
+         "patch_side": 32}))
+    (path / shard_io.META_FILE).write_text(json.dumps(
+        {"stream_identical": True, "job": {"clip_meta": clip, "codec": "hevc", "preset": "medium",
+                                           "rate": "qp-high", "width": 64, "height": 64}}))
+    return path
+
+
+def test_fixture_loads_and_validates(tmp_path):
+    shard = shard_io.load(write_fixture(tmp_path / "s"))
+    assert shard.rows("node") == 5
+    assert validate(shard) == []
+
+
+def test_wrong_dtype_or_version_is_refused(tmp_path):
+    path = write_fixture(tmp_path / "s")
+    np.save(path / "sb" / "cost.npy", np.zeros(1, np.float64))
+    with pytest.raises(shard_io.ShardError, match="sb.cost"):
+        shard_io.load(path)
+    path = write_fixture(tmp_path / "t")
+    (path / shard_io.LABELS_FILE).write_text(json.dumps({"format_version": 99}))
+    with pytest.raises(shard_io.ShardError, match="format version"):
+        shard_io.load(path)
+
+
+def _corrupt(tmp_path, table: str, column: str, change) -> list[str]:
+    path = write_fixture(tmp_path / "s")
+    array = np.load(path / table / f"{column}.npy")
+    change(array)
+    np.save(path / table / f"{column}.npy", array)
+    return validate(shard_io.load(path))
+
+
+def test_validator_catches_a_wrong_choice(tmp_path):
+    def choose_split(a):
+        a[0] = 1
+    assert any("costlier" in p for p in _corrupt(tmp_path, "node", "chosen", choose_split))
+
+
+def test_validator_catches_a_broken_tree(tmp_path):
+    def reparent(a):
+        a[1] = 3
+    assert any("parent" in p for p in _corrupt(tmp_path, "node", "parent", reparent))
+
+
+def test_validator_catches_a_cost_mismatch_and_missing_identity(tmp_path):
+    def shift(a):
+        a[0] = 11.0
+    assert any("root node" in p for p in _corrupt(tmp_path, "sb", "cost", shift))
+    path = write_fixture(tmp_path / "u")
+    meta = json.loads((path / shard_io.META_FILE).read_text())
+    meta["stream_identical"] = False
+    (path / shard_io.META_FILE).write_text(json.dumps(meta))
+    assert any("identical" in p for p in validate(shard_io.load(path)))
+
+
+def test_pack_round_trip(tmp_path):
+    path = write_fixture(tmp_path / "s")
+    before = shard_io.load(path).tables
+    shard_io.pack(path)
+    after = shard_io.load(path)
+    assert not (path / "sb").exists()
+    for table, columns in before.items():
+        for name, array in columns.items():
+            np.testing.assert_array_equal(after[table][name], array)
+
+
+def test_release_is_immutable_and_verified(tmp_path):
+    run = tmp_path / "run"
+    write_fixture(run / "shards" / "hevc-medium-qp-high" / "c1@0")
+    root = tmp_path / "nn-data"
+    target = version.release(run, "v0", root)
+    assert version.verify(target) == []
+    with pytest.raises(version.VersionError, match="never edited"):
+        version.release(run, "v0", root)
+    assert len(nndata.load_version("v0", root)) == 1
+    labels = next(target.rglob(shard_io.LABELS_FILE))
+    labels.write_text(labels.read_text() + " ")
+    with pytest.raises(shard_io.ShardError, match="manifest"):
+        nndata.load_version("v0", root)
+
+
+def test_split_keeps_sources_whole_and_refuses_sealed():
+    clips = [_clip(f"a{i}", f"fa{i}", "cams_a") for i in range(4)] + \
+        [_clip(f"b{i}", f"fb{i}", "cams_b") for i in range(4)] + \
+        [_clip(f"x{i}", f"fx{i}", "xiph") for i in range(4)] + \
+        [_clip("x0_copy", "fx0_copy", "xiph") | {"sha256": "sha-x0"}]
+    sides = split_mod.split(clips, "seed", sealed=set())
+    split_mod.check_split(clips, sides)
+    assert len({sides[f"a{i}"] for i in range(4)}) == 1  # one dataset, one side
+    assert sides["x0_copy"] == sides["x0"]  # the same file under another name
+    assert set(sides.values()) == {split_mod.TRAIN, split_mod.HELD_OUT}
+    with pytest.raises(split_mod.LeakageError):
+        split_mod.split(clips, "seed", sealed={"fa1"})
+
+
+def test_balance_weights_even_easy_and_hard(tmp_path):
+    shard = shard_io.load(write_fixture(tmp_path / "s"))
+    assert not nndata.easy_rows(shard).any()  # a key frame is never easy
+    assert nndata.balance_weights(shard).tolist() == [1.0]

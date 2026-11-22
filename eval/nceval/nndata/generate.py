@@ -1,0 +1,264 @@
+"""Make shards: plan a version's jobs here, run them on a rented box, quarantine failures.
+
+One job codes one clip excerpt at one codec, preset and rate, twice: plainly and with
+`--label-dump`. The shard is kept only when
+
+- the two streams are byte-identical (the dump changed nothing),
+- the stream's bitrate is at most MAX_SOURCE_FRACTION of the source's (CLAUDE.md:
+  never code a clip above half its source bitrate), and
+- the validator (nceval.nndata.validate) finds nothing.
+
+Otherwise the shard goes to `quarantine/` with its reasons in `reason.json`, never into
+the version. Kept shards are packed (nceval.nndata.shard.pack) and carry their provenance
+in meta.json: commit, binary hash, the job (codec, preset, rate, params), the clip and its
+source (dataset, class, grade, source kbps, file hash), start frame and frame count.
+
+Frames reach the encoder through a pipe from ffmpeg: no YUV file is written. Raw (.yuv)
+clips are sent to the box as lossless FFV1 excerpts of the job's frames (`excerpt`), a
+few percent of the raw file.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import hashlib
+import json
+import random
+import shutil
+import subprocess
+import traceback
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from ..clips import Clip
+from ..config import find_tool
+from . import shard as shard_io
+from .validate import validate
+
+MAX_SOURCE_FRACTION = 0.5
+#: Frames per shard: one key frame and the P frames after it.
+FRAMES = 30
+#: Fixed quantizers per codec (two points, low and high rate), in each codec's scale.
+QUANTIZERS = {"h264": (26, 36), "hevc": (27, 37), "vvc": (27, 37),
+              "av1": (120, 200), "vp9": (120, 200), "av2": (120, 200)}
+#: CBR target: this share of the source bitrate, capped at CBR_BITS_PER_PIXEL.
+CBR_SOURCE_SHARE = 0.35
+CBR_BITS_PER_PIXEL = 0.06
+#: Rungs per codec: a faster one, medium, and the slowest (distillation pairs medium
+#: with it on identical superblock keys).
+RUNGS = {"h264": ("fast", "medium", "slower"), "hevc": ("fast", "medium", "veryslow"),
+         "vvc": ("fast", "medium", "slower"), "av1": ("fast", "medium", "slower"),
+         "vp9": ("fast", "medium", "slower"), "av2": ("fast", "medium", "slower")}
+#: The faster rung gets one rate (it is the least used for training), the others all.
+FAST_RATES = ("qp-high",)
+QUARANTINE = "quarantine"
+
+
+@dataclass(frozen=True)
+class Job:
+    codec: str
+    preset: str
+    rate: str  # qp-low, qp-high or cbr
+    quantizer: int | None
+    kbps: int | None
+    clip: str
+    #: The file the frames are read from, relative to the home directory (the same on
+    #: the PC and the box), and the frame of it the job starts at: the pool's encoded
+    #: clip at `start_frame`, or a lossless excerpt of a raw clip (`excerpt`) at 0.
+    input_file: str
+    input_seek: int
+    width: int
+    height: int
+    fps: float
+    start_frame: int
+    frames: int
+    clip_meta: dict
+    #: Parameter overrides over the preset (`--param NAME=VALUE`): the label-stability
+    #: set toggles one landed lever.
+    params: tuple[str, ...] = ()
+
+    @property
+    def name(self) -> str:
+        variant = "".join(f"+{p}" for p in self.params)
+        return f"{self.codec}-{self.preset}-{self.rate}{variant}/{self.clip}@{self.start_frame}"
+
+
+def cbr_kbps(clip: Clip) -> int:
+    cap = CBR_BITS_PER_PIXEL * clip.width * clip.height * clip.fps / 1000
+    return max(1, round(min(CBR_SOURCE_SHARE * clip.source_kbps, cap)))
+
+
+def start_frame(clip: Clip, seed: str) -> int:
+    """A start on a whole second (the pool's stored key frames), drawn by `seed`."""
+    second = max(1, round(clip.fps))
+    starts = range(0, max(1, clip.frames - FRAMES), second)
+    return random.Random(f"{seed}:{clip.name}").choice(list(starts))
+
+
+def clip_meta(clip: Clip, data_root: Path) -> dict:
+    return {"name": clip.name, "dataset": clip.dataset, "family": clip.family,
+            "content_class": clip.content_class, "grade": clip.grade,
+            "source_kbps": clip.source_kbps, "downscale": clip.downscale,
+            "file": str(clip.yuv.relative_to(data_root)), "sha256": file_sha256(clip.yuv)}
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def excerpt(clip: Clip, start: int, frames: int, directory: Path, ffmpeg: str) -> Path:
+    """A lossless FFV1 copy of `frames` frames of raw `clip` from `start` (made once)."""
+    path = directory / f"{clip.name}@{start}.mkv"
+    if not path.exists():
+        directory.mkdir(parents=True, exist_ok=True)
+        size = clip.frame_bytes
+        with open(clip.yuv, "rb") as source:
+            source.seek(start * size)
+            raw = source.read(frames * size)
+        partial = path.with_suffix(".partial.mkv")
+        subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt",
+                        "yuv420p", "-s", f"{clip.width}x{clip.height}", "-r", f"{clip.fps:g}",
+                        "-i", "pipe:0", "-c:v", "ffv1", "-level", "3", str(partial)],
+                       input=raw, check=True)
+        partial.rename(path)
+    return path
+
+
+#: Lossless excerpts of raw clips for the boxes: under the clip root, so nc-remote sends
+#: them with --clip and the box deletes them with the clips (private frames).
+EXCERPTS = Path.home() / "nanocodec-data/clips/nn-excerpts"
+
+
+def plan(clips: list[Clip], codecs: list[str], data_root: Path, seed: str,
+         excerpts: Path, ffmpeg: str) -> list[Job]:
+    """Every job of a version: each clip at each codec's rungs and rates."""
+    jobs, home = [], Path.home()
+    for clip in clips:
+        meta = clip_meta(clip, data_root)
+        start = start_frame(clip, seed)
+        frames = min(FRAMES, clip.frames - start)
+        if clip.encoded:
+            source, seek = clip.yuv, start
+        else:
+            source, seek = excerpt(clip, start, frames, excerpts, ffmpeg), 0
+        input_file = str(source.resolve().relative_to(home))
+        for codec in codecs:
+            low, high = QUANTIZERS[codec]
+            rates = {"qp-low": (low, None), "qp-high": (high, None), "cbr": (None, cbr_kbps(clip))}
+            for preset in RUNGS[codec]:
+                chosen = FAST_RATES if preset == RUNGS[codec][0] else tuple(rates)
+                for rate in chosen:
+                    quantizer, kbps = rates[rate]
+                    jobs.append(Job(codec, preset, rate, quantizer, kbps, clip.name,
+                                    input_file, seek, clip.width, clip.height, clip.fps,
+                                    start, frames, meta))
+    return jobs
+
+
+def frames_command(job: Job, ffmpeg: str) -> list[str]:
+    seek = ["-ss", f"{job.input_seek / job.fps:.6f}"] if job.input_seek else []
+    return [ffmpeg, "-nostdin", "-v", "error", "-threads", "1", *seek,
+            "-i", str(Path.home() / job.input_file), "-frames:v", str(job.frames),
+            "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
+
+
+def encode_command(job: Job, binary: Path, output: Path, dump: Path | None) -> list[str]:
+    rate = ["--qp", str(job.quantizer)] if job.quantizer is not None else \
+        ["--bitrate", str(job.kbps)]
+    command = [str(binary), "encode", "--codec", job.codec, "--preset", job.preset,
+               "--input", "-", "--width", str(job.width), "--height", str(job.height),
+               "--fps", f"{job.fps:g}", "--frames", str(job.frames), *rate,
+               "--output", str(output)]
+    command += [arg for param in job.params for arg in ("--param", param)]
+    return command + (["--label-dump", str(dump)] if dump else [])
+
+
+def _encode(job: Job, ffmpeg: str, command: list[str]) -> None:
+    frames = subprocess.Popen(frames_command(job, ffmpeg), stdout=subprocess.PIPE)
+    encoded = subprocess.run(command, stdin=frames.stdout, capture_output=True, text=True)
+    frames.stdout.close()
+    frames.wait()
+    if encoded.returncode != 0:
+        raise RuntimeError(f"encode failed: {encoded.stderr.strip()[-500:]}")
+
+
+def run_job(job: Job, binary: Path, provenance: dict, out: Path,
+            ffmpeg: str) -> tuple[str, list[str]]:
+    """Code `job`, check it and keep or quarantine its shard; returns (where, problems)."""
+    work = out / "work" / job.name
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    shard_dir = work / "shard"
+    problems: list[str] = []
+    try:
+        plain, dumped = work / "plain.bin", work / "dump.bin"
+        _encode(job, ffmpeg, encode_command(job, binary, plain, None))
+        _encode(job, ffmpeg, encode_command(job, binary, dumped, shard_dir))
+        identical = plain.read_bytes() == dumped.read_bytes()
+        kbps = plain.stat().st_size * 8 * job.fps / job.frames / 1000
+        meta = {"schema": 1, **provenance, "job": asdict(job), "stream_identical": identical,
+                "stream_kbps": kbps, "stream_bytes": plain.stat().st_size}
+        (shard_dir / shard_io.META_FILE).write_text(json.dumps(meta, indent=1))
+        if not identical:
+            problems.append("stream: the dump's stream differs from the plain encode's")
+        if kbps > MAX_SOURCE_FRACTION * job.clip_meta["source_kbps"]:
+            problems.append(f"rate: {kbps:.0f} kbps is over half the source's "
+                            f"{job.clip_meta['source_kbps']:.0f}")
+        problems += validate(shard_io.load(shard_dir))
+    except Exception as error:  # noqa: BLE001 - every failure quarantines the job, with its cause
+        problems.append(f"error: {error!r}\n{traceback.format_exc(limit=3)}")
+    target = out / (QUARANTINE if problems else "shards") / job.name
+    shutil.rmtree(target, ignore_errors=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if shard_dir.exists():
+        shard_dir.rename(target)
+    else:
+        target.mkdir(parents=True)
+    if problems:
+        (target / "reason.json").write_text(json.dumps({"job": asdict(job), "problems": problems}, indent=1))
+    else:
+        shard_io.pack(target)
+    shutil.rmtree(work, ignore_errors=True)
+    return ("quarantine" if problems else "kept"), problems
+
+
+def run_jobs(jobs: list[Job], binary: Path, provenance: dict, out: Path,
+             ffmpeg: str, workers: int) -> dict:
+    """Run every job (`workers` at once); returns the tally, also written to summary.json."""
+    tally = {"kept": 0, "quarantine": 0, "problems": {}}
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        futures = {pool.submit(run_job, job, binary, provenance, out, ffmpeg): job
+                   for job in jobs}
+        for done, future in enumerate(concurrent.futures.as_completed(futures), 1):
+            where, problems = future.result()
+            tally[where] += 1
+            if problems:
+                tally["problems"][futures[future].name] = problems[0][:200]
+            if done % 50 == 0 or done == len(jobs):
+                print(f"{done}/{len(jobs)} kept {tally['kept']} quarantined {tally['quarantine']}",
+                      flush=True)
+    shutil.rmtree(out / "work", ignore_errors=True)
+    (out / "summary.json").write_text(json.dumps(tally, indent=1))
+    return tally
+
+
+def binary_provenance(binary: Path) -> dict:
+    version = subprocess.run([str(binary), "--version"], capture_output=True, text=True).stdout.strip()
+    return {"binary_sha256": file_sha256(binary), "binary_version": version}
+
+
+def write_jobs(jobs: list[Job], path: Path) -> None:
+    path.write_text(json.dumps([asdict(j) for j in jobs]))
+
+
+def read_jobs(path: Path) -> list[Job]:
+    return [Job(**(entry | {"params": tuple(entry.get("params", ()))}))
+            for entry in json.loads(path.read_text())]
+
+
+def find_ffmpeg() -> Path:
+    return find_tool("ffmpeg")

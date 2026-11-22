@@ -43,8 +43,8 @@ has the same keys, for distillation.
 | index | u4 | input frame index |
 | key | u1 | 1: key frame |
 | temporal_layer | u1 | temporal layer |
-| quantizer | u4 | frame quantizer (codec units: HEVC QP, AV1 qindex) |
-| lambda | f4 | the backend's mode-decision λ for the frame (`CodecBackend::lambda`) |
+| quantizer | u4 | the frame's planned quantizer (codec units: HEVC QP, AV1 qindex); a fixed-QP key is coded finer by the codec's key offset (HEVC at a 10 s period: 15 QP), which this column does not show |
+| lambda | f4 | the backend's mode-decision λ at the quantizer it codes (`CodecBackend::lambda`): the scale of the frame's J; use it, not `quantizer`, for the rate-distortion trade-off |
 | noise_sigma | f4 | pre-analysis noise σ (luma samples) |
 | width, height | u4 | coded size |
 | superblock_log2, min_block_log2 | u1 | the codec's block-size limits |
