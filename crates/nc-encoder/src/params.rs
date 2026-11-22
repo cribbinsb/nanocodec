@@ -1334,6 +1334,15 @@ param_group! {
         // H.264 -1.44 %, peak <= 1.15 buffers, no drift.
         key_cap_buffer: 1.0, [0.0, 4.0],
             "rate control: most bits any key may take, as a multiple of the buffer (0 = none): lower keeps the first key from filling the receiver's buffer, at a coarser start",
+        /// The first key apart (off by default: 0 is `key_cap_buffer`). Why
+        /// the first key and not a key-distance term: the first key has no
+        /// inter level to plan against, takes the start-up boost
+        /// (`rate.first_key_boost_scale`) and sets the start-up delay; the
+        /// 150-frame one-key L3 sees only it, and there `key_cap_buffer` 1.0
+        /// cost J on eight rungs whose periodic keys gained at both key
+        /// shares (docs/handoff/rate-control.md "Key distance").
+        key_cap_buffer_first: 0.0, [0.0, 4.0],
+            "rate control: most bits the stream's first key may take, as a multiple of the buffer (0 = `rate.key_cap_buffer`): lower starts coarser and quicker, apart from the periodic keys' cap",
         // Off: CBR GOP 60 (2 s), 150 f, 6 TRAIN clips, 0.3 vs off,
         // PSNR/VMAF BD: H.264 +1.8/+1.4% (overrun frames 7 -> 17), VP9
         // +2.5/+1.5% (60 -> 4); lowlight_city_night +6..+11%. Since

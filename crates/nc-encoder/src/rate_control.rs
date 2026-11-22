@@ -769,9 +769,9 @@ pub(crate) struct RateController {
     /// first key at which a second of stillness history exists
     /// (`replan_first_key`).
     first_key_replan_at: Option<u32>,
-    /// `rate.key_cap_buffer` and `rate.key_cap_gop` (`key_bits_cap`).
-    key_cap_buffer: f64,
-    key_cap_gop: f64,
+    /// `rate.key_cap_buffer`, `rate.key_cap_buffer_first` and
+    /// `rate.key_cap_gop` (`key_bits_cap`).
+    key_caps: KeyCaps,
     /// `rate.key_level_mean`: share of `level_mean_offset` a key takes.
     key_level_mean: f64,
     /// The key settings that follow the key interval (`rate.key_level_finer`,
@@ -929,8 +929,7 @@ impl RateController {
             still_frames: 0,
             phase_repay_seconds: f64::from(params.key_repay_seconds),
             first_key_replan_at: None,
-            key_cap_buffer: f64::from(params.key_cap_buffer),
-            key_cap_gop: f64::from(params.key_cap_gop),
+            key_caps: KeyCaps::of(params),
             key_level_mean: f64::from(params.key_level_mean),
             key_interval: KeyIntervalTerms::of(params),
             key_quality_match: f64::from(params.key_quality_match),
@@ -1174,6 +1173,12 @@ impl RateController {
     fn key_ln_interval(&self) -> f64 {
         crate::key_interval::ln_interval(u64::from(self.period), self.fps)
     }
+    /// The buffer share the key being planned may take: the first key's
+    /// (`rate.key_cap_buffer_first`) before any frame, every later key's
+    /// (`rate.key_cap_buffer`) after.
+    fn key_cap_buffer(&self) -> f64 {
+        self.key_caps.buffer(self.stats.frames == 0)
+    }
     /// Most bits a key may take (`rate.key_cap_buffer`: a share of the
     /// buffer; `rate.key_cap_gop`: a share of its repayment phase's bits);
     /// unbounded when both are off. Keys plan within it (`key_boost`), and
@@ -1181,9 +1186,9 @@ impl RateController {
     fn key_bits_cap(&self) -> f64 {
         let phase = f64::from(self.repay_frames()) * self.uniform_budget();
         [
-            (self.key_cap_buffer, self.settings.capacity),
+            (self.key_cap_buffer(), self.settings.capacity),
             (self.first_key_cap_buffer, self.settings.capacity),
-            (self.key_cap_gop, phase),
+            (self.key_caps.gop, phase),
         ]
         .into_iter()
         .filter(|&(share, _)| share > 0.)
@@ -2051,7 +2056,7 @@ impl RateController {
             self.first_key_cap_buffer = self.first_key_lookahead.cap_buffers(
                 peak_displacement,
                 still_share,
-                self.key_cap_buffer,
+                self.key_cap_buffer(),
             );
         }
     }
@@ -2772,6 +2777,36 @@ pub(crate) fn quantizer_for_step(steps: &[f64], bounds: (u32, u32), step: f64) -
 }
 
 /// Where the frame being planned stands against the key schedule.
+/// The caps on a key's bits (`key_bits_cap`).
+#[derive(Debug, Clone, Copy)]
+struct KeyCaps {
+    /// `rate.key_cap_buffer`: most buffers any key may take (0 = none).
+    buffer: f64,
+    /// `rate.key_cap_buffer_first`: the first key's (0 = `buffer`).
+    first: f64,
+    /// `rate.key_cap_gop`: most of its repayment phase's bits (0 = none).
+    gop: f64,
+}
+
+impl KeyCaps {
+    fn of(params: &RateParams) -> Self {
+        Self {
+            buffer: f64::from(params.key_cap_buffer),
+            first: f64::from(params.key_cap_buffer_first),
+            gop: f64::from(params.key_cap_gop),
+        }
+    }
+
+    /// The buffer cap of the stream's first key (`first`) or a later one.
+    fn buffer(self, first: bool) -> f64 {
+        if first && self.first > 0. {
+            self.first
+        } else {
+            self.buffer
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct KeySchedule {
     /// The encoder's frames to the next scheduled key for the next frame
