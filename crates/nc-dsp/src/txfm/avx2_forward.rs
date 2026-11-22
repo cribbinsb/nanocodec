@@ -145,8 +145,17 @@ impl ForwardWords for Column {
 
     #[inline(always)]
     fn transpose(tile: &mut [Self]) {
+        // Plain loops, not `array::map`: its closure can be compiled as a
+        // function of its own, outside the AVX2 context of the kernel
+        // (tools/ci/check_outlined_simd.py).
         let tile: &mut [Self; LANES] = tile.try_into().unwrap();
-        *tile = transpose16(tile.map(|v| v.0)).map(Self);
+        let mut rows = [Self::norm_zero(); LANES];
+        for (row, column) in rows.iter_mut().zip(tile.iter()) {
+            *row = column.0;
+        }
+        for (column, row) in tile.iter_mut().zip(transpose16(rows)) {
+            *column = Self(row);
+        }
     }
 
     #[inline(always)]
