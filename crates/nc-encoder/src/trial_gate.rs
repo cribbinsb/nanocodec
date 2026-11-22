@@ -1,0 +1,413 @@
+//! The fitted key-trial gate (`planner.key_rd_gate`): which planned key
+//! nodes the key RD partition search (`rd_split.rs` "Key frames") codes the
+//! other way, chosen by a small regression tree instead of the margin
+//! thresholds (`planner.key_rd_margin`, `planner.key_rd_merge_margin`).
+//!
+//! Why: the margin gate trials a node where the key plan nearly tied leaf
+//! and split. Offline, on the key RD labels (`NC_KEYRD_DUMP`, branch
+//! `intra-selector-diag`: AV1, HEVC and VP9 medium, 918 one-frame runs,
+//! 12.5 M nodes, every candidate coded), what a trial gains per sample also
+//! follows the node's texture and λ, not only the margin: a textured node a
+//! few percent from a tie is worth more than a flat one at the tie. Ranked
+//! by the tree, the same extra coded area as margin 1.1 recovers 86-95 % of
+//! the full search's gain instead of 72-75 %, held out by source dataset
+//! (docs/analysis/learned-decisions-2026-11-22.md).
+//!
+//! What it reads, all known when the key plan has weighed the node:
+//! - the plan's margin (rejected over chosen cost, `NodeMargins`) and its
+//!   direction (planned leaf or planned split);
+//! - the node's size;
+//! - the plan's transform estimate of the leaf's distortion
+//!   (`CodecBackend::intra_leaf_cost`) per sample, over λ;
+//! - λ.
+//!
+//! The score is the tree's predicted gain of a trial per sample, in units of
+//! 1e-4 λ; a planned node tries its alternative where the score is at least
+//! the gate's value. The one value replaces both margin thresholds; its
+//! unit, gain per sample of coded area, is the trade a preset makes.
+//!
+//! Exactness: the tree was fitted on logarithms of the features, but each
+//! test is stored in the form the encoder evaluates with one IEEE multiply
+//! and compare (thresholds exponentiated offline), so no logarithm or other
+//! library function runs and the decision is the same on every target.
+//!
+//! Fit (registered data; refit when the key search's labels move, e.g. a
+//! leaf-mode lever changes): `probe/lgate3.py` on branch `learned-probe`,
+//! sklearn `DecisionTreeRegressor` depth 6, at least 2000 nodes per leaf,
+//! squared error on the gain of a trial per sample over λ (clipped at its
+//! 99.5th percentile), every node with both candidates of the dump above,
+//! codec-free (one table for every codec), 4 M nodes sampled with seed 7.
+
+/// One test of [`GATE_TREE`]: true sends the walk to its first child.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum GateTest {
+    /// The signed log margin (negative for a planned leaf, positive for a
+    /// planned split) is at most a threshold `t`: a planned leaf passes when
+    /// its margin is at least `leaf_min` (e^-t), a planned split when its
+    /// margin is at most `split_max` (e^t).
+    SignedMarginAtMost { leaf_min: f32, split_max: f32 },
+    /// The margin is at most this.
+    MarginAtMost(f32),
+    /// The leaf's estimated distortion is at most this many λ per sample.
+    EstimateAtMost(f32),
+    /// λ is at most this.
+    LambdaAtMost(f32),
+    /// The node is not of this log2 size.
+    NotLog2(u8),
+}
+
+/// A node of [`GATE_TREE`]: a test with its two children's indices, or a
+/// leaf's score.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum GateNode {
+    Test(GateTest, u16, u16),
+    Leaf(u16),
+}
+
+/// What the key plan knows of a node when the search decides whether to
+/// try its alternative.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyNodeEvidence {
+    /// Rejected over chosen cost, at least 1 (`NodeMargins::get`).
+    pub margin: f32,
+    /// Whether the plan split the node.
+    pub planned_split: bool,
+    pub log2: u8,
+    /// The plan's distortion estimate of the node as a leaf.
+    pub estimate: f32,
+    /// The node's area in samples.
+    pub area: f32,
+    pub lambda: f32,
+}
+
+impl GateTest {
+    fn passes(self, node: &KeyNodeEvidence) -> bool {
+        match self {
+            Self::SignedMarginAtMost {
+                leaf_min,
+                split_max,
+            } => {
+                if node.planned_split {
+                    node.margin <= split_max
+                } else {
+                    node.margin >= leaf_min
+                }
+            }
+            Self::MarginAtMost(max) => node.margin <= max,
+            Self::EstimateAtMost(per_sample) => {
+                node.estimate <= per_sample * node.area * node.lambda
+            }
+            Self::LambdaAtMost(max) => node.lambda <= max,
+            Self::NotLog2(log2) => node.log2 != log2,
+        }
+    }
+}
+
+/// The tree's score of `node`: its predicted trial gain per sample, in
+/// 1e-4 λ.
+pub(crate) fn key_trial_score(node: &KeyNodeEvidence) -> u16 {
+    let mut at = 0;
+    loop {
+        match GATE_TREE[at] {
+            GateNode::Leaf(score) => return score,
+            GateNode::Test(test, pass, fail) => {
+                at = usize::from(if test.passes(node) { pass } else { fail });
+            }
+        }
+    }
+}
+
+/// The fitted tree, root first (generated by `probe/lgate3.py`).
+const GATE_TREE: &[GateNode] = &[
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.068_426,
+            split_max: 0.935_956_2,
+        },
+        1,
+        60,
+    ),
+    GateNode::Test(GateTest::EstimateAtMost(0.742_815_5), 2, 31),
+    GateNode::Test(GateTest::EstimateAtMost(0.363_257_6), 3, 18),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.257_408_6,
+            split_max: 0.795_286_4,
+        },
+        4,
+        11,
+    ),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.515_337_6,
+            split_max: 0.659_918_96,
+        },
+        5,
+        8,
+    ),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.886_280_9,
+            split_max: 0.530_143_74,
+        },
+        6,
+        7,
+    ),
+    GateNode::Leaf(0),
+    GateNode::Leaf(2),
+    GateNode::Test(GateTest::EstimateAtMost(0.275_318_83), 9, 10),
+    GateNode::Leaf(4),
+    GateNode::Leaf(9),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.149_479,
+            split_max: 0.869_959_3,
+        },
+        12,
+        15,
+    ),
+    GateNode::Test(GateTest::EstimateAtMost(0.276_221_22), 13, 14),
+    GateNode::Leaf(9),
+    GateNode::Leaf(16),
+    GateNode::Test(GateTest::EstimateAtMost(0.161_713_12), 16, 17),
+    GateNode::Leaf(11),
+    GateNode::Leaf(24),
+    GateNode::Test(GateTest::EstimateAtMost(0.566_240_55), 19, 26),
+    GateNode::Test(GateTest::NotLog2(4), 20, 23),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.089_260_9,
+            split_max: 0.918_053_7,
+        },
+        21,
+        22,
+    ),
+    GateNode::Leaf(72),
+    GateNode::Leaf(94),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.147_396_9,
+            split_max: 0.871_538_04,
+        },
+        24,
+        25,
+    ),
+    GateNode::Leaf(23),
+    GateNode::Leaf(40),
+    GateNode::Test(GateTest::NotLog2(4), 27, 28),
+    GateNode::Leaf(123),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.190_985_8,
+            split_max: 0.839_640_56,
+        },
+        29,
+        30,
+    ),
+    GateNode::Leaf(40),
+    GateNode::Leaf(65),
+    GateNode::Test(GateTest::EstimateAtMost(1.710_660_3), 32, 47),
+    GateNode::Test(GateTest::EstimateAtMost(0.988_877_9), 33, 40),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.184_155,
+            split_max: 0.844_484_1,
+        },
+        34,
+        37,
+    ),
+    GateNode::Test(GateTest::MarginAtMost(1.324_615_7), 35, 36),
+    GateNode::Leaf(74),
+    GateNode::Leaf(35),
+    GateNode::Test(GateTest::LambdaAtMost(253.829_57), 38, 39),
+    GateNode::Leaf(112),
+    GateNode::Leaf(62),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.163_654_2,
+            split_max: 0.859_361_9,
+        },
+        41,
+        44,
+    ),
+    GateNode::Test(GateTest::MarginAtMost(1.274_090_6), 42, 43),
+    GateNode::Leaf(114),
+    GateNode::Leaf(59),
+    GateNode::Test(GateTest::LambdaAtMost(253.829_57), 45, 46),
+    GateNode::Leaf(159),
+    GateNode::Leaf(70),
+    GateNode::Test(GateTest::LambdaAtMost(13.782_386), 48, 55),
+    GateNode::Test(GateTest::LambdaAtMost(10.416_592), 49, 52),
+    GateNode::Test(GateTest::EstimateAtMost(2.181_431_8), 50, 51),
+    GateNode::Leaf(209),
+    GateNode::Leaf(290),
+    GateNode::Test(GateTest::MarginAtMost(1.121_631_3), 53, 54),
+    GateNode::Leaf(384),
+    GateNode::Leaf(248),
+    GateNode::Test(GateTest::LambdaAtMost(60.315_464), 56, 59),
+    GateNode::Test(GateTest::EstimateAtMost(2.515_378), 57, 58),
+    GateNode::Leaf(208),
+    GateNode::Leaf(129),
+    GateNode::Leaf(105),
+    GateNode::Test(GateTest::NotLog2(4), 61, 92),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 0.963_121_1,
+            split_max: 1.038_291,
+        },
+        62,
+        77,
+    ),
+    GateNode::Test(GateTest::EstimateAtMost(0.557_813_47), 63, 70),
+    GateNode::Test(GateTest::EstimateAtMost(0.249_992_22), 64, 67),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 0.999_995_2,
+            split_max: 1.000_004_9,
+        },
+        65,
+        66,
+    ),
+    GateNode::Leaf(28),
+    GateNode::Leaf(74),
+    GateNode::Test(GateTest::NotLog2(6), 68, 69),
+    GateNode::Leaf(103),
+    GateNode::Leaf(49),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 0.979_599_9,
+            split_max: 1.020_824_9,
+        },
+        71,
+        74,
+    ),
+    GateNode::Test(GateTest::EstimateAtMost(1.696_406_1), 72, 73),
+    GateNode::Leaf(187),
+    GateNode::Leaf(300),
+    GateNode::Test(GateTest::NotLog2(5), 75, 76),
+    GateNode::Leaf(33),
+    GateNode::Leaf(139),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 0.926_624_2,
+            split_max: 1.079_186_2,
+        },
+        78,
+        85,
+    ),
+    GateNode::Test(GateTest::NotLog2(6), 79, 82),
+    GateNode::Test(GateTest::EstimateAtMost(0.488_125_2), 80, 81),
+    GateNode::Leaf(91),
+    GateNode::Leaf(54),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 0.953_100_74,
+            split_max: 1.049_207,
+        },
+        83,
+        84,
+    ),
+    GateNode::Leaf(22),
+    GateNode::Leaf(10),
+    GateNode::Test(GateTest::EstimateAtMost(0.383_111_63), 86, 89),
+    GateNode::Test(GateTest::NotLog2(5), 87, 88),
+    GateNode::Leaf(7),
+    GateNode::Leaf(48),
+    GateNode::Test(GateTest::NotLog2(5), 90, 91),
+    GateNode::Leaf(1),
+    GateNode::Leaf(13),
+    GateNode::Test(GateTest::LambdaAtMost(13.782_386), 93, 108),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.014_656_2,
+            split_max: 0.985_555_47,
+        },
+        94,
+        101,
+    ),
+    GateNode::Test(GateTest::EstimateAtMost(1.759_232_2), 95, 98),
+    GateNode::Test(GateTest::EstimateAtMost(0.881_096_6), 96, 97),
+    GateNode::Leaf(56),
+    GateNode::Leaf(195),
+    GateNode::Test(GateTest::LambdaAtMost(10.416_592), 99, 100),
+    GateNode::Leaf(331),
+    GateNode::Leaf(526),
+    GateNode::Test(GateTest::MarginAtMost(1.076_660_8), 102, 105),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 0.999_992_67,
+            split_max: 1.000_007_3,
+        },
+        103,
+        104,
+    ),
+    GateNode::Leaf(389),
+    GateNode::Leaf(570),
+    GateNode::Test(GateTest::EstimateAtMost(0.888_251_6), 106, 107),
+    GateNode::Leaf(575),
+    GateNode::Leaf(324),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 1.005_407_8,
+            split_max: 0.994_621_3,
+        },
+        109,
+        116,
+    ),
+    GateNode::Test(GateTest::EstimateAtMost(0.810_574_53), 110, 113),
+    GateNode::Test(GateTest::EstimateAtMost(0.544_579_2), 111, 112),
+    GateNode::Leaf(48),
+    GateNode::Leaf(117),
+    GateNode::Test(GateTest::LambdaAtMost(253.829_57), 114, 115),
+    GateNode::Leaf(235),
+    GateNode::Leaf(106),
+    GateNode::Test(
+        GateTest::SignedMarginAtMost {
+            leaf_min: 0.947_219_25,
+            split_max: 1.055_721_8,
+        },
+        117,
+        120,
+    ),
+    GateNode::Test(GateTest::LambdaAtMost(24.133_68), 118, 119),
+    GateNode::Leaf(292),
+    GateNode::Leaf(430),
+    GateNode::Test(GateTest::LambdaAtMost(24.133_68), 121, 122),
+    GateNode::Leaf(40),
+    GateNode::Leaf(262),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(margin: f32, planned_split: bool, estimate_per_lambda: f32) -> KeyNodeEvidence {
+        KeyNodeEvidence {
+            margin,
+            planned_split,
+            log2: 4,
+            estimate: estimate_per_lambda * 256.0 * 100.0,
+            area: 256.0,
+            lambda: 100.0,
+        }
+    }
+
+    #[test]
+    fn every_walk_ends_at_a_leaf() {
+        for (i, n) in GATE_TREE.iter().enumerate() {
+            if let GateNode::Test(_, pass, fail) = n {
+                assert!(usize::from(*pass) > i && usize::from(*fail) > i);
+                assert!(
+                    usize::from(*pass) < GATE_TREE.len() && usize::from(*fail) < GATE_TREE.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_textured_near_tie_outscores_a_flat_decisive_node() {
+        assert!(
+            key_trial_score(&node(1.01, false, 2.0)) > key_trial_score(&node(1.5, false, 0.05))
+        );
+    }
+}

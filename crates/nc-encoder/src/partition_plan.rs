@@ -245,6 +245,9 @@ pub(crate) struct NodeMargins {
     /// both ways (`trial_inputs.rs`), where they are recorded
     /// ([`Planner::record_inputs`]).
     inputs: Option<Box<[Option<TrialInputs>; MARGIN_NODES]>>,
+    /// The key plan's leaf distortion estimate per node (0 where not
+    /// estimated), for the fitted key-trial gate (`trial_gate.rs`).
+    estimates: [f32; MARGIN_NODES],
 }
 
 impl NodeMargins {
@@ -257,6 +260,7 @@ impl NodeMargins {
             sb_y: sb.y,
             margins: [1.0; MARGIN_NODES],
             inputs: record_inputs.then(|| Box::new([None; MARGIN_NODES])),
+            estimates: [0.0; MARGIN_NODES],
         }
     }
 
@@ -296,6 +300,18 @@ impl NodeMargins {
     /// it both ways and they were recorded.
     pub fn inputs(&self, node: &Block) -> Option<TrialInputs> {
         self.inputs.as_ref()?[self.index(node)?]
+    }
+
+    /// Note the key plan's distortion estimate of `node` as a leaf.
+    pub fn note_estimate(&mut self, node: &Block, distortion: f32) {
+        if let Some(i) = self.index(node) {
+            self.estimates[i] = distortion;
+        }
+    }
+
+    /// The key plan's leaf distortion estimate at `node` (0 where unknown).
+    pub fn estimate(&self, node: &Block) -> f32 {
+        self.index(node).map_or(0.0, |i| self.estimates[i])
     }
 }
 

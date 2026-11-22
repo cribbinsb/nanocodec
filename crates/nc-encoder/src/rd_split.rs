@@ -91,6 +91,10 @@
 //! 2.03x for 1.2 both ways; VVC, HEVC, AV1 and AV2 within 0.1 % and 0.05x
 //! of the single value (docs/analysis/intra-cheap-2026-11-21.md 4.9).
 //!
+//! The fitted key-trial gate (`planner.key_rd_gate`, `trial_gate.rs`):
+//! where set, a regression tree on the key plan's margin, direction, size,
+//! leaf estimate and λ decides instead of the two margins.
+//!
 //! Leaf first (`planner.key_rd_leaf_first`): where the plan split and the
 //! leaf is tried, the leaf is coded first, so the split runs under the
 //! leaf's cost as its bound. What it skips: the rest of a planned split
@@ -125,6 +129,7 @@ use crate::partition_plan::{Partition, motion_separates};
 use crate::reuse::{CodedBlock, ReuseTerm};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
 use crate::threshold_control::BandEvidence;
+use crate::trial_gate::{KeyNodeEvidence, key_trial_score};
 
 /// The search's settings (`planner.rd_split*`).
 #[derive(Debug, Clone, Copy)]
@@ -141,6 +146,9 @@ struct RdSplit {
     /// The margin for planned splits trying the leaf: `margin`, or on key
     /// frames `planner.key_rd_merge_margin` where it is set.
     merge_margin: f32,
+    /// `planner.key_rd_gate` on key frames (0: off, the margins decide):
+    /// the fitted trial gate's least score for a trial (`trial_gate.rs`).
+    gate: u16,
     /// `planner.key_rd_leaf_first`.
     order: TrialOrder,
     /// The context gate's thresholds (`planner.rd_split_context`), `None`
@@ -216,6 +224,7 @@ impl RdSplit {
             tt_margin: params.rd_split_tt_margin,
             margin: params.rd_split_margin,
             merge_margin: params.rd_split_margin,
+            gate: 0,
             order: TrialOrder::PlannedFirst,
             frame_period: params.rd_split_frame_period.round().max(1.0) as u64,
             deepen_residual: params.rd_split_deepen_residual,
@@ -255,6 +264,7 @@ impl RdSplit {
             } else {
                 params.key_rd_margin
             },
+            gate: params.key_rd_gate.round() as u16,
             order: if params.key_rd_leaf_first >= 0.5 {
                 TrialOrder::LeafFirst
             } else {
@@ -778,6 +788,27 @@ impl<B: CodecBackend> Encoder<B> {
         Searched { cost, tree }
     }
 
+    /// The fitted key-trial gate's verdict on a planned key node
+    /// (`planner.key_rd_gate`, `trial_gate.rs`): whether it tries its
+    /// alternative; `None` where the gate is off or the node was not planned.
+    fn fitted_gate(&self, node: &Block, planned: Planned<'_>, rd: RdSplit) -> Option<bool> {
+        let margins = self.plan_margins.as_ref().filter(|_| rd.gate > 0)?;
+        let planned_split = match planned {
+            Planned::Plan(Partition::Split(_)) => true,
+            Planned::Plan(_) => false,
+            Planned::Below(_) => return None,
+        };
+        let evidence = KeyNodeEvidence {
+            margin: margins.get(node),
+            planned_split,
+            log2: node.log2_size(),
+            estimate: margins.estimate(node),
+            area: node.area() as f32,
+            lambda: self.backend.lambda(),
+        };
+        Some(key_trial_score(&evidence) >= rd.gate)
+    }
+
     /// The candidates of `node` (inside the picture), the planned choice
     /// first.
     fn candidates(
@@ -880,11 +911,16 @@ impl<B: CodecBackend> Encoder<B> {
                     .as_ref()
                     .is_none_or(|margins| margins.get(node) < margin)
         };
+        // The fitted key-trial gate replaces both margins where it is set.
+        let (deepen, merge) = match self.fitted_gate(node, planned, rd) {
+            Some(trial) => (trial, trial),
+            None => (within(rd.margin), within(rd.merge_margin)),
+        };
         // The context gate (module docs).
         let context = rd.context.map(|gate| (gate, self.depths.of(node)));
         Gates::of([
-            (within(rd.margin), labels::GATE_MARGIN_DEEPEN),
-            (within(rd.merge_margin), labels::GATE_MARGIN_MERGE),
+            (deepen, labels::GATE_MARGIN_DEEPEN),
+            (merge, labels::GATE_MARGIN_MERGE),
             (
                 context.is_none_or(|(gate, context)| gate.deepens(context))
                     && self.residual_deepens(node, planned, rd),
