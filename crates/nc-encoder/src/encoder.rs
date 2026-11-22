@@ -3037,7 +3037,10 @@ impl<B: CodecBackend> Encoder<B> {
                     .static_skip_vector(node)
                     .is_some_and(|mv| w.allows(node, mv))
             });
-        let mode = if skip_allowed && self.try_static_skip(node, frame, (source, reference), recon)
+        // Skip testing, motion ranking and pricing share one analysis verdict.
+        let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, node));
+        let mode = if skip_allowed
+            && self.try_static_skip(node, frame, (source, reference), recon, static_block)
         {
             let skip = self
                 .backend
@@ -3061,7 +3064,7 @@ impl<B: CodecBackend> Encoder<B> {
             // picture samples (not replicated border).
             let (width, height) = leaf_extent::<B>(node);
             let inside = node.x + width <= self.layer.width && node.y + height <= self.layer.height;
-            let source_moments = frame.pre.filter(|_| inside);
+            let analysis = (frame.pre.filter(|_| inside), inside && static_block);
             let primary = choose_inter_mode(
                 &self.dsp,
                 &mut self.backend,
@@ -3070,7 +3073,7 @@ impl<B: CodecBackend> Encoder<B> {
                 search_mv,
                 planned,
                 &mut self.decision_scratch,
-                source_moments,
+                analysis,
                 &self.frame_decision_params,
                 refresh,
             );
@@ -3080,7 +3083,7 @@ impl<B: CodecBackend> Encoder<B> {
                 reference,
                 secondary.zip(frame.secondary_ratio),
                 (search_mv, primary),
-                source_moments,
+                analysis,
                 refresh,
             );
             if self.backend.wants_sub_block_motion()
@@ -3104,7 +3107,6 @@ impl<B: CodecBackend> Encoder<B> {
             // refreshes what later frames copy, which the coded cost of
             // one CU does not see (pool L3, CBR: still-camera clips lost up
             // to +10 % J with it).
-            let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, node));
             let pricing = if chosen == ReferenceChoice::Primary && !static_block {
                 choice.pricing
             } else {
@@ -3184,7 +3186,7 @@ impl<B: CodecBackend> Encoder<B> {
         primary_reference: &Picture,
         secondary: Option<(&Picture, f32)>,
         (search_mv, primary): (Mv, Choice),
-        source_moments: Option<&PreAnalysis>,
+        analysis: (Option<&PreAnalysis>, bool),
         refresh: Option<&RefreshWindow>,
     ) -> (Choice, ReferenceChoice) {
         // What it skips: the second reference's mode decision (and the
@@ -3220,7 +3222,7 @@ impl<B: CodecBackend> Encoder<B> {
             source,
             secondary,
             (seed, primary.cost, include_dc),
-            source_moments,
+            analysis,
             refresh,
         ) else {
             self.backend
@@ -3257,7 +3259,7 @@ impl<B: CodecBackend> Encoder<B> {
                     secondary,
                     (primary_mv, secondary_mv, include_dc),
                     &mut self.decision_scratch,
-                    (&self.frame_decision_params, source_moments),
+                    (&self.frame_decision_params, analysis.0),
                     refresh,
                 )
                 && compound.cost < best.cost
@@ -3288,7 +3290,7 @@ impl<B: CodecBackend> Encoder<B> {
         source: &Picture,
         secondary: &Picture,
         (seed, primary_cost, include_dc): (Mv, f32, bool),
-        source_moments: Option<&PreAnalysis>,
+        analysis: (Option<&PreAnalysis>, bool),
         refresh: Option<&RefreshWindow>,
     ) -> Option<Choice> {
         self.backend
@@ -3304,7 +3306,7 @@ impl<B: CodecBackend> Encoder<B> {
                 seed,
                 (primary_cost, refine_margin, include_dc),
                 &mut self.decision_scratch,
-                (&self.frame_decision_params, source_moments),
+                (&self.frame_decision_params, analysis.0),
                 refresh,
             );
         }
@@ -3316,7 +3318,7 @@ impl<B: CodecBackend> Encoder<B> {
             seed,
             None,
             &mut self.decision_scratch,
-            source_moments,
+            analysis,
             &self.frame_decision_params,
             refresh,
         );
@@ -3905,6 +3907,7 @@ impl<B: CodecBackend> Encoder<B> {
         frame: &FrameInputs<'_>,
         (source, reference): (&Picture, &Picture),
         recon: &mut Picture,
+        static_block: bool,
     ) -> bool {
         let params = &self.frame_decision_params;
         let within_noise = params.noise_skip > 0.
@@ -3916,7 +3919,7 @@ impl<B: CodecBackend> Encoder<B> {
                 params.noise_skip_chroma_ratio,
                 self.sample_step(self.frame_quantizer) as f32,
             );
-        if !within_noise && !frame.pre.is_some_and(|pre| is_static::<B>(pre, node)) {
+        if !within_noise && !static_block {
             return false;
         }
         let still = frame.still.is_some_and(|still| is_still::<B>(still, node));

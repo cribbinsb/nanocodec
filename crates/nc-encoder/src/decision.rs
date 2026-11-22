@@ -428,8 +428,8 @@ impl DecisionScratch {
 /// `candidates` is scratch space reused across blocks. `planned` holds the
 /// residual statistics the partition planner already measured for this
 /// block (at `search_mv` and the zero vector), if any.
-/// `source_moments` is the frame's pre-analysis where its 8x8 moments
-/// cover the block's source samples exactly.
+/// `analysis` carries the pre-analysis where its moments cover the
+/// source samples exactly, and the static verdict over the same extent.
 pub(crate) fn choose_inter_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
@@ -438,7 +438,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
-    source_moments: Option<&PreAnalysis>,
+    analysis: (Option<&PreAnalysis>, bool),
     params: &DecisionParams,
     refresh: Option<&RefreshWindow>,
 ) -> Choice {
@@ -454,7 +454,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             search_mv,
             planned,
             scratch,
-            source_moments,
+            analysis,
             params,
             refresh,
         )
@@ -467,7 +467,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             search_mv,
             planned,
             scratch,
-            source_moments,
+            analysis,
             params,
             refresh,
         )
@@ -485,7 +485,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
-    source_moments: Option<&PreAnalysis>,
+    analysis: (Option<&PreAnalysis>, bool),
     params: &DecisionParams,
     refresh: Option<&RefreshWindow>,
 ) -> Choice {
@@ -502,7 +502,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     bilinear.clear();
     // Unchanged since the previous source frame (noise-aware pre-analysis):
     // its true motion is zero, so a sub-sample walk only fits noise.
-    let static_block = source_moments.is_some_and(|pre| is_static::<B>(pre, block));
+    let (source_moments, static_block) = analysis;
     candidates.push(Mv::ZERO);
     let skip_vector = backend.ranking_vectors(block, candidates);
     backend.mv_seeds(block, seeds);
@@ -3017,7 +3017,7 @@ mod tests {
             Mv { x: 4, y: 0 },
             None,
             &mut DecisionScratch::default(),
-            None,
+            (None, false),
             &params,
             None,
         );
