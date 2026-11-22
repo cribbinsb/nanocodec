@@ -3915,11 +3915,51 @@ impl Av1Backend {
         // Where the block transform quantises to nothing, the quarters are not
         // tried: a split only pays for coefficients the block transform
         // cannot code compactly, and most inter blocks have none (skips
-        // four trial transforms on 80-90% of P blocks).
-        if whole_nonzero == 0 {
+        // four trial transforms on 80-90% of P blocks). Stage 0 of a staged
+        // decision (`gate.tx_split_min_nonzero`, default 1: that exit
+        // alone): the whole transform's nonzero count ranks the split
+        // before its four exact pricings. What it skips: the quarters of
+        // blocks whose whole transform kept fewer levels. Why safe: those
+        // rarely split; AV1 medium, 4 quick clips x 2 qindex, 31 f
+        // (probe branch staged-md-probe): whole transforms with 1-4
+        // nonzero levels are 22 % of the trials, split in 0.6 % of them and
+        // carry 0.1 % of the split's gain; 5-8 levels 24 % of the trials, 5 %
+        // split, 3 % of the gain. Stream effect: in the commit message.
+        let min_nonzero = self.gates.tx_split_min_nonzero.round().max(1.0) as u32;
+        if whole_nonzero < min_nonzero {
             return TxSplit::NONE;
         }
-        let half = block.log2_size() - 1;
+        let (quarters, nonzero) = self.price_tx_quarters(n, block.log2_size() - 1, originals);
+        self.scratch.tree_trial = Some((*block, nonzero, originals));
+        let ctx = txsize::split_context(
+            &self.grids.txfm,
+            block.x >> MI_LOG2,
+            block.y >> MI_LOG2,
+            block.log2_size(),
+            block.log2_size(),
+        );
+        let flag = &self.cdfs.txfm_split[ctx];
+        let split_bits = flag.bits(1) - flag.bits(0);
+        // The unsplit block may also drop its residual (distortion = the
+        // prediction SSE, as the residual RD checks in `code_plane` price
+        // it), so the split must beat the cheaper of coding and not coding.
+        let unsplit = whole.min(sse as f32);
+        if quarters + self.lambda() * split_bits < unsplit {
+            TxSplit {
+                split: true,
+                quadrants: [false; 4],
+            }
+        } else {
+            TxSplit::NONE
+        }
+    }
+
+    /// The four `half`-sized quarter transforms of the residual in
+    /// `scratch.tree_residual` (row stride `n`), priced as
+    /// [`Self::tree_transform_cost`] prices them: their summed cost and
+    /// each one's nonzero count. Their levels (and, with `originals`, their
+    /// coefficients) are kept for `code_luma_tree` if the split wins.
+    fn price_tx_quarters(&mut self, n: usize, half: u8, originals: bool) -> (f32, [u32; 4]) {
         let step = 1 << half;
         let quarter_area = {
             let coded = TxSize::from_log2(half)
@@ -3945,28 +3985,7 @@ impl Av1Backend {
                     .copy_from_slice(&scratch.original_coefficients[..quarter_area]);
             }
         }
-        self.scratch.tree_trial = Some((*block, nonzero, originals));
-        let ctx = txsize::split_context(
-            &self.grids.txfm,
-            block.x >> MI_LOG2,
-            block.y >> MI_LOG2,
-            block.log2_size(),
-            block.log2_size(),
-        );
-        let flag = &self.cdfs.txfm_split[ctx];
-        let split_bits = flag.bits(1) - flag.bits(0);
-        // The unsplit block may also drop its residual (distortion = the
-        // prediction SSE, as the residual RD checks in `code_plane` price
-        // it), so the split must beat the cheaper of coding and not coding.
-        let unsplit = whole.min(sse as f32);
-        if quarters + self.lambda() * split_bits < unsplit {
-            TxSplit {
-                split: true,
-                quadrants: [false; 4],
-            }
-        } else {
-            TxSplit::NONE
-        }
+        (quarters, nonzero)
     }
 
     /// Estimated cost (and nonzero count) of the `tx_log2` inter luma
