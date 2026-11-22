@@ -721,6 +721,8 @@ pub struct Vp9Backend {
     /// `GOLDEN_FRAME`) during mode evaluation and block coding.
     active_ref: ReferenceChoice,
     params: Vp9Params,
+    /// The staged intra decision's first cut (`decision.intra_stage_*`).
+    intra_stage: nc_encoder::IntraStage,
     /// Whether block quantizers are enabled (`enable_block_qp`).
     block_qp_enabled: bool,
     /// Block quantizers through segmentation, on frames whose blocks may
@@ -1129,6 +1131,7 @@ impl CodecBackend for Vp9Backend {
             spatial: None,
             active_ref: ReferenceChoice::Primary,
             params: Vp9Params::from_overrides(&config.params),
+            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
             block_qp_enabled: false,
             block_qp: None,
             coding_q_idx: qindex,
@@ -1415,6 +1418,7 @@ impl CodecBackend for Vp9Backend {
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = Vp9Params::from_overrides(params);
+        self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
@@ -2733,7 +2737,12 @@ impl Vp9Backend {
         if let Some(random) = &mut self.random {
             return random.intra_modes(&CODED_INTRA_MODES);
         }
-        let keep = self.params.intra_rd_candidates.round().max(1.0) as usize;
+        // The staged cut ranks every mode and codes its survivors.
+        let keep = if self.intra_stage.is_active() {
+            INTRA_MODES
+        } else {
+            self.params.intra_rd_candidates.round().max(1.0) as usize
+        };
         if keep > 1 && !self.lossless {
             self.rd_intra_modes(block, tx, source, recon, keep)
         } else {
@@ -2772,6 +2781,11 @@ impl Vp9Backend {
         keep: usize,
     ) -> (IntraMode, IntraMode) {
         let candidates = self.intra_mode_candidates(block, tx, (source, recon), keep);
+        let candidates = if self.intra_stage.is_active() {
+            self.intra_stage.survivors(candidates)
+        } else {
+            candidates
+        };
         if candidates.len() == 1 {
             return candidates[0].0;
         }

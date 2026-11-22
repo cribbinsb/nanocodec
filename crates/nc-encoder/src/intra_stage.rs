@@ -68,6 +68,18 @@ impl IntraStage {
         }
     }
 
+    /// The count limit (0: none).
+    #[must_use]
+    pub fn keep(self) -> usize {
+        self.keep
+    }
+
+    /// The band, per mille above the best (0: none).
+    #[must_use]
+    pub fn band_permille(self) -> f32 {
+        self.band_permille
+    }
+
     /// Whether either parameter is set: the backend then ranks all its
     /// candidates by the stage-0 estimate and passes [`Self::survivors`] on,
     /// in place of its own candidate count.

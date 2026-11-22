@@ -521,25 +521,43 @@ impl VvcParams {
         }
     }
 
-    /// The direction search of key-frame intra leaves.
-    fn key_intra_search(&self) -> crate::intra::DirectionSearch {
+    /// The direction search of key-frame intra leaves; the shared staged
+    /// cut of `overrides` (`decision.intra_stage_*`), where on, in place of
+    /// `vvc.rd_candidates` and `vvc.rd_proxy_margin`.
+    fn key_intra_search(
+        &self,
+        overrides: &nc_encoder::ParamOverrides,
+    ) -> crate::intra::DirectionSearch {
+        let stage = nc_encoder::IntraStage::from_overrides(overrides);
+        let (rd_candidates, rd_margin) = if stage.is_active() {
+            (stage.keep(), stage.band_permille())
+        } else {
+            (self.rd_candidates.round() as usize, self.rd_proxy_margin)
+        };
         crate::intra::DirectionSearch::Ranked {
             angular_candidates: self.angular_candidates.round() as usize,
             coarse_step: self.angular_step.round() as u8,
-            rd_candidates: self.rd_candidates.round() as usize,
-            rd_margin_permille: self.rd_proxy_margin.round() as u32,
+            rd_candidates,
+            rd_margin_permille: rd_margin.round() as u32,
         }
     }
 
     /// The direction search of P-picture intra CUs: the ranked search, and
-    /// outside intra-dense pictures the coarse one, if enabled.
-    fn inter_intra_search(&self) -> InterIntraSearch {
+    /// outside intra-dense pictures the coarse one, if enabled; the shared
+    /// staged cut of `overrides`, where on, in place of `vvc.inter_rd_candidates`.
+    fn inter_intra_search(&self, overrides: &nc_encoder::ParamOverrides) -> InterIntraSearch {
+        let stage = nc_encoder::IntraStage::from_overrides(overrides);
+        let (rd_candidates, rd_margin) = if stage.is_active() {
+            (stage.keep(), stage.band_permille())
+        } else {
+            (self.inter_rd_candidates.round() as usize, 0.0)
+        };
         InterIntraSearch::new(
             crate::intra::DirectionSearch::Ranked {
                 angular_candidates: self.inter_angular_candidates.round() as usize,
                 coarse_step: self.inter_angular_step.round() as u8,
-                rd_candidates: self.inter_rd_candidates.round() as usize,
-                rd_margin_permille: 0,
+                rd_candidates,
+                rd_margin_permille: rd_margin.round() as u32,
             },
             if self.inter_intra_dc_only >= 0.5 {
                 Some(crate::intra::DirectionSearch::DcOnly)
@@ -1020,8 +1038,8 @@ impl CodecBackend for VvcBackend {
             sao_search: SaoSearch::new(&SaoSearchParams::from_overrides(&config.params)),
             sao_outcome: nc_encoder::OutcomeTracker::default(),
             filter_usage: None,
-            key_intra_search: params.key_intra_search(),
-            inter_intra_search: params.inter_intra_search(),
+            key_intra_search: params.key_intra_search(&config.params),
+            inter_intra_search: params.inter_intra_search(&config.params),
             trellis,
             // Used only where dependent quantisation and the trellis are off
             // (`reconstruct_unit`).

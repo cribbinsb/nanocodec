@@ -470,6 +470,9 @@ pub(crate) struct IntraSearch {
     pub modes: LumaCandidates,
     /// Intra mode pairs, best by prediction SATD, given full transform RD.
     pub rd_candidates: usize,
+    /// The staged intra decision's first cut (`decision.intra_stage_*`):
+    /// where on, its survivors replace the first `rd_candidates`.
+    pub stage: nc_encoder::IntraStage,
     /// How the best direction's angle deltas are searched.
     pub delta_search: nc_encoder::AngleDeltaSearch,
     /// Leading entries of each chroma list ranked (13: all).
@@ -1786,10 +1789,17 @@ impl BlockCoder {
             return vec![(luma, chroma)];
         }
         let ranked = self.rank_luma((x, y), size, context, pictures);
-        let lumas = ranked
-            .iter()
-            .take(self.options.intra.rd_candidates.max(1))
-            .map(|&(_, mode)| mode);
+        let stage = self.options.intra.stage;
+        let count = if stage.is_active() {
+            let by_cost = ranked
+                .iter()
+                .map(|&(cost, mode)| (mode, cost as f32))
+                .collect();
+            stage.survivors(by_cost).len()
+        } else {
+            self.options.intra.rd_candidates.max(1)
+        };
+        let lumas = ranked.iter().take(count).map(|&(_, mode)| mode);
         let chroma_candidates = self.options.intra.chroma_candidates;
         if chroma_candidates == 1 {
             return lumas

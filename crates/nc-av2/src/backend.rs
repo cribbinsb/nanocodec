@@ -229,6 +229,8 @@ pub struct Av2Backend {
     coded_width: usize,
     coded_height: usize,
     params: ToolParams,
+    /// The staged intra decision's first cut (`decision.intra_stage_*`).
+    intra_stage: nc_encoder::IntraStage,
     /// `quant.trellis`: trellis quantisation of the coded transforms.
     trellis: Option<nc_encoder::TrellisSettings>,
     /// `quant.rd_trim`: the shared rate-aware trimming, in place of
@@ -772,6 +774,7 @@ impl Av2Backend {
                 LumaCandidates::Shared(IntraModeSet::from_param(modes))
             },
             rd_candidates: rd_candidates.round() as usize,
+            stage: self.intra_stage,
             delta_search: nc_encoder::AngleDeltaSearch::from_param(delta_search),
             chroma_candidates: chroma_candidates.round() as usize,
             layouts_per_candidate: p.intra_layouts_per_candidate >= 0.5,
@@ -1088,6 +1091,7 @@ impl CodecBackend for Av2Backend {
             coded_width,
             coded_height,
             params: ToolParams::from_overrides(&config.params),
+            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
             trellis: nc_encoder::TrellisSettings::from_params(&QuantParams::from_overrides(
                 &config.params,
             )),
@@ -1421,6 +1425,7 @@ impl CodecBackend for Av2Backend {
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = ToolParams::from_overrides(params);
+        self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
     }
 
     fn set_noise_sigma(&mut self, sigma: f32) {
