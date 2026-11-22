@@ -156,3 +156,18 @@ def test_unpublished_datasets_are_nowhere_on_the_site():
                                         *site.DEV_ONLY_FILES]
     for name in clips["sets"]:
         assert "vc1k_dev" not in name  # development clips are never on the site
+
+
+def test_every_published_page_loads_the_page_view_counter_once():
+    # Every page web/ publishes (tools/web/publish.sh copies web/ but tests/) loads
+    # web/page-views.js, the one place the counter is set up; the docs' example
+    # sources are shown as code, not site pages.
+    web = site.REPO / "web"
+    pages = [p for p in web.rglob("*.html")
+             if not p.is_relative_to(web / "tests") and not p.is_relative_to(site.DOCS_EXAMPLES)
+             and "node_modules" not in p.parts and "pkg" not in p.parts]
+    assert len(pages) > 10
+    for page in pages:
+        text = page.read_text()
+        assert text.count("page-views.js") == 1, page
+        assert "goatcounter" not in text.lower(), f"{page}: counter settings belong in page-views.js"

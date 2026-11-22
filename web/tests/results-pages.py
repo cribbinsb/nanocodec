@@ -104,6 +104,8 @@ def check_page(page, url: str, allowed: set[str], problems: list[str], label: st
                 problems.append(f"{label} [{state}]: figure {token!r} is not in the data")
 
     scan("default")
+    if page.locator("footer .page-views-note").count() != 1:
+        problems.append(f"{label}: no page-view notice in the footer (page-views.js)")
     # The fixed-QP page's rate-mode switch links back to the overview: each page is
     # checked on its own (the overview's own Fixed QP mode is an in-page chart).
     groups = [g for g in page.query_selector_all("main .segmented")

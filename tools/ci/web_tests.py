@@ -10,8 +10,8 @@ as the slowest one.
 Selection (`--since REV`, the changed paths since REV; no REV: all tests):
 every test whose own file or whose listed page files changed runs. The whole
 set runs when anything shared changed: the module and the crates it embeds,
-the build, wasm.js, index.html, the shared site header, this runner. Any other changed
-file under web/ runs the demo-page tests (they all load the whole page).
+the build, wasm.js, index.html, the shared site header and page-view counter,
+this runner. Any other changed file under web/ runs the demo-page tests (they all load the whole page).
 The product smoke always runs.
 
     python3 tools/ci/web_tests.py [--since REV] [--workers N] [--list | --needs-native]
@@ -48,7 +48,7 @@ FAILURE_TAIL = 40
 SHARED = (
     "crates/", "Cargo.toml", "Cargo.lock", "tools/web/build.sh",
     "tools/ci/browser_smoke.sh", "tools/ci/web_tests.py",
-    "web/wasm.js", "web/site-header.css", "web/index.html",
+    "web/wasm.js", "web/site-header.css", "web/page-views.js", "web/index.html",
 )
 
 
