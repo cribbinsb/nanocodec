@@ -136,6 +136,9 @@ impl<B: CodecBackend> Encoder<B> {
                     best_is_kept = true;
                 }
                 self.backend.undo_node_trial(recon);
+                if let Some(labeller) = self.labels.as_mut() {
+                    labeller.add_work(node.width() * node.height());
+                }
                 let candidate = BlockDecision {
                     intra: best.1.intra.with(axis, alternative),
                     ..best.1

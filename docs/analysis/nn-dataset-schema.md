@@ -87,6 +87,7 @@ All values are known before the superblock is coded, except `cost` and `ns`.
 | block_mv | f4 [8,8,2] | its 8x8 vectors (luma samples), pooled the same way (v5) |
 | cell_stats | u2 [8,8,15] | per 8x8 cell, from the full-resolution source and the residual (`nc-analysis` `cell_stats.rs`, the routine a model in deployment uses): 0 mean, 1 variance, 2 gradient energy (mean (dx²+dy²)/4, central differences), 3-10 orientation histogram (8 unsigned bins from horizontal, each the summed abs(dx)+abs(dy) of its samples / 4), 11 zero-vector SAD, 12 SAD at the superblock's search vector, 13 residual mean square there, 14 noise floor (the smallest 4x4-quarter variance). u16, saturating. Reference values are 0 on key frames. 128-pixel superblocks pool 2x2 cells; smaller ones fill the top-left (v5). 8x8x15x2 bytes = 1.9 kB per superblock |
 | tool_cost | f4 [T] | per tool slot (labels.json `tools`: slot 0 `preset`, then each `--label-tool`): the superblock's coded J coded with that tool flipped from the preset's setting, everything else (the rest of the frame, the state before it) as the preset; NaN where unpriced |
+| tool_work | u8 [T] | as tool_ns, in `cand_work` units (v0.2) |
 | tool_ns | u8 [T] | as tool_cost, wall time; slot 0 is the preset's real time (the search as the preset runs it, unlike `ns`) |
 
 Pre-analysis and motion statistics are 0 on key frames and on the first
@@ -115,6 +116,8 @@ and its children are roots (parent -1).
 | search | f4 [4] | the motion search at the node's size (16/32/64 aggregated fields): vector x, y (samples), whole SAD and split SAD per sample; 0 elsewhere and on key frames (v5) |
 | pre | f4 [5] | pre-analysis over the node's 8x8 cells: static share, still share, zero-vector SAD per sample, mean and max 8x8 variance (v5) |
 | first | f4 [3] | what the first candidate (the plan) coded, known when it is coded: its leaves' count, their skip share (skip CUs and static skips), their intra share (v5) |
+| abandoned | u1 | bit s: the preset abandoned slot s at its bound (the best cost so far); its `cost` holds that bound, a lower bound of its cost, and `distortion`/`bits` are NaN (v0.2; earlier versions coded it on in full, which left state behind on AV2 slow) |
+| cand_work | u8 [6] | deterministic work of coding each slot (its subtree): luma samples of every leaf decided and coded plus every extra coding by the key-frame leaf search. The same on every machine and run (repeat-checked); weights against cycles are fitted separately (v0.2) |
 | distortion, bits | f4 [6] | each slot's cost in its parts (`CodecBackend::node_trial_parts`): cost = distortion + λ·bits, distortion the codec's weighted SSE over all planes (v5) |
 | has_inputs | u1 | 1 where `inputs` holds the planner's value-network inputs (0: key frames, static nodes, nodes below a planned leaf, nodes the planner did not weigh both ways) |
 | inputs | u1 [11] | the trial value network's integer inputs at the node, exactly the bytes the planner computes (`crates/nc-encoder/src/trial_inputs.rs`, `TrialInputs`): train/serve parity |

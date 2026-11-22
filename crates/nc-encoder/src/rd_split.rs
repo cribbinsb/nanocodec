@@ -745,15 +745,18 @@ impl<B: CodecBackend> Encoder<B> {
                 self.backend.undo_node_trial(recon);
                 self.undo_engine(&mark);
             }
-            let mut started = self.label_clock();
-            // The preset's own candidates are coded as the preset codes them, so
-            // every side effect the search keeps (the second reference's usage,
-            // the depth map) is the preset's; the dump's extra codings (a
-            // candidate the preset leaves out, or a bounded one coded on in full)
-            // put those back after them.
+            let started = self.label_mark();
+            // The preset's own candidates are coded as the preset codes them,
+            // bound and all, so every side effect the search keeps (the second
+            // reference's usage, the depth map, backend state outside the node
+            // trial) is the preset's. A candidate the preset abandons at its
+            // bound is recorded so, its bound a lower bound of its cost: coding
+            // it on in full left state behind (AV2 slow, 2026-11-22). The dump's
+            // extra codings (candidates the preset leaves out) put the side
+            // effects back after them.
             let side = (!eligible).then(|| self.dump_side_state(&node));
             let bound_for = |eligible: bool| if eligible { bound } else { f32::INFINITY };
-            let (mut coded, mut children) = self.code_candidate(
+            let (coded, children) = self.code_candidate(
                 node,
                 candidate,
                 planned,
@@ -761,25 +764,11 @@ impl<B: CodecBackend> Encoder<B> {
                 frame,
                 (rd, bound_for(eligible)),
             );
-            if full && eligible && !coded {
-                // Abandoned at the preset's bound: coded once more in full for
-                // its cost (it cannot be chosen: it costs at least the bound).
-                self.backend.undo_node_trial(recon);
-                self.undo_engine(&mark);
-                let side = self.dump_side_state(&node);
-                started = self.label_clock();
-                (coded, children) = self.code_candidate(
-                    node,
-                    candidate,
-                    planned,
-                    pictures!(),
-                    frame,
-                    (rd, f32::INFINITY),
-                );
-                self.restore_dump_side_state(&node, &side);
-            }
             if let Some(side) = side {
                 self.restore_dump_side_state(&node, &side);
+            }
+            if full && eligible && !coded {
+                self.record_abandoned(label, candidate, (bound, started));
             }
             best_is_coded = false;
             if i == 0 && candidate == Candidate::Split {
@@ -1398,10 +1387,6 @@ impl<B: CodecBackend> Encoder<B> {
         self.depths.restore(node, &side.depths);
     }
 
-    /// The dump's clock (0 while it is off).
-    fn label_clock(&self) -> u64 {
-        self.labels.as_ref().map_or(0, |l| l.now())
-    }
 
     /// Open the record of searched `node`, whose preset tries `first` first.
     /// Its record holds the planner's margin, the depth context and the
@@ -1459,23 +1444,38 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         label: Option<u32>,
         candidate: Candidate,
-        (cost, started): (f32, u64),
+        (cost, (started, work)): (f32, (u64, u64)),
         (eligible, parts): (bool, Option<crate::NodeTrialParts>),
     ) {
         let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) else {
             return;
         };
-        let now = labeller.now();
+        let (now, done) = (labeller.now(), labeller.work);
         let record = labeller.node_mut(index);
         let slot = usize::from(label_slot(candidate));
         record.cost[slot] = cost;
         record.ns[slot] = now.saturating_sub(started);
+        record.work[slot] = done.saturating_sub(work);
         if let Some(parts) = parts {
             record.distortion[slot] = parts.distortion;
             record.bits[slot] = parts.bits;
         }
         if eligible {
             record.eligible |= 1 << slot;
+        }
+    }
+
+    /// Note that `candidate` was abandoned at the preset's `bound`: its cost
+    /// is at least that.
+    fn record_abandoned(
+        &mut self,
+        label: Option<u32>,
+        candidate: Candidate,
+        (bound, started): (f32, (u64, u64)),
+    ) {
+        self.record_candidate(label, candidate, (bound, started), (true, None));
+        if let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) {
+            labeller.node_mut(index).abandoned |= 1 << label_slot(candidate);
         }
     }
 

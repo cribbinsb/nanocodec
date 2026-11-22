@@ -17,6 +17,9 @@ import numpy as np
 from .shard import Shard
 
 TIME_COLUMNS = {("sb", "ns"), ("sb", "tool_ns"), ("node", "ns")}
+#: The deterministic work columns, which a repeat must reproduce exactly (checked with the
+#: other label columns).
+WORK_COLUMNS = {("sb", "tool_work"), ("node", "cand_work")}
 #: Quantiles reported for timing noise.
 QUANTILES = (0.5, 0.9)
 

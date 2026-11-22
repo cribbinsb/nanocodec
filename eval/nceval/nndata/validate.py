@@ -91,6 +91,10 @@ def check_choices(shard: Shard) -> list[str]:
     rows = np.arange(len(chosen))
     if (chosen >= len(SLOTS)).any() or not eligible[rows, np.minimum(chosen, len(SLOTS) - 1)].all():
         return ["node.chosen: a chosen slot the preset would not code"]
+    # An abandoned slot holds its bound, a lower bound of its cost: never the cheapest.
+    if "abandoned" in node:
+        abandoned = (node["abandoned"][:, None] >> np.arange(len(SLOTS))) & 1 == 1
+        eligible = eligible & ~abandoned
     costs = np.where(eligible, node["cost"], np.inf)
     worse = costs[rows, chosen] > costs.min(axis=1)
     return [f"node.chosen: {int(worse.sum())} nodes chose a costlier eligible slot"] if worse.any() else []

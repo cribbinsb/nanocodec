@@ -214,6 +214,8 @@ pub struct SuperblockLabel {
     pub tool_cost: Vec<f32>,
     /// As `tool_cost`, nanoseconds.
     pub tool_ns: Vec<u64>,
+    /// As `tool_cost`, in work units (`NodeLabel::work`).
+    pub tool_work: Vec<u64>,
 }
 
 /// A superblock's grid of cell statistics.
@@ -246,6 +248,12 @@ pub struct NodeLabel {
     pub distortion: [f32; CANDIDATE_SLOTS],
     /// As `distortion`: the bits.
     pub bits: [f32; CANDIDATE_SLOTS],
+    /// Bit `slot` set: the preset abandoned that candidate at its bound (the
+    /// best cost so far); its `cost` is that bound, a lower bound of its cost.
+    pub abandoned: u8,
+    /// Deterministic work of coding each slot (its whole subtree), in
+    /// [`Labeller::work`] units: the same on any machine, unlike `ns`.
+    pub work: [u64; CANDIDATE_SLOTS],
     /// Bit `slot` set: the preset would have coded that candidate (the
     /// choice is the cheapest of these).
     pub eligible: u8,
@@ -360,6 +368,11 @@ pub(crate) struct Labeller {
     pub open: Vec<u32>,
     /// The next frame's noise estimate (set before its coding).
     pub noise_sigma: f32,
+    /// Work done so far, a deterministic cost counter: luma samples of every
+    /// leaf decided and coded (`Encoder::code_leaf`) and of every extra
+    /// coding of a leaf by the key-frame leaf search. Its weights against
+    /// cycles are fitted once on a quiet machine.
+    pub work: u64,
     /// While a tool trial codes a superblock: the search codes as the preset
     /// does and records no nodes.
     pub in_tool_trial: bool,
@@ -380,6 +393,7 @@ impl Labeller {
             done: Vec::new(),
             open: Vec::new(),
             noise_sigma: 0.0,
+            work: 0,
             in_tool_trial: false,
             depths: DepthContext::default(),
             backend_regular: ParamOverrides::default(),
@@ -434,6 +448,11 @@ impl Labeller {
         !self.in_tool_trial
     }
 
+    /// Note `samples` luma samples of coding work.
+    pub fn add_work(&mut self, samples: usize) {
+        self.work += samples as u64;
+    }
+
     pub fn now(&self) -> u64 {
         (self.config.clock)()
     }
@@ -454,6 +473,8 @@ impl Labeller {
             ns: [0; CANDIDATE_SLOTS],
             distortion: [f32::NAN; CANDIDATE_SLOTS],
             bits: [f32::NAN; CANDIDATE_SLOTS],
+            work: [0; CANDIDATE_SLOTS],
+            abandoned: 0,
             eligible: 0,
             plan_margin: f32::NAN,
             gates: 0,
@@ -548,6 +569,7 @@ pub(crate) fn superblock_record(
         ns: 0,
         tool_cost: vec![f32::NAN; tools + 1],
         tool_ns: vec![0; tools + 1],
+        tool_work: vec![0; tools + 1],
     }
 }
 

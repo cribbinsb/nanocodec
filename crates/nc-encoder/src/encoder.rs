@@ -3739,7 +3739,7 @@ impl<B: CodecBackend> Encoder<B> {
             if !backend.is_empty() {
                 self.switch_label_backend(Some(backend), light);
             }
-            let started = self.labels.as_ref().map_or(0, |l| l.now());
+            let (started, work) = self.labels.as_ref().map_or((0, 0), |l| (l.now(), l.work));
             let pictures = FramePictures {
                 source,
                 reference,
@@ -3761,13 +3761,13 @@ impl<B: CodecBackend> Encoder<B> {
             self.undo_engine(&mark);
             self.depths = depths;
             self.backend.end_node_trial();
-            if let Some(record) = self
-                .labels
-                .as_mut()
-                .and_then(|l| l.current.superblocks.last_mut())
-            {
-                record.tool_cost[slot] = cost;
-                record.tool_ns[slot] = ns;
+            if let Some(labeller) = self.labels.as_mut() {
+                let done = labeller.work.saturating_sub(work);
+                if let Some(record) = labeller.current.superblocks.last_mut() {
+                    record.tool_cost[slot] = cost;
+                    record.tool_ns[slot] = ns;
+                    record.tool_work[slot] = done;
+                }
             }
         }
         if let Some(labeller) = self.labels.as_mut() {
@@ -3845,6 +3845,8 @@ impl<B: CodecBackend> Encoder<B> {
                 [mv.x, mv.y],
             ),
         };
+        // Each leaf decided and coded is a unit of the work counter.
+        labeller.add_work(node.width() * node.height());
         let superblock = labeller.current.superblocks.len().saturating_sub(1) as u32;
         labeller.current.leaves.push(crate::labels::LeafLabel {
             superblock,

@@ -185,6 +185,7 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
         .residual),
     col!("tool_cost", "<f4", [TOOLS], |r, _| r.tool_cost),
     col!("tool_ns", "<u8", [TOOLS], |r, _| r.tool_ns),
+    col!("tool_work", "<u8", [TOOLS], |r, _| r.tool_work),
 ];
 
 pub const NODE: &[Spec<NodeLabel>] = &[
@@ -201,6 +202,7 @@ pub const NODE: &[Spec<NodeLabel>] = &[
     col!("planned", "|u1", [], |r, _| r.planned),
     col!("chosen", "|u1", [], |r, _| r.chosen),
     col!("eligible", "|u1", [], |r, _| r.eligible),
+    col!("abandoned", "|u1", [], |r, _| r.abandoned),
     col!("plan_margin", "<f4", [], |r, _| r.plan_margin),
     col!("plan_costs", "<f4", [2], |r, _| r.plan_costs),
     col!("gates", "|u1", [], |r, _| r.gates),
@@ -217,6 +219,7 @@ pub const NODE: &[Spec<NodeLabel>] = &[
     col!("ns", "<u8", [CANDIDATE_SLOTS], |r, _| r.ns),
     col!("distortion", "<f4", [CANDIDATE_SLOTS], |r, _| r.distortion),
     col!("bits", "<f4", [CANDIDATE_SLOTS], |r, _| r.bits),
+    col!("cand_work", "<u8", [CANDIDATE_SLOTS], |r, _| r.work),
 ];
 
 pub const LEAF: &[Spec<LeafLabel>] = &[

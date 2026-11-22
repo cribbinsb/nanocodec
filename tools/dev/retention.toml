@@ -627,3 +627,13 @@ regen = "re-encode every shard with --label-dump on rented boxes (a version's ma
 path = "clips/nn-excerpts"
 reader = "nceval.nndata generate: lossless FFV1 excerpts of raw pool clips, sent to the labelling boxes with --clip"
 regen = "nceval.nndata plan rewrites any missing excerpt from its raw clip (seconds each)"
+
+[[regenerable]]
+path = "worktrees/nn-labels/remote-out"
+reader = "nn-labels' own box run outputs (pipe-clean runs, packed parts before assembly)"
+regen = "re-run the nceval.nndata job; released data lives in nn-data/"
+
+[[regenerable]]
+path = "worktrees/nn-labels-run/remote-out"
+reader = "nn-labels' frozen run tree's box outputs (v0/v0.1 parts before assembly, the v0 quality run)"
+regen = "re-run the nceval.nndata job; released data and quality.json live in nn-data/"
