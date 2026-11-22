@@ -4221,43 +4221,60 @@ impl Av1Backend {
 
     /// The luma mode of a key-frame rectangle (`PARTITION_HORZ` / `VERT`
     /// half): every mode at its nominal angle, predicted on the any-shape
-    /// path, by prediction SSE plus λ times the mode bits. Simpler than the
-    /// squares' search (no angle deltas, filter intra or transform-costed
-    /// candidates), whose estimates are written for squares.
+    /// path, then the best direction's angle deltas, by prediction SSE plus
+    /// λ times the mode bits. Simpler than the squares' search (no filter
+    /// intra or transform-costed candidates), whose estimates are written
+    /// for squares.
     fn choose_rect_key_intra_mode(
         &mut self,
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
     ) -> LumaIntra {
-        let size = BlockSize::new(block.width(), block.height()).expect("an AV1 block size");
-        let lambda = self.lambda();
+        let (width, height) = (block.width(), block.height());
         let edges = LumaIntra::block_edges(
             recon.plane(PlaneIndex::Y),
             (block.x, block.y),
-            (block.width(), block.height()),
+            (width, height),
         );
+        let nominal = IntraMode::ALL.map(LumaIntra::plain);
+        let best = self.cheapest_rect_luma(block, source, &edges, &nominal);
+        if best.mode.nominal_angle().is_none() {
+            return best;
+        }
+        // The best direction's angle deltas (`av1.keyframe_angle_deltas`).
+        let reach = self.params.keyframe_angle_deltas.round() as i8;
+        let deltas: Vec<LumaIntra> = (-reach..=reach)
+            .map(|angle_delta| LumaIntra {
+                angle_delta,
+                ..best
+            })
+            .collect();
+        self.cheapest_rect_luma(block, source, &edges, &deltas)
+    }
+
+    /// The cheapest of `candidates` for rectangle `block` by prediction SSE
+    /// plus λ times the mode bits, predicted from `edges`.
+    fn cheapest_rect_luma(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        edges: &nc_dsp::intra_prediction::av1_block::BlockEdges,
+        candidates: &[LumaIntra],
+    ) -> LumaIntra {
+        let (width, height) = (block.width(), block.height());
+        let size = BlockSize::new(width, height).expect("an AV1 block size");
+        let lambda = self.lambda();
         let src = source
             .plane(PlaneIndex::Y)
-            .region(
-                block.x as isize,
-                block.y as isize,
-                block.width(),
-                block.height(),
-            )
+            .region(block.x as isize, block.y as isize, width, height)
             .expect("blocks lie inside the picture");
         let mut best = (f32::INFINITY, LumaIntra::DC);
-        for mode in IntraMode::ALL {
-            let luma = LumaIntra::plain(mode);
-            let prediction = &mut self.scratch.luma_prediction[..block.width() * block.height()];
-            let mut dst = nc_common::PlaneViewMut::new(
-                prediction,
-                block.width(),
-                block.width(),
-                block.height(),
-            )
-            .expect("the scratch holds a block");
-            luma.predict_block(&self.dsp, &edges, &mut dst);
+        for &luma in candidates {
+            let prediction = &mut self.scratch.luma_prediction[..width * height];
+            let mut dst = nc_common::PlaneViewMut::new(prediction, width, width, height)
+                .expect("the scratch holds a block");
+            luma.predict_block(&self.dsp, edges, &mut dst);
             let sse = self.dsp.variance(size, &src, &dst.as_view()).sse as f32;
             let cost = sse + lambda * self.key_mode_bits(block, luma);
             if cost < best.0 {
