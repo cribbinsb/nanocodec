@@ -65,7 +65,9 @@
 //! (scene-sanity 2026-11-22, the demo's waving-hand scene, 854x480 CBR
 //! 400 kbps: the still room stayed at 35-37 dB luma for its 2.5 s, against
 //! 42-43 dB with every frame coded, at 348-354 against 400 kbps). With it, a
-//! repeat that would be held is coded instead, as an ordinary inter frame
+//! repeat that would be held, and that repeats a repeat (the source has
+//! stopped; a repeat source alternates new and repeated frames and keeps
+//! its holds), is coded instead, as an ordinary inter frame
 //! that rate control budgets (the held time's budget included) and the reuse
 //! term refines, while the receiver's buffer is below that share of its
 //! capacity, so the bits stay under the CBR ceiling. The first refinement
@@ -127,6 +129,9 @@ pub(crate) struct FrameHold {
     refine_gaining: bool,
     /// Whether the frame being coded is a held repeat coded as a refinement.
     refining: bool,
+    /// Whether the last input repeated the one before it too (a still
+    /// source, not a repeat source alternating new and repeated frames).
+    still_run: bool,
     /// The inter level after the last refinement frame (`None`: none yet).
     refine_level: Option<u32>,
     /// Cheap refinement frames in a row at an unchanged level.
@@ -156,6 +161,7 @@ impl FrameHold {
             refine_fullness: f64::from(params.refine_fullness),
             refine_gaining: true,
             refining: false,
+            still_run: false,
             refine_level: None,
             refine_idle: 0,
         })
@@ -166,7 +172,9 @@ impl FrameHold {
     /// capacity; `None` without rate control): module doc, "Spare-budget
     /// refinement". Call once per held repeat, before it is coded or held.
     pub fn refine_instead(&mut self, fullness: Option<f64>) -> bool {
-        self.refining = self.refine_gaining && fullness.is_some_and(|f| f < self.refine_fullness);
+        self.refining = self.still_run
+            && self.refine_gaining
+            && fullness.is_some_and(|f| f < self.refine_fullness);
         self.refining
     }
 
@@ -198,6 +206,9 @@ impl FrameHold {
     pub fn holds(&mut self, repeat: bool) -> bool {
         let since = self.since_repeat.map(|n| n.saturating_add(1));
         self.since_repeat = if repeat { Some(0) } else { since };
+        // A repeat right after a repeat: the source has stopped (a repeat
+        // source alternates new and repeated frames).
+        self.still_run = repeat && since == Some(1);
         repeat && since.is_some_and(|n| n <= self.recur_frames)
     }
 
@@ -343,6 +354,13 @@ mod tests {
         let mut on = config(TimingSignal::Nominal);
         on.params.set("hold.refine_fullness", 0.5);
         let mut hold = FrameHold::new(&on).unwrap();
+        // A repeat source (every other input) keeps its holds.
+        hold.holds(true);
+        hold.holds(false);
+        assert!(hold.holds(true));
+        assert!(!hold.refine_instead(Some(0.2)), "a repeat source is held");
+        // A still source: a repeat of a repeat.
+        assert!(hold.holds(true));
         assert!(!hold.refine_instead(Some(0.5)), "the buffer has no room");
         assert!(
             !hold.refine_instead(None),

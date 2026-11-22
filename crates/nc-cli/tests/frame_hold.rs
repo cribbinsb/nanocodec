@@ -174,9 +174,7 @@ fn still_after_motion<B: CodecBackend>(codec: Codec, refine: bool) -> (usize, f6
     const MOVING_FRAMES: usize = 12;
     const STILL_FRAMES: usize = 90;
     let mut params = ParamOverrides::default();
-    if refine {
-        params.set("hold.refine_fullness", 0.5);
-    }
+    params.set("hold.refine_fullness", if refine { 0.5 } else { 0.0 });
     let mut encoder = Encoder::<B>::new(EncoderConfig {
         codec,
         width: WIDTH,

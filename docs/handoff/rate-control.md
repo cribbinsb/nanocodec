@@ -1,5 +1,33 @@
 # Realtime bitrate control
 
+## Still scenes refine while their repeats would be held (scene-sanity, 2026-11-22)
+
+`hold.refine_fullness` (default 0.5, every codec, single-layer and spatial SVC; `hold.rs`
+"Spare-budget refinement"). Frame hold sends nothing for an exact repeat of the last coded
+source. A scene that became exactly still after motion was therefore frozen at its
+motion-time quality while the held frames' budget went unspent: the inter level does not
+move while nothing is coded, so `hold.refine_octaves` never fired. Now a repeat that would be
+held is coded as an ordinary inter frame while the receiver's buffer is below half its
+capacity; refinement ends after 8 refinement frames in a row each under 0.1 of an inter
+budget at an unchanged inter level, and a frame that is not a repeat re-arms it.
+
+Demo scene `waving-hand` (web/scene.js v2), 854x480, CBR 400 kbps, peak 800, 1 s buffer,
+medium, 300 frames, luma PSNR at the end of the 2.5 s hold / at the end of the empty room:
+
+| codec | off | on | rate off -> on |
+|---|---|---|---|
+| H.264 | 35.1 / 35.7 dB | 42.0 / 40.5 dB | 348 -> 399 kbps |
+| HEVC | 36.6 / 36.2 dB | 42.6 / 42.0 dB | 354 -> 396 kbps |
+| VVC | 36.0 / 37.0 dB | 43.2 / 41.9 dB | 349 -> 400 kbps |
+| AV1 | 34.9 / 35.9 dB | 38.3 / 40.4 dB | 349 -> 379 kbps |
+
+Long single-key runs (`tools/dev/scene_hold_long.sh`): waving-hand 30 s, H.264 and AV1 at
+150 and 600 kbps, +1.0 to +2.0 dB luma in every third at 149-151 / 591-597 kbps (never over
+the target); `long_static_chirla_s024c2` (1800 frames) codes identically (camera frames are
+never exact repeats). Pool quick screen, all six codecs, medium: J 0.000 % on L1 and the long
+probe (no pool clip has exact repeats, so the pool streams are unchanged and L3 would be
+identical). `static_recovery` passes with it on.
+
 ## Buffer as a hard bound (0.6.1)
 
 Owner decision (2026-11-21): one buffer is a hard bound by default, the rule x264/x265/NVENC (VBV) and

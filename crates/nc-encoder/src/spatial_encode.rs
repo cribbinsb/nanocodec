@@ -996,6 +996,21 @@ impl<B: CodecBackend> Encoder<B> {
             .max()
             .unwrap_or(tu_plan.base.temporal_id);
         let tu_bits = bit_count(&data);
+        if let Some(hold) = self.hold.as_mut() {
+            // The refinement test (`hold.rs`) of the whole unit: its bits
+            // against every layer's inter budget, at the output layer's level.
+            let spatial = self.spatial.as_ref().expect("spatial mode");
+            let (mut budget, mut level) = (0.0, None);
+            for sid in 0..spatial.config.layers {
+                if let Some(rc) = spatial.layer(&self.layer, sid).rate_control.as_ref() {
+                    budget += rc.inter_frame_budget();
+                    if sid == output_spatial_id {
+                        level = rc.inter_level();
+                    }
+                }
+            }
+            hold.coded(tu_bits as f64 / budget.max(1.), level);
+        }
         let spatial = self.spatial.as_mut().expect("spatial mode");
         spatial.output_spatial_id = output_spatial_id;
         if let Some(cbr) = spatial.combined_cbr.as_mut() {
@@ -2067,6 +2082,12 @@ impl<B: CodecBackend> Encoder<B> {
                 self.sample_step(layer.last_quantizer),
             )
         };
+        // The stream's buffer as a receiver of every layer sees it.
+        let fullness = self
+            .spatial
+            .as_ref()
+            .and_then(|s| s.combined_rate_control_stats(&self.layer))
+            .map(|stats| stats.buffer_fullness);
         let (Some(hold), Some(spatial)) = (self.hold.as_mut(), self.spatial.as_mut()) else {
             return false;
         };
@@ -2097,7 +2118,9 @@ impl<B: CodecBackend> Encoder<B> {
             ),
             _ => false,
         };
-        hold.holds(repeat)
+        // A held repeat may be coded as a refinement (`hold.rs`,
+        // "Spare-budget refinement"), as for a single layer.
+        hold.holds(repeat) && !hold.refine_instead(fullness)
     }
 
     fn hold_spatial_tu(&mut self, tu_index: u64, timestamp_us: Option<i64>) -> EncodedFrame {
