@@ -45,3 +45,5 @@ planner.key_rd_margin = 1.5
 planner.key_rd_deeper = 2
 planner.key_rd_shallower = 2
 rate.key_level_finer = 3
+# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
+rate.key_cap_buffer = 0.8

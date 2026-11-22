@@ -129,3 +129,5 @@ analysis.zero_gate_cell = 64
 # Pinned before H.264 Default's DC-aware vector ranking (2026-11-22): not
 # screened on this rung.
 decision.rank_dc_weight = 0
+# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
+rate.key_cap_buffer = 0.8

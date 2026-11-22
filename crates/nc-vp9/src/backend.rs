@@ -918,6 +918,12 @@ impl CodecBackend for Vp9Backend {
     /// 720p 20 f CBR 400, callgrind): +1.7%, +0.1%, +0.8%. VP9 Fast keeps
     /// the engine values.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // `rate.key_cap_buffer` 0.8, not the engine's 1.0 (2026-11-22): VP9
+        // medium and faster were ejected on L3 (+0.10 % [-0.07, +0.26] and
+        // +0.23 % [-0.02, +0.48], the larger first key at 150 f with one
+        // key), the final check BETTER (-0.58 / -0.74 %); VP9 fast takes 1.0
+        // in its preset (L3 -0.25 %, final check -1.14 %).
+        ("rate.key_cap_buffer", 0.8),
         // Key intra modes by coded cost among the SATD-best three, trials
         // without the trellis: all-intra PSNR-YUV BD -3.00 % at +43 % key
         // instructions (CBR 150 f +1.7-1.9 %). Pool (k 0.1, dCPU 1.8, draw

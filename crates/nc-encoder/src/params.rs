@@ -1270,7 +1270,23 @@ param_group! {
         // H.264's peak 1.04 is one 10 fps 720p clip at 66-132 kbps whose
         // frames sit at QP 51). docs/handoff/rate-control.md "Buffer as a
         // hard bound (0.6.1)".
-        key_cap_buffer: 0.8, [0.0, 4.0],
+        // 1.0 since 2026-11-22 (under the 1.15 ceiling; docs/handoff/
+        // rate-control.md "Key distance"): with periodic keys the static,
+        // crowd and drone keys sat at the 0.8 cap. nceval.train at both key
+        // shares (base df1506a5, each rung's front k), L3 150 f / final check
+        // 600-900 f at 1/150 and 1/300: H.264 medium -0.14 / -0.77 %, fast
+        // -0.37 / -0.87, faster -0.25 / -0.93; HEVC medium -0.53 / -1.14;
+        // VVC medium -0.43 / -0.78, fast -0.07 / -0.97, faster -0.12 / -0.73;
+        // AV1 medium -0.15 / -0.72, fast -0.13 / -0.65; VP9 fast -0.25 /
+        // -1.14. Ejected on L3 (the first key's cost at 150 f with one key;
+        // the final check BETTER on every one, -0.58..-0.79 %) and pinned
+        // 0.8 there: HEVC fast and faster, AV1 faster, VP9 medium and
+        // faster, AV2 medium, fast and faster; unscreened rungs pinned 0.8;
+        // H.264 medium held at 0.8 for `static_recovery` (nc-h264
+        // DEFAULT_PARAMS).
+        // Long single-key runs (1200 f, 3 clips x 4 rungs): AV1 J -1.10 %,
+        // H.264 -1.44 %, peak <= 1.15 buffers, no drift.
+        key_cap_buffer: 1.0, [0.0, 4.0],
             "rate control: most bits any key may take, as a multiple of the buffer (0 = none): lower keeps the first key from filling the receiver's buffer, at a coarser start",
         // Off: CBR GOP 60 (2 s), 150 f, 6 TRAIN clips, 0.3 vs off,
         // PSNR/VMAF BD: H.264 +1.8/+1.4% (overrun frames 7 -> 17), VP9

@@ -123,6 +123,25 @@ the buffer bound.
   crowd -0.6, static +0.25). Peak buffer within the ceiling on every point (static 1.10 -> 1.14,
   drone 1.15 -> 1.15 at 5 s; none of 31 over 1.15 at either length), rate +0.1..-1.2 %. The cap is
   worth about three times more at 1 key in 150 than in 300: a screen candidate at both shares.
+- **Adopted as the engine default where it passed** (2026-11-22). `nceval.quick` on all 18
+  medium / fast / faster rungs (probe at both shares): every one CONTINUE. `nceval.train` (base
+  df1506a5, each rung's front k; L3 150 f one key, final check at 1/150 and 1/300), L3 / final
+  check J: passed H.264 medium -0.14 / -0.77 %, fast -0.37 / -0.87, faster -0.25 / -0.93; HEVC
+  medium -0.53 / -1.14; VVC medium -0.43 / -0.78, fast -0.07 / -0.97, faster -0.12 / -0.73; AV1
+  medium -0.15 / -0.72, fast -0.13 / -0.65; VP9 fast -0.25 / -1.14. Ejected on L3 alone (the
+  final check BETTER on each, -0.58..-0.79 %): HEVC fast -0.06 [-1.20, +1.10], faster -0.05
+  [-0.19, +0.09]; AV1 faster +0.17 [+0.02, +0.32]; VP9 medium +0.10 [-0.07, +0.26], faster
+  +0.23 [-0.02, +0.48]; AV2 medium -0.20 [-1.04, +0.64], fast +0.08, faster +0.18 [-0.00, +0.36].
+  L3 is 150 frames with one key, so it sees only the larger first key; the ejected rungs keep 0.8
+  (VP9 and AV2 in their `DEFAULT_PARAMS`, the others in their preset files), as do the unscreened
+  rungs. A cap for periodic keys only (the first key at 0.8) is the variant for the ejected rungs.
+  Long single-key runs (1200 f, 3 long clips x 4 rungs, cap 1.0 against 0.8): AV1 J -1.10 %, H.264
+  -1.44 % (static -3.3 / -4.3), peak <= 1.15, no drift over the run.
+  H.264 medium is held at 0.8 (nc-h264 `DEFAULT_PARAMS`; fast and faster set 1.0): with 1.0,
+  `static_recovery`'s layered H.264 Default check recovers the starved key's static half to
+  43.85 dB (47.42 at 0.8) while the undisturbed stream refines to 47.13 at frame 28 (42.29 at
+  0.8): 3.3 dB short against the 2.5 dB bound. Open: whether the bound or the starved stream's
+  missing refinement after frame 20 is what should change.
 
 **One key schedule (fixed 2026-11-22).** Rate control counted frames to the next key from its
 last key (so it restarted at a requested or scene-cut key) while the encoder's schedule did not

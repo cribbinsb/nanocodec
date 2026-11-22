@@ -255,3 +255,5 @@ quant.trellis_key = 0
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
+# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) ejected here on L3 (the larger first key at 150 f with one key; the final check at both key shares was BETTER).
+rate.key_cap_buffer = 0.8

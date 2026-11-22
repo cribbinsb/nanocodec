@@ -90,3 +90,7 @@ key.h264.intra8x8_rd_candidates = 0
 key.h264.intra8x8_gate_satd = 9.6
 key.h264.trellis_i8x8 = 0
 key.h264.trellis_intra_lambda_ratio = 1
+# rate.key_cap_buffer 1.0 over H.264's 0.8 (backend DEFAULT_PARAMS, held for the
+# starved-key check): nceval.train at both key shares (base df1506a5, k front slope)
+# passed (docs/handoff/rate-control.md "Key distance").
+rate.key_cap_buffer = 1.0

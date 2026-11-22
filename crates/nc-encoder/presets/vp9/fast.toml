@@ -162,3 +162,7 @@ analysis.zero_gate_cell = 64
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
+# rate.key_cap_buffer 1.0 over VP9's 0.8 (backend DEFAULT_PARAMS): nceval.train at both
+# key shares (base df1506a5, k front slope), L3 J -0.25 % [-0.66, +0.17] BETTER, final
+# check -1.14 % [-1.38, -0.96] BETTER (docs/handoff/rate-control.md "Key distance").
+rate.key_cap_buffer = 1.0

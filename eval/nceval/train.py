@@ -258,10 +258,12 @@ def describe(candidate: Candidate, k: float) -> str:
     quick = candidate.quick or {}
     l1, probe = quick.get("l1") or {}, quick.get("probe") or {}
     pct = lambda v, unit="%": "n/a" if v is None else f"{v:+.2f}{unit}"
+    # A CPU change per key share is kept as given (`150=X,300=Y`).
+    cpu = lambda v: v if isinstance(v, str) else pct(v)
     worst = max((probe.get("classes") or {}).items(), key=lambda kv: kv[1], default=None)
     return (f"{candidate.id} {candidate.status:12s} {candidate.mechanism:14s} "
             f"{' '.join(checkrun.pairs(candidate.params))}  idea {candidate.idea}; "
-            f"dCPU x86 {pct(candidate.dcpu_x86)} Jetson {pct(candidate.dcpu_jetson)}; "
+            f"dCPU x86 {cpu(candidate.dcpu_x86)} Jetson {cpu(candidate.dcpu_jetson)}; "
             f"L1 J {pct(l1.get('mean'))} [{pct(l1.get('lo'))}, {pct(l1.get('hi'))}] "
             f"n={l1.get('n')}; probe J {pct(probe.get('mean'))} pulse "
             f"{pct(probe.get('pulse'), ' dB')}"
