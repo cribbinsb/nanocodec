@@ -261,3 +261,46 @@ can be set for keys alone, `key.<name>`; HEVC's two are not re-read per frame).
 | AV1 linear end-of-block rate in trials / for ranking (existing parameter) | search 2/2 -5.2 against -9.0; alone +8.5 | the model is too coarse to decide by |
 | HEVC coarse key mode search, VVC no angular candidates, VP9 4+2 mode search | +5.1 / +4.4 / +1.9 | the modes carry the gain |
 | HEVC `intra_rd_candidates` 2 under merge-only | -5.4 @1.55 against S(0/2) -4.6 @1.46 | on the line |
+
+### 4.7 Whole stream
+
+`nceval.rc_oracle`, CBR, base `rate.recode_overflow` 1.0 and `rate.key_cap_buffer` 0.8, J % against
+it. 150 frames: 24 clips, one key each. 600 frames with 10 s keys: two clips per class (indicative).
+`rate.key_level_finer` 2 changes nothing at 150 frames (the only key is the first, which has no inter
+level), so that column is the saving banked as fewer bits.
+
+| Codec, key set | 150 f | 600 f | 600 f with `key_level_finer` 2 (alone) |
+|---|---|---|---|
+| HEVC S(1/2, 1.2) | -0.83 | -1.89 | -1.81 (-0.02) |
+| HEVC S(0/2, 1.2) | -0.42 | | |
+| VP9 S(0/2, 1.2) | -0.49 | -0.68 | -0.81 (+0.04) |
+| VVC S(1/2, 1.2) / S(0/2, 1.2) | -0.23 / -0.40 | -0.85 | -1.20 (-0.14) |
+| AV1 key trellis | -0.74 | -0.23 | -0.44 (+0.07) |
+| AV1 key trellis + S(1/1, 1.2) | -0.87 | -0.43 | -0.45 |
+| AV2 key trellis | +0.55 | +0.33, one buffer overflow | +0.30, one overflow (-0.08) |
+| AV2 S(1/1, 1.2) | | -0.50 | -0.59 |
+| AV2 key trellis + S(1/1, 1.2) | -0.52 | -1.04 | -1.17 |
+| HEVC `intra_nxn` 0 + `intra_tu_depth` 0 | -0.15 | | |
+| the same under S(1/2, 1.2) | -0.43 (the search alone -0.83) | | |
+| VP9 `intra_tx_depth` 0, every frame / keys only | +0.19 / +0.22 | | |
+| the keys-only cut under S(0/2, 1.2) | -0.07 (the search alone -0.49) | | |
+
+- The gated search is worth 0.2-0.9 % of whole-stream J at 150 frames and 0.4-1.9 % with 10 s keys.
+- The cuts of 4.5 are not free in a stream: about 0.4 % under the search in HEVC and VP9, whose
+  first keys here are larger and finer than the one-frame keys they were free on.
+- AV2's key trellis alone loses in both runs and overflowed a buffer once; with the search it gains.
+
+### 4.8 The independent study (agent Gemini, branch `feature/gemini-intra-cheap`), folded in
+
+| Its mechanism | Outcome |
+|---|---|
+| `key_rd_leaf_first` (the leaf coded before a planned split) | kept as `planner.key_rd_leaf_first`: hardware cycles of one key under search 2/2 on Zen 5 (`aws_cpu_ab`, 5 rounds): AV1 -2.24 % [-2.43, -2.05], VP9 -0.29 %, AV2 -0.22 %, VVC -0.08 %, HEVC +0.12 % (instructions +0.45 %). A gain in AV1 only |
+| `key_rd_deepen_margin` / `key_rd_merge_margin` | one mechanism: `planner.key_rd_merge_margin` is the landed margin gate's value for merges (0: `key_rd_margin` for both); section 4.9 |
+| `key_rd_flat_exit`, `intra_rd_flat_exit` | not taken: its HEVC search 2/2 with exit 8 / 16 / 24 is -4.75 / +0.18 / +3.30 against -8.21 (4.6 here: the same form) |
+| `intra_rd_satd_margin` | the same idea as `decision.intra_rd_margin`, which is kept; the two measure alike (4 modes within 10 %: -5.18 @1.91 there, -5.2 @1.90 here) |
+| AV1 modelled level rate for mode ranking (`KEY_LEVEL_RATE` for `CoeffCdfs::cost`) | its reject: +4.49 % |
+| HEVC plan by source-SATD modes | its reject: +5.6 / +6.4 % |
+| HEVC per-CU trial bits cached from the CTU's initial contexts | its reject: search 2/2 -6.70 against -8.21 |
+| H.264 `intra8x8_gate_satd` 3 + `intra_rd_candidates` 3 (-1.45 % @1.03) | passed to agent h264-gap; covered by its landed Intra_8x8 search (292f0b725) |
+
+Its window tables agree with 4.2 to the decimal (same harness and draw).
