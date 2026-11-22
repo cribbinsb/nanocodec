@@ -269,18 +269,9 @@ impl RdSplit {
     /// (on the key plan's margins), since every other gate of the inter
     /// search reads motion, residual or co-located leaves a key frame does
     /// not have.
-    /// `ln_interval`: the key interval feature (`key_interval.rs`), which
-    /// shifts the margins by `planner.key_rd_margin_ln_interval`.
-    fn of_key(params: &PlannerParams, ln_interval: f64) -> Option<Self> {
-        let shift = params.key_rd_margin_ln_interval * ln_interval as f32;
-        // A margin of 0 is no gate; a shift never turns a gate on or off.
-        let shifted = |margin: f32| {
-            if margin > 0.0 && params.key_rd_margin_ln_interval != 0.0 {
-                (margin + shift).max(f32::MIN_POSITIVE)
-            } else {
-                margin
-            }
-        };
+    /// `params` are the key frame's, already at its key interval
+    /// (`key_interval::key_search_params`).
+    fn of_key(params: &PlannerParams) -> Option<Self> {
         (params.key_rd_split >= 0.5).then(|| Self {
             deeper: params.key_rd_deeper.round() as u8,
             shallower: params.key_rd_shallower.round() as u8,
@@ -292,12 +283,12 @@ impl RdSplit {
             shape_gate: 0.0,
             skip_exit: false,
             tt_margin: 0.0,
-            margin: shifted(params.key_rd_margin),
-            merge_margin: shifted(if params.key_rd_merge_margin > 0.0 {
+            margin: params.key_rd_margin,
+            merge_margin: if params.key_rd_merge_margin > 0.0 {
                 params.key_rd_merge_margin
             } else {
                 params.key_rd_margin
-            }),
+            },
             gate: params.key_rd_gate.round() as u16,
             order: if params.key_rd_leaf_first >= 0.5 {
                 TrialOrder::LeafFirst
@@ -679,7 +670,7 @@ impl<B: CodecBackend> Encoder<B> {
             // A transplanted partition is coded as it is (`transplant.rs`).
             Some(_) if self.replays_partitions() => None,
             Some(_) => RdSplit::of(planner_params),
-            None => RdSplit::of_key(planner_params, self.key_ln_interval()),
+            None => RdSplit::of_key(planner_params),
         }
         .filter(|_| self.rd_split_applies());
         let rd = match rd {

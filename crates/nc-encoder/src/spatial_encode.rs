@@ -1719,7 +1719,7 @@ impl<B: CodecBackend> Encoder<B> {
         });
         let role = self.frame_role(index, &layer_plan.references, rc_key);
         let (mut decision_params, planner_params) =
-            self.frame_params(index, &layer_plan.references, role, analysis);
+            self.frame_params(index, &layer_plan.references, (role, rc_key), analysis);
         self.gate_enhancement_intra(layer_plan, &mut decision_params);
         self.frame_decision_params = decision_params;
         let layer_ctx = self.prepare_spatial_backend(

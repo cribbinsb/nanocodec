@@ -539,6 +539,10 @@ param_group! {
         /// docs/analysis/learned-decisions-2026-11-22.md.
         key_rd_gate: 0.0, [0.0, 10000.0],
             "with the key-frame RD partition search on, above 0 a planned key node is also coded the other way only where the fitted trial gate predicts at least this gain per sample (1e-4 λ units; replaces `planner.key_rd_margin` and `planner.key_rd_merge_margin`): higher is faster, trials only the nodes worth most per sample",
+        /// `key_rd_gate` as a function of the key interval
+        /// (`key_interval.rs`): 0 is the constant gate.
+        key_rd_gate_ln_interval: 0.0, [-2.0, 2.0],
+            "with the fitted key-trial gate on (`key_rd_gate` above 0), the gate is divided by (key period / 300 frames) to this power (open-ended GOPs count as 10 s): positive trials more nodes on long GOPs, fewer on short ones, since a trial's gain is inherited by every frame up to the next key (0: constant)",
         key_rd_leaf_first: 0.0, [0.0, 1.0],
             "with the key-frame RD partition search on, 1 codes the leaf before a planned split where both are tried, so the split stops at the leaf's cost (same streams but for exact cost ties): faster where the plan over-splits",
         /// The leaf pass (`rd_split.rs` "Key frames, the leaf pass"): measured
@@ -742,6 +746,14 @@ param_group! {
             "key frames: each leaf is also coded with up to this many of the backend's next-ranked luma intra modes and keeps the cheapest by coded cost (rounded; 0: the backend's own choice): higher is slower on key frames only, better modes",
         intra_rd_margin: 0.0, [0.0, 4000.0],
             "with `decision.intra_rd_modes`, a next-ranked luma mode is coded only while the backend's own estimate of it is within this many per mille of its best estimate (0: every one; 1150: within 15 %): lower is faster on key frames, coding only modes the ranking left close",
+        /// `intra_rd_margin` as a function of the key interval
+        /// (`key_interval.rs`): 0 is the constant margin.
+        intra_rd_margin_ln_interval: 0.0, [-2.0, 2.0],
+            "with `decision.intra_rd_margin` above 0, the margin is multiplied by (key period / 300 frames) to this power (open-ended GOPs count as 10 s): positive codes more alternatives on long GOPs, fewer on short ones (0: constant)",
+        /// The leaf search's counts as a function of the key interval
+        /// (`key_interval.rs`): 0 is the constant counts.
+        intra_rd_count_ln_interval: 0.0, [-4.0, 4.0],
+            "added to each key leaf search count that is on (`decision.intra_rd_modes`, `intra_rd_transforms`, `intra_rd_chroma`; at least 1) per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s): positive codes more alternatives on long GOPs, fewer on short ones (0: constant)",
         /// The staged intra decision's first cut (`intra_stage.rs`): off by
         /// default, each codec's own candidate count applies.
         intra_stage_keep: 0.0, [0.0, 16.0],
@@ -1271,6 +1283,12 @@ param_group! {
         /// (`key_interval.rs`): 0 is the constant offset.
         key_level_finer_ln_interval: 0.0, [-4.0, 4.0],
             "rate control: added to `rate.key_level_finer` per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s): positive invests more in keys that more frames predict from (0: constant)",
+        /// The key budget as a function of the key interval
+        /// (`key_interval.rs`): today's budget repays the key over
+        /// `rate.key_repay_seconds` (5 s) whatever the period, so keys every
+        /// 150 and every 300 frames get the same budget. 0 is that.
+        key_boost_ln_interval: 0.0, [-2.0, 2.0],
+            "rate control: the key budget's boost (the first key's and the periodic one) multiplied by (key period / 300 frames) to this power (open-ended GOPs count as 10 s), at least 1 and within the key caps: positive gives keys that more frames predict from a larger budget (0: constant)",
         // The key's room is the physical buffer's, so the run-up keeps it
         // rather than the key borrowing: AV1 Fast base-only on
         // `pool_external_meva_admin_720p_536p` (194k, keys every 300) lost
@@ -1456,6 +1474,12 @@ param_group! {
             "fixed QP: QP units coarser a key frame is coded under camera motion (growing from 1 luma sample per frame to `rate.cadence_max_camera_motion`, less as the still-block share passes 0.8: the start-up lookahead's for the first key, the running values of the inter frames for later ones; 0 = off): a moving camera replaces the picture before later frames inherit a fine key",
         fixed_qp_moving_cadence: 0.0, [0.0, 1.0],
             "fixed QP: 1 scales the QP cadence by the still-block share under camera motion (as `rate.fixed_qp_moving_key` measures it) whatever `rate.cadence_static_scaling` says: a fixed-QP profile's full cadence then holds for still cameras only",
+        /// The fixed-QP key quantizer as a function of the key interval
+        /// (`key_interval.rs`), on top of each backend's key offset (HEVC
+        /// and VVC derive theirs from the intra period already,
+        /// `key_qp.rs`; H.264, AV1, VP9 and AV2 use a constant). 0 is that.
+        fixed_qp_key_ln_interval: 0.0, [-6.0, 6.0],
+            "fixed QP: QP units finer a key frame is coded per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s; not with an explicit key QP offset): positive codes keys that more frames predict from finer (0: constant)",
         key_still_boost: 0.0, [0.0, 18.0],
             "QP units finer a key frame is coded on a fixed camera (scaled by how still the scene is: the running unchanged-block share, or the start-up lookahead's for the first key, from 0.8 to 1), its loan repaid on schedule by the frames after it (0 = off): higher invests more in the picture a still scene's later frames inherit",
         key_hold_still: 0.0, [0.0, 4.0],
@@ -1672,6 +1696,8 @@ param_group! {
             "share of each key frame's superblocks, those with the most source texture (8x8 luma standard deviation per sample, in quantizer steps), coded with the regular settings; the rest take the light.* settings (1: every key superblock regular): lower spends the key frame's intra search on fewer superblocks",
         key_regular_proxy: 0.0, [0.0, 16.0],
             "a key superblock whose texture proxy (steps) is at least this is regular whatever its rank (0: rank only)",
+        key_regular_fraction_ln_interval: 0.0, [-1.0, 1.0],
+            "with `effort.key_regular_fraction` below 1, added to it per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s; within 0..1): positive codes more of a long GOP's key with the regular settings, less of a short one's (0: constant)",
         light_nonbase_only: 0.0, [0.0, 1.0],
             "1 keeps every superblock of base frames (key, cadence base) regular, as SVT runs regular PD1 on its base frames",
     }

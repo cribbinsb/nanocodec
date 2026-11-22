@@ -269,6 +269,9 @@ pub struct Encoder<B: CodecBackend> {
     lookahead: Option<Picture>,
     /// The fixed-QP structure under camera motion (`moving_camera.rs`).
     moving_camera: MovingCamera,
+    /// `rate.fixed_qp_key_ln_interval`: QP units finer a fixed-QP key is
+    /// planned per unit of the key interval feature (`key_interval.rs`).
+    fixed_qp_key_per_ln: f64,
     /// The frame being coded, when it is on the reuse term's chain
     /// ([`on_reuse_chain`]): the term sees only those frames.
     reuse_frame: Option<u64>,
@@ -435,6 +438,8 @@ impl<B: CodecBackend> Encoder<B> {
             &RateParams::from_overrides(&config.params),
             config.key_qp_offset.is_some(),
         );
+        let fixed_qp_key_per_ln =
+            f64::from(RateParams::from_overrides(&config.params).fixed_qp_key_ln_interval);
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         let use_aq = aq.is_some();
         let still = StillPlan::new(
@@ -541,6 +546,7 @@ impl<B: CodecBackend> Encoder<B> {
             cadence_fixed_qp,
             lookahead: None,
             moving_camera,
+            fixed_qp_key_per_ln,
             reuse_frame: None,
             block_offsets: Vec::new(),
             still,
@@ -817,8 +823,10 @@ impl<B: CodecBackend> Encoder<B> {
         let cadence_motion = motion
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
         let depth = self.inherited_depth();
+        let key_distance = self.key_distance(index);
         let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_cadence_depth(depth);
+            controller.set_key_distance(key_distance);
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let mut hint = Complexity::from_preanalysis(pre);
             if controller.wants_temporal_noise() {
@@ -859,15 +867,15 @@ impl<B: CodecBackend> Encoder<B> {
             self.config.quantizer
         } else if frame_type == FrameType::Key {
             // Keys keep the configured (T0) quantizer, coarser under camera
-            // motion (`MovingCamera`); backends apply their own key boost
-            // relative to it.
-            match self.moving_camera.key_offset() {
-                offset if offset > 0. => {
-                    let step =
-                        self.quantizer_steps[self.config.quantizer as usize] * step_ratio(offset);
-                    nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
-                }
-                _ => self.config.quantizer,
+            // motion (`MovingCamera`) and finer by the key interval term;
+            // backends apply their own key boost relative to it.
+            let offset = self.moving_camera.key_offset() - self.fixed_qp_key_finer(index);
+            if offset == 0. {
+                self.config.quantizer
+            } else {
+                let step =
+                    self.quantizer_steps[self.config.quantizer as usize] * step_ratio(offset);
+                nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
             }
         } else if !references.position.is_flat() {
             let step = self.quantizer_steps[self.config.quantizer as usize]
@@ -1006,10 +1014,11 @@ impl<B: CodecBackend> Encoder<B> {
             return false;
         }
         let hint = Complexity::from_preanalysis(Some(pre));
-        self.layer
-            .rate_control
-            .as_mut()
-            .is_some_and(|c| c.key_bound_by_allowance(index, hint, share))
+        let distance = self.key_distance(index);
+        self.layer.rate_control.as_mut().is_some_and(|c| {
+            c.set_key_distance(distance);
+            c.key_bound_by_allowance(index, hint, share)
+        })
     }
 
     /// QP units inter frame `index` is planned coarser than the inter level
@@ -1049,10 +1058,29 @@ impl<B: CodecBackend> Encoder<B> {
         self.quantizer_steps[quantizer] * self.backend.rate_model().sample_step_scale
     }
 
-    /// The key interval feature of key-frame settings (`key_interval.rs`).
-    fn key_ln_interval(&self) -> f64 {
+    /// QP units finer a fixed-QP key is planned by the key interval
+    /// (`rate.fixed_qp_key_ln_interval`; none with an explicit key QP
+    /// offset, which holds as given).
+    fn fixed_qp_key_finer(&self, index: u64) -> f64 {
+        if self.config.key_qp_offset.is_some() {
+            return 0.;
+        }
+        crate::key_interval::finer_qp(0., self.fixed_qp_key_per_ln, self.key_ln_interval(index))
+    }
+
+    /// The key interval feature (`key_interval.rs`) of a key at frame
+    /// `index`: its distance to the next scheduled key, which is the key
+    /// period for a scheduled key and less for a requested or scene-cut key
+    /// (the schedule does not restart there; open-ended without one).
+    fn key_ln_interval(&self, index: u64) -> f64 {
         let fps = f64::from(self.config.frame_rate.num) / f64::from(self.config.frame_rate.den);
-        crate::key_interval::ln_interval(self.key_period(), fps)
+        crate::key_interval::ln_interval(self.key_distance(index), fps)
+    }
+
+    /// Frames from a key at `index` to the next scheduled key (0: none
+    /// scheduled).
+    fn key_distance(&self, index: u64) -> u64 {
+        self.frames_to_next_key(index).unwrap_or(0)
     }
 
     /// Frames between scheduled key frames (effectively never with intra
@@ -1475,7 +1503,10 @@ impl<B: CodecBackend> Encoder<B> {
                 overlay.applies_to_key().then(|| {
                     KeyClassifier {
                         pre: &analysis.pre,
-                        effort: &overlay.effort,
+                        effort: &crate::key_interval::key_effort_params(
+                            overlay.effort,
+                            self.key_ln_interval(index),
+                        ),
                         step,
                         width,
                         height,
@@ -1505,7 +1536,7 @@ impl<B: CodecBackend> Encoder<B> {
             (light.decision, light.planner),
             index,
             references,
-            (role, analysis),
+            (role, key, analysis),
         );
         self.frame_light = Some(FrameLight {
             params: LightParams { decision, planner },
@@ -1573,7 +1604,7 @@ impl<B: CodecBackend> Encoder<B> {
         &self,
         index: u64,
         references: &FrameReferences,
-        role: FrameRole,
+        (role, key): (FrameRole, bool),
         analysis: Option<&FrameAnalysis>,
     ) -> (DecisionParams, PlannerParams) {
         let params = match &self.effort_overlay {
@@ -1583,19 +1614,27 @@ impl<B: CodecBackend> Encoder<B> {
             }
             None => (self.decision_params, self.planner_params),
         };
-        self.adjusted_for_frame(params, index, references, (role, analysis))
+        self.adjusted_for_frame(params, index, references, (role, key, analysis))
     }
 
     /// `decision_params` and `planner_params` with frame `index`'s
-    /// adjustments: the cadence base λ, the frame-level content gates and
-    /// the thresholds adapted for its `role`.
+    /// adjustments: the cadence base λ, the frame-level content gates, the
+    /// thresholds adapted for its `role` and, on a `key` frame, its searches
+    /// at the key interval (`key_interval.rs`).
     fn adjusted_for_frame(
         &self,
         (mut decision_params, mut planner_params): (DecisionParams, PlannerParams),
         index: u64,
         references: &FrameReferences,
-        (role, analysis): (FrameRole, Option<&FrameAnalysis>),
+        (role, key, analysis): (FrameRole, bool, Option<&FrameAnalysis>),
     ) -> (DecisionParams, PlannerParams) {
+        if key {
+            (decision_params, planner_params) = crate::key_interval::key_search_params(
+                decision_params,
+                planner_params,
+                self.key_ln_interval(index),
+            );
+        }
         if let Some(control) = &self.threshold_control {
             control.apply(role, &mut decision_params, &mut planner_params);
         }
@@ -2012,7 +2051,7 @@ impl<B: CodecBackend> Encoder<B> {
         });
         let role = self.frame_role(index, &references, key);
         let (decision_params, planner_params) =
-            self.frame_params(index, &references, role, analysis);
+            self.frame_params(index, &references, (role, key), analysis);
         self.frame_decision_params = decision_params;
         self.apply_backend_role(role, key);
         self.apply_light_role(index, &references, (role, key), analysis);

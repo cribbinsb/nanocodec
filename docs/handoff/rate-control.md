@@ -1,5 +1,102 @@
 # Realtime bitrate control
 
+## Key distance (key-share-enc, 2026-11-22)
+
+Owner (2026-11-22): key distance is part of every key cost estimate, screen and decision; at least
+150- and 300-frame intervals are considered. One shared feature carries it,
+`crates/nc-encoder/src/key_interval.rs`: `ln(N / 300)`. `N` is the key's distance to the next
+scheduled key (`Encoder::key_distance`, from `frames_to_next_key`): the period for a scheduled
+key, less for a requested or scene-cut key (the schedule does not restart there), 10 s of frames
+with no scheduled key (intra refresh); a causal encoder cannot see the next scene cut. Each
+setting that should follow it has a weight, default 0, and 0 codes today's streams exactly
+(`preset_identity` 387/387 identical against 245937f4b). Positive weights put more into keys of longer intervals; a term
+never turns a gate or search on or off.
+
+**Inventory.** "Knows N" means the setting reads the key period or distance today.
+
+Quality (CBR, `crates/nc-encoder/src/rate_control.rs`):
+
+| Decision | Where | Knows N? | Should it? | Term |
+|---|---|---|---|---|
+| Key step: finer of level step and budget step, floored by the allowance | `key_step` 1482 | through the budget only (below) | yes | via the two rows below |
+| Quality requirement: inter level minus `rate.key_level_finer` | `key_quality_step` 1499 | weight only | yes | `rate.key_level_finer_ln_interval` (5e9ba6a5b) |
+| `rate.key_quality_match` (key at the inter frames' measured PSNR) | `quality_matched_ratio` 1593 | no | no: a calibration of where "equal quality" is, the value judgement is the finer term on top | - |
+| `rate.key_level_mean` (layered keys at the mini-GOP mean) | `key_quality_step` | no | no: a reference point, as above | - |
+| Key budget: `keyframe_boost` (first key x `rate.first_key_boost_scale` 2.5) over a repay phase of F = min(period, `rate.key_repay_seconds` 5 s) frames, key = b·U·F/(F-1+b) | `key_boost` 1134, `budget_at` 1169, `repay_frames` 1022 | only below 5 s: **every period of 150 frames or more at 30 fps gets the same key budget** | yes | `rate.key_boost_ln_interval` (new) |
+| Repay horizon (`rate.key_repay_still_seconds`, the first-key re-plan) | `repay_seconds_for_key` 1035 | capped at the period | no further: a repayment schedule, not a value | - |
+| `rate.key_cap_buffer` 0.8 buffers, first-key lookahead cap | `key_bits_cap` 1116, `first_key_lookahead` 187 | no | no: the receiver's buffer (delay), which does not depend on N | - |
+| `rate.key_cap_gop` (off) | `key_bits_cap` | yes (phase bits) | - | - |
+| Allowance: peak channel, physical buffer, re-code ceiling 1.15, repayable loan | `key_allowance` 1686, `recode_ceiling` 1369, `repayable_key_bits` 1699 | repayable loan through F | no: physical bounds | - |
+| `rate.key_reserve` (room kept before a scheduled key) | `key_reserve_room` 1297 | frames to the key (for draining) | no | - |
+| `rate.key_still_boost` (off), `rate.key_hold_still` (off, user latency option) | `key_still_offset` 1616, `holds_still_key` 1668 | no | the still boost is a QP offset beside `key_level_finer`, so the finer term covers it additively | - |
+| `rate.key_recode_miss` (off), `rate.key_plan_first` (off) | `key_size_recode` 2326 | no | no: budget accuracy | - |
+| Reuse offsets on keys (`persist.reuse_keys` 2) | `reuse.rs` `ReuseTerm::key_cells` | no | not changed: per cell, planned from the cells' last coding | - |
+| `rate.prekey_quiet`, `rate.period_key_saving` | P frames before a key | frames to the key | - | - |
+
+Quality (fixed QP):
+
+| Decision | Where | Knows N? | Term |
+|---|---|---|---|
+| HEVC, VVC key QP offset: 12 (HEVC) at 60 frames, +3 QP per factor 5 of the period, clamped to +-3 | `key_qp.rs` `fixed_qp_key_offset` 31; `nc-hevc/src/backend.rs` 1366, `nc-vvc/src/backend.rs` 1027 | yes, but saturated from 300 frames (150 f: +1.7 QP, 300 f and longer: +3) | `rate.fixed_qp_key_ln_interval` adds on top |
+| H.264 `h264.keyframe_qp_offset` 6 | `nc-h264/src/backend.rs` 83, 2808 | no | `rate.fixed_qp_key_ln_interval` |
+| AV1, VP9, AV2 `keyframe_step_permille` 240 | `nc-av1/src/backend.rs` 680, 3437; `nc-vp9/src/backend.rs` 181; `nc-av2/src/backend.rs` 79 | no | `rate.fixed_qp_key_ln_interval` |
+| `rate.fixed_qp_moving_key` 6 (coarser under camera motion) | `moving_camera.rs` 102 | no | it and the new term are one offset on the engine's key quantizer (`encoder.rs` 865, `fixed_qp_key_finer` 1057) |
+
+The new term applies in the engine to the key quantizer every backend offsets from, so one
+weight means the same step change in every codec; HEVC and VVC keep their own period curve under
+it. An explicit `--key-qp-offset` holds as given (no term).
+
+Effort (CPU) on keys:
+
+| Decision | Where | Knows N? | Term |
+|---|---|---|---|
+| `planner.key_rd_split` on/off, `key_rd_deeper` / `shallower` / `shapes`, `key_rd_leaf_first`, `key_rd_leaf_pass` | `rd_split.rs` `of_key` | no | discrete, a per-rung choice; screened at both shares (below) |
+| `planner.key_rd_margin`, `key_rd_merge_margin` | as above | weight only | `planner.key_rd_margin_ln_interval` (5e9ba6a5b; now applied in `key_interval::key_search_params`) |
+| `planner.key_rd_gate` (fitted trial gate, gain per sample) | `trial_gate.rs`, `rd_split.rs` | no | `planner.key_rd_gate_ln_interval` (new): gate / (N/300)^w |
+| `decision.intra_rd_margin` | `leaf_rd.rs` 168 | no | `decision.intra_rd_margin_ln_interval` (new): margin x (N/300)^w |
+| `decision.intra_rd_modes`, `_transforms`, `_chroma` | `leaf_rd.rs` 62 | no | `decision.intra_rd_count_ln_interval` (new): + w·ln each count that is on, at least 1 |
+| `effort.key_regular_fraction` (share of key superblocks at regular effort) | `effort_class.rs` 285 | no | `effort.key_regular_fraction_ln_interval` (new): + w·ln within 0..1, while below 1 |
+| `decision.intra_stage_keep` / `_band`, `planner.intra_plan` | `intra_stage.rs`, planner | no | not built: ranking cuts below the leaf search; queued |
+| `quant.trellis_key`, `quant.rd_trim_key` | `trellis.rs` 60, `rate_trim.rs` 76 | no | binary, per rung, screened at both shares |
+| Codec key tools: H.264 `intra8x8` (1: keys), `intra8x8_rd_candidates`, `trellis_i8x8`; HEVC `key_intra_coarse`; VVC `trellis_key_lambda_scale`, `dep_quant_key_scale`; AV1 `keyframe_*` (tx-type search, intra RD candidates, directional, angle deltas, filter intra, CfL, flat gate, model candidates), `key_rect_partitions`; AV2 `key_rounding_q7`, `key_plan_chroma` | each backend's param group | no | not built: codec-local; the continuous ones (AV1 `keyframe_flat_gate`, `keyframe_intra_rd_candidates`, VVC `trellis_key_lambda_scale`) could read the same feature through a `CodecBackend` input; queued |
+
+**Rate control at 150 against 300 frames.** By the code, the key's budget and caps do not
+follow the distance past 5 s: the repay phase is F = min(period, `rate.key_repay_seconds`) frames
+(`repay_frames`), so at 30 fps a key every 150 frames and one every 300 get the same boost, budget,
+repayable loan and caps (0.8 buffers, re-code ceiling 1.15); the key's share of the stream's bits
+doubles at 150. The assumption is "one 5 s repayment", not a GOP length; the boost term above is
+the lever. Measured (rc_oracle, medium, 600 f, quick draw `key-share-enc`, 8 clips, 1 s buffer,
+build 245937f4b; `~/nanocodec-data/work/key-share-enc/`), BD-J of the hindsight replays that code
+every periodic key 2 / 4 QP finer (`keyp_2`, `keyp_4`) against the replayed stream:
+
+| keyp_2 / keyp_4 BD-J % | keys every 150 f (5 s) | keys every 300 f (10 s) |
+|---|---|---|
+| AV1 medium | -1.82 / -4.80 (static -4.3 / -8.8, drone -4.5 / -13.7, chad -5.1 / -14.1) | AV1_K10 |
+| HEVC medium | HEVC_K5 | -0.62 / -2.03 (static -0.9 / -3.3, drone -2.2 / -6.2, chad -1.1 / -5.1) |
+
+Finer periodic keys gain on still and drone clips at both lengths (lowlight and bodycam lose
+0.2-1.4 %); the other two cells' first runs shared one box and their rate logs collided (six clips
+logged no periodic key), so they are being re-run on separate boxes.
+- `rate.key_level_finer` 2 and 4 as live arms move almost nothing (AV1 at 5 s: +0.01 / -0.01 %,
+  HEVC at 10 s: 0.00 / -0.12 %; most clips unchanged) while the replayed finer keys gain: the
+  periodic key is planned at the finer of the level step and the budget step (`key_step`), which
+  fits the budget step being the finer one on these clips (read from the code, not yet checked in
+  the rate logs). If so, the budget (boost, repay phase, caps) decides the key, and a distance term
+  on the level (`rate.key_level_finer_ln_interval`) does little until the budget follows the
+  distance too: `rate.key_boost_ln_interval` reaches the key (it changed AV1 and HEVC streams in a
+  60-frame smoke test where `rate.key_level_finer` 2 did not).
+
+**Not changed, found on the way.** Rate control's own frames-to-key (`begin_frame`, from
+`last_key_index` modulo the period) restarts at a requested or scene-cut key, while the encoder's
+schedule (`periodic_key`: `index % period`) does not: after such a key mid-period the controller's
+key reserve, period ledger and still-scene repayment plan the next key `period` frames on, but it
+comes at the next multiple. The key-interval terms read the encoder's distance
+(`RateController::set_key_distance`), not this.
+
+**Tuning.** The two-share key studies (`tune search --second-key-share`) take the new weights.
+Non-zero defaults land only after `static_recovery`, a long single-key run and a held-out screen
+at both key shares at the rung's front k.
+
 ## Still scenes refine while their repeats would be held (scene-sanity, 2026-11-22)
 
 `hold.refine_fullness` (default 0.5, every codec, single-layer and spatial SVC; `hold.rs`
