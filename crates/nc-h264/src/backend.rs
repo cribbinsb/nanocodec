@@ -2229,6 +2229,16 @@ impl CodecBackend for H264Backend {
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // The residual DC error in the inter vector ranking. Codec reason:
+        // H.264 inter luma codes each 4x4 / 8x8 block's DC as an ordinary
+        // coefficient (only Intra 16x16 and chroma have a separate DC
+        // transform), so a vector that leaves a DC offset pays it in every
+        // block. nceval.train
+        // (draw 2026-11-22, base 57f355565) L3 / final-check J: fast -1.52 /
+        // -0.45 %, faster -0.81 / +0.29 % [-0.01, +0.61] (ambiguous), medium
+        // -0.11 / -0.83 %, slow -1.13 / -0.62 %, slower -1.11 / -0.91 %.
+        // Veryfast was not screened and pins 0.
+        ("decision.rank_dc_weight", 1.0),
         // Start-up QP cadence (period 8, base frames 4 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,

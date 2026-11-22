@@ -126,3 +126,6 @@ key.h264.trellis_intra_lambda_ratio = 1
 # The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
 # default 0 since the 2026-11-22 bundle): not screened on this rung.
 analysis.zero_gate_cell = 64
+# Pinned before H.264 Default's DC-aware vector ranking (2026-11-22): not
+# screened on this rung.
+decision.rank_dc_weight = 0
