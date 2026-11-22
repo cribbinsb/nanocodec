@@ -508,6 +508,11 @@ class Study:
         self.anchor_cost: float = attrs["anchor_cost"]
         #: Frames the key frame's CPU is amortised over (--cpu-intra-period).
         self.cpu_intra_period: int = attrs.get("cpu_intra_period", DEFAULT_INTRA_PERIOD)
+        #: A second key share every trial is also measured at (--second-key-share
+        #: SECONDS:FRAMES): quality with keys every SECONDS, CPU with the key
+        #: amortised over FRAMES; J and CPU are the two shares' means, and the
+        #: point may lose at neither (None: one share).
+        self.second_share: dict | None = attrs.get("second_key_share")
         self.k: float = study_k(attrs)[0]
         self.workers: int = attrs["workers"]
         #: CPU-capped study: maximise J subject to x86 CPU <= cpu_max (a ratio).
@@ -581,6 +586,10 @@ class Study:
         if j is None:
             raise ValueError("no J_real quality on any clip")
         constraint = class_constraints(rows) + base_constraint(rows) + ceiling_constraint(rows)
+        # One entry whenever the study has a second share (Optuna needs equal lengths).
+        shares = [] if self.second_share is None else [0.0]
+        if self.second_share is not None and fidelity == FULL:
+            j, cpu, shares = self.both_shares(trial, runner, test, values, (j, cpu))
         if self.short_guard_pct is not None:
             # A long-window study also guards the worst frames (worst-1%): a deeper QP
             # cadence bought J there and failed the long-horizon guard (H.264 #2:
@@ -595,7 +604,7 @@ class Study:
         if fidelity == FULL and abs(change) > RESHAPE_PCT and abs(t_value) > RESHAPE_T:
             fidelity = LADDER
             j, constraint = self.ladder_j(runner, test)
-        constraint = constraint + cap
+        constraint = constraint + cap + shares
         trial.set_user_attr(FIDELITY_ATTR, fidelity)
         trial.set_user_attr(CONSTRAINT_ATTR, constraint)
         trial.set_user_attr("cpu", cpu)
@@ -608,6 +617,27 @@ class Study:
               f"{time.monotonic() - started:.0f} s", flush=True)
         self.record(trial, values, j, cpu)
         return j if self.cpu_max is not None else (j, cpu)
+
+    def both_shares(self, trial: optuna.Trial, runner: realuse.Runner, test: Family,
+                    values: dict[str, float], first: tuple[float, float]
+                    ) -> tuple[float, float, list[float]]:
+        """J and CPU as the means over the study's key share and its second one
+        (--second-key-share), and the constraint that the point loses at neither:
+        each share's J + k dCPU at most 0 (owner, 2026-11-22: a key setting must be
+        right at 1 key in 150 frames and at 1 in 300, weighted equally)."""
+        share = self.second_share
+        rows = single_points(runner, self.anchor, test, self.clips, self.rungs, self.frames,
+                             key_seconds=share["seconds"])
+        j2 = balanced_j(rows)
+        if j2 is None:
+            raise ValueError("no J_real quality at the second key share")
+        cpu2 = cpu_cost(self.binary, self.codec, values, share["frames"]) / share["anchor_cost"]
+        (j1, cpu1), k = first, self.k
+        trial.set_user_attr("shares", {"first": [j1, cpu1], "second": [j2, cpu2]})
+        print(f"trial {trial.number}: key shares J {j1:+.2f} / {j2:+.2f}%, "
+              f"CPU x{cpu1:.3f} / x{cpu2:.3f}", flush=True)
+        scores = [jj + k * 100 * (cc - 1) for jj, cc in ((j1, cpu1), (j2, cpu2))]
+        return (j1 + j2) / 2, (cpu1 + cpu2) / 2, [max(scores)]
 
     def record(self, trial: optuna.Trial, values: dict[str, float], j: float,
                cpu: float) -> None:
@@ -831,6 +861,11 @@ def create(args: argparse.Namespace) -> optuna.Study:
                    budgeted=False)
     cpu_period = getattr(args, "cpu_intra_period", None) or DEFAULT_INTRA_PERIOD
     anchor_cost = cpu_cost(binary, codec, preset, cpu_period)
+    second_share = None
+    if getattr(args, "second_key_share", None):
+        seconds, frames_ = (float(v) for v in args.second_key_share.split(":"))
+        second_share = {"seconds": seconds, "frames": int(frames_),
+                        "anchor_cost": cpu_cost(binary, codec, preset, int(frames_))}
     study = optuna.create_study(study_name=args.study, storage=study_storage(args.study),
                                 directions=["minimize"] if args.cpu_max else ["minimize", "minimize"],
                                 sampler=sampler(args.seed))
@@ -852,6 +887,7 @@ def create(args: argparse.Namespace) -> optuna.Study:
              "workers": workers, "measurement": measurement_fingerprint(),
              "cpu_max": args.cpu_max, "j_max": args.j_max,
              "anchor_cost": anchor_cost, "cpu_intra_period": cpu_period,
+             "second_key_share": second_share,
              "cpu_family": cloud.cpu_family(),
              "cpu_families": [{"family": cloud.cpu_family(), "from_trial": 0}]}
     for name, value in attrs.items():
@@ -1894,6 +1930,11 @@ def add_commands(sub) -> None:
     s.add_argument("--cpu-intra-period", type=int, metavar="FRAMES",
                    help=f"amortise the key frame's CPU over this many frames (default "
                         f"{DEFAULT_INTRA_PERIOD}; 150 is the chart's one key in 150 frames)")
+    s.add_argument("--second-key-share", metavar="SECONDS:FRAMES",
+                   help="also measure every full trial with keys every SECONDS (quality) "
+                        "and the key amortised over FRAMES (CPU); J and CPU are the means "
+                        "of both shares and a point may lose at neither (e.g. 5:150 beside "
+                        "a long-window study's 10 s and --cpu-intra-period 300)")
     s.add_argument("--start-points", metavar="JSON",
                    help="also start from these points (a JSON list of {parameter: value}), "
                         "e.g. an earlier study's front")

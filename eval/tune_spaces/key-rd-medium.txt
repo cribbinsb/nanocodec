@@ -8,3 +8,7 @@ planner.key_rd_margin 1.0 2.0
 planner.key_rd_deeper 0 2 int
 planner.key_rd_shallower 0 2 int
 rate.key_level_finer 0 4
+# The key-interval terms (key_interval.rs, owner 2026-11-22): measured at two key
+# shares (--second-key-share), one point that is right at both.
+rate.key_level_finer_ln_interval -3 3
+planner.key_rd_margin_ln_interval -1 1
