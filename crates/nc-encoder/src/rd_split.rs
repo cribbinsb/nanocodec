@@ -159,6 +159,8 @@ struct RdSplit {
     record_depths: bool,
     /// `planner.rd_split_deepen_residual` (0: no gate).
     deepen_residual: f32,
+    /// The post-trial stop (`planner.rd_split_stop_*`), `None` while off.
+    stop: Option<FirstTrialStop>,
     /// `planner.rd_split_merge_skipped`.
     merge_skipped: bool,
     /// `planner.rd_split_frame_period`: one inter frame in this many is
@@ -247,6 +249,7 @@ impl RdSplit {
             order: TrialOrder::PlannedFirst,
             frame_period: params.rd_split_frame_period.round().max(1.0) as u64,
             deepen_residual: params.rd_split_deepen_residual,
+            stop: FirstTrialStop::of(params),
             merge_skipped: params.rd_split_merge_skipped >= 0.5,
             record_depths: params.rd_split_context >= 0.5,
             context: (params.rd_split_context >= 0.5).then(|| ContextGate {
@@ -292,6 +295,7 @@ impl RdSplit {
             },
             frame_period: 1,
             deepen_residual: 0.0,
+            stop: None,
             merge_skipped: false,
             record_depths: false,
             context: None,
@@ -371,11 +375,99 @@ impl ContextShift {
     }
 }
 
-/// Whether the context gate's shifts read the planner's margins, which it
-/// then records (`encoder.rs`).
+/// Whether the context gate's shifts or the post-trial stop read the
+/// planner's margins, which it then records (`encoder.rs`).
 pub(super) fn context_reads_margins(params: &PlannerParams) -> bool {
-    params.rd_split_context >= 0.5
-        && (params.rd_split_deepen_shift_margin != 0.0 || params.rd_split_merge_shift_margin != 0.0)
+    (params.rd_split_context >= 0.5
+        && (params.rd_split_deepen_shift_margin != 0.0
+            || params.rd_split_merge_shift_margin != 0.0))
+        || params.rd_split_stop_margin != 0.0
+}
+
+/// The post-trial stop (`planner.rd_split_stop_*`): once a planned inter
+/// node's planned candidate is coded, its alternatives (the ones the gates
+/// admitted) are skipped where `bias + w · features > 0`, a linear score on
+/// that coding's outcome ([`FirstTrialOutcome`]). What it skips: trials
+/// after a planned candidate whose own coding already says the plan holds
+/// (libaom's post-trial partition pruners read the same: the coded
+/// candidate's rate, distortion and coefficients). Why safe: all terms 0
+/// never stops (today's search exactly); it only removes trials, and a
+/// tuned setting is adopted only on the held-out screens.
+#[derive(Debug, Clone, Copy)]
+struct FirstTrialStop(LinearThreshold<STOP_FEATURES>);
+
+/// [`FirstTrialOutcome::features`]' count.
+const STOP_FEATURES: usize = 10;
+/// Samples of the 8x8 block the per-area features are counted per.
+const STOP_UNIT_AREA: f32 = 64.0;
+
+impl FirstTrialStop {
+    fn of(params: &PlannerParams) -> Option<Self> {
+        LinearThreshold::new(
+            params.rd_split_stop_bias,
+            [
+                params.rd_split_stop_cost,
+                params.rd_split_stop_bits,
+                params.rd_split_stop_distortion,
+                params.rd_split_stop_skip,
+                params.rd_split_stop_nonzero,
+                params.rd_split_stop_planned_split,
+                params.rd_split_stop_size,
+                params.rd_split_stop_margin,
+                params.rd_split_stop_neighbours,
+                params.rd_split_stop_co_located,
+            ],
+        )
+        .map(Self)
+    }
+
+    fn stops(self, outcome: &FirstTrialOutcome) -> bool {
+        self.0.at(&outcome.features()) > 0.0
+    }
+}
+
+/// What the planned candidate's coding left, for the post-trial stop.
+#[derive(Debug, Clone, Copy)]
+struct FirstTrialOutcome {
+    /// The node's area in samples, and λ.
+    area: f32,
+    lambda: f32,
+    cost: f32,
+    /// The cost's parts, where the backend splits it.
+    parts: Option<crate::backend::NodeTrialParts>,
+    /// The coded leaf is a skip CU.
+    skip: bool,
+    nonzero_levels: u16,
+    planned_split: bool,
+    log2: u8,
+    margin: f32,
+    context: NodeContext,
+}
+
+impl FirstTrialOutcome {
+    /// ln(1 + cost per sample / λ), ln(1 + bits per 8x8), ln(1 + distortion
+    /// per sample / λ) (0 without parts), skip, ln(1 + levels per 8x8),
+    /// planned split, size, ln margin, and the clamped context levels.
+    fn features(&self) -> [f32; STOP_FEATURES] {
+        let per_lambda = |v: f32| (v / self.area / self.lambda.max(f32::MIN_POSITIVE)).ln_1p();
+        let per_unit = |v: f32| (v * STOP_UNIT_AREA / self.area).ln_1p();
+        let (bits, distortion) = self
+            .parts
+            .map_or((0.0, 0.0), |p| (per_unit(p.bits), per_lambda(p.distortion)));
+        let [neighbours, co_located] = clamped(self.context);
+        [
+            per_lambda(self.cost),
+            bits,
+            distortion,
+            f32::from(u8::from(self.skip)),
+            per_unit(f32::from(self.nonzero_levels)),
+            f32::from(u8::from(self.planned_split)),
+            f32::from(self.log2 as i8 - SHIFT_SIZE_ORIGIN),
+            self.margin.max(1.0).ln().min(SHIFT_MARGIN_MAX),
+            neighbours,
+            co_located,
+        ]
+    }
 }
 
 /// What a shifted context gate reads at a node besides its depth context.
@@ -905,7 +997,14 @@ impl<B: CodecBackend> Encoder<B> {
                 && candidate == Candidate::Leaf
                 && rd.skip_exit
                 && self.backend.last_cu_skipped();
-            if skip_exit {
+            let post_trial_stop = i == 0
+                && frame.is_some()
+                && !matches!(planned, Planned::Below(_))
+                && rd.stop.is_some_and(|stop| {
+                    let outcome = self.first_trial_outcome(&node, planned, cost, source, recon);
+                    stop.stops(&outcome)
+                });
+            if skip_exit || post_trial_stop {
                 stopped = true;
                 if !full {
                     break;
@@ -1126,6 +1225,36 @@ impl<B: CodecBackend> Encoder<B> {
                     .plan_margins
                     .as_ref()
                     .is_none_or(|margins| margins.get(node) < margin))
+    }
+
+    /// The planned candidate's coding of `node` at `cost`, for the
+    /// post-trial stop.
+    fn first_trial_outcome(
+        &mut self,
+        node: &Block,
+        planned: Planned<'_>,
+        cost: f32,
+        source: &Picture,
+        recon: &Picture,
+    ) -> FirstTrialOutcome {
+        FirstTrialOutcome {
+            area: node.area() as f32,
+            lambda: self.backend.lambda(),
+            cost,
+            parts: self.backend.node_trial_parts(source, recon),
+            skip: self.backend.last_cu_skipped(),
+            nonzero_levels: self
+                .backend
+                .node_trial_summary()
+                .map_or(0, |s| s.nonzero_levels),
+            planned_split: matches!(planned, Planned::Plan(Partition::Split(_))),
+            log2: node.log2_size(),
+            margin: self
+                .plan_margins
+                .as_ref()
+                .map_or(1.0, |margins| margins.get(node)),
+            context: self.depths.of(node),
+        }
     }
 
     /// The features a shifted context gate reads at `node`.
