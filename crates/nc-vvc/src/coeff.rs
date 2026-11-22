@@ -472,7 +472,8 @@ fn last_position<B: Bins>(
     (ch, sides): (usize, (usize, usize)),
     (scan, last): (&[usize], usize),
 ) -> Result<usize> {
-    let (x, y) = (scan[last] % width, scan[last] / width);
+    let pos = scan[last];
+    let (x, y) = (pos & (width - 1), pos >> width.ilog2());
     let gx = last_prefix(io, &mut c.last_x[ch], x, sides.0, ch)?;
     let gy = last_prefix(io, &mut c.last_y[ch], y, sides.1, ch)?;
     let x = last_suffix(io, gx, x)?;
@@ -604,6 +605,29 @@ pub(crate) fn emit_rect(
         .expect("an encoder's levels are valid");
 }
 
+/// A transform block with only its DC coded. The last position is
+/// `(0, 0)`, the significant flag is inferred, and the magnitude's
+/// context and Rice parameter are zero. Its single sign is always coded.
+fn emit_dc(
+    io: &mut impl Bins,
+    c: &mut CoeffContexts,
+    dc: i32,
+    (ch, (width, height)): (usize, (usize, usize)),
+) -> Result<()> {
+    last_prefix(io, &mut c.last_x[ch], 0, width, ch)?;
+    last_prefix(io, &mut c.last_y[ch], 0, height, ch)?;
+    let c = c.channel(ch);
+    let abs = dc.unsigned_abs();
+    if io.bin(&mut c.gt1[0], abs > 1)? {
+        io.bin(&mut c.parity[0], abs & 1 != 0)?;
+        if io.bin(&mut c.gt2[0], abs > 3)? {
+            remainder(io, (abs - 4) >> 1, 0)?;
+        }
+    }
+    io.bypass(u32::from(dc < 0), 1)?;
+    Ok(())
+}
+
 /// [`walk`] of the coded region of channel `ch`'s transform block of
 /// `size` on the smallest grid holding it (zeroing a 32x32 grid for every
 /// 4x4 block cost more than the walk); the levels as coded into `levels`
@@ -629,6 +653,9 @@ fn walk_sized<B: Bins>(
         0
     };
     if !B::READS && levels.is_none() {
+        if last == 0 && (1..=32767).contains(&source[0].unsigned_abs()) {
+            return emit_dc(io, c, source[0], block);
+        }
         // A writer or pricer knows every magnitude up front: the source grid
         // ([`SourceLevels`], one byte a position) gives the contexts the
         // reconstructed one would, without clearing an `i32` grid per block.
@@ -711,6 +738,8 @@ fn walk<B: Bins>(
     let last = last_position(io, c, (width, height), (ch, sides), (scan, last))?;
     let groups = crate::scan::rect_groups(width, height);
     let (columns, rows) = crate::scan::group_grid(width, height);
+    let last_row_start = (rows - 1) * columns;
+    let last_group = last / GROUP_SIZE;
     // Bit `g` set: group `g` (raster order of the group grid) is coded.
     let mut significant = 0u64;
     let mut budget = context_bin_budget(width * height);
@@ -726,17 +755,23 @@ fn walk<B: Bins>(
             *state = next_state(*state, level);
         }
     };
-    for g in (0..=last / GROUP_SIZE).rev() {
+    for g in (0..=last_group).rev() {
         let first = g * GROUP_SIZE;
         let end = (first + GROUP_SIZE - 1).min(last);
         let gp = groups[g];
-        let ctx = usize::from(
-            (gp % columns + 1 < columns && significant >> (gp + 1) & 1 != 0)
-                || (gp / columns + 1 < rows && significant >> (gp + columns) & 1 != 0),
-        );
-        let present = !B::READS && scan[first..=end].iter().any(|&p| source[p] != 0);
-        if g != 0 && g != last / GROUP_SIZE && !io.bin(&mut c.group[ctx], present)? {
-            continue;
+        if g != 0 && g != last_group {
+            // The group grid is power-of-two wide. The first and last
+            // groups have inferred flags and need neither a context nor
+            // a scan of the source to decide whether the flag is set.
+            let column = gp & (columns - 1);
+            let ctx = usize::from(
+                (column + 1 < columns && significant >> (gp + 1) & 1 != 0)
+                    || (gp < last_row_start && significant >> (gp + columns) & 1 != 0),
+            );
+            let present = !B::READS && scan[first..=end].iter().any(|&p| source[p] != 0);
+            if !io.bin(&mut c.group[ctx], present)? {
+                continue;
+            }
         }
         significant |= 1 << gp;
         let mut nonzero = GroupPositions::default();
@@ -865,6 +900,40 @@ mod tests {
                 source,
                 "hidden {expect_hidden}"
             );
+        }
+    }
+
+    #[test]
+    fn dc_shortcut_prices_and_adapts_like_the_full_walk() {
+        let dsp = Dsp::new();
+        for size in [(4, 4), (1, 16), (16, 2), (32, 32), (64, 64)] {
+            let coded = (coded_side(size.0), coded_side(size.1));
+            for ch in [0, 1] {
+                let mut expected_cdf = CoeffContexts::new(37, true);
+                let mut actual_cdf = expected_cdf.clone();
+                for dc in [1, -2, 3, -4, 5, -13, 32767] {
+                    let mut source = vec![0; coded.0 * coded.1];
+                    source[0] = dc;
+                    let mut expected = BitCost(117.25);
+                    let mut actual = BitCost(expected.0);
+                    walk_grid::<{ padded_area(32) }, _>(
+                        &mut expected,
+                        &mut expected_cdf,
+                        (&source, 0),
+                        coded,
+                        (ch, size),
+                        None,
+                    )
+                    .unwrap();
+                    emit_rect(&mut actual, &mut actual_cdf, &dsp, &source, size, ch);
+                    assert_eq!(
+                        actual.0.to_bits(),
+                        expected.0.to_bits(),
+                        "{size:?} {ch} {dc}"
+                    );
+                    assert_eq!(actual_cdf, expected_cdf);
+                }
+            }
         }
     }
 
