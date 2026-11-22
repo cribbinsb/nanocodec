@@ -1272,6 +1272,17 @@ impl CodecBackend for HevcBackend {
         // -0.36 % (docs/handoff/filter-effort.md). Fast, Faster, Slow,
         // Slower and Veryslow pin 0.
         ("filter.usage_quiet_share", 0.75),
+        // Key-frame RD partition search behind the near-tie gate
+        // (`planner.key_rd_margin` 1.1), with the periodic key planned 2 QP
+        // units finer than the inter level (`rate.key_level_finer`) so the key
+        // keeps what the search saves. nceval.train against 64f412dc5 (the
+        // 0.6.1 hard buffer; draw 2026-11-21, k 0.1, Zen 5 whole-encode cycles
+        // +2.04 % charged): L3 J -0.33% [-0.58, -0.08], final check (600 f,
+        // keys every 10 s) -0.34% [-0.63, -0.09], no guard. Medium only: every
+        // other rung pins both off (not screened).
+        ("planner.key_rd_split", 1.0),
+        ("planner.key_rd_margin", 1.1),
+        ("rate.key_level_finer", 2.0),
     ];
 
     // A flat field-by-field initialisation of the backend's state.

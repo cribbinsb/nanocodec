@@ -1364,6 +1364,17 @@ impl CodecBackend for Av1Backend {
         // [-0.49, -0.11] BETTER, no guards.
         ("av1.cdef_search_row_step", 1.0),
         ("av1.keyframe_cfl", 1.0),
+        // Key-frame RD partition search behind the near-tie gate
+        // (`planner.key_rd_margin` 1.1), with the periodic key planned 3 QP
+        // units finer than the inter level (`rate.key_level_finer`) so the key
+        // keeps what the search saves. nceval.train against 64f412dc5 (the
+        // 0.6.1 hard buffer; draw 2026-11-21, k 0.1, Zen 5 whole-encode cycles
+        // +3.62 % charged): L3 J -0.37% [-0.81, +0.07], final check (600 f,
+        // keys every 10 s) -0.35% [-0.58, -0.20], no guard. Medium only: every
+        // other rung pins both off (not screened).
+        ("planner.key_rd_split", 1.0),
+        ("planner.key_rd_margin", 1.1),
+        ("rate.key_level_finer", 3.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

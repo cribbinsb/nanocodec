@@ -190,3 +190,6 @@ quant.rd_trim_interior_hf_bits = 8
 # Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
 # stays off here: its k 0.6 charge on +3.3-4.0 % CPU (Graviton3 / Zen 5) outweighs the quick gain (L1 -0.51 %, probe -0.58 %).
 layers.propagation = 0
+# Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
+planner.key_rd_split = 0
+rate.key_level_finer = 0

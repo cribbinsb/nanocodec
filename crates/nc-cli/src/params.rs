@@ -316,6 +316,10 @@ mod tests {
         // docs/handoff/cheap-rdoq.md).
         expected.set("quant.rd_trim", 1.0);
         expected.set("quant.rd_trim_block", 1.0);
+        // Fast keeps keys without the RD search and finer periodic keys when
+        // the Default adopted them (2026-11-22).
+        expected.set("planner.key_rd_split", 0.0);
+        expected.set("rate.key_level_finer", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

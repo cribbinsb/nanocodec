@@ -19,3 +19,6 @@ refs.second = 2
 refs.second_hold = 5
 refs.second_hold_rearm = 1
 refs.second_hold_moving = 1
+# Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
+planner.key_rd_split = 0
+rate.key_level_finer = 0

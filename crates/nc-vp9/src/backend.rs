@@ -1067,6 +1067,17 @@ impl CodecBackend for Vp9Backend {
         // Kept unwalked, fixed QP (draw fixedqp-2026-11-20, quick): VP9
         // Default J +0.3 % [+0.1, +0.4], n 22.
         ("decision.winner_walk_keeps_skip", 0.0),
+        // Key-frame RD partition search behind the near-tie gate
+        // (`planner.key_rd_margin` 1.1), with the periodic key planned 2 QP
+        // units finer than the inter level (`rate.key_level_finer`) so the key
+        // keeps what the search saves. nceval.train against 64f412dc5 (the
+        // 0.6.1 hard buffer; draw 2026-11-21, k 0.1, Zen 5 whole-encode cycles
+        // +3.92 % charged): L3 J -0.10% [-0.28, +0.09], final check (600 f,
+        // keys every 10 s) -0.64% [-0.93, -0.40], no guard. Medium only: every
+        // other rung pins both off (not screened).
+        ("planner.key_rd_split", 1.0),
+        ("planner.key_rd_margin", 1.1),
+        ("rate.key_level_finer", 2.0),
     ];
 
     // The fixed-QP profile (`--qp`): every high-quality frame of the unified
