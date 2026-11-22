@@ -224,6 +224,17 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     paths = twin_dirs(args.root, args.codec, set(args.rungs.split(",")))
     assert all(TWIN_MARK in q.parent.name for q in paths)
+    if args.context == CONTEXT_PLAIN:
+        # Some twins have no plain job (AV1 medium qp-high): those excerpts are left out.
+        def has_plain(q: Path) -> bool:
+            try:
+                plain_twin(q)
+            except FileNotFoundError:
+                return False
+            return True
+        kept = [q for q in paths if has_plain(q)]
+        print(f"{len(paths) - len(kept)} twins without a plain shard left out", flush=True)
+        paths = kept
     with ProcessPoolExecutor(args.workers) as pool:
         for i, name in enumerate(pool.map(write_one, [(q, args.out, args.context) for q in paths]), 1):
             if i % 100 == 0:
