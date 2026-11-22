@@ -130,6 +130,7 @@ unsafe fn taps_at(p: *const u8) -> [uint8x16_t; 6] {
 /// NEON must be available (always on `AArch64`); the slices satisfy the
 /// kernel contract (checked once here).
 #[target_feature(enable = "neon")]
+#[inline]
 pub(crate) unsafe fn h264_luma<const W: usize>(
     src: &[u8],
     src_stride: usize,
@@ -207,6 +208,7 @@ pub(crate) unsafe fn h264_luma<const W: usize>(
 ///
 /// As for [`h264_luma`], with the window checked.
 #[target_feature(enable = "neon")]
+#[inline]
 unsafe fn two_dimensional<const W: usize>(
     s: *const u8,
     src_stride: usize,

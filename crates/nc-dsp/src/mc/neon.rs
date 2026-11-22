@@ -59,7 +59,7 @@ pub(crate) fn mc_fns() -> McFns {
         vvc_affine_luma: separable_family::<VvcAffineLumaTaps, 8>(),
         vvc_chroma: separable_family::<VvcChromaTaps, 4>(),
         vp9: crate::vp9_mc_simd::families(crate::Isa::Neon),
-        h264_phases: None,
+        h264_phases: Some(h264_phase_fns()),
         av1_mixed: None,
     };
     // H.264 luma at widths 16..64: byte-vector six-tap (`neon_h264`).
@@ -318,3 +318,77 @@ width_kernels!(
     h264_luma_w64,
     h264_chroma_w64
 );
+
+/// Resolve macroblock predictor shape and phase once, as the AVX2 and
+/// SIMD128 tables do. Keep the full byte-lane path at width 16.
+fn h264_phase_fns() -> super::H264PhaseFns {
+    use super::generic::{h264_chroma_classes, h264_luma_phases};
+    use super::{
+        H264_CHROMA_BOTH, H264_CHROMA_COPY, H264_CHROMA_HORIZONTAL, H264_CHROMA_SHAPES,
+        H264_CHROMA_VERTICAL, H264_LUMA_SHAPES,
+    };
+    super::H264PhaseFns {
+        luma: [
+            h264_luma_phases!(h264_luma_phase, I16x8, 0),
+            h264_luma_phases!(h264_luma_phase, I16x8, 1),
+            h264_luma_phases!(h264_luma_phase, I16x8, 2),
+            h264_luma_phases!(h264_luma_phase, I16x8, 3),
+            h264_luma_phases!(h264_luma_phase, I16x4, 4),
+        ],
+        chroma: [
+            h264_chroma_classes!(h264_chroma_class, I16x8, 0),
+            h264_chroma_classes!(h264_chroma_class, I16x8, 1),
+            h264_chroma_classes!(h264_chroma_class, I16x4, 2),
+            h264_chroma_classes!(h264_chroma_class, I16x4, 3),
+        ],
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn h264_luma_phase<
+    V: crate::simd::I16Lanes,
+    const W: usize,
+    const H: usize,
+    const FX: usize,
+    const FY: usize,
+>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    h: usize,
+    fx: usize,
+    fy: usize,
+) {
+    debug_assert_eq!((h, fx, fy), (H, FX, FY));
+    // SAFETY: the phase table matches the checked shape and phase, and NEON is enabled.
+    unsafe {
+        if W == 16 {
+            super::neon_h264::h264_luma::<16>(src, src_stride, dst, dst_stride, H, FX, FY);
+        } else {
+            generic::h264_luma::<V>(src, src_stride, dst, dst_stride, W, H, FX, FY);
+        }
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn h264_chroma_class<
+    V: crate::simd::I16Lanes,
+    const W: usize,
+    const H: usize,
+    const CLASS: usize,
+>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    h: usize,
+    fx: usize,
+    fy: usize,
+) {
+    debug_assert_eq!(h, H);
+    // SAFETY: the phase table matches the checked shape and class, and NEON is enabled.
+    unsafe {
+        generic::h264_chroma_of_class::<V>(src, src_stride, dst, dst_stride, W, H, fx, fy, CLASS)
+    }
+}
