@@ -1744,10 +1744,17 @@ impl CodecBackend for HevcBackend {
                 cost::SKIP_FLAG + cost::MODE_AND_PART + cost::INTRA_DC + part
             }
             PredictionMode::Inter(mv) => {
-                let p = self
+                let fallback;
+                let p = if let Some(p) = self
                     .current
+                    .as_ref()
                     .filter(|c| c.of(block, self.active_ref))
-                    .unwrap_or_else(|| self.predictors(block));
+                {
+                    p
+                } else {
+                    fallback = self.predictors(block);
+                    &fallback
+                };
                 let motion = Motion {
                     mv,
                     ref_idx: self.active_ref,
@@ -3084,15 +3091,10 @@ fn mvd_bits(mv: Mv, pred: Mv) -> f32 {
             0 => 1,
             1 => 3, // greater0, greater1, sign
             a => {
-                let mut value = a - 2;
-                let mut k = MVD_EG_ORDER;
-                let mut bins = 0;
-                while value >= (1 << k) {
-                    value -= 1 << k;
-                    k += 1;
-                    bins += 1;
-                }
-                3 + bins + 1 + k
+                // The order-k tail adds two bins for every doubling of
+                // the quotient, as in VVC's order-one MVD estimate.
+                let prefix = (((a - 2) >> MVD_EG_ORDER) + 1).ilog2();
+                3 + 2 * prefix + 1 + MVD_EG_ORDER
             }
         }
     };
