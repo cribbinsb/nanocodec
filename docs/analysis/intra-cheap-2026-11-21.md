@@ -304,3 +304,20 @@ level), so that column is the saving banked as fewer bits.
 | H.264 `intra8x8_gate_satd` 3 + `intra_rd_candidates` 3 (-1.45 % @1.03) | passed to agent h264-gap; covered by its landed Intra_8x8 search (292f0b725) |
 
 Its window tables agree with 4.2 to the decimal (same harness and draw).
+
+### 4.9 The margin gate per direction
+
+`planner.key_rd_merge_margin` m with `planner.key_rd_margin` d (deepening), window 1/2 unless noted,
+against the single value in the same run:
+
+| Codec | per direction | single value |
+|---|---|---|
+| VP9 | d 1.05, m 1.5: -7.1 @1.73; d 1.1, m 1.5: -7.2 @1.88; d 1.2, m 2.0: -7.4 @2.13 | 1.2: -6.9 @2.03; 1.5: -7.5 @2.28 |
+| VVC | d 1.1, m 1.5: -8.8 @1.86; d 1.2, m 2.0: -9.5 @2.03 | 1.2: -8.9 @1.89; 1.5: -9.6 @2.12 |
+| HEVC | d 1.5, m 1.1: -7.2 @1.72; d 1.1, m 1.5: -6.6 @1.70 | 1.2: -7.3 @1.75; 1.5: -7.6 @1.91 |
+| AV1 (key trellis on) | d 1.05, m 1.5: -7.5 @1.67; 2/2 d 1.5, m 1.1: -9.1 @2.90 | 1.2: -8.3 @2.00; 2/2 1.2: -8.9 @2.63 |
+| AV2 | d 1.5, m 1.2: -5.7 @2.00 | 1.5: -5.7 @2.07 |
+
+A wider merge margin with a narrow deepen margin is a better point in VP9 (0.2 % better at 15 %
+less key CPU than the single value); elsewhere the two are the same curve. A wide deepen margin
+with a narrow merge margin loses in VP9 and VVC (-5.8 and -7.9).

@@ -83,6 +83,22 @@
 //! PD1 depth refinement keeps a depth for the same reason, where PD0's
 //! cost deviation to it is under a threshold (`DepthRefinementCtrls`).
 //!
+//! Its value per direction (`planner.key_rd_merge_margin`): planned splits
+//! trying the leaf may take another margin than planned leaves trying the
+//! split, since a plan errs one way more than the other (HEVC, VP9 and VVC
+//! plans over-split). Measured (one-frame keys, window 1/2): VP9 deepen
+//! 1.05 with merge 1.5 J -7.1 % at 1.73x the key's CPU against -6.9 % at
+//! 2.03x for 1.2 both ways; VVC, HEVC, AV1 and AV2 within 0.1 % and 0.05x
+//! of the single value (docs/analysis/intra-cheap-2026-11-21.md 4.9).
+//!
+//! Leaf first (`planner.key_rd_leaf_first`): where the plan split and the
+//! leaf is tried, the leaf is coded first, so the split runs under the
+//! leaf's cost as its bound. What it skips: the rest of a planned split
+//! once its coded quadrants cost the leaf. Why safe: the bound is exact;
+//! only an exact cost tie now keeps the leaf where it kept the split.
+//! Measured (one key under search 2/2, hardware cycles on Zen 5): AV1
+//! -2.2 % [-2.4, -2.1], VP9 -0.3 %, AV2 -0.2 %, VVC -0.1 %, HEVC +0.1 %.
+//!
 //! Key frames, the leaf pass (`planner.key_rd_leaf_pass`): the key-frame
 //! leaf search (`leaf_rd.rs`) leaves the partition trials, which code the
 //! backend's own leaf choice; the chosen partition is then coded once more
