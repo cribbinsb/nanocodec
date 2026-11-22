@@ -8,24 +8,31 @@
 //! tuner warm-started there can only move away where encodes measure a
 //! gain (the owner's "today's heuristic is a degenerate case of the
 //! network"). The parameters are registered and tuned on real encodes
-//! (`nceval.tune`), not fitted offline. First use: the RD partition
-//! search's context gate (`rd_split.rs`).
+//! (`nceval.tune`), not fitted offline. Users: the RD partition search's
+//! context gates and split selector (nc-encoder `rd_split.rs`,
+//! `split_selector.rs`), the sub-pel exits (nc-encoder `decision.rs`) and
+//! the motion search's zero-vector gates and window exit (`motion.rs`). It
+//! lives in nc-analysis, the lowest engine crate, so both crates share it.
 
 /// `bias + weights · features`, the shift added to a fixed threshold.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct LinearThreshold<const N: usize> {
+pub struct LinearThreshold<const N: usize> {
+    /// The shift where every feature is 0.
     pub bias: f32,
+    /// The shift per unit of each feature.
     pub weights: [f32; N],
 }
 
 impl<const N: usize> LinearThreshold<N> {
     /// The shift, or `None` when every term is zero (the fixed threshold,
     /// with no features to compute).
+    #[must_use]
     pub fn new(bias: f32, weights: [f32; N]) -> Option<Self> {
         (bias != 0.0 || weights.iter().any(|&w| w != 0.0)).then_some(Self { bias, weights })
     }
 
     /// The shift at `features`.
+    #[must_use]
     pub fn at(&self, features: &[f32; N]) -> f32 {
         self.weights
             .iter()

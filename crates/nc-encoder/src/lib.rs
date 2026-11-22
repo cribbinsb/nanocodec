@@ -72,7 +72,6 @@ pub mod labels;
 mod layer;
 mod layer_propagation;
 mod level_shave;
-mod linear_threshold;
 mod ltr;
 mod moving_camera;
 mod mv;

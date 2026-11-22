@@ -40,8 +40,8 @@
 
 use nc_dsp::Variance;
 
-use crate::linear_threshold::LinearThreshold;
 use crate::params::PlannerParams;
+use nc_analysis::linear_threshold::LinearThreshold;
 
 /// Coefficients of `h`, in units of the log of the leaf-vs-split cost ratio.
 /// Shared by every codec (fit on HEVC, AV1 and VVC together).

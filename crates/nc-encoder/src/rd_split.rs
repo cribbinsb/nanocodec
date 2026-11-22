@@ -123,7 +123,6 @@ use crate::backend::CodecBackend;
 use crate::decision::{is_static, n_variance};
 use crate::depth_context::NodeContext;
 use crate::labels;
-use crate::linear_threshold::LinearThreshold;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::{Partition, motion_separates};
@@ -131,6 +130,7 @@ use crate::reuse::{CodedBlock, ReuseTerm};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
 use crate::threshold_control::BandEvidence;
 use crate::trial_gate::{KeyNodeEvidence, key_trial_score};
+use nc_analysis::linear_threshold::LinearThreshold;
 
 /// The search's settings (`planner.rd_split*`).
 #[derive(Debug, Clone, Copy)]
