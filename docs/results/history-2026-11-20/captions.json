@@ -65,7 +65,7 @@
   "The zero-trial split selector on most Defaults and fast rungs; temporal layer propagation on flat streams (HEVC slow/veryslow, VVC Default/slow, AV1 slow/slower, AV2 Default); loop-filter search effort by usage; rate-aware coefficient trimming (quant.rd_trim) on the fast rungs; a held second reference (AV1 and VP9 slow)."
  ],
  "2026-11-22": [
-  "Key frames: the RD partition search behind the 1.1 gate and finer periodic keys on the medium rungs of AV1, HEVC, VVC, VP9 and AV2 (L3 J -0.33 to -0.37 %), the key trellis (AV1 medium -0.51 %) and key RD searches on the slower rungs (VVC veryslow -1.27 %, AV2 slower -1.31 %); one buffer is a hard rate bound by default.",
+  "Key frames: finer periodic keys on the medium rungs and the key trellis on AV1 medium; key-frame RD partition searches on the slow and slower rungs (VVC veryslow L3 J -1.27 %, AV2 slower -1.31 %). The medium key RD search adopted earlier in the day was reverted (8b77a4e89) for its cost at this chart's one key in 150 frames (AV1 +5.3 %, AV2 +9.1 %, VVC +5.9 % cycles). One buffer is a hard rate bound by default.",
   "H.264: DC-aware inter vector ranking on fast to slower (L3 J -0.11 to -1.52 %); AV1: the inter-chroma skip's zero-residual veto (Default L3 -0.46 %, Slow -0.70 %); noise-relative zero-vector gates by default; at fixed QP only (not this chart), a period-8 QP cadence for AV1, VP9 and AV2 medium to slower (-0.65 to -1.84 %)."
  ]
 }
