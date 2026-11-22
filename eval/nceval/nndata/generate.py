@@ -27,7 +27,7 @@ import random
 import shutil
 import subprocess
 import traceback
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from ..clips import Clip
@@ -55,6 +55,10 @@ RUNGS = {"h264": ("faster", "fast", "medium", "slower"),
          "av2": ("faster", "fast", "medium", "slower")}
 #: The faster rungs code two rates (one fixed QP, CBR), medium and the slowest all three.
 FAST_RATES = ("qp-high", "cbr")
+#: Medium codes no inter RD partition search; this variant of it does, ungated, so the
+#: search's labels (node/) cover medium's inter frames too (nn-lead's gate targets
+#: medium as well as the slow rungs). Coded at every rate medium codes, without tools.
+MEDIUM_SEARCH = ("planner.rd_split=1", "planner.rd_split_context=0", "planner.rd_split_margin=0")
 #: Rungs whose superblocks get the tool labels (sb/tool_cost): the tools' gains are
 #: what the policy learns, and medium and the slowest are where they run.
 TOOL_RUNGS = 2
@@ -190,9 +194,12 @@ def plan(clips: list[Clip], codecs: list[str], data_root: Path, seed: str,
                 chosen = tuple(rates) if preset in RUNGS[codec][-TOOL_RUNGS:] else FAST_RATES
                 for rate in chosen:
                     quantizer, kbps = rates[rate]
-                    jobs.append(Job(codec, preset, rate, quantizer, kbps, clip.name,
-                                    input_file, seek, clip.width, clip.height, clip.fps,
-                                    start, frames, meta, tools=tools_for(codec, preset)))
+                    job = Job(codec, preset, rate, quantizer, kbps, clip.name, input_file, seek,
+                              clip.width, clip.height, clip.fps, start, frames, meta,
+                              tools=tools_for(codec, preset))
+                    jobs.append(job)
+                    if preset == "medium":
+                        jobs.append(replace(job, params=MEDIUM_SEARCH, tools=()))
     return jobs
 
 

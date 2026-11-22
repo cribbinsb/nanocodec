@@ -1,4 +1,4 @@
-# nn dataset: shard schema (format version 3)
+# nn dataset: shard schema (format version 4)
 
 The labelled dataset that learned encoder models train and are judged on
 (nn-lead's per-superblock policy network, the probe agent's trial gate and
@@ -25,7 +25,7 @@ read only through `eval/nceval/nndata` (no private parsers).
 A shard is one encode, as one directory:
 
 ```
-labels.json      {"format_version": 3, "codec", "candidate_slots": 6, "patch_side": 32, "tools": ["preset", ...]}
+labels.json      {"format_version": 4, "codec", "candidate_slots": 6, "patch_side": 32, "tools": ["preset", ...]}
 meta.json        provenance (written by nceval.nndata; see below)
 frame/*.npy      one row per coded frame
 sb/*.npy         one row per superblock (CTU), coding order
@@ -96,6 +96,8 @@ and its children are roots (parent -1).
 | eligible | u1 | bit s: the preset would have coded slot s |
 | plan_margin | f4 | the planner's margin: its rejected over its chosen cost estimate, at least 1 (1 where unknown, NaN below a planned leaf); the margin gates compare it with `planner.rd_split_margin` / `key_rd_margin` |
 | gates | u1 | the preset's gates' verdicts at the node, bits: 1 the margin gate lets a planned leaf try the split, 2 a planned split try the leaf, 4 the context (and residual) gate lets a planned leaf try the split, 8 the context gate lets a planned split try the leaf; a gate that is off allows |
+| has_inputs | u1 | 1 where `inputs` holds the planner's value-network inputs (0: key frames, static nodes, nodes below a planned leaf, nodes the planner did not weigh both ways) |
+| inputs | u1 [11] | the trial value network's integer inputs at the node, exactly the bytes the planner computes (`crates/nc-encoder/src/trial_inputs.rs`, `TrialInputs`): train/serve parity |
 | context | i1 [2] | the depth context (`depth_context.rs`): left/above neighbours' and co-located leaf log2 minus the node's (0 unknown; recorded only where the preset keeps the map, i.e. with `planner.rd_split_context`) |
 | cost | f4 [6] | coded J of each slot, coded in full; NaN where the slot is not a candidate |
 | ns | u8 [6] | wall time of coding each slot, ns |
@@ -107,7 +109,16 @@ The candidates are the preset's candidates plus those its gates leave out:
 the same depth window with no margin, context, residual or motion gate, and
 every legal shape where a leaf is tried. Static nodes keep the plan.
 
-#### Tools (sb/tool_cost)
+#### Medium's inter search
+
+Medium codes no inter RD partition search, so every medium job has a twin
+with `planner.rd_split=1`, `planner.rd_split_context=0` and
+`planner.rd_split_margin=0` (meta.json `job.params`; directory
+`<codec>-medium-<rate>+planner.rd_split=1+...`), whose node/ rows cover
+medium's inter frames with the gates off. Its stream is that configuration's,
+not medium's.
+
+### Tools (sb/tool_cost)
 
 Each superblock inside the picture is coded, before its real coding, once
 per tool slot as an undone trial: slot 0 exactly as the preset (its J equals

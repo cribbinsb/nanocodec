@@ -41,6 +41,8 @@ pub const SLOT_LEAF: u8 = 0;
 pub const SLOT_SPLIT: u8 = 1;
 /// No candidate (a node without a planned choice).
 pub const SLOT_NONE: u8 = u8::MAX;
+/// Inputs of the trial value network per node (`trial_inputs.rs`).
+pub const TRIAL_INPUTS: usize = crate::trial_inputs::TRIAL_INPUT_COUNT;
 /// [`NodeLabel::gates`]: the margin gate lets a planned leaf try the split.
 pub const GATE_MARGIN_DEEPEN: u8 = 1;
 /// The margin gate lets a planned split try the leaf.
@@ -214,6 +216,11 @@ pub struct NodeLabel {
     /// The depth context (`depth_context.rs`): the left/above neighbours'
     /// and the co-located leaf log2 relative to the node's.
     pub context: [i8; 2],
+    /// The trial value network's integer inputs at the node, exactly as the
+    /// planner computes them (`trial_inputs.rs`), where the planner weighed
+    /// it both ways (`None`: key frames, static nodes, nodes below a
+    /// planned leaf).
+    pub inputs: Option<[u8; TRIAL_INPUTS]>,
 }
 
 /// One frame's records.
@@ -306,6 +313,7 @@ impl Labeller {
             plan_margin: f32::NAN,
             gates: 0,
             context: [0; 2],
+            inputs: None,
         });
         self.open.push(index);
         index

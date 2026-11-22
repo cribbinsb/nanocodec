@@ -58,6 +58,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use label_dump::LabelDump;
+
 use crate::framing::IvfWriter;
 use crate::spatial_stats::SpatialTelemetry;
 use nc_av1::Av1Backend;
@@ -932,12 +934,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         })
         .transpose()?;
     let mut recon_out = ReconOutputs::create(args)?;
-    let mut labels = label_dump::LabelDump::start(
-        args.label_dump.as_deref(),
-        &args.label_tools,
-        &mut encoder,
-        label_clock_ns,
-    )?;
+    let labels = LabelDump::start(&args.label_dump, &args.label_tools, &mut encoder)?;
     let mut telemetry = SpatialTelemetry::default();
     input.look_ahead_second(&mut encoder)?;
     let mut pending = PendingChanges::new(args);
@@ -955,9 +952,6 @@ fn run<B: CodecBackend, S: FrameSink>(
             return Err(format!("input ended after {index} frames"));
         };
         let encode_us = started.elapsed().as_micros();
-        if let Some(dump) = labels.as_mut() {
-            dump.add(encoder.take_labels());
-        }
         let pts = match (&args.timestamps, timestamp) {
             (Some(times), Some(t)) => u64::try_from(t - times[0]).unwrap_or(0),
             _ => u64::from(index),
@@ -1005,21 +999,12 @@ fn run<B: CodecBackend, S: FrameSink>(
     if let Some(path) = args.filter_stats.as_deref() {
         write_filter_stats(path, encoder.filter_outcome_stats())?;
     }
-    labels.map_or(Ok(()), |dump| dump.finish(args.codec))?;
+    labels.map_or(Ok(()), |dump| dump.finish(&mut encoder, args.codec))?;
     recon_out.finish()?;
     if let Some(out) = timestamps_out {
         out.finish().map_err(|e| e.to_string())?;
     }
     sink.finish()
-}
-
-/// The label dump's clock (`--label-dump`): nanoseconds since the first
-/// call. The epoch is set once and only read after, so the clock stays a
-/// plain function the engine can hold.
-fn label_clock_ns() -> u64 {
-    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    let epoch = EPOCH.get_or_init(Instant::now);
-    u64::try_from(epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// `--filter-stats`: one JSON object per (tool, frame role) with the units

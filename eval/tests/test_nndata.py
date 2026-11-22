@@ -46,6 +46,7 @@ def write_fixture(path: Path, clip: dict | None = None) -> Path:
                       "log2": [6, 5, 5, 5, 5], "planned": [0, 255, 255, 255, 255],
                       "chosen": [0] * 5, "eligible": [3, 1, 1, 1, 1], "cost": costs,
                       "plan_margin": [1.2] + [nan] * 4, "gates": [15] * 5, "context": [[0, 0]] * 5,
+                      "has_inputs": [0] * 5, "inputs": [[0] * 11] * 5,
                       "ns": [[900, 2000, 0, 0, 0, 0]] + [[400, 0, 0, 0, 0, 0]] * 4}
     for table, columns in schema.COLUMNS.items():
         (path / table).mkdir(parents=True)

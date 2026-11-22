@@ -1214,6 +1214,14 @@ impl<B: CodecBackend> Encoder<B> {
             Planned::Below(_) => (labels::SLOT_NONE, f32::NAN),
         };
         let gates = self.gates(node, planned, rd).0;
+        let inputs = match planned {
+            Planned::Plan(_) => self
+                .plan_margins
+                .as_ref()
+                .and_then(|m| m.inputs(node))
+                .map(|inputs| inputs.0),
+            Planned::Below(_) => None,
+        };
         let context = self.depths.of(node);
         let labeller = self.labels.as_mut()?;
         let index = labeller.open_node(node, slot);
@@ -1221,6 +1229,7 @@ impl<B: CodecBackend> Encoder<B> {
         record.plan_margin = margin;
         record.gates = gates;
         record.context = [context.neighbours, context.co_located];
+        record.inputs = inputs;
         Some(index)
     }
 

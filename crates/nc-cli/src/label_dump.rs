@@ -9,14 +9,23 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use nc_encoder::labels::{
-    CANDIDATE_SLOTS, FrameLabels, LabelConfig, LabelTool, PATCH_CELLS, PATCH_SIDE,
+    CANDIDATE_SLOTS, FrameLabels, LabelConfig, LabelTool, PATCH_CELLS, PATCH_SIDE, TRIAL_INPUTS,
 };
 use nc_encoder::{Codec, CodecBackend, Encoder, ParamOverrides};
 
 /// The shard layout's version: the reader refuses any other.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 /// `.npy` format 1.0 headers are padded to a multiple of this.
 const NPY_ALIGN: usize = 64;
+
+/// The label dump's clock (`--label-dump`): nanoseconds since the first
+/// call. The epoch is set once and only read after, so the clock stays a
+/// plain function the engine can hold.
+fn clock_ns() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let epoch = EPOCH.get_or_init(std::time::Instant::now);
+    u64::try_from(epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
 
 /// Every `--label-tool` of an encode's arguments.
 pub fn tools_from_args(args: &[String]) -> Result<Vec<LabelTool>, String> {
@@ -193,6 +202,8 @@ struct NodeTable {
     plan_margin: Column<f32>,
     gates: Column<u8>,
     context: Column<i8>,
+    has_inputs: Column<u8>,
+    inputs: Column<u8>,
     cost: Column<f32>,
     ns: Column<u64>,
 }
@@ -211,16 +222,15 @@ impl LabelDump {
     /// With `--label-dump DIR`: turn the encoder's labels on (with `tools`,
     /// timed by `clock`) and gather a shard for `DIR`.
     pub fn start<B: CodecBackend>(
-        dir: Option<&Path>,
+        dir: &Option<PathBuf>,
         tools: &[LabelTool],
         encoder: &mut Encoder<B>,
-        clock: fn() -> u64,
     ) -> Result<Option<Self>, String> {
         let Some(dir) = dir else {
             return Ok(None);
         };
         encoder.enable_labels(LabelConfig {
-            clock,
+            clock: clock_ns,
             tools: tools.to_vec(),
         })?;
         let names = tools.iter().map(|t| t.name.clone()).collect();
@@ -281,6 +291,8 @@ impl LabelDump {
                 plan_margin: Column::new(SCALAR),
                 gates: Column::new(SCALAR),
                 context: Column::new(PAIR),
+                has_inputs: Column::new(SCALAR),
+                inputs: Column::new(&[TRIAL_INPUTS]),
                 cost: Column::new(SLOTS),
                 ns: Column::new(SLOTS),
             },
@@ -289,7 +301,7 @@ impl LabelDump {
 
     /// Add the frames the encoder finished. Superblock and parent indices
     /// become rows of the whole shard.
-    pub fn add(&mut self, frames: Vec<FrameLabels>) {
+    fn add(&mut self, frames: Vec<FrameLabels>) {
         for frame in frames {
             let c = frame.context;
             let index = u32::try_from(c.index).unwrap_or(u32::MAX);
@@ -327,6 +339,10 @@ impl LabelDump {
                 n.plan_margin.values.push(node.plan_margin);
                 n.gates.values.push(node.gates);
                 n.context.values.extend_from_slice(&node.context);
+                n.has_inputs.values.push(u8::from(node.inputs.is_some()));
+                n.inputs
+                    .values
+                    .extend_from_slice(&node.inputs.unwrap_or([0; TRIAL_INPUTS]));
                 n.cost.values.extend_from_slice(&node.cost);
                 n.ns.values.extend_from_slice(&node.ns);
             }
@@ -362,7 +378,14 @@ impl LabelDump {
     }
 
     /// Write the shard: every column, then `labels.json` naming the format.
-    pub fn finish(self, codec: Codec) -> Result<(), String> {
+    /// The whole shard is gathered in memory either way, so the encoder's
+    /// records are taken once, here.
+    pub fn finish<B: CodecBackend>(
+        mut self,
+        encoder: &mut Encoder<B>,
+        codec: Codec,
+    ) -> Result<(), String> {
+        self.add(encoder.take_labels());
         let codec = format!("{codec:?}").to_lowercase();
         let table = |name: &str| -> Result<PathBuf, String> {
             let dir = self.dir.join(name);
@@ -419,6 +442,8 @@ impl LabelDump {
         n.plan_margin.write(&d, "plan_margin")?;
         n.gates.write(&d, "gates")?;
         n.context.write(&d, "context")?;
+        n.has_inputs.write(&d, "has_inputs")?;
+        n.inputs.write(&d, "inputs")?;
         n.cost.write(&d, "cost")?;
         n.ns.write(&d, "ns")?;
         let path = self.dir.join("labels.json");
