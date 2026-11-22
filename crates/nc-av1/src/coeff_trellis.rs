@@ -20,8 +20,8 @@ use nc_encoder::{Candidates, CoeffRateModel, Trellis};
 
 use super::{
     BASE_EOB_SYMBOLS, BR_CDF_SIZE, COEFF_BASE_RANGE, CoeffCdfs, EOB_GROUP_START, EOB_OFFSET_BITS,
-    MAP_STRIDE, MAX_BASE_BR_RANGE, NUM_BASE_LEVELS, PlaneType, TxbContext, TypeSyntax,
-    base_context, base_eob_context, br_context, eob_group, nz_map_ctx_offset, scan,
+    MAX_BASE_BR_RANGE, NUM_BASE_LEVELS, PlaneType, TxbContext, TypeSyntax, base_context,
+    base_eob_context, br_context, eob_group, nz_map_ctx_offset, scan,
 };
 use crate::transform::TxSize;
 
@@ -113,33 +113,42 @@ const STATE_DIAGONALS: usize = 3;
 /// `diagonal` of a state in which no level is coded yet.
 const NO_DIAGONAL: u16 = u16::MAX;
 
-/// Saturated magnitudes (at `MAX_BASE_BR_RANGE`, as in `LevelMap`) of the
-/// last [`STATE_DIAGONALS`] anti-diagonals, by row. Rows run to
-/// `MAP_STRIDE` (the largest coded side plus the context reach), so
-/// neighbours past the block read zeros without a test. Diagonals after the
-/// last coded level are zero.
+/// Saturated magnitudes (at `MAX_BASE_BR_RANGE = 15`, 4 bits per row) of the
+/// last [`STATE_DIAGONALS`] anti-diagonals, packed 32 rows into one `u128`
+/// per diagonal. Shifting right by `row * 4` naturally zero-extends past row
+/// 31, avoids `MAP_STRIDE` padding, halves state copies, and replaces the
+/// 108-byte `memcmp` in `Trellis::select_survivors` with three integer
+/// comparisons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextState {
     /// Anti-diagonal (`row + col`) of the last coded level.
     diagonal: u16,
-    /// Diagonal `d` lives in slot `d % STATE_DIAGONALS`.
-    magnitudes: [[u8; MAP_STRIDE]; STATE_DIAGONALS],
+    /// Diagonal `d` lives in slot `d % STATE_DIAGONALS`; row `r` (`0..32`)
+    /// occupies bits `4 * r .. 4 * r + 4`.
+    magnitudes: [u128; STATE_DIAGONALS],
 }
+
+const _: () = assert!(MAX_BASE_BR_RANGE <= 15);
 
 impl ContextState {
     /// `(coeff_base sum, coeff_br sum)` of the coefficient at `row` on
     /// `diagonal`, as `LevelMap::base_sum` and
     /// `LevelMap::range_sum`.
+    #[inline]
     fn neighbour_sums(&self, row: usize, diagonal: usize) -> (u32, u32) {
-        let next = &self.magnitudes[(diagonal + 1) % STATE_DIAGONALS];
-        let after = &self.magnitudes[(diagonal + 2) % STATE_DIAGONALS];
+        let shift = row * 4;
+        let next = (self.magnitudes[(diagonal + 1) % STATE_DIAGONALS] >> shift) as u32;
+        let after = (self.magnitudes[(diagonal + 2) % STATE_DIAGONALS] >> shift) as u32;
         // (r, c+1), (r+1, c) on the next diagonal; (r+1, c+1) on the one
         // after; and the farther (r, c+2), (r+2, c) read by `coeff_base`.
-        let near = [next[row], next[row + 1], after[row + 1]].map(u32::from);
-        let far = [after[row], after[row + 2]].map(u32::from);
-        let cap = |m: u32| m.min(u32::from(super::BASE_CONTEXT_LEVEL_MAX));
-        let base = near.iter().chain(&far).map(|&m| cap(m)).sum();
-        let br = near.iter().sum();
+        let n0 = next & 0xF;
+        let n1 = (next >> 4) & 0xF;
+        let a0 = after & 0xF;
+        let a1 = (after >> 4) & 0xF;
+        let a2 = (after >> 8) & 0xF;
+        let cap = u32::from(super::BASE_CONTEXT_LEVEL_MAX);
+        let base = n0.min(cap) + n1.min(cap) + a0.min(cap) + a1.min(cap) + a2.min(cap);
+        let br = n0 + n1 + a1;
         (base, br)
     }
 }
@@ -239,7 +248,7 @@ impl CoeffRateModel for RateModel<'_> {
     fn initial_state(&self) -> ContextState {
         ContextState {
             diagonal: NO_DIAGONAL,
-            magnitudes: [[0; MAP_STRIDE]; STATE_DIAGONALS],
+            magnitudes: [0; STATE_DIAGONALS],
         }
     }
 
@@ -325,10 +334,12 @@ impl CoeffRateModel for RateModel<'_> {
         if usize::from(state.diagonal) != diagonal {
             // Entering a new diagonal: its slot held the one three further
             // on, which no remaining context reads.
-            slot.fill(0);
+            *slot = 0;
             state.diagonal = diagonal as u16;
         }
-        slot[row] = level.min(MAX_BASE_BR_RANGE as u32) as u8;
+        let shift = row * 4;
+        let val = u128::from(level.min(MAX_BASE_BR_RANGE as u32));
+        *slot = (*slot & !(0xF_u128 << shift)) | (val << shift);
     }
 
     fn empty_rate(&mut self) -> f32 {
