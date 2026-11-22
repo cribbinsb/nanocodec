@@ -26,7 +26,8 @@ from .validate import validate
 
 ROOT = Path.home() / "nanocodec-data/nn-data"
 MANIFEST = "manifest.json"
-VERSION_NAME = re.compile(r"^v\d+$")
+SUMMARY = "summary.json"
+VERSION_NAME = re.compile(r"^v\d+(\.\d+)?$")
 
 
 class VersionError(ValueError):
@@ -53,30 +54,49 @@ def manifest_of(root: Path) -> dict:
     return {"version": root.name, "shards": shards, "patches": patches, "sha256": digest}
 
 
-def release(run: Path, name: str, root: Path = ROOT) -> Path:
-    """A new version `name` from the kept shards of `run` (its `shards/` directory)."""
+def release(runs: list[Path], name: str, root: Path = ROOT) -> Path:
+    """A new version `name` from the kept shards of `runs` (each its `shards/`), with the
+    runs' validator summaries merged into the version's `summary.json`."""
     if not VERSION_NAME.match(name):
-        raise VersionError(f"version names are vN, not {name!r}")
+        raise VersionError(f"version names are vN or vN.M, not {name!r}")
     target = root / name
     if target.exists():
         raise VersionError(f"{target} exists: a released version is never edited; make the next one")
-    sources = shard_dirs(run / "shards")
+    sources = {}
+    for run in runs:
+        for source in shard_dirs(run / "shards"):
+            key = source.relative_to(run / "shards")
+            if key in sources:
+                raise VersionError(f"{key} is in two runs")
+            sources[key] = source
     if not sources:
-        raise VersionError(f"{run}/shards holds no shards")
-    for source in sources:
+        raise VersionError(f"no shards in {[str(r) for r in runs]}")
+    for source in sources.values():
         problems = validate(shard_io.load(source))
         if problems:
             raise VersionError(f"{source}: {problems}")
     ensure_entry_marker(root)
     staging = root / f".{name}.partial"
     shutil.rmtree(staging, ignore_errors=True)
-    for source in sources:
-        target_shard = staging / source.relative_to(run / "shards")
-        shutil.copytree(source, target_shard)
-        shard_io.store_patches(target_shard, staging / shard_io.PATCH_STORE)
+    for key, source in sorted(sources.items()):
+        shutil.copytree(source, staging / key)
+        shard_io.store_patches(staging / key, staging / shard_io.PATCH_STORE)
     (staging / MANIFEST).write_text(json.dumps(manifest_of(staging), indent=1))
+    (staging / SUMMARY).write_text(json.dumps(merged_summary(runs), indent=1))
     staging.rename(target)
     return target
+
+
+def merged_summary(runs: list[Path]) -> dict:
+    merged = {"kept": 0, "quarantine": 0, "problems": {}}
+    for run in runs:
+        path = run / SUMMARY
+        if path.exists():
+            summary = json.loads(path.read_text())
+            merged["kept"] += summary["kept"]
+            merged["quarantine"] += summary["quarantine"]
+            merged["problems"].update(summary["problems"])
+    return merged
 
 
 def verify(directory: Path) -> list[str]:

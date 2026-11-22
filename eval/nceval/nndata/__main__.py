@@ -6,6 +6,7 @@
   release   copy a run's kept shards into an immutable version with its manifest
   derive    jobs derived from a job list: a repeat (determinism, timing noise) or a lever
             toggled (label stability), on a subset of its clips
+  retry     qp-mid jobs for the qp-low jobs a run quarantined for their rate
   compare   two shards of one job: determinism, timing noise and label shift
   card      the coverage report and dataset card of a run or a version
 """
@@ -70,7 +71,7 @@ def cmd_validate(args) -> int:
 
 
 def cmd_release(args) -> int:
-    target = version.release(Path(args.run), args.version)
+    target = version.release([Path(run) for run in args.run], args.version)
     print(f"released {target}")
     return 0
 
@@ -91,6 +92,17 @@ def cmd_derive(args) -> int:
     Path(args.out).with_suffix(".inputs").write_text(
         "\n".join(sorted({str(Path.home() / j.input_file) for j in derived})) + "\n")
     print(f"{len(derived)} jobs -> {args.out}")
+    return 0
+
+
+def cmd_retry(args) -> int:
+    jobs = generate.read_jobs(Path(args.jobs))
+    summaries = [json.loads((Path(run) / "summary.json").read_text()) for run in args.runs]
+    retries = generate.rate_retries(jobs, summaries)
+    generate.write_jobs(retries, Path(args.out))
+    Path(args.out).with_suffix(".inputs").write_text(
+        "\n".join(sorted({str(Path.home() / j.input_file) for j in retries})) + "\n")
+    print(f"{len(retries)} qp-mid jobs -> {args.out}")
     return 0
 
 
@@ -138,7 +150,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("paths", nargs="+")
     p.set_defaults(handler=cmd_validate)
     p = commands.add_parser("release")
-    p.add_argument("--run", required=True, help="a run's output directory (shards/ inside)")
+    p.add_argument("--run", required=True, action="append",
+                   help="a run's output directory (shards/ inside); repeatable")
     p.add_argument("--version", required=True, help="vN")
     p.set_defaults(handler=cmd_release)
     p = commands.add_parser("derive")
@@ -151,6 +164,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tool", action="append", default=[], help="a TOOL_CATALOGUE name to label")
     p.add_argument("--out", required=True)
     p.set_defaults(handler=cmd_derive)
+    p = commands.add_parser("retry")
+    p.add_argument("--jobs", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("runs", nargs="+", help="runs whose qp-low rate quarantines get qp-mid jobs")
+    p.set_defaults(handler=cmd_retry)
     p = commands.add_parser("compare")
     p.add_argument("a")
     p.add_argument("b")

@@ -49,6 +49,10 @@ FRAMES = 30
 #: Fixed quantizers per codec (two points, low and high rate), in each codec's scale.
 QUANTIZERS = {"h264": (26, 36), "hevc": (27, 37), "vvc": (27, 37),
               "av1": (120, 200), "vp9": (120, 200), "av2": (120, 200)}
+#: The fallback low-rate point where `qp-low` codes over half the source's rate (the
+#: first v0 run: HEVC QP 27 broke the rule on 35 of 50 sources, AV1 120 on 14): a
+#: `qp-mid` job at this quantizer replaces it.
+QP_MID = {"h264": 31, "hevc": 32, "vvc": 32, "av1": 160, "vp9": 160, "av2": 160}
 #: CBR target: this share of the source bitrate, capped at CBR_BITS_PER_PIXEL.
 CBR_SOURCE_SHARE = 0.35
 CBR_BITS_PER_PIXEL = 0.06
@@ -359,3 +363,11 @@ def read_jobs(path: Path) -> list[Job]:
 
 def find_ffmpeg() -> Path:
     return find_tool("ffmpeg")
+
+
+def rate_retries(jobs: list[Job], summaries: list[dict]) -> list[Job]:
+    """`qp-mid` jobs for the `qp-low` jobs quarantined for their rate in `summaries`."""
+    over = {name for summary in summaries for name, problem in summary["problems"].items()
+            if problem.startswith("rate:")}
+    return [replace(job, rate="qp-mid", quantizer=QP_MID[job.codec])
+            for job in jobs if job.rate == "qp-low" and job.name in over]

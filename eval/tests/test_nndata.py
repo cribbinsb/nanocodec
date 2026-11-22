@@ -127,14 +127,14 @@ def test_release_is_immutable_and_verified(tmp_path):
     write_fixture(run / "shards" / "hevc-medium-qp-high" / "c1@0")
     write_fixture(run / "shards" / "hevc-slow-qp-high" / "c1@0")
     root = tmp_path / "nn-data"
-    target = version.release(run, "v0", root)
+    target = version.release([run], "v0", root)
     stored = list((target / shard_io.PATCH_STORE).iterdir())
     assert len(stored) == 1  # one source patch file for both rungs
     np.testing.assert_array_equal(nndata.load_version("v0", root)[0]["sb"]["patch"],
                                   np.full((1, 32, 32), 100, np.uint8))
     assert version.verify(target) == []
     with pytest.raises(version.VersionError, match="never edited"):
-        version.release(run, "v0", root)
+        version.release([run], "v0", root)
     assert len(nndata.load_version("v0", root)) == 2
     labels = next(target.rglob(shard_io.LABELS_FILE))
     labels.write_text(labels.read_text() + " ")
