@@ -182,6 +182,8 @@ REFERENCE_TOOL_FALLBACK = {"avm": Path("anchors/vp9-av2/bin/avmenc")}
 #: VVenC's low-delay configuration files, relative to the anchors prefix that
 #: holds bin/vvencFFapp (build_anchors.sh installs its cfg/ as share/vvenc/cfg).
 VVENC_CONFIG_DIR = Path("share/vvenc/cfg/experimental")
+#: Runs VVenC (`$@`) with the input file (`$0`) as its standard input (`-i -`).
+VVENC_STDIN_SCRIPT = 'exec "$@" <"$0"'
 #: VVenC and AVM code 8 bits here, like every encoder in the project.
 REFERENCE_BIT_DEPTH = 8
 #: NVIDIA NVENC through ffmpeg: fixed-function GPU hardware, a chart reference on the
@@ -375,8 +377,11 @@ class Family:
         num, den = fps_fraction(clip.fps)
         depth = str(REFERENCE_BIT_DEPTH)
         if self.kind == "vvenc":
-            config = self.vvenc_config
-            return [str(self.tool), "-c", str(config), "-i", str(clip.yuv),
+            # vvencFFapp opens its input file twice (to size it, then to read), and a
+            # FIFO (nceval.clipframes) serves its frames once: the second open waited
+            # forever or failed (2026-11-22). Its standard input is opened once.
+            return ["sh", "-c", VVENC_STDIN_SCRIPT, str(clip.yuv), str(self.tool),
+                    "-c", str(self.vvenc_config), "-i", "-",
                     "-s", f"{clip.width}x{clip.height}", "--FrameRate", str(num),
                     "--FrameScale", str(den), "-f", str(frames), "-q", str(qp),
                     f"--InputBitDepth={depth}", f"--OutputBitDepth={depth}",
