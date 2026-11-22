@@ -6,16 +6,14 @@
 // then cut one packet per slice (2026-11-22).
 //
 //   node conformance-runner.mjs --pkg DIR --codec C --manifest JSON --streams DIR
-//        [--ordered] [--must-pass FILE] [--only A,B] [--jobs N]
+//        [--must-pass FILE] [--only A,B] [--jobs N]
 //
 // Each 8-bit 4:2:0 progressive stream is decoded with BrowserDecoder.decode,
 // one packet per picture, taking every picture it shows (next_frame, and
 // finish at the end, where the module has them), cropped Y, Cb, Cr.
-// --ordered: the codec's browser decoder shows pictures in output order (HEVC,
-// AV1, VP9), so they must equal the reference's in order: picture by picture
-// where the manifest has per-picture MD5s, else (pictures of changing size)
-// as one whole-output MD5. Without it (H.264 and VVC show pictures in decoding
-// order) only streams with per-picture MD5s are compared, as multisets.
+// The browser decoders show pictures in output order, so they must equal the
+// reference's in order: picture by picture where the manifest has per-picture
+// MD5s, else (pictures of changing size) as one whole-output MD5.
 // Deeper streams are left out: the browser shows them shifted to 8 bits.
 // Exit status 0 when every stream matches, or with --must-pass FILE (one name
 // per line, # comments) every listed one.
@@ -63,11 +61,8 @@ if (!isMainThread) {
 }
 
 function parseArgs(argv) {
-  const args = { jobs: Math.min(8, availableParallelism()), only: '', ordered: false };
-  for (let i = 0; i < argv.length; i++) {
-    const key = argv[i].replace(/^--/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    args[key] = key === 'ordered' ? true : argv[++i];
-  }
+  const args = { jobs: Math.min(8, availableParallelism()), only: '' };
+  for (let i = 0; i < argv.length; i += 2) args[argv[i].replace(/^--/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = argv[i + 1];
   for (const key of ['pkg', 'codec', 'manifest', 'streams']) if (!args[key]) throw new Error(`--${key} is required`);
   return args;
 }
@@ -77,33 +72,28 @@ function nameList(file) {
   return new Set(readFileSync(file, 'utf8').split('\n').map(l => l.trim()).filter(n => n && !n.startsWith('#')));
 }
 
-/** The manifest entries this check can compare: 8-bit 4:2:0 progressive, per-picture MD5s unless ordered. */
-function comparable(manifest, only, ordered) {
+/** The manifest entries this check can compare: 8-bit 4:2:0 progressive. */
+function comparable(manifest, only) {
   const data = JSON.parse(readFileSync(manifest, 'utf8'));
   const names = new Set(only ? only.split(',') : []);
   return (Array.isArray(data) ? data : data.streams).filter(e =>
-    (ordered || e.frame_md5?.length) && e.chroma_format === '4:2:0' && e.bit_depth?.every(d => d === 8)
+    e.chroma_format === '4:2:0' && e.bit_depth?.every(d => d === 8)
     && (e.scan ?? 'progressive') === 'progressive' && (!names.size || names.has(e.name)));
 }
 
 /** Why the shown pictures are not the reference's, or null when they are. */
-function mismatch(entry, { md5s, whole, error }, ordered) {
+function mismatch(entry, { md5s, whole, error }) {
   const want = entry.frame_md5?.length ? entry.frame_md5 : null;
   if (error) return `${error} after ${md5s.length}${want ? ` of ${want.length}` : ''} pictures`;
   if (!want) return whole === entry.md5 ? null : `the ${md5s.length} pictures differ from the reference's output`;
   if (md5s.length !== want.length) return `${md5s.length} pictures, the reference has ${want.length}`;
-  if (ordered) {
-    const first = md5s.findIndex((m, i) => m !== want[i]);
-    return first < 0 ? null : `picture ${first} (output order) differs from the reference`;
-  }
-  const sorted = [...want].sort(), got = [...md5s].sort();
-  const wrong = got.filter((m, i) => m !== sorted[i]).length;
-  return wrong ? `${wrong} pictures differ from the reference` : null;
+  const first = md5s.findIndex((m, i) => m !== want[i]);
+  return first < 0 ? null : `picture ${first} (output order) differs from the reference`;
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const entries = comparable(args.manifest, args.only, args.ordered);
+  const entries = comparable(args.manifest, args.only);
   const mustPass = args.mustPass ? nameList(args.mustPass) : null;
   const results = new Map();
   const queue = [...entries];
@@ -116,7 +106,7 @@ async function main() {
       if (!entry) { worker.terminate(); resolve(); return; }
       worker.postMessage(path.join(args.streams, entry.bitstream));
     };
-    worker.on('message', result => { results.set(entry.name, mismatch(entry, result, args.ordered)); next(); });
+    worker.on('message', result => { results.set(entry.name, mismatch(entry, result)); next(); });
     worker.on('error', error => { results.set(entry.name, `worker: ${error}`); resolve(); });
     next();
   })));

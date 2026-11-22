@@ -913,7 +913,7 @@ impl BrowserDecoder {
     }
 
     /// Show the next picture the decoder has output but not shown yet
-    /// (H.264, HEVC and VVC output in output order, so one packet of a
+    /// (H.264, HEVC and VVC show in output order, so one packet of a
     /// stream that reorders can output several pictures, and
     /// [`Self::finish`] outputs the last ones); `false` when there is none,
     /// as for the other codecs, which show one picture per packet.
@@ -921,8 +921,10 @@ impl BrowserDecoder {
     /// A deep picture without an even 4:2:0 window.
     pub fn next_frame(&mut self) -> Result<bool, JsValue> {
         let shown = match &mut self.inner {
+            DecoderKind::H264(d) => d.next_shown(),
             DecoderKind::Hevc(d) => d.next_shown(),
-            _ => false,
+            DecoderKind::Vvc(d) => d.next_shown(),
+            DecoderKind::Av1(_) | DecoderKind::Vp9(_) | DecoderKind::Av2(_) => false,
         };
         self.present(Ok(shown)).map_err(|e| js_error(e.to_string()))
     }
@@ -933,8 +935,13 @@ impl BrowserDecoder {
     /// As [`Self::decode`] for the last picture.
     pub fn finish(&mut self) -> Result<(), JsValue> {
         let result = match &mut self.inner {
+            DecoderKind::H264(d) => {
+                d.flush();
+                Ok(())
+            }
             DecoderKind::Hevc(d) => d.flush(),
-            _ => Ok(()),
+            DecoderKind::Vvc(d) => d.flush(),
+            DecoderKind::Av1(_) | DecoderKind::Vp9(_) | DecoderKind::Av2(_) => Ok(()),
         };
         result.map_err(|e| js_error(e.to_string()))
     }
@@ -948,14 +955,18 @@ impl BrowserDecoder {
             ));
         }
         let shown = match &mut self.inner {
-            DecoderKind::H264(d) => d.decode_shown_any_depth(packet).map(|()| true),
+            DecoderKind::H264(d) => d
+                .decode_shown_any_depth(packet)
+                .map(|()| d.shown().is_some() || d.shown_high().is_some()),
             DecoderKind::Hevc(d) => d
                 .decode_shown_any_depth(packet)
                 .map(|()| d.shown().is_some() || d.shown_high().is_some()),
             DecoderKind::Av1(d) => d.decode_any_depth(packet),
             DecoderKind::Vp9(d) => d.decode_and_show_any_depth(packet),
             DecoderKind::Av2(d) => d.decode_unit(packet).map(|()| d.next_output()),
-            DecoderKind::Vvc(d) => d.decode_shown_any_depth(packet).map(|()| true),
+            DecoderKind::Vvc(d) => d
+                .decode_shown_any_depth(packet)
+                .map(|()| d.shown().is_some() || d.shown_high().is_some()),
         };
         self.present(shown).map(|_| ())
     }

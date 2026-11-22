@@ -19,10 +19,10 @@ RUNNER=$REPO/tools/web/conformance-runner.mjs
 status=0
 for pkg in "$REPO/web/pkg" "$REPO/web/pkg/relaxed"; do
     for suite in "h264 h264_conformance.json --must-pass $REPO/tools/ci/h264_conformance_passing.txt" \
-                 "hevc hevc_conformance_v1.json --ordered" \
+                 "hevc hevc_conformance_v1.json" \
                  "vvc vvc_conformance_v1.json" \
-                 "av1 av1_conformance_libaom.json --ordered" \
-                 "vp9 vp9_conformance_libvpx.json --ordered"; do
+                 "av1 av1_conformance_libaom.json" \
+                 "vp9 vp9_conformance_libvpx.json"; do
         read -r codec manifest extra <<< "$suite"
         if [[ ! -d $DATA/$codec/streams ]]; then
             echo "skipped $codec: no corpus in $DATA/$codec/streams" >&2

@@ -470,17 +470,17 @@ test); "Match nanocodec to this stream" applies them (the button was "Match this
 - **Official corpora in WASM** (2026-11-22). `tools/ci/wasm_conformance.sh` (in
   `browser_smoke.sh`, about a minute on the build box) runs the 8-bit 4:2:0 streams of
   the H.264, HEVC, VVC, AV1 and VP9 conformance corpora through `BrowserDecoder` in both
-  builds, split by `tools/web/packets.mjs`, against the manifests' MD5s: HEVC, AV1 and
-  VP9 in output order (per picture, or whole output for pictures of changing size),
-  H.264 and VVC as multisets (their browser path shows pictures in decoding order).
-  All match (H.264: its native must-pass list). Fixed on the way: the splitter cut one
+  builds, split by `tools/web/packets.mjs`, against the manifests' MD5s in output order
+  (per picture, or whole output for pictures of changing size). All match (H.264: its
+  native must-pass list). Fixed on the way: the splitter cut one
   packet per slice (HEVC `DELTAQP_B_SONY_3`); HEVC's `decode_shown` showed every decoded
   picture in decoding order, now the C.5.2 output (PicOutputFlag, NoOutputOfPriorPics,
   reordering; a packet that outputs nothing, such as a skipped RASL picture, shows
   nothing and is no error; `next_frame`/`finish` drain several); VP9 odd frame sizes
   were refused (the shown view needed even sizes); the HEVC manifest split
-  `VPSSPSPPS_A_MainConcept_1` (six sizes) into 72 pieces of the first. Open: H.264 and
-  VVC still show in decoding order, wrong for a foreign stream that reorders.
+  `VPSSPSPPS_A_MainConcept_1` (six sizes) into 72 pieces of the first; H.264 and VVC
+  (general streams) showed in decoding order too, now output order like HEVC, with
+  H.264 `pic_order_cnt_type` 2 and no VUI reorder limit output at once (§8.2.1.3).
 - **Source frames** (since 2026-11-13, wasm-perf4). The generator codes ffmpeg's decoded
   yuv420p planes of the hosted mp4, sampled on the 30 Hz tick grid, unchanged at the file's
   size and otherwise placed in the view exactly as the page's `SourceFrame` does
