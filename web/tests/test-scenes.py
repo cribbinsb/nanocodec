@@ -5,7 +5,8 @@ In headless Chromium, each scene in SCENES is drawn at 1280x720 for TICKS source
 ticks, twice: the two drawings must be byte-identical (an exact source), each
 scene's frames must differ from every other scene's as a set, and a moving scene's from
 tick to tick. A drawing must take under MAX_DRAW_MS once the scene is set up (the page draws one per tick).
-The waving hand holds still frame-identical, leaves the bare room behind, and covers
+The waving hand's room is the CC0 photograph, decoded to the committed pixel hash
+and placed unchanged at its own size; the hand holds still frame-identical, leaves the bare room behind, and covers
 about 15-30 % of the picture mid-wave. Then the page opened with `?views=live&scene=ID` runs on that scene (the source
 line names it), the scene picker switches to another, and the debug report names
 the scene and its parameters.
@@ -28,7 +29,8 @@ TICKS = (0, 1, 45, 121, 240)
 MAX_DRAW_MS = 12
 LINKED, PICKED = 'zone-plate', 'cuts-fades'
 DRAW = '''async ticks => {
-  const { SCENES, drawScene } = await import('./scene.js');
+  const { SCENES, drawScene, prepareScene } = await import('./scene.js');
+  for (const { id } of SCENES) await prepareScene(id);
   const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const digest = async () => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', ctx.getImageData(0, 0, 1280, 720).data)))
@@ -48,18 +50,24 @@ DRAW = '''async ticks => {
 
 # The waving hand (scene.js HAND, 10 s cycle): still from 5 to 7.5 s, out of frame from 8.5 to 9.5 s.
 HAND_HOLD_TICKS, HAND_OUT_TICKS, HAND_WAVE_TICK = (155, 190, 220), (258, 270, 282), 37
+# The decoded RGBA pixels of web/scenes/room-photo-1280x720.png (tools/web/make-scene-photo.py).
+PHOTO_PIXELS_SHA256 = 'ba53996367c221e999c96a4bd12e08469a1121e54517aac78c91147f0bf54ff4'
 # The share of the picture the hand covers mid-wave (the owner asked for about 15-30 %).
 HAND_COVER = (.12, .35)
 PHASES = '''async ([hold, out, wave]) => {
-  const { drawScene } = await import('./scene.js');
+  const { SCENES, drawScene, prepareScene } = await import('./scene.js');
+  await prepareScene('waving-hand');
+  const hand = SCENES.find(scene => scene.id === 'waving-hand');
   const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const hex = async data => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), b => b.toString(16).padStart(2, '0')).join('');
   const pixels = tick => { drawScene(ctx, 1280, 720, tick / 30, 'waving-hand'); return ctx.getImageData(0, 0, 1280, 720).data; };
   const key = data => { let h = 0; for (let i = 0; i < data.length; i += 7) h = (Math.imul(h, 31) + data[i]) | 0; return h; };
   const room = pixels(out[0]), moving = pixels(wave);
   let covered = 0;
   for (let i = 0; i < room.length; i += 4) if (room[i] !== moving[i] || room[i + 1] !== moving[i + 1] || room[i + 2] !== moving[i + 2]) covered++;
-  return { hold: hold.map(t => key(pixels(t))), out: out.map(t => key(pixels(t))), room: key(room), cover: covered / (1280 * 720) };
+  return { hold: hold.map(t => key(pixels(t))), out: out.map(t => key(pixels(t))), room: key(room), cover: covered / (1280 * 720),
+    background: hand.background(), roomSha256: await hex(room), photoSha256: hand.params.photoPixelsSha256, version: hand.params.version };
 }'''
 
 
@@ -93,6 +101,10 @@ def main():
             assert phases['hold'][0] != phases['out'][0], 'the hand never left'
             assert phases['out'][0] == phases['room'], 'the hand left something behind'
             assert HAND_COVER[0] < phases['cover'] < HAND_COVER[1], phases['cover']
+            # The room is the photograph, decoded and placed bit-exactly: at its own size the
+            # empty frame is the committed picture.
+            assert phases['background'] == 'photo', phases['background']
+            assert phases['roomSha256'] == phases['photoSha256'] == PHOTO_PIXELS_SHA256 and phases['version'] == 2, phases
             # The linked scene runs, and the picker switches scenes.
             page.wait_for_function("[...document.querySelectorAll('.frame-badge')].every(b => b.dataset.tick !== undefined)", timeout=120000)
             assert page.locator('[data-source="scene"]').get_attribute('aria-pressed') == 'true'

@@ -124,7 +124,18 @@ still scene with sensor noise, scrolling text, pan/zoom/rotation, cuts/flash/fad
 movers, hand waving at a webcam (owner, 2026-11-22: a large arm and hand, 15-30 % of the
 picture, waves with eased swings and faint motion blur before a cached still room, holds still,
 leaves, stays out and returns on a 10 s cycle: occlusion, uncovered background, the return to
-still), still scene with one mover; each option's tooltip says what it stresses. The debug
+still), still scene with one mover; each option's tooltip says what it stresses.
+The waving hand's room is a CC0 photograph since version 2 (owner, 2026-11-22):
+`web/scenes/room-photo-1280x720.png` (1.43 MB, `tools/web/make-scene-photo.py`, ATTRIBUTION.md),
+loaded only when the scene is chosen (`prepareScene`, awaited by exact-source.js before the
+first frame). It stays exact: a PNG with no colour chunks, decoded with
+`createImageBitmap(..., {colorSpaceConversion: 'none', premultiplyAlpha: 'none'})`, its file and
+its decoded RGBA pixels checked against committed SHA-256s (`sceneParams.photoFileSha256`,
+`photoPixelsSha256`), then resampled per size by scene.js's integer bilinear `resamplePhoto`
+(8-bit fractions, pixel centres; identity at 1280x720), never the canvas scaler. If the load or
+a hash check fails, the scene draws the version-1 room and the debug report's
+`sceneBackground` says why. Native renders must use the same PNG, the same resampler and
+scene version 2. The debug
 report's source names the scene and its constants (`scene`, `sceneParams`); a browser-drawn
 scene is still not replayed natively (canvas output is the browser's). Test:
 `web/tests/test-scenes.py` (two drawings of each tick byte-identical, scenes distinct, a draw
