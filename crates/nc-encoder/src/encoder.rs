@@ -1042,6 +1042,12 @@ impl<B: CodecBackend> Encoder<B> {
         self.quantizer_steps[quantizer] * self.backend.rate_model().sample_step_scale
     }
 
+    /// The key interval feature of key-frame settings (`key_interval.rs`).
+    fn key_ln_interval(&self) -> f64 {
+        let fps = f64::from(self.config.frame_rate.num) / f64::from(self.config.frame_rate.den);
+        crate::key_interval::ln_interval(self.key_period(), fps)
+    }
+
     /// Frames between scheduled key frames (effectively never with intra
     /// refresh, whose sweeps replace them).
     fn key_period(&self) -> u64 {

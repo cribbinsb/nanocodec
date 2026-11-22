@@ -703,9 +703,8 @@ pub(crate) struct RateController {
     key_cap_gop: f64,
     /// `rate.key_level_mean`: share of `level_mean_offset` a key takes.
     key_level_mean: f64,
-    /// `rate.key_level_finer`: QP units a key's quality requirement is
-    /// finer than the inter level.
-    key_level_finer: f64,
+    /// `rate.key_level_finer` and its key-interval term.
+    key_finer: KeyFiner,
     /// `rate.key_quality_match`: share of `quality_matched_ratio` a key takes.
     key_quality_match: f64,
     /// Step of the last key frame coded (`quality_matched_ratio`).
@@ -866,7 +865,7 @@ impl RateController {
             key_cap_buffer: f64::from(params.key_cap_buffer),
             key_cap_gop: f64::from(params.key_cap_gop),
             key_level_mean: f64::from(params.key_level_mean),
-            key_level_finer: f64::from(params.key_level_finer),
+            key_finer: KeyFiner::of(params),
             key_quality_match: f64::from(params.key_quality_match),
             last_key_step: None,
             key_reserve: f64::from(params.key_reserve),
@@ -1492,7 +1491,7 @@ impl RateController {
         let level_step = self.steps[level as usize]
             * step_ratio(
                 self.key_level_mean * self.last_level_mean_offset + reuse_offset
-                    - self.key_level_finer,
+                    - self.key_finer.at(u64::from(self.period), self.fps),
             );
         Some(
             level_step
@@ -2671,6 +2670,33 @@ pub(crate) fn quantizer_for_step(steps: &[f64], bounds: (u32, u32), step: f64) -
     (bounds.0..=bounds.1)
         .find(|&q| steps[q as usize] >= step)
         .unwrap_or(bounds.1)
+}
+
+/// QP units a key's quality requirement is finer than the inter level
+/// (`rate.key_level_finer`), plus its change per unit of the key interval
+/// feature (`rate.key_level_finer_ln_interval`, `key_interval.rs`; 0: the
+/// constant offset).
+#[derive(Debug, Clone, Copy)]
+struct KeyFiner {
+    constant: f64,
+    per_ln_interval: f64,
+}
+
+impl KeyFiner {
+    fn of(params: &RateParams) -> Self {
+        Self {
+            constant: f64::from(params.key_level_finer),
+            per_ln_interval: f64::from(params.key_level_finer_ln_interval),
+        }
+    }
+
+    /// The offset for a key period of `period` frames at `fps`.
+    fn at(self, period: u64, fps: f64) -> f64 {
+        if self.per_ln_interval == 0.0 {
+            return self.constant;
+        }
+        self.constant + self.per_ln_interval * crate::key_interval::ln_interval(period, fps)
+    }
 }
 
 #[cfg(test)]

@@ -526,6 +526,10 @@ param_group! {
             "with the key-frame RD partition search on, a planned key node is also coded the other way only where the key plan's cost of that alternative is below this multiple of its choice's (0: everywhere): lower is faster, searches only the nodes the transform estimate nearly tied",
         key_rd_merge_margin: 0.0, [0.0, 4.0],
             "with the key-frame RD partition search on, the margin gate's value for planned splits trying the leaf (0: `planner.key_rd_margin` for both directions): a plan that over-splits can search its merges wider than its splits",
+        /// The key margins as a function of the key interval
+        /// (`key_interval.rs`): 0 is the constant margins.
+        key_rd_margin_ln_interval: 0.0, [-2.0, 2.0],
+            "with the key RD search's margin gate on (`key_rd_margin` above 0), added to its margins per unit of ln(key period / 300 frames): positive searches more nodes on long GOPs, fewer on short ones (0: constant)",
         /// The fitted key-trial gate (`trial_gate.rs`): replaces the margin
         /// thresholds above where set. Measured in
         /// docs/analysis/learned-decisions-2026-11-22.md.
@@ -1136,6 +1140,10 @@ param_group! {
         // keeps its quantizer and banks nothing.
         key_level_finer: 0.0, [0.0, 6.0],
             "rate control: QP units finer than the quality requirement (the inter level) a key with an inter level is planned at; the buffers still bound it (0 = off): higher invests more in the periodic keys later frames inherit",
+        /// `key_level_finer` as a function of the key interval
+        /// (`key_interval.rs`): 0 is the constant offset.
+        key_level_finer_ln_interval: 0.0, [-4.0, 4.0],
+            "rate control: added to `rate.key_level_finer` per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s): positive invests more in keys that more frames predict from (0: constant)",
         // The key's room is the physical buffer's, so the run-up keeps it
         // rather than the key borrowing: AV1 Fast base-only on
         // `pool_external_meva_admin_720p_536p` (194k, keys every 300) lost
