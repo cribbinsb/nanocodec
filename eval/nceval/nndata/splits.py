@@ -22,6 +22,7 @@ from collections.abc import Iterable
 from ..clips import load_clipset
 from ..config import load_paths
 from ..pool import SEALED_FAMILIES, SEALED_SETS, SEALED_SPLIT, family_key
+from .shard import Shard
 
 #: Datasets that are catalogues of unrelated sequences: grouped per source family.
 CATALOGUES = ("xiph", "svt", "pristine", "uvg_vcm", "video", "raw_movies")
@@ -120,3 +121,11 @@ def check_split(clips: Iterable[dict], sides: dict[str, str]) -> None:
         crossed = sorted(k for k, s in seen.items() if len(s) > 1)
         if crossed:
             raise LeakageError(f"{key} on both sides: {crossed[:5]}")
+
+
+def split_of(shards: list[Shard], seed: str) -> dict[str, str]:
+    """Clip name -> TRAIN / HELD_OUT by whole source groups (module docs)."""
+    clips = [s.meta["job"]["clip_meta"] for s in shards]
+    sides = split(clips, seed)
+    check_split(clips, sides)
+    return sides

@@ -22,7 +22,7 @@ import shutil
 from pathlib import Path
 
 from ..retention import ensure_entry_marker
-from . import shard as shard_io
+from .shard import LABELS_FILE, PATCH_STORE, store_patches, unstore_patches, load as load_shard
 from .validate import validate
 
 ROOT = Path.home() / "nanocodec-data/nn-data"
@@ -40,7 +40,7 @@ def _sha256(path: Path) -> str:
 
 
 def shard_dirs(root: Path) -> list[Path]:
-    return sorted(p.parent for p in root.rglob(shard_io.LABELS_FILE))
+    return sorted(p.parent for p in root.rglob(LABELS_FILE))
 
 
 def shard_hashes(directory: Path) -> dict[str, str]:
@@ -50,7 +50,7 @@ def shard_hashes(directory: Path) -> dict[str, str]:
 def manifest_of(root: Path) -> dict:
     shards = {str(d.relative_to(root)): shard_hashes(d) for d in shard_dirs(root)}
     patches = {str(f.relative_to(root)): _sha256(f)
-               for f in sorted(root.rglob(f"{shard_io.PATCH_STORE}/*")) if f.is_file()}
+               for f in sorted(root.rglob(f"{PATCH_STORE}/*")) if f.is_file()}
     digest = hashlib.sha256(json.dumps([shards, patches], sort_keys=True).encode()).hexdigest()
     return {"version": root.name, "shards": shards, "patches": patches, "sha256": digest}
 
@@ -58,12 +58,12 @@ def manifest_of(root: Path) -> dict:
 def _release_clip(moves: list[tuple[Path, Path]], store: Path) -> str:
     """Validate and move one clip's shards and store their patches; a problem as text."""
     for source, target in moves:
-        problems = validate(shard_io.load(source))
+        problems = validate(load_shard(source))
         if problems:
             return f"{source}: {problems}"
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(source, target)
-        shard_io.store_patches(target, store)
+        store_patches(target, store)
     return ""
 
 
@@ -101,7 +101,7 @@ def release(runs: list[Path], name: str, root: Path = ROOT, part: bool = False,
         by_clip.setdefault(key.name, []).append((source, staging / key))
     with concurrent.futures.ProcessPoolExecutor(workers) as pool:
         for problems in pool.map(_release_clip, by_clip.values(),
-                                 [staging / shard_io.PATCH_STORE] * len(by_clip)):
+                                 [staging / PATCH_STORE] * len(by_clip)):
             if problems:
                 raise VersionError(problems)
     (staging / MANIFEST).write_text(json.dumps(manifest_of(staging), indent=1))
@@ -149,7 +149,7 @@ def unstage(staging: Path, run: Path) -> int:
     (patches inline again); returns how many."""
     moved = shard_dirs(staging)
     for shard_dir in moved:
-        shard_io.unstore_patches(shard_dir)
+        unstore_patches(shard_dir)
         target = run / "shards" / shard_dir.relative_to(staging)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(shard_dir, target)

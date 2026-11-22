@@ -38,7 +38,7 @@ from pathlib import Path
 
 from ..clips import Clip
 from ..config import find_tool
-from . import shard as shard_io
+from .shard import META_FILE, PACKED_FILE, ShardError, pack, load as load_shard
 from .validate import validate
 
 MAX_SOURCE_FRACTION = 0.5
@@ -306,13 +306,13 @@ def run_job(job: Job, binary: Path, provenance: dict, out: Path,
         meta = {"schema": 1, **provenance, "job": asdict(job), "stream_identical": identical,
                 "stream_kbps": excerpt_kbps, "long_run_kbps": kbps,
                 "stream_bytes": plain.stat().st_size}
-        (shard_dir / shard_io.META_FILE).write_text(json.dumps(meta, indent=1))
+        (shard_dir / META_FILE).write_text(json.dumps(meta, indent=1))
         if not identical:
             problems.append("stream: the dump's stream differs from the plain encode's")
         if kbps > MAX_SOURCE_FRACTION * job.clip_meta["source_kbps"]:
             problems.append(f"rate: {kbps:.0f} kbps (long run) is over half the source's "
                             f"{job.clip_meta['source_kbps']:.0f}")
-        problems += validate(shard_io.load(shard_dir))
+        problems += validate(load_shard(shard_dir))
     except Exception as error:  # noqa: BLE001 - every failure quarantines the job, with its cause
         problems.append(f"error: {error!r}\n{traceback.format_exc(limit=3)}")
     target = out / (QUARANTINE if problems else "shards") / job.name
@@ -325,7 +325,7 @@ def run_job(job: Job, binary: Path, provenance: dict, out: Path,
     if problems:
         (target / "reason.json").write_text(json.dumps({"job": asdict(job), "problems": problems}, indent=1))
     else:
-        shard_io.pack(target)
+        pack(target)
     shutil.rmtree(work, ignore_errors=True)
     return ("quarantine" if problems else "kept"), problems
 
@@ -340,16 +340,16 @@ def finished(job: Job, out: Path) -> bool:
     if not kept.exists():
         return False
     try:
-        shard_io.load(kept)
+        load_shard(kept)
         return True
-    except (shard_io.ShardError, OSError, ValueError, zipfile.BadZipFile):
+    except (ShardError, OSError, ValueError, zipfile.BadZipFile):
         shutil.rmtree(kept)
         return False
 
 
 def tally(out: Path) -> dict:
     """Kept and quarantined shards of `out` and each quarantine's first problem."""
-    kept = len(list((out / "shards").glob("*/*/" + shard_io.PACKED_FILE)))
+    kept = len(list((out / "shards").glob("*/*/" + PACKED_FILE)))
     problems = {}
     for reason in sorted((out / QUARANTINE).glob("*/*/reason.json")):
         name = str(reason.parent.relative_to(out / QUARANTINE))

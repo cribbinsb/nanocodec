@@ -19,7 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
-from . import easy_rows, split_of
+from .balance import easy_rows
+from .splits import split_of
 from .shard import load as load_shard
 from .schema import SLOTS
 from .shard import Shard
