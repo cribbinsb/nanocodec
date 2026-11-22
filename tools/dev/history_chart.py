@@ -21,7 +21,12 @@ they were written (nanocodec.RUNG_RENAMES), so each series stays one ladder posi
           fresh chart measures the slice's ladder) are neither encoded nor scored again.
   time    the new frame's x86 fps: the plain release build (--binary, the kind every frame
           was timed as) on the chart's timing plan, as chart_refresh's time-x86 does
-          (TIMING_SESSIONS c8a.large sessions, one repeat).
+          (TIMING_SESSIONS c8a.large sessions, one repeat). With --baseline PLAIN (the
+          previous frame's commit built the same way), each point is timed paired with
+          that build on the same core (aws_timing.py --baseline-binary), and the frame's
+          fps is the previous frame's times this build's speed over the baseline's: the
+          day-to-day change is the code's alone, not the sessions' or the builds' (owner,
+          2026-11-22, after a 6-11 % frame-to-frame drop was two thirds code).
   report  the stored frames plus the new one into web/results/data/history.json and
           docs/results/history-<last day>/ (history.json, README.md); `--out DIR` writes a
           scratch copy instead; also regenerates the screens' front slopes (nceval.front_k,
@@ -59,6 +64,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from aws_timing import BASELINE_SUFFIX  # noqa: E402
 from nceval import chart, front_k  # noqa: E402
 from nceval.cbr import Family  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
@@ -225,10 +231,11 @@ def time_cmd(args: argparse.Namespace) -> None:
         out = timing_out(args.commit, index)
         if not part or (out / "summary.json").is_file():
             continue
+        baseline = ["--baseline-binary", str(args.baseline)] if args.baseline else []
         command = [sys.executable, str(REPO / "tools/dev/aws_timing.py"), "--points",
                    ",".join(part), "--binary", str(args.binary), "--plan", str(args.plan),
                    "--repeats", "1", "--purpose", "history-timing", "--budget", "1",
-                   "--out", str(out)] + (["--dry-run"] if args.dry_run else [])
+                   "--out", str(out), *baseline] + (["--dry-run"] if args.dry_run else [])
         TIMING_DIR.mkdir(parents=True, exist_ok=True)
         log = (TIMING_DIR / f"x86-{args.commit}-{index + 1}.log").open("w")
         sessions.append((subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT), log))
@@ -237,13 +244,21 @@ def time_cmd(args: argparse.Namespace) -> None:
         raise SystemExit(f"{len(failed)} timing sessions failed: see {TIMING_DIR}/x86-{args.commit}-*.log")
 
 
-def timed_fps(commit: str, family: str, anchor_ms: dict[str, float]) -> float | None:
+def timed_fps(commit: str, family: str, anchor_ms: dict[str, float],
+              previous_fps: float | None = None) -> float | None:
     """The chart's x86 fps of `family` at `commit` (`time`): the median over its repeats of
     the time ratio to x264 medium in the same session, times x264 medium's stored time per
-    clip (`anchor_ms`, as every stored frame's), as the chart."""
+    clip (`anchor_ms`, as every stored frame's), as the chart. Timed paired with the
+    previous frame's build (`time --baseline`), it is `previous_fps` over the median of
+    this build's time over the baseline's."""
     for index in range(TIMING_SESSIONS):
         summary = timing_out(commit, index) / "summary.json"
-        entry = json.loads(summary.read_text()).get(family) if summary.is_file() else None
+        rows = json.loads(summary.read_text()) if summary.is_file() else {}
+        paired = rows.get(f"{family}{BASELINE_SUFFIX}") or {}
+        over_base = [v for k, v in paired.items() if re.fullmatch(r"repeat-\d+-over-base", k)]
+        if over_base and previous_fps:
+            return previous_fps / statistics.median(over_base)
+        entry = rows.get(family)
         ratios = [v["ratio_x264_medium"] for k, v in (entry or {}).items()
                   if re.fullmatch(r"repeat-\d+", k)]
         if ratios:
@@ -468,12 +483,15 @@ def new_day(record: dict, args: argparse.Namespace) -> dict:
     families = record_families(args.record)
     anchor_ms = record["timing"]["x264_medium_ms_per_frame"]
     values = {}
+    previous = [d for d in record["days"] if d["date"] < args.day]
+    last = previous[-1]["values"] if previous else {}
     for point in frame_quality(record, families):
-        fps = timed_fps(args.commit, point.family, anchor_ms)
-        values[point.family.removeprefix("nanocodec-")] = {**bd_values(point),
+        short = point.family.removeprefix("nanocodec-")
+        fps = timed_fps(args.commit, point.family, anchor_ms,
+                        (last.get(short) or {}).get("fps_x86"))
+        values[short] = {**bd_values(point),
                                                            "fps_x86": rounded(fps)}
     captions = json.loads(CAPTIONS.read_text()) if CAPTIONS.is_file() else {}
-    previous = [d for d in record["days"] if d["date"] < args.day]
     since = FIRST_COMMIT_DAY if not previous else day_after(previous[-1]["date"])
     day = {"date": args.day, "commit": args.commit, "values": values,
            "caption": captions.get(args.day, []), "activity": activity(args.day, args.commit, since)}
@@ -759,6 +777,9 @@ def main() -> None:
         p.add_argument("--day", required=name in ("report", "add-day"), help="the frame's date")
         p.add_argument("--binary", type=Path, required=name in ("time", "add-day"),
                        help="the commit's plain release build (timed)")
+        p.add_argument("--baseline", type=Path,
+                       help="the previous frame's commit as a plain release build, built the "
+                            "same way as --binary: fps timed paired with it (see `time`)")
         p.add_argument("--plan", type=Path, default=TIMING_PLAN,
                        help="the chart's timing plan, scanned at the frame's build (default: "
                             "this tree's; a release's charts tree before it lands)")
