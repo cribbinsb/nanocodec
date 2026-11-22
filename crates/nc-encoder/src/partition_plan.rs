@@ -136,6 +136,7 @@ use nc_dsp::{Dsp, Variance};
 use crate::backend::CodecBackend;
 use crate::decision::{Measurer, is_square_leaf, is_static, leaf_area, n_variance, refined_vector};
 use crate::encoder::{MAX_TILING_SQUARES, search_vector, search_vectors};
+use crate::flip_guide::{self, FlipTree};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::noise_skip::NoiseMap;
 use crate::params::PlannerParams;
@@ -275,6 +276,11 @@ impl NodeMargins {
             estimates: [0.0; MARGIN_NODES],
             costs: record_inputs.then(|| Box::new([None; MARGIN_NODES])),
         }
+    }
+
+    /// The superblock the margins are of.
+    pub fn superblock(&self) -> Block {
+        Block::square(self.sb_x, self.sb_y, self.sb_log2)
     }
 
     /// The slot of square `node` of the superblock, if deep enough to hold.
@@ -516,6 +522,52 @@ impl<B: CodecBackend> Planner<'_, B> {
         }
     }
 
+    /// Whether `node` is coded as its leaf, its biased `leaf` cost weighed
+    /// against its `split` cost (the margin noted, with `recorded` evidence
+    /// the trial inputs too), unless the flip guide overturns that.
+    fn leaf_wins(
+        &self,
+        node: &Block,
+        (leaf, split): (f32, f32),
+        (guide, evidence, recorded): (
+            Option<&FlipTree>,
+            Option<&SplitEvidence>,
+            Option<&SplitEvidence>,
+        ),
+    ) -> bool {
+        let planned_leaf = leaf <= split;
+        let decided = if planned_leaf {
+            (leaf, split)
+        } else {
+            (split, leaf)
+        };
+        self.note_margin(node, decided, !planned_leaf, recorded);
+        planned_leaf != self.guide_flips(guide, node, evidence, decided, !planned_leaf)
+    }
+
+    /// Whether the flip guide (`planner.flip_tree`) overturns the planner's
+    /// choice at `node`, decided at `chosen` against `rejected` (the costs its
+    /// margin is taken from; `planned_split`: the split was chosen). Nodes
+    /// without the planner's evidence keep its choice.
+    fn guide_flips(
+        &self,
+        guide: Option<&FlipTree>,
+        node: &Block,
+        evidence: Option<&SplitEvidence>,
+        (chosen, rejected): (f32, f32),
+        planned_split: bool,
+    ) -> bool {
+        let (Some(guide), Some(evidence)) = (guide, evidence) else {
+            return false;
+        };
+        let Some(sb) = self.margins.borrow().as_ref().map(NodeMargins::superblock) else {
+            return false;
+        };
+        let margin = (rejected / chosen.max(f32::MIN_POSITIVE)).max(1.0);
+        let inputs = TrialInputs::new(evidence, margin, planned_split);
+        flip_guide::flips(guide, &inputs, (node, &sb), self.backend.lambda())
+    }
+
     /// (cost, partition) of the cheapest way to code `node`.
     /// `known` holds statistics of `node` its parent already measured.
     fn plan_node(&self, node: Block, limits: Limits, known: Known) -> (f32, Partition) {
@@ -559,8 +611,9 @@ impl<B: CodecBackend> Planner<'_, B> {
         }
         let leaf_cost = leaf.map(|(cost, _)| cost);
         let selects = self.params.split_selector >= 0.5;
+        let guide = flip_guide::tree(self.params.flip_tree);
         let evidence = match &leaf {
-            Some((_, stats)) if selects || self.record_inputs => {
+            Some((_, stats)) if selects || self.record_inputs || guide.is_some() => {
                 Some(self.split_evidence(&node, stats, &children_known))
             }
             _ => None,
@@ -576,6 +629,8 @@ impl<B: CodecBackend> Planner<'_, B> {
         let mut split_cost =
             lambda * self.params.split_rate_factor * self.backend.partition_bits(&node, true);
         let mut children = std::array::from_fn(|_| Partition::Leaf(None));
+        // The flip guide overturned the early exit's leaf: plan every quadrant.
+        let mut forced_split = false;
         for (i, child) in node.quadrants().into_iter().enumerate() {
             // All remaining distortion/rate costs are nonnegative. Preserve
             // the full search's tie rule while avoiding children that cannot
@@ -583,17 +638,28 @@ impl<B: CodecBackend> Planner<'_, B> {
             // Isolated legal-rate P probes: HEVC −1.1%, AV1 −1.2%, with
             // byte-identical streams and therefore zero BD-rate change.
             if let Some(cost) = leaf_cost
+                && !forced_split
                 && limits.bias * cost <= 1000.0 * split_cost
             {
-                self.note_margin(
+                if self.guide_flips(
+                    guide,
                     &node,
+                    evidence.as_ref(),
                     (limits.bias * cost, 1000.0 * split_cost),
                     false,
-                    recorded,
-                );
-                let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
-                let best = self.unless_zeroed_out(&node, can_split, best);
-                return self.or_shape(&node, limits, cost, best);
+                ) {
+                    forced_split = true;
+                } else {
+                    self.note_margin(
+                        &node,
+                        (limits.bias * cost, 1000.0 * split_cost),
+                        false,
+                        recorded,
+                    );
+                    let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
+                    let best = self.unless_zeroed_out(&node, can_split, best);
+                    return self.or_shape(&node, limits, cost, best);
+                }
             }
             if child.x >= self.width || child.y >= self.height {
                 // Outside the frame: no syntax, no cost.
@@ -603,16 +669,18 @@ impl<B: CodecBackend> Planner<'_, B> {
             split_cost += cost;
             children[i] = plan;
         }
-        if let Some(cost) = leaf_cost {
-            let (leaf, split) = (limits.bias * cost, 1000.0 * split_cost);
-            if leaf <= split {
-                self.note_margin(&node, (leaf, split), false, recorded);
-            } else {
-                self.note_margin(&node, (split, leaf), true, recorded);
-            }
+        if forced_split {
+            return (split_cost, Partition::Split(Box::new(children)));
         }
+        let leaf_wins = leaf_cost.is_some_and(|cost| {
+            self.leaf_wins(
+                &node,
+                (limits.bias * cost, 1000.0 * split_cost),
+                (guide, evidence.as_ref(), recorded),
+            )
+        });
         match leaf_cost {
-            Some(cost) if limits.bias * cost <= 1000.0 * split_cost => {
+            Some(cost) if leaf_wins => {
                 let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
                 let best = self.unless_zeroed_out(&node, can_split, best);
                 self.or_shape(&node, limits, cost, best)

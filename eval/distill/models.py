@@ -181,12 +181,12 @@ def cnn(data, fit_idx, test_idx, x_all, y, w, seed, epochs=6):
     batch_of = lambda idx: (images(fit_idx[idx]),
                             torch.tensor((x_all[fit_idx[idx]] - mean) / std))
     _fit_torch(model, batch_of, len(fit_idx), y[fit_idx], w[fit_idx], epochs, seed, batch=1024)
-    with torch.no_grad():
-        def score(rows):
+    def score(rows):
+        with torch.no_grad():
             return torch.cat([model((images(rows[i:i + 8192]),
                                      torch.tensor((x_all[rows[i:i + 8192]] - mean) / std))).squeeze(1)
                               for i in range(0, len(rows), 8192)]).numpy()
-        return score, model
+    return score, model
 
 
 def main() -> None:

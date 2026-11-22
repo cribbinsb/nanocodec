@@ -53,6 +53,8 @@ mod feedback;
 mod filter_effort;
 mod filter_outcome;
 mod final_stage;
+mod flip_guide;
+mod flip_trees;
 mod frame_role;
 mod held_slots;
 mod hold;

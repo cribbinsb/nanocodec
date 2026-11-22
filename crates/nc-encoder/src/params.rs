@@ -389,6 +389,10 @@ param_group! {
             "1 shifts the inter planner's parent bias at each node by a fitted function of its residual, quadrant and motion-search evidence (`split_selector.rs`), 0 compares the plain variance costs: 1 follows the coded cost's split decisions more closely at no coding work",
         split_selector_scale: 1.0, [0.0, 3.0],
             "multiple of the split selector's fitted bias shift (`planner.split_selector`): 0 is the plain planner, higher trusts the selector more",
+        /// The distilled flip guide (`flip_guide.rs`): an oracle-grade
+        /// experiment, default off.
+        flip_tree: 0.0, [0.0, 8.0],
+            "k > 0 has the inter planner take the other choice of leaf or quad split wherever the k-th generated decision tree (`flip_trees.rs`, distilled from the RD partition search) says the search would, without a trial; 0 keeps the planner's choice",
         rect_rd: 0.0, [0.0, 1.0],
             "1 has the backend's inter rate-distortion cost (sub-sample vector, transform, quantisation, coefficient and mode bits) confirm each shape the variance model plans against the square plan, 0 trusts the variance model: 1 rejects shapes that cost more to code, at a coded-cost trial per planned shape",
         /// The RD partition search (`rd_split.rs`): inter-picture nodes

@@ -37,7 +37,7 @@ ON_DEMAND_TYPE = "m7i.16xlarge"
 RUNGS = {"hevc": "medium,fast,faster", "av1": "medium,fast,faster,veryfast"}
 REMOTE = "~/distill"
 SETUP = ("sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "
-         "python3-venv > /dev/null && python3 -m venv ~/venv && ~/venv/bin/pip install -q numpy "
+         "python3-venv libgomp1 > /dev/null && python3 -m venv ~/venv && ~/venv/bin/pip install -q numpy "
          "pandas scikit-learn lightgbm && ~/venv/bin/pip install -q torch "
          "--index-url https://download.pytorch.org/whl/cpu")
 
