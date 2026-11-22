@@ -38,7 +38,7 @@ pub(super) struct CodedSnapshot {
     grid: CuSnapshot,
     items: usize,
     /// The items recorded since the snapshot this one follows (a snapshot
-    /// taken after a trial, [`VvcBackend::save_coded_after`]).
+    /// taken after a trial, moved out when the kept coding is undone).
     added_items: Vec<syntax::Item>,
     group: Option<QuantGroup>,
     /// The block-QP map's cells over the rectangle (with block QP).
@@ -56,6 +56,12 @@ impl CodedSnapshot {
     /// The number of items recorded when the snapshot was taken.
     pub(super) fn items(&self) -> usize {
         self.items
+    }
+
+    /// Move the current winner's syntax aside before undoing it.
+    pub(super) fn keep_items(&mut self, items: &mut Vec<syntax::Item>) {
+        debug_assert!(self.added_items.is_empty());
+        self.added_items.extend(items.drain(self.items..));
     }
 
     /// Note only `block` and the number of `items` recorded: what a
@@ -137,9 +143,6 @@ impl VvcBackend {
         snapshot.block = Some(block);
         snapshot.items = before.items;
         snapshot.added_items.clear();
-        snapshot
-            .added_items
-            .extend_from_slice(&self.items[before.items..]);
         snapshot.group = self.quant_group();
         self.save_qp_cells(&block, &mut snapshot.qp_cells);
         snapshot.current = self.current;
@@ -147,7 +150,7 @@ impl VvcBackend {
     }
 
     /// Put back the coded state `snapshot` noted.
-    pub(super) fn restore_coded(&mut self, recon: &mut Picture, snapshot: &CodedSnapshot) {
+    pub(super) fn restore_coded(&mut self, recon: &mut Picture, snapshot: &mut CodedSnapshot) {
         let block = snapshot.block();
         for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&snapshot.planes) {
             let (x, y, w, _) = plane_rect(plane, &block);
@@ -158,7 +161,7 @@ impl VvcBackend {
         }
         self.motion.restore_cu(&block, &snapshot.grid);
         self.items.truncate(snapshot.items);
-        self.items.extend_from_slice(&snapshot.added_items);
+        self.items.append(&mut snapshot.added_items);
         self.restore_quant_group(snapshot.group);
         if let Some(block_qp) = self.block_qp.as_mut() {
             block_qp.map.restore(&block, &snapshot.qp_cells);
