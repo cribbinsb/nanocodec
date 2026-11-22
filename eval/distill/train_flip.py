@@ -10,7 +10,9 @@ Data: the nn dataset's ungated search twins of the fast rungs (nceval.nndata, th
 reader; `planner.rd_split=1` with the gates off, so every planned node also coded its
 alternative). One row per node the planner weighed both ways (`has_inputs`), on inter
 frames: its eleven planner inputs (`trial_inputs.rs`, the exact bytes the encoder computes)
-and the coded J of the planned choice and of the other one (leaf against quad split). The
+and the coded J of the planned choice and of the other one (leaf against quad split).
+Only the bytes the encoder recorded are used, never recomputed features (train / serve
+parity; the missing-quadrant case is reported apart). The
 flip's value is the J it saves, per sample in units of the frame's lambda.
 
 The network is the nc-dsp `nn` kernels' arithmetic exactly (branch nn-kernel): inputs
@@ -45,6 +47,8 @@ import numpy as np
 #: The loader lives on branch nn-labels until it lands; its eval/ tree is imported.
 DEFAULT_NNDATA_TREE = Path.home() / "nanocodec-data/worktrees/nn-labels/eval"
 INPUTS = 11
+#: trial_inputs.rs: the byte that says whether the quadrant inputs were measured.
+QUADRANTS_FLAG = 9
 HIDDEN = (32, 8)
 #: Each hidden layer's shift and the output scale (nn-lead's quantise.py defaults).
 SHIFT = 6
@@ -151,10 +155,18 @@ def report(rows: Rows, flip: np.ndarray) -> dict:
         classes[c] = round(kept_share(rows.gain[m], flip[m]), 4)
     by_rung = {r: round(kept_share(rows.gain[rows.rung == r], flip[rows.rung == r]), 4)
                for r in sorted(set(rows.rung.tolist()))}
+    # A node whose vector equals its parent's reuses the parent's statistics and has no
+    # quadrant inputs (partition_plan.rs, distortion_reusing): its quadrant bytes are 0
+    # with the flag byte off. Reported apart, since a model can misread them.
+    quadrants = rows.x[:, QUADRANTS_FLAG] > 0
+    by_quadrants = {name: {"kept": round(kept_share(rows.gain[m], flip[m]), 4),
+                           "nodes": int(m.sum())}
+                    for name, m in (("with", quadrants), ("without", ~quadrants))}
     worst = min(classes.items(), key=lambda kv: kv[1]) if classes else None
     return {"kept": round(kept_share(rows.gain, flip), 4), "flip_rate": round(float(flip.mean()), 4),
             "right_flip_rate": round(float((rows.gain > 0).mean()), 4), "nodes": len(rows.gain),
             "clips": len(set(rows.clip.tolist())), "by_rung": by_rung, "by_class": classes,
+            "by_quadrant_inputs": by_quadrants,
             "worst_class": worst}
 
 
