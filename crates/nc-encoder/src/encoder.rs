@@ -2228,6 +2228,10 @@ impl<B: CodecBackend> Encoder<B> {
                 let realised = controller.effective_block_offset(aq.total_weight(), offsets);
                 controller.set_realised_block_offset(realised);
             }
+            if let Some(hold) = self.hold.as_mut() {
+                let budget = controller.inter_frame_budget().max(1.);
+                hold.coded(bit_count(data) as f64 / budget, controller.inter_level());
+            }
             controller.feedback(bit_count(data));
             let area = (self.layer.width * self.layer.height).max(1);
             controller.observe_noise_skip(self.layer.noise_skipped_area as f64 / area as f64);
@@ -2833,7 +2837,13 @@ impl<B: CodecBackend> Encoder<B> {
             }
             _ => false,
         };
-        hold.holds(repeat)
+        let fullness = self
+            .layer
+            .rate_control
+            .as_ref()
+            .map(|rc| rc.stats().buffer_fullness);
+        let held = hold.holds(repeat);
+        held && !hold.refine_instead(fullness)
     }
 
     /// Hold the last picture instead of coding a frame: only time passes,
