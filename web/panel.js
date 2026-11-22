@@ -8,7 +8,7 @@ import { createRenderer } from './renderer.js';
 import { Advanced } from './advanced.js';
 import { cliCommand } from './options.js';
 import { FRAME_RATES, tickAt, tickMs, tickStep } from './timeline.js';
-import { fetchStream, loadManifest, pickerGroups, referenceStream, streamTitle } from './reference.js';
+import { fetchStream, keyCadence, loadManifest, pickerGroups, referenceStream, streamTitle } from './reference.js';
 import { trace } from './trace.js';
 import { CHART_PRESETS, resultsQuery } from './deep-link.js';
 import { BITRATE_FORMULA, PSNR_FORMULA, shownNumbers } from './debug-report.js';
@@ -30,7 +30,11 @@ const DEFAULT_TARGET_KBPS = 300;
 // hashes (a 720p picture is 1.4 MB; coded frames keep DEBUG_LOG_FRAMES).
 const ORIGINAL_LOG_FRAMES = 10;
 const SOURCES = { live: 'live', reference: 'reference', original: 'original' };
-const STILL_CAMERA_TIP = 'For live nanocodec encodes: blocks a still camera only changes by sensor noise are skipped, and frames that are mostly skipped get a smaller budget, so still noisy scenes need fewer bits. Off in the engine\'s presets (--still-camera); on AV1 a long still stream can run slightly over its target.';
+const STILL_CAMERA_TIP = 'For live nanocodec encodes: blocks a still camera only changes by sensor noise are skipped, and frames that are mostly skipped get a smaller budget, so still noisy scenes need fewer bits. On by default for the webcam only, off for clips, the test scene and files (as in the engine\'s presets: --still-camera); on AV1 a long still stream can run slightly over its target.';
+// The page source whose live encodes get the still-camera noise handling by default (app.js `kind`).
+const STILL_CAMERA_SOURCE = 'camera';
+const onOff = on => (on ? 'on' : 'off');
+const bufferLabel = ms => (ms < 1000 ? `${ms} ms` : `${ms / 1000} s`);
 // Spatial layers (SVC) are a mode beside the speed preset: one layer, or a full-size
 // layer over a half-size one (and a quarter-size one), each an operating point.
 const SPATIAL_LAYERS = [[1, '1 · full size only'], [2, '2 · full + half size'], [3, '3 · full, half and quarter size']];
@@ -70,7 +74,7 @@ export class Panel {
       <div class="reproduce"><span class="reproduce-label">CLI</span><code class="cli"></code><button type="button" class="copy-command" aria-label="Copy the command line">Copy</button></div>`;
     // The Advanced section's general encoder settings; the codec's own options follow them (advanced.js).
     const general = document.createElement('div'); general.className = 'advanced-general';
-    general.innerHTML = `<label class="compact-control">Rate control<select class="rate-mode"><option value="cbr" selected>Target bitrate</option><option value="qp">Fixed quantizer</option></select></label><div class="peak-options"><label class="compact-control">Peak rate (kbps)${rateInput('peak-rate', DEFAULT_TARGET_KBPS * PEAK_TO_TARGET)}</label><label class="compact-control">Rate buffer<select class="buffer-ms">${options(BUFFER_CHOICES_MS.map(ms => [ms, ms < 1000 ? `${ms} ms` : `${ms / 1000} second${ms > 1000 ? 's' : ''}`]), DEFAULT_BUFFER_MS)}</select></label></div><label class="compact-control">Keyframe interval<select class="gop">${options(GOP_SECONDS.map(s => [s, `${s} second${s > 1 ? 's' : ''}`]), DEFAULT_GOP_SECONDS)}</select></label><label class="compact-control layer-control" hidden>Shown layer<select class="operating-point"><option value="0" selected>Full size (operating point 0)</option><option value="1">Half size (operating point 1)</option><option value="2">Quarter size (operating point 2)</option></select></label><label class="toggle" title="${escapeHtml(STILL_CAMERA_TIP)}"><input class="still-camera" type="checkbox" checked>Still-camera noise handling</label>`;
+    general.innerHTML = `<label class="compact-control">Rate control<select class="rate-mode"><option value="cbr" selected>Target bitrate</option><option value="qp">Fixed quantizer</option></select></label><div class="peak-options"><label class="compact-control">Peak rate (kbps)${rateInput('peak-rate', DEFAULT_TARGET_KBPS * PEAK_TO_TARGET)}</label><label class="compact-control">Rate buffer<select class="buffer-ms">${options(BUFFER_CHOICES_MS.map(ms => [ms, ms < 1000 ? `${ms} ms` : `${ms / 1000} second${ms > 1000 ? 's' : ''}`]), DEFAULT_BUFFER_MS)}</select></label></div><label class="compact-control">Keyframe interval<select class="gop">${options(GOP_SECONDS.map(s => [s, `${s} second${s > 1 ? 's' : ''}`]), DEFAULT_GOP_SECONDS)}</select></label><label class="compact-control layer-control" hidden>Shown layer<select class="operating-point"><option value="0" selected>Full size (operating point 0)</option><option value="1">Half size (operating point 1)</option><option value="2">Quarter size (operating point 2)</option></select></label><label class="toggle" title="${escapeHtml(STILL_CAMERA_TIP)}"><input class="still-camera" type="checkbox">Still-camera noise handling</label>`;
     container.append(this.element);
     const $ = selector => this.element.querySelector(selector);
     // Live nanocodec or a reference encoder's stream (SOURCES), chosen with the buttons.
@@ -84,7 +88,9 @@ export class Panel {
     this.effective = document.createElement('p'); this.effective.className = 'effective';
     this.advanced.element.append(this.effective);
     this.stillCamera = $('.still-camera');
-    this.stillCamera.addEventListener('change', () => changed());
+    // The toggle follows the page source (setSourceKind) until the visitor sets it.
+    this.stillCameraSet = false;
+    this.stillCamera.addEventListener('change', () => { this.stillCameraSet = true; changed(); });
     this.resolution = $('.resolution'); this.fps = $('.fps');
     this.streamPicker = $('.stream-picker');
     this.qp = $('input[type=range]'); this.preset = $('.preset'); this.spatialLayers = $('.spatial-layers');
@@ -163,6 +169,13 @@ export class Panel {
     this.element.querySelector('.source-unavailable').hidden = Boolean(clip);
     if (this.streams.length) this.fillStreamPicker();
   }
+  /**
+   * The page source is now `kind` (app.js: 'clip', 'scene', 'camera' or 'file'): the
+   * still-camera noise handling defaults on for the webcam only, unless the visitor set it.
+   */
+  setSourceKind(kind) {
+    if (!this.stillCameraSet) this.stillCamera.checked = kind === STILL_CAMERA_SOURCE;
+  }
   /** The stream picker: the current clip's streams by encoder, then other clips' (choosing one switches the clip). */
   fillStreamPicker() {
     const option = (entry, text) => `<option value="${entry.id}">${escapeHtml(text)}</option>`;
@@ -220,7 +233,7 @@ export class Panel {
       Clip: this.clipTitle(entry.clip), Size: `${entry.width} × ${entry.height}`, 'Frame rate': `${entry.fps} fps`,
       Bitrate: `target ${entry.targetKbps} kbps · actual ${entry.actualKbps} kbps`,
       ...(entry.rateControl ? { 'Rate control': entry.rateControl } : {}),
-      'Key frames': entry.keyFrames === 1 ? `one, for the whole ${entry.frames}-frame clip` : `every ${entry.keyInterval} frames`,
+      'Key frames': `${entry.keyFrames === 1 ? `one, at the start of the ${entry.frames}-frame clip` : `every ${entry.keyInterval} frames`} · shown: ${keyCadence(entry)}`,
       Source: entry.sourceFile,
       ...(entry.notice ? { Licence: entry.notice } : {}),
     };
@@ -414,8 +427,8 @@ export class Panel {
     // The rate settings the run started with (`current` follows live rate changes).
     this.initialRate = { rateMode: config.rateMode, targetKbps: config.targetKbps, peakKbps: config.peakKbps, bufferMs: config.bufferMs };
     this.element.querySelector('.rate-status').textContent = config.source === SOURCES.original ? ORIGINAL_STATUS
-      : config.source === SOURCES.reference ? 'Pre-encoded offline · waiting for frames'
-        : config.rateMode === 'cbr' ? `Target ${config.targetKbps} kbps · waiting for frames` : 'Fixed quantizer';
+      : (config.source === SOURCES.reference ? 'Pre-encoded offline · waiting for frames'
+        : config.rateMode === 'cbr' ? `Target ${config.targetKbps} kbps · waiting for frames` : 'Fixed quantizer') + this.settingsNote();
     this.shown = false; this.element.classList.remove('error'); this.downloadButton.disabled = true;
     this.canvas.width = config.width; this.canvas.height = config.height;
     this.element.querySelector('.empty-overlay').hidden = false;
@@ -495,10 +508,21 @@ export class Panel {
   }
   rateStatus(result) {
     if (this.current.source === SOURCES.original) return ORIGINAL_STATUS;
-    const quantizer = CODECS[this.current.codec].quantizer.name;
-    if (this.current.entry) return `Pre-encoded offline · target ${this.current.entry.targetKbps} kbps · whole stream ${this.current.entry.actualKbps} kbps`;
-    if (this.current.rateMode !== 'cbr') return `Fixed ${quantizer} ${this.current.qp}`;
-    return `Target ${this.current.targetKbps} kbps · ${quantizer} ${result.quantizer} · buffer ${(result.bufferFullness * 100).toFixed(0)}%${result.bufferOverflows ? ` · ${result.bufferOverflows} buffer overruns` : ''}`;
+    const quantizer = CODECS[this.current.codec].quantizer.name, note = this.settingsNote();
+    if (this.current.entry) return `Pre-encoded offline · target ${this.current.entry.targetKbps} kbps · whole stream ${this.current.entry.actualKbps} kbps${note}`;
+    if (this.current.rateMode !== 'cbr') return `Fixed ${quantizer} ${this.current.qp}${note}`;
+    return `Target ${this.current.targetKbps} kbps · ${quantizer} ${result.quantizer} · buffer ${(result.bufferFullness * 100).toFixed(0)}%${result.bufferOverflows ? ` · ${result.bufferOverflows} buffer overruns` : ''}${note}`;
+  }
+  /**
+   * The settings a live and a pre-encoded view could otherwise differ in unseen, for
+   * the rate line: when key frames come, the rate buffer (and a live view's peak) and
+   * the still-camera noise handling. Size, frame rate and codec are in the summary line.
+   */
+  settingsNote() {
+    const c = this.current;
+    if (c.entry) return ` · ${keyCadence(c.entry)} · ${bufferLabel(c.entry.bufferMs)} buffer · still-camera n/a`;
+    const rate = c.rateMode === 'cbr' ? ` · peak ${c.peakKbps} kbps, ${bufferLabel(c.bufferMs)} buffer` : '';
+    return ` · key every ${c.keyInterval / c.fps} s${rate} · still-camera ${onOff(c.stillCamera)}`;
   }
   /**
    * Kilobits per second of source time over the recent frames: their bytes over

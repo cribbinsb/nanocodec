@@ -76,7 +76,10 @@ SOURCE_FPS = 30
 # a view of height h reads the smallest at least h tall (clips.js clipUrl, `clip_file`).
 VARIANT_HEIGHTS = tuple(int(h) for h in re.search(r"const VARIANT_HEIGHTS = \[([\d, ]+)\]",
                                                   (WEB / "clips.js").read_text()).group(1).split(","))
-# The chart's key interval (eval/nceval/cbr.py DEFAULT_INTRA_PERIOD): 10 s.
+# The chart's key interval (eval/nceval/cbr.py DEFAULT_INTRA_PERIOD): 10 s. A stream is
+# one loop of its clip (8-11 s) and the page replays it from its first frame, so a
+# pre-encoded view shows a key at every loop start whatever this is (web/reference.js
+# `keyCadence`, shown in the view's rate line); only a stream over 10 s has a second key.
 KEY_INTERVAL_SECONDS = 10
 IVF_HEADER = struct.Struct("<4sHH4sHHIII4x")
 IVF_FRAME = struct.Struct("<IQ")

@@ -114,12 +114,29 @@ The owner found the page hard to understand. What changed (web/README.md has the
   default). analysis-smoke.py checks overlays line up zoomed and panned; debug-report.py
   covers the dialog (Cancel and Escape save nothing).
 
+## Key interval and settings shown in every view (2026-11-22, demo-keys)
+
+The owner found the right view (a pre-encoded stream) keying every ~10 s while a live view
+keys every 30 s, with nothing on the page saying so. Cause: a reference stream is one loop of
+its clip (8.3-11.2 s; 49 of 53 have a single key) and replays from its key frame at every
+loop, whatever its key interval; a live view codes on across the loop and keys by its clock
+(default 30 s). Making the reference views key every 30 s would need streams three loops
+long (about 3x the 37.6 MiB set). Each view's rate line now ends with the settings a live
+and a pre-encoded view could differ in unseen: live "key every 30 s · peak 600 kbps, 1 s
+buffer · still-camera off"; pre-encoded "key at each loop start, every 10 s · 1 s buffer ·
+still-camera n/a" (`reference.js keyCadence`). Size, frame rate and codec were already in
+the summary line; a reference encoder's peak is in its rate-control fact (x26x VBV and NVENC
+peak at the target, where a live view's peak is 2x the target).
+
 ## Still-camera noise handling toggle (2026-11-14, demo-sources)
 
-Under the source bar, "Still-camera noise handling" (`#still-camera`, ON by default)
+Under the source bar, "Still-camera noise handling" (`#still-camera`)
 applies nc-encoder's named setting (`still_camera_params`: noise skip, skip-aware
-budget, AV1 also the noise split; docs/handoff/tuning.md) to every live nanocodec
-encode on every source; the engine's presets keep it off. Pre-encoded streams are
+budget, AV1 also the noise split; docs/handoff/tuning.md) to a view's live nanocodec
+encode; the engine's presets keep it off. Since 2026-11-22 (owner) it defaults ON for
+the webcam only and OFF for clips, the test scene and files: it follows the page source
+(`Panel.setSourceKind`) until the visitor sets the box, which then keeps its state. Each
+view's rate line shows it ("still-camera on/off"). Pre-encoded streams are
 unaffected. `panel.current.stillCamera` carries it to the encode worker
 (`BrowserEncoder`'s last argument, also for the warm-up), to the view's CLI command
 (`--still-camera`), to the debug report (each view's config and `state.stillCamera`)

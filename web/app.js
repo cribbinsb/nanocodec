@@ -625,6 +625,7 @@ function sourceChanged(next) {
   stop(); kind = next; message();
   // Reference streams exist for the sample clips only.
   for (const panel of panels) panel.setClip(kind === 'clip' ? clip.id : null);
+  for (const panel of panels) panel.setSourceKind(kind);
   exact?.close(); exact = null; exactFor = null;
   for (const button of document.querySelectorAll('[data-source]')) { const selected = button.dataset.source === kind; button.classList.toggle('selected', selected); button.setAttribute('aria-pressed', String(selected)); }
   const speed = clip.speed ? ` · plays ${clip.speed.toFixed(2)}× real time (retimed to 30 fps)` : '';

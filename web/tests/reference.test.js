@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import { CLIPS } from '../clips.js';
-import { fetchStream, framesToDecode, pickerGroups, referenceStream, streamFrameAtTick, streamGroups } from '../reference.js';
+import { fetchStream, framesToDecode, keyCadence, pickerGroups, referenceStream, streamFrameAtTick, streamGroups } from '../reference.js';
 import { matchProblems, matchingSettings } from '../view-settings.js';
 import { tickStep } from '../timeline.js';
 
@@ -32,6 +32,15 @@ test('every manifest stream exists, is described and can be matched live', () =>
     total += entry.bytes;
   }
   assert.ok(total < MAX_SET_BYTES, `${total} bytes`);
+});
+
+test('a pane shows when a stream keys: every loop start, and its interval inside a longer loop', () => {
+  const one = { frames: 300, fps: 30, loopTicks: 300, keyInterval: 300 };
+  assert.equal(keyCadence(one), 'key at each loop start, every 10 s');
+  assert.equal(keyCadence({ frames: 168, fps: 15, loopTicks: 336, keyInterval: 150 }),
+    'key every 10 s, restarting at each loop start (every 11.2 s)');
+  assert.equal(keyCadence({ frames: 125, fps: 15, loopTicks: 250, keyInterval: 150 }), 'key at each loop start, every 8.3 s');
+  for (const entry of manifest.streams) assert.match(keyCadence(entry), /^key /, entry.id);
 });
 
 test('the set is varied: content groups, encoders, sizes, frame rates and rates', () => {
