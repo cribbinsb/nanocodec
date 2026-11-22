@@ -472,7 +472,7 @@ pub(crate) struct IntraSearch {
     pub rd_candidates: usize,
     /// The staged intra decision's first cut (`decision.intra_stage_*`):
     /// where on, its survivors replace the first `rd_candidates`.
-    pub stage: nc_encoder::IntraStage,
+    pub stage: nc_encoder::IntraCut,
     /// How the best direction's angle deltas are searched.
     pub delta_search: nc_encoder::AngleDeltaSearch,
     /// Leading entries of each chroma list ranked (13: all).

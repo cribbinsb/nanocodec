@@ -528,7 +528,7 @@ impl VvcParams {
         &self,
         overrides: &nc_encoder::ParamOverrides,
     ) -> crate::intra::DirectionSearch {
-        let stage = nc_encoder::IntraStage::from_overrides(overrides);
+        let stage = nc_encoder::IntraStage::from_overrides(overrides).cut(true);
         let (rd_candidates, rd_margin) = if stage.is_active() {
             (stage.keep(), stage.band_permille())
         } else {
@@ -544,9 +544,10 @@ impl VvcParams {
 
     /// The direction search of P-picture intra CUs: the ranked search, and
     /// outside intra-dense pictures the coarse one, if enabled; the shared
-    /// staged cut of `overrides`, where on, in place of `vvc.inter_rd_candidates`.
+    /// staged cut of `overrides` (`decision.inter_intra_stage_*`), where on, in
+    /// place of `vvc.inter_rd_candidates`.
     fn inter_intra_search(&self, overrides: &nc_encoder::ParamOverrides) -> InterIntraSearch {
-        let stage = nc_encoder::IntraStage::from_overrides(overrides);
+        let stage = nc_encoder::IntraStage::from_overrides(overrides).cut(false);
         let (rd_candidates, rd_margin) = if stage.is_active() {
             (stage.keep(), stage.band_permille())
         } else {

@@ -22,18 +22,62 @@
 //! 0.53 % (top 4) and 0.35 % (20 % band, 4.1 of 8). Stream effect: in the
 //! commit that wires each codec.
 //!
-//! Both parameters 0 (the default) leave each codec's own candidate count
+//! Key frames and the intra blocks of inter frames take separate cuts
+//! (`decision.inter_intra_stage_*` for the latter): their intra blocks are
+//! of different kinds (a whole picture against a few repairs), and the
+//! codecs already count their candidates separately (AV2
+//! `av2.p_intra_rd_candidates`, VVC `vvc.inter_rd_candidates`). Measured:
+//! VVC with a 30 % band on both was 1.3 % better on one-frame keys but
+//! 0.3 % worse over 150 frames.
+//!
+//! Every parameter 0 (the default) leaves each codec's own candidate count
 //! (`av1.keyframe_intra_rd_candidates`, `hevc.intra_rd_candidates`, ...) in
 //! force and code exactly what it coded before.
 
 use crate::params::{DecisionParams, ParamOverrides};
 
-/// Per mille (`decision.intra_stage_band`).
+/// Per mille (`decision.intra_stage_band`, `decision.inter_intra_stage_band`).
 const BAND_UNIT: f32 = 1000.0;
 
-/// The first cut of the staged intra decision (module doc).
+/// The first cut of the staged intra decision on key frames and on the
+/// intra blocks of inter frames (module doc).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct IntraStage {
+    key: IntraCut,
+    inter: IntraCut,
+}
+
+impl IntraStage {
+    /// The cuts a codec's encode is configured with (`decision.intra_stage_*`,
+    /// `decision.inter_intra_stage_*`).
+    #[must_use]
+    pub fn from_overrides(overrides: &ParamOverrides) -> Self {
+        Self::from_params(&DecisionParams::from_overrides(overrides))
+    }
+
+    /// The cuts of `params` (counts rounded).
+    #[must_use]
+    pub fn from_params(params: &DecisionParams) -> Self {
+        let cut =
+            |keep: f32, band: f32| IntraCut::new(keep.round().max(0.0) as usize, band.max(0.0));
+        Self {
+            key: cut(params.intra_stage_keep, params.intra_stage_band),
+            inter: cut(params.inter_intra_stage_keep, params.inter_intra_stage_band),
+        }
+    }
+
+    /// The cut of a key frame's intra leaves (`key`), else of an inter
+    /// frame's intra blocks.
+    #[must_use]
+    pub fn cut(self, key: bool) -> IntraCut {
+        if key { self.key } else { self.inter }
+    }
+}
+
+/// One cut: how many of the ranked candidates, within what band of the
+/// best, go on.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct IntraCut {
     /// At most this many candidates survive (0: no count limit).
     keep: usize,
     /// Only candidates within this many per mille above the stage-0 best
@@ -41,22 +85,7 @@ pub struct IntraStage {
     band_permille: f32,
 }
 
-impl IntraStage {
-    /// The cut a codec's encode is configured with (`decision.intra_stage_*`).
-    #[must_use]
-    pub fn from_overrides(overrides: &ParamOverrides) -> Self {
-        Self::from_params(&DecisionParams::from_overrides(overrides))
-    }
-
-    /// The cut of `params` (`keep` rounded).
-    #[must_use]
-    pub fn from_params(params: &DecisionParams) -> Self {
-        Self {
-            keep: params.intra_stage_keep.round().max(0.0) as usize,
-            band_permille: params.intra_stage_band.max(0.0),
-        }
-    }
-
+impl IntraCut {
     /// A cut keeping at most `keep` candidates (0: all) within
     /// `band_permille` ‰ above the best (0: no band); for codecs that
     /// register their own (VVC `vvc.rd_proxy_margin`).
@@ -114,25 +143,25 @@ mod tests {
     #[test]
     fn keeps_the_count_then_the_band() {
         let ranked = vec![('a', 10.0), ('b', 13.0), ('c', 11.0), ('d', 30.0)];
-        let names = |cut: IntraStage| -> String {
+        let names = |cut: IntraCut| -> String {
             cut.survivors(ranked.clone())
                 .into_iter()
                 .map(|(m, _)| m)
                 .collect()
         };
-        assert_eq!(names(IntraStage::new(0, 0.0)), "acbd");
-        assert_eq!(names(IntraStage::new(2, 0.0)), "ac");
-        assert_eq!(names(IntraStage::new(0, 200.0)), "ac");
-        assert_eq!(names(IntraStage::new(0, 300.0)), "acb");
-        assert_eq!(names(IntraStage::new(1, 300.0)), "a");
+        assert_eq!(names(IntraCut::new(0, 0.0)), "acbd");
+        assert_eq!(names(IntraCut::new(2, 0.0)), "ac");
+        assert_eq!(names(IntraCut::new(0, 200.0)), "ac");
+        assert_eq!(names(IntraCut::new(0, 300.0)), "acb");
+        assert_eq!(names(IntraCut::new(1, 300.0)), "a");
     }
 
     #[test]
     fn ties_keep_input_order_and_off_is_inactive() {
         let ranked = vec![('x', 5.0), ('y', 5.0)];
-        let kept = IntraStage::new(1, 0.0).survivors(ranked);
+        let kept = IntraCut::new(1, 0.0).survivors(ranked);
         assert_eq!(kept, vec![('x', 5.0)]);
-        assert!(!IntraStage::default().is_active());
-        assert!(IntraStage::new(0, 1.0).is_active());
+        assert!(!IntraCut::default().is_active());
+        assert!(IntraCut::new(0, 1.0).is_active());
     }
 }

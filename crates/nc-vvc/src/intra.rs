@@ -458,7 +458,7 @@ fn shortlist_directions(
     }
     let ranked: Vec<(u8, f32)> = kept.into_iter().map(|m| (m, cost(m))).collect();
     let count = if by_count { rd_candidates } else { 0 };
-    nc_encoder::IntraStage::new(count, rd_margin_permille as f32)
+    nc_encoder::IntraCut::new(count, rd_margin_permille as f32)
         .survivors(ranked)
         .into_iter()
         .map(|(m, _)| m)

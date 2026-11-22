@@ -2717,8 +2717,9 @@ impl Vp9Backend {
         };
         let lumas = rank(PlaneIndex::Y, tx, y_costs, keep);
         // The staged cut's survivors only get a chroma mode.
-        let lumas = if self.intra_stage.is_active() {
-            self.intra_stage.survivors(lumas)
+        let cut = self.intra_stage.cut(self.header.key);
+        let lumas = if cut.is_active() {
+            cut.survivors(lumas)
         } else {
             lumas
         };
@@ -2746,7 +2747,7 @@ impl Vp9Backend {
             return random.intra_modes(&CODED_INTRA_MODES);
         }
         // The staged cut ranks every luma mode and codes its survivors.
-        let keep = if self.intra_stage.is_active() {
+        let keep = if self.intra_stage.cut(self.header.key).is_active() {
             INTRA_MODES
         } else {
             self.params.intra_rd_candidates.round().max(1.0) as usize

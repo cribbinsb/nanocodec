@@ -221,7 +221,7 @@ impl HevcBackend {
                 }
             }
         }
-        let priced = self.intra_rd_candidates > 1 || self.intra_stage.is_active();
+        let priced = self.intra_rd_candidates > 1 || self.intra_cut().is_active();
         let chosen = if priced && seed.is_none() && log2 >= LOG2_MIN_RD_TB {
             self.priced_intra_mode(&refs, (&src, n), mpm, &tried)
         } else {
@@ -240,6 +240,11 @@ impl HevcBackend {
         chosen
     }
 
+    /// The staged intra cut of this slice's intra CUs.
+    fn intra_cut(&self) -> nc_encoder::IntraCut {
+        self.intra_stage.cut(self.slice == SliceKind::Intra)
+    }
+
     /// The luma mode the transform-cost pricing chooses among the modes the
     /// search `tried` (their SATD + √λ · mode bits; infinite where not
     /// tried): the `hevc.intra_rd_candidates` cheapest, or the staged
@@ -255,14 +260,15 @@ impl HevcBackend {
     ) -> (u8, f32) {
         let searched = (0..predict::MODES).filter(|&m| tried[usize::from(m)].is_finite());
         let cost = |m: u8| tried[usize::from(m)];
-        let shortlist = if self.intra_stage.is_active() {
+        let cut = self.intra_cut();
+        let shortlist = if cut.is_active() {
             let all = nc_encoder::rank_intra(searched, usize::from(predict::MODES), cost);
-            self.intra_stage.survivors(all)
+            cut.survivors(all)
         } else {
             nc_encoder::rank_intra(searched, self.intra_rd_candidates, cost)
         };
         match shortlist.as_slice() {
-            [only] if self.intra_stage.is_active() => *only,
+            [only] if cut.is_active() => *only,
             _ => self.rd_intra_mode(refs, (src, n), mpm, &shortlist),
         }
     }

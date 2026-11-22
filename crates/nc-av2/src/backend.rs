@@ -774,7 +774,7 @@ impl Av2Backend {
                 LumaCandidates::Shared(IntraModeSet::from_param(modes))
             },
             rd_candidates: rd_candidates.round() as usize,
-            stage: self.intra_stage,
+            stage: self.intra_stage.cut(self.key),
             delta_search: nc_encoder::AngleDeltaSearch::from_param(delta_search),
             chroma_candidates: chroma_candidates.round() as usize,
             layouts_per_candidate: p.intra_layouts_per_candidate >= 0.5,

@@ -4455,7 +4455,9 @@ impl Av1Backend {
         match candidates.as_slice() {
             // A single candidate needs no pricing (the staged cut may leave
             // one, as SVT-AV1 M8 codes its one SATD winner).
-            [only] if set == IntraModeSet::DcOnly || self.intra_stage.is_active() => *only,
+            [only] if set == IntraModeSet::DcOnly || self.intra_stage.cut(true).is_active() => {
+                *only
+            }
             _ => {
                 self.rd_best_luma(block, source, recon, &candidates, Self::key_mode_bits)
                     .1
@@ -4482,15 +4484,15 @@ impl Av1Backend {
             .map(|&mode| LumaIntra::plain(mode))
             .chain(shortlist)
             .collect();
-        if !self.intra_stage.is_active() || candidates.len() <= 1 {
+        let cut = self.intra_stage.cut(true);
+        if !cut.is_active() || candidates.len() <= 1 {
             return candidates;
         }
         let ranked = candidates
             .into_iter()
             .map(|luma| (luma, self.key_intra_satd_cost(block, source, recon, luma)))
             .collect();
-        self.intra_stage
-            .survivors(ranked)
+        cut.survivors(ranked)
             .into_iter()
             .map(|(luma, _)| luma)
             .collect()
