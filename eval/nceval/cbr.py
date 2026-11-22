@@ -1090,11 +1090,15 @@ def option_args(options: list[str], joined: bool = False) -> tuple[str, ...]:
 def vvenc_frame_rate(fps: float) -> tuple[int, int]:
     """A clip's rate as VVenC takes it: it refuses a non-standard rate (2026-11-22,
     "Detected non-standard Frame Rate 29970/1000" for a clip stored as 29.97 fps), so a
-    rate within VVENC_NTSC_TOLERANCE of an N*1000/1001 rate is given as that rate."""
+    rate within VVENC_NTSC_TOLERANCE of an N*1000/1001 rate is given as that rate. Any
+    other non-integer rate (29.68 fps, 2026-11-22: every point of that clip refused) is
+    given as the nearest integer rate: VVenC runs at fixed QP only here, without rate
+    control, so the rate is only the stream's timing information."""
     num = round(fps * NTSC_SCALE / 1000) * 1000
     if num and abs(fps - num / NTSC_SCALE) < VVENC_NTSC_TOLERANCE:
         return num, NTSC_SCALE
-    return fps_fraction(fps)
+    num, den = fps_fraction(fps)
+    return (num, den) if num % den == 0 else (max(1, round(fps)), 1)
 
 
 def anchor_tool(kind: str, paths: Paths) -> Path:

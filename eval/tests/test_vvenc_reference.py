@@ -56,3 +56,10 @@ def test_timing_names_the_program_and_its_files_by_placeholder():
     assert "{OUTPUT}" in argv
     assert set(tools) == {"vvencFFapp"}
     assert set(cfgs) == {"lowdelay_faster.cfg", "structure-flat.cfg"}
+
+
+def test_a_non_standard_rate_is_given_as_the_nearest_standard_one():
+    from nceval.cbr import vvenc_frame_rate
+    assert vvenc_frame_rate(29.97) == (30000, 1001)
+    assert vvenc_frame_rate(29.68) == (30, 1)
+    assert vvenc_frame_rate(25) == (25, 1)
