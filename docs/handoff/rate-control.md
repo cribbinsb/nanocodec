@@ -28,6 +28,40 @@ never exact repeats). Pool quick screen, all six codecs, medium: J 0.000 % on L1
 probe (no pool clip has exact repeats, so the pool streams are unchanged and L3 would be
 identical). `static_recovery` passes with it on.
 
+## Starved H.264 freezes in the λ headroom (A6, scene-sanity, 2026-11-22)
+
+Anomaly A6: on the synthetic global-motion scene (720p, 200-400 kbps) H.264 fell to
+15-17 dB luma while every other codec held 27-32 dB; on cuts/fades it trailed by 40-75 %.
+
+- **Cause.** Past QP 51 rate control plans the λ headroom (`rate.lambda_headroom_octaves`
+  3: λ up to 64x QP 51's, residual zeroed against a step up to 8x). Mode decision then
+  takes the free zero-vector P_Skip; H.264 derives it as zero from unavailable or
+  zero-vector neighbours (§8.4.1.1), so the zero spreads from the picture edges and the
+  picture freezes (P frames: QP 51, 87 % skip, 94.5 % zero vectors; HEVC at the same QP
+  and bits 53 % skip, 1.2 % zero vectors). The same λ keeps a white flash on screen after
+  it ends (cuts/fades frames 123-125: 7.1 dB, HEVC 39.8). HEVC barely enters the headroom
+  on these scenes. Natural pans (jaad 0194/0128, old-town-cross, 150/300 kbps) show no
+  collapse: H.264 runs 1.5-3 dB behind HEVC, the usual codec gap.
+- **Held / rejected** (ideas ledger): a cap on the decisions' λ multiple
+  (`decision-lambda-cap-past-top-quantizer-a6-h-264-freeze`, held: cap 1 gives 22.5-23 dB
+  but 2.4x the target; branch `h264-headroom-freeze`); a skip-distortion ceiling on
+  headroom frames (`skip-distortion-ceiling-on-headroom-frames-a6-cuts-fades`, rejected:
+  the planned step leaves blocks DC-only whatever the decision λ; branch `skip-ceiling`).
+  Headroom off fixes the picture (+7..+20 dB on these shots) at +56 % bits over target.
+- **Landed.** `decision.rank_dc_weight` (a85fa8717, default 0): the residual DC error in
+  the inter vector ranking. Mean-removed variance ranks a zero vector on a moving gradient
+  nearly as well as the true motion (H.264 at QP 51: 678 zero-vector inter MBs per picture
+  against x264's 13). H.264 at QP 51 on A6: -14 % bits at equal PSNR; quick screens of 1:
+  H.264 medium/fast/faster/slow/slower all CONTINUE and queued (mechanism `mv-ranking`),
+  HEVC medium KILL (+1.23 %). Scene-cut history per reference distance (05225aed1): a frame
+  at a distance without history compares with the cheapest one's (H.264's cadence hid the
+  cut after a flash; `scene.detect` is off by default, so streams are unchanged).
+- **Open.** (1) H.264 P frames on dense synthetic motion still cost about 40 % more than
+  x264 medium at QP 51 (66 against 110 KB on A6, after the DC ranking). (2) A frame-rate
+  valve at starved rates instead of a freeze (not started). (3) Scene detection is off by
+  default; if it is turned on it needs a flash rule (no key at a flash's start, a key or
+  intra at its end).
+
 ## Buffer as a hard bound (0.6.1)
 
 Owner decision (2026-11-21): one buffer is a hard bound by default, the rule x264/x265/NVENC (VBV) and

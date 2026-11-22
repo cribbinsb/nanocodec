@@ -481,6 +481,11 @@ test); "Match nanocodec to this stream" applies them (the button was "Match this
   `VPSSPSPPS_A_MainConcept_1` (six sizes) into 72 pieces of the first; H.264 and VVC
   (general streams) showed in decoding order too, now output order like HEVC, with
   H.264 `pic_order_cnt_type` 2 and no VUI reorder limit output at once (§8.2.1.3).
+  Counts at be04542e1, both builds: H.264 101/106 (the 5 are FMO/SP, unsupported natively
+  too), HEVC 136/136, VVC 7/7, AV1 175/175, VP9 303/303; native H.264 unchanged at 110/190.
+  Commits: 64f7b5195 (splitter, check), d6558af2d (HEVC output order, VP9 odd sizes,
+  manifest), be04542e1 (H.264 and VVC output order). The page never used the splitter
+  (its packets come from the encoder or IVF), so its playback was not affected.
 - **Source frames** (since 2026-11-13, wasm-perf4). The generator codes ffmpeg's decoded
   yuv420p planes of the hosted mp4, sampled on the 30 Hz tick grid, unchanged at the file's
   size and otherwise placed in the view exactly as the page's `SourceFrame` does
