@@ -1570,10 +1570,19 @@ impl CodecBackend for Vp9Backend {
                 } else {
                     &transform::ZERO_LEVELS[..area]
                 };
-                let eob = coeff::end_of_block(&self.dsp, levels, plane_tx, model.ty);
+                let eob = if nonzero {
+                    coeff::end_of_block(&self.dsp, levels, plane_tx, model.ty)
+                } else {
+                    0
+                };
                 bits += coeff::cost((levels, eob), model, probs, 0);
                 if transform_domain {
-                    sse += transform::coefficient_sse(plane_tx, coefficients, levels, steps);
+                    sse += transform::coefficient_sse(
+                        plane_tx,
+                        coefficients,
+                        nonzero.then_some(levels),
+                        steps,
+                    );
                     continue;
                 }
                 let reconstructed =

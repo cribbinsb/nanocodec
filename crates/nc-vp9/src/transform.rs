@@ -339,21 +339,49 @@ pub(crate) fn dequantize_level(tx: TxSize, index: usize, level: i32, steps: Step
 pub(crate) fn coefficient_sse(
     tx: TxSize,
     coefficients: &[i16],
-    levels: &[i32],
+    levels: Option<&[i32]>,
     steps: Steps,
 ) -> u64 {
     let area = tx.area();
-    let error: u64 = coefficients[..area]
-        .iter()
-        .zip(&levels[..area])
-        .enumerate()
-        .map(|(index, (&c, &level))| {
-            let d = i64::from(dequantize_level(tx, index, level, steps));
-            (i64::from(c) - d).unsigned_abs().pow(2)
-        })
-        .sum();
+    let coefficients = &coefficients[..area];
+    let shift = tx.dequant_shift();
+    let error = match levels {
+        None => coefficients
+            .iter()
+            .map(|&c| u64::from((i32::from(c) * i32::from(c)) as u32))
+            .sum(),
+        Some(levels) => {
+            // The DC step applies once. The tail has a uniform step and
+            // one compile-time dequant shift, so it can widen and square
+            // without a per-lane DC test or magnitude conversion.
+            let dc =
+                i64::from(i32::from(coefficients[0]) - dequantize_level(tx, 0, levels[0], steps));
+            let ac = (&coefficients[1..], &levels[1..area]);
+            (dc * dc) as u64
+                + if shift == 0 {
+                    ac_sse::<false>(ac, steps.ac)
+                } else {
+                    ac_sse::<true>(ac, steps.ac)
+                }
+        }
+    };
     let scale_log2 = if tx == TxSize::Tx32 { 2 } else { 3 };
     error >> (2 * scale_log2)
+}
+
+/// The coded 8-bit VP9 levels and quantizer steps produce signed 32-bit
+/// differences. Divide a half-step toward zero, as sign-after-shift does.
+fn ac_sse<const HALF: bool>((coefficients, levels): (&[i16], &[i32]), step: i32) -> u64 {
+    coefficients
+        .iter()
+        .zip(levels)
+        .map(|(&c, &level)| {
+            let product = level * step;
+            let dequantized = if HALF { product / 2 } else { product };
+            let error = i64::from(i32::from(c) - dequantized);
+            (error * error) as u64
+        })
+        .sum()
 }
 
 /// `cospi_16_64` and the DCT's 14-bit fixed point.
