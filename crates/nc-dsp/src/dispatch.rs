@@ -152,7 +152,7 @@ pub struct Dsp {
     av2_typed: Av2TypedFns,
     mc: McFns,
     diff: DiffFns,
-    cfl_sse: crate::cfl_sse::SseFn,
+    cfl_sse: crate::cfl_sse::CflSseFns,
     constant_add: crate::constant_add::AddFn,
     end_of_block: crate::end_of_block::EobFn,
     end_of_block_wide: crate::end_of_block::WideEobFn,
@@ -294,7 +294,7 @@ impl Dsp {
             av2_typed: av2_typed_fns(isa),
             mc,
             diff,
-            cfl_sse: crate::cfl_sse::kernel(isa),
+            cfl_sse: crate::cfl_sse::kernels(isa),
             constant_add: crate::constant_add::kernel(isa),
             end_of_block: crate::end_of_block::kernel(isa),
             end_of_block_wide: crate::end_of_block::wide_kernel::<true>(isa),
@@ -359,6 +359,7 @@ impl Dsp {
         codec_txfm::avx512::install(&mut dsp.codec_txfm);
         crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
         dsp.av1_forward = crate::av1_forward::kernel(Isa::Avx512);
+        dsp.cfl_sse = crate::cfl_sse::kernels(Isa::Avx512);
         av2_txfm::avx512::install(&mut dsp.av2_txfm);
         dsp.end_of_block = crate::end_of_block::kernel(Isa::Avx512);
         dsp.av1_lr = crate::av1_restoration::kernels::kernels(Isa::Avx512);
@@ -2042,26 +2043,57 @@ impl Dsp {
         unsafe { (self.end_of_block)(levels, table) }
     }
 
-    /// Squared error of the square `src` view (side 4, 8 or 16) against
-    /// its AV1 chroma-from-luma (`CfL`) prediction from `ac` (row-major, each
-    /// within `cfl_sse::MAX_AC`), `dc` and `alpha` (within
-    /// `cfl_sse::MAX_ALPHA`) (`cfl_sse` module docs).
+    /// Squared error of the `src` view (any shape in `cfl_sse::SHAPES`:
+    /// squares and 2:1 rectangles with sides 4, 8 or 16) against its AV1
+    /// chroma-from-luma (`CfL`) prediction from `ac` (row-major, each within
+    /// `cfl_sse::MAX_AC`), `dc` and `alpha` (within `cfl_sse::MAX_ALPHA`)
+    /// (`cfl_sse` module docs).
     ///
     /// # Panics
     ///
-    /// If the view is not a square of a supported side, or `ac` is short.
+    /// If the view's shape is not in `cfl_sse::SHAPES`, or `ac` is short.
     #[must_use]
     pub fn cfl_sse(&self, src: &PlaneView<'_>, ac: &[i16], dc: u8, alpha: i8) -> u32 {
-        let side = src.width();
-        assert_eq!(src.height(), side, "CfL blocks are square");
+        let (width, height) = (src.width(), src.height());
+        assert!(
+            crate::cfl_sse::SHAPES.contains(&(width, height)),
+            "CfL shape {width}x{height} is not supported"
+        );
+        assert!(ac.len() >= width * height, "CfL AC slice too short");
         debug_assert!(alpha.unsigned_abs() <= crate::cfl_sse::MAX_ALPHA.unsigned_abs());
         debug_assert!(
-            ac.iter()
+            ac[..width * height]
+                .iter()
                 .all(|a| a.unsigned_abs() <= crate::cfl_sse::MAX_AC.unsigned_abs())
         );
-        // SAFETY: the table matches the checked CPU ISA; the kernel checks
-        // that `src` and `ac` cover the block.
-        unsafe { (self.cfl_sse)(src.data(), src.stride(), ac, side, dc, alpha) }
+        // SAFETY: the table matches the checked CPU ISA; `SHAPES` guarantees
+        // width is 4, 8 or 16 and `src` / `ac` cover `width * height`.
+        unsafe { (self.cfl_sse.sse)(src.data(), src.stride(), ac, width, height, dc, alpha) }
+    }
+
+    /// Fused `CfL` slope search over `0, +1, -1, ..., +MAX_ALPHA, -MAX_ALPHA`
+    /// returning `(dc_sse, best_sse, best_alpha)` with strict `<`
+    /// tie-breaking, matching `cfl_sse` over every slope.
+    ///
+    /// # Panics
+    ///
+    /// If the view's shape is not in `cfl_sse::SHAPES`, or `ac` is short.
+    #[must_use]
+    pub fn cfl_best_alpha(&self, src: &PlaneView<'_>, ac: &[i16], dc: u8) -> (u32, u32, i8) {
+        let (width, height) = (src.width(), src.height());
+        assert!(
+            crate::cfl_sse::SHAPES.contains(&(width, height)),
+            "CfL shape {width}x{height} is not supported"
+        );
+        assert!(ac.len() >= width * height, "CfL AC slice too short");
+        debug_assert!(
+            ac[..width * height]
+                .iter()
+                .all(|a| a.unsigned_abs() <= crate::cfl_sse::MAX_AC.unsigned_abs())
+        );
+        // SAFETY: the table matches the checked CPU ISA; `SHAPES` guarantees
+        // width is 4, 8 or 16 and `src` / `ac` cover `width * height`.
+        unsafe { (self.cfl_sse.best_alpha)(src.data(), src.stride(), ac, width, height, dc) }
     }
 
     /// `dst = clamp(dst + residual, 0, 255)` over the whole view: the

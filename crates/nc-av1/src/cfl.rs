@@ -7,7 +7,7 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneViewMut};
 use nc_dsp::Dsp;
-use nc_dsp::cfl_sse::{MAX_ALPHA, predict_sample};
+use nc_dsp::cfl_sse::predict_sample;
 use nc_encoder::Block;
 
 use crate::predict::dc_value;
@@ -34,10 +34,9 @@ pub struct ChromaFromLuma {
 impl ChromaFromLuma {
     /// Estimate each slope by prediction SSE. The caller accounts for mode
     /// and slope syntax before selecting this candidate over DC.
-    /// Every candidate's SSE is the shared kernel's (`Dsp::cfl_sse`) over
-    /// the whole block: a candidate whose error reaches the best so far
-    /// loses whatever its exact sum, so it no longer stops early. Search
-    /// order and strict ties are unchanged.
+    /// Every candidate's SSE is evaluated by the fused rectangular kernel
+    /// (`Dsp::cfl_best_alpha`) in exact `0, +1, -1, ..., +16, -16` order
+    /// with strict `<` tie-breaking.
     #[must_use]
     pub fn search(dsp: &Dsp, block: &Block, source: &Picture, recon: &Picture) -> Self {
         let (w, h) = (block.width() / 2, block.height() / 2);
@@ -56,96 +55,58 @@ impl ChromaFromLuma {
             size: (w, h),
         };
         let area = w * h;
-        let side = w.min(h);
-        for (tile, (tx, ty)) in result.tiles().enumerate() {
-            let ac = &mut result.ac[tile * side * side..(tile + 1) * side * side];
-            for (r, row) in ac.chunks_exact_mut(side).enumerate() {
-                let top = luma.row(block.y + 2 * (ty + r));
-                let bot = luma.row(block.y + 2 * (ty + r) + 1);
-                for (c, value) in row.iter_mut().enumerate() {
-                    let col = block.x + 2 * (tx + c);
-                    *value = 2
-                        * (i16::from(top[col])
-                            + i16::from(top[col + 1])
-                            + i16::from(bot[col])
-                            + i16::from(bot[col + 1]));
-                }
+        for (r, row) in result.ac[..area].chunks_exact_mut(w).enumerate() {
+            let top = luma.row(block.y + 2 * r);
+            let bot = luma.row(block.y + 2 * r + 1);
+            for (c, value) in row.iter_mut().enumerate() {
+                let col = block.x + 2 * c;
+                *value = 2
+                    * (i16::from(top[col])
+                        + i16::from(top[col + 1])
+                        + i16::from(bot[col])
+                        + i16::from(bot[col + 1]));
             }
         }
         let ac = &mut result.ac[..area];
         let sum: i32 = ac.iter().map(|&v| i32::from(v)).sum();
         let mean = (sum + (area / 2) as i32) / area as i32;
-        for value in ac {
+        for value in ac.iter_mut() {
             *value -= mean as i16;
         }
         for (p, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
             result.dc[p] = chroma_dc(recon, plane, (x, y), (w, h));
-            let sse = |alpha| result.sse(dsp, source, block, p, alpha);
-            // DC is first; ties keep its cheaper zero slope.
-            let dc_sse = sse(0);
-            let mut best = (dc_sse, 0);
-            for alpha in (1..=MAX_ALPHA).flat_map(|a| [a, -a]) {
-                if best.0 == 0 {
-                    break;
-                }
-                let sse = sse(alpha);
-                if sse < best.0 {
-                    best = (sse, alpha);
-                }
-            }
-            result.improvement += dc_sse - best.0;
-            result.alpha[p] = best.1;
+            let src = source
+                .plane(plane)
+                .region(x as isize, y as isize, w, h)
+                .expect("chroma block inside the source");
+            let (dc_sse, best_sse, best_alpha) =
+                dsp.cfl_best_alpha(&src, &result.ac[..area], result.dc[p]);
+            result.improvement += u64::from(dc_sse - best_sse);
+            result.alpha[p] = best_alpha;
         }
         result
     }
 
-    /// The block's square tiles (the SSE kernel's shape), by their offset
-    /// in the chroma block: the block itself, or a rectangle's two halves.
-    /// [`Self::ac`] holds each tile's AC in turn, row by row.
-    fn tiles(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
-        let (w, h) = self.size;
-        let side = w.min(h);
-        let (count, step) = if w > h {
-            (w / side, (side, 0))
-        } else {
-            (h / side, (0, side))
-        };
-        (0..count).map(move |t| (t * step.0, t * step.1))
-    }
-
     /// Prediction SSE for one slope (plane 0 is U, plane 1 is V).
+    #[cfg(test)]
     #[must_use]
     pub fn sse(&self, dsp: &Dsp, source: &Picture, block: &Block, plane: usize, alpha: i8) -> u64 {
         let index = [PlaneIndex::U, PlaneIndex::V][plane];
-        let side = self.size.0.min(self.size.1);
-        self.tiles()
-            .enumerate()
-            .map(|(tile, (tx, ty))| {
-                let src = source
-                    .plane(index)
-                    .region(
-                        (block.x / 2 + tx) as isize,
-                        (block.y / 2 + ty) as isize,
-                        side,
-                        side,
-                    )
-                    .expect("chroma block inside the source");
-                let ac = &self.ac[tile * side * side..(tile + 1) * side * side];
-                u64::from(dsp.cfl_sse(&src, ac, self.dc[plane], alpha))
-            })
-            .sum()
+        let (w, h) = self.size;
+        let src = source
+            .plane(index)
+            .region((block.x / 2) as isize, (block.y / 2) as isize, w, h)
+            .expect("chroma block inside the source");
+        u64::from(dsp.cfl_sse(&src, &self.ac[..w * h], self.dc[plane], alpha))
     }
 
     /// Add scaled luma AC to the chroma DC predictor.
     pub fn predict(&self, plane: usize, dst: &mut PlaneViewMut<'_>) {
-        let side = self.size.0.min(self.size.1);
-        for (tile, (tx, ty)) in self.tiles().enumerate() {
-            let ac = &self.ac[tile * side * side..(tile + 1) * side * side];
-            for (r, row) in ac.chunks_exact(side).enumerate() {
-                let out = &mut dst.row_mut(ty + r)[tx..tx + side];
-                for (pixel, &ac) in out.iter_mut().zip(row) {
-                    *pixel = predict_sample(self.dc[plane], ac, self.alpha[plane]);
-                }
+        let (w, h) = self.size;
+        for (r, row) in self.ac[..w * h].chunks_exact(w).enumerate() {
+            let out = &mut dst.row_mut(r)[..w];
+            for (pixel, &ac) in out.iter_mut().zip(row) {
+                *pixel = predict_sample(self.dc[plane], ac, self.alpha[plane]);
             }
         }
     }
@@ -198,6 +159,7 @@ fn sign(alpha: i8) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_dsp::cfl_sse::MAX_ALPHA;
 
     #[test]
     fn subsampling_mean_and_opposite_slopes() {
