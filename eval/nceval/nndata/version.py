@@ -48,16 +48,18 @@ def shard_hashes(directory: Path) -> dict[str, str]:
 
 def manifest_of(root: Path) -> dict:
     shards = {str(d.relative_to(root)): shard_hashes(d) for d in shard_dirs(root)}
-    store = root / shard_io.PATCH_STORE
-    patches = shard_hashes(store) if store.exists() else {}
+    patches = {str(f.relative_to(root)): _sha256(f)
+               for f in sorted(root.rglob(f"{shard_io.PATCH_STORE}/*")) if f.is_file()}
     digest = hashlib.sha256(json.dumps([shards, patches], sort_keys=True).encode()).hexdigest()
     return {"version": root.name, "shards": shards, "patches": patches, "sha256": digest}
 
 
-def release(runs: list[Path], name: str, root: Path = ROOT) -> Path:
+def release(runs: list[Path], name: str, root: Path = ROOT, part: bool = False) -> Path:
     """A new version `name` from the kept shards of `runs` (each its `shards/`), with the
-    runs' validator summaries merged into the version's `summary.json`."""
-    if not VERSION_NAME.match(name):
+    runs' validator summaries merged into the version's `summary.json`. With `part`, a
+    part of a version instead (any name): each rented box packs its own runs so only
+    packed shards come back, and `assemble` makes the version of the parts."""
+    if not part and not VERSION_NAME.match(name):
         raise VersionError(f"version names are vN or vN.M, not {name!r}")
     target = root / name
     if target.exists():
@@ -86,6 +88,28 @@ def release(runs: list[Path], name: str, root: Path = ROOT) -> Path:
         shard_io.store_patches(staging / key, staging / shard_io.PATCH_STORE)
     (staging / MANIFEST).write_text(json.dumps(manifest_of(staging), indent=1))
     (staging / SUMMARY).write_text(json.dumps(merged_summary(runs), indent=1))
+    staging.rename(target)
+    return target
+
+
+def assemble(parts: list[Path], name: str, root: Path = ROOT) -> Path:
+    """Version `name` of released `parts` (each moved in whole, its patch store with it),
+    with one manifest and the parts' summaries merged."""
+    if not VERSION_NAME.match(name):
+        raise VersionError(f"version names are vN or vN.M, not {name!r}")
+    target = root / name
+    if target.exists():
+        raise VersionError(f"{target} exists: a released version is never edited; make the next one")
+    ensure_entry_marker(root)
+    staging = root / f".{name}.partial"
+    staging.mkdir(parents=True, exist_ok=True)
+    for part in parts:
+        if verify(part):
+            raise VersionError(f"{part}: differs from its manifest")
+        shutil.move(part, staging / part.name)
+    (staging / MANIFEST).write_text(json.dumps(manifest_of(staging), indent=1))
+    (staging / SUMMARY).write_text(json.dumps(merged_summary(
+        [staging / p.name for p in parts]), indent=1))
     staging.rename(target)
     return target
 

@@ -3,7 +3,8 @@
   plan      the jobs of a dataset version (one clip per pool family, sealed sets out)
   run       run a job list (on a rented box: nc-remote run ... python3 -m nceval.nndata run)
   validate  validate shards
-  release   copy a run's kept shards into an immutable version with its manifest
+  release   move a run's kept shards into an immutable version (or --part) with its manifest
+  assemble  one version of released parts
   derive    jobs derived from a job list: a repeat (determinism, timing noise) or a lever
             toggled (label stability), on a subset of its clips
   retry     qp-mid jobs for the qp-low jobs a run quarantined for their rate
@@ -71,7 +72,8 @@ def cmd_validate(args) -> int:
 
 
 def cmd_release(args) -> int:
-    target = version.release([Path(run) for run in args.run], args.version)
+    root = Path(args.root) if args.root else version.ROOT
+    target = version.release([Path(run) for run in args.run], args.version, root, args.part)
     print(f"released {target}")
     return 0
 
@@ -152,8 +154,14 @@ def main(argv: list[str] | None = None) -> int:
     p = commands.add_parser("release")
     p.add_argument("--run", required=True, action="append",
                    help="a run's output directory (shards/ inside); repeatable")
-    p.add_argument("--version", required=True, help="vN")
+    p.add_argument("--version", required=True, help="vN (with --part: the part's name)")
+    p.add_argument("--root", help="where versions live (default ~/nanocodec-data/nn-data)")
+    p.add_argument("--part", action="store_true", help="a part of a version (assemble joins them)")
     p.set_defaults(handler=cmd_release)
+    p = commands.add_parser("assemble")
+    p.add_argument("--version", required=True)
+    p.add_argument("parts", nargs="+")
+    p.set_defaults(handler=lambda a: print(version.assemble([Path(x) for x in a.parts], a.version)) or 0)
     p = commands.add_parser("derive")
     p.add_argument("--jobs", required=True)
     p.add_argument("--codecs", default="av1,hevc")
