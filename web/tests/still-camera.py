@@ -10,7 +10,7 @@ FRAMES_BEFORE_PAUSE frames, pause and save the debug report. Checks:
 
 - each view's rate line shows the state ("still-camera on" / "off");
 - every live view's configuration in the report carries its toggle's state, and
-  the view's CLI command has `--still-camera` exactly when on;
+  the view's CLI command has `--still-camera` exactly when on, and the coded colour (`--colour`);
 - each encode worker was created with that state (its init message);
 - the report replays natively with zero mismatches (tools/web/replay-debug-report.py
   passes `--still-camera` when the view had it), so the WASM streams are the
@@ -100,6 +100,8 @@ def run(port, on: bool, directory: Path) -> dict:
     live = [view for view in state['views'] if view['config']['source'] == 'live']
     assert live and all(view['config']['stillCamera'] is on for view in live), [v['config'] for v in state['views']]
     assert all(('--still-camera' in command) is on for command in commands), commands
+    # The line signals the coded colour as the browser encoder does (options.js cliColour).
+    assert all(' --colour bt' in command for command in commands if '--codec av2' not in command), commands
     assert all(f'still-camera {"on" if on else "off"}' in line for line in rate_lines), rate_lines
     # The last encoder of each view was created with the toggle's state.
     assert inits[-len(live):] == [on] * len(live), inits
