@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from . import easy_rows, split_of
+from .shard import load as load_shard
 from .schema import SLOTS
 from .shard import Shard
 
@@ -124,6 +125,15 @@ def card(version: str, rep: dict, summary: dict | None, manifest_sha: str | None
         out.append("- none under the threshold")
     out += ["", "## Known limitations", ""] + [f"- {item}" for item in limitations]
     return "\n".join(out) + "\n"
+
+
+#: The columns the report reads (shards loaded with only these: a version has thousands).
+REPORT_COLUMNS = {"frame.index", "frame.key", "frame.noise_sigma", "sb.frame", "sb.motion",
+                  "sb.static_share", "sb.zero_sad", "node.cost", "node.eligible"}
+
+
+def load_for_report(paths: list[Path]) -> list[Shard]:
+    return [load_shard(p, REPORT_COLUMNS) for p in paths]
 
 
 def write(directory: Path, version: str, shards: list[Shard], summary: dict | None,

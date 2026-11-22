@@ -45,7 +45,9 @@ class Shard:
         return len(next(iter(self.tables[table].values())))
 
 
-def _read_columns(path: Path) -> dict[str, dict[str, np.ndarray]]:
+def _read_columns(path: Path, only: set[str] | None = None) -> dict[str, dict[str, np.ndarray]]:
+    """The shard's columns (`only`: just these `table.column` keys)."""
+    wanted = (lambda key: True) if only is None else (lambda key: key in only)
     packed = path / PACKED_FILE
     if packed.exists():
         with np.load(packed) as data:
@@ -54,10 +56,12 @@ def _read_columns(path: Path) -> dict[str, dict[str, np.ndarray]]:
                 table, _, column = key.partition(".")
                 if table not in tables:
                     raise ShardError(f"{packed}: unknown table in {key!r}")
-                tables[table][column] = data[key]
+                if wanted(key):
+                    tables[table][column] = data[key]
             return tables
     return {t: {c.name: np.load(path / t / f"{c.name}.npy") for c in COLUMNS[t]
-                if (path / t / f"{c.name}.npy").exists()} for t in TABLES}
+                if wanted(f"{t}.{c.name}") and (path / t / f"{c.name}.npy").exists()}
+            for t in TABLES}
 
 
 def check_columns(path: Path, tables: dict[str, dict[str, np.ndarray]], tools: int) -> None:
@@ -80,8 +84,10 @@ def check_columns(path: Path, tables: dict[str, dict[str, np.ndarray]], tools: i
                                  f"schema {c.dtype}{c.shape_for(tools)}")
 
 
-def load(path: Path) -> Shard:
-    """The shard at `path`, checked against the schema."""
+def load(path: Path, only: set[str] | None = None) -> Shard:
+    """The shard at `path`, checked against the schema; with `only`, just those
+    `table.column` keys (for summaries over many shards: the rest stay unread and
+    unchecked)."""
     path = Path(path)
     try:
         labels = json.loads((path / LABELS_FILE).read_text())
@@ -92,12 +98,14 @@ def load(path: Path) -> Shard:
                          f"this reader reads {FORMAT_VERSION}")
     meta_path = path / META_FILE
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-    tables = _read_columns(path)
-    if PATCH_KEY in meta:
-        tables["sb"]["patch"] = _stored_patches(path, meta[PATCH_KEY], tables["sb"])
+    tables = _read_columns(path, only)
     tools = labels.get("tools")
     if not isinstance(tools, list) or not tools or tools[0] != "preset":
         raise ShardError(f"{path}: labels.json tools {tools!r}: the preset's slot comes first")
+    if only is not None:
+        return Shard(path=path, labels=labels, meta=meta, tables=tables)
+    if PATCH_KEY in meta:
+        tables["sb"]["patch"] = _stored_patches(path, meta[PATCH_KEY], tables["sb"])
     check_columns(path, tables, len(tools))
     return Shard(path=path, labels=labels, meta=meta, tables=tables)
 
