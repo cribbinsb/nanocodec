@@ -315,9 +315,9 @@ impl Av1Backend {
     pub(super) fn restore_kept_node(&mut self, recon: &mut Picture) {
         let mut trials = std::mem::take(&mut self.node_trials);
         let trial = &mut trials.snapshots[trials.open - 1];
-        if !std::mem::take(&mut trial.kept_cdfs_current) {
+        if !std::mem::replace(&mut trial.kept_cdfs_current, true) {
             // The backend's CDFs are a lost coding's: undo it, redo the
-            // kept one.
+            // kept one, which an undo after this sets aside again.
             let journal = self.writer.journal_mut();
             journal.undo(trial.cdf_mark, &mut *self.cdfs);
             journal.redo(&mut trial.kept_cdfs, &mut *self.cdfs);
@@ -345,5 +345,132 @@ impl Av1Backend {
             let info = self.grids.mode_info.at(row, col);
             info.skip && info.is_inter()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::SUPERBLOCK_LOG2;
+    use nc_encoder::{BlockDecision, FramePlan, FrameType, ParamOverrides, PredictionMode};
+
+    const SIDE: usize = 64;
+
+    /// Code `node` as a leaf, or split `depth` times, with DC blocks.
+    fn code_node(
+        backend: &mut Av1Backend,
+        node: Block,
+        depth: u8,
+        source: &Picture,
+        recon: &mut Picture,
+    ) {
+        backend.write_partition(&node, depth > 0);
+        if depth == 0 {
+            let decision = BlockDecision::new(PredictionMode::IntraDc);
+            backend.encode_block(&node, &decision, source, None, recon);
+            return;
+        }
+        let half = node.size() / 2;
+        for (dx, dy) in [(0, 0), (half, 0), (0, half), (half, half)] {
+            let child = Block::square(node.x + dx, node.y + dy, node.log2_width - 1);
+            code_node(backend, child, depth - 1, source, recon);
+        }
+    }
+
+    /// `text` without the CDFs' symbol-cost caches, which pricing fills
+    /// lazily between codings (a cache of the probabilities, not state).
+    fn without_cost_caches(text: &str) -> String {
+        const CACHE: &str = "costs: SymbolCosts {";
+        let mut rest = text;
+        let mut kept = String::with_capacity(text.len());
+        while let Some(start) = rest.find(CACHE) {
+            kept.push_str(&rest[..start]);
+            let end = rest[start..].find('}').expect("a cache's closing brace");
+            rest = &rest[start + end + 1..];
+        }
+        kept.push_str(rest);
+        kept
+    }
+
+    /// Everything a node trial restores, as text, with the picture.
+    fn state(backend: &Av1Backend, recon: &Picture) -> (String, Vec<u8>) {
+        let mut samples = Vec::new();
+        nc_common::yuv::write_frame(&mut samples, recon).unwrap();
+        let coded = format!(
+            "{:?}",
+            (
+                &*backend.cdfs,
+                backend.writer.mark(),
+                &backend.grids,
+                &backend.segments,
+                &backend.delta_q,
+            )
+        );
+        (without_cost_caches(&coded), samples)
+    }
+
+    /// A node trial can be coded and undone any number of times, each undo
+    /// putting back the state it began with, and its kept coding, not the
+    /// last, comes back whether or not the coding after it was undone.
+    #[test]
+    fn node_trials_undo_every_coding_and_restore_a_kept_one() {
+        /// The split depth of the coding kept.
+        const KEPT: u8 = 1;
+        let mut backend = Av1Backend::new(&nc_encoder::EncoderConfig {
+            codec: nc_encoder::Codec::Av1,
+            width: SIDE,
+            height: SIDE,
+            frame_rate: nc_encoder::FrameRate { num: 30, den: 1 },
+            quantizer: 120,
+            intra_period: 300,
+            block_log2: SUPERBLOCK_LOG2,
+            key_qp_offset: None,
+            temporal_layers: 1,
+            signal: nc_encoder::StreamSignal::default(),
+            params: ParamOverrides::default(),
+        })
+        .unwrap();
+        let mut source = Picture::new(SIDE, SIDE, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut view = source.plane_mut(plane).view_mut();
+            for y in 0..view.height() {
+                for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
+                    *sample = ((x * 23 + y * 17 + plane as usize * 47) ^ (x * y / 7)) as u8;
+                }
+            }
+        }
+        backend.begin_frame(&FramePlan {
+            index: 0,
+            frame_type: FrameType::Key,
+            quantizer: 120,
+            references: nc_encoder::FrameReferences::FLAT,
+            lambda_scale: 1.0,
+            block_qp: false,
+        });
+        backend.begin_superblock(0, 0);
+        let node = Block::square(0, 0, SUPERBLOCK_LOG2);
+        let mut recon = Picture::new(SIDE, SIDE, 0).unwrap();
+        backend.begin_node_trial(&node, &recon);
+        let start = state(&backend, &recon);
+        let mut kept = None;
+        for depth in [0, KEPT, 2] {
+            code_node(&mut backend, node, depth, &source, &mut recon);
+            let coded = state(&backend, &recon);
+            assert_ne!(coded, start, "depth {depth} coded nothing");
+            if depth == KEPT {
+                backend.keep_node_candidate(&recon);
+                kept = Some(coded);
+            }
+            backend.undo_node_trial(&mut recon);
+            assert!(state(&backend, &recon) == start, "undo {depth}");
+        }
+        let kept = kept.unwrap();
+        backend.restore_node_candidate(&mut recon);
+        assert!(state(&backend, &recon) == kept, "restored");
+        backend.undo_node_trial(&mut recon);
+        code_node(&mut backend, node, 0, &source, &mut recon);
+        backend.restore_node_candidate(&mut recon);
+        assert!(state(&backend, &recon) == kept, "over a coding");
+        backend.end_node_trial();
     }
 }
