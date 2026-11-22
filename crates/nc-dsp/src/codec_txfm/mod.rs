@@ -258,8 +258,10 @@ impl HevcQuantizer {
     /// [`crate::Dsp::hevc_forward_unless_zero`].
     #[must_use]
     pub fn largest_zero_coefficient(&self) -> u32 {
-        let limit = ((1i64 << self.qbits) - i64::from(self.offset) - 1) / i64::from(self.scale);
-        u32::try_from(limit.max(0)).unwrap_or(u32::MAX)
+        // Forward constructors keep qbits at most 29, offset in
+        // 0..2^qbits, and the quantizer scale positive.
+        let remaining = (1_u32 << self.qbits) - self.offset as u32 - 1;
+        remaining / self.scale as u32
     }
 }
 
