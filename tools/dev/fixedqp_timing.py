@@ -369,10 +369,11 @@ def plan_pool(args: argparse.Namespace) -> None:
                 clip.width * clip.height * frames * machine["over_pc"]
                 / estimate_rate(lens_name.get(name, name), rates))
             jobs.append({"id": f"{name}/{clip_name}/q{q}", "encoder": name,
-                         "sequence": clip_name, "point": q, "frames": frames, "argv": argv,
+                         "sequence": clip_name, "point": q, "frames": bench_frames(clip, frames),
+                         "argv": argv,
                          "estimate_s": round(estimate, 2),
                          "rounds": REPEATED_ROUNDS if estimate < REPEAT_MAX_SECONDS else 1})
-    sources = {c.name: pool_source(c, frames) for c in clips.values()}
+    sources = {c.name: pool_source(c, bench_frames(c, frames)) for c in clips.values()}
     version = subprocess.run([str(binary), "--version"], capture_output=True, text=True,
                              check=True).stdout.strip()
     condition = Path(first["clipset"]).stem if first["clipset"] else \
@@ -382,6 +383,11 @@ def plan_pool(args: argparse.Namespace) -> None:
         "nanocodec_version": version, "sources": sources, "refs_dir": str(DEFAULT_REFS),
         "tools": tools, "configs": configs,
         "core": machine["core"], "shards": pack(jobs, args.shard_minutes), "jobs": jobs})
+
+
+def bench_frames(clip, frames: int) -> int:
+    """The frames a run codes of a clip: a clip shorter than the run whole (fixedqp.Benches)."""
+    return min(frames, clip.frames)
 
 
 def run_estimate(cpu_s: list[float] | None, index: int) -> float | None:
@@ -460,9 +466,9 @@ def archives(plan_data: dict, cache: Path) -> dict[str, Path]:
     """Every planned sequence's archive, by sequence: a lens sequence from its raw file
     in the source directory, one of our clips decoded by the harness's own command
     (plan "decode", nceval.clipframes.decode_command)."""
-    frames = max(j["frames"] for j in plan_data["jobs"])
     out = {}
     for name in sorted({j["sequence"] for j in plan_data["jobs"]}):
+        frames = max(j["frames"] for j in plan_data["jobs"] if j["sequence"] == name)
         source = plan_data["sources"][name]
         if "decode" in source:
             def read(size: int, argv=source["decode"]) -> bytes:
