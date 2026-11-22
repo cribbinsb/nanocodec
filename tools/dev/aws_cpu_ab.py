@@ -196,7 +196,8 @@ def pair_from_json(entry: dict, args, rate: tuple[str, ...]) -> Pair:
                 int(entry.get("frames", args.frames)), rate)
 
 
-def load_clips(names: set[str], clipset: Path = CLIPSET) -> dict[str, dict]:
+def load_clips(names: set[str], clipset: Path | None = None) -> dict[str, dict]:
+    clipset = clipset or CLIPSET  # read at call time: tests point CLIPSET elsewhere
     known = {c["name"]: c for c in json.loads(clipset.read_text())["clips"]}
     missing = sorted(names - set(known))
     if missing:
@@ -809,9 +810,9 @@ def main(argv: list[str]) -> None:
     p.add_argument("--rungs", help="comma-separated codec:preset")
     p.add_argument("--plan", type=Path, help="JSON list of pairs (see pair_from_json)")
     p.add_argument("--clips", default=",".join(DEFAULT_CLIPS), help="names in --clipset")
-    p.add_argument("--clipset", type=Path, default=CLIPSET,
-                   help="the clip set the names are in (e.g. clips/main.json for the chart's "
-                        "timing clips)")
+    p.add_argument("--clipset", type=Path,
+                   help=f"the clip set the names are in (default {CLIPSET}; clips/main.json "
+                        "holds the chart's timing clips)")
     p.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
     p.add_argument("--bitrate", type=int, default=DEFAULT_KBPS, help="CBR kbit/s")
     p.add_argument("--qp", type=int, help="fixed QP instead of CBR")
