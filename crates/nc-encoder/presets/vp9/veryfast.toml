@@ -192,3 +192,8 @@ quant.rd_trim_interior_hf_bits = 8
 # Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
 planner.key_rd_split = 0
 rate.key_level_finer = 0
+# Pinned before medium's fixed-QP cadence (period 8, base boost 4, no
+# start-up cadence; 2026-11-22): screened on medium, slow and slower only.
+rate.cadence_period = 4
+rate.cadence_base_boost = 3
+rate.cadence_startup_period = 8

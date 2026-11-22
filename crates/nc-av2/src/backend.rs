@@ -851,7 +851,21 @@ impl CodecBackend for Av2Backend {
     // frame (HEVC's and VVC's profile). Fixed QP, matched QP (nceval.fixedqp,
     // two pool draws of 16 clips): J -0.7% [-1.6, +0.1] and -2.4% [-3.7,
     // -1.2]. docs/analysis/fixed-qp-gap-2026-11-14.md "fixed-QP profile".
-    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[("rate.cadence_static_scaling", 0.0)];
+    // It also codes a period-8 QP cadence at base boost 4 (leaf 1, the engine's), no
+    // start-up cadence: medium, 600 f fixed QP, nceval.fixedqp draw
+    // fixedqp-2026-11-22: AV1 adopt draw J -1.34 % [-1.67, -0.99] n 48, VP9
+    // -1.53 % [-1.74, -0.76] n 22, AV2 -1.31 % [-1.62, -0.65] n 24 (quick);
+    // AV1 at 150 f -0.21 %. Slow / slower (quick, 600 f, base 57f355565):
+    // AV1 -0.65 / -1.84 %, VP9 -0.79 / -1.46 %, AV2 -1.10 / -1.74 %, every
+    // interval below zero. The fast rungs and the SVC files, not screened, pin
+    // the old cadence. docs/handoff/vvc.md "Fixed-QP cascade sweep" (VVC, HEVC
+    // and H.264 did not hold).
+    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
+        ("rate.cadence_static_scaling", 0.0),
+        ("rate.cadence_period", 8.0),
+        ("rate.cadence_base_boost", 4.0),
+        ("rate.cadence_startup_period", 0.0),
+    ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         // Where the winner walk runs (Slow), it also walks a winner at the
