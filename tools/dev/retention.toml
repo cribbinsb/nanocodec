@@ -637,3 +637,10 @@ regen = "re-run the nceval.nndata job; released data lives in nn-data/"
 path = "worktrees/nn-labels-run/remote-out"
 reader = "nn-labels' frozen run tree's box outputs (v0/v0.1 parts before assembly, the v0 quality run)"
 regen = "re-run the nceval.nndata job; released data and quality.json live in nn-data/"
+
+[[keep]]
+path = "work/nn-fast"
+class = "durable"
+reader = "docs/analysis/distill-fast-2026-11-22.md: the fast-rung distillation study's measured results (oracle arm screens oracle/*.json, CPU A/B summaries cpu-*-run/summary.json, the partition transplant logs plogs/, the closed-loop A/Bs ab*-*.json and ctx-*.json, the box runs' model results box*/)"
+regen = "the oracle: 48 + 16 L1 screens and three CPU A/B rounds (~$3 on rented boxes, ~1 h); the models: v0 feature extraction and fits (~$4 on demand); about 40 MB"
+evicted_by = []

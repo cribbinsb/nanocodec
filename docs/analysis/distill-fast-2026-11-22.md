@@ -93,7 +93,7 @@ differs (HEVC fast and faster, all clips; AV1 faster bodycam), the arm also move
 planner's thresholds, which the replaying rung keeps, so its leaf statistics and evidence
 differ; the stream sizes stay within 0.5 %.
 
-Open bug found on the way (ideas ledger
+Bug found on the way, since fixed in 07a44b9f6 (ideas ledger
 `av1-inter-tx-split-starved-cbr-level-overrun-open-bug`, repro
 `eval/distill/repro_inter_tx_split.sh`): `av1.inter_tx_split=1` on AV1 fast and veryfast at a
 starved 1080p CBR drives the planned level past the top quantizer (362 against 283) and
