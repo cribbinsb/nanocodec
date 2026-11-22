@@ -469,13 +469,15 @@ def class_constraints(rows: dict[str, dict]) -> list[float]:
             float(sum(row.get("noncompliant", 0) for row in rows.values()))]
 
 
-def cpu_cost(binary: Path, codec: Codec, values: dict[str, float]) -> float:
-    """Millions of x86 instructions per frame (one CPU slot while callgrind runs)."""
+def cpu_cost(binary: Path, codec: Codec, values: dict[str, float],
+             intra_period: int = DEFAULT_INTRA_PERIOD) -> float:
+    """Millions of x86 instructions per frame, the key frame amortised over
+    `intra_period` frames (one CPU slot while callgrind runs)."""
     work_root = load_paths().work
     work_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tune-cost-", dir=work_root) as work, \
             slots.cpu_slots(1):
-        return instruction_cost(binary, codec, values, Path(work)).per_frame(DEFAULT_INTRA_PERIOD)
+        return instruction_cost(binary, codec, values, Path(work)).per_frame(intra_period)
 
 
 # --- the study ----------------------------------------------------------------------
@@ -504,6 +506,8 @@ class Study:
         #: Stop a trial whose stage-1 J trails the best full trial by more than this.
         self.reach_pct: float | None = attrs.get("reach_pct")
         self.anchor_cost: float = attrs["anchor_cost"]
+        #: Frames the key frame's CPU is amortised over (--cpu-intra-period).
+        self.cpu_intra_period: int = attrs.get("cpu_intra_period", DEFAULT_INTRA_PERIOD)
         self.k: float = study_k(attrs)[0]
         self.workers: int = attrs["workers"]
         #: CPU-capped study: maximise J subject to x86 CPU <= cpu_max (a ratio).
@@ -546,7 +550,8 @@ class Study:
         started = time.monotonic()
         stage_1, stage_2 = self.clips[:self.stage_1_clips], self.clips[self.stage_1_clips:]
         with ThreadPoolExecutor(1) as background:
-            cost = background.submit(cpu_cost, self.binary, self.codec, values)
+            cost = background.submit(cpu_cost, self.binary, self.codec, values,
+                                     self.cpu_intra_period)
             rows = single_points(runner, self.anchor, test, stage_1, self.rungs, self.frames,
                                  key_seconds=self.key_seconds)
             cpu = cost.result() / self.anchor_cost
@@ -824,7 +829,8 @@ def create(args: argparse.Namespace) -> optuna.Study:
     # The re-check clips' anchor curves are measured at the first re-check.
     runner.measure("tune anchor curves", [anchor], clips, frames, None, key_seconds,
                    budgeted=False)
-    anchor_cost = cpu_cost(binary, codec, preset)
+    cpu_period = getattr(args, "cpu_intra_period", None) or DEFAULT_INTRA_PERIOD
+    anchor_cost = cpu_cost(binary, codec, preset, cpu_period)
     study = optuna.create_study(study_name=args.study, storage=study_storage(args.study),
                                 directions=["minimize"] if args.cpu_max else ["minimize", "minimize"],
                                 sampler=sampler(args.seed))
@@ -845,7 +851,8 @@ def create(args: argparse.Namespace) -> optuna.Study:
              if getattr(args, "seed_preset", []) else [],
              "workers": workers, "measurement": measurement_fingerprint(),
              "cpu_max": args.cpu_max, "j_max": args.j_max,
-             "anchor_cost": anchor_cost, "cpu_family": cloud.cpu_family(),
+             "anchor_cost": anchor_cost, "cpu_intra_period": cpu_period,
+             "cpu_family": cloud.cpu_family(),
              "cpu_families": [{"family": cloud.cpu_family(), "from_trial": 0}]}
     for name, value in attrs.items():
         study.set_user_attr(name, value)
@@ -944,7 +951,9 @@ def pin_study_family(study: optuna.Study, re_anchor: bool) -> None:
         Study(study).check_binary()
         codec = Codec(attrs["codec"])
         study.set_user_attr("anchor_cost", cpu_cost(Path(attrs["binary"]), codec,
-                                                    attrs["preset_values"]))
+                                                    attrs["preset_values"],
+                                                    attrs.get("cpu_intra_period",
+                                                              DEFAULT_INTRA_PERIOD)))
     else:
         return
     history = [*attrs.get("cpu_families", []),
@@ -1680,7 +1689,8 @@ def agree(args: argparse.Namespace) -> None:
     report = {"studies": args.studies, "points": points, "moves": moves}
     if moves:
         values = {**first.preset, **moves}
-        x86 = cpu_cost(first.binary, first.codec, values) / first.anchor_cost
+        x86 = cpu_cost(first.binary, first.codec, values,
+                       first.cpu_intra_period) / first.anchor_cost
         measured = box_cpu(studies[0].user_attrs["commit"], first.codec,
                            studies[0].user_attrs["preset"], first.preset,
                            {"agreed": values}).get("agreed")
@@ -1881,6 +1891,9 @@ def add_commands(sub) -> None:
                         f"{jreal.K_CPU:g}; with --seed-preset, the slope of the chord between "
                         f"the two rungs once both are measured; 0.1: Default quality arms)")
     s.add_argument("--seed", type=int, default=1)
+    s.add_argument("--cpu-intra-period", type=int, metavar="FRAMES",
+                   help=f"amortise the key frame's CPU over this many frames (default "
+                        f"{DEFAULT_INTRA_PERIOD}; 150 is the chart's one key in 150 frames)")
     s.add_argument("--start-points", metavar="JSON",
                    help="also start from these points (a JSON list of {parameter: value}), "
                         "e.g. an earlier study's front")
