@@ -53,8 +53,10 @@ REQUESTS = (
                                       "setting."),
 )
 
-#: The quality the 0.6.1 settings cost against 0.6.0 (None until measured).
-COST: str | None = None
+#: The quality the 0.6.1 settings cost against 0.6.0's, and each arm's buffer peaks
+#: (nceval.rc_oracle on the medium presets; docs/handoff/rate-control.md, "Default 1.15
+#: buffers, strict 1.0 as an option").
+COST_GLOB = "cbr-buffer-cost-*.json"
 
 
 @functools.cache
@@ -65,6 +67,33 @@ def report() -> dict:
 
 def report_path() -> str:
     return f"docs/results/{sorted(RESULTS.glob(REPORT_GLOB))[-1].name}"
+
+
+@functools.cache
+def cost() -> dict:
+    """The newest cost record (COST_GLOB)."""
+    return json.loads(sorted(RESULTS.glob(COST_GLOB))[-1].read_text())
+
+
+def cost_path() -> str:
+    return f"docs/results/{sorted(RESULTS.glob(COST_GLOB))[-1].name}"
+
+
+def bd_range(values: list[float]) -> str:
+    low, high = min(values), max(values)
+    return f"{low:+.2f} %" if low == high else f"{low:+.2f} to {high:+.2f} %"
+
+
+def cost_sentence() -> str:
+    """What the 0.6.1 default and strict mode cost against 0.6.0's buffer, per window."""
+    record = cost()
+    windows = sorted({r["frames"] for r in record["rows"]})
+    per = lambda key: " and ".join(  # noqa: E731
+        f"{bd_range([r[key] for r in record['rows'] if r['frames'] == w])} over {w} frames"
+        for w in windows)
+    return (f"Against 0.6.0's buffer, on the {record['preset']} presets, the "
+            f"{POSITION['ceiling']:g}-buffer default costs {per('j_ceiling')} in BD-J (bits at "
+            f"equal quality), and strict mode {per('j_strict')} ({record['runs'][0].lower()}{record['runs'][1:]}).")
 
 
 def view(view_id: str) -> dict:
@@ -101,4 +130,4 @@ def statement() -> str:
         f"frame that would leave more than {p['ceiling']:g} buffers queued, and "
         f"{p['strict_flag']} holds it to exactly one buffer. The CBR charts will be re-measured "
         f"on {p['release']}; the Fixed QP charts have no rate control and are not affected.")
-    return text if COST is None else f"{text} {COST}"
+    return f"{text} {cost_sentence()}"

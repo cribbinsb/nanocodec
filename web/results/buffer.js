@@ -96,6 +96,11 @@ function findings(data, v, families, root) {
   );
 }
 
+/** The highest peak at the target of one arm of the cost measurement. */
+function highest(data, arm) {
+  return Math.max(...data.cost.rows.map((r) => r.at_target[arm].max));
+}
+
 function position(data, root) {
   const p = data.position;
   root.querySelector('.position').replaceChildren(
@@ -106,18 +111,39 @@ function position(data, root) {
     el('li', {}, el('strong', {}, `From ${p.release}: `),
       `the default re-codes any frame that would leave more than ${p.ceiling} buffers queued (${p.parameter}) and caps a key `
       + `frame at ${p.key_cap} of a buffer (${p.key_parameter}). That is about where SVT-AV1, libaom, libvpx and x264 are on `
-      + 'their worst points in the table, measured at their own rate; we stay inside it on every frame, where they pass it on '
-      + 'a few points.'),
+      + `their worst points in the table above. Measured at the target, our highest peak in the measurement below is `
+      + `${peak(highest(data, 'ceiling'))} buffers; measured at our own rate, a stream that ends under its target fills higher `
+      + '(the table below), as the references\' do.'),
     el('li', {}, el('strong', {}, 'Strict mode: '),
-      `${p.strict_flag} (the C API's ${p.strict_c_field}) holds every frame to exactly ${p.strict_ceiling} buffer, for a `
-      + 'receiver that needs a hard VBV.'),
+      `${p.strict_flag} (the C API's ${p.strict_c_field}) re-codes any frame that would leave more than ${p.strict_ceiling} `
+      + `buffer queued, for a receiver that needs a hard VBV (highest peak at the target below: ${peak(highest(data, 'strict'))}).`),
     el('li', {}, el('strong', {}, 'Why a ceiling, not a rule that drops points: '),
       'the charts could instead leave out every point that breaks a buffer limit. That would make the comparison depend on '
       + 'which encoder loses which points, a selection that can favour one side, so every point stays on its curve and we '
       + 'hold our own buffer instead.'),
-    el('li', {}, el('strong', {}, 'What it costs: '),
-      data.cost || `not measured yet; the CBR charts will be re-measured on ${p.release}.`),
+    el('li', {}, el('strong', {}, 'What it costs: '), data.cost_sentence,
+      ` The CBR charts will be re-measured on ${p.release}.`),
   );
+  costTable(data, root);
+}
+
+function costTable(data, root) {
+  const c = data.cost;
+  const arms = ['before', 'ceiling', 'strict'];
+  const peaks = (r, where) => arms.map((a) => `${peak(r[where][a].p95)} / ${peak(r[where][a].max)}`).join('; ');
+  const bd = (x) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)} %`;
+  root.querySelector('.cost-note').textContent = `${c.tool}, build ${c.build}, ${c.preset} presets, draw ${c.draw}: `
+    + Object.entries(c.windows).map(([w, text]) => `${w} frames, ${text}`).join('; ') + `. Arms: `
+    + Object.values(c.arms).join('; ') + `. ${c.runs}. BD-J against ${data.position.release_before}'s arm (positive costs bits); peaks in buffers, `
+    + `p95 / max for ${data.position.release_before}; ${data.position.ceiling}; strict.`;
+  root.querySelector('.cost-table').replaceChildren(table([
+    { label: 'Codec', cell: (r) => CODEC_NAMES[r.codec] },
+    { label: 'Frames', num: true, cell: (r) => String(r.frames) },
+    { label: `BD-J, ${data.position.ceiling} buffers`, num: true, cell: (r) => bd(r.j_ceiling) },
+    { label: 'BD-J, strict', num: true, cell: (r) => bd(r.j_strict) },
+    { label: 'Peak at target', num: true, cell: (r) => peaks(r, 'at_target') },
+    { label: 'Peak at own rate', num: true, cell: (r) => peaks(r, 'at_own_rate') },
+  ], c.rows), sources([data.source[1]]));
 }
 
 async function main() {

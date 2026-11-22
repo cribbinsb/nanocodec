@@ -861,10 +861,12 @@ def buffer_data(chart: dict) -> dict:
     position and its cost (nceval.buffer_note)."""
     report = buffer_note.report()
     views = {v["id"]: v for v in chart["views"]}
-    return {"source": [buffer_note.report_path(), "eval/nceval/buffer_note.py"],
+    return {"source": [buffer_note.report_path(), buffer_note.cost_path(),
+                       "eval/nceval/buffer_note.py"],
             "measured": measured(Path(buffer_note.report_path()).stem),
             "heading": buffer_note.HEADING, "statement": buffer_note.statement(),
-            "buffer_ms": BUFFER_MS, "position": buffer_note.POSITION, "cost": buffer_note.COST,
+            "buffer_ms": BUFFER_MS, "position": buffer_note.POSITION, "cost": buffer_note.cost(),
+            "cost_sentence": buffer_note.cost_sentence(),
             "requests": [{"encoders": who, "family": family, "note": note,
                           "command": chart["points"][family]["cbr_command"],
                           "label": chart["points"][family]["label"]}
