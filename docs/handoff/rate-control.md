@@ -222,6 +222,11 @@ H.264 neither change costs J alone; both together cost it.
     CPU A/B on graviton3/4 at both shares: cycles within ±0.3 %, instructions -0.05..0.00 %.
     static_recovery 13/13. preset_identity: only AV1 fast and VVC fast change
     (static_otw_homes390 cbr1200/k20).
+  - **Landed:** HEVC fast and faster take medium's 2 on 764c45048, with periodic keys at 1.0
+    and the first key at 0.8. Train against 3f4f27eba, final check (both shares): fast -0.19 %
+    [-0.25, -0.10] and faster -0.13 % [-0.21, -0.08], both BETTER. L3: fast +0.00 % NEUTRAL
+    (PASS); faster -0.03 % [-0.03, -0.03] AMBIGUOUS, landed on judgement because it points
+    the right way. CPU on graviton3/4: cycles within ±0.25 %, instructions 0.00 %.
 
 ## Still scenes refine while their repeats would be held (scene-sanity, 2026-11-22)
 

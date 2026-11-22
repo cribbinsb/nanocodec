@@ -206,9 +206,12 @@ planner.split_selector = 0
 # The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
 # is not screened here.
 filter.usage_quiet_share = 0
-# Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
+# Medium's key RD search (2026-11-21) was screened on medium only. Medium's finer periodic
+# keys (rate.key_level_finer 2) are not pinned since periodic keys are capped at 1.0 buffers
+# here (764c45048): under the 0.8 cap they sat at the cap and the finer level could not
+# reach them (fast-end, 2026-11-22; docs/handoff/rate-control.md "The fast end under the
+# bound").
 planner.key_rd_split = 0
-rate.key_level_finer = 0
 
 # The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
 # default 0 since the 2026-11-22 bundle): not screened on this rung.
