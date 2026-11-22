@@ -228,25 +228,21 @@ pub(crate) unsafe fn hevc_rows<const N: usize>(
                 input[c0 + i] = Column(vshlq_n_s16::<2>(row));
             }
         }
-        let mut dc = Column::splat(0);
-        for value in &input {
-            dc = dc.add(*value);
-        }
-        match N {
-            16 => dct::fdct16::<Column>(
+        let dc = match N {
+            16 => dct::fdct16_with_sum::<Column>(
                 input.as_slice().try_into().unwrap(),
                 output.as_mut_slice().try_into().unwrap(),
                 cospi(12),
                 12,
             ),
-            32 => dct::fdct32::<Column>(
+            32 => dct::fdct32_with_sum::<Column>(
                 input.as_slice().try_into().unwrap(),
                 output.as_mut_slice().try_into().unwrap(),
                 cospi(12),
                 12,
             ),
             _ => unreachable!(),
-        }
+        };
         for k in (0..N).step_by(8) {
             // SAFETY: complete register tile and enabled NEON.
             let tile = unsafe { transpose(core::array::from_fn(|i| output[k + i].0)) };
