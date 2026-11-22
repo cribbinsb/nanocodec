@@ -161,8 +161,23 @@ REPLACING = STATE_DIR / "replacing"
 USERS_DIR = STATE_DIR / "users"
 KEY = STATE_DIR / "key.pem"
 SSH_USER = "ubuntu"
+#: ssh's own exit status for a failure to connect or authenticate (any other
+#: status is the remote command's).
+SSH_FAILED = 255
 BOX_HOME = f"/home/{SSH_USER}"
 SSH_READY_SECONDS = 10 * 60
+#: ssh's multiplexing sockets, shared by every pool (`%C` hashes the host, so
+#: pools never collide). A Unix socket path holds at most 107 bytes, and ssh
+#: adds a 17-byte temporary suffix to the 40-hex `%C` while it binds: under a
+#: pool's own STATE_DIR the path ran over (buildbox-overflow 113 bytes,
+#: buildbox-nndata-hevc 116), every master failed with "too long for Unix
+#: domain socket", and no named pool's box ever became ready (2026-11-22).
+CONTROL_DIR = WORK_DIR / "mux"
+CONTROL_PATH = CONTROL_DIR / "%C"
+UNIX_SOCKET_PATH_MAX = 107
+CONTROL_SOCKET_EXTRA = len("0" * 40 + ".0123456789abcdef") - len("%C")
+#: Lines of the box's setup log quoted when it is not ready in time.
+SETUP_LOG_LINES = 20
 #: Paths never synced by --sync: the private clips and their copies. Clips the
 #: job needs go up with --clip instead (owner, 2026-11-20: clips may go to our AWS
 #: boxes and are deleted there afterwards): the box deletes CLIP_ROOT before it
@@ -625,12 +640,23 @@ def key_path(region: str) -> Path:
     return KEY if region == REGION else STATE_DIR / f"key-{region}.pem"
 
 
+def control_path() -> Path:
+    """The ssh ControlPath, its directory made and its length checked: an
+    over-long socket path fails every ssh call, not just multiplexing."""
+    length = len(str(CONTROL_PATH)) + CONTROL_SOCKET_EXTRA
+    if length > UNIX_SOCKET_PATH_MAX:
+        raise RuntimeError(f"ssh ControlPath {CONTROL_PATH} would be {length} bytes, "
+                           f"over the {UNIX_SOCKET_PATH_MAX}-byte Unix socket limit")
+    CONTROL_DIR.mkdir(parents=True, exist_ok=True)
+    return CONTROL_PATH
+
+
 def ssh_options(box: Box) -> list[str]:
     return ["-i", str(key_path(box.region)), "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
             "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=6",
             "-o", f"UserKnownHostsFile={STATE_DIR / ('known_hosts-' + box.instance_id)}",
             "-o", "StrictHostKeyChecking=accept-new", "-o", "ControlMaster=auto",
-            "-o", f"ControlPath={STATE_DIR / 'cm-%C'}", "-o", "ControlPersist=120"]
+            "-o", f"ControlPath={control_path()}", "-o", "ControlPersist=120"]
 
 
 def ssh(box: Box, command: str, **kwargs) -> subprocess.CompletedProcess:
@@ -656,13 +682,24 @@ def remote(box: Box, path: str) -> str:
 
 
 def wait_for_ssh(box: Box) -> None:
+    """Wait until the box accepts SSH and its user-data has made ncbox/activity.
+    On timeout the error carries the real reason: ssh's last error, or, when
+    SSH worked but the setup did not finish, the tail of the box's setup log."""
     deadline = time.monotonic() + SSH_READY_SECONDS
+    last = None
     while time.monotonic() < deadline:
-        if ssh(box, "test -f ncbox/activity", capture_output=True).returncode == 0:
+        last = ssh(box, "test -f ncbox/activity", capture_output=True, text=True)
+        if last.returncode == 0:
             return
         time.sleep(5)
+    if last is not None and last.returncode == SSH_FAILED:
+        reason = f"ssh failed: {last.stderr.strip() or 'no error text'}"
+    else:
+        log = ssh(box, f"sudo tail -n {SETUP_LOG_LINES} /var/log/cloud-init-output.log",
+                  capture_output=True, text=True)
+        reason = f"ncbox/activity missing; setup log tail:\n{log.stdout or log.stderr}"
     raise RuntimeError(f"{box.instance_id}: SSH and the box setup not ready in "
-                       f"{SSH_READY_SECONDS // 60} min")
+                       f"{SSH_READY_SECONDS // 60} min: {reason}")
 
 
 def pc_toolchains() -> dict[str, str]:
@@ -1041,8 +1078,8 @@ def cmd_run(args) -> int:
         return subprocess.call([sys.executable, __file__, *sys.argv[1:]],
                                env={**os.environ, POOL_ENV: OVERFLOW})
     status, box = run_once(aws, args, worktree, name, commit, dirty)
-    if status == 255 and aws.regional(box.region).state(box.instance_id) not in ("pending",
-                                                                                "running"):
+    if status == SSH_FAILED and \
+            aws.regional(box.region).state(box.instance_id) not in ("pending", "running"):
         say("the box went away during the job (spot reclaim or limit): restarting, retrying once")
         status, _ = run_once(aws, args, worktree, name, commit, dirty)
     return status
