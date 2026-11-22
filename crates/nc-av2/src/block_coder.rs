@@ -1844,6 +1844,19 @@ impl BlockCoder {
             self.options.intra.rd_candidates.max(1)
         };
         let lumas = ranked.iter().take(count).map(|&(_, mode)| mode);
+        if intra_edges::only_synthetic_edges((x, y)) {
+            // Only DC predicts mid-grey there. On flat chroma the other
+            // modes' ±1 prediction leaves a residual the quantizer drops at
+            // high qindex, and every later block (and each inter frame
+            // copying it) inherits the offset: the demo's grey zone plate
+            // coded its whole chroma plane as 127 at `--qp` 230-240 and at
+            // CBR 800 kbps 720p (U/V 60 -> 48 dB, so PSNR-YUV fell as the
+            // rate rose). Local RD, even on the true squared error, accepts
+            // the bias (a few bits against 1 per sample), since it cannot see
+            // the spread; the first block's chroma is DC, for a few bits a
+            // frame.
+            return lumas.map(|mode| (mode, Mode::Dc)).collect();
+        }
         let chroma_candidates = self.options.intra.chroma_candidates;
         if chroma_candidates == 1 {
             return lumas

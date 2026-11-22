@@ -360,6 +360,16 @@ fn copy_left_column(view: &PlaneView<'_>, (x, y): (usize, usize), left: &mut [u8
     }
 }
 
+/// Whether a block at (`x`, `y`) predicts from synthetic edges only: with no
+/// sample above and none to the left, every mode but DC fills its edges with
+/// 127 above and 129 left (`BASE` ∓ 1, AV1 §7.11.2), a constant bias. Anywhere else
+/// a missing edge copies the real neighbour on the other side, so in a
+/// one-tile frame this is the first block alone.
+#[must_use]
+pub fn only_synthetic_edges((x, y): (usize, usize)) -> bool {
+    (x, y) == (0, 0)
+}
+
 /// How many samples above and left of the `side`-wide transform at
 /// (`x`, `y`) exist in a plane of `plane_size`: none at the picture's top
 /// or left; a transform crossing the right or bottom edge has neighbours
