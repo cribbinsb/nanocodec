@@ -321,3 +321,59 @@ against the single value in the same run:
 A wider merge margin with a narrow deepen margin is a better point in VP9 (0.2 % better at 15 %
 less key CPU than the single value); elsewhere the two are the same curve. A wide deepen margin
 with a narrow merge margin loses in VP9 and VVC (-5.8 and -7.9).
+
+### 4.10 Stacks (a later build: AV1 with transform types landed, so its numbers moved by up to 0.8)
+
+| Codec | Set | J % [interval] | CPU x |
+|---|---|---|---|
+| AV1 | fast's key settings + key trellis | +0.9 [-0.2, +1.8] | 0.54 |
+| AV1 | the same + 7 candidates by modelled cost | -0.8 [-1.8, 0.0] | 0.60 |
+| AV1 | the same + S(1/1, 1.2) | -1.2 | 0.85 |
+| AV1 | medium, 1 transform-priced candidate, key trellis | -5.3 [-5.7, -4.8] | 0.99 |
+| AV1 | the same + S(1/1, 1.2) / with 4 trellis states | -8.6 / -9.4 | 1.81 / 2.03 |
+| AV1 | key trellis + 4 transform types by coded cost (`decision.intra_rd_transforms`) | -6.7 | 1.78 |
+| AV1 | the same + S(1/1, 1.2) | -10.3 | 3.82 |
+| AV1 | S(2/2, 1.5), trellis 4 states, 8 candidates, angle deltas 2 | -10.3 | 4.21 |
+| AV1 | the same + 4 transform types by coded cost | -12.0 [-12.3, -11.5] | 9.51 |
+| HEVC | `intra_nxn` 0, `intra_tu_depth` 0 + S(1/2, 1.2) | -7.2 | 1.48 |
+| HEVC | the same + 4 / 8 modes within 10 % | -11.2 / -11.3 | 3.12 / 3.79 |
+| HEVC | cuts + S(2/2, 1.5) + 8 modes within 20 % | -13.0 [-13.7, -12.1] | 6.28 |
+| VP9 | S(0/2, 1.2) + `intra_rd_trellis` | -7.3 | 1.62 |
+| VP9 | `intra_tx_depth` 0 + S(0/2, 1.5) + `intra_rd_trellis` + 5 candidates | -9.2 | 1.86 |
+| VVC | `angular_candidates` 1 / 2 (Default 3) | -1.5 [-2.0, -0.9] / -1.1 | 0.94 / 1.00 |
+| VVC | `angular_candidates` 2 + S(0/2, 1.2) / S(1/2, 1.2) / S(2/2, 1.5) | -6.6 / -9.7 / -11.1 | 1.33 / 1.89 / 2.54 |
+| AV2 | `intra_chroma_candidates` 1 + key trellis + S(1/1, 1.2) / with 4 trellis states | -8.5 / -9.5 | 1.86 / 2.05 |
+
+- **AV1 at SVT-AV1 M4's CPU is 1 % short, not level.** Section 4.4's M4 row took its CPU from
+  another run; measured in one run the front passes -10.3 @4.2 and -12.0 @9.5 (about -11.0 at M4's
+  6.4, where SVT-AV1 has -12.0). The type search by coded cost is what is dear (x2.3 for 1.7 %).
+- AV1's fast key with the trellis and seven modelled candidates is 2.7 % better than SVT-AV1 M8
+  at 15 % more CPU (0.60 against 0.52); at M8's own CPU it is level (+0.9 against +1.9).
+- VVC's third angular candidate costs J on these keys: one fewer is 1.1-1.5 % better and no slower.
+  Not checked in a stream.
+- HEVC's and VP9's cuts stack without loss on one frame; in a stream they cost 0.4 % (4.7).
+
+## 5. Ready list for 0.6.1 (nothing here changes a preset; one-frame figures unless marked)
+
+| Codec | Fast rungs | Medium | Slow | Slower |
+|---|---|---|---|---|
+| AV1 | key trellis needs a key-only scope first: `quant.trellis` 0 switches it off (fast keys +9.2 without, +0.9 with) | `quant.trellis_key` 1 (-5.0 @1.03; stream -0.74 / -0.23) | + S(1/1, 1.2), `key_rd_leaf_first` (-8.3 @1.9; stream -0.87 / -0.43) | + S(2/2, 1.5) with slower's key tools (-10.3 @4.2) |
+| AV2 | | S(1/1, 1.2) with `quant.trellis_key` 1, never the trellis alone (-7.6 @1.9; stream -0.52 / -1.04) | the same | S(2/2, 1.5) + trellis (-9.1 @3.2) |
+| HEVC | | S(0/2, 1.2) (-4.5 @1.33; stream -0.42) or S(1/1, 1.1) (-5.3 @1.41) | S(1/2, 1.2) (-7.3 @1.74; stream -0.83 / -1.89) | S(2/2, 1.5) + 8 modes within 10-20 % (-11.8 to -13.0 @4.4-6.3) |
+| VP9 | | S(0/2, 1.2) (-6.5 @1.38; stream -0.49 / -0.68) | + `vp9.intra_rd_trellis` 1 (-7.3 to -7.7 @1.6) or S(1/2) deepen 1.05, merge 1.5 (-7.1 @1.73) | as slow |
+| VVC | | S(0/2, 1.2) (-5.3 @1.35; stream -0.40) | S(1/2, 1.2) (-8.9 @1.86; stream -0.23 / -0.85) | S(2/2, 1.5) (-10.4 @2.5) |
+
+Stream figures: 150 f / 600 f with 10 s keys (4.7). To check before any of it lands: the pool's
+rotating draw (`nceval.quick` → train), the key's share of encode time per rung on a timing box, and
+for VVC `angular_candidates` 2 in a stream.
+
+## 6. Open
+
+- The staged decision's stage 1 as one engine driver with per-superblock rate tables (section 3):
+  not built. It is the lever for the pricing walk's 10-39 % of every encode (section 2).
+- A key-only trellis scope for the rungs that pin `quant.trellis` 0: `TrellisSettings` is read as
+  "the trellis is configured" (`is_some`) in every backend's forward policy and trimming, so the
+  scope needs each of those sites audited.
+- AV1 above M4: 4x4 blocks and the cost of the type search (agent av1-key-tools has types and H/V
+  shapes landed, default off).
+- VP9, VVC and AV2 have no same-standard yardstick on these axes.
