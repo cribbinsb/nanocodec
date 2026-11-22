@@ -2,7 +2,7 @@
 
 A version lives in `~/nanocodec-data/nn-data/vN/` (tools/dev/retention.toml keeps it; not
 under work/, whose budget the measurement caches use).
-`release` copies a run's kept shards into a new version, moving each shard's source
+`release` moves a run's kept shards into a new version, moving each shard's source
 patches into the version's patch store (one file per clip, start frame and superblock
 size, shared by every rung and rate; nceval.nndata.shard.store_patches). It refuses an
 existing version
@@ -78,8 +78,11 @@ def release(runs: list[Path], name: str, root: Path = ROOT) -> Path:
     ensure_entry_marker(root)
     staging = root / f".{name}.partial"
     shutil.rmtree(staging, ignore_errors=True)
+    # Moved, not copied: a run's output is disposable once released, and a copy of a
+    # whole version would need its size again on the disk (v0: ~60 GB).
     for key, source in sorted(sources.items()):
-        shutil.copytree(source, staging / key)
+        (staging / key).parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(source, staging / key)
         shard_io.store_patches(staging / key, staging / shard_io.PATCH_STORE)
     (staging / MANIFEST).write_text(json.dumps(manifest_of(staging), indent=1))
     (staging / SUMMARY).write_text(json.dumps(merged_summary(runs), indent=1))
