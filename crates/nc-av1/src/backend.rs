@@ -159,6 +159,17 @@ const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
 /// Smallest block side the shared zero-residual test takes (its 8x8
 /// sub-blocks; `nc_encoder::residual_quantises_to_zero`).
 const ZERO_TEST_MIN_SIDE: usize = 8;
+
+/// `limits` raised to an RMS error of `samples` per sample for an
+/// `n`-square block: orthonormal coefficients of that size are a block mean
+/// of `samples` (DC `samples · n`) and an 8x8 sub-block texture of that RMS
+/// (`samples · 8`).
+fn floored_zero_limits(limits: ZeroLimits, n: usize, samples: f32) -> ZeroLimits {
+    ZeroLimits {
+        dc: limits.dc.max(samples * n as f32),
+        ac: limits.ac.max(samples * ZERO_TEST_MIN_SIDE as f32),
+    }
+}
 /// One whole quantiser step in the 1/128-step rounding offsets.
 const ROUNDING_Q7_ONE: f32 = 128.0;
 /// Per-mille representation keeps the default key-step scale exactly equal
@@ -865,6 +876,13 @@ nc_encoder::param_group! {
         /// skips whose residual would code something. 0 (off) by default.
         chroma_skip_zero_scale: 0.0, [0.0, 64.0],
             "with the inter-chroma SAD skip on, a skip is kept only where the residual also passes the shared zero-residual test (its DC below the chroma DC zero limit, each 8x8 and the block gradient below this many squared AC zero limits; blocks under 8x8 keep the SAD test alone) (0: the SAD test alone): higher skips more",
+        /// At fine quantizers the zero limits are below camera noise, and
+        /// the veto codes chroma noise the skip rightly left (pool lowlight
+        /// clip at 400-800 kbps: qindex +20..30 for +1.4 dB chroma, -1.2
+        /// dB luma). The drift the veto exists for is larger: DC offsets of
+        /// 1.7-2 samples, trails of 4-60. 0 by default (no floor).
+        chroma_skip_min_error: 0.0, [0.0, 8.0],
+            "with the zero-residual veto on, the limits it tests are at least this RMS error per sample (a block mean of that many samples, an 8x8 texture of that RMS): higher keeps more skips where the quantizer is fine, vetoing only visible drift",
         residual_rd_max_mv: 8.0, [0.0, 64.0],
             "luma residual RD check only where |vector| ≤ this (1/8 samples): higher checks more blocks",
         skip_bias_pct: 60.0, [40.0, 100.0],
@@ -1098,6 +1116,7 @@ impl CodecBackend for Av1Backend {
         "av1.pre_tx_texture_scale",
         "av1.chroma_skip_sad_num",
         "av1.chroma_skip_zero_scale",
+        "av1.chroma_skip_min_error",
         "av1.shave_min_zero_run",
         "av1.inter_intra_search",
         "quant.trellis",
@@ -5602,7 +5621,7 @@ impl Av1Backend {
                             width,
                             &src,
                             &dst.as_view(),
-                            limits,
+                            floored_zero_limits(limits, width, self.params.chroma_skip_min_error),
                             self.params.chroma_skip_zero_scale,
                         )
                 })
