@@ -69,7 +69,7 @@ pub fn parse_tools(specs: &[&str]) -> Result<Vec<LabelTool>, String> {
 fn write_table<R>(
     dir: &Path,
     specs: &[Spec<R>],
-    rows: &[R],
+    rows: &[(&R, Place)],
     tools: usize,
 ) -> Result<Vec<String>, String> {
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
