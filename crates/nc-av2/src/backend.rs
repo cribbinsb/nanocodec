@@ -906,11 +906,12 @@ impl CodecBackend for Av2Backend {
         ("planner.split_selector_scale", 0.5),
         ("av2.lambda_per_step_squared", 0.125),
         ("av2.chroma_delta_q_coarse", -12.0),
-        // No key-frame trellis at medium: 69b1a05a4 adopted it only together
-        // with the key-frame RD search, reverted 2026-11-22, and alone it cost
-        // +0.55 % J at 150 f and overflowed once at 600 f (intra-cheap
-        // 2026-11-21). Slow keeps it with its search.
-        ("quant.trellis_key", 0.0),
+        // Trellis quantisation on key frames, measured alone (without the
+        // key-frame RD search) at both key shares, 600 f from frame 0, final
+        // level n 39, front k 0.1328 (2026-11-22): keys every 5 s J -0.38 %
+        // [-0.72, -0.07], every 10 s -0.45 % [-0.75, -0.17], no guard; Zen 5
+        // cycles with periodic keys +0.98 % (a key in 150 f), +0.45 % (in 300).
+        ("quant.trellis_key", 1.0),
         ("rate.first_key_boost_scale", 3.0),
         // Start-up QP cadence (period 8, base frames 5 QP finer before AV2's
         // 0.7 cadence scale, for the first 100 frames after a key) and the
