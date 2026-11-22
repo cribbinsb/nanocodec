@@ -1,4 +1,4 @@
-"""The shard layout (format version 5): the columns every shard must have.
+"""The shard layout (format version 6): the columns every shard must have.
 
 The encoder declares its columns in one place (crates/nc-cli/src/label_columns.rs) and lists
 them with their dtypes and row shapes in each shard's labels.json. The loader checks the
@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 #: The shard format the encoder writes (label_dump.rs FORMAT_VERSION).
-FORMAT_VERSION = 5
+FORMAT_VERSION = 6
 #: Candidate slots of a node, in the encoder's order (labels.rs CANDIDATE_SLOTS).
 SLOTS = ("leaf", "split", "horizontal", "vertical", "horizontal_triple", "vertical_triple")
 SLOT_LEAF, SLOT_SPLIT = 0, 1
@@ -77,6 +77,7 @@ COLUMNS: dict[str, tuple[Column, ...]] = {
         Column("cell_motion", "<u2", (MOTION_GRID, MOTION_GRID, CELL_MOTION)),
         Column("patch", "|u1", PATCH), Column("residual", "<i2", PATCH),
         Column("tool_cost", "<f4", (TOOLS,)), Column("tool_ns", "<u8", (TOOLS,)),
+        Column("tool_positions", "<u4", (TOOLS,)),
     ),
     "node": (
         Column("frame", "<u4"), Column("sb", "<u4"), Column("parent", "<i4"), Column("x", "<u4"),
@@ -88,27 +89,38 @@ COLUMNS: dict[str, tuple[Column, ...]] = {
         Column("pre", "<f4", (5,)), Column("first", "<f4", (3,)),
         Column("cost", "<f4", SLOT_ROW), Column("ns", "<u8", SLOT_ROW),
         Column("distortion", "<f4", SLOT_ROW), Column("bits", "<f4", SLOT_ROW),
+        Column("cand_positions", "<u4", SLOT_ROW), Column("nonzero", "<u2", SLOT_ROW),
+        Column("tx_blocks", "<u2", SLOT_ROW), Column("max_tx", "|u1", SLOT_ROW),
     ),
     "leaf": (
         Column("frame", "<u4"), Column("sb", "<u4"), Column("x", "<u4"), Column("y", "<u4"),
         Column("log2", "|u1", PAIR), Column("mode", "|u1"), Column("skip", "|u1"),
-        Column("mv", "<i2", PAIR), Column("qp_offset", "<i2"),
+        Column("mv", "<i2", PAIR), Column("qp_offset", "<i2"), Column("positions", "<u2"),
     ),
 }
 
 
-#: Format 4 (v0) shards: no labels.json column list, and these columns not yet written.
-V4_ABSENT = {"frame": {"key_distance", "rate"}, "sb": {"block_sad", "block_mv", "cell_source", "cell_motion"},
-             "node": {"plan_costs", "final_context", "search", "pre", "first", "distortion",
-                      "bits"},
-             "leaf": {c.name for c in COLUMNS["leaf"]}}
+#: Node trial summaries and search positions (format 6): absent from earlier formats.
+V6_ADDED = {"frame": set(), "sb": {"tool_positions"},
+            "node": {"cand_positions", "nonzero", "tx_blocks", "max_tx"}, "leaf": {"positions"}}
+#: Per earlier format, the columns it does not have. Format 4 (v0) shards also have no
+#: labels.json column list.
+ABSENT = {
+    5: V6_ADDED,
+    4: {"frame": {"key_distance", "rate"},
+        "sb": {"block_sad", "block_mv", "cell_source", "cell_motion"} | V6_ADDED["sb"],
+        "node": {"plan_costs", "final_context", "search", "pre", "first", "distortion",
+                 "bits"} | V6_ADDED["node"],
+        "leaf": {c.name for c in COLUMNS["leaf"]}},
+}
 #: The formats this reader reads.
-READABLE = (4, FORMAT_VERSION)
+READABLE = (4, 5, FORMAT_VERSION)
 
 
 def required(version: int) -> dict[str, tuple[Column, ...]]:
     """The columns a shard of format `version` must have."""
     if version == FORMAT_VERSION:
         return COLUMNS
-    return {t: tuple(c for c in cols if c.name not in V4_ABSENT[t]) for t, cols in COLUMNS.items()
-            if any(c.name not in V4_ABSENT[t] for c in cols)}
+    absent = ABSENT[version]
+    return {t: tuple(c for c in cols if c.name not in absent[t]) for t, cols in COLUMNS.items()
+            if any(c.name not in absent[t] for c in cols)}

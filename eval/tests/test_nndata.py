@@ -51,7 +51,7 @@ def write_fixture(path: Path, clip: dict | None = None, version: int = schema.FO
     values["leaf"] = {"frame": [0], "sb": [0], "x": [0], "y": [0], "log2": [[6, 6]], "mode": [0],
                       "skip": [0], "mv": [[0, 0]], "qp_offset": [0]}
     rows = {"frame": 1, "sb": n_sb, "node": 5, "leaf": 1}
-    tables = schema.COLUMNS if version == schema.FORMAT_VERSION else schema.required(version)
+    tables = schema.required(version)
     for table, columns in tables.items():
         (path / table).mkdir(parents=True)
         for column in columns:
@@ -62,7 +62,7 @@ def write_fixture(path: Path, clip: dict | None = None, version: int = schema.FO
             np.save(path / table / f"{column.name}.npy", array)
     labels = {"format_version": version, "codec": "hevc", "candidate_slots": 6,
               "patch_side": 32, "tools": ["preset"]}
-    if version == schema.FORMAT_VERSION:
+    if version != 4:
         labels["tables"] = {t: [{"name": c.name, "dtype": c.dtype, "shape": list(c.row_shape)}
                                 for c in cols] for t, cols in tables.items()}
     (path / shard_io.LABELS_FILE).write_text(json.dumps(labels))
@@ -82,6 +82,12 @@ def test_fixture_loads_and_validates(tmp_path):
 def test_format_four_shards_still_load(tmp_path):
     shard = shard_io.load(write_fixture(tmp_path / "s", version=4))
     assert "leaf" not in shard.tables and validate(shard) == []
+
+
+def test_format_five_shards_still_load_without_the_trial_summaries(tmp_path):
+    shard = shard_io.load(write_fixture(tmp_path / "s", version=5))
+    assert "nonzero" not in shard["node"] and "positions" not in shard["leaf"]
+    assert validate(shard) == []
 
 
 def test_a_column_the_encoder_adds_loads_without_a_reader_change(tmp_path):

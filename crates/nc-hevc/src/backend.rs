@@ -1645,6 +1645,10 @@ impl CodecBackend for HevcBackend {
         Some(self.node_trial_split_price(source, recon))
     }
 
+    fn node_trial_summary(&self) -> Option<nc_encoder::NodeTrialSummary> {
+        Some(self.node_trial_coded_summary())
+    }
+
     fn undo_node_trial(&mut self, recon: &mut Picture) {
         self.undo_node(recon);
     }

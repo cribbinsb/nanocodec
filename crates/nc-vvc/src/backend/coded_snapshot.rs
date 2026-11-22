@@ -177,6 +177,56 @@ impl VvcBackend {
         self.coded_parts(block, first, source, recon).cost()
     }
 
+    /// What the CUs recorded from item `first` on code
+    /// (`CodecBackend::node_trial_summary`): read from the recorded levels,
+    /// which an undo truncates with the items, so it holds only the coding in
+    /// place.
+    pub(super) fn coded_summary(&self, first: usize) -> nc_encoder::NodeTrialSummary {
+        let mut summary = nc_encoder::NodeTrialSummary::default();
+        let max_tb_log2 = self.tools.max_tb_log2();
+        let codings = self.items[first..].iter().filter_map(|item| match item {
+            syntax::Item::Leaf { coding, .. } => Some(coding),
+            syntax::Item::Ctu { .. } | syntax::Item::Split { .. } => None,
+        });
+        for coding in codings {
+            let units = crate::transform_tree::coded_units(
+                &coding.cu,
+                coding.isp,
+                &coding.levels,
+                max_tb_log2,
+            );
+            let luma_samples = |tu: &Block| match coding.isp {
+                Some(_) => tu.area(),
+                None => crate::transform_tree::plane_samples(tu, 0),
+            };
+            for (index, (tu, coded)) in units.as_slice().iter().enumerate() {
+                for (plane, &flag) in coded.iter().enumerate() {
+                    if !flag {
+                        continue;
+                    }
+                    let levels = match (plane, coding.isp) {
+                        (0, _) => crate::transform_tree::unit_levels(
+                            &coding.levels[0],
+                            index,
+                            luma_samples(tu),
+                        ),
+                        // ISP's chroma is one block, coded with the last part.
+                        (_, Some(_)) => &coding.levels[plane][..],
+                        (_, None) => crate::transform_tree::unit_levels(
+                            &coding.levels[plane],
+                            index,
+                            crate::transform_tree::plane_samples(tu, plane),
+                        ),
+                    };
+                    let nonzero = levels.iter().filter(|&&level| level != 0).count();
+                    let luma_log2 = tu.log2_width.max(tu.log2_height);
+                    summary.add_block((plane == 0).then_some(luma_log2), nonzero);
+                }
+            }
+        }
+        summary
+    }
+
     /// [`Self::coded_cost`] in its distortion and bits.
     pub(super) fn coded_parts(
         &self,

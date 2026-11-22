@@ -1873,6 +1873,10 @@ impl CodecBackend for Av1Backend {
         Some(self.node_trial_split_price(source, recon))
     }
 
+    fn node_trial_summary(&self) -> Option<nc_encoder::NodeTrialSummary> {
+        Some(self.node_trial_coded_summary())
+    }
+
     fn undo_node_trial(&mut self, recon: &mut Picture) {
         self.undo_node(recon);
     }
@@ -2897,6 +2901,16 @@ struct LumaLeaf {
     offset: usize,
 }
 
+/// The non-zero levels of a transform block coded up to `eob` (none past
+/// it: `eob` is one past the last non-zero level in scan order, AV1 §5.11.39).
+fn nonzero_levels(levels: &[i16], eob: usize) -> usize {
+    if eob == 0 {
+        0
+    } else {
+        levels.iter().filter(|&&level| level != 0).count()
+    }
+}
+
 /// Smallest block whose inter transform may split (16x16 into 8x8).
 const MIN_TX_SPLIT_LOG2: u8 = 4;
 /// A transform's place in one plane's entropy-context arrays, in 4x4 units
@@ -3770,13 +3784,18 @@ impl Av1Backend {
                         kind: residual.kind,
                     }
                 };
+                let levels = &self.scratch.levels[plane][..tx.coded_area()];
+                self.node_trials.note_coded_block(
+                    (plane == 0).then(|| tx.width_log2().max(tx.height_log2())),
+                    nonzero_levels(levels, residual.eob),
+                );
                 self.cdfs.coeff.write(
                     &mut self.writer,
                     tx,
                     plane_type,
                     syntax,
                     ctx,
-                    &self.scratch.levels[plane][..tx.coded_area()],
+                    levels,
                     residual.eob,
                 )
             };
@@ -4341,6 +4360,8 @@ impl Av1Backend {
             let (above, left) = self.context_slices(0, span);
             let ctx = TxbContext::derive(PlaneType::Luma, false, above, left);
             let levels = &self.scratch.tree_levels[leaf.offset..leaf.offset + coded_area];
+            self.node_trials
+                .note_coded_block(Some(leaf.log2), nonzero_levels(levels, leaf.eob));
             let value = self.cdfs.coeff.write(
                 &mut self.writer,
                 tx,

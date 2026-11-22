@@ -1,4 +1,4 @@
-# nn dataset: shard schema (format version 5)
+# nn dataset: shard schema (format version 6)
 
 The labelled dataset that learned encoder models train and are judged on
 (nn-lead's per-superblock policy network, the probe agent's trial gate and
@@ -25,7 +25,7 @@ read only through `eval/nceval/nndata` (no private parsers).
 A shard is one encode, as one directory:
 
 ```
-labels.json      {"format_version": 5, "codec", "candidate_slots": 6, "patch_side": 32,
+labels.json      {"format_version": 6, "codec", "candidate_slots": 6, "patch_side": 32,
                   "tools": ["preset", ...], "tables": {table: [{"name", "dtype", "shape"}]}}
 meta.json        provenance (written by nceval.nndata; see below)
 frame/*.npy      one row per coded frame
@@ -41,7 +41,8 @@ The reader checks the arrays against that list, and checks the list against
 the columns it needs (`eval/nceval/nndata/schema.py` `COLUMNS`). Adding a
 column is one line in the writer and the value in `nc_encoder::labels`; the
 reader loads it without a change. Format 4 shards (v0) have no list; they
-load as the format-4 set. Key:
+load as the format-4 set. Format 5 shards load without the format-6 columns
+(the trial summaries and search positions, marked (v6) below). Key:
 `(clip, start frame, frame, sb x, sb y)`. The same clip coded at two presets
 has the same keys, for distillation.
 
@@ -88,6 +89,7 @@ All values are known before the superblock is coded, except `cost` and `ns`.
 | cell_stats | u2 [8,8,15] | per 8x8 cell, from the full-resolution source and the residual (`nc-analysis` `cell_stats.rs`, the routine a model in deployment uses): 0 mean, 1 variance, 2 gradient energy (mean (dx²+dy²)/4, central differences), 3-10 orientation histogram (8 unsigned bins from horizontal, each the summed abs(dx)+abs(dy) of its samples / 4), 11 zero-vector SAD, 12 SAD at the superblock's search vector, 13 residual mean square there, 14 noise floor (the smallest 4x4-quarter variance). u16, saturating. Reference values are 0 on key frames. 128-pixel superblocks pool 2x2 cells; smaller ones fill the top-left (v5). 8x8x15x2 bytes = 1.9 kB per superblock |
 | tool_cost | f4 [T] | per tool slot (labels.json `tools`: slot 0 `preset`, then each `--label-tool`): the superblock's coded J coded with that tool flipped from the preset's setting, everything else (the rest of the frame, the state before it) as the preset; NaN where unpriced |
 | tool_work | u8 [T] | as tool_ns, in `cand_work` units (v0.2) |
+| tool_positions | u4 [T] | as tool_ns, in `cand_positions` units (v6) |
 | tool_ns | u8 [T] | as tool_cost, wall time; slot 0 is the preset's real time (the search as the preset runs it, unlike `ns`) |
 
 Pre-analysis and motion statistics are 0 on key frames and on the first
@@ -118,6 +120,10 @@ and its children are roots (parent -1).
 | first | f4 [3] | what the first candidate (the plan) coded, known when it is coded: its leaves' count, their skip share (skip CUs and static skips), their intra share (v5) |
 | abandoned | u1 | bit s: the preset abandoned slot s at its bound (the best cost so far); its `cost` holds that bound, a lower bound of its cost, and `distortion`/`bits` are NaN (v0.2; earlier versions coded it on in full, which left state behind on AV2 slow) |
 | cand_work | u8 [6] | deterministic work of coding each slot (its subtree): luma samples of every leaf decided and coded plus every extra coding by the key-frame leaf search. The same on every machine and run (repeat-checked); weights against cycles are fitted separately (v0.2) |
+| cand_positions | u4 [6] | the second deterministic work counter of each slot's subtree, every coding counted as in `cand_work`: block predictions the leaf decisions measured, i.e. the motion search's positions (`decision.rs` `Measurer`: one per vector measured, whole-sample, sub-sample or a compound half, whatever its kernel; the planner's own measurements before the search are not counted). 0 where no leaf decision ran (key frames) (v6) |
+| nonzero | u2 [6] | what each slot's coding holds, read where its cost is (`CodecBackend::node_trial_summary`, `NodeTrialSummary`): its non-zero coefficient levels, all planes. 65535 where the slot was not coded (or abandoned) or the backend keeps no summary (v6) |
+| tx_blocks | u2 [6] | as `nonzero`: its transform blocks with coefficients, each plane's block counted once (v6) |
+| max_tx | u1 [6] | as `nonzero`: log2 of the longer side of its largest coded luma transform; 0 where it codes no luma coefficient, 255 where unknown (v6) |
 | distortion, bits | f4 [6] | each slot's cost in its parts (`CodecBackend::node_trial_parts`): cost = distortion + λ·bits, distortion the codec's weighted SSE over all planes (v5) |
 | has_inputs | u1 | 1 where `inputs` holds the planner's value-network inputs (0: key frames, static nodes, nodes below a planned leaf, nodes the planner did not weigh both ways) |
 | inputs | u1 [11] | the trial value network's integer inputs at the node, exactly the bytes the planner computes (`crates/nc-encoder/src/trial_inputs.rs`, `TrialInputs`): train/serve parity |
@@ -126,7 +132,38 @@ and its children are roots (parent -1).
 | ns | u8 [6] | wall time of coding each slot, ns |
 
 The slots are 0 leaf, 1 quad split, then 2 horizontal, 3 vertical,
-4 horizontal triple and 5 vertical triple (`PartitionShape::ALL`).
+4 horizontal triple and 5 vertical triple (`PartitionShape::ALL`). The first
+candidate's values (what a gate reads after coding the plan) are at slot
+`planned`; below a planned leaf (`planned` 255) the first candidate is the
+leaf, slot 0.
+
+#### Trial summaries and work counters (v6)
+
+- **What `nonzero`, `tx_blocks` and `max_tx` count.** The coding in place when
+  the slot's cost is read: its kept leaves only, never an undone candidate's.
+  The backends compute them in the same call a learned gate would make in
+  deployment (no train/serve skew):
+  - HEVC and VVC read them back from the syntax recorded since the trial's
+    mark: the CU items, their transform units and levels. An undo truncates
+    those, so nothing leaks.
+  - AV1 writes its symbols as it goes and keeps no syntax record. So it counts
+    each transform block as its coefficients are written. Each trial notes its
+    parent's count and starts from zero; an undo starts it again; a kept
+    coding carries its count; the trial's end adds its count to its parent's.
+  - Counted: every plane's coded block, as each codec records it (each
+    transform unit's `cbf` planes in HEVC and VVC, where a VVC ISP part is one
+    luma block). AV1 64-point transforms count their coded 32x32 levels.
+  - H.264 has no node trials, so it has no summary (65535 / 255). Its `node/`
+    table is empty anyway.
+  - AV2 and VP9 have none yet: their node trials are being rewritten.
+- **The cost proxy.** `cand_work` (leaf samples) and `cand_positions` count
+  every coding of the subtree, undone ones included, so between them they
+  see per-leaf effort that a samples-only counter misses: the motion search's
+  depth differs between rungs. `tx_blocks` adds transform-block counts, but
+  only of the kept coding. Fit them as separate regressors against cycles;
+  they are not combined in the dump.
+- **H.264** gets the engine's counter per leaf (`leaf/positions`, filled for
+  every codec); it has no tool trials, so its `sb/tool_positions` stay 0.
 
 The candidates are the preset's candidates plus those its gates leave out:
 the same depth window with no margin, context, residual or motion gate, and
@@ -146,6 +183,7 @@ engine's state, so only the kept leaves remain).
 | skip | u1 | the backend coded it as a skip CU |
 | mv | i2 [2] | vector into the primary reference (quarter samples) |
 | qp_offset | i2 | block quantizer offset |
+| positions | u2 | block predictions its leaf decision measured (`cand_positions` units; 0 on key frames and static skips) (v6) |
 
 ### Medium's inter search
 
@@ -210,9 +248,11 @@ edited: changes make vN+1.
 ## Known limits (v1)
 
 - **Not recorded yet:**
-  - bits per leaf and per superblock, the largest transform size and the
-    nonzero count per candidate (these need a per-codec hook beyond
-    `node_trial_parts`);
+  - bits per leaf and per superblock;
+  - the trial summaries of AV2 and VP9, and of H.264 leaves (no trial scope);
+  - effort spent inside a codec's own searches (VVC's affine, ISP and MTS
+    trials; AV1's transform-type and intra searches) beyond what the leaf
+    samples and the engine's search positions see;
   - instruction counts.
 - **H.264** has no node trials, so it gets `frame/` and `sb/` only, with no
   costs.

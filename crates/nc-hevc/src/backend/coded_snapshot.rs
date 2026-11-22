@@ -176,6 +176,30 @@ impl HevcBackend {
         self.coded_parts(block, first, source, recon).cost()
     }
 
+    /// What the CUs recorded from item `first` on code
+    /// (`CodecBackend::node_trial_summary`): read from the recorded units and
+    /// levels, which an undo truncates, so it holds only the coding in place.
+    pub(super) fn coded_summary(&self, first: usize) -> nc_encoder::NodeTrialSummary {
+        let mut summary = nc_encoder::NodeTrialSummary::default();
+        let levels = self.level_store.borrow();
+        let cus = self.items[first..].iter().filter_map(|item| match item {
+            Item::Cu(cu) => Some(cu),
+            Item::Ctu { .. } | Item::Split { .. } => None,
+        });
+        for cu in cus {
+            for tu in cu.tus.units(&self.tu_store) {
+                for (plane, residual) in [tu.luma, tu.cb, tu.cr].into_iter().enumerate() {
+                    if residual.coded {
+                        let (coded, _) = residual.coded_levels(&levels);
+                        let nonzero = coded.iter().filter(|&&level| level != 0).count();
+                        summary.add_block((plane == 0).then_some(tu.log2), nonzero);
+                    }
+                }
+            }
+        }
+        summary
+    }
+
     /// [`Self::coded_cost`] in its distortion and bits.
     pub(super) fn coded_parts(
         &self,

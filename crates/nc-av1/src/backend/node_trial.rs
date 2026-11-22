@@ -35,6 +35,13 @@
 //! `CodecBackend::begin_node_pricing`) notes only its node and mark: on
 //! AV1 Slow the copies were most of the search's added instructions.
 //!
+//! The trial's summary (`CodecBackend::node_trial_summary`: coded transform
+//! blocks and their non-zero levels) is counted as the coefficients are
+//! written, since AV1 keeps no syntax record to read it back from: each trial
+//! notes its parent's count and starts from nothing, an undo starts it again,
+//! a kept coding notes its count with it, and the trial's end adds its count
+//! to the parent's.
+//!
 //! The price is the squared error of the three planes over the node
 //! (chroma weighted by the squared luma-to-chroma step ratio, the inverse
 //! of the chroma λ scaling of the trellis) plus λ times the bits.
@@ -42,7 +49,7 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::trial_pixels::TrialPixels;
 use nc_encoder::undo_journal::KeptRun;
-use nc_encoder::{Block, CodecBackend};
+use nc_encoder::{Block, CodecBackend, NodeTrialSummary};
 
 use super::Av1Backend;
 use super::delta_q::DeltaQ;
@@ -70,6 +77,8 @@ struct Snapshot {
     symbols: SymbolTail,
     current: Option<CurrentBlock>,
     luma_copy: Option<(usize, usize)>,
+    /// Before a trial: its parent's summary so far; kept: the kept coding's.
+    summary: NodeTrialSummary,
 }
 
 impl Snapshot {
@@ -103,6 +112,21 @@ pub(super) struct NodeTrials {
     /// How many of the open trials are full (the CDF journal records while
     /// any is).
     full_open: usize,
+    /// What the coding since the innermost trial began coded.
+    coded: NodeTrialSummary,
+}
+
+impl NodeTrials {
+    /// Note a coded transform block of `nonzero` levels (`luma_log2`: its
+    /// longer side's log2 when it is a luma block).
+    pub(super) fn note_coded_block(&mut self, luma_log2: Option<u8>, nonzero: usize) {
+        self.coded.add_block(luma_log2, nonzero);
+    }
+
+    /// Start a trial's count, noting its parent's in `before`.
+    fn begin_summary(&mut self, before: usize) {
+        self.snapshots[before].before.summary = std::mem::take(&mut self.coded);
+    }
 }
 
 /// `(x, y, width, height)` of `block` in `plane` (4:2:0).
@@ -219,6 +243,7 @@ impl Av1Backend {
         self.writer.start_logging();
         before.mark = self.writer.mark();
         before.symbols.clear();
+        trials.begin_summary(trials.open);
         trials.open += 1;
         trials.full_open += 1;
         self.node_trials = trials;
@@ -239,6 +264,7 @@ impl Av1Backend {
         before.block = Some(*node);
         self.writer.start_logging();
         before.mark = self.writer.mark();
+        trials.begin_summary(trials.open);
         trials.open += 1;
         self.node_trials = trials;
     }
@@ -277,6 +303,11 @@ impl Av1Backend {
         }
     }
 
+    /// `CodecBackend::node_trial_summary`.
+    pub(super) fn node_trial_coded_summary(&self) -> NodeTrialSummary {
+        self.node_trials.coded
+    }
+
     /// `CodecBackend::undo_node_trial`: put the innermost trial's state
     /// back.
     pub(super) fn undo_node(&mut self, recon: &mut Picture) {
@@ -290,6 +321,7 @@ impl Av1Backend {
             journal.undo(trial.cdf_mark, &mut *self.cdfs);
         }
         self.restore_node(recon, &trial.before);
+        trials.coded = NodeTrialSummary::default();
         self.node_trials = trials;
     }
 
@@ -306,6 +338,7 @@ impl Av1Backend {
         self.save_node(&before.block(), recon, kept);
         *kept_cdfs_current = true;
         kept.mark = before.mark;
+        kept.summary = trials.coded;
         self.writer.save_after(before.mark, &mut kept.symbols);
         self.node_trials = trials;
     }
@@ -323,6 +356,7 @@ impl Av1Backend {
             journal.redo(&mut trial.kept_cdfs, &mut *self.cdfs);
         }
         self.restore_node(recon, &trial.kept);
+        trials.coded = trial.kept.summary;
         self.node_trials = trials;
     }
 
@@ -330,6 +364,10 @@ impl Av1Backend {
     pub(super) fn close_node_trial(&mut self) {
         let trials = &mut self.node_trials;
         trials.open = trials.open.checked_sub(1).expect("a node trial is open");
+        trials.coded = trials.snapshots[trials.open]
+            .before
+            .summary
+            .merged(trials.coded);
         if trials.snapshots[trials.open].full {
             trials.full_open -= 1;
             if trials.full_open == 0 {

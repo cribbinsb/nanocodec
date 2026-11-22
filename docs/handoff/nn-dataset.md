@@ -61,5 +61,11 @@ python3 -m nceval.nndata compare SHARD_A SHARD_B   # determinism, timing noise, 
   outside its node-trial undo when candidates are coded unbounded or past a
   skip exit. HEVC, AV1, VVC and VP9 are exact at medium and slow.
   `label_dump_cli` skips AV2 slow until this is fixed.
+- **Format 6: trial summaries and search positions.** Per candidate slot,
+  `node/` has `nonzero`, `tx_blocks` and `max_tx`
+  (`CodecBackend::node_trial_summary`; HEVC, VVC and AV1) and
+  `cand_positions`, the motion search's measured positions, a second work
+  counter beside `cand_work`. `sb/tool_positions` and `leaf/positions` are
+  also new. AV2 and VP9 summaries wait for their node-trial rewrite.
 - **Named nc-remote pools did not boot.** The cause was the ssh
   ControlPath length; fixed in d6da549e9.

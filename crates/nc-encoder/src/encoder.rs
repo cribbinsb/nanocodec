@@ -3408,6 +3408,8 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .map_or(RefreshRegion::Dirty, |w| w.region(&node));
         let qp_offset = self.leaf_qp_offset(&node);
+        // The leaf decision's search positions count from here (`labels.rs`).
+        let positions = self.decision_scratch.search_positions();
         let (mode, chosen, intra_fallback, selected_ref, pricing) = match inter {
             None => (
                 PredictionMode::IntraDc,
@@ -3459,7 +3461,7 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 let Some((mode, chosen, intra_fallback, pricing)) = decided else {
                     // A static skip: coded at the frame quantizer.
-                    return self.record_leaf_label(&node, None, 0);
+                    return self.record_leaf_label(&node, None, (0, positions));
                 };
                 let picture = match chosen {
                     ReferenceChoice::Primary | ReferenceChoice::Compound { .. } => reference,
@@ -3494,19 +3496,25 @@ impl<B: CodecBackend> Encoder<B> {
             (source, selected_ref, reference, secondary),
             recon,
         );
-        self.record_leaf_label(&node, Some(&decision), qp_offset);
-        let chosen = decision.reference;
+        self.record_leaf_label(&node, Some(&decision), (qp_offset, positions));
+        self.note_reused_leaf(&node, decision.reference, qp_offset, inter.is_some());
+    }
+
+    /// Tell the reuse term (inter frames it runs on) that leaf `node` was
+    /// coded from `chosen` at block quantizer offset `qp_offset`.
+    fn note_reused_leaf(
+        &mut self,
+        node: &Block,
+        chosen: ReferenceChoice,
+        qp_offset: i16,
+        inter: bool,
+    ) {
         let reuse_frame = self.reuse_frame.is_some();
-        let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(&node);
+        let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(node);
         let step = self
             .sample_step((i64::from(self.frame_quantizer) + i64::from(qp_offset)).max(0) as u32);
-        if let Some(term) = self
-            .layer
-            .reuse
-            .as_mut()
-            .filter(|_| inter.is_some() && reuse_frame)
-        {
-            term.coded_block((node.x, node.y), leaf_extent::<B>(&node), (copy, step));
+        if let Some(term) = self.layer.reuse.as_mut().filter(|_| inter && reuse_frame) {
+            term.coded_block((node.x, node.y), leaf_extent::<B>(node), (copy, step));
         }
     }
 
@@ -3739,7 +3747,7 @@ impl<B: CodecBackend> Encoder<B> {
             if !backend.is_empty() {
                 self.switch_label_backend(Some(backend), light);
             }
-            let (started, work) = self.labels.as_ref().map_or((0, 0), |l| (l.now(), l.work));
+            let started = self.label_mark();
             let pictures = FramePictures {
                 source,
                 reference,
@@ -3748,11 +3756,7 @@ impl<B: CodecBackend> Encoder<B> {
             };
             self.code_superblock(sb, plan, pictures, inter, &planner);
             let cost = self.backend.node_trial_cost(source, recon);
-            let ns = self
-                .labels
-                .as_ref()
-                .map_or(0, |l| l.now())
-                .saturating_sub(started);
+            let (ns, work, positions) = started.until(self.label_mark());
             if !backend.is_empty() {
                 self.switch_label_backend(None, light);
             }
@@ -3761,13 +3765,15 @@ impl<B: CodecBackend> Encoder<B> {
             self.undo_engine(&mark);
             self.depths = depths;
             self.backend.end_node_trial();
-            if let Some(labeller) = self.labels.as_mut() {
-                let done = labeller.work.saturating_sub(work);
-                if let Some(record) = labeller.current.superblocks.last_mut() {
-                    record.tool_cost[slot] = cost;
-                    record.tool_ns[slot] = ns;
-                    record.tool_work[slot] = done;
-                }
+            if let Some(record) = self
+                .labels
+                .as_mut()
+                .and_then(|l| l.current.superblocks.last_mut())
+            {
+                record.tool_cost[slot] = cost;
+                record.tool_ns[slot] = ns;
+                record.tool_work[slot] = work;
+                record.tool_positions[slot] = positions;
             }
         }
         if let Some(labeller) = self.labels.as_mut() {
@@ -3821,18 +3827,20 @@ impl<B: CodecBackend> Encoder<B> {
             .map(|overlay| overlay.backend_overrides(role).clone());
     }
 
-    /// Record leaf `node` of the coding in progress (`None`: a static skip);
-    /// undone with the engine's trial state (`rd_split.rs` `EngineMark`).
+    /// Record leaf `node` of the coding in progress (`None`: a static skip),
+    /// whose decision began at search position count `positions`; undone
+    /// with the engine's trial state (`rd_split.rs` `EngineMark`).
     fn record_leaf_label(
         &mut self,
         node: &Block,
         decision: Option<&BlockDecision>,
-        qp_offset: i16,
+        (qp_offset, positions): (i16, u64),
     ) {
         let skip = decision.is_some() && self.backend.last_cu_skipped();
         let Some(labeller) = self.labels.as_mut() else {
             return;
         };
+        let measured = self.decision_scratch.search_positions() - positions;
         let (mode, mv) = match decision.map(|d| (d.mode, d.reference)) {
             None => (crate::labels::MODE_STATIC_SKIP, [0, 0]),
             Some((PredictionMode::IntraDc, _)) => (crate::labels::MODE_INTRA, [0, 0]),
@@ -3857,6 +3865,7 @@ impl<B: CodecBackend> Encoder<B> {
             skip,
             mv,
             qp_offset,
+            positions: u16::try_from(measured).unwrap_or(u16::MAX),
         });
     }
 

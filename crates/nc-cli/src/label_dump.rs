@@ -15,7 +15,7 @@ use crate::label_columns::{self, Place, Spec, TOOLS};
 use nc_encoder::{Codec, CodecBackend, Encoder, ParamOverrides};
 
 /// The shard layout's version: the reader refuses any other.
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 /// `.npy` format 1.0 headers are padded to a multiple of this.
 const NPY_ALIGN: usize = 64;
 

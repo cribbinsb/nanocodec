@@ -186,6 +186,7 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
     col!("tool_cost", "<f4", [TOOLS], |r, _| r.tool_cost),
     col!("tool_ns", "<u8", [TOOLS], |r, _| r.tool_ns),
     col!("tool_work", "<u8", [TOOLS], |r, _| r.tool_work),
+    col!("tool_positions", "<u4", [TOOLS], |r, _| r.tool_positions),
 ];
 
 pub const NODE: &[Spec<NodeLabel>] = &[
@@ -220,6 +221,11 @@ pub const NODE: &[Spec<NodeLabel>] = &[
     col!("distortion", "<f4", [CANDIDATE_SLOTS], |r, _| r.distortion),
     col!("bits", "<f4", [CANDIDATE_SLOTS], |r, _| r.bits),
     col!("cand_work", "<u8", [CANDIDATE_SLOTS], |r, _| r.work),
+    col!("cand_positions", "<u4", [CANDIDATE_SLOTS], |r, _| r
+        .positions),
+    col!("nonzero", "<u2", [CANDIDATE_SLOTS], |r, _| r.nonzero),
+    col!("tx_blocks", "<u2", [CANDIDATE_SLOTS], |r, _| r.tx_blocks),
+    col!("max_tx", "|u1", [CANDIDATE_SLOTS], |r, _| r.max_tx),
 ];
 
 pub const LEAF: &[Spec<LeafLabel>] = &[
@@ -232,4 +238,5 @@ pub const LEAF: &[Spec<LeafLabel>] = &[
     col!("skip", "|u1", [], |r, _| r.skip),
     col!("mv", "<i2", [2], |r, _| r.mv),
     col!("qp_offset", "<i2", [], |r, _| r.qp_offset),
+    col!("positions", "<u2", [], |r, _| r.positions),
 ];

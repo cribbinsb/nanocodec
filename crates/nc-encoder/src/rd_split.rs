@@ -780,7 +780,13 @@ impl<B: CodecBackend> Encoder<B> {
             }
             let cost = self.backend.node_trial_cost(source, recon);
             let parts = label.and_then(|_| self.backend.node_trial_parts(source, recon));
-            self.record_candidate(label, candidate, (cost, started), (eligible, parts));
+            let summary = label.and_then(|_| self.backend.node_trial_summary());
+            self.record_candidate(
+                label,
+                candidate,
+                (cost, started),
+                (eligible, parts, summary),
+            );
             if i == 0 {
                 self.record_first_candidate(label, &mark);
             }
@@ -1387,9 +1393,11 @@ impl<B: CodecBackend> Encoder<B> {
         self.depths.restore(node, &side.depths);
     }
 
-    /// The dump's clock and work counter (0 while it is off).
-    fn label_mark(&self) -> (u64, u64) {
-        self.labels.as_ref().map_or((0, 0), |l| (l.now(), l.work))
+    /// The dump's clock and work counters (0 while it is off).
+    pub(super) fn label_mark(&self) -> labels::LabelMark {
+        self.labels.as_ref().map_or_else(Default::default, |l| {
+            l.mark(self.decision_scratch.search_positions())
+        })
     }
 
     /// Open the record of searched `node`, whose preset tries `first` first.
@@ -1443,23 +1451,30 @@ impl<B: CodecBackend> Encoder<B> {
         Some(index)
     }
 
-    /// Note `candidate`'s coded `cost` and its time since `started`.
+    /// Note `candidate`'s coded `cost` and its time and work since `started`.
     fn record_candidate(
         &mut self,
         label: Option<u32>,
         candidate: Candidate,
-        (cost, (started, work)): (f32, (u64, u64)),
-        (eligible, parts): (bool, Option<crate::NodeTrialParts>),
+        (cost, started): (f32, labels::LabelMark),
+        (eligible, parts, summary): (
+            bool,
+            Option<crate::NodeTrialParts>,
+            Option<crate::NodeTrialSummary>,
+        ),
     ) {
+        let now = self.label_mark();
         let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) else {
             return;
         };
-        let (now, done) = (labeller.now(), labeller.work);
+        let (ns, work, positions) = started.until(now);
         let record = labeller.node_mut(index);
         let slot = usize::from(label_slot(candidate));
         record.cost[slot] = cost;
-        record.ns[slot] = now.saturating_sub(started);
-        record.work[slot] = done.saturating_sub(work);
+        record.ns[slot] = ns;
+        record.work[slot] = work;
+        record.positions[slot] = positions;
+        record.set_summary(slot, summary);
         if let Some(parts) = parts {
             record.distortion[slot] = parts.distortion;
             record.bits[slot] = parts.bits;
@@ -1475,9 +1490,9 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         label: Option<u32>,
         candidate: Candidate,
-        (bound, started): (f32, (u64, u64)),
+        (bound, started): (f32, labels::LabelMark),
     ) {
-        self.record_candidate(label, candidate, (bound, started), (true, None));
+        self.record_candidate(label, candidate, (bound, started), (true, None, None));
         if let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) {
             labeller.node_mut(index).abandoned |= 1 << label_slot(candidate);
         }

@@ -375,7 +375,7 @@ pub(crate) struct DecisionScratch {
     candidates: Vec<Mv>,
     /// Refinement-only seeds ([`CodecBackend::mv_seeds`]).
     seeds: Vec<Mv>,
-    prediction: RefCell<Vec<u8>>,
+    measure: MeasureScratch,
     /// Compound `InterRound1 = 7` `i16` prediction buffers reused across blocks.
     compound_a: Vec<i16>,
     compound_b: Vec<i16>,
@@ -387,10 +387,37 @@ pub(crate) struct DecisionScratch {
     pub(crate) evidence: BandEvidence,
 }
 
+/// What a leaf decision's measurers share ([`Measurer::with_scratch`]).
+#[derive(Debug, Default)]
+pub(crate) struct MeasureScratch {
+    /// The exact-filter prediction of one candidate.
+    prediction: RefCell<Vec<u8>>,
+    /// Block predictions measured by every leaf decision so far: a
+    /// deterministic count of the motion search's work, which the label dump
+    /// (`labels.rs`) and a learned gate read as differences between two
+    /// marks. One per vector measured (whole-sample, sub-sample or a compound
+    /// half), whatever its kernel.
+    positions: Cell<u64>,
+}
+
+impl MeasureScratch {
+    /// Note `count` block predictions measured.
+    #[inline]
+    fn count_positions(&self, count: u64) {
+        self.positions.set(self.positions.get() + count);
+    }
+}
+
 impl DecisionScratch {
     /// The candidate list alone, for decisions that make no measurements.
     pub(crate) fn candidates_mut(&mut self) -> &mut Vec<Mv> {
         &mut self.candidates
+    }
+
+    /// Block predictions the leaf decisions have measured so far.
+    #[inline]
+    pub(crate) fn search_positions(&self) -> u64 {
+        self.measure.positions.get()
     }
 }
 
@@ -465,7 +492,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     let DecisionScratch {
         candidates,
         seeds,
-        prediction,
+        measure,
         bilinear,
         evidence,
         ..
@@ -509,7 +536,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     }
     let measurer = Measurer::new::<B>(dsp, source, reference, block)
         .with_refresh(refresh)
-        .with_prediction_scratch(prediction)
+        .with_scratch(measure)
         .with_prediction_energy(params.psy_strength > 0.0)
         .with_row_step(params.distortion_row_step)
         .with_source_moments(source_moments);
@@ -987,7 +1014,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
 ) -> Option<Choice> {
     let DecisionScratch {
         candidates,
-        prediction,
+        measure,
         ..
     } = scratch;
     candidates.clear();
@@ -1001,7 +1028,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
     let lambda = backend.lambda() * params.lambda_scale;
     let measurer = Measurer::new::<B>(dsp, source, reference, block)
         .with_refresh(refresh)
-        .with_prediction_scratch(prediction)
+        .with_scratch(measure)
         .with_prediction_energy(params.psy_strength > 0.0)
         .with_row_step(params.distortion_row_step)
         .with_source_moments(source_moments);
@@ -1100,7 +1127,7 @@ pub(crate) fn choose_compound_mode<B: CodecBackend>(
         return None;
     }
     let DecisionScratch {
-        prediction,
+        measure,
         compound_a,
         compound_b,
         ..
@@ -1120,7 +1147,7 @@ pub(crate) fn choose_compound_mode<B: CodecBackend>(
     if compound_b.len() < area {
         compound_b.resize(area, 0);
     }
-    let mut pred_buf = prediction.borrow_mut();
+    let mut pred_buf = measure.prediction.borrow_mut();
     if pred_buf.len() < area {
         pred_buf.resize(area, 0);
     }
@@ -1134,6 +1161,8 @@ pub(crate) fn choose_compound_mode<B: CodecBackend>(
         .unwrap_or(Filter::Av1);
     primary_measurer.predict_compound_into(filter, primary_mv, &mut compound_a[..area]);
     secondary_measurer.predict_compound_into(filter, secondary_mv, &mut compound_b[..area]);
+    // The compound candidate is one block prediction per reference.
+    measure.count_positions(2);
     let mut dst_view = PlaneViewMut::new(pred_slice, w, w, h).expect("block fits");
     dsp.average_compound(
         primary_measurer.size,
@@ -2163,8 +2192,9 @@ pub(crate) struct Measurer<'a> {
     /// Intra refresh: vectors this window forbids measure as
     /// [`FORBIDDEN_STATS`], so no ranking ever picks them.
     refresh: Option<&'a RefreshWindow>,
-    /// Reused buffer for exact predictions; a local one is used without it.
-    prediction: Option<&'a RefCell<Vec<u8>>>,
+    /// The decision's shared scratch: the buffer exact predictions reuse
+    /// (a local one is used without it) and the search position count.
+    scratch: Option<&'a MeasureScratch>,
     /// Exact predictions also report their AC energy ([`crate::psy`]),
     /// measured in the residual variance pass.
     energy: bool,
@@ -2221,7 +2251,7 @@ impl<'a> Measurer<'a> {
             block: *block,
             size,
             refresh: None,
-            prediction: None,
+            scratch: None,
             energy: false,
             even_rows: None,
             source_energy: Cell::new(None),
@@ -2269,10 +2299,20 @@ impl<'a> Measurer<'a> {
         self
     }
 
-    /// Predict exact candidates into `buffer` instead of a fresh one.
-    pub(crate) fn with_prediction_scratch(mut self, buffer: &'a RefCell<Vec<u8>>) -> Self {
-        self.prediction = Some(buffer);
+    /// Predict exact candidates into `scratch`'s buffer instead of a fresh
+    /// one, and count the positions measured in it
+    /// ([`DecisionScratch::search_positions`]).
+    pub(crate) fn with_scratch(mut self, scratch: &'a MeasureScratch) -> Self {
+        self.scratch = Some(scratch);
         self
+    }
+
+    /// Note `count` block predictions measured, where they are counted.
+    #[inline]
+    fn count_positions(&self, count: u64) {
+        if let Some(scratch) = self.scratch {
+            scratch.count_positions(count);
+        }
     }
 
     /// Whether intra refresh allows predicting the block from `mv`.
@@ -2345,6 +2385,7 @@ impl<'a> Measurer<'a> {
         consume: impl FnOnce(Variance, &[u8], Option<u64>) -> R,
     ) -> R {
         debug_assert!(!mv.is_full_pel());
+        self.count_positions(1);
         let (dx, dy) = mv.full_pel();
         let per_unit = filter.positions() as i32 / MV_UNITS_PER_SAMPLE;
         let (phase_x, phase_y) = mv.fraction();
@@ -2358,7 +2399,7 @@ impl<'a> Measurer<'a> {
             self.block.y as isize + dy as isize - before,
         );
         let area = w * h;
-        if let Some(buffer) = self.prediction {
+        if let Some(buffer) = self.scratch.map(|s| &s.prediction) {
             let mut buffer = buffer.borrow_mut();
             if buffer.len() < area {
                 buffer.resize(area, 0);
@@ -2432,6 +2473,7 @@ impl<'a> Measurer<'a> {
         if !self.energy || self.even_rows.is_some() || !self.allows(mv) {
             return (self.measure(mv), None);
         }
+        self.count_positions(1);
         let (w, h) = self.extent();
         let (dx, dy) = mv.full_pel();
         let (x, y) = (
@@ -2506,6 +2548,7 @@ impl<'a> Measurer<'a> {
         if let [Some(a), Some(b), Some(c), Some(d)] = mvs.map(|mv| self.bilinear_window(mv))
             && let Some(stats) = self.windows.at_four([a, b, c, d])
         {
+            self.count_positions(4);
             stats
         } else {
             mvs.map(|mv| self.measure(mv))
@@ -2572,6 +2615,7 @@ impl<'a> Measurer<'a> {
         }
         let size = BlockSize::new(half_w, half_h)?;
         let (x, y) = (x as usize, y as usize);
+        self.count_positions(1);
         Some(
             [(0, 0), (half_w, 0), (0, half_h), (half_w, half_h)].map(|(dx, dy)| {
                 let src = self
@@ -2589,6 +2633,7 @@ impl<'a> Measurer<'a> {
         if !self.allows(mv) {
             return FORBIDDEN_STATS;
         }
+        self.count_positions(1);
         let (w, h) = self.extent();
         let (dx, dy) = mv.full_pel();
         // Every vector reads a (w + 1) x (h + 1) window: within the padded

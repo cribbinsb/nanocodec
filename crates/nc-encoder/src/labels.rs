@@ -24,6 +24,7 @@ use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex};
 
+use crate::NodeTrialSummary;
 use crate::depth_context::DepthContext;
 use crate::mv::Mv;
 use crate::params::ParamOverrides;
@@ -67,6 +68,11 @@ pub const MODE_SECONDARY: u8 = 2;
 pub const MODE_COMPOUND: u8 = 3;
 /// Pre-analysis' static skip (coded at the frame quantizer, no decision).
 pub const MODE_STATIC_SKIP: u8 = 4;
+/// [`NodeLabel::nonzero`] and [`NodeLabel::tx_blocks`] of a slot that was
+/// not coded, or whose backend keeps no [`NodeTrialSummary`].
+pub const NO_COUNT: u16 = u16::MAX;
+/// [`NodeLabel::max_tx`] likewise.
+pub const NO_TX: u8 = u8::MAX;
 /// Cells per side of the superblocks' motion grids ([`SuperblockFeatures`]).
 pub const MOTION_GRID: usize = 8;
 /// Pre-analysis and motion statistics are on an 8x8 grid.
@@ -216,6 +222,8 @@ pub struct SuperblockLabel {
     pub tool_ns: Vec<u64>,
     /// As `tool_cost`, in work units (`NodeLabel::work`).
     pub tool_work: Vec<u64>,
+    /// As `tool_cost`, in search positions (`NodeLabel::positions`).
+    pub tool_positions: Vec<u32>,
 }
 
 /// A superblock's grid of cell statistics.
@@ -254,6 +262,18 @@ pub struct NodeLabel {
     /// Deterministic work of coding each slot (its whole subtree), in
     /// [`Labeller::work`] units: the same on any machine, unlike `ns`.
     pub work: [u64; CANDIDATE_SLOTS],
+    /// The other deterministic work counter of each slot's whole subtree:
+    /// the block predictions its leaf decisions measured (the motion
+    /// search's positions, `decision.rs` `DecisionScratch::search_positions`).
+    pub positions: [u32; CANDIDATE_SLOTS],
+    /// What each slot's coding holds ([`NodeTrialSummary`], read as its
+    /// cost is): non-zero levels ([`NO_COUNT`]: not coded or not known).
+    pub nonzero: [u16; CANDIDATE_SLOTS],
+    /// As `nonzero`: transform blocks with coefficients.
+    pub tx_blocks: [u16; CANDIDATE_SLOTS],
+    /// As `nonzero`: the largest coded luma transform's log2 side
+    /// ([`NO_TX`]: not known).
+    pub max_tx: [u8; CANDIDATE_SLOTS],
     /// Bit `slot` set: the preset would have coded that candidate (the
     /// choice is the cheapest of these).
     pub eligible: u8,
@@ -311,6 +331,9 @@ pub struct LeafLabel {
     pub mv: [i16; 2],
     /// Its block quantizer offset.
     pub qp_offset: i16,
+    /// Block predictions its leaf decision measured (`NodeLabel::positions`;
+    /// saturating).
+    pub positions: u16,
 }
 
 /// One frame's records.
@@ -453,6 +476,16 @@ impl Labeller {
         self.work += samples as u64;
     }
 
+    /// The clock and the work counters now; `positions` is the engine's
+    /// search position count (`DecisionScratch::search_positions`).
+    pub fn mark(&self, positions: u64) -> LabelMark {
+        LabelMark {
+            ns: self.now(),
+            work: self.work,
+            positions,
+        }
+    }
+
     pub fn now(&self) -> u64 {
         (self.config.clock)()
     }
@@ -474,6 +507,10 @@ impl Labeller {
             distortion: [f32::NAN; CANDIDATE_SLOTS],
             bits: [f32::NAN; CANDIDATE_SLOTS],
             work: [0; CANDIDATE_SLOTS],
+            positions: [0; CANDIDATE_SLOTS],
+            nonzero: [NO_COUNT; CANDIDATE_SLOTS],
+            tx_blocks: [NO_COUNT; CANDIDATE_SLOTS],
+            max_tx: [NO_TX; CANDIDATE_SLOTS],
             abandoned: 0,
             eligible: 0,
             plan_margin: f32::NAN,
@@ -496,6 +533,37 @@ impl Labeller {
 
     pub fn close_node(&mut self) {
         self.open.pop();
+    }
+}
+
+/// The dump's clock and work counters at a point of the coding
+/// ([`Labeller::mark`]); a span's cost is the difference of two.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LabelMark {
+    pub ns: u64,
+    pub work: u64,
+    pub positions: u64,
+}
+
+impl LabelMark {
+    /// Time, work and positions from `self` to `later`.
+    pub fn until(self, later: Self) -> (u64, u64, u32) {
+        (
+            later.ns.saturating_sub(self.ns),
+            later.work.saturating_sub(self.work),
+            u32::try_from(later.positions.saturating_sub(self.positions)).unwrap_or(u32::MAX),
+        )
+    }
+}
+
+impl NodeLabel {
+    /// Note `slot`'s coded content (`None`: the backend keeps none).
+    pub(crate) fn set_summary(&mut self, slot: usize, summary: Option<NodeTrialSummary>) {
+        if let Some(summary) = summary {
+            self.nonzero[slot] = summary.nonzero_levels;
+            self.tx_blocks[slot] = summary.coded_blocks;
+            self.max_tx[slot] = summary.max_luma_tx_log2;
+        }
     }
 }
 
@@ -570,6 +638,7 @@ pub(crate) fn superblock_record(
         tool_cost: vec![f32::NAN; tools + 1],
         tool_ns: vec![0; tools + 1],
         tool_work: vec![0; tools + 1],
+        tool_positions: vec![0; tools + 1],
     }
 }
 
