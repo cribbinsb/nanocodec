@@ -54,5 +54,12 @@ python3 -m nceval.nndata compare SHARD_A SHARD_B   # determinism, timing noise, 
   one key per 10 s, from `--layer-md5` frame sizes. Even so, HEVC QP 27
   and AV1 qindex 120 exceed half the source's rate on many pool sources.
   `retry` codes those jobs at the `qp-mid` quantizer instead.
+- **AV2 slow: open.** With the dump on, the stream differs from the plain
+  encode. Switching off the full candidate search (`NNLEAK_NO_FULL` in a
+  diagnostic build) restores identity. Switching off the superblock pricing,
+  the trial-input recording or the extras does not. So AV2 keeps some state
+  outside its node-trial undo when candidates are coded unbounded or past a
+  skip exit. HEVC, AV1, VVC and VP9 are exact at medium and slow.
+  `label_dump_cli` skips AV2 slow until this is fixed.
 - **Named nc-remote pools did not boot.** The cause was the ssh
   ControlPath length; fixed in d6da549e9.
