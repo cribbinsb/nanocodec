@@ -5,8 +5,7 @@
 //! reference) exactly; only the product grouping differs, which is exact
 //! because every product sum stays in `i32` and each paired value fits `i16`
 //! (ranges below). Passes whose inputs can exceed `i16` keep 32-bit
-//! products. The inverse serves AVX2 and SIMD128; the forward, AVX2 only so
-//! far (the SIMD128 forward is the generic one).
+//! products. Both transforms serve AVX2 and SIMD128.
 //!
 //! # Ranges (16-bit pairs)
 //!
@@ -31,7 +30,10 @@ use crate::codec_txfm::generic::written;
 use crate::simd::WordPairLanes;
 use crate::txfm::generic::store_pass_sat16;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) use forward_pass::forward;
 
 /// Each level's odd matrix (`codec_txfm::butterfly`).
@@ -240,8 +242,11 @@ unsafe fn inverse_within<V: WordPairLanes, const C: usize>(
     }
 }
 
-/// The forward DCT on pairs (AVX2 only so far).
-#[cfg(target_arch = "x86_64")]
+/// The forward DCT with paired products in the column pass.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 mod forward_pass {
     use core::mem::MaybeUninit;
 
