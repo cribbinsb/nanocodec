@@ -175,7 +175,7 @@ fn write_tree(partition: &Partition, out: &mut Vec<u8>) {
         Partition::Leaf(_) => out.push(NodeCode::Leaf as u8),
         Partition::Split(children) => {
             out.push(NodeCode::Split as u8);
-            for child in children.iter() {
+            for child in children {
                 write_tree(child, out);
             }
         }
