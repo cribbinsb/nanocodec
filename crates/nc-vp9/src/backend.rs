@@ -795,15 +795,15 @@ impl Vp9Trellis {
     /// an inter or intra block) from its `coefficients`, starting from the
     /// plain quantiser's `levels` (some nonzero) and priced with the
     /// frame's probabilities and the neighbours' nonzero contexts as they
-    /// stand. Returns whether any level is left.
+    /// stand. Returns the new end of block.
     fn quantize(
         &mut self,
         dsp: &nc_dsp::Dsp,
         (fc, contexts, tx_block, inter): (&FrameContext, &EntropyContexts, &TxBlock, bool),
         ty: transform::TxType,
         (lambda, coefficients, steps): (f32, &[i16], transform::Steps),
-        levels: &mut [i32],
-    ) -> bool {
+        levels: (&mut [i32], Option<usize>),
+    ) -> usize {
         let model = Model::of(tx_block.plane, tx_block.tx, ty, inter);
         let probs = &fc.coef[model.tx as usize][model.plane as usize][usize::from(model.inter)];
         let ctx = contexts.coefficient(
@@ -3720,7 +3720,7 @@ impl Vp9Backend {
                     Some(0)
                 };
                 let nonzero = trimmed_eob != Some(0);
-                let (nonzero, known_eob) = match (&mut self.trellis, trellis_lambda) {
+                let eob = match (&mut self.trellis, trellis_lambda) {
                     (Some(trellis), Some(lambda)) if nonzero => {
                         let block = (
                             &self.context,
@@ -3728,36 +3728,27 @@ impl Vp9Backend {
                             &tx_block,
                             intra.is_none(),
                         );
-                        let nonzero = trellis.quantize(
+                        trellis.quantize(
                             &self.dsp,
                             block,
                             ty,
                             (lambda, coefficients, steps),
-                            levels,
-                        );
-                        // The trellis can change the last coefficient.
-                        (nonzero, None)
+                            (levels, trimmed_eob),
+                        )
                     }
                     _ => match rd_trim {
-                        Some((trim, lambda)) if nonzero => {
-                            let eob = coeff::rate_trim(
-                                &self.dsp,
-                                &trim,
-                                (levels, coefficients),
-                                (plane_tx, ty),
-                                steps,
-                                lambda,
-                            );
-                            (eob != 0, Some(eob))
-                        }
-                        _ => (nonzero, trimmed_eob),
+                        Some((trim, lambda)) if nonzero => coeff::rate_trim(
+                            &self.dsp,
+                            &trim,
+                            (levels, coefficients),
+                            (plane_tx, ty),
+                            steps,
+                            lambda,
+                        ),
+                        _ => trimmed_eob.unwrap_or_else(|| {
+                            coeff::end_of_block(&self.dsp, levels, plane_tx, ty)
+                        }),
                     },
-                };
-                let eob = if nonzero {
-                    known_eob
-                        .unwrap_or_else(|| coeff::end_of_block(&self.dsp, levels, plane_tx, ty))
-                } else {
-                    0
                 };
                 if eob != 0 {
                     self.buffers.add_residual(
