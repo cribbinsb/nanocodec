@@ -90,7 +90,7 @@ key.h264.trellis_intra_lambda_ratio = 1
 # The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
 # default 0 since the 2026-11-22 bundle): not screened on this rung.
 analysis.zero_gate_cell = 64
-# rate.key_cap_buffer 1.0 over H.264's 0.8 (backend DEFAULT_PARAMS, held for the
-# starved-key check): nceval.train at both key shares (base df1506a5, k front slope)
-# passed (docs/handoff/rate-control.md "Key distance").
-rate.key_cap_buffer = 1.0
+# The first key at rate.key_cap_buffer 1.0 too, over H.264's first-key 0.8 (backend
+# DEFAULT_PARAMS): nceval.train at both key shares (base df1506a5, k front slope) passed
+# with it (docs/handoff/rate-control.md "Key distance").
+rate.key_cap_buffer_first = 1.0

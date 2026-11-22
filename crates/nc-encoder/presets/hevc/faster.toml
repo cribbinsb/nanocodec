@@ -180,5 +180,6 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
-# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) ejected here on L3 (the larger first key at 150 f with one key; the final check at both key shares was BETTER).
-rate.key_cap_buffer = 0.8
+# Periodic keys at rate.key_cap_buffer 1.0, the first key at 0.8: nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams: only the first key, unchanged), final check BETTER at 1/150 and 1/300
+# (-1.02 / -0.42 %). Cap 1.0 on the first key too was ejected on L3 (2026-11-22).
+rate.key_cap_buffer_first = 0.8

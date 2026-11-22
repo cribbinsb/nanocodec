@@ -2229,15 +2229,14 @@ impl CodecBackend for H264Backend {
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // `rate.key_cap_buffer` 0.8, not the engine's 1.0, until the starved-key
-        // check agrees (2026-11-22): nceval.train passed H.264 medium (L3 -0.14 %,
-        // final check -0.77 % at both key shares), but `static_recovery`'s
-        // layered H.264 Default check fails at 1.0: the starved key's static half
-        // recovers to 43.85 dB (47.42 at 0.8) while the undisturbed stream refines
-        // to 47.13 at frame 28 (42.29 at 0.8), a 3.3 dB shortfall against the
-        // 2.5 dB bound. Fast and faster take 1.0 in their presets (their checks
-        // pass).
-        ("rate.key_cap_buffer", 0.8),
+        // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
+        // (`rate.key_cap_buffer_first`). Cap 1.0 on the first key too passed the train (L3 -0.14 %,
+        // final check -0.77 %) but failed `static_recovery`'s layered H.264 Default check (the
+        // undisturbed stream's larger first key: 3.3 dB over the 2.5 dB bound); with the first key
+        // at 0.8 it passes 13/13. nceval.train at both key shares (base 29f3c5a22, front k): L3
+        // byte-identical (one-key streams keep their first key), final check BETTER at 1/150 and
+        // 1/300 (-1.19 / -0.25 %). Fast and faster set the first key at 1.0 (passed with it).
+        ("rate.key_cap_buffer_first", 0.8),
         // The residual DC error in the inter vector ranking. Codec reason:
         // H.264 inter luma codes each 4x4 / 8x8 block's DC as an ordinary
         // coefficient (only Intra 16x16 and chroma have a separate DC

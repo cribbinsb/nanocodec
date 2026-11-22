@@ -868,12 +868,12 @@ impl CodecBackend for Av2Backend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // `rate.key_cap_buffer` 0.8, not the engine's 1.0 (2026-11-22): AV2
-        // medium, fast and faster were ejected on L3 (-0.20 % [-1.04, +0.64],
-        // +0.08 % [-0.40, +0.58], +0.18 % [-0.00, +0.36]: the larger first key
-        // at 150 f with one key), the final check BETTER (-0.69 / -0.77 /
-        // -0.71 %).
-        ("rate.key_cap_buffer", 0.8),
+        // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
+        // (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium,
+        // fast and faster. nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-
+        // identical (one-key streams keep their first key), final check BETTER at 1/150 and 1/300:
+        // medium -1.34 / -0.31 %, fast -0.98 / -0.40 %, faster -1.05 / -0.34 %.
+        ("rate.key_cap_buffer_first", 0.8),
         // Where the winner walk runs (Slow), it also walks a winner at the
         // skip vector (the first reference vector,
         // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip

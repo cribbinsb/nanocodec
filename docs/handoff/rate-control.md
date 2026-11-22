@@ -137,11 +137,17 @@ the buffer bound.
   rungs. A cap for periodic keys only (the first key at 0.8) is the variant for the ejected rungs.
   Long single-key runs (1200 f, 3 long clips x 4 rungs, cap 1.0 against 0.8): AV1 J -1.10 %, H.264
   -1.44 % (static -3.3 / -4.3), peak <= 1.15, no drift over the run.
-  H.264 medium is held at 0.8 (nc-h264 `DEFAULT_PARAMS`; fast and faster set 1.0): with 1.0,
-  `static_recovery`'s layered H.264 Default check recovers the starved key's static half to
-  43.85 dB (47.42 at 0.8) while the undisturbed stream refines to 47.13 at frame 28 (42.29 at
-  0.8): 3.3 dB short against the 2.5 dB bound. Open: whether the bound or the starved stream's
-  missing refinement after frame 20 is what should change.
+- **The first key apart** (`rate.key_cap_buffer_first`, 29f3c5a22). The eight rungs ejected on L3
+  and H.264 medium (held at 0.8 for `static_recovery`: with cap 1.0 the starved key's static half
+  recovered to 43.85 dB against the undisturbed stream's 47.13, 3.3 dB over the 2.5 dB bound,
+  through the undisturbed stream's larger first key) take periodic keys at 1.0 and the first key
+  at 0.8. One-key streams are then byte-identical, so L3 is neutral (`interval.NEUTRAL`,
+  346f03ee6) and the final check decides: `nceval.train` (base 29f3c5a22), J at 1/150 / 1/300,
+  BETTER at both on every one: HEVC fast -1.19 / -0.30 %, faster -1.02 / -0.42; AV1 faster
+  -0.78 / -0.31; VP9 medium -0.99 / -0.38, faster -1.09 / -0.39; AV2 medium -1.34 / -0.31, fast
+  -0.98 / -0.40, faster -1.05 / -0.34; H.264 medium -1.19 / -0.25. `static_recovery` 13/13 with
+  H.264 medium so. Every medium / fast / faster rung now codes periodic keys at 1.0; the first
+  key is at 1.0 on the ten rungs that passed with it, 0.8 elsewhere.
 
 **One key schedule (fixed 2026-11-22).** Rate control counted frames to the next key from its
 last key (so it restarted at a requested or scene-cut key) while the encoder's schedule did not
