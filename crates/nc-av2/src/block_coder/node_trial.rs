@@ -88,6 +88,9 @@ struct NodeTrial {
     /// The models before the trial, then the first candidate's models
     /// after swapping the original models back for the second candidate.
     other_cdfs: Option<Box<TileCdfs>>,
+    /// Whether the trial was undone once: the swap restores the starting
+    /// models only at the first undo (module docs), so a second is refused.
+    undone: bool,
 }
 
 /// The open node trials, innermost last.
@@ -175,6 +178,7 @@ impl BlockCoder {
         let mut trials = std::mem::take(&mut self.node_trials);
         let trial = trials.push();
         trial.other_cdfs.clone_from(self.writer.models_box());
+        trial.undone = false;
         let before = &mut trial.before;
         let edge_mark = self.state.edges.mark();
         self.save_node(node, recon, before, edge_mark);
@@ -243,6 +247,10 @@ impl BlockCoder {
     pub fn undo_node_trial(&mut self, recon: &mut Picture) {
         let mut trials = std::mem::take(&mut self.node_trials);
         let trial = trials.innermost();
+        debug_assert!(
+            !std::mem::replace(&mut trial.undone, true),
+            "one undo per AV2 node trial: a second would restore the first candidate's CDFs"
+        );
         std::mem::swap(self.writer.models_box(), &mut trial.other_cdfs);
         self.restore_node(recon, &trial.before);
         self.node_trials = trials;
