@@ -196,11 +196,11 @@ def pair_from_json(entry: dict, args, rate: tuple[str, ...]) -> Pair:
                 int(entry.get("frames", args.frames)), rate)
 
 
-def load_clips(names: set[str]) -> dict[str, dict]:
-    known = {c["name"]: c for c in json.loads(CLIPSET.read_text())["clips"]}
+def load_clips(names: set[str], clipset: Path = CLIPSET) -> dict[str, dict]:
+    known = {c["name"]: c for c in json.loads(clipset.read_text())["clips"]}
     missing = sorted(names - set(known))
     if missing:
-        raise SystemExit(f"not in {CLIPSET}: {missing}")
+        raise SystemExit(f"not in {clipset}: {missing}")
     return {n: known[n] for n in names}
 
 
@@ -743,7 +743,7 @@ def main_ab(args) -> None:
     if freed:
         say(f"pruned old builds, clips and runs from {WORK}: {freed / 1e9:.2f} GB")
     pairs = pairs_from_args(args)
-    clips = load_clips({c for p in pairs for c in p.clips})
+    clips = load_clips({c for p in pairs for c in p.clips}, args.clipset)
     jobs = jobs_for(pairs, clips)
     builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
     machines = sorted({TARGETS[t].machine for t in targets})
@@ -808,7 +808,10 @@ def main(argv: list[str]) -> None:
     p.add_argument("--cand-param", action="append", default=[], metavar="K=V")
     p.add_argument("--rungs", help="comma-separated codec:preset")
     p.add_argument("--plan", type=Path, help="JSON list of pairs (see pair_from_json)")
-    p.add_argument("--clips", default=",".join(DEFAULT_CLIPS), help=f"names in {CLIPSET}")
+    p.add_argument("--clips", default=",".join(DEFAULT_CLIPS), help="names in --clipset")
+    p.add_argument("--clipset", type=Path, default=CLIPSET,
+                   help="the clip set the names are in (e.g. clips/main.json for the chart's "
+                        "timing clips)")
     p.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
     p.add_argument("--bitrate", type=int, default=DEFAULT_KBPS, help="CBR kbit/s")
     p.add_argument("--qp", type=int, help="fixed QP instead of CBR")
