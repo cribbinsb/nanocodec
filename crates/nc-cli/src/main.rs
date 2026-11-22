@@ -164,11 +164,8 @@ struct EncodeArgs {
     key_offsets: Option<key_oracle::KeyOffsets>,
     /// `--analysis-log`: every frame's analysis per 8x8 cell (`key_oracle.rs`).
     analysis_log: Option<PathBuf>,
-    /// `--partition-record`: where the inter superblocks' coded partitions go
-    /// (the transplant oracle, `nc_encoder::PartitionLog`).
-    partition_record: Option<PathBuf>,
-    /// `--partition-replay`: partitions coded in place of the plan.
-    partition_replay: Option<nc_encoder::PartitionLog>,
+    /// `--partition-record` / `--partition-replay`: the transplant oracle.
+    transplant: Transplant,
     /// Input frame times (`--timestamps`), microseconds.
     timestamps: Option<Vec<i64>>,
     timestamps_out: Option<PathBuf>,
@@ -335,12 +332,6 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             key_oracle::parse(&text)
         })
         .transpose()?;
-    let partition_replay = get("--partition-replay")
-        .map(|path| read_partition_log(&path))
-        .transpose()?;
-    if partition_replay.is_some() && get("--partition-record").is_some() {
-        return Err("--partition-record and --partition-replay are exclusive".into());
-    }
     if qp_replay.is_some() && rate_control.is_none() {
         return Err("--qp-replay needs --bitrate".into());
     }
@@ -401,8 +392,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         qp_replay,
         key_offsets,
         analysis_log: get("--analysis-log").map(PathBuf::from),
-        partition_record: get("--partition-record").map(PathBuf::from),
-        partition_replay,
+        transplant: parse_transplant(get("--partition-record"), get("--partition-replay"))?,
         timestamps,
         timestamps_out: get("--timestamps-out").map(PathBuf::from),
         simulate_loss: get("--simulate-loss")
@@ -412,13 +402,33 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
     })
 }
 
-/// `--partition-replay FILE`: a transplant log written by `--partition-record`.
-fn read_partition_log(path: &str) -> Result<nc_encoder::PartitionLog, String> {
-    let mut bytes = Vec::new();
-    stdio::open(Path::new(path))?
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("{path}: {e}"))?;
-    nc_encoder::PartitionLog::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))
+/// The partition transplant oracle's options (`nc_encoder::PartitionLog`).
+#[derive(Debug, Default)]
+struct Transplant {
+    /// `--partition-record`: where the inter superblocks' coded partitions go.
+    record: Option<PathBuf>,
+    /// `--partition-replay`: partitions coded in place of the plan.
+    replay: Option<nc_encoder::PartitionLog>,
+}
+
+/// `--partition-record FILE` and `--partition-replay FILE` (a log the first wrote).
+fn parse_transplant(record: Option<String>, replay: Option<String>) -> Result<Transplant, String> {
+    if record.is_some() && replay.is_some() {
+        return Err("--partition-record and --partition-replay are exclusive".into());
+    }
+    let replay = replay
+        .map(|path| {
+            let mut bytes = Vec::new();
+            stdio::open(Path::new(&path))?
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("{path}: {e}"))?;
+            nc_encoder::PartitionLog::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))
+        })
+        .transpose()?;
+    Ok(Transplant {
+        record: record.map(PathBuf::from),
+        replay,
+    })
 }
 
 /// `--simulate-loss FRAME[:SPATIAL_ID]`.
@@ -934,10 +944,10 @@ fn start_encoder<B: CodecBackend>(
             .set_rate_control(rate_control)
             .map_err(|error| error.to_string())?;
     }
-    if args.partition_record.is_some() {
+    if args.transplant.record.is_some() {
         encoder.record_partitions();
     }
-    if let Some(log) = &args.partition_replay {
+    if let Some(log) = &args.transplant.replay {
         encoder.replay_partitions(log.clone());
     }
     let labels = LabelDump::start(args.label_dump.as_deref(), &args.label_tools, &mut encoder)?;
@@ -949,7 +959,7 @@ fn write_partition_log<B: CodecBackend>(
     args: &EncodeArgs,
     encoder: &mut Encoder<B>,
 ) -> Result<(), String> {
-    if let (Some(path), Some(log)) = (&args.partition_record, encoder.take_partition_log()) {
+    if let (Some(path), Some(log)) = (&args.transplant.record, encoder.take_partition_log()) {
         let mut out = stdio::create(path)?;
         out.write_all(&log.to_bytes())
             .and_then(|()| out.flush())
