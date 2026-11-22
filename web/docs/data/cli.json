@@ -60,8 +60,6 @@
     {"flag": "--spatial-stats", "value": "FILE", "help": "JSON summary of per-layer bytes, rates and references."},
     {"flag": "--qp-replay", "value": "FILE", "help": "With --bitrate: impose these quantisers on rate control's plan, by frame."},
     {"flag": "--key-offsets", "value": "FILE", "help": "QP offsets per 8x8 luma cell imposed on key frames, by input frame (an oracle: `frame N`, then one line of offsets per cell row)."},
-    {"flag": "--partition-record", "value": "FILE", "help": "Every inter superblock's coded partition (an oracle: the transplant log)."},
-    {"flag": "--partition-replay", "value": "FILE", "help": "Code a --partition-record log's partitions in place of the plan, without the RD partition search (an oracle: the partition transplant)."},
     {"flag": "--analysis-log", "value": "FILE", "help": "Every frame's analysis per 8x8 luma cell (binary: variance, motion SAD and vector)."},
     {"flag": "--simulate-loss", "value": "FRAME[:LAYER]", "help": "Report frame FRAME (or spatial layer LAYER of it) lost; every other frame is acknowledged."}]}]},
   {"name": "decode", "about": "Decode one of our streams with our own subset decoder.", "groups": [
