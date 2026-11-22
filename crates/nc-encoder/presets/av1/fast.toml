@@ -175,6 +175,8 @@ rate.still_level_damping = 0.5
 # trellis here: CBR L1 -2.77 % at +10-17 % cycles.
 quant.rd_trim = 1
 quant.rd_trim_block = 1
-# Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
+# Medium's key RD search and finer periodic keys (2026-11-21) and key trellis
+# (2026-11-22) were screened on medium only.
 planner.key_rd_split = 0
 rate.key_level_finer = 0
+quant.trellis_key = 0

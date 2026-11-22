@@ -1328,7 +1328,12 @@ impl CodecBackend for Av1Backend {
         // pin it off.
         ("planner.split_selector", 1.0),
         ("planner.split_selector_scale", 0.5),
-        ("quant.trellis_key", 0.0),
+        // Trellis quantisation on key frames: nceval.train against 3ebca4466
+        // (the 0.6.1 hard buffer with the key search; draw 2026-11-22, k
+        // 0.1), L3 J -0.51% [-0.70, -0.33], final check (600 f) -1.06%
+        // [-1.37, -0.79], no guard; Zen 5 cycles +0.39% [-0.05, +0.83]. The
+        // other rungs pin it off (not screened); Slower had it already.
+        ("quant.trellis_key", 1.0),
         ("quant.trellis_lambda_scale", 0.6),
         ("av1.keyframe_directional", 1.0),
         ("av1.keyframe_angle_deltas", 1.0),
@@ -1370,8 +1375,8 @@ impl CodecBackend for Av1Backend {
         // keeps what the search saves. nceval.train against 64f412dc5 (the
         // 0.6.1 hard buffer; draw 2026-11-21, k 0.1, Zen 5 whole-encode cycles
         // +3.62 % charged): L3 J -0.37% [-0.81, +0.07], final check (600 f,
-        // keys every 10 s) -0.35% [-0.58, -0.20], no guard. Medium only: every
-        // other rung pins both off (not screened).
+        // keys every 10 s) -0.35% [-0.58, -0.20], no guard. Slow screened its own
+        // window (2026-11-22); the other rungs pin both off (not screened).
         ("planner.key_rd_split", 1.0),
         ("planner.key_rd_margin", 1.1),
         ("rate.key_level_finer", 3.0),

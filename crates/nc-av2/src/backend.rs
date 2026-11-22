@@ -889,7 +889,10 @@ impl CodecBackend for Av2Backend {
         ("planner.split_selector_scale", 0.5),
         ("av2.lambda_per_step_squared", 0.125),
         ("av2.chroma_delta_q_coarse", -12.0),
-        ("quant.trellis_key", 0.0),
+        // Trellis quantisation on key frames, only with the key search below
+        // (alone it cost +0.55 % J at 150 f and overflowed once at 600 f,
+        // intra-cheap 2026-11-21).
+        ("quant.trellis_key", 1.0),
         ("rate.first_key_boost_scale", 3.0),
         // Start-up QP cadence (period 8, base frames 5 QP finer before AV2's
         // 0.7 cadence scale, for the first 100 frames after a key) and the
@@ -1019,10 +1022,18 @@ impl CodecBackend for Av2Backend {
         // keeps what the search saves. nceval.train against 64f412dc5 (the
         // 0.6.1 hard buffer; draw 2026-11-21, k 0.1, Zen 5 whole-encode cycles
         // +3.09 % charged): L3 J -0.55% [-0.75, -0.37], final check (600 f,
-        // keys every 10 s) -0.47% [-0.80, -0.35], no guard. Medium only: every
-        // other rung pins both off (not screened).
+        // keys every 10 s) -0.47% [-0.80, -0.35], no guard. Slow screened its own
+        // window (2026-11-22); the other rungs pin both off (not screened).
+        // With the key trellis above, one level each way behind a 1.2 gate:
+        // nceval.train against 3ebca4466 (draw 2026-11-22, k 0.1), L3 J
+        // -0.65% [-1.01, -0.33], final check (600 f) -0.76% [-1.00, -0.53],
+        // no guard; Zen 5 cycles +3.32% [+2.82, +3.82]. Slow takes the same
+        // set (L3 -0.92% [-1.18, -0.66], final check -1.13% [-1.78, -0.46],
+        // cycles +5.38%); Fast and Faster pin the trellis and the search off.
         ("planner.key_rd_split", 1.0),
-        ("planner.key_rd_margin", 1.1),
+        ("planner.key_rd_margin", 1.2),
+        ("planner.key_rd_deeper", 1.0),
+        ("planner.key_rd_shallower", 1.0),
         ("rate.key_level_finer", 2.0),
     ];
 

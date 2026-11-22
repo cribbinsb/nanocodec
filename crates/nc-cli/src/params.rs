@@ -320,6 +320,7 @@ mod tests {
         // the Default adopted them (2026-11-22).
         expected.set("planner.key_rd_split", 0.0);
         expected.set("rate.key_level_finer", 0.0);
+        expected.set("quant.trellis_key", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

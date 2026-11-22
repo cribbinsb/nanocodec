@@ -1278,8 +1278,8 @@ impl CodecBackend for HevcBackend {
         // keeps what the search saves. nceval.train against 64f412dc5 (the
         // 0.6.1 hard buffer; draw 2026-11-21, k 0.1, Zen 5 whole-encode cycles
         // +2.04 % charged): L3 J -0.33% [-0.58, -0.08], final check (600 f,
-        // keys every 10 s) -0.34% [-0.63, -0.09], no guard. Medium only: every
-        // other rung pins both off (not screened).
+        // keys every 10 s) -0.34% [-0.63, -0.09], no guard. Slow screened its own
+        // window (2026-11-22); the other rungs pin both off (not screened).
         ("planner.key_rd_split", 1.0),
         ("planner.key_rd_margin", 1.1),
         ("rate.key_level_finer", 2.0),

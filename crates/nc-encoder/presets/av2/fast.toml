@@ -181,6 +181,8 @@ av2.max_drl_bits = 2
 # Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
 # stays off here: layered here, and the layered form lost (quick L1 -0.30 %, probe +0.08 %; fixed QP +1.2 %).
 layers.propagation = 0
-# Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
+# Medium's key RD search and finer periodic keys (2026-11-21) and key trellis
+# (2026-11-22) were screened on medium only.
 planner.key_rd_split = 0
 rate.key_level_finer = 0
+quant.trellis_key = 0
