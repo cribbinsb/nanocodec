@@ -299,6 +299,28 @@ impl Region {
         }
     }
 
+    /// The two frequency regions and the length of the low-frequency
+    /// prefix of their diagonal scan for this plane.
+    pub(super) fn frequency_regions(plane: u8) -> (usize, Self, Self) {
+        let (diagonals, low, default) = if plane == PLANE_Y {
+            (
+                LUMA_LOW_FREQUENCY_DIAGONALS,
+                Self::LumaLow,
+                Self::LumaDefault,
+            )
+        } else {
+            (
+                CHROMA_LOW_FREQUENCY_DIAGONALS,
+                Self::ChromaLow,
+                Self::ChromaDefault,
+            )
+        };
+        // The smallest transform is 4x4. These diagonals are complete
+        // in every size, so the prefix has the same length for all sizes.
+        const { assert!(LUMA_LOW_FREQUENCY_DIAGONALS <= 4 && CHROMA_LOW_FREQUENCY_DIAGONALS <= 4) };
+        (diagonals * (diagonals + 1) / 2, low, default)
+    }
+
     /// Levels coded by the base symbol before the low range takes over.
     pub(super) fn base_levels(self) -> u32 {
         match self {
