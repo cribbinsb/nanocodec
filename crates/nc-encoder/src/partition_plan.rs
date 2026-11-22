@@ -570,6 +570,10 @@ impl<B: CodecBackend> Planner<'_, B> {
 
     /// (cost, partition) of the cheapest way to code `node`.
     /// `known` holds statistics of `node` its parent already measured.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one bottom-up decision: the leaf, the quadrants with the early exit, the flip guide"
+    )]
     fn plan_node(&self, node: Block, limits: Limits, known: Known) -> (f32, Partition) {
         let inside = node.is_inside(self.width, self.height);
         let min_block = self.backend.min_block_log2();
