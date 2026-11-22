@@ -332,6 +332,22 @@ def warm_start_point(domains: dict[str, dict], preset: dict[str, float],
     return point
 
 
+def start_points(path: str | None, domains: dict[str, dict]) -> list[dict[str, float]]:
+    """The parameter points of `path` (a JSON list of {name: value}; none without
+    one), each clamped to the study's domains: warm starts carried over from an
+    earlier study, e.g. a 150-frame study's front into a long-window one."""
+    if not path:
+        return []
+    points = []
+    for point in json.loads(Path(path).read_text()):
+        unknown = sorted(set(point) - set(domains))
+        if unknown:
+            raise SystemExit(f"--start-points {path}: not in the space: {', '.join(unknown)}")
+        points.append({name: min(max(value, domains[name]["low"]), domains[name]["high"])
+                       for name, value in point.items()})
+    return points
+
+
 def sparse_moves(domains: dict[str, dict], count: int, seed: int) -> list[dict[str, float]]:
     """Random points of the trust region, each moving a random SPARSE_SHARE of the
     parameters (the rest stay at the preset).
@@ -845,6 +861,9 @@ def create(args: argparse.Namespace) -> optuna.Study:
         if sweep and sweep.exists() else []
     for moves in seeds:
         study.enqueue_trial({**start, **moves}, user_attrs={"warm_start": "sensitivity"})
+    # Points carried over from an earlier study of the same space (--start-points).
+    for moves in start_points(getattr(args, "start_points", None), domains):
+        study.enqueue_trial({**start, **moves}, user_attrs={"warm_start": "start points"})
     for moves in sparse_moves(domains, max(0, TPE_STARTUP_TRIALS - 1 - len(seeds)), args.seed):
         study.enqueue_trial({**start, **moves}, user_attrs={"warm_start": "sparse"})
     return study
@@ -962,7 +981,7 @@ def cloud_search(args: argparse.Namespace) -> None:
     check_started(stored_attrs(args.study).get("tools_version"))
     binary = cloud_binary(args.binary)
     passed = drop_options(sys.argv[2:] if sys.argv[1:2] == ["search"] else sys.argv[1:],
-                          ("--binary", "--timeout", "--finalists", "--json"), ("--local",))
+                          ("--binary", "--timeout", "--finalists", "--json", "--commit"), ("--local",))
     spent_usd, started = 0.0, time.monotonic()
     done = local_completed(args.study)
     print(f"cloud study {args.study}: {done} of {args.trials} trials done; slices of "
@@ -1862,6 +1881,9 @@ def add_commands(sub) -> None:
                         f"{jreal.K_CPU:g}; with --seed-preset, the slope of the chord between "
                         f"the two rungs once both are measured; 0.1: Default quality arms)")
     s.add_argument("--seed", type=int, default=1)
+    s.add_argument("--start-points", metavar="JSON",
+                   help="also start from these points (a JSON list of {parameter: value}), "
+                        "e.g. an earlier study's front")
     s.add_argument("--seed-preset", action="append", default=[], metavar="RUNG",
                    help="also start from this rung's values (a study of the gap between "
                         "--preset and RUNG); repeatable")
