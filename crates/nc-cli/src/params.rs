@@ -321,6 +321,9 @@ mod tests {
         expected.set("planner.key_rd_split", 0.0);
         expected.set("rate.key_level_finer", 0.0);
         expected.set("quant.trellis_key", 0.0);
+        // Fast keeps the plain inter-chroma SAD skip when the Default adopted
+        // its zero-residual veto (2026-11-22; Fast not screened yet).
+        expected.set("av1.chroma_skip_zero_scale", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

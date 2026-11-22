@@ -99,3 +99,6 @@ planner.split_selector = 0
 planner.key_rd_split = 0
 rate.key_level_finer = 0
 quant.trellis_key = 0
+# The inter-chroma skip's zero-residual veto (Default since 2026-11-22) is
+# not screened on this rung yet: off, as before.
+av1.chroma_skip_zero_scale = 0

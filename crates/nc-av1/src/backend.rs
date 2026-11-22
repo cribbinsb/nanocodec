@@ -873,15 +873,20 @@ nc_encoder::param_group! {
         /// DC offsets diluted by a large block, stay uncoded frame after
         /// frame on still backgrounds (scene-sanity one-mover V 57 -> 45.8
         /// dB over 10 s). The shared zero-residual test vetoes exactly the
-        /// skips whose residual would code something. 0 (off) by default.
-        chroma_skip_zero_scale: 0.0, [0.0, 64.0],
+        /// skips whose residual would code something. 4 (with the 1-sample
+        /// floor below), nceval.train against bcc9aece3184, draw 2026-11-22,
+        /// L3 n=108 / 600-frame final check n=39: Default J -0.46 % / -0.57 %,
+        /// Slow -0.70 % / -1.18 %, Slower -0.99 % / -1.28 %, at about +1.7 %
+        /// cycles (graviton4 +1.81 %, zen5 +1.64 %); Fast, Faster and
+        /// Veryfast pin 0 until screened.
+        chroma_skip_zero_scale: 4.0, [0.0, 64.0],
             "with the inter-chroma SAD skip on, a skip is kept only where the residual also passes the shared zero-residual test (its DC below the chroma DC zero limit, each 8x8 and the block gradient below this many squared AC zero limits; blocks under 8x8 keep the SAD test alone) (0: the SAD test alone): higher skips more",
         /// At fine quantizers the zero limits are below camera noise, and
         /// the veto codes chroma noise the skip rightly left (pool lowlight
         /// clip at 400-800 kbps: qindex +20..30 for +1.4 dB chroma, -1.2
         /// dB luma). The drift the veto exists for is larger: DC offsets of
-        /// 1.7-2 samples, trails of 4-60. 0 by default (no floor).
-        chroma_skip_min_error: 0.0, [0.0, 8.0],
+        /// 1.7-2 samples, trails of 4-60. 1 (screened with the scale above).
+        chroma_skip_min_error: 1.0, [0.0, 8.0],
             "with the zero-residual veto on, the limits it tests are at least this RMS error per sample (a block mean of that many samples, an 8x8 texture of that RMS): higher keeps more skips where the quantizer is fine, vetoing only visible drift",
         residual_rd_max_mv: 8.0, [0.0, 64.0],
             "luma residual RD check only where |vector| ≤ this (1/8 samples): higher checks more blocks",

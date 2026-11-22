@@ -181,3 +181,19 @@ What works is the margin gate: `planner.key_rd_margin` (default off) lets the ke
 search try the alternative only where the key plan nearly tied; at 1.10 it keeps 59-80 % of
 the search's gain for about half its extra key time. Labels: branch `intra-selector-diag`
 (`NC_KEYRD_DUMP`, never land); scripts `~/nanocodec-data/scratch/intra-selector/py/`.
+
+## Screen content: the motion-gated 8x8 floor (2026-11-22, default off)
+
+`planner.inter_floor_motion_gate` = 1 with `planner.inter_floor_sad_ratio` = 0.1 lets a 16x16
+at the inter floor split to 8x8 only where its quadrants' motion-search vectors differ by at
+least one whole sample AND their own SADs sum to at most a tenth of the block's (the 16x16
+field's `split_sad` against `whole_sad`). It serves screen text whose line pitch is not a
+multiple of 16: each line snaps by 0 or 1 px on its own frame, so one 16x16 holds lines that
+moved differently, which H.264 follows with its 8x8 partitions and the other codecs could
+not. On the demo's scrolling-text scene (854x480, QP 34, 59 P frames) it removes 74-80 % of
+the P-frame bytes at +3.5 to +5 dB luma in HEVC, VVC, AV1, VP9 and AV2 (HEVC 309 -> 82 KB);
+on the camera pool it is neutral (nceval.train 2026-11-22, L3 within +-0.25 %, every medium
+rung ejected, HEVC Slow/Slower and AV2 Slower passed within noise) at +0.05..+0.72 % cycles
+(graviton4, zen5). So no camera preset enables it; a screen-content mode should. The ratio
+matters: the vector test alone opens on camera noise and texture (L1 J +0.25..+1.06 %, cycles
++3..+15 %). Ledger: `motion-gated-inter-floor`.
