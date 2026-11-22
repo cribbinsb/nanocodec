@@ -1,5 +1,106 @@
 # H.266 / VVC handoff
 
+## Gap vs VVenC v1.14.0 at matched CPU (vvc-gap, 2026-11-22)
+
+Measurement only, no encoder or preset change. Build df380823 (variance-integration
+0b69e843 tools), VVenC v1.14.0 `vvencFFapp` (BSD-3-Clause-Clear) with its
+`cfg/experimental/lowdelay_<preset>.cfg`: B pictures from past pictures only, 4
+references, GOP-8 QP cascade, MCTF and BIM, one thread. Quality: `nceval.fixedqp gap`,
+draw fixedqp-2026-11-22 quick (24 clips), 4 quantizers per curve at the ladder's rates,
+BD-J against our VVC medium. CPU: `tools/dev/fixedqp_timing.py plan-pool/run` on c8a.large
+(Zen 5, one thread pinned to one core) on the gap runs' own encodes. Per clip, the CPU is
+the sum over the curve's quantizers. The table gives the geometric mean of the ratio to medium.
+Evidence: `~/nanocodec-data/work/vvc-gap2/` (`ldp150.json`, `key.json`, `abl*-c12.json`,
+the timing plans and `*-time/`).
+
+**Low delay, 150 frames**
+
+| family | CPU vs medium | ms/frame | BD-J vs medium [interval] |
+|---|---:|---:|---:|
+| ours faster | 0.48x | 3.6 | +23.2 [+20.5, +26.9] |
+| ours fast | 0.64x | 4.7 | +18.6 [+13.5, +26.4] |
+| ours medium | 1.00x | 7.3 | 0 |
+| ours slow | 1.28x | 9.4 | -4.3 [-5.1, -3.8] |
+| ours slower | 2.06x | 15.0 | -9.0 [-9.7, -8.2] |
+| ours veryslow | 3.02x | 22.1 | -10.8 [-11.9, -9.7] |
+| VVenC LD faster | 13.3x | 100.8 | -9.1 [-12.9, -5.3] |
+| VVenC LD fast | 34.5x | 258.1 | -18.8 [-22.0, -15.3] |
+
+VVenC LD medium was dropped: its slowest curve walks (HD at 150 frames, run serially)
+went past the 35-minute run cap three times. On the key-only run it costs 19x our medium.
+
+**Key picture only** (`--frames 1 --key-share 0.15`)
+
+| family | CPU vs medium | BD-J vs medium |
+|---|---:|---:|
+| ours faster / fast | 0.32x / 0.37x | +13.1 / +10.5 |
+| ours slow / veryslow | 0.63x / 0.89x | +6.7 / +6.3 |
+| ours medium | 1.00x | 0 |
+| VVenC faster | 1.33x | +1.0 [-0.3, +2.2] |
+| ours slower | 2.23x | -5.7 [-6.4, -4.8] |
+| VVenC fast / medium / slow | 5.3x / 19x / 42x | -11.2 / -15.9 / -16.4 |
+
+**Gap at matched CPU.** There is no VVenC point inside our CPU range (0.5-3x medium): its
+fastest low-delay preset costs 13.3x medium. Our veryslow is -10.8 at 3.0x, which beats VVenC
+faster (-9.1) at 4.4x less CPU. Ours has no point at 13x or more, so a gap at VVenC's CPU
+cannot be stated. VVenC fast (34.5x) is 8 points better than our veryslow. On keys, VVenC
+faster (1.33x, +1.0) sits on our front. Interpolated in log CPU, VVenC's front at slower's
+2.23x is about -3.6, against slower's -5.7. The proof's -17 to -36 % compared runs that did not
+match CPU. A side finding: on keys, slow and veryslow are cheaper than medium and worse
+than it (+6.7, +6.3), because their key path is lighter. Medium's key search sets the key front.
+
+**Where VVenC's low-delay lead comes from** (from VVenC LD faster, one switch at a
+time, first 12 clips of the draw, BD-J vs VVenC faster. CPU is the loaded box's `cpu_s`,
+not timed on one core: most cheap switches read about 1.4x from box load alone, so only large
+ratios mean anything)
+
+| change from VVenC faster | BD-J | CPU (box) | ours |
+|---|---:|---:|---|
+| our picture structure: flat QP, 1 ref (`~flat`) | +32.1 | | flat P, cadence 4 (base -3, leaf +1; start-up 8, base -6) |
+| flat QP, 4 refs (`~flat4`) | +26.2 | | 1 ref + `structure.unified` long-term ref |
+| flat, no MCTF, no BIM | +39.3 | | no prefilter, no BIM |
+| MCTF and BIM off (GOP-8 kept) | +1.4 | | — |
+| BIM off | +1.3 | | — |
+| deblocking off | +3.2 | | have |
+| TMVP off | +1.8 | | have (`vvc.temporal_mvp`) |
+| RDOQ off | +1.4 | | trellis (`quant.trellis`; faster: off) |
+| LM chroma (CCLM) off | +0.9 | | **lack** |
+| dual tree (keys) off | +0.9 | | **lack** |
+| sign hiding off | +0.8 | | have? (trellis replaces it) |
+| CC-ALF off | +0.5 | | **lack** (luma ALF + APS have) |
+| ALF + CC-ALF off | -0.3 (PSNR +2.4, VMAF -5.4) | 0.75x | have luma ALF |
+| MTT depth 2 (P) on | **-8.2** | 4.8x | `vvc.mtt` 0 (measured +4.6 for us, 2026-11-20) |
+| MTT depth 1 (P) on | **-4.7** | 2.4x | same |
+| DepQuant on (SDH off) | -1.8 | ~1.0x | `vvc.dep_quant` 0 (+6.5 for us, 2026-11-20) |
+| MIP on | -1.4 | ~1.0x | **lack** |
+| AMVR (IMV 5) on | -1.4 | ~1.0x | **lack** |
+| MTT depth 1 on keys | -1.2 | 1.4x | QT only on keys |
+| LFNST on | -1.1 | 1.2x | **lack** |
+| affine (5, PROF) | -0.6 [-1.4, +0.3] | 2.9x | `vvc.affine` 0 |
+| MTS / SBT / CTU 128 / SAO / ISP | -0.4 to -0.5 each | | MTS `vvc.mts` 0, ISP keys, SAO have, CTU 64 |
+| SbTMVP / merge 6 / CIIP / BCW / MRL / EncDbOpt | -0.2 to +0.1 | | merge 6 have; rest lack |
+| GEO / MMVD / JointCbCr | +0.6 / +0.7 / +1.0 (worse) | | lack |
+| BDOF, DMVR, SMVD | n/a: need a future reference | | — |
+
+Against our medium on the same 12 clips: VVenC faster is -10.5. VVenC faster with our flat
+structure is **+21.6** [+10.6, +33.1] (flat4 +14.4; flat without MCTF/BIM +28.6). At 13x
+our CPU, VVenC's engine and tools lose to ours once both code our picture structure. Its whole
+low-delay lead is the frame-level structure: the GOP-8 cascade (at `-q 37` its
+inter pictures code at QP 43-45, every 8th at 37, the key at 35) and 4 references. Among
+tools, only MTT (-4.7 / -8.2 at 2.4x / 4.8x VVenC CPU), DepQuant (-1.8), MIP, AMVR,
+LFNST and key MTT (-1.1 to -1.4 each) are worth more than a point on VVenC's engine. Of
+those, we measured MTT and DepQuant as losses on ours. CCLM, dual tree, CC-ALF, MIP,
+AMVR and LFNST are tools we lack, worth about 1 point each on VVenC.
+
+Next lever (not built here): a deeper fixed-QP picture structure in the shared engine
+(`rate.cadence_*`: period 8, leaves well above +1, λ from the frame QP), with references
+to the base pictures. It is the >25-point factor. Its CBR and worst-frame guards decide how
+much survives.
+
+Tooling landed for this: ca5b0a7b6 (plan-pool on pool draws and VVenC; VVenC
+`~cfg+Option=value` switches and `~flat`/`~flat4` structures), 21ed52fa7 (VVenC
+non-standard clip rates), d76c15a26 (short clips timed on their own frames).
+
 The [shared CABAC encoder trial](astra-shared-cabac.md) (2026-11-14) was
 byte-exact but rejected on the whole-encoder gate; no runtime was adopted.
 
