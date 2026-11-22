@@ -377,3 +377,41 @@ for VVC `angular_candidates` 2 in a stream.
 - AV1 above M4: 4x4 blocks and the cost of the type search (agent av1-key-tools has types and H/V
   shapes landed, default off).
 - VP9, VVC and AV2 have no same-standard yardstick on these axes.
+
+## 7. The staged decision, built (agent staged-md, 2026-11-22)
+
+Branch `staged-md`. Everything below lands default off with identical streams
+(`preset_identity`, all codecs and presets); forced on, landing conformance passed 606/606
+(AV1, HEVC, VVC, VP9, AV2, every preset).
+
+### 7.1 How many candidates are priced exactly, and where the winner ranks
+
+Probe build (branch `staged-md-probe`, never landed), medium, 4 quick clips x 2 quantizers,
+31 frames (1 key + 30 P). "Exact" is each codec's luma coefficient-domain cost with the exact
+context walk (AV1 `residual_rd_cost`, HEVC `luma_transform_cost`, + λ · mode bits: SVT's MDS1);
+stage 0 is prediction SATD + √λ · mode bits. Loss: exact cost lost by keeping only the SATD
+top N, as a share of the exact winners' total.
+
+| List | per leaf | winner SATD rank 1 / top 2 / top 3 / top 6 | loss top 1 / 2 / 3 / 4 / 6 | 20 % band: loss / kept |
+|---|---|---|---|---|
+| AV1 key intra (medium prices all) | 10 | 49 / 64 / 73 / 92 % | 3.70 / 2.10 / 1.41 / 0.80 / 0.23 % | 0.44 % / 4.7 |
+| HEVC key intra (8 forced; medium prices 1) | 8 | 50 / 67 / 77 / 94 % | 2.74 / 1.37 / 0.86 / 0.53 / 0.16 % | 0.35 % / 4.1 |
+| AV1 P intra (7 forced; medium prices 2) | 7 | 57 / 76 / 89 / 100 % | 3.71 / 1.34 / 0.40 / 0.05 / 0 % | 0.72 % / 3.3 |
+| HEVC P intra (8 forced; medium SATD rank 1) | 8 | 55 / 73 / 81 / 95 % | 2.33 / 1.16 / 0.70 / 0.41 / 0.12 % | 0.13 % / 4.9 |
+| AV1 P inter final (winner, skip, intra; forced `final_stage`) | 2.3 | 82 / 98 / 100 % | 1.60 / 0.16 / 0 % | 0.77 % / 1.3 |
+| HEVC P inter final (same) | 2.3 | 82 / 97 / 100 % | 2.08 / 0.50 / 0 % | 1.20 % / 1.3 |
+
+In medium P frames no codec prices ten candidates per leaf: AV1 prices 2 of 7 intra modes and
+codes one inter candidate; HEVC takes the SATD-best intra mode. The ten-candidate exact pricing
+is on keys.
+
+### 7.2 Where the walk is: key against P (callgrind, crowd 720p, medium, 1 frame against 9)
+
+AV1: the key is 2095 M instructions, a P frame 99 M (a key = 21 P frames), so in a 31-frame run
+the one key is about 41 % of the instructions: section 2's "15.7 % of the whole encode" is
+mostly the key. P frames alone: `tree_transform_cost` (the transform-split trials) 6.2 %,
+`code_plane` 19 % (the transform RD check inside it), `trellis_quantize` 8.5 %,
+`CoeffCdfs::cost` 4-5 %. Key: `rd_best_luma` 38 % (MDS1 on every candidate, again inside the
+key RD search's trials), `key_intra_shortlist` 24 % (its SATD pool), the key planner 21 %.
+HEVC: key 1621 M, P 128 M; in P frames the pricing walk (`write_residual::<BitEstimator>`,
+`residual_bits`) is about 2 %, the P cost is the inter luma tree's coding and the inter ranking.
