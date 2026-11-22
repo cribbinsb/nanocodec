@@ -248,6 +248,9 @@ pub(crate) struct NodeMargins {
     /// The key plan's leaf distortion estimate per node (0 where not
     /// estimated), for the fitted key-trial gate (`trial_gate.rs`).
     estimates: [f32; MARGIN_NODES],
+    /// The planner's compared leaf and split costs at each node it weighed
+    /// both ways, recorded with the inputs (the label dump).
+    costs: Option<Box<PlanCosts>>,
 }
 
 impl NodeMargins {
@@ -261,6 +264,7 @@ impl NodeMargins {
             margins: [1.0; MARGIN_NODES],
             inputs: record_inputs.then(|| Box::new([None; MARGIN_NODES])),
             estimates: [0.0; MARGIN_NODES],
+            costs: record_inputs.then(|| Box::new([None; MARGIN_NODES])),
         }
     }
 
@@ -296,6 +300,19 @@ impl NodeMargins {
         }
     }
 
+    /// Note the planner's compared `leaf` and `split` costs at `node`, where
+    /// they are recorded.
+    pub fn note_costs(&mut self, node: &Block, leaf: f32, split: f32) {
+        if let (Some(i), Some(costs)) = (self.index(node), self.costs.as_mut()) {
+            costs[i] = Some((leaf, split));
+        }
+    }
+
+    /// The planner's compared leaf and split costs at `node`, where recorded.
+    pub fn costs(&self, node: &Block) -> Option<(f32, f32)> {
+        self.costs.as_ref()?[self.index(node)?]
+    }
+
     /// The trial value network's inputs at `node`, where the planner weighed
     /// it both ways and they were recorded.
     pub fn inputs(&self, node: &Block) -> Option<TrialInputs> {
@@ -314,6 +331,9 @@ impl NodeMargins {
         self.index(node).map_or(0.0, |i| self.estimates[i])
     }
 }
+
+/// The planner's compared (leaf, split) costs per margin node.
+type PlanCosts = [Option<(f32, f32)>; MARGIN_NODES];
 
 /// Everything the planner needs for one frame.
 pub(crate) struct Planner<'a, B: CodecBackend> {
@@ -473,6 +493,12 @@ impl<B: CodecBackend> Planner<'_, B> {
     ) {
         if let Some(margins) = self.margins.borrow_mut().as_mut() {
             margins.note(node, chosen, rejected);
+            let (leaf, split) = if planned_split {
+                (rejected, chosen)
+            } else {
+                (chosen, rejected)
+            };
+            margins.note_costs(node, leaf, split);
             if let Some(evidence) = evidence {
                 margins.note_inputs(node, evidence, planned_split);
             }

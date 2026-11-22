@@ -38,6 +38,7 @@ mod framing;
 mod help;
 mod input;
 mod key_oracle;
+mod label_columns;
 mod label_dump;
 mod md5;
 #[cfg(test)]

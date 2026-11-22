@@ -45,8 +45,11 @@ def cmd_plan(args) -> int:
     if args.limit:
         clips = clips[:args.limit]
     ffmpeg = str(generate.find_ffmpeg())
+    rungs = tuple(args.rungs.split(",")) if args.rungs else None
     jobs = generate.plan(clips, args.codecs.split(","), paths.data_root, args.seed,
-                         generate.EXCERPTS, ffmpeg)
+                         generate.EXCERPTS, ffmpeg, rungs)
+    if args.skip_rate_failures:
+        jobs = generate.without_rate_failures(jobs, json.loads(Path(args.skip_rate_failures).read_text()))
     generate.write_jobs(jobs, Path(args.out))
     inputs = sorted({str(Path.home() / j.input_file) for j in jobs})
     Path(args.out).with_suffix(".inputs").write_text("\n".join(inputs) + "\n")
@@ -165,6 +168,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--codecs", default="av1,hevc")
     p.add_argument("--seed", required=True, help="start-frame draw seed (recorded per job)")
     p.add_argument("--every", type=int, default=1, help="every Nth family only")
+    p.add_argument("--rungs", help="these rungs (comma-separated) for every codec, not RUNGS")
+    p.add_argument("--skip-rate-failures", help="an earlier version's summary.json: drop its qp-low rate failures")
     p.add_argument("--limit", type=int, default=0, help="first N clips only (pipe-clean runs)")
     p.add_argument("--out", required=True)
     p.set_defaults(handler=cmd_plan)

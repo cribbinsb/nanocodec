@@ -1577,6 +1577,14 @@ impl CodecBackend for Av2Backend {
         self.coder().node_trial_cost(source, recon)
     }
 
+    fn node_trial_parts(
+        &mut self,
+        source: &Picture,
+        recon: &Picture,
+    ) -> Option<nc_encoder::NodeTrialParts> {
+        Some(self.coder().node_trial_parts(source, recon))
+    }
+
     fn undo_node_trial(&mut self, recon: &mut Picture) {
         // The coder uses the single reset between a leaf and a split to
         // exchange the before and after model buffers.

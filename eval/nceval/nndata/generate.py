@@ -95,16 +95,19 @@ TOOL_CATALOGUE = {
     "intra_rd_modes": ("decision.intra_rd_modes", 0.0, 4.0),
     "intra_rd_transforms": ("decision.intra_rd_transforms", 0.0, 2.0),
 }
-#: Tools a codec cannot label (H.264 has no node trials). A tool whose trial leaves
+#: Tools a codec cannot label (H.264 has no node trials; a backend parameter the codec
+#: does not read per superblock). A tool whose trial leaves
 #: state behind shows as a dump stream that differs from the plain encode's, and the
 #: validator quarantines it (AV1's key-frame leaf searches until d75dfebe0, 2026-11-22).
-TOOLS_UNSUPPORTED = {"h264": tuple(TOOL_CATALOGUE)}
+TOOLS_UNSUPPORTED = {"h264": tuple(TOOL_CATALOGUE),
+                     # quant.trellis is not among their SUPERBLOCK_PARAMS.
+                     "vvc": ("trellis",), "vp9": ("trellis",), "av2": ("trellis",)}
 
 
-def tools_for(codec: str, preset: str) -> tuple[str, ...]:
-    """The tools labelled at `preset`: every catalogue tool the codec supports, on every
-    rung but the faster one (the least used for training; it keeps the cost down)."""
-    if preset not in RUNGS[codec][-TOOL_RUNGS:]:
+def tools_for(codec: str, preset: str, rungs: tuple[str, ...] | None = None) -> tuple[str, ...]:
+    """The tools labelled at `preset`: every catalogue tool the codec supports, on the
+    TOOL_RUNGS slowest of `rungs` (default the codec's RUNGS)."""
+    if preset not in (rungs or RUNGS[codec])[-TOOL_RUNGS:]:
         return ()
     return tuple(t for t in TOOL_CATALOGUE if t not in TOOLS_UNSUPPORTED.get(codec, ()))
 
@@ -191,8 +194,8 @@ EXCERPTS = Path.home() / "nanocodec-data/clips/nn-excerpts"
 
 
 def plan(clips: list[Clip], codecs: list[str], data_root: Path, seed: str,
-         excerpts: Path, ffmpeg: str) -> list[Job]:
-    """Every job of a version: each clip at each codec's rungs and rates."""
+         excerpts: Path, ffmpeg: str, rungs: tuple[str, ...] | None = None) -> list[Job]:
+    """Every job of a version: each clip at each codec's rungs (or `rungs`) and rates."""
     jobs, home = [], Path.home()
     for clip in clips:
         meta = clip_meta(clip, data_root)
@@ -206,15 +209,16 @@ def plan(clips: list[Clip], codecs: list[str], data_root: Path, seed: str,
         for codec in codecs:
             low, high = QUANTIZERS[codec]
             rates = {"qp-low": (low, None), "qp-high": (high, None), "cbr": (None, cbr_kbps(clip))}
-            for preset in RUNGS[codec]:
-                chosen = tuple(rates) if preset in RUNGS[codec][-TOOL_RUNGS:] else FAST_RATES
+            ladder = rungs or RUNGS[codec]
+            for preset in ladder:
+                chosen = tuple(rates) if preset in ladder[-TOOL_RUNGS:] else FAST_RATES
                 for rate in chosen:
                     quantizer, kbps = rates[rate]
                     job = Job(codec, preset, rate, quantizer, kbps, clip.name, input_file, seek,
                               clip.width, clip.height, clip.fps, start, frames, meta,
-                              tools=tools_for(codec, preset))
+                              tools=tools_for(codec, preset, ladder))
                     jobs.append(job)
-                    if preset != RUNGS[codec][-1]:
+                    if preset != ladder[-1]:
                         jobs.append(replace(job, params=SEARCH_TWIN, tools=()))
     return jobs
 
@@ -405,3 +409,23 @@ def rate_retries(jobs: list[Job], summaries: list[dict]) -> list[Job]:
             if problem.startswith("rate:")}
     return [replace(job, rate="qp-mid", quantizer=QP_MID[job.codec])
             for job in jobs if job.rate == "qp-low" and job.name in over]
+
+
+#: Codecs whose quantizer scale is another's for the rate rule's history (VVC's QP is HEVC's).
+RATE_PROXY = {"vvc": "hevc", "av2": "av1", "vp9": "av1"}
+
+
+def without_rate_failures(jobs: list[Job], summary: dict) -> list[Job]:
+    """`jobs` without the qp-low jobs whose clip broke the half-source-rate rule at qp-low
+    in an earlier version (`summary`, its merged validator summary), by codec or its
+    RATE_PROXY: they would only be quarantined again."""
+    failed = set()
+    for name, problem in summary["problems"].items():
+        config, clip = name.split("/", 1)
+        if problem.startswith("rate:") and config.split("+")[0].endswith("qp-low"):
+            failed.add((config.split("-")[0], clip))
+    def failed_before(job: Job) -> bool:
+        key = f"{job.clip}@{job.start_frame}"
+        codecs = {job.codec, RATE_PROXY.get(job.codec, job.codec)}
+        return job.rate == "qp-low" and any((codec, key) in failed for codec in codecs)
+    return [job for job in jobs if not failed_before(job)]

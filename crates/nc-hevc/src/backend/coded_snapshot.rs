@@ -173,6 +173,17 @@ impl HevcBackend {
         source: &Picture,
         recon: &Picture,
     ) -> f32 {
+        self.coded_parts(block, first, source, recon).cost()
+    }
+
+    /// [`Self::coded_cost`] in its distortion and bits.
+    pub(super) fn coded_parts(
+        &self,
+        block: &Block,
+        first: usize,
+        source: &Picture,
+        recon: &Picture,
+    ) -> nc_encoder::NodeTrialParts {
         let mut contexts = self.contexts.clone();
         let mut bits = 0.0;
         for item in &self.items[first..] {
@@ -209,6 +220,10 @@ impl HevcBackend {
             self.reconstruction_sse(source, recon, plane, rect) as f32
         });
         let chroma_weight = (1.0 / self.chroma_lambda_ratio()) as f32;
-        luma + chroma_weight * (cb + cr) + self.rd_lambda() * bits
+        nc_encoder::NodeTrialParts {
+            distortion: luma + chroma_weight * (cb + cr),
+            bits,
+            lambda: self.rd_lambda(),
+        }
     }
 }

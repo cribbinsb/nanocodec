@@ -352,7 +352,7 @@ enum Candidate {
 struct Gates(u8);
 
 impl Gates {
-    fn of(allowed: [(bool, u8); 4]) -> Self {
+    fn of(allowed: [(bool, u8); 5]) -> Self {
         Self(
             allowed
                 .iter()
@@ -426,6 +426,8 @@ fn pruned(
 /// The engine's own state a node trial must undo with the codec's.
 pub(super) struct EngineMark {
     block_offsets: usize,
+    /// The label dump's leaf records (`labels.rs`), while it is on.
+    label_leaves: usize,
     reuse: Option<usize>,
     evidence: BandEvidence,
 }
@@ -435,6 +437,7 @@ pub(super) struct EngineMark {
 #[derive(Default)]
 struct EngineKept {
     block_offsets: Vec<(f64, f64)>,
+    label_leaves: Vec<labels::LeafLabel>,
     reuse: Vec<CodedBlock>,
     evidence: BandEvidence,
 }
@@ -671,7 +674,7 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             self.backend.begin_node_trial(&node, recon);
         }
-        let label = self.open_node_label(&node, planned, candidates.as_slice()[0], rd);
+        let label = self.open_node_label(&node, planned, candidates.as_slice()[0], (rd, frame));
         let mark = self.engine_mark();
         let mut kept = EngineKept::default();
         let mut best: Option<(f32, Candidate)> = None;
@@ -699,31 +702,46 @@ impl<B: CodecBackend> Encoder<B> {
                 continue;
             }
             // The dump codes every candidate in full.
-            let coding_bound = if full { f32::INFINITY } else { bound };
             if i > 0 {
                 self.backend.undo_node_trial(recon);
                 self.undo_engine(&mark);
             }
-            let started = self.label_clock();
-            let mut children = None;
-            let coded = match candidate {
-                Candidate::Leaf => {
-                    self.code_leaf_candidate(node, planned, pictures!(), frame);
-                    true
-                }
-                Candidate::Split => self
-                    .code_split(node, planned, pictures!(), frame, rd, (coding_bound, false))
-                    .map(|(_, parts)| children = parts)
-                    .is_some(),
-                Candidate::Shape(shape) => self.code_shape(
+            let mut started = self.label_clock();
+            // The preset's own candidates are coded as the preset codes them, so
+            // every side effect the search keeps (the second reference's usage,
+            // the depth map) is the preset's; the dump's extra codings (a
+            // candidate the preset leaves out, or a bounded one coded on in full)
+            // put those back after them.
+            let side = (!eligible).then(|| self.dump_side_state(&node));
+            let bound_for = |eligible: bool| if eligible { bound } else { f32::INFINITY };
+            let (mut coded, mut children) = self.code_candidate(
+                node,
+                candidate,
+                planned,
+                pictures!(),
+                frame,
+                (rd, bound_for(eligible)),
+            );
+            if full && eligible && !coded {
+                // Abandoned at the preset's bound: coded once more in full for
+                // its cost (it cannot be chosen: it costs at least the bound).
+                self.backend.undo_node_trial(recon);
+                self.undo_engine(&mark);
+                let side = self.dump_side_state(&node);
+                started = self.label_clock();
+                (coded, children) = self.code_candidate(
                     node,
-                    shape,
+                    candidate,
                     planned,
                     pictures!(),
                     frame,
-                    (rd.tail_satd, coding_bound),
-                ),
-            };
+                    (rd, f32::INFINITY),
+                );
+                self.restore_dump_side_state(&node, &side);
+            }
+            if let Some(side) = side {
+                self.restore_dump_side_state(&node, &side);
+            }
             best_is_coded = false;
             if i == 0 && candidate == Candidate::Split {
                 let now = self.rd_leaf_tally;
@@ -740,7 +758,11 @@ impl<B: CodecBackend> Encoder<B> {
             } else {
                 0.0
             };
-            self.record_candidate(label, candidate, (cost, started), eligible);
+            let parts = label.and_then(|_| self.backend.node_trial_parts(source, recon));
+            self.record_candidate(label, candidate, (cost, started), (eligible, parts));
+            if i == 0 {
+                self.record_first_candidate(label, &mark);
+            }
             if !eligible {
                 continue;
             }
@@ -809,6 +831,36 @@ impl<B: CodecBackend> Encoder<B> {
         Some(key_trial_score(&evidence) >= rd.gate)
     }
 
+    /// Code `candidate` of `node` under `bound`; returns whether it was coded
+    /// in full (a split or shape stops at the bound) and a split's children.
+    #[allow(clippy::type_complexity, reason = "the search's own result pair")]
+    fn code_candidate(
+        &mut self,
+        node: Block,
+        candidate: Candidate,
+        planned: Planned<'_>,
+        pictures: FramePictures<'_>,
+        frame: Option<&FrameInputs<'_>>,
+        (rd, bound): (RdSplit, f32),
+    ) -> (bool, Option<Box<[Partition; 4]>>) {
+        match candidate {
+            Candidate::Leaf => {
+                self.code_leaf_candidate(node, planned, pictures, frame);
+                (true, None)
+            }
+            Candidate::Split => {
+                match self.code_split(node, planned, pictures, frame, rd, (bound, false)) {
+                    Some((_, children)) => (true, children),
+                    None => (false, None),
+                }
+            }
+            Candidate::Shape(shape) => (
+                self.code_shape(node, shape, planned, pictures, frame, (rd.tail_satd, bound)),
+                None,
+            ),
+        }
+    }
+
     /// The candidates of `node` (inside the picture), the planned choice
     /// first.
     fn candidates(
@@ -831,7 +883,7 @@ impl<B: CodecBackend> Encoder<B> {
             gates.allows(labels::GATE_MARGIN_MERGE),
         );
         let (deepens, merges) = (
-            gates.allows(labels::GATE_CONTEXT_DEEPEN),
+            gates.allows(labels::GATE_CONTEXT_DEEPEN) && gates.allows(labels::GATE_RESIDUAL_DEEPEN),
             gates.allows(labels::GATE_CONTEXT_MERGE),
         );
         let (leaf, split, below) = match planned {
@@ -922,9 +974,12 @@ impl<B: CodecBackend> Encoder<B> {
             (deepen, labels::GATE_MARGIN_DEEPEN),
             (merge, labels::GATE_MARGIN_MERGE),
             (
-                context.is_none_or(|(gate, context)| gate.deepens(context))
-                    && self.residual_deepens(node, planned, rd),
+                context.is_none_or(|(gate, context)| gate.deepens(context)),
                 labels::GATE_CONTEXT_DEEPEN,
+            ),
+            (
+                self.residual_deepens(node, planned, rd),
+                labels::GATE_RESIDUAL_DEEPEN,
             ),
             (
                 context.is_none_or(|(gate, context)| gate.merges(context)),
@@ -1164,6 +1219,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn engine_mark(&self) -> EngineMark {
         EngineMark {
             block_offsets: self.block_offsets.len(),
+            label_leaves: self.labels.as_ref().map_or(0, |l| l.current.leaves.len()),
             reuse: self.layer.reuse.as_ref().map(ReuseTerm::coded_count),
             evidence: self.decision_scratch.evidence,
         }
@@ -1173,6 +1229,11 @@ impl<B: CodecBackend> Encoder<B> {
         kept.block_offsets.clear();
         kept.block_offsets
             .extend_from_slice(&self.block_offsets[mark.block_offsets..]);
+        kept.label_leaves.clear();
+        if let Some(labeller) = self.labels.as_ref() {
+            kept.label_leaves
+                .extend_from_slice(&labeller.current.leaves[mark.label_leaves..]);
+        }
         kept.reuse.clear();
         if let (Some(term), Some(count)) = (self.layer.reuse.as_ref(), mark.reuse) {
             kept.reuse.extend_from_slice(term.coded_after(count));
@@ -1183,6 +1244,13 @@ impl<B: CodecBackend> Encoder<B> {
     fn restore_engine(&mut self, mark: &EngineMark, kept: &EngineKept) {
         self.block_offsets.truncate(mark.block_offsets);
         self.block_offsets.extend_from_slice(&kept.block_offsets);
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.current.leaves.truncate(mark.label_leaves);
+            labeller
+                .current
+                .leaves
+                .extend_from_slice(&kept.label_leaves);
+        }
         if let (Some(term), Some(count)) = (self.layer.reuse.as_mut(), mark.reuse) {
             term.replace_coded_after(count, &kept.reuse);
         }
@@ -1191,11 +1259,20 @@ impl<B: CodecBackend> Encoder<B> {
 
     pub(super) fn undo_engine(&mut self, mark: &EngineMark) {
         self.block_offsets.truncate(mark.block_offsets);
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.current.leaves.truncate(mark.label_leaves);
+        }
         if let (Some(term), Some(count)) = (self.layer.reuse.as_mut(), mark.reuse) {
             term.replace_coded_after(count, &[]);
         }
         self.decision_scratch.evidence = mark.evidence;
     }
+}
+
+/// The search's state outside the node trial (`Encoder::dump_side_state`).
+struct DumpSide {
+    usage: Option<crate::second_reference::Usage>,
+    depths: crate::depth_context::DepthSnapshot,
 }
 
 /// The label dump's slot of `candidate` (`labels.rs`).
@@ -1211,7 +1288,7 @@ fn label_slot(candidate: Candidate) -> u8 {
 /// while the dump is off.
 impl<B: CodecBackend> Encoder<B> {
     /// The candidates of `node` the preset's gates leave out of `preset`:
-    /// those of the same depth window with no margin, context, residual or
+    /// those of the same depth window with no margin, fitted, context, residual or
     /// motion gate, and every shape where a leaf is tried.
     fn ungated_extras(
         &self,
@@ -1227,6 +1304,7 @@ impl<B: CodecBackend> Encoder<B> {
             context: None,
             deepen_residual: 0.0,
             shape_gate: 0.0,
+            gate: 0,
             shapes: ShapeReach::Leaves,
             ..rd
         };
@@ -1242,6 +1320,28 @@ impl<B: CodecBackend> Encoder<B> {
         extras
     }
 
+    /// What the search keeps of a coding beyond the node trial's undo (the
+    /// second reference's usage, `node`'s cells of the depth map), saved
+    /// before a coding the preset would not make.
+    fn dump_side_state(&self, node: &Block) -> DumpSide {
+        DumpSide {
+            usage: self
+                .layer
+                .second
+                .as_ref()
+                .map(crate::second_reference::SecondReference::usage),
+            depths: self.depths.save(node),
+        }
+    }
+
+    /// Put back what [`Self::dump_side_state`] saved.
+    fn restore_dump_side_state(&mut self, node: &Block, side: &DumpSide) {
+        if let (Some(second), Some(usage)) = (self.layer.second.as_mut(), side.usage) {
+            second.set_usage(usage);
+        }
+        self.depths.restore(node, &side.depths);
+    }
+
     /// The dump's clock (0 while it is off).
     fn label_clock(&self) -> u64 {
         self.labels.as_ref().map_or(0, |l| l.now())
@@ -1255,7 +1355,7 @@ impl<B: CodecBackend> Encoder<B> {
         node: &Block,
         planned: Planned<'_>,
         first: Candidate,
-        rd: RdSplit,
+        (rd, frame): (RdSplit, Option<&FrameInputs<'_>>),
     ) -> Option<u32> {
         if !self.labels.as_ref().is_some_and(|l| l.records_nodes()) {
             return None;
@@ -1268,6 +1368,12 @@ impl<B: CodecBackend> Encoder<B> {
             Planned::Below(_) => (labels::SLOT_NONE, f32::NAN),
         };
         let gates = self.gates(node, planned, rd).0;
+        let plan_costs = match planned {
+            Planned::Plan(_) => self.plan_margins.as_ref().and_then(|m| m.costs(node)),
+            Planned::Below(_) => None,
+        };
+        let search = labels::node_search(frame.and_then(|f| f.motion), node);
+        let pre = labels::node_pre(frame.and_then(|f| f.pre), frame.and_then(|f| f.still), node);
         let inputs = match planned {
             Planned::Plan(_) => self
                 .plan_margins
@@ -1278,8 +1384,13 @@ impl<B: CodecBackend> Encoder<B> {
         };
         let context = self.depths.of(node);
         let labeller = self.labels.as_mut()?;
+        let final_context = labeller.depths.of(node);
         let index = labeller.open_node(node, slot);
         let record = labeller.node_mut(index);
+        record.plan_costs = plan_costs.map_or([f32::NAN; 2], |(leaf, split)| [leaf, split]);
+        record.search = search;
+        record.pre = pre;
+        record.final_context = [final_context.neighbours, final_context.co_located];
         record.plan_margin = margin;
         record.gates = gates;
         record.context = [context.neighbours, context.co_located];
@@ -1293,7 +1404,7 @@ impl<B: CodecBackend> Encoder<B> {
         label: Option<u32>,
         candidate: Candidate,
         (cost, started): (f32, u64),
-        eligible: bool,
+        (eligible, parts): (bool, Option<crate::NodeTrialParts>),
     ) {
         let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) else {
             return;
@@ -1303,9 +1414,35 @@ impl<B: CodecBackend> Encoder<B> {
         let slot = usize::from(label_slot(candidate));
         record.cost[slot] = cost;
         record.ns[slot] = now.saturating_sub(started);
+        if let Some(parts) = parts {
+            record.distortion[slot] = parts.distortion;
+            record.bits[slot] = parts.bits;
+        }
         if eligible {
             record.eligible |= 1 << slot;
         }
+    }
+
+    /// Note what the first candidate's coded leaves (since `mark`) were.
+    fn record_first_candidate(&mut self, label: Option<u32>, mark: &EngineMark) {
+        let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) else {
+            return;
+        };
+        let leaves = &labeller.current.leaves[mark.label_leaves..];
+        let count = leaves.len() as f32;
+        let share = |test: fn(&labels::LeafLabel) -> bool| {
+            if leaves.is_empty() {
+                f32::NAN
+            } else {
+                leaves.iter().filter(|l| test(l)).count() as f32 / count
+            }
+        };
+        let first = [
+            count,
+            share(|l| l.skip || l.mode == labels::MODE_STATIC_SKIP),
+            share(|l| l.mode == labels::MODE_INTRA),
+        ];
+        labeller.node_mut(index).first = first;
     }
 
     /// Close `label`, which chose `chosen`.

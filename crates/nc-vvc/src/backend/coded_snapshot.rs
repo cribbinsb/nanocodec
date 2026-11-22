@@ -174,6 +174,17 @@ impl VvcBackend {
         source: &Picture,
         recon: &Picture,
     ) -> f32 {
+        self.coded_parts(block, first, source, recon).cost()
+    }
+
+    /// [`Self::coded_cost`] in its distortion and bits.
+    pub(super) fn coded_parts(
+        &self,
+        block: &Block,
+        first: usize,
+        source: &Picture,
+        recon: &Picture,
+    ) -> nc_encoder::NodeTrialParts {
         let mut contexts = self.contexts.clone();
         let mut bits = BitCost::default();
         for item in &self.items[first..] {
@@ -212,6 +223,10 @@ impl VvcBackend {
         });
         let lambda = self.lambda;
         let chroma_weight = lambda / self.quantizers().chroma_lambda(lambda);
-        luma + chroma_weight * (cb + cr) + lambda * bits.0
+        nc_encoder::NodeTrialParts {
+            distortion: luma + chroma_weight * (cb + cr),
+            bits: bits.0,
+            lambda,
+        }
     }
 }

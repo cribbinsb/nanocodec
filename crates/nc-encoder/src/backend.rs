@@ -90,6 +90,26 @@ pub enum PredictionMode {
     Inter(Mv),
 }
 
+/// A node trial's coded cost in its parts (`CodecBackend::node_trial_parts`):
+/// `distortion + lambda · bits` is the cost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NodeTrialParts {
+    /// The codec's weighted squared error over the node, all planes.
+    pub distortion: f32,
+    /// The entropy-coded (or estimated) bits of the node's syntax.
+    pub bits: f32,
+    /// The λ the bits are priced at.
+    pub lambda: f32,
+}
+
+impl NodeTrialParts {
+    /// The cost these parts make, in the codec's own order of operations.
+    #[must_use]
+    pub fn cost(self) -> f32 {
+        self.distortion + self.lambda * self.bits
+    }
+}
+
 /// Which of the frame's references an inter block predicts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReferenceChoice {
@@ -1031,6 +1051,15 @@ pub trait CodecBackend {
 
     /// End the innermost node trial, keeping what is coded.
     fn end_node_trial(&mut self) {}
+
+    /// The innermost node trial's cost in its two parts, as
+    /// [`CodecBackend::node_trial_cost`] combines them (`None` where the
+    /// backend does not split it): what a learned gate reads after the first
+    /// candidate (`labels.rs`).
+    fn node_trial_parts(&mut self, source: &Picture, recon: &Picture) -> Option<NodeTrialParts> {
+        let _ = (source, recon);
+        None
+    }
 
     /// Whether the CU last coded is a skip CU (no residual, predicted from
     /// a signalled candidate): the partition search then tries nothing

@@ -1,8 +1,10 @@
-"""The shard layout (format version 4): every table's columns, dtypes and row shapes.
+"""The shard layout (format version 5): the columns every shard must have.
 
-The encoder writes shards (`nanocodec encode --label-dump`, crates/nc-cli/src/label_dump.rs);
-this module is the reader's copy of that layout, and the loader refuses any shard that does
-not match it column for column. docs/analysis/nn-dataset-schema.md says what each column means.
+The encoder declares its columns in one place (crates/nc-cli/src/label_columns.rs) and lists
+them with their dtypes and row shapes in each shard's labels.json. The loader checks the
+shard's arrays against that list, and the list against REQUIRED here: the columns the
+validator and the tools in this package read. A column the encoder adds later is loaded and
+checked without a change here. docs/analysis/nn-dataset-schema.md says what each one means.
 """
 
 from __future__ import annotations
@@ -10,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 #: The shard format the encoder writes (label_dump.rs FORMAT_VERSION).
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 #: Candidate slots of a node, in the encoder's order (labels.rs CANDIDATE_SLOTS).
 SLOTS = ("leaf", "split", "horizontal", "vertical", "horizontal_triple", "vertical_triple")
 SLOT_LEAF, SLOT_SPLIT = 0, 1
@@ -18,10 +20,20 @@ SLOT_LEAF, SLOT_SPLIT = 0, 1
 SLOT_NONE = 255
 #: node.gates bits (labels.rs GATE_*): what the preset's gates allow at the node.
 GATE_MARGIN_DEEPEN, GATE_MARGIN_MERGE, GATE_CONTEXT_DEEPEN, GATE_CONTEXT_MERGE = 1, 2, 4, 8
+GATE_RESIDUAL_DEEPEN = 16
+#: leaf.mode values (labels.rs MODE_*).
+MODE_INTRA, MODE_INTER, MODE_SECONDARY, MODE_COMPOUND, MODE_STATIC_SKIP = 0, 1, 2, 3, 4
+MOTION_GRID = 8
+#: Values per cell (nc-analysis cell_stats.rs) in sb.cell_source: mean, variance, gradient
+#: energy, 8 orientation bins, noise floor (the source alone: stored once per clip in a
+#: released version); in sb.cell_motion: zero SAD, vector SAD, residual energy.
+CELL_SOURCE, CELL_MOTION = 12, 3
+#: The sb columns that depend on the source alone (a version's patch store holds them).
+SOURCE_COLUMNS = ("patch", "cell_source")
 PATCH_SIDE = 32
 #: The trial value network's inputs per node (crates/nc-encoder/src/trial_inputs.rs).
 TRIAL_INPUTS = 11
-TABLES = ("frame", "sb", "node")
+TABLES = ("frame", "sb", "node", "leaf")
 
 
 #: A row-shape entry that is the shard's tool count (labels.json "tools": the preset's
@@ -40,11 +52,14 @@ class Column:
 
 
 PAIR, QUAD, PATCH = (2,), (4,), (PATCH_SIDE, PATCH_SIDE)
+SLOT_ROW = (len(SLOTS),)
 
+#: The columns this package reads, per table (a shard may declare more).
 COLUMNS: dict[str, tuple[Column, ...]] = {
     "frame": (
         Column("index", "<u4"), Column("key", "|u1"), Column("temporal_layer", "|u1"),
-        Column("quantizer", "<u4"), Column("lambda", "<f4"), Column("noise_sigma", "<f4"),
+        Column("key_distance", "<u4"), Column("quantizer", "<u4"), Column("lambda", "<f4"),
+        Column("noise_sigma", "<f4"), Column("rate", "<f4", QUAD),
         Column("width", "<u4"), Column("height", "<u4"), Column("superblock_log2", "|u1"),
         Column("min_block_log2", "|u1"),
     ),
@@ -56,6 +71,10 @@ COLUMNS: dict[str, tuple[Column, ...]] = {
         Column("static_share", "<f4"), Column("still", "<f4", PAIR), Column("zero_sad", "<f4"),
         Column("best_sad", "<f4"), Column("motion", "<f4", QUAD),
         Column("search_vector", "<i2", PAIR), Column("residual_energy", "<f4"),
+        Column("block_sad", "<f4", (MOTION_GRID, MOTION_GRID)),
+        Column("block_mv", "<f4", (MOTION_GRID, MOTION_GRID, 2)),
+        Column("cell_source", "<u2", (MOTION_GRID, MOTION_GRID, CELL_SOURCE)),
+        Column("cell_motion", "<u2", (MOTION_GRID, MOTION_GRID, CELL_MOTION)),
         Column("patch", "|u1", PATCH), Column("residual", "<i2", PATCH),
         Column("tool_cost", "<f4", (TOOLS,)), Column("tool_ns", "<u8", (TOOLS,)),
     ),
@@ -63,8 +82,33 @@ COLUMNS: dict[str, tuple[Column, ...]] = {
         Column("frame", "<u4"), Column("sb", "<u4"), Column("parent", "<i4"), Column("x", "<u4"),
         Column("y", "<u4"), Column("log2", "|u1"), Column("planned", "|u1"),
         Column("chosen", "|u1"), Column("eligible", "|u1"), Column("plan_margin", "<f4"),
-        Column("gates", "|u1"), Column("context", "|i1", PAIR), Column("has_inputs", "|u1"),
-        Column("inputs", "|u1", (TRIAL_INPUTS,)),
-        Column("cost", "<f4", (len(SLOTS),)), Column("ns", "<u8", (len(SLOTS),)),
+        Column("plan_costs", "<f4", PAIR), Column("gates", "|u1"), Column("context", "|i1", PAIR),
+        Column("final_context", "|i1", PAIR), Column("has_inputs", "|u1"),
+        Column("inputs", "|u1", (TRIAL_INPUTS,)), Column("search", "<f4", QUAD),
+        Column("pre", "<f4", (5,)), Column("first", "<f4", (3,)),
+        Column("cost", "<f4", SLOT_ROW), Column("ns", "<u8", SLOT_ROW),
+        Column("distortion", "<f4", SLOT_ROW), Column("bits", "<f4", SLOT_ROW),
+    ),
+    "leaf": (
+        Column("frame", "<u4"), Column("sb", "<u4"), Column("x", "<u4"), Column("y", "<u4"),
+        Column("log2", "|u1", PAIR), Column("mode", "|u1"), Column("skip", "|u1"),
+        Column("mv", "<i2", PAIR), Column("qp_offset", "<i2"),
     ),
 }
+
+
+#: Format 4 (v0) shards: no labels.json column list, and these columns not yet written.
+V4_ABSENT = {"frame": {"key_distance", "rate"}, "sb": {"block_sad", "block_mv", "cell_source", "cell_motion"},
+             "node": {"plan_costs", "final_context", "search", "pre", "first", "distortion",
+                      "bits"},
+             "leaf": {c.name for c in COLUMNS["leaf"]}}
+#: The formats this reader reads.
+READABLE = (4, FORMAT_VERSION)
+
+
+def required(version: int) -> dict[str, tuple[Column, ...]]:
+    """The columns a shard of format `version` must have."""
+    if version == FORMAT_VERSION:
+        return COLUMNS
+    return {t: tuple(c for c in cols if c.name not in V4_ABSENT[t]) for t, cols in COLUMNS.items()
+            if any(c.name not in V4_ABSENT[t] for c in cols)}

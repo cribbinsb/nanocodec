@@ -191,6 +191,15 @@ impl Vp9Backend {
     /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
     /// node as coded since it began.
     pub(super) fn node_trial_price(&self, source: &Picture, recon: &Picture) -> f32 {
+        self.node_trial_split_price(source, recon).cost()
+    }
+
+    /// `CodecBackend::node_trial_parts`.
+    pub(super) fn node_trial_split_price(
+        &self,
+        source: &Picture,
+        recon: &Picture,
+    ) -> nc_encoder::NodeTrialParts {
         let before = &self.node_trials.innermost().before;
         let node = before.node();
         let distortion: f32 = PlaneIndex::ALL
@@ -203,7 +212,11 @@ impl Vp9Backend {
             })
             .sum();
         // Outside `encode_block` λ is the frame quantizer's.
-        distortion + self.lambda() * self.writer.estimated_bits_since(before.recorder)
+        nc_encoder::NodeTrialParts {
+            distortion,
+            bits: self.writer.estimated_bits_since(before.recorder),
+            lambda: self.lambda(),
+        }
     }
 
     /// `CodecBackend::undo_node_trial`: put the innermost trial's state

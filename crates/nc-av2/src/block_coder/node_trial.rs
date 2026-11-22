@@ -199,6 +199,27 @@ impl BlockCoder {
     /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
     /// node as coded since it began.
     pub fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+        let (distortion, bits, lambda) = self.node_trial_terms(source, recon);
+        (distortion + lambda * bits) as f32
+    }
+
+    /// `CodecBackend::node_trial_parts` (the cost is summed in f64 and
+    /// rounded once, so its parts are rounded separately here).
+    pub fn node_trial_parts(
+        &mut self,
+        source: &Picture,
+        recon: &Picture,
+    ) -> nc_encoder::NodeTrialParts {
+        let (distortion, bits, lambda) = self.node_trial_terms(source, recon);
+        nc_encoder::NodeTrialParts {
+            distortion: distortion as f32,
+            bits: bits as f32,
+            lambda: lambda as f32,
+        }
+    }
+
+    /// The innermost trial's weighted distortion, bits and λ.
+    fn node_trial_terms(&mut self, source: &Picture, recon: &Picture) -> (f64, f64, f64) {
         let before = &self.node_trials.innermost().before;
         let (node, mark) = (before.node(), before.mark);
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
@@ -210,7 +231,11 @@ impl BlockCoder {
             ) as f64
         });
         let bits = f64::from(self.writer.bits_since(mark));
-        (luma + self.chroma_weight * (cb + cr) + self.lambda_at(self.qindex) * bits) as f32
+        (
+            luma + self.chroma_weight * (cb + cr),
+            bits,
+            self.lambda_at(self.qindex),
+        )
     }
 
     /// `CodecBackend::undo_node_trial`: put the innermost trial's state

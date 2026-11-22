@@ -3451,7 +3451,7 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 let Some((mode, chosen, intra_fallback, pricing)) = decided else {
                     // A static skip: coded at the frame quantizer.
-                    return;
+                    return self.record_leaf_label(&node, None, 0);
                 };
                 let picture = match chosen {
                     ReferenceChoice::Primary | ReferenceChoice::Compound { .. } => reference,
@@ -3486,6 +3486,7 @@ impl<B: CodecBackend> Encoder<B> {
             (source, selected_ref, reference, secondary),
             recon,
         );
+        self.record_leaf_label(&node, Some(&decision), qp_offset);
         let chosen = decision.reference;
         let reuse_frame = self.reuse_frame.is_some();
         let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(&node);
@@ -3600,6 +3601,21 @@ impl<B: CodecBackend> Encoder<B> {
             height: self.layer.coded_height as u32,
             superblock_log2,
             min_block_log2: self.backend.min_block_log2(),
+            key_distance: u32::try_from(plan.index.saturating_sub(self.layer.last_key_index))
+                .unwrap_or(u32::MAX),
+            rate: self
+                .layer
+                .rate_control
+                .as_ref()
+                .map_or([f32::NAN; 4], |rc| {
+                    let stats = rc.stats();
+                    [
+                        stats.buffer_fullness as f32,
+                        stats.plan.budget_bits as f32,
+                        stats.plan.level_quantizer as f32,
+                        stats.plan.cadence_offset as f32,
+                    ]
+                }),
         };
         if let Some(labeller) = self.labels.as_mut() {
             labeller.begin_coding(context);
@@ -3708,7 +3724,7 @@ impl<B: CodecBackend> Encoder<B> {
         for (slot, (engine, backend)) in tools.iter().enumerate() {
             self.backend.begin_node_trial(&sb, recon);
             let mark = self.engine_mark();
-            let depths = self.depths.save(&sb);
+            let depths = self.depths.clone();
             let decision = self.frame_decision_params;
             self.frame_decision_params = decision.with_overrides(engine);
             let planner = planner_params.with_overrides(engine);
@@ -3735,7 +3751,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.frame_decision_params = decision;
             self.backend.undo_node_trial(recon);
             self.undo_engine(&mark);
-            self.depths.restore(&sb, &depths);
+            self.depths = depths;
             self.backend.end_node_trial();
             if let Some(record) = self
                 .labels
@@ -3797,6 +3813,43 @@ impl<B: CodecBackend> Encoder<B> {
             .map(|overlay| overlay.backend_overrides(role).clone());
     }
 
+    /// Record leaf `node` of the coding in progress (`None`: a static skip);
+    /// undone with the engine's trial state (`rd_split.rs` `EngineMark`).
+    fn record_leaf_label(
+        &mut self,
+        node: &Block,
+        decision: Option<&BlockDecision>,
+        qp_offset: i16,
+    ) {
+        let skip = decision.is_some() && self.backend.last_cu_skipped();
+        let Some(labeller) = self.labels.as_mut() else {
+            return;
+        };
+        let (mode, mv) = match decision.map(|d| (d.mode, d.reference)) {
+            None => (crate::labels::MODE_STATIC_SKIP, [0, 0]),
+            Some((PredictionMode::IntraDc, _)) => (crate::labels::MODE_INTRA, [0, 0]),
+            Some((PredictionMode::Inter(mv), reference)) => (
+                match reference {
+                    ReferenceChoice::Primary => crate::labels::MODE_INTER,
+                    ReferenceChoice::Secondary => crate::labels::MODE_SECONDARY,
+                    ReferenceChoice::Compound { .. } => crate::labels::MODE_COMPOUND,
+                },
+                [mv.x, mv.y],
+            ),
+        };
+        let superblock = labeller.current.superblocks.len().saturating_sub(1) as u32;
+        labeller.current.leaves.push(crate::labels::LeafLabel {
+            superblock,
+            x: node.x as u32,
+            y: node.y as u32,
+            log2: [node.log2_width, node.log2_height],
+            mode,
+            skip,
+            mv,
+            qp_offset,
+        });
+    }
+
     /// Note the coded cost and time of the superblock last opened.
     fn close_superblock_label(
         &mut self,
@@ -3817,6 +3870,8 @@ impl<B: CodecBackend> Encoder<B> {
                 record.ns = now.saturating_sub(started);
                 record.cost = cost;
             }
+            let superblock = labeller.current.superblocks.len().saturating_sub(1) as u32;
+            labeller.record_final_leaves(superblock);
         }
     }
 }

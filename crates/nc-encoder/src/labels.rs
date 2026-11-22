@@ -18,10 +18,13 @@
 //! and writes them (`nc-cli` `--label-dump`).
 
 use nc_analysis::MotionAnalysis;
+pub use nc_analysis::cell_stats::{self, CELL_FEATURES, CellStats};
+use nc_analysis::cell_stats::{CELL, cell_stats};
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex};
 
+use crate::depth_context::DepthContext;
 use crate::mv::Mv;
 use crate::params::ParamOverrides;
 use crate::partition::Block;
@@ -47,10 +50,25 @@ pub const TRIAL_INPUTS: usize = crate::trial_inputs::TRIAL_INPUT_COUNT;
 pub const GATE_MARGIN_DEEPEN: u8 = 1;
 /// The margin gate lets a planned split try the leaf.
 pub const GATE_MARGIN_MERGE: u8 = 2;
-/// The context (and residual) gates let a planned leaf try the split.
+/// The context gate lets a planned leaf try the split.
 pub const GATE_CONTEXT_DEEPEN: u8 = 4;
 /// The context gate lets a planned split try the leaf.
 pub const GATE_CONTEXT_MERGE: u8 = 8;
+/// The residual gate (`planner.rd_split_deepen_residual`) lets a planned leaf
+/// try the split.
+pub const GATE_RESIDUAL_DEEPEN: u8 = 16;
+/// [`LeafLabel::mode`]: intra.
+pub const MODE_INTRA: u8 = 0;
+/// Inter, from the primary reference.
+pub const MODE_INTER: u8 = 1;
+/// Inter, from the secondary reference.
+pub const MODE_SECONDARY: u8 = 2;
+/// Inter, compound of both references.
+pub const MODE_COMPOUND: u8 = 3;
+/// Pre-analysis' static skip (coded at the frame quantizer, no decision).
+pub const MODE_STATIC_SKIP: u8 = 4;
+/// Cells per side of the superblocks' motion grids ([`SuperblockFeatures`]).
+pub const MOTION_GRID: usize = 8;
 /// Pre-analysis and motion statistics are on an 8x8 grid.
 const GRID_LOG2: u8 = 3;
 /// Quarter samples per luma sample (encoder vectors).
@@ -102,7 +120,7 @@ impl LabelTool {
 }
 
 /// The context of one coded frame.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct FrameContext {
     /// Input frame index.
     pub index: u64,
@@ -124,6 +142,12 @@ pub struct FrameContext {
     pub superblock_log2: u8,
     /// The codec's smallest block (log2).
     pub min_block_log2: u8,
+    /// Frames since the last key frame.
+    pub key_distance: u32,
+    /// Rate control at the frame's start (NaN without it): buffer fullness
+    /// (share of the buffer), the frame's bit budget, the level quantizer
+    /// and the cadence offset of its plan.
+    pub rate: [f32; 4],
 }
 
 /// Cheap statistics of a superblock, known before it is coded.
@@ -153,6 +177,11 @@ pub struct SuperblockFeatures {
     pub search_vector: [i16; 2],
     /// Residual at the search vector: mean square per sample.
     pub residual_energy: f32,
+    /// The motion search's best 8x8 SAD per sample, pooled to a
+    /// [`MOTION_GRID`] square over the superblock (0 without a search).
+    pub block_sad: [[f32; MOTION_GRID]; MOTION_GRID],
+    /// Its 8x8 vectors (luma samples), pooled the same way: x, y.
+    pub block_mv: [[[f32; 2]; MOTION_GRID]; MOTION_GRID],
 }
 
 /// One superblock's record.
@@ -170,6 +199,10 @@ pub struct SuperblockLabel {
     pub patch: Box<[u8; PATCH_CELLS]>,
     /// Luma residual at the search vector, as `patch` (0 on key frames).
     pub residual: Box<[i16; PATCH_CELLS]>,
+    /// Per-8x8-cell statistics (`nc_analysis::cell_stats`), the superblock's
+    /// cells pooled (averaged) or placed top-left into a [`MOTION_GRID`]
+    /// square: [row][column][feature].
+    pub cell_stats: Box<CellGrid>,
     /// Coded J over the superblock (NaN where it is not priced: picture
     /// edges, codecs without node trials).
     pub cost: f32,
@@ -182,6 +215,9 @@ pub struct SuperblockLabel {
     /// As `tool_cost`, nanoseconds.
     pub tool_ns: Vec<u64>,
 }
+
+/// A superblock's grid of cell statistics.
+pub type CellGrid = [[CellStats; MOTION_GRID]; MOTION_GRID];
 
 /// One searched node's record.
 #[derive(Debug, Clone, Copy)]
@@ -204,6 +240,12 @@ pub struct NodeLabel {
     pub cost: [f32; CANDIDATE_SLOTS],
     /// Wall time of coding each slot (its whole subtree), nanoseconds.
     pub ns: [u64; CANDIDATE_SLOTS],
+    /// Each slot's cost in its parts (`CodecBackend::node_trial_parts`;
+    /// NaN where not coded or the backend does not split it): the weighted
+    /// distortion and the bits, `cost = distortion + lambda · bits`.
+    pub distortion: [f32; CANDIDATE_SLOTS],
+    /// As `distortion`: the bits.
+    pub bits: [f32; CANDIDATE_SLOTS],
     /// Bit `slot` set: the preset would have coded that candidate (the
     /// choice is the cheapest of these).
     pub eligible: u8,
@@ -221,10 +263,50 @@ pub struct NodeLabel {
     /// it both ways (`None`: key frames, static nodes, nodes below a
     /// planned leaf).
     pub inputs: Option<[u8; TRIAL_INPUTS]>,
+    /// The planner's own cost estimates of the node as a leaf and as a
+    /// split (engine cost units; NaN where it did not weigh both).
+    pub plan_costs: [f32; 2],
+    /// The motion search at the node's size (16, 32, 64: the aggregated
+    /// fields; zero elsewhere and on key frames): vector (luma samples),
+    /// whole SAD and the sum of its quarters' own SADs, per sample.
+    pub search: [f32; 4],
+    /// Pre-analysis over the node's 8x8 cells: static share, still share,
+    /// zero-vector SAD per sample, mean and max 8x8 variance.
+    pub pre: [f32; 5],
+    /// What the first candidate coded (the plan) left, known the moment it
+    /// is coded: its leaves' count, their skip share (the backend's skip CUs
+    /// and static skips) and intra share.
+    pub first: [f32; 3],
+    /// The depth context from the dump's own map of final leaves, on every
+    /// rung (`context` is the encoder's, kept only where its gate runs):
+    /// left/above neighbours' and co-located leaf log2 minus the node's,
+    /// from the superblocks coded before this one.
+    pub final_context: [i8; 2],
+}
+
+/// One coded leaf of the frame's final coding.
+#[derive(Debug, Clone, Copy)]
+pub struct LeafLabel {
+    /// Index of its superblock in the frame's records.
+    pub superblock: u32,
+    /// Position (luma samples) and size (log2 width, height).
+    pub x: u32,
+    /// Position.
+    pub y: u32,
+    /// log2 width and height.
+    pub log2: [u8; 2],
+    /// `MODE_*`.
+    pub mode: u8,
+    /// Whether the backend coded it as a skip CU.
+    pub skip: bool,
+    /// Its vector into the primary reference (quarter samples; 0 intra).
+    pub mv: [i16; 2],
+    /// Its block quantizer offset.
+    pub qp_offset: i16,
 }
 
 /// One frame's records.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct FrameLabels {
     /// Its context.
     pub context: FrameContext,
@@ -232,6 +314,38 @@ pub struct FrameLabels {
     pub superblocks: Vec<SuperblockLabel>,
     /// Its searched nodes, parents before children.
     pub nodes: Vec<NodeLabel>,
+    /// Its final coded leaves, in coding order.
+    pub leaves: Vec<LeafLabel>,
+}
+
+impl FrameLabels {
+    fn new(context: FrameContext) -> Self {
+        Self {
+            context,
+            superblocks: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+        }
+    }
+}
+
+impl Default for FrameContext {
+    fn default() -> Self {
+        Self {
+            index: 0,
+            key: false,
+            temporal_layer: 0,
+            quantizer: 0,
+            lambda: 0.0,
+            noise_sigma: 0.0,
+            width: 0,
+            height: 0,
+            superblock_log2: 0,
+            min_block_log2: 0,
+            key_distance: 0,
+            rate: [f32::NAN; 4],
+        }
+    }
 }
 
 /// The dump's state in the encoder.
@@ -249,6 +363,8 @@ pub(crate) struct Labeller {
     /// While a tool trial codes a superblock: the search codes as the preset
     /// does and records no nodes.
     pub in_tool_trial: bool,
+    /// The dump's own map of final leaf sizes, on every rung.
+    pub depths: DepthContext,
     /// The backend overrides of the frame's regular and light superblocks,
     /// under a tool's backend overrides.
     pub backend_regular: ParamOverrides,
@@ -260,11 +376,12 @@ impl Labeller {
     pub fn new(config: LabelConfig) -> Self {
         Self {
             config,
-            current: FrameLabels::default(),
+            current: FrameLabels::new(FrameContext::default()),
             done: Vec::new(),
             open: Vec::new(),
             noise_sigma: 0.0,
             in_tool_trial: false,
+            depths: DepthContext::default(),
             backend_regular: ParamOverrides::default(),
             backend_light: None,
         }
@@ -273,16 +390,42 @@ impl Labeller {
     /// Start a coding of a frame: whatever an earlier coding of it
     /// recorded is dropped.
     pub fn begin_coding(&mut self, context: FrameContext) {
-        self.current = FrameLabels {
-            context,
-            ..FrameLabels::default()
-        };
+        self.current = FrameLabels::new(context);
         self.open.clear();
+        self.depths
+            .fit(context.width as usize, context.height as usize);
+        self.depths.clear_current();
     }
 
     /// The frame's kept coding is final.
     pub fn finish_frame(&mut self) {
-        self.done.push(std::mem::take(&mut self.current));
+        let context = self.current.context;
+        self.done.push(std::mem::replace(
+            &mut self.current,
+            FrameLabels::new(context),
+        ));
+        self.depths.commit();
+    }
+
+    /// Note the leaves superblock `sb` finally coded in the dump's own depth
+    /// map (`NodeLabel::final_context`).
+    pub fn record_final_leaves(&mut self, sb: u32) {
+        for leaf in self
+            .current
+            .leaves
+            .iter()
+            .rev()
+            .take_while(|l| l.superblock == sb)
+        {
+            let side = leaf.log2[0].min(leaf.log2[1]);
+            let (w, h) = (1usize << leaf.log2[0], 1usize << leaf.log2[1]);
+            for dy in (0..h).step_by(1 << side) {
+                for dx in (0..w).step_by(1 << side) {
+                    let cell = Block::square(leaf.x as usize + dx, leaf.y as usize + dy, side);
+                    self.depths.record(&cell, side);
+                }
+            }
+        }
     }
 
     /// Whether the search records its nodes (and codes every candidate):
@@ -309,11 +452,18 @@ impl Labeller {
             chosen: SLOT_NONE,
             cost: [f32::NAN; CANDIDATE_SLOTS],
             ns: [0; CANDIDATE_SLOTS],
+            distortion: [f32::NAN; CANDIDATE_SLOTS],
+            bits: [f32::NAN; CANDIDATE_SLOTS],
             eligible: 0,
             plan_margin: f32::NAN,
             gates: 0,
             context: [0; 2],
             inputs: None,
+            plan_costs: [f32::NAN; 2],
+            search: [0.0; 4],
+            pre: [0.0; 5],
+            first: [f32::NAN; 3],
+            final_context: [0; 2],
         });
         self.open.push(index);
         index
@@ -385,7 +535,9 @@ pub(crate) fn superblock_record(
         }
     }
     grid_statistics(inputs, sb, &mut features);
+    let cell_stats = cell_grid(inputs, sb);
     SuperblockLabel {
+        cell_stats,
         x: sb.x as u32,
         y: sb.y as u32,
         inside,
@@ -397,6 +549,53 @@ pub(crate) fn superblock_record(
         tool_cost: vec![f32::NAN; tools + 1],
         tool_ns: vec![0; tools + 1],
     }
+}
+
+/// The cell statistics of superblock `sb` (`SuperblockLabel::cell_stats`).
+fn cell_grid(inputs: &FeatureInputs<'_>, sb: &Block) -> Box<CellGrid> {
+    let mut grid = Box::new([[[0u16; CELL_FEATURES]; MOTION_GRID]; MOTION_GRID]);
+    let side = sb.width();
+    let luma = inputs.source.plane(PlaneIndex::Y);
+    // One sample of margin for the central differences.
+    let Some(view) = luma.region(sb.x as isize - 1, sb.y as isize - 1, side + 2, side + 2) else {
+        return grid;
+    };
+    let cells = (side / CELL).max(1);
+    let per = (cells / MOTION_GRID).max(1);
+    let mut sums = vec![[0u32; CELL_FEATURES]; MOTION_GRID * MOTION_GRID];
+    for cy in 0..cells {
+        for cx in 0..cells {
+            let (x, y) = (sb.x + cx * CELL, sb.y + cy * CELL);
+            let references = inputs.reference.and_then(|(reference, mv)| {
+                let plane = reference.plane(PlaneIndex::Y);
+                let (mx, my) = (
+                    isize::from(mv.x).div_euclid(QUARTER),
+                    isize::from(mv.y).div_euclid(QUARTER),
+                );
+                let zero = plane.region(x as isize, y as isize, CELL, CELL)?;
+                let moved = plane.region(x as isize + mx, y as isize + my, CELL, CELL)?;
+                Some((zero, moved))
+            });
+            let stats = cell_stats(
+                &view,
+                (cx * CELL, cy * CELL),
+                references.as_ref().map(|(z, m)| (z, m)),
+            );
+            let slot = &mut sums
+                [(cy / per).min(MOTION_GRID - 1) * MOTION_GRID + (cx / per).min(MOTION_GRID - 1)];
+            for (total, v) in slot.iter_mut().zip(stats) {
+                *total += u32::from(v);
+            }
+        }
+    }
+    let count = (per * per) as u32;
+    for (i, total) in sums.iter().enumerate() {
+        for (k, v) in total.iter().enumerate() {
+            grid[i / MOTION_GRID][i % MOTION_GRID][k] =
+                u16::try_from(v / count).unwrap_or(u16::MAX);
+        }
+    }
+    grid
 }
 
 /// Mean, variance, gradients and coherence of the source rows.
@@ -525,4 +724,98 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
         f.motion = [x[0], y[0], x[1], y[1]];
         f.best_sad = best_sad / mvx.len() as f32;
     }
+    if let Some(motion) = inputs.motion {
+        pool_motion(motion, (col0, row0, cells), f);
+    }
+}
+
+/// The 8x8 motion field over `cells` square cells from (`col0`, `row0`),
+/// averaged down (or repeated up) to the [`MOTION_GRID`] square.
+fn pool_motion(
+    motion: &MotionAnalysis,
+    (col0, row0, cells): (usize, usize, usize),
+    f: &mut SuperblockFeatures,
+) {
+    let samples = (1usize << (2 * GRID_LOG2)) as f32;
+    let per = (cells / MOTION_GRID).max(1);
+    for gy in 0..MOTION_GRID {
+        for gx in 0..MOTION_GRID {
+            let (c0, r0) = (
+                col0 + gx * cells / MOTION_GRID,
+                row0 + gy * cells / MOTION_GRID,
+            );
+            let (mut sad, mut mv, mut n) = (0f32, [0f32; 2], 0f32);
+            for r in r0..r0 + per {
+                for c in c0..c0 + per {
+                    if let Some(m) = motion.fine.try_get(c as isize, r as isize) {
+                        sad += m.sad as f32 / samples;
+                        mv[0] += f32::from(m.mv.x);
+                        mv[1] += f32::from(m.mv.y);
+                        n += 1.0;
+                    }
+                }
+            }
+            if n > 0.0 {
+                f.block_sad[gy][gx] = sad / n;
+                f.block_mv[gy][gx] = [mv[0] / n, mv[1] / n];
+            }
+        }
+    }
+}
+
+/// Pre-analysis over `node`'s 8x8 cells ([`NodeLabel::pre`]).
+pub(crate) fn node_pre(
+    pre: Option<&PreAnalysis>,
+    still: Option<&StillMap>,
+    node: &Block,
+) -> [f32; 5] {
+    let cells = 1usize << node.log2_size().saturating_sub(GRID_LOG2);
+    let (col0, row0) = (node.x >> GRID_LOG2, node.y >> GRID_LOG2);
+    let samples = (1usize << (2 * GRID_LOG2)) as f32;
+    let (mut n, mut statics, mut stills, mut zero, mut var_sum, mut var_max) =
+        (0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
+    for row in row0..row0 + cells {
+        for col in col0..col0 + cells {
+            let Some(b) = pre.and_then(|p| p.blocks.try_get(col as isize, row as isize)) else {
+                continue;
+            };
+            n += 1.0;
+            statics += f32::from(u8::from(b.is_static));
+            zero += f32::from(b.sad_prev.unwrap_or(0)) / samples;
+            let var = b.sum_sq_dev as f32 / samples;
+            var_sum += var;
+            var_max = var_max.max(var);
+            if let Some(&s) = still.and_then(|s| s.blocks.try_get(col as isize, row as isize)) {
+                stills += f32::from(u8::from(s));
+            }
+        }
+    }
+    if n == 0.0 {
+        return [0.0; 5];
+    }
+    [statics / n, stills / n, zero / n, var_sum / n, var_max]
+}
+
+/// The motion search's aggregated field at `node`'s size ([`NodeLabel::search`]).
+pub(crate) fn node_search(motion: Option<&MotionAnalysis>, node: &Block) -> [f32; 4] {
+    let Some(field) = motion.and_then(|m| {
+        m.aggregated
+            .iter()
+            .find(|f| f.size == node.width() && node.width() == node.height())
+    }) else {
+        return [0.0; 4];
+    };
+    let Some(b) = field.blocks.try_get(
+        (node.x / field.size) as isize,
+        (node.y / field.size) as isize,
+    ) else {
+        return [0.0; 4];
+    };
+    let area = (field.size * field.size) as f32;
+    [
+        f32::from(b.mv.x),
+        f32::from(b.mv.y),
+        b.whole_sad as f32 / area,
+        b.split_sad as f32 / area,
+    ]
 }

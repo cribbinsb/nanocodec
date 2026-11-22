@@ -252,6 +252,15 @@ impl Av1Backend {
     /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
     /// node as coded since it began.
     pub(super) fn node_trial_price(&self, source: &Picture, recon: &Picture) -> f32 {
+        self.node_trial_split_price(source, recon).cost()
+    }
+
+    /// `CodecBackend::node_trial_parts`.
+    pub(super) fn node_trial_split_price(
+        &self,
+        source: &Picture,
+        recon: &Picture,
+    ) -> nc_encoder::NodeTrialParts {
         let before = &self.innermost_node_trial().before;
         let block = before.block();
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
@@ -261,7 +270,11 @@ impl Av1Backend {
         let step_ratio = self.steps.ac as f32 / self.chroma_steps.ac as f32;
         let chroma_weight = step_ratio * step_ratio;
         let bits = self.writer.bits_since(before.mark);
-        luma + chroma_weight * (cb + cr) + self.lambda() * bits
+        nc_encoder::NodeTrialParts {
+            distortion: luma + chroma_weight * (cb + cr),
+            bits,
+            lambda: self.lambda(),
+        }
     }
 
     /// `CodecBackend::undo_node_trial`: put the innermost trial's state

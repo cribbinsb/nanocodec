@@ -1952,6 +1952,14 @@ impl CodecBackend for Vp9Backend {
         self.node_trial_price(source, recon)
     }
 
+    fn node_trial_parts(
+        &mut self,
+        source: &Picture,
+        recon: &Picture,
+    ) -> Option<nc_encoder::NodeTrialParts> {
+        Some(self.node_trial_split_price(source, recon))
+    }
+
     fn undo_node_trial(&mut self, recon: &mut Picture) {
         // The leaf and quad require just one undo, which keeps the first
         // candidate's entropy state in the buffer that held the starting state.

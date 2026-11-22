@@ -1,4 +1,4 @@
-# nn dataset: shard schema (format version 4)
+# nn dataset: shard schema (format version 5)
 
 The labelled dataset that learned encoder models train and are judged on
 (nn-lead's per-superblock policy network, the probe agent's trial gate and
@@ -25,14 +25,23 @@ read only through `eval/nceval/nndata` (no private parsers).
 A shard is one encode, as one directory:
 
 ```
-labels.json      {"format_version": 4, "codec", "candidate_slots": 6, "patch_side": 32, "tools": ["preset", ...]}
+labels.json      {"format_version": 5, "codec", "candidate_slots": 6, "patch_side": 32,
+                  "tools": ["preset", ...], "tables": {table: [{"name", "dtype", "shape"}]}}
 meta.json        provenance (written by nceval.nndata; see below)
 frame/*.npy      one row per coded frame
 sb/*.npy         one row per superblock (CTU), coding order
 node/*.npy       one row per node the RD partition search decided
+leaf/*.npy       one row per leaf of the final coding
 ```
 
-Each column is a plain `.npy` array whose first axis is the row. Key:
+Each column is a plain `.npy` array whose first axis is the row. The columns
+are declared once, in `crates/nc-cli/src/label_columns.rs`. Each shard's
+`labels.json` lists them with dtype and row shape (-1: the tool-slot count).
+The reader checks the arrays against that list, and checks the list against
+the columns it needs (`eval/nceval/nndata/schema.py` `COLUMNS`). Adding a
+column is one line in the writer and the value in `nc_encoder::labels`; the
+reader loads it without a change. Format 4 shards (v0) have no list; they
+load as the format-4 set. Key:
 `(clip, start frame, frame, sb x, sb y)`. The same clip coded at two presets
 has the same keys, for distillation.
 
@@ -48,6 +57,8 @@ has the same keys, for distillation.
 | noise_sigma | f4 | pre-analysis noise σ (luma samples) |
 | width, height | u4 | coded size |
 | superblock_log2, min_block_log2 | u1 | the codec's block-size limits |
+| key_distance | u4 | frames since the last key frame (v5) |
+| rate | f4 [4] | rate control at the frame's start: buffer fullness, the frame's bit budget, the level quantizer, the cadence offset (NaN at fixed QP) (v5) |
 
 ### sb/
 
@@ -72,6 +83,9 @@ All values are known before the superblock is coded, except `cost` and `ns`.
 | residual_energy | f4 | mean squared residual at the search vector |
 | patch | u1 [32,32] | source luma, averaged down from the superblock (64: 2x2 means) |
 | residual | i2 [32,32] | source minus reference at the whole-sample search vector, averaged the same way; 0 on key frames |
+| block_sad | f4 [8,8] | the motion search's best 8x8 SAD per sample, pooled to an 8x8 grid over the superblock (v5) |
+| block_mv | f4 [8,8,2] | its 8x8 vectors (luma samples), pooled the same way (v5) |
+| cell_stats | u2 [8,8,15] | per 8x8 cell, from the full-resolution source and the residual (`nc-analysis` `cell_stats.rs`, the routine a model in deployment uses): 0 mean, 1 variance, 2 gradient energy (mean (dx²+dy²)/4, central differences), 3-10 orientation histogram (8 unsigned bins from horizontal, each the summed abs(dx)+abs(dy) of its samples / 4), 11 zero-vector SAD, 12 SAD at the superblock's search vector, 13 residual mean square there, 14 noise floor (the smallest 4x4-quarter variance). u16, saturating. Reference values are 0 on key frames. 128-pixel superblocks pool 2x2 cells; smaller ones fill the top-left (v5). 8x8x15x2 bytes = 1.9 kB per superblock |
 | tool_cost | f4 [T] | per tool slot (labels.json `tools`: slot 0 `preset`, then each `--label-tool`): the superblock's coded J coded with that tool flipped from the preset's setting, everything else (the rest of the frame, the state before it) as the preset; NaN where unpriced |
 | tool_ns | u8 [T] | as tool_cost, wall time; slot 0 is the preset's real time (the search as the preset runs it, unlike `ns`) |
 
@@ -95,7 +109,13 @@ and its children are roots (parent -1).
 | chosen | u1 | the slot chosen (always the cheapest eligible one) |
 | eligible | u1 | bit s: the preset would have coded slot s |
 | plan_margin | f4 | the planner's margin: its rejected over its chosen cost estimate, at least 1 (1 where unknown, NaN below a planned leaf); the margin gates compare it with `planner.rd_split_margin` / `key_rd_margin` |
-| gates | u1 | the preset's gates' verdicts at the node, bits: 1 the margin gate lets a planned leaf try the split, 2 a planned split try the leaf, 4 the context (and residual) gate lets a planned leaf try the split, 8 the context gate lets a planned split try the leaf; a gate that is off allows |
+| gates | u1 | the preset's gates' verdicts at the node (what each would have decided, while the dump codes every candidate), bits: 1 the margin gate lets a planned leaf try the split, 2 a planned split try the leaf, 4 the context gate lets a planned leaf try the split, 8 the context gate lets a planned split try the leaf, 16 (v5) the residual gate lets a planned leaf try the split (format 4: bit 4 was context and residual together); a gate the preset has off allows |
+| plan_costs | f4 [2] | the planner's compared leaf and split costs (bias·leaf, 1000·split rate-scaled, as it compares them; NaN where it did not weigh both) (v5) |
+| final_context | i1 [2] | the depth context from the dump's own map of final leaves, on every rung: left/above neighbours' and co-located leaf log2 minus the node's, from the superblocks coded before (v5) |
+| search | f4 [4] | the motion search at the node's size (16/32/64 aggregated fields): vector x, y (samples), whole SAD and split SAD per sample; 0 elsewhere and on key frames (v5) |
+| pre | f4 [5] | pre-analysis over the node's 8x8 cells: static share, still share, zero-vector SAD per sample, mean and max 8x8 variance (v5) |
+| first | f4 [3] | what the first candidate (the plan) coded, known when it is coded: its leaves' count, their skip share (skip CUs and static skips), their intra share (v5) |
+| distortion, bits | f4 [6] | each slot's cost in its parts (`CodecBackend::node_trial_parts`): cost = distortion + λ·bits, distortion the codec's weighted SSE over all planes (v5) |
 | has_inputs | u1 | 1 where `inputs` holds the planner's value-network inputs (0: key frames, static nodes, nodes below a planned leaf, nodes the planner did not weigh both ways) |
 | inputs | u1 [11] | the trial value network's integer inputs at the node, exactly the bytes the planner computes (`crates/nc-encoder/src/trial_inputs.rs`, `TrialInputs`): train/serve parity |
 | context | i1 [2] | the depth context (`depth_context.rs`): left/above neighbours' and co-located leaf log2 minus the node's (0 unknown; recorded only where the preset keeps the map, i.e. with `planner.rd_split_context`) |
@@ -109,7 +129,22 @@ The candidates are the preset's candidates plus those its gates leave out:
 the same depth window with no margin, context, residual or motion gate, and
 every legal shape where a leaf is tried. Static nodes keep the plan.
 
-#### Medium's inter search
+#### leaf/ (v5)
+
+One row per leaf of the final coding (trial codings are undone with the
+engine's state, so only the kept leaves remain).
+
+| column | dtype, shape | meaning |
+|---|---|---|
+| frame, x, y | u4 | frame and position |
+| sb | u4 | row of its superblock in `sb/` |
+| log2 | u1 [2] | log2 width, height |
+| mode | u1 | 0 intra, 1 inter (primary), 2 inter (secondary), 3 compound, 4 static skip |
+| skip | u1 | the backend coded it as a skip CU |
+| mv | i2 [2] | vector into the primary reference (quarter samples) |
+| qp_offset | i2 | block quantizer offset |
+
+### Medium's inter search
 
 Medium codes no inter RD partition search, so every medium job has a twin
 with `planner.rd_split=1`, `planner.rd_split_context=0` and
@@ -172,7 +207,9 @@ edited: changes make vN+1.
 ## Known limits (v1)
 
 - **Not recorded yet:**
-  - leaf decisions (the final coded leaves' modes);
+  - bits per leaf and per superblock, the largest transform size and the
+    nonzero count per candidate (these need a per-codec hook beyond
+    `node_trial_parts`);
   - instruction counts.
 - **H.264** has no node trials, so it gets `frame/` and `sb/` only, with no
   costs.

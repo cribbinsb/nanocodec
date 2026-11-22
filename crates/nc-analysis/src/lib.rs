@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 mod analyzer;
+pub mod cell_stats;
 pub mod effort;
 pub mod global;
 pub mod grain;

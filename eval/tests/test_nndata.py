@@ -21,7 +21,7 @@ def _clip(name: str, family: str, dataset: str = "cams", klass: str = "crowd") -
             "sha256": f"sha-{name}", "source_kbps": 1000.0}
 
 
-def write_fixture(path: Path, clip: dict | None = None) -> Path:
+def write_fixture(path: Path, clip: dict | None = None, version: int = schema.FORMAT_VERSION) -> Path:
     """One key frame, one 64x64 superblock: a root that tried leaf and split, its split's
     four leaves; the leaf won."""
     clip = clip or _clip("c1", "fam1")
@@ -48,14 +48,24 @@ def write_fixture(path: Path, clip: dict | None = None) -> Path:
                       "plan_margin": [1.2] + [nan] * 4, "gates": [15] * 5, "context": [[0, 0]] * 5,
                       "has_inputs": [0] * 5, "inputs": [[0] * 11] * 5,
                       "ns": [[900, 2000, 0, 0, 0, 0]] + [[400, 0, 0, 0, 0, 0]] * 4}
-    for table, columns in schema.COLUMNS.items():
+    values["leaf"] = {"frame": [0], "sb": [0], "x": [0], "y": [0], "log2": [[6, 6]], "mode": [0],
+                      "skip": [0], "mv": [[0, 0]], "qp_offset": [0]}
+    rows = {"frame": 1, "sb": n_sb, "node": 5, "leaf": 1}
+    tables = schema.COLUMNS if version == schema.FORMAT_VERSION else schema.required(version)
+    for table, columns in tables.items():
         (path / table).mkdir(parents=True)
         for column in columns:
-            np.save(path / table / f"{column.name}.npy",
-                    np.asarray(values[table][column.name], dtype=np.dtype(column.dtype)))
-    (path / shard_io.LABELS_FILE).write_text(json.dumps(
-        {"format_version": schema.FORMAT_VERSION, "codec": "hevc", "candidate_slots": 6,
-         "patch_side": 32, "tools": ["preset"]}))
+            shape = (rows[table], *column.shape_for(1))
+            value = values[table].get(column.name)
+            array = np.zeros(shape, np.dtype(column.dtype)) if value is None else \
+                np.asarray(value, dtype=np.dtype(column.dtype))
+            np.save(path / table / f"{column.name}.npy", array)
+    labels = {"format_version": version, "codec": "hevc", "candidate_slots": 6,
+              "patch_side": 32, "tools": ["preset"]}
+    if version == schema.FORMAT_VERSION:
+        labels["tables"] = {t: [{"name": c.name, "dtype": c.dtype, "shape": list(c.row_shape)}
+                                for c in cols] for t, cols in tables.items()}
+    (path / shard_io.LABELS_FILE).write_text(json.dumps(labels))
     (path / shard_io.META_FILE).write_text(json.dumps(
         {"stream_identical": True, "job": {"clip_meta": clip, "clip": clip["name"], "codec": "hevc",
                                            "preset": "medium", "rate": "qp-high", "width": 64,
@@ -67,6 +77,20 @@ def test_fixture_loads_and_validates(tmp_path):
     shard = shard_io.load(write_fixture(tmp_path / "s"))
     assert shard.rows("node") == 5
     assert validate(shard) == []
+
+
+def test_format_four_shards_still_load(tmp_path):
+    shard = shard_io.load(write_fixture(tmp_path / "s", version=4))
+    assert "leaf" not in shard.tables and validate(shard) == []
+
+
+def test_a_column_the_encoder_adds_loads_without_a_reader_change(tmp_path):
+    path = write_fixture(tmp_path / "s")
+    np.save(path / "sb" / "extra.npy", np.zeros((1, 3), np.float32))
+    labels = json.loads((path / shard_io.LABELS_FILE).read_text())
+    labels["tables"]["sb"].append({"name": "extra", "dtype": "<f4", "shape": [3]})
+    (path / shard_io.LABELS_FILE).write_text(json.dumps(labels))
+    assert shard_io.load(path)["sb"]["extra"].shape == (1, 3)
 
 
 def test_wrong_dtype_or_version_is_refused(tmp_path):
