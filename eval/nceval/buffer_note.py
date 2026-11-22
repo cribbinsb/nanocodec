@@ -20,7 +20,7 @@ HEADING = "Rate control and the buffer"
 PAGE = "buffer.html"
 URL = f"https://cribbinsb.github.io/nanocodec/results/{PAGE}"
 #: One line beside a CBR chart or number: the charts still show 0.6.0's points.
-CAPTION = f"nanocodec 0.6.0's buffer is looser than the references' here: see {HEADING}."
+CAPTION = f"In these 0.6.0 charts nanocodec's buffer is looser than the references': see {HEADING}."
 
 RESULTS = Path(__file__).resolve().parents[2] / "docs" / "results"
 REPORT_GLOB = "cbr-buffer-use-*.json"
@@ -94,8 +94,8 @@ def statement() -> str:
     text = (
         "Every encoder in the CBR charts is asked for a 1 s buffer at the target rate; openh264 "
         "has no buffer setting. Measured at each stream's own achieved rate (the rate it is "
-        f"plotted at), on the {held['clips']} held-out clips nanocodec {p['release_before']} "
-        f"passes one buffer on {over_one(STATEMENT_VIEW, 'ours')} of points, the other "
+        f"plotted at), on the {held['clips']} held-out clips of the {p['release_before']} charts "
+        f"nanocodec passes one buffer on {over_one(STATEMENT_VIEW, 'ours')} of points, the other "
         f"references on {over_one(STATEMENT_VIEW, 'bounded')} and openh264 on "
         f"{over_one(STATEMENT_VIEW, 'unbounded')}. From {p['release']} nanocodec re-codes any "
         f"frame that would leave more than {p['ceiling']:g} buffers queued, and "

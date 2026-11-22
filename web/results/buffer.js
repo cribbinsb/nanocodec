@@ -2,7 +2,9 @@
 // charts, how full each one's 1 s buffer gets on the published charts (at the target and
 // at each stream's own rate), and our position. Data: data/buffer.json (nceval.site
 // buffer_data, from nceval.buffer_use and nceval.buffer_note); every figure comes from it.
-import { CODEC_NAMES, control, el, fail, loadData, segmented, sources, table } from './common.js';
+import {
+  CODEC_NAMES, control, el, fail, loadData, measuredNote, segmented, sources, table,
+} from './common.js';
 
 const OURS = 'nanocodec-';
 const state = { view: 'heldout-psnr' };
@@ -68,7 +70,7 @@ function useTable(data, root) {
     { label: 'At target: points over', num: true, cell: (f) => over(v.rows[f].target_over) },
     { label: 'At own rate: peak p95 / max', num: true, cell: (f) => `${peak(v.rows[f].own_p95)} / ${peak(v.rows[f].own_max)}` },
     { label: 'At own rate: points over', num: true, cell: (f) => over(v.rows[f].own_over) },
-  ], families, (f) => (isOurs(f) ? 'ours' : '')), sources(data.source));
+  ], families, (f) => (isOurs(f) ? 'ours' : '')), measuredNote(data.measured.caption), sources(data.source));
   findings(data, v, families, root);
 }
 
@@ -84,7 +86,7 @@ function findings(data, v, families, root) {
     el('li', {}, el('strong', {}, 'Undershooting buys buffer: '),
       rises.length ? `measured at their own rate instead of the target, the 95th-percentile peak rises for ${rises.join('; ')}.`
         : 'on this clip set no reference\'s 95th-percentile peak rises when measured at its own rate.'),
-    el('li', {}, el('strong', {}, `nanocodec ${data.position.release_before}: `),
+    el('li', {}, el('strong', {}, `nanocodec on the ${data.position.release_before} charts: `),
       `${range(ours, 'own_over', '1')} of points over one buffer at their own rate and ${range(ours, 'own_over', ceiling)} over ${ceiling}.`),
     el('li', {}, el('strong', {}, 'The references with a buffer setting: '),
       `${range(bounded, 'own_over', '1')} of points over one buffer and ${range(bounded, 'own_over', ceiling)} over ${ceiling}; `

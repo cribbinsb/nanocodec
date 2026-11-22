@@ -128,6 +128,18 @@
     "AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core, quiet (1-minute load under 2), ours and the references in the same session, node v22.21.1, both modules in the same 7 interleaved rounds (tools/web/ffmpeg_wasm_yardstick.py); the Axis 720p camera stream is a 150-frame cut (901 frames on 2026-11-12)"
    ],
    "references": "ffmpeg.wasm (@ffmpeg/core 0.12.10: x264 and FFmpeg's decoders, one thread, no SIMD; its times include module start-up)"
+  },
+  "cbr-buffer-use-2026-11-22": {
+   "date": "2026-11-22",
+   "commits": {
+    "4fc9a1de": "every preset but H.264 Medium and Veryfast",
+    "c9cff89f": "H.264 Medium",
+    "20d31869": "H.264 Veryfast"
+   },
+   "machines": [
+    "No new encodes: the stored frame sizes of the published CBR charts' points (encoded and scored for the 0.6.0 charts) replayed through the buffer"
+   ],
+   "references": "x264 0.165, x265 4.2, SVT-AV1 v4.3.0, libaom v3.15.3, libvpx v1.16.0, openh264 v2.7.0"
   }
  }
 }

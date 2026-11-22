@@ -862,6 +862,7 @@ def buffer_data(chart: dict) -> dict:
     report = buffer_note.report()
     views = {v["id"]: v for v in chart["views"]}
     return {"source": [buffer_note.report_path(), "eval/nceval/buffer_note.py"],
+            "measured": measured(Path(buffer_note.report_path()).stem),
             "heading": buffer_note.HEADING, "statement": buffer_note.statement(),
             "buffer_ms": BUFFER_MS, "position": buffer_note.POSITION, "cost": buffer_note.COST,
             "requests": [{"encoders": who, "family": family, "note": note,

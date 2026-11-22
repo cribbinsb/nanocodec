@@ -3,8 +3,18 @@
   "docs/results/cbr-buffer-use-2026-11-22.json",
   "eval/nceval/buffer_note.py"
  ],
+ "measured": {
+  "date": "2026-11-22",
+  "builds": [
+   "development build 4fc9a1de (crate version 0.5.0) for every preset but H.264 Medium and Veryfast",
+   "release 0.4.0 (c9cff89f) for H.264 Medium",
+   "release 0.5.0 (20d31869) for H.264 Veryfast"
+  ],
+  "reference_only": null,
+  "caption": "Measured 2026-11-22 on nanocodec development build 4fc9a1de (crate version 0.5.0) for every preset but H.264 Medium and Veryfast; release 0.4.0 (c9cff89f) for H.264 Medium; release 0.5.0 (20d31869) for H.264 Veryfast. No new encodes: the stored frame sizes of the published CBR charts' points (encoded and scored for the 0.6.0 charts) replayed through the buffer. References: x264 0.165, x265 4.2, SVT-AV1 v4.3.0, libaom v3.15.3, libvpx v1.16.0, openh264 v2.7.0."
+ },
  "heading": "Rate control and the buffer",
- "statement": "Every encoder in the CBR charts is asked for a 1 s buffer at the target rate; openh264 has no buffer setting. Measured at each stream's own achieved rate (the rate it is plotted at), on the 209 held-out clips nanocodec 0.6.0 passes one buffer on 25-38 % of points, the other references on 2-12 % and openh264 on 42 %. From 0.6.1 nanocodec re-codes any frame that would leave more than 1.15 buffers queued, and --strict-buffer holds it to exactly one buffer. The CBR charts will be re-measured on 0.6.1; the Fixed QP charts have no rate control and are not affected.",
+ "statement": "Every encoder in the CBR charts is asked for a 1 s buffer at the target rate; openh264 has no buffer setting. Measured at each stream's own achieved rate (the rate it is plotted at), on the 209 held-out clips of the 0.6.0 charts nanocodec passes one buffer on 25-38 % of points, the other references on 2-12 % and openh264 on 42 %. From 0.6.1 nanocodec re-codes any frame that would leave more than 1.15 buffers queued, and --strict-buffer holds it to exactly one buffer. The CBR charts will be re-measured on 0.6.1; the Fixed QP charts have no rate control and are not affected.",
  "buffer_ms": 1000,
  "position": {
   "release_before": "0.6.0",
