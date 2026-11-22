@@ -160,6 +160,55 @@ unchanged (`preset_identity` 387/387 identical; a 100-frame HEVC stream with key
 Non-zero defaults land only after `static_recovery`, a long single-key run and a held-out screen
 at both key shares at the rung's front k.
 
+## The fast end under the bound (fast-end, 2026-11-22)
+
+The 2026-11-22 history frame had the front 0.5 J behind 0.6.0, with the loss on the fast rungs at
+CBR. **Attribution.** Each rung's parameters are applied on both sides (`nceval.screen
+--preset` did not apply them before bec772dbd). One binary (6b9a155bb) codes the head against
+the head with 0.6.0's rate parameters (`rate.recode_overflow` 1.4, `rate.key_cap_buffer` 0).
+L1 quick, draw 2026-11-22, 24 clips, 150 f, k 0. Files are in `~/nanocodec-data/work/fast-end/`.
+J %, bound / key cap 0.8 alone / ceiling 1.15 alone:
+
+| rung | bound | cap 0.8 | ceiling 1.15 | classes over the guard |
+|---|---|---|---|---|
+| HEVC fast | +1.11 | +0.90 | +1.04 | drone +5.5, static +3.1 |
+| HEVC faster | +1.12 | +0.84 | +1.13 | drone +7.1 |
+| H.264 fast | +1.78 | -0.04 | +0.02 | drone +9.9, static +3.1 |
+| H.264 faster | +0.89 | -0.10 | -0.09 | static +4.3 |
+| VP9 fast | +0.90 | +0.21 | +0.12 | drone +5.6, static +3.2 |
+| VP9 faster | +0.94 | -0.28 | +0.92 | drone +4.4 |
+
+HEVC fast at the head against 0.6.0 (its own binary and presets) measures exactly the bound
+row: the anchor streams are identical, so the bound accounts for the whole HEVC fast loss. On
+H.264 neither change costs J alone; both together cost it.
+
+- **Drone (keys):** the first key is held at 0.8 buffers. On roundabout c004 (HEVC fast,
+  150 kbps) 0.6.0's key is 183 kbit (1.22 buffers) and the head's 113 kbit. Cap 1.0 alone
+  gives 156 kbit. This is the cap that key-share-enc screened (e84ef02c7 and after).
+- **Static (refinement bursts):** on `fit_static_otw283` (HEVC fast, 600 kbps) the key misses
+  its 351 kbit plan and takes 598 kbit, a full buffer. Frame 8's refinement burst is predicted
+  at 18 kbit. Under ceiling 1.4 it is coded at QP 28, 362 kbit. Under 1.15 it is re-coded
+  twice, to QP 31 and 114 kbit, when about 220 kbit of room was left. Landing the re-code
+  nearer its room does not pay: `rate.recode_fill` 0.97, `rate.recode_first_exponent` 4 and
+  `rate.recode_max` 3 measure L1 +0.16, probe +0.21 (static +2.7 at 1 key in 300).
+  `rate.key_reserve`, `rate.period_ceiling` 0 and the cap leave frame 8 unchanged. The
+  static loss is the burst the bound forbids.
+- **First-key lookahead cap** (`rate.first_key_full_motion`, `rate.first_key_fixed_camera`,
+  2e4779f0e, default off). This is the continuous form of the 1-sample-per-frame step that
+  halved `pp22_dark`'s first key. On HEVC fast (3, 1) it measures L1 +0.06 and probe 0.00:
+  few pool clips sit near the threshold.
+- **Joint studies.** `tune_spaces/fast-end-bound.txt`: 600 f, both shares, front k. HEVC fast
+  ran about 30 trials, H.264 faster and VP9 faster about 17 each. Every point that gained had
+  `rate.key_cap_buffer` near 1.0; nothing else in the space moved J beyond noise.
+- **Finer periodic keys follow the cap.** `rate.key_level_finer` reaches periodic keys only
+  once they are under the cap. Probe means over both shares, J %:
+  - With a cap-1.0 base: HEVC fast 2 -0.44 [-0.82, -0.13], HEVC faster 2 -0.23.
+  - At the 0.8 pin: HEVC fast -0.02, HEVC faster -0.07.
+  - On e84ef02c7, cap 1.0 shipped: VVC fast 3 -0.50 [-0.83, -0.26], AV1 fast 3 -0.24
+    [-0.41, -0.16], VVC faster 3 -0.10.
+  - At 0.8: AV1 faster -0.10, AV2 fast -0.04.
+  - VP9 fast 3 on a cap-1.0 base: +0.08. H.264 medium 3: -0.01.
+
 ## Still scenes refine while their repeats would be held (scene-sanity, 2026-11-22)
 
 `hold.refine_fullness` (default 0.5, every codec, single-layer and spatial SVC; `hold.rs`
