@@ -44,6 +44,7 @@ DEFAULT_CLIP_W, DEFAULT_CLIP_H, DEFAULT_CLIP_FPS = 1280, 720, 50
 #: Codec -> (fixed QP for 720p medium/slower encodes, filename suffix for decoder_speed.py).
 CODECS: dict[str, tuple[int, str]] = {
     "av1": (110, ".av1.ivf"),
+    "av2": (110, ".av2.ivf"),
     "vp9": (110, ".vp9.ivf"),
     "h264": (26, ".264"),
     "hevc": (26, ".hevc"),
@@ -57,6 +58,7 @@ CONFORMANCE_CANDIDATES: dict[str, list[str]] = {
         "av1/streams/av1-1-b8-16-intra_only-intrabc-extreme-dv/av1-1-b8-16-intra_only-intrabc-extreme-dv.ivf",
         "av1/streams/av1-1-b8-05-mv/av1-1-b8-05-mv.ivf",
     ],
+    "av2": [],
     "vp9": [
         "vp9/streams/vp90-2-02-size-lf-1920x1080/vp90-2-02-size-lf-1920x1080.ivf",
         "vp9/streams/vp90-2-09-subpixel-00/vp90-2-09-subpixel-00.ivf",
@@ -87,7 +89,7 @@ TARGETS: dict[str, tuple[str, str, str, bool, str]] = {
     "zen5": ("c8a.large", "eu-west-1", "amd64", True, "AMD EPYC 9R45 (Zen 5, AVX-512)"),
 }
 
-ANCHOR_BINS = ("dav1d", "ffmpeg-decode", "vpxdec", "vvdecapp")
+ANCHOR_BINS = ("dav1d", "ffmpeg-decode", "vpxdec", "vvdecapp", "dav2d", "avmdec")
 NODE_VERSION = "v22.21.1"
 NODE_URL = f"https://nodejs.org/dist/{NODE_VERSION}/node-{NODE_VERSION}-linux-x64.tar.xz"
 

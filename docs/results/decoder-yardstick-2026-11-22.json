@@ -136,6 +136,20 @@
       "group": "conformance",
       "source": "vvc/streams/8b420_A_2/8b420_A_2.bit",
       "bytes": 49995
+    },
+    {
+      "file": "otc720p_medium_av2.av2.ivf",
+      "codec": "av2",
+      "group": "ours-medium",
+      "source": "old_town_cross_420_720p50.yuv (1280x720, 30f, medium, qp=110)",
+      "bytes": 626420
+    },
+    {
+      "file": "otc720p_slower_av2.av2.ivf",
+      "codec": "av2",
+      "group": "ours-slower",
+      "source": "old_town_cross_420_720p50.yuv (1280x720, 30f, slower, qp=110)",
+      "bytes": 566885
     }
   ],
   "machines": {
@@ -958,6 +972,54 @@
         "frames": 30,
         "decode_fps": 99.16,
         "total_fps": 95.45
+      },
+      "otc720p_medium_av2.av2.ivf|av2|ours": {
+        "t": 0.14206757099999834,
+        "rss": 16308
+      },
+      "otc720p_medium_av2.av2.ivf|av2|dav2d": {
+        "t": 0.31134411800000095,
+        "rss": 16308
+      },
+      "otc720p_medium_av2.av2.ivf|av2|avmdec": {
+        "t": 0.2850293069999985,
+        "rss": 140720
+      },
+      "otc720p_slower_av2.av2.ivf|av2|ours": {
+        "t": 0.1392230750000003,
+        "rss": 16308
+      },
+      "otc720p_slower_av2.av2.ivf|av2|dav2d": {
+        "t": 0.29516849499999864,
+        "rss": 16308
+      },
+      "otc720p_slower_av2.av2.ivf|av2|avmdec": {
+        "t": 0.260049145,
+        "rss": 140812
+      },
+      "otc720p_medium_av2.av2.ivf|av2|wasm-simd128": {
+        "t": 0.19737000000000002,
+        "frames": 30,
+        "decode_fps": 152.0,
+        "total_fps": 145.85
+      },
+      "otc720p_medium_av2.av2.ivf|av2|wasm-relaxed": {
+        "t": 0.20061,
+        "frames": 30,
+        "decode_fps": 149.54,
+        "total_fps": 143.5
+      },
+      "otc720p_slower_av2.av2.ivf|av2|wasm-simd128": {
+        "t": 0.19434,
+        "frames": 30,
+        "decode_fps": 154.37,
+        "total_fps": 147.97
+      },
+      "otc720p_slower_av2.av2.ivf|av2|wasm-relaxed": {
+        "t": 0.19578,
+        "frames": 30,
+        "decode_fps": 153.23,
+        "total_fps": 146.88
       }
     }
   },
@@ -1051,6 +1113,22 @@
         "all": 1.527,
         "conformance": 1.489,
         "ours-720p": 1.566
+      },
+      "av2 vs avmdec": {
+        "all": 0.517,
+        "ours-720p": 0.517
+      },
+      "av2 vs dav2d": {
+        "all": 0.464,
+        "ours-720p": 0.464
+      },
+      "av2 wasm-relaxed / native": {
+        "all": 1.409,
+        "ours-720p": 1.409
+      },
+      "av2 wasm-simd128 / native": {
+        "all": 1.393,
+        "ours-720p": 1.393
       },
       "h264 vs ffmpeg": {
         "all": 0.839,

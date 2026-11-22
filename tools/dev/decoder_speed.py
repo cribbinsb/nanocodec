@@ -64,8 +64,13 @@ def references(codec: str, stream: str, anchors: Path, avmdec: Path | None) -> d
                 "ffmpeg": ffmpeg(ff, "vvc", stream)},
         "av2": {},
     }[codec]
-    if codec == "av2" and avmdec and avmdec.exists():
-        commands["avmdec"] = [str(avmdec), "--threads=1", "--noblit", stream]
+    if codec == "av2":
+        dav2d = anchors / "dav2d"
+        if dav2d.exists():
+            commands["dav2d"] = [str(dav2d), "--threads", "1", "--framedelay", "1", "--muxer",
+                                 "null", "-o", "/dev/null", "-q", "-i", stream]
+        if avmdec and avmdec.exists():
+            commands["avmdec"] = [str(avmdec), "--threads=1", "--noblit", stream]
     return commands
 
 

@@ -2,7 +2,7 @@
 
 - **Commit:** `038043e0f`
 - **Method:** Single-thread decode (`tools/dev/decoder_speed.py`, pinned to CPU 1 via `taskset -c 1`, 5 interleaved forward/reverse rounds, best process wall time, null output / `--noblit`).
-- **Stream set:** 19 streams (our `medium` + `slower` 720p encodes + conformance streams per codec)
+- **Stream set:** 21 streams (our `medium` + `slower` 720p encodes + conformance streams per codec)
 
 ## Machines
 
@@ -25,6 +25,14 @@
 | av1 wasm-simd128 / native | ours-720p | — | — | 1.57x |
 | av1 wasm-simd128 / native | conformance | — | — | 1.49x |
 | av1 wasm-simd128 / native | all | — | — | 1.53x |
+| av2 vs avmdec | ours-720p | — | — | 0.52x |
+| av2 vs avmdec | all | — | — | 0.52x |
+| av2 vs dav2d | ours-720p | — | — | 0.46x |
+| av2 vs dav2d | all | — | — | 0.46x |
+| av2 wasm-relaxed / native | ours-720p | — | — | 1.41x |
+| av2 wasm-relaxed / native | all | — | — | 1.41x |
+| av2 wasm-simd128 / native | ours-720p | — | — | 1.39x |
+| av2 wasm-simd128 / native | all | — | — | 1.39x |
 | h264 vs ffmpeg | ours-720p | 0.64x | 0.63x | 0.66x |
 | h264 vs ffmpeg | conformance | 1.02x | 0.99x | 1.37x |
 | h264 vs ffmpeg | all | 0.74x | 0.73x | 0.84x |
@@ -135,3 +143,11 @@
 | `conf_vvc_8b420_A_2.vvc` | vvc | conformance | vvdec | 274.7 / 231.7 ms (**1.19x**) | 234.3 / 193.2 ms (**1.21x**) | 115.8 / 100.5 ms (**1.15x**) |
 | `conf_vvc_8b420_A_2.vvc` | vvc | conformance | wasm-relaxed | — | — | 195.7 / 115.8 ms (**1.69x**, 250 fps) |
 | `conf_vvc_8b420_A_2.vvc` | vvc | conformance | wasm-simd128 | — | — | 194.3 / 115.8 ms (**1.68x**, 252 fps) |
+| `otc720p_medium_av2.av2.ivf` | av2 | ours-medium | avmdec | — | — | 142.1 / 285.0 ms (**0.50x**) |
+| `otc720p_medium_av2.av2.ivf` | av2 | ours-medium | dav2d | — | — | 142.1 / 311.3 ms (**0.46x**) |
+| `otc720p_medium_av2.av2.ivf` | av2 | ours-medium | wasm-relaxed | — | — | 200.6 / 142.1 ms (**1.41x**, 150 fps) |
+| `otc720p_medium_av2.av2.ivf` | av2 | ours-medium | wasm-simd128 | — | — | 197.4 / 142.1 ms (**1.39x**, 152 fps) |
+| `otc720p_slower_av2.av2.ivf` | av2 | ours-slower | avmdec | — | — | 139.2 / 260.0 ms (**0.54x**) |
+| `otc720p_slower_av2.av2.ivf` | av2 | ours-slower | dav2d | — | — | 139.2 / 295.2 ms (**0.47x**) |
+| `otc720p_slower_av2.av2.ivf` | av2 | ours-slower | wasm-relaxed | — | — | 195.8 / 139.2 ms (**1.41x**, 153 fps) |
+| `otc720p_slower_av2.av2.ivf` | av2 | ours-slower | wasm-simd128 | — | — | 194.3 / 139.2 ms (**1.40x**, 154 fps) |
