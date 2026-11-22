@@ -125,6 +125,7 @@ use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use crate::split_selector::SplitEvidence;
+use crate::trial_inputs::TrialInputs;
 
 /// Index of the 32x32 sum in [`nc_analysis::motion::SbStats::me_dist`].
 const ME_DIST_32X32: usize = 2;
@@ -223,16 +224,22 @@ pub(crate) struct NodeMargins {
     sb_x: usize,
     sb_y: usize,
     margins: [f32; MARGIN_NODES],
+    /// The trial value network's inputs at each node the planner weighed
+    /// both ways (`trial_inputs.rs`), where they are recorded
+    /// ([`Planner::record_inputs`]).
+    inputs: Option<Box<[Option<TrialInputs>; MARGIN_NODES]>>,
 }
 
 impl NodeMargins {
-    /// No margins known, for superblock `sb`.
-    pub fn new(sb: &Block) -> Self {
+    /// No margins known, for superblock `sb`; `record_inputs` also keeps
+    /// the trial value network's inputs.
+    pub fn new(sb: &Block, record_inputs: bool) -> Self {
         Self {
             sb_log2: sb.log2_size(),
             sb_x: sb.x,
             sb_y: sb.y,
             margins: [1.0; MARGIN_NODES],
+            inputs: record_inputs.then(|| Box::new([None; MARGIN_NODES])),
         }
     }
 
@@ -258,6 +265,20 @@ impl NodeMargins {
     /// The planner's margin at `node` (1 where unknown).
     pub fn get(&self, node: &Block) -> f32 {
         self.index(node).map_or(1.0, |i| self.margins[i])
+    }
+
+    /// Note the trial value network's inputs at `node`, from the planner's
+    /// `evidence` there, after its margin ([`Self::note`]).
+    pub fn note_inputs(&mut self, node: &Block, evidence: &SplitEvidence, planned_split: bool) {
+        if let (Some(i), Some(inputs)) = (self.index(node), self.inputs.as_mut()) {
+            inputs[i] = Some(TrialInputs::new(evidence, self.margins[i], planned_split));
+        }
+    }
+
+    /// The trial value network's inputs at `node`, where the planner weighed
+    /// it both ways and they were recorded.
+    pub fn inputs(&self, node: &Block) -> Option<TrialInputs> {
+        self.inputs.as_ref()?[self.index(node)?]
     }
 }
 
@@ -294,6 +315,9 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub leaf_bits: OnceCell<f32>,
     /// The margins of the superblock being planned ([`Self::plan`]).
     pub margins: RefCell<Option<NodeMargins>>,
+    /// Whether the margins also record the trial value network's inputs
+    /// (`trial_inputs.rs`): for the label dump and the value gate.
+    pub record_inputs: bool,
 }
 
 /// The noise skip's test (`noise_skip.rs`) as the planner's noise split
@@ -381,7 +405,7 @@ pub(crate) fn motion_separates(
 impl<B: CodecBackend> Planner<'_, B> {
     /// Plan the superblock `sb`.
     pub fn plan(&self, sb: Block) -> Partition {
-        *self.margins.borrow_mut() = Some(NodeMargins::new(&sb));
+        *self.margins.borrow_mut() = Some(NodeMargins::new(&sb, self.record_inputs));
         let limits = self.limits(&sb);
         self.plan_node(sb, limits, Known::NONE).1
     }
@@ -391,10 +415,21 @@ impl<B: CodecBackend> Planner<'_, B> {
         self.margins.borrow_mut().take()
     }
 
-    /// Note how decisively `node` was decided: `rejected` against `chosen`.
-    fn note_margin(&self, node: &Block, chosen: f32, rejected: f32) {
+    /// Note how decisively `node` was decided: `rejected` against `chosen`
+    /// (`planned_split`: the split was chosen), and with `evidence` the
+    /// trial value network's inputs there.
+    fn note_margin(
+        &self,
+        node: &Block,
+        (chosen, rejected): (f32, f32),
+        planned_split: bool,
+        evidence: Option<&SplitEvidence>,
+    ) {
         if let Some(margins) = self.margins.borrow_mut().as_mut() {
             margins.note(node, chosen, rejected);
+            if let Some(evidence) = evidence {
+                margins.note_inputs(node, evidence, planned_split);
+            }
         }
     }
 
@@ -438,13 +473,21 @@ impl<B: CodecBackend> Planner<'_, B> {
             };
         }
         let leaf_cost = leaf.map(|(cost, _)| cost);
-        let limits = match &leaf {
-            Some((_, stats)) if self.params.split_selector >= 0.5 => Limits {
-                bias: limits.bias * self.selector_factor(&node, stats, &children_known),
+        let selects = self.params.split_selector >= 0.5;
+        let evidence = match &leaf {
+            Some((_, stats)) if selects || self.record_inputs => {
+                Some(self.split_evidence(&node, stats, &children_known))
+            }
+            _ => None,
+        };
+        let limits = match &evidence {
+            Some(evidence) if selects => Limits {
+                bias: limits.bias * evidence.bias_factor(self.params.split_selector_scale),
                 ..limits
             },
             _ => limits,
         };
+        let recorded = evidence.as_ref().filter(|_| self.record_inputs);
         let mut split_cost =
             lambda * self.params.split_rate_factor * self.backend.partition_bits(&node, true);
         let mut children = std::array::from_fn(|_| Partition::Leaf(None));
@@ -457,7 +500,12 @@ impl<B: CodecBackend> Planner<'_, B> {
             if let Some(cost) = leaf_cost
                 && limits.bias * cost <= 1000.0 * split_cost
             {
-                self.note_margin(&node, limits.bias * cost, 1000.0 * split_cost);
+                self.note_margin(
+                    &node,
+                    (limits.bias * cost, 1000.0 * split_cost),
+                    false,
+                    recorded,
+                );
                 let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
                 let best = self.unless_zeroed_out(&node, can_split, best);
                 return self.or_shape(&node, limits, cost, best);
@@ -473,9 +521,9 @@ impl<B: CodecBackend> Planner<'_, B> {
         if let Some(cost) = leaf_cost {
             let (leaf, split) = (limits.bias * cost, 1000.0 * split_cost);
             if leaf <= split {
-                self.note_margin(&node, leaf, split);
+                self.note_margin(&node, (leaf, split), false, recorded);
             } else {
-                self.note_margin(&node, split, leaf);
+                self.note_margin(&node, (split, leaf), true, recorded);
             }
         }
         match leaf_cost {
@@ -543,13 +591,19 @@ impl<B: CodecBackend> Planner<'_, B> {
         (cost, Partition::Split(Box::new(children)))
     }
 
-    /// The split selector's factor on the parent bias at `node`
-    /// (`split_selector.rs`), from its leaf statistics `stats` and what its
-    /// measurement told its quadrants (`quadrants`). Where the node's
+    /// The planner's evidence at `node` for the split selector's factor on
+    /// the parent bias (`split_selector.rs`) and the trial value network's
+    /// inputs (`trial_inputs.rs`), from its leaf statistics `stats` and what
+    /// its measurement told its quadrants (`quadrants`). Where the node's
     /// statistics came from its parent the quadrants are unknown and the
     /// selector goes without them: measuring them cost +0.3..0.5 % ARM cycles
     /// on HEVC / VP9 for the same fixed-QP J (docs/handoff/planner-selector.md).
-    fn selector_factor(&self, node: &Block, stats: &LeafStats, quadrants: &[Known; 4]) -> f32 {
+    fn split_evidence(
+        &self,
+        node: &Block,
+        stats: &LeafStats,
+        quadrants: &[Known; 4],
+    ) -> SplitEvidence {
         let log2 = node.log2_size();
         let quadrants = match quadrants.map(|known| known.get(stats.search_mv)) {
             [Some(a), Some(b), Some(c), Some(d)] => Some([a, b, c, d]),
@@ -581,7 +635,6 @@ impl<B: CodecBackend> Planner<'_, B> {
             vector_distance,
             search_sads,
         }
-        .bias_factor(self.params.split_selector_scale)
     }
 
     /// `best`, the square plan of leaf-capable `node` (whose leaf costs
@@ -1181,6 +1234,7 @@ mod tests {
             step: 1.0,
             leaf_bits: OnceCell::new(),
             margins: RefCell::default(),
+            record_inputs: false,
         };
         planner.plan(Block::square(0, 0, 5))
     }

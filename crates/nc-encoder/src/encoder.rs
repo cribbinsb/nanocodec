@@ -2362,6 +2362,7 @@ impl<B: CodecBackend> Encoder<B> {
                     step,
                     leaf_bits: OnceCell::new(),
                     margins: RefCell::default(),
+                    record_inputs: false,
                 };
                 let key_mode = KeyPlanMode::resolve(planner_params.intra_plan, &self.backend);
                 let plan = match inter {

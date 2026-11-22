@@ -117,6 +117,7 @@ pub mod symbol_cost;
 mod threshold_control;
 mod timeline;
 mod trellis;
+mod trial_inputs;
 pub mod undo_journal;
 mod work_gate;
 mod zero_residual;
