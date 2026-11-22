@@ -746,6 +746,15 @@ pub trait CodecBackend {
         let _ = (block, out);
     }
 
+    /// The skip-mode vector and cheaply signalled candidates for one
+    /// full inter decision. Backends that derive them from the same motion
+    /// list can build that list once.
+    fn ranking_vectors(&mut self, block: &Block, out: &mut Vec<Mv>) -> Option<Mv> {
+        let skip = self.skip_vector(block);
+        self.mv_candidates(block, out);
+        skip
+    }
+
     /// Further predicted vectors that only seed sub-sample refinement: the
     /// engine measures each with its cheap (bilinear) distortion beside the
     /// [`CodecBackend::mv_candidates`] vectors and refines the best of them

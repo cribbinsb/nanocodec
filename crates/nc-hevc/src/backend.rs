@@ -1717,6 +1717,10 @@ impl CodecBackend for HevcBackend {
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        self.ranking_vectors(block, out);
+    }
+
+    fn ranking_vectors(&mut self, block: &Block, out: &mut Vec<Mv>) -> Option<Mv> {
         let p = self.predictors(block);
         self.current = Some(p);
         // Merge candidates cost almost nothing to signal; AMVP predictors
@@ -1724,6 +1728,8 @@ impl CodecBackend for HevcBackend {
         // merge vector of the other reference is still a likely vector:
         // `mode_bits` prices it as AMVP.
         out.extend(p.merge.vectors().iter().chain(&p.amvp).copied());
+        let first = p.merge.get(0);
+        (first.ref_idx == self.active_ref).then_some(first.mv)
     }
 
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {

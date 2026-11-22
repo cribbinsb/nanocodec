@@ -400,8 +400,7 @@ impl DecisionScratch {
 /// quarter samples, and fall back to DC intra when even that predicts badly.
 /// `candidates` is scratch space reused across blocks. `planned` holds the
 /// residual statistics the partition planner already measured for this
-/// block (at `search_mv` and the zero vector), if any. `skip_vector` is
-/// the codec's skip-mode vector ([`CodecBackend::skip_vector`]), if any.
+/// block (at `search_mv` and the zero vector), if any.
 /// `source_moments` is the frame's pre-analysis where its 8x8 moments
 /// cover the block's source samples exactly.
 pub(crate) fn choose_inter_mode<B: CodecBackend>(
@@ -412,7 +411,6 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
-    skip_vector: Option<Mv>,
     source_moments: Option<&PreAnalysis>,
     params: &DecisionParams,
     refresh: Option<&RefreshWindow>,
@@ -429,7 +427,6 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             search_mv,
             planned,
             scratch,
-            skip_vector,
             source_moments,
             params,
             refresh,
@@ -443,7 +440,6 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             search_mv,
             planned,
             scratch,
-            skip_vector,
             source_moments,
             params,
             refresh,
@@ -462,7 +458,6 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
-    skip_vector: Option<Mv>,
     source_moments: Option<&PreAnalysis>,
     params: &DecisionParams,
     refresh: Option<&RefreshWindow>,
@@ -482,7 +477,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     // its true motion is zero, so a sub-sample walk only fits noise.
     let static_block = source_moments.is_some_and(|pre| is_static::<B>(pre, block));
     candidates.push(Mv::ZERO);
-    backend.mv_candidates(block, candidates);
+    let skip_vector = backend.ranking_vectors(block, candidates);
     backend.mv_seeds(block, seeds);
     // `decision.max_cheap_vectors` (default: all) keeps the codec's first
     // few predicted vectors: each costs a measurement, a rate estimate and,
@@ -2965,7 +2960,6 @@ mod tests {
             Mv { x: 4, y: 0 },
             None,
             &mut DecisionScratch::default(),
-            None,
             None,
             &params,
             None,

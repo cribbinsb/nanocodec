@@ -1262,15 +1262,22 @@ impl CodecBackend for Av2Backend {
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        self.ranking_vectors(block, out);
+    }
+
+    fn ranking_vectors(&mut self, block: &Block, out: &mut Vec<Mv>) -> Option<Mv> {
         let ranked = self.ranked_drl_entries();
-        if let Ok(candidates) = self.coder().candidates(block.x, block.y, block.size()) {
-            let derived = candidates.derived();
-            out.extend(
-                derived[..ranked.min(derived.len())]
-                    .iter()
-                    .map(|&v| to_engine(v)),
-            );
-        }
+        let candidates = self
+            .coder()
+            .candidates(block.x, block.y, block.size())
+            .ok()?;
+        let derived = candidates.derived();
+        out.extend(
+            derived[..ranked.min(derived.len())]
+                .iter()
+                .map(|&v| to_engine(v)),
+        );
+        Some(derived.first().map_or(Mv::ZERO, |&v| to_engine(v)))
     }
 
     /// The first derived reference vector (`NEARMV` at index 0), else the

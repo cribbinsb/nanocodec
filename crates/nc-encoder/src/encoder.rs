@@ -2915,7 +2915,6 @@ impl<B: CodecBackend> Encoder<B> {
             // intra trials.
             Some(ZERO_VECTOR_LEAF)
         } else {
-            let skip_vector = self.backend.skip_vector(node);
             let search_mv =
                 planned.map_or_else(|| search_vector::<B>(frame.motion, node), |p| p.search_mv);
             // The pre-analysis moments give the source block's energy
@@ -2932,7 +2931,6 @@ impl<B: CodecBackend> Encoder<B> {
                 search_mv,
                 planned,
                 &mut self.decision_scratch,
-                skip_vector,
                 source_moments,
                 &self.frame_decision_params,
                 refresh,
@@ -3171,7 +3169,6 @@ impl<B: CodecBackend> Encoder<B> {
                 refresh,
             );
         }
-        let skip_vector = self.backend.skip_vector(node);
         let choice = choose_inter_mode(
             &self.dsp,
             &mut self.backend,
@@ -3180,7 +3177,6 @@ impl<B: CodecBackend> Encoder<B> {
             seed,
             None,
             &mut self.decision_scratch,
-            skip_vector,
             source_moments,
             &self.frame_decision_params,
             refresh,
