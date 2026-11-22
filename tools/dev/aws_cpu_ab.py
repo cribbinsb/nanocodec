@@ -103,9 +103,12 @@ TARGETS = {
     "intel": Target("c7i.large", "eu-west-1", "amd64", "x86_64",
                     "Xeon Sapphire Rapids (one core, its SMT sibling runs the system)"),
 }
-#: The everyday pair (docs/results/cpu-targets-2026-11-21.md): the two lowest-noise Arm
-#: cores; add zen5 for x86 when the builds are commits (a binary serves one architecture).
-DEFAULT_TARGETS = ("graviton3", "graviton4")
+#: Every decision measures the whole CPU target set (owner, 2026-11-21: no material
+#: regression on any target): Zen 5 for x86 and the two lowest-noise Arm cores
+#: (docs/results/cpu-targets-2026-11-21.md). It was the Arm pair alone until 2026-11-22,
+#: when two landings quoted Graviton-only CPU and Zen 5 disagreed by up to 1 point.
+#: Builds given as binaries serve one architecture: pass commits, or --targets.
+DEFAULT_TARGETS = ("zen5", "graviton3", "graviton4")
 DEFAULT_CLIPS = ("crowd_mot17_09", "bodycam_airport", "pan_jaad_0117", "lowlight_pp22_004")
 DEFAULT_FRAMES = 150
 DEFAULT_KBPS = 600

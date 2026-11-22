@@ -1798,6 +1798,15 @@ def print_front(study: optuna.Study) -> None:
         print(f"  #{t.number:3d}  J {trial_j(t):+6.2f}%  CPU x{trial_cpu(t):.3f}  "
               f"score {score(t, k):+6.2f}  {versus}"
               + ", ".join(f"{n}={v:.4g}" for n, v in sorted(t.params.items())))
+    print(WINNERS_CURSE_NOTE)
+
+
+#: Printed under every front: the best of many noisy trials overstates its gain
+#: (docs/PROCEDURES.md "Tunable parameters and tuning").
+WINNERS_CURSE_NOTE = ("note: trial-clip J and x86 callgrind CPU are selection estimates, not "
+                      "results: re-measure a finalist on fresh clips (tune finalists / the "
+                      "long-window L3) and its CPU on rented zen5, graviton3 and graviton4 "
+                      "(aws_cpu_ab) before quoting or landing it")
 
 
 def front(args: argparse.Namespace) -> None:

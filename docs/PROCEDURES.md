@@ -955,6 +955,19 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   pool clips at one rung each, trust region, re-checks on fresh clips,
   finalists CPU-timed on rented Arm and x86 cores and judged on L3 of the study's draw. Nothing lands
   automatically. `docs/handoff/tuning.md`.
+  - **The winner's curse (2026-11-22).** A study's best point is the best of many
+    noisy trials on about 23-32 clips, so its trial-clip gain overstates the truth.
+    Held-out gains measured that night: -0.58 -> -0.17 %, -0.91 -> -0.12 %,
+    -0.70 -> +0.04 %, -0.64 -> +0.09 %. Re-measure every finalist on fresh clips
+    (`tune finalists`, or the long-window L3 at every key share) before quoting or
+    landing it; `tune front` prints this. A study aimed at a small gain (a few
+    tenths) needs more clips per trial, not more trials.
+  - **CPU from rented cores, not callgrind (2026-11-22).** The tuner's x86 callgrind
+    count prices the key frame poorly. AV2 t10 counted x1.002 and measured +3.6 %
+    (Graviton) / +4.6 % (Zen 5) at 1 key in 150. VP9 t7 counted +4.5 / +8.4 % and
+    measured +6.6 / +2.2 %. Use the count only to steer the search. A finalist's CPU
+    comes from `tools/dev/aws_cpu_ab.py --key-shares` on all three targets (zen5,
+    graviton3, graviton4, its default since then), Arm and x86 weighted equally.
 
 ### Three-stage checks (quick → queue → bundle)
 
