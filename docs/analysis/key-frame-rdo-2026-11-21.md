@@ -389,34 +389,63 @@ Also landed default off: `rate.key_plan_first` (the plan-only first key coding u
 `rate.key_recode_miss`; conformance 242/242 AV1 and 49/49 HEVC forced on). It was not measured because
 the re-code loses on every base of 2026-11-21.
 
-## 11. Rectangular blocks on AV1 keys: where it stands
+## 11. Rectangular blocks on AV1 keys (built, landed default off)
 
-Landed so far (identity off, nothing rectangular is coded yet):
+`av1.key_rect_partitions` with `planner.key_rd_shapes` (on top of `planner.key_rd_split`): the RD
+partition search also codes 16x16-64x64 key nodes inside the picture as two halves
+(`PARTITION_HORZ` / `VERT`; the halves are at least 16x8, so no chroma block is below 4x4). Built
+in landable steps, each identity-clean with the feature off (preset identity 90/90 against its
+integration parent):
 
-- One `TxSize` for encoder and decoder (`nc-av1/src/tx_size.rs`, the decoder's general size with the
-  encoder's square accessors).
+- One `TxSize` (`tx_size.rs`) and one `BlockSize` (`block_size.rs`) for encoder and decoder.
 - Coefficient coding of the 2:1 rectangles: scans, `nz_map_ctx_offset` tables (libaom's sharing), eob
-  alphabets 32/128/512, the transform-type sets by `Tx_Size_Sqr` / `Sqr_Up`. Every square and 2:1 shape
-  and every coded type round-trips through the decoder's reader. `cost` equals `write` on them too.
-- The forward of every size and type (section 10).
+  alphabets 32/128/512, transform-type sets by `Tx_Size_Sqr` / `Sqr_Up`. Every square and 2:1 shape
+  and type round-trips through the decoder's reader, and `cost` equals `write` on them.
+- Mode info with a width and height, the loop filter's transform edges, mv-ref scans, partition and
+  entropy contexts, node-trial snapshots of rectangles.
+- Intra prediction of rectangles on the decoder's any-shape edges and kernels (`LumaIntra::block_edges`
+  / `predict_block`), tested equal to the square path on squares for every mode, delta and filter
+  mode; edge availability of the halves (`edge_extension`), tested against decoding order.
+- `code_plane` on `w x h` transforms (DCT of rectangles through `Dsp::av1_forward`), the key trellis
+  on rectangles (their default scans visit anti-diagonals in order, tested), CfL through square tiles
+  (the SSE kernel is square), the luma mode by the transform-domain estimate over the best
+  `keyframe_intra_rd_candidates` by prediction cost plus the winner's angle deltas, and the leaf
+  search's luma and type alternatives on rectangles.
+- Forced on (with the key trellis, CfL, the type estimate and leaf alternatives), landing conformance
+  passed 242 of 242 AV1 streams in every decoder.
 
-Still to build, in order (each identity when off, conformance forced on at the end):
+One frame, 24 clips, draw `fixedqp-2026-11-21`, against the medium key of this record's base (build
+5f2f2555: the medium key before 3ebca4466 turned the key RD search on in medium). Candidates on head
+38eeaf659; key CPU relative to that anchor within this run:
 
-1. The block: `ModeInfo` with width and height (it has one square size), the above/left coefficient
-   and partition contexts per side, the loop filter's transform width and height.
-2. Intra prediction of rectangles: edges of `w x h` (the encoder's `IntraEdges` takes a square) and
-   their availability. The encoder's Z-order rule (`intra::edge_extension`) holds only for quad trees;
-   the decoder's decoded-flag tracker (`decoder/availability.rs`) is general and should be shared.
-3. `code_plane` and `code_luma` on `w x h` (DCT on rectangles goes through `Dsp::av1_forward`), CfL and
-   the key mode search on rectangles, trellis off on them (its state is square).
-4. `write_partition`'s HORZ / VERT symbols, `partition_shapes` for key nodes inside the picture (16x16
-   and up, so no chroma below 4x4), and the engine: `rd_split` offers shapes only on inter frames and
-   its leaves are inter (`CodecBackend::partition_shapes` docs); key nodes need intra shape leaves.
+| Setting | J % [interval] | PSNR-YUV / VMAF v1 / MS-SSIM | key CPU |
+|---|---|---|---|
+| medium on head 38eeaf659 | -2.0 [-2.3, -1.6] | -2.0 / -1.6 / -2.4 | x1.5 |
+| partition search 2/2 | -2.7 [-3.1, -2.2] | -2.9 / -2.1 / -3.3 | x2.0 |
+| + rectangles | -5.3 [-5.9, -4.7] | -5.6 / -3.6 / -5.8 | x5.5 |
+| best set + type estimate | -12.1 [-12.7, -11.4] | -11.9 / -15.0 / -9.4 | x7.3 |
+| + rectangles | -14.0 [-14.5, -13.3] | -13.8 / -16.1 / -11.3 | x20.9 |
+| + rectangles + one leaf-search type | -14.2 [-14.8, -13.6] | -14.0 / -16.4 / -11.5 | x28.4 |
+
+(The best set's partition search is gated on this head by medium's key RD margin of 3ebca4466, so it
+gains 1.2 % less than in section 10 against the same anchor.)
+
+- Rectangles add 1.9-2.6 % on either base. With them our key is 2 % past SVT-AV1 still M4 (-12.0 %,
+  0.24 s) and 3 % short of M2 (-17.3 %, 1.29 s), at about 0.9 s of key CPU on this box (the same box
+  measured the anchor at 0.043 s; the record's 0.063 s was another box).
+- Their CPU is the cost to cut: x2.9 the set without them in this run (x1.8 in a quieter one). The
+  rectangles' transforms run the scalar `av1_forward` (no SIMD for rectangular DCT or for ADST), and
+  every rectangle's luma candidates are transform-costed.
+- An earlier run without CfL and with the luma by prediction SSE gained 1.0-1.3 %: CfL and the
+  transform-costed luma are worth about 0.6-1.3 %.
+
+Sets: `eval/keyrdo/rect-av1.txt`.
 
 ## Open
 
-- AV1 keys against SVT-AV1 still M3-M0: HORZ / VERT blocks (section 11). Transform types are built
-  (section 10).
+- AV1 keys against SVT-AV1 still M2-M0: 3 % short of M2 (section 11). Next: SIMD (or lanes) for the
+  rectangular and ADST forward transforms, the rectangles in P frames through the same driver, AB and
+  4:1 partitions, and 4x4 blocks.
 - A plan-only first key pass with the searched pass on the re-code (halves the key's time under
   `rate.key_recode_miss`). Not built.
 - How often the key re-code fires per key was not read from the logs.
