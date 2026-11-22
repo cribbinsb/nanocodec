@@ -94,10 +94,10 @@ TOOL_CATALOGUE = {
     "intra_rd_modes": ("decision.intra_rd_modes", 0.0, 4.0),
     "intra_rd_transforms": ("decision.intra_rd_transforms", 0.0, 2.0),
 }
-#: Tools a codec's trials cannot label yet: their trial leaves state behind, so the
-#: dump's stream differs from the plain encode's (AV1 medium, 2026-11-22: the key-frame
-#: leaf searches; under investigation). The validator would quarantine every shard.
-TOOLS_UNSUPPORTED = {"av1": ("intra_rd_modes", "intra_rd_transforms"), "h264": tuple(TOOL_CATALOGUE)}
+#: Tools a codec cannot label (H.264 has no node trials). A tool whose trial leaves
+#: state behind shows as a dump stream that differs from the plain encode's, and the
+#: validator quarantines it (AV1's key-frame leaf searches until d75dfebe0, 2026-11-22).
+TOOLS_UNSUPPORTED = {"h264": tuple(TOOL_CATALOGUE)}
 
 
 def tools_for(codec: str, preset: str) -> tuple[str, ...]:
