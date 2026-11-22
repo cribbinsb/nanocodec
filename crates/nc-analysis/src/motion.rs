@@ -51,6 +51,7 @@ use nc_dsp::{
 };
 
 use crate::effort::MotionEffort;
+use crate::gate_net::{GateEvidence, GateInputs, GateNetConfig};
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::linear_threshold::{LinearThreshold, noise_feature};
@@ -63,6 +64,9 @@ pub const SB: usize = 64;
 pub const BLOCK: usize = 8;
 /// 8x8 blocks per SB edge.
 const BLOCKS_PER_SB: usize = SB / BLOCK;
+/// `SB` as a power of two.
+const SB_LOG2: u8 = 6;
+const _: () = assert!(1 << SB_LOG2 == SB);
 /// Pyramid scale of the HME level (quarter resolution).
 pub const HME_SCALE: i16 = 4;
 /// SB edge at the HME level.
@@ -152,6 +156,8 @@ pub struct SearchConfig {
     /// 0), with features [`WINDOW_EXIT_FEATURES`]; frame-constant terms are
     /// in its bias. `None` is the fixed exit.
     pub window_exit_shift: Option<LinearThreshold<WINDOW_EXIT_FEATURES>>,
+    /// The zero-gate network's settings (`gate_net.rs`).
+    pub gate_net: GateNetConfig,
 }
 
 /// Features of [`SearchConfig::zero_gate_shift`]: the source noise
@@ -189,6 +195,7 @@ impl Default for SearchConfig {
             gates: ZeroVectorGates::default(),
             zero_gate_shift: None,
             window_exit_shift: None,
+            gate_net: GateNetConfig::default(),
         }
     }
 }
@@ -379,6 +386,9 @@ pub struct SbStats {
     /// Variance of the SB's 64 best 8x8 SADs (SVT's `me_8x8_cost_variance`):
     /// high means the SB mixes well- and badly-predicted areas.
     pub cost_variance_8x8: f32,
+    /// The zero-gate network's inputs, where recorded
+    /// ([`GateNetConfig::record_inputs`]).
+    pub gate_inputs: Option<GateInputs>,
 }
 
 /// The motion fields of one frame.
@@ -695,6 +705,44 @@ impl SbSearchContext<'_, '_> {
         }
     }
 
+    /// What the zero-gate network reads at this SB (`gate_net.rs`).
+    fn gate_evidence(&self, zero_sad_per_pixel: f32) -> GateEvidence {
+        let length = |mv: &Mv| f32::from(mv.x.unsigned_abs()) + f32::from(mv.y.unsigned_abs());
+        let mean = |lengths: &[f32]| {
+            (!lengths.is_empty()).then(|| lengths.iter().sum::<f32>() / lengths.len() as f32)
+        };
+        let neighbours: Vec<f32> = self.neighbours.iter().flatten().map(length).collect();
+        let temporal: Vec<f32> = self.temporal.iter().flatten().map(length).collect();
+        let blocks = &self.inputs.pre.blocks;
+        let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
+        let (c1, r1) = (
+            (c0 + BLOCKS_PER_SB).min(blocks.cols()),
+            (r0 + BLOCKS_PER_SB).min(blocks.rows()),
+        );
+        let inside = (c1.saturating_sub(c0) * r1.saturating_sub(r0)) as f32;
+        let still = (r0..r1)
+            .flat_map(|r| (c0..c1).map(move |c| (c, r)))
+            .filter(|&(c, r)| blocks.get(c, r).is_static)
+            .count() as f32;
+        let variance = self
+            .inputs
+            .pre
+            .luma_energy(self.sb_col * SB, self.sb_row * SB, SB_LOG2)
+            .map_or(0.0, |energy| energy as f32 / (SB * SB) as f32);
+        GateEvidence {
+            zero_sad_per_pixel,
+            noise_sigma: self.inputs.noise_sigma,
+            moving_share: self.moving_neighbour_share(),
+            neighbour_length: mean(&neighbours).unwrap_or(0.0),
+            temporal_length: mean(&temporal),
+            static_share: if inside > 0.0 { still / inside } else { 0.0 },
+            variance_per_pixel: variance,
+            visible_share: inside / (BLOCKS_PER_SB * BLOCKS_PER_SB) as f32,
+            frame: self.inputs.config.gate_net.frame,
+            frame_static_share: self.inputs.pre.static_fraction,
+        }
+    }
+
     /// Search the SB: its statistics, HME centre and per-block bests.
     fn run(&self, effort: &mut MotionEffort) -> (SbStats, Mv, SbBest) {
         let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
@@ -711,13 +759,24 @@ impl SbSearchContext<'_, '_> {
         };
         let per_pixel = zz_sad as f32 / (SB * SB) as f32;
 
-        let mut gates = self.inputs.config.gates;
-        if let Some(shift) = self.inputs.config.zero_gate_shift {
+        let config = self.inputs.config;
+        let gate_inputs = (config.gate_net.record_inputs || config.gate_net.network.is_some())
+            .then(|| GateInputs::new(&self.gate_evidence(per_pixel)));
+        let mut gates = config.gates;
+        if config.zero_gate_shift.is_some() || config.gate_net.network.is_some() {
             let features = [
                 noise_feature(self.inputs.noise_sigma),
                 self.moving_neighbour_share(),
             ];
-            gates.scale((1.0 + shift.at(&features)).max(0.0));
+            let linear = config
+                .zero_gate_shift
+                .map_or(0.0, |shift| shift.at(&features));
+            let learned = config
+                .gate_net
+                .network
+                .zip(gate_inputs.as_ref())
+                .map_or(0.0, |(network, inputs)| network.shift(self.dsp, inputs));
+            gates.scale((1.0 + linear + learned).max(0.0));
         }
         // Judged by its worst cell, an SB whose average passes a gate has its
         // zero-vector grid first (the static and one-position paths reuse it).
@@ -759,6 +818,7 @@ impl SbSearchContext<'_, '_> {
             gated_per_pixel: gated,
             me_dist: best.me_dist(),
             cost_variance_8x8: best.cost_variance_8x8(),
+            gate_inputs: gate_inputs.filter(|_| config.gate_net.record_inputs),
         };
         (stats, centre, best)
     }

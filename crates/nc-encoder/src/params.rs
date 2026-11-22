@@ -873,6 +873,29 @@ param_group! {
             "linear scale shift on the three zero-vector motion gates per `noise_sigma` / 5",
         zero_gate_shift_neighbour_mv: 0.0, [-1.0, 2.0],
             "linear scale shift on the three zero-vector motion gates per moving-neighbour SB fraction [0, 1]",
+        /// The zero-gate network's terms (`nc_analysis::gate_net`), added to
+        /// the zero gates' scale shift: `Σ net_h{j} · h_j − net_weight · value`,
+        /// its last hidden activations (in [0, 1]) and its predicted log gain of
+        /// the full search per pixel. All 0: the network is not run. Tuned on
+        /// encodes; the hidden layers are fitted offline.
+        zero_gate_net_weight: 0.0, [-4.0, 4.0],
+            "scale shift on the three zero-vector motion gates per unit of minus the zero-gate network's predicted log gain of the full search (all net terms 0: the network is off)",
+        zero_gate_net_h0: 0.0, [-4.0, 4.0],
+            "scale shift on the three zero-vector motion gates per unit of the zero-gate network's last hidden activation 0 (in [0, 1]; all net terms 0: the network is off)",
+        zero_gate_net_h1: 0.0, [-4.0, 4.0],
+            "scale shift on the three zero-vector motion gates per unit of the zero-gate network's last hidden activation 1 (in [0, 1]; all net terms 0: the network is off)",
+        zero_gate_net_h2: 0.0, [-4.0, 4.0],
+            "scale shift on the three zero-vector motion gates per unit of the zero-gate network's last hidden activation 2 (in [0, 1]; all net terms 0: the network is off)",
+        zero_gate_net_h3: 0.0, [-4.0, 4.0],
+            "scale shift on the three zero-vector motion gates per unit of the zero-gate network's last hidden activation 3 (in [0, 1]; all net terms 0: the network is off)",
+        zero_gate_net_h4: 0.0, [-4.0, 4.0],
+            "scale shift on the three zero-vector motion gates per unit of the zero-gate network's last hidden activation 4 (in [0, 1]; all net terms 0: the network is off)",
+        zero_gate_net_h5: 0.0, [-4.0, 4.0],
+            "scale shift on the three zero-vector motion gates per unit of the zero-gate network's last hidden activation 5 (in [0, 1]; all net terms 0: the network is off)",
+        zero_gate_net_h6: 0.0, [-4.0, 4.0],
+            "scale shift on the three zero-vector motion gates per unit of the zero-gate network's last hidden activation 6 (in [0, 1]; all net terms 0: the network is off)",
+        zero_gate_net_h7: 0.0, [-4.0, 4.0],
+            "scale shift on the three zero-vector motion gates per unit of the zero-gate network's last hidden activation 7 (in [0, 1]; all net terms 0: the network is off)",
         // Below 8: the noise-relative cells (worst moving 8x8 block, scene-sanity
         // 2026-11-22). nceval.train against 64 (base 05225aed19dd, draw 2026-11-22),
         // L3 / final check J: HEVC medium -0.06 / -0.36, slower -0.24 / -0.01;
@@ -1167,6 +1190,7 @@ impl AnalysisParams {
             // Frame-dependent: set per frame by `with_motion_shifts`.
             zero_gate_shift: None,
             window_exit_shift: None,
+            gate_net: nc_analysis::gate_net::GateNetConfig::default(),
         }
         .clamped()
     }
@@ -1189,6 +1213,26 @@ impl AnalysisParams {
         ]
         .iter()
         .any(|&term| term != 0.0)
+            || self.zero_gate_network().is_some()
+    }
+
+    /// The zero-gate network's terms (`analysis.zero_gate_net_*`), `None`
+    /// while all are 0.
+    #[must_use]
+    pub fn zero_gate_network(&self) -> Option<nc_analysis::gate_net::ZeroGateNetwork> {
+        nc_analysis::gate_net::ZeroGateNetwork::new(
+            self.zero_gate_net_weight,
+            [
+                self.zero_gate_net_h0,
+                self.zero_gate_net_h1,
+                self.zero_gate_net_h2,
+                self.zero_gate_net_h3,
+                self.zero_gate_net_h4,
+                self.zero_gate_net_h5,
+                self.zero_gate_net_h6,
+                self.zero_gate_net_h7,
+            ],
+        )
     }
 
     /// `search` with the motion exits' linear shifts of a frame: its
@@ -1224,6 +1268,8 @@ impl AnalysisParams {
             ),
             [self.window_exit_shift_noise],
         );
+        search.gate_net.network = self.zero_gate_network();
+        search.gate_net.frame = nc_analysis::gate_net::GateFrame { lambda, nonbase };
     }
 }
 

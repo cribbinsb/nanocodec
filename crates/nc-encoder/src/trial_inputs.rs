@@ -17,24 +17,12 @@
 //! features: the label dump records its bytes and training reads them, so
 //! a trained model sees in the encoder exactly what it saw in training.
 
+pub(crate) use nc_analysis::net_inputs::{INPUT_MAX, input, log2_steps};
+
 use crate::split_selector::SplitEvidence;
 
 /// Inputs per node.
 pub(crate) const TRIAL_INPUT_COUNT: usize = 11;
-/// The largest input value: the network's activation range (clipped `ReLU`
-/// in seven bits, so a u8 x i8 pair sum stays inside sixteen bits).
-pub(crate) const INPUT_MAX: i32 = 127;
-
-/// Steps per octave of [`log2_steps`].
-const STEPS_PER_OCTAVE: i32 = 16;
-/// Fraction bits of the fixed-point value [`log2_steps`] takes the log of.
-const FIXED_BITS: u32 = 16;
-/// Mantissa bits [`log2_steps`] resolves below the leading one.
-const MANTISSA_BITS: u32 = 4;
-/// `round(16 * log2(1 + m / 16))` for the four bits `m` below the leading one.
-const MANTISSA_STEPS: [u8; 1 << MANTISSA_BITS] =
-    [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15];
-
 /// Smallest node log2 size the inputs distinguish (8x8).
 pub(crate) const MIN_LOG2: i32 = 3;
 /// Input steps per level of node size.
@@ -53,25 +41,6 @@ const SAD_RATIO_SCALE: i32 = 3;
 /// Regularises variance ratios of near-flat residuals (per sample), as the
 /// split selector's.
 const VARIANCE_FLOOR: f32 = 1e-3;
-
-/// `16 * log2(x)` to the nearest step or so, for `x` in `[2^-16, 2^47]`
-/// (clamped outside; 0 and NaN read as the smallest value). Integer after
-/// one exact scaling, so it is the same on every platform.
-pub(crate) fn log2_steps(x: f32) -> i32 {
-    let fixed = ((f64::from(x) * f64::from(1u32 << FIXED_BITS)) as u64).max(1);
-    let exponent = fixed.ilog2();
-    let mantissa = if exponent >= MANTISSA_BITS {
-        fixed >> (exponent - MANTISSA_BITS)
-    } else {
-        fixed << (MANTISSA_BITS - exponent)
-    } & ((1 << MANTISSA_BITS) - 1);
-    STEPS_PER_OCTAVE * (exponent as i32 - FIXED_BITS as i32)
-        + i32::from(MANTISSA_STEPS[mantissa as usize])
-}
-
-pub(crate) fn input(value: i32) -> u8 {
-    value.clamp(0, INPUT_MAX) as u8
-}
 
 /// The value network's inputs at one node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -132,31 +101,6 @@ mod tests {
     use nc_dsp::Variance;
 
     use super::*;
-
-    #[test]
-    fn log2_steps_matches_the_logarithm() {
-        for &x in &[1.0f32, 1.5, 2.0, 3.0, 10.0, 0.25, 0.001, 12345.0, 1e6] {
-            let exact = 16.0 * x.log2();
-            assert!(
-                (log2_steps(x) as f32 - exact).abs() <= 1.5,
-                "{x}: {} vs {exact}",
-                log2_steps(x)
-            );
-        }
-        assert_eq!(log2_steps(1.0), 0);
-        assert_eq!(log2_steps(2.0), STEPS_PER_OCTAVE);
-        assert_eq!(log2_steps(0.0), log2_steps(f32::NAN));
-    }
-
-    #[test]
-    fn log2_steps_never_decreases() {
-        let mut last = i32::MIN;
-        for i in 1..4000u32 {
-            let steps = log2_steps(i as f32 / 64.0);
-            assert!(steps >= last);
-            last = steps;
-        }
-    }
 
     #[test]
     fn inputs_stay_in_range_and_follow_the_evidence() {
