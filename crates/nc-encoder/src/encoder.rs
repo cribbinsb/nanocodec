@@ -2330,6 +2330,10 @@ impl<B: CodecBackend> Encoder<B> {
     /// walk, or a picture-owning backend's own pipeline), writing its
     /// reconstruction into `pictures.recon`; returns the unit, not yet
     /// committed (`CodecBackend::commit_frame`).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the frame walk owns per-superblock planning"
+    )]
     fn code_picture(
         &mut self,
         plan: &FramePlan,
@@ -2408,7 +2412,11 @@ impl<B: CodecBackend> Encoder<B> {
                     _ if self.random.is_some() => None,
                     Some(frame) if splittable => {
                         let planner = planner(frame.motion, frame.pre);
-                        let partition = planner.plan(sb);
+                        let record_margins = planner_params.rd_split >= 0.5
+                            && planner_params.rd_split_margin > 0.0
+                            && self.rd_split_applies()
+                            && !self.replays_partitions();
+                        let partition = planner.plan(sb, record_margins);
                         self.plan_margins = planner.take_margins();
                         record_depth_evidence(
                             &planner,

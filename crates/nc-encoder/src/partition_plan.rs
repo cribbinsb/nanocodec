@@ -469,9 +469,11 @@ fn any_pair_apart(vectors: &[Mv], samples: f32) -> bool {
 }
 
 impl<B: CodecBackend> Planner<'_, B> {
-    /// Plan the superblock `sb`.
-    pub fn plan(&self, sb: Block) -> Partition {
-        *self.margins.borrow_mut() = Some(NodeMargins::new(&sb, self.record_inputs));
+    /// Plan the superblock `sb`. Keep margins for a search that reads them
+    /// and keep the full evidence for a label dump.
+    pub fn plan(&self, sb: Block, record_margins: bool) -> Partition {
+        *self.margins.borrow_mut() = (record_margins || self.record_inputs)
+            .then(|| NodeMargins::new(&sb, self.record_inputs));
         let limits = self.limits(&sb);
         self.plan_node(sb, limits, Known::NONE).1
     }
@@ -1347,7 +1349,7 @@ mod tests {
             margins: RefCell::default(),
             record_inputs: false,
         };
-        planner.plan(Block::square(0, 0, 5))
+        planner.plan(Block::square(0, 0, 5), false)
     }
 
     #[test]
