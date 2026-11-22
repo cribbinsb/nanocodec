@@ -260,28 +260,6 @@ fn scan(tx: TxSize) -> &'static [u16] {
     }
 }
 
-/// libaom `av1_nz_map_ctx_offset[tx_size]`: the 2-D `coeff_base` context
-/// offset by coefficient. libaom shares tables between sizes: the 2:1
-/// rectangles with a 4- or 8-sample height read the table of the 4:1
-/// rectangle twice their width (its leading coefficients are the same
-/// layout), and the 64-sample rectangles have their own.
-fn nz_map_ctx_offset(tx: TxSize) -> &'static [u8] {
-    match (tx.width_log2(), tx.height_log2()) {
-        (2, 2) => &NZ_MAP_CTX_OFFSET_4X4,
-        (3, 3) => &NZ_MAP_CTX_OFFSET_8X8,
-        (4, 4) => &NZ_MAP_CTX_OFFSET_16X16,
-        (2, 3) => &NZ_MAP_CTX_OFFSET_4X8,
-        (3, 2) => &NZ_MAP_CTX_OFFSET_16X4,
-        (3, 4) => &NZ_MAP_CTX_OFFSET_8X16,
-        (4, 3) => &NZ_MAP_CTX_OFFSET_32X8,
-        (4, 5) => &NZ_MAP_CTX_OFFSET_16X32,
-        (5, 4) => &NZ_MAP_CTX_OFFSET_32X16,
-        (5, 6) => &NZ_MAP_CTX_OFFSET_32X64,
-        (6, 5) => &NZ_MAP_CTX_OFFSET_64X32,
-        _ => &NZ_MAP_CTX_OFFSET_32X32,
-    }
-}
-
 /// Scan order (coefficient index for each scan position). 64x64 transforms
 /// code their top-left 32x32 with the 32x32 scan and contexts.
 #[must_use]
@@ -491,6 +469,7 @@ struct ScanWalk<const AREA: usize> {
     pos: [u16; AREA],
     at: [u16; AREA],
     nz_offset: [u8; AREA],
+    trellis: [trellis::Position; AREA],
 }
 
 impl<const AREA: usize> ScanWalk<AREA> {
@@ -510,6 +489,7 @@ impl<const AREA: usize> ScanWalk<AREA> {
             pos: [0; AREA],
             at: [0; AREA],
             nz_offset: [0; AREA],
+            trellis: [trellis::Position::DC; AREA],
         };
         let mut c = 0;
         while c < AREA {
@@ -518,6 +498,7 @@ impl<const AREA: usize> ScanWalk<AREA> {
             // The column times the map stride plus the row.
             walk.at[c] = (pos + (pos >> log2) * (stride - height)) as u16;
             walk.nz_offset[c] = offsets[pos];
+            walk.trellis[c] = trellis::Position::new(c, AREA, pos, log2, offsets[pos]);
             c += 1;
         }
         walk
@@ -539,7 +520,7 @@ const WALK_16X16: ScanWalk<256> = ScanWalk::new(&DEFAULT_SCAN_16X16, &NZ_MAP_CTX
 const WALK_32X32: ScanWalk<1024> = ScanWalk::new(&DEFAULT_SCAN_32X32, &NZ_MAP_CTX_OFFSET_32X32);
 /// The rectangles' walks, for the largest map ([`FullLevelMap`]): they are
 /// coded far less often than squares, so one map type serves them all.
-/// The offset tables are [`nz_map_ctx_offset`]'s.
+/// Shorter rectangles use the matching prefix of the wider offset table.
 const fn rect_walk<const AREA: usize>(
     scan: &[u16; AREA],
     offsets: &[u8],
@@ -571,6 +552,25 @@ fn scan_steps(tx: TxSize, eob: usize) -> ScanSteps<'static> {
         (5, 4) => WALK_32X16.steps(eob),
         (5, 6) => WALK_32X64.steps(eob),
         (6, 5) => WALK_64X32.steps(eob),
+        _ => unreachable!("{tx:?}: 4:1 transforms are not coded"),
+    }
+}
+
+/// The scan positions with their prepared trellis context coordinates.
+fn trellis_positions(tx: TxSize) -> &'static [trellis::Position] {
+    match (tx.width_log2(), tx.height_log2()) {
+        (2, 2) => &WALK_4X4.trellis,
+        (3, 3) => &WALK_8X8.trellis,
+        (4, 4) => &WALK_16X16.trellis,
+        (5, 5) | (6, 6) => &WALK_32X32.trellis,
+        (2, 3) => &WALK_4X8.trellis,
+        (3, 2) => &WALK_8X4.trellis,
+        (3, 4) => &WALK_8X16.trellis,
+        (4, 3) => &WALK_16X8.trellis,
+        (4, 5) => &WALK_16X32.trellis,
+        (5, 4) => &WALK_32X16.trellis,
+        (5, 6) => &WALK_32X64.trellis,
+        (6, 5) => &WALK_64X32.trellis,
         _ => unreachable!("{tx:?}: 4:1 transforms are not coded"),
     }
 }
@@ -1001,7 +1001,7 @@ impl ResetCounters for CoeffCdfs {
 
 /// Context of `coeff_base_eob` from the scan position (libaom
 /// `get_lower_levels_ctx_eob`).
-fn base_eob_context(scan_idx: usize, area: usize) -> usize {
+const fn base_eob_context(scan_idx: usize, area: usize) -> usize {
     if scan_idx == 0 {
         0
     } else if scan_idx <= area / 8 {
