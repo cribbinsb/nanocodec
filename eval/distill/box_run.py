@@ -33,7 +33,7 @@ LEARNED = DATA / "worktrees/nn-lead/eval/learned"
 #: boxes'; 64 vCPU families with RAM for the samples, spilling to eu-west-1 / eu-central-1).
 SPOT_TYPES = ("r7i.16xlarge", "m7i.16xlarge", "c6a.16xlarge", "c7a.16xlarge")
 #: The on-demand fallback (approved for this study: up to $4/h, 1.5 h).
-ON_DEMAND_TYPE = "c7a.16xlarge"
+ON_DEMAND_TYPE = "m7i.16xlarge"
 RUNGS = {"hevc": "medium,fast,faster", "av1": "medium,fast,faster,veryfast"}
 REMOTE = "~/distill"
 SETUP = ("sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "
@@ -102,6 +102,8 @@ def main() -> None:
     p.add_argument("--budget", type=float, default=6.0)
     p.add_argument("--lifetime", type=int, default=90)
     p.add_argument("--threads", type=int, default=60, help="OMP threads across all fits")
+    p.add_argument("--on-demand", action="store_true",
+                   help="straight to on demand (spot was reclaimed twice on 2026-11-22)")
     args = p.parse_args()
     codecs = args.codecs.split(",")
     spot = SessionSpec(region=BUILD_BOX_REGION, instance_type=SPOT_TYPES[0],
@@ -115,6 +117,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="nanocodec-distill-") as tmp:
         stage(Path(tmp), codecs)  # before the box: a staging error costs nothing
         try:
+            if args.on_demand:
+                raise NoCapacity("on demand asked for")
             with Session(spot) as box:
                 run(box, Path(tmp), codecs, args)
         except NoCapacity:
