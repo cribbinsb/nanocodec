@@ -334,6 +334,12 @@ param_group! {
         /// inter blocks, 5 stops at 32x32.
         inter_min_log2: 4.0, [3.0, 5.0],
             "smallest planned inter block inside the frame (log2, rounded): lower splits finer at extra planning and mode-decision work",
+        /// Rows of screen text at a pitch that is not a multiple of 16 jump
+        /// by whole samples on different frames, so one 16x16 holds rows
+        /// with different motion (`partition_plan.rs` "Motion-gated floor").
+        /// 0 (off) by default.
+        inter_floor_motion_gate: 0.0, [0.0, 16.0],
+            "a block at the inter floor (`planner.inter_min_log2`) whose quadrants' motion-search vectors differ by at least this many whole samples may also be split one level below it (0: off): lower opens the floor more often, at more planning work",
         /// 2 vs fixed 16x16 (with `av1.keyframe_chroma_scaled`), AV1 TRAIN6
         /// 150f: PSNR-YUV/V1 BD −3.78%/−5.04%, every clip better on both;
         /// about +110–215M instructions per 720p key frame.

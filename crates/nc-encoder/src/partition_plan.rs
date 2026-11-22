@@ -28,6 +28,20 @@
 //! forces it (SVT disallows 8x8 from M10 up). `planner.inter_min_log2`
 //! moves that floor: 8x8 for a quality-first preset, 32x32 for a fast one.
 //!
+//! ## Motion-gated floor
+//!
+//! `planner.inter_floor_motion_gate` opens the floor one level where the
+//! motion search itself says a floor block holds parts that move apart:
+//! two of its quadrants' search vectors differ by at least that many whole
+//! samples. What it skips elsewhere: the planning and coding of blocks
+//! below the floor, as with the plain floor. Why that is safe: a block
+//! whose quadrants share a vector is predicted as well by one vector, so
+//! the split could only buy residual detail, which the floor already gives
+//! up. The case it serves: screen text whose row pitch is not a multiple
+//! of 16 (854x480 demo scene: 14.67 samples) jumps by 0 or 1 sample on
+//! different frames for different rows. Measured on that scene at QP 34:
+//! ledger idea `motion-gated-inter-floor`.
+//!
 //! ## Rate awareness
 //!
 //! SVT's variance treats each leaf's mean residual as free. Four children
@@ -402,6 +416,19 @@ pub(crate) fn motion_separates(
     })
 }
 
+/// Whether two of `vectors` differ by at least `samples` whole samples in
+/// some component.
+fn any_pair_apart(vectors: &[Mv], samples: f32) -> bool {
+    let threshold = (samples * MV_UNITS_PER_SAMPLE as f32).round() as i32;
+    vectors.iter().enumerate().any(|(i, u)| {
+        vectors[i + 1..].iter().any(|v| {
+            let dx = (i32::from(u.x) - i32::from(v.x)).abs();
+            let dy = (i32::from(u.y) - i32::from(v.y)).abs();
+            dx.max(dy) >= threshold
+        })
+    })
+}
+
 impl<B: CodecBackend> Planner<'_, B> {
     /// Plan the superblock `sb`.
     pub fn plan(&self, sb: Block) -> Partition {
@@ -438,8 +465,10 @@ impl<B: CodecBackend> Planner<'_, B> {
     fn plan_node(&self, node: Block, limits: Limits, known: Known) -> (f32, Partition) {
         let inside = node.is_inside(self.width, self.height);
         let min_block = self.backend.min_block_log2();
-        let can_split =
-            node.log2_size() > min_block && (!inside || node.log2_size() > limits.min_log2);
+        let can_split = node.log2_size() > min_block
+            && (!inside
+                || node.log2_size() > limits.min_log2
+                || self.motion_opens_floor(&node, limits));
         let may_be_leaf = inside && node.log2_size() <= limits.max_log2;
         let lambda = self.backend.lambda() * self.params.lambda_scale;
 
@@ -554,6 +583,22 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// partition bits on still nodes where at least one quarter then codes
     /// nothing; nodes that pass whole or fail in every quarter are planned
     /// as before.
+    /// Whether `node`, at the frame's inter floor, may be split once more:
+    /// two of its quadrants' motion-search vectors differ by at least
+    /// `planner.inter_floor_motion_gate` whole samples (module docs,
+    /// "Motion-gated floor"). Never below a floor that depth removal raised.
+    fn motion_opens_floor(&self, node: &Block, limits: Limits) -> bool {
+        let gate = self.params.inter_floor_motion_gate;
+        let floor = self.params.inter_min_log2.round() as u8;
+        if gate <= 0.0 || node.log2_size() != floor || limits.min_log2 != floor {
+            return false;
+        }
+        let vectors = node
+            .quadrants()
+            .map(|quadrant| search_vector::<B>(self.motion, &quadrant));
+        any_pair_apart(&vectors, gate)
+    }
+
     fn noise_quarters_disagree(&self, node: &Block) -> bool {
         let Some(noise) = self.noise else {
             return false;
@@ -1317,6 +1362,20 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_floor_opens_only_for_quadrants_a_sample_apart() {
+        let unit = MV_UNITS_PER_SAMPLE as i16;
+        let still = [Mv::ZERO; 4];
+        let mut jumped = still;
+        jumped[3] = Mv { x: 0, y: unit };
+        assert!(!any_pair_apart(&still, 1.0));
+        assert!(any_pair_apart(&jumped, 1.0));
+        assert!(!any_pair_apart(&jumped, 2.0));
+        // A sub-sample disagreement does not open a whole-sample gate.
+        jumped[3] = Mv { x: unit / 2, y: 0 };
+        assert!(!any_pair_apart(&jumped, 1.0));
     }
 
     #[test]
