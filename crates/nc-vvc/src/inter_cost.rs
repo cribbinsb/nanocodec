@@ -24,14 +24,15 @@ pub(crate) struct Scratch {
 
 /// Luma reconstruction squared error and coefficient bits of CU `cu`
 /// predicted from `reference` at `mv` (quarter samples). `contexts` adapt
-/// as the units are priced: pass a copy. A cached prediction may be
-/// supplied when the engine already made it at this vector and reference.
+/// within the trial. Copy them only if a unit has coded coefficients.
+/// A cached prediction may be supplied when the engine already made it
+/// at this vector and reference.
 pub(crate) fn luma_cost(
     dsp: &Dsp,
     source: &Picture,
     reference: &Picture,
     (cu, mv, cached): (&Block, Mv, Option<&[u8]>),
-    contexts: &mut CoeffContexts,
+    contexts: &CoeffContexts,
     (quant, max_tb_log2): (recon::Quant, u8),
     scratch: &mut Scratch,
 ) -> (u64, f32) {
@@ -75,7 +76,7 @@ pub(crate) fn residual_cost(
     source: &Picture,
     cu: &Block,
     prediction: &[u8],
-    contexts: &mut CoeffContexts,
+    contexts: &CoeffContexts,
     (quant, max_tb_log2): (recon::Quant, u8),
     scratch: &mut Scratch,
 ) -> (u64, f32) {
@@ -95,11 +96,12 @@ fn cost(
     source: &Picture,
     cu: &Block,
     prediction: &[u8],
-    contexts: &mut CoeffContexts,
+    contexts: &CoeffContexts,
     (quant, max_tb_log2): (recon::Quant, u8),
     (reconstructed, scratch): (&mut Vec<u8>, &mut recon::QuantScratch),
 ) -> (u64, f32) {
     let mut bits = BitCost::default();
+    let mut trial_contexts = None;
     let mut sse = 0;
     let (w, h) = (cu.width(), cu.height());
     let prediction = PlaneView::new(prediction, w, w, h).expect("prediction covers the CU");
@@ -117,7 +119,14 @@ fn cost(
         let recon = if levels.is_empty() {
             prediction
         } else {
-            emit_rect(&mut bits, contexts, dsp, levels, (tw, th), 0);
+            emit_rect(
+                &mut bits,
+                trial_contexts.get_or_insert_with(|| contexts.clone()),
+                dsp,
+                levels,
+                (tw, th),
+                0,
+            );
             reconstructed.clear();
             for row in 0..th {
                 reconstructed.extend_from_slice(prediction.row(row));

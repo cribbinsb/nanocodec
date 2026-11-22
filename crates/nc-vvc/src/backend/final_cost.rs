@@ -108,7 +108,6 @@ impl VvcBackend {
         candidate: FinalCandidate,
     ) -> Option<f32> {
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
-        let mut contexts = self.contexts.coeff.clone();
         let mut scratch = self.planning_scratch.borrow_mut();
         let max_tb = self.tools.max_tb_log2();
         let (sse, coefficient_bits, mode_bits) = match candidate {
@@ -122,7 +121,7 @@ impl VvcBackend {
                     source,
                     reference,
                     (block, mv, cached),
-                    &mut contexts,
+                    &self.contexts.coeff,
                     (quant, max_tb),
                     &mut scratch,
                 );
@@ -138,7 +137,7 @@ impl VvcBackend {
                     source,
                     block,
                     &self.final_screen.modes[self.final_screen.best],
-                    &mut contexts,
+                    &self.contexts.coeff,
                     (quant, max_tb),
                     &mut scratch,
                 );

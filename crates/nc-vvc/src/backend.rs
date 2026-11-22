@@ -1177,13 +1177,12 @@ impl CodecBackend for VvcBackend {
         mv: Mv,
     ) -> Option<f32> {
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
-        let mut contexts = self.contexts.coeff.clone();
         let (sse, coefficient_bits) = crate::inter_cost::luma_cost(
             &self.dsp,
             source,
             reference,
             (block, mv, None),
-            &mut contexts,
+            &self.contexts.coeff,
             (quant, self.tools.max_tb_log2()),
             &mut self.planning_scratch.borrow_mut(),
         );
