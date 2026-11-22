@@ -58,7 +58,25 @@ Effort (CPU) on keys:
 | `effort.key_regular_fraction` (share of key superblocks at regular effort) | `effort_class.rs` 285 | no | `effort.key_regular_fraction_ln_interval` (new): + w·ln within 0..1, while below 1 |
 | `decision.intra_stage_keep` / `_band`, `planner.intra_plan` | `intra_stage.rs`, planner | no | not built: ranking cuts below the leaf search; queued |
 | `quant.trellis_key`, `quant.rd_trim_key` | `trellis.rs` 60, `rate_trim.rs` 76 | no | binary, per rung, screened at both shares |
-| Codec key tools: H.264 `intra8x8` (1: keys), `intra8x8_rd_candidates`, `trellis_i8x8`; HEVC `key_intra_coarse`; VVC `trellis_key_lambda_scale`, `dep_quant_key_scale`; AV1 `keyframe_*` (tx-type search, intra RD candidates, directional, angle deltas, filter intra, CfL, flat gate, model candidates), `key_rect_partitions`; AV2 `key_rounding_q7`, `key_plan_chroma` | each backend's param group | no | not built: codec-local; the continuous ones (AV1 `keyframe_flat_gate`, `keyframe_intra_rd_candidates`, VVC `trellis_key_lambda_scale`) could read the same feature through a `CodecBackend` input; queued |
+| Codec key tools: H.264 `intra8x8` (1: keys), `intra8x8_rd_candidates`, `trellis_i8x8`; HEVC `key_intra_coarse`; VVC `trellis_key_lambda_scale`, `dep_quant_key_scale`; AV1 `keyframe_*` (tx-type search, intra RD candidates, directional, angle deltas, filter intra, CfL, flat gate, model candidates), `key_rect_partitions`; AV2 `key_rounding_q7`, `key_plan_chroma` | each backend's param group | no | through the shared effort overlay (below); no per-codec term |
+
+**Codec-local key tools follow the distance through the effort overlay.** A key frame's light
+superblocks take the `light.*` settings (`effort_class.rs`), and the share of key superblocks kept
+regular is `effort.key_regular_fraction` with its distance term
+(`effort.key_regular_fraction_ln_interval`). Any backend parameter in the codec's
+`CodecBackend::SUPERBLOCK_PARAMS` can be given a light value, so its key search is spent on fewer
+superblocks of short-GOP keys and more of long-GOP keys with no codec-specific distance code:
+AV1 `keyframe_cfl`, `keyframe_intra_modes`, `keyframe_directional`, `keyframe_angle_deltas`,
+`keyframe_directions`, `keyframe_intra_rd_candidates`, `keyframe_satd_modes`,
+`keyframe_model_candidates`, `keyframe_flat_gate`, `keyframe_flat_gate_size_scale`,
+`keyframe_rank_max_log2`; HEVC `intra_nxn`, `quant.trellis`; and the engine's `decision.*` /
+`planner.*` key searches in every codec. Not reachable that way (frame-level only, so per-superblock
+switching would have to be added in the backend first): H.264 `intra8x8` / `intra8x8_rd_candidates`
+/ `trellis_i8x8` (no SUPERBLOCK_PARAMS), HEVC `key_intra_coarse`, VVC `trellis_key_lambda_scale`
+/ `dep_quant_key_scale`, AV1 `keyframe_tx_type_search` / `key_rect_partitions` /
+`keyframe_mode_tx_type`, VP9 and AV2 (no SUPERBLOCK_PARAMS); `quant.trellis_key` and
+`quant.rd_trim_key` are frame-level switches. A tuning space reaches the first group with
+`light.<param>` values plus `effort.key_regular_fraction` below 1 and its distance weight.
 
 **Rate control at 150 against 300 frames.** By the code, the key's budget and caps do not
 follow the distance past 5 s: the repay phase is F = min(period, `rate.key_repay_seconds`) frames
