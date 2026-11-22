@@ -4,7 +4,7 @@
 In headless Chromium, each scene in SCENES is drawn at 1280x720 for TICKS source
 ticks, twice: the two drawings must be byte-identical (an exact source), each
 scene's frames must differ from every other scene's as a set, and a moving scene's from
-tick to tick. A drawing must take under MAX_DRAW_MS (the page draws one per tick).
+tick to tick. A drawing must take under MAX_DRAW_MS once the scene is set up (the page draws one per tick).
 Then the page opened with `?views=live&scene=ID` runs on that scene (the source
 line names it), the scene picker switches to another, and the debug report names
 the scene and its parameters.
@@ -22,8 +22,9 @@ from playwright.sync_api import sync_playwright
 
 WEB = Path(__file__).resolve().parents[1]
 TICKS = (0, 1, 45, 121, 240)
-# A 30 Hz page draws at most one scene per tick (33 ms); headless software canvas, generous.
-MAX_DRAW_MS = 120
+# A 30 Hz page draws one scene per tick (33 ms) beside the codecs: a scene draws in a few
+# ms at 720p (headless, the second pass, after a scene's one-off set-up).
+MAX_DRAW_MS = 12
 LINKED, PICKED = 'zone-plate', 'cuts-fades'
 DRAW = '''async ticks => {
   const { SCENES, drawScene } = await import('./scene.js');
@@ -37,7 +38,7 @@ DRAW = '''async ticks => {
     for (const pass of ['first', 'second']) for (const tick of ticks) {
       const start = performance.now();
       drawScene(ctx, 1280, 720, tick / 30, id);
-      out[id].ms = Math.max(out[id].ms, performance.now() - start);
+      if (pass === 'second') out[id].ms = Math.max(out[id].ms, performance.now() - start);
       out[id][pass].push(await digest());
     }
   }

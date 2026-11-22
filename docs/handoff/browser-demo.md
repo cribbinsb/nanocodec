@@ -125,7 +125,9 @@ movers, still scene with one mover; each option's tooltip says what it stresses.
 report's source names the scene and its constants (`scene`, `sceneParams`); a browser-drawn
 scene is still not replayed natively (canvas output is the browser's). Test:
 `web/tests/test-scenes.py` (two drawings of each tick byte-identical, scenes distinct, a draw
-under 120 ms at 720p, link, picker, report).
+under 12 ms at 720p once set up, link, picker, report). Version 2 of the zone plate (separable
+row/column cos tables) and of the noise scene (one 32-bit hash per pixel over a cached background)
+took them from 31 / 33 ms to about 5 ms (headless, build box); `sceneParams.version` records it.
 
 ## Clip files heavy enough for their rates (2026-11-22, demo-keys)
 
