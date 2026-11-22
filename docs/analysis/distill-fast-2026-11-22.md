@@ -122,3 +122,57 @@ and VVC, and AV1 veryfast, the searched partitions are finer and cost 6-33 % mor
 a fifth to a tenth of the search. The J and the cycles come from different clips (L1 draw and
 the four quick clips): the J column is the arm's, and equals the replay's only where the
 streams are identical.
+
+## 2. The model: a distilled zero-trial flip
+
+Data: nn dataset v0, the fast rungs' ungated search twins (`planner.rd_split=1`, gates off; AV1
+medium / fast / faster / veryfast, HEVC medium / fast / faster, CBR and qp-high), every node the
+planner weighed both ways on inter frames (AV1 14.7 M, HEVC 12.4 M). Label: the J the other
+choice of leaf or quad split saves, per sample over λ. Split: whole source groups
+(`nceval.nndata.split`, seed `nn-fast-1`; HEVC 957 / 164 clips). Score: the net share of the flip
+oracle's gain kept on the held-out side (flips made, losses included, over every right flip),
+at the threshold the training side chose. Scripts `eval/distill/features.py`, `models.py`,
+`deployable.py` (results in `eval/distill/trees/`, the box runs' JSON under
+`~/nanocodec-data/work/nn-fast/box*`).
+
+### 2.1 Best-model front (no cost limit)
+
+| model | HEVC (twin / plain context) | AV1 (twin / plain) |
+|---|---|---|
+| the planner's margin (rule) | 0.0 % | -0.1 % |
+| 11 trial bytes, MLP 32-8 | 8.4 / 8.6 % | 5.8 / 5.9 % |
+| boosted trees, every input | 15.5 / 14.3 % (fast 21.1, faster 8.0, medium 10.3) | 11.5 / 10.3 % (veryfast 21.7 / 23.0) |
+| wide MLP 512-256-128, every input | 14.0 / 12.2 % | 5.2 / 9.3 % |
+| CNN on the patches + every input | not known (a scoring bug, fixed after) | not known |
+
+Fit-side shares are 25-31 %: the gap is generalisation across source families. The worst class
+is texture everywhere (about 0 %). Twin against plain context (the neighbours' costs from the
+search twin's coding or the plain rung's) moves 1-2 points. The 11 trial bytes alone keep a
+third to a half of the best model's share.
+
+### 2.2 Closed loop: the deployable tree
+
+`planner.flip_tree` (default off; `crates/nc-encoder/src/flip_guide.rs`, generated
+`flip_trees.rs`): one depth-8 tree per rung on the planner's own inputs (the trial bytes, the
+node's position in its superblock, λ), at most eight compares per weighed node. Offline
+(plain context, the rung's rows only): HEVC fast 11.3 % (boosted trees on these inputs 14.5 %,
+on every input 20.2 %), AV1 veryfast 12.0 % (17.9 %, 26.4 %).
+
+In the encoder (`nceval.fixedqp ab --level quick`, draw 2026-11-22, against the rung as
+shipped; J positive is worse):
+
+| rung | flips | J | PSNR / VMAF / MS-SSIM |
+|---|---|---|---|
+| HEVC fast | both | +1.7 % [+1.3, +2.1] | +0.9 / +1.0 / +1.9 |
+| HEVC fast | merges only (planned split coded as its leaf) | +2.1 % [+1.7, +2.4] | +1.3 / +1.6 / +2.2 |
+| HEVC fast | splits only (planned leaf split) | -0.2 % [-0.3, -0.0] | -0.2 / -0.3 / -0.1 |
+| AV1 veryfast | both | +0.2 % [-0.2, +0.6] | -0.2 / +0.1 / +0.4 |
+
+Cycles (`aws_cpu_ab`, four quick clips, CBR 600): HEVC fast +1.5 % Graviton4, -2.0 % Zen 5;
+AV1 veryfast +1.9 % / +2.8 %. The guide's own cost (evidence computed, no flip): HEVC +0.45 /
++0.57 % instructions, AV1 0.0 %.
+
+**The offline share does not carry into the encoder.** The merges, whose label is the planner's
+own leaf, lose; the splits gain a sliver. Why the closed loop disagrees with the labels is not
+known yet. This is the fifth offline lead of the day that did not carry (with nn-lead's value
+gate at the slow rungs); the learned fast-end line stops here (coordinator, 2026-11-22).
