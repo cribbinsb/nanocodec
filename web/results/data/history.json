@@ -5991,6 +5991,570 @@
      "speed_factor": 1.183
     }
    }
+  },
+  {
+   "date": "2026-11-22",
+   "commit": "3e45b52fe",
+   "values": {
+    "h264@slower": {
+     "j": -29.52,
+     "iqr": [
+      -40.35,
+      -23.17
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 109.82
+    },
+    "h264@slow": {
+     "j": -29.75,
+     "iqr": [
+      -40.24,
+      -24.68
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 147.85
+    },
+    "h264": {
+     "j": -28.03,
+     "iqr": [
+      -38.96,
+      -22.87
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 188.8
+    },
+    "h264@fast": {
+     "j": -21.46,
+     "iqr": [
+      -34.45,
+      -13.01
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 275.2
+    },
+    "h264@faster": {
+     "j": -18.78,
+     "iqr": [
+      -34.07,
+      -8.71
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 351.89
+    },
+    "h264@veryfast": {
+     "j": -15.9,
+     "iqr": [
+      -29.15,
+      -2.12
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 455.97
+    },
+    "hevc@veryslow": {
+     "j": -53.18,
+     "iqr": [
+      -59.41,
+      -48.71
+     ],
+     "clips_scored": 28,
+     "chained": 1,
+     "flagged": false,
+     "fps_x86": 36.5
+    },
+    "hevc@slower": {
+     "j": -50.31,
+     "iqr": [
+      -58.11,
+      -43.44
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 68.54
+    },
+    "hevc@slow": {
+     "j": -49.57,
+     "iqr": [
+      -57.36,
+      -43.44
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 123.14
+    },
+    "hevc": {
+     "j": -47.22,
+     "iqr": [
+      -56.17,
+      -41.85
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 165.13
+    },
+    "hevc@fast": {
+     "j": -41.34,
+     "iqr": [
+      -49.7,
+      -33.15
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 289.05
+    },
+    "hevc@faster": {
+     "j": -35.54,
+     "iqr": [
+      -46.66,
+      -25.41
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 376.39
+    },
+    "av1@slower": {
+     "j": -48.43,
+     "iqr": [
+      -53.97,
+      -42.11
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 59.03
+    },
+    "av1@slow": {
+     "j": -47.06,
+     "iqr": [
+      -53.1,
+      -41.38
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 106.73
+    },
+    "av1": {
+     "j": -44.59,
+     "iqr": [
+      -51.56,
+      -36.02
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 164.72
+    },
+    "av1@fast": {
+     "j": -41.35,
+     "iqr": [
+      -49.74,
+      -34.24
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 247.25
+    },
+    "av1@faster": {
+     "j": -40.68,
+     "iqr": [
+      -49.48,
+      -30.23
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 300.23
+    },
+    "av1@veryfast": {
+     "j": -35.61,
+     "iqr": [
+      -49.94,
+      -24.01
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 388.57
+    },
+    "vp9@slower": {
+     "j": -47.97,
+     "iqr": [
+      -55.35,
+      -41.56
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 41.4
+    },
+    "vp9@slow": {
+     "j": -46.35,
+     "iqr": [
+      -54.3,
+      -40.64
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 86.84
+    },
+    "vp9": {
+     "j": -43.92,
+     "iqr": [
+      -52.86,
+      -36.85
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 138.95
+    },
+    "vp9@fast": {
+     "j": -39.07,
+     "iqr": [
+      -49.89,
+      -31.15
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 240.07
+    },
+    "vp9@faster": {
+     "j": -37.36,
+     "iqr": [
+      -49.7,
+      -26.42
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 309.42
+    },
+    "vp9@veryfast": {
+     "j": -31.46,
+     "iqr": [
+      -43.28,
+      -22.26
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 393.71
+    },
+    "av2@slower": {
+     "j": -52.67,
+     "iqr": [
+      -58.41,
+      -44.31
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 25.97
+    },
+    "av2@slow": {
+     "j": -49.79,
+     "iqr": [
+      -57.02,
+      -41.76
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 112.92
+    },
+    "av2": {
+     "j": -48.84,
+     "iqr": [
+      -56.24,
+      -40.0
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 139.56
+    },
+    "av2@fast": {
+     "j": -46.66,
+     "iqr": [
+      -55.36,
+      -37.96
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 178.99
+    },
+    "av2@faster": {
+     "j": -43.19,
+     "iqr": [
+      -53.82,
+      -34.62
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 269.35
+    },
+    "vvc@veryslow": {
+     "j": -55.86,
+     "iqr": [
+      -62.12,
+      -50.8
+     ],
+     "clips_scored": 28,
+     "chained": 1,
+     "flagged": false,
+     "fps_x86": 29.04
+    },
+    "vvc@slower": {
+     "j": -54.62,
+     "iqr": [
+      -61.35,
+      -48.98
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 49.49
+    },
+    "vvc@slow": {
+     "j": -53.4,
+     "iqr": [
+      -60.84,
+      -47.21
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 79.32
+    },
+    "vvc": {
+     "j": -51.82,
+     "iqr": [
+      -59.46,
+      -45.2
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 103.98
+    },
+    "vvc@fast": {
+     "j": -47.12,
+     "iqr": [
+      -55.86,
+      -39.57
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 174.29
+    },
+    "vvc@faster": {
+     "j": -44.79,
+     "iqr": [
+      -54.31,
+      -36.16
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 218.75
+    }
+   },
+   "caption": [
+    "Key frames: the RD partition search behind the 1.1 gate and finer periodic keys on the medium rungs of AV1, HEVC, VVC, VP9 and AV2 (L3 J -0.33 to -0.37 %), the key trellis (AV1 medium -0.51 %) and key RD searches on the slower rungs (VVC veryslow -1.27 %, AV2 slower -1.31 %); one buffer is a hard rate bound by default.",
+    "H.264: DC-aware inter vector ranking on fast to slower (L3 J -0.11 to -1.52 %); AV1: the inter-chroma skip's zero-residual veto (Default L3 -0.46 %, Slow -0.70 %); noise-relative zero-vector gates by default; at fixed QP only (not this chart), a period-8 QP cadence for AV1, VP9 and AV2 medium to slower (-0.65 to -1.84 %)."
+   ],
+   "activity": {
+    "since": "2026-11-22",
+    "commits": 232,
+    "lines": {
+     "rust": [
+      15747,
+      3360
+     ],
+     "eval_tools": [
+      13244,
+      851
+     ],
+     "docs": [
+      6454,
+      119
+     ],
+     "other": [
+      4362,
+      304
+     ]
+    },
+    "agents": {
+     "Claude": 180,
+     "unmarked": 52
+    },
+    "rust_lines_total": 536570
+   },
+   "frontier": [
+    "vvc@veryslow",
+    "vvc@slower",
+    "vvc@slow",
+    "vvc",
+    "av2@slow",
+    "hevc@slow",
+    "av2",
+    "hevc",
+    "vvc@fast",
+    "av2@fast",
+    "vvc@faster",
+    "av2@faster",
+    "hevc@fast",
+    "av1@faster",
+    "vp9@faster",
+    "av1@veryfast",
+    "vp9@veryfast",
+    "h264@veryfast"
+   ],
+   "front_vs_base": {
+    "base": "2026-11-09",
+    "j_points": -12.06,
+    "speed_factor": 1.578
+   },
+   "front_vs_previous": {
+    "base": "2026-11-21",
+    "j_points": 0.99,
+    "speed_factor": 0.925
+   },
+   "codec_fronts": {
+    "h264": [
+     "h264@slow",
+     "h264",
+     "h264@fast",
+     "h264@faster",
+     "h264@veryfast"
+    ],
+    "hevc": [
+     "hevc@veryslow",
+     "hevc@slower",
+     "hevc@slow",
+     "hevc",
+     "hevc@fast",
+     "hevc@faster"
+    ],
+    "vvc": [
+     "vvc@veryslow",
+     "vvc@slower",
+     "vvc@slow",
+     "vvc",
+     "vvc@fast",
+     "vvc@faster"
+    ],
+    "av1": [
+     "av1@slower",
+     "av1@slow",
+     "av1",
+     "av1@fast",
+     "av1@faster",
+     "av1@veryfast"
+    ],
+    "vp9": [
+     "vp9@slower",
+     "vp9@slow",
+     "vp9",
+     "vp9@fast",
+     "vp9@faster",
+     "vp9@veryfast"
+    ],
+    "av2": [
+     "av2@slower",
+     "av2@slow",
+     "av2",
+     "av2@fast",
+     "av2@faster"
+    ]
+   },
+   "codec_vs_base": {
+    "h264": {
+     "base": "2026-11-09",
+     "j_points": -9.22,
+     "speed_factor": null
+    },
+    "hevc": {
+     "base": "2026-11-08",
+     "j_points": -11.57,
+     "speed_factor": null
+    },
+    "vvc": {
+     "base": "2026-11-10",
+     "j_points": -6.72,
+     "speed_factor": 2.005
+    },
+    "av1": {
+     "base": "2026-11-08",
+     "j_points": -10.98,
+     "speed_factor": null
+    },
+    "vp9": {
+     "base": "2026-11-09",
+     "j_points": -7.82,
+     "speed_factor": 2.354
+    },
+    "av2": {
+     "base": "2026-11-10",
+     "j_points": -7.9,
+     "speed_factor": 2.299
+    }
+   },
+   "codec_vs_previous": {
+    "h264": {
+     "base": "2026-11-21",
+     "j_points": 0.3,
+     "speed_factor": 0.964
+    },
+    "hevc": {
+     "base": "2026-11-21",
+     "j_points": 0.61,
+     "speed_factor": 0.922
+    },
+    "vvc": {
+     "base": "2026-11-21",
+     "j_points": 0.12,
+     "speed_factor": 0.979
+    },
+    "av1": {
+     "base": "2026-11-21",
+     "j_points": 0.25,
+     "speed_factor": 0.955
+    },
+    "vp9": {
+     "base": "2026-11-21",
+     "j_points": 0.72,
+     "speed_factor": 0.912
+    },
+    "av2": {
+     "base": "2026-11-21",
+     "j_points": 0.21,
+     "speed_factor": 0.948
+    }
+   }
   }
  ],
  "rung_renames": 5

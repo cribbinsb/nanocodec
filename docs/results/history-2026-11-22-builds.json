@@ -1,0 +1,51 @@
+{
+ "base": "3e45b52f",
+ "families": {
+  "nanocodec-h264@slower": "3e45b52f",
+  "nanocodec-h264@slow": "3e45b52f",
+  "nanocodec-h264": "3e45b52f",
+  "nanocodec-h264@fast": "3e45b52f",
+  "nanocodec-h264@faster": "3e45b52f",
+  "nanocodec-h264@veryfast": "3e45b52f",
+  "nanocodec-hevc@veryslow": "3e45b52f",
+  "nanocodec-hevc@slower": "3e45b52f",
+  "nanocodec-hevc@slow": "3e45b52f",
+  "nanocodec-hevc": "3e45b52f",
+  "nanocodec-hevc@fast": "3e45b52f",
+  "nanocodec-hevc@faster": "3e45b52f",
+  "nanocodec-av1@slower": "3e45b52f",
+  "nanocodec-av1@slow": "3e45b52f",
+  "nanocodec-av1": "3e45b52f",
+  "nanocodec-av1@fast": "3e45b52f",
+  "nanocodec-av1@faster": "3e45b52f",
+  "nanocodec-av1@veryfast": "3e45b52f",
+  "nanocodec-vp9@slower": "3e45b52f",
+  "nanocodec-vp9@slow": "3e45b52f",
+  "nanocodec-vp9": "3e45b52f",
+  "nanocodec-vp9@fast": "3e45b52f",
+  "nanocodec-vp9@faster": "3e45b52f",
+  "nanocodec-vp9@veryfast": "3e45b52f",
+  "nanocodec-av2@slower": "3e45b52f",
+  "nanocodec-av2@slow": "3e45b52f",
+  "nanocodec-av2": "3e45b52f",
+  "nanocodec-av2@fast": "3e45b52f",
+  "nanocodec-av2@faster": "3e45b52f",
+  "nanocodec-vvc@veryslow": "3e45b52f",
+  "nanocodec-vvc@slower": "3e45b52f",
+  "nanocodec-vvc@slow": "3e45b52f",
+  "nanocodec-vvc": "3e45b52f",
+  "nanocodec-vvc@fast": "3e45b52f",
+  "nanocodec-vvc@faster": "3e45b52f"
+ },
+ "builds": {
+  "3e45b52f": "3e45b52f (integration head 2026-11-22, plain release)"
+ },
+ "tools": {
+  "x264": "0.165",
+  "x265": "4.2",
+  "svt": "v4.3.0",
+  "libvpx": "v1.16.0",
+  "libaom": "v3.15.3"
+ },
+ "timed_on": {}
+}
