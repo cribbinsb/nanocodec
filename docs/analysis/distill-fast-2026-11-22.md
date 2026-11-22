@@ -95,3 +95,27 @@ Open bug found on the way (ideas ledger
 `eval/distill/repro_inter_tx_split.sh`): `av1.inter_tx_split=1` on AV1 fast and veryfast at a
 starved 1080p CBR drives the planned level past the top quantizer (362 against 283) and
 undershoots the target by 18 %, the transform arm's +119 % J on one clip.
+
+Cycles of the replay against the plain rung (`tools/dev/aws_cpu_ab.py`, base and candidate the
+same build ab2bae287, the four quick clips, 150 f, CBR 600, 3 rounds), beside the arm's J
+(section 1.2) and the search's own cycles:
+
+| codec | rung | J of the partition arm | replay: Graviton4 / Zen 5 | the search: Graviton4 / Zen 5 |
+|---|---|---|---|---|
+| AV1 | medium | -3.0 | +1.3 / +0.3 | +57 / +62 |
+| AV1 | fast | -4.3 | +0.1 / -1.8 | +55 / +59 |
+| AV1 | faster | -6.8 | +2.1 / +2.3 | +61 / +69 |
+| AV1 | veryfast | -11.9 | +9.3 / +17.8 | +81 / +108 |
+| HEVC | medium | -7.8 | +6.7 / +10.4 | +78 / +101 |
+| HEVC | fast | -6.5 (replay not identical) | +10.8 / +15.2 | +90 / +120 |
+| HEVC | faster | -11.7 (replay not identical) | +19.8 / +33.0 | +105 / +147 |
+| VVC | medium | -8.0 | +7.5 / +12.6 | +72 / +91 |
+| VVC | fast | -9.6 | +5.5 / +10.1 | +73 / +95 |
+| VVC | faster | -9.6 | +9.2 / +14.3 | +91 / +113 |
+
+A perfect partition guide would give AV1 medium, fast and faster their partition arm's J for
+-2 to +2 % cycles: the search's partitions cost no more to code than the plan's there. On HEVC
+and VVC, and AV1 veryfast, the searched partitions are finer and cost 6-33 % more to code, still
+a fifth to a tenth of the search. The J and the cycles come from different clips (L1 draw and
+the four quick clips): the J column is the arm's, and equals the replay's only where the
+streams are identical.
