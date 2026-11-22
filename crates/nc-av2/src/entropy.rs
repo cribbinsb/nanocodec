@@ -921,34 +921,48 @@ impl<'a> Reader<'a> {
         result
     }
 
-    /// Fill the window below its valid bits with whole bytes. Past the
-    /// data the window's zero bits are the implicit padding, so it only
-    /// counts as full.
+    /// Load whole bytes below the current value. At the end of the tile
+    /// the zero-filled window is valid only through the permitted padding.
+    #[cold]
     #[inline(never)]
     fn refill(&mut self) {
         let mut shift = VALUE_SHIFT - 8 - self.bits;
-        while shift >= 0 {
-            let Some((&byte, rest)) = self.data.split_first() else {
-                shift = -8;
-                break;
-            };
-            self.data = rest;
-            self.window |= u64::from(byte) << shift;
-            shift -= 8;
+        if let Some(word) = self.data.first_chunk::<8>() {
+            let bytes = (shift / 8 + 1) as usize;
+            let bits = 8 * bytes as i32;
+            self.window |= (u64::from_be_bytes(*word) >> (WINDOW_BITS - bits)) << (shift & 7);
+            self.data = &self.data[bytes..];
+            shift -= bits;
+        } else {
+            while shift >= 0 {
+                let Some((&byte, rest)) = self.data.split_first() else {
+                    shift = -8;
+                    break;
+                };
+                self.data = rest;
+                self.window |= u64::from(byte) << shift;
+                shift -= 8;
+            }
         }
-        self.bits = VALUE_SHIFT - 8 - shift;
+        let buffered = VALUE_SHIFT - 8 - shift;
+        let remaining = self
+            .limit
+            .saturating_sub(self.consumed)
+            .min(VALUE_SHIFT as usize);
+        self.bits = buffered.min(remaining as i32);
     }
 
-    /// Shift `count` stream bits into the value.
+    /// Shift `count` stream bits into the value. A nonnegative window
+    /// counter guarantees this stays within the tile plus its padding.
     #[inline]
     fn shift_in(&mut self, count: u32) -> Result<()> {
         self.window <<= count;
         self.bits -= count as i32;
         self.consumed += count as usize;
-        if self.consumed > self.limit {
-            return Err(DecodeError::Truncated);
-        }
         if self.bits < 0 {
+            if self.consumed > self.limit {
+                return Err(DecodeError::Truncated);
+            }
             self.refill();
         }
         Ok(())
@@ -1011,13 +1025,37 @@ impl<'a> Reader<'a> {
         if bits > 32 {
             return Err(DecodeError::Malformed("AV2 bypass width exceeds 32"));
         }
+        // A longer bypass literal is long division by the unchanged
+        // range. As in the CABAC bypass engine, divide the current value
+        // followed by all the requested bits, then retain the remainder.
+        // Short literals use the inlined comparisons. The serial path
+        // also preserves how far a failed read consumes at tile end.
+        if bits >= 5 && self.consumed + bits as usize <= self.limit {
+            if self.bits < bits as i32 {
+                self.refill();
+            }
+            let dividend = self.window >> (VALUE_SHIFT - bits as i32);
+            let (value, remainder) = if bits <= u32::BITS - VALUE_BITS as u32 {
+                let dividend = dividend as u32;
+                let quotient = dividend / self.range;
+                (quotient, u64::from(dividend - quotient * self.range))
+            } else {
+                let range = u64::from(self.range);
+                let quotient = dividend / range;
+                (quotient as u32, dividend - quotient * range)
+            };
+            let lower = (1_u64 << VALUE_SHIFT) - 1;
+            self.window = (remainder << VALUE_SHIFT) | ((self.window << bits) & lower);
+            self.bits -= bits as i32;
+            self.consumed += bits as usize;
+            return Ok(value);
+        }
         let mut result = 0;
         for _ in 0..bits {
             self.shift_in(1)?;
             let bit = self.value() >= self.range;
-            if bit {
-                self.window -= u64::from(self.range) << VALUE_SHIFT;
-            }
+            let bound = u64::from(self.range) << VALUE_SHIFT;
+            self.window -= if bit { bound } else { 0 };
             result = (result << 1) | u32::from(bit);
         }
         Ok(result)
