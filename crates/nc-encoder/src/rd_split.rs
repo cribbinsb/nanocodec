@@ -118,6 +118,7 @@ use super::{Encoder, FrameInputs, FramePictures, search_vector};
 use crate::backend::CodecBackend;
 use crate::decision::{is_static, n_variance};
 use crate::depth_context::NodeContext;
+use crate::labels;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::{Partition, motion_separates};
@@ -602,11 +603,26 @@ impl<B: CodecBackend> Encoder<B> {
             };
         }
         let candidates = self.candidates(&node, planned, frame, rd);
-        if candidates.len == 1 {
+        // The label dump (`labels.rs`) also codes the candidates the
+        // preset's gates leave out; they are recorded, never chosen.
+        let extras = self
+            .labels
+            .is_some()
+            .then(|| self.ungated_extras(&node, planned, frame, rd, &candidates));
+        let full = extras.is_some();
+        let preset_count = candidates.len;
+        let count = preset_count + extras.as_ref().map_or(0, |e| e.len);
+        // Candidate `i` and whether the preset codes it (`false`: an extra).
+        let at = |i: usize| match &extras {
+            Some(extras) if i >= preset_count => (extras.list[i - preset_count], false),
+            _ => (candidates.list[i], true),
+        };
+        if count == 1 {
             self.backend.begin_node_pricing(&node, recon);
         } else {
             self.backend.begin_node_trial(&node, recon);
         }
+        let label = self.open_node_label(&node, planned, candidates.as_slice()[0]);
         let mark = self.engine_mark();
         let mut kept = EngineKept::default();
         let mut best: Option<(f32, Candidate)> = None;
@@ -621,16 +637,25 @@ impl<B: CodecBackend> Encoder<B> {
         // (`planner.rd_split_merge_skipped`; true until it is coded).
         let tally = self.rd_leaf_tally;
         let mut split_all_skipped = true;
-        let list = candidates.as_slice();
-        for (i, &candidate) in list.iter().enumerate() {
+        // Whether the preset stopped here (the skip exit): the dump codes
+        // the rest, the preset's choice is made.
+        let mut stopped = false;
+        for i in 0..count {
+            let (candidate, preset) = at(i);
             let bound = best.as_ref().map_or(f32::INFINITY, |b| b.0);
-            if pruned(candidate, rd, bound, binary, i > 0 && !split_all_skipped) {
+            let eligible = preset
+                && !stopped
+                && !pruned(candidate, rd, bound, binary, i > 0 && !split_all_skipped);
+            if !eligible && !full {
                 continue;
             }
+            // The dump codes every candidate in full.
+            let coding_bound = if full { f32::INFINITY } else { bound };
             if i > 0 {
                 self.backend.undo_node_trial(recon);
                 self.undo_engine(&mark);
             }
+            let started = self.label_clock();
             let mut children = None;
             let coded = match candidate {
                 Candidate::Leaf => {
@@ -638,7 +663,7 @@ impl<B: CodecBackend> Encoder<B> {
                     true
                 }
                 Candidate::Split => self
-                    .code_split(node, planned, pictures!(), frame, rd, (bound, false))
+                    .code_split(node, planned, pictures!(), frame, rd, (coding_bound, false))
                     .map(|(_, parts)| children = parts)
                     .is_some(),
                 Candidate::Shape(shape) => self.code_shape(
@@ -647,7 +672,7 @@ impl<B: CodecBackend> Encoder<B> {
                     planned,
                     pictures!(),
                     frame,
-                    (rd.tail_satd, bound),
+                    (rd.tail_satd, coding_bound),
                 ),
             };
             best_is_coded = false;
@@ -661,11 +686,15 @@ impl<B: CodecBackend> Encoder<B> {
             // A forced choice still opens the backend's pricing scope. Some
             // writers start recording symbols there. Its price only matters
             // if an ancestor uses it to decide whether to code another part.
-            let cost = if cost_needed || list.len() > 1 {
+            let cost = if cost_needed || count > 1 || full {
                 self.backend.node_trial_cost(source, recon)
             } else {
                 0.0
             };
+            self.record_candidate(label, candidate, (cost, started), eligible);
+            if !eligible {
+                continue;
+            }
             if let Candidate::Shape(shape) = candidate
                 && shape.part_count() == 2
             {
@@ -682,14 +711,18 @@ impl<B: CodecBackend> Encoder<B> {
                 && rd.skip_exit
                 && self.backend.last_cu_skipped();
             if skip_exit {
-                break;
+                stopped = true;
+                if !full {
+                    break;
+                }
             }
-            if i + 1 < list.len() {
+            if i + 1 < count {
                 self.backend.keep_node_candidate(recon);
                 self.keep_engine(&mark, &mut kept);
             }
         }
         let (cost, candidate) = best.expect("the first candidate is unbounded");
+        self.close_node_label(label, candidate);
         if !best_is_coded {
             self.backend.restore_node_candidate(recon);
             self.restore_engine(&mark, &kept);
@@ -1065,5 +1098,87 @@ impl<B: CodecBackend> Encoder<B> {
             term.replace_coded_after(count, &[]);
         }
         self.decision_scratch.evidence = mark.evidence;
+    }
+}
+
+/// The label dump's slot of `candidate` (`labels.rs`).
+fn label_slot(candidate: Candidate) -> u8 {
+    match candidate {
+        Candidate::Leaf => labels::SLOT_LEAF,
+        Candidate::Split => labels::SLOT_SPLIT,
+        Candidate::Shape(shape) => labels::shape_slot(shape),
+    }
+}
+
+/// The label dump's hooks into the search (`labels.rs`): each does nothing
+/// while the dump is off.
+impl<B: CodecBackend> Encoder<B> {
+    /// The candidates of `node` the preset's gates leave out of `preset`:
+    /// those of the same depth window with no margin, context, residual or
+    /// motion gate, and every shape where a leaf is tried.
+    fn ungated_extras(
+        &self,
+        node: &Block,
+        planned: Planned<'_>,
+        frame: Option<&FrameInputs<'_>>,
+        rd: RdSplit,
+        preset: &Candidates,
+    ) -> Candidates {
+        let ungated = RdSplit {
+            margin: 0.0,
+            merge_margin: 0.0,
+            context: None,
+            deepen_residual: 0.0,
+            shape_gate: 0.0,
+            shapes: ShapeReach::Leaves,
+            ..rd
+        };
+        let mut extras = Candidates {
+            list: [Candidate::Leaf; MAX_CANDIDATES],
+            len: 0,
+        };
+        for &candidate in self.candidates(node, planned, frame, ungated).as_slice() {
+            if !preset.as_slice().contains(&candidate) {
+                extras.push(candidate);
+            }
+        }
+        extras
+    }
+
+    /// The dump's clock (0 while it is off).
+    fn label_clock(&self) -> u64 {
+        self.labels.as_ref().map_or(0, |l| l.now())
+    }
+
+    /// Open the record of searched `node`, whose preset tries `first` first.
+    fn open_node_label(&mut self, node: &Block, planned: Planned<'_>, first: Candidate) -> Option<u32> {
+        let planned = match planned {
+            Planned::Plan(_) => label_slot(first),
+            Planned::Below(_) => labels::SLOT_NONE,
+        };
+        self.labels.as_mut().map(|l| l.open_node(node, planned))
+    }
+
+    /// Note `candidate`'s coded `cost` and its time since `started`.
+    fn record_candidate(&mut self, label: Option<u32>, candidate: Candidate, (cost, started): (f32, u64), eligible: bool) {
+        let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) else {
+            return;
+        };
+        let now = labeller.now();
+        let record = labeller.node_mut(index);
+        let slot = usize::from(label_slot(candidate));
+        record.cost[slot] = cost;
+        record.ns[slot] = now.saturating_sub(started);
+        if eligible {
+            record.eligible |= 1 << slot;
+        }
+    }
+
+    /// Close `label`, which chose `chosen`.
+    fn close_node_label(&mut self, label: Option<u32>, chosen: Candidate) {
+        if let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) {
+            labeller.node_mut(index).chosen = label_slot(chosen);
+            labeller.close_node();
+        }
     }
 }

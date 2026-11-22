@@ -303,6 +303,11 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "JSON of the frame-level filter searches' units by outcome (off, unchanged), by tool and frame role; \"given\": [units, off, unchanged] of the searched units by their own last outcomes (off at the last 1, 2, 4 searches, on, unchanged) and content (quiet: mostly coded without residual).",
             ),
             opt(
+                "--label-dump",
+                "DIR",
+                "Decision labels for learned models: per superblock its inputs and coded cost, per searched node every candidate's coded cost and time, as .npy columns (docs/analysis/nn-dataset-schema.md). The stream is unchanged; encoding is slower.",
+            ),
+            opt(
                 "--spatial-stats",
                 "FILE",
                 "JSON summary of per-layer bytes, rates and references.",

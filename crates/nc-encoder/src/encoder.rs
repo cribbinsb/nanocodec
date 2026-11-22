@@ -18,6 +18,7 @@ use nc_common::{Picture, PlaneIndex, PlaneView, RawFrame};
 use nc_dsp::Dsp;
 
 use crate::aq::{BlockAq, native_offset};
+use crate::labels::{FeatureInputs, FrameContext, FrameLabels, LabelConfig, Labeller};
 use crate::backend::{
     BlockDecision, CodecBackend, FramePlan, FrameType, IntraChoice, PredictionMode, ReferenceChoice,
 };
@@ -308,6 +309,8 @@ pub struct Encoder<B: CodecBackend> {
     /// Leaves the RD partition search coded and how many were skips, for
     /// `planner.rd_split_merge_skipped` (`rd_split.rs`).
     rd_leaf_tally: LeafTally,
+    /// The label dump (`labels.rs`), while on.
+    labels: Option<Box<Labeller>>,
     /// Whether key leaves are searched as they are coded (`leaf_rd.rs`).
     leaf_search: LeafSearch,
     /// The committed frames' filter-search outcomes (`filter_outcome.rs`).
@@ -544,6 +547,7 @@ impl<B: CodecBackend> Encoder<B> {
             plan_margins: None,
             depths: DepthContext::default(),
             rd_leaf_tally: LeafTally::default(),
+            labels: None,
             leaf_search: LeafSearch::default(),
             filter_outcomes: FilterOutcomeStats::default(),
             planner_params,
@@ -697,6 +701,21 @@ impl<B: CodecBackend> Encoder<B> {
             .map(CellAnalysis::of)
     }
 
+
+    /// Record decision labels from the next frame on (`labels.rs`): every
+    /// superblock's inputs and coded cost, every searched node's candidate
+    /// costs. Leaves the stream unchanged; costs encode time.
+    pub fn enable_labels(&mut self, config: LabelConfig) {
+        self.labels = Some(Box::new(Labeller::new(config)));
+    }
+
+    /// The labels of the frames coded since the last call (none while the
+    /// dump is off).
+    pub fn take_labels(&mut self) -> Vec<FrameLabels> {
+        self.labels
+            .as_mut()
+            .map_or_else(Vec::new, |l| std::mem::take(&mut l.done))
+    }
     /// Request an intra refresh on the next input frame, without resetting RC history.
     pub fn request_keyframe(&mut self) {
         self.force_keyframe = true;
@@ -1933,6 +1952,9 @@ impl<B: CodecBackend> Encoder<B> {
 
         self.backend
             .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.noise_sigma = analysis.map_or(0.0, |a| a.noise_sigma);
+        }
         // The sweep assumes each frame references the previous one: frames
         // of a layered mini-GOP still in progress when an adaptive structure
         // was held flat (`set_intra_refresh`) code no window and leave the
@@ -2020,6 +2042,9 @@ impl<B: CodecBackend> Encoder<B> {
             }
         }
         self.backend.commit_frame();
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.finish_frame();
+        }
         let outcome_role = match (key, role) {
             (true, _) => OutcomeRole::Key,
             (false, FrameRole::Base) => OutcomeRole::Base,
@@ -2263,6 +2288,7 @@ impl<B: CodecBackend> Encoder<B> {
         } = pictures;
         self.begin_coding(plan);
         let sb_log2 = self.backend.superblock_log2();
+        self.begin_label_coding(plan, sb_log2);
         let sb = 1usize << sb_log2;
         let regular_decision = self.frame_decision_params;
         let step = self.sample_step(self.frame_quantizer) as f32;
@@ -2338,6 +2364,7 @@ impl<B: CodecBackend> Encoder<B> {
                     }
                     _ => None,
                 };
+                let started = self.open_superblock_label(&sb, (coded_source, reference, recon), inter);
                 let pictures = FramePictures {
                     source: coded_source,
                     reference,
@@ -2345,6 +2372,9 @@ impl<B: CodecBackend> Encoder<B> {
                     recon: &mut *recon,
                 };
                 self.code_superblock(sb, plan.as_ref(), pictures, inter, planner_params);
+                if let Some(started) = started {
+                    self.close_superblock_label(started, coded_source, recon);
+                }
             }
         }
         if light.is_some() {
@@ -3446,6 +3476,81 @@ impl<B: CodecBackend> Encoder<B> {
             0
         } else {
             self.backend.block_qp_offset(qp_offset)
+        }
+    }
+}
+
+/// The label dump's superblock hooks (`labels.rs`): each does nothing
+/// while the dump is off.
+impl<B: CodecBackend> Encoder<B> {
+    /// Start the labels of a coding at `plan`.
+    fn begin_label_coding(&mut self, plan: &FramePlan, superblock_log2: u8) {
+        if self.labels.is_none() || self.spatial.is_some() {
+            return;
+        }
+        let context = FrameContext {
+            index: plan.index,
+            key: plan.frame_type == FrameType::Key,
+            temporal_layer: plan.references.position.layer,
+            quantizer: plan.quantizer,
+            lambda: self.backend.lambda(),
+            noise_sigma: self.labels.as_ref().map_or(0.0, |l| l.noise_sigma),
+            width: self.layer.coded_width as u32,
+            height: self.layer.coded_height as u32,
+            superblock_log2,
+            min_block_log2: self.backend.min_block_log2(),
+        };
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.begin_coding(context);
+        }
+    }
+
+    /// Record superblock `sb`'s inputs before it is coded and open its
+    /// pricing where the backend can price it; returns the clock then.
+    fn open_superblock_label(
+        &mut self,
+        sb: &Block,
+        (source, reference, recon): (&Picture, &Picture, &Picture),
+        inter: Option<&FrameInputs<'_>>,
+    ) -> Option<(u64, bool)> {
+        if self.labels.is_none() || self.spatial.is_some() {
+            return None;
+        }
+        let inside = sb.is_inside(self.layer.coded_width, self.layer.coded_height);
+        let inputs = FeatureInputs {
+            source,
+            reference: inter.map(|frame| (reference, search_vector::<B>(frame.motion, sb))),
+            pre: inter.and_then(|frame| frame.pre),
+            still: inter.and_then(|frame| frame.still),
+            motion: inter.and_then(|frame| frame.motion),
+        };
+        let record = crate::labels::superblock_record(&inputs, sb, inside);
+        // A superblock inside the picture is priced as one node: the
+        // backend's pricing scope around its whole coding.
+        let priced = inside && self.rd_split_applies();
+        if priced {
+            self.backend.begin_node_pricing(sb, recon);
+        }
+        let labeller = self.labels.as_mut()?;
+        labeller.current.superblocks.push(record);
+        Some((labeller.now(), priced))
+    }
+
+    /// Note the coded cost and time of the superblock last opened.
+    fn close_superblock_label(&mut self, (started, priced): (u64, bool), source: &Picture, recon: &Picture) {
+        let cost = if priced {
+            let cost = self.backend.node_trial_cost(source, recon);
+            self.backend.end_node_trial();
+            cost
+        } else {
+            f32::NAN
+        };
+        if let Some(labeller) = self.labels.as_mut() {
+            let now = labeller.now();
+            if let Some(record) = labeller.current.superblocks.last_mut() {
+                record.ns = now.saturating_sub(started);
+                record.cost = cost;
+            }
         }
     }
 }

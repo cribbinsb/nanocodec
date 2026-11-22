@@ -46,6 +46,7 @@ mod qp_replay;
 mod rate_control;
 mod session;
 mod spatial_stats;
+mod label_dump;
 mod sse_log;
 #[cfg(feature = "analysis")]
 mod stat;
@@ -124,6 +125,8 @@ struct EncodeArgs {
     spatial_stats: Option<PathBuf>,
     /// `--filter-stats`: JSON of the filter searches' outcomes by tool and role.
     filter_stats: Option<PathBuf>,
+    /// `--label-dump`: the shard directory of the encoder's decision labels.
+    label_dump: Option<PathBuf>,
     /// `--sse-log` and its `--sse-reference`: the shown pictures' errors.
     sse_log: Option<(PathBuf, PathBuf)>,
     width: usize,
@@ -337,6 +340,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         layer_md5: get("--layer-md5").map(PathBuf::from),
         spatial_stats: get("--spatial-stats").map(PathBuf::from),
         filter_stats: get("--filter-stats").map(PathBuf::from),
+        label_dump: get("--label-dump").map(PathBuf::from),
         sse_log: match (get("--sse-log"), get("--sse-reference")) {
             (Some(log), Some(reference)) => Some((log.into(), reference.into())),
             (None, None) => None,
@@ -925,6 +929,12 @@ fn run<B: CodecBackend, S: FrameSink>(
         })
         .transpose()?;
     let mut recon_out = ReconOutputs::create(args)?;
+    let mut labels = args.label_dump.clone().map(|dir| {
+        encoder.enable_labels(nc_encoder::labels::LabelConfig {
+            clock: label_clock_ns,
+        });
+        label_dump::LabelDump::new(dir)
+    });
     let mut telemetry = SpatialTelemetry::default();
     input.look_ahead_second(&mut encoder)?;
     let mut pending = PendingChanges::new(args);
@@ -942,6 +952,9 @@ fn run<B: CodecBackend, S: FrameSink>(
             return Err(format!("input ended after {index} frames"));
         };
         let encode_us = started.elapsed().as_micros();
+        if let Some(dump) = labels.as_mut() {
+            dump.add(encoder.take_labels());
+        }
         let pts = match (&args.timestamps, timestamp) {
             (Some(times), Some(t)) => u64::try_from(t - times[0]).unwrap_or(0),
             _ => u64::from(index),
@@ -989,11 +1002,23 @@ fn run<B: CodecBackend, S: FrameSink>(
     if let Some(path) = args.filter_stats.as_deref() {
         write_filter_stats(path, encoder.filter_outcome_stats())?;
     }
+    if let Some(dump) = labels {
+        dump.finish(&format!("{:?}", args.codec).to_lowercase())?;
+    }
     recon_out.finish()?;
     if let Some(out) = timestamps_out {
         out.finish().map_err(|e| e.to_string())?;
     }
     sink.finish()
+}
+
+/// The label dump's clock (`--label-dump`): nanoseconds since the first
+/// call. The epoch is set once and only read after, so the clock stays a
+/// plain function the engine can hold.
+fn label_clock_ns() -> u64 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let epoch = EPOCH.get_or_init(Instant::now);
+    u64::try_from(epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// `--filter-stats`: one JSON object per (tool, frame role) with the units
