@@ -799,6 +799,23 @@ code speed, new-rungs 2026-11-21). The other agents' landings of the day move se
 rungs' fps (selector on medium, filter usage, flat propagation, rd_trim): re-measure
 the table before the next release.
 
+Ladder candidates between medium and slow (pframe-transfer, 2026-11-22; held, not landed:
+a point that costs a rung's CPU goes on the ladder, never into medium): the one-way P-frame RD
+partition search, `planner.rd_split` 1, `rd_split_shallower` 0, `rd_split_margin` 1.2 on top of
+medium (docs/handoff/rd-split-gate.md "Direction and margin on the Default"). nceval.train
+against 2c78d00e3 (draw 2026-11-22, k 0.1); whole-encode cycles zen5 / graviton4 (CBR 600):
+
+| codec | L3 J (n 108) | final check J (n 39) | cycles | train |
+|---|---:|---:|---:|---|
+| VP9 | -0.30 [-0.62, -0.03] | -2.04 [-2.41, -1.67] | +16.9 / +15.0 % | PASS (L3 drone class quality_low +3.92 > +3.00) |
+| VVC | -0.50 [-0.72, -0.30] | -2.06 [-2.47, -1.68] | +15.4 / +12.8 % | PASS |
+| HEVC | +0.27 [-0.01, +0.54] | -1.76 [-2.08, -1.44] | +15.9 / +14.5 % | AMBIGUOUS (ejected) |
+
+Medium to slow is about 1.35x today, so a ~1.15x point sits close to medium: re-pointing slow
+or inserting a rung is the owner's call. The preset change (VP9 / VVC DEFAULT_PARAMS with every
+other rung pinned) is commit ec2cdb020 on branch `pframe-ladder-held` (pframe-transfer worktree;
+not identity-checked, not landed).
+
 **Study lessons.** (1) The stage-1 stop judges J + k dCPU: a study that buys quality
 with CPU at its base rung's k (0.6 on a fast rung, 0.1 on slow) stops nearly every
 trial toward the slower neighbour (S6 42/44, S1 40/46 stopped); the tool now takes k

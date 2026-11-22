@@ -267,3 +267,32 @@ for a Default (at most +15 % CPU for at least 3 % J) is not reached by any of th
 gives -1.5..-2 % at +15 %. Rung candidates by CPU band went to the preset-ladder agent:
 about +20 %: AV2 / HEVC r10m0, VVC D 3 with frame period 2 (-3.8 at +22.5 / +20.6 % cycles);
 about +25 %: r05m0; +35-48 %: the held Default bundles.
+
+## Direction and margin on the Default (pframe-transfer, 2026-11-22)
+
+Question: the key-frame search gained most from one direction (VP9 merge-only, AV1 deepen-only;
+docs/analysis/intra-cheap-2026-11-21.md). Does the P-frame plan have a one-sided bias? Fixed QP
+(`nceval.fixedqp ab`, medium, draw fixedqp-2026-11-22, n 21-24, build 2c78d00e3), J % against the
+Default without the search; deepen = `rd_split_shallower` 0, merge = `rd_split_deeper` 0, m1.2 =
+`rd_split_margin` 1.2:
+
+| | full | deepen | merge | deepen m1.2 | merge m1.2 | full m1.2 |
+|---|---:|---:|---:|---:|---:|---:|
+| HEVC | -4.46 | -2.11 | -2.31 | -1.93 | -1.30 | -3.22 |
+| VVC | -5.54 | -3.03 | -2.50 | -2.69 | -1.89 | -4.48 |
+| VP9 | -5.51 | -2.84 | -2.48 | -2.39 | -1.84 | -4.27 |
+| AV1 | -3.71 | -0.82 | -2.68 | -1.13 | -2.05 | -2.84 |
+| AV2 | -4.27 | -1.42 | -2.98 | -1.05 | -2.34 | -3.42 |
+
+The two directions add up (deepen + merge = full): no P-frame bias is one-sided as on keys. AV1 and
+AV2 P plans over-split (merges carry ~70 %; AV1 keys under-split). Whole-encode cycles (aws_cpu_ab,
+CBR 600, zen5 / graviton4): deepen m1.2 HEVC +15.9 / +14.5 %, VVC +15.4 / +12.8, VP9 +16.9 / +15.0,
+AV1 +15.6 / +12.9, AV2 +13.1 / +10.2; merge m1.2 +18-26 %; full m1.2 +28-41 %. J per % of CPU: VVC
+deepen m1.2 0.19, VP9 0.15, HEVC 0.13, AV1 / AV2 0.08-0.11 (rd-gate's line).
+
+Train (k 0.1, against 2c78d00e3, draw 2026-11-22), deepen m1.2: VP9 L3 -0.30 % [-0.62, -0.03],
+final check -2.04 % [-2.41, -1.67] PASS (L3 drone-class low-rate note +3.92 > +3.00); VVC L3
+-0.50 % [-0.72, -0.30], final check -2.06 % [-2.47, -1.68] PASS; HEVC L3 +0.27 % [-0.01, +0.54]
+AMBIGUOUS, final check -1.76 % [-2.08, -1.44]: ejected. Not landed in medium: at +13-17 % cycles
+all three are ladder candidates between medium and slow (docs/handoff/presets.md "The ladder";
+the preset commit is ec2cdb020 on branch `pframe-ladder-held`).
