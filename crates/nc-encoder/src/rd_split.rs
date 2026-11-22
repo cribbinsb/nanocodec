@@ -360,10 +360,6 @@ impl Gates {
                 .fold(0, |bits, (_, bit)| bits | bit),
         )
     }
-
-    fn allows(self, bit: u8) -> bool {
-        self.0 & bit != 0
-    }
 }
 
 /// Most candidates of one node: leaf, split and four shapes.
@@ -663,6 +659,23 @@ impl<B: CodecBackend> Encoder<B> {
             .then(|| self.ungated_extras(&node, planned, frame, rd, &candidates));
         let full = extras.is_some();
         let preset_count = candidates.len;
+        if preset_count == 1 && !cost_needed && !full {
+            let choice = candidates.list[0];
+            let (coded, children) = self.code_candidate(
+                node,
+                choice,
+                planned,
+                pictures!(),
+                frame,
+                (rd, f32::INFINITY),
+            );
+            debug_assert!(coded, "the only candidate is unbounded");
+            self.record_leaves(&node, choice, rd);
+            return Searched {
+                cost: 0.0,
+                tree: rd.tree.wanted().then(|| candidate_tree(choice, children)),
+            };
+        }
         let count = preset_count + extras.as_ref().map_or(0, |e| e.len);
         // Candidate `i` and whether the preset codes it (`false`: an extra).
         let at = |i: usize| match &extras {
@@ -750,14 +763,7 @@ impl<B: CodecBackend> Encoder<B> {
             if !coded {
                 continue;
             }
-            // A forced choice still opens the backend's pricing scope. Some
-            // writers start recording symbols there. Its price only matters
-            // if an ancestor uses it to decide whether to code another part.
-            let cost = if cost_needed || count > 1 || full {
-                self.backend.node_trial_cost(source, recon)
-            } else {
-                0.0
-            };
+            let cost = self.backend.node_trial_cost(source, recon);
             let parts = label.and_then(|_| self.backend.node_trial_parts(source, recon));
             self.record_candidate(label, candidate, (cost, started), (eligible, parts));
             if i == 0 {
@@ -800,13 +806,10 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.backend.end_node_trial();
         self.record_leaves(&node, candidate, rd);
-        let tree = rd.tree.wanted().then(|| match (candidate, best_children) {
-            (Candidate::Split, Some(children)) => Partition::Split(children),
-            (Candidate::Shape(shape), _) => {
-                Partition::Shaped(shape, Box::new([None; MAX_SHAPE_PARTS]))
-            }
-            _ => Partition::Leaf(None),
-        });
+        let tree = rd
+            .tree
+            .wanted()
+            .then(|| candidate_tree(candidate, best_children));
         Searched { cost, tree }
     }
 
@@ -877,36 +880,43 @@ impl<B: CodecBackend> Encoder<B> {
             list: [Candidate::Leaf; MAX_CANDIDATES],
             len: 0,
         };
-        let gates = self.gates(node, planned, rd);
-        let (uncertain, merge_uncertain) = (
-            gates.allows(labels::GATE_MARGIN_DEEPEN),
-            gates.allows(labels::GATE_MARGIN_MERGE),
-        );
-        let (deepens, merges) = (
-            gates.allows(labels::GATE_CONTEXT_DEEPEN) && gates.allows(labels::GATE_RESIDUAL_DEEPEN),
-            gates.allows(labels::GATE_CONTEXT_MERGE),
-        );
-        let (leaf, split, below) = match planned {
+        let pre = frame.and_then(|frame| frame.pre);
+        let static_node = !matches!(planned, Planned::Below(1..))
+            && pre.is_some_and(|pre| is_static::<B>(pre, node));
+        let (leaf, split) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {
                 candidates.push(Candidate::Leaf);
-                (true, can_split && rd.deeper > 0 && uncertain && deepens, 0)
+                let split = !static_node
+                    && can_split
+                    && rd.deeper > 0
+                    && self.margin_allows(node, planned, rd, rd.margin)
+                    && rd
+                        .context
+                        .is_none_or(|gate| gate.deepens(self.depths.of(node)))
+                    && self.residual_deepens(node, planned, rd);
+                (true, split)
             }
             Planned::Plan(Partition::Shaped(shape, _)) => {
                 candidates.push(Candidate::Shape(*shape));
-                (can_leaf, can_split && rd.deeper > 0, 0)
+                (can_leaf, can_split && rd.deeper > 0)
             }
             Planned::Plan(plan @ Partition::Split(_)) => {
-                let height = log2 - plan.smallest_side_log2(log2);
-                let leaf = can_leaf && height <= rd.shallower && merge_uncertain && merges;
+                let leaf = !static_node
+                    && can_leaf
+                    && rd.shallower > 0
+                    && self.margin_allows(node, planned, rd, rd.merge_margin)
+                    && log2 - plan.smallest_side_log2(log2) <= rd.shallower
+                    && rd
+                        .context
+                        .is_none_or(|gate| gate.merges(self.depths.of(node)));
                 if !(leaf && rd.order == TrialOrder::LeafFirst) {
                     candidates.push(Candidate::Split);
                 }
-                (leaf, true, 0)
+                (leaf, true)
             }
-            Planned::Below(levels) => (can_leaf, can_split && levels < rd.deeper, levels),
+            Planned::Below(levels) => (can_leaf, can_split && levels < rd.deeper),
         };
-        let pre = frame.and_then(|frame| frame.pre);
-        if below == 0 && pre.is_some_and(|pre| is_static::<B>(pre, node)) {
+        if static_node {
             // A static node keeps the plan, as the planner never splits one.
             if candidates.len == 0 {
                 candidates.push(Candidate::Leaf);
@@ -952,21 +962,13 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The gates' verdicts at `node` under `rd`.
     fn gates(&self, node: &Block, planned: Planned<'_>, rd: RdSplit) -> Gates {
-        // The margin gate: the planner's choice stands alone where the
-        // variance model preferred it by at least `rd.margin` (what it
-        // skips and its measured effect: docs/handoff/hevc.md "RD
-        // partition search").
-        let within = |margin: f32| {
-            margin <= 0.0
-                || self
-                    .plan_margins
-                    .as_ref()
-                    .is_none_or(|margins| margins.get(node) < margin)
-        };
         // The fitted key-trial gate replaces both margins where it is set.
         let (deepen, merge) = match self.fitted_gate(node, planned, rd) {
             Some(trial) => (trial, trial),
-            None => (within(rd.margin), within(rd.merge_margin)),
+            None => (
+                self.within_margin(node, rd.margin),
+                self.within_margin(node, rd.merge_margin),
+            ),
         };
         // The context gate (module docs).
         let context = rd.context.map(|gate| (gate, self.depths.of(node)));
@@ -986,6 +988,21 @@ impl<B: CodecBackend> Encoder<B> {
                 labels::GATE_CONTEXT_MERGE,
             ),
         ])
+    }
+
+    /// Only eligible planned nodes need the verdict for their other choice.
+    fn margin_allows(&self, node: &Block, planned: Planned<'_>, rd: RdSplit, margin: f32) -> bool {
+        self.fitted_gate(node, planned, rd)
+            .unwrap_or_else(|| self.within_margin(node, margin))
+    }
+
+    /// The planner's stored margin is at least 1, including unknown nodes.
+    fn within_margin(&self, node: &Block, margin: f32) -> bool {
+        margin <= 0.0
+            || self
+                .plan_margins
+                .as_ref()
+                .is_none_or(|margins| margin > 1.0 && margins.get(node) < margin)
     }
 
     /// The residual gate (`planner.rd_split_deepen_residual`): whether a
@@ -1137,13 +1154,16 @@ impl<B: CodecBackend> Encoder<B> {
                 secondary,
                 recon: &mut *recon,
             };
-            self.backend.begin_node_pricing(&part, pictures.recon);
+            let price = bound.is_finite() && i + 1 < part_count;
+            if price {
+                self.backend.begin_node_pricing(&part, pictures.recon);
+            }
             self.code_leaf(part, part_stats.as_ref(), pictures, frame);
             self.tally_leaf();
-            if bound.is_finite() && i + 1 < part_count {
+            if price {
                 spent += self.backend.node_trial_cost(source, recon);
+                self.backend.end_node_trial();
             }
-            self.backend.end_node_trial();
         }
         true
     }
@@ -1273,6 +1293,15 @@ impl<B: CodecBackend> Encoder<B> {
 struct DumpSide {
     usage: Option<crate::second_reference::Usage>,
     depths: crate::depth_context::DepthSnapshot,
+}
+
+/// The selected tree when the caller needs to walk it again.
+fn candidate_tree(candidate: Candidate, children: Option<Box<[Partition; 4]>>) -> Partition {
+    match (candidate, children) {
+        (Candidate::Split, Some(children)) => Partition::Split(children),
+        (Candidate::Shape(shape), _) => Partition::Shaped(shape, Box::new([None; MAX_SHAPE_PARTS])),
+        _ => Partition::Leaf(None),
+    }
 }
 
 /// The label dump's slot of `candidate` (`labels.rs`).
