@@ -1387,6 +1387,10 @@ impl<B: CodecBackend> Encoder<B> {
         self.depths.restore(node, &side.depths);
     }
 
+    /// The dump's clock and work counter (0 while it is off).
+    fn label_mark(&self) -> (u64, u64) {
+        self.labels.as_ref().map_or((0, 0), |l| (l.now(), l.work))
+    }
 
     /// Open the record of searched `node`, whose preset tries `first` first.
     /// Its record holds the planner's margin, the depth context and the
