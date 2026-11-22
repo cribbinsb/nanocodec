@@ -74,7 +74,8 @@ def cmd_validate(args) -> int:
 
 def cmd_release(args) -> int:
     root = Path(args.root) if args.root else version.ROOT
-    target = version.release([Path(run) for run in args.run], args.version, root, args.part)
+    target = version.release([Path(run) for run in args.run], args.version, root, args.part,
+                             args.workers)
     print(f"released {target}")
     return 0
 
@@ -182,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", required=True, help="vN (with --part: the part's name)")
     p.add_argument("--root", help="where versions live (default ~/nanocodec-data/nn-data)")
     p.add_argument("--part", action="store_true", help="a part of a version (assemble joins them)")
+    p.add_argument("--workers", type=int, default=8)
     p.set_defaults(handler=cmd_release)
     p = commands.add_parser("assemble")
     p.add_argument("--version", required=True)

@@ -361,7 +361,9 @@ def run_jobs(jobs: list[Job], binary: Path, provenance: dict, out: Path,
              ffmpeg: str, workers: int) -> dict:
     """Run every job not finished by an earlier run of `out` (`workers` at once); returns
     the tally of `out`, also written to summary.json."""
-    todo = [job for job in jobs if not finished(job, out)]
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        done_before = list(pool.map(lambda job: finished(job, out), jobs))
+    todo = [job for job, done in zip(jobs, done_before) if not done]
     print(f"{len(jobs) - len(todo)} of {len(jobs)} jobs finished earlier", flush=True)
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         futures = [pool.submit(run_job, job, binary, provenance, out, ffmpeg) for job in todo]

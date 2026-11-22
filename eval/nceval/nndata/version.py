@@ -14,6 +14,7 @@ version's own hash over them), so a trained model names exactly the data it saw.
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import re
@@ -54,7 +55,20 @@ def manifest_of(root: Path) -> dict:
     return {"version": root.name, "shards": shards, "patches": patches, "sha256": digest}
 
 
-def release(runs: list[Path], name: str, root: Path = ROOT, part: bool = False) -> Path:
+def _release_clip(moves: list[tuple[Path, Path]], store: Path) -> str:
+    """Validate and move one clip's shards and store their patches; a problem as text."""
+    for source, target in moves:
+        problems = validate(shard_io.load(source))
+        if problems:
+            return f"{source}: {problems}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(source, target)
+        shard_io.store_patches(target, store)
+    return ""
+
+
+def release(runs: list[Path], name: str, root: Path = ROOT, part: bool = False,
+            workers: int = 8) -> Path:
     """A new version `name` from the kept shards of `runs` (each its `shards/`), with the
     runs' validator summaries merged into the version's `summary.json`. With `part`, a
     part of a version instead (any name): each rented box packs its own runs so only
@@ -73,19 +87,20 @@ def release(runs: list[Path], name: str, root: Path = ROOT, part: bool = False) 
             sources[key] = source
     if not sources:
         raise VersionError(f"no shards in {[str(r) for r in runs]}")
-    for source in sources.values():
-        problems = validate(shard_io.load(source))
-        if problems:
-            raise VersionError(f"{source}: {problems}")
     ensure_entry_marker(root)
     staging = root / f".{name}.partial"
     shutil.rmtree(staging, ignore_errors=True)
     # Moved, not copied: a run's output is disposable once released, and a copy of a
-    # whole version would need its size again on the disk (v0: ~60 GB).
+    # whole version would need its size again on the disk (v0: ~60 GB). Shards of one
+    # clip share a patch store file, so each clip's shards go through one worker.
+    by_clip: dict[str, list[tuple[Path, Path]]] = {}
     for key, source in sorted(sources.items()):
-        (staging / key).parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(source, staging / key)
-        shard_io.store_patches(staging / key, staging / shard_io.PATCH_STORE)
+        by_clip.setdefault(key.name, []).append((source, staging / key))
+    with concurrent.futures.ProcessPoolExecutor(workers) as pool:
+        for problems in pool.map(_release_clip, by_clip.values(),
+                                 [staging / shard_io.PATCH_STORE] * len(by_clip)):
+            if problems:
+                raise VersionError(problems)
     (staging / MANIFEST).write_text(json.dumps(manifest_of(staging), indent=1))
     (staging / SUMMARY).write_text(json.dumps(merged_summary(runs), indent=1))
     staging.rename(target)
