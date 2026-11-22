@@ -114,6 +114,19 @@ The owner found the page hard to understand. What changed (web/README.md has the
   default). analysis-smoke.py checks overlays line up zoomed and panned; debug-report.py
   covers the dialog (Cancel and Escape save nothing).
 
+## Synthetic test scenes (2026-11-22, demo-keys)
+
+"Test scene" offers a choice (`#scene`, shown with that source; `?scene=ID` links to one,
+alone or with the other link settings): `web/scene.js SCENES`, each a pure function of size
+and source time (integer-hash noise and placement, no Math.random), so each is an exact
+source. Motion study (the old scene, default), moving zone plate, slow pan over gradients,
+still scene with sensor noise, scrolling text, pan/zoom/rotation, cuts/flash/fades, many small
+movers, still scene with one mover; each option's tooltip says what it stresses. The debug
+report's source names the scene and its constants (`scene`, `sceneParams`); a browser-drawn
+scene is still not replayed natively (canvas output is the browser's). Test:
+`web/tests/test-scenes.py` (two drawings of each tick byte-identical, scenes distinct, a draw
+under 120 ms at 720p, link, picker, report).
+
 ## Clip files heavy enough for their rates (2026-11-22, demo-keys)
 
 The project codes a compressed source at most at half its bitrate; several reference streams

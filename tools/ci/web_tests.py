@@ -71,6 +71,7 @@ TESTS = (
     PageTest("browser-product-smoke.py"),
     PageTest("warmup-interrupt.py", ("web/warmup.js", "web/tests/warmup-interrupt.html")),
     PageTest("source-switch.py", ("web/scene.js", "web/clip-source.js")),
+    PageTest("test-scenes.py", ("web/scene.js", "web/deep-link.js", "web/exact-source.js", "web/capture.js")),
     PageTest("reference-psnr.py", ("web/reference.js", "web/streams.js", "web/streams-ref/")),
     PageTest("exact-source.py", ("web/exact-source.js", "web/clip-source.js"), timed=True),
     PageTest("clip-pauses.py", ("web/clip-source.js", "web/exact-source.js", "web/clips/"), timed=True),

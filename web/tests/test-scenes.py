@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""The synthetic test scenes (web/scene.js) are exact, distinct and selectable.
+
+In headless Chromium, each scene in SCENES is drawn at 1280x720 for TICKS source
+ticks, twice: the two drawings must be byte-identical (an exact source), each
+scene's frames must differ from every other scene's as a set, and a moving scene's from
+tick to tick. A drawing must take under MAX_DRAW_MS (the page draws one per tick).
+Then the page opened with `?views=live&scene=ID` runs on that scene (the source
+line names it), the scene picker switches to another, and the debug report names
+the scene and its parameters.
+
+  python3 web/tests/test-scenes.py
+"""
+import functools
+import http.server
+import json
+import tempfile
+import threading
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+WEB = Path(__file__).resolve().parents[1]
+TICKS = (0, 1, 45, 121, 240)
+# A 30 Hz page draws at most one scene per tick (33 ms); headless software canvas, generous.
+MAX_DRAW_MS = 120
+LINKED, PICKED = 'zone-plate', 'cuts-fades'
+DRAW = '''async ticks => {
+  const { SCENES, drawScene } = await import('./scene.js');
+  const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const digest = async () => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', ctx.getImageData(0, 0, 1280, 720).data)))
+    .map(b => b.toString(16).padStart(2, '0')).join('');
+  const out = {};
+  for (const { id } of SCENES) {
+    out[id] = { first: [], second: [], ms: 0 };
+    for (const pass of ['first', 'second']) for (const tick of ticks) {
+      const start = performance.now();
+      drawScene(ctx, 1280, 720, tick / 30, id);
+      out[id].ms = Math.max(out[id].ms, performance.now() - start);
+      out[id][pass].push(await digest());
+    }
+  }
+  return out;
+}'''
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+def main():
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quiet, directory=str(WEB)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    errors = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="nanocodec-web-test-") as scratch, sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page(accept_downloads=True)
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.goto(f'http://127.0.0.1:{server.server_port}/?views=live&scene={LINKED}')
+            drawn = page.evaluate(DRAW, list(TICKS))
+            for scene, d in drawn.items():
+                assert d['first'] == d['second'], f'{scene}: two drawings of the same tick differ'
+                assert d['ms'] < MAX_DRAW_MS, (scene, d['ms'])
+                assert len(set(d['first'])) > 1, f'{scene}: nothing changes between ticks'
+            # Scenes may share a picture (the cuts scene opens on the study): none shares them all.
+            pictures = {scene: frozenset(d['first']) for scene, d in drawn.items()}
+            assert len(set(pictures.values())) == len(pictures), 'two scenes drew the same pictures'
+            # The linked scene runs, and the picker switches scenes.
+            page.wait_for_function("[...document.querySelectorAll('.frame-badge')].every(b => b.dataset.tick !== undefined)", timeout=120000)
+            assert page.locator('[data-source="scene"]').get_attribute('aria-pressed') == 'true'
+            assert page.locator('#source-name').inner_text().startswith('Moving zone plate')
+            assert page.locator('#scene').is_visible()
+            page.locator('#scene').select_option(PICKED)
+            page.wait_for_function("document.querySelector('#source-name').textContent.startsWith('Cuts, flashes and fades')", timeout=30000)
+            page.wait_for_function("[...document.querySelectorAll('.frame-badge')].every(b => +(b.dataset.tick ?? -1) > 10)", timeout=120000)
+            page.locator('#pause').click()
+            page.wait_for_function("document.querySelector('#runtime-label').textContent === 'Paused'", timeout=30000)
+            page.locator('details.more > summary').click()
+            page.locator('#debug-report').click()
+            with page.expect_download() as download:
+                page.locator('#debug-download').click()
+            path = Path(scratch) / 'scene.md'
+            download.value.save_as(path)
+            text = path.read_text()
+            start = text.rfind('```json') + len('```json')
+            source = json.loads(text[start:text.index('\n```', start)])['source']
+            assert source['kind'] == 'scene' and source['scene'] == PICKED and source['sceneParams']['shotSeconds'] == 2, source
+            page.locator('[data-source="clip"]').click()
+            assert not page.locator('#scene').is_visible()
+            browser.close()
+    finally:
+        server.shutdown()
+    assert not errors, errors
+    print(json.dumps({'status': 'pass', 'scenes': len(drawn), 'max_draw_ms': {k: round(v['ms'], 1) for k, v in drawn.items()}}))
+
+
+if __name__ == '__main__':
+    main()
