@@ -1136,12 +1136,15 @@ SYNC_RETRY_SECONDS = 10
 
 def sync(session, stage_dir: Path) -> None:
     """The staged home onto a warm box: only files it lacks or that changed (rsync,
-    symlinks followed, times kept, so a clip already there is not sent again)."""
-    say(f"syncing {stage_dir} to the warm box")
+    symlinks followed, times kept, so a clip already there is not sent again), one
+    job's upload at a time per box (aws_warm.sync_lock)."""
+    import aws_warm
     remote_shell = " ".join(shlex.quote(a) for a in session.ssh_base()[:-1])
-    subprocess.run(["rsync", "-rLt", "--partial", "--exclude", "manifest.txt", "-e",
-                    remote_shell, f"{stage_dir}/", f"{session.ssh_base()[-1]}:{REMOTE_HOME}/"],
-                   check=True)
+    with aws_warm.sync_lock(session.instance_id):
+        say(f"syncing {stage_dir} to the warm box")
+        subprocess.run(["rsync", "-rLt", "--partial", "--exclude", "manifest.txt", "-e",
+                        remote_shell, f"{stage_dir}/",
+                        f"{session.ssh_base()[-1]}:{REMOTE_HOME}/"], check=True)
 
 
 def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict[str, str],

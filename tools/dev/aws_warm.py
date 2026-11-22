@@ -130,6 +130,23 @@ def path_of(instance_id: str) -> Path:
     return REGISTRY / f"{instance_id}.json"
 
 
+def sync_lock_path(instance_id: str) -> Path:
+    return REGISTRY / f".sync-{instance_id}.lock"
+
+
+@contextmanager
+def sync_lock(instance_id: str):
+    """One upload at a time to a box. The jobs packed onto one box share most of their
+    clips; synced at once, each rsync found every clip missing and sent the whole set
+    again (2026-11-22, buffer-061's train3: 14 jobs on 5 boxes each sent the draw's
+    8.1 GB, ~10 MB/s apiece over the PC's shared uplink, 11-15 min before the run). In
+    turn, a box gets the set once and the later jobs send only what they add."""
+    REGISTRY.mkdir(parents=True, exist_ok=True)
+    with sync_lock_path(instance_id).open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def save(box: Box) -> None:
     REGISTRY.mkdir(parents=True, exist_ok=True)
     partial = path_of(box.instance_id).with_suffix(".partial")
@@ -198,6 +215,7 @@ def reap() -> None:
             + ("stopped itself" if ended else "abandoned while being set up") + "; cleaning up")
         session.cleanup(ended_at=ended)
         path_of(box.instance_id).unlink(missing_ok=True)
+        sync_lock_path(box.instance_id).unlink(missing_ok=True)
 
 
 def acquire(job: str, spec: SessionSpec, setup,
@@ -452,6 +470,7 @@ def stop(_: argparse.Namespace) -> None:
             say(f"stopping warm box {box.instance_id}")
             box.session().cleanup()
             path_of(box.instance_id).unlink(missing_ok=True)
+            sync_lock_path(box.instance_id).unlink(missing_ok=True)
 
 
 def reap_command(_: argparse.Namespace) -> None:
