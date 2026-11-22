@@ -6,6 +6,7 @@
     ... -- python3 -m nceval.levels final-check --old C0 --new C1 --codecs av1 --json OUT
     ... -- python3 -m nceval.fixedqp ab --codec av1 --binary BIN --param a.b=1 --json OUT
     ... -- python3 -m nceval.rc_oracle --codec av1 --binary BIN --clips quick --json OUT
+    ... -- python3 -m nceval.arm_oracle --codec av1 --binary BIN --clips adopt --arm a:p=v --json OUT
     python3 tools/dev/aws_measure.py --batch COMMANDS.json   # several on one box
 
 `--batch` takes a JSON list of such commands (argv lists, each with its own --json),
@@ -152,13 +153,15 @@ DECODE_CHECKS = 2
 MODULES = {("nceval.screen", None), ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab"),
            ("nceval.fixedqp", "gap"),
            ("nceval.quick", None), ("nceval.tune", "search"), ("nceval.tune", "sensitivity"),
-           ("nceval.tune", "finalists"), ("nceval.rc_oracle", None)}
+           ("nceval.tune", "finalists"), ("nceval.rc_oracle", None),
+           ("nceval.arm_oracle", None)}
 BINARY_OPTIONS = {"nceval.screen": ("--binary", "--anchor-binary"),
                   "nceval.quick": ("--binary",),
                   "nceval.tune": ("--binary",),
                   "nceval.levels": ("--old", "--new"),
                   "nceval.fixedqp": ("--binary", "--anchor-binary"),
-                  "nceval.rc_oracle": ("--binary",)}
+                  "nceval.rc_oracle": ("--binary",),
+                  "nceval.arm_oracle": ("--binary",)}
 FILE_OPTIONS = {"nceval.fixedqp": ("--sets",), "nceval.tune": ("--space",)}
 #: Options this tool sets itself.
 OWN_OPTIONS = ("--workers",)
@@ -440,7 +443,7 @@ def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
                                   int(command.get("--frames") or fixedqp.FRAMES))
     if command.module == "nceval.tune":
         return tune_clips(command, paths, rotation)
-    if command.module == "nceval.rc_oracle":
+    if command.module in ("nceval.rc_oracle", "nceval.arm_oracle"):
         from nceval import rc_oracle
         per_class = command.get("--per-class")
         return rc_oracle.clip_list(command.get("--clips") or "val", paths,
@@ -552,6 +555,8 @@ def job_points(runs: list[Plan]) -> int:
     from nceval.realuse import LADDER_KBPS
     def curves(run: Plan) -> int:
         """Ladder curves per clip: an oracle run codes its variants and arms too."""
+        if run.command.module == "nceval.arm_oracle":  # each arm in CBR and fixed QP
+            return 2 * (1 + run.command.args.count("--arm"))
         if run.command.module != "nceval.rc_oracle":
             return 1
         from nceval import rc_oracle
