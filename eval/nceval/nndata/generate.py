@@ -56,21 +56,24 @@ QP_MID = {"h264": 31, "hevc": 32, "vvc": 32, "av1": 160, "vp9": 160, "av2": 160}
 #: CBR target: this share of the source bitrate, capped at CBR_BITS_PER_PIXEL.
 CBR_SOURCE_SHARE = 0.35
 CBR_BITS_PER_PIXEL = 0.06
-#: Rungs per codec, fastest first: two faster ones, medium and the slowest, all on the
+#: Rungs per codec, fastest first: the faster ones, medium and the slowest, all on the
 #: same clips and start frames, so distillation (slowest into medium and the fast rungs,
 #: nn-fast) pairs them on identical superblock keys.
 RUNGS = {"h264": ("faster", "fast", "medium", "slower"),
          "hevc": ("faster", "fast", "medium", "veryslow"),
          "vvc": ("faster", "fast", "medium", "veryslow"),
-         "av1": ("faster", "fast", "medium", "slower"),
+         "av1": ("veryfast", "faster", "fast", "medium", "slower"),
          "vp9": ("faster", "fast", "medium", "slower"),
          "av2": ("faster", "fast", "medium", "slower")}
 #: The faster rungs code two rates (one fixed QP, CBR), medium and the slowest all three.
+#: (AV1 also codes veryfast: nn-fast distils into it.)
 FAST_RATES = ("qp-high", "cbr")
-#: Medium codes no inter RD partition search; this variant of it does, ungated, so the
-#: search's labels (node/) cover medium's inter frames too (nn-lead's gate targets
-#: medium as well as the slow rungs). Coded at every rate medium codes, without tools.
-MEDIUM_SEARCH = ("planner.rd_split=1", "planner.rd_split_context=0", "planner.rd_split_margin=0")
+#: Medium and the faster rungs code no inter RD partition search; a twin of each job on
+#: them does, ungated, on the same clips and start frames, so the search's labels
+#: (node/) cover their inter frames too: nn-lead's gate targets medium as well as the slow
+#: rungs, and nn-fast distils the fast rungs' partitions from them (its oracle: the
+#: partition holds the largest prize at every fast rung). Without tools.
+SEARCH_TWIN = ("planner.rd_split=1", "planner.rd_split_context=0", "planner.rd_split_margin=0")
 #: Rungs whose superblocks get the tool labels (sb/tool_cost): the tools' gains are
 #: what the policy learns, and medium and the slowest are where they run.
 TOOL_RUNGS = 2
@@ -210,8 +213,8 @@ def plan(clips: list[Clip], codecs: list[str], data_root: Path, seed: str,
                               clip.width, clip.height, clip.fps, start, frames, meta,
                               tools=tools_for(codec, preset))
                     jobs.append(job)
-                    if preset == "medium":
-                        jobs.append(replace(job, params=MEDIUM_SEARCH, tools=()))
+                    if preset != RUNGS[codec][-1]:
+                        jobs.append(replace(job, params=SEARCH_TWIN, tools=()))
     return jobs
 
 
@@ -326,24 +329,42 @@ def run_job(job: Job, binary: Path, provenance: dict, out: Path,
     return ("quarantine" if problems else "kept"), problems
 
 
+def finished(job: Job, out: Path) -> bool:
+    """Whether an earlier run of `out` already kept or quarantined `job` (a run resumes)."""
+    return any((out / where / job.name / shard_io.LABELS_FILE).exists() or
+               (out / where / job.name / "reason.json").exists()
+               for where in ("shards", QUARANTINE))
+
+
+def tally(out: Path) -> dict:
+    """Kept and quarantined shards of `out` and each quarantine's first problem."""
+    kept = len(list((out / "shards").glob("*/*/" + shard_io.PACKED_FILE)))
+    problems = {}
+    for reason in sorted((out / QUARANTINE).glob("*/*/reason.json")):
+        name = str(reason.parent.relative_to(out / QUARANTINE))
+        problems[name] = json.loads(reason.read_text())["problems"][0][:200]
+    return {"kept": kept, "quarantine": len(problems), "problems": problems}
+
+
 def run_jobs(jobs: list[Job], binary: Path, provenance: dict, out: Path,
              ffmpeg: str, workers: int) -> dict:
-    """Run every job (`workers` at once); returns the tally, also written to summary.json."""
-    tally = {"kept": 0, "quarantine": 0, "problems": {}}
+    """Run every job not finished by an earlier run of `out` (`workers` at once); returns
+    the tally of `out`, also written to summary.json."""
+    todo = [job for job in jobs if not finished(job, out)]
+    print(f"{len(jobs) - len(todo)} of {len(jobs)} jobs finished earlier", flush=True)
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        futures = {pool.submit(run_job, job, binary, provenance, out, ffmpeg): job
-                   for job in jobs}
+        futures = [pool.submit(run_job, job, binary, provenance, out, ffmpeg) for job in todo]
+        counts = {"kept": 0, "quarantine": 0}
         for done, future in enumerate(concurrent.futures.as_completed(futures), 1):
-            where, problems = future.result()
-            tally[where] += 1
-            if problems:
-                tally["problems"][futures[future].name] = problems[0][:200]
-            if done % 50 == 0 or done == len(jobs):
-                print(f"{done}/{len(jobs)} kept {tally['kept']} quarantined {tally['quarantine']}",
+            where, _ = future.result()
+            counts[where] += 1
+            if done % 50 == 0 or done == len(todo):
+                print(f"{done}/{len(todo)} kept {counts['kept']} quarantined {counts['quarantine']}",
                       flush=True)
     shutil.rmtree(out / "work", ignore_errors=True)
-    (out / "summary.json").write_text(json.dumps(tally, indent=1))
-    return tally
+    summary = tally(out)
+    (out / "summary.json").write_text(json.dumps(summary, indent=1))
+    return summary
 
 
 def binary_provenance(binary: Path) -> dict:
