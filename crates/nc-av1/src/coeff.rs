@@ -847,6 +847,12 @@ impl CoeffCdfs {
         }
     }
 
+    /// Exact Q9 cost of the skip flag for an empty transform block.
+    pub(crate) fn uncoded_bits(&mut self, tx: TxSize, ctx: TxbContext) -> f32 {
+        let q9 = self.txb_skip[tx.context()][ctx.skip].cost_q9(1);
+        q9 as f32 / nc_encoder::symbol_cost::COST_UNITS_PER_BIT as f32
+    }
+
     /// Current nonzero-vs-zero transform skip-flag rate, in literal bits.
     pub fn skip_rate_delta(&self, tx: TxSize, ctx: TxbContext) -> f32 {
         self.txb_skip[tx.context()][ctx.skip].bits(0)

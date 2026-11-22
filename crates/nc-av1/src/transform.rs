@@ -13,7 +13,7 @@
 //! Coefficient layout follows libaom throughout this crate: coefficient
 //! (row `r`, column `c`) of an `n`×`n` block is stored at `c * n + r`.
 
-use nc_dsp::{Av1Quantizer, Av1TxType, BlockSize, DctSize, Dsp};
+use nc_dsp::{Av1Quantizer, Av1TxType, DctSize, Dsp};
 
 /// AV1's 12-bit `cospi[32]`, used once in each DC-only inverse pass.
 const INVERSE_COS_PI_OVER_FOUR: i32 = 2896;
@@ -212,23 +212,24 @@ pub fn coefficient_gain(dsp: &Dsp, tx: TxSize, original: &[i16], dequantized: &[
 /// input clamps and each rounding step, then use the existing SIMD add.
 /// Isolated legal-rate probes: AV1 P instructions −2.3%, key −1.5%;
 /// byte-identical parity gives zero BD-rate change.
-/// `scratch` must hold `tx.size()²` residual samples.
+/// The shared constant-add kernel writes only the transform's square.
 pub fn inverse_dct_dc_add(
     dsp: &Dsp,
     tx: TxSize,
     dc: i16,
     dst: &mut nc_common::PlaneViewMut<'_>,
-    scratch: &mut [i16],
+    _scratch: &mut [i16],
 ) {
     let n = tx.size();
-    let residual = &mut scratch[..n * n];
-    residual.fill(inverse_dc_value(tx, dc));
-    dsp.add_residual(
-        BlockSize::new(n, n).expect("transform size is a block size"),
-        dst,
-        residual,
-        n,
-    );
+    let residual = i32::from(inverse_dc_value(tx, dc));
+    if dst.width() == n && dst.height() == n {
+        dsp.add_constant(dst, residual);
+    } else {
+        let mut block = dst
+            .sub_view_mut(0, 0, n, n)
+            .expect("transform inside destination");
+        dsp.add_constant(&mut block, residual);
+    }
 }
 
 fn inverse_dc_value(tx: TxSize, dc: i16) -> i16 {

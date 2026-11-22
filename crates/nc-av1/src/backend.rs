@@ -4160,11 +4160,19 @@ impl Av1Backend {
                 );
             }
             if eob > 0 {
-                let area = dequantized_extent(tx, eob);
+                let area = if eob == 1 {
+                    1
+                } else {
+                    dequantized_extent(tx, eob)
+                };
                 let dequant = &mut scratch.dequant[..coded_area];
                 self.dsp
                     .av1_dequantize(&levels[..area], &quantizer, &mut dequant[..area]);
-                inverse_dct_add(&self.dsp, tx, dequant, eob, &mut dst);
+                if eob == 1 {
+                    inverse_dct_dc_add(&self.dsp, tx, dequant[0], &mut dst, &mut scratch.residual);
+                } else {
+                    inverse_dct_add(&self.dsp, tx, dequant, eob, &mut dst);
+                }
             }
             leaves.push(LumaLeaf {
                 dx,
@@ -5709,10 +5717,7 @@ impl Av1Backend {
                 self.cdfs
                     .coeff
                     .cost(tx, PlaneType::Luma, TypeSyntax::Inter, ctx, levels, eob)
-                    - self
-                        .cdfs
-                        .coeff
-                        .cost(tx, PlaneType::Luma, TypeSyntax::Inter, ctx, levels, 0)
+                    - self.cdfs.coeff.uncoded_bits(tx, ctx)
             };
             if self.params.transform_rd_skip < 1.5 {
                 cached_coefficient_bits = Some(bits);
@@ -6002,10 +6007,7 @@ impl Av1Backend {
                     ctx,
                     levels,
                     luma.eob,
-                ) - self
-                    .cdfs
-                    .coeff
-                    .cost(tx, PlaneType::Luma, TypeSyntax::Inter, ctx, levels, 0)
+                ) - self.cdfs.coeff.uncoded_bits(tx, ctx)
             }
         });
         let lambda = self.lambda();
