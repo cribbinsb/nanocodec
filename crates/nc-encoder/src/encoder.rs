@@ -2047,7 +2047,7 @@ impl<B: CodecBackend> Encoder<B> {
         let plan_first = key && self.key_search_ratio.is_some() && self.key_searches(&searched);
         let first_params = if plan_first {
             self.frame_decision_params = without_key_leaf_searches(searched.0);
-            without_key_partition_search(planner_params)
+            without_key_partition_search(&planner_params)
         } else {
             planner_params
         };
@@ -2413,7 +2413,8 @@ impl<B: CodecBackend> Encoder<B> {
                     Some(frame) if splittable => {
                         let planner = planner(frame.motion, frame.pre);
                         let record_margins = planner_params.rd_split >= 0.5
-                            && planner_params.rd_split_margin > 1.0
+                            && (planner_params.rd_split_margin > 1.0
+                                || rd_split::context_reads_margins(planner_params))
                             && self.rd_split_applies()
                             && !self.replays_partitions();
                         let partition = planner.plan(sb, record_margins);
@@ -4764,10 +4765,10 @@ fn without_key_leaf_searches(params: DecisionParams) -> DecisionParams {
 }
 
 /// `params` without the key-frame partition search (`planner.key_rd_split`).
-fn without_key_partition_search(params: PlannerParams) -> PlannerParams {
+fn without_key_partition_search(params: &PlannerParams) -> PlannerParams {
     PlannerParams {
         key_rd_split: 0.,
-        ..params
+        ..*params
     }
 }
 

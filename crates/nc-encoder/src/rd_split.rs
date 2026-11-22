@@ -123,6 +123,7 @@ use crate::backend::CodecBackend;
 use crate::decision::{is_static, n_variance};
 use crate::depth_context::NodeContext;
 use crate::labels;
+use crate::linear_threshold::LinearThreshold;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::{Partition, motion_separates};
@@ -252,6 +253,7 @@ impl RdSplit {
                 deepen: params.rd_split_deepen_context.round() as i8,
                 merge: params.rd_split_merge_context.round() as i8,
                 period: params.rd_split_context_period.round() as u64,
+                shift: ContextShift::of(params),
             }),
             min_log2: params.inter_min_log2.round() as u8,
             tail_satd: params.rd_split_tail_satd,
@@ -316,6 +318,76 @@ struct ContextGate {
     merge: i8,
     /// One superblock in this many is searched ungated (0: none).
     period: u64,
+    /// The thresholds' shifts by the node's features (`None`: fixed).
+    shift: Option<ContextShift>,
+}
+
+/// The context gate's thresholds as linear functions of the node's features
+/// (`planner.rd_split_{deepen,merge}_shift_*`, `linear_threshold.rs`). What
+/// it changes: which planned nodes try their alternative, by the node's
+/// size, the planner's confidence and its residual besides the depth
+/// context. Why safe: all terms 0 is the fixed gate exactly (no shift is
+/// built and no feature computed); a tuned shift is adopted only on the
+/// held-out screens.
+#[derive(Debug, Clone, Copy)]
+struct ContextShift {
+    deepen: Option<LinearThreshold<DEEPEN_FEATURES>>,
+    merge: Option<LinearThreshold<MERGE_FEATURES>>,
+}
+
+/// Deepen features: neighbours, co-located, size, margin, residual.
+const DEEPEN_FEATURES: usize = 5;
+/// Merge features: neighbours, co-located, size, margin.
+const MERGE_FEATURES: usize = 4;
+/// The node size (log2) the size feature is measured from.
+const SHIFT_SIZE_ORIGIN: i8 = 4;
+/// ln(planner margin) is clamped to at most this.
+const SHIFT_MARGIN_MAX: f32 = 2.0;
+/// log2(residual per sample / λ) is clamped to +- this.
+const SHIFT_RESIDUAL_LEVELS: f32 = 4.0;
+
+impl ContextShift {
+    fn of(params: &PlannerParams) -> Option<Self> {
+        let deepen = LinearThreshold::new(
+            params.rd_split_deepen_shift_bias,
+            [
+                params.rd_split_deepen_shift_neighbours,
+                params.rd_split_deepen_shift_co_located,
+                params.rd_split_deepen_shift_size,
+                params.rd_split_deepen_shift_margin,
+                params.rd_split_deepen_shift_residual,
+            ],
+        );
+        let merge = LinearThreshold::new(
+            params.rd_split_merge_shift_bias,
+            [
+                params.rd_split_merge_shift_neighbours,
+                params.rd_split_merge_shift_co_located,
+                params.rd_split_merge_shift_size,
+                params.rd_split_merge_shift_margin,
+            ],
+        );
+        (deepen.is_some() || merge.is_some()).then_some(Self { deepen, merge })
+    }
+}
+
+/// Whether the context gate's shifts read the planner's margins, which it
+/// then records (`encoder.rs`).
+pub(super) fn context_reads_margins(params: &PlannerParams) -> bool {
+    params.rd_split_context >= 0.5
+        && (params.rd_split_deepen_shift_margin != 0.0 || params.rd_split_merge_shift_margin != 0.0)
+}
+
+/// What a shifted context gate reads at a node besides its depth context.
+#[derive(Debug, Clone, Copy)]
+struct NodeFeatures {
+    /// The node's log2 size minus [`SHIFT_SIZE_ORIGIN`].
+    size: f32,
+    /// ln of the planner's margin, in `[0, SHIFT_MARGIN_MAX]` (0 unknown).
+    margin: f32,
+    /// log2 of the planned leaf's residual variance per sample over λ,
+    /// within +-[`SHIFT_RESIDUAL_LEVELS`] (0 where not a planned leaf).
+    residual: f32,
 }
 
 /// Relative levels beyond this count as this (the gate's thresholds were
@@ -323,16 +395,41 @@ struct ContextGate {
 const CONTEXT_LEVELS: i8 = 2;
 
 impl ContextGate {
-    /// Whether a planned leaf in `context` tries the split.
-    fn deepens(self, context: NodeContext) -> bool {
-        context.neighbours.min(context.co_located) <= self.deepen
+    /// Whether a planned leaf in `context` tries the split; `features` are
+    /// read only by a shifted threshold.
+    fn deepens(self, context: NodeContext, features: impl FnOnce() -> NodeFeatures) -> bool {
+        let level = context.neighbours.min(context.co_located);
+        match self.shift.and_then(|shift| shift.deepen) {
+            None => level <= self.deepen,
+            Some(shift) => {
+                let f = features();
+                let [neighbours, co_located] = clamped(context);
+                let threshold = f32::from(self.deepen)
+                    + shift.at(&[neighbours, co_located, f.size, f.margin, f.residual]);
+                f32::from(level) <= threshold
+            }
+        }
     }
 
     /// Whether a planned split in `context` tries the leaf.
-    fn merges(self, context: NodeContext) -> bool {
-        let clamp = |v: i8| v.clamp(-CONTEXT_LEVELS, CONTEXT_LEVELS);
-        clamp(context.neighbours) + clamp(context.co_located) >= self.merge
+    fn merges(self, context: NodeContext, features: impl FnOnce() -> NodeFeatures) -> bool {
+        let [neighbours, co_located] = clamped(context);
+        match self.shift.and_then(|shift| shift.merge) {
+            None => neighbours + co_located >= f32::from(self.merge),
+            Some(shift) => {
+                let f = features();
+                let threshold =
+                    f32::from(self.merge) + shift.at(&[neighbours, co_located, f.size, f.margin]);
+                neighbours + co_located >= threshold
+            }
+        }
     }
+}
+
+/// The depth context's levels clamped to +-[`CONTEXT_LEVELS`].
+fn clamped(context: NodeContext) -> [f32; 2] {
+    [context.neighbours, context.co_located]
+        .map(|v| f32::from(v.clamp(-CONTEXT_LEVELS, CONTEXT_LEVELS)))
 }
 
 /// Which nodes try rectangular shapes besides a planned one
@@ -911,9 +1008,9 @@ impl<B: CodecBackend> Encoder<B> {
                     && can_split
                     && rd.deeper > 0
                     && self.margin_allows(node, planned, rd, rd.margin)
-                    && rd
-                        .context
-                        .is_none_or(|gate| gate.deepens(self.depths.of(node)))
+                    && rd.context.is_none_or(|gate| {
+                        gate.deepens(self.depths.of(node), || self.node_features(node, planned))
+                    })
                     && self.residual_deepens(node, planned, rd);
                 (true, split)
             }
@@ -927,9 +1024,9 @@ impl<B: CodecBackend> Encoder<B> {
                     && rd.shallower > 0
                     && self.margin_allows(node, planned, rd, rd.merge_margin)
                     && log2 - plan.smallest_side_log2(log2) <= rd.shallower
-                    && rd
-                        .context
-                        .is_none_or(|gate| gate.merges(self.depths.of(node)));
+                    && rd.context.is_none_or(|gate| {
+                        gate.merges(self.depths.of(node), || self.node_features(node, planned))
+                    });
                 if !(leaf && rd.order == TrialOrder::LeafFirst) {
                     candidates.push(Candidate::Split);
                 }
@@ -997,7 +1094,9 @@ impl<B: CodecBackend> Encoder<B> {
             (deepen, labels::GATE_MARGIN_DEEPEN),
             (merge, labels::GATE_MARGIN_MERGE),
             (
-                context.is_none_or(|(gate, context)| gate.deepens(context)),
+                context.is_none_or(|(gate, context)| {
+                    gate.deepens(context, || self.node_features(node, planned))
+                }),
                 labels::GATE_CONTEXT_DEEPEN,
             ),
             (
@@ -1005,7 +1104,9 @@ impl<B: CodecBackend> Encoder<B> {
                 labels::GATE_RESIDUAL_DEEPEN,
             ),
             (
-                context.is_none_or(|(gate, context)| gate.merges(context)),
+                context.is_none_or(|(gate, context)| {
+                    gate.merges(context, || self.node_features(node, planned))
+                }),
                 labels::GATE_CONTEXT_MERGE,
             ),
         ])
@@ -1025,6 +1126,29 @@ impl<B: CodecBackend> Encoder<B> {
                     .plan_margins
                     .as_ref()
                     .is_none_or(|margins| margins.get(node) < margin))
+    }
+
+    /// The features a shifted context gate reads at `node`.
+    fn node_features(&self, node: &Block, planned: Planned<'_>) -> NodeFeatures {
+        let margin = self
+            .plan_margins
+            .as_ref()
+            .map_or(1.0, |margins| margins.get(node));
+        let residual = match planned {
+            Planned::Plan(Partition::Leaf(Some(stats))) => {
+                let area = (node.width() * node.height()) as f32;
+                let per_sample = n_variance::<B>(stats.search, node) as f32 / area;
+                (per_sample / self.backend.lambda())
+                    .log2()
+                    .clamp(-SHIFT_RESIDUAL_LEVELS, SHIFT_RESIDUAL_LEVELS)
+            }
+            _ => 0.0,
+        };
+        NodeFeatures {
+            size: f32::from(node.log2_size() as i8 - SHIFT_SIZE_ORIGIN),
+            margin: margin.max(1.0).ln().min(SHIFT_MARGIN_MAX),
+            residual,
+        }
     }
 
     /// The residual gate (`planner.rd_split_deepen_residual`): whether a
