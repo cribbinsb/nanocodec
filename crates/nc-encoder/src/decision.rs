@@ -685,7 +685,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
             rank_cached_exact::<B, GATHER>(
                 backend,
                 block,
-                (&measurer, psy),
+                (&measurer, psy, params.rank_dc_weight),
                 candidates,
                 (cheap, filter, lambda, new_rate_scale),
                 &prune,
@@ -707,7 +707,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                     return PRUNED;
                 }
                 let mut score = |stats, pixels: Option<&[u8]>| {
-                    let distortion = n_variance::<B>(stats, block) as f32;
+                    let distortion = ranking_distortion::<B>(stats, block, params.rank_dc_weight);
                     let cost = distortion + rate;
                     if exact {
                         prune.observe(mv, rate, best_cost, cost);
@@ -749,7 +749,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
             Some(walk) => walk_winner(
                 backend,
                 block,
-                (&measurer, filter),
+                (&measurer, filter, params.rank_dc_weight),
                 (lambda * new_rate_scale, walk),
                 ((inter_cost, inter_distortion, inter_mv), inter_stats),
             ),
@@ -920,7 +920,8 @@ impl Finish<'_> {
                 InterFinalist {
                     mv,
                     sse: stats.sse as f32,
-                    rank_cost: n_variance::<B>(stats, block) as f32 + lambda * bits,
+                    rank_cost: ranking_distortion::<B>(stats, block, params.rank_dc_weight)
+                        + lambda * bits,
                 }
             });
         let finalists = Finalists {
@@ -1016,7 +1017,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
             rank_cached_exact::<B, false>(
                 backend,
                 block,
-                (&measurer, psy),
+                (&measurer, psy, params.rank_dc_weight),
                 candidates,
                 (cheap, filter, lambda, params.new_rate_scale),
                 &prune,
@@ -1586,12 +1587,12 @@ const PRUNED: (f32, f32, Variance) = (f32::INFINITY, f32::INFINITY, FORBIDDEN_ST
 fn consider_exact<B: CodecBackend>(
     backend: &mut B,
     (block, mv, filter): (&Block, Mv, Filter),
-    (measurer, psy): (&Measurer<'_>, Option<Psy>),
+    (measurer, psy, dc_weight): (&Measurer<'_>, Option<Psy>, f32),
     rate: f32,
     cached_best_cost: &mut Option<f32>,
     (stats, pixels, energy): (Variance, Option<&[u8]>, Option<u64>),
 ) -> (f32, f32, Variance) {
-    let distortion = n_variance::<B>(stats, block) as f32;
+    let distortion = ranking_distortion::<B>(stats, block, dc_weight);
     let base = distortion + rate;
     // The penalty is never negative: a candidate already at or above
     // the best cost cannot win, so its prediction energy (a variance
@@ -1622,7 +1623,7 @@ fn consider_exact<B: CodecBackend>(
 fn rank_cached_exact<B: CodecBackend, const GATHER: bool>(
     backend: &mut B,
     block: &Block,
-    (measurer, psy): (&Measurer<'_>, Option<Psy>),
+    (measurer, psy, dc_weight): (&Measurer<'_>, Option<Psy>, f32),
     candidates: &[Mv],
     (cheap, filter, lambda, new_rate_scale): (usize, Filter, f32, f32),
     prune: &ExactPrune<'_>,
@@ -1642,7 +1643,7 @@ fn rank_cached_exact<B: CodecBackend, const GATHER: bool>(
             consider_exact(
                 backend,
                 (block, mv, filter),
-                (measurer, psy),
+                (measurer, psy, dc_weight),
                 rate,
                 &mut cached_best_cost,
                 (stats, pixels, energy),
@@ -1690,7 +1691,7 @@ fn winner_walk(params: &DecisionParams) -> Option<RdWalk> {
 fn walk_winner<B: CodecBackend>(
     backend: &mut B,
     block: &Block,
-    (measurer, filter): (&Measurer<'_>, Filter),
+    (measurer, filter, dc_weight): (&Measurer<'_>, Filter, f32),
     (rate_lambda, walk): (f32, RdWalk),
     (start, start_stats): ((f32, f32, Mv), Variance),
 ) -> ((f32, f32, Mv), Variance) {
@@ -1710,7 +1711,7 @@ fn walk_winner<B: CodecBackend>(
                 consider_exact(
                     backend,
                     (block, mv, filter),
-                    (measurer, None),
+                    (measurer, None, dc_weight),
                     rate,
                     &mut cached_best_cost,
                     (stats, pixels, None),
@@ -1725,7 +1726,7 @@ fn walk_winner<B: CodecBackend>(
             }
         } else if B::CACHE_UNWEIGHTED_LUMA && !mv.is_full_pel() {
             measurer.with_exact_prediction(mv, filter, |stats, pixels, _| {
-                let distortion = n_variance::<B>(stats, block) as f32;
+                let distortion = ranking_distortion::<B>(stats, block, dc_weight);
                 let cost = distortion + rate;
                 if cost < best.0.0 {
                     backend.cache_exact_luma(block, mv, filter, pixels, stats);
@@ -1734,7 +1735,7 @@ fn walk_winner<B: CodecBackend>(
             })
         } else {
             let stats = measurer.measure_exact(mv, filter);
-            let distortion = n_variance::<B>(stats, block) as f32;
+            let distortion = ranking_distortion::<B>(stats, block, dc_weight);
             (distortion + rate, distortion, stats)
         };
         if cost < best.0.0 {
@@ -1780,6 +1781,17 @@ struct InterChoice {
     /// `decision.intra_test_dc` is on (else 0).
     dc: f32,
     mv: Mv,
+}
+
+/// The ranking distortion of inter vectors: mean-removed variance plus
+/// `dc_weight` (`decision.rank_dc_weight`) of the residual's DC error.
+/// Variance alone is right between vectors that differ in texture, but on
+/// a moving smooth gradient the zero vector's residual is mostly DC, so it
+/// ranks nearly as well as the true motion; where the codec pays for that DC
+/// (H.264: one DC per 4x4 or 8x8 block), the encoder then codes it.
+fn ranking_distortion<B: CodecBackend>(stats: Variance, block: &Block, dc_weight: f32) -> f32 {
+    let variance = n_variance::<B>(stats, block);
+    variance as f32 + dc_weight * (u64::from(stats.sse) - variance) as f32
 }
 
 /// The residual DC error of `stats` over `block` (`sse - n_variance`, the

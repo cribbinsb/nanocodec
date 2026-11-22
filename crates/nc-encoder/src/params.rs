@@ -487,6 +487,15 @@ param_group! {
         // Holds over whole single-key clips. See docs/handoff/hevc.md.
         intra_test_dc: 1.0, [0.0, 1.0],
             "1 adds the best inter residual's DC error to the intra gate and the intra-vs-inter cost (brightness changes, flashes, fades): more intra",
+        /// Weight of the residual's DC error (`sse - n_variance`) in the
+        /// ranking of inter vectors (`decision::ranking_distortion`); 0 ranks
+        /// by mean-removed variance alone, which cannot tell a zero vector on
+        /// a moving gradient (a mostly-DC residual) from the true motion.
+        /// A6 (synthetic global motion, 720p, QP 51): H.264 -14% bits at equal
+        /// PSNR with 1; HEVC unchanged there, and quick-screened worse on the
+        /// pool (Medium J +1.23%), so the engine default stays 0.
+        rank_dc_weight: 0.0, [0.0, 1.0],
+            "weight of the residual DC error in the exact ranking of inter vectors (0: mean-removed variance only): higher prefers vectors that match brightness, not only texture",
         intra_directional: 0.0, [0.0, 1.0],
             "1 also prices intra by a cheap directional estimate (best of DC, vertical, horizontal and the two diagonals per sub-block, from source neighbours; `intra_estimate.rs`), not DC alone: textured blocks with a direction reach the codec's intra search (slower where the intra gate opens)",
         intra_directional_dc_ratio: 4.0, [1.0, 16.0],
