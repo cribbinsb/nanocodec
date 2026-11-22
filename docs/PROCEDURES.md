@@ -1418,6 +1418,9 @@ how much quality/cpu to put into the key ... at a minimum we must consider at le
   level WORSE); the verdict is on the shares' equal-weight mean, with their intervals
   combined as independent. Reports print each share's line and the mean. The train's
   final check now charges CPU too (it was quality-only).
+- **Tune finalists:** a long-window finalist L3 is judged at every share, its x86 CPU
+  per share from callgrind with the key amortised over the share's period
+  (`tune_pool.share_dcpu`), the rented cores' Arm change (one share) beside it.
 - **Not yet on the basis:** the tuner's callgrind CPU (`tune.instruction_cost`) prices a
   periodic key by the first frame, at fixed QP; the history chart's speed and quality
   are 150 f with one key (no periodic key), its timing at fixed QP while its quality is

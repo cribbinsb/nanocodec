@@ -135,7 +135,7 @@ from pathlib import Path
 import numpy as np
 import optuna
 
-from . import checkrun, cloud, interval, jreal, levels, levers, pool, realuse, slots
+from . import checkrun, cloud, interval, jreal, key_shares, levels, levers, pool, realuse, slots
 from .singlepoint import (RESHAPE_PCT, RESHAPE_T, assign_rungs, balanced_j, base_constraint,
                           ceiling_constraint, rung_trend, single_points, worst_constraint)
 from .cbr import DEFAULT_INTRA_PERIOD, Family
@@ -473,11 +473,30 @@ def cpu_cost(binary: Path, codec: Codec, values: dict[str, float],
              intra_period: int = DEFAULT_INTRA_PERIOD) -> float:
     """Millions of x86 instructions per frame, the key frame amortised over
     `intra_period` frames (one CPU slot while callgrind runs)."""
+    return cpu_costs(binary, codec, values, (intra_period,))[intra_period]
+
+
+def cpu_costs(binary: Path, codec: Codec, values: dict[str, float],
+              periods: tuple[int, ...]) -> dict[int, float]:
+    """`cpu_cost` at each key period, from one callgrind run."""
     work_root = load_paths().work
     work_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tune-cost-", dir=work_root) as work, \
             slots.cpu_slots(1):
-        return instruction_cost(binary, codec, values, Path(work)).per_frame(intra_period)
+        cost = instruction_cost(binary, codec, values, Path(work))
+    return {p: cost.per_frame(p) for p in periods}
+
+
+def share_dcpu(setting: "Study", values: dict[str, float], measured: dict | None
+               ) -> dict[int, float]:
+    """A finalist's combined dCPU at each key share (nceval.key_shares): callgrind's x86
+    change with the key amortised over the share's period, combined with the rented
+    cores' Arm change as `combined_dcpu` (which is measured at one share only)."""
+    periods = tuple(s.period for s in key_shares.shares())
+    anchor = cpu_costs(setting.binary, setting.codec, setting.preset, periods)
+    test = cpu_costs(setting.binary, setting.codec, values, periods)
+    no_x86 = {k: v for k, v in (measured or {}).items() if k != "x86"}
+    return {p: combined_dcpu(100 * (test[p] / anchor[p] - 1), no_x86)["dcpu"] for p in periods}
 
 
 # --- the study ----------------------------------------------------------------------
@@ -1406,7 +1425,8 @@ def l3_check(setting: Study, values: dict[str, float], label: str, x86_ratio: fl
     the full ladder if it reshapes the curve), J with the combined dCPU (combined_dcpu
     of callgrind's `x86_ratio` and the rented cores' `measured`). `long_window`
     (a rate, key, cadence or structure move: rate_or_structure) decides on the
-    long-window L3 (levels.LONG_FRAMES, keys every levels.LONG_KEY_SECONDS)."""
+    long-window L3 at every key share (nceval.key_shares), each at its own dCPU
+    (share_dcpu)."""
     cpu = combined_dcpu(100 * (x86_ratio - 1), measured)
     dcpu = cpu["dcpu"]
     test = family(setting.codec, setting.binary, values, f"nanocodec-{setting.codec.value}@{label}")
@@ -1414,9 +1434,15 @@ def l3_check(setting: Study, values: dict[str, float], label: str, x86_ratio: fl
                                     max_level=len(pool.LEVELS), dcpu=dcpu, k=setting.k,
                                     all_stages=False, final_estimator=levels.SINGLE,
                                     final_frames=levels.LONG_FRAMES if long_window else None)
+    if long_window:  # the long-window L3 judges every key share at its own CPU
+        check_args.dcpu_shares = share_dcpu(setting, values, measured)
+        cpu["dcpu_shares"] = check_args.dcpu_shares
     arm = cpu["dcpu_arm"]
     print(f"== {label}: dCPU {dcpu:+.1f}% (x86 {cpu['dcpu_x86']:+.1f}% {cpu['dcpu_x86_how']}"
-          + (f", Arm {arm:+.1f}%" if arm is not None else ", Arm not measured") + "); L3",
+          + (f", Arm {arm:+.1f}%" if arm is not None else ", Arm not measured")
+          + ("; per key share (callgrind x86): " + ", ".join(
+              f"1/{p} {v:+.1f}%" for p, v in cpu["dcpu_shares"].items())
+             if long_window else "") + "); L3",
           flush=True)
     level = levels.run(setting.runner(workers), (setting.anchor, test), load_paths(),
                        check_args, (pool.FINAL,))["levels"].get(pool.FINAL)

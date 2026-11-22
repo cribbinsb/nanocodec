@@ -1,8 +1,12 @@
 """nceval.tune_pool's pure parts and jreal's single-point estimator."""
 
+import contextlib
 import math
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from nceval import jreal, singlepoint, tune_pool
 
@@ -217,3 +221,20 @@ def test_a_study_from_a_binary_path_records_its_commit_and_finalists_need_rented
     tune_pool.require_box_cpu(study, 5, None, callgrind_only=True)
     study.set_user_attr("finalist_cpu", {"3": {"arm": 0.0, "x86": None}})
     tune_pool.require_box_cpu(study, 5, None, callgrind_only=False)  # 0.0 is a measurement
+
+
+def test_a_finalists_cpu_is_priced_at_each_key_share(monkeypatch):
+    """The key frame's cost amortised over each share's period, from one callgrind run."""
+    from nceval import tune
+    costs = {"anchor": tune.InstructionCost(p=10.0, key=100.0),
+             "test": tune.InstructionCost(p=10.0, key=200.0)}  # the change doubles the key
+    monkeypatch.setattr(tune_pool, "instruction_cost",
+                        lambda binary, codec, values, work: costs[values["side"]])
+    monkeypatch.setattr(tune_pool.slots, "cpu_slots", lambda n: contextlib.nullcontext())
+    setting = SimpleNamespace(binary=Path("/x"), codec=None, preset={"side": "anchor"})
+    shares = tune_pool.share_dcpu(setting, {"side": "test"}, {"arm": None, "x86": 50.0})
+    per_frame = lambda key, n: (key + (n - 1) * 10.0) / n
+    for period in (150, 300):
+        expected = 100 * (per_frame(200.0, period) / per_frame(100.0, period) - 1)
+        assert shares[period] == pytest.approx(expected)  # callgrind, not the one-share x86
+    assert shares[150] > shares[300]
