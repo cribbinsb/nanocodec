@@ -22,6 +22,13 @@ pub use analysis_stats::{AnalysisBlock, AnalysisChanges, AnalysisSummary};
 pub mod av1_film_grain;
 #[allow(unsafe_code)]
 mod av1_forward;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(unsafe_code)]
+mod av1_forward_simd;
 mod av1_intra;
 mod av1_inverse;
 pub mod av1_mc;

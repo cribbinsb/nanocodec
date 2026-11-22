@@ -168,6 +168,7 @@ pub struct Dsp {
     vp9_inverse: crate::vp9_inverse::Kernel,
     vp9_inverse_add: crate::vp9_inverse::AddKernel,
     av1_inverse: crate::av1_inverse::Av1InverseFns,
+    av1_forward: crate::av1_forward::Av1ForwardFn,
     vp9_filter: crate::vp9_loop_filter::FilterFn,
     vp9_line: crate::vp9_loop_filter::LineFn,
     av2_intra: crate::av2_intra::Av2IntraFns,
@@ -311,6 +312,7 @@ impl Dsp {
             vp9_inverse: crate::vp9_inverse::kernel(isa),
             vp9_inverse_add: crate::vp9_inverse::add_kernel(isa),
             av1_inverse: crate::av1_inverse::kernels::for_isa(isa),
+            av1_forward: crate::av1_forward::kernel(isa),
             av2_intra: crate::av2_intra::dispatch_fns(isa),
             av1_filter_intra: crate::av1_intra::filter_patches(isa),
             av1_directional: crate::av1_intra::directional(isa),
@@ -356,6 +358,7 @@ impl Dsp {
         txfm::avx512::install(&mut dsp.txfm);
         codec_txfm::avx512::install(&mut dsp.codec_txfm);
         crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
+        dsp.av1_forward = crate::av1_forward::kernel(Isa::Avx512);
         av2_txfm::avx512::install(&mut dsp.av2_txfm);
         dsp.end_of_block = crate::end_of_block::kernel(Isa::Avx512);
         dsp.av1_lr = crate::av1_restoration::kernels::kernels(Isa::Avx512);
@@ -3970,7 +3973,8 @@ impl Dsp {
     /// 8-bit residuals) into the coded area of column-major `out`
     /// (coefficient (row `r`, column `c`) at `c * tx.coded_height() + r`),
     /// at libaom's scale. Square `DCT_DCT` runs the tuned DCT kernels
-    /// ([`Self::av1_forward_dct`]), everything else the scalar reference.
+    /// ([`Self::av1_forward_dct`]); every other size and type dispatches to
+    /// the active ISA's SIMD driver (`av1_forward_simd`) or scalar reference.
     ///
     /// # Panics
     ///
@@ -4004,7 +4008,9 @@ impl Dsp {
             }
             return;
         }
-        crate::av1_forward::forward(tx, kind, residual, stride, out);
+        // SAFETY: `self.av1_forward` was chosen for `self.isa` (verified on
+        // the CPU), `kind.fits(tx)` holds, and the slices cover the block.
+        unsafe { (self.av1_forward)(tx, kind, residual, stride, out) };
     }
 
     /// AV1 forward 64x64 `DCT_DCT` of `residual` (row-major at `stride`),

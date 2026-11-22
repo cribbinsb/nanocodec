@@ -29,6 +29,7 @@ pub mod check;
 mod check_analysis_stats;
 mod check_av1_conformant;
 mod check_av1_deblock;
+mod check_av1_forward;
 mod check_av1_grain;
 mod check_av1_grid;
 mod check_av1_intra;

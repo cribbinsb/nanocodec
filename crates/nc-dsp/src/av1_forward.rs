@@ -5,8 +5,10 @@
 //! and 16 transform types.
 //!
 //! [`crate::Dsp::av1_forward`] is the single entry point. Square `DCT_DCT`
-//! goes to the `txfm` module's SIMD kernels; every other size and type runs
-//! this module's scalar driver. The encoder's forward is not normative (the
+//! goes to the `txfm` module's tuned SIMD kernels; every other size and type
+//! dispatches through [`kernel`] to the active ISA's SIMD driver
+//! (`av1_forward_simd`, generic over [`I32Lanes`]) or this module's scalar
+//! reference. The encoder's forward is not normative (the
 //! decoder inverts whatever was coded), but its scale must be libaom's: the
 //! quantiser tables assume it.
 //!
@@ -44,15 +46,15 @@ use crate::simd::I32Lanes;
 use crate::txfm::{cospi, dct};
 
 /// `round(2^12 * sqrt(2))`: the 2:1 rectangle and identity4/16 scale.
-const SQRT2: i32 = 5793;
+pub(crate) const SQRT2: i32 = 5793;
 /// Fractional bits of [`SQRT2`].
-const SQRT2_BITS: u32 = 12;
+pub(crate) const SQRT2_BITS: u32 = 12;
 /// Largest transform side.
 const MAX_SIDE: usize = 64;
 
 /// libaom `fwd_shift_*`: (input left shift, middle rounding shift, output
 /// rounding shift), indexed like [`Av1TxSize::ALL`].
-const SHIFTS: [(u32, u32, u32); 19] = [
+pub(crate) const SHIFTS: [(u32, u32, u32); 19] = [
     (2, 0, 0), // 4x4
     (2, 1, 0), // 8x8
     (2, 2, 0), // 16x16
@@ -76,14 +78,14 @@ const SHIFTS: [(u32, u32, u32); 19] = [
 
 /// libaom `av1_fwd_cos_bit_col` / `_row`, indexed by `[width_log2 -
 /// 2][height_log2 - 2]` (0 where the size does not exist).
-const COS_BIT_COL: [[u32; 5]; 5] = [
+pub(crate) const COS_BIT_COL: [[u32; 5]; 5] = [
     [13, 13, 13, 0, 0],
     [13, 13, 13, 12, 0],
     [13, 13, 13, 12, 13],
     [0, 13, 13, 12, 13],
     [0, 0, 13, 12, 13],
 ];
-const COS_BIT_ROW: [[u32; 5]; 5] = [
+pub(crate) const COS_BIT_ROW: [[u32; 5]; 5] = [
     [13, 13, 12, 0, 0],
     [13, 13, 13, 12, 0],
     [13, 13, 12, 13, 12],
@@ -114,6 +116,8 @@ const QUARTER_PI: usize = 32;
 
 /// Rotate the pair `x[i], x[i + 1]` by `angle` (in `pi / 128`):
 /// `(cos * a + sin * b, sin * a - cos * b)`.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn rotate<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], bit: u32) {
     let (a, b) = (x[i], x[i + 1]);
     x[i] = V::half_btf(cospi[angle], a, cospi[64 - angle], b, bit);
@@ -122,6 +126,8 @@ fn rotate<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], b
 
 /// The mirrored rotation of the second half of a rotation stage:
 /// `(-sin * a + cos * b, cos * a + sin * b)`.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn rotate_mirrored<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], bit: u32) {
     let (a, b) = (x[i], x[i + 1]);
     x[i] = V::half_btf(-cospi[64 - angle], a, cospi[angle], b, bit);
@@ -130,6 +136,8 @@ fn rotate_mirrored<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i3
 
 /// Add/sub butterflies within each block of `block` values: the first half
 /// becomes the sums, the second half the differences.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn butterflies<V: I32Lanes>(x: &mut [V], block: usize) {
     let half = block / 2;
     for start in (0..x.len()).step_by(block) {
@@ -142,19 +150,25 @@ fn butterflies<V: I32Lanes>(x: &mut [V], block: usize) {
 }
 
 /// The signed input permutation of the 8- and 16-point ADST.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn permute_input<V: I32Lanes, const N: usize>(
     input: &[V; N],
     order: &[usize; N],
     negated: &[bool; N],
 ) -> [V; N] {
-    core::array::from_fn(|k| {
+    let mut out = [V::splat(0); N];
+    for k in 0..N {
         let x = input[order[k]];
-        if negated[k] { V::splat(0).sub(x) } else { x }
-    })
+        out[k] = if negated[k] { V::splat(0).sub(x) } else { x };
+    }
+    out
 }
 
 /// Forward ADST4 (libaom `av1_fadst4`).
-fn fadst4<V: I32Lanes>(input: &[V; 4], output: &mut [V; 4], bit: u32) {
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn fadst4<V: I32Lanes>(input: &[V; 4], output: &mut [V; 4], bit: u32) {
     let sinpi = if bit == 12 { &SINPI_12 } else { &SINPI_13 };
     let [x0, x1, x2, x3] = *input;
     let a = x0
@@ -174,7 +188,9 @@ fn fadst4<V: I32Lanes>(input: &[V; 4], output: &mut [V; 4], bit: u32) {
 }
 
 /// Forward ADST8 (libaom `av1_fadst8`).
-fn fadst8<V: I32Lanes>(input: &[V; 8], output: &mut [V; 8], bit: u32) {
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn fadst8<V: I32Lanes>(input: &[V; 8], output: &mut [V; 8], bit: u32) {
     let cospi = cospi(bit);
     let mut x = permute_input(input, &ADST8_INPUT, &ADST8_NEGATED);
     rotate(&mut x, 2, QUARTER_PI, cospi, bit);
@@ -186,11 +202,15 @@ fn fadst8<V: I32Lanes>(input: &[V; 8], output: &mut [V; 8], bit: u32) {
     for (pair, angle) in [4, 20, 36, 52].into_iter().enumerate() {
         rotate(&mut x, 2 * pair, angle, cospi, bit);
     }
-    *output = core::array::from_fn(|k| x[ADST8_OUTPUT[k]]);
+    for (dst, &src) in output.iter_mut().zip(&ADST8_OUTPUT) {
+        *dst = x[src];
+    }
 }
 
 /// Forward ADST16 (libaom `av1_fadst16`).
-fn fadst16<V: I32Lanes>(input: &[V; 16], output: &mut [V; 16], bit: u32) {
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn fadst16<V: I32Lanes>(input: &[V; 16], output: &mut [V; 16], bit: u32) {
     let cospi = cospi(bit);
     let mut x = permute_input(input, &ADST16_INPUT, &ADST16_NEGATED);
     for i in [2, 6, 10, 14] {
@@ -210,12 +230,16 @@ fn fadst16<V: I32Lanes>(input: &[V; 16], output: &mut [V; 16], bit: u32) {
     for (pair, angle) in [2, 10, 18, 26, 34, 42, 50, 58].into_iter().enumerate() {
         rotate(&mut x, 2 * pair, angle, cospi, bit);
     }
-    *output = core::array::from_fn(|k| x[ADST16_OUTPUT[k]]);
+    for (dst, &src) in output.iter_mut().zip(&ADST16_OUTPUT) {
+        *dst = x[src];
+    }
 }
 
 /// Forward identity of `n` points (libaom `av1_fidentity*_c`): a scale by
 /// `sqrt(2)` (4), 2 (8), `2 * sqrt(2)` (16) or 4 (32).
-fn fidentity<V: I32Lanes>(input: &[V], output: &mut [V]) {
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn fidentity<V: I32Lanes>(input: &[V], output: &mut [V]) {
     let n = input.len();
     for (out, &x) in output.iter_mut().zip(input) {
         *out = match n {
@@ -254,6 +278,24 @@ fn forward_1d(kernel: Kernel1d, cos_bit: u32, input: &[i32], output: &mut [i32])
         }
         (Kernel1d::Identity, _) => fidentity(input, output),
         (kernel, n) => unreachable!("no {n}-point {kernel:?} (checked by Av1TxType::fits)"),
+    }
+}
+
+/// One ISA's general AV1 2-D forward transform kernel.
+pub(crate) type Av1ForwardFn = unsafe fn(Av1TxSize, Av1TxType, &[i16], usize, &mut [i16]);
+
+/// Select the general AV1 2-D forward transform kernel for `isa`.
+pub(crate) fn kernel(isa: crate::Isa) -> Av1ForwardFn {
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        crate::Isa::Avx512 => crate::av1_forward_simd::avx512,
+        #[cfg(target_arch = "x86_64")]
+        crate::Isa::Avx2 => crate::av1_forward_simd::avx2,
+        #[cfg(target_arch = "aarch64")]
+        crate::Isa::Neon => crate::av1_forward_simd::neon,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        crate::Isa::Simd128 => crate::av1_forward_simd::simd128,
+        _ => forward,
     }
 }
 

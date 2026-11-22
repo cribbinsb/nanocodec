@@ -240,6 +240,7 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
         crate::bench_av1_runs::bench(&dsp, &mut results);
         crate::bench_deblock_batches::bench(&dsp, &mut results);
         crate::check_vp9_inverse::bench(&dsp, &mut results);
+        crate::check_av1_forward::bench(&dsp, &mut results);
         crate::check_av1_inverse::bench(&dsp, &mut results);
         crate::bench_rows::bench_rows(&dsp, &mut results);
         crate::bench_memory::bench(&dsp, &mut results);
