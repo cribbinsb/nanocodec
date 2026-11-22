@@ -941,6 +941,20 @@ fn start_encoder<B: CodecBackend>(
     Ok((encoder, labels))
 }
 
+/// `--partition-record`: the transplant log of the encode (`nc_encoder::PartitionLog`).
+fn write_partition_log<B: CodecBackend>(
+    args: &EncodeArgs,
+    encoder: &mut Encoder<B>,
+) -> Result<(), String> {
+    if let (Some(path), Some(log)) = (&args.partition_record, encoder.take_partition_log()) {
+        let mut out = stdio::create(path)?;
+        out.write_all(&log.to_bytes())
+            .and_then(|()| out.flush())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// Encode every input frame with backend `B` into `sink`.
 fn run<B: CodecBackend, S: FrameSink>(
     args: &EncodeArgs,
@@ -1036,12 +1050,7 @@ fn run<B: CodecBackend, S: FrameSink>(
     if let Some(path) = args.filter_stats.as_deref() {
         write_filter_stats(path, encoder.filter_outcome_stats())?;
     }
-    if let (Some(path), Some(log)) = (&args.partition_record, encoder.take_partition_log()) {
-        let mut out = stdio::create(path)?;
-        out.write_all(&log.to_bytes())
-            .and_then(|()| out.flush())
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-    }
+    write_partition_log(args, &mut encoder)?;
     labels.map_or(Ok(()), |dump| dump.finish(&mut encoder, args.codec))?;
     recon_out.finish()?;
     if let Some(out) = timestamps_out {
