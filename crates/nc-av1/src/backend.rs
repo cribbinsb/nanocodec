@@ -3590,10 +3590,20 @@ impl Av1Backend {
         intra_mode: usize,
         sse: u64,
     ) -> (f32, u32) {
-        self.residual_cost(tx, plane, is_inter, intra_mode, sse, CoefficientRate::Coded)
+        self.residual_cost(
+            tx,
+            plane,
+            is_inter,
+            intra_mode,
+            sse,
+            CoefficientRate::Coded,
+            None,
+        )
     }
 
     /// [`Self::residual_rd_cost`] with the coefficient bits priced by `rate`.
+    /// Tree trials use a stride and offset in the full luma residual.
+    #[allow(clippy::too_many_arguments)]
     fn residual_cost(
         &mut self,
         tx: TxSize,
@@ -3602,6 +3612,7 @@ impl Av1Backend {
         intra_mode: usize,
         sse: u64,
         rate: CoefficientRate,
+        tree_region: Option<(usize, usize)>,
     ) -> (f32, u32) {
         let n = tx.size();
         let coded_area = tx.coded_area();
@@ -3615,7 +3626,11 @@ impl Av1Backend {
         // The RD cost keeps the unquantised coefficients: transform into
         // them and quantise out of place (no copy).
         let original = &mut scratch.original_coefficients[..coded_area];
-        forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, original);
+        let (residual, stride) = match tree_region {
+            Some((stride, offset)) => (&scratch.tree_residual[offset..], stride),
+            None => (scratch.residual.as_slice(), n),
+        };
+        forward_dct_with(&self.dsp, policy, tx, residual, stride, original);
         let nonzero = quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
         let eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
         let plane_type = if plane == PlaneIndex::Y {
@@ -3752,14 +3767,24 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
     ) -> (PlaneResidual, TxSplit, Vec<LumaLeaf>) {
-        let split = if is_inter {
+        let (split, prediction_sse) = if is_inter {
             self.choose_tx_split(block, prediction, source, recon)
         } else {
-            TxSplit::NONE
+            (TxSplit::NONE, None)
         };
         if !split.split {
-            let luma = self.code_plane(block, PlaneIndex::Y, prediction, source, recon);
+            let luma = self.code_plane(
+                block,
+                PlaneIndex::Y,
+                prediction,
+                source,
+                recon,
+                prediction_sse,
+            );
             return (luma, split, Vec::new());
+        }
+        if prediction_sse.is_none() {
+            self.predict_plane(block, PlaneIndex::Y, prediction, recon);
         }
         let leaves = self.code_luma_tree(block, prediction, source, recon, split);
         let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
@@ -3835,24 +3860,26 @@ impl Av1Backend {
         self.split_past_ceiling(block)
     }
 
+    /// The SSE is present when the trial has already written the luma
+    /// prediction into `recon`, where the following coding step can use it.
     fn choose_tx_split(
         &mut self,
         block: &Block,
         prediction: &Prediction<'_>,
         source: &Picture,
         recon: &mut Picture,
-    ) -> TxSplit {
+    ) -> (TxSplit, Option<u32>) {
         if self.tx_mode != TxMode::Select || block.log2_size() < MIN_TX_SPLIT_LOG2 {
-            return TxSplit::NONE;
+            return (TxSplit::NONE, None);
         }
         if let Some(split) = self.decided_tx_split(block) {
-            return split;
+            return (split, None);
         }
         // Coarse quantizers code too few high frequencies for quarter
         // transforms to pay their syntax (`gate.tx_split_skip_min_quantizer`):
         // such blocks split as with the search off.
         if WorkGate::tx_split_skip(&self.gates).admits_quantizer(self.block_relative_quantizer()) {
-            return self.refined_tx_split(block);
+            return (self.refined_tx_split(block), None);
         }
         let n = block.size();
         self.predict_plane(block, PlaneIndex::Y, prediction, recon);
@@ -3868,9 +3895,12 @@ impl Av1Backend {
         // Blocks whose prediction error is below `inter_tx_split_energy` · λ
         // per sample keep the block transform without trial transforms:
         // their residual quantises to little or nothing at any size.
-        let sse = self.dsp.variance(size, &src, &pred).sse;
+        let sse = self.cached_luma_stats(block, prediction).map_or_else(
+            || self.dsp.variance(size, &src, &pred).sse,
+            |stats| stats.sse,
+        );
         if (sse as f32) < self.params.inter_tx_split_energy * self.lambda() * (n * n) as f32 {
-            return TxSplit::NONE;
+            return (TxSplit::NONE, Some(sse));
         }
         // A block whose luma the unsplit path drops before the transform
         // (`code_plane`'s light-PD1 skip) keeps one transform: a split would
@@ -3880,7 +3910,7 @@ impl Av1Backend {
             && self.pre_tx_skip_enabled()
             && self.skip_luma_before_transform(block, *mv, sse, &src, &pred)
         {
-            return TxSplit::NONE;
+            return (TxSplit::NONE, Some(sse));
         }
         // Splitting pays where the error is concentrated in part of the
         // block: quarter transforms code that part and leave the rest
@@ -3890,15 +3920,22 @@ impl Av1Backend {
         if self.params.inter_tx_split_concentration > 0.0
             && !self.error_concentrated(n, &src, &pred)
         {
-            return TxSplit::NONE;
+            return (TxSplit::NONE, Some(sse));
         }
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.tree_residual, n);
-        let (whole, whole_nonzero) = self.tree_transform_cost(n, (0, 0), block.log2_size());
+        let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
+        let (whole, whole_nonzero) = self.residual_cost(
+            tx,
+            PlaneIndex::Y,
+            true,
+            DC_PRED,
+            u64::from(sse),
+            CoefficientRate::Coded,
+            Some((n, 0)),
+        );
         // `code_plane` reuses these levels if the block keeps one transform.
-        let coded = TxSize::from_log2(block.log2_size())
-            .expect("supported transform size")
-            .coded_size();
+        let coded = tx.coded_size();
         let originals = self.trial_coefficients_reusable();
         let scratch = &mut self.scratch;
         scratch.intra_levels[..coded * coded].copy_from_slice(&scratch.levels[0][..coded * coded]);
@@ -3927,7 +3964,7 @@ impl Av1Backend {
         // split, 3 % of the gain. Stream effect: in the commit message.
         let min_nonzero = self.gates.tx_split_min_nonzero.round().max(1.0) as u32;
         if whole_nonzero < min_nonzero {
-            return TxSplit::NONE;
+            return (TxSplit::NONE, Some(sse));
         }
         let (quarters, nonzero) = self.price_tx_quarters(n, block.log2_size() - 1, originals);
         self.scratch.tree_trial = Some((*block, nonzero, originals));
@@ -3944,14 +3981,15 @@ impl Av1Backend {
         // prediction SSE, as the residual RD checks in `code_plane` price
         // it), so the split must beat the cheaper of coding and not coding.
         let unsplit = whole.min(sse as f32);
-        if quarters + self.lambda() * split_bits < unsplit {
+        let split = if quarters + self.lambda() * split_bits < unsplit {
             TxSplit {
                 split: true,
                 quadrants: [false; 4],
             }
         } else {
             TxSplit::NONE
-        }
+        };
+        (split, Some(sse))
     }
 
     /// The four `half`-sized quarter transforms of the residual in
@@ -3999,16 +4037,24 @@ impl Av1Backend {
     ) -> (f32, u32) {
         let tx = TxSize::from_log2(tx_log2).expect("supported transform size");
         let t = tx.size();
+        let offset = y * stride + x;
         let mut sse = 0_u64;
         for row in 0..t {
-            let from = &self.scratch.tree_residual[(y + row) * stride + x..][..t];
-            self.scratch.residual[row * t..][..t].copy_from_slice(from);
+            let from = &self.scratch.tree_residual[offset + row * stride..][..t];
             sse += from
                 .iter()
                 .map(|&r| u64::from((i32::from(r) * i32::from(r)).unsigned_abs()))
                 .sum::<u64>();
         }
-        self.residual_rd_cost(tx, PlaneIndex::Y, true, DC_PRED, sse)
+        self.residual_cost(
+            tx,
+            PlaneIndex::Y,
+            true,
+            DC_PRED,
+            sse,
+            CoefficientRate::Coded,
+            Some((stride, offset)),
+        )
     }
 
     /// Predict, transform, quantise and reconstruct the luma of an inter
@@ -4023,7 +4069,6 @@ impl Av1Backend {
         recon: &mut Picture,
         split: TxSplit,
     ) -> Vec<LumaLeaf> {
-        self.predict_plane(block, PlaneIndex::Y, prediction, recon);
         let policy = self.forward_policy(true);
         // Quarter levels the split decision already quantised, if this tree
         // is exactly its one-level split.
@@ -4974,6 +5019,7 @@ impl Av1Backend {
             luma.intra_dir(),
             sse,
             CoefficientRate::Modelled,
+            None,
         );
         residual + self.lambda() * self.params.intra_rate_scale * self.key_mode_bits(block, luma)
     }
@@ -5350,7 +5396,7 @@ impl Av1Backend {
             if skip_residual {
                 self.predict_without_residual(block, plane, prediction, recon)
             } else {
-                self.code_plane(block, plane, prediction, source, recon)
+                self.code_plane(block, plane, prediction, source, recon, None)
             }
         })
     }
@@ -5376,6 +5422,7 @@ impl Av1Backend {
         prediction: &Prediction<'_>,
         source: &Picture,
         recon: &mut Picture,
+        prediction_sse: Option<u32>,
     ) -> PlaneResidual {
         let shift = usize::from(plane != PlaneIndex::Y);
         let (x, y) = (block.x >> shift, block.y >> shift);
@@ -5399,7 +5446,9 @@ impl Av1Backend {
 
         // Prediction goes straight into the reconstruction; the residual is
         // added on top of it.
-        self.predict_plane(block, plane, prediction, recon);
+        if prediction_sse.is_none() {
+            self.predict_plane(block, plane, prediction, recon);
+        }
         let mut dst = recon
             .plane_mut(plane)
             .region_mut(x as isize, y as isize, width, height)
@@ -5429,12 +5478,14 @@ impl Av1Backend {
                 _ => false,
             };
         // Full SSE preserves mean residual energy; variance is unsafe here.
-        let mut pre_tx_sse = if plane == PlaneIndex::Y {
-            self.cached_luma_stats(block, prediction)
-                .map(|stats| stats.sse)
-        } else {
-            None
-        };
+        let mut pre_tx_sse = prediction_sse.or_else(|| {
+            if plane == PlaneIndex::Y {
+                self.cached_luma_stats(block, prediction)
+                    .map(|stats| stats.sse)
+            } else {
+                None
+            }
+        });
         let pre_tx_skip = plane == PlaneIndex::Y
             && self.pre_tx_skip_enabled()
             && match prediction {
