@@ -415,3 +415,37 @@ mostly the key. P frames alone: `tree_transform_cost` (the transform-split trial
 key RD search's trials), `key_intra_shortlist` 24 % (its SATD pool), the key planner 21 %.
 HEVC: key 1621 M, P 128 M; in P frames the pricing walk (`write_residual::<BitEstimator>`,
 `residual_bits`) is about 2 %, the P cost is the inter luma tree's coding and the inter ranking.
+
+### 7.3 The shared intra cut (`decision.intra_stage_*`, `decision.inter_intra_stage_*`)
+
+Every intra candidate ranked by SATD + √λ · mode bits; the first `keep`, within `band` per
+mille of the best, go on to the codec's transform-costed estimate (key frames and the intra
+blocks of inter frames take separate cuts). One frame (key-share 0.15, quick draw
+`fixedqp-2026-11-21`, n=24), J % against medium @ key CPU x:
+
+| Codec | keep 1 / 2 / 3 / 4 | band 10 / 20 / 30 % |
+|---|---|---|
+| AV1 (medium prices all ten) | +5.0 @0.76 / +2.2 @0.83 / +1.8 @0.86 / +1.3 @0.90 | +0.8 @0.91 / +0.2 @0.97 / -0.1 @1.01 |
+| HEVC (medium prices the SATD best) | - / -0.3 @1.19 / -1.1 @1.25 / -0.8 @1.32 | -1.9 @1.34 / -2.1 @1.51 / - |
+| VVC | +3.0 @0.90 / +1.7 @0.93 / +1.2 @0.96 / 0 (its default) | -0.5 @1.00 / -1.0 @1.02 / -1.3 @1.04 |
+| AV2 | +2.2 @0.92 / 0 (default) / -0.6 @1.08 / -1.2 @1.17 | -1.0 @1.27 / -1.5 @1.49 / -1.5 @1.65 |
+| VP9 | +2.4 @0.71 / +0.5 @0.92 / 0 (default) / -0.2 @1.12 | 0.0 @1.08 / -0.4 @1.27 / -0.4 @1.44 |
+
+AV1's cut trades on the same line as `av1.keyframe_intra_rd_candidates` (its SATD stage
+predicts every candidate again, and its key SATD pool is already 24 % of the key). Streams
+(150 f, key cut only): VVC band 20 / 30 % +0.2 / +0.3 (worse, despite the one-frame gain),
+HEVC band 10 % -0.2 [-0.3, +0.1], AV2 keep 4 -0.4 [-0.7, -0.1], band 20 % -0.5 [-0.7, -0.3];
+the AV2 inter-frame cut changes nothing. Whole-encode cycles (aws_cpu_ab, CBR 600, 150 f,
+graviton3 / graviton4 / zen5): AV2 keep 4 +1.9 / +1.7 / +2.3 %, AV2 band 20 % +4.4 / +3.9 /
++5.1 %, HEVC band 10 % +1.8 / +1.9 / +1.6 %. None is a free point; no preset change.
+
+### 7.4 The transform-split gate (`gate.tx_split_min_nonzero`, AV1)
+
+The tx-split trial prices its four quarters only where the whole transform kept at least N
+levels (1, the default, is the old exit). Fixed QP 150 f, n=24, N=9: medium +0.1 [-0.0, +0.1],
+slow +0.0, slower +0.1 (N=17: +0.3 to +0.4). Cycles N=9: medium -1.04 / -1.14 / -1.15 %
+(graviton3 / graviton4 / zen5), slow -1.39 / -1.44 / -1.82 %, slower -0.6 to -0.8 %. Quick
+(k 0.1): medium L1 -0.29 [-0.41, -0.11], probe +0.23; slow L1 -0.21, probe +0.95 (static
+class +4.79). Train (draw 2026-11-22): medium L3 +0.42 [+0.04, +0.92] WORSE, final check +0.38
+[+0.18, +0.58] WORSE; slow L3 +0.15 AMBIGUOUS, final check +0.19 AMBIGUOUS. Ejected: the
+skipped splits matter over long windows; the default stays 1.
