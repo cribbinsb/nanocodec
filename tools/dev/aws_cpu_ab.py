@@ -5,6 +5,7 @@
         [--base-param k=v ...] [--cand-param k=v ...] --rungs hevc:fast,av1:faster \\
         [--clips crowd_mot17_09,bodycam_airport,...] [--frames 150] [--bitrate 600 | --qp Q] \\
         [--rounds 5] [--targets graviton3,graviton4,zen5] [--boxes 1] [--json OUT] [--dry-run]
+        [--key-shares [150,300]]
     python3 tools/dev/aws_cpu_ab.py --plan PAIRS.json ...     # several pairs in one run
     python3 tools/dev/aws_cpu_ab.py summarize --runs DIR [--json OUT]
 
@@ -36,6 +37,13 @@ one retry after a reclaim), a budget cap and a hard lifetime per box, quota-awar
 (a session waits in line for spot quota), terminated and verified on every exit, the
 ledger written. Clips are cut to `--frames`, zstd-compressed (cached in CLIP_CACHE),
 uploaded and deleted with the box.
+
+Key shares. `--key-shares` measures every pair at each key share of the acceptance
+screens (eval/nceval/key_shares.py: a key every 150 frames on 600, every 300 on 900,
+from frame 0), in the rate mode given (CBR by default, as the screens' quality), on
+KEY_SHARE_CLIPS (the long clips with 900 frames); each pair becomes `<pair>@k<period>`
+and the summary prints, per rung and target, the `--dcpu 150=X,300=Y` that
+nceval.quick, nceval.train and nceval.screen take.
 """
 
 from __future__ import annotations
@@ -60,7 +68,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import Session, SessionSpec, say  # noqa: E402
-from nceval import retention  # noqa: E402
+from nceval import key_shares, retention  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
@@ -102,6 +110,12 @@ DEFAULT_CLIPS = ("crowd_mot17_09", "bodycam_airport", "pan_jaad_0117", "lowlight
 DEFAULT_FRAMES = 150
 DEFAULT_KBPS = 600
 DEFAULT_ROUNDS = 5
+#: `--key-shares`' clips: raw 720p clips of three classes with the 1/300 share's window
+#: (900 frames) in clips/long.json.
+KEY_SHARE_CLIPSET = DATA / "clips/long.json"
+KEY_SHARE_CLIPS = ("long_static_chirla_s024c2", "long_crowd_mot20_02", "long_pan_bdd_00c12bd0")
+#: The pair-name suffix of a key share's pair (`<pair>@k150`).
+SHARE_SUFFIX = "@k"
 #: ELF e_machine values (offset 18) of the two architectures we build.
 ELF_MACHINES = {0xB7: "aarch64", 0x3E: "x86_64"}
 RUST_TRIPLES = {"aarch64": "aarch64-unknown-linux-gnu", "x86_64": "x86_64-unknown-linux-gnu"}
@@ -169,16 +183,28 @@ class Pair:
     clips: tuple[str, ...]
     frames: int
     rate: tuple[str, ...]  # ("--bitrate", "600") or ("--qp", "32")
+    #: A key every this many frames (a key share); None: the encoder's default.
+    intra_period: int | None = None
 
 
 def pairs_from_args(args) -> list[Pair]:
     rate = ("--qp", str(args.qp)) if args.qp is not None else ("--bitrate", str(args.bitrate))
     if args.plan:
-        return [pair_from_json(entry, args, rate) for entry in json.loads(args.plan.read_text())]
-    if not (args.base and args.cand and args.rungs):
+        pairs = [pair_from_json(entry, args, rate) for entry in json.loads(args.plan.read_text())]
+    elif not (args.base and args.cand and args.rungs):
         raise SystemExit("give --base, --cand and --rungs, or --plan")
-    return [Pair("ab", Side(args.base, tuple(args.base_param)), Side(args.cand, tuple(args.cand_param)),
-                 tuple(args.rungs.split(",")), tuple(args.clips.split(",")), args.frames, rate)]
+    else:
+        pairs = [Pair("ab", Side(args.base, tuple(args.base_param)),
+                      Side(args.cand, tuple(args.cand_param)), tuple(args.rungs.split(",")),
+                      tuple(args.clips.split(",")), args.frames, rate)]
+    return at_key_shares(pairs, args.key_shares) if getattr(args, "key_shares", None) else pairs
+
+
+def at_key_shares(pairs: list[Pair], periods: str) -> list[Pair]:
+    """Each pair once per key share (nceval.key_shares): its window, a key every period."""
+    return [dataclasses.replace(p, name=f"{p.name}{SHARE_SUFFIX}{s.period}", frames=s.window,
+                                intra_period=s.period)
+            for p in pairs for s in key_shares.parse_periods(periods)]
 
 
 def pair_from_json(entry: dict, args, rate: tuple[str, ...]) -> Pair:
@@ -234,6 +260,8 @@ def jobs_for(pairs: list[Pair], clips: dict[str, dict]) -> list[dict]:
                           "--width", str(clip["width"]), "--height", str(clip["height"]),
                           "--fps", f"{clip['fps']:g}", "--frames", str(pair.frames),
                           *pair.rate, "--output", "/dev/null"]
+                if pair.intra_period:
+                    common += ["--intra-period", str(pair.intra_period)]
                 variants = {}
                 for side in ("base", "cand"):
                     this = getattr(pair, side)
@@ -731,6 +759,21 @@ def print_summary(summary: dict) -> None:
         sd = f"{row['round_sd_pct']:.2f}%" if row["round_sd_pct"] is not None else "-"
         print(f"{row['pair']:16s} {row['rung']:16s} {row['target']:10s} {row['metric']:7s} "
               f"{cell(row['change_pct']):28s} {cell(row['instructions_pct']):28s} {sd}")
+    for (pair, rung, target), text in share_dcpu(summary).items():
+        print(f"{pair} {rung} {target}: --dcpu {text}")
+
+
+def share_dcpu(summary: dict) -> dict[tuple[str, str, str], str]:
+    """Per pair, rung and target measured at key shares (`<pair>@k<period>` rows): the
+    change at each share as the screens' `--dcpu 150=X,300=Y`."""
+    found: dict[tuple[str, str, str], dict[int, float]] = {}
+    for row in summary["rows"]:
+        pair, suffix, period = row["pair"].rpartition(SHARE_SUFFIX)
+        if suffix and period.isdigit() and row["change_pct"]:
+            found.setdefault((pair, row["rung"], row["target"]), {})[int(period)] = \
+                row["change_pct"][0]
+    return {key: ",".join(f"{p}={v:.2f}" for p, v in sorted(shares.items()))
+            for key, shares in found.items()}
 
 
 # --- entry points ----------------------------------------------------------------------
@@ -743,6 +786,10 @@ def main_ab(args) -> None:
     freed = prune()
     if freed:
         say(f"pruned old builds, clips and runs from {WORK}: {freed / 1e9:.2f} GB")
+    if args.key_shares and args.clips is None:
+        args.clips = ",".join(KEY_SHARE_CLIPS)
+        args.clipset = args.clipset or KEY_SHARE_CLIPSET
+    args.clips = args.clips or ",".join(DEFAULT_CLIPS)
     pairs = pairs_from_args(args)
     clips = load_clips({c for p in pairs for c in p.clips}, args.clipset)
     jobs = jobs_for(pairs, clips)
@@ -809,13 +856,17 @@ def main(argv: list[str]) -> None:
     p.add_argument("--cand-param", action="append", default=[], metavar="K=V")
     p.add_argument("--rungs", help="comma-separated codec:preset")
     p.add_argument("--plan", type=Path, help="JSON list of pairs (see pair_from_json)")
-    p.add_argument("--clips", default=",".join(DEFAULT_CLIPS), help="names in --clipset")
+    p.add_argument("--clips", help=f"names in --clipset (default {','.join(DEFAULT_CLIPS)}; "
+                   f"with --key-shares {','.join(KEY_SHARE_CLIPS)} in {KEY_SHARE_CLIPSET})")
     p.add_argument("--clipset", type=Path,
                    help=f"the clip set the names are in (default {CLIPSET}; clips/main.json "
                         "holds the chart's timing clips)")
     p.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
     p.add_argument("--bitrate", type=int, default=DEFAULT_KBPS, help="CBR kbit/s")
     p.add_argument("--qp", type=int, help="fixed QP instead of CBR")
+    p.add_argument("--key-shares", nargs="?", const=",".join(map(str, key_shares.KEY_SHARES)),
+                   help="measure at each key share (default 150,300; nceval.key_shares): "
+                        "the CPU the screens charge per share")
     p.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
     p.add_argument("--targets", default=",".join(DEFAULT_TARGETS),
                    help=f"comma-separated, of {', '.join(sorted(TARGETS))}")

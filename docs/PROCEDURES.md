@@ -983,7 +983,7 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
 - **Stage 1, `nceval.quick` (per idea, on the PC):** anchor = the preset on the
   head build (`binary_for.sh HEAD`), candidate = preset + `--param`. Side by
   side: the day's L1 (24 clips, 150 f, single-point) and a probe in the final
-  check's protocol (600 f from frame 0, keys every 10 s, the two lowest rungs)
+  check's protocol (every key share, "Key shares"; the two lowest rungs)
   on 6 long clips of the day's L2 families, one per static / lowlight /
   bodycam / drone / videocall first (the classes that killed tonight's
   candidates; disjoint from L1 and from L3). KILL when L1 is confidently
@@ -1010,7 +1010,8 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   guard, else keep the better half, up to `--max-rounds`). Each arm is two
   standard screens on the day's draw: the final check
   (`nceval.screen --clips adopt --levels final --final-frames 600`, the
-  measurement of `nceval.levels final-check`, no CPU term) and L3
+  measurement of `nceval.levels final-check`, at every key share with that share's
+  CPU, "Key shares") and L3
   (`--levels final`, 150 f, the rung's front slope as k (see "Objective" under
   "Adoption rule: J_real"), with a lone candidate's CPU; a bundle is judged on quality and its CPU must be
   measured before it lands). Pass: L3 BETTER and the final check not
@@ -1387,6 +1388,40 @@ together).
   L3 line; `python3 -m nceval.pulse_rescore RESULT.json` re-scores a stored result
   from the point caches); more buffer-non-compliant points than the anchor; more
   compliance losses than wins.
+
+### Key shares
+
+The one place for the key-share rule (owner, 2026-11-22: "key frame distance must be
+PROPERLY DEALT WITH, in our cost estimations, in our screening, in our decisions of
+how much quality/cpu to put into the key ... at a minimum we must consider at least
+150 frames and 300 frames"). Code: `eval/nceval/key_shares.py`.
+
+- **Shares:** `KEY_SHARES` = 1 key in 150 frames and 1 key in 300 (configurable with
+  `--key-shares`, never without these two). A share is periodic keys in frames, not
+  seconds (the same share at 25 and 30 fps): a window from frame 0 with a key every
+  N frames and at least two periodic keys after the first, 600 f at 1/150 and 900 f
+  at 1/300, on the clips that have the window. A 150 f or 300 f run with one key is
+  not a share: the first key follows other rate-control rules (`rate.key_level_finer`
+  acts only on periodic keys and was inert there). The first key stays in the window,
+  not scored apart.
+- **Where:** the long-window L3 (`nceval.screen --final-frames`, `nceval.levels
+  final-check`, `nceval.train`'s final check) and `nceval.quick`'s probe measure every
+  share. L1, L2 and the 150 f L3 stay one-key rankers; their CPU charge is the 1/150
+  share's.
+- **CPU at the same share, in the same rate mode:** `tools/dev/aws_cpu_ab.py
+  --key-shares` (CBR 600 by default, as the screens' quality; three 900-frame clips of
+  clips/long.json) measures each pair at each share and prints `--dcpu 150=X,300=Y`,
+  which `nceval.quick`, `nceval.train add` and `nceval.screen` take (one plain number
+  still works for every share and is warned about).
+- **Judging:** each share's per-clip J + k dCPU at the rung's front slope k and that
+  share's CPU; the change may not lose at either share (a share decided WORSE makes the
+  level WORSE); the verdict is on the shares' equal-weight mean, with their intervals
+  combined as independent. Reports print each share's line and the mean. The train's
+  final check now charges CPU too (it was quality-only).
+- **Not yet on the basis:** the tuner's callgrind CPU (`tune.instruction_cost`) prices a
+  periodic key by the first frame, at fixed QP; the history chart's speed and quality
+  are 150 f with one key (no periodic key), its timing at fixed QP while its quality is
+  CBR.
 
 ### Preset roles
 

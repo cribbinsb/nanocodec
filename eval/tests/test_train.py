@@ -224,9 +224,23 @@ def test_screen_commands_run_any_preset_as_params(world):
     fc = train.screen_command(arm, base, train.FINAL_CHECK, tmp_path / "fc.json")
     l3 = train.screen_command(arm, base, train.L3, tmp_path / "l3.json")
     assert fc[fc.index("--levels") + 1] == "final" and "--final-frames" in fc
-    assert "--dcpu" not in fc and l3[l3.index("--dcpu") + 1] == "-1.0000"
+    # every check charges the CPU, per key share (one queued number: both shares)
+    assert fc[fc.index("--dcpu") + 1] == l3[l3.index("--dcpu") + 1] == "150=-1.0000,300=-1.0000"
+    assert fc[fc.index("--preset") + 1] == arm.preset
     assert "a.x=2" in l3 and "quant.trellis=0" in l3 and "a.x=1" in l3  # test and anchor
     assert l3[l3.index("--preset") + 1] == arm.preset and "--k" not in l3  # its front slope
+
+
+def test_a_candidates_cpu_is_carried_per_key_share(world):
+    tmp_path, base = world
+    a = queue(tmp_path, "idea-a", {"a.x": 2.0})
+    a.dcpu_x86, a.dcpu_jetson = "150=4.0,300=2.0", "150=2.0,300=1.0"
+    [arm] = train.arms_of([a], cloud=True)
+    train.freeze(arm, base.presets, tmp_path / "frozen")
+    fc = train.screen_command(arm, base, train.FINAL_CHECK, tmp_path / "fc.json")
+    shares = a.dcpu_shares()
+    assert shares[150] > shares[300] and a.dcpu == shares[150]  # 150-frame levels: 1/150
+    assert fc[fc.index("--dcpu") + 1] == f"150={shares[150]:.4f},300={shares[300]:.4f}"
 
 
 def test_a_rounds_screens_are_packed_and_one_targets_anchor_counted_once(world):

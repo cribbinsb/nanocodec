@@ -52,7 +52,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import buildinfo, cloud, interval, jreal, levers, pool, singlepoint
+from . import buildinfo, cloud, interval, jreal, key_shares, levers, pool, singlepoint
 from .cbr import Family, clip_targets
 from .clips import Clip
 from .codecs import Codec
@@ -74,10 +74,12 @@ GPU_SLOTS_ENV = "NC_GPU_SLOTS"
 #: The long-window L3 (coordinator, 2026-11-13): 150 frames with one key reward
 #: an unrepaid first-key loan (the audit's long clips lose 4-9 BD-J points from
 #: 150 to 600 frames), so changes to rate, keys, cadence or key-frame quality,
-#: and the final check of a preset bundle, decide on LONG_FRAMES with a key
-#: every LONG_KEY_SECONDS (`final_frames`); L1, L2 and study trials stay at 150
-#: frames as cheap rankers. Only the L3 clips with LONG_FRAMES frames take part
-#: (`long_clips`: about a third of the pool), from frame 0.
+#: and the final check of a preset bundle, decide on the long window
+#: (`final_frames`): since 2026-11-22 at every key share (nceval.key_shares: 600 f
+#: with a key every 150 f, 900 f with a key every 300 f; `share_level`). L1, L2
+#: and study trials stay at 150 frames as cheap rankers. Only the L3 clips with a
+#: share's window take part (`long_clips`), from frame 0. LONG_FRAMES and
+#: LONG_KEY_SECONDS remain the tuner's long window and the stored results' protocol.
 LONG_FRAMES = 600
 LONG_KEY_SECONDS = 10.0
 
@@ -94,8 +96,8 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
     L1 and L2 are single-point; L3 is single-point when `args.final_estimator`
     says so (small changes), else the full ladder. A single-point level whose deltas
     trend with the rung is re-measured on the full ladder (singlepoint.reshaping).
-    `args.final_frames` (LONG_FRAMES) runs L3 on the long window, keys every
-    LONG_KEY_SECONDS.
+    `args.final_frames` runs L3 on the long window at every key share
+    (`share_level`; `args.key_shares`, default key_shares.KEY_SHARES).
     """
     levels = levels or getattr(args, "levels", None) or pool.LEVELS[:args.max_level]
     frames = int(args.frames)
@@ -111,26 +113,22 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
             continue
         started = time.monotonic()
         long_window = level == pool.FINAL and getattr(args, "final_frames", None)
-        level_frames = args.final_frames if long_window else frames
-        key_seconds = LONG_KEY_SECONDS if long_window else None
-        clips = long_clips(draw.levels[level], level_frames) if long_window \
-            else draw.levels[level]
         if long_window:
-            print(f"{level}: long window on the {len(clips)} of {len(draw.levels[level])} "
-                  f"clips with {level_frames} frames, from frame 0", flush=True)
-        result = measure_level(runner, families, clips, level_frames, level,
-                               estimator_of(level, args), args, key_seconds)
-        result["frames"] = level_frames
-        rows = result["per_clip"]
-        if level == pool.FINAL:
-            pulse = one_per_class(clips)
-            add_periodic_pulse(runner, *families, pulse, frames, result["per_clip"], level)
-        if level == pool.FINAL or result["estimator"] == SINGLE:
-            result["summary"] = jreal.summarise(result["per_clip"])
-            result["verdict"] = jreal.objective(result["summary"], args.dcpu, 0.0, args.k)
-        stats = interval.interval(rows, args.dcpu, args.k)
-        result["interval"] = stats
-        result["decision"] = interval.decide(stats, final=level == pool.FINAL)
+            result = share_level(runner, families, draw.levels[level], level, args)
+            stats = result["interval"]
+        else:
+            result = measure_level(runner, families, draw.levels[level], frames, level,
+                                   estimator_of(level, args), args)
+            result["frames"] = frames
+            if level == pool.FINAL:
+                add_periodic_pulse(runner, *families, one_per_class(draw.levels[level]),
+                                   frames, result["per_clip"], level)
+            if level == pool.FINAL or result["estimator"] == SINGLE:
+                result["summary"] = jreal.summarise(result["per_clip"])
+                result["verdict"] = jreal.objective(result["summary"], args.dcpu, 0.0, args.k)
+            stats = interval.interval(result["per_clip"], args.dcpu, args.k)
+            result["interval"] = stats
+            result["decision"] = interval.decide(stats, final=level == pool.FINAL)
         pulsing = [g for g in result.get("verdict", {}).get("guards", [])
                    if g.startswith(jreal.PULSE_TERMS)]
         if level == pool.FINAL and "summary" in result:
@@ -147,9 +145,9 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
         stages.append(result)
         if result["estimator"] == LADDER:
             print(format_stage(result), flush=True)
-        print(f"{level} ({result['estimator']}): {interval.describe(stats)}"
-              + (f" ({level_frames} f, keys every {LONG_KEY_SECONDS:g} s)" if long_window
-                 else "")
+        print(f"{level} ({result['estimator']}): "
+              + (key_shares.describe(result["shares"], result["share_decisions"], stats)
+                 if long_window else interval.describe(stats))
               + f" -> {result['decision'].upper()} ({wall / 60:.1f} min)"
               + (f"; guards (judge): {'; '.join(result['verdict']['guards'])}"
                  if result["verdict"]["guards"] else ""), flush=True)
@@ -199,15 +197,54 @@ def estimator_of(level: str, args: argparse.Namespace) -> str:
     return LADDER
 
 
+def share_dcpu(args: argparse.Namespace, share: key_shares.KeyShare) -> float | None:
+    """The CPU change at `share`: `args.dcpu_shares` (per share), else `args.dcpu`."""
+    per_share = getattr(args, "dcpu_shares", None)
+    return per_share.get(share.period) if per_share else args.dcpu
+
+
+def share_level(runner: Runner, families: tuple[Family, Family], drawn: list[Clip],
+                level: str, args: argparse.Namespace) -> dict:
+    """The long-window level at every key share (nceval.key_shares): per share the
+    clips with its window from frame 0, a key every share period, its J + k dCPU at
+    that share's CPU; decided WORSE if any share is, else on the shares' mean."""
+    chosen = key_shares.parse_periods(getattr(args, "key_shares", None))
+    per_share, results = {}, {}
+    for share in chosen:
+        clips = long_clips(drawn, share.window)
+        print(f"{level}: key share {share.describe()} on the {len(clips)} of {len(drawn)} "
+              f"clips with {share.window} frames", flush=True)
+        result = measure_level(runner, families, clips, share.window, level,
+                               estimator_of(level, args), args, key_frames=share.period)
+        dcpu = share_dcpu(args, share)
+        if share is chosen[0]:
+            # the periodic-key pulse passes are their own measurement, once per level
+            add_periodic_pulse(runner, *families, one_per_class(clips), int(args.frames),
+                               result["per_clip"], level)
+        result["summary"] = jreal.summarise(result["per_clip"])
+        result["verdict"] = jreal.objective(result["summary"], dcpu, 0.0, args.k)
+        result.update(frames=share.window, key_period=share.period, dcpu=dcpu,
+                      interval=interval.interval(result["per_clip"], dcpu, args.k))
+        results[share.period], per_share[share.period] = result, result["interval"]
+    decision, combined, decisions = key_shares.judge(per_share, final=level == pool.FINAL)
+    first = results[chosen[0].period]
+    guards = sorted({g for r in results.values() for g in r["verdict"]["guards"]})
+    # the level's rows are the first share's (pulse included); every share is kept
+    return {**first, "verdict": {**first["verdict"], "guards": guards}, "interval": combined,
+            "decision": decision, "shares": per_share, "share_decisions": decisions,
+            "share_results": {p: {k: v for k, v in r.items() if k != "stage"}
+                              for p, r in results.items()}}
+
+
 def measure_level(runner: Runner, families: tuple[Family, Family], clips: list[Clip],
                   frames: int, level: str, estimator: str, args: argparse.Namespace,
-                  key_seconds: float | None = None) -> dict:
-    """One level's per-clip rows ({"stage", "estimator", "per_clip", ...}); `key_seconds`
-    sets a key period (the long-window L3), else one key."""
+                  key_frames: int | None = None) -> dict:
+    """One level's per-clip rows ({"stage", "estimator", "per_clip", ...}); `key_frames`
+    sets a key period (a key share of the long-window L3), else one key."""
     if estimator == SINGLE:
         rows = singlepoint.single_points(runner, *families, clips,
                                          singlepoint.assign_rungs(clips), frames,
-                                         budgeted=True, key_seconds=key_seconds)
+                                         budgeted=True, key_frames=key_frames)
         change, t_value = singlepoint.rung_trend(rows)
         if not singlepoint.reshaping(rows):
             return {"stage": level, "estimator": SINGLE, "per_clip": rows,
@@ -215,9 +252,9 @@ def measure_level(runner: Runner, families: tuple[Family, Family], clips: list[C
         print(f"{level}: single-point deltas trend with the rung ({change:+.2f}% over the "
               f"ladder, t {t_value:+.1f}): the change reshapes the curve, full ladder",
               flush=True)
-    if key_seconds:
+    if key_frames:
         curves = runner.measure(f"{level} long window", list(families), clips, frames,
-                                key_seconds=key_seconds)
+                                key_frames=key_frames)
         rows = compare(curves, families[0].name, families[1].name, clips, paired=True)
         summary = jreal.summarise(rows)
         return {"stage": level, "estimator": LADDER, "sigma": 0.0, "frames": frames,
@@ -462,7 +499,8 @@ def final_check(args: argparse.Namespace) -> dict:
                                          max_level=len(pool.LEVELS), dcpu=None,
                                          k=jreal.K_CPU, all_stages=False,
                                          final_estimator=estimator,
-                                         final_frames=args.final_frames or None)
+                                         final_frames=args.final_frames or None,
+                                         key_shares=args.key_shares)
         print(f"== {codec.value}: {args.old} -> {args.new}", flush=True)
         report["codecs"][codec.value] = run(runner, (anchor, test), paths, screen_args,
                                             (pool.FINAL,))
@@ -482,8 +520,11 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--rotation", help="rotation key to reproduce (default: today, UTC)")
     f.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
     f.add_argument("--final-frames", type=int, default=LONG_FRAMES,
-                   help="the bundle's L3 window, keys every LONG_KEY_SECONDS (0: --frames, "
+                   help="non-zero: the bundle's L3 on the long window at every key share "
+                        "(nceval.key_shares; 0: --frames, "
                         "one key)")
+    f.add_argument("--key-shares", help="key periods in frames of the long window "
+                   "(default 150,300: nceval.key_shares, which must include both)")
     f.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     f.add_argument("--over-budget", action="store_true")
     f.add_argument("--estimator", choices=(AUTO, SINGLE, LADDER), default=AUTO,

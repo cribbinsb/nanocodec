@@ -168,12 +168,16 @@ class Runner:
     def points(self, families: list[Family], clips: list[Clip], frames: int,
                indices: tuple[int, ...] | None,
                key_seconds: float | None = None,
-               ladder: Callable[[Clip], list[int]] | None = None) -> list[tuple[Bench, Point]]:
+               ladder: Callable[[Clip], list[int]] | None = None,
+               key_frames: int | None = None) -> list[tuple[Bench, Point]]:
         """Every point to measure; `ladder` gives other targets per clip (clip kbps)
-        than the real-use LADDER_KBPS (e.g. the chart's anchor extension)."""
+        than the real-use LADDER_KBPS (e.g. the chart's anchor extension). The key
+        period is `key_frames` frames (a key share, nceval.key_shares), else
+        `key_seconds`, else one key (DEFAULT_INTRA_PERIOD)."""
         jobs = []
         for clip in clips:
-            intra = round(key_seconds * clip.fps) if key_seconds else DEFAULT_INTRA_PERIOD
+            intra = key_frames or (round(key_seconds * clip.fps) if key_seconds
+                                   else DEFAULT_INTRA_PERIOD)
             bench = self.bench(min(frames, clip.frames), intra)
             targets = ladder(clip) if ladder else clip_targets(clip, LADDER_KBPS, indices)
             for family in families:
@@ -190,17 +194,18 @@ class Runner:
                 indices: tuple[int, ...] | None = None,
                 key_seconds: float | None = None, budgeted: bool = True,
                 ladder: Callable[[Clip], list[int]] | None = None,
-                on_clip: ClipCallback | None = None) -> dict:
+                on_clip: ClipCallback | None = None, key_frames: int | None = None) -> dict:
         """{(family, clip): [point terms]}, run in class-balanced parts if over budget.
 
-        `key_seconds` sets a key period (default: one key, DEFAULT_INTRA_PERIOD).
+        `key_frames` (frames) or `key_seconds` sets a key period (default: one key,
+        DEFAULT_INTRA_PERIOD).
         `budgeted` False skips the wall-time check and split: a tune trial is
         one unit of a study whose slices are bounded by `tune --timeout`.
         `on_clip(clip, curves)` is called as each clip's last point arrives
         (clips are measured in the order given); a reason it returns cancels
         the points not yet started, which are then missing from the curves.
         """
-        jobs = self.points(families, clips, frames, indices, key_seconds, ladder)
+        jobs = self.points(families, clips, frames, indices, key_seconds, ladder, key_frames)
         minutes = estimate_minutes(self.price(jobs)) if budgeted else 0.0
         if len(clips) > 1 and minutes > MAX_MINUTES:
             count = min(len(clips), math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
@@ -216,7 +221,8 @@ class Runner:
                     break
                 print(f"{label}: part {index}/{count} ({len(part)} clips)", flush=True)
                 curves.update(self.measure(label, families, part, frames, indices,
-                                           key_seconds, ladder=ladder, on_clip=note_stop))
+                                           key_seconds, ladder=ladder, on_clip=note_stop,
+                                           key_frames=key_frames))
             return curves
         if budgeted:
             check_budget(f"{label} ({len(clips)} clips, {len(jobs)} points)", self.price(jobs),

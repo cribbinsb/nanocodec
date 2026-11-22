@@ -269,3 +269,17 @@ def test_prune_keeps_the_newest_builds_and_recent_clips_and_runs(tmp_path, monke
     aws_cpu_ab.prune(now)
     assert sorted(p.name for p in (tmp_path / "builds/x86_64").iterdir()) == ["c0", "c1"]
     assert [p.name for p in (tmp_path / "clips").iterdir()] == ["new.zst"]
+
+
+def test_key_shares_measure_each_pair_at_every_share_and_print_the_screens_dcpu(data):
+    _, encoder = data
+    pairs = aws_cpu_ab.at_key_shares([pair(encoder)], "150,300")
+    assert [(p.name, p.frames, p.intra_period) for p in pairs] == [
+        ("lever@k150", 600, 150), ("lever@k300", 900, 300)]
+    job = aws_cpu_ab.jobs_for(pairs[1:], aws_cpu_ab.load_clips({"a", "b"}))[0]
+    argv = job["variants"]["base"]
+    assert argv[argv.index("--intra-period") + 1] == "300" and "--bitrate" in argv  # CBR
+    row = lambda name, change: {"pair": name, "rung": "hevc:fast", "target": "zen5",
+                                "change_pct": (change, change - 1, change + 1)}
+    summary = {"rows": [row("lever@k150", 3.0), row("lever@k300", 1.5), row("plain", 9.0)]}
+    assert aws_cpu_ab.share_dcpu(summary) == {("lever", "hevc:fast", "zen5"): "150=3.00,300=1.50"}

@@ -37,9 +37,11 @@ landed-commit cache with the preset as it is:
 Each arm is two standard screens on the day's draw, run side by side:
 
   final-check  `nceval.screen --clips adopt --levels final --final-frames 600`:
-               the L3 families' long clips, 600 frames from frame 0, keys
-               every 10 s, the periodic-key pulse passes; the measurement of
-               `nceval.levels final-check` (no CPU term), as a screen so that
+               the L3 families' long clips at every key share (nceval.key_shares:
+               600 f with keys every 150 f, 900 f with keys every 300 f), each
+               charged at the preset's k with the lone candidate's CPU at that
+               share, not WORSE at either; the periodic-key pulse passes; the
+               measurement of `nceval.levels final-check`, as a screen so that
                any preset, medium included, runs as --param pairs and
                tools/dev/aws_measure.py can take it.
   L3           `nceval.screen --clips adopt --levels final` at 150 frames,
@@ -81,7 +83,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import checkrun, cloud, interval, jreal, levels, levers, levers_ideas, pool
+from . import checkrun, cloud, interval, jreal, key_shares, levels, levers, levers_ideas, pool
 from .budget import MAX_MINUTES
 from .cloud import RUN_CAP_MINUTES
 from .config import load_paths
@@ -132,16 +134,35 @@ class Candidate:
     params: dict[str, float]
     idea: str
     mechanism: str
-    dcpu_x86: float | None
-    dcpu_jetson: float | None
+    #: CPU changes in %: per key share as `150=X,300=Y` (key_shares.parse_dcpu), or
+    #: one number for every share (queued before 2026-11-22, or not measured per share).
+    dcpu_x86: float | str | None
+    dcpu_jetson: float | str | None
     quick: dict | None
     added: str
     status: str = QUEUED
     note: str = ""
 
+    def dcpu_shares(self) -> dict[int, float | None]:
+        """The combined (x86 and Arm) CPU change at each key share."""
+        shares = key_shares.shares()
+        return key_shares.combine_platforms(key_shares.parse_dcpu(self.dcpu_x86, shares),
+                                            key_shares.parse_dcpu(self.dcpu_jetson, shares),
+                                            checkrun.combined_dcpu)
+
     @property
     def dcpu(self) -> float | None:
-        return checkrun.combined_dcpu(self.dcpu_x86, self.dcpu_jetson)
+        """The CPU change at the 1/150 share (the 150-frame levels' key fraction)."""
+        return key_shares.short_window_dcpu(self.dcpu_shares())
+
+    def dcpu_text(self) -> str | None:
+        """The per-share CPU change as nceval.screen's --dcpu takes it."""
+        shares = self.dcpu_shares()
+        if all(v is None for v in shares.values()):
+            return None
+        if None in shares.values():
+            raise SystemExit(f"{self.id}: CPU measured at some key shares only: {shares}")
+        return ",".join(f"{p}={v:.4f}" for p, v in shares.items())
 
     def stage1_j(self, k: float) -> float:
         """Stage-1 J: L1's CPU-free quality plus k * dCPU (inf when unmeasured)."""
@@ -320,6 +341,10 @@ class Arm:
         is None: L3 judges its quality alone, and the report says to measure its CPU."""
         return self.members[0].dcpu if len(self.members) == 1 else None
 
+    def dcpu_text(self) -> str | None:
+        """A lone candidate's per-share CPU change (--dcpu), else None (as `dcpu`)."""
+        return self.members[0].dcpu_text() if len(self.members) == 1 else None
+
     @property
     def key(self) -> str:
         ids = ",".join(sorted(c.id for c in self.members))
@@ -419,12 +444,11 @@ def screen_command(arm: Arm, base: Base, check: str, json_out: Path,
     base_params = checkrun.preset_params(base.presets, arm.codec, arm.preset)
     command += [x for p in checkrun.pairs(arm.params) for x in ("--param", p)]
     command += [x for p in checkrun.pairs(base_params) for x in ("--anchor-param", p)]
-    if check == FINAL_CHECK:  # as levels.final_check: quality only, no CPU term
+    if check == FINAL_CHECK:  # at every key share (nceval.key_shares), CPU at each share
         command += ["--final-frames", str(levels.LONG_FRAMES)]
-    else:
-        command += ["--preset", arm.preset] if base.k is None else ["--k", f"{base.k:g}"]
-        if arm.dcpu is not None:
-            command += ["--dcpu", f"{arm.dcpu:.4f}"]
+    command += ["--preset", arm.preset] if base.k is None else ["--k", f"{base.k:g}"]
+    if arm.dcpu_text() is not None:
+        command += ["--dcpu", arm.dcpu_text()]
     return command
 
 
@@ -480,21 +504,28 @@ def box_minutes(points: int) -> float:
 
 def screen_sizes(base: Base) -> dict[str, tuple[int, int]]:
     """(anchor points, candidate points) of a final-check and an L3 screen on the draw,
-    600-frame points counted LONG_POINT_FACTOR times."""
+    a long point counted LONG_POINT_FACTOR times per LONG_FRAMES of its key share's window."""
     from .cbr import clip_targets
     from .realuse import LADDER_KBPS
-    final, long = level_clips(base)
+    final = level_clips(base)
     ladder = lambda clips: sum(len(clip_targets(c, LADDER_KBPS)) for c in clips)
-    return {FINAL_CHECK: (LONG_POINT_FACTOR * ladder(long), LONG_POINT_FACTOR * len(long)),
+    weight = lambda share: LONG_POINT_FACTOR * share.window / levels.LONG_FRAMES
+    shares = share_clips(final)
+    return {FINAL_CHECK: (round(sum(weight(s) * ladder(c) for s, c in shares)),
+                          round(sum(weight(s) * len(c) for s, c in shares))),
             L3: (ladder(final), len(final))}
 
 
-def level_clips(base: Base) -> tuple[list, list]:
-    """The draw's L3 clips and the long ones the final check measures."""
+def share_clips(final: list) -> list[tuple[key_shares.KeyShare, list]]:
+    """Each key share of the final check with the L3 clips long enough for its window."""
+    return [(s, levels.long_clips(final, s.window)) for s in key_shares.shares()]
+
+
+def level_clips(base: Base) -> list:
+    """The draw's L3 clips (the final check measures the long ones, share_clips)."""
     paths = load_paths()
     draw = pool.draw(pool.load_pool(paths, levels.usable), base.rotation, DEFAULT_FRAMES)
-    final = draw.levels[pool.FINAL]
-    return final, levels.long_clips(final, levels.LONG_FRAMES)
+    return draw.levels[pool.FINAL]
 
 
 def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
@@ -596,20 +627,22 @@ def plan_minutes(arms: list[Arm], base: Base, cloud: bool) -> str:
                                   f"wall expected, plus any wait for spot quota"])
     paths = load_paths()
     runner = Runner(paths, GatePolicy(EVALUATION_GATE.value), DEFAULT_WORKERS, False)
-    final, long = level_clips(base)
+    final = level_clips(base)
     lines, total = [], 0.0
     for arm in arms:
         anchor, test = checkrun.families(arm.codec, base.binary,
                                          checkrun.preset_params(base.presets, arm.codec,
                                                                 arm.preset), arm.params)
-        cost_fc, points_fc = checkrun.price(
-            runner, anchor, test, long, levels.LONG_FRAMES,
-            test_ladder=checkrun.single_rung(long), key_seconds=levels.LONG_KEY_SECONDS)
+        priced = [checkrun.price(runner, anchor, test, clips, s.window,
+                                 test_ladder=checkrun.single_rung(clips), key_frames=s.period)
+                  for s, clips in share_clips(final)]
+        cost_fc, points_fc = sum(c for c, _ in priced), sum(n for _, n in priced)
         cost_l3, points_l3 = checkrun.price(runner, anchor, test, final, DEFAULT_FRAMES,
                                             test_ladder=checkrun.single_rung(final))
         fc, l3 = checkrun.minutes(cost_fc), checkrun.minutes(cost_l3)
         total += max(fc, l3)
-        lines.append(f"  {arm.label()}: final-check {len(long)} clips x {levels.LONG_FRAMES} f "
+        lines.append(f"  {arm.label()}: final-check at key shares "
+                     f"{', '.join(s.label for s in key_shares.shares())} "
                      f"({points_fc} new points) ~{fc:.0f} min; L3 {len(final)} clips "
                      f"({points_l3} new) ~{l3:.0f} min")
     return "\n".join(lines + [f"  here, two screens at a time: ~{total:.0f} min wall expected"])
@@ -1012,8 +1045,9 @@ def main(argv: list[str] | None = None) -> None:
                    help="what it changes (subpel-refine, static-skip, partition, rate-control, "
                         "intra-search, loop-filter, mv-prediction, analysis, ...): candidates "
                         "sharing a tag are checked together, others independently")
-    a.add_argument("--dcpu", type=float, help="x86 CPU change in %% (callgrind)")
-    a.add_argument("--dcpu-jetson", type=float, help="Jetson CPU change in %% (cycles)")
+    a.add_argument("--dcpu", help="x86 CPU change in %% at each key share, 150=X,300=Y "
+                   "(aws_cpu_ab.py --key-shares; one number: every share)")
+    a.add_argument("--dcpu-jetson", help="Arm CPU change in %% at each key share, as --dcpu")
     a.add_argument("--quick-json", required=True, help="the candidate's nceval.quick --json")
     a.add_argument("--force", action="store_true", help="queue a stage-1 KILL anyway")
     a.set_defaults(run=add)

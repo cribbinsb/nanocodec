@@ -77,7 +77,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import buildinfo, cloud, front_k, levers, pool, tune
+from . import buildinfo, cloud, front_k, key_shares, levers, pool, tune
 from .bdrate import bd_rate
 from .codecs import Codec
 from .config import load_paths
@@ -437,10 +437,10 @@ def main() -> None:
                         "full ladder (default: single for a parameter-only change, i.e. "
                         "one binary; ladder for code changes and anything reshaping the curve)")
     p.add_argument("--final-frames", type=int, nargs="?", const=600,
-                   help="--clips adopt: L3 on this long window (600 when given without a "
-                        "value; keys every 10 s): for changes to rate, "
-                        "keys, cadence or key-frame quality and a preset bundle's final check "
-                        "(nceval.levels.LONG_FRAMES)")
+                   help="--clips adopt: L3 on the long window at every key share "
+                        "(nceval.key_shares: 600 f with keys every 150, 900 f with keys every "
+                        "300): for changes to rate, keys, cadence or key-frame quality and a "
+                        "preset bundle's final check")
     p.add_argument("--rotation",
                    help="--clips adopt: the pool rotation key (default: today's UTC date); "
                         "only to reproduce a recorded run")
@@ -462,9 +462,14 @@ def main() -> None:
                         "always runs here)")
     p.add_argument("--mode", choices=("real", "cqp"), default="real",
                    help="real: CBR ladder judged by J_real (default); cqp: the fixed-QP proxy")
-    p.add_argument("--dcpu", type=float,
-                   help="real mode: the candidate's CPU change in %% (callgrind), folded "
-                        "into J_real as k * dCPU")
+    p.add_argument("--dcpu",
+                   help="real mode: the candidate's CPU change in %% at each key share, "
+                        "150=X,300=Y (aws_cpu_ab.py --key-shares; one number: every share, "
+                        "warned), folded into J_real as k * dCPU; the 150-frame levels take "
+                        "the 1/150 value")
+    p.add_argument("--key-shares",
+                   help="key periods in frames of the long-window L3 (default 150,300: "
+                        "nceval.key_shares, which must include both)")
     p.add_argument("--preset",
                    help="real mode: the rung the change is for; its front slope (nceval.front_k) "
                         "is the CPU weight k of J_real")
@@ -475,6 +480,7 @@ def main() -> None:
                    help="fail at once unless --binary was built from this commit "
                         f"(also ${buildinfo.EXPECT_ENV}; nceval.buildinfo)")
     args = p.parse_args()
+    key_shares.apply_dcpu(args)
     args.k, args.k_source = cpu_charge(args)
     print(f"k {args.k:.4g}: {args.k_source}", flush=True)
     if args.mode == "real" and not cloud.runs_here(args.local):

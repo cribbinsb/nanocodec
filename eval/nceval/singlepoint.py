@@ -47,20 +47,22 @@ def assign_rungs(clips: list[Clip], offset: int = 0) -> dict[str, int]:
 
 def single_points(runner: realuse.Runner, anchor: Family, test: Family, clips: list[Clip],
                   rungs: dict[str, int], frames: int = FRAMES,
-                  budgeted: bool = False, key_seconds: float | None = None) -> dict[str, dict]:
+                  budgeted: bool = False, key_seconds: float | None = None,
+                  key_frames: int | None = None) -> dict[str, dict]:
     """Per clip {"class", "rung", "quality" (= "quality_low", the clip's J for
     nceval.interval), "noncompliant", "base_quality" (two-layer settings; else
     None)}: the test's one rung against the anchor's
     full (cached) curve, plus both arms' ceiling terms at that rung
 (jreal.ceiling_terms). A clip without a measured point (other than one our
     encoder refused) raises: the set is incomplete, so no estimate is made.
-    `budgeted` splits a long run into parts (Runner.measure); `key_seconds` sets a
-    key period (default one key)."""
+    `budgeted` splits a long run into parts (Runner.measure); `key_frames` (frames)
+    or `key_seconds` sets a key period (default one key)."""
     curves = runner.measure(f"{anchor.name} curves", [anchor], clips, frames, None,
-                            key_seconds, budgeted=budgeted)
+                            key_seconds, budgeted=budgeted, key_frames=key_frames)
     target = lambda c: [clip_targets(c, realuse.LADDER_KBPS)[rungs[c.name]]]
     tests = runner.measure(f"{test.name} single points", [test], clips, frames, None,
-                           key_seconds, budgeted=budgeted, ladder=target)
+                           key_seconds, budgeted=budgeted, ladder=target,
+                           key_frames=key_frames)
     refused = {entry.split("@")[0] for entry in runner.refused.get(test.name, ())}
     rows, missing = {}, []
     for clip in clips:

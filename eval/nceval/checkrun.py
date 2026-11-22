@@ -109,13 +109,14 @@ def single_rung(clips: list[Clip]) -> Callable[[Clip], list[int]]:
 
 def price(runner: Runner, anchor: Family, test: Family, clips: list[Clip], frames: int,
           anchor_ladder=None, test_ladder=None,
-          key_seconds: float | None = None) -> tuple[float, int]:
+          key_seconds: float | None = None, key_frames: int | None = None) -> tuple[float, int]:
     """(CPU-seconds, points) not yet cached for one measurement: the anchor on
     `anchor_ladder` (default the full ladder), the candidate on `test_ladder`
     (default the anchor's)."""
-    jobs = (runner.points([anchor], clips, frames, None, key_seconds, ladder=anchor_ladder)
+    jobs = (runner.points([anchor], clips, frames, None, key_seconds, ladder=anchor_ladder,
+                          key_frames=key_frames)
             + runner.points([test], clips, frames, None, key_seconds,
-                            ladder=test_ladder or anchor_ladder))
+                            ladder=test_ladder or anchor_ladder, key_frames=key_frames))
     return runner.price(jobs), sum(1 for bench, p in jobs if not bench.cached(p))
 
 
