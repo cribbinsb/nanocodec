@@ -32,6 +32,7 @@ import random
 import shutil
 import subprocess
 import traceback
+import zipfile
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -330,10 +331,20 @@ def run_job(job: Job, binary: Path, provenance: dict, out: Path,
 
 
 def finished(job: Job, out: Path) -> bool:
-    """Whether an earlier run of `out` already kept or quarantined `job` (a run resumes)."""
-    return any((out / where / job.name / shard_io.LABELS_FILE).exists() or
-               (out / where / job.name / "reason.json").exists()
-               for where in ("shards", QUARANTINE))
+    """Whether an earlier run of `out` already kept or quarantined `job` (a run resumes).
+    A kept shard that no longer loads (a run killed while packing it) is removed and coded
+    again."""
+    if (out / QUARANTINE / job.name / "reason.json").exists():
+        return True
+    kept = out / "shards" / job.name
+    if not kept.exists():
+        return False
+    try:
+        shard_io.load(kept)
+        return True
+    except (shard_io.ShardError, OSError, ValueError, zipfile.BadZipFile):
+        shutil.rmtree(kept)
+        return False
 
 
 def tally(out: Path) -> dict:

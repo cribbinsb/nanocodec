@@ -70,3 +70,23 @@ def label_shift(a: Shard, b: Shard) -> dict:
             "chosen_changed": float((a["node"]["chosen"][ia] != b["node"]["chosen"][ib]).mean()),
             "cost_rel_change_median": float(np.median(relative)) if relative.size else None,
             "cost_rel_change_q90": float(np.quantile(relative, 0.9)) if relative.size else None}
+
+
+def summarise(report: dict) -> dict:
+    """The quality report in a few numbers: repeats with any column differing, the median
+    of the per-job timing-noise quantiles, and the label shift's medians."""
+    def median(values: list) -> float | None:
+        values = [v for v in values if v is not None]
+        return float(np.median(values)) if values else None
+    repeats, shifts = report["repeats"], report["shifts"]
+    return {
+        "repeats": len(repeats),
+        "repeats_not_identical": sum(bool(r["determinism"]) for r in repeats),
+        "timing_noise_log2": {table: {q: median([r["timing_noise"][table][q] for r in repeats])
+                                      for q in (f"q{int(x * 100)}" for x in QUANTILES)}
+                              for table in ("node", "sb")},
+        "shifted_jobs": len(shifts),
+        "chosen_changed_median": median([s.get("chosen_changed") for s in shifts]),
+        "cost_rel_change_median": median([s.get("cost_rel_change_median") for s in shifts]),
+        "cost_rel_change_q90_median": median([s.get("cost_rel_change_q90") for s in shifts]),
+    }

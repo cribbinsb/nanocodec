@@ -108,8 +108,11 @@ def pack(path: Path) -> Path:
     path = Path(path)
     shard = load(path)
     packed = path / PACKED_FILE
-    np.savez_compressed(packed, **{f"{t}.{c}": a for t, cols in shard.tables.items()
-                                   for c, a in cols.items()})
+    # Written whole, then renamed: a run killed while packing leaves no partial file.
+    partial = path / f".{PACKED_FILE}.partial.npz"
+    np.savez_compressed(partial, **{f"{t}.{c}": a for t, cols in shard.tables.items()
+                                    for c, a in cols.items()})
+    partial.rename(packed)
     for table in TABLES:
         for column in COLUMNS[table]:
             (path / table / f"{column.name}.npy").unlink()
@@ -163,6 +166,8 @@ def store_patches(path: Path, store: Path) -> None:
     partial.rename(file)
     columns = {f"{t}.{c}": a for t, cols in shard.tables.items() for c, a in cols.items()
                if (t, c) != ("sb", "patch")}
-    np.savez_compressed(path / PACKED_FILE, **columns)
+    partial = path / f".{PACKED_FILE}.partial.npz"
+    np.savez_compressed(partial, **columns)
+    partial.rename(path / PACKED_FILE)
     shard.meta[PATCH_KEY] = name
     (path / META_FILE).write_text(json.dumps(shard.meta, indent=1))

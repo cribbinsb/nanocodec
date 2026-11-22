@@ -9,6 +9,7 @@
             toggled (label stability), on a subset of its clips
   retry     qp-mid jobs for the qp-low jobs a run quarantined for their rate
   compare   two shards of one job: determinism, timing noise and label shift
+  quality   a version's determinism, timing noise and label shift against a repeat run
   card      the coverage report and dataset card of a run or a version
 """
 
@@ -116,6 +117,30 @@ def cmd_compare(args) -> int:
     return 0
 
 
+def cmd_quality(args) -> int:
+    """Repeat and lever-toggled shards of `run` against the version's shards of the same
+    job (by name; a toggled job's name carries its +params)."""
+    released = {str(p.relative_to(p.parents[2])).split("/", 1)[1]: p
+                for p in version.shard_dirs(Path(args.version_dir))}
+    report = {"repeats": [], "shifts": []}
+    for path in version.shard_dirs(Path(args.run) / "shards"):
+        name = str(path.relative_to(Path(args.run) / "shards"))
+        config, clip = name.split("/", 1)
+        base_name = config.split("+", 1)[0] + "/" + clip
+        if base_name not in released:
+            continue
+        a, b = shard.load(released[base_name]), shard.load(path)
+        if "+" in config:
+            report["shifts"].append({"job": name, **quality.label_shift(a, b)})
+        else:
+            report["repeats"].append({"job": name, "determinism": quality.determinism(a, b),
+                                      "timing_noise": quality.timing_noise(a, b)})
+    out = Path(args.out)
+    out.write_text(json.dumps(report, indent=1))
+    print(json.dumps(quality.summarise(report), indent=1))
+    return 0
+
+
 def cmd_card(args) -> int:
     root = Path(args.path)
     shards = [shard.load(p) for p in version.shard_dirs(root)]
@@ -181,6 +206,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("a")
     p.add_argument("b")
     p.set_defaults(handler=cmd_compare)
+    p = commands.add_parser("quality")
+    p.add_argument("--version-dir", required=True)
+    p.add_argument("--run", required=True, help="a run of repeat and lever-toggled jobs")
+    p.add_argument("--out", required=True)
+    p.set_defaults(handler=cmd_quality)
     p = commands.add_parser("card")
     p.add_argument("path", help="a run (with summary.json) or a released version")
     p.add_argument("--version", required=True)
