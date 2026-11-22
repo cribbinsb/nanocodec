@@ -232,11 +232,11 @@ free. AV1: coded-cost modes stay under 1 % (key trellis + 2 within 5 %: -5.6 @1.
 | | | | + S(0/2, 1.2) | -6.2 | 1.31 |
 | | | | + S(1/1, 1.2) | -8.3 | 1.94 |
 | M5 | -8.1 | 3.58 | + S(2/2, 1.2) | -8.9 | 2.6 |
-| M4 | -12.0 | 6.4 | key-rdo's best set, λ 0.09 (their run) | -12.1 | about 5.5 |
+| M4 | -12.0 | 6.4 | S(2/2, 1.5), trellis 4 states, 8 candidates, deltas 2 / + 4 transform types by coded cost (4.10) | -10.3 / -12.0 | 4.2 / 9.5 |
 | M3 / M2 | -15.2 / -17.3 | 13.8 / 37.7 | none | | |
 
 With the key trellis on, our AV1 key front is at or below SVT-AV1's from M8's CPU to M5's, level with
-M8 and M4, and has nothing at M3 and M2 (transform types, shapes and 4x4 blocks: agent
+M8, about 1 % short at M4's CPU, and has nothing at M3 and M2 (transform types, shapes and 4x4 blocks: agent
 av1-key-tools). Fast's key settings are the staged decision of section 3 (SATD rank, one coded).
 
 ### 4.5 Tools that buy nothing on these keys
