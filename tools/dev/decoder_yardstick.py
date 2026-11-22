@@ -218,7 +218,7 @@ def run_target(
     """Launch one rented AWS instance, run decoder_speed.py pinned to CPU 1, return record."""
     itype, region, arch, on_demand, desc = TARGETS[target]
     run_wasm = web_pkg is not None and arch == "amd64"
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix="nanocodec-yardstick-") as tmp:
         stage = Path(tmp) / "stage"
         (stage / "anchors").mkdir(parents=True)
         (stage / "streams").mkdir(parents=True)
