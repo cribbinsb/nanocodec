@@ -137,12 +137,27 @@ NORMAL_975 = 1.960
 
 @dataclass(frozen=True)
 class Side:
-    """One side of a pair: a build (commit or binary path) and its extra arguments."""
+    """One side of a pair: a build (commit or binary path) and its extra arguments.
+
+    `inputs` (a --plan side only): a local directory of per-job files the side's encodes
+    read, staged on the box; `job_args` are encoder arguments in which `{inputs}`,
+    `{codec}`, `{preset}` and `{clip}` name that directory on the box and the job, e.g.
+    `["--partition-replay", "{inputs}/{codec}-{preset}/{clip}.plog"]`."""
     build: str
     params: tuple[str, ...] = ()
+    inputs: str | None = None
+    job_args: tuple[str, ...] = ()
 
-    def argv_tail(self) -> list[str]:
-        return [a for p in self.params for a in ("--param", p)]
+    def argv_tail(self, codec: str = "", preset: str = "", clip: str = "") -> list[str]:
+        fields = {"inputs": f"inputs/{self.inputs_key()}", "codec": codec, "preset": preset,
+                  "clip": clip}
+        return [a for p in self.params for a in ("--param", p)] + [
+            a.format(**fields) for a in self.job_args]
+
+    def inputs_key(self) -> str | None:
+        if self.inputs is None:
+            return None
+        return hashlib.sha1(str(Path(self.inputs).resolve()).encode()).hexdigest()[:10]
 
 
 @dataclass(frozen=True)
@@ -167,14 +182,16 @@ def pairs_from_args(args) -> list[Pair]:
 
 
 def pair_from_json(entry: dict, args, rate: tuple[str, ...]) -> Pair:
-    """A --plan entry: {"name", "base": {"build", "params"}, "cand": {...}, "rungs",
+    """A --plan entry: {"name", "base": {"build", "params", optional "inputs" and
+    "job_args" (Side)}, "cand": {...}, "rungs",
     optional "clips", "frames", "bitrate" / "qp"} (missing fields: the command line's)."""
     if "qp" in entry:
         rate = ("--qp", str(entry["qp"]))
     elif "bitrate" in entry:
         rate = ("--bitrate", str(entry["bitrate"]))
-    return Pair(entry["name"], Side(entry["base"]["build"], tuple(entry["base"].get("params", ()))),
-                Side(entry["cand"]["build"], tuple(entry["cand"].get("params", ()))),
+    side = lambda s: Side(s["build"], tuple(s.get("params", ())), s.get("inputs"),
+                          tuple(s.get("job_args", ())))
+    return Pair(entry["name"], side(entry["base"]), side(entry["cand"]),
                 tuple(entry["rungs"]), tuple(entry.get("clips", args.clips.split(","))),
                 int(entry.get("frames", args.frames)), rate)
 
@@ -216,9 +233,15 @@ def jobs_for(pairs: list[Pair], clips: dict[str, dict]) -> list[dict]:
                           "--width", str(clip["width"]), "--height", str(clip["height"]),
                           "--fps", f"{clip['fps']:g}", "--frames", str(pair.frames),
                           *pair.rate, "--output", "/dev/null"]
-                jobs.append({"id": f"{pair.name}|{rung}|{name}", "variants": {
-                    side: [f"bin/{build_key(getattr(pair, side).build)}/nanocodec", *common,
-                           *getattr(pair, side).argv_tail()] for side in ("base", "cand")}})
+                variants = {}
+                for side in ("base", "cand"):
+                    this = getattr(pair, side)
+                    variants[side] = [f"bin/{build_key(this.build)}/nanocodec", *common,
+                                      *this.argv_tail(codec, preset, name)]
+                inputs = {f"inputs/{s.inputs_key()}": str(Path(s.inputs).resolve())
+                          for s in (pair.base, pair.cand) if s.inputs}
+                jobs.append({"id": f"{pair.name}|{rung}|{name}", "variants": variants,
+                             **({"inputs": inputs} if inputs else {})})
     return jobs
 
 
@@ -486,6 +509,12 @@ def stage(stage_dir: Path, jobs: list[dict], binaries: dict[str, Path],
     for key in sorted({j["variants"][s][0].split("/")[1] for j in jobs for s in j["variants"]}):
         (stage_dir / "bin" / key).mkdir(parents=True)
         (stage_dir / "bin" / key / "nanocodec").symlink_to(binaries[key])
+    for job in jobs:
+        for name, source in job.get("inputs", {}).items():
+            link = stage_dir / name
+            if not link.exists():
+                link.parent.mkdir(exist_ok=True)
+                link.symlink_to(source)
     (stage_dir / "clips").mkdir()
     for job in jobs:
         for argv in job["variants"].values():
