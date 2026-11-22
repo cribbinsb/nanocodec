@@ -221,14 +221,9 @@ impl HevcBackend {
                 }
             }
         }
-        let keep = self.intra_rd_candidates;
-        let chosen = if keep > 1 && seed.is_none() && log2 >= LOG2_MIN_RD_TB {
-            let shortlist = nc_encoder::rank_intra(
-                (0..predict::MODES).filter(|&m| tried[usize::from(m)].is_finite()),
-                keep,
-                |m| tried[usize::from(m)],
-            );
-            self.rd_intra_mode(&refs, (&src, n), mpm, &shortlist)
+        let priced = self.intra_rd_candidates > 1 || self.intra_stage.is_active();
+        let chosen = if priced && seed.is_none() && log2 >= LOG2_MIN_RD_TB {
+            self.priced_intra_mode(&refs, (&src, n), mpm, &tried)
         } else {
             (best.1, best.0)
         };
@@ -243,6 +238,33 @@ impl HevcBackend {
             ranking.extend(others);
         }
         chosen
+    }
+
+    /// The luma mode the transform-cost pricing chooses among the modes the
+    /// search `tried` (their SATD + √λ · mode bits; infinite where not
+    /// tried): the `hevc.intra_rd_candidates` cheapest, or the staged
+    /// decision's survivors where its cut is on ([`nc_encoder::IntraStage`];
+    /// a single survivor is taken unpriced). Returns the mode and its SATD
+    /// cost.
+    fn priced_intra_mode(
+        &self,
+        refs: &predict::Refs,
+        (src, n): (&PlaneView<'_>, usize),
+        mpm: [u8; 3],
+        tried: &[f32; predict::MODES as usize],
+    ) -> (u8, f32) {
+        let searched = (0..predict::MODES).filter(|&m| tried[usize::from(m)].is_finite());
+        let cost = |m: u8| tried[usize::from(m)];
+        let shortlist = if self.intra_stage.is_active() {
+            let all = nc_encoder::rank_intra(searched, usize::from(predict::MODES), cost);
+            self.intra_stage.survivors(all)
+        } else {
+            nc_encoder::rank_intra(searched, self.intra_rd_candidates, cost)
+        };
+        match shortlist.as_slice() {
+            [only] if self.intra_stage.is_active() => *only,
+            _ => self.rd_intra_mode(refs, (src, n), mpm, &shortlist),
+        }
     }
 
     /// The luma mode among the SATD-ranked `shortlist` (`hevc.intra_rd_candidates`)

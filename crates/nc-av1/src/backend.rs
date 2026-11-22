@@ -21,7 +21,7 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     AngleDeltaSearch, Block, BlockDecision, CdefEffort, CodecBackend, ConfigError, EncoderConfig,
     FilterEffort, FlatGate, FramePlan, FrameReferences, FrameType, GateParams, IntraChoice,
-    IntraModeSet, LevelRateModel, LevelStats, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
+    IntraModeSet, IntraStage, LevelRateModel, LevelStats, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
     PlaneZeroLimits, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, SearchEvidence,
     ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings,
     WorkGate, ZeroLimits, copy_zero_vector_prediction, directions_by_orientation,
@@ -583,6 +583,8 @@ pub struct Av1Backend {
     /// The engine's quantizer gates on the partial forward transform and
     /// the transform-split trial (`gate.*`).
     gates: GateParams,
+    /// The staged intra decision's first cut (`decision.intra_stage_*`).
+    intra_stage: IntraStage,
     /// Film grain signalling (`grain.enable`); `None` when off.
     grain: Option<GrainState>,
     /// Reference currently selected by the engine (`Primary` = `LAST_FRAME`,
@@ -961,6 +963,21 @@ nc_encoder::param_group! {
         compound: 1.0, [0.0, 1.0],
             "1 enables compound single/dual-reference prediction (reference_select = 1) on inter frames that carry a secondary reference (AV1 §5.9.23, §5.11.25); 0 restricts blocks to single-reference prediction",
     }
+}
+
+/// The configured quantizer (qindex) and superblock size are AV1's.
+fn check_quantizer_and_block(config: &EncoderConfig) -> Result<(), ConfigError> {
+    if !(QINDEX_MIN..=QINDEX_MAX).contains(&config.quantizer) {
+        return Err(ConfigError::Quantizer {
+            value: config.quantizer,
+            min: QINDEX_MIN,
+            max: QINDEX_MAX,
+        });
+    }
+    if !(MIN_BLOCK_LOG2..=MAX_BLOCK_LOG2).contains(&config.block_log2) {
+        return Err(ConfigError::BlockSize(config.block_log2));
+    }
+    Ok(())
 }
 
 /// The superres `av1.superres_denom` asks for (`superres.rs`, rounded to
@@ -1383,16 +1400,7 @@ impl CodecBackend for Av1Backend {
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
-        if !(QINDEX_MIN..=QINDEX_MAX).contains(&config.quantizer) {
-            return Err(ConfigError::Quantizer {
-                value: config.quantizer,
-                min: QINDEX_MIN,
-                max: QINDEX_MAX,
-            });
-        }
-        if !(MIN_BLOCK_LOG2..=MAX_BLOCK_LOG2).contains(&config.block_log2) {
-            return Err(ConfigError::BlockSize(config.block_log2));
-        }
+        check_quantizer_and_block(config)?;
         let params = Av1Params::from_overrides(&config.params);
         // The backend's base cadence decides which frames are base, so it
         // cannot itself change on non-base frames.
@@ -1475,6 +1483,7 @@ impl CodecBackend for Av1Backend {
             alternate: None,
             filter_effort: FilterEffort::FULL,
             gates: GateParams::from_overrides(&config.params),
+            intra_stage: IntraStage::from_overrides(&config.params),
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
             active_ref: ReferenceChoice::Primary,
             spatial: None,
@@ -1983,6 +1992,7 @@ impl CodecBackend for Av1Backend {
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.gates = GateParams::from_overrides(params);
+        self.intra_stage = IntraStage::from_overrides(params);
         let params = Av1Params::from_overrides(params);
         // Everything `begin_frame` does not re-derive from `self.params`.
         self.shave_min_zero_run = params.shave_min_zero_run.round() as usize;
@@ -4422,18 +4432,49 @@ impl Av1Backend {
         if set == IntraModeSet::DcOnly && self.params.keyframe_satd_modes >= 0.5 {
             return self.choose_key_intra_by_satd(block, source, recon);
         }
-        let shortlist = self.key_intra_shortlist(block, source, recon, set.modes());
-        if set == IntraModeSet::DcOnly && shortlist.is_empty() {
-            return LumaIntra::DC;
+        let candidates = self.key_luma_candidates(block, source, recon, set);
+        match candidates.as_slice() {
+            // A single candidate needs no pricing (the staged cut may leave
+            // one, as SVT-AV1 M8 codes its one SATD winner).
+            [only] if set == IntraModeSet::DcOnly || self.intra_stage.is_active() => *only,
+            _ => {
+                self.rd_best_luma(block, source, recon, &candidates, Self::key_mode_bits)
+                    .1
+            }
         }
+    }
+
+    /// The key-frame luma candidates the transform-costed search prices:
+    /// `set`'s modes and the shortlist ([`Self::key_intra_shortlist`]), cut
+    /// by the staged decision's first stage where it is on
+    /// ([`IntraStage`]: all of them ranked by prediction SATD + √λ · mode
+    /// bits, the survivors kept in that order).
+    fn key_luma_candidates(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        set: IntraModeSet,
+    ) -> Vec<LumaIntra> {
+        let shortlist = self.key_intra_shortlist(block, source, recon, set.modes());
         let candidates: Vec<LumaIntra> = set
             .modes()
             .iter()
             .map(|&mode| LumaIntra::plain(mode))
             .chain(shortlist)
             .collect();
-        self.rd_best_luma(block, source, recon, &candidates, Self::key_mode_bits)
-            .1
+        if !self.intra_stage.is_active() || candidates.len() <= 1 {
+            return candidates;
+        }
+        let ranked = candidates
+            .into_iter()
+            .map(|luma| (luma, self.key_intra_satd_cost(block, source, recon, luma)))
+            .collect();
+        self.intra_stage
+            .survivors(ranked)
+            .into_iter()
+            .map(|(luma, _)| luma)
+            .collect()
     }
 
     /// The key-frame luma candidates of `block` by the mode search's own
@@ -4451,12 +4492,9 @@ impl Av1Backend {
             // One candidate: its estimate is never compared.
             return vec![(0.0, self.choose_key_intra_by_satd(block, source, recon))];
         }
-        let shortlist = self.key_intra_shortlist(block, source, recon, set.modes());
-        let mut ranked: Vec<(f32, LumaIntra)> = set
-            .modes()
-            .iter()
-            .map(|&mode| LumaIntra::plain(mode))
-            .chain(shortlist)
+        let mut ranked: Vec<(f32, LumaIntra)> = self
+            .key_luma_candidates(block, source, recon, set)
+            .into_iter()
             .map(|luma| {
                 let cost = self
                     .rd_best_luma(block, source, recon, &[luma], Self::key_mode_bits)

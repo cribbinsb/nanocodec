@@ -525,6 +525,9 @@ pub struct HevcBackend {
     /// `hevc.intra_rd_candidates`: luma modes of the full intra search
     /// priced by transform cost (1: the SATD-best is taken).
     intra_rd_candidates: usize,
+    /// The staged intra decision's first cut (`decision.intra_stage_*`):
+    /// where on, it replaces `intra_rd_candidates`.
+    intra_stage: nc_encoder::IntraStage,
 }
 
 /// The settings HEVC reads per CU, swapped between light and regular
@@ -1388,6 +1391,7 @@ impl CodecBackend for HevcBackend {
             node_trials: node_trial::NodeTrials::default(),
             trial_intra_search: (params.trial_full_intra >= 0.5).then_some(InterIntraSearch::Full),
             intra_rd_candidates: params.intra_rd_candidates.round().max(1.0) as usize,
+            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
         })
     }
 
@@ -1478,6 +1482,7 @@ impl CodecBackend for HevcBackend {
     }
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
+        self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
         let params = HevcParams::from_overrides(params);
         // The frame's quantisation is derived from these in `begin_frame`.
         self.rounding = rounding_of(&params);

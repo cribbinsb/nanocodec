@@ -599,6 +599,12 @@ param_group! {
             "key frames: each leaf is also coded with up to this many of the backend's next-ranked luma intra modes and keeps the cheapest by coded cost (rounded; 0: the backend's own choice): higher is slower on key frames only, better modes",
         intra_rd_margin: 0.0, [0.0, 4000.0],
             "with `decision.intra_rd_modes`, a next-ranked luma mode is coded only while the backend's own estimate of it is within this many per mille of its best estimate (0: every one; 1150: within 15 %): lower is faster on key frames, coding only modes the ranking left close",
+        /// The staged intra decision's first cut (`intra_stage.rs`): off by
+        /// default, each codec's own candidate count applies.
+        intra_stage_keep: 0.0, [0.0, 16.0],
+            "intra leaves: rank every luma candidate by prediction SATD + √λ · mode bits and pass at most this many (rounded; 0: the codec's own count) to the transform-costed estimate: lower is faster, fewer modes priced",
+        intra_stage_band: 0.0, [0.0, 4000.0],
+            "with the staged intra cut, pass only candidates whose SATD estimate is within this many per mille above the best (0: no band; 200: within 20 %) to the transform-costed estimate: lower is faster",
         intra_rd_transforms: 0.0, [0.0, 8.0],
             "key frames: each leaf is also coded with up to this many of the backend's alternative transform layouts (size, split, type) for its mode and keeps the cheapest by coded cost (rounded; 0: off): higher is slower on key frames only",
         intra_rd_chroma: 0.0, [0.0, 8.0],

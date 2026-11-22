@@ -60,6 +60,7 @@ mod inheritance;
 mod input;
 mod intra_candidates;
 mod intra_estimate;
+mod intra_stage;
 mod key_clock;
 mod key_oracle;
 mod key_plan;
@@ -153,6 +154,7 @@ pub use intra_candidates::{
     AngleDeltaSearch, FlatGate, IntraModeSet, LevelRateModel, LevelStats,
     directions_by_orientation, prediction_settles, rank_intra, shortlist_intra, with_neighbours,
 };
+pub use intra_stage::IntraStage;
 pub use key_oracle::{AnalysisCell, CellAnalysis};
 pub use key_qp::{
     KEY_OFFSET_REFERENCE_PERIOD, fixed_qp_key_offset, offset_key_quantizer, scaled_quantizer,
