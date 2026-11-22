@@ -1,6 +1,6 @@
 //! The key interval as a feature of key-frame settings: `ln(N / 300)`, with
-//! `N` the frames the key serves until the next scheduled key, and the one place that applies it
-//! to a key frame's search settings.
+//! `N` the frames the key serves until the next scheduled key, and the one
+//! place that applies it to a key frame's search settings.
 //!
 //! Why: a key's value scales with the frames that predict from it, and the
 //! CPU of its searches amortises over them, so a key-frame setting tuned for
@@ -17,11 +17,10 @@
 //!   `decision.intra_rd_count_ln_interval`,
 //!   `effort.key_regular_fraction_ln_interval`.
 //!
-//! `N` is the key's distance to the next scheduled key (`Encoder::key_distance`):
-//! the key period for a scheduled key, less for a requested or scene-cut key
-//! (the schedule does not restart there). A causal encoder cannot know the
-//! next scene cut, so a stream with no scheduled key (intra refresh, an
-//! infinite period) counts as [`OPEN_GOP_SECONDS`].
+//! `N` is the key period: every key restarts the schedule (`key_clock.rs`), so
+//! each key serves the period until the next scheduled one (a later requested
+//! or scene-cut key cannot be foreseen). A stream with no scheduled key
+//! (intra refresh, an infinite period) counts as [`OPEN_GOP_SECONDS`].
 //!
 //! Sign convention: a positive weight puts more into keys of longer
 //! intervals (finer, larger, more searched) and less into shorter ones. A
@@ -40,7 +39,7 @@ const OPEN_GOP_SECONDS: f64 = 10.0;
 /// `decision.intra_rd_count_ln_interval` (it never turns a search off).
 const MIN_LEAF_ALTERNATIVES: f32 = 1.0;
 
-/// `ln(N / REFERENCE_FRAMES)` for a key distance of `period` frames at `fps`
+/// `ln(N / REFERENCE_FRAMES)` for a key period of `period` frames at `fps`
 /// (0 or `u32::MAX`: open-ended, [`OPEN_GOP_SECONDS`] of frames).
 pub(crate) fn ln_interval(period: u64, fps: f64) -> f64 {
     let frames = if period == 0 || period >= u64::from(u32::MAX) {

@@ -713,9 +713,8 @@ pub(crate) struct RateController {
     /// `rate.key_reserve`: share of the next key's empty-buffer room the
     /// inter frames before it keep free (`key_reserve_room`).
     key_reserve: f64,
-    /// Frames from the frame being planned to the next scheduled periodic
-    /// key (1: the next frame is the key); `None` without periodic keys.
-    frames_to_key: Option<u64>,
+    /// Where the frame being planned stands against the key schedule.
+    key_schedule: KeySchedule,
     /// `rate.first_key_lookahead`, and the buffer share it caps the first
     /// GOP's key at once the start-up lookahead saw camera motion (0 = no
     /// cap; [`RateController::observe_startup_motion`]).
@@ -870,7 +869,7 @@ impl RateController {
             key_quality_match: f64::from(params.key_quality_match),
             last_key_step: None,
             key_reserve: f64::from(params.key_reserve),
-            frames_to_key: None,
+            key_schedule: KeySchedule::default(),
             first_key_lookahead: first_key_lookahead(params, &calibration),
             first_key_cap_buffer: 0.,
             key_still_boost: f64::from(params.key_still_boost),
@@ -1104,10 +1103,10 @@ impl RateController {
         self.phase_inter_budget(self.loan_boost)
     }
     /// The key interval feature of the key being planned
-    /// (`key_interval.rs`): its distance to the next scheduled key.
+    /// (`key_interval.rs`): every key restarts the schedule, so each serves
+    /// the key period.
     fn key_ln_interval(&self) -> f64 {
-        let distance = self.key_interval.distance.unwrap_or(u64::from(self.period));
-        crate::key_interval::ln_interval(distance, self.fps)
+        crate::key_interval::ln_interval(u64::from(self.period), self.fps)
     }
     /// Most bits a key may take (`rate.key_cap_buffer`: a share of the
     /// buffer; `rate.key_cap_gop`: a share of its repayment phase's bits);
@@ -1295,7 +1294,11 @@ impl RateController {
     /// it keep its room. At least the interval's drain, like any inter
     /// frame: a frame that small does not raise the buckets.
     fn key_reserve_room(&self, key: bool) -> f64 {
-        let Some(frames) = self.frames_to_key.filter(|_| !key && self.key_reserve > 0.) else {
+        let Some(frames) = self
+            .key_schedule
+            .frames_to_key
+            .filter(|_| !key && self.key_reserve > 0.)
+        else {
             return f64::INFINITY;
         };
         let frames = frames as f64;
@@ -1789,6 +1792,7 @@ impl RateController {
         let run_up = self.key_quality_match > 0.
             && (self.last_key
                 || self
+                    .key_schedule
                     .frames_to_key
                     .is_some_and(|frames| frames <= KEY_RUN_UP_FRAMES));
         (self.refinement.enabled() && !self.last_key) || self.still.quiets() || run_up
@@ -1896,11 +1900,23 @@ impl RateController {
     /// codes again (AV1 Default, 600 f still points: 8-20% of the base
     /// bursts' bits fell in the second before a key).
     fn quieted(&self, index: u64, offset: f64) -> f64 {
+        self.still.quieted(
+            self.to_key(index),
+            offset,
+            self.key_quality.quiet_strength(),
+        )
+    }
+
+    /// Frames from frame `index` to the next scheduled key (`None`: none
+    /// scheduled): the encoder's schedule when it told us, else counted from
+    /// the last key (every key restarts the schedule, `key_clock.rs`).
+    fn to_key(&self, index: u64) -> Option<u64> {
+        if let ToldToKey::Frames(told) = self.key_schedule.told {
+            return told;
+        }
         let period = u64::from(self.period);
-        let to_key = (period > 0 && period != u64::from(u32::MAX))
-            .then(|| period - (index - self.last_key_index) % period);
-        self.still
-            .quieted(to_key, offset, self.key_quality.quiet_strength())
+        (period > 0 && self.period != u32::MAX)
+            .then(|| period - index.saturating_sub(self.last_key_index) % period)
     }
 
     /// How far the quiet run-up to a key applies (`KeyQuality::quiet_strength`).
@@ -2101,14 +2117,13 @@ impl RateController {
             self.clear_key_loan();
         }
         let period = u64::from(self.period);
-        let to_key = (period > 0 && self.period != u32::MAX)
-            .then(|| period - index.saturating_sub(self.last_key_index) % period);
+        let to_key = self.to_key(index);
         let periodic = period > 0 && self.period != u32::MAX;
         self.still
             .set_loan_spans_period(periodic && self.repay_frames() >= self.period);
         self.still
             .plan_period(self.elapsed, self.ledger_seconds(), self.frame_fps, to_key);
-        self.frames_to_key = to_key;
+        self.key_schedule.frames_to_key = to_key;
         self.share = *share;
     }
 
@@ -2358,11 +2373,12 @@ impl RateController {
         Some(quantizer)
     }
 
-    /// Frames from the frame about to be planned to the next scheduled key
-    /// (0: none scheduled). A requested or scene-cut key does not restart
-    /// the encoder's schedule, so its distance is less than the period.
-    pub(crate) fn set_key_distance(&mut self, frames: u64) {
-        self.key_interval.distance = Some(frames);
+    /// Frames from the next frame to the next scheduled key (`None`: none
+    /// scheduled), from the encoder's key schedule (`key_clock.rs`), the one
+    /// source of it: a timestamped stream's keys follow time, not frame
+    /// counts.
+    pub(crate) fn set_frames_to_key(&mut self, frames: Option<u64>) {
+        self.key_schedule.told = ToldToKey::Frames(frames);
     }
 
     /// Frames between scheduled key frames from now on (`u32::MAX`: none,
@@ -2689,6 +2705,29 @@ pub(crate) fn quantizer_for_step(steps: &[f64], bounds: (u32, u32), step: f64) -
         .unwrap_or(bounds.1)
 }
 
+/// Where the frame being planned stands against the key schedule.
+#[derive(Debug, Clone, Copy, Default)]
+struct KeySchedule {
+    /// The encoder's frames to the next scheduled key for the next frame
+    /// (`RateController::set_frames_to_key`).
+    told: ToldToKey,
+    /// Frames from the frame being planned to the next scheduled periodic
+    /// key (1: the next frame is the key); `None` without periodic keys.
+    frames_to_key: Option<u64>,
+}
+
+/// What the encoder told rate control of its key schedule.
+#[derive(Debug, Clone, Copy, Default)]
+enum ToldToKey {
+    /// Nothing (rate control on its own, as in its unit tests, and spatial
+    /// layers): frames are counted from the last key.
+    #[default]
+    Nothing,
+    /// Frames from the next frame to the next scheduled key (`None`: none
+    /// scheduled).
+    Frames(Option<u64>),
+}
+
 /// Rate control's key settings that follow the key interval
 /// (`key_interval.rs`; every weight 0: the constant settings).
 #[derive(Debug, Clone, Copy)]
@@ -2700,12 +2739,8 @@ struct KeyIntervalTerms {
     /// key interval feature.
     finer_per_ln: f64,
     /// `rate.key_boost_ln_interval`: the key budget's boost is multiplied
-    /// by (key distance / 300 frames) to this power.
+    /// by (key period / 300 frames) to this power.
     boost_per_ln: f64,
-    /// Frames from the frame being planned to the next scheduled key, as
-    /// the encoder schedules them (`set_key_distance`; 0: none scheduled;
-    /// `None`: not told, the key period stands for it).
-    distance: Option<u64>,
 }
 
 impl KeyIntervalTerms {
@@ -2714,7 +2749,6 @@ impl KeyIntervalTerms {
             finer: f64::from(params.key_level_finer),
             finer_per_ln: f64::from(params.key_level_finer_ln_interval),
             boost_per_ln: f64::from(params.key_boost_ln_interval),
-            distance: None,
         }
     }
 

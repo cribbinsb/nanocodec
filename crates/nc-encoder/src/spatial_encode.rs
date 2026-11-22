@@ -887,8 +887,7 @@ impl<B: CodecBackend> Encoder<B> {
             .expect("spatial mode")
             .structure
             .next_tu_index();
-        let scheduled_key =
-            self.force_keyframe || !self.backend.supports_inter() || self.periodic_key(tu_index);
+        let scheduled_key = self.spatial_key_due(tu_index);
         let mut top_written = false;
         if self.spatial_hold_due(tu_index, scheduled_key, full_src, &mut top_written) {
             if let Some(full) = own_full {
@@ -2020,6 +2019,18 @@ impl<B: CodecBackend> Encoder<B> {
             lambda_scale,
             ..plan
         })
+    }
+
+    /// Whether temporal unit `tu_index` is a key unit: scheduled, requested,
+    /// or every unit of an intra-only backend. A requested key restarts the
+    /// schedule (`key_clock.rs`).
+    fn spatial_key_due(&mut self, tu_index: u64) -> bool {
+        let periodic = self.periodic_key(tu_index);
+        let key = self.force_keyframe || !self.backend.supports_inter() || periodic;
+        if key && !periodic {
+            self.key_clock.restart(tu_index, None);
+        }
+        key
     }
 
     fn spatial_frames_to_next_key(&self, spatial_id: u8) -> Option<u64> {

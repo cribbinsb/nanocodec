@@ -4,10 +4,10 @@
 
 Owner (2026-11-22): key distance is part of every key cost estimate, screen and decision; at least
 150- and 300-frame intervals are considered. One shared feature carries it,
-`crates/nc-encoder/src/key_interval.rs`: `ln(N / 300)`. `N` is the key's distance to the next
-scheduled key (`Encoder::key_distance`, from `frames_to_next_key`): the period for a scheduled
-key, less for a requested or scene-cut key (the schedule does not restart there), 10 s of frames
-with no scheduled key (intra refresh); a causal encoder cannot see the next scene cut. Each
+`crates/nc-encoder/src/key_interval.rs`: `ln(N / 300)`. `N` is the key period: since the
+schedule fix below every key restarts the schedule, so each key serves a whole period (a later
+requested or scene-cut key cannot be foreseen); 10 s of frames with no scheduled key (intra
+refresh). Each
 setting that should follow it has a weight, default 0, and 0 codes today's streams exactly
 (`preset_identity` 387/387 identical against 245937f4b). Positive weights put more into keys of longer intervals; a term
 never turns a gate or search on or off.
@@ -64,34 +64,60 @@ Effort (CPU) on keys:
 follow the distance past 5 s: the repay phase is F = min(period, `rate.key_repay_seconds`) frames
 (`repay_frames`), so at 30 fps a key every 150 frames and one every 300 get the same boost, budget,
 repayable loan and caps (0.8 buffers, re-code ceiling 1.15); the key's share of the stream's bits
-doubles at 150. The assumption is "one 5 s repayment", not a GOP length; the boost term above is
-the lever. Measured (rc_oracle, medium, 600 f, quick draw `key-share-enc`, 8 clips, 1 s buffer,
+doubles at 150. The assumption is "one 5 s repayment", not a GOP length; the boost term above
+moves keys that sit at their budget, not keys at the 0.8 cap (below). Measured (rc_oracle, medium, 600 f, quick draw `key-share-enc`, 8 clips, 1 s buffer,
 build 245937f4b; `~/nanocodec-data/work/key-share-enc/`), BD-J of the hindsight replays that code
 every periodic key 2 / 4 QP finer (`keyp_2`, `keyp_4`) against the replayed stream:
 
 | keyp_2 / keyp_4 BD-J % | keys every 150 f (5 s) | keys every 300 f (10 s) |
 |---|---|---|
-| AV1 medium | -1.82 / -4.80 (static -4.3 / -8.8, drone -4.5 / -13.7, chad -5.1 / -14.1) | AV1_K10 |
-| HEVC medium | HEVC_K5 | -0.62 / -2.03 (static -0.9 / -3.3, drone -2.2 / -6.2, chad -1.1 / -5.1) |
+| AV1 medium | -1.82 / -4.80 (static -4.3 / -8.8, drone -4.5 / -13.7, chad -5.1 / -14.1) | -0.70 / -1.97 (static -1.3 / -2.6, drone -2.4 / -6.5, chad -5.1 at keyp_4) |
+| HEVC medium | -1.92 / -4.57 (static -4.9 / -9.7, drone -4.6 / -12.5, chad -14.5 at keyp_4) | -0.62 / -2.03 (static -0.9 / -3.3, drone -2.2 / -6.2, chad -1.1 / -5.1) |
 
-Finer periodic keys gain on still and drone clips at both lengths (lowlight and bodycam lose
-0.2-1.4 %); the other two cells' first runs shared one box and their rate logs collided (six clips
-logged no periodic key), so they are being re-run on separate boxes.
+Finer periodic keys gain on still, crowd and drone clips at both lengths, about 2.4 times more
+with keys every 150 frames than every 300 (lowlight, pan and bodycam lose 0.2-1.4 %). The AV1
+10 s and HEVC 5 s cells are re-runs on their own boxes: the first batch ran the four commands on
+one box and their rate logs collided (six clips logged no periodic key). Every gain below breaks
+the buffer bound.
 - `rate.key_level_finer` 2 and 4 as live arms move almost nothing (AV1 at 5 s: +0.01 / -0.01 %,
-  HEVC at 10 s: 0.00 / -0.12 %; most clips unchanged) while the replayed finer keys gain: the
-  periodic key is planned at the finer of the level step and the budget step (`key_step`), which
-  fits the budget step being the finer one on these clips (read from the code, not yet checked in
-  the rate logs). If so, the budget (boost, repay phase, caps) decides the key, and a distance term
-  on the level (`rate.key_level_finer_ln_interval`) does little until the budget follows the
-  distance too: `rate.key_boost_ln_interval` reaches the key (it changed AV1 and HEVC streams in a
-  60-frame smoke test where `rate.key_level_finer` 2 did not).
+  HEVC at 10 s: 0.00 / -0.12 %; most clips unchanged) while the replayed finer keys gain. **Why
+  (rate logs of the AV1 5 s run):** on the clips that gain (static, crowd incl. chad, drone) every
+  periodic key is planned at exactly `rate.key_cap_buffer` x the buffer (predicted bits = 0.80 of
+  a 1 s buffer: homes 132 k 105 kbit, chad 150 k 119 kbit, homes 528 k 420 kbit, chad 300 k
+  238 kbit) at the inter level's quantizer, well above its budget (homes 132 k: budget 38-45 kbit).
+  The key is bounded by its allowance (`key_allowance`: the 0.8 cap), so neither a finer level nor
+  a larger budget reaches it. On the clips whose keys are not capped (lowlight, pan, bodycam,
+  winter) the key sits at its budget and a finer key loses.
+- **The replays break the buffer bound.** Peak buffer of the hindsight replays (1 s buffer,
+  ceiling 1.15), per class, replay / keyp_2 / keyp_4: AV1 at 5 s static 1.10 / 1.43 / 1.84 (4 of 4
+  points over 1.15 at keyp_2), crowd 1.15 / 1.33 / 1.75 (4 of 8), drone 1.15 / 1.39 / 1.69 (4 of 4);
+  AV1 at 10 s static 1.09 / 1.37 / 1.81, crowd 1.12 / 1.24 / 1.65, drone 1.14 / 1.55 / 1.81; HEVC
+  at 5 s static 1.15 / 1.47 / 1.97, crowd 1.15 / 1.32 / 1.71, drone 1.15 / 1.30 / 1.65; HEVC at
+  10 s static 1.15 / 1.48 / 1.96, crowd 1.13 / 1.22 / 1.76, drone 1.15 / 1.38 / 1.77.
+  Lowlight, pan and bodycam stay inside (peaks 0.46-0.98) and lose 0.0-1.4 %. So the replays'
+  gain is a key larger than the buffer allows; within the 1.15 ceiling and the 0.8 cap there is
+  no finer periodic key for the live controller to deliver on these clips, and none was built.
+  What is left inside the bounds is the gap from the 0.8 cap to the ceiling's room (measured flat
+  at 150 f with one key: cap 1.0 J +1.52 % against +1.53 % at 0.8, "Buffer as a hard bound").
+- **`rate.key_cap_buffer` 1.0 with periodic keys** (live arm against 0.8, AV1 medium, same 8 clips
+  and draw; diagnostic, not adoption evidence): J -1.41 % with keys every 150 frames (drone -4.8,
+  static -1.9, crowd -1.6, bodycam -0.15, lowlight and pan 0.00), -0.42 % every 300 (drone -2.1,
+  crowd -0.6, static +0.25). Peak buffer within the ceiling on every point (static 1.10 -> 1.14,
+  drone 1.15 -> 1.15 at 5 s; none of 31 over 1.15 at either length), rate +0.1..-1.2 %. The cap is
+  worth about three times more at 1 key in 150 than in 300: a screen candidate at both shares.
 
-**Not changed, found on the way.** Rate control's own frames-to-key (`begin_frame`, from
-`last_key_index` modulo the period) restarts at a requested or scene-cut key, while the encoder's
-schedule (`periodic_key`: `index % period`) does not: after such a key mid-period the controller's
-key reserve, period ledger and still-scene repayment plan the next key `period` frames on, but it
-comes at the next multiple. The key-interval terms read the encoder's distance
-(`RateController::set_key_distance`), not this.
+**One key schedule (fixed 2026-11-22).** Rate control counted frames to the next key from its
+last key (so it restarted at a requested or scene-cut key) while the encoder's schedule did not
+(`index % period`, or the timestamp grid from the first frame): after a mid-period forced key the
+controller's key reserve, period ledger, still-scene repayment and pre-key quiet planned the next
+key `period` frames on, and it came at the old boundary. Now every key that was not scheduled
+restarts the schedule (`key_clock.rs`; x264 `keyint`, SVT-AV1 and libaom `kf_max_dist` also count
+from the last key; a scheduled key a few frames after a forced one buys nothing), and
+`KeyClock` is the one source: the encoder's frame types and run-up, and rate control
+(`RateController::set_frames_to_key`, each frame; its own count from the last key only when no
+encoder tells it, as in its unit tests and spatial layers). A scheduled key keeps the timestamp
+grid, so late captures do not drift it. Streams without requested keys or scene cuts are
+unchanged (`preset_identity` 387/387 identical; a 100-frame HEVC stream with keys every 30 and one requested at 40 now keys at 0, 30, 40, 70, before at 0, 30, 40, 60, 90; `static_recovery` 13/13).
 
 **Tuning.** The two-share key studies (`tune search --second-key-share`) take the new weights.
 Non-zero defaults land only after `static_recovery`, a long single-key run and a held-out screen

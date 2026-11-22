@@ -254,7 +254,8 @@ pub struct Encoder<B: CodecBackend> {
     timeline: Timeline,
     /// The time of the frame being coded (set before its type is chosen).
     frame_time: FrameTime,
-    /// The periodic key schedule for timestamped frames (`key_clock.rs`).
+    /// The periodic key schedule, restarted by every unscheduled key
+    /// (`key_clock.rs`): the one source of the frames to the next key.
     key_clock: KeyClock,
     /// Quantizer step of every native quantizer, for step-domain QP offsets.
     quantizer_steps: Vec<f64>,
@@ -823,10 +824,8 @@ impl<B: CodecBackend> Encoder<B> {
         let cadence_motion = motion
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
         let depth = self.inherited_depth();
-        let key_distance = self.key_distance(index);
         let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_cadence_depth(depth);
-            controller.set_key_distance(key_distance);
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let mut hint = Complexity::from_preanalysis(pre);
             if controller.wants_temporal_noise() {
@@ -869,7 +868,7 @@ impl<B: CodecBackend> Encoder<B> {
             // Keys keep the configured (T0) quantizer, coarser under camera
             // motion (`MovingCamera`) and finer by the key interval term;
             // backends apply their own key boost relative to it.
-            let offset = self.moving_camera.key_offset() - self.fixed_qp_key_finer(index);
+            let offset = self.moving_camera.key_offset() - self.fixed_qp_key_finer();
             if offset == 0. {
                 self.config.quantizer
             } else {
@@ -936,17 +935,21 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Whether frame `index` is a scheduled key frame: every `intra_period`
-    /// frames, or only the first while intra refresh replaces periodic keys.
-    /// A timestamped frame follows time instead (`key_clock.rs`): a live
-    /// source's skipped captures do not stretch the key interval; untimed
-    /// frames keep the frame-count schedule exactly.
+    /// frames from the last key, or only the first while intra refresh
+    /// replaces periodic keys (`key_clock.rs`). A timestamped frame follows
+    /// time instead: a live source's skipped captures do not stretch the key
+    /// interval; untimed frames keep the frame-count schedule exactly.
     fn periodic_key(&self, index: u64) -> bool {
-        if self.frame_time.timed {
-            self.key_clock
-                .is_due(self.frame_time.timestamp_us, self.key_period())
-        } else {
-            index.is_multiple_of(self.key_period())
-        }
+        self.key_clock
+            .is_due(index, self.schedule_time(), self.key_period())
+    }
+
+    /// The frame being planned's capture time when it is timestamped (the
+    /// key schedule then follows time).
+    fn schedule_time(&self) -> Option<i64> {
+        self.frame_time
+            .timed
+            .then_some(self.frame_time.timestamp_us)
     }
 
     /// Block AQ, when the frame being coded has any non-zero offset: a
@@ -958,8 +961,6 @@ impl<B: CodecBackend> Encoder<B> {
         self.layer.aq.as_ref().filter(|aq| aq.active())
     }
 
-    /// Frames from `index` to the next scheduled key frame (`None` when no
-    /// later key is scheduled).
     /// The run-up to a scheduled key (`rate.prekey_quiet`) in frames, when
     /// the layer propagation term reads it (0 otherwise: the parameters
     /// are not looked up on every frame).
@@ -971,15 +972,13 @@ impl<B: CodecBackend> Encoder<B> {
         f64::from(RateParams::from_overrides(&self.config.params).prekey_quiet) * fps
     }
 
+    /// Frames from `index` to the next scheduled key frame (`None` when no
+    /// later key is scheduled; `key_clock.rs`).
     fn frames_to_next_key(&self, index: u64) -> Option<u64> {
         let period = self.key_period();
         (period != u64::MAX && period > 0).then(|| {
-            if self.frame_time.timed {
-                self.key_clock
-                    .frames_to_next(self.frame_time.timestamp_us, period)
-            } else {
-                period - index % period
-            }
+            self.key_clock
+                .frames_to_next(index, self.schedule_time(), period)
         })
     }
 
@@ -1014,11 +1013,10 @@ impl<B: CodecBackend> Encoder<B> {
             return false;
         }
         let hint = Complexity::from_preanalysis(Some(pre));
-        let distance = self.key_distance(index);
-        self.layer.rate_control.as_mut().is_some_and(|c| {
-            c.set_key_distance(distance);
-            c.key_bound_by_allowance(index, hint, share)
-        })
+        self.layer
+            .rate_control
+            .as_mut()
+            .is_some_and(|c| c.key_bound_by_allowance(index, hint, share))
     }
 
     /// QP units inter frame `index` is planned coarser than the inter level
@@ -1061,26 +1059,19 @@ impl<B: CodecBackend> Encoder<B> {
     /// QP units finer a fixed-QP key is planned by the key interval
     /// (`rate.fixed_qp_key_ln_interval`; none with an explicit key QP
     /// offset, which holds as given).
-    fn fixed_qp_key_finer(&self, index: u64) -> f64 {
+    fn fixed_qp_key_finer(&self) -> f64 {
         if self.config.key_qp_offset.is_some() {
             return 0.;
         }
-        crate::key_interval::finer_qp(0., self.fixed_qp_key_per_ln, self.key_ln_interval(index))
+        crate::key_interval::finer_qp(0., self.fixed_qp_key_per_ln, self.key_ln_interval())
     }
 
-    /// The key interval feature (`key_interval.rs`) of a key at frame
-    /// `index`: its distance to the next scheduled key, which is the key
-    /// period for a scheduled key and less for a requested or scene-cut key
-    /// (the schedule does not restart there; open-ended without one).
-    fn key_ln_interval(&self, index: u64) -> f64 {
+    /// The key interval feature of key-frame settings (`key_interval.rs`):
+    /// every key restarts the schedule (`key_clock.rs`), so each serves the
+    /// key period.
+    fn key_ln_interval(&self) -> f64 {
         let fps = f64::from(self.config.frame_rate.num) / f64::from(self.config.frame_rate.den);
-        crate::key_interval::ln_interval(self.key_distance(index), fps)
-    }
-
-    /// Frames from a key at `index` to the next scheduled key (0: none
-    /// scheduled).
-    fn key_distance(&self, index: u64) -> u64 {
-        self.frames_to_next_key(index).unwrap_or(0)
+        crate::key_interval::ln_interval(self.key_period(), fps)
     }
 
     /// Frames between scheduled key frames (effectively never with intra
@@ -1505,7 +1496,7 @@ impl<B: CodecBackend> Encoder<B> {
                         pre: &analysis.pre,
                         effort: &crate::key_interval::key_effort_params(
                             overlay.effort,
-                            self.key_ln_interval(index),
+                            self.key_ln_interval(),
                         ),
                         step,
                         width,
@@ -1632,7 +1623,7 @@ impl<B: CodecBackend> Encoder<B> {
             (decision_params, planner_params) = crate::key_interval::key_search_params(
                 decision_params,
                 planner_params,
-                self.key_ln_interval(index),
+                self.key_ln_interval(),
             );
         }
         if let Some(control) = &self.threshold_control {
@@ -1825,14 +1816,17 @@ impl<B: CodecBackend> Encoder<B> {
         let index = self.next_index;
         let time = self.timeline.next(timestamp_us);
         self.frame_time = time;
+        let frames_to_key = self.frames_to_next_key(index);
         if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_frame_interval(time.interval);
+            controller.set_frames_to_key(frames_to_key);
         }
         if self.drop_due(index) {
             return self.drop_frame(index, time);
         }
         self.next_index += 1;
         let (scheduled, ltr_action) = self.ltr_plan(index);
+        let on_schedule = self.periodic_key(index);
         if time.timed {
             self.key_clock.coded(time.timestamp_us, self.key_period());
         }
@@ -1862,6 +1856,10 @@ impl<B: CodecBackend> Encoder<B> {
         let frame_type = if cut { FrameType::Key } else { scheduled };
         if frame_type == FrameType::Key {
             self.layer.last_key_index = index;
+            if !on_schedule {
+                self.key_clock
+                    .restart(index, time.timed.then_some(time.timestamp_us));
+            }
             if let Some(scene) = self.scene.as_mut() {
                 scene.reset();
             }
