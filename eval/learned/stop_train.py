@@ -184,13 +184,17 @@ def sha256(path):
 
 
 def wrap(text, indent):
+    """`text` in lines of at most DOC_WIDTH; a list item's continuation lines are indented."""
     lines, line = [], indent
     for word in text.split():
         if len(line) + len(word) + 1 > DOC_WIDTH and line.strip():
             lines.append(line.rstrip())
             line = indent
         line += word + " "
-    return lines + [line.rstrip()]
+    lines.append(line.rstrip())
+    if lines[0].startswith("- ") and not indent:
+        lines = lines[:1] + ["  " + l for l in lines[1:]]
+    return lines
 
 
 def rust_table(name, rust_type, length, rows, pad_to):

@@ -8,11 +8,11 @@
 //! heads were trained beside it and are not exported.
 //!
 //! - Run: `eval/learned/gate_train.py
-//! /home/ubuntu/nanocodec-data/work/nn-leg/gate1/remote-out/gate1.npz
-//! ../../remote-out/gtrain2 --dataset nn-leg gate1: HEVC medium with the zero-vector gates
-//! off (every superblock searched in full), qp-high 162 + cbr 92 jobs on the nn-data v0.3
-//! HEVC medium clips and starts, 30 frames; fitted on the train families, reported on the
-//! held-out families (nndata split, seed nn-leg-gate-1)`, seed 1, torch 2.15.0+cpu.
+//!   /home/ubuntu/nanocodec-data/work/nn-leg/gate1/remote-out/gate1.npz
+//!   ../../remote-out/gtrain2 --dataset nn-leg gate1: HEVC medium with the zero-vector gates
+//!   off (every superblock searched in full), qp-high 162 + cbr 92 jobs on the nn-data v0.3
+//!   HEVC medium clips and starts, 30 frames; fitted on the train families, reported on the
+//!   held-out families (nndata split, seed nn-leg-gate-1)`, seed 1, torch 2.15.0+cpu.
 //! - Data: `gate1.npz`, sha256
 //!   `22f9c92c6b2907026e273c0d08c1a1ddc422eb91bbe6a273a8b8f43ff2a11dce`:
 //!   nn-leg gate1: HEVC medium with the zero-vector gates off (every superblock searched
@@ -20,10 +20,10 @@
 //!   30 frames; fitted on the train families, reported on the held-out families (nndata
 //!   split, seed nn-leg-gate-1)
 //! - Held-out families (251053 superblocks): value correlation 0.965; gain kept skipping
-//! 10 / 25 / 50 % of the superblocks: network 100.0 / 100.0 / 99.7, the zero-vector SAD
-//! alone 100.0 / 99.9 / 99.3.
+//!   10 / 25 / 50 % of the superblocks: network 100.0 / 100.0 / 99.7, the zero-vector SAD
+//!   alone 100.0 / 99.9 / 99.3.
 //! - Bounds: the largest reachable |sum| per layer is 114584, 119586, 33215
-//! (`eval/learned/intnet.py`).
+//!   (`eval/learned/intnet.py`).
 
 pub(super) const INPUT_COUNT: usize = 12;
 pub(super) const PADDED: usize = 32;
