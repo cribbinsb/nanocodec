@@ -2,8 +2,9 @@
 """nc-remote: run heavy agent work (builds, tests, clippy, callgrind, conformance,
 fuzzing) on one shared AWS build box instead of the PC.
 
-    nc-remote run [--worktree DIR] [--name NAME] [--sync PATH ...] [--fetch PATH ...]
-                  [--fetch-to DIR] [--env KEY=VALUE ...] [--jobs N] -- COMMAND ...
+    nc-remote run [--worktree DIR] [--name NAME] [--sync PATH ...] [--data PATH ...]
+                  [--fetch PATH ...] [--fetch-to DIR] [--env KEY=VALUE ...] [--jobs N]
+                  -- COMMAND ...
     nc-remote status | stop | reap | bake | ssh
 
 `run` starts the box if it is not up, rsyncs the worktree (tracked and
@@ -16,8 +17,13 @@ included, or `~/...` for the same path under both homes) and exits with the
 command's status. One argument is a shell command line; several are quoted
 as one command. `--sync` mirrors extra paths under the PC's home to the same
 place under the box's home (e.g. `~/nanocodec-data/anchors/x86_64/bin`);
-paths with private clips are refused. NAME defaults to the worktree's
-directory name.
+paths with private clips are refused. `--data` uploads a file or directory
+as it is, whatever its size (the worktree sync leaves out files over
+SYNC_MAX_SIZE, raw video and ignored files): a path in the worktree lands at
+the same place in the job's tree, any other path under ~ at the same place
+under the box's home; `--fetch` the same path to bring it back. A command
+that names a path the sync left out gets a warning. NAME defaults to the
+worktree's directory name.
 
 Lifecycle (see also docs/PROCEDURES.md "Remote build box"):
 - One persistent box from an instant EC2 Fleet over INSTANCE_TYPES x every zone of
@@ -188,8 +194,16 @@ CLIP_ROOT = Path.home() / "nanocodec-data/clips"
 #: Clips keep their size and time (data, not build inputs), so one already there
 #: is not sent again.
 CLIP_MODE = ("-a",)
-RSYNC_EXCLUDES = ("--exclude=/target", "--exclude=/.git", "--exclude=*.yuv",
-                  "--exclude=*.y4m", "--exclude=__pycache__", "--max-size=64m")
+#: Larger files stay out of the worktree sync (they are data, not sources);
+#: `--data` uploads one on request.
+SYNC_MAX_BYTES = 64 * 1024 * 1024
+RAW_VIDEO_SUFFIXES = (".yuv", ".y4m")
+RSYNC_EXCLUDES = ("--exclude=/target", "--exclude=/.git",
+                  *(f"--exclude=*{suffix}" for suffix in RAW_VIDEO_SUFFIXES),
+                  "--exclude=__pycache__", f"--max-size={SYNC_MAX_BYTES // (1024 * 1024)}m")
+#: --data keeps size and time (data, not build inputs: nothing already there is
+#: sent again) and keeps a partial transfer, so an interrupted upload resumes.
+DATA_MODE = ("-a", "--partial")
 
 
 @dataclass
@@ -972,8 +986,60 @@ def checked_clip_path(path: str) -> Path:
     return resolved
 
 
+def checked_data_path(path: str, worktree: Path) -> Path:
+    resolved = (worktree / Path(path).expanduser()).resolve()
+    checked_sync_path(str(resolved))  # the same private-clip and home rules as --sync
+    if not resolved.exists():
+        raise SystemExit(f"nc-remote: --data {path} does not exist")
+    return resolved
+
+
+def data_destination(path: Path, worktree: Path, name: str) -> str:
+    """Where a --data path lands on the box: the same place in the job's tree
+    for a worktree path, else the same place under the box's home."""
+    if path.is_relative_to(worktree):
+        return f"ncbox/jobs/{name}/src/{path.relative_to(worktree)}"
+    return str(path.relative_to(Path.home()))
+
+
+def sync_exclusion(path: Path, worktree: Path) -> str | None:
+    """Why the worktree sync leaves `path` out, or None when it goes up (or is
+    not the sync's business: outside the worktree, or target/)."""
+    if not path.is_relative_to(worktree) or path == worktree:
+        return None
+    relative = path.relative_to(worktree)
+    if relative.parts[0] in ("target", ".git"):
+        return None
+    if path.suffix in RAW_VIDEO_SUFFIXES:
+        return "raw video"
+    if path.is_file() and path.stat().st_size > SYNC_MAX_BYTES:
+        return f"over {SYNC_MAX_BYTES // (1024 * 1024)} MB"
+    ignored = subprocess.run(["git", "-C", str(worktree), "check-ignore", "-q", str(relative)])
+    return "ignored by git" if ignored.returncode == 0 else None
+
+
+def warn_excluded(command: str, worktree: Path, data: list[Path]) -> None:
+    """Warn about each existing path the command names that the worktree sync
+    leaves out and no --data uploads (the job would fail at once on a box
+    that has never seen it)."""
+    try:
+        words = shlex.split(command)
+    except ValueError:  # unbalanced quotes: bash will say so on the box
+        return
+    for word in {piece for w in words for piece in w.split("=")}:
+        path = (worktree / Path(word).expanduser()).resolve()
+        if any(path.is_relative_to(d) for d in data):
+            continue
+        try:
+            reason = path.exists() and sync_exclusion(path, worktree)
+        except OSError:  # a word too long or odd to be a path
+            continue
+        if reason:
+            say(f"warning: {word} is not synced ({reason}); upload it with --data {word}")
+
+
 def sync(box: Box, worktree: Path, name: str, extra: list[Path],
-         clips: tuple[Path, ...] = ()) -> None:
+         clips: tuple[Path, ...] = (), data: tuple[Path, ...] = ()) -> None:
     started = time.monotonic()
     rsync(box, UPLOAD_MODE, "-z", "--delete", *RSYNC_EXCLUDES, "--filter=:- .gitignore",
           f"{worktree}/", remote(box, f"ncbox/jobs/{name}/src/"))
@@ -984,6 +1050,10 @@ def sync(box: Box, worktree: Path, name: str, extra: list[Path],
               remote(box, f"{relative}{suffix}"))
     for clip in clips:
         rsync(box, CLIP_MODE, str(clip), remote(box, str(clip.relative_to(Path.home()))))
+    for path in data:
+        suffix = "/" if path.is_dir() else ""
+        rsync(box, DATA_MODE, f"{path}{suffix}",
+              remote(box, data_destination(path, worktree, name) + suffix))
     say(f"synced in {time.monotonic() - started:.0f} s")
 
 
@@ -1043,8 +1113,10 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
     gone = note_job(name, worktree)
     if gone:  # their directories on the box go too (targets: GBs each)
         ssh(box, shlex.join(["python3", "-c", job, "--drop", *gone]))
+    data = tuple(checked_data_path(p, worktree) for p in args.data)
+    warn_excluded(job_command(args.command), worktree, list(data))
     sync(box, worktree, name, [checked_sync_path(p) for p in args.sync],
-         tuple(checked_clip_path(p) for p in getattr(args, "clip", [])))
+         tuple(checked_clip_path(p) for p in getattr(args, "clip", [])), data)
     # NC_BUILD_DIRTY stamps a build of local changes as such (build_stamp.py);
     # always set, so an empty value marks a clean tree.
     argv = ["python3", "-c", job, name, commit, str(args.jobs), job_command(args.command),
@@ -1296,6 +1368,9 @@ def main() -> int:
     run.add_argument("--worktree", default=".", help="the agent's worktree (default: cwd)")
     run.add_argument("--name", help="job directory on the box (default: the worktree's name)")
     run.add_argument("--sync", action="append", default=[], help="extra path under ~ to mirror")
+    run.add_argument("--data", action="append", default=[],
+                     help="a file or directory to upload as it is, whatever its size "
+                          "(worktree-relative or under ~); --fetch it to bring it back")
     run.add_argument("--clip", action="append", default=[],
                      help="a clip file under ~/nanocodec-data/clips the job reads (deleted on "
                           "the box before it stops)")
