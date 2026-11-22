@@ -230,11 +230,12 @@ fn still_after_motion<B: CodecBackend>(codec: Codec, refine: bool) -> (usize, f6
 fn check_refinement<B: CodecBackend>(codec: Codec) {
     let (held_repeats, _, held_end, _) = still_after_motion::<B>(codec, false);
     let (coded, stopped, refined_end, bits) = still_after_motion::<B>(codec, true);
-    assert_eq!(
-        held_repeats, 0,
-        "{codec:?}: without refinement every later repeat is held"
+    // Without refinement a repeat is coded only to refine a much coarser
+    // last frame (`hold.refine_octaves`).
+    assert!(
+        coded > held_repeats,
+        "{codec:?}: refinement coded {coded} repeats, without it {held_repeats}"
     );
-    assert!(coded > 0, "{codec:?}: refinement coded no repeat");
     assert!(
         refined_end > held_end + 1.0 && refined_end > stopped + 1.0,
         "{codec:?}: refined to {refined_end:.2} dB, held {held_end:.2}, at the stop {stopped:.2}"
