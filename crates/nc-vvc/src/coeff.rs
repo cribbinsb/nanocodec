@@ -34,11 +34,17 @@ impl Bins for CabacWriter {
         Ok(value)
     }
 }
+#[allow(
+    clippy::inline_always,
+    reason = "coefficient decoding otherwise calls a CABAC wrapper for each bin"
+)]
 impl Bins for Reader<'_> {
     const READS: bool = true;
+    #[inline(always)]
     fn bin(&mut self, c: &mut Context, _: bool) -> Result<bool> {
         self.bin(c)
     }
+    #[inline(always)]
     fn bypass(&mut self, _: u32, bits: u32) -> Result<u32> {
         self.bypass_bits(bits)
     }
