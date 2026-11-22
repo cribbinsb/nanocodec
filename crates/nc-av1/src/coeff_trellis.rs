@@ -16,7 +16,7 @@
 
 use nc_dsp::Av1Quantizer;
 use nc_encoder::symbol_cost::{BitCounter, COST_UNITS_PER_BIT};
-use nc_encoder::{Candidates, CoeffRateModel, Trellis};
+use nc_encoder::{Candidates, CoeffRateModel, PackedTrellisDiagonal, Trellis};
 
 use super::{
     BASE_EOB_SYMBOLS, BR_CDF_SIZE, COEFF_BASE_RANGE, CoeffCdfs, EOB_GROUP_START, EOB_OFFSET_BITS,
@@ -173,7 +173,7 @@ pub struct ContextState {
     diagonal: u16,
     /// Diagonal `d` lives in slot `d % STATE_DIAGONALS`; row `r` (`0..32`)
     /// occupies bits `4 * r .. 4 * r + 4`.
-    magnitudes: [u128; STATE_DIAGONALS],
+    magnitudes: [PackedTrellisDiagonal; STATE_DIAGONALS],
 }
 
 const _: () = assert!(MAX_BASE_BR_RANGE <= 15);
@@ -184,8 +184,8 @@ impl ContextState {
     /// `LevelMap::range_sum`.
     #[inline]
     fn neighbour_sums(&self, at: Position) -> (u32, u32) {
-        let next = (self.magnitudes[usize::from(at.slots[1])] >> at.shift) as u32;
-        let after = (self.magnitudes[usize::from(at.slots[2])] >> at.shift) as u32;
+        let next = self.magnitudes[usize::from(at.slots[1])].window(at.shift);
+        let after = self.magnitudes[usize::from(at.slots[2])].window(at.shift);
         // (r, c+1), (r+1, c) on the next diagonal; (r+1, c+1) on the one
         // after; and the farther (r, c+2), (r+2, c) read by `coeff_base`.
         let n0 = next & 0xF;
@@ -202,10 +202,10 @@ impl ContextState {
     /// Enter the coefficient's diagonal, clearing the one that fell out
     /// of the context window, and return the current slot.
     #[inline]
-    fn enter(&mut self, at: Position) -> &mut u128 {
+    fn enter(&mut self, at: Position) -> &mut PackedTrellisDiagonal {
         let slot = &mut self.magnitudes[usize::from(at.slots[0])];
         if self.diagonal != u16::from(at.diagonal) {
-            *slot = 0;
+            *slot = PackedTrellisDiagonal::EMPTY;
             self.diagonal = u16::from(at.diagonal);
         }
         slot
@@ -296,7 +296,7 @@ impl CoeffRateModel for RateModel<'_> {
     fn initial_state(&self) -> ContextState {
         ContextState {
             diagonal: NO_DIAGONAL,
-            magnitudes: [0; STATE_DIAGONALS],
+            magnitudes: [PackedTrellisDiagonal::EMPTY; STATE_DIAGONALS],
         }
     }
 
@@ -380,10 +380,9 @@ impl CoeffRateModel for RateModel<'_> {
 
     fn advance(&self, state: &mut ContextState, scan_pos: usize, level: u32) {
         let at = self.positions[scan_pos];
-        let slot = state.enter(at);
-        let value = u128::from(level.min(MAX_BASE_BR_RANGE as u32));
-        debug_assert_eq!(*slot & (0xF_u128 << at.shift), 0);
-        *slot |= value << at.shift;
+        state
+            .enter(at)
+            .insert(at.shift, level.min(MAX_BASE_BR_RANGE as u32));
     }
 
     fn empty_rate(&mut self) -> f32 {

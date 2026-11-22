@@ -132,6 +132,32 @@ impl Candidates {
     }
 }
 
+/// Up to 32 saturated coefficient magnitudes on one anti-diagonal of a
+/// trellis context. Each row is written once as the reverse scan reaches it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PackedTrellisDiagonal(u128);
+
+impl PackedTrellisDiagonal {
+    /// A zero-initialized diagonal.
+    pub const EMPTY: Self = Self(0);
+
+    /// The low nibbles beginning at row `shift / 4`. Neighbors past row
+    /// 31 are zero by construction.
+    #[inline]
+    #[must_use]
+    pub fn window(self, shift: u8) -> u32 {
+        (self.0 >> shift) as u32
+    }
+
+    /// Write a previously empty nibble at row `shift / 4`.
+    #[inline]
+    pub fn insert(&mut self, shift: u8, magnitude: u32) {
+        debug_assert!(magnitude <= 15);
+        debug_assert_eq!(self.0 & (0xF_u128 << shift), 0);
+        self.0 |= u128::from(magnitude) << shift;
+    }
+}
+
 /// A codec's coefficient rate in a given entropy-context state. Positions
 /// are scan indices; levels are magnitudes. Methods take `&mut self` so a
 /// model can fill lazy cost caches of its adaptive tables.

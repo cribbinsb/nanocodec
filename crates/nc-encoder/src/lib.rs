@@ -193,8 +193,8 @@ pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 pub use threshold_control::SearchEvidence;
 pub use timeline::MICROS_PER_SECOND;
 pub use trellis::{
-    Candidates, CoeffRateModel, ForwardCoeffRateModel, ForwardTrellis, MAX_CANDIDATES, Trellis,
-    TrellisSettings, ZERO_CANDIDATE_MAX_LEVEL,
+    Candidates, CoeffRateModel, ForwardCoeffRateModel, ForwardTrellis, MAX_CANDIDATES,
+    PackedTrellisDiagonal, Trellis, TrellisSettings, ZERO_CANDIDATE_MAX_LEVEL,
 };
 pub use work_gate::{GateInput, GateParams, WorkGate};
 pub use zero_residual::{
