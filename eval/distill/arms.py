@@ -48,6 +48,8 @@ GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
               "hevc.intra", "hevc.coarse", "hevc.inter_intra", "vvc.angular", "vvc.isp",
               "vvc.coarse", "vvc.inter", "vvc.temporal", "vvc.rd_candidates")),
 )
+# The partition group's RD search (as against the planner's own thresholds).
+SEARCH_PARAMS = ("planner.rd_split", "planner.split_selector", "planner.rect_rd")
 # The groups whose sum is "every superblock decision" (not filters, rate, references).
 DECISION_GROUPS = ("partition", "skip", "transform", "mode")
 
@@ -88,6 +90,14 @@ def arms(binary: Path, codec: str, rung: str) -> dict[str, dict[str, float]]:
             result[group] = {**fast, **moved}
             moved_all.update(moved)
     result["all"] = {**fast, **moved_all}
+    # The partition group split into the RD search and the planner's rules: how much of
+    # the ceiling a threshold change alone gives, with no search and no model.
+    partition = changes(result.get("partition", fast), fast)
+    search = {n: v for n, v in partition.items() if base_name(n).startswith(SEARCH_PARAMS)}
+    if search and len(search) < len(partition):
+        result["partition_search"] = {**fast, **search}
+        result["partition_rules"] = {**fast, **{n: v for n, v in partition.items()
+                                                if n not in search}}
     return result
 
 
