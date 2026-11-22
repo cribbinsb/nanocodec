@@ -47,6 +47,8 @@ pub const SLOT_SPLIT: u8 = 1;
 pub const SLOT_NONE: u8 = u8::MAX;
 /// Inputs of the trial value network per node (`trial_inputs.rs`).
 pub const TRIAL_INPUTS: usize = crate::trial_inputs::TRIAL_INPUT_COUNT;
+/// Inputs of the stop network per node (`stop_inputs.rs`).
+pub const STOP_INPUTS: usize = crate::stop_inputs::STOP_INPUT_COUNT;
 /// [`NodeLabel::gates`]: the margin gate lets a planned leaf try the split.
 pub const GATE_MARGIN_DEEPEN: u8 = 1;
 /// The margin gate lets a planned split try the leaf.
@@ -277,6 +279,10 @@ pub struct NodeLabel {
     /// Bit `slot` set: the preset would have coded that candidate (the
     /// choice is the cheapest of these).
     pub eligible: u8,
+    /// Bit `slot` set: the preset's gates and bounds admitted that
+    /// candidate, whether or not a stop then skipped it (`eligible` without
+    /// the skip exit and the post-trial stop): what a stop's training reads.
+    pub admitted: u8,
     /// The planner's margin at the node: its rejected cost over its chosen
     /// one, at least 1 (1 where unknown; NaN below a planned leaf).
     pub plan_margin: f32,
@@ -291,6 +297,10 @@ pub struct NodeLabel {
     /// it both ways (`None`: key frames, static nodes, nodes below a
     /// planned leaf).
     pub inputs: Option<[u8; TRIAL_INPUTS]>,
+    /// The stop network's inputs at a planned inter node once its planned
+    /// candidate was coded, exactly as the search computes them
+    /// (`stop_inputs.rs`; `None` elsewhere).
+    pub stop_inputs: Option<[u8; STOP_INPUTS]>,
     /// The planner's own cost estimates of the node as a leaf and as a
     /// split (engine cost units; NaN where it did not weigh both).
     pub plan_costs: [f32; 2],
@@ -513,10 +523,12 @@ impl Labeller {
             max_tx: [NO_TX; CANDIDATE_SLOTS],
             abandoned: 0,
             eligible: 0,
+            admitted: 0,
             plan_margin: f32::NAN,
             gates: 0,
             context: [0; 2],
             inputs: None,
+            stop_inputs: None,
             plan_costs: [f32::NAN; 2],
             search: [0.0; 4],
             pre: [0.0; 5],

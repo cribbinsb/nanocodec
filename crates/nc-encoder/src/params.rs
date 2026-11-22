@@ -505,6 +505,30 @@ param_group! {
             "with the RD partition search on, the post-trial stop's term per level of the neighbours' leaf log2 relative to the node (clamped to +-2): a positive score skips the planned node's other candidates (all 0: never)",
         rd_split_stop_co_located: 0.0, [-8.0, 8.0],
             "with the RD partition search on, the post-trial stop's term per level of the co-located leaf log2 relative to the node (clamped to +-2): a positive score skips the planned node's other candidates (all 0: never)",
+        /// The stop network's terms (`stop_value.rs`), added to the post-trial
+        /// stop's score: `Σ net_h{j} · h_j − net_weight · value`, the network's
+        /// last hidden activations (in [0, 1]) and its predicted value of the
+        /// alternatives (the stop's bias is the constant). All 0: the network
+        /// is not run (the linear stop exactly). Tuned on encodes; the hidden
+        /// layers are fitted offline.
+        rd_split_stop_net_weight: 0.0, [-8.0, 8.0],
+            "with the RD partition search on, the post-trial stop's term per unit of minus the stop network's predicted log value of the planned node's other candidates: a positive score skips them (all net terms 0: the network is off)",
+        rd_split_stop_net_h0: 0.0, [-8.0, 8.0],
+            "with the RD partition search on, the post-trial stop's term per unit of the stop network's last hidden activation 0 (in [0, 1]): a positive score skips the planned node's other candidates (all net terms 0: the network is off)",
+        rd_split_stop_net_h1: 0.0, [-8.0, 8.0],
+            "with the RD partition search on, the post-trial stop's term per unit of the stop network's last hidden activation 1 (in [0, 1]): a positive score skips the planned node's other candidates (all net terms 0: the network is off)",
+        rd_split_stop_net_h2: 0.0, [-8.0, 8.0],
+            "with the RD partition search on, the post-trial stop's term per unit of the stop network's last hidden activation 2 (in [0, 1]): a positive score skips the planned node's other candidates (all net terms 0: the network is off)",
+        rd_split_stop_net_h3: 0.0, [-8.0, 8.0],
+            "with the RD partition search on, the post-trial stop's term per unit of the stop network's last hidden activation 3 (in [0, 1]): a positive score skips the planned node's other candidates (all net terms 0: the network is off)",
+        rd_split_stop_net_h4: 0.0, [-8.0, 8.0],
+            "with the RD partition search on, the post-trial stop's term per unit of the stop network's last hidden activation 4 (in [0, 1]): a positive score skips the planned node's other candidates (all net terms 0: the network is off)",
+        rd_split_stop_net_h5: 0.0, [-8.0, 8.0],
+            "with the RD partition search on, the post-trial stop's term per unit of the stop network's last hidden activation 5 (in [0, 1]): a positive score skips the planned node's other candidates (all net terms 0: the network is off)",
+        rd_split_stop_net_h6: 0.0, [-8.0, 8.0],
+            "with the RD partition search on, the post-trial stop's term per unit of the stop network's last hidden activation 6 (in [0, 1]): a positive score skips the planned node's other candidates (all net terms 0: the network is off)",
+        rd_split_stop_net_h7: 0.0, [-8.0, 8.0],
+            "with the RD partition search on, the post-trial stop's term per unit of the stop network's last hidden activation 7 (in [0, 1]): a positive score skips the planned node's other candidates (all net terms 0: the network is off)",
         rd_split_tt_margin: 0.05, [0.0, 1.0],
             "with the RD partition search on, a ternary shape is tried only where the binary shape of its direction cost at most this fraction more than the best so far (1: always): lower is faster",
         rd_split_tail_satd: 0.0, [0.0, 1.0],

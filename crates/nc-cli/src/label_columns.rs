@@ -8,7 +8,7 @@
 use nc_encoder::labels::cell_stats;
 use nc_encoder::labels::{
     CANDIDATE_SLOTS, CellGrid, FrameContext, LeafLabel, MOTION_GRID, NodeLabel, PATCH_SIDE,
-    SuperblockLabel, TRIAL_INPUTS,
+    STOP_INPUTS, SuperblockLabel, TRIAL_INPUTS,
 };
 
 /// A row shape entry standing for the shard's tool-slot count (`labels.json`
@@ -203,6 +203,7 @@ pub const NODE: &[Spec<NodeLabel>] = &[
     col!("planned", "|u1", [], |r, _| r.planned),
     col!("chosen", "|u1", [], |r, _| r.chosen),
     col!("eligible", "|u1", [], |r, _| r.eligible),
+    col!("admitted", "|u1", [], |r, _| r.admitted),
     col!("abandoned", "|u1", [], |r, _| r.abandoned),
     col!("plan_margin", "<f4", [], |r, _| r.plan_margin),
     col!("plan_costs", "<f4", [2], |r, _| r.plan_costs),
@@ -213,6 +214,10 @@ pub const NODE: &[Spec<NodeLabel>] = &[
     col!("inputs", "|u1", [TRIAL_INPUTS], |r, _| r
         .inputs
         .unwrap_or_default()),
+    col!("has_stop_inputs", "|u1", [], |r, _| r.stop_inputs.is_some()),
+    col!("stop_inputs", "|u1", [STOP_INPUTS], |r, _| r
+        .stop_inputs
+        .unwrap_or([0; STOP_INPUTS])),
     col!("search", "<f4", [4], |r, _| r.search),
     col!("pre", "<f4", [5], |r, _| r.pre),
     col!("first", "<f4", [3], |r, _| r.first),

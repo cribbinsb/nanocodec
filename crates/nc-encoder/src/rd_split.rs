@@ -115,7 +115,7 @@
 //! (docs/analysis/intra-cheap-2026-11-21.md).
 
 use nc_common::{Picture, PlaneIndex};
-use nc_dsp::BlockSize;
+use nc_dsp::{BlockSize, Dsp};
 
 use super::leaf_rd::LeafSearch;
 use super::{Encoder, FrameInputs, FramePictures, search_vector};
@@ -128,6 +128,8 @@ use crate::partition::Block;
 use crate::partition_plan::{Partition, motion_separates};
 use crate::reuse::{CodedBlock, ReuseTerm};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
+use crate::stop_inputs::{StopEvidence, StopInputs};
+use crate::stop_value::StopNetwork;
 use crate::threshold_control::BandEvidence;
 use crate::trial_gate::{KeyNodeEvidence, key_trial_score};
 use nc_analysis::linear_threshold::LinearThreshold;
@@ -384,28 +386,41 @@ pub(super) fn context_reads_margins(params: &PlannerParams) -> bool {
         && (params.rd_split_deepen_shift_margin != 0.0
             || params.rd_split_merge_shift_margin != 0.0))
         || params.rd_split_stop_margin != 0.0
+        || stop_reads_inputs(params)
+}
+
+/// Whether the stop network runs, which reads the planner's trial bytes at
+/// each node (the planner then records them, `encoder.rs`).
+pub(super) fn stop_reads_inputs(params: &PlannerParams) -> bool {
+    StopNetwork::of(params).is_some()
 }
 
 /// The post-trial stop (`planner.rd_split_stop_*`): once a planned inter
 /// node's planned candidate is coded, its alternatives (the ones the gates
 /// admitted) are skipped where `bias + w · features > 0`, a linear score on
-/// that coding's outcome ([`FirstTrialOutcome`]). What it skips: trials
+/// that coding's outcome ([`StopEvidence`]). What it skips: trials
 /// after a planned candidate whose own coding already says the plan holds
 /// (libaom's post-trial partition pruners read the same: the coded
 /// candidate's rate, distortion and coefficients). Why safe: all terms 0
 /// never stops (today's search exactly); it only removes trials, and a
-/// tuned setting is adopted only on the held-out screens.
+/// tuned setting is adopted only on the held-out screens. The stop network
+/// (`stop_value.rs`, `planner.rd_split_stop_net_*`) adds a learned term to
+/// the score, on all the search knows at the node; its terms 0 leave the
+/// linear score exactly.
 #[derive(Debug, Clone, Copy)]
-struct FirstTrialStop(LinearThreshold<STOP_FEATURES>);
+struct FirstTrialStop {
+    linear: Option<LinearThreshold<STOP_FEATURES>>,
+    network: Option<StopNetwork>,
+}
 
-/// [`FirstTrialOutcome::features`]' count.
+/// [`stop_features`]' count.
 const STOP_FEATURES: usize = 10;
 /// Samples of the 8x8 block the per-area features are counted per.
 const STOP_UNIT_AREA: f32 = 64.0;
 
 impl FirstTrialStop {
     fn of(params: &PlannerParams) -> Option<Self> {
-        LinearThreshold::new(
+        let linear = LinearThreshold::new(
             params.rd_split_stop_bias,
             [
                 params.rd_split_stop_cost,
@@ -419,57 +434,46 @@ impl FirstTrialStop {
                 params.rd_split_stop_neighbours,
                 params.rd_split_stop_co_located,
             ],
-        )
-        .map(Self)
+        );
+        let network = StopNetwork::of(params);
+        (linear.is_some() || network.is_some()).then_some(Self { linear, network })
     }
 
-    fn stops(self, outcome: &FirstTrialOutcome) -> bool {
-        self.0.at(&outcome.features()) > 0.0
+    fn stops(self, dsp: &Dsp, outcome: &StopEvidence) -> bool {
+        let linear = self
+            .linear
+            .map_or(0.0, |linear| linear.at(&stop_features(outcome)));
+        let network = self
+            .network
+            .map_or(0.0, |network| network.score(dsp, &StopInputs::new(outcome)));
+        linear + network > 0.0
     }
 }
 
-/// What the planned candidate's coding left, for the post-trial stop.
-#[derive(Debug, Clone, Copy)]
-struct FirstTrialOutcome {
-    /// The node's area in samples, and λ.
-    area: f32,
-    lambda: f32,
-    cost: f32,
-    /// The cost's parts, where the backend splits it.
-    parts: Option<crate::backend::NodeTrialParts>,
-    /// The coded leaf is a skip CU.
-    skip: bool,
-    nonzero_levels: u16,
-    planned_split: bool,
-    log2: u8,
-    margin: f32,
-    context: NodeContext,
-}
-
-impl FirstTrialOutcome {
-    /// ln(1 + cost per sample / λ), ln(1 + bits per 8x8), ln(1 + distortion
-    /// per sample / λ) (0 without parts), skip, ln(1 + levels per 8x8),
-    /// planned split, size, ln margin, and the clamped context levels.
-    fn features(&self) -> [f32; STOP_FEATURES] {
-        let per_lambda = |v: f32| (v / self.area / self.lambda.max(f32::MIN_POSITIVE)).ln_1p();
-        let per_unit = |v: f32| (v * STOP_UNIT_AREA / self.area).ln_1p();
-        let (bits, distortion) = self
-            .parts
-            .map_or((0.0, 0.0), |p| (per_unit(p.bits), per_lambda(p.distortion)));
-        let [neighbours, co_located] = clamped(self.context);
-        [
-            per_lambda(self.cost),
-            bits,
-            distortion,
-            f32::from(u8::from(self.skip)),
-            per_unit(f32::from(self.nonzero_levels)),
-            f32::from(u8::from(self.planned_split)),
-            f32::from(self.log2 as i8 - SHIFT_SIZE_ORIGIN),
-            self.margin.max(1.0).ln().min(SHIFT_MARGIN_MAX),
-            neighbours,
-            co_located,
-        ]
-    }
+/// The post-trial stop's linear features of the planned candidate's coding:
+/// ln(1 + cost per sample / λ), ln(1 + bits per 8x8), ln(1 + distortion per
+/// sample / λ) (0 without parts), skip, ln(1 + levels per 8x8), planned
+/// split, size, ln margin, and the clamped context levels.
+fn stop_features(e: &StopEvidence) -> [f32; STOP_FEATURES] {
+    let per_lambda = |v: f32| (v / e.area / e.lambda.max(f32::MIN_POSITIVE)).ln_1p();
+    let per_unit = |v: f32| (v * STOP_UNIT_AREA / e.area).ln_1p();
+    let (bits, distortion) = e
+        .parts
+        .map_or((0.0, 0.0), |p| (per_unit(p.bits), per_lambda(p.distortion)));
+    let nonzero_levels = e.summary.map_or(0, |s| s.nonzero_levels);
+    let [neighbours, co_located] = clamped(e.context);
+    [
+        per_lambda(e.cost),
+        bits,
+        distortion,
+        f32::from(u8::from(e.skip)),
+        per_unit(f32::from(nonzero_levels)),
+        f32::from(u8::from(e.planned_split)),
+        f32::from(e.log2 as i8 - SHIFT_SIZE_ORIGIN),
+        e.margin.max(1.0).ln().min(SHIFT_MARGIN_MAX),
+        neighbours,
+        co_located,
+    ]
 }
 
 /// What a shifted context gate reads at a node besides its depth context.
@@ -925,9 +929,12 @@ impl<B: CodecBackend> Encoder<B> {
         for i in 0..count {
             let (candidate, preset) = at(i);
             let bound = best.as_ref().map_or(f32::INFINITY, |b| b.0);
-            let eligible = preset
-                && !stopped
-                && !pruned(candidate, rd, bound, binary, i > 0 && !split_all_skipped);
+            let admitted =
+                preset && !pruned(candidate, rd, bound, binary, i > 0 && !split_all_skipped);
+            let eligible = admitted && !stopped;
+            if admitted {
+                self.record_admitted(label, candidate);
+            }
             if !eligible && !full {
                 continue;
             }
@@ -999,13 +1006,16 @@ impl<B: CodecBackend> Encoder<B> {
                 && candidate == Candidate::Leaf
                 && rd.skip_exit
                 && self.backend.last_cu_skipped();
-            let post_trial_stop = i == 0
-                && frame.is_some()
-                && !matches!(planned, Planned::Below(_))
-                && rd.stop.is_some_and(|stop| {
-                    let outcome = self.first_trial_outcome(&node, planned, cost, source, recon);
-                    stop.stops(&outcome)
-                });
+            let stop_point = i == 0 && frame.is_some() && !matches!(planned, Planned::Below(_));
+            let evidence = (stop_point && (rd.stop.is_some() || label.is_some()))
+                .then(|| self.stop_evidence(&node, planned, cost, source, recon));
+            if let Some(evidence) = &evidence {
+                self.record_stop_inputs(label, evidence);
+            }
+            let post_trial_stop = rd
+                .stop
+                .zip(evidence.as_ref())
+                .is_some_and(|(stop, evidence)| stop.stops(&self.dsp, evidence));
             if skip_exit || post_trial_stop {
                 stopped = true;
                 if !full {
@@ -1229,33 +1239,29 @@ impl<B: CodecBackend> Encoder<B> {
                     .is_none_or(|margins| margins.get(node) < margin))
     }
 
-    /// The planned candidate's coding of `node` at `cost`, for the
-    /// post-trial stop.
-    fn first_trial_outcome(
+    /// The planned candidate's coding of `node` at `cost`, and what the
+    /// search knew of the node, for the post-trial stop and its network.
+    fn stop_evidence(
         &mut self,
         node: &Block,
         planned: Planned<'_>,
         cost: f32,
         source: &Picture,
         recon: &Picture,
-    ) -> FirstTrialOutcome {
-        FirstTrialOutcome {
+    ) -> StopEvidence {
+        let margins = self.plan_margins.as_ref();
+        StopEvidence {
+            log2: node.log2_size(),
             area: node.area() as f32,
             lambda: self.backend.lambda(),
             cost,
             parts: self.backend.node_trial_parts(source, recon),
             skip: self.backend.last_cu_skipped(),
-            nonzero_levels: self
-                .backend
-                .node_trial_summary()
-                .map_or(0, |s| s.nonzero_levels),
+            summary: self.backend.node_trial_summary(),
             planned_split: matches!(planned, Planned::Plan(Partition::Split(_))),
-            log2: node.log2_size(),
-            margin: self
-                .plan_margins
-                .as_ref()
-                .map_or(1.0, |margins| margins.get(node)),
+            margin: margins.map_or(1.0, |margins| margins.get(node)),
             context: self.depths.of(node),
+            trial: margins.and_then(|margins| margins.inputs(node)),
         }
     }
 
@@ -1773,6 +1779,21 @@ impl<B: CodecBackend> Encoder<B> {
             share(|l| l.mode == labels::MODE_INTRA),
         ];
         labeller.node_mut(index).first = first;
+    }
+
+    /// Note that the preset's gates and bounds admitted `candidate` at
+    /// `label`'s node (`NodeLabel::admitted`).
+    fn record_admitted(&mut self, label: Option<u32>, candidate: Candidate) {
+        if let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) {
+            labeller.node_mut(index).admitted |= 1 << label_slot(candidate);
+        }
+    }
+
+    /// Record the stop network's inputs at `label`'s node.
+    fn record_stop_inputs(&mut self, label: Option<u32>, evidence: &StopEvidence) {
+        if let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) {
+            labeller.node_mut(index).stop_inputs = Some(StopInputs::new(evidence).0);
+        }
     }
 
     /// Close `label`, which chose `chosen`.

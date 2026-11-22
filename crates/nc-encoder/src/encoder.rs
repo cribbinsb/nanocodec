@@ -2463,8 +2463,11 @@ impl<B: CodecBackend> Encoder<B> {
                     step,
                     leaf_bits: OnceCell::new(),
                     margins: RefCell::default(),
-                    // The label dump records the value network's inputs.
-                    record_inputs: self.labels.is_some(),
+                    // The label dump records the value network's inputs; the
+                    // stop network reads them.
+                    record_inputs: self.labels.is_some()
+                        || (planner_params.rd_split >= 0.5
+                            && rd_split::stop_reads_inputs(planner_params)),
                     selector_terms: crate::split_selector::selector_terms(planner_params),
                 };
                 let key_mode = KeyPlanMode::resolve(planner_params.intra_plan, &self.backend);

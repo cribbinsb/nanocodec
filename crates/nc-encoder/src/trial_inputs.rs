@@ -36,12 +36,12 @@ const MANTISSA_STEPS: [u8; 1 << MANTISSA_BITS] =
     [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15];
 
 /// Smallest node log2 size the inputs distinguish (8x8).
-const MIN_LOG2: i32 = 3;
+pub(crate) const MIN_LOG2: i32 = 3;
 /// Input steps per level of node size.
-const SIZE_STEP: i32 = 32;
+pub(crate) const SIZE_STEP: i32 = 32;
 /// Input steps per sixteenth of an octave of the planner's margin: the
 /// margin's useful range is 1 to about 4.
-const MARGIN_SCALE: i32 = 4;
+pub(crate) const MARGIN_SCALE: i32 = 4;
 /// The quadrants' variance gain is at most 1 (separate means cannot lose);
 /// one sixteenth of an octave below 1 takes two input steps off the top.
 const QUADRANT_GAIN_SCALE: i32 = 2;
@@ -57,7 +57,7 @@ const VARIANCE_FLOOR: f32 = 1e-3;
 /// `16 * log2(x)` to the nearest step or so, for `x` in `[2^-16, 2^47]`
 /// (clamped outside; 0 and NaN read as the smallest value). Integer after
 /// one exact scaling, so it is the same on every platform.
-fn log2_steps(x: f32) -> i32 {
+pub(crate) fn log2_steps(x: f32) -> i32 {
     let fixed = ((f64::from(x) * f64::from(1u32 << FIXED_BITS)) as u64).max(1);
     let exponent = fixed.ilog2();
     let mantissa = if exponent >= MANTISSA_BITS {
@@ -69,7 +69,7 @@ fn log2_steps(x: f32) -> i32 {
         + i32::from(MANTISSA_STEPS[mantissa as usize])
 }
 
-fn input(value: i32) -> u8 {
+pub(crate) fn input(value: i32) -> u8 {
     value.clamp(0, INPUT_MAX) as u8
 }
 

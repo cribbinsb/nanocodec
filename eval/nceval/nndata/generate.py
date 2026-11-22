@@ -42,6 +42,10 @@ from .shard import META_FILE, PACKED_FILE, ShardError, pack, load as load_shard
 from .validate import validate
 
 MAX_SOURCE_FRACTION = 0.5
+#: A job's parameter variant longer than this is named by its hash (file names stop at
+#: 255 bytes).
+MAX_VARIANT_NAME = 160
+VARIANT_HASH_CHARS = 12
 #: The encoder's default key period (nc-cli DEFAULT_INTRA_PERIOD_SECONDS), over which a
 #: key frame's bytes are spread in the long-run rate.
 KEY_PERIOD_SECONDS = 10
@@ -140,6 +144,11 @@ class Job:
     @property
     def name(self) -> str:
         variant = "".join(f"+{p}" for p in self.params)
+        if len(variant) > MAX_VARIANT_NAME:
+            # A whole tuned point does not fit a file name: its hash names it (the
+            # parameters stay in meta.json's job).
+            digest = hashlib.sha256(variant.encode()).hexdigest()[:VARIANT_HASH_CHARS]
+            variant = f"+params-{digest}"
         return f"{self.codec}-{self.preset}-{self.rate}{variant}/{self.clip}@{self.start_frame}"
 
 
