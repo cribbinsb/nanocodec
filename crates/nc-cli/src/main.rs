@@ -336,13 +336,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         })
         .transpose()?;
     let partition_replay = get("--partition-replay")
-        .map(|path| {
-            let mut bytes = Vec::new();
-            stdio::open(Path::new(&path))?
-                .read_to_end(&mut bytes)
-                .map_err(|e| format!("{path}: {e}"))?;
-            nc_encoder::PartitionLog::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))
-        })
+        .map(|path| read_partition_log(&path))
         .transpose()?;
     if partition_replay.is_some() && get("--partition-record").is_some() {
         return Err("--partition-record and --partition-replay are exclusive".into());
@@ -416,6 +410,15 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             .map(parse_simulate_loss)
             .transpose()?,
     })
+}
+
+/// `--partition-replay FILE`: a transplant log written by `--partition-record`.
+fn read_partition_log(path: &str) -> Result<nc_encoder::PartitionLog, String> {
+    let mut bytes = Vec::new();
+    stdio::open(Path::new(path))?
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{path}: {e}"))?;
+    nc_encoder::PartitionLog::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))
 }
 
 /// `--simulate-loss FRAME[:SPATIAL_ID]`.
