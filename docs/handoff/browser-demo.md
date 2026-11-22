@@ -114,6 +114,21 @@ The owner found the page hard to understand. What changed (web/README.md has the
   default). analysis-smoke.py checks overlays line up zoomed and panned; debug-report.py
   covers the dialog (Cancel and Escape save nothing).
 
+## Clip files heavy enough for their rates (2026-11-22, demo-keys)
+
+The project codes a compressed source at most at half its bitrate; several reference streams
+coded their clip file at 50-97 % of its rate (MOT17 night crowd 800k on 0.82 Mbps). Owner rule
+(approved): each file reaches 3x the heaviest pre-encoded stream on it and 2x a live view's
+default 300 kbps. `tools/web/recut-clips.py` re-cuts the files that miss it from their masters
+(SVT 2022 J2K over FTP, Xiph y4m, the ToS archive; read on the build box, only the segment
+for FTP/y4m), at the highest CRF from 28 down that reaches the rate; the MOT files come from
+`make-mot-clips.py` (CRFs in its CLIPS). The other files and the Netflix ones (16 GB masters)
+are unchanged. The streams of the changed files were regenerated (make-reference-streams.py
+`--only`; NVENC on the local GPU). `web/tests/clips.test.js` requires every stream at most half
+its file's rate (mp4.js `trackKbps`, checked against the files' mdat). A view's rate line adds
+"over half the clip file's N kbps: its own coding may show" when its target exceeds half the
+file it codes (ClipSource.kbps; exact sources only).
+
 ## Key interval and settings shown in every view (2026-11-22, demo-keys)
 
 The owner found the right view (a pre-encoded stream) keying every ~10 s while a live view

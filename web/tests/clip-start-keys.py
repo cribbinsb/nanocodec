@@ -14,7 +14,8 @@ A second run, on a clip whose loop is not a whole number of B's frames at 6 fps:
 key is requested at the first frame coded in the new loop (`requestedKeys`, `--keyframe`
 in the CLI); the native replay cannot take such a loop yet (it writes one loop of
 source frames). Switching to the webcam then offers no
-"On clip start" and the picker shows 30 seconds.
+"On clip start" and the picker shows 30 seconds. A target over half the clip file's
+bitrate is flagged in that view's rate line.
 
   NC_NANOCODEC_BIN=path/to/nanocodec python3 web/tests/clip-start-keys.py
 """
@@ -38,6 +39,8 @@ SOURCE_FPS = 30
 # A clip whose loop (336 ticks) is not a whole number of frames at every PARTIAL_STEP-th tick (6 fps).
 PARTIAL_CLIP = 'bbb-tree'
 PARTIAL_STEP = 5
+# A target over half of any hosted clip file's bitrate (the heaviest is ~8.4 Mbps).
+OVER_SOURCE_KBPS = 20000
 # Frames past the loop's end before pausing: the key and a few frames after it.
 PAST_LOOP_TICKS = 30
 TICK = "(+(document.querySelector('.frame-badge').dataset.tick || 0))"
@@ -128,6 +131,12 @@ def main():
         # Not replayed: tools/web/replay-debug-report.py writes one loop of source frames,
         # which needs the loop to be a whole number of frames (make-reference-streams.py write_source).
         results['partial'] = {'loop_ticks': loop_ticks, 'fps': SOURCE_FPS // PARTIAL_STEP}
+        # The rate line flags a target over half the clip file's bitrate (view-settings.js overSourceShare).
+        page.locator('#pause').click()  # resume: the line is redrawn with frames
+        page.locator('.target-rate').nth(0).fill(str(OVER_SOURCE_KBPS))
+        page.locator('.target-rate').nth(0).press('Enter')
+        page.wait_for_function("/over half the clip file's \\d+ kbps/.test(document.querySelectorAll('.rate-status')[0].textContent)", timeout=60000)
+        assert 'over half' not in page.locator('.rate-status').nth(1).inner_text()
         # The webcam does not loop: no "On clip start", 30 s.
         page.locator('#pause').click()
         page.locator('[data-source="camera"]').click()
