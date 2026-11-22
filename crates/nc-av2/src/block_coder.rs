@@ -647,6 +647,8 @@ struct Quantizer {
     /// 720p q180 P −5.1% instructions; on key frames the extra SSE pass
     /// costs more than it saves (+0.4%).
     zero_test: bool,
+    /// Exact SSE cutoffs by plane and transform size at the active qindex.
+    zero_sse: [[u64; TxSize::ALL.len()]; 3],
     /// The frame hides luma DC parities: luma levels are made to conform
     /// ([`coeff::parity::conform`]) at this λ (sample SSE per bit).
     parity_hiding: Option<f64>,
@@ -687,6 +689,7 @@ impl Quantizer {
             trellis: None,
             search: TrellisQuantizer::default(),
             zero_test,
+            zero_sse: [[0; TxSize::ALL.len()]; 3],
             parity_hiding: None,
             tcq: None,
             tcq_search: TcqQuantizer::default(),
@@ -711,6 +714,13 @@ impl Quantizer {
         } = settings;
         let lossy = qindex.luma.ac != 0;
         self.qindex = qindex;
+        if self.zero_test {
+            self.zero_sse = PlaneIndex::ALL.map(|plane| {
+                TxSize::ALL.map(|tx| {
+                    transform::dct_zero_sse_limit(tx, qindex.of(plane), self.rounding.of(plane, tx))
+                })
+            });
+        }
         self.trim = trim.filter(|_| lossy);
         self.trellis = trellis.filter(|_| lossy);
         self.parity_hiding = parity_hiding;
@@ -761,7 +771,8 @@ impl Quantizer {
             None if self.zero_test && tx_type == TxType::DctDct && qindex.ac != 0 => {
                 let sse = prediction_sse
                     .get_or_insert_with(|| self.dsp.variance(block, &source, prediction).sse);
-                self.settles_zero(tx, (qindex, rounding), (&source, prediction), *sse)
+                u64::from(*sse) < self.zero_sse[plane as usize][tx.index()]
+                    || self.texture_zero(tx, (qindex, rounding), (&source, prediction))
             }
             None => false,
         };
@@ -987,21 +998,15 @@ impl Quantizer {
         Ok(())
     }
 
-    /// Whether the residual between `source` and `prediction` provably
-    /// quantizes to zero under a `DCT_DCT` transform of size `tx`: one SSE
-    /// pass, then the texture-aware test on large transforms. Either settles
-    /// the transform without the residual, forward transform and quantizer.
-    fn settles_zero(
+    /// The texture-aware zero test for a `DCT_DCT` residual whose SSE did
+    /// not already settle it.
+    fn texture_zero(
         &self,
         tx: TxSize,
         (qindex, rounding): (Qindices, transform::Rounding),
         (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
-        sse: u32,
     ) -> bool {
         let side = tx.width();
-        if transform::dct_quantizes_to_zero(tx, qindex, rounding, u64::from(sse)) {
-            return true;
-        }
         self.texture_zero_scale
             .filter(|_| side >= TEXTURE_ZERO_MIN_SIDE)
             .is_some_and(|scale| {
@@ -2973,12 +2978,7 @@ impl BlockCoder {
                 let qindex = self.quantizer.qindex.of(PlaneIndex::ALL[plane]);
                 tx.log2() == layout.plane_log2(plane)
                     && qindex.ac != 0
-                    && transform::dct_quantizes_to_zero(
-                        tx,
-                        qindex,
-                        self.options.rounding.of(PlaneIndex::ALL[plane], tx),
-                        sse,
-                    )
+                    && sse < self.quantizer.zero_sse[plane][tx.index()]
             })
     }
 
