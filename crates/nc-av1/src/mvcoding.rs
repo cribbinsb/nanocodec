@@ -132,6 +132,13 @@ impl<const N: usize> Journaled for PricedCdf<N> {
         self.cdf
             .swap_at(offset - std::mem::offset_of!(Self, cdf), state);
     }
+
+    #[inline]
+    fn restore_at(&mut self, offset: usize, state: &mut CdfState) {
+        self.bits.take();
+        self.cdf
+            .restore_at(offset - std::mem::offset_of!(Self, cdf), state);
+    }
 }
 
 journaled_fields!(ComponentCdfs, CdfState; bits, class, class0, class0_fr, fr, sign);
