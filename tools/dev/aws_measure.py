@@ -74,13 +74,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
-from aws_session import RemoteFailure, fallbacks_after, say  # noqa: E402
+from aws_session import PULL_SECONDS, RemoteFailure, fallbacks_after, say  # noqa: E402
 from nceval import fixedqp, levels, levers, pool, retention  # noqa: E402
 from nceval.clipframes import decode_command  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import find_tool, load_paths  # noqa: E402
 from nceval.metrics import LIBVMAF_CPU_BACKEND, VMAF_V1_MODEL  # noqa: E402
-from nceval.cloud import ON_BOX_ENV  # noqa: E402
+from nceval.cloud import ON_BOX_ENV, RUN_CAP_MINUTES  # noqa: E402
 from nceval.realuse import MAX_WORKERS_ENV, WORK_SUBDIR, screen_clips  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -132,10 +132,8 @@ MIN_WAVES = 8
 #: CPUs per worker: one point runs our encoder, libvmaf (2 threads) and the Python
 #: MS-SSIM and pipe threads.
 CPUS_PER_WORKER = 3
-#: Stage limits (minutes). A run is held to the project's 30-minute run budget
-#: (nceval.budget.MAX_MINUTES) plus RUN_MARGIN_MINUTES for its last points.
+#: Stage limits (minutes); a run is held to nceval.cloud.RUN_CAP_MINUTES (--run-minutes).
 PREPARE_MINUTES = 10
-RUN_MARGIN_MINUTES = 5
 #: The command prints a line per level or part; a level of slow points on a busy box
 #: can be quiet for a few minutes (aws_heldout_chart: 10 for its score rounds).
 STALL_MINUTES = 10
@@ -1013,16 +1011,24 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
             cloud = cold_session(args, types, upload, session_factory, stage_dir, back, stages,
                                  expected, runs, copies)
         say("stage minutes: " + ", ".join(f"{k} {v}" for k, v in cloud["stage_minutes"].items()))
+        kept = cloud.pop("points_kept", 0)  # merged as they came back (run_stages)
         good = [r for r in runs if result_status(back / result_name(r)) == "done"]
         results = [finish(r, back, cloud, runs if r is good[0] else None) for r in good]
         failures = [r for r in runs if r not in good]
-        added = merge_points(back)
+        added = kept + merge_points(back)
         say(f"{added} cloud points kept in {CLOUD_WORK / WORK_SUBDIR}")
         say(describe_parity(parity(CLOUD_WORK / WORK_SUBDIR, load_paths().work / WORK_SUBDIR,
                                    {c.name for c in run.clips})))
         for r in failures:
             say(f"FAILED on the box: {shlex.join(r.command.argv())[:160]} "
                 f"({result_status(back / result_name(r))}); log: {r.layout.log('run')}")
+        if capped(cloud.get("failed")):
+            raise SystemExit(
+                f"stopped at the run cap ({args.run_minutes:g} min, --run-minutes): partial "
+                f"results in {CLOUD_WORK / WORK_SUBDIR} ({added} points) and "
+                f"{len(results)} of {len(runs)} result(s) back; the same command run again "
+                f"skips those points on a one-off box (seeded) or the same warm box (its own "
+                f"cache), and recomputes them on another warm box")
         if failures:
             raise SystemExit(f"{len(failures)} of {len(runs)} command(s) failed on the box "
                              f"({cloud.get('failed') or 'no result'}); the other "
@@ -1060,21 +1066,58 @@ def cold_session(args, types, upload: int, session_factory, stage_dir: Path, bac
     return cloud
 
 
+#: How aws_session's watch words a run that outlived its time limit (--run-minutes).
+RUN_CAP_REASON = "no result in"
+
+
 def run_stage(session, name: str, command: str, log: str, minutes: float) -> str | None:
-    """One stage on the box. A failed run (a command of a batch, or the command) is
-    returned, not raised: what the other commands measured still comes back and is
-    recorded, and the caller fails after that. A failed prepare, a stall or a reclaim
-    raises."""
+    """One stage on the box. A failed run (a command of a batch, or the command) and a
+    run stopped at the run cap are returned, not raised: what the commands measured
+    still comes back and is recorded, and the caller fails after that. A failed
+    prepare, a stall or a reclaim raises."""
     try:
         session.run_detached(command, log, minutes, stall_minutes=STALL_MINUTES,
                              max_errors=1 << 30)
         return None
     except RemoteFailure as error:
-        if name != "run" or reclaimed(error) or "no progress" in str(error) \
-                or "no result in" in str(error):
+        if name != "run" or reclaimed(error) or "no progress" in str(error):
             raise
-        say(f"the run failed on the box ({error}); bringing back what it measured")
+        say(f"the run {'stopped at the run cap' if capped(str(error)) else 'failed'} on "
+            f"the box ({error}); bringing back what it measured")
         return str(error)
+
+
+def capped(failed: str | None) -> bool:
+    """Whether a run's failure (run_stage) was the run cap, not the command failing."""
+    return bool(failed) and failed.startswith(RUN_CAP_REASON)
+
+
+def run_stages(session, stages: list, expected: dict[str, str], back: Path,
+               timings: dict[str, float], layout: Layout = Layout()) -> tuple[str | None, int]:
+    """The stages in order, each one's minutes into `timings`; returns the run's failure
+    (run_stage) and the points kept so far. While the run runs, the points it finishes
+    come back every PULL_SECONDS (Session.pulling, as aws_heldout_chart's
+    rounds do) and go straight into CLOUD_WORK, with one last pull before the box is
+    cleaned: a run stopped at the cap, stalled or killed here keeps every point it
+    finished (2026-11-22: three jobs past the cap brought nothing back)."""
+    failed, kept = None, 0
+
+    def keep(_files: list[Path]) -> None:
+        nonlocal kept
+        kept += merge_points(back)
+    for name, command, minutes in stages:
+        started = time.monotonic()
+        say(f"remote: {name}")
+        if name == "run":  # after prepare: the checkpoint marker is there
+            with session.pulling(f"{REMOTE_WORK}/{WORK_SUBDIR}", back / WORK_SUBDIR,
+                                 layout.marker, keep, PULL_SECONDS):
+                failed = run_stage(session, name, command, layout.log(name), minutes)
+        else:
+            run_stage(session, name, command, layout.log(name), minutes)
+        timings[name] = time.monotonic() - started
+        if name == "prepare":
+            check_decodes(session, expected, layout)
+    return failed, kept
 
 
 class SyncFailed(RuntimeError):
@@ -1135,15 +1178,9 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
                 except subprocess.CalledProcessError as error:
                     raise SyncFailed(box.instance_id, str(error)) from error
         timings["sync"] = time.monotonic() - started
-        failed = None
+        failed, kept = None, 0
         try:
-            for name, command, minutes in stages:
-                started = time.monotonic()
-                say(f"remote: {name}")
-                failed = run_stage(session, name, command, layout.log(name), minutes)
-                timings[name] = time.monotonic() - started
-                if name == "prepare":
-                    check_decodes(session, expected, layout)
+            failed, kept = run_stages(session, stages, expected, back, timings, layout)
         finally:
             started = time.monotonic()
             busy = session.ssh(f"grep -o 'box CPUs busy [0-9]*' {layout.log('run')}",
@@ -1155,6 +1192,7 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
     hours = sum(timings.values()) / 3600
     return {"instance_type": session.spec.instance_type, "region": session.spec.region,
             "warm_box": box.instance_id, "fresh_box": fresh, "failed": failed,
+            "points_kept": kept,
             "busy_pct": int(busy[-1]) if busy and busy[-1].isdigit() else None,
             "zone": session.zone, "spot_usd_per_hour": session.price,
             "metrics_backend": LIBVMAF_CPU_BACKEND,
@@ -1172,15 +1210,9 @@ def one_session(session_cm, stage_dir: Path, back: Path, stages: list,
         started = time.monotonic()
         session.upload(stage_dir, REMOTE_HOME)
         timings["upload"] = time.monotonic() - started
-        failed = None
+        failed, kept = None, 0
         try:
-            for name, command, minutes in stages:
-                started = time.monotonic()
-                say(f"remote: {name}")
-                failed = run_stage(session, name, command, f"{REMOTE_HOME}/{name}.log", minutes)
-                timings[name] = time.monotonic() - started
-                if name == "prepare":
-                    check_decodes(session, expected)
+            failed, kept = run_stages(session, stages, expected, back, timings)
         finally:  # whatever the run measured comes back before the box goes
             started = time.monotonic()
             bring_back(session, back, results, copies=copies)
@@ -1190,7 +1222,7 @@ def one_session(session_cm, stage_dir: Path, back: Path, stages: list,
         busy = session.ssh(f"grep -o 'box CPUs busy [0-9]*' {REMOTE_HOME}/run.log",
                            check=False, quiet=True).stdout.split()
         return {"instance_type": session.spec.instance_type, "region": session.spec.region,
-                "failed": failed,
+                "failed": failed, "points_kept": kept,
                 "busy_pct": int(busy[-1]) if busy and busy[-1].isdigit() else None,
                 "zone": session.zone, "spot_usd_per_hour": session.price,
                 "metrics_backend": LIBVMAF_CPU_BACKEND,
@@ -1297,7 +1329,7 @@ def main(argv: list[str]) -> None:
                    help="the session's worst case (bid cap x lifetime) must fit this (USD)")
     p.add_argument("--lifetime", type=int, default=DEFAULT_LIFETIME_MINUTES,
                    help="the box's hard lifetime (minutes)")
-    p.add_argument("--run-minutes", type=float, default=30 + RUN_MARGIN_MINUTES,
+    p.add_argument("--run-minutes", type=float, default=RUN_CAP_MINUTES,
                    help="the command's time limit on the box")
     p.add_argument("--dry-run", action="store_true", help="stage and print, rent nothing")
     args = p.parse_args(argv[:split])

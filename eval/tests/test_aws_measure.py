@@ -2,12 +2,14 @@
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "dev"))
 import aws_measure  # noqa: E402
+import aws_session  # noqa: E402
 from nceval import levers  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 
@@ -113,10 +115,15 @@ class FakeSession:
         if self.fail_run and "-m nceval.screen" in command:
             raise RuntimeError("remote run failed")
 
-    def download_new(self, remote, local, marker):
+    # the real pull loop over the fake's downloads
+    pulling = aws_session.Session.pulling
+
+    def download_new(self, remote, local, marker, names=None):
         point = local / "f150-ip300/a/nanocodec-h264/cbr300-0123.json"
         point.parent.mkdir(parents=True, exist_ok=True)
         point.write_text(json.dumps({"psnr_yuv": 40.0, "ms_ssim": 0.95, "kbps": 300.0}))
+        if names is not None:
+            names.append(point)
         return 1
 
     def ssh(self, command, check=True, quiet=False):
@@ -299,3 +306,55 @@ def test_finished_jobs_staging_is_swept_and_running_jobs_kept(tmp_path):
     assert aws_measure.sweep_staging(tmp_path) == 2000
     assert not dead.exists() and not gone.exists() and running.exists()
     assert (tmp_path / "elsewhere.yuv").exists()
+
+
+class CappedSession(FakeSession):
+    """A run that finishes points while it runs (one a pull: the box writes them as it
+    goes) and is then stopped at the run cap; the box is cleaned after it."""
+
+    def __init__(self, spec):
+        super().__init__(spec)
+        self.pulls: list[str] = []
+
+    def run_detached(self, command, log, minutes, **_):
+        self.commands.append(command)
+        if "-m nceval.screen" in command:
+            time.sleep(0.3)  # several pulls while it runs
+            raise aws_measure.RemoteFailure(f"no result in {minutes} min", ["level 1 ..."])
+
+    def download_new(self, remote, local, marker, names=None):
+        self.pulls.append(marker)
+        self.commands.append("pull")
+        if len(self.pulls) > 3:  # one failed pull is logged, never raised
+            raise RuntimeError("checkpoint download failed")
+        point = local / f"f150-ip300/a/nanocodec-h264/cbr300-{len(self.pulls):04d}.json"
+        point.parent.mkdir(parents=True, exist_ok=True)
+        point.write_text(json.dumps({"psnr_yuv": 40.0, "ms_ssim": 0.95, "kbps": 300.0}))
+        if names is not None:
+            names.append(point)
+        return 1
+
+
+def test_a_run_stopped_at_the_cap_keeps_every_point_it_pulled_back(data, tmp_path,
+                                                                     monkeypatch):
+    _, binary = data
+    monkeypatch.setattr(aws_measure, "PULL_SECONDS", 0.05)
+    sessions = []
+    with pytest.raises(SystemExit, match="stopped at the run cap .*partial results in"):
+        aws_measure.measure(
+            measure_args([*SCREEN, "--binary", str(binary), "--json", str(tmp_path / "o")]),
+            lambda spec: sessions.append(CappedSession(spec)) or sessions[-1])
+    session = sessions[0]
+    kept = sorted(p.name for p in (aws_measure.CLOUD_WORK / "realuse").rglob("*.json"))
+    assert kept == ["cbr300-0001.json", "cbr300-0002.json", "cbr300-0003.json"]
+    # pulls while it ran, the last before the box was cleaned and terminated
+    last_pull = len(session.commands) - 1 - session.commands[::-1].index("pull")
+    assert len(session.pulls) >= 3
+    assert last_pull < session.commands.index(aws_measure.cleanup_command()) \
+        < session.commands.index("terminated")
+    assert not any(aws_measure.STAGE_ROOT.iterdir())
+
+
+def test_a_capped_failure_is_told_apart_from_a_failed_command():
+    assert aws_measure.capped("no result in 35.0 min\n  remote log tail:")
+    assert not aws_measure.capped("exit status 1") and not aws_measure.capped(None)

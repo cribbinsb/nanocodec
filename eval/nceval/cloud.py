@@ -19,9 +19,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .budget import MAX_MINUTES
+
 ON_BOX_ENV = "NC_ON_BOX"
 LOCAL_FLAG = "--local"
 AWS_MEASURE = Path(__file__).resolve().parents[2] / "tools" / "dev" / "aws_measure.py"
+#: aws_measure's run cap (--run-minutes): the project's 30-minute run budget plus a
+#: margin for the last points. A run past it is stopped and keeps only the points it
+#: finished (pulled back as they land).
+RUN_CAP_MINUTES = MAX_MINUTES + 5
 
 
 #: The integration branch, and the cloud tools whose copy in a lagging worktree has

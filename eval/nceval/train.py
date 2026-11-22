@@ -83,6 +83,7 @@ from pathlib import Path
 
 from . import checkrun, cloud, interval, jreal, levels, levers, levers_ideas, pool
 from .budget import MAX_MINUTES
+from .cloud import RUN_CAP_MINUTES
 from .config import load_paths
 from .encoders.nanocodec import MEDIUM, PRESETS_PATH, param_text, preset_path, read_preset
 from .gatepolicy import EVALUATION_GATE, GatePolicy
@@ -515,6 +516,11 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
         print(f"  {len(boxes)} box(es): " + "; ".join(
             f"{len(b.screens)} screens ~{box_minutes(b.points):.0f} min" for b in boxes),
               flush=True)
+        for index, box in enumerate(boxes):  # a lone screen too big for any box
+            if box_minutes(box.points) > RUN_CAP_MINUTES:
+                print(f"WARNING: box {index} is estimated at ~{box_minutes(box.points):.0f} "
+                      f"min, over the {RUN_CAP_MINUTES:g}-min run cap: it will keep "
+                      f"only the points it finishes", file=sys.stderr, flush=True)
 
         def run_box(numbered, attempt: int = 1):
             """One box's screens; a box that fails (no screen finished: an rsync to it,
