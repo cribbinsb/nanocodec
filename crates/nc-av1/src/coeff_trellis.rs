@@ -16,7 +16,7 @@
 
 use nc_dsp::Av1Quantizer;
 use nc_encoder::symbol_cost::{BitCounter, COST_UNITS_PER_BIT};
-use nc_encoder::{Candidates, CoeffRateModel, PackedTrellisDiagonal, Trellis};
+use nc_encoder::{Candidates, CoeffRateModel, MAX_CANDIDATES, PackedTrellisDiagonal, Trellis};
 
 use super::{
     BASE_EOB_SYMBOLS, BR_CDF_SIZE, COEFF_BASE_RANGE, CoeffCdfs, EOB_GROUP_START, EOB_OFFSET_BITS,
@@ -66,6 +66,7 @@ impl TrellisQuantizer {
         let log_scale = quantizer.log_scale;
         // Coefficient-domain squared error to sample SSE.
         let to_sse = 1.0 / f64::from(1_u32 << (COEFFICIENT_GAIN_LOG2 - 2 * log_scale));
+        model.beam_rates = None;
         self.candidates.clear();
         self.candidates.extend(scan.iter().map(|&p| {
             let pos = usize::from(p);
@@ -224,6 +225,8 @@ pub struct RateModel<'a> {
     dc_sign_q9: u32,
     context: usize,
     positions: &'static [Position],
+    /// Rates for the most recently priced path context within this block.
+    beam_rates: Option<(u32, [f32; MAX_CANDIDATES])>,
 }
 
 impl<'a> RateModel<'a> {
@@ -255,6 +258,7 @@ impl<'a> RateModel<'a> {
             dc_sign_q9,
             context: txs,
             positions: trellis_positions(tx),
+            beam_rates: None,
         }
     }
 
@@ -273,6 +277,44 @@ impl<'a> RateModel<'a> {
             idx += BR_CDF_SIZE - 1;
         }
         cost
+    }
+
+    #[inline]
+    fn contexts(&self, state: &ContextState, scan_pos: usize) -> (usize, usize) {
+        let at = self.positions[scan_pos];
+        let (base_sum, br_sum) = state.neighbour_sums(at);
+        let base = base_context(scan_pos, base_sum, at.base_offset);
+        let br = (((br_sum + 1) >> 1).min(6) as usize) + usize::from(at.range_offset);
+        (base, br)
+    }
+
+    fn price_levels(
+        &mut self,
+        scan_pos: usize,
+        base_ctx: usize,
+        br: usize,
+        levels: &[u32],
+        bits: &mut [f32],
+    ) {
+        let (txs, pt) = (self.context, self.plane as usize);
+        let dc = scan_pos == 0;
+        for (i, &level) in levels.iter().enumerate() {
+            let base_symbol = level.min(3) as usize;
+            let mut cost = self.cdfs.base[txs][pt][base_ctx].cost_q9(base_symbol);
+            if level == 0 {
+                bits[i] = q9_to_bits(cost);
+                continue;
+            }
+            if level as i32 > NUM_BASE_LEVELS {
+                cost += self.range_cost_q9(br, level);
+            }
+            cost += if dc {
+                self.dc_sign_q9
+            } else {
+                COST_UNITS_PER_BIT
+            };
+            bits[i] = q9_to_bits(cost) + golomb_bits(level) as f32;
+        }
     }
 }
 
@@ -324,28 +366,27 @@ impl CoeffRateModel for RateModel<'_> {
         levels: &[u32],
         bits: &mut [f32],
     ) {
-        let at = self.positions[scan_pos];
-        let (txs, pt) = (self.context, self.plane as usize);
-        let dc = scan_pos == 0;
-        let (base_sum, br_sum) = state.neighbour_sums(at);
-        let base_ctx = base_context(scan_pos, base_sum, at.base_offset);
-        for (i, &level) in levels.iter().enumerate() {
-            let base_symbol = level.min(3) as usize;
-            let mut cost = self.cdfs.base[txs][pt][base_ctx].cost_q9(base_symbol);
-            if level == 0 {
-                bits[i] = q9_to_bits(cost);
-                continue;
-            }
-            if level as i32 > NUM_BASE_LEVELS {
-                let br = (((br_sum + 1) >> 1).min(6) as usize) + usize::from(at.range_offset);
-                cost += self.range_cost_q9(br, level);
-            }
-            cost += if dc {
-                self.dc_sign_q9
-            } else {
-                COST_UNITS_PER_BIT
-            };
-            bits[i] = q9_to_bits(cost) + golomb_bits(level) as f32;
+        let (base, br) = self.contexts(state, scan_pos);
+        self.price_levels(scan_pos, base, br, levels, bits);
+    }
+
+    fn beam_level_rates(
+        &mut self,
+        state: &ContextState,
+        scan_pos: usize,
+        levels: &[u32],
+        bits: &mut [f32; MAX_CANDIDATES],
+    ) {
+        const _: () = assert!(super::SIG_COEF_CONTEXTS <= 64 && super::LEVEL_CONTEXTS <= 32);
+        let (base, br) = self.contexts(state, scan_pos);
+        let key = ((scan_pos as u32) << 11) | ((base as u32) << 5) | br as u32;
+        if let Some((cached_key, cached)) = self.beam_rates
+            && cached_key == key
+        {
+            *bits = cached;
+        } else {
+            self.price_levels(scan_pos, base, br, levels, bits);
+            self.beam_rates = Some((key, *bits));
         }
     }
 

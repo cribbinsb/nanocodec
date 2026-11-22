@@ -187,6 +187,18 @@ pub trait CoeffRateModel {
         bits: &mut [f32],
     );
 
+    /// Price one beam survivor. All survivors at this position share the
+    /// same coefficient candidates.
+    fn beam_level_rates(
+        &mut self,
+        state: &Self::State,
+        scan_pos: usize,
+        levels: &[u32],
+        bits: &mut [f32; MAX_CANDIDATES],
+    ) {
+        self.level_rates(state, scan_pos, levels, bits);
+    }
+
     /// Price the candidates for the last coded position. The state is
     /// the initial one and the levels are nonzero.
     fn last_level_rates(
@@ -323,7 +335,7 @@ impl<S: Clone + PartialEq> Trellis<S> {
             self.extensions.clear();
             let mut rates = [0.0; MAX_CANDIDATES];
             for (from, node) in self.nodes.iter().enumerate() {
-                model.level_rates(&node.state, pos, &cands.levels[..cands.count], &mut rates);
+                model.beam_level_rates(&node.state, pos, &cands.levels[..cands.count], &mut rates);
                 for ((level, distortion), &rate) in cands.iter().zip(&rates) {
                     let cost = node.cost + f64::from(distortion) + lambda * f64::from(rate);
                     self.extensions.push(Extension {
