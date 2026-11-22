@@ -203,7 +203,7 @@ pub use zero_residual::{
 
 pub use rate_control::{
     ForcedQuantizer, RateControlConfig, RateControlError, RateControlStats, RateModel,
-    RatePlanTrace,
+    RatePlanTrace, STRICT_RECODE_CEILING,
 };
 pub use spatial::{
     CombinedCbrBuffer, EnhancementIntra, InterLayerMode, MAX_SPATIAL_LAYERS, OperatingPointSpec,

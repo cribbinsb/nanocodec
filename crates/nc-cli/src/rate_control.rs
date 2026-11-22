@@ -21,6 +21,7 @@ const RATE_FLAGS: &[&str] = &[
     "--max-qp-step",
     "--rate-log",
     "--frame-drop",
+    "--strict-buffer",
     "--rate-change",
 ];
 
@@ -72,6 +73,7 @@ pub(super) fn parse(args: &[String]) -> Result<Option<RateControlConfig>, String
     config.max_quantizer = number(args, "--max-qp")?;
     config.max_step = number(args, "--max-qp-step")?;
     config.frame_drop = args.iter().any(|arg| arg == "--frame-drop");
+    config.strict_buffer = args.iter().any(|arg| arg == "--strict-buffer");
     // Only the rate log reports the temporal noise statistic.
     config.temporal_noise_stat = args.iter().any(|arg| arg == "--rate-log");
     Ok(Some(config))

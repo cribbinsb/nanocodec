@@ -961,9 +961,9 @@ param_group! {
             "rate control: when the caller hands over the second frame before the first (`Encoder::look_ahead`) and it shows camera motion, the first key takes at most this many buffers of bits (0 = the backend's value): lower starts moving scenes coarser and spends the bits on the frames that follow",
         first_key_lookahead_off: 0.0, [0.0, 1.0],
             "1 turns the start-up lookahead's first-key cap off whatever the backend's value",
-        // 0.8 with the 1.0 re-code ceiling (`rate.recode_overflow`): one
-        // buffer is a hard bound (0.6.1, owner 2026-11-21), the key's share
-        // of it is ours. rc_oracle, medium, draw 2026-11-21 quick (24 clips
+        // 0.8, chosen under the 1.0 re-code ceiling (`rate.recode_overflow`,
+        // now 1.15; 1.0 is `RateControlConfig::strict_buffer`): the key's
+        // share of the buffer is ours. rc_oracle, medium, draw 2026-11-21 quick (24 clips
         // x 4 rungs, 150 f), J against 0.6.0 (cap off, ceiling 1.4) for cap
         // 0.30 / 0.60 / 0.80 / 1.0 / off: AV1 +4.35 / +1.74 / +1.53 / +1.52
         // / +1.61 %, HEVC +5.03 / +1.75 / +1.39 / +1.36 / +1.45, H.264 +4.71
@@ -1068,13 +1068,18 @@ param_group! {
             "rate control may plan this many octaves of step past the codec's largest quantizer: frames stay coded at the largest, the decision lambda grows with the squared step (0 = off): higher reaches lower targets",
         scene_hint_ratio: 1.5, [1.0, 10.0],
             "rate control: a packet far off its prediction resets the rate model only if the frame's complexity hint also changed by this ratio (1 = any miss resets): higher ignores misses on unchanged content",
-        // 1: the buffer is a hard bound (0.6.1, owner 2026-11-21), as the
-        // reference encoders' VBV / real-time buffer is. 0.6.0's 1.4 passed
-        // one buffer on 21-23 of 94 points (peak p95 1.36-1.39); at 1 with
-        // `rate.key_cap_buffer` 0.8, AV1 and HEVC medium 0 of 94 (max 1.00).
-        // Its cost is in `rate.key_cap_buffer`'s comment (static clips pay
-        // most: +8..+9 %, the refinement bursts the bound forbids).
-        recode_overflow: 1.0, [0.0, 2.0],
+        // 1.15 (owner, 2026-11-22): about the tighter references' worst
+        // points (x265 medium 1.16, SVT-AV1 M12 1.17 buffers at 150 f,
+        // docs/analysis/frame-allocation-2026-11-21.md section 5);
+        // `RateControlConfig::strict_buffer` (`--strict-buffer`) holds one
+        // buffer instead. rc_oracle, medium, draw 2026-11-22 (150 f, 24
+        // clips x 4 rungs), J against strict 1.0 at 1.1 / 1.15 / 1.2: AV1
+        // -0.92 / -1.08 / -1.36 %, HEVC -0.95 / -1.03 / -0.74, VVC -0.76 /
+        // -0.49 / -0.89, VP9 -0.76 / -0.96 / -1.09, AV2 -1.31 / -1.39 /
+        // -1.56, H.264 -0.33 / -0.70 / -0.62; 600 f (keys every 10 s, 6
+        // clips) at 1.15: -0.26..-1.64. Peak buffer at 1.15: max 1.15,
+        // p95 1.11-1.14 (0.6.0's 1.4: p95 1.27-1.39).
+        recode_overflow: 1.15, [0.0, 2.0],
             "rate control: codes a frame again, coarser, when it would fill a buffer drained at the target rate (a strict-CBR receiver, 1 s by default) past this multiple of its capacity, for backends that support re-coding (0 = never): 1 keeps the buffer, higher tolerates short overflows and re-codes less",
         // Off: under a hard key budget a first key misses its target by log2
         // SD 0.38-0.47, 9-11 % of them by 2x (docs/analysis/

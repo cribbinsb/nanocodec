@@ -174,6 +174,13 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                  quantiser.",
             ),
             opt(
+                "--strict-buffer",
+                "",
+                "Never pass one buffer: re-code any frame that would fill it past its \
+                 capacity (a hard VBV). By default a frame may reach 1.15 buffers, as the \
+                 reference encoders' worst points do.",
+            ),
+            opt(
                 "--rate-change",
                 "FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]",
                 "Change the target (and peak, buffer) before frame FRAME, as a transport's \

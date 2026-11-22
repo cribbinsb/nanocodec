@@ -34,7 +34,7 @@ use crate::noise_skip::NoiseMap;
 use crate::params::{LayerParams, PersistParams, RateParams, RefParams, StructureParams};
 use crate::rate_control::{
     LayerShare, MAX_RECODES, RECODE_FIRST_EXPONENT, RateControlConfig, RateControlError,
-    RateControlStats, RateController, RateModel, quantizer_for_step,
+    RateControlStats, RateController, RateModel, effective_recode_ceiling, quantizer_for_step,
 };
 use crate::reuse::{ReuseFrame, ReuseTerm};
 use crate::second_reference::{SecondReference, TierPlan};
@@ -620,11 +620,13 @@ impl SpatialSession {
     }
 
     fn recode_ceiling(&self, key: bool) -> f64 {
-        if key || self.recode_ceiling_inter <= 0.0 {
+        let ceiling = if key || self.recode_ceiling_inter <= 0.0 {
             self.recode_ceiling
         } else {
             self.recode_ceiling_inter
-        }
+        };
+        let strict = self.rate_config.is_some_and(|c| c.strict_buffer);
+        effective_recode_ceiling(ceiling, strict)
     }
 
     pub(super) fn combined_recode_step(

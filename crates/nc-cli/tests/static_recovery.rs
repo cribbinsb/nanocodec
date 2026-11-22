@@ -55,16 +55,17 @@ const RECOVERED_DB: f64 = 0.5;
 /// The same for a layered stream, whose undisturbed static half keeps
 /// improving at every base frame (H.264 Default: 41.9 dB after the key,
 /// 47.1 at the next T0 but one, 47.9 at frame 36) while the recovered one
-/// is refined once, to 46.5 dB (from 19.9; 36.0 without the term). With one
-/// buffer a hard bound (0.6.1) the AV1 rungs' undisturbed half reaches 51.3
-/// dB by frame 28 and the recovered one 48.8 (2.4 below; the key cap alone,
-/// 0.8 buffers under the 1.4 ceiling, gave 50.3 / 47.8).
+/// is refined once, to 46.5 dB (from 19.9; 36.0 without the term). Under
+/// 0.6.1's buffer (key cap 0.8; re-code ceiling 1 or 1.15) the AV1 rungs'
+/// undisturbed half reaches 51.3 dB by frame 28 and the recovered one
+/// 48.8-48.9 (2.4 below; the key cap alone, under the 1.4 ceiling, gave
+/// 50.3 / 47.8).
 const LAYERED_RECOVERED_DB: f64 = 2.5;
 /// Least shortfall that counts as degraded.
 const DEGRADED_DB: f64 = 3.;
 /// Least gain of the reuse term over the same stream without it, after the
-/// recovery: the term, not ordinary coding, restores the copies. Since one
-/// buffer became a hard bound (0.6.1: `rate.recode_overflow` 1, key cap 0.8)
+/// recovery: the term, not ordinary coding, restores the copies. Since 0.6.1
+/// (`rate.recode_overflow` 1 then 1.15, key cap 0.8; the same at both)
 /// the undisturbed stream refines less (H.264 static half 38.9 -> 36.7 dB)
 /// and the starved key is coarser (17.4 dB), so the stream without the term
 /// no longer stays 3 dB below the undisturbed one (H.264 35.9, AV1 36.7);

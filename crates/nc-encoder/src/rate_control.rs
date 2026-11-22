@@ -63,6 +63,13 @@ pub struct RateControlConfig {
     /// maximum quantizer would overflow the buffer: the only way to hold an
     /// unreachable target. Off by default.
     pub frame_drop: bool,
+    /// Hold every frame inside one buffer drained at the target, the rule a
+    /// hard VBV keeps: the re-code ceiling becomes [`STRICT_RECODE_CEILING`]
+    /// for keys and inter frames whatever `rate.recode_overflow` says. Off by
+    /// default, where the ceiling tolerates short overflows the way the
+    /// reference encoders' worst points do (docs/handoff/rate-control.md,
+    /// "Buffer as a hard bound (0.6.1)").
+    pub strict_buffer: bool,
     /// Measure each frame's temporal noise (`RateControlStats::residual_sigma`, a
     /// rate-log diagnostic that no decision reads). Off by default: its
     /// median over the frame's 8x8 blocks cost about 1% of an H.264 speed
@@ -94,8 +101,20 @@ impl RateControlConfig {
             initial_key_complexity: 8.,
             initial_bits_per_pixel: None,
             frame_drop: false,
+            strict_buffer: false,
             temporal_noise_stat: false,
         }
+    }
+}
+/// The re-code ceiling of [`RateControlConfig::strict_buffer`], in buffers.
+pub const STRICT_RECODE_CEILING: f64 = 1.;
+/// The re-code ceiling a frame is held to: `ceiling` (a `rate.recode_overflow*`
+/// value, 0 = never re-code), or one buffer under `strict`.
+pub(crate) fn effective_recode_ceiling(ceiling: f64, strict: bool) -> f64 {
+    if strict {
+        STRICT_RECODE_CEILING
+    } else {
+        ceiling
     }
 }
 /// A codec's rate-model calibration, from [`crate::CodecBackend::rate_model`]:
@@ -1339,11 +1358,12 @@ impl RateController {
     /// overflow through unplanned static refinement bursts, which a backend
     /// may hold to a tighter ceiling (`rate.recode_overflow_inter`).
     fn recode_ceiling(&self, key: bool) -> f64 {
-        if key || self.recode_ceiling_inter <= 0. {
+        let ceiling = if key || self.recode_ceiling_inter <= 0. {
             self.recode_ceiling
         } else {
             self.recode_ceiling_inter
-        }
+        };
+        effective_recode_ceiling(ceiling, self.settings.config.strict_buffer)
     }
     /// Model slot of a frame: one for keys; one per temporal-layer role in
     /// a layered structure; one per cadence role for flat inter frames, or a

@@ -108,6 +108,45 @@ slow slower veryfast l2-fast l2-medium l3-fast l3-medium; AV2 medium fast faster
 mechanism every CBR stream of every preset can change wherever a frame passed one buffer or a key
 passed 0.8 of it; fixed QP is unchanged.
 
+## Default 1.15 buffers, strict 1.0 as an option (0.6.1, owner 2026-11-22)
+
+Owner: keep strict as an option; for the default, match roughly the best of what the references
+do (x265 medium's worst point 1.16, SVT-AV1 M12's 1.17 buffers) and say so, rather than exclude
+points from the comparison. `rate.recode_overflow` 1.0 -> 1.15 (key cap stays 0.8);
+`RateControlConfig::strict_buffer` (CLI `--strict-buffer`, C API `strict_buffer`) forces the
+ceiling to 1.0 for every frame (`rate_control::effective_recode_ceiling`, also on the spatial
+layers' combined buffer).
+
+rc_oracle on the landed bundle (21ed52fa, medium, draw 2026-11-22; 150 f: the quick level, 24 clips
+x 4 rungs; 600 f: 6 clips, one per class, keys every 10 s), `~/nanocodec-data/work/buffer-061/
+ceil*.json`. "strict vs 0.6.0" is the sign-flipped BD of 0.6.0 against strict. Peaks are the
+leaky bucket of `cbr_stats.replay_buffer` drained at the target, and drained at the point's
+achieved rate (below the target by 1-3 %, more on the 600 f points: the bucket fills higher):
+
+| codec | window | J vs 0.6.0: 1.15 / strict | J 1.15 vs strict | peak at target, p95 / max / points over 1 (0.6.0 ; 1.15 ; strict) | at achieved rate (same) |
+|---|---|---|---|---|---|
+| av1 | 150 f | +0.94 / +1.92 | -1.08 | 1.38 / 1.40 / 20 ; 1.14 / 1.15 / 19 ; 0.99 / 1.00 / 0 (n 95) | 1.41 / 1.60 / 21 ; 1.16 / 1.31 / 17 ; 1.02 / 1.10 / 11 |
+| av1 | 600 f | +1.42 / +1.96 | -0.64 | 1.38 / 1.39 / 7 ; 1.15 / 1.15 / 7 ; 1.00 / 1.00 / 0 (n 22) | 1.65 / 1.67 / 7 ; 1.45 / 1.71 / 7 ; 1.42 / 1.45 / 7 |
+| hevc | 150 f | +0.64 / +1.52 | -1.03 | 1.39 / 1.40 / 21 ; 1.13 / 1.15 / 15 ; 0.98 / 1.00 / 0 (n 95) | 1.41 / 1.45 / 20 ; 1.15 / 1.19 / 15 ; 1.02 / 1.11 / 10 |
+| hevc | 600 f | +2.24 / +2.71 | -0.61 | 1.38 / 1.40 / 7 ; 1.15 / 1.15 / 7 ; 1.00 / 1.00 / 0 (n 22) | 1.89 / 2.06 / 7 ; 1.67 / 1.87 / 7 ; 1.79 / 2.18 / 7 |
+| vvc | 150 f | +0.99 / +1.45 | -0.49 | 1.39 / 1.40 / 19 ; 1.13 / 1.15 / 17 ; 0.99 / 1.00 / 0 (n 95) | 1.42 / 1.45 / 20 ; 1.18 / 1.30 / 17 ; 1.02 / 1.65 / 9 |
+| vvc | 600 f | +2.00 / +2.45 | -0.62 | 1.39 / 1.40 / 7 ; 1.14 / 1.15 / 7 ; 1.00 / 1.00 / 0 (n 22) | 1.79 / 1.81 / 7 ; 1.60 / 1.86 / 7 ; 1.69 / 2.11 / 7 |
+| vp9 | 150 f | +0.89 / +1.74 | -0.96 | 1.34 / 1.40 / 20 ; 1.11 / 1.15 / 18 ; 0.96 / 1.00 / 0 (n 95) | 1.40 / 1.42 / 20 ; 1.11 / 1.23 / 17 ; 0.98 / 1.10 / 4 |
+| vp9 | 600 f | +1.93 / +2.72 | -0.95 | 1.37 / 1.40 / 7 ; 1.16 / 1.17 / 7 ; 1.00 / 1.02 / 1 (n 22) | 1.65 / 1.74 / 7 ; 1.52 / 1.52 / 7 ; 1.47 / 1.47 / 6 |
+| av2 | 150 f | +0.49 / +1.84 | -1.39 | 1.27 / 1.37 / 21 ; 1.14 / 1.15 / 18 ; 1.00 / 1.00 / 0 (n 95) | 1.28 / 1.37 / 21 ; 1.14 / 1.37 / 20 ; 1.00 / 1.10 / 4 |
+| av2 | 600 f | -0.04 / +1.59 | -1.64 | 1.38 / 1.40 / 7 ; 1.14 / 1.15 / 7 ; 1.00 / 1.00 / 0 (n 22) | 1.54 / 1.72 / 7 ; 1.55 / 1.66 / 7 ; 1.31 / 1.33 / 7 |
+| h264 | 150 f | +0.59 / +1.23 | -0.70 | 1.39 / 1.42 / 21 ; 1.14 / 1.15 / 19 ; 0.99 / 1.01 / 1 (n 95) | 1.42 / 1.48 / 21 ; 1.18 / 1.43 / 17 ; 1.05 / 1.31 / 10 |
+| h264 | 600 f | +2.05 / +2.17 | -0.26 | 1.40 / 1.40 / 7 ; 1.15 / 1.15 / 7 ; 1.00 / 1.00 / 0 (n 22) | 1.73 / 1.75 / 7 ; 1.60 / 1.68 / 7 ; 1.41 / 1.49 / 7 |
+
+- Ceiling 1.1 / 1.15 / 1.2 against strict at 150 f: AV1 -0.92 / -1.08 / -1.36, HEVC -0.95 / -1.03
+  / -0.74, VVC -0.76 / -0.49 / -0.89, VP9 -0.76 / -0.96 / -1.09, AV2 -1.31 / -1.39 / -1.56, H.264
+  -0.33 / -0.70 / -0.62 %: flat, so the owner's 1.15 stands.
+- nceval.quick 1.15 against strict (L1 / probe): AV1 -0.70 / -1.09, HEVC -0.99 / -0.43, VVC
+  -1.73 / -1.03, VP9 -0.17 / -1.49, AV2 -0.99 / -2.92, H.264 -0.41 / -0.43; pulse within +-0.1 dB.
+- static_recovery at 1.15: 41/41 with the gain-form premise; the 3 dB premise and the 1.5 dB
+  layered bound still fail (control arms 1-3 dB short of steady; AV1 layered 48.9 vs 51.3), so
+  both stay relaxed.
+
 ## Frame-level allocation, key size and the size model (frame-rc, 2026-11-21)
 
 Full tables: `docs/analysis/frame-allocation-2026-11-21.md`. AV1 medium, HEVC medium and AV1 faster on
