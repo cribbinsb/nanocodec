@@ -121,7 +121,10 @@ alone or with the other link settings): `web/scene.js SCENES`, each a pure funct
 and source time (integer-hash noise and placement, no Math.random), so each is an exact
 source. Motion study (the old scene, default), moving zone plate, slow pan over gradients,
 still scene with sensor noise, scrolling text, pan/zoom/rotation, cuts/flash/fades, many small
-movers, still scene with one mover; each option's tooltip says what it stresses. The debug
+movers, hand waving at a webcam (owner, 2026-11-22: a large arm and hand, 15-30 % of the
+picture, waves with eased swings and faint motion blur before a cached still room, holds still,
+leaves, stays out and returns on a 10 s cycle: occlusion, uncovered background, the return to
+still), still scene with one mover; each option's tooltip says what it stresses. The debug
 report's source names the scene and its constants (`scene`, `sceneParams`); a browser-drawn
 scene is still not replayed natively (canvas output is the browser's). Test:
 `web/tests/test-scenes.py` (two drawings of each tick byte-identical, scenes distinct, a draw

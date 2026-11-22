@@ -5,7 +5,8 @@ In headless Chromium, each scene in SCENES is drawn at 1280x720 for TICKS source
 ticks, twice: the two drawings must be byte-identical (an exact source), each
 scene's frames must differ from every other scene's as a set, and a moving scene's from
 tick to tick. A drawing must take under MAX_DRAW_MS once the scene is set up (the page draws one per tick).
-Then the page opened with `?views=live&scene=ID` runs on that scene (the source
+The waving hand holds still frame-identical, leaves the bare room behind, and covers
+about 15-30 % of the picture mid-wave. Then the page opened with `?views=live&scene=ID` runs on that scene (the source
 line names it), the scene picker switches to another, and the debug report names
 the scene and its parameters.
 
@@ -45,6 +46,22 @@ DRAW = '''async ticks => {
   return out;
 }'''
 
+# The waving hand (scene.js HAND, 10 s cycle): still from 5 to 7.5 s, out of frame from 8.5 to 9.5 s.
+HAND_HOLD_TICKS, HAND_OUT_TICKS, HAND_WAVE_TICK = (155, 190, 220), (258, 270, 282), 37
+# The share of the picture the hand covers mid-wave (the owner asked for about 15-30 %).
+HAND_COVER = (.12, .35)
+PHASES = '''async ([hold, out, wave]) => {
+  const { drawScene } = await import('./scene.js');
+  const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const pixels = tick => { drawScene(ctx, 1280, 720, tick / 30, 'waving-hand'); return ctx.getImageData(0, 0, 1280, 720).data; };
+  const key = data => { let h = 0; for (let i = 0; i < data.length; i += 7) h = (Math.imul(h, 31) + data[i]) | 0; return h; };
+  const room = pixels(out[0]), moving = pixels(wave);
+  let covered = 0;
+  for (let i = 0; i < room.length; i += 4) if (room[i] !== moving[i] || room[i + 1] !== moving[i + 1] || room[i + 2] !== moving[i + 2]) covered++;
+  return { hold: hold.map(t => key(pixels(t))), out: out.map(t => key(pixels(t))), room: key(room), cover: covered / (1280 * 720) };
+}'''
+
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_):
@@ -69,6 +86,13 @@ def main():
             # Scenes may share a picture (the cuts scene opens on the study): none shares them all.
             pictures = {scene: frozenset(d['first']) for scene, d in drawn.items()}
             assert len(set(pictures.values())) == len(pictures), 'two scenes drew the same pictures'
+            # The waving hand holds still, then leaves the room alone, each phase frame-identical.
+            phases = page.evaluate(PHASES, [list(HAND_HOLD_TICKS), list(HAND_OUT_TICKS), HAND_WAVE_TICK])
+            assert len(set(phases['hold'])) == 1, 'the held hand moved'
+            assert len(set(phases['out'])) == 1, 'the empty room changed'
+            assert phases['hold'][0] != phases['out'][0], 'the hand never left'
+            assert phases['out'][0] == phases['room'], 'the hand left something behind'
+            assert HAND_COVER[0] < phases['cover'] < HAND_COVER[1], phases['cover']
             # The linked scene runs, and the picker switches scenes.
             page.wait_for_function("[...document.querySelectorAll('.frame-badge')].every(b => b.dataset.tick !== undefined)", timeout=120000)
             assert page.locator('[data-source="scene"]').get_attribute('aria-pressed') == 'true'
@@ -95,7 +119,7 @@ def main():
     finally:
         server.shutdown()
     assert not errors, errors
-    print(json.dumps({'status': 'pass', 'scenes': len(drawn), 'max_draw_ms': {k: round(v['ms'], 1) for k, v in drawn.items()}}))
+    print(json.dumps({'status': 'pass', 'scenes': len(drawn), 'hand_cover': round(phases['cover'], 3), 'max_draw_ms': {k: round(v['ms'], 1) for k, v in drawn.items()}}))
 
 
 if __name__ == '__main__':
