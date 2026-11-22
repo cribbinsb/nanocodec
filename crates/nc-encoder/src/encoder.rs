@@ -347,6 +347,10 @@ pub struct Encoder<B: CodecBackend> {
     /// Adaptive tool thresholds (`adapt.*`, `threshold_control.rs`);
     /// `None` while every tool is off.
     threshold_control: Option<ThresholdControl>,
+    /// The stream's analysis settings when its motion exits carry linear
+    /// shifts (`analysis.{zero_gate,window_exit}_shift_*`), applied to each
+    /// frame's search settings; `None` while every shift term is 0.
+    motion_shifts: Option<AnalysisParams>,
     /// `debug.recode_identity`: every frame is coded twice (recode test).
     recode_identity: bool,
     /// `rate.key_plan_first` with `rate.key_recode_miss`: a key with RD
@@ -396,6 +400,8 @@ impl<B: CodecBackend> Encoder<B> {
         let effort_params = EffortParams::from_overrides(&config.params);
         let filter_params = FilterParams::from_overrides(&config.params);
         let threshold_control = ThresholdControl::new(AdaptParams::from_overrides(&config.params));
+        let motion_shifts = Some(AnalysisParams::from_overrides(&config.params))
+            .filter(AnalysisParams::has_motion_shifts);
         let mut backend = B::new(&config)?;
         check_temporal_layers(&config, &backend)?;
         let spatial_cfg =
@@ -566,6 +572,7 @@ impl<B: CodecBackend> Encoder<B> {
             previous_skip_share: None,
             cdef_reused: 0,
             threshold_control,
+            motion_shifts,
             random,
             spatial,
         };
@@ -1407,13 +1414,14 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// The motion search settings of frames of `role` when they differ from
-    /// the stream's: the effort overlay's, with the adapted exits on top.
+    /// the stream's: the effort overlay's, with the adapted exits and the
+    /// exits' linear shifts on top.
     fn search_config(&self, role: FrameRole) -> Option<SearchConfig> {
         let control = self
             .threshold_control
             .as_ref()
             .filter(|control| control.adapts_motion());
-        if self.effort_overlay.is_none() && control.is_none() {
+        if self.effort_overlay.is_none() && control.is_none() && self.motion_shifts.is_none() {
             return None;
         }
         let mut search = match &self.effort_overlay {
@@ -1422,6 +1430,13 @@ impl<B: CodecBackend> Encoder<B> {
         };
         if let Some(control) = control {
             control.apply_search(role, &mut search);
+        }
+        if let Some(shifts) = &self.motion_shifts {
+            shifts.with_motion_shifts(
+                &mut search,
+                role == FrameRole::NonBase,
+                self.backend.lambda(),
+            );
         }
         Some(search)
     }
@@ -1585,6 +1600,8 @@ impl<B: CodecBackend> Encoder<B> {
             control.apply(role, &mut decision_params, &mut planner_params);
         }
         let noise_sigma = analysis.map(|a| a.noise_sigma);
+        decision_params = decision_params
+            .with_frame_shift_features(role == FrameRole::NonBase, noise_sigma.unwrap_or(0.0));
         // A cadence base frame may get a lower decision/planner λ.
         if self.is_cadence_base(index, references.position) {
             decision_params.lambda_scale *= decision_params.base_lambda_scale;
@@ -2052,7 +2069,7 @@ impl<B: CodecBackend> Encoder<B> {
         let searched = (self.frame_decision_params, planner_params);
         let plan_first = key && self.key_search_ratio.is_some() && self.key_searches(&searched);
         let first_params = if plan_first {
-            self.frame_decision_params = without_key_leaf_searches(searched.0);
+            self.frame_decision_params = without_key_leaf_searches(&searched.0);
             without_key_partition_search(&planner_params)
         } else {
             planner_params
@@ -2285,7 +2302,7 @@ impl<B: CodecBackend> Encoder<B> {
     fn key_searches(&self, params: &(DecisionParams, PlannerParams)) -> bool {
         !self.recode_identity
             && (params.1.key_rd_split >= 0.5 && self.rd_split_applies()
-                || without_key_leaf_searches(params.0) != params.0 && self.leaf_rd_applies())
+                || without_key_leaf_searches(&params.0) != params.0 && self.leaf_rd_applies())
     }
 
     /// Learn [`Self::key_search_ratio`] from a key's plan-only and searched
@@ -4762,12 +4779,12 @@ fn extend_steps(steps: &[f64], octaves: f64) -> Vec<f64> {
 
 /// Bits of a coded unit.
 /// `params` without the key-frame leaf search (`decision.intra_rd_*`).
-fn without_key_leaf_searches(params: DecisionParams) -> DecisionParams {
+fn without_key_leaf_searches(params: &DecisionParams) -> DecisionParams {
     DecisionParams {
         intra_rd_modes: 0.,
         intra_rd_transforms: 0.,
         intra_rd_chroma: 0.,
-        ..params
+        ..*params
     }
 }
 

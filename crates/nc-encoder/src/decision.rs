@@ -35,6 +35,9 @@ use crate::quarter_predict::{QuarterPredict, predicted_step};
 use crate::rd_refine::{RdWalk, rd_refine_vector};
 use crate::refresh::RefreshWindow;
 use crate::threshold_control::{Band, BandEvidence, Tool};
+use nc_analysis::linear_threshold::{
+    LinearThreshold, block_size_feature, flag_feature, log_lambda_feature,
+};
 
 // The decision's tunable thresholds are `DecisionParams` (`params.rs`); the
 // notes below explain their hand-tuned defaults.
@@ -821,7 +824,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     // The codec's skip vector winning with a negligible residual is final:
     // refining it would cost up to 8 evaluations to move a block that is
     // about to be coded as skip anyway.
-    let negligible = params.skip_no_refine_lambdas * lambda * area;
+    let negligible = effective_skip_no_refine(lambda, params) * lambda * area;
     // The winner is not refined below the codec's variance gate
     // (`CodecBackend::subpel_skip_variance`) nor below the engine's seed gate
     // (`decision.codec_subpel_seed_lambdas`, the exact-filter path's gate on
@@ -835,7 +838,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     // (docs/handoff/fast-decision.md).
     let skip_below = backend
         .subpel_skip_variance()
-        .max(seed_gate_threshold(area, params) * lambda)
+        .max(effective_subpel_seed_gate(area, lambda, best.2, params) * lambda)
         * area;
     let (inter_cost, inter_distortion, inter_mv) =
         if Some(best.2) == skip_vector && best.1 < negligible {
@@ -1261,7 +1264,7 @@ fn refine_codec_seed(
     params: &DecisionParams,
     cost: impl RefineCost,
 ) -> (f32, f32, Mv) {
-    let gate = seed_gate_threshold(area, params);
+    let gate = effective_subpel_seed_gate(area, lambda, start.2, params);
     if gate > 0.0 && start.1 < gate * lambda * area {
         start
     } else {
@@ -1279,6 +1282,46 @@ fn seed_gate_threshold(area: f32, params: &DecisionParams) -> f32 {
     } else {
         params.codec_subpel_seed_lambdas
     }
+}
+
+/// `seed_gate_threshold` plus its linear shift (`decision.subpel_seed_shift_*`,
+/// `linear_threshold.rs`) at the block's λ, size and whether the seed is the
+/// zero vector, clamped at 0. The frame's constant features are already in
+/// the bias (`DecisionParams::with_frame_shift_features`). With every term 0
+/// it is the fixed gate.
+fn effective_subpel_seed_gate(area: f32, lambda: f32, mv: Mv, params: &DecisionParams) -> f32 {
+    let base = seed_gate_threshold(area, params);
+    let Some(shift) = LinearThreshold::new(
+        params.subpel_seed_shift_bias,
+        [
+            params.subpel_seed_shift_lambda,
+            params.subpel_seed_shift_size,
+            params.subpel_seed_shift_zero_mv,
+        ],
+    ) else {
+        return base;
+    };
+    let features = [
+        log_lambda_feature(lambda),
+        block_size_feature(area),
+        flag_feature(mv == Mv::ZERO),
+    ];
+    (base + shift.at(&features)).max(0.0)
+}
+
+/// `skip_no_refine_lambdas` plus its linear shift
+/// (`decision.skip_no_refine_shift_*`, `linear_threshold.rs`) at the block's
+/// λ, clamped at 0; the frame's constant features are already in the bias.
+/// With every term 0 it is the fixed gate.
+fn effective_skip_no_refine(lambda: f32, params: &DecisionParams) -> f32 {
+    let base = params.skip_no_refine_lambdas;
+    let Some(shift) = LinearThreshold::new(
+        params.skip_no_refine_shift_bias,
+        [params.skip_no_refine_shift_lambda],
+    ) else {
+        return base;
+    };
+    (base + shift.at(&[log_lambda_feature(lambda)])).max(0.0)
 }
 
 /// SVT's quarter-pel loop walks around the updated winner, rather than
@@ -3031,5 +3074,28 @@ mod tests {
             assert_eq!(stats, expected_stats);
             assert_eq!(pixels, expected_pixels);
         });
+    }
+
+    #[test]
+    fn subpel_and_skip_shifts_are_exact_at_zero_and_linear_when_active() {
+        let mut params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());
+        params.codec_subpel_seed_lambdas = 0.03;
+        params.skip_no_refine_lambdas = 0.25;
+        assert_eq!(
+            effective_subpel_seed_gate(256.0, 33.0, Mv::ZERO, &params),
+            0.03
+        );
+        assert_eq!(effective_skip_no_refine(33.0, &params), 0.25);
+
+        params.subpel_seed_shift_bias = 0.02;
+        params.subpel_seed_shift_size = 0.04; // 32x32 (area=1024): (10 - 8)*0.25 = 0.5 -> +0.02
+        params.subpel_seed_shift_zero_mv = 0.01;
+        let g = effective_subpel_seed_gate(1024.0, 33.0, Mv::ZERO, &params);
+        assert!((g - 0.08).abs() < 1e-6, "got {g}");
+        let g_mov = effective_subpel_seed_gate(1024.0, 33.0, Mv { x: 4, y: 0 }, &params);
+        assert!((g_mov - 0.07).abs() < 1e-6, "got {g_mov}");
+
+        params.skip_no_refine_shift_bias = -0.5;
+        assert_eq!(effective_skip_no_refine(33.0, &params), 0.0);
     }
 }

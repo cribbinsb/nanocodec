@@ -21,6 +21,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use nc_analysis::linear_threshold::{
+    LinearThreshold, flag_feature, log_lambda_feature, noise_feature,
+};
+
 /// One tunable parameter.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParamSpec {
@@ -586,6 +590,14 @@ param_group! {
             "bits charged per sub-block direction in the directional intra estimate: higher sends fewer blocks to intra",
         skip_no_refine_lambdas: 0.25, [0.0, 1.0],
             "skip-vector residual (λ/sample) below which sub-pel refinement is skipped: higher is faster",
+        skip_no_refine_shift_bias: 0.0, [-0.5, 0.5],
+            "linear shift added to `skip_no_refine_lambdas` (all 0 is the fixed gate)",
+        skip_no_refine_shift_nonbase: 0.0, [-0.5, 0.5],
+            "linear shift on `skip_no_refine_lambdas` for non-base frames (frame role)",
+        skip_no_refine_shift_lambda: 0.0, [-0.5, 0.5],
+            "linear shift on `skip_no_refine_lambdas` per (ln(λ) - 3.5) / 4",
+        skip_no_refine_shift_noise: 0.0, [-0.5, 0.5],
+            "linear shift on `skip_no_refine_lambdas` per `noise_sigma` / 5",
         /// The ranking's winner walked over its quarter-sample neighbours
         /// by exact distortion + λ · bits (`decision::walk_winner`, which
         /// explains why it pays); only winners whose residual is at least
@@ -648,6 +660,18 @@ param_group! {
             "skip sub-pel refinement (exact-filter ranking: of the NEW seed; bilinear ranking: of the winner) when its residual variance/sample is below this lambda multiple (0 disables)",
         codec_subpel_seed_lambdas_large: 0.0, [0.0, 64.0],
             "the seed gate for blocks of 32x32 and larger (the larger of this and the general seed gate): higher refines fewer large blocks (faster)",
+        subpel_seed_shift_bias: 0.0, [-0.5, 0.5],
+            "linear shift added to `codec_subpel_seed_lambdas` (all 0 is the fixed gate)",
+        subpel_seed_shift_nonbase: 0.0, [-0.5, 0.5],
+            "linear shift on `codec_subpel_seed_lambdas` for non-base frames (frame role)",
+        subpel_seed_shift_lambda: 0.0, [-0.5, 0.5],
+            "linear shift on `codec_subpel_seed_lambdas` per (ln(λ) - 3.5) / 4",
+        subpel_seed_shift_noise: 0.0, [-0.5, 0.5],
+            "linear shift on `codec_subpel_seed_lambdas` per `noise_sigma` / 5",
+        subpel_seed_shift_size: 0.0, [-0.5, 0.5],
+            "linear shift on `codec_subpel_seed_lambdas` per (log2(area) - 8) / 4",
+        subpel_seed_shift_zero_mv: 0.0, [-0.5, 0.5],
+            "linear shift on `codec_subpel_seed_lambdas` when the seed vector is (0, 0)",
         subpel_quarter_needs_half_move: 0.0, [0.0, 1.0],
             "1 skips the quarter-sample stage when no half-sample move won (four of the eight refinement evaluations): faster, fewer quarter-sample vectors",
         // A disposable-frame lever (h264-faster3): stopping after the
@@ -783,6 +807,14 @@ param_group! {
         // -0.13%, mixed motion off -0.23%. Quality: docs/handoff/engine-cpu.md.
         window_exit_sad_per_pixel: 0.0, [0.0, 8.0],
             "full-pel window stops after its centre when the 64x64 SAD per pixel there is below this (0 = never): higher is faster, worse vectors",
+        window_exit_shift_bias: 0.0, [-4.0, 4.0],
+            "linear shift added to `window_exit_sad_per_pixel` (all 0 is the fixed exit)",
+        window_exit_shift_nonbase: 0.0, [-4.0, 4.0],
+            "linear shift on `window_exit_sad_per_pixel` for non-base frames (frame role)",
+        window_exit_shift_lambda: 0.0, [-4.0, 4.0],
+            "linear shift on `window_exit_sad_per_pixel` per (ln(λ) - 3.5) / 4",
+        window_exit_shift_noise: 0.0, [-4.0, 4.0],
+            "linear shift on `window_exit_sad_per_pixel` per `noise_sigma` / 5",
         hme_range_x: 16.0, [1.0, 16.0],
             "HME window half-width in quarter-resolution samples (x4 luma): lower is faster, misses fast motion until it is seeded",
         hme_range_y: 4.0, [0.0, 4.0],
@@ -795,6 +827,16 @@ param_group! {
             "below this zero-vector SAD per pixel the full-pel search is the zero vector alone: higher is faster",
         skip_hme_sad_per_pixel: nc_analysis::motion::SKIP_HME_SAD_PER_PIXEL, [0.0, 8.0],
             "below this zero-vector SAD per pixel HME is skipped and the window centres on zero: higher is faster",
+        zero_gate_shift_bias: 0.0, [-1.0, 2.0],
+            "linear scale shift on the three zero-vector motion gates (`scale = (1 + shift).max(0)`; all 0 is the fixed gates)",
+        zero_gate_shift_nonbase: 0.0, [-1.0, 2.0],
+            "linear scale shift on the three zero-vector motion gates for non-base frames (frame role)",
+        zero_gate_shift_lambda: 0.0, [-1.0, 2.0],
+            "linear scale shift on the three zero-vector motion gates per (ln(λ) - 3.5) / 4",
+        zero_gate_shift_noise: 0.0, [-1.0, 2.0],
+            "linear scale shift on the three zero-vector motion gates per `noise_sigma` / 5",
+        zero_gate_shift_neighbour_mv: 0.0, [-1.0, 2.0],
+            "linear scale shift on the three zero-vector motion gates per moving-neighbour SB fraction [0, 1]",
         // Below 8: the noise-relative cells (worst moving 8x8 block, scene-sanity
         // 2026-11-22). nceval.train against 64 (base 05225aed19dd, draw 2026-11-22),
         // L3 / final check J: HEVC medium -0.06 / -0.36, slower -0.24 / -0.01;
@@ -1010,6 +1052,33 @@ impl LayerParams {
     }
 }
 
+impl DecisionParams {
+    /// The sub-pel exits' linear shifts (`decision.subpel_seed_shift_*`,
+    /// `decision.skip_no_refine_shift_*`) with a frame's constant features
+    /// (whether it is a `nonbase` frame, its source `noise_sigma`) folded
+    /// into their biases, so the block decision computes only the per-block
+    /// features (`decision.rs` `effective_subpel_seed_gate`).
+    #[must_use]
+    pub fn with_frame_shift_features(mut self, nonbase: bool, noise_sigma: f32) -> Self {
+        let frame = [flag_feature(nonbase), noise_feature(noise_sigma)];
+        let fold = |bias: f32, weights: [f32; 2]| {
+            LinearThreshold::new(bias, weights).map_or(bias, |shift| shift.at(&frame))
+        };
+        self.subpel_seed_shift_bias = fold(
+            self.subpel_seed_shift_bias,
+            [self.subpel_seed_shift_nonbase, self.subpel_seed_shift_noise],
+        );
+        self.skip_no_refine_shift_bias = fold(
+            self.skip_no_refine_shift_bias,
+            [
+                self.skip_no_refine_shift_nonbase,
+                self.skip_no_refine_shift_noise,
+            ],
+        );
+        self
+    }
+}
+
 impl AnalysisParams {
     /// Which rows pre-analysis' statistics read.
     #[must_use]
@@ -1059,8 +1128,66 @@ impl AnalysisParams {
                 skip_hme_per_pixel: self.skip_hme_sad_per_pixel,
                 cell: nc_analysis::motion::GateCell::from_side(self.zero_gate_cell),
             },
+            // Frame-dependent: set per frame by `with_motion_shifts`.
+            zero_gate_shift: None,
+            window_exit_shift: None,
         }
         .clamped()
+    }
+
+    /// Whether the motion exits carry linear shifts
+    /// (`analysis.{zero_gate,window_exit}_shift_*`), which make the search
+    /// settings differ from frame to frame.
+    #[must_use]
+    pub fn has_motion_shifts(&self) -> bool {
+        [
+            self.zero_gate_shift_bias,
+            self.zero_gate_shift_nonbase,
+            self.zero_gate_shift_lambda,
+            self.zero_gate_shift_noise,
+            self.zero_gate_shift_neighbour_mv,
+            self.window_exit_shift_bias,
+            self.window_exit_shift_nonbase,
+            self.window_exit_shift_lambda,
+            self.window_exit_shift_noise,
+        ]
+        .iter()
+        .any(|&term| term != 0.0)
+    }
+
+    /// `search` with the motion exits' linear shifts of a frame: its
+    /// constant terms (whether it is a `nonbase` frame, its λ) folded into
+    /// each shift's bias, leaving the per-SB features to the search.
+    pub fn with_motion_shifts(
+        &self,
+        search: &mut nc_analysis::motion::SearchConfig,
+        nonbase: bool,
+        lambda: f32,
+    ) {
+        let frame = [flag_feature(nonbase), log_lambda_feature(lambda)];
+        let frame_bias = |bias: f32, weights: [f32; 2]| {
+            LinearThreshold::new(bias, weights).map_or(bias, |shift| shift.at(&frame))
+        };
+        search.zero_gate_shift = LinearThreshold::new(
+            frame_bias(
+                self.zero_gate_shift_bias,
+                [self.zero_gate_shift_nonbase, self.zero_gate_shift_lambda],
+            ),
+            [
+                self.zero_gate_shift_noise,
+                self.zero_gate_shift_neighbour_mv,
+            ],
+        );
+        search.window_exit_shift = LinearThreshold::new(
+            frame_bias(
+                self.window_exit_shift_bias,
+                [
+                    self.window_exit_shift_nonbase,
+                    self.window_exit_shift_lambda,
+                ],
+            ),
+            [self.window_exit_shift_noise],
+        );
     }
 }
 

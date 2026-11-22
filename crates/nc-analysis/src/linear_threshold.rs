@@ -41,6 +41,43 @@ impl<const N: usize> LinearThreshold<N> {
     }
 }
 
+/// The floor on λ before its log, so a zero λ gives a finite feature.
+const LAMBDA_FLOOR: f32 = 1e-3;
+/// The ln λ the λ feature is centred on (λ ≈ 33, a mid-rate frame).
+const LOG_LAMBDA_CENTRE: f32 = 3.5;
+/// Scales ln λ to about unit range over the coded rates (ln λ spans ~4).
+const LOG_LAMBDA_SCALE: f32 = 0.25;
+/// Scales the luma noise sigma to about unit range (sigma rarely exceeds 5).
+const NOISE_SCALE: f32 = 0.2;
+/// The log2 block area the size feature is centred on (16x16).
+const LOG2_AREA_CENTRE: f32 = 8.0;
+/// Scales log2 area to about unit range (4x4 .. 64x64 spans 8).
+const LOG2_AREA_SCALE: f32 = 0.25;
+
+/// The frame λ as a feature: ln λ, centred and scaled.
+#[must_use]
+pub fn log_lambda_feature(lambda: f32) -> f32 {
+    (lambda.max(LAMBDA_FLOOR).ln() - LOG_LAMBDA_CENTRE) * LOG_LAMBDA_SCALE
+}
+
+/// The source's luma noise sigma (`noise.rs`) as a feature.
+#[must_use]
+pub fn noise_feature(noise_sigma: f32) -> f32 {
+    noise_sigma * NOISE_SCALE
+}
+
+/// A block's area (luma samples) as a feature: log2 area, centred and scaled.
+#[must_use]
+pub fn block_size_feature(area: f32) -> f32 {
+    (area.log2() - LOG2_AREA_CENTRE) * LOG2_AREA_SCALE
+}
+
+/// A 0/1 flag as a feature.
+#[must_use]
+pub fn flag_feature(flag: bool) -> f32 {
+    if flag { 1.0 } else { 0.0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

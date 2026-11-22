@@ -53,6 +53,7 @@ use nc_dsp::{
 use crate::effort::MotionEffort;
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
+use crate::linear_threshold::{LinearThreshold, noise_feature};
 use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
 
@@ -142,7 +143,24 @@ pub struct SearchConfig {
     pub zero_sads: ZeroSads,
     /// zz SAD gates choosing each SB's search path.
     pub gates: ZeroVectorGates,
+    /// The linear shift (`linear_threshold.rs`) on the scale of `gates`:
+    /// each gate is multiplied by `max(0, 1 + shift)`, with features
+    /// [`ZERO_GATE_FEATURES`]; frame-constant terms are in its bias.
+    /// `None` is the fixed gates.
+    pub zero_gate_shift: Option<LinearThreshold<ZERO_GATE_FEATURES>>,
+    /// The linear shift added to `window_exit_sad_per_pixel` (clamped at
+    /// 0), with features [`WINDOW_EXIT_FEATURES`]; frame-constant terms are
+    /// in its bias. `None` is the fixed exit.
+    pub window_exit_shift: Option<LinearThreshold<WINDOW_EXIT_FEATURES>>,
 }
+
+/// Features of [`SearchConfig::zero_gate_shift`]: the source noise
+/// ([`noise_feature`]) and the share of the SB's causal neighbours whose
+/// vector is not zero (in [0, 1]).
+pub const ZERO_GATE_FEATURES: usize = 2;
+/// Features of [`SearchConfig::window_exit_shift`]: the source noise
+/// ([`noise_feature`]).
+pub const WINDOW_EXIT_FEATURES: usize = 1;
 
 /// Where the motion search's zero-vector SADs come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -169,6 +187,8 @@ impl Default for SearchConfig {
             hme_from_seed: false,
             zero_sads: ZeroSads::Measured,
             gates: ZeroVectorGates::default(),
+            zero_gate_shift: None,
+            window_exit_shift: None,
         }
     }
 }
@@ -221,6 +241,15 @@ impl Default for ZeroVectorGates {
             skip_hme_per_pixel: SKIP_HME_SAD_PER_PIXEL,
             cell: GateCell::default(),
         }
+    }
+}
+
+impl ZeroVectorGates {
+    /// Scale the three thresholds by `factor` (the linear gate shift).
+    fn scale(&mut self, factor: f32) {
+        self.static_per_pixel *= factor;
+        self.one_position_per_pixel *= factor;
+        self.skip_hme_per_pixel *= factor;
     }
 }
 
@@ -398,6 +427,9 @@ pub struct MotionInputs<'a> {
     pub last_global: GlobalMotion,
     /// How much to search.
     pub config: SearchConfig,
+    /// The running source noise estimate (luma sigma, `noise.rs`): a
+    /// feature of the linear exit shifts.
+    pub noise_sigma: f32,
 }
 
 /// Search every SB of the frame.
@@ -649,6 +681,20 @@ struct SbSearchContext<'a, 'b> {
 }
 
 impl SbSearchContext<'_, '_> {
+    /// The share of the already-searched neighbours whose 64x64 vector is
+    /// not zero (0 with none): motion around an SB makes it likelier to move.
+    fn moving_neighbour_share(&self) -> f32 {
+        let searched = self.neighbours.iter().flatten();
+        let (count, moving) = searched.fold((0u8, 0u8), |(count, moving), &mv| {
+            (count + 1, moving + u8::from(mv != Mv::ZERO))
+        });
+        if count == 0 {
+            0.0
+        } else {
+            f32::from(moving) / f32::from(count)
+        }
+    }
+
     /// Search the SB: its statistics, HME centre and per-block bests.
     fn run(&self, effort: &mut MotionEffort) -> (SbStats, Mv, SbBest) {
         let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
@@ -665,7 +711,14 @@ impl SbSearchContext<'_, '_> {
         };
         let per_pixel = zz_sad as f32 / (SB * SB) as f32;
 
-        let gates = self.inputs.config.gates;
+        let mut gates = self.inputs.config.gates;
+        if let Some(shift) = self.inputs.config.zero_gate_shift {
+            let features = [
+                noise_feature(self.inputs.noise_sigma),
+                self.moving_neighbour_share(),
+            ];
+            gates.scale((1.0 + shift.at(&features)).max(0.0));
+        }
         // Judged by its worst cell, an SB whose average passes a gate has its
         // zero-vector grid first (the static and one-position paths reuse it).
         let zero_grid = (gates.cell != GateCell::Superblock
@@ -1100,12 +1153,18 @@ impl SbSearchContext<'_, '_> {
         // the window only when the centre leaves a large residual. What it
         // skips: up to 23 grid positions per SB whose motion the HME result
         // already matches; measured effect in `AnalysisParams`.
-        let centre_only = config.window_exit_sad_per_pixel > 0.0 && {
+        let window_exit = match config.window_exit_shift {
+            None => config.window_exit_sad_per_pixel,
+            Some(shift) => (config.window_exit_sad_per_pixel
+                + shift.at(&[noise_feature(self.inputs.noise_sigma)]))
+            .max(0.0),
+        };
+        let centre_only = window_exit > 0.0 && {
             let start = centre.clamped(FINE_LIMIT);
             self.evaluate(src, start, &visible, &mut best);
             positions += 1;
             let pixels = visible.iter().filter(|&&v| v != 0).count() * BLOCK * BLOCK;
-            (best.0.sad(AT_64) as f32) < config.window_exit_sad_per_pixel * pixels as f32
+            (best.0.sad(AT_64) as f32) < window_exit * pixels as f32
         };
         if !centre_only {
             let skip_centre = positions > 0;

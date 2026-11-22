@@ -642,6 +642,7 @@ impl Analyzer {
                 last_16x16: seeds.map(|s| s.field_16x16),
                 last_global: seeds.map_or(GlobalMotion::NONE, |s| s.global),
                 config: self.search,
+                noise_sigma: noise_hint,
             };
             let mut effort = MotionEffort::default();
             let fields = timed(timer, Stage::Motion, || {
