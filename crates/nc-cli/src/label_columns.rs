@@ -113,7 +113,7 @@ pub struct Spec<R> {
 
 /// `col!(name, dtype, [shape], |record, place| value)`.
 macro_rules! col {
-    ($name:literal, $dtype:literal, [$($d:expr),*], |$r:ident, $p:pat_param| $value:expr) => {
+    ($name:literal, $dtype:literal, [$($d:expr),*], |$r:pat_param, $p:pat_param| $value:expr) => {
         Spec {
             name: $name,
             dtype: $dtype,

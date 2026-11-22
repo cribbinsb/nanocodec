@@ -16,7 +16,7 @@ import numpy as np
 
 from .shard import Shard
 
-TIME_COLUMNS = {("sb", "ns"), ("node", "ns")}
+TIME_COLUMNS = {("sb", "ns"), ("sb", "tool_ns"), ("node", "ns")}
 #: Quantiles reported for timing noise.
 QUANTILES = (0.5, 0.9)
 

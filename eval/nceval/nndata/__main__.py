@@ -155,6 +155,7 @@ def cmd_card(args) -> int:
     limitations = json.loads(Path(args.limitations).read_text()) if args.limitations else []
     proposals = json.loads(Path(args.proposals).read_text()) if args.proposals else {}
     out = Path(args.out or root)
+    out.mkdir(parents=True, exist_ok=True)
     rep = coverage.write(out, args.version, shards, summary, manifest_sha, limitations, proposals)
     print(json.dumps({"shards": rep["shards"], "superblocks": rep["superblocks"], "gaps": rep["gaps"]}))
     return 0
