@@ -9,7 +9,9 @@ The waving hand's room is the CC0 photograph, decoded to the committed pixel has
 and placed unchanged at its own size; the hand holds still frame-identical, leaves the bare room behind, and covers
 about 15-30 % of the picture mid-wave. Then the page opened with `?views=live&scene=ID` runs on that scene (the source
 line names it), the scene picker switches to another, and the debug report names
-the scene and its parameters.
+the scene and its parameters. Last, at a desktop and a phone width, each source shows only its
+own picker (none for the webcam or a file), keeps the hidden picker's choice, and the views
+do not move.
 
   python3 web/tests/test-scenes.py
 """
@@ -24,9 +26,10 @@ from playwright.sync_api import sync_playwright
 
 WEB = Path(__file__).resolve().parents[1]
 TICKS = (0, 1, 45, 121, 240)
-# A 30 Hz page draws one scene per tick (33 ms) beside the codecs: a scene draws in a few
-# ms at 720p (headless, the second pass, after a scene's one-off set-up).
-MAX_DRAW_MS = 12
+# A 30 Hz page draws one scene per tick (33 ms) beside the codecs. A scene draws in about
+# 5 ms at 720p on a quiet build box (printed); the bound is the whole tick, as draws are
+# timed under other jobs' load (37 ms once on a busy shared box).
+MAX_DRAW_MS = 33
 LINKED, PICKED = 'zone-plate', 'cuts-fades'
 DRAW = '''async ticks => {
   const { SCENES, drawScene, prepareScene } = await import('./scene.js');
@@ -70,6 +73,40 @@ PHASES = '''async ([hold, out, wave]) => {
     background: hand.background(), roomSha256: await hex(room), photoSha256: hand.params.photoPixelsSha256, version: hand.params.version };
 }'''
 
+# Desktop and phone widths for the source bar's layout check.
+VIEWPORT_WIDTHS = (1400, 400)
+VIEWS_TOP = "Math.round(document.querySelector('#versions').getBoundingClientRect().top)"
+# The pickers' box against the source bar it sits in.
+PICKER_BOX = ("(r => [Math.round(r.top - document.querySelector('.source-bar').getBoundingClientRect().top), Math.round(r.width),"
+              " Math.round(r.height)])(document.querySelector('.clip-choice').getBoundingClientRect())")
+
+
+def source_pickers(page, width: int) -> int:
+    """Each source shows only its own picker (the clip's or the scene's, none for the webcam or a
+    file), the hidden choice is kept, and the pickers' box keeps its place and size. At a
+    desktop width the views do not move either (at a phone width the summary sentence above
+    them wraps by its own length, which differs between sources); returns their tops."""
+    page.set_viewport_size({'width': width, 'height': 1000})
+    clip = page.locator('#clip').input_value()
+    tops, boxes = {}, {}
+
+    def choose_file():
+        with page.expect_file_chooser() as chooser:
+            page.locator('[data-source="file"]').click()
+        chooser.value.set_files(str(WEB / 'clips/xiph-johnny-360p.mp4'))
+    for source, choose in (('scene', lambda: page.locator('[data-source="scene"]').click()),
+                           ('camera', lambda: page.locator('[data-source="camera"]').click()),
+                           ('file', choose_file), ('clip', lambda: page.locator('[data-source="clip"]').click())):
+        choose()
+        assert page.locator('#clip').is_visible() is (source == 'clip'), (source, 'clip picker')
+        assert page.locator('#scene').is_visible() is (source == 'scene'), (source, 'scene picker')
+        tops[source], boxes[source] = page.evaluate(VIEWS_TOP), tuple(page.evaluate(PICKER_BOX))
+    assert page.locator('#scene').input_value() == PICKED and page.locator('#clip').input_value() == clip, 'a hidden picker lost its choice'
+    assert len(set(boxes.values())) == 1, (width, boxes)
+    if width == VIEWPORT_WIDTHS[0]:
+        assert len(set(tops.values())) == 1, (width, tops)
+    return tops
+
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_):
@@ -82,7 +119,7 @@ def main():
     errors = []
     try:
         with tempfile.TemporaryDirectory(prefix="nanocodec-web-test-") as scratch, sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = p.chromium.launch(headless=True, args=['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'])
             page = browser.new_page(accept_downloads=True)
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.goto(f'http://127.0.0.1:{server.server_port}/?views=live&scene={LINKED}')
@@ -125,13 +162,12 @@ def main():
             start = text.rfind('```json') + len('```json')
             source = json.loads(text[start:text.index('\n```', start)])['source']
             assert source['kind'] == 'scene' and source['scene'] == PICKED and source['sceneParams']['shotSeconds'] == 2, source
-            page.locator('[data-source="clip"]').click()
-            assert not page.locator('#scene').is_visible()
+            layout = {width: source_pickers(page, width) for width in VIEWPORT_WIDTHS}
             browser.close()
     finally:
         server.shutdown()
     assert not errors, errors
-    print(json.dumps({'status': 'pass', 'scenes': len(drawn), 'hand_cover': round(phases['cover'], 3), 'max_draw_ms': {k: round(v['ms'], 1) for k, v in drawn.items()}}))
+    print(json.dumps({'status': 'pass', 'scenes': len(drawn), 'hand_cover': round(phases['cover'], 3), 'views_top': layout, 'max_draw_ms': {k: round(v['ms'], 1) for k, v in drawn.items()}}))
 
 
 if __name__ == '__main__':

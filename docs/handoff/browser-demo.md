@@ -114,6 +114,21 @@ The owner found the page hard to understand. What changed (web/README.md has the
   default). analysis-smoke.py checks overlays line up zoomed and panned; debug-report.py
   covers the dialog (Cancel and Escape save nothing).
 
+## Stable controls (2026-11-22, demo-keys)
+
+Owner: the clip and scene pickers showed whatever the source, and the views' controls moved
+between panes. Now only the chosen source's picker is shown (`#clip` for a clip, `#scene` for the
+test scene, none for the webcam or a file); the other keeps its choice and its space
+(`.unchosen`: visibility hidden and inert, in one grid cell with the credit row), so the source
+bar and, at desktop widths, the views never move (at phone widths the summary sentence above the
+views still wraps by its own length). Spatial layers were never left-pane only: they exist for
+AV1 and VP9 (our SVC encoders), and the control hid itself for other codecs, so panes with
+different codecs showed different sets. Both live panes now show the same controls in the same
+places; one that does not apply stays, disabled and dimmed, with a tooltip (panel.js
+`inapplicable`): spatial layers for a codec without them, the shown layer with one layer, the
+bitrate / peak / buffer under a fixed quantizer and the quantizer slider under a bitrate target.
+Tests: view-layout.py (`same_controls`), test-scenes.py (`source_pickers`).
+
 ## Synthetic test scenes (2026-11-22, demo-keys)
 
 "Test scene" offers a choice (`#scene`, shown with that source; `?scene=ID` links to one,
