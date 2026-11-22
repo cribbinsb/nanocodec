@@ -24,8 +24,8 @@ import numpy as np
 GROUPS = ("trial", "node", "depth_context", "neighbours", "preanalysis", "motion", "frame",
           "rung", "codec")
 #: Rows a neural model is fitted on (a uniform sample of the training side).
-MAX_NN_ROWS = 3_000_000
-MAX_CNN_ROWS = 1_000_000
+MAX_NN_ROWS = 1_500_000
+MAX_CNN_ROWS = 400_000
 #: Thresholds tried: these quantiles of the training scores.
 THRESHOLD_QUANTILES = np.linspace(0.3, 0.999, 300)
 
@@ -82,7 +82,7 @@ def scalars(data: dict, groups) -> np.ndarray:
 
 def gbdt(x_fit, y_fit, w_fit, x_test, seed):
     import lightgbm as lgb
-    model = lgb.LGBMClassifier(n_estimators=600, learning_rate=0.05, num_leaves=255,
+    model = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.05, num_leaves=255,
                                min_child_samples=200, subsample=0.8, subsample_freq=1,
                                colsample_bytree=0.8, random_state=seed, verbose=-1)
     model.fit(x_fit, y_fit, sample_weight=w_fit)
@@ -185,6 +185,8 @@ def main() -> None:
     from nceval import nndata
     started = time.time()
     data, clips = load(args.features)
+    print(f"loaded {len(data['label'])} rows from {len(clips)} shards "
+          f"{time.time() - started:.0f}s", flush=True)
     sides = nndata.split(clips, args.seed)
     nndata.check_split(clips, sides)
     held = np.array([sides[c["name"]] == nndata.HELD_OUT for c in clips])[data["clip"]]
