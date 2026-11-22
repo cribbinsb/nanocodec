@@ -44,8 +44,6 @@ from pathlib import Path
 
 import numpy as np
 
-#: The loader lives on branch nn-labels until it lands; its eval/ tree is imported.
-DEFAULT_NNDATA_TREE = Path.home() / "nanocodec-data/worktrees/nn-labels/eval"
 INPUTS = 11
 #: trial_inputs.rs: the byte that says whether the quadrant inputs were measured.
 QUADRANTS_FLAG = 9
@@ -55,6 +53,9 @@ SHIFT = 6
 OUTPUT_SCALE_LOG2 = 6
 SLOT_LEAF, SLOT_SPLIT = 0, 1
 EPOCHS = 30
+#: Rows the network is fitted on (a uniform sample of the training side; thresholds and
+#: reports use every row).
+MAX_FIT_ROWS = 4_000_000
 #: Share of |gain| below which the training target is left as it is (the rest clipped).
 TARGET_CLIP_QUANTILE = 0.99
 DEFAULT_LEARNED_TREE = Path.home() / "nanocodec-data/worktrees/nn-lead/eval/learned"
@@ -65,14 +66,34 @@ class Rows:
     x: np.ndarray        # (N, 11) uint8 planner inputs
     gain: np.ndarray     # (N,) J the flip saves, per sample over lambda (negative: loses)
     margin: np.ndarray   # (N,) the planner's margin
-    clip: np.ndarray     # (N,) clip name
+    clip: np.ndarray     # (N,) clip name (a short categorical array: few distinct names)
     cls: np.ndarray      # (N,) content class
     rung: np.ndarray     # (N,) preset
 
 
-def load_rows(shards, codec: str, rungs: set[str]) -> Rows:
-    parts = []
-    for shard in shards:
+#: The columns the guide reads (nceval.nndata.load `only`).
+COLUMNS = {"frame.index", "frame.key", "frame.lambda", "node.frame", "node.log2", "node.planned",
+           "node.cost", "node.has_inputs", "node.inputs", "node.plan_margin"}
+#: A search twin's directory names its extra settings (nceval.nndata.generate).
+TWIN_MARK = "+planner.rd_split=1"
+
+
+def twin_dirs(root: Path, codec: str, rungs: set[str]) -> list[Path]:
+    """The search-twin shards of `codec` at `rungs` below `root`, by their job directory."""
+    out = []
+    for meta in sorted(root.rglob("meta.json")):
+        job = meta.parent.parent.name
+        if TWIN_MARK in job and job.split("-")[0] == codec and job.split("-")[1] in rungs:
+            out.append(meta.parent)
+    return out
+
+
+def load_rows(nndata, paths: list[Path], codec: str, rungs: set[str]) -> tuple[Rows, list]:
+    """The rows of every shard, read one at a time (only COLUMNS), and the clips' metadata."""
+    parts, clips, vocab = [], [], {}
+    for path in paths:
+        shard = nndata.load(path, only=COLUMNS)
+        clips.append(shard.meta["job"]["clip_meta"])
         job = shard.meta["job"]
         if job["codec"] != codec or job["preset"] not in rungs:
             continue
@@ -94,15 +115,20 @@ def load_rows(shards, codec: str, rungs: set[str]) -> Rows:
         lam_row = np.array([lam[f] for f in node["frame"][idx].tolist()])
         meta = job["clip_meta"]
         n = len(idx)
+        names = (meta["name"], meta.get("content_class", "?"), job["preset"])
+        codes = [vocab.setdefault(name, len(vocab)) for name in names]
         parts.append(Rows(node["inputs"][idx].astype(np.uint8),
-                          (here - other) / (area * np.maximum(lam_row, 1e-9)),
-                          node["plan_margin"][idx].astype(np.float64),
-                          np.full(n, meta["name"]), np.full(n, meta.get("content_class", "?")),
-                          np.full(n, job["preset"])))
+                          ((here - other) / (area * np.maximum(lam_row, 1e-9))).astype(np.float32),
+                          node["plan_margin"][idx].astype(np.float32),
+                          *(np.full(n, c, np.int32) for c in codes)))
     if not parts:
         raise SystemExit(f"no {codec} search-twin nodes for rungs {sorted(rungs)}")
-    return Rows(*(np.concatenate([getattr(p, f) for p in parts])
+    rows = Rows(*(np.concatenate([getattr(p, f) for p in parts])
                   for f in Rows.__dataclass_fields__))
+    # Categorical codes back to names, as small object arrays only at the end.
+    names = np.array(list(vocab), dtype=object)
+    rows.clip, rows.cls, rows.rung = names[rows.clip], names[rows.cls], names[rows.rung]
+    return rows, clips
 
 
 def subset(rows: Rows, mask: np.ndarray) -> Rows:
@@ -183,29 +209,30 @@ def main() -> None:
     p.add_argument("--rungs", default="medium,fast,faster")
     p.add_argument("--seed", default="nn-fast-1")
     p.add_argument("--out", required=True, type=Path)
-    p.add_argument("--nndata-tree", type=Path, default=DEFAULT_NNDATA_TREE)
     p.add_argument("--no-check", action="store_true", help="skip the manifest check")
     p.add_argument("--device", default="cuda")
     p.add_argument("--learned-tree", type=Path, default=DEFAULT_LEARNED_TREE,
                    help="nn-lead's eval/learned (quantise.py, intnet.py)")
     args = p.parse_args()
-    sys.path.insert(0, str(args.nndata_tree))
-    from nceval import nndata  # noqa: E402 (the loader's tree, above)
+    from nceval import nndata
 
     path = Path(args.version)
-    if path.is_dir():
-        shards = [nndata.load(d) for d in sorted(path.iterdir()) if (d / "meta.json").is_file()]
-        manifest = None
-    else:
-        shards = nndata.load_version(args.version, check=not args.no_check)
-        mf = nndata.ROOT / args.version / "manifest.json"
-        manifest = hashlib.sha256(mf.read_bytes()).hexdigest() if mf.is_file() else None
-    rows = load_rows(shards, args.codec, set(args.rungs.split(",")))
-    sides = nndata.split_of(shards, seed=args.seed)
+    root = path if path.is_dir() else nndata.ROOT / args.version
+    manifests = sorted(root.rglob("manifest.json"))
+    manifest = hashlib.sha256(b"".join(m.read_bytes() for m in manifests)).hexdigest()
+    if not path.is_dir() and not args.no_check and nndata.verify(root):
+        raise SystemExit(f"{root}: shards differ from the manifest")
+    rungs = set(args.rungs.split(","))
+    paths = twin_dirs(root, args.codec, rungs)
+    rows, clips = load_rows(nndata, paths, args.codec, rungs)
+    sides = nndata.split(clips, args.seed)
+    nndata.check_split(clips, sides)
     held = np.array([sides.get(c) == nndata.HELD_OUT for c in rows.clip.tolist()])
     fit, test = subset(rows, ~held), subset(rows, held)
     seed = int(hashlib.sha256(args.seed.encode()).hexdigest()[:8], 16)
-    net, intnet = train(fit, seed, args.device, args.learned_tree)
+    rng = np.random.default_rng(seed)
+    sample = rng.permutation(len(fit.gain))[:MAX_FIT_ROWS]
+    net, intnet = train(subset(fit, np.sort(sample)), seed, args.device, args.learned_tree)
     fit_scores = intnet.forward(net, fit.x)
     threshold = best_threshold(fit_scores, fit.gain)
     margins = np.unique(np.quantile(fit.margin, np.linspace(0, 1, 101)))
@@ -213,7 +240,7 @@ def main() -> None:
     result = {
         "script": "eval/distill/train_flip.py", "commit": git_commit(), "seed": args.seed,
         "dataset": {"version": args.version, "manifest_sha256": manifest,
-                    "shards": len(shards)},
+                    "manifests": [str(m) for m in manifests], "shards": len(paths)},
         "codec": args.codec, "rungs": args.rungs.split(","),
         "network": {"sizes": list(net.sizes), "shifts": net.shifts,
                     "output_scale_log2": net.output_scale_log2, "threshold": threshold,
