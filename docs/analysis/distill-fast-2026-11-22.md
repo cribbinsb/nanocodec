@@ -76,6 +76,9 @@ The partition arm split into the RD search alone and the planner's thresholds al
 | HEVC | medium | -5.6 [-6.7,-4.8] / +52, +55 | +0.6 [-0.7,+1.7] / +13, +20 |
 | HEVC | fast | -6.1 [-7.2,-5.3] / +54, +56 | +3.6 [+2.7,+4.5] / +12, +20 |
 | HEVC | faster | -10.1 [-11.3,-9.1] / +71, +86 | -0.6 [-2.0,+0.6] / +22, +36 |
+| VVC | medium | -5.6 [-6.4,-4.9] / +44, +45 | +1.1 [-0.1,+2.1] / +12, +19 |
+| VVC | fast | -6.9 [-8.0,-6.2] / +44, +51 | -0.0 [-0.6,+1.2] / +7, +11 |
+| VVC | faster | -6.9 [-8.0,-6.3] / +54, +56 | +0.6 [-0.1,+1.3] / +11, +15 |
 
 The search is the prize, not the thresholds: the slowest rung's planner thresholds alone
 gain little or lose, except at AV1 veryfast (-7.9 % for +10 / +20 %: its light superblocks'
