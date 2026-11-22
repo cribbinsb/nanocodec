@@ -71,6 +71,37 @@ impl FlipTree {
     }
 }
 
+/// Which flips the guide may make (`planner.flip_direction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlipDirection {
+    Both,
+    /// Only a planned split coded as its leaf: the flip's cost is the
+    /// planner's own leaf, so its label (the coded leaf) is what it gets.
+    MergeOnly,
+    /// Only a planned leaf split: the quadrants are then the planner's, not
+    /// the search's the label priced.
+    SplitOnly,
+}
+
+impl FlipDirection {
+    pub(crate) fn of(value: f32) -> Self {
+        match value.round() as i32 {
+            1 => Self::MergeOnly,
+            2 => Self::SplitOnly,
+            _ => Self::Both,
+        }
+    }
+
+    /// Whether a flip of a node the planner `planned_split` is allowed.
+    pub(crate) fn allows(self, planned_split: bool) -> bool {
+        match self {
+            Self::Both => true,
+            Self::MergeOnly => planned_split,
+            Self::SplitOnly => !planned_split,
+        }
+    }
+}
+
 /// The tree `planner.flip_tree` selects (1-based; 0 or out of range: none).
 pub(crate) fn tree(selector: f32) -> Option<&'static FlipTree> {
     let index = selector.round() as usize;

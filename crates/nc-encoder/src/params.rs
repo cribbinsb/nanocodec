@@ -393,6 +393,8 @@ param_group! {
         /// experiment, default off.
         flip_tree: 0.0, [0.0, 8.0],
             "k > 0 has the inter planner take the other choice of leaf or quad split wherever the k-th generated decision tree (`flip_trees.rs`, distilled from the RD partition search) says the search would, without a trial; 0 keeps the planner's choice",
+        flip_direction: 0.0, [0.0, 2.0],
+            "with the flip guide on (`planner.flip_tree`), which flips it may make (rounded): 0 both, 1 only a planned split coded as its leaf, 2 only a planned leaf split",
         rect_rd: 0.0, [0.0, 1.0],
             "1 has the backend's inter rate-distortion cost (sub-sample vector, transform, quantisation, coefficient and mode bits) confirm each shape the variance model plans against the square plan, 0 trusts the variance model: 1 rejects shapes that cost more to code, at a coded-cost trial per planned shape",
         /// The RD partition search (`rd_split.rs`): inter-picture nodes

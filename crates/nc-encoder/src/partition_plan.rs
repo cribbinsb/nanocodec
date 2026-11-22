@@ -136,7 +136,7 @@ use nc_dsp::{Dsp, Variance};
 use crate::backend::CodecBackend;
 use crate::decision::{Measurer, is_square_leaf, is_static, leaf_area, n_variance, refined_vector};
 use crate::encoder::{MAX_TILING_SQUARES, search_vector, search_vectors};
-use crate::flip_guide::{self, FlipTree};
+use crate::flip_guide::{self, FlipDirection, FlipTree};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::noise_skip::NoiseMap;
 use crate::params::PlannerParams;
@@ -560,6 +560,9 @@ impl<B: CodecBackend> Planner<'_, B> {
         let (Some(guide), Some(evidence)) = (guide, evidence) else {
             return false;
         };
+        if !FlipDirection::of(self.params.flip_direction).allows(planned_split) {
+            return false;
+        }
         let Some(sb) = self.margins.borrow().as_ref().map(NodeMargins::superblock) else {
             return false;
         };
