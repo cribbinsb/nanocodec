@@ -142,7 +142,7 @@ use crate::noise_skip::NoiseMap;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
-use crate::split_selector::SplitEvidence;
+use crate::split_selector::{SelectorTerms, SplitEvidence};
 use crate::trial_inputs::TrialInputs;
 
 /// Index of the 32x32 sum in [`nc_analysis::motion::SbStats::me_dist`].
@@ -381,6 +381,8 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     /// Whether the margins also record the trial value network's inputs
     /// (`trial_inputs.rs`): for the label dump and the value gate.
     pub record_inputs: bool,
+    /// The split selector's tuned correction (`split_selector::selector_terms`).
+    pub selector_terms: Option<SelectorTerms>,
 }
 
 /// The noise skip's test (`noise_skip.rs`) as the planner's noise split
@@ -622,7 +624,11 @@ impl<B: CodecBackend> Planner<'_, B> {
         };
         let limits = match &evidence {
             Some(evidence) if selects => Limits {
-                bias: limits.bias * evidence.bias_factor(self.params.split_selector_scale),
+                bias: limits.bias
+                    * evidence.bias_factor(
+                        self.params.split_selector_scale,
+                        self.selector_terms.as_ref(),
+                    ),
                 ..limits
             },
             _ => limits,
@@ -1427,6 +1433,7 @@ mod tests {
             leaf_bits: OnceCell::new(),
             margins: RefCell::default(),
             record_inputs: false,
+            selector_terms: None,
         };
         planner.plan(Block::square(0, 0, 5), false)
     }

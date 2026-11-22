@@ -2405,6 +2405,7 @@ impl<B: CodecBackend> Encoder<B> {
                     margins: RefCell::default(),
                     // The label dump records the value network's inputs.
                     record_inputs: self.labels.is_some(),
+                    selector_terms: crate::split_selector::selector_terms(planner_params),
                 };
                 let key_mode = KeyPlanMode::resolve(planner_params.intra_plan, &self.backend);
                 let plan = match inter {

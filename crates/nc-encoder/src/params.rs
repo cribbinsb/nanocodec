@@ -389,6 +389,28 @@ param_group! {
             "1 shifts the inter planner's parent bias at each node by a fitted function of its residual, quadrant and motion-search evidence (`split_selector.rs`), 0 compares the plain variance costs: 1 follows the coded cost's split decisions more closely at no coding work",
         split_selector_scale: 1.0, [0.0, 3.0],
             "multiple of the split selector's fitted bias shift (`planner.split_selector`): 0 is the plain planner, higher trusts the selector more",
+        /// Tuned corrections to the selector's fitted `h` (`split_selector.rs`
+        /// `SelectorTerms`): all 0 is the fitted selector exactly.
+        split_selector_d_bias: 0.0, [-2.0, 2.0],
+            "with the split selector on, added to the selector's intercept (positive favours the split; 0: the fitted selector)",
+        split_selector_d_residual: 0.0, [-2.0, 2.0],
+            "with the split selector on, added to its coefficient of ln(1 + residual variance per sample / λ) (positive favours the split; 0: the fitted selector)",
+        split_selector_d_mean: 0.0, [-2.0, 2.0],
+            "with the split selector on, added to its coefficient of ln(1 + mean residual energy per sample / λ) (positive favours the split; 0: the fitted selector)",
+        split_selector_d_quadrant_gain: 0.0, [-2.0, 2.0],
+            "with the split selector on, added to its coefficient of ln(quadrant variance sum / node variance) (positive favours the split; 0: the fitted selector)",
+        split_selector_d_quadrant_imbalance: 0.0, [-2.0, 2.0],
+            "with the split selector on, added to its coefficient of ln(largest / smallest quadrant variance) (positive favours the split; 0: the fitted selector)",
+        split_selector_d_vector_distance: 0.0, [-2.0, 2.0],
+            "with the split selector on, added to its coefficient of ln(1 + quadrant vector distance) (positive favours the split; 0: the fitted selector)",
+        split_selector_d_search_split_gain: 0.0, [-2.0, 2.0],
+            "with the split selector on, added to its coefficient of ln(split SAD / whole SAD) (positive favours the split; 0: the fitted selector)",
+        split_selector_d_node_64: 0.0, [-2.0, 2.0],
+            "with the split selector on, added to its 64x64-node term (positive favours the split; 0: the fitted selector)",
+        split_selector_d_node_32: 0.0, [-2.0, 2.0],
+            "with the split selector on, a 32x32-node term (the fit has none) (positive favours the split; 0: the fitted selector)",
+        split_selector_d_lambda: 0.0, [-2.0, 2.0],
+            "with the split selector on, a term per unit of ln λ (the fit has none) (positive favours the split; 0: the fitted selector)",
         /// The distilled flip guide (`flip_guide.rs`): an oracle-grade
         /// experiment, default off.
         flip_tree: 0.0, [0.0, 8.0],
