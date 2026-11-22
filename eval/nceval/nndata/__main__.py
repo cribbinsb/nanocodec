@@ -80,7 +80,7 @@ def cmd_derive(args) -> int:
     clips = sorted({j.clip for j in jobs})[::max(1, args.every)]
     presets, rates = args.preset.split(","), args.rate.split(",")
     chosen = [j for j in jobs if j.clip in clips and j.preset in presets and j.rate in rates
-              and j.codec in args.codecs.split(",")]
+              and j.codec in args.codecs.split(",") and not j.params]
     params = tuple(args.param)
     tools = tuple(args.tool)
     unknown = set(tools) - set(generate.TOOL_CATALOGUE)
