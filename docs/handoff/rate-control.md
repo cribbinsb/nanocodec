@@ -52,6 +52,26 @@ and coded 42 qindex coarser. Fixed: steered frames set `block_qp`, and AV1 repor
 it codes none. With the fix and spatial key weights, proactive steering's periodic keys (keys watched) code
 within -0.23..+0.39 dB PSNR-Y of today's on the four clips that lost (8 points, 16 keys).
 
+**Screens** (`nceval.quick`, draw 2026-11-23, k 0 as `front_k.json`'s fixed-QP slopes are refused
+for CBR screens; build 8a6bf3d3a; Ak = proactive steering, keys watched, early re-code margin 4;
+Bk = wind-back 1.2, keys watched, early re-code; A = proactive without keys; L1 / probe 1/150 ;
+1/300, J %): H.264 medium Ak -1.28 [-1.95, -0.45] / -0.29 ; -0.38; HEVC medium Ak -0.40 /
+-1.08 ; -0.64, Bk -0.04 / -1.27 ; -1.40; AV1 medium Ak -0.41 [-0.78, -0.08] / -0.49 ; +0.22,
+A -0.26 / -0.31 ; -0.12; HEVC fast Ak -0.19 / -0.41 ; +0.14, Bk -0.07 / -0.35 ; -0.78; H.264
+fast Ak -0.12 / +0.03 ; -0.12; AV1 fast Ak +0.29 / -0.52 ; -0.23, A -0.01 / -0.70 ; +0.15, Bk
++0.88 [+0.03, +1.72] (texture +6.5) / -0.55 ; -0.25. Periodic-key pulse -0.06..+0.13 dB.
+
+**CPU** (`aws_cpu_ab --key-shares`, its own three long clips, cycles on zen5 / graviton3 /
+graviton4, build 620b57ec0): Ak AV1 medium +2.3..+2.8 %, AV1 fast -0.8..+1.4 %, H.264 +1.0..+2.5 %,
+HEVC fast +2.4..+4.0 %, HEVC medium -0.5..-1.1 %; Bk AV1 fast -0.9..-1.8 % (1/150), AV1 medium
+-0.4..+1.1 %. Callgrind (150 frames of 720p `pool_wildtrack_cam1`, CBR 300, Ak against off):
+AV1 medium +1.47 %, H.264 medium +2.79 %, HEVC fast +3.23 % instructions. Of it,
+`superblock_weights` took 86 M in every codec (index arithmetic per cell; now one pass over cell
+rows), H.264's per-macroblock watch 55 M (now a row at a time), HEVC's item pricing about 90 M
+(`estimated_item_bits` and the `BitEstimator` residual walk; not cut), AV1's `coded_bits`
+23 M. These account for about 112 of the 118 M added in AV1, 155 of 160 M in H.264 and 184 of
+187 M in HEVC: the added CPU is the watch, not changed coding.
+
 **Prior work.** Row steering at the re-code room was rejected on 2026-11-14
 (docs/analysis/within-frame-rate-control-2026-11-14.md section 4.2).
 

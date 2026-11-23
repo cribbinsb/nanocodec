@@ -36,7 +36,9 @@ use crate::filter_outcome::{FilterOutcomeStats, OutcomeRole};
 use crate::fine_floor::{self, FineFloorGate};
 use crate::frame_role::{EffortOverlay, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 use crate::hold::{FrameHold, LastCoded};
-use crate::in_frame_rate::{FrameStart, InFrameRate, Verdict, superblock_weights};
+use crate::in_frame_rate::{
+    FrameStart, InFrameRate, Verdict, superblock_weights, watch_grid, watches_rows,
+};
 use crate::inheritance::{Inheritance, Tier};
 use crate::input::write_raw;
 use crate::key_clock::KeyClock;
@@ -2502,11 +2504,7 @@ impl<B: CodecBackend> Encoder<B> {
             return;
         };
         let sb_log2 = self.backend.superblock_log2();
-        let side = 1 << sb_log2;
-        let grid = (
-            self.layer.coded_width.div_ceil(side),
-            self.layer.coded_height.div_ceil(side),
-        );
+        let grid = watch_grid(self.layer.coded_width, self.layer.coded_height, sb_log2);
         control.set_frame_weights(superblock_weights(pre, grid, sb_log2, key));
     }
 
@@ -2528,13 +2526,12 @@ impl<B: CodecBackend> Encoder<B> {
         let Some(start) = self.backend.coded_bits() else {
             return;
         };
-        let side = 1 << sb_log2;
-        let superblocks =
-            self.layer.coded_width.div_ceil(side) * self.layer.coded_height.div_ceil(side);
+        let (columns, rows) = watch_grid(self.layer.coded_width, self.layer.coded_height, sb_log2);
+        let units = columns * rows;
         let frame = FrameStart {
             key: plan.frame_type == FrameType::Key,
             steerable: plan.block_qp,
-            superblocks,
+            units,
             predicted: bounds.predicted,
             room: bounds.room,
             recodable: bounds.recodable && may_stop && B::RECODE && !self.recode_identity,
@@ -2735,6 +2732,7 @@ impl<B: CodecBackend> Encoder<B> {
                 // A superblock in-frame rate control may wind back is coded
                 // inside a node trial it can undo.
                 let undoable = inter.is_some()
+                    && !watches_rows(sb_log2)
                     && self.rd_split_applies()
                     && sb.is_inside(self.layer.coded_width, self.layer.coded_height)
                     && self.in_frame.as_ref().is_some_and(InFrameRate::winds_back);
@@ -2756,8 +2754,18 @@ impl<B: CodecBackend> Encoder<B> {
                     inter,
                     (planner_params, light),
                 );
-                let unit = (y >> sb_log2) * columns + (x >> sb_log2);
-                let mut verdict = self.end_in_frame_superblock(unit, undoable);
+                let row_watch = watches_rows(sb_log2);
+                let unit = if row_watch {
+                    y >> sb_log2
+                } else {
+                    (y >> sb_log2) * columns + (x >> sb_log2)
+                };
+                let row_end = x + (1 << sb_log2) >= self.layer.coded_width;
+                let mut verdict = if row_watch && !row_end {
+                    Verdict::Continue
+                } else {
+                    self.end_in_frame_superblock(unit, undoable)
+                };
                 if verdict == Verdict::WindBack {
                     // Coded again from where it began, at the raised offset,
                     // with the same planned partition.
@@ -2787,7 +2795,7 @@ impl<B: CodecBackend> Encoder<B> {
                 if undoable {
                     self.backend.end_node_trial();
                 }
-                if halfway == Some(unit) {
+                if halfway == Some((y >> sb_log2) * columns + (x >> sb_log2)) {
                     stopped = Some(StoppedCoding { bits: 0. });
                     break 'rows;
                 }

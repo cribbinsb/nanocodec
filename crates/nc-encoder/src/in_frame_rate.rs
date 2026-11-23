@@ -48,6 +48,8 @@
 
 use nc_analysis::preanalysis::PreAnalysis;
 
+use nc_analysis::preanalysis::BlockStats;
+
 use crate::aq::{bits_weight, cell_activity};
 use crate::params::RateParams;
 use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
@@ -68,6 +70,31 @@ const STEER_ARMING: f64 = 0.5;
 /// fast and medium, both key shares, 2026-11-23), and frames far under
 /// their room never wind back.
 const WINDBACK_ARMING: f64 = 0.75;
+
+/// log2 of the smallest superblock watched on its own: smaller ones (H.264
+/// macroblocks) are watched a row at a time. Per macroblock the watch cost
+/// H.264 medium 0.95 % of its instructions (`end_superblock` and `begin`,
+/// callgrind, 150 frames of 720p, 2026-11-23).
+const WATCH_MIN_LOG2: u8 = 6;
+
+/// Whether superblocks of side `1 << superblock_log2` are watched a row at
+/// a time ([`WATCH_MIN_LOG2`]) rather than one by one.
+pub(crate) fn watches_rows(superblock_log2: u8) -> bool {
+    superblock_log2 < WATCH_MIN_LOG2
+}
+
+/// The watched units of a `width` x `height` picture of superblocks of
+/// side `1 << superblock_log2`, as `(columns, rows)`: one column of whole
+/// rows where [`watches_rows`].
+pub(crate) fn watch_grid(width: usize, height: usize, superblock_log2: u8) -> (usize, usize) {
+    let side = 1 << superblock_log2;
+    let rows = height.div_ceil(side);
+    if watches_rows(superblock_log2) {
+        (1, rows)
+    } else {
+        (width.div_ceil(side), rows)
+    }
+}
 
 /// Key frames and inter frames keep their own shares: a key's bits follow
 /// its texture, an inter frame's its motion error.
@@ -130,8 +157,8 @@ pub(crate) struct FrameStart {
     pub key: bool,
     /// Whether its blocks may be coded off its quantizer (`FramePlan::block_qp`).
     pub steerable: bool,
-    /// Superblocks in the frame (0: the coding is not watched).
-    pub superblocks: usize,
+    /// Watched units in the frame ([`watch_grid`]; 0: not watched).
+    pub units: usize,
     /// Rate control's predicted bits for the coding.
     pub predicted: f64,
     /// Bits the frame may take before it is re-coded.
@@ -269,7 +296,7 @@ impl InFrameRate {
     /// nothing to watch for, and the frame codes as without this control.
     pub(crate) fn begin(&mut self, frame: &FrameStart) {
         self.coding = None;
-        let units = frame.superblocks;
+        let units = frame.units;
         if self.weights.len() != units {
             self.weights = vec![1.; units];
         }
@@ -450,11 +477,14 @@ fn ratio_for_qp(qp: f64, exponent: f64) -> f64 {
     (-qp * exponent / QP_UNITS_PER_OCTAVE).exp2()
 }
 
-/// The expected-bits weight of each superblock of side
-/// `1 << superblock_log2` in raster order over a `columns` x `rows` grid:
-/// the sum of its cells' block AQ weights (`aq::bits_weight`) of their
-/// motion error, or of their spatial detail in a `key` (coded without
-/// reference), or equal weights without an analysis.
+/// The expected-bits weight of each watched unit (a [`watch_grid`] of
+/// superblocks of side `1 << superblock_log2`, `columns` x `rows`, raster
+/// order): the sum of its cells' block AQ weights (`aq::bits_weight`) of
+/// their motion error, or of their spatial detail in a `key` (coded
+/// without reference), or equal weights without an analysis. One pass over
+/// the cell rows with no per-cell index arithmetic (with a division and a
+/// clamp per cell it cost 0.6 M instructions a 720p frame, 1.1-1.5 % of the
+/// encode).
 pub(crate) fn superblock_weights(
     pre: Option<&PreAnalysis>,
     (columns, rows): (usize, usize),
@@ -467,20 +497,32 @@ pub(crate) fn superblock_weights(
     };
     let mut weights = vec![0.; units];
     let shift = superblock_log2.saturating_sub(CELL_LOG2);
-    let cols = pre.blocks.cols();
-    for (index, cell) in pre.blocks.cells().iter().enumerate() {
-        let column = ((index % cols) >> shift).min(columns.saturating_sub(1));
-        let row = ((index / cols) >> shift).min(rows.saturating_sub(1));
-        if let Some(weight) = weights.get_mut(row * columns + column) {
-            let activity = if key {
-                cell.sum_sq_dev as f32
-            } else {
-                cell_activity(cell)
-            };
-            *weight += f64::from(bits_weight(activity));
+    let cells_per_unit = if columns == 1 {
+        pre.blocks.cols()
+    } else {
+        1 << shift
+    };
+    let activity = |cell| {
+        if key {
+            cell_activity_spatial(cell)
+        } else {
+            cell_activity(cell)
+        }
+    };
+    for (cell_row, cells) in pre.blocks.cells().chunks(pre.blocks.cols()).enumerate() {
+        let row = (cell_row >> shift).min(rows - 1);
+        let units = &mut weights[row * columns..(row + 1) * columns];
+        for (unit, chunk) in units.iter_mut().zip(cells.chunks(cells_per_unit)) {
+            let sum: f32 = chunk.iter().map(|cell| bits_weight(activity(cell))).sum();
+            *unit += f64::from(sum);
         }
     }
     weights
+}
+
+/// A key's cell activity: its spatial detail (a key has no reference).
+fn cell_activity_spatial(cell: &BlockStats) -> f32 {
+    cell.sum_sq_dev as f32
 }
 
 /// `weights` scaled to sum to 1 (equal shares when they sum to nothing).
@@ -510,7 +552,7 @@ mod tests {
         FrameStart {
             key: false,
             steerable: true,
-            superblocks: weights.len(),
+            units: weights.len(),
             predicted,
             room,
             recodable: true,
