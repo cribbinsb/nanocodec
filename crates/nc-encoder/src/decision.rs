@@ -1463,11 +1463,9 @@ fn refine_codec_subpel(
         } else {
             params.subpel_move_bias_nonzero
         };
-        // The half-sample stage evaluates a cross around a fixed origin: its
-        // four costs are measured up front, in one batch. The quarter-sample
-        // stage walks from the running winner, one vector at a time.
-        let half =
-            (step != 1).then(|| cost.cost_four(cross_around(stage_origin, step, directions)));
+        // The half-sample cross uses the DSP's left, right, above, below
+        // order. The SVT walk still visits the same costs in its own order.
+        let half = (step != 1).then(|| cost.cost_four(cross_around(stage_origin, step, CROSS)));
         // A quarter stage after a half stage that did not move is the
         // adaptive switch's opportunity (`adapt.quarter`): run and
         // measured, or replaced by the step the half stage's costs predict.
@@ -1488,7 +1486,7 @@ fn refine_codec_subpel(
             }
         }
         if let Some(half) = half {
-            half_stage = Some(cross_order(half, svt));
+            half_stage = Some(half);
         }
         for (i, (dx, dy)) in directions.into_iter().enumerate() {
             let centre = if step == 1 { best.2 } else { stage_origin };
@@ -1499,7 +1497,7 @@ fn refine_codec_subpel(
             let (c, d) = if mv == previous_best.2 {
                 (previous_best.0, previous_best.1)
             } else if let Some(half) = half {
-                half[i]
+                half[if svt { i ^ 1 } else { i }]
             } else {
                 cost.cost(mv)
             };
@@ -1530,16 +1528,6 @@ fn refine_codec_subpel(
         quarter.record(before, kept);
     }
     best
-}
-
-/// The walk's half-stage costs `half`, measured in its direction order
-/// (SVT's when `svt`), in [`CROSS`] order.
-fn cross_order(half: [(f32, f32); 4], svt: bool) -> [(f32, f32); 4] {
-    if svt {
-        [half[1], half[0], half[3], half[2]]
-    } else {
-        half
-    }
 }
 
 /// The vector [`predicted_quarter`] would move the unmoved half-stage
