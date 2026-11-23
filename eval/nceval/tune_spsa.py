@@ -542,6 +542,7 @@ def add_commands(sub) -> None:
     s.add_argument("--workers", type=int, default=realuse.max_workers())
     s.add_argument("--slice-iterations", type=int, default=SLICE_ITERATIONS)
     s.add_argument("--max-usd", type=float, default=DEFAULT_MAX_USD)
+    s.add_argument("--rotation", help="unused (aws_measure passes the day's): draws follow --seed")
     s.add_argument("--local", action="store_true")
     s.add_argument("--json")
     s.set_defaults(func=spsa_command)
@@ -557,6 +558,7 @@ def add_commands(sub) -> None:
     t.add_argument("--workers", type=int, default=realuse.max_workers())
     t.add_argument("--box-cpu", action="store_true",
                    help="then measure the candidate's CPU on rented cores and restate")
+    t.add_argument("--rotation", help="unused (aws_measure passes the day's): draws follow --seed")
     t.add_argument("--local", action="store_true")
     t.add_argument("--json")
     t.set_defaults(func=sprt_command)
