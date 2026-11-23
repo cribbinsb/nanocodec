@@ -338,6 +338,18 @@ param_group! {
         /// inter blocks, 5 stops at 32x32.
         inter_min_log2: 4.0, [3.0, 5.0],
             "smallest planned inter block inside the frame (log2, rounded): lower splits finer at extra planning and mode-decision work",
+        /// The fine-floor gate (`fine_floor.rs`): all 0 (off) keeps the
+        /// floor on every superblock, byte-identical.
+        fine_floor_bias: 0.0, [-4.0, 4.0],
+            "the fine-floor gate's score where every feature is 0: per inter superblock the floor `planner.inter_min_log2` holds where the score (with the other `fine_floor_*` terms) is at least 0, else it is one level higher (all terms 0: off, the floor everywhere): higher allows the smallest blocks on more superblocks, at more planning and trial work",
+        fine_floor_camera: 0.0, [-4.0, 4.0],
+            "fine-floor score per unit of ln(1 + the frame's camera motion, luma samples per frame, from the global motion fit)",
+        fine_floor_static: 0.0, [-4.0, 4.0],
+            "fine-floor score per unit of the frame's static-block share (pre-analysis, 0..1)",
+        fine_floor_motion_gain: 0.0, [-4.0, 4.0],
+            "fine-floor score per unit of ln(best 16x16 motion-search SAD sum / best 8x8 SAD sum) over the superblock: what finer vectors predict better",
+        fine_floor_residual: 0.0, [-4.0, 4.0],
+            "fine-floor score per unit of ln(1 + best 16x16 motion-search SAD per sample / quantizer step): the residual left at 16x16",
         /// Rows of screen text at a pitch that is not a multiple of 16 jump
         /// by whole samples on different frames, so one 16x16 holds rows
         /// with different motion (`partition_plan.rs` "Motion-gated floor").

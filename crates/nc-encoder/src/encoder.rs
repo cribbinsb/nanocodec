@@ -33,6 +33,7 @@ use crate::effort_class::{Classifier, KeyClassifier, LIGHT_PREFIX, LightOverlay,
 use crate::feedback::{LossFeedback, ReferencedFrames};
 use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity};
 use crate::filter_outcome::{FilterOutcomeStats, OutcomeRole};
+use crate::fine_floor::{self, FineFloorGate};
 use crate::frame_role::{EffortOverlay, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 use crate::hold::{FrameHold, LastCoded};
 use crate::inheritance::{Inheritance, Tier};
@@ -2427,6 +2428,15 @@ impl<B: CodecBackend> Encoder<B> {
         let step = self.sample_step(self.frame_quantizer) as f32;
         // Taken for the frame (and put back for a recode).
         let light = self.frame_light.take();
+        // The fine-floor gate's frame features (`fine_floor.rs`).
+        let fine_floor_frame = inter.map_or((0.0, 0.0), |frame| {
+            (
+                frame
+                    .motion
+                    .map_or(0.0, |m| camera_displacement(m, self.layer.width)),
+                frame.pre.map_or(0.0, |p| p.static_fraction),
+            )
+        });
         let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
         for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
@@ -2442,6 +2452,23 @@ impl<B: CodecBackend> Encoder<B> {
                     self.backend.use_light_params(light_params.is_some());
                 }
                 let planner_params = light_params.as_ref().map_or(planner_params, |p| &p.planner);
+                // The fine-floor gate (`fine_floor.rs`) raises this
+                // superblock's floor one level where it closes.
+                let raised_floor;
+                let planner_params =
+                    match inter.zip(FineFloorGate::of(planner_params, fine_floor_frame, step)) {
+                        Some((frame, gate))
+                            if !gate.opens(
+                                frame.motion,
+                                &sb,
+                                (self.layer.coded_width, self.layer.coded_height),
+                            ) =>
+                        {
+                            raised_floor = fine_floor::raised(planner_params);
+                            &raised_floor
+                        }
+                        _ => planner_params,
+                    };
                 // Inter frames choose their partition per superblock first
                 // (VLPD0); key frames code the configured fixed size, or
                 // with `planner.intra_plan` a planned one (`key_plan`). A
@@ -4317,6 +4344,13 @@ fn validate_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
     }
 }
 
+/// The camera's displacement against the frame's reference (luma samples):
+/// the global motion fit's translation plus its zoom at the picture edge.
+fn camera_displacement(motion: &MotionAnalysis, width: usize) -> f32 {
+    let global = &motion.global;
+    global.tx.hypot(global.ty) + global.zoom.abs() * width as f32 / 2.0
+}
+
 /// What the adaptive temporal structure reads from one frame's motion:
 /// camera motion per frame (global translation plus zoom at the picture
 /// edge, over the reference distance), for distance-1 frames the
@@ -4329,12 +4363,9 @@ fn motion_signal(
     distance: u32,
     width: usize,
 ) -> MotionSignal {
-    let global = &motion.global;
-    let translation = global.tx.hypot(global.ty);
-    let zoom_at_edge = global.zoom.abs() * width as f32 / 2.0;
     let adjacent = distance == 1;
     MotionSignal {
-        camera_motion: (translation + zoom_at_edge) / distance.max(1) as f32,
+        camera_motion: camera_displacement(motion, width) / distance.max(1) as f32,
         compensable: adjacent.then(|| motion.compensable_share()),
         still_fraction: frame.map_or(0.0, |f| f.still.fraction),
         repeat: frame.and_then(|f| f.repeat),
