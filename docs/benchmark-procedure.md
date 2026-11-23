@@ -837,6 +837,12 @@ cloud (V23), at about 0.8 CPU-hours (about $0.01) a frame.
 - **The "ours" set was audited once:** 84 of its 97 clips were measured by every family in the
   0.6.0 audit and read in response 2's analysis, though never tuned on (sealed log 1b-3).
 - **No pan or moving-camera class in "ours"**, and no Intel or Arm machine on the full sets.
+- **Variable-frame-rate sources** (some VCD2 webcams and Wikimedia uploads) are decoded by the
+  pinned ffmpeg 8.0.1 to a constant rate, which repeats or drops source frames. This departs
+  from "no frame-rate change" (section 3). Every encoder gets the identical converted input, so
+  it is not a fairness issue, only a question of how representative those clips are.
+- **CrowdRun and OldTownCross** (AOM-CTC A2) carry SVT's "standards development only" notice.
+  They are measured, and flagged in any publication.
 - **The 150-frame unit includes one key frame,** 2-12x a P frame for ours at medium. Speeds on
   long-GOP use are higher for encoders with expensive key frames. Stated, not corrected.
 - **c8a.large shares its host's L3 and memory with other tenants.** On 2026-11-23 five boxes
