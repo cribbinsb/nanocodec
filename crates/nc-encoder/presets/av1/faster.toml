@@ -274,3 +274,10 @@ rate.cadence_startup_period = 8
 # Periodic keys at rate.key_cap_buffer 1.0, the first key at 0.8: nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams: only the first key, unchanged), final check BETTER at 1/150 and 1/300
 # (-0.78 / -0.31 %). Cap 1.0 on the first key too was ejected on L3 (2026-11-22).
 rate.key_cap_buffer_first = 0.8
+# The zero-vector gates judge each superblock's worst 16x16 cell (2026-11-23; the
+# value maps 16..63 to the 16x16 cell), between the noise-relative cells (0, unpinned
+# in 245937f4b) and the superblock average (64, which cost the drone class +3.9 %).
+# nceval.train vs 445eae64b at the CBR front slope k 0.4499, CPU on its own encodes
+# (key1 +0.10 %, 1/150 -1.32 %, 1/300 -2.05 %): L3 J -0.08 % [-0.28, +0.12] (neutral),
+# final check -0.84 % [-0.95, -0.74], no guard.
+analysis.zero_gate_cell = 32
