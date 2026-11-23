@@ -152,3 +152,17 @@ def test_the_stored_plan_is_cbr_on_the_charts_clips():
                 clip_targets(c, LADDER_KBPS)
                 + (low_ladder(c) if c.name in plan["low_clips"] else [])}
     assert plan["inputs"] == expected
+
+
+def test_planned_sizes_come_from_finished_quality_streams_only(tmp_path):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/dev"))
+    from anchor_chart_timing import stream_sizes
+
+    point = tmp_path / "clip_a" / "x264-medium"
+    point.mkdir(parents=True)
+    (point / "cbr300-aa.264").write_bytes(b"x" * 7)
+    (point / "cbr300-aa.done").write_bytes(b"")
+    (point / "cbr600-bb.264").write_bytes(b"x" * 9)  # not finished: no .done
+    (point / "cbr300-aa.rate.csv").write_bytes(b"log")
+    assert stream_sizes(tmp_path) == {"clip_a/x264-medium/cbr300-aa": 7}

@@ -11,7 +11,10 @@ other clips (the `scan` step): frames timed before then are fixed-QP speeds.
         nceval.chart_timing from the quality path's own job list and command, with
         {BIN}/{INPUT}/{OUTPUT} placeholders, and each stream's size (one encode per
         point and clip; our streams are bit-exact across platforms, so the timing steps
-        check theirs against it), into plan.json.
+        check theirs against it), into plan.json. `--bytes-from` takes a `sizes` file: an
+        encode whose quality stream is listed there is not encoded again.
+  sizes (here): {prebuilt key: bytes} of a chart run's stored quality streams
+        (aws_heldout_chart --streams), for plan --bytes-from.
   time  (Jetson, under ~/nanocodec-data/jetson-timed.sh, one point per lock):
         core 3 at its fixed 1.728 GHz, a warm-up run of the point and the anchor
         (x264 medium) per clip, then three rounds in rotated order; encode CPU
@@ -122,6 +125,29 @@ def stream_bytes(bench, point) -> int:
         return out.stat().st_size
 
 
+def stream_sizes(streams: pathlib.Path) -> dict[str, int]:
+    """{prebuilt key: bytes} of every finished stream under `streams` (a rented chart run's
+    stream directory, aws_heldout_chart --streams: <prebuilt key><codec suffix>, finished
+    when its .done marker is there)."""
+    from nceval.codecs import Codec
+
+    suffixes = {c.bitstream_suffix for c in Codec}
+    sizes = {}
+    for done in streams.glob("*/*/*.done"):
+        base = done.with_suffix("")
+        for suffix in suffixes:
+            stream = base.with_name(base.name + suffix)
+            if stream.is_file():
+                sizes[str(base.relative_to(streams))] = stream.stat().st_size
+    return sizes
+
+
+def write_sizes(args: argparse.Namespace) -> None:
+    sizes = stream_sizes(pathlib.Path(args.streams))
+    pathlib.Path(args.out).write_text(json.dumps(sizes, sort_keys=True) + "\n")
+    print(f"{len(sizes)} stream sizes -> {args.out}")
+
+
 def entry_key(entry: dict, clip, tool_digest: str) -> str:
     """What a planned stream's size depends on: the tool's content, the command and the
     clip. An entry with the same key keeps its stored size (the encodes are bit-exact
@@ -177,15 +203,20 @@ def make_plan(args: argparse.Namespace) -> None:
     plan["nanocodec_sha256"] = {**stored.get("nanocodec_sha256", {}),
                                 **{f.name: digest for f in families if f.own}}
     tool_digests = {f.tool: sha256(f.tool) for f in families}
+    # the timing command is the quality command without its reconstruction and logs,
+    # which change no stream byte: a quality stream's size is its planned size
+    quality_sizes = json.loads(pathlib.Path(args.bytes_from).read_text()) if args.bytes_from else {}
     with ThreadPoolExecutor(args.workers) as pool:
         work = {}
         for clip_key, bench, point in keyed:
             entry = plan_entry(bench, point)
             key = entry_key(entry, point.clip, tool_digests[point.family.tool])
             old = plan["points"].get(point.family.name, {}).get(clip_key, {})
+            known = old.get("bytes") if old.get("key") == key else \
+                quality_sizes.get(bench.prebuilt_key(point))
             work[(point.family.name, clip_key)] = (
-                {**entry, "key": key}, old.get("bytes") if old.get("key") == key
-                else pool.submit(stream_bytes, bench, point))
+                {**entry, "key": key},
+                known if known is not None else pool.submit(stream_bytes, bench, point))
         for (name, clip), (entry, size) in work.items():
             cached = isinstance(size, int)
             entry["bytes"] = size if cached else size.result()
@@ -575,6 +606,8 @@ def main(argv: list[str]) -> None:
     s.add_argument("--all-encodes", action="store_true",
                    help="every quality encode (all clips and rungs, low rungs on --low-clips): "
                         "the published speed axis; without it one rung on three clips")
+    s.add_argument("--bytes-from", help="a `sizes` file of the chart's quality streams: an "
+                        "encode found there is planned at its size, the rest are encoded")
     s.add_argument("--low-clips", help="comma-separated clips with the chart's low rungs "
                    "(its render's coverage note)")
     s.add_argument("--clipset", help="the chart's clip set (nceval.chart --clipset; default: "
@@ -619,6 +652,9 @@ def main(argv: list[str]) -> None:
     c.add_argument("--platform", required=True, help="the platform note of the records")
     c.add_argument("--work-dir", required=True, help="scratch for the streams")
     c.add_argument("--out-dir", required=True)
+    z = sub.add_parser("sizes")
+    z.add_argument("--streams", required=True, help="a chart run's stream directory")
+    z.add_argument("--out", required=True)
     m = sub.add_parser("merge")
     m.add_argument("--out", required=True)
     m.add_argument("--machine", help="appended to the platform, e.g. 'AWS c8g.large, one pair "
@@ -632,7 +668,7 @@ def main(argv: list[str]) -> None:
     m.add_argument("files", nargs="+")
     args = parser.parse_args(argv)
     {"plan": make_plan, "time": time_point, "time-host": time_host, "time-cloud": time_cloud,
-     "merge": merge}[args.command](args)
+     "merge": merge, "sizes": write_sizes}[args.command](args)
 
 
 if __name__ == "__main__":
