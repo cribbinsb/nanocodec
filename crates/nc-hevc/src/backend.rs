@@ -680,6 +680,8 @@ pub struct HevcBackend {
     /// The staged intra decision's first cut (`decision.intra_stage_*`):
     /// where on, it replaces `intra_rd_candidates`.
     intra_stage: nc_encoder::IntraStage,
+    /// Shared quantizer gates (`gate.partial_transform_min_quantizer`).
+    gates: nc_encoder::GateParams,
 }
 
 /// The settings HEVC reads per CU, swapped between light and regular
@@ -1588,6 +1590,7 @@ impl CodecBackend for HevcBackend {
             trial_intra_search: (params.trial_full_intra >= 0.5).then_some(InterIntraSearch::Full),
             intra_rd_candidates: params.intra_rd_candidates.round().max(1.0) as usize,
             intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
+            gates: nc_encoder::GateParams::from_overrides(&config.params),
         })
     }
 
@@ -1786,6 +1789,7 @@ impl CodecBackend for HevcBackend {
 
     fn set_frame_params(&mut self, overrides: &nc_encoder::ParamOverrides) {
         self.intra_stage = nc_encoder::IntraStage::from_overrides(overrides);
+        self.gates = nc_encoder::GateParams::from_overrides(overrides);
         let params = HevcParams::from_overrides(overrides);
         // The frame's quantisation is derived from these in `begin_frame`.
         self.rounding = rounding_of(&params);
@@ -3014,7 +3018,10 @@ impl HevcBackend {
         let n = transform.side();
         // Intra residuals and block-QP refinements (the reuse term restoring
         // the detail a degraded reference lost) keep every frequency.
-        let partial = !intra && !self.refining_block();
+        let partial = !intra
+            && !self.refining_block()
+            && nc_encoder::WorkGate::partial_transform(&self.gates)
+                .admits_quantizer(self.qp as f32 / QP_MAX as f32);
         let mode = self.fast_forward.mode(n, partial);
         if mode.staging != HevcForwardStaging::Exact || mode.low_frequencies {
             self.dsp

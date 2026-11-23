@@ -371,6 +371,9 @@ pub struct Encoder<B: CodecBackend> {
     filter_params: FilterParams,
     /// The last coded frame's skipped share of its area, from its backend.
     previous_skip_share: Option<f32>,
+    /// The last committed frame's relative quantizer (`0..=1`), for high-rate
+    /// gates (`decision.nonbase_min_quantizer`).
+    last_relative_quantizer: Option<f32>,
     /// Consecutive frames, up to the last, whose CDEF search the filter
     /// effort skipped.
     cdef_reused: u32,
@@ -629,6 +632,7 @@ impl<B: CodecBackend> Encoder<B> {
             effort_params,
             filter_params,
             previous_skip_share: None,
+            last_relative_quantizer: None,
             cdef_reused: 0,
             threshold_control,
             motion_shifts,
@@ -1501,7 +1505,15 @@ impl<B: CodecBackend> Encoder<B> {
     fn frame_role(&self, index: u64, references: &FrameReferences, key: bool) -> FrameRole {
         let disposable = references.refresh == SlotMask::NONE;
         let referenced_nonbase = self.decision_params.nonbase_disposable_only >= 0.5 && !disposable;
-        if key || referenced_nonbase || self.is_cadence_base(index, references.position) {
+        let high_rate_base = self.decision_params.nonbase_min_quantizer > 0.0
+            && self
+                .last_relative_quantizer
+                .is_some_and(|q| q < self.decision_params.nonbase_min_quantizer);
+        if key
+            || referenced_nonbase
+            || high_rate_base
+            || self.is_cadence_base(index, references.position)
+        {
             FrameRole::Base
         } else {
             FrameRole::NonBase
@@ -2383,6 +2395,9 @@ impl<B: CodecBackend> Encoder<B> {
             second.finish_usage();
         }
         self.previous_skip_share = self.backend.coded_skip_share();
+        let relative_quantizer = self.backend.relative_quantizer();
+        self.last_relative_quantizer = Some(relative_quantizer);
+        self.structure.observe_quantizer(relative_quantizer);
         if !key
             && let (Some(motion), Some(search)) = (motion, self.search_config(role))
             && self.decision_scratch.evidence.gathers(Tool::Motion)

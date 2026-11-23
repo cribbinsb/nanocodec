@@ -723,6 +723,8 @@ pub struct Vp9Backend {
     params: Vp9Params,
     /// The staged intra decision's first cut (`decision.intra_stage_*`).
     intra_stage: nc_encoder::IntraStage,
+    /// Shared quantizer gates (`gate.partial_transform_min_quantizer`).
+    gates: nc_encoder::GateParams,
     /// Whether block quantizers are enabled (`enable_block_qp`).
     block_qp_enabled: bool,
     /// Block quantizers through segmentation, on frames whose blocks may
@@ -1155,6 +1157,7 @@ impl CodecBackend for Vp9Backend {
             active_ref: ReferenceChoice::Primary,
             params: Vp9Params::from_overrides(&config.params),
             intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
+            gates: nc_encoder::GateParams::from_overrides(&config.params),
             block_qp_enabled: false,
             block_qp: None,
             coding_q_idx: qindex,
@@ -1448,6 +1451,7 @@ impl CodecBackend for Vp9Backend {
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = Vp9Params::from_overrides(params);
         self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
+        self.gates = nc_encoder::GateParams::from_overrides(params);
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
@@ -3888,7 +3892,11 @@ impl Vp9Backend {
         // An enhancement picture coded from the upscaled base only keeps every
         // frequency too (`coding_from_base_only`).
         let exact = self.refining_block() || self.coding_from_base_only();
-        let partial_forward = self.params.partial_forward >= 0.5 && !self.lossless && !exact;
+        let partial_forward = self.params.partial_forward >= 0.5
+            && !self.lossless
+            && !exact
+            && nc_encoder::WorkGate::partial_transform(&self.gates)
+                .admits_quantizer(self.coding_q_idx as f32 / QINDEX_MAX as f32);
         // Speed heuristic (`vp9.pre_transform_zero_scale`): inter residual
         // within a multiple of the zero proof's limit is dropped untransformed.
         // Intra blocks and refined blocks keep the exact proof (a refined

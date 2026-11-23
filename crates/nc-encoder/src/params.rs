@@ -763,6 +763,8 @@ param_group! {
         // frame, so cheap settings there cost no propagated quality.
         nonbase_disposable_only: 0.0, [0.0, 1.0],
             "frames the nonbase.* settings apply to: 0 every non-base frame of the cadence, 1 only frames no later frame references (the top temporal layer)",
+        nonbase_min_quantizer: 0.0, [0.0, 1.0],
+            "minimum relative quantizer for nonbase.* cheap settings (0 = always allow): below this (high bitrates), non-base frames use base settings",
         refine_cheap_vector: 1.0, [0.0, 1.0],
             "exact-filter codecs: 1 also refines the best cheap (NEAREST/NEAR) vector to sub-sample precision and ranks it as a NEW candidate; 0 refines only the search seed",
         refine_cheap_min_lambdas: 0.05, [0.0, 64.0],
@@ -1103,6 +1105,8 @@ param_group! {
             "layer propagation: 1 plans no offsets in the last `rate.prekey_quiet` seconds before a scheduled periodic key, so the inter level the key is planned from is the ladder's own (with them the key was planned finer: long-window key pulse +0.40 dB on AV1 Faster); 0 keeps them to the key",
         propagation_gate: 0.0, [0.0, 8.0],
             "layer propagation: forecast error (QP units, moving average of the offsets planned against those the measured propagation implies) at which the offsets fade to 0 (0 = no gate): lower falls back to the static ladder sooner on unpredictable content",
+        adaptive_min_quantizer: 0.0, [0.0, 1.0],
+            "minimum relative quantizer for adaptive temporal layering (0 = always allow): below this (high bitrates), the adaptive gate falls back to flat distance-1 P frames",
     }
 }
 
@@ -1136,6 +1140,7 @@ impl LayerParams {
             max_inheritance_loss: self.adaptive_max_inheritance_loss,
             noise_compensable: self.adaptive_noise_compensable,
             enter_ratio: self.adaptive_enter_ratio,
+            min_quantizer: self.adaptive_min_quantizer,
         })
     }
 }
