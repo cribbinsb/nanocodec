@@ -281,6 +281,17 @@ def speed(fam: dict[str, list[dict]], clips: list[str]) -> float:
     return math.exp(float(np.mean(rates)))
 
 
+def front(rows: dict) -> list[str]:
+    """The speed / BD-J front: families no other family beats on both (faster and lower
+    BD-J), over families with a BD; `+drop` rows included and labelled by their names."""
+    points = {f: (r["speed_mpix_per_cpu_s"], r["bd"]["j"]["mean"]) for f, r in rows.items()
+              if r.get("clips")}
+    return sorted((f for f, (v, j) in points.items()
+                   if not any(v2 >= v and j2 <= j and (v2, j2) != (v, j)
+                              for v2, j2 in points.values())),
+                  key=lambda f: -points[f][0])
+
+
 def report(run: Path) -> dict:
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
     manifest = json.loads((run / "manifest.json").read_text())
@@ -312,7 +323,8 @@ def report(run: Path) -> dict:
                 "exclusion_check": exclusion_check(fam, family, missing[family], logs, init_s)
                 if missing[family] and mode == "cbr" else None}
         out["series"][series] = {"view_clips": len(view), "common_clips": len(common),
-                                 "families": rows, "zero_line": ZERO_FAMILY}
+                                 "families": rows, "zero_line": ZERO_FAMILY,
+                                 "front": front(rows)}
     return out
 
 
@@ -336,7 +348,8 @@ def main() -> int:
                 continue
             j, c = row["bd"]["j"], row["bd_j_common_set"]
             common = f"{c['mean']:+7.2f} %" if c else "-"
-            print(f"  {family:32s} {row['clips']:3d} clips  BD-J {j['mean']:+7.2f} % "
+            mark = "*" if family in s["front"] else " "
+            print(f"{mark} {family:32s} {row['clips']:3d} clips  BD-J {j['mean']:+7.2f} % "
                   f"[{j['low']:+.2f}, {j['high']:+.2f}]  common set {common}  "
                   f"{row['speed_mpix_per_cpu_s']:7.2f} Mpx/CPU-s")
     return 0

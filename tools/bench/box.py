@@ -109,8 +109,9 @@ def check_resident(path: Path) -> None:
         raise Refusal(f"V5: {path} is not on tmpfs")
     out = subprocess.run(["fincore", "--bytes", "--noheadings", "--output", "RES", str(path)],
                          capture_output=True, text=True, check=True).stdout.split()
-    if int(out[0]) != path.stat().st_size:
-        raise Refusal(f"V5: {path} is not wholly resident")
+    # fincore counts whole pages: a file whose size is not a page multiple shows its last page
+    if int(out[0]) < path.stat().st_size:
+        raise Refusal(f"V5: {path} is not wholly resident ({out[0]} of {path.stat().st_size} bytes)")
 
 
 def pin_harness(cpu: int) -> int:

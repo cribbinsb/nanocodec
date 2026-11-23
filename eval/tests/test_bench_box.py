@@ -54,3 +54,12 @@ def test_a_file_off_tmpfs_is_refused(tmp_path):
 
 def test_cpu_lists_parse():
     assert box.cpus("1,3") == [1, 3] and box.cpus("0-2") == [0, 1, 2]
+
+
+def test_residency_counts_whole_pages(tmp_path, monkeypatch):
+    clip = tmp_path / "c.yuv"
+    clip.write_bytes(b"\0" * 5000)  # not a page multiple: fincore reports 8192
+    monkeypatch.setattr(box, "mount_type", lambda path: "tmpfs")
+    monkeypatch.setattr(box.subprocess, "run",
+                        lambda *a, **k: type("R", (), {"stdout": "8192\n"})())
+    box.check_resident(clip)
