@@ -41,8 +41,7 @@ def test_readme_block_figures_are_in_the_data():
     chart = json.loads((site.SITE_DATA / "chart.json").read_text())
     # the method's settings the block states (ladder, window, the speed records' clips and rung)
     allowed = {str(x) for x in (*chart["ladder_kbps"], *chart["low_ladder_kbps"], chart["frames"],
-                                len(chart["timed_on"]["clips"]), chart["timed_on"]["rung_kbps"],
-                                chart["timed_on"]["frames"])}
+                                *(v for k, v in chart["timed_on"].items() if k != "rate_mode"))}
     for view in chart["views"]:
         if view.get("clips"):
             allowed.add(str(view["clips"]))

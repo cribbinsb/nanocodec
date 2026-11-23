@@ -819,9 +819,20 @@ def chart_data() -> dict:
                     "height": EXAMPLE_CLIP.height, "fps": EXAMPLE_CLIP.fps},
         "timing_clips_kbps": plan["clips"], "timing_frames": plan["frames"],
         # what the published speed records actually timed (the plan above is the next timing's)
-        "timed_on": {k: cbr_timing()["x86"][k] for k in ("clips", "rung_kbps", "frames")},
+        "timed_on": timed_on(cbr_timing()["x86"]),
         "other_tools": other_tool_versions(),
     }
+
+
+def timed_on(record: dict) -> dict:
+    """What a speed record timed, as the headline states it: a fixed-QP record (clips: a list,
+    one rung) or a CBR record of the quality encodes (clips: {clip@kbps: kbps})."""
+    clips = record["clips"]
+    if isinstance(clips, dict):
+        return {"rate_mode": record.get("rate_mode", "cbr"), "frames": record["frames"],
+                "encodes": len(clips), "clips": len({k.split("@")[0] for k in clips})}
+    return {"rate_mode": "qp", "frames": record["frames"], "encodes": len(clips),
+            "clips": len(clips), "rung_kbps": record["rung_kbps"]}
 
 
 def other_tool_versions() -> dict[str, str]:
@@ -1132,6 +1143,16 @@ def machine_name(platform: str) -> str:
     return f"{name} ({rented.group(0)})" if rented else name
 
 
+def timing_words(timed: dict) -> str:
+    """How the headline's fps were timed (timed_on)."""
+    if timed["rate_mode"] == "qp":
+        return (f"Timed at a fixed quantizer near {timed['rung_kbps']} kbps on "
+                f"{COUNT_WORDS.get(timed['clips'], timed['clips'])} 720p development clips, "
+                f"{timed['frames']} frames, not on the clips above")
+    return (f"Timed in CBR on {timed['encodes']} quality encodes of {timed['clips']} clips, "
+            f"{timed['frames']} frames")
+
+
 def fps_range(values: list[float]) -> str:
     return f"{min(values):.0f}–{max(values):.0f}"
 
@@ -1195,9 +1216,7 @@ def readme_block(chart: dict) -> str:
         f"- **Speed:** {fps_range([fresh[d]['fps']['jetson'] for d in defaults])} fps for the same "
         f"presets on one {machines['jetson']} core, {fps_range([fresh[d]['fps']['x86'] for d in defaults])} "
         f"on one {machines['x86']} core (x264 `medium`: {zero['fps']['jetson']:.0f} and "
-        f"{zero['fps']['x86']:.0f}{zero_timing}). Timed on "
-        f"{COUNT_WORDS.get(len(timed['clips']), len(timed['clips']))} 720p development clips at "
-        f"{timed['rung_kbps']} kbps, {timed['frames']} frames, not on the clips above, at "
+        f"{zero['fps']['x86']:.0f}{zero_timing}). {timing_words(timed)}, at "
         f"{chart['timing_builds']['x86']}.{rescaled}",
         f"- **Where we are behind:** {' and '.join(behind)} ([details]({CODECS_PAGE})).",
     ]

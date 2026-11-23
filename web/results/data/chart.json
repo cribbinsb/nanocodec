@@ -10524,13 +10524,11 @@
  },
  "timing_frames": 150,
  "timed_on": {
-  "clips": [
-   "lowlight_city_night",
-   "crowd_mot17_09",
-   "bodycam_bc1"
-  ],
-  "rung_kbps": 600,
-  "frames": 150
+  "rate_mode": "qp",
+  "frames": 150,
+  "encodes": 3,
+  "clips": 3,
+  "rung_kbps": 600
  },
  "other_tools": {
   "openh264": "v2.7.0",
