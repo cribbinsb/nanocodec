@@ -258,3 +258,48 @@ at 9f88abf7a: `docs/benchmark-procedure.md`, the answer to review 2
 
 No other BLOCKER. C1 (the compliance marker), C2 (ladder disclosure and an upper-range figure)
 and C4 (libaom) are cheap to fix and should be fixed before the procedure is frozen.
+
+## Verification of BP-3.1 (9827bed01)
+
+A short check of each BLOCKER and MAJOR above against the code and documents at 9827bed01, and
+against [benchmark-procedure-response3-2026-11-23.md](benchmark-procedure-response3-2026-11-23.md).
+Nothing was run.
+
+| # | Finding | Verdict | Evidence |
+|---|---|---|---|
+| C3 | The re-sealed set is not unseen (BLOCKER) | RESOLVED by relabelling | *Verified:* sealed-log entries 1b (all 100 clips measured by 68 families, 12:11-12:15), 1c (the per-clip results read for response 2) and 3 (the relabel). The committed `eval/clipset/heldout_2026-11-23b.manifest.json` has 97 clips, each with `decoded_sha256`, `source_kbps` and `status`: 84 "audited once, never tuned on", 13 "unseen (redrawn)". BP §3 and §16 carry the label. `plan.py --sealed` now needs a log entry, a frozen commit and a clean tree. Not done, as response 3 says: a seal the storage enforces. |
+| C1 | Compliance marker | RESOLVED | *Verified:* BP §7 has no threshold, marker or label, states the denominator, and prints ours as "compliant by re-coding". The `+drop` families exist in `fairness.py` and the record for libvpx, libaom and openh264. Notes below. |
+| C2 | Ladder | PARTLY | Bits per pixel and a separate A2 figure are in BP §4, and the rule is stated as the owner's judgement with no outside source. The upper-range figure is not decided; a stated limitation for it is **pending** (coordinator). |
+| C4 | libaom | PARTLY | *Verified:* libaom CBR runs `svc_encoder_rtc`; the libaom and libvpx Fixed QP commands now carry the real-time controls. Open points below. |
+| C5 | SVT-AV1 `--aq-mode 0` at Fixed QP | NOT yet; **pending** | *Verified:* the record still has `--aq-mode 0`. The coordinator reports the fix in progress: every encoder keeps its own default block adaptation. |
+| C6 | `plan.py` | RESOLVED | *Verified:* `STANDARD_DECODER` for every codec, ours included; a clip without `source_kbps` is refused; six quantizers; sealed-run checks. |
+| C7 | 23b clips and classes | RESOLVED | Stated in BP §3 (85 clips with four rungs, no pan class, 59 Wikimedia). |
+| C8 | Machines | RESOLVED in text | c8a is the one headline machine; "two AMD generations" is said. The c6a harness effect is a task (T15), not yet measured. |
+| C9 | Stale text | RESOLVED | *Verified by search:* none of the five stale statements remains. |
+
+**Notes on what was added:**
+
+- **The libaom example command has no frame count** (*verified:* the record's `cbr` list for
+  libaom has no `-f`; the example has a `-f/--frames` option). The manifest's clips store 162-168
+  frames for 150 measured. Unless the box hands the example a file of exactly N frames, it codes
+  more frames than every other encoder and V9 refuses it. Add `-f {N}`.
+- **The example takes an integer frame rate** (the record says so: 29 for 30000/1001). Its rate
+  control then plans for a slightly different rate than the replay judges it by, and more so on
+  the set's 16-28 fps clips. State the size or patch the timebase.
+- **In the interim phase the example starts at 600 ms** while every other encoder gets 1000 ms.
+  The record states it. Nothing is published at the interim phase, so it matters for design runs
+  only.
+- **Which libvpx/libaom row is the main one.** The main rows now use the examples' max-q 52 with
+  frame dropping off; response 2 said that combination "would handicap them". The `+drop` rows
+  are the shipped configuration. Show both with equal weight on every chart and in every headline
+  that names libvpx or libaom, never the no-drop row alone.
+- **The drop threshold (30)** is described in the record as "the threshold WebRTC uses, not
+  verified in source here". Verify it, or cite the example's own default.
+- **The record's libaom entry still names its tool as `aomenc`** while its CBR command runs
+  `svc_encoder_rtc`. The CLI's 9-14 % gap to the example stays unexplained and is stated on the
+  Fixed QP rows, where the CLI is still used.
+
+**Remaining BLOCKERs: none.** C5 and the upper-range limitation are pending with the
+coordinator; C2 and C4 are partly resolved, with the open points listed above. The tasks of C10
+(T1, T2, T4, T5, T7, T11, the fleet driver and `report.py`, the 10-bit check) still stand between
+this procedure and a first run.
