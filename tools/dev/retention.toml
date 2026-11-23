@@ -216,6 +216,13 @@ reader = "pool POOL_SETS (VC-1K dev clips)"
 regen = "eval/clipset/select_vc1k.py --dev"
 
 [[keep]]
+path = "clips/heldout_2026-11-23"
+class = "durable"
+reader = "heldout_2026-11-23.json: the sealed held-out chart set (release-only, nceval.sealing)"
+regen = "eval/clipset/select_heldout.py select + build_pool.py + grade.py + finalize"
+release = true
+
+[[keep]]
 path = "clips/independent_long"
 class = "durable"
 reader = "independent_long*.json (long-window held-out runs)"

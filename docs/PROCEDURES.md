@@ -1734,6 +1734,29 @@ largest per-class losses.
 | `nceval sanity` | absolute bugs relative screens hide (codec ordering, outliers vs SVT/openh264 > +15 %, tool activity vs the reference, PSNR decay over P chains, harness self-checks) | before milestone reports; after a change that could silently disable a tool | small, well-understood changes |
 | `syntax_stress.py` | bugs on rare syntax paths that our encoder and decoder agree on | changes to syntax, prediction, transforms, loop filters or the decoder | rate control, analysis-only or eval changes |
 | `adv12` board | robustness on held-out pristine content | milestone reports | individual changes (never tune on it) |
+| `heldout_2026-11-23` (sealed) | everything, on source collections nothing else has used | release and published-chart measurement only | anything else: tuning, screens, sweeps, studies, ranking ideas |
+
+### Sealed held-out sets
+
+A release-only set (`nceval.sealing.RELEASE_ONLY_SETS`; today `heldout_2026-11-23`,
+card `docs/analysis/heldout-2026-11-23.md`) is fresh by source collection, not just
+by file, and stays fresh only if nobody looks at it between releases (results audit
+2026-11-23, finding 8: the earlier held-out set was re-measured at seven or more
+builds and one sweep tuned `rate.key_cap_buffer` on it).
+
+- Only a release or a published chart measures it. Its command line sets
+  `NC_RELEASE_MEASURE=1` by hand, e.g.
+  `NC_RELEASE_MEASURE=1 python3 tools/dev/chart_refresh.py --clipset ~/nanocodec-data/clips/heldout_2026-11-23.json ...`.
+  No tool, script or brief sets it for anything else.
+- Without it, `nceval.clips.load_clipset` refuses the set (`SealedSetError`), whatever
+  the file is called; its families never enter the screening pool or the learned-search
+  data; `tools/ci/check_sealed_sets.py` (in `check.sh`) refuses code that names the set,
+  sets the switch, or loads a set `exclusion_only` outside the files it lists.
+- Its numbers are released, not studied: no per-clip digging into its results to choose
+  what to work on. Each release records that it measured the set; the card counts the
+  measurements.
+- The next sealed set is drawn the same way (`eval/clipset/select_heldout.py`), from
+  collections the `used` scan shows untouched.
 
 ### Sanity report
 

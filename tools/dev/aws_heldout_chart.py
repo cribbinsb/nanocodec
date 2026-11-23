@@ -96,6 +96,7 @@ from nceval.clips import Clip, load_clipset  # noqa: E402
 from nceval.config import load_paths  # noqa: E402
 from nceval.gatepolicy import EVALUATION_GATE  # noqa: E402
 from nceval.pool import POOL_SETS, SEALED_SETS, clean_source, family_key, load_pool  # noqa: E402
+from nceval.sealing import remote_env  # noqa: E402
 from nceval.realuse import (DEFAULT_FRAMES, LADDER_KBPS, Runner,  # noqa: E402
                             clipset_clips)
 from nceval.cbr import (ANCHOR_PRESET_PREFIXES, PROFILE_SEPARATOR, clip_targets,  # noqa: E402
@@ -228,7 +229,8 @@ def select(args: argparse.Namespace) -> None:
     for name in (*RAW_SETS, *SEALED_SETS):
         if name != source and (paths.clips / f"{name}.json").exists():
             excluded |= {family_key(c.family) for c in
-                         load_clipset(paths.clips / f"{name}.json", paths.data_root).clips}
+                         load_clipset(paths.clips / f"{name}.json", paths.data_root,
+                                      exclusion_only=True).clips}
     usable = lambda clip: len(clip_targets(clip, LADDER_KBPS)) >= MIN_RUNGS  # noqa: E731
     clips = load_pool(paths, usable) if source == SOURCE_SET else \
         [c for c in load_clipset(paths.clips / f"{source}.json", paths.data_root).clips
@@ -776,7 +778,9 @@ def score_cloud(args: argparse.Namespace) -> None:
         unstage_score(stage_dir)
         raise
     remote_clipset = f"~/nanocodec-data/clips/{Path(args.clipset).name}"
-    score_command = (f"cd ~/repo && {METRICS_ENV} python3 tools/dev/aws_heldout_chart.py score "
+    # a release measurement of a sealed set (nceval.sealing) is one on the box as well
+    score_command = (f"cd ~/repo && {remote_env()}{METRICS_ENV} python3 "
+                     "tools/dev/aws_heldout_chart.py score "
                      f"--clipset {remote_clipset} --streams ~/nanocodec-data/{STREAMS_REL}"
                      + remote_options(args))
     shards = min(len(run.clips), MAX_SHARDS)

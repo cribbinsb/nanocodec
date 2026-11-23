@@ -80,6 +80,11 @@ def main() -> int:
     previous = ({c["name"]: c for c in json.loads(set_path.read_text())["clips"]}
                 if set_path.exists() else {})
     jobs = [job for spec in selection["clips"] for job in forms(spec)]
+    names = [job["name"] for job in jobs]
+    if len(names) != len(set(names)):
+        # two parallel encodes into one file corrupt it (2026-11-23)
+        raise SystemExit("duplicate clip names: "
+                         f"{sorted({n for n in names if names.count(n) > 1})}")
 
     def build(job: dict) -> dict | None:
         out = out_dir / f"{job['name']}.mp4"
@@ -137,7 +142,9 @@ def encode(job: dict, out: Path, inventory: dict, data_root: Path,
            seconds: float | None = None) -> dict | None:
     source = probe(job["source"])
     width, height = output_size(source["width"], source["height"], job["max_height"])
-    fps = source["fps"] / 2 if source["fps"] > MAX_FPS else source["fps"]
+    # a variable-rate capture's real rate, counted by its selection (select_heldout.py)
+    native = job.get("source_fps", source["fps"])
+    fps = native / 2 if native > MAX_FPS else native
     seconds = seconds or job.get("seconds")
     keyint = round(fps)
     filters = ([f"fps={fps:g}"] if fps != source["fps"] else []) + \

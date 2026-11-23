@@ -39,7 +39,7 @@ def sealed_families() -> set[str]:
     paths, families = load_paths(), set(SEALED_FAMILIES)
     for path in paths.clips.glob("*.json"):
         try:
-            clips = load_clipset(path, paths.data_root).clips
+            clips = load_clipset(path, paths.data_root, exclusion_only=True).clips
         except (KeyError, TypeError, ValueError):
             continue  # not a clip set file
         families |= {family_key(c.family) for c in clips
