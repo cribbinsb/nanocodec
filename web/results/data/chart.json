@@ -158,9 +158,9 @@
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
-    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=cbr --target-bitrate=150 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv"
+    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=cbr --target-bitrate=150 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --tune=ssim --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv"
    },
-   "timing_is_twin": true
+   "timing_is_twin": false
   },
   "libvpx-vp9-cpu9": {
    "owner": "libvpx",
@@ -190,9 +190,9 @@
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
-    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=cbr --target-bitrate=150 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv"
+    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=cbr --target-bitrate=150 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --tune=ssim --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv"
    },
-   "timing_is_twin": true
+   "timing_is_twin": false
   },
   "nanocodec-av1": {
    "owner": "nanocodec",
@@ -782,9 +782,9 @@
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
-    "command": "openh264-harness --input input.yuv --output out.bin --width 1280 --height 720 --fps 30 --frames 150 --usage camera-realtime --complexity medium --cabac 0 --bitrate 150 --intra-period 300 --temporal-layers 1 --adaptive-quant 0 --scene-change 0 --background-detection 1 --denoise 0 --ltr 0 --frame-skip 0 --threads 1"
+    "command": "openh264-harness --input input.yuv --output out.bin --width 1280 --height 720 --fps 30 --frames 150 --usage camera-realtime --complexity medium --cabac 0 --bitrate 150 --intra-period 300 --temporal-layers 1 --adaptive-quant 1 --scene-change 0 --background-detection 1 --denoise 0 --ltr 0 --frame-skip 0 --threads 1"
    },
-   "timing_is_twin": true
+   "timing_is_twin": false
   },
   "svtav1-m10": {
    "owner": "SVT-AV1",
@@ -890,9 +890,9 @@
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
-    "command": "x264 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv"
+    "command": "x264 --preset medium --tune zerolatency,psnr --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv"
    },
-   "timing_is_twin": true
+   "timing_is_twin": false
   },
   "x264-medium~ssim": {
    "owner": "x264",
@@ -906,9 +906,9 @@
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
-    "command": "x264 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv"
+    "command": "x264 --preset medium --tune zerolatency,ssim --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv"
    },
-   "timing_is_twin": true
+   "timing_is_twin": false
   },
   "x264-ultrafast": {
    "owner": "x264",
@@ -954,9 +954,9 @@
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
-    "command": "x264 --preset veryfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv"
+    "command": "x264 --preset veryfast --tune zerolatency,psnr --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv"
    },
-   "timing_is_twin": true
+   "timing_is_twin": false
   },
   "x264-veryslow": {
    "owner": "x264",
@@ -998,9 +998,9 @@
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
-    "command": "x265 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
+    "command": "x265 --preset medium --tune psnr --no-cutree --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
    },
-   "timing_is_twin": true
+   "timing_is_twin": false
   },
   "x265-slow": {
    "owner": "x265",
@@ -1042,9 +1042,9 @@
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
-    "command": "x265 --preset superfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
+    "command": "x265 --preset superfast --tune psnr --no-cutree --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
    },
-   "timing_is_twin": true
+   "timing_is_twin": false
   },
   "x265-ultrafast": {
    "owner": "x265",
@@ -1074,9 +1074,9 @@
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
-    "command": "x265 --preset ultrafast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
+    "command": "x265 --preset ultrafast --tune psnr --no-cutree --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 150 --vbv-maxrate 150 --vbv-bufsize 150 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
    },
-   "timing_is_twin": true
+   "timing_is_twin": false
   }
  },
  "views": [
