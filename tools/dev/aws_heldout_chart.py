@@ -90,7 +90,7 @@ from nceval.cbr import Family  # noqa: E402
 from nceval.encoders.nanocodec import MEDIUM  # noqa: E402
 from nceval.plotted import own_families  # noqa: E402
 from nceval.chart import (ANCHOR, OURS, REFERENCES, chart_families, low_ladder,  # noqa: E402
-                          low_rung_clips, quality_points)
+                          low_rung_clips, quality_points, upper_ladder)
 from nceval.clipframes import frames_command  # noqa: E402
 from nceval.clips import Clip, load_clipset  # noqa: E402
 from nceval.config import load_paths  # noqa: E402
@@ -406,7 +406,12 @@ class Setup:
                               ladder=high_ladder))
 
     def ladder(self, rungs: tuple[int, ...] | None, clips: list[Clip] | None = None) -> list:
-        return self.points(self.families, self.clips if clips is None else clips, rungs)
+        """The real-use ladder (`rungs`: those indices) and, on the whole ladder, the upper
+        rungs: every clip's points as nceval.chart.chart_jobs lists them (the low rungs are
+        `low_rungs`, on the clips the chart's rule picks)."""
+        clips = self.clips if clips is None else clips
+        upper = self.points(self.families, clips, ladder=upper_ladder) if rungs is None else []
+        return self.points(self.families, clips, rungs) + upper
 
     def low_rungs(self, clips: list[Clip] | None = None) -> list:
         return self.points(self.families, self.clips if clips is None else clips,
