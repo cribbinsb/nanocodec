@@ -1404,7 +1404,9 @@ get the same treatment as far as their own build systems go (results audit
     stream), so the change is not LTO's or PGO's. x264 0.960-0.985, x265 0.962-0.971,
     SVT-AV1 0.949-0.969, libvpx 0.941-0.966, libaom 0.985-0.988, openh264 0.991.
     Dispatch: x264 AVX512, SVT-AV1 "up to avx512icl", x265 AVX2 unless `--asm avx512`
-    (then x265 medium 0.93x of its default).
+    (then x265 medium 0.93x of its default, but a different stream: on Zen 5 `--asm avx512`
+    changes x265's output at ultrafast, superfast and medium; on Zen 3 it only warns and
+    codes the default stream).
   - c8g.large (Graviton4), old = the Jetson's gcc 11.4 builds: x265 0.906-0.929 with
     different streams (also with `--asm` limited to Neon: compiler version, not SVE,
     not isolated further), SVT-AV1 0.910-0.922, libvpx 0.937-0.941, libaom
