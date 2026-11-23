@@ -285,10 +285,17 @@ def merge(run: Path, series: str) -> None:
     """The boxes' records into the series' `encodes.jsonl` and `scores.jsonl` (report input)."""
     base = run / "series" / series
     base.mkdir(parents=True, exist_ok=True)
-    for name in ("encodes.jsonl", "scores.jsonl"):
-        lines = [line for box in sorted(base.glob("box*")) if (box / name).exists()
-                 for line in (box / name).read_text().splitlines() if line.strip()]
-        (base / name).write_text("\n".join(lines) + "\n")
+    boxes = sorted(b for b in base.glob("box*") if b.is_dir())
+    # each encode record names its box, so V6 can compare a box's canaries with its own
+    encodes = [json.dumps({**json.loads(line), "box": box.name}) for box in boxes
+               if (box / "encodes.jsonl").exists()
+               for line in (box / "encodes.jsonl").read_text().splitlines() if line.strip()]
+    (base / "encodes.jsonl").write_text("\n".join(encodes) + "\n")
+    scores = [line for box in boxes if (box / "scores.jsonl").exists()
+              for line in (box / "scores.jsonl").read_text().splitlines() if line.strip()]
+    if scores:  # scored on the timing boxes: appended (a later record for an id wins)
+        with open(base / "scores.jsonl", "a") as out:
+            out.write("\n".join(scores) + "\n")
     for box in sorted(base.glob("box*")):
         streams = box / "streams"
         if streams.exists():

@@ -114,23 +114,27 @@ def load_series(run: Path, jobs: dict[str, dict]) -> dict[str, dict[str, dict]]:
 
 
 def check_canaries(series: str, records: list[dict]) -> None:
-    """V6: the canary set's drift from the start to the middle and end."""
-    runs: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    """V6: each box's canary set, at its middle and end, against its own start."""
+    runs: dict[str, dict[str, dict[str, list[float]]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(list)))
     for r in records:
         if "canary" in r and "cpu_s" in r:
-            runs[r["canary"]][r["id"].split("|", 1)[1]].append(r["cpu_s"])
-    times = {where: {k: float(np.median(v)) for k, v in by_id.items()}
-             for where, by_id in runs.items()}
-    if not times:
+            runs[r.get("box", "")][r["canary"]][r["id"].split("|", 1)[1]].append(r["cpu_s"])
+    if not runs:
         raise ReportRefusal(f"V6: {series} has no canary records")
-    start = times["start"]
-    for where in ("middle", "end"):
-        ratios = {k: times[where][k] / start[k] for k in start}
-        overall = math.exp(np.mean([math.log(v) for v in ratios.values()]))
-        worst = max(ratios.items(), key=lambda kv: abs(kv[1] - 1))
-        if abs(overall - 1) > CANARY_SET or abs(worst[1] - 1) > CANARY_ONE:
-            raise ReportRefusal(f"V6: {series} canaries at {where}: set {overall:.3f}, "
-                                f"{worst[0]} {worst[1]:.3f}")
+    failures = []
+    for box, by_where in sorted(runs.items()):
+        times = {w: {k: float(np.median(v)) for k, v in ids.items()} for w, ids in by_where.items()}
+        start = times["start"]
+        for where in ("middle", "end"):
+            ratios = {k: times[where][k] / start[k] for k in start if k in times.get(where, {})}
+            overall = math.exp(np.mean([math.log(v) for v in ratios.values()]))
+            worst = max(ratios.items(), key=lambda kv: abs(kv[1] - 1))
+            if abs(overall - 1) > CANARY_SET or abs(worst[1] - 1) > CANARY_ONE:
+                failures.append(f"{box} at {where}: set {overall:.3f}, {worst[0]} {worst[1]:.3f}")
+    if failures:
+        raise ReportRefusal(f"V6: {series}: {len(failures)} box canary checks fail, e.g. "
+                            f"{failures[0]}")
 
 
 def replay(frame_bytes: list[int], kbps: float, fps: float, init_s: float) -> dict:
