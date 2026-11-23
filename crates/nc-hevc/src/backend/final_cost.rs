@@ -184,10 +184,7 @@ impl HevcBackend {
 
     /// The coded luma cost of inter `block` at `mv`.
     fn price_inter(&mut self, source: &Picture, reference: &Picture, block: &Block, mv: Mv) -> f32 {
-        let motion = Motion {
-            mv,
-            ref_idx: self.active_ref,
-        };
+        let motion = Motion::uni(mv, self.active_ref);
         let side = block.size();
         // The ranking's winner is already predicted (`cache_exact_luma`);
         // any other vector is predicted into the stage's own scratch, so

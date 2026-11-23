@@ -34,7 +34,9 @@ use crate::mvpred::Motion;
 use crate::predict::{self, CHROMA_DM, ModeCode};
 use crate::sao::{self, BANDS, ComponentSao, CtbSao, MAX_OFFSET, PictureSao, SaoKind, Signal};
 use crate::scan::ScanKind;
-use crate::syntax::{CuKind, IntraLuma, MAX_TUS, PlaneResidual, TransformUnit, TransformUnits};
+use crate::syntax::{
+    AmvpList, CuKind, IntraLuma, MAX_TUS, PlaneResidual, TransformUnit, TransformUnits,
+};
 
 /// `max_transform_hierarchy_depth_inter` / `_intra` of stress streams: the
 /// largest the subset decodes (TUs down to 8x8 in a 32x32 CU, 16 per CU at
@@ -423,10 +425,7 @@ impl HevcBackend {
             });
         }
         let residual = tus.as_slice().iter().any(TransformUnit::coded);
-        let motion = Motion {
-            mv,
-            ref_idx: self.active_ref,
-        };
+        let motion = Motion::uni(mv, self.active_ref);
         let merge_indices: Vec<usize> = (predictors.merge.motions().enumerate())
             .filter_map(|(i, m)| (m == motion).then_some(i))
             .collect();
@@ -441,10 +440,13 @@ impl HevcBackend {
         } else {
             let mvp_idx = rng.below(predictors.amvp.len() as u64) as usize;
             CuKind::Amvp {
-                mv,
-                ref_idx: (self.reference_list.count() > 1).then_some(self.active_ref),
-                pred: predictors.amvp[mvp_idx],
-                mvp_idx,
+                l0: AmvpList {
+                    mv,
+                    ref_idx: (self.reference_list.count() > 1).then_some(self.active_ref),
+                    pred: predictors.amvp[mvp_idx],
+                    mvp_idx,
+                },
+                l1: None,
             }
         };
         let skip = matches!(kind, CuKind::Skip { .. });

@@ -47,13 +47,13 @@ use crate::grid::{Cell, Grid};
 use crate::headers::ReferenceSet;
 use crate::headers::{
     CraPoc, LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, LONG_POC_LSB_BITS, NalType, POC_LSB_BITS,
-    SIGN_DATA_HIDING, SliceDeblocking, SliceQp, SliceReferenceSet, StreamInfo, irap_slice_header,
-    level_idc, nal_header, p_slice_header, pps, sps, vps,
+    SIGN_DATA_HIDING, SliceDeblocking, SliceQp, SliceReferenceSet, StreamInfo, inter_slice_header,
+    irap_slice_header, level_idc, nal_header, pps, sps, vps,
 };
-use crate::inter::{predict_chroma, predict_luma};
+use crate::inter::{predict_bi_into, predict_chroma, predict_luma, predict_samples};
 use crate::mvpred::{
-    AMVP_CANDIDATES, DEFAULT_MERGE_CANDIDATES, MAX_MERGE_CANDIDATES, MergeList, Motion,
-    ReferenceDistances, candidate_lists,
+    AMVP_CANDIDATES, DEFAULT_MERGE_CANDIDATES, List, ListMotion, MAX_MERGE_CANDIDATES, MergeList,
+    Motion, ReferenceDistances, SliceLists, amvp_candidates, candidate_lists,
 };
 use crate::predict::{Refs, Sides, most_probable};
 use crate::quant;
@@ -66,8 +66,9 @@ use crate::residual_trellis::{BlockQuantizer, RateModel, TrellisQuantizer};
 use crate::sao::{self, Candidates, CtbTypes, PictureSao};
 use crate::scan::{Scan, ScanKind, Scans, coded_sub_blocks};
 use crate::syntax::{
-    CuKind, CuRecord, Item, LevelStore, MAX_TUS, MVD_EG_ORDER, PlaneResidual, TransformSyntax,
-    TransformUnit, TransformUnits, TuRange, split_ctx_inc, split_flag_present, write_slice_data,
+    AmvpList, CuKind, CuRecord, Item, LevelStore, MAX_TUS, MVD_EG_ORDER, PlaneResidual,
+    TransformSyntax, TransformUnit, TransformUnits, TuRange, split_ctx_inc, split_flag_present,
+    write_slice_data,
 };
 use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
 
@@ -141,6 +142,10 @@ mod cost {
     pub const FLAG: f32 = 1.0;
     /// DC intra: MPM flag and index, chroma mode.
     pub const INTRA_DC: f32 = 4.0;
+    /// `inter_pred_idc` of a B-slice AMVP unit: one bin for `PRED_BI`, two
+    /// for `PRED_L0` (§9.3.4.2.2).
+    pub const INTER_PRED_IDC_BI: f32 = 1.0;
+    pub const INTER_PRED_IDC_UNI: f32 = 2.0;
     /// `ref_idx_l0` of a slice with two references (§9.3.3.2 truncated
     /// rice, cMax 1): one context-coded bin.
     pub const REF_IDX: f32 = 1.0;
@@ -317,6 +322,24 @@ fn nonbase_params(config: &EncoderConfig) -> HevcParams {
 }
 
 /// `hevc.still_skip_limit_scale` while `hevc.still_skip` is on, else 0.
+/// How inter pictures are coded: generalised B slices when the engine tries
+/// low-delay bi-prediction (`decision.bi_pair`), else P slices.
+fn inter_slice_of(params: &nc_encoder::ParamOverrides) -> SliceKind {
+    if nc_encoder::DecisionParams::from_overrides(params).bi_pair >= 0.5 {
+        SliceKind::Bi
+    } else {
+        SliceKind::Predicted
+    }
+}
+
+/// List 1's AMVP list of one block and reference index.
+#[derive(Debug, Clone, Copy)]
+struct L1Amvp {
+    /// The block's `(x, y, log2)` and `ref_idx_l1`.
+    key: (usize, usize, u8, u8),
+    list: [Mv; AMVP_CANDIDATES],
+}
+
 fn still_skip_limit_scale(params: &HevcParams) -> f32 {
     if params.still_skip >= 0.5 {
         params.still_skip_limit_scale
@@ -457,6 +480,16 @@ pub struct HevcBackend {
     /// `ref_idx_l0` the engine is deciding or coding the current CU with
     /// (`CodecBackend::select_reference`).
     active_ref: u8,
+    /// How inter pictures are coded: P slices, or with `decision.bi_pair`
+    /// generalised B slices (both lists the same past pictures), so the
+    /// engine may code low-delay bi-prediction
+    /// ([`ReferenceChoice::PrimaryPair`], and [`ReferenceChoice::Compound`]
+    /// with a second reference).
+    inter_slice: SliceKind,
+    /// List 1's AMVP list of the block last priced for bi-prediction.
+    l1_amvp: Option<L1Amvp>,
+    /// List 0's centred 14-bit prediction of a bi-predicted CU (reused).
+    bi_first: Vec<i16>,
     /// POC of the picture each reference slot holds (checks the SPS
     /// reference picture sets against the engine's structure).
     slot_poc: [u32; MAX_REFERENCE_SLOTS],
@@ -1395,6 +1428,9 @@ impl CodecBackend for HevcBackend {
             references: FrameReferences::FLAT,
             reference_list: ReferenceDistances::one(1),
             active_ref: 0,
+            inter_slice: inter_slice_of(&config.params),
+            l1_amvp: None,
+            bi_first: Vec::new(),
             slot_poc: [0; MAX_REFERENCE_SLOTS],
             long_term_slot: long_term_slot(config.temporal_layers),
             next_cu: 0,
@@ -1525,6 +1561,60 @@ impl CodecBackend for HevcBackend {
         self.active_ref = reference.single_index();
     }
 
+    /// Generalised B slices code bi-prediction from the previous picture at
+    /// two vectors (list 0 and list 1 `ref_idx` 0).
+    fn supports_primary_pair(&self) -> bool {
+        self.slice == SliceKind::Bi
+    }
+
+    /// In a generalised B slice with the second reference, list 0's first
+    /// picture and list 1's second (`ref_idx_l1` 1) average.
+    fn supports_compound_reference(&self) -> bool {
+        self.slice == SliceKind::Bi && self.reference_list.count() > 1
+    }
+
+    fn primary_pair_mode_bits(&mut self, block: &Block, first_mv: Mv, second_mv: Mv) -> f32 {
+        self.bi_mode_bits(block, bi_motion(first_mv, (second_mv, 0)))
+    }
+
+    fn compound_mode_bits(&mut self, block: &Block, primary_mv: Mv, secondary_mv: Mv) -> f32 {
+        self.bi_mode_bits(block, bi_motion(primary_mv, (secondary_mv, 1)))
+    }
+
+    fn encode_compound_block(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &Picture,
+        primary_reference: &Picture,
+        secondary_reference: &Picture,
+        recon: &mut Picture,
+    ) {
+        let (second_mv, l1_ref) = match decision.reference {
+            ReferenceChoice::PrimaryPair { second_mv } => (second_mv, 0),
+            ReferenceChoice::Compound { secondary_mv } => (secondary_mv, 1),
+            ReferenceChoice::Primary | ReferenceChoice::Secondary => {
+                unreachable!("the engine codes single-reference blocks with encode_block")
+            }
+        };
+        let PredictionMode::Inter(first_mv) = decision.mode else {
+            unreachable!("two-hypothesis blocks are inter")
+        };
+        self.begin_block_qp(decision.qp_offset);
+        self.active_ref = 0;
+        self.encode_bi_cu(
+            block,
+            bi_motion(first_mv, (second_mv, l1_ref)),
+            source,
+            [primary_reference, secondary_reference],
+            recon,
+        );
+        self.end_block_qp();
+        self.current = None;
+        self.cached_luma = None;
+        self.early_merge = None;
+    }
+
     /// Rank inter candidates with HEVC's own 8-tap luma filter (the engine's
     /// SVT light-PD1 flow). Quick clips, 10 s IP, PSNR-YUV BD vs svtav1-m12
     /// (fast check): −3.0% → −4.9%.
@@ -1550,18 +1640,15 @@ impl CodecBackend for HevcBackend {
         self.inter_pred[0][..area].copy_from_slice(prediction);
         self.cached_luma = Some(CachedLuma {
             block: *block,
-            motion: Motion {
-                mv,
-                ref_idx: self.active_ref,
-            },
+            motion: Motion::uni(mv, self.active_ref),
             filter,
             frame_index: self.frame_index,
         });
     }
 
-    fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
-        self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
-        let params = HevcParams::from_overrides(params);
+    fn set_frame_params(&mut self, overrides: &nc_encoder::ParamOverrides) {
+        self.intra_stage = nc_encoder::IntraStage::from_overrides(overrides);
+        let params = HevcParams::from_overrides(overrides);
         // The frame's quantisation is derived from these in `begin_frame`.
         self.rounding = rounding_of(&params);
         self.lambda_scale = params.lambda_scale;
@@ -1576,6 +1663,7 @@ impl CodecBackend for HevcBackend {
         // Switching the filter off needs the PPS override flag, which
         // `stream_info` sets when any frame's settings do.
         self.deblock_inter = params.deblock_inter >= 0.5;
+        self.inter_slice = inter_slice_of(overrides);
     }
 
     fn set_light_params(&mut self, params: Option<&nc_encoder::ParamOverrides>) {
@@ -1623,12 +1711,9 @@ impl CodecBackend for HevcBackend {
         lambda: f32,
     ) -> bool {
         self.early_merge = None;
-        let motion = Motion {
-            mv,
-            ref_idx: self.active_ref,
-        };
+        let motion = Motion::uni(mv, self.active_ref);
         if self.early_merge_lambdas <= 0.0
-            || self.slice != SliceKind::Predicted
+            || !self.slice.is_inter()
             || !mv.is_full_pel()
             || self.current.is_none_or(|p| p.merge.get(0) != motion)
         {
@@ -1843,10 +1928,7 @@ impl CodecBackend for HevcBackend {
                     fallback = self.predictors(block);
                     &fallback
                 };
-                let motion = Motion {
-                    mv,
-                    ref_idx: self.active_ref,
-                };
+                let motion = Motion::uni(mv, self.active_ref);
                 if let Some(idx) = p.merge.index_of(motion) {
                     // Skip, or merge with residual.
                     cost::SKIP_FLAG + cost::merge_idx(idx, self.info.merge_candidates)
@@ -1859,6 +1941,7 @@ impl CodecBackend for HevcBackend {
                     cost::SKIP_FLAG
                         + cost::MODE_AND_PART
                         + 2.0 * cost::FLAG
+                        + self.uni_inter_pred_idc_bits()
                         + self.ref_idx_bits()
                         + mvd
                 }
@@ -1905,7 +1988,7 @@ impl CodecBackend for HevcBackend {
                 self.reference_list = ReferenceDistances::one(1);
             }
             FrameType::Inter => {
-                self.slice = SliceKind::Predicted;
+                self.slice = self.inter_slice;
                 self.poc = self.picture_order_count(plan.index);
                 self.reference_list = self.slice_reference_list();
             }
@@ -1944,13 +2027,14 @@ impl CodecBackend for HevcBackend {
         self.next_cu = 0;
         self.next_tu = 0;
         self.current = None;
+        self.l1_amvp = None;
         self.early_merge = None;
         if let Some(random) = self.random.as_mut() {
             self.deblocking = random.slice_deblocking();
         } else if !self.deblock_inter {
             self.deblocking = match self.slice {
                 SliceKind::Intra => SliceDeblocking::Inherited,
-                SliceKind::Predicted => SliceDeblocking::Override {
+                SliceKind::Predicted | SliceKind::Bi => SliceDeblocking::Override {
                     disabled: true,
                     beta_offset_div2: 0,
                     tc_offset_div2: 0,
@@ -2056,7 +2140,7 @@ impl CodecBackend for HevcBackend {
         } else {
             Candidates::Reuse(&self.sao_classes)
         };
-        let predicted = self.slice == SliceKind::Predicted;
+        let predicted = self.slice.is_inter();
         let skip_shares = self.grid.skip_shares_ctbs();
         let usage = self.sao_usage.filter(|_| predicted).map(|gate| {
             self.sao_outcome
@@ -2138,7 +2222,7 @@ impl CodecBackend for HevcBackend {
                     NalType::Cra
                 }
             }
-            SliceKind::Predicted => {
+            SliceKind::Predicted | SliceKind::Bi => {
                 let lsb = self.poc & ((1 << self.info.poc_lsb_bits) - 1);
                 let sets = self.info.reference_sets();
                 let explicit = if self.info.long_term {
@@ -2157,13 +2241,13 @@ impl CodecBackend for HevcBackend {
                         count: sets.len(),
                     }
                 };
-                p_slice_header(
+                inter_slice_header(
                     &mut header,
                     (lsb, self.info.poc_lsb_bits),
                     references,
                     qp,
                     self.slice_sao(),
-                    self.temporal_mvp(),
+                    (self.temporal_mvp(), self.slice == SliceKind::Bi),
                     (self.reference_list.count(), self.info.merge_candidates),
                     self.deblocking,
                 );
@@ -2275,6 +2359,11 @@ impl HevcBackend {
     }
 
     fn predictors(&self, block: &Block) -> Predictors {
+        self.predictors_for(block, self.active_ref)
+    }
+
+    /// The merge list of `block` and its list 0 AMVP list for `ref_idx`.
+    fn predictors_for(&self, block: &Block, ref_idx: u8) -> Predictors {
         let size = block.size();
         // The collocated picture is `ref_idx_l0` 0 (`collocated_ref_idx` 0).
         let collocated = self.motion.collocated(self.references.reference.slot);
@@ -2283,20 +2372,70 @@ impl HevcBackend {
             &self.grid,
             collocated,
             (block.x, block.y, size),
-            (
-                self.info.merge_candidates,
-                &self.reference_list,
-                self.active_ref,
-            ),
+            (self.slice_lists(), ref_idx),
         );
         Predictors {
             x: block.x,
             y: block.y,
             log2: block.log2_size(),
-            ref_idx: self.active_ref,
+            ref_idx,
             merge,
             amvp,
         }
+    }
+
+    /// What the current slice's candidate lists depend on.
+    fn slice_lists(&self) -> SliceLists<'_> {
+        SliceLists {
+            merge_len: self.info.merge_candidates,
+            references: &self.reference_list,
+            bi: self.slice == SliceKind::Bi,
+        }
+    }
+
+    /// List 1's AMVP list of `block` for reference `ref_idx` (cached for the
+    /// block being priced).
+    fn l1_amvp(&mut self, block: &Block, ref_idx: u8) -> [Mv; AMVP_CANDIDATES] {
+        let key = (block.x, block.y, block.log2_size(), ref_idx);
+        if let Some(cached) = self.l1_amvp.filter(|c| c.key == key) {
+            return cached.list;
+        }
+        let collocated = self.motion.collocated(self.references.reference.slot);
+        let list = amvp_candidates(
+            &self.grid,
+            self.temporal_mvp().then_some(&collocated),
+            (block.x, block.y, block.size()),
+            &self.reference_list,
+            (List::L1, ref_idx),
+        );
+        self.l1_amvp = Some(L1Amvp { key, list });
+        list
+    }
+
+    /// Estimated bits of a bi-predicted unit of `block` with `motion`:
+    /// merge where a candidate is that motion, else AMVP of both lists.
+    fn bi_mode_bits(&mut self, block: &Block, motion: Motion) -> f32 {
+        let l1 = motion.l1.expect("bi-predicted motion");
+        let p = self
+            .current
+            .filter(|c| c.of(block, motion.ref_idx))
+            .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
+        if let Some(idx) = p.merge.index_of(motion) {
+            return cost::SKIP_FLAG + cost::merge_idx(idx, self.info.merge_candidates);
+        }
+        let best = |mv: Mv, list: &[Mv]| {
+            list.iter()
+                .map(|&pred| mvd_bits(mv, pred))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let l1_amvp = self.l1_amvp(block, l1.ref_idx);
+        cost::SKIP_FLAG
+            + cost::MODE_AND_PART
+            + cost::FLAG
+            + cost::INTER_PRED_IDC_BI
+            + 2.0 * (cost::FLAG + self.ref_idx_bits())
+            + best(motion.mv, &p.amvp)
+            + best(l1.mv, &l1_amvp)
     }
 
     /// The reference list of the current P slice: the structure's reference,
@@ -2308,6 +2447,16 @@ impl HevcBackend {
         match self.references.secondary {
             Some(second) => ReferenceDistances::two(primary, distance(second.slot)),
             None => ReferenceDistances::one(primary),
+        }
+    }
+
+    /// Estimated bits of a uni-predicted AMVP unit's `inter_pred_idc` (B
+    /// slices only).
+    fn uni_inter_pred_idc_bits(&self) -> f32 {
+        if self.slice == SliceKind::Bi {
+            cost::INTER_PRED_IDC_UNI
+        } else {
+            0.0
         }
     }
 
@@ -2363,10 +2512,7 @@ impl HevcBackend {
     /// Consume only a matching exact luma prediction. The one-reference frame
     /// contract guarantees its reference pixels stay unchanged until this CU.
     fn predict_inter_cu(&mut self, block: &Block, mv: Mv, reference: &Picture) {
-        let motion = Motion {
-            mv,
-            ref_idx: self.active_ref,
-        };
+        let motion = Motion::uni(mv, self.active_ref);
         let reuse_luma = self.cached_luma.take().is_some_and(|cached| {
             cached.block == *block
                 && cached.motion == motion
@@ -2408,10 +2554,7 @@ impl HevcBackend {
             .current
             .filter(|c| c.of(block, self.active_ref))
             .unwrap_or_else(|| self.predictors(block));
-        let motion = Motion {
-            mv,
-            ref_idx: self.active_ref,
-        };
+        let motion = Motion::uni(mv, self.active_ref);
         if self.still_skipped.take() == Some((block.x, block.y)) {
             // `try_static_skip` wrote the reconstruction (the co-located
             // reference samples); only the syntax remains.
@@ -2445,7 +2588,44 @@ impl HevcBackend {
             self.push_cu(block, CuKind::Skip { merge_idx: 0 }, &[]);
             return;
         }
-        let tus = if self.tools.inter_tu_split {
+        let tus = self.code_inter_residual(block, source, recon);
+        self.record_inter_cu(block, motion, &predictors, &tus);
+    }
+
+    /// A bi-predicted CU (B slices): `motion`'s list 0 half from
+    /// `references[0]`, its list 1 half from `references[1]`.
+    fn encode_bi_cu(
+        &mut self,
+        block: &Block,
+        motion: Motion,
+        source: &Picture,
+        references: [&Picture; 2],
+        recon: &mut Picture,
+    ) {
+        let predictors = self
+            .current
+            .filter(|c| c.of(block, motion.ref_idx))
+            .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
+        predict_bi_cu(
+            &self.dsp,
+            block,
+            motion,
+            references,
+            (&mut self.bi_first, &mut self.inter_pred),
+        );
+        let tus = self.code_inter_residual(block, source, recon);
+        self.record_inter_cu(block, motion, &predictors, &tus);
+    }
+
+    /// Code the residual of an inter CU from its prediction (`inter_pred`)
+    /// and write its reconstruction.
+    fn code_inter_residual(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> TransformUnits {
+        if self.tools.inter_tu_split {
             self.code_inter_tree(block, source, recon)
         } else {
             // The whole CU's prediction is copied once (long rows); its
@@ -2458,8 +2638,7 @@ impl HevcBackend {
                 tus.push(self.code_inter_tu(block, position, source, recon));
             }
             tus
-        };
-        self.record_inter_cu(block, motion, &predictors, &tus);
+        }
     }
 
     /// The transform units of an inter CU coded with no residual (as the
@@ -2492,36 +2671,45 @@ impl HevcBackend {
         debug_assert_eq!(predictors.ref_idx, motion.ref_idx);
         let residual = tus.as_slice().iter().any(TransformUnit::coded);
         let merge_idx = predictors.merge.index_of(motion);
-        let Motion { mv, ref_idx } = motion;
-
         let kind = match merge_idx {
             Some(merge_idx) if !residual => CuKind::Skip { merge_idx },
             Some(merge_idx) => CuKind::Merge { merge_idx },
             None => {
-                let (mvp_idx, pred) = predictors
-                    .amvp
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .min_by(|a, b| mvd_bits(mv, a.1).total_cmp(&mvd_bits(mv, b.1)))
-                    .expect("two AMVP candidates");
-                CuKind::Amvp {
-                    mv,
-                    ref_idx: (self.reference_list.count() > 1).then_some(ref_idx),
-                    pred,
-                    mvp_idx,
-                }
+                let l0 = self.amvp_choice(motion.mv, motion.ref_idx, &predictors.amvp);
+                let l1 = motion.l1.map(|l1| {
+                    let candidates = self.l1_amvp(block, l1.ref_idx);
+                    self.amvp_choice(l1.mv, l1.ref_idx, &candidates)
+                });
+                CuKind::Amvp { l0, l1 }
             }
         };
         let skip = matches!(kind, CuKind::Skip { .. });
         let cell = Cell {
             skip,
-            mv,
-            ref_idx,
+            mv: motion.mv,
+            ref_idx: motion.ref_idx,
+            l1: motion.l1,
             ..Cell::default()
         };
         self.record_cu(block, cell, tus.as_slice());
         self.push_cu(block, kind, tus.as_slice());
+    }
+
+    /// One list's AMVP syntax for `mv` into reference `ref_idx`: the
+    /// candidate of `candidates` with the cheapest difference.
+    fn amvp_choice(&self, mv: Mv, ref_idx: u8, candidates: &[Mv]) -> AmvpList {
+        let (mvp_idx, pred) = candidates
+            .iter()
+            .copied()
+            .enumerate()
+            .min_by(|a, b| mvd_bits(mv, a.1).total_cmp(&mvd_bits(mv, b.1)))
+            .expect("two AMVP candidates");
+        AmvpList {
+            mv,
+            ref_idx: (self.reference_list.count() > 1).then_some(ref_idx),
+            pred,
+            mvp_idx,
+        }
     }
 
     /// Copy the inter prediction of `block` (all planes) into `recon`.
@@ -3233,6 +3421,54 @@ fn predict_cu(
     }
 }
 
+/// Bi-prediction from list 0's first reference at `first_mv` and list 1's
+/// reference `ref_idx` at `mv`.
+fn bi_motion(first_mv: Mv, (mv, ref_idx): (Mv, u8)) -> Motion {
+    Motion {
+        mv: first_mv,
+        ref_idx: 0,
+        l1: Some(ListMotion { mv, ref_idx }),
+    }
+}
+
+/// Default-weight bi-prediction (HEVC eq. 8-251) of all three planes of
+/// `block`: list 0's half from `references[0]` at `motion.mv`, list 1's
+/// from `references[1]`, into `planes` (as [`predict_cu`]); `first` holds
+/// list 0's centred 14-bit samples (reused across CUs).
+fn predict_bi_cu(
+    dsp: &Dsp,
+    block: &Block,
+    motion: Motion,
+    references: [&Picture; 2],
+    (first, planes): (&mut Vec<i16>, &mut [Vec<u8>; 3]),
+) {
+    let l1 = motion.l1.expect("bi-predicted motion");
+    let kernels = dsp.at(nc_common::BitDepth::EIGHT);
+    for (plane, pred) in PlaneIndex::ALL.into_iter().zip(planes) {
+        let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
+        let chroma = plane != PlaneIndex::Y;
+        predict_samples(
+            kernels,
+            references[0].plane(plane),
+            (x, y),
+            (n, n),
+            motion.mv,
+            chroma,
+            first,
+        );
+        let mut dst = PlaneViewMut::new(&mut pred[..n * n], n, n, n).expect("CU prediction");
+        predict_bi_into(
+            kernels,
+            references[1].plane(plane),
+            (x, y),
+            l1.mv,
+            chroma,
+            &first[..n * n],
+            &mut dst,
+        );
+    }
+}
+
 /// The parameter-set contents of a stream for `config` with `params`.
 /// QP steps over which λ (a squared step) doubles.
 const QP_PER_LAMBDA_DOUBLING: f32 = 3.0;
@@ -3798,19 +4034,12 @@ mod early_merge_tests {
         backend.early_merge_lambdas = 0.25;
         assert!(backend.prefer_cached_inter(&block, Mv::ZERO, stats, 4.0));
         let hint = backend.early_merge.unwrap();
-        let on_first = |mv| Motion { mv, ref_idx: 0 };
+        let on_first = |mv| Motion::uni(mv, 0);
         assert!(hint.matches(1, &block, on_first(Mv::ZERO)));
         assert!(!hint.matches(2, &block, on_first(Mv::ZERO)));
         assert!(!hint.matches(1, &Block { x: 16, ..block }, on_first(Mv::ZERO)));
         assert!(!hint.matches(1, &block, on_first(Mv { x: 4, y: 0 })));
-        assert!(!hint.matches(
-            1,
-            &block,
-            Motion {
-                mv: Mv::ZERO,
-                ref_idx: 1
-            }
-        ));
+        assert!(!hint.matches(1, &block, Motion::uni(Mv::ZERO, 1)));
         assert!(!backend.prefer_cached_inter(
             &block,
             Mv::ZERO,

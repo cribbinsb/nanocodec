@@ -30,7 +30,7 @@
 mod cabac;
 mod core;
 mod ctu;
-mod ctx;
+pub(crate) mod ctx;
 mod deblock;
 mod loop_filter;
 mod mc;

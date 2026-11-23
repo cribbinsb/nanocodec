@@ -27,7 +27,7 @@ use nc_encoder::trial_pixels::TrialPixels;
 
 use super::{EarlyMergeHint, HevcBackend, Predictors, plane_rect};
 use crate::cabac::BinSink;
-use crate::contexts::Contexts;
+use crate::contexts::{Contexts, SliceKind};
 use crate::grid::Cell;
 use crate::quant_group::QuantGroup;
 use crate::rate::BitEstimator;
@@ -203,6 +203,16 @@ impl HevcBackend {
 
     /// The estimated bits of `items` (CTU markers cost nothing here),
     /// priced with `contexts`, which they adapt.
+    /// The slice kind CU estimates are written for: B slices as themselves,
+    /// every other slice as a P slice (key-frame CUs have always been
+    /// priced with the P slice's skip and mode flags).
+    fn estimate_slice(&self) -> SliceKind {
+        match self.slice {
+            SliceKind::Bi => SliceKind::Bi,
+            SliceKind::Intra | SliceKind::Predicted => SliceKind::Predicted,
+        }
+    }
+
     pub(super) fn estimated_item_bits(&self, items: &[Item], contexts: &mut Contexts) -> f32 {
         let mut bits = 0.0;
         for item in items {
@@ -227,7 +237,7 @@ impl HevcBackend {
                             inter_depth: self.info.inter_transform_depth,
                             intra_depth: self.info.intra_transform_depth,
                         },
-                        self.info.merge_candidates,
+                        (self.info.merge_candidates, self.estimate_slice()),
                         cu,
                     );
                 }

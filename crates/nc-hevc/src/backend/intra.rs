@@ -165,7 +165,7 @@ impl HevcBackend {
                 + sqrt_lambda * ModeCode::of(mode, mpm).bits()
         };
         let search = match self.slice {
-            SliceKind::Predicted => self.inter_intra,
+            SliceKind::Predicted | SliceKind::Bi => self.inter_intra,
             SliceKind::Intra => self.key_intra,
         };
         if search != InterIntraSearch::Full {
@@ -300,7 +300,7 @@ impl HevcBackend {
     /// Whether P-frame intra CU `block` keeps the DC prediction without a
     /// mode search (`hevc.inter_intra_dc_only`).
     fn inter_intra_dc_only(&self, block: &Block) -> bool {
-        self.slice == SliceKind::Predicted
+        self.slice.is_inter()
             && matches!(self.inter_intra, InterIntraSearch::DcOnly { max_log2, .. } if block.log2_size() <= max_log2)
     }
 
@@ -566,8 +566,8 @@ impl HevcBackend {
         // prediction too: the trials there cost P frames more than the
         // detail they recover (crowd09 QP 42, intra depth 2: P frames
         // +10.9% instructions with trials, +2.0% without).
-        let trials = !dirty_edge
-            && (self.inter_intra == InterIntraSearch::Full || self.slice != SliceKind::Predicted);
+        let trials =
+            !dirty_edge && (self.inter_intra == InterIntraSearch::Full || !self.slice.is_inter());
         let try_quarters = trials && self.tools.intra_nxn && block.log2_size() == LOG2_MIN_CB as u8;
         let try_splits = trials && self.info.intra_transform_depth > 0;
         let costed = try_quarters || try_splits;
