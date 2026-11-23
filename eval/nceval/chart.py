@@ -232,8 +232,11 @@ def chart_families(binary: Path, presets: Path, names: list[str] | None = None,
     # any other requested reference is a preset anchor by name (cbr.preset_anchor),
     # e.g. the independent test's x264-faster
     own_names = {n for n, _ in OURS}
-    built_in_profile = {n for n in wanted if tuned_base(n) in BUILT_IN_ANCHORS and n != tuned_base(n)}
-    extra = list(dict.fromkeys(n for n in [*(n for n, _ in REFERENCES + HARDWARE), *wanted]
+    listed = [*(n for n, _ in REFERENCES + HARDWARE), *wanted]
+    # a reference may itself be a profile of a built-in anchor (openh264-baseline~cabac)
+    built_in_profile = {n for n in listed if tuned_base(n) in BUILT_IN_ANCHORS
+                        and n != tuned_base(n)}
+    extra = list(dict.fromkeys(n for n in listed
                                if n not in BUILT_IN_ANCHORS and n not in own_names
                                and n not in built_in_profile))
     anchors = {f.name: f for f in anchor_families(paths, OPENH264_HARNESS, extra=extra)}

@@ -69,3 +69,11 @@ def test_openh264_two_points(bench, clip):
     assert base[base.index("--complexity") + 1] == "medium"
     assert cabac[cabac.index("--cabac") + 1] == "1"
     assert cabac[cabac.index("--complexity") + 1] == "high"
+
+
+def test_the_charts_build_their_openh264_cabac_reference(tmp_path):
+    from nceval.chart import chart_families
+
+    families = chart_families(Path("/bin/true"), tmp_path, ["openh264-baseline~cabac"])
+    assert [(f.name, f.kind, f.profile) for f in families][1:] == [
+        ("openh264-baseline~cabac", "openh264", "cabac")]
