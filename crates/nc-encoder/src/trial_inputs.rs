@@ -51,19 +51,21 @@ impl TrialInputs {
     /// rejected choice's cost over the chosen one's, at least 1) and
     /// whether it chose the split.
     pub fn new(evidence: &SplitEvidence, margin: f32, planned_split: bool) -> Self {
-        let area = (1u32 << (2 * evidence.log2)) as f32;
+        let log2_area = 2 * u32::from(evidence.log2);
+        let area = (1_u32 << log2_area) as f32;
         let lambda = evidence.lambda.max(f32::MIN_POSITIVE);
-        let node_var = evidence.leaf.n_variance(area as u32) as f32;
+        let node_var = evidence.leaf.n_variance_pow2(log2_area) as f32;
         let mean_energy = (evidence.leaf.sse as f32 - node_var).max(0.0);
         let per_lambda = |energy: f32| log2_steps(1.0 + energy / area / lambda);
         let (quadrant_gain, imbalance) = evidence.quadrants.map_or((0, 0), |quadrants| {
-            let quarter = area as u32 / 4;
-            let vars = quadrants.map(|q| q.n_variance(quarter) as f32);
+            let log2_quarter = log2_area - 2;
+            let quarter = (1_u32 << log2_quarter) as f32;
+            let vars = quadrants.map(|q| q.n_variance_pow2(log2_quarter) as f32);
             let sum: f32 = vars.iter().sum();
             let (low, high) = vars
                 .iter()
                 .fold((f32::MAX, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-            let per_sample = quarter as f32;
+            let per_sample = quarter;
             (
                 INPUT_MAX
                     + QUADRANT_GAIN_SCALE

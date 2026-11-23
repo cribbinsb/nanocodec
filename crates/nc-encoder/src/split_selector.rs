@@ -134,14 +134,16 @@ impl SplitEvidence {
     /// The fitted terms' features (0 where the fit leaves a term out), then
     /// the 32x32 flag and `ln λ`.
     fn features(&self) -> [f32; SELECTOR_FEATURES] {
-        let area = (1u32 << (2 * self.log2)) as f32;
+        let log2_area = 2 * u32::from(self.log2);
+        let area = (1_u32 << log2_area) as f32;
         let per_lambda = |energy: f32| energy / area / self.lambda.max(f32::MIN_POSITIVE);
-        let node_var = self.leaf.n_variance(area as u32) as f32;
+        let node_var = self.leaf.n_variance_pow2(log2_area) as f32;
         let mean = (self.leaf.sse as f32 - node_var).max(0.0);
         let (gain, imbalance) = self.quadrants.map_or((0.0, 0.0), |quadrants| {
-            let quarter = area as u32 / 4;
-            let vars = quadrants.map(|q| q.n_variance(quarter) as f32 / quarter as f32);
-            let sum: f32 = vars.iter().map(|v| v * quarter as f32).sum();
+            let log2_quarter = log2_area - 2;
+            let quarter = (1_u32 << log2_quarter) as f32;
+            let vars = quadrants.map(|q| q.n_variance_pow2(log2_quarter) as f32 / quarter);
+            let sum: f32 = vars.iter().map(|v| v * quarter).sum();
             let (low, high) = vars
                 .iter()
                 .fold((f32::MAX, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
@@ -168,18 +170,20 @@ impl SplitEvidence {
 
     /// `h`: positive favours the split.
     fn shift(&self) -> f32 {
-        let area = (1u32 << (2 * self.log2)) as f32;
+        let log2_area = 2 * u32::from(self.log2);
+        let area = (1_u32 << log2_area) as f32;
         let per_lambda = |energy: f32| energy / area / self.lambda.max(f32::MIN_POSITIVE);
-        let node_var = self.leaf.n_variance(area as u32) as f32;
+        let node_var = self.leaf.n_variance_pow2(log2_area) as f32;
         let mean = (self.leaf.sse as f32 - node_var).max(0.0);
         let mut h = fit::INTERCEPT
             + fit::RESIDUAL * per_lambda(node_var).ln_1p()
             + fit::MEAN * per_lambda(mean).ln_1p()
             + fit::VECTOR_DISTANCE * (self.vector_distance as f32).ln_1p();
         if let Some(quadrants) = self.quadrants {
-            let quarter = area as u32 / 4;
-            let vars = quadrants.map(|q| q.n_variance(quarter) as f32 / quarter as f32);
-            let sum: f32 = vars.iter().map(|v| v * quarter as f32).sum();
+            let log2_quarter = log2_area - 2;
+            let quarter = (1_u32 << log2_quarter) as f32;
+            let vars = quadrants.map(|q| q.n_variance_pow2(log2_quarter) as f32 / quarter);
+            let sum: f32 = vars.iter().map(|v| v * quarter).sum();
             let (low, high) = vars
                 .iter()
                 .fold((f32::MAX, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));

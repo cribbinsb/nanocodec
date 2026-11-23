@@ -95,6 +95,14 @@ impl Variance {
         let sum = i64::from(self.sum);
         self.sse - ((sum * sum) / i64::from(area)) as u32
     }
+
+    /// The same variance when the area is exactly `1 << log2_area` samples.
+    #[must_use]
+    #[inline]
+    pub fn n_variance_pow2(self, log2_area: u32) -> u32 {
+        let sum = i64::from(self.sum);
+        self.sse - ((sum * sum) >> log2_area) as u32
+    }
 }
 
 /// The [`Variance`] of `src - pred` and the prediction's own sums, from one

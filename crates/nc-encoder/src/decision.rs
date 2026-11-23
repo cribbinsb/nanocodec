@@ -2516,7 +2516,13 @@ pub(crate) fn refined_vector<B: CodecBackend>(
 /// `n · variance` of residual statistics over `block`: the sum of squared
 /// residuals minus the squared residual sum over the area.
 pub(crate) fn n_variance<B: CodecBackend>(stats: Variance, block: &Block) -> u64 {
-    u64::from(stats.n_variance(leaf_area::<B>(block) as u32))
+    let log2_width = u32::from(block.log2_width);
+    let log2_height = if B::RECTANGULAR_LEAVES {
+        u32::from(block.log2_height)
+    } else {
+        log2_width
+    };
+    u64::from(stats.n_variance_pow2(log2_width + log2_height))
 }
 
 /// Width and height of leaf `block` of backend `B`: for square-only
