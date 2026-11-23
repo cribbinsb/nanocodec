@@ -1249,3 +1249,40 @@ slope, 24-32 TPE trials) of the slow rungs' effort and decision parameters; spac
   quality -0.5..-0.7 % for +3..+5 % CPU, about zero at k 0.0896.
 - Callgrind against rented cores differed widely: H.264 slower t22 counted -7.4 % and
   measured -1..-4 %; HEVC slower t1 counted +11 % and measured +15.5 % zen5, +5 % Graviton.
+
+## Fine-floor gate (gate8x8, 2026-11-23)
+
+`planner.fine_floor_*` (`crates/nc-encoder/src/fine_floor.rs`, default off,
+preset_identity 387/387 identical) gates the inter floor per superblock: the floor
+`planner.inter_min_log2` holds where `bias + w · [ln(1 + camera motion), static share,
+ln(16x16 SAD / 8x8 SAD), ln(1 + 16x16 SAD per sample / step)] ≥ 0`, else it is one
+level higher, for the planner and the RD partition search.
+
+**Why 8x8 loses on videocall and bodycam** (HEVC slow, `inter_min_log2` 3 alone
+against the preset, 150 f from frame 0, 8 clips, PSNR-YUV BD at fixed QP 27-42 and
+on the CBR ladder; `diag8` scripts, build box):
+
+| clip | class | BD fixed QP | BD CBR | camera motion (samples/frame) | static share |
+|---|---|---|---|---|---|
+| ios indoor slowmotion | videocall | +3.02 % | +3.43 % | 2.30 | 0.44 |
+| android indoor mediummotion lowlight | videocall | +2.70 % | +2.08 % | 13.28 | 0.06 |
+| ios outdoor mediummotion | videocall | +1.54 % | +1.44 % | 6.41 | 0.17 |
+| android indoor fastmotion | videocall | +5.61 % | +4.19 % | 3.87 | 0.37 |
+| bodycam knife_drawn_05 | bodycam | +1.73 % | -0.61 % | 8.43 | 0.40 |
+| bodycam bwc116 360p | bodycam | -5.83 % | -4.31 % | 1.10 | 0.63 |
+| drone roundabout | drone | -9.19 % | -3.59 % | 0.00 | 0.85 |
+| wildtrack cam1 | crowd | -19.05 % | -10.37 % | 0.06 | 0.84 |
+
+- It is not rate control: the losers lose at fixed QP too. There 8x8 raised the rate
+  1.2-12 % for +0.0-0.33 dB luma, with chroma down by up to 0.21 dB; on the winners
+  it cut the rate 1.3-15.8 % with luma up (crowd: -13 % rate, +0.2 dB).
+- The split is the camera: the winners have a fixed camera (motion 0-1.1 samples per
+  frame, static share 0.63-0.85), the losers a moving one (2.3-13.3, 0.06-0.44). As
+  `moving_camera.rs` found for key offsets, a moving camera replaces the picture
+  within a second, so the finer partition's bits are not inherited.
+- A hand gate on camera motion alone (bias 1, camera -1: open below about 1.7
+  samples per frame) kept every winner's gain (crowd -10.37 %, drone -3.59 %, bwc116
+  -3.33 % CBR) and took the losers to +1.84, -0.00, +0.05, +1.55 % (knife +0.04 %).
+- The label dump's per-superblock tool trial (`--label-tool` with `inter_min_log2`
+  3) priced nothing: it keeps the 16x16-floor plan, and the slow context gate never
+  deepens into 8x8 beside 16x16 neighbours.
