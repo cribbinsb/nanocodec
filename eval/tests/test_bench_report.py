@@ -54,10 +54,26 @@ def make_run(tmp_path, families, canary_end=1.0, borrowed=False):
 def test_a_family_with_a_known_saving_reports_it(tmp_path):
     run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
     rows = report.report(run)["series"]["c8a"]
-    assert rows["clips"] == 3
+    assert rows["view_clips"] == rows["common_clips"] == 3
     j = rows["families"]["ours"]["bd"]["j"]
     assert j["mean"] == pytest.approx(-30, abs=0.5) and j["low"] <= j["mean"] <= j["high"]
     assert rows["families"]["ours"]["compliance"]["share_points_over"] == 0
+
+
+def test_a_malformed_curve_costs_only_its_own_family_the_clip(tmp_path):
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "nanocodec-x": 0.3, "ref": 0.1})
+    scores = run / "series" / "c8a" / "scores.jsonl"
+    rows = [json.loads(line) for line in scores.read_text().splitlines()]
+    for r in rows:  # 'ref' on clip a: quality falls as its rate rises
+        if r["id"].startswith("ref|a|"):
+            r["pooled"] = {**r["pooled"], "vmaf_v1": 100 - r["pooled"]["vmaf_v1"]}
+    scores.write_text("\n".join(map(json.dumps, rows)))
+    s = report.report(run)["series"]["c8a"]
+    assert s["view_clips"] == 3 and s["common_clips"] == 2
+    assert s["families"]["ref"]["clips"] == 2 and "a" in s["families"]["ref"]["missing"]
+    assert s["families"]["nanocodec-x"]["clips"] == 3
+    check = s["families"]["ref"]["exclusion_check"]
+    assert check["missing_clips"] == 1 and check["ours_bd_j_on_missing"] < 0
 
 
 def test_a_borrowed_score_is_refused(tmp_path):

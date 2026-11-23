@@ -43,6 +43,10 @@ from nceval.metrics import weighted_yuv  # noqa: E402
 
 #: Section 4: curve rules.
 MIN_POINTS = 4
+#: Section 4: the BD's overlap rule (nceval.bdrate.MIN_OVERLAP_FRACTION).
+MIN_OVERLAP = 0.5
+OURS_PREFIX = "nanocodec-"
+DROP_SUFFIX = "+drop"
 #: Section 8: statistics (a test compares them with the procedure's text, V20).
 BOOTSTRAP_RESAMPLES = 10_000
 INTERVAL = 0.95
@@ -191,40 +195,71 @@ def clip_bd(test: list[dict], zero: list[dict], metric: str) -> float | None:
     return result.bd_rate_percent if result.reliable else None
 
 
-def per_clip_bds(fam: dict[str, dict[str, list[dict]]], family: str, clips: list[str]) -> dict:
-    """{metric: [per-clip log rate ratio]} on `clips`; BD-J is the mean of the three BDs
-    against the default tune."""
-    out: dict[str, list[float]] = {m: [] for m in (*METRICS, "j")}
-    for clip in clips:
-        for metric in METRICS:
-            out[metric].append(math.log1p(clip_bd(fam[family][clip], fam[ZERO_FAMILY[metric]][clip],
-                                                  metric) / 100))
-        default = [clip_bd(fam[family][clip], fam[ZERO_FAMILY["j"]][clip], m) for m in METRICS]
-        out["j"].append(math.log1p(float(np.mean(default)) / 100))
-    return out
+def clip_logs(fam: dict[str, dict[str, list[dict]]], family: str, clip: str) -> dict[str, float]:
+    """The family's per-clip log rate ratios on `clip`: each metric against its matched zero,
+    and BD-J (the mean of the three BDs against the default tune). Raises CurveRefusal when a
+    curve breaks section 4's rules or a BD's overlap is too small."""
+    curve = fam[family].get(clip, [])
+    if len(curve) < MIN_POINTS:
+        raise CurveRefusal(f"{family}: {len(curve)} points")
+    logs = {}
+    for metric in METRICS:
+        bd = clip_bd(curve, fam[ZERO_FAMILY[metric]][clip], metric)
+        if bd is None:
+            raise CurveRefusal(f"{family} {metric}: overlap under {MIN_OVERLAP} of the span")
+        logs[metric] = math.log1p(bd / 100)
+    default = [clip_bd(curve, fam[ZERO_FAMILY["j"]][clip], m) for m in METRICS]
+    if any(bd is None for bd in default):
+        raise CurveRefusal(f"{family}: overlap with the default-tune zero under {MIN_OVERLAP}")
+    logs["j"] = math.log1p(float(np.mean(default)) / 100)
+    return logs
 
 
-def one_clip_set(fam: dict[str, dict[str, list[dict]]]) -> tuple[list[str], dict[str, str]]:
-    """V14: the clips every family has a reliable curve on, for every metric and zero."""
+def clip_table(fam: dict[str, dict[str, list[dict]]]) -> tuple[list[str], dict, dict]:
+    """V14 (BP-3.2): the view's clips, {family: {clip: logs}} for well-formed curves, and
+    {family: {clip: why}} for the rest. A clip leaves the view for every family only when a
+    zero line's curve is malformed there; any other family's malformed curve gives that
+    family "no BD on this clip", counted, and the clip stays for the others."""
     clips = sorted({c for f in fam.values() for c in f})
-    excluded = {}
+    zeros = sorted(set(ZERO_FAMILY.values()))
+    view = []
     for clip in clips:
-        for family, by_clip in fam.items():
-            curve = by_clip.get(clip, [])
-            if len(curve) < MIN_POINTS:
-                excluded[clip] = f"{family}: {len(curve)} points"
-                break
+        try:
+            for zero in zeros:
+                clip_logs(fam, zero, clip)
+            view.append(clip)
+        except CurveRefusal:
+            continue
+    logs: dict[str, dict[str, dict]] = defaultdict(dict)
+    missing: dict[str, dict[str, str]] = defaultdict(dict)
+    for family in fam:
+        for clip in view:
             try:
-                unreliable = any(clip_bd(curve, fam[ZERO_FAMILY[m]][clip], m) is None
-                                 for m in METRICS) or \
-                    any(clip_bd(curve, fam[ZERO_FAMILY["j"]][clip], m) is None for m in METRICS)
+                logs[family][clip] = clip_logs(fam, family, clip)
             except CurveRefusal as why:
-                excluded[clip] = str(why)
-                break
-            if unreliable:
-                excluded[clip] = f"{family}: BD unreliable (overlap)"
-                break
-    return [c for c in clips if c not in excluded], excluded
+                missing[family][clip] = str(why)
+    return view, logs, missing
+
+
+def common_clips(view: list[str], logs: dict, families: list[str]) -> list[str]:
+    """The sensitivity set: clips where every non-drop family is well formed."""
+    return [c for c in view if all(c in logs[f] for f in families if not f.endswith(DROP_SUFFIX))]
+
+
+def exclusion_check(fam, family: str, missing: dict, logs: dict, init_s: float) -> dict:
+    """Whom a family's missing clips favour (BP-3.2): its own rate over target on its missing
+    and kept clips (overshoot marks the hard clips), and our encoders' BD-J there and on all
+    their clips. Ours doing better on those clips means leaving them out favours the family."""
+    gone, kept = sorted(missing), sorted(logs[family])
+    overshoot = lambda clips: float(np.mean([  # noqa: E731
+        compliance(fam[family][c], init_s)["mean_rate_over_target"] for c in clips])) if clips else None
+    ours = [f for f in logs if f.startswith(OURS_PREFIX)]
+    on = lambda clips: float(np.mean([logs[f][c]["j"] for f in ours for c in clips  # noqa: E731
+                                      if c in logs[f]])) if clips and ours else None
+    pct = lambda v: None if v is None else 100 * math.expm1(v)  # noqa: E731
+    return {"missing_clips": len(gone), "rate_over_target_missing": overshoot(gone),
+            "rate_over_target_kept": overshoot(kept), "ours_bd_j_on_missing": pct(on(gone)),
+            "ours_bd_j_on_kept": pct(on(kept))}
 
 
 def mean_interval(logs: list[float], rng: np.random.Generator) -> dict:
@@ -253,19 +288,31 @@ def report(run: Path) -> dict:
     out = {"manifest": manifest, "series": {}}
     for series, points in load_series(run, jobs).items():
         fam = curves(points)
-        clips, excluded = one_clip_set(fam)
-        if not clips:
-            raise ReportRefusal(f"V14: {series}: no clip has a full curve for every family")
+        view, logs, missing = clip_table(fam)
+        if not view:
+            raise ReportRefusal(f"V14: {series}: the zero line has no well-formed curve")
+        common = common_clips(view, logs, sorted(fam))
         rng = np.random.default_rng(BOOTSTRAP_SEED)
         rows = {}
         for family in sorted(fam):
-            bds = per_clip_bds(fam, family, clips)
-            pts = [p for c in clips for p in fam[family][c]]
-            rows[family] = {"bd": {m: mean_interval(v, rng) for m, v in bds.items()},
-                            "speed_mpix_per_cpu_s": speed(fam[family], clips),
-                            "compliance": compliance(pts, init_s) if pts[0]["mode"] == "cbr" else None}
-        out["series"][series] = {"clips": len(clips), "excluded": excluded, "families": rows,
-                                 "zero_line": ZERO_FAMILY}
+            own = sorted(logs[family])
+            if not own:
+                rows[family] = {"clips": 0, "missing": missing[family]}
+                continue
+            mode = fam[family][own[0]][0]["mode"]
+            rows[family] = {
+                "clips": len(own), "missing": missing[family],
+                "bd": {m: mean_interval([logs[family][c][m] for c in own], rng)
+                       for m in (*METRICS, "j")},
+                "bd_j_common_set": mean_interval([logs[family][c]["j"] for c in common], rng)
+                if common else None,
+                "speed_mpix_per_cpu_s": speed(fam[family], own),
+                "compliance": compliance([p for c in own for p in fam[family][c]], init_s)
+                if mode == "cbr" else None,
+                "exclusion_check": exclusion_check(fam, family, missing[family], logs, init_s)
+                if missing[family] and mode == "cbr" else None}
+        out["series"][series] = {"view_clips": len(view), "common_clips": len(common),
+                                 "families": rows, "zero_line": ZERO_FAMILY}
     return out
 
 
@@ -281,11 +328,17 @@ def main() -> int:
         return 1
     (a.out or a.run / "report.json").write_text(json.dumps(result, indent=1) + "\n")
     for series, s in result["series"].items():
-        print(f"{series}: {s['clips']} clips ({len(s['excluded'])} excluded, listed)")
+        print(f"{series}: {s['view_clips']} clips in the view, {s['common_clips']} in the "
+              "common set (sensitivity)")
         for family, row in s["families"].items():
-            j = row["bd"]["j"]
-            print(f"  {family:32s} BD-J {j['mean']:+7.2f} % [{j['low']:+.2f}, {j['high']:+.2f}]"
-                  f"  {row['speed_mpix_per_cpu_s']:7.2f} Mpx/CPU-s")
+            if not row["clips"]:
+                print(f"  {family:32s} no well-formed curve")
+                continue
+            j, c = row["bd"]["j"], row["bd_j_common_set"]
+            common = f"{c['mean']:+7.2f} %" if c else "-"
+            print(f"  {family:32s} {row['clips']:3d} clips  BD-J {j['mean']:+7.2f} % "
+                  f"[{j['low']:+.2f}, {j['high']:+.2f}]  common set {common}  "
+                  f"{row['speed_mpix_per_cpu_s']:7.2f} Mpx/CPU-s")
     return 0
 
 
