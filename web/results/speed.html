@@ -50,12 +50,12 @@ measured on.</p>
       build's on the same streams. Fast only where the demo offers it.</p>
     <div class="wasm"></div>
     <h3 id="wasm-encode">Browser encode against ffmpeg.wasm</h3>
-    <p class="prose">Encode speed of our browser module and of the official single-thread ffmpeg.wasm 0.12.10
+    <p class="prose">Encode speed of our browser module and of the official single-thread ffmpeg.wasm <span class="version">0.12.10</span>
       (x264), on one x86 core in the same session, one 720p clip at one rate: the chart's middle-rung target, a
       peak of twice the target and a one-second buffer, the same on both sides; each encode's achieved rate is in
       the table. Both sides time their encode calls alone (ffmpeg.wasm's own per-call encode times; its module
       start-up is excluded). These are speed figures only: the browser encodes are single-rate encodes of one
-      clip and were not scored, so no quality is shown for them. <strong>ffmpeg.wasm 0.12.10 is FFmpeg 5.1.4
+      clip and were not scored, so no quality is shown for them. <strong>ffmpeg.wasm <span class="version">0.12.10</span> is FFmpeg <span class="version">5.1.4</span>
       built with <code>--disable-asm</code></strong>: the compiler emits WASM SIMD128, but x264's and FFmpeg's
       hand-written SIMD kernels are off, so it is a weak yardstick for what a hand-vectorised port would reach.</p>
     <div class="chart-card">
@@ -69,7 +69,7 @@ measured on.</p>
       and AVM (AV2, a research reference decoder not built for speed). Every reference is timed in process with
       the decode alone: packets already in memory, decoder open, probing and output excluded (our side includes
       building the decoder and scanning the container framing in memory). In the browser, against ffmpeg.wasm
-      0.12.10 (FFmpeg 5.1.4 built with <code>--disable-asm</code>: compiler-generated SIMD128 only; it has no
+      <span class="version">0.12.10</span> (FFmpeg <span class="version">5.1.4</span> built with <code>--disable-asm</code>: compiler-generated SIMD128 only; it has no
       AV1, VVC or AV2 decoder), timing the decode calls alone on both sides. Every decoder runs with one thread,
       though the references are normally run multi-threaded and are faster that way. dav2d is not covered;
       machines without an in-process run are shown as not measured. Streams: ours, and third-party ones (x264,

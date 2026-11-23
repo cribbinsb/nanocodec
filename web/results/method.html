@@ -40,10 +40,10 @@
         charts rendered before 2026-11-23 (release 0.6.0's) it is also the mean of the full curve and its
         lower-rate half, so low rates count twice; charts rendered since use the whole overlap and show the BD
         by rate regime beside it. PSNR-YUV and VMAF v1 alone are shown too; MS-SSIM alone only
-        where the run recorded it. PSNR-YUV weights Y:U:V 6:1:1. VMAF is libvmaf's model <code>vmaf_v1.0.16_3d0h</code> (the model file shipped with libvmaf; versions under Builds and versions), scored on every frame at each clip's own size (no rescaling to 1080p) and averaged
+        where the run recorded it. PSNR-YUV weights Y:U:V 6:1:1. VMAF is libvmaf's model <code>vmaf_v1.0.16_3d0h</code> (the model file of Netflix/vmaf <span class="version">v3.2.1</span>), scored on every frame at each clip's own size (no rescaling to 1080p) and averaged
         over frames. The model is calibrated for a 1080p display, so these values are relative and are not
         comparable with published 1080p-protocol VMAF. Points scored on our PC use VMAFx, a GPU (CUDA) build of
-        libvmaf; points scored on rented machines use libvmaf on the CPU. On 143 stored chart points
+        libvmaf; points scored on rented machines use libvmaf <span class="version">3.2.1</span> on the CPU. On 143 stored chart points
         (240p to 720p, 12 encoders) the two gave identical per-frame VMAF at libvmaf's six printed decimals and
         identical BD-VMAF on 9 encoder pairs; MS-SSIM agreed within 2.1e-5 per frame
         (<a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/results/metric-validation-2026-11-23.md">validation</a>).

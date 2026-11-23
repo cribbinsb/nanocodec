@@ -88,10 +88,11 @@ def check_page(page, url: str, allowed: set[str], problems: list[str], label: st
     page.wait_for_load_state("networkidle")
 
     def scan(state: str) -> None:
-        # Chart axes carry tick values, not results: everything else is checked.
+        # Chart axes carry tick values, not results, and a <span class="version"> names a tool
+        # version (libvmaf 3.2.1), not a figure: everything else is checked.
         text = page.evaluate("""() => {
             const main = document.querySelector('main').cloneNode(true);
-            main.querySelectorAll('svg').forEach((s) => s.remove());
+            main.querySelectorAll('svg, .version').forEach((s) => s.remove());
             document.body.append(main);
             const text = main.innerText;
             main.remove();
