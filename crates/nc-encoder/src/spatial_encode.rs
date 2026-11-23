@@ -30,6 +30,7 @@ use crate::encoder::{
 use crate::feedback::ReferencedFrames;
 use crate::hold::LastCoded;
 use crate::inheritance::Inheritance;
+use crate::neighbour_skip_runs::NeighbourSkipRuns;
 use crate::noise_skip::NoiseMap;
 use crate::params::{LayerParams, PersistParams, RateParams, RefParams, StructureParams};
 use crate::rate_control::{
@@ -272,6 +273,7 @@ fn spatial_layer_state<B: CodecBackend>(
         last_key_index: 0,
         noise_map: NoiseMap::new(),
         noise_skipped_area: 0,
+        neighbour_skip_runs: NeighbourSkipRuns::default(),
         last_quantizer: 0,
     };
     Ok((state, last_visible_recon))
