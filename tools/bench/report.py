@@ -51,8 +51,13 @@ BOOTSTRAP_SEED = 20261123
 ZERO_FAMILY = {"psnr_yuv": "x264-medium~psnr", "ms_ssim": "x264-medium~ssim",
                "vmaf_v1": "x264-medium", "j": "x264-medium"}
 METRICS = ("psnr_yuv", "vmaf_v1", "ms_ssim")
-QUALITY = {"psnr_yuv": lambda p: weighted_yuv(p["psnr_y"], p["psnr_u"], p["psnr_v"]),
-           "vmaf_v1": lambda p: p["vmaf_v1"], "ms_ssim": lambda p: ms_ssim_db(p["ms_ssim"])}
+RAW = {"psnr_yuv": lambda p: weighted_yuv(p["psnr_y"], p["psnr_u"], p["psnr_v"]),
+       "vmaf_v1": lambda p: p["vmaf_v1"], "ms_ssim": lambda p: p["ms_ssim"]}
+#: The quality each BD interpolates: MS-SSIM in dB (`nceval.jreal.BD_TRANSFORMS`).
+QUALITY = {**RAW, "ms_ssim": lambda p: ms_ssim_db(p["ms_ssim"])}
+#: Section 4: a curve is monotone when each metric falls by no more than this between rising
+#: rates; within it, a point that does not improve quality (a quantizer ceiling) is dropped.
+MONOTONE_TOLERANCE = {"psnr_yuv": 0.05, "vmaf_v1": 0.1, "ms_ssim": 0.0005}
 #: V6 (section 10): canary drift limits.
 CANARY_SET, CANARY_ONE = 0.02, 0.04
 BUCKET_S = 1.0
@@ -92,10 +97,12 @@ def load_series(run: Path, jobs: dict[str, dict]) -> dict[str, dict[str, dict]]:
 
 def check_canaries(series: str, records: list[dict]) -> None:
     """V6: the canary set's drift from the start to the middle and end."""
-    times: dict[str, dict[str, float]] = defaultdict(dict)
+    runs: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     for r in records:
-        if "canary" in r:
-            times[r["canary"]][r["id"].split("|", 1)[1]] = r["cpu_s"]
+        if "canary" in r and "cpu_s" in r:
+            runs[r["canary"]][r["id"].split("|", 1)[1]].append(r["cpu_s"])
+    times = {where: {k: float(np.median(v)) for k, v in by_id.items()}
+             for where, by_id in runs.items()}
     if not times:
         raise ReportRefusal(f"V6: {series} has no canary records")
     start = times["start"]
@@ -152,11 +159,35 @@ def curves(points: dict[str, dict]) -> dict[str, dict[str, list[dict]]]:
     return out
 
 
+class CurveRefusal(ValueError):
+    """A curve breaks section 4's rules: its clip leaves the view for every family."""
+
+
+def rd_curve(curve: list[dict], metric: str) -> tuple[list[float], list[float]]:
+    """Rates and qualities by rising rate, section 4's rules applied: a point whose quality
+    does not rise keeps the lower-rate one; a fall beyond MONOTONE_TOLERANCE (in the metric's
+    own units) refuses."""
+    rates, quality, raw = [], [], []
+    for p in curve:
+        value = RAW[metric](p["pooled"])
+        if raw and value <= raw[-1]:
+            if raw[-1] - value > MONOTONE_TOLERANCE[metric]:
+                raise CurveRefusal(f"{p['family']} {metric} falls {raw[-1] - value:.4f} "
+                                   f"as its rate rises")
+            continue
+        rates.append(p["kbps_coded"])
+        quality.append(QUALITY[metric](p["pooled"]))
+        raw.append(value)
+    if len(rates) < MIN_POINTS:
+        raise CurveRefusal(f"{curve[0]['family']} {metric}: {len(rates)} rising points")
+    return rates, quality
+
+
 def clip_bd(test: list[dict], zero: list[dict], metric: str) -> float | None:
-    q = QUALITY[metric]
-    result = bd_rate([p["kbps_coded"] for p in zero], [q(p["pooled"]) for p in zero],
-                     [p["kbps_coded"] for p in test], [q(p["pooled"]) for p in test],
-                     min_points=MIN_POINTS)
+    """BD-rate of `test` against `zero`; None when the overlap is too small (section 4)."""
+    zr, zq = rd_curve(zero, metric)
+    tr, tq = rd_curve(test, metric)
+    result = bd_rate(zr, zq, tr, tq, min_points=MIN_POINTS)
     return result.bd_rate_percent if result.reliable else None
 
 
@@ -183,8 +214,14 @@ def one_clip_set(fam: dict[str, dict[str, list[dict]]]) -> tuple[list[str], dict
             if len(curve) < MIN_POINTS:
                 excluded[clip] = f"{family}: {len(curve)} points"
                 break
-            if any(clip_bd(curve, fam[ZERO_FAMILY[m]][clip], m) is None for m in METRICS) or \
-                    any(clip_bd(curve, fam[ZERO_FAMILY["j"]][clip], m) is None for m in METRICS):
+            try:
+                unreliable = any(clip_bd(curve, fam[ZERO_FAMILY[m]][clip], m) is None
+                                 for m in METRICS) or \
+                    any(clip_bd(curve, fam[ZERO_FAMILY["j"]][clip], m) is None for m in METRICS)
+            except CurveRefusal as why:
+                excluded[clip] = str(why)
+                break
+            if unreliable:
                 excluded[clip] = f"{family}: BD unreliable (overlap)"
                 break
     return [c for c in clips if c not in excluded], excluded

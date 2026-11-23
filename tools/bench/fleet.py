@@ -25,7 +25,6 @@ run loudly: the box's records are still downloaded for the audit.
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import hashlib
 import json
 import random
@@ -159,22 +158,35 @@ def merge(run: Path, series: str) -> None:
                 f.rename(base / "streams" / f.name)
 
 
+def shards(run: Path, series: str, boxes: int) -> list[list[dict]]:
+    """A seeded random shard and order of the jobs per box."""
+    order = json.loads((run / "jobs.json").read_text())
+    random.Random(f"{series}-shards").shuffle(order)
+    return [order[i::boxes] for i in range(boxes)]
+
+
 def run(a) -> None:
-    jobs = json.loads((a.run / "jobs.json").read_text())
-    order = jobs[:]
-    random.Random(f"{a.series}-shards").shuffle(order)
-    shards = [order[i::a.boxes] for i in range(a.boxes)]
-    # one process per box: a Session installs signal handlers, which only a main thread may
-    with concurrent.futures.ProcessPoolExecutor(a.boxes) as pool:
-        futures = [pool.submit(run_box, a.run, a.series, i, shard, a)
-                   for i, shard in enumerate(shards)]
-        failures = [f.exception() for f in futures if f.exception()]
-    for failure in failures:
-        say(f"box failed: {failure!r}")
+    """One `box` subprocess per box (a Session installs signal handlers, which only a main
+    thread may), each with its own log; then the merge."""
+    procs = []
+    for index in range(a.boxes):
+        log = a.run / "series" / a.series / f"box{index}.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        argv = [sys.executable, __file__, "box", str(a.run), "--series", a.series, "--index",
+                str(index), "--type", a.type, "--region", a.region, "--boxes", str(a.boxes),
+                "--budget", str(a.budget), "--lifetime", str(a.lifetime), "--root-gb",
+                str(a.root_gb), "--score-workers", str(a.score_workers),
+                *(["--score-here"] if a.score_here else [])]
+        procs.append((index, log, subprocess.Popen(argv, stdout=open(log, "w"),
+                                                   stderr=subprocess.STDOUT)))
+    failures = [(i, log) for i, log, p in procs if p.wait()]
     merge(a.run, a.series)
+    jobs = sum(len(s) for s in shards(a.run, a.series, a.boxes))
+    for index, log in failures:
+        say(f"box {index} failed: {log.read_text().strip().splitlines()[-1]}")
     if failures:
-        raise SystemExit(f"refused: {len(failures)} boxes failed, e.g. {failures[0]}")
-    say(f"{a.series}: {len(jobs)} jobs on {a.boxes} boxes; records in {a.run / 'series' / a.series}")
+        raise SystemExit(f"refused: {len(failures)} of {a.boxes} boxes failed (logs beside)")
+    say(f"{a.series}: {jobs} jobs on {a.boxes} boxes; records in {a.run / 'series' / a.series}")
 
 
 def main() -> None:
@@ -187,8 +199,20 @@ def main() -> None:
     st.add_argument("--cfg", type=Path, required=True)
     st.add_argument("--clips", type=Path, required=True, help="<name>.yuv.zst per clip")
     st.add_argument("--canaries", type=int, default=6)
-    rn = sub.add_parser("run")
+    for name in ("run", "box"):
+        add_run_args(sub.add_parser(name))
+    a = ap.parse_args()
+    if a.step == "stage":
+        stage(a.run, a.jobs, a.bin, a.cfg, a.clips, a.canaries)
+    elif a.step == "box":
+        run_box(a.run, a.series, a.index, shards(a.run, a.series, a.boxes)[a.index], a)
+    else:
+        run(a)
+
+
+def add_run_args(rn) -> None:
     rn.add_argument("run", type=Path)
+    rn.add_argument("--index", type=int, default=0, help="(box) which shard")
     rn.add_argument("--series", required=True)
     rn.add_argument("--type", required=True)
     rn.add_argument("--region", required=True)
@@ -198,11 +222,6 @@ def main() -> None:
     rn.add_argument("--budget", type=float, default=1.0)
     rn.add_argument("--lifetime", type=int, default=90)
     rn.add_argument("--root-gb", type=int, default=16)
-    a = ap.parse_args()
-    if a.step == "stage":
-        stage(a.run, a.jobs, a.bin, a.cfg, a.clips, a.canaries)
-    else:
-        run(a)
 
 
 if __name__ == "__main__":

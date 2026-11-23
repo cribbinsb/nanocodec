@@ -83,8 +83,10 @@ def test_shared_cbr_constraints(family):
         assert f["--frame-skip"] == ("1" if drop else "0")
         assert f["--threads"] == "1" and f["--intra-period"] == "300"
     elif tool == "kvazaar":
+        # Kvazaar's --bitrate is in bits per second (kvazaar --help), not kbps
+        assert f["--bitrate"] == "600000"
         # --gop 0: no GOP structure, so no B pictures and no reordering; Kvazaar has no lookahead
-        assert f["--gop"] == "0" and f["--period"] == "300" and f["--bitrate"] == "600"
+        assert f["--gop"] == "0" and f["--period"] == "300"
         assert f["--threads"] == "0" and f["--owf"] == "0"
         for flag in ("--no-wpp", "--no-psnr", "--no-info", "--no-open-gop"):
             assert flag in argv

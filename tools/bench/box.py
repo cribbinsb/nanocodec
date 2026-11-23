@@ -13,8 +13,10 @@ The single-run rule: each job's one encode gives both its time and its stream. P
   - V4  the input's SHA-256 equals the job's, when the plan recorded one, and it holds exactly
         the job's frames (V9: libaom's example program codes every frame it is given);
   - V5  the input is on tmpfs and wholly resident (`fincore`) before the encode;
-  - V8  the encoder runs in a cpuset cgroup holding one CPU; a sampler reads every thread's
-        CPU time while it runs and refuses when a second thread did work;
+  - V8  the encoder runs in a cpuset cgroup holding one CPU, checked from its own
+        Cpus_allowed_list while it runs: its threads, however many, share that one CPU. A
+        sampler records how many threads did work (SVT-AV1 at --lp 1 runs several, in turn);
+        the plan stage's unpinned audit (CPU <= 1.02 x wall) is what shows a family is serial;
   - V7  steal on that CPU under MAX_STEAL, wall over CPU time at most MAX_WALL_OVER_CPU,
         no major page fault;
   - V9  exit status 0 and a non-empty stream;
@@ -48,9 +50,12 @@ sys.path.insert(0, str(HERE))
 from nceval.codecs import Codec  # noqa: E402  (shipped beside this file)
 from nceval.streamstrip import strip  # noqa: E402
 
-#: V7 (section 10): steal share of the encode CPU, wall over CPU time.
+#: V7 (section 10): steal share of the encode CPU, wall over CPU time. The wall time includes
+#: the fork, exec and cgroup move, a fixed cost that a short encode cannot hide in 3 %
+#: (0.18 s encodes of 30 frames measured 1.05x), so up to MAX_WALL_SLACK_S of it is allowed.
 MAX_STEAL = 0.005
 MAX_WALL_OVER_CPU = 1.03
+MAX_WALL_SLACK_S = 0.02
 #: V8: a thread "did work" when its CPU time grew by more than this during the encode
 #: (the encoder's own idle helper threads, if any, stay under it).
 THREAD_WORK_S = 0.01
@@ -58,6 +63,9 @@ SAMPLE_S = 0.05
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 CGROUP_NAME = "nanocodec-bench"
 STDERR_KEPT = 2048
+#: Each canary is coded this many times at each point; the report takes the median, so one
+#: noisy short encode does not trip V6 (the pipe-clean's 0.2 s canaries moved 5 % alone).
+CANARY_REPEATS = 3
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 STEAL_FIELD = 7  # /proc/stat cpuN: user nice system idle iowait irq softirq steal
 
@@ -171,10 +179,17 @@ class ThreadSampler(threading.Thread):
     def __init__(self, pid: int) -> None:
         super().__init__(daemon=True)
         self.pid, self.first, self.last = pid, {}, {}
+        self.allowed: set[str] = set()
         self.done = threading.Event()
 
     def run(self) -> None:
         while not self.done.is_set():
+            try:
+                for line in Path(f"/proc/{self.pid}/status").read_text().splitlines():
+                    if line.startswith("Cpus_allowed_list:"):
+                        self.allowed.add(line.split(":", 1)[1].strip())
+            except (FileNotFoundError, ProcessLookupError):
+                pass
             now = thread_times(self.pid)
             for tid, t in now.items():
                 self.first.setdefault(tid, t)
@@ -206,6 +221,7 @@ def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scrat
     return {"cpu_s": cpu_s, "user_s": usage.ru_utime, "sys_s": usage.ru_stime, "wall_s": wall,
             "steal": (ticks1[STEAL_FIELD] - ticks0[STEAL_FIELD]) / max(1, total),
             "major_faults": usage.ru_majflt, "working_threads": sampler.working(),
+            "cpus_allowed": sorted(sampler.allowed),
             "status": status,
             "stderr_head": stderr_path.read_bytes()[:STDERR_KEPT].decode(errors="replace")}
 
@@ -214,12 +230,12 @@ def check_timing(rec: dict) -> None:
     """V7 and V8 on one encode's measurements."""
     if rec["steal"] >= MAX_STEAL:
         raise TimingRefusal(f"V7: steal {rec['steal']:.4f}")
-    if rec["wall_s"] > MAX_WALL_OVER_CPU * rec["cpu_s"]:
+    if rec["wall_s"] > max(MAX_WALL_OVER_CPU * rec["cpu_s"], rec["cpu_s"] + MAX_WALL_SLACK_S):
         raise TimingRefusal(f"V7: wall {rec['wall_s']:.3f} s over CPU {rec['cpu_s']:.3f} s")
     if rec["major_faults"]:
         raise TimingRefusal(f"V7: {rec['major_faults']} major page faults")
-    if rec["working_threads"] > 1:
-        raise TimingRefusal(f"V8: {rec['working_threads']} threads did work")
+    if rec["cpus_allowed"] != [str(rec["cpu"])]:
+        raise Refusal(f"V8: the encoder could run on CPUs {rec['cpus_allowed']}, not CPU {rec['cpu']} alone")
 
 
 def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
@@ -243,7 +259,10 @@ def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
     if job.get("banner") and not re.search(job["banner"], rec["stderr_head"]):
         raise Refusal(f"V21: {job['family']}'s banner lacks /{job['banner']}/")
     if checked:
-        check_timing(rec)
+        try:
+            check_timing(rec)
+        except Refusal as why:
+            raise type(why)(f"{job['id']}: {why}") from None
     rec["sei_bytes_removed"] = strip(stream, codec)
     rec["bytes"], rec["stream_sha256"] = stream.stat().st_size, sha256(stream)
     rec["stream"] = str(stream.relative_to(out))
@@ -266,9 +285,15 @@ def warm_up(jobs: list[dict], cpu: int, group: Path, box: dict, out: Path, log) 
 
 def run_canaries(canaries: list[dict], where: str, cpu: int, group: Path, box: dict,
                  out: Path, log) -> None:
-    """V6: the canary set at one point of the run; the report checks the drift."""
-    for job in canaries:
-        rec = encode_job({**job, "id": f"canary-{where}|{job['id']}"}, cpu, group, box, out)
+    """V6: the canary set at one point of the run; the report checks the drift. A canary
+    whose timing check fails is re-run once, as a job is."""
+    for job in canaries * CANARY_REPEATS:
+        canary = {**job, "id": f"canary-{where}|{job['id']}"}
+        try:
+            rec = encode_job(canary, cpu, group, box, out)
+        except TimingRefusal as why:
+            log.write(json.dumps({"id": canary["id"], "retry": str(why)}) + "\n")
+            rec = encode_job(canary, cpu, group, box, out)
         log.write(json.dumps({**rec, "canary": where}) + "\n")
         log.flush()
 

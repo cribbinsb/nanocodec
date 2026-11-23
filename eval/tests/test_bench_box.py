@@ -10,7 +10,8 @@ sys.path.insert(0, str(REPO / "tools" / "bench"))
 sys.path.insert(0, str(REPO / "eval"))
 import box  # noqa: E402
 
-GOOD = {"steal": 0.0, "wall_s": 1.0, "cpu_s": 0.99, "major_faults": 0, "working_threads": 1}
+GOOD = {"steal": 0.0, "wall_s": 1.0, "cpu_s": 0.99, "major_faults": 0, "working_threads": 3,
+        "cpu": 1, "cpus_allowed": ["1"]}
 
 
 def test_a_clean_encode_passes_the_timing_checks():
@@ -18,9 +19,9 @@ def test_a_clean_encode_passes_the_timing_checks():
 
 
 @pytest.mark.parametrize("change", [{"steal": 0.01}, {"wall_s": 1.2}, {"major_faults": 1},
-                                    {"working_threads": 2}])
+                                    {"cpus_allowed": ["0-1"]}])
 def test_each_timing_check_refuses(change):
-    with pytest.raises(box.TimingRefusal):
+    with pytest.raises(box.Refusal):
         box.check_timing({**GOOD, **change})
 
 

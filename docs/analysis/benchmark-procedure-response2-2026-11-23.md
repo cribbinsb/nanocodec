@@ -47,7 +47,7 @@ from F = 1.0 s, and bits within R x T + F x R + 2 %; record commands with the ex
 | x265 ultrafast / superfast | 90 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % |
 | x265 medium | 40-45 % | 95 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % |
 | SVT-AV1 M8-M13 | 25-40 % | 35-65 % | 80-95 % | 90-100 % | 90-100 % | 93-100 % | 100 % | 100 % |
-| Kvazaar ultrafast-veryfast | 25-30 % | 75 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % |
+| Kvazaar ultrafast-veryfast (**void**: the record gave Kvazaar bits per second as kbps, a target 1000x too low; found by the BP-3.1 pipe-clean run) | - | - | - | - | - | - | - | - |
 | openh264 (3 twins) | 0 % | 5-10 % | 25 % | 45-65 % | 90 % | 100 % | 100 % | 100 % |
 | libvpx rt 7/9 (record = the example's flags) | 0 % | 0 % | 0 % | 15-20 % | 40-45 % | 93 % | 100 % | 100 % |
 | libaom rt 8/10 (record = the example's flags) | 0 % | 0 % | 0 % | 10 % | 35-50 % | 87-100 % | 100 % | 100 % |
@@ -62,7 +62,7 @@ grouped:
 |---|---:|---:|---:|---:|
 | ours, 8 families | 100 % | 100 % | 100 % | 100 % |
 | x264 ultrafast-medium, x265 ultrafast-medium (all tunes) | 100 % | 100 % | 100 % | 100 % |
-| Kvazaar ultrafast-veryfast | 100 % | 100 % | 100 % | 100 % |
+| Kvazaar ultrafast-veryfast (**void**, as above) | - | - | - | - |
 | SVT-AV1 M8-M13 | 90-100 % | 90-100 % | 83-100 % | 93-100 % |
 | openh264 (3 twins) | 55-65 % | 80-95 % | 94-100 % | 100 % |
 | libvpx rt 7/9 (max-q 63) | 65-70 % | 90 % | 94 % | 100 % |

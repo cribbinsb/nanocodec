@@ -561,7 +561,7 @@ review 3 C1; coordinator decision).**
 | V5 | Input on tmpfs and 100 % resident before the encode | box |
 | V6 | CPU model = manifest; canary sets within limits at start, middle and end (geometric mean ±2 %, each encoder ±4 %) | box |
 | V7 | Steal < 0.5 %; wall/CPU <= 1.03; MHz >= 95 % of the canary median; no major page fault | box, per encode |
-| V8 | Single thread: unpinned CPU <= 1.02 x wall per family (plan); no second working thread, sampled during every encode (cpuset cgroup); the harness never on the timing CPU's physical core | plan, box |
+| V8 | Single thread: unpinned CPU <= 1.02 x wall per family (plan); the encoder confined to its one CPU by a cpuset cgroup, checked from its Cpus_allowed_list during every encode (its threads share that CPU; their count is recorded); the harness never on the timing CPU's physical core | plan, box |
 | V9 | Encoder exit 0, stream non-empty, decoded frame count = input frame count for every encoder (no holds, skips or drops); size-changed frames decoded per frame and upscaled by the pinned player model | box, scorer |
 | V10 | Our streams: both standard decoders and ours give identical per-frame MD5s; references: a 2 % sample cross-decoded the same way; stripped and unstripped streams decode identically | scorer |
 | V11 | Our stream determinism: a 2 % random sample of our encodes re-run on a different box codes byte-identical streams, and every machine set's streams of ours equal the c8a run's. Every series scores its own streams | scorer, series |
@@ -969,7 +969,7 @@ Phase now: **interim**; values per phase:
 |---|---|---|---|---|
 | `--preset ultrafast|superfast|veryfast` | Kvazaar's speed presets | its real-time range (coordinator, 2026-11-23: the real-time HEVC reference) | Kvazaar is a real-time HEVC encoder; its fast presets are its live-encoding settings | not yet measured in this procedure |
 | `--gop 0 --period {KEYINT} --no-open-gop` | flat P (no GOP structure), one intra picture per clip | the shared structure | same as all | none |
-| `--bitrate {KBPS}` | Kvazaar's rate control (lambda domain) | the shared rate | Kvazaar has no VBV size, initial level or peak option: judged by the same replay, like openh264 | its buffer cannot be set to the shared bucket: stated |
+| `--bitrate {KBPS}000` | Kvazaar's rate control (lambda domain); its unit is bits per second (kvazaar --help: 'N: Target N bits per second') | the shared rate. Until BP-3.1's pipe-clean run (2026-11-23) the record passed kbps, a target 1000x too low: every Kvazaar CBR point measured before then (response 2's N1 table, 75-100 % valid) undershot by construction and is void | Kvazaar has no VBV size, initial level or peak option: judged by the same replay, like openh264 | its buffer cannot be set to the shared bucket: stated |
 | `--threads 0 --owf 0 --no-wpp --no-psnr --no-info` | no worker threads or frame parallelism; no wavefront substreams (as x265 --no-wpp); no PSNR computed inside the timed run (Kvazaar's --psnr is on by default); no information SEI | one thread, no in-encoder metric pass | same for all: no other encoder computes a metric while timed | none |
 | `--qp {QP}` | Fixed base QP with Kvazaar's own frame/block behaviour | its defaults in CQP | owner rule: every encoder keeps its own frame/block QP behaviour | key offset not measured |
 
