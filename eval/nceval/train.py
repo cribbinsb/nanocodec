@@ -1,8 +1,7 @@
 """Stages 2 and 3 of the three-stage checks: the candidate queue and its parallel checks.
 
     python3 -m nceval.train add --codec av1 --preset fast --param a.b=1 [--param ...] \\
-        --idea SLUG --mechanism subpel-refine --dcpu X86_PCT --dcpu-jetson PCT \\
-        --quick-json QUICK.json
+        --idea SLUG --mechanism subpel-refine --quick-json QUICK.json
     python3 -m nceval.train list [--codec av1] [--all]
     python3 -m nceval.train drop ID [--reason TEXT]
     python3 -m nceval.train run [--codec av1 --preset fast | --target av1:fast ...] \\
@@ -85,7 +84,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .screen import RUNG_PARAMS_FLAG
-from . import checkrun, cloud, interval, jreal, key_shares, levels, levers, levers_ideas, pool
+from . import (checkrun, cloud, decision_cpu, interval, jreal, key_shares, levels, levers,
+               levers_ideas, pool)
+from .cbr import DEFAULT_INTRA_PERIOD
 from .budget import MAX_MINUTES
 from .cloud import RUN_CAP_MINUTES
 from .config import load_paths
@@ -122,6 +123,8 @@ POINT_SECONDS = 18.0
 LONG_POINT_FACTOR = 4
 PACK_MINUTES = 20.0
 AWS_MEASURE = checkrun.REPO / "tools" / "dev" / "aws_measure.py"
+#: Writing one screen's CPU plan (a draw and its job list, no encode; measure_cpu).
+PLAN_LIMIT_MINUTES = 5
 EVAL_DIR = checkrun.REPO / "eval"
 CLASS_GUARD = re.compile(r"^class (\S+) quality")
 
@@ -136,35 +139,18 @@ class Candidate:
     params: dict[str, float]
     idea: str
     mechanism: str
-    #: CPU changes in %: per key share as `150=X,300=Y` (key_shares.parse_dcpu), or
-    #: one number for every share (queued before 2026-11-22, or not measured per share).
-    dcpu_x86: float | str | None
-    dcpu_jetson: float | str | None
+    #: The stage-1 report's parts, with L1's CPU change measured on L1's own encodes
+    #: ("dcpu", None when not measured; nceval.decision_cpu). Entries queued before
+    #: 2026-11-23 carried a CPU measured on other encodes, which is no longer read.
     quick: dict | None
     added: str
     status: str = QUEUED
     note: str = ""
 
-    def dcpu_shares(self) -> dict[int, float | None]:
-        """The combined (x86 and Arm) CPU change at each key share."""
-        shares = key_shares.shares()
-        return key_shares.combine_platforms(key_shares.parse_dcpu(self.dcpu_x86, shares),
-                                            key_shares.parse_dcpu(self.dcpu_jetson, shares),
-                                            checkrun.combined_dcpu)
-
     @property
     def dcpu(self) -> float | None:
-        """The CPU change at the 1/150 share (the 150-frame levels' key fraction)."""
-        return key_shares.short_window_dcpu(self.dcpu_shares())
-
-    def dcpu_text(self) -> str | None:
-        """The per-share CPU change as nceval.screen's --dcpu takes it."""
-        shares = self.dcpu_shares()
-        if all(v is None for v in shares.values()):
-            return None
-        if None in shares.values():
-            raise SystemExit(f"{self.id}: CPU measured at some key shares only: {shares}")
-        return ",".join(f"{p}={v:.4f}" for p, v in shares.items())
+        """Stage 1's CPU change on L1's own encodes (ranks; stage 3 measures its own)."""
+        return (self.quick or {}).get("dcpu")
 
     def stage1_j(self, k: float) -> float:
         """Stage-1 J: L1's CPU-free quality plus k * dCPU (inf when unmeasured)."""
@@ -244,11 +230,11 @@ def add(args: argparse.Namespace) -> Candidate:
                          f"ideas add --name ...` first")
     identity = json.dumps([args.codec, args.preset, sorted(params.items()), args.idea, now()])
     candidate = Candidate(hashlib.sha256(identity.encode()).hexdigest()[:10], args.codec,
-                          args.preset, params, args.idea, args.mechanism, args.dcpu,
-                          args.dcpu_jetson, {part: {k: v for k, v in quick[part].items()
-                                                    if k != "per_clip"}
-                                             for part in ("l1", "probe")}
-                          | {"verdict": quick["verdict"], "rotation": quick["rotation"]}, now())
+                          args.preset, params, args.idea, args.mechanism,
+                          {part: {k: v for k, v in quick[part].items() if k != "per_clip"}
+                           for part in ("l1", "probe")}
+                          | {"verdict": quick["verdict"], "rotation": quick["rotation"],
+                             "dcpu": quick.get("dcpu") if quick.get("cpu") else None}, now())
     append_events([{"event": "add", **asdict(candidate)}])
     print(f"queued {candidate.id}: {args.codec}@{args.preset} "
           f"{' '.join(checkrun.pairs(params))} ({args.mechanism}, idea {args.idea})")
@@ -259,12 +245,10 @@ def describe(candidate: Candidate, k: float) -> str:
     quick = candidate.quick or {}
     l1, probe = quick.get("l1") or {}, quick.get("probe") or {}
     pct = lambda v, unit="%": "n/a" if v is None else f"{v:+.2f}{unit}"
-    # A CPU change per key share is kept as given (`150=X,300=Y`).
-    cpu = lambda v: v if isinstance(v, str) else pct(v)
     worst = max((probe.get("classes") or {}).items(), key=lambda kv: kv[1], default=None)
     return (f"{candidate.id} {candidate.status:12s} {candidate.mechanism:14s} "
             f"{' '.join(checkrun.pairs(candidate.params))}  idea {candidate.idea}; "
-            f"dCPU x86 {cpu(candidate.dcpu_x86)} Jetson {cpu(candidate.dcpu_jetson)}; "
+            f"stage-1 dCPU {pct(candidate.dcpu)} (L1's own encodes); "
             f"L1 J {pct(l1.get('mean'))} [{pct(l1.get('lo'))}, {pct(l1.get('hi'))}] "
             f"n={l1.get('n')}; probe J {pct(probe.get('mean'))} pulse "
             f"{pct(probe.get('pulse'), ' dB')}"
@@ -333,6 +317,9 @@ class Arm:
     directory: Path | None = None
     params: dict[str, float] = field(default_factory=dict)
     diff: str = ""
+    #: Per check, the CPU change measured on that screen's own encodes (measure_cpu;
+    #: decision_cpu.Charge), bundles included.
+    cpu: dict[str, decision_cpu.Charge] = field(default_factory=dict)
 
     @property
     def change(self) -> dict[str, float]:
@@ -340,14 +327,9 @@ class Arm:
 
     @property
     def dcpu(self) -> float | None:
-        """The arm's CPU change: a lone candidate's (measured per idea). A bundle's is
-        not known (its members change one mechanism, so their costs need not add) and
-        is None: L3 judges its quality alone, and the report says to measure its CPU."""
-        return self.members[0].dcpu if len(self.members) == 1 else None
-
-    def dcpu_text(self) -> str | None:
-        """A lone candidate's per-share CPU change (--dcpu), else None (as `dcpu`)."""
-        return self.members[0].dcpu_text() if len(self.members) == 1 else None
+        """The arm's CPU change on L3's own encodes (150 frames, one key)."""
+        charge = self.cpu.get(L3)
+        return None if charge is None else charge.dcpu(DEFAULT_FRAMES, DEFAULT_INTRA_PERIOD)
 
     @property
     def key(self) -> str:
@@ -453,9 +435,38 @@ def screen_command(arm: Arm, base: Base, check: str, json_out: Path,
     # the rung's values are in the --param / --anchor-param lists already
     command += [RUNG_PARAMS_FLAG]
     command += ["--preset", arm.preset] if base.k is None else ["--k", f"{base.k:g}"]
-    if arm.dcpu_text() is not None:
-        command += ["--dcpu", arm.dcpu_text()]
+    if check in arm.cpu:
+        command += ["--cpu-charge", arm.cpu[check].text()]
     return command
+
+
+def measure_cpu(arms: list[Arm], base: Base) -> None:
+    """Every arm's CPU on each of its screens' own encodes (nceval.decision_cpu): each
+    screen writes its plan (`--cpu-plan`, the screen's own job list), aws_cpu_ab times
+    them all at once, and each screen is then given its verified charge."""
+    directory = arms[0].directory.parent / f"cpu-{base.rotation}-{os.getpid()}"
+    directory.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for arm in arms:
+        for check in (FINAL_CHECK, L3):
+            plan = directory / f"{arm.key}-{check}.json"
+            run_logged(screen_command(arm, base, check, directory / "unused.json", local=True)
+                       + ["--cpu-plan", str(plan), "--cpu-decision", cpu_decision(arm, check)],
+                       directory / f"{arm.key}-{check}-plan.log", PLAN_LIMIT_MINUTES)
+            entries += json.loads(plan.read_text())["decisions"]
+    print(f"  CPU of {len(arms)} arm(s) on their screens' own encodes (aws_cpu_ab, "
+          f"{directory})", flush=True)
+    summary = decision_cpu.measure(entries, directory, "train-cpu")
+    for arm in arms:
+        arm.cpu = {check: decision_cpu.load_charge(summary, cpu_decision(arm, check))
+                   for check in (FINAL_CHECK, L3)}
+        print(f"  {arm.label()}: " + "; ".join(
+            f"{c} {decision_cpu.describe(v)}" for c, v in arm.cpu.items()), flush=True)
+
+
+def cpu_decision(arm: Arm, check: str) -> str:
+    """The decision name of one arm's screen in the round's CPU plan."""
+    return f"{arm.key}-{check}"
 
 
 def run_logged(command: list[str], log: Path, limit_minutes: float) -> None:
@@ -536,8 +547,10 @@ def level_clips(base: Base) -> list:
 
 def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
                  workers: int) -> dict[str, dict]:
-    """{arm key: {FINAL_CHECK: result, L3: result, "cost": USD}}: on boxes, the round's
-    screens packed (`pack`) and every box at once; here, two screens at a time."""
+    """{arm key: {FINAL_CHECK: result, L3: result, "cost": USD}}: every arm's CPU on its
+    screens' own encodes first (measure_cpu), then on boxes the round's screens packed
+    (`pack`) and every box at once; here, two screens at a time."""
+    measure_cpu(arms, base)
     if not cloud:
         jobs = [(arm, check) for arm in arms for check in (FINAL_CHECK, L3)]
 
@@ -660,8 +673,13 @@ def level_of(result: dict) -> dict:
     return result["levels"][pool.FINAL]
 
 
-def clip_js(result: dict, dcpu: float | None, k: float) -> dict[str, tuple[str, float]]:
-    rows = result["stages"][-1]["per_clip"]
+def clip_js(result: dict, cpu: decision_cpu.Charge | None, k: float
+            ) -> dict[str, tuple[str, float]]:
+    """Per clip (class, J + k dCPU) of a screen's last stage, at that stage's own CPU."""
+    stage = result["stages"][-1]
+    rows = stage["per_clip"]
+    dcpu = None if cpu is None else cpu.dcpu(
+        stage["frames"], stage.get("key_period") or DEFAULT_INTRA_PERIOD)
     out = {}
     for name, row in rows.items():
         j = interval.clip_j(row, dcpu, k)
@@ -709,10 +727,11 @@ def blame(members: list[Candidate], dimensions: list[str], k: float) -> tuple[Ca
     return None, f"no member stands out on {', '.join(dimensions)}"
 
 
-def marginal(full: dict, loo: dict, check: str, k: float, dcpu_full, dcpu_loo) -> dict:
-    """The left-out member's contribution in context: per-clip J of the full bundle
-    minus the leave-one-out bundle's, on the clips both scored, with its interval."""
-    a, b = clip_js(full[check], dcpu_full, k), clip_js(loo[check], dcpu_loo, k)
+def marginal(full: dict, loo: dict, check: str, k: float, cpu_full, cpu_loo) -> dict:
+    """The left-out member's contribution in context: per-clip J (each bundle at its
+    own CPU) of the full bundle minus the leave-one-out bundle's, on the clips both
+    scored, with its interval."""
+    a, b = clip_js(full[check], cpu_full, k), clip_js(loo[check], cpu_loo, k)
     rows = {n: {"class": a[n][0], "quality": a[n][1] - b[n][1],
                 "quality_low": a[n][1] - b[n][1]} for n in sorted(set(a) & set(b))}
     return interval.interval(rows, None, 0.0)
@@ -750,12 +769,8 @@ def commit_block(arm: Arm, entry: dict, base: Base, k: float, deferred: list) ->
         lines.append(f"- {member.idea} ({member.mechanism}): "
                      f"{' '.join(checkrun.pairs(member.params))}; stage 1: "
                      + describe(member, k).split("; ", 2)[-1])
-    if len(arm.members) == 1:
-        lines.append(f"- dCPU: {arm.dcpu if arm.dcpu is not None else 'n/a'} % (measured per idea)")
-    else:
-        lines.append("- dCPU: NOT MEASURED for the bundle (judged on quality; members alone: "
-                     + ", ".join(f"{m.id} {m.dcpu if m.dcpu is not None else 'n/a'} %"
-                                 for m in arm.members) + "): measure it before landing")
+    lines += [f"- dCPU {check} (its own encodes): {decision_cpu.describe(arm.cpu.get(check))}"
+              for check in (L3, FINAL_CHECK)]
     lines.append("- " + summary_line(entry))
     lines += [f"- deferred: {c.id} {c.idea}: {why}" for c, why in deferred]
     lines.append("- streams change: <preset_identity listing>")
@@ -825,9 +840,8 @@ def judge_cloud(members: list[Candidate], arms: list[Arm], measured: dict, base:
     worse = []
     for member in members:
         loo = by_out[member.id]
-        # Quality marginals: a bundle's CPU is not measured (Arm.dcpu), so neither arm's
-        # CPU enters (a lone leave-one-out arm's would bias the difference).
-        effects = {check: marginal(measured[full.key], measured[loo.key], check, k, None, None)
+        effects = {check: marginal(measured[full.key], measured[loo.key], check, k,
+                                   full.cpu.get(check), loo.cpu.get(check))
                    for check in (L3, FINAL_CHECK)}
         print(f"  marginal {member.id} ({member.idea}): " + "; ".join(
             f"{c} {interval.describe(s)}" for c, s in effects.items()), flush=True)
@@ -1056,9 +1070,6 @@ def main(argv: list[str] | None = None) -> None:
                    help="what it changes (subpel-refine, static-skip, partition, rate-control, "
                         "intra-search, loop-filter, mv-prediction, analysis, ...): candidates "
                         "sharing a tag are checked together, others independently")
-    a.add_argument("--dcpu", help="x86 CPU change in %% at each key share, 150=X,300=Y "
-                   "(aws_cpu_ab.py --key-shares; one number: every share)")
-    a.add_argument("--dcpu-jetson", help="Arm CPU change in %% at each key share, as --dcpu")
     a.add_argument("--quick-json", required=True, help="the candidate's nceval.quick --json")
     a.add_argument("--force", action="store_true", help="queue a stage-1 KILL anyway")
     a.set_defaults(run=add)

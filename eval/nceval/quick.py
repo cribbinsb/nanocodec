@@ -1,7 +1,7 @@
 """Stage 1 of the three-stage checks: the quick screen of one idea (KILL or CONTINUE).
 
     python3 -m nceval.quick --codec av1 --preset fast --param a.b=1 [--param ...] \\
-        [--base-param a.b=1 ...] [--dcpu 150=X86_PCT,300=X86_PCT] [--dcpu-jetson 150=PCT,300=PCT]
+        [--base-param a.b=1 ...] [--cpu-plan PLAN | --cpu-summary SUMMARY]
         [--key-shares 150,300] [--binary BIN] [--json OUT]
 
 Anchor: the preset as it is on the head build (tools/dev/binary_for.sh HEAD,
@@ -22,8 +22,15 @@ run side by side, each on its own share of the workers:
          on the anchor's points at the same rungs (jreal.point_quality); the
          periodic-key pulse is the share's keys' (jreal.compare_clip).
 
+CPU (nceval.decision_cpu): `--cpu-plan PLAN` writes the declared subset of
+this screen's own candidate encodes (L1's and each probe share's: same clips,
+start frames, rates, frames and key period) and exits;
+`tools/dev/aws_cpu_ab.py --decision-plan PLAN` times them on rented cores;
+`--cpu-summary SUMMARY` charges L1 and each probe share the CPU of its own
+encodes, on the plan's draw (a summary of other encodes is refused).
+
 Verdict (it ranks and kills; it never adopts): KILL when L1 is confidently
-worse (nceval.interval's L1 stop, at the 1/150 share's CPU), or at any key share
+worse (nceval.interval's L1 stop, at L1's own CPU), or at any key share
 the probe's interval is above
 +STOP_LOWER_PCT, its class-balanced pulse is over the final check's pulse
 guard, one clip pulses over PROBE_PULSE_WORST_DB, or one probe class loses
@@ -48,8 +55,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import checkrun, cloud, interval, jreal, key_shares, levels, levers, pool
-from .cbr import Family
+from . import checkrun, cloud, decision_cpu, interval, jreal, key_shares, levels, levers, pool
+from .cbr import DEFAULT_INTRA_PERIOD, Bench, Family, Point
 from .clips import Clip
 from .config import load_paths
 from .gatepolicy import EVALUATION_GATE, GatePolicy
@@ -58,6 +65,9 @@ from .realuse import DEFAULT_FRAMES, DEFAULT_WORKERS, Runner
 #: The two lowest ladder rungs: the low-rate region we target, where a periodic key's
 #: budget is tightest (the same rungs as the periodic-key passes, realuse.PERIODIC_RUNGS).
 PROBE_RUNGS = (0, 1)
+PROBE_LADDER = checkrun.rungs(PROBE_RUNGS)
+#: The screen's decision name in its CPU plan and aws_cpu_ab summary.
+CPU_DECISION = "quick"
 PROBE_CLIPS = 6
 PROBE_CLASSES = ("static", "lowlight", "bodycam", "drone", "videocall")
 #: Loose kill thresholds (stage 1 ranks; the bundle's L3 and final check decide):
@@ -93,8 +103,7 @@ def probe_rows(runner: Runner, anchor: Family, test: Family, clips: list[Clip],
                share: key_shares.KeyShare) -> dict:
     """Per clip {"class", "quality" (= "quality_low"), "pulse"} of the probe at `share`."""
     curves = runner.measure(f"probe (key share {share.label})", [anchor, test], clips,
-                            share.window, key_frames=share.period,
-                            ladder=checkrun.rungs(PROBE_RUNGS))
+                            share.window, key_frames=share.period, ladder=PROBE_LADDER)
     refused = {e.split("@")[0] for e in runner.refused.get(test.name, ())}
     rows = {}
     for clip in clips:
@@ -185,25 +194,79 @@ def probe_reasons(probe: dict) -> list[str]:
     return reasons
 
 
-def quick(args: argparse.Namespace) -> dict:
-    paths = load_paths()
+def l1_args(draw: pool.Draw, cpu: decision_cpu.Charge | None, k: float) -> argparse.Namespace:
+    """L1 as nceval.levels runs it for this screen (and its CPU plan lists it)."""
+    return argparse.Namespace(frames=str(DEFAULT_FRAMES), rotation=draw.key, max_level=1,
+                              levels=(pool.QUICK,), cpu=cpu, dcpu=None, k=k,
+                              all_stages=False, final_estimator=levels.SINGLE,
+                              final_frames=None)
+
+
+def quality_jobs(runner: Runner, test: Family, draw: pool.Draw,
+                 shares: list[key_shares.KeyShare]) -> list[tuple[Bench, Point]]:
+    """The candidate's encodes of this screen: L1's (levels.quality_jobs) and each probe
+    share's (probe_rows' own measurement)."""
+    jobs = levels.quality_jobs(runner, test, draw, (pool.QUICK,), l1_args(draw, None, 0.0))
+    for share in shares:
+        jobs += runner.points([test], probe_clips(draw, share.window), share.window, None,
+                              key_frames=share.period, ladder=PROBE_LADDER)
+    return jobs
+
+
+def setting(args: argparse.Namespace) -> tuple[Path, dict, dict, Family, Family]:
+    """(binary, base values, change, anchor, candidate) of the idea screened."""
     binary = Path(args.binary).resolve() if args.binary else checkrun.landed_binary()
     presets = checkrun.presets_beside(binary)
     base = {**checkrun.preset_params(presets, args.codec, args.preset),
             **levers.pairs_to_dict(args.base_param)}
     change = levers.pairs_to_dict(args.param)
     checkrun.check_known(binary, args.codec, {**levers.pairs_to_dict(args.base_param), **change})
+    anchor, test = checkrun.families(args.codec, binary, base, {**base, **change})
+    return binary, base, change, anchor, test
+
+
+def cpu_plan_entry(args: argparse.Namespace) -> dict:
+    """This screen's CPU plan (nceval.decision_cpu) on its draw."""
+    paths = load_paths()
+    _, _, _, anchor, test = setting(args)
+    draw = pool.draw(pool.load_pool(paths, levels.usable), pool.rotation_key(args.rotation),
+                     DEFAULT_FRAMES)
+    runner = Runner(paths, GatePolicy(EVALUATION_GATE.value), 1, True)
+    jobs = quality_jobs(runner, test, draw, key_shares.parse_periods(args.key_shares))
+    return decision_cpu.plan_entry(CPU_DECISION, args.codec, args.preset, draw.key, jobs,
+                                   anchor, test, decision_cpu.build_of(anchor.tool),
+                                   decision_cpu.build_of(test.tool))
+
+
+def resolve_cpu(args: argparse.Namespace) -> decision_cpu.Charge | None:
+    """The verified CPU charge (--cpu-summary, or --cpu-charge on a box), else None;
+    --cpu-plan writes the plan and exits. Sets args.rotation to the plan's draw."""
+    if args.cpu_summary:
+        found = decision_cpu.load_charge(Path(args.cpu_summary), CPU_DECISION)
+        rotation = decision_cpu.plan_rotation(Path(args.cpu_summary), CPU_DECISION)
+        if args.rotation and args.rotation != rotation:
+            raise decision_cpu.CpuMismatch(f"--rotation {args.rotation}: the CPU was measured "
+                                           f"on draw {rotation}")
+        args.rotation = rotation
+    elif args.cpu_charge:
+        found = decision_cpu.parse(args.cpu_charge)
+    else:
+        if args.cpu_plan:
+            decision_cpu.write_plan(Path(args.cpu_plan), [cpu_plan_entry(args)])
+            sys.exit(0)
+        return None
+    return decision_cpu.verify(found, cpu_plan_entry(args)["digest"], "nceval.quick")
+
+
+def quick(args: argparse.Namespace) -> dict:
+    paths = load_paths()
+    binary, base, change, anchor, test = setting(args)
     k, k_source = checkrun.preset_k(args.codec, args.preset, args.k)
     shares = key_shares.parse_periods(args.key_shares)
-    dcpu_shares = key_shares.combine_platforms(key_shares.parse_dcpu(args.dcpu, shares),
-                                               key_shares.parse_dcpu(args.dcpu_jetson, shares),
-                                               checkrun.combined_dcpu)
-    for text in (args.dcpu, args.dcpu_jetson):
-        warning = key_shares.uniform_dcpu_warning(text)
-        if warning:
-            print(warning, flush=True)
-    dcpu = key_shares.short_window_dcpu(dcpu_shares)
-    anchor, test = checkrun.families(args.codec, binary, base, {**base, **change})
+    cpu = args.cpu
+    dcpu = None if cpu is None else cpu.dcpu(DEFAULT_FRAMES, DEFAULT_INTRA_PERIOD)
+    dcpu_shares = {s.period: None if cpu is None else cpu.dcpu(s.window, s.period)
+                   for s in shares}
     draw = pool.draw(pool.load_pool(paths, levels.usable), pool.rotation_key(args.rotation),
                      DEFAULT_FRAMES)
     probes = {s.period: probe_clips(draw, s.window) for s in shares}
@@ -214,10 +277,9 @@ def quick(args: argparse.Namespace) -> dict:
     l1_cost = checkrun.price(runners[0], anchor, test, l1_clips, DEFAULT_FRAMES,
                              test_ladder=checkrun.single_rung(l1_clips))
     probe_costs = {s.period: checkrun.price(runners[1], anchor, test, probes[s.period],
-                                            s.window, checkrun.rungs(PROBE_RUNGS),
+                                            s.window, PROBE_LADDER,
                                             key_frames=s.period) for s in shares}
-    dcpu_text = ", ".join(f"1/{p} {'n/a' if v is None else f'{v:+.2f}%'}"
-                          for p, v in dcpu_shares.items())
+    dcpu_text = decision_cpu.describe(cpu)
     print(f"quick {args.codec}@{args.preset} {' '.join(checkrun.pairs(change))} (k {k:.4g}, "
           f"dCPU {dcpu_text}), draw {draw.key}, build {binary}:\n"
           f"  k     {k_source}\n"
@@ -231,10 +293,7 @@ def quick(args: argparse.Namespace) -> dict:
           f"{checkrun.minutes(l1_cost[0] + sum(c[0] for c in probe_costs.values())):.1f}"
           f" min wall expected; abort after {DEADLINE_MINUTES:g} min",
           flush=True)
-    screen_args = argparse.Namespace(frames=str(DEFAULT_FRAMES), rotation=draw.key,
-                                     max_level=1, levels=(pool.QUICK,), dcpu=dcpu, k=k,
-                                     all_stages=False, final_estimator=levels.SINGLE,
-                                     final_frames=None)
+    screen_args = l1_args(draw, cpu, k)
     started = time.monotonic()
     with checkrun.Deadline("nceval.quick", DEADLINE_MINUTES), ThreadPoolExecutor(2) as threads:
         l1_job = threads.submit(levels.run, runners[0], (anchor, test), paths, screen_args)
@@ -257,8 +316,8 @@ def quick(args: argparse.Namespace) -> dict:
     report = {"status": "done", "stage": "quick", "verdict": decision, "reasons": reasons,
               "codec": args.codec, "preset": args.preset, "params": change,
               "binary": str(binary), "rotation": draw.key, "k": k, "k_source": k_source,
-              "dcpu": dcpu, "dcpu_shares": dcpu_shares,
-              "dcpu_x86": args.dcpu, "dcpu_jetson": args.dcpu_jetson, "l1": l1,
+              "dcpu": dcpu, "dcpu_shares": dcpu_shares, "cpu": decision_cpu.record(cpu),
+              "l1": l1,
               "probe": probe_stats, "wall_seconds": round(wall),
               "screen": {"mode": "real", "codec": args.codec, "binary": str(binary),
                          "params": checkrun.pairs({**base, **change}),
@@ -310,10 +369,8 @@ def probe_ledger_row(report: dict, common: dict, period, probe: dict, source: st
         **common, rate="cbr", level=f"quick-probe-1/{period}", draw=report["rotation"],
         n=probe["n"], frames=probe["frames"], j=probe["quality"],
         lo=unshift(probe["lo"]), hi=unshift(probe["hi"]),
-        guards=report["reasons"], x86_pct=report["dcpu_x86"], jetson_pct=report["dcpu_jetson"],
-        x86_how="--dcpu given to nceval.quick" if report["dcpu_x86"] is not None else None,
-        jetson_how="--dcpu-jetson given to nceval.quick"
-        if report["dcpu_jetson"] is not None else None,
+        guards=report["reasons"], x86_pct=probe["dcpu"],
+        x86_how=decision_cpu.LEDGER_HOW if probe["dcpu"] is not None else None,
         k=report["k"], verdict=report["verdict"], source=source, kind="live")
 
 
@@ -326,9 +383,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--base-param", action="append", default=[],
                    help="name=value on both sides (a base not yet a default, e.g. a release "
                    "candidate's rate settings): the change is judged on top of it")
-    p.add_argument("--dcpu", help="x86 CPU change in %% at each key share, 150=X,300=Y "
-                   "(aws_cpu_ab.py --key-shares; one number: every share, warned)")
-    p.add_argument("--dcpu-jetson", help="Arm CPU change in %% at each key share, as --dcpu")
+    p.add_argument("--cpu-plan", help="write this screen's CPU plan (its own encodes' "
+                   "declared subset, nceval.decision_cpu) here and exit")
+    p.add_argument("--cpu-summary", help="tools/dev/aws_cpu_ab.py --decision-plan's summary of "
+                   "this screen's plan: L1 and each probe share charged k * dCPU of their own "
+                   "encodes (refused if measured on others); the screen runs on its draw")
+    p.add_argument("--cpu-charge", help=argparse.SUPPRESS)  # a verified --cpu-summary, boxed
     p.add_argument("--key-shares", help="key periods in frames (default 150,300; "
                    "nceval.key_shares, which must include both)")
     p.add_argument("--k", type=float, help="CPU charge (default: the rung's front slope, "
@@ -342,10 +402,18 @@ def main(argv: list[str] | None = None) -> None:
                    help="measure here (default: a warm rented box, nceval.cloud)")
     args = p.parse_args(argv)
     cloud.check_fresh()
+    if not args.binary:  # the plan, the check and the box measure this one build
+        args.binary = str(checkrun.landed_binary())
+    args.cpu = resolve_cpu(args)
+    if args.cpu is not None:
+        print(f"dCPU per group: {decision_cpu.describe(args.cpu)}", flush=True)
     if not cloud.runs_here(args.local):
         forwarded = list(argv if argv is not None else sys.argv[1:])
-        if not args.binary:  # the box has no build cache: name the build it measures
-            forwarded += ["--binary", str(checkrun.landed_binary())]
+        if "--binary" not in forwarded:
+            forwarded += ["--binary", args.binary]
+        if args.cpu is not None:
+            forwarded = [*decision_cpu.without_local_cpu(forwarded), "--cpu-charge",
+                         args.cpu.text(), "--rotation", args.rotation]
         cloud.offload("nceval.quick", forwarded, args.json, cloud.default_json("quick"))
     try:
         report = quick(args)

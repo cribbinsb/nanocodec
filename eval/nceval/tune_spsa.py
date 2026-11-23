@@ -16,8 +16,9 @@ fishtest tunes and adopts differently, and so does this module:
   of the OTHER half of the pool that no iteration used, in rounds, until the sequential test
   decides (adopt: it gains `--delta` or more; reject: it gains nothing) or the rounds run
   out (undecided: not adopted). Its CPU is then measured on rented cores
-  (tools/dev/aws_cpu_ab.py, `tune_pool.box_cpu`: Graviton 3 and 4 and Zen 5) and the
-  verdict is restated with it.
+  (tools/dev/aws_cpu_ab.py: Graviton 3 and 4 and Zen 5) on the SPRT's own encodes (the
+  rounds' samples, both shares; nceval.decision_cpu) and the verdict is restated with
+  it, each sample at its own share's CPU.
 
 Samples. A sample is one clip, one key share (nceval.key_shares: 1 key in 150 frames, 600
 frames from its start; 1 in 300, 900 frames) and one start (0, then every window length
@@ -45,19 +46,21 @@ import random
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from . import cloud, front_k, key_shares, levels, pool, realuse, spsa
+from . import cloud, decision_cpu, front_k, key_shares, levels, pool, realuse, spsa
 from .clips import Clip
 from .codecs import Codec
 from .config import load_paths
 from .encoders.nanocodec import preset_values
 from .gatepolicy import EVALUATION_GATE, file_sha256
-from .singlepoint import assign_rungs, balanced_j, single_points
+from .singlepoint import assign_rungs, balanced_j, rung_ladder, single_points
 from .tune import REPO_ROOT, TUNING_DIR, specs_of
 
 STATE_SUFFIX = ".spsa.json"
+#: SPRT round r's rung assignment offset (assign_rungs), apart from the iterations'.
+SPRT_OFFSET = 1000
 STEER, TEST = "steer", "test"
 #: Iterations per cloud slice (each slice is one warm-box job, its state up and back).
 SLICE_ITERATIONS = 3
@@ -198,11 +201,7 @@ class Measurer:
         with ThreadPoolExecutor(1) as background:
             cost = background.submit(self.cpu, values)
             rows = {}
-            for share in key_shares.shares():
-                chosen = [s for s in samples if s.period == share.period]
-                if not chosen:
-                    continue
-                clips = [replace(self.clips[s.clip], start_frame=s.start) for s in chosen]
+            for share, chosen, clips in share_clips(self.clips, samples):
                 found = single_points(self.runner, anchor, test, clips,
                                       assign_rungs(clips, offset), share.window,
                                       key_frames=share.period)
@@ -218,6 +217,29 @@ class Measurer:
             out[key] = {"j": row["quality"], "cpu": cpu, "class": row["class"],
                         "score": row["quality"] + self.k * 100 * (cpu - 1)}
         return out
+
+
+def share_clips(clips: dict[str, Clip], samples: list[Sample]
+                ) -> list[tuple[key_shares.KeyShare, list[Sample], list[Clip]]]:
+    """Per key share, its samples and their clips from their start frames, as `scores`
+    codes them."""
+    out = []
+    for share in key_shares.shares():
+        chosen = [s for s in samples if s.period == share.period]
+        if chosen:
+            out.append((share, chosen,
+                        [replace(clips[s.clip], start_frame=s.start) for s in chosen]))
+    return out
+
+
+def sample_jobs(runner: realuse.Runner, test, clips: dict[str, Clip], samples: list[Sample],
+                offset: int) -> list:
+    """The candidate's encodes of one draw (`scores`' single points), for its CPU plan."""
+    jobs = []
+    for share, _, chosen in share_clips(clips, samples):
+        jobs += runner.points([test], chosen, share.window, None, key_frames=share.period,
+                              ladder=rung_ladder(assign_rungs(chosen, offset)))
+    return jobs
 
 
 def mean_score(rows: dict[str, dict]) -> float:
@@ -244,11 +266,12 @@ def gains_of(state: dict) -> spsa.Gains:
 
 
 def create(args: argparse.Namespace) -> dict:
-    from .tune_pool import binary_commit, read_space
+    from .tune_pool import read_space
+    from .buildinfo import clean_commit
     from . import levels as levels_module
     codec = Codec(args.codec)
     binary, commit = levels_module.build(args.binary, load_paths(), "tune")
-    commit = commit or binary_commit(binary)
+    commit = commit or clean_commit(binary)
     specs = specs_of(binary, codec)
     presets = binary.parent / "presets"
     presets = presets if presets.is_dir() else REPO_ROOT / "crates/nc-encoder/presets"
@@ -326,12 +349,15 @@ def run_sprt(state: dict, args: argparse.Namespace) -> dict:
         samples = round_samples(state, r, measurer.clips, args.per_round)
         if not samples:
             break
-        rows = measurer.scores(values, samples, 1000 + r)
-        scores = [row["score"] for row in rows.values()]
+        rows = measurer.scores(values, samples, SPRT_OFFSET + r)
+        keys = sorted(rows)
+        scores = [rows[key]["score"] for key in keys]
         sprt.add(scores)
-        test["rounds"].append({"samples": sorted(rows), "scores": scores,
-                               "j": [row["j"] for row in rows.values()],
-                               "cpu": [row["cpu"] for row in rows.values()]})
+        # each list in the samples' order (box_cpu_verdict restates each at its share)
+        test["rounds"].append({"samples": keys, "scores": scores, "aligned": True,
+                               "drawn": [asdict(s) for s in samples],
+                               "j": [rows[key]["j"] for key in keys],
+                               "cpu": [rows[key]["cpu"] for key in keys]})
         test["summary"] = sprt.summary()
         save_state(state)
         print(f"sprt round {r}: {len(scores)} samples; {describe(sprt.summary())}", flush=True)
@@ -348,23 +374,37 @@ def describe(summary: dict) -> str:
 
 
 def box_cpu_verdict(state: dict) -> dict:
-    """The SPRT's candidate on rented cores (tune_pool.box_cpu), and its scores restated
-    with that CPU in place of callgrind's."""
-    from .tune_pool import box_cpu, combined_dcpu
+    """The SPRT's candidate timed on rented cores on the SPRT's own encodes (every
+    round's samples; nceval.decision_cpu), and its scores restated with that CPU, each
+    sample at its own share's, in place of callgrind's."""
+    from .tune_pool import family, settings_label
     test = state["sprt"]
-    changed = {n: v for n, v in test["candidate"].items() if state["preset_values"].get(n) != v}
-    measured = box_cpu(state["commit"], Codec(state["codec"]), state["preset"],
-                       state["preset_values"], {"c": {**state["preset_values"], **changed}})
-    by_cpu = measured.get("c")
-    if not by_cpu:
-        return {"measured": None}
+    if not all(r.get("aligned") for r in test["rounds"]):
+        raise SystemExit("rounds recorded before 2026-11-23 do not keep each sample's J "
+                         "beside its share: run a new SPRT")
+    codec, binary = Codec(state["codec"]), Path(state["binary"])
+    anchor = family(codec, binary, state["preset_values"], f"nanocodec-{codec.value}")
+    candidate = family(codec, binary, test["candidate"],
+                       f"nanocodec-{codec.value}@{settings_label(test['candidate'])}")
+    runner = realuse.Runner(load_paths(), EVALUATION_GATE, 1, over_budget=True)
+    clips = pool_clips()
+    jobs = [job for r, done in enumerate(test["rounds"])
+            for job in sample_jobs(runner, candidate, clips,
+                                   [Sample(**s) for s in done["drawn"]], SPRT_OFFSET + r)]
+    entry = decision_cpu.plan_entry("sprt", codec.value, state["preset"], None, jobs, anchor,
+                                    candidate, state["commit"], state["commit"])
+    summary = decision_cpu.measure([entry], TUNING_DIR / f"{state['name']}-sprt-cpu",
+                                   "tune-sprt")
+    found = decision_cpu.load_charge(summary, "sprt")
+    periods = [int(key.rpartition("/")[2]) for r in test["rounds"] for key in r["samples"]]
     js = [j for r in test["rounds"] for j in r["j"]]
-    callgrind = [100 * (c - 1) for r in test["rounds"] for c in r["cpu"]]
-    dcpu = combined_dcpu(sum(callgrind) / len(callgrind), by_cpu)["dcpu"]
-    sprt = spsa.Sprt(test["delta"], samples=[j + state["k"] * dcpu for j in js])
-    test["box_cpu"] = {"measured": by_cpu, "dcpu": dcpu, "summary": sprt.summary()}
+    restated = [j + state["k"] * found.dcpu(key_shares.KeyShare(p).window, p)
+                for j, p in zip(js, periods)]
+    sprt = spsa.Sprt(test["delta"], samples=restated)
+    test["box_cpu"] = {"cpu": decision_cpu.record(found), "summary": sprt.summary()}
     save_state(state)
-    print(f"rented cores: dCPU {dcpu:+.2f} %; restated: {describe(sprt.summary())}", flush=True)
+    print(f"rented cores on the SPRT's own encodes: dCPU {decision_cpu.describe(found)}; "
+          f"restated: {describe(sprt.summary())}", flush=True)
     return test["box_cpu"]
 
 

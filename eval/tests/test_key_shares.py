@@ -60,7 +60,7 @@ def test_the_verdict_is_on_the_equal_weight_mean_of_the_shares():
 
 
 def test_the_long_window_level_measures_and_charges_every_share(monkeypatch):
-    from nceval import levels
+    from nceval import decision_cpu, levels
     from nceval.clips import Clip
     clip = lambda name, frames: Clip(name=name, yuv=Path(f"/x/{name}.yuv"), width=64,
                                      height=64, fps=25.0, frames=frames, source_kbps=1e4,
@@ -81,8 +81,9 @@ def test_the_long_window_level_measures_and_charges_every_share(monkeypatch):
     monkeypatch.setattr(levels, "add_periodic_pulse", lambda *a: None)
     monkeypatch.setattr(levels.jreal, "summarise", lambda rows: {})
     monkeypatch.setattr(levels.jreal, "objective", lambda *a: {"guards": []})
+    measured = decision_cpu.Charge("d", {"f600-k150": 2.0, "f900-k300": 0.0}, "test")
     args = argparse.Namespace(frames="150", final_estimator=levels.SINGLE, k=0.5, dcpu=None,
-                              dcpu_shares={150: 2.0, 300: 0.0}, key_shares=None)
+                              cpu=measured, key_shares=None)
     result = levels.share_level(None, (None, None), drawn, "final", args)
     # frames, not seconds, at 25 fps; each share on the clips its window fits, from frame 0
     assert calls == [(["a", "b", "c"], 600, 150, {0}), (["a", "b"], 900, 300, {0})]

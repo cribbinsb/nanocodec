@@ -68,7 +68,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import Session, SessionSpec, say  # noqa: E402
-from nceval import key_shares, retention  # noqa: E402
+from nceval import decision_cpu, key_shares, retention  # noqa: E402
+from nceval.clipframes import ClipFrames  # noqa: E402
+from nceval.clips import Clip  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
@@ -275,6 +277,53 @@ def jobs_for(pairs: list[Pair], clips: dict[str, dict]) -> list[dict]:
                 jobs.append({"id": f"{pair.name}|{rung}|{name}", "variants": variants,
                              **({"inputs": inputs} if inputs else {})})
     return jobs
+
+
+def decision_jobs(plan: dict) -> list[dict]:
+    """The box jobs of a --decision-plan (nceval.decision_cpu): each decision's own
+    commands, the binary, clip and stream filled in, each side's arguments appended; the
+    pair is `<decision>@<group>` (decision_cpu.GROUP_MARK), one per protocol group."""
+    jobs = []
+    for decision in plan["decisions"]:
+        rung = f"{decision['codec']}:{decision['rung']}"
+        for record in decision["jobs"]:
+            job = decision_cpu.CpuJob.from_record(record)
+            pair = f"{decision['name']}{decision_cpu.GROUP_MARK}{job.group}"
+            clip = f"clips/{decision_clip_file(job)}"
+            variants = {}
+            for side in ("base", "cand"):
+                this = decision[side]
+                fill = {decision_cpu.BIN: f"bin/{build_key(this['build'])}/nanocodec",
+                        decision_cpu.INPUT: clip, decision_cpu.OUTPUT: "/dev/null"}
+                variants[side] = [*(fill.get(a, a) for a in job.argv), *this["extra"]]
+            jobs.append({"id": f"{pair}|{rung}|{job.clip}-{job.kbps}k", "variants": variants})
+    return jobs
+
+
+def decision_clip_file(job: "decision_cpu.CpuJob") -> str:
+    return f"{job.clip}-s{job.start_frame}-{job.frames}f.yuv"
+
+
+def decision_clips(plan: dict) -> dict[str, Path]:
+    """{clip file: its compressed frames} for every job of a --decision-plan."""
+    files = {}
+    for decision in plan["decisions"]:
+        for record in decision["jobs"]:
+            job = decision_cpu.CpuJob.from_record(record)
+            source = decision["clips"][job.clip]
+            files[decision_clip_file(job)] = cached_frames(
+                Clip(**{**source, "yuv": Path(source["yuv"])}, start_frame=job.start_frame),
+                job.frames, decision_clip_file(job))
+    return files
+
+
+def decisions_record(plan: dict) -> dict:
+    """The summary's record of what each decision measured (decision_cpu.charge reads it)."""
+    return {d["name"]: {"digest": d["digest"], "rotation": d["rotation"], "codec": d["codec"],
+                        "rung": d["rung"], "base": d["base"], "cand": d["cand"],
+                        "groups": sorted({decision_cpu.CpuJob.from_record(j).group
+                                          for j in d["jobs"]})}
+            for d in plan["decisions"]}
 
 
 def input_of(job: dict) -> str:
@@ -525,17 +574,35 @@ def cached_clip(clip: dict, frames: int) -> Path:
     frame_bytes = clip["width"] * clip["height"] * 3 // 2
     if source.stat().st_size < frames * frame_bytes:
         raise SystemExit(f"{source} has fewer than {frames} frames")
+    with source.open("rb") as raw:
+        return compressed(raw.read(frames * frame_bytes), out)
+
+
+def cached_frames(clip: Clip, frames: int, file: str) -> Path:
+    """`frames` frames of a decision's clip from its start frame, as its quality encodes
+    read them (nceval.clipframes: raw or decoded), zstd-compressed, made once."""
+    out = CLIP_CACHE / f"{file}.zst"
+    if out.is_file():
+        out.touch()
+        return out
+    with ClipFrames(clip, frames, CLIP_CACHE / "decode") as served:
+        with Path(served.reader()).open("rb") as frames_in:
+            data = frames_in.read(frames * clip.frame_bytes)
+    if len(data) != frames * clip.frame_bytes:
+        raise SystemExit(f"{clip.name}: fewer than {frames} frames from {clip.start_frame}")
+    return compressed(data, out)
+
+
+def compressed(data: bytes, out: Path) -> Path:
     CLIP_CACHE.mkdir(parents=True, exist_ok=True)
     partial = out.with_suffix(f".part{os.getpid()}")
-    with source.open("rb") as raw:
-        subprocess.run(["zstd", "-q", "-3", "-T4", "-o", str(partial)], input=raw.read(
-            frames * frame_bytes), check=True)
+    subprocess.run(["zstd", "-q", "-3", "-T4", "-o", str(partial)], input=data, check=True)
     partial.rename(out)
     return out
 
 
 def stage(stage_dir: Path, jobs: list[dict], binaries: dict[str, Path],
-          clips: dict[str, dict]) -> None:
+          clip_files: dict[str, Path]) -> None:
     """Symlinks for one box: the binaries its jobs name, their clips, the plan, the runner."""
     (stage_dir / "out").mkdir(parents=True)
     for key in sorted({j["variants"][s][0].split("/")[1] for j in jobs for s in j["variants"]}):
@@ -553,8 +620,7 @@ def stage(stage_dir: Path, jobs: list[dict], binaries: dict[str, Path],
             file = argv[argv.index("--input") + 1].removeprefix("clips/")
             link = stage_dir / "clips" / f"{file}.zst"
             if not link.exists():
-                name, frames = file.removesuffix(".yuv").rsplit("-", 1)
-                link.symlink_to(cached_clip(clips[name], int(frames.removesuffix("f"))))
+                link.symlink_to(clip_files[file])
     (stage_dir / "plan.json").write_text(json.dumps({"jobs": jobs}, indent=1) + "\n")
     for name in BOX_FILES:
         (stage_dir / name).symlink_to(Path(__file__).resolve().parent / name)
@@ -792,24 +858,32 @@ def main_ab(args) -> None:
     if args.key_shares and args.clips is None:
         args.clips = ",".join(KEY_SHARE_CLIPS)
         args.clipset = args.clipset or KEY_SHARE_CLIPSET
-    args.clips = args.clips or ",".join(DEFAULT_CLIPS)
-    pairs = pairs_from_args(args)
-    clips = load_clips({c for p in pairs for c in p.clips}, args.clipset)
-    jobs = jobs_for(pairs, clips)
-    builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
+    if args.decision_plan:
+        plan = json.loads(args.decision_plan.read_text())
+        jobs, clip_files = decision_jobs(plan), decision_clips(plan)
+        builds = sorted({d[s]["build"] for d in plan["decisions"] for s in ("base", "cand")})
+        described = {"decision_plan": str(args.decision_plan), **plan}
+    else:
+        args.clips = args.clips or ",".join(DEFAULT_CLIPS)
+        pairs = pairs_from_args(args)
+        clips = load_clips({c for p in pairs for c in p.clips}, args.clipset)
+        jobs = jobs_for(pairs, clips)
+        clip_files = {clip_file(n, p.frames): cached_clip(clips[n], p.frames)
+                      for p in pairs for n in p.clips}
+        builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
+        described = {"pairs": [dataclasses.asdict(p) for p in pairs]}
     machines = sorted({TARGETS[t].machine for t in targets})
     binaries = all_builds(builds, machines)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     run_dir = args.out or WORK / f"run-{stamp}-{os.getpid()}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "pairs.json").write_text(json.dumps([dataclasses.asdict(p) for p in pairs],
-                                                   indent=1) + "\n")
+    (run_dir / "pairs.json").write_text(json.dumps(described, indent=1) + "\n")
     stage_dirs = {}
     for target in targets:
         for index, part in enumerate(shards(jobs, args.boxes), 1):
             label = f"{target}-{index}"
             stage_dirs[label] = run_dir / "stage" / label
-            stage(stage_dirs[label], part, binaries[TARGETS[target].machine], clips)
+            stage(stage_dirs[label], part, binaries[TARGETS[target].machine], clip_files)
     say(f"{len(jobs)} jobs x {args.rounds} rounds on {len(stage_dirs)} boxes "
         f"({', '.join(f'{t} {TARGETS[t].instance_type}' for t in targets)}); results in {run_dir}")
     if args.dry_run:
@@ -824,6 +898,8 @@ def main_ab(args) -> None:
         shutil.rmtree(run_dir / "stage", ignore_errors=True)
     summary = summarize(run_dir)
     summary["failed_shards"] = failed
+    if args.decision_plan:
+        summary["decisions"] = decisions_record(plan)
     (args.json or run_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     print_summary(summary)
     if failed:
@@ -859,6 +935,10 @@ def main(argv: list[str]) -> None:
     p.add_argument("--cand-param", action="append", default=[], metavar="K=V")
     p.add_argument("--rungs", help="comma-separated codec:preset")
     p.add_argument("--plan", type=Path, help="JSON list of pairs (see pair_from_json)")
+    p.add_argument("--decision-plan", type=Path,
+                   help="a decision's own CPU plan (nceval.decision_cpu; nceval.screen / quick "
+                        "--cpu-plan, nceval.train run): its encodes, both sides; the summary "
+                        "is what that decision's --cpu-summary takes")
     p.add_argument("--clips", help=f"names in --clipset (default {','.join(DEFAULT_CLIPS)}; "
                    f"with --key-shares {','.join(KEY_SHARE_CLIPS)} in {KEY_SHARE_CLIPSET})")
     p.add_argument("--clipset", type=Path,

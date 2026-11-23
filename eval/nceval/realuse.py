@@ -21,7 +21,7 @@ curves are measured once per anchor build. The terms and the objective are
 nceval.jreal; docs/PROCEDURES.md ("Adoption rule: J_real") is the spec.
 
     # candidate vs baseline (nceval.screen's default mode calls this)
-    python3 -m nceval.screen --codec h264 --binary BIN --param a.b=1 [--dcpu PCT] \
+    python3 -m nceval.screen --codec h264 --binary BIN --param a.b=1 [--cpu-summary S] \
         [--clips adopt|train|val|a,b]
     # the J_real scoreboard: one row per run keeps each run under 30 min
     python3 -m nceval.realuse board --binary BIN --rows nanocodec-h264 [--phase anchors]
@@ -656,6 +656,29 @@ def combined_decision(decisions: list[str]) -> str:
     return "ambiguous" if "ambiguous" in decisions else "neutral"
 
 
+def screen_families(args: argparse.Namespace) -> tuple[Family, Family]:
+    """A screen's (anchor, candidate): our encoder in CBR, each with its arguments."""
+    codec = Codec(args.codec)
+    binary = Path(args.binary).resolve()
+    anchor_binary = Path(args.anchor_binary).resolve() if args.anchor_binary else binary
+    test = Family(f"nanocodec-{codec.value}@candidate", codec, binary, param_args(args.param),
+                  own=True, cqp=False)
+    anchor = Family(f"nanocodec-{codec.value}", codec, anchor_binary,
+                    param_args(args.anchor_param), own=True, cqp=False)
+    if (test.tool, test.extra) == (anchor.tool, anchor.extra):
+        raise SystemExit("candidate and anchor are identical")
+    return anchor, test
+
+
+def set_final_estimator(args: argparse.Namespace) -> None:
+    """L3 per clip: single-point for a parameter-only change (one binary), the full
+    ladder for a code change, unless --final-estimator says."""
+    from . import levels
+    anchor, test = screen_families(args)
+    args.final_estimator = getattr(args, "final_estimator", None) or (
+        levels.SINGLE if test.tool == anchor.tool else levels.LADDER)
+
+
 def screen(args: argparse.Namespace) -> dict:
     """Candidate vs anchor build, both in CBR on the ladder, staged, decided by J_real.
 
@@ -666,24 +689,15 @@ def screen(args: argparse.Namespace) -> dict:
     """
     paths = load_paths()
     codec = Codec(args.codec)
-    binary = Path(args.binary).resolve()
-    anchor_binary = Path(args.anchor_binary).resolve() if args.anchor_binary else binary
-    test = Family(f"nanocodec-{codec.value}@candidate", codec, binary, param_args(args.param),
-                  own=True, cqp=False)
-    anchor = Family(f"nanocodec-{codec.value}", codec, anchor_binary,
-                    param_args(args.anchor_param), own=True, cqp=False)
-    if (test.tool, test.extra) == (anchor.tool, anchor.extra):
-        raise SystemExit("candidate and anchor are identical")
+    anchor, test = screen_families(args)
+    binary, anchor_binary = test.tool, anchor.tool
     if args.frames == "full":
         raise SystemExit("real-use screens take a frame count (e.g. --frames 150)")
     gate = GatePolicy(args.gate or EVALUATION_GATE.value)
     runner = Runner(paths, gate, args.workers, args.over_budget)
     if args.clips == ADOPT:
         from . import levels  # the pool levels build on this module's runner
-        # L3 per clip: single-point for a parameter-only change (one binary), the
-        # full ladder for a code change, unless --final-estimator says.
-        args.final_estimator = getattr(args, "final_estimator", None) or (
-            levels.SINGLE if binary == anchor_binary else levels.LADDER)
+        set_final_estimator(args)
         return {"mode": "real", "codec": codec.value, "binary": str(binary),
                 "params": args.param, "anchor_binary": str(anchor_binary),
                 "anchor_params": args.anchor_param, "frames": args.frames,

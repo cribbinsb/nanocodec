@@ -77,7 +77,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import buildinfo, checkrun, cloud, front_k, key_shares, levers, pool, tune
+from . import buildinfo, checkrun, cloud, decision_cpu, front_k, levers, pool, tune
 from .bdrate import bd_rate
 from .codecs import Codec
 from .encoders.nanocodec import MEDIUM
@@ -445,14 +445,62 @@ def pool_levels(spec: str) -> tuple[str, ...]:
 
 
 def cpu_charge(args: argparse.Namespace) -> tuple[float, str]:
-    """The CPU weight k and its source: without --dcpu none is charged; else --k, or
-    --preset's front slope."""
-    if args.dcpu is None:
-        return args.k or 0.0, "no --dcpu: no CPU charge"
+    """The CPU weight k and its source: without a CPU measurement none is charged; else
+    --k, or --preset's front slope."""
+    if args.cpu_summary is None and args.cpu_charge is None:
+        return args.k or 0.0, "no CPU measured: no CPU charge"
     if args.k is None and args.preset is None:
-        raise SystemExit("--dcpu needs --preset RUNG (its front slope prices the CPU) "
+        raise SystemExit("a CPU charge needs --preset RUNG (its front slope prices the CPU) "
                          "or an explicit --k")
     return front_k.resolve(args.codec, args.preset, args.k)
+
+
+#: The screen's decision name in its CPU plan and aws_cpu_ab summary (--cpu-decision:
+#: nceval.train names each arm's screens in one plan).
+CPU_DECISION = "screen"
+
+
+def cpu_plan_entry(args: argparse.Namespace) -> dict:
+    """The screen's CPU plan (nceval.decision_cpu): the candidate's encodes at the levels
+    it runs on its draw, as levels.run measures them."""
+    from . import levels, realuse  # realuse builds on this module's stages
+    if args.mode != "real" or (args.clips or realuse.ADOPT) != realuse.ADOPT:
+        raise SystemExit("a CPU charge is for the adoption levels (--mode real --clips "
+                         "adopt); fixed clip sets rank ideas on quality alone")
+    anchor, test = realuse.screen_families(args)
+    realuse.set_final_estimator(args)
+    paths = load_paths()
+    runner = realuse.Runner(paths, EVALUATION_GATE, 1, over_budget=True)
+    draw = levels.draw_for(paths, args)
+    jobs = levels.quality_jobs(runner, test, draw, levels.chosen_levels(args), args)
+    return decision_cpu.plan_entry(args.cpu_decision, args.codec, args.preset, draw.key, jobs,
+                                   anchor, test, decision_cpu.build_of(anchor.tool),
+                                   decision_cpu.build_of(test.tool))
+
+
+def resolve_cpu(args: argparse.Namespace) -> list[str]:
+    """Write the CPU plan (--cpu-plan), or verify the CPU measurement (--cpu-summary,
+    or the compact --cpu-charge an offloaded screen receives) against this screen's own
+    encodes and set `args.cpu`; returns the arguments that carry it to a box."""
+    args.cpu, args.dcpu = None, None
+    if args.cpu_summary:
+        found = decision_cpu.load_charge(Path(args.cpu_summary), args.cpu_decision)
+        rotation = decision_cpu.plan_rotation(Path(args.cpu_summary), args.cpu_decision)
+        if args.rotation and args.rotation != rotation:
+            raise decision_cpu.CpuMismatch(f"--rotation {args.rotation}: the CPU was measured "
+                                           f"on draw {rotation}")
+        args.rotation = rotation
+        print(f"CPU measured on draw {rotation}: the screen runs on it", flush=True)
+    elif args.cpu_charge:
+        found = decision_cpu.parse(args.cpu_charge)
+    else:
+        if args.cpu_plan:
+            decision_cpu.write_plan(Path(args.cpu_plan), [cpu_plan_entry(args)])
+            sys.exit(0)
+        return []
+    args.cpu = decision_cpu.verify(found, cpu_plan_entry(args)["digest"], "nceval.screen")
+    print(f"dCPU per group: {decision_cpu.describe(args.cpu)}", flush=True)
+    return ["--cpu-charge", args.cpu.text(), "--rotation", args.rotation]
 
 
 def main() -> None:
@@ -504,11 +552,18 @@ def main() -> None:
                         "always runs here)")
     p.add_argument("--mode", choices=("real", "cqp"), default="real",
                    help="real: CBR ladder judged by J_real (default); cqp: the fixed-QP proxy")
-    p.add_argument("--dcpu",
-                   help="real mode: the candidate's CPU change in %% at each key share, "
-                        "150=X,300=Y (aws_cpu_ab.py --key-shares; one number: every share, "
-                        "warned), folded into J_real as k * dCPU; the 150-frame levels take "
-                        "the 1/150 value")
+    p.add_argument("--cpu-plan",
+                   help="write this screen's CPU plan here and exit: its own encodes' declared "
+                        "subset (nceval.decision_cpu), for tools/dev/aws_cpu_ab.py "
+                        "--decision-plan")
+    p.add_argument("--cpu-summary",
+                   help="aws_cpu_ab.py's summary of this screen's CPU plan: each level is "
+                        "charged k * dCPU of its own encodes (refused if measured on others); "
+                        "the screen runs on the plan's draw")
+    p.add_argument("--cpu-charge", help=argparse.SUPPRESS)  # a verified --cpu-summary, boxed
+    p.add_argument("--cpu-decision", default=CPU_DECISION,
+                   help="this screen's decision name in a plan or summary of several "
+                        f"(default {CPU_DECISION}; nceval.train names each arm's screens)")
     p.add_argument("--key-shares",
                    help="key periods in frames of the long-window L3 (default 150,300: "
                         "nceval.key_shares, which must include both)")
@@ -528,11 +583,12 @@ def main() -> None:
                         f"(also ${buildinfo.EXPECT_ENV}; nceval.buildinfo)")
     args = p.parse_args()
     rung_argv = apply_rung(args)
-    key_shares.apply_dcpu(args)
+    cpu_argv = resolve_cpu(args)
     args.k, args.k_source = cpu_charge(args)
     print(f"k {args.k:.4g}: {args.k_source}", flush=True)
     if args.mode == "real" and not cloud.runs_here(args.local):
-        cloud.offload("nceval.screen", sys.argv[1:] + rung_argv, args.json,
+        argv = decision_cpu.without_local_cpu(sys.argv[1:]) if cpu_argv else sys.argv[1:]
+        cloud.offload("nceval.screen", argv + rung_argv + cpu_argv, args.json,
                       cloud.default_json("screen"))
     builds = {"candidate": buildinfo.check(Path(args.binary), "candidate", args.expect_commit)}
     if args.anchor_binary:
@@ -555,7 +611,8 @@ def main() -> None:
     except BaseException as error:
         write({"status": "error", "reason": f"{type(error).__name__}: {error}"})
         raise
-    write({"status": "done", **result, "k_source": args.k_source, "build_info": builds})
+    write({"status": "done", **result, "k_source": args.k_source, "build_info": builds,
+           "cpu": decision_cpu.record(args.cpu)})
     levers.record(levers.screen_rows({**result, "build_info": builds},
                                      args.json or "nceval.screen"), "nceval.screen")
 

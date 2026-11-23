@@ -52,8 +52,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import buildinfo, cloud, interval, jreal, key_shares, levers, pool, singlepoint
-from .cbr import Family, clip_targets
+from . import (buildinfo, cloud, decision_cpu, interval, jreal, key_shares, levers, pool,
+               singlepoint)
+from .cbr import DEFAULT_INTRA_PERIOD, Bench, Family, Point, clip_targets
 from .clips import Clip
 from .codecs import Codec
 from .config import Paths, load_paths
@@ -99,9 +100,9 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
     `args.final_frames` runs L3 on the long window at every key share
     (`share_level`; `args.key_shares`, default key_shares.KEY_SHARES).
     """
-    levels = levels or getattr(args, "levels", None) or pool.LEVELS[:args.max_level]
+    levels = chosen_levels(args, levels)
     frames = int(args.frames)
-    draw = pool.draw(pool.load_pool(paths, usable), pool.rotation_key(args.rotation), frames)
+    draw = draw_for(paths, args)
     print(f"pool draw {draw.key}: " + ", ".join(
         f"{level} {len(draw.levels[level])} clips" for level in levels), flush=True)
     stages, per_level = [], {}
@@ -117,16 +118,18 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
             result = share_level(runner, families, draw.levels[level], level, args)
             stats = result["interval"]
         else:
+            level_args = with_dcpu(args, level_dcpu(args, frames, DEFAULT_INTRA_PERIOD))
             result = measure_level(runner, families, draw.levels[level], frames, level,
-                                   estimator_of(level, args), args)
+                                   estimator_of(level, args), level_args)
             result["frames"] = frames
             if level == pool.FINAL:
                 add_periodic_pulse(runner, *families, one_per_class(draw.levels[level]),
                                    frames, result["per_clip"], level)
             if level == pool.FINAL or result["estimator"] == SINGLE:
                 result["summary"] = jreal.summarise(result["per_clip"])
-                result["verdict"] = jreal.objective(result["summary"], args.dcpu, 0.0, args.k)
-            stats = interval.interval(result["per_clip"], args.dcpu, args.k)
+                result["verdict"] = jreal.objective(result["summary"], level_args.dcpu, 0.0,
+                                                    args.k)
+            stats = interval.interval(result["per_clip"], level_args.dcpu, args.k)
             result["interval"] = stats
             result["decision"] = interval.decide(stats, final=level == pool.FINAL)
         pulsing = [g for g in result.get("verdict", {}).get("guards", [])
@@ -160,6 +163,48 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
     print(f"levels -> {decision.upper()}", flush=True)
     return {"clips": "adopt", "staged": True, "decision": decision, "levels": per_level,
             "draw": draw.record(), "stages": stages}
+
+
+def chosen_levels(args: argparse.Namespace, levels: tuple[str, ...] | None = None
+                  ) -> tuple[str, ...]:
+    """The levels a run measures: `levels`, else args.levels, else up to args.max_level."""
+    return levels or getattr(args, "levels", None) or pool.LEVELS[:args.max_level]
+
+
+def draw_for(paths: Paths, args: argparse.Namespace) -> pool.Draw:
+    """The pool draw the levels run on (args.rotation, else today's)."""
+    return pool.draw(pool.load_pool(paths, usable), pool.rotation_key(args.rotation),
+                     int(args.frames))
+
+
+def rejudge(result: dict, cpu: decision_cpu.Charge, k: float) -> dict:
+    """A recorded levels run (`run`'s result) judged again with `cpu`, the CPU measured
+    on its own encodes, at weight `k`: its per-clip quality rows as recorded, each level
+    (and each key share of a long-window level) charged its own group's dCPU, decided as
+    `run` decides (a periodic-key pulse stays WORSE). Levels after one now WORSE are
+    reported but would not have run. Returns {"levels": {level: {...}}, "decision"}."""
+    stages = {s["stage"]: s for s in result["stages"]}
+    out, decision = {}, None
+    for level, recorded in result["levels"].items():
+        stage, final = stages[level], level == pool.FINAL
+        shares = stage.get("share_results")
+        if shares:
+            per_share = {int(p): interval.interval(r["per_clip"], cpu.dcpu(r["frames"],
+                                                                         int(p)), k)
+                         for p, r in shares.items()}
+            choice, stats, by_share = key_shares.judge(per_share, final)
+            stats = {**stats, "shares": {p: {**s, "decision": by_share[p]}
+                                         for p, s in per_share.items()}}
+        else:
+            stats = interval.interval(stage["per_clip"], cpu.dcpu(
+                stage.get("frames") or int(result["frames"]), DEFAULT_INTRA_PERIOD), k)
+            choice = interval.decide(stats, final)
+        if final and any(g.startswith(jreal.PULSE_TERMS) for g in recorded.get("guards", [])):
+            choice = interval.WORSE
+        out[level] = {**stats, "decision": choice, "recorded": recorded["decision"],
+                      "after_worse": decision == interval.WORSE}
+        decision = choice if decision != interval.WORSE else decision
+    return {"levels": out, "decision": decision, "k": k, "cpu": decision_cpu.record(cpu)}
 
 
 def pulse_report(summary: dict) -> str:
@@ -198,10 +243,22 @@ def estimator_of(level: str, args: argparse.Namespace) -> str:
     return LADDER
 
 
+def level_dcpu(args: argparse.Namespace, frames: int, intra: int) -> float | None:
+    """The CPU change charged to a level coding `frames` frames with a key every `intra`:
+    from `args.cpu` (a decision_cpu.Charge, measured on this decision's own encodes), for
+    exactly that group; None without one (quality only)."""
+    charge = getattr(args, "cpu", None)
+    return None if charge is None else charge.dcpu(frames, intra)
+
+
+def with_dcpu(args: argparse.Namespace, dcpu: float | None) -> argparse.Namespace:
+    """`args` with this level's CPU change as `dcpu` (what the stage code charges)."""
+    return argparse.Namespace(**{**vars(args), "dcpu": dcpu})
+
+
 def share_dcpu(args: argparse.Namespace, share: key_shares.KeyShare) -> float | None:
-    """The CPU change at `share`: `args.dcpu_shares` (per share), else `args.dcpu`."""
-    per_share = getattr(args, "dcpu_shares", None)
-    return per_share.get(share.period) if per_share else args.dcpu
+    """The CPU change at `share`: its own group of `args.cpu` (level_dcpu)."""
+    return level_dcpu(args, share.window, share.period)
 
 
 def share_level(runner: Runner, families: tuple[Family, Family], drawn: list[Clip],
@@ -215,9 +272,10 @@ def share_level(runner: Runner, families: tuple[Family, Family], drawn: list[Cli
         clips = long_clips(drawn, share.window)
         print(f"{level}: key share {share.describe()} on the {len(clips)} of {len(drawn)} "
               f"clips with {share.window} frames", flush=True)
-        result = measure_level(runner, families, clips, share.window, level,
-                               estimator_of(level, args), args, key_frames=share.period)
         dcpu = share_dcpu(args, share)
+        result = measure_level(runner, families, clips, share.window, level,
+                               estimator_of(level, args), with_dcpu(args, dcpu),
+                               key_frames=share.period)
         if share is chosen[0]:
             # the periodic-key pulse passes are their own measurement, once per level
             add_periodic_pulse(runner, *families, one_per_class(clips), int(args.frames),
@@ -265,6 +323,38 @@ def measure_level(runner: Runner, families: tuple[Family, Family], clips: list[C
     run_step(runner, families, [(track, Stage(level, None, RUNGS[level], 0.0))], frames, True,
              args, early_stop=False, announce=False)
     return {**track.stages[-1], "estimator": LADDER}
+
+
+def quality_jobs(runner: Runner, test: Family, draw: pool.Draw, chosen: tuple[str, ...],
+                 args: argparse.Namespace) -> list[tuple[Bench, Point]]:
+    """The candidate's encodes `run` measures at the `chosen` levels of `draw`: the source
+    of the decision's CPU plan (nceval.decision_cpu). Each branch is the one
+    measure_level / share_level takes; tests/test_decision_cpu.py checks they agree."""
+    jobs = []
+    for level in chosen:
+        clips = draw.levels[level]
+        if not clips:
+            continue
+        if level == pool.FINAL and getattr(args, "final_frames", None):
+            for share in key_shares.parse_periods(getattr(args, "key_shares", None)):
+                jobs += level_points(runner, test, long_clips(clips, share.window),
+                                     share.window, level, args, share.period)
+        else:
+            jobs += level_points(runner, test, clips, int(args.frames), level, args)
+    return jobs
+
+
+def level_points(runner: Runner, test: Family, clips: list[Clip], frames: int, level: str,
+                 args: argparse.Namespace, key_frames: int | None = None
+                 ) -> list[tuple[Bench, Point]]:
+    """The candidate's points of one level (or one key share of it), as measure_level
+    codes them: one assigned rung per clip (single-point), else the level's rungs."""
+    if estimator_of(level, args) == SINGLE:
+        ladder = singlepoint.rung_ladder(singlepoint.assign_rungs(clips))
+        return runner.points([test], clips, frames, None, ladder=ladder, key_frames=key_frames)
+    if key_frames:
+        return runner.points([test], clips, frames, None, key_frames=key_frames)
+    return runner.points([test], clips, frames, RUNGS[level])
 
 
 # --- final-check: two builds on the day's L3 -------------------------------------------

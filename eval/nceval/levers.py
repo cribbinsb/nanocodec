@@ -605,7 +605,7 @@ def arm_pct(result: dict) -> float | None:
 
 def arm_how(result: dict) -> str | None:
     if result.get("dcpu_arm") is not None:
-        return "aws_cpu_ab graviton3+graviton4 cycles (tune_pool.box_cpu)"
+        return "aws_cpu_ab graviton3+graviton4 cycles on the L3's own encodes (decision_cpu)"
     if result.get("dcpu_jetson") is not None:
         return "Jetson cycles (tune_pool.jetson_ratios)"
     return None

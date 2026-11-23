@@ -32,7 +32,8 @@ def world(tmp_path, monkeypatch):
 
 def quick_report(tmp_path, name, params, l1=-0.5, classes=None, pulse=0.0, verdict="CONTINUE"):
     report = {"status": "done", "codec": "h264", "preset": "fast", "params": params,
-              "verdict": verdict, "reasons": [], "rotation": "r1",
+              "verdict": verdict, "reasons": [], "rotation": "r1", "dcpu": -1.0,
+              "cpu": {"digest": "d", "groups": {"key1": -1.0}, "source": "test"},
               "l1": {"mean": l1, "lo": l1 - 0.5, "hi": l1 + 0.5, "n": 24, "quality": l1,
                      "classes": classes or {}},
               "probe": {"mean": l1, "lo": l1 - 1, "hi": l1 + 1, "n": 6, "quality": l1,
@@ -45,7 +46,7 @@ def quick_report(tmp_path, name, params, l1=-0.5, classes=None, pulse=0.0, verdi
 def queue(tmp_path, idea, params, mechanism="subpel", **stage1):
     pairs = [f"{k}={v}" for k, v in params.items()]
     args = argparse.Namespace(codec="h264", preset="fast", param=pairs, idea=idea,
-                              mechanism=mechanism, dcpu=-1.0, dcpu_jetson=None, force=False,
+                              mechanism=mechanism, force=False,
                               quick_json=str(quick_report(tmp_path, idea, params, **stage1)))
     return train.add(args)
 
@@ -96,7 +97,7 @@ def test_add_and_list_show_stage1_numbers(world, capsys):
 def test_add_refuses_a_kill_an_unknown_idea_and_a_mismatched_report(world):
     tmp_path, _ = world
     args = argparse.Namespace(codec="h264", preset="fast", param=["a.x=2"], idea="idea-a",
-                              mechanism="m", dcpu=None, dcpu_jetson=None, force=False,
+                              mechanism="m", force=False,
                               quick_json=str(quick_report(tmp_path, "k", {"a.x": 2.0},
                                                           verdict="KILL")))
     with pytest.raises(SystemExit, match="KILL"):
@@ -236,23 +237,47 @@ def test_screen_commands_run_any_preset_as_params(world):
     fc = train.screen_command(arm, base, train.FINAL_CHECK, tmp_path / "fc.json")
     l3 = train.screen_command(arm, base, train.L3, tmp_path / "l3.json")
     assert fc[fc.index("--levels") + 1] == "final" and "--final-frames" in fc
-    # every check charges the CPU, per key share (one queued number: both shares)
-    assert fc[fc.index("--dcpu") + 1] == l3[l3.index("--dcpu") + 1] == "150=-1.0000,300=-1.0000"
+    assert "--cpu-charge" not in fc  # no CPU measured on these screens' encodes yet
     assert fc[fc.index("--preset") + 1] == arm.preset
     assert "a.x=2" in l3 and "quant.trellis=0" in l3 and "a.x=1" in l3  # test and anchor
     assert l3[l3.index("--preset") + 1] == arm.preset and "--k" not in l3  # its front slope
 
 
-def test_a_candidates_cpu_is_carried_per_key_share(world):
+def test_each_screen_is_charged_the_cpu_of_its_own_encodes(world, monkeypatch):
     tmp_path, base = world
     a = queue(tmp_path, "idea-a", {"a.x": 2.0})
-    a.dcpu_x86, a.dcpu_jetson = "150=4.0,300=2.0", "150=2.0,300=1.0"
+    assert a.dcpu == -1.0  # stage 1's, on L1's own encodes: ranking only
     [arm] = train.arms_of([a], cloud=True)
     train.freeze(arm, base.presets, tmp_path / "frozen")
+    commands = []
+
+    def run_logged(command, log, limit):
+        commands.append(command)
+        name = command[command.index("--cpu-decision") + 1]
+        Path(command[command.index("--cpu-plan") + 1]).write_text(json.dumps(
+            {"decisions": [{"name": name, "digest": name, "rotation": "r1", "jobs": []}]}))
+
+    def measure(entries, directory, purpose):
+        rows = [{"pair": f"{d['name']}@{g}", "rung": "h264:fast", "target": t,
+                 "change_pct": [v, v, v]}
+                for d, (g, v) in zip(entries, [("f600-k150", 3.0), ("key1", 1.0)])
+                for t in ("zen5", "graviton3", "graviton4")]
+        summary = directory / "summary.json"
+        summary.write_text(json.dumps({"rows": rows, "decisions": {d["name"]: {
+            "digest": d["digest"], "rotation": "r1",
+            "groups": [r["pair"].split("@")[1] for r in rows
+                       if r["pair"].startswith(d["name"])][:1]} for d in entries}}))
+        return summary
+    monkeypatch.setattr(train, "run_logged", run_logged)
+    monkeypatch.setattr(train.decision_cpu, "measure", measure)
+    train.measure_cpu([arm], base)
+    plans = [c for c in commands if "--cpu-plan" in c]
+    assert [c[c.index("--levels") + 1] for c in plans] == ["final", "final"]
+    assert "--final-frames" in plans[0] and "--final-frames" not in plans[1]
+    assert arm.dcpu == pytest.approx(1.0)  # L3's own (150 f, one key)
     fc = train.screen_command(arm, base, train.FINAL_CHECK, tmp_path / "fc.json")
-    shares = a.dcpu_shares()
-    assert shares[150] > shares[300] and a.dcpu == shares[150]  # 150-frame levels: 1/150
-    assert fc[fc.index("--dcpu") + 1] == f"150={shares[150]:.4f},300={shares[300]:.4f}"
+    assert fc[fc.index("--cpu-charge") + 1] == arm.cpu[train.FINAL_CHECK].text()
+    assert arm.cpu[train.FINAL_CHECK].dcpu(600, 150) == pytest.approx(3.0)
 
 
 def test_a_rounds_screens_are_packed_and_one_targets_anchor_counted_once(world):
@@ -287,6 +312,7 @@ def test_a_failed_box_fails_only_its_units_after_one_retry(world, monkeypatch, c
         train.Box(screens=[(arm, check) for check in (train.FINAL_CHECK, train.L3)])
         for arm in arms_])
     monkeypatch.setattr(train, "screen_sizes", lambda base_: {})
+    monkeypatch.setattr(train, "measure_cpu", lambda arms_, base_: None)
     runs = []
 
     def run_logged(command, log, limit):

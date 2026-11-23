@@ -109,7 +109,10 @@ def test_one_box_runs_readiness_the_pipe_cleaner_and_the_rounds(data, tmp_path):
     clips = aws_cpu_ab.load_clips({"a", "b"})
     jobs = aws_cpu_ab.jobs_for([pair(encoder)], clips)
     stage = tmp_path / "stage"
-    aws_cpu_ab.stage(stage, jobs, {aws_cpu_ab.build_key(str(encoder)): encoder}, clips)
+    frames = pair(encoder).frames
+    files = {aws_cpu_ab.clip_file(n, frames): aws_cpu_ab.cached_clip(clips[n], frames)
+             for n in clips}
+    aws_cpu_ab.stage(stage, jobs, {aws_cpu_ab.build_key(str(encoder)): encoder}, files)
     sessions = []
     out = tmp_path / "out" / "graviton2-1"
     # vCPU 0 here: the build machines' CPU 1 may be offline

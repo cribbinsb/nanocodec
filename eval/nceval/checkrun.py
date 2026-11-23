@@ -116,8 +116,7 @@ def rungs(indices) -> Callable[[Clip], list[int]]:
 
 def single_rung(clips: list[Clip]) -> Callable[[Clip], list[int]]:
     """The single-point levels' one target per clip (singlepoint.assign_rungs)."""
-    assigned = singlepoint.assign_rungs(clips)
-    return lambda clip: [clip_targets(clip, LADDER_KBPS)[assigned[clip.name]]]
+    return singlepoint.rung_ladder(singlepoint.assign_rungs(clips))
 
 
 def price(runner: Runner, anchor: Family, test: Family, clips: list[Clip], frames: int,

@@ -90,8 +90,9 @@ flicker and pulse guards are full-curve terms left to L3.
 Finalists: the top FINALISTS of the front by J + k * dCPU (k: --k, J_real's
 K_CPU by default; 0.1 for Default quality arms), among those that beat the
 preset on it (score below -RECHECK_MIN_GAIN), get a CPU A/B on rented single
-cores (box_cpu: Graviton 3 and 4 for Arm, Zen 5 for x86, equal weight; it
-replaced the Jetson on 2026-11-21) and L3 (nceval.levels, single-point over the
+cores of their L3s' own encodes (measure_l3_cpu, nceval.decision_cpu: Graviton 3
+and 4 for Arm, Zen 5 for x86, equal weight; since 2026-11-23 the same commands
+as the L3's quality, each level and key share at its own CPU) and L3 (nceval.levels, single-point over the
 whole disjoint L3 pool, escalated to the full ladder when the change reshapes
 the curve; candidate vs preset, J with that combined dCPU); only BETTER passes.
 A finalist that moves a rate-control or structure parameter (rate.*, layers.*,
@@ -135,7 +136,8 @@ from pathlib import Path
 import numpy as np
 import optuna
 
-from . import checkrun, cloud, interval, jreal, key_shares, levels, levers, pool, realuse, slots
+from . import (buildinfo, checkrun, cloud, decision_cpu, interval, jreal, levels, levers, pool,
+               realuse, slots)
 from .singlepoint import (RESHAPE_PCT, RESHAPE_T, assign_rungs, balanced_j, base_constraint,
                           ceiling_constraint, rung_trend, single_points, worst_constraint)
 from .cbr import DEFAULT_INTRA_PERIOD, Family
@@ -180,13 +182,9 @@ AGREE_MIN_MOVE = 0.02
 FINALISTS = 5
 PARALLEL_TRIALS = 2
 MAX_WORKERS = 8
-#: A finalist's dCPU: the Arm targets' mean and the x86 one, equal weight (owner: the
-#: Jetson step replaced by rented cores, 2026-11-21; tools/dev/aws_cpu_ab.py).
-ARM_WEIGHT = 1.0
-ARM_TARGETS = ("graviton3", "graviton4")
+#: How a finalist's x86 change is named in its result (levers.finalist_rows): the
+#: rented Zen 5 core of nceval.decision_cpu.
 X86_TARGET = "zen5"
-#: The finalists' CPU A/B (aws_cpu_ab's defaults: 4 clips, 150 frames, 600 kbit/s).
-CPU_AB_ROUNDS = 5
 TPE_STARTUP_TRIALS = 10
 #: Share of the parameters each start-up trial moves (sparse_moves).
 SPARSE_SHARE = 1 / 3
@@ -485,18 +483,6 @@ def cpu_costs(binary: Path, codec: Codec, values: dict[str, float],
             slots.cpu_slots(1):
         cost = instruction_cost(binary, codec, values, Path(work))
     return {p: cost.per_frame(p) for p in periods}
-
-
-def share_dcpu(setting: "Study", values: dict[str, float], measured: dict | None
-               ) -> dict[int, float]:
-    """A finalist's combined dCPU at each key share (nceval.key_shares): callgrind's x86
-    change with the key amortised over the share's period, combined with the rented
-    cores' Arm change as `combined_dcpu` (which is measured at one share only)."""
-    periods = tuple(s.period for s in key_shares.shares())
-    anchor = cpu_costs(setting.binary, setting.codec, setting.preset, periods)
-    test = cpu_costs(setting.binary, setting.codec, values, periods)
-    no_x86 = {k: v for k, v in (measured or {}).items() if k != "x86"}
-    return {p: combined_dcpu(100 * (test[p] / anchor[p] - 1), no_x86)["dcpu"] for p in periods}
 
 
 # --- the study ----------------------------------------------------------------------
@@ -890,7 +876,7 @@ def create(args: argparse.Namespace) -> optuna.Study:
                                 sampler=sampler(args.seed))
     attrs = {"protocol": PROTOCOL, "codec": codec.value, "preset": args.preset,
              "preset_values": preset, "binary": str(binary),
-             "binary_sha256": file_sha256(binary), "commit": commit or args.commit or binary_commit(binary) or "",
+             "binary_sha256": file_sha256(binary), "commit": commit or args.commit or buildinfo.clean_commit(binary) or "",
              "domains": domains, "rotation": key, "half": args.half,
              "clips": clip_record(clips), "recheck_clips": clip_record(recheck),
              "rungs": assign_rungs(clips), "frames": frames, "key_seconds": key_seconds,
@@ -1085,28 +1071,13 @@ def cloud_search(args: argparse.Namespace) -> None:
           f"then `tune finalists --study {args.study}` (rented-core CPU and L3)", flush=True)
 
 
-def binary_commit(binary: Path) -> str | None:
-    """The commit a clean build was made from: its `--version` stamp, else the COMMIT
-    file of the cached copy it sits in (None: a dirty or unstamped build, which the
-    rented-core CPU step cannot rebuild)."""
-    from . import buildinfo
-    try:
-        info = buildinfo.build_info(binary)
-    except (OSError, subprocess.SubprocessError):
-        info = {}
-    if info.get("commit") and not info.get("dirty"):
-        return info["commit"]
-    marker = binary.parent / "COMMIT"
-    return marker.read_text().strip() or None if marker.is_file() and not info.get("dirty") \
-        else None
-
-
 def pin_commit(study: optuna.Study, given: str | None) -> None:
     """Record the study's commit (the rented-core CPU step builds it): `given`
-    (--commit), else the binary's own (binary_commit); a given commit that the
+    (--commit), else the binary's own (buildinfo.clean_commit); a given commit that the
     binary's stamp contradicts is refused."""
     attrs = study.user_attrs
-    stamped = binary_commit(Path(attrs["binary"])) if Path(attrs["binary"]).is_file() else None
+    binary = Path(attrs["binary"])
+    stamped = buildinfo.clean_commit(binary) if binary.is_file() else None
     if given:
         resolved = levels.git(REPO_ROOT, "rev-parse", f"{given}^{{commit}}")
         if stamped and stamped != resolved:
@@ -1363,90 +1334,69 @@ def write_sensitivity(out: Path, domains: dict[str, dict], preset: dict[str, flo
 
 # --- finalists, L3 and agreement ----------------------------------------------------
 
-def box_cpu(commit: str, codec: Codec, preset: str, start: dict[str, float],
-            candidates: dict[str, dict[str, float]]) -> dict[str, dict]:
-    """Per candidate, its CPU change against the preset on rented single cores
-    (tools/dev/aws_cpu_ab.py: ARM_TARGETS and X86_TARGET, the same box measuring both
-    in interleaved rounds): {number: {"arm", "x86", "targets"}} in percent, {} when it
-    cannot be measured (the finalists then take callgrind's x86 alone)."""
-    if not commit:
-        print("no commit recorded (bare --binary): callgrind x86 CPU only", flush=True)
-        return {}
-    plan = [{"name": f"t{number}", "base": {"build": commit},
-             "cand": {"build": commit, "params": [f"{n}={v!r}" for n, v in sorted(values.items())
-                                                  if start.get(n) != v]},
-             "rungs": [f"{codec.value}:{preset}"]} for number, values in candidates.items()]
-    work = load_paths().work / "cpu-ab"
-    work.mkdir(parents=True, exist_ok=True)
+def l3_args(setting: "Study", long_window: bool) -> argparse.Namespace:
+    """The L3 of the study's draw as a finalist is checked: single-point (a
+    parameter-only change; the full ladder if it reshapes the curve), on the long window
+    at every key share when `long_window` (a rate, key, cadence or structure move)."""
+    return argparse.Namespace(frames=FRAMES, rotation=setting.study.user_attrs["rotation"],
+                              max_level=len(pool.LEVELS), dcpu=None, cpu=None, k=setting.k,
+                              all_stages=False, final_estimator=levels.SINGLE,
+                              final_frames=levels.LONG_FRAMES if long_window else None,
+                              key_shares=None)
+
+
+def l3_plan(setting: "Study", values: dict[str, float], name: str, long_window: bool) -> dict:
+    """The CPU plan of a candidate's L3 (nceval.decision_cpu): its own encodes."""
+    args = l3_args(setting, long_window)
+    test = family(setting.codec, setting.binary, values,
+                  f"nanocodec-{setting.codec.value}@{settings_label(values)}")
+    draw = levels.draw_for(load_paths(), args)
+    jobs = levels.quality_jobs(setting.runner(1), test, draw, (pool.FINAL,), args)
+    build = setting.study.user_attrs.get("commit") or str(setting.binary)
+    return decision_cpu.plan_entry(name, setting.codec.value, setting.study.user_attrs["preset"],
+                                   draw.key, jobs, setting.anchor, test, build, build)
+
+
+def measure_l3_cpu(setting: "Study", candidates: dict[str, tuple[dict[str, float], bool]],
+                   purpose: str) -> dict[str, dict]:
+    """Per candidate {name: (values, long_window)}, its CPU charge on its L3's own encodes
+    (a decision_cpu record), timed on the rented targets in one aws_cpu_ab run."""
+    if not setting.study.user_attrs.get("commit"):
+        raise SystemExit("no commit recorded (bare --binary): give --commit, so that the "
+                         "rented targets can build it")
+    entries = {name: l3_plan(setting, values, name, long)
+               for name, (values, long) in candidates.items()}
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    plan_file, out = work / f"tune-plan-{stamp}.json", work / f"tune-summary-{stamp}.json"
-    plan_file.write_text(json.dumps(plan, indent=1) + "\n")
-    targets = (*ARM_TARGETS, X86_TARGET)
-    print(f"finalists' CPU: {len(plan)} candidates on {', '.join(targets)} "
-          f"(tools/dev/aws_cpu_ab.py)", flush=True)
-    code = subprocess.call([sys.executable, str(REPO_ROOT / "tools/dev/aws_cpu_ab.py"),
-                            "--plan", str(plan_file), "--targets", ",".join(targets),
-                            "--rounds", str(CPU_AB_ROUNDS), "--purpose", "tune-finalists",
-                            "--json", str(out)])
-    plan_file.unlink(missing_ok=True)
-    if not out.exists():
-        print(f"aws_cpu_ab failed (exit {code}): callgrind x86 CPU only", flush=True)
-        return {}
-    rows = json.loads(out.read_text())["rows"]
-    measured: dict[str, dict] = {}
-    for row in rows:
-        if row["change_pct"]:
-            measured.setdefault(row["pair"].removeprefix("t"), {})[row["target"]] = \
-                row["change_pct"][0]
-    result = {}
-    for number, by_target in measured.items():
-        arm = [by_target[t] for t in ARM_TARGETS if t in by_target]
-        result[number] = {"arm": sum(arm) / len(arm) if arm else None,
-                          "x86": by_target.get(X86_TARGET), "targets": by_target,
-                          "summary": str(out)}
-    return result
+    summary = decision_cpu.measure(list(entries.values()),
+                                   load_paths().work / "cpu-ab" / f"{purpose}-{stamp}", purpose)
+    return {name: decision_cpu.record(decision_cpu.load_charge(summary, name))
+            for name in entries}
 
 
-def combined_dcpu(callgrind_x86: float, measured: dict | None) -> dict:
-    """A finalist's dCPU fields (percent): the rented cores' Arm and x86 changes at
-    equal weight (ARM_WEIGHT), callgrind's x86 standing in for a side not measured."""
-    measured = measured or {}
-    arm, x86 = measured.get("arm"), measured.get("x86")
-    x86_used = callgrind_x86 if x86 is None else x86
-    dcpu = x86_used if arm is None else (ARM_WEIGHT * arm + x86_used) / (ARM_WEIGHT + 1)
-    return {"dcpu_x86": x86_used, "dcpu_x86_how": "callgrind" if x86 is None else X86_TARGET,
-            "dcpu_callgrind": callgrind_x86, "dcpu_arm": arm,
-            "cpu_targets": measured.get("targets"), "dcpu": dcpu}
+def cpu_fields(found: decision_cpu.Charge | None) -> dict:
+    """A finalist result's CPU fields (levers.finalist_rows): the combined change and its
+    x86 and Arm parts, each the mean over the L3's groups (key shares)."""
+    if found is None:
+        return {"dcpu": None, "dcpu_x86": None, "dcpu_arm": None, "cpu": None}
+    return {"dcpu": found.mean(), "dcpu_x86": found.mean("x86"), "dcpu_arm": found.mean("arm"),
+            "dcpu_x86_how": X86_TARGET, "cpu": decision_cpu.record(found)}
 
 
-def l3_check(setting: Study, values: dict[str, float], label: str, x86_ratio: float,
-             measured: dict | None, workers: int, long_window: bool = False) -> dict:
-    """L3 of the study's draw for one candidate: single-point (a parameter-only change;
-    the full ladder if it reshapes the curve), J with the combined dCPU (combined_dcpu
-    of callgrind's `x86_ratio` and the rented cores' `measured`). `long_window`
-    (a rate, key, cadence or structure move: rate_or_structure) decides on the
-    long-window L3 at every key share (nceval.key_shares), each at its own dCPU
-    (share_dcpu)."""
-    cpu = combined_dcpu(100 * (x86_ratio - 1), measured)
-    dcpu = cpu["dcpu"]
+def l3_check(setting: Study, values: dict[str, float], label: str, cpu: dict | None,
+             workers: int, long_window: bool = False) -> dict:
+    """L3 of the study's draw for one candidate (l3_args), J + k dCPU with `cpu`, the
+    charge measured on this L3's own encodes (measure_l3_cpu; refused if measured on
+    others), each level and key share at its own group's CPU."""
     test = family(setting.codec, setting.binary, values, f"nanocodec-{setting.codec.value}@{label}")
-    check_args = argparse.Namespace(frames=FRAMES, rotation=setting.study.user_attrs["rotation"],
-                                    max_level=len(pool.LEVELS), dcpu=dcpu, k=setting.k,
-                                    all_stages=False, final_estimator=levels.SINGLE,
-                                    final_frames=levels.LONG_FRAMES if long_window else None)
-    if long_window:  # the long-window L3 judges every key share at its own CPU
-        check_args.dcpu_shares = share_dcpu(setting, values, measured)
-        cpu["dcpu_shares"] = check_args.dcpu_shares
-    arm = cpu["dcpu_arm"]
-    print(f"== {label}: dCPU {dcpu:+.1f}% (x86 {cpu['dcpu_x86']:+.1f}% {cpu['dcpu_x86_how']}"
-          + (f", Arm {arm:+.1f}%" if arm is not None else ", Arm not measured")
-          + ("; per key share (callgrind x86): " + ", ".join(
-              f"1/{p} {v:+.1f}%" for p, v in cpu["dcpu_shares"].items())
-             if long_window else "") + "); L3",
-          flush=True)
+    check_args = l3_args(setting, long_window)
+    found = decision_cpu.from_record(cpu)
+    if found is not None:
+        expected = l3_plan(setting, values, label, long_window)["digest"]
+        check_args.cpu = decision_cpu.verify(found, expected, f"finalist {label}")
+    print(f"== {label}: dCPU {decision_cpu.describe(found)}; L3", flush=True)
     level = levels.run(setting.runner(workers), (setting.anchor, test), load_paths(),
                        check_args, (pool.FINAL,))["levels"].get(pool.FINAL)
-    return {**cpu, "k": setting.k, "l3": level,
+    return {**cpu_fields(found), "k": setting.k, "l3": level,
             "passed": bool(level) and level["decision"] == interval.BETTER}
 
 
@@ -1465,36 +1415,44 @@ def finalist_todo(study: optuna.Study, count: int,
     return {str(t.number): t for t in picks if str(t.number) not in results}
 
 
+def finalist_long_window(setting: Study, trial: optuna.trial.FrozenTrial) -> bool:
+    """Whether a finalist's L3 is the long window at every key share: a long-window
+    study, or a rate, key, cadence or structure move."""
+    start = setting.study.trials[0].params
+    moved = [n for n, v in trial.params.items() if start.get(n) != v]
+    return setting.key_seconds is not None or any(rate_or_structure(n) for n in moved)
+
+
 def measure_finalist_cpu(study: optuna.Study, count: int, k: float | None) -> None:
-    """The rented cores' CPU for the finalists still to check (box_cpu), kept in the
-    study (`finalist_cpu`) for run_finalists, wherever that runs."""
+    """The CPU of the finalists still to check, on their L3s' own encodes
+    (measure_l3_cpu), kept in the study (`finalist_cpu`) for run_finalists, wherever
+    that runs."""
     setting = Study(study)
     todo = finalist_todo(study, count, setting.k if k is None else k)
     stored: dict = dict(study.user_attrs.get("finalist_cpu", {}))
-    missing = {n: {**setting.preset, **t.params} for n, t in todo.items() if n not in stored}
+    missing = {n: ({**setting.preset, **t.params}, finalist_long_window(setting, t))
+               for n, t in todo.items() if not (stored.get(n) or {}).get("digest")}
     if not missing:
         return
-    stored.update(box_cpu(study.user_attrs["commit"], setting.codec, study.user_attrs["preset"],
-                          {**setting.preset, **study.trials[0].params}, missing))
-    study.set_user_attr("finalist_cpu", stored)
+    stored.update(measure_l3_cpu(setting, {f"t{n}": v for n, v in missing.items()},
+                                 "tune-finalists"))
+    study.set_user_attr("finalist_cpu", {n.removeprefix("t"): v for n, v in stored.items()})
 
 
-def require_box_cpu(study: optuna.Study, count: int, k: float | None,
-                    callgrind_only: bool) -> None:
-    """Refuse to rank finalists whose CPU the rented cores did not measure (callgrind's
-    x86 alone), unless `callgrind_only` (--callgrind-only) says so."""
+def require_box_cpu(study: optuna.Study, count: int, k: float | None) -> None:
+    """Refuse to rank finalists whose CPU was not measured on their L3s' own encodes."""
     stored = study.user_attrs.get("finalist_cpu", {})
     todo = finalist_todo(study, count, study_k(study.user_attrs)[0] if k is None else k)
-    missing = [n for n in todo if (stored.get(n) or {}).get("arm") is None
-               and (stored.get(n) or {}).get("x86") is None]
-    if missing and not callgrind_only:
-        raise SystemExit(f"finalists {', '.join('#' + n for n in missing)} have no rented-core "
-                         f"CPU (study commit {study.user_attrs.get('commit') or 'none'}): give "
-                         f"--commit, or --callgrind-only to rank them on callgrind's x86 alone")
+    missing = [n for n in todo if not (stored.get(n) or {}).get("digest")]
+    if missing:
+        raise SystemExit(f"finalists {', '.join('#' + n for n in missing)} have no CPU "
+                         f"measured on their L3s' own encodes (study commit "
+                         f"{study.user_attrs.get('commit') or 'none'}): run `tune finalists` "
+                         f"from the PC, with --commit if the study has none")
 
 
 def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None = None,
-                  timeout_minutes: float | None = None, callgrind_only: bool = False) -> dict:
+                  timeout_minutes: float | None = None) -> dict:
     """The rented cores' CPU (measured first where this can rent them, else as stored),
     then L3, for the best `count` front points (resumable); `k` re-weights CPU for
     another role (e.g. 0.1: a quality arm for Default). `timeout_minutes`: start no
@@ -1505,7 +1463,7 @@ def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None
     setting.k = setting.k if k is None else k
     if not os.environ.get(cloud.ON_BOX_ENV):
         measure_finalist_cpu(study, count, setting.k)
-    require_box_cpu(study, count, setting.k, callgrind_only)
+    require_box_cpu(study, count, setting.k)
     results: dict = dict(study.user_attrs.get("finalists", {}))
     todo = finalist_todo(study, count, setting.k)
     values = {n: {**setting.preset, **t.params} for n, t in todo.items()}
@@ -1523,14 +1481,11 @@ def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None
             print(f"#{number}: long-horizon guard failed: {'; '.join(long_guard['guards'])}",
                   flush=True)
             results[number] = {"j": trial_j(trial),
-                               **combined_dcpu(100 * (trial_cpu(trial) - 1),
-                                               box_measured.get(number)),
+                               **cpu_fields(decision_cpu.from_record(box_measured.get(number))),
                                "l3": None, "passed": False, "long_horizon": long_guard}
         else:
-            result = l3_check(setting, values[number], f"t{number}", trial_cpu(trial),
-                              box_measured.get(number), workers,
-                              long_window=setting.key_seconds is not None
-                              or any(rate_or_structure(n) for n in moved))
+            result = l3_check(setting, values[number], f"t{number}", box_measured.get(number),
+                              workers, long_window=finalist_long_window(setting, trial))
             results[number] = {"j": trial_j(trial), **result,
                                **({"long_horizon": long_guard} if long_guard else {})}
         study.set_user_attr("finalists", results)
@@ -1622,8 +1577,7 @@ def finalists(args: argparse.Namespace) -> None:
     repin_binary(study, args.binary)
     if not os.environ.get(cloud.ON_BOX_ENV):
         pin_commit(study, args.commit)
-    results = run_finalists(study, args.count, args.workers, args.k, args.timeout,
-                            args.callgrind_only)
+    results = run_finalists(study, args.count, args.workers, args.k, args.timeout)
     if args.json:
         todo = finalist_todo(study, args.count, study_k(study.user_attrs)[0]
                              if args.k is None else args.k)
@@ -1633,7 +1587,7 @@ def finalists(args: argparse.Namespace) -> None:
 
 
 def cloud_finalists(args: argparse.Namespace) -> None:
-    """The finalists' CPU on rented single cores from here (box_cpu: it rents its own
+    """The finalists' CPU on rented single cores from here (measure_l3_cpu: it rents its own
     boxes, which a measurement box cannot), then their long-horizon guards and L3s on
     warm boxes, a slice at a time (each SLICE_MINUTES; the study goes up and comes back,
     resuming), until none is left or the study has cost --max-usd."""
@@ -1647,7 +1601,7 @@ def cloud_finalists(args: argparse.Namespace) -> None:
     Study(study).check_binary()
     pin_commit(study, args.commit)
     measure_finalist_cpu(study, args.count, args.k)
-    require_box_cpu(study, args.count, args.k, args.callgrind_only)
+    require_box_cpu(study, args.count, args.k)
     passed = drop_options(sys.argv[2:] if sys.argv[1:2] == ["finalists"] else sys.argv[1:],
                           ("--binary", "--timeout", "--json", "--max-usd", "--commit"),
                           ("--local",))
@@ -1751,14 +1705,11 @@ def agree(args: argparse.Namespace) -> None:
     report = {"studies": args.studies, "points": points, "moves": moves}
     if moves:
         values = {**first.preset, **moves}
-        x86 = cpu_cost(first.binary, first.codec, values,
-                       first.cpu_intra_period) / first.anchor_cost
-        measured = box_cpu(studies[0].user_attrs["commit"], first.codec,
-                           studies[0].user_attrs["preset"], first.preset,
-                           {"agreed": values}).get("agreed")
-        report |= {"values": values, "x86_ratio": x86,
-                   **l3_check(first, values, "agreed", x86, measured, args.workers,
-                              long_window=any(rate_or_structure(n) for n in moves))}
+        long_window = any(rate_or_structure(n) for n in moves)
+        measured = measure_l3_cpu(first, {"agreed": (values, long_window)}, "tune-agree")
+        report |= {"values": values,
+                   **l3_check(first, values, "agreed", measured["agreed"], args.workers,
+                              long_window=long_window)}
     path = TUNING_DIR / f"agree-{'-'.join(s.study_name for s in studies)}.json"
     path.write_text(json.dumps(report, indent=1, default=str) + "\n")
     print(f"wrote {path}" + (f"; L3 {report['l3'] and report['l3']['decision']}"
@@ -2006,8 +1957,6 @@ def add_commands(sub) -> None:
     n.add_argument("--binary", help="the study's build at another path (a box's)")
     n.add_argument("--commit", help="the study's commit, when it has none recorded (the "
                                     "rented-core CPU step builds it)")
-    n.add_argument("--callgrind-only", action="store_true",
-                   help="rank finalists the rented cores could not measure on callgrind's x86")
     n.set_defaults(func=finalists)
     w = sub.add_parser("write-presets", help="candidate preset files and the study report")
     w.add_argument("--study", required=True)

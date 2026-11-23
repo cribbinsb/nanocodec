@@ -782,7 +782,7 @@ splits or refuses runs over 30 minutes (`--over-budget` forces, and is logged).
 # A/B screen of a candidate vs an anchor build (default: same binary, default params)
 python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 [--anchor-binary BIN0] \
     [--clips adopt|train|val|a,b] [--max-level 1|2|3] [--mode real|cqp] [--frames 150|full] \
-    [--dcpu PCT] [--k K] [--json OUT]
+    [--cpu-plan PLAN | --cpu-summary SUMMARY] [--k K] [--json OUT]
 # Two builds (commits or binaries) on the day's L3: after every preset bundle, and daily
 python3 -m nceval.levels final-check --old COMMIT --new COMMIT --codecs h264,av1 [--preset NAME]
 # Fingerprinted sweep and BD report against anchors
@@ -1000,8 +1000,9 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     count prices the key frame poorly. AV2 t10 counted x1.002 and measured +3.6 %
     (Graviton) / +4.6 % (Zen 5) at 1 key in 150. VP9 t7 counted +4.5 / +8.4 % and
     measured +6.6 / +2.2 %. Use the count only to steer the search. A finalist's CPU
-    comes from `tools/dev/aws_cpu_ab.py --key-shares` on all three targets (zen5,
-    graviton3, graviton4, its default since then), Arm and x86 weighted equally.
+    is timed on its L3's own encodes (`tune_pool.measure_l3_cpu`, "One measurement per
+    decision") on all three targets (zen5, graviton3, graviton4), Arm and x86 weighted
+    equally, each level and key share charged its own.
   - **Fishtest-style tuning: `nceval.tune spsa` / `sprt` (2026-11-23,
     `eval/nceval/tune_spsa.py`, statistics in `eval/nceval/spsa.py`).** Use this for a
     small parameter vector (2-6 terms) whose gain is a few tenths, where `search`'s best
@@ -1015,8 +1016,9 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
        samples from the other half of the families that no iteration touched, in rounds,
        until the sequential test adopts (a gain of `--delta` or more) or rejects (no gain).
        If the rounds run out it is undecided, which means not adopted. With `--box-cpu` the
-       candidate's CPU is then measured on rented cores (`aws_cpu_ab`, the tuner's targets)
-       and the verdict is restated with it. That restated verdict is the one that counts.
+       candidate's CPU is then timed on rented cores on the SPRT rounds' own samples
+       (rounds recorded from 2026-11-23) and the verdict is restated with it, each sample
+       at its share's CPU. That restated verdict is the one that counts.
     `spsa-report` prints a run. State: `tuning/<name>.spsa.json`, resumed by the same
     command; slices of `--slice-iterations` on warm boxes, capped by `--max-usd`.
     The pool limits how much a test can see. 60 usable clips hold a 600-frame window and
@@ -1042,11 +1044,13 @@ and the final check still killed or left ambiguous most of what it passed);
 
 ```sh
 # 1. per idea, here (~5 min target): L1 + a mini long-window probe -> KILL / CONTINUE
-python3 -m nceval.quick --codec av1 --preset fast --param a.b=1 --dcpu X86 --dcpu-jetson JET \
+#    (its CPU, optional at stage 1: --cpu-plan P, then aws_cpu_ab.py --decision-plan P
+#    --json S, then the same command with --cpu-summary S; "One measurement per decision")
+python3 -m nceval.quick --codec av1 --preset fast --param a.b=1 [--cpu-summary S] \
     --json ~/nanocodec-data/work/<agent>/quick-a.json
 # 2. queue it (refuses a KILL, an unknown idea slug, a report of another change)
 python3 -m nceval.train add --codec av1 --preset fast --param a.b=1 --idea SLUG \
-    --mechanism subpel-refine --dcpu X86 --dcpu-jetson JET --quick-json .../quick-a.json
+    --mechanism subpel-refine --quick-json .../quick-a.json
 python3 -m nceval.train list [--codec av1] [--all]      # the queue with stage-1 numbers
 python3 -m nceval.train drop ID [--reason TEXT]
 # 3. check the queue: every codec x preset at once on rented boxes (default), or one target
@@ -1086,8 +1090,11 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   measurement of `nceval.levels final-check`, at every key share with that share's
   CPU, "Key shares") and L3
   (`--levels final`, 150 f, the rung's front slope as k (see "Objective" under
-  "Adoption rule: J_real"), with a lone candidate's CPU; a bundle is judged on quality and its CPU must be
-  measured before it lands). Pass: L3 BETTER and the final check not
+  "Adoption rule: J_real")). Before its screens, every arm's CPU (bundles and
+  leave-one-out arms included) is measured on each screen's own encodes
+  (`train.measure_cpu`: each screen writes its `--cpu-plan`, one aws_cpu_ab run
+  times them all, each screen gets its verified charge; "One measurement per
+  decision"); leave-one-out marginals charge each arm its own CPU. Pass: L3 BETTER and the final check not
   WORSE. By default the round's screens run on rented spot boxes through
   `tools/dev/aws_measure.py --batch` (CPU scoring; cloud points stay in the
   cloud cache), all boxes at once: screens are packed onto as few boxes as
@@ -1112,8 +1119,7 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   revises every member's idea record with the arm's rows and verdict
   (ejected: `rejected`). It never lands.
 - **Still per idea:** landing the code default-off with `preset_identity`
-  306/306; conformance with the feature forced on at every preset; the CPU
-  cost (x86 callgrind and Jetson cycles); stage 1.
+  306/306; conformance with the feature forced on at every preset; stage 1.
 - **Per landed unit (once, not per lever):** the final check and L3 (stage 3),
   the `preset_identity` listing of changed presets, `static_recovery` when
   frame structure, references or rate control change, and landing
@@ -1445,7 +1451,7 @@ together).
   `history_chart.py report` and after a preset change (`nceval.front_k generate`),
   and its source and date are printed in every screen report. `nceval.quick`,
   `nceval.train` and `nceval.screen --preset RUNG` use it by default; `--k` overrides
-  it with a loud warning (`nceval.screen` with `--dcpu` needs one of them). Engine
+  it with a loud warning (`nceval.screen` with a CPU charge needs one of them). Engine
   changes reach every rung: judge them at each rung's slope. Negative is better.
 - **Guards** (class-balanced; reject whatever J_real says): any class's Q_full
   or Q_low > +3 %; worst-1 % BD > +2 %; Δflicker > +0.05 dB beyond the clip's headroom (how far the anchor's window
@@ -1481,7 +1487,9 @@ how much quality/cpu to put into the key ... at a minimum we must consider at le
   final-check`, `nceval.train`'s final check) and `nceval.quick`'s probe measure every
   share. L1, L2 and the 150 f L3 stay one-key rankers; their CPU charge is the 1/150
   share's.
-- **CPU at the same share, in the same rate mode:** `tools/dev/aws_cpu_ab.py
+- **CPU at the same share, in the same rate mode** (superseded 2026-11-23 for every
+  decision by "One measurement per decision": each share is charged the CPU of its own
+  encodes): `tools/dev/aws_cpu_ab.py
   --key-shares` (CBR 600 by default, as the screens' quality; three 900-frame clips of
   clips/long.json) measures each pair at each share and prints `--dcpu 150=X,300=Y`,
   which `nceval.quick`, `nceval.train add` and `nceval.screen` take (one plain number
@@ -1506,6 +1514,41 @@ how much quality/cpu to put into the key ... at a minimum we must consider at le
   periodic key by the first frame, at fixed QP; the history chart's main view stays 150 f
   with one key (no periodic key), its stored frames timed at fixed QP while their
   quality is CBR (being re-timed with nceval.chart_timing, 2026-11-23).
+
+### One measurement per decision
+
+Owner rule (2026-11-23, absolute): NEVER combine measurements of completely different
+things. A decision that weighs quality against CPU (J + k dCPU, a tune trial's CPU
+axis, a front's speed axis) measures both on the same encodes: the same rate mode and
+per-clip rates, buffer, clips and start frames, frames, key period and layers. CPU may
+be timed on a declared subset of those commands, never on other commands.
+
+- **The one definition:** `eval/nceval/decision_cpu.py`. A decision's CPU jobs are its
+  own quality jobs (`Runner.points`, the lists the quality path measures:
+  `levels.quality_jobs`, `quick.quality_jobs`, `tune_spsa.sample_jobs`), each the
+  candidate's own command (`Bench.command`) with the binary, input and stream as
+  placeholders. The declared subset: per protocol group (frames and key period, or
+  one key; layers) and content class, the longest clip, at the first rate the
+  decision codes for it. Both sides' arguments and the jobs make a digest.
+- **Measure:** the decision writes its plan (`nceval.screen --cpu-plan P`,
+  `nceval.quick --cpu-plan P`), `tools/dev/aws_cpu_ab.py --decision-plan P --json S`
+  times it (zen5, graviton3, graviton4; both sides on one core, interleaved), and the
+  decision takes `--cpu-summary S`: it recomputes its own plan and refuses a summary of
+  other encodes (digest), runs on the plan's draw, and charges each level and key
+  share the dCPU of its own group (x86 and the Arm mean at equal weight). A box gets
+  the verified charge (`--cpu-charge`) and checks the digest again. `--dcpu` numbers
+  are gone; an aws_cpu_ab run of its own clips (`--rungs`, `--plan`, `--key-shares`)
+  is for ad hoc CPU questions and is refused by every decision.
+- **Where it runs:** `nceval.train run` measures every arm before its screens;
+  `tune finalists` and `tune agree` measure each candidate's L3 encodes
+  (`tune_pool.measure_l3_cpu`); `tune sprt --box-cpu` times the SPRT rounds' own samples
+  and restates each sample at its share's CPU; `tools/dev/rejudge_cpu.py RESULT.json
+  --preset RUNG` re-times a recorded screen's own encodes and re-judges its recorded
+  quality rows (`levels.rejudge`).
+- **Tests:** `eval/tests/test_decision_cpu.py` fails when the CPU plan differs from the
+  encodes a level measures (single-point, ladder, every key share), when a job's
+  command differs from the quality command, or when aws_cpu_ab's box commands differ
+  from the plan's.
 
 ### Preset roles
 

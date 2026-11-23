@@ -61,9 +61,9 @@ def test_the_checked_in_table_prices_every_shipped_rung_by_default():
 
 def test_the_screen_charges_cpu_only_with_a_rung_or_k():
     args = lambda **kw: argparse.Namespace(**{"codec": "hevc", "preset": None, "k": None,
-                                              "dcpu": None, **kw})
-    assert screen.cpu_charge(args()) == (0.0, "no --dcpu: no CPU charge")
+                                              "cpu_summary": None, "cpu_charge": None, **kw})
+    assert screen.cpu_charge(args()) == (0.0, "no CPU measured: no CPU charge")
     with pytest.raises(SystemExit):
-        screen.cpu_charge(args(dcpu=2.0))
-    assert screen.cpu_charge(args(dcpu=2.0, preset="medium")) == \
+        screen.cpu_charge(args(cpu_charge="d:f150-k300=2"))
+    assert screen.cpu_charge(args(cpu_charge="d:f150-k300=2", preset="medium")) == \
         front_k.rung_k("hevc", "medium")
