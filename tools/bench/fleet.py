@@ -54,7 +54,7 @@ APT = "ffmpeg python3-numpy python3-xxhash util-linux zstd"
 PURPOSE = "bench"
 #: Each box's driver process runs in its own memory-capped scope (PC rule: heavy local
 #: processes under systemd-run with MemoryMax), so many boxes never crowd one scope.
-SCOPE = ("systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=400M")
+SCOPE = ("systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=1500M")
 
 
 def sha256(path: Path) -> str:
@@ -160,7 +160,8 @@ def score_box(run: Path, series: str, index: int, a) -> None:
     base = run / "series" / series
     encodes = [r for r in map(json.loads, (base / "encodes.jsonl").read_text().splitlines())
                if "stream" in r and "canary" not in r]
-    encodes = [r for r in encodes if needs_score(r, base, a.rescore)]
+    done = scored(base)
+    encodes = [r for r in encodes if needs_score(r, done, a.rescore)]
     clips = sorted({r["id"].split("|")[1] for r in encodes})
     mine = set(clips[index::a.boxes])  # whole clips per box: only its clips are uploaded
     shard = [r for r in encodes if r["id"].split("|")[1] in mine]
@@ -190,20 +191,24 @@ def score_box(run: Path, series: str, index: int, a) -> None:
             s.download("bench/scores", work)
 
 
-def needs_score(encode: dict, base: Path, rescore: str | None) -> bool:
+def needs_score(encode: dict, done: set[str], rescore: str | None) -> bool:
     """A stream is scored unless the series already has a valid score for it; `rescore`
     (fnmatch on the family) scores those families again (the later record wins in report)."""
     if rescore and fnmatch.fnmatchcase(encode["family"], rescore):
         return True
-    return encode["id"] not in scored(base)
+    return encode["id"] not in done
 
 
 def scored(base: Path) -> set[str]:
     """The ids the series already has a valid score for."""
     path = base / "scores.jsonl"
-    records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()] \
-        if path.exists() else []
-    return {r["id"] for r in records if "refused" not in r}
+    done = set()
+    if path.exists():
+        with open(path) as f:
+            for line in f:  # a score record carries per-frame metrics: read only its id
+                if line.strip() and '"refused"' not in line:
+                    done.add(json.loads(line[:line.index(', "')] + "}")["id"])
+    return done
 
 
 def merge_scores(run: Path, series: str, tag: str, boxes: int) -> None:
@@ -340,7 +345,8 @@ def score(a) -> None:
     failures = [(i, log) for i, log, p in procs if p.wait()]
     merge_scores(a.run, a.series, a.tag, a.boxes)
     for index, log in failures:
-        say(f"scoring box {index} failed: {log.read_text().strip().splitlines()[-1]}")
+        tail = log.read_text().strip().splitlines() or ["(no output)"]
+        say(f"scoring box {index} failed: {tail[-1]}")
     if failures:
         raise SystemExit(f"refused: {len(failures)} of {a.boxes} scoring boxes failed")
 
@@ -363,7 +369,8 @@ def run(a) -> None:
     merge(a.run, a.series)
     jobs = sum(len(s) for s in shards(a.run, a.series, a.boxes))
     for index, log in failures:
-        say(f"box {index} failed: {log.read_text().strip().splitlines()[-1]}")
+        tail = log.read_text().strip().splitlines() or ["(no output)"]
+        say(f"box {index} failed: {tail[-1]}")
     if failures:
         raise SystemExit(f"refused: {len(failures)} of {a.boxes} boxes failed (logs beside)")
     say(f"{a.series}: {jobs} jobs on {a.boxes} boxes; records in {a.run / 'series' / a.series}")
