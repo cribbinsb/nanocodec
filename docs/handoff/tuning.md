@@ -1286,3 +1286,28 @@ on the CBR ladder; `diag8` scripts, build box):
 - The label dump's per-superblock tool trial (`--label-tool` with `inter_min_log2`
   3) priced nothing: it keeps the 16x16-floor plan, and the slow context gate never
   deepens into 8x8 beside 16x16 neighbours.
+
+## AV1 joint retune (av1-retune, 2026-11-23)
+
+`nceval.tune search` per rung: 600 f, keys every 10 s plus `--second-key-share 5:150`,
+k the rung's front slope (veryfast 0.305 from the coordinator). Spaces in
+`eval/tune_spaces/ar-av1-*.txt`. Ideas in the ledger, see the `av1-*` records of
+2026-11-23 below.
+
+| rung | study | trials | best held-out point | outcome |
+|---|---|---|---|---|
+| medium | ar-av1-medium (11 terms) | 36, $0.72 | `quant.trellis_lambda_scale` 0.8 alone (in every top trial at 0.74-0.89): train L3 -0.66 % [-1.13, -0.17], final -0.99 % [-1.21, -0.78] | landed 7c1c5334f; re-judged under the consistent CPU method when front_k is CBR-timed |
+| slow, slower | (carried) | - | 0.8: train L3 -1.11 / -0.72 %, final -1.36 / -1.08 % | passed, held for the re-judge |
+| l2/l3-medium | (carried) | - | quick: l3 probe -0.14 % [-0.42, +0.07]; l2 KILL (1/300 worst-clip pulse +1.56 dB) | keep 0.6 |
+| faster | ar-av1-faster (fixed gates) | 32 | nothing beat the preset | rejected |
+| faster | ar-av1-faster-3 (overhauled adaptive thresholds) | 32 | t5: adapt.depth, adapt.quarter, quarter_predict 1, seed 0.2333: train L3 -0.29 % [-0.53, -0.04], final -0.64 % [-0.87, -0.41]; Graviton -2.5 %, Zen 5 ~0 | passed, held for the re-judge |
+| fast | (faster t5 carried) | - | quick L1 +1.39 % KILL | rejected |
+| veryfast | ar-av1-veryfast-2/-3 (gates, adaptive thresholds) | 26 + 32 | t10 held out at quality ~0, Graviton -2 %, Zen 5 +0.6..+1.2 % | rejected |
+| veryfast | VP9 veryfast's key moves (intra_plan 2, period ceiling, key still boost 1.33) | - | quick L1 -1.69 %, probe -1.95 %; static_recovery AV1 4/4 | in train (a950812b53, run by adaptive-thresholds) |
+
+- **Trellis scale is per codec.** HEVC, VVC and AV2 medium at 0.8 and 1.2 (quick) did not
+  gain (HEVC 0.8 KILL; VVC 1.2 probe -0.19 % [-0.79, +0.19]); the engine default 1.0 stays.
+- **Winner's curse again:** veryfast-3 t10 J -0.62 % on trial clips, +0.22 % L1 held out;
+  medium t28 (-2.11 % trial) held out like trellis alone.
+- **Adaptive thresholds on x86:** the veryfast set cut Graviton cycles 2 % and raised Zen 5's
+  by 0.6-1.2 %; faster t5 was flat on Zen 5. Check Zen 5 for every adaptive-threshold change.
