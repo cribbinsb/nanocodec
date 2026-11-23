@@ -398,6 +398,7 @@ remaining = "key offset not measured"
 
 [[encoder]]
 family = "vvenc-{PRESET}"
+modes = ["qp"]  # coordinator, 2026-11-23: its one-pass rate control needs a look-ahead
 tool = "vvencFFapp"
 version = "v1.14.0 (VVENC_COMMIT 9428ea86, tools/anchors/versions.env; the build the CTC run used)"
 build = "anchors build_anchors.sh; PGO and LTO per BP-2 rule (task T4)"

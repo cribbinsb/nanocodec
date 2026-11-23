@@ -29,7 +29,8 @@ def test_every_command_fills(family, mode):
     try:
         argv = fairness.command(family, mode, CLIP)
     except fairness.NotCharted:
-        assert family.endswith(fairness.DROP_SUFFIX) or "~" in family
+        assert family.endswith(fairness.DROP_SUFFIX) or "~" in family or \
+            (family.startswith("vvenc") and mode == "cbr")
         return
     assert all("{" not in a for a in argv)
 

@@ -112,6 +112,8 @@ def command(family: str, mode: str, clip: dict, record: dict | None = None) -> l
     record = record or load()
     tool, values = families()[family]
     entry = _encoders(record)[tool]
+    if mode not in entry.get("modes", ("cbr", "qp")):
+        raise NotCharted(f"{family}: charted in {', '.join(entry['modes'])} only (the record)")
     if family.endswith(DROP_SUFFIX) and mode != "cbr":
         raise NotCharted(f"{family}: frame dropping is a CBR row only")
     if "~" in family and mode in entry.get("untuned_modes", ()):
