@@ -485,3 +485,29 @@ What was read for this audit, so that a claim missing above is known to be unexa
 conversion comparison with libyuv, the demo page's on-screen numbers, the usage docs under `web/docs/`,
 `docs/LEGAL.md`, the temporal-layer, intra-refresh and loss-resilience claims, and the window-length table beyond
 its disclosure.
+
+## Fix status
+
+Updated as fixes land (agent `audit-text` keeps this table). "Text" is the wording of the README, FAQ,
+`docs/results/README.md` and the results pages; "data" is a re-measure or a change to how a number is computed.
+An owner named by its worktree (`~/nanocodec-data/worktrees/<name>`) has the item in progress; a hash is landed
+on `variance-integration`.
+
+| # | Finding | Text | Data / computation |
+|---|---|---|---|
+| 1 | Speed and quality on different clips | 400b8fbd1 (headline names the three timing clips and rung; README feature line corrected), 4d2034845 (method, speed pages) | `chart-cbr` / `chart-retime`: time every quality encode (b93a7fc87 tooling landed; re-time pending) |
+| 2 | Low-rate headline | 400b8fbd1 (headline states the ladder, low rungs and BD-J definition; README limits "Rates") | `audit-method`: plain BD, LOW / UPPER regimes, four-point minimum |
+| 3 | Reference settings | 400b8fbd1 (README, FAQ), 4d2034845, c07e4863d (method page) | 98069a8b3 (openh264 CABAC family); measuring it and libvpx / libaom `--aq-mode=3`: `chart-retime` |
+| 4 | SVC split | 06eec4c9e (x86 axis says it is a 5950X ratio times EPYC x264 fps) | `svc-fair` |
+| 5 | Fixed QP | pending `audit-fixedqp`'s landing ("standards' way" rewording here after it) | `audit-fixedqp` (constant-QP row, PSNR-YUV default metric, tuned zero line) |
+| 6 | x86 rescale, Zen 3, CPU label | 400b8fbd1 (headline states the rescale), 4d2034845 (method, speed, yardsticks pages) | `audit-method` (machine label from the timing file); one-session re-time: `chart-retime` |
+| 7 | Metrics disclosure | 400b8fbd1 (README "Scoring", FAQ: VMAF protocol, our PSNR, the stale standard-decoder sentence), 4d2034845 (method page) | `audit-metrics` (PSNR-Y and MS-SSIM columns; `--gate` scoring) |
+| 8 | Held-out wording | 400b8fbd1 (README and FAQ: same public datasets; re-measured at seven or more builds) | sealing `independent` from sweeps: coordinator |
+| 9 | Rate-invalid rule | 400b8fbd1 (FAQ states the loan deduction) | `audit-method` (one rule, two counts) |
+| 10 | Decoder yardsticks | pending | `audit-decoders` (in-process native timing, start-up excluded, ffmpeg.wasm) |
+| 11 | Buffer statement | 400b8fbd1 (caption "looser than the references'" replaced by the measured share over one buffer) | `audit-method` (median and 90th-percentile peaks, key facts) |
+| 12 | Build asymmetry | 400b8fbd1 (README), 4d2034845 (method page) | `audit-builds` (reference flags, plain-build fps) |
+| 13 | Conformance | pending | `audit-conf` (every suite re-run on the build box, counts with denominators) |
+| 14 | Fuzzing | pending | `audit-conf` (all six decoders with 10-bit and foreign seeds) |
+| 15 | Stale tables | 400b8fbd1 (`docs/results/README.md` tables removed, FAQ figures, history dates, yardsticks page); `not-measured.json` already cleared in 5f2f2555a | — |
+| 16 | Smaller items | 06eec4c9e (selected pairs say their references are default-tuned; bars labelled interquartile, not confidence intervals) | Pareto front without twins' fps: `chart-retime` |
