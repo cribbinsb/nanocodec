@@ -96,9 +96,9 @@
    "label": "libaom rt 10",
    "cbr_command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=10 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 56,
-    "command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=10 --end-usage=q --cq-level=56 --min-q=56 --max-q=56 --disable-warning-prompt --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=29970/1000 --limit=150 --ivf -o out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=10 --end-usage=cbr --target-bitrate=699 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1884 --height=720 --fps=25/1 --limit=150 --ivf -o out.bin input.yuv"
    },
    "timing_is_twin": false
   },
@@ -112,9 +112,9 @@
    "label": "libaom rt 8",
    "cbr_command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=8 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 56,
-    "command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=8 --end-usage=q --cq-level=56 --min-q=56 --max-q=56 --disable-warning-prompt --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=29970/1000 --limit=150 --ivf -o out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=8 --end-usage=cbr --target-bitrate=699 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1884 --height=720 --fps=25/1 --limit=150 --ivf -o out.bin input.yuv"
    },
    "timing_is_twin": false
   },
@@ -127,11 +127,7 @@
    "version_key": "libvpx",
    "label": "libvpx VP9 good 2",
    "cbr_command": null,
-   "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 54,
-    "command": "vpxenc --codec=vp9 --good --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=2 --end-usage=q --cq-level=54 --min-q=54 --max-q=54 --disable-warning-prompt --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=29970/1000 --limit=150 --ivf -o out.bin input.yuv"
-   },
+   "timing": null,
    "timing_is_twin": false
   },
   "libvpx-vp9-cpu7": {
@@ -144,9 +140,9 @@
    "label": "libvpx VP9 rt 7",
    "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 57,
-    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=q --cq-level=57 --min-q=57 --max-q=57 --disable-warning-prompt --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=29970/1000 --limit=150 --ivf -o out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=cbr --target-bitrate=699 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1884 --height=720 --fps=25/1 --limit=150 --ivf -o out.bin input.yuv"
    },
    "timing_is_twin": false
   },
@@ -160,9 +156,9 @@
    "label": "libvpx VP9 rt 7, metric-tuned (--tune ssim)",
    "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --tune=ssim --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 57,
-    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=q --cq-level=57 --min-q=57 --max-q=57 --disable-warning-prompt --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=29970/1000 --limit=150 --ivf -o out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=cbr --target-bitrate=699 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1884 --height=720 --fps=25/1 --limit=150 --ivf -o out.bin input.yuv"
    },
    "timing_is_twin": true
   },
@@ -176,9 +172,9 @@
    "label": "libvpx VP9 rt 9",
    "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 58,
-    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=q --cq-level=58 --min-q=58 --max-q=58 --disable-warning-prompt --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=29970/1000 --limit=150 --ivf -o out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=cbr --target-bitrate=699 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1884 --height=720 --fps=25/1 --limit=150 --ivf -o out.bin input.yuv"
    },
    "timing_is_twin": false
   },
@@ -192,9 +188,9 @@
    "label": "libvpx VP9 rt 9, metric-tuned (--tune ssim)",
    "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --tune=ssim --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 58,
-    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=q --cq-level=58 --min-q=58 --max-q=58 --disable-warning-prompt --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=29970/1000 --limit=150 --ivf -o out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=cbr --target-bitrate=699 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1884 --height=720 --fps=25/1 --limit=150 --ivf -o out.bin input.yuv"
    },
    "timing_is_twin": true
   },
@@ -208,9 +204,9 @@
    "label": "nanocodec AV1 Medium (default)",
    "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 206,
-    "command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 206"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av1 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000"
    },
    "timing_is_twin": false
   },
@@ -224,9 +220,9 @@
    "label": "nanocodec AV1 Fast",
    "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 203,
-    "command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 203 --preset fast"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av1 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param av1.cdef_search_row_step=4 --param av1.chroma_delta_q=-24 --param av1.chroma_noise_scale=2 --param av1.inter_intra_search=0 --param av1.inter_rounding_q7=41 --param av1.inter_tx_split=0 --param av1.keyframe_angle_deltas=0 --param av1.keyframe_cfl=0 --param av1.keyframe_directional=0 --param av1.keyframe_filter_intra=0 --param av1.keyframe_flat_gate=150 --param av1.keyframe_flat_gate_size_scale=3 --param av1.keyframe_intra_modes=0 --param av1.keyframe_intra_rd_candidates=1 --param av1.keyframe_model_candidates=7 --param av1.keyframe_satd_modes=4 --param av1.pre_tx_luma_dominant=1 --param av1.pre_tx_skip=1 --param av1.pre_tx_skip_score=70 --param av1.residual_rd_max_mv=8 --param av1.transform_rd_gain_scale=1.25 --param av1.transform_rd_skip=2 --param av1.transform_rd_skip_chroma=1 --param av1.transform_rd_uv_max_noise_sigma=1 --param chroma.policy=0 --param decision.codec_fullpel_probe=1 --param decision.codec_fullpel_probe_min_lambdas=0.0094 --param decision.codec_subpel_seed_lambdas=0.1 --param decision.exact_rank_margin=1.1 --param decision.intra_directional=0 --param decision.subpel_walk=2 --param decision.subpel_walk_max_noise_sigma=1 --param quant.rd_trim=1 --param quant.rd_trim_block=1 --param quant.trellis=0 --param rate.fixed_qp_moving_key=0 --param rate.key_still_boost=6 --param rate.period_ceiling=1 --param rate.still_level_damping=0.5 --param structure.inherited_depth=0 --param structure.unified=0"
    },
    "timing_is_twin": false
   },
@@ -240,9 +236,9 @@
    "label": "nanocodec AV1 Faster",
    "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 201,
-    "command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 201 --preset faster"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av1 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param adapt.motion=1 --param adapt.probe=1 --param adapt.rank=1 --param adapt.subpel=1 --param av1.cdef_local_noise_full_search_sigma=0 --param av1.cdef_local_search_period=4 --param av1.cdef_local_strong_luma=1 --param av1.cdef_local_strong_model_scale=3 --param av1.cdef_local_strong_primary=15 --param av1.cdef_local_strong_variance_min=0 --param av1.cdef_per_superblock=1 --param av1.cdef_search_row_step=8 --param av1.chroma_delta_q=-24 --param av1.chroma_noise_scale=2 --param av1.inter_intra_search=0 --param av1.inter_rounding_q7=32 --param av1.inter_tx_split=0 --param av1.keyframe_angle_deltas=0 --param av1.keyframe_cfl=0 --param av1.keyframe_directional=0 --param av1.keyframe_filter_intra=0 --param av1.keyframe_flat_gate=150 --param av1.keyframe_flat_gate_size_scale=3 --param av1.keyframe_intra_modes=0 --param av1.keyframe_intra_rd_candidates=1 --param av1.keyframe_model_candidates=7 --param av1.keyframe_satd_modes=4 --param av1.loop_filter=1 --param av1.partial_forward=0 --param av1.pre_tx_luma_dominant=1 --param av1.pre_tx_skip=1 --param av1.pre_tx_skip_energy=15 --param av1.pre_tx_skip_model=1 --param av1.pre_tx_skip_rd=50 --param av1.pre_tx_skip_score=70 --param av1.residual_rd_max_mv=8 --param av1.skip_bias_energy=0.0625 --param av1.transform_rd_gain_scale=1.25 --param av1.transform_rd_skip=2 --param av1.transform_rd_skip_chroma=1 --param av1.transform_rd_uv_max_noise_sigma=1 --param chroma.policy=0 --param decision.codec_fullpel_probe=1 --param decision.codec_fullpel_probe_min_lambdas=0.0094 --param decision.codec_subpel_seed_lambdas=0.1 --param decision.exact_rank_margin=1.1 --param decision.intra_directional=0 --param decision.refine_cheap_vector=1 --param decision.seed_refine_ratio=1.1 --param decision.subpel_fractional_bias=1 --param decision.subpel_move_bias=1 --param decision.subpel_move_bias_nonzero=1 --param decision.subpel_walk=2 --param decision.subpel_walk_max_noise_sigma=1 --param effort.light_nonbase_only=1 --param effort.regular_fraction=0 --param layers.adaptive=1 --param layers.adaptive_max_camera_jitter=2 --param layers.adaptive_max_camera_motion=16 --param layers.adaptive_max_compensable=1 --param layers.adaptive_max_repeat_share=0.25 --param layers.adaptive_max_static=0.68 --param layers.count=3 --param layers.propagation=1 --param layers.propagation_grid=3 --param layers.propagation_prekey=1 --param light.av1.partial_forward=2 --param light.av1.pre_tx_skip_energy=100 --param light.av1.pre_tx_skip_model=0 --param light.av1.pre_tx_skip_rd=100 --param light.av1.skip_bias_energy=0.25 --param light.decision.refine_cheap_vector=0 --param light.decision.seed_refine_ratio=0 --param light.decision.subpel_fractional_bias=1.1 --param light.decision.subpel_move_bias=1.1 --param light.decision.subpel_move_bias_nonzero=1.1 --param light.planner.depth_removal_min_quantizer=0 --param light.planner.depth_removal_qp_scale=4 --param light.planner.depth_removal_th_16_8=50 --param light.planner.depth_removal_th_32_16=25 --param nonbase.av1.loop_filter=0 --param planner.depth_removal_min_quantizer=0.8 --param planner.depth_removal_qp_scale=2 --param planner.depth_removal_th_16_8=0 --param planner.depth_removal_th_32_16=0 --param quant.rd_trim=1 --param quant.rd_trim_block=1 --param quant.trellis=0 --param rate.fixed_qp_moving_key=0 --param rate.key_still_boost=6 --param rate.period_ceiling=1 --param rate.prekey_quiet=1 --param rate.still_level_damping=0.5 --param structure.inherited_depth=0 --param structure.unified=0"
    },
    "timing_is_twin": false
   },
@@ -256,9 +252,9 @@
    "label": "nanocodec AV1 Slow",
    "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 204,
-    "command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 204 --preset slow"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av1 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param layers.propagation=1 --param layers.propagation_flat=1 --param layers.propagation_grid=3 --param layers.propagation_prekey=1 --param planner.rd_split=1 --param planner.rd_split_context=1 --param refs.second=2 --param refs.second_hold=5 --param refs.second_hold_moving=1 --param refs.second_hold_rearm=1 --param structure.unified=0"
    },
    "timing_is_twin": false
   },
@@ -272,9 +268,9 @@
    "label": "nanocodec AV1 Slower",
    "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 205,
-    "command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 205 --preset slower"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av1 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param av1.inter_intra_rd_candidates=7 --param av1.inter_intra_search=2 --param av1.keyframe_angle_deltas=2 --param av1.keyframe_intra_rd_candidates=8 --param av1.pre_tx_skip=0 --param av1.skip_bias_pct=100 --param av1.skip_bias_pct_base=100 --param decision.intra_gate_variance=16 --param decision.winner_walk_square=0 --param decision.winner_walk_steps=3 --param layers.propagation=1 --param layers.propagation_flat=1 --param layers.propagation_grid=3 --param layers.propagation_prekey=1 --param planner.rd_split=1 --param planner.split_selector=0 --param quant.trellis_key=1 --param quant.trellis_states=4 --param refs.second=2 --param refs.second_full=1 --param structure.unified=0"
    },
    "timing_is_twin": false
   },
@@ -288,9 +284,9 @@
    "label": "nanocodec AV1 Veryfast",
    "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset veryfast",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 193,
-    "command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 193 --preset veryfast"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av1 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param analysis.zero_sads_from_pre=1 --param av1.cdef_local_noise_full_search_sigma=0 --param av1.cdef_local_search_period=4 --param av1.cdef_local_strong_luma=1 --param av1.cdef_local_strong_model_scale=3 --param av1.cdef_local_strong_primary=15 --param av1.cdef_local_strong_variance_min=0 --param av1.cdef_per_superblock=1 --param av1.cdef_search_row_step=8 --param av1.chroma_delta_q=-24 --param av1.chroma_noise_scale=2 --param av1.chroma_skip_sad_num=5 --param av1.inter_intra_search=0 --param av1.inter_rounding_q7=32 --param av1.inter_tx_split=0 --param av1.keyframe_angle_deltas=0 --param av1.keyframe_cfl=0 --param av1.keyframe_directional=0 --param av1.keyframe_filter_intra=0 --param av1.keyframe_flat_gate=150 --param av1.keyframe_flat_gate_size_scale=3 --param av1.keyframe_intra_modes=0 --param av1.keyframe_intra_rd_candidates=1 --param av1.keyframe_model_candidates=7 --param av1.keyframe_satd_modes=4 --param av1.loop_filter=1 --param av1.near_count=3 --param av1.partial_forward=2 --param av1.pre_tx_luma_dominant=1 --param av1.pre_tx_skip=1 --param av1.pre_tx_skip_energy=15 --param av1.pre_tx_skip_model=1 --param av1.pre_tx_skip_rd=50 --param av1.pre_tx_skip_score=70 --param av1.residual_rd_max_mv=8 --param av1.skip_bias_energy=0.0625 --param av1.transform_rd_gain_scale=1.25 --param av1.transform_rd_skip=2 --param av1.transform_rd_skip_chroma=1 --param av1.transform_rd_uv_max_noise_sigma=1 --param chroma.policy=0 --param decision.codec_fullpel_probe=1 --param decision.codec_subpel_seed_lambdas=0.1 --param decision.exact_rank_margin=1.1 --param decision.intra_directional=0 --param decision.refine_cheap_vector=0 --param decision.seed_refine_ratio=0 --param decision.subpel_fractional_bias=1.1 --param decision.subpel_move_bias=1.1 --param decision.subpel_move_bias_nonzero=1.1 --param decision.subpel_walk=2 --param decision.subpel_walk_max_noise_sigma=1 --param effort.light_nonbase_only=1 --param effort.regular_fraction=0 --param layers.adaptive_max_camera_jitter=8 --param layers.adaptive_max_camera_motion=64 --param layers.adaptive_max_compensable=1 --param layers.count=3 --param light.av1.chroma_skip_sad_num=7 --param light.av1.near_count=1 --param light.av1.pre_tx_skip_energy=100 --param light.av1.pre_tx_skip_model=0 --param light.av1.pre_tx_skip_rd=100 --param light.av1.skip_bias_energy=0.25 --param light.decision.codec_fullpel_probe=0 --param light.planner.inter_min_log2=5 --param nonbase.av1.loop_filter=0 --param planner.depth_removal_min_quantizer=0 --param planner.depth_removal_qp_scale=8 --param planner.depth_removal_th_16_8=50 --param planner.depth_removal_th_32_16=25 --param planner.inter_min_log2=4 --param planner.intra_plan=1 --param quant.rd_trim=1 --param quant.rd_trim_block=1 --param quant.trellis=0 --param rate.fixed_qp_moving_key=0 --param rate.key_level_mean=1 --param rate.key_still_boost=0 --param rate.period_ceiling=0 --param rate.prekey_quiet=1 --param rate.still_level_damping=0 --param structure.inherited_depth=0 --param structure.unified=0"
    },
    "timing_is_twin": false
   },
@@ -304,9 +300,9 @@
    "label": "nanocodec AV2 Medium (default)",
    "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 177,
-    "command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 177"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av2 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000"
    },
    "timing_is_twin": false
   },
@@ -320,9 +316,9 @@
    "label": "nanocodec AV2 Fast",
    "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 169,
-    "command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 169 --preset fast"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av2 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param av2.cdef=1 --param av2.cdef_check_row_period=11 --param av2.chroma_delta_q_coarse=-5 --param av2.coeff_rate_model=1 --param av2.deblock_chroma=0 --param av2.inter_chroma_rounding_delta_q7=18 --param av2.inter_rounding_q7=37 --param av2.lambda_per_step_squared=0.125 --param av2.max_drl_bits=2 --param av2.parity_hiding=1 --param av2.pre_tx_skip=0 --param av2.ref_mv_bank=1 --param av2.skip_estimate=4 --param av2.zero_test_texture_scale=4 --param decision.exact_rank_margin=0 --param decision.refine_cheap_vector=0 --param decision.static_zero_vector=0 --param decision.subpel_walk=2 --param decision.subpel_walk_max_noise_sigma=82 --param effort.light_nonbase_only=1 --param effort.regular_fraction=1 --param layers.adaptive=1 --param layers.adaptive_max_camera_jitter=2 --param layers.adaptive_max_camera_motion=16 --param layers.adaptive_max_compensable=1 --param layers.adaptive_max_repeat_share=0.25 --param layers.adaptive_max_static=0.68 --param layers.count=3 --param layers.propagation=0 --param light.decision.exact_rank_margin=1.1 --param light.planner.depth_removal_th_16_8=0 --param light.planner.depth_removal_th_32_16=0 --param light.planner.lambda_scale=2.58125 --param nonbase.av2.lambda_per_step_squared=0.1322 --param nonbase.av2.parity_hiding=1 --param nonbase.av2.pre_tx_skip=1 --param nonbase.av2.skip_estimate=5 --param nonbase.av2.zero_test_texture_scale=8 --param nonbase.decision.codec_subpel_seed_lambdas=0.06701 --param nonbase.decision.subpel_fractional_bias=1.051 --param nonbase.decision.subpel_move_bias=1.1 --param nonbase.decision.subpel_move_bias_nonzero=1.1 --param planner.depth_removal_qp_scale=1 --param planner.depth_removal_th_16_8=0 --param planner.depth_removal_th_32_16=0 --param planner.lambda_scale=2.58125 --param quant.trellis=1 --param rate.fixed_qp_moving_key=0 --param rate.fixed_qp_profile=0 --param rate.key_still_boost=4 --param rate.still_level_damping=0"
    },
    "timing_is_twin": false
   },
@@ -336,9 +332,9 @@
    "label": "nanocodec AV2 Faster",
    "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 163,
-    "command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 163 --preset faster"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av2 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param analysis.zero_sads_from_pre=1 --param av2.cdef=1 --param av2.cdef_check_row_period=16 --param av2.chroma_delta_q_coarse=0 --param av2.coeff_rate_model=1 --param av2.deblock_chroma=0 --param av2.inter_chroma_rounding_delta_q7=0 --param av2.inter_rounding_q7=32 --param av2.intra_flat_gate=150 --param av2.intra_flat_gate_size_scale=3 --param av2.intra_modes=4 --param av2.intra_rd_candidates=1 --param av2.lambda_per_step_squared=0.125 --param av2.max_drl_bits=1 --param av2.parity_hiding=1 --param av2.pre_tx_skip=0 --param av2.ref_mv_bank=0 --param av2.skip_estimate=4 --param av2.zero_test_texture_scale=4 --param decision.exact_rank_margin=0 --param decision.refine_cheap_vector=0 --param decision.subpel_walk=2 --param decision.subpel_walk_max_noise_sigma=1 --param effort.light_nonbase_only=1 --param effort.regular_fraction=0 --param layers.adaptive_max_camera_jitter=8 --param layers.adaptive_max_camera_motion=64 --param layers.adaptive_max_compensable=1 --param layers.adaptive_max_static=0.68 --param layers.count=3 --param layers.propagation=0 --param light.decision.exact_rank_margin=1.1 --param light.planner.depth_removal_th_16_8=50 --param light.planner.depth_removal_th_32_16=25 --param light.planner.lambda_scale=2 --param nonbase.av2.inter_split_min_nonzero=16 --param nonbase.av2.lambda_per_step_squared=0.135 --param nonbase.av2.p_tx_split=0 --param nonbase.av2.parity_hiding=0 --param nonbase.av2.pre_tx_skip=1 --param nonbase.av2.pre_tx_skip_energy=100 --param nonbase.av2.skip_estimate=32 --param nonbase.av2.zero_test_texture_scale=8 --param nonbase.decision.codec_subpel_seed_lambdas=0.1 --param nonbase.decision.subpel_fractional_bias=1.1 --param nonbase.decision.subpel_move_bias=1.1 --param nonbase.decision.subpel_move_bias_nonzero=1.1 --param planner.depth_removal_qp_scale=1 --param planner.depth_removal_th_16_8=0 --param planner.depth_removal_th_32_16=0 --param planner.intra_min_log2=4 --param planner.lambda_scale=2.58125 --param quant.trellis=0 --param rate.cadence_scale=0.7 --param rate.fixed_qp_moving_key=0 --param rate.fixed_qp_profile=0 --param rate.key_level_mean=1 --param rate.key_still_boost=6 --param rate.period_ceiling=1 --param rate.prekey_quiet=1 --param rate.still_level_damping=0.5 --param structure.inherited_depth=0 --param structure.unified=0"
    },
    "timing_is_twin": false
   },
@@ -352,9 +348,9 @@
    "label": "nanocodec AV2 Slow",
    "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 175,
-    "command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 175 --preset slow"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av2 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param layers.propagation=0 --param planner.rd_split=1 --param planner.rd_split_context=1"
    },
    "timing_is_twin": false
   },
@@ -368,9 +364,9 @@
    "label": "nanocodec AV2 Slower",
    "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 175,
-    "command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 175 --preset slower"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec av2 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param av2.cdef_search_row_period=8 --param av2.coeff_rate_model=0 --param av2.inter_split_min_nonzero=0 --param av2.max_drl_bits=5 --param av2.p_intra_chroma_candidates=13 --param av2.p_intra_modes=3 --param av2.p_intra_rd_candidates=4 --param av2.p_intra_tx_split=1 --param av2.p_intra_type_retry=1 --param av2.ref_mv_bank=1 --param av2.skip_mode=1 --param av2.skip_mode_candidates=6 --param av2.tcq=2 --param decision.codec_subpel_seed_lambdas=0 --param decision.intra_gate_variance=16 --param decision.refine_cheap_min_lambdas=0 --param decision.skip_no_refine_lambdas=0 --param decision.subpel_walk=1 --param decision.winner_walk_square=0 --param decision.winner_walk_steps=3 --param key.av2.cdef_search_row_period=8 --param layers.propagation=0 --param nonbase.av2.cdef_search_row_period=8 --param planner.rd_split=1 --param planner.split_selector=0 --param refs.second=2 --param refs.second_full=1 --param structure.unified=0"
    },
    "timing_is_twin": false
   },
@@ -384,9 +380,9 @@
    "label": "nanocodec H.264 Medium (default)",
    "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 45"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec h264 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000"
    },
    "timing_is_twin": false
   },
@@ -400,9 +396,9 @@
    "label": "nanocodec H.264 Fast",
    "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 45 --preset fast"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec h264 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param analysis.one_position_sad_per_pixel=1.3333334 --param analysis.skip_hme_sad_per_pixel=2 --param analysis.static_sad_per_pixel=1 --param analysis.window_half_width=3 --param decision.codec_fullpel_probe=1 --param decision.final_stage=0 --param decision.nonbase_disposable_only=1 --param decision.refine_cheap_vector=1 --param decision.subpel_quarter_needs_half_move=1 --param decision.subpel_walk=0 --param decision.winner_walk_steps=0 --param h264.inter_zero_luma_scale=1.25 --param h264.intra4x4_all_modes=1 --param h264.intra8x8=2 --param h264.intra_rd=1 --param h264.split_gate_lambda=0 --param h264.split_uniform_qpel=4 --param layers.adaptive=1 --param layers.adaptive_max_camera_jitter=2 --param layers.adaptive_max_camera_motion=16 --param layers.adaptive_max_compensable=1 --param layers.adaptive_max_repeat_share=0.25 --param layers.adaptive_max_static=0.68 --param layers.count=3 --param nonbase.analysis.hme_from_seed=0 --param nonbase.analysis.window_half_width=1 --param nonbase.decision.intra_gate_variance=1024 --param nonbase.decision.subpel_half_only=1 --param nonbase.h264.deblock_inter=0 --param nonbase.h264.inter_zero_luma_scale=3 --param quant.trellis=1 --param quant.trellis_lambda_scale=1 --param rate.cadence_scale=1 --param rate.fixed_qp_moving_key=0 --param rate.fixed_qp_profile=0"
    },
    "timing_is_twin": false
   },
@@ -416,9 +412,9 @@
    "label": "nanocodec H.264 Faster",
    "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 46,
-    "command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 46 --preset faster"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec h264 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param analysis.one_position_sad_per_pixel=1.3333334 --param analysis.skip_hme_sad_per_pixel=2 --param analysis.static_sad_per_pixel=1 --param analysis.window_half_width=3 --param decision.codec_fullpel_probe=0 --param decision.final_stage=0 --param decision.nonbase_disposable_only=1 --param decision.refine_cheap_vector=0 --param decision.subpel_quarter_needs_half_move=1 --param decision.subpel_walk=0 --param decision.winner_walk_steps=0 --param h264.inter_zero_luma_scale=1.25 --param h264.intra4x4_all_modes=0 --param h264.intra8x8=1 --param h264.intra_rd=1 --param h264.split_gate_lambda=0 --param h264.split_uniform_qpel=4 --param layers.adaptive=1 --param layers.adaptive_max_camera_jitter=2 --param layers.adaptive_max_camera_motion=16 --param layers.adaptive_max_compensable=1 --param layers.adaptive_max_repeat_share=0.25 --param layers.adaptive_max_static=0.68 --param layers.count=3 --param nonbase.analysis.hme_from_seed=1 --param nonbase.analysis.window_half_width=1 --param nonbase.decision.intra_gate_variance=1024 --param nonbase.decision.subpel_half_only=1 --param nonbase.h264.deblock_inter=0 --param nonbase.h264.inter_zero_luma_scale=3 --param quant.trellis=0 --param quant.trellis_lambda_scale=1 --param rate.cadence_scale=1 --param rate.fixed_qp_moving_key=0 --param rate.fixed_qp_profile=0"
    },
    "timing_is_twin": false
   },
@@ -432,9 +428,9 @@
    "label": "nanocodec H.264 Slow",
    "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 45 --preset slow"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec h264 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param decision.final_intra_energy_ratio=0 --param decision.final_margin_lambdas=0.1 --param decision.final_max_winner_lambdas=0 --param decision.winner_walk_min_lambdas=0 --param decision.winner_walk_square=1 --param decision.winner_walk_steps=3 --param h264.final_chroma=1"
    },
    "timing_is_twin": false
   },
@@ -448,9 +444,9 @@
    "label": "nanocodec H.264 Slower",
    "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 44,
-    "command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 44 --preset slower"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec h264 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param decision.final_intra_energy_ratio=0 --param decision.final_margin_lambdas=0.1 --param decision.final_max_winner_lambdas=0 --param decision.winner_walk_min_lambdas=0 --param decision.winner_walk_square=1 --param decision.winner_walk_steps=3 --param h264.final_chroma=1 --param h264.intra4x4_gate_satd=0 --param h264.intra8x8_all_modes=1 --param h264.intra8x8_gate_satd=0 --param h264.intra_rd_candidates=9 --param h264.residual_rd_lambda=0.315 --param h264.transform_size_rd=1 --param refs.second=0 --param refs.second_full=0 --param structure.unified=0"
    },
    "timing_is_twin": false
   },
@@ -464,9 +460,9 @@
    "label": "nanocodec H.264 Veryfast",
    "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset veryfast",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 44,
-    "command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 44 --preset veryfast"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec h264 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param analysis.hme_level1=0 --param analysis.hme_range_x=8 --param analysis.mixed_motion=0 --param analysis.one_position_sad_per_pixel=0.667 --param analysis.skip_hme_sad_per_pixel=8 --param analysis.static_sad_per_pixel=1 --param analysis.window_half_height=0 --param analysis.window_half_width=2 --param analysis.zero_sads_from_pre=1 --param decision.codec_fullpel_probe=0 --param decision.final_stage=0 --param decision.nonbase_disposable_only=1 --param decision.refine_cheap_vector=0 --param decision.skip_no_refine_lambdas=0.105 --param decision.static_zero_vector=1 --param decision.subpel_quarter_needs_half_move=1 --param decision.subpel_walk=0 --param decision.winner_walk_steps=0 --param h264.exact_ranking=0 --param h264.inter_intra_dc_only=0 --param h264.inter_zero_luma_scale=3 --param h264.intra4x4_all_modes=0 --param h264.intra4x4_gate_satd=64 --param h264.intra8x8=1 --param h264.intra_rd=0 --param h264.partition_search=0 --param h264.split_gate_lambda=0 --param h264.split_gate_satd=96 --param h264.split_refine_steps=1 --param h264.split_uniform_qpel=4 --param h264.static_skip_chroma_scale=1.56 --param layers.adaptive=1 --param layers.adaptive_max_camera_jitter=2 --param layers.adaptive_max_camera_motion=16 --param layers.adaptive_max_compensable=1 --param layers.adaptive_max_repeat_share=0.25 --param layers.adaptive_max_static=0.68 --param layers.count=3 --param nonbase.analysis.hme_from_seed=1 --param nonbase.analysis.window_half_width=1 --param nonbase.decision.intra_gate_variance=1024 --param nonbase.decision.subpel_half_only=1 --param nonbase.h264.deblock_inter=0 --param nonbase.h264.inter_zero_luma_scale=3 --param persist.reuse=0 --param quant.trellis=0 --param quant.trellis_lambda_scale=1 --param rate.cadence_scale=1 --param rate.fixed_qp_moving_key=0 --param rate.fixed_qp_profile=0"
    },
    "timing_is_twin": false
   },
@@ -480,9 +476,9 @@
    "label": "nanocodec HEVC Medium (default)",
    "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 45"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec hevc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000"
    },
    "timing_is_twin": false
   },
@@ -496,9 +492,9 @@
    "label": "nanocodec HEVC Fast",
    "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 44,
-    "command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 44 --preset fast"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec hevc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param adapt.probe=1 --param adapt.rank=1 --param adapt.subpel=1 --param decision.codec_fullpel_probe=1 --param decision.codec_subpel_seed_lambdas=0 --param decision.cu_price_intra_lambdas=0 --param decision.exact_rank_margin=0 --param decision.intra_directional=1 --param decision.refine_cheap_min_lambdas=0 --param decision.refine_cheap_vector=1 --param decision.skip_no_refine_lambdas=0 --param decision.static_zero_vector=1 --param decision.subpel_fractional_bias=1.1 --param decision.subpel_move_bias=1.1 --param decision.subpel_move_bias_nonzero=1.1 --param effort.light_nonbase_only=1 --param effort.regular_fraction=0 --param filter.usage_quiet_share=0 --param hevc.chroma_qp_offset=-3 --param hevc.early_merge_lambdas=0 --param hevc.fast_forward16=1 --param hevc.fast_forward32=1 --param hevc.inter_intra_dc_only=0 --param hevc.inter_rounding=85 --param hevc.inter_tu_split=1 --param hevc.intra_leaf_cost=0 --param hevc.intra_nxn=0 --param hevc.intra_rounding=171 --param hevc.intra_tu_depth=0 --param hevc.merge_candidates=4 --param hevc.partial_forward=0 --param hevc.pre_transform_zero_scale=2 --param hevc.sao_chroma=0 --param hevc.sao_skip_unchanged=1 --param hevc.sao_stats_row_step=4 --param hevc.tu16_chroma_concentration=0 --param light.decision.codec_fullpel_probe=0 --param light.decision.codec_subpel_seed_lambdas=0.05 --param light.decision.exact_rank_margin=0 --param light.decision.intra_directional=0 --param light.decision.refine_cheap_min_lambdas=0.05 --param light.decision.refine_cheap_vector=0 --param light.decision.skip_no_refine_lambdas=0.25 --param light.hevc.early_merge_lambdas=0.03 --param light.hevc.inter_intra_dc_only=1 --param light.hevc.partial_forward=1 --param light.planner.depth_removal_min_quantizer=0 --param light.planner.lambda_scale=2.58125 --param light.planner.split_rate_factor=2.2625 --param nonbase.hevc.merge_candidates=2 --param nonbase.hevc.pre_transform_zero_scale=4 --param planner.depth_removal_min_quantizer=0.86 --param planner.depth_removal_th_16_8=0 --param planner.depth_removal_th_32_16=0 --param planner.lambda_scale=2.58125 --param planner.split_rate_factor=2.2625 --param planner.split_selector=0 --param quant.trellis=0 --param rate.cadence_startup_base_boost=5 --param rate.fixed_qp_moving_key=0 --param rate.fixed_qp_profile=0 --param rate.key_still_boost=4 --param rate.period_ceiling=1 --param structure.inherited_depth=1 --param structure.unified=1"
    },
    "timing_is_twin": false
   },
@@ -512,9 +508,9 @@
    "label": "nanocodec HEVC Faster",
    "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 44,
-    "command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 44 --preset faster"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec hevc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param adapt.probe=1 --param adapt.rank=1 --param adapt.subpel=1 --param analysis.zero_sads_from_pre=1 --param decision.codec_fullpel_probe=0 --param decision.codec_subpel_seed_lambdas=0.3 --param decision.cu_price_intra_lambdas=0 --param decision.exact_rank_margin=1.5 --param decision.intra_directional=0 --param decision.max_cheap_vectors=2 --param decision.refine_cheap_min_lambdas=0.05 --param decision.refine_cheap_vector=0 --param decision.skip_no_refine_lambdas=0.25 --param decision.subpel_fractional_bias=1.1 --param decision.subpel_move_bias=1.1 --param decision.subpel_move_bias_nonzero=1.1 --param decision.subpel_quarter_needs_half_move=1 --param decision.subpel_quarter_predict=2 --param filter.usage_quiet_share=0 --param hevc.chroma_qp_offset=-3 --param hevc.early_merge_lambdas=0.03 --param hevc.fast_forward16=1 --param hevc.fast_forward32=1 --param hevc.inter_intra_dc_only=0 --param hevc.inter_rounding=85 --param hevc.inter_tu_split=0 --param hevc.intra_leaf_cost=0 --param hevc.intra_nxn=0 --param hevc.intra_rounding=171 --param hevc.intra_tu_depth=0 --param hevc.key_intra_coarse=1 --param hevc.max_transform_log2=5 --param hevc.merge_candidates=2 --param hevc.partial_forward=1 --param hevc.pre_transform_zero_scale=2 --param hevc.sao_chroma=0 --param hevc.sao_skip_unchanged=1 --param hevc.sao_stats_row_step=4 --param hevc.tu16_chroma_concentration=0.5 --param nonbase.hevc.pre_transform_zero_scale=4 --param planner.depth_removal_min_quantizer=0 --param planner.depth_removal_qp_scale=4 --param planner.depth_removal_th_16_8=50 --param planner.depth_removal_th_32_16=25 --param planner.lambda_scale=3.163 --param planner.split_rate_factor=2 --param planner.split_selector=0 --param quant.trellis=0 --param rate.cadence_startup_base_boost=5 --param rate.fixed_qp_moving_key=0 --param rate.fixed_qp_profile=0 --param rate.key_still_boost=4 --param rate.period_ceiling=1 --param rate.prekey_quiet=1 --param structure.inherited_depth=1 --param structure.unified=1"
    },
    "timing_is_twin": false
   },
@@ -528,9 +524,9 @@
    "label": "nanocodec HEVC Slow",
    "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 45 --preset slow"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec hevc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param filter.usage_quiet_share=0 --param layers.propagation=1 --param layers.propagation_flat=1 --param layers.propagation_grid=3 --param layers.propagation_prekey=1 --param planner.rd_split=1 --param planner.rd_split_context=1"
    },
    "timing_is_twin": false
   },
@@ -544,9 +540,9 @@
    "label": "nanocodec HEVC Slower",
    "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 45 --preset slower"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec hevc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param decision.final_intra_candidate=1 --param decision.final_stage=1 --param decision.winner_walk_keeps_skip=1 --param decision.winner_walk_steps=2 --param filter.usage_quiet_share=0 --param hevc.coarse_inter_intra=0 --param hevc.intra_nxn_min_cost=1 --param hevc.intra_rd_candidates=6 --param hevc.sao_band=1 --param hevc.sao_search_interval=4 --param hevc.sao_skip_unchanged=1 --param planner.inter_min_log2=4 --param planner.rd_split=1 --param planner.rd_split_context=0 --param planner.rd_split_deepen_context=0 --param planner.rd_split_merge_context=0 --param planner.split_selector=0 --param planner.split_selector_scale=0.3465 --param quant.trellis_chroma=0.3725 --param quant.trellis_states=1 --param refs.second=2 --param structure.unified=1"
    },
    "timing_is_twin": false
   },
@@ -560,9 +556,9 @@
    "label": "nanocodec HEVC Veryslow",
    "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset veryslow",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 45 --preset veryslow"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec hevc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param decision.final_intra_candidate=0 --param decision.final_stage=1 --param decision.winner_walk_keeps_skip=0 --param decision.winner_walk_square=0 --param decision.winner_walk_steps=3 --param filter.usage_quiet_share=0 --param hevc.coarse_inter_intra=0 --param hevc.intra_nxn_min_cost=0 --param hevc.intra_rd_candidates=8 --param hevc.intra_tu_split_min_cost=0 --param hevc.intra_tu_split_spread=1 --param hevc.sao_band=1 --param hevc.sao_search_interval=1 --param hevc.sao_skip_unchanged=1 --param hevc.sao_stats_row_step=1 --param layers.propagation=1 --param layers.propagation_flat=1 --param layers.propagation_grid=3 --param layers.propagation_prekey=1 --param planner.inter_min_log2=3 --param planner.rd_split=1 --param planner.split_selector=0 --param quant.trellis_chroma=0.25 --param quant.trellis_states=4 --param refs.second=2 --param refs.second_full=1 --param structure.unified=0"
    },
    "timing_is_twin": false
   },
@@ -576,9 +572,9 @@
    "label": "nanocodec VP9 Medium (default)",
    "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 205,
-    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 205"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000"
    },
    "timing_is_twin": false
   },
@@ -592,9 +588,9 @@
    "label": "nanocodec VP9 Fast",
    "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 205,
-    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 205 --preset fast"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param decision.codec_subpel_seed_lambdas=0 --param decision.intra_gate_variance=6.857 --param decision.skip_no_refine_lambdas=0 --param decision.subpel_fractional_bias=1 --param decision.subpel_move_bias=1 --param decision.subpel_move_bias_nonzero=1 --param decision.subpel_quarter_needs_half_move=0 --param decision.subpel_quarter_predict=1 --param effort.light_nonbase_only=1 --param effort.regular_fraction=0 --param light.decision.codec_subpel_seed_lambdas=0.05 --param light.decision.intra_gate_variance=49.0420171397338 --param light.decision.subpel_fractional_bias=1.1 --param light.decision.subpel_move_bias=1.1 --param light.decision.subpel_move_bias_nonzero=1.1 --param light.decision.subpel_quarter_needs_half_move=1 --param light.planner.depth_removal_min_quantizer=0 --param light.planner.depth_removal_qp_scale=1.089173167562608 --param light.planner.depth_removal_th_16_8=50 --param light.planner.depth_removal_th_32_16=44.603320351213426 --param light.planner.lambda_scale=1.972212232891943 --param nonbase.vp9.inter_intra_dc_only=1 --param nonbase.vp9.inter_tx_split_spread=1.531264569929075 --param nonbase.vp9.intra_mode_estimate=1 --param nonbase.vp9.lambda_per_step_squared=0.09828267012310973 --param nonbase.vp9.partial_forward=1 --param nonbase.vp9.shave_gap=8 --param nonbase.vp9.tx_search_min_levels=5 --param persist.reuse_level_price=0 --param planner.depth_removal_min_quantizer=0.86 --param planner.depth_removal_qp_scale=2 --param planner.depth_removal_th_16_8=0 --param planner.depth_removal_th_32_16=0 --param planner.lambda_scale=2.379 --param planner.split_selector=0 --param quant.rd_trim=1 --param quant.rd_trim_key=1 --param quant.trellis=0 --param quant.trellis_key=0 --param quant.trellis_lambda_scale=1 --param rate.aq_strength=0.000301923024994135 --param rate.cadence_scale=1.3021137320565115 --param rate.fixed_qp_moving_key=0 --param rate.key_still_boost=0 --param rate.period_ceiling=0 --param rate.prekey_quiet=0 --param structure.inherited_depth=0 --param structure.unified=0 --param vp9.chroma_delta_gap_slope=0 --param vp9.chroma_delta_q=-6 --param vp9.exact_ranking=0 --param vp9.filter_level_scale=1 --param vp9.inter_intra_dc_only=1 --param vp9.inter_rounding_divisor=4.501006167285609 --param vp9.inter_tx_split_spread=1.047 --param vp9.intra_mode_estimate=1 --param vp9.intra_rd_candidates=1 --param vp9.keyframe_step_permille=277.3997809563062 --param vp9.lambda_per_step_squared=0.1006 --param vp9.partial_forward=0 --param vp9.shave_gap=0 --param vp9.tx_search_min_levels=4"
    },
    "timing_is_twin": false
   },
@@ -608,9 +604,9 @@
    "label": "nanocodec VP9 Faster",
    "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 205,
-    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 205 --preset faster"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param decision.codec_subpel_seed_lambdas=0.009689 --param decision.intra_gate_variance=6.857 --param decision.skip_no_refine_lambdas=0 --param decision.static_zero_vector=1 --param decision.subpel_fractional_bias=1.1 --param decision.subpel_move_bias=1.1 --param decision.subpel_move_bias_nonzero=1.1 --param decision.subpel_quarter_needs_half_move=1 --param decision.subpel_quarter_predict=1 --param effort.light_nonbase_only=1 --param effort.regular_fraction=1 --param nonbase.vp9.filter_level_scale=0.4404 --param nonbase.vp9.partial_forward=1 --param persist.reuse=0 --param persist.reuse_level_price=0 --param planner.depth_removal_min_quantizer=0 --param planner.depth_removal_th_16_8=50 --param planner.depth_removal_th_32_16=25 --param planner.lambda_scale=2.052 --param planner.split_selector=0 --param quant.rd_trim=1 --param quant.rd_trim_block=1 --param quant.rd_trim_lambda_scale=1.5 --param quant.trellis=0 --param quant.trellis_key=0 --param quant.trellis_lambda_scale=1 --param rate.cadence_scale=1.4 --param rate.fixed_qp_moving_key=0 --param rate.key_still_boost=6 --param rate.period_ceiling=1 --param rate.prekey_quiet=1 --param structure.inherited_depth=0 --param structure.unified=0 --param vp9.chroma_delta_gap_slope=3 --param vp9.chroma_delta_q=-7 --param vp9.exact_ranking=0 --param vp9.filter_level_scale=1 --param vp9.filter_search_rt=1 --param vp9.inter_intra_dc_only=1 --param vp9.inter_intra_tx_depth=0 --param vp9.inter_max_tx_log2=4 --param vp9.inter_rounding_divisor=4 --param vp9.inter_tx_depth=1 --param vp9.inter_tx_split_spread=1.5 --param vp9.intra_mode_estimate=1 --param vp9.intra_mode_search=2 --param vp9.intra_rd_candidates=1 --param vp9.lambda_per_step_squared=0.09 --param vp9.nonrd_block_test=1 --param vp9.nonrd_skip_scale=1 --param vp9.partial_forward=1 --param vp9.pre_transform_zero_scale=1 --param vp9.residual_bits_per_level=7 --param vp9.shave_gap=8 --param vp9.tx_search_min_levels=4"
    },
    "timing_is_twin": false
   },
@@ -624,9 +620,9 @@
    "label": "nanocodec VP9 Slow",
    "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 203,
-    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 203 --preset slow"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param planner.rd_split=1 --param planner.rd_split_context=1 --param refs.second=2 --param refs.second_hold=5 --param refs.second_hold_moving=1 --param refs.second_hold_rearm=1 --param structure.unified=0"
    },
    "timing_is_twin": false
   },
@@ -640,9 +636,9 @@
    "label": "nanocodec VP9 Slower",
    "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 202,
-    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 202 --preset slower"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param analysis.one_position_sad_per_pixel=0 --param analysis.skip_hme_sad_per_pixel=0 --param decision.refine_cheap_min_lambdas=0 --param decision.skip_no_refine_lambdas=0 --param decision.subpel_walk=1 --param decision.winner_walk_min_lambdas=0 --param decision.winner_walk_square=0 --param decision.winner_walk_steps=3 --param planner.inter_min_log2=3 --param planner.rd_split=1 --param planner.split_selector=0 --param refs.second=2 --param refs.second_full=1 --param structure.unified=0 --param vp9.exact_ranking=1 --param vp9.intra_rd_candidates=10 --param vp9.intra_rd_trellis=1 --param vp9.intra_tx_depth=3"
    },
    "timing_is_twin": false
   },
@@ -656,9 +652,9 @@
    "label": "nanocodec VP9 Veryfast",
    "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset veryfast",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 214,
-    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 214 --preset veryfast"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vp9 --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param analysis.hme_level1=0 --param analysis.hme_range_x=8 --param analysis.preanalysis_rows=1 --param analysis.pyramid_downsample=2 --param analysis.skip_hme_sad_per_pixel=8 --param analysis.zero_sads_from_pre=1 --param decision.codec_subpel_seed_lambdas=0.05 --param decision.intra_gate_variance=6.857 --param decision.skip_no_refine_lambdas=0 --param decision.static_zero_vector=1 --param decision.subpel_fractional_bias=1.1 --param decision.subpel_half_only=1 --param decision.subpel_move_bias=1.1 --param decision.subpel_move_bias_nonzero=1.1 --param decision.subpel_quarter_needs_half_move=1 --param nonbase.analysis.window_half_width=1 --param nonbase.vp9.filter_level_scale=0 --param persist.reuse=0 --param persist.reuse_level_price=0 --param planner.depth_removal_min_quantizer=0 --param planner.depth_removal_th_16_8=50 --param planner.depth_removal_th_32_16=25 --param planner.intra_plan=1 --param planner.lambda_scale=2.379 --param planner.split_selector=0 --param quant.rd_trim=1 --param quant.rd_trim_block=1 --param quant.rd_trim_interior_bits=4 --param quant.rd_trim_interior_hf_bits=8 --param quant.trellis=0 --param quant.trellis_key=0 --param quant.trellis_lambda_scale=1 --param rate.cadence_scale=1.4 --param rate.fixed_qp_moving_key=0 --param rate.key_still_boost=0 --param rate.period_ceiling=0 --param rate.prekey_quiet=0 --param structure.inherited_depth=0 --param structure.unified=0 --param vp9.chroma_delta_gap_slope=3 --param vp9.chroma_delta_q=-14 --param vp9.exact_ranking=0 --param vp9.filter_level_scale=1 --param vp9.filter_search_rt=1 --param vp9.inter_intra_dc_only=1 --param vp9.inter_max_tx_log2=4 --param vp9.inter_rounding_divisor=4 --param vp9.inter_tx_depth=0 --param vp9.inter_tx_split_spread=1.5 --param vp9.intra_mode_estimate=0 --param vp9.intra_mode_search=2 --param vp9.intra_rd_candidates=1 --param vp9.intra_tx_depth=0 --param vp9.lambda_per_step_squared=0.09 --param vp9.partial_forward=1 --param vp9.pre_transform_zero_scale=3 --param vp9.pre_tx_skip_energy=8 --param vp9.shave_gap=8 --param vp9.tx_search_min_levels=4"
    },
    "timing_is_twin": false
   },
@@ -672,9 +668,9 @@
    "label": "nanocodec VVC Medium (default)",
    "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 44,
-    "command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 44"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vvc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000"
    },
    "timing_is_twin": false
   },
@@ -688,9 +684,9 @@
    "label": "nanocodec VVC Fast",
    "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 43,
-    "command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 43 --preset fast"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vvc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param adapt.probe=1 --param adapt.rank=1 --param adapt.subpel=1 --param decision.codec_subpel_seed_lambdas=0.3 --param decision.exact_rank_margin=1 --param decision.final_stage=0 --param decision.intra_directional=0 --param decision.lambda_scale=0.8 --param decision.max_cheap_vectors=2 --param decision.refine_cheap_vector=0 --param decision.subpel_quarter_needs_half_move=1 --param decision.subpel_quarter_predict=1 --param filter.usage_base=1 --param filter.usage_quiet_share=0.75 --param layers.propagation=0 --param planner.depth_removal_th_16_8=50 --param planner.depth_removal_th_32_16=25 --param planner.split_selector=0 --param quant.trellis=1 --param rate.fixed_qp_moving_key=0 --param rate.fixed_qp_profile=0 --param rate.key_still_boost=6 --param rate.period_ceiling=1 --param rate.prekey_quiet=1 --param rate.still_level_damping=0.5 --param structure.inherited_depth=1 --param structure.unified=1 --param vvc.alf=1 --param vvc.angular_candidates=1 --param vvc.angular_step=8 --param vvc.chroma_qp_offset=-1 --param vvc.chroma_search=0 --param vvc.fast_forward=1 --param vvc.inter_intra_dc_only=1 --param vvc.inter_rounding=95 --param vvc.isp=0 --param vvc.merge_candidates=2 --param vvc.pre_transform_zero_scale=2 --param vvc.rd_candidates=2 --param vvc.sao_luma_lambda_scale=1.4 --param vvc.sao_search_interval=8 --param vvc.sao_skip_unchanged=1 --param vvc.sao_stats_row_step=4 --param vvc.temporal_mvp=1 --param vvc.tx64=1 --param vvc.unit_zero_rd=0 --param vvc.zero_residual_texture=2"
    },
    "timing_is_twin": false
   },
@@ -704,9 +700,9 @@
    "label": "nanocodec VVC Faster",
    "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 43,
-    "command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 43 --preset faster"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vvc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param adapt.probe=1 --param adapt.rank=1 --param adapt.subpel=1 --param decision.codec_subpel_seed_lambdas=0.3 --param decision.exact_rank_margin=1 --param decision.final_stage=0 --param decision.intra_directional=0 --param decision.lambda_scale=0.8 --param decision.max_cheap_vectors=2 --param decision.refine_cheap_vector=0 --param decision.subpel_quarter_needs_half_move=1 --param decision.subpel_quarter_predict=1 --param filter.usage_quiet_share=0 --param layers.propagation=0 --param planner.depth_removal_th_16_8=50 --param planner.depth_removal_th_32_16=25 --param planner.split_selector=0 --param quant.rd_trim=1 --param quant.rd_trim_block=1 --param quant.rd_trim_interior_bits=4 --param quant.rd_trim_interior_hf_bits=8 --param quant.trellis=0 --param rate.fixed_qp_moving_key=0 --param rate.fixed_qp_profile=0 --param rate.key_still_boost=6 --param rate.period_ceiling=1 --param rate.prekey_quiet=1 --param rate.still_level_damping=0.5 --param structure.inherited_depth=1 --param structure.unified=1 --param vvc.alf=0 --param vvc.angular_candidates=1 --param vvc.angular_step=8 --param vvc.chroma_qp_offset=-1 --param vvc.chroma_search=0 --param vvc.fast_forward=1 --param vvc.inter_intra_dc_only=1 --param vvc.inter_rounding=95 --param vvc.isp=0 --param vvc.merge_candidates=2 --param vvc.pre_transform_zero_scale=2 --param vvc.rd_candidates=2 --param vvc.sao_luma_lambda_scale=1.4 --param vvc.sao_search_interval=8 --param vvc.sao_skip_unchanged=1 --param vvc.sao_stats_row_step=4 --param vvc.temporal_mvp=1 --param vvc.tx64=1 --param vvc.unit_zero_rd=0 --param vvc.zero_residual_texture=2"
    },
    "timing_is_twin": false
   },
@@ -720,9 +716,9 @@
    "label": "nanocodec VVC Slow",
    "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 44,
-    "command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 44 --preset slow"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vvc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param filter.usage_quiet_share=0 --param planner.rd_split=1 --param planner.rd_split_context=1 --param planner.rd_split_deepen_context=3"
    },
    "timing_is_twin": false
   },
@@ -736,9 +732,9 @@
    "label": "nanocodec VVC Slower",
    "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 44,
-    "command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 44 --preset slower"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vvc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param decision.codec_subpel_seed_lambdas=0.07408 --param decision.final_margin_lambdas=0.02475 --param decision.intra_gate_variance=59 --param decision.subpel_walk=1 --param decision.winner_walk_steps=0 --param filter.usage_quiet_share=0 --param layers.propagation=0 --param planner.inter_min_log2=3 --param planner.rd_split=1 --param planner.rd_split_context=0 --param planner.rd_split_deepen_context=-3 --param planner.rd_split_merge_context=-4 --param planner.split_selector=1 --param planner.split_selector_scale=0.4525 --param refs.second=0 --param structure.unified=1 --param vvc.angular_candidates=5 --param vvc.chroma_search_inter=0 --param vvc.coarse_inter_intra=1 --param vvc.fast_forward=1 --param vvc.pre_transform_zero_scale=2 --param vvc.rd_candidates=10 --param vvc.sao_search_interval=1"
    },
    "timing_is_twin": false
   },
@@ -752,9 +748,9 @@
    "label": "nanocodec VVC Veryslow",
    "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset veryslow",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 44,
-    "command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 29970/1000 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --qp 44 --preset veryslow"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "nanocodec encode --codec vvc --input input.yuv --width 1884 --height 720 --fps 25/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 699 --buffer-ms 1000 --param decision.codec_subpel_seed_lambdas=0 --param decision.final_margin_lambdas=0.1 --param decision.final_max_winner_lambdas=0 --param decision.intra_gate_variance=16 --param decision.refine_cheap_min_lambdas=0 --param decision.skip_no_refine_lambdas=0 --param decision.subpel_walk=1 --param decision.winner_walk_square=0 --param decision.winner_walk_steps=3 --param filter.usage_quiet_share=0 --param layers.propagation=0 --param nonbase.vvc.sao_stats_row_step=1 --param planner.inter_min_log2=3 --param planner.rd_split=1 --param planner.rect_rd=1 --param planner.split_selector=0 --param refs.second=2 --param refs.second_full=1 --param structure.unified=0 --param vvc.angular_candidates=8 --param vvc.chroma_search_inter=1 --param vvc.coarse_inter_intra=0 --param vvc.fast_forward=0 --param vvc.inter_angular_candidates=8 --param vvc.isp_modes=2 --param vvc.pre_transform_zero_scale=1 --param vvc.rd_candidates=8 --param vvc.sao_search_interval=1 --param vvc.sao_stats_row_step=1"
    },
    "timing_is_twin": false
   },
@@ -768,9 +764,9 @@
    "label": "openh264",
    "cbr_command": "openh264-harness --input input.yuv --output out.bin --width 1280 --height 720 --fps 30 --frames 150 --usage camera-realtime --complexity medium --cabac 0 --bitrate 600 --intra-period 300 --temporal-layers 1 --adaptive-quant 0 --scene-change 0 --background-detection 1 --denoise 0 --ltr 0 --frame-skip 0 --threads 1",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 49,
-    "command": "openh264-harness --input input.yuv --output out.bin --width 1280 --height 720 --fps 29.97 --frames 150 --usage camera-realtime --complexity medium --cabac 0 --qp 49 --intra-period 300 --temporal-layers 1 --adaptive-quant 0 --scene-change 0 --background-detection 1 --denoise 0 --ltr 0 --frame-skip 0 --threads 1"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "openh264-harness --input input.yuv --output out.bin --width 1884 --height 720 --fps 25 --frames 150 --usage camera-realtime --complexity medium --cabac 0 --bitrate 699 --intra-period 300 --temporal-layers 1 --adaptive-quant 0 --scene-change 0 --background-detection 1 --denoise 0 --ltr 0 --frame-skip 0 --threads 1"
    },
    "timing_is_twin": false
   },
@@ -784,9 +780,9 @@
    "label": "openh264, adaptive quantisation on",
    "cbr_command": "openh264-harness --input input.yuv --output out.bin --width 1280 --height 720 --fps 30 --frames 150 --usage camera-realtime --complexity medium --cabac 0 --bitrate 600 --intra-period 300 --temporal-layers 1 --adaptive-quant 1 --scene-change 0 --background-detection 1 --denoise 0 --ltr 0 --frame-skip 0 --threads 1",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 49,
-    "command": "openh264-harness --input input.yuv --output out.bin --width 1280 --height 720 --fps 29.97 --frames 150 --usage camera-realtime --complexity medium --cabac 0 --qp 49 --intra-period 300 --temporal-layers 1 --adaptive-quant 0 --scene-change 0 --background-detection 1 --denoise 0 --ltr 0 --frame-skip 0 --threads 1"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "openh264-harness --input input.yuv --output out.bin --width 1884 --height 720 --fps 25 --frames 150 --usage camera-realtime --complexity medium --cabac 0 --bitrate 699 --intra-period 300 --temporal-layers 1 --adaptive-quant 0 --scene-change 0 --background-detection 1 --denoise 0 --ltr 0 --frame-skip 0 --threads 1"
    },
    "timing_is_twin": true
   },
@@ -800,9 +796,9 @@
    "label": "SVT-AV1 M10",
    "cbr_command": "SvtAv1EncApp --rtc 1 --preset 10 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 52,
-    "command": "SvtAv1EncApp --rtc 1 --preset 10 --pred-struct 1 --hierarchical-levels 0 --rc 0 --aq-mode 0 --qp 52 --keyint 300 --scd 0 --lp 1 --fps-num 29970 --fps-denom 1000 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "SvtAv1EncApp --rtc 1 --preset 10 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 699 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 25 --fps-denom 1 -w 1884 -h 720 -n 150 -i input.yuv -b out.bin"
    },
    "timing_is_twin": false
   },
@@ -816,9 +812,9 @@
    "label": "SVT-AV1 M12",
    "cbr_command": "SvtAv1EncApp --rtc 1 --preset 12 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 53,
-    "command": "SvtAv1EncApp --rtc 1 --preset 12 --pred-struct 1 --hierarchical-levels 0 --rc 0 --aq-mode 0 --qp 53 --keyint 300 --scd 0 --lp 1 --fps-num 29970 --fps-denom 1000 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "SvtAv1EncApp --rtc 1 --preset 12 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 699 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 25 --fps-denom 1 -w 1884 -h 720 -n 150 -i input.yuv -b out.bin"
    },
    "timing_is_twin": false
   },
@@ -832,9 +828,9 @@
    "label": "SVT-AV1 M13",
    "cbr_command": "SvtAv1EncApp --rtc 1 --preset 13 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 54,
-    "command": "SvtAv1EncApp --rtc 1 --preset 13 --pred-struct 1 --hierarchical-levels 0 --rc 0 --aq-mode 0 --qp 54 --keyint 300 --scd 0 --lp 1 --fps-num 29970 --fps-denom 1000 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "SvtAv1EncApp --rtc 1 --preset 13 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 699 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 25 --fps-denom 1 -w 1884 -h 720 -n 150 -i input.yuv -b out.bin"
    },
    "timing_is_twin": false
   },
@@ -848,9 +844,9 @@
    "label": "SVT-AV1 M8",
    "cbr_command": "SvtAv1EncApp --rtc 1 --preset 8 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 52,
-    "command": "SvtAv1EncApp --rtc 1 --preset 8 --pred-struct 1 --hierarchical-levels 0 --rc 0 --aq-mode 0 --qp 52 --keyint 300 --scd 0 --lp 1 --fps-num 29970 --fps-denom 1000 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "SvtAv1EncApp --rtc 1 --preset 8 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 699 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 25 --fps-denom 1 -w 1884 -h 720 -n 150 -i input.yuv -b out.bin"
    },
    "timing_is_twin": false
   },
@@ -876,9 +872,9 @@
    "label": "x264 medium",
    "cbr_command": "x264 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "x264 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 45 --input-res 1280x720 --fps 29970/1000 --frames 150 --threads 1 --output out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x264 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --threads 1 --output out.bin input.yuv"
    },
    "timing_is_twin": false
   },
@@ -892,9 +888,9 @@
    "label": "x264 medium, metric-tuned (--tune psnr)",
    "cbr_command": "x264 --preset medium --tune zerolatency,psnr --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "x264 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 45 --input-res 1280x720 --fps 29970/1000 --frames 150 --threads 1 --output out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x264 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --threads 1 --output out.bin input.yuv"
    },
    "timing_is_twin": true
   },
@@ -908,9 +904,9 @@
    "label": "x264 medium, metric-tuned (--tune ssim)",
    "cbr_command": "x264 --preset medium --tune zerolatency,ssim --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "x264 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 45 --input-res 1280x720 --fps 29970/1000 --frames 150 --threads 1 --output out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x264 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --threads 1 --output out.bin input.yuv"
    },
    "timing_is_twin": true
   },
@@ -924,9 +920,9 @@
    "label": "x264 ultrafast",
    "cbr_command": "x264 --preset ultrafast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 47,
-    "command": "x264 --preset ultrafast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 47 --input-res 1280x720 --fps 29970/1000 --frames 150 --threads 1 --output out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x264 --preset ultrafast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --threads 1 --output out.bin input.yuv"
    },
    "timing_is_twin": false
   },
@@ -940,9 +936,9 @@
    "label": "x264 veryfast",
    "cbr_command": "x264 --preset veryfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "x264 --preset veryfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 45 --input-res 1280x720 --fps 29970/1000 --frames 150 --threads 1 --output out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x264 --preset veryfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --threads 1 --output out.bin input.yuv"
    },
    "timing_is_twin": false
   },
@@ -956,9 +952,9 @@
    "label": "x264 veryfast, metric-tuned (--tune psnr)",
    "cbr_command": "x264 --preset veryfast --tune zerolatency,psnr --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --threads 1 --output out.bin input.yuv",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "x264 --preset veryfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 45 --input-res 1280x720 --fps 29970/1000 --frames 150 --threads 1 --output out.bin input.yuv"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x264 --preset veryfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --threads 1 --output out.bin input.yuv"
    },
    "timing_is_twin": true
   },
@@ -971,11 +967,7 @@
    "version_key": "x264",
    "label": "x264 veryslow",
    "cbr_command": null,
-   "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 45,
-    "command": "x264 --preset veryslow --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 45 --input-res 1280x720 --fps 29970/1000 --frames 150 --threads 1 --output out.bin input.yuv"
-   },
+   "timing": null,
    "timing_is_twin": false
   },
   "x265-medium": {
@@ -988,9 +980,9 @@
    "label": "x265 medium",
    "cbr_command": "x265 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 42,
-    "command": "x265 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 42 --input-res 1280x720 --fps 29970/1000 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x265 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
    },
    "timing_is_twin": false
   },
@@ -1004,9 +996,9 @@
    "label": "x265 medium, metric-tuned (--tune psnr)",
    "cbr_command": "x265 --preset medium --tune psnr --no-cutree --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 42,
-    "command": "x265 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 42 --input-res 1280x720 --fps 29970/1000 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x265 --preset medium --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
    },
    "timing_is_twin": true
   },
@@ -1019,11 +1011,7 @@
    "version_key": "x265",
    "label": "x265 slow",
    "cbr_command": null,
-   "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 42,
-    "command": "x265 --preset slow --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 42 --input-res 1280x720 --fps 29970/1000 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
-   },
+   "timing": null,
    "timing_is_twin": false
   },
   "x265-superfast": {
@@ -1036,9 +1024,9 @@
    "label": "x265 superfast",
    "cbr_command": "x265 --preset superfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 42,
-    "command": "x265 --preset superfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 42 --input-res 1280x720 --fps 29970/1000 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x265 --preset superfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
    },
    "timing_is_twin": false
   },
@@ -1052,9 +1040,9 @@
    "label": "x265 superfast, metric-tuned (--tune psnr)",
    "cbr_command": "x265 --preset superfast --tune psnr --no-cutree --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 42,
-    "command": "x265 --preset superfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 42 --input-res 1280x720 --fps 29970/1000 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x265 --preset superfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
    },
    "timing_is_twin": true
   },
@@ -1068,9 +1056,9 @@
    "label": "x265 ultrafast",
    "cbr_command": "x265 --preset ultrafast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 42,
-    "command": "x265 --preset ultrafast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 42 --input-res 1280x720 --fps 29970/1000 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x265 --preset ultrafast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
    },
    "timing_is_twin": false
   },
@@ -1084,9 +1072,9 @@
    "label": "x265 ultrafast, metric-tuned (--tune psnr)",
    "cbr_command": "x265 --preset ultrafast --tune psnr --no-cutree --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin",
    "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 42,
-    "command": "x265 --preset ultrafast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 42 --input-res 1280x720 --fps 29970/1000 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
+    "clip": "crowd_mot20_06",
+    "kbps": 699,
+    "command": "x265 --preset ultrafast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 699 --vbv-maxrate 699 --vbv-bufsize 699 --input-res 1884x720 --fps 25/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
    },
    "timing_is_twin": true
   }
@@ -10482,7 +10470,11 @@
   "height": 720,
   "fps": 30.0
  },
- "timing_rung_kbps": 600,
+ "timing_clips_kbps": {
+  "crowd_mot20_06": 699,
+  "handheld_mot17_10": 1200,
+  "lowlight_bdd_00ce95b0": 300
+ },
  "timing_frames": 150,
  "other_tools": {
   "openh264": "v2.7.0",
