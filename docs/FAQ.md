@@ -231,11 +231,12 @@ its output under the GPL; we distribute only the output streams, not the program
   profiles 1 and 3; VVC 4:2:2 / 4:4:4, multilayer, palette and ACT; AV2 is checked on our own streams and 30
   foreign test streams only. In the browser the results match the native ones: VVC 221/221 of its 4:2:0 streams, and
   H.264's FMO and SP/SI streams are not decoded there either.
-- **Speed gaps:** decoding in process with one thread on one Zen 5 core (2026-11-23, decode alone on both
-  sides, [record](results/decoder-speed-2026-11-23/README.md)), our H.264 decoder took 1.08–1.16x FFmpeg's time
-  and our AV1 decoder 1.17–1.43x dav1d's over two sessions; our VP9 decoder took 1.02–1.09x libvpx's (0.93–1.03x FFmpeg's) and our AV2 decoder
-  1.43–1.45x dav2d's. On one Jetson Orin Nano core, the same way: H.264 0.96–1.02x FFmpeg's, AV1 0.98–1.19x
-  dav1d's, VP9 1.03–1.05x libvpx's (1.08–1.10x FFmpeg's), AV2 0.72–0.92x dav2d's; SVT-AV1 M12/M13 and
+- **Speed gaps:** decoding in process with one thread (2026-11-23, decode alone on both sides, release 0.6.0's
+  PGO build, [record](results/decoder-speed-2026-11-23/README.md)), on one Zen 5 core our H.264 decoder took
+  1.10–1.18x FFmpeg's time, our AV1 decoder 1.16–1.43x dav1d's, our VP9 decoder 1.00–1.04x libvpx's (0.91–1.01x
+  FFmpeg's) and our AV2 decoder 1.41–1.44x dav2d's. On one Jetson Orin Nano core, the same way: H.264
+  0.92–0.98x FFmpeg's, AV1 0.94–1.16x dav1d's, VP9 1.01–1.03x libvpx's (1.05–1.07x FFmpeg's), AV2 0.70–0.86x
+  dav2d's; SVT-AV1 M12/M13 and
   x264's fast presets encode faster than our Default presets; VVC Default is the slowest of our Defaults at 720p
   on one Jetson Orin Nano core (the charts' speed axis; speed depends on content).
 - **Known quality weak points:** fine pristine texture (water, foliage), where x264 and x265 need fewer bits;

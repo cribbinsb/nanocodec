@@ -75,7 +75,8 @@ measured on.</p>
       AV1, VVC or AV2 decoder), timing the decode calls alone on both sides. Every decoder runs with one thread,
       though the references are normally run multi-threaded and are faster that way. Streams: ours, and third-party ones (x264,
       openh264, x265 with B-frames, IP cameras, SVT-AV1, libaom, vpxenc). Below 1 means ours took less time.
-      The caption under the chart says which machine, build and rounds.</p>
+      Ours is release 0.6.0's PGO build (its decoder unchanged, plus only the in-process timing option); the
+      caption under the chart says which machine, build and rounds.</p>
     <div class="controls decoder-controls"></div>
     <p class="note decoder-note"></p>
     <div class="chart-card"><div class="chart ratio-chart"></div></div>

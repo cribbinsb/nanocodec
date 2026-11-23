@@ -524,27 +524,33 @@ from the old one through the method change and through the build: say which wher
 ### Decoder speed (finding 10)
 
 Ours ÷ reference, time per frame, range over the streams of each codec; below 1 means ours took less time.
-Old: whole processes, start-up and output included, release 0.4.0 PGO build (c9cff89f), best of 7 (x86) or
-5 (Jetson) rounds, 2026-11-19. New: decode alone in process on both sides, plain release build 1da4349e,
-median of 15 passes, 2026-11-23 (`docs/results/decoder-speed-2026-11-23/`). Build and method both changed.
+Published: whole processes, start-up and output included, release 0.4.0 PGO build (c9cff89f), best of 7 (x86) or
+5 (Jetson) rounds, 2026-11-19. Corrected: decode alone in process on both sides, median of 15 passes,
+2026-11-23 (`docs/results/decoder-speed-2026-11-23/`): the method change alone (0.4.0's PGO build plus only
+the bench CLI path, x86) and the shipped decoder (0.6.0's PGO build 207745d7 plus only the bench CLI path; its
+decoded frames equal the shipped binary's; PGO regenerated the release way, as 0.6.0's profile data was not
+kept). References in process: FFmpeg n8.0.1, dav1d 1.5.4 through libavcodec, libvpx v1.16.0, VVdeC d261469,
+AVM v1.0.0, dav2d 237229e with its assembly.
 
-| Codec, reference | x86 old | x86 new | Jetson old | Jetson new |
-|---|---|---|---|---|
-| H.264, FFmpeg | 0.90–1.03 | 1.08–1.15 | 0.76–0.83 | 0.96–1.02 |
-| HEVC, FFmpeg | 0.54–0.86 | 0.68–0.93 | 0.68–0.90 | 0.81–0.95 |
-| VP9, vpxdec / libvpx | 1.03–1.09 | 1.02–1.09 | 1.02–1.04 | 1.03–1.05 |
-| VP9, FFmpeg | 0.83–0.93 | 0.93–1.03 | 0.89–0.96 | 1.08–1.10 |
-| VVC, VVdeC | 0.57 | 0.58 | 0.51–0.58 | 0.52–0.58 |
-| VVC, FFmpeg | not measured | 0.45–0.46 | not measured | 0.35 |
-| AV1, dav1d | 1.15–1.56 | 1.17–1.43 | 0.96–1.26 | 0.98–1.19 |
-| AV2, avmdec / AVM | 0.43–0.47 | 0.43–0.46 | 0.28–0.29 | 0.28–0.30 |
-| AV2, dav2d | not measured | 1.43–1.45 | not measured | 0.72–0.92 |
+| Codec, reference | x86 published | x86, method only (0.4.0 PGO) | x86, 0.6.0 PGO | Jetson published | Jetson, 0.6.0 PGO |
+|---|---|---|---|---|---|
+| H.264, FFmpeg | 0.90–1.03 | 1.06–1.14 | 1.10–1.18 | 0.76–0.83 | 0.92–0.98 |
+| HEVC, FFmpeg | 0.54–0.86 | 0.66–0.94 | 0.64–0.93 | 0.68–0.90 | 0.81–0.97 |
+| VP9, vpxdec / libvpx | 1.03–1.09 | 1.01–1.08 | 1.00–1.04 | 1.02–1.04 | 1.01–1.03 |
+| VP9, FFmpeg | 0.83–0.93 | — | 0.91–1.01 | 0.89–0.96 | 1.05–1.07 |
+| VVC, VVdeC | 0.57 | 0.57–0.58 | 0.51–0.55 | 0.51–0.58 | 0.50–0.58 |
+| VVC, FFmpeg | not measured | — | 0.41 | not measured | 0.33–0.35 |
+| AV1, dav1d | 1.15–1.56 | 1.14–1.59 | 1.16–1.43 | 0.96–1.26 | 0.94–1.16 |
+| AV2, avmdec / AVM | 0.43–0.47 | 0.42–0.46 | 0.40–0.41 | 0.28–0.29 | 0.28 |
+| AV2, dav2d | not measured | — | 1.41–1.44 | not measured | 0.70–0.86 |
 
-- **Damage:** the H.264 claim reverses. Ours was published as level with or faster than FFmpeg (x86) and
-  17–24 % faster (Jetson); decode alone, FFmpeg's H.264 needs less time than ours on all four x86 streams and
-  is level on the Jetson. HEVC and VP9 against FFmpeg move 5–19 points towards FFmpeg, and on the Jetson VP9
-  goes from faster than FFmpeg to slower. VVC, AV1 and the libvpx comparison barely move. AV2 was published only against AVM, a research decoder
-  not built for speed; against dav2d (new) ours takes 1.43–1.45x its time on x86 and 0.72–0.92x on the Jetson.
+- **Damage:** the H.264 claim reverses, and the method change alone does it (0.90–1.03 → 1.06–1.14 at the same
+  0.4.0 build). Ours was published as level with or faster than FFmpeg on x86 and 17–24 % faster on the Jetson;
+  for the shipped 0.6.0 decoder, FFmpeg's H.264 needs less time than ours on all four x86 streams (ours
+  1.10–1.18x) and ours is 2–8 % faster on the Jetson. HEVC against FFmpeg moves 7–19 points towards FFmpeg on x86; on
+  the Jetson VP9 goes from faster than FFmpeg to slower. VVC, AV1 and the libvpx comparison barely move. AV2 was
+  published only against AVM, a research decoder not built for speed; against dav2d ours takes 1.41–1.44x its
+  time on x86 and 0.70–0.86x on the Jetson.
 
 ### Browser decode and encode (finding 10)
 
