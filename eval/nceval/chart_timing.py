@@ -26,6 +26,9 @@ tests/test_chart_timing.py checks the stored plan against them.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 from pathlib import Path
 
 from .cbr import Bench, Family, Point, clip_targets
@@ -41,6 +44,11 @@ from .realuse import DEFAULT_FRAMES, Runner
 #: aws_timing.REPEAT_TIMEOUT_MINUTES). On the main chart: lowlight_bdd_00ce95b0,
 #: crowd_mot20_06, handheld_mot17_10.
 TIMING_SLOTS: tuple[tuple[str, int], ...] = (("lowlight", 300), ("crowd", 600), ("bodycam", 1200))
+#: Where full timing plans are kept (durable, outside the repository: an every-encode plan
+#: holds thousands of commands); the repository keeps a small record of each
+#: (`plan_record`), which names its plan here by content.
+PLAN_STORE = (Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
+              / "charts" / "timing-cbr" / "plans")
 #: The plan's placeholders for the encoder's directory, the input clip and the stream.
 BIN, INPUT, OUTPUT = "{BIN}", "{INPUT}", "{OUTPUT}"
 
@@ -143,3 +151,36 @@ def plan_entry(bench: Bench, point: Point) -> dict:
             "input": point.clip.name,
             "frames": bench.frames, "intra_period": bench.intra, "layers": bench.layers,
             "fps": point.clip.fps}
+
+
+def plan_digest(plan: dict) -> str:
+    """The plan's content digest (its canonical JSON)."""
+    return hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+
+
+def plan_record(plan: dict, plan_file: str, command: list[str]) -> dict:
+    """The repository's record of a plan: its header, its file in PLAN_STORE and digest,
+    the command that made it, and per point the encodes planned and one example command."""
+    header = {k: v for k, v in plan.items() if k != "points"}
+    return {**header, "plan_file": plan_file, "plan_sha256": plan_digest(plan),
+            "command": command,
+            "points": {name: {"encodes": len(entries),
+                              "example": {"clip": next(iter(entries)),
+                                          **next(iter(entries.values()))}}
+                       for name, entries in plan["points"].items()}}
+
+
+def load_plan(path: Path, store: Path | None = None) -> dict:
+    """The full plan a record names (checked against its digest); a full plan file is
+    returned as it is."""
+    record = json.loads(Path(path).read_text())
+    if "plan_file" not in record:
+        return record
+    full = (store or PLAN_STORE) / record["plan_file"]
+    if not full.is_file():
+        raise FileNotFoundError(f"{path}: its plan {full} is not here; regenerate it with "
+                                f"{' '.join(record['command'])}")
+    plan = json.loads(full.read_text())
+    if plan_digest(plan) != record["plan_sha256"]:
+        raise ValueError(f"{full}: content differs from the record {path}")
+    return plan

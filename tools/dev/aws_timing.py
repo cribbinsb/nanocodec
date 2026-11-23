@@ -155,7 +155,9 @@ def cloud_plan(points: list[str], arch: str, plan_file: Path, isa_variants: bool
     """The plan's entries for `points` (and both anchors), plus the AVX2-only M13 and,
     with `isa_variants`, each of our points again on our AVX2 tier (ISA_VARIANT); with
     `baseline`, each of our points again on the baseline build (BASELINE_SUFFIX)."""
-    plan = json.loads(plan_file.read_text())
+    from nceval.chart_timing import load_plan
+
+    plan = load_plan(plan_file)
     keep = {*points, plan["anchor"], act.SECOND_ANCHOR}
     entries = {n: v for n, v in plan["points"].items() if n in keep}
     if arch == "amd64":

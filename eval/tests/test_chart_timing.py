@@ -129,9 +129,16 @@ def test_the_stored_plan_is_cbr_on_the_charts_clips():
     """The checked-in plan (anchor_chart_timing.py plan --all-encodes): CBR, the chart's
     frames and key interval, every quality encode of the chart (all its clips and rungs,
     the low rungs on its low-rung clips), each entry at its key's rate."""
-    plan = json.loads(PLAN.read_text())
-    assert plan["rate_mode"] == "cbr" and plan["frames"] == DEFAULT_FRAMES
-    assert plan["all_encodes"]
+    record = json.loads(PLAN.read_text())
+    assert record["rate_mode"] == "cbr" and record["frames"] == DEFAULT_FRAMES
+    assert record["all_encodes"]
+    for name, point in record["points"].items():
+        assert point["encodes"] == len(record["clips"]), name
+        assert not any(a.startswith(FIXED_QP_FORMS) for a in point["example"]["argv"]), name
+    try:
+        plan = chart_timing.load_plan(PLAN)
+    except FileNotFoundError:
+        pytest.skip("the full plan is not on this machine (its record is checked above)")
     for name, entries in plan["points"].items():
         assert set(entries) == set(plan["clips"]), name
         for clip_name, entry in entries.items():

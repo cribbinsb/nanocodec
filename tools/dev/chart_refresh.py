@@ -230,6 +230,8 @@ MEMORY_SCOPE = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G",
 ANCHOR = "x264-medium"
 #: The stored Jetson anchor timing, in `anchor_chart_timing.py time --anchor-from` form.
 STORED_ANCHOR = "t-stored-anchor.json"
+#: The full timing plan as the Jetson's timing reads it (nceval.chart_timing.load_plan).
+JETSON_PLAN = "plan.json"
 #: Times a quiet-board timing slot is retried before giving up (jetson-timed.sh
 #: refuses after 5 minutes of load).
 JETSON_ATTEMPTS = 6
@@ -680,6 +682,7 @@ class Refresh:
     def box_plan_command(self, build: Path) -> list[str]:
         sys.path.insert(0, str(REPO / "eval"))
         from nceval.chart import chart_clips
+        from nceval.chart_timing import PLAN_STORE
         from nceval.config import load_paths
         timed = chart_clips(self.args.clipset)
         clip_file = (Path(self.args.clipset).resolve() if self.args.clipset
@@ -690,13 +693,18 @@ class Refresh:
                            "--plan", f"../{plan_path}", "--points", ",".join(self.timed),
                            *(["--clipset", str(clip_file)] if self.args.clipset else []),
                            *self.encode_set(), "--workers", str(BOX_PLAN_WORKERS)])
+        # the full plans go up and come back (a refresh of some families keeps the others'
+        # entries); the repository keeps the plan's record
+        PLAN_STORE.mkdir(parents=True, exist_ok=True)
+        store = f"~/{PLAN_STORE.relative_to(Path.home())}"
         return [str(NC_REMOTE), "run", "--worktree", str(REPO), "--name",
-                f"chart-plan-{self.commit}", "--sync", str(build),
+                f"chart-plan-{self.commit}", "--sync", str(build), "--data", store,
+                "--fetch", store,
                 *(a for tools in PLAN_TOOLS for a in ("--sync", str(tools))),
                 *(a for clip in timed for a in ("--clip", str(clip.yuv))),
                 "--clip", str(clip_file), "--fetch", str(plan_path), "--",
                 f"cd eval && PYTHONPATH=. {plan} --binary {on_box}/{SCORING_BINARY} "
-                f"--presets-dir {on_box}/presets"]
+                f"--presets-dir {on_box}/presets --store {store}"]
 
     def measured(self) -> list[str] | None:
         """The families measure takes: every chart point (None) on --rescore."""
@@ -850,13 +858,13 @@ class Refresh:
         """The plan's timing clips on the Jetson (anchor_chart_timing.JETSON_CLIP_DIR), each
         the plan's frames, copied as aws_timing stages them where the board lacks them."""
         sys.path.insert(0, str(REPO / "eval"))
-        from anchor_chart_timing import JETSON_CLIP_DIR, plan_clips
+        from anchor_chart_timing import JETSON_CLIP_DIR, plan_clips, plan_input
         from aws_timing import clip_archive
         from nceval.chart import chart_clips
-        plan = json.loads(self.plan_file.read_text())
+        plan = json.loads(self.plan_file.read_text())  # the record: its header suffices
         clips = {c.name: c for c in chart_clips(plan["clipset"])}
         remote = JETSON_CLIP_DIR.relative_to(Path.home())
-        for name in plan_clips(plan):
+        for name in sorted({plan_input(plan, key) for key in plan_clips(plan)}):
             target = f"{remote}/{name}.yuv"
             if subprocess.run(["ssh", "-o", "BatchMode=yes", jetson(), f"test -f {target}"]
                               ).returncode == 0:
@@ -881,13 +889,17 @@ class Refresh:
                 for clip, ms in stored["ms_per_frame"].items()}}) + "\n")
             ssh(f"rm -rf {JETSON_WORK}/timing && mkdir -p {JETSON_WORK}/timing")
             self.jetson_clips()
-            scp([str(self.plan_file), str(REPO / "tools/dev/anchor_chart_timing.py"),
+            from nceval.chart_timing import load_plan
+            full = WORK / JETSON_PLAN
+            full.write_text(json.dumps(load_plan(self.plan_file)) + "\n")
+            scp([str(full), str(REPO / "tools/dev/anchor_chart_timing.py"),
                  str(anchor)], f"{jetson()}:{JETSON_WORK}/timing/")
             anchor.unlink()
+            full.unlink()
         for family in self.timed:
             command = (f"cd {JETSON_WORK}/timing && for attempt in $(seq {JETSON_ATTEMPTS}); "
                        f"do ~/nanocodec-data/jetson-timed.sh python3 anchor_chart_timing.py time "
-                       f"--plan {self.plan_file.name} --point {shlex.quote(family)} "
+                       f"--plan {JETSON_PLAN} --point {shlex.quote(family)} "
                        f"--nanocodec {binary} --out t-{shlex.quote(family)}.json "
                        f"--anchor-from {STORED_ANCHOR} && exit 0; sleep 60; done; exit 1")
             self.run(["ssh", "-o", "BatchMode=yes", jetson(), command], "time-jetson.log")

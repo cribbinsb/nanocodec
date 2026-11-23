@@ -61,8 +61,7 @@ RATIO_TOLERANCE = 0.20
 #: medium, the Default), with the quality-first rungs (slower, slow) before it:
 #: nceval.encoders.nanocodec.LADDER reversed.
 PRESET_ORDER = ("veryslow", "slower", "slow", "", "fast", "faster", "veryfast")
-#: The instruction check's clip (the plan's crowd clip, its middle one) and length.
-CALLGRIND_CLIP_INDEX = 1
+#: The instruction check's length, on one plan entry (its middle one: a mid-ladder rung).
 CALLGRIND_FRAMES = 30
 #: Concurrent callgrind runs (each one core; ~30 s per preset).
 CALLGRIND_JOBS = 4
@@ -138,10 +137,13 @@ def instruction_flags(fps: dict[str, tuple[float, float]],
                       groups: dict[str, list[str]]) -> tuple[list[str], dict[str, int]]:
     sys.path.insert(0, str(REPO / "eval"))
     from nceval.chart import chart_clips
+    from nceval.chart_timing import load_plan
 
-    stored = json.loads(PLAN_FILE.read_text())
-    name = list(stored["clips"])[CALLGRIND_CLIP_INDEX]
-    clip = next(c for c in chart_clips(stored["clipset"]) if c.name == name).yuv
+    stored = load_plan(PLAN_FILE)
+    keys = list(stored["clips"])
+    name = keys[len(keys) // 2]
+    clip_name = stored["inputs"][name]
+    clip = next(c for c in chart_clips(stored["clipset"]) if c.name == clip_name).yuv
     plan = stored["points"]
     record = json.loads(BUILDS_FILE.read_text())
     families = [f for fs in groups.values() for f in fs]
@@ -184,7 +186,7 @@ def check(codecs: set[str] | None, instructions: bool = True) -> list[str]:
         instruction_list, counts = instruction_flags(fps, groups)
         flags += instruction_list
         for family, count in counts.items():
-            print(f"  {family:30s} {count / 1e9:6.2f}G instructions (the plan's crowd clip, "
+            print(f"  {family:30s} {count / 1e9:6.2f}G instructions (the plan's middle entry, "
                   f"{CALLGRIND_FRAMES} frames), x86 {fps[family][1]:.1f}, "
                   f"Jetson {fps[family][0]:.1f} fps", flush=True)
     return flags

@@ -373,12 +373,13 @@ def timing_commands(plan: dict) -> dict[str, dict]:
     """The timing command of each family on the plan's first clip (its own CBR quality
     encode at that clip's timed rung, nceval.chart_timing)."""
     out = {}
-    for family, clips in plan["points"].items():
-        clip = sorted(clips)[0]
+    for family, point in plan["points"].items():
+        example = point["example"]  # the plan's record (nceval.chart_timing.plan_record)
+        clip = example["clip"]
         argv = [Path(a.replace("{BIN}/", "")).name if a.startswith("{BIN}") else a
-                for a in clips[clip]["argv"]]
+                for a in example["argv"]]
         argv = [{"{INPUT}": "input.yuv", "{OUTPUT}": str(EXAMPLE_OUTPUT)}.get(a, a) for a in argv]
-        out[family] = {"clip": clip, "kbps": clips[clip]["kbps"], "command": " ".join(argv)}
+        out[family] = {"clip": clip, "kbps": example["kbps"], "command": " ".join(argv)}
     return out
 
 

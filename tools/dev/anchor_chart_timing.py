@@ -175,7 +175,8 @@ def write_plan(path: pathlib.Path, plan: dict) -> None:
 
 def make_plan(args: argparse.Namespace) -> None:
     from nceval.chart import ANCHOR, binary_overrides, chart_clips, chart_families
-    from nceval.chart_timing import entry_key as job_key, plan_entry, plan_jobs
+    from nceval.chart_timing import (PLAN_STORE, entry_key as job_key, load_plan, plan_digest,
+                                     plan_entry, plan_jobs, plan_record)
     from nceval.config import load_paths
     from nceval.gatepolicy import EVALUATION_GATE
     from nceval.realuse import DEFAULT_FRAMES, Runner
@@ -191,7 +192,11 @@ def make_plan(args: argparse.Namespace) -> None:
     jobs = plan_jobs(runner, families, clips, header)
     keyed = [(job_key(p, args.all_encodes), b, p) for b, p in jobs]
     plan_path = pathlib.Path(args.plan)
-    stored = json.loads(plan_path.read_text()) if plan_path.is_file() else {}
+    store = pathlib.Path(args.store) if args.store else PLAN_STORE
+    try:
+        stored = load_plan(plan_path, store) if plan_path.is_file() else {}
+    except (FileNotFoundError, ValueError):
+        stored = {}  # a plan not here is made afresh
     plan = {"anchor": ANCHOR, "rate_mode": RATE_MODE, "frames": DEFAULT_FRAMES,
             "clipset": args.clipset, **header,
             "clips": {k: p.kbps for k, _, p in keyed},
@@ -227,7 +232,13 @@ def make_plan(args: argparse.Namespace) -> None:
         if set(plan["points"][name]) != set(plan["clips"]):
             raise SystemExit(f"{name}: planned on {sorted(plan['points'][name])}, not the "
                              f"timing clips; plan it again (--points {name})")
-    write_plan(plan_path, plan)
+    store.mkdir(parents=True, exist_ok=True)
+    plan_file = f"{plan_path.stem}-{plan_digest(plan)[:12]}.json"
+    write_plan(store / plan_file, plan)
+    command = ["anchor_chart_timing.py", *(a.replace(str(pathlib.Path.home()), "~")
+                                           for a in sys.argv[1:])]
+    plan_path.write_text(json.dumps(plan_record(plan, plan_file, command),
+                                    indent=1) + "\n")
 
 
 # --- time (Jetson) ---------------------------------------------------------------------
@@ -602,7 +613,11 @@ def main(argv: list[str]) -> None:
     s = sub.add_parser("plan")
     s.add_argument("--binary", required=True)
     s.add_argument("--presets-dir", required=True)
-    s.add_argument("--plan", required=True)
+    s.add_argument("--plan", required=True, help="the plan's record (the repository's); the "
+                   "full plan goes to --store")
+    s.add_argument("--store", help="where the full plan is written (default: "
+                   "nceval.chart_timing.PLAN_STORE; a build-box job writes into its tree and "
+                   "fetches it)")
     s.add_argument("--all-encodes", action="store_true",
                    help="every quality encode (all clips and rungs, low rungs on --low-clips): "
                         "the published speed axis; without it one rung on three clips")

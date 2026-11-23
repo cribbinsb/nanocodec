@@ -77,7 +77,10 @@ def build_shas(family: str, build: Build, plan: dict) -> list[str]:
 
 
 def identical(family: str, old: Build, new: Build, plan_file: Path = PLAN_FILE) -> bool:
-    plan = json.loads(plan_file.read_text())
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.chart_timing import load_plan
+
+    plan = load_plan(plan_file)
     return build_shas(family, old, plan) == build_shas(family, new, plan)
 
 
