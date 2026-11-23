@@ -3,8 +3,8 @@
 
 Builds its own self-contained stream set (our `medium` and `slower` 720p
 encodes plus a few conformance streams per codec), runs single-thread
-interleaved decode comparisons (`tools/dev/decoder_speed.py`) against dav1d,
-vpxdec, FFmpeg and VVdeC on rented Graviton3, Graviton4 and Zen 5 cores via
+interleaved decode comparisons (`tools/dev/decoder_speed.py`: in process, against
+FFmpeg's decoders and dav1d through libavcodec's `libavcodec-bench`) on rented Graviton3, Graviton4 and Zen 5 cores via
 `tools/dev/aws_session.py`, and writes a paired JSON record and Markdown report
 into `docs/results/decoder-yardstick-<date>.{json,md}` with machine, build,
 stream set and method metadata.
@@ -89,7 +89,8 @@ TARGETS: dict[str, tuple[str, str, str, bool, str]] = {
     "zen5": ("c8a.large", "eu-west-1", "amd64", True, "AMD EPYC 9R45 (Zen 5, AVX-512)"),
 }
 
-ANCHOR_BINS = ("dav1d", "ffmpeg-decode", "vpxdec", "vvdecapp", "dav2d", "avmdec")
+ANCHOR_BINS = ("dav1d", "ffmpeg-decode", "vpxdec", "vvdecapp", "dav2d", "avmdec",
+               "libavcodec-bench")  # decoder_speed.py times FFmpeg and dav1d in process
 NODE_VERSION = "v22.21.1"
 NODE_URL = f"https://nodejs.org/dist/{NODE_VERSION}/node-{NODE_VERSION}-linux-x64.tar.xz"
 

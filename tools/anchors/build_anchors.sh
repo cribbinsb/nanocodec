@@ -43,22 +43,23 @@
 #   installing only bin/vpxdec-hbd: the VP9 profile 2 (10/12-bit) reference
 #   of the vp9-libvpx conformance suite. Separate, so the 8-bit vpxdec of
 #   the landing gates is unchanged.
-#   Opt-in tools: libvpx avm dav2d vvdec vvenc ffmpeg aomsvc vpxsvc vpxhbd (not built by
+#   Opt-in tools: libvpx avm dav2d vvdec vvenc ffmpeg avbench aomsvc vpxsvc vpxhbd (not built by
 #   the default all-tools invocation). vvdec installs bin/vvdecapp, the VVC conformance
 #   gate's second decoder (eval/nceval/conformance.py). vvenc installs
 #   bin/vvencFFapp and its configuration files under share/vvenc/cfg: the
 #   fixed-QP VVC reference (nceval.cbr vvenc-ld-<preset>). libvpx installs
 #   vpxenc / vpxdec, the VP9 anchor and gate decoder. ffmpeg installs
 #   bin/ffmpeg-decode, a static decode-only FFmpeg (with the pinned dav1d)
-#   that is the gates' libavcodec decoder for H.264/HEVC/VVC/AV1/VP9, and
-#   bin/libavcodec-bench, its decoders timed in process (libavcodec_bench.c).
+#   that is the gates' libavcodec decoder for H.264/HEVC/VVC/AV1/VP9.
+#   avbench (after ffmpeg) installs bin/libavcodec-bench, the same libraries
+#   timed in process (libavcodec_bench.c, tools/dev/decoder_speed.py).
 # Default prefix: $HOME/nanocodec-data/anchors/$(uname -m)
 
 set -Eeuo pipefail
 
 readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf aominspect)
-readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec vvenc ffmpeg aomsvc vpxsvc vpxhbd)
+readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec vvenc ffmpeg avbench aomsvc vpxsvc vpxhbd)
 readonly HARNESS_DIR=$(cd "$SCRIPT_DIR/../openh264-harness" 2>/dev/null && pwd || true)
 # Minimum CMake that every CMake-based tool here accepts.
 readonly CMAKE_MIN_VERSION=3.16
@@ -130,7 +131,7 @@ parse_args() {
         [[ " ${ALL_TOOLS[*]} ${OPTIONAL_TOOLS[*]} " == *" $t "* ]] || die "unknown tool: $t"
     done
     SELECTED_TOOLS=("${tools[@]}")
-    [[ -n $PREFIX ]] || PREFIX="$HOME/nanocodec-data/anchors/$PLATFORM$( ((OPT)) && echo -opt)"
+    [[ -n $PREFIX ]] || PREFIX="$HOME/nanocodec-data/anchors/$PLATFORM$( ((OPT)) && echo -opt || true)"
 }
 
 # --- toolchain checks ------------------------------------------------------
@@ -555,11 +556,17 @@ build_ffmpeg() {
         --enable-protocol=file,pipe)
     run make -C "$BLD" -j "$JOBS" ffmpeg
     install -m 755 "$BLD/ffmpeg" "$PREFIX/bin/ffmpeg-decode"
-    # The same libraries timed in process (tools/dev/decoder_speed.py).
-    run "${CC:-cc}" -O2 -std=c17 -I"$BLD" -I"$SRC" "$SCRIPT_DIR/libavcodec_bench.c" \
-        -o "$PREFIX/bin/libavcodec-bench" "$BLD/libavformat/libavformat.a" \
-        "$BLD/libavcodec/libavcodec.a" "$BLD/libavutil/libavutil.a" \
-        -L"$dav1d_prefix/lib" -ldav1d -pthread -lm -latomic -ldl
+}
+
+build_avbench() {
+    # Links the ffmpeg tool's build (its static libraries and private dav1d).
+    local ffmpeg_bld="$PREFIX/build/ffmpeg-$FFMPEG_REF"
+    [[ -f $ffmpeg_bld/libavcodec/libavcodec.a ]] || die "build ffmpeg before avbench"
+    run "${CC:-cc}" -O2 -std=c17 -I"$ffmpeg_bld" -I"$PREFIX/src/ffmpeg-$FFMPEG_REF" \
+        "$SCRIPT_DIR/libavcodec_bench.c" -o "$PREFIX/bin/libavcodec-bench" \
+        "$ffmpeg_bld/libavformat/libavformat.a" "$ffmpeg_bld/libavcodec/libavcodec.a" \
+        "$ffmpeg_bld/libavutil/libavutil.a" -L"$ffmpeg_bld/dav1d/lib" -ldav1d \
+        -pthread -lm -latomic -ldl
 }
 
 build_jm() {
@@ -622,6 +629,9 @@ build_tool() {
             commit=$FFMPEG_COMMIT-$DAV1D_COMMIT
             : >"$CURRENT_LOG"
             fetch_source ffmpeg "$FFMPEG_URL" "$ref" "$FFMPEG_COMMIT" ;;
+        avbench)
+            # The harness source plus the FFmpeg (and dav1d) it links.
+            commit=$(sha1sum <"$SCRIPT_DIR/libavcodec_bench.c" | cut -d' ' -f1)-$FFMPEG_COMMIT-$DAV1D_COMMIT ;;
         harness)
             [[ -f $HARNESS_DIR/CMakeLists.txt ]] \
                 || die "harness sources not found at $SCRIPT_DIR/../openh264-harness"
