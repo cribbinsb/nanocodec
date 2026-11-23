@@ -287,8 +287,8 @@ impl InFrameRate {
     }
 
     /// Whether a frame (`key` or inter) with rate control's `predicted` bits
-    /// and `room`, planned at `step`, is watched: a key always (with
-    /// `rate.in_frame_keys`), another frame when its larger prediction
+    /// and `room`, planned at `step`, is watched (a key only with
+    /// `rate.in_frame_keys`): its larger prediction
     /// (rate control's, or the last watched frame of its kind's bits at this
     /// step, [`past_frame_size`]) comes within [`WATCH_ARMING`] of the aim.
     /// It reads no superblock weights, so a frame that is not watched costs
@@ -296,12 +296,6 @@ impl InFrameRate {
     pub(crate) fn watches(&self, key: bool, (predicted, room): (f64, f64), step: f64) -> bool {
         if key && !self.settings.keys || !room.is_finite() {
             return false;
-        }
-        // Keys are watched whatever their prediction: one in a key period,
-        // the costliest frame to code twice, and the gated watch left AV1
-        // fast re-coding 10 keys of the re-code census, as many as unwatched.
-        if key {
-            return true;
         }
         let past = &self.past[usize::from(key)];
         let from_past = past_frame_size(past, step, self.settings.exponent);
