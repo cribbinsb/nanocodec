@@ -115,7 +115,7 @@ regen = "lens: 36 nceval.ctc local runs on the build box (~1 h); sample views: t
 [[keep]]
 path = "results/decoder-speed-2026-11-23"
 class = "durable"
-reader = "docs/results/decoder-speed-2026-11-23 and wasm-yardstick-2026-11-23 (site decoder and browser tables): their input streams (streams/, streams2/: tools/dev/aws_decode_speed.py --streams) and each session's raw outputs (session-*/: decoders.json, yardstick.json, platform notes, logs)"
+reader = "docs/results/decoder-speed-2026-11-23 and wasm-yardstick-2026-11-23 (site decoder and browser tables): their input streams (streams/, streams2/: tools/dev/aws_decode_speed.py --streams) each session's raw outputs (session-*/, jetson*/: decoders.json, yardstick.json, platform notes, logs) and the measured PGO binaries with their build logs (builds/: f9483e0e = 0.6.0 + bench CLI, fcaa3395 = 0.4.0 + bench CLI)"
 regen = "streams: copies of the Jetson's ~/speed-audit/streams{,2} (2026-11-10..13 encodes and camera recordings; not regenerable if those go); raw outputs: a c8a session, about 10 min and $0.02"
 require_globs = ["streams/*.hevc", "streams2/*.ivf"]
 
