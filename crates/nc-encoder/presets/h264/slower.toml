@@ -19,11 +19,21 @@
 # (SECOND_REFERENCE_WITH_LAYERS, since 2c97f3be2).
 refs.second = 0
 refs.second_full = 0
-# Intra: all nine Intra_4x4 modes priced by RD, all nine Intra_8x8 modes, no SATD gates.
+# Intra: all nine Intra_4x4 modes priced by RD, all nine Intra_8x8 modes. The SATD gates
+# are back (Intra_4x4 at 9.44, Intra_8x8 at 22.58; the Default's are 24.3) and the key
+# frame runs a gated Intra_8x8 search (5 coded-cost modes, gate 11.99, no Intra_8x8
+# trellis): a joint study of this rung's effort parameters (tune-slow 2026-11-23, study
+# tsl-h264-slower, 600 f windows at both key shares, k 0.1046, trial 5) and its fresh-clip
+# check, nceval.train (base ab3d62fdd, draw 2026-11-23): L3 J -1.32 % [-1.54, -1.10]
+# n=108 BETTER, final check J -1.03 % [-1.17, -0.88] n=64 BETTER, no guard, at rented-core
+# CPU -13.4 / -12.6 % (zen5, 1/150 / 1/300) and -16.3 / -15.3 % (Graviton 3/4 mean);
+# quality alone +0.30 % L1, +0.29 % probe. Ungated intra cost ~15 % CPU for ~0.3 % J here,
+# under this rung's front slope (2026-11-22 chart: slower took 1.37x slow's time).
 h264.intra_rd_candidates = 9
 h264.intra8x8_all_modes = 1
-h264.intra4x4_gate_satd = 0
-h264.intra8x8_gate_satd = 0
+h264.intra4x4_gate_satd = 9.44
+h264.intra8x8_gate_satd = 22.582
+h264.rd_refine_satd_margin = 1.22
 # Winner walk: three square steps on every winner.
 decision.winner_walk_steps = 3
 decision.winner_walk_square = 1
@@ -36,12 +46,12 @@ h264.final_chroma = 1
 # RD luma transform size and the residual RD check.
 h264.transform_size_rd = 1
 h264.residual_rd_lambda = 0.315
-# Pinned before the Default's key-frame Intra_8x8 search (coded-cost modes, gate 4,
-# Intra_8x8 trellis; 2026-11-21): not screened for this preset.
-key.h264.intra8x8_rd_candidates = 0
-key.h264.intra8x8_gate_satd = 0
+# The key-frame Intra_8x8 search, screened with the intra gates above (tune-slow
+# 2026-11-23); its trellis stays off.
+key.h264.intra8x8_rd_candidates = 5
+key.h264.intra8x8_gate_satd = 11.985
 key.h264.trellis_i8x8 = 0
-key.h264.trellis_intra_lambda_ratio = 1
+key.h264.trellis_intra_lambda_ratio = 0.981
 # Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.19 / -0.46 %).
