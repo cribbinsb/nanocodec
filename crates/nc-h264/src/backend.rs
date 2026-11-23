@@ -2953,6 +2953,20 @@ impl CodecBackend for H264Backend {
         accepted
     }
 
+    fn neighbours_skipped(&self, block: &Block) -> bool {
+        let (col, row) = Self::mb_index(block);
+        let cols = self.params.mb_cols;
+        let skipped =
+            |c: usize, r: usize| self.mbs[r * cols + c].as_ref().is_some_and(MbInfo::is_skip);
+        // Left, top and top-right (openh264's `bKeepSkip`): all must exist.
+        col > 0
+            && row > 0
+            && col + 1 < cols
+            && skipped(col - 1, row)
+            && skipped(col, row - 1)
+            && skipped(col + 1, row - 1)
+    }
+
     fn copied_reference(&self, block: &Block) -> bool {
         let (col, row) = Self::mb_index(block);
         self.mbs[row * self.params.mb_cols + col]

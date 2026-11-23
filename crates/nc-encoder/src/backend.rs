@@ -1159,6 +1159,15 @@ pub trait CodecBackend {
         false
     }
 
+    /// Whether the blocks left of, above and above-right of `block` are all
+    /// coded and were coded in the codec's skip mode
+    /// (`decision.neighbour_skip`, which then offers `block`
+    /// [`CodecBackend::try_static_skip`]). The default says no.
+    fn neighbours_skipped(&self, block: &Block) -> bool {
+        let _ = block;
+        false
+    }
+
     /// Offered for inter blocks that pre-analysis marks static (unchanged
     /// since the previous source frame, against a noise-aware bound), before
     /// any mode decision; `test.still` says whether the stillness detector

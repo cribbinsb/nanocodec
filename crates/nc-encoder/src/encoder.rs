@@ -4020,8 +4020,10 @@ impl<B: CodecBackend> Encoder<B> {
 
 impl<B: CodecBackend> Encoder<B> {
     /// Offer `node` to the backend's static skip when pre-analysis marks it
-    /// static, or when the noise skip (`noise_skip.rs`, while on) finds its
-    /// zero-vector residual within the camera's noise.
+    /// static, when the noise skip (`noise_skip.rs`, while on) finds its
+    /// zero-vector residual within the camera's noise, or, with
+    /// `decision.neighbour_skip`, when its causal neighbours were all
+    /// coded as skip.
     fn try_static_skip(
         &mut self,
         node: &Block,

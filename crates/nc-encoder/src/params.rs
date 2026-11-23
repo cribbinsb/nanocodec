@@ -821,6 +821,13 @@ param_group! {
             "codes a still block as a zero-vector skip when its zero-vector residual's mean squared error is at most this multiple of the cell's temporal noise variance, in every 8x8 cell (0 = off): higher stops coding sensor noise sooner, at a reconstruction further from the scene",
         noise_skip_chroma_ratio: 1.0, [0.25, 4.0],
             "the noise skip's chroma bound: the luma noise sigma times this (pre-analysis measures no chroma noise): higher lets chroma noise pass",
+        // openh264's early skip (`WelsMdInterMb`, BSD-2-Clause; the idea
+        // only): a block whose causal neighbours were all coded as skip is
+        // offered the codec's static skip, whose own zero-residual test of
+        // the skip prediction decides, before any candidate is measured.
+        // Off by default (exact).
+        neighbour_skip: 0.0, [0.0, 1.0],
+            "1 offers the codec's static skip (its zero-residual test of the skip vector) to blocks whose left, top and top-right neighbours were all coded as skip, before mode decision: faster where skips cluster",
         static_zero_vector: 0.0, [0.0, 1.0],
             "1 codes inter blocks the stillness detector (`still.*`) marks still with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the
