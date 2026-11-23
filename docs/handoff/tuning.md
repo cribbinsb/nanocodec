@@ -1220,3 +1220,32 @@ and `nceval.train`.
 - **Gains shrank between trial clips and held-out clips:** HEVC -4.8 -> -4.3 % quality, VP9
   -2.8 -> -0.6 %, AV1 fast -1.8 -> -0.15 %.
 - **Callgrind under-priced H.264's CPU:** faster t6 counted x1.24 and measured +22-24 %.
+
+## Slow-end joint studies (tune-slow, 2026-11-23)
+
+Long-window `tune search` studies (600 f, keys every 10 s and 5 s, `--k` the rung's front
+slope, 24-32 TPE trials) of the slow rungs' effort and decision parameters; spaces in
+`eval/tune_spaces/slow-*.txt` and `slower-*.txt`; ideas `tsl-*` in the ledger. About $5.
+
+- **H.264 slower: landed (92a9d8966).** The intra SATD gates back (9.44 / 22.58) and the
+  key-frame Intra_8x8 search (5 modes, gate 11.99). Train L3 J -1.32 % [-1.54, -1.10],
+  final check -1.03 % [-1.17, -0.88], CPU -13 % zen5, -14..-19 % Graviton. But a direct
+  L3 of the new slower against slow (quality only) is J -0.01 % [-0.67, +0.66]: slower is
+  still not better than slow, only less far behind. The ladder needs slower rebuilt.
+  Carrying the change to slow loses (L1 +0.82 %, CPU +2 %).
+- **Wide spaces fail at the slow rungs.** AV1, AV2 and VP9 slow with 19 terms (RD split
+  window and gates, context, margin, tail SATD, selector scale, exact-rank margin, key
+  search, codec effort): 27-30 of 32 trials stopped at stage 1, losing 5-18 % J; TPE never
+  recovered. Keep slow-rung spaces to about ten terms and leave the planner gates out
+  unless they are the subject.
+- **8x8 inter CUs on HEVC (`planner.inter_min_log2` 3) gain on average and lose on
+  videocall and bodycam.** HEVC slower t1: quick L1 -2.57 %, final check -1.13 %, but
+  L3 class guards bodycam +4.6 %, videocall +3.6 %. HEVC slow with the context gate
+  loosened plus 8x8: L1 -3.39 % (videocall +3.33 %), final check -1.14 % BETTER, L3
+  +0.55 % AMBIGUOUS at about +30 % CPU. A class-aware gate on 8x8 inter is the lead.
+- **HEVC slow context gate half-way looser** (deepen bias +0.068, merge -0.461): L1
+  -1.16 %, final check -0.51 % BETTER, L3 -0.20 % AMBIGUOUS at +6..+8 % CPU: not passed.
+- **VVC slow:** turning on the key RD search (margin 1.3) with 7 angular candidates is
+  quality -0.5..-0.7 % for +3..+5 % CPU, about zero at k 0.0896.
+- Callgrind against rented cores differed widely: H.264 slower t22 counted -7.4 % and
+  measured -1..-4 %; HEVC slower t1 counted +11 % and measured +15.5 % zen5, +5 % Graviton.
