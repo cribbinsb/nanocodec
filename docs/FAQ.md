@@ -257,9 +257,11 @@ H.264, HEVC and VVC header parsing, two of them only on 32-bit WASM). On 2026-11
 decoders), a third round ran each of the six decoders for 25 minutes with eight workers (about 3.3 worker-hours
 each, 20 in all, about 1.3 million executions), seeded with the 10-bit conformance vectors, FFmpeg-encoded 8- and
 10-bit streams and our own: no finding in H.264, HEVC, VVC, AV1 or VP9 (VP9: five timeouts on declared pictures of
-up to 2896x65536, whose decode time scales with their area); in AV2, one open crash (three inputs, one cause): a
-band-only CCSO with `max_band_log2` 7 indexes past the 72-entry offset table and panics, in release builds too.
-The round-3 corpora were not replayed in WASM. That is a bounded search, not a proof: see
+up to 2896x65536, whose decode time scales with their area); in AV2, one crash (three inputs, one cause): a band-only CCSO with `max_band_log2` 7 indexed past the 72-entry offset table and
+panicked, in release builds too. Both are fixed in 71f6d92b2: AV2 now rejects band-only CCSO beyond 64 bands as
+a stream error, as AVM does, and VP9 caps the picture area at level 6.2's 35,651,584 samples; the inputs are
+regression tests. Every round-3 corpus input was then replayed through the WASM build of all six decoders
+without a trap (the build before the fix traps on exactly the three AV2 inputs). That is a bounded search, not a proof: see
 [results/fuzzing.md](results/fuzzing.md) for the numbers and what was not tested. No corpus is published. Do not
 expose these decoders to untrusted input in production. The C ABI catches panics at the boundary. The browser demo
 decodes only streams it encoded itself and the project's hosted streams.

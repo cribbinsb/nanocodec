@@ -41,7 +41,7 @@ be in the right place:
     sets we fetch, against JM; the 80 others use field pictures, MBAFF, FMO or SP/SI slices, which are not
     supported. The suite's 4:2:2, 4:4:4, MVC and SVC streams are not fetched.
   - **AV2** (a draft standard): all 30 of 30 foreign test streams (12 dav2d 8-bit test vectors, 18 avmenc
-    v1.0.0 streams), bit-exact against avmdec v1.0.0 and dav2d (not re-run on 2026-11-23).
+    v1.0.0 streams), bit-exact against avmdec v1.0.0 and dav2d (re-run on 2026-11-23 against AVM's frame hashes: 30/30).
 
   In the browser (the WebAssembly module, plain and relaxed SIMD), on the suites' 4:2:0 progressive streams:
   HEVC 147/147, AV1 240/240, VP9 305/305 (10- and 12-bit included) and H.264 108/113 (same record), and VVC

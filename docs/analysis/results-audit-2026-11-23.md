@@ -507,8 +507,8 @@ on `variance-integration`.
 | 10 | Decoder yardsticks | a6c485c90 (README, FAQ, speed and yardsticks pages; ffmpeg.wasm named exactly) | 1da4349e2, e67bb7a8e, a6c4aecca (decode alone on both sides: native in process against FFmpeg n8.0.1 and dav1d on c8a.large; browser rows from ffmpeg.wasm's per-call decode times). 21abcbef6, a4a0a95b0 (site native table from the in-process record, whole-process figures removed; browser encode re-measured with start-up excluded on both sides and the same peak; `avbench` in every anchor set, Jetson included); page text in this row's next commit. a7f6abbf1 (libvpx, VVdeC and AVM in process; browser encode's borrowed quality axis dropped: speed at one rate only). Open: the Jetson in-process run (waiting for the board's timing lock); dav2d not covered |
 | 11 | Buffer statement | 400b8fbd1 (caption "looser than the references'" replaced by the measured share over one buffer) | 16de42521 (`buffer_note.facts_table`, intervals; filled when buffer use is re-run on the re-measured charts) |
 | 12 | Build asymmetry | 400b8fbd1 (README), 4d2034845 (method page) | `audit-method` with `audit-builds` (reference flags, plain-build fps) |
-| 13 | Conformance | 9423a197a (README and FAQ counts from the record, denominators, reference decoders, browser results) | 55092b606 (every native and browser suite at 98069a8b3, `docs/results/conformance-2026-11-23/summary.json`); browser VVC 221/221 after the runner fix d010259d0; AV2's foreign streams not re-run |
-| 14 | Fuzzing | 1e95779dd (FAQ: both rounds dated, round 3's numbers and the open AV2 crash) | ac9ed8f19 (round 3 at 98069a8b3: six decoders × 25 min × 8 workers, 10-bit and foreign seeds, about 1.3 million executions; one open AV2 crash in CCSO, `nc-av2` `ccso.rs`; round-3 corpora not replayed in WASM) |
+| 13 | Conformance | 9423a197a (README and FAQ counts from the record, denominators, reference decoders, browser results) | 55092b606 (every native and browser suite at 98069a8b3, `docs/results/conformance-2026-11-23/summary.json`); browser VVC 221/221 after the runner fix d010259d0; AV2's 30 foreign streams 30/30 and VP9 305/305 after 71f6d92b2 |
+| 14 | Fuzzing | 1e95779dd and this commit (FAQ: both rounds dated, round 3's numbers, the fixes and the WASM replay) | ac9ed8f19 (round 3 at 98069a8b3: six decoders × 25 min × 8 workers, 10-bit and foreign seeds, about 1.3 million executions; one AV2 crash in CCSO; both round-3 findings fixed in 71f6d92b2, corpora replayed in WASM without a trap) |
 | 15 | Stale tables | 400b8fbd1 (`docs/results/README.md` tables removed, FAQ figures, history dates, yardsticks page); `not-measured.json` already cleared in 5f2f2555a | — |
 | 16 | Smaller items | 06eec4c9e (selected pairs say their references are default-tuned; bars labelled interquartile, not confidence intervals) | tuned twins timed (Pareto front): `chart-cbr` (main), `chart-retime` (others) |
 
@@ -578,7 +578,7 @@ ffmpeg.wasm 0.12.10. Old: its module start-up and the whole command counted, our
 | HEVC, AV1, VP9 | 147/147, 242/242, 305/305 | the same |
 | Browser bit depth | README: 8- and 10-bit; FAQ and results README: 8-bit only | 10-bit passes in the browser for every codec (HEVC 11, VVC 214, AV1 65, VP9 2, H.264 7 streams) |
 | Browser counts | not published | HEVC 147/147, AV1 240/240, VP9 305/305, VVC 221/221, H.264 108/113 |
-| AV2 foreign streams | 30/30 | not re-run |
+| AV2 foreign streams | 30/30 | 30/30 against AVM's frame hashes (after 71f6d92b2); VP9 305/305 after its area cap |
 
 - **Damage:** none to the counts we claimed in the README; the FAQ and results README copies were wrong
   (224/226, 8-bit only in the browser) and the denominators were not stated.
@@ -588,10 +588,12 @@ ffmpeg.wasm 0.12.10. Old: its module start-up and the whole command counted, our
 - **Published:** every decoder had 2.1–3.8 worker-hours in two rounds (2026-11-13/14), about 2.75 million
   executions, seven issues found and fixed, nothing in VP9 or AV2.
 - **Measured 2026-11-23 at 98069a8b3:** six decoders × 25 min × 8 workers with 10-bit and foreign seeds, about
-  1.3 million executions: no finding in H.264, HEVC, VVC, AV1 or VP9; **one open AV2 crash** (CCSO band-only
-  `max_band_log2` 7, `crates/nc-av2/src/ccso.rs:131`, panics in release builds too).
-- **Damage:** "nothing was found in AV2" no longer holds for the current decoder; the claim predated the 10-bit
-  and general VVC / AV2 decoders.
+  1.3 million executions: no finding in H.264, HEVC, VVC, AV1 or VP9 (VP9: five timeouts on very large declared
+  pictures); one AV2 crash (CCSO band-only `max_band_log2` 7, `crates/nc-av2/src/ccso.rs:131`, panicked in
+  release builds too). Both fixed in 71f6d92b2 (AV2: a clean error beyond 64 bands, as AVM; VP9: area cap at
+  level 6.2), with the inputs as regression tests; every round-3 corpus input replays in WASM without a trap.
+- **Damage:** "nothing was found in AV2" did not hold for 0.6.0's decoder (one crash, now fixed); the claim
+  predated the 10-bit and general VVC / AV2 decoders.
 
 ### Encoding charts (findings 1–9, 11, 12, 16)
 
