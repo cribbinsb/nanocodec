@@ -1202,10 +1202,11 @@ def regime_sentence(chart: dict, fresh: dict, defaults: list[str]) -> str:
         if not values:
             continue
         clips = max(fresh[d].get(f"clips_{key}") or 0 for d in defaults)
-        parts.append(f"{-max(values):.1f}–{-min(values):.1f}% at the qualities our encoders reach "
-                     f"at targets {regime['label']} (720p30, scaled down for smaller pictures; "
-                     f"{clips} clips)")
-    return f" By rate: {'; '.join(parts)}." if parts else ""
+        which = "" if len(values) == len(defaults) else f", {len(values)} of the presets"
+        parts.append(f"{min(values):+.1f} to {max(values):+.1f}% at the qualities our encoders "
+                     f"reach at targets {regime['label']} (720p30, scaled down for smaller "
+                     f"pictures; {clips} clips{which})")
+    return f" BD-J by rate (negative: fewer bits): {'; '.join(parts)}." if parts else ""
 
 
 def timing_words(timed: dict) -> str:
