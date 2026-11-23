@@ -27,10 +27,10 @@ use crate::deblock::{DeblockControl, deblock_picture};
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
 use crate::intra8x8::{Intra8x8Rdo, Intra8x8Result, code_intra_8x8};
 use crate::macroblock::{
-    CBP_CHROMA_AC, CBP_CHROMA_NONE, ChromaTrellis, Elimination, IntraModes, IntraNxnLevels,
-    LumaTrellis, MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip, TrellisSettings,
-    copy_prediction_views, inter_residual_skip, inter_residual_skip_views, intra_nxn_residual,
-    predict_inter, predict_inter_chroma, predict_intra, reconstruct_macroblock,
+    ALL_QUADRANTS, CBP_CHROMA_AC, CBP_CHROMA_NONE, ChromaTrellis, Elimination, IntraModes,
+    IntraNxnLevels, LumaTrellis, MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip,
+    TrellisSettings, copy_prediction_views, inter_residual_skip, inter_residual_skip_views,
+    intra_nxn_residual, predict_inter, predict_inter_chroma, predict_intra, reconstruct_macroblock,
     residual_skip_views, residual_skip_within, transform_macroblock, trellis_chroma_ac,
     trellis_luma, write_prediction, write_prediction_views,
 };
@@ -47,6 +47,7 @@ use crate::predict::ChromaMode;
 use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
 use crate::residual::trellis::TrellisQuantizer;
 use crate::residual_rd::{choose_quadrants, luma_gains, luma_sse, prunable_quadrants};
+use crate::skip_pred::{LumaScreen, NeighbourSads};
 use crate::syntax::{CodedMb, ref_idx_ctx, ref_idx_first_inc, write_macroblock};
 
 mod final_cost;
@@ -174,6 +175,11 @@ nc_encoder::param_group! {
             "static P_Skip luma 4x4 SAD bound, as a multiple of the inter zero bound: higher skips more",
         static_skip_chroma_scale: 1.0, [0.25, 4.0],
             "static P_Skip chroma 4x4 and DC SAD bounds, as a multiple of the inter zero bounds: higher skips more",
+        /// The neighbour screen of the zero-residual luma test (`skip_pred.rs`)
+        /// on the static skip and the 16x16 inter test: a macroblock's luma
+        /// passes or fails as a whole beside its neighbours' SADs.
+        skip_pred_sad: 0.0, [0.0, 8.0],
+            "above 0 passes or fails a macroblock's luma residual as a whole when its 16x16 SAD is well below or above its left/top/top-right neighbours' (the 4x4 zero test decides the rest): higher decides more blocks that way (0: off)",
         /// Rate-distortion pruning of inter luma residuals (`residual_rd`):
         /// sparse luma quadrants are kept only when the squared error they
         /// remove exceeds this multiple of λ times their CABAC bits.
@@ -418,6 +424,8 @@ pub struct H264Backend {
     /// prediction, consumed by its `encode_block`.
     static_skip: Option<(usize, usize)>,
     static_pred: Box<Prediction>,
+    /// The frame's 16x16 luma SADs for `h264.skip_pred_sad`.
+    neighbour_sads: NeighbourSads,
     /// The prediction buffer of the macroblock being coded, reused: every
     /// mode writes all of it, and a fresh zeroed one per macroblock was a
     /// 384-byte memset (crowd QP 36: 1.2M of 689M instructions).
@@ -620,6 +628,38 @@ fn restore_luma(picture: &mut Picture, (x, y): (usize, usize), luma: &[u8; MB_SI
 impl H264Backend {
     fn mb_index(block: &Block) -> (usize, usize) {
         (block.x / MB_SIZE, block.y / MB_SIZE)
+    }
+
+    /// `zero` with its luma verdict replaced by the neighbour screen's where
+    /// the screen is sure (`h264.skip_pred_sad`), its SAD recorded for the
+    /// macroblocks after it; `zero` unchanged when the screen is off.
+    fn screen_luma(
+        &mut self,
+        (x, y): (usize, usize),
+        zero: ResidualSkip,
+        bound: u32,
+    ) -> ResidualSkip {
+        let strength = self.tuning.skip_pred_sad;
+        if strength <= 0.0 {
+            return zero;
+        }
+        let pos = (x / MB_SIZE, y / MB_SIZE);
+        let verdict = self
+            .neighbour_sads
+            .screen(pos, zero.luma_sad, bound, strength);
+        self.neighbour_sads.record(pos, zero.luma_sad);
+        match verdict {
+            LumaScreen::Pass => ResidualSkip {
+                luma: true,
+                luma_quadrants: ALL_QUADRANTS,
+                ..zero
+            },
+            LumaScreen::Fail => ResidualSkip {
+                luma: false,
+                ..zero
+            },
+            LumaScreen::Unsure => zero,
+        }
     }
 
     /// The intra prediction of macroblock `(col, row)`: the best
@@ -1077,7 +1117,7 @@ impl H264Backend {
     /// else the best split; `None` when no split was ranked).
     /// `sub_vectors` are the motion search's 8x8 vectors of the macroblock.
     fn choose_inter(
-        &self,
+        &mut self,
         source: &Picture,
         reference: &Picture,
         (x, y): (usize, usize),
@@ -1102,6 +1142,7 @@ impl H264Backend {
             predict_inter(&self.mc, reference, x, y, &[mv; 4], pred);
         }
         let zero16 = inter_residual_skip(&self.dsp, source, pred, x, y, &self.quantizers);
+        let zero16 = self.screen_luma((x, y), zero16, self.quantizers.inter_zero_luma_limit());
         // P_Skip as early as possible (the reference encoder's order): the
         // skip vector passing all residual thresholds needs no partition search.
         // With threshold scales above 1 this is a deliberate speed/quality tradeoff.
@@ -2724,6 +2765,7 @@ impl CodecBackend for H264Backend {
             alt_residual: None,
             static_skip: None,
             static_pred: Box::new(Prediction::ZERO),
+            neighbour_sads: NeighbourSads::default(),
             mb_pred: None,
             rd_pred: None,
             final_pred: None,
@@ -2945,16 +2987,25 @@ impl CodecBackend for H264Backend {
         // buffer, one copy instead of two.
         let accepted = if let Some((luma, chroma)) = whole_sample_macroblock(reference, pos, skip) {
             let zero = residual_skip_views(&self.dsp, source, pos, &luma, &chroma, limits);
+            let zero = self.screen_luma(pos, zero, limits[0]);
             if zero.all() {
                 write_prediction_views(recon, pos, &luma, &chroma);
             }
             zero.all()
         } else {
-            let pred = &mut self.static_pred;
-            predict_inter(&self.mc, reference, pos.0, pos.1, &[skip; 4], pred);
-            let zero = residual_skip_within(&self.dsp, source, pred, pos.0, pos.1, limits);
+            predict_inter(
+                &self.mc,
+                reference,
+                pos.0,
+                pos.1,
+                &[skip; 4],
+                &mut self.static_pred,
+            );
+            let zero =
+                residual_skip_within(&self.dsp, source, &self.static_pred, pos.0, pos.1, limits);
+            let zero = self.screen_luma(pos, zero, limits[0]);
             if zero.all() {
-                write_prediction(recon, pred, pos.0, pos.1);
+                write_prediction(recon, &self.static_pred, pos.0, pos.1);
             }
             zero.all()
         };
@@ -3060,6 +3111,10 @@ impl CodecBackend for H264Backend {
         self.access_unit.clear();
         self.predicted.set(None);
         self.exact_luma.set(None);
+        if self.tuning.skip_pred_sad > 0.0 {
+            self.neighbour_sads
+                .reset(self.params.mb_cols, self.params.mb_rows);
+        }
         self.base_qp = plan.quantizer as u8;
         self.qp = match plan.frame_type {
             FrameType::Key if !self.rate_control_enabled => nc_encoder::offset_key_quantizer(

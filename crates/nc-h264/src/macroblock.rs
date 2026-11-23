@@ -210,6 +210,9 @@ pub struct ResidualSkip {
     pub luma_quadrants: u8,
     /// Every 4x4 block and the DC block of each chroma component.
     pub chroma: [bool; 2],
+    /// The 16x16 luma SAD (the sum of the sixteen 4x4 SADs tested; 0 when
+    /// nothing was measured), for the neighbour screen (`skip_pred.rs`).
+    pub luma_sad: u32,
 }
 
 impl ResidualSkip {
@@ -218,6 +221,7 @@ impl ResidualSkip {
         luma: false,
         luma_quadrants: 0,
         chroma: [false; 2],
+        luma_sad: 0,
     };
 
     /// Nothing at all needs coding.
@@ -307,6 +311,7 @@ pub fn residual_skip_views(
         }
     }
     let luma = luma_quadrants == ALL_QUADRANTS;
+    let luma_sad = luma_sads.iter().flatten().map(|&sad| u32::from(sad)).sum();
     // Chroma: each 4x4 SAD within the AC bound and the 8x8 SAD within the
     // DC bound.
     let chroma = chroma_sads.map(|sads| {
@@ -317,6 +322,7 @@ pub fn residual_skip_views(
         luma,
         luma_quadrants,
         chroma,
+        luma_sad,
     }
 }
 
@@ -479,6 +485,11 @@ pub struct MbQuantizers {
 }
 
 impl MbQuantizers {
+    /// The luma 4x4 inter zero-residual SAD bound (see [`inter_residual_skip`]).
+    pub fn inter_zero_luma_limit(&self) -> u32 {
+        self.inter_zero_limits[0]
+    }
+
     /// The inter zero-residual SAD bounds (`[luma 4x4, chroma 4x4, chroma
     /// DC]`, see [`inter_residual_skip`]) with the luma and chroma bounds
     /// scaled by `luma` and `chroma`.
