@@ -815,6 +815,13 @@ noise (up to ~2 %, single link per side here); not adopted. The trial's scripts
 (`bolt_build.sh`, `pgo_build.sh --train-only`) were not landed. BOLT would not
 apply to the static library or to crate users in any case.
 
+For a Linux CLI PGO build, set `PGO_CODEC_LAYOUT=1` when invoking
+`tools/dev/pgo_build.sh` to put each codec's text in a 64 KiB-aligned group.
+Small changes within each alignment gap leave the next group's virtual address
+fixed. This option uses LLD for the CLI's final link and relies on the normal
+profile and the linked Rust symbols. The regular release command remains the
+default.
+
 ### Measure compression
 
 Run from `eval/`. Every tool streams its points (no YUVs), caches by
