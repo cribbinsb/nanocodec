@@ -1046,7 +1046,11 @@ fn run<B: CodecBackend, S: FrameSink>(
             write_rate_row(log, index, &frame, &stats, size, encode_us)
                 .map_err(|error| error.to_string())?;
         }
-        if let (Some(log), Some(analysis)) = (&mut analysis_log, encoder.last_cell_analysis()) {
+        // The cell analysis is built only for the log: reading it out costs
+        // about 1 % of a veryfast encode.
+        if let Some(log) = &mut analysis_log
+            && let Some(analysis) = encoder.last_cell_analysis()
+        {
             key_oracle::write_record(log, index, &analysis).map_err(|error| error.to_string())?;
         }
         let stream = (encoder.config().width, encoder.config().height);
