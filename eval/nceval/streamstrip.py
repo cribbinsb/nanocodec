@@ -14,7 +14,8 @@ H.264 SEI is NAL type 6 (H.264 Table 7-1), HEVC prefix/suffix SEI 39/40 (HEVC Ta
 7-1), VVC prefix/suffix SEI 23/24 (VVC Table 5). AV1 metadata is OBU type 5 (AV1
 section 6.2.2) inside IVF frames. AV2 metadata is OBU type 8 (OBU_METADATA_SHORT) or 9
 (OBU_METADATA_GROUP) (AVM v1.0.0 avm_codec.h), whose OBU starts with its size (header
-included) and then a header byte holding the type in bits 6..2. VP9 has no metadata units.
+included) and then a header byte holding the type in bits 6..2. VP9 has no metadata units. Every SEI
+message goes, including buffering-period and picture-timing SEI: decoding does not need them.
 """
 
 from __future__ import annotations

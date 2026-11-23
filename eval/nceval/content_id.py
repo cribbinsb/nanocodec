@@ -11,6 +11,11 @@ which the rule also keeps apart.
     content_id(name) -> str           canonical content of a source name
     shoot(name) -> str                 the content's shoot (itself when not in SHOOTS)
     overlaps(a, b) -> list[(x, y)]     name pairs of two lists sharing a content or a shoot
+    source_overlaps(a, b) -> list      manifest entries of two sets cut from one source file
+
+Names cannot show that two private clips with different names come from one source file, so
+the rule also compares the manifests' source paths (`source_overlaps`, as
+eval/clipset/select_heldout.py does when it excludes used sources).
 """
 
 from __future__ import annotations
@@ -30,10 +35,19 @@ ALIASES = {
     "intotree": "in_to_tree",
     "parkjoy": "park_joy",
     "parkrun": "park_run",
+    "mobcal": "mobcal",
+    "shields": "shields",
+    "stockholm": "stockholm",
 }
-#: Contents filmed in one shoot (the SVT 2006 HD set: same camera, film stock and grain).
-SHOOTS = {cid: "svt_hd_2006" for cid in
-          ("old_town_cross", "crowd_run", "ducks_take_off", "in_to_tree", "park_joy", "park_run")}
+#: Contents filmed in one shoot, which the rule keeps apart as if they were one content:
+#: the SVT 2006 HD set (OldTownCross, CrowdRun, DucksTakeOff, InToTree, ParkJoy: same camera,
+#: film stock and grain), and SVT's earlier 720p50 "ter" set (ParkRun, Shields, Mobcal,
+#: Stockholm). The second grouping is the reviewer's knowledge of the Xiph collection
+#: (review 2, N8), adopted as the safe side: AOM CTC A4's Stockholm then collides with the
+#: PGO clip 720p50_parkrun_ter.
+SHOOTS = {**{cid: "svt_hd_2006" for cid in
+             ("old_town_cross", "crowd_run", "ducks_take_off", "in_to_tree", "park_joy")},
+          **{cid: "svt_ter_720p50" for cid in ("park_run", "shields", "mobcal", "stockholm")}}
 
 
 def _normalise(name: str) -> str:
@@ -60,3 +74,11 @@ def overlaps(a: list[str], b: list[str]) -> list[tuple[str, str]]:
     for y in b:
         index.setdefault(shoot(y), []).append(y)
     return [(x, y) for x in a for y in index.get(shoot(x), [])]
+
+
+def source_overlaps(a: list[dict], b: list[dict]) -> list[tuple[str, str]]:
+    """(name in a, name in b) for manifest entries ({"name", "source"}) cut from one file."""
+    index: dict[str, list[str]] = {}
+    for entry in b:
+        index.setdefault(str(entry["source"]), []).append(entry["name"])
+    return [(entry["name"], other) for entry in a for other in index.get(str(entry["source"]), [])]

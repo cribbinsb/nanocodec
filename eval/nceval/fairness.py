@@ -14,6 +14,7 @@ document and the runs cannot drift (eval/tests/test_fairness_record.py).
 from __future__ import annotations
 
 import argparse
+import re
 import tomllib
 from pathlib import Path
 
@@ -25,9 +26,12 @@ OURS_RUNGS = {"h264": ("veryfast", "faster", "fast", "medium", "slow", "slower")
               "av1": ("veryfast", "faster", "fast", "medium", "slow", "slower"),
               "vp9": ("veryfast", "faster", "fast", "medium", "slow", "slower"),
               "av2": ("faster", "fast", "medium", "slow", "slower")}
-X26X_PRESETS = {"x264": ("ultrafast", "veryfast", "medium"), "x265": ("ultrafast", "superfast", "medium")}
+#: Every real-time preset from each reference's fastest to medium (review 2: no gaps, so a reference
+#: front is not interpolation).
+X26X_PRESETS = {"x264": ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium"),
+                "x265": ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium")}
 METRIC_TUNES = ("psnr", "ssim")
-SVT_PRESETS = (8, 10, 12, 13)
+SVT_PRESETS = (8, 9, 10, 11, 12, 13)
 KVAZAAR_PRESETS = ("ultrafast", "superfast", "veryfast")
 VVENC_PRESETS = ("faster", "fast")
 VPX_SPEEDS, AOM_SPEEDS = (7, 9), (8, 10)
@@ -80,16 +84,23 @@ def phase_values(record: dict) -> dict[str, str]:
     return dict(record["phase"][record["phase"]["current"]])
 
 
+#: Placeholders a plan may leave for the box to fill (paths that exist only there).
+BOX_PLACEHOLDERS = ("BIN", "CFG", "INPUT", "OUTPUT")
+
+
 def command(family: str, mode: str, clip: dict, record: dict | None = None) -> list[str]:
     """The family's argv in `mode` ("cbr" or "qp"); `clip` gives BIN INPUT OUTPUT W H
     FPS_NUM FPS_DEN N KEYINT CFG and KBPS or QP; the record's current phase gives the initial
-    fullness. Refuses an unfilled placeholder."""
+    fullness. A value may be its own placeholder for BOX_PLACEHOLDERS (a plan leaves the box's
+    paths); any other unfilled placeholder is refused."""
     record = record or load()
     tool, values = families()[family]
     template = _encoders(record)[tool][mode]
     fps_float = int(clip["FPS_NUM"]) / int(clip["FPS_DEN"])
     filled = {**phase_values(record), **{k: str(v) for k, v in clip.items()},
               "FPS_FLOAT": f"{fps_float:g}"}
+    if "KBPS" in clip and str(clip["KBPS"]).isdigit():  # VVenC's lowest accepted peak
+        filled["KBPS_X1500"] = str(int(clip["KBPS"]) * 1500)
     argv: list[str] = []
     for arg in template:
         key = arg[1:-1] if arg.startswith("{") and arg.endswith("}") else None
@@ -98,7 +109,8 @@ def command(family: str, mode: str, clip: dict, record: dict | None = None) -> l
             continue
         for name, value in {**filled, **{k: v for k, v in values.items() if isinstance(v, str)}}.items():
             arg = arg.replace("{" + name + "}", value)
-        if "{" in arg:
+        left = set(re.findall(r"{(\w+)}", arg)) - set(BOX_PLACEHOLDERS)
+        if left:
             raise ValueError(f"{family} {mode}: unfilled {arg}")
         argv.append(arg)
     return argv

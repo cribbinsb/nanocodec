@@ -15,7 +15,7 @@
 # Measured effects cite docs/analysis/benchmark-procedure-response-2026-11-23.md ("response")
 # and docs/analysis/benchmark-method-2026-11-23.md ("study").
 
-version = "BP-2.1"
+version = "BP-3"
 
 # The one initial fullness (coordinator, 2026-11-23): 1.0 s for every encoder until our rate
 # control has an initial-fullness setting (engine task T2), then 600 ms for all. Ours cannot be
@@ -36,22 +36,22 @@ KEY_CAP = "0.6"
 
 [shared]
 # The one constraint set every encoder is configured to, as far as its options allow.
-rate_kbps = "the clip's rung: 720p30 ladder kbps x (pixel rate / 720p30)^0.75; headline ladder 150-4000; the 40/75 rungs are a separate, labelled very-low-rate view with the same exclusion rule"
+rate_kbps = "the only ladder: 300 / 500 / 800 / 1200 kbps at 720p30, target = rung x (pixels / 1280x720)^0.75 x (fps / 30)^0.5, capped at half the source bitrate (owner, 2026-11-23)"
 buffer_ms = 1000
 initial_level_ms = "1000 until T2 lands (phase interim), then 600 for all (phase final)"
 optimal_level_ms = 600
 peak = "equal to the target (no encoder gets a higher drain rate)"
 frames = 150
 keyint = 300
-bframes = 0
+bframes = "0: no picture references a later one (no reordering, past references only); VVenC's low-delay B slices reference past pictures only (verified, VVenC entry)"
 lookahead_frames = 0
 scene_cut = "off"
 threads = 1
 frame_skip = "no encoder sends nothing for a frame: frame skip/drop off for the references; ours codes a held frame as an all-skip frame (engine task T1; until it lands, hold off)"
 resize = "allowed where it is the encoder's own recommended real-time setting: ours on (AV1), the references as their projects' real-time examples set it (off); size-changed frames are scored after one pinned upscale (nceval.display, bilinear centre-aligned) for all"
 sei = "every stream loses its SEI NAL units (H.264 6, HEVC 39/40, VVC 23/24) and AV1 metadata OBUs after the timed encode (nceval.streamstrip); decoded frames are checked identical in both standard decoders and ours; bytes removed recorded per point; x265 also runs --no-info"
-zero_line = "x264 medium --tune zerolatency (owner, 2026-11-23): the familiar, reproducible anchor; the metric-tuned twins (zerolatency,psnr / zerolatency,ssim) are charted beside it; positions on the front do not depend on the anchor"
-validity = "one external replay: 1 s bucket, the phase's initial decoder fullness (1000 ms, then 600 ms), drain at the target, every counted bit; over-buffer and over-rate points excluded for every encoder alike"
+zero_line = "x264 medium (coordinator for the owner, 2026-11-23): each single-metric BD uses x264 medium's twin tuned for that metric as its zero (BD-PSNR against --tune zerolatency,psnr, BD-MS-SSIM against --tune zerolatency,ssim, BD-VMAF against the default --tune zerolatency); the composite BD-J uses the default tune. Every chart and headline states its zero's tune in the label, and a headline quoting a saving shows the default-tune and PSNR-tune numbers side by side"
+validity = "one external replay: 1 s bucket, the phase's initial decoder fullness (1000 ms, then 600 ms), drain at the target, every counted bit; published per encoder as a compliance axis beside the BD (all points count in the BD; BP-3 section 7)"
 
 [[encoder]]
 family = "nanocodec-{codec}@{preset}"
@@ -122,7 +122,7 @@ fair = "owner, 2026-11-23: every encoder keeps its own frame- and block-level QP
 remaining = "measured key-frame offsets per encoder: response M4"
 
 [[encoder]]
-family = "x264-{preset}[~{tune}]"
+family = "x264-{preset}[~{tune}]" # presets ultrafast, superfast, veryfast, faster, fast, medium
 tool = "x264"
 version = "0.165 (anchors build_anchors.sh, X264_COMMIT in tools/anchors/versions.env)"
 build = "x86_64-opt: gcc 15.2 -O3, LTO, PGO (x264's own make fprofiled, its own option sets); BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store. Measured: the plain build takes 1.051 / 1.058 / 1.014x the time (medium / veryfast / ultrafast; response M3)"
@@ -160,10 +160,10 @@ fair = "the same post-processing strips SEI and metadata from every encoder's st
 remaining = "none"
 [[encoder.why]]
 flags = "--qp {QP}"
-controls = "Fixed base QP; x264's own --ipratio 1.4 (key about 3 QP finer) and its AQ stay"
-value = "x264's defaults in CQP"
-fair = "owner rule: every encoder keeps its own frame/block QP behaviour (ours its cadence and key offset)"
-remaining = "measured key offset: response M4"
+controls = "CQP: no rate control, fixed base QP; key frame at QP - 6 log2(ipratio 1.4) = about 3 QP finer; AQ and MB-tree are switched off by x264 itself in CQP"
+value = "x264's own CQP mode"
+fair = "Fixed QP = each encoder's no-rate-control mode with its own frame and block QP behaviour (BP-3 section 4)"
+remaining = "verified in x264 source at the pinned commit (encoder/encoder.c lines 951-966: i_aq_mode = 0, b_mb_tree = 0; qp_i = qp_p - 6*log2f(f_ip_factor)) and measured (key QP 29 at --qp 32, response M4). Ours keeps block offsets where x264 has none in this mode: stated"
 
 [[encoder]]
 family = "x265-{preset}[~{tune}]"
@@ -204,15 +204,15 @@ fair = "every encoder runs its best tier (review M2); measured speed effect: res
 remaining = "the AVX-512 kernels can code different bytes; the run's own stream is the one scored (single-run rule)"
 [[encoder.why]]
 flags = "--qp {QP}"
-controls = "Fixed base QP; x265's own --ipratio and AQ stay"
-value = "x265's defaults in CQP"
+controls = "CQP: fixed base QP, key about 3 QP finer (ipratio); AQ, hevc-aq, AQ-motion and CU-tree switched off by x265 itself in CQP"
+value = "x265's own CQP mode"
 fair = "as x264"
-remaining = "measured key offset: response M4"
+remaining = "verified in x265 source at the pinned commit (source/encoder/encoder.cpp lines 4049-4056; ratecontrol.cpp 345-350) and measured (key QP 29 at --qp 32)"
 
 [[encoder]]
 family = "openh264-baseline[~cabac|~aq]"
 tool = "openh264-harness (tools/openh264-harness, SHA-256 in the manifest; the harness source is published)"
-version = "openh264 v2.6.0 (OPENH264_COMMIT)"
+version = "openh264 v2.7.0 (OPENH264_COMMIT 1bca6231, tools/anchors/versions.env); harness commit 745b0166 (tools/openh264-harness), SHA-256 recorded in the manifest"
 build = "x86_64-opt: -O3 -O2, no LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Not measured (the plain harness predates --bitrate)"
 cbr = ["{BIN}/openh264-harness", "--input", "{INPUT}", "--output", "{OUTPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_FLOAT}", "--frames", "{N}", "--usage", "camera-realtime", "--complexity", "{COMPLEXITY}", "--cabac", "{CABAC}", "--bitrate", "{KBPS}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--adaptive-quant", "{AQ}", "--scene-change", "0", "--background-detection", "1", "--denoise", "0", "--ltr", "0", "--frame-skip", "0", "--threads", "1"]
 qp = ["{BIN}/openh264-harness", "--input", "{INPUT}", "--output", "{OUTPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_FLOAT}", "--frames", "{N}", "--usage", "camera-realtime", "--complexity", "{COMPLEXITY}", "--cabac", "{CABAC}", "--qp", "{QP}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--adaptive-quant", "{AQ}", "--scene-change", "0", "--background-detection", "1", "--denoise", "0", "--ltr", "0", "--frame-skip", "0", "--threads", "1"]
@@ -241,7 +241,7 @@ tool = "SvtAv1EncApp"
 version = "v4.3.0 (SVTAV1_COMMIT)"
 build = "x86_64-opt: LTO + PGO (SVT's own PGO route, trained on the chart's commands); BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store. Measured: the plain build takes 1.045 / 1.047x the time (M12 / M13)"
 cbr = ["{BIN}/SvtAv1EncApp", "--rtc", "1", "--preset", "{PRESET}", "--pred-struct", "1", "--hierarchical-levels", "0", "--rc", "2", "--tbr", "{KBPS}", "--buf-sz", "1000", "--buf-initial-sz", "{INIT_MS}", "--buf-optimal-sz", "600", "--keyint", "{KEYINT}", "--scd", "0", "--lp", "1", "--fps-num", "{FPS_NUM}", "--fps-denom", "{FPS_DEN}", "-w", "{W}", "-h", "{H}", "-n", "{N}", "-i", "{INPUT}", "-b", "{OUTPUT}"]
-qp = ["{BIN}/SvtAv1EncApp", "--rtc", "1", "--preset", "{PRESET}", "--pred-struct", "1", "--hierarchical-levels", "0", "--rc", "0", "--qp", "{QP}", "--keyint", "{KEYINT}", "--scd", "0", "--lp", "1", "--fps-num", "{FPS_NUM}", "--fps-denom", "{FPS_DEN}", "-w", "{W}", "-h", "{H}", "-n", "{N}", "-i", "{INPUT}", "-b", "{OUTPUT}"]
+qp = ["{BIN}/SvtAv1EncApp", "--rtc", "1", "--preset", "{PRESET}", "--pred-struct", "1", "--hierarchical-levels", "0", "--rc", "0", "--aq-mode", "0", "--qp", "{QP}", "--keyint", "{KEYINT}", "--scd", "0", "--lp", "1", "--fps-num", "{FPS_NUM}", "--fps-denom", "{FPS_DEN}", "-w", "{W}", "-h", "{H}", "-n", "{N}", "-i", "{INPUT}", "-b", "{OUTPUT}"]
 [[encoder.why]]
 flags = "--rtc 1 --pred-struct 1 --hierarchical-levels 0"
 controls = "SVT's real-time mode, low-delay P, flat"
@@ -268,25 +268,25 @@ fair = "same for all"
 remaining = "none"
 
 [[encoder.why]]
-flags = "--rc 0 --qp {QP}"
-controls = "Fixed base QP (CQP); SVT's own AQ default and key-frame QP handling stay"
-value = "SVT's defaults in CQP (the chart ran --aq-mode 0 before BP-2)"
-fair = "owner rule: every encoder keeps its own frame/block QP behaviour"
-remaining = "measured key offset: response M4"
+flags = "--rc 0 --aq-mode 0 --qp {QP}"
+controls = "CQP: SVT's help: '--rc 0: CRF or CQP (if --aq-mode is 0)'; --cqp is 'similar to --rc 0 --aq-mode 0 --qp x'. SVT's own key-frame and layer qindex assignment stays (no --key-frame-qindex-offset override)"
+value = "SVT's own CQP mode (with the default --aq-mode 2 it would be CRF)"
+fair = "Fixed QP = each encoder's no-rate-control mode (BP-3 section 4)"
+remaining = "key offset: measured in the BP-3 response (N3)"
 
 [[encoder]]
 family = "libvpx-vp9-cpu{PRESET}[~ssim]"
 tool = "vpxenc"
 version = "v1.16.0 (LIBVPX_COMMIT)"
 build = "x86_64-opt: LTO + PGO (plain -fprofile-generate on the chart's commands); BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store. Measured: the plain build takes 1.034 / 1.018x the time (rt 9 / 7)"
-cbr = ["{BIN}/vpxenc", "--codec=vp9", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=cbr", "--target-bitrate={KBPS}", "--buf-sz=1000", "--buf-initial-sz={INIT_MS}", "--buf-optimal-sz=600", "--undershoot-pct=50", "--overshoot-pct=50", "--aq-mode=3", "{TUNE_EXTRA}", "--noise-sensitivity=0", "--static-thresh=1", "--gf-cbr-boost=0", "--frame-boost=0", "--resize-allowed=0", "--drop-frame=0", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
-qp = ["{BIN}/vpxenc", "--codec=vp9", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=q", "--cq-level={QP}", "--min-q={QP}", "--max-q={QP}", "--disable-warning-prompt", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
+cbr = ["{BIN}/vpxenc", "--codec=vp9", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=cbr", "--target-bitrate={KBPS}", "--buf-sz=1000", "--buf-initial-sz={INIT_MS}", "--buf-optimal-sz=600", "--undershoot-pct=50", "--overshoot-pct=50", "--max-intra-rate=1000", "--aq-mode=3", "{TUNE_EXTRA}", "--noise-sensitivity=0", "--static-thresh=1", "--gf-cbr-boost=0", "--frame-boost=0", "--resize-allowed=0", "--drop-frame=0", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
+qp = ["{BIN}/vpxenc", "--codec=vp9", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=q", "--cq-level={QP}", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
 [[encoder.why]]
 flags = "--rt --cpu-used --aq-mode=3 --noise-sensitivity=0 --static-thresh=1 --gf-cbr-boost=0 --frame-boost=0 --undershoot-pct=50 --overshoot-pct=50"
 controls = "libvpx's real-time controls"
 value = "as libvpx's own real-time example sets them (examples/vpx_temporal_svc_encoder.c, VP9 branch: AQ 3, denoiser off, static threshold 1, GF CBR boost 0, periodic boost 0, 50/50 under/overshoot)"
 fair = "the project's own recommended real-time configuration (review M5); measured against the example program: response M5"
-remaining = "the example also sets FRAME_PARALLEL_DECODING 0 and TUNE_CONTENT default, which vpxenc's defaults already are"
+remaining = "every example setting, kept or dropped (examples/vpx_temporal_svc_encoder.c): KEPT with the example's value: undershoot/overshoot 50, buffer 1000 / initial and optimal levels (the shared bucket's), VP8E_SET_MAX_INTRA_BITRATE_PCT 1000 (lines 939-943), CPUUSED, AQ_MODE 3, GF_CBR_BOOST_PCT 0, FRAME_PERIODIC_BOOST 0, NOISE_SENSITIVITY off, STATIC_THRESHOLD 1, resize off (rc_resize_allowed 0); DEFAULT already: FRAME_PARALLEL_DECODING 0, TUNE_CONTENT 0, DISABLE_LOOPFILTER 0, DISABLE_OVERSHOOT_MAXQ_CBR 0, ROW_MT 0 at one thread; DROPPED: rc_min_quantizer 2 / rc_max_quantizer 52 (lines 811-813): the example stays within rate at max-q 52 by dropping frames, which BP-3 turns off for every encoder; without the drop, max-q 52 put libvpx over one buffer on 55-100 % of points at or below 600 kbps (BP-3 response, N1), so its default 0-63 range is kept; rc_dropframe_thresh (frame dropping off for every encoder), POSTENCODE_DROP (a drop mechanism), TILE_COLUMNS (log2 of threads = 0 at one thread), SVC (one layer)"
 [[encoder.why]]
 flags = "--end-usage=cbr --target-bitrate --buf-sz=1000 --buf-initial-sz={INIT_MS} --buf-optimal-sz=600"
 controls = "CBR with the shared bucket"
@@ -313,25 +313,25 @@ fair = "the CLI is the program a user runs"
 remaining = "up to about 4 % of its time is input reading (study section 5): stated"
 
 [[encoder.why]]
-flags = "--end-usage=q --cq-level={QP} --min-q={QP} --max-q={QP}"
-controls = "Fixed QP: libvpx pins the frame quantizer to the range [q, q]; its CBR-only cyclic AQ is off in q mode"
-value = "the only way vpxenc holds a base QP"
-fair = "libvpx has no CQP mode that keeps a key offset; min=max removes it. Stated"
-remaining = "it codes the key at the same q as P frames, unlike x264/x265/ours: response M4"
+flags = "--end-usage=q --cq-level={QP}"
+controls = "libvpx's own constant-quality mode: a base quantizer with its own key and golden-frame offsets, no bitrate target"
+value = "libvpx's native fixed-quality mode (review 2, N3: BP-2's min = max pin removed its offsets)"
+fair = "Fixed QP = each encoder's no-rate-control mode with its own frame behaviour"
+remaining = "key offset: measured in the BP-3 response (N3)"
 
 [[encoder]]
 family = "libaom-av1-cpu{PRESET}[~ssim]"
 tool = "aomenc"
 version = "v3.15.3 (LIBAOM_COMMIT)"
 build = "x86_64-opt: LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Measured: the plain build takes 1.031 / 1.028x the time (rt 10 / 8)"
-cbr = ["{BIN}/aomenc", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=cbr", "--target-bitrate={KBPS}", "--buf-sz=1000", "--buf-initial-sz={INIT_MS}", "--buf-optimal-sz=600", "--undershoot-pct=50", "--overshoot-pct=50", "--aq-mode=3", "{TUNE_EXTRA}", "--enable-cdef=1", "--enable-warped-motion=0", "--enable-obmc=0", "--enable-global-motion=0", "--enable-order-hint=0", "--enable-tpl-model=0", "--deltaq-mode=0", "--coeff-cost-upd-freq=3", "--mode-cost-upd-freq=3", "--mv-cost-upd-freq=3", "--dv-cost-upd-freq=3", "--enable-cfl-intra=0", "--enable-smooth-intra=0", "--enable-angle-delta=0", "--enable-filter-intra=0", "--use-intra-default-tx-only=1", "--cdf-update-mode=1", "--loopfilter-control=1", "--resize-mode=0", "--drop-frame=0", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
-qp = ["{BIN}/aomenc", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=q", "--cq-level={QP}", "--min-q={QP}", "--max-q={QP}", "--disable-warning-prompt", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
+cbr = ["{BIN}/aomenc", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=cbr", "--target-bitrate={KBPS}", "--buf-sz=1000", "--buf-initial-sz={INIT_MS}", "--buf-optimal-sz=600", "--undershoot-pct=50", "--overshoot-pct=50", "--max-intra-rate=300", "--gf-cbr-boost=0", "--aq-mode=3", "{TUNE_EXTRA}", "--enable-cdef=1", "--enable-warped-motion=0", "--enable-obmc=0", "--enable-global-motion=0", "--enable-order-hint=0", "--enable-tpl-model=0", "--deltaq-mode=0", "--coeff-cost-upd-freq=3", "--mode-cost-upd-freq=3", "--mv-cost-upd-freq=3", "--dv-cost-upd-freq=3", "--enable-cfl-intra=0", "--enable-smooth-intra=0", "--enable-angle-delta=0", "--enable-filter-intra=0", "--use-intra-default-tx-only=1", "--cdf-update-mode=1", "--loopfilter-control=1", "--resize-mode=0", "--drop-frame=0", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
+qp = ["{BIN}/aomenc", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=q", "--cq-level={QP}", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
 [[encoder.why]]
 flags = "--rt --cpu-used --aq-mode=3 and the --enable-*/--*-cost-upd-freq/--deltaq-mode/--use-intra-default-tx-only/--cdf-update-mode/--loopfilter-control set"
 controls = "libaom's real-time tool set"
 value = "as libaom's own real-time example sets them (examples/svc_encoder_rtc.cc lines 2036-2067: CDEF on, warped/OBMC/global motion/order hint/TPL off, deltaq 0, cost updates every 3, CfL/smooth/angle-delta/filter intra off, default-tx-only intra)"
 fair = "the project's own recommended real-time configuration (review M5); measured against the example program: response M5"
-remaining = "palette and intraBC are set by the example for screen content only (default otherwise); the example's external-RC and frame-drop controls are not used (drop off for all). The aomenc command is re-timed against the example before freezing (T10)"
+remaining = "every example setting, kept or dropped (examples/svc_encoder_rtc.cc): KEPT: undershoot/overshoot 50, the buffer levels (the shared bucket's), MAX_INTRA_BITRATE_PCT 300 (line 2122), GF_CBR_BOOST_PCT 0, CPUUSED, AQ 3, the tool set of lines 2036-2067 (CDEF on; loop-filter control 1; warped, OBMC, global motion, order hint, TPL off; deltaq 0; cost updates every 3; CDF update 1; CfL, smooth, angle-delta, filter intra off; default-tx-only intra), resize off (rc_resize_mode 0); DROPPED: rc_min_quantizer 2 / rc_max_quantizer 52 (lines 1907-1908), for libvpx's reason (BP-3 response, N1: with max-q 52 and no frame drop, over one buffer on 50-100 % of points at or below 600 kbps); AUTO_TILES 1 (tiles serve threads; one thread), POSTENCODE_DROP_RTC and SVC frame-drop mode (dropping off for every encoder), MAX_CONSEC_FRAME_DROP, RTC_EXTERNAL_RC (an external rate controller the CLI cannot use), palette and intraBC (set by the example for screen content only). The CLI command is measured against the example program in time and BD (BP-3 response, N6)"
 [[encoder.why]]
 flags = "--end-usage=cbr --buf-sz=1000 --buf-initial-sz={INIT_MS} --buf-optimal-sz=600 --undershoot-pct=50 --overshoot-pct=50"
 controls = "CBR with the shared bucket"
@@ -351,19 +351,19 @@ value = "as shipped"
 fair = "as libvpx"
 remaining = "stated"
 [[encoder.why]]
-flags = "--end-usage=q --cq-level={QP} --min-q={QP} --max-q={QP}"
-controls = "Fixed QP, as libvpx"
-value = "as libvpx"
+flags = "--end-usage=q --cq-level={QP}"
+controls = "libaom's own constant-quality mode, as libvpx"
+value = "libaom's native fixed-quality mode"
 fair = "as libvpx"
-remaining = "as libvpx"
+remaining = "key offset: measured in the BP-3 response (N3)"
 
 [[encoder]]
 family = "kvazaar-{PRESET}"
 tool = "kvazaar"
 version = "v2.3.2 (KVAZAAR_COMMIT 6040962b, tools/anchors/versions.env)"
-build = "anchors build_anchors.sh; PGO and LTO per BP-2 rule (task T4)"
-cbr = ["{BIN}/kvazaar", "--preset", "{PRESET}", "-i", "{INPUT}", "--input-res", "{W}x{H}", "--input-fps", "{FPS_NUM}/{FPS_DEN}", "-n", "{N}", "--gop", "0", "--period", "{KEYINT}", "--no-open-gop", "--bitrate", "{KBPS}", "--threads", "0", "--owf", "0", "-o", "{OUTPUT}"]
-qp = ["{BIN}/kvazaar", "--preset", "{PRESET}", "-i", "{INPUT}", "--input-res", "{W}x{H}", "--input-fps", "{FPS_NUM}/{FPS_DEN}", "-n", "{N}", "--gop", "0", "--period", "{KEYINT}", "--no-open-gop", "--qp", "{QP}", "--threads", "0", "--owf", "0", "-o", "{OUTPUT}"]
+build = "today: anchors/x86_64 plain build only (no x86_64-opt build); BP-3: LTO + PGO in the reference store (task T4)"
+cbr = ["{BIN}/kvazaar", "--preset", "{PRESET}", "-i", "{INPUT}", "--input-res", "{W}x{H}", "--input-fps", "{FPS_NUM}/{FPS_DEN}", "-n", "{N}", "--gop", "0", "--period", "{KEYINT}", "--no-open-gop", "--bitrate", "{KBPS}", "--threads", "0", "--owf", "0", "--no-wpp", "--no-psnr", "--no-info", "-o", "{OUTPUT}"]
+qp = ["{BIN}/kvazaar", "--preset", "{PRESET}", "-i", "{INPUT}", "--input-res", "{W}x{H}", "--input-fps", "{FPS_NUM}/{FPS_DEN}", "-n", "{N}", "--gop", "0", "--period", "{KEYINT}", "--no-open-gop", "--qp", "{QP}", "--threads", "0", "--owf", "0", "--no-wpp", "--no-psnr", "--no-info", "-o", "{OUTPUT}"]
 [[encoder.why]]
 flags = "--preset ultrafast|superfast|veryfast"
 controls = "Kvazaar's speed presets"
@@ -383,10 +383,10 @@ value = "the shared rate"
 fair = "Kvazaar has no VBV size, initial level or peak option: judged by the same replay, like openh264"
 remaining = "its buffer cannot be set to the shared bucket: stated"
 [[encoder.why]]
-flags = "--threads 0 --owf 0"
-controls = "no worker threads, no frame-level parallelism"
-value = "one thread"
-fair = "same for all"
+flags = "--threads 0 --owf 0 --no-wpp --no-psnr --no-info"
+controls = "no worker threads or frame parallelism; no wavefront substreams (as x265 --no-wpp); no PSNR computed inside the timed run (Kvazaar's --psnr is on by default); no information SEI"
+value = "one thread, no in-encoder metric pass"
+fair = "same for all: no other encoder computes a metric while timed"
 remaining = "none"
 [[encoder.why]]
 flags = "--qp {QP}"
@@ -400,7 +400,7 @@ family = "vvenc-{PRESET}"
 tool = "vvencFFapp"
 version = "v1.14.0 (VVENC_COMMIT 9428ea86, tools/anchors/versions.env; the build the CTC run used)"
 build = "anchors build_anchors.sh; PGO and LTO per BP-2 rule (task T4)"
-cbr = ["{BIN}/vvencFFapp", "-c", "{CFG}/experimental/lowdelay_{PRESET}.cfg", "-c", "{CFG}/rc1p.cfg", "--LookAhead=1", "-i", "{INPUT}", "-s", "{W}x{H}", "--FrameRate", "{FPS_NUM}", "--FrameScale", "{FPS_DEN}", "-f", "{N}", "--IntraPeriod", "{KEYINT}", "--TargetBitrate", "{KBPS}000", "--InputBitDepth=8", "--OutputBitDepth=8", "--InternalBitDepth=8", "--ConformanceWindowMode=1", "--Threads=1", "--MaxParallelFrames=0", "-b", "{OUTPUT}", "-o", "/dev/null"]
+cbr = ["{BIN}/vvencFFapp", "-c", "{CFG}/experimental/lowdelay_{PRESET}.cfg", "-c", "{CFG}/rc1p.cfg", "--LookAhead=1", "-i", "{INPUT}", "-s", "{W}x{H}", "--FrameRate", "{FPS_NUM}", "--FrameScale", "{FPS_DEN}", "-f", "{N}", "--IntraPeriod", "{KEYINT}", "--TargetBitrate", "{KBPS}000", "--MaxBitrate", "{KBPS_X1500}", "--InputBitDepth=8", "--OutputBitDepth=8", "--InternalBitDepth=8", "--ConformanceWindowMode=1", "--Threads=1", "--MaxParallelFrames=0", "-b", "{OUTPUT}", "-o", "/dev/null"]
 qp = ["{BIN}/vvencFFapp", "-c", "{CFG}/experimental/lowdelay_{PRESET}.cfg", "-i", "{INPUT}", "-s", "{W}x{H}", "--FrameRate", "{FPS_NUM}", "--FrameScale", "{FPS_DEN}", "-f", "{N}", "--IntraPeriod", "{KEYINT}", "-q", "{QP}", "--InputBitDepth=8", "--OutputBitDepth=8", "--InternalBitDepth=8", "--ConformanceWindowMode=1", "--Threads=1", "--MaxParallelFrames=0", "-b", "{OUTPUT}", "-o", "/dev/null"]
 [[encoder.why]]
 flags = "-c experimental/lowdelay_faster.cfg | lowdelay_fast.cfg"
@@ -415,10 +415,10 @@ value = "verified on v1.14.0 streams, 2026-11-23: with lowdelay_faster and lowde
 fair = "no picture reordering and no future reference, like every other encoder"
 remaining = "none in the stream structure"
 [[encoder.why]]
-flags = "-c rc1p.cfg --LookAhead=1 --TargetBitrate {KBPS}000"
+flags = "-c rc1p.cfg --LookAhead=1 --TargetBitrate {KBPS}000 --MaxBitrate {KBPS_X1500}"
 controls = "VVenC's single-pass rate control: a VBR controller with a pre-analysis look-ahead (its log: 'VBR single-pass', 'LookAhead:1')"
 value = "the shared rate (bits/s). VVenC refuses one-pass rate control without the look-ahead ('Look-ahead encoding must be used with one-pass rate control')"
-fair = "the only single-pass rate control VVenC offers; it has no VBV size, initial level or peak, so it is judged by the same replay"
+fair = "the only single-pass rate control VVenC offers. --MaxBitrate ('approximate maximum instantaneous bitrate', vvencFFapp --fullhelp) is set to 1.5x the target, the lowest VVenC accepts ('MaxBitrate must be at least 1.5*TargetBitrate', tested 2026-11-23); every other peak is the target. VVenC has no buffer size or initial level, so it is judged by the same replay"
 remaining = "VVenC's CBR points have a rate-control look-ahead and no buffer model, an advantage to VVenC that no other encoder has (depth not measured): stated beside every VVC comparison. VVenC's fixed-QP view has none"
 [[encoder.why]]
 flags = "--Threads=1 --MaxParallelFrames=0"
@@ -429,7 +429,7 @@ remaining = "VVenC is designed around threads: stated"
 [[encoder.why]]
 flags = "--IntraPeriod {KEYINT}"
 controls = "one intra picture per clip"
-value = "the shared structure"
+value = "the shared structure; tested with GOPSize 8: v1.14.0 accepts 300 (its log: 'Intra period (keyframe): 300'), as it does 296 and 304, and codes one intra picture (bench-method-records/vvenc-lowdelay)"
 fair = "same as all"
 remaining = "none"
 

@@ -61,10 +61,17 @@ def test_shared_cbr_constraints(family):
     elif tool == "openh264-harness":
         assert f["--frame-skip"] == "0" and f["--threads"] == "1" and f["--intra-period"] == "300"
     elif tool == "kvazaar":
+        # --gop 0: no GOP structure, so no B pictures and no reordering; Kvazaar has no lookahead
         assert f["--gop"] == "0" and f["--period"] == "300" and f["--bitrate"] == "600"
         assert f["--threads"] == "0" and f["--owf"] == "0"
+        for flag in ("--no-wpp", "--no-psnr", "--no-info", "--no-open-gop"):
+            assert flag in argv
     elif tool == "vvencFFapp":
+        # low-delay configs: no reordering, past references only (verified, record); the
+        # one-pass RC's look-ahead is the stated exception
+        assert any(a.endswith(("lowdelay_faster.cfg", "lowdelay_fast.cfg")) for a in argv)
         assert f["--IntraPeriod"] == "300" and f["--TargetBitrate"] == "600000"
+        assert f["--MaxBitrate"] == "900000"
         assert "--Threads=1" in argv and "--MaxParallelFrames=0" in argv
     else:
         pytest.fail(f"no shared-constraint rule for {tool}")
@@ -78,10 +85,16 @@ def test_phases_hold_one_initial_fullness_for_every_encoder():
     assert (final["INIT_MS"], final["VBV_INIT"], final["KEY_CAP"]) == ("600", "0.6", "0.6")
 
 
-def test_fixed_qp_keeps_each_encoders_own_frame_qp_behaviour():
+def test_fixed_qp_is_each_encoders_no_rate_control_mode():
     for family in FAMILIES:
         argv = fairness.command(family, "qp", CLIP)
         assert "--ipratio" not in argv and "rate.constant_qp=1" not in argv, family
+        tool = argv[0].rsplit("/", 1)[-1]
+        f = pairs(argv)
+        if tool == "SvtAv1EncApp":
+            assert f["--rc"] == "0" and f["--aq-mode"] == "0"  # CQP, not CRF (SVT --help)
+        if tool in ("vpxenc", "aomenc"):
+            assert f["--end-usage"] == "q" and "--min-q" not in f and "--max-q" not in f
 
 
 def test_every_flag_group_is_explained():
