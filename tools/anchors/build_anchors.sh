@@ -43,7 +43,7 @@
 #   installing only bin/vpxdec-hbd: the VP9 profile 2 (10/12-bit) reference
 #   of the vp9-libvpx conformance suite. Separate, so the 8-bit vpxdec of
 #   the landing gates is unchanged.
-#   Opt-in tools: libvpx avm dav2d vvdec vvenc ffmpeg avbench aomsvc vpxsvc vpxhbd (not built by
+#   Opt-in tools: libvpx avm dav2d vvdec vvenc ffmpeg avbench decbench aomsvc vpxsvc vpxhbd (not built by
 #   the default all-tools invocation). vvdec installs bin/vvdecapp, the VVC conformance
 #   gate's second decoder (eval/nceval/conformance.py). vvenc installs
 #   bin/vvencFFapp and its configuration files under share/vvenc/cfg: the
@@ -53,13 +53,17 @@
 #   that is the gates' libavcodec decoder for H.264/HEVC/VVC/AV1/VP9.
 #   avbench (after ffmpeg) installs bin/libavcodec-bench, the same libraries
 #   timed in process (libavcodec_bench.c, tools/dev/decoder_speed.py).
+#   decbench (after libvpx, vvdec and/or avm in the same prefix) installs
+#   bin/vpx-bench, bin/vvdec-bench and bin/avm-bench, those libraries timed in
+#   process the same way (vpx_bench.c, vvdec_bench.c, avm_bench.c), for each
+#   library the prefix holds.
 # Default prefix: $HOME/nanocodec-data/anchors/$(uname -m)
 
 set -Eeuo pipefail
 
 readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf aominspect)
-readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec vvenc ffmpeg avbench aomsvc vpxsvc vpxhbd)
+readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec vvenc ffmpeg avbench decbench aomsvc vpxsvc vpxhbd)
 readonly HARNESS_DIR=$(cd "$SCRIPT_DIR/../openh264-harness" 2>/dev/null && pwd || true)
 # Minimum CMake that every CMake-based tool here accepts.
 readonly CMAKE_MIN_VERSION=3.16
@@ -569,6 +573,44 @@ build_avbench() {
         -pthread -lm -latomic -ldl
 }
 
+build_decbench() {
+    # Each harness links its library's build in this prefix; a library the
+    # prefix lacks is skipped (x86 keeps libvpx and AVM in its vp9-av2 prefix).
+    local cc=${CC:-cc} cxx=${CXX:-c++} built=0 dir
+    local cflags=(-O2 -std=c17 -D_POSIX_C_SOURCE=200809L -I"$SCRIPT_DIR")
+    if [[ -f $PREFIX/lib/libvpx.a ]]; then
+        run "$cc" "${cflags[@]}" -I"$PREFIX/include" "$SCRIPT_DIR/vpx_bench.c" \
+            -o "$PREFIX/bin/vpx-bench" "$PREFIX/lib/libvpx.a" -pthread -lm
+        built=1
+    fi
+    dir="$PREFIX/build/vvdec-$VVDEC_REF"
+    if [[ -f $dir/tree/lib/release-static/libvvdec.a ]]; then
+        run "$cc" "${cflags[@]}" -I"$dir/tree/include" -I"$dir" -c "$SCRIPT_DIR/vvdec_bench.c" \
+            -o "$BLD/vvdec_bench.o"
+        run "$cxx" -o "$PREFIX/bin/vvdec-bench" "$BLD/vvdec_bench.o" \
+            "$dir/tree/lib/release-static/libvvdec.a" -pthread -lm
+        built=1
+    fi
+    dir="$PREFIX/build/avm-$AVM_REF"
+    if [[ -f $dir/libavm.a ]]; then
+        run "$cc" "${cflags[@]}" -I"$PREFIX/src/avm-$AVM_REF" -I"$dir" -c "$SCRIPT_DIR/avm_bench.c" \
+            -o "$BLD/avm_bench.o"
+        # avmdec's own link line (libavm.a and its TensorFlow Lite and abseil
+        # dependencies) with the harness in place of avmdec's objects.
+        local link=() token
+        read -ra link <"$dir/CMakeFiles/avmdec.dir/link.txt"
+        local args=()
+        for token in "${link[@]}"; do
+            [[ $token == *.o || $token == -o || $token == avmdec || $token == -Wl,--dependency-file=* ]] \
+                || args+=("$token")
+        done
+        # the object before the libraries, so the linker resolves it against them
+        (cd "$dir" && run "${args[0]}" "$BLD/avm_bench.o" "${args[@]:1}" -o "$PREFIX/bin/avm-bench")
+        built=1
+    fi
+    ((built)) || die "decbench: no libvpx, vvdec or avm build in $PREFIX"
+}
+
 build_jm() {
     copy_source_to_build
     # CFLAGS goes through the environment so the Makefile's own `CFLAGS +=`
@@ -629,6 +671,9 @@ build_tool() {
             commit=$FFMPEG_COMMIT-$DAV1D_COMMIT
             : >"$CURRENT_LOG"
             fetch_source ffmpeg "$FFMPEG_URL" "$ref" "$FFMPEG_COMMIT" ;;
+        decbench)
+            # The harness sources plus the libraries they link.
+            commit=$(cat "$SCRIPT_DIR"/decode_bench.h "$SCRIPT_DIR"/{vpx,vvdec,avm}_bench.c | sha1sum | cut -d' ' -f1)-$LIBVPX_COMMIT-$VVDEC_COMMIT-$AVM_COMMIT ;;
         avbench)
             # The harness source plus the FFmpeg (and dav1d) it links.
             commit=$(sha1sum <"$SCRIPT_DIR/libavcodec_bench.c" | cut -d' ' -f1)-$FFMPEG_COMMIT-$DAV1D_COMMIT ;;

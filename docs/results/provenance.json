@@ -8,9 +8,9 @@
    },
    "build": "plain",
    "machines": [
-    "AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session, ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py)"
+    "AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py)"
    ],
-   "references": "FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; each with one thread"
+   "references": "FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c); each in process with one thread"
   },
   "decoder-speed-2026-11-23/x86.json": {
    "date": "2026-11-23",
@@ -19,9 +19,9 @@
    },
    "build": "plain",
    "machines": [
-    "AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session, ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py)"
+    "AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py)"
    ],
-   "references": "FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; each with one thread"
+   "references": "FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c); each in process with one thread"
   },
   "decoder-speed-2026-11-19": {
    "date": "2026-11-19",

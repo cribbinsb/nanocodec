@@ -47,7 +47,8 @@ REPO = Path(__file__).resolve().parents[2]
 DATA = Path.home() / "nanocodec-data"
 ANCHORS = DATA / "anchors/x86_64/bin"
 #: The x86 anchors the jobs run: decoder_speed.py's libavcodec-bench, bench.py's decoders.
-DECODERS = ("libavcodec-bench", "ffmpeg-decode", "dav1d", "vpxdec", "vvdecapp", "avmdec")
+DECODERS = ("libavcodec-bench", "vpx-bench", "vvdec-bench", "avm-bench", "ffmpeg-decode", "dav1d",
+            "vpxdec", "vvdecapp", "avmdec")
 #: bench.py finds dav1d on PATH; its `ffmpeg ... -f null -` goes to the pinned decode-only
 #: FFmpeg (no null muxer) through FFMPEG_WRAPPER, writing rawvideo to /dev/null instead.
 PATH_NAMES = {"dav1d": "dav1d"}

@@ -15,11 +15,14 @@ fresh one-thread decoder, frames discarded, and reports each pass's time:
   with the pinned decode-only FFmpeg; packets demuxed by libavformat before timing, a pass
   is avcodec_send_packet / avcodec_receive_frame over every packet plus the flush). It
   decodes H.264, HEVC, VP9 and VVC with FFmpeg's own decoders, and AV1 with the pinned
-  dav1d 1.5.4 through libavcodec's libdav1d wrapper (recorded as "dav1d").
+  dav1d 1.5.4 through libavcodec's libdav1d wrapper (recorded as "dav1d");
+- libvpx (vpxdec's library, VP9), VVdeC and AVM (avmdec's library, AV2): `vpx-bench`,
+  `vvdec-bench`, `avm-bench` (tools/anchors/*_bench.c, decode_bench.h): the stream split
+  into IVF frames or Annex-B NAL units in memory before timing, a pass is the library's
+  decode call over every unit plus its flush.
 
-AV2 streams have no in-process reference and are skipped, as are files named `pan_*`.
-vpxdec, VVdeC and avmdec have no in-process harness: their whole-process times stay in
-docs/results/decoder-speed-2026-11-19.
+A reference whose harness is not in --anchors is skipped with a note (the Jetson has no
+AVM build). Files named `pan_*` are skipped.
 
 Each round runs every process once, the order reversed every other round. The record
 keeps every pass: {"stream|codec|decoder": {"seconds": [...], "frames": n, "t": median
@@ -39,9 +42,12 @@ from pathlib import Path
 EXTENSION_CODECS = {"264": "h264", "hevc": "hevc", "vvc": "vvc"}
 #: Camera recordings (`cam150.*`) are raw HEVC.
 CAMERA_PREFIX = "cam150"
-#: The reference each codec is timed against, by its record name.
-REFERENCES = {"h264": "ffmpeg", "hevc": "ffmpeg", "vp9": "ffmpeg", "vvc": "ffmpeg", "av1": "dav1d"}
-HARNESS = "libavcodec-bench"
+#: The references each codec is timed against, by record name.
+REFERENCES = {"h264": ("ffmpeg",), "hevc": ("ffmpeg",), "vp9": ("ffmpeg", "vpxdec"),
+              "vvc": ("ffmpeg", "vvdec"), "av1": ("dav1d",), "av2": ("avmdec",)}
+#: Each reference's in-process harness (tools/anchors/build_anchors.sh avbench, decbench).
+HARNESSES = {"ffmpeg": "libavcodec-bench", "dav1d": "libavcodec-bench", "vpxdec": "vpx-bench",
+             "vvdec": "vvdec-bench", "avmdec": "avm-bench"}
 
 
 def codec_of(name: str) -> str:
@@ -68,13 +74,15 @@ def main() -> None:
     parser.add_argument("rounds", type=int)
     parser.add_argument("out", type=Path)
     parser.add_argument("--nanocodec", type=Path, required=True)
-    parser.add_argument("--anchors", type=Path, required=True, help=f"the directory holding {HARNESS}")
+    parser.add_argument("--anchors", type=Path, required=True, help="the directory holding the harnesses")
     parser.add_argument("--streams", type=Path, nargs="+", required=True)
     parser.add_argument("--repeats", type=int, default=3, help="timed passes per process")
     args = parser.parse_args()
-    harness = args.anchors / HARNESS
-    if not harness.exists():
-        sys.exit(f"{harness} is missing (tools/anchors/build_anchors.sh builds it with FFmpeg)")
+    harnesses = {name: args.anchors / binary for name, binary in HARNESSES.items()}
+    for name, harness in harnesses.items():
+        if not harness.exists():
+            print(f"note: {harness} is missing: {name} is not timed (tools/anchors/build_anchors.sh "
+                  "avbench, decbench)", file=sys.stderr)
     streams = sorted((p for d in args.streams for p in d.iterdir()
                       if not p.name.startswith("pan_") and codec_of(p.name) in REFERENCES),
                      key=lambda p: p.name)
@@ -84,8 +92,8 @@ def main() -> None:
         jobs.append((stream.name, codec, "ours", [
             str(args.nanocodec), "decode", "--codec", codec, "--input", str(stream),
             "--bench", str(args.repeats)]))
-        jobs.append((stream.name, codec, REFERENCES[codec], [
-            str(harness), "--repeat", str(args.repeats), str(stream)]))
+        jobs += [(stream.name, codec, name, [str(harnesses[name]), "--repeat", str(args.repeats), str(stream)])
+                 for name in REFERENCES[codec] if harnesses[name].exists()]
     results: dict[str, dict] = {}
     for round_ in range(args.rounds):
         for name, codec, decoder, command in jobs if round_ % 2 == 0 else jobs[::-1]:

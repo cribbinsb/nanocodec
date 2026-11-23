@@ -1027,19 +1027,16 @@ def window_data() -> dict:
 DECODER_DIR = RESULTS / "decoder-speed-2026-11-23"
 #: Each platform's run: tools/dev/decoder_speed.py's record, {"stream|codec|decoder": {"seconds":
 #: every pass, "frames": n, "t": median seconds, "rss": peak KiB}}, both sides in process and
-#: single-threaded. None: the platform has no in-process run (its row cells say NOT_MEASURED).
+#: single-threaded. None: a platform with no in-process run (its row cells say NOT_MEASURED).
 DECODER_RUNS = {"x86": "x86.json", "jetson": None}
 #: What the page shows where the in-process record has no time.
 NOT_MEASURED = "not measured in process"
-#: The reference decoder each codec is compared with in process.
-DECODER_REFERENCES = {"h264": "ffmpeg", "hevc": "ffmpeg", "av1": "dav1d", "vp9": "ffmpeg",
-                      "vvc": "ffmpeg", "av2": "avmdec"}
-DECODER_NAMES = {"ffmpeg": "FFmpeg", "dav1d": "dav1d (through libavcodec)", "vpxdec": "vpxdec",
-                 "vvdec": "VVdeC", "avmdec": "avmdec"}
-#: References with no in-process harness, named in their codec's rows as not measured.
-SECOND_REFERENCE = {"vp9": "vpxdec", "vvc": "vvdec"}
-#: Streams whose codec has no in-process reference (file name, codec): rows that say so.
-UNMEASURED_STREAMS = (("crowd_mot17_09.600k.av2.ivf", "av2"), ("crowd1080.3000k.ours.av2.ivf", "av2"))
+#: The reference decoder each codec is compared with in process; VP9 and VVC also show FFmpeg's.
+DECODER_REFERENCES = {"h264": "ffmpeg", "hevc": "ffmpeg", "av1": "dav1d", "vp9": "vpxdec",
+                      "vvc": "vvdec", "av2": "avmdec"}
+DECODER_NAMES = {"ffmpeg": "FFmpeg", "dav1d": "dav1d (through libavcodec)", "vpxdec": "libvpx (vpxdec's library)",
+                 "vvdec": "VVdeC", "avmdec": "AVM (avmdec's library)"}
+SECOND_REFERENCE = {"vp9": "ffmpeg", "vvc": "ffmpeg"}
 OURS_DECODER = "ours"
 
 #: The streams' labels on the page, by file stem (without the codec and container suffixes).
@@ -1066,8 +1063,7 @@ def stream_label(name: str, codec: str) -> str:
 
 def decoder_times() -> dict[tuple[str, str], dict[str, dict[str, float]]]:
     """(codec, stream label) -> platform -> decoder -> median ms per frame."""
-    times: dict[tuple[str, str], dict[str, dict[str, float]]] = {
-        (codec, stream_label(name, codec)): {} for name, codec in UNMEASURED_STREAMS}
+    times: dict[tuple[str, str], dict[str, dict[str, float]]] = {}
     for platform, run in DECODER_RUNS.items():
         if run is None:
             continue
@@ -1111,15 +1107,13 @@ def decoder_data() -> dict:
 WASM_YARDSTICK = RESULTS / "wasm-yardstick-2026-11-23" / "wasm.json"
 WASM_YARDSTICK_BUILD = "1da4349e"
 OURS_WASM, FFMPEG_WASM = "ours-wasm", "ffmpeg.wasm"
-#: Each encode run's chart family, whose (native) point gives its quality.
+#: Each encode run's chart family (its label on the page).
 WASM_ENCODE_FAMILIES = {
     "h264": "nanocodec-h264", "h264-fast": "nanocodec-h264@fast",
     "hevc-fast": "nanocodec-hevc@fast", "vp9": "nanocodec-vp9",
     "av1-fast": "nanocodec-av1@fast",
     "x264 veryfast": "x264-veryfast", "x264 ultrafast": "x264-ultrafast",
 }
-#: The quality the encode chart shows: the held-out fresh clips against x264 --tune psnr.
-WASM_QUALITY_VIEW = "fresh-psnr"
 #: Decode streams by file stem, in the decoder close-out's labels.
 WASM_DECODE_STREAMS = {
     "axis720.cam": "Axis 720p camera", "crowd_mot17_09.600k": "ours 720p crowd 600k",
@@ -1143,11 +1137,11 @@ def wasm_stream_label(name: str, codec: str) -> str:
 
 def wasm_yardstick_data(chart: dict) -> dict:
     """Our browser module against ffmpeg.wasm (one thread; compiler SIMD128 only), the same
-    session: encode speed with the chart's quality of the same encoder and preset,
-    and decode time per stream."""
+    session: encode speed with each run's achieved rate, and decode time per stream. No
+    quality: the chart's BD-J comes from other encodes (other clips and build), and these
+    single-rate encodes have no BD of their own."""
     record = json.loads(WASM_YARDSTICK.read_text())
     runs, settings = record["res"], record["encode_settings"]
-    quality = next(v for v in chart["views"] if v["id"] == WASM_QUALITY_VIEW)["values"]
     encode, decode = [], []
     for key, rounds in runs.items():
         parts = key.split("|")
@@ -1160,7 +1154,7 @@ def wasm_yardstick_data(chart: dict) -> dict:
                                      for r in rounds)
             encode.append({"name": name, "family": family, "label": chart["points"][family]["label"],
                            "module": who, "ms": round(ms, 2), "fps": round(1000 / ms, 1),
-                           "achieved_kbps": round(kbps), "j": quality[family]["j"]})
+                           "achieved_kbps": round(kbps)})
     by_stream: dict[tuple[str, str], dict[str, float]] = {}
     for key, rounds in runs.items():
         parts = key.split("|")
@@ -1176,7 +1170,7 @@ def wasm_yardstick_data(chart: dict) -> dict:
     encode.sort(key=lambda r: -r["fps"])
     return {"source": [f"docs/results/{WASM_YARDSTICK.relative_to(RESULTS)}"],
             "build": WASM_YARDSTICK_BUILD, "measured": measured(WASM_YARDSTICK.parent.name),
-            "quality_view": WASM_QUALITY_VIEW, "encode_settings": settings,
+            "encode_settings": settings,
             "encode": encode, "decode": decode}
 
 

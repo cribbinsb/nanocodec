@@ -4,7 +4,7 @@
 // ffmpeg.wasm and its encode speed against quality: data/wasm-yardstick.json)
 // and the hardware encoders
 // (data/hardware.json).
-import { drawRatioBars, drawScatter } from './chart.js';
+import { drawRatioBars } from './chart.js';
 import { CODEC_NAMES, control, el, fail, fps, loadData, measuredNote, pct, ratio, segmented, sources, table } from './common.js';
 
 const SPEED_VIEW = 'fresh-psnr'; // every view carries the same timing record
@@ -96,29 +96,15 @@ function decoders(native, browser, root) {
 }
 
 function wasmEncode(data, root) {
-  const chart = root.querySelector('.wasm-encode-chart');
+  // Speed only: these encodes have no quality measure of their own (data/wasm-yardstick.json).
   const ours = (r) => r.module !== 'ffmpeg.wasm';
-  const draw = () => drawScatter(chart, data.encode.map((r) => ({
-    id: r.name, x: r.fps, y: r.j, iqr: null, kind: ours(r) ? 'ours' : 'ref', shape: ours(r) ? 'circle' : 'square',
-    label: ours(r) ? r.label.replace(/^nanocodec /, '') : `${r.label} (ffmpeg.wasm)`, flagged: false, twin: null,
-    priority: ours(r) ? 2 : 1, aria: `${r.label}: ${fps(r.fps)} fps`,
-  })), {
-    xLabel: 'browser encode fps, 720p, one x86 core (log scale)', yLabel: 'BD-J of the same encoder (lower is better)',
-    ariaLabel: 'Browser encode speed against quality', selected: null, onSelect: () => {},
-    describe: (p) => {
-      const r = data.encode.find((e) => e.name === p.id);
-      return el('div', {}, el('strong', {}, `${r.label} · ${ours(r) ? 'our module' : 'ffmpeg.wasm (--disable-asm)'}`),
-        el('div', {}, el('span', { class: 'value' }, `${fps(r.fps)} fps`), ` (${r.ms.toFixed(2)} ms per frame)`),
-        el('div', {}, `${pct(r.j)} BD-J: the chart's native point`));
-    },
-  });
-  draw();
-  new ResizeObserver(draw).observe(chart.parentElement);
+  root.querySelector('.wasm-encode-chart').replaceChildren();
   root.querySelector('.wasm-encode-table').replaceChildren(table([
     { label: 'Encoder', cell: (r) => [el('span', { class: `swatch ${ours(r) ? 'ours' : 'ref'}` }), r.label] },
     { label: 'Module', cell: (r) => (ours(r) ? 'ours' : 'ffmpeg.wasm, --disable-asm') },
     { label: 'fps', num: true, cell: (r) => fps(r.fps) },
-    { label: 'BD-J (native chart point)', num: true, cell: (r) => pct(r.j) },
+    { label: 'ms per frame', num: true, cell: (r) => r.ms.toFixed(2) },
+    { label: 'achieved kbps', num: true, cell: (r) => String(r.achieved_kbps) },
   ], data.encode, (r) => (ours(r) ? 'ours' : '')), measuredNote(data.measured.caption), sources(data.source));
 }
 
