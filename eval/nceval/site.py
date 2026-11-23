@@ -1237,7 +1237,7 @@ def readme_block(chart: dict) -> str:
                 json.dumps(cbr_timing()["x86"]["points"]) else "")
     facts = [
         f"- **Bits:** {pct([fresh[d]['j'] for d in defaults])} fewer bits for the same score "
-        f"({BD_J_WORDS if all('j_upper' in fresh[d] for d in defaults) else BD_J_WORDS_BEFORE}) for our `medium` presets than x264 {fresh_view['tools']['x264']} "
+        f"({BD_J_WORDS if any(fresh[d].get('j_low') is not None for d in defaults) else BD_J_WORDS_BEFORE}) for our `medium` presets than x264 {fresh_view['tools']['x264']} "
         f"`medium --tune zerolatency,psnr`, on {fresh_view['clips']} fresh held-out clips "
         f"({pct([held[d]['j'] for d in defaults])} on all {held_view['clips']} held-out clips). "
         f"Every encoder in its own low-delay CBR: one-second buffer, no B-frames or lookahead, one "
