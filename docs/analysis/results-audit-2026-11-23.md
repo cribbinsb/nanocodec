@@ -496,16 +496,16 @@ on `variance-integration`.
 | # | Finding | Text | Data / computation |
 |---|---|---|---|
 | 1 | Speed and quality on different clips | 400b8fbd1 (headline names the three timing clips and rung; README feature line corrected), 4d2034845 (method, speed pages) | `chart-cbr` (main chart), `chart-retime` (held-out, VC-1K, Arm, Jetson, history): time every quality encode; landed 305114ca3, b93a7fc87, 991b973ec; re-time pending |
-| 2 | Low-rate headline | 400b8fbd1 (headline states the ladder, low rungs and BD-J definition; README limits "Rates") | `audit-method`: plain BD, LOW / UPPER regimes, four-point minimum |
+| 2 | Low-rate headline | 400b8fbd1 (headline states the ladder, low rungs and BD-J definition; README limits "Rates") | 16de42521 (plain BD-J, LOW and UPPER regimes, PSNR-Y and MS-SSIM columns; takes effect when the charts are re-rendered); headline BD-J wording follows the render (5350cfbcb, 5a3ef330b) |
 | 3 | Reference settings | 400b8fbd1 (README, FAQ), 4d2034845, c07e4863d (method page) | 98069a8b3, 2b8b831d6 (openh264 at two settings, libvpx / libaom `--aq-mode=3`); measurement: `chart-cbr`, `chart-retime` |
 | 4 | SVC split | 06eec4c9e (x86 axis says it is a 5950X ratio times EPYC x264 fps) | `svc-fair` |
 | 5 | Fixed QP | pending `audit-fixedqp`'s landing ("standards' way" rewording here after it) | `audit-method` with `audit-fixedqp` (constant-QP row, PSNR-YUV default metric, tuned zero line) |
-| 6 | x86 rescale, Zen 3, CPU label | 400b8fbd1 (headline states the rescale), 4d2034845 (method, speed, yardsticks pages) | `audit-method` (machine label from the timing file); one-session re-time: `chart-cbr`, `chart-retime` |
-| 7 | Metrics disclosure | 400b8fbd1 (README "Scoring", FAQ: VMAF protocol, our PSNR, the stale standard-decoder sentence), 4d2034845 (method page) | `audit-method` with `audit-metrics` (PSNR-Y and MS-SSIM columns; `--gate` scoring) |
+| 6 | x86 rescale, Zen 3, CPU label | 400b8fbd1 (headline states the rescale), 4d2034845 (method, speed, yardsticks pages) | `audit-method` (machine label from the timing file); headline speed sentence follows the record (2c24c7b1e); one-session re-time: `chart-cbr`, `chart-retime` |
+| 7 | Metrics disclosure | 400b8fbd1 (README "Scoring", FAQ: VMAF protocol, our PSNR, the stale standard-decoder sentence), 4d2034845 (method page) | 16de42521 (PSNR-Y and MS-SSIM columns; method text states the VMAF protocol); `--gate` scoring: `audit-method` with `audit-metrics` |
 | 8 | Held-out wording | 400b8fbd1 (README and FAQ: same public datasets; re-measured at seven or more builds) | `fresh-heldout` (sealing `independent` from sweeps, a new sealed set) |
-| 9 | Rate-invalid rule | 400b8fbd1 (FAQ states the loan deduction) | `audit-method` (one rule, two counts) |
+| 9 | Rate-invalid rule | 400b8fbd1 (FAQ states the loan deduction) | 16de42521 (one rule for every encoder, nothing deducted: over one buffer, over target; on re-render) |
 | 10 | Decoder yardsticks | pending | `audit-decoders` (in-process native timing, start-up excluded, ffmpeg.wasm) |
-| 11 | Buffer statement | 400b8fbd1 (caption "looser than the references'" replaced by the measured share over one buffer) | `audit-method` (median and 90th-percentile peaks, key facts) |
+| 11 | Buffer statement | 400b8fbd1 (caption "looser than the references'" replaced by the measured share over one buffer) | 16de42521 (`buffer_note.facts_table`, intervals; filled when buffer use is re-run on the re-measured charts) |
 | 12 | Build asymmetry | 400b8fbd1 (README), 4d2034845 (method page) | `audit-method` with `audit-builds` (reference flags, plain-build fps) |
 | 13 | Conformance | pending | `audit-conf` (every suite re-run on the build box, counts with denominators) |
 | 14 | Fuzzing | pending | `audit-conf` (all six decoders with 10-bit and foreign seeds) |
