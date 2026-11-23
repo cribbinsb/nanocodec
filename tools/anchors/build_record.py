@@ -27,7 +27,7 @@ from pathlib import Path
 #: The program each tool installs whose link line is recorded.
 PROGRAMS = {"x264": "x264", "x265": "x265", "svtav1": "SvtAv1EncApp", "libaom": "aomenc",
             "libvpx": "vpxenc", "openh264": "h264enc", "harness": "openh264-harness",
-            "avm": "avmenc", "vvenc": "vvencFFapp"}
+            "avm": "avmenc", "vvenc": "vvencFFapp", "kvazaar": "kvazaar"}
 #: Flag prefixes that describe code generation (include paths, defines and warnings
 #: are left out: they are the project's and do not change how fast it runs).
 CODEGEN_PREFIXES = ("-O", "-f", "-m", "-g", "-std=", "-pipe", "-flto", "-DNDEBUG")

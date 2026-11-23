@@ -562,15 +562,34 @@ regen = "pgo_build.sh (~20 min per architecture)"
 [[keep]]
 path = "release/pgo-clips"
 class = "tool"
-reader = "release.py TRAINING_CLIPS for PGO profiles"
+reader = "the PGO training set until 2026-11-23 (0.6.0 and earlier releases' profiles; Xiph derf cuts); tools/dev/decoder_yardstick.py DEFAULT_CLIP"
 regen = "cut from the training clips (minutes)"
-release = true
 
 [[keep]]
 path = "release/pgo-clips-zst"
 class = "tool"
-reader = "release.py TRAIN_ZST_DIR (uploaded to the build box)"
+reader = "the PGO training set until 2026-11-23, compressed (aws_reference_builds.py before 2026-11-23)"
 regen = "compress release/pgo-clips"
+
+[[keep]]
+path = "release/pgo-clips-2026-11-23"
+class = "tool"
+reader = "release.py TRAINING_SET / TRAIN_DIR (our PGO profiles) and build_anchors.sh --opt PGO_CLIPS (every reference's PGO profile): BP-3.1 task T5, eval/clipset/pgo_training_2026-11-23.json"
+regen = "release.py prepare_training_clips cuts them from /mldata sources (a minute), SHA-256 checked"
+release = true
+
+[[keep]]
+path = "release/pgo-clips-2026-11-23-zst"
+class = "tool"
+reader = "release.py TRAIN_ZST_DIR and aws_reference_builds.py PGO_CLIPS_ZST (uploaded to build boxes)"
+regen = "release.py prepare_training_clips compresses release/pgo-clips-2026-11-23"
+
+[[keep]]
+path = "anchors/x86_64-opt-bp3"
+class = "durable"
+reader = "BP-3.1 reference store (docs/benchmark-fairness.toml build lines): every reference encoder with LTO + PGO trained on release/pgo-clips-2026-11-23, our PGO build (nanocodec, BUILD.json), SHA256SUMS, build-flags.json, build logs"
+regen = "tools/anchors/build_anchors.sh --opt on the build box (~40 min) plus tools/dev/pgo_build.sh (~25 min)"
+release = true
 
 # --- worktrees and target directories that tools need -----------------------------------
 

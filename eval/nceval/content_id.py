@@ -12,15 +12,19 @@ which the rule also keeps apart.
     shoot(name) -> str                 the content's shoot (itself when not in SHOOTS)
     overlaps(a, b) -> list[(x, y)]     name pairs of two lists sharing a content or a shoot
     source_overlaps(a, b) -> list      manifest entries of two sets cut from one source file
+    collection_overlaps(a, b) -> list  manifest entries of two sets from one source collection
 
 Names cannot show that two private clips with different names come from one source file, so
 the rule also compares the manifests' source paths (`source_overlaps`, as
-eval/clipset/select_heldout.py does when it excludes used sources).
+eval/clipset/select_heldout.py does when it excludes used sources), and their collections
+(`collection_overlaps`): the PGO training set (eval/clipset/pgo_training_2026-11-23.json, NASA
+and NOAA footage) must share no collection with any dataset (BP-3.1 task T5).
 """
 
 from __future__ import annotations
 
 import re
+from pathlib import PurePosixPath
 
 #: Tokens that describe a format, not the content (lower case, separators removed).
 _FORMAT_TOKENS = re.compile(
@@ -82,3 +86,27 @@ def source_overlaps(a: list[dict], b: list[dict]) -> list[tuple[str, str]]:
     for entry in b:
         index.setdefault(str(entry["source"]), []).append(entry["name"])
     return [(entry["name"], other) for entry in a for other in index.get(str(entry["source"]), [])]
+
+
+#: Directories that hold many collections, one per subdirectory (a source's collection is the
+#: subdirectory below one of these; elsewhere it is the source's own directory).
+COLLECTION_ROOTS = ("/mldata/downloaded_datasets/other", "/mldata/downloaded_datasets",
+                    "/mldata/tracking_original", "/mldata/tracking", "/mldata/video")
+
+
+def collection(source: str) -> str:
+    """The collection a source file belongs to: e.g. /mldata/downloaded_datasets/other/nasa_videos."""
+    path = PurePosixPath(source)
+    for root in COLLECTION_ROOTS:
+        if path.is_relative_to(root) and len(path.relative_to(root).parts) > 1:
+            return str(PurePosixPath(root) / path.relative_to(root).parts[0])
+    return str(path.parent)
+
+
+def collection_overlaps(a: list[dict], b: list[dict]) -> list[tuple[str, str]]:
+    """(name in a, name in b) for manifest entries ({"name", "source"}) of one collection."""
+    index: dict[str, list[str]] = {}
+    for entry in b:
+        index.setdefault(collection(str(entry["source"])), []).append(entry["name"])
+    return [(entry["name"], other) for entry in a
+            for other in index.get(collection(str(entry["source"])), [])]

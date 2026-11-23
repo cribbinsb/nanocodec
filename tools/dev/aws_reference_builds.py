@@ -39,7 +39,7 @@ from nceval.config import REFERENCE_BUILDS, reference_bin  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path.home() / "nanocodec-data"
-PGO_CLIPS_ZST = DATA / "release/pgo-clips-zst"
+PGO_CLIPS_ZST = DATA / "release/pgo-clips-2026-11-23-zst"
 #: Build packages on the stock Ubuntu image (nasm only matters on x86).
 PACKAGES = "build-essential cmake nasm git zstd python3"
 REMOTE = "refbuild"

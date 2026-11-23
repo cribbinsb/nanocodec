@@ -240,24 +240,22 @@ SPEED_NOTE = (
 
 # --- PGO ----------------------------------------------------------------------------------
 
-#: Public 1280x720 50 fps sequences (Xiph derf; 4:2:0, 8-bit) the PGO builds train on.
-#: None is a chart or lens clip (the CBR chart times private clips, the Fixed QP lens
-#: the AOM CTC set), so the timed content never shaped the profile; they are kept on
-#: this PC and the Jetson only, as raw cuts, never redistributed.
-DERF = "https://media.xiph.org/video/derf/y4m"
-TRAINING_CLIPS = ("720p50_parkrun_ter", "old_town_cross_420_720p50",
-                  "in_to_tree_420_720p50", "ducks_take_off_420_720p50")
-TRAIN_WIDTH, TRAIN_HEIGHT = 1280, 720
-TRAIN_FRAME_BYTES = TRAIN_WIDTH * TRAIN_HEIGHT * 3 // 2
-#: Frames cut from each sequence, from TRAIN_START (past any title leader), and the
-#: frames pgo_build.sh encodes of each.
-TRAIN_START, TRAIN_FRAMES = 50, 30
+#: The PGO training cuts (BP-3.1 task T5, 2026-11-23): public-domain camera footage (NASA,
+#: NOAA) from collections no dataset, tuning set or CTC class uses, so the timed content
+#: never shaped the profile (eval/tests/test_content_id.py checks it). The set's manifest
+#: names each source, start and SHA-256; the cuts are kept on this PC, the build box and
+#: the Jetson only, never redistributed.
+TRAINING_SET = REPO / "eval/clipset/pgo_training_2026-11-23.json"
+TRAINING = json.loads(TRAINING_SET.read_text())
+TRAINING_CLIPS = tuple(clip["name"] for clip in TRAINING["clips"])
+TRAIN_WIDTH, TRAIN_HEIGHT, TRAIN_FRAMES = TRAINING["width"], TRAINING["height"], TRAINING["frames"]
+#: The frames pgo_build.sh encodes of each cut.
 PGO_FRAMES = 20
 #: The pipe-clean trains on one codec's presets (the build covers every codec still).
 PIPE_CLEAN_CODECS = "av1"
-TRAIN_DIR = RELEASE_ROOT / "pgo-clips"
+TRAIN_DIR = RELEASE_ROOT / TRAINING["name"].replace("pgo_training_", "pgo-clips-")
 #: The same cuts zstd-compressed for the build box (nc-remote never syncs *.yuv files).
-TRAIN_ZST_DIR = RELEASE_ROOT / "pgo-clips-zst"
+TRAIN_ZST_DIR = TRAIN_DIR.with_name(TRAIN_DIR.name + "-zst")
 #: The x86 build: a job on the remote build box, its outputs fetched into the worktree.
 REMOTE_JOB = "release-pgo"
 REMOTE_OUT = "remote-out/release"
@@ -723,7 +721,7 @@ class Release:
         return results
 
     def training_env(self) -> str:
-        clips = " ".join(f"$HOME/nanocodec-data/release/pgo-clips/{c}.yuv" for c in TRAINING_CLIPS)
+        clips = " ".join(f"$HOME/{(TRAIN_DIR / c).relative_to(Path.home())}.yuv" for c in TRAINING_CLIPS)
         codecs = f" PGO_CODECS={PIPE_CLEAN_CODECS}" if self.pipe_clean else ""
         return f'PGO_CAPI=1 PGO_FRAMES={PGO_FRAMES} PGO_CLIPS="{clips}"{codecs}'
 
@@ -839,8 +837,9 @@ class Release:
 
     def build_on_jetson(self, remote: str, host: str) -> None:
         self.jetson_sources(remote)
-        jetson("mkdir -p ~/nanocodec-data/release/pgo-clips")
-        run(["rsync", "-a", f"{TRAIN_DIR}/", f"{host}:nanocodec-data/release/pgo-clips/"])
+        clips = TRAIN_DIR.relative_to(Path.home())
+        jetson(f"mkdir -p ~/{clips}")
+        run(["rsync", "-a", f"{TRAIN_DIR}/", f"{host}:{clips}/"])
         build = (
             f"cd ~/{remote}/src && ~/.cargo/bin/rustup component add llvm-tools >/dev/null && "
             f"mkdir -p ~/{remote}/pgo ~/{remote}/plain && "
@@ -1663,38 +1662,26 @@ def build_notes(version: str) -> str:
 
 
 def prepare_training_clips() -> None:
-    """The public training cuts (TRAINING_CLIPS) as raw I420, fetched once by HTTP range:
-    TRAIN_FRAMES frames from TRAIN_START of each sequence."""
+    """The training cuts (TRAINING_SET) as raw I420, cut once from their local sources by
+    the pinned clip decoder; each must match its recorded SHA-256."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.clipframes import clip_decoder, decoder_environment
     TRAIN_DIR.mkdir(parents=True, exist_ok=True)
-    manifest = TRAIN_DIR / "manifest.json"
-    known = json.loads(manifest.read_text()) if manifest.is_file() else {}
-    for clip in TRAINING_CLIPS:
-        raw = TRAIN_DIR / f"{clip}.yuv"
-        if raw.is_file() and known.get(clip) == sha256(raw):
-            continue
-        url = f"{DERF}/{clip}.y4m"
-        header = subprocess.run(["curl", "-fsS", "-A", "nanocodec-release-script", "-r", "0-255",
-                                 url], check=True, capture_output=True).stdout
-        line = header.split(b"\n", 1)[0]
-        fields = line.decode().split()
-        size = (int(fields[1][1:]), int(fields[2][1:]))
-        colour = next((f for f in fields if f.startswith("C")), "C420jpeg")
-        if size != (TRAIN_WIDTH, TRAIN_HEIGHT) or not colour.startswith("C420"):
-            sys.exit(f"{clip}: {line!r} is not 1280x720 8-bit 4:2:0")
-        frame = len(b"FRAME\n") + TRAIN_FRAME_BYTES
-        first = len(line) + 1 + TRAIN_START * frame
-        last = first + TRAIN_FRAMES * frame - 1
-        data = subprocess.run(["curl", "-fsS", "-A", "nanocodec-release-script", "-r",
-                               f"{first}-{last}", url], check=True, capture_output=True).stdout
-        with raw.open("wb") as out:
-            for index in range(TRAIN_FRAMES):
-                chunk = data[index * frame:(index + 1) * frame]
-                if not chunk.startswith(b"FRAME"):
-                    sys.exit(f"{clip}: no frame marker at frame {TRAIN_START + index}")
-                out.write(chunk[chunk.index(b"\n") + 1:])
-        known[clip] = sha256(raw)
-        say(f"training clip {clip}: {TRAIN_FRAMES} frames")
-    manifest.write_text(json.dumps(known, indent=1) + "\n")
+    frame_bytes = TRAIN_WIDTH * TRAIN_HEIGHT * 3 // 2
+    for clip in TRAINING["clips"]:
+        raw = TRAIN_DIR / f"{clip['name']}.yuv"
+        if not (raw.is_file() and sha256(raw) == clip["sha256"]):
+            subprocess.run([str(clip_decoder()), "-nostdin", "-v", "error", "-y",
+                            "-ss", str(clip["start"]), "-i", clip["source"],
+                            "-frames:v", str(TRAIN_FRAMES), "-an",
+                            "-vf", f"scale={TRAIN_WIDTH}:{TRAIN_HEIGHT}", "-pix_fmt", "yuv420p",
+                            "-f", "rawvideo", str(raw)], check=True, env=decoder_environment())
+            if raw.stat().st_size != TRAIN_FRAMES * frame_bytes:
+                sys.exit(f"{raw}: not {TRAIN_FRAMES} frames of {TRAIN_WIDTH}x{TRAIN_HEIGHT}")
+            if sha256(raw) != clip["sha256"]:
+                sys.exit(f"{raw}: SHA-256 {sha256(raw)}, the set records {clip['sha256']!r}")
+            say(f"training clip {clip['name']}: {TRAIN_FRAMES} frames")
+    shutil.copy2(TRAINING_SET, TRAIN_DIR / "manifest.json")
     TRAIN_ZST_DIR.mkdir(exist_ok=True)
     for clip in TRAINING_CLIPS:
         packed = TRAIN_ZST_DIR / f"{clip}.yuv.zst"

@@ -20,9 +20,15 @@
 #   builds"): each encoder with the link-time (LTO) and profile-guided (PGO)
 #   optimisation its own build system offers, runtime ISA dispatch as shipped,
 #   no -march. Default prefix $HOME/nanocodec-data/anchors/$(uname -m)-opt.
-#   PGO trains on --pgo-clips (default: the release's PGO clips,
-#   $HOME/nanocodec-data/release/pgo-clips, 1280x720 I420 .yuv), never a chart
-#   clip. Each tool's exact configure line, compiler flags and PGO training go
+#   PGO trains on --pgo-clips (default: the release's PGO training set,
+#   $HOME/nanocodec-data/release/pgo-clips-2026-11-23, 1280x720 I420 .yuv,
+#   eval/clipset/pgo_training_2026-11-23.json: disjoint from every dataset)
+#   with the benchmark record's own commands (pgo_train.py: every charted
+#   family of the tool, CBR and Fixed QP). A project's own PGO route is used
+#   where it has one (SVT-AV1, libvpx); the others get gcc's generic
+#   -fprofile-generate / -fprofile-use (gcc_pgo_flags). openh264 is trained
+#   through the harness; aomenc and svc_encoder_rtc share one libaom profile.
+#   Each tool's exact configure line, compiler flags and PGO training go
 #   to PREFIX/build-flags.json (tools/anchors/build_record.py), which
 #   tools/anchors/build-flags.json copies for the pages.
 #   tools: python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm
@@ -78,11 +84,9 @@ FORCE=0
 FETCH_ONLY=0
 # 1 for the timed reference build (--opt): LTO and PGO where the project offers them.
 OPT=0
-PGO_CLIPS="$HOME/nanocodec-data/release/pgo-clips"
-# The PGO clips' size (tools/release/release.py TRAIN_WIDTH/HEIGHT, 50 fps).
-readonly PGO_WIDTH=1280 PGO_HEIGHT=720 PGO_FPS=50
-# The rate of the PGO training encodes: the chart's middle CBR rung.
-readonly PGO_KBPS=600
+PGO_CLIPS="$HOME/nanocodec-data/release/pgo-clips-2026-11-23"
+# The PGO clips' size (tools/release/release.py TRAIN_WIDTH/HEIGHT).
+readonly PGO_WIDTH=1280 PGO_HEIGHT=720
 CURRENT_TOOL=""
 CURRENT_LOG=""
 
@@ -234,11 +238,59 @@ pgo_clip_list() {
 # Frames in one PGO training clip.
 pgo_frames() { echo $(($(stat -c %s "$1") / (PGO_WIDTH * PGO_HEIGHT * 3 / 2))); }
 
-# The PGO training description for the record: the clips and the commands.
+# The PGO training description for the record: the route, the commands, the clips.
 pgo_record() {
     local names
     names=$(printf '%s ' "${PGO_CLIP_LIST[@]##*/}")
-    REC_PGO="$1; clips: ${names% } ($(pgo_frames "${PGO_CLIP_LIST[0]}") frames each)"
+    REC_PGO="$1; training: $2; clips: ${names% } ($(pgo_frames "${PGO_CLIP_LIST[0]}") frames each)"
+}
+
+# Train instrumented binaries on the record's commands for TOOL (pgo_train.py);
+# $1 tool, $2 directory holding the binaries under the record's names, $3 the
+# VVenC cfg directory (optional). Sets PGO_TRAINING to its description.
+pgo_train() {
+    pgo_clip_list
+    local cfg=()
+    [[ -n ${3:-} ]] && cfg=(--cfg "$3")
+    printf '+ pgo_train %s\n' "$1" >>"$CURRENT_LOG"
+    PGO_TRAINING=$(python3 -I "$SCRIPT_DIR/pgo_train.py" --tool "$1" --bin "$2" "${cfg[@]}" \
+        --work "$BLD/pgo-train" --jobs "$JOBS" "${PGO_CLIP_LIST[@]}" 2>>"$CURRENT_LOG" | tail -n1)
+    [[ -n $PGO_TRAINING ]] || die "$1: PGO training failed (log $CURRENT_LOG)"
+    rm -rf "$BLD/pgo-train"
+}
+
+# gcc's generic PGO for projects with no route of their own: every compile and
+# link of the instrumented build gets PGO_GEN, the training runs, and the same
+# build dir is rebuilt with PGO_USE (gcc finds each object's profile under
+# BLD/pgo by its mangled object path, so the rebuild must use the same paths).
+# -fprofile-partial-training keeps code the training never reached optimised
+# as in a plain build; -Wno-missing-profile quiets objects it never reached.
+gcc_pgo_flags() {
+    PGO_DIR="$BLD/pgo"
+    PGO_GEN="-fprofile-generate=$PGO_DIR"
+    PGO_USE="-fprofile-use=$PGO_DIR -fprofile-partial-training -Wno-missing-profile"
+    REC_GCC_PGO="gcc -fprofile-generate / -fprofile-use -fprofile-partial-training"
+}
+
+# A CMake project under gcc PGO (--opt): configure with $1 as the extra C, C++
+# and linker flags; $2 the source dir; the rest configure arguments.
+cmake_configure_flags() {
+    local flags=$1 src=$2
+    shift 2
+    cmake_configure "$src" -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
+        -DCMAKE_EXE_LINKER_FLAGS="$flags" "$@"
+}
+
+# A directory of links to the instrumented binaries under the record's names.
+pgo_bin_dir() {
+    local name
+    PGO_BIN="$BLD/pgo-bin"
+    mkdir -p "$PGO_BIN"
+    while (($#)); do
+        name=$1
+        ln -sfn "$2" "$PGO_BIN/$name"
+        shift 2
+    done
 }
 
 # Write this tool's exact build (configure line, compile and link flags, LTO,
@@ -288,27 +340,58 @@ build_python() {
     ln -sfn ../venv/bin/clang-format "$PREFIX/bin/clang-format"
 }
 
+openh264_make() {
+    run make -C "$BLD" -f "$SRC/Makefile" -j "$JOBS" BUILDTYPE=Release V=Yes "$@"
+}
+
 build_openh264() {
     # The Makefile supports out-of-tree builds when invoked with -f.
     # V=Yes prints each compile line for the record. Its Makefile offers
-    # neither LTO nor PGO (CFLAGS_OPT=-O3 is its whole optimisation setting).
-    run make -C "$BLD" -f "$SRC/Makefile" -j "$JOBS" BUILDTYPE=Release V=Yes \
-        PREFIX="$PREFIX" all
-    run make -C "$BLD" -f "$SRC/Makefile" PREFIX="$PREFIX" install-static
-    install -m 755 "$BLD/h264enc" "$BLD/h264dec" "$PREFIX/bin/"
+    # neither LTO nor PGO (CFLAGS_OPT=-O3 is its whole optimisation setting),
+    # so --opt adds gcc's to the static library (all the record runs, through
+    # the harness): -flto (archived with gcc-ar, so the harness's link
+    # optimises across the library) and generic PGO, trained through a harness
+    # built against the instrumented library (BLD/stage).
+    REC_LTO="no (its Makefile offers none)" REC_PGO="no (none offered)"
+    if ((OPT)); then
+        gcc_pgo_flags
+        local lto="-flto=auto" stage="$BLD/stage" lib=libopenh264.a
+        openh264_make CFLAGS_OPT="-O3 $lto $PGO_GEN" AR=gcc-ar "$lib"
+        openh264_make PREFIX="$stage" install-static
+        local harness="$BLD/harness-gen"
+        run cmake -S "$HARNESS_DIR" -B "$harness" -DCMAKE_BUILD_TYPE=Release \
+            -DOPENH264_PREFIX="$stage" -DCMAKE_EXE_LINKER_FLAGS="$lto $PGO_GEN"
+        run cmake --build "$harness"
+        pgo_bin_dir openh264-harness "$harness/openh264-harness"
+        pgo_train openh264-harness "$PGO_BIN"
+        openh264_make clean
+        openh264_make CFLAGS_OPT="-O3 $lto $PGO_USE" AR=gcc-ar "$lib"
+        openh264_make PREFIX="$PREFIX" install-static
+        REC_LTO="gcc -flto=auto (CFLAGS_OPT, archived with gcc-ar; the harness links with -flto)"
+        pgo_record "$REC_GCC_PGO, trained through openh264-harness" "$PGO_TRAINING"
+    else
+        openh264_make PREFIX="$PREFIX" all
+        openh264_make PREFIX="$PREFIX" install-static
+        install -m 755 "$BLD/h264enc" "$BLD/h264dec" "$PREFIX/bin/"
+    fi
     mkdir -p "$PREFIX/share/openh264"
     install -m 644 "$SRC"/testbin/*.cfg "$PREFIX/share/openh264/"
-    REC_LTO="no (its Makefile offers none)" REC_PGO="no (none offered)" \
-        record_build codec/encoder/core/src/encoder.cpp
+    record_build codec/encoder/core/src/encoder.cpp
 }
 
 # Needs openh264 installed in PREFIX (headers in include/wels, static lib).
 build_harness() {
     [[ -f $PREFIX/lib/libopenh264.a ]] || die "build openh264 before the harness"
-    cmake_configure "$HARNESS_DIR" -DOPENH264_PREFIX="$PREFIX"
+    local lto=()
+    REC_LTO="no (a thin driver; the encoder is libopenh264.a)"
+    REC_PGO="no (a thin driver; libopenh264.a carries the profile)"
+    if ((OPT)); then
+        lto=(-DCMAKE_EXE_LINKER_FLAGS=-flto=auto)
+        REC_LTO="links with -flto=auto: link-time optimisation of the LTO-built libopenh264.a"
+    fi
+    cmake_configure "$HARNESS_DIR" -DOPENH264_PREFIX="$PREFIX" "${lto[@]}"
     cmake_build_install
-    REC_LTO="no (a thin driver; the encoder is libopenh264.a)" REC_PGO="no" \
-        record_build openh264_harness.c
+    record_build openh264_harness.c
 }
 
 build_x264() {
@@ -322,18 +405,16 @@ build_x264() {
         --disable-opencl --disable-lavf --disable-swscale --disable-ffms \
         --disable-gpac --disable-lsmash "${lto[@]}")
     if ((OPT)); then
-        # x264's own PGO route (its Makefile's fprofiled: eight fixed option
-        # sets per clip, one thread). Raw input takes its size from the name.
-        pgo_clip_list
-        mkdir -p "$BLD/pgo"
-        local clip vids=()
-        for clip in "${PGO_CLIP_LIST[@]}"; do
-            local named="$BLD/pgo/$(basename "$clip" .yuv)_${PGO_WIDTH}x${PGO_HEIGHT}.yuv"
-            ln -sfn "$clip" "$named"
-            vids+=("$named")
-        done
-        run make -C "$BLD" -j "$JOBS" fprofiled VIDS="${vids[*]}"
-        pgo_record "x264 make fprofiled (its OPT0-OPT7 option sets, --threads 1)"
+        # x264's own PGO hooks (CFLAGSPROF / LDFLAGSPROF, what its make
+        # fprofiled uses) with the benchmark's commands in place of
+        # fprofiled's eight fixed option sets.
+        gcc_pgo_flags
+        run make -C "$BLD" -j "$JOBS" x264 CFLAGSPROF="$PGO_GEN" LDFLAGSPROF="$PGO_GEN"
+        pgo_bin_dir x264 "$BLD/x264"
+        pgo_train x264 "$PGO_BIN"
+        run make -C "$BLD" clean
+        run make -C "$BLD" -j "$JOBS" CFLAGSPROF="$PGO_USE" LDFLAGSPROF="$PGO_USE"
+        pgo_record "x264 CFLAGSPROF/LDFLAGSPROF (its fprofiled hooks), $REC_GCC_PGO" "$PGO_TRAINING"
     else
         run make -C "$BLD" -j "$JOBS"
     fi
@@ -351,16 +432,43 @@ build_x265() {
         arch_opts=(-DENABLE_SVE=OFF -DENABLE_SVE2=OFF -DENABLE_SVE2_BITPERM=OFF)
     fi
     cmake_lto_opts
-    cmake_configure "$SRC/source" -DENABLE_SHARED=OFF -DENABLE_CLI=ON "${arch_opts[@]}" \
-        "${LTO_OPTS[@]}"
+    local args=("$SRC/source" -DENABLE_SHARED=OFF -DENABLE_CLI=ON "${arch_opts[@]}" "${LTO_OPTS[@]}")
+    REC_PGO="no (plain build)"
+    if ((OPT)); then
+        # x265 documents no PGO route: gcc's generic one.
+        gcc_pgo_flags
+        cmake_configure_flags "$PGO_GEN" "${args[@]}"
+        run cmake --build "$BLD" -j "$JOBS" --target cli
+        pgo_bin_dir x265 "$BLD/x265"
+        pgo_train x265 "$PGO_BIN"
+        cmake_configure_flags "$PGO_USE" "${args[@]}"
+        pgo_record "$REC_GCC_PGO (x265 documents no PGO route)" "$PGO_TRAINING"
+    else
+        cmake_configure "${args[@]}"
+    fi
     cmake_build_install
-    REC_PGO="no (x265 documents no PGO route)" record_build encoder/encoder.cpp
+    record_build encoder/encoder.cpp
 }
 
 build_kvazaar() {
     copy_source_to_build
-    cmake_configure "$BLD/tree" -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTS=OFF
+    cmake_lto_opts
+    local args=("$BLD/tree" -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTS=OFF "${LTO_OPTS[@]}")
+    REC_PGO="no (plain build)"
+    if ((OPT)); then
+        # Kvazaar documents no PGO route: gcc's generic one.
+        gcc_pgo_flags
+        cmake_configure_flags "$PGO_GEN" "${args[@]}"
+        run cmake --build "$BLD" -j "$JOBS"
+        pgo_bin_dir kvazaar "$(find "$BLD" -name kvazaar -type f -perm -u+x | head -n1)"
+        pgo_train kvazaar "$PGO_BIN"
+        cmake_configure_flags "$PGO_USE" "${args[@]}"
+        pgo_record "$REC_GCC_PGO (Kvazaar documents no PGO route)" "$PGO_TRAINING"
+    else
+        cmake_configure "${args[@]}"
+    fi
     cmake_build_install
+    record_build src/encoderstate.c
 }
 
 build_svtav1() {
@@ -376,19 +484,11 @@ build_svtav1() {
         # in place of its PGOGenerateProfile (preset 2 with film grain, an
         # offline workload): the real-time presets the charts run.
         run cmake --build "$BLD" -j "$JOBS" --target PGOCompileGen
-        pgo_clip_list
-        local app clip preset
-        app=$(find "$BLD/Bin" -name SvtAv1EncApp -type f | head -n1)
         mkdir -p "$BLD/pgo"
-        for clip in "${PGO_CLIP_LIST[@]}"; do
-            for preset in 8 10 12 13; do
-                run "$app" --rtc 1 --preset "$preset" --pred-struct 1 --hierarchical-levels 0 \
-                    --rc 2 --tbr "$PGO_KBPS" --lp 1 --scd 0 -w "$PGO_WIDTH" -h "$PGO_HEIGHT" \
-                    --fps-num "$PGO_FPS" --fps-denom 1 -i "$clip" -b "$BLD/pgo/train.ivf"
-            done
-        done
+        pgo_bin_dir SvtAv1EncApp "$(find "$BLD/Bin" -name SvtAv1EncApp -type f | head -n1)"
+        pgo_train SvtAv1EncApp "$PGO_BIN"
         run cmake --build "$BLD" -j "$JOBS" --target PGOCompileUse
-        pgo_record "SVT-AV1 SVT_AV1_PGO (PGOCompileGen/PGOCompileUse); training: --rtc 1 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr $PGO_KBPS --lp 1, presets 8 10 12 13"
+        pgo_record "SVT-AV1 SVT_AV1_PGO (PGOCompileGen/PGOCompileUse)" "$PGO_TRAINING"
     else
         run cmake --build "$BLD" -j "$JOBS"
     fi
@@ -398,10 +498,28 @@ build_svtav1() {
 
 build_libaom() {
     cmake_lto_opts
-    cmake_configure "$SRC" -DBUILD_SHARED_LIBS=OFF -DENABLE_TESTS=OFF \
-        -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=ON -DENABLE_TOOLS=OFF "${LTO_OPTS[@]}"
+    local args=("$SRC" -DBUILD_SHARED_LIBS=OFF -DENABLE_TESTS=OFF -DENABLE_DOCS=OFF
+                -DENABLE_EXAMPLES=ON -DENABLE_TOOLS=OFF "${LTO_OPTS[@]}")
+    REC_PGO="no (plain build)"
+    if ((OPT)); then
+        # libaom documents no PGO route: gcc's generic one, one profile for
+        # both programs the record runs (aomenc in Fixed QP, its real-time
+        # example svc_encoder_rtc in CBR), which is installed beside aomenc.
+        gcc_pgo_flags
+        cmake_configure_flags "$PGO_GEN" "${args[@]}"
+        run cmake --build "$BLD" -j "$JOBS" --target aomenc svc_encoder_rtc
+        pgo_bin_dir aomenc "$BLD/aomenc" svc_encoder_rtc "$BLD/examples/svc_encoder_rtc"
+        pgo_train svc_encoder_rtc "$PGO_BIN"
+        cmake_configure_flags "$PGO_USE" "${args[@]}"
+        pgo_record "$REC_GCC_PGO (libaom documents no PGO route), one profile for aomenc and svc_encoder_rtc" "$PGO_TRAINING"
+    else
+        cmake_configure "${args[@]}"
+    fi
     cmake_build_install
-    REC_PGO="no (libaom documents no PGO route)" record_build av1/encoder/encoder.c
+    if ((OPT)); then
+        install -m 755 "$BLD/examples/svc_encoder_rtc" "$PREFIX/bin/svc_encoder_rtc"
+    fi
+    record_build av1/encoder/encoder.c
 }
 
 libvpx_configure() {
@@ -421,18 +539,11 @@ build_libvpx() {
         LDFLAGS="-fprofile-generate=$profile" \
             libvpx_configure --extra-cflags="-fprofile-generate=$profile"
         run make -C "$BLD" -j "$JOBS" V=1
-        pgo_clip_list
-        local clip speed
-        for clip in "${PGO_CLIP_LIST[@]}"; do
-            for speed in 7 9; do
-                run "$BLD/vpxenc" --codec=vp9 --rt --cpu-used="$speed" --end-usage=cbr \
-                    --target-bitrate="$PGO_KBPS" --lag-in-frames=0 --threads=1 --i420 \
-                    -w "$PGO_WIDTH" -h "$PGO_HEIGHT" --fps="$PGO_FPS/1" -o /dev/null "$clip"
-            done
-        done
+        pgo_bin_dir vpxenc "$BLD/vpxenc"
+        pgo_train vpxenc "$PGO_BIN"
         run make -C "$BLD" clean
         libvpx_configure --use-profile="$profile"
-        pgo_record "libvpx configure --use-profile; training: --rt --end-usage=cbr --target-bitrate=$PGO_KBPS --lag-in-frames=0 --threads=1, --cpu-used 7 and 9"
+        pgo_record "libvpx configure --use-profile" "$PGO_TRAINING"
     else
         libvpx_configure
     fi
@@ -530,9 +641,23 @@ build_vvenc() {
     # .cfg preset files, installed beside it).
     # VVENC_ENABLE_LINK_TIME_OPT is on by default (its CMakeLists.txt).
     copy_source_to_build
-    cmake_configure "$BLD/tree" -DBUILD_SHARED_LIBS=OFF -DVVENC_ENABLE_LINK_TIME_OPT=ON
+    local args=("$BLD/tree" -DBUILD_SHARED_LIBS=OFF -DVVENC_ENABLE_LINK_TIME_OPT=ON)
+    local app="$BLD/tree/bin/release-static/vvencFFapp"
+    REC_PGO="no (plain build)"
+    if ((OPT)); then
+        # VVenC documents no PGO route: gcc's generic one.
+        gcc_pgo_flags
+        cmake_configure_flags "$PGO_GEN" "${args[@]}"
+        run cmake --build "$BLD" -j "$JOBS" --target vvencFFapp
+        pgo_bin_dir vvencFFapp "$app"
+        pgo_train vvencFFapp "$PGO_BIN" "$SRC/cfg"
+        cmake_configure_flags "$PGO_USE" "${args[@]}"
+        pgo_record "$REC_GCC_PGO (VVenC documents no PGO route)" "$PGO_TRAINING"
+    else
+        cmake_configure "${args[@]}"
+    fi
     run cmake --build "$BLD" -j "$JOBS" --target vvencFFapp
-    install -m 755 "$BLD/tree/bin/release-static/vvencFFapp" "$PREFIX/bin/vvencFFapp"
+    install -m 755 "$app" "$PREFIX/bin/vvencFFapp"
     mkdir -p "$PREFIX/share/vvenc"
     rm -rf "$PREFIX/share/vvenc/cfg"
     cp -r "$SRC/cfg" "$PREFIX/share/vvenc/cfg"
@@ -540,7 +665,7 @@ build_vvenc() {
     mkdir -p "$PREFIX/share/vvenc/cfg/nanocodec"
     install -m 644 "$SCRIPT_DIR"/vvenc/*.cfg "$PREFIX/share/vvenc/cfg/nanocodec/"
     REC_LTO="VVenC VVENC_ENABLE_LINK_TIME_OPT=ON (its default)" \
-        REC_PGO="no (VVenC documents no PGO route)" record_build source/Lib/EncoderLib/EncLib.cpp
+        record_build source/Lib/EncoderLib/EncLib.cpp
 }
 
 build_ffmpeg() {

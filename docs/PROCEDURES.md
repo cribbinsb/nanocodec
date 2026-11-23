@@ -503,8 +503,9 @@ python3 tools/release/release.py 0.3.0 --real --yes-publish --from crates   # up
 
 Owner decisions (2026-11-17): at a release, the CBR chart timing may upload
 the three private chart-timing clips to the rented timing machines (c8a, c6a,
-c8g), as chart refreshes already do; PGO trains on the four local Xiph derf
-720p cuts (never redistributed); the GitHub tag goes on its own public
+c8g), as chart refreshes already do; PGO trains on four local cuts (never
+redistributed: Xiph derf until 2026-11-23, now the NASA/NOAA training set of
+`eval/clipset/pgo_training_2026-11-23.json`); the GitHub tag goes on its own public
 commit (the released tree without internal docs), not on public `main`; the
 next version is 0.3.0. Crate publish and GitHub uploads still need the
 owner's explicit yes for each release.
@@ -600,9 +601,13 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
    the Jetson (its own toolchain, under `jetson-build.sh`), each the CLI and,
    with the same profile, the C API's `libnanocodec.a` / `.so`
    (`PGO_CAPI=1`), beside a plain release build of the same commit. Training
-   uses four public Xiph derf 720p sequences (`TRAINING_CLIPS`, 30 frames from
-   frame 50, fetched by HTTP range), none a chart or lens clip, so the profile
-   never saw the timed content; the box never gets private clips. Then every
+   uses the PGO training set (`TRAINING_SET`, eval/clipset/pgo_training_2026-11-23.json:
+   four 30-frame 1280x720 cuts of public-domain NASA and NOAA camera footage, cut
+   locally by the pinned ffmpeg 8.0.1 and SHA-256 checked, in
+   `release/pgo-clips-2026-11-23`), from collections no dataset, tuning set or CTC
+   class uses (BP-3.1 task T5; eval/tests/test_content_id.py), so the profile never
+   saw the timed content; the box never gets private clips. Until 2026-11-23 it was
+   four Xiph derf cuts, which share a shoot with AOM CTC A2 and A4. Then every
    shipped preset of every codec must code identical streams in the PGO and
    plain builds (`preset_identity.py`: here for x86, on the board with
    `--clip-dir ~/nanocodec-data/clips/quick` for aarch64), and the Jetson's
@@ -1371,16 +1376,22 @@ get the same treatment as far as their own build systems go (results audit
   flags, **no `-march`**: every encoder keeps the runtime ISA dispatch it ships.
 - **LTO** where the project's build offers it: x264 `--enable-lto`, SVT-AV1
   `SVT_AV1_LTO` (its default), VVenC `VVENC_ENABLE_LINK_TIME_OPT` (its default), and
-  CMake's `CMAKE_INTERPROCEDURAL_OPTIMIZATION` for libaom, AVM and x265 (policy
-  CMP0069 set NEW for x265's old minimum). libvpx's configure and openh264's
-  Makefile offer none: built without.
-- **PGO** where the project ships a route: x264 `make fprofiled` (its own option
-  sets), SVT-AV1 `SVT_AV1_PGO` (PGOCompileGen / PGOCompileUse, trained on the
-  real-time presets 8/10/12/13 instead of its offline preset-2 default), libvpx
-  `--use-profile` (trained on `--rt` CBR at cpu-used 7 and 9). Training clips are the
-  release's four public Xiph cuts (`tools/release/release.py` TRAINING_CLIPS), never a
-  chart clip, as for our own PGO. x265, libaom, AVM, VVenC and openh264 document no
-  PGO route.
+  CMake's `CMAKE_INTERPROCEDURAL_OPTIMIZATION` for libaom, AVM, x265 and Kvazaar
+  (policy CMP0069 set NEW for old minimums). openh264's Makefile offers none: gcc's
+  `-flto=auto` in its `CFLAGS_OPT`, archived with `gcc-ar`, the harness linking with
+  `-flto`. libvpx's configure offers none: built without.
+- **PGO** for every encoder (BP-3.1 task T4), trained on the benchmark record's own
+  commands (`tools/anchors/pgo_train.py`: every charted family of the tool but the
+  `+drop` rows, CBR at 600 kbps and Fixed QP at the middle of its CTC table, via
+  `nceval.fairness.command`) on the release's PGO training set
+  (`release/pgo-clips-2026-11-23`), never a dataset clip. A project's own route where
+  it has one: SVT-AV1 `SVT_AV1_PGO` (PGOCompileGen / PGOCompileUse), libvpx
+  `--use-profile`, x264's `CFLAGSPROF`/`LDFLAGSPROF` hooks (what its `make fprofiled`
+  uses, with our training instead of its eight option sets). x265, libaom (one profile
+  for aomenc and `svc_encoder_rtc`), Kvazaar, VVenC and openh264 (trained through the
+  harness) get gcc's generic `-fprofile-generate` / `-fprofile-use
+  -fprofile-partial-training` (`gcc_pgo_flags`). AVM is not trained. The BP-3 store is
+  `anchors/x86_64-opt-bp3` (with our own PGO build, `BUILD.json`, and `SHA256SUMS`).
 - **Per machine:** x86_64 built on the build box; Graviton built natively on a
   Graviton box (`tools/dev/aws_reference_builds.py graviton`), with x265's SVE/SVE2
   kernels (x265 picks them at run time); the Jetson keeps the board's own build (its

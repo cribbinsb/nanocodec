@@ -194,15 +194,19 @@ A run whose decoded frames do not match a hash is refused.
   `nceval.content_id`: names normalised (case, separators, size, frame rate, bit depth and chroma
   tokens dropped) and mapped through a curated alias table. Contents filmed in one shoot count as
   one (the SVT 2006 HD set: OldTownCross, CrowdRun, DucksTakeOff, InToTree, ParkJoy, ParkRun).
-  `eval/tests/test_content_id.py` fails on today's OldTownCross / `old_town_cross_420_720p50`
-  pair. The sets are:
-  - the PGO training set (`tools/release/release.py` `TRAINING_CLIPS`: Xiph derf parkrun,
-    old_town_cross, in_to_tree, ducks_take_off);
+  `eval/tests/test_content_id.py` catches the old OldTownCross / `old_town_cross_420_720p50`
+  pair, and checks the current training set against every dataset by name, source file and
+  source collection (`collection_overlaps`). The sets are:
+  - the PGO training set, ours and every reference's (`eval/clipset/pgo_training_2026-11-23.json`,
+    read by `tools/release/release.py` and `build_anchors.sh --opt`: four cuts of public-domain
+    NASA and NOAA camera footage; until 2026-11-23 Xiph derf parkrun, old_town_cross,
+    in_to_tree, ducks_take_off);
   - the tuning pool's TRAIN/VAL sets;
   - each other.
-- A2 contains OldTownCross and CrowdRun, from the same shoot as all four PGO training clips.
-  Before the first run with A2, the PGO training set, ours and the references' alike, moves to
-  sequences from no CTC class and no dataset's source collection. V3 refuses until then (task T5).
+- A2 contains OldTownCross and CrowdRun, from the same shoot as all four old PGO training clips.
+  The PGO training set, ours and the references' alike, has moved to sequences from no CTC class
+  and no dataset's source collection (task T5, done 2026-11-23: NASA Image and Video Library and
+  NOAA Ocean Exploration footage, which no dataset, tuning set or CTC class uses).
 - VC-1K is disjoint by content, but 30 other clips of the same dataset are in the tuning pool
   (`eval/nceval/pool.py`). So it is not an unseen dataset, only unseen clips; this is stated.
 - **Sealed sets are never extended after a measurement on them exists (review B6).** The "ours"
@@ -894,7 +898,7 @@ Phase now: **interim**; values per phase:
 ### nanocodec-{codec}@{preset} (nanocodec)
 
 - Version: the run's commit (manifest), one binary for every rung
-- Build: release, fat LTO, -C target-cpu=x86-64-v3 (workspace .cargo/config.toml); PGO only for a release, trained on clips disjoint from every dataset (nceval.content_id). Measured on 0.6.0: the plain build takes 0.984-1.031x the PGO build's time (response M3)
+- Build: release, fat LTO, -C target-cpu=x86-64-v3 (workspace .cargo/config.toml); PGO only for a release, trained on clips disjoint from every dataset (nceval.content_id). Measured on 0.6.0: the plain build takes 0.984-1.031x the PGO build's time (response M3). The BP-3 run's PGO build: anchors/x86_64-opt-bp3/nanocodec (BUILD.json: commit, SHA-256, training on eval/clipset/pgo_training_2026-11-23.json)
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
@@ -912,7 +916,7 @@ Phase now: **interim**; values per phase:
 ### x264-{preset}[~{tune}] (x264)
 
 - Version: 0.165 (anchors build_anchors.sh, X264_COMMIT in tools/anchors/versions.env)
-- Build: x86_64-opt: gcc 15.2 -O3, LTO, PGO (x264's own make fprofiled, its own option sets); BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store. Measured: the plain build takes 1.051 / 1.058 / 1.014x the time (medium / veryfast / ultrafast; response M3)
+- Build: x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): -O3, LTO (x264 configure --enable-lto), PGO through x264's own CFLAGSPROF/LDFLAGSPROF hooks (gcc -fprofile-generate / -fprofile-use -fprofile-partial-training), trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Measured on the earlier x86_64-opt build (its own fprofiled training): the plain build takes 1.051 / 1.058 / 1.014x the time (medium / veryfast / ultrafast; response M3)
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
@@ -926,7 +930,7 @@ Phase now: **interim**; values per phase:
 ### x265-{preset}[~{tune}] (x265)
 
 - Version: 4.2 (X265_COMMIT)
-- Build: x86_64-opt: LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Measured: the plain build takes 1.017x the time (response M3)
+- Build: x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): LTO (CMake CMAKE_INTERPROCEDURAL_OPTIMIZATION), PGO by gcc's generic -fprofile-generate / -fprofile-use -fprofile-partial-training (x265 documents no route), trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Measured on the earlier LTO-only build: the plain build takes 1.017x the time (response M3); plain vs this PGO build not yet measured
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
@@ -940,7 +944,7 @@ Phase now: **interim**; values per phase:
 ### openh264-baseline[~cabac|~aq][+drop] (openh264-harness (tools/openh264-harness, SHA-256 in the manifest; the harness source is published))
 
 - Version: openh264 v2.7.0 (OPENH264_COMMIT 1bca6231, tools/anchors/versions.env); harness commit 745b0166 (tools/openh264-harness), SHA-256 recorded in the manifest
-- Build: x86_64-opt: -O3 -O2, no LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Not measured (the plain harness predates --bitrate)
+- Build: x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): libopenh264.a -O3 with gcc -flto=auto (archived with gcc-ar; the harness, -O2, links with -flto) and gcc's generic -fprofile-generate / -fprofile-use -fprofile-partial-training (its Makefile offers neither), trained through the harness, trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Plain vs PGO not yet measured
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
@@ -951,7 +955,7 @@ Phase now: **interim**; values per phase:
 ### svtav1-m{PRESET} (SvtAv1EncApp)
 
 - Version: v4.3.0 (SVTAV1_COMMIT)
-- Build: x86_64-opt: LTO + PGO (SVT's own PGO route, trained on the chart's commands); BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store. Measured: the plain build takes 1.045 / 1.047x the time (M12 / M13)
+- Build: x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): LTO (SVT_AV1_LTO, its default) + PGO by SVT's own route (SVT_AV1_PGO: PGOCompileGen / PGOCompileUse), trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Measured on the earlier x86_64-opt build: the plain build takes 1.045 / 1.047x the time (M12 / M13)
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
@@ -964,7 +968,7 @@ Phase now: **interim**; values per phase:
 ### libvpx-vp9-cpu{PRESET}[~ssim][+drop] (vpxenc)
 
 - Version: v1.16.0 (LIBVPX_COMMIT)
-- Build: x86_64-opt: LTO + PGO (plain -fprofile-generate on the chart's commands); BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store. Measured: the plain build takes 1.034 / 1.018x the time (rt 9 / 7)
+- Build: x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): no LTO (its configure offers none), PGO by libvpx's own route (configure --use-profile after a -fprofile-generate build), trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Measured on the earlier x86_64-opt build: the plain build takes 1.034 / 1.018x the time (rt 9 / 7)
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
@@ -978,7 +982,7 @@ Phase now: **interim**; values per phase:
 ### libaom-av1-cpu{PRESET}[~ssim][+drop] (svc_encoder_rtc (CBR: libaom's real-time example program) and aomenc (Fixed QP))
 
 - Version: v3.15.3 (LIBAOM_COMMIT)
-- Build: x86_64-opt: LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Measured: the plain build takes 1.031 / 1.028x the time (rt 10 / 8)
+- Build: x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): LTO (CMake CMAKE_INTERPROCEDURAL_OPTIMIZATION), PGO by gcc's generic -fprofile-generate / -fprofile-use -fprofile-partial-training (libaom documents no route), one profile for svc_encoder_rtc (CBR) and aomenc (Fixed QP), trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Measured on the earlier LTO-only aomenc: the plain build takes 1.031 / 1.028x the time (rt 10 / 8)
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
@@ -991,7 +995,7 @@ Phase now: **interim**; values per phase:
 ### kvazaar-{PRESET} (kvazaar)
 
 - Version: v2.3.2 (KVAZAAR_COMMIT 6040962b, tools/anchors/versions.env)
-- Build: today: anchors/x86_64 plain build only (no x86_64-opt build); BP-3: LTO + PGO in the reference store (task T4)
+- Build: x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): LTO (CMake CMAKE_INTERPROCEDURAL_OPTIMIZATION), PGO by gcc's generic -fprofile-generate / -fprofile-use -fprofile-partial-training (Kvazaar documents no route), trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Plain vs PGO not yet measured
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
@@ -1004,7 +1008,7 @@ Phase now: **interim**; values per phase:
 ### vvenc-{PRESET} (vvencFFapp)
 
 - Version: v1.14.0 (VVENC_COMMIT 9428ea86, tools/anchors/versions.env; the build the CTC run used)
-- Build: anchors build_anchors.sh; PGO and LTO per BP-2 rule (task T4)
+- Build: x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): LTO (VVENC_ENABLE_LINK_TIME_OPT, its default), PGO by gcc's generic -fprofile-generate / -fprofile-use -fprofile-partial-training (VVenC documents no route), trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Plain vs PGO not yet measured
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
@@ -1021,8 +1025,8 @@ Phase now: **interim**; values per phase:
 | T1 | **All-skip on hold** (engine): when hold would not send a frame, code a conformant all-skip inter frame instead. That is P_Skip macroblocks / `mb_skip_run` (H.264 §7.3.4), skip CUs (HEVC §7.3.8.5, VVC), skip blocks (AV1 §5.11.5, AV2) and skipped blocks (VP9), referencing the last coded picture. A param `hold.code_skip` (default 0); BP-2 sets it to 1. The frame's analysis is skipped as hold does now, a decision each encoder makes cheaply, and stated. | engine agent (assigned) | every codec decodes 150/150 frames with holds firing; the bytes per skip frame are recorded; landing conformance passes |
 | T2 | **Initial fullness** (engine): `--buffer-initial-ms` (decoder buffer at start) for our rate control, replacing `rate.key_cap_buffer` as the BP-2 setting for "F" | engine | the replay at F = 600 ms shows no over-buffer point caused by the start |
 | T3 | **Information SEI / metadata** (engine, owner request): ours writes encoder name, version and settings. H.264/HEVC/VVC: user_data_unregistered SEI with a fixed UUID. AV1/AV2: a metadata OBU of type ITU-T T.35 or unregistered. VP9: none. Benchmarks strip it like everyone's | engine | streams decode identically with and without it; `nceval.streamstrip` removes it |
-| T4 | **Reference PGO** for x265, libaom, openh264 and Kvazaar (an x86_64-opt Kvazaar build too) (generic gcc `-fprofile-generate/-use` on the chart's commands), and x264 retrained on the chart's commands. Built once per version and target, kept with logs and hashes | anchors | the store has each binary and its measured plain-vs-PGO speed |
-| T5 | **PGO training set** moved to sequences in no CTC class and no dataset's collection, for ours and every reference; V3 passes | release | `nceval.content_id.overlaps(training, every set) == []` |
+| T4 | **Reference PGO** for x265, libaom, openh264 and Kvazaar (an x86_64-opt Kvazaar build too) (generic gcc `-fprofile-generate/-use` on the chart's commands), and x264 retrained on the chart's commands. Built once per version and target, kept with logs and hashes | anchors | **built 2026-11-23** (x86_64): `anchors/x86_64-opt-bp3` holds every reference with LTO + PGO trained on the T5 set with the record's commands (`tools/anchors/pgo_train.py`), SHA256SUMS, build-flags.json and logs; plain-vs-PGO speed not yet measured |
+| T5 | **PGO training set** moved to sequences in no CTC class and no dataset's collection, for ours and every reference; V3 passes | release | **done 2026-11-23**: `eval/clipset/pgo_training_2026-11-23.json` (NASA, NOAA); `test_pgo_training_set_is_disjoint_from_every_dataset` finds no shared content, source or collection |
 | T6 | **Redraw and seal: done** (`heldout_2026-11-23b`, 97 clips, sealed-log entries 2 and 2a). No unused pan collection exists. Per-class results only for classes with at least 8 clips; pan (1), lowlight (11) and drone (13) are stated as thin | done | - |
 | T7 | **Source-pipeline bias**: a few pristine CTC sequences coded directly and through `build_pool.py`; compare the encoders' BD | measurement | the number is in the response doc |
 | T8 | **Canary limits**: false-refusal rate on the pipe-clean run | measurement | limits confirmed or widened |
