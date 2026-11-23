@@ -1208,6 +1208,13 @@ def scp(sources: list[str], destination: str) -> None:
     subprocess.run(["scp", "-q", *sources, destination], check=True, stdin=subprocess.DEVNULL)
 
 
+def stream_mismatches(records: list[dict]) -> list[str]:
+    """`point entry` for every timed encode whose stream is not the plan's (the quality
+    stream: anchor_chart_timing records planned_bytes / planned_sha256 on a mismatch)."""
+    return [f"{r['point']} {entry}" for r in records for entry, v in r["clips"].items()
+            if "planned_bytes" in v.get("streams", {}).get("point", {})]
+
+
 def combined_records(records: list[dict]) -> list[dict]:
     """One record a point: the records of a point timed in several sessions, each on its
     own clips (aws_timing --inputs), joined. An entry timed twice is an error."""
@@ -1231,6 +1238,10 @@ def merge_timing(stored_path: Path, records: list[Path], rescale: bool, build: s
     stored file of another rate mode or other clips is replaced by a new record.
     """
     loaded = combined_records([json.loads(path.read_text()) for path in records])
+    refused = stream_mismatches(loaded)
+    if refused:
+        raise SystemExit("timed streams that are not the scored ones (owner 2026-11-23: one "
+                         "binary per point for quality and timing): " + "; ".join(refused))
     settings = {k: loaded[0][k] for k in ("rate_mode", "frames")}
     # every record's entries (a point timed on part of the plan, e.g. a failed pair, adds
     # what it has)

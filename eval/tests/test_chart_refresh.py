@@ -203,3 +203,15 @@ def test_a_point_timed_in_clip_split_sessions_is_one_record():
     with pytest.raises(SystemExit):
         chart_refresh.combined_records([{**part, "clips": {"a@1": 1}},
                                         {**part, "clips": {"a@1": 2}}])
+
+
+def test_merge_refuses_a_point_whose_timed_stream_is_not_the_scored_one(tmp_path, stored):
+    record = timing_record(tmp_path, "nanocodec-h264", {"a": 9.0, "b": 18.0},
+                           {"a": 20.0, "b": 40.0},
+                           time_ratio={"a": {"x264-medium": 0.5}, "b": {"x264-medium": 0.5}})
+    data = json.loads(record.read_text())
+    data["clips"]["a"]["streams"] = {"point": {"bytes": 10, "sha256": "x", "planned_bytes": 11,
+                                               "planned_sha256": "y"}}
+    record.write_text(json.dumps(data))
+    with pytest.raises(SystemExit, match="nanocodec-h264 a"):
+        chart_refresh.merge_timing(stored, [record], rescale=True, build="abc")

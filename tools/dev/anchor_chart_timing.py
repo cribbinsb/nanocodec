@@ -116,8 +116,8 @@ def plan_input(plan: dict, key: str) -> str:
     return plan["inputs"][key]
 
 
-def stream_bytes(bench, point) -> int:
-    """The size of the stream `point`'s timing command writes (one encode, its clip's
+def stream_bytes(bench, point) -> dict:
+    """The stream `point`'s timing command writes ({bytes, sha256}: one encode, its clip's
     frames served as its quality point reads them)."""
     from nceval.slots import cpu_slots
 
@@ -128,11 +128,12 @@ def stream_bytes(bench, point) -> int:
         with cpu_slots(1):
             subprocess.run(["nice", "-n", "19", *cmd], check=True, capture_output=True,
                            stdin=subprocess.DEVNULL)
-        return out.stat().st_size
+        return {"bytes": out.stat().st_size, "sha256": sha256(out)}
 
 
-def stream_sizes(streams: pathlib.Path) -> dict[str, int]:
-    """{prebuilt key: bytes} of every finished stream under `streams` (a rented chart run's
+def stream_sizes(streams: pathlib.Path) -> dict[str, dict]:
+    """{prebuilt key: {bytes, sha256}} of every finished stream under `streams` (a rented
+    chart run's
     stream directory, aws_heldout_chart --streams: <prebuilt key><codec suffix>, finished
     when its .done marker is there)."""
     from nceval.codecs import Codec
@@ -144,7 +145,8 @@ def stream_sizes(streams: pathlib.Path) -> dict[str, int]:
         for suffix in suffixes:
             stream = base.with_name(base.name + suffix)
             if stream.is_file():
-                sizes[str(base.relative_to(streams))] = stream.stat().st_size
+                sizes[str(base.relative_to(streams))] = {"bytes": stream.stat().st_size,
+                                                         "sha256": sha256(stream)}
     return sizes
 
 
@@ -223,14 +225,15 @@ def make_plan(args: argparse.Namespace) -> None:
             entry = plan_entry(bench, point)
             key = entry_key(entry, point.clip, tool_digests[point.family.tool])
             old = plan["points"].get(point.family.name, {}).get(clip_key, {})
-            known = old.get("bytes") if old.get("key") == key else \
-                quality_sizes.get(bench.prebuilt_key(point))
+            known = ({"bytes": old["bytes"], "sha256": old["sha256"]}
+                     if old.get("key") == key and "sha256" in old
+                     else quality_sizes.get(bench.prebuilt_key(point)))
             work[(point.family.name, clip_key)] = (
                 {**entry, "key": key},
                 known if known is not None else pool.submit(stream_bytes, bench, point))
-        for (name, clip), (entry, size) in work.items():
-            cached = isinstance(size, int)
-            entry["bytes"] = size if cached else size.result()
+        for (name, clip), (entry, stream) in work.items():
+            cached = isinstance(stream, dict)
+            entry.update(stream if cached else stream.result())
             plan["points"].setdefault(name, {})[clip] = entry
             print(f"{name:26s} {clip:22s} {entry['kbps']:5d} kbps {entry['bytes']:9d} bytes"
                   f"{' (cached)' if cached else ''}", flush=True)
@@ -311,9 +314,12 @@ def time_point(args: argparse.Namespace) -> None:
                     run = {"sha256": sha256(out), "bytes": out.stat().st_size}
                     if streams.setdefault(role, run)["sha256"] != run["sha256"]:
                         raise SystemExit(f"{labels[role]} {clip}: stream changed between runs")
-        expected = plan["points"][args.point][clip]["bytes"]
-        if args.point.startswith("nanocodec") and streams["point"]["bytes"] != expected:
-            raise SystemExit(f"{args.point} {clip}: stream differs from the plan's")
+        planned = plan["points"][args.point][clip]
+        if streams["point"]["sha256"] != planned.get("sha256", streams["point"]["sha256"]) \
+                or streams["point"]["bytes"] != planned["bytes"]:
+            # recorded; merge_timing refuses the point (the timed stream is not the scored one)
+            streams["point"].update(planned_bytes=planned["bytes"],
+                                    planned_sha256=planned.get("sha256"))
         result["clips"][clip] = {
             "ms_per_frame": {r: statistics.median(s) for r, s in samples.items()},
             "samples": samples, "streams": streams, "kbps": plan["clips"][clip],
@@ -383,10 +389,15 @@ def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str],
         for role, cmd in cmds.items():  # warm-up; the stream must be the planned one
             pinned_cpu_ms_per_frame(cmd, cpu, plan["frames"], envs[role])
             streams[role] = {"sha256": sha256(out), "bytes": out.stat().st_size}
-            planned = plan["points"][labels[role]][clip]["bytes"]
-            if streams[role]["bytes"] != planned:
+            planned_entry = plan["points"][labels[role]][clip]
+            planned = planned_entry["bytes"]
+            # the timed stream must be the scored one: its hash where the plan has it
+            differs = (streams[role]["sha256"] != planned_entry["sha256"]
+                       if "sha256" in planned_entry else streams[role]["bytes"] != planned)
+            if differs:
                 streams[role]["planned_bytes"] = planned
-            if streams[role]["bytes"] != planned and strict:
+                streams[role]["planned_sha256"] = planned_entry.get("sha256")
+            if differs and strict:
                 raise SystemExit(f"{labels[role]} {clip}: {streams[role]['bytes']} bytes, "
                                  f"planned {planned}")
         roles = list(cmds)

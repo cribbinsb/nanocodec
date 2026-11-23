@@ -181,7 +181,9 @@ def test_planned_sizes_come_from_finished_quality_streams_only(tmp_path):
     (point / "cbr300-aa.done").write_bytes(b"")
     (point / "cbr600-bb.264").write_bytes(b"x" * 9)  # not finished: no .done
     (point / "cbr300-aa.rate.csv").write_bytes(b"log")
-    assert stream_sizes(tmp_path) == {"clip_a/x264-medium/cbr300-aa": 7}
+    import hashlib
+    assert stream_sizes(tmp_path) == {"clip_a/x264-medium/cbr300-aa": {
+        "bytes": 7, "sha256": hashlib.sha256(b"x" * 7).hexdigest()}}
 
 
 def test_an_every_encode_plan_splits_by_clip():
