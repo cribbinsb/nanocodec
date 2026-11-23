@@ -384,7 +384,11 @@ def gap_inputs(command: Command, result: Plan, paths, layout: Layout) -> None:
         command.set("--presets-dir", remote)
     from nceval.conformance import DECODERS
     binary = Path(result.arms[0].binary) if result.arms else Path("nanocodec")
-    anchors = paths.anchors.absolute()
+    # the anchors prefix and the timed reference builds beside it (config.REFERENCE_BUILDS:
+    # quality runs the timed build's program, cbr.anchor_tool), each at its place under
+    # the data root on the box too, where config.quality_reference finds it
+    data_root = paths.data_root.absolute()
+    anchors = data_root / "anchors"
     for name in (command.get("--families") or "").split(","):
         if name and not name.startswith(fixedqp.OWN_PREFIX):
             family = fixedqp.family_of(name, binary, paths)
@@ -397,7 +401,7 @@ def gap_inputs(command: Command, result: Plan, paths, layout: Layout) -> None:
                 tool = Path(tool).absolute()
                 if not tool.is_relative_to(anchors):
                     raise SystemExit(f"fixedqp gap: {name} needs {tool}, not an anchor tool")
-                result.inputs[f"{REMOTE_DATA}/anchors/x86_64/{tool.relative_to(anchors)}"] = tool
+                result.inputs[f"{REMOTE_DATA}/{tool.relative_to(data_root)}"] = tool
 
 
 def final_check_arms(command: Command, paths, tag: str = "",
