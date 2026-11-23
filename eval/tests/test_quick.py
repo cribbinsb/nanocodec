@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import pool, quick
+from nceval import checkrun, pool, quick
 from nceval.clips import Clip
 
 
@@ -17,6 +17,15 @@ def test_quick_verdict_kills_on_the_probe_pulse_and_class():
                                                              "classes": {"lowlight": 7.0}}})
     assert decision == "KILL" and len(reasons) == 2
     assert all(r.startswith("1/300: ") for r in reasons)  # a loss at either share kills
+
+
+def test_overlay_names_check_against_their_registered_parameter():
+    # light.* (light superblocks) is an overlay like nonbase.* and key.*: tuned fast-rung
+    # points set it, and stage 1 refused them as unknown until 2026-11-23
+    assert checkrun.base_name("light.planner.lambda_scale") == "planner.lambda_scale"
+    assert checkrun.base_name("nonbase.vp9.shave_gap") == "vp9.shave_gap"
+    assert checkrun.base_name("key.h264.trellis_i8x8") == "h264.trellis_i8x8"
+    assert checkrun.base_name("quant.trellis") == "quant.trellis"
 
 
 def test_probe_worst_of_shares_feeds_the_queue():
