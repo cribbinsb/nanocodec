@@ -115,7 +115,8 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path,
     say(f"staged {len(jobs)} jobs over {len(list((out / 'clips').iterdir()))} clips in {out}")
 
 
-def box_commands(series: str, shard: str, score_here: bool, workers: int) -> list[tuple[str, str, int]]:
+def box_commands(series: str, shard: str, score_here: bool, workers: int,
+                 encode_minutes: int = 60) -> list[tuple[str, str, int]]:
     """(command, log, timeout minutes) for one box."""
     prepare = (f"sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq "
                f"install -y {APT} >/dev/null && sudo mkdir -p {TMPFS} && "
@@ -125,7 +126,7 @@ def box_commands(series: str, shard: str, score_here: bool, workers: int) -> lis
     encode = (f"(cd bench && sudo python3 -I box.py --jobs {shard} --manifest manifest.json "
               f"--cpu {TIMING_CPU} --series {series} --clips {TMPFS} --canaries canaries.json "
               f"--out out)")
-    steps = [(prepare, "bench/prepare.log", 15), (encode, "bench/encode.log", 60)]
+    steps = [(prepare, "bench/prepare.log", 15), (encode, "bench/encode.log", encode_minutes)]
     if score_here:
         steps.append((f"(cd bench && sudo python3 -I score.py --encodes out/encodes.jsonl "
                       f"--jobs jobs.json --clips {TMPFS} --out out --workers {workers})",
@@ -148,7 +149,7 @@ def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
                        check=True)
         try:
             for command, log, minutes in box_commands(series, "shard.json", a.score_here,
-                                                      a.score_workers):
+                                                      a.score_workers, a.lifetime - 15):
                 s.run_detached(command, log, minutes, max_errors=0)
         finally:
             s.download("bench/out", out)

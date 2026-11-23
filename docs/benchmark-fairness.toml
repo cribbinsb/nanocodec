@@ -407,7 +407,7 @@ qp = ["{BIN}/vvencFFapp", "-c", "{CFG}/experimental/lowdelay_{PRESET}.cfg", "-i"
 [[encoder.why]]
 flags = "--TicksPerSecond {VVENC_TICKS}"
 controls = "VVenC's timing clock; it must be a multiple of the frame rate (vvencFFapp: 'TicksPerSecond must be a multiple of FrameRate/Framescale')"
-value = "27000000 for NTSC rates (VVenC's own advice); for an integer rate N, the largest multiple of N not above 27000000. Found by the first BP-3 Fixed QP run: VCD2 webcams at 17, 23 and 28 fps were refused with the default"
+value = "the largest multiple of the rate's numerator not above 27000000: 27000000 itself for NTSC (VVenC's own advice), and a valid clock for any rate num/den. Found by the first BP-3 Fixed QP run: VCD2 webcams at 17, 23 and 28 fps and Wikimedia uploads at 24.39, 29.089 and 29.833 fps were refused with the default"
 fair = "timing metadata only: the coded pictures are unchanged"
 remaining = "none"
 [[encoder.why]]
