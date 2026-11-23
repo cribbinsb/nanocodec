@@ -36,11 +36,19 @@ ALLOWED_NAMES = {
     "eval/nceval/sealing.py": "the registry of release-only sets",
     "eval/clipset/select_heldout.py": "selects the 2026-11-23 set",
     "eval/tests/test_sealing.py": "tests the seal",
+    "eval/clipset/bench_raw.py": "release-measure tool: stages the sealed set's raw clips for a "
+                                 "BP-3 run, refused without the release switch",
+    "eval/clipset/history_select.py": "draws the BP-3 history subset from the manifest's names "
+                                      "and stored grades only; the set's content is not read",
+    "eval/tests/test_content_id.py": "reads only the manifest's names and source paths, to keep "
+                                     "the PGO training set disjoint from the sealed set",
     THIS: "this check",
 }
 ALLOWED_ENV = {
     "eval/nceval/sealing.py": "defines the switch",
     "eval/tests/test_sealing.py": "tests the seal",
+    "eval/clipset/bench_raw.py": "refuses the sealed set unless the switch is set on its "
+                                 "command line",
     THIS: "this check",
 }
 ALLOWED_EXCLUSION = {

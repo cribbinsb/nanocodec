@@ -71,3 +71,18 @@ def test_the_ci_check_passes_on_the_tree():
     out = subprocess.run([sys.executable, str(REPO / "tools/ci/check_sealed_sets.py")],
                          capture_output=True, text=True)
     assert out.returncode == 0, out.stdout
+
+
+def test_the_release_raw_staging_refuses_without_the_switch(tmp_path):
+    """bench_raw.py is allowed to name the sealed set only because it refuses it outside a
+    release measurement (tools/ci/check_sealed_sets.py ALLOWED_NAMES)."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    env = {k: v for k, v in os.environ.items() if k != sealing.RELEASE_ENV}
+    script = Path(__file__).resolve().parents[1] / "clipset" / "bench_raw.py"
+    run = subprocess.run([sys.executable, str(script), "heldout", "--out", str(tmp_path)],
+                         capture_output=True, text=True, env=env)
+    assert run.returncode != 0 and "release-measure only" in run.stdout + run.stderr
+    assert not any(tmp_path.iterdir())
