@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.2, draft 2026-11-23)
+# Benchmark procedure (BP-3.3, draft 2026-11-23)
 
 This is the single normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures and any number quoted
@@ -18,8 +18,9 @@ outside the project. A result made any other way is not published.
       `tools/bench/score.py` (score side), `tools/bench/report.py` (checks and tables), and before them `nceval.fairness`,
       `nceval.streamstrip`, `nceval.content_id` and `tools/ci/isa_identity.sh`;
     - the fleet driver `tools/bench/fleet.py` (stage, run on K boxes, merge); a pipe-clean run is in progress (T10).
-  - BP-3.2 (coordinator, on the pipe-clean): a malformed curve costs only its own family the
-    clip; a common-set sensitivity row and an exclusion check are added (section 4).
+  - BP-3.2 (coordinator, on the pipe-clean) let a malformed curve cost only its own family the
+    clip. BP-3.3 (owner correction, before any scoring) puts the headline on the common set,
+    with each family's own-set mean as the labelled secondary figure (section 4).
   - **The pipe-clean passed** (2026-11-23, c8a.large, 12 families, 150 frames): plan, stage,
     box, score and report ran, and every check executed. It found and fixed these faults:
     - Kvazaar given kbps as bits per second;
@@ -275,10 +276,15 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
   0.1 VMAF or 0.0005 MS-SSIM.
 - BD only over the overlap, with no extrapolation.
 - **The view's clips:** every clip on which the zero line's three tunes have well-formed curves.
-- **A malformed curve costs only its own family the clip (BP-3.2).** A family whose curve
-  fails the point, overlap or monotone rule on a clip gets "no BD on this clip" there. That is
-  counted and published per family: its own clip count, the clips it misses and why, and its
-  compliance figures. The clip stays for every other family.
+- **The headline averages every encoder over the same clips (BP-3.3, owner correction, fixed
+  before any run was scored).** Every figure is BD against the one baseline, x264 medium,
+  averaged over clips, so every family's headline mean is over the **common set**: the view's
+  clips on which every non-drop family's curve is well formed. Its size is stated with the
+  headline. An empty or small common set is a finding, reported as such, and the rule is not
+  changed after seeing results.
+- **Beside the headline, per family:** the clips it lost and why (points, overlap or monotone
+  rule), and its compliance figures. **Secondary, labelled:** each family's mean over its own
+  well-formed clips.
   - Why: B5's rule (a clip out for every family when one curve fails) kept 8 of 15 design
     clips with full curves (old r3 data, PSNR-YUV and VMAF only). libaom rt 8 failed 7, libaom
     rt 10 failed 4, libvpx rt 7 failed 3: their low-rung overshoot leaves short curves with
@@ -291,9 +297,7 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
     - our encoders' BD-J on the missing clips against all their clips.
   - Not yet measured on a real run: the first run's report states the result.
   - `+drop` rows never remove clips: their curves fall as dropping rises at low rates.
-- **Sensitivity row:** every family's BD-J also on the **common set**, the clips where every
-  non-drop family is well formed. It is shown beside the headline with that set's size, so a
-  reader can see whether the per-family sets change the picture.
+- `+drop` rows do not shrink the common set; they are shown on their own clips, labelled.
 - **Speed is over the same clips and the same points as the BD it is plotted with.**
 
 ## 5. Machines and timing
@@ -541,7 +545,7 @@ review 3 C1; coordinator decision).**
   saving shows the default-tune and PSNR-tune numbers side by side. A reference's own rows follow
   the same rule: its metric twin for that metric, labelled.
 - **Set mean (decision 9; review B6, M15):** every clip of a dataset weighs equally.
-  - The mean is taken over the family's own clips (section 4) of the per-clip log rate ratio,
+  - The mean is taken over the view's common set (section 4) of the per-clip log rate ratio,
     mean(log(1 + BD/100)), reported as a percentage. This is the BD code's own per-clip quantity
     and is symmetric: -50 % and +100 % are the same ratio.
   - Per-class means are shown in a table with each class's clip count, never in the headline.
@@ -600,7 +604,7 @@ review 3 C1; coordinator decision).**
 | V11 | Our stream determinism: a 2 % random sample of our encodes re-run on a different box codes byte-identical streams, and every machine set's streams of ours equal the c8a run's. Every series scores its own streams | scorer, series |
 | V12 | Our tiers bit-exact: `tools/ci/isa_identity.sh` passed on the run's build (x86, and aarch64 for an Arm series) | plan |
 | V13 | Completeness: every planned point has a time, a stream and three metrics; the chart reads only stored points | report |
-| V14 | Curves: the numeric rules of section 4; a malformed curve costs only its own family the clip (BP-3.2), counted and listed per family; the common-set sensitivity row and the exclusion check printed beside the headline | report |
+| V14 | Curves: the numeric rules of section 4; the headline on the common set (BP-3.3), its size stated; each family's lost clips and why, its own-set mean (secondary) and the exclusion check beside it | report |
 | V15 | One bucket replay (section 7) for every encoder; compliance (over-buffer, over-rate, 95th-percentile peak, first frame in buffers) published per encoder beside the BD; no encoder's own rate log read | report |
 | V16 | Provenance complete for every point (section 11) | report |
 | V17 | History subset tracks the full sets on the current build: every rung's subset-minus-full BD-J within 1 point of the median offset, and the same front membership (section 14) | report |

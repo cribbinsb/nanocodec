@@ -70,8 +70,10 @@ def test_a_malformed_curve_costs_only_its_own_family_the_clip(tmp_path):
     scores.write_text("\n".join(map(json.dumps, rows)))
     s = report.report(run)["series"]["c8a"]
     assert s["view_clips"] == 3 and s["common_clips"] == 2
-    assert s["families"]["ref"]["clips"] == 2 and "a" in s["families"]["ref"]["missing"]
-    assert s["families"]["nanocodec-x"]["clips"] == 3
+    # BP-3.3: the headline averages every family over the same (common) clips
+    assert s["families"]["ref"]["clips"] == s["families"]["nanocodec-x"]["clips"] == 2
+    assert s["families"]["nanocodec-x"]["own_clips"] == 3
+    assert "a" in s["families"]["ref"]["missing"]
     check = s["families"]["ref"]["exclusion_check"]
     assert check["missing_clips"] == 1 and check["ours_bd_j_on_missing"] < 0
 

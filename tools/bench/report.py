@@ -282,10 +282,10 @@ def speed(fam: dict[str, list[dict]], clips: list[str]) -> float:
 
 
 def front(rows: dict) -> list[str]:
-    """The speed / BD-J front: families no other family beats on both (faster and lower
-    BD-J), over families with a BD; `+drop` rows included and labelled by their names."""
+    """The headline speed / BD-J front on the common set: families no other family beats on
+    both (faster and lower BD-J). `+drop` rows, on their own clips, are not in it."""
     points = {f: (r["speed_mpix_per_cpu_s"], r["bd"]["j"]["mean"]) for f, r in rows.items()
-              if r.get("clips")}
+              if r.get("clips") and r.get("bd") and r["headline_set"] == "common set"}
     return sorted((f for f, (v, j) in points.items()
                    if not any(v2 >= v and j2 <= j and (v2, j2) != (v, j)
                               for v2, j2 in points.values())),
@@ -303,6 +303,8 @@ def report(run: Path) -> dict:
         if not view:
             raise ReportRefusal(f"V14: {series}: the zero line has no well-formed curve")
         common = common_clips(view, logs, sorted(fam))
+        if not common:
+            raise ReportRefusal(f"V14: {series}: the common set is empty (a finding: report it)")
         rng = np.random.default_rng(BOOTSTRAP_SEED)
         rows = {}
         for family in sorted(fam):
@@ -311,13 +313,18 @@ def report(run: Path) -> dict:
                 rows[family] = {"clips": 0, "missing": missing[family]}
                 continue
             mode = fam[family][own[0]][0]["mode"]
+            drop = family.endswith(DROP_SUFFIX)
+            # BP-3.3: the headline averages every family over the SAME clips, the common set;
+            # a +drop row, which does not define that set, is shown on its own clips, labelled
+            head = own if drop else common
             rows[family] = {
-                "clips": len(own), "missing": missing[family],
-                "bd": {m: mean_interval([logs[family][c][m] for c in own], rng)
-                       for m in (*METRICS, "j")},
-                "bd_j_common_set": mean_interval([logs[family][c]["j"] for c in common], rng)
-                if common else None,
-                "speed_mpix_per_cpu_s": speed(fam[family], own),
+                "clips": len(head), "own_clips": len(own), "missing": missing[family],
+                "headline_set": "own clips (+drop row)" if drop else "common set",
+                "bd": {m: mean_interval([logs[family][c][m] for c in head], rng)
+                       for m in (*METRICS, "j")} if head else None,
+                "bd_own_set": {m: mean_interval([logs[family][c][m] for c in own], rng)
+                               for m in (*METRICS, "j")},
+                "speed_mpix_per_cpu_s": speed(fam[family], head) if head else None,
                 "compliance": compliance([p for c in own for p in fam[family][c]], init_s)
                 if mode == "cbr" else None,
                 "exclusion_check": exclusion_check(fam, family, missing[family], logs, init_s)
@@ -340,18 +347,18 @@ def main() -> int:
         return 1
     (a.out or a.run / "report.json").write_text(json.dumps(result, indent=1) + "\n")
     for series, s in result["series"].items():
-        print(f"{series}: {s['view_clips']} clips in the view, {s['common_clips']} in the "
-              "common set (sensitivity)")
+        print(f"{series}: headline on the common set of {s['common_clips']} clips "
+              f"(of {s['view_clips']} in the view); * = front. Secondary: each family's own set")
         for family, row in s["families"].items():
             if not row["clips"]:
                 print(f"  {family:32s} no well-formed curve")
                 continue
-            j, c = row["bd"]["j"], row["bd_j_common_set"]
-            common = f"{c['mean']:+7.2f} %" if c else "-"
+            j, o = row["bd"]["j"], row["bd_own_set"]["j"]
             mark = "*" if family in s["front"] else " "
-            print(f"{mark} {family:32s} {row['clips']:3d} clips  BD-J {j['mean']:+7.2f} % "
-                  f"[{j['low']:+.2f}, {j['high']:+.2f}]  common set {common}  "
-                  f"{row['speed_mpix_per_cpu_s']:7.2f} Mpx/CPU-s")
+            print(f"{mark} {family:32s} BD-J {j['mean']:+7.2f} % [{j['low']:+.2f}, {j['high']:+.2f}]"
+                  f" on {row['clips']:3d}  {row['speed_mpix_per_cpu_s']:7.2f} Mpx/CPU-s"
+                  f"  | own set {o['mean']:+7.2f} % on {row['own_clips']:3d}, "
+                  f"{len(row['missing'])} lost")
     return 0
 
 
