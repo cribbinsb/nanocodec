@@ -514,3 +514,98 @@ on `variance-integration`.
 
 Beyond the list: the internal decision tools' timing consistency (`measure-consistency`): 1f425f5ef, a4e89c4a2,
 7c5b79d94, 54b292c38.
+
+## Damage assessment
+
+Each published claim as it stood at 974ad4629 (release 0.6.0), and the corrected value where a re-measure has
+landed. "Pending" means the re-measure is still running (owner in "Fix status"). A corrected value can differ
+from the old one through the method change and through the build: say which where both changed.
+
+### Decoder speed (finding 10)
+
+Ours ÷ reference, time per frame, range over the streams of each codec; below 1 means ours took less time.
+Old: whole processes, start-up and output included, release 0.4.0 PGO build (c9cff89f), best of 7 (x86) or
+5 (Jetson) rounds, 2026-11-19. New: decode alone in process on both sides, plain release build 1da4349e,
+median of 15 passes, 2026-11-23 (`docs/results/decoder-speed-2026-11-23/`). Build and method both changed.
+
+| Codec, reference | x86 old | x86 new | Jetson old | Jetson new |
+|---|---|---|---|---|
+| H.264, FFmpeg | 0.90–1.03 | 1.08–1.15 | 0.76–0.83 | 0.96–1.02 |
+| HEVC, FFmpeg | 0.54–0.86 | 0.68–0.93 | 0.68–0.90 | 0.81–0.95 |
+| VP9, vpxdec / libvpx | 1.03–1.09 | 1.02–1.09 | 1.02–1.04 | 1.03–1.05 |
+| VP9, FFmpeg | 0.83–0.93 | 0.93–1.03 | 0.89–0.96 | 1.08–1.10 |
+| VVC, VVdeC | 0.57 | 0.58 | 0.51–0.58 | 0.52–0.58 |
+| VVC, FFmpeg | not measured | 0.45–0.46 | not measured | 0.35 |
+| AV1, dav1d | 1.15–1.56 | 1.17–1.43 | 0.96–1.26 | 0.98–1.19 |
+| AV2, avmdec / AVM | 0.43–0.47 | 0.43–0.47 | 0.28–0.29 | pending (AVM on the Jetson) |
+
+- **Damage:** the H.264 claim reverses. Ours was published as level with or faster than FFmpeg (x86) and
+  17–24 % faster (Jetson); decode alone, FFmpeg's H.264 needs less time than ours on all four x86 streams and
+  is level on the Jetson. HEVC and VP9 against FFmpeg move 4–19 points towards FFmpeg, and on the Jetson VP9
+  goes from faster than FFmpeg to slower. VVC, AV1 and the libvpx comparison barely move.
+
+### Browser decode and encode (finding 10)
+
+ffmpeg.wasm 0.12.10. Old: its module start-up and the whole command counted, ours the decode calls (c9cff89f,
+2026-11-19). New: decode or encode calls alone on both sides (1da4349e, 2026-11-23, c8a.large, node).
+
+| Stream (decode) | Old ratio | New ratio |
+|---|---:|---:|
+| H.264 ours 720p crowd 600k | 0.43 | 0.83 |
+| H.264 x264 CABAC 1080p 3M | 0.59 | 0.75 |
+| HEVC Axis 720p camera | 0.52 | 0.89 |
+| HEVC ours 1080p 3M | 0.44 | 0.49 |
+| HEVC ours 720p crowd 600k | 0.43 | 0.61 |
+| VP9 vpxenc 1080p 3M | 0.33 | 0.37 |
+
+- **Damage:** ours still takes less time on every stream, but the margin shrinks from 41–67 % to 11–63 %; the
+  H.264 and Axis HEVC margins shrink most. The README sentence's direction holds; "no SIMD" was inexact
+  (ffmpeg.wasm has compiler SIMD128, without FFmpeg's hand-written kernels).
+- **Browser encode:** ms per frame old → new: ours H.264 fast 5.35 → 7.15, HEVC fast 7.81 → 9.33, AV1 fast
+  9.24 → 9.53, H.264 medium 9.81 → 9.61, VP9 13.01 → 14.07; x264 ultrafast 12.95 → 11.80, veryfast 31.3 →
+  29.96. Old: x264 given a peak equal to the target, ours twice it, and ffmpeg.wasm's start-up counted; new:
+  the same target, peak and buffer on both sides, start-up excluded on both. The old quality axis (BD-J of
+  the native chart, other clips and build) is removed: the browser encodes have no quality figure.
+- **Damage:** our fastest browser encode (H.264 fast) went from 2.4x to 1.7x x264 ultrafast's frame rate;
+  H.264 medium went from behind-level to ahead of ultrafast by about 20 %.
+
+### Conformance (finding 13)
+
+| Claim | Published | Measured 2026-11-23 at 98069a8b3 |
+|---|---|---|
+| VVC | README 226/226; FAQ and results README 224/226 ("the 2 that fail use field output") | 226/226 of the suite's 283 (exclusions named) |
+| H.264 | 110 of 190 ("the whole" suite in the FAQ) | 110/190 of the AVCv1, FRExt and High 10 sets fetched; 4:2:2, 4:4:4, MVC and SVC not fetched |
+| HEVC, AV1, VP9 | 147/147, 242/242, 305/305 | the same |
+| Browser bit depth | README: 8- and 10-bit; FAQ and results README: 8-bit only | 10-bit passes in the browser for every codec (HEVC 11, VVC 214, AV1 65, VP9 2, H.264 7 streams) |
+| Browser counts | not published | HEVC 147/147, AV1 240/240, VP9 305/305, VVC 221/221, H.264 108/113 |
+| AV2 foreign streams | 30/30 | not re-run |
+
+- **Damage:** none to the counts we claimed in the README; the FAQ and results README copies were wrong
+  (224/226, 8-bit only in the browser) and the denominators were not stated.
+
+### Fuzzing (finding 14)
+
+- **Published:** every decoder had 2.1–3.8 worker-hours in two rounds (2026-11-13/14), about 2.75 million
+  executions, seven issues found and fixed, nothing in VP9 or AV2.
+- **Measured 2026-11-23 at 98069a8b3:** six decoders × 25 min × 8 workers with 10-bit and foreign seeds, about
+  1.3 million executions: no finding in H.264, HEVC, VVC, AV1 or VP9; **one open AV2 crash** (CCSO band-only
+  `max_band_log2` 7, `crates/nc-av2/src/ccso.rs:131`, panics in release builds too).
+- **Damage:** "nothing was found in AV2" no longer holds for the current decoder; the claim predated the 10-bit
+  and general VVC / AV2 decoders.
+
+### Encoding charts (findings 1–9, 11, 12, 16)
+
+| Claim (0.6.0) | Published | Corrected |
+|---|---|---|
+| Headline bits, `medium` vs x264 `medium --tune psnr`, fresh / all held-out | 25.7–50.6 % / 22.5–47.6 % fewer bits | pending (plain BD-J, regimes, reference settings, new sealed set) |
+| Headline speed, Jetson / Zen 5 (x264) | 25–66 / 102–198 fps (27 / 113) | pending (timed on the quality encodes) |
+| openh264 pairs (H.264 `medium` vs openh264, fresh) | −36.0 % | pending; openh264 with CABAC needed about 17 % fewer bits on five clips (finding 3), so the gap shrinks by about that much |
+| Fixed QP lens, weighted PSNR / J (HEVC, AV1 `medium`; x265 `medium`; SVT-AV1 M8) | vs default-tuned x264: HEVC −17.4 / −29.7, AV1 −22.7 / −29.4, x265 −19.9 / −20.9, M8 −30.3 / −30.8 | vs x264 `--tune psnr` (38f1e6b5c, profile column): HEVC −12.3 / −27.5, AV1 −17.8 / −26.9, x265 −15.9 / −17.5, M8 −26.2 / −28.1; sample views pending |
+| SVC, AV1 L2T1 vs simulcast | −48.0 % vs −37.8 % | pending (`svc-fair`) |
+| Rate-invalid counts | ours 0–5 points | pending (one rule for all, on re-render) |
+| Buffer statement | 3–5.5 % cost | pending (buffer facts on the re-measured charts) |
+| NVENC table (results README) | H.264 −18.7, HEVC −43.0, AV1 −36.4 % | the published CSV's −13.8, −40.5, −33.3 %; the stale table is removed |
+
+- **Damage so far:** on the Fixed QP lens, against the PSNR-tuned zero line, every saving is 3–5 points smaller
+  in weighted PSNR, and x265 `medium` stays ahead of our HEVC `medium` on that metric (−15.9 against −12.3).
+  The CBR headline's damage is not known until the re-measure lands.
