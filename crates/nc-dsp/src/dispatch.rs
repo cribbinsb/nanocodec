@@ -3461,6 +3461,52 @@ impl Dsp {
         }
     }
 
+    /// Four bilinear variances at half-pel offsets from one whole-pel
+    /// centre, in left, right, above, below order. Returns `None` for
+    /// other positions, windows outside the reference or a tier without a
+    /// shared cross kernel. The caller can use [`WindowVariance::at_four`].
+    ///
+    /// # Panics
+    /// If a supported cross's source view is smaller than `size`.
+    #[must_use]
+    pub fn halfpel_cross_variance(
+        &self,
+        size: BlockSize,
+        reference: &PlaneView<'_>,
+        src: &PlaneView<'_>,
+        positions: [(usize, usize, usize, usize); 4],
+    ) -> Option<[Variance; 4]> {
+        let width_class = size.width_class().checked_sub(2)?;
+        let kernel = self.diff.halfpel_cross?[width_class];
+        let [
+            (left, y, 4, 0),
+            (x, right_y, 4, 0),
+            (above_x, top, 0, 4),
+            (below_x, below_y, 0, 4),
+        ] = positions
+        else {
+            return None;
+        };
+        let (w, h) = (size.width(), size.height());
+        if y != right_y
+            || y != below_y
+            || x != above_x
+            || x != below_x
+            || x.checked_sub(1) != Some(left)
+            || y.checked_sub(1) != Some(top)
+            || x >= reference.width().saturating_sub(w)
+            || y >= reference.height().saturating_sub(h)
+        {
+            return None;
+        }
+        check_covers(size, src, "source");
+        let stride = reference.stride();
+        let window = &reference.data()[top * stride + left..];
+        // SAFETY: the cross covers (left, top) through (x + w, y + h),
+        // inside the checked reference. The source and ISA are validated.
+        Some(unsafe { kernel(src.data(), src.stride(), window, stride, h) })
+    }
+
     /// Sum and sum of squares of `src - pred` over a `size` block.
     ///
     /// # Panics

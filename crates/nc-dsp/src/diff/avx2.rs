@@ -64,6 +64,7 @@ pub(crate) unsafe fn diff_fns() -> DiffFns {
             block_sums_w32,
             block_sums_w64,
         ],
+        halfpel_cross: None,
         sub_pixel_variance: [
             sub_pixel_variance_w4,
             sub_pixel_variance_w8,

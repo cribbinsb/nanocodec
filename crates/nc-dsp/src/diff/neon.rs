@@ -57,6 +57,7 @@ pub(crate) fn diff_fns() -> DiffFns {
             block_sums_w32,
             block_sums_w64,
         ],
+        halfpel_cross: None,
         sub_pixel_variance: [
             sub_pixel_variance_w4,
             sub_pixel_variance_w8,
@@ -68,6 +69,11 @@ pub(crate) fn diff_fns() -> DiffFns {
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         functions.sse_8x8_row = super::neon_sse::sse_8x8_row;
+        functions.halfpel_cross = Some([
+            super::neon_dotprod::halfpel_cross::<16>,
+            super::neon_dotprod::halfpel_cross::<32>,
+            super::neon_dotprod::halfpel_cross::<64>,
+        ]);
         functions.variance[1] = super::neon_dotprod::variance_w8;
         functions.variance[2..].copy_from_slice(&[
             super::neon_dotprod::variance::<16>,

@@ -65,6 +65,10 @@ mod neon_dotprod;
 #[allow(unsafe_code)]
 mod neon_sse;
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[allow(unsafe_code)]
+mod halfpel_cross;
+
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]
 pub(crate) mod simd128;
@@ -178,6 +182,17 @@ pub(crate) type SubpelVarianceFn = unsafe fn(
     h: usize,
 ) -> Variance;
 
+/// Left, right, above, and below half-pel residual statistics. The
+/// reference starts one column and one row before the full-pel centre
+/// and covers `W + 2` columns and `h + 2` rows.
+pub(crate) type HalfpelCrossFn = unsafe fn(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    h: usize,
+) -> [Variance; 4];
+
 /// Sum of squared differences of each 8x8 block along a row of `src` and
 /// `pred` (block i covers columns 8i..8i+8 of 8 rows) into `out`.
 pub(crate) type Sse8x8RowFn =
@@ -193,5 +208,6 @@ pub(crate) struct DiffFns {
     pub variance_energy: [VarianceEnergyFn; 5],
     pub block_sums: [BlockSumsFn; 5],
     pub sub_pixel_variance: [SubpelVarianceFn; 5],
+    pub halfpel_cross: Option<[HalfpelCrossFn; 3]>,
     pub sse_8x8_row: Sse8x8RowFn,
 }

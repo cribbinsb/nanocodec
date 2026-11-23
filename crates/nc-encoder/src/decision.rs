@@ -2710,7 +2710,10 @@ impl<'a> Measurer<'a> {
     /// reference.
     pub(crate) fn measure_four(&self, mvs: [Mv; 4]) -> [Variance; 4] {
         if let [Some(a), Some(b), Some(c), Some(d)] = mvs.map(|mv| self.bilinear_window(mv))
-            && let Some(stats) = self.windows.at_four([a, b, c, d])
+            && let Some(stats) = self
+                .dsp
+                .halfpel_cross_variance(self.size, &self.padded, &self.src, [a, b, c, d])
+                .or_else(|| self.windows.at_four([a, b, c, d]))
         {
             self.count_positions(4);
             stats

@@ -46,6 +46,7 @@ pub(crate) fn diff_fns() -> DiffFns {
             block_sums::<32>,
             block_sums::<64>,
         ],
+        halfpel_cross: None,
         sub_pixel_variance: [
             sub_pixel_variance::<4>,
             sub_pixel_variance::<8>,
