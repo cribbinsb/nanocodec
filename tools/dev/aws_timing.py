@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import math
 import os
 import shlex
 import statistics
@@ -118,6 +119,8 @@ ZSTD_LEVEL = 12
 #: repeat on c8g.large (105 pairs; 30 stopped it at pair 86 of 105), inside the 90-min lifetime.
 REPEAT_TIMEOUT_MINUTES = 50
 PREPARE_MINUTES = 5
+#: Plan entries the pipe-cleaner times within one PREPARE_MINUTES (a 3-clip plan's).
+PIPE_CLEANER_ENTRIES = 3
 CHECKASM_MINUTES = 20
 PERF_MINUTES = 10
 #: A repeat prints once per (point, clip) pair, after all its rounds: one pair of a slow
@@ -376,7 +379,11 @@ def remote_commands(points: list[str], repeats: int, rounds: int, versions: dict
                       (base and p == f"{base[0]}{ISA_VARIANT_SUFFIX}")]
     cleaner = cleaner or points[:1]  # a session of references only
     jobs = [RemoteJob("prepare", prepare, PREPARE_MINUTES),
-            RemoteJob("pipe-cleaner", timing("pipe-cleaner", cleaner, 1), PREPARE_MINUTES)]
+            # one round of each cleaner point on every entry, after the anchors' ratio on
+            # each: an every-encode plan's 50 entries took ~4 min of a 5-min limit, so the
+            # limit grows with the entries (PIPE_CLEANER_ENTRIES a PREPARE_MINUTES)
+            RemoteJob("pipe-cleaner", timing("pipe-cleaner", cleaner, 1),
+                      PREPARE_MINUTES * math.ceil(len(plan["clips"]) / PIPE_CLEANER_ENTRIES))]
     if checkasm:
         jobs.append(RemoteJob("checkasm", cd + " && ".join(
             f"taskset -c {timed_cpus or system_cores} bin/nc-checkasm --bench --isa {isa} "
