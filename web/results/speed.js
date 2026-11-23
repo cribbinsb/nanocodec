@@ -79,7 +79,7 @@ function decoders(native, browser, root) {
   const missing = decodeState.platform === 'wasm' ? 'no data' : native.not_measured;
   const ms = (v) => (v === null ? missing : `${v.toFixed(2)} ms`);
   root.querySelector('.decoder-note').textContent = decodeState.platform === 'wasm'
-    ? `Browser: our module and ffmpeg.wasm, one x86 core, same session. ffmpeg.wasm has no SIMD and no AV1, VVC or AV2 decoder; streams it was not run on show no data. ${browser.measured.caption}`
+    ? `Browser: our module and ffmpeg.wasm, one x86 core, same session. ffmpeg.wasm 0.12.10 is built with --disable-asm (compiler SIMD128 only, no hand-written SIMD kernels) and has no AV1, VVC or AV2 decoder; streams it was not run on show no data. ${browser.measured.caption}`
     : `${DECODE_PLATFORMS[decodeState.platform]}, every decoder single-threaded. ${native.measured_by_platform[decodeState.platform].caption}`;
   drawRatioBars(root.querySelector('.ratio-chart'), rows.map((x) => ({
     label: `${CODEC_NAMES[x.r.codec]} · ${x.r.stream}`, ratio: x.ratio,
@@ -107,7 +107,7 @@ function wasmEncode(data, root) {
     ariaLabel: 'Browser encode speed against quality', selected: null, onSelect: () => {},
     describe: (p) => {
       const r = data.encode.find((e) => e.name === p.id);
-      return el('div', {}, el('strong', {}, `${r.label} · ${ours(r) ? 'our module' : 'ffmpeg.wasm (no SIMD)'}`),
+      return el('div', {}, el('strong', {}, `${r.label} · ${ours(r) ? 'our module' : 'ffmpeg.wasm (--disable-asm)'}`),
         el('div', {}, el('span', { class: 'value' }, `${fps(r.fps)} fps`), ` (${r.ms.toFixed(2)} ms per frame)`),
         el('div', {}, `${pct(r.j)} BD-J: the chart's native point`));
     },
@@ -116,7 +116,7 @@ function wasmEncode(data, root) {
   new ResizeObserver(draw).observe(chart.parentElement);
   root.querySelector('.wasm-encode-table').replaceChildren(table([
     { label: 'Encoder', cell: (r) => [el('span', { class: `swatch ${ours(r) ? 'ours' : 'ref'}` }), r.label] },
-    { label: 'Module', cell: (r) => (ours(r) ? 'ours' : 'ffmpeg.wasm, no SIMD') },
+    { label: 'Module', cell: (r) => (ours(r) ? 'ours' : 'ffmpeg.wasm, --disable-asm') },
     { label: 'fps', num: true, cell: (r) => fps(r.fps) },
     { label: 'BD-J (native chart point)', num: true, cell: (r) => pct(r.j) },
   ], data.encode, (r) => (ours(r) ? 'ours' : '')), measuredNote(data.measured.caption), sources(data.source));
