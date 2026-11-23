@@ -62,6 +62,9 @@ QUALITY = {**RAW, "ms_ssim": lambda p: ms_ssim_db(p["ms_ssim"])}
 #: Section 4: a curve is monotone when each metric falls by no more than this between rising
 #: rates; within it, a point that does not improve quality (a quantizer ceiling) is dropped.
 MONOTONE_TOLERANCE = {"psnr_yuv": 0.05, "vmaf_v1": 0.1, "ms_ssim": 0.0005}
+#: BP-3.6: a box whose two timing references disagree on its speed by more than this at any
+#: reference point cannot be normalised, and is refused (V6).
+REFERENCE_DIVERGENCE = 0.02
 #: V6 (section 10): canary drift limits.
 CANARY_SET, CANARY_ONE = 0.02, 0.04
 BUCKET_S = 1.0
@@ -103,8 +106,13 @@ def load_series(run: Path, jobs: dict[str, dict]) -> dict[str, dict[str, dict]]:
             if score["series"] != series or score["stream_sha256"] not in hashes:
                 raise ReportRefusal(f"V23: {series}: {job_id} was scored from another stream")
             points[job_id] = {**jobs[job_id], **enc, **score}
+        records = read_jsonl(series_dir / "encodes.jsonl")
         try:
-            check_canaries(series, read_jsonl(series_dir / "encodes.jsonl"))
+            factors = speed_factors(records)
+            normalise(points, factors)
+            canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
+            normalise(canaries, factors)
+            check_canaries(series, list(canaries.values()))
         except ReportRefusal as why:
             if not SPEED_UNCHECKED:
                 raise
@@ -113,13 +121,46 @@ def load_series(run: Path, jobs: dict[str, dict]) -> dict[str, dict[str, dict]]:
     return out
 
 
+def speed_factors(records: list[dict]) -> dict[str, tuple[list[int], list[float]]]:
+    """BP-3.6: per box, the box's relative speed at each reference point (seq, factor): the
+    geometric mean over the two references of its time there over its median time on the
+    box. A box whose two references diverge by more than REFERENCE_DIVERGENCE is refused."""
+    refs: dict[str, dict[str, dict[int, float]]] = defaultdict(lambda: defaultdict(dict))
+    for r in records:
+        if "reference" in r and "cpu_s" in r:
+            refs[r.get("box", "")][r["reference"]][r["seq"]] = r["cpu_s"]
+    factors = {}
+    for box, by_ref in refs.items():
+        if len(by_ref) != 2:
+            raise ReportRefusal(f"V6: {box} has {len(by_ref)} timing references, not 2")
+        (a, ta), (b, tb) = sorted(by_ref.items())
+        seqs = sorted(set(ta) & set(tb))
+        ra = [ta[q] / float(np.median(list(ta.values()))) for q in seqs]
+        rb = [tb[q] / float(np.median(list(tb.values()))) for q in seqs]
+        worst = max(abs(x / y - 1) for x, y in zip(ra, rb))
+        if worst > REFERENCE_DIVERGENCE:
+            raise ReportRefusal(f"V6: {box}: its references {a} and {b} diverge by {worst:.3f}")
+        factors[box] = (seqs, [math.sqrt(x * y) for x, y in zip(ra, rb)])
+    return factors
+
+
+def normalise(points: dict[str, dict], factors: dict) -> None:
+    """Each point's `cpu_s_normalised`: its CPU time over its box's speed factor, interpolated
+    between the reference points around it (BP-3.6). Without references, the raw time."""
+    for p in points.values():
+        seqs, f = factors.get(p.get("box", ""), ([], []))
+        p["cpu_s_normalised"] = p["cpu_s"] / float(np.interp(p.get("seq", 0), seqs, f)) \
+            if seqs else p["cpu_s"]
+
+
 def check_canaries(series: str, records: list[dict]) -> None:
     """V6: each box's canary set, at its middle and end, against its own start."""
     runs: dict[str, dict[str, dict[str, list[float]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(list)))
     for r in records:
         if "canary" in r and "cpu_s" in r:
-            runs[r.get("box", "")][r["canary"]][r["id"].split("|", 1)[1]].append(r["cpu_s"])
+            runs[r.get("box", "")][r["canary"]][r["id"].split("|", 1)[1]].append(
+                r.get("cpu_s_normalised", r["cpu_s"]))
     if not runs:
         raise ReportRefusal(f"V6: {series} has no canary records")
     failures = []
@@ -299,13 +340,14 @@ def mean_interval(logs: list[float], rng: np.random.Generator) -> dict:
     return {"mean": pct(x.mean()), "low": pct(lo), "high": pct(hi)}
 
 
-def speed(fam: dict[str, list[dict]], clips: list[str]) -> float:
-    """Geometric mean over clips of megapixels per CPU-second over the curve's points."""
+def speed(fam: dict[str, list[dict]], clips: list[str], key: str = "cpu_s_normalised") -> float:
+    """Geometric mean over clips of megapixels per CPU-second over the curve's points (`key`:
+    the BP-3.6 normalised CPU time, or the raw `cpu_s`)."""
     rates = []
     for clip in clips:
         curve = fam[clip]
         pixels = sum(p["w"] * p["h"] * p["frames"] for p in curve)
-        rates.append(math.log(pixels / 1e6 / sum(p["cpu_s"] for p in curve)))
+        rates.append(math.log(pixels / 1e6 / sum(p.get(key, p["cpu_s"]) for p in curve)))
     return math.exp(float(np.mean(rates)))
 
 
@@ -368,6 +410,7 @@ def report(*runs: Path) -> dict:
                 "bd_own_set": {m: mean_interval([logs[family][c][m] for c in own], rng)
                                for m in (*METRICS, "j")},
                 "speed_mpix_per_cpu_s": speed(fam[family], head) if head else None,
+                "speed_raw_mpix_per_cpu_s": speed(fam[family], head, "cpu_s") if head else None,
                 "compliance": compliance([p for c in own for p in fam[family][c]], init_s)
                 if mode == "cbr" else None,
                 "exclusion_check": exclusion_check(fam, family, missing[family], logs, init_s)

@@ -66,6 +66,10 @@ STDERR_KEPT = 2048
 #: Each canary is coded this many times at each point; the report takes the median, so one
 #: noisy short encode does not trip V6 (the pipe-clean's 0.2 s canaries moved 5 % alone).
 CANARY_REPEATS = 3
+#: BP-3.6: both timing references are coded after every REFERENCE_EVERY jobs, so the report
+#: can normalise each job by the box's speed around it (neighbour interference changes the
+#: cycles per instruction on a shared host: response 2's drift diagnosis).
+REFERENCE_EVERY = 20
 PROGRESS_EVERY = 10
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 STEAL_FIELD = 7  # /proc/stat cpuN: user nice system idle iowait irq softirq steal
@@ -285,8 +289,24 @@ def warm_up(jobs: list[dict], cpu: int, group: Path, box: dict, out: Path, log) 
         (out / rec["stream"]).unlink()
 
 
+def run_references(references: list[dict], seq: int, cpu: int, group: Path, box: dict,
+                   out: Path, log) -> None:
+    """BP-3.6: the two timing references (one cache-light, one memory-heavy) at position
+    `seq` of the box's queue; their streams are not kept."""
+    for ref in references:
+        reference = {**ref, "id": f"reference|{ref['id']}|{seq}"}
+        try:
+            rec = encode_job(reference, cpu, group, box, out)
+        except TimingRefusal as why:  # re-run once, as a job is
+            log.write(json.dumps({"id": reference["id"], "retry": str(why)}) + "\n")
+            rec = encode_job(reference, cpu, group, box, out)
+        (out / rec["stream"]).unlink()
+        log.write(json.dumps({**rec, "reference": ref["family"], "seq": seq}) + "\n")
+        log.flush()
+
+
 def run_canaries(canaries: list[dict], where: str, cpu: int, group: Path, box: dict,
-                 out: Path, log) -> None:
+                 out: Path, log, seq: int = 0) -> None:
     """V6: the canary set at one point of the run; the report checks the drift. A canary
     whose timing check fails is re-run once, as a job is."""
     for job in canaries * CANARY_REPEATS:
@@ -296,7 +316,7 @@ def run_canaries(canaries: list[dict], where: str, cpu: int, group: Path, box: d
         except TimingRefusal as why:
             log.write(json.dumps({"id": canary["id"], "retry": str(why)}) + "\n")
             rec = encode_job(canary, cpu, group, box, out)
-        log.write(json.dumps({**rec, "canary": where}) + "\n")
+        log.write(json.dumps({**rec, "canary": where, "seq": seq}) + "\n")
         log.flush()
 
 
@@ -308,11 +328,13 @@ def main() -> int:
     ap.add_argument("--series", required=True, help="the machine series (V23), e.g. c8a")
     ap.add_argument("--clips", type=Path, required=True, help="the clips' tmpfs directory")
     ap.add_argument("--canaries", type=Path, help="the canary jobs (V6)")
+    ap.add_argument("--references", type=Path, help="the two timing references (BP-3.6)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     a.out = a.out.resolve()  # the encoders run in a scratch directory: absolute paths only
     jobs = json.loads(a.jobs.read_text())
     canaries = json.loads(a.canaries.read_text()) if a.canaries else []
+    references = json.loads(a.references.read_text()) if a.references else []
     box = {"bin": HERE / "bin", "cfg": HERE / "cfg", "clips": a.clips, "series": a.series,
            "scratch": a.out / "scratch"}
     for d in (a.out / "streams", box["scratch"]):
@@ -323,12 +345,15 @@ def main() -> int:
     with open(a.out / "encodes.jsonl", "a") as log:
         log.write(json.dumps({"box": {"timing_cpu": a.cpu, "harness_cpu": harness}}) + "\n")
         try:
-            warm_up(jobs + canaries, a.cpu, group, box, a.out, log)
+            warm_up(jobs + canaries + references, a.cpu, group, box, a.out, log)
             run_canaries(canaries, "start", a.cpu, group, box, a.out, log)
             queue, retried = list(jobs), set()
             middle = len(jobs) // 2
-            done = 0
+            done, referenced = 0, -1
             while queue:
+                if references and done % REFERENCE_EVERY == 0 and done != referenced:
+                    run_references(references, done, a.cpu, group, box, a.out, log)
+                    referenced = done
                 job = queue.pop(0)
                 try:
                     rec = encode_job(job, a.cpu, group, box, a.out)
@@ -339,14 +364,16 @@ def main() -> int:
                     log.write(json.dumps({"id": job["id"], "retry": str(why)}) + "\n")
                     queue.append(job)
                     continue
-                log.write(json.dumps(rec) + "\n")
+                log.write(json.dumps({**rec, "seq": done}) + "\n")
                 log.flush()
                 done += 1
                 if done % PROGRESS_EVERY == 0 or done == len(jobs):
                     print(f"encoded {done}/{len(jobs)}", flush=True)  # the driver's stall watch
                 if done == middle:
-                    run_canaries(canaries, "middle", a.cpu, group, box, a.out, log)
-            run_canaries(canaries, "end", a.cpu, group, box, a.out, log)
+                    run_canaries(canaries, "middle", a.cpu, group, box, a.out, log, done)
+            if references and done != referenced:
+                run_references(references, done, a.cpu, group, box, a.out, log)
+            run_canaries(canaries, "end", a.cpu, group, box, a.out, log, done)
         except Refusal as why:
             log.write(json.dumps({"refused": str(why)}) + "\n")
             print(f"refused: {why}", file=sys.stderr)

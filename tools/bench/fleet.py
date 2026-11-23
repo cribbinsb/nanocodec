@@ -125,6 +125,7 @@ def box_commands(series: str, shard: str, score_here: bool, workers: int,
                f"done && lscpu > bench/lscpu.txt && echo ready")
     encode = (f"(cd bench && sudo python3 -I box.py --jobs {shard} --manifest manifest.json "
               f"--cpu {TIMING_CPU} --series {series} --clips {TMPFS} --canaries canaries.json "
+              f"--references references.json "
               f"--out out)")
     steps = [(prepare, "bench/prepare.log", 15), (encode, "bench/encode.log", encode_minutes)]
     if score_here:
@@ -320,6 +321,26 @@ def shards(run: Path, series: str, boxes: int) -> list[list[dict]]:
     return out
 
 
+#: BP-3.6: the two timing references, one lighter on the memory system (x264 medium) and one
+#: heavier (our AV1 medium), coded on the box's first clip at the 500 rung; neighbour
+#: interference may hit them differently, and the report refuses a box whose two references
+#: diverge. (x264 ultrafast, the lightest, codes a clip in well under 0.1 s: too short to time
+#: to the residual target.)
+REFERENCE_FAMILIES = ("x264-medium", "nanocodec-av1@medium")
+REFERENCE_RUNG = 500
+
+
+def references(shard: list[dict]) -> list[dict]:
+    sys.path.insert(0, str(REPO / "tools" / "bench"))
+    import plan
+    first = shard[0]
+    clip = {"name": first["input"], "width": first["w"], "height": first["h"], "fps": first["fps"],
+            "source_kbps": float("inf")}  # a reference, not a ladder point: no source cap
+    jobs = plan.plan([clip], list(REFERENCE_FAMILIES), "cbr", [REFERENCE_RUNG], first["frames"],
+                     300)
+    return [j for j in jobs if not j["anchor_extra"]]
+
+
 def box_stage(run: Path, index: int, shard: list[dict]) -> Path:
     """The stage as one box sees it: everything but the clips, and its own clips (links)."""
     stage_dir, target = run / "stage", run / "boxstage" / str(index)
@@ -331,6 +352,7 @@ def box_stage(run: Path, index: int, shard: list[dict]) -> Path:
     count = len(json.loads((stage_dir / "canaries.json").read_text()))
     draw = random.Random(f"canaries-{index}").sample(shard, min(count, len(shard)))
     (target / "canaries.json").write_text(json.dumps(draw, indent=0))
+    (target / "references.json").write_text(json.dumps(references(shard), indent=0))
     for name in sorted({j["input"] for j in shard}):
         link = target / "clips" / f"{name}.yuv.zst"
         if not link.exists():

@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.5, draft 2026-11-23)
+# Benchmark procedure (BP-3.6, draft 2026-11-23)
 
 This is the single normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures and any number quoted
@@ -421,6 +421,29 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
   - The hash identity rule (V11) applies to our encoder only, where bit-exactness across tiers
     and machines is a design property.
   - Enforced by V23.
+- **Box drift and its correction (BP-3.6, coordinator):**
+  - Measured on the first run: 24 of 49 c8a.large boxes drifted -8 % to +14 % over about 30
+    minutes (their canaries). A 35-minute diagnosis on 4 boxes, with perf stat on every
+    encode, found:
+    - no frequency change (4.48-4.50 GHz throughout);
+    - no steal;
+    - the same instructions per encode;
+    - a step change in cycles per instruction on 2 of 4 boxes (-1.7 % to -2.2 %, the same for
+      x264 and our AV1).
+  - That is neighbour interference through the shared memory system. Cycle counts drift with
+    it, so they are no cure.
+  - **Two interleaved timing references** are coded on each box after every 20 jobs and at
+    the end: x264 medium (lighter on memory) and our AV1 medium (heavier), on the box's first
+    clip at the 500 rung.
+  - Each job's CPU time is divided by the box's speed factor around it: the geometric mean
+    of the two references' time over their box median, interpolated between reference
+    points.
+  - **A box whose two references diverge by more than 2 % at any point is refused (V6)**:
+    interference then hits encoders differently, and normalisation is not valid.
+  - The report publishes raw and normalised speed. V6's canary limits apply to the normalised
+    canaries.
+  - Being measured: whether c8a.2xlarge or c8a.4xlarge, with more of the shared cache to
+    itself, removes the drift. A clean result would make the larger box the timing box.
 - **The headline machine is c8a (Zen 5)**, stated on every chart. c6a (Zen 3) carries the full
   sets too: two AMD generations. Graviton4 (c8g) carries the history subset at the current
   build; the full Graviton series is a documented later option (section 15). No Intel machine

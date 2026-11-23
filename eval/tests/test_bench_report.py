@@ -123,3 +123,21 @@ def test_the_anchors_extra_points_serve_only_its_bd_curve(tmp_path):
     rows = report.report(run)["series"]["c8a"]["families"]
     assert rows["ours"]["bd"]["j"]["mean"] == pytest.approx(-30, abs=0.5)
     assert rows["x264-medium"]["compliance"]["points"] == len(CLIPS) * len(RUNGS)
+
+
+def test_references_normalise_a_step_and_refuse_divergence():
+    """BP-3.6: a box that slows by 10 % halfway: both references show it, so a job's time is
+    divided by the box's speed around it; references that disagree refuse the box."""
+    recs = []
+    for seq in (0, 20, 40, 60):
+        slow = 1.1 if seq >= 40 else 1.0
+        recs += [{"box": "b", "reference": "x264-medium", "seq": seq, "cpu_s": 1.0 * slow},
+                 {"box": "b", "reference": "nanocodec-av1@medium", "seq": seq, "cpu_s": 2.0 * slow}]
+    factors = report.speed_factors(recs)
+    points = {"j": {"box": "b", "seq": 50, "cpu_s": 3.3}}
+    report.normalise(points, factors)
+    ref_median = (1.0 + 1.1) / 2  # the box's median reference time is between its two speeds
+    assert points["j"]["cpu_s_normalised"] == pytest.approx(3.3 / (1.1 / ref_median))
+    recs[-1]["cpu_s"] = 2.0 * 1.3  # the memory-heavy reference alone slows: not normalisable
+    with pytest.raises(report.ReportRefusal, match="diverge"):
+        report.speed_factors(recs)
