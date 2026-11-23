@@ -3908,7 +3908,9 @@ impl<B: CodecBackend> Encoder<B> {
             (&self.frame_decision_params, analysis.0),
             refresh,
         )
-        .map(|(pair, second_mv)| (pair, ReferenceChoice::PrimaryPair { second_mv }));
+        .map(|(pair, second_mv, blurred)| {
+            (pair, ReferenceChoice::PrimaryPair { second_mv }, blurred)
+        });
         let secondary = secondary.filter(|_| self.backend.supports_compound_reference());
         let merged = choose_pair_merge(
             &self.dsp,
@@ -3916,15 +3918,16 @@ impl<B: CodecBackend> Encoder<B> {
             node,
             source,
             (reference, secondary),
+            first_mv,
             &mut self.decision_scratch,
             (&self.frame_decision_params, analysis.0),
             refresh,
         );
         let margin = 1.0 - self.frame_decision_params.bi_pair_margin;
-        let Some((pair, second)) = [searched, merged]
+        let Some((pair, second, blurred)) = [searched, merged]
             .into_iter()
             .flatten()
-            .filter(|(pair, _)| pair.cost < choice.cost * margin)
+            .filter(|(pair, ..)| pair.cost < choice.cost * margin)
             .min_by(|a, b| a.0.cost.total_cmp(&b.0.cost))
         else {
             return best;
@@ -3935,7 +3938,7 @@ impl<B: CodecBackend> Encoder<B> {
                 node,
                 source,
                 (reference, secondary),
-                (first_mv, pair_mv, second),
+                (first_mv, pair_mv, second, blurred),
             )
         {
             return best;
@@ -3946,14 +3949,15 @@ impl<B: CodecBackend> Encoder<B> {
     /// `decision.bi_pair_rd`: whether the two-hypothesis winner (first
     /// vector `pair_mv`, second half `second`) costs less than the
     /// single-reference choice at `single_mv` when both are coded (luma
-    /// transform, quantisation and bits); `true` where the backend cannot
-    /// price either (the ranking stands).
+    /// transform, quantisation and bits; the pair also pays its ranking's
+    /// blur term `blurred`); `true` where the backend cannot price either
+    /// (the ranking stands).
     fn pair_pays_when_coded(
         &mut self,
         node: &Block,
         source: &Picture,
         (reference, secondary): (&Picture, Option<&Picture>),
-        (single_mv, pair_mv, second): (Mv, Mv, ReferenceChoice),
+        (single_mv, pair_mv, second, blurred): (Mv, Mv, ReferenceChoice, f32),
     ) -> bool {
         let second_reference = match second {
             ReferenceChoice::Compound { .. } => secondary.unwrap_or(reference),
@@ -3972,7 +3976,7 @@ impl<B: CodecBackend> Encoder<B> {
             FinalCandidate::Inter(single_mv),
         );
         match (paired, single) {
-            (Some(paired), Some(single)) => paired < single,
+            (Some(paired), Some(single)) => paired + blurred < single,
             _ => true,
         }
     }

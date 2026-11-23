@@ -605,6 +605,8 @@ param_group! {
             "with `decision.bi_pair`: a two-hypothesis candidate replaces the single-reference choice only when it costs at least this fraction less (1 never: B slices without pair trials)",
         bi_pair_rd: 0.0, [0.0, 1.0],
             "with `decision.bi_pair`: 1 confirms a two-hypothesis winner on coded luma cost (transform, quantisation, residual bits) against the single-reference choice, as the reference encoders decide; 0 keeps the prediction-variance ranking",
+        bi_pair_psy: 0.0, [0.0, 4.0],
+            "with `decision.bi_pair`: blur term of two-hypothesis candidates, in squared error per unit of the AC energy the averaged prediction loses against the single-reference one (0 off): higher keeps more texture (VMAF, MS-SSIM) at a little PSNR",
         bi_pair_steps: 2.0, [0.0, 8.0],
             "with `decision.bi_pair`: quarter-sample refinement crosses of the second vector after its candidates are ranked (each 4 block predictions; stops early when a cross finds nothing cheaper): higher is slower",
         intra_gate_variance: 64.0, [0.0, 1024.0],
