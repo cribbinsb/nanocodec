@@ -233,8 +233,8 @@ its output under the GPL; we distribute only the output streams, not the program
   H.264's FMO and SP/SI streams are not decoded there either.
 - **Speed gaps:** decoding in process with one thread on one Zen 5 core (2026-11-23, decode alone on both
   sides, [record](results/decoder-speed-2026-11-23/README.md)), our H.264 decoder took 1.08–1.16x FFmpeg's time
-  and our AV1 decoder 1.18–1.42x dav1d's; our VP9 decoder took 0.92–1.04x FFmpeg's (vpxdec, VVdeC and the Jetson
-  were not measured this way); SVT-AV1 M12/M13 and
+  and our AV1 decoder 1.17–1.43x dav1d's over two sessions; our VP9 decoder took 1.02–1.09x libvpx's (0.93–1.03x FFmpeg's); the Jetson was not
+  measured this way; SVT-AV1 M12/M13 and
   x264's fast presets encode faster than our Default presets; VVC Default is the slowest of our Defaults at 720p
   on one Jetson Orin Nano core (the charts' speed axis; speed depends on content).
 - **Known quality weak points:** fine pristine texture (water, foliage), where x264 and x265 need fewer bits;
