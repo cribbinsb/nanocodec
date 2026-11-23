@@ -24,8 +24,10 @@ achieved-rate curves:
     extrapolated.
 
 Speed comes from a timing file (tools/dev/anchor_chart_timing.py: Jetson
-core 3, single thread, rate-matched to the 600 kbps rung), as frames per
-second and as speed relative to the anchor. A second timing file from the
+core 3, single thread), as frames per second and as speed relative to the anchor. It
+times a subset of the chart's own quality encodes (nceval.chart_timing: each encoder's
+real-time CBR on three of the chart's clips, one rung each); a timing file from before
+2026-11-23 timed fixed-QP encodes instead, and the page says so (`speed_text`). A second timing file from the
 PC (`--timing-x86`) gives the same chart with x86 speed (`-x86` outputs).
 
     python3 -m nceval.chart measure --binary BIN [--points a,b] [--part I/N]
@@ -743,8 +745,27 @@ class SpeedPlatform:
 JETSON = SpeedPlatform("", "fps_jetson", "single-thread encode fps, 720p, one Jetson Orin "
                        "Nano core (log scale; faster →)",
                        "one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano)")
-X86 = SpeedPlatform("-x86", "fps_x86", "single-thread encode fps, 720p, one Ryzen 9 5950X "
-                    "core (log scale; faster →)", "one x86-64 core (AMD Ryzen 9 5950X)")
+X86 = SpeedPlatform("-x86", "fps_x86", "single-thread encode fps, one x86-64 core "
+                    "(log scale; faster →)", "one x86-64 core")
+
+
+def x86_platform(timing: dict) -> SpeedPlatform:
+    """X86 named by the machine the timing file says it was timed on."""
+    machine = timing.get("platform", "").split(",")[0].split(" (")[0].strip()
+    return replace(X86, axis=f"single-thread encode fps, one {machine} core (log scale; "
+                   "faster →)", core=f"one x86-64 core ({machine})") if machine else X86
+
+
+def speed_text(timing: dict) -> str:
+    """What a timing file timed, in one sentence."""
+    if timing.get("rate_mode") == "cbr":
+        clips = ", ".join(f"{c} at {k} kbps" for c, k in timing["clips"].items())
+        return (f"each encoder's own real-time CBR, the same encodes its quality points "
+                f"score, on {len(timing['clips'])} of the chart's clips ({clips}), "
+                f"{timing['frames']} frames, one key frame")
+    return (f"fixed-QP encodes (a quantizer per encoder landing near {timing.get('rung_kbps')} "
+            f"kbps) on {', '.join(timing.get('clips', []))}: a different encoder mode and "
+            "clips from the quality points (timing from before 2026-11-23)")
 
 
 def geomean(values: list[float]) -> float:
@@ -1496,11 +1517,10 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
 
 #: The methodology's x86 speed paragraph (with --timing-x86).
 X86_NOTE = """
-- **x86 speed (`{stem}-x86.svg`, `.csv`):** the same streams (same quantizers and
-  binaries' x86 builds) on a Ryzen 9 5950X, a shared machine, so each run is pinned
-  to one logical CPU (one per physical core) and every point is paired with an x264
-  medium run on the same CPU in interleaved rounds (machine load slows both); the
-  minimum of {rounds} rounds per clip, after a warm-up."""
+- **x86 speed (`{stem}-x86.svg`, `.csv`):** the same encodes on a rented x86 machine
+  (the timing file's platform), each run pinned to one physical core and paired with
+  x264 medium and SVT-AV1 M13 on the same core in interleaved rounds; per clip the
+  median per-round time ratio, up to {rounds} rounds, after a warm-up."""
 
 METHODOLOGY = """\
 ## Method
@@ -1554,15 +1574,13 @@ METHODOLOGY = """\
 - **Speed axis:** {platform}, encode CPU time per frame (rusage), median of three
   rotated rounds after a warm-up, the anchor timed in the same lock window as the point
   or, since the core's clock is locked and the anchor repeats within ~0.3 ms/frame
-  across lock windows, one fresh anchor timing reused for several points; fixed
-  quantizer chosen on the PC to land each encoder at about {rung} kbps
-  (150 frames, 720p) on lowlight_city_night, crowd_mot17_09 and bodycam_bc1;
+  across lock windows, one fresh anchor timing reused for several points; timed:
+  {speed};
   fps = 1000 / geometric-mean ms per frame; speed = geometric mean of the per-clip
   anchor / point time ratios.{x86_note}
 - **Caveats:** our VVC and AV2 are young (rate control and quality work are
   ongoing); the main speed axis is single-core on one ARM core (x86 ratios differ,
-  mostly in SIMD coverage); fixed-QP timing switches x264/x265 adaptive quantisation off
-  (cheaper than their CBR mode by a few percent); the quality axis is 11 short clips,
+  mostly in SIMD coverage); the quality axis is 11 short clips,
   so differences of a few percent are within the per-clip spread, and these VAL clips
   were also used to rank our candidate changes (see heldout-chart-*.md for 71 other
   clips); the reference encoders' real-time modes are tuned for latency, not for these
@@ -1599,10 +1617,8 @@ METHODOLOGY = """\
 """
 
 
-#: Under a chart on another clip set (render --clipset): where its speed axis comes from.
-CLIPSET_SPEED_NOTE = ("Quality on the {clips} clips of `{clipset}`. Speed is the main chart's: "
-                      "timed on its three timing clips (lowlight_city_night, crowd_mot17_09, "
-                      "bodycam_bc1; tools/dev/anchor_chart_timing.py), not on these clips.\n")
+#: Under a chart on another clip set (render --clipset): its clips and what was timed.
+CLIPSET_SPEED_NOTE = "Quality on the {clips} clips of `{clipset}`. Speed timed: {speed}.\n"
 
 
 def weighting_table(quality: Quality, families: list[Family], labels: dict[str, str]) -> str:
@@ -1715,17 +1731,19 @@ def render(args: argparse.Namespace) -> None:
         stem.with_name(stem.name + "-hardware.csv").write_text(hardware_csv(hardware, speeds))
     meta = json.loads(Path(args.meta).read_text()) if args.meta else {}
     stamp = updated_line(meta, args.date or datetime.date.today().isoformat())
-    subtitle = args.subtitle or (f"quality: {len(clips)} clips of {Path(args.clipset).stem}; "
-                                 "speed: the main chart's timing clips" if args.clipset else "")
-    speed_note = ([CLIPSET_SPEED_NOTE.format(clips=len(clips), clipset=Path(args.clipset).stem)]
-                  if args.clipset else [])
+    timing = json.loads(Path(args.timing).read_text()) if args.timing else {}
+    subtitle = args.subtitle or (f"quality: {len(clips)} clips of {Path(args.clipset).stem}"
+                                 if args.clipset else "")
+    speed_note = ([CLIPSET_SPEED_NOTE.format(clips=len(clips), clipset=Path(args.clipset).stem,
+                                             speed=speed_text(timing))]
+                  if args.clipset else [f"Speed timed: {speed_text(timing)}.\n"] if timing else [])
     zero_note = ([f"**Zero line: {zero_label}** (the default-tuned x264 medium is a row of its "
                   "own). The low rungs are the default chart's, so the points are the same.\n"]
                  if zero != ANCHOR else [])
     page = [f"# {args.title}\n", f"<sub>{stamp}</sub>\n", *zero_note, *speed_note,
             f"![bitrate vs speed]({stem.name}.svg)\n",
             f"**{buffer_note.HEADING}.** {buffer_note.statement()}\n",
-            *([f"The same on x86 (one Ryzen 9 5950X core):\n\n"
+            *([f"The same on x86 ({x86_platform(x86_timing).core}):\n\n"
                f"![bitrate vs x86 speed]({stem.name}{X86.suffix}.svg)\n"] if x86 else []),
             markdown_table(points, front, x86), coverage_note(quality),
             weighting_table(quality, families, dict(OURS + REFERENCES)),
@@ -1739,13 +1757,12 @@ def render(args: argparse.Namespace) -> None:
             "encoders and against each other, on the same points (no anchor in between; "
             "ours vs ours drops the rungs either arm overshot, as on the board).\n", pairs_table(pairs)]
     if meta:
-        timing = json.loads(Path(args.timing).read_text()) if args.timing else {}
         page.append(METHODOLOGY.format(
             clips=len(clips), classes=len({c.content_class for c in clips}),
             frames=args.frames, min_scored=MIN_SCORED_FRACTION,
             low=" / ".join(map(str, LOW_LADDER_KBPS)),
             tuned_summary=tuned_summary(twins, gains),
-            platform=timing.get("platform", "n/a"), rung=timing.get("rung_kbps", "n/a"),
+            platform=timing.get("platform", "n/a"), speed=speed_text(timing),
             x86_note=(X86_NOTE.format(stem=stem.name, rounds=X86_ROUNDS)
                       + meta.get("x86_timing_note", "")) if x86 else "",
             **meta))
@@ -1757,7 +1774,8 @@ def render(args: argparse.Namespace) -> None:
         x86_stem = stem.with_name(stem.name + X86.suffix)
         x86_front = pareto(x86)
         x86_stem.with_suffix(".csv").write_text(csv_text(x86, x86_front, X86))
-        x86_stem.with_suffix(".svg").write_text(svg_chart(x86, x86_front, subtitle, X86,
+        x86_stem.with_suffix(".svg").write_text(svg_chart(x86, x86_front, subtitle,
+                                                          x86_platform(x86_timing),
                                                           stamp, hardware=hardware,
                                                           hardware_footnote=hardware_note(speeds),
                                                           anchor_label=zero_label))

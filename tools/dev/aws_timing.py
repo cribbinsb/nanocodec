@@ -15,8 +15,9 @@ Uploaded (one tar stream, a few hundred MB): our chart timing build (the x86
 release build, chart_refresh's `nanocodec-timed-release`, of the build the chart's
 build record names), the reference encoders the points name (from
 ~/nanocodec-data/anchors/x86_64/bin), anchor_chart_timing.py, the chart's
-timing plan, and the three timing clips cut to the chart length (150 frames)
-and zstd-compressed (cached under WORK_DIR/cache). The plan gains one derived
+timing plan (CBR: a subset of the chart's own quality encodes, nceval.chart_timing),
+and its timing clips cut to the plan's frames (decoded where stored encoded) and
+zstd-compressed (cached under WORK_DIR/cache). The plan gains one derived
 point on x86, `svtav1-m13@asm-avx2` (M13 with `--asm avx2`): against M13's
 default (`--asm max`, AVX-512 where the CPU has it) it is the speed of SVT's
 AVX-512 paths.
@@ -138,33 +139,15 @@ def chart_points() -> list[str]:
     return [*from_builds, *DEFAULT_REFERENCES]
 
 
-#: Each timed point again in CBR at the plan's rung (`--cbr-variants`), as `<point>@cbr`:
-#: the chart times fixed QP; this measures what real-use CBR (rate control, re-codes)
-#: costs on top. Our points take the harness's CBR arguments, x264 its ABR + VBV.
-CBR_VARIANT_SUFFIX = "@cbr"
 #: Each of our points run by an earlier build (`--baseline-binary`), as `<point>@base`,
 #: paired with the point in the same rounds on the same core: a before/after speed
 #: comparison of two builds. Only the variants are timed (the point is their partner).
 BASELINE_SUFFIX = "@base"
 BASELINE_BINARY = "nanocodec-base"
-CBR_BUFFER_MS = 1000
-
-
-def cbr_argv(argv: list[str], kbps: int) -> list[str]:
-    """`argv` with its `--qp N` replaced by the harness's CBR arguments at `kbps`."""
-    at = argv.index("--qp")
-    if "{BIN}/nanocodec" in argv[0]:
-        rate = ["--bitrate", str(kbps), "--buffer-ms", str(CBR_BUFFER_MS)]
-    elif argv[0].endswith("/x264"):
-        rate = ["--bitrate", str(kbps), "--vbv-maxrate", str(kbps), "--vbv-bufsize",
-                str(round(kbps * CBR_BUFFER_MS / 1000))]
-    else:
-        raise ValueError(f"no CBR form for {argv[0]}")
-    return [*argv[:at], *rate, *argv[at + 2:]]
 
 
 def cloud_plan(points: list[str], arch: str, plan_file: Path, isa_variants: bool,
-               cbr_variants: bool = False, baseline: bool = False) -> dict:
+               baseline: bool = False) -> dict:
     """The plan's entries for `points` (and both anchors), plus the AVX2-only M13 and,
     with `isa_variants`, each of our points again on our AVX2 tier (ISA_VARIANT); with
     `baseline`, each of our points again on the baseline build (BASELINE_SUFFIX)."""
@@ -186,15 +169,7 @@ def cloud_plan(points: list[str], arch: str, plan_file: Path, isa_variants: bool
                 clip: {**entry, "argv": [f"{{BIN}}/{BASELINE_BINARY}", *entry["argv"][1:]],
                        "pair_with": name}
                 for clip, entry in entries[name].items()}
-    if cbr_variants:
-        for name in [n for n in entries if n.startswith("nanocodec") or n == plan["anchor"]]:
-            entries[f"{name}{CBR_VARIANT_SUFFIX}"] = {
-                clip: {**entry, "argv": cbr_argv(entry["argv"], round(
-                    entry["target_bytes"] * 8 * entry["fps"] / plan["frames"] / 1000)),
-                       "pair_with": name}
-                for clip, entry in entries[name].items()}
-    return {"anchor": plan["anchor"], "rung_kbps": plan["rung_kbps"], "frames": plan["frames"],
-            "points": entries}
+    return {**{k: v for k, v in plan.items() if k != "points"}, "points": entries}
 
 
 def slowest_first(points: list[str]) -> list[str]:
@@ -219,7 +194,7 @@ def chart_binaries(plan: dict) -> dict[str, Path]:
     for name, clips in plan["points"].items():
         if not name.startswith("nanocodec"):
             continue
-        family = name.split(ISA_VARIANT_SUFFIX)[0].split(CBR_VARIANT_SUFFIX)[0]
+        family = name.split(ISA_VARIANT_SUFFIX)[0]
         build = timed_on.get(family, record["families"][family])
         staged[f"nanocodec-{build}"] = BUILDS_ROOT / build / TIMED_BINARY
         for entry in clips.values():
@@ -227,24 +202,26 @@ def chart_binaries(plan: dict) -> dict[str, Path]:
     return staged
 
 
-def clip_archive(clip: str, frame_bytes: int) -> Path:
-    """The clip's first FRAMES frames, zstd-compressed, cached by clip name and length."""
-    from nceval.config import load_paths
-    from nceval.realuse import main_clips
+def clip_archive(clip, frames: int) -> Path:
+    """The clip's measured frames (from its start frame, decoded where it is stored
+    encoded: nceval.clipframes, as its quality points read it), zstd-compressed, cached by
+    clip name, start and length."""
+    from nceval.clipframes import ClipFrames
 
     CLIP_CACHE.mkdir(parents=True, exist_ok=True)
-    archive = CLIP_CACHE / f"{clip}-{act.FRAMES}f.yuv.zst"
+    archive = CLIP_CACHE / f"{clip.name}-s{clip.start_frame}-{frames}f.yuv.zst"
     if not archive.is_file():
-        source = main_clips(load_paths())[clip].yuv
         partial = archive.with_suffix(".partial")
-        with open(source, "rb") as raw:
+        with ClipFrames(clip, frames, CLIP_CACHE) as source, open(source.reader(), "rb") as raw:
             subprocess.run(["zstd", "-q", "-T8", f"-{ZSTD_LEVEL}", "-f", "-o", str(partial)],
-                           input=raw.read(frame_bytes * act.FRAMES), check=True)
+                           stdin=raw, check=True)
         partial.rename(archive)
     return archive
 
 
 def stage(stage_dir: Path, plan: dict, ours: dict[str, Path], tools_dir: Path) -> None:
+    from nceval.chart import chart_clips
+
     (stage_dir / "bin").mkdir(parents=True)
     (stage_dir / "clips").mkdir()
     names = {e["argv"][0].removeprefix("{BIN}/") for p in plan["points"].values()
@@ -252,12 +229,10 @@ def stage(stage_dir: Path, plan: dict, ours: dict[str, Path], tools_dir: Path) -
     for name in names:
         source = ours.get(name, tools_dir / name)
         (stage_dir / "bin" / name).symlink_to(source.resolve())
-    width, height = map(int, plan["points"][plan["anchor"]][act.CLIPS[0]]["argv"][
-        plan["points"][plan["anchor"]][act.CLIPS[0]]["argv"].index("--input-res") + 1]
-        .split("x"))
-    for clip in act.CLIPS:
-        (stage_dir / "clips" / f"{clip}.yuv.zst").symlink_to(
-            clip_archive(clip, width * height * 3 // 2))
+    clips = {c.name: c for c in chart_clips(plan["clipset"])}
+    for name in act.plan_clips(plan):
+        (stage_dir / "clips" / f"{name}.yuv.zst").symlink_to(
+            clip_archive(clips[name], plan["frames"]))
     (stage_dir / "anchor_chart_timing.py").symlink_to(Path(act.__file__).resolve())
     (stage_dir / "plan.json").write_text(json.dumps(plan, indent=1) + "\n")
 
@@ -405,7 +380,7 @@ def perf_command(plan: dict, names: list[str], cpu: int) -> str:
              "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "
              "linux-tools-$(uname -r) > /dev/null"]
     for name in names:
-        for clip in act.CLIPS[:PERF_CLIPS]:
+        for clip in act.plan_clips(plan)[:PERF_CLIPS]:
             label = f"perf-{name.replace('@', '_')}-{clip}"
             argv = [f"bin/{a.removeprefix('{BIN}/')}" if i == 0 else
                     f"clips/{clip}.yuv" if a == "{INPUT}" else
@@ -423,10 +398,15 @@ def geomean(values) -> float:
     return statistics.geometric_mean(list(values))
 
 
-def summarize(out: Path, points: list[str], repeats: int, anchor: str) -> dict:
+def summarize(out: Path, points: list[str], repeats: int, plan: dict) -> dict:
     """Per point and repeat: fps (geometric mean over the clips) and the per-round time
     ratios to x264 medium and M13; beside them, the stored chart's x86 ratios."""
-    local = json.loads(LOCAL_TIMING_FILE.read_text())["points"]
+    stored_record = json.loads(LOCAL_TIMING_FILE.read_text())
+    # a stored record of other clips or another rate mode is no comparison
+    comparable = (stored_record.get("rate_mode") == plan["rate_mode"]
+                  and stored_record.get("clips") == plan["clips"])
+    local = stored_record["points"] if comparable else {}
+    anchor = plan["anchor"]
     summary = {}
     for name in points:
         row: dict = {}
@@ -449,7 +429,8 @@ def summarize(out: Path, points: list[str], repeats: int, anchor: str) -> dict:
         stored = local.get(name)
         if stored:
             row["local"] = {"ratio_x264_medium": geomean(
-                stored["ms_per_frame"][c] / local[anchor]["ms_per_frame"][c] for c in act.CLIPS)}
+                stored["ms_per_frame"][c] / local[anchor]["ms_per_frame"][c]
+                for c in act.plan_clips(plan))}
             if "same_session_time_ratio" in stored:
                 row["local"]["ratio_m13"] = geomean(
                     stored["same_session_time_ratio"][act.SECOND_ANCHOR].values())
@@ -497,7 +478,7 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--expect-version", help="our binary's `--version` line (default: "
                         "run it here; needed for a binary of another architecture)")
     parser.add_argument("--plan", type=Path, default=PLAN_FILE,
-                        help="timing plan (anchor_chart_timing.py scan; default: the chart's)")
+                        help="timing plan (anchor_chart_timing.py plan; default: the chart's)")
     parser.add_argument("--isa-variants", action="store_true",
                         help=f"also time each of our points with {ISA_VARIANT_ENV}")
     parser.add_argument("--checkasm", type=Path,
@@ -505,8 +486,6 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--baseline-binary", type=Path,
                         help="an earlier build of ours (with --binary): each of our points "
                         "is timed against it in the same rounds on the same core")
-    parser.add_argument("--cbr-variants", action="store_true",
-                        help="each of our points (and the anchor) again in CBR at the rung")
     parser.add_argument("--perf", help="comma-separated plan points to profile with perf")
     parser.add_argument("--purpose", default="x86-timing", help="the session's Purpose tag")
     parser.add_argument("--budget", type=float, default=5.0, help="session budget, USD")
@@ -524,15 +503,11 @@ def main(argv: list[str]) -> None:
     if args.baseline_binary and not args.binary:
         raise SystemExit("--baseline-binary compares with --binary: give both")
     points = args.points.split(",") if args.points else chart_points()
-    plan = cloud_plan(points, arch, args.plan, args.isa_variants, args.cbr_variants,
-                      bool(args.baseline_binary))
+    plan = cloud_plan(points, arch, args.plan, args.isa_variants, bool(args.baseline_binary))
     if arch == "amd64":
         points = [*points, AVX2_VARIANT]
     if args.isa_variants:
         points += [f"{p}{ISA_VARIANT_SUFFIX}" for p in points if p.startswith("nanocodec")]
-    if args.cbr_variants:
-        points += [f"{p}{CBR_VARIANT_SUFFIX}" for p in points
-                   if p.startswith("nanocodec") or p == plan["anchor"]]
     if args.baseline_binary:  # the variants' partners are the points themselves
         points = [f"{p}{BASELINE_SUFFIX}" if p.startswith("nanocodec") else p
                   for p in points]
@@ -590,7 +565,7 @@ def main(argv: list[str]) -> None:
         say(f"session wall time {(time.monotonic() - started) / 60:.1f} min")
     finally:
         unstage(stage_dir)
-    summary = summarize(out, points, args.repeats, plan["anchor"])
+    summary = summarize(out, points, args.repeats, plan)
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     print_summary(summary, args.repeats)
     say(f"results in {out}")

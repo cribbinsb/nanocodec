@@ -34,6 +34,19 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 
 ## 2. Hard safety rules
 
+- **Speed and quality are measured on the same encodes (owner, 2026-11-23, hard rule):
+  "NEVER must we combine measurements of completely different things like this; it's
+  absolutely forbidden from now on."** Any chart, table or decision that puts a speed
+  beside a quality times exactly the encodes it scores: the same rate mode and buffer,
+  clips, frames, key structure and build type (a subset of them for cost, never another
+  mode). A CBR chart times CBR, every encoder in its own CBR form; a fixed-QP chart may
+  time fixed QP. Until 2026-11-23 every CBR chart was timed at fixed QP on three training
+  clips (all encoders, references included): those speeds are fixed-QP speeds. The CBR
+  charts' one definition is `eval/nceval/chart_timing.py` (the timing jobs are the
+  quality job list's own, filtered); `eval/tests/test_chart_timing.py` fails on any
+  difference in rate mode, buffer, clips, frames or key structure, and on a stored plan
+  that is not the chart's CBR encodes.
+
 - **Waiting for a job (hard rule): never loop on `pgrep -f PATTERN`.** The
   waiting shell's own command line contains PATTERN, so the loop matches itself
   and every other such loop, and never ends: on 2026-11-13 there were 37 of
@@ -606,12 +619,12 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
      PC's point cache under the identities a local measure gives them: 440
      points agreed with a local run, 2026-11-21, frame sizes identical, scores
      at noise level); after the PGO builds `chart_refresh.py COMMIT --families
-     all --pgo`, which finds them cached, scans the timing quantizers on the
+     all --pgo`, which finds them cached, plans the timing commands on the
      build box and re-times on c8a and the Jetson (`--pgo` times
      `nanocodec-timed-pgo` / `nanocodec-pgo` in the commit's build
      directories, placed by stage 2, and never builds them). `release.py
      --local-charts` runs 0.5.0's local commands instead (the zero lines by
-     `nceval.chart measure`, the refresh's measure and scan on this PC);
+     `nceval.chart measure`, the refresh's measure and plan on this PC);
    - **each clip-set chart:** every results-site chart view on a clip set of
      its own (`nceval.site.CHART_VIEWS`, published or not: held-out fresh, all
      held-out, VC-1K), so a new view cannot be missed; sets that share clips
@@ -1491,7 +1504,8 @@ how much quality/cpu to put into the key ... at a minimum we must consider at le
   chart's timing.
 - **Not yet on the basis:** the tuner's callgrind CPU (`tune.instruction_cost`) prices a
   periodic key by the first frame, at fixed QP; the history chart's main view stays 150 f
-  with one key (no periodic key), its timing at fixed QP while its quality is CBR.
+  with one key (no periodic key), its stored frames timed at fixed QP while their
+  quality is CBR (being re-timed with nceval.chart_timing, 2026-11-23).
 
 ### Preset roles
 

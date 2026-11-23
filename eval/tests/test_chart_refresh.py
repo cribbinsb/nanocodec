@@ -13,13 +13,18 @@ chart_refresh = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(chart_refresh)
 
 
+#: The timing clips' CBR targets in these records.
+KBPS = {"a": 300, "b": 600}
+
+
 def timing_record(tmp_path, point, point_ms, anchor_ms, time_ratio=None):
     """A timing file as `time` (Jetson) writes it, or with `time_ratio` (per clip,
     per anchor) as `time-host` (x86) writes it."""
     path = tmp_path / f"t-{point}.json"
-    path.write_text(json.dumps({"point": point, "anchor": "x264-medium", "clips": {
+    path.write_text(json.dumps({"point": point, "anchor": "x264-medium", "rate_mode": "cbr",
+                                "frames": 150, "clips": {
         clip: {"ms_per_frame": {"point": point_ms[clip], "anchor": anchor_ms[clip]},
-               "budget_fraction": 1.0,
+               "kbps": KBPS[clip], "rate_fraction": 1.0,
                **({"time_ratio": time_ratio[clip]} if time_ratio else {})}
         for clip in point_ms}}))
     return path
@@ -28,7 +33,8 @@ def timing_record(tmp_path, point, point_ms, anchor_ms, time_ratio=None):
 @pytest.fixture
 def stored(tmp_path):
     path = tmp_path / "timing.json"
-    path.write_text(json.dumps({"anchor": "x264-medium", "points": {
+    path.write_text(json.dumps({"anchor": "x264-medium", "rate_mode": "cbr", "frames": 150,
+                                "clips": KBPS, "points": {
         "x264-medium": {"ms_per_frame": {"a": 20.0, "b": 40.0}},
         "x265-medium": {"ms_per_frame": {"a": 80.0, "b": 90.0}},
         "nanocodec-h264": {"ms_per_frame": {"a": 1.0, "b": 1.0}}}}))

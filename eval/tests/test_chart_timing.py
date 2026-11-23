@@ -1,0 +1,125 @@
+"""nceval.chart_timing: a CBR chart's timing commands are its own quality commands.
+
+Owner rule (2026-11-23): never combine measurements of different things. A chart's
+speed axis times a subset of exactly the encodes its quality axis scores: the same rate
+mode and buffer, clips, frames and key structure. These tests fail on any difference,
+for every encoder kind the charts carry, and on the stored timing plan.
+"""
+import json
+from pathlib import Path
+
+import pytest
+
+from nceval import chart_timing
+from nceval.cbr import BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Codec, Family
+from nceval.clips import Clip
+from nceval.config import load_paths
+from nceval.gatepolicy import EVALUATION_GATE
+from nceval.realuse import DEFAULT_FRAMES, Runner
+
+PLAN = Path(__file__).resolve().parents[2] / "docs/results/bd-vs-speed-plan.json"
+#: One family of every encoder kind a CBR chart carries.
+FAMILIES = (
+    Family("x264-medium", Codec.H264, Path("/t/x264"), kind="x264", preset="medium"),
+    Family("nanocodec-av1@fast", Codec.AV1, Path("/t/nanocodec"),
+           ("--param", "a.b=1"), own=True, cqp=False),
+    Family("svtav1-m13", Codec.AV1, Path("/t/SvtAv1EncApp"), kind="svt", preset="13"),
+    Family("openh264-baseline", Codec.H264, Path("/t/openh264-harness"), kind="openh264"),
+    Family("x265-medium", Codec.HEVC, Path("/t/x265"), kind="x265", preset="medium"),
+    Family("libvpx-vp9-cpu7", Codec.VP9, Path("/t/vpxenc"), kind="vpx", preset="7"),
+    Family("libaom-av1-cpu8", Codec.AV1, Path("/t/aomenc"), kind="aom", preset="8"),
+)
+#: Command-line forms of a fixed quantizer, in any of those encoders.
+FIXED_QP_FORMS = ("--qp", "--end-usage=q", "--cq-level", "--min-q=", "--max-q=")
+
+
+def clip(tmp_path, name, content_class, width=1280, height=720, fps=30.0):
+    yuv = tmp_path / f"{name}.yuv"
+    yuv.write_bytes(b"")
+    return Clip(name=name, yuv=yuv, width=width, height=height, fps=fps, frames=300,
+                source_kbps=20000.0, content_class=content_class, split="val")
+
+
+@pytest.fixture
+def clips(tmp_path):
+    return [clip(tmp_path, "static_a", "static"), clip(tmp_path, "lowlight_b", "lowlight"),
+            clip(tmp_path, "lowlight_a", "lowlight", fps=24.0),
+            clip(tmp_path, "crowd_a", "crowd", width=1884), clip(tmp_path, "bodycam_a", "bodycam")]
+
+
+@pytest.fixture
+def runner(tmp_path, monkeypatch):
+    monkeypatch.setenv("NC_WORK", str(tmp_path / "work"))
+    # the stand-in tools do not exist: their content identifies no command
+    monkeypatch.setattr(Bench, "tool_hash", lambda self, family: "tool")
+    return Runner(load_paths(), EVALUATION_GATE, workers=1, over_budget=True)
+
+
+def quality_commands(runner, clips):
+    """{(family, clip, kbps): quality encode command} as the chart's measure lists them."""
+    return {(p.family.name, p.clip.name, p.kbps): bench.command(p, Path("{OUTPUT}"), None)
+            for bench, p in chart_timing.quality_jobs(runner, list(FAMILIES), clips)}
+
+
+def test_every_timing_command_is_one_of_the_charts_quality_commands(runner, clips):
+    quality = quality_commands(runner, clips)
+    jobs = chart_timing.timing_jobs(runner, list(FAMILIES), clips)
+    assert len(jobs) == len(FAMILIES) * len(chart_timing.TIMING_SLOTS)
+    for bench, point in jobs:
+        entry = chart_timing.plan_entry(bench, point)
+        command = quality[(point.family.name, point.clip.name, point.kbps)]
+        assert entry["argv"] == chart_timing.placeholder_argv(command, point.clip)
+
+
+def test_timing_is_cbr_on_the_charts_frames_and_key_structure(runner, clips):
+    for bench, point in chart_timing.timing_jobs(runner, list(FAMILIES), clips):
+        entry = chart_timing.plan_entry(bench, point)
+        assert point.qp is None and point.kbps
+        assert (entry["frames"], entry["intra_period"], entry["layers"]) == (
+            DEFAULT_FRAMES, DEFAULT_INTRA_PERIOD, 1)
+        assert not any(a.startswith(FIXED_QP_FORMS) for a in entry["argv"])
+        assert any(a.endswith(str(DEFAULT_FRAMES)) for a in entry["argv"]), entry["argv"]
+
+
+def test_our_timing_carries_the_quality_buffer(runner, clips):
+    ours = [(b, p) for b, p in chart_timing.timing_jobs(runner, list(FAMILIES), clips)
+            if p.family.own]
+    for bench, point in ours:
+        argv = chart_timing.plan_entry(bench, point)["argv"]
+        assert argv[argv.index("--buffer-ms") + 1] == str(BUFFER_MS)
+        assert argv[argv.index("--bitrate") + 1] == str(point.kbps)
+
+
+def test_timing_clips_are_the_charts_own_clips_one_per_slot(clips):
+    rungs = chart_timing.timing_rungs(clips)
+    assert rungs == {"lowlight_a": 300, "crowd_a": 600, "bodycam_a": 1200}
+
+
+def test_a_chart_without_a_slots_class_refuses(clips):
+    with pytest.raises(ValueError, match="bodycam"):
+        chart_timing.timing_rungs([c for c in clips if c.content_class != "bodycam"])
+
+
+def test_the_stored_plan_is_cbr_on_the_charts_clips():
+    """The checked-in plan (anchor_chart_timing.py plan): CBR, the chart's frames and key
+    interval, each entry at its clip's timed rung, and its clips the chart's own."""
+    plan = json.loads(PLAN.read_text())
+    assert plan["rate_mode"] == "cbr" and plan["frames"] == DEFAULT_FRAMES
+    for name, entries in plan["points"].items():
+        assert set(entries) == set(plan["clips"]), name
+        for clip_name, entry in entries.items():
+            argv = entry["argv"]
+            assert entry["kbps"] == plan["clips"][clip_name], (name, clip_name)
+            assert (entry["frames"], entry["intra_period"], entry["layers"]) == (
+                DEFAULT_FRAMES, DEFAULT_INTRA_PERIOD, 1), (name, clip_name)
+            assert not any(a.startswith(FIXED_QP_FORMS) for a in argv), (name, argv)
+            assert any(str(entry["kbps"]) in a for a in argv), (name, argv)
+            assert str(DEFAULT_INTRA_PERIOD) in " ".join(argv), (name, argv)
+    try:
+        from nceval.chart import chart_clips
+        chart = chart_clips(plan["clipset"])
+    except (FileNotFoundError, OSError):
+        pytest.skip("the chart's clip set is not on this machine")
+    rungs = chart_timing.timing_rungs(chart)
+    assert plan["clips"] == {c.name: chart_timing.timing_kbps(c, rungs[c.name])
+                             for c in chart if c.name in rungs}

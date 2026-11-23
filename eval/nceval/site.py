@@ -370,14 +370,15 @@ def cbr_command(family: str) -> str | None:
 
 
 def timing_commands(plan: dict) -> dict[str, dict]:
-    """The fixed-QP timing command of each family on the plan's first clip."""
+    """The timing command of each family on the plan's first clip (its own CBR quality
+    encode at that clip's timed rung, nceval.chart_timing)."""
     out = {}
     for family, clips in plan["points"].items():
         clip = sorted(clips)[0]
         argv = [Path(a.replace("{BIN}/", "")).name if a.startswith("{BIN}") else a
                 for a in clips[clip]["argv"]]
         argv = [{"{INPUT}": "input.yuv", "{OUTPUT}": str(EXAMPLE_OUTPUT)}.get(a, a) for a in argv]
-        out[family] = {"clip": clip, "qp": clips[clip]["qp"], "command": " ".join(argv)}
+        out[family] = {"clip": clip, "kbps": clips[clip]["kbps"], "command": " ".join(argv)}
     return out
 
 
@@ -815,7 +816,7 @@ def chart_data() -> dict:
         "buffer_ms": BUFFER_MS, "frames": DEFAULT_FRAMES,
         "example": {"kbps": EXAMPLE_KBPS, "width": EXAMPLE_CLIP.width,
                     "height": EXAMPLE_CLIP.height, "fps": EXAMPLE_CLIP.fps},
-        "timing_rung_kbps": plan["rung_kbps"], "timing_frames": plan["frames"],
+        "timing_clips_kbps": plan["clips"], "timing_frames": plan["frames"],
         "other_tools": other_tool_versions(),
     }
 

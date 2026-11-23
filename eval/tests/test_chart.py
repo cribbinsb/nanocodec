@@ -101,9 +101,17 @@ def test_x86_outputs_name_their_platform():
         "clips,fps_x86")
     table = chart.markdown_table(points, chart.pareto(points), x86)
     assert "fps (x86, 1 core)" in table and "| 120.0 | 12.00× |" in table
-    svg = chart.svg_chart(x86, chart.pareto(x86), "test", chart.X86)
-    assert "single-threaded encode speed: one x86-64 core (AMD Ryzen 9 5950X)<" in svg
+    platform = chart.x86_platform({"platform": "AMD EPYC 9R45 (SIMD: avx2), one thread"})
+    svg = chart.svg_chart(x86, chart.pareto(x86), "test", platform)
+    assert "single-threaded encode speed: one x86-64 core (AMD EPYC 9R45)<" in svg
     assert "core (NVIDIA Jetson Orin Nano)<" in chart.svg_chart(points, chart.pareto(points), "t")
+
+
+def test_speed_text_says_what_was_timed():
+    cbr = chart.speed_text({"rate_mode": "cbr", "frames": 150, "clips": {"a": 300, "b": 600}})
+    assert "real-time CBR" in cbr and "a at 300 kbps" in cbr
+    old = chart.speed_text({"rung_kbps": 600, "clips": ["a"]})
+    assert "fixed-QP" in old and "before 2026-11-23" in old
 
 
 def test_pairs_table_marks_partial_pairs():

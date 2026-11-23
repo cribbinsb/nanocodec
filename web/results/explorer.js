@@ -125,7 +125,7 @@ function detail(data, view, family) {
       el('code', { class: 'command' }, p.cbr_command));
   }
   if (p.timing) {
-    commands.push(el('p', { class: 'note' }, `Timing command (fixed QP chosen for about ${data.timing_rung_kbps} kbps, shown on ${p.timing.clip})${p.timing_is_twin ? ', the default-tuned twin: this variant is not timed itself' : ''}:`),
+    commands.push(el('p', { class: 'note' }, `Timing command (the same CBR encode as a quality point: ${p.timing.kbps} kbps on ${p.timing.clip})${p.timing_is_twin ? ', the default-tuned twin: this variant is not timed itself' : ''}:`),
       el('code', { class: 'command' }, p.timing.command));
   }
   return el('section', { class: 'detail', 'aria-live': 'polite' },

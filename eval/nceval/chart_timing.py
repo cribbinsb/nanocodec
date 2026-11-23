@@ -1,0 +1,96 @@
+"""The CBR charts' timing commands: a subset of the very encodes their quality points run.
+
+A chart's speed axis must time what its quality axis scores. Its quality points are
+real-time CBR on the real-use ladder (`Runner.points`: every family, every chart clip,
+every rung, DEFAULT_FRAMES frames, one key frame); its timing re-runs some of those
+same encodes, one rung per timing clip (`TIMING_SLOTS`), every encoder (ours and every
+reference) in its own CBR mode, so rate control (per-frame and in-frame quantizer
+choice, key boost and caps, holds, re-codes, adaptive structure) is part of the time.
+Until 2026-11-23 the timing ran each encoder at a fixed quantizer matched to the
+600 kbps rung's bytes (anchor_chart_timing.py `scan`): a different encoder mode from
+the one the chart scores, so frames timed before then are fixed-QP speeds.
+
+The timing commands are built here and only here, by the quality path's own job list
+(`Runner.points`) and command (`Bench.command`), so the two cannot diverge;
+tests/test_chart_timing.py checks the stored plan against them.
+
+    timing_jobs(runner, families, clips) -> the (bench, point) jobs timed, a subset of
+                                            quality_jobs(runner, families, clips)
+    plan_entry(bench, point)        -> one plan entry: the command with {BIN}/{INPUT}/
+                                       {OUTPUT} placeholders (tools/dev/anchor_chart_timing.py)
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from .cbr import Bench, Family, Point, clip_targets
+from .clips import Clip
+from .realuse import DEFAULT_FRAMES, Runner
+
+#: The timing slots: per content class, the rung it is timed at (720p30 kbps of the
+#: real-use ladder, pixel-rate scaled like every chart point). Each slot takes the first
+#: clip of its class (by name) in the chart's own quality clips whose ladder has that rung
+#: (`timing_clips`): three classes the earlier timing set covered (low light, crowd,
+#: bodycam), the rungs spread over the ladder (its cheapest rung, 150, is not timed: three
+#: encodes per point keep a release's timing session inside its lifetime,
+#: aws_timing.REPEAT_TIMEOUT_MINUTES). On the main chart: lowlight_bdd_00ce95b0,
+#: crowd_mot20_06, handheld_mot17_10.
+TIMING_SLOTS: tuple[tuple[str, int], ...] = (("lowlight", 300), ("crowd", 600), ("bodycam", 1200))
+#: The plan's placeholders for the encoder's directory, the input clip and the stream.
+BIN, INPUT, OUTPUT = "{BIN}", "{INPUT}", "{OUTPUT}"
+
+
+def timing_rungs(clips: list[Clip]) -> dict[str, int]:
+    """{clip name: reference rung} of the timing clips among a chart's quality `clips`."""
+    chosen = {}
+    for content_class, rung in TIMING_SLOTS:
+        fits = sorted((c for c in clips if c.content_class == content_class
+                       and c.name not in chosen and clip_targets(c, (rung,))),
+                      key=lambda c: c.name)
+        if not fits:
+            raise ValueError(f"no {content_class} clip with a {rung} kbps rung to time")
+        chosen[fits[0].name] = rung
+    return chosen
+
+
+def timing_kbps(clip: Clip, rung: int) -> int:
+    """The clip's target for reference `rung` (cbr.clip_targets)."""
+    return clip_targets(clip, (rung,))[0]
+
+
+def quality_jobs(runner: Runner, families: list[Family], clips: list[Clip]
+                 ) -> list[tuple[Bench, Point]]:
+    """The chart's quality encodes on the real-use ladder, as nceval.chart measure
+    lists them."""
+    return runner.points(families, clips, DEFAULT_FRAMES, None)
+
+
+def timing_jobs(runner: Runner, families: list[Family], clips: list[Clip]
+                ) -> list[tuple[Bench, Point]]:
+    """The timed encodes of a chart on quality `clips`: of its quality jobs on the timing
+    clips, each clip's timed rung."""
+    rungs = timing_rungs(clips)
+    timed_clips = [c for c in clips if c.name in rungs]
+    jobs = [(bench, point) for bench, point in quality_jobs(runner, families, timed_clips)
+            if point.kbps == timing_kbps(point.clip, rungs[point.clip.name])]
+    timed = {(p.family.name, p.clip.name) for _, p in jobs}
+    absent = [(f.name, c) for f in families for c in rungs if (f.name, c) not in timed]
+    if absent:
+        raise ValueError(f"timed rungs missing from the quality ladder: {absent}")
+    return jobs
+
+
+def placeholder_argv(command: list[str], clip: Clip) -> list[str]:
+    """`command` with the tool's directory, the clip and the stream as placeholders."""
+    head = f"{BIN}/{Path(command[0]).name}"
+    return [head, *(INPUT if a == str(clip.yuv) else a for a in command[1:])]
+
+
+def plan_entry(bench: Bench, point: Point) -> dict:
+    """One timing plan entry: the quality encode's own command (`Bench.command`, without
+    the reconstruction and logs only scoring needs), its rate and length."""
+    command = bench.command(point, Path(OUTPUT), None)
+    return {"argv": placeholder_argv(command, point.clip), "kbps": point.kbps,
+            "frames": bench.frames, "intra_period": bench.intra, "layers": bench.layers,
+            "fps": point.clip.fps}
