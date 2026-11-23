@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "dev"))
 import aws_cpu_ab  # noqa: E402
 import cpu_ab_box  # noqa: E402
+import cpu_ab_shard  # noqa: E402
 import jperf  # noqa: E402
 
 WIDTH, HEIGHT = 16, 8
@@ -116,10 +117,10 @@ def test_one_box_runs_readiness_the_pipe_cleaner_and_the_rounds(data, tmp_path):
     sessions = []
     out = tmp_path / "out" / "graviton2-1"
     # vCPU 0 here: the build machines' CPU 1 may be offline
-    target = dataclasses.replace(aws_cpu_ab.TARGETS["graviton2"], timed_cpu=0)
-    aws_cpu_ab.run_shard(stage, target, out, 3, False, "test",
-                         lambda spec: sessions.append(LocalSession(spec, tmp_path / "box"))
-                         or sessions[-1])
+    target = dataclasses.replace(cpu_ab_shard.TARGETS["graviton2"], timed_cpu=0)
+    cpu_ab_shard.run_shard(stage, target, out, 3, False, "test",
+                           lambda spec: sessions.append(LocalSession(spec, tmp_path / "box"))
+                           or sessions[-1])
     session = sessions[0]
     assert session.spec.instance_type == "c6g.large" and session.commands[-1] == "terminated"
     assert "--limit 1" in session.commands[1] and "--rounds 3" in session.commands[2]

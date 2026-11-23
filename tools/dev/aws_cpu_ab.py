@@ -67,7 +67,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
-from aws_session import Session, SessionSpec, say  # noqa: E402
+from aws_session import say  # noqa: E402
+from cpu_ab_shard import TARGETS, box_command, prepare_command  # noqa: E402
 from nceval import decision_cpu, key_shares, retention  # noqa: E402
 from nceval.clipframes import ClipFrames  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
@@ -79,37 +80,11 @@ BUILD_CACHE = WORK / "builds"
 CLIP_CACHE = WORK / "clips"
 CLIPSET = DATA / "clips/quick.json"
 NC_REMOTE = DATA / "bin/nc-remote"
-REMOTE_DIR = "cpuab"
 BOX_FILES = ("cpu_ab_box.py", "jperf.py")
+SHARD_SCRIPT = Path(__file__).resolve().parent / "cpu_ab_shard.py"
 COMMIT_MARKER = "COMMIT"
 
 
-@dataclass(frozen=True)
-class Target:
-    """One CPU target: the instance that has it, alone on a physical core."""
-    instance_type: str
-    region: str
-    ami_arch: str  # aws_session's AMI architecture
-    machine: str  # what the binaries must be built for (uname -m)
-    cpu: str
-    #: The timed CPU: vCPU 1 (vCPU 0 keeps the system). On Graviton and AMD .large every
-    #: vCPU is a physical core; on Intel .large the two vCPUs are one core's SMT threads.
-    timed_cpu: int = 1
-
-
-TARGETS = {
-    "graviton2": Target("c6g.large", "eu-west-1", "arm64", "aarch64", "Graviton2, Neoverse N1"),
-    "graviton3": Target("c7g.large", "eu-west-1", "arm64", "aarch64", "Graviton3, Neoverse V1"),
-    "graviton4": Target("c8g.large", "eu-west-1", "arm64", "aarch64", "Graviton4, Neoverse V2"),
-    "zen5": Target("c8a.large", "eu-west-1", "amd64", "x86_64", "EPYC Turin, Zen 5"),
-    "intel": Target("c7i.large", "eu-west-1", "amd64", "x86_64",
-                    "Xeon Sapphire Rapids (one core, its SMT sibling runs the system)"),
-}
-#: Every decision measures the whole CPU target set (owner, 2026-11-21: no material
-#: regression on any target): Zen 5 for x86 and the two lowest-noise Arm cores
-#: (docs/results/cpu-targets-2026-11-21.md). It was the Arm pair alone until 2026-11-22,
-#: when two landings quoted Graviton-only CPU and Zen 5 disagreed by up to 1 point.
-#: Builds given as binaries serve one architecture: pass commits, or --targets.
 DEFAULT_TARGETS = ("zen5", "graviton3", "graviton4")
 DEFAULT_CLIPS = ("crowd_mot17_09", "bodycam_airport", "pan_jaad_0117", "lowlight_pp22_004")
 DEFAULT_FRAMES = 150
@@ -138,13 +113,6 @@ BUILD_DIRS = 4
 PROGRESS_SECONDS = 60
 #: A shard's wall limit: its box's lifetime, plus a wait for spot quota and the download.
 SHARD_WALL_MINUTES = 75 + 20
-#: Per box: budget cap and hard lifetime (a .large is a few cents an hour).
-BOX_BUDGET_USD = 1.0
-BOX_LIFETIME_MINUTES = 75
-PREPARE_MINUTES = 8
-#: The full run's limit: this many times the pipe-cleaner's estimate, plus a margin.
-RUN_TIMEOUT_FACTOR = 2.5
-RUN_TIMEOUT_MARGIN_MINUTES = 10
 SHARD_ATTEMPTS = 2
 #: Two-sided 95 % Student t quantiles by degrees of freedom (larger: the normal's).
 T975 = {1: 12.71, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306,
@@ -626,72 +594,17 @@ def stage(stage_dir: Path, jobs: list[dict], binaries: dict[str, Path],
         (stage_dir / name).symlink_to(Path(__file__).resolve().parent / name)
 
 
-# --- one box ---------------------------------------------------------------------------
-
-def prepare_command(cpu: int) -> str:
-    """Readiness: clips unpacked and read once (page cache), counters allowed, every
-    binary runs, the CPU and the counted events recorded."""
-    return (f"set -o pipefail; cd ~/{REMOTE_DIR} && for c in clips/*.zst; do zstd -d -q --rm \"$c\"; done && "
-            # counters for a user process (a box without sudo just counts nothing)
-            "{ sudo -n sysctl -q kernel.perf_event_paranoid=1 || true; } && "
-            "for b in bin/*/nanocodec; do echo \"$b $($b --version)\"; done | tee out/versions.txt && "
-            "lscpu > out/lscpu.txt && grep -m1 'Model name' out/lscpu.txt && "
-            "cat clips/* > /dev/null && "
-            f"python3 cpu_ab_box.py --plan plan.json --probe out/events.json --core {cpu}")
-
-
-def box_command(cpu: int, rounds: int, out: str, limit: int | None = None) -> str:
-    return (f"cd ~/{REMOTE_DIR} && python3 cpu_ab_box.py --plan plan.json --out {out} "
-            f"--events out/events.json --core {cpu} --rounds {rounds}" + (f" --limit {limit}" if limit else ""))
-
-
-def run_timeout_minutes(pipe_runs: Path, jobs: int, rounds: int) -> float:
-    """The full run's limit from the pipe-cleaner (one round of the first job)."""
-    seconds = sum(json.loads(line)["wall_s"] for line in pipe_runs.read_text().splitlines())
-    return RUN_TIMEOUT_FACTOR * seconds * jobs * rounds / 60 + RUN_TIMEOUT_MARGIN_MINUTES
-
-
-def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand: bool,
-              purpose: str, session_for=Session) -> None:
-    """One box: upload, readiness, pipe-cleaner, the rounds, results back."""
-    jobs = len(json.loads((stage_dir / "plan.json").read_text())["jobs"])
-    spec = SessionSpec(region=target.region, instance_type=target.instance_type,
-                       arch=target.ami_arch, purpose=purpose, on_demand=on_demand,
-                       lifetime_minutes=BOX_LIFETIME_MINUTES, budget_usd=BOX_BUDGET_USD,
-                       root_gb=16)
-    remote_out = f"~/{REMOTE_DIR}/out"
-    started = time.monotonic()
-    with session_for(spec) as session:
-        session.upload(stage_dir, f"~/{REMOTE_DIR}")
-        try:
-            session.run_detached(prepare_command(target.timed_cpu), f"{remote_out}/prepare.log",
-                                 PREPARE_MINUTES)
-            session.run_detached(box_command(target.timed_cpu, 1, "out/pipe.jsonl", 1),
-                                 f"{remote_out}/pipe.log", PREPARE_MINUTES)
-            session.download(remote_out, out)
-            timeout = min(run_timeout_minutes(out / "pipe.jsonl", jobs, rounds),
-                          BOX_LIFETIME_MINUTES - PREPARE_MINUTES)
-            say(f"{jobs} jobs x {rounds} rounds, limit {timeout:.0f} min")
-            session.run_detached(box_command(target.timed_cpu, rounds, "out/runs.jsonl"),
-                                 f"{remote_out}/runs.log", timeout)
-        finally:
-            session.download(remote_out, out)
-    (out / "session.json").write_text(json.dumps({
-        "instance_type": target.instance_type, "region": target.region,
-        "minutes": round((time.monotonic() - started) / 60, 2), "on_demand": on_demand,
-        "jobs": jobs, "rounds": rounds}) + "\n")
-
-
 def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_demand: bool,
                   purpose: str) -> list[str]:
     """Every shard in its own process (aws_session's signal handling needs a main thread),
-    all at once; a failed shard is retried once on demand. Returns the shards that failed."""
+    all at once, each a light cpu_ab_shard.py (about 24 MB, not this module's ~110 MB with
+    nceval: 13 runs of 9 shards once filled the PC's memory); a failed shard is retried once on demand. Returns the shards that failed."""
     def start(label: str, attempt: int, demand: bool) -> subprocess.Popen:
         target = label.split("-")[0]
         log = (run_dir / f"{label}.attempt{attempt}.log").open("w")
         say(f"{label}: box {TARGETS[target].instance_type} (log {log.name})")
         return subprocess.Popen(
-            [sys.executable, __file__, "shard", "--stage", str(stage_dirs[label]),
+            [sys.executable, str(SHARD_SCRIPT), "--stage", str(stage_dirs[label]),
              "--target", target, "--out", str(run_dir / label), "--rounds", str(rounds),
              "--purpose", purpose] + (["--on-demand"] if demand else []),
             stdout=log, stderr=subprocess.STDOUT)
@@ -907,17 +820,6 @@ def main_ab(args) -> None:
 
 
 def main(argv: list[str]) -> None:
-    if argv[:1] == ["shard"]:  # one box, started by launch_shards
-        p = argparse.ArgumentParser()
-        p.add_argument("--stage", type=Path, required=True)
-        p.add_argument("--target", required=True, choices=sorted(TARGETS))
-        p.add_argument("--out", type=Path, required=True)
-        p.add_argument("--rounds", type=int, required=True)
-        p.add_argument("--purpose", required=True)
-        p.add_argument("--on-demand", action="store_true")
-        a = p.parse_args(argv[1:])
-        run_shard(a.stage, TARGETS[a.target], a.out, a.rounds, a.on_demand, a.purpose)
-        return
     if argv[:1] == ["summarize"]:
         p = argparse.ArgumentParser()
         p.add_argument("--runs", type=Path, required=True)
