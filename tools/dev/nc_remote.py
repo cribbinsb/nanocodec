@@ -684,6 +684,11 @@ def ssh(box: Box, command: str, **kwargs) -> subprocess.CompletedProcess:
 #: that build's outputs, and the next run reused the stale binary (2026-11-16).
 FETCH_MODE = ("-a",)
 UPLOAD_MODE = ("-rlpD", "--checksum")
+#: `--sync` paths (anchor tool directories, builds) go up as real files: a link is
+#: copied as its target (`-L`). Kept as links, the PC's absolute links (anchors/x86_64/bin
+#: vpxdec, avmdec and dav2d -> /home/mark/...) landed dangling on the build box on
+#: 2026-11-23 09:48 and every decode through them failed ("tool 'vpxdec' not found").
+SYNC_MODE = ("-rLpD", "--checksum")
 
 
 def rsync(box: Box, mode: tuple[str, ...], *args: str) -> None:
@@ -1046,7 +1051,8 @@ def sync(box: Box, worktree: Path, name: str, extra: list[Path],
     for path in extra:
         relative = path.relative_to(Path.home())
         suffix = "/" if path.is_dir() else ""
-        rsync(box, UPLOAD_MODE, "-z", *RSYNC_EXCLUDES, f"{path}{suffix}",
+        keep = [f"--exclude=/{name}" for name in box_links(box, str(relative))] if suffix else []
+        rsync(box, SYNC_MODE, "-z", *RSYNC_EXCLUDES, *keep, f"{path}{suffix}",
               remote(box, f"{relative}{suffix}"))
     for clip in clips:
         rsync(box, CLIP_MODE, str(clip), remote(box, str(clip.relative_to(Path.home()))))
@@ -1055,6 +1061,16 @@ def sync(box: Box, worktree: Path, name: str, extra: list[Path],
         rsync(box, DATA_MODE, f"{path}{suffix}",
               remote(box, data_destination(path, worktree, name) + suffix))
     say(f"synced in {time.monotonic() - started:.0f} s")
+
+
+def box_links(box: Box, directory: str) -> list[str]:
+    """The names in the box's `directory` that are working links of the box's own (e.g.
+    anchors/x86_64/bin/clang-format -> the box's venv): a `--sync` never replaces them.
+    A dangling link (a PC path) is replaced by the real file."""
+    found = ssh(box, f"test -d {shlex.quote(directory)} && find {shlex.quote(directory)} "
+                     f"-mindepth 1 -maxdepth 1 -type l ! -xtype l -printf '%f\\n' || true",
+                capture_output=True, text=True, check=True)
+    return sorted(line for line in found.stdout.splitlines() if line.strip())
 
 
 def fetch(box: Box, name: str, paths: list[str], fetch_to: Path) -> None:

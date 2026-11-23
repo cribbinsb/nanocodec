@@ -52,3 +52,39 @@ def test_the_warning_names_excluded_paths_not_uploaded(tmp_path, monkeypatch, ca
     nc_remote.warn_excluded("python3 fit.py big.npz", tree, [(tree / "big.npz").resolve()])
     err = capsys.readouterr()
     assert "not synced" not in err.out + err.err
+
+
+def test_synced_tool_directories_go_up_as_real_files_and_keep_the_boxs_own_links(
+        tmp_path, monkeypatch):
+    """--sync copies a link's target, never the link: the PC's absolute links (vpxdec ->
+    /home/mark/...) landed dangling on the build box (2026-11-23). A working link of the
+    box's own (clang-format -> its venv) is kept; a dangling one is replaced."""
+    pc, box_home = tmp_path / "pc", tmp_path / "box"
+    tools, elsewhere = pc / "nanocodec-data/anchors/x86_64/bin", pc / "nanocodec-data/vp9-av2"
+    tools.mkdir(parents=True)
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "vpxdec").write_text("real vpxdec")
+    (tools / "vpxdec").symlink_to(elsewhere / "vpxdec")  # absolute, outside the tree
+    (tools / "clang-format").write_text("the PC's")
+    on_box = box_home / "nanocodec-data/anchors/x86_64/bin"
+    on_box.mkdir(parents=True)
+    (box_home / "venv").mkdir()
+    (box_home / "venv/clang-format").write_text("the box's")
+    (on_box / "clang-format").symlink_to("../../../../venv/clang-format")
+    (on_box / "vpxdec").symlink_to("/nonexistent/home/mark/vp9-av2/vpxdec")  # dangling
+    monkeypatch.setattr(nc_remote.Path, "home", lambda: pc)
+
+    def rsync(box, mode, *args):
+        local = [a.split(":", 1)[1] if ":" in a and a.startswith(nc_remote.SSH_USER) else a
+                 for a in args]
+        local[-1] = str(box_home / local[-1])
+        subprocess.run(["rsync", *mode, "--mkpath", *local], check=True)
+    monkeypatch.setattr(nc_remote, "rsync", rsync)
+    monkeypatch.setattr(nc_remote, "ssh", lambda box, command, **kw: subprocess.run(
+        ["bash", "-c", command], cwd=box_home, **kw))
+    box = type("Box", (), {"host": "box"})()
+    nc_remote.sync(box, worktree(tmp_path), "job", [tools])
+    assert not (on_box / "vpxdec").is_symlink()
+    assert (on_box / "vpxdec").read_text() == "real vpxdec"
+    assert (on_box / "clang-format").is_symlink()
+    assert (on_box / "clang-format").read_text() == "the box's"
