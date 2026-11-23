@@ -101,6 +101,9 @@ pub(crate) enum Turn {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct FrameEvidence {
     band: Option<Band>,
+    /// The tools a controller adapts, one bit each: only their evidence is
+    /// worth the work of noting it.
+    wanted: u8,
     pub(super) tools: [Evidence; TOOL_COUNT],
     quarter: Switch,
     /// The switched quarter stage's opportunities so far (its probes' phase).
@@ -147,6 +150,11 @@ impl FrameEvidence {
         self.band
     }
 
+    /// Whether a controller adapts `tool`, so that its evidence is wanted.
+    pub fn gathers(&self, tool: Tool) -> bool {
+        self.wanted & tool_bit(tool) != 0
+    }
+
     /// What the next opportunity of the switched quarter stage does
     /// ([`Tool::Quarter`]).
     pub fn quarter_turn(&mut self) -> Turn {
@@ -175,15 +183,27 @@ impl FrameEvidence {
     }
 
     /// Starts a frame's (or a recoding's) evidence afresh, gathered in
-    /// `band` (`None`: not gathered), with the quarter stage switched as
-    /// `quarter`.
-    pub fn clear(&mut self, band: Option<Band>, quarter: Switch) {
+    /// `band` (`None`: not gathered) for the `wanted` tools, with the
+    /// quarter stage switched as `quarter`.
+    pub fn clear(
+        &mut self,
+        band: Option<Band>,
+        wanted: impl IntoIterator<Item = Tool>,
+        quarter: Switch,
+    ) {
         *self = Self {
             band,
+            wanted: wanted
+                .into_iter()
+                .fold(0, |bits, tool| bits | tool_bit(tool)),
             quarter,
             ..Self::default()
         };
     }
+}
+
+fn tool_bit(tool: Tool) -> u8 {
+    1 << tool as u8
 }
 
 #[cfg(test)]
@@ -195,7 +215,7 @@ mod tests {
         let mut evidence = FrameEvidence::default();
         evidence.record_above(Tool::Subpel, 1.2, 1.0, true);
         assert_eq!(evidence.tools[Tool::Subpel as usize], Evidence::default());
-        evidence.clear(Some(Band(2.0)), Switch::Preset);
+        evidence.clear(Some(Band(2.0)), Tool::ALL, Switch::Preset);
         evidence.record_above(Tool::Subpel, 0.9, 1.0, true);
         evidence.record_above(Tool::Subpel, 2.5, 1.0, true);
         evidence.record_above(Tool::Subpel, 1.0, 0.0, true);
@@ -219,9 +239,15 @@ mod tests {
     fn a_cheap_switch_probes_one_opportunity_in_its_period() {
         let mut evidence = FrameEvidence::default();
         assert_eq!(evidence.quarter_turn(), Turn::Preset);
-        evidence.clear(Some(Band(2.0)), Switch::Full);
+        assert!(!evidence.gathers(Tool::Quarter));
+        evidence.clear(Some(Band(2.0)), [Tool::Quarter], Switch::Full);
         assert_eq!(evidence.quarter_turn(), Turn::Measure);
-        evidence.clear(Some(Band(2.0)), Switch::Cheap { period: 3 });
+        assert!(evidence.gathers(Tool::Quarter) && !evidence.gathers(Tool::Rank));
+        evidence.clear(
+            Some(Band(2.0)),
+            [Tool::Quarter],
+            Switch::Cheap { period: 3 },
+        );
         let turns: Vec<Turn> = (0..6).map(|_| evidence.quarter_turn()).collect();
         assert_eq!(
             turns,
@@ -249,7 +275,7 @@ mod tests {
     #[test]
     fn a_saving_weighs_its_block_by_the_cost_at_stake() {
         let mut evidence = FrameEvidence::default();
-        evidence.clear(Some(Band(2.0)), Switch::Preset);
+        evidence.clear(Some(Band(2.0)), Tool::ALL, Switch::Preset);
         evidence.record_saving_above(Tool::Refine, 150.0, 100.0, (400.0, 380.0));
         evidence.record_saving_above(Tool::Refine, 150.0, 100.0, (600.0, 600.0));
         evidence.record_saving_above(Tool::Refine, 250.0, 100.0, (900.0, 100.0));

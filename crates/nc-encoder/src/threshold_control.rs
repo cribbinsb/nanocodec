@@ -118,6 +118,11 @@ impl ThresholdControl {
         Band(self.params.band)
     }
 
+    /// The tools whose evidence the controller reads.
+    pub fn adapted_tools(&self) -> impl Iterator<Item = Tool> + '_ {
+        Tool::ALL.into_iter().filter(|&tool| self.adapts(tool))
+    }
+
     fn adapts(&self, tool: Tool) -> bool {
         tool.setting(&self.params).on
     }
@@ -308,7 +313,7 @@ mod tests {
 
     fn band_with(wins: u32, runs: u32) -> FrameEvidence {
         let mut band = FrameEvidence::default();
-        band.clear(Some(Band(2.0)), Switch::Preset);
+        band.clear(Some(Band(2.0)), Tool::ALL, Switch::Preset);
         for i in 0..runs {
             band.record_above(Tool::Subpel, 1.5, 1.0, i < wins);
         }
@@ -393,7 +398,7 @@ mod tests {
         })
         .expect("refine adapts");
         let mut frame = FrameEvidence::default();
-        frame.clear(Some(Band(2.0)), Switch::Preset);
+        frame.clear(Some(Band(2.0)), Tool::ALL, Switch::Preset);
         frame.record_saving_above(Tool::Refine, 1.5, 1.0, (1000.0, 999.0));
         frame.record_saving_above(Tool::Refine, 1.5, 1.0, (1000.0, 1000.0));
         control.observe(FrameRole::Base, &frame, None);
@@ -423,7 +428,7 @@ mod tests {
         assert_eq!(control.quarter(FrameRole::Base), Switch::Full);
         let frame = |kept: f32| {
             let mut frame = FrameEvidence::default();
-            frame.clear(Some(Band(2.0)), Switch::Full);
+            frame.clear(Some(Band(2.0)), Tool::ALL, Switch::Full);
             frame.record_quarter(1000.0, kept);
             frame.record_quarter(1000.0, kept);
             frame

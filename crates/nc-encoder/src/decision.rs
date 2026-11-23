@@ -691,7 +691,8 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
         // (`threshold_control.rs`), noted before the ranking while a
         // controller gathers it: a refinement or probe wins when the vector
         // only it found wins the ranking.
-        let gates = (GATHER && evidence.band().is_some()).then(|| {
+        let gathers_gates = evidence.gathers(Tool::Subpel) || evidence.gathers(Tool::Probe);
+        let gates = (GATHER && gathers_gates).then(|| {
             GateOutcomes::of(
                 (seed_refined, new, search_mv, integer.map(|(mv, _)| mv)),
                 (start, lambda, area),
@@ -746,7 +747,10 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
             known_stats(mv).map_or_else(|| measurer.measure_with_energy(mv), |stats| (stats, None))
         };
         let new_rate_scale = params.new_rate_scale;
-        let rank_band = evidence.band().filter(|_| GATHER).map(RankBand::new);
+        let rank_band = evidence
+            .band()
+            .filter(|_| GATHER && evidence.gathers(Tool::Rank))
+            .map(RankBand::new);
         let prune = ExactPrune {
             margin: params.exact_rank_margin,
             known: bilinear,
@@ -900,7 +904,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
             );
             // What refining a winner just above the gate saved
             // (`threshold_control.rs`, `adapt.refine`).
-            if GATHER {
+            if GATHER && evidence.gathers(Tool::Refine) {
                 evidence.record_saving_above(Tool::Refine, best.1, skip_below, (best.0, refined.0));
             }
             refined

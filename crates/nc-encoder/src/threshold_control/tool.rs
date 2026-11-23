@@ -77,7 +77,7 @@ pub(super) struct Setting {
 }
 
 impl Tool {
-    pub(super) const ALL: [Self; TOOL_COUNT] = [
+    pub(crate) const ALL: [Self; TOOL_COUNT] = [
         Self::Subpel,
         Self::Rank,
         Self::Probe,

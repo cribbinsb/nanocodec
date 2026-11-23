@@ -2186,7 +2186,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.previous_skip_share = self.backend.coded_skip_share();
         if frame_type == FrameType::Inter
             && let (Some(motion), Some(search)) = (motion, self.search_config(role))
-            && self.decision_scratch.evidence.band().is_some()
+            && self.decision_scratch.evidence.gathers(Tool::Motion)
         {
             record_motion_evidence(motion, &search, &mut self.decision_scratch.evidence);
         }
@@ -2400,8 +2400,13 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .filter(|_| plan.frame_type == FrameType::Inter);
         let role = self.frame_role(plan.index, &plan.references, false);
+        let wanted = self
+            .threshold_control
+            .iter()
+            .flat_map(ThresholdControl::adapted_tools);
         self.decision_scratch.evidence.clear(
             self.threshold_control.as_ref().map(ThresholdControl::band),
+            wanted,
             control.map_or(Switch::Preset, |control| control.quarter(role)),
         );
     }
@@ -4689,7 +4694,7 @@ fn record_depth_evidence<B: CodecBackend>(
     partition: &Partition,
     evidence: &mut FrameEvidence,
 ) {
-    if evidence.band().is_none() {
+    if !evidence.gathers(Tool::Depth) {
         return;
     }
     if let Some(margin) = planner.depth_removal_margin(sb) {
