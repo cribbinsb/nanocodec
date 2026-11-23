@@ -8018,9 +8018,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 57.2,
-      "x86": 224.8,
-      "zen3": 130.1,
-      "graviton": 144.4
+      "x86": 232.2,
+      "zen3": 140.0,
+      "graviton": 155.4
      }
     },
     "libaom-av1-cpu8": {
@@ -8040,9 +8040,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 41.2,
-      "x86": 166.7,
-      "zen3": 98.3,
-      "graviton": 108.1
+      "x86": 171.1,
+      "zen3": 103.5,
+      "graviton": 115.4
      }
     },
     "hm-ldp": {
@@ -8656,9 +8656,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 258.9,
-      "x86": 1049.2,
-      "zen3": 678.2,
-      "graviton": 542.8
+      "x86": 1053.3,
+      "zen3": 673.8,
+      "graviton": 542.7
      }
     },
     "svtav1-m10": {
@@ -8678,9 +8678,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 99.0,
-      "x86": 518.9,
-      "zen3": 278.7,
-      "graviton": 249.0
+      "x86": 541.1,
+      "zen3": 300.6,
+      "graviton": 277.6
      }
     },
     "svtav1-m12": {
@@ -8700,9 +8700,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 178.1,
-      "x86": 899.0,
-      "zen3": 469.5,
-      "graviton": 431.4
+      "x86": 941.1,
+      "zen3": 506.2,
+      "graviton": 479.2
      }
     },
     "svtav1-m13": {
@@ -8722,9 +8722,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 196.1,
-      "x86": 984.1,
-      "zen3": 515.7,
-      "graviton": 474.4
+      "x86": 1031.4,
+      "zen3": 557.2,
+      "graviton": 528.7
      }
     },
     "svtav1-m8": {
@@ -8744,9 +8744,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": null,
-      "x86": 168.8,
-      "zen3": 89.6,
-      "graviton": 80.1
+      "x86": 172.1,
+      "zen3": 94.6,
+      "graviton": 88.9
      }
     },
     "libvpx-vp9-cpu2~good": {
@@ -8766,9 +8766,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": null,
-      "x86": 24.3,
-      "zen3": 15.4,
-      "graviton": 13.7
+      "x86": 23.8,
+      "zen3": 14.8,
+      "graviton": 15.0
      }
     },
     "libvpx-vp9-cpu7": {
@@ -8788,9 +8788,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 80.3,
-      "x86": 310.9,
-      "zen3": 199.9,
-      "graviton": 184.2
+      "x86": 320.0,
+      "zen3": 207.7,
+      "graviton": 202.3
      }
     },
     "libvpx-vp9-cpu9": {
@@ -8810,9 +8810,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 126.8,
-      "x86": 494.8,
-      "zen3": 312.9,
-      "graviton": 289.1
+      "x86": 511.0,
+      "zen3": 324.1,
+      "graviton": 315.2
      }
     },
     "vvenc-ld-faster": {
@@ -8854,9 +8854,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 50.6,
-      "x86": 186.0,
-      "zen3": 119.9,
-      "graviton": 103.8
+      "x86": 189.6,
+      "zen3": 122.5,
+      "graviton": 107.0
      }
     },
     "x264-ultrafast": {
@@ -8876,9 +8876,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 412.2,
-      "x86": 1764.5,
-      "zen3": 1112.0,
-      "graviton": 745.1
+      "x86": 1813.2,
+      "zen3": 1142.6,
+      "graviton": 764.1
      }
     },
     "x264-veryfast": {
@@ -8898,9 +8898,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 184.2,
-      "x86": 674.5,
-      "zen3": 436.0,
-      "graviton": 389.6
+      "x86": 691.6,
+      "zen3": 445.4,
+      "graviton": 405.8
      }
     },
     "x264-veryslow": {
@@ -8920,9 +8920,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": null,
-      "x86": 41.6,
+      "x86": 44.7,
       "zen3": 26.5,
-      "graviton": 24.5
+      "graviton": 25.6
      }
     },
     "x265-medium": {
@@ -8942,9 +8942,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 17.3,
-      "x86": 73.9,
-      "zen3": 45.9,
-      "graviton": 40.2
+      "x86": 75.4,
+      "zen3": 46.1,
+      "graviton": 45.1
      }
     },
     "x265-slow": {
@@ -8964,9 +8964,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": null,
-      "x86": 24.9,
-      "zen3": 15.1,
-      "graviton": 13.7
+      "x86": 25.3,
+      "zen3": 15.4,
+      "graviton": 15.3
      }
     },
     "x265-superfast": {
@@ -8986,9 +8986,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 27.2,
-      "x86": 118.7,
-      "zen3": 71.8,
-      "graviton": 63.8
+      "x86": 121.8,
+      "zen3": 72.4,
+      "graviton": 70.6
      }
     },
     "x265-ultrafast": {
@@ -9008,9 +9008,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 38.9,
-      "x86": 182.2,
-      "zen3": 111.3,
-      "graviton": 93.2
+      "x86": 185.9,
+      "zen3": 111.7,
+      "graviton": 100.8
      }
     },
     "nanocodec-av1@slower": {
@@ -9228,9 +9228,9 @@
      "rate_invalid_points": 0,
      "fps": {
       "jetson": 52.3,
-      "x86": null,
-      "zen3": null,
-      "graviton": null
+      "x86": 197.0,
+      "zen3": 126.8,
+      "graviton": 111.2
      }
     }
    },
