@@ -22,12 +22,13 @@ Each allowed file carries its reason.
 from __future__ import annotations
 
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
+sys.path.insert(0, str(REPO / "tools/ci"))
+from check_names import tracked  # noqa: E402
 from nceval.sealing import RELEASE_ENV, RELEASE_ONLY_SETS  # noqa: E402
 
 THIS = "tools/ci/check_sealed_sets.py"
@@ -56,16 +57,13 @@ ENV = re.compile(rf"\b(?:{RELEASE_ENV}|RELEASE_ENV)\b")
 NAMES = re.compile("|".join(re.escape(n) for n in sorted(RELEASE_ONLY_SETS)))
 
 
-def tracked() -> list[str]:
-    out = subprocess.run(["git", "-C", str(REPO), "ls-files", "*.py", "*.sh"],
-                         capture_output=True, text=True, check=True).stdout
-    return out.split()
-
-
-def problems() -> list[str]:
+def problems(root: Path = REPO) -> list[str]:
+    """Every violation in `root`'s Python and shell files: git's list in a checkout, a
+    walk of the tree on the build box's synced copy, which has no .git
+    (check_names.tracked)."""
     found = []
-    for rel in tracked():
-        path = REPO / rel
+    for path in (*tracked(".py", root), *tracked(".sh", root)):
+        rel = path.relative_to(root).as_posix()
         if not path.is_file():
             continue
         text = path.read_text(errors="replace")

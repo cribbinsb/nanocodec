@@ -55,6 +55,18 @@ def test_release_only_families_stay_out_of_the_pool(tmp_path, monkeypatch):
     assert [c.name for c in pool.load_pool(paths)] == ["b"]
 
 
+def test_the_ci_check_walks_a_tree_without_git(tmp_path):
+    """The build box's synced copy has no .git: the check walks it."""
+    sys.path.insert(0, str(REPO / "tools/ci"))
+    import check_sealed_sets
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "tune_on_it.py").write_text(f'CLIPS = "{SEALED}.json"\n')
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "ignored.py").write_text(f'CLIPS = "{SEALED}.json"\n')
+    found = check_sealed_sets.problems(tmp_path)
+    assert len(found) == 1 and found[0].startswith("tools/tune_on_it.py:1:")
+
+
 def test_the_ci_check_passes_on_the_tree():
     out = subprocess.run([sys.executable, str(REPO / "tools/ci/check_sealed_sets.py")],
                          capture_output=True, text=True)
