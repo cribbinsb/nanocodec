@@ -23,6 +23,7 @@ GATE_MARGIN_DEEPEN, GATE_MARGIN_MERGE, GATE_CONTEXT_DEEPEN, GATE_CONTEXT_MERGE =
 GATE_RESIDUAL_DEEPEN = 16
 #: leaf.mode values (labels.rs MODE_*).
 MODE_INTRA, MODE_INTER, MODE_SECONDARY, MODE_COMPOUND, MODE_STATIC_SKIP = 0, 1, 2, 3, 4
+MODE_PRIMARY_PAIR = 5
 MOTION_GRID = 8
 #: Values per cell (nc-analysis cell_stats.rs) in sb.cell_source: mean, variance, gradient
 #: energy, 8 orientation bins, noise floor (the source alone: stored once per clip in a

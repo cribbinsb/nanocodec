@@ -72,6 +72,8 @@ pub const MODE_SECONDARY: u8 = 2;
 pub const MODE_COMPOUND: u8 = 3;
 /// Pre-analysis' static skip (coded at the frame quantizer, no decision).
 pub const MODE_STATIC_SKIP: u8 = 4;
+/// Inter, low-delay bi-prediction from the primary reference at two vectors.
+pub const MODE_PRIMARY_PAIR: u8 = 5;
 /// [`NodeLabel::nonzero`] and [`NodeLabel::tx_blocks`] of a slot that was
 /// not coded, or whose backend keeps no [`NodeTrialSummary`].
 pub const NO_COUNT: u16 = u16::MAX;

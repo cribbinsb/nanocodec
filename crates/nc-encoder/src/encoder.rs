@@ -25,8 +25,8 @@ use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::cu_pricing;
 use crate::decision::{
     Choice, DecisionScratch, PricingHint, choose_compound_mode, choose_inter_mode,
-    choose_secondary_mode, is_square_leaf, is_static, is_still, leaf_area, leaf_extent,
-    leaf_log2_min_side,
+    choose_primary_pair, choose_secondary_mode, is_square_leaf, is_static, is_still, leaf_area,
+    leaf_extent, leaf_log2_min_side,
 };
 use crate::depth_context::DepthContext;
 use crate::effort_class::{Classifier, KeyClassifier, LIGHT_PREFIX, LightOverlay, LightParams};
@@ -3613,10 +3613,9 @@ impl<B: CodecBackend> Encoder<B> {
                 &self.frame_decision_params,
                 refresh,
             );
-            let (choice, chosen) = self.with_secondary(
+            let (choice, chosen) = self.choose_reference(
                 node,
-                source,
-                reference,
+                (source, reference),
                 secondary.zip(frame.secondary_ratio),
                 (search_mv, primary),
                 analysis,
@@ -3691,10 +3690,15 @@ impl<B: CodecBackend> Encoder<B> {
         refresh: Option<&RefreshWindow>,
     ) -> (PredictionMode, ReferenceChoice) {
         let allow_compound = allow_secondary && self.backend.supports_compound_reference();
+        let allow_pair = self.backend.supports_primary_pair();
         let random = self.random.as_mut().expect("random mode checked");
         let mut chosen = if allow_compound && random.compound_reference() {
             ReferenceChoice::Compound {
                 secondary_mv: Mv::ZERO,
+            }
+        } else if allow_pair && random.compound_reference() {
+            ReferenceChoice::PrimaryPair {
+                second_mv: Mv::ZERO,
             }
         } else if allow_secondary && random.secondary_reference() {
             ReferenceChoice::Secondary
@@ -3711,17 +3715,22 @@ impl<B: CodecBackend> Encoder<B> {
             self.decision_scratch.candidates_mut(),
             refresh,
         );
-        if let ReferenceChoice::Compound { .. } = chosen {
+        if let ReferenceChoice::Compound { .. } | ReferenceChoice::PrimaryPair { .. } = chosen {
             chosen = if matches!(mode, PredictionMode::IntraDc) {
                 ReferenceChoice::Primary
             } else {
                 let candidate = self.random.as_mut().expect("random mode checked").vector();
-                let secondary_mv = if refresh.is_none_or(|w| w.allows(node, candidate)) {
+                let second = if refresh.is_none_or(|w| w.allows(node, candidate)) {
                     candidate
                 } else {
                     Mv::ZERO
                 };
-                ReferenceChoice::Compound { secondary_mv }
+                match chosen {
+                    ReferenceChoice::Compound { .. } => ReferenceChoice::Compound {
+                        secondary_mv: second,
+                    },
+                    _ => ReferenceChoice::PrimaryPair { second_mv: second },
+                }
             };
         } else if chosen == ReferenceChoice::Secondary && matches!(mode, PredictionMode::IntraDc) {
             self.backend
@@ -3826,6 +3835,76 @@ impl<B: CodecBackend> Encoder<B> {
             self.backend.select_reference(node, chosen);
         }
         (best, chosen)
+    }
+
+    /// The reference choice of `node` from its `primary` choice: the
+    /// secondary reference or compound ([`Self::with_secondary`]), then the
+    /// primary pair ([`Self::with_primary_pair`]).
+    fn choose_reference(
+        &mut self,
+        node: &Block,
+        (source, reference): (&Picture, &Picture),
+        secondary: Option<(&Picture, f32)>,
+        (search_mv, primary): (Mv, Choice),
+        analysis: (Option<&PreAnalysis>, bool),
+        refresh: Option<&RefreshWindow>,
+    ) -> (Choice, ReferenceChoice) {
+        let best = self.with_secondary(
+            node,
+            source,
+            reference,
+            secondary,
+            (search_mv, primary),
+            analysis,
+            refresh,
+        );
+        self.with_primary_pair(node, source, reference, best, analysis, refresh)
+    }
+
+    /// `best`, or low-delay bi-prediction from the primary reference at
+    /// `best`'s vector and a searched second one where that costs less
+    /// (`decision.bi_pair`, [`ReferenceChoice::PrimaryPair`]).
+    fn with_primary_pair(
+        &mut self,
+        node: &Block,
+        source: &Picture,
+        reference: &Picture,
+        best: (Choice, ReferenceChoice),
+        analysis: (Option<&PreAnalysis>, bool),
+        refresh: Option<&RefreshWindow>,
+    ) -> (Choice, ReferenceChoice) {
+        let (choice, chosen) = best;
+        // What it skips: the pair trial on static blocks, on blocks whose
+        // single-reference winner is intra, the secondary reference or an
+        // unranked cached planner choice. Why safe: a static block's zero
+        // vector already predicts it, and the pair extends the primary
+        // winner only. Effect: not yet measured (off by default).
+        let (static_block, tried) = (
+            analysis.1,
+            self.frame_decision_params.bi_pair >= 0.5 && self.backend.supports_primary_pair(),
+        );
+        let PredictionMode::Inter(first_mv) = choice.mode.prediction() else {
+            return best;
+        };
+        if !tried || static_block || chosen != ReferenceChoice::Primary || choice.cost <= 0.0 {
+            return best;
+        }
+        match choose_primary_pair(
+            &self.dsp,
+            &mut self.backend,
+            node,
+            source,
+            reference,
+            (first_mv, false),
+            &mut self.decision_scratch,
+            (&self.frame_decision_params, analysis.0),
+            refresh,
+        ) {
+            Some((pair, second_mv)) if pair.cost < choice.cost => {
+                (pair, ReferenceChoice::PrimaryPair { second_mv })
+            }
+            _ => best,
+        }
     }
 
     /// The best inter mode of `node` predicted from the `secondary`
@@ -4013,8 +4092,7 @@ impl<B: CodecBackend> Encoder<B> {
                     && let Some(second) = self.layer.second.as_mut().filter(|s| s.watches_usage())
                 {
                     let from_secondary = decided.as_ref().is_some_and(|(mode, chosen, ..)| {
-                        matches!(mode, PredictionMode::Inter(_))
-                            && *chosen != ReferenceChoice::Primary
+                        matches!(mode, PredictionMode::Inter(_)) && chosen.uses_secondary()
                     });
                     second.observe_leaf(leaf_area::<B>(&node), from_secondary);
                 }
@@ -4023,7 +4101,9 @@ impl<B: CodecBackend> Encoder<B> {
                     return self.record_leaf_label(&node, None, (0, positions));
                 };
                 let picture = match chosen {
-                    ReferenceChoice::Primary | ReferenceChoice::Compound { .. } => reference,
+                    ReferenceChoice::Primary
+                    | ReferenceChoice::Compound { .. }
+                    | ReferenceChoice::PrimaryPair { .. } => reference,
                     ReferenceChoice::Secondary => {
                         secondary.expect("only frames with a secondary reference choose it")
                     }
@@ -4110,6 +4190,10 @@ impl<B: CodecBackend> Encoder<B> {
                 secondary.expect("only frames with a secondary reference choose compound"),
                 recon,
             );
+            decision
+        } else if let ReferenceChoice::PrimaryPair { .. } = decision.reference {
+            self.backend
+                .encode_compound_block(node, &decision, source, reference, reference, recon);
             decision
         } else if selected_ref.is_none() && self.leaf_rd_applies() {
             self.code_key_leaf_by_rd(node, decision, source, recon)
@@ -4412,6 +4496,7 @@ impl<B: CodecBackend> Encoder<B> {
                     ReferenceChoice::Primary => crate::labels::MODE_INTER,
                     ReferenceChoice::Secondary => crate::labels::MODE_SECONDARY,
                     ReferenceChoice::Compound { .. } => crate::labels::MODE_COMPOUND,
+                    ReferenceChoice::PrimaryPair { .. } => crate::labels::MODE_PRIMARY_PAIR,
                 },
                 [mv.x, mv.y],
             ),

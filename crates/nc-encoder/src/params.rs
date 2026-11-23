@@ -596,6 +596,13 @@ param_group! {
         /// `effort_class.rs`) codes them from the primary reference alone.
         second_reference: 1.0, [0.0, 1.0],
             "1 tries the frame's second reference (and compound) for each inter leaf; 0 predicts from the primary reference only: 0 saves a mode decision per leaf",
+        /// Low-delay bi-prediction from the primary reference at two
+        /// vectors (`ReferenceChoice::PrimaryPair`, `decision/compound.rs`),
+        /// for backends that code it (generalised B slices).
+        bi_pair: 0.0, [0.0, 1.0],
+            "1 tries, for each inter leaf whose primary choice is inter, the average of the primary reference at that vector and at a searched second vector (low-delay bi-prediction, backends that code it); 0 never: 1 costs about 13 block predictions per tried leaf plus 4 per refinement step",
+        bi_pair_steps: 2.0, [0.0, 8.0],
+            "with `decision.bi_pair`: quarter-sample refinement crosses of the second vector after its candidates are ranked (each 4 block predictions; stops early when a cross finds nothing cheaper): higher is slower",
         intra_gate_variance: 64.0, [0.0, 1024.0],
             "residual variance/sample above which DC intra is tried: lower tries intra more (slower)",
         /// A fixed variance gate admits the same blocks at every QP and

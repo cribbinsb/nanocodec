@@ -39,6 +39,9 @@ use nc_analysis::linear_threshold::{
     LinearThreshold, block_size_feature, flag_feature, log_lambda_feature,
 };
 
+mod compound;
+pub(crate) use compound::{choose_compound_mode, choose_primary_pair};
+
 // The decision's tunable thresholds are `DecisionParams` (`params.rs`); the
 // notes below explain their hand-tuned defaults.
 //
@@ -1193,93 +1196,6 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
     }
     cost.is_finite().then_some(Choice {
         mode: DecidedMode::inter(mv),
-        cost,
-        pricing: PricingHint::NONE,
-    })
-}
-
-/// Evaluate the equal-weight compound prediction averaging `primary_reference`
-/// at `primary_mv` and `secondary_reference` at `secondary_mv`, rounded as the
-/// codec's filter family reconstructs it (`AV1 §7.11.3.15`, HEVC eq. 8-251).
-///
-/// Called only when both single-reference choices are inter and within
-/// `refs.second_compound_margin` of each other, so compound is tried only on
-/// blocks where the two references are genuinely competitive.
-pub(crate) fn choose_compound_mode<B: CodecBackend>(
-    dsp: &Dsp,
-    backend: &mut B,
-    block: &Block,
-    source: &Picture,
-    primary_reference: &Picture,
-    secondary_reference: &Picture,
-    (primary_mv, secondary_mv, include_dc): (Mv, Mv, bool),
-    scratch: &mut DecisionScratch,
-    (params, source_moments): (&DecisionParams, Option<&PreAnalysis>),
-    refresh: Option<&RefreshWindow>,
-) -> Option<Choice> {
-    if refresh.is_some_and(|w| !w.allows(block, primary_mv) || !w.allows(block, secondary_mv)) {
-        return None;
-    }
-    let DecisionScratch {
-        measure,
-        compound_a,
-        compound_b,
-        ..
-    } = scratch;
-    let lambda = backend.lambda() * params.lambda_scale;
-    let primary_measurer = Measurer::new::<B>(dsp, source, primary_reference, block)
-        .with_refresh(refresh)
-        .with_prediction_energy_and_rows(params, source_moments);
-    let secondary_measurer = Measurer::new::<B>(dsp, source, secondary_reference, block)
-        .with_refresh(refresh)
-        .with_row_step(params.distortion_row_step);
-    let (w, h) = primary_measurer.extent();
-    let area = w * h;
-    if compound_a.len() < area {
-        compound_a.resize(area, 0);
-    }
-    if compound_b.len() < area {
-        compound_b.resize(area, 0);
-    }
-    let mut pred_buf = measure.prediction.borrow_mut();
-    if pred_buf.len() < area {
-        pred_buf.resize(area, 0);
-    }
-    let pred_slice = &mut pred_buf[..area];
-    // A codec without compound-precision kernels (VP9 averages two 8-bit
-    // predictions) is ranked by AV1's compound prediction, as before it
-    // exposed its filter.
-    let filter = backend
-        .luma_filter()
-        .filter(|filter| filter.has_compound())
-        .unwrap_or(Filter::Av1);
-    primary_measurer.predict_compound_into(filter, primary_mv, &mut compound_a[..area]);
-    secondary_measurer.predict_compound_into(filter, secondary_mv, &mut compound_b[..area]);
-    // The compound candidate is one block prediction per reference.
-    measure.count_positions(2);
-    let mut dst_view = PlaneViewMut::new(pred_slice, w, w, h).expect("block fits");
-    dsp.average_compound_for(
-        filter,
-        primary_measurer.size,
-        (&compound_a[..area], &compound_b[..area]),
-        w,
-        &mut dst_view,
-    );
-    let psy = Psy::of(params, &primary_measurer);
-    let (stats, penalty) = if let Some(psy) = psy {
-        let (stats, energy) = primary_measurer.stats_and_energy(&dst_view.as_view());
-        (stats, psy.penalty(energy))
-    } else {
-        (primary_measurer.residual_stats(&dst_view.as_view()), 0.0)
-    };
-    let distortion = n_variance::<B>(stats, block) as f32;
-    let bits = backend.compound_mode_bits(block, primary_mv, secondary_mv);
-    let mut cost = distortion + lambda * bits + penalty;
-    if include_dc && cost.is_finite() {
-        cost += dc_error::<B>(params, stats, block);
-    }
-    cost.is_finite().then_some(Choice {
-        mode: DecidedMode::inter(primary_mv),
         cost,
         pricing: PricingHint::NONE,
     })

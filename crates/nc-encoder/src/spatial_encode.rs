@@ -824,7 +824,11 @@ impl<B: CodecBackend> Encoder<B> {
         let stats = &mut spatial.step_ref_stats[step];
         let area = area as u64;
         match mode {
-            None | Some((PredictionMode::Inter(_), ReferenceChoice::Primary)) => {
+            None
+            | Some((
+                PredictionMode::Inter(_),
+                ReferenceChoice::Primary | ReferenceChoice::PrimaryPair { .. },
+            )) => {
                 stats.temporal_blocks += 1;
                 stats.temporal_area += area;
             }

@@ -175,6 +175,15 @@ pub enum ReferenceChoice {
         /// The vector into the secondary reference.
         secondary_mv: Mv,
     },
+    /// Low-delay bi-prediction from the primary reference alone: the
+    /// equal-weight average of its prediction at [`PredictionMode::Inter`]'s
+    /// vector and at `second_mv` (generalised B: both reference lists hold
+    /// past pictures; HEVC §8.5.3.3.4.2, VVC §8.5.6.7). Only codecs declaring
+    /// `CodecBackend::supports_primary_pair` are given it.
+    PrimaryPair {
+        /// The second vector into the primary reference.
+        second_mv: Mv,
+    },
 }
 
 impl ReferenceChoice {
@@ -184,17 +193,24 @@ impl ReferenceChoice {
     ///
     /// # Panics
     ///
-    /// For [`ReferenceChoice::Compound`], which only codecs declaring
-    /// `CodecBackend::supports_compound_reference` are given.
+    /// For [`ReferenceChoice::Compound`] and [`ReferenceChoice::PrimaryPair`],
+    /// which only codecs declaring `CodecBackend::supports_compound_reference`
+    /// or `CodecBackend::supports_primary_pair` are given.
     #[must_use]
     pub fn single_index(self) -> u8 {
         match self {
             Self::Primary => 0,
             Self::Secondary => 1,
-            Self::Compound { .. } => {
-                unreachable!("compound prediction in a single-reference codec")
+            Self::Compound { .. } | Self::PrimaryPair { .. } => {
+                unreachable!("two-hypothesis prediction in a single-reference codec")
             }
         }
+    }
+
+    /// Whether the block predicts (in part) from the secondary reference.
+    #[must_use]
+    pub fn uses_secondary(self) -> bool {
+        matches!(self, Self::Secondary | Self::Compound { .. })
     }
 }
 
@@ -508,6 +524,24 @@ pub trait CodecBackend {
     /// and [`ReferenceChoice::Secondary`]; `AV1 §5.11.25`, `AV1 §7.11.3.15`).
     fn supports_compound_reference(&self) -> bool {
         false
+    }
+
+    /// Whether the current inter frame supports low-delay bi-prediction from
+    /// the primary reference at two vectors ([`ReferenceChoice::PrimaryPair`];
+    /// HEVC/VVC generalised B slices). The engine tries it only with
+    /// `decision.bi_pair`.
+    fn supports_primary_pair(&self) -> bool {
+        false
+    }
+
+    /// Estimated bits to signal [`ReferenceChoice::PrimaryPair`] prediction
+    /// of `block` at `first_mv` and `second_mv` (prediction direction,
+    /// reference indices, both vector differences; residual excluded). Used
+    /// by `decision/compound.rs` when [`CodecBackend::supports_primary_pair`]
+    /// is true.
+    fn primary_pair_mode_bits(&mut self, block: &Block, first_mv: Mv, second_mv: Mv) -> f32 {
+        let _ = (block, first_mv, second_mv);
+        0.0
     }
 
     /// Estimated bits to signal compound inter prediction of `block` from
@@ -1288,10 +1322,14 @@ pub trait CodecBackend {
         recon: &mut Picture,
     );
 
-    /// Code one compound-predicted leaf block (`decision.reference` is
-    /// [`ReferenceChoice::Compound`]), averaging `primary_reference` (at
-    /// `decision.mode`) and `secondary_reference` (at its `secondary_mv`). Only called when
-    /// [`CodecBackend::supports_compound_reference`] is true.
+    /// Code one two-hypothesis leaf block, averaging `primary_reference` (at
+    /// `decision.mode`) and `secondary_reference` at the second vector:
+    /// `decision.reference` is [`ReferenceChoice::Compound`] (its
+    /// `secondary_mv`; only called when
+    /// [`CodecBackend::supports_compound_reference`] is true) or
+    /// [`ReferenceChoice::PrimaryPair`] (its `second_mv`, with
+    /// `secondary_reference` the primary reference again; only when
+    /// [`CodecBackend::supports_primary_pair`] is true).
     fn encode_compound_block(
         &mut self,
         block: &Block,
