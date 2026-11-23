@@ -11742,8 +11742,8 @@
  "rate_regimes": [
   {
    "key": "low",
-   "label": "150–600 kbps",
-   "low_kbps": 150,
+   "label": "up to 600 kbps",
+   "low_kbps": 0,
    "high_kbps": 600
   },
   {
