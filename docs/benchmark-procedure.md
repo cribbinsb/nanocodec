@@ -708,6 +708,9 @@ only, our rungs plus 6 references, CBR. That is about 30 clips x (35+6) families
 - **Reference coverage:**
   - VVC: VVenC low delay (faster, fast). Its low-delay configs are experimental in v1.14.0 and
     code B slices, and VVenC is not a real-time encoder.
+  - Verified from its streams: no reordering and past references only. But its single-pass rate
+    control is VBR with a required look-ahead, which no other encoder gets. This is stated beside
+    every VVC CBR comparison.
   - HEVC real time: Kvazaar.
   - AV2: no real-time reference.
   - uvg266 is not charted.
@@ -868,7 +871,8 @@ Phase now: **interim**; values per phase:
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `-c experimental/lowdelay_faster.cfg | lowdelay_fast.cfg` | VVenC's low-delay configuration at its fastest presets | VVenC's own low-delay configs (cfg/experimental/ in the v1.14.0 tree, as the CTC lens used: nceval.ctc.reference_encoders VVENC_CONFIG); the fastest two | the coordinator's VVC reference (2026-11-23); the same build as the AOM-CTC run | the low-delay configs are marked experimental in v1.14.0; low delay codes B slices (no P-only mode); VVenC has no real-time speed class: stated |
-| `-c rc1p.cfg --TargetBitrate {KBPS}000` | VVenC's single-pass rate control | the shared rate (VVenC takes bits/s) | VVenC has no VBV size, initial level or peak option: judged by the same replay | its buffer cannot be set to the shared bucket: stated |
+| `(coding order and references; evidence)` | whether the low-delay configs reorder pictures or reference future ones | verified on v1.14.0 streams, 2026-11-23: with lowdelay_faster and lowdelay_fast (cfg/experimental, PicReordering 0, GOPSize 8, every RPL entry a positive POC delta), at fixed QP and with single-pass rate control. The encoder's per-picture log (--Verbosity=6) shows coding order = display order (POC 0, 1, 2, ... for 24 of 24 pictures) and every L0/L1 entry a past picture (GPB: L1 = L0). Its temporal filter (MCTF, BIM) is set to past pictures only (MCTFFutureReference 0). Logs and configs: bench-method-records/vvenc-lowdelay/ | no picture reordering and no future reference, like every other encoder | none in the stream structure |
+| `-c rc1p.cfg --LookAhead=1 --TargetBitrate {KBPS}000` | VVenC's single-pass rate control: a VBR controller with a pre-analysis look-ahead (its log: 'VBR single-pass', 'LookAhead:1') | the shared rate (bits/s). VVenC refuses one-pass rate control without the look-ahead ('Look-ahead encoding must be used with one-pass rate control') | the only single-pass rate control VVenC offers; it has no VBV size, initial level or peak, so it is judged by the same replay | VVenC's CBR points have a rate-control look-ahead and no buffer model, an advantage to VVenC that no other encoder has (depth not measured): stated beside every VVC comparison. VVenC's fixed-QP view has none |
 | `--Threads=1 --MaxParallelFrames=0` | one thread, no frame parallelism | one thread | same for all | VVenC is designed around threads: stated |
 | `--IntraPeriod {KEYINT}` | one intra picture per clip | the shared structure | same as all | none |
 
