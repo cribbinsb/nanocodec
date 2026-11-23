@@ -24,18 +24,29 @@ be in the right place:
 - **Decoders that run in any browser:** all six decoders compile to WebAssembly (SIMD128), so a web page can
   play H.264, HEVC, VVC, AV1, VP9 and AV2 streams without WebCodecs, a plug-in or a native decoder for the
   format. They decode other encoders' streams, 8-bit and 10-bit, natively and in the browser (10-bit output
-  as 16-bit samples, or converted to 8-bit for display). Conformance streams we test:
-  - **HEVC** (Main, Main Still Picture, Main 10): 147/147 of the JCT-VC HEVC_v1 set.
-  - **AV1** (Main, 8- and 10-bit): 242/242 libaom test vectors, 66 of them 10-bit.
-  - **VP9** (profiles 0 and 2, 8- to 12-bit): 305/305 libvpx vectors.
-  - **VVC** (Main 10): 226/226 of the official conformance streams (9 8-bit, 217 10-bit, the two field-pair
-    streams with their fields output interleaved). Also 138 of 138 short 8-bit streams we coded with VTM and
-    VVenC to cover the tools one by one ([what passes](docs/handoff/vvc-foreign-corpus.md)).
-  - **H.264** (High and High 10, progressive): 110 of the 190 ITU-T H.264.1 streams, including every
-    progressive Main (41), High (24) and High 10 (7) stream. Interlaced coding, FMO/ASO and SP/SI slices
-    are not supported.
+  as 16-bit samples, or converted to 8-bit for display). Official conformance streams, decoded natively and
+  compared picture by picture with the reference decoder named, on 2026-11-23 at 98069a8b3
+  ([record](docs/results/conformance-2026-11-23/summary.json)):
+  - **HEVC** (Main, Main Still Picture, Main 10): 147/147, the whole JCT-VC HEVC_v1 set (136 8-bit, 11
+    10-bit), against HM.
+  - **AV1** (Main, 8- and 10-bit): 242/242 libaom v3.15.3 test vectors (176 8-bit, 66 10-bit), against aomdec.
+  - **VP9** (profiles 0 and 2, 8- to 12-bit): 305/305 libvpx v1.16.0 vectors (303 8-bit, one 10-bit, one
+    12-bit), against vpxdec; profiles 1 and 3 are not listed.
+  - **VVC** (Main 10 and Main 10 Still Picture, 4:2:0 and 4:0:0): 226/226 of the 283 first-edition H.266.1
+    streams (9 8-bit, 217 10-bit), against VTM 24.0. The other 57 are 4:2:2 / 4:4:4, multilayer, palette and
+    ACT streams, plus HRD_B_2 (VTM itself fails it) and VPS_C_2; STILL_B_1 is compared with VTM's output, which
+    differs from the MD5 in its zip. Also 138 of 138 short 8-bit streams we coded with VTM and VVenC to cover
+    the tools one by one ([what passes](docs/handoff/vvc-foreign-corpus.md)).
+  - **H.264** (High and High 10, frames only): 110 of the 190 streams of the H.264.1 AVCv1, FRExt and High 10
+    sets we fetch, against JM; the 80 others use field pictures, MBAFF, FMO or SP/SI slices, which are not
+    supported. The suite's 4:2:2, 4:4:4, MVC and SVC streams are not fetched.
   - **AV2** (a draft standard): all 30 of 30 foreign test streams (12 dav2d 8-bit test vectors, 18 avmenc
-    v1.0.0 streams), bit-exact against avmdec v1.0.0 and dav2d.
+    v1.0.0 streams), bit-exact against avmdec v1.0.0 and dav2d (not re-run on 2026-11-23).
+
+  In the browser (the WebAssembly module, plain and relaxed SIMD, same record), on the suites' 4:2:0
+  progressive streams: HEVC 147/147, AV1 240/240, VP9 305/305 (10- and 12-bit included), H.264 108/113 (the 5
+  failures use FMO or SP/SI slices), VVC 214/221 (7 streams, among them the RPR and field streams, return a
+  different number of pictures than VTM).
 
   Browser decode time against ffmpeg.wasm (the official build, without SIMD), stream by stream, is on the
   [speed page](https://cribbinsb.github.io/nanocodec/results/speed.html). 10-bit decoding has SIMD on

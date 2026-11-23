@@ -218,29 +218,16 @@ its output under the GPL; we distribute only the output streams, not the program
 ## What is not done
 
 - **Single-threaded** encode and decode; no slices or tiles beyond one per frame.
-- **8-bit 4:2:0 encoders.** The encoders code 8-bit 4:2:0 only (no 10-bit, no 4:4:4, no HDR). The HEVC
-  decoder also decodes Main 10 and the AV1 decoder 10-bit Main (10-bit 4:2:0, natively; the browser build
-  shows 8-bit only); the other decoders are 8-bit.
-- **Subset encoders:** forward prediction only (no B-frames), no lookahead, CBR and fixed-QP only, one tile/slice;
-  several tools of the newer standards are unused (for example compound prediction and loop restoration in
-  AV1/AV2).
-- **Decoders:** H.264 (High and High 10, frames only: on the whole ITU-T H.264.1 suite 110/190 streams
-  MD5-exact against JM: 41/41 progressive Main, 24/24 progressive High, 7/7 progressive High 10 and High 10
-  Intra, 33/33 Constrained Baseline, 4/7 Baseline; interlace (field, MBAFF, PAFF: 75 streams), FMO/ASO and
-  SP/SI slices are not supported),
-  HEVC (Main and Main 10: 147/147 JCT-VC HEVC_v1 streams of those
-  profiles, 11 of them Main 10, MD5-exact against HM), AV1 (Main, 8- and 10-bit: 242/242 libaom vectors, 176
-  `av1-1-b8` and 66 `av1-1-b10`, MD5-exact against aomdec) and VP9 (profiles 0 and 2, 8-, 10- and 12-bit:
-  305/305 libvpx vectors, 303 `vp90-2` and 2 `vp92-2`, MD5-exact against vpxdec; profiles 1 and 3, 4:4:4,
-  4:2:2 and 4:4:0, unsupported) pass the conformance streams we test in those profiles; VVC (Main 10, 8- and
-  10-bit) passes 224 of the 226 official ITU-T H.266.1 Main 10 / Main 10 Still Picture 4:2:0 and 4:0:0
-  streams, MD5-exact against VTM (9/9 8-bit, 215/217 10-bit; the 2 that fail use field output), and 138 of 138 8-bit
-  VTM and VVenC streams that exercise the Main 10 tools one by one (`docs/handoff/vvc-foreign-corpus.md`), so
-  it is not yet a full Main 10 decoder; the AV2 decoder decodes our own streams and all 30 of 30 foreign test streams bit-exact
-  against avmdec v1.0.0 and dav2d (12 dav2d 8-bit test vectors and 18 avmenc v1.0.0 streams: all-intra,
-  low-delay and random-access with the default tools, and with the fewest tools); 8-bit 4:2:0, one tile per
-  frame (no corpus stream has several). Details in the
-  [detailed results](results/README.md#decoders).
+- **8-bit 4:2:0 encoders.** The encoders code 8-bit 4:2:0 only (no 10-bit, no 4:4:4, no HDR). The decoders
+  also decode 10-bit (HEVC Main 10, AV1 10-bit, VP9 profile 2 at 10 and 12 bits, H.264 High 10, VVC Main 10),
+  natively and in the browser.
+- **Decoders:** the official conformance streams each decoder passes, with what the denominator is and the
+  reference decoder compared against, are listed in the [README](../README.md#is-this-for-you), from the record
+  of 2026-11-23 at 98069a8b3 ([summary.json](results/conformance-2026-11-23/summary.json)). Not supported:
+  H.264 interlace (field pictures, MBAFF), FMO/ASO and SP/SI slices (80 of the 190 H.264 streams fetched); VP9
+  profiles 1 and 3; VVC 4:2:2 / 4:4:4, multilayer, palette and ACT; AV2 is checked on our own streams and 30
+  foreign test streams only. In the browser, 7 of 221 VVC 4:2:0 conformance streams (RPR and field streams
+  among them) return a different number of pictures than VTM.
 - **Speed gaps:** our AV1 and VP9 decoders are slower than dav1d and vpxdec single-threaded; SVT-AV1 M12/M13 and
   x264's fast presets encode faster than our Default presets; VVC Default is the slowest of our Defaults at 720p
   on one Jetson Orin Nano core (the charts' speed axis; speed depends on content).
