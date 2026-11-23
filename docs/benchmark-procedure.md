@@ -15,9 +15,9 @@ outside the project. A result made any other way is not published.
     ([benchmark-procedure-review3-2026-11-23.md](analysis/benchmark-procedure-review3-2026-11-23.md)).
   - **The scripts (section 13):**
     - built and tested: `tools/bench/plan.py`, `tools/bench/box.py` (encode side),
-      `tools/bench/score.py` (score side), and before them `nceval.fairness`,
+      `tools/bench/score.py` (score side), `tools/bench/report.py` (checks and tables), and before them `nceval.fairness`,
       `nceval.streamstrip`, `nceval.content_id` and `tools/ci/isa_identity.sh`;
-    - the fleet driver and `report.py` are being built (T10).
+    - the fleet driver (`tools/bench/fleet.py`) is being built (T10).
   - Until a pipe-clean run passes on every stage, no result is labelled BP-3.
 - **The fairness record:** every encoder's command, flag by flag, with what it controls, why
   that value, why it is fair and what asymmetry remains. It lives in
@@ -88,7 +88,9 @@ outside the project. A result made any other way is not published.
     look-ahead (coordinator, 2026-11-23).
   - **Extra labelled rows, CBR:** libvpx, libaom and openh264 with their own frame dropping
     on (review 3 C1). Dropped frames are shown as the previous picture, and they are counted
-    and scored.
+    and scored. **Wherever libvpx, libaom or openh264 is named in a headline, chart or table,
+    its `+drop` row is shown beside its main row with equal prominence** (same size, same
+    table, adjacent).
 
 **Shared constraints** (section 17, from the record):
 - 1 s buffer, peak equal to the target;
@@ -108,9 +110,10 @@ fixed base quantizer, its own frame- and block-level QP behaviour allowed. Each 
 verified from its help or source, and recorded with its measured key offset (response 2, N3):
 - x264, x265: CQP (`--qp`). Both switch AQ and MB-tree/CU-tree off themselves in CQP (verified
   in their sources at the pinned commits). The key frame is 3 QP finer (`--ipratio` 1.4).
-- SVT-AV1: true CQP, `--rc 0 --aq-mode 0 --qp` (its help: "CRF or CQP (if `--aq-mode` is 0)").
-  With the default `--aq-mode 2` it would be CRF. SVT's own key and layer qindex assignment
-  stays.
+- SVT-AV1: `--rc 0 --qp`, keeping its own default AQ (coordinator on review 3 C5: every encoder
+  keeps its own default block adaptation). In `--rtc` mode SVT's AQ is inactive: the same
+  streams with and without `--aq-mode 0` (measured, record). SVT's own key and layer qindex
+  assignment stays.
 - libvpx, libaom: their own constant-quality mode, `--end-usage=q --cq-level=Q`, unpinned, with
   their own key and golden-frame offsets.
 - Kvazaar `--qp`, VVenC `-q`: their fixed-QP modes.
@@ -790,6 +793,9 @@ cloud (V23), at about 0.8 CPU-hours (about $0.01) a frame.
 - **One timing CPU** (Zen 5 in AWS c8a). Other CPUs order encoders differently: the Zen 4 and
   Intel single-encode runs moved encoders by up to ±11 % relative to Zen 5 (study, section 2).
   Other machine sets are separate series, never merged.
+- **Nothing above 1200 kbps (720p30-equivalent) is measured** (owner, 2026-11-23: no upper
+  range). The 0.6.0 audit (finding 2) saw our gap to the references narrow there (AV1 -24.8 %
+  against -47.2 % below 600 kbps); the headline does not cover that range, and says so.
 - **Our presets are tuned at these rates and this window** (task T12 moves the screens to the
   benchmark's ladder, scaling, 150-frame window and key structure); no reference is tuned to
   them. Only the clips differ. Stated with every headline (review 3 C2).
@@ -923,7 +929,7 @@ Phase now: **interim**; values per phase:
 | `--rc 2 --tbr --buf-sz 1000 --buf-initial-sz {INIT_MS} --buf-optimal-sz 600` | CBR with the shared bucket | the shared bucket | same as all | SVT has no peak setting separate from the target: CBR drains at the target |
 | `--lp 1` | one thread | shared | same for all | none |
 | `--scd 0 --keyint {KEYINT}` | no scene-change keys; one key | shared | same for all | none |
-| `--rc 0 --aq-mode 0 --qp {QP}` | CQP: SVT's help: '--rc 0: CRF or CQP (if --aq-mode is 0)'; --cqp is 'similar to --rc 0 --aq-mode 0 --qp x'. SVT's own key-frame and layer qindex assignment stays (no --key-frame-qindex-offset override) | SVT's own CQP mode (with the default --aq-mode 2 it would be CRF) | Fixed QP = each encoder's no-rate-control mode (BP-3 section 4) | key offset: measured in the BP-3 response (N3) |
+| `--rc 0 --qp {QP}` | SVT's fixed base quantizer with its own default adaptation (--aq-mode at its default 2; SVT's own key and layer qindex assignment) | coordinator decision on review 3 C5: in Fixed QP every encoder keeps its own default block adaptation. SVT's help calls --rc 0 with AQ on 'CRF'; in --rtc mode its AQ is inactive: --qp 40 with and without --aq-mode 0 gives byte-identical streams at M12 and M8 (measured, 30 frames of a 720p clip; aom-inspect shows no delta-q in either) | Fixed QP = each encoder's no-rate-control mode with its own frame and block behaviour | key offset measured in response 2 (N3): key qindex 67 against 160 |
 
 ### libvpx-vp9-cpu{PRESET}[~ssim][+drop] (vpxenc)
 
@@ -934,20 +940,20 @@ Phase now: **interim**; values per phase:
 |---|---|---|---|---|
 | `--rt --cpu-used --aq-mode=3 --noise-sensitivity=0 --static-thresh=1 --gf-cbr-boost=0 --frame-boost=0 --undershoot-pct=50 --overshoot-pct=50` | libvpx's real-time controls | as libvpx's own real-time example sets them (examples/vpx_temporal_svc_encoder.c, VP9 branch: AQ 3, denoiser off, static threshold 1, GF CBR boost 0, periodic boost 0, 50/50 under/overshoot) | the project's own recommended real-time configuration (review M5); measured against the example program: response M5 | every example setting, kept or dropped (examples/vpx_temporal_svc_encoder.c): KEPT with the example's value: undershoot/overshoot 50, buffer 1000 / initial and optimal levels (the shared bucket's), VP8E_SET_MAX_INTRA_BITRATE_PCT 1000 (lines 939-943), CPUUSED, AQ_MODE 3, GF_CBR_BOOST_PCT 0, FRAME_PERIODIC_BOOST 0, NOISE_SENSITIVITY off, STATIC_THRESHOLD 1, resize off (rc_resize_allowed 0); DEFAULT already: FRAME_PARALLEL_DECODING 0, TUNE_CONTENT 0, DISABLE_LOOPFILTER 0, DISABLE_OVERSHOOT_MAXQ_CBR 0, ROW_MT 0 at one thread; KEPT since BP-3.1 (coordinator decision 4: the example minus frame dropping): rc_min_quantizer 2 / rc_max_quantizer 52 (lines 811-813), with a labelled +drop row; DROPPED: rc_dropframe_thresh (frame dropping off for every encoder), POSTENCODE_DROP (a drop mechanism), TILE_COLUMNS (log2 of threads = 0 at one thread), SVC (one layer) |
 | `--end-usage=cbr --target-bitrate --buf-sz=1000 --buf-initial-sz={INIT_MS} --buf-optimal-sz=600` | CBR with the shared bucket | the shared bucket in the current phase (the example uses 1000/600/600; the optimal level stays 600 ms, the rate controller's target level) | same as all | none |
-| `--drop-frame={DROP} --resize-allowed=0` | frame dropping (buffer-level threshold, %), no dynamic resize | drop 0 on the main rows; 30 on the labelled '+drop' row (review 3 C1; the threshold WebRTC uses, not verified in source here); resize off | the main rows match every encoder; the '+drop' row is the configuration its authors ship, dropped frames shown as the previous picture and counted | ours holds the bucket by re-coding: its re-coded share and time are printed beside it |
+| `--drop-frame={DROP} --resize-allowed=0` | frame dropping (buffer-level threshold, %), no dynamic resize | drop 0 on the main rows; 30 on the labelled '+drop' row: the threshold libvpx's own example test passes (libvpx v1.16.0 test/vpx_temporal_svc_encoder.sh:43 frame_drop_thresh=30, read as rc_dropframe_thresh by examples/vpx_temporal_svc_encoder.c:810); resize off | the main rows match every encoder; the '+drop' row is the configuration its authors ship, dropped frames shown as the previous picture and counted | ours holds the bucket by re-coding: its re-coded share and time are printed beside it |
 | `--threads=1 --lag-in-frames=0 --passes=1` | one thread, no lookahead, one pass | shared | same for all | none |
 | `(file reader)` | vpxenc reads the input with 4 KB stdio reads | as shipped | the CLI is the program a user runs | up to about 4 % of its time is input reading (study section 5): stated |
 | `--end-usage=q --cq-level={QP}` | libvpx's own constant-quality mode: a base quantizer with its own key and golden-frame offsets, no bitrate target | libvpx's native fixed-quality mode (review 2, N3: BP-2's min = max pin removed its offsets) | Fixed QP = each encoder's no-rate-control mode with its own frame behaviour | key offset: measured in the BP-3 response (N3) |
 
-### libaom-av1-cpu{PRESET}[~ssim][+drop] (aomenc)
+### libaom-av1-cpu{PRESET}[~ssim][+drop] (svc_encoder_rtc (CBR: libaom's real-time example program) and aomenc (Fixed QP))
 
 - Version: v3.15.3 (LIBAOM_COMMIT)
 - Build: x86_64-opt: LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Measured: the plain build takes 1.031 / 1.028x the time (rt 10 / 8)
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
-| `(CBR) svc_encoder_rtc -sl 1 -tl 1 -lm 0 -sp {PRESET} -aq 1 -th 1 -k {KEYINT}` | libaom's own real-time example program, one spatial and one temporal layer (layering mode 0: LAST is the only reference) | review 3 C4 / coordinator decision 4: the libaom project's own real-time configuration is its example, used as it is except frame dropping. Its settings (examples/svc_encoder_rtc.cc lines 1907-1913, 2036-2085): min/max q 2/52, undershoot/overshoot 50, buffer 1000 ms with initial and optimal level 600 ms, CDEF on, warped/OBMC/global motion/order hint/TPL off, deltaq 0, cost updates every 3, CfL/smooth/angle-delta/filter intra off, default-tx-only intra, CDF update mode 1, loop-filter control 1, auto tiles, AQ 3, GF CBR boost 0, max intra rate 300 % | the program the libaom project ships as its real-time reference. The CLI with the same flags was measured 6-11 % slower (response 2, N6; the stream inspection attributes it to the CLI's wider reference set) | the example fixes its own bucket: initial and optimal level 600 ms, the final phase's value; in the interim phase (1000 ms for the others) it starts with less credit: stated. Its frame rate is the timebase's integer (29 for 30000/1001). It has no --tune, so libaom has no SSIM twin in CBR (~ssim is Fixed QP only) |
-| `--drop-frame={DROP}` | the example's frame dropping (buffer-level threshold, %) | 0 on the main rows; 30 on the labelled '+drop' row (review 3 C1; the threshold WebRTC uses, not verified in source here) | the main rows match every encoder (no drops); the '+drop' row is the configuration its authors ship, dropped frames shown as the previous picture and counted | ours holds the bucket by re-coding instead: its re-coded share and time are printed beside it |
+| `(CBR) svc_encoder_rtc -sl 1 -tl 1 -lm 0 -sp {PRESET} -aq 1 -th 1 -k {KEYINT}` | libaom's own real-time example program, one spatial and one temporal layer (layering mode 0: LAST is the only reference) | review 3 C4 / coordinator decision 4: the libaom project's own real-time configuration is its example, used as it is except frame dropping. Its settings (examples/svc_encoder_rtc.cc lines 1907-1913, 2036-2085): min/max q 2/52, undershoot/overshoot 50, buffer 1000 ms with initial and optimal level 600 ms, CDEF on, warped/OBMC/global motion/order hint/TPL off, deltaq 0, cost updates every 3, CfL/smooth/angle-delta/filter intra off, default-tx-only intra, CDF update mode 1, loop-filter control 1, auto tiles, AQ 3, GF CBR boost 0, max intra rate 300 % | the program the libaom project ships as its real-time reference. The CLI with the same flags was measured 6-11 % slower (response 2, N6; the stream inspection attributes it to the CLI's wider reference set) | the example fixes its own bucket: initial and optimal level 600 ms, the final phase's value; in the interim phase (1000 ms for the others) it starts with less credit: stated. It is given the exact timebase (-t {FPS_DEN}/{FPS_NUM}), but its rate control uses the integer rate den/num (examples/svc_encoder_rtc.cc:1985: 29 for 30000/1001), so on NTSC clips it budgets about 3.4 % more bits per frame than the target; the replay uses the clip's true rate for every encoder, and the excess shows in its rate over target. Its -f frame count is refused with these arguments, so the box feeds it exactly N frames (box.py refuses an input of any other size). It has no --tune, so libaom has no SSIM twin in CBR (~ssim is Fixed QP only) |
+| `--drop-frame={DROP}` | the example's frame dropping (buffer-level threshold, %) | 0 on the main rows; 30 on the labelled '+drop' row: the threshold libaom's own real-time SVC rate tests use (test/svc_datarate_test.cc:1376, cfg_.rc_dropframe_thresh = 30, in the reference tree at b2347b8); the example itself defaults to 0 (examples/svc_encoder_rtc.cc:407-408 sets it only from --drop-frame) | the main rows match every encoder (no drops); the '+drop' row is the configuration its authors ship, dropped frames shown as the previous picture and counted | ours holds the bucket by re-coding instead: its re-coded share and time are printed beside it |
 | `(Fixed QP) aomenc --end-usage=q --cq-level={QP} with the example's real-time tool flags` | libaom's constant-quality mode with the real-time controls of the example (review 3 C4) | the example has no fixed-quality mode, so the CLI is used with the example's tool set: --enable-cdef=1 --enable-warped-motion=0 --enable-obmc=0 --enable-global-motion=0 --enable-order-hint=0 --enable-tpl-model=0 --deltaq-mode=0 --*-cost-upd-freq=3 --enable-cfl-intra=0 --enable-smooth-intra=0 --enable-angle-delta=0 --enable-filter-intra=0 --use-intra-default-tx-only=1 --cdf-update-mode=1 --loopfilter-control=1 --resize-mode=0 | the same tool set as the CBR rows | the CLI's reference set is wider than the example's (6-11 % slower in CBR): stated on the Fixed QP rows |
 | `(file reader)` | aomenc reads with 4 KB stdio reads | as shipped | as libvpx | stated |
 | `--end-usage=q --cq-level={QP}` | libaom's own constant-quality mode, as libvpx | libaom's native fixed-quality mode | as libvpx | key offset: measured in the BP-3 response (N3) |

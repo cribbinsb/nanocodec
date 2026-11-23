@@ -1,0 +1,86 @@
+"""tools/bench/report.py on a synthetic run: the BD tables, compliance, and its refusals."""
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools" / "bench"))
+import report  # noqa: E402
+
+ZEROS = ("x264-medium", "x264-medium~psnr", "x264-medium~ssim")
+RUNGS = (300, 500, 800, 1200)
+CLIPS = ("a", "b", "c")
+
+
+def point(family, clip, kbps, saving):
+    """A point whose quality equals the zero line's at `saving` less rate."""
+    rate = kbps * (1 - saving)
+    q = math.log(kbps)
+    frames = [int(rate * 1000 / 8 / 30)] * 30
+    pooled = {"psnr_y": 30 + 4 * q, "psnr_u": 40 + q, "psnr_v": 40 + q, "vmaf_v1": 10 * q,
+              "ms_ssim": 1 - 0.5 / kbps}
+    job = {"id": f"{family}|{clip}|cbr{kbps}", "family": family, "input": clip, "w": 64, "h": 64,
+           "frames": 30, "fps": "30/1", "kbps": rate, "mode": "cbr"}
+    enc = {"id": job["id"], "family": family, "series": "c8a", "cpu_s": 0.1,
+           "stream_sha256": job["id"]}
+    score = {"id": job["id"], "family": family, "series": "c8a", "stream_sha256": job["id"],
+             "frame_bytes": frames, "pooled": pooled}
+    return job, enc, score
+
+
+def make_run(tmp_path, families, canary_end=1.0, borrowed=False):
+    jobs, encs, scores = [], [], []
+    for family, saving in families.items():
+        for clip in CLIPS:
+            for kbps in RUNGS:
+                j, e, s = point(family, clip, kbps, saving)
+                jobs.append(j), encs.append(e), scores.append(s)
+    if borrowed:
+        scores[-1]["stream_sha256"] = "another series' stream"
+    for where, t in (("start", 1.0), ("middle", 1.0), ("end", canary_end)):
+        encs.append({"id": f"canary-{where}|x", "canary": where, "cpu_s": t, "stream_sha256": "c"})
+    series = tmp_path / "series" / "c8a"
+    series.mkdir(parents=True)
+    (tmp_path / "jobs.json").write_text(json.dumps(jobs))
+    (tmp_path / "manifest.json").write_text(json.dumps({"phase": {"INIT_MS": 1000}}))
+    (series / "encodes.jsonl").write_text("\n".join(map(json.dumps, encs)))
+    (series / "scores.jsonl").write_text("\n".join(map(json.dumps, scores)))
+    return tmp_path
+
+
+def test_a_family_with_a_known_saving_reports_it(tmp_path):
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
+    rows = report.report(run)["series"]["c8a"]
+    assert rows["clips"] == 3
+    j = rows["families"]["ours"]["bd"]["j"]
+    assert j["mean"] == pytest.approx(-30, abs=0.5) and j["low"] <= j["mean"] <= j["high"]
+    assert rows["families"]["ours"]["compliance"]["share_points_over"] == 0
+
+
+def test_a_borrowed_score_is_refused(tmp_path):
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "ours": 0.3}, borrowed=True)
+    with pytest.raises(report.ReportRefusal, match="V23"):
+        report.report(run)
+
+
+def test_canary_drift_is_refused(tmp_path):
+    run = make_run(tmp_path, {z: 0.0 for z in ZEROS}, canary_end=1.05)
+    with pytest.raises(report.ReportRefusal, match="V6"):
+        report.report(run)
+
+
+def test_the_replay_counts_frames_over_the_bucket():
+    # a 1 s bucket at 100 kbps, starting full on the decoder side: a 2-buffer first frame
+    out = report.replay([25_000] + [400] * 29, 100, 30, 1.0)
+    assert out["frames_over"] >= 1 and out["peak_buffers"] == pytest.approx(2.0)
+
+
+def test_statistics_constants_equal_the_procedure_text():
+    """V20: section 8's numbers are the report's constants."""
+    text = (REPO / "docs" / "benchmark-procedure.md").read_text()
+    assert f"{report.BOOTSTRAP_RESAMPLES:,} resamples" in text
+    assert f"{round(report.INTERVAL * 100)} % bootstrap" in text
+    assert f"`MIN_POINTS = {report.MIN_POINTS}`" in text

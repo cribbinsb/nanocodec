@@ -10,7 +10,8 @@ a copy of `nceval/streamstrip.py` and `nceval/codecs.py` (`fleet` uploads them).
 The single-run rule: each job's one encode gives both its time and its stream. Per encode:
 
   - V2  every binary's SHA-256 equals the manifest's (once, before the first encode);
-  - V4  the input's SHA-256 equals the job's, when the plan recorded one;
+  - V4  the input's SHA-256 equals the job's, when the plan recorded one, and it holds exactly
+        the job's frames (V9: libaom's example program codes every frame it is given);
   - V5  the input is on tmpfs and wholly resident (`fincore`) before the encode;
   - V8  the encoder runs in a cpuset cgroup holding one CPU; a sampler reads every thread's
         CPU time while it runs and refuses when a second thread did work;
@@ -201,6 +202,9 @@ def check_timing(rec: dict) -> None:
 def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path) -> dict:
     """One job: input checks, the timed encode, its checks, then the strip (V19)."""
     clip = box["clips"] / f"{job['input']}.yuv"
+    if clip.stat().st_size != job["w"] * job["h"] * 3 // 2 * job["frames"]:
+        raise Refusal(f"V9: {clip.name} does not hold exactly {job['frames']} frames "
+                      "(libaom's example has no working frame-count option)")
     if job.get("input_sha256") and sha256(clip) != job["input_sha256"]:
         raise Refusal(f"V4: {clip.name} is not the manifest's clip")
     check_resident(clip)

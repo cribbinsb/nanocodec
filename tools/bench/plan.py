@@ -50,13 +50,14 @@ SOURCE_RATE_SHARE = 0.5
 TOOL_STREAM = {"x264": ("h264", "annexb264"), "openh264-harness": ("h264", "annexb264"),
                "x265": ("hevc", "annexb265"), "kvazaar": ("hevc", "annexb265"),
                "vvencFFapp": ("vvc", "annexb266"), "SvtAv1EncApp": ("av1", "ivf"),
-               "aomenc": ("av1", "ivf"), "vpxenc": ("vp9", "ivf")}
+               "aomenc": ("av1", "ivf"), "svc_encoder_rtc": ("av1", "ivf"),
+               "vpxenc": ("vp9", "ivf")}
 OURS_CONTAINER = {"h264": "annexb264", "hevc": "annexb265", "vvc": "annexb266", "av1": "ivf",
                   "vp9": "ivf", "av2": "ivf"}
 #: One base quantizer per scale for a fixed-QP probe: H.264/HEVC/VVC QP, AV1/VP9/AV2 qindex
 #: (ours), and the 0-63 quantizer of SVT-AV1, libaom and libvpx.
 #: Fixed QP: the six base quantizers of each scale (section 4, `nceval.ctc.conditions.POINTS`).
-Q63_TOOLS = ("SvtAv1EncApp", "aomenc", "vpxenc")
+Q63_TOOLS = ("SvtAv1EncApp", "svc_encoder_rtc", "aomenc", "vpxenc")
 QINDEX_CODECS = ("av1", "vp9", "av2")
 #: Every stream is decoded for scoring by its codec's standard decoder, ours included (section 6).
 STANDARD_DECODER = {"h264": "ffmpeg", "hevc": "ffmpeg", "vvc": "ffmpeg", "av1": "ffmpeg",

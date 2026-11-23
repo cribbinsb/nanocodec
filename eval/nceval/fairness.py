@@ -69,7 +69,7 @@ def families() -> dict[str, tuple[str, dict]]:
         out[name + DROP_SUFFIX] = ("openh264-harness", {**values, "SKIP": "1"})
     for preset in SVT_PRESETS:
         out[f"svtav1-m{preset}"] = ("SvtAv1EncApp", {"PRESET": str(preset)})
-    for tool, kind, speeds in (("vpxenc", "libvpx-vp9-cpu", VPX_SPEEDS), ("aomenc", "libaom-av1-cpu", AOM_SPEEDS)):
+    for tool, kind, speeds in (("vpxenc", "libvpx-vp9-cpu", VPX_SPEEDS), ("svc_encoder_rtc", "libaom-av1-cpu", AOM_SPEEDS)):
         for speed in speeds:
             for tune in (None, "ssim"):
                 name = f"{kind}{speed}" + (f"~{tune}" if tune else "")

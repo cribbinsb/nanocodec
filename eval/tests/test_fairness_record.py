@@ -116,7 +116,8 @@ def test_fixed_qp_is_each_encoders_no_rate_control_mode():
         tool = argv[0].rsplit("/", 1)[-1]
         f = pairs(argv)
         if tool == "SvtAv1EncApp":
-            assert f["--rc"] == "0" and f["--aq-mode"] == "0"  # CQP, not CRF (SVT --help)
+            # its own default AQ (review 3 C5); inactive in --rtc mode (record: identical streams)
+            assert f["--rc"] == "0" and "--aq-mode" not in f
         if tool in ("vpxenc", "aomenc"):
             assert f["--end-usage"] == "q" and "--min-q" not in f and "--max-q" not in f
         if tool == "aomenc":  # the example's real-time tool set (review 3 C4)

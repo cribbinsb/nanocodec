@@ -241,7 +241,7 @@ tool = "SvtAv1EncApp"
 version = "v4.3.0 (SVTAV1_COMMIT)"
 build = "x86_64-opt: LTO + PGO (SVT's own PGO route, trained on the chart's commands); BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store. Measured: the plain build takes 1.045 / 1.047x the time (M12 / M13)"
 cbr = ["{BIN}/SvtAv1EncApp", "--rtc", "1", "--preset", "{PRESET}", "--pred-struct", "1", "--hierarchical-levels", "0", "--rc", "2", "--tbr", "{KBPS}", "--buf-sz", "1000", "--buf-initial-sz", "{INIT_MS}", "--buf-optimal-sz", "600", "--keyint", "{KEYINT}", "--scd", "0", "--lp", "1", "--fps-num", "{FPS_NUM}", "--fps-denom", "{FPS_DEN}", "-w", "{W}", "-h", "{H}", "-n", "{N}", "-i", "{INPUT}", "-b", "{OUTPUT}"]
-qp = ["{BIN}/SvtAv1EncApp", "--rtc", "1", "--preset", "{PRESET}", "--pred-struct", "1", "--hierarchical-levels", "0", "--rc", "0", "--aq-mode", "0", "--qp", "{QP}", "--keyint", "{KEYINT}", "--scd", "0", "--lp", "1", "--fps-num", "{FPS_NUM}", "--fps-denom", "{FPS_DEN}", "-w", "{W}", "-h", "{H}", "-n", "{N}", "-i", "{INPUT}", "-b", "{OUTPUT}"]
+qp = ["{BIN}/SvtAv1EncApp", "--rtc", "1", "--preset", "{PRESET}", "--pred-struct", "1", "--hierarchical-levels", "0", "--rc", "0", "--qp", "{QP}", "--keyint", "{KEYINT}", "--scd", "0", "--lp", "1", "--fps-num", "{FPS_NUM}", "--fps-denom", "{FPS_DEN}", "-w", "{W}", "-h", "{H}", "-n", "{N}", "-i", "{INPUT}", "-b", "{OUTPUT}"]
 [[encoder.why]]
 flags = "--rtc 1 --pred-struct 1 --hierarchical-levels 0"
 controls = "SVT's real-time mode, low-delay P, flat"
@@ -268,11 +268,11 @@ fair = "same for all"
 remaining = "none"
 
 [[encoder.why]]
-flags = "--rc 0 --aq-mode 0 --qp {QP}"
-controls = "CQP: SVT's help: '--rc 0: CRF or CQP (if --aq-mode is 0)'; --cqp is 'similar to --rc 0 --aq-mode 0 --qp x'. SVT's own key-frame and layer qindex assignment stays (no --key-frame-qindex-offset override)"
-value = "SVT's own CQP mode (with the default --aq-mode 2 it would be CRF)"
-fair = "Fixed QP = each encoder's no-rate-control mode (BP-3 section 4)"
-remaining = "key offset: measured in the BP-3 response (N3)"
+flags = "--rc 0 --qp {QP}"
+controls = "SVT's fixed base quantizer with its own default adaptation (--aq-mode at its default 2; SVT's own key and layer qindex assignment)"
+value = "coordinator decision on review 3 C5: in Fixed QP every encoder keeps its own default block adaptation. SVT's help calls --rc 0 with AQ on 'CRF'; in --rtc mode its AQ is inactive: --qp 40 with and without --aq-mode 0 gives byte-identical streams at M12 and M8 (measured, 30 frames of a 720p clip; aom-inspect shows no delta-q in either)"
+fair = "Fixed QP = each encoder's no-rate-control mode with its own frame and block behaviour"
+remaining = "key offset measured in response 2 (N3): key qindex 67 against 160"
 
 [[encoder]]
 family = "libvpx-vp9-cpu{PRESET}[~ssim][+drop]"
@@ -296,7 +296,7 @@ remaining = "none"
 [[encoder.why]]
 flags = "--drop-frame={DROP} --resize-allowed=0"
 controls = "frame dropping (buffer-level threshold, %), no dynamic resize"
-value = "drop 0 on the main rows; 30 on the labelled '+drop' row (review 3 C1; the threshold WebRTC uses, not verified in source here); resize off"
+value = "drop 0 on the main rows; 30 on the labelled '+drop' row: the threshold libvpx's own example test passes (libvpx v1.16.0 test/vpx_temporal_svc_encoder.sh:43 frame_drop_thresh=30, read as rc_dropframe_thresh by examples/vpx_temporal_svc_encoder.c:810); resize off"
 fair = "the main rows match every encoder; the '+drop' row is the configuration its authors ship, dropped frames shown as the previous picture and counted"
 remaining = "ours holds the bucket by re-coding: its re-coded share and time are printed beside it"
 [[encoder.why]]
@@ -321,7 +321,7 @@ remaining = "key offset: measured in the BP-3 response (N3)"
 
 [[encoder]]
 family = "libaom-av1-cpu{PRESET}[~ssim][+drop]"
-tool = "aomenc"
+tool = "svc_encoder_rtc (CBR: libaom's real-time example program) and aomenc (Fixed QP)"
 untuned_modes = ["cbr"]  # the example program has no --tune: ~ssim is Fixed QP only
 version = "v3.15.3 (LIBAOM_COMMIT)"
 build = "x86_64-opt: LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Measured: the plain build takes 1.031 / 1.028x the time (rt 10 / 8)"
@@ -332,11 +332,11 @@ flags = "(CBR) svc_encoder_rtc -sl 1 -tl 1 -lm 0 -sp {PRESET} -aq 1 -th 1 -k {KE
 controls = "libaom's own real-time example program, one spatial and one temporal layer (layering mode 0: LAST is the only reference)"
 value = "review 3 C4 / coordinator decision 4: the libaom project's own real-time configuration is its example, used as it is except frame dropping. Its settings (examples/svc_encoder_rtc.cc lines 1907-1913, 2036-2085): min/max q 2/52, undershoot/overshoot 50, buffer 1000 ms with initial and optimal level 600 ms, CDEF on, warped/OBMC/global motion/order hint/TPL off, deltaq 0, cost updates every 3, CfL/smooth/angle-delta/filter intra off, default-tx-only intra, CDF update mode 1, loop-filter control 1, auto tiles, AQ 3, GF CBR boost 0, max intra rate 300 %"
 fair = "the program the libaom project ships as its real-time reference. The CLI with the same flags was measured 6-11 % slower (response 2, N6; the stream inspection attributes it to the CLI's wider reference set)"
-remaining = "the example fixes its own bucket: initial and optimal level 600 ms, the final phase's value; in the interim phase (1000 ms for the others) it starts with less credit: stated. Its frame rate is the timebase's integer (29 for 30000/1001). It has no --tune, so libaom has no SSIM twin in CBR (~ssim is Fixed QP only)"
+remaining = "the example fixes its own bucket: initial and optimal level 600 ms, the final phase's value; in the interim phase (1000 ms for the others) it starts with less credit: stated. It is given the exact timebase (-t {FPS_DEN}/{FPS_NUM}), but its rate control uses the integer rate den/num (examples/svc_encoder_rtc.cc:1985: 29 for 30000/1001), so on NTSC clips it budgets about 3.4 % more bits per frame than the target; the replay uses the clip's true rate for every encoder, and the excess shows in its rate over target. Its -f frame count is refused with these arguments, so the box feeds it exactly N frames (box.py refuses an input of any other size). It has no --tune, so libaom has no SSIM twin in CBR (~ssim is Fixed QP only)"
 [[encoder.why]]
 flags = "--drop-frame={DROP}"
 controls = "the example's frame dropping (buffer-level threshold, %)"
-value = "0 on the main rows; 30 on the labelled '+drop' row (review 3 C1; the threshold WebRTC uses, not verified in source here)"
+value = "0 on the main rows; 30 on the labelled '+drop' row: the threshold libaom's own real-time SVC rate tests use (test/svc_datarate_test.cc:1376, cfg_.rc_dropframe_thresh = 30, in the reference tree at b2347b8); the example itself defaults to 0 (examples/svc_encoder_rtc.cc:407-408 sets it only from --drop-frame)"
 fair = "the main rows match every encoder (no drops); the '+drop' row is the configuration its authors ship, dropped frames shown as the previous picture and counted"
 remaining = "ours holds the bucket by re-coding instead: its re-coded share and time are printed beside it"
 [[encoder.why]]
