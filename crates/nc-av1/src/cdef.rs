@@ -385,21 +385,36 @@ fn local_luma_gains(
         // One unit's gain is at most 64 * 255^2 in magnitude: exact in i32.
         let mut gain = 0_i32;
         for y in (first..(unit.y + FILTER_UNIT_SIZE).min(height)).step_by(row_step) {
-            gain += source.row(y)[unit.x..right]
-                .iter()
-                .zip(&unfiltered.row(y)[unit.x..right])
-                .zip(&filtered.row(y)[unit.x..right])
-                .map(|((&original, &off), &model)| {
-                    let off_error = i32::from(original) - i32::from(off);
-                    let model_error = i32::from(original) - i32::from(model);
-                    off_error * off_error - model_error * model_error
-                })
-                .sum::<i32>();
+            gain += row_gain(
+                &source.row(y)[unit.x..right],
+                &unfiltered.row(y)[unit.x..right],
+                &filtered.row(y)[unit.x..right],
+            );
         }
         improvements[unit.y / FILTER_BLOCK_SIZE * columns + unit.x / FILTER_BLOCK_SIZE] +=
             i64::from(gain);
     }
     improvements
+}
+
+/// Squared error against `original` of `off` minus that of `model`, over
+/// one row of a unit. A whole unit's row (fixed width) compiles to a few
+/// vector operations; a row cut by the frame edge takes the general loop.
+fn row_gain(original: &[u8], off: &[u8], model: &[u8]) -> i32 {
+    fn unit_row(samples: &[u8]) -> Option<&[u8; FILTER_UNIT_SIZE]> {
+        samples.try_into().ok()
+    }
+    let gain = |((&original, &off), &model): ((&u8, &u8), &u8)| {
+        let off_error = i32::from(original) - i32::from(off);
+        let model_error = i32::from(original) - i32::from(model);
+        off_error * off_error - model_error * model_error
+    };
+    match (unit_row(original), unit_row(off), unit_row(model)) {
+        (Some(original), Some(off), Some(model)) => {
+            original.iter().zip(off).zip(model).map(gain).sum()
+        }
+        _ => original.iter().zip(off).zip(model).map(gain).sum(),
+    }
 }
 
 /// Put the `unfiltered` samples back into the units of `luma` whose 64x64
