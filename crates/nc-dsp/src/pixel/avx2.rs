@@ -15,17 +15,18 @@ use core::arch::x86_64::{
     __m128i, __m256i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64,
     _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_hadd_epi16, _mm_hsub_epi16,
     _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_packus_epi32, _mm_sad_epu8,
-    _mm_set1_epi16, _mm_setr_epi32, _mm_setzero_si128, _mm_shuffle_epi32, _mm_storeu_si128,
-    _mm_sub_epi16, _mm_unpackhi_epi32, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16,
-    _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8,
-    _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16,
-    _mm256_extracti128_si256, _mm256_hadd_epi16, _mm256_hsub_epi16, _mm256_loadu_si256,
-    _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_max_epu8, _mm256_min_epu8,
-    _mm256_min_epu16, _mm256_packus_epi32, _mm256_permute2x128_si256, _mm256_permute4x64_epi64,
-    _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16,
-    _mm256_set1_epi32, _mm256_setr_epi32, _mm256_setr_epi64x, _mm256_setzero_si256,
-    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi64,
-    _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
+    _mm_set1_epi16, _mm_setr_epi32, _mm_setzero_si128, _mm_shuffle_epi32, _mm_srli_si128,
+    _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi32, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8,
+    _mm256_broadcastsi128_si256, _mm256_castsi128_si256, _mm256_castsi256_si128,
+    _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
+    _mm256_hadd_epi16, _mm256_hsub_epi16, _mm256_inserti128_si256, _mm256_loadu_si256,
+    _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8,
+    _mm256_max_epu8, _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_packus_epi32,
+    _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32,
+    _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32,
+    _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_storeu_si256, _mm256_sub_epi8,
+    _mm256_sub_epi16, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
 };
 
 use super::{
@@ -435,9 +436,7 @@ fn sum_u64_lanes(v: __m256i) -> u32 {
     _mm_cvtsi128_si32(_mm_add_epi32(sum, high)) as u32
 }
 
-/// SAD scan of a 16x16 block over rows 0, 2, ..., 14. Each 256-bit load
-/// holds two of those rows (four rows apart in the plane); the four source
-/// registers are loaded once and reused for every position.
+/// AVX2 wrapper for the shared sliding scan.
 #[target_feature(enable = "avx2")]
 unsafe fn sad_scan_16x16_even_rows(
     src: &[u8],
@@ -446,6 +445,33 @@ unsafe fn sad_scan_16x16_even_rows(
     ref_stride: usize,
     out: &mut [u32],
 ) {
+    // SAFETY: the dispatch validates the scan inputs and the AVX2 tier.
+    unsafe {
+        scan_sliding::<false>(src, src_stride, rf, ref_stride, out);
+    }
+}
+
+/// Ice Lake wrapper, using one masked 23-byte reference load.
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
+pub(super) unsafe fn sad_scan_16x16_even_rows_icl(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u32],
+) {
+    // SAFETY: the dispatch validates the scan inputs and the Ice Lake tier.
+    unsafe {
+        scan_sliding::<true>(src, src_stride, rf, ref_stride, out);
+    }
+}
+
+/// SAD scan of a 16x16 block over rows 0, 2, ..., 14. Each 256-bit load
+/// holds two of those rows (two rows apart in the plane); the four source
+/// registers are loaded once and reused for every position.
+#[inline(never)] // one compact short-path body shared by both x86 tiers
+#[target_feature(enable = "avx2")]
+unsafe fn scan_short(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [u32]) {
     let mut a = [_mm256_setzero_si256(); 4];
     for (k, reg) in a.iter_mut().enumerate() {
         // SAFETY: rows 4k and 4k + 2 (16 bytes each) are inside the block.
@@ -462,6 +488,101 @@ unsafe fn sad_scan_16x16_even_rows(
             acc = _mm256_add_epi64(acc, _mm256_sad_epu8(reg, b));
         }
         *sad = sum_u64_lanes(acc);
+    }
+}
+
+/// Scan eight adjacent 16x16 candidates at once over rows 0, 2, ..., 14.
+///
+/// Four sliding four-byte SADs build the full row cost, as in SVT-AV1
+/// v4.3.0 `compute_sad_intrin_avx2.c` (Intel, BSD-2-Clause and AOM patent
+/// terms). The two AVX2 lanes cover opposite halves of a source row. The
+/// shared x86 implementation reads only 23 reference bytes per full group.
+///
+/// # Safety
+///
+/// The scan footprints are validated by dispatch. AVX2 is available, and
+/// `ICL` is set only when AVX-512BW/VL are available too.
+#[allow(clippy::inline_always)] // the two backends enable different load instructions
+#[inline(always)]
+unsafe fn scan_sliding<const ICL: bool>(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u32],
+) {
+    // SAFETY: the caller covers every whole group and tail and enables the ISA.
+    unsafe {
+        // Short edge windows leave too much of the sliding scan unused.
+        if out.len() < 16 {
+            scan_short(src, src_stride, rf, ref_stride, out);
+            return;
+        }
+        let (groups, tail) = out.as_chunks_mut::<8>();
+        let mut source = [_mm256_setzero_si256(); 8];
+        for (row, reg) in source.iter_mut().enumerate() {
+            let samples = _mm_loadu_si128(src.as_ptr().add(2 * row * src_stride).cast());
+            *reg = _mm256_broadcastsi128_si256(samples);
+        }
+        for (group, costs) in groups.iter_mut().enumerate() {
+            let mut first = _mm256_setzero_si256();
+            let mut second = _mm256_setzero_si256();
+            for (row, &samples) in source.iter().enumerate() {
+                // SAFETY: a full group covers 23 bytes, through the last
+                // byte of candidate 7. The right load covers bytes 7..23;
+                // shifting drops byte 7 and the zero byte is unused.
+                let references = {
+                    let p = rf.as_ptr().add(2 * row * ref_stride + 8 * group);
+                    if ICL {
+                        let window = _mm256_maskz_loadu_epi8((1 << 23) - 1, p.cast());
+                        _mm256_permutevar8x32_epi32(
+                            window,
+                            _mm256_setr_epi32(0, 1, 2, 3, 2, 3, 4, 5),
+                        )
+                    } else {
+                        let left = _mm_loadu_si128(p.cast());
+                        let right = _mm_srli_si128::<1>(_mm_loadu_si128(p.add(7).cast()));
+                        _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(left), right)
+                    }
+                };
+                // Each 3-bit selector chooses one source quartet and permits
+                // sliding from reference byte 0 or 4 of the corresponding lane.
+                first =
+                    _mm256_add_epi16(first, _mm256_mpsadbw_epu8::<0b010_000>(references, samples));
+                second = _mm256_add_epi16(
+                    second,
+                    _mm256_mpsadbw_epu8::<0b111_101>(references, samples),
+                );
+            }
+            // At most 8 * 16 * 255 = 32640 even after adding the two halves.
+            let sum = _mm256_add_epi16(first, second);
+            let sum = _mm_add_epi16(
+                _mm256_castsi256_si128(sum),
+                _mm256_extracti128_si256::<1>(sum),
+            );
+            _mm256_storeu_si256(costs.as_mut_ptr().cast(), _mm256_cvtepi16_epi32(sum));
+        }
+        if let [last] = tail {
+            // Common odd windows end in one position. Reuse the source
+            // samples already resident in registers for the full groups.
+            let start = rf.as_ptr().add(groups.len() * 8);
+            let mut sums = [_mm_setzero_si128(); 2];
+            for (pair, src_rows) in source.as_chunks::<2>().0.iter().enumerate() {
+                for (row, &samples) in src_rows.iter().enumerate() {
+                    let reference =
+                        _mm_loadu_si128(start.add((4 * pair + 2 * row) * ref_stride).cast());
+                    sums[row] = _mm_add_epi32(
+                        sums[row],
+                        _mm_sad_epu8(_mm256_castsi256_si128(samples), reference),
+                    );
+                }
+            }
+            let total = _mm_add_epi32(sums[0], sums[1]);
+            *last =
+                _mm_cvtsi128_si32(_mm_add_epi32(total, _mm_shuffle_epi32::<0x4e>(total))) as u32;
+        } else if !tail.is_empty() {
+            scan_short(src, src_stride, &rf[groups.len() * 8..], ref_stride, tail);
+        }
     }
 }
 
