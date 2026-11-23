@@ -85,6 +85,9 @@
         <code>--aq-mode=0</code>); cyclic refresh, their usual real-time setting, needed fewer bits on average in a
         five-clip probe, with mixed signs by clip
         (<a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/analysis/results-audit-2026-11-23.md#3-reference-settings">audit</a>).</li>
+      <li><strong>x265</strong> runs at its default AVX2 dispatch (AVX-512 off by its own default):
+        <code>--asm avx512</code> changes its stream on AVX-512 machines, so the same command would code different
+        streams on the quality and timing machines.</li>
       <li><strong>Builds:</strong> ours is a PGO, LTO build for <code>x86-64-v3</code>; the references are their
         projects' stock release builds.</li>
       <li><strong>8-bit 4:2:0 only.</strong> No 10-bit, no other chroma formats.</li>
