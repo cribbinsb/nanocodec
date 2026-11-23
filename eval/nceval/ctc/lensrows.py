@@ -145,9 +145,9 @@ def apply(data: dict, compare_rows: list[dict], build: str,
     unknown = sorted(set(column_builds) - set(COLUMN_PARAMS))
     if unknown:
         raise SystemExit(f"lens-rows: no such column: {', '.join(unknown)}")
-    others = "".join(f"; column {c} at {b}" for c, b in sorted(column_builds.items()))
-    data["build_commit"] = (f"{build} for every nanocodec row{' but' if others else ''}"
-                            f"{others}; the references as measured")
+    others = "".join(f", column {c} at {b}" for c, b in sorted(column_builds.items()))
+    data["build_commit"] = (f"{build} for the nanocodec rows{others}; "
+                            "the references as measured")
     data["column_builds"] = dict(sorted(column_builds.items()))
     return written
 
