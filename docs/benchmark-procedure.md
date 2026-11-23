@@ -969,6 +969,7 @@ Phase now: **interim**; values per phase:
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
+| `--tune psnr / --tune ssim at ultrafast and superfast` | x265's metric tunes | measured (30 frames, 600 kbps, superfast): the two tunes code byte-identical streams; x265 reports AQ strength 0.0 for --tune ssim at these presets. The first BP-3 run's BDs agree (ultrafast -4.77 % both, superfast -21.28 % both) | at these two presets the PSNR and SSIM twins are one encoder, shown once and labelled | none |
 | `--tune zerolatency|psnr|ssim (+ --no-cutree with a metric tune)` | low delay; metric twins (x265 takes one tune, so --no-cutree restores the rest of zerolatency) | x265's own real-time tune | as x264 | as x264 |
 | `--vbv-maxrate {KBPS} --vbv-bufsize {KBPS} --vbv-init {VBV_INIT}` | the shared bucket | as x264 | as x264 | measured: response B3 |
 | `--frame-threads 1 --pools none --no-wpp` | one thread | the shared thread count | same for all | x265 is designed around WPP threads: stated |
@@ -984,6 +985,7 @@ Phase now: **interim**; values per phase:
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `--usage camera-realtime --complexity medium|high --cabac 0|1` | openh264's real-time camera mode; CAVLC (baseline) or CABAC (~cabac twin) | openh264's own usage type for live camera; both entropy coders charted | the CABAC twin is about 17 % better (audit finding 3) and is the H.264-to-H.264 comparison | none |
+| `--adaptive-quant 1 (the ~aq twin)` | openh264's adaptive quantisation (bEnableAdaptiveQuant) | measured on the first BP-3 run and on a 30-frame check at 600 kbps: the ~aq twin codes byte-identical streams to the baseline (same SHA-256), so openh264 applies no AQ in this mode | the twin is the same encoder: it is shown once, labelled 'AQ has no effect in openh264's camera real-time rate control' | why openh264 ignores the flag here is not traced |
 | `--bitrate {KBPS}` | openh264's rate control | the shared rate | openh264 exposes no buffer size, initial level or peak: it is judged by the same replay | its buffer cannot be set to the shared bucket: stated; measured compliance: response B3 |
 | `--frame-skip {SKIP}` | openh264's frame skipping | 0. No '+drop' row yet: the harness (tools/openh264-harness) exits when openh264 skips a frame ('every frame must be coded'), and its Annex B output carries no timestamps to place a skipped frame (task T16) | the main rows match every encoder | openh264's rate control is designed with skipping on, and its '+drop' row is missing until T16: stated beside openh264 wherever it is named |
 

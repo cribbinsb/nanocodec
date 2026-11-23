@@ -173,6 +173,12 @@ build = "x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build
 cbr = ["{BIN}/x265", "--preset", "{PRESET}", "--tune", "{TUNE}", "{TUNE_EXTRA}", "--bframes", "0", "--rc-lookahead", "0", "--no-scenecut", "--keyint", "{KEYINT}", "--min-keyint", "{KEYINT}", "--bitrate", "{KBPS}", "--vbv-maxrate", "{KBPS}", "--vbv-bufsize", "{KBPS}", "--vbv-init", "{VBV_INIT}", "--input-res", "{W}x{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--frame-threads", "1", "--pools", "none", "--no-wpp", "--no-info", "--asm", "avx512", "--input-depth", "8", "--input", "{INPUT}", "--output", "{OUTPUT}"]
 qp = ["{BIN}/x265", "--preset", "{PRESET}", "--tune", "{TUNE}", "{TUNE_EXTRA}", "--bframes", "0", "--rc-lookahead", "0", "--no-scenecut", "--keyint", "{KEYINT}", "--min-keyint", "{KEYINT}", "--qp", "{QP}", "--input-res", "{W}x{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--frame-threads", "1", "--pools", "none", "--no-wpp", "--no-info", "--asm", "avx512", "--input-depth", "8", "--input", "{INPUT}", "--output", "{OUTPUT}"]
 [[encoder.why]]
+flags = "--tune psnr / --tune ssim at ultrafast and superfast"
+controls = "x265's metric tunes"
+value = "measured (30 frames, 600 kbps, superfast): the two tunes code byte-identical streams; x265 reports AQ strength 0.0 for --tune ssim at these presets. The first BP-3 run's BDs agree (ultrafast -4.77 % both, superfast -21.28 % both)"
+fair = "at these two presets the PSNR and SSIM twins are one encoder, shown once and labelled"
+remaining = "none"
+[[encoder.why]]
 flags = "--tune zerolatency|psnr|ssim (+ --no-cutree with a metric tune)"
 controls = "low delay; metric twins (x265 takes one tune, so --no-cutree restores the rest of zerolatency)"
 value = "x265's own real-time tune"
@@ -222,6 +228,12 @@ controls = "openh264's real-time camera mode; CAVLC (baseline) or CABAC (~cabac 
 value = "openh264's own usage type for live camera; both entropy coders charted"
 fair = "the CABAC twin is about 17 % better (audit finding 3) and is the H.264-to-H.264 comparison"
 remaining = "none"
+[[encoder.why]]
+flags = "--adaptive-quant 1 (the ~aq twin)"
+controls = "openh264's adaptive quantisation (bEnableAdaptiveQuant)"
+value = "measured on the first BP-3 run and on a 30-frame check at 600 kbps: the ~aq twin codes byte-identical streams to the baseline (same SHA-256), so openh264 applies no AQ in this mode"
+fair = "the twin is the same encoder: it is shown once, labelled 'AQ has no effect in openh264's camera real-time rate control'"
+remaining = "why openh264 ignores the flag here is not traced"
 [[encoder.why]]
 flags = "--bitrate {KBPS}"
 controls = "openh264's rate control"
