@@ -269,8 +269,8 @@ function render(data, root) {
   const zero = view.rate_mode === 'qp' ? 'x264 medium at fixed QP' : ZERO_NAMES[view.zero];
   title.textContent = `${NAMES[state.metric]} vs ${zero}, against single-thread encode speed`;
   root.querySelector('.chart-sub').textContent = view.rate_mode === 'qp'
-    ? `Fixed QP · ${view.clipset === 'ctc' ? 'AOM CTC low delay' : `${view.clips} clips of ${data.clipsets[view.clipset].split(':')[0]}`}, build ${view.build_commit.split(' ')[0]} · lower is fewer bits, right is faster`
-    : `Real-time CBR · ${data.clipsets[view.clipset].split(':')[0]} · lower is fewer bits, right is faster`;
+    ? `Fixed QP · ${view.clipset === 'ctc' ? 'AOM CTC low delay' : `${view.clips} clips of ${data.clipsets[view.clipset].split(':')[0]}`}, build ${view.build_commit.split(' ')[0]} · lower is fewer bits, right is faster · bars: per-clip interquartile range, not a confidence interval`
+    : `Low-delay CBR · ${data.clipsets[view.clipset].split(':')[0]} · lower is fewer bits, right is faster · bars: per-clip interquartile range, not a confidence interval`;
   let pinned = [];
   if (!points.length) {
     chart.replaceChildren(el('p', { class: 'note' }, 'No points match these filters.'));

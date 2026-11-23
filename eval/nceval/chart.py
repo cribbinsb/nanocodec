@@ -1310,7 +1310,7 @@ def updated_line(meta: dict, date: str) -> str:
 
 
 #: The chart's footnote on what its bars and markers show.
-BARS_NOTE = ("Bars: interquartile range of per-clip BD. Every point is averaged over the same "
+BARS_NOTE = ("Bars: interquartile range of per-clip BD, not a confidence interval. Every point is averaged over the same "
              "clips (see the table for excluded clips). Hollow: flagged.")
 
 
@@ -1758,7 +1758,11 @@ def render(args: argparse.Namespace) -> None:
             *([excluded_table(excluded, points, zero, zero_label)] if excluded else []),
             "## Selected pairs\n\nDirect BD-rate of our encoders against the reference "
             "encoders and against each other, on the same points (no anchor in between; "
-            "ours vs ours drops the rungs either arm overshot, as on the board).\n", pairs_table(pairs)]
+            "ours vs ours drops the rungs either arm overshot, as on the board). Each reference "
+            "here is at its default tuning, not the metric tuning (`--tune psnr` / `ssim`) the chart "
+            "also plots where it scores better: against a metric-tuned twin our saving is smaller "
+            "(the chart's own rows give both). Bars and the IQR column are the per-clip "
+            "interquartile range, not a confidence interval.\n", pairs_table(pairs)]
     if meta:
         page.append(METHODOLOGY.format(
             clips=len(clips), classes=len({c.content_class for c in clips}),
