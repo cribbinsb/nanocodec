@@ -940,7 +940,8 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   against that base (rate and level `lens`: Weighted and J in BD points against
   x264 medium, candidate minus base). A timing session's CPU joins them with
   `nceval.levers cost --summary S.json --codec av1 --base faster --base-point P0
-  --point P=PARAMFILE --how '...'`; `nceval.levers table --codec av1 --base faster
+  --point P=PARAMFILE --how '...' --draw CONDITION` (the condition whose own command lines
+  were timed; without `--draw` no lens row takes the CPU); `nceval.levers table --codec av1 --base faster
   --rate lens` lists the gradients (Weighted points per 1 % of time). The
   2026-11-16 ablations are in `eval/results/sources/doc-rows-lens-2026-11-16.jsonl`.
 - **Fixed QP grids:** `tune.measure_curve(..., fixed_grid=True)` measures
@@ -1551,6 +1552,10 @@ be timed on a declared subset of those commands, never on other commands.
   and restates each sample at its share's CPU; `tools/dev/rejudge_cpu.py RESULT.json
   --preset RUNG` re-times a recorded screen's own encodes and re-judges its recorded
   quality rows (`levels.rejudge`).
+- **The lever ledger:** `levers.resolved` joins CPU to a J row only from a row of the
+  same change measured on the same encodes (rate mode, draw, level, frames); otherwise
+  the row's CPU stays missing. CPU-only rows name their encodes (`levers cost --draw`)
+  or lend nothing. On the 2026-11-23 ledger this took the joined rows from 1303 to 18.
 - **Steering (the tuner):** callgrind may steer a search only on the same commands:
   `nceval.steering_cpu` counts a declared subset of a trial's own stage-1 single points
   (sensitivity: its values' own points; `tune spsa`: each draw's own samples at each key

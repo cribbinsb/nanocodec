@@ -86,6 +86,8 @@ FIELDS = ("id", "codec", "base", "base_params", "base_values", "rate", "override
 KEY_FIELDS = ("codec", "base", "base_params", "rate", "overrides", "change", "level", "draw",
               "commit")
 MEDIUM = "medium"
+#: The level of a CPU-only row that does not name the encodes it timed.
+COST_LEVEL = "cost"
 #: Percent values are kept to 1e-4 (a thousandth of the smallest decision margin).
 MEASURED = ("j", "lo", "hi", "psnr", "vmaf", "msssim", "xpsnr", "weighted", "x86_pct",
             "jetson_pct")
@@ -490,11 +492,16 @@ def fixedqp_ab_rows(result: dict, source: str, kind: str = "live",
 
 def cost_rows(codec: str, base: str, costs: dict[str, tuple[dict, float]], how: str,
               commit: str | None, source: str, kind: str = "live",
-              date: str | None = None, rate: str = "cqp") -> list[dict]:
-    """CPU-only rows: {label: (overrides, dCPU percent)} measured against `base`."""
+              date: str | None = None, rate: str = "cqp",
+              encodes: tuple[str, str] | None = None) -> list[dict]:
+    """CPU-only rows: {label: (overrides, dCPU percent)} measured against `base`.
+    `encodes` = (level, draw) names the quality rows whose very encodes were timed (e.g.
+    ("lens", CONDITION): the lens's own command lines); without it the rows say what
+    they cost, but no quality row takes their CPU (`resolved`)."""
+    level, draw = encodes or (COST_LEVEL, None)
     return [make_row(codec=codec, base=base, rate=rate, overrides=overrides, change=label,
-                     level="cost", x86_pct=dcpu, x86_how=how, commit=commit, date=date,
-                     source=source, kind=kind)
+                     level=level, draw=draw, x86_pct=dcpu, x86_how=how, commit=commit,
+                     date=date, source=source, kind=kind)
             for label, (overrides, dcpu) in costs.items() if overrides or label != "anchor"]
 
 
@@ -523,7 +530,8 @@ def lens_row(codec: str, base: str, base_params: dict[str, float], overrides: di
 
 def timing_cost_rows(summary: dict, codec: str, base: str, base_point: str,
                      points: dict[str, dict[str, float]], how: str, commit: str | None,
-                     source: str, rate: str, date: str | None = None) -> list[dict]:
+                     source: str, rate: str, date: str | None = None,
+                     encodes: tuple[str, str] | None = None) -> list[dict]:
     """Cost rows from a timing session's summary ({point: {repeat-N: {fps}}}, as
     tools/dev/aws_timing.py writes it): each point's time against `base_point`'s, in
     percent, with the mean fps over the repeats. `points` maps point -> its overrides."""
@@ -536,7 +544,8 @@ def timing_cost_rows(summary: dict, codec: str, base: str, base_point: str,
     base_fps = fps(base_point)
     costs = {point: (overrides, (base_fps / fps(point) - 1) * 100)
              for point, overrides in points.items()}
-    return cost_rows(codec, base, costs, how, commit, source, date=date, rate=rate)
+    return cost_rows(codec, base, costs, how, commit, source, date=date, rate=rate,
+                     encodes=encodes)
 
 
 def preset_stem(name: str | None, codec: str) -> str:
@@ -647,19 +656,32 @@ def combined_cpu(row: dict) -> float | None:
     return (JETSON_WEIGHT * jet + x86) / (JETSON_WEIGHT + 1)
 
 
+def encodes_key(row: dict) -> tuple | None:
+    """What a row's numbers were measured on: rate mode, clips (the draw or condition, at
+    the level's clips), frames and key structure (the level names the long-window and
+    key-share protocols). None when the row does not say (no draw): it lends or takes
+    no CPU."""
+    if row.get("draw") is None or row.get("level") in (None, COST_LEVEL):
+        return None
+    return (row["rate"], row["draw"], row["level"], row.get("frames"))
+
+
 def resolved(rows: list[dict]) -> list[dict]:
-    """J rows with CPU joined from another row of the same change: a cost-only row or
-    any measured CPU of the same overrides on the same base (nearest date). The CPU of
-    a parameter set does not depend on the rate mode or clips that judged its J."""
+    """J rows with CPU joined from another row of the same change measured on the SAME
+    encodes (owner, 2026-11-23: never combine measurements of different things): same
+    rate mode, draw, level and frames (`encodes_key`), nearest date. A J row whose
+    encodes no CPU row timed keeps its CPU missing; until 2026-11-23 any CPU of the same
+    overrides was joined, whatever rate mode, clips or frames measured it."""
     costs: dict[tuple, list[dict]] = {}
     for row in rows:
         if row.get("x86_pct") is not None and row["overrides"] and "joined" not in str(
-                row.get("x86_how")):
-            costs.setdefault(change_key(row), []).append(row)
+                row.get("x86_how")) and encodes_key(row) is not None:
+            costs.setdefault((change_key(row), encodes_key(row)), []).append(row)
     out = []
     for row in rows:
-        if row["j"] is not None and combined_cpu(row) is None and change_key(row) in costs:
-            match = min(costs[change_key(row)], key=lambda c: abs(
+        key = (change_key(row), encodes_key(row))
+        if row["j"] is not None and combined_cpu(row) is None and key in costs:
+            match = min(costs[key], key=lambda c: abs(
                 datetime.fromisoformat(c["date"]) - datetime.fromisoformat(row["date"])))
             row = {**row, "x86_pct": match["x86_pct"],
                    "x86_how": f"joined: {match['x86_how']} ({match['source']})"}
@@ -860,9 +882,10 @@ def record_timing(args: argparse.Namespace) -> None:
     for spec in args.point:
         name, _, path = spec.partition("=")
         points[name] = param_file(path)
+    encodes = (args.level, args.draw) if args.draw else None
     record(timing_cost_rows(json.loads(Path(args.summary).read_text()), args.codec, args.base,
                             args.base_point, points, args.how, args.commit, args.summary,
-                            args.rate), "timing costs")
+                            args.rate, encodes=encodes), "timing costs")
 
 
 def sync(_: argparse.Namespace) -> None:
@@ -904,7 +927,12 @@ def main(argv: list[str] | None = None) -> None:
     cost.add_argument("--how", required=True, help="what was timed, e.g. 'c8a.large chart "
                       "path (aws_timing), mean fps of 2 repeats'")
     cost.add_argument("--rate", default="lens", choices=("cbr", "cqp", "lens"),
-                      help="the rows' rate mode (CPU joins across modes on read)")
+                      help="the rows' rate mode")
+    cost.add_argument("--draw", help="the timed encodes are these quality rows' own: their "
+                      "draw or condition (e.g. a lens condition, aom-ld); without it no "
+                      "quality row takes this CPU")
+    cost.add_argument("--level", default="lens",
+                      help="with --draw: the quality rows' level (default lens)")
     cost.add_argument("--commit", help="the timed build's commit")
     levers_ideas.register(sub)
     backfill = sub.add_parser("backfill", help="nceval.levers_backfill: every old result")
