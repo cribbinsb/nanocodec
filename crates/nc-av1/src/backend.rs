@@ -3797,7 +3797,7 @@ impl Av1Backend {
                 let levels = &self.scratch.levels[plane][..tx.coded_area()];
                 self.node_trials.note_coded_block(
                     (plane == 0).then(|| tx.width_log2().max(tx.height_log2())),
-                    nonzero_levels(levels, residual.eob),
+                    || nonzero_levels(levels, residual.eob),
                 );
                 self.cdfs.coeff.write(
                     &mut self.writer,
@@ -4371,7 +4371,7 @@ impl Av1Backend {
             let ctx = TxbContext::derive(PlaneType::Luma, false, above, left);
             let levels = &self.scratch.tree_levels[leaf.offset..leaf.offset + coded_area];
             self.node_trials
-                .note_coded_block(Some(leaf.log2), nonzero_levels(levels, leaf.eob));
+                .note_coded_block(Some(leaf.log2), || nonzero_levels(levels, leaf.eob));
             let value = self.cdfs.coeff.write(
                 &mut self.writer,
                 tx,
@@ -5672,12 +5672,17 @@ impl Av1Backend {
                 QuantizedBlock::Count(cached.nonzero)
             }
         } else {
-            self.dsp
-                .residual(size, &src, &dst.as_view(), &mut scratch.residual, width);
-            // SVT light-PD1 shortcut for inter chroma (`mds3` module docs).
+            // SVT light-PD1 shortcut for inter chroma (`mds3` module docs),
+            // decided from the samples before any residual is formed.
             if inter
                 && plane != PlaneIndex::Y
-                && mds3::skip_chroma_residual(&scratch.residual, width, self.chroma_skip_sad_num)
+                && mds3::skip_chroma_residual(
+                    &self.dsp,
+                    &src,
+                    &dst.as_view(),
+                    width,
+                    self.chroma_skip_sad_num,
+                )
                 && chroma_skip_limits.is_none_or(|limits| {
                     !width.is_multiple_of(ZERO_TEST_MIN_SIDE)
                         || residual_quantises_to_zero(
@@ -5692,6 +5697,8 @@ impl Av1Backend {
             {
                 return uncoded;
             }
+            self.dsp
+                .residual(size, &src, &dst.as_view(), &mut scratch.residual, width);
             if transform_rd_context.is_some() || trellis.is_some() || rd_trim.is_some() {
                 // The RD paths keep the unquantised coefficients: transform
                 // into them and quantise out of place (no copy).

@@ -873,21 +873,51 @@ impl Dsp {
         assert!(size.height() >= 8, "row subsampling needs at least 8 rows");
         check_covers(size, src, "source");
         let rf = block_slice(size, reference, position);
+        // SAFETY: both slices cover the block in full (checked above and in
+        // `block_slice`), and it has at least 8 rows (asserted).
+        unsafe {
+            self.sad_even_rows_unchecked(size, (src.data(), src.stride()), (rf, reference.stride()))
+        }
+    }
+
+    /// [`Dsp::sad`] over every other row only (rows 0, 2, 4, ...) of the
+    /// top-left `size` blocks of `src` and `rf`: exactly the SAD of those
+    /// rows, e.g. a sampled residual energy.
+    ///
+    /// # Panics
+    ///
+    /// If `size` is less than 8 rows high, or either view is smaller than
+    /// `size`.
+    #[must_use]
+    pub fn sad_even_rows(&self, size: BlockSize, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> u32 {
+        assert!(size.height() >= 8, "row subsampling needs at least 8 rows");
+        check_covers(size, src, "source");
+        check_covers(size, rf, "reference");
+        // SAFETY: both views cover the block (checked above), and it has at
+        // least 8 rows (asserted).
+        unsafe {
+            self.sad_even_rows_unchecked(size, (src.data(), src.stride()), (rf.data(), rf.stride()))
+        }
+    }
+
+    /// The SAD kernel of `size`'s width over rows 0, 2, ..., h - 2.
+    ///
+    /// # Safety
+    ///
+    /// Both slices must cover a `size` block at their strides, and `size`
+    /// must be at least 8 rows high.
+    unsafe fn sad_even_rows_unchecked(
+        &self,
+        size: BlockSize,
+        (src, src_stride): (&[u8], usize),
+        (rf, rf_stride): (&[u8], usize),
+    ) -> u32 {
         let kernel = self.pixel.sad[size.width_class()];
         // SAFETY: with doubled strides and half the rows, the kernel reads
         // rows 0, 2, ..., h - 2 of blocks that both slices cover in full
-        // (checked above and in `block_slice`). Half of a supported height
-        // (>= 8) is still a supported height (>= 4). The table matches a
-        // supported ISA.
-        unsafe {
-            kernel(
-                src.data(),
-                2 * src.stride(),
-                rf,
-                2 * reference.stride(),
-                size.height() / 2,
-            )
-        }
+        // (caller contract). Half of a supported height (>= 8) is still a
+        // supported height (>= 4). The table matches a supported ISA.
+        unsafe { kernel(src, 2 * src_stride, rf, 2 * rf_stride, size.height() / 2) }
     }
 
     /// SADs of the four 4x4 quadrants of each 8x8 block along a row of

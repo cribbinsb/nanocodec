@@ -117,10 +117,19 @@ pub(super) struct NodeTrials {
 }
 
 impl NodeTrials {
-    /// Note a coded transform block of `nonzero` levels (`luma_log2`: its
-    /// longer side's log2 when it is a luma block).
-    pub(super) fn note_coded_block(&mut self, luma_log2: Option<u8>, nonzero: usize) {
-        self.coded.add_block(luma_log2, nonzero);
+    /// Note a coded transform block of `nonzero()` levels (`luma_log2`: its
+    /// longer side's log2 when it is a luma block). Counted only while a
+    /// trial is open: the engine reads a summary only inside one (after its
+    /// `node_trial_cost`), so outside trials the count is skipped, a pass
+    /// over each coded block's levels (AV1 Veryfast codes no trials).
+    pub(super) fn note_coded_block(
+        &mut self,
+        luma_log2: Option<u8>,
+        nonzero: impl FnOnce() -> usize,
+    ) {
+        if self.open > 0 {
+            self.coded.add_block(luma_log2, nonzero());
+        }
     }
 
     /// Start a trial's count, noting its parent's in `before`.
