@@ -231,7 +231,10 @@ its output under the GPL; we distribute only the output streams, not the program
   profiles 1 and 3; VVC 4:2:2 / 4:4:4, multilayer, palette and ACT; AV2 is checked on our own streams and 30
   foreign test streams only. In the browser, 7 of 221 VVC 4:2:0 conformance streams (RPR and field streams
   among them) return a different number of pictures than VTM.
-- **Speed gaps:** our AV1 and VP9 decoders are slower than dav1d and vpxdec single-threaded; SVT-AV1 M12/M13 and
+- **Speed gaps:** decoding in process with one thread on one Zen 5 core (2026-11-23, decode alone on both
+  sides, [record](results/decoder-speed-2026-11-23/README.md)), our H.264 decoder took 1.08–1.16x FFmpeg's time
+  and our AV1 decoder 1.18–1.42x dav1d's; our VP9 decoder took 0.92–1.04x FFmpeg's, and vpxdec was not
+  re-measured this way; SVT-AV1 M12/M13 and
   x264's fast presets encode faster than our Default presets; VVC Default is the slowest of our Defaults at 720p
   on one Jetson Orin Nano core (the charts' speed axis; speed depends on content).
 - **Known quality weak points:** fine pristine texture (water, foliage), where x264 and x265 need fewer bits;

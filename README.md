@@ -48,7 +48,8 @@ be in the right place:
   failures use FMO or SP/SI slices), VVC 214/221 (7 streams, among them the RPR and field streams, return a
   different number of pictures than VTM).
 
-  Browser decode time against ffmpeg.wasm (the official build, without SIMD), stream by stream, is on the
+  Browser decode time against ffmpeg.wasm 0.12.10 (the official build: FFmpeg 5.1.4 with `--disable-asm`, so
+  without FFmpeg's hand-written SIMD kernels), decode alone on both sides, stream by stream, is on the
   [speed page](https://cribbinsb.github.io/nanocodec/results/speed.html). 10-bit decoding has SIMD on
   AVX2, AVX-512, NEON and WASM for AV1 and VP9, plus WASM for the kernels HEVC and VVC share; VVC's native (x86/Arm) and H.264's 10-bit paths
   are scalar so far.

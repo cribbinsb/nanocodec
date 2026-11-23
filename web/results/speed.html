@@ -52,8 +52,9 @@ measured on.</p>
     <h3 id="wasm-encode">Browser encode against ffmpeg.wasm</h3>
     <p class="prose">Encode speed of our browser module and of the official single-thread ffmpeg.wasm
       (x264), on one x86 core in the same session: one 720p clip at the chart's middle rung. The rate settings differ:
-ours runs with a peak rate of twice the target, x264 with a maximum rate and buffer equal to the target. <strong>ffmpeg.wasm is
-      a generic build without SIMD</strong>, so it is a weak yardstick for what a SIMD port of x264 would reach;
+ours runs with a peak rate of twice the target, x264 with a maximum rate and buffer equal to the target. <strong>ffmpeg.wasm 0.12.10 is FFmpeg 5.1.4 built with <code>--disable-asm</code></strong> (the compiler
+      emits WASM SIMD128, but x264's and FFmpeg's hand-written SIMD kernels are off), so it is a weak yardstick
+      for what a hand-vectorised port would reach; its times here include its module start-up;
       no estimate of such a port is plotted. Quality is the chart's point for the same encoder and preset (the
       held-out fresh clips against x264 --tune psnr, native builds); the browser runs were not scored themselves.
       Lower is fewer bits, right is faster.</p>
@@ -65,11 +66,16 @@ ours runs with a peak rate of twice the target, x264 with a maximum rate and buf
     <h2 id="decoders">Decoders against the established ones</h2>
     <p class="prose">Our decoders' time per frame against FFmpeg (H.264, HEVC; also VP9 in brackets), dav1d
       (AV1), vpxdec (VP9), VVdeC (VVC) and avmdec (AV2, a research reference decoder not built for speed) natively,
-      and in the browser against ffmpeg.wasm (no SIMD; it has no AV1, VVC or AV2 decoder), every
+      and in the browser against ffmpeg.wasm 0.12.10 (FFmpeg 5.1.4 built with <code>--disable-asm</code>: the compiler emits WASM SIMD128, but FFmpeg's hand-written SIMD kernels are off) (it has no AV1, VVC or AV2 decoder), every
       decoder with one thread, though the references are normally run multi-threaded and are faster that way.
       Streams: ours, and third-party ones (x264, openh264, x265 with B-frames, IP cameras, SVT-AV1, libaom,
-      vpxenc). Below 1 means ours took less time. Ours and the references ran in the same session on each
-      machine; the caption under the chart says which machine, build and rounds.</p>
+      vpxenc). Below 1 means ours took less time. Ours and the references ran in the same session on each machine; the caption under the chart says which
+      machine, build and rounds. The browser rows time the decode calls alone on both sides (ffmpeg.wasm's own
+      per-call decode times; its module start-up is excluded). The native table times whole processes, start-up
+      and output included (FFmpeg writes raw video through a muxer); the in-process re-measure on x86, decode
+      alone on both sides against FFmpeg and dav1d, is in
+      <a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/results/decoder-speed-2026-11-23/README.md">decoder-speed-2026-11-23</a>:
+      there FFmpeg's H.264 decoder needs less time than ours on all four H.264 streams.</p>
     <div class="controls decoder-controls"></div>
     <p class="note decoder-note"></p>
     <div class="chart-card"><div class="chart ratio-chart"></div></div>
