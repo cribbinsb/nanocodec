@@ -508,7 +508,7 @@ on `variance-integration`.
 | 11 | Buffer statement | 400b8fbd1 (caption "looser than the references'" replaced by the measured share over one buffer) | 16de42521 (`buffer_note.facts_table`, intervals; filled when buffer use is re-run on the re-measured charts) |
 | 12 | Build asymmetry | 400b8fbd1 (README), 4d2034845 (method page) | `audit-method` with `audit-builds` (reference flags, plain-build fps) |
 | 13 | Conformance | 9423a197a (README and FAQ counts from the record, denominators, reference decoders, browser results) | 55092b606 (every native and browser suite at 98069a8b3, `docs/results/conformance-2026-11-23/summary.json`); browser VVC 221/221 after the runner fix d010259d0; AV2's foreign streams not re-run |
-| 14 | Fuzzing | pending | `audit-conf` (all six decoders with 10-bit and foreign seeds) |
+| 14 | Fuzzing | this commit (FAQ: both rounds dated, round 3's numbers and the open AV2 crash) | ac9ed8f19 (round 3 at 98069a8b3: six decoders × 25 min × 8 workers, 10-bit and foreign seeds, about 1.3 million executions; one open AV2 crash in CCSO, `nc-av2` `ccso.rs`; round-3 corpora not replayed in WASM) |
 | 15 | Stale tables | 400b8fbd1 (`docs/results/README.md` tables removed, FAQ figures, history dates, yardsticks page); `not-measured.json` already cleared in 5f2f2555a | — |
 | 16 | Smaller items | 06eec4c9e (selected pairs say their references are default-tuned; bars labelled interquartile, not confidence intervals) | tuned twins timed (Pareto front): `chart-cbr` (main), `chart-retime` (others) |
 

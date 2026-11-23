@@ -246,14 +246,20 @@ its output under the GPL; we distribute only the output streams, not the program
 The decoders are written in safe Rust (no `unsafe` outside the SIMD kernels and the C ABI), so memory-safety bugs
 are unlikely outside those kernels, but a malformed stream can still make a decoder panic (abort) or misbehave.
 Each decoder has a `cargo fuzz` target (`fuzz/`) that drives the browser, C API and command-line decode paths,
-seeded from our streams and the official conformance vectors. On 2026-11-13/14 every decoder, VVC included, had 2.1
-to 3.8 worker-hours of fuzzing in two rounds (about 2.75 million executions in all; the second round used small
-inputs and per-codec dictionaries), and every corpus input was replayed through the WASM build of the decoders
-without a trap. Fuzzing and a review of every stream-derived index, size and sum found and fixed seven issues: two
-crashes reachable from every entry point (an out-of-range HEVC parameter-set id; non-increasing AV1 film grain
-points), an AV1 deblocking overflow on frames whose size is not a multiple of 8, a missing AV1 picture-size cap, and
-arithmetic that could overflow before its range check in H.264, HEVC and VVC header parsing (two of them only on
-32-bit WASM). Nothing was found in VP9 or AV2. That is a bounded search, not a proof: see
+seeded from our streams and the official conformance vectors. On 2026-11-13/14 (an earlier build, before the
+10-bit, general VVC and general AV2 decoders) every decoder had 2.1 to 3.8 worker-hours of fuzzing in two rounds
+(about 2.75 million executions; the second round used small inputs and per-codec dictionaries), and every corpus
+input was replayed through the WASM build without a trap; fuzzing and a review of every stream-derived index,
+size and sum found and fixed seven issues (two crashes reachable from every entry point: an out-of-range HEVC
+parameter-set id and non-increasing AV1 film grain points; an AV1 deblocking overflow on frames whose size is not
+a multiple of 8; a missing AV1 picture-size cap; and arithmetic that could overflow before its range check in
+H.264, HEVC and VVC header parsing, two of them only on 32-bit WASM). On 2026-11-23, at 98069a8b3 (release 0.6.0's
+decoders), a third round ran each of the six decoders for 25 minutes with eight workers (about 3.3 worker-hours
+each, 20 in all, about 1.3 million executions), seeded with the 10-bit conformance vectors, FFmpeg-encoded 8- and
+10-bit streams and our own: no finding in H.264, HEVC, VVC, AV1 or VP9 (VP9: five timeouts on declared pictures of
+up to 2896x65536, whose decode time scales with their area); in AV2, one open crash (three inputs, one cause): a
+band-only CCSO with `max_band_log2` 7 indexes past the 72-entry offset table and panics, in release builds too.
+The round-3 corpora were not replayed in WASM. That is a bounded search, not a proof: see
 [results/fuzzing.md](results/fuzzing.md) for the numbers and what was not tested. No corpus is published. Do not
 expose these decoders to untrusted input in production. The C ABI catches panics at the boundary. The browser demo
 decodes only streams it encoded itself and the project's hosted streams.
