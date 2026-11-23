@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ..clips import Clip
 from ..codecs import Codec
-from ..config import Paths
+from ..config import QUALITY_MACHINE, Paths, reference_bin
 from ..conformance import DECODERS
 from ..dav2d_crop import CODED_MULTIPLE, dav2d_command
 from ..encoders.base import CodingStructure, EncodeJob
@@ -207,6 +207,18 @@ def source_manifest(jobs: list[dict]) -> list[dict]:
 #: libraries its RUNPATH ($ORIGIN/../src) finds (worker.XPSNR_SCORER).
 XPSNR_TOOL = Path("vmafx/tools/vmaf")
 XPSNR_LIBRARIES = ("libvmaf.so.3", "libvmafx.so.1")
+
+
+def anchor_tools(paths: Paths) -> dict[str, Path]:
+    """The anchors' programs by file name, each from the timed reference build
+    (config.REFERENCE_BUILDS[QUALITY_MACHINE]) where that build has it, else the
+    anchors prefix: a reference's lens quality and its timing (fixedqp_timing) are one
+    binary (owner rule 2026-11-23, as cbr.anchor_tool for the charts)."""
+    tools = {p.name: p for p in (paths.anchors / "bin").iterdir()}
+    timed = reference_bin(QUALITY_MACHINE, paths.data_root)
+    if timed.is_dir():
+        tools.update({p.name: p for p in timed.iterdir() if p.is_file()})
+    return tools
 
 
 def stage(run_dir: Path, jobs: list[dict], tool_paths: dict[str, Path],

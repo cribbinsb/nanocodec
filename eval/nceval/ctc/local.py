@@ -171,7 +171,7 @@ def tool_paths(references: Path | None = None) -> dict[str, Path]:
     """The anchors' tools and ours, plus the reference software's bin/ and cfg/ files
     where `references` is given (the layout `stage --references` takes)."""
     paths = load_paths()
-    tools = {p.name: p for p in (paths.anchors / "bin").iterdir()}
+    tools = planner.anchor_tools(paths)
     tools["nanocodec"] = paths.nanocodec_bin / "nanocodec"
     if references is not None:
         tools.update({p.name: p for d in ("bin", "cfg") for p in (references / d).iterdir()})
