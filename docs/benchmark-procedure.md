@@ -295,6 +295,11 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
   clips on which every non-drop family's curve is well formed. Its size is stated with the
   headline. An empty or small common set is a finding, reported as such, and the rule is not
   changed after seeing results.
+- **Any claim about ours (coordinator, pending the owner):** the headline figure for one of our
+  encoders is its BD against the zero line over **all anchor-valid clips** (the view: every
+  clip where the zero line is well formed, less only the clips where that encoder's own curve
+  is malformed), with the common-set figure beside it. The common-set front is the
+  like-for-like comparison view. The more flattering of the two is never shown alone.
 - **Beside the headline, per family:** the clips it lost and why (points, overlap or monotone
   rule), and its compliance figures. **Secondary, labelled:** each family's mean over its own
   well-formed clips.

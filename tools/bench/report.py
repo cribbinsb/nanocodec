@@ -405,6 +405,11 @@ def main() -> int:
                 continue
             j, o = row["bd"]["j"], row["bd_own_set"]["j"]
             mark = "*" if family in s["front"] else " "
+            if family.startswith(OURS_PREFIX):
+                o = row["bd_own_set"]["j"]
+                print(f"  {family:32s} ALL anchor-valid clips: BD-J {o['mean']:+7.2f} % "
+                      f"[{o['low']:+.2f}, {o['high']:+.2f}] on {row['own_clips']} "
+                      f"(the figure for claims; common set below)")
             print(f"{mark} {family:32s} BD-J {j['mean']:+7.2f} % [{j['low']:+.2f}, {j['high']:+.2f}]"
                   f" on {row['clips']:3d}  {row['speed_mpix_per_cpu_s']:7.2f} Mpx/CPU-s"
                   f"  | own set {o['mean']:+7.2f} % on {row['own_clips']:3d}, "
