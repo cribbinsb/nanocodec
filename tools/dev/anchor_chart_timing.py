@@ -219,6 +219,9 @@ def make_plan(args: argparse.Namespace) -> None:
     # the timing command is the quality command without its reconstruction and logs,
     # which change no stream byte: a quality stream's size is its planned size
     quality_sizes = json.loads(pathlib.Path(args.bytes_from).read_text()) if args.bytes_from else {}
+    if any(not isinstance(v, dict) for v in quality_sizes.values()):
+        raise SystemExit(f"{args.bytes_from}: sizes without stream hashes (written before "
+                         "644e71b24); write it again with `anchor_chart_timing.py sizes`")
     with ThreadPoolExecutor(args.workers) as pool:
         work = {}
         for clip_key, bench, point in keyed:
