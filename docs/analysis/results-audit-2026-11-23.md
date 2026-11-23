@@ -507,7 +507,7 @@ on `variance-integration`.
 | 10 | Decoder yardsticks | pending | `audit-decoders` (in-process native timing, start-up excluded, ffmpeg.wasm) |
 | 11 | Buffer statement | 400b8fbd1 (caption "looser than the references'" replaced by the measured share over one buffer) | 16de42521 (`buffer_note.facts_table`, intervals; filled when buffer use is re-run on the re-measured charts) |
 | 12 | Build asymmetry | 400b8fbd1 (README), 4d2034845 (method page) | `audit-method` with `audit-builds` (reference flags, plain-build fps) |
-| 13 | Conformance | pending | `audit-conf` (every suite re-run on the build box, counts with denominators) |
+| 13 | Conformance | 9423a197a (README and FAQ counts from the record, denominators, reference decoders, browser results) | 55092b606 (every native and browser suite at 98069a8b3, `docs/results/conformance-2026-11-23/summary.json`); AV2's foreign streams not re-run |
 | 14 | Fuzzing | pending | `audit-conf` (all six decoders with 10-bit and foreign seeds) |
 | 15 | Stale tables | 400b8fbd1 (`docs/results/README.md` tables removed, FAQ figures, history dates, yardsticks page); `not-measured.json` already cleared in 5f2f2555a | — |
 | 16 | Smaller items | 06eec4c9e (selected pairs say their references are default-tuned; bars labelled interquartile, not confidence intervals) | tuned twins timed (Pareto front): `chart-cbr` (main), `chart-retime` (others) |
