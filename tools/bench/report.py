@@ -76,21 +76,22 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def load_series(run: Path, jobs: dict[str, dict]) -> dict[str, dict[str, dict]]:
-    """{series: {job id: point}} after V13 and V23."""
+    """{series: {job id: point}} after V23 and V6; V13 (every planned point present) is
+    checked by `report` over all the runs together, since a later run may code the points an
+    earlier run's refused boxes lost."""
     out = {}
     for series_dir in sorted((run / "series").iterdir()):
         series = series_dir.name
         encodes = [r for r in read_jsonl(series_dir / "encodes.jsonl")
                    if "stream_sha256" in r and "canary" not in r]
         scores = {r["id"]: r for r in read_jsonl(series_dir / "scores.jsonl")}
-        coded = {r["id"]: r for r in encodes}
-        missing = [j for j in jobs if j not in coded or j not in scores or "refused" in scores[j]]
-        if missing:
-            raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
+        coded = {r["id"]: r for r in encodes if r["id"] in jobs}
         hashes = {r["stream_sha256"] for r in encodes}
         points = {}
         for job_id, enc in coded.items():
-            score = scores[job_id]
+            score = scores.get(job_id)
+            if score is None or "refused" in score:
+                continue
             if score["series"] != series or score["stream_sha256"] not in hashes:
                 raise ReportRefusal(f"V23: {series}: {job_id} was scored from another stream")
             points[job_id] = {**jobs[job_id], **enc, **score}
@@ -310,10 +311,16 @@ def report(*runs: Path) -> dict:
         raise ReportRefusal("the runs were made in different phases")
     init_s = manifests[0]["phase"]["INIT_MS"] / 1000
     merged: dict[str, dict] = defaultdict(dict)
+    planned: set[str] = set()
     for run in runs:
         jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+        planned |= set(jobs)
         for series, points in load_series(run, jobs).items():
             merged[series].update(points)
+    for series, points in merged.items():
+        missing = sorted(planned - set(points))
+        if missing:
+            raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
     out = {"manifests": manifests, "series": {}}
     for series, points in merged.items():
         fam, zero = curves(points)

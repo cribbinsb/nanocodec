@@ -99,6 +99,9 @@ class NotCharted(ValueError):
     encoder whose CBR program has no --tune)."""
 
 
+#: VVenC's clock must be a multiple of the frame rate; 27 MHz is its own advice for NTSC.
+VVENC_NTSC_TICKS = 27_000_000
+
 #: Placeholders a plan may leave for the box to fill (paths that exist only there).
 BOX_PLACEHOLDERS = ("BIN", "CFG", "INPUT", "OUTPUT")
 
@@ -121,6 +124,8 @@ def command(family: str, mode: str, clip: dict, record: dict | None = None) -> l
     fps_float = int(clip["FPS_NUM"]) / int(clip["FPS_DEN"])
     filled = {**phase_values(record), **{k: str(v) for k, v in clip.items()},
               "FPS_FLOAT": f"{fps_float:g}"}
+    num, den = int(clip["FPS_NUM"]), int(clip["FPS_DEN"])
+    filled["VVENC_TICKS"] = str(VVENC_NTSC_TICKS if den != 1 else VVENC_NTSC_TICKS // num * num)
     if "KBPS" in clip and str(clip["KBPS"]).isdigit():  # VVenC's lowest accepted peak
         filled["KBPS_X1500"] = str(int(clip["KBPS"]) * 1500)
     argv: list[str] = []
