@@ -106,13 +106,19 @@ VVENC_NTSC_TICKS = 27_000_000
 BOX_PLACEHOLDERS = ("BIN", "CFG", "INPUT", "OUTPUT")
 
 
-def command(family: str, mode: str, clip: dict, record: dict | None = None) -> list[str]:
+#: Per-architecture arguments, by placeholder (a list placeholder expands to its args).
+ARCH_ARGS = {"X265_ASM": {"x86_64": ["--asm", "avx512"], "aarch64": []}}
+
+
+def command(family: str, mode: str, clip: dict, record: dict | None = None,
+            arch: str = "x86_64") -> list[str]:
     """The family's argv in `mode` ("cbr" or "qp"); `clip` gives BIN INPUT OUTPUT W H
     FPS_NUM FPS_DEN N KEYINT CFG and KBPS or QP; the record's current phase gives the initial
     fullness. A value may be its own placeholder for BOX_PLACEHOLDERS (a plan leaves the box's
     paths); any other unfilled placeholder is refused."""
     record = record or load()
     tool, values = families()[family]
+    values = {**values, **{name: args[arch] for name, args in ARCH_ARGS.items()}}
     entry = _encoders(record)[tool]
     if mode not in entry.get("modes", ("cbr", "qp")):
         raise NotCharted(f"{family}: charted in {', '.join(entry['modes'])} only (the record)")

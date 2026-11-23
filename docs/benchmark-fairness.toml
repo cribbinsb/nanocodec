@@ -170,8 +170,8 @@ family = "x265-{preset}[~{tune}]"
 tool = "x265"
 version = "4.2 (X265_COMMIT)"
 build = "x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): LTO (CMake CMAKE_INTERPROCEDURAL_OPTIMIZATION), PGO by gcc's generic -fprofile-generate / -fprofile-use -fprofile-partial-training (x265 documents no route), trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Measured on the earlier LTO-only build: the plain build takes 1.017x the time (response M3); plain vs this PGO build not yet measured"
-cbr = ["{BIN}/x265", "--preset", "{PRESET}", "--tune", "{TUNE}", "{TUNE_EXTRA}", "--bframes", "0", "--rc-lookahead", "0", "--no-scenecut", "--keyint", "{KEYINT}", "--min-keyint", "{KEYINT}", "--bitrate", "{KBPS}", "--vbv-maxrate", "{KBPS}", "--vbv-bufsize", "{KBPS}", "--vbv-init", "{VBV_INIT}", "--input-res", "{W}x{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--frame-threads", "1", "--pools", "none", "--no-wpp", "--no-info", "--asm", "avx512", "--input-depth", "8", "--input", "{INPUT}", "--output", "{OUTPUT}"]
-qp = ["{BIN}/x265", "--preset", "{PRESET}", "--tune", "{TUNE}", "{TUNE_EXTRA}", "--bframes", "0", "--rc-lookahead", "0", "--no-scenecut", "--keyint", "{KEYINT}", "--min-keyint", "{KEYINT}", "--qp", "{QP}", "--input-res", "{W}x{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--frame-threads", "1", "--pools", "none", "--no-wpp", "--no-info", "--asm", "avx512", "--input-depth", "8", "--input", "{INPUT}", "--output", "{OUTPUT}"]
+cbr = ["{BIN}/x265", "--preset", "{PRESET}", "--tune", "{TUNE}", "{TUNE_EXTRA}", "--bframes", "0", "--rc-lookahead", "0", "--no-scenecut", "--keyint", "{KEYINT}", "--min-keyint", "{KEYINT}", "--bitrate", "{KBPS}", "--vbv-maxrate", "{KBPS}", "--vbv-bufsize", "{KBPS}", "--vbv-init", "{VBV_INIT}", "--input-res", "{W}x{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--frame-threads", "1", "--pools", "none", "--no-wpp", "--no-info", "{X265_ASM}", "--input-depth", "8", "--input", "{INPUT}", "--output", "{OUTPUT}"]
+qp = ["{BIN}/x265", "--preset", "{PRESET}", "--tune", "{TUNE}", "{TUNE_EXTRA}", "--bframes", "0", "--rc-lookahead", "0", "--no-scenecut", "--keyint", "{KEYINT}", "--min-keyint", "{KEYINT}", "--qp", "{QP}", "--input-res", "{W}x{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--frame-threads", "1", "--pools", "none", "--no-wpp", "--no-info", "{X265_ASM}", "--input-depth", "8", "--input", "{INPUT}", "--output", "{OUTPUT}"]
 [[encoder.why]]
 flags = "--tune psnr / --tune ssim at ultrafast and superfast"
 controls = "x265's metric tunes"
@@ -203,9 +203,9 @@ value = "off"
 fair = "SEI is not counted for any encoder anyway; this removes it from the stream too"
 remaining = "none"
 [[encoder.why]]
-flags = "--asm avx512"
-controls = "x265's AVX-512 kernels (off by default even on AVX-512 CPUs)"
-value = "on: the timing CPU has AVX-512 and ours uses it"
+flags = "{X265_ASM}: --asm avx512 on x86_64; nothing on aarch64"
+controls = "x265's AVX-512 kernels (off by default even on AVX-512 CPUs); x265 refuses --asm avx512 on aarch64, where it picks its own NEON/SVE tier"
+value = "on x86_64: on, the timing CPU has AVX-512 and ours uses it; on aarch64: x265's own dispatch (found by the Graviton build, decb36704)"
 fair = "every encoder runs its best tier (review M2); measured speed effect: response M2"
 remaining = "the AVX-512 kernels can code different bytes; the run's own stream is the one scored (single-run rule)"
 [[encoder.why]]
