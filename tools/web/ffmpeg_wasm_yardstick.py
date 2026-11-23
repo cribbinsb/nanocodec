@@ -10,12 +10,16 @@ the best round counts.
   tools/web/bench-runner.mjs (the demo's BrowserEncoder.encode, H.264 Medium and Fast, HEVC
   Fast, VP9 Medium, AV1 Fast); ffmpeg.wasm's x264 at veryfast and ultrafast at the chart's
   real-time settings (zero latency, no B-frames, no lookahead).
-- Decode: the five streams of WASM_DECODE_STREAMS (site.py), ours through bench-runner.mjs
-  (decode and display hand-off timed per frame), ffmpeg.wasm with `-f null -`.
+- Decode: the streams of WASM_DECODE_STREAMS (site.py), ours through bench-runner.mjs
+  (`decode_ms_per_frame`: the BrowserDecoder.decode calls; the display hand-off is reported
+  beside it), ffmpeg.wasm with `-f null -`.
 
-ffmpeg.wasm's time is its whole run (module start-up included, the input copy into its file
-system excluded: tools/web/ffmpeg-wasm-runner.cjs), ours is per frame; site.py divides theirs by
-the frames.
+Decode compares the codec calls alone on both sides: ours the decode() calls, ffmpeg.wasm the
+sum of its decode_video calls as FFmpeg's -benchmark_all logs them (`decode_ms`), so neither
+is charged module start-up, probing, demuxing or command parsing; site.py divides by the
+frames. ffmpeg.wasm's start-up (`startup_ms`) and whole run (`ms`) are recorded beside it
+(tools/web/ffmpeg-wasm-runner.cjs). Encode keeps the earlier measure: ffmpeg.wasm's whole run
+(`ms`, start-up included), with its encode_video calls' sum in `encode_ms`.
 
     tools/dev/host-timed.sh python3 tools/web/ffmpeg_wasm_yardstick.py --pkg PKG/relaxed \\
         --core ~/nanocodec-data/work/ffmpeg-wasm-yardstick/node_modules/@ffmpeg/core/dist/umd/ffmpeg-core.js \\

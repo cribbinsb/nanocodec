@@ -41,7 +41,8 @@
 #   fixed-QP VVC reference (nceval.cbr vvenc-ld-<preset>). libvpx installs
 #   vpxenc / vpxdec, the VP9 anchor and gate decoder. ffmpeg installs
 #   bin/ffmpeg-decode, a static decode-only FFmpeg (with the pinned dav1d)
-#   that is the gates' libavcodec decoder for H.264/HEVC/VVC/AV1/VP9.
+#   that is the gates' libavcodec decoder for H.264/HEVC/VVC/AV1/VP9, and
+#   bin/libavcodec-bench, its decoders timed in process (libavcodec_bench.c).
 # Default prefix: $HOME/nanocodec-data/anchors/$(uname -m)
 
 set -Eeuo pipefail
@@ -394,6 +395,11 @@ build_ffmpeg() {
         --enable-protocol=file,pipe)
     run make -C "$BLD" -j "$JOBS" ffmpeg
     install -m 755 "$BLD/ffmpeg" "$PREFIX/bin/ffmpeg-decode"
+    # The same libraries timed in process (tools/dev/decoder_speed.py).
+    run "${CC:-cc}" -O2 -std=c17 -I"$BLD" -I"$SRC" "$SCRIPT_DIR/libavcodec_bench.c" \
+        -o "$PREFIX/bin/libavcodec-bench" "$BLD/libavformat/libavformat.a" \
+        "$BLD/libavcodec/libavcodec.a" "$BLD/libavutil/libavutil.a" \
+        -L"$dav1d_prefix/lib" -ldav1d -pthread -lm -latomic -ldl
 }
 
 build_jm() {
