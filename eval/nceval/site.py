@@ -1035,8 +1035,9 @@ NOT_MEASURED = "not measured in process"
 DECODER_REFERENCES = {"h264": "ffmpeg", "hevc": "ffmpeg", "av1": "dav1d", "vp9": "vpxdec",
                       "vvc": "vvdec", "av2": "avmdec"}
 DECODER_NAMES = {"ffmpeg": "FFmpeg", "dav1d": "dav1d (through libavcodec)", "vpxdec": "libvpx (vpxdec's library)",
-                 "vvdec": "VVdeC", "avmdec": "AVM (avmdec's library)"}
-SECOND_REFERENCE = {"vp9": "ffmpeg", "vvc": "ffmpeg"}
+                 "vvdec": "VVdeC", "avmdec": "AVM (avmdec's library)",
+                 "dav2d": "dav2d"}
+SECOND_REFERENCE = {"vp9": "ffmpeg", "vvc": "ffmpeg", "av2": "dav2d"}
 OURS_DECODER = "ours"
 
 #: The streams' labels on the page, by file stem (without the codec and container suffixes).

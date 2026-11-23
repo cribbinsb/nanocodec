@@ -33,7 +33,12 @@ c8a.large session (9.0 min, $0.02), same binary; it replaced the first session's
   own decoder application is built. IVF frames or Annex-B NAL units (VVdeC takes one NAL unit
   per call, as vvdecapp feeds it) split in memory before timing; a pass is the library's decode
   call over every unit plus its flush, one thread, frames not copied. Decoder open not timed.
-- Not covered: dav2d (no in-process harness).
+- dav2d 237229e (AV2): `dav2d-bench` (`tools/anchors/dav2d_bench.c`) against the pinned dav2d
+  built with its assembly (`build_anchors.sh dav2dasm`; the validated conformance oracle `dav2d`
+  is built without it). On both AV2 streams its output MD5 equals the oracle's, on x86 and on the
+  Jetson. One thread, frame delay 1 (as `dav2d --threads 1 --framedelay 1`).
+- AV2 rows (ours, AVM, dav2d) come from a later c8a.large session of the same day (2.5 min,
+  $0.01); an earlier one timed the scalar dav2d build (raw output kept, not used).
 
 ms per frame: median of the 15 passes (min–max); ratio = ours median / reference median.
 
@@ -44,8 +49,10 @@ ms per frame: median of the 15 passes (min–max); ratio = ours median / referen
 | av1 | `crowd1080.3000k.svt.av1.ivf` | 150 | 2.06 (2.05–2.09) | dav1d 1.5.4 (libavcodec libdav1d) | 1.73 (1.71–1.80) | 1.20 |
 | av1 | `crowd_mot17_09.600k.av1.ivf` | 150 | 1.14 (1.13–1.15) | dav1d 1.5.4 (libavcodec libdav1d) | 0.97 (0.96–0.97) | 1.18 |
 | av1 | `svt720_p8_1000k.av1.ivf` | 150 | 1.47 (1.46–1.51) | dav1d 1.5.4 (libavcodec libdav1d) | 1.08 (1.08–1.09) | 1.35 |
-| av2 | `crowd1080.3000k.ours.av2.ivf` | 150 | 4.77 (4.75–4.79) | AVM v1.0.0 | 10.13 (10.02–10.39) | 0.47 |
-| av2 | `crowd_mot17_09.600k.av2.ivf` | 150 | 1.52 (1.49–1.56) | AVM v1.0.0 | 3.54 (3.48–3.59) | 0.43 |
+| av2 | `crowd1080.3000k.ours.av2.ivf` | 150 | 4.77 (4.75–4.79) | AVM v1.0.0 | 10.38 (10.17–11.33) | 0.46 |
+| av2 | `crowd1080.3000k.ours.av2.ivf` | 150 | 4.77 (4.75–4.79) | dav2d 237229e | 3.34 (3.33–3.35) | 1.43 |
+| av2 | `crowd_mot17_09.600k.av2.ivf` | 150 | 1.51 (1.50–1.56) | AVM v1.0.0 | 3.55 (3.49–3.65) | 0.43 |
+| av2 | `crowd_mot17_09.600k.av2.ivf` | 150 | 1.51 (1.50–1.56) | dav2d 237229e | 1.04 (1.04–1.05) | 1.45 |
 | h264 | `crowd1080.3000k.ours.h264.264` | 150 | 2.12 (2.11–2.19) | FFmpeg n8.0.1 | 1.96 (1.96–1.98) | 1.08 |
 | h264 | `crowd1080.3000k.x264.h264.264` | 150 | 2.52 (2.51–2.53) | FFmpeg n8.0.1 | 2.19 (2.18–2.21) | 1.15 |
 | h264 | `crowd_mot17_09.600k.h264.264` | 150 | 0.63 (0.63–0.64) | FFmpeg n8.0.1 | 0.58 (0.57–0.59) | 1.09 |
@@ -70,15 +77,15 @@ ms per frame: median of the 15 passes (min–max); ratio = ours median / referen
 | vvc | `crowd_mot17_09.600k.vvc.vvc` | 150 | 1.29 (1.28–1.29) | FFmpeg n8.0.1 | 2.85 (2.82–2.88) | 0.45 |
 | vvc | `crowd_mot17_09.600k.vvc.vvc` | 150 | 1.29 (1.28–1.29) | VVdeC d261469 | 2.23 (2.17–2.37) | 0.58 |
 
-
 ## Native on the Jetson: in process, `jetson.json`
 
 Same method and harnesses, built for aarch64 on the board (`build_anchors.sh avbench decbench`):
 Jetson Orin Nano, one Cortex-A78AE core (core 3, clock fixed at 1.728 GHz), under the board's
 exclusive timing lock (`jetson-timed.sh taskset -c 3`), 5 interleaved rounds x 3 passes, median
 of 15. Ours: the board's release build of `1da4349e` (`nceval.jetson.ensure_build`). FFmpeg
-n8.0.1 with its NEON assembly; libvpx v1.16.0; VVdeC d261469. AV2 has no reference on the board
-(AVM is not built there).
+n8.0.1 with its NEON assembly; libvpx v1.16.0; VVdeC d261469; AVM v1.0.0 and dav2d 237229e with
+its assembly (both built on the board for this, `build_anchors.sh avm dav2dasm decbench`). The AV2
+rows come from a second run under the lock the same day (5 rounds x 3 passes, clock again 1.728 GHz).
 
 | codec | stream | frames | ours ms/frame | reference | reference ms/frame | ratio |
 |---|---|---|---|---|---|---|
@@ -87,8 +94,10 @@ n8.0.1 with its NEON assembly; libvpx v1.16.0; VVdeC d261469. AV2 has no referen
 | av1 | `crowd1080.3000k.svt.av1.ivf` | 150 | 10.83 (10.80–10.94) | dav1d 1.5.4 (libavcodec libdav1d) | 9.75 (9.72–9.77) | 1.11 |
 | av1 | `crowd_mot17_09.600k.av1.ivf` | 150 | 4.56 (4.55–4.59) | dav1d 1.5.4 (libavcodec libdav1d) | 4.67 (4.66–4.70) | 0.98 |
 | av1 | `svt720_p8_1000k.av1.ivf` | 150 | 6.00 (5.95–6.08) | dav1d 1.5.4 (libavcodec libdav1d) | 5.21 (5.19–5.28) | 1.15 |
-| av2 | `crowd1080.3000k.ours.av2.ivf` | 150 | 18.52 (18.41–18.58) | – | not measured in process | – |
-| av2 | `crowd_mot17_09.600k.av2.ivf` | 150 | 5.61 (5.60–5.81) | – | not measured in process | – |
+| av2 | `crowd1080.3000k.ours.av2.ivf` | 150 | 18.54 (18.49–18.61) | AVM v1.0.0 | 61.86 (61.37–62.07) | 0.30 |
+| av2 | `crowd1080.3000k.ours.av2.ivf` | 150 | 18.54 (18.49–18.61) | dav2d 237229e | 20.16 (20.09–20.30) | 0.92 |
+| av2 | `crowd_mot17_09.600k.av2.ivf` | 150 | 5.61 (5.60–5.81) | AVM v1.0.0 | 19.84 (19.67–19.93) | 0.28 |
+| av2 | `crowd_mot17_09.600k.av2.ivf` | 150 | 5.61 (5.60–5.81) | dav2d 237229e | 7.78 (7.75–7.81) | 0.72 |
 | h264 | `crowd1080.3000k.ours.h264.264` | 150 | 6.87 (6.78–6.90) | FFmpeg n8.0.1 | 7.13 (7.07–7.18) | 0.96 |
 | h264 | `crowd1080.3000k.x264.h264.264` | 150 | 7.82 (7.68–7.87) | FFmpeg n8.0.1 | 7.66 (7.61–7.72) | 1.02 |
 | h264 | `crowd_mot17_09.600k.h264.264` | 150 | 2.03 (2.02–2.05) | FFmpeg n8.0.1 | 2.07 (2.06–2.08) | 0.98 |
@@ -112,7 +121,6 @@ n8.0.1 with its NEON assembly; libvpx v1.16.0; VVdeC d261469. AV2 has no referen
 | vvc | `crowd1080.3000k.ours.vvc.vvc` | 150 | 18.57 (18.53–18.63) | VVdeC d261469 | 31.93 (31.65–32.07) | 0.58 |
 | vvc | `crowd_mot17_09.600k.vvc.vvc` | 150 | 4.10 (4.09–4.12) | FFmpeg n8.0.1 | 11.86 (11.77–11.91) | 0.35 |
 | vvc | `crowd_mot17_09.600k.vvc.vvc` | 150 | 4.10 (4.09–4.12) | VVdeC d261469 | 7.93 (7.90–7.99) | 0.52 |
-
 
 ## Browser: node, `../wasm-yardstick-2026-11-23/wasm.json`
 

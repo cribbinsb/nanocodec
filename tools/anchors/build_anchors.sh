@@ -43,7 +43,7 @@
 #   installing only bin/vpxdec-hbd: the VP9 profile 2 (10/12-bit) reference
 #   of the vp9-libvpx conformance suite. Separate, so the 8-bit vpxdec of
 #   the landing gates is unchanged.
-#   Opt-in tools: libvpx avm dav2d vvdec vvenc ffmpeg avbench decbench aomsvc vpxsvc vpxhbd (not built by
+#   Opt-in tools: libvpx avm dav2d dav2dasm vvdec vvenc ffmpeg avbench decbench aomsvc vpxsvc vpxhbd (not built by
 #   the default all-tools invocation). vvdec installs bin/vvdecapp, the VVC conformance
 #   gate's second decoder (eval/nceval/conformance.py). vvenc installs
 #   bin/vvencFFapp and its configuration files under share/vvenc/cfg: the
@@ -53,17 +53,17 @@
 #   that is the gates' libavcodec decoder for H.264/HEVC/VVC/AV1/VP9.
 #   avbench (after ffmpeg) installs bin/libavcodec-bench, the same libraries
 #   timed in process (libavcodec_bench.c, tools/dev/decoder_speed.py).
-#   decbench (after libvpx, vvdec and/or avm in the same prefix) installs
-#   bin/vpx-bench, bin/vvdec-bench and bin/avm-bench, those libraries timed in
-#   process the same way (vpx_bench.c, vvdec_bench.c, avm_bench.c), for each
-#   library the prefix holds.
+#   decbench (after libvpx, vvdec, avm and/or dav2d in the same prefix) installs
+#   bin/vpx-bench, bin/vvdec-bench, bin/avm-bench and bin/dav2d-bench, those
+#   libraries timed in process the same way (vpx_bench.c, vvdec_bench.c,
+#   avm_bench.c, dav2d_bench.c), for each library the prefix holds.
 # Default prefix: $HOME/nanocodec-data/anchors/$(uname -m)
 
 set -Eeuo pipefail
 
 readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf aominspect)
-readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec vvenc ffmpeg avbench decbench aomsvc vpxsvc vpxhbd)
+readonly OPTIONAL_TOOLS=(libvpx avm dav2d dav2dasm vvdec vvenc ffmpeg avbench decbench aomsvc vpxsvc vpxhbd)
 readonly HARNESS_DIR=$(cd "$SCRIPT_DIR/../openh264-harness" 2>/dev/null && pwd || true)
 # Minimum CMake that every CMake-based tool here accepts.
 readonly CMAKE_MIN_VERSION=3.16
@@ -257,6 +257,8 @@ cmake_build_install() {
 }
 
 meson_build_install() {
+    # meson finds the venv's pinned ninja on PATH (the Jetson has no system one).
+    local PATH="$PREFIX/venv/bin:$PATH"
     run "$PREFIX/venv/bin/meson" setup "$BLD" "$1" --prefix="$PREFIX" \
         --libdir=lib --buildtype=release --default-library=static "${@:2}"
     run "$PREFIX/venv/bin/meson" compile -C "$BLD" -j "$JOBS"
@@ -502,6 +504,17 @@ build_dav2d() {
         -Denable_asm=false -Dbitdepths=8
 }
 
+build_dav2dasm() {
+    # The same pinned dav2d with its assembly on: the decode-speed reference
+    # (decbench's dav2d-bench links it in preference to the scalar oracle above).
+    # Only its library and CLI are built; nothing is installed over the oracle.
+    local PATH="$PREFIX/venv/bin:$PATH"
+    run "$PREFIX/venv/bin/meson" setup "$BLD" "$SRC" --buildtype=release \
+        --default-library=static -Denable_tests=false -Denable_tools=true \
+        -Denable_asm=true -Dbitdepths=8
+    run "$PREFIX/venv/bin/meson" compile -C "$BLD" -j "$JOBS"
+}
+
 build_vvdec() {
     # VVdeC writes its binaries into <source>/bin/<type>-<link>, so it is
     # built from a copy to keep src/ pristine. Static, app only.
@@ -608,7 +621,15 @@ build_decbench() {
         (cd "$dir" && run "${args[0]}" "$BLD/avm_bench.o" "${args[@]:1}" -o "$PREFIX/bin/avm-bench")
         built=1
     fi
-    ((built)) || die "decbench: no libvpx, vvdec or avm build in $PREFIX"
+    dir="$PREFIX/build/dav2dasm-$DAV2D_REF"
+    [[ -f $dir/src/libdav2d.a ]] || dir="$PREFIX/build/dav2d-$DAV2D_REF"
+    if [[ -f $dir/src/libdav2d.a ]]; then
+        run "$cc" "${cflags[@]}" -I"$PREFIX/src/dav2d-$DAV2D_REF/include" -I"$dir/include" \
+            "$SCRIPT_DIR/dav2d_bench.c" -o "$PREFIX/bin/dav2d-bench" "$dir/src/libdav2d.a" \
+            -pthread -lm -ldl
+        built=1
+    fi
+    ((built)) || die "decbench: no libvpx, vvdec, avm or dav2d build in $PREFIX"
 }
 
 build_jm() {
@@ -665,6 +686,12 @@ build_tool() {
             commit=$LIBVPX_COMMIT
             : >"$CURRENT_LOG"
             fetch_source libvpx "$LIBVPX_URL" "$ref" "$commit" ;;
+        dav2dasm)
+            # Same pinned source as dav2d, built with its assembly.
+            ref=$DAV2D_REF
+            commit=$DAV2D_COMMIT
+            : >"$CURRENT_LOG"
+            fetch_source dav2d "$DAV2D_URL" "$ref" "$commit" ;;
         ffmpeg)
             # Its private libdav1d is part of the binary: a dav1d bump rebuilds it.
             ref=$FFMPEG_REF
@@ -673,7 +700,7 @@ build_tool() {
             fetch_source ffmpeg "$FFMPEG_URL" "$ref" "$FFMPEG_COMMIT" ;;
         decbench)
             # The harness sources plus the libraries they link.
-            commit=$(cat "$SCRIPT_DIR"/decode_bench.h "$SCRIPT_DIR"/{vpx,vvdec,avm}_bench.c | sha1sum | cut -d' ' -f1)-$LIBVPX_COMMIT-$VVDEC_COMMIT-$AVM_COMMIT ;;
+            commit=$(cat "$SCRIPT_DIR"/decode_bench.h "$SCRIPT_DIR"/{vpx,vvdec,avm,dav2d}_bench.c | sha1sum | cut -d' ' -f1)-$LIBVPX_COMMIT-$VVDEC_COMMIT-$AVM_COMMIT-$DAV2D_COMMIT ;;
         avbench)
             # The harness source plus the FFmpeg (and dav1d) it links.
             commit=$(sha1sum <"$SCRIPT_DIR/libavcodec_bench.c" | cut -d' ' -f1)-$FFMPEG_COMMIT-$DAV1D_COMMIT ;;

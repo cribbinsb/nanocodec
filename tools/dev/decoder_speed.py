@@ -16,13 +16,14 @@ fresh one-thread decoder, frames discarded, and reports each pass's time:
   is avcodec_send_packet / avcodec_receive_frame over every packet plus the flush). It
   decodes H.264, HEVC, VP9 and VVC with FFmpeg's own decoders, and AV1 with the pinned
   dav1d 1.5.4 through libavcodec's libdav1d wrapper (recorded as "dav1d");
-- libvpx (vpxdec's library, VP9), VVdeC and AVM (avmdec's library, AV2): `vpx-bench`,
-  `vvdec-bench`, `avm-bench` (tools/anchors/*_bench.c, decode_bench.h): the stream split
+- libvpx (vpxdec's library, VP9), VVdeC, AVM (avmdec's library, AV2) and dav2d (AV2):
+  `vpx-bench`, `vvdec-bench`, `avm-bench`, `dav2d-bench` (tools/anchors/*_bench.c,
+  decode_bench.h): the stream split
   into IVF frames or Annex-B NAL units in memory before timing, a pass is the library's
   decode call over every unit plus its flush.
 
-A reference whose harness is not in --anchors is skipped with a note (the Jetson has no
-AVM build). Files named `pan_*` are skipped.
+A reference whose harness is not in --anchors is skipped with a note. Files named `pan_*`
+are skipped.
 
 Each round runs every process once, the order reversed every other round. The record
 keeps every pass: {"stream|codec|decoder": {"seconds": [...], "frames": n, "t": median
@@ -44,10 +45,10 @@ EXTENSION_CODECS = {"264": "h264", "hevc": "hevc", "vvc": "vvc"}
 CAMERA_PREFIX = "cam150"
 #: The references each codec is timed against, by record name.
 REFERENCES = {"h264": ("ffmpeg",), "hevc": ("ffmpeg",), "vp9": ("ffmpeg", "vpxdec"),
-              "vvc": ("ffmpeg", "vvdec"), "av1": ("dav1d",), "av2": ("avmdec",)}
+              "vvc": ("ffmpeg", "vvdec"), "av1": ("dav1d",), "av2": ("avmdec", "dav2d")}
 #: Each reference's in-process harness (tools/anchors/build_anchors.sh avbench, decbench).
 HARNESSES = {"ffmpeg": "libavcodec-bench", "dav1d": "libavcodec-bench", "vpxdec": "vpx-bench",
-             "vvdec": "vvdec-bench", "avmdec": "avm-bench"}
+             "vvdec": "vvdec-bench", "avmdec": "avm-bench", "dav2d": "dav2d-bench"}
 
 
 def codec_of(name: str) -> str:
