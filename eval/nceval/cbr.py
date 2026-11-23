@@ -59,7 +59,7 @@ from .cbr_stats import flicker, replay_buffer, weighted_yuv_per_frame, worst_qua
 from .clipframes import ClipFrames
 from .clips import Clip, load_clipset
 from .codecs import Codec
-from .config import Paths, find_tool, load_paths, openh264_harness
+from .config import Paths, find_tool, load_paths, openh264_harness, quality_reference
 from .conformance import gate_stream
 from .encoders.nanocodec import preset_cli_args
 from . import svcbase
@@ -1053,7 +1053,7 @@ def anchor_families(paths: Paths, openh264_harness: Path, cqp: bool = False,
     name (preset_anchor; the board's context anchors are x264-veryfast and
     x265-superfast)."""
     families = [
-        Family("svtav1-m12", Codec.AV1, find_tool("SvtAv1EncApp", paths), cqp=cqp, kind="svt",
+        Family("svtav1-m12", Codec.AV1, anchor_tool("svt", paths), cqp=cqp, kind="svt",
                compares=(Codec.AV1, Codec.HEVC)),
         Family("openh264-baseline", Codec.H264, openh264_harness, cqp=cqp, kind="openh264",
                compares=(Codec.H264,)),
@@ -1124,11 +1124,15 @@ def vvenc_frame_rate(fps: float) -> tuple[int, int]:
 
 
 def anchor_tool(kind: str, paths: Paths) -> Path:
-    """An anchor kind's program: the environment override (REFERENCE_TOOL_ENV),
-    then the usual search (find_tool), then the known fallback location."""
+    """An anchor kind's program: the environment override (REFERENCE_TOOL_ENV), then
+    the timed reference build's (config.quality_reference: quality and speed from one
+    binary), then the usual search (find_tool), then the known fallback location."""
     override = os.environ.get(REFERENCE_TOOL_ENV.get(kind, ""))
     if override:
         return Path(override)
+    timed = quality_reference(ANCHOR_TOOLS[kind], paths.data_root if paths else None)
+    if timed:
+        return timed
     try:
         return find_tool(ANCHOR_TOOLS[kind], paths)
     except FileNotFoundError:

@@ -77,3 +77,16 @@ def test_the_charts_build_their_openh264_cabac_reference(tmp_path):
     families = chart_families(Path("/bin/true"), tmp_path, ["openh264-baseline~cabac"])
     assert [(f.name, f.kind, f.profile) for f in families][1:] == [
         ("openh264-baseline~cabac", "openh264", "cabac")]
+
+
+def test_quality_runs_the_timed_reference_build(tmp_path):
+    from nceval.config import QUALITY_MACHINE, REFERENCE_BUILDS, openh264_harness, quality_reference
+
+    bin_dir = tmp_path / REFERENCE_BUILDS[QUALITY_MACHINE] / "bin"
+    bin_dir.mkdir(parents=True)
+    for name in ("x264", "openh264-harness"):
+        (bin_dir / name).write_text("")
+        (bin_dir / name).chmod(0o755)
+    assert quality_reference("x264", tmp_path) == bin_dir / "x264"
+    assert quality_reference("x265", tmp_path) is None  # not in that build: the usual search
+    assert openh264_harness(tmp_path) == bin_dir / "openh264-harness"
