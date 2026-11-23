@@ -6,11 +6,11 @@
 //! gain on average and lose on whole content classes (tune-slow,
 //! 2026-11-23: HEVC slow quick L1 J -3.39 % with videocall +3.33 %; HEVC
 //! slower L3 bodycam +4.6 %, videocall +3.6 %), at about +30 % CPU. The
-//! cause, measured per superblock and frame, is in
-//! docs/handoff/tuning.md "Fine-floor gate (gate8x8, 2026-11-23)". A floor that one constant sets
-//! for every superblock cannot follow it; a gate on what the motion search
-//! already measured can, and it skips the planning and RD trials of the
-//! finer blocks where it closes.
+//! cause, measured per clip and frame, is the camera: they lose where it
+//! moves (docs/handoff/tuning.md "Fine-floor gate (gate8x8, 2026-11-23)").
+//! A floor that one constant sets for every superblock cannot follow it; a
+//! gate on what the motion search already measured can, and it skips the
+//! planning and RD trials of the finer blocks where it closes.
 //!
 //! How: the floor holds where `bias + w · features ≥ 0`
 //! ([`LinearThreshold`], the heuristic-containing form: all terms 0 is the
