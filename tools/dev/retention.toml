@@ -465,6 +465,18 @@ release = true
 # --- builds -----------------------------------------------------------------------------
 
 [[keep]]
+path = "charts/history-remeasure"
+class = "durable"
+reader = "tools/dev/history_remeasure.py: each history frame's every-encode timing plan, timing sessions (aws_timing --out), merged timing record and the report the history page is rebuilt from"
+regen = "re-plan on the build box and re-time every frame on rented c8a.large sessions: ~1 h wall, a few USD"
+
+[[keep]]
+path = "work/chart-timing-cbr"
+class = "durable"
+reader = "the 2026-11-23 CBR re-timing (chart-retime agent): the quality fleets' state and logs (heldout_fleet --state), the charts' stream-size indexes (anchor_chart_timing sizes) and the Arm/x86 timing tool dirs"
+regen = "the logs are not regenerable; the sizes from the stream stores in seconds"
+
+[[keep]]
 path = "charts/builds"
 class = "cache"
 reader = "the landed-commit cache (binary_for.sh / build_cache.py), chart_refresh BUILDS_ROOT, release.py CHART_BUILDS"
