@@ -593,7 +593,7 @@ pub(crate) unsafe fn forward_16_bounded(
 ) -> bool {
     // SAFETY: forwarded contract.
     unsafe {
-        narrow_forward::bounded::<Column, 16>(
+        narrow_forward::bounded_16::<Column>(
             residual,
             stride,
             zero_limit,
