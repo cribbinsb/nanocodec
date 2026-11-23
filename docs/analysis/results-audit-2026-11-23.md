@@ -541,7 +541,7 @@ median of 15 passes, 2026-11-23 (`docs/results/decoder-speed-2026-11-23/`). Buil
 
 - **Damage:** the H.264 claim reverses. Ours was published as level with or faster than FFmpeg (x86) and
   17–24 % faster (Jetson); decode alone, FFmpeg's H.264 needs less time than ours on all four x86 streams and
-  is level on the Jetson. HEVC and VP9 against FFmpeg move 4–19 points towards FFmpeg, and on the Jetson VP9
+  is level on the Jetson. HEVC and VP9 against FFmpeg move 5–19 points towards FFmpeg, and on the Jetson VP9
   goes from faster than FFmpeg to slower. VVC, AV1 and the libvpx comparison barely move.
 
 ### Browser decode and encode (finding 10)
@@ -567,7 +567,7 @@ ffmpeg.wasm 0.12.10. Old: its module start-up and the whole command counted, our
   the same target, peak and buffer on both sides, start-up excluded on both. The old quality axis (BD-J of
   the native chart, other clips and build) is removed: the browser encodes have no quality figure.
 - **Damage:** our fastest browser encode (H.264 fast) went from 2.4x to 1.7x x264 ultrafast's frame rate;
-  H.264 medium went from behind-level to ahead of ultrafast by about 20 %.
+  H.264 medium from 1.32x to 1.23x.
 
 ### Conformance (finding 13)
 
@@ -606,6 +606,6 @@ ffmpeg.wasm 0.12.10. Old: its module start-up and the whole command counted, our
 | Buffer statement | 3–5.5 % cost | pending (buffer facts on the re-measured charts) |
 | NVENC table (results README) | H.264 −18.7, HEVC −43.0, AV1 −36.4 % | the published CSV's −13.8, −40.5, −33.3 %; the stale table is removed |
 
-- **Damage so far:** on the Fixed QP lens, against the PSNR-tuned zero line, every saving is 3–5 points smaller
+- **Damage so far:** on the Fixed QP lens, against the PSNR-tuned zero line, every saving shown is 4–5 points smaller
   in weighted PSNR, and x265 `medium` stays ahead of our HEVC `medium` on that metric (−15.9 against −12.3).
   The CBR headline's damage is not known until the re-measure lands.
