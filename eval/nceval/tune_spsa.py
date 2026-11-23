@@ -10,8 +10,8 @@ fishtest tunes and adopts differently, and so does this module:
   steering half of the pool, measures the two perturbed points u +- c_k delta on the same
   samples (common random numbers) and takes one SPSA step. No point is ever chosen for its
   measured score: the walk averages the noise over iterations. CPU for steering is
-  callgrind's x86 count at each key share (exact, cheap), priced at the rung's front slope
-  (nceval.front_k).
+  callgrind's x86 count of the draw's own encodes (their declared subset at each key
+  share, nceval.steering_cpu), priced at the rung's front slope (nceval.front_k).
 - **Adoption, `sprt`**: the final point (or any point) against the shipped rung, on samples
   of the OTHER half of the pool that no iteration used, in rounds, until the sequential test
   decides (adopt: it gains `--delta` or more; reject: it gains nothing) or the rounds run
@@ -49,7 +49,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from . import cloud, decision_cpu, front_k, key_shares, levels, pool, realuse, spsa
+from . import (cloud, decision_cpu, front_k, key_shares, levels, pool, realuse, spsa,
+               steering_cpu)
 from .clips import Clip
 from .codecs import Codec
 from .config import load_paths
@@ -184,22 +185,35 @@ class Measurer:
         self.k = state["k"]
         self.runner = realuse.Runner(load_paths(), EVALUATION_GATE, workers, over_budget=False)
         self.clips = pool_clips()
-        self.periods = tuple(s.period for s in key_shares.shares())
-        self.anchor_cost = self.cpu(self.preset)
+        #: The preset's callgrind counts by job (steering_cpu.key_of): u+ and u- share a draw.
+        self.anchor_counts: dict[str, int] = {}
 
-    def cpu(self, values: dict[str, float]) -> dict[int, float]:
-        from .tune_pool import cpu_costs  # tune_pool imports this module's commands
-        return cpu_costs(self.binary, self.codec, values, self.periods)
+    def cpu(self, values: dict[str, float], samples: list[Sample], offset: int
+            ) -> dict[int, float]:
+        """Per key period, `values`' CPU over the preset's on these samples' own encodes
+        (callgrind on their declared subset, nceval.steering_cpu)."""
+        from .tune_pool import family, settings_label
+        anchor = family(self.codec, self.binary, self.preset, f"nanocodec-{self.codec.value}")
+        jobs = decision_cpu.declared_subset(decision_cpu.cpu_jobs(
+            sample_jobs(self.runner, anchor, self.clips, samples, offset), anchor.name))
+        test = family(self.codec, self.binary, values,
+                      f"nanocodec-{self.codec.value}@{settings_label(values)}")
+        todo = [j for j in jobs if steering_cpu.key_of(j) not in self.anchor_counts]
+        self.anchor_counts |= steering_cpu.instructions(self.binary, anchor.extra, todo,
+                                                        self.clips)
+        counts = steering_cpu.instructions(self.binary, test.extra, jobs, self.clips)
+        return steering_cpu.ratios_by_period(counts, self.anchor_counts, jobs)
 
     def scores(self, values: dict[str, float], samples: list[Sample], offset: int
                ) -> dict[str, dict]:
-        """Per sample {"j", "cpu", "score"}; CPU from callgrind at the sample's share."""
+        """Per sample {"j", "cpu", "score"}; CPU from callgrind on the draw's own encodes,
+        at the sample's share."""
         from .tune_pool import family, settings_label
         anchor = family(self.codec, self.binary, self.preset, f"nanocodec-{self.codec.value}")
         test = family(self.codec, self.binary, values,
                       f"nanocodec-{self.codec.value}@{settings_label(values)}")
         with ThreadPoolExecutor(1) as background:
-            cost = background.submit(self.cpu, values)
+            cost = background.submit(self.cpu, values, samples, offset)
             rows = {}
             for share, chosen, clips in share_clips(self.clips, samples):
                 found = single_points(self.runner, anchor, test, clips,
@@ -208,7 +222,7 @@ class Measurer:
                 for s in chosen:
                     if s.clip in found:
                         rows[s.key] = {**found[s.clip], "period": share.period}
-            ratio = {p: c / self.anchor_cost[p] for p, c in cost.result().items()}
+            ratio = cost.result()
         out = {}
         for key, row in rows.items():
             if row["quality"] is None:

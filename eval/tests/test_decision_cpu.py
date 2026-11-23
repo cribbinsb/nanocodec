@@ -215,3 +215,41 @@ def test_plan_files_round_trip(runner, tmp_path):
     assert json.loads(out.read_text())["decisions"][0]["digest"] == entry["digest"]
     assert replace(decision_cpu.CpuJob.from_record(entry["jobs"][0])).record() == \
         entry["jobs"][0]
+
+
+def test_steering_counts_the_trials_own_single_points(runner, monkeypatch, tmp_path):
+    """The tuner's callgrind steering (nceval.steering_cpu) runs a declared subset of the
+    very commands its trials' single points code, with each setting's own arguments."""
+    from nceval import steering_cpu
+    anchor, test = families()
+    clips = draw().levels[pool.ADOPT]
+    rungs = singlepoint.assign_rungs(clips)
+    jobs = steering_cpu.jobs_of(runner, anchor, clips, rungs, 150)
+    trial = measured_points(runner, monkeypatch, lambda: singlepoint.single_points(
+        runner, anchor, test, clips, rungs, 150), test.name)
+    assert {(j.frames, j.intra, j.clip, j.start_frame, j.kbps) for j in jobs} <= set(trial)
+    ran = []
+
+    class Served:
+        def __init__(self, clip, frames, scratch):
+            self.clip = clip
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def reader(self):
+            return f"/served/{self.clip.name}@{self.clip.start_frame}"
+    monkeypatch.setattr(steering_cpu, "ClipFrames", Served)
+    monkeypatch.setattr(steering_cpu, "run", lambda argv: ran.append(argv))
+    monkeypatch.setattr(steering_cpu, "_callgrind_total", lambda path: 1000)
+    monkeypatch.setattr(steering_cpu, "load_paths", lambda: runner.paths)
+    counts = steering_cpu.instructions(test.tool, test.extra, jobs, {c.name: c for c in clips})
+    assert len(counts) == len(jobs) and steering_cpu.ratio(counts, counts) == 1.0
+    for argv in ran:
+        assert argv[:2] == ["valgrind", "--tool=callgrind"]
+        command = argv[3:]
+        assert command[0] == str(test.tool) and command[-len(test.extra):] == list(test.extra)
+        assert "--bitrate" in command and "--qp" not in command

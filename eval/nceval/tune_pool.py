@@ -8,9 +8,10 @@ Pareto front of two objectives, both minimised, both relative to the preset:
      metrics, equal thirds; nceval.jreal), class-balanced over the study's
      clips, from the same streamed CBR points as `nceval.screen`
      (nceval.realuse Runner);
-  2. CPU: x86 callgrind instructions per frame on nceval.tune.COST_CLIPS (key
-     + 12 P frames at fixed QP, amortised over the 300-frame key period),
-     as a ratio: exact and cheap on a loaded machine.
+  2. CPU: x86 callgrind instructions of the trial's own stage-1 encodes (their
+     declared subset, nceval.steering_cpu: the same CBR commands, clips, rungs,
+     frames and key period as the quality), as a ratio to the preset's: exact on a
+     loaded machine, for steering only (finalists are timed on rented cores).
 
 Overfitting is the main risk of tuning on a fixed clip set (owner,
 2026-11-11), so the protocol trades depth for breadth:
@@ -126,7 +127,6 @@ import os
 import random
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -137,17 +137,17 @@ import numpy as np
 import optuna
 
 from . import (buildinfo, checkrun, cloud, decision_cpu, interval, jreal, levels, levers, pool,
-               realuse, slots)
+               realuse, steering_cpu)
 from .singlepoint import (RESHAPE_PCT, RESHAPE_T, assign_rungs, balanced_j, base_constraint,
                           ceiling_constraint, rung_trend, single_points, worst_constraint)
-from .cbr import DEFAULT_INTRA_PERIOD, Family
+from .cbr import Family
 from .clips import Clip, load_clipset
 from .codecs import Codec
 from .config import load_paths
 from .encoders.nanocodec import MEDIUM, preset_values
 from .fingerprint import measurement_fingerprint
 from .gatepolicy import EVALUATION_GATE, file_sha256
-from .tune import (REPO_ROOT, TUNING_DIR, instruction_cost,
+from .tune import (REPO_ROOT, TUNING_DIR,
                    serialize_trial_acquisition, specs_of, study_storage)
 
 #: Cloud studies (cloud_search): a box job of SLICE_MINUTES of trials, plus the margin
@@ -467,22 +467,28 @@ def class_constraints(rows: dict[str, dict]) -> list[float]:
             float(sum(row.get("noncompliant", 0) for row in rows.values()))]
 
 
-def cpu_cost(binary: Path, codec: Codec, values: dict[str, float],
-             intra_period: int = DEFAULT_INTRA_PERIOD) -> float:
-    """Millions of x86 instructions per frame, the key frame amortised over
-    `intra_period` frames (one CPU slot while callgrind runs)."""
-    return cpu_costs(binary, codec, values, (intra_period,))[intra_period]
+def steering_set(runner: realuse.Runner, binary: Path, anchor: Family, clips: list[Clip],
+                 rungs: dict[str, int], frames: int, shares: dict[str, float | None]) -> dict:
+    """A study's steering CPU sets (nceval.steering_cpu): per key share (its key period in
+    seconds, None: one key), the stage-1 encodes' declared subset and the anchor's counts."""
+    by_name = {c.name: c for c in clips}
+    out = {}
+    for share, seconds in shares.items():
+        jobs = steering_cpu.jobs_of(runner, anchor, clips, rungs, frames, seconds)
+        out[share] = steering_cpu.record(
+            jobs, steering_cpu.instructions(binary, anchor.extra, jobs, by_name))
+    return out
 
 
-def cpu_costs(binary: Path, codec: Codec, values: dict[str, float],
-              periods: tuple[int, ...]) -> dict[int, float]:
-    """`cpu_cost` at each key period, from one callgrind run."""
-    work_root = load_paths().work
-    work_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="tune-cost-", dir=work_root) as work, \
-            slots.cpu_slots(1):
-        cost = instruction_cost(binary, codec, values, Path(work))
-    return {p: cost.per_frame(p) for p in periods}
+def recount_steering(setting: "Study") -> dict:
+    """The study's steering anchor counted again on this CPU family (same jobs)."""
+    if not setting.steering:
+        raise SystemExit(f"study {setting.study.study_name} has no own-command steering CPU "
+                         f"(counted before 2026-11-23): start a new study")
+    by_name = {c.name: c for c in setting.clips}
+    return {share: steering_cpu.record(steering_cpu.jobs_from(stored), steering_cpu.instructions(
+        setting.binary, setting.anchor.extra, steering_cpu.jobs_from(stored), by_name))
+        for share, stored in setting.steering.items()}
 
 
 # --- the study ----------------------------------------------------------------------
@@ -510,13 +516,13 @@ class Study:
         self.stage_1_clips: int = attrs.get("stage_1_clips", STAGE_1_CLIPS)
         #: Stop a trial whose stage-1 J trails the best full trial by more than this.
         self.reach_pct: float | None = attrs.get("reach_pct")
-        self.anchor_cost: float = attrs["anchor_cost"]
-        #: Frames the key frame's CPU is amortised over (--cpu-intra-period).
-        self.cpu_intra_period: int = attrs.get("cpu_intra_period", DEFAULT_INTRA_PERIOD)
+        #: The steering CPU's commands and the anchor's counts per key share ("first",
+        #: "second"): callgrind on the trials' own stage-1 encodes (nceval.steering_cpu);
+        #: None in a study counted before 2026-11-23 (fixed QP on other clips).
+        self.steering: dict | None = attrs.get("steering")
         #: A second key share every trial is also measured at (--second-key-share
-        #: SECONDS:FRAMES): quality with keys every SECONDS, CPU with the key
-        #: amortised over FRAMES; J and CPU are the two shares' means, and the
-        #: point may lose at neither (None: one share).
+        #: SECONDS): quality and CPU with keys every SECONDS; J and CPU are the two
+        #: shares' means, and the point may lose at neither (None: one share).
         self.second_share: dict | None = attrs.get("second_key_share")
         self.k: float = study_k(attrs)[0]
         self.workers: int = attrs["workers"]
@@ -527,6 +533,20 @@ class Study:
 
     def runner(self, workers: int) -> realuse.Runner:
         return realuse.Runner(load_paths(), EVALUATION_GATE, workers, over_budget=False)
+
+    def steering_cpu(self, values: dict[str, float], share: str = "first") -> float:
+        """`values`' CPU over the preset's on the trials' own stage-1 encodes at `share`
+        (callgrind; nceval.steering_cpu)."""
+        stored = (self.steering or {}).get(share)
+        if not stored or stored.get("protocol") != steering_cpu.PROTOCOL:
+            raise SystemExit(f"study {self.study.study_name} counted its trials' CPU at a "
+                             f"fixed QP on other clips (before 2026-11-23); its trials cannot "
+                             f"be combined with CPU of their own encodes: start a new study")
+        test = family(self.codec, self.binary, values, "steering")
+        counts = steering_cpu.instructions(self.binary, test.extra,
+                                           steering_cpu.jobs_from(stored),
+                                           {c.name: c for c in self.clips})
+        return steering_cpu.ratio(counts, stored["anchor"])
 
     def check_binary(self) -> None:
         if file_sha256(self.binary) != self.study.user_attrs["binary_sha256"]:
@@ -560,11 +580,10 @@ class Study:
         started = time.monotonic()
         stage_1, stage_2 = self.clips[:self.stage_1_clips], self.clips[self.stage_1_clips:]
         with ThreadPoolExecutor(1) as background:
-            cost = background.submit(cpu_cost, self.binary, self.codec, values,
-                                     self.cpu_intra_period)
+            cost = background.submit(self.steering_cpu, values)
             rows = single_points(runner, self.anchor, test, stage_1, self.rungs, self.frames,
                                  key_seconds=self.key_seconds)
-            cpu = cost.result() / self.anchor_cost
+            cpu = cost.result()
         stats = interval.interval(rows, None, 0.0)
         trial.set_user_attr("stage_1", {"j": stats["mean"], "lo": stats["lo"],
                                         "hi": stats["hi"], "n": stats["n"],
@@ -636,7 +655,7 @@ class Study:
         j2 = balanced_j(rows)
         if j2 is None:
             raise ValueError("no J_real quality at the second key share")
-        cpu2 = cpu_cost(self.binary, self.codec, values, share["frames"]) / share["anchor_cost"]
+        cpu2 = self.steering_cpu(values, "second")
         (j1, cpu1), k = first, self.k
         trial.set_user_attr("shares", {"first": [j1, cpu1], "second": [j2, cpu2]})
         print(f"trial {trial.number}: key shares J {j1:+.2f} / {j2:+.2f}%, "
@@ -864,13 +883,15 @@ def create(args: argparse.Namespace) -> optuna.Study:
     # The re-check clips' anchor curves are measured at the first re-check.
     runner.measure("tune anchor curves", [anchor], clips, frames, None, key_seconds,
                    budgeted=False)
-    cpu_period = getattr(args, "cpu_intra_period", None) or DEFAULT_INTRA_PERIOD
-    anchor_cost = cpu_cost(binary, codec, preset, cpu_period)
+    stage_1 = clips[:WINDOW_STAGE_1_PER_CLASS * len(WINDOW_STAGE_1_CLASSES) if window
+                    else STAGE_1_CLIPS]
     second_share = None
+    shares = {"first": key_seconds}
     if getattr(args, "second_key_share", None):
-        seconds, frames_ = (float(v) for v in args.second_key_share.split(":"))
-        second_share = {"seconds": seconds, "frames": int(frames_),
-                        "anchor_cost": cpu_cost(binary, codec, preset, int(frames_))}
+        second_share = {"seconds": float(args.second_key_share)}
+        shares["second"] = second_share["seconds"]
+    steering = steering_set(runner, binary, anchor, stage_1, assign_rungs(clips), frames,
+                            shares)
     study = optuna.create_study(study_name=args.study, storage=study_storage(args.study),
                                 directions=["minimize"] if args.cpu_max else ["minimize", "minimize"],
                                 sampler=sampler(args.seed))
@@ -891,8 +912,7 @@ def create(args: argparse.Namespace) -> optuna.Study:
              if getattr(args, "seed_preset", []) else [],
              "workers": workers, "measurement": measurement_fingerprint(),
              "cpu_max": args.cpu_max, "j_max": args.j_max,
-             "anchor_cost": anchor_cost, "cpu_intra_period": cpu_period,
-             "second_key_share": second_share,
+             "steering": steering, "second_key_share": second_share,
              "cpu_family": cloud.cpu_family(),
              "cpu_families": [{"family": cloud.cpu_family(), "from_trial": 0}]}
     for name, value in attrs.items():
@@ -989,12 +1009,9 @@ def pin_study_family(study: optuna.Study, re_anchor: bool) -> None:
         print(f"{study.study_name}: no CPU family recorded (older study): pinned to {here}",
               flush=True)
     elif check_family(attrs["cpu_family"], f"study {study.study_name}", re_anchor):
-        Study(study).check_binary()
-        codec = Codec(attrs["codec"])
-        study.set_user_attr("anchor_cost", cpu_cost(Path(attrs["binary"]), codec,
-                                                    attrs["preset_values"],
-                                                    attrs.get("cpu_intra_period",
-                                                              DEFAULT_INTRA_PERIOD)))
+        setting = Study(study)
+        setting.check_binary()
+        study.set_user_attr("steering", recount_steering(setting))
     else:
         return
     history = [*attrs.get("cpu_families", []),
@@ -1202,10 +1219,16 @@ def sensitivity(args: argparse.Namespace) -> None:
         return write_sensitivity(out, domains, preset, specs, done, args)
     started = time.monotonic()
     anchor = family(codec, binary, preset, f"nanocodec-{codec.value}")
+    if "_anchor_cost" in done:
+        raise SystemExit(f"{store}: its values' CPU was counted at a fixed QP on other clips "
+                         f"(before 2026-11-23): start a new sensitivity directory")
     if check_family(done.get("_cpu_family"), f"sensitivity {out.name}", args.re_anchor):
-        done.pop("_anchor_cost", None)
-    anchor_cost = done.get("_anchor_cost") or cpu_cost(binary, codec, preset)
-    done["_anchor_cost"] = anchor_cost
+        done.pop("_steering", None)
+    if "_steering" not in done:  # callgrind on these values' own encodes (steering_cpu)
+        done["_steering"] = steering_set(
+            realuse.Runner(load_paths(), EVALUATION_GATE, 1, over_budget=False), binary,
+            anchor, clips, rungs, FRAMES, {"first": None})["first"]
+    steering = done["_steering"]
     done["_cpu_family"] = cloud.cpu_family()
     print(f"sensitivity {codec.value} {args.preset}: {len(domains)} parameters, "
           f"{len(jobs)} values to measure on {len(clips)} clips (rotation {key})", flush=True)
@@ -1221,10 +1244,12 @@ def sensitivity(args: argparse.Namespace) -> None:
                                 max(1, args.workers // PARALLEL_TRIALS), over_budget=False)
         try:
             with ThreadPoolExecutor(1) as background:
-                cost = background.submit(cpu_cost, binary, codec, values)
+                cost = background.submit(steering_cpu.instructions, binary, test.extra,
+                                         steering_cpu.jobs_from(steering),
+                                         {c.name: c for c in clips})
                 stats = interval.interval(single_points(runner, anchor, test, clips, rungs),
                                           None, 0.0)
-                cpu = cost.result() / anchor_cost
+                cpu = steering_cpu.ratio(cost.result(), steering["anchor"])
         except (ValueError, RuntimeError) as error:  # not stored: a rerun measures it again
             print(f"{name} = {value:g}: failed ({error})", flush=True)
             return
@@ -1915,14 +1940,10 @@ def add_commands(sub) -> None:
                         f"{jreal.K_CPU:g}; with --seed-preset, the slope of the chord between "
                         f"the two rungs once both are measured; 0.1: Default quality arms)")
     s.add_argument("--seed", type=int, default=1)
-    s.add_argument("--cpu-intra-period", type=int, metavar="FRAMES",
-                   help=f"amortise the key frame's CPU over this many frames (default "
-                        f"{DEFAULT_INTRA_PERIOD}; 150 is the chart's one key in 150 frames)")
-    s.add_argument("--second-key-share", metavar="SECONDS:FRAMES",
-                   help="also measure every full trial with keys every SECONDS (quality) "
-                        "and the key amortised over FRAMES (CPU); J and CPU are the means "
-                        "of both shares and a point may lose at neither (e.g. 5:150 beside "
-                        "a long-window study's 10 s and --cpu-intra-period 300)")
+    s.add_argument("--second-key-share", metavar="SECONDS",
+                   help="also measure every full trial with keys every SECONDS (quality, and "
+                        "CPU on those encodes); J and CPU are the means of both shares and a "
+                        "point may lose at neither (e.g. 5 beside a long-window study's 10 s)")
     s.add_argument("--start-points", metavar="JSON",
                    help="also start from these points (a JSON list of {parameter: value}), "
                         "e.g. an earlier study's front")

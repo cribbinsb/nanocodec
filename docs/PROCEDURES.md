@@ -997,7 +997,8 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     landing it; `tune front` prints this. A study aimed at a small gain (a few
     tenths) needs more clips per trial, not more trials.
   - **CPU from rented cores, not callgrind (2026-11-22).** The tuner's x86 callgrind
-    count prices the key frame poorly. AV2 t10 counted x1.002 and measured +3.6 %
+    count (then fixed QP on other clips; since 2026-11-23 the trials' own encodes,
+    "One measurement per decision") prices the key frame poorly. AV2 t10 counted x1.002 and measured +3.6 %
     (Graviton) / +4.6 % (Zen 5) at 1 key in 150. VP9 t7 counted +4.5 / +8.4 % and
     measured +6.6 / +2.2 %. Use the count only to steer the search. A finalist's CPU
     is timed on its L3's own encodes (`tune_pool.measure_l3_cpu`, "One measurement per
@@ -1550,6 +1551,13 @@ be timed on a declared subset of those commands, never on other commands.
   and restates each sample at its share's CPU; `tools/dev/rejudge_cpu.py RESULT.json
   --preset RUNG` re-times a recorded screen's own encodes and re-judges its recorded
   quality rows (`levels.rejudge`).
+- **Steering (the tuner):** callgrind may steer a search only on the same commands:
+  `nceval.steering_cpu` counts a declared subset of a trial's own stage-1 single points
+  (sensitivity: its values' own points; `tune spsa`: each draw's own samples at each key
+  share), whole, with each setting's arguments, as a ratio to the preset's on the same
+  jobs. The fixed-QP 13-frame count on `tune.COST_CLIPS` no longer prices any trial; a
+  study or sensitivity directory counted that way is not resumed (start a new one;
+  `--second-key-share` now takes SECONDS, `--cpu-intra-period` is gone).
 - **Tests:** `eval/tests/test_decision_cpu.py` fails when the CPU plan differs from the
   encodes a level measures (single-point, ladder, every key share), when a job's
   command differs from the quality command, or when aws_cpu_ab's box commands differ
