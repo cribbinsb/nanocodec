@@ -1105,6 +1105,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
     reference: &Picture,
     seed: Mv,
     (primary_cost, refine_margin, include_dc): (f32, f32, bool),
+    lean: Option<usize>,
     scratch: &mut DecisionScratch,
     (params, source_moments): (&DecisionParams, Option<&PreAnalysis>),
     refresh: Option<&RefreshWindow>,
@@ -1114,14 +1115,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
         measure,
         ..
     } = scratch;
-    candidates.clear();
-    candidates.push(Mv::ZERO);
-    backend.mv_candidates(block, candidates);
-    candidates.truncate(1 + params.max_cheap_vectors as usize);
-    let cheap = candidates.len();
-    if !holds(candidates, seed) {
-        candidates.push(seed);
-    }
+    let cheap = secondary_candidates(backend, block, (seed, lean), params, candidates);
     let lambda = backend.lambda() * params.lambda_scale;
     let measurer = Measurer::new::<B>(dsp, source, reference, block)
         .with_refresh(refresh)
@@ -1165,16 +1159,21 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
         };
         let one = |mv: Mv| distortion(measurer.measure(mv));
         let four = |mvs: [Mv; 4]| measurer.measure_four(mvs).map(distortion);
-        let start = one(mv);
-        let (_, _, refined) = refine_codec_subpel(
-            (start.0, start.1, mv),
-            params,
-            BatchedCost {
-                one: &one,
-                four: &four,
-            },
-            PresetQuarter,
-        );
+        let refined = if lean.is_some() {
+            quarter_cross(mv, one(mv).0, &four)
+        } else {
+            let start = one(mv);
+            refine_codec_subpel(
+                (start.0, start.1, mv),
+                params,
+                BatchedCost {
+                    one: &one,
+                    four: &four,
+                },
+                PresetQuarter,
+            )
+            .2
+        };
         if refined != mv {
             let stats = match backend.luma_filter() {
                 Some(filter) => measurer.measure_exact(refined, filter),
@@ -1201,6 +1200,51 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
         cost,
         pricing: PricingHint::NONE,
     })
+}
+
+/// The second reference's ranked candidates into `candidates`, returning
+/// how many of them are cheap (predicted) vectors. `refs.second_lean`
+/// (`lean`): the seed (the primary winner scaled to the second reference's
+/// distance) and the codec's first `lean` predicted vectors into it (its
+/// neighbours' and co-located vectors), no zero vector and no further cheap
+/// vectors. Otherwise the zero vector, the cheap vectors, then the seed.
+fn secondary_candidates<B: CodecBackend>(
+    backend: &mut B,
+    block: &Block,
+    (seed, lean): (Mv, Option<usize>),
+    params: &DecisionParams,
+    candidates: &mut Vec<Mv>,
+) -> usize {
+    candidates.clear();
+    if let Some(predicted) = lean {
+        candidates.push(seed);
+        backend.mv_candidates(block, candidates);
+        candidates.truncate(1 + predicted);
+        return candidates.len();
+    }
+    candidates.push(Mv::ZERO);
+    backend.mv_candidates(block, candidates);
+    candidates.truncate(1 + params.max_cheap_vectors as usize);
+    let cheap = candidates.len();
+    if !holds(candidates, seed) {
+        candidates.push(seed);
+    }
+    cheap
+}
+
+/// `mv`, or the best of its four quarter-sample neighbours by `four`'s
+/// distortion (one batched measurement) where one beats `start`.
+fn quarter_cross(mv: Mv, start: f32, four: &impl Fn([Mv; 4]) -> [(f32, f32); 4]) -> Mv {
+    let cross = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(dx, dy)| Mv {
+        x: mv.x.saturating_add(dx),
+        y: mv.y.saturating_add(dy),
+    });
+    cross
+        .into_iter()
+        .zip(four(cross))
+        .filter(|&(_, (d, _))| d < start)
+        .min_by(|a, b| a.1.0.total_cmp(&b.1.0))
+        .map_or(mv, |(m, _)| m)
 }
 
 /// Optional work/quality tradeoff, using already measured seed variance.

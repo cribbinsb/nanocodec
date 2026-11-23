@@ -3779,8 +3779,15 @@ impl<B: CodecBackend> Encoder<B> {
         if (!primary.mode.is_inter() && ratio > 0.0) || !ranked {
             return (primary, ReferenceChoice::Primary);
         }
+        // `refs.second_lean` seeds from the primary winner, the better
+        // predicted of the two vectors.
+        let lean = self.layer.second.as_ref().is_some_and(|s| s.lean.is_some());
+        let seed_mv = match primary.mode.prediction() {
+            PredictionMode::Inter(mv) if lean => mv,
+            _ => search_mv,
+        };
         let seed = within_picture(
-            scaled_vector(search_mv, ratio),
+            scaled_vector(seed_mv, ratio),
             (self.layer.coded_width, self.layer.coded_height),
         );
         let include_dc = !primary.mode.is_inter();
@@ -4006,7 +4013,11 @@ impl<B: CodecBackend> Encoder<B> {
         self.backend
             .select_reference(node, ReferenceChoice::Secondary);
         if !self.layer.second.as_ref().is_some_and(|s| s.full_decision) {
-            let refine_margin = self.layer.second.as_ref().map_or(0.0, |s| s.refine_margin);
+            let (refine_margin, lean) = self
+                .layer
+                .second
+                .as_ref()
+                .map_or((0.0, None), |s| (s.refine_margin, s.lean));
             return choose_secondary_mode(
                 &self.dsp,
                 &mut self.backend,
@@ -4015,6 +4026,7 @@ impl<B: CodecBackend> Encoder<B> {
                 secondary,
                 seed,
                 (primary_cost, refine_margin, include_dc),
+                lean,
                 &mut self.decision_scratch,
                 (&self.frame_decision_params, analysis.0),
                 refresh,

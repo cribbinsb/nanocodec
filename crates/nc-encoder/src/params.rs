@@ -1771,6 +1771,8 @@ param_group! {
             "1 runs the full mode decision (sub-sample refinement, intra trial) against the second reference; 0 ranks its zero, predicted and scaled-seed vectors only: 0 is faster",
         second_compound_margin: 0.15, [0.0, 4.0],
             "compound inter trial gate: try the equal-weight average of primary and secondary inter winners only when the worse single-reference cost is within this fraction of the better one (0 = off when neither ties; higher tries compound on more blocks)",
+        second_lean: 0.0, [0.0, 8.0],
+            "with the cheap ranking (`refs.second_full` 0): N > 0 ranks only the primary winner scaled to the second reference and the codec's first N predicted vectors into it, then one quarter-sample cross (0: the full cheap ranking): lower is faster",
         second_hold: 0.0, [0.0, 10.0],
             "seconds a high-quality frame stays the second reference before the next one replaces it (0: every high-quality frame replaces it): a long-lived reference keeps the background a passing object has since covered, at the cost of older detail; the reference distance limit refreshes it sooner",
         second_hold_rearm: 0.0, [0.0, 1.0],
