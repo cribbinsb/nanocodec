@@ -210,11 +210,11 @@ fair = "as x264"
 remaining = "verified in x265 source at the pinned commit (source/encoder/encoder.cpp lines 4049-4056; ratecontrol.cpp 345-350) and measured (key QP 29 at --qp 32)"
 
 [[encoder]]
-family = "openh264-baseline[~cabac|~aq]"
+family = "openh264-baseline[~cabac|~aq][+drop]"
 tool = "openh264-harness (tools/openh264-harness, SHA-256 in the manifest; the harness source is published)"
 version = "openh264 v2.7.0 (OPENH264_COMMIT 1bca6231, tools/anchors/versions.env); harness commit 745b0166 (tools/openh264-harness), SHA-256 recorded in the manifest"
 build = "x86_64-opt: -O3 -O2, no LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Not measured (the plain harness predates --bitrate)"
-cbr = ["{BIN}/openh264-harness", "--input", "{INPUT}", "--output", "{OUTPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_FLOAT}", "--frames", "{N}", "--usage", "camera-realtime", "--complexity", "{COMPLEXITY}", "--cabac", "{CABAC}", "--bitrate", "{KBPS}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--adaptive-quant", "{AQ}", "--scene-change", "0", "--background-detection", "1", "--denoise", "0", "--ltr", "0", "--frame-skip", "0", "--threads", "1"]
+cbr = ["{BIN}/openh264-harness", "--input", "{INPUT}", "--output", "{OUTPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_FLOAT}", "--frames", "{N}", "--usage", "camera-realtime", "--complexity", "{COMPLEXITY}", "--cabac", "{CABAC}", "--bitrate", "{KBPS}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--adaptive-quant", "{AQ}", "--scene-change", "0", "--background-detection", "1", "--denoise", "0", "--ltr", "0", "--frame-skip", "{SKIP}", "--threads", "1"]
 qp = ["{BIN}/openh264-harness", "--input", "{INPUT}", "--output", "{OUTPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_FLOAT}", "--frames", "{N}", "--usage", "camera-realtime", "--complexity", "{COMPLEXITY}", "--cabac", "{CABAC}", "--qp", "{QP}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--adaptive-quant", "{AQ}", "--scene-change", "0", "--background-detection", "1", "--denoise", "0", "--ltr", "0", "--frame-skip", "0", "--threads", "1"]
 [[encoder.why]]
 flags = "--usage camera-realtime --complexity medium|high --cabac 0|1"
@@ -229,11 +229,11 @@ value = "the shared rate"
 fair = "openh264 exposes no buffer size, initial level or peak: it is judged by the same replay"
 remaining = "its buffer cannot be set to the shared bucket: stated; measured compliance: response B3"
 [[encoder.why]]
-flags = "--frame-skip 0"
+flags = "--frame-skip {SKIP}"
 controls = "openh264's frame skipping"
-value = "off"
-fair = "no encoder skips frames (ours: all-skip frames instead of holds)"
-remaining = "openh264's rate control is designed with skipping on: stated"
+value = "0 on the main rows; 1 on the labelled '+drop' row (review 3 C1)"
+fair = "the main rows match every encoder; the '+drop' row is openh264's rate control as designed, skipped frames shown as the previous picture and counted"
+remaining = "none"
 
 [[encoder]]
 family = "svtav1-m{PRESET}"
@@ -275,18 +275,18 @@ fair = "Fixed QP = each encoder's no-rate-control mode (BP-3 section 4)"
 remaining = "key offset: measured in the BP-3 response (N3)"
 
 [[encoder]]
-family = "libvpx-vp9-cpu{PRESET}[~ssim]"
+family = "libvpx-vp9-cpu{PRESET}[~ssim][+drop]"
 tool = "vpxenc"
 version = "v1.16.0 (LIBVPX_COMMIT)"
 build = "x86_64-opt: LTO + PGO (plain -fprofile-generate on the chart's commands); BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store. Measured: the plain build takes 1.034 / 1.018x the time (rt 9 / 7)"
-cbr = ["{BIN}/vpxenc", "--codec=vp9", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=cbr", "--target-bitrate={KBPS}", "--buf-sz=1000", "--buf-initial-sz={INIT_MS}", "--buf-optimal-sz=600", "--undershoot-pct=50", "--overshoot-pct=50", "--max-intra-rate=1000", "--aq-mode=3", "{TUNE_EXTRA}", "--noise-sensitivity=0", "--static-thresh=1", "--gf-cbr-boost=0", "--frame-boost=0", "--resize-allowed=0", "--drop-frame=0", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
-qp = ["{BIN}/vpxenc", "--codec=vp9", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=q", "--cq-level={QP}", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
+cbr = ["{BIN}/vpxenc", "--codec=vp9", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=cbr", "--target-bitrate={KBPS}", "--buf-sz=1000", "--buf-initial-sz={INIT_MS}", "--buf-optimal-sz=600", "--undershoot-pct=50", "--min-q=2", "--max-q=52", "--overshoot-pct=50", "--max-intra-rate=1000", "--aq-mode=3", "{TUNE_EXTRA}", "--noise-sensitivity=0", "--static-thresh=1", "--gf-cbr-boost=0", "--frame-boost=0", "--resize-allowed=0", "--drop-frame={DROP}", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
+qp = ["{BIN}/vpxenc", "--codec=vp9", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=q", "--cq-level={QP}", "{TUNE_EXTRA}", "--noise-sensitivity=0", "--static-thresh=1", "--frame-boost=0", "--resize-allowed=0", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
 [[encoder.why]]
 flags = "--rt --cpu-used --aq-mode=3 --noise-sensitivity=0 --static-thresh=1 --gf-cbr-boost=0 --frame-boost=0 --undershoot-pct=50 --overshoot-pct=50"
 controls = "libvpx's real-time controls"
 value = "as libvpx's own real-time example sets them (examples/vpx_temporal_svc_encoder.c, VP9 branch: AQ 3, denoiser off, static threshold 1, GF CBR boost 0, periodic boost 0, 50/50 under/overshoot)"
 fair = "the project's own recommended real-time configuration (review M5); measured against the example program: response M5"
-remaining = "every example setting, kept or dropped (examples/vpx_temporal_svc_encoder.c): KEPT with the example's value: undershoot/overshoot 50, buffer 1000 / initial and optimal levels (the shared bucket's), VP8E_SET_MAX_INTRA_BITRATE_PCT 1000 (lines 939-943), CPUUSED, AQ_MODE 3, GF_CBR_BOOST_PCT 0, FRAME_PERIODIC_BOOST 0, NOISE_SENSITIVITY off, STATIC_THRESHOLD 1, resize off (rc_resize_allowed 0); DEFAULT already: FRAME_PARALLEL_DECODING 0, TUNE_CONTENT 0, DISABLE_LOOPFILTER 0, DISABLE_OVERSHOOT_MAXQ_CBR 0, ROW_MT 0 at one thread; DROPPED: rc_min_quantizer 2 / rc_max_quantizer 52 (lines 811-813): the example stays within rate at max-q 52 by dropping frames, which BP-3 turns off for every encoder; without the drop, max-q 52 put libvpx over one buffer on 55-100 % of points at or below 600 kbps (BP-3 response, N1), so its default 0-63 range is kept; rc_dropframe_thresh (frame dropping off for every encoder), POSTENCODE_DROP (a drop mechanism), TILE_COLUMNS (log2 of threads = 0 at one thread), SVC (one layer)"
+remaining = "every example setting, kept or dropped (examples/vpx_temporal_svc_encoder.c): KEPT with the example's value: undershoot/overshoot 50, buffer 1000 / initial and optimal levels (the shared bucket's), VP8E_SET_MAX_INTRA_BITRATE_PCT 1000 (lines 939-943), CPUUSED, AQ_MODE 3, GF_CBR_BOOST_PCT 0, FRAME_PERIODIC_BOOST 0, NOISE_SENSITIVITY off, STATIC_THRESHOLD 1, resize off (rc_resize_allowed 0); DEFAULT already: FRAME_PARALLEL_DECODING 0, TUNE_CONTENT 0, DISABLE_LOOPFILTER 0, DISABLE_OVERSHOOT_MAXQ_CBR 0, ROW_MT 0 at one thread; KEPT since BP-3.1 (coordinator decision 4: the example minus frame dropping): rc_min_quantizer 2 / rc_max_quantizer 52 (lines 811-813), with a labelled +drop row; DROPPED: rc_dropframe_thresh (frame dropping off for every encoder), POSTENCODE_DROP (a drop mechanism), TILE_COLUMNS (log2 of threads = 0 at one thread), SVC (one layer)"
 [[encoder.why]]
 flags = "--end-usage=cbr --target-bitrate --buf-sz=1000 --buf-initial-sz={INIT_MS} --buf-optimal-sz=600"
 controls = "CBR with the shared bucket"
@@ -294,11 +294,11 @@ value = "the shared bucket in the current phase (the example uses 1000/600/600; 
 fair = "same as all"
 remaining = "none"
 [[encoder.why]]
-flags = "--drop-frame=0 --resize-allowed=0"
-controls = "no frame dropping, no dynamic resize"
-value = "off"
-fair = "no encoder drops or resizes (owner question Q3 for resize)"
-remaining = "none"
+flags = "--drop-frame={DROP} --resize-allowed=0"
+controls = "frame dropping (buffer-level threshold, %), no dynamic resize"
+value = "drop 0 on the main rows; 30 on the labelled '+drop' row (review 3 C1; the threshold WebRTC uses, not verified in source here); resize off"
+fair = "the main rows match every encoder; the '+drop' row is the configuration its authors ship, dropped frames shown as the previous picture and counted"
+remaining = "ours holds the bucket by re-coding: its re-coded share and time are printed beside it"
 [[encoder.why]]
 flags = "--threads=1 --lag-in-frames=0 --passes=1"
 controls = "one thread, no lookahead, one pass"
@@ -320,30 +320,31 @@ fair = "Fixed QP = each encoder's no-rate-control mode with its own frame behavi
 remaining = "key offset: measured in the BP-3 response (N3)"
 
 [[encoder]]
-family = "libaom-av1-cpu{PRESET}[~ssim]"
+family = "libaom-av1-cpu{PRESET}[~ssim][+drop]"
 tool = "aomenc"
+untuned_modes = ["cbr"]  # the example program has no --tune: ~ssim is Fixed QP only
 version = "v3.15.3 (LIBAOM_COMMIT)"
 build = "x86_64-opt: LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Measured: the plain build takes 1.031 / 1.028x the time (rt 10 / 8)"
-cbr = ["{BIN}/aomenc", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=cbr", "--target-bitrate={KBPS}", "--buf-sz=1000", "--buf-initial-sz={INIT_MS}", "--buf-optimal-sz=600", "--undershoot-pct=50", "--overshoot-pct=50", "--max-intra-rate=300", "--gf-cbr-boost=0", "--aq-mode=3", "{TUNE_EXTRA}", "--enable-cdef=1", "--enable-warped-motion=0", "--enable-obmc=0", "--enable-global-motion=0", "--enable-order-hint=0", "--enable-tpl-model=0", "--deltaq-mode=0", "--coeff-cost-upd-freq=3", "--mode-cost-upd-freq=3", "--mv-cost-upd-freq=3", "--dv-cost-upd-freq=3", "--enable-cfl-intra=0", "--enable-smooth-intra=0", "--enable-angle-delta=0", "--enable-filter-intra=0", "--use-intra-default-tx-only=1", "--cdf-update-mode=1", "--loopfilter-control=1", "--resize-mode=0", "--drop-frame=0", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
-qp = ["{BIN}/aomenc", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=q", "--cq-level={QP}", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
+cbr = ["{BIN}/svc_encoder_rtc", "-w", "{W}", "-h", "{H}", "-t", "{FPS_DEN}/{FPS_NUM}", "-b", "{KBPS}", "-bl", "{KBPS}", "-sl", "1", "-tl", "1", "-lm", "0", "-k", "{KEYINT}", "-sp", "{PRESET}", "-aq", "1", "-th", "1", "--drop-frame={DROP}", "--error-resilient=0", "-o", "{OUTPUT}", "{INPUT}"]
+qp = ["{BIN}/aomenc", "--rt", "--passes=1", "--lag-in-frames=0", "--error-resilient=0", "--threads=1", "--cpu-used={PRESET}", "--end-usage=q", "--cq-level={QP}", "{TUNE_EXTRA}", "--enable-cdef=1", "--enable-warped-motion=0", "--enable-obmc=0", "--enable-global-motion=0", "--enable-order-hint=0", "--enable-tpl-model=0", "--deltaq-mode=0", "--coeff-cost-upd-freq=3", "--mode-cost-upd-freq=3", "--mv-cost-upd-freq=3", "--dv-cost-upd-freq=3", "--enable-cfl-intra=0", "--enable-smooth-intra=0", "--enable-angle-delta=0", "--enable-filter-intra=0", "--use-intra-default-tx-only=1", "--cdf-update-mode=1", "--loopfilter-control=1", "--resize-mode=0", "--kf-min-dist={KEYINT}", "--kf-max-dist={KEYINT}", "--i420", "--width={W}", "--height={H}", "--fps={FPS_NUM}/{FPS_DEN}", "--limit={N}", "--ivf", "-o", "{OUTPUT}", "{INPUT}"]
 [[encoder.why]]
-flags = "--rt --cpu-used --aq-mode=3 and the --enable-*/--*-cost-upd-freq/--deltaq-mode/--use-intra-default-tx-only/--cdf-update-mode/--loopfilter-control set"
-controls = "libaom's real-time tool set"
-value = "as libaom's own real-time example sets them (examples/svc_encoder_rtc.cc lines 2036-2067: CDEF on, warped/OBMC/global motion/order hint/TPL off, deltaq 0, cost updates every 3, CfL/smooth/angle-delta/filter intra off, default-tx-only intra)"
-fair = "the project's own recommended real-time configuration (review M5); measured against the example program: response M5"
-remaining = "every example setting, kept or dropped (examples/svc_encoder_rtc.cc): KEPT: undershoot/overshoot 50, the buffer levels (the shared bucket's), MAX_INTRA_BITRATE_PCT 300 (line 2122), GF_CBR_BOOST_PCT 0, CPUUSED, AQ 3, the tool set of lines 2036-2067 (CDEF on; loop-filter control 1; warped, OBMC, global motion, order hint, TPL off; deltaq 0; cost updates every 3; CDF update 1; CfL, smooth, angle-delta, filter intra off; default-tx-only intra), resize off (rc_resize_mode 0); DROPPED: rc_min_quantizer 2 / rc_max_quantizer 52 (lines 1907-1908), for libvpx's reason (BP-3 response, N1: with max-q 52 and no frame drop, over one buffer on 50-100 % of points at or below 600 kbps); AUTO_TILES 1 (tiles serve threads; one thread), POSTENCODE_DROP_RTC and SVC frame-drop mode (dropping off for every encoder), MAX_CONSEC_FRAME_DROP, RTC_EXTERNAL_RC (an external rate controller the CLI cannot use), palette and intraBC (set by the example for screen content only). The CLI command is measured against the example program in time and BD (BP-3 response, N6)"
+flags = "(CBR) svc_encoder_rtc -sl 1 -tl 1 -lm 0 -sp {PRESET} -aq 1 -th 1 -k {KEYINT}"
+controls = "libaom's own real-time example program, one spatial and one temporal layer (layering mode 0: LAST is the only reference)"
+value = "review 3 C4 / coordinator decision 4: the libaom project's own real-time configuration is its example, used as it is except frame dropping. Its settings (examples/svc_encoder_rtc.cc lines 1907-1913, 2036-2085): min/max q 2/52, undershoot/overshoot 50, buffer 1000 ms with initial and optimal level 600 ms, CDEF on, warped/OBMC/global motion/order hint/TPL off, deltaq 0, cost updates every 3, CfL/smooth/angle-delta/filter intra off, default-tx-only intra, CDF update mode 1, loop-filter control 1, auto tiles, AQ 3, GF CBR boost 0, max intra rate 300 %"
+fair = "the program the libaom project ships as its real-time reference. The CLI with the same flags was measured 6-11 % slower (response 2, N6; the stream inspection attributes it to the CLI's wider reference set)"
+remaining = "the example fixes its own bucket: initial and optimal level 600 ms, the final phase's value; in the interim phase (1000 ms for the others) it starts with less credit: stated. Its frame rate is the timebase's integer (29 for 30000/1001). It has no --tune, so libaom has no SSIM twin in CBR (~ssim is Fixed QP only)"
 [[encoder.why]]
-flags = "--end-usage=cbr --buf-sz=1000 --buf-initial-sz={INIT_MS} --buf-optimal-sz=600 --undershoot-pct=50 --overshoot-pct=50"
-controls = "CBR with the shared bucket"
-value = "the shared bucket in the current phase (the example's own 1000/600/600 and 50/50)"
-fair = "same as all"
-remaining = "none"
+flags = "--drop-frame={DROP}"
+controls = "the example's frame dropping (buffer-level threshold, %)"
+value = "0 on the main rows; 30 on the labelled '+drop' row (review 3 C1; the threshold WebRTC uses, not verified in source here)"
+fair = "the main rows match every encoder (no drops); the '+drop' row is the configuration its authors ship, dropped frames shown as the previous picture and counted"
+remaining = "ours holds the bucket by re-coding instead: its re-coded share and time are printed beside it"
 [[encoder.why]]
-flags = "--drop-frame=0 --resize-mode=0"
-controls = "no frame dropping, no resize"
-value = "off (the example drops frames when the buffer runs low; off here, as for all)"
-fair = "same for all"
-remaining = "none"
+flags = "(Fixed QP) aomenc --end-usage=q --cq-level={QP} with the example's real-time tool flags"
+controls = "libaom's constant-quality mode with the real-time controls of the example (review 3 C4)"
+value = "the example has no fixed-quality mode, so the CLI is used with the example's tool set: --enable-cdef=1 --enable-warped-motion=0 --enable-obmc=0 --enable-global-motion=0 --enable-order-hint=0 --enable-tpl-model=0 --deltaq-mode=0 --*-cost-upd-freq=3 --enable-cfl-intra=0 --enable-smooth-intra=0 --enable-angle-delta=0 --enable-filter-intra=0 --use-intra-default-tx-only=1 --cdf-update-mode=1 --loopfilter-control=1 --resize-mode=0"
+fair = "the same tool set as the CBR rows"
+remaining = "the CLI's reference set is wider than the example's (6-11 % slower in CBR): stated on the Fixed QP rows"
 [[encoder.why]]
 flags = "(file reader)"
 controls = "aomenc reads with 4 KB stdio reads"

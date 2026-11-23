@@ -2,20 +2,24 @@
 """Benchmark job plan: every encode's command, built from the fairness record only.
 
     python3 tools/bench/plan.py --clips CLIPS.json --out JOBS.json [--families a,b|all]
-        [--mode cbr|qp] [--rungs 150,300,...] [--frames 150] [--keyint 300]
+        [--mode cbr|qp] [--rungs 300,500,...] [--frames 150] [--keyint 300]
+        [--sealed --frozen-commit HASH]
 
 The first piece of BP-3's `tools/bench` (docs/benchmark-procedure.md section 13): it turns a clip
 list and a family list into one job per encode, each command taken from
 `nceval.fairness.command` (docs/benchmark-fairness.toml) and nothing else, so a run cannot use a
 command the record does not hold.
 
-CLIPS.json: [{"name", "width", "height", "fps": "num/den", "source_kbps" (optional), "class"}].
-A CBR rung is named by its 720p30 rate; the clip's target is rung x (pixels / 1280x720)^0.75 x
-(fps / 30)^0.5 (BP-3 section 4). A rung above half the clip's source bitrate is not planned. Fixed QP plans one base
-quantizer per encoder scale (`QP_BY_SCALE`).
+CLIPS.json: a clip set file or a list of {"name", "width", "height", "fps", "source_kbps",
+"content_class"}. A CBR rung is named by its 720p30 rate; the clip's target is rung x
+(pixels / 1280x720)^0.75 x (fps / 30)^0.5 (section 4). A rung above half the clip's source
+bitrate is not planned, and a clip without `source_kbps` is refused. Fixed QP plans the six
+base quantizers of the encoder's scale (`nceval.ctc.conditions.POINTS`). A family the record
+does not chart in a mode (`fairness.NotCharted`) is left out and named on stderr.
 
-Each job: id, family, variant ("record"), input, w, h, fps, frames, kbps, rung, class, codec,
-container, decoder, argv (placeholders {BIN} {CFG} {INPUT} {OUTPUT} for the box).
+Each job: id, family, variant ("record"), input, w, h, fps, frames, kbps, rung, qp, class,
+codec, container, decoder (the codec's standard decoder, ours included: section 6), argv
+(placeholders {BIN} {CFG} {INPUT} {OUTPUT} for the box).
 """
 
 from __future__ import annotations
@@ -23,11 +27,13 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval import fairness  # noqa: E402
+from nceval.ctc.conditions import POINTS, Scale  # noqa: E402
 
 #: BP-3 ladder (owner, 2026-11-23, final): 300/500/800/1200 kbps at 720p30, the only ladder, scaled
 #: per clip SUB-LINEARLY, fixed in
@@ -49,7 +55,13 @@ OURS_CONTAINER = {"h264": "annexb264", "hevc": "annexb265", "vvc": "annexb266", 
                   "vp9": "ivf", "av2": "ivf"}
 #: One base quantizer per scale for a fixed-QP probe: H.264/HEVC/VVC QP, AV1/VP9/AV2 qindex
 #: (ours), and the 0-63 quantizer of SVT-AV1, libaom and libvpx.
-QP_BY_SCALE = {"qp": 32, "qindex": 128, "q63": 40}
+#: Fixed QP: the six base quantizers of each scale (section 4, `nceval.ctc.conditions.POINTS`).
+Q63_TOOLS = ("SvtAv1EncApp", "aomenc", "vpxenc")
+QINDEX_CODECS = ("av1", "vp9", "av2")
+#: Every stream is decoded for scoring by its codec's standard decoder, ours included (section 6).
+STANDARD_DECODER = {"h264": "ffmpeg", "hevc": "ffmpeg", "vvc": "ffmpeg", "av1": "ffmpeg",
+                    "vp9": "ffmpeg", "av2": "avmdec"}
+SEALED_LOG = REPO / "docs" / "results" / "sealed-log.md"
 
 
 #: A rate within this of N*1000/1001 is that NTSC rate, for every encoder alike: VVenC refuses a
@@ -74,12 +86,13 @@ def frame_rate(fps: str | float) -> tuple[int, int]:
     return num, den
 
 
-def qp_for(tool: str, codec: str) -> int:
-    if tool in ("SvtAv1EncApp", "aomenc", "vpxenc"):
-        return QP_BY_SCALE["q63"]
-    if tool == "nanocodec" and codec in ("av1", "vp9", "av2"):
-        return QP_BY_SCALE["qindex"]
-    return QP_BY_SCALE["qp"]
+def quantizers(tool: str, codec: str) -> tuple[int, ...]:
+    """The six base quantizers of the encoder's scale."""
+    if tool in Q63_TOOLS:
+        return POINTS[Scale.Q63]
+    if tool == "nanocodec" and codec in QINDEX_CODECS:
+        return POINTS[Scale.QINDEX]
+    return POINTS[Scale.QP]
 
 
 def scaled_kbps(rung: int, clip: dict) -> int:
@@ -100,28 +113,59 @@ def plan(clips: list[dict], families: list[str], mode: str, rungs: list[int], fr
          keyint: int) -> list[dict]:
     record = fairness.load()
     known = fairness.families()
-    jobs = []
+    jobs, not_charted = [], set()
     for clip in clips:
         num, den = frame_rate(clip["fps"])
-        targets = [(r, scaled_kbps(r, clip)) for r in rungs] if mode == "cbr" else [(0, 0)]
-        if mode == "cbr" and clip.get("source_kbps"):
-            targets = [(r, k) for r, k in targets if k <= SOURCE_RATE_SHARE * clip["source_kbps"]]
+        if mode == "cbr" and not clip.get("source_kbps"):
+            raise SystemExit(f"refused: {clip['name']} has no source_kbps (the 50 % rule)")
+        targets = [(r, scaled_kbps(r, clip)) for r in rungs]
+        targets = [(r, k) for r, k in targets if k <= SOURCE_RATE_SHARE * clip["source_kbps"]] \
+            if mode == "cbr" else []
         for family in families:
             tool, _ = known[family]
             codec, container = stream_kind(family, tool)
-            for rung, kbps in targets:
+            points = targets if mode == "cbr" else [(q, 0) for q in quantizers(tool, codec)]
+            for point, kbps in points:
                 values = {"BIN": "{BIN}", "CFG": "{CFG}", "INPUT": "{INPUT}", "OUTPUT": "{OUTPUT}",
                           "W": clip["width"], "H": clip["height"], "FPS_NUM": num, "FPS_DEN": den,
                           "N": frames, "KEYINT": keyint}
-                values.update({"KBPS": kbps} if mode == "cbr" else {"QP": qp_for(tool, codec)})
-                jobs.append({"id": f"{family}|{clip['name']}|{rung if mode == 'cbr' else 'qp'}",
+                values.update({"KBPS": kbps} if mode == "cbr" else {"QP": point})
+                try:
+                    argv = fairness.command(family, mode, values, record)
+                except fairness.NotCharted:
+                    not_charted.add(family)
+                    break
+                jobs.append({"id": f"{family}|{clip['name']}|{mode}{point}",
                              "family": family, "variant": "record", "input": clip["name"],
                              "w": clip["width"], "h": clip["height"], "fps": f"{num}/{den}",
-                             "frames": frames, "kbps": kbps, "rung": rung,
-                             "class": clip.get("class", ""), "codec": codec, "container": container,
-                             "decoder": "ours" if tool == "nanocodec" else "ffmpeg", "mode": mode,
-                             "argv": fairness.command(family, mode, values, record)})
+                             "frames": frames, "kbps": kbps, "rung": point if mode == "cbr" else 0,
+                             "qp": point if mode == "qp" else 0,
+                             "class": clip.get("content_class", clip.get("class", "")),
+                             "codec": codec, "container": container,
+                             "decoder": STANDARD_DECODER[codec], "mode": mode, "argv": argv})
+    if not_charted:
+        print(f"not charted in {mode} (the record says why): {', '.join(sorted(not_charted))}",
+              file=sys.stderr)
     return jobs
+
+
+def check_sealed(data: dict | list, clips: list[dict], frozen: str | None) -> None:
+    """V22: a sealed run uses no excluded clip, runs the frozen procedure commit, and its set
+    has a sealed-log entry."""
+    seen = {e["name"] for e in json.loads(SEALED_EXCLUSIONS.read_text())["clips"]}
+    bad = sorted(seen & {c["name"] for c in clips})
+    if bad:
+        raise SystemExit(f"refused: {len(bad)} clips were seen before sealing, e.g. {bad[0]}")
+    head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "docs",
+                            "eval", "tools/bench"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    if not frozen or not head.startswith(frozen) or dirty:
+        raise SystemExit("refused: a sealed run needs --frozen-commit equal to a clean HEAD")
+    name = data.get("name") if isinstance(data, dict) else None
+    if not name or f"`{name}`" not in SEALED_LOG.read_text():
+        raise SystemExit(f"refused: the set {name!r} has no entry in docs/results/sealed-log.md")
 
 
 def select(patterns: str) -> list[str]:
@@ -144,15 +188,14 @@ def main() -> None:
     ap.add_argument("--frames", type=int, default=150)
     ap.add_argument("--keyint", type=int, default=300)
     ap.add_argument("--sealed", action="store_true",
-                    help="a sealed (publishable) run: refuse any clip in sealed_exclusions.json")
+                    help="a sealed (publishable) run: refuse excluded clips, an unfrozen tree "
+                         "and a set without a sealed-log entry (V22)")
+    ap.add_argument("--frozen-commit", help="the frozen procedure commit (a sealed run)")
     a = ap.parse_args()
     data = json.loads(a.clips.read_text())
     clips = data["clips"] if isinstance(data, dict) else data  # a clip set file or a plain list
     if a.sealed:
-        seen = {e["name"] for e in json.loads(SEALED_EXCLUSIONS.read_text())["clips"]}
-        bad = sorted(seen & {c["name"] for c in clips})
-        if bad:
-            raise SystemExit(f"refused: {len(bad)} clips were seen before sealing, e.g. {bad[0]}")
+        check_sealed(data, clips, a.frozen_commit)
     jobs = plan(clips, select(a.families), a.mode,
                 [int(r) for r in a.rungs.split(",")], a.frames, a.keyint)
     a.out.write_text(json.dumps(jobs, indent=0) + "\n")

@@ -197,8 +197,17 @@ own frame- and block-level QP behaviour allowed.
     - threads: both use 1;
     - I/O: both read raw I420 from tmpfs;
     - build: both binaries come from one libaom build.
-  - **Confirmation is running** (T14, c8a, 5 rounds): the CLI timed with
-    `--reduced-reference-set=1` and with `--max-reference-frames=3`, against the example.
+  - **The confirmation did not confirm it** (T14, c8a, 3 clips, 5 rounds, max-q 52):
+    - the CLI with `--reduced-reference-set=1` takes 0.99x / 1.01x its default time (speed 10 / 8);
+    - with `--max-reference-frames=3`, 1.01x / 1.01x;
+    - with `--auto-tiles=1`, 1.00x / 1.00x;
+    - the example takes 0.91x / 0.86x.
+    - Neither flag reaches the real-time path's reference choice, so the gap is still not
+      attributed. The example's LAST-only references are the measured difference in the
+      streams, but not a proven cause.
+  - **Closed by BP-3.1** (coordinator decision 4): libaom's CBR rows run the example program
+    itself, minus frame dropping. The gap now applies only to the Fixed QP rows (the CLI, with
+    the example's real-time tool flags), and is stated there.
   - The record keeps the CLI, which `plan.py` drives, with its default references. That is
     libaom's real-time default and its better BD.
 - **N5** (resize under the pinned upscaler, main-chart clips, 40-1200 kbps; dynamic resize on

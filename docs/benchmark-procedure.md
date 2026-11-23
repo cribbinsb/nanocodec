@@ -4,21 +4,21 @@ This is the single normative procedure for every published compression and speed
 nanocodec: the results site's charts and tables, the README figures and any number quoted
 outside the project. A result made any other way is not published.
 
-- **Status:** draft BP-3, for owner review.
-  - BP-2.1 added the initial-fullness phases and Kvazaar and VVenC as
-    references.
-  - BP-3 answers the second hostile review
-    (docs/analysis/benchmark-procedure-review2-2026-11-23.md), with measurements, in
+- **Status:** draft BP-3.1, for owner review.
+  - BP-2 answered the first hostile review, in
+    [benchmark-procedure-response-2026-11-23.md](analysis/benchmark-procedure-response-2026-11-23.md).
+  - BP-2.1 added the initial-fullness phases, and Kvazaar and VVenC as references.
+  - BP-3 answered the second review, with measurements, in
     [benchmark-procedure-response2-2026-11-23.md](analysis/benchmark-procedure-response2-2026-11-23.md)
-    ("response 2"). BP-1 was reviewed by a hostile competitor's
-  reading (docs/analysis/benchmark-procedure-review-2026-11-23.md). BP-2 answers every finding:
-  [docs/analysis/benchmark-procedure-response-2026-11-23.md](analysis/benchmark-procedure-response-2026-11-23.md),
-  the "response". The scripts below are specified but not yet built (section 13); built so far:
-  - `nceval.fairness`: the commands, from the fairness record;
-  - `nceval.streamstrip`: SEI and metadata removal;
-  - `nceval.content_id`: the disjointness check;
-  - `tools/ci/isa_identity.sh`.
-  Until the rest exist, no result is labelled BP-2.
+    ("response 2").
+  - BP-3.1 applies the coordinator's decisions on the third review
+    ([benchmark-procedure-review3-2026-11-23.md](analysis/benchmark-procedure-review3-2026-11-23.md)).
+  - **The scripts (section 13):**
+    - built and tested: `tools/bench/plan.py`, `tools/bench/box.py` (encode side),
+      `tools/bench/score.py` (score side), and before them `nceval.fairness`,
+      `nceval.streamstrip`, `nceval.content_id` and `tools/ci/isa_identity.sh`;
+    - the fleet driver and `report.py` are being built (T10).
+  - Until a pipe-clean run passes on every stage, no result is labelled BP-3.
 - **The fairness record:** every encoder's command, flag by flag, with what it controls, why
   that value, why it is fair and what asymmetry remains. It lives in
   [benchmark-fairness.toml](benchmark-fairness.toml); section 17 is rendered from it.
@@ -62,7 +62,7 @@ outside the project. A result made any other way is not published.
   stream mismatch: study, section 8.
 
 **References** (versions and builds: section 17):
-- x264 0.165, x265 4.2, openh264 v2.6.0 (through `tools/openh264-harness`, source and SHA-256
+- x264 0.165, x265 4.2, openh264 v2.7.0 (through `tools/openh264-harness`, source and SHA-256
   published), SVT-AV1 v4.3.0, libaom v3.15.3, libvpx v1.16.0, Kvazaar v2.3.2 (the real-time HEVC
   reference) and VVenC v1.14.0 (the VVC reference, the AOM-CTC run's build, low-delay faster and
   fast).
@@ -75,14 +75,20 @@ outside the project. A result made any other way is not published.
 - **Every command comes from the fairness record** (`nceval.fairness.command`), and
   `eval/tests/test_fairness_record.py` checks every family's command against the shared
   constraints. The flags are not restated here.
-- Families:
-  - x264 ultrafast/veryfast/medium and x265 ultrafast/superfast/medium, each at its real-time
-    tune and the PSNR and SSIM twins;
+- Families (the record's `families`):
+  - x264 and x265, each preset from ultrafast to medium (six each), at the real-time tune and
+    its PSNR and SSIM twins;
   - openh264 (CAVLC, the CABAC twin, the AQ twin);
-  - SVT-AV1 M8/M10/M12/M13;
-  - libvpx rt 7/9 and libaom rt 8/10, each also `--tune=ssim`;
+  - SVT-AV1 M8 to M13;
+  - libaom rt 8/10, from its real-time example program (`svc_encoder_rtc`, one layer; review 3
+    C4), and libvpx rt 7/9 with its example's flag set, each also `--tune=ssim` where the
+    program has it;
   - Kvazaar ultrafast/superfast/veryfast;
-  - VVenC low-delay faster/fast.
+  - VVenC low-delay faster/fast, **in Fixed QP only**: its one-pass rate control needs a
+    look-ahead (coordinator, 2026-11-23).
+  - **Extra labelled rows, CBR:** libvpx, libaom and openh264 with their own frame dropping
+    on (review 3 C1). Dropped frames are shown as the previous picture, and they are counted
+    and scored.
 
 **Shared constraints** (section 17, from the record):
 - 1 s buffer, peak equal to the target;
@@ -90,7 +96,8 @@ outside the project. A result made any other way is not published.
   (phase "final"). The record's `[phase]` table holds both, and the commands take the current
   one;
 - one thread;
-- no B-frames, no lookahead, no scene-cut keys, one key per clip;
+- no B-frames, no lookahead, no scene-cut keys, one key per clip (VVenC's low-delay
+  configuration has no later references: the record's `bframes` note);
 - no frame skipping;
 - each encoder's own recommended real-time tools. For libvpx and libaom that is the flag set
   of their projects' real-time example programs; it changed libaom's speed by 1.8x
@@ -115,12 +122,13 @@ Owner decisions, 2026-11-23:
 
 | Set | Manifest | Clips | Frames | Resolutions (720p-equivalent time per clip) |
 |---|---|---:|---:|---|
-| ours | the sealed `heldout_2026-11-23.json` (100 clips; classes bodycam 15, texture 15, static 15, drone 15, videocall 14, lowlight 13, crowd 10, pan 3), plus a top-up of the thin pan and crowd classes to about 12 each (about 11 clips; grade-B sources at half size) (decided: drawn by the written rule before any BP-3 measurement), less the 16 clips seen in design (response 2, N2), all replaced by the same rule; sealed as `heldout_2026-11-23b` | about 111 | 150 from the manifest's start | 540p 49, 360p 32, 720p 9, 240p 8, 480p 2 (0.41 of 720p's pixels per clip) |
+| ours | `heldout_2026-11-23b` (manifest committed: `eval/clipset/heldout_2026-11-23b.manifest.json`). **"Audited once, never tuned on":** 84 clips were measured once by every chart family in the 0.6.0 audit (2026-11-23) and read again in response 2's clip-count analysis; no encoder parameter was ever tuned on them. Only the 13 redrawn clips are unseen (sealed log, entries 1b-2a). Classes: bodycam 15, crowd 12, drone 13, lowlight 11, pan 1, static 15, texture 15, videocall 15; 59 Wikimedia Commons uploads. **85 have four legal rungs** (the headline's clips); bodycam 15, videocall 15, texture 13, static 12, drone 11, crowd 10, lowlight 8, pan 1. **No pan class**: nothing about moving-camera content comes from this set | 97 (85 in the headline) | 150 from the manifest's start | 540p 52, 360p 28, 720p 9, 240p 7, 480p 1 |
 | VC-1K | `vc1k_2026-11-18.json` as it is | 100 | 150 | 720x1280 72, 1280x720 28 (1.0) |
 | AOM-CTC | the 12 low-delay sequences of `docs/results/standards-ctc-2026-11-14/sources.json` (A3 720p: ControlledBurn, Johnny, KristenAndSara, WestWindEasy; A4 360p: BlueSky, RedKayak, SnowMountain, SpeedBag, Stockholm, TouchdownPass; A5: FourPeople 480x270, Vertical_Bayshore 270x480), plus the A2 1080p class from media.xiph.org/video/aomctc/test_set (natural content). Each source's URL, MD5, SHA-256 and licence tier are recorded | 12 + 22 A2 (listed at media.xiph.org/video/aomctc/test_set/a2_2k/ on 2026-11-23: 1920x1080 and two 1080x1920, 25-59.94 fps, 11 of them 10-bit) | 130, the CTC's (its configuration). This is not a claim of comparability with published CTC numbers: the 8-bit conversion, anchor, configurations and one thread all differ (review, minor) | 720p 4, 360p 6, 270p 2, 1080p A2 |
 
-All three sets are run in both modes: CBR (the ladder plus the upper and low rungs) and Fixed QP
-(a per-codec quantizer ladder), with all encoders and all rungs.
+All three sets are run in both modes: CBR (the four-rung ladder of section 4) and Fixed QP
+(a per-codec quantizer ladder), with all encoders and all rungs. AOM-CTC's A2 class (1080p)
+is reported separately from its other classes (review 3 C2).
 
 **What 1080p adds:**
 - One 1080p 130-frame sequence costs about 1.95x a 720p 150-frame clip: 2.25x the pixels, an
@@ -205,8 +213,20 @@ share of the time is 0-7 % (study, section 4), and the procedure states this.
   the real-time conferencing range). There are no upper or very-low rungs and no regime split.
   The screens' `realuse.LADDER_KBPS` and scaling move to the same rungs and rule (task T12).
 - **Scaled per clip sub-linearly, fixed in advance:** target = rung x (pixels / (1280x720))^0.75
-  x (fps / 30)^0.5. This is the owner's real-time judgement that the bits needed grow less than
-  proportionally with resolution and frame rate.
+  x (fps / 30)^0.5. This is **the owner's real-time judgement** that the bits needed grow less
+  than proportionally with resolution and frame rate; no outside source is claimed for it.
+- **The bits per pixel it gives** (published beside every headline, per dataset and
+  resolution class; review 3 C2):
+
+  | Dataset or clip | Bottom rung (300) | Top rung (1200) |
+  |---|---|---|
+  | ours (23b), 97 clips | 0.011-0.023 bpp (median 0.014) | 0.043-0.090 (median 0.056) |
+  | VC-1K, 100 clips | 0.011-0.012 (median 0.011) | 0.043-0.049 |
+  | 1280x720 at 60 fps (AOM-CTC A3) | 0.008 | 0.031 |
+  | 1920x1080 at 60 fps (AOM-CTC A2) | 0.006 | 0.025 |
+
+  So the same rung covers a 16x range of bits per pixel across the benchmark, and A2 gets the
+  lowest.
   - Top rung (1200) examples: 1080p30 2205 kbps, 1080p60 3118, 720p60 1697, 360p30 424,
     270p30 276.
   - `tools/bench/plan.py` `scaled_kbps` implements it.
@@ -328,7 +348,10 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
 
 **Other machine sets** (optional series, same procedure):
 - Graviton4: c8g.large, vCPU 1, our aarch64 build and the Graviton reference builds.
-- Zen 3: c6a.large, vCPU 1 beside the system's SMT sibling, stated.
+- Zen 3: c6a, vCPU 1. c6a.large is one physical core with two SMT threads, so the harness runs
+  on the encoder's sibling. Its effect is measured (sampler on against off, task T15); if it is
+  not negligible, c6a.xlarge is used with the harness on the other physical core and the
+  encoder's sibling idle.
 - Jetson Orin Nano: core 3 under its timing lock.
 - Each series re-runs the encodes on its own machine and **scores its own streams** (review M6).
   - On Graviton (c8g), the x264 and x265 builds code different streams from the x86 encodes
@@ -338,8 +361,10 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
   - The hash identity rule (V11) applies to our encoder only, where bit-exactness across tiers
     and machines is a design property.
   - Enforced by V23.
-- The headline is published on two CPU families: Zen 5 (c8a) and Graviton4 (c8g), never on one
-  machine alone (review M7).
+- **The headline machine is c8a (Zen 5)**, stated on every chart. c6a (Zen 3) carries the full
+  sets too: two AMD generations. Graviton4 (c8g) carries the history subset at the current
+  build; the full Graviton series is a documented later option (section 15). No Intel machine
+  carries the full sets.
 
 ## 6. Decoding and metrics
 
@@ -442,19 +467,26 @@ bits exceed R x duration + F x R (the current phase's F) by more than 2 % (round
 `loan_adjusted_rate_error` field are never used. The study of the eval code (response B3) lists
 where they are used today, and the BP-2 scripts do not import them (a test fails if they do).
 
-**The headline uses every point; compliance is its own published axis (review 2, N1; fixed in
-advance).**
+**The headline uses every point; compliance is published as continuous figures (review 2 N1,
+review 3 C1; coordinator decision).**
 - Measured on the record's commands (response 2, N1): excluding over-buffer points for all,
-  with one clip set, leaves 0 of 20 clips. VVenC's one-pass rate control has no buffer (0 %
-  compliant), and libvpx and libaom miss the buffer on most points at or below 600 kbps. Any
-  tolerance from 1.1 to 1.25 buffers, or any bits-per-pixel floor, still leaves 0.
-- So the headline BD is over every encoder's full curve, and compliance is published beside it
-  per encoder, at the same weight as speed:
-  - the share of points over one buffer and over rate;
-  - the 95th-percentile peak;
-  - the first frame's size in buffers.
-- On the chart an encoder with under 90 % compliant points has a hollow marker labelled "not
-  buffer-compliant". A secondary view gives BD over each pair's both-compliant points.
+  with one clip set, leaves 0 of 20 clips. VVenC's one-pass rate control has no buffer, and
+  libvpx and libaom miss the buffer on part of the points at 300 kbps.
+- So the headline BD is over every encoder's full curve. Compliance is published beside it per
+  encoder, with **no threshold, marker or label**. One rule, one denominator:
+  - the rule: the replay of this section, at the run's phase (stated);
+  - the denominator: every coded point and frame of the view's clip set (the clips with four
+    legal rungs), counted and printed;
+  - the figures:
+    - the share of frames over the bucket;
+    - the share of points with any frame over it;
+    - the worst excess, in buffers;
+    - the 95th-percentile peak, in buffers;
+    - the rate over target.
+- Ours is printed "compliant by re-coding", with the share of frames re-coded and their time.
+- **Frame-dropping rows:** libvpx, libaom and openh264 are also run with their own frame
+  dropping on, the configuration their authors ship, as labelled extra rows. Dropped frames are
+  shown as the previous picture, scored and counted.
 - Our rate control's re-coding is part of its timed cost, not a validity criterion.
 
 ## 8. Aggregation
@@ -477,8 +509,8 @@ advance).**
     and is symmetric: -50 % and +100 % are the same ratio.
   - Per-class means are shown in a table with each class's clip count, never in the headline.
   - Each dataset's headline states "equal weight per clip".
-- **Regimes:** low (rungs up to 600 kbps at 720p30) and upper (600-4000) as in `jreal.regime_terms`,
-  each with its clip count. The headline is the full range.
+- **One range:** the headline is the full four-rung ladder (300-1200 kbps at 720p30). There are
+  no regimes.
 - **Speed (review M14):**
   - Per encoder, the geometric mean over the view's clips (equal weight) of the clip's encode
     throughput in megapixels per second: the clip's frames x pixels over the summed CPU time of
@@ -704,8 +736,9 @@ Scope:
 - 93 families: our 35 rungs; x264 and x265 6 presets x 3 tunes each; openh264 3; SVT-AV1 6;
   libvpx 4; libaom 4; Kvazaar 3; VVenC 2;
 - 4 CBR points per clip (the ladder) and 6 base QPs;
-- the three datasets (about 111 + 100 + 34 clips);
-- the headline on two CPU families (c8a and c8g), each scoring its own streams;
+- the three datasets (97 + 100 + 34 clips);
+- c8a (the headline) and c6a on the full sets, c8g on the history subset, each scoring its own
+  streams;
 - the history set (30 clips, 17 frames, both modes);
 - the two 600-frame windows;
 - canaries at start, middle and end, 5 % second-box repeats, and the box overhead.
@@ -741,6 +774,10 @@ Estimates, marked:
   rate^0.32, measured over 23 encoders in the start-up runs; the costs include it.
 - VVenC in CBR would add about $21: its two presets take 33x and 68x x264 medium's time.
 
+**Additions from review 3 (estimates):**
+- the three frame-dropping rows (CBR only): about +$1;
+- c6a.xlarge instead of c6a.large, if T15 finds the harness's effect not negligible: +$22.
+
 **Later option, documented:** the full Graviton (c8g) dataset series, both modes, with its own
 scoring, adds about $34.
 
@@ -753,6 +790,12 @@ cloud (V23), at about 0.8 CPU-hours (about $0.01) a frame.
 - **One timing CPU** (Zen 5 in AWS c8a). Other CPUs order encoders differently: the Zen 4 and
   Intel single-encode runs moved encoders by up to ±11 % relative to Zen 5 (study, section 2).
   Other machine sets are separate series, never merged.
+- **Our presets are tuned at these rates and this window** (task T12 moves the screens to the
+  benchmark's ladder, scaling, 150-frame window and key structure); no reference is tuned to
+  them. Only the clips differ. Stated with every headline (review 3 C2).
+- **The "ours" set was audited once:** 84 of its 97 clips were measured by every family in the
+  0.6.0 audit and read in response 2's analysis, though never tuned on (sealed log 1b-3).
+- **No pan or moving-camera class in "ours"**, and no Intel or Arm machine on the full sets.
 - **The 150-frame unit includes one key frame,** 2-12x a P frame for ours at medium. Speeds on
   long-GOP use are higher for encoders with expensive key frames. Stated, not corrected.
 - **c8a.large shares its host's L3 and memory with other tenants.** On 2026-11-23 five boxes
@@ -858,7 +901,7 @@ Phase now: **interim**; values per phase:
 | `--asm avx512` | x265's AVX-512 kernels (off by default even on AVX-512 CPUs) | on: the timing CPU has AVX-512 and ours uses it | every encoder runs its best tier (review M2); measured speed effect: response M2 | the AVX-512 kernels can code different bytes; the run's own stream is the one scored (single-run rule) |
 | `--qp {QP}` | CQP: fixed base QP, key about 3 QP finer (ipratio); AQ, hevc-aq, AQ-motion and CU-tree switched off by x265 itself in CQP | x265's own CQP mode | as x264 | verified in x265 source at the pinned commit (source/encoder/encoder.cpp lines 4049-4056; ratecontrol.cpp 345-350) and measured (key QP 29 at --qp 32) |
 
-### openh264-baseline[~cabac|~aq] (openh264-harness (tools/openh264-harness, SHA-256 in the manifest; the harness source is published))
+### openh264-baseline[~cabac|~aq][+drop] (openh264-harness (tools/openh264-harness, SHA-256 in the manifest; the harness source is published))
 
 - Version: openh264 v2.7.0 (OPENH264_COMMIT 1bca6231, tools/anchors/versions.env); harness commit 745b0166 (tools/openh264-harness), SHA-256 recorded in the manifest
 - Build: x86_64-opt: -O3 -O2, no LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Not measured (the plain harness predates --bitrate)
@@ -867,7 +910,7 @@ Phase now: **interim**; values per phase:
 |---|---|---|---|---|
 | `--usage camera-realtime --complexity medium|high --cabac 0|1` | openh264's real-time camera mode; CAVLC (baseline) or CABAC (~cabac twin) | openh264's own usage type for live camera; both entropy coders charted | the CABAC twin is about 17 % better (audit finding 3) and is the H.264-to-H.264 comparison | none |
 | `--bitrate {KBPS}` | openh264's rate control | the shared rate | openh264 exposes no buffer size, initial level or peak: it is judged by the same replay | its buffer cannot be set to the shared bucket: stated; measured compliance: response B3 |
-| `--frame-skip 0` | openh264's frame skipping | off | no encoder skips frames (ours: all-skip frames instead of holds) | openh264's rate control is designed with skipping on: stated |
+| `--frame-skip {SKIP}` | openh264's frame skipping | 0 on the main rows; 1 on the labelled '+drop' row (review 3 C1) | the main rows match every encoder; the '+drop' row is openh264's rate control as designed, skipped frames shown as the previous picture and counted | none |
 
 ### svtav1-m{PRESET} (SvtAv1EncApp)
 
@@ -882,30 +925,30 @@ Phase now: **interim**; values per phase:
 | `--scd 0 --keyint {KEYINT}` | no scene-change keys; one key | shared | same for all | none |
 | `--rc 0 --aq-mode 0 --qp {QP}` | CQP: SVT's help: '--rc 0: CRF or CQP (if --aq-mode is 0)'; --cqp is 'similar to --rc 0 --aq-mode 0 --qp x'. SVT's own key-frame and layer qindex assignment stays (no --key-frame-qindex-offset override) | SVT's own CQP mode (with the default --aq-mode 2 it would be CRF) | Fixed QP = each encoder's no-rate-control mode (BP-3 section 4) | key offset: measured in the BP-3 response (N3) |
 
-### libvpx-vp9-cpu{PRESET}[~ssim] (vpxenc)
+### libvpx-vp9-cpu{PRESET}[~ssim][+drop] (vpxenc)
 
 - Version: v1.16.0 (LIBVPX_COMMIT)
 - Build: x86_64-opt: LTO + PGO (plain -fprofile-generate on the chart's commands); BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store. Measured: the plain build takes 1.034 / 1.018x the time (rt 9 / 7)
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
-| `--rt --cpu-used --aq-mode=3 --noise-sensitivity=0 --static-thresh=1 --gf-cbr-boost=0 --frame-boost=0 --undershoot-pct=50 --overshoot-pct=50` | libvpx's real-time controls | as libvpx's own real-time example sets them (examples/vpx_temporal_svc_encoder.c, VP9 branch: AQ 3, denoiser off, static threshold 1, GF CBR boost 0, periodic boost 0, 50/50 under/overshoot) | the project's own recommended real-time configuration (review M5); measured against the example program: response M5 | every example setting, kept or dropped (examples/vpx_temporal_svc_encoder.c): KEPT with the example's value: undershoot/overshoot 50, buffer 1000 / initial and optimal levels (the shared bucket's), VP8E_SET_MAX_INTRA_BITRATE_PCT 1000 (lines 939-943), CPUUSED, AQ_MODE 3, GF_CBR_BOOST_PCT 0, FRAME_PERIODIC_BOOST 0, NOISE_SENSITIVITY off, STATIC_THRESHOLD 1, resize off (rc_resize_allowed 0); DEFAULT already: FRAME_PARALLEL_DECODING 0, TUNE_CONTENT 0, DISABLE_LOOPFILTER 0, DISABLE_OVERSHOOT_MAXQ_CBR 0, ROW_MT 0 at one thread; DROPPED: rc_min_quantizer 2 / rc_max_quantizer 52 (lines 811-813): the example stays within rate at max-q 52 by dropping frames, which BP-3 turns off for every encoder; without the drop, max-q 52 put libvpx over one buffer on 55-100 % of points at or below 600 kbps (BP-3 response, N1), so its default 0-63 range is kept; rc_dropframe_thresh (frame dropping off for every encoder), POSTENCODE_DROP (a drop mechanism), TILE_COLUMNS (log2 of threads = 0 at one thread), SVC (one layer) |
+| `--rt --cpu-used --aq-mode=3 --noise-sensitivity=0 --static-thresh=1 --gf-cbr-boost=0 --frame-boost=0 --undershoot-pct=50 --overshoot-pct=50` | libvpx's real-time controls | as libvpx's own real-time example sets them (examples/vpx_temporal_svc_encoder.c, VP9 branch: AQ 3, denoiser off, static threshold 1, GF CBR boost 0, periodic boost 0, 50/50 under/overshoot) | the project's own recommended real-time configuration (review M5); measured against the example program: response M5 | every example setting, kept or dropped (examples/vpx_temporal_svc_encoder.c): KEPT with the example's value: undershoot/overshoot 50, buffer 1000 / initial and optimal levels (the shared bucket's), VP8E_SET_MAX_INTRA_BITRATE_PCT 1000 (lines 939-943), CPUUSED, AQ_MODE 3, GF_CBR_BOOST_PCT 0, FRAME_PERIODIC_BOOST 0, NOISE_SENSITIVITY off, STATIC_THRESHOLD 1, resize off (rc_resize_allowed 0); DEFAULT already: FRAME_PARALLEL_DECODING 0, TUNE_CONTENT 0, DISABLE_LOOPFILTER 0, DISABLE_OVERSHOOT_MAXQ_CBR 0, ROW_MT 0 at one thread; KEPT since BP-3.1 (coordinator decision 4: the example minus frame dropping): rc_min_quantizer 2 / rc_max_quantizer 52 (lines 811-813), with a labelled +drop row; DROPPED: rc_dropframe_thresh (frame dropping off for every encoder), POSTENCODE_DROP (a drop mechanism), TILE_COLUMNS (log2 of threads = 0 at one thread), SVC (one layer) |
 | `--end-usage=cbr --target-bitrate --buf-sz=1000 --buf-initial-sz={INIT_MS} --buf-optimal-sz=600` | CBR with the shared bucket | the shared bucket in the current phase (the example uses 1000/600/600; the optimal level stays 600 ms, the rate controller's target level) | same as all | none |
-| `--drop-frame=0 --resize-allowed=0` | no frame dropping, no dynamic resize | off | no encoder drops or resizes (owner question Q3 for resize) | none |
+| `--drop-frame={DROP} --resize-allowed=0` | frame dropping (buffer-level threshold, %), no dynamic resize | drop 0 on the main rows; 30 on the labelled '+drop' row (review 3 C1; the threshold WebRTC uses, not verified in source here); resize off | the main rows match every encoder; the '+drop' row is the configuration its authors ship, dropped frames shown as the previous picture and counted | ours holds the bucket by re-coding: its re-coded share and time are printed beside it |
 | `--threads=1 --lag-in-frames=0 --passes=1` | one thread, no lookahead, one pass | shared | same for all | none |
 | `(file reader)` | vpxenc reads the input with 4 KB stdio reads | as shipped | the CLI is the program a user runs | up to about 4 % of its time is input reading (study section 5): stated |
 | `--end-usage=q --cq-level={QP}` | libvpx's own constant-quality mode: a base quantizer with its own key and golden-frame offsets, no bitrate target | libvpx's native fixed-quality mode (review 2, N3: BP-2's min = max pin removed its offsets) | Fixed QP = each encoder's no-rate-control mode with its own frame behaviour | key offset: measured in the BP-3 response (N3) |
 
-### libaom-av1-cpu{PRESET}[~ssim] (aomenc)
+### libaom-av1-cpu{PRESET}[~ssim][+drop] (aomenc)
 
 - Version: v3.15.3 (LIBAOM_COMMIT)
 - Build: x86_64-opt: LTO, no PGO; BP-2 (owner, 2026-11-23): PGO for every reference, built once per version and target, trained on clips disjoint from every test set (nceval.content_id), binaries, logs and hashes kept in the reference-builds store (task T4). Measured: the plain build takes 1.031 / 1.028x the time (rt 10 / 8)
 
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
-| `--rt --cpu-used --aq-mode=3 and the --enable-*/--*-cost-upd-freq/--deltaq-mode/--use-intra-default-tx-only/--cdf-update-mode/--loopfilter-control set` | libaom's real-time tool set | as libaom's own real-time example sets them (examples/svc_encoder_rtc.cc lines 2036-2067: CDEF on, warped/OBMC/global motion/order hint/TPL off, deltaq 0, cost updates every 3, CfL/smooth/angle-delta/filter intra off, default-tx-only intra) | the project's own recommended real-time configuration (review M5); measured against the example program: response M5 | every example setting, kept or dropped (examples/svc_encoder_rtc.cc): KEPT: undershoot/overshoot 50, the buffer levels (the shared bucket's), MAX_INTRA_BITRATE_PCT 300 (line 2122), GF_CBR_BOOST_PCT 0, CPUUSED, AQ 3, the tool set of lines 2036-2067 (CDEF on; loop-filter control 1; warped, OBMC, global motion, order hint, TPL off; deltaq 0; cost updates every 3; CDF update 1; CfL, smooth, angle-delta, filter intra off; default-tx-only intra), resize off (rc_resize_mode 0); DROPPED: rc_min_quantizer 2 / rc_max_quantizer 52 (lines 1907-1908), for libvpx's reason (BP-3 response, N1: with max-q 52 and no frame drop, over one buffer on 50-100 % of points at or below 600 kbps); AUTO_TILES 1 (tiles serve threads; one thread), POSTENCODE_DROP_RTC and SVC frame-drop mode (dropping off for every encoder), MAX_CONSEC_FRAME_DROP, RTC_EXTERNAL_RC (an external rate controller the CLI cannot use), palette and intraBC (set by the example for screen content only). The CLI command is measured against the example program in time and BD (BP-3 response, N6) |
-| `--end-usage=cbr --buf-sz=1000 --buf-initial-sz={INIT_MS} --buf-optimal-sz=600 --undershoot-pct=50 --overshoot-pct=50` | CBR with the shared bucket | the shared bucket in the current phase (the example's own 1000/600/600 and 50/50) | same as all | none |
-| `--drop-frame=0 --resize-mode=0` | no frame dropping, no resize | off (the example drops frames when the buffer runs low; off here, as for all) | same for all | none |
+| `(CBR) svc_encoder_rtc -sl 1 -tl 1 -lm 0 -sp {PRESET} -aq 1 -th 1 -k {KEYINT}` | libaom's own real-time example program, one spatial and one temporal layer (layering mode 0: LAST is the only reference) | review 3 C4 / coordinator decision 4: the libaom project's own real-time configuration is its example, used as it is except frame dropping. Its settings (examples/svc_encoder_rtc.cc lines 1907-1913, 2036-2085): min/max q 2/52, undershoot/overshoot 50, buffer 1000 ms with initial and optimal level 600 ms, CDEF on, warped/OBMC/global motion/order hint/TPL off, deltaq 0, cost updates every 3, CfL/smooth/angle-delta/filter intra off, default-tx-only intra, CDF update mode 1, loop-filter control 1, auto tiles, AQ 3, GF CBR boost 0, max intra rate 300 % | the program the libaom project ships as its real-time reference. The CLI with the same flags was measured 6-11 % slower (response 2, N6; the stream inspection attributes it to the CLI's wider reference set) | the example fixes its own bucket: initial and optimal level 600 ms, the final phase's value; in the interim phase (1000 ms for the others) it starts with less credit: stated. Its frame rate is the timebase's integer (29 for 30000/1001). It has no --tune, so libaom has no SSIM twin in CBR (~ssim is Fixed QP only) |
+| `--drop-frame={DROP}` | the example's frame dropping (buffer-level threshold, %) | 0 on the main rows; 30 on the labelled '+drop' row (review 3 C1; the threshold WebRTC uses, not verified in source here) | the main rows match every encoder (no drops); the '+drop' row is the configuration its authors ship, dropped frames shown as the previous picture and counted | ours holds the bucket by re-coding instead: its re-coded share and time are printed beside it |
+| `(Fixed QP) aomenc --end-usage=q --cq-level={QP} with the example's real-time tool flags` | libaom's constant-quality mode with the real-time controls of the example (review 3 C4) | the example has no fixed-quality mode, so the CLI is used with the example's tool set: --enable-cdef=1 --enable-warped-motion=0 --enable-obmc=0 --enable-global-motion=0 --enable-order-hint=0 --enable-tpl-model=0 --deltaq-mode=0 --*-cost-upd-freq=3 --enable-cfl-intra=0 --enable-smooth-intra=0 --enable-angle-delta=0 --enable-filter-intra=0 --use-intra-default-tx-only=1 --cdf-update-mode=1 --loopfilter-control=1 --resize-mode=0 | the same tool set as the CBR rows | the CLI's reference set is wider than the example's (6-11 % slower in CBR): stated on the Fixed QP rows |
 | `(file reader)` | aomenc reads with 4 KB stdio reads | as shipped | as libvpx | stated |
 | `--end-usage=q --cq-level={QP}` | libaom's own constant-quality mode, as libvpx | libaom's native fixed-quality mode | as libvpx | key offset: measured in the BP-3 response (N3) |
 
@@ -952,7 +995,8 @@ Phase now: **interim**; values per phase:
 | T11 | **Upscaler sensitivity:** our AV1 adaptive-resolution gain, and the references' resize, scored with bilinear (pinned), bicubic and Lanczos | measurement | the table is in the response |
 | T12 | **Screens' rate scaling:** `eval/nceval/cbr.clip_targets` to pixels^0.75 x (fps/30)^0.5, the BP-3 rule, so tuning and results use the same rates; re-baseline the screen caches (points are keyed by rate) | eval | screens and BP-3 plan give equal targets |
 | T13 | **VVenC is charted in Fixed QP only** (coordinator, 2026-11-23) unless its RC look-ahead latency is measured as negligible | measurement | latency measured |
-| T14 | **libaom CLI against example speed (6-11 %):** the stream inspection attributes it to references (the example references LAST only; tiles ruled out, response 2 N6); the timing with `--reduced-reference-set=1` and `--max-reference-frames=3` confirms it | measurement | the gap is attributed |
+| T14 | **libaom CLI against example speed:** closed for CBR (libaom runs its example program, BP-3.1); the CLI's 9-14 % gap is not attributed (reference-limiting flags do not close it) and is stated on libaom's Fixed QP rows | - | done |
+| T15 | **c6a harness on the encoder's SMT sibling:** the same encodes with the sampler on and off on c6a.large; if the effect is not negligible, c6a.xlarge with the sibling idle | measurement | the effect is in the response |
 
 ## Appendix A. Every angle, decided
 

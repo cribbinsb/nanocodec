@@ -1,6 +1,8 @@
 """tools/bench/plan.py: the BP-3 ladder, NTSC rates, record commands and the sealed-set refusal."""
 import json
 import subprocess
+
+import pytest
 import sys
 from pathlib import Path
 
@@ -30,12 +32,36 @@ def test_jobs_come_from_the_record_and_respect_the_source_cap():
                      150, 300)
     assert {j["kbps"] for j in jobs} == {106, 177, 283}  # 424 kbps is over half the 700 kbps source
     assert all(j["argv"][0].startswith("{BIN}/") for j in jobs)
+    assert {j["decoder"] for j in jobs} == {"ffmpeg"}  # the standard decoder, ours included
+
+
+def test_a_clip_without_a_source_rate_is_refused():
+    clips = [{"name": "c", "width": 640, "height": 360, "fps": "30/1"}]
+    with pytest.raises(SystemExit, match="source_kbps"):
+        plan.plan(clips, ["x264-medium"], "cbr", list(plan.HEADLINE_720P30), 150, 300)
+
+
+def test_fixed_qp_plans_six_quantizers_and_drop_rows_are_cbr_only():
+    clips = [{"name": "c", "width": 640, "height": 360, "fps": "30/1", "source_kbps": 700}]
+    jobs = plan.plan(clips, ["x264-medium", "libaom-av1-cpu10", "libvpx-vp9-cpu9+drop",
+                             "libaom-av1-cpu10~ssim"], "qp", [], 150, 300)
+    by_family = {}
+    for j in jobs:
+        by_family.setdefault(j["family"], []).append(j["qp"])
+    assert by_family == {"x264-medium": [22, 27, 32, 37, 42, 47],
+                         "libaom-av1-cpu10": [28, 34, 40, 46, 52, 59],
+                         "libaom-av1-cpu10~ssim": [28, 34, 40, 46, 52, 59]}
+    cbr = plan.plan(clips, ["libaom-av1-cpu10~ssim", "libvpx-vp9-cpu9+drop"], "cbr",
+                    list(plan.HEADLINE_720P30), 150, 300)
+    assert {j["family"] for j in cbr} == {"libvpx-vp9-cpu9+drop"}
+    assert any(a == "--drop-frame=30" for a in cbr[0]["argv"])
 
 
 def test_sealed_run_refuses_clips_seen_in_design(tmp_path):
     seen = json.loads((REPO / "eval/clipset/sealed_exclusions.json").read_text())["clips"][0]["name"]
     clips = tmp_path / "clips.json"
-    clips.write_text(json.dumps([{"name": seen, "width": 640, "height": 360, "fps": "30/1"}]))
+    clips.write_text(json.dumps([{"name": seen, "width": 640, "height": 360, "fps": "30/1",
+                                  "source_kbps": 1000}]))
     run = subprocess.run([sys.executable, str(REPO / "tools/bench/plan.py"), "--clips", str(clips),
                           "--out", str(tmp_path / "jobs.json"), "--sealed"], capture_output=True, text=True)
     assert run.returncode != 0 and "refused" in run.stderr + run.stdout

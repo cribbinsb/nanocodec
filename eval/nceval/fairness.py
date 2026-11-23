@@ -64,14 +64,19 @@ def families() -> dict[str, tuple[str, dict]]:
     for name, complexity, cabac, aq in (("openh264-baseline", "medium", "0", "0"),
                                         ("openh264-baseline~cabac", "high", "1", "0"),
                                         ("openh264-baseline~aq", "medium", "0", "1")):
-        out[name] = ("openh264-harness", {"COMPLEXITY": complexity, "CABAC": cabac, "AQ": aq})
+        values = {"COMPLEXITY": complexity, "CABAC": cabac, "AQ": aq}
+        out[name] = ("openh264-harness", {**values, "SKIP": "0"})
+        out[name + DROP_SUFFIX] = ("openh264-harness", {**values, "SKIP": "1"})
     for preset in SVT_PRESETS:
         out[f"svtav1-m{preset}"] = ("SvtAv1EncApp", {"PRESET": str(preset)})
     for tool, kind, speeds in (("vpxenc", "libvpx-vp9-cpu", VPX_SPEEDS), ("aomenc", "libaom-av1-cpu", AOM_SPEEDS)):
         for speed in speeds:
             for tune in (None, "ssim"):
-                out[f"{kind}{speed}" + (f"~{tune}" if tune else "")] = (
-                    tool, {"PRESET": str(speed), "TUNE_EXTRA": ["--tune=ssim"] if tune else []})
+                name = f"{kind}{speed}" + (f"~{tune}" if tune else "")
+                values = {"PRESET": str(speed), "TUNE_EXTRA": ["--tune=ssim"] if tune else []}
+                out[name] = (tool, {**values, "DROP": "0"})
+                if not tune:
+                    out[name + DROP_SUFFIX] = (tool, {**values, "DROP": VPX_AOM_DROP_THRESHOLD})
     for preset in KVAZAAR_PRESETS:
         out[f"kvazaar-{preset}"] = ("kvazaar", {"PRESET": preset})
     for preset in VVENC_PRESETS:
@@ -82,6 +87,17 @@ def families() -> dict[str, tuple[str, dict]]:
 def phase_values(record: dict) -> dict[str, str]:
     """The current phase's shared values (initial fullness): {INIT_MS}, {VBV_INIT}, {KEY_CAP}."""
     return dict(record["phase"][record["phase"]["current"]])
+
+
+#: The labelled frame-dropping rows (review 3 C1): CBR only, for the encoders whose authors
+#: ship them with dropping on.
+DROP_SUFFIX = "+drop"
+VPX_AOM_DROP_THRESHOLD = "30"
+
+
+class NotCharted(ValueError):
+    """The family has no command in this mode (a +drop row in Fixed QP; a tune twin of an
+    encoder whose CBR program has no --tune)."""
 
 
 #: Placeholders a plan may leave for the box to fill (paths that exist only there).
@@ -95,7 +111,12 @@ def command(family: str, mode: str, clip: dict, record: dict | None = None) -> l
     paths); any other unfilled placeholder is refused."""
     record = record or load()
     tool, values = families()[family]
-    template = _encoders(record)[tool][mode]
+    entry = _encoders(record)[tool]
+    if family.endswith(DROP_SUFFIX) and mode != "cbr":
+        raise NotCharted(f"{family}: frame dropping is a CBR row only")
+    if "~" in family and mode in entry.get("untuned_modes", ()):
+        raise NotCharted(f"{family}: {tool}'s {mode} program has no tune twin")
+    template = entry[mode]
     fps_float = int(clip["FPS_NUM"]) / int(clip["FPS_DEN"])
     filled = {**phase_values(record), **{k: str(v) for k, v in clip.items()},
               "FPS_FLOAT": f"{fps_float:g}"}

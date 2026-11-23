@@ -26,15 +26,29 @@ def pairs(argv):
 @pytest.mark.parametrize("family", FAMILIES)
 @pytest.mark.parametrize("mode", ["cbr", "qp"])
 def test_every_command_fills(family, mode):
-    argv = fairness.command(family, mode, CLIP)
+    try:
+        argv = fairness.command(family, mode, CLIP)
+    except fairness.NotCharted:
+        assert family.endswith(fairness.DROP_SUFFIX) or "~" in family
+        return
     assert all("{" not in a for a in argv)
+
+
+def charted(family, mode):
+    try:
+        return fairness.command(family, mode, CLIP)
+    except fairness.NotCharted:
+        return None
 
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_shared_cbr_constraints(family):
-    argv = fairness.command(family, "cbr", CLIP)
+    argv = charted(family, "cbr")
+    if argv is None:
+        return
     tool = argv[0].rsplit("/", 1)[-1]
     f = pairs(argv)
+    drop = family.endswith(fairness.DROP_SUFFIX)
     if tool == "nanocodec":
         assert f["--buffer-ms"] == "1000" and f["--peak-bitrate"] == "600" and "--strict-buffer" in argv
         for p in (f"rate.key_cap_buffer={PHASE['KEY_CAP']}", "rate.first_key_lookahead_off=1",
@@ -55,11 +69,19 @@ def test_shared_cbr_constraints(family):
     elif tool in ("vpxenc", "aomenc"):
         assert (f["--buf-sz"], f["--buf-initial-sz"], f["--buf-optimal-sz"]) == \
             ("1000", PHASE["INIT_MS"], "600")
-        assert f["--threads"] == "1" and f["--lag-in-frames"] == "0" and f["--drop-frame"] == "0"
+        assert f["--threads"] == "1" and f["--lag-in-frames"] == "0"
+        assert f["--drop-frame"] == (fairness.VPX_AOM_DROP_THRESHOLD if drop else "0")
         assert f["--kf-max-dist"] == f["--kf-min-dist"] == "300"
         assert f.get("--resize-mode", f.get("--resize-allowed")) == "0"
+    elif tool == "svc_encoder_rtc":
+        # libaom's real-time example, one layer: its own bucket (1000 / 600 / 600 ms) is fixed
+        # in the program (record); threads, key distance and dropping are set here
+        assert f["-th"] == "1" and f["-k"] == "300" and f["-sl"] == f["-tl"] == "1"
+        assert f["-lm"] == "0" and f["-b"] == f["-bl"] == "600"
+        assert f["--drop-frame"] == (fairness.VPX_AOM_DROP_THRESHOLD if drop else "0")
     elif tool == "openh264-harness":
-        assert f["--frame-skip"] == "0" and f["--threads"] == "1" and f["--intra-period"] == "300"
+        assert f["--frame-skip"] == ("1" if drop else "0")
+        assert f["--threads"] == "1" and f["--intra-period"] == "300"
     elif tool == "kvazaar":
         # --gop 0: no GOP structure, so no B pictures and no reordering; Kvazaar has no lookahead
         assert f["--gop"] == "0" and f["--period"] == "300" and f["--bitrate"] == "600"
@@ -87,7 +109,9 @@ def test_phases_hold_one_initial_fullness_for_every_encoder():
 
 def test_fixed_qp_is_each_encoders_no_rate_control_mode():
     for family in FAMILIES:
-        argv = fairness.command(family, "qp", CLIP)
+        argv = charted(family, "qp")
+        if argv is None:
+            continue
         assert "--ipratio" not in argv and "rate.constant_qp=1" not in argv, family
         tool = argv[0].rsplit("/", 1)[-1]
         f = pairs(argv)
@@ -95,6 +119,11 @@ def test_fixed_qp_is_each_encoders_no_rate_control_mode():
             assert f["--rc"] == "0" and f["--aq-mode"] == "0"  # CQP, not CRF (SVT --help)
         if tool in ("vpxenc", "aomenc"):
             assert f["--end-usage"] == "q" and "--min-q" not in f and "--max-q" not in f
+        if tool == "aomenc":  # the example's real-time tool set (review 3 C4)
+            assert f["--enable-global-motion"] == "0" and f["--enable-obmc"] == "0"
+            assert f["--coeff-cost-upd-freq"] == "3" and f["--use-intra-default-tx-only"] == "1"
+        if tool == "vpxenc":
+            assert f["--static-thresh"] == "1" and f["--noise-sensitivity"] == "0"
 
 
 def test_every_flag_group_is_explained():
