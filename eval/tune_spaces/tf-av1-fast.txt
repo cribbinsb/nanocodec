@@ -13,7 +13,7 @@ decision.codec_subpel_seed_lambdas 0.03 0.2 log
 decision.subpel_walk 0 2 int
 decision.codec_fullpel_probe_min_lambdas 0 0.02
 decision.intra_directional 0 1 int
-decision.exact_rank_margin 0 1.5
+decision.exact_rank_margin 0.8 1.5  # (0, 0.56] costs +7 to +13 % J (medium tuner, 2026-11-23): stay near the shipped 1.1
 quant.trellis 0 1 int
 quant.rd_trim 0 1 int
 structure.unified 0 1 int
