@@ -10,7 +10,7 @@
 //! inverse transforms, so it is exactly what a decoder sees.
 
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, H264Quantizer, copy_square};
+use nc_dsp::{BlockSize, Dsp, H264Quantizer, copy_square, copy_square_samples};
 use nc_encoder::Mv;
 
 use crate::cabac::BitCounter;
@@ -1286,14 +1286,19 @@ pub fn write_prediction_views(
 }
 
 /// Copy `N` rows of `N` samples (`src` rows `src_stride` apart) into the
-/// block of `plane` at `pos`.
+/// block of `plane` at `pos`: straight into the plane's samples, without a
+/// destination view (every prediction-only macroblock writes three blocks).
 fn copy_rows<const N: usize>(
     plane: &mut Plane,
     pos: (usize, usize),
     src: &[u8],
     src_stride: usize,
 ) {
-    copy_square::<N>(&mut block_mut(plane, pos, N), src, src_stride);
+    let dst_stride = plane.stride();
+    let dst = plane
+        .samples_at_mut(pos.0 as isize, pos.1 as isize, N, N)
+        .expect("block inside the picture");
+    copy_square_samples::<N>((dst, dst_stride), (src, src_stride));
 }
 
 /// Copy the prediction into `recon` unchanged (`P_Skip`).
