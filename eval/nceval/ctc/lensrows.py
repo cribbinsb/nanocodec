@@ -124,7 +124,8 @@ def apply(data: dict, compare_rows: list[dict], build: str,
     anchor = data["rows"][0]["anchor"]
     measured = {row["test"]: row for row in compare_rows if row["anchor"] == anchor}
     rows = {(r["test"], r["column"]): r for r in data["rows"]}
-    families = {test.partition("+")[0] for test in measured}
+    # ours only: a compare of every curve (a re-base) also lists the references
+    families = {test.partition("+")[0] for test in measured if test.startswith(OWN_PREFIX)}
     wanted = [(r["test"], r["column"]) for r in data["rows"] if r["test"].startswith(OWN_PREFIX)]
     wanted += [(f, c) for f in sorted(families) for c in RELEASE_COLUMNS
                if (f, c) not in rows and (f, c) not in wanted]
@@ -171,8 +172,12 @@ def rebase(data: dict, compare_rows: list[dict], anchor: str) -> list[dict]:
     columns = sorted({r["column"] for r in data["rows"]})
     zero = {f: 0.0 for f in (*FIELDS, *ADDED_FIELDS)}
     sequences = max(r["n"] for r in data["rows"])
+    # the zero row carries XPSNR only where some row has it (else the views would keep
+    # an XPSNR metric with nothing but the zero on it: nceval.site with_xpsnr)
+    scored = any(r.get("xpsnr") is not None for r in data["rows"])
     data["rows"] += [{"test": anchor, "column": column, "anchor": anchor, "n": sequences,
-                      "fps": None, **zero, "xpsnr": 0.0, "xpsnr" + COUNT_SUFFIX: sequences}
+                      "fps": None, **zero, "xpsnr": 0.0 if scored else None,
+                      "xpsnr" + COUNT_SUFFIX: sequences if scored else None}
                      for column in columns]
     return list(data["rows"])
 
