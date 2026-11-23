@@ -839,12 +839,13 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     let skip_below = backend
         .subpel_skip_variance()
         .max(effective_subpel_seed_gate(area, lambda, best.2, params) * lambda)
-        * area;
+        * area
+        * params.winner_refine_gate_scale;
     let (inter_cost, inter_distortion, inter_mv) =
         if Some(best.2) == skip_vector && best.1 < negligible {
             best
         } else {
-            refine_subpel(
+            let refined = refine_subpel(
                 best,
                 skip_below,
                 (
@@ -854,7 +855,13 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 ),
                 (QuarterStage::of(params), quarter_predict(params)),
                 refine_cost,
-            )
+            );
+            // What refining a winner just above the gate saved
+            // (`threshold_control.rs`, `adapt.refine`).
+            if GATHER {
+                evidence.record_saving_above(Tool::Refine, best.1, skip_below, (best.0, refined.0));
+            }
+            refined
         };
 
     // Only the DC-aware intra decision needs the winner's residual mean:

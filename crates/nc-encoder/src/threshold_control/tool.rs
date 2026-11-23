@@ -25,9 +25,24 @@ pub(crate) enum Tool {
     /// The motion search's zero-vector exits (`analysis.static_sad_per_pixel`,
     /// `one_position_sad_per_pixel`, `skip_hme_sad_per_pixel`, together).
     Motion,
+    /// The bilinear ranking's refinement of its winner: the gate below
+    /// which it is not refined (`decision.winner_refine_gate_scale`).
+    Refine,
 }
 
-pub(super) const TOOL_COUNT: usize = 6;
+pub(super) const TOOL_COUNT: usize = 7;
+
+/// What a tool's `adapt.min_runs` counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Size {
+    /// The evidence's weight. For the tools that report a run and a win it
+    /// is the number of runs. A CDEF search reports the squared error its
+    /// choices are worth, which passes on any searched frame: every cycle
+    /// with a search is judged.
+    Weight,
+    /// The number of observations, for tools whose weight is a cost.
+    Observations,
+}
 
 /// How a tool's multiplier acts on the encoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +60,8 @@ pub(super) struct Setting {
     /// Whether the controller adapts the tool.
     pub on: bool,
     /// The share of its evidence's weight the cheap alternative may lose
-    /// while the multiplier stays where it is.
+    /// while the multiplier stays where it is: the tool's own target times
+    /// the preset's `adapt.aggression`.
     pub target: f32,
 }
 
@@ -57,14 +73,24 @@ impl Tool {
         Self::Cdef,
         Self::Depth,
         Self::Motion,
+        Self::Refine,
     ];
 
     pub(super) fn actuator(self) -> Actuator {
         match self {
             Self::Cdef => Actuator::Interval,
-            Self::Subpel | Self::Rank | Self::Probe | Self::Depth | Self::Motion => {
+            Self::Subpel | Self::Rank | Self::Probe | Self::Depth | Self::Motion | Self::Refine => {
                 Actuator::Threshold
             }
+        }
+    }
+
+    pub(super) fn size(self) -> Size {
+        match self {
+            Self::Subpel | Self::Rank | Self::Probe | Self::Cdef | Self::Depth | Self::Motion => {
+                Size::Weight
+            }
+            Self::Refine => Size::Observations,
         }
     }
 
@@ -86,10 +112,11 @@ impl Tool {
             Self::Cdef => (params.cdef, params.cdef_target),
             Self::Depth => (params.depth, params.depth_target),
             Self::Motion => (params.motion, params.motion_target),
+            Self::Refine => (params.refine, params.refine_target),
         };
         Setting {
             on: switch >= 0.5,
-            target,
+            target: target * params.aggression,
         }
     }
 }

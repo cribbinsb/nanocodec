@@ -11,25 +11,37 @@
 //! work changed, so one large change counts for more than many negligible
 //! ones.
 
-use super::tool::{TOOL_COUNT, Tool};
+use super::tool::{Size, TOOL_COUNT, Tool};
 
-/// A tool's evidence: the weight of its observations (`runs`) and the part
-/// of it the cheap alternative would have lost (`wins`).
+/// A tool's evidence: the weight of its observations (`runs`), the part
+/// of it the cheap alternative would have lost (`wins`), and how many
+/// observations there were.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Evidence {
     pub(super) runs: u64,
     pub(super) wins: u64,
+    pub(super) samples: u32,
 }
 
 impl Evidence {
     pub(super) fn add(&mut self, other: Self) {
         self.runs = self.runs.saturating_add(other.runs);
         self.wins = self.wins.saturating_add(other.wins);
+        self.samples = self.samples.saturating_add(other.samples);
     }
 
     /// The share of the weight the cheap alternative would have lost.
     pub(super) fn rate(self) -> f32 {
         self.wins as f32 / self.runs as f32
+    }
+
+    /// How much evidence this is, in the unit `adapt.min_runs` counts for
+    /// its tool.
+    pub(super) fn size(self, size: Size) -> f32 {
+        match size {
+            Size::Weight => self.runs as f32,
+            Size::Observations => self.samples as f32,
+        }
     }
 }
 
@@ -71,10 +83,30 @@ impl FrameEvidence {
         }
     }
 
-    /// Adds evidence of `tool` of weight `runs`, `wins` of it lost without
-    /// the tool.
+    /// A tool that runs where its gate value `value` is at least
+    /// `threshold` and knows the block's cost without its work (`before`)
+    /// and with it (`after`): when `value` is in the band, an observation
+    /// weighing `before`, of which the tool saved the difference.
+    pub fn record_saving_above(
+        &mut self,
+        tool: Tool,
+        value: f32,
+        threshold: f32,
+        (before, after): (f32, f32),
+    ) {
+        if self.band.is_some_and(|band| band.above(value, threshold)) {
+            self.add(tool, before as u64, (before - after).max(0.0) as u64);
+        }
+    }
+
+    /// Adds one observation of `tool` of weight `runs`, `wins` of it lost
+    /// without the tool.
     pub fn add(&mut self, tool: Tool, runs: u64, wins: u64) {
-        self.tools[tool as usize].add(Evidence { runs, wins });
+        self.tools[tool as usize].add(Evidence {
+            runs,
+            wins,
+            samples: 1,
+        });
     }
 
     /// The band this evidence is gathered in, `None` while none is.
@@ -108,12 +140,37 @@ mod tests {
         evidence.record_above(Tool::Subpel, 1.2, 1.0, false);
         assert_eq!(
             evidence.tools[Tool::Subpel as usize],
-            Evidence { runs: 1, wins: 0 }
+            Evidence {
+                runs: 1,
+                wins: 0,
+                samples: 1
+            }
         );
         let band = Band(2.0);
         assert!(band.below(0.08, 0.1));
         assert!(!band.below(0.04, 0.1));
         assert!(!band.below(0.12, 0.1));
         assert!(!band.below(0.0, 0.0));
+    }
+
+    #[test]
+    fn a_saving_weighs_its_block_by_the_cost_at_stake() {
+        let mut evidence = FrameEvidence::default();
+        evidence.clear(Some(Band(2.0)));
+        evidence.record_saving_above(Tool::Refine, 150.0, 100.0, (400.0, 380.0));
+        evidence.record_saving_above(Tool::Refine, 150.0, 100.0, (600.0, 600.0));
+        evidence.record_saving_above(Tool::Refine, 250.0, 100.0, (900.0, 100.0));
+        let refine = evidence.tools[Tool::Refine as usize];
+        assert_eq!(
+            refine,
+            Evidence {
+                runs: 1000,
+                wins: 20,
+                samples: 2
+            }
+        );
+        assert_eq!(refine.rate(), 0.02);
+        assert_eq!(refine.size(Size::Observations), 2.0);
+        assert_eq!(refine.size(Size::Weight), 1000.0);
     }
 }
