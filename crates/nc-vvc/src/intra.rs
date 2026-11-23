@@ -605,13 +605,8 @@ impl<'a> DirectionProxy<'a> {
         source: &'a nc_common::PlaneView<'a>,
         lambda: f32,
     ) -> Self {
-        let n = source.width();
         let mut transposed = [0u8; SEARCH_SAMPLES];
-        for (row, out) in transposed[..n * n].chunks_exact_mut(n).enumerate() {
-            for (column, sample) in out.iter_mut().enumerate() {
-                *sample = source.row(column)[row];
-            }
-        }
+        nc_dsp::transpose_square(source, &mut transposed);
         Self {
             dsp,
             references,

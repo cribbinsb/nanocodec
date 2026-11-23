@@ -79,6 +79,7 @@ pub mod reversible_wht4;
 mod sample;
 mod sao;
 mod simd;
+mod transpose;
 mod txfm;
 mod vp9_deblock;
 mod vp9_intra;
@@ -165,6 +166,7 @@ pub use sao::{
     MAX_BAND_SAMPLES, SAO_BANDS, SAO_EO_NEIGHBOURS, SaoBandStats, SaoCtb, SaoLimits, SaoStats,
     sao_edge_restricted,
 };
+pub use transpose::transpose_square;
 pub use txfm::low_keep as av1_low_keep;
 pub use txfm::{Av1Quantizer, DctSize};
 pub use vp9_loop_filter::{VP9_EDGE_LINES, Vp9EdgeFilter};

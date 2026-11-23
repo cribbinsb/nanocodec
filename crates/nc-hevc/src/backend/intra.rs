@@ -147,8 +147,6 @@ impl HevcBackend {
         // DC) never needs it, and the scalar transpose of a 32x32 block was
         // the largest part of that path's cost (callgrind, HEVC Fast CBR,
         // docs/analysis/rd-mode-audit-2026-11-19.md).
-        // One source row slice per row, scattered down a column, not a row
-        // lookup per sample.
         let mut src_t_buffer = [0u8; MAX_COEFFS];
         let mut src_t_built = false;
         let sqrt_lambda = self.frame_quantization.sqrt_lambda;
@@ -158,12 +156,7 @@ impl HevcBackend {
             let transposed = search_refs.predict_oriented(&self.dsp, mode, &mut pred);
             let view = PlaneView::new(&pred, n, n, n).expect("prediction covers the block");
             if transposed && !src_t_built {
-                let src_t_block = &mut src_t_buffer[..n * n];
-                for row in 0..n {
-                    for (col, &sample) in src.row(row)[..n].iter().enumerate() {
-                        src_t_block[col * n + row] = sample;
-                    }
-                }
+                nc_dsp::transpose_square(&src, &mut src_t_buffer);
                 src_t_built = true;
             }
             let src_t = PlaneView::new(&src_t_buffer, n, n, n).expect("block buffer");
