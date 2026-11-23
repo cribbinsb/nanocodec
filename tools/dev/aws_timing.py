@@ -58,6 +58,10 @@ LOCAL_TIMING_FILE = REPO / "docs/results/bd-vs-speed-timing-x86.json"
 BUILDS_ROOT = DATA / "charts/builds"
 TIMED_BINARY = "nanocodec-timed-release"
 X86_TOOLS = DATA / "anchors/x86_64/bin"
+#: x86 tools the chart's quality points take from elsewhere than X86_TOOLS: the openh264
+#: harness with CBR (--bitrate; realuse.OPENH264_HARNESS; the anchors' 2026-11-06 copy
+#: has none). An Arm session's --tools-dir must hold its own such harness.
+X86_OWN_TOOLS = {"openh264-harness": DATA / "work/ratecontrol/bin/openh264-harness"}
 CLIP_CACHE = WORK_DIR / "cache"
 #: Known timing boxes: (region, AMI architecture). The AMD 7th/8th-generation sizes
 #: have no SMT (a vCPU is a physical core), so even a .large is alone on its cores.
@@ -211,7 +215,8 @@ def clip_archive(clip, frames: int) -> Path:
     CLIP_CACHE.mkdir(parents=True, exist_ok=True)
     archive = CLIP_CACHE / f"{clip.name}-s{clip.start_frame}-{frames}f.yuv.zst"
     if not archive.is_file():
-        partial = archive.with_suffix(".partial")
+        # one partial per process: sessions started side by side stage the same clips
+        partial = archive.with_suffix(f".partial-{os.getpid()}")
         with ClipFrames(clip, frames, CLIP_CACHE) as source, open(source.reader(), "rb") as raw:
             subprocess.run(["zstd", "-q", "-T8", f"-{ZSTD_LEVEL}", "-f", "-o", str(partial)],
                            stdin=raw, check=True)
@@ -227,10 +232,11 @@ def stage(stage_dir: Path, plan: dict, ours: dict[str, Path], tools_dir: Path) -
     names = {e["argv"][0].removeprefix("{BIN}/") for p in plan["points"].values()
              for e in p.values()}
     for name in names:
-        source = ours.get(name, tools_dir / name)
+        source = ours.get(name, X86_OWN_TOOLS.get(name) if tools_dir == X86_TOOLS else None)
+        source = source or tools_dir / name
         (stage_dir / "bin" / name).symlink_to(source.resolve())
     clips = {c.name: c for c in chart_clips(plan["clipset"])}
-    for name in act.plan_clips(plan):
+    for name in sorted({act.plan_input(plan, key) for key in act.plan_clips(plan)}):
         (stage_dir / "clips" / f"{name}.yuv.zst").symlink_to(
             clip_archive(clips[name], plan["frames"]))
     (stage_dir / "anchor_chart_timing.py").symlink_to(Path(act.__file__).resolve())
@@ -322,7 +328,8 @@ def runtime_libraries() -> str:
 def remote_commands(points: list[str], repeats: int, rounds: int, versions: dict[str, str],
                     plan: dict, checkasm: bool, perf_points: list[str],
                     system_cores: int = DEFAULT_SYSTEM_CORES,
-                    arch: str = "amd64", timed_cpus: str | None = None) -> list[RemoteJob]:
+                    arch: str = "amd64", timed_cpus: str | None = None,
+                    repeat_minutes: float = REPEAT_TIMEOUT_MINUTES) -> list[RemoteJob]:
     """The remote stages, fail-fast first: readiness checks (minutes), a pipe-cleaner
     (one of our points, its AVX2-tier variant and the AVX2 M13, one round), the kernel
     benchmarks when asked for (before the timing, on a quiet machine), one job per
@@ -361,7 +368,7 @@ def remote_commands(points: list[str], repeats: int, rounds: int, versions: dict
         # the pipe-cleaner proved every stage: a few failed pairs are recorded and
         # reported, more stop the session
         jobs.append(RemoteJob(f"repeat-{repeat}", timing(f"repeat-{repeat}", points, rounds),
-                              REPEAT_TIMEOUT_MINUTES, MAX_FAILED_PAIRS,
+                              repeat_minutes, MAX_FAILED_PAIRS,
                               stall_minutes=REPEAT_STALL_MINUTES))
     if perf_points:  # last: a profiling problem never costs the timing
         jobs.append(RemoteJob("perf", perf_command(plan, perf_points,
@@ -383,7 +390,7 @@ def perf_command(plan: dict, names: list[str], cpu: int) -> str:
         for clip in act.plan_clips(plan)[:PERF_CLIPS]:
             label = f"perf-{name.replace('@', '_')}-{clip}"
             argv = [f"bin/{a.removeprefix('{BIN}/')}" if i == 0 else
-                    f"clips/{clip}.yuv" if a == "{INPUT}" else
+                    f"clips/{act.plan_input(plan, clip)}.yuv" if a == "{INPUT}" else
                     "scratch/perf.bin" if a == "{OUTPUT}" else a
                     for i, a in enumerate(plan["points"][name][clip]["argv"])]
             steps += [f"mkdir -p scratch && sudo perf record -q -g -o scratch/{label}.data -- "
@@ -486,6 +493,9 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--baseline-binary", type=Path,
                         help="an earlier build of ours (with --binary): each of our points "
                         "is timed against it in the same rounds on the same core")
+    parser.add_argument("--repeat-minutes", type=float, default=REPEAT_TIMEOUT_MINUTES,
+                        help="a repeat's time limit (an every-encode plan's session times "
+                             "more pairs; raise --lifetime with it)")
     parser.add_argument("--perf", help="comma-separated plan points to profile with perf")
     parser.add_argument("--purpose", default="x86-timing", help="the session's Purpose tag")
     parser.add_argument("--budget", type=float, default=5.0, help="session budget, USD")
@@ -539,7 +549,7 @@ def main(argv: list[str]) -> None:
                                args.perf.split(",") if args.perf else [],
                                SYSTEM_CORES.get(args.instance_type.split(".")[1],
                                                 DEFAULT_SYSTEM_CORES), arch,
-                               TIMED_CPUS.get(args.instance_type))
+                               TIMED_CPUS.get(args.instance_type), args.repeat_minutes)
         if args.dry_run:
             subprocess.run(["du", "-shL", str(stage_dir)], check=True)
             for job in jobs:

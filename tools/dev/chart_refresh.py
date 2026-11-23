@@ -34,9 +34,10 @@ commit's `presets/`) and on the Jetson (`nanocodec`, release), each with a
                (VAL ladder and low rungs, by exact identity: cbr.Bench.result_path),
                so each curve keeps one result version.
   plan         the timing plan of the refreshed and retimed families (anchor_chart_timing.py
-               plan, on the build box): their own CBR quality encodes on the chart's timing
-               clips (nceval.chart_timing), into the chart's plan (docs/results/
-               bd-vs-speed-plan.json; bd-vs-speed-<set>-plan.json on a clip set).
+               plan --all-encodes, on the build box): every one of their CBR quality
+               encodes (nceval.chart_timing.every_job: all clips and rungs, the low rungs on
+               --low-clips), into the chart's plan (docs/results/bd-vs-speed-plan.json;
+               bd-vs-speed-<set>-plan.json on a clip set).
   measure      every point the render reads (ladder and low rungs of every family of
                the record, the references, both zero lines, the metric-tuned side
                points; cached ones cost nothing), encoded and scored on rented machines
@@ -173,7 +174,11 @@ CLIPSET_STREAMS = DATA / "work" / "heldout-chart" / "streams-{stem}"
 #: The remote build box (plan) and the plan's encodes side by side there (the box has
 #: 96 vCPU among its job slots).
 NC_REMOTE = DATA / "bin" / "nc-remote"
-BOX_PLAN_WORKERS = 12
+BOX_PLAN_WORKERS = 24
+#: The encoders a plan's streams are sized with, synced to the build box (vpxenc is a
+#: link into the vp9-av2 anchors; the chart's openh264 harness is the rate-control one).
+PLAN_TOOLS = (DATA / "work/ratecontrol/bin", DATA / "anchors/x86_64/bin",
+              DATA / "anchors/vp9-av2/bin")
 #: The main chart's clips as a clip-set file for the rented machines (under WORK).
 MAIN_CLIPSET = "main-val.json"
 #: The charts on other clip sets than the main chart's are the results site's chart
@@ -652,7 +657,7 @@ class Refresh:
             self.run(["python3", "../tools/dev/anchor_chart_timing.py", "plan",
                       "--binary", str(build / SCORING_BINARY), "--presets-dir",
                       str(build / "presets"), "--plan", str(self.plan_file), *clipset,
-                      "--points", ",".join(self.timed)],
+                      *self.encode_set(), "--points", ",".join(self.timed)],
                      "plan.log", REPO / "eval", scope=True, env={"PYTHONPATH": "."})
             return
         # On the build box (nc-remote: this tree synced, the build and the timing clips
@@ -660,13 +665,23 @@ class Refresh:
         # key hashes the tool and the clip file.
         self.run(self.box_plan_command(build), "plan.log")
 
+    def low_clips(self) -> str:
+        """The chart's low-rung clips: --low-clips, else the stored plan's."""
+        if self.args.low_clips is not None:
+            return self.args.low_clips
+        stored = json.loads(self.plan_file.read_text()) if self.plan_file.is_file() else {}
+        return ",".join(stored.get("low_clips", []))
+
+    def encode_set(self) -> list[str]:
+        """anchor_chart_timing plan's options for every quality encode of the chart."""
+        low = self.low_clips()
+        return ["--all-encodes", *(["--low-clips", low] if low else [])]
+
     def box_plan_command(self, build: Path) -> list[str]:
         sys.path.insert(0, str(REPO / "eval"))
         from nceval.chart import chart_clips
-        from nceval.chart_timing import timing_rungs
         from nceval.config import load_paths
-        clips = chart_clips(self.args.clipset)
-        timed = [c for c in clips if c.name in timing_rungs(clips)]
+        timed = chart_clips(self.args.clipset)
         clip_file = (Path(self.args.clipset).resolve() if self.args.clipset
                      else load_paths().clips / "main.json")
         on_box = f"~/{BUILDS_ROOT}/{build.name}"
@@ -674,9 +689,10 @@ class Refresh:
         plan = shlex.join(["python3", "../tools/dev/anchor_chart_timing.py", "plan",
                            "--plan", f"../{plan_path}", "--points", ",".join(self.timed),
                            *(["--clipset", str(clip_file)] if self.args.clipset else []),
-                           "--workers", str(BOX_PLAN_WORKERS)])
+                           *self.encode_set(), "--workers", str(BOX_PLAN_WORKERS)])
         return [str(NC_REMOTE), "run", "--worktree", str(REPO), "--name",
                 f"chart-plan-{self.commit}", "--sync", str(build),
+                *(a for tools in PLAN_TOOLS for a in ("--sync", str(tools))),
                 *(a for clip in timed for a in ("--clip", str(clip.yuv))),
                 "--clip", str(clip_file), "--fetch", str(plan_path), "--",
                 f"cd eval && PYTHONPATH=. {plan} --binary {on_box}/{SCORING_BINARY} "
@@ -1252,6 +1268,8 @@ def main() -> None:
     p.add_argument("--time-anchors", default="",
                    help="comma-separated reference encoders (cbr.preset_anchor names, e.g. "
                         "x264-veryslow) also planned and timed on both machines")
+    p.add_argument("--low-clips", help="comma-separated clips with the chart's low rungs, "
+                   "for the timing plan (default: the stored plan's)")
     p.add_argument("--metrics-only", action="store_true",
                    help="no plan and no timing (nor the release and Jetson builds they need): "
                         "quality only, the stored timings stay")

@@ -91,3 +91,22 @@ def test_the_screen_charges_cpu_only_with_a_rung_or_k(cbr_table):
         screen.cpu_charge(args(cpu_charge="d:f150-k300=2"))
     assert screen.cpu_charge(args(cpu_charge="d:f150-k300=2", preset="medium")) == \
         front_k.rung_k("x", "medium")
+
+
+def test_a_chart_csv_gives_slopes_only_when_its_timing_is_cbr(tmp_path):
+    csv_path = tmp_path / "x86.csv"
+    csv_path.write_text("family,bd_j_pct,fps_x86\n"
+                        "x264-medium,0.0,100\n"
+                        "nanocodec-hevc@slow,-40.0,20\n"
+                        "nanocodec-hevc,-35.0,50\n"
+                        "nanocodec-hevc@fast,-30.0,120\n"
+                        "nanocodec-hevc@faster,-20.0,110\n")
+    timing = tmp_path / "timing.json"
+    timing.write_text(json.dumps({"rate_mode": "cbr"}))
+    day = front_k.chart_day(csv_path, timing, "2026-11-23", "abc")
+    assert sorted(day["codec_fronts"]["hevc"]) == ["hevc", "hevc@fast", "hevc@slow"]
+    table = front_k.generate_from(day, "x86.csv")
+    assert table["rungs"]["hevc"]["medium"]["chord"] == ["hevc@slow", "hevc@fast"]
+    timing.write_text(json.dumps({"rung_kbps": 600}))
+    with pytest.raises(front_k.NoSlope):
+        front_k.generate_from(front_k.chart_day(csv_path, timing, "d", "c"), "x86.csv")

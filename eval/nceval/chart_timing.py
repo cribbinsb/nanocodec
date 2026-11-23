@@ -2,10 +2,12 @@
 
 A chart's speed axis must time what its quality axis scores. Its quality points are
 real-time CBR on the real-use ladder (`Runner.points`: every family, every chart clip,
-every rung, DEFAULT_FRAMES frames, one key frame); its timing re-runs some of those
-same encodes, one rung per timing clip (`TIMING_SLOTS`), every encoder (ours and every
-reference) in its own CBR mode, so rate control (per-frame and in-frame quantizer
-choice, key boost and caps, holds, re-codes, adaptive structure) is part of the time.
+every rung, DEFAULT_FRAMES frames, one key frame) plus the low rungs on some clips; its
+timing re-runs those same encodes (`every_job`: all of them, the published speed axis;
+`timing_jobs`: one rung on each of three clips, `TIMING_SLOTS`, a cross-check only),
+every encoder (ours and every reference) in its own CBR mode, so rate control
+(per-frame and in-frame quantizer choice, key boost and caps, holds, re-codes, adaptive
+structure) is part of the time.
 Until 2026-11-23 the timing ran each encoder at a fixed quantizer matched to the
 600 kbps rung's bytes (anchor_chart_timing.py `scan`): a different encoder mode from
 the one the chart scores, so frames timed before then are fixed-QP speeds.
@@ -14,8 +16,10 @@ The timing commands are built here and only here, by the quality path's own job 
 (`Runner.points`) and command (`Bench.command`), so the two cannot diverge;
 tests/test_chart_timing.py checks the stored plan against them.
 
-    timing_jobs(runner, families, clips) -> the (bench, point) jobs timed, a subset of
-                                            quality_jobs(runner, families, clips)
+    every_job(runner, families, clips, low_clips) -> every quality encode of the chart
+                                            (the speed axis: each point timed on all of them)
+    timing_jobs(runner, families, clips) -> one rung on each of three clips (a cheap
+                                            cross-check, never the published speed)
     plan_entry(bench, point)        -> one plan entry: the command with {BIN}/{INPUT}/
                                        {OUTPUT} placeholders (tools/dev/anchor_chart_timing.py)
 """
@@ -98,6 +102,33 @@ def timing_jobs(runner: Runner, families: list[Family], clips: list[Clip]
     return jobs
 
 
+def every_job(runner: Runner, families: list[Family], clips: list[Clip],
+              low_clips: list[str]) -> list[tuple[Bench, Point]]:
+    """Every quality encode of a chart: the real-use ladder on every clip and the low
+    rungs on `low_clips` (nceval.chart measure's two job lists)."""
+    from .chart import low_ladder
+
+    low = [c for c in clips if c.name in low_clips]
+    if len(low) != len(low_clips):
+        raise ValueError(f"low-rung clips not among the chart's: {low_clips}")
+    return (quality_jobs(runner, families, clips)
+            + runner.points(families, low, DEFAULT_FRAMES, None, ladder=low_ladder))
+
+
+def plan_jobs(runner: Runner, families: list[Family], clips: list[Clip], plan: dict
+              ) -> list[tuple[Bench, Point]]:
+    """The jobs a plan's header names: every quality encode (`all_encodes`) or the
+    timing clips' timed rungs."""
+    if plan.get("all_encodes"):
+        return every_job(runner, families, clips, plan.get("low_clips", []))
+    return timing_jobs(runner, families, clips)
+
+
+def entry_key(point: Point, all_encodes: bool) -> str:
+    """A plan entry's key: the clip (one timed rung each), or clip@kbps (every encode)."""
+    return f"{point.clip.name}@{point.kbps}" if all_encodes else point.clip.name
+
+
 def placeholder_argv(command: list[str], clip: Clip) -> list[str]:
     """`command` with the tool's directory, the clip and the stream as placeholders."""
     head = f"{BIN}/{Path(command[0]).name}"
@@ -109,5 +140,6 @@ def plan_entry(bench: Bench, point: Point) -> dict:
     the reconstruction and logs only scoring needs), its rate and length."""
     command = bench.command(point, Path(OUTPUT), None)
     return {"argv": placeholder_argv(command, point.clip), "kbps": point.kbps,
+            "input": point.clip.name,
             "frames": bench.frames, "intra_period": bench.intra, "layers": bench.layers,
             "fps": point.clip.fps}

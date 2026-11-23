@@ -12,11 +12,11 @@ from pathlib import Path
 import pytest
 
 from nceval import chart_timing
-from nceval.cbr import BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Codec, Family
+from nceval.cbr import BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Codec, Family, clip_targets
 from nceval.clips import Clip
 from nceval.config import load_paths
 from nceval.gatepolicy import EVALUATION_GATE
-from nceval.realuse import DEFAULT_FRAMES, Runner
+from nceval.realuse import DEFAULT_FRAMES, LADDER_KBPS, Runner
 
 PLAN = Path(__file__).resolve().parents[2] / "docs/results/bd-vs-speed-plan.json"
 #: One family of every encoder kind a CBR chart carries.
@@ -72,6 +72,22 @@ def test_every_timing_command_is_one_of_the_charts_quality_commands(runner, clip
         assert entry["argv"] == chart_timing.placeholder_argv(command, point.clip)
 
 
+def test_every_job_is_every_quality_encode_low_rungs_included(runner, clips):
+    quality = quality_commands(runner, clips)
+    jobs = chart_timing.every_job(runner, list(FAMILIES), clips, ["static_a"])
+    ladder = {(p.family.name, p.clip.name, p.kbps) for _, p in jobs if p.clip.name != "static_a"
+              or p.kbps in {k for f, c, k in quality if c == "static_a"}}
+    assert ladder == set(quality)
+    low = [p for _, p in jobs if p.clip.name == "static_a"
+           and (p.family.name, p.clip.name, p.kbps) not in quality]
+    assert len(low) == 2 * len(FAMILIES) and all(p.kbps < 150 for p in low)
+
+
+def test_every_job_refuses_unknown_low_rung_clips(runner, clips):
+    with pytest.raises(ValueError, match="low-rung"):
+        chart_timing.every_job(runner, list(FAMILIES), clips, ["nope"])
+
+
 def test_timing_is_cbr_on_the_charts_frames_and_key_structure(runner, clips):
     for bench, point in chart_timing.timing_jobs(runner, list(FAMILIES), clips):
         entry = chart_timing.plan_entry(bench, point)
@@ -110,10 +126,12 @@ def test_a_chart_without_the_slot_classes_spreads_its_slots_over_its_clips(tmp_p
 
 
 def test_the_stored_plan_is_cbr_on_the_charts_clips():
-    """The checked-in plan (anchor_chart_timing.py plan): CBR, the chart's frames and key
-    interval, each entry at its clip's timed rung, and its clips the chart's own."""
+    """The checked-in plan (anchor_chart_timing.py plan --all-encodes): CBR, the chart's
+    frames and key interval, every quality encode of the chart (all its clips and rungs,
+    the low rungs on its low-rung clips), each entry at its key's rate."""
     plan = json.loads(PLAN.read_text())
     assert plan["rate_mode"] == "cbr" and plan["frames"] == DEFAULT_FRAMES
+    assert plan["all_encodes"]
     for name, entries in plan["points"].items():
         assert set(entries) == set(plan["clips"]), name
         for clip_name, entry in entries.items():
@@ -129,6 +147,8 @@ def test_the_stored_plan_is_cbr_on_the_charts_clips():
         chart = chart_clips(plan["clipset"])
     except (FileNotFoundError, OSError):
         pytest.skip("the chart's clip set is not on this machine")
-    rungs = chart_timing.timing_rungs(chart)
-    assert plan["clips"] == {c.name: chart_timing.timing_kbps(c, rungs[c.name])
-                             for c in chart if c.name in rungs}
+    from nceval.chart import low_ladder
+    expected = {f"{c.name}@{k}": c.name for c in chart for k in
+                clip_targets(c, LADDER_KBPS)
+                + (low_ladder(c) if c.name in plan["low_clips"] else [])}
+    assert plan["inputs"] == expected

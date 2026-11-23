@@ -455,6 +455,13 @@ class = "tool"
 reader = "eval/clipset/grade.py (the pool's grading sheets; PROCEDURES.md)"
 regen = "re-grade the pool"
 
+[[keep]]
+path = "charts/timing-cbr"
+class = "durable"
+reader = "the CBR charts' timing sessions (aws_timing.py --out, nceval.chart_timing plans): per session the t-*.json records, summary.json, the merged plan and the builds timed; chart_refresh merge_timing and the coordinator's 0.6.0-vs-head comparison read them"
+regen = "re-time on rented c8a/c6a/c8g boxes: ~1 h wall, a few USD per chart and machine"
+release = true
+
 # --- builds -----------------------------------------------------------------------------
 
 [[keep]]

@@ -138,6 +138,40 @@ def generate(history: Path, day: str | None = None) -> dict:
     return generate_from(days[-1], source, record["days"])
 
 
+#: Our families in a chart CSV (nceval.chart render): `nanocodec-<codec>[@rung]`.
+OWN_PREFIX = "nanocodec-"
+
+
+def chart_day(csv_path: Path, timing_path: Path, date: str, commit: str) -> dict:
+    """A history-day-shaped record of a rendered chart (its x86 CSV: BD-J vs x264 medium
+    and c8a fps of every shipped rung), whose speed and quality are the same encodes:
+    `timing_path` (the CSV's x86 timing record) must time the chart's own CBR encodes."""
+    import csv
+
+    timing = json.loads(timing_path.read_text())
+    rows = [r for r in csv.DictReader(csv_path.open()) if r["family"].startswith(OWN_PREFIX)
+            and r["bd_j_pct"] and r["fps_x86"]]
+    values = {r["family"].removeprefix(OWN_PREFIX): {"j": float(r["bd_j_pct"]),
+                                                    "fps_x86": float(r["fps_x86"])}
+              for r in rows}
+    return {"date": date, "commit": commit, "values": values,
+            "codec_fronts": codec_fronts(values),
+            TIMING_MODE_KEY: timing.get("rate_mode")}
+
+
+def codec_fronts(values: dict[str, dict]) -> dict[str, list[str]]:
+    """Each codec's Pareto front over its rungs: no other rung both faster and lower J."""
+    fronts: dict[str, list[str]] = {}
+    for key, v in values.items():
+        codec, _ = rung_of(key)
+        dominated = any(o is not v and rung_of(k)[0] == codec and o["fps_x86"] >= v["fps_x86"]
+                        and o["j"] <= v["j"] and (o["fps_x86"], o["j"]) != (v["fps_x86"], v["j"])
+                        for k, o in values.items())
+        if not dominated:
+            fronts.setdefault(codec, []).append(key)
+    return fronts
+
+
 def timing_problem(day: dict, days: list[dict]) -> str | None:
     """Why `day`'s fps are not CBR timing (None when they are): its own mode, and that of
     every frame its paired fps are chained to."""
@@ -252,14 +286,30 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="python3 -m nceval.front_k", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
-    g = sub.add_parser("generate", help=f"write {TABLE.relative_to(REPO)} from a history frame")
+    g = sub.add_parser("generate", help=f"write {TABLE.relative_to(REPO)} from a history frame "
+                       "or a rendered chart")
     g.add_argument("--history", type=Path, default=HISTORY)
     g.add_argument("--day", help="the frame's date (default: the last)")
+    g.add_argument("--chart", type=Path, help="a rendered chart's x86 CSV instead of a history "
+                   "frame (with --timing, --date and --commit)")
+    g.add_argument("--timing", type=Path, help="the chart's x86 timing record (CBR)")
+    g.add_argument("--date", help="the chart's measurement date")
+    g.add_argument("--commit", help="the build its rungs were measured on")
     g.add_argument("--out", type=Path, default=TABLE)
     sub.add_parser("show", help="print the table against the fixed k used before")
     args = p.parse_args(argv)
     if args.command == "generate":
-        table = generate(args.history, args.day)
+        if args.chart:
+            if not (args.timing and args.date and args.commit):
+                raise SystemExit("--chart needs --timing, --date and --commit")
+            table = generate_from(chart_day(args.chart, args.timing, args.date, args.commit),
+                                  shown(args.chart))
+            table["basis"] = ("BD-J vs x264 medium on the chart's clips and c8a fps of every "
+                              "shipped rung, timed on every one of the chart's own CBR quality "
+                              "encodes; k = -dJ / ((1 + J_rung/100) * 100 * dln CPU) on the "
+                              "codec's front (nceval.front_k)")
+        else:
+            table = generate(args.history, args.day)
         args.out.write_text(json.dumps(table, indent=1) + "\n")
         print(f"wrote {args.out}")
     else:

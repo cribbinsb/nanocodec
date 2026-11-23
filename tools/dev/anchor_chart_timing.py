@@ -98,8 +98,13 @@ PLAN_WORKERS = 3
 # --- plan ----------------------------------------------------------------------------
 
 def plan_clips(plan: dict) -> list[str]:
-    """The plan's timing clips, in its order."""
+    """The plan's entries' clip keys (a clip, or clip@kbps), in its order."""
     return list(plan["clips"])
+
+
+def plan_input(plan: dict, key: str) -> str:
+    """The clip an entry key encodes."""
+    return plan["inputs"][key]
 
 
 def stream_bytes(bench, point) -> int:
@@ -125,9 +130,26 @@ def entry_key(entry: dict, clip, tool_digest: str) -> str:
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
 
+def write_plan(path: pathlib.Path, plan: dict) -> None:
+    """The plan with one line per entry: an every-encode plan holds thousands of commands,
+    and a refresh's diff should name the entries it changed."""
+    header = {k: v for k, v in plan.items() if k != "points"}
+    lines = ["{", *(f" {json.dumps(k)}: {json.dumps(v)}," for k, v in header.items()),
+             ' "points": {']
+    names = list(plan["points"])
+    for i, name in enumerate(names):
+        entries = plan["points"][name]
+        lines.append(f"  {json.dumps(name)}: {{")
+        keys = list(entries)
+        lines += [f"   {json.dumps(k)}: {json.dumps(entries[k])}"
+                  + ("," if j + 1 < len(keys) else "") for j, k in enumerate(keys)]
+        lines.append("  }" + ("," if i + 1 < len(names) else ""))
+    path.write_text("\n".join([*lines, " }", "}"]) + "\n")
+
+
 def make_plan(args: argparse.Namespace) -> None:
     from nceval.chart import ANCHOR, binary_overrides, chart_clips, chart_families
-    from nceval.chart_timing import plan_entry, timing_jobs, timing_kbps, timing_rungs
+    from nceval.chart_timing import entry_key as job_key, plan_entry, plan_jobs
     from nceval.config import load_paths
     from nceval.gatepolicy import EVALUATION_GATE
     from nceval.realuse import DEFAULT_FRAMES, Runner
@@ -138,14 +160,18 @@ def make_plan(args: argparse.Namespace) -> None:
                               binary_overrides(args.binary_for), binary_overrides(args.presets_for))
     runner = Runner(load_paths(), EVALUATION_GATE, workers=1, over_budget=True)
     clips = chart_clips(args.clipset)
-    jobs = timing_jobs(runner, families, clips)
-    rungs = timing_rungs(clips)
+    header = {"all_encodes": args.all_encodes,
+              "low_clips": args.low_clips.split(",") if args.low_clips else []}
+    jobs = plan_jobs(runner, families, clips, header)
+    keyed = [(job_key(p, args.all_encodes), b, p) for b, p in jobs]
     plan_path = pathlib.Path(args.plan)
     stored = json.loads(plan_path.read_text()) if plan_path.is_file() else {}
     plan = {"anchor": ANCHOR, "rate_mode": RATE_MODE, "frames": DEFAULT_FRAMES,
-            "clipset": args.clipset,
-            "clips": {c.name: timing_kbps(c, rungs[c.name]) for c in clips if c.name in rungs}}
-    same = all(stored.get(k) == plan[k] for k in ("rate_mode", "frames", "clipset", "clips"))
+            "clipset": args.clipset, **header,
+            "clips": {k: p.kbps for k, _, p in keyed},
+            "inputs": {k: p.clip.name for k, _, p in keyed}}
+    same = all(stored.get(k) == plan[k] for k in
+               ("rate_mode", "frames", "clipset", "all_encodes", "low_clips", "clips"))
     plan["points"] = stored.get("points", {}) if same else {}
     digest = hashlib.sha256(pathlib.Path(args.binary).read_bytes()).hexdigest()
     plan["nanocodec_sha256"] = {**stored.get("nanocodec_sha256", {}),
@@ -153,11 +179,11 @@ def make_plan(args: argparse.Namespace) -> None:
     tool_digests = {f.tool: sha256(f.tool) for f in families}
     with ThreadPoolExecutor(args.workers) as pool:
         work = {}
-        for bench, point in jobs:
+        for clip_key, bench, point in keyed:
             entry = plan_entry(bench, point)
             key = entry_key(entry, point.clip, tool_digests[point.family.tool])
-            old = plan["points"].get(point.family.name, {}).get(point.clip.name, {})
-            work[(point.family.name, point.clip.name)] = (
+            old = plan["points"].get(point.family.name, {}).get(clip_key, {})
+            work[(point.family.name, clip_key)] = (
                 {**entry, "key": key}, old.get("bytes") if old.get("key") == key
                 else pool.submit(stream_bytes, bench, point))
         for (name, clip), (entry, size) in work.items():
@@ -170,7 +196,7 @@ def make_plan(args: argparse.Namespace) -> None:
         if set(plan["points"][name]) != set(plan["clips"]):
             raise SystemExit(f"{name}: planned on {sorted(plan['points'][name])}, not the "
                              f"timing clips; plan it again (--points {name})")
-    plan_path.write_text(json.dumps(plan, indent=1) + "\n")
+    write_plan(plan_path, plan)
 
 
 # --- time (Jetson) ---------------------------------------------------------------------
@@ -179,10 +205,10 @@ def sha256(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def concrete(argv: list[str], clip: str, out: pathlib.Path, nanocodec: str) -> list[str]:
+def concrete(argv: list[str], clip_input: str, out: pathlib.Path, nanocodec: str) -> list[str]:
     tool = argv[0].removeprefix("{BIN}/")
     head = nanocodec if tool == "nanocodec" else str(JETSON_TOOLS / tool)
-    return [head] + [str(JETSON_CLIP_DIR / f"{clip}.yuv") if a == "{INPUT}" else
+    return [head] + [str(JETSON_CLIP_DIR / f"{clip_input}.yuv") if a == "{INPUT}" else
                      str(out) if a == "{OUTPUT}" else a for a in argv[1:]]
 
 
@@ -222,7 +248,8 @@ def time_point(args: argparse.Namespace) -> None:
     for clip in plan_clips(plan):
         with tempfile.TemporaryDirectory(dir=JETSON_WORK) as tmp:
             out = pathlib.Path(tmp) / "s.bin"
-            cmds = {role: concrete(plan["points"][name][clip]["argv"], clip, out, args.nanocodec)
+            cmds = {role: concrete(plan["points"][name][clip]["argv"], plan_input(plan, clip), out,
+                                   args.nanocodec)
                     for role, name in labels.items()}
             streams = {}
             for role, cmd in cmds.items():  # warm-up; the stream identifies the run
@@ -370,18 +397,16 @@ def ratio_settled(point: list[float], anchor: list[float]) -> bool:
 def time_host(args: argparse.Namespace) -> None:
     """Every (point, clip) pair on the next free CPU: the pairing with the anchor is
     per clip and CPU, so one point's clips run side by side on the CPUs."""
-    from nceval.chart import chart_families
-    from nceval.config import load_paths
-    from nceval.realuse import main_clips
+    from nceval.chart import chart_clips, chart_families
 
     plan = json.loads(pathlib.Path(args.plan).read_text())
     names = args.points.split(",")
     families = chart_families(pathlib.Path(args.binary).resolve(),
                               pathlib.Path(args.presets_dir), [*names, SECOND_ANCHOR])
-    clips = main_clips(load_paths())
+    clips = {c.name: c for c in chart_clips(plan["clipset"])}
     tools = {f.name: str(f.tool) for f in families}
     # the reserved cores are this job's alone (host-timed.sh), so it takes no shared CPU slots
-    time_pairs(plan, names, tools, {c: clips[c].yuv for c in plan_clips(plan)},
+    time_pairs(plan, names, tools, {c: clips[plan_input(plan, c)].yuv for c in plan_clips(plan)},
                [int(c) for c in args.cpus.split(",")], args.rounds,
                pathlib.Path(args.out_dir), pathlib.Path.home() / "nanocodec-data/work",
                HOST_PLATFORM, strict=True)
@@ -477,7 +502,8 @@ def time_cloud(args: argparse.Namespace) -> None:
           flush=True)
     work_dir = pathlib.Path(args.work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
-    time_pairs(plan, names, tools, {c: clips_dir / f"{c}.yuv" for c in plan_clips(plan)}, cpus,
+    time_pairs(plan, names, tools,
+               {c: clips_dir / f"{plan_input(plan, c)}.yuv" for c in plan_clips(plan)}, cpus,
                args.rounds, pathlib.Path(args.out_dir), work_dir, args.platform, strict=False)
 
 
@@ -546,6 +572,11 @@ def main(argv: list[str]) -> None:
     s.add_argument("--binary", required=True)
     s.add_argument("--presets-dir", required=True)
     s.add_argument("--plan", required=True)
+    s.add_argument("--all-encodes", action="store_true",
+                   help="every quality encode (all clips and rungs, low rungs on --low-clips): "
+                        "the published speed axis; without it one rung on three clips")
+    s.add_argument("--low-clips", help="comma-separated clips with the chart's low rungs "
+                   "(its render's coverage note)")
     s.add_argument("--clipset", help="the chart's clip set (nceval.chart --clipset; default: "
                    "the main chart's VAL clips)")
     s.add_argument("--points", help="comma-separated families (default: every chart point)")

@@ -44,7 +44,7 @@ def encodes(family: str, build: Build, plan: dict, tmp: Path) -> list[tuple]:
     """The checked encodes of `family` on `build`: (bench, point, the stream it writes)."""
     sys.path.insert(0, str(REPO / "eval"))
     from nceval.chart import chart_clips
-    from nceval.chart_timing import timing_jobs
+    from nceval.chart_timing import plan_jobs
     from nceval.config import load_paths
     from nceval.gatepolicy import EVALUATION_GATE
     from nceval.realuse import Runner, own_family
@@ -52,9 +52,9 @@ def encodes(family: str, build: Build, plan: dict, tmp: Path) -> list[tuple]:
     binary, presets = build
     runner = Runner(load_paths(), EVALUATION_GATE, workers=1, over_budget=True)
     jobs = []
-    for bench, point in timing_jobs(runner, [own_family(family, binary, presets)],
-                                    chart_clips(plan["clipset"])):
-        jobs.append((bench, point, tmp / f"{point.clip.name}.bin"))
+    for bench, point in plan_jobs(runner, [own_family(family, binary, presets)],
+                                  chart_clips(plan["clipset"]), plan):
+        jobs.append((bench, point, tmp / f"{point.clip.name}-{point.kbps}.bin"))
     return jobs
 
 
@@ -63,7 +63,8 @@ def build_shas(family: str, build: Build, plan: dict) -> list[str]:
     binary (a build directory never changes): every refresh compared each family's
     recorded build again, encoding the same streams each time."""
     key = hashlib.sha256(json.dumps([plan["rate_mode"], plan["frames"], plan["clipset"],
-                                     plan["clips"]], sort_keys=True).encode()).hexdigest()[:16]
+                                     plan["clips"], plan.get("low_clips")],
+                                    sort_keys=True).encode()).hexdigest()[:16]
     cache = build[0].parent / f"stream-shas-{family}-{key}.json"
     if cache.is_file():
         return json.loads(cache.read_text())
