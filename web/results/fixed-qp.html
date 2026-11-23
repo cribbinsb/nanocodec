@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="nanocodec and reference encoders at fixed QP on the AOM low-delay test conditions, against x264 medium.">
+  <meta name="description" content="nanocodec and reference encoders at fixed quantizers on 12 of the AOM CTC's 8-bit A3–A5 sequences, at the CTC's quantizer points; not its configuration or anchor.">
   <link rel="icon" href="../icon.svg" type="image/svg+xml">
   <title>nanocodec fixed QP</title>
   <link rel="stylesheet" href="../site-header.css">
@@ -28,9 +28,11 @@
 <main>
   <h1>Fixed QP: the standards lens</h1>
   <p class="lede">The charts elsewhere measure real-time CBR, where each encoder's rate control is part of the
-    result. Here every encoder codes at fixed quantizers on 12 sequences of the AOM common test conditions in low
-    delay, against x264 medium --tune psnr. Rate control is taken out, but each encoder's own searches and decisions are
-    not: this compares encoders, not the coding tools of their formats.</p>
+    result. Here every encoder codes at fixed quantizers on 12 of the AOM CTC's 8-bit A3–A5 sequences (4 A3, 6 A4,
+    2 A5; its 10-bit sequences and classes A2 and B1 are not included), at the CTC's quantizer points, against
+    x264 medium --tune psnr. The CTC's encoder configurations and anchor are not used. Rate control is taken
+    out; frame-level quantizer offsets are not, except in the Constant QP column, and each encoder's own
+    searches and decisions stay: this compares encoders, not the coding tools of their formats.</p>
   <div class="controls mode-switch"></div>
   <div id="fixed-qp">
     <div class="controls"></div>
