@@ -116,3 +116,12 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+
+# Bilinear ranking with the exact re-ranking of its two best sub-pel finalists
+# (decision.exact_finalists 2, h264.exact_ranking 0 in place of exact ranking of every
+# candidate; h264-ladder 2026-11-23, Gemini brief 13). nceval.train (unit d1f2b52064, base
+# da9ac3b8c, k 0.2435 the CBR front slope, CPU on its own encodes, zen5 + Graviton 3/4):
+# dCPU final check -3.82 / -4.12 % at 1/150 / 1/300; L3 J -0.22 % [-0.81, +0.40]
+# AMBIGUOUS (no loss), final check (full ladder) J -1.25 % [-1.58, -0.93] BETTER, no guard.
+decision.exact_finalists = 2
+h264.exact_ranking = 0

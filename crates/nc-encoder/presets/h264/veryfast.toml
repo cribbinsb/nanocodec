@@ -164,3 +164,11 @@ decision.subpel_seed_shift_zero_mv = 0
 # -0.51 % [-0.72, -0.31] (quality alone L3 -0.34 %).
 adapt.refine = 1
 adapt.refine_target = 0.02
+
+# The exact re-ranking of the bilinear ranking's two best sub-pel finalists
+# (decision.exact_finalists 2; h264-ladder 2026-11-23, Gemini brief 13). nceval.train
+# (unit d6ccd0faf1, base da9ac3b8c, k 0.3217 the CBR front slope, CPU on its own encodes):
+# dCPU final check +2.01 / +3.25 % at 1/150 / 1/300; L3 J -0.21 % [-0.52, +0.10]
+# AMBIGUOUS (no loss), final check (full ladder) J -0.73 % [-1.05, -0.46] BETTER, no guard,
+# worst-1 % Y -3.5 %. Three finalists: final check -0.38 % at +4.3..+4.7 % CPU, not taken.
+decision.exact_finalists = 2
