@@ -36,8 +36,10 @@
       <li><strong>BD-rate</strong> (Bjøntegaard) on each encoder's achieved-rate curve against the zero line's, for
         the same quality: negative is fewer bits. Curves are interpolated (PCHIP) and only their reliable overlap
         counts; nothing is extrapolated.</li>
-      <li><strong>J</strong> is PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds, averaged over the full curve and its
-        lower-rate half, and over content classes. PSNR-YUV and VMAF v1 alone are shown too; MS-SSIM alone only
+      <li><strong>J</strong> is PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds, averaged over content classes. In
+        charts rendered before 2026-11-23 (release 0.6.0's) it is also the mean of the full curve and its
+        lower-rate half, so low rates count twice; charts rendered since use the whole overlap and show the BD
+        by rate regime beside it. PSNR-YUV and VMAF v1 alone are shown too; MS-SSIM alone only
         where the run recorded it. PSNR-YUV weights Y:U:V 6:1:1. VMAF is libvmaf's v1 model
         (<code>vmaf_v1.0.16</code>), scored on every frame at each clip's own size, by default by VMAFx (a GPU
         implementation with our patches); most held-out clips are below 720p, so these values are not comparable
