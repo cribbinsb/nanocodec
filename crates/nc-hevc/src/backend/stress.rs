@@ -427,11 +427,15 @@ impl HevcBackend {
         let residual = tus.as_slice().iter().any(TransformUnit::coded);
         let motion = Motion::uni(mv, self.active_ref);
         let merge_indices: Vec<usize> = (predictors.merge.motions().enumerate())
-            .filter_map(|(i, m)| (m == motion).then_some(i))
+            .filter_map(|(i, m)| (m == motion || m.as_uni() == Some(motion)).then_some(i))
             .collect();
         let rng = self.rng();
+        // A merged unit's motion is its candidate's (both lists of a B
+        // slice's candidate that predicts the same samples).
+        let mut l1 = None;
         let kind = if !merge_indices.is_empty() && !rng.chance(AMVP_ANYWAY_CHANCE) {
             let merge_idx = merge_indices[rng.below(merge_indices.len() as u64) as usize];
+            l1 = predictors.merge.get(merge_idx).l1;
             if residual {
                 CuKind::Merge { merge_idx }
             } else {
@@ -456,6 +460,7 @@ impl HevcBackend {
                 skip,
                 mv,
                 ref_idx: self.active_ref,
+                l1,
                 ..Cell::default()
             },
             tus.as_slice(),

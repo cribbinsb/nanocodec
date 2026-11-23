@@ -1715,7 +1715,9 @@ impl CodecBackend for HevcBackend {
         if self.early_merge_lambdas <= 0.0
             || !self.slice.is_inter()
             || !mv.is_full_pel()
-            || self.current.is_none_or(|p| p.merge.get(0) != motion)
+            || self
+                .current
+                .is_none_or(|p| p.merge.get(0).as_uni() != Some(motion))
         {
             return false;
         }
@@ -1904,8 +1906,11 @@ impl CodecBackend for HevcBackend {
         // merge vector of the other reference is still a likely vector:
         // `mode_bits` prices it as AMVP.
         out.extend(p.merge.vectors().iter().chain(&p.amvp).copied());
-        let first = p.merge.get(0);
-        (first.ref_idx == self.active_ref).then_some(first.mv)
+        p.merge
+            .get(0)
+            .as_uni()
+            .filter(|first| first.ref_idx == self.active_ref)
+            .map(|first| first.mv)
     }
 
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
@@ -1929,7 +1934,7 @@ impl CodecBackend for HevcBackend {
                     &fallback
                 };
                 let motion = Motion::uni(mv, self.active_ref);
-                if let Some(idx) = p.merge.index_of(motion) {
+                if let Some((idx, _)) = p.merge.predicting(motion) {
                     // Skip, or merge with residual.
                     cost::SKIP_FLAG + cost::merge_idx(idx, self.info.merge_candidates)
                 } else {
@@ -2420,7 +2425,7 @@ impl HevcBackend {
             .current
             .filter(|c| c.of(block, motion.ref_idx))
             .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
-        if let Some(idx) = p.merge.index_of(motion) {
+        if let Some((idx, _)) = p.merge.predicting(motion) {
             return cost::SKIP_FLAG + cost::merge_idx(idx, self.info.merge_candidates);
         }
         let best = |mv: Mv, list: &[Mv]| {
@@ -2574,12 +2579,14 @@ impl HevcBackend {
             // quiet luma does not imply quiet colour residuals. A failed UV
             // check retains normal residual coding for the early-selected MV.
             self.place_prediction(block, recon);
+            let merged = predictors.merge.get(0);
             self.record_cu(
                 block,
                 Cell {
                     skip: true,
                     mv,
                     ref_idx: self.active_ref,
+                    l1: merged.l1,
                     tu: u32::MAX,
                     ..Cell::default()
                 },
@@ -2670,7 +2677,12 @@ impl HevcBackend {
     ) {
         debug_assert_eq!(predictors.ref_idx, motion.ref_idx);
         let residual = tus.as_slice().iter().any(TransformUnit::coded);
-        let merge_idx = predictors.merge.index_of(motion);
+        // A merge candidate predicting the same samples is coded instead,
+        // and its motion is the unit's (what later units derive from).
+        let (merge_idx, motion) = match predictors.merge.predicting(motion) {
+            Some((index, candidate)) => (Some(index), candidate),
+            None => (None, motion),
+        };
         let kind = match merge_idx {
             Some(merge_idx) if !residual => CuKind::Skip { merge_idx },
             Some(merge_idx) => CuKind::Merge { merge_idx },

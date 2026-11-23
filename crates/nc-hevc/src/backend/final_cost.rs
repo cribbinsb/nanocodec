@@ -68,7 +68,7 @@ impl HevcBackend {
     /// See `nc_encoder::CodecBackend::skip_vector`: merge candidate 0's
     /// vector where it predicts from the reference being decided.
     pub(super) fn merge_skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        let first = self.predictors(block).merge.get(0);
+        let first = self.predictors(block).merge.get(0).as_uni()?;
         (first.ref_idx == self.active_ref).then_some(first.mv)
     }
 
@@ -230,7 +230,7 @@ impl HevcBackend {
             coded |= cost.coded;
         }
         self.final_scratch.prediction = scratch;
-        let merged = self.predictors(block).merge.index_of(motion).is_some();
+        let merged = self.predictors(block).merge.predicting(motion).is_some();
         let mode_bits = self.mode_bits(block, &PredictionMode::Inter(mv));
         let bits = match (merged, coded) {
             // A skip: no residual syntax at all.

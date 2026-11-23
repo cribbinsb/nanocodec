@@ -89,6 +89,21 @@ impl Motion {
         }
     }
 
+    /// This motion as uni-prediction from list 0, when it predicts the same
+    /// samples: itself, or a bi-predicted unit whose two halves are the same
+    /// picture and vector (default bi-prediction of two equal predictions,
+    /// `(2a + 64) >> 7`, is uni-prediction's `(a + 32) >> 6`, HEVC eq.
+    /// 8-250 and 8-251 at 8 bits).
+    #[must_use]
+    pub fn as_uni(self) -> Option<Self> {
+        let uni = Self::uni(self.mv, self.ref_idx);
+        match self.l1 {
+            None => Some(self),
+            Some(l1) if l1.mv == self.mv && l1.ref_idx == self.ref_idx => Some(uni),
+            Some(_) => None,
+        }
+    }
+
     /// The motion of `list`, if the unit predicts from it.
     #[must_use]
     pub fn of(&self, list: List) -> Option<ListMotion> {
@@ -242,11 +257,17 @@ impl MergeList {
         }
     }
 
-    /// The first index whose candidate is `motion`.
+    /// The first index whose candidate predicts the same samples as
+    /// `motion` ([`Motion::as_uni`] for uni-prediction: B slices' zero and
+    /// temporal candidates predict from both lists), with that candidate.
     #[must_use]
     #[inline]
-    pub fn index_of(&self, motion: Motion) -> Option<usize> {
-        (0..self.len).find(|&i| self.get(i) == motion)
+    pub fn predicting(&self, motion: Motion) -> Option<(usize, Motion)> {
+        (0..self.len)
+            .map(|i| (i, self.get(i)))
+            .find(|&(_, candidate)| {
+                candidate == motion || (motion.l1.is_none() && candidate.as_uni() == Some(motion))
+            })
     }
 
     /// The candidates, in `merge_idx` order.
@@ -570,7 +591,7 @@ mod tests {
         let long = lists(&g, (8, 8, 8), MAX_MERGE_CANDIDATES - 1);
         let expected = [left, above, corner, Mv::ZERO].map(on_first);
         assert_eq!(long.0.motions().collect::<Vec<_>>(), expected);
-        assert_eq!(long.0.index_of(on_first(corner)), Some(2));
+        assert_eq!(long.0.predicting(on_first(corner)).map(|(i, _)| i), Some(2));
         // Two candidates keep the first two.
         let short = lists(&g, (8, 8, 8), DEFAULT_MERGE_CANDIDATES);
         assert_eq!(
@@ -708,5 +729,22 @@ mod tests {
         assert_eq!(l1, [Mv { x: -4, y: 4 }, Mv::ZERO]);
         let l0 = amvp_candidates(&g, None, (8, 8, 8), &refs, (List::L0, 0));
         assert_eq!(l0, [Mv { x: 8, y: 0 }, Mv::ZERO]);
+    }
+
+    #[test]
+    fn uni_motion_merges_with_a_candidate_of_two_equal_halves() {
+        let g = Grid::new(64, 64);
+        let refs = ReferenceDistances::one(1);
+        let slice = SliceLists {
+            merge_len: 2,
+            references: &refs,
+            bi: true,
+        };
+        // No neighbours: the zero candidates predict from both lists.
+        let (merge, _) = candidate_lists(&g, None, (0, 0, 8), (slice, 0));
+        let zero = bi((Mv::ZERO, 0), (Mv::ZERO, 0));
+        assert_eq!(merge.get(0), zero);
+        assert_eq!(merge.predicting(Motion::uni(Mv::ZERO, 0)), Some((0, zero)));
+        assert_eq!(merge.predicting(Motion::uni(Mv { x: 4, y: 0 }, 0)), None);
     }
 }

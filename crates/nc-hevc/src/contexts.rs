@@ -112,25 +112,37 @@ impl Contexts {
     #[must_use]
     pub fn for_slice(kind: SliceKind, slice_qp: i32) -> Self {
         let t = kind.init_type();
+        // Elements absent from I slices start there from their P-slice
+        // values: nothing codes them, but key-frame CUs are priced as P ones
+        // (`backend/coded_snapshot.rs`) and these states are what that
+        // pricing reads.
+        let inter = match kind {
+            SliceKind::Intra => SliceKind::Predicted.init_type(),
+            SliceKind::Predicted | SliceKind::Bi => t,
+        };
         let one = |e: Element| Context::new(table::initial_values(e, t)[0], slice_qp);
+        let inter_one = |e: Element| Context::new(table::initial_values(e, inter)[0], slice_qp);
         Self {
             sao_merge_flag: one(table::SAO_MERGE),
             sao_type_idx: one(table::SAO_TYPE),
             split_cu_flag: init(table::initial_values(table::SPLIT_CU, t), slice_qp),
-            cu_skip_flag: init(table::initial_values(table::SKIP, t), slice_qp),
-            pred_mode_flag: one(table::PRED_MODE),
+            cu_skip_flag: init(table::initial_values(table::SKIP, inter), slice_qp),
+            pred_mode_flag: inter_one(table::PRED_MODE),
             part_mode: one(table::PART_MODE),
             prev_intra_luma_pred_flag: one(table::PREV_INTRA_LUMA),
             intra_chroma_pred_mode: one(table::CHROMA_PRED),
-            merge_flag: one(table::MERGE_FLAG),
-            merge_idx: one(table::MERGE_IDX),
-            inter_pred_idc: init(table::initial_values(table::INTER_PRED_IDC, t), slice_qp),
-            ref_idx: one(table::REF_IDX),
-            mvp_flag: one(table::MVP_FLAG),
-            rqt_root_cbf: one(table::RQT_ROOT_CBF),
+            merge_flag: inter_one(table::MERGE_FLAG),
+            merge_idx: inter_one(table::MERGE_IDX),
+            inter_pred_idc: init(
+                table::initial_values(table::INTER_PRED_IDC, inter),
+                slice_qp,
+            ),
+            ref_idx: inter_one(table::REF_IDX),
+            mvp_flag: inter_one(table::MVP_FLAG),
+            rqt_root_cbf: inter_one(table::RQT_ROOT_CBF),
             cu_qp_delta_abs: init(table::initial_values(table::CU_QP_DELTA, t), slice_qp),
-            abs_mvd_greater0: one(table::ABS_MVD_GT0),
-            abs_mvd_greater1: one(table::ABS_MVD_GT1),
+            abs_mvd_greater0: inter_one(table::ABS_MVD_GT0),
+            abs_mvd_greater1: inter_one(table::ABS_MVD_GT1),
             transform_split: init(table::initial_values(table::SPLIT_TRANSFORM, t), slice_qp),
             cbf_luma: init(table::initial_values(table::CBF_LUMA, t), slice_qp),
             cbf_chroma: init(table::initial_values(table::CBF_CHROMA, t), slice_qp),
