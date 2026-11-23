@@ -107,6 +107,12 @@ reader = "nceval.config results.sqlite, the lever ledger's spool (levers.jsonl),
 regen = "not regenerable (ledger spool, results history)"
 
 [[keep]]
+path = "results/fixedqp-retime-2026-11-23"
+class = "durable"
+reader = "the Fixed QP views re-measured against x264 medium --tune psnr (results audit 2026-11-23, finding 5): the lens's x264-medium+psnr and rel-constant curves, the lens compare, the sample views' gap runs and timing plans/records behind web/results/data/fixed-qp-lens.json and docs/results/fixed-qp-*.json; COMMANDS.md lists builds and commands"
+regen = "lens: 36 nceval.ctc local runs on the build box (~1 h); sample views: two aws_measure gap runs (~$1-3 each); timing: fixedqp_timing.py on c8a, c6a, c8g and the Jetson"
+
+[[keep]]
 path = "run"
 class = "durable"
 reader = "land.sh (verified-history, verified-head, land queue and locks), release.py (verified heads)"
