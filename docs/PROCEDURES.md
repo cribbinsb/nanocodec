@@ -1401,7 +1401,8 @@ get the same treatment as far as their own build systems go (results audit
   `anchors/x86_64-opt-bp3` (with our own PGO build, `BUILD.json`, and `SHA256SUMS`).
 - **Per machine:** x86_64 built on the build box; Graviton built natively on a
   Graviton box (`tools/dev/aws_reference_builds.py graviton`), with x265's SVE/SVE2
-  kernels (x265 picks them at run time); the Jetson keeps the board's own build (its
+  kernels (x265 picks them at run time; the BP-3 store `anchors/aarch64-graviton-opt-bp3`
+  with `--install` it, `--ours COMMIT` for our aarch64 PGO build beside them, `--no-ab`); the Jetson keeps the board's own build (its
   gcc predates x265's SVE2 kernels, which the Cortex-A78AE lacks).
 - **Same streams:** LTO and PGO must not change a byte. `tools/anchors/reference_ab.py`
   codes one chart clip with the timing plan's command lines on the old and the new

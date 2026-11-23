@@ -591,6 +591,13 @@ reader = "BP-3.1 reference store (docs/benchmark-fairness.toml build lines): eve
 regen = "tools/anchors/build_anchors.sh --opt on the build box (~40 min) plus tools/dev/pgo_build.sh (~25 min)"
 release = true
 
+[[keep]]
+path = "anchors/aarch64-graviton-opt-bp3"
+class = "durable"
+reader = "BP-3 Graviton history leg: the aarch64 twin of anchors/x86_64-opt-bp3 (every reference encoder with LTO + PGO trained on release/pgo-clips-2026-11-23, aomdec/vpxdec/avmdec, our aarch64 PGO build nanocodec with BUILD.json), SHA256SUMS, build-flags.json, build logs"
+regen = "tools/dev/aws_reference_builds.py graviton --install anchors/aarch64-graviton-opt-bp3 --ours COMMIT --no-ab (one c8g.12xlarge, ~1 h)"
+release = true
+
 # --- worktrees and target directories that tools need -----------------------------------
 
 [[keep]]

@@ -10,11 +10,12 @@ Encodes run side by side: gcc's profile runtime merges concurrent processes' cou
 under a file lock.
 
     pgo_train.py --tool TOOL --bin DIR [--cfg DIR] --work DIR [--jobs N] [--frames N] CLIP...
-    pgo_train.py --smoke ...   one family per mode on the first clip: the installed
-                               binaries' check
+    pgo_train.py --smoke ...   one family per mode (ours: per codec) on the first clip:
+                               the installed binaries' check
 
 TOOL is the record's tool name (x264, x265, openh264-harness, SvtAv1EncApp, vpxenc,
-svc_encoder_rtc for libaom: its CBR program, aomenc in Fixed QP, kvazaar, vvencFFapp).
+svc_encoder_rtc for libaom: its CBR program, aomenc in Fixed QP, kvazaar, vvencFFapp), or
+nanocodec for --smoke only (ours trains through tools/dev/pgo_build.sh).
 Clips are 1280x720 I420 (.yuv). The last line printed describes the training for the
 build record (build_record.py --pgo).
 """
@@ -22,6 +23,7 @@ build record (build_record.py --pgo).
 from __future__ import annotations
 
 import argparse
+import platform
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -38,33 +40,56 @@ TRAIN_KBPS, FPS = 600, 30
 #: H.264/HEVC/VVC encoders, the 0-63 quantizer for libvpx, libaom and SVT-AV1.
 MID_QP = {"x264": 32, "x265": 32, "openh264-harness": 32, "kvazaar": 32, "vvencFFapp": 32,
           "SvtAv1EncApp": 40, "vpxenc": 40, "svc_encoder_rtc": 40}
+#: Ours per codec: the middle of its scale's CTC table (the 0-255 qindex for AV1, VP9, AV2).
+OURS_MID_QP = {"h264": 32, "hevc": 32, "vvc": 32, "av1": 160, "vp9": 160, "av2": 160}
+#: The record's x86-only option pairs, left out on other hosts: x265's AVX-512 tier
+#: (docs/benchmark-fairness.toml, x265 "--asm avx512") is not an aarch64 one, and x265
+#: refuses it there; on aarch64 x265's own run-time dispatch picks its NEON/SVE/SVE2 kernels.
+X86_ONLY_OPTIONS = (("--asm", "avx512"),)
 #: One key per clip, as the benchmark (frames < keyint).
 KEYINT = 300
 
 
 def jobs_for(tool: str, clips: list[Path], frames: int, work: Path, bin_dir: Path,
              cfg: Path | None, smoke: bool) -> list[list[str]]:
-    """Every family x mode x clip argv; with `smoke`, each mode's first family on one clip.
+    """Every family x mode x clip argv; with `smoke`, each mode's first family on one clip
+    (ours: the first of each codec).
     The '+drop' rows are left out: they differ from their family only in frame dropping,
     and openh264's harness exits on a skipped frame (it codes every frame for the metrics)."""
-    families = [f for f, (t, _) in fairness.families().items()
-                if t == tool and not f.endswith(fairness.DROP_SUFFIX)]
+    families = {f: v for f, (t, v) in fairness.families().items()
+                if t == tool and not f.endswith(fairness.DROP_SUFFIX)}
     if not families:
         raise SystemExit(f"no charted family runs {tool}")
     argvs = []
     for mode in ("cbr", "qp"):
-        for family in families:
+        smoked: set[str | None] = set()
+        for family, values in families.items():
+            if smoke and values.get("CODEC") in smoked:
+                continue
+            qp = OURS_MID_QP[values["CODEC"]] if tool == "nanocodec" else MID_QP[tool]
             try:
                 argvs += [fairness.command(family, mode, {
                     "BIN": str(bin_dir), "CFG": str(cfg or ""), "INPUT": str(clip),
                     "OUTPUT": str(work / f"{family}-{mode}-{index}.bin"), "W": WIDTH,
                     "H": HEIGHT, "FPS_NUM": FPS, "FPS_DEN": 1, "N": frames, "KEYINT": KEYINT,
-                    "KBPS": TRAIN_KBPS, "QP": MID_QP[tool]}) for index, clip in enumerate(clips)]
+                    "KBPS": TRAIN_KBPS, "QP": qp}) for index, clip in enumerate(clips)]
             except fairness.NotCharted:
                 continue
-            if smoke:
-                break
-    return argvs
+            smoked.add(values.get("CODEC"))
+    return [host_argv(argv) for argv in argvs]
+
+
+def host_argv(argv: list[str]) -> list[str]:
+    """`argv` without X86_ONLY_OPTIONS when this host is not x86_64."""
+    if platform.machine() == "x86_64":
+        return argv
+    out: list[str] = []
+    for word in argv:
+        if out and (out[-1], word) in X86_ONLY_OPTIONS:
+            out.pop()
+        else:
+            out.append(word)
+    return out
 
 
 def run(argv: list[str], log: Path) -> int:
@@ -98,8 +123,9 @@ def main() -> None:
     failed = [" ".join(a) for a, c in zip(argvs, codes) if c]
     if failed:
         raise SystemExit(f"{len(failed)} of {len(argvs)} encodes failed (log {log}); first: {failed[0]}")
+    qp = MID_QP.get(args.tool, "at the middle of each codec's table")
     print(f"the benchmark record's commands (nceval.fairness.command) for every charted "
-          f"{args.tool} family but the +drop rows: CBR {TRAIN_KBPS} kbps and Fixed QP {MID_QP[args.tool]}, "
+          f"{args.tool} family but the +drop rows: CBR {TRAIN_KBPS} kbps and Fixed QP {qp}, "
           f"{len(clips)} clips x {frames} frames, {len(argvs)} encodes")
 
 

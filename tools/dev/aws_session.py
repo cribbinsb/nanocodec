@@ -786,7 +786,9 @@ class Session:
         Raises (with the log's tail) when the job fails, prints nothing new for
         `stall_minutes`, prints more than `max_errors` lines with ERROR_MARK, or
         runs past `timeout_minutes`."""
-        job = shlex.quote(f"{command}; echo $? > {log}.status")
+        # a subshell, so a command that sets -e and fails still reaches the status line
+        # (2026-11-23: a failed build left no status and was waited on until its stall)
+        job = shlex.quote(f"( {command} ); echo $? > {log}.status")
         # its own process group (setsid), so a failure stops all of it before any download
         self.ssh(f"rm -f {log}.status; setsid nohup bash -c {job} > {log} 2>&1 < /dev/null & "
                  f"echo $! > {log}.pid")

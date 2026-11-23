@@ -645,7 +645,10 @@ build_vvenc() {
     local app="$BLD/tree/bin/release-static/vvencFFapp"
     REC_PGO="no (plain build)"
     if ((OPT)); then
-        # VVenC documents no PGO route: gcc's generic one.
+        # VVenC documents no PGO route: gcc's generic one. Its default -Werror stops
+        # the instrumented build on aarch64 (gcc 15: -Wmaybe-uninitialized in simde's
+        # NEON loads under -fprofile-generate, 2026-11-23); warnings change no code.
+        args+=(-DVVENC_ENABLE_WERROR=OFF)
         gcc_pgo_flags
         cmake_configure_flags "$PGO_GEN" "${args[@]}"
         run cmake --build "$BLD" -j "$JOBS" --target vvencFFapp
