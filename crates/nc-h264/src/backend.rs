@@ -434,6 +434,9 @@ pub struct H264Backend {
     exact_luma: Cell<Option<ExactLuma>>,
     /// Tunable heuristics.
     tuning: H264Params,
+    /// The settings of the frame's light macroblocks (`effort_class.rs`),
+    /// swapped with `tuning` while a light macroblock is coded.
+    light: Option<LightTuning>,
     /// Intra-refresh window of the current frame (`CodecBackend::set_refresh`).
     refresh: Option<RefreshWindow>,
     /// The current slice's `cabac_init_idc` and deblocking control (0 and
@@ -2251,6 +2254,69 @@ impl H264Backend {
     }
 }
 
+/// The light macroblocks' settings of a frame with light macroblocks
+/// (`CodecBackend::set_light_params`), and their quantisers: the zero
+/// bounds, rounding and elimination thresholds live in the quantisers.
+#[derive(Debug, Clone)]
+struct LightTuning {
+    tuning: H264Params,
+    quantizer_cache: Vec<Option<MbQuantizers>>,
+    /// Whether the backend's own `tuning` holds these settings.
+    in_use: bool,
+}
+
+/// [`H264Params::MACROBLOCK_SETTINGS`] and the copy of those fields, from
+/// one list.
+macro_rules! macroblock_settings {
+    ($($field:ident),* $(,)?) => {
+        impl H264Params {
+            /// The settings read per macroblock, which light macroblocks
+            /// (`effort_class.rs`) may change: every other one is read per
+            /// frame or is parameter-set syntax.
+            const MACROBLOCK_SETTINGS: &'static [&'static str] =
+                &[$(concat!("h264.", stringify!($field))),*];
+
+            /// These settings with `light`'s values of
+            /// [`Self::MACROBLOCK_SETTINGS`].
+            fn with_macroblock_settings(&self, light: &Self) -> Self {
+                Self {
+                    $($field: light.$field,)*
+                    ..*self
+                }
+            }
+        }
+    };
+}
+
+macroblock_settings!(
+    static_skip,
+    static_skip_luma_scale,
+    static_skip_chroma_scale,
+    partition_search,
+    split_gate_satd,
+    split_gate_lambda,
+    split_uniform_qpel,
+    split_refine_steps,
+    split_refine_mv16,
+    intra4x4_gate_satd,
+    intra8x8_gate_satd,
+    intra_nxn_gate_lambda,
+    inter_intra_dc_only,
+    subpel_skip_variance,
+    subpel_skip_lambda,
+    residual_rd_lambda,
+    rd_refine,
+    rd_refine_steps,
+    rd_refine_square,
+    rd_refine_satd_margin,
+    inter_zero_luma_scale,
+    inter_zero_chroma_scale,
+    inter_rounding_divisor,
+    eliminate_luma_8x8,
+    eliminate_luma_mb,
+    eliminate_chroma_ac,
+);
+
 impl H264Params {
     /// The slice data's entropy coder (`h264.cavlc`).
     fn entropy(&self) -> Entropy {
@@ -2308,6 +2374,8 @@ impl CodecBackend for H264Backend {
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
     /// The chroma QP offset is PPS syntax.
     const STREAM_FIXED_PARAMS: &'static [&'static str] = &["h264.chroma_qp_offset", "h264.cavlc"];
+    /// Read per macroblock ([`H264Params::with_macroblock_settings`]).
+    const SUPERBLOCK_PARAMS: &'static [&'static str] = H264Params::MACROBLOCK_SETTINGS;
 
     /// The shared decision values of the same joint-search set as the
     /// `H264Params` defaults (measured together; validated for H.264 only).
@@ -2609,6 +2677,7 @@ impl CodecBackend for H264Backend {
         let chroma_offset = tuning.chroma_qp_offset();
         Ok(Self {
             tuning,
+            light: None,
             refresh: None,
             mc: McKernels::new(&dsp),
             dsp,
@@ -2675,6 +2744,32 @@ impl CodecBackend for H264Backend {
             self.quantizer_cache.fill(None);
         }
         self.tuning = tuning;
+    }
+
+    fn set_light_params(&mut self, params: Option<&nc_encoder::ParamOverrides>) {
+        debug_assert!(
+            self.light.as_ref().is_none_or(|light| !light.in_use),
+            "set between frames, regular settings in use"
+        );
+        self.light = params.map(|overrides| LightTuning {
+            tuning: self
+                .tuning
+                .with_macroblock_settings(&H264Params::from_overrides(overrides)),
+            quantizer_cache: vec![None; QP_MAX as usize + 1],
+            in_use: false,
+        });
+    }
+
+    fn use_light_params(&mut self, light: bool) {
+        let Some(other) = self.light.as_mut().filter(|other| other.in_use != light) else {
+            return;
+        };
+        std::mem::swap(&mut self.tuning, &mut other.tuning);
+        other.in_use = light;
+        if !self.tuning.same_quantizers(&other.tuning) {
+            std::mem::swap(&mut self.quantizer_cache, &mut other.quantizer_cache);
+            self.quantizers = self.quantizers_at(self.mb_qp);
+        }
     }
 
     fn superblock_log2(&self) -> u8 {
@@ -2959,6 +3054,9 @@ impl CodecBackend for H264Backend {
         };
         if chroma_offset != self.chroma_offset {
             self.quantizer_cache.fill(None);
+            if let Some(light) = self.light.as_mut() {
+                light.quantizer_cache.fill(None);
+            }
         }
         self.chroma_offset = chroma_offset;
         let pps = pps_id(self.params.parameter_set_id, pps_index);
@@ -3195,6 +3293,22 @@ fn frame_weights(qp: u8) -> (f32, f32) {
 mod weight_tests {
     use super::*;
     use nc_encoder::{Codec, FrameRate, ParamOverrides};
+
+    #[test]
+    fn light_macroblocks_take_only_their_per_macroblock_settings() {
+        let specs: Vec<&str> = H264Params::SPECS.iter().map(|spec| spec.name).collect();
+        for name in H264Params::MACROBLOCK_SETTINGS {
+            assert!(specs.contains(name), "{name} is not an H.264 parameter");
+        }
+        let regular = H264Params::from_overrides(&ParamOverrides::default());
+        let mut light = ParamOverrides::default();
+        light.set("h264.static_skip_luma_scale", 3.0);
+        light.set("h264.keyframe_qp_offset", 9.0);
+        let mixed = regular.with_macroblock_settings(&H264Params::from_overrides(&light));
+        assert_eq!(mixed.static_skip_luma_scale, 3.0);
+        // A per-frame setting keeps the frame's value.
+        assert_eq!(mixed.keyframe_qp_offset, regular.keyframe_qp_offset);
+    }
 
     #[test]
     fn frame_cache_retains_old_bits_across_key_inter_transitions_and_clipping() {

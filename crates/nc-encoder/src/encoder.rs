@@ -2450,6 +2450,10 @@ impl<B: CodecBackend> Encoder<B> {
             )
         });
         let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
+        // The class the settings are in: they change only where the class
+        // does (H.264 classes every macroblock; copying the decision
+        // parameters per superblock cost ~1.5 % there).
+        let mut coded_light = false;
         for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
@@ -2457,13 +2461,14 @@ impl<B: CodecBackend> Encoder<B> {
                 let light_params = light
                     .as_ref()
                     .filter(|_| light_superblocks.next() == Some(true))
-                    .map(|l| l.params);
-                if light.is_some() {
+                    .map(|l| &l.params);
+                if light_params.is_some() != coded_light {
+                    coded_light = light_params.is_some();
                     self.frame_decision_params =
                         light_params.map_or(regular_decision, |p| p.decision);
-                    self.backend.use_light_params(light_params.is_some());
+                    self.backend.use_light_params(coded_light);
                 }
-                let planner_params = light_params.as_ref().map_or(planner_params, |p| &p.planner);
+                let planner_params = light_params.map_or(planner_params, |p| &p.planner);
                 // The fine-floor gate (`fine_floor.rs`) raises this
                 // superblock's floor one level where it closes.
                 let raised_floor;
@@ -4035,7 +4040,8 @@ impl<B: CodecBackend> Encoder<B> {
                 params.noise_skip_chroma_ratio,
                 self.sample_step(self.frame_quantizer) as f32,
             );
-        if !within_noise && !static_block {
+        let neighbour_skip = params.neighbour_skip >= 0.5 && self.backend.neighbours_skipped(node);
+        if !within_noise && !static_block && !neighbour_skip {
             return false;
         }
         let still = frame.still.is_some_and(|still| is_still::<B>(still, node));
