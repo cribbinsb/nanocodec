@@ -63,6 +63,13 @@ QINDEX_CODECS = ("av1", "vp9", "av2")
 STANDARD_DECODER = {"h264": "ffmpeg", "hevc": "ffmpeg", "vvc": "ffmpeg", "av1": "ffmpeg",
                     "vp9": "ffmpeg", "av2": "avmdec"}
 SEALED_LOG = REPO / "docs" / "results" / "sealed-log.md"
+#: BP-3.4 (owner): the anchor, x264 medium and its per-metric twins, also codes one point past
+#: each end of the ladder, so every other family's curve lies inside its quality range and BD
+#: needs no extrapolation. These points serve the anchor's BD curve only (report.py).
+ANCHOR_FAMILIES = ("x264-medium", "x264-medium~psnr", "x264-medium~ssim")
+ANCHOR_LOW, ANCHOR_HIGH = 0.5, 2.0   # x the bottom and top CBR rung
+#: Fixed QP: one CTC step past each end of the QP table, within H.264's QP range.
+ANCHOR_QP_STEP, H264_MAX_QP = 5, 51
 
 
 #: A rate within this of N*1000/1001 is that NTSC rate, for every encoder alike: VVenC refuses a
@@ -110,8 +117,28 @@ def stream_kind(family: str, tool: str) -> tuple[str, str]:
     return TOOL_STREAM[tool]
 
 
+def anchor_points(clip: dict, rungs: list[int], mode: str,
+                  qps: tuple[int, ...]) -> list[tuple[int, int, bool]]:
+    """BP-3.4: the anchor's extra points past each end of the ladder, as (point, kbps, True).
+
+    CBR: 0.5x the bottom rung and 2x the top, scaled like every rung. Where 2x the top is over
+    half the source rate, the anchor codes the cap itself if it lies above the top rung's
+    target, and nothing otherwise (the source is then too compressed to go higher)."""
+    if mode == "qp":
+        return [(qps[0] - ANCHOR_QP_STEP, 0, True),
+                (min(qps[-1] + ANCHOR_QP_STEP, H264_MAX_QP), 0, True)]
+    cap = SOURCE_RATE_SHARE * clip["source_kbps"]
+    low = scaled_kbps(rungs[0], clip) * ANCHOR_LOW
+    top = scaled_kbps(rungs[-1], clip)
+    high = min(top * ANCHOR_HIGH, cap)
+    out = [(round(rungs[0] * ANCHOR_LOW), max(1, round(low)), True)] if low <= cap else []
+    if high > top:
+        out.append((round(rungs[-1] * ANCHOR_HIGH), round(high), True))
+    return out
+
+
 def plan(clips: list[dict], families: list[str], mode: str, rungs: list[int], frames: int,
-         keyint: int) -> list[dict]:
+         keyint: int, anchor_only: bool = False) -> list[dict]:
     record = fairness.load()
     known = fairness.families()
     jobs, not_charted = [], set()
@@ -126,7 +153,11 @@ def plan(clips: list[dict], families: list[str], mode: str, rungs: list[int], fr
             tool, _ = known[family]
             codec, container = stream_kind(family, tool)
             points = targets if mode == "cbr" else [(q, 0) for q in quantizers(tool, codec)]
-            for point, kbps in points:
+            points = [(p, k, False) for p, k in points]
+            if family in ANCHOR_FAMILIES:
+                extra = anchor_points(clip, rungs, mode, quantizers(tool, codec))
+                points = [x for x in points if not anchor_only] + extra
+            for point, kbps, anchor_extra in points:
                 values = {"BIN": "{BIN}", "CFG": "{CFG}", "INPUT": "{INPUT}", "OUTPUT": "{OUTPUT}",
                           "W": clip["width"], "H": clip["height"], "FPS_NUM": num, "FPS_DEN": den,
                           "N": frames, "KEYINT": keyint}
@@ -136,7 +167,9 @@ def plan(clips: list[dict], families: list[str], mode: str, rungs: list[int], fr
                 except fairness.NotCharted:
                     not_charted.add(family)
                     break
-                jobs.append({"id": f"{family}|{clip['name']}|{mode}{point}",
+                jobs.append({"id": f"{family}|{clip['name']}|{mode}{point}"
+                                   + ("-anchor" if anchor_extra else ""),
+                             "anchor_extra": anchor_extra,
                              "family": family, "variant": "record", "input": clip["name"],
                              "w": clip["width"], "h": clip["height"], "fps": f"{num}/{den}",
                              "frames": frames, "kbps": kbps, "rung": point if mode == "cbr" else 0,
@@ -192,13 +225,17 @@ def main() -> None:
                     help="a sealed (publishable) run: refuse excluded clips, an unfrozen tree "
                          "and a set without a sealed-log entry (V22)")
     ap.add_argument("--frozen-commit", help="the frozen procedure commit (a sealed run)")
+    ap.add_argument("--anchor-extra-only", action="store_true",
+                    help="only the anchor's extra points (BP-3.4), for a run that lacks them")
     a = ap.parse_args()
     data = json.loads(a.clips.read_text())
     clips = data["clips"] if isinstance(data, dict) else data  # a clip set file or a plain list
     if a.sealed:
         check_sealed(data, clips, a.frozen_commit)
     jobs = plan(clips, select(a.families), a.mode,
-                [int(r) for r in a.rungs.split(",")], a.frames, a.keyint)
+                [int(r) for r in a.rungs.split(",")], a.frames, a.keyint, a.anchor_extra_only)
+    if a.anchor_extra_only:
+        jobs = [j for j in jobs if j["anchor_extra"]]
     a.out.write_text(json.dumps(jobs, indent=0) + "\n")
     print(f"{len(jobs)} jobs -> {a.out}")
 

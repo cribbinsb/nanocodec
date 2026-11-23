@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The report stage of BP-3: checks every stored point, then BD, compliance and speed tables.
 
-    python3 tools/bench/report.py RUN_DIR [--out report.json]
+    python3 tools/bench/report.py RUN_DIR [RUN_DIR ...] [--out report.json]
 
 RUN_DIR holds the plan's `jobs.json` and `manifest.json`, and one directory per machine series
 (`series/<name>/`) with the box stages' `encodes.jsonl` and `scores.jsonl`
@@ -151,16 +151,23 @@ def fraction(fps: str) -> float:
     return int(num) / int(den)
 
 
-def curves(points: dict[str, dict]) -> dict[str, dict[str, list[dict]]]:
-    """{family: {clip: points sorted by rate}}."""
-    out: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
+def curves(points: dict[str, dict]) -> tuple[dict, dict]:
+    """({family: {clip: points}}, {zero family: {clip: points}}), sorted by rate. The first
+    holds the ladder's points only; the second, for the anchor's families, also its extra
+    points past each end (BP-3.4), used only as the zero curve of a BD."""
+    test: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
+    zero: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
     for p in points.values():
         p["kbps_coded"] = 8 * sum(p["frame_bytes"]) / (len(p["frame_bytes"]) / fraction(p["fps"])) / 1000
-        out[p["family"]][p["input"]].append(p)
-    for family in out.values():
-        for clip in family:
-            family[clip].sort(key=lambda p: p["kbps_coded"])
-    return out
+        if p["family"] in ZERO_FAMILY.values():
+            zero[p["family"]][p["input"]].append(p)
+        if not p.get("anchor_extra"):
+            test[p["family"]][p["input"]].append(p)
+    for table in (test, zero):
+        for family in table.values():
+            for clip in family:
+                family[clip].sort(key=lambda p: p["kbps_coded"])
+    return test, zero
 
 
 class CurveRefusal(ValueError):
@@ -195,7 +202,8 @@ def clip_bd(test: list[dict], zero: list[dict], metric: str) -> float | None:
     return result.bd_rate_percent if result.reliable else None
 
 
-def clip_logs(fam: dict[str, dict[str, list[dict]]], family: str, clip: str) -> dict[str, float]:
+def clip_logs(fam: dict[str, dict[str, list[dict]]], zero: dict[str, dict[str, list[dict]]],
+              family: str, clip: str) -> dict[str, float]:
     """The family's per-clip log rate ratios on `clip`: each metric against its matched zero,
     and BD-J (the mean of the three BDs against the default tune). Raises CurveRefusal when a
     curve breaks section 4's rules or a BD's overlap is too small."""
@@ -204,18 +212,19 @@ def clip_logs(fam: dict[str, dict[str, list[dict]]], family: str, clip: str) -> 
         raise CurveRefusal(f"{family}: {len(curve)} points")
     logs = {}
     for metric in METRICS:
-        bd = clip_bd(curve, fam[ZERO_FAMILY[metric]][clip], metric)
+        bd = clip_bd(curve, zero[ZERO_FAMILY[metric]][clip], metric)
         if bd is None:
             raise CurveRefusal(f"{family} {metric}: overlap under {MIN_OVERLAP} of the span")
         logs[metric] = math.log1p(bd / 100)
-    default = [clip_bd(curve, fam[ZERO_FAMILY["j"]][clip], m) for m in METRICS]
+    default = [clip_bd(curve, zero[ZERO_FAMILY["j"]][clip], m) for m in METRICS]
     if any(bd is None for bd in default):
         raise CurveRefusal(f"{family}: overlap with the default-tune zero under {MIN_OVERLAP}")
     logs["j"] = math.log1p(float(np.mean(default)) / 100)
     return logs
 
 
-def clip_table(fam: dict[str, dict[str, list[dict]]]) -> tuple[list[str], dict, dict]:
+def clip_table(fam: dict[str, dict[str, list[dict]]],
+               zero: dict[str, dict[str, list[dict]]]) -> tuple[list[str], dict, dict]:
     """V14 (BP-3.2): the view's clips, {family: {clip: logs}} for well-formed curves, and
     {family: {clip: why}} for the rest. A clip leaves the view for every family only when a
     zero line's curve is malformed there; any other family's malformed curve gives that
@@ -225,17 +234,18 @@ def clip_table(fam: dict[str, dict[str, list[dict]]]) -> tuple[list[str], dict, 
     view = []
     for clip in clips:
         try:
-            for zero in zeros:
-                clip_logs(fam, zero, clip)
+            for family in zeros:
+                for metric in METRICS:
+                    rd_curve(zero[family].get(clip, []), metric)
             view.append(clip)
-        except CurveRefusal:
+        except (CurveRefusal, IndexError):
             continue
     logs: dict[str, dict[str, dict]] = defaultdict(dict)
     missing: dict[str, dict[str, str]] = defaultdict(dict)
     for family in fam:
         for clip in view:
             try:
-                logs[family][clip] = clip_logs(fam, family, clip)
+                logs[family][clip] = clip_logs(fam, zero, family, clip)
             except CurveRefusal as why:
                 missing[family][clip] = str(why)
     return view, logs, missing
@@ -292,14 +302,22 @@ def front(rows: dict) -> list[str]:
                   key=lambda f: -points[f][0])
 
 
-def report(run: Path) -> dict:
-    jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
-    manifest = json.loads((run / "manifest.json").read_text())
-    init_s = manifest["phase"]["INIT_MS"] / 1000
-    out = {"manifest": manifest, "series": {}}
-    for series, points in load_series(run, jobs).items():
-        fam = curves(points)
-        view, logs, missing = clip_table(fam)
+def report(*runs: Path) -> dict:
+    """The report over one or more runs of the same dataset and mode (a later run may add
+    points, such as the anchor's extra points, BP-3.4); each run is checked on its own."""
+    manifests = [json.loads((run / "manifest.json").read_text()) for run in runs]
+    if len({json.dumps(m["phase"], sort_keys=True) for m in manifests}) != 1:
+        raise ReportRefusal("the runs were made in different phases")
+    init_s = manifests[0]["phase"]["INIT_MS"] / 1000
+    merged: dict[str, dict] = defaultdict(dict)
+    for run in runs:
+        jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+        for series, points in load_series(run, jobs).items():
+            merged[series].update(points)
+    out = {"manifests": manifests, "series": {}}
+    for series, points in merged.items():
+        fam, zero = curves(points)
+        view, logs, missing = clip_table(fam, zero)
         if not view:
             raise ReportRefusal(f"V14: {series}: the zero line has no well-formed curve")
         common = common_clips(view, logs, sorted(fam))
@@ -337,15 +355,15 @@ def report(run: Path) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("run", type=Path)
+    ap.add_argument("runs", type=Path, nargs="+")
     ap.add_argument("--out", type=Path)
     a = ap.parse_args()
     try:
-        result = report(a.run)
+        result = report(*a.runs)
     except ReportRefusal as why:
         print(f"refused: {why}", file=sys.stderr)
         return 1
-    (a.out or a.run / "report.json").write_text(json.dumps(result, indent=1) + "\n")
+    (a.out or a.runs[0] / "report.json").write_text(json.dumps(result, indent=1) + "\n")
     for series, s in result["series"].items():
         print(f"{series}: headline on the common set of {s['common_clips']} clips "
               f"(of {s['view_clips']} in the view); * = front. Secondary: each family's own set")

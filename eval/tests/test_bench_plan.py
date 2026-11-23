@@ -30,7 +30,8 @@ def test_jobs_come_from_the_record_and_respect_the_source_cap():
     clips = [{"name": "c", "width": 640, "height": 360, "fps": "30/1", "source_kbps": 700}]
     jobs = plan.plan(clips, ["x264-medium", "nanocodec-av1@medium"], "cbr", list(plan.HEADLINE_720P30),
                      150, 300)
-    assert {j["kbps"] for j in jobs} == {106, 177, 283}  # 424 kbps is over half the 700 kbps source
+    ladder = [j for j in jobs if not j["anchor_extra"]]
+    assert {j["kbps"] for j in ladder} == {106, 177, 283}  # 424 kbps is over half the 700 kbps source
     assert all(j["argv"][0].startswith("{BIN}/") for j in jobs)
     assert {j["decoder"] for j in jobs} == {"ffmpeg"}  # the standard decoder, ours included
 
@@ -46,7 +47,7 @@ def test_fixed_qp_plans_six_quantizers_and_drop_rows_are_cbr_only():
     jobs = plan.plan(clips, ["x264-medium", "libaom-av1-cpu10", "libvpx-vp9-cpu9+drop",
                              "libaom-av1-cpu10~ssim"], "qp", [], 150, 300)
     by_family = {}
-    for j in jobs:
+    for j in (j for j in jobs if not j["anchor_extra"]):
         by_family.setdefault(j["family"], []).append(j["qp"])
     assert by_family == {"x264-medium": [22, 27, 32, 37, 42, 47],
                          "libaom-av1-cpu10": [28, 34, 40, 46, 52, 59],
@@ -65,3 +66,18 @@ def test_sealed_run_refuses_clips_seen_in_design(tmp_path):
     run = subprocess.run([sys.executable, str(REPO / "tools/bench/plan.py"), "--clips", str(clips),
                           "--out", str(tmp_path / "jobs.json"), "--sealed"], capture_output=True, text=True)
     assert run.returncode != 0 and "refused" in run.stderr + run.stdout
+
+
+def test_the_anchor_codes_one_point_past_each_end():
+    """BP-3.4: x264 medium and its twins add 0.5x the bottom and 2x the top rung; the 2x
+    point is capped at half the source rate, and dropped when the cap is under the top."""
+    roomy = {"name": "r", "width": 1280, "height": 720, "fps": "30/1", "source_kbps": 10_000}
+    tight = {**roomy, "name": "t", "source_kbps": 3_000}   # cap 1500: 2x top (2400) capped
+    under = {**roomy, "name": "u", "source_kbps": 2_400}   # cap 1200: no high point
+    jobs = plan.plan([roomy, tight, under], ["x264-medium~psnr", "svtav1-m12"], "cbr",
+                     list(plan.HEADLINE_720P30), 150, 300)
+    extra = {(j["input"], j["kbps"]) for j in jobs if j["anchor_extra"]}
+    assert extra == {("r", 150), ("r", 2400), ("t", 150), ("t", 1500), ("u", 150)}
+    assert not any(j["anchor_extra"] for j in jobs if j["family"] == "svtav1-m12")
+    qp = plan.plan([roomy], ["x264-medium"], "qp", [], 150, 300)
+    assert sorted(j["qp"] for j in qp if j["anchor_extra"]) == [17, 51]

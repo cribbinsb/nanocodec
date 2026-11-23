@@ -102,3 +102,24 @@ def test_statistics_constants_equal_the_procedure_text():
     assert f"{report.BOOTSTRAP_RESAMPLES:,} resamples" in text
     assert f"{round(report.INTERVAL * 100)} % bootstrap" in text
     assert f"`MIN_POINTS = {report.MIN_POINTS}`" in text
+
+
+def test_the_anchors_extra_points_serve_only_its_bd_curve(tmp_path):
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
+    jobs = json.loads((run / "jobs.json").read_text())
+    encs = (run / "series/c8a/encodes.jsonl").read_text().splitlines()
+    scores = (run / "series/c8a/scores.jsonl").read_text().splitlines()
+    for z in ZEROS:
+        for clip in CLIPS:
+            for kbps in (150, 2400):
+                j, e, s = point(z, clip, kbps, 0.0)
+                j["id"] = e["id"] = s["id"] = j["id"] + "-anchor"
+                e["stream_sha256"] = s["stream_sha256"] = j["id"]
+                j["anchor_extra"] = True
+                jobs.append(j), encs.append(json.dumps(e)), scores.append(json.dumps(s))
+    (run / "jobs.json").write_text(json.dumps(jobs))
+    (run / "series/c8a/encodes.jsonl").write_text("\n".join(encs))
+    (run / "series/c8a/scores.jsonl").write_text("\n".join(scores))
+    rows = report.report(run)["series"]["c8a"]["families"]
+    assert rows["ours"]["bd"]["j"]["mean"] == pytest.approx(-30, abs=0.5)
+    assert rows["x264-medium"]["compliance"]["points"] == len(CLIPS) * len(RUNGS)

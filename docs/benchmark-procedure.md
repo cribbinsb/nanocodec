@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.3, draft 2026-11-23)
+# Benchmark procedure (BP-3.4, draft 2026-11-23)
 
 This is the single normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures and any number quoted
@@ -276,6 +276,19 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
   0.1 VMAF or 0.0005 MS-SSIM.
 - BD only over the overlap, with no extrapolation.
 - **The view's clips:** every clip on which the zero line's three tunes have well-formed curves.
+- **The anchor is extended (BP-3.4, owner, fixed before any score was read).** On every clip,
+  x264 medium and its per-metric twins also code one point past each end of the ladder:
+  - CBR: 0.5x the bottom rung and 2x the top, scaled by the same rule. Where 2x the top is
+    over half the source rate, the anchor codes the cap itself if the cap lies above the top
+    rung's target, and nothing otherwise (the source is too compressed to go higher).
+  - Fixed QP: one CTC step past each end of its QP table (QP 17 and 51, H.264's maximum).
+  - These points serve only the anchor's BD curve. They never count as rungs for any other
+    purpose: not for compliance, speed, or the anchor's own row as a test family.
+  - Why: every other family's curve then lies inside the anchor's quality range, so the
+    overlap rule rarely bites and no extrapolation is needed. The common-set rule below is
+    unchanged, and the report states how many clips it drops.
+  - `tools/bench/plan.py` `anchor_points` plans them (`--anchor-extra-only` adds them to a run
+    planned without them); `report.py` uses them only in the zero curves.
 - **The headline averages every encoder over the same clips (BP-3.3, owner correction, fixed
   before any run was scored).** Every figure is BD against the one baseline, x264 medium,
   averaged over clips, so every family's headline mean is over the **common set**: the view's
