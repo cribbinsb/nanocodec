@@ -201,6 +201,20 @@ def needs_score(encode: dict, done: set[str], rescore: str | None) -> bool:
     return encode["id"] not in done
 
 
+def score_hashes(base: Path) -> dict[str, str]:
+    """{id: stream SHA-256} of the series' valid score records, read without their per-frame
+    metrics (the full records run a driver out of memory)."""
+    path = base / "scores.jsonl"
+    out = {}
+    if path.exists():
+        with open(path) as f:
+            for line in f:
+                if line.strip() and '"refused"' not in line:
+                    rec = json.loads(line[:line.index(', "frame_bytes"')] + "}")
+                    out[rec["id"]] = rec["stream_sha256"]
+    return out
+
+
 def scored(base: Path) -> set[str]:
     """The ids the series already has a valid score for."""
     path = base / "scores.jsonl"
@@ -241,16 +255,14 @@ def prune(run: Path, series: str) -> tuple[int, int]:
         r = json.loads(line) if line.strip() else {}
         if "stream" in r and "canary" not in r:
             encodes[r["id"]] = r
-    good = {r["id"]: r for r in map(json.loads, filter(str.strip, (base / "scores.jsonl")
-                                                       .read_text().splitlines()))
-            if "refused" not in r}
+    good = score_hashes(base)
     files = size = 0
     for job_id, enc in encodes.items():
-        score = good.get(job_id)
+        scored_hash = good.get(job_id)
         path = base / enc["stream"]
-        if jobs.get(job_id, {}).get("mode") != "qp" or not score or not path.exists():
+        if jobs.get(job_id, {}).get("mode") != "qp" or not scored_hash or not path.exists():
             continue
-        if score["stream_sha256"] != enc["stream_sha256"] or enc.get("bytes") is None:
+        if scored_hash != enc["stream_sha256"] or enc.get("bytes") is None:
             continue
         refused = guard(path, owner=PRUNE_OWNER)
         if refused:
