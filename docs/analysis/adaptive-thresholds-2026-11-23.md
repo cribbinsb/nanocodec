@@ -32,7 +32,10 @@ Branch `adaptive-thresholds-overhaul`; scripts and logs in
   per-clip switching. The slow end does not want the decision gates adapted; AV2, VP9 and the
   medium rungs gave nothing the pool resolves.
 - **Landed presets**: AV1 veryfast `adapt.quarter` 0.02 (71e88d783) and H.264 veryfast
-  `adapt.refine` 0.02 (522ed5e23), both judged at the CBR front slopes (front_k e227e9c71).
+  `adapt.refine` 0.02 (522ed5e23), both judged at the CBR front slopes (front_k e227e9c71);
+  carried over (section 5c): AV1 faster quarter target 0.02 (c5442d58a), VP9 faster
+  `adapt.refine` 0.02 (ee61d9e89).
+  AV1 fast failed on L3 (AMBIGUOUS).
 
 ## 1. Critique of the controller as it was (bf6de9198)
 
@@ -405,6 +408,27 @@ speed timed on its own CBR encodes), re-decided from the same screens and charge
 The two AV1 changes were judged each alone against one base; their combination was not
 measured.
 
+## 5c. Carry-over to the other codecs and rungs
+
+**Where each tool acts** (stream identity, crowd 720p, CBR 1500, 20 frames, 90 for refine on
+VP9 / H.264 faster; head fa55faa23): `adapt.quarter` changes nothing where the walk does not run
+(VP9 fast/faster/veryfast, HEVC fast/faster, VVC faster, H.264 fast/faster): there only the
+static parabola step (`decision.subpel_quarter_predict`) changes streams. `adapt.refine` changes
+streams only on the bilinear ranking: VP9 fast, faster, veryfast and H.264 veryfast; it is
+identical on H.264 fast/faster, HEVC, VVC and AV1 (exact ranking).
+
+Stage 1 (`nceval.quick`, draw 2026-11-23, no CPU charged) and stage 3 (`nceval.train`, CPU on
+each arm's own encodes, k = the CBR front slope):
+
+| rung, change | stage 1 L1 / probe (quality) | train dCPU key1; 1/150, 1/300 | L3 J | final check J | outcome |
+|---|---|---|---|---|---|
+| AV1 faster, quarter target 0.005 -> 0.02, predict 1 -> 2 (k 0.4499) | +0.12 % / -0.16 % | -1.24 %; -0.60, -0.58 % | -0.49 % [-0.71, -0.28] | -0.15 % [-0.32, +0.02] | PASS, landed c5442d58a |
+| VP9 faster, `adapt.refine` 0.02 (k 0.3258) | +0.01 % / +0.21 % | -1.34 %; -1.13, +0.06 % | -0.35 % [-0.42, -0.29] | -0.20 % [-0.31, -0.08] | PASS, landed ee61d9e89 |
+| H.264 faster, predict 2 (k 0.2435) | -0.08 % / -0.33 % (earlier draw) | +0.92 %; +0.63, +0.45 % | +0.04 % [-0.15, +0.21] AMBIGUOUS | -0.14 % [-0.36, +0.08] | FAIL |
+| AV1 fast, quarter 0.02 + predict 2 (k 0.2372) | +0.01 % / +0.09 % | -0.45 %; -3.02, -1.39 % | -0.04 % [-0.19, +0.13] AMBIGUOUS | -0.46 % [-0.63, -0.25] | FAIL |
+| VP9 fast, `adapt.refine` 0.02 (k 0.1709) | +0.33 % [+0.15, +0.57] / +0.57 % [+0.21, +1.05] | not trained: would need about -3 % CPU | | | dropped |
+| VP9 veryfast, `adapt.refine` 0.02 | L1 +1.23 % [+0.55, +2.03] KILL (videocall +5.97 %) | | | | killed |
+
 ## 6. Not done, and what did not work
 
 - **The learned predictor** (section 2): not built. Section 3's traces show per-clip values that
@@ -419,6 +443,5 @@ measured.
   the three decision gates cut at the medium rungs (VVC, H.264, AV2 medium); the unmeasured
   parabola step on H.264 veryfast (quality) and on VP9 veryfast (+2 to +3.5 % cycles).
 - **Undecided, not trained** (below what the pool resolves or with a cost not yet shown to pay):
-  `adapt.quarter` on AV2 fast and faster (section 5b), `adapt.refine` on H.264 faster and VP9
-  fast and faster (not screened; ideas ledger), `adapt.refine` 0.02 on VP9 veryfast, `adapt.confidence`
+  `adapt.quarter` on AV2 fast and faster (section 5b), `adapt.refine` 0.02 on VP9 veryfast, `adapt.confidence`
   2 on AV1 faster, HEVC faster and VVC fast, aggression 0.5 on AV1 medium and AV1 slow.
