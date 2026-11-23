@@ -25,7 +25,7 @@ from ..conformance import DECODERS
 from ..dav2d_crop import CODED_MULTIPLE, dav2d_command
 from ..encoders.base import CodingStructure, EncodeJob
 from .conditions import CONDITIONS, POINTS, Condition, CtcEncoder
-from .reference_encoders import HM_CONFIG, VTM_CONFIG, VVENC_CONFIG
+from .reference_encoders import HM_B_CONFIG, HM_CONFIG, VTM_B_CONFIG, VTM_CONFIG, VVENC_CONFIG
 from .sequences import Sequence, by_name
 
 #: Raw sources on the worker (a tmpfs the worker mounts).
@@ -36,12 +36,12 @@ STREAMS = Path("streams")
 #: The CBR extra's buffer, the project's evaluation setting (eval/nceval/cbr.py BUFFER_MS).
 CBR_BUFFER_MS = 1000
 DAV2D_CROP_SCRIPT = "dav2d_crop.py"
-JVET_CONFIG_FILES = (HM_CONFIG, VTM_CONFIG, VVENC_CONFIG)
+JVET_CONFIG_FILES = (HM_CONFIG, VTM_CONFIG, HM_B_CONFIG, VTM_B_CONFIG, VVENC_CONFIG)
 #: Relative CPU per pixel-frame of a job (encode + scoring), a fast encoder = 1:
 #: measured at 270p on our PC (2026-11-14: VMAF ~17 s per 130 frames, HM ~180 s,
 #: VTM and libaom speed 0 ~4 s per frame). Used to start the slowest jobs first
 #: and to balance shards.
-COST = {"vtm-ldp": 41.0, "aom-good-s0-ld": 39.0, "hm-ldp": 10.0, "vvenc-faster-ld": 2.0,
+COST = {"vtm-ldp": 41.0, "vtm-ldb": 41.0, "aom-good-s0-ld": 39.0, "hm-ldp": 10.0, "hm-ldb": 10.0, "vvenc-faster-ld": 2.0,
         "x265-medium": 1.3, "kvazaar-medium": 1.2}
 DEFAULT_COST = 1.0
 

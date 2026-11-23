@@ -32,7 +32,8 @@ from ..encoders.nanocodec import MEDIUM, nanocodec_encoders, nanocodec_with_pres
 from ..encoders.openh264 import BASELINE, Openh264
 from ..plotted import own_rungs
 from . import sequences
-from .reference_encoders import HmLowDelayP, LibaomGoodLowDelay, VtmLowDelayP, VvencLowDelay
+from .reference_encoders import (HmLowDelayB, HmLowDelayP, LibaomGoodLowDelay, VtmLowDelayB,
+                                 VtmLowDelayP, VvencLowDelay)
 
 
 class Scale(str, Enum):
@@ -97,7 +98,9 @@ def _ours() -> list[CtcEncoder]:
 
 STANDARDS = (CtcEncoder(HmLowDelayP(), Group.STANDARDS, Scale.QP),
              CtcEncoder(VtmLowDelayP(), Group.STANDARDS, Scale.QP),
-             CtcEncoder(LibaomGoodLowDelay(), Group.STANDARDS, Scale.Q63))
+             CtcEncoder(LibaomGoodLowDelay(), Group.STANDARDS, Scale.Q63),
+             CtcEncoder(HmLowDelayB(), Group.STANDARDS, Scale.QP),
+             CtcEncoder(VtmLowDelayB(), Group.STANDARDS, Scale.QP))
 PRACTICAL = (CtcEncoder(X264("medium"), Group.PRACTICAL, Scale.QP),
              CtcEncoder(X265("medium"), Group.PRACTICAL, Scale.QP),
              CtcEncoder(Openh264("openh264-baseline", BASELINE), Group.PRACTICAL, Scale.QP),
@@ -154,8 +157,8 @@ class Condition:
 #: running (owner rule: 30 min per run, ExpectedEnd within 40 min), so VTM runs
 #: on A5 only and libaom speed 0 on A4/A5 (~14 min at 360p); A3 keeps HM as its
 #: standards anchor. JVET_E (720p) is against HM alone.
-_SLOW_FOR_LONG = ("vtm-ldp", "aom-good-s0-ld")
-_LIMITED = (("vtm-ldp", ("A5",)), ("aom-good-s0-ld", ("A4", "A5")))
+_SLOW_FOR_LONG = ("vtm-ldp", "vtm-ldb", "aom-good-s0-ld")
+_LIMITED = (("vtm-ldp", ("A5",)), ("vtm-ldb", ("A5",)), ("aom-good-s0-ld", ("A4", "A5")))
 
 AOM_LD = Condition("aom-ld", "AOM CTC v8 low delay, classes A3-A5 (8-bit)", sequences.AOM_LD,
                    130, ALL_ENCODERS, ("aom-good-s0-ld", "hm-ldp", "vtm-ldp", "x264-medium"),
