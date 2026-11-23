@@ -26,6 +26,7 @@ use nc_encoder::trial_pixels::TrialPixels;
 
 use super::VvcBackend;
 use crate::coeff::BitCost;
+use crate::contexts::Contexts;
 use crate::inter_intra::InterIntraSearch;
 use crate::motion::{CuSnapshot, Predictors};
 use crate::quant_group::QuantGroup;
@@ -227,17 +228,15 @@ impl VvcBackend {
         summary
     }
 
-    /// [`Self::coded_cost`] in its distortion and bits.
-    pub(super) fn coded_parts(
+    /// The estimated bits of `items` (CTU markers cost nothing here),
+    /// priced with `contexts`, which they adapt.
+    pub(super) fn estimated_item_bits(
         &self,
-        block: &Block,
-        first: usize,
-        source: &Picture,
-        recon: &Picture,
-    ) -> nc_encoder::NodeTrialParts {
-        let mut contexts = self.contexts.clone();
+        items: &[syntax::Item],
+        contexts: &mut Contexts,
+    ) -> f32 {
         let mut bits = BitCost::default();
-        for item in &self.items[first..] {
+        for item in items {
             match item {
                 &syntax::Item::Split {
                     allowed,
@@ -258,15 +257,28 @@ impl VvcBackend {
                     coding,
                 } => syntax::block(
                     &mut bits,
-                    &mut contexts,
+                    contexts,
                     &self.dsp,
                     (self.inter, self.references.syntax.active, self.tools),
                     neighbours,
                     coding,
                 ),
-                syntax::Item::Ctu { .. } => unreachable!("a trial lies inside one CTU"),
+                syntax::Item::Ctu { .. } => {}
             }
         }
+        bits.0
+    }
+
+    /// [`Self::coded_cost`] in its distortion and bits.
+    pub(super) fn coded_parts(
+        &self,
+        block: &Block,
+        first: usize,
+        source: &Picture,
+        recon: &Picture,
+    ) -> nc_encoder::NodeTrialParts {
+        let mut contexts = self.contexts.clone();
+        let bits = self.estimated_item_bits(&self.items[first..], &mut contexts);
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
             let (x, y, w, h) = plane_rect(plane, block);
             nc_encoder::block_sse_rect(&self.dsp, (source, recon), plane, (x, y, w, h)) as f32
@@ -275,7 +287,7 @@ impl VvcBackend {
         let chroma_weight = lambda / self.quantizers().chroma_lambda(lambda);
         nc_encoder::NodeTrialParts {
             distortion: luma + chroma_weight * (cb + cr),
-            bits: bits.0,
+            bits,
             lambda,
         }
     }

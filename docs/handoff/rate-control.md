@@ -1,5 +1,60 @@
 # Realtime bitrate control
 
+## In-frame rate control, early re-codes and wind-back (recode-cpu, 2026-11-23)
+
+The hard buffer bound (ceiling 1.15, key cap 0.8) re-codes every frame that would pass its room;
+`crates/nc-encoder/src/in_frame_rate.rs` watches the frame superblock by superblock instead. All
+of it is off by default; with it off every preset codes as before (`preset_identity` 387/387
+against f9534e912).
+
+**Re-code census** (release build, AV1/AV2/H.264/HEVC/VP9/VVC at fast and medium, CBR 300/600,
+1/150 and 1/300 shares; the chart's three timing clips plus pool static chad_4_109 and
+otw_homes_00004, drone c004, crowd wildtrack_cam1; 12,000 frames per codec x rung; wall-time share
+of each frame's encode_us on the build box, so a share, not a timing):
+
+| | re-coded frames | share of encode time in extra codings, fast / medium |
+|---|---|---|
+| AV1 | 1.4 / 1.3 % | 4.0 / 5.0 % |
+| AV2 | 1.5 / 1.7 % | 6.4 / 7.2 % |
+| H.264 | 1.5 / 1.9 % | 3.6 / 4.8 % |
+| HEVC | 0.8 / 2.0 % | 1.7 / 6.4 % |
+| VP9 | 1.0 / 1.5 % | 3.5 / 7.6 % |
+| VVC | 1.2 / 1.3 % | 4.2 / 4.5 % |
+
+By class: drone 4-17 %, static 2-11 %, crowd 0-0.4 %, the chart's timing clips 0-1.2 % (the
+chart times fixed QP, which never re-codes). 10-25 % of re-coded frames are coded three times;
+keys carry 0-37 % of the re-code time.
+
+**Mechanism.** Each frame's bits are predicted per superblock (complexity from the analysis:
+motion error on inter frames, spatial detail on keys, blended with the last frame's actual
+shares); `CodecBackend::coded_bits` reports the bits so far after each superblock (exact for AV1's
+range coder and H.264 CABAC/CAVLC, priced for AV1's deferred log and for HEVC's and VVC's
+recorded CUs; AV2 and VP9 do not report yet). Uses:
+
+- `rate.recode_early`: stop a coding that has spent its room (or projects past
+  `rate.recode_early_margin` rooms after `rate.recode_early_share` of it) and re-code at once; the
+  projection sets the step but teaches no model.
+- `rate.in_frame` (+ `rate.in_frame_proactive`): steer the block quantizer; proactive starts the
+  frame evenly coarser where the last frame of its kind predicts it past the aim, then corrects by
+  at most `rate.in_frame_correct_qp`. Only frames predicted within half the aim of their room are
+  steered (AV1 then codes `delta_q`).
+- `rate.in_frame_windback`: undo a superblock that pushed the projection past the threshold
+  (node trial) and code it again at the raised offset. Trials open only once the projection
+  nears the threshold.
+- `rate.in_frame_keys`: keys too.
+
+**The key failure (diagnosed).** With keys watched the first screens lost 2-6 dB on periodic
+keys. Measured on AV1 fast `pool_wildtrack_cam1` 300 kbps: key 0 was byte-identical, yet rate
+control learned it with a block ratio of 3.74: AV1 codes `delta_q` only on frames whose
+`FramePlan::block_qp` is set, the backend still answered that steered offsets were coded, and
+the realised offset fed the key model. The next key was predicted at 297.7 against 169.5 kbit
+and coded 42 qindex coarser. Fixed: steered frames set `block_qp`, and AV1 reports offset 0 where
+it codes none. With the fix and spatial key weights, proactive steering's periodic keys (keys watched) code
+within -0.23..+0.39 dB PSNR-Y of today's on the four clips that lost (8 points, 16 keys).
+
+**Prior work.** Row steering at the re-code room was rejected on 2026-11-14
+(docs/analysis/within-frame-rate-control-2026-11-14.md section 4.2).
+
 ## Key distance (key-share-enc, 2026-11-22)
 
 Owner (2026-11-22): key distance is part of every key cost estimate, screen and decision; at least

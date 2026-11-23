@@ -1153,8 +1153,19 @@ impl CodecBackend for Av1Backend {
         }
     }
 
+    /// A frame without `delta_q_present` or segment quantizers codes every
+    /// block at the frame's qindex: the engine is told so, and budgets and
+    /// learns from what was coded.
     fn block_qp_offset(&mut self, requested: i16) -> i16 {
-        self.segments.assign(requested)
+        if self.delta_q.present() || self.segments.active() {
+            self.segments.assign(requested)
+        } else {
+            0
+        }
+    }
+
+    fn coded_bits(&mut self) -> Option<f64> {
+        Some(self.writer.coded_bits())
     }
     /// `begin_frame` starts from committed state (slot CDFs, CDEF memory,
     /// the previous frame's kind); `commit_frame` advances it.

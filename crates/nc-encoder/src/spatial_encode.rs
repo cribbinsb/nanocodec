@@ -1812,7 +1812,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         let first = self.identity_trial(plan).unwrap_or(plan);
         self.frame_quantizer = first.quantizer;
-        let mut data = self.code_picture(&first, pictures, inter, planner_params);
+        let mut data = self.code_whole_picture(&first, pictures, inter, planner_params);
         let mut codings = 1;
         while let Some(recode) = self.spatial_recode_plan(plan, bit_count(&data), codings) {
             codings += 1;
@@ -1826,7 +1826,7 @@ impl<B: CodecBackend> Encoder<B> {
                 secondary,
                 recon: &mut *recon,
             };
-            data = self.code_picture(&plan, pictures, inter, planner_params);
+            data = self.code_whole_picture(&plan, pictures, inter, planner_params);
         }
         (data, plan)
     }
@@ -1981,7 +1981,7 @@ impl<B: CodecBackend> Encoder<B> {
         bits: u64,
         codings: u32,
     ) -> Option<FramePlan> {
-        if let Some(next) = self.recode_plan(plan, bits, codings) {
+        if let Some(next) = self.recode_plan(plan, (bits, false), codings) {
             if let Some(rc) = self.layer.rate_control.as_mut() {
                 rc.sync_inter_level_after_recode();
             }

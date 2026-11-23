@@ -36,6 +36,7 @@ use crate::filter_outcome::{FilterOutcomeStats, OutcomeRole};
 use crate::fine_floor::{self, FineFloorGate};
 use crate::frame_role::{EffortOverlay, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 use crate::hold::{FrameHold, LastCoded};
+use crate::in_frame_rate::{FrameStart, InFrameRate, Verdict, superblock_weights};
 use crate::inheritance::{Inheritance, Tier};
 use crate::input::write_raw;
 use crate::key_clock::KeyClock;
@@ -280,6 +281,13 @@ pub struct Encoder<B: CodecBackend> {
     /// `(expected bits weight, offset in QP units)` of every block coded with AQ this frame:
     /// the realised offsets rate control normalizes its model with.
     block_offsets: Vec<(f64, f64)>,
+    /// In-frame rate control (`rate.in_frame`, `in_frame_rate.rs`): the
+    /// block offset that steers a frame inside its re-code room.
+    in_frame: Option<InFrameRate>,
+    /// Area of the leaves coded off the frame quantizer by in-frame rate
+    /// control alone, with their offsets in QP units: the realised block
+    /// offset rate control learns from when block AQ is off.
+    in_frame_offsets: Vec<(f64, f64)>,
     /// The hold of still blocks before a scheduled key (`rate.prekey_quiet`),
     /// for flat single-layer streams with block quantizers and the reuse term.
     still: StillPlan,
@@ -358,6 +366,10 @@ pub struct Encoder<B: CodecBackend> {
     motion_shifts: Option<AnalysisParams>,
     /// `debug.recode_identity`: every frame is coded twice (recode test).
     recode_identity: bool,
+    /// How a frame's first coding may stop: halfway under
+    /// `debug.stop_identity` (the test of stopped codings), else by in-frame
+    /// rate control.
+    first_stop: StopRule,
     /// `rate.key_plan_first` with `rate.key_recode_miss`: a key with RD
     /// searches is coded first without them, to learn its size. It holds
     /// the last searched key's size over its plan coding's at the same
@@ -519,12 +531,25 @@ impl<B: CodecBackend> Encoder<B> {
         let debug = DebugParams::from_overrides(&config.params);
         let random = RandomDecisions::from_seed(debug.random_decisions);
         let recode_identity = debug.recode_identity >= 0.5;
+        let first_stop = if debug.stop_identity >= 0.5 && B::RECODE && random.is_none() {
+            StopRule::Halfway
+        } else {
+            StopRule::InFrame
+        };
         let rate_params = RateParams::from_overrides(&config.params);
         let key_search_ratio =
             (rate_params.key_plan_first >= 0.5 && rate_params.key_recode_miss > 0.).then_some(1.);
-        enable_backend_options(&mut backend, random.as_ref(), use_aq);
+        // Steered frames need block QP syntax; random decisions choose
+        // their own offsets, and spatial layers share one buffer that this
+        // per-layer steering does not see.
+        let in_frame = InFrameRate::new(&rate_params)
+            .filter(|control| !control.steers() || B::SUPPORTS_BLOCK_QP)
+            .filter(|_| random.is_none() && spatial.is_none());
+        let steers = in_frame.as_ref().is_some_and(InFrameRate::steers);
+        enable_backend_options(&mut backend, random.as_ref(), use_aq || steers);
         let encoder = Self {
             recode_identity,
+            first_stop,
             key_search_ratio,
             hold: FrameHold::new(&config),
             config,
@@ -552,6 +577,8 @@ impl<B: CodecBackend> Encoder<B> {
             fixed_qp_key_per_ln,
             reuse_frame: None,
             block_offsets: Vec::new(),
+            in_frame,
+            in_frame_offsets: Vec::new(),
             still,
             frame_quantizer: 0,
             force_keyframe: false,
@@ -904,8 +931,25 @@ impl<B: CodecBackend> Encoder<B> {
             quantizer,
             references,
             lambda_scale,
-            block_qp: self.random.is_some() || self.active_aq().is_some(),
+            block_qp: self.random.is_some()
+                || self.active_aq().is_some()
+                || self.in_frame_at_risk(frame_type == FrameType::Key, quantizer),
         }
+    }
+
+    /// Whether in-frame rate control may steer a frame (`key` or inter)
+    /// planned at `quantizer`: its block-QP syntax is then coded
+    /// (`FramePlan::block_qp`), and only then, as AV1 pays a `delta_q`
+    /// symbol per superblock for it.
+    fn in_frame_at_risk(&self, key: bool, quantizer: u32) -> bool {
+        let (Some(control), Some(controller)) =
+            (self.in_frame.as_ref(), self.layer.rate_control.as_ref())
+        else {
+            return false;
+        };
+        let bounds = controller.in_frame_bounds();
+        let step = self.quantizer_steps[quantizer as usize];
+        control.at_risk(key, (bounds.predicted, bounds.room), step)
     }
 
     /// The coded quantizer and [`FramePlan::lambda_scale`] of a planned
@@ -2033,6 +2077,8 @@ impl<B: CodecBackend> Encoder<B> {
             }
         }
         self.block_offsets.clear();
+        self.in_frame_offsets.clear();
+        self.set_in_frame_weights(analysis.map(|a| &a.pre), key);
         let mut plan = self.frame_plan(
             index,
             frame_type,
@@ -2125,11 +2171,21 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             planner_params
         };
-        let mut data = self.code_picture(&first, pictures, inter.as_ref(), &first_params);
+        // A plan-only first coding measures the whole key: never stopped.
+        let first_stop = if plan_first && self.first_stop == StopRule::InFrame {
+            StopRule::Never
+        } else {
+            self.first_stop
+        };
+        let mut coded =
+            self.code_picture(&first, pictures, inter.as_ref(), &first_params, first_stop);
         let mut codings = 1;
         let mut plan_bits = None;
         loop {
-            let bits = bit_count(&data);
+            let (bits, stopped) = match &coded {
+                Ok(data) => (bit_count(data), false),
+                Err(stopped) => (stopped.bits as u64, true),
+            };
             let plan_coding = plan_first && plan_bits.is_none();
             // Rate control judges the plan's coding by the searched coding
             // it stands for.
@@ -2138,7 +2194,7 @@ impl<B: CodecBackend> Encoder<B> {
             } else {
                 bits
             };
-            let recode = self.recode_plan(plan, judged, codings);
+            let recode = self.recode_plan(plan, (judged, stopped), codings);
             let recode = if plan_coding {
                 // The plan's coding only measured the key: code it searched,
                 // at the step rate control asks for, or at the same one.
@@ -2148,13 +2204,20 @@ impl<B: CodecBackend> Encoder<B> {
             } else {
                 recode
             };
-            let Some(recode) = recode else { break };
+            // A stopped coding has no stream to keep: it is always coded
+            // again, at its own plan if rate control would keep it.
+            let recode = match recode {
+                Some(recode) => recode,
+                None if stopped => plan,
+                None => break,
+            };
             codings += 1;
             // The frame would overflow the buffer: code it again,
             // coarser (`RateController::recode_quantizer`).
             plan = recode;
             self.frame_quantizer = plan.quantizer;
             self.block_offsets.clear();
+            self.in_frame_offsets.clear();
             let pictures = FramePictures {
                 source: coded_source,
                 reference,
@@ -2162,12 +2225,21 @@ impl<B: CodecBackend> Encoder<B> {
                 recon: &mut *recon,
             };
             self.begin_second_usage();
-            data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
-            if let Some(plan_bits) = plan_bits.filter(|_| codings == 2) {
+            coded = self.code_picture(
+                &plan,
+                pictures,
+                inter.as_ref(),
+                &planner_params,
+                StopRule::InFrame,
+            );
+            if let (Some(plan_bits), Ok(data)) = (plan_bits.filter(|_| codings == 2), &coded) {
                 let same_step = plan.quantizer == first.quantizer;
-                self.learn_key_search_ratio(plan_bits, bit_count(&data), same_step);
+                self.learn_key_search_ratio(plan_bits, bit_count(data), same_step);
             }
         }
+        let Ok(data) = coded else {
+            unreachable!("a stopped coding is always coded again");
+        };
         self.backend.commit_frame();
         if let Some(labeller) = self.labels.as_mut() {
             labeller.finish_frame();
@@ -2301,6 +2373,12 @@ impl<B: CodecBackend> Encoder<B> {
                 let offsets = self.block_offsets.iter().copied();
                 let realised = controller.effective_block_offset(aq.total_weight(), offsets);
                 controller.set_realised_block_offset(realised);
+            } else if !self.in_frame_offsets.is_empty() {
+                // Steered without block AQ: the offsets are weighted by area.
+                let area = (self.layer.coded_width * self.layer.coded_height) as f64;
+                let offsets = self.in_frame_offsets.iter().copied();
+                let realised = controller.effective_block_offset(area, offsets);
+                controller.set_realised_block_offset(realised);
             }
             if let Some(hold) = self.hold.as_mut() {
                 let budget = controller.inter_frame_budget().max(1.);
@@ -2369,24 +2447,116 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The plan to code the current frame at once more, after `codings`
     /// codings, if any: the real `plan` after an `identity_trial`, or a
-    /// coarser one when rate control finds that its `bits` would overflow
-    /// the buffer (`RateController::recode_quantizer` bounds how often).
+    /// coarser one when rate control finds that its `bits` (`projected` for
+    /// a stopped coding) would overflow the buffer
+    /// (`RateController::recode_quantizer` bounds how often).
     /// Only backends that honour the recode contract are re-coded, and
     /// never under random decisions (whose generator has moved on).
-    fn recode_plan(&mut self, plan: FramePlan, bits: u64, codings: u32) -> Option<FramePlan> {
+    fn recode_plan(
+        &mut self,
+        plan: FramePlan,
+        (bits, projected): (u64, bool),
+        codings: u32,
+    ) -> Option<FramePlan> {
         if !B::RECODE || self.random.is_some() {
             return None;
         }
         if self.recode_identity && codings == 1 {
             return Some(plan);
         }
-        let planned = self.layer.rate_control.as_mut()?.recode_quantizer(bits)?;
+        let controller = self.layer.rate_control.as_mut()?;
+        let planned = if projected {
+            controller.recode_quantizer_projected(bits)
+        } else {
+            controller.recode_quantizer(bits)
+        }?;
         let (quantizer, lambda_scale) = self.coded_quantizer(planned);
         Some(FramePlan {
             quantizer,
             lambda_scale,
             ..plan
         })
+    }
+
+    /// [`Self::code_picture`] of a coding that is never stopped (spatial
+    /// layers, which have no in-frame rate control).
+    fn code_whole_picture(
+        &mut self,
+        plan: &FramePlan,
+        pictures: FramePictures<'_>,
+        inter: Option<&FrameInputs<'_>>,
+        planner_params: &PlannerParams,
+    ) -> Vec<u8> {
+        let Ok(data) = self.code_picture(plan, pictures, inter, planner_params, StopRule::Never)
+        else {
+            unreachable!("a coding that may not stop always finishes");
+        };
+        data
+    }
+
+    /// Give in-frame rate control (`in_frame_rate.rs`) the superblock
+    /// complexities of the frame about to be coded, from its analysis `pre`
+    /// (a `key` reads its spatial detail).
+    fn set_in_frame_weights(&mut self, pre: Option<&PreAnalysis>, key: bool) {
+        let Some(control) = self.in_frame.as_mut() else {
+            return;
+        };
+        let sb_log2 = self.backend.superblock_log2();
+        let side = 1 << sb_log2;
+        let grid = (
+            self.layer.coded_width.div_ceil(side),
+            self.layer.coded_height.div_ceil(side),
+        );
+        control.set_frame_weights(superblock_weights(pre, grid, sb_log2, key));
+    }
+
+    /// Start in-frame rate control (`in_frame_rate.rs`) on a coding of the
+    /// frame at `plan`, whose superblocks have side `1 << sb_log2`; a coding
+    /// that may not be stopped (`may_stop` false) is only steered.
+    fn begin_in_frame(&mut self, plan: &FramePlan, sb_log2: u8, may_stop: bool) {
+        if self.in_frame.is_none() {
+            return;
+        }
+        let Some(bounds) = self
+            .layer
+            .rate_control
+            .as_ref()
+            .map(RateController::in_frame_bounds)
+        else {
+            return;
+        };
+        let Some(start) = self.backend.coded_bits() else {
+            return;
+        };
+        let side = 1 << sb_log2;
+        let superblocks =
+            self.layer.coded_width.div_ceil(side) * self.layer.coded_height.div_ceil(side);
+        let frame = FrameStart {
+            key: plan.frame_type == FrameType::Key,
+            steerable: plan.block_qp,
+            superblocks,
+            predicted: bounds.predicted,
+            room: bounds.room,
+            recodable: bounds.recodable && may_stop && B::RECODE && !self.recode_identity,
+            step: self.quantizer_steps[plan.quantizer as usize],
+            start,
+        };
+        if let Some(control) = self.in_frame.as_mut() {
+            control.begin(&frame);
+        }
+    }
+
+    /// Superblock `unit` (raster order) is coded: in-frame rate control
+    /// reads the bits so far and says what follows (a wind-back only where
+    /// the superblock is `undoable`).
+    fn end_in_frame_superblock(&mut self, unit: usize, undoable: bool) -> Verdict {
+        let Some(control) = self.in_frame.as_mut() else {
+            return Verdict::Continue;
+        };
+        match self.backend.coded_bits() {
+            Some(bits) => control.end_superblock(unit, bits, undoable),
+            None => Verdict::Continue,
+        }
     }
 
     /// Start a coding of the frame at `plan`: everything a coding gathers
@@ -2415,7 +2585,10 @@ impl<B: CodecBackend> Encoder<B> {
     /// Code one picture from `begin_frame` to `end_frame` (the partition
     /// walk, or a picture-owning backend's own pipeline), writing its
     /// reconstruction into `pictures.recon`; returns the unit, not yet
-    /// committed (`CodecBackend::commit_frame`).
+    /// committed (`CodecBackend::commit_frame`), or, when `stop` lets
+    /// in-frame rate control stop it and it finds it past its room part-way
+    /// (`rate.recode_early`), the size to re-code it from, without
+    /// finishing it (`begin_frame` of the next coding starts afresh).
     #[allow(
         clippy::too_many_lines,
         reason = "the frame walk owns per-superblock planning"
@@ -2426,7 +2599,8 @@ impl<B: CodecBackend> Encoder<B> {
         pictures: FramePictures<'_>,
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
-    ) -> Vec<u8> {
+        stop: StopRule,
+    ) -> Result<Vec<u8>, StoppedCoding> {
         let FramePictures {
             source: coded_source,
             reference,
@@ -2436,6 +2610,11 @@ impl<B: CodecBackend> Encoder<B> {
         self.begin_coding(plan);
         let sb_log2 = self.backend.superblock_log2();
         self.begin_label_coding(plan, sb_log2);
+        self.begin_in_frame(plan, sb_log2, stop == StopRule::InFrame);
+        let columns = self.layer.coded_width.div_ceil(1 << sb_log2);
+        let units = columns * self.layer.coded_height.div_ceil(1 << sb_log2);
+        let halfway = (stop == StopRule::Halfway).then_some(units / 2);
+        let mut stopped = None;
         let sb = 1usize << sb_log2;
         let regular_decision = self.frame_decision_params;
         let step = self.sample_step(self.frame_quantizer) as f32;
@@ -2455,7 +2634,7 @@ impl<B: CodecBackend> Encoder<B> {
         // does (H.264 classes every macroblock; copying the decision
         // parameters per superblock cost ~1.5 % there).
         let mut coded_light = false;
-        for y in (0..self.layer.coded_height).step_by(sb) {
+        'rows: for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
                 let sb = Block::square(x, y, sb_log2);
@@ -2553,6 +2732,16 @@ impl<B: CodecBackend> Encoder<B> {
                     }
                     _ => None,
                 };
+                // A superblock in-frame rate control may wind back is coded
+                // inside a node trial it can undo.
+                let undoable = inter.is_some()
+                    && self.rd_split_applies()
+                    && sb.is_inside(self.layer.coded_width, self.layer.coded_height)
+                    && self.in_frame.as_ref().is_some_and(InFrameRate::winds_back);
+                let offsets = (self.block_offsets.len(), self.in_frame_offsets.len());
+                if undoable {
+                    self.backend.begin_node_trial(&sb, recon);
+                }
                 let pictures = FramePictures {
                     source: coded_source,
                     reference,
@@ -2567,15 +2756,60 @@ impl<B: CodecBackend> Encoder<B> {
                     inter,
                     (planner_params, light),
                 );
+                let unit = (y >> sb_log2) * columns + (x >> sb_log2);
+                let mut verdict = self.end_in_frame_superblock(unit, undoable);
+                if verdict == Verdict::WindBack {
+                    // Coded again from where it began, at the raised offset,
+                    // with the same planned partition.
+                    self.backend.undo_node_trial(recon);
+                    self.block_offsets.truncate(offsets.0);
+                    self.in_frame_offsets.truncate(offsets.1);
+                    if let (Some(control), Some(bits)) =
+                        (self.in_frame.as_mut(), self.backend.coded_bits())
+                    {
+                        control.wound_back(bits);
+                    }
+                    let pictures = FramePictures {
+                        source: coded_source,
+                        reference,
+                        secondary,
+                        recon: &mut *recon,
+                    };
+                    self.code_labelled_superblock(
+                        sb,
+                        plan.as_ref(),
+                        pictures,
+                        inter,
+                        (planner_params, light),
+                    );
+                    verdict = self.end_in_frame_superblock(unit, false);
+                }
+                if undoable {
+                    self.backend.end_node_trial();
+                }
+                if halfway == Some(unit) {
+                    stopped = Some(StoppedCoding { bits: 0. });
+                    break 'rows;
+                }
+                if let Verdict::Recode(bits) = verdict {
+                    stopped = Some(StoppedCoding { bits });
+                    break 'rows;
+                }
             }
+        }
+        if let Some(control) = self.in_frame.as_mut() {
+            control.finish();
         }
         if light.is_some() {
             self.frame_decision_params = regular_decision;
             self.backend.use_light_params(false);
         }
         self.frame_light = light;
+        if let Some(stopped) = stopped {
+            return Err(stopped);
+        }
         self.backend.filter_frame(coded_source, recon);
-        self.backend.end_frame()
+        Ok(self.backend.end_frame())
     }
 
     /// Inter superblock `sb`'s partition from the transplant log, when
@@ -3600,11 +3834,16 @@ impl<B: CodecBackend> Encoder<B> {
         // frame quantizer (the others' ratio is 1; the frame's total weight
         // covers them): on a frame where the reuse term refines a few cells,
         // a few leaves.
-        if let Some(aq) = self.active_aq().filter(|_| qp_offset != 0) {
+        if qp_offset != 0 {
             let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
             let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
             let offset = QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2();
-            self.block_offsets.push((aq.block_weight(&node), offset));
+            if let Some(aq) = self.active_aq() {
+                self.block_offsets.push((aq.block_weight(&node), offset));
+            } else if self.in_frame.is_some() {
+                let area = (1usize << (node.log2_width + node.log2_height)) as f64;
+                self.in_frame_offsets.push((area, offset));
+            }
         }
         let decision = BlockDecision {
             mode,
@@ -3703,15 +3942,14 @@ impl<B: CodecBackend> Encoder<B> {
                 )
             });
         let qp_offset = random_qp.unwrap_or_else(|| {
-            let Some(aq) = self.active_aq().map(|aq| aq.offset_qp(node)) else {
-                return 0;
-            };
+            let aq = self.active_aq().map_or(0., |aq| aq.offset_qp(node));
+            let steered = self.in_frame.as_ref().map_or(0., InFrameRate::offset_qp);
             let codec = self.config.codec;
             native_offset(
                 &self.quantizer_steps,
                 (min_quantizer(codec), max_quantizer(codec)),
                 self.frame_quantizer,
-                aq,
+                aq + steered,
             )
         });
         if qp_offset == 0 {
@@ -4742,6 +4980,24 @@ fn source_analyzer(config: &EncoderConfig, slots: usize, detect_repeats: bool) -
     analyzer.set_sampling(analysis.stat_rows(), analysis.downsample());
     analyzer.set_still_config(StillParams::from_overrides(&config.params).still_config());
     Some(analyzer)
+}
+
+/// Whether a coding may stop part-way ([`Encoder::code_picture`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopRule {
+    /// It codes the whole picture.
+    Never,
+    /// In-frame rate control may stop it (`rate.recode_early`).
+    InFrame,
+    /// It stops after half its superblock rows (`debug.stop_identity`).
+    Halfway,
+}
+
+/// A coding in-frame rate control stopped part-way (`rate.recode_early`):
+/// the frame is re-coded as if it had taken `bits`.
+#[derive(Debug, Clone, Copy)]
+struct StoppedCoding {
+    bits: f64,
 }
 
 /// Per-frame inputs to the inter-frame block decision.

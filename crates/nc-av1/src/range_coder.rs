@@ -393,6 +393,9 @@ pub struct SymbolWriter {
     /// The node trials' record of the CDF context's adaptations
     /// (`backend/node_trial.rs`; inactive outside trials).
     journal: CdfJournal,
+    /// [`Self::coded_bits`] of a deferred frame: logged symbols priced so
+    /// far, and their bits.
+    priced: (usize, f64),
 }
 
 /// What coding a symbol does to its CDF.
@@ -420,6 +423,7 @@ impl SymbolWriter {
     pub fn new() -> Self {
         Self {
             coder: RangeEncoder::new(),
+            priced: (0, 0.),
             recording: Recording::default(),
             deferred: false,
             adaptation: Adaptation::Adapt,
@@ -445,6 +449,7 @@ impl SymbolWriter {
     pub fn restart(&mut self, deferred: bool, adapt: bool) {
         self.coder.reset();
         self.recording.clear();
+        self.priced = (0, 0.);
         if deferred && self.recording.intervals.capacity() == 0 {
             self.recording.intervals.reserve(INITIAL_CAPACITY);
         }
@@ -652,6 +657,27 @@ impl SymbolWriter {
             .iter()
             .map(|iv| costs[usize::from(iv.fl - iv.fh)])
             .sum()
+    }
+
+    /// Bits the tile holds so far: the bytes the coder finished and the bits
+    /// pending in it, plus any logged symbols priced ([`Self::bits_since`]):
+    /// a deferred frame logs all of them, a node trial those after it began.
+    /// Each logged symbol is priced once (in-frame rate control reads this
+    /// after every superblock) unless the log was cut back past the last
+    /// reading (a superblock undone), when it is priced afresh. Spans filled
+    /// in later are not in it.
+    pub fn coded_bits(&mut self) -> f64 {
+        let pending = (self.coder.cnt - CNT_START).max(0);
+        let finished = (self.coder.out.len() * 8) as f64 + f64::from(pending);
+        let logged = self.recording.intervals.len();
+        let (from, bits) = if self.priced.0 <= logged {
+            self.priced
+        } else {
+            (0, 0.)
+        };
+        let bits = bits + f64::from(self.bits_since(from));
+        self.priced = (logged, bits);
+        finished + bits
     }
 
     /// Code what a deferred frame logged, flush, and return the tile's

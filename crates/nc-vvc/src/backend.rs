@@ -351,6 +351,9 @@ pub struct VvcBackend {
     dsp: Dsp,
     motion: MotionGrid,
     items: Vec<syntax::Item>,
+    /// In-frame rate control's running estimate of `items`
+    /// (`CodecBackend::coded_bits`), priced once each.
+    item_pricing: Option<ItemPricing>,
     sao: nc_encoder::sao::PictureSao,
     /// The SPS's optional tools (`vvc.alf`).
     tools: headers::Tools,
@@ -1010,6 +1013,28 @@ impl CodecBackend for VvcBackend {
         }
     }
 
+    /// An estimate: the slice is entropy coded only at `end_frame`, so the
+    /// recorded items are priced as the coding will adapt its contexts,
+    /// from where the last reading stopped (afresh when a node trial cut
+    /// them back past it).
+    fn coded_bits(&mut self) -> Option<f64> {
+        let mut pricing = self
+            .item_pricing
+            .take()
+            .filter(|p| p.next <= self.items.len())
+            .unwrap_or_else(|| ItemPricing {
+                next: 0,
+                bits: 0.,
+                contexts: self.contexts.clone(),
+            });
+        let added = self.estimated_item_bits(&self.items[pricing.next..], &mut pricing.contexts);
+        pricing.bits += f64::from(added);
+        pricing.next = self.items.len();
+        let bits = pricing.bits;
+        self.item_pricing = Some(pricing);
+        Some(bits)
+    }
+
     /// The engine's offset where block QP is coded, else the picture's.
     fn block_qp_offset(&mut self, requested: i16) -> i16 {
         if self.block_qp.is_some() {
@@ -1041,13 +1066,7 @@ impl CodecBackend for VvcBackend {
             unit_zero_rd: params.unit_zero_rd,
             unit_zero_rd_max_levels: params.unit_zero_rd_max_levels,
             forward: forward_mode(&params, trellis.is_some() || params.dep_quant >= 0.5),
-            rounding: Rounding {
-                intra: params.intra_rounding.round() as i32,
-                inter: [
-                    params.inter_rounding.round() as i32,
-                    params.chroma_inter_rounding.round() as i32,
-                ],
-            },
+            rounding: Rounding::of(&params),
             chroma_qp: match nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params) {
                 Some(policy) => ChromaQpTable::policy(policy),
                 None => ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32),
@@ -1090,6 +1109,7 @@ impl CodecBackend for VvcBackend {
             planning_scratch: std::cell::RefCell::default(),
             final_screen: final_cost::ScreenedIntra::default(),
             items: Vec::new(),
+            item_pricing: None,
             sao: nc_encoder::sao::PictureSao::default(),
             tools,
             alf: crate::alf::Decision::default(),
@@ -1421,6 +1441,7 @@ impl CodecBackend for VvcBackend {
             plan.quantizer
         };
         self.items.clear();
+        self.item_pricing = None;
         self.sao = nc_encoder::sao::PictureSao::default();
         self.sao_search.pending = None;
         self.alf_search.begin_picture();
@@ -1821,6 +1842,19 @@ struct Rounding {
     intra: i32,
     /// Luma, chroma.
     inter: [i32; 2],
+}
+
+impl Rounding {
+    /// The rounding offsets `params` set.
+    fn of(params: &VvcParams) -> Self {
+        Self {
+            intra: params.intra_rounding.round() as i32,
+            inter: [
+                params.inter_rounding.round() as i32,
+                params.chroma_inter_rounding.round() as i32,
+            ],
+        }
+    }
 }
 
 impl VvcBackend {
@@ -2648,4 +2682,16 @@ impl VvcBackend {
         }
         levels.iter().any(|&v| v != 0).then_some(levels)
     }
+}
+
+/// In-frame rate control's running estimate of a frame's recorded items
+/// (`CodecBackend::coded_bits`).
+#[derive(Debug)]
+struct ItemPricing {
+    /// The first item not yet priced.
+    next: usize,
+    /// Estimated bits of the items before it.
+    bits: f64,
+    /// The contexts as the items before it left them.
+    contexts: Contexts,
 }

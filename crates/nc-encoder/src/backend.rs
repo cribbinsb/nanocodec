@@ -439,6 +439,15 @@ pub trait CodecBackend {
         requested
     }
 
+    /// Bits the current frame's block data has taken so far, exact or
+    /// estimated to within a few bytes (a deferred coder may price its
+    /// logged symbols), read between superblock rows by in-frame rate
+    /// control (`rate.in_frame`). `None`: not reported, and the frame is
+    /// not steered.
+    fn coded_bits(&mut self) -> Option<f64> {
+        None
+    }
+
     /// Create a backend for `config`, rejecting anything the codec (or this
     /// implementation of it) cannot code.
     ///

@@ -60,6 +60,7 @@ mod flip_trees;
 mod frame_role;
 mod held_slots;
 mod hold;
+mod in_frame_rate;
 mod inheritance;
 mod input;
 mod intra_candidates;

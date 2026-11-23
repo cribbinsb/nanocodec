@@ -1510,6 +1510,37 @@ param_group! {
             "rate control: re-codes one frame may spend (rounded): more lands a burst nearer its room, at more codings of it",
         recode_overflow_inter: 0.0, [0.0, 2.0],
             "rate control: the re-code ceiling of inter frames, as a multiple of the buffer (0 = the main re-code ceiling): lower keeps static refinement bursts inside a strict-CBR receiver's buffer, at the refinement they would have bought",
+        /// Off by default (`in_frame_rate.rs`).
+        in_frame: 0.0, [0.0, 1.0],
+            "rate control: steers the block quantizer superblock by superblock while a frame is coded, from its bits so far against a per-row prediction, so a frame that would pass the re-code ceiling lands inside it without a re-code (1 = on; backends with block QP syntax)",
+        in_frame_aim: 0.9, [0.5, 1.0],
+            "in-frame rate control: share of the re-code room the projected frame must stay under: lower steers earlier, re-codes less, at more frames coded coarser",
+        in_frame_max_qp: 12.0, [1.0, 24.0],
+            "in-frame rate control: largest block offset it adds, in QP units: higher absorbs larger bursts without a re-code",
+        in_frame_step_qp: 1.0, [0.25, 12.0],
+            "in-frame rate control: largest change of its offset after one superblock, in QP units: higher reacts faster, at less even quality across the frame",
+        in_frame_exponent: 2.0, [1.0, 4.0],
+            "in-frame rate control: bits-versus-step slope that turns a projected overshoot into QP units: higher steers more gently",
+        in_frame_history: 0.5, [0.0, 1.0],
+            "in-frame rate control: weight of the last frame's actual bits per superblock against the analysis' complexity per superblock in the prediction",
+        in_frame_windback: 0.0, [0.0, 4.0],
+            "in-frame rate control, with `rate.in_frame`: a superblock that takes the projected frame past this multiple of the aim is undone and coded again at the raised offset (0 = never; backends with node trials)",
+        /// Off: a key is a planned loan the key cap sizes near its room. With
+        /// keys watched, the first screens (AV1 fast, nceval.quick
+        /// 2026-11-23) had a 1/300 periodic-key pulse of +0.5..+0.7 dB.
+        in_frame_keys: 0.0, [0.0, 1.0],
+            "in-frame rate control and early re-codes watch key frames too (1 = on): off leaves keys to the whole-frame re-code",
+        in_frame_proactive: 0.0, [0.0, 1.0],
+            "in-frame rate control, with `rate.in_frame`: also predicts the frame's size from the last frame of its kind (bits per complexity per superblock) and starts the whole frame evenly coarser where it would pass the aim, superblocks correcting it by at most `rate.in_frame_correct_qp` (1 = on)",
+        in_frame_correct_qp: 2.0, [0.0, 12.0],
+            "proactive in-frame rate control: how far superblocks may move the frame's starting offset either way, in QP units",
+        /// Off by default (`in_frame_rate.rs`).
+        recode_early: 0.0, [0.0, 1.0],
+            "rate control: stops coding a frame that has spent its re-code room, or projects past `rate.recode_early_margin` rooms, at the end of a superblock and re-codes it whole at once (1 = on; backends that report their bits mid-frame): the re-code's result for less of the discarded coding's time",
+        recode_early_share: 0.25, [0.05, 1.0],
+            "early re-code: predicted share of the frame coded before a projection may stop it: higher waits for surer projections",
+        recode_early_margin: 1.5, [1.0, 4.0],
+            "early re-code: multiple of the room a projection must pass to stop the coding: higher stops only clear overflows",
         aq_max_offset: 8.0, [1.0, 12.0],
             "variance AQ: largest block offset either way, in QP units: higher allows stronger per-block redistribution",
         aq_strength: 0.0, [0.0, 3.0],
@@ -1999,6 +2030,8 @@ param_group! {
             "nonzero: seed for random legal partition/mode/vector/block-QP choices (syntax-coverage stress test; compression is meaningless); 0 = normal decisions",
         recode_identity: 0.0, [0.0, 1.0],
             "1 codes every frame of a backend that supports re-coding twice, first at the other end of the quantizer range, keeping the second (the recode contract's test: the stream must be byte-identical to 0)",
+        stop_identity: 0.0, [0.0, 1.0],
+            "1 stops the first coding of every frame of a backend that supports re-coding halfway (as an early re-code would) and codes it again at the same plan (the stopped coding's contract test: the stream must be byte-identical to 0)",
     }
 }
 

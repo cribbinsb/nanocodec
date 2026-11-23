@@ -430,6 +430,9 @@ pub struct HevcBackend {
     contexts: Contexts,
     /// The slice data recorded so far.
     items: Vec<Item>,
+    /// In-frame rate control's running estimate of `items`
+    /// (`CodecBackend::coded_bits`), priced once each.
+    item_pricing: Option<ItemPricing>,
     /// SAO decision of the current picture (made in `filter_frame`).
     sao: Option<PictureSao>,
     /// Per-CTB SAO types of the last committed SAO search frame, for reuse.
@@ -1381,6 +1384,7 @@ impl CodecBackend for HevcBackend {
             scans: Scans::new(),
             contexts: Contexts::for_slice(SliceKind::Intra, qp),
             items: Vec::new(),
+            item_pricing: None,
             sao: None,
             sao_classes: Vec::new(),
             pending_sao_classes: None,
@@ -1487,6 +1491,28 @@ impl CodecBackend for HevcBackend {
     fn enable_block_qp(&mut self) {
         self.info.block_qp = true;
         self.block_qp = Some(BlockQp::new());
+    }
+
+    /// An estimate: the slice is entropy coded only at `end_frame`, so the
+    /// recorded items are priced as the coding will adapt its contexts,
+    /// from where the last reading stopped (afresh when a node trial cut
+    /// them back past it).
+    fn coded_bits(&mut self) -> Option<f64> {
+        let mut pricing = self
+            .item_pricing
+            .take()
+            .filter(|p| p.next <= self.items.len())
+            .unwrap_or_else(|| ItemPricing {
+                next: 0,
+                bits: 0.,
+                contexts: self.contexts.clone(),
+            });
+        let added = self.estimated_item_bits(&self.items[pricing.next..], &mut pricing.contexts);
+        pricing.bits += f64::from(added);
+        pricing.next = self.items.len();
+        let bits = pricing.bits;
+        self.item_pricing = Some(pricing);
+        Some(bits)
     }
 
     /// Slices then carry explicit reference picture sets keeping the
@@ -1909,6 +1935,7 @@ impl CodecBackend for HevcBackend {
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
         self.items.clear();
+        self.item_pricing = None;
         self.level_store.get_mut().clear();
         self.tu_store.clear();
         self.sao = None;
@@ -3268,6 +3295,18 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
         block_qp: false,
         merge_candidates: params.merge_candidates.round() as usize,
     }
+}
+
+/// In-frame rate control's running estimate of a frame's recorded items
+/// (`CodecBackend::coded_bits`).
+#[derive(Debug)]
+struct ItemPricing {
+    /// The first item not yet priced.
+    next: usize,
+    /// Estimated bits of the items before it.
+    bits: f64,
+    /// The contexts as the items before it left them.
+    contexts: Contexts,
 }
 
 #[cfg(test)]

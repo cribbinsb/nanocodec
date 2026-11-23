@@ -167,14 +167,10 @@ impl BlockAq {
         // Gathered first, then the square roots on their own: that loop
         // vectorises (in one pass it cost ~20 instructions per cell). f32
         // is ample for a weight and halves the passes' memory.
-        self.bit_weight.extend(
-            pre.blocks
-                .cells()
-                .iter()
-                .map(|b| b.sad_prev.map_or(b.sum_sq_dev, u32::from) as f32),
-        );
+        self.bit_weight
+            .extend(pre.blocks.cells().iter().map(cell_activity));
         for weight in &mut self.bit_weight {
-            *weight = 1. + weight.sqrt();
+            *weight = bits_weight(*weight);
         }
         self.total_weight = self.bit_weight.iter().map(|&w| f64::from(w)).sum();
         self.offset.clear();
@@ -448,6 +444,20 @@ fn heuristic_offset_step(max_offset: f32, max_offsets: usize) -> Option<f64> {
     }
     let per_side = max_offsets.saturating_sub(RESERVED_REUSE_OFFSETS) / 2;
     (per_side > 0).then(|| f64::from(max_offset) / per_side as f64)
+}
+
+/// A cell's activity: its motion error against the reference where the
+/// analysis has one, else its sum of squared deviations.
+#[inline]
+pub(crate) fn cell_activity(b: &BlockStats) -> f32 {
+    b.sad_prev.map_or(b.sum_sq_dev, u32::from) as f32
+}
+
+/// The expected-bits weight of a cell of `activity` ([`cell_activity`]):
+/// bits grow about with the residual's magnitude, its square root.
+#[inline]
+pub(crate) fn bits_weight(activity: f32) -> f32 {
+    1. + activity.sqrt()
 }
 
 pub(crate) fn native_offset(steps: &[f64], bounds: (u32, u32), quantizer: u32, offset: f64) -> i16 {

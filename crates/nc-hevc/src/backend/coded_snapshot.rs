@@ -27,6 +27,7 @@ use nc_encoder::trial_pixels::TrialPixels;
 
 use super::{EarlyMergeHint, HevcBackend, Predictors, plane_rect};
 use crate::cabac::BinSink;
+use crate::contexts::Contexts;
 use crate::grid::Cell;
 use crate::quant_group::QuantGroup;
 use crate::rate::BitEstimator;
@@ -200,17 +201,11 @@ impl HevcBackend {
         summary
     }
 
-    /// [`Self::coded_cost`] in its distortion and bits.
-    pub(super) fn coded_parts(
-        &self,
-        block: &Block,
-        first: usize,
-        source: &Picture,
-        recon: &Picture,
-    ) -> nc_encoder::NodeTrialParts {
-        let mut contexts = self.contexts.clone();
+    /// The estimated bits of `items` (CTU markers cost nothing here),
+    /// priced with `contexts`, which they adapt.
+    pub(super) fn estimated_item_bits(&self, items: &[Item], contexts: &mut Contexts) -> f32 {
         let mut bits = 0.0;
-        for item in &self.items[first..] {
+        for item in items {
             match item {
                 Item::Split { node, split } => {
                     if split_flag_present(&self.grid, node) {
@@ -223,7 +218,7 @@ impl HevcBackend {
                 Item::Cu(cu) => {
                     bits += estimate_cu_bits(
                         &self.bin_costs,
-                        &mut contexts,
+                        contexts,
                         &self.grid,
                         (&self.level_store.borrow(), &self.tu_store),
                         TransformSyntax {
@@ -236,9 +231,22 @@ impl HevcBackend {
                         cu,
                     );
                 }
-                Item::Ctu { .. } => unreachable!("a trial lies inside one CTU"),
+                Item::Ctu { .. } => {}
             }
         }
+        bits
+    }
+
+    /// [`Self::coded_cost`] in its distortion and bits.
+    pub(super) fn coded_parts(
+        &self,
+        block: &Block,
+        first: usize,
+        source: &Picture,
+        recon: &Picture,
+    ) -> nc_encoder::NodeTrialParts {
+        let mut contexts = self.contexts.clone();
+        let bits = self.estimated_item_bits(&self.items[first..], &mut contexts);
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
             let rect = plane_rect(plane, block.x, block.y, block.log2_size());
             self.reconstruction_sse(source, recon, plane, rect) as f32

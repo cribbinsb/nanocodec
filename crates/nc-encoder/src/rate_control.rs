@@ -564,6 +564,13 @@ const MAX_BUDGET_CORRECTION: f64 = 2.;
 /// this many frames; a steady repeat (every other frame) reaches its two
 /// intervals per coded frame within about as many.
 const HELD_TIME_FRAMES: f64 = 8.;
+/// The current coding's size bounds ([`RateController::in_frame_bounds`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InFrameBounds {
+    pub predicted: f64,
+    pub room: f64,
+    pub recodable: bool,
+}
 /// Range of the slope a second re-code measures between two codings.
 const RECODE_EXPONENT_RANGE: (f64, f64) = (1., 4.);
 /// When a frame is coded again into the buffer, and how: the ceiling
@@ -2346,6 +2353,26 @@ impl RateController {
         self.stats.plan.predicted_bits = self.last_predicted;
         q
     }
+    /// What in-frame rate control (`in_frame_rate.rs`) watches the current
+    /// coding against: its predicted bits, the room before its re-code
+    /// ceiling (infinite with no ceiling, and for a forced quantizer, which is
+    /// coded as given), and whether a re-code of it would be granted
+    /// ([`Self::recode_quantizer`] on a frame past its room).
+    pub(crate) fn in_frame_bounds(&self) -> InFrameBounds {
+        let room = if self.coding.forced {
+            f64::INFINITY
+        } else {
+            self.strict_room(self.last_key)
+        };
+        InFrameBounds {
+            predicted: self.last_predicted,
+            room,
+            recodable: room.is_finite()
+                && self.current < self.settings.max
+                && self.coding.recodes < self.recode.max,
+        }
+    }
+
     /// With `rate.recode_overflow`, the coarser quantizer to code the
     /// current frame again at when its `bits` would overflow the buffer
     /// drained at the target rate (what a strict-CBR receiver holds), or
@@ -2359,13 +2386,24 @@ impl RateController {
     /// such bursts (`rate.recode_first_exponent`), a later one (rare) the slope
     /// measured between the last two codings. At most `rate.recode_max` per frame.
     pub fn recode_quantizer(&mut self, bits: u64) -> Option<u32> {
-        self.overflow_recode(bits)
+        self.overflow_recode(bits, true)
             .or_else(|| self.key_size_recode(bits))
+    }
+
+    /// [`Self::recode_quantizer`] of a coding stopped part-way, as if it had
+    /// taken the `bits` projected for it (`rate.recode_early`). A projection
+    /// is not an observation, so the models do not learn from it. (With
+    /// learning, AV1 fast `pool_fit_static_meva_bus506_536p` at 194 kbps: its
+    /// first key, stopped on a projection from equal superblock shares, was
+    /// re-coded at 94 kbit against 201, and the next periodic key was coded
+    /// 25 qindex coarser than without early re-codes.)
+    pub(crate) fn recode_quantizer_projected(&mut self, bits: u64) -> Option<u32> {
+        self.overflow_recode(bits, false)
     }
 
     /// The re-code of a frame that would overflow the strict buffer
     /// ([`Self::recode_quantizer`]).
-    fn overflow_recode(&mut self, bits: u64) -> Option<u32> {
+    fn overflow_recode(&mut self, bits: u64, observed: bool) -> Option<u32> {
         let room = self.strict_room(self.last_key);
         let size = bits as f64;
         if self.coding.forced
@@ -2390,7 +2428,9 @@ impl RateController {
         // without it the models saw only the cheap re-codes and kept
         // planning frames that overflow (static_london_bus H.264 150 kbps
         // re-coded every frame from 37 on).
-        self.learn(bits);
+        if observed {
+            self.learn(bits);
+        }
         if self.coding.recodes == 0 {
             self.stats.recoded_frames += 1;
         }

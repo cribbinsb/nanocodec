@@ -2772,6 +2772,14 @@ impl CodecBackend for H264Backend {
         }
     }
 
+    fn coded_bits(&mut self) -> Option<f64> {
+        match (self.cabac.as_ref(), self.cavlc.as_ref()) {
+            (Some(cabac), _) => Some(cabac.coded_bits()),
+            (None, Some(cavlc)) => Some(cavlc.coded_bits()),
+            (None, None) => None,
+        }
+    }
+
     fn superblock_log2(&self) -> u8 {
         MB_LOG2
     }

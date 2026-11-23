@@ -311,6 +311,13 @@ impl CabacEncoder {
         }
     }
 
+    /// Bits of slice data written so far: the finished bytes, the `0xff`
+    /// bytes held for a carry and the code bits waiting in `low`.
+    pub fn coded_bits(&self) -> f64 {
+        let pending = (self.registers.queue + QUEUE_START_OFFSET).max(0);
+        ((self.out.bytes.len() + self.out.outstanding as usize) * 8) as f64 + f64::from(pending)
+    }
+
     /// A [`BitCounter`] pricing bins with the current context states.
     pub fn bit_counter<'a>(&'a self, costs: &'a BinCosts) -> BitCounter<'a> {
         BitCounter::new(&self.contexts, costs)
