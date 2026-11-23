@@ -332,6 +332,54 @@ fn inter_slice_of(params: &nc_encoder::ParamOverrides) -> SliceKind {
     }
 }
 
+/// The per-picture slice type of a stream with B slices (`hevc.b_slice_*`):
+/// P pictures where bi-prediction did not pay in the last B picture.
+#[derive(Debug, Clone, Copy)]
+struct BSchedule {
+    min_share: f32,
+    retry: u32,
+    /// P pictures still to code before the next B picture.
+    p_left: u32,
+}
+
+impl BSchedule {
+    fn new(params: &HevcParams) -> Self {
+        let mut schedule = Self {
+            min_share: 0.0,
+            retry: 0,
+            p_left: 0,
+        };
+        schedule.configure(params);
+        schedule
+    }
+
+    fn configure(&mut self, params: &HevcParams) {
+        self.min_share = params.b_slice_min_share;
+        self.retry = params.b_slice_retry.round() as u32;
+    }
+
+    /// The next inter picture's slice type, for a stream coding `inter`.
+    fn slice(&self, inter: SliceKind) -> SliceKind {
+        if inter == SliceKind::Bi && self.p_left > 0 {
+            SliceKind::Predicted
+        } else {
+            inter
+        }
+    }
+
+    /// An inter picture of a B stream was committed as `slice`, with
+    /// `bi_share` of its inter area bi-predicted.
+    fn coded(&mut self, slice: SliceKind, bi_share: f32) {
+        if slice == SliceKind::Bi {
+            if bi_share < self.min_share {
+                self.p_left = self.retry;
+            }
+        } else {
+            self.p_left = self.p_left.saturating_sub(1);
+        }
+    }
+}
+
 /// List 1's AMVP list of one block and reference index.
 #[derive(Debug, Clone, Copy)]
 struct L1Amvp {
@@ -486,6 +534,8 @@ pub struct HevcBackend {
     /// ([`ReferenceChoice::PrimaryPair`], and [`ReferenceChoice::Compound`]
     /// with a second reference).
     inter_slice: SliceKind,
+    /// When inter pictures fall back to P slices (`hevc.b_slice_*`).
+    b_schedule: BSchedule,
     /// List 1's AMVP list of the block last priced for bi-prediction.
     l1_amvp: Option<L1Amvp>,
     /// List 0's centred 14-bit prediction of a bi-predicted CU (reused).
@@ -865,6 +915,14 @@ nc_encoder::param_group! {
         /// slices override the PPS (`deblocking_filter_override_flag`,
         /// `slice_deblocking_filter_disabled_flag`, §7.3.6.1); key frames
         /// keep it.
+        /// Per-picture slice type under `decision.bi_pair`: a B slice
+        /// whose bi-predicted share falls below this sends the next
+        /// `hevc.b_slice_retry` inter pictures as P slices (no
+        /// `inter_pred_idc` on uni units), then B again.
+        b_slice_min_share: 0.0, [0.0, 1.0],
+            "with decision.bi_pair: a B picture whose bi-predicted inter area share is below this codes the next hevc.b_slice_retry inter pictures as P (0: every inter picture B)",
+        b_slice_retry: 8.0, [1.0, 64.0],
+            "with hevc.b_slice_min_share: P pictures before B slices are tried again",
         deblock_inter: 1.0, [0.0, 1.0],
             "1 deblocks P slices; 0 switches the filter off on them (faster, blockier P frames)",
         lambda_scale: 1.0, [0.25, 4.0],
@@ -1472,6 +1530,7 @@ impl CodecBackend for HevcBackend {
             tu_store: Vec::new(),
             deblocking: SliceDeblocking::Fixed,
             deblock_inter: params.deblock_inter >= 0.5,
+            b_schedule: BSchedule::new(&params),
             random: None,
             final_scratch: final_cost::FinalScratch::default(),
             bin_costs: BinCosts::new(),
@@ -1697,6 +1756,7 @@ impl CodecBackend for HevcBackend {
         // Switching the filter off needs the PPS override flag, which
         // `stream_info` sets when any frame's settings do.
         self.deblock_inter = params.deblock_inter >= 0.5;
+        self.b_schedule.configure(&params);
         self.inter_slice = inter_slice_of(overrides);
     }
 
@@ -2027,7 +2087,7 @@ impl CodecBackend for HevcBackend {
                 self.reference_list = ReferenceDistances::one(1);
             }
             FrameType::Inter => {
-                self.slice = self.inter_slice;
+                self.slice = self.b_schedule.slice(self.inter_slice);
                 self.poc = self.picture_order_count(plan.index);
                 self.reference_list = self.slice_reference_list();
             }
@@ -2322,6 +2382,9 @@ impl CodecBackend for HevcBackend {
         self.sao_outcome.commit();
         if self.slice == SliceKind::Intra && self.idr {
             self.sequence_sets = Some(self.sequence_set_bytes());
+        }
+        if self.inter_slice == SliceKind::Bi && self.slice.is_inter() {
+            self.b_schedule.coded(self.slice, self.grid.bi_share());
         }
         // The picture's motion becomes the collocated motion of the slots
         // it refreshed (the grid is reset for the next picture).

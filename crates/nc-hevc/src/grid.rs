@@ -138,6 +138,23 @@ impl Grid {
         }
     }
 
+    /// The share of the picture's inter area bi-predicted with two distinct
+    /// halves (B slices; a candidate's equal halves predict as one).
+    #[must_use]
+    pub fn bi_share(&self) -> f32 {
+        let inter = self.cells.iter().filter(|c| !c.intra);
+        let (mut bi, mut all) = (0usize, 0usize);
+        for cell in inter {
+            all += 1;
+            bi += usize::from(cell.motion().as_uni().is_none());
+        }
+        if all == 0 {
+            0.0
+        } else {
+            bi as f32 / all as f32
+        }
+    }
+
     /// Forget the previous picture.
     pub fn reset(&mut self) {
         self.cells.fill(Cell::default());
