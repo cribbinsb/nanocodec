@@ -139,6 +139,8 @@ ANCHOR_PRESET_PREFIXES = {"svt": "svtav1-m", "x264": "x264-", "x265": "x265-",
 #:   ssim       libvpx / libaom --tune=ssim instead of their default --tune=psnr
 #:   aq         openh264 with its adaptive quantisation on (its default); NVENC
 #:              with spatial AQ on (-spatial-aq 1; off by default)
+#:   cabac      openh264 at its best real-time setting: CABAC on and high complexity
+#:              (the baseline family is CAVLC at medium complexity)
 #:   allintra   libaom --allintra (its still-image / all-intra usage) at good-quality
 #:              speeds, and `good` for libaom: the strong intra references of the
 #:              key-frame headroom study (docs/analysis/key-frame-rdo-2026-11-21.md)
@@ -154,10 +156,15 @@ ANCHOR_PRESET_PREFIXES = {"svt": "svtav1-m", "x264": "x264-", "x265": "x265-",
 ANCHOR_PROFILES = {"x264": ("lookahead", "threads4", "psnr", "ssim"),
                    "x265": ("lookahead", "threads4", "psnr", "ssim"),
                    "svt": ("hier", "still", "ra"), "vpx": ("webrtc", "good", "ssim"),
-                   "aom": ("webrtc", "ssim", "good", "allintra"), "openh264": ("aq",), "nvenc": ("aq",),
+                   "aom": ("webrtc", "ssim", "good", "allintra"), "openh264": ("aq", "cabac"), "nvenc": ("aq",),
                    "vvenc": ("cfg", "flat", "flat4")}
 WEBRTC_VPX_AOM = ("--aq-mode=3", "--max-q=52", "--min-q=2", "--undershoot-pct=50",
                   "--overshoot-pct=50")
+#: libvpx's / libaom's real-time CBR families code with cyclic-refresh AQ, as WebRTC
+#: runs them (owner, 2026-11-23); until then their CBR points coded with AQ off.
+RT_CYCLIC_AQ = "--aq-mode=3"
+#: A CBR point's label prefix (`Point.label`: cbr600; a fixed-QP point's is qp27).
+CBR_LABEL = "cbr"
 PROFILE_THREADS = "4"
 #: Metric tunes (Family.profile) that replace x264's / x265's psycho-visual defaults.
 METRIC_TUNES = ("psnr", "ssim")
@@ -313,8 +320,9 @@ class Family:
         mode = ["--bitrate", str(kbps)] if kbps else ["--qp", str(qp)]
         return [str(self.tool), "--input", str(clip.yuv), "--output", str(out),
                 "--width", common["w"], "--height", common["h"], "--fps", f"{clip.fps:g}",
-                "--frames", common["n"], "--usage", "camera-realtime", "--complexity", "medium",
-                "--cabac", "0", *mode, "--intra-period", str(intra), "--temporal-layers", str(layers),
+                "--frames", common["n"], "--usage", "camera-realtime",
+                "--complexity", "high" if self.profile == "cabac" else "medium",
+                "--cabac", "1" if self.profile == "cabac" else "0", *mode, "--intra-period", str(intra), "--temporal-layers", str(layers),
                 "--adaptive-quant", "1" if self.profile == "aq" else "0",
                 "--scene-change", "0", "--background-detection", "1",
                 "--denoise", "0", "--ltr", "0", "--frame-skip", "0", "--threads", "1"]
@@ -373,7 +381,8 @@ class Family:
         deadline = "--good" if self.profile == "good" else "--rt"
         codec = ["--codec=vp9", deadline] if self.kind == "vpx" else \
             [AOM_DEADLINES.get(self.profile, "--rt")]
-        profile = WEBRTC_VPX_AOM if self.profile == "webrtc" and kbps else ()
+        profile = WEBRTC_VPX_AOM if self.profile == "webrtc" and kbps else \
+            (RT_CYCLIC_AQ,) if kbps and rt_cyclic_aq(self.kind, self.profile) else ()
         profile += ("--tune=ssim",) if self.profile == "ssim" else ()
         return [str(self.tool), *codec, "--passes=1", "--lag-in-frames=0",
                 "--error-resilient=0", "--threads=1", f"--cpu-used={self.preset}", *mode,
@@ -477,7 +486,7 @@ class Point:
 
     @property
     def label(self) -> str:
-        return f"cbr{self.kbps}" if self.kbps else f"qp{self.qp}"
+        return f"{CBR_LABEL}{self.kbps}" if self.kbps else f"qp{self.qp}"
 
 
 @dataclass
@@ -551,6 +560,8 @@ class Bench:
                 parts.append("x265-tune")
         if not family.info_sei:
             parts.append("no-info-sei")
+        if label.startswith(CBR_LABEL) and rt_cyclic_aq(family.kind, family.profile):
+            parts.append("rt-aq3")  # never the CBR points coded with AQ off
         if self.spatial(family):  # their results carry the base layer too
             parts.append("svc-base")
         if scored:
@@ -1073,6 +1084,12 @@ def preset_anchor(name: str, paths: Paths, cqp: bool = False,
                           compares=compares, preset=name.removeprefix(prefix))
     raise ValueError(f"unknown anchor family {name!r}: expected "
                      f"{', '.join(p + '<preset>' for p in ANCHOR_PRESET_PREFIXES.values())}")
+
+
+def rt_cyclic_aq(kind: str | None, profile: str | None) -> bool:
+    """Whether a libvpx / libaom family's CBR command adds RT_CYCLIC_AQ: the real-time
+    ones (`--rt`), except `webrtc`, whose WEBRTC_VPX_AOM settings carry it already."""
+    return kind in ("vpx", "aom") and profile not in ("webrtc", "good", "allintra")
 
 
 def option_args(options: list[str], joined: bool = False) -> tuple[str, ...]:
