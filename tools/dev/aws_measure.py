@@ -35,7 +35,7 @@ many-core box instead, and leaves the PC only the upload:
      points of those clips (CLOUD_WORK).
   3. One spot box (tools/dev/aws_session.py: the budget cap, the instance fallback
      ladder, a hard lifetime, a root volume sized to the upload). Readiness: the tools
-     run, the builds' version stamps, this machine's ffmpeg (uploaded: another version
+     run, the builds' version stamps, the pinned ffmpeg release (apt; another version
      decodes variable-rate clips differently), DECODE_CHECKS clips decode there exactly
      as here,
      the CPU metrics backend imports. Then the command, unchanged but for its paths,
@@ -77,9 +77,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import PULL_SECONDS, RemoteFailure, fallbacks_after, say  # noqa: E402
 from nceval import fixedqp, levels, levers, pool, retention  # noqa: E402
-from nceval.clipframes import decode_command  # noqa: E402
+from nceval.clipframes import clip_decoder, decode_command, decoder_environment  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
-from nceval.config import find_tool, load_paths  # noqa: E402
+from nceval.config import load_paths  # noqa: E402
 from nceval.metrics import LIBVMAF_CPU_BACKEND, VMAF_V1_MODEL  # noqa: E402
 from nceval.cloud import ON_BOX_ENV, RUN_CAP_MINUTES  # noqa: E402
 from nceval.realuse import MAX_WORKERS_ENV, WORK_SUBDIR, screen_clips  # noqa: E402
@@ -114,15 +114,14 @@ REMOTE_VENV = f"{REMOTE_HOME}/venv"
 #: warm box ("dav1d not found"). Each must run there (`job_setup`).
 BOX_DECODERS = ("ffmpeg-decode", "ldecod", "TAppDecoder", "vvdecapp", "aomdec", "vpxdec",
                 "avmdec", "dav2d", "dav1d")
-#: This machine's ffmpeg on the box (`ffmpeg_links`), and the library directories the box
-#: has itself (glibc).
+#: The clip decoder on the box: the pinned one (nceval.clipframes.clip_decoder, Ubuntu's
+#: ffmpeg 8.0.1, apt-installed there as here) behind wrappers in REMOTE_FFMPEG/bin, which
+#: is first on the box's PATH. Until 2026-11-23 the PC's first ffmpeg went up with its
+#: libraries: conda's 7.1.1, which decodes some encoded clips to other frames
+#: (docs/PROCEDURES.md "Reference decode of encoded clips").
 REMOTE_FFMPEG = f"{REMOTE_HOME}/ffmpeg"
 #: The ffmpeg programs a measurement runs (decodes, XPSNR; packet sizes).
 FFMPEG_TOOLS = ("ffmpeg", "ffprobe")
-SYSTEM_LIBS = ("/lib/", "/lib64/", "/usr/lib/")
-#: Libraries a linked library loads at run time (no ldd entry): conda's SDL2 is
-#: sdl2-compat, which loads SDL3 and makes ffmpeg exit without it (2026-11-21).
-DLOPENED = {"libSDL2-2.0.so.0": ("libSDL3.so.0",)}
 PIP_PACKAGES = ("optuna",)
 CHECKPOINT_MARKER = ".checkpoint"
 #: Defaults: a 192-vCPU spot box (not metal: metal boots in 5-10 min), and the ladder
@@ -622,7 +621,6 @@ def stage(stage_dir: Path, run: Plan) -> None:
             raise SystemExit(f"{source}: missing (tools/anchors/build_anchors.sh); every "
                              f"box carries the anchor decoders")
         links[anchors / "bin" / tool] = source
-    links |= ffmpeg_links(stage_dir / "ffmpeg")
     for arm in run.arms:
         home = stage_dir / Path(arm.remote_dir).relative_to(REMOTE_HOME)
         links[home / "nanocodec"] = arm.binary
@@ -645,34 +643,9 @@ def stage(stage_dir: Path, run: Plan) -> None:
         link.symlink_to(target.resolve())
     wrappers[0].parent.mkdir(parents=True)
     for wrapper in wrappers:
-        wrapper.write_text(f"#!/bin/sh\nLD_LIBRARY_PATH={REMOTE_FFMPEG}/lib exec "
-                           f"{REMOTE_FFMPEG}/libexec/{wrapper.name} \"$@\"\n")
+        pinned = clip_decoder().with_name(wrapper.name)
+        wrapper.write_text(f"#!/bin/sh\nexec {pinned} \"$@\"\n")
         wrapper.chmod(0o755)
-
-
-def ffmpeg_links(home: Path) -> dict[Path, Path]:
-    """This machine's ffmpeg and ffprobe and the shared libraries they bring (all but the system's,
-    which it finds on the box): the pool's clips are decoded by it, and another ffmpeg
-    decodes a variable-rate clip differently (2026-11-21: Ubuntu 26.04's apt ffmpeg gave
-    a different frame 143 of a 29.917 fps clip from a rotated start, so the streams
-    differed). The box runs it through a wrapper that points it at its libraries only."""
-    binaries = {tool: find_tool(tool).resolve() for tool in FFMPEG_TOOLS}
-    links = {home / "libexec" / tool: binary for tool, binary in binaries.items()}
-    objects = list(binaries.values())
-    while objects:
-        listed = subprocess.run(["ldd", str(objects.pop())], capture_output=True, text=True,
-                                check=True).stdout
-        for line in listed.splitlines():
-            name, arrow, rest = line.strip().partition(" => ")
-            library = Path(rest.split(" (")[0]) if arrow else None
-            if library and library.is_absolute() and \
-                    not str(library).startswith(SYSTEM_LIBS) and home / "lib" / name not in links:
-                links[home / "lib" / name] = library
-                for loaded in DLOPENED.get(name, ()):  # loaded at run time, not linked
-                    if (library.parent / loaded).exists():
-                        links[home / "lib" / loaded] = library.parent / loaded
-                        objects.append(library.parent / loaded)
-    return links
 
 
 def archive_tree(archive: Path) -> None:
@@ -735,12 +708,13 @@ def remote_env(layout: Layout = Layout()) -> str:
 
 
 def box_setup() -> list[str]:
-    """A box's own readiness, once: packages, the environment, the point cache's tmpfs,
-    and that this machine's ffmpeg and libvmaf (uploaded) run there."""
+    """A box's own readiness, once: packages (the pinned ffmpeg among them), the
+    environment, the point cache's tmpfs, and that its ffmpeg is this machine's pinned
+    release and libvmaf (uploaded) runs there."""
     return [
         "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq update",
         "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y python3-numpy "
-        "python3-scipy python3-opencv python3-xxhash python3-venv rsync > /dev/null",
+        "python3-scipy python3-opencv python3-xxhash python3-venv rsync ffmpeg > /dev/null",
         # what apt does not package (tune's optuna, imported by nceval.screen), beside apt's
         f"python3 -m venv --system-site-packages {REMOTE_VENV}",
         f"{REMOTE_VENV}/bin/pip install -q {' '.join(PIP_PACKAGES)}",
@@ -804,8 +778,8 @@ def prepare_command(run: Plan) -> str:
 
 
 def ffmpeg_version() -> str:
-    return subprocess.run([str(find_tool("ffmpeg")), "-version"], capture_output=True,
-                          text=True, check=True).stdout.splitlines()[0]
+    return subprocess.run([str(clip_decoder()), "-version"], capture_output=True, text=True,
+                          check=True, env=decoder_environment()).stdout.splitlines()[0]
 
 
 def version_of(binary: Path) -> str:
@@ -834,7 +808,7 @@ def local_decodes(run: Plan) -> dict[str, str]:
     checks = decode_checks(run.clips)
     return {c.name: hashlib.sha256(subprocess.run(
         decode_command(c, min(c.frames, levels.DEFAULT_FRAMES)), capture_output=True,
-        check=True).stdout).hexdigest() for c in checks}
+        check=True, env=decoder_environment()).stdout).hexdigest() for c in checks}
 
 
 def run_command(run: Plan, runs: list[Plan] | None = None) -> str:
