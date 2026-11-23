@@ -1,6 +1,10 @@
 {
  "commit": "98069a8b3efa222f2d6cdd957cf73323485cbf66",
  "date": "2026-11-23",
+ "notes": [
+  "Browser VVC re-run 2026-11-23 10:50 with the runner of d010259d0 (verdict by whole-output MD5; per-picture MD5s cut at the first picture's size do not fit resized or field streams) on the same 98069a8b3 modules: 221/221. The first run's runner failed 7 of them on picture count alone (wasm/wasm.log).",
+  "Browser runs of the other codecs used the runner of 55092b606 (verdict by per-picture MD5 where the counts allow)."
+ ],
  "native": {
   "h264": {
    "passed": 110,
@@ -267,40 +271,24 @@
    "manifest": 226,
    "denominator": "the native suite's 4:2:0 progressive streams of vvc_conformance_v1.json (left out: 5 4:0:0 or interlaced)",
    "pkg": {
-    "passed": 214,
+    "passed": 221,
     "compared": 221,
     "deeper_than_8_bits": [
-     207,
+     214,
      214
     ],
-    "required_failing": 7,
-    "failing": {
-     "BOUNDARY_A_3": "1280 pictures, the reference has 1950",
-     "FIELD_A_4": "10 pictures, the reference has 20",
-     "FIELD_B_2": "1 pictures, the reference has 2",
-     "RPR_A_4": "4 pictures, the reference has 10",
-     "RPR_B_3": "4 pictures, the reference has 2",
-     "RPR_C_3": "4 pictures, the reference has 2",
-     "RPR_D_1": "8 pictures, the reference has 5"
-    }
+    "required_failing": 0,
+    "failing": {}
    },
    "relaxed": {
-    "passed": 214,
+    "passed": 221,
     "compared": 221,
     "deeper_than_8_bits": [
-     207,
+     214,
      214
     ],
-    "required_failing": 7,
-    "failing": {
-     "BOUNDARY_A_3": "1280 pictures, the reference has 1950",
-     "FIELD_A_4": "10 pictures, the reference has 20",
-     "FIELD_B_2": "1 pictures, the reference has 2",
-     "RPR_A_4": "4 pictures, the reference has 10",
-     "RPR_B_3": "4 pictures, the reference has 2",
-     "RPR_C_3": "4 pictures, the reference has 2",
-     "RPR_D_1": "8 pictures, the reference has 5"
-    }
+    "required_failing": 0,
+    "failing": {}
    }
   },
   "av1": {

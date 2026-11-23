@@ -86,6 +86,59 @@ and all 15 triaged crash inputs replayed in the wasm32 build (SIMD128)
 without a trap. As a control, a WASM build from before the HEVC fix traps
 on that crash's input.
 
+### Round 3 (2026-11-23, at 0.6.0: 10-bit and foreign seeds, 64 KiB inputs, eight workers per decoder)
+
+Commit 98069a8b3 (nanocodec 0.6.0 plus later integration work), built
+with the round 1 and 2 settings (AddressSanitizer, debug assertions,
+overflow checks). Every decoder has gained code since round 2: HEVC Main 10,
+AV1 10-bit and film grain, VP9 profile 2, H.264 High 10, the general VVC
+decoder (Main 10, 226 conformance streams) and the general AV2 decoder.
+
+- **Seeds** (`fuzz/build_seeds.py --max-len 65536 --max-frames 3 --headers`):
+  the leading frames of every stream in each codec's conformance manifest that
+  fit in 64 KiB, plus header-only and truncated seeds of every one of them
+  (H.264 190 streams with 9 High 10 / High 10 Intra, HEVC 147 with 11 Main 10,
+  VVC 226 with 217 10-bit, AV1 242 with 66 10-bit and the film-grain vectors,
+  VP9 305 with the profile 2 10- and 12-bit vectors); `web/streams-ref`
+  (openh264, x264, x265, SVT-AV1, aom, libvpx, NVENC); ffmpeg encodes of a
+  synthetic picture at 64x64, 66x34 and 176x144 (x264 8-bit and High 10, x265
+  Main and Main 10, libaom 10-bit with grain synthesis, SVT-AV1 10-bit with
+  film grain, libvpx-vp9 profile 0 and profile 2); and our own encodes of the
+  same pictures at every preset, plain, L1T3 and with a 2-frame key period
+  (54 per codec, 45 for AV2). AV2 has no official or foreign streams here.
+  Seeds: H.264 1,968, HEVC 1,200, VVC 1,812, AV1 2,667, VP9 2,813, AV2 301.
+- **Run**: one 25-minute session per decoder, all six at once, each in its own
+  8-vCPU slot of a 96-vCPU AWS box (`nc-remote`), `-fork=8`; 10 s per input,
+  2 GiB RSS and 2 GiB per allocation per worker, `-max_len=65536`, the codec's
+  dictionary; crashes, OOMs and timeouts recorded and the session continued.
+
+| Decoder | Workers | Worker-hours | Executions | Exec/s per worker | Edges covered | Corpus (inputs) | Findings |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| H.264 | 8 | 3.4 | 388,339 | 32 | 16,020 | 3,113 | none |
+| HEVC | 8 | 3.4 | 243,225 | 20 | 17,574 | 3,468 | none |
+| VVC | 8 | 3.4 | 165,540 | 14 | 42,360 | 3,710 | none |
+| AV1 | 8 | 3.4 | 125,117 | 10 | 38,477 | 4,296 | none |
+| VP9 | 8 | 3.4 | 180,120 | 15 | 13,490 | 3,317 | none (5 timeouts on large declared pictures, below) |
+| AV2 | 8 | 3.4 | 192,916 | 16 | 23,755 | 2,910 | 3 crashes, one cause (open) |
+
+Executions, edges and corpus are libFuzzer's final fork-mode totals. Edge
+counts are not comparable with rounds 1 and 2: the binaries hold much more
+code. In all, round 3 ran about 1.3 million executions in 20 worker-hours.
+
+- **AV2, open**: a CCSO band-only filter with `max_band_log2` 7 (3 bits read,
+  128 bands) overruns the 72-entry `PlaneFilter` offset table
+  (`crates/nc-av2/src/ccso.rs:131`, `MAX_BAND_LOG2` 6), an index-out-of-bounds
+  panic (release builds too) reached through `general::filters::ccso_params`
+  from `Decoder::filter_decoded_planes`. All three crash inputs replay to this
+  panic. Not fixed here: whether 7 is legal AV2 syntax decides between a
+  clean error and a larger table.
+- **VP9 timeouts**: the five inputs replay in 6-26 s each under the sanitizer
+  and finish without error; their key frames declare pictures such as
+  2896x65536 and 4081x53478, so decode time is in proportion to picture area
+  (not a finding under the rule in `fuzz/README.md`). The VP9 decoder accepts
+  such sizes; AV1 bounds them by its level limits (`e0336751`).
+- **WASM**: the round-3 corpora were not replayed in the wasm32 build.
+
 ## Findings and fixes
 
 | Decoder | Class | Cause | Fix |
@@ -106,8 +159,14 @@ are not findings.
 
 - Inputs longer than 64 KiB, so long sequences, large pictures and
   long-GOP reference state are reached only through short prefixes.
-- 10-bit and other profiles the decoders reject early (only the rejection is
-  exercised).
+- 10-bit was seeded only in round 3 (2026-11-23: 25 minutes, eight workers
+  per decoder), from the official 10-bit vectors' leading frames within
+  64 KiB and small foreign encodes; profiles the decoders reject (H.264
+  4:2:2 / 4:4:4, interlaced H.264, VP9 profiles 1 and 3, VVC 4:2:2 / 4:4:4
+  and multilayer) are exercised only up to the rejection.
+- The round-3 corpora in the WASM build (rounds 1 and 2 were replayed there).
+- The VP9 decoder's acceptance of very large declared pictures (round 3) as a
+  memory or time cost.
 - Fuzzing inside the WASM build: the WASM decoders were only replayed on
   the corpora, not fuzzed there; the JavaScript glue and WebCodecs paths
   are not covered. `nc-web`'s own conversion code (RGBA, I420 packing) is

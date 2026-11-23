@@ -4,10 +4,10 @@
  "manifest": "vvc_conformance_v1.json",
  "manifest_streams": 226,
  "compared": 221,
- "passed": 214,
+ "passed": 221,
  "deep_compared": 214,
- "deep_passed": 207,
- "required_failing": 7,
+ "deep_passed": 214,
+ "required_failing": 0,
  "skipped": [
   {
    "name": "10b400_A_2",
@@ -268,7 +268,7 @@
    ],
    "profile": "Main 10",
    "required": true,
-   "problem": "1280 pictures, the reference has 1950"
+   "problem": null
   },
   "BUMP_A_2": {
    "bit_depth": [
@@ -700,7 +700,7 @@
    ],
    "profile": "Main 10",
    "required": true,
-   "problem": "10 pictures, the reference has 20"
+   "problem": null
   },
   "FIELD_B_2": {
    "bit_depth": [
@@ -709,7 +709,7 @@
    ],
    "profile": "Main 10",
    "required": true,
-   "problem": "1 pictures, the reference has 2"
+   "problem": null
   },
   "FILLER_A_1": {
    "bit_depth": [
@@ -1519,7 +1519,7 @@
    ],
    "profile": "Main 10",
    "required": true,
-   "problem": "4 pictures, the reference has 10"
+   "problem": null
   },
   "RPR_B_3": {
    "bit_depth": [
@@ -1528,7 +1528,7 @@
    ],
    "profile": "Main 10",
    "required": true,
-   "problem": "4 pictures, the reference has 2"
+   "problem": null
   },
   "RPR_C_3": {
    "bit_depth": [
@@ -1537,7 +1537,7 @@
    ],
    "profile": "Main 10",
    "required": true,
-   "problem": "4 pictures, the reference has 2"
+   "problem": null
   },
   "RPR_D_1": {
    "bit_depth": [
@@ -1546,7 +1546,7 @@
    ],
    "profile": "Main 10",
    "required": true,
-   "problem": "8 pictures, the reference has 5"
+   "problem": null
   },
   "SAO_A_3": {
    "bit_depth": [

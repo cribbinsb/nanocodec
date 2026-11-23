@@ -114,8 +114,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("results_dir", type=Path)
     parser.add_argument("--commit", required=True, help="the commit whose release build was run")
+    parser.add_argument("--note", action="append", default=[],
+                        help="a fact about the run the result files do not hold (repeatable)")
     args = parser.parse_args()
     summary = {"commit": args.commit, "date": args.results_dir.name.removeprefix("conformance-"),
+               "notes": args.note,
                "native": {stem: native_suite(args.results_dir, stem, *spec)
                           for stem, spec in NATIVE.items() if (args.results_dir / f"{stem}.json").exists()}}
     stem, manifest, reference, denominator = VVC_MAIN8
