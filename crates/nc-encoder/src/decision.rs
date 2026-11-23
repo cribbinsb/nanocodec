@@ -2873,8 +2873,16 @@ impl<'a> Measurer<'a> {
             self.count_positions(4);
             stats
         } else {
-            mvs.map(|mv| self.measure(mv))
+            self.measure_four_fallback(mvs)
         }
+    }
+
+    /// A refresh boundary, sampled whole-pel position or clamped reference
+    /// needs the individual measurement for each vector.
+    #[cold]
+    #[inline(never)]
+    fn measure_four_fallback(&self, mvs: [Mv; 4]) -> [Variance; 4] {
+        mvs.map(|mv| self.measure(mv))
     }
 
     /// The bilinear window `(x, y, fx, fy)` [`Self::measure`] reads in the
@@ -2957,7 +2965,6 @@ impl<'a> Measurer<'a> {
         }
         self.count_positions(1);
         let (w, h) = self.extent();
-        let (dx, dy) = mv.full_pel();
         // Every vector reads a (w + 1) x (h + 1) window: within the padded
         // plane it is measured in place, otherwise from a clamped copy.
         let (x, y, fx, fy) = self.window_of(mv);
@@ -2972,16 +2979,23 @@ impl<'a> Measurer<'a> {
         {
             stats
         } else {
-            let (x0, y0) = (
-                self.block.x as isize + dx as isize,
-                self.block.y as isize + dy as isize,
-            );
-            let gathered = clamped_window(self.plane, x0, y0, w + 1, h + 1);
-            let window =
-                PlaneView::new(&gathered, w + 1, w + 1, h + 1).expect("window covers its samples");
-            self.dsp
-                .prediction_variance(self.size, &window, 0, 0, fx, fy, &self.src)
+            self.measure_clamped(mv, fx, fy)
         }
+    }
+
+    /// Copy the edge samples only when the vector exceeds the padded reference.
+    #[cold]
+    #[inline(never)]
+    fn measure_clamped(&self, mv: Mv, fx: usize, fy: usize) -> Variance {
+        let (w, h) = self.extent();
+        let (dx, dy) = mv.full_pel();
+        let x = self.block.x as isize + dx as isize;
+        let y = self.block.y as isize + dy as isize;
+        let gathered = clamped_window(self.plane, x, y, w + 1, h + 1);
+        let window =
+            PlaneView::new(&gathered, w + 1, w + 1, h + 1).expect("window covers its samples");
+        self.dsp
+            .prediction_variance(self.size, &window, 0, 0, fx, fy, &self.src)
     }
 }
 
