@@ -10,6 +10,8 @@ mod error_map;
 mod options;
 mod pixels;
 mod source;
+#[cfg(test)]
+mod vvc_corpus_tests;
 
 pub use source::SourceFrame;
 

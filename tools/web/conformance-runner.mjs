@@ -13,9 +13,13 @@
 // finish at the end, where the module has them), cropped Y, Cb, Cr: 8-bit
 // streams as bytes (decoded_i420), deeper ones as the native samples in
 // 16-bit little-endian words (decoded_i420_u16), the reference's own format.
-// The browser decoders show pictures in output order, so they must equal the
-// reference's in order: picture by picture where the manifest has per-picture
-// MD5s, else (pictures of changing size) as one whole-output MD5.
+// The browser decoders show pictures in output order, so their output must
+// equal the reference's: the verdict is the whole-output MD5, as for the native
+// runs (tools/ci/conformance.py). The manifest's per-picture MD5s only name the
+// first differing picture: they are the reference output cut at the first
+// picture's size, so they do not split it where pictures change size (VVC RPR_*,
+// BOUNDARY_A_3) or are field pairs shown as frames (FIELD_*), where seven VVC
+// streams equal to the reference failed on the count alone (2026-11-23).
 // 4:0:0 and interlaced streams are left out (the browser shows 4:2:0 frames).
 // --json writes each compared stream's result and the counts.
 // Exit status 0 when every stream matches, or with --must-pass FILE (one name
@@ -95,10 +99,10 @@ function comparable(manifest, only) {
 function mismatch(entry, { md5s, whole, error }) {
   const want = entry.frame_md5?.length ? entry.frame_md5 : null;
   if (error) return `${error} after ${md5s.length}${want ? ` of ${want.length}` : ''} pictures`;
-  if (!want) return whole === entry.md5 ? null : `the ${md5s.length} pictures differ from the reference's output`;
-  if (md5s.length !== want.length) return `${md5s.length} pictures, the reference has ${want.length}`;
-  const first = md5s.findIndex((m, i) => m !== want[i]);
-  return first < 0 ? null : `picture ${first} (output order) differs from the reference`;
+  if (whole === entry.md5) return null;
+  const first = want?.length === md5s.length ? md5s.findIndex((m, i) => m !== want[i]) : -1;
+  return first < 0 ? `the ${md5s.length} pictures differ from the reference's output`
+    : `picture ${first} (output order) differs from the reference`;
 }
 
 async function main() {
