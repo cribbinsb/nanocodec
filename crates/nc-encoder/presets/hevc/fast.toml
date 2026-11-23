@@ -247,3 +247,12 @@ rate.key_cap_buffer_first = 0.8
 # the split selector, non-base merge 4). nceval.train vs 43033f9ee, k 0.2589: L3 J -1.18 % [-1.54, -0.84] n=108,
 # final check 1/150 -1.29 % [-1.93, -0.69], 1/300 -1.49 % [-2.10, -0.88], mean -1.39 % [-1.83, -0.96], no guard;
 # cycles +11.8 / +8.6 % Zen 5, +12.3 / +9.6 % Graviton 3+4 (1/150 / 1/300).
+
+# The quarter-sample stage only after a half-sample move, and where it is skipped the
+# predicted quarter step taken unmeasured, as HEVC faster does (2026-11-23, carried from
+# VP9 veryfast's retune). nceval.train vs 1faf4f741, CBR front k 0.2341, CPU timed on the
+# screens' own encodes (Zen 5 + Graviton 3/4): L3 dCPU -2.63 %, J -0.71 % [-0.89, -0.50]
+# n=108; final check (full ladder) dCPU -2.48 / -2.96 % (1/150 / 1/300), J -0.89 %
+# [-1.07, -0.71] n=64; no guard; first-key pulse at most +0.16 dB.
+decision.subpel_quarter_needs_half_move = 1
+decision.subpel_quarter_predict = 2
