@@ -801,7 +801,7 @@ def chart_data() -> dict:
         view["not_measured"] = not_measured.get(view["id"], {})
         view["measured"] = view_measured(view, timing_builds)
         if view["id"] in CBR_VIEW_IDS:  # the pages link the heading to buffer_note.PAGE
-            view["measured"]["buffer_note"] = {"caption": buffer_note.CAPTION,
+            view["measured"]["buffer_note"] = {"caption": buffer_note.caption(),
                                                "link": buffer_note.HEADING,
                                                "href": buffer_note.PAGE}
     platforms = {name: record.get("platform", "") for name, record in cbr_timing().items()}
@@ -817,6 +817,8 @@ def chart_data() -> dict:
         "example": {"kbps": EXAMPLE_KBPS, "width": EXAMPLE_CLIP.width,
                     "height": EXAMPLE_CLIP.height, "fps": EXAMPLE_CLIP.fps},
         "timing_clips_kbps": plan["clips"], "timing_frames": plan["frames"],
+        # what the published speed records actually timed (the plan above is the next timing's)
+        "timed_on": {k: cbr_timing()["x86"][k] for k in ("clips", "rung_kbps", "frames")},
         "other_tools": other_tool_versions(),
     }
 
@@ -1117,6 +1119,18 @@ COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7
                8: "eight", 9: "nine", 10: "ten"}
 
 
+#: What the headline's BD-J is, in words (nceval.chart.per_clip_j, nceval.jreal).
+BD_J_WORDS = ("BD-J: BD-rate on PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds, the mean of the full "
+              "overlap and its lower-rate half, class-balanced")
+
+
+def machine_name(platform: str) -> str:
+    """A timing record's machine as the headline names it: "AMD EPYC 9R45 (AWS c8a.large)"."""
+    name = platform.split(" (")[0].split(",")[0]
+    rented = re.search(r"AWS [\w.]+", platform)
+    return f"{name} ({rented.group(0)})" if rented else name
+
+
 def fps_range(values: list[float]) -> str:
     return f"{min(values):.0f}–{max(values):.0f}"
 
@@ -1157,18 +1171,33 @@ def readme_block(chart: dict) -> str:
     if faster_refs:
         count = COUNT_WORDS.get(len(faster_refs), str(len(faster_refs)))
         behind.append(f"the speed of {count} reference settings against our newer formats")
+    timed = chart["timed_on"]
+    machines = {p: machine_name(chart["platforms"][p]) for p in ("jetson", "x86")}
+    quality_builds = sorted({fresh_view["measured"]["family_labels"].get(d, "") for d in defaults} - {""})
+    zero_timing = ("; the PSNR-tuned x264 was not timed: these are its default-tuned run's"
+                   if pts[TUNED_ZERO]["timing_is_twin"] else "")
+    rescaled = (" Our x86 times are scaled per clip to an earlier session's x264 `medium` time "
+                "(bd-vs-speed-timing-x86.json)." if "raw_ms_per_frame" in
+                json.dumps(cbr_timing()["x86"]["points"]) else "")
     facts = [
-        f"- **Bits:** in real-time, low-delay CBR (same targets, 1 s buffer, no B-frames or "
-        f"lookahead, one thread), our default (`medium`) presets need {pct([fresh[d]['j'] for d in defaults])} "
-        f"fewer bits for the same quality than x264 {fresh_view['tools']['x264']} "
-        f"`medium --tune zerolatency,psnr` on {fresh_view['clips']} fresh held-out clips "
-        f"({pct([held[d]['j'] for d in defaults])} on all {held_view['clips']}). Our buffer "
-        f"is looser than the references' in these charts: see "
+        f"- **Bits:** {pct([fresh[d]['j'] for d in defaults])} fewer bits for the same score "
+        f"({BD_J_WORDS}) for our `medium` presets than x264 {fresh_view['tools']['x264']} "
+        f"`medium --tune zerolatency,psnr`, on {fresh_view['clips']} fresh held-out clips "
+        f"({pct([held[d]['j'] for d in defaults])} on all {held_view['clips']} held-out clips). "
+        f"Every encoder in its own low-delay CBR: one-second buffer, no B-frames or lookahead, one "
+        f"thread, {chart['frames']} frames with one key frame. Rate ladder "
+        f"{'/'.join(map(str, chart['ladder_kbps']))} kbps at 720p30, scaled down by pixel rate for "
+        f"smaller clips, plus {'/'.join(map(str, chart['low_ladder_kbps']))} kbps (scaled the same "
+        f"way) on clips where a curve does not overlap the zero line's. Quality measured at "
+        f"{names(quality_builds)}. {buffer_note.caption()[:-len(buffer_note.HEADING) - 1]}"
         f"[{buffer_note.HEADING}]({buffer_note.URL}).",
-        f"- **Speed:** {fps_range([fresh[d]['fps']['jetson'] for d in defaults])} fps at 720p on "
-        f"one Jetson Orin Nano core, {fps_range([fresh[d]['fps']['x86'] for d in defaults])} on "
-        f"one AMD EPYC 9R45 (Zen 5) core (that x264: {zero['fps']['jetson']:.0f} and "
-        f"{zero['fps']['x86']:.0f}).",
+        f"- **Speed:** {fps_range([fresh[d]['fps']['jetson'] for d in defaults])} fps for the same "
+        f"presets on one {machines['jetson']} core, {fps_range([fresh[d]['fps']['x86'] for d in defaults])} "
+        f"on one {machines['x86']} core (x264 `medium`: {zero['fps']['jetson']:.0f} and "
+        f"{zero['fps']['x86']:.0f}{zero_timing}). Timed on "
+        f"{COUNT_WORDS.get(len(timed['clips']), len(timed['clips']))} 720p development clips at "
+        f"{timed['rung_kbps']} kbps, {timed['frames']} frames, not on the clips above, at "
+        f"{chart['timing_builds']['x86']}.{rescaled}",
         f"- **Where we are behind:** {' and '.join(behind)} ([details]({CODECS_PAGE})).",
     ]
     return "\n".join([README_BEGIN, *facts, "", f"**{buffer_note.HEADING}.** {buffer_note.statement()}",

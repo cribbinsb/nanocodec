@@ -47,55 +47,65 @@ AI-written; see "What do the benchmarks show" below for what it does and does no
 
 ## What the benchmarks show, and what they do not
 
-**What is compared?** Each encoder in its own real-time, low-delay rate control at the same bitrate targets on one
-CPU thread, against x264 `medium --tune zerolatency,psnr` as the zero line: 720p, 150 frames per clip with one key frame, 150–1200 kbps (plus 40 and 75 kbps on four clips, for
-every encoder), 1 s buffer. Reference encoders and versions: x264 0.165, x265 4.2, SVT-AV1 v4.3.0, libaom v3.15.3,
+**What is compared?** Each encoder in its own low-delay rate control at the same bitrate targets on one CPU
+thread, against x264 `medium --tune zerolatency,psnr` as the zero line: 150 frames per clip with one key frame, a
+1 s buffer, and a ladder of 150, 300, 600 and 1200 kbps at 720p30, scaled down by pixel rate for smaller clips
+(most held-out clips are below 720p), plus 40 and 75 kbps (scaled the same way) for every encoder on any clip
+where some curve does not overlap the zero line's. The exact clip counts, ladder and builds of each chart are
+stated with it on the [results pages](https://cribbinsb.github.io/nanocodec/results/). Reference encoders and versions: x264 0.165, x265 4.2, SVT-AV1 v4.3.0, libaom v3.15.3,
 libvpx v1.16.0, openh264 v2.7.0, NVENC (RTX 5090). Command lines: [bd-vs-speed.md](results/bd-vs-speed.md#method)
 and [tools/anchors/README.md](../tools/anchors/README.md).
 
 **Is the comparison fair to them?** It is one configuration: the one our use case needs (no B-frames, no
 lookahead, one thread, CBR with a 1 s buffer). Those projects are general-purpose and are usually run with more
-threads, lookahead or B-frames, where they will do better. Within that configuration we made three choices:
+threads, lookahead or B-frames, where they will do better. Two settings are known to cost references bits: openh264
+runs Constrained Baseline with CAVLC, and with CABAC on it needed about 17 % fewer bits on five 720p development
+clips; libvpx and libaom run without cyclic-refresh AQ (`--aq-mode=3`), which moved libvpx by about −7 % and
+libaom by −2 to −4 % on average on the same five clips, with mixed signs by clip (one run each,
+[audit, finding 3](analysis/results-audit-2026-11-23.md#3-reference-settings)). Ours is a PGO + LTO build; the
+references are stock release builds. Within that configuration we made three choices:
 
 - **The zero line is x264 `medium` set up as a careful live sender for these metrics:** `--tune
   zerolatency,psnr` (psychovisual optimisation and adaptive quantisation off), no B-frames, no lookahead, ABR with
   the same 1 s VBV our encoders get. x264's default tuning favours how the picture looks, which PSNR, VMAF and
-  MS-SSIM cannot judge (we ran no subjective test), so against the metrics we report it needs 10.3% more bits than
-  the PSNR tune on the fresh held-out clips; it stays in the table as a row. Our presets are tuned on exactly this
+  MS-SSIM cannot judge (we ran no subjective test), so against the metrics we report it needed 10.3% more bits than
+  the PSNR tune on the fresh held-out clips (2026-11-13 builds); it stays in the table as a row. Our presets are tuned on exactly this
   metric mix.
 - **Every other reference at its own metric-oriented setting:** x264 and x265 also at `--tune psnr` / `--tune
   ssim` where that is distinguishably better for them; SVT-AV1 `--rtc`, libaom and libvpx realtime already run
   their PSNR tunes; openh264 and NVENC run with adaptive quantisation off (turning it on did not help them).
-- **Rate control is part of what is compared.** Every encoder runs its own real-time CBR, so a margin mixes coding
-  efficiency with how much each rate control costs. Measured separately on the development clips for our AV1
-  Default: at fixed QP against fixed QP it needs 33.9% fewer bits than PSNR-tuned x264 `medium` (38.3% in CBR
+- **Rate control is part of what is compared.** Every encoder runs its own low-delay CBR, so a margin mixes coding
+  efficiency with how much each rate control costs. Measured separately on 2026-11-14 on the development clips
+  (preset names of that date) for our AV1 Default: at fixed QP against fixed QP it needs 33.9% fewer bits than PSNR-tuned x264 `medium` (38.3% in CBR
   against CBR); CBR costs our encoders 10.7–21.5% against their own fixed QP, x264 `--tune psnr` 48.6% and
   default-tuned x264 70.5% ([rc-cost-2026-11-14.csv](results/rc-cost-2026-11-14.csv)). Our H.264 Default is level
   with x264 `medium` at fixed QP (+0.4% / +2.6% against `--tune psnr`): its whole CBR margin is rate control, and
   our H.264 Fastest needs about 30% more bits than x264 `medium` at fixed QP.
 
-On the 135 fresh held-out clips against that anchor (commit 8b492382): AV1 Default −38.5%, HEVC −40.2%, VVC
-−44.7%, H.264 Default −19.0%, H.264 Fast −11.1%, H.264 Faster −3.2% (+0.0% on all held-out clips: not ahead), and
-our H.264 Fastest needs more bits (+4.7%; +9.2% on all) ([table](https://cribbinsb.github.io/nanocodec/results/codecs.html)). We would welcome
-better settings for any reference within the same constraints.
+The current figures for every preset against that anchor, with their clip counts and builds, are in the
+README's [headline](../README.md#headline-results) and the [per-codec table](https://cribbinsb.github.io/nanocodec/results/codecs.html).
+We would welcome better settings for any reference within the same constraints.
 
 **Why a composite metric ("BD-J")?** We tune on it, so we report it, but every table also gives the plain
 BD-PSNR-YUV and BD-VMAF numbers ([full table](results/bd-vs-speed.md), [per metric](results/README.md#per-metric)).
 BD-J is the mean of the BD-rates on PSNR-YUV (Y:U:V weighted 6:1:1, each plane's per-frame PSNR capped at 60 dB,
 libvmaf's 8-bit cap; 100 dB in charts published before 2026-11-20), VMAF and MS-SSIM, averaged over content classes
 and over the full and lower-rate halves of each curve (`eval/nceval/jreal.py`). VMAF is Netflix's model
-`vmaf_v1.0.16` (the "v1" model of libvmaf 3), computed by libvmaf 3.2.1 or by VMAFx, a GPU implementation with
-our patches. Does the GPU fork change the scores? An independent cross-check of 200 held-out points (stock libvmaf 3.2.1 on CPU with `vmaf_v1.0.16_3d0h.json`, plus our MS-SSIM, against the GPU path on the same streams) found PSNR-YUV within 7e-15 dB, VMAF identical, MS-SSIM within 3.9e-6 and identical packet sizes. One caveat: the GPU scorer was not run-to-run reproducible on 8 of 144 chart points (sequence VMAF moved by up to 0.037, single frames by up to 5.5, on bit-identical pictures), so scores are reproducible to about 0.04 VMAF at sequence level; this is a known, open scorer issue. MS-SSIM is scored on every frame
+`vmaf_v1.0.16` (the "v1" model of libvmaf 3), computed by libvmaf 3.2.1 or (the default for charts) by VMAFx, a GPU implementation with
+our patches, at each clip's own size: most held-out clips are below 720p, so these VMAF values are not
+comparable with figures from the 1080p VMAF protocol. Does the GPU fork change the scores? An independent cross-check of 200 held-out points (stock libvmaf 3.2.1 on CPU with `vmaf_v1.0.16_3d0h.json`, plus our MS-SSIM, against the GPU path on the same streams) found PSNR-YUV within 7e-15 dB, VMAF identical, MS-SSIM within 3.9e-6 and identical packet sizes. One caveat: the GPU scorer was not run-to-run reproducible on 8 of 144 chart points (sequence VMAF moved by up to 0.037, single frames by up to 5.5, on bit-identical pictures), so scores are reproducible to about 0.04 VMAF at sequence level; this is a known, open scorer issue. MS-SSIM is scored on every frame
 by our reimplementation of libvmaf's float MS-SSIM (agreeing to about 1e-6).
 
 **Are your streams actually decoded, or do you score your own reconstruction?** Our points are scored on our
-encoder's reconstruction; the references' on their standard-decoded output. That is valid only if the
+encoder's reconstruction, and their PSNR is computed by our encoder; the references' points on their
+standard-decoded output, measured by the harness. That is valid only if the
 reconstruction equals what a standard decoder outputs. We check that before a build's numbers are published, on
 short streams of every shipped preset of every codec, decoded by two standard decoders per codec and by ours,
 compared frame by frame. An independent check also re-encoded 144 chart points (every codec's Default, all 11
-clips) and passed them through both standard decoders and ours: all bit-exact with the scored reconstruction. On
-the 209 held-out clips every point of ours was scored from a standard decoder's output, checked equal to the
-reconstruction frame by frame.
+clips) and passed them through both standard decoders and ours: all bit-exact with the scored reconstruction. In the
+independent run of 2026-11-13 (an earlier build) every point of ours on the 209 held-out clips was scored from a
+standard decoder's output, checked equal to the reconstruction frame by frame; the charts published since then
+are scored on the reconstruction.
 
 **Only 150 frames with one key frame?** Yes (5 s at 30 fps), and our presets were tuned on such windows. It
 favours us: in 5 s our first key frame takes 8–10% of the bits and our streams end 5–6% over target (the key
@@ -110,11 +120,15 @@ under half their speed. Against x264 `medium --tune psnr` at 600 frames our Defa
 capped at half its source's bitrate, because many sources are already compressed and coding above that measures
 the source's artefacts. Our savings are largest at these low rates: on the 10–11 held-out clips with room for
 2,400 and 4,000 kbps (720p30), BD-J over 600 kbps–4 Mbps was about half the chart-rate figure (AV1 −24.8% vs
-−47.2%, H.264 −9.3% vs −29.0%), and the references' gaps shrank too. Read every headline number as "at
-150–1200 kbps, 720p30".
+−47.2%, H.264 −9.3% vs −29.0%), and the references' gaps shrank too. Read every headline number as "at the
+150–1200 kbps ladder at 720p30, scaled down for smaller pictures (down to about 30 kbps, and lower where the 40
+and 75 kbps rungs are added)".
 
-**Which clips?** The headline chart uses 138 held-out clips from camera sources no clip set of ours had ever used
-(137 scored), with the 209-clip set (the fresh clips plus 71 clips of an earlier check) beside it. The
+**Which clips?** The headline chart uses the 138 fresh held-out clips (a fixed, seeded draw of clips no clip set
+of ours had used; most come from the same public datasets as the development clips), with the 209-clip held-out
+set (the fresh clips plus 71 clips of an earlier check) beside it; the README states how many of each were
+scored. The fresh set has been re-measured at seven or more builds since 2026-11-13, with its numbers seen by
+the people and agents choosing what to work on next. The
 [development chart](results/development-chart.md) uses the 11 natural camera clips we tune beside (our VAL
 set); they were used to confirm which candidate changes were kept, so they are not independent of the tuning, and
 they give most of our presets more favourable numbers. Many
@@ -122,19 +136,24 @@ sources are not redistributable, so the clips themselves cannot be published; th
 `eval/clipset/`.
 
 **Did you overfit?** Our presets were found by automated search on clips that include the development chart's,
-so the headline chart is now measured on 138 clips from sources no clip set of ours had ever used (150 frames, one
-key frame, commit 8b492382). BD-J vs x264 `medium`, held-out (137 fresh) vs development (11 clips): our AV1
+so the headline chart is measured on held-out clips (above). At commit 8b492382 (2026-11-13, preset names of that
+date; 150 frames, one key frame), BD-J vs the default-tuned x264 `medium`, held-out (137 fresh) vs development
+(11 clips): our AV1
 Default −45.3% vs −50.7%, HEVC −47.0% vs −49.6%, VVC −51.1% vs −54.4%, H.264 −28.7% vs −24.0%; the references
 moved more (SVT-AV1 M12 `--rtc` −29.1% vs −34.9%, x265 `medium` −30.3% vs −40.7%). So the size of a saving depends
 on the clips, our position among the encoders tested held, and our H.264 does better on the held-out clips. The
 independent report (an earlier build) gives 95% bootstrap intervals, about ±2 points for these figures. The full
 table is on the [results pages](https://cribbinsb.github.io/nanocodec/results/).
 
-**Speed: how measured?** Encode CPU time per frame, one thread, at a fixed quantizer that lands each encoder near
-600 kbps on three clips; not timed in CBR mode. In CBR our encoders take a median about 2% more CPU (0–7% by
-preset, three clips at 600 kbps, x86); the references' CBR cost was not measured. Jetson Orin Nano: one
-Cortex-A78AE core, clock locked. PC: one Ryzen 9 5950X core on a shared, loaded machine, each run normalised by
-x264 `medium` runs in the same round; read PC differences of a few percent as noise.
+**Speed: how measured?** In the published 0.6.0 charts: encode CPU time per frame, one thread, at a fixed
+quantizer that lands each encoder near 600 kbps, on three 720p development clips (`lowlight_city_night`,
+`crowd_mot17_09`, `bodycam_bc1`), 150 frames; not in CBR mode and not on the clips the quality is measured on
+(re-timing the CBR encodes on each chart's own clips is in progress). In CBR our encoders took a median about 2%
+more CPU (0–7% by preset, the same three clips, x86); the references' CBR cost was not measured. Jetson Orin Nano:
+one Cortex-A78AE core, clock locked at 1.728 GHz. x86: one core of a rented AMD EPYC 9R45 (AWS c8a.large); our
+times there are scaled per clip to an earlier session's x264 `medium` time, and the references keep their own
+earlier sessions' times, so points of different sessions share one axis. The metric-tuned references carry the
+time of their default-tuned runs.
 
 ## Rate control
 
@@ -150,8 +169,9 @@ the target line is repaid too. Measured limits on long single-key clips: single 
 refinement burst on a static scene, can reach about 2× the target; 5–10 s windows on static scenes +8% to +20%;
 windows of 30 s at most about 1% over, and whole streams at or under the target. Motion content stays within a few percent
 over any 5 s window. Strict buffer settings (`rate.recode_overflow=1 rate.key_cap_buffer=1`) keep every frame,
-keys included, inside a one-buffer receiver, at a quality cost on static scenes. The references run
-with a strict 1 s VBV.
+keys included, inside a one-buffer receiver, at a quality cost on static scenes. x264 and x265 run with a
+hard 1 s VBV whose maximum rate is the target; SVT-AV1, libaom and libvpx with their real-time CBR and a 1 s
+buffer; openh264 has no buffer setting. Our encoder's default peak rate is twice the target.
 
 An independent audit of the chart's points (42 per encoder, 150 frames), **at the builds the charts were measured
 on, before that change** (the key loan was then repaid over 10 s and the long-run rate was not held under the
@@ -166,9 +186,11 @@ target), found:
   `rate.key_repay_seconds=1`) no point of ours exceeds the bucket, and our Defaults need 4.7–6.9% more bits at
   equal quality: BD-J against x264 moves about 2 points (AV1 −50.9% → −49.0%, H.264 −23.0% → −20.7%).
 
-Every encoder's actual bytes, the loan included, are what the BD axis uses. Our looser "rate valid" flag in the
-tables (bucket peak at most 1.5× the buffer; average at most 10% plus the buffer's share of the window over target)
-is applied to every encoder alike.
+Every encoder's actual bytes, the loan included, are what the BD axis uses. The "rate-invalid" count in the
+tables (bucket peak above 1.5× the buffer, or an average more than 10% plus the buffer's share of the window over
+target) is looser than one buffer, and for our points only the outstanding key loan is deducted first, so it
+flags few of ours; the share of each encoder's points over one buffer is on the
+[buffer page](https://cribbinsb.github.io/nanocodec/results/buffer.html).
 
 **Do you skip frames?** Our encoder does not code an input frame that would not change the picture (exact or
 near-exact repeats, typical of recompressed or frame-doubled sources). Such "held" frames cost no bits and no

@@ -1,5 +1,5 @@
 {
- "buffer_note": "Every encoder in the CBR charts is asked for a 1 s buffer at the target rate; openh264 has no buffer setting. Measured at each stream's own achieved rate (the rate it is plotted at), on the 209 held-out clips of the 0.6.0 charts nanocodec passes one buffer on 25-38 % of points, the other references on 2-12 % and openh264 on 42 %. From 0.6.1 nanocodec re-codes any frame that would leave more than 1.15 buffers queued, and --strict-buffer holds it to exactly one buffer. The CBR charts will be re-measured on 0.6.1; the Fixed QP charts have no rate control and are not affected. Against 0.6.0's buffer, on the medium presets, the 1.15-buffer default costs +0.49 to +0.99 % over 150 frames and -0.04 to +2.24 % over 600 frames in BD-J (bits at equal quality), and strict mode +1.23 to +1.92 % over 150 frames and +1.59 to +2.72 % over 600 frames (one run per arm, no confidence interval; medium presets only).",
+ "buffer_note": "Every encoder in the CBR charts is asked for a 1 s buffer at the target rate; openh264 has no buffer setting. Measured at each stream's own achieved rate (the rate it is plotted at), on the 209 held-out clips of the 0.6.0 charts nanocodec exceeds one buffer on 25-38 % of points, the other references on 2-12 % and openh264 on 42 %. From 0.6.1 nanocodec re-codes any frame that would leave more than 1.15 buffers queued, and --strict-buffer holds it to exactly one buffer. The CBR charts will be re-measured on 0.6.1; the Fixed QP charts have no rate control and are not affected. Against 0.6.0's buffer, on the medium presets, the 1.15-buffer default costs +0.49 to +0.99 % over 150 frames and -0.04 to +2.24 % over 600 frames in BD-J (bits at equal quality), and strict mode +1.23 to +1.92 % over 150 frames and +1.59 to +2.72 % over 600 frames (one run per arm, no confidence interval; medium presets only).",
  "clipsets": {
   "fresh": "Held-out, fresh: videos none of our tuning used",
   "heldout": "Held-out, all: the fresh clips plus an earlier held-out check",
@@ -2539,7 +2539,7 @@
     "dated": "",
     "caption": "Quality: ours measured at development build 4fc9a1de (crate version 0.5.0) for 35 presets (2 of them coded by it byte-identically to the build that first coded and scored them, 20d31869, c9cff89f: streams checked by hash). Speed: ours timed at release 0.6.0, PGO build (207745d7) on Jetson, x86 (Zen 5), server Arm (Graviton4); release 0.5.0 (20d31869); release 0.6.0, PGO build (207745d7) for 16 on x86 without AVX-512 (Zen 3).",
     "buffer_note": {
-     "caption": "In these 0.6.0 charts nanocodec's buffer is looser than the references': see Rate control and the buffer.",
+     "caption": "At each stream's own rate, 25-38 % of nanocodec's points in these CBR charts exceed one buffer, against 2-12 % of the buffer-bounded references' (209 held-out clips): see Rate control and the buffer.",
      "link": "Rate control and the buffer",
      "href": "buffer.html"
     }
@@ -4027,7 +4027,7 @@
     "dated": "",
     "caption": "Quality: ours measured at development build 4fc9a1de (crate version 0.5.0) for 35 presets (2 of them coded by it byte-identically to the build that first coded and scored them, 20d31869, c9cff89f: streams checked by hash). Speed: ours timed at release 0.6.0, PGO build (207745d7) on Jetson, x86 (Zen 5), server Arm (Graviton4); release 0.5.0 (20d31869); release 0.6.0, PGO build (207745d7) for 16 on x86 without AVX-512 (Zen 3).",
     "buffer_note": {
-     "caption": "In these 0.6.0 charts nanocodec's buffer is looser than the references': see Rate control and the buffer.",
+     "caption": "At each stream's own rate, 25-38 % of nanocodec's points in these CBR charts exceed one buffer, against 2-12 % of the buffer-bounded references' (209 held-out clips): see Rate control and the buffer.",
      "link": "Rate control and the buffer",
      "href": "buffer.html"
     }
@@ -5457,7 +5457,7 @@
     "dated": "Release 0.6.0's points were measured 2026-11-21.",
     "caption": "Quality: ours measured at release 0.6.0, PGO build (207745d7) for 35 presets (35 of them coded by it byte-identically to the build that first coded and scored them, 20d31869, 4fc9a1de, c9cff89f: streams checked by hash). Speed: ours timed at release 0.6.0, PGO build (207745d7) on Jetson, x86 (Zen 5), server Arm (Graviton4); release 0.5.0 (20d31869); release 0.6.0, PGO build (207745d7) for 16 on x86 without AVX-512 (Zen 3). Release 0.6.0's points were measured 2026-11-21.",
     "buffer_note": {
-     "caption": "In these 0.6.0 charts nanocodec's buffer is looser than the references': see Rate control and the buffer.",
+     "caption": "At each stream's own rate, 25-38 % of nanocodec's points in these CBR charts exceed one buffer, against 2-12 % of the buffer-bounded references' (209 held-out clips): see Rate control and the buffer.",
      "link": "Rate control and the buffer",
      "href": "buffer.html"
     }
@@ -6761,7 +6761,7 @@
     "dated": "",
     "caption": "Quality: ours measured at development build 4fc9a1de (crate version 0.5.0) for 35 presets (2 of them coded by it byte-identically to the build that first coded and scored them, 20d31869, c9cff89f: streams checked by hash). Speed: ours timed at release 0.6.0, PGO build (207745d7) on Jetson, x86 (Zen 5), server Arm (Graviton4); release 0.5.0 (20d31869); release 0.6.0, PGO build (207745d7) for 16 on x86 without AVX-512 (Zen 3).",
     "buffer_note": {
-     "caption": "In these 0.6.0 charts nanocodec's buffer is looser than the references': see Rate control and the buffer.",
+     "caption": "At each stream's own rate, 25-38 % of nanocodec's points in these CBR charts exceed one buffer, against 2-12 % of the buffer-bounded references' (209 held-out clips): see Rate control and the buffer.",
      "link": "Rate control and the buffer",
      "href": "buffer.html"
     }
@@ -10476,6 +10476,15 @@
   "lowlight_bdd_00ce95b0": 300
  },
  "timing_frames": 150,
+ "timed_on": {
+  "clips": [
+   "lowlight_city_night",
+   "crowd_mot17_09",
+   "bodycam_bc1"
+  ],
+  "rung_kbps": 600,
+  "frames": 150
+ },
  "other_tools": {
   "openh264": "v2.7.0",
   "HM": "19.0",

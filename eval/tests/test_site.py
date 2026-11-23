@@ -15,7 +15,8 @@ NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?")
 # and the confidence level of the bootstrap intervals.
 METHOD_CONSTANTS = {"30 fps", "95%"}
 # Names in the README block whose digits are not figures.
-NAMES = re.compile(r"Ryzen 9 5950X|x264|H\.264|AV1|VP9|AV2|720p")
+NAMES = re.compile(r"Ryzen 9 5950X|x264|H\.264|AV1|VP9|AV2|720p30|720p|MS-SSIM|PSNR-YUV|VMAF v1|EPYC 9R45"
+                   r"|c8a\.large|Orin Nano|\b[0-9a-f]{8}\b|(?:release|crate version) \d+\.\d+\.\d+")
 
 
 def test_the_generated_files_are_regenerated_only_when_an_input_changed():
@@ -35,8 +36,13 @@ def test_readme_block_figures_are_in_the_data():
     block = text[text.index(site.README_BEGIN) + len(site.README_BEGIN):text.index(site.README_END)]
     # the buffer statement's figures are the buffer-use report's (nceval.buffer_note), not chart data
     block = block.replace(site.buffer_note.statement(), "")
+    caption = site.buffer_note.caption()
+    block = block.replace(caption[:-len(site.buffer_note.HEADING) - 1], "")
     chart = json.loads((site.SITE_DATA / "chart.json").read_text())
-    allowed = set()
+    # the method's settings the block states (ladder, window, the speed records' clips and rung)
+    allowed = {str(x) for x in (*chart["ladder_kbps"], *chart["low_ladder_kbps"], chart["frames"],
+                                len(chart["timed_on"]["clips"]), chart["timed_on"]["rung_kbps"],
+                                chart["timed_on"]["frames"])}
     for view in chart["views"]:
         if view.get("clips"):
             allowed.add(str(view["clips"]))
