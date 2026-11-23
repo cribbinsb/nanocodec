@@ -302,13 +302,14 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
     clips with full curves (old r3 data, PSNR-YUV and VMAF only). libaom rt 8 failed 7, libaom
     rt 10 failed 4, libvpx rt 7 failed 3: their low-rung overshoot leaves short curves with
     little overlap. The references' failures would have chosen the headline's clips.
-  - **The excluded clips are where a reference overshoots: hard clips at low rates.** Leaving
-    them out of that reference's own set tends to favour the reference, not us. The report
-    checks this per run (`report.exclusion_check`) and prints, for each family with missing
-    clips:
-    - its rate over target on the missing and on the kept clips;
-    - our encoders' BD-J on the missing clips against all their clips.
-  - Not yet measured on a real run: the first run's report states the result.
+  - **Who the excluded clips favour (measured on the first run, "ours" CBR on c8a).** The
+    clips libaom and libvpx lose are hard low-rate clips: they overshoot more there (rate over
+    target 1.73-2.11 against 1.24-1.41 on the clips they keep). On those clips our BD-J against
+    x264 is about 6 points weaker (for example -29 % against -35 %). So leaving them out of the
+    common set **raises our headline against the zero line**. The earlier text said it tends
+    to favour the reference; that is not supported, and is corrected here. The report prints
+    the check per family (`report.exclusion_check`) with every headline: rate over target on
+    missing and kept clips, and our encoders' BD-J on each.
   - `+drop` rows never remove clips: their curves fall as dropping rises at low rates.
 - `+drop` rows do not shrink the common set; they are shown on their own clips, labelled.
 - **Speed is over the same clips and the same points as the BD it is plotted with.**
