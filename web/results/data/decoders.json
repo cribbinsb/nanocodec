@@ -10,7 +10,7 @@
    "development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase"
   ],
   "reference_only": null,
-  "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). Jetson Orin Nano, one Cortex-A78AE core (core 3, clock fixed at 1.728 GHz: scaling min = max), under the board's exclusive timing lock (jetson-timed.sh, 1-minute load settled under 1.5), ours and the references one after another; in process on both sides: 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c); each in process with one thread."
+  "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). Jetson Orin Nano, one Cortex-A78AE core (core 3, clock fixed at 1.728 GHz: scaling min = max), under the board's exclusive timing lock (jetson-timed.sh, 1-minute load settled under 1.5), ours and the references one after another; in process on both sides: 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c) and dav2d 237229e with its assembly (dav2d_bench.c; AV2 rows from a later session that day); each in process with one thread."
  },
  "not_measured": "not measured in process",
  "measured_by_platform": {
@@ -20,7 +20,7 @@
     "development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase"
    ],
    "reference_only": null,
-   "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c); each in process with one thread."
+   "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c) and dav2d 237229e with its assembly (dav2d_bench.c; AV2 rows from a later session that day); each in process with one thread."
   },
   "jetson": {
    "date": "2026-11-23",
@@ -28,7 +28,7 @@
     "development build 1da4349e, plain (crate version 0.6.0) for the board's own release build"
    ],
    "reference_only": null,
-   "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for the board's own release build. Jetson Orin Nano, one Cortex-A78AE core (core 3, clock fixed at 1.728 GHz: scaling min = max), under the board's exclusive timing lock (jetson-timed.sh, 1-minute load settled under 1.5), ours and the references one after another; in process on both sides: 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, NEON assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: no reference on the board (no AVM build); each in process with one thread."
+   "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for the board's own release build. Jetson Orin Nano, one Cortex-A78AE core (core 3, clock fixed at 1.728 GHz: scaling min = max), under the board's exclusive timing lock (jetson-timed.sh, 1-minute load settled under 1.5), ours and the references one after another; in process on both sides: 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, NEON assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c) and dav2d 237229e with its assembly (dav2d_bench.c; AV2 rows from a second run that day); each in process with one thread."
   }
  },
  "rows": [
@@ -496,40 +496,40 @@
    "codec": "av2",
    "stream": "ours 1080p 3M",
    "reference": "AVM (avmdec's library)",
-   "second_reference": null,
+   "second_reference": "dav2d",
    "x86": {
     "ours_ms": 4.77,
-    "ref_ms": 10.13,
-    "ratio": 0.47,
-    "second_ms": null,
-    "second_ratio": null
+    "ref_ms": 10.38,
+    "ratio": 0.46,
+    "second_ms": 3.34,
+    "second_ratio": 1.43
    },
    "jetson": {
-    "ours_ms": 18.52,
-    "ref_ms": null,
-    "ratio": null,
-    "second_ms": null,
-    "second_ratio": null
+    "ours_ms": 18.54,
+    "ref_ms": 61.86,
+    "ratio": 0.3,
+    "second_ms": 20.16,
+    "second_ratio": 0.92
    }
   },
   {
    "codec": "av2",
    "stream": "ours 720p crowd 600k",
    "reference": "AVM (avmdec's library)",
-   "second_reference": null,
+   "second_reference": "dav2d",
    "x86": {
-    "ours_ms": 1.52,
-    "ref_ms": 3.54,
+    "ours_ms": 1.51,
+    "ref_ms": 3.55,
     "ratio": 0.43,
-    "second_ms": null,
-    "second_ratio": null
+    "second_ms": 1.04,
+    "second_ratio": 1.45
    },
    "jetson": {
     "ours_ms": 5.61,
-    "ref_ms": null,
-    "ratio": null,
-    "second_ms": null,
-    "second_ratio": null
+    "ref_ms": 19.84,
+    "ratio": 0.28,
+    "second_ms": 7.78,
+    "second_ratio": 0.72
    }
   }
  ]
