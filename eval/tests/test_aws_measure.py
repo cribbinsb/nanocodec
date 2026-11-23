@@ -48,6 +48,8 @@ def data(tmp_path, monkeypatch):
     model.write_text("{}")
     (root / "anchors/x86_64/bin").mkdir()
     (root / "anchors/x86_64/bin/vmaf").write_text("#!/bin/sh\n")
+    for tool in aws_measure.BOX_DECODERS:  # every box carries the anchor decoders
+        (root / "anchors/x86_64/bin" / tool).write_text("#!/bin/sh\n")
     build = tmp_path / "build"
     (build / "presets").mkdir(parents=True)
     binary = build / "nanocodec"
@@ -164,6 +166,9 @@ def test_a_run_comes_back_localised_and_leaves_nothing_behind(data, tmp_path):
     # only the run's clips, the clip set files, libvmaf, the build: never the local cache
     assert "nanocodec-data/clips/main/a.yuv" in session.uploaded
     assert "nanocodec-data/clips/main.json" in session.uploaded
+    # every anchor decoder goes up, and the job's readiness fails fast without one
+    assert "nanocodec-data/anchors/x86_64/bin/dav1d" in session.uploaded
+    assert any("missing anchor decoder dav1d" in c for c in session.commands)
     assert "arms/0/nanocodec" in session.uploaded and not any(
         "realuse" in p for p in session.uploaded)
     assert session.spec.fallback_types[0] == "c7a.24xlarge"

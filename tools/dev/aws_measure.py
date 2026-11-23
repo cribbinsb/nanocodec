@@ -106,6 +106,14 @@ REPO_ARCHIVE = "repo.tar"
 #: Python packages nceval imports that Ubuntu does not package, installed in a venv over
 #: the system's (apt's numpy, scipy, opencv, xxhash).
 REMOTE_VENV = f"{REMOTE_HOME}/venv"
+#: The anchor decoders every box carries (tools/anchors/build_anchors.sh builds, under
+#: anchors/x86_64/bin, uploaded from here by `stage`): the standard decoders of every
+#: codec (nceval.conformance.DECODERS: pinned ffmpeg, JM, HM, VVdeC, aomdec, vpxdec,
+#: avmdec, dav2d) and dav1d, which a screen that decodes (e.g. layered AV1 settings)
+#: needs; until 2026-11-23 only fixedqp gap jobs had them, and such screens failed on a
+#: warm box ("dav1d not found"). Each must run there (`job_setup`).
+BOX_DECODERS = ("ffmpeg-decode", "ldecod", "TAppDecoder", "vvdecapp", "aomdec", "vpxdec",
+                "avmdec", "dav2d", "dav1d")
 #: This machine's ffmpeg on the box (`ffmpeg_links`), and the library directories the box
 #: has itself (glibc).
 REMOTE_FFMPEG = f"{REMOTE_HOME}/ffmpeg"
@@ -604,6 +612,12 @@ def stage(stage_dir: Path, run: Plan) -> None:
     anchors = stage_dir / "nanocodec-data/anchors/x86_64"
     links[anchors / "bin/vmaf"] = paths.anchors / "bin/vmaf"
     links[anchors / "share/vmaf"] = paths.anchors / "share/vmaf"
+    for tool in BOX_DECODERS:
+        source = paths.anchors / "bin" / tool
+        if not source.is_file():
+            raise SystemExit(f"{source}: missing (tools/anchors/build_anchors.sh); every "
+                             f"box carries the anchor decoders")
+        links[anchors / "bin" / tool] = source
     links |= ffmpeg_links(stage_dir / "ffmpeg")
     for arm in run.arms:
         home = stage_dir / Path(arm.remote_dir).relative_to(REMOTE_HOME)
@@ -765,8 +779,19 @@ def job_setup(run: Plan) -> list[str]:
         f"cd {layout.repo}/eval && {remote_env(layout)} python3 -c 'import "
         f"{run.command.module}, nceval.metrics as m; print(\"backend\", m.metrics_backend())'",
         *decodes,
+        *decoder_checks(),
         "echo cpus $(nproc) workers $(( $(nproc) / %d ))" % CPUS_PER_WORKER,
     ]
+
+
+def decoder_checks() -> list[str]:
+    """Every anchor decoder is on the box and its libraries resolve (fails fast)."""
+    checks = []
+    for tool in BOX_DECODERS:
+        path = f"{REMOTE_DATA}/anchors/x86_64/bin/{tool}"
+        checks += [f"test -x {path} || (echo 'missing anchor decoder {tool}' >&2; false)",
+                   f"! ldd {path} 2>&1 | grep 'not found'"]
+    return checks
 
 
 def prepare_command(run: Plan) -> str:
