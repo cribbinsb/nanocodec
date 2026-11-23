@@ -1,7 +1,9 @@
 # AV2 medium effort and decision space (tune-medium, 2026-11-23): 20 of av2-default-arms.txt
-# (the study takes at most 20), trust region around the rung where no range is given.
+# (the study takes at most 20; 19 now), trust region around the rung where no range is given.
+# decision.exact_rank_margin is left out: any value in its trust region around 0 (0.001-0.56,
+# where by its description a margin under 1 skips most exact predictions) cost +7.6 to +10.6 % J in ge-av2-medium
+# trials 9-29, and the same at 0.47 on VVC medium (+8.2 %).
 decision.codec_subpel_seed_lambdas
-decision.exact_rank_margin
 decision.subpel_move_bias
 decision.intra_gate_variance
 planner.split_rate_factor
