@@ -23,8 +23,8 @@ const PLATFORMS = Object.keys(PLATFORM_LABELS);
 // XPSNR is recorded beside J (never part of it) where a view's points have it.
 const NAMES = {
   ...METRIC_NAMES, weighted: 'BD-rate, AOM CTC weighted PSNR (0.92 Y + 0.04 Cb + 0.04 Cr)', xpsnr: 'BD-XPSNR-YUV (not part of J)',
-  psnr_y: 'BD-PSNR-Y (luma only; not part of J)', j_low: 'BD-J at 150–600 kbps (720p30, scaled)',
-  j_upper: 'BD-J at 600 kbps–4 Mbps (720p30, scaled; clips with room for 2400 kbps)',
+  psnr_y: 'BD-PSNR-Y (luma only; not part of J)', j_low: 'BD-J at the qualities of the rungs up to 600 kbps (720p30, scaled)',
+  j_upper: 'BD-J at the qualities of the rungs 600 kbps–4 Mbps (720p30, scaled; clips with room for 2400 kbps)',
 };
 const SHORT = { ...METRIC_SHORT, weighted: 'Weighted', xpsnr: 'XPSNR', psnr_y: 'PSNR-Y', j_low: 'J ≤600k', j_upper: 'J 600k–4M' };
 // Each rate mode's metric when it opens: J for CBR; for Fixed QP the standards' PSNR-YUV

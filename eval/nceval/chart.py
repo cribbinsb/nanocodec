@@ -14,8 +14,8 @@ achieved-rate curves:
     mean over clips. No extra weight on the low half (results audit 2026-11-23,
     finding 2; the screens' J_real still averages in its low half, nceval.jreal);
   - BD-PSNR-YUV, BD-PSNR-Y, BD-VMAF v1, BD-MS-SSIM: the same on one metric alone;
-  - per rate regime (`RATE_REGIMES`): the same terms integrated only where the
-    anchor's rate lies in the regime's band, each over the clips that reach it;
+  - per rate regime (`RATE_REGIMES`): the same terms integrated over the qualities the
+    point's own rungs in the regime's band span, over the clips that have it;
   - rate checks, one rule for every encoder (`RateCounts`): points whose
     one-second buffer peaks over one buffer, and points more than
     `OVER_TARGET_TOLERANCE` over their target;
@@ -162,9 +162,10 @@ UPPER_LADDER_KBPS = (2400, 4000)
 
 @dataclass(frozen=True)
 class RateRegime:
-    """A band of rates (720p30 kbps, scaled to each clip like the ladder) whose BD the
-    charts report on its own: the BD integral restricted to where the zero line's
-    rate is in the band (bdrate.bd_rate rate_band)."""
+    """A band of target rates (720p30 kbps, scaled to each clip like the ladder) whose BD
+    the charts report on its own: the BD of the whole curves integrated over the
+    qualities the point's own rungs with targets in the band (ends included) span
+    (jreal.regime_terms)."""
     key: str
     label: str
     low_kbps: int
@@ -177,11 +178,12 @@ class RateRegime:
 
 
 #: The charts' rate regimes (results audit 2026-11-23, finding 2): the low rates the
-#: encoder is built for, and the rates above them up to 4 Mbps. A clip enters a
-#: regime when the curves cover at least half its log-rate span
-#: (bdrate.MIN_BAND_COVERAGE), so the upper regime only has clips whose cap allows
-#: the 2400 kbps rung.
-RATE_REGIMES = (RateRegime("low", "150–600 kbps", 150, 600),
+#: encoder is built for (the 150 / 300 / 600 rungs, and 40 / 75 where a clip has them),
+#: and 600 kbps to 4 Mbps (600 / 1200 / 2400 / 4000). The 600 rung belongs to both: a
+#: regime needs three rungs (jreal.BD_MIN_POINTS), so the upper regime only has the
+#: clips whose cap allows 2400 kbps. The band picks, by the point's own targets, which
+#: qualities to integrate over; both curves keep every point.
+RATE_REGIMES = (RateRegime("low", "up to 600 kbps", 0, 600),
                 RateRegime("upper", "600 kbps–4 Mbps", 600, 4000))
 #: A point is "over target" when its average rate exceeds its target by more than this
 #: (the same for every encoder: no key-loan deduction, no buffer allowance).
@@ -1731,12 +1733,13 @@ METHODOLOGY = """\
   metric. VMAF is model vmaf_v1.0.16_3d0h on every frame at each clip's own size (not
   the 1080p protocol of published VMAF figures). The bars are the interquartile range of
   the per-clip BD-J.
-- **Rate regimes:** {regimes}: each the same BD terms with the integral restricted to the
-  qualities at which the zero line's curve is inside the band (720p30 kbps, scaled per
-  clip like the ladder); every point still shapes the curves. A clip counts in a regime
-  when the integrated range covers at least half the band's log-rate span, so the upper
-  regime has only the clips whose cap allows the 2400 kbps rung; each regime's clip
-  count is in its column. **Low rungs:** x264 medium undershoots its targets and has
+- **Rate regimes:** {regimes}: each the same BD terms on the same curves, integrated
+  only over the qualities that the encoder's own rungs with targets in the band span
+  (720p30 kbps, scaled per clip like the ladder; the 600 kbps rung is in both): the bits
+  saved at the qualities the encoder reaches in that band. A regime needs three of the
+  encoder's rungs in it, so the upper
+  regime has only the clips whose cap allows the 2400 kbps rung; each regime's clip count
+  is in its column. **Low rungs:** x264 medium undershoots its targets and has
   lower quality than most points at a given rate, so on some clips (static,
   bodycam_airport) their whole curves lay above its quality range, with no reliable
   overlap. On every clip where some point has no reliable overlap on the ladder above,

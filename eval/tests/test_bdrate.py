@@ -62,28 +62,16 @@ def test_low_half_equals_full_for_a_uniform_gain():
     assert low == pytest.approx(-10.0, abs=0.01)
 
 
-# --- rate regimes (bd_rate rate_band) ---------------------------------------------------
 
-#: A test curve 30 % cheaper below 400 kbps of the anchor's rate and 10 % above it.
-def regime_curves():
-    rates = [100.0, 150.0, 220.0, 320.0, 470.0, 680.0, 1000.0, 1500.0, 2200.0, 3200.0]
+def test_a_quality_range_integrates_only_that_part_of_the_overlap():
+    rates = [100.0, 150.0, 220.0, 320.0, 470.0, 680.0, 1000.0, 1500.0, 2200.0]
     quality = [30.0 + 4.0 * math.log2(r / 150.0) for r in rates]
-    test = [r * (0.7 if r < 400 else 0.9) for r in rates]
-    return rates, quality, test, quality
-
-
-def test_a_rate_band_integrates_only_where_the_anchor_is_in_it():
-    rates, quality, test, test_q = regime_curves()
-    low = bd_rate(rates, quality, test, test_q, rate_band=(150.0, 320.0))
-    high = bd_rate(rates, quality, test, test_q, rate_band=(470.0, 3200.0))
-    full = bd_rate(rates, quality, test, test_q)
-    assert low.reliable and low.bd_rate_percent == pytest.approx(-30.0, abs=0.5)
-    assert high.reliable and high.bd_rate_percent == pytest.approx(-10.0, abs=0.5)
-    assert low.bd_rate_percent < full.bd_rate_percent < high.bd_rate_percent
-
-
-def test_a_band_the_curves_barely_reach_is_not_reported():
-    rates, quality, test, test_q = regime_curves()
-    # the anchor's curve covers 2200-3200 of a 2200-20000 band: under half its log span
-    assert not bd_rate(rates, quality, test, test_q, rate_band=(2200.0, 20000.0)).reliable
-    assert bd_rate(rates, quality, test, test_q, rate_band=(5000.0, 9000.0)).bd_rate_percent is None
+    test = [r * (0.7 if r < 400 else 0.9) for r in rates]  # 30 % cheaper low, 10 % high
+    low = bd_rate(rates, quality, test, quality, quality_range=(quality[1], quality[3]))
+    high = bd_rate(rates, quality, test, quality, quality_range=(quality[5], quality[8]))
+    assert low.reliable and low.bd_rate_percent == pytest.approx(-30.0, abs=1.0)
+    assert high.reliable and high.bd_rate_percent == pytest.approx(-10.0, abs=1.0)
+    same = bd_rate(rates, quality, rates, quality, quality_range=(quality[1], quality[3]))
+    assert same.bd_rate_percent == pytest.approx(0.0, abs=1e-9)
+    outside = bd_rate(rates, quality, test, quality, quality_range=(60.0, 70.0))
+    assert outside.bd_rate_percent is None and not outside.reliable

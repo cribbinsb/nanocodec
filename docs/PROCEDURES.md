@@ -1430,14 +1430,22 @@ tests.
     BD-rates on PSNR-YUV (6:1:1), VMAF v1 and MS-SSIM (equal thirds) over the clip's whole
     curve overlap. The charts no longer add the lower-rate half a second time (the
     screens' J_real still does: it is a tuning objective, not a published number).
-  - **Rate regimes** (`chart.RATE_REGIMES`): *low* = 150–600 kbps and *upper* = 600 kbps–4
-    Mbps (720p30 kbps, scaled per clip as above). A regime's BD is the same integral
-    restricted to the qualities at which the zero line's curve is inside the band
-    (`bdrate.bd_rate rate_band`); every point still shapes the curves. A clip counts in
-    a regime when the integrated range covers at least half the band's log-rate span
-    (`bdrate.MIN_BAND_COVERAGE`), so the upper regime has only the clips whose cap
-    allows 2400 kbps (43 of the 138 fresh held-out clips). Every regime column carries
-    its clip count; a headline number names its regime and clip set.
+  - **Rate regimes** (`chart.RATE_REGIMES`): *low* = rungs with targets up to 600 kbps
+    (150 / 300 / 600, and 40 / 75 where coded) and *upper* = 600 kbps to 4 Mbps (600 /
+    1200 / 2400 / 4000), in 720p30 kbps scaled per clip as above. A regime's BD uses the
+    same two whole curves as the full BD and integrates only over the quality range that
+    the encoder's own rungs in the band span (`jreal.regime_terms`, `bdrate.bd_rate
+    quality_range`; reliable when the overlap covers at least half that range): the bits
+    saved at the qualities the encoder reaches in that band; the zero line scores exactly
+    0. A regime needs three of the encoder's rungs in it, so the upper regime has only the
+    clips whose cap allows 2400 kbps (43 of the 138 fresh held-out clips). Every regime
+    column carries its clip count; a headline number names its regime and clip set.
+    Rejected, measured on the 11 VAL clips (cached 0.6.0 points, AV1 medium vs x264
+    medium): integrating where the zero line's achieved rate is in the band, or cutting
+    both curves to the band's rungs, left AV1's low regime with BD on 3 and 5 of 11 clips
+    (x264 undershoots up to 2.5x on static clips, and AV1's low rungs reach x264's higher
+    ones), dropping exactly the clips where an encoder is far ahead; cutting only the
+    encoder's curve scored the zero line +0.26 % against itself.
   - **Luma:** BD-PSNR-Y is reported beside BD-PSNR-YUV on every chart table, CSV and the
     explorer (never part of J), so chroma's share of the composite is visible.
   - **Rate checks, one rule for every encoder:** per point set, the points whose 1 s

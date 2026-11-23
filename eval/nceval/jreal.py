@@ -183,6 +183,9 @@ CEILING_MARGIN_PCT = 0.25
 CEILING_LONG_MARGIN_PCT = 0.5
 #: Rate-controlled curves have 4 ladder points; a staged proxy keeps 3.
 BD_MIN_POINTS = 3
+#: A rung's target is the scaled ladder value rounded to whole kbps (cbr.clip_targets):
+#: a regime's band ends take that rounding (relative) so its end rungs stay inside.
+BAND_ROUNDING = 0.01
 #: A point whose leaky bucket peaks above this multiple of the buffer
 #: violates it outright (a receiver with the shared 1 s buffer would stall
 #: for over half a second), as opposed to brushing its edge.
@@ -320,26 +323,45 @@ def periodic_pulse(psnr_y: Sequence[float], keys: Sequence[bool],
     return sum(jumps) / len(jumps) if jumps else None
 
 
+def axes_points(points: list[dict], metric: str, transform) -> tuple[list[float], list[dict]]:
+    """A curve's (transformed qualities, points) by rate, dominated points (more bits, no
+    more quality, which say nothing) dropped."""
+    usable = sorted((p for p in points if p.get(metric) is not None), key=lambda p: p["kbps"])
+    qualities, kept = [], []
+    for point in usable:
+        quality = transform(point[metric])
+        if not qualities or quality > qualities[-1]:
+            qualities.append(quality)
+            kept.append(point)
+    return qualities, kept
+
+
 def curve_bd_result(anchor: list[dict], test: list[dict], metric: str, low_half: bool = False,
                     min_points: int = BD_MIN_POINTS,
-                    rate_band: tuple[float, float] | None = None) -> BdResult | None:
-    """BD-rate of `metric` on achieved-rate curves with its overlap; None when unusable."""
+                    band: tuple[float, float] | None = None) -> BdResult | None:
+    """BD-rate of `metric` on achieved-rate curves with its overlap; None when unusable.
+
+    `band` (target kbps, ends included): integrate only over the quality range the
+    test's rungs with targets in the band span (a rate regime, regime_terms); None when
+    fewer than `min_points` of them."""
     transform = BD_TRANSFORMS.get(metric, lambda x: x)
 
     def axes(points: list[dict]) -> tuple[list[float], list[float]]:
-        usable = sorted((p for p in points if p.get(metric) is not None), key=lambda p: p["kbps"])
-        rates, qualities = [], []
-        for point in usable:  # dominated points (more bits, no more quality) say nothing
-            quality = transform(point[metric])
-            if not qualities or quality > qualities[-1]:
-                rates.append(point["kbps"])
-                qualities.append(quality)
-        return rates, qualities
+        qualities, kept = axes_points(points, metric, transform)
+        return [p["kbps"] for p in kept], qualities
     a_rate, a_q = axes(anchor)
     t_rate, t_q = axes(test)
+    quality_range = None
+    if band is not None:
+        inside = [q for q, p in zip(*axes_points(test, metric, transform))
+                  if band[0] * (1 - BAND_ROUNDING) <= p["target_kbps"]
+                  <= band[1] * (1 + BAND_ROUNDING)]
+        if len(inside) < min_points:
+            return None
+        quality_range = (min(inside), max(inside))
     try:
         return bd_rate(a_rate, a_q, t_rate, t_q, min_points=min_points, low_half=low_half,
-                       rate_band=rate_band)
+                       quality_range=quality_range)
     except ValueError:  # too few points, or quality not increasing with rate
         return None
 
@@ -386,10 +408,9 @@ def point_quality(anchor: list[dict], point: dict) -> float | None:
 
 def curve_bd(anchor: list[dict], test: list[dict], metric: str, low_half: bool = False,
              min_points: int = BD_MIN_POINTS,
-             rate_band: tuple[float, float] | None = None) -> float | None:
-    """BD-rate of `metric` on achieved-rate curves; None when unusable or unreliable
-    (`rate_band`: over one rate regime only, bdrate.bd_rate)."""
-    result = curve_bd_result(anchor, test, metric, low_half, min_points, rate_band)
+             band: tuple[float, float] | None = None) -> float | None:
+    """BD-rate of `metric` on achieved-rate curves; None when unusable or unreliable."""
+    result = curve_bd_result(anchor, test, metric, low_half, min_points, band)
     return result.bd_rate_percent if result and result.reliable else None
 
 
@@ -423,7 +444,7 @@ def compare_clip(anchor: list[dict], test: list[dict], min_points: int = BD_MIN_
                  ) -> dict[str, float | None]:
     """Every J_real term of one clip (see the module docstring).
 
-    `regimes` ({name: (low, high) kbps at this clip's scale}) adds regime_terms.
+    `regimes` ({name: (low, high) target kbps at this clip's scale}) adds regime_terms.
 
     `reference_flicker`: the clip's calibrated real-time reference window
     flicker (nceval.flicker_reference); the guarded flicker delta is reduced
@@ -492,15 +513,19 @@ def point_base_quality(anchor: list[dict], point: dict) -> float | None:
 
 def regime_terms(anchor: list[dict], test: list[dict], name: str, band: tuple[float, float],
                  min_points: int = BD_MIN_POINTS) -> dict[str, float | None]:
-    """One rate regime's BD terms (the results charts', docs/PROCEDURES.md "Rate
-    regimes"): `<name>_<metric>` for the headline and reported metrics, each the BD-rate
-    integrated only where the anchor's rate lies in `band` (kbps), and `<name>_quality`,
-    their J quality (the headline metrics' plain mean; None unless all three exist)."""
+    """One rate regime's BD terms (the results charts', docs/PROCEDURES.md "Results
+    charts"): `<name>_<metric>` for the headline and reported metrics, each the BD-rate
+    of the whole curves integrated over the quality range that the test's rungs with
+    TARGETS in `band` (kbps, ends included) span (curve_bd_result `band`), and
+    `<name>_quality`, their J quality (the headline metrics' plain mean; None unless all
+    three exist). Both curves keep every point (the same fits as the full BD, so the
+    zero line scores exactly 0); the band picks where to integrate, by the test's own
+    encodes, never by the anchor's achieved rate (x264 undershoots by up to 2.5x)."""
     terms = {}
     for metric in HEADLINE_METRICS + REPORTED_METRICS:
         measured = all(metric in p for p in anchor + test)
         terms[f"{name}_{metric}"] = (curve_bd(anchor, test, metric, min_points=min_points,
-                                              rate_band=band) if measured else None)
+                                              band=band) if measured else None)
     values = [terms[f"{name}_{m}"] for m in HEADLINE_METRICS]
     terms[f"{name}_quality"] = None if None in values else sum(values) / len(values)
     return terms
