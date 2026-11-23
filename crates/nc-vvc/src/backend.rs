@@ -955,6 +955,37 @@ impl CodecBackend for VvcBackend {
         // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
         // and stays (coordinator decision); a screen of it alone is queued.
         ("rate.key_level_finer", 3.0),
+        // Motion and sub-pel exits as linear threshold shifts (G2,
+        // `linear_threshold.rs`): HEVC medium's values (hevc_600f_t15,
+        // docs/analysis/g2-motion-thresholds-2026-11-22.md), which a VVC
+        // medium study (g2y-vvc-medium, 29 trials from them, both key
+        // shares) kept on its front; one shared setting, no VVC reason to
+        // differ. Judged at the front slope k 0.1604 with the smaller CPU
+        // saving of Zen 5 / Graviton 4 per share (1/150 -1.14 %, 1/300
+        // -1.99 %): final check (2026-11-22 draw) 1/150 J -0.25 %
+        // [-0.37, -0.14] (n 39), 1/300 J -0.40 % [-0.59, -0.09] (n 29); L3
+        // 150 f J -0.34 % [-0.70, +0.02] (n 108); quality alone -0.07 /
+        // -0.08 / -0.16 %; key pulse guarded <= +0.00 dB. Fast, Faster,
+        // Slow, Slower and Veryslow pin 0 (not screened).
+        ("analysis.window_exit_shift_bias", -0.103_662),
+        ("analysis.window_exit_shift_lambda", -0.291_233),
+        ("analysis.window_exit_shift_noise", 0.394_298),
+        ("analysis.window_exit_shift_nonbase", 0.444_587),
+        ("analysis.zero_gate_shift_bias", -0.020_961_7),
+        ("analysis.zero_gate_shift_lambda", 0.233_67),
+        ("analysis.zero_gate_shift_neighbour_mv", -0.061_071),
+        ("analysis.zero_gate_shift_noise", -0.521_622),
+        ("analysis.zero_gate_shift_nonbase", 0.749_672),
+        ("decision.skip_no_refine_shift_bias", 0.049_152_1),
+        ("decision.skip_no_refine_shift_lambda", -0.042_977_6),
+        ("decision.skip_no_refine_shift_noise", 0.021_140_3),
+        ("decision.skip_no_refine_shift_nonbase", -0.056_853_5),
+        ("decision.subpel_seed_shift_bias", -0.015_777_7),
+        ("decision.subpel_seed_shift_lambda", -0.028_532),
+        ("decision.subpel_seed_shift_noise", 0.011_911_3),
+        ("decision.subpel_seed_shift_nonbase", 0.046_694_7),
+        ("decision.subpel_seed_shift_size", -0.005_502_83),
+        ("decision.subpel_seed_shift_zero_mv", 0.041_685_9),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[
         VvcParams::SPECS,
