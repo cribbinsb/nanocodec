@@ -2904,10 +2904,11 @@ impl CodecBackend for H264Backend {
         Some(nc_dsp::Filter::H264Luma)
     }
 
-    // Exact ranking has already filtered the winning fractional luma; the
-    // macroblock reuses it instead of predicting it again. Only the
-    // `luma_filter` flow calls `cache_exact_luma`, so bilinear ranking is
-    // unaffected.
+    // Exact ranking, or the exact re-ranking of the bilinear ranking's
+    // finalists (`decision.exact_finalists`), has already filtered the winning
+    // fractional luma; the macroblock reuses it instead of predicting it again
+    // (the cache is matched on position, vector and reference, so a stale
+    // entry is ignored).
     const CACHE_EXACT_LUMA: bool = true;
 
     fn cache_exact_luma(

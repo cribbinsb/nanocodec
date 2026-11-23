@@ -888,9 +888,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
         * area
         * params.winner_refine_gate_scale;
     let exact_k = (params.exact_finalists.round() as usize).min(MAX_EXACT_FINALISTS);
-    let exact_filter = (exact_k > 0)
-        .then(|| backend.exact_luma_filter())
-        .flatten();
+    let exact_filter = (exact_k > 0).then(|| backend.exact_luma_filter()).flatten();
     let mut exact_winner_stats: Option<Variance> = None;
     let (inter_cost, inter_distortion, inter_mv) =
         if Some(best.2) == skip_vector && best.1 < negligible {
@@ -2314,38 +2312,33 @@ impl FinalistList {
         }
     }
 
+    /// Adds `mv` at `score` (or lowers its score if listed), keeping the list
+    /// sorted by score and at most `cap` long.
     fn push(&mut self, score: f32, mv: Mv) {
-        if let Some(pos) = self.mvs[..self.len].iter().position(|&m| m == mv) {
-            if score < self.scores[pos] {
-                self.scores[pos] = score;
-                let mut i = pos;
-                while i > 0 && self.scores[i] < self.scores[i - 1] {
-                    self.scores.swap(i, i - 1);
-                    self.mvs.swap(i, i - 1);
-                    i -= 1;
-                }
+        let slot = if let Some(pos) = self.mvs[..self.len].iter().position(|&m| m == mv) {
+            if score >= self.scores[pos] {
+                return;
             }
-            return;
-        }
-        if self.len < self.cap {
-            let mut i = self.len;
-            self.scores[i] = score;
-            self.mvs[i] = mv;
+            pos
+        } else if self.len < self.cap {
             self.len += 1;
-            while i > 0 && self.scores[i] < self.scores[i - 1] {
-                self.scores.swap(i, i - 1);
-                self.mvs.swap(i, i - 1);
-                i -= 1;
-            }
+            self.len - 1
         } else if score < self.scores[self.len - 1] {
-            let mut i = self.len - 1;
-            self.scores[i] = score;
-            self.mvs[i] = mv;
-            while i > 0 && self.scores[i] < self.scores[i - 1] {
-                self.scores.swap(i, i - 1);
-                self.mvs.swap(i, i - 1);
-                i -= 1;
-            }
+            self.len - 1
+        } else {
+            return;
+        };
+        self.scores[slot] = score;
+        self.mvs[slot] = mv;
+        self.sift_up(slot);
+    }
+
+    /// Moves entry `i` towards the front while it scores below its predecessor.
+    fn sift_up(&mut self, mut i: usize) {
+        while i > 0 && self.scores[i] < self.scores[i - 1] {
+            self.scores.swap(i, i - 1);
+            self.mvs.swap(i, i - 1);
+            i -= 1;
         }
     }
 
@@ -2467,7 +2460,7 @@ fn rerank_exact_finalists<B: CodecBackend>(
                 best = Some((cost, distortion, mv, stats));
             }
         } else if cache_luma && measurer.allows(mv) {
-            measurer.with_exact_prediction_fast(mv, filter, |stats, pixels| {
+            measurer.with_exact_prediction(mv, filter, |stats, pixels, _| {
                 let distortion = n_variance::<B>(stats, block) as f32;
                 let cost = distortion + rate;
                 if best.is_none_or(|(bc, ..)| cost < bc) {
@@ -2813,71 +2806,6 @@ impl<'a> Measurer<'a> {
         }
     }
 
-    /// Like [`Self::with_exact_prediction`], but skips AC-energy computation
-    /// (unused by bilinear-path finalist re-ranking) and dispatches `H264Luma`
-    /// through the phase-specialized `h264_predictor` handle.
-    fn with_exact_prediction_fast<R>(
-        &self,
-        mv: Mv,
-        filter: Filter,
-        consume: impl FnOnce(Variance, &[u8]) -> R,
-    ) -> R {
-        debug_assert!(!mv.is_full_pel());
-        self.count_positions(1);
-        let (dx, dy) = mv.full_pel();
-        let per_unit = filter.positions() as i32 / MV_UNITS_PER_SAMPLE;
-        let (phase_x, phase_y) = mv.fraction();
-        let (fx, fy) = ((phase_x * per_unit) as usize, (phase_y * per_unit) as usize);
-        let before = filter.before() as isize;
-        let extra = filter.taps() - 1;
-        let (w, h) = self.extent();
-        let span = (w + extra, h + extra);
-        let (x0, y0) = (
-            self.block.x as isize + dx as isize - before,
-            self.block.y as isize + dy as isize - before,
-        );
-        let area = w * h;
-        let run = |pred: &mut [u8]| -> Variance {
-            let mut dst = PlaneViewMut::new(pred, w, w, h).expect("block fits");
-            if let Some(window) = self.plane.region(x0, y0, span.0, span.1) {
-                if filter == Filter::H264Luma {
-                    self.dsp
-                        .h264_predictor(filter, self.size)
-                        .predict(window.data(), window.stride(), fx, fy, dst.data_mut(), w);
-                } else {
-                    self.dsp
-                        .predict(filter, self.size, &window, fx, fy, &mut dst);
-                }
-            } else {
-                let gathered = clamped_window(self.plane, x0, y0, span.0, span.1);
-                let window = PlaneView::new(&gathered, span.0, span.0, span.1)
-                    .expect("window covers its samples");
-                if filter == Filter::H264Luma {
-                    self.dsp
-                        .h264_predictor(filter, self.size)
-                        .predict(window.data(), window.stride(), fx, fy, dst.data_mut(), w);
-                } else {
-                    self.dsp
-                        .predict(filter, self.size, &window, fx, fy, &mut dst);
-                }
-            }
-            self.residual_stats(&dst.as_view())
-        };
-        if let Some(buffer) = self.scratch.map(|s| &s.prediction) {
-            let mut buffer = buffer.borrow_mut();
-            if buffer.len() < area {
-                buffer.resize(area, 0);
-            }
-            let pred = &mut buffer[..area];
-            let stats = run(pred);
-            consume(stats, pred)
-        } else {
-            let mut pred = vec![0; area];
-            let stats = run(&mut pred);
-            consume(stats, &pred)
-        }
-    }
-
     /// [`Self::measure_exact`]'s prediction into `pred` (the block's area):
     /// its residual statistics and, when the measurer measures energy, the
     /// prediction's AC energy from the same pass.
@@ -2893,15 +2821,28 @@ impl<'a> Measurer<'a> {
     ) -> (Variance, Option<u64>) {
         let (w, h) = self.extent();
         let mut dst = PlaneViewMut::new(pred, w, w, h).expect("block fits");
+        let predict = |window: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>| {
+            // H.264 luma through its phase-specialised kernels (the same samples).
+            if filter == Filter::H264Luma {
+                self.dsp.h264_predictor(filter, self.size).predict(
+                    window.data(),
+                    window.stride(),
+                    fx,
+                    fy,
+                    dst.data_mut(),
+                    w,
+                );
+            } else {
+                self.dsp.predict(filter, self.size, window, fx, fy, dst);
+            }
+        };
         if let Some(window) = self.plane.region(x0, y0, span_w, span_h) {
-            self.dsp
-                .predict(filter, self.size, &window, fx, fy, &mut dst);
+            predict(&window, &mut dst);
         } else {
             let gathered = clamped_window(self.plane, x0, y0, span_w, span_h);
             let window = PlaneView::new(&gathered, span_w, span_w, span_h)
                 .expect("window covers its samples");
-            self.dsp
-                .predict(filter, self.size, &window, fx, fy, &mut dst);
+            predict(&window, &mut dst);
         }
         if self.energy {
             let (stats, energy) = self.stats_and_energy(&dst.as_view());
