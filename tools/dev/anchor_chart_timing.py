@@ -17,7 +17,8 @@ other clips (the `scan` step): frames timed before then are fixed-QP speeds.
         (aws_heldout_chart --streams), for plan --bytes-from.
   time  (Jetson, under ~/nanocodec-data/jetson-timed.sh, one point per lock):
         core 3 at its fixed 1.728 GHz, a warm-up run of the point and the anchor
-        (x264 medium) per clip, then three rounds in rotated order; encode CPU
+        (x264 medium) per clip, then three rounds in rotated order (`--rounds`,
+        `--no-warm-up`: an every-encode plan runs each once); encode CPU
         time (rusage) per frame, median per clip. `--anchor-from t-X.json`
         reuses that file's anchor times instead of re-timing the anchor. The clips
         are JETSON_CLIP_DIR/<clip>.yuv, the plan's frames of each.
@@ -73,6 +74,11 @@ JETSON_WORK = pathlib.Path.home() / "nanocodec-data/work"
 #: The timing clips on the Jetson, each cut to the plan's frames (chart_refresh copies them).
 JETSON_CLIP_DIR = JETSON_WORK / "chart-timing-clips"
 JETSON_TOOLS = pathlib.Path.home() / "nanocodec-data/anchors/aarch64/bin"
+#: Tools the chart's quality points take from elsewhere than JETSON_TOOLS, as on x86
+#: (aws_timing.X86_OWN_TOOLS): the openh264 harness with CBR (--bitrate), built on the board
+#: from tools/openh264-harness (the anchors' 2026-11-06 copy has none).
+JETSON_OWN_TOOLS = {"openh264-harness":
+                    pathlib.Path.home() / "nanocodec-data/work/ratecontrol/bin/openh264-harness"}
 TIMING_CORE = 3
 JETSON_PLATFORM = "Jetson Orin Nano, Cortex-A78AE core 3 at 1.728 GHz, one thread"
 CORE_KHZ = "1728000"
@@ -249,7 +255,7 @@ def sha256(path: pathlib.Path) -> str:
 
 def concrete(argv: list[str], clip_input: str, out: pathlib.Path, nanocodec: str) -> list[str]:
     tool = argv[0].removeprefix("{BIN}/")
-    head = nanocodec if tool == "nanocodec" else str(JETSON_TOOLS / tool)
+    head = nanocodec if tool == "nanocodec" else str(JETSON_OWN_TOOLS.get(tool, JETSON_TOOLS / tool))
     return [head] + [str(JETSON_CLIP_DIR / f"{clip_input}.yuv") if a == "{INPUT}" else
                      str(out) if a == "{OUTPUT}" else a for a in argv[1:]]
 
@@ -294,15 +300,16 @@ def time_point(args: argparse.Namespace) -> None:
                                    args.nanocodec)
                     for role, name in labels.items()}
             streams = {}
-            for role, cmd in cmds.items():  # warm-up; the stream identifies the run
+            for role, cmd in cmds.items() if args.warm_up else ():  # its stream identifies the run
                 subprocess.run(cmd, check=True, capture_output=True, stdin=subprocess.DEVNULL)
                 streams[role] = {"sha256": sha256(out), "bytes": out.stat().st_size}
             samples: dict[str, list[float]] = {role: [] for role in cmds}
-            for round_index in range(ROUNDS):
+            for round_index in range(args.rounds):
                 order = list(cmds) if round_index % 2 == 0 else list(reversed(cmds))
                 for role in order:
                     samples[role].append(cpu_ms_per_frame(cmds[role], frames))
-                    if sha256(out) != streams[role]["sha256"]:
+                    run = {"sha256": sha256(out), "bytes": out.stat().st_size}
+                    if streams.setdefault(role, run)["sha256"] != run["sha256"]:
                         raise SystemExit(f"{labels[role]} {clip}: stream changed between runs")
         expected = plan["points"][args.point][clip]["bytes"]
         if args.point.startswith("nanocodec") and streams["point"]["bytes"] != expected:
@@ -640,6 +647,11 @@ def main(argv: list[str]) -> None:
     t.add_argument("--point", required=True)
     t.add_argument("--nanocodec", required=True, help="our aarch64 build of the same commit")
     t.add_argument("--out", required=True)
+    t.add_argument("--rounds", type=int, default=ROUNDS,
+                   help="timed runs of each command per clip (an every-encode plan: 1, its "
+                        "interval over the entries instead)")
+    t.add_argument("--no-warm-up", dest="warm_up", action="store_false",
+                   help="no untimed first run (the first timed run's stream identifies it)")
     t.add_argument("--anchor-from", help="a timing file whose anchor times to reuse "
                    "instead of timing the anchor in this lock window")
     h = sub.add_parser("time-host")
