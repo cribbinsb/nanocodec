@@ -269,7 +269,7 @@ def stage(stage_dir: Path, plan: dict, ours: dict[str, Path], tools_dir: Path) -
     clips = {c.name: c for c in chart_clips(plan["clipset"])}
     for name in sorted({act.plan_input(plan, key) for key in act.plan_clips(plan)}):
         (stage_dir / "clips" / f"{name}.yuv.zst").symlink_to(
-            clip_archive(clips[name], plan["frames"]))
+            clip_archive(clips[name], act.input_frames(plan, name)))
     (stage_dir / "anchor_chart_timing.py").symlink_to(Path(act.__file__).resolve())
     (stage_dir / "plan.json").write_text(json.dumps(plan, indent=1) + "\n")
 

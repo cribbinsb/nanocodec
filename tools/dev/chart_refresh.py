@@ -858,7 +858,7 @@ class Refresh:
         """The plan's timing clips on the Jetson (anchor_chart_timing.JETSON_CLIP_DIR), each
         the plan's frames, copied as aws_timing stages them where the board lacks them."""
         sys.path.insert(0, str(REPO / "eval"))
-        from anchor_chart_timing import JETSON_CLIP_DIR, plan_clips, plan_input
+        from anchor_chart_timing import JETSON_CLIP_DIR, input_frames, plan_clips, plan_input
         from aws_timing import clip_archive
         from nceval.chart import chart_clips
         plan = json.loads(self.plan_file.read_text())  # the record: its header suffices
@@ -869,7 +869,7 @@ class Refresh:
             if subprocess.run(["ssh", "-o", "BatchMode=yes", jetson(), f"test -f {target}"]
                               ).returncode == 0:
                 continue
-            archive = clip_archive(clips[name], plan["frames"])
+            archive = clip_archive(clips[name], input_frames(plan, name))
             scp([str(archive)], f"{jetson()}:{remote}/")
             ssh(f"zstd -d -q --rm {remote}/{archive.name} -o {target}")
 

@@ -201,3 +201,13 @@ def test_an_every_encode_plan_splits_by_clip():
     assert part["points"]["nanocodec-av1"] == {"a@100": 4, "a@200": 5}
     with pytest.raises(SystemExit):
         input_subset(plan, {"c"})
+
+
+def test_a_short_clip_is_staged_at_its_own_length():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/dev"))
+    from anchor_chart_timing import input_frames
+
+    plan = {"frames": 150, "inputs": {"a@1": "a", "b@1": "b"},
+            "points": {"p": {"a@1": {"frames": 150}, "b@1": {"frames": 144}}}}
+    assert (input_frames(plan, "a"), input_frames(plan, "b")) == (150, 144)

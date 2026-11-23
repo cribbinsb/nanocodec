@@ -116,6 +116,13 @@ def plan_input(plan: dict, key: str) -> str:
     return plan["inputs"][key]
 
 
+def input_frames(plan: dict, name: str) -> int:
+    """The frames the plan's entries on input clip `name` code: the plan's frames, or
+    fewer for a clip shorter than that (its quality encodes code the clip's own length)."""
+    return max(entry["frames"] for entries in plan["points"].values()
+               for key, entry in entries.items() if plan_input(plan, key) == name)
+
+
 def stream_bytes(bench, point) -> dict:
     """The stream `point`'s timing command writes ({bytes, sha256}: one encode, its clip's
     frames served as its quality point reads them)."""
