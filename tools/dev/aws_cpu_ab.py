@@ -113,7 +113,11 @@ BUILD_DIRS = 4
 PROGRESS_SECONDS = 60
 #: A shard's wall limit: its box's lifetime, plus a wait for spot quota and the download.
 SHARD_WALL_MINUTES = 75 + 20
-SHARD_ATTEMPTS = 2
+#: Tries per shard (the first on spot unless --on-demand, the rest on demand). One shard
+#: that fails every try loses the whole run's charge, so a third try (2026-11-23: Zen 5
+#: boxes failed twice in a row on spot capacity and a dropped upload, and a 9-box
+#: re-judge of slow rungs was lost).
+SHARD_ATTEMPTS = 3
 #: Two-sided 95 % Student t quantiles by degrees of freedom (larger: the normal's).
 T975 = {1: 12.71, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306,
         9: 2.262, 10: 2.228, 12: 2.179, 15: 2.131, 20: 2.086, 30: 2.042, 60: 2.000}
@@ -640,7 +644,7 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
                 running[label] = (start(label, attempt + 1, True), attempt + 1)
                 started[label] = time.monotonic()
             else:
-                say(f"{label}: failed twice; see its logs in {run_dir}")
+                say(f"{label}: failed {attempt} times; see its logs in {run_dir}")
                 failed.append(label)
     return failed
 
