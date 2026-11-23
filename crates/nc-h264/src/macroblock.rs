@@ -241,6 +241,18 @@ pub fn inter_residual_skip(
     residual_skip_within(dsp, source, pred, x, y, quantizers.inter_zero_limits)
 }
 
+/// [`inter_residual_skip`] of a prediction given as views of the
+/// reference (a whole-sample vector's [`crate::mc::MacroblockViews`]).
+pub fn inter_residual_skip_views(
+    dsp: &Dsp,
+    source: &Picture,
+    pos: (usize, usize),
+    (luma, chroma): (&PlaneView<'_>, &[PlaneView<'_>; 2]),
+    quantizers: &MbQuantizers,
+) -> ResidualSkip {
+    residual_skip_views(dsp, source, pos, luma, chroma, quantizers.inter_zero_limits)
+}
+
 /// [`inter_residual_skip`] against explicit `[luma 4x4, chroma 4x4,
 /// chroma DC]` SAD bounds.
 pub fn residual_skip_within(
@@ -391,6 +403,19 @@ impl Residual {
         self.cbp_luma = 0;
         self.cbp_chroma = CBP_CHROMA_NONE;
     }
+
+    /// An empty inter residual (`cbp_luma == 0`, `cbp_chroma == NONE`).
+    pub const EMPTY_INTER: Self = Self {
+        kind: ResidualKind::Inter,
+        luma_dc: [0; 16],
+        luma: [[0; 16]; 16],
+        luma_8x8: [[0; 64]; 4],
+        chroma_dc: [[0; 4]; 2],
+        chroma_ac: [[[0; 16]; 4]; 2],
+        cbp_luma: 0,
+        cbp_chroma: CBP_CHROMA_NONE,
+        samples: [0; MB * MB],
+    };
 
     /// A residual of `kind` with nothing coded.
     pub fn empty(kind: ResidualKind) -> Self {
@@ -1299,6 +1324,18 @@ fn copy_rows<const N: usize>(
         .samples_at_mut(pos.0 as isize, pos.1 as isize, N, N)
         .expect("block inside the picture");
     copy_square_samples::<N>((dst, dst_stride), (src, src_stride));
+}
+
+/// Copy the 16x16 luma and 8x8 chroma blocks `src` (views of the
+/// reference) into the prediction buffers.
+pub fn copy_prediction_views(
+    pred: &mut Prediction,
+    (luma, chroma): (&PlaneView<'_>, &[PlaneView<'_>; 2]),
+) {
+    copy_square_samples::<MB>((&mut pred.luma, MB), (luma.data(), luma.stride()));
+    for (out, src) in pred.chroma.iter_mut().zip(chroma) {
+        copy_square_samples::<MB_CHROMA>((out, MB_CHROMA), (src.data(), src.stride()));
+    }
 }
 
 /// Copy the prediction into `recon` unchanged (`P_Skip`).
