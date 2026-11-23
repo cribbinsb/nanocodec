@@ -14,6 +14,10 @@ The driver of section 13 (docs/benchmark-procedure.md). `stage` freezes a run di
     frames: box.py refuses any other size), `box.py`, `score.py` and the `nceval` modules
     they import.
 
+`score` (after a `run` without `--score-here`) shards the stored streams over K spot scoring
+boxes (many workers each; scoring is not timed) and merges their records into the series'
+`scores.jsonl`; each score record keeps its encode's series and stream hash (V23).
+
 `run` shards the jobs over K on-demand timing boxes of one series (a seeded random shard and
 order per box), and on each: puts the clips on tmpfs, runs `box.py` on vCPU 1 (as root, for
 the cpuset cgroup), then, with `--score-here`, `score.py` on the same box after the timing
@@ -142,6 +146,45 @@ def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
             s.download("bench/out", out)
 
 
+def score_box(run: Path, series: str, index: int, a) -> None:
+    """One spot scoring box: the stage (decoders, clips, scripts), this shard's encode records
+    and their streams; score.py with many workers; the scores back."""
+    base = run / "series" / series
+    encodes = [r for r in map(json.loads, (base / "encodes.jsonl").read_text().splitlines())
+               if "stream" in r and "canary" not in r]
+    shard = encodes[index::a.boxes]
+    work = base / f"score{index}"
+    (work / "out" / "streams").mkdir(parents=True, exist_ok=True)
+    (work / "out" / "encodes.jsonl").write_text("\n".join(map(json.dumps, shard)) + "\n")
+    for r in shard:
+        target = work / "out" / r["stream"]
+        if not target.exists():
+            target.symlink_to((base / r["stream"]).resolve())
+    spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
+                       lifetime_minutes=a.lifetime, budget_usd=a.budget, on_demand=False,
+                       root_gb=a.root_gb, tags={"Owner": "bench", "Series": series})
+    with Session(spec) as s:
+        s.upload(run / "stage", "bench")
+        s.upload(work / "out", "bench/out")
+        prepare = box_commands(series, "-", False, 0)[0]
+        s.run_detached(*prepare, max_errors=0)
+        try:
+            s.run_detached(f"(cd bench && python3 -I score.py --encodes out/encodes.jsonl "
+                           f"--jobs jobs.json --clips {TMPFS} --out out --workers {a.score_workers})",
+                           "bench/score.log", a.lifetime - 10, max_errors=0)
+        finally:
+            s.ssh("mkdir -p bench/scores && cp bench/out/scores.jsonl bench/scores/", check=False)
+            s.download("bench/scores", work)
+
+
+def merge_scores(run: Path, series: str) -> None:
+    base = run / "series" / series
+    lines = [line for d in sorted(base.glob("score*")) if (d / "scores.jsonl").exists()
+             for line in (d / "scores.jsonl").read_text().splitlines() if line.strip()]
+    with open(base / "scores.jsonl", "a") as out:
+        out.write("\n".join(lines) + "\n")
+
+
 def merge(run: Path, series: str) -> None:
     """The boxes' records into the series' `encodes.jsonl` and `scores.jsonl` (report input)."""
     base = run / "series" / series
@@ -163,6 +206,25 @@ def shards(run: Path, series: str, boxes: int) -> list[list[dict]]:
     order = json.loads((run / "jobs.json").read_text())
     random.Random(f"{series}-shards").shuffle(order)
     return [order[i::boxes] for i in range(boxes)]
+
+
+def score(a) -> None:
+    """One `score-box` subprocess per spot scoring box, then the scores merged."""
+    procs = []
+    for index in range(a.boxes):
+        log = a.run / "series" / a.series / f"score{index}.log"
+        argv = [sys.executable, __file__, "score-box", str(a.run), "--series", a.series,
+                "--index", str(index), "--type", a.type, "--region", a.region, "--boxes",
+                str(a.boxes), "--budget", str(a.budget), "--lifetime", str(a.lifetime),
+                "--root-gb", str(a.root_gb), "--score-workers", str(a.score_workers)]
+        procs.append((index, log, subprocess.Popen(argv, stdout=open(log, "w"),
+                                                   stderr=subprocess.STDOUT)))
+    failures = [(i, log) for i, log, p in procs if p.wait()]
+    merge_scores(a.run, a.series)
+    for index, log in failures:
+        say(f"scoring box {index} failed: {log.read_text().strip().splitlines()[-1]}")
+    if failures:
+        raise SystemExit(f"refused: {len(failures)} of {a.boxes} scoring boxes failed")
 
 
 def run(a) -> None:
@@ -199,13 +261,17 @@ def main() -> None:
     st.add_argument("--cfg", type=Path, required=True)
     st.add_argument("--clips", type=Path, required=True, help="<name>.yuv.zst per clip")
     st.add_argument("--canaries", type=int, default=6)
-    for name in ("run", "box"):
+    for name in ("run", "box", "score", "score-box"):
         add_run_args(sub.add_parser(name))
     a = ap.parse_args()
     if a.step == "stage":
         stage(a.run, a.jobs, a.bin, a.cfg, a.clips, a.canaries)
     elif a.step == "box":
         run_box(a.run, a.series, a.index, shards(a.run, a.series, a.boxes)[a.index], a)
+    elif a.step == "score":
+        score(a)
+    elif a.step == "score-box":
+        score_box(a.run, a.series, a.index, a)
     else:
         run(a)
 
