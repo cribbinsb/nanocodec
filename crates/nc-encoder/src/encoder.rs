@@ -2463,7 +2463,7 @@ impl<B: CodecBackend> Encoder<B> {
                     .as_ref()
                     .filter(|_| light_superblocks.next() == Some(true))
                     .map(|l| &l.params);
-                if light_params.is_some() != coded_light {
+                if light.is_some() && light_params.is_some() != coded_light {
                     coded_light = light_params.is_some();
                     self.frame_decision_params =
                         light_params.map_or(regular_decision, |p| p.decision);
@@ -4043,8 +4043,12 @@ impl<B: CodecBackend> Encoder<B> {
                 params.noise_skip_chroma_ratio,
                 self.sample_step(self.frame_quantizer) as f32,
             );
-        let neighbour_skip = params.neighbour_skip >= 0.5 && self.backend.neighbours_skipped(node);
-        if !within_noise && !static_block && !neighbour_skip {
+        let neighbour_bound_scale = (!within_noise
+            && !static_block
+            && params.neighbour_skip > 0.0
+            && self.backend.neighbours_skipped(node))
+        .then_some(params.neighbour_skip);
+        if !within_noise && !static_block && neighbour_bound_scale.is_none() {
             return false;
         }
         let still = frame.still.is_some_and(|still| is_still::<B>(still, node));
@@ -4056,6 +4060,7 @@ impl<B: CodecBackend> Encoder<B> {
             StaticSkipTest {
                 still,
                 within_noise,
+                neighbour_bound_scale,
             },
         );
         if accepted && within_noise {

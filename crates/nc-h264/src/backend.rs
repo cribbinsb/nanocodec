@@ -2925,9 +2925,12 @@ impl CodecBackend for H264Backend {
             return false;
         }
         let skip = self.static_skip_mv(block);
+        // A neighbour-skip offer (`decision.neighbour_skip`) tests at that
+        // multiple of the static skip's bounds.
+        let offer_scale = test.neighbour_bound_scale.unwrap_or(1.0);
         let limits = self.quantizers.inter_zero_limits_scaled(
-            self.tuning.static_skip_luma_scale,
-            self.tuning.static_skip_chroma_scale,
+            self.tuning.static_skip_luma_scale * offer_scale,
+            self.tuning.static_skip_chroma_scale * offer_scale,
         );
         // A whole-sample skip vector (nearly always zero on still content)
         // is tested and copied straight from the reference: no prediction

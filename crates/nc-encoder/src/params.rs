@@ -827,7 +827,7 @@ param_group! {
         // the skip prediction decides, before any candidate is measured.
         // Off by default (exact).
         neighbour_skip: 0.0, [0.0, 1.0],
-            "1 offers the codec's static skip (its zero-residual test of the skip vector) to blocks whose left, top and top-right neighbours were all coded as skip, before mode decision: faster where skips cluster",
+            "> 0 offers the codec's static skip to blocks whose left, top and top-right neighbours were all coded as skip, before mode decision, with this multiple of the static skip's zero-residual bounds (1 the same bounds; lower accepts only surer skips; 0 off): higher is faster",
         static_zero_vector: 0.0, [0.0, 1.0],
             "1 codes inter blocks the stillness detector (`still.*`) marks still with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the
