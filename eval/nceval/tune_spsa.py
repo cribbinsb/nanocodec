@@ -244,10 +244,11 @@ def gains_of(state: dict) -> spsa.Gains:
 
 
 def create(args: argparse.Namespace) -> dict:
-    from .tune_pool import read_space
+    from .tune_pool import binary_commit, read_space
     from . import levels as levels_module
     codec = Codec(args.codec)
     binary, commit = levels_module.build(args.binary, load_paths(), "tune")
+    commit = commit or binary_commit(binary)
     specs = specs_of(binary, codec)
     presets = binary.parent / "presets"
     presets = presets if presets.is_dir() else REPO_ROOT / "crates/nc-encoder/presets"
@@ -445,16 +446,21 @@ def cloud_sprt(args: argparse.Namespace) -> None:
     state = load_state(args.name)
     if state is None:
         raise SystemExit(f"no run {args.name}")
-    passed = replace_option([a for a in sys.argv[2:] if a not in ("--local", "--box-cpu")],
-                            "--binary", args.binary or state["binary"])
-    code, result = offload("sprt", passed, SLICE_MINUTES + MINUTES_PER_ITERATION * args.max_rounds)
-    cost = (result.get("cloud") or {}).get("estimated_usd") or 0.0
-    print(f"sprt {args.name}: ${cost:.2f}", flush=True)
-    if code != 0:
-        raise SystemExit(f"sprt {args.name}: the job failed (exit {code})")
-    state = load_state(args.name)
-    state["binary"] = str(Path(args.binary or state["binary"]).resolve())
-    save_state(state)
+    stored = state.get("sprt", {})
+    finished = stored.get("summary", {}).get("decision") or \
+        len(stored.get("rounds", [])) >= args.max_rounds
+    if not finished:  # a finished test only takes its rented-core CPU (--box-cpu)
+        passed = replace_option([a for a in sys.argv[2:] if a not in ("--local", "--box-cpu")],
+                                "--binary", args.binary or state["binary"])
+        code, result = offload("sprt", passed,
+                               SLICE_MINUTES + MINUTES_PER_ITERATION * args.max_rounds)
+        cost = (result.get("cloud") or {}).get("estimated_usd") or 0.0
+        print(f"sprt {args.name}: ${cost:.2f}", flush=True)
+        if code != 0:
+            raise SystemExit(f"sprt {args.name}: the job failed (exit {code})")
+        state = load_state(args.name)
+        state["binary"] = str(Path(args.binary or state["binary"]).resolve())
+        save_state(state)
     print(describe(state["sprt"]["summary"]), flush=True)
     if args.box_cpu:
         box_cpu_verdict(state)

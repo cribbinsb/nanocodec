@@ -138,3 +138,43 @@ helpers (`nc_analysis::net_inputs`), the dump columns (`node.stop_inputs`, `node
 `gate_*.py`). Data and fits: `~/nanocodec-data/work/nn-leg/` (stop1, gate1: tables, fits; the
 study logs). Studies: `~/nanocodec-data/tuning/{av1-slow-stopnet-1,-2, av1-slower-stopnet-2,
 hevc-veryslow-stopnet-2, hevc-medium-gatenet-1,-2}.sqlite`.
+
+## SPSA pilot (2026-11-23): `nceval.tune spsa` / `sprt` on HEVC slow's context shift
+
+The tool the night's results asked for (`eval/nceval/tune_spsa.py`, `eval/nceval/spsa.py`;
+PROCEDURES "Fishtest-style tuning"). Unit tests on synthetic objectives with the encoder's
+noise (`eval/tests/test_spsa.py`): SPSA finds a two-parameter optimum through 12-sample noise
+(median error under 0.25 of the half-range in 40 iterations), and the SPRT adopts a real
+0.5 % gain in 90+ of 100 runs while adopting noise or a loss in at most 8.
+
+Pilot: `hevc-slow-spsa-pilot-1`, the two biases of the landed context shift (fc351808e:
+deepen -0.68, merge +0.29), walked from 0 with the other shift terms as shipped, against
+HEVC slow as shipped, k 0.0627, 8 samples a draw, build 86049640.
+
+| | value |
+|---|---|
+| cost of an iteration (8 samples, both sides, callgrind) | $0.031, about 2.5 min on the box; 10 iterations took 39 min wall in 4 slices, $0.31 |
+| walk | u from (0, 0) to (+0.30, -0.41): deepen bias +0.45, merge bias -0.61. It did not return to the landed biases: it moved towards more search |
+| SPRT, the walk's end against shipped (32 test-half samples, 4 rounds, $0.11) | J -0.77 %, callgrind CPU +8.9 %, score -0.21 % (sd 1.90): undecided |
+| the same with rented-core CPU (Graviton 3 / 4, Zen 5: +7.67 / +7.31 / +7.73 % cycles) | dCPU +7.61 %, score -0.29 %: undecided |
+| SPRT, the start (biases 0) against shipped (the same 32 samples, $0.11) | J -0.05 %, CPU +3.8 %, score +0.19 %: undecided |
+| end minus start, paired on the same samples | -0.40 % (sd 1.00, SE 0.18) |
+
+- **The known gain is recovered in the measurement:** with the two biases at 0, the rung costs
+  3.8 % more CPU at equal J (-0.05 %). That is the landed lever's measured effect (-3 % CPU at
+  equal quality).
+- **SPSA steered somewhere else.** It found a slower point: J -0.77 % for +7.6 % CPU, which
+  lies on the front's slope at this k (score -0.29 %). It is not a speed-up. Ten iterations
+  at this step size are noisy: steps of up to 0.55 of the half-range.
+- **No false adoption:** both tests ended undecided after 32 samples.
+- **The pool is the limit.** One sample's score against the shipped rung spreads by about
+  2 %. The test half holds 56 samples (36 at 1/150, 20 at 1/300), so an SPRT there resolves
+  about 0.7 % (expected n about 2 x 2.94 x sigma^2 / delta^2: about 50 at delta 0.7, about 150
+  at 0.4). A gain of a few tenths cannot be adopted on this pool by any test. More long
+  clips, or several starts per clip, would be needed.
+- Iterations needed: with 8 samples a draw, a step's gradient noise is about as large as the
+  pilot's whole signal. Expect 30+ iterations ($1, about 2 h) for two parameters, with a
+  smaller first step (0.1) than the pilot's 0.25.
+
+Spend on the pilot: about $0.65 (SPSA $0.31, two SPRTs $0.22, the rented-core CPU A/B about
+$0.1).

@@ -968,6 +968,32 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     measured +6.6 / +2.2 %. Use the count only to steer the search. A finalist's CPU
     comes from `tools/dev/aws_cpu_ab.py --key-shares` on all three targets (zen5,
     graviton3, graviton4, its default since then), Arm and x86 weighted equally.
+  - **Fishtest-style tuning: `nceval.tune spsa` / `sprt` (2026-11-23,
+    `eval/nceval/tune_spsa.py`, statistics in `eval/nceval/spsa.py`).** Use this for a
+    small parameter vector (2-6 terms) whose gain is a few tenths, where `search`'s best
+    trial is mostly noise (docs/handoff/stop-network.md). It has two steps:
+    1. `spsa` steers with SPSA. Every iteration measures u +- c_k delta on a FRESH stratified
+       draw of samples (clip, key share 1/150 or 1/300, start frame) from the steering half
+       of the pool's families. Both sides use the same samples. Each sample's score is
+       J + k dCPU at its share, with k the rung's front slope and CPU from callgrind (for
+       steering only). No point is picked for its score.
+    2. `sprt` tests one point (the walk's end by default) against the shipped rung. It uses
+       samples from the other half of the families that no iteration touched, in rounds,
+       until the sequential test adopts (a gain of `--delta` or more) or rejects (no gain).
+       If the rounds run out it is undecided, which means not adopted. With `--box-cpu` the
+       candidate's CPU is then measured on rented cores (`aws_cpu_ab`, the tuner's targets)
+       and the verdict is restated with it. That restated verdict is the one that counts.
+    `spsa-report` prints a run. State: `tuning/<name>.spsa.json`, resumed by the same
+    command; slices of `--slice-iterations` on warm boxes, capped by `--max-usd`.
+    The pool limits how much a test can see. 60 usable clips hold a 600-frame window and
+    41 a 900-frame one; split in two halves that gives about 56-64 samples a half
+    (2026-11-23). One sample's score against the shipped rung spreads by about 2 % (HEVC
+    slow pilot), so a half-pool SPRT resolves gains of about 0.7 % (`--delta 0.7`, about
+    50 samples). Smaller gains need more samples than the pool has: report them as
+    undecided, never as adopted.
+    Pilot (HEVC slow): an iteration of 8 samples costs about $0.03 and 2.5 min of box time
+    (4 min wall in slices of 3); 4 SPRT rounds of 8 cost $0.11. Numbers are in
+    docs/handoff/stop-network.md "SPSA pilot".
 
 ### Three-stage checks (quick → queue → bundle)
 
