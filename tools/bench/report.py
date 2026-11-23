@@ -67,6 +67,14 @@ CANARY_SET, CANARY_ONE = 0.02, 0.04
 BUCKET_S = 1.0
 
 
+#: `--speed-unchecked`: a V6 failure (canary drift) does not refuse the report; every speed
+#: figure is then labelled provisional and the failures are listed. BD does not depend on
+#: timing (the streams are the same), so the quality front can be read while the timing is
+#: re-run.
+SPEED_UNCHECKED = False
+V6_FAILURES: list[str] = []
+
+
 class ReportRefusal(RuntimeError):
     """A check failed: no report is written."""
 
@@ -95,7 +103,12 @@ def load_series(run: Path, jobs: dict[str, dict]) -> dict[str, dict[str, dict]]:
             if score["series"] != series or score["stream_sha256"] not in hashes:
                 raise ReportRefusal(f"V23: {series}: {job_id} was scored from another stream")
             points[job_id] = {**jobs[job_id], **enc, **score}
-        check_canaries(series, read_jsonl(series_dir / "encodes.jsonl"))
+        try:
+            check_canaries(series, read_jsonl(series_dir / "encodes.jsonl"))
+        except ReportRefusal as why:
+            if not SPEED_UNCHECKED:
+                raise
+            V6_FAILURES.append(str(why))
         out[series] = points
     return out
 
@@ -321,7 +334,8 @@ def report(*runs: Path) -> dict:
         missing = sorted(planned - set(points))
         if missing:
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
-    out = {"manifests": manifests, "series": {}}
+    out = {"manifests": manifests, "series": {}, "speed_provisional": bool(V6_FAILURES),
+           "v6_failures": V6_FAILURES}
     for series, points in merged.items():
         fam, zero = curves(points)
         view, logs, missing = clip_table(fam, zero)
@@ -364,13 +378,20 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("runs", type=Path, nargs="+")
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--speed-unchecked", action="store_true",
+                    help="V6 failures label speed provisional instead of refusing")
     a = ap.parse_args()
+    global SPEED_UNCHECKED
+    SPEED_UNCHECKED = a.speed_unchecked
     try:
         result = report(*a.runs)
     except ReportRefusal as why:
         print(f"refused: {why}", file=sys.stderr)
         return 1
     (a.out or a.runs[0] / "report.json").write_text(json.dumps(result, indent=1) + "\n")
+    if result["speed_provisional"]:
+        print(f"SPEED PROVISIONAL: V6 failed ({len(result['v6_failures'])} canary checks); "
+              "BD is unaffected")
     for series, s in result["series"].items():
         print(f"{series}: headline on the common set of {s['common_clips']} clips "
               f"(of {s['view_clips']} in the view); * = front. Secondary: each family's own set")
