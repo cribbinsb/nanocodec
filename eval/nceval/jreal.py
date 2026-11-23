@@ -134,9 +134,11 @@ from .bdrate import BdResult, bd_rate
 #: (adm_enhn_gain_limit 1.0) and it has no VIF.
 HEADLINE_METRICS = ("psnr_yuv", "vmaf_v1", "ms_ssim")
 #: Metrics measured on request (final checks, results) and reported as BD-rates
-#: beside J, never part of J, a guard or a decision (owner, 2026-11-17): XPSNR.
+#: beside J, never part of J, a guard or a decision (owner, 2026-11-17): XPSNR, and
+#: luma PSNR beside the 6:1:1 PSNR-YUV (results audit 2026-11-23, finding 7: the chroma
+#: weight favours some encoders' allocation, so the luma figure is always shown).
 #: A clip's term is None unless every point of both curves carries the metric.
-REPORTED_METRICS = ("xpsnr_yuv",)
+REPORTED_METRICS = ("xpsnr_yuv", "psnr_y")
 WORST_METRICS = ("worst_psnr_y", "worst_vmaf_v1")
 #: The per-frame worst-1% metrics, reported only.
 WORST_FRAME_METRICS = ("worst_frame_psnr_y", "worst_frame_vmaf_v1")
@@ -319,7 +321,8 @@ def periodic_pulse(psnr_y: Sequence[float], keys: Sequence[bool],
 
 
 def curve_bd_result(anchor: list[dict], test: list[dict], metric: str, low_half: bool = False,
-                    min_points: int = BD_MIN_POINTS) -> BdResult | None:
+                    min_points: int = BD_MIN_POINTS,
+                    rate_band: tuple[float, float] | None = None) -> BdResult | None:
     """BD-rate of `metric` on achieved-rate curves with its overlap; None when unusable."""
     transform = BD_TRANSFORMS.get(metric, lambda x: x)
 
@@ -335,7 +338,8 @@ def curve_bd_result(anchor: list[dict], test: list[dict], metric: str, low_half:
     a_rate, a_q = axes(anchor)
     t_rate, t_q = axes(test)
     try:
-        return bd_rate(a_rate, a_q, t_rate, t_q, min_points=min_points, low_half=low_half)
+        return bd_rate(a_rate, a_q, t_rate, t_q, min_points=min_points, low_half=low_half,
+                       rate_band=rate_band)
     except ValueError:  # too few points, or quality not increasing with rate
         return None
 
@@ -381,9 +385,11 @@ def point_quality(anchor: list[dict], point: dict) -> float | None:
 
 
 def curve_bd(anchor: list[dict], test: list[dict], metric: str, low_half: bool = False,
-             min_points: int = BD_MIN_POINTS) -> float | None:
-    """BD-rate of `metric` on achieved-rate curves; None when unusable or unreliable."""
-    result = curve_bd_result(anchor, test, metric, low_half, min_points)
+             min_points: int = BD_MIN_POINTS,
+             rate_band: tuple[float, float] | None = None) -> float | None:
+    """BD-rate of `metric` on achieved-rate curves; None when unusable or unreliable
+    (`rate_band`: over one rate regime only, bdrate.bd_rate)."""
+    result = curve_bd_result(anchor, test, metric, low_half, min_points, rate_band)
     return result.bd_rate_percent if result and result.reliable else None
 
 
@@ -412,8 +418,12 @@ def matched_delta(anchor: list[dict], test: list[dict], key, samples: int = MATC
 
 
 def compare_clip(anchor: list[dict], test: list[dict], min_points: int = BD_MIN_POINTS,
-                 reference_flicker: float | None = None) -> dict[str, float | None]:
+                 reference_flicker: float | None = None,
+                 regimes: dict[str, tuple[float, float]] | None = None
+                 ) -> dict[str, float | None]:
     """Every J_real term of one clip (see the module docstring).
+
+    `regimes` ({name: (low, high) kbps at this clip's scale}) adds regime_terms.
 
     `reference_flicker`: the clip's calibrated real-time reference window
     flicker (nceval.flicker_reference); the guarded flicker delta is reduced
@@ -450,6 +460,8 @@ def compare_clip(anchor: list[dict], test: list[dict], min_points: int = BD_MIN_
         terms[f"d_{field}"] = (matched_delta(anchor, test, lambda p: p[field])
                                if all(field in p for p in anchor + test) else None)
     terms.update(headline_quality(terms))
+    for name, band in (regimes or {}).items():
+        terms.update(regime_terms(anchor, test, name, band, min_points))
     terms["base_quality"] = base_quality(anchor, test, min_points)
     for side, points in (("test", test), ("anchor", anchor)):
         terms[f"{side}_overruns"] = sum(p.get("overruns", 0) for p in points)
@@ -476,6 +488,22 @@ def point_base_quality(anchor: list[dict], point: dict) -> float | None:
     if not anchor or "base" not in point or not all("base" in p for p in anchor):
         return None
     return point_quality([p["base"] for p in anchor], point["base"])
+
+
+def regime_terms(anchor: list[dict], test: list[dict], name: str, band: tuple[float, float],
+                 min_points: int = BD_MIN_POINTS) -> dict[str, float | None]:
+    """One rate regime's BD terms (the results charts', docs/PROCEDURES.md "Rate
+    regimes"): `<name>_<metric>` for the headline and reported metrics, each the BD-rate
+    integrated only where the anchor's rate lies in `band` (kbps), and `<name>_quality`,
+    their J quality (the headline metrics' plain mean; None unless all three exist)."""
+    terms = {}
+    for metric in HEADLINE_METRICS + REPORTED_METRICS:
+        measured = all(metric in p for p in anchor + test)
+        terms[f"{name}_{metric}"] = (curve_bd(anchor, test, metric, min_points=min_points,
+                                              rate_band=band) if measured else None)
+    values = [terms[f"{name}_{m}"] for m in HEADLINE_METRICS]
+    terms[f"{name}_quality"] = None if None in values else sum(values) / len(values)
+    return terms
 
 
 def headline_quality(terms: dict[str, float | None]) -> dict[str, float | None]:

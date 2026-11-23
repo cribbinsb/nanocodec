@@ -137,3 +137,34 @@ def statement() -> str:
         f"{p['strict_flag']} holds it to exactly one buffer. The CBR charts will be re-measured "
         f"on {p['release']}; the Fixed QP charts have no rate control and are not affected.")
     return f"{text} {cost_sentence()}"
+
+
+#: The facts table's columns: (buffer_use FACTS name, heading, unit).
+FACT_COLUMNS = (("own_over_1", "over 1 buffer at own rate", "%"),
+                ("own_over_1.15", "over 1.15 buffers at own rate", "%"),
+                ("target_over_1", "over 1 buffer at the target", "%"),
+                ("own_p95", "95th-percentile peak at own rate", " buffers"),
+                ("key_buffers_median", "first key frame, median", " buffers"),
+                ("key_buffers_p90", "first key frame, 90th percentile", " buffers"),
+                ("window_ratio_median", "worst 1 s window / target, median", "×"))
+
+
+def fact_cell(value: list[float], unit: str) -> str:
+    digits = 0 if unit == "%" else 2
+    return f"{value[0]:.{digits}f}{unit} ({value[1]:.{digits}f}–{value[2]:.{digits}f})"
+
+
+def facts_table(view_id: str = STATEMENT_VIEW) -> str:
+    """Every encoder's measured buffer facts on one chart view, each with its 95 % clip
+    bootstrap interval (nceval.buffer_use `intervals`; results audit 2026-11-23,
+    finding 11): the same figures for ours and every reference. Empty for a report made
+    before the intervals were recorded."""
+    rows = view(view_id)["rows"]
+    if not all("intervals" in r for r in rows.values()):
+        return ""
+    lines = ["| Encoder | points | " + " | ".join(h for _, h, _ in FACT_COLUMNS) + " |",
+             "|---|---:|" + "---:|" * len(FACT_COLUMNS)]
+    for name, r in rows.items():
+        cells = " | ".join(fact_cell(r["intervals"][key], unit) for key, _, unit in FACT_COLUMNS)
+        lines.append(f"| {name} | {r['points']} | {cells} |")
+    return "\n".join(lines) + "\n"

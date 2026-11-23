@@ -112,15 +112,14 @@ def timing_jobs(runner: Runner, families: list[Family], clips: list[Clip]
 
 def every_job(runner: Runner, families: list[Family], clips: list[Clip],
               low_clips: list[str]) -> list[tuple[Bench, Point]]:
-    """Every quality encode of a chart: the real-use ladder on every clip and the low
-    rungs on `low_clips` (nceval.chart measure's two job lists)."""
-    from .chart import low_ladder
+    """Every quality encode of a chart: nceval.chart's own job list (chart_jobs: the
+    real-use ladder and the upper rungs on every clip, the low rungs on `low_clips`)."""
+    from .chart import chart_jobs
 
     low = [c for c in clips if c.name in low_clips]
     if len(low) != len(low_clips):
         raise ValueError(f"low-rung clips not among the chart's: {low_clips}")
-    return (quality_jobs(runner, families, clips)
-            + runner.points(families, low, DEFAULT_FRAMES, None, ladder=low_ladder))
+    return chart_jobs(runner, families, clips, DEFAULT_FRAMES, None, low)
 
 
 def plan_jobs(runner: Runner, families: list[Family], clips: list[Clip], plan: dict

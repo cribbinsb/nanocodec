@@ -992,6 +992,12 @@ def summarize(point: Point, kbps: float, sizes: list[int], psnr_yuv: float,
     return result
 
 
+def rate_scale(clip: Clip) -> float:
+    """The factor from 720p30 kbps to the clip's own: its pixel rate's, to PIXEL_RATE_EXPONENT."""
+    return (clip.width * clip.height * clip.fps / REFERENCE_PIXELS_PER_SECOND) \
+        ** PIXEL_RATE_EXPONENT
+
+
 def clip_targets(clip: Clip, reference: tuple[int, ...] = REFERENCE_TARGETS_KBPS,
                  indices: tuple[int, ...] | None = None) -> list[int]:
     """`reference` targets (720p30 kbps) scaled to the clip's pixel rate, within its cap.
@@ -999,8 +1005,7 @@ def clip_targets(clip: Clip, reference: tuple[int, ...] = REFERENCE_TARGETS_KBPS
     `indices` keeps a staged subset of the clip's own legal targets (e.g. the
     outer three of four); a clip with fewer legal targets keeps them all.
     """
-    scale = (clip.width * clip.height * clip.fps / REFERENCE_PIXELS_PER_SECOND) \
-        ** PIXEL_RATE_EXPONENT
+    scale = rate_scale(clip)
     legal = [round(t * scale) for t in reference if clip.allows_kbps(t * scale)]
     if indices is None or len(legal) < len(reference):
         return legal

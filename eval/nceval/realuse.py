@@ -45,6 +45,7 @@ import datetime
 import json
 import math
 import os
+import statistics
 import sys
 import threading
 from collections import Counter
@@ -57,7 +58,7 @@ from . import jreal, retention
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
-                  clip_targets, curve_points, overshoot)
+                  clip_targets, curve_points, overshoot, rate_scale)
 from .cachefile import get_or_create, read_json, sibling_temp, write_atomic
 from .cbr_stats import own_rate_fullness, replay_buffer
 from .earlystop import StageScope, certain_worse
@@ -369,15 +370,30 @@ def rate_valid(result: dict, window_seconds: float) -> bool:
     return not jreal.noncompliant(result) and overshoot(result) <= allowance
 
 
+def key_buffer_terms(result: dict) -> dict:
+    """The first key frame's size in buffers at the target (the 1 s buffer, BUFFER_MS) and
+    the worst one-second window over the target (cbr_stats.replay_buffer), as every
+    encoder's buffer facts report them (nceval.buffer_use); empty without a target."""
+    if not result.get("target_kbps"):
+        return {}
+    key = result["frame_key"].index(True) if True in result.get("frame_key", []) else 0
+    capacity_bits = result["target_kbps"] * BUFFER_MS
+    return {"key_buffers": result["frame_bits"][key] / capacity_bits,
+            "max_window_ratio": result["max_window_ratio"]}
+
+
 def point_terms(result: dict, window_seconds: float) -> dict:
     """One CBR point as J_real sees it: achieved rate, sequence and temporal quality."""
     terms = {key: result[key] for key in ("kbps", "psnr_yuv", "vmaf_v1", "ms_ssim",
                                           "overruns", "max_fullness", "target_kbps")}
     terms.update({m: result[m] for m in jreal.REPORTED_METRICS if m in result})
+    if result.get("frame_psnr_y"):  # sequence PSNR-Y, the per-frame mean (metrics.psnr_measurement)
+        terms["psnr_y"] = statistics.fmean(result["frame_psnr_y"])
     terms["rate_valid"] = rate_valid(result, window_seconds)
     if result.get("frame_bits"):  # the buffer at the point's own rate (nceval.buffer_use)
         terms["own_rate_fullness"] = own_rate_fullness(
             result["frame_bits"], len(result["frame_bits"]) / window_seconds, BUFFER_MS)
+        terms.update(key_buffer_terms(result))
     terms["window_seconds"] = window_seconds  # the ceiling guard judges long windows absolutely
     terms.update(jreal.temporal_stats(result["frame_psnr_y"], result["frame_vmaf_v1"],
                                       result["frame_key"]))
@@ -387,11 +403,14 @@ def point_terms(result: dict, window_seconds: float) -> dict:
 
 
 def compare(curves: dict, anchor: str, test: str, clips: list[Clip],
-            min_points: int = jreal.BD_MIN_POINTS, paired: bool = False) -> dict[str, dict]:
+            min_points: int = jreal.BD_MIN_POINTS, paired: bool = False,
+            regimes: dict[str, tuple[int, int]] | None = None) -> dict[str, dict]:
     """Per-clip J_real terms of `test` vs `anchor`.
 
     `paired` (ours vs ours: screens, and board rows whose bar is our own
     encoder) drops the rungs either arm overshot (jreal.pair_rungs).
+    `regimes` ({name: (low, high) 720p30 kbps}) adds each rate regime's terms
+    (jreal.regime_terms), its band scaled to each clip like the ladder (cbr.rate_scale).
     """
     rows = {}
     for clip in clips:
@@ -399,7 +418,10 @@ def compare(curves: dict, anchor: str, test: str, clips: list[Clip],
         wins = losses = 0
         if paired:
             a, t, wins, losses = jreal.pair_rungs(a, t)
-        terms = jreal.compare_clip(a, t, min_points, REFERENCE_WINDOW_FLICKER_DB.get(clip.name))
+        scale = rate_scale(clip)
+        bands = {name: (low * scale, high * scale) for name, (low, high) in (regimes or {}).items()}
+        terms = jreal.compare_clip(a, t, min_points, REFERENCE_WINDOW_FLICKER_DB.get(clip.name),
+                                   bands)
         names = jreal.pulse_companions(jreal.PULSE_TERMS[0])
         # a curve with periodic keys (a long-window level): the guarded pulse is the
         # key-attributed one, the raw change kept beside it (as add_periodic_pulse)

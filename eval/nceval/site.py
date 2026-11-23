@@ -40,7 +40,7 @@ from pathlib import Path
 
 from . import buffer_note
 from .cbr import ANCHOR_PRESET_PREFIXES, ANCHOR_TOOLS, BUFFER_MS, Family, preset_anchor
-from .chart import LENS_REFERENCES, LOW_LADDER_KBPS, OURS
+from .chart import LENS_REFERENCES, LOW_LADDER_KBPS, OURS, RATE_REGIMES, UPPER_LADDER_KBPS
 from .clips import Clip
 from .codecs import Codec
 from .config import load_paths
@@ -385,10 +385,36 @@ def timing_commands(plan: dict) -> dict[str, dict]:
 
 # --- the chart explorer ---------------------------------------------------------------------
 
+#: A CBR chart's selectable metrics, in order: J, J in each rate regime (nceval.chart
+#: RATE_REGIMES), PSNR-YUV and its luma alone, VMAF v1, MS-SSIM; a metric no point of a
+#: view has (a chart measured before it was recorded) is left out (present_metrics).
+CBR_METRICS = ("j", *(f"j_{r.key}" for r in RATE_REGIMES), "psnr", "psnr_y", "vmaf",
+               "ms_ssim")
+
+
+def present_metrics(metrics: tuple[str, ...], values: dict[str, dict]) -> list[str]:
+    return [m for m in metrics if any(v.get(m) is not None for v in values.values())]
+
+
+def chart_rate_checks(row: dict[str, str]) -> dict:
+    """A chart CSV row's rate checks (nceval.chart.RateCounts: one rule for every encoder).
+    A chart rendered before 2026-11-23 has only its old rate-invalid count, a different
+    rule (our key loan deducted), shown under that name until the chart is re-rendered."""
+    if "over_buffer_points" in row:
+        return {"over_buffer_points": int(row["over_buffer_points"]),
+                "over_target_points": int(row["over_target_points"]),
+                "rate_points": int(row["rate_points"])}
+    return {"rate_invalid_points": int(row["rate_invalid_points"] or 0)}
+
+
 def chart_row(row: dict[str, str], fps: dict[str, float | None]) -> dict:
     return {
         "j": number(row["bd_j_pct"]), "psnr": number(row["bd_psnr_yuv_pct"]),
-        "vmaf": number(row["bd_vmaf_v1_pct"]), "ms_ssim": None,
+        "vmaf": number(row["bd_vmaf_v1_pct"]), "ms_ssim": number(row.get("bd_ms_ssim_pct")),
+        "psnr_y": number(row.get("bd_psnr_y_pct")),
+        **{f"j_{r.key}": number(row.get(f"bd_j_{r.key}_pct")) for r in RATE_REGIMES},
+        **{f"clips_{r.key}": int(row[f"clips_{r.key}"]) if row.get(f"clips_{r.key}") else None
+           for r in RATE_REGIMES},
         # charts measured before XPSNR was recorded have no column: not measured
         "xpsnr": number(row.get("bd_xpsnr_yuv_pct")),
         # the clips the XPSNR figure averages (chart.reported_pair): may be fewer than J's
@@ -397,7 +423,7 @@ def chart_row(row: dict[str, str], fps: dict[str, float | None]) -> dict:
         "clips_scored": int(row["clips_scored"]), "clips": int(row["clips"]),
         "fps": fps,
         "flagged": row["flagged"] == "1", "chained": int(row["clips_chained"] or 0),
-        "rate_invalid_points": int(row["rate_invalid_points"] or 0),
+        **chart_rate_checks(row),
     }
 
 
@@ -443,7 +469,8 @@ def chart_view(view: ChartView) -> tuple[dict, dict[str, str]]:
              "family_timed_on": {current_family_name(f): b
                                  for f, b in builds.get("timed_on", {}).items()},
              "tools": builds["tools"],
-             "metrics": with_xpsnr(["j", "psnr", "vmaf"], values), "values": values}, labels)
+             "metrics": with_xpsnr(present_metrics(CBR_METRICS, values), values),
+             "values": values}, labels)
 
 
 def with_xpsnr(metrics: list[str], values: dict[str, dict]) -> list[str]:
@@ -814,6 +841,9 @@ def chart_data() -> dict:
         # a machine whose one session timed all our points at one build says which
         "timing_builds": timing_builds,
         "ladder_kbps": list(LADDER_KBPS), "low_ladder_kbps": list(LOW_LADDER_KBPS),
+        "upper_ladder_kbps": list(UPPER_LADDER_KBPS),
+        "rate_regimes": [{"key": r.key, "label": r.label, "low_kbps": r.low_kbps,
+                          "high_kbps": r.high_kbps} for r in RATE_REGIMES],
         "buffer_ms": BUFFER_MS, "frames": DEFAULT_FRAMES,
         "example": {"kbps": EXAMPLE_KBPS, "width": EXAMPLE_CLIP.width,
                     "height": EXAMPLE_CLIP.height, "fps": EXAMPLE_CLIP.fps},
@@ -1132,8 +1162,8 @@ COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7
 
 
 #: What the headline's BD-J is, in words (nceval.chart.per_clip_j, nceval.jreal).
-BD_J_WORDS = ("BD-J: BD-rate on PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds, the mean of the full "
-              "overlap and its lower-rate half, class-balanced")
+BD_J_WORDS = ("BD-J: BD-rate on PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds, over the whole "
+              "overlap of each clip's curves, class-balanced")
 
 
 def machine_name(platform: str) -> str:

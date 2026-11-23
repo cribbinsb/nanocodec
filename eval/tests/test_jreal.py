@@ -360,3 +360,17 @@ def test_better_p_and_a_worse_key_count_only_the_key_part():
     terms, guarded = pulse_terms(40.0, 39.8, 40.3, 39.5)
     assert terms["d_periodic_pulse_psnr_y"] == pytest.approx(0.6)
     assert guarded == pytest.approx(0.3)  # the key's 0.3 dB, not the raw 0.6
+
+
+def test_regime_terms_and_luma_are_reported_beside_the_headline():
+    anchor, test = curve(), curve(scale=0.8)
+    for points in (anchor, test):
+        for p in points:
+            p["psnr_y"] = p["psnr_yuv"] - 1.0
+    terms = jreal.compare_clip(anchor, test, regimes={"regime_low": (100.0, 1000.0)})
+    assert terms["bd_psnr_y"] == pytest.approx(-20.0, abs=0.5)
+    assert terms["regime_low_psnr_yuv"] == pytest.approx(-20.0, abs=0.5)
+    assert terms["regime_low_quality"] == pytest.approx(
+        sum(terms[f"regime_low_{m}"] for m in jreal.HEADLINE_METRICS) / 3)
+    without = jreal.compare_clip(anchor, test)
+    assert not any(k.startswith("regime_") for k in without)

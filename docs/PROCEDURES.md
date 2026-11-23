@@ -1389,11 +1389,42 @@ tests.
   stored values (VMAF v1 at 6 decimals, MS-SSIM within 2.2e-6), so cached
   points stay valid across them. Build and numbers:
   `docs/handoff/eval-throughput.md` "GPU VMAF".
+- **Results charts: what a published BD number is (results audit 2026-11-23, findings 2,
+  7, 9, 11; `eval/nceval/chart.py`, `bdrate.py`, `jreal.regime_terms`, `buffer_use.py`):**
+  - **Rungs.** Every encoder codes the real-use ladder 150 / 300 / 600 / 1200 kbps and the
+    upper rungs 2400 / 4000 kbps (720p30 kbps, scaled per clip by (pixel rate / 720p30)^0.75,
+    a rung over half the source bitrate not coded), plus 40 / 75 kbps on the clips where
+    some curve does not overlap the zero line's. `chart.chart_jobs` is the one job list:
+    quality (`chart measure`) and timing (`nceval.chart_timing.every_job`) both take it.
+  - **BD-J** is the class-balanced mean of the per-clip J quality: the plain mean of the
+    BD-rates on PSNR-YUV (6:1:1), VMAF v1 and MS-SSIM (equal thirds) over the clip's whole
+    curve overlap. The charts no longer add the lower-rate half a second time (the
+    screens' J_real still does: it is a tuning objective, not a published number).
+  - **Rate regimes** (`chart.RATE_REGIMES`): *low* = 150–600 kbps and *upper* = 600 kbps–4
+    Mbps (720p30 kbps, scaled per clip as above). A regime's BD is the same integral
+    restricted to the qualities at which the zero line's curve is inside the band
+    (`bdrate.bd_rate rate_band`); every point still shapes the curves. A clip counts in
+    a regime when the integrated range covers at least half the band's log-rate span
+    (`bdrate.MIN_BAND_COVERAGE`), so the upper regime has only the clips whose cap
+    allows 2400 kbps (43 of the 138 fresh held-out clips). Every regime column carries
+    its clip count; a headline number names its regime and clip set.
+  - **Luma:** BD-PSNR-Y is reported beside BD-PSNR-YUV on every chart table, CSV and the
+    explorer (never part of J), so chroma's share of the composite is visible.
+  - **Rate checks, one rule for every encoder:** per point set, the points whose 1 s
+    leaky bucket drained at the target peaks above 1.0 buffer, and the points more than
+    10 % over their target, every bit counted (no key-loan deduction, no buffer/window
+    allowance; `chart.RateCounts`). The screens' `realuse.rate_valid` (ours vs ours,
+    both arms judged alike) is unchanged.
+  - **Buffer facts** (`buffer_use` `intervals`, `buffer_note.facts_table`): per encoder,
+    the share of points over 1 and 1.15 buffers (own rate and target), the 95th-percentile
+    peak, the first key frame in buffers (median, 90th percentile) and the worst 1 s
+    window over the target, each with a 95 % bootstrap interval over clips.
 - **CPU:** single-core instruction change (%), geometric mean over
   `tune.COST_CLIPS`, weighted equally, Jetson and host, when both are measured (owner, 2026-11-21); at
   matched rate when comparing encoders.
 - **Bitrate targets are ceilings.** Rate control may undershoot when bits
-  stop buying quality; only overshoot (excluding our by-design key loan) and
+  stop buying quality; only overshoot (excluding our by-design key loan, in screens
+  between our own builds; published charts deduct nothing, see "Results charts") and
   buffer overruns are rate errors. Because BD rewards a rate collapse onto a
   similar curve, a feature that saves rate by underspending also needs an
   absolute check: per-third VMAF/PSNR at each CBR target on a long single-key

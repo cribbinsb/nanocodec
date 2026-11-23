@@ -20,8 +20,13 @@ const PLATFORM_SHORT = { jetson: 'Jetson', x86: 'Zen 5', zen3: 'Zen 3', graviton
 const PLATFORMS = Object.keys(PLATFORM_LABELS);
 // The fixed-QP chart's extra metric (the standards' weighted PSNR); the rest are common.js's.
 // XPSNR is recorded beside J (never part of it) where a view's points have it.
-const NAMES = { ...METRIC_NAMES, weighted: 'BD-rate, weighted PSNR (0.92 Y + 0.04 Cb + 0.04 Cr)', xpsnr: 'BD-XPSNR-YUV (not part of J)' };
-const SHORT = { ...METRIC_SHORT, weighted: 'Weighted', xpsnr: 'XPSNR' };
+// The CBR charts' rate regimes (nceval.chart RATE_REGIMES, data.rate_regimes) and luma PSNR.
+const NAMES = {
+  ...METRIC_NAMES, weighted: 'BD-rate, weighted PSNR (0.92 Y + 0.04 Cb + 0.04 Cr)', xpsnr: 'BD-XPSNR-YUV (not part of J)',
+  psnr_y: 'BD-PSNR-Y (luma only; not part of J)', j_low: 'BD-J at 150–600 kbps (720p30, scaled)',
+  j_upper: 'BD-J at 600 kbps–4 Mbps (720p30, scaled; clips with room for 2400 kbps)',
+};
+const SHORT = { ...METRIC_SHORT, weighted: 'Weighted', xpsnr: 'XPSNR', psnr_y: 'PSNR-Y', j_low: 'J ≤600k', j_upper: 'J 600k–4M' };
 const TUNED_ZERO = 'x264-medium~psnr';
 const ALL = 'all';
 const PIN_NOTE = 'points beyond the axes are pinned to the edge (arrow)';
@@ -115,7 +120,8 @@ function detail(data, view, family) {
     ...view.metrics.map((m) => [NAMES[m], metricCell(v, m)]),
     v.iqr && v.iqr[0] !== null && family !== view.zero ? ['Per-clip spread (J)', `${pct(v.iqr[0])} to ${pct(v.iqr[1])} (interquartile)`] : null,
     v.clips_scored ? ['Clips scored', String(v.clips_scored)] : null,
-    v.rate_invalid_points ? ['Rate-invalid points', `${v.rate_invalid_points} (kept on their curves)`] : null,
+    v.rate_points ? ['Rate checks (same rule for every encoder)', `${v.over_buffer_points}/${v.rate_points} points over one buffer, ${v.over_target_points} more than 10% over target (kept on their curves)`] : null,
+    v.rate_invalid_points ? ['Rate-invalid points (old rule)', `${v.rate_invalid_points} (kept on their curves)`] : null,
     v.chained ? ['Chained clips', `${v.chained} (through one intermediate encoder)`] : null,
     ['Encode speed', PLATFORMS.filter((m) => v.fps[m]).map((m) => `${fps(v.fps[m])} fps on one ${PLATFORM_LABELS[m]}`).join(', ') || 'not timed'],
   ].filter(Boolean);

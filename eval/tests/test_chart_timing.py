@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from nceval import chart_timing
+from nceval import chart, chart_timing
 from nceval.cbr import BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Codec, Family, clip_targets
 from nceval.clips import Clip
 from nceval.config import load_paths
@@ -72,15 +72,26 @@ def test_every_timing_command_is_one_of_the_charts_quality_commands(runner, clip
         assert entry["argv"] == chart_timing.placeholder_argv(command, point.clip)
 
 
-def test_every_job_is_every_quality_encode_low_rungs_included(runner, clips):
+def test_every_job_is_every_quality_encode_low_and_upper_rungs_included(runner, clips):
     quality = quality_commands(runner, clips)
     jobs = chart_timing.every_job(runner, list(FAMILIES), clips, ["static_a"])
-    ladder = {(p.family.name, p.clip.name, p.kbps) for _, p in jobs if p.clip.name != "static_a"
-              or p.kbps in {k for f, c, k in quality if c == "static_a"}}
-    assert ladder == set(quality)
-    low = [p for _, p in jobs if p.clip.name == "static_a"
-           and (p.family.name, p.clip.name, p.kbps) not in quality]
-    assert len(low) == 2 * len(FAMILIES) and all(p.kbps < 150 for p in low)
+    keys = {(p.family.name, p.clip.name, p.kbps) for _, p in jobs}
+    assert set(quality) <= keys
+    extra = [p for _, p in jobs if (p.family.name, p.clip.name, p.kbps) not in quality]
+    low = [p for p in extra if p.kbps < min(clip_targets(p.clip, LADDER_KBPS))]
+    upper = [p for p in extra if p.kbps > max(clip_targets(p.clip, LADDER_KBPS))]
+    assert len(low) + len(upper) == len(extra)
+    assert len(low) == 2 * len(FAMILIES) and {p.clip.name for p in low} == {"static_a"}
+    assert {(p.family.name, p.clip.name, p.kbps) for p in upper} == {
+        (f.name, c.name, k) for f in FAMILIES for c in clips for k in chart.upper_ladder(c)}
+
+
+def test_every_job_is_the_charts_measure_job_list(runner, clips):
+    low = [c for c in clips if c.name == "static_a"]
+    timed = chart_timing.every_job(runner, list(FAMILIES), clips, ["static_a"])
+    measured = chart.chart_jobs(runner, list(FAMILIES), clips, DEFAULT_FRAMES, None, low)
+    command = lambda jobs: [b.command(p, Path("{OUTPUT}"), None) for b, p in jobs]  # noqa: E731
+    assert command(timed) == command(measured)
 
 
 def test_every_job_refuses_unknown_low_rung_clips(runner, clips):
@@ -128,7 +139,7 @@ def test_a_chart_without_the_slot_classes_spreads_its_slots_over_its_clips(tmp_p
 def test_the_stored_plan_is_cbr_on_the_charts_clips():
     """The checked-in plan (anchor_chart_timing.py plan --all-encodes): CBR, the chart's
     frames and key interval, every quality encode of the chart (all its clips and rungs,
-    the low rungs on its low-rung clips), each entry at its key's rate."""
+    the upper rungs, the low rungs on its low-rung clips), each entry at its key's rate."""
     record = json.loads(PLAN.read_text())
     assert record["rate_mode"] == "cbr" and record["frames"] == DEFAULT_FRAMES
     assert record["all_encodes"]
@@ -150,14 +161,12 @@ def test_the_stored_plan_is_cbr_on_the_charts_clips():
             assert any(str(entry["kbps"]) in a for a in argv), (name, argv)
             assert str(DEFAULT_INTRA_PERIOD) in " ".join(argv), (name, argv)
     try:
-        from nceval.chart import chart_clips
-        chart = chart_clips(plan["clipset"])
+        chart_clips = chart.chart_clips(plan["clipset"])
     except (FileNotFoundError, OSError):
         pytest.skip("the chart's clip set is not on this machine")
-    from nceval.chart import low_ladder
-    expected = {f"{c.name}@{k}": c.name for c in chart for k in
-                clip_targets(c, LADDER_KBPS)
-                + (low_ladder(c) if c.name in plan["low_clips"] else [])}
+    expected = {f"{c.name}@{k}": c.name for c in chart_clips for k in
+                clip_targets(c, LADDER_KBPS) + chart.upper_ladder(c)
+                + (chart.low_ladder(c) if c.name in plan["low_clips"] else [])}
     assert plan["inputs"] == expected
 
 

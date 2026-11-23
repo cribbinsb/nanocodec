@@ -674,7 +674,7 @@ def frame_quality(record: dict, families: list[Family]):
         rows = chart.per_clip_rows(curves, ZERO, family.name, used)
         chained = {c.name: link for c in used if rows[c.name]["j"] is None
                    and (link := chart.chain_clip(curves, ZERO, family, c, core, direct))}
-        points.append(chart.chart_point(family, family.name, rows, used, run, chained))
+        points.append(chart.chart_point(family, family.name, rows, used, run, curves, chained))
         print(f"{family.name}: no direct overlap with the zero line on "
               f"{sorted(c.name for c in used if rows[c.name]['j'] is None)}: chained "
               f"({len(chained)} clips)", flush=True)
