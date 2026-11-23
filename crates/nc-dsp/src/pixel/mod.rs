@@ -325,7 +325,7 @@ pub(crate) fn grid_costs<P: PairwiseU16>(
 
 /// Scale, mask, and aggregate the four candidate grids directly into
 /// caller-owned storage. Every byte of each cost is filled before use.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::inline_always, unsafe_code)]
 #[inline(always)]
 pub(crate) fn grid_costs_x4<'a, P: PairwiseU16>(
