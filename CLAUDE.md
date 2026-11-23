@@ -166,6 +166,12 @@ tools/  eval/  docs/
   ~2 % on Zen 5 (sd 1.5 %, docs/handoff/avx512.md): a smaller gap between
   builds whose executed code is unchanged is noise unless it holds over
   at least four shuffled links per side.
+- **Review the generated assembly before benchmarking intrinsic changes.**
+  Compare the baseline and candidate hot loops in the linked release binaries
+  on each affected SIMD tier. Check for register spills and reloads, redundant
+  loads, bounds checks, and unexpected calls or scratch copies. Iterate on
+  the code and disassembly, then record the relevant differences alongside
+  the benchmark results.
 - **Heavy work runs on the remote build box (owner, 2026-11-16):** builds,
   tests, clippy, callgrind, conformance suites and fuzzing go through
   `~/nanocodec-data/bin/nc-remote run -- <command>` (one shared AWS box, your
