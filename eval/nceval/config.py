@@ -78,10 +78,40 @@ def find_tool(name: str, paths: Paths | None = None) -> Path:
     )
 
 
+#: The reference-encoder builds the speed charts time, per timing machine, relative to
+#: the data root: tools/anchors/build_anchors.sh --opt installs (each encoder with the
+#: LTO and PGO its own build offers; docs/PROCEDURES.md "Reference builds"). This is the
+#: one place that switches every timing tool (aws_timing.py, fixedqp_timing.py,
+#: release.py) to another build. The Jetson keeps the board's own build (its gcc
+#: predates x265's SVE2 kernels, which its Cortex-A78AE lacks anyway). Quality encodes
+#: keep NC_ANCHORS: their cached points are keyed by the binary's hash, and the timed
+#: builds code the same bytes (checked by tools/anchors/reference_ab.py).
+REFERENCE_BUILDS = {"x86_64": Path("anchors/x86_64-opt"),
+                    "graviton": Path("anchors/aarch64-graviton-opt"),
+                    "jetson": Path("anchors/aarch64")}
+#: The openh264 driver with --bitrate the CBR charts' openh264-baseline points were
+#: measured with (their cache identity is this binary's hash); the timed copy is
+#: reference_bin("x86_64") / "openh264-harness", the same source and streams.
+OPENH264_HARNESS = Path("work/ratecontrol/bin/openh264-harness")
+
+
+def reference_bin(machine: str, data_root: Path | None = None) -> Path:
+    """The `bin` directory of the reference build timed on `machine` (REFERENCE_BUILDS)."""
+    root = data_root or Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
+    return root / REFERENCE_BUILDS[machine] / "bin"
+
+
+def openh264_harness(data_root: Path | None = None) -> Path:
+    """The CBR charts' openh264 driver (OPENH264_HARNESS under the data root)."""
+    root = data_root or Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
+    return root / OPENH264_HARNESS
+
+
 #: The build_anchors.sh tool that installs an anchor binary, where the names differ.
 ANCHOR_BUILD_TOOLS = {"ffmpeg-decode": "ffmpeg", "TAppDecoder": "hm", "ldecod": "jm",
                       "vvdecapp": "vvdec", "aomdec": "libaom", "aomenc": "libaom",
-                      "vpxdec": "libvpx", "vpxenc": "libvpx", "avmdec": "avm", "vvencFFapp": "vvenc",
+                      "vpxdec": "libvpx", "vpxenc": "libvpx", "avmdec": "avm", "avmenc": "avm",
+                      "vvencFFapp": "vvenc",
                       "SvtAv1EncApp": "svtav1", "openh264-harness": "harness"}
 
 

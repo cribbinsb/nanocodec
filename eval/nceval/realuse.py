@@ -67,7 +67,7 @@ from .framestats import coded_frames, probe_frames, with_held_frames
 from .clips import Clip, load_clipset
 from .flicker_reference import REFERENCE_WINDOW_FLICKER_DB
 from .codecs import Codec
-from .config import Paths, find_tool, load_paths
+from .config import Paths, find_tool, load_paths, openh264_harness
 from .encoders.nanocodec import PRESETS_DIR, param_text, preset_values, recorded_values
 from .gatepolicy import EVALUATION_GATE, GatePolicy
 from .rows import ROWS, Row
@@ -88,7 +88,7 @@ DEFAULT_WORKERS = 8
 #: Raises the cap on a run's workers (default DEFAULT_WORKERS, the shared PC's share): a
 #: rented measurement box (tools/dev/aws_measure.py) sets it to its own cores' worth.
 MAX_WORKERS_ENV = "NC_MAX_WORKERS"
-OPENH264_HARNESS = Path.home() / "nanocodec-data/work/ratecontrol/bin/openh264-harness"
+OPENH264_HARNESS = openh264_harness()
 #: Context anchors per codec on the board (the bars are the scoreboard rows').
 CONTEXT_ANCHORS = {Codec.H264: ("x264-veryfast",), Codec.HEVC: ("x265-superfast",)}
 STAGE_TERMS = ("j_real",)

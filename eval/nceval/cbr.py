@@ -59,7 +59,7 @@ from .cbr_stats import flicker, replay_buffer, weighted_yuv_per_frame, worst_qua
 from .clipframes import ClipFrames
 from .clips import Clip, load_clipset
 from .codecs import Codec
-from .config import Paths, find_tool, load_paths
+from .config import Paths, find_tool, load_paths, openh264_harness
 from .conformance import gate_stream
 from .encoders.nanocodec import preset_cli_args
 from . import svcbase
@@ -1390,8 +1390,7 @@ def main(argv: list[str] | None = None) -> None:
                         help="measure our encoder's fixed-QP curves (controller cost)")
     parser.add_argument("--anchor-cqp", action=argparse.BooleanOptionalAction, default=False,
                         help="also measure the anchors' fixed-QP curves (diagnostic)")
-    parser.add_argument("--openh264-harness", default=str(
-        Path.home() / "nanocodec-data/work/ratecontrol/bin/openh264-harness"),
+    parser.add_argument("--openh264-harness", default=str(openh264_harness()),
         help="openh264-harness build with --bitrate support")
     args = parser.parse_args(argv)
     if not 1 <= args.workers <= 8:

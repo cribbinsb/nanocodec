@@ -329,7 +329,6 @@ CBR_SERIES = {"zen3": ("c6a.large", "bd-vs-speed-timing-zen3.json",
                        "AWS c6a.large, Zen 3, one pair at a time"),
               "graviton": ("c8g.large", "bd-vs-speed-timing-graviton.json",
                            "AWS c8g.large, one pair at a time")}
-AARCH64_TOOLS = DATA / "anchors" / "aarch64" / "bin"
 #: The pipe-clean's single encoder and sequence (Fixed QP) and family (Jetson CBR).
 PIPE_CLEAN_ENCODER = "nanocodec-av1@fast"
 PIPE_CLEAN_SEQUENCE = "Johnny_1280x720_60"
@@ -959,7 +958,7 @@ class Release:
         x86 = self.builds("x86_64") / "nanocodec"
         arm = self.builds("aarch64") / "nanocodec"
         for machine, (instance, record_file, wording) in CBR_SERIES.items():
-            binary = ["--binary", str(arm), "--tools-dir", str(AARCH64_TOOLS),
+            binary = ["--binary", str(arm),
                       "--expect-version", self.version_line()] if machine == "graviton" \
                 else ["--binary", str(x86)]
             out = self.root / f"cbr-{machine}"
@@ -1126,8 +1125,7 @@ class Release:
         for machine, (instance, _, _) in CBR_SERIES.items():
             arm = machine == "graviton"
             binary = self.builds("aarch64" if arm else "x86_64") / "nanocodec"
-            extra = ["--tools-dir", str(AARCH64_TOOLS), "--expect-version",
-                     self.version_line()] if arm else []
+            extra = ["--expect-version", self.version_line()] if arm else []
             run(["python3", "tools/dev/aws_timing.py", "--instance-type", instance,
                  "--binary", str(binary), *extra, "--repeats", "1", "--points",
                  PIPE_CLEAN_FAMILY, "--dry-run"], log=self.log(f"charts-cbr-{machine}-dry-run"))
@@ -1590,7 +1588,7 @@ def chart_tool_paths() -> list[Path]:
     sys.path.insert(0, str(REPO / "eval"))
     from nceval.realuse import OPENH264_HARNESS
     timing = load_module("fixedqp_timing", REPO / "tools/dev/fixedqp_timing.py")
-    return [OPENH264_HARNESS, timing.DEFAULT_SOURCES, timing.ANCHOR_TOOLS, timing.AARCH64_TOOLS]
+    return [OPENH264_HARNESS, timing.DEFAULT_SOURCES, timing.ANCHOR_TOOLS, timing.GRAVITON_TOOLS]
 
 
 def charts_preflight(work: Path = DATA / "work", tools: list[Path] | None = None,

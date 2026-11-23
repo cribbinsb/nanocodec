@@ -75,12 +75,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(1, str(Path(__file__).resolve().parent))
+from nceval.config import reference_bin  # noqa: E402
 
 DATA = Path.home() / "nanocodec-data"
 DEFAULT_SOURCES = DATA / "work/ctc-improve/src"
-ANCHOR_TOOLS = DATA / "anchors/x86_64/bin"
-#: The Jetson's aarch64 reference builds, copied here (aws_timing.AARCH64_TOOLS).
-AARCH64_TOOLS = DATA / "anchors/aarch64/bin"
+#: The timed reference builds (nceval.config.REFERENCE_BUILDS switches them).
+ANCHOR_TOOLS = reference_bin("x86_64")
+GRAVITON_TOOLS = reference_bin("graviton")
 #: HM and VVenC as the lens ran them (built from source, BSD; nceval.ctc.reference_encoders).
 DEFAULT_REFS = DATA / "work/standards-eval/refs-bin"
 REMOTE_SCRIPT = Path(__file__).resolve().with_name("fixedqp_timing_remote.py")
@@ -450,7 +451,7 @@ def tool_source(name: str, plan_data: dict) -> Path:
     if name in plan_data.get("tools", {}):
         source = Path(plan_data["tools"][name])
     elif plan_data["machine"] == "graviton":
-        source = AARCH64_TOOLS / name
+        source = GRAVITON_TOOLS / name
     else:
         refs = Path(plan_data["refs_dir"]) / "bin" / name
         source = refs if refs.exists() else ANCHOR_TOOLS / name

@@ -13,8 +13,8 @@ rotated rounds, the median per-round time ratio kept (the same pairing as
 
 Uploaded (one tar stream, a few hundred MB): our chart timing build (the x86
 release build, chart_refresh's `nanocodec-timed-release`, of the build the chart's
-build record names), the reference encoders the points name (from
-~/nanocodec-data/anchors/x86_64/bin), anchor_chart_timing.py, the chart's
+build record names), the reference encoders the points name (the timed reference
+build, nceval.config.reference_bin: X86_TOOLS, GRAVITON_TOOLS), anchor_chart_timing.py, the chart's
 timing plan (CBR: a subset of the chart's own quality encodes, nceval.chart_timing),
 and its timing clips cut to the plan's frames (decoded where stored encoded) and
 zstd-compressed (cached under WORK_DIR/cache). The plan gains one derived
@@ -26,9 +26,9 @@ The whole set is timed `--repeats` times in a row (the spread between
 repeats is the session's own noise). Results (the per-point records and a
 summary.json with fps and ratios beside the stored chart's x86 ratios) land
 in --out. Instances, costs and rules: tools/dev/aws_session.py; for Graviton
-(GRAVITON_MACHINE, the site's server Arm series, or c8g.metal-24xl) pass aarch64
-builds with --binary, --tools-dir and --expect-version (the Jetson's chart build
-and AARCH64_TOOLS, copied from the board).
+(GRAVITON_MACHINE, the site's server Arm series, or c8g.metal-24xl) pass our aarch64
+build with --binary and --expect-version; the references default to GRAVITON_TOOLS,
+their native Graviton build (x265 with SVE/SVE2), --tools-dir to time others.
 """
 
 from __future__ import annotations
@@ -50,6 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))  # nceval (clip paths)
 import anchor_chart_timing as act  # noqa: E402
 from aws_session import STALL_MINUTES, WORK_DIR, Session, SessionSpec, say  # noqa: E402
+from nceval.config import reference_bin  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path.home() / "nanocodec-data"
@@ -58,11 +59,10 @@ BUILDS_FILE = REPO / "docs/results/bd-vs-speed-builds.json"
 LOCAL_TIMING_FILE = REPO / "docs/results/bd-vs-speed-timing-x86.json"
 BUILDS_ROOT = DATA / "charts/builds"
 TIMED_BINARY = "nanocodec-timed-release"
-X86_TOOLS = DATA / "anchors/x86_64/bin"
-#: x86 tools the chart's quality points take from elsewhere than X86_TOOLS: the openh264
-#: harness with CBR (--bitrate; realuse.OPENH264_HARNESS; the anchors' 2026-11-06 copy
-#: has none). An Arm session's --tools-dir must hold its own such harness.
-X86_OWN_TOOLS = {"openh264-harness": DATA / "work/ratecontrol/bin/openh264-harness"}
+#: The timed reference encoders (nceval.config.REFERENCE_BUILDS switches them). Their
+#: openh264-harness has --bitrate (the plain anchors' 2026-11-06 copy had none, which
+#: X86_OWN_TOOLS worked around until 2026-11-23).
+X86_TOOLS = reference_bin("x86_64")
 CLIP_CACHE = WORK_DIR / "cache"
 #: Known timing boxes: (region, AMI architecture). The AMD 7th/8th-generation sizes
 #: have no SMT (a vCPU is a physical core), so even a .large is alone on its cores.
@@ -90,10 +90,10 @@ GRAVITON_MACHINE = "c8g.large"
 #: method as TIMING_MACHINE, except that its two vCPUs are the SMT threads of one core: the
 #: timed thread's sibling is the system's (the platform note says so, `pinning_command`).
 ZEN3_MACHINE = "c6a.large"
-#: Reference encoders for an arm64 instance: the Jetson's own builds
-#: (~/nanocodec-data/anchors/aarch64/bin on the board, copied here), so both Arm
-#: series time the same reference binaries.
-AARCH64_TOOLS = DATA / "anchors/aarch64/bin"
+#: Reference encoders for an arm64 instance: their native Graviton build
+#: (tools/dev/aws_reference_builds.py graviton; until 2026-11-23 the Jetson's builds,
+#: with x265's SVE/SVE2 kernels left out).
+GRAVITON_TOOLS = reference_bin("graviton")
 #: Cores left to the system before the timed ones: two on a big box (time-cloud's
 #: default), one on a 2-core .large (its other core times the pairs one after another).
 #: The first timed core is also the quiet core of the kernel benchmarks and profiles.
@@ -253,8 +253,7 @@ def stage(stage_dir: Path, plan: dict, ours: dict[str, Path], tools_dir: Path) -
     names = {e["argv"][0].removeprefix("{BIN}/") for p in plan["points"].values()
              for e in p.values()}
     for name in names:
-        source = ours.get(name, X86_OWN_TOOLS.get(name) if tools_dir == X86_TOOLS else None)
-        source = source or tools_dir / name
+        source = ours.get(name, tools_dir / name)
         (stage_dir / "bin" / name).symlink_to(source.resolve())
     clips = {c.name: c for c in chart_clips(plan["clipset"])}
     for name in sorted({act.plan_input(plan, key) for key in act.plan_clips(plan)}):
@@ -508,7 +507,8 @@ def main(argv: list[str]) -> None:
                              "commands name ({BIN}/NAME): one session times them side by "
                              "side (each checked by its own --version line)")
     parser.add_argument("--tools-dir", type=Path,
-                        help=f"reference encoders (default for x86: {X86_TOOLS})")
+                        help=f"reference encoders (default: x86 {X86_TOOLS}, "
+                             f"arm64 {GRAVITON_TOOLS})")
     parser.add_argument("--expect-version", help="our binary's `--version` line (default: "
                         "run it here; needed for a binary of another architecture)")
     parser.add_argument("--plan", type=Path, default=PLAN_FILE,
@@ -534,8 +534,8 @@ def main(argv: list[str]) -> None:
 
     region, arch = INSTANCES[args.instance_type]
     region = args.region or region
-    if arch == "arm64" and not (args.binary and args.tools_dir and args.expect_version):
-        raise SystemExit("an arm64 instance needs aarch64 builds: --binary, --tools-dir and "
+    if arch == "arm64" and not (args.binary and args.expect_version):
+        raise SystemExit("an arm64 instance needs our aarch64 build: --binary and "
                          "--expect-version (the binary's `--version` line)")
     if args.baseline_binary and not args.binary:
         raise SystemExit("--baseline-binary compares with --binary: give both")
@@ -567,7 +567,8 @@ def main(argv: list[str]) -> None:
     versions = {name: args.expect_version if args.expect_version is not None else subprocess.run(
         [str(path), "--version"], capture_output=True, text=True, check=not named).stdout.strip()
         for name, path in ours.items()}
-    stage(stage_dir, plan, ours, args.tools_dir or X86_TOOLS)
+    stage(stage_dir, plan, ours,
+          args.tools_dir or (GRAVITON_TOOLS if arch == "arm64" else X86_TOOLS))
     if args.checkasm:
         (stage_dir / "bin/nc-checkasm").symlink_to(args.checkasm.resolve())
     try:

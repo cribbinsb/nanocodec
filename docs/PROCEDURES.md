@@ -1354,6 +1354,61 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   codec at Default and Fast. If the off path costs something, test the flag
   per block or frame, not per coefficient.
 
+### Reference builds
+
+Our timed encoder is a PGO, fat-LTO release build; the references it is timed against
+get the same treatment as far as their own build systems go (results audit
+2026-11-23, finding 12). The policy, for every reference encoder and timing machine:
+
+- **Built by `tools/anchors/build_anchors.sh --opt`** (prefix
+  `anchors/<machine>-opt`), with the distribution's gcc, each project's own release
+  flags, **no `-march`**: every encoder keeps the runtime ISA dispatch it ships.
+- **LTO** where the project's build offers it: x264 `--enable-lto`, SVT-AV1
+  `SVT_AV1_LTO` (its default), VVenC `VVENC_ENABLE_LINK_TIME_OPT` (its default), and
+  CMake's `CMAKE_INTERPROCEDURAL_OPTIMIZATION` for libaom, AVM and x265 (policy
+  CMP0069 set NEW for x265's old minimum). libvpx's configure and openh264's
+  Makefile offer none: built without.
+- **PGO** where the project ships a route: x264 `make fprofiled` (its own option
+  sets), SVT-AV1 `SVT_AV1_PGO` (PGOCompileGen / PGOCompileUse, trained on the
+  real-time presets 8/10/12/13 instead of its offline preset-2 default), libvpx
+  `--use-profile` (trained on `--rt` CBR at cpu-used 7 and 9). Training clips are the
+  release's four public Xiph cuts (`tools/release/release.py` TRAINING_CLIPS), never a
+  chart clip, as for our own PGO. x265, libaom, AVM, VVenC and openh264 document no
+  PGO route.
+- **Per machine:** x86_64 built on the build box; Graviton built natively on a
+  Graviton box (`tools/dev/aws_reference_builds.py graviton`), with x265's SVE/SVE2
+  kernels (x265 picks them at run time); the Jetson keeps the board's own build (its
+  gcc predates x265's SVE2 kernels, which the Cortex-A78AE lacks).
+- **Same streams:** LTO and PGO must not change a byte. `tools/anchors/reference_ab.py`
+  codes one chart clip with the timing plan's command lines on the old and the new
+  build and compares the streams (and times both, interleaved, pinned).
+- **Record:** each build writes the exact configure line, compile and link flags, LTO
+  and PGO to `PREFIX/build-flags.json`; `python3 tools/anchors/build_record.py collect
+  x86_64=PREFIX graviton=PREFIX` copies them to `tools/anchors/build-flags.json`, which
+  the pages print and `eval/tests/test_reference_builds.py` checks covers every
+  reference family on every timed machine.
+- **One switch:** `nceval.config.REFERENCE_BUILDS` names the build each timing
+  machine uses (`aws_timing.py`, `fixedqp_timing.py`, `release.py`). Quality encodes
+  keep `NC_ANCHORS` (their cached points key on the binary's hash; the streams are
+  the same), and the CBR charts' openh264 driver is `nceval.config.OPENH264_HARNESS`.
+- **AVX-512:** x265 runs its AVX-512 kernels only with `--asm avx512` (x265 leaves
+  them off by default); the chart's commands do not pass it.
+- **Measured 2026-11-23** (`reference_ab.py`, handheld_mot17_10, 60 frames, the plan's
+  commands, 3 interleaved rounds pinned to one core; new/old CPU time, median and
+  range):
+  - c8a.large (Zen 5), old = the plain `anchors/x86_64` build (same gcc 15.2): every
+    stream identical except x264 medium, whose stream also differs with a plain build
+    of the same pinned source today (plain, LTO, PGO and LTO+PGO builds all give one
+    stream), so the change is not LTO's or PGO's. x264 0.960-0.985, x265 0.962-0.971,
+    SVT-AV1 0.949-0.969, libvpx 0.941-0.966, libaom 0.985-0.988, openh264 0.991.
+    Dispatch: x264 AVX512, SVT-AV1 "up to avx512icl", x265 AVX2 unless `--asm avx512`
+    (then x265 medium 0.93x of its default).
+  - c8g.large (Graviton4), old = the Jetson's gcc 11.4 builds: x265 0.906-0.929 with
+    different streams (also with `--asm` limited to Neon: compiler version, not SVE,
+    not isolated further), SVT-AV1 0.910-0.922, libvpx 0.937-0.941, libaom
+    0.936-0.961, x264 0.960-0.990; all streams but x265's identical. The Jetson's
+    openh264-harness has no `--bitrate`.
+
 ### Inspect a stream (standard stats map)
 
 `python3 -m nceval.streamstats STREAM.ivf --source SRC.yuv --width W --height H
