@@ -54,8 +54,7 @@ quant.trellis = 0
 quant.trellis_key = 0
 vp9.shave_gap = 8
 planner.depth_removal_min_quantizer = 0
-# The P-frame intra mode estimate is on (2026-11-23 retune, end of file).
-vp9.intra_mode_estimate = 1
+vp9.intra_mode_estimate = 0
 # QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real
 # (k 0.6) vs 1, TRAIN -1.9%, VAL -1.7%, no guard.
 rate.cadence_scale = 1.4
@@ -95,16 +94,14 @@ vp9.pre_tx_skip_energy = 8
 vp9.inter_max_tx_log2 = 4
 # Intra blocks code their largest transform only.
 vp9.intra_tx_depth = 0
-# Key frames planned as medium plans them (2026-11-23 retune, end of file; was 1, by
-# source variance: +1.3 / -1.0%).
-planner.intra_plan = 2
+# Key frames planned by source variance (+1.3 / -1.0%).
+planner.intra_plan = 1
 # Pre-analysis on even rows of a decimated half level (h264-faster's).
 analysis.preanalysis_rows = 1
 analysis.pyramid_downsample = 2
-# HME: range 8, skipped below SAD 8 per pixel; level 1 back on (2026-11-23 retune, end
-# of file).
+# HME: range 8, no level 1, skipped below SAD 8 per pixel (the HME trio).
 analysis.hme_range_x = 8
-analysis.hme_level1 = 1
+analysis.hme_level1 = 0
 analysis.skip_hme_sad_per_pixel = 8
 # Half-sample vectors only.
 decision.subpel_half_only = 1
@@ -119,10 +116,10 @@ vp9.inter_rounding_divisor = 4
 vp9.lambda_per_step_squared = 0.09
 quant.trellis_lambda_scale = 1
 vp9.filter_level_scale = 1
-# The Default's key-period ceiling, and a gentler key still boost than its 6 (2026-11-23
-# retune, end of file; both were pinned off).
-rate.period_ceiling = 1
-rate.key_still_boost = 1.33
+# Pinned before VP9 Default's key-period ceiling (2026-11-14).
+rate.period_ceiling = 0
+# Pinned before VP9 Default's key still boost (2026-11-14).
+rate.key_still_boost = 0
 # Pinned before VP9 Default's unified reference plan (2026-11-15).
 structure.unified = 0
 # Pinned before VP9 Default's inherited cadence depth (2026-11-15).
@@ -151,8 +148,7 @@ vp9.intra_rd_candidates = 1
 # -6.46] BETTER, no guard. Not taken: the rate set (-0.59, but its rate
 # ceiling guard: 0.68% mean over target), the intra mode estimate (+0.27).
 decision.intra_gate_variance = 6.857
-# -11 since the 2026-11-23 retune (end of file).
-vp9.chroma_delta_q = -11
+vp9.chroma_delta_q = -14
 vp9.chroma_delta_gap_slope = 3
 planner.lambda_scale = 2.379
 
@@ -205,17 +201,3 @@ rate.cadence_startup_period = 8
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.04 / -0.66 %).
 rate.key_cap_buffer_first = 0.8
-
-# Joint retune at the rung's front slope (2026-11-23, tune-rest; study tr-vp9-veryfast t22,
-# eval/tune_spaces/tr-vp9-veryfast.txt, 600 f at keys every 10 s and 5 s, k 0.939): HME
-# level 1, key planning 2, the P-frame intra mode estimate, the quarter-sample step predicted
-# from the half stage, residual bits 3.7 per level, chroma -11, the key-period ceiling and
-# key still boost 1.33 (values above and below). Trial clips J -6.89 % at x1.006 callgrind,
-# fresh re-check -6.03 %; nceval.quick L1 -6.87 % [-8.50, -5.35], probe -4.20 %.
-# nceval.train vs bf6de9198, k 0.9392: L3 J -2.78 % [-3.46, -2.14] n=108, final check
-# -1.80 % [-2.35, -1.27] n=64 (quality, with the CPU then charged from other encodes).
-# Re-judged with CPU timed on the screens' own encodes (tools/dev/rejudge_cpu.py, Zen 5 +
-# Graviton 3/4, CBR front k 0.4503): L3 dCPU -1.13 %, J -5.96 % [-6.64, -5.32] n=108;
-# final check dCPU +0.50 / -0.56 % (1/150 / 1/300), J -4.68 % [-5.24, -4.15] n=64; BETTER.
-decision.subpel_quarter_predict = 1
-vp9.residual_bits_per_level = 3.7
