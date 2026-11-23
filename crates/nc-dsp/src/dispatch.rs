@@ -38,7 +38,7 @@ use crate::diff::{
     VarianceFn,
 };
 use crate::mc::{self, ConvolveFn, Filter, McFns, SubBlockMotion};
-use crate::pixel::{self, GridBest, GridRows, PixelFns};
+use crate::pixel::{self, GridBest, GridRows, MacroblockSad, PixelFns};
 use crate::sample::{self, Moments, SampleFns};
 use crate::sao::{self, Rect, SAO_EO_NEIGHBOURS, SaoFns, SaoStats};
 use crate::simd::saturate_i16;
@@ -982,16 +982,33 @@ impl Dsp {
         luma: (&PlaneView<'_>, &PlaneView<'_>),
         chroma: [(&PlaneView<'_>, &PlaneView<'_>); 2],
     ) -> ([[u16; 4]; 4], [[u16; 4]; 2]) {
-        let size = BlockSize::new(16, 16).expect("16x16 is a block size");
-        check_covers(size, luma.0, "source");
-        check_covers(size, luma.1, "reference");
-        for (src, rf) in chroma {
-            check_covers_row(1, src, "source");
-            check_covers_row(1, rf, "reference");
+        let (luma, chroma) = macroblock_pairs(luma, chroma);
+        // SAFETY: the pair extents were checked and the ISA is supported.
+        unsafe { (self.pixel.sad_4x4_macroblock)(luma, chroma) }
+    }
+
+    /// Residual skip summary of the same 4x4 SADs using luma, chroma AC,
+    /// and chroma DC limits. All totals use the grid's own sums.
+    ///
+    /// # Panics
+    ///
+    /// If a luma view is smaller than 16x16 or a chroma view than 8x8.
+    #[must_use]
+    pub fn macroblock_sad(
+        &self,
+        luma: (&PlaneView<'_>, &PlaneView<'_>),
+        chroma: [(&PlaneView<'_>, &PlaneView<'_>); 2],
+        limits: [u32; 3],
+    ) -> MacroblockSad {
+        let (luma, chroma) = macroblock_pairs(luma, chroma);
+        // SAFETY: the pair extents were checked and the ISA is supported.
+        unsafe {
+            if let Some(kernel) = self.pixel.macroblock_sad {
+                kernel(luma, chroma, limits)
+            } else {
+                pixel::summarize_macroblock((self.pixel.sad_4x4_macroblock)(luma, chroma), limits)
+            }
         }
-        // SAFETY: every view covers its block (checked above); the table
-        // matches a supported ISA.
-        unsafe { (self.pixel.sad_4x4_macroblock)(pair(luma), [pair(chroma[0]), pair(chroma[1])]) }
     }
 
     /// The four 4x4 SADs of an 8x8 block, `[top-left, top-right,
@@ -5333,6 +5350,20 @@ pub(crate) fn check_covers_i16(size: BlockSize, len: usize, stride: usize, what:
 
 /// A source/reference view pair as a kernel's slices and strides.
 #[inline]
+fn macroblock_pairs<'a>(
+    luma: (&PlaneView<'a>, &PlaneView<'a>),
+    chroma: [(&PlaneView<'a>, &PlaneView<'a>); 2],
+) -> (pixel::BlockPair<'a>, [pixel::BlockPair<'a>; 2]) {
+    let size = BlockSize::new(16, 16).expect("16x16 is a block size");
+    check_covers(size, luma.0, "source");
+    check_covers(size, luma.1, "reference");
+    for (src, rf) in chroma {
+        check_covers_row(1, src, "source");
+        check_covers_row(1, rf, "reference");
+    }
+    (pair(luma), chroma.map(pair))
+}
+
 fn pair<'a>((src, rf): (&PlaneView<'a>, &PlaneView<'a>)) -> crate::pixel::BlockPair<'a> {
     (src.data(), src.stride(), rf.data(), rf.stride())
 }

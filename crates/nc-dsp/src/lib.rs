@@ -158,7 +158,9 @@ pub use nn::{
     NN_ACCUMULATOR_ALIGN, NN_ACTIVATION_MAX, NN_DENSE_INPUT_ALIGN, NN_MAX_ACCUMULATOR_SHIFT,
     NN_MAX_DENSE_SHIFT, nn_dense_max_bias,
 };
-pub use pixel::{GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows};
+pub use pixel::{
+    GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows, MacroblockSad,
+};
 pub use prefetch::prefetch_block;
 pub use resample::PlaneResampler;
 pub use sample::Moments;

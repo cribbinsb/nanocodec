@@ -357,6 +357,41 @@ pub(crate) type SadGridBestX4Fn = unsafe fn(
     tags: [u32; 4],
 );
 
+/// A macroblock's 4x4 SAD grid reduced to the H.264 residual skip tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MacroblockSad {
+    /// The sum of all sixteen luma 4x4 SADs, at most 256 * 255.
+    pub luma_sad: u16,
+    /// One bit per 8x8 luma quadrant whose four 4x4 cells passed the bound.
+    pub luma_quadrants: u8,
+    /// Each 8x8 chroma plane meets its four AC bounds and whole-plane DC bound.
+    pub chroma: [bool; 2],
+}
+
+pub(crate) type MacroblockSadFn =
+    unsafe fn(luma: BlockPair<'_>, chroma: [BlockPair<'_>; 2], limits: [u32; 3]) -> MacroblockSad;
+
+/// Scalar reduction over the exact grid, also used by tiers without a fused reduction.
+pub(crate) fn summarize_macroblock(
+    (luma, chroma): ([[u16; 4]; 4], [[u16; 4]; 2]),
+    [luma_limit, ac_limit, dc_limit]: [u32; 3],
+) -> MacroblockSad {
+    let mut luma_quadrants = 0;
+    for (q, cells) in luma.iter().enumerate() {
+        if cells.iter().all(|&sad| u32::from(sad) <= luma_limit) {
+            luma_quadrants |= 1 << q;
+        }
+    }
+    MacroblockSad {
+        luma_sad: luma.into_iter().flatten().sum(),
+        luma_quadrants,
+        chroma: chroma.map(|cells| {
+            cells.iter().all(|&sad| u32::from(sad) <= ac_limit)
+                && cells.iter().map(|&sad| u32::from(sad)).sum::<u32>() <= dc_limit
+        }),
+    }
+}
+
 /// One ISA's implementations of every pixel kernel.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PixelFns {
@@ -371,6 +406,7 @@ pub(crate) struct PixelFns {
     pub sad_grid_best_x4: Option<[SadGridBestX4Fn; 2]>,
     pub sad_quads_16x16: SadQuadsFn,
     pub sad_4x4_macroblock: SadMacroblockFn,
+    pub macroblock_sad: Option<MacroblockSadFn>,
     pub satd_4x4: SatdFn,
     pub satd_8x8: SatdFn,
     pub satd_8x8_quads: Option<SatdQuadsFn>,

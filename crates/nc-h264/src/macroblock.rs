@@ -295,34 +295,19 @@ pub fn residual_skip_views(
             .region((x / 2) as isize, (y / 2) as isize, MB_CHROMA, MB_CHROMA)
             .expect("block inside the picture")
     });
-    let (luma_sads, chroma_sads) = dsp.sad_quads_macroblock(
+    let sad = dsp.macroblock_sad(
         (&src_luma, pred_luma),
         [
             (&src_chroma[0], &pred_chroma[0]),
             (&src_chroma[1], &pred_chroma[1]),
         ],
+        [luma_limit, ac_limit, dc_limit],
     );
-    // Luma: a quadrant is selected when its four 4x4 SADs are within the
-    // configured bound.
-    let mut luma_quadrants = 0;
-    for (b8, sads) in luma_sads.iter().enumerate() {
-        if sads.iter().all(|&sad| u32::from(sad) <= luma_limit) {
-            luma_quadrants |= 1 << b8;
-        }
-    }
-    let luma = luma_quadrants == ALL_QUADRANTS;
-    let luma_sad = luma_sads.iter().flatten().map(|&sad| u32::from(sad)).sum();
-    // Chroma: each 4x4 SAD within the AC bound and the 8x8 SAD within the
-    // DC bound.
-    let chroma = chroma_sads.map(|sads| {
-        sads.iter().all(|&sad| u32::from(sad) <= ac_limit)
-            && sads.iter().map(|&sad| u32::from(sad)).sum::<u32>() <= dc_limit
-    });
     ResidualSkip {
-        luma,
-        luma_quadrants,
-        chroma,
-        luma_sad,
+        luma: sad.luma_quadrants == ALL_QUADRANTS,
+        luma_quadrants: sad.luma_quadrants,
+        chroma: sad.chroma,
+        luma_sad: u32::from(sad.luma_sad),
     }
 }
 

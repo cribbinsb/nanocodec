@@ -12,25 +12,28 @@
 //! loads need `unsafe`.
 
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64,
-    _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_hadd_epi16, _mm_hsub_epi16,
-    _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_packus_epi32, _mm_sad_epu8,
-    _mm_set1_epi16, _mm_setr_epi32, _mm_setzero_si128, _mm_shuffle_epi32, _mm_srli_si128,
-    _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi32, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
-    _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8,
-    _mm256_broadcastsi128_si256, _mm256_castsi128_si256, _mm256_castsi256_si128,
-    _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
-    _mm256_hadd_epi16, _mm256_hsub_epi16, _mm256_inserti128_si256, _mm256_loadu_si256,
-    _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8,
-    _mm256_max_epu8, _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_packus_epi32,
-    _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32,
-    _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32,
-    _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_storeu_si256, _mm256_sub_epi8,
-    _mm256_sub_epi16, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
+    __m128i, __m256i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_castps_si128,
+    _mm_castsi128_ps, _mm_cmpgt_epi16, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_cvtsi128_si32,
+    _mm_cvtsi128_si64, _mm_extract_epi16, _mm_hadd_epi16, _mm_hsub_epi16, _mm_loadl_epi64,
+    _mm_loadu_si128, _mm_madd_epi16, _mm_movemask_epi8, _mm_packs_epi16, _mm_packus_epi32,
+    _mm_sad_epu8, _mm_set1_epi16, _mm_setr_epi32, _mm_setzero_si128, _mm_shuffle_epi32,
+    _mm_shuffle_ps, _mm_srli_si128, _mm_storeu_si128, _mm_sub_epi16, _mm_unpacklo_epi32,
+    _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64,
+    _mm256_blendv_epi8, _mm256_broadcastsi128_si256, _mm256_castps_si256, _mm256_castsi128_si256,
+    _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32,
+    _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_hadd_epi16, _mm256_hsub_epi16,
+    _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_loadu2_m128i, _mm256_madd_epi16,
+    _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8, _mm256_max_epu8, _mm256_min_epu8,
+    _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_packus_epi32, _mm256_permute2x128_si256,
+    _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set1_epi8,
+    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32, _mm256_setr_epi64x,
+    _mm256_setzero_si256, _mm256_shuffle_ps, _mm256_storeu_si256, _mm256_sub_epi8,
+    _mm256_sub_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32,
+    _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
 };
 
 use super::{
-    BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, narrow_sad_4x4,
+    BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, MacroblockSad, PairwiseU16, PixelFns,
     normalise_satd_4x4, normalise_satd_8x8,
 };
 
@@ -55,6 +58,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         sad_grid_best_x4: None,
         sad_quads_16x16,
         sad_4x4_macroblock,
+        macroblock_sad: Some(macroblock_sad),
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
         satd_8x8_quads: None,
@@ -287,6 +291,15 @@ unsafe fn sad_quads_8x8_row(
 /// quadrants, 4..8 the bottom.
 #[target_feature(enable = "avx2")]
 unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u16; 4] {
+    // SAFETY: the wrapper forwards the validated 8x8 slices.
+    let lanes = unsafe { chroma_sad_lanes(src, src_stride, rf, ref_stride) };
+    let packed = _mm_cvtsi128_si64(lanes) as u64;
+    [0, 16, 32, 48].map(|shift| (packed >> shift) as u16)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn chroma_sad_lanes(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> __m128i {
     let mut halves = [_mm_setzero_si128(); 2];
     for y in (0..8).step_by(2) {
         // SAFETY: rows y and y + 1 (8 bytes each) are inside the 8x8 blocks.
@@ -298,9 +311,8 @@ unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: us
         };
         halves[y / 4] = _mm_add_epi64(halves[y / 4], _mm_sad_epu8(a, b));
     }
-    let (top_left, top_right) = lane_pair(halves[0]);
-    let (bottom_left, bottom_right) = lane_pair(halves[1]);
-    [top_left, top_right, bottom_left, bottom_right].map(narrow_sad_4x4)
+    let ordered = pack_sad_lanes(halves[0], halves[1]);
+    _mm_packus_epi32(ordered, _mm_setzero_si128())
 }
 
 /// The 4x4 SADs of a 4:2:0 macroblock in one call (the H.264 zero-residual
@@ -313,41 +325,14 @@ unsafe fn sad_4x4_macroblock(
     (src, src_stride, rf, ref_stride): BlockPair<'_>,
     [u, v]: [BlockPair<'_>; 2],
 ) -> ([[u16; 4]; 4], [[u16; 4]; 2]) {
-    // [block row][left 8 columns, right 8 columns]: 64-bit lanes hold the
-    // sums of 4x4 blocks (2k, 2k + 1) of that half.
-    let mut sums = [[_mm_setzero_si128(); 2]; 4];
-    for y in (0..16).step_by(2) {
-        // SAFETY: rows y and y + 1 (16 bytes each) lie inside the 16x16
-        // blocks (kernel contract).
-        let (s0, s1, r0, r1) = unsafe {
-            (
-                _mm_loadu_si128(src.as_ptr().add(y * src_stride).cast()),
-                _mm_loadu_si128(src.as_ptr().add((y + 1) * src_stride).cast()),
-                _mm_loadu_si128(rf.as_ptr().add(y * ref_stride).cast()),
-                _mm_loadu_si128(rf.as_ptr().add((y + 1) * ref_stride).cast()),
-            )
-        };
-        let row = &mut sums[y / 4];
-        row[0] = _mm_add_epi64(
-            row[0],
-            _mm_sad_epu8(_mm_unpacklo_epi32(s0, s1), _mm_unpacklo_epi32(r0, r1)),
-        );
-        row[1] = _mm_add_epi64(
-            row[1],
-            _mm_sad_epu8(_mm_unpackhi_epi32(s0, s1), _mm_unpackhi_epi32(r0, r1)),
-        );
-    }
-    // 4x4 block (bx, by) is in quadrant (bx / 2, by / 2) at (bx % 2, by % 2).
+    // SAFETY: the wrapper forwards the validated 16x16 slice pair.
+    let lanes = unsafe { luma_sad_lanes((src, src_stride, rf, ref_stride)) };
     let mut luma = [[0u16; 4]; 4];
-    for (by, halves) in sums.iter().enumerate() {
-        for (half, &pair) in halves.iter().enumerate() {
-            let (left, right) = lane_pair(pair);
-            let quadrant = &mut luma[(by / 2) * 2 + half];
-            quadrant[(by % 2) * 2] = narrow_sad_4x4(left);
-            quadrant[(by % 2) * 2 + 1] = narrow_sad_4x4(right);
-        }
+    for (lanes, pair) in lanes.into_iter().zip(luma.as_chunks_mut::<2>().0) {
+        // SAFETY: each pair is sixteen writable bytes.
+        unsafe { _mm_storeu_si128(pair.as_mut_ptr().cast(), lanes) };
     }
-    // SAFETY: each chroma pair covers its 8x8 block (kernel contract).
+    // SAFETY: each chroma pair covers its 8x8 block.
     let chroma = unsafe {
         [
             sad_quads_8x8(u.0, u.1, u.2, u.3),
@@ -355,6 +340,101 @@ unsafe fn sad_4x4_macroblock(
         ]
     };
     (luma, chroma)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn luma_sad_lanes((src, src_stride, rf, ref_stride): BlockPair<'_>) -> [__m128i; 2] {
+    // The low and high 128-bit lanes follow the top and bottom
+    // halves of the macroblock independently.
+    let mut bands = [[_mm256_setzero_si256(); 2]; 2];
+    for y in (0..8).step_by(2) {
+        let load = |data: &[u8], stride: usize, row: usize| {
+            // SAFETY: both rows lie inside the validated 16x16 pair.
+            unsafe {
+                _mm256_loadu2_m128i(
+                    data.as_ptr().add((row + 8) * stride).cast(),
+                    data.as_ptr().add(row * stride).cast(),
+                )
+            }
+        };
+        let (s0, s1) = (load(src, src_stride, y), load(src, src_stride, y + 1));
+        let (r0, r1) = (load(rf, ref_stride, y), load(rf, ref_stride, y + 1));
+        let row = &mut bands[y / 4];
+        row[0] = _mm256_add_epi64(
+            row[0],
+            _mm256_sad_epu8(_mm256_unpacklo_epi32(s0, s1), _mm256_unpacklo_epi32(r0, r1)),
+        );
+        row[1] = _mm256_add_epi64(
+            row[1],
+            _mm256_sad_epu8(_mm256_unpackhi_epi32(s0, s1), _mm256_unpackhi_epi32(r0, r1)),
+        );
+    }
+    let pack = |a, b| {
+        _mm256_castps_si256(_mm256_shuffle_ps::<0x88>(
+            _mm256_castsi256_ps(a),
+            _mm256_castsi256_ps(b),
+        ))
+    };
+    let packed = _mm256_packus_epi32(
+        pack(bands[0][0], bands[1][0]),
+        pack(bands[0][1], bands[1][1]),
+    );
+    [
+        _mm256_castsi256_si128(packed),
+        _mm256_extracti128_si256::<1>(packed),
+    ]
+}
+
+/// The two low dwords of the 64-bit SAD lanes in each input.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn pack_sad_lanes(top: __m128i, bottom: __m128i) -> __m128i {
+    _mm_castps_si128(_mm_shuffle_ps::<0x88>(
+        _mm_castsi128_ps(top),
+        _mm_castsi128_ps(bottom),
+    ))
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn macroblock_sad(
+    luma: BlockPair<'_>,
+    chroma: [BlockPair<'_>; 2],
+    [luma_limit, ac_limit, dc_limit]: [u32; 3],
+) -> MacroblockSad {
+    // SAFETY: Dsp validated all three input pairs.
+    let [top, bottom] = unsafe { luma_sad_lanes(luma) };
+    let limit = _mm_set1_epi16(luma_limit.min(4080) as i16);
+    let top_bad = _mm_cmpgt_epi16(top, limit);
+    let bottom_bad = _mm_cmpgt_epi16(bottom, limit);
+    let bad = _mm_movemask_epi8(_mm_packs_epi16(top_bad, bottom_bad)) as u32;
+    // One bit for each failing quadrant, with four adjacent cells per quadrant.
+    let any = bad | (bad >> 1) | (bad >> 2) | (bad >> 3);
+    let luma_quadrants = !((any & 1) | ((any >> 3) & 2) | ((any >> 6) & 4) | ((any >> 9) & 8)) & 15;
+    let sums = _mm_add_epi16(top, bottom);
+    let sums = _mm_hadd_epi16(sums, sums);
+    let sums = _mm_hadd_epi16(sums, sums);
+    let luma_sad = _mm_extract_epi16::<0>(_mm_hadd_epi16(sums, sums)) as u16;
+    // SAFETY: both pairs cover the validated chroma planes.
+    let chroma = chroma.map(|pair| unsafe { chroma_skip(pair, ac_limit, dc_limit) });
+    MacroblockSad {
+        luma_sad,
+        luma_quadrants: luma_quadrants as u8,
+        chroma,
+    }
+}
+
+/// Complete one plane before allocating registers for the other plane.
+#[inline(never)]
+#[target_feature(enable = "avx2")]
+unsafe fn chroma_skip((src, ss, pred, ps): BlockPair<'_>, ac_limit: u32, dc_limit: u32) -> bool {
+    // SAFETY: the wrapper forwards one validated 8x8 plane.
+    let sad = unsafe { chroma_sad_lanes(src, ss, pred, ps) };
+    let limit = _mm_set1_epi16(ac_limit.min(4080) as i16);
+    let bad = _mm_movemask_epi8(_mm_cmpgt_epi16(sad, limit));
+    let pairs = _mm_hadd_epi16(sad, sad);
+    let total = _mm_extract_epi16::<0>(_mm_hadd_epi16(pairs, pairs)) as u32;
+    bad == 0 && total <= dc_limit
 }
 
 /// Rows 0 and 1 of an 8-wide block at `p`, as [row 0 cols 0..4, row 1 cols

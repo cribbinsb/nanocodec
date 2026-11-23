@@ -276,6 +276,30 @@ fn check_quads_16x16(
         &widen(got.1.as_flattened()),
         &widen(want.1.as_flattened()),
     );
+    let fields = |sad: nc_dsp::MacroblockSad| {
+        [
+            u32::from(sad.luma_sad),
+            u32::from(sad.luma_quadrants),
+            u32::from(sad.chroma[0]),
+            u32::from(sad.chroma[1]),
+        ]
+    };
+    for limits in [
+        [0; 3],
+        [4080, 4080, 16320],
+        [u32::MAX; 3],
+        [
+            u32::from(want.0[0][0]),
+            u32::from(want.1[0][0]),
+            want.1[0].iter().map(|&sad| u32::from(sad)).sum(),
+        ],
+    ] {
+        compare(
+            "macroblock_sad",
+            &fields(candidate.macroblock_sad((src, &refs[0]), chroma, limits)),
+            &fields(reference.macroblock_sad((src, &refs[0]), chroma, limits)),
+        );
+    }
 }
 
 /// Largest downscale output width tried: covers several full SIMD iterations
