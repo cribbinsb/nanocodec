@@ -66,7 +66,7 @@ be in the right place:
   modes.
 - **Standard bitstreams only:** on every landing, short purpose-made streams of every shipped preset (layers,
   holds, intra refresh, starved keys, the main coding tools) are checked to decode bit-exactly in two
-  independent decoders per format; the chart streams themselves are scored on the encoder's reconstruction. The encoders code 8-bit 4:2:0; the decoders also decode 10-bit
+  independent decoders per format. The encoders code 8-bit 4:2:0; the decoders also decode 10-bit
   (and VP9 12-bit) 4:2:0.
 
 ## Headline results
@@ -102,9 +102,10 @@ The same data on the PC core, on the development clips, per metric and with fixe
 >   CAVLC (its CABAC mode needs fewer bits); libvpx and libaom run without cyclic-refresh AQ. The reference
 >   projects are general-purpose and multi-threaded; their other modes (lookahead, B-frames, threads) may do
 >   better. Ours is a PGO + LTO build for `x86-64-v3`; the references are their projects' stock release builds.
-> - **Scoring:** our points are scored on our encoder's reconstruction (checked equal to standard decoders'
->   output on short streams per landing); the references' on their decoded output. VMAF is scored at each
->   clip's own size (mostly below 720p), mostly by a GPU implementation; PSNR-YUV weights Y:U:V 6:1:1.
+> - **Scoring:** the references' points, and ours scored on rented machines (the held-out charts), are scored
+>   on a standard decoder's output; ours scored on our PC on the encoder's reconstruction, which equals the
+>   decoders' output. VMAF is scored at each clip's own size (mostly below 720p), so it is not comparable with
+>   1080p-protocol VMAF; PSNR-YUV weights Y:U:V 6:1:1.
 > - **Machines:** one Arm Cortex-A78AE core of a Jetson Orin Nano, and one core of a rented AMD EPYC 9R45 (Zen 5,
 >   AVX-512; AWS c8a.large, alone on its cores). Speed is timed on three development clips at one rate, not on
 >   the clips the quality is measured on.

@@ -94,21 +94,24 @@ Charts rendered before 2026-11-23 (release 0.6.0's) also average the full overla
 lower-rate half, so the low rates count twice; charts rendered from 16de42521 on use the whole overlap and give
 the BD by rate regime (up to 600 kbps, and 600 kbps–4 Mbps, at 720p30 scaled) beside it
 (`eval/nceval/chart.py`, `eval/nceval/jreal.py`). VMAF is Netflix's model
-`vmaf_v1.0.16` (the "v1" model of libvmaf 3), computed by libvmaf 3.2.1 or (the default for charts) by VMAFx, a GPU implementation with
-our patches, at each clip's own size: most held-out clips are below 720p, so these VMAF values are not
+`vmaf_v1.0.16` (the "v1" model of libvmaf 3), computed by libvmaf 3.2.1 on the CPU (points scored on rented machines) or by VMAFx, a GPU (CUDA) build of
+libvmaf (points scored on our PC), at each clip's own size: most held-out clips are below 720p, so these VMAF values are not
 comparable with figures from the 1080p VMAF protocol. Does the GPU fork change the scores? An independent cross-check of 200 held-out points (stock libvmaf 3.2.1 on CPU with `vmaf_v1.0.16_3d0h.json`, plus our MS-SSIM, against the GPU path on the same streams) found PSNR-YUV within 7e-15 dB, VMAF identical, MS-SSIM within 3.9e-6 and identical packet sizes. One caveat: the GPU scorer was not run-to-run reproducible on 8 of 144 chart points (sequence VMAF moved by up to 0.037, single frames by up to 5.5, on bit-identical pictures), so scores are reproducible to about 0.04 VMAF at sequence level; this is a known, open scorer issue. MS-SSIM is scored on every frame
 by our reimplementation of libvmaf's float MS-SSIM (agreeing to about 1e-6).
 
-**Are your streams actually decoded, or do you score your own reconstruction?** Our points are scored on our
-encoder's reconstruction, and their PSNR is computed by our encoder; the references' points on their
-standard-decoded output, measured by the harness. That is valid only if the
-reconstruction equals what a standard decoder outputs. We check that before a build's numbers are published, on
+**Are your streams actually decoded, or do you score your own reconstruction?** Both, by where a point is
+scored. The references' points are always scored on a standard decoder's output. Ours scored on rented machines
+(the held-out and VC-1K charts and, since 2026-11-21, the chart refreshes) are scored on the first standard
+decoder's output, checked equal to the encoder's reconstruction frame by frame; ours scored on our PC are scored
+on the encoder's reconstruction, with PSNR from the encoder's own squared-error log (on 65 re-encoded points it
+matched libvmaf's PSNR within 5e-7 dB per plane per frame;
+[metric validation](results/metric-validation-2026-11-23.md)). Scoring the reconstruction is valid only if it
+equals what a standard decoder outputs. We check that before a build's numbers are published, on
 short streams of every shipped preset of every codec, decoded by two standard decoders per codec and by ours,
 compared frame by frame. An independent check also re-encoded 144 chart points (every codec's Default, all 11
-clips) and passed them through both standard decoders and ours: all bit-exact with the scored reconstruction. In the
-independent run of 2026-11-13 (an earlier build) every point of ours on the 209 held-out clips was scored from a
-standard decoder's output, checked equal to the reconstruction frame by frame; the charts published since then
-are scored on the reconstruction.
+clips) and passed them through both standard decoders and ours: all bit-exact with the scored reconstruction. One open caveat: the reference frames of clips stored compressed are decoded by the first FFmpeg on the
+machine's path, which is not pinned; FFmpeg 7.1.1 and 8.0.1 decode 3 of 38 sampled VC-1K clips differently, and
+the stored chart values match 8.0.1.
 
 **Only 150 frames with one key frame?** Yes (5 s at 30 fps), and our presets were tuned on such windows. It
 favours us: in 5 s our first key frame takes 8–10% of the bits and our streams end 5–6% over target (the key

@@ -40,18 +40,26 @@
         charts rendered before 2026-11-23 (release 0.6.0's) it is also the mean of the full curve and its
         lower-rate half, so low rates count twice; charts rendered since use the whole overlap and show the BD
         by rate regime beside it. PSNR-YUV and VMAF v1 alone are shown too; MS-SSIM alone only
-        where the run recorded it. PSNR-YUV weights Y:U:V 6:1:1. VMAF is libvmaf's v1 model
-        (<code>vmaf_v1.0.16</code>), scored on every frame at each clip's own size, by default by VMAFx (a GPU
-        implementation with our patches); most held-out clips are below 720p, so these values are not comparable
-        with VMAF from the 1080p protocol.</li>
+        where the run recorded it. PSNR-YUV weights Y:U:V 6:1:1. VMAF is libvmaf's model <code>vmaf_v1.0.16_3d0h</code> (the model file of
+        Netflix/vmaf v3.2.1), scored on every frame at each clip's own size (no rescaling to 1080p) and averaged
+        over frames. The model is calibrated for a 1080p display, so these values are relative and are not
+        comparable with published 1080p-protocol VMAF. Points scored on our PC use VMAFx, a GPU (CUDA) build of
+        libvmaf; points scored on rented machines use libvmaf 3.2.1 on the CPU. On 143 stored chart points
+        (240p to 720p, 12 encoders) the two gave identical per-frame VMAF at libvmaf's six printed decimals and
+        identical BD-VMAF on 9 encoder pairs; MS-SSIM agreed within 2.1e-5 per frame
+        (<a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/results/metric-validation-2026-11-23.md">validation</a>).
+        PSNR is computed per plane and per frame from exact squared-error sums, capped at 60 dB, averaged over
+        frames.</li>
       <li>No subjective test was run. x264 and x265 default to psychovisual tuning these metrics cannot judge,
         so the headline zero line is x264's own metric tuning (<code>--tune zerolatency,psnr</code>), and the
         default-tuned x264 is shown beside it. Our presets were tuned on this metric mix.</li>
-      <li>Our streams are scored on the encoder's reconstruction, and their PSNR is computed by our encoder; the
-        references' on their standard-decoded output, measured by the harness. Every build behind these numbers
-        passed the landing conformance check: short purpose-made streams of every shipped preset decoded
-        bit-exactly by two standard decoders per format and by ours. The chart streams themselves are not
-        decoded.</li>
+      <li>The reference encoders' points are always scored on a standard decoder's output. Ours scored on rented
+        machines (the held-out and VC-1K charts and, since 2026-11-21, the chart refreshes) are scored on the
+        first standard decoder's output, checked equal to the encoder's reconstruction frame by frame; ours scored
+        on our PC are scored on the encoder's reconstruction, with PSNR from the encoder's own squared-error log
+        (on 65 re-encoded points it matched libvmaf's PSNR within 5e-7 dB per plane per frame). Every build behind
+        these numbers also passed the landing conformance check: short purpose-made streams of every shipped
+        preset decoded bit-exactly by two standard decoders per format and by ours.</li>
     </ul>
     <h2 id="clips">Clips and rates</h2>
     <ul class="clipsets"></ul>
