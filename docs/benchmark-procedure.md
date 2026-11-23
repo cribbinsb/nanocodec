@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.4, draft 2026-11-23)
+# Benchmark procedure (BP-3.5, draft 2026-11-23)
 
 This is the single normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures and any number quoted
@@ -695,6 +695,16 @@ python3 tools/bench/bench.py run --dataset vc1k --mode cbr --machines c8a --buil
 python3 tools/bench/bench.py status RUN        # progress, cost so far, refusals
 python3 tools/bench/bench.py report RUN        # BD, speed, intervals, charts (reads stored points only)
 ```
+
+**Retention (BP-3.5, coordinator, pending the owner's answer):**
+- **CBR streams are kept.**
+- **A Fixed QP stream is deleted from the PC** once it is scored and its SHA-256 and size are
+  in the encode record (`fleet.py prune`, path by path through the retention guard). It is
+  regenerable deterministically from its recorded command, build and clip, and V11 holds
+  ours to that.
+- **Staged clips are links to their kept sources**, not copies (`fleet.py stage`;
+  `dedupe-stage` for runs staged before this rule).
+- The PC keeps at least 50 GB free; downloads pause below that.
 
 The stages are resumable, each refuses on its checks, and each writes under
 `~/nanocodec-data/bench/<run-id>/` (durable, in `tools/dev/retention.toml`).
