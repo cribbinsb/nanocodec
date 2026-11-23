@@ -1389,8 +1389,10 @@ get the same treatment as far as their own build systems go (results audit
   reference family on every timed machine.
 - **One switch:** `nceval.config.REFERENCE_BUILDS` names the build each timing
   machine uses (`aws_timing.py`, `fixedqp_timing.py`, `release.py`). Quality encodes
-  keep `NC_ANCHORS` (their cached points key on the binary's hash; the streams are
-  the same), and the CBR charts' openh264 driver is `nceval.config.OPENH264_HARNESS`.
+  on x86 run the same build (`nceval.config.quality_reference`, QUALITY_MACHINE:
+  `cbr.anchor_tool` and the openh264 driver), so each reference's quality and speed
+  come from one binary: x264 medium codes different bytes on the rebuilt binary,
+  and cached points key on the binary's hash, so its points are re-measured.
 - **AVX-512:** x265 runs its AVX-512 kernels only with `--asm avx512` (x265 leaves
   them off by default); the chart's commands do not pass it.
 - **Measured 2026-11-23** (`reference_ab.py`, handheld_mot17_10, 60 frames, the plan's
