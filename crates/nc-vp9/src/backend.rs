@@ -2111,7 +2111,16 @@ impl CodecBackend for Vp9Backend {
         }
         self.grids.committed_segment_features = self.header.segmentation.features;
         self.grids.last_key = key;
-        self.grids.previous = Some(self.grids.grid.clone());
+        // The finished grid becomes the last frame's by a swap, not a copy
+        // (a 720p grid is 345 KB): the grid then holds an older frame's
+        // entries, which are stale either way ([`ModeInfoGrid`]: readers
+        // only look at blocks already coded in the current frame).
+        match &mut self.grids.previous {
+            Some(previous) if previous.same_shape(&self.grids.grid) => {
+                std::mem::swap(previous, &mut self.grids.grid);
+            }
+            previous => *previous = Some(self.grids.grid.clone()),
+        }
     }
 }
 
@@ -3710,19 +3719,24 @@ impl Vp9Backend {
                     continue;
                 }
                 let side = plane_tx.side();
-                if let Some(quads) = quads {
-                    let sad = quads.tx_sad(&self.scratch.quad_sads, &tx_block, side);
-                    if ty == transform::TxType::DctDct
-                        && quantization.dct_levels_are_zero(sad, shortcuts.zero_scale)
-                    {
-                        self.scratch
-                            .coded
-                            .push(CodedTx::uncoded(&tx_block, ty, offset));
-                        offset += area;
-                        continue;
-                    }
+                // Exact shortcut: the zero proof takes the SAD alone (from
+                // the quad pass, else one SAD kernel call), so a block it
+                // drops forms no residual (nor, from the quads, any views);
+                // a kept block's residual is then formed without its SAD.
+                // Intra blocks and blocks past the real-time skip test
+                // (`vp9.nonrd_skip_scale`) seldom prove zero, so they form
+                // residual and SAD in one pass as before (SAD first for every
+                // block: VP9 Faster +0.4 % x86 instructions, Veryfast -1.2 %).
+                let provable = ty == transform::TxType::DctDct && !self.lossless;
+                let proven_zero =
+                    |sad: u32| quantization.dct_levels_are_zero(sad, shortcuts.zero_scale);
+                let quad_sad = quads.map(|q| q.tx_sad(&self.scratch.quad_sads, &tx_block, side));
+                let uncoded = CodedTx::uncoded(&tx_block, ty, offset);
+                if provable && quad_sad.is_some_and(proven_zero) {
+                    self.scratch.coded.push(uncoded);
+                    offset += area;
+                    continue;
                 }
-                let residual = &mut self.scratch.residual[..area];
                 let (bx, by) = (tx_block.x as isize, tx_block.y as isize);
                 let src = source
                     .plane(plane)
@@ -3733,21 +3747,33 @@ impl Vp9Backend {
                     .region(bx, by, side, side)
                     .expect("block inside the picture");
                 let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
-                let sad = self.dsp.residual_sad(size, &src, &rec, residual, side);
+                let unproven = provable && quad_sad.is_none();
+                let fused = unproven && (intra.is_some() || shortcuts.nonrd_scale > 0.0);
+                if unproven && !fused && proven_zero(self.dsp.sad(size, &src, &rec)) {
+                    self.scratch.coded.push(uncoded);
+                    offset += area;
+                    continue;
+                }
+                let residual = &mut self.scratch.residual[..area];
+                if fused {
+                    if proven_zero(self.dsp.residual_sad(size, &src, &rec, residual, side)) {
+                        self.scratch.coded.push(uncoded);
+                        offset += area;
+                        continue;
+                    }
+                } else {
+                    self.dsp.residual(size, &src, &rec, residual, side);
+                }
                 let coefficients = &mut self.scratch.coefficients[..area];
                 let levels = &mut self.scratch.levels[offset..offset + area];
-                let certainly_zero = ty == transform::TxType::DctDct
-                    && !self.lossless
-                    && quantization.dct_levels_are_zero(sad, shortcuts.zero_scale);
                 let zero_limit = quantization.zero_limit();
-                let transformed = !certainly_zero
-                    && transform_residual(
-                        &self.dsp,
-                        (plane_tx, ty, self.lossless, shortcuts.partial_forward),
-                        residual,
-                        zero_limit,
-                        coefficients,
-                    );
+                let transformed = transform_residual(
+                    &self.dsp,
+                    (plane_tx, ty, self.lossless, shortcuts.partial_forward),
+                    residual,
+                    zero_limit,
+                    coefficients,
+                );
                 let nonzero = transformed
                     && quantization.quantize(&self.dsp, self.lossless, coefficients, levels);
                 let trimmed_eob = if nonzero {
