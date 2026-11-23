@@ -1,7 +1,7 @@
 //! Exact final rows, unaligned independent strides and guarded SSE-cell outputs.
 
 use nc_common::PlaneView;
-use nc_dsp::Dsp;
+use nc_dsp::{Dsp, Variance};
 
 use crate::check::CheckReport;
 use crate::check_codec::record;
@@ -38,6 +38,19 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) 
                 record(report, candidate.isa(), got == want, || {
                     format!(
                         "SSE cell row n{cells} padding{extra} pattern{pattern}: guarded output differs"
+                    )
+                });
+                let guard = Variance {
+                    sse: GUARD,
+                    sum: -123_456,
+                };
+                let mut got = vec![guard; cells + 8];
+                let mut want = got.clone();
+                candidate.variance_8x8_row(&src, &pred, &mut got[3..3 + cells]);
+                reference.variance_8x8_row(&src, &pred, &mut want[3..3 + cells]);
+                record(report, candidate.isa(), got == want, || {
+                    format!(
+                        "variance cell row n{cells} padding{extra} pattern{pattern}: guarded output differs"
                     )
                 });
             }

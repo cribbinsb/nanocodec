@@ -34,6 +34,7 @@ use core::arch::x86_64::{
 const LANES: usize = 32;
 
 pub(crate) fn install(table: &mut DiffFns) {
+    table.variance_8x8_row = Some(super::x86_variance_row::icl);
     table.halfpel_cross = Some([
         halfpel_cross::<16>,
         halfpel_cross::<32>,

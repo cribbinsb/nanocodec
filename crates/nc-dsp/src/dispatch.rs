@@ -3561,6 +3561,11 @@ impl Dsp {
     ) {
         check_covers_row(out.len(), src, "source");
         check_covers_row(out.len(), pred, "prediction");
+        if let Some(kernel) = self.diff.variance_8x8_row {
+            // SAFETY: the views cover every 8x8 cell and the ISA is supported.
+            unsafe { kernel(src.data(), src.stride(), pred.data(), pred.stride(), out) };
+            return;
+        }
         let block = BlockSize::new(8, 8).expect("8x8 is a block size");
         let kernel = self.diff.variance[block.width_class()];
         for (i, stats) in out.iter_mut().enumerate() {

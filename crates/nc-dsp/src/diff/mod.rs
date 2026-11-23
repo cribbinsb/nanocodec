@@ -53,6 +53,10 @@ pub(crate) mod avx512;
 #[allow(unsafe_code)]
 pub(crate) mod x86_narrow;
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod x86_variance_row;
+
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 pub(crate) mod neon;
@@ -74,6 +78,7 @@ mod halfpel_cross;
 pub(crate) mod simd128;
 
 /// Sum and sum of squares of the differences `src - pred` over a block.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Variance {
     /// Sum of squared differences (at most `4096 * 255^2` for 64x64).
@@ -198,6 +203,10 @@ pub(crate) type HalfpelCrossFn = unsafe fn(
 pub(crate) type Sse8x8RowFn =
     unsafe fn(src: &[u8], src_stride: usize, pred: &[u8], pred_stride: usize, out: &mut [u32]);
 
+/// Residual sums and squares of separate 8x8 cells along eight rows.
+pub(crate) type Variance8x8RowFn =
+    unsafe fn(src: &[u8], src_stride: usize, pred: &[u8], pred_stride: usize, out: &mut [Variance]);
+
 /// One ISA's residual kernels, indexed by width class (4..64).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DiffFns {
@@ -210,4 +219,5 @@ pub(crate) struct DiffFns {
     pub sub_pixel_variance: [SubpelVarianceFn; 5],
     pub halfpel_cross: Option<[HalfpelCrossFn; 3]>,
     pub sse_8x8_row: Sse8x8RowFn,
+    pub variance_8x8_row: Option<Variance8x8RowFn>,
 }

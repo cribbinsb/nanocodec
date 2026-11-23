@@ -55,6 +55,7 @@ pub(crate) fn diff_fns() -> DiffFns {
             sub_pixel_variance::<64>,
         ],
         sse_8x8_row,
+        variance_8x8_row: None,
     }
 }
 

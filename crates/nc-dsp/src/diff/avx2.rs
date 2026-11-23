@@ -73,6 +73,7 @@ pub(crate) unsafe fn diff_fns() -> DiffFns {
             sub_pixel_variance_w64,
         ],
         sse_8x8_row,
+        variance_8x8_row: Some(super::x86_variance_row::avx2),
     }
 }
 
@@ -118,7 +119,7 @@ macro_rules! width_kernels {
         }
 
         #[target_feature(enable = "avx2")]
-        unsafe fn $variance(
+        pub(super) unsafe fn $variance(
             src: &[u8],
             src_stride: usize,
             pred: &[u8],
