@@ -164,15 +164,3 @@ decision.subpel_seed_shift_zero_mv = 0
 # -0.51 % [-0.72, -0.31] (quality alone L3 -0.34 %).
 adapt.refine = 1
 adapt.refine_target = 0.02
-
-# Neighbour skip and a stricter static skip (h264-ladder 2026-11-23, study nskip-h264-veryfast
-# t3, eval/tune_spaces/nskip-h264-veryfast.txt): a macroblock whose left, top and top-right
-# were P_Skip is offered the static skip at 0.80 of its SAD bounds (decision.neighbour_skip),
-# and the static skip's luma bound is 0.77 of the inter zero bound. nceval.train (single,
-# base fa55faa23, draw 2026-11-23, CPU on its own encodes, k 0.3217 the CBR front slope):
-# dCPU L3 -4.68 %, final check -1.03 / -3.64 % at 1/150 / 1/300; L3 J -1.02 % [-1.28, -0.76]
-# n=108, final check J -0.49 % [-0.78, -0.20] n=64, both BETTER, no guard. Stage 1 (quick,
-# fresh clips): L1 J -3.01 %, probe -1.65 %; quality alone L1 +0.13 %, probe +0.16 %.
-# With h264.skip_pred_sad 2 on top: L1 -2.46 %, probe -1.11 % (about +3 % CPU), not taken.
-decision.neighbour_skip = 0.8018
-h264.static_skip_luma_scale = 0.7663
