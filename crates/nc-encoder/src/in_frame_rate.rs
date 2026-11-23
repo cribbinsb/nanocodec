@@ -262,6 +262,12 @@ impl InFrameRate {
         })
     }
 
+    /// The frame about to be coded is not watched: its codings, should a
+    /// re-code be watched after all, share the frame's bits equally.
+    pub(crate) fn clear_frame_weights(&mut self) {
+        self.weights.clear();
+    }
+
     /// The frame about to be coded has these superblock complexities
     /// ([`superblock_weights`]), read by every coding of it.
     pub(crate) fn set_frame_weights(&mut self, weights: Vec<f64>) {
@@ -281,14 +287,24 @@ impl InFrameRate {
     }
 
     /// Whether a frame (`key` or inter) with rate control's `predicted` bits
-    /// and `room`, planned at `step`, is watched: its larger prediction
-    /// ([`past_size`]) comes within [`WATCH_ARMING`] of the aim.
+    /// and `room`, planned at `step`, is watched: a key always (with
+    /// `rate.in_frame_keys`), another frame when its larger prediction
+    /// (rate control's, or the last watched frame of its kind's bits at this
+    /// step, [`past_frame_size`]) comes within [`WATCH_ARMING`] of the aim.
+    /// It reads no superblock weights, so a frame that is not watched costs
+    /// none ([`superblock_weights`] is computed only for watched frames).
     pub(crate) fn watches(&self, key: bool, (predicted, room): (f64, f64), step: f64) -> bool {
         if key && !self.settings.keys || !room.is_finite() {
             return false;
         }
+        // Keys are watched whatever their prediction: one in a key period,
+        // the costliest frame to code twice, and the gated watch left AV1
+        // fast re-coding 10 keys of the re-code census, as many as unwatched.
+        if key {
+            return true;
+        }
         let past = &self.past[usize::from(key)];
-        let from_past = past_size(past, &self.weights, step, self.settings.exponent).unwrap_or(0.);
+        let from_past = past_frame_size(past, step, self.settings.exponent);
         predicted.max(from_past) > WATCH_ARMING * self.settings.aim * room
     }
 
@@ -490,6 +506,15 @@ fn past_size(past: &Past, weights: &[f64], step: f64, exponent: f64) -> Option<f
         .map(|((&bits, &before), &now)| bits * now / before)
         .sum();
     Some(at_past_step * (past.step / step).powf(exponent))
+}
+
+/// The size `past` predicts for a frame at `step`: its bits, scaled by the
+/// step ratio under `exponent` (0 without a past frame).
+fn past_frame_size(past: &Past, step: f64, exponent: f64) -> f64 {
+    if past.step <= 0. || step <= 0. {
+        return 0.;
+    }
+    past.bits.iter().sum::<f64>() * (past.step / step).powf(exponent)
 }
 
 /// QP units that scale a frame's bits down by `ratio` under `exponent`.

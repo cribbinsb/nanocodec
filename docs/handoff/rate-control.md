@@ -76,9 +76,17 @@ only frames predicted within half the aim of their room (0c4147be0): AV1 +0.43 %
 HEVC +0.65 %. What is left of the watch itself is `superblock_weights` (59 M in AV1 and HEVC, 41 M
 in H.264 over the 150 frames: computed for every frame, as the watch decision reads it), HEVC's
 item pricing on watched frames (about 28 M) and AV1's `coded_bits` (7 M); the other per-function
-changes are the steered streams' own coding. Not done: keeping the RD decision's estimated CU
-bits in HEVC's recorded items (pricing becomes a sum), and computing the weights only for frames
-whose rate-control prediction alone comes near the room.
+changes are the steered streams' own coding. After computing the weights only for watched frames
+(the watch decision reads the last watched frame's bits at the planned step) and watching every key
+(1465feddf): AV1 medium +0.07 %, H.264 medium +0.03 %, HEVC fast +0.16 %. Not done: keeping the RD
+decision's estimated CU bits in HEVC's recorded items (pricing would become a sum).
+
+Re-codes at 1465feddf (release; the census set above for AV1, HEVC, H.264 at fast and medium;
+today -> proactive steering with keys and early re-codes; re-coded frames, their time in units of
+the median single-coded frame, keys re-coded): AV1 fast 172 -> 132, 956 -> 724, 10 -> 10; AV1 medium
+148 -> 109, 1630 -> 1038, 11 -> 2; H.264 fast 180 -> 98, 914 -> 500, 11 -> 2; H.264 medium 222 -> 143,
+1230 -> 886, 10 -> 1; HEVC fast 97 -> 70, 452 -> 395, 0 -> 0; HEVC medium 244 -> 155, 2141 -> 1486,
+4 -> 0. Bytes within +-0.1 %.
 
 **Prior work.** Row steering at the re-code room was rejected on 2026-11-14
 (docs/analysis/within-frame-rate-control-2026-11-14.md section 4.2).

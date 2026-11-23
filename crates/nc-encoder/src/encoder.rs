@@ -2080,7 +2080,6 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.block_offsets.clear();
         self.in_frame_offsets.clear();
-        self.set_in_frame_weights(analysis.map(|a| &a.pre), key);
         let mut plan = self.frame_plan(
             index,
             frame_type,
@@ -2090,6 +2089,7 @@ impl<B: CodecBackend> Encoder<B> {
             key_reuse_offset,
         );
         self.frame_quantizer = plan.quantizer;
+        self.set_in_frame_weights(analysis.map(|a| &a.pre), key, plan.quantizer);
 
         // The coded source: the input itself, or a padded copy of it.
         let mut padding = self.layer.padding.take();
@@ -2497,15 +2497,28 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Give in-frame rate control (`in_frame_rate.rs`) the superblock
-    /// complexities of the frame about to be coded, from its analysis `pre`
-    /// (a `key` reads its spatial detail).
-    fn set_in_frame_weights(&mut self, pre: Option<&PreAnalysis>, key: bool) {
-        let Some(control) = self.in_frame.as_mut() else {
+    /// complexities of the frame about to be coded at `quantizer`, from its
+    /// analysis `pre` (a `key` reads its spatial detail), when it watches
+    /// the frame; a frame it does not watch is spared the pass over its
+    /// cells.
+    fn set_in_frame_weights(&mut self, pre: Option<&PreAnalysis>, key: bool, quantizer: u32) {
+        let (Some(control), Some(controller)) =
+            (self.in_frame.as_ref(), self.layer.rate_control.as_ref())
+        else {
             return;
         };
+        let bounds = controller.in_frame_bounds();
+        let step = self.quantizer_steps[quantizer as usize];
+        let watched = control.watches(key, (bounds.predicted, bounds.room), step);
         let sb_log2 = self.backend.superblock_log2();
         let grid = watch_grid(self.layer.coded_width, self.layer.coded_height, sb_log2);
-        control.set_frame_weights(superblock_weights(pre, grid, sb_log2, key));
+        if let Some(control) = self.in_frame.as_mut() {
+            if watched {
+                control.set_frame_weights(superblock_weights(pre, grid, sb_log2, key));
+            } else {
+                control.clear_frame_weights();
+            }
+        }
     }
 
     /// Start in-frame rate control (`in_frame_rate.rs`) on a coding of the
