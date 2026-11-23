@@ -66,6 +66,7 @@ STDERR_KEPT = 2048
 #: Each canary is coded this many times at each point; the report takes the median, so one
 #: noisy short encode does not trip V6 (the pipe-clean's 0.2 s canaries moved 5 % alone).
 CANARY_REPEATS = 3
+PROGRESS_EVERY = 10
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 STEAL_FIELD = 7  # /proc/stat cpuN: user nice system idle iowait irq softirq steal
 
@@ -340,6 +341,8 @@ def main() -> int:
                 log.write(json.dumps(rec) + "\n")
                 log.flush()
                 done += 1
+                if done % PROGRESS_EVERY == 0 or done == len(jobs):
+                    print(f"encoded {done}/{len(jobs)}", flush=True)  # the driver's stall watch
                 if done == middle:
                     run_canaries(canaries, "middle", a.cpu, group, box, a.out, log)
             run_canaries(canaries, "end", a.cpu, group, box, a.out, log)

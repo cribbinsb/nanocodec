@@ -58,6 +58,7 @@ CROSS_DECODERS = {
 #: its own size; ffmpeg would rescale).
 SIZED_DECODERS = {Codec.AV1: "aomdec", Codec.VP9: "vpxdec"}
 OURS_PREFIX = "nanocodec-"
+PROGRESS_EVERY = 10
 DROP_SUFFIX = "+drop"
 
 
@@ -236,7 +237,7 @@ def main() -> int:
     rng = random.Random("cross-sample")
     cross = {r["id"]: r["family"].startswith(OURS_PREFIX) or rng.random() < a.cross_sample
              for r in encodes}
-    refused = 0
+    refused = scored = 0
     with open(a.out / "scores.jsonl", "a") as log, \
             concurrent.futures.ThreadPoolExecutor(a.workers) as pool:
         futures = {pool.submit(score, r, jobs[r["id"]], a.clips, a.out, cross[r["id"]]): r
@@ -249,6 +250,9 @@ def main() -> int:
                 rec = {"id": futures[done]["id"], "refused": str(why)}
             log.write(json.dumps(rec) + "\n")
             log.flush()
+            scored += 1
+            if scored % PROGRESS_EVERY == 0 or scored == len(encodes):
+                print(f"scored {scored}/{len(encodes)}", flush=True)  # the driver's stall watch
     if refused:
         print(f"refused: {refused} streams (scores.jsonl says why)", file=sys.stderr)
     return 1 if refused else 0
