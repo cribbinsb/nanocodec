@@ -1536,11 +1536,14 @@ tests.
       streams).
     - The stored chart values are reproduced exactly.
   - Re-check each release with `python3 -m nceval.metricval` (sample, then score on both backends, then compare).
-- **Reference decode of encoded clips is not pinned:** `ClipFrames` runs the first `ffmpeg` on `PATH`. The PC's
-  conda ffmpeg 7.1.1 and the boxes' 8.0.1 decode 3 of 38 sampled clips (VC-1K phone clips) to different frames,
-  moving a point's VMAF by up to 30.7 and a pair's BD-VMAF by up to 3.6 points. The stored VC-1K points match
-  8.0.1. Until the decoder is pinned, score encoded clips with `/usr/bin/ffmpeg` (8.0.1) first on `PATH`. Raw
-  clips (the main chart) are unaffected.
+- **Reference decode of encoded clips is pinned to ffmpeg 8.0.1** (`clipframes.CLIP_DECODER_VERSION`,
+  `clip_decoder`): the PC's conda ffmpeg 7.1.1 and the boxes' 8.0.1 decode 3 of 38 sampled clips (VC-1K phone
+  clips) to different frames, moving a point's VMAF by up to 30.7 and a pair's BD-VMAF by up to 3.6 points; the
+  stored VC-1K points match 8.0.1. The harness takes the first ffmpeg of that release (`/usr/bin/ffmpeg`, then
+  `$PATH`) and stops when there is none. It runs it without the Python installation's library directories on
+  `LD_LIBRARY_PATH` (`decoder_environment`): importing cv2 puts conda's `lib/` first, and the system ffmpeg
+  then fails to load, which is how the PC fell back to conda's 7.1.1. The point cache does not key on the
+  decoder, so a release change of the pin needs a re-score. Raw clips (the main chart) are unaffected.
 - **CPU:** single-core instruction change (%), geometric mean over
   `tune.COST_CLIPS`, weighted equally, Jetson and host, when both are measured (owner, 2026-11-21); at
   matched rate when comparing encoders.
