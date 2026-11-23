@@ -216,3 +216,11 @@ rate.key_cap_buffer_first = 0.8
 # no guard; first-key pulse at most +0.43 dB (pool_otw_homes_00015).
 decision.subpel_quarter_predict = 1
 vp9.residual_bits_per_level = 3.7
+
+# The best 2 bilinear sub-pel finalists re-ranked on VP9's exact 8-tap luma filter
+# (decision.exact_finalists, da9ac3b8c; this rung ranks bilinear, vp9.exact_ranking 0).
+# nceval.train vs e682b6d3e, CBR front k 0.4503, CPU timed on the screens' own encodes:
+# L3 dCPU +4.46 %, J -0.58 % [-1.11, -0.04] n=108; final check (full ladder) dCPU +4.86 /
+# +4.77 % (1/150 / 1/300), J -0.52 % [-0.81, -0.25] n=64; no guard, first-key pulse at most
+# +0.14 dB. VP9 faster with the same value: final check WORSE (+0.38 %), not taken.
+decision.exact_finalists = 2
