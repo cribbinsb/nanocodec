@@ -1,7 +1,9 @@
 # VVC medium effort and decision space (tune-medium, 2026-11-23): 20 of vvc-sensitivity.txt
-# (the study takes at most 20), trust region around the rung.
+# (the study takes at most 20; 19 now), trust region around the rung.
+# decision.exact_rank_margin is left out: every ge-vvc-medium trial that moved it off 0
+# (0.015-0.56, trials 1 and 10-29) cost +7.0 to +13.2 % J (by its description, a margin
+# under 1 skips most exact predictions); likewise on AV2 medium.
 decision.codec_subpel_seed_lambdas
-decision.exact_rank_margin
 decision.subpel_move_bias
 decision.intra_gate_variance
 decision.lambda_scale
