@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import levers, levers_ideas, train
+from nceval import front_k, levers, levers_ideas, train
 from nceval.config import Paths
 
 CLASSES = ("static", "lowlight", "crowd", "pan")
@@ -26,6 +26,12 @@ def world(tmp_path, monkeypatch):
     (presets / "h264" / "fast.toml").write_text("# fast\nquant.trellis = 0\na.x = 1  # why\n")
     for name in ("idea-a", "idea-b", "idea-c"):
         levers.append([levers_ideas.make_idea(idea=name, name=name, outcome="held")])
+    table = tmp_path / "front_k.json"
+    table.write_text(json.dumps({  # a front slope from CBR timing (nceval.front_k)
+        "source": "history.json", "date": "2026-11-23", "commit": "abc",
+        front_k.TIMING_MODE_KEY: "cbr",
+        "rungs": {"h264": {"fast": {"k": 0.2, "chord": ["h264", "h264@faster"]}}}}))
+    monkeypatch.setattr(front_k, "TABLE", table)
     base = train.Base(tmp_path / "nanocodec", "abc123", presets, "r1")
     return tmp_path, base
 

@@ -24,6 +24,15 @@ k = -dJ_chart / ((1 + J_R / 100) * 100 * dln CPU), CPU = 1 / fps.
 The table is checked in (`TABLE`) and regenerated with each history frame
 (`python3 -m nceval.front_k generate`, also run by history_chart.py report) or
 preset change; every screen prints its source and date (`describe`).
+
+One measurement per decision (owner, 2026-11-23): the screens judge CBR quality, so
+a slope is only taken from a front whose fps time CBR encodes, the chart's own quality
+encodes (tools/dev/history_chart.py records the timing plan's rate mode on each frame,
+`TIMING_MODE_KEY`). Frames timed at fixed QP (every frame before the CBR re-timing),
+or whose fps are chained by paired timing to such a frame (`CHAINED_KEY`), are refused
+when generating; a table that does not say it came from CBR timing is refused when
+read, so no screen charges a k from another timing mode (an explicit --k still works,
+loudly).
 """
 
 from __future__ import annotations
@@ -42,6 +51,12 @@ HISTORY = REPO / "web" / "results" / "data" / "history.json"
 #: The k each rung used before front slopes (checkrun.PRESET_K then; reported only).
 FIXED_K_BEFORE = {MEDIUM: 0.1, "slow": 0.1, "slower": 0.0, "veryslow": 0.0}
 FIXED_K_SPEED_RUNGS = 0.6
+#: A history frame's timing rate mode (history_chart.py new_day) and the frame its fps
+#: are chained to by paired timing; the table's record of the mode it came from.
+TIMING_MODE_KEY = "timing_rate_mode"
+CHAINED_KEY = "fps_chained_from"
+#: The screens' rate mode: the only timing a slope may come from.
+SCREEN_RATE_MODE = "cbr"
 
 
 class NoSlope(SystemExit):
@@ -120,27 +135,70 @@ def generate(history: Path, day: str | None = None) -> dict:
         source = str(history.resolve().relative_to(REPO))
     except ValueError:
         source = str(history)
-    return generate_from(days[-1], source)
+    return generate_from(days[-1], source, record["days"])
 
 
-def generate_from(chosen: dict, source: str) -> dict:
-    """The table of one history day (`source` names where it was read)."""
+def timing_problem(day: dict, days: list[dict]) -> str | None:
+    """Why `day`'s fps are not CBR timing (None when they are): its own mode, and that of
+    every frame its paired fps are chained to."""
+    by_date = {d["date"]: d for d in days}
+    seen = day
+    while True:
+        mode = seen.get(TIMING_MODE_KEY)
+        if mode != SCREEN_RATE_MODE:
+            how = "no timing rate mode recorded (timed at fixed QP before 2026-11-23)" \
+                if mode is None else f"timed in {mode}"
+            return (f"frame {day['date']}" + (f" (fps chained to {seen['date']})"
+                                              if seen is not day else "") + f": {how}")
+        chained = seen.get(CHAINED_KEY)
+        if chained is None:
+            return None
+        if chained not in by_date:
+            return f"frame {day['date']}: fps chained to {chained}, which is not in the history"
+        seen = by_date[chained]
+
+
+def generate_from(chosen: dict, source: str, days: list[dict] | None = None) -> dict:
+    """The table of one history day (`source` names where it was read); refused unless
+    its fps time CBR encodes (timing_problem)."""
+    problem = timing_problem(chosen, days or [chosen])
+    if problem:
+        raise NoSlope(f"{source}: {problem}; the screens judge {SCREEN_RATE_MODE} quality, "
+                      f"so their CPU weight may not come from this front")
     return {"source": source, "date": chosen["date"], "commit": chosen["commit"],
             "basis": "BD-J vs x264 medium (28 held-out clips) and c8a fps of every shipped "
-                     "rung; k = -dJ / ((1 + J_rung/100) * 100 * dln CPU) on the codec's "
-                     "front (nceval.front_k)",
-            "rungs": slopes(chosen)}
+                     "rung, both on the chart's CBR encodes; k = -dJ / ((1 + J_rung/100) * "
+                     "100 * dln CPU) on the codec's front (nceval.front_k)",
+            TIMING_MODE_KEY: SCREEN_RATE_MODE, "rungs": slopes(chosen)}
 
 
-def load(path: Path = TABLE) -> dict:
+def shown(path: Path) -> str:
+    """`path` as the repository names it (else as given)."""
+    try:
+        return str(path.resolve().relative_to(REPO))
+    except ValueError:
+        return str(path)
+
+
+def load(path: Path | None = None) -> dict:
+    """The table (default TABLE), refused unless it came from CBR timing (the screens'
+    rate mode)."""
+    path = path or TABLE
     if not path.is_file():
         raise NoSlope(f"no front-slope table at {path}: python3 -m nceval.front_k generate")
-    return json.loads(path.read_text())
+    table = json.loads(path.read_text())
+    if table.get(TIMING_MODE_KEY) != SCREEN_RATE_MODE:
+        raise NoSlope(f"{path}: slopes of {table.get('date')} from "
+                      f"{table.get(TIMING_MODE_KEY) or 'fixed-QP'} timing, while the screens "
+                      f"judge {SCREEN_RATE_MODE} quality (owner 2026-11-23: never combine "
+                      f"different measurements); regenerate it from a CBR-timed history frame "
+                      f"(python3 -m nceval.front_k generate) or give --k")
+    return table
 
 
 def describe(table: dict) -> str:
     return (f"front slopes of {table['date']} (build {table['commit']}, {table['source']}, "
-            f"{TABLE.relative_to(REPO)})")
+            f"{shown(TABLE)})")
 
 
 def rung_k(codec: str, rung: str, table: dict | None = None) -> tuple[float, str]:
@@ -148,7 +206,7 @@ def rung_k(codec: str, rung: str, table: dict | None = None) -> tuple[float, str
     table = table or load()
     entry = table["rungs"].get(codec, {}).get(rung)
     if entry is None:
-        raise NoSlope(f"{codec}@{rung}: not in {TABLE.relative_to(REPO)} ({describe(table)}); "
+        raise NoSlope(f"{codec}@{rung}: not in {shown(TABLE)} ({describe(table)}); "
                       f"regenerate it (python3 -m nceval.front_k generate) or give --k")
     slow, fast = entry["chord"]
     return entry["k"], f"front slope {slow} -> {fast}, {describe(table)}"

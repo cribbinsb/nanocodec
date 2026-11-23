@@ -1,5 +1,6 @@
 """The CPU charge k of a preset change: its codec's front slope (nceval.front_k)."""
 import argparse
+import json
 import math
 import sys
 from pathlib import Path
@@ -14,9 +15,18 @@ def day():
     """A codec with four rungs on its front and one rung off it."""
     values = {"x@slow": (-50.0, 50.0), "x": (-48.0, 100.0), "x@fast": (-44.0, 200.0),
               "x@faster": (-40.0, 300.0), "x@slower": (-49.0, 40.0)}
-    return {"date": "2026-01-01", "commit": "abc",
+    return {"date": "2026-01-01", "commit": "abc", front_k.TIMING_MODE_KEY: "cbr",
             "values": {k: {"j": j, "fps_x86": fps} for k, (j, fps) in values.items()},
             "codec_fronts": {"x": ["x@slow", "x", "x@fast", "x@faster"]}}
+
+
+@pytest.fixture
+def cbr_table(tmp_path, monkeypatch):
+    """A checked-in table generated from a CBR-timed frame of codec x."""
+    path = tmp_path / "front_k.json"
+    path.write_text(json.dumps(front_k.generate_from(day(), "history.json")))
+    monkeypatch.setattr(front_k, "TABLE", path)
+    return path
 
 
 def test_a_chord_scores_zero_along_itself_in_the_rungs_own_units():
@@ -53,17 +63,31 @@ def test_an_explicit_k_wins_and_is_warned_about(capsys):
     assert "!!!" in capsys.readouterr().err
 
 
-def test_the_checked_in_table_prices_every_shipped_rung_by_default():
-    for codec, rung in [("hevc", "medium"), ("av1", "fast"), ("vvc", "veryslow")]:
-        k, source = checkrun.preset_k(codec, rung)
-        assert k > 0 and "front slope" in source
+def test_a_slope_from_another_timing_mode_than_the_screens_cbr_is_refused(tmp_path):
+    fixed = {**day(), front_k.TIMING_MODE_KEY: None}
+    with pytest.raises(front_k.NoSlope, match="fixed QP"):
+        front_k.generate_from(fixed, "history.json")
+    earlier = {**day(), "date": "2025-12-31", front_k.TIMING_MODE_KEY: None}
+    chained = {**day(), front_k.CHAINED_KEY: "2025-12-31"}
+    with pytest.raises(front_k.NoSlope, match="chained to 2025-12-31"):
+        front_k.generate_from(chained, "history.json", [earlier, chained])
+    timed = {**earlier, front_k.TIMING_MODE_KEY: "cbr"}
+    assert front_k.generate_from(chained, "history.json", [timed, chained])["rungs"]
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({**front_k.generate_from(day(), "h"),
+                               front_k.TIMING_MODE_KEY: "fixed-qp"}))
+    with pytest.raises(front_k.NoSlope, match="fixed-qp timing"):
+        front_k.load(old)
+    # the checked-in table came from fixed-QP timing: no screen may take its k
+    with pytest.raises(front_k.NoSlope):
+        checkrun.preset_k("hevc", "medium")
 
 
-def test_the_screen_charges_cpu_only_with_a_rung_or_k():
-    args = lambda **kw: argparse.Namespace(**{"codec": "hevc", "preset": None, "k": None,
+def test_the_screen_charges_cpu_only_with_a_rung_or_k(cbr_table):
+    args = lambda **kw: argparse.Namespace(**{"codec": "x", "preset": None, "k": None,
                                               "cpu_summary": None, "cpu_charge": None, **kw})
     assert screen.cpu_charge(args()) == (0.0, "no CPU measured: no CPU charge")
     with pytest.raises(SystemExit):
         screen.cpu_charge(args(cpu_charge="d:f150-k300=2"))
     assert screen.cpu_charge(args(cpu_charge="d:f150-k300=2", preset="medium")) == \
-        front_k.rung_k("hevc", "medium")
+        front_k.rung_k("x", "medium")

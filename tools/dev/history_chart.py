@@ -246,25 +246,27 @@ def time_cmd(args: argparse.Namespace) -> None:
 
 
 def timed_fps(commit: str, family: str, anchor_ms: dict[str, float],
-              previous_fps: float | None = None) -> float | None:
+              previous_fps: float | None = None) -> tuple[float | None, bool]:
     """The chart's x86 fps of `family` at `commit` (`time`): the median over its repeats of
     the time ratio to x264 medium in the same session, times x264 medium's stored time per
     clip (`anchor_ms`, as every stored frame's), as the chart. Timed paired with the
     previous frame's build (`time --baseline`), it is `previous_fps` over the median of
-    this build's time over the baseline's."""
+    this build's time over the baseline's. The flag says the fps is chained so (its
+    absolute level is the previous frame's)."""
     for index in range(TIMING_SESSIONS):
         summary = timing_out(commit, index) / "summary.json"
         rows = json.loads(summary.read_text()) if summary.is_file() else {}
         paired = rows.get(f"{family}{BASELINE_SUFFIX}") or {}
         over_base = [v for k, v in paired.items() if re.fullmatch(r"repeat-\d+-over-base", k)]
         if over_base and previous_fps:
-            return previous_fps / statistics.median(over_base)
+            return previous_fps / statistics.median(over_base), True
         entry = rows.get(family)
         ratios = [v["ratio_x264_medium"] for k, v in (entry or {}).items()
                   if re.fullmatch(r"repeat-\d+", k)]
         if ratios:
-            return 1000.0 / (statistics.median(ratios) * chart.geomean(list(anchor_ms.values())))
-    return None
+            return 1000.0 / (statistics.median(ratios) * chart.geomean(list(anchor_ms.values()))), \
+                False
+    return None, False
 
 
 # --- the 1-in-300 key-share view ---------------------------------------------------------
@@ -693,19 +695,25 @@ def new_day(record: dict, args: argparse.Namespace) -> dict:
     """The frame of `args.day`: our record families' BD-J and fps on the record's basis."""
     families = record_families(args.record)
     anchor_ms = record["timing"]["x264_medium_ms_per_frame"]
-    values = {}
+    values, chained = {}, False
     previous = [d for d in record["days"] if d["date"] < args.day]
     last = previous[-1]["values"] if previous else {}
     for point in frame_quality(record, families):
         short = point.family.removeprefix("nanocodec-")
-        fps = timed_fps(args.commit, point.family, anchor_ms,
-                        (last.get(short) or {}).get("fps_x86"))
-        values[short] = {**bd_values(point),
-                                                           "fps_x86": rounded(fps)}
+        fps, paired = timed_fps(args.commit, point.family, anchor_ms,
+                                (last.get(short) or {}).get("fps_x86"))
+        chained |= paired
+        values[short] = {**bd_values(point), "fps_x86": rounded(fps)}
     captions = json.loads(CAPTIONS.read_text()) if CAPTIONS.is_file() else {}
     since = FIRST_COMMIT_DAY if not previous else day_after(previous[-1]["date"])
     day = {"date": args.day, "commit": args.commit, "values": values,
-           "caption": captions.get(args.day, []), "activity": activity(args.day, args.commit, since)}
+           "caption": captions.get(args.day, []), "activity": activity(args.day, args.commit, since),
+           # what the fps time (nceval.front_k refuses slopes from any other timing than
+           # the screens' CBR, owner 2026-11-23): the plan's rate mode, and the frame whose
+           # absolute fps a paired timing is chained to
+           front_k.TIMING_MODE_KEY: json.loads(args.plan.read_text()).get("rate_mode")}
+    if chained:
+        day[front_k.CHAINED_KEY] = previous[-1]["date"]
     if args.label:
         day["release"] = args.label
     if args.note:

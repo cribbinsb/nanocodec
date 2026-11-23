@@ -3,6 +3,7 @@
  "date": "2026-11-23",
  "commit": "ab3d62fdd",
  "basis": "BD-J vs x264 medium (28 held-out clips) and c8a fps of every shipped rung; k = -dJ / ((1 + J_rung/100) * 100 * dln CPU) on the codec's front (nceval.front_k)",
+ "timing_rate_mode": "fixed-qp",
  "rungs": {
   "av1": {
    "medium": {
