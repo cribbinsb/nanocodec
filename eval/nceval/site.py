@@ -1192,6 +1192,22 @@ def machine_name(platform: str) -> str:
     return f"{name} ({rented.group(0)})" if rented else name
 
 
+def regime_sentence(chart: dict, fresh: dict, defaults: list[str]) -> str:
+    """The same presets' BD-J by rate regime (nceval.chart RATE_REGIMES), once the chart's
+    values carry them; empty for a chart rendered before."""
+    parts = []
+    for regime in chart.get("rate_regimes", []):
+        key = regime["key"]
+        values = [fresh[d][f"j_{key}"] for d in defaults if fresh[d].get(f"j_{key}") is not None]
+        if not values:
+            continue
+        clips = max(fresh[d].get(f"clips_{key}") or 0 for d in defaults)
+        parts.append(f"{-max(values):.1f}–{-min(values):.1f}% at the qualities our encoders reach "
+                     f"at targets {regime['label']} (720p30, scaled down for smaller pictures; "
+                     f"{clips} clips)")
+    return f" By rate: {'; '.join(parts)}." if parts else ""
+
+
 def timing_words(timed: dict) -> str:
     """How the headline's fps were timed (timed_on)."""
     if timed["rate_mode"] == "qp":
@@ -1260,7 +1276,7 @@ def readme_block(chart: dict) -> str:
         f"{'/'.join(map(str, chart['ladder_kbps']))} kbps at 720p30, scaled down by pixel rate for "
         f"smaller clips, plus {'/'.join(map(str, chart['low_ladder_kbps']))} kbps (scaled the same "
         f"way) on clips where a curve does not overlap the zero line's. Quality measured at "
-        f"{names(quality_builds)}. {buffer_note.caption()[:-len(buffer_note.HEADING) - 1]}"
+        f"{names(quality_builds)}.{regime_sentence(chart, fresh, defaults)} {buffer_note.caption()[:-len(buffer_note.HEADING) - 1]}"
         f"[{buffer_note.HEADING}]({buffer_note.URL}).",
         f"- **Speed:** {fps_range([fresh[d]['fps']['jetson'] for d in defaults])} fps for the same "
         f"presets on one {machines['jetson']} core, {fps_range([fresh[d]['fps']['x86'] for d in defaults])} "

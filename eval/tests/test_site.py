@@ -42,12 +42,15 @@ def test_readme_block_figures_are_in_the_data():
     # the method's settings the block states (ladder, window, the speed records' clips and rung)
     allowed = {str(x) for x in (*chart["ladder_kbps"], *chart["low_ladder_kbps"], chart["frames"],
                                 *(v for k, v in chart["timed_on"].items() if k != "rate_mode"))}
+    # the regimes' labels ("up to 600 kbps", "600 kbps–4 Mbps")
+    allowed.update(n for r in chart.get("rate_regimes", []) for n in NUMBER.findall(r["label"]))
     for view in chart["views"]:
         if view.get("clips"):
             allowed.add(str(view["clips"]))
         allowed.update(str(v) for v in view.get("tools", {}).values())
         for values in view["values"].values():
-            for x in [values["j"], *values["fps"].values()]:
+            for x in [values["j"], *values["fps"].values(),
+                      *(values.get(k) for k in ("j_low", "j_upper", "clips_low", "clips_upper"))]:
                 if x is not None:
                     allowed.update({f"{abs(x):.0f}", f"{abs(x):.1f}"})
     allowed.add(str(sum(1 for p in chart["points"].values()
