@@ -56,6 +56,10 @@ TARGETS = {
 BOX_BUDGET_USD = 1.0
 BOX_LIFETIME_MINUTES = 75
 PREPARE_MINUTES = 8
+#: The timed run prints a line per job (both variants), so silence spans a whole job: a
+#: 900-frame veryslow pair on a Graviton core takes several minutes, past aws_session's
+#: 5-minute default (2026-11-23: a veryslow re-judge shard failed twice on "no progress").
+RUN_STALL_MINUTES = 20
 
 
 # --- one box ---------------------------------------------------------------------------
@@ -118,7 +122,8 @@ def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand
                 f"{estimate_minutes(out / 'pipe.jsonl', plan_jobs, rounds):.0f} min "
                 f"(first job's rate), limit {timeout} min")
             session.run_detached(box_command(target.timed_cpu, rounds, "out/runs.jsonl"),
-                                 f"{remote_out}/runs.log", timeout)
+                                 f"{remote_out}/runs.log", timeout,
+                                 stall_minutes=RUN_STALL_MINUTES)
         finally:
             session.download(remote_out, out)
     (out / "session.json").write_text(json.dumps({
