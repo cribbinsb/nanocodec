@@ -98,9 +98,14 @@ layers.count = 3
 av1.inter_rounding_q7 = 32
 light.av1.skip_bias_energy = 0.25
 decision.seed_refine_ratio = 0
-rate.period_ceiling = 0
+# VP9 veryfast's key moves (2026-11-23, idea av1-veryfast-vp9-key-moves): the
+# key-period ceiling, a gentle key still boost (1.33) and key planning 2 (below).
+# nceval.train (a950812b53, base 00f777521, CPU on its own encodes: L3 +0.55 %, 1/150
+# +1.59 %, 1/300 +0.27 %), re-decided at the CBR front slope (k 0.4074): L3 J -0.51 %
+# [-0.86, -0.16], final check -0.44 % [-0.76, -0.10]; static_recovery passes.
+rate.period_ceiling = 1
 structure.unified = 0
-rate.key_still_boost = 0
+rate.key_still_boost = 1.33
 structure.inherited_depth = 0
 planner.depth_removal_th_32_16 = 25
 planner.depth_removal_th_16_8 = 50
@@ -125,9 +130,9 @@ planner.depth_removal_qp_scale = 8
 light.av1.near_count = 1
 # No integer-neighbour probes: -3.0% / -2.0% / +2.6% / +1.4, +1.2.
 light.decision.codec_fullpel_probe = 0
-# Key frames planned by source variance (not the RD key planner): -5.4% /
-# -4.4% / +1.8% / +3.1, +2.9.
-planner.intra_plan = 1
+# Key frames planned as medium plans them (2026-11-23 with the key moves above; was 1,
+# by source variance: -5.4% / -4.4% / +1.8% / +3.1, +2.9).
+planner.intra_plan = 2
 #
 # Fixed layers. Three temporal layers on every stream, not Faster's gated
 # ones: -6.7% c8a chart-path time
