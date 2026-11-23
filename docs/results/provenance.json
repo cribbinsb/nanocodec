@@ -1,6 +1,28 @@
 {
  "about": "What each result outside the charts was measured on: date, our builds (commit: what it covers, empty for everything), how our binary was built, the machines and the references. Read by eval/nceval/site.py (measured), which writes each page's caption from it; a page whose data has no entry fails python3 -m nceval.site --check.",
  "sources": {
+  "decoder-speed-2026-11-23": {
+   "date": "2026-11-23",
+   "commits": {
+    "1da4349e": "built as 3d37138a, the same source before rebase"
+   },
+   "build": "plain",
+   "machines": [
+    "AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session, ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py)"
+   ],
+   "references": "FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; each with one thread"
+  },
+  "decoder-speed-2026-11-23/x86.json": {
+   "date": "2026-11-23",
+   "commits": {
+    "1da4349e": "built as 3d37138a, the same source before rebase"
+   },
+   "build": "plain",
+   "machines": [
+    "AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session, ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py)"
+   ],
+   "references": "FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; each with one thread"
+  },
   "decoder-speed-2026-11-19": {
    "date": "2026-11-19",
    "commits": {
@@ -117,6 +139,17 @@
     "Quality only: every point (ours and the references) coded and scored with VMAF v1, MS-SSIM and PSNR on every frame on rented AWS c7a.metal-48xl machines (AMD EPYC 9R14); no timing"
    ],
    "references": "x264 0.165, x265 4.2, SVT-AV1 v4.3.0, libaom v3.15.3, libvpx v1.16.0"
+  },
+  "wasm-yardstick-2026-11-23": {
+   "date": "2026-11-23",
+   "commits": {
+    "1da4349e": "our browser module (relaxed SIMD); built as 3d37138a, the same source before rebase"
+   },
+   "build": "plain",
+   "machines": [
+    "AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session, ours and the references one after another, node v22.21.1, both modules in the same 7 interleaved rounds (tools/web/ffmpeg_wasm_yardstick.py); decode: the codec calls alone on both sides (ours the decode() calls, ffmpeg.wasm its decode_video calls by -benchmark_all), no module start-up, probing, demuxing or command parsing; encode: ffmpeg.wasm's whole run, start-up included"
+   ],
+   "references": "ffmpeg.wasm (@ffmpeg/core 0.12.10: FFmpeg 5.1.4 and x264 under emscripten, one thread, --disable-asm with -O3 -msimd128: compiler-generated SIMD128 only, FFmpeg's hand-written SIMD off)"
   },
   "wasm-yardstick-2026-11-19": {
    "date": "2026-11-19",

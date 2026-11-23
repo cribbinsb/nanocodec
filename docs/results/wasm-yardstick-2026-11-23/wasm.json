@@ -1,0 +1,1820 @@
+{
+ "build": "1da4349e",
+ "build_stamp": "3d37138a (the module's own stamp: the same source before it was rebased and landed as 1da4349e)",
+ "module": "relaxed",
+ "machine": "AMD EPYC 9R45 (SIMD: avx2, avx512f, avx512ifma, avx512bw, avx512vl, avx512_bf16, avx512vbmi, avx512_vbmi2, avx512_vnni; nanocodec dispatches to its avx512 tier), one thread pinned to one physical core (AWS c8a.large)",
+ "date": "2026-11-23",
+ "ffmpeg_core": "0.12.10",
+ "node": "v22.21.1",
+ "cpu": 1,
+ "rounds": 7,
+ "load_start": [
+  0.71142578125,
+  0.58837890625,
+  0.2724609375
+ ],
+ "res": {
+  "enc|h264|ours-wasm": [
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     1458.36
+    ],
+    "ms_per_frame": 9.722,
+    "fps": 102.86,
+    "median_frame_ms": 7.055,
+    "max_frame_ms": 125.517
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     1461.84
+    ],
+    "ms_per_frame": 9.746,
+    "fps": 102.61,
+    "median_frame_ms": 7.109,
+    "max_frame_ms": 125.443
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     1468.69
+    ],
+    "ms_per_frame": 9.791,
+    "fps": 102.13,
+    "median_frame_ms": 7.11,
+    "max_frame_ms": 125.072
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     1462.06
+    ],
+    "ms_per_frame": 9.747,
+    "fps": 102.59,
+    "median_frame_ms": 7.067,
+    "max_frame_ms": 125.982
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     1467.05
+    ],
+    "ms_per_frame": 9.78,
+    "fps": 102.25,
+    "median_frame_ms": 7.091,
+    "max_frame_ms": 125.834
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     1467.55
+    ],
+    "ms_per_frame": 9.784,
+    "fps": 102.21,
+    "median_frame_ms": 7.119,
+    "max_frame_ms": 126.204
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     1493.59
+    ],
+    "ms_per_frame": 9.957,
+    "fps": 100.43,
+    "median_frame_ms": 7.272,
+    "max_frame_ms": 123.403
+   }
+  ],
+  "enc|h264-fast|ours-wasm": [
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 587,
+    "frames": 150,
+    "pass_totals_ms": [
+     1092.87
+    ],
+    "ms_per_frame": 7.286,
+    "fps": 137.25,
+    "median_frame_ms": 5.391,
+    "max_frame_ms": 132.942
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 587,
+    "frames": 150,
+    "pass_totals_ms": [
+     1098.82
+    ],
+    "ms_per_frame": 7.325,
+    "fps": 136.51,
+    "median_frame_ms": 5.359,
+    "max_frame_ms": 129.22
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 587,
+    "frames": 150,
+    "pass_totals_ms": [
+     1097.85
+    ],
+    "ms_per_frame": 7.319,
+    "fps": 136.63,
+    "median_frame_ms": 5.348,
+    "max_frame_ms": 131.13
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 587,
+    "frames": 150,
+    "pass_totals_ms": [
+     1094.48
+    ],
+    "ms_per_frame": 7.297,
+    "fps": 137.05,
+    "median_frame_ms": 5.373,
+    "max_frame_ms": 132.167
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 587,
+    "frames": 150,
+    "pass_totals_ms": [
+     1090.68
+    ],
+    "ms_per_frame": 7.271,
+    "fps": 137.53,
+    "median_frame_ms": 5.391,
+    "max_frame_ms": 131.149
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 587,
+    "frames": 150,
+    "pass_totals_ms": [
+     1103.11
+    ],
+    "ms_per_frame": 7.354,
+    "fps": 135.98,
+    "median_frame_ms": 5.425,
+    "max_frame_ms": 132.122
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 587,
+    "frames": 150,
+    "pass_totals_ms": [
+     1101.67
+    ],
+    "ms_per_frame": 7.344,
+    "fps": 136.16,
+    "median_frame_ms": 5.41,
+    "max_frame_ms": 133.154
+   }
+  ],
+  "enc|hevc-fast|ours-wasm": [
+   {
+    "mode": "encode",
+    "codec": "hevc",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1439.42
+    ],
+    "ms_per_frame": 9.596,
+    "fps": 104.21,
+    "median_frame_ms": 6.716,
+    "max_frame_ms": 197.426
+   },
+   {
+    "mode": "encode",
+    "codec": "hevc",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1419.94
+    ],
+    "ms_per_frame": 9.466,
+    "fps": 105.64,
+    "median_frame_ms": 6.518,
+    "max_frame_ms": 197.641
+   },
+   {
+    "mode": "encode",
+    "codec": "hevc",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1431.22
+    ],
+    "ms_per_frame": 9.541,
+    "fps": 104.81,
+    "median_frame_ms": 6.535,
+    "max_frame_ms": 201.85
+   },
+   {
+    "mode": "encode",
+    "codec": "hevc",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1419.91
+    ],
+    "ms_per_frame": 9.466,
+    "fps": 105.64,
+    "median_frame_ms": 6.591,
+    "max_frame_ms": 201.097
+   },
+   {
+    "mode": "encode",
+    "codec": "hevc",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1432.96
+    ],
+    "ms_per_frame": 9.553,
+    "fps": 104.68,
+    "median_frame_ms": 6.544,
+    "max_frame_ms": 199.878
+   },
+   {
+    "mode": "encode",
+    "codec": "hevc",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1424.81
+    ],
+    "ms_per_frame": 9.499,
+    "fps": 105.28,
+    "median_frame_ms": 6.484,
+    "max_frame_ms": 198.166
+   },
+   {
+    "mode": "encode",
+    "codec": "hevc",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 586.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1424.17
+    ],
+    "ms_per_frame": 9.494,
+    "fps": 105.32,
+    "median_frame_ms": 6.475,
+    "max_frame_ms": 202.003
+   }
+  ],
+  "enc|vp9|ours-wasm": [
+   {
+    "mode": "encode",
+    "codec": "vp9",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 590.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     2133.69
+    ],
+    "ms_per_frame": 14.225,
+    "fps": 70.3,
+    "median_frame_ms": 11.217,
+    "max_frame_ms": 257.524
+   },
+   {
+    "mode": "encode",
+    "codec": "vp9",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 590.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     2133.81
+    ],
+    "ms_per_frame": 14.225,
+    "fps": 70.3,
+    "median_frame_ms": 11.238,
+    "max_frame_ms": 256.326
+   },
+   {
+    "mode": "encode",
+    "codec": "vp9",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 590.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     2142.87
+    ],
+    "ms_per_frame": 14.286,
+    "fps": 70,
+    "median_frame_ms": 11.279,
+    "max_frame_ms": 256.959
+   },
+   {
+    "mode": "encode",
+    "codec": "vp9",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 590.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     2152.32
+    ],
+    "ms_per_frame": 14.349,
+    "fps": 69.69,
+    "median_frame_ms": 11.426,
+    "max_frame_ms": 256.997
+   },
+   {
+    "mode": "encode",
+    "codec": "vp9",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 590.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     2153.32
+    ],
+    "ms_per_frame": 14.355,
+    "fps": 69.66,
+    "median_frame_ms": 11.284,
+    "max_frame_ms": 258.734
+   },
+   {
+    "mode": "encode",
+    "codec": "vp9",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 590.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     2130.71
+    ],
+    "ms_per_frame": 14.205,
+    "fps": 70.4,
+    "median_frame_ms": 11.198,
+    "max_frame_ms": 256.841
+   },
+   {
+    "mode": "encode",
+    "codec": "vp9",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 590.1,
+    "frames": 150,
+    "pass_totals_ms": [
+     2134.21
+    ],
+    "ms_per_frame": 14.228,
+    "fps": 70.28,
+    "median_frame_ms": 11.283,
+    "max_frame_ms": 256.258
+   }
+  ],
+  "enc|av1-fast|ours-wasm": [
+   {
+    "mode": "encode",
+    "codec": "av1",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 591.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1447.49
+    ],
+    "ms_per_frame": 9.65,
+    "fps": 103.63,
+    "median_frame_ms": 7.256,
+    "max_frame_ms": 247.89
+   },
+   {
+    "mode": "encode",
+    "codec": "av1",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 591.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1448.36
+    ],
+    "ms_per_frame": 9.656,
+    "fps": 103.57,
+    "median_frame_ms": 7.262,
+    "max_frame_ms": 248.18
+   },
+   {
+    "mode": "encode",
+    "codec": "av1",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 591.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1464.18
+    ],
+    "ms_per_frame": 9.761,
+    "fps": 102.45,
+    "median_frame_ms": 7.452,
+    "max_frame_ms": 249.257
+   },
+   {
+    "mode": "encode",
+    "codec": "av1",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 591.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1449.3
+    ],
+    "ms_per_frame": 9.662,
+    "fps": 103.5,
+    "median_frame_ms": 7.293,
+    "max_frame_ms": 244.963
+   },
+   {
+    "mode": "encode",
+    "codec": "av1",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 591.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1504.39
+    ],
+    "ms_per_frame": 10.029,
+    "fps": 99.71,
+    "median_frame_ms": 7.629,
+    "max_frame_ms": 258.494
+   },
+   {
+    "mode": "encode",
+    "codec": "av1",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 591.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1454.44
+    ],
+    "ms_per_frame": 9.696,
+    "fps": 103.13,
+    "median_frame_ms": 7.329,
+    "max_frame_ms": 252.791
+   },
+   {
+    "mode": "encode",
+    "codec": "av1",
+    "yuv": "/home/ubuntu/decode-speed/data/clips/quick/crowd_mot17_09.yuv",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "achieved_kbps": 591.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     1456.67
+    ],
+    "ms_per_frame": 9.711,
+    "fps": 102.97,
+    "median_frame_ms": 7.279,
+    "max_frame_ms": 255.783
+   }
+  ],
+  "enc|x264 veryfast|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 337434,
+    "decode_ms": 0.737,
+    "encode_ms": 4525.306,
+    "startup_ms": 115.19283100000001,
+    "exec_ms": 4561.835002,
+    "ms": 4677.027833
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 337434,
+    "decode_ms": 0.79,
+    "encode_ms": 4543.157,
+    "startup_ms": 114.354605,
+    "exec_ms": 4578.105662,
+    "ms": 4692.460267
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 337434,
+    "decode_ms": 0.796,
+    "encode_ms": 4554.715,
+    "startup_ms": 115.334157,
+    "exec_ms": 4593.663217,
+    "ms": 4708.9973740000005
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 337434,
+    "decode_ms": 0.757,
+    "encode_ms": 4535.277,
+    "startup_ms": 114.601579,
+    "exec_ms": 4578.293252,
+    "ms": 4692.8948310000005
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 337434,
+    "decode_ms": 0.827,
+    "encode_ms": 4633.382,
+    "startup_ms": 118.497535,
+    "exec_ms": 4672.62549,
+    "ms": 4791.123025000001
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 337434,
+    "decode_ms": 0.777,
+    "encode_ms": 4528.787,
+    "startup_ms": 115.866292,
+    "exec_ms": 4572.684633999999,
+    "ms": 4688.550925999999
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 337434,
+    "decode_ms": 1.058,
+    "encode_ms": 4518.394,
+    "startup_ms": 115.592833,
+    "exec_ms": 4559.948256,
+    "ms": 4675.541088999999
+   }
+  ],
+  "enc|x264 ultrafast|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 357295,
+    "decode_ms": 6.752,
+    "encode_ms": 1775.715,
+    "startup_ms": 114.988541,
+    "exec_ms": 1831.654387,
+    "ms": 1946.642928
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 357295,
+    "decode_ms": 0.936,
+    "encode_ms": 1785.945,
+    "startup_ms": 114.66710700000002,
+    "exec_ms": 1838.624467,
+    "ms": 1953.291574
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 357295,
+    "decode_ms": 0.738,
+    "encode_ms": 1785.053,
+    "startup_ms": 115.666049,
+    "exec_ms": 1837.306656,
+    "ms": 1952.972705
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 357295,
+    "decode_ms": 0.726,
+    "encode_ms": 1794.683,
+    "startup_ms": 114.232707,
+    "exec_ms": 1842.859587,
+    "ms": 1957.092294
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 357295,
+    "decode_ms": 0.784,
+    "encode_ms": 1868.15,
+    "startup_ms": 119.46170000000001,
+    "exec_ms": 1930.3050939999998,
+    "ms": 2049.7667939999997
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 357295,
+    "decode_ms": 0.957,
+    "encode_ms": 1798.076,
+    "startup_ms": 115.379749,
+    "exec_ms": 1844.2809320000001,
+    "ms": 1959.660681
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 357295,
+    "decode_ms": 0.974,
+    "encode_ms": 1811.157,
+    "startup_ms": 116.20970200000001,
+    "exec_ms": 1856.2784370000002,
+    "ms": 1972.4881390000003
+   }
+  ],
+  "dec|hevc|axis720.cam.hevc|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/axis720.cam.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.779,
+    "display_ms_per_frame": 0.41,
+    "frames": 150,
+    "pass_totals_ms": [
+     328.34
+    ],
+    "ms_per_frame": 2.189,
+    "fps": 456.85,
+    "median_frame_ms": 0.812,
+    "max_frame_ms": 84.29
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/axis720.cam.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.808,
+    "display_ms_per_frame": 0.343,
+    "frames": 150,
+    "pass_totals_ms": [
+     322.64
+    ],
+    "ms_per_frame": 2.151,
+    "fps": 464.91,
+    "median_frame_ms": 0.71,
+    "max_frame_ms": 84.063
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/axis720.cam.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.807,
+    "display_ms_per_frame": 0.291,
+    "frames": 150,
+    "pass_totals_ms": [
+     314.69
+    ],
+    "ms_per_frame": 2.098,
+    "fps": 476.66,
+    "median_frame_ms": 0.692,
+    "max_frame_ms": 84.058
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/axis720.cam.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.816,
+    "display_ms_per_frame": 0.298,
+    "frames": 150,
+    "pass_totals_ms": [
+     317.15
+    ],
+    "ms_per_frame": 2.114,
+    "fps": 472.96,
+    "median_frame_ms": 0.694,
+    "max_frame_ms": 84.966
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/axis720.cam.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.861,
+    "display_ms_per_frame": 0.315,
+    "frames": 150,
+    "pass_totals_ms": [
+     326.44
+    ],
+    "ms_per_frame": 2.176,
+    "fps": 459.5,
+    "median_frame_ms": 0.721,
+    "max_frame_ms": 85.873
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/axis720.cam.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.826,
+    "display_ms_per_frame": 0.307,
+    "frames": 150,
+    "pass_totals_ms": [
+     319.92
+    ],
+    "ms_per_frame": 2.133,
+    "fps": 468.87,
+    "median_frame_ms": 0.706,
+    "max_frame_ms": 83.997
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/axis720.cam.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.801,
+    "display_ms_per_frame": 0.328,
+    "frames": 150,
+    "pass_totals_ms": [
+     319.3
+    ],
+    "ms_per_frame": 2.129,
+    "fps": 469.78,
+    "median_frame_ms": 0.7,
+    "max_frame_ms": 84.495
+   }
+  ],
+  "dec|hevc|axis720.cam.hevc|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 301.414,
+    "encode_ms": 4.321,
+    "startup_ms": 114.87363,
+    "exec_ms": 417.36379200000005,
+    "ms": 532.237422
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 302.889,
+    "encode_ms": 2.135,
+    "startup_ms": 116.645228,
+    "exec_ms": 414.84328500000004,
+    "ms": 531.488513
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 301.423,
+    "encode_ms": 4.931,
+    "startup_ms": 115.70055899999998,
+    "exec_ms": 415.89931499999994,
+    "ms": 531.5998739999999
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 302.674,
+    "encode_ms": 3.584,
+    "startup_ms": 116.82014099999999,
+    "exec_ms": 417.87678100000005,
+    "ms": 534.6969220000001
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 310.299,
+    "encode_ms": 3.696,
+    "startup_ms": 117.609973,
+    "exec_ms": 425.804084,
+    "ms": 543.414057
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 303.811,
+    "encode_ms": 2.143,
+    "startup_ms": 119.20899399999999,
+    "exec_ms": 419.883816,
+    "ms": 539.09281
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 300.822,
+    "encode_ms": 4.867,
+    "startup_ms": 115.28275899999998,
+    "exec_ms": 417.05494799999997,
+    "ms": 532.3377069999999
+   }
+  ],
+  "dec|h264|crowd_mot17_09.600k.h264.264|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.497,
+    "display_ms_per_frame": 0.288,
+    "frames": 150,
+    "pass_totals_ms": [
+     267.79
+    ],
+    "ms_per_frame": 1.785,
+    "fps": 560.14,
+    "median_frame_ms": 1.237,
+    "max_frame_ms": 47.705
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.497,
+    "display_ms_per_frame": 0.306,
+    "frames": 150,
+    "pass_totals_ms": [
+     270.52
+    ],
+    "ms_per_frame": 1.803,
+    "fps": 554.48,
+    "median_frame_ms": 1.275,
+    "max_frame_ms": 47.775
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.487,
+    "display_ms_per_frame": 0.295,
+    "frames": 150,
+    "pass_totals_ms": [
+     267.29
+    ],
+    "ms_per_frame": 1.782,
+    "fps": 561.18,
+    "median_frame_ms": 1.256,
+    "max_frame_ms": 47.562
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.466,
+    "display_ms_per_frame": 0.333,
+    "frames": 150,
+    "pass_totals_ms": [
+     269.88
+    ],
+    "ms_per_frame": 1.799,
+    "fps": 555.81,
+    "median_frame_ms": 1.266,
+    "max_frame_ms": 47.489
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.505,
+    "display_ms_per_frame": 0.318,
+    "frames": 150,
+    "pass_totals_ms": [
+     273.39
+    ],
+    "ms_per_frame": 1.823,
+    "fps": 548.67,
+    "median_frame_ms": 1.313,
+    "max_frame_ms": 49.013
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.544,
+    "display_ms_per_frame": 0.308,
+    "frames": 150,
+    "pass_totals_ms": [
+     277.84
+    ],
+    "ms_per_frame": 1.852,
+    "fps": 539.87,
+    "median_frame_ms": 1.287,
+    "max_frame_ms": 49.113
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.505,
+    "display_ms_per_frame": 0.296,
+    "frames": 150,
+    "pass_totals_ms": [
+     270.08
+    ],
+    "ms_per_frame": 1.801,
+    "fps": 555.39,
+    "median_frame_ms": 1.259,
+    "max_frame_ms": 47.936
+   }
+  ],
+  "dec|h264|crowd_mot17_09.600k.h264.264|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 269.317,
+    "encode_ms": 2.102,
+    "startup_ms": 114.260277,
+    "exec_ms": 407.05817399999995,
+    "ms": 521.318451
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 272.364,
+    "encode_ms": 2.262,
+    "startup_ms": 116.41880700000002,
+    "exec_ms": 409.358664,
+    "ms": 525.777471
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 271.93,
+    "encode_ms": 5.347,
+    "startup_ms": 114.927154,
+    "exec_ms": 411.31546899999995,
+    "ms": 526.242623
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 272.483,
+    "encode_ms": 2.902,
+    "startup_ms": 116.34253899999999,
+    "exec_ms": 410.77080099999995,
+    "ms": 527.1133399999999
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 275.24,
+    "encode_ms": 3.433,
+    "startup_ms": 117.18173999999999,
+    "exec_ms": 417.047754,
+    "ms": 534.2294939999999
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 279.091,
+    "encode_ms": 4.215,
+    "startup_ms": 120.426072,
+    "exec_ms": 419.7972659999999,
+    "ms": 540.2233379999999
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 268.768,
+    "encode_ms": 2.128,
+    "startup_ms": 115.99525599999998,
+    "exec_ms": 407.83369100000004,
+    "ms": 523.828947
+   }
+  ],
+  "dec|hevc|crowd_mot17_09.600k.hevc.hevc|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.937,
+    "display_ms_per_frame": 0.293,
+    "frames": 150,
+    "pass_totals_ms": [
+     334.49
+    ],
+    "ms_per_frame": 2.23,
+    "fps": 448.44,
+    "median_frame_ms": 1.522,
+    "max_frame_ms": 67.701
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.94,
+    "display_ms_per_frame": 0.312,
+    "frames": 150,
+    "pass_totals_ms": [
+     337.73
+    ],
+    "ms_per_frame": 2.252,
+    "fps": 444.14,
+    "median_frame_ms": 1.537,
+    "max_frame_ms": 67.172
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.921,
+    "display_ms_per_frame": 0.332,
+    "frames": 150,
+    "pass_totals_ms": [
+     337.97
+    ],
+    "ms_per_frame": 2.253,
+    "fps": 443.83,
+    "median_frame_ms": 1.532,
+    "max_frame_ms": 67.193
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.89,
+    "display_ms_per_frame": 0.359,
+    "frames": 150,
+    "pass_totals_ms": [
+     337.34
+    ],
+    "ms_per_frame": 2.249,
+    "fps": 444.66,
+    "median_frame_ms": 1.537,
+    "max_frame_ms": 68.148
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.994,
+    "display_ms_per_frame": 0.294,
+    "frames": 150,
+    "pass_totals_ms": [
+     343.19
+    ],
+    "ms_per_frame": 2.288,
+    "fps": 437.08,
+    "median_frame_ms": 1.576,
+    "max_frame_ms": 69.797
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.961,
+    "display_ms_per_frame": 0.309,
+    "frames": 150,
+    "pass_totals_ms": [
+     340.52
+    ],
+    "ms_per_frame": 2.27,
+    "fps": 440.5,
+    "median_frame_ms": 1.57,
+    "max_frame_ms": 68.25
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd_mot17_09.600k.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 1.926,
+    "display_ms_per_frame": 0.302,
+    "frames": 150,
+    "pass_totals_ms": [
+     334.24
+    ],
+    "ms_per_frame": 2.228,
+    "fps": 448.78,
+    "median_frame_ms": 1.515,
+    "max_frame_ms": 67.9
+   }
+  ],
+  "dec|hevc|crowd_mot17_09.600k.hevc.hevc|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 456.984,
+    "encode_ms": 2.066,
+    "startup_ms": 116.883422,
+    "exec_ms": 564.346494,
+    "ms": 681.229916
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 459.332,
+    "encode_ms": 2.195,
+    "startup_ms": 116.73050800000001,
+    "exec_ms": 567.011357,
+    "ms": 683.741865
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 457.251,
+    "encode_ms": 2.891,
+    "startup_ms": 115.54233799999999,
+    "exec_ms": 566.786108,
+    "ms": 682.328446
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 462.027,
+    "encode_ms": 2.947,
+    "startup_ms": 117.72507100000001,
+    "exec_ms": 571.0392360000001,
+    "ms": 688.7643070000001
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 465.716,
+    "encode_ms": 3.29,
+    "startup_ms": 120.63435900000002,
+    "exec_ms": 574.908397,
+    "ms": 695.542756
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 468.873,
+    "encode_ms": 3.017,
+    "startup_ms": 119.169534,
+    "exec_ms": 582.324668,
+    "ms": 701.494202
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 455.382,
+    "encode_ms": 2.094,
+    "startup_ms": 115.62988299999999,
+    "exec_ms": 567.732899,
+    "ms": 683.3627819999999
+   }
+  ],
+  "dec|h264|crowd1080.3000k.x264.h264.264|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.x264.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.125,
+    "display_ms_per_frame": 0.751,
+    "frames": 150,
+    "pass_totals_ms": [
+     881.33
+    ],
+    "ms_per_frame": 5.876,
+    "fps": 170.2,
+    "median_frame_ms": 5.219,
+    "max_frame_ms": 78.266
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.x264.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.095,
+    "display_ms_per_frame": 0.748,
+    "frames": 150,
+    "pass_totals_ms": [
+     876.51
+    ],
+    "ms_per_frame": 5.843,
+    "fps": 171.13,
+    "median_frame_ms": 5.215,
+    "max_frame_ms": 77.967
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.x264.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.061,
+    "display_ms_per_frame": 0.755,
+    "frames": 150,
+    "pass_totals_ms": [
+     872.45
+    ],
+    "ms_per_frame": 5.816,
+    "fps": 171.93,
+    "median_frame_ms": 5.16,
+    "max_frame_ms": 77.325
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.x264.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.139,
+    "display_ms_per_frame": 0.762,
+    "frames": 150,
+    "pass_totals_ms": [
+     885.16
+    ],
+    "ms_per_frame": 5.901,
+    "fps": 169.46,
+    "median_frame_ms": 5.236,
+    "max_frame_ms": 77.482
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.x264.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.075,
+    "display_ms_per_frame": 0.765,
+    "frames": 150,
+    "pass_totals_ms": [
+     875.97
+    ],
+    "ms_per_frame": 5.84,
+    "fps": 171.24,
+    "median_frame_ms": 5.162,
+    "max_frame_ms": 77.762
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.x264.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.223,
+    "display_ms_per_frame": 0.766,
+    "frames": 150,
+    "pass_totals_ms": [
+     898.28
+    ],
+    "ms_per_frame": 5.989,
+    "fps": 166.99,
+    "median_frame_ms": 5.282,
+    "max_frame_ms": 81.672
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.x264.h264.264",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.147,
+    "display_ms_per_frame": 0.752,
+    "frames": 150,
+    "pass_totals_ms": [
+     884.92
+    ],
+    "ms_per_frame": 5.899,
+    "fps": 169.51,
+    "median_frame_ms": 5.226,
+    "max_frame_ms": 77.93
+   }
+  ],
+  "dec|h264|crowd1080.3000k.x264.h264.264|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1029.111,
+    "encode_ms": 1.958,
+    "startup_ms": 116.115337,
+    "exec_ms": 1204.110105,
+    "ms": 1320.225442
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1019.795,
+    "encode_ms": 4.835,
+    "startup_ms": 116.92520900000001,
+    "exec_ms": 1196.654071,
+    "ms": 1313.57928
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1016.528,
+    "encode_ms": 3.65,
+    "startup_ms": 116.606115,
+    "exec_ms": 1194.9718189999999,
+    "ms": 1311.577934
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1021.299,
+    "encode_ms": 2.096,
+    "startup_ms": 116.298723,
+    "exec_ms": 1199.623276,
+    "ms": 1315.9219990000001
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1046.311,
+    "encode_ms": 2.139,
+    "startup_ms": 117.84208400000001,
+    "exec_ms": 1220.5735969999998,
+    "ms": 1338.415681
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1066.455,
+    "encode_ms": 2.391,
+    "startup_ms": 121.35424800000001,
+    "exec_ms": 1251.231182,
+    "ms": 1372.58543
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1018.26,
+    "encode_ms": 4.531,
+    "startup_ms": 117.15819300000001,
+    "exec_ms": 1198.491942,
+    "ms": 1315.650135
+   }
+  ],
+  "dec|hevc|crowd1080.3000k.ours.hevc.hevc|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.ours.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.625,
+    "display_ms_per_frame": 0.832,
+    "frames": 150,
+    "pass_totals_ms": [
+     968.6
+    ],
+    "ms_per_frame": 6.457,
+    "fps": 154.86,
+    "median_frame_ms": 4.722,
+    "max_frame_ms": 115.857
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.ours.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.681,
+    "display_ms_per_frame": 0.834,
+    "frames": 150,
+    "pass_totals_ms": [
+     977.27
+    ],
+    "ms_per_frame": 6.515,
+    "fps": 153.49,
+    "median_frame_ms": 4.762,
+    "max_frame_ms": 114.456
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.ours.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.639,
+    "display_ms_per_frame": 0.837,
+    "frames": 150,
+    "pass_totals_ms": [
+     971.47
+    ],
+    "ms_per_frame": 6.476,
+    "fps": 154.41,
+    "median_frame_ms": 4.731,
+    "max_frame_ms": 114.349
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.ours.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.626,
+    "display_ms_per_frame": 0.832,
+    "frames": 150,
+    "pass_totals_ms": [
+     968.7
+    ],
+    "ms_per_frame": 6.458,
+    "fps": 154.85,
+    "median_frame_ms": 4.72,
+    "max_frame_ms": 113.849
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.ours.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.817,
+    "display_ms_per_frame": 0.856,
+    "frames": 150,
+    "pass_totals_ms": [
+     1000.88
+    ],
+    "ms_per_frame": 6.673,
+    "fps": 149.87,
+    "median_frame_ms": 4.887,
+    "max_frame_ms": 115.475
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.ours.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.866,
+    "display_ms_per_frame": 0.935,
+    "frames": 150,
+    "pass_totals_ms": [
+     1020.13
+    ],
+    "ms_per_frame": 6.801,
+    "fps": 147.04,
+    "median_frame_ms": 5.013,
+    "max_frame_ms": 114.757
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.ours.hevc.hevc",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.756,
+    "display_ms_per_frame": 0.844,
+    "frames": 150,
+    "pass_totals_ms": [
+     989.93
+    ],
+    "ms_per_frame": 6.6,
+    "fps": 151.53,
+    "median_frame_ms": 4.877,
+    "max_frame_ms": 114.251
+   }
+  ],
+  "dec|hevc|crowd1080.3000k.ours.hevc.hevc|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1698.316,
+    "encode_ms": 4.65,
+    "startup_ms": 116.762911,
+    "exec_ms": 1847.053995,
+    "ms": 1963.816906
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1698.488,
+    "encode_ms": 2.053,
+    "startup_ms": 116.081354,
+    "exec_ms": 1847.475449,
+    "ms": 1963.556803
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1700.759,
+    "encode_ms": 3.833,
+    "startup_ms": 116.01721099999999,
+    "exec_ms": 1850.043278,
+    "ms": 1966.0604890000002
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1703.852,
+    "encode_ms": 2.31,
+    "startup_ms": 116.541185,
+    "exec_ms": 1853.248506,
+    "ms": 1969.789691
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1742.506,
+    "encode_ms": 2.083,
+    "startup_ms": 118.793319,
+    "exec_ms": 1893.5526340000001,
+    "ms": 2012.345953
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1767.777,
+    "encode_ms": 2.794,
+    "startup_ms": 119.07170099999999,
+    "exec_ms": 1916.9333510000001,
+    "ms": 2036.0050520000002
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1708.319,
+    "encode_ms": 3.044,
+    "startup_ms": 117.401105,
+    "exec_ms": 1861.8632360000001,
+    "ms": 1979.264341
+   }
+  ],
+  "dec|vp9|crowd1080.3000k.vpxenc.vp9.ivf|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "vp9",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.vpxenc.vp9.ivf",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.016,
+    "display_ms_per_frame": 0.782,
+    "frames": 150,
+    "pass_totals_ms": [
+     869.75
+    ],
+    "ms_per_frame": 5.798,
+    "fps": 172.46,
+    "median_frame_ms": 3.942,
+    "max_frame_ms": 109.25
+   },
+   {
+    "mode": "decode",
+    "codec": "vp9",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.vpxenc.vp9.ivf",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 4.986,
+    "display_ms_per_frame": 0.772,
+    "frames": 150,
+    "pass_totals_ms": [
+     863.68
+    ],
+    "ms_per_frame": 5.758,
+    "fps": 173.68,
+    "median_frame_ms": 3.935,
+    "max_frame_ms": 107.987
+   },
+   {
+    "mode": "decode",
+    "codec": "vp9",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.vpxenc.vp9.ivf",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 4.998,
+    "display_ms_per_frame": 0.78,
+    "frames": 150,
+    "pass_totals_ms": [
+     866.77
+    ],
+    "ms_per_frame": 5.778,
+    "fps": 173.06,
+    "median_frame_ms": 3.936,
+    "max_frame_ms": 109.284
+   },
+   {
+    "mode": "decode",
+    "codec": "vp9",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.vpxenc.vp9.ivf",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 4.985,
+    "display_ms_per_frame": 0.782,
+    "frames": 150,
+    "pass_totals_ms": [
+     865.06
+    ],
+    "ms_per_frame": 5.767,
+    "fps": 173.4,
+    "median_frame_ms": 3.92,
+    "max_frame_ms": 108.116
+   },
+   {
+    "mode": "decode",
+    "codec": "vp9",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.vpxenc.vp9.ivf",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.081,
+    "display_ms_per_frame": 0.78,
+    "frames": 150,
+    "pass_totals_ms": [
+     879.12
+    ],
+    "ms_per_frame": 5.861,
+    "fps": 170.62,
+    "median_frame_ms": 4.007,
+    "max_frame_ms": 109.98
+   },
+   {
+    "mode": "decode",
+    "codec": "vp9",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.vpxenc.vp9.ivf",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 5.12,
+    "display_ms_per_frame": 0.783,
+    "frames": 150,
+    "pass_totals_ms": [
+     885.39
+    ],
+    "ms_per_frame": 5.903,
+    "fps": 169.42,
+    "median_frame_ms": 4.032,
+    "max_frame_ms": 110.988
+   },
+   {
+    "mode": "decode",
+    "codec": "vp9",
+    "stream": "/home/ubuntu/decode-speed/streams/all/crowd1080.3000k.vpxenc.vp9.ivf",
+    "wasm_sha256": "d53f39d5bf47fc8eae88466d76ed53777f75fe094ec8ea75238771a0a1b4c54b",
+    "decode_ms_per_frame": 4.988,
+    "display_ms_per_frame": 0.792,
+    "frames": 150,
+    "pass_totals_ms": [
+     867
+    ],
+    "ms_per_frame": 5.78,
+    "fps": 173.01,
+    "median_frame_ms": 3.903,
+    "max_frame_ms": 108.785
+   }
+  ],
+  "dec|vp9|crowd1080.3000k.vpxenc.vp9.ivf|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1989.092,
+    "encode_ms": 2.693,
+    "startup_ms": 116.057717,
+    "exec_ms": 2174.7423329999997,
+    "ms": 2290.80005
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1984.208,
+    "encode_ms": 5.563,
+    "startup_ms": 115.34031,
+    "exec_ms": 2173.857177,
+    "ms": 2289.197487
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 1992.983,
+    "encode_ms": 6.908,
+    "startup_ms": 116.444134,
+    "exec_ms": 2181.046017,
+    "ms": 2297.490151
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 2009.543,
+    "encode_ms": 6.76,
+    "startup_ms": 115.97936100000001,
+    "exec_ms": 2193.293886,
+    "ms": 2309.273247
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 2045.636,
+    "encode_ms": 1.376,
+    "startup_ms": 117.90741399999999,
+    "exec_ms": 2229.701065,
+    "ms": 2347.608479
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 2040.42,
+    "encode_ms": 6.033,
+    "startup_ms": 119.262262,
+    "exec_ms": 2227.387952,
+    "ms": 2346.6502140000002
+   },
+   {
+    "rc": 0,
+    "frames": 150,
+    "outBytes": 0,
+    "decode_ms": 2005.742,
+    "encode_ms": 5.354,
+    "startup_ms": 117.651746,
+    "exec_ms": 2192.5596109999997,
+    "ms": 2310.2113569999997
+   }
+  ]
+ },
+ "load_end": [
+  1.64599609375,
+  1.09619140625,
+  0.5341796875
+ ],
+ "ffmpeg_core_build": "FFmpeg 5.1.4 under emscripten, --disable-asm, -O3 -msimd128 (compiler-generated SIMD128; FFmpeg's hand-written SIMD is disabled), one thread",
+ "timing": "decode: ours the BrowserDecoder.decode calls (decode_ms_per_frame), ffmpeg.wasm the sum of its decode_video calls (-benchmark_all, decode_ms); neither includes module start-up, probing, demuxing or command parsing. startup_ms and ms (start-up plus the whole exec, with -benchmark_all's logging) recorded beside. encode: unchanged measure (ffmpeg.wasm whole run, ms)."
+}

@@ -1103,8 +1103,8 @@ def decoder_data() -> dict:
 
 # --- the browser build against ffmpeg.wasm -------------------------------------------------------
 
-WASM_YARDSTICK = RESULTS / "wasm-yardstick-2026-11-19" / "wasm.json"
-WASM_YARDSTICK_BUILD = "c9cff89f"
+WASM_YARDSTICK = RESULTS / "wasm-yardstick-2026-11-23" / "wasm.json"
+WASM_YARDSTICK_BUILD = "1da4349e"
 OURS_WASM, FFMPEG_WASM = "ours-wasm", "ffmpeg.wasm"
 #: Each encode run's chart family, whose (native) point gives its quality.
 WASM_ENCODE_FAMILIES = {
@@ -1123,10 +1123,10 @@ WASM_DECODE_STREAMS = {
 }
 
 
-def best_ms(runs: list[dict], ours: bool, key: str) -> float:
-    """Best round in ms per frame: ours report it, ffmpeg.wasm reports its whole run
-    (start-up included) and the frame count."""
-    return min(r[key] if ours else r["ms"] / r["frames"] for r in runs)
+def best_ms(runs: list[dict], ours: bool, key: str, ffmpeg_key: str = "ms") -> float:
+    """Best round in ms per frame: ours report it, ffmpeg.wasm reports a total (`ms`: its
+    whole run, start-up included; `decode_ms`: its decode calls alone) and the frame count."""
+    return min(r[key] if ours else r[ffmpeg_key] / r["frames"] for r in runs)
 
 
 def wasm_stream_label(name: str, codec: str) -> str:
@@ -1137,7 +1137,7 @@ def wasm_stream_label(name: str, codec: str) -> str:
 
 
 def wasm_yardstick_data(chart: dict) -> dict:
-    """Our browser module against ffmpeg.wasm (one thread, no SIMD), the same
+    """Our browser module against ffmpeg.wasm (one thread; compiler SIMD128 only), the same
     session: encode speed with the chart's quality of the same encoder and preset,
     and decode time per stream."""
     runs = json.loads(WASM_YARDSTICK.read_text())["res"]
@@ -1157,7 +1157,7 @@ def wasm_yardstick_data(chart: dict) -> dict:
         parts = key.split("|")
         if parts[0] == "dec":
             _, codec, name, who = parts
-            ms = best_ms(rounds, who == OURS_WASM, "decode_ms_per_frame")
+            ms = best_ms(rounds, who == OURS_WASM, "decode_ms_per_frame", "decode_ms")
             by_stream.setdefault((codec, wasm_stream_label(name, codec)), {})[who] = ms
     for (codec, label), ms in sorted(by_stream.items(),
                                      key=lambda kv: (CODEC_ORDER.index(kv[0][0]), kv[0][1])):
