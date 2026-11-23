@@ -1462,6 +1462,26 @@ tests.
     the share of points over 1 and 1.15 buffers (own rate and target), the 95th-percentile
     peak, the first key frame in buffers (median, 90th percentile) and the worst 1 s
     window over the target, each with a 95 % bootstrap interval over clips.
+- **Exactly what a chart point is (validated 2026-11-23,
+  `docs/results/metric-validation-2026-11-23.md`):**
+  - **VMAF:** model `vmaf_v1.0.16_3d0h` (Netflix/vmaf v3.2.1's model file), on every frame, at the clip's own 8-bit
+    size, with no rescale, mean over frames. VMAFx CUDA scores it on the PC and libvmaf 3.2.1 on rented boxes; a
+    stored point does not say which.
+  - **PSNR:** per plane per frame, capped at 60 dB, frame-averaged, then 6:1:1. Our PC points take it from the
+    encoder's `--sse-log` on its reconstruction. Box points and every reference encoder compute it in numpy from
+    the first standard decoder's output; our box streams must decode to the reconstruction's digests.
+  - **Agreement on 143 stored points** (VC-1K, main and fresh-independent charts, 240p-720p, 12 families):
+    - VMAFx vs libvmaf: 0 difference per frame at 6 decimals, and BD-VMAF identical on 9 pairs.
+    - MS-SSIM: within 2.1e-5 per frame.
+    - Encoder `--sse-log` PSNR vs libvmaf's `psnr` feature: within 5e-7 dB per plane per frame (65 reproduced
+      streams).
+    - The stored chart values are reproduced exactly.
+  - Re-check each release with `python3 -m nceval.metricval` (sample, then score on both backends, then compare).
+- **Reference decode of encoded clips is not pinned:** `ClipFrames` runs the first `ffmpeg` on `PATH`. The PC's
+  conda ffmpeg 7.1.1 and the boxes' 8.0.1 decode 3 of 38 sampled clips (VC-1K phone clips) to different frames,
+  moving a point's VMAF by up to 30.7 and a pair's BD-VMAF by up to 3.6 points. The stored VC-1K points match
+  8.0.1. Until the decoder is pinned, score encoded clips with `/usr/bin/ffmpeg` (8.0.1) first on `PATH`. Raw
+  clips (the main chart) are unaffected.
 - **CPU:** single-core instruction change (%), geometric mean over
   `tune.COST_CLIPS`, weighted equally, Jetson and host, when both are measured (owner, 2026-11-21); at
   matched rate when comparing encoders.
