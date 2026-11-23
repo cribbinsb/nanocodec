@@ -236,7 +236,7 @@ def main() -> int:
     a = ap.parse_args()
     jobs = {j["id"]: j for j in json.loads(a.jobs.read_text())}
     encodes = [r for r in map(json.loads, a.encodes.read_text().splitlines())
-               if "stream" in r and "canary" not in r]
+               if "stream" in r and "canary" not in r and "reference" not in r]
     rng = random.Random("cross-sample")
     cross = {r["id"]: r["family"].startswith(OURS_PREFIX) or rng.random() < a.cross_sample
              for r in encodes}

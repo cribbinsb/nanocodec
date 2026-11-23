@@ -161,7 +161,7 @@ def score_box(run: Path, series: str, index: int, a) -> None:
     and their streams; score.py with many workers; the scores back."""
     base = run / "series" / series
     encodes = [r for r in map(json.loads, (base / "encodes.jsonl").read_text().splitlines())
-               if "stream" in r and "canary" not in r]
+               if "stream" in r and "canary" not in r and "reference" not in r]
     done = scored(base)
     encodes = [r for r in encodes if needs_score(r, done, a.rescore)]
     clips = sorted({r["id"].split("|")[1] for r in encodes})
@@ -253,7 +253,7 @@ def prune(run: Path, series: str) -> tuple[int, int]:
     encodes = {}
     for line in (base / "encodes.jsonl").read_text().splitlines():
         r = json.loads(line) if line.strip() else {}
-        if "stream" in r and "canary" not in r:
+        if "stream" in r and "canary" not in r and "reference" not in r:
             encodes[r["id"]] = r
     good = score_hashes(base)
     files = size = 0
