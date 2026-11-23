@@ -1232,14 +1232,16 @@ def merge_timing(stored_path: Path, records: list[Path], rescale: bool, build: s
     """
     loaded = combined_records([json.loads(path.read_text()) for path in records])
     settings = {k: loaded[0][k] for k in ("rate_mode", "frames")}
-    settings["clips"] = {c: v["kbps"] for c, v in loaded[0]["clips"].items()}
+    # every record's entries (a point timed on part of the plan, e.g. a failed pair, adds
+    # what it has)
+    settings["clips"] = {c: v["kbps"] for r in loaded for c, v in r["clips"].items()}
     stored = json.loads(stored_path.read_text()) if stored_path.is_file() else {}
     if any(stored.get(k) != v for k, v in settings.items()):
         # another rate mode or clips (a record from before 2026-11-23 timed fixed QP):
         # a new record, its anchor time this session's (the median over the records)
         stored = {**settings, "anchor": ANCHOR, "platform": loaded[0].get("platform"), "points": {
             ANCHOR: {"ms_per_frame": {c: statistics.median(
-                r["clips"][c]["ms_per_frame"]["anchor"] for r in loaded)
+                r["clips"][c]["ms_per_frame"]["anchor"] for r in loaded if c in r["clips"])
                 for c in settings["clips"]}, "build": build}}}
     reference = stored["points"][ANCHOR]["ms_per_frame"]
     for record in loaded:
