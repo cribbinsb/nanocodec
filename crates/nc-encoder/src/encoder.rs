@@ -951,7 +951,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         let bounds = controller.in_frame_bounds();
         let step = self.quantizer_steps[quantizer as usize];
-        control.at_risk(key, (bounds.predicted, bounds.room), step)
+        control.steers_watched(key, (bounds.predicted, bounds.room), step)
     }
 
     /// The coded quantizer and [`FramePlan::lambda_scale`] of a planned
@@ -2523,19 +2523,29 @@ impl<B: CodecBackend> Encoder<B> {
         else {
             return;
         };
-        let Some(start) = self.backend.coded_bits() else {
+        let key = plan.frame_type == FrameType::Key;
+        let step = self.quantizer_steps[plan.quantizer as usize];
+        let watched = self
+            .in_frame
+            .as_ref()
+            .is_some_and(|control| control.watches(key, (bounds.predicted, bounds.room), step));
+        let start = watched.then(|| self.backend.coded_bits()).flatten();
+        let Some(start) = start else {
+            if let Some(control) = self.in_frame.as_mut() {
+                control.skip_frame();
+            }
             return;
         };
         let (columns, rows) = watch_grid(self.layer.coded_width, self.layer.coded_height, sb_log2);
         let units = columns * rows;
         let frame = FrameStart {
-            key: plan.frame_type == FrameType::Key,
+            key,
             steerable: plan.block_qp,
             units,
             predicted: bounds.predicted,
             room: bounds.room,
             recodable: bounds.recodable && may_stop && B::RECODE && !self.recode_identity,
-            step: self.quantizer_steps[plan.quantizer as usize],
+            step,
             start,
         };
         if let Some(control) = self.in_frame.as_mut() {
@@ -2547,7 +2557,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// reads the bits so far and says what follows (a wind-back only where
     /// the superblock is `undoable`).
     fn end_in_frame_superblock(&mut self, unit: usize, undoable: bool) -> Verdict {
-        let Some(control) = self.in_frame.as_mut() else {
+        let Some(control) = self.in_frame.as_mut().filter(|c| c.watching()) else {
             return Verdict::Continue;
         };
         match self.backend.coded_bits() {

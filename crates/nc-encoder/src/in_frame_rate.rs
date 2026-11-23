@@ -58,11 +58,14 @@ use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
 const CELL_LOG2: u8 = 3;
 
 /// Share of the aim a frame's larger prediction (rate control's, or the
-/// last frame of its kind's) must reach for the frame to be steered at all:
-/// a steered AV1 frame codes a `delta_q` symbol in every superblock, and
-/// with every frame steered the screens' clips that never re-code lost
-/// +0.3..+0.8 % J (`nceval.quick` probe, bodycam and lowlight, 2026-11-23).
-const STEER_ARMING: f64 = 0.5;
+/// last frame of its kind's) must reach for the frame to be watched (and
+/// steered) at all. Far below it the watch is skipped: its per-superblock
+/// reading of the coder cost HEVC fast 1.6 % of its instructions in
+/// pricing alone (callgrind, 2026-11-23), and a steered AV1 frame codes a
+/// `delta_q` symbol in every superblock (with every frame steered the
+/// screens' clips that never re-code lost +0.3..+0.8 % J, `nceval.quick`
+/// probe, bodycam and lowlight, 2026-11-23).
+const WATCH_ARMING: f64 = 0.5;
 
 /// Share of the wind-back threshold the projection must reach before the
 /// engine opens a node trial around each superblock: a trial on every
@@ -138,6 +141,10 @@ struct Settings {
     history: f64,
     /// Whether key frames are watched too (`rate.in_frame_keys`).
     keys: bool,
+    /// Share of the room the projection aims under (`rate.in_frame_aim`).
+    aim: f64,
+    /// Bits-versus-step slope of the predictions (`rate.in_frame_exponent`).
+    exponent: f64,
 }
 
 /// The last coded frame of a kind: what the next one's prediction reads.
@@ -246,6 +253,8 @@ impl InFrameRate {
                 early,
                 history: f64::from(params.in_frame_history),
                 keys: params.in_frame_keys >= 0.5,
+                aim: f64::from(params.in_frame_aim),
+                exponent: f64::from(params.in_frame_exponent),
             },
             past: [Past::default(), Past::default()],
             weights: Vec::new(),
@@ -272,15 +281,31 @@ impl InFrameRate {
     }
 
     /// Whether a frame (`key` or inter) with rate control's `predicted` bits
-    /// and `room`, planned at `step`, is to be steered: its larger
-    /// prediction ([`past_size`]) comes within [`STEER_ARMING`] of the aim.
-    pub(crate) fn at_risk(&self, key: bool, (predicted, room): (f64, f64), step: f64) -> bool {
-        let Some(steer) = self.settings.steer.filter(|_| self.steers_frame(key)) else {
+    /// and `room`, planned at `step`, is watched: its larger prediction
+    /// ([`past_size`]) comes within [`WATCH_ARMING`] of the aim.
+    pub(crate) fn watches(&self, key: bool, (predicted, room): (f64, f64), step: f64) -> bool {
+        if key && !self.settings.keys || !room.is_finite() {
             return false;
-        };
+        }
         let past = &self.past[usize::from(key)];
-        let from_past = past_size(past, &self.weights, step, steer.exponent).unwrap_or(0.);
-        room.is_finite() && predicted.max(from_past) > STEER_ARMING * steer.aim * room
+        let from_past = past_size(past, &self.weights, step, self.settings.exponent).unwrap_or(0.);
+        predicted.max(from_past) > WATCH_ARMING * self.settings.aim * room
+    }
+
+    /// Whether a frame [`Self::watches`] is also steered (its blocks then
+    /// carry block-QP syntax, `FramePlan::block_qp`).
+    pub(crate) fn steers_watched(&self, key: bool, bounds: (f64, f64), step: f64) -> bool {
+        self.steers_frame(key) && self.watches(key, bounds, step)
+    }
+
+    /// The frame about to be coded is not watched ([`Self::watches`]).
+    pub(crate) fn skip_frame(&mut self) {
+        self.coding = None;
+    }
+
+    /// Whether a coding is being watched.
+    pub(crate) fn watching(&self) -> bool {
+        self.coding.is_some()
     }
 
     /// Whether the next superblock of the coding under way may be wound

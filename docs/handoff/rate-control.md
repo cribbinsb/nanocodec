@@ -70,7 +70,15 @@ AV1 medium +1.47 %, H.264 medium +2.79 %, HEVC fast +3.23 % instructions. Of it,
 rows), H.264's per-macroblock watch 55 M (now a row at a time), HEVC's item pricing about 90 M
 (`estimated_item_bits` and the `BitEstimator` residual walk; not cut), AV1's `coded_bits`
 23 M. These account for about 112 of the 118 M added in AV1, 155 of 160 M in H.264 and 184 of
-187 M in HEVC: the added CPU is the watch, not changed coding.
+187 M in HEVC: the added CPU is the watch, not changed coding. After the one-pass weights and
+row watch for macroblocks (9325b9617): AV1 +0.76 %, H.264 +0.42 %, HEVC +2.25 %. After watching
+only frames predicted within half the aim of their room (0c4147be0): AV1 +0.43 %, H.264 +0.39 %,
+HEVC +0.65 %. What is left of the watch itself is `superblock_weights` (59 M in AV1 and HEVC, 41 M
+in H.264 over the 150 frames: computed for every frame, as the watch decision reads it), HEVC's
+item pricing on watched frames (about 28 M) and AV1's `coded_bits` (7 M); the other per-function
+changes are the steered streams' own coding. Not done: keeping the RD decision's estimated CU
+bits in HEVC's recorded items (pricing becomes a sum), and computing the weights only for frames
+whose rate-control prediction alone comes near the room.
 
 **Prior work.** Row steering at the re-code room was rejected on 2026-11-14
 (docs/analysis/within-frame-rate-control-2026-11-14.md section 4.2).
