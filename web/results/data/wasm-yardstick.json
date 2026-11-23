@@ -11,7 +11,6 @@
   "reference_only": null,
   "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for our browser module (relaxed SIMD); built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), node v22.21.1, both modules in the same 7 interleaved rounds (tools/web/ffmpeg_wasm_yardstick.py); the codec calls alone on both sides (ours the decode() and encode() calls, ffmpeg.wasm its decode_video and encode_video calls by -benchmark_all), no module start-up, probing, demuxing or command parsing; encode at the same rate limits on both sides (600 kbps target, 1200 kbps peak, 600 kbit buffer). References: ffmpeg.wasm (@ffmpeg/core 0.12.10: FFmpeg 5.1.4 and x264 under emscripten, one thread, --disable-asm with -O3 -msimd128: compiler-generated SIMD128 only, FFmpeg's and x264's hand-written SIMD off)."
  },
- "quality_view": "fresh-psnr",
  "encode_settings": {
   "fps": 30,
   "frames": 150,
@@ -29,8 +28,7 @@
    "module": "ours-wasm",
    "ms": 7.15,
    "fps": 139.8,
-   "achieved_kbps": 587,
-   "j": -20.75
+   "achieved_kbps": 587
   },
   {
    "name": "hevc-fast",
@@ -39,8 +37,7 @@
    "module": "ours-wasm",
    "ms": 9.33,
    "fps": 107.1,
-   "achieved_kbps": 586,
-   "j": -40.94
+   "achieved_kbps": 586
   },
   {
    "name": "av1-fast",
@@ -49,8 +46,7 @@
    "module": "ours-wasm",
    "ms": 9.53,
    "fps": 104.9,
-   "achieved_kbps": 591,
-   "j": -41.08
+   "achieved_kbps": 591
   },
   {
    "name": "h264",
@@ -59,8 +55,7 @@
    "module": "ours-wasm",
    "ms": 9.61,
    "fps": 104.1,
-   "achieved_kbps": 586,
-   "j": -25.66
+   "achieved_kbps": 586
   },
   {
    "name": "x264 ultrafast",
@@ -69,8 +64,7 @@
    "module": "ffmpeg.wasm",
    "ms": 11.8,
    "fps": 84.7,
-   "achieved_kbps": 558,
-   "j": 39.56
+   "achieved_kbps": 558
   },
   {
    "name": "vp9",
@@ -79,8 +73,7 @@
    "module": "ours-wasm",
    "ms": 14.07,
    "fps": 71.1,
-   "achieved_kbps": 590,
-   "j": -43.18
+   "achieved_kbps": 590
   },
   {
    "name": "x264 veryfast",
@@ -89,8 +82,7 @@
    "module": "ffmpeg.wasm",
    "ms": 29.96,
    "fps": 33.4,
-   "achieved_kbps": 527,
-   "j": 8.72
+   "achieved_kbps": 527
   }
  ],
  "decode": [

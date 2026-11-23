@@ -9,7 +9,7 @@
    "development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase"
   ],
   "reference_only": null,
-  "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session, ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; each with one thread."
+  "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c); each in process with one thread."
  },
  "not_measured": "not measured in process",
  "measured_by_platform": {
@@ -19,7 +19,7 @@
     "development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase"
    ],
    "reference_only": null,
-   "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session, ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; each with one thread."
+   "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c); each in process with one thread."
   },
   "jetson": {
    "caption": "Our decoders and the references: not measured in process."
@@ -32,8 +32,8 @@
    "reference": "FFmpeg",
    "second_reference": null,
    "x86": {
-    "ours_ms": 2.27,
-    "ref_ms": 2.0,
+    "ours_ms": 2.26,
+    "ref_ms": 1.99,
     "ratio": 1.13,
     "second_ms": null,
     "second_ratio": null
@@ -47,7 +47,7 @@
    "second_reference": null,
    "x86": {
     "ours_ms": 2.12,
-    "ref_ms": 1.97,
+    "ref_ms": 1.96,
     "ratio": 1.08,
     "second_ms": null,
     "second_ratio": null
@@ -75,8 +75,8 @@
    "second_reference": null,
    "x86": {
     "ours_ms": 2.52,
-    "ref_ms": 2.18,
-    "ratio": 1.16,
+    "ref_ms": 2.19,
+    "ratio": 1.15,
     "second_ms": null,
     "second_ratio": null
    },
@@ -88,8 +88,8 @@
    "reference": "FFmpeg",
    "second_reference": null,
    "x86": {
-    "ours_ms": 1.57,
-    "ref_ms": 1.97,
+    "ours_ms": 1.56,
+    "ref_ms": 1.95,
     "ratio": 0.8,
     "second_ms": null,
     "second_ratio": null
@@ -102,8 +102,8 @@
    "reference": "FFmpeg",
    "second_reference": null,
    "x86": {
-    "ours_ms": 3.27,
-    "ref_ms": 4.81,
+    "ours_ms": 3.26,
+    "ref_ms": 4.79,
     "ratio": 0.68,
     "second_ms": null,
     "second_ratio": null
@@ -130,9 +130,9 @@
    "reference": "FFmpeg",
    "second_reference": null,
    "x86": {
-    "ours_ms": 6.86,
-    "ref_ms": 7.87,
-    "ratio": 0.87,
+    "ours_ms": 6.71,
+    "ref_ms": 7.85,
+    "ratio": 0.85,
     "second_ms": null,
     "second_ratio": null
    },
@@ -144,9 +144,9 @@
    "reference": "FFmpeg",
    "second_reference": null,
    "x86": {
-    "ours_ms": 3.99,
-    "ref_ms": 4.33,
-    "ratio": 0.92,
+    "ours_ms": 3.97,
+    "ref_ms": 4.25,
+    "ratio": 0.93,
     "second_ms": null,
     "second_ratio": null
    },
@@ -158,7 +158,7 @@
    "reference": "FFmpeg",
    "second_reference": null,
    "x86": {
-    "ours_ms": 2.9,
+    "ours_ms": 2.89,
     "ref_ms": 3.42,
     "ratio": 0.85,
     "second_ms": null,
@@ -172,9 +172,9 @@
    "reference": "FFmpeg",
    "second_reference": null,
    "x86": {
-    "ours_ms": 0.78,
+    "ours_ms": 0.77,
     "ref_ms": 0.93,
-    "ratio": 0.84,
+    "ratio": 0.83,
     "second_ms": null,
     "second_ratio": null
    },
@@ -186,8 +186,8 @@
    "reference": "FFmpeg",
    "second_reference": null,
    "x86": {
-    "ours_ms": 3.15,
-    "ref_ms": 3.54,
+    "ours_ms": 3.13,
+    "ref_ms": 3.52,
     "ratio": 0.89,
     "second_ms": null,
     "second_ratio": null
@@ -200,8 +200,8 @@
    "reference": "FFmpeg",
    "second_reference": null,
    "x86": {
-    "ours_ms": 5.27,
-    "ref_ms": 6.97,
+    "ours_ms": 5.29,
+    "ref_ms": 6.93,
     "ratio": 0.76,
     "second_ms": null,
     "second_ratio": null
@@ -211,28 +211,28 @@
   {
    "codec": "vvc",
    "stream": "ours 1080p 3M",
-   "reference": "FFmpeg",
-   "second_reference": "VVdeC",
+   "reference": "VVdeC",
+   "second_reference": "FFmpeg",
    "x86": {
-    "ours_ms": 5.06,
-    "ref_ms": 11.15,
-    "ratio": 0.45,
-    "second_ms": null,
-    "second_ratio": null
+    "ours_ms": 5.11,
+    "ref_ms": 8.82,
+    "ratio": 0.58,
+    "second_ms": 11.11,
+    "second_ratio": 0.46
    },
    "jetson": null
   },
   {
    "codec": "vvc",
    "stream": "ours 720p crowd 600k",
-   "reference": "FFmpeg",
-   "second_reference": "VVdeC",
+   "reference": "VVdeC",
+   "second_reference": "FFmpeg",
    "x86": {
-    "ours_ms": 1.27,
-    "ref_ms": 2.85,
-    "ratio": 0.45,
-    "second_ms": null,
-    "second_ratio": null
+    "ours_ms": 1.29,
+    "ref_ms": 2.23,
+    "ratio": 0.58,
+    "second_ms": 2.85,
+    "second_ratio": 0.45
    },
    "jetson": null
   },
@@ -242,9 +242,9 @@
    "reference": "dav1d (through libavcodec)",
    "second_reference": null,
    "x86": {
-    "ours_ms": 2.07,
-    "ref_ms": 1.74,
-    "ratio": 1.19,
+    "ours_ms": 2.06,
+    "ref_ms": 1.73,
+    "ratio": 1.2,
     "second_ms": null,
     "second_ratio": null
    },
@@ -256,8 +256,8 @@
    "reference": "dav1d (through libavcodec)",
    "second_reference": null,
    "x86": {
-    "ours_ms": 1.46,
-    "ref_ms": 1.09,
+    "ours_ms": 1.47,
+    "ref_ms": 1.08,
     "ratio": 1.35,
     "second_ms": null,
     "second_ratio": null
@@ -271,8 +271,8 @@
    "second_reference": null,
    "x86": {
     "ours_ms": 2.3,
-    "ref_ms": 1.62,
-    "ratio": 1.42,
+    "ref_ms": 1.6,
+    "ratio": 1.43,
     "second_ms": null,
     "second_ratio": null
    },
@@ -284,9 +284,9 @@
    "reference": "dav1d (through libavcodec)",
    "second_reference": null,
    "x86": {
-    "ours_ms": 3.86,
-    "ref_ms": 3.28,
-    "ratio": 1.18,
+    "ours_ms": 3.88,
+    "ref_ms": 3.33,
+    "ratio": 1.17,
     "second_ms": null,
     "second_ratio": null
    },
@@ -299,8 +299,8 @@
    "second_reference": null,
    "x86": {
     "ours_ms": 1.14,
-    "ref_ms": 0.96,
-    "ratio": 1.19,
+    "ref_ms": 0.97,
+    "ratio": 1.18,
     "second_ms": null,
     "second_ratio": null
    },
@@ -309,40 +309,54 @@
   {
    "codec": "vp9",
    "stream": "ours 1080p 3M",
-   "reference": "FFmpeg",
-   "second_reference": "vpxdec",
+   "reference": "libvpx (vpxdec's library)",
+   "second_reference": "FFmpeg",
    "x86": {
     "ours_ms": 2.79,
-    "ref_ms": 2.84,
-    "ratio": 0.98,
-    "second_ms": null,
-    "second_ratio": null
+    "ref_ms": 2.65,
+    "ratio": 1.05,
+    "second_ms": 2.84,
+    "second_ratio": 0.98
    },
    "jetson": null
   },
   {
    "codec": "vp9",
    "stream": "ours 720p crowd 600k",
-   "reference": "FFmpeg",
-   "second_reference": "vpxdec",
+   "reference": "libvpx (vpxdec's library)",
+   "second_reference": "FFmpeg",
    "x86": {
     "ours_ms": 0.73,
-    "ref_ms": 0.79,
-    "ratio": 0.92,
-    "second_ms": null,
-    "second_ratio": null
+    "ref_ms": 0.72,
+    "ratio": 1.02,
+    "second_ms": 0.79,
+    "second_ratio": 0.93
    },
    "jetson": null
   },
   {
    "codec": "vp9",
    "stream": "vpxenc 1080p 3M",
-   "reference": "FFmpeg",
-   "second_reference": "vpxdec",
+   "reference": "libvpx (vpxdec's library)",
+   "second_reference": "FFmpeg",
    "x86": {
     "ours_ms": 2.64,
-    "ref_ms": 2.55,
-    "ratio": 1.04,
+    "ref_ms": 2.43,
+    "ratio": 1.09,
+    "second_ms": 2.55,
+    "second_ratio": 1.03
+   },
+   "jetson": null
+  },
+  {
+   "codec": "av2",
+   "stream": "ours 1080p 3M",
+   "reference": "AVM (avmdec's library)",
+   "second_reference": null,
+   "x86": {
+    "ours_ms": 4.77,
+    "ref_ms": 10.13,
+    "ratio": 0.47,
     "second_ms": null,
     "second_ratio": null
    },
@@ -350,18 +364,16 @@
   },
   {
    "codec": "av2",
-   "stream": "ours 1080p 3M",
-   "reference": "avmdec",
-   "second_reference": null,
-   "x86": null,
-   "jetson": null
-  },
-  {
-   "codec": "av2",
    "stream": "ours 720p crowd 600k",
-   "reference": "avmdec",
+   "reference": "AVM (avmdec's library)",
    "second_reference": null,
-   "x86": null,
+   "x86": {
+    "ours_ms": 1.52,
+    "ref_ms": 3.54,
+    "ratio": 0.43,
+    "second_ms": null,
+    "second_ratio": null
+   },
    "jetson": null
   }
  ]
