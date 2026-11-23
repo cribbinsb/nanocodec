@@ -1,6 +1,7 @@
 {
  "source": [
   "docs/results/decoder-speed-2026-11-23/x86.json",
+  "docs/results/decoder-speed-2026-11-23/jetson.json",
   "docs/results/decoder-speed-2026-11-23/README.md"
  ],
  "measured": {
@@ -9,7 +10,7 @@
    "development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase"
   ],
   "reference_only": null,
-  "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c); each in process with one thread."
+  "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). Jetson Orin Nano, one Cortex-A78AE core (core 3, clock fixed at 1.728 GHz: scaling min = max), under the board's exclusive timing lock (jetson-timed.sh, 1-minute load settled under 1.5), ours and the references one after another; in process on both sides: 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c); each in process with one thread."
  },
  "not_measured": "not measured in process",
  "measured_by_platform": {
@@ -22,7 +23,12 @@
    "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session (2026-11-23, the third of the day), ours and the references one after another; in process on both sides (packets in memory, decode loop only, frames discarded; no start-up, probing, demuxing or output): 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, gcc 15.2 -O3, x86 assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: AVM v1.0.0 (avm_bench.c); each in process with one thread."
   },
   "jetson": {
-   "caption": "Our decoders and the references: not measured in process."
+   "date": "2026-11-23",
+   "builds": [
+    "development build 1da4349e, plain (crate version 0.6.0) for the board's own release build"
+   ],
+   "reference_only": null,
+   "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for the board's own release build. Jetson Orin Nano, one Cortex-A78AE core (core 3, clock fixed at 1.728 GHz: scaling min = max), under the board's exclusive timing lock (jetson-timed.sh, 1-minute load settled under 1.5), ours and the references one after another; in process on both sides: 5 interleaved rounds x 3 passes, median of 15 (tools/dev/decoder_speed.py). References: FFmpeg n8.0.1 (libavcodec, static, NEON assembly on) through tools/anchors/libavcodec_bench.c; AV1: dav1d 1.5.4 through libavcodec's libdav1d wrapper; VP9: also libvpx v1.16.0 (vpx_bench.c); VVC: VVdeC d261469 (vvdec_bench.c); AV2: no reference on the board (no AVM build); each in process with one thread."
   }
  },
  "rows": [
@@ -38,7 +44,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 7.14,
+    "ref_ms": 7.04,
+    "ratio": 1.01,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "h264",
@@ -52,7 +64,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 6.87,
+    "ref_ms": 7.13,
+    "ratio": 0.96,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "h264",
@@ -66,7 +84,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 2.03,
+    "ref_ms": 2.07,
+    "ratio": 0.98,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "h264",
@@ -80,7 +104,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 7.82,
+    "ref_ms": 7.66,
+    "ratio": 1.02,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "hevc",
@@ -94,7 +124,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 5.53,
+    "ref_ms": 6.21,
+    "ratio": 0.89,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "hevc",
@@ -108,7 +144,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 12.26,
+    "ref_ms": 13.76,
+    "ratio": 0.89,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "hevc",
@@ -122,7 +164,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 2.33,
+    "ref_ms": 2.59,
+    "ratio": 0.9,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "hevc",
@@ -136,7 +184,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 20.59,
+    "ref_ms": 23.73,
+    "ratio": 0.87,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "hevc",
@@ -150,7 +204,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 16.32,
+    "ref_ms": 17.16,
+    "ratio": 0.95,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "hevc",
@@ -164,7 +224,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 11.34,
+    "ref_ms": 13.19,
+    "ratio": 0.86,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "hevc",
@@ -178,7 +244,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 2.71,
+    "ref_ms": 3.36,
+    "ratio": 0.81,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "hevc",
@@ -192,7 +264,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 14.76,
+    "ref_ms": 15.47,
+    "ratio": 0.95,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "hevc",
@@ -206,7 +284,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 23.09,
+    "ref_ms": 25.88,
+    "ratio": 0.89,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "vvc",
@@ -220,7 +304,13 @@
     "second_ms": 11.11,
     "second_ratio": 0.46
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 18.57,
+    "ref_ms": 31.93,
+    "ratio": 0.58,
+    "second_ms": 52.96,
+    "second_ratio": 0.35
+   }
   },
   {
    "codec": "vvc",
@@ -234,7 +324,13 @@
     "second_ms": 2.85,
     "second_ratio": 0.45
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 4.1,
+    "ref_ms": 7.93,
+    "ratio": 0.52,
+    "second_ms": 11.86,
+    "second_ratio": 0.35
+   }
   },
   {
    "codec": "av1",
@@ -248,7 +344,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 10.83,
+    "ref_ms": 9.75,
+    "ratio": 1.11,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "av1",
@@ -262,7 +364,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 6.0,
+    "ref_ms": 5.21,
+    "ratio": 1.15,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "av1",
@@ -276,7 +384,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 9.16,
+    "ref_ms": 7.7,
+    "ratio": 1.19,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "av1",
@@ -290,7 +404,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 15.52,
+    "ref_ms": 14.55,
+    "ratio": 1.07,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "av1",
@@ -304,7 +424,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 4.56,
+    "ref_ms": 4.67,
+    "ratio": 0.98,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "vp9",
@@ -318,7 +444,13 @@
     "second_ms": 2.84,
     "second_ratio": 0.98
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 10.87,
+    "ref_ms": 10.6,
+    "ratio": 1.03,
+    "second_ms": 10.07,
+    "second_ratio": 1.08
+   }
   },
   {
    "codec": "vp9",
@@ -332,7 +464,13 @@
     "second_ms": 0.79,
     "second_ratio": 0.93
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 2.83,
+    "ref_ms": 2.72,
+    "ratio": 1.04,
+    "second_ms": 2.63,
+    "second_ratio": 1.08
+   }
   },
   {
    "codec": "vp9",
@@ -346,7 +484,13 @@
     "second_ms": 2.55,
     "second_ratio": 1.03
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 12.24,
+    "ref_ms": 11.68,
+    "ratio": 1.05,
+    "second_ms": 11.14,
+    "second_ratio": 1.1
+   }
   },
   {
    "codec": "av2",
@@ -360,7 +504,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 18.52,
+    "ref_ms": null,
+    "ratio": null,
+    "second_ms": null,
+    "second_ratio": null
+   }
   },
   {
    "codec": "av2",
@@ -374,7 +524,13 @@
     "second_ms": null,
     "second_ratio": null
    },
-   "jetson": null
+   "jetson": {
+    "ours_ms": 5.61,
+    "ref_ms": null,
+    "ratio": null,
+    "second_ms": null,
+    "second_ratio": null
+   }
   }
  ]
 }
