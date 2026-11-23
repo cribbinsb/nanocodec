@@ -239,6 +239,9 @@ LENS_TOOL_VERSIONS = {"HM": "19.0", "VVenC": "1.14.0"}
 #: (x264 medium --tune zerolatency,psnr once re-based, nceval.ctc.lensrows).
 LENS_DATA = "fixed-qp-lens.json"
 LENS_COLUMN = "profile"
+#: The lens columns as the Fixed QP page names them (web/results/fixed-qp.js COLUMNS).
+LENS_COLUMN_NAMES = {"constant": "Constant QP", "strict": "Strict", "profile": "Profile",
+                     "cbr_settings": "CBR settings"}
 #: The Fixed QP views' metrics, the first the default (results audit 2026-11-23,
 #: finding 5): BD-PSNR-YUV, 6:1:1 as nceval.metrics computes it (the JVET weighting),
 #: then J beside it and luma PSNR alone; the lens adds the AOM CTC's Weighted
@@ -614,6 +617,9 @@ def view_measured(view: dict, timing_builds: dict[str, str]) -> dict:
     else:
         counts = Counter([view["build_commit"].split()[0]])
         quality = [f"{build_label(next(iter(counts)))} for every preset"]
+        # the Fixed QP page's lens columns coded on another build (nceval.ctc.lensrows)
+        quality += [f"the {LENS_COLUMN_NAMES.get(c, c)} column of the Fixed QP page at "
+                    f"{build_label(b)}" for c, b in view.get("column_builds", {}).items()]
         family_labels = {}
     speed = timing_builds if "speed" not in view else {
         platform: note["build"] for platform, note in view["speed"].items() if note["build"]}
@@ -690,7 +696,7 @@ def fixed_qp_view() -> dict | None:
             "rate_mode": "qp",
             "clips": max(v["clips_scored"] for v in values.values()),
             "build_commit": lens["build_commit"], "condition": lens["condition"],
-            "column": LENS_COLUMN,
+            "column": LENS_COLUMN, "column_builds": lens.get("column_builds", {}),
             "source": [*lens["source"], *(f"docs/results/{LENS_TIMING_FILES[p]}" for p in timing)],
             "speed": speed_notes(timing), "frames": AOM_LD.frames,
             "points": len(next(iter(POINTS.values()))),

@@ -691,7 +691,9 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
      and libvpx are pinned the same way (`--min-q = --max-q`, AQ off); x264 and
      x265 at `--qp` keep their default `--ipratio`, SVT-AV1 at `--rc 0` its
      own key offset. The chart plots the `profile` column; the Fixed QP page
-     shows all four.
+     shows all four. A release older than the switch (0.6.0, 207745d7) codes
+     the column on a later build: `lens-rows --build 207745d7 --column-build
+     constant=<commit>` records it, and the captions name both builds.
    - *One clip set per view:* `nceval.fixedqp site` scores every family on the
      clips where every pair it is given has a BD-J (`common_clips`, the CBR
      charts' rule) and lists the others under `excluded`; so give it every

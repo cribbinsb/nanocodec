@@ -158,3 +158,15 @@ def test_a_rebase_missing_a_row_stops_it():
     with pytest.raises(SystemExit):
         lensrows.rebase(data, rebase_rows()[:2], "x264-medium+psnr")
     assert all(r["anchor"] == "x264-medium" for r in data["rows"])
+
+
+def test_a_column_on_another_build_is_recorded_for_the_captions():
+    data = json.loads(SITE_LENS.read_text())
+    ours = sorted({r["test"] for r in data["rows"] if r["test"].startswith("nanocodec-")})
+    lensrows.apply(data, compare_rows(lensrows.variants(data, ours)), "207745d7",
+                   {"constant": "feb16365"})
+    assert data["column_builds"] == {"constant": "feb16365"}
+    assert data["build_commit"].split()[0] == "207745d7"
+    assert "column constant at feb16365" in data["build_commit"]
+    with pytest.raises(SystemExit):
+        lensrows.apply(data, compare_rows(lensrows.variants(data, ours)), "x", {"nope": "y"})

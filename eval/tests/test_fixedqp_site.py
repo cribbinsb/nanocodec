@@ -64,3 +64,11 @@ def test_the_fixed_qp_views_open_on_psnr_yuv_with_j_beside_it():
     assert "const DEFAULT_METRIC = { cbr: 'j', qp: 'psnr' };" in explorer
     page = (site.REPO / "web/results/fixed-qp.js").read_text()
     assert page.index("psnr_yuv: 'PSNR-YUV") < page.index("j: 'J (")
+
+
+def test_a_lens_column_on_another_build_is_named_in_the_caption():
+    view = {"build_commit": "207745d7 for every nanocodec row", "speed": {},
+            "column_builds": {"constant": "feb16365"}}
+    quality = site.view_measured(view, {})["quality"]
+    assert "for every preset" in quality
+    assert "the Constant QP column of the Fixed QP page at" in quality and "feb16365" in quality

@@ -113,10 +113,14 @@ def variants(data: dict, families: list[str]) -> list[dict]:
     return list(runs.values())
 
 
-def apply(data: dict, compare_rows: list[dict], build: str) -> list[dict]:
+def apply(data: dict, compare_rows: list[dict], build: str,
+          column_builds: dict[str, str] | None = None) -> list[dict]:
     """Our rows of `data` from `compare` rows (tests `<encoder>+<label>` against the data's
     anchor); a family without a row in a column it was coded for gains one. Returns the
-    rows written. Every row of ours must be re-measured: none stays on an older build."""
+    rows written. Every row of ours must be re-measured: none stays on an older build.
+    `column_builds`: columns coded on another build than `build` (a column whose switch
+    the release lacks, e.g. `constant` before rate.constant_qp), kept as the data's
+    `column_builds` for the captions (nceval.site)."""
     anchor = data["rows"][0]["anchor"]
     measured = {row["test"]: row for row in compare_rows if row["anchor"] == anchor}
     rows = {(r["test"], r["column"]): r for r in data["rows"]}
@@ -137,7 +141,14 @@ def apply(data: dict, compare_rows: list[dict], build: str) -> list[dict]:
         row.update({"n": source["n"], "fps": round(source["fps"], FPS_DIGITS),
                     **figures(source, FIELDS | ADDED_FIELDS), **reported(source)})
         written.append(row)
-    data["build_commit"] = f"{build} for every nanocodec row; the references as measured"
+    column_builds = column_builds or {}
+    unknown = sorted(set(column_builds) - set(COLUMN_PARAMS))
+    if unknown:
+        raise SystemExit(f"lens-rows: no such column: {', '.join(unknown)}")
+    others = "".join(f"; column {c} at {b}" for c, b in sorted(column_builds.items()))
+    data["build_commit"] = (f"{build} for every nanocodec row{' but' if others else ''}"
+                            f"{others}; the references as measured")
+    data["column_builds"] = dict(sorted(column_builds.items()))
     return written
 
 
@@ -255,7 +266,9 @@ def rows_command(args: argparse.Namespace) -> None:
     elif args.build or args.anchor:
         written = rebase(data, compare_rows, args.anchor) if args.anchor else []
         if args.build:
-            measured = {(r["test"], r["column"]) for r in apply(data, compare_rows, args.build)}
+            column_builds = dict(spec.split("=", 1) for spec in args.column_build)
+            measured = {(r["test"], r["column"])
+                        for r in apply(data, compare_rows, args.build, column_builds)}
             written = [r for r in written if (r["test"], r["column"]) not in measured]
             written += [r for r in data["rows"] if (r["test"], r["column"]) in measured]
     else:
@@ -282,6 +295,8 @@ def main_lens_rows(sub) -> None:
     r.add_argument("--data", required=True)
     r.add_argument("--compare", required=True, help="nceval.ctc compare --json output")
     r.add_argument("--build", help="our build: every row of ours re-measured on it")
+    r.add_argument("--column-build", action="append", default=[], metavar="COLUMN=COMMIT",
+                   help="with --build: a column coded on another build (e.g. constant=feb16365)")
     r.add_argument("--anchor", help="re-base every row on this zero line (compare --anchor "
                    "of the same curves; e.g. x264-medium+psnr)")
     r.add_argument("--reported-only", action="store_true",
