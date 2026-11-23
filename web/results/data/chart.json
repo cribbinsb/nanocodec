@@ -9227,7 +9227,7 @@
      "chained": 0,
      "rate_invalid_points": 0,
      "fps": {
-      "jetson": null,
+      "jetson": 52.3,
       "x86": null,
       "zen3": null,
       "graviton": null
