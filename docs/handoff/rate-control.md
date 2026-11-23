@@ -1,5 +1,25 @@
 # Realtime bitrate control
 
+## Initial buffer fullness (`--buffer-initial-ms`, BP-2 task T2, 2026-11-23)
+
+`RateControlConfig::buffer_initial_ms` (CLI `--buffer-initial-ms MS`): the decoder buffer's
+fullness when the stream starts, as x264 `--vbv-init` and SVT/libvpx/libaom `--buf-initial-sz`
+set it. The controller's three buckets (peak `occupancy`, `target_occupancy`, the unclipped
+`strict_occupancy`) start at `buffer_ms` less it, so every bound that reads them (the budget's
+room, the re-code ceiling, the key reserve) sees the smaller start; the stream's first key is
+also planned within it (`key_bits_cap`), so its loan follows the key it can send. Unset, the
+buckets start empty (the decoder buffer full), exactly as before: every default stream is
+unchanged. BP-2 runs ours with `--strict-buffer --buffer-initial-ms 600` in place of
+`rate.key_cap_buffer=0.6`.
+
+Check (quick set, 6 clips x 6 codecs (medium) x 5 rungs 75-1200 kbps at 720p30 scale, 150 f,
+one key, peak = target, hold off, start-up lookahead off; replayed through a 1 s bucket drained
+at the target, BP-2 section 7): points within one buffer at F = 0.6 s were 26.7-43.3 % with the
+key cap 0.6 (before), and are 100 % with `--buffer-initial-ms 600` for every codec but H.264
+(96.7 %: `crowd_mot17_09` at 75 kbps, whose key at the top quantizer is 0.62 buffers). At
+F = 1.0 s every arm keeps 100 %. No point is over-rate by the BP-2 rule (R x duration + F x R,
++2 %); rate / target medians 0.970-0.985 in every arm.
+
 ## In-frame rate control, early re-codes and wind-back (recode-cpu, 2026-11-23)
 
 The hard buffer bound (ceiling 1.15, key cap 0.8) re-codes every frame that would pass its room;

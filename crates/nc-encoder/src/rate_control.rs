@@ -40,6 +40,16 @@ pub struct RateControlConfig {
     pub peak_bps: Option<u64>,
     /// Virtual decoder buffer duration in milliseconds.
     pub buffer_ms: u32,
+    /// The decoder buffer's fullness when the stream starts, in
+    /// milliseconds at the target rate (`--buffer-initial-ms`): the receiver
+    /// waits until this much has arrived before it decodes, so the first
+    /// frames may send this much ahead of the drain (x264 `--vbv-init`, SVT,
+    /// libvpx and libaom `--buf-initial-sz`). The encoder's buckets start
+    /// with the rest of the buffer taken, `buffer_ms` less this, and every
+    /// bound on them (the budgets, the re-code ceiling, the first key's cap)
+    /// sees it. `None`: the buffer starts full (the buckets empty), as
+    /// before this setting, which is `Some(buffer_ms)`.
+    pub buffer_initial_ms: Option<u32>,
     /// Minimum actual QP/qindex; `None` uses the codec minimum.
     pub min_quantizer: Option<u32>,
     /// Maximum actual QP/qindex; `None` uses the codec maximum.
@@ -92,6 +102,7 @@ impl RateControlConfig {
             target_bps,
             peak_bps: None,
             buffer_ms: DEFAULT_BUFFER_MS,
+            buffer_initial_ms: None,
             min_quantizer: None,
             max_quantizer: None,
             max_step: None,
@@ -439,6 +450,14 @@ impl Settings {
         if config.buffer_ms == 0 || config.buffer_ms > 60_000 {
             return Err(RateControlError("buffer duration outside1..60000ms"));
         }
+        if config
+            .buffer_initial_ms
+            .is_some_and(|ms| ms == 0 || ms > config.buffer_ms)
+        {
+            return Err(RateControlError(
+                "initial buffer fullness outside 1..buffer ms",
+            ));
+        }
         if min < lo || max > hi || min > max || step == 0 || step > hi {
             return Err(RateControlError("invalid codec quantizer bounds or step"));
         }
@@ -473,6 +492,22 @@ impl Settings {
             peak: peak as f64,
             capacity: config.target_bps as f64 * f64::from(config.buffer_ms) / 1000.,
         })
+    }
+
+    /// Bits the decoder buffer holds when the stream starts
+    /// ([`RateControlConfig::buffer_initial_ms`]), if set: what the first
+    /// frames may send ahead of the drain.
+    fn initial_fullness(&self) -> Option<f64> {
+        self.config
+            .buffer_initial_ms
+            .map(|ms| self.config.target_bps as f64 * f64::from(ms) / 1000.)
+    }
+
+    /// The share of the encoder's buckets taken when the stream starts: the
+    /// buffer less its initial fullness (0 when that is unset, a full start).
+    fn initial_occupancy(&self) -> f64 {
+        self.initial_fullness()
+            .map_or(0., |full| (self.capacity - full).max(0.))
     }
 }
 /// Same-frame preanalysis hints. No additional pixel pass is needed.
@@ -957,9 +992,9 @@ impl RateController {
             fullness: s.capacity / 2.,
             scheduled_key_debt: 0.,
             last_index: 0,
-            occupancy: 0.,
-            target_occupancy: 0.,
-            strict_occupancy: 0.,
+            occupancy: s.initial_occupancy(),
+            target_occupancy: s.initial_occupancy(),
+            strict_occupancy: s.initial_occupancy(),
             last_hint: 1.,
             last_inter_hint: None,
             last_budget: 1.,
@@ -1192,10 +1227,20 @@ impl RateController {
     /// the key-level floor may not push a key past it (`key_step_floor`).
     fn key_bits_cap(&self) -> f64 {
         let phase = f64::from(self.repay_frames()) * self.uniform_budget();
+        // The stream's first key is planned within the decoder buffer's
+        // initial fullness (`RateControlConfig::buffer_initial_ms`), all
+        // that a receiver holds before it drains anything: the loan and its
+        // repayment then follow the key it can send.
+        let initial = self
+            .settings
+            .initial_fullness()
+            .filter(|_| self.stats.frames == 0)
+            .map_or((0., 0.), |full| (1., full));
         [
             (self.key_cap_buffer(), self.settings.capacity),
             (self.first_key_cap_buffer, self.settings.capacity),
             (self.key_caps.gop, phase),
+            initial,
         ]
         .into_iter()
         .filter(|&(share, _)| share > 0.)
@@ -2945,6 +2990,46 @@ mod tests {
             crate::LayerParams::default().rate_control_ladder(1),
         )
         .unwrap()
+    }
+    /// A controller with the engine's default parameters for `config`.
+    fn controller_for(config: RateControlConfig) -> Result<RateController, RateControlError> {
+        RateController::new(
+            config,
+            RateModel::QP,
+            FrameRate { num: 30, den: 1 },
+            30,
+            32,
+            (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
+            640 * 360,
+            &RateParams::from_overrides(&crate::ParamOverrides::default()),
+            crate::LayerParams::default().rate_control_ladder(1),
+        )
+    }
+    #[test]
+    fn initial_fullness_starts_the_buckets_with_the_rest_of_the_buffer_taken() {
+        let mut config = RateControlConfig::new(500_000);
+        config.strict_buffer = true;
+        let full = controller_for(config).unwrap();
+        assert_eq!(full.strict_occupancy, 0., "unset: the buffer starts full");
+        config.buffer_initial_ms = Some(600);
+        let r = controller_for(config).unwrap();
+        let capacity = r.settings.capacity;
+        for occupancy in [r.occupancy, r.target_occupancy, r.strict_occupancy] {
+            assert!((occupancy - 0.4 * capacity).abs() < 1e-6);
+        }
+        // The first key is planned within the initial fullness, and the
+        // budget a strict buffer allows it is no more.
+        assert!(r.key_bits_cap() <= 0.6 * capacity + 1e-6);
+        assert!(r.budget(true) <= 0.6 * capacity + 1e-6);
+        assert!(full.key_bits_cap() > 0.6 * capacity);
+    }
+    #[test]
+    fn initial_fullness_must_lie_within_the_buffer() {
+        let mut config = RateControlConfig::new(500_000);
+        for (ms, valid) in [(0, false), (1, true), (1000, true), (1001, false)] {
+            config.buffer_initial_ms = Some(ms);
+            assert_eq!(controller_for(config).is_ok(), valid, "{ms} ms");
+        }
     }
     const HINT: Complexity = Complexity {
         spatial: 460_800.,

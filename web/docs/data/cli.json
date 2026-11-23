@@ -26,6 +26,7 @@
     {"flag": "--bitrate", "value": "KBPS", "help": "Real-time rate control at this target bitrate."},
     {"flag": "--peak-bitrate", "value": "KBPS", "help": "Peak drain rate (default twice the target)."},
     {"flag": "--buffer-ms", "value": "MS", "help": "Virtual decoder buffer duration (default 1000 ms)."},
+    {"flag": "--buffer-initial-ms", "value": "MS", "help": "Decoder buffer fullness when the stream starts, at most the buffer: the first frames may send this much ahead of the drain (x264 --vbv-init, --buf-initial-sz). Default: the whole buffer."},
     {"flag": "--min-qp", "value": "Q", "help": "Lowest quantiser rate control may use."},
     {"flag": "--max-qp", "value": "Q", "help": "Highest quantiser rate control may use."},
     {"flag": "--max-qp-step", "value": "N", "help": "Largest quantiser change between inter frames (default 4 QP, 20 AV1 indices)."},

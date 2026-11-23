@@ -160,6 +160,13 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "MS",
                 "Virtual decoder buffer duration (default 1000 ms).",
             ),
+            opt(
+                "--buffer-initial-ms",
+                "MS",
+                "Decoder buffer fullness when the stream starts, at most the buffer: the \
+                 first frames may send this much ahead of the drain (x264 --vbv-init, \
+                 --buf-initial-sz). Default: the whole buffer.",
+            ),
             opt("--min-qp", "Q", "Lowest quantiser rate control may use."),
             opt("--max-qp", "Q", "Highest quantiser rate control may use."),
             opt(
