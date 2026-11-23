@@ -1,439 +1,439 @@
 {
  "source": "web/results/data/history.json",
  "date": "2026-11-22",
- "commit": "245937f4b",
+ "commit": "991a6e85f",
  "basis": "BD-J vs x264 medium (28 held-out clips) and c8a fps of every shipped rung; k = -dJ / ((1 + J_rung/100) * 100 * dln CPU) on the codec's front (nceval.front_k)",
  "rungs": {
   "av1": {
    "medium": {
-    "k": 0.1258,
+    "k": 0.1264,
     "chord": [
      "av1@slow",
      "av1@fast"
     ],
     "on_front": true,
-    "j": -44.55,
-    "fps": 178.26,
-    "toward_slower": 0.094,
-    "toward_faster": 0.1715
+    "j": -44.53,
+    "fps": 179.66,
+    "toward_slower": 0.0947,
+    "toward_faster": 0.1722
    },
    "fast": {
-    "k": 0.1237,
+    "k": 0.1282,
     "chord": [
      "av1",
      "av1@faster"
     ],
     "on_front": true,
-    "j": -41.35,
-    "fps": 249.58,
-    "toward_slower": 0.1621,
-    "toward_faster": 0.0536
+    "j": -41.34,
+    "fps": 250.9,
+    "toward_slower": 0.1628,
+    "toward_faster": 0.0585
    },
    "faster": {
-    "k": 0.2057,
+    "k": 0.2007,
     "chord": [
      "av1@fast",
      "av1@veryfast"
     ],
     "on_front": true,
     "j": -40.77,
-    "fps": 300.17,
-    "toward_slower": 0.0531,
-    "toward_faster": 0.3039
+    "fps": 296.2,
+    "toward_slower": 0.058,
+    "toward_faster": 0.2757
    },
    "slow": {
-    "k": 0.0672,
+    "k": 0.0667,
     "chord": [
      "av1@slower",
      "av1"
     ],
     "on_front": true,
     "j": -47.06,
-    "fps": 110.11,
-    "toward_slower": 0.0425,
-    "toward_faster": 0.0984
+    "fps": 111.0,
+    "toward_slower": 0.0415,
+    "toward_faster": 0.0992
    },
    "slower": {
-    "k": 0.0436,
+    "k": 0.0426,
     "chord": [
      "av1@slower",
      "av1@slow"
     ],
     "on_front": true,
     "j": -48.43,
-    "fps": 59.89,
+    "fps": 59.49,
     "toward_slower": null,
-    "toward_faster": 0.0436
+    "toward_faster": 0.0426
    },
    "veryfast": {
-    "k": 0.2795,
+    "k": 0.2536,
     "chord": [
      "av1@faster",
      "av1@veryfast"
     ],
     "on_front": true,
     "j": -35.61,
-    "fps": 399.82,
-    "toward_slower": 0.2795,
+    "fps": 406.26,
+    "toward_slower": 0.2536,
     "toward_faster": null
    }
   },
   "av2": {
    "medium": {
-    "k": 0.1443,
+    "k": 0.1412,
     "chord": [
      "av2@slow",
      "av2@fast"
     ],
     "on_front": true,
-    "j": -49.04,
-    "fps": 160.13,
-    "toward_slower": 0.0491,
-    "toward_faster": 0.3714
+    "j": -48.57,
+    "fps": 157.68,
+    "toward_slower": 0.0802,
+    "toward_faster": 0.2742
    },
    "fast": {
-    "k": 0.2101,
+    "k": 0.1904,
     "chord": [
      "av2",
      "av2@faster"
     ],
     "on_front": true,
     "j": -46.66,
-    "fps": 181.59,
-    "toward_slower": 0.3548,
-    "toward_faster": 0.1619
+    "fps": 180.55,
+    "toward_slower": 0.2644,
+    "toward_faster": 0.1636
    },
    "faster": {
-    "k": 0.1525,
+    "k": 0.1542,
     "chord": [
      "av2@fast",
      "av2@faster"
     ],
     "on_front": true,
     "j": -43.4,
-    "fps": 264.9,
-    "toward_slower": 0.1525,
+    "fps": 262.34,
+    "toward_slower": 0.1542,
     "toward_faster": null
    },
    "slow": {
-    "k": 0.0401,
+    "k": 0.0458,
     "chord": [
      "av2@slower",
      "av2"
     ],
     "on_front": true,
     "j": -49.79,
-    "fps": 118.64,
-    "toward_slower": 0.0381,
-    "toward_faster": 0.0498
+    "fps": 117.32,
+    "toward_slower": 0.0385,
+    "toward_faster": 0.0822
    },
    "slower": {
-    "k": 0.0405,
+    "k": 0.0409,
     "chord": [
      "av2@slower",
      "av2@slow"
     ],
     "on_front": true,
     "j": -52.67,
-    "fps": 26.37,
+    "fps": 26.49,
     "toward_slower": null,
-    "toward_faster": 0.0405
+    "toward_faster": 0.0409
    }
   },
   "h264": {
    "medium": {
-    "k": 0.1961,
+    "k": 0.1963,
     "chord": [
      "h264@slow",
      "h264@fast"
     ],
     "on_front": true,
     "j": -27.46,
-    "fps": 202.7,
-    "toward_slower": 0.1075,
-    "toward_faster": 0.2859
+    "fps": 204.17,
+    "toward_slower": 0.1016,
+    "toward_faster": 0.3021
    },
    "fast": {
-    "k": 0.2161,
+    "k": 0.2119,
     "chord": [
      "h264",
      "h264@faster"
     ],
     "on_front": true,
-    "j": -21.46,
-    "fps": 270.71,
-    "toward_slower": 0.264,
-    "toward_faster": 0.1536
+    "j": -21.37,
+    "fps": 269.58,
+    "toward_slower": 0.2787,
+    "toward_faster": 0.138
    },
    "faster": {
-    "k": 0.1238,
+    "k": 0.1181,
     "chord": [
      "h264@fast",
      "h264@veryfast"
     ],
     "on_front": true,
-    "j": -18.78,
-    "fps": 338.05,
-    "toward_slower": 0.1485,
-    "toward_faster": 0.1071
+    "j": -18.65,
+    "fps": 346.4,
+    "toward_slower": 0.1334,
+    "toward_faster": 0.106
    },
    "slow": {
-    "k": 0.111,
+    "k": 0.1049,
     "chord": [
      "h264@slow",
      "h264"
     ],
     "on_front": true,
     "j": -29.75,
-    "fps": 151.13,
+    "fps": 149.64,
     "toward_slower": null,
-    "toward_faster": 0.111
+    "toward_faster": 0.1049
    },
    "slower": {
-    "k": 0.1107,
+    "k": 0.1046,
     "chord": [
      "h264@slow",
      "h264"
     ],
     "on_front": false,
     "j": -29.52,
-    "fps": 107.5,
+    "fps": 109.31,
     "toward_slower": null,
     "toward_faster": null
    },
    "veryfast": {
-    "k": 0.1035,
+    "k": 0.1026,
     "chord": [
      "h264@faster",
      "h264@veryfast"
     ],
     "on_front": true,
     "j": -15.9,
-    "fps": 470.66,
-    "toward_slower": 0.1035,
+    "fps": 476.46,
+    "toward_slower": 0.1026,
     "toward_faster": null
    }
   },
   "hevc": {
    "medium": {
-    "k": 0.1788,
+    "k": 0.1754,
     "chord": [
      "hevc@slow",
      "hevc@fast"
     ],
     "on_front": true,
-    "j": -47.31,
-    "fps": 176.99,
-    "toward_slower": 0.1276,
-    "toward_faster": 0.2109
+    "j": -47.35,
+    "fps": 171.31,
+    "toward_slower": 0.1291,
+    "toward_faster": 0.2001
    },
    "fast": {
-    "k": 0.2669,
+    "k": 0.2589,
     "chord": [
      "hevc",
      "hevc@faster"
     ],
     "on_front": true,
     "j": -41.34,
-    "fps": 302.87,
-    "toward_slower": 0.1894,
-    "toward_faster": 0.4606
+    "fps": 303.1,
+    "toward_slower": 0.1796,
+    "toward_faster": 0.4773
    },
    "faster": {
-    "k": 0.4192,
+    "k": 0.4343,
     "chord": [
      "hevc@fast",
      "hevc@faster"
     ],
     "on_front": true,
     "j": -35.54,
-    "fps": 375.39,
-    "toward_slower": 0.4192,
+    "fps": 372.87,
+    "toward_slower": 0.4343,
     "toward_faster": null
    },
    "slow": {
-    "k": 0.0627,
+    "k": 0.0637,
     "chord": [
      "hevc@slower",
      "hevc"
     ],
     "on_front": true,
-    "j": -49.57,
-    "fps": 126.45,
-    "toward_slower": 0.024,
-    "toward_faster": 0.1333
+    "j": -49.41,
+    "fps": 126.51,
+    "toward_slower": 0.0289,
+    "toward_faster": 0.1343
    },
    "slower": {
-    "k": 0.0615,
+    "k": 0.0643,
     "chord": [
      "hevc@veryslow",
      "hevc@slow"
     ],
     "on_front": true,
     "j": -50.31,
-    "fps": 68.54,
-    "toward_slower": 0.1016,
-    "toward_faster": 0.0243
+    "fps": 68.39,
+    "toward_slower": 0.1022,
+    "toward_faster": 0.0294
    },
    "veryslow": {
-    "k": 0.1078,
+    "k": 0.1085,
     "chord": [
      "hevc@veryslow",
      "hevc@slower"
     ],
     "on_front": true,
     "j": -53.18,
-    "fps": 38.81,
+    "fps": 38.87,
     "toward_slower": null,
-    "toward_faster": 0.1078
+    "toward_faster": 0.1085
    }
   },
   "vp9": {
    "medium": {
-    "k": 0.1268,
+    "k": 0.1222,
     "chord": [
      "vp9@slow",
      "vp9@fast"
     ],
     "on_front": true,
     "j": -43.7,
-    "fps": 150.25,
-    "toward_slower": 0.0918,
-    "toward_faster": 0.1621
+    "fps": 148.85,
+    "toward_slower": 0.0911,
+    "toward_faster": 0.1533
    },
    "fast": {
-    "k": 0.132,
+    "k": 0.1331,
     "chord": [
      "vp9",
      "vp9@faster"
     ],
     "on_front": true,
-    "j": -39.07,
-    "fps": 249.57,
-    "toward_slower": 0.1497,
-    "toward_faster": 0.1
+    "j": -39.26,
+    "fps": 248.97,
+    "toward_slower": 0.1421,
+    "toward_faster": 0.1158
    },
    "faster": {
-    "k": 0.271,
+    "k": 0.28,
     "chord": [
      "vp9@fast",
      "vp9@veryfast"
     ],
     "on_front": true,
     "j": -37.36,
-    "fps": 330.42,
-    "toward_slower": 0.0973,
-    "toward_faster": 0.5616
+    "fps": 326.16,
+    "toward_slower": 0.1123,
+    "toward_faster": 0.5395
    },
    "slow": {
-    "k": 0.0647,
+    "k": 0.0644,
     "chord": [
      "vp9@slower",
      "vp9"
     ],
     "on_front": true,
     "j": -46.35,
-    "fps": 90.0,
+    "fps": 88.8,
     "toward_slower": 0.042,
-    "toward_faster": 0.0964
+    "toward_faster": 0.0956
    },
    "slower": {
-    "k": 0.0434,
+    "k": 0.0433,
     "chord": [
      "vp9@slower",
      "vp9@slow"
     ],
     "on_front": true,
     "j": -47.97,
-    "fps": 43.89,
+    "fps": 43.25,
     "toward_slower": null,
-    "toward_faster": 0.0434
+    "toward_faster": 0.0433
    },
    "veryfast": {
-    "k": 0.5133,
+    "k": 0.493,
     "chord": [
      "vp9@faster",
      "vp9@veryfast"
     ],
     "on_front": true,
     "j": -31.46,
-    "fps": 390.75,
-    "toward_slower": 0.5133,
+    "fps": 388.38,
+    "toward_slower": 0.493,
     "toward_faster": null
    }
   },
   "vvc": {
    "medium": {
-    "k": 0.1604,
+    "k": 0.1552,
     "chord": [
      "vvc@slow",
      "vvc@fast"
     ],
     "on_front": true,
     "j": -51.51,
-    "fps": 111.12,
-    "toward_slower": 0.1208,
-    "toward_faster": 0.1877
+    "fps": 110.25,
+    "toward_slower": 0.1182,
+    "toward_faster": 0.1808
    },
    "fast": {
-    "k": 0.1739,
+    "k": 0.174,
     "chord": [
      "vvc",
      "vvc@faster"
     ],
     "on_front": true,
-    "j": -47.25,
-    "fps": 177.45,
-    "toward_slower": 0.1725,
-    "toward_faster": 0.1765
+    "j": -47.33,
+    "fps": 177.6,
+    "toward_slower": 0.1665,
+    "toward_faster": 0.1903
    },
    "faster": {
-    "k": 0.1694,
+    "k": 0.1825,
     "chord": [
      "vvc@fast",
      "vvc@faster"
     ],
     "on_front": true,
-    "j": -45.03,
-    "fps": 225.22,
-    "toward_slower": 0.1694,
+    "j": -45.1,
+    "fps": 221.86,
+    "toward_slower": 0.1825,
     "toward_faster": null
    },
    "slow": {
-    "k": 0.0888,
+    "k": 0.0896,
     "chord": [
      "vvc@slower",
      "vvc"
     ],
     "on_front": true,
     "j": -53.4,
-    "fps": 80.47,
-    "toward_slower": 0.0611,
-    "toward_faster": 0.1257
+    "fps": 79.27,
+    "toward_slower": 0.063,
+    "toward_faster": 0.1229
    },
    "slower": {
-    "k": 0.0551,
+    "k": 0.0565,
     "chord": [
      "vvc@veryslow",
      "vvc@slow"
     ],
     "on_front": true,
     "j": -54.62,
-    "fps": 52.41,
-    "toward_slower": 0.0492,
-    "toward_faster": 0.0627
+    "fps": 52.33,
+    "toward_slower": 0.0503,
+    "toward_faster": 0.0647
    },
    "veryslow": {
-    "k": 0.0506,
+    "k": 0.0517,
     "chord": [
      "vvc@veryslow",
      "vvc@slower"
     ],
     "on_front": true,
     "j": -55.87,
-    "fps": 29.94,
+    "fps": 30.26,
     "toward_slower": null,
-    "toward_faster": 0.0506
+    "toward_faster": 0.0517
    }
   }
  }
