@@ -74,9 +74,9 @@ JETSON_WORK = pathlib.Path.home() / "nanocodec-data/work"
 #: The timing clips on the Jetson, each cut to the plan's frames (chart_refresh copies them).
 JETSON_CLIP_DIR = JETSON_WORK / "chart-timing-clips"
 JETSON_TOOLS = pathlib.Path.home() / "nanocodec-data/anchors/aarch64/bin"
-#: Tools the chart's quality points take from elsewhere than JETSON_TOOLS, as on x86
-#: (aws_timing.X86_OWN_TOOLS): the openh264 harness with CBR (--bitrate), built on the board
-#: from tools/openh264-harness (the anchors' 2026-11-06 copy has none).
+#: Tools the chart's quality points take from elsewhere than JETSON_TOOLS: the openh264
+#: harness with CBR (--bitrate), built on the board from tools/openh264-harness (the
+#: anchors' 2026-11-06 copy has none; x86 and Graviton time the --opt builds' harness).
 JETSON_OWN_TOOLS = {"openh264-harness":
                     pathlib.Path.home() / "nanocodec-data/work/ratecontrol/bin/openh264-harness"}
 TIMING_CORE = 3
