@@ -229,8 +229,8 @@ its output under the GPL; we distribute only the output streams, not the program
   of 2026-11-23 at 98069a8b3 ([summary.json](results/conformance-2026-11-23/summary.json)). Not supported:
   H.264 interlace (field pictures, MBAFF), FMO/ASO and SP/SI slices (80 of the 190 H.264 streams fetched); VP9
   profiles 1 and 3; VVC 4:2:2 / 4:4:4, multilayer, palette and ACT; AV2 is checked on our own streams and 30
-  foreign test streams only. In the browser, 7 of 221 VVC 4:2:0 conformance streams (RPR and field streams
-  among them) return a different number of pictures than VTM.
+  foreign test streams only. In the browser the results match the native ones: VVC 221/221 of its 4:2:0 streams, and
+  H.264's FMO and SP/SI streams are not decoded there either.
 - **Speed gaps:** decoding in process with one thread on one Zen 5 core (2026-11-23, decode alone on both
   sides, [record](results/decoder-speed-2026-11-23/README.md)), our H.264 decoder took 1.08–1.16x FFmpeg's time
   and our AV1 decoder 1.18–1.42x dav1d's; our VP9 decoder took 0.92–1.04x FFmpeg's (vpxdec, VVdeC and the Jetson

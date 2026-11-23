@@ -43,10 +43,12 @@ be in the right place:
   - **AV2** (a draft standard): all 30 of 30 foreign test streams (12 dav2d 8-bit test vectors, 18 avmenc
     v1.0.0 streams), bit-exact against avmdec v1.0.0 and dav2d (not re-run on 2026-11-23).
 
-  In the browser (the WebAssembly module, plain and relaxed SIMD, same record), on the suites' 4:2:0
-  progressive streams: HEVC 147/147, AV1 240/240, VP9 305/305 (10- and 12-bit included), H.264 108/113 (the 5
-  failures use FMO or SP/SI slices), VVC 214/221 (7 streams, among them the RPR and field streams, return a
-  different number of pictures than VTM).
+  In the browser (the WebAssembly module, plain and relaxed SIMD), on the suites' 4:2:0 progressive streams:
+  HEVC 147/147, AV1 240/240, VP9 305/305 (10- and 12-bit included) and H.264 108/113 (same record), and VVC
+  221/221 by whole-output MD5 against VTM (d010259d0: the record's 214/221 was a runner fault on seven streams
+  whose picture size changes or whose fields are output as frames). The 5 H.264 streams not decoded use FMO or
+  SP/SI slices, which the native decoder does not support either and which are not among the required
+  streams.
 
   Browser decode time against ffmpeg.wasm 0.12.10 (the official build: FFmpeg 5.1.4 with `--disable-asm`, so
   without FFmpeg's hand-written SIMD kernels), decode alone on both sides, stream by stream, is on the
