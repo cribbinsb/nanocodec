@@ -1192,3 +1192,31 @@ git history before the removal commit; re-adding one means re-screening it.
 - `rate.refine` and `rate.refine_*` (7) (`planned_refinement.rs`, the loan in `refinement_loan.rs`, `ReuseTerm::plan_refinement`): "not ready, fails on both codecs" (persistence agent, above).
 - `rate.cadence_spatial` (`cyclic_cadence.rs`): the tuner's AV1 Default screens were worse (docs/analysis/within-frame-rate-control-2026-11-14.md §5).
 - `inframe.*` (7) (`inframe.rs`, the backends' `coded_bits`): budgets cost 0.03-0.72 dB on still scenes, start-up-only 0.6-1.5 dB in frames 0-60 (above).
+
+## Fast-end joint retune (2026-11-23)
+
+The fast rungs had been screened at k 0.6, but their front slopes are 0.10-0.26
+(`eval/configs/front_k.json`). One `nceval.tune search` was run per rung on the rung's
+effort and decision pins, each between the rung's value and medium's
+(`eval/tune_spaces/tf-<codec>-<rung>.txt`). Settings: 600 f, keys every 10 s plus
+`--second-key-share 5:150`, k = the front slope, 30-35 trials, about $0.45-0.64 a study.
+Finalists were held out with `nceval.quick`, `aws_cpu_ab --key-shares` (Zen 5, Graviton 3/4)
+and `nceval.train`.
+
+| rung | trial (callgrind) | held out (train, rented-core CPU charged) | outcome |
+|---|---|---|---|
+| HEVC fast | t21 J -4.78 % x1.113 | L3 -1.18 %; final -1.29 / -1.49 %; CPU +12 / +9 % | landed 759ed7f4c |
+| H.264 veryfast | t12 J -3.79 % x1.194 | L3 -0.97 %; final -1.30 / -1.73 %; CPU +23 / +21 % | held: ladder (see below) |
+| VP9 fast | t26 J -2.83 % x1.004 | L3 -0.60 %; final -0.29 % WORSE on worst-1 % BD +2.83 | rejected |
+| H.264 faster | t6 J -4.30 % x1.241 | L3 +0.23 % AMBIGUOUS; final -0.92 %; CPU +22 % | rejected |
+| H.264 fast | t9 J -4.29 % x1.169 | L3 -0.26 % AMBIGUOUS; final -0.99 %; CPU +16 % | rejected |
+| AV1 fast | t27 J -1.81 % x1.025 | quick: L1 -0.15 %, probe -0.43 % (quality only); CPU +0.2..+3.9 % | not queued |
+| AV1 faster | t5 J -1.15 % x1.020 | - | not taken further |
+
+- **H.264's lever is `decision.final_stage`.** Every H.264 point that gained much turned it on.
+  On veryfast, the held point has about -3.3 % quality at +23 % CPU. That makes veryfast about as
+  good as faster while still faster, so faster would drop off the front. It waits until the
+  H.264 fast end is respaced as a whole.
+- **Gains shrank between trial clips and held-out clips:** HEVC -4.8 -> -4.3 % quality, VP9
+  -2.8 -> -0.6 %, AV1 fast -1.8 -> -0.15 %.
+- **Callgrind under-priced H.264's CPU:** faster t6 counted x1.24 and measured +22-24 %.
