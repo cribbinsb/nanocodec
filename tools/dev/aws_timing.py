@@ -388,12 +388,15 @@ def remote_commands(points: list[str], repeats: int, rounds: int, versions: dict
     cleaner = base + [p for p in points if p == AVX2_VARIANT or
                       (base and p == f"{base[0]}{ISA_VARIANT_SUFFIX}")]
     cleaner = cleaner or points[:1]  # a session of references only
+    cleaner_minutes = PREPARE_MINUTES * math.ceil(len(plan["clips"]) / PIPE_CLEANER_ENTRIES)
     jobs = [RemoteJob("prepare", prepare, PREPARE_MINUTES),
             # one round of each cleaner point on every entry, after the anchors' ratio on
             # each: an every-encode plan's 50 entries took ~4 min of a 5-min limit, so the
             # limit grows with the entries (PIPE_CLEANER_ENTRIES a PREPARE_MINUTES)
-            RemoteJob("pipe-cleaner", timing("pipe-cleaner", cleaner, 1),
-                      PREPARE_MINUTES * math.ceil(len(plan["clips"]) / PIPE_CLEANER_ENTRIES))]
+            # (it prints nothing before the anchors' ratio on every entry is done, so its
+            # stall limit is its time limit: 60 entries passed 5 silent minutes, 2026-11-23)
+            RemoteJob("pipe-cleaner", timing("pipe-cleaner", cleaner, 1), cleaner_minutes,
+                      stall_minutes=cleaner_minutes)]
     if checkasm:
         jobs.append(RemoteJob("checkasm", cd + " && ".join(
             f"taskset -c {timed_cpus or system_cores} bin/nc-checkasm --bench --isa {isa} "
