@@ -184,6 +184,11 @@ planner.inter_min_log2 = 4
 av1.near_count = 3
 decision.codec_fullpel_probe = 1
 av1.chroma_skip_sad_num = 5
+# The inter-chroma skip's zero-residual veto off again (2026-11-23; on since 6896a4222,
+# adopted at k 0.6 on CPU from other encodes). nceval.train vs 6b8a0c177 at the CBR front
+# slope k 0.4074, CPU on its own encodes (key1 -2.8..-3.9 %, 1/150 -2.3..-3.3 %, 1/300
+# -2.2..-3.3 %): L3 J -0.74 % [-0.95, -0.55], final check -0.61 % [-0.75, -0.48].
+av1.chroma_skip_zero_scale = 0
 av1.pre_tx_skip_model = 1
 av1.pre_tx_skip_rd = 50
 av1.pre_tx_skip_energy = 15
