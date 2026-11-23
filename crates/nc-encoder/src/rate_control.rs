@@ -2690,32 +2690,52 @@ impl RateController {
     /// `bodycam_antare_0815`, an exact repeat after the first key coded the
     /// next frame at QP 27 instead of 30, `J_real` +2.5% H.264, +4.4% AV1).
     pub fn hold_frame(&mut self) {
+        self.held_interval(0.);
+    }
+
+    /// Account for a repeat frame (`hold.rs` "Repeat frames"): a held
+    /// frame's interval ([`Self::hold_frame`]) that also sends `bits`,
+    /// charged to every buffer and to the debt as any coded frame's are.
+    /// The models learn nothing from it: its bits measure the codec's skip
+    /// syntax, not what the content costs.
+    pub fn repeat_frame(&mut self, bits: u64) {
+        self.held_interval(bits as f64);
+        self.stats.total_bits = self.stats.total_bits.saturating_add(bits);
+        self.stats.max_frame_bits = self.stats.max_frame_bits.max(bits);
+        self.stats.actual_bps = self.stats.total_bits as f64 / self.elapsed;
+    }
+
+    /// A held frame's interval that sends `bits` (0: nothing).
+    fn held_interval(&mut self, bits: f64) {
         let budget = self.inter_budget();
         self.held_pending += budget;
-        self.fullness -= self.uniform_budget() - budget;
-        self.drain_interval();
+        self.fullness += bits - (self.uniform_budget() - budget);
+        self.drain_interval(bits);
         self.debit();
     }
 
     /// The current frame's interval passes with no bits coded.
     fn pass_interval(&mut self) {
         self.fullness -= self.uniform_budget();
-        self.drain_interval();
+        self.drain_interval(0.);
         self.debit();
     }
 
-    /// The current frame's interval drains the buffers and the key's loan
-    /// schedule (`pass_interval` without the debt credit).
-    fn drain_interval(&mut self) {
+    /// The current frame's interval, carrying `bits`, drains the buffers
+    /// and the key's loan schedule (`pass_interval` without the debt
+    /// credit).
+    fn drain_interval(&mut self, bits: f64) {
         let uniform = self.uniform_budget();
         let drain = self.channel_drain();
+        let capacity = self.settings.capacity;
         self.scheduled_key_debt =
             (self.scheduled_key_debt - (uniform - self.inter_budget())).max(0.);
         self.frames_since_key = self.frames_since_key.saturating_add(1);
-        self.occupancy = (self.occupancy - self.settings.peak / self.frame_fps).max(0.);
-        self.target_occupancy = (self.target_occupancy - drain).max(0.);
-        self.strict_occupancy = (self.strict_occupancy - drain).max(0.);
-        self.record_window(0., false);
+        self.occupancy =
+            (self.occupancy + bits - self.settings.peak / self.frame_fps).clamp(0., capacity);
+        self.target_occupancy = (self.target_occupancy + bits - drain).clamp(0., capacity);
+        self.strict_occupancy = (self.strict_occupancy + bits - drain).max(0.);
+        self.record_window(bits, false);
         self.elapsed += 1. / self.frame_fps;
         self.stats.key_loan_bits = self.scheduled_key_debt;
         self.stats.buffer_fullness = (self.occupancy / self.settings.capacity).clamp(0., 1.);

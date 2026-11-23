@@ -25,8 +25,9 @@ use crate::tx_type::{TxSetMode, TxType};
 use crate::{motion, packet};
 use nc_common::Picture;
 use nc_encoder::{
-    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FlatGate, FramePlan,
-    FrameReferences, FrameType, IntraModeSet, Mv, PredictionMode, QuantParams, ReferenceChoice,
+    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FlatGate,
+    FramePlan, FrameReferences, FrameType, IntraModeSet, Mv, PredictionMode, QuantParams,
+    ReferenceChoice, StaticSkipTest, copy_zero_vector_prediction,
 };
 use std::rc::Rc;
 
@@ -264,6 +265,9 @@ pub struct Av2Backend {
     coder: Option<BlockCoder>,
     /// The current frame's deblocking, chosen in `filter_frame`.
     deblock: DeblockParams,
+    /// The engine's loop-filter decision for this frame (`filter_effort.rs`;
+    /// AV2 reads whether an inter frame is deblocked).
+    filter_effort: FilterEffort,
     /// The current frame's CDEF, chosen in `filter_frame`.
     cdef: CdefParams,
     /// The current frame's CCSO, chosen in `filter_frame`.
@@ -1126,6 +1130,7 @@ impl CodecBackend for Av2Backend {
             key_qindex_offset: config.key_qp_offset,
             coder: None,
             deblock: DeblockParams::OFF,
+            filter_effort: FilterEffort::FULL,
             cdef: CdefParams::OFF,
             ccso: CcsoParams::OFF,
             ccso_source: CcsoSource::new(),
@@ -1311,6 +1316,28 @@ impl CodecBackend for Av2Backend {
     /// AV2 takes no static skips (the default would offer the skip vector).
     fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
         None
+    }
+
+    /// Only a repeat frame's blocks (`StaticSkipTest::repeat`): coded at
+    /// the zero vector with no residual, a skipped block.
+    fn try_static_skip(
+        &mut self,
+        block: &Block,
+        _source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+        test: StaticSkipTest,
+    ) -> bool {
+        if !test.repeat || self.random.is_some() {
+            return false;
+        }
+        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
+        self.coder().skip_next_inter();
+        true
+    }
+
+    fn set_filter_effort(&mut self, effort: FilterEffort) {
+        self.filter_effort = effort;
     }
 
     fn final_intra_screen(
@@ -1651,7 +1678,7 @@ impl CodecBackend for Av2Backend {
     /// becomes the reference); CDEF strengths are measured against `source`.
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         let delta = self.params.deblock_delta.round() as i8;
-        self.deblock = if self.params.deblock < 0.5 {
+        self.deblock = if self.params.deblock < 0.5 || (!self.key && !self.filter_effort.deblock) {
             DeblockParams::OFF
         } else if self.params.deblock_chroma < 0.5 {
             DeblockParams::from_qindex(self.qindex)

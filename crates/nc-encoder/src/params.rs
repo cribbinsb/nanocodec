@@ -1708,6 +1708,8 @@ param_group! {
             "octaves the last coded frame's step may exceed the current inter level's for a hold: a coarser last frame (a starved key) is coded so the encoder can refine it",
         refine_fullness: 0.5, [0.0, 1.0],
             "rate control: a repeat that would be held is coded as a refinement frame while the receiver's buffer is below this share of its capacity, until a refinement frame takes under a tenth of an inter budget (`hold.rs` \"Spare-budget refinement\"; 0 = off): higher spends more of a still scene's unspent budget on its quality",
+        code_skip: 0.0, [0.0, 1.0],
+            "1 codes a held frame as a repeat frame instead of sending nothing: an inter frame whose every block copies its reference (each codec's skip at the zero vector, no residual, in-loop filters off), so the decoder outputs one picture per input frame and rate control charges its bits (`hold.rs` \"Repeat frames\"; benchmark parity with encoders that code every frame); 0 sends nothing",
     }
 }
 

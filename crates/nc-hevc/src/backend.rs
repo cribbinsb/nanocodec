@@ -1783,6 +1783,7 @@ impl CodecBackend for HevcBackend {
             return false;
         }
         let accepted = test.within_noise
+            || test.repeat
             || (test.still && self.still_skip_limit_scale > 0.0 && {
                 let [luma, chroma] =
                     self.frame_quantization

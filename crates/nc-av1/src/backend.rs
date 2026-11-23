@@ -2015,6 +2015,7 @@ impl CodecBackend for Av1Backend {
             _ => self.params.still_skip_limit_scale,
         };
         let accepted = test.within_noise
+            || test.repeat
             || ((still || test.neighbour_bound_scale.is_some()) && {
                 let limits = PlaneZeroLimits {
                     luma: self.zero_limits(PlaneIndex::Y),

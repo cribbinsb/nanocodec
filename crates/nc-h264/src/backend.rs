@@ -2958,10 +2958,11 @@ impl CodecBackend for H264Backend {
         test: StaticSkipTest,
     ) -> bool {
         let pos = (block.x, block.y);
-        if test.within_noise {
-            // The engine's noise skip tested the zero vector; P_Skip codes
-            // it only where the skip vector predicted from the neighbours
-            // (H.264 §8.4.1.1) is zero.
+        if test.within_noise || test.repeat {
+            // The engine's noise skip tested the zero vector (a repeat frame
+            // copies it); P_Skip codes it only where the skip vector
+            // predicted from the neighbours (H.264 §8.4.1.1) is zero, as it
+            // is throughout a repeat frame's all-skip picture.
             let skip = self.static_skip_mv(block);
             if skip == Mv::ZERO
                 && let Some((luma, chroma)) = whole_sample_macroblock(reference, pos, skip)

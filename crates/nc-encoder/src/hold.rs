@@ -77,6 +77,23 @@
 //! [`REFINE_DONE_SHARE`] of an inter budget without the inter level getting
 //! finer (the level floor or the quality cap reached): the repeats after
 //! them are held until a frame that is not a repeat is coded.
+//!
+//! **Repeat frames** (`hold.code_skip`). Encoders that code every input
+//! frame (the reference encoders of the benchmark procedure) are compared
+//! with streams that carry one picture per input frame. With it on, a held
+//! frame is coded instead as a repeat frame: an ordinary inter frame in the
+//! structure (it takes a frame index, a layer place and a key-period place,
+//! refreshes its reference slots and rate control charges its bits), every
+//! block of which the backend codes as its skip at the zero vector on the
+//! primary reference, with no residual (H.264 `P_Skip`, HEVC/VVC skip CUs,
+//! AV1/AV2/VP9 skip blocks), at the largest leaf size, with the in-loop
+//! filters off, so its picture is a copy of the reference and it costs the
+//! codec's frame header plus a few bits a block. A frame is coded as a
+//! repeat only where its reference is the frame just before it (a flat
+//! chain, or a layered frame one frame on from its reference) and intra
+//! refresh is off; elsewhere the held frame is coded as usual, so the
+//! decoder never shows an older picture. A repeat frame is not a
+//! refinement frame: it leaves spare-budget refinement where it was.
 
 use nc_analysis::preanalysis::PreAnalysis;
 
@@ -136,6 +153,17 @@ pub(crate) struct FrameHold {
     refine_level: Option<u32>,
     /// Cheap refinement frames in a row at an unchanged level.
     refine_idle: u32,
+    /// What a held frame becomes (`hold.code_skip`).
+    held_as: HeldAs,
+}
+
+/// What a held frame becomes in the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldAs {
+    /// Nothing is sent.
+    Nothing,
+    /// A repeat frame (module doc, "Repeat frames").
+    Repeat,
 }
 
 /// What a frame is compared with: the last coded frame's pre-analysis, and
@@ -164,7 +192,18 @@ impl FrameHold {
             still_run: false,
             refine_level: None,
             refine_idle: 0,
+            held_as: if params.code_skip >= 0.5 {
+                HeldAs::Repeat
+            } else {
+                HeldAs::Nothing
+            },
         })
+    }
+
+    /// Whether a held frame is coded as a repeat frame instead of sending
+    /// nothing (module doc, "Repeat frames").
+    pub fn emits_repeats(&self) -> bool {
+        self.held_as == HeldAs::Repeat
     }
 
     /// Whether a repeat that [`Self::holds`] is coded instead as a

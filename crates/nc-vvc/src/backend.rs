@@ -15,7 +15,8 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    Mv, PartitionShape, PredictionMode, ReferenceChoice, ShapeSet, holds_second_reference,
+    Mv, PartitionShape, PredictionMode, ReferenceChoice, ShapeSet, StaticSkipTest,
+    copy_zero_vector_prediction, holds_second_reference,
 };
 
 mod alf_search;
@@ -391,6 +392,9 @@ pub struct VvcBackend {
     /// The engine's usage gate for this picture's SAO and ALF statistics
     /// (`filter.usage_*`, `nc_encoder::UsageGate`).
     filter_usage: Option<nc_encoder::UsageGate>,
+    /// The CU of a repeat frame `try_static_skip` accepted
+    /// (`StaticSkipTest::repeat`), coded next with no residual.
+    repeat_block: Option<(usize, usize)>,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     inter_intra_search: InterIntraSearch,
@@ -1087,6 +1091,7 @@ impl CodecBackend for VvcBackend {
             sao_search: SaoSearch::new(&SaoSearchParams::from_overrides(&config.params)),
             sao_outcome: nc_encoder::OutcomeTracker::default(),
             filter_usage: None,
+            repeat_block: None,
             key_intra_search: params.key_intra_search(&config.params),
             inter_intra_search: params.inter_intra_search(&config.params),
             trellis,
@@ -1336,6 +1341,24 @@ impl CodecBackend for VvcBackend {
     }
     fn last_cu_skipped(&self) -> bool {
         self.last_leaf_skipped()
+    }
+    /// Only a repeat frame's CUs (`StaticSkipTest::repeat`): coded at the
+    /// zero vector with no residual, a skip CU where a merge candidate is
+    /// zero (H.266 §7.3.11.5).
+    fn try_static_skip(
+        &mut self,
+        block: &Block,
+        _source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+        test: StaticSkipTest,
+    ) -> bool {
+        if !test.repeat {
+            return false;
+        }
+        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
+        self.repeat_block = Some((block.x, block.y));
+        true
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         let ref_idx = self.active_ref;
@@ -1628,6 +1651,7 @@ impl CodecBackend for VvcBackend {
             mts,
         );
         self.current = None;
+        self.repeat_block = None;
         // The next CU's decision starts from the previous picture.
         self.active_ref = PRIMARY_REF_IDX;
     }
@@ -2092,6 +2116,10 @@ impl VvcBackend {
                 }
                 None
             }
+            // A repeat CU copies its reference: no merge or affine search.
+            PredictionMode::Inter(mv) if self.repeat_block == Some((block.x, block.y)) => {
+                Some(Motion::Vector(Mv16::from_quarter(mv)))
+            }
             PredictionMode::Inter(mv) => Some(self.choose_motion(
                 block,
                 Mv16::from_quarter(mv),
@@ -2102,7 +2130,8 @@ impl VvcBackend {
     }
 
     /// Code transform unit `unit` of `plane` of CU `block` (`intra` or
-    /// inter): with the MTS search when `searched`, else the DCT-II.
+    /// inter): with the MTS search when `searched`, else the DCT-II; a
+    /// repeat CU's (`try_static_skip`) is its prediction alone.
     /// Returns its levels and the `mts_idx` chosen (0 unless searched).
     fn code_unit(
         &mut self,
@@ -2111,6 +2140,10 @@ impl VvcBackend {
         (unit, prediction): ((usize, usize, usize), &[u8]),
         inputs: (recon::Quant, [f32; 2]),
     ) -> (Vec<i32>, u8) {
+        if self.repeat_block == Some((block.x, block.y)) {
+            let level = self.place_prediction_only(reconstruction, plane, unit, prediction);
+            return (level, 0);
+        }
         if searched {
             let pictures = (source, reconstruction);
             self.reconstruct_luma(pictures, (block, intra), unit, prediction, inputs)
@@ -2119,6 +2152,32 @@ impl VvcBackend {
                 self.reconstruct_unit(source, reconstruction, plane, unit, prediction, inputs);
             (level, 0)
         }
+    }
+
+    /// A repeat CU's transform unit `unit` of `plane`: its prediction as
+    /// the reconstruction, no levels.
+    fn place_prediction_only(
+        &self,
+        reconstruction: &mut Picture,
+        plane: PlaneIndex,
+        (x, y, width): (usize, usize, usize),
+        prediction: &[u8],
+    ) -> Vec<i32> {
+        let height = prediction.len() / width;
+        let mut view = reconstruction
+            .plane_mut(plane)
+            .region_mut(x as isize, y as isize, width, height)
+            .expect("a transform unit lies inside the coded picture");
+        let stride = view.stride();
+        self.dsp.block_copies().copy_rect(
+            prediction,
+            width,
+            view.data_mut(),
+            stride,
+            (width, height),
+            false,
+        );
+        vec![0; prediction.len()]
     }
 
     /// [`Self::reconstruct_unit`] of luma transform unit `unit` of CU

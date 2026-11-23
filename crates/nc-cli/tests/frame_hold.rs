@@ -12,6 +12,10 @@
 //! Spare-budget refinement (`hold.refine_fullness`): a scene that stops
 //! moving is refined by coding repeats while the budget allows, then held;
 //! without it every later repeat is held at the quality the motion left.
+//!
+//! Repeat frames (`hold.code_skip`): a held frame is coded instead as a
+//! copy of the frame before it, so every input gives a unit, and each such
+//! unit reconstructs exactly the picture before it.
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -259,4 +263,104 @@ fn hevc_refines_a_still_scene_while_its_repeats_would_be_held() {
 #[test]
 fn av1_refines_a_still_scene_while_its_repeats_would_be_held() {
     check_refinement::<nc_av1::Av1Backend>(Codec::Av1);
+}
+
+/// Largest repeat frame of the test picture (a few bits a block plus the
+/// frame header).
+const MAX_REPEAT_BYTES: usize = 64;
+
+/// Every source frame given twice with `hold.code_skip`: each input codes a
+/// unit, and every unit hold would have left out reconstructs the picture
+/// before it exactly, at fixed QP and under CBR.
+fn check_repeat_frames<B: CodecBackend>(codec: Codec) {
+    for cbr in [false, true] {
+        let mut params = ParamOverrides::default();
+        params.set("hold.code_skip", 1.0);
+        let mut encoder = Encoder::<B>::new(EncoderConfig {
+            codec,
+            width: WIDTH,
+            height: HEIGHT,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: match codec {
+                Codec::Av1 | Codec::Vp9 | Codec::Av2 => 140,
+                Codec::Vvc => 34,
+                _ => 30,
+            },
+            intra_period: 1000,
+            block_log2: 4,
+            key_qp_offset: None,
+            temporal_layers: 1,
+            signal: StreamSignal {
+                timing: TimingSignal::Variable,
+                ..StreamSignal::default()
+            },
+            params,
+        })
+        .unwrap();
+        if cbr {
+            encoder
+                .set_rate_control(RateControlConfig::new(TARGET_BPS))
+                .unwrap();
+        }
+        for index in 0..FRAMES {
+            let source = frame(index);
+            for copy in 0..2 {
+                let before = encoder.reconstruction().clone();
+                let time = (2 * index + copy) as i64 * FRAME_US;
+                let coded = encoder.encode_at(&source, time);
+                assert!(!coded.metadata.held && !coded.data.is_empty());
+                // The first repeat is coded as usual (an isolated repeat is
+                // not held); every later one is a repeat frame.
+                if copy == 1 && index > 0 {
+                    let bytes = coded.data.len();
+                    assert!(
+                        bytes <= MAX_REPEAT_BYTES,
+                        "{codec:?} cbr {cbr}: repeat of frame {index} takes {bytes} bytes"
+                    );
+                    assert!(
+                        planes_equal(&before, encoder.reconstruction()),
+                        "{codec:?} cbr {cbr}: repeat of frame {index} is not a copy"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Whether two pictures' visible samples are equal in every plane.
+fn planes_equal(a: &Picture, b: &Picture) -> bool {
+    PlaneIndex::ALL.into_iter().all(|plane| {
+        let (a, b) = (a.plane(plane).view(), b.plane(plane).view());
+        (0..a.height()).all(|y| a.row(y) == b.row(y))
+    })
+}
+
+#[test]
+fn h264_repeat_frames_copy_the_picture_before() {
+    check_repeat_frames::<nc_h264::H264Backend>(Codec::H264);
+}
+
+#[test]
+fn hevc_repeat_frames_copy_the_picture_before() {
+    check_repeat_frames::<nc_hevc::HevcBackend>(Codec::Hevc);
+}
+
+#[test]
+fn vvc_repeat_frames_copy_the_picture_before() {
+    check_repeat_frames::<nc_vvc::VvcBackend>(Codec::Vvc);
+}
+
+#[test]
+fn av1_repeat_frames_copy_the_picture_before() {
+    check_repeat_frames::<nc_av1::Av1Backend>(Codec::Av1);
+}
+
+#[test]
+fn vp9_repeat_frames_copy_the_picture_before() {
+    check_repeat_frames::<nc_vp9::Vp9Backend>(Codec::Vp9);
+}
+
+#[test]
+fn av2_repeat_frames_copy_the_picture_before() {
+    check_repeat_frames::<nc_av2::Av2Backend>(Codec::Av2);
 }

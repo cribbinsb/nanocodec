@@ -62,6 +62,16 @@ impl FilterEffort {
         cdef: CdefEffort::Search,
         usage: None,
     };
+
+    /// A repeat frame's (`hold.rs` "Repeat frames"), which must stay a copy
+    /// of its reference: no deblocking, no CDEF search (a superblock whose
+    /// every block skips is not CDEF-filtered, AV1 §5.11.56 `read_cdef`), and
+    /// every unit's SAO / ALF off without statistics.
+    pub const REPEAT: Self = Self {
+        deblock: false,
+        cdef: CdefEffort::Reuse,
+        usage: Some(UsageGate::EVERY_UNIT),
+    };
 }
 
 /// Filter-search effort by usage, for one inter frame: which units (CTBs)
@@ -85,18 +95,27 @@ pub struct UsageGate {
     pub quiet_share: f32,
     /// Searches that must have ended off in a row before a unit may skip.
     pub off_runs: u8,
-    /// Every unit searches once per this many frames.
+    /// Every unit searches once per this many frames (0: never).
     pub refresh: u64,
     /// The frame's index (the refresh phase).
     pub frame: u64,
 }
 
 impl UsageGate {
+    /// Every unit skips, on every frame.
+    pub const EVERY_UNIT: Self = Self {
+        quiet_share: 0.,
+        off_runs: 0,
+        refresh: 0,
+        frame: 0,
+    };
+
     /// Whether unit `unit`, with `residual_free` share of its area coded
     /// without residual and its last `off_run` searches off, skips.
     #[must_use]
     pub fn skips(&self, unit: usize, residual_free: f32, off_run: Option<u8>) -> bool {
-        let refreshing = (self.frame + unit as u64).is_multiple_of(self.refresh.max(1));
+        let refreshing =
+            self.refresh > 0 && (self.frame + unit as u64).is_multiple_of(self.refresh);
         let off_enough = self.off_runs == 0 || off_run.is_some_and(|run| run >= self.off_runs);
         !refreshing && off_enough && residual_free >= self.quiet_share
     }

@@ -45,6 +45,12 @@ pub struct StaticSkipTest {
     /// the backend's own zero-residual test of its skip decides, with its
     /// bounds scaled by this multiple (at most 1: a sure skip only).
     pub neighbour_bound_scale: Option<f32>,
+    /// The block belongs to a repeat frame (`hold.code_skip`, `hold.rs`): a
+    /// held frame coded as a copy of its reference. The backend should
+    /// accept it as a zero-vector skip with no residual, in its cheapest
+    /// syntax for that, whatever its own test says; one that cannot code
+    /// such a block declines, and the block is decided as usual.
+    pub repeat: bool,
 }
 
 /// Zero limits of the luma and chroma quantisers of a frame.

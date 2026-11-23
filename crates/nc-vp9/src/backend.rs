@@ -17,10 +17,10 @@ use std::rc::Rc;
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
-    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    InterLayerMode, MAX_REFERENCE_SLOTS, MAX_SPATIAL_LAYERS, Mv as EngineMv, PredictionMode,
-    QuantParams, ReferenceChoice, SlotMask, SpatialConfig, SpatialLayerFrame,
-    spatial::layer_slot_offset,
+    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
+    FrameType, InterLayerMode, MAX_REFERENCE_SLOTS, MAX_SPATIAL_LAYERS, Mv as EngineMv,
+    PredictionMode, QuantParams, ReferenceChoice, SlotMask, SpatialConfig, SpatialLayerFrame,
+    StaticSkipTest, copy_zero_vector_prediction, spatial::layer_slot_offset,
 };
 
 use crate::bool_coder::BitSink;
@@ -777,6 +777,12 @@ pub struct Vp9Backend {
     /// Whether the block last coded is an inter block without residual
     /// predicted from a candidate vector (`CodecBackend::last_cu_skipped`).
     last_block_skipped: bool,
+    /// The block of a repeat frame `try_static_skip` accepted
+    /// (`StaticSkipTest::repeat`), coded next with no residual.
+    repeat_block: Option<(usize, usize)>,
+    /// The engine's loop-filter decision for this frame (`filter_effort.rs`;
+    /// VP9 reads whether an inter frame is deblocked).
+    filter_effort: FilterEffort,
 }
 
 /// log2 of the 4x4-sample units of the entropy contexts.
@@ -1209,6 +1215,8 @@ impl CodecBackend for Vp9Backend {
             dsp: nc_dsp::Dsp::new(),
             node_trials: node_trial::NodeTrials::default(),
             last_block_skipped: false,
+            repeat_block: None,
+            filter_effort: FilterEffort::FULL,
         })
     }
 
@@ -1628,6 +1636,28 @@ impl CodecBackend for Vp9Backend {
         None
     }
 
+    /// Only a repeat frame's blocks (`StaticSkipTest::repeat`): coded at
+    /// the zero vector with no residual, a skip block (VP9 §6.4.6).
+    fn try_static_skip(
+        &mut self,
+        block: &Block,
+        _source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+        test: StaticSkipTest,
+    ) -> bool {
+        if !test.repeat || self.random.is_some() {
+            return false;
+        }
+        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
+        self.repeat_block = Some((block.x, block.y));
+        true
+    }
+
+    fn set_filter_effort(&mut self, effort: FilterEffort) {
+        self.filter_effort = effort;
+    }
+
     fn final_intra_screen(
         &mut self,
         source: &Picture,
@@ -1883,10 +1913,12 @@ impl CodecBackend for Vp9Backend {
         let intra_modes = inter
             .is_none()
             .then(|| self.intra_modes(block, tx, source, recon));
-        let drop_residual = self
-            .random
-            .as_mut()
-            .is_some_and(RandomSyntax::drop_residual);
+        let repeat = self.repeat_block.take() == Some((block.x, block.y));
+        let drop_residual = repeat
+            || self
+                .random
+                .as_mut()
+                .is_some_and(RandomSyntax::drop_residual);
         // An inter block's prediction is already saved in
         // `scratch.prediction` (predicted there, then copied into `recon`).
         let (tx, known_bits) = if inter.is_some() && !drop_residual {
@@ -3537,6 +3569,7 @@ impl Vp9Backend {
             },
             filter_level: match (&mut self.random, self.lossless) {
                 (_, true) => 0,
+                (None, false) if !key && !self.filter_effort.deblock => 0,
                 (Some(random), false) => random.filter_level(),
                 (None, false) => filter_level(
                     qindex,

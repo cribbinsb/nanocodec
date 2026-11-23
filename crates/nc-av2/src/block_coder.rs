@@ -1102,6 +1102,9 @@ pub(crate) struct BlockCoder {
     node_trials: node_trial::NodeTrials,
     /// The block last coded is an inter block without residual.
     last_inter_skipped: bool,
+    /// The next inter block is coded without a residual: a repeat frame's
+    /// block ([`Self::skip_next_inter`]).
+    skip_next: bool,
 }
 
 /// A symbol the block coder defers until the frame's filters are chosen.
@@ -1201,6 +1204,7 @@ impl BlockCoder {
             deferred: Vec::new(),
             node_trials: node_trial::NodeTrials::default(),
             last_inter_skipped: false,
+            skip_next: false,
         })
     }
 
@@ -2525,6 +2529,12 @@ impl BlockCoder {
     /// dropping the residual when that is cheaper.
     /// # Errors
     /// Propagates prediction and syntax errors.
+    /// Code the next [`Self::encode_inter`] block without a residual (a
+    /// repeat frame's copy of its reference, `hold.rs` "Repeat frames").
+    pub fn skip_next_inter(&mut self) {
+        self.skip_next = true;
+    }
+
     pub fn encode_inter(
         &mut self,
         (x, y): (usize, usize),
@@ -2554,7 +2564,8 @@ impl BlockCoder {
                     < f64::from(per_unit) * self.lambda() * (size * size) as f64
                         / SKIP_ESTIMATE_AREA
             });
-        let best = if random_skip == Some(true) || estimated_skip {
+        let forced_skip = std::mem::take(&mut self.skip_next);
+        let best = if random_skip == Some(true) || estimated_skip || forced_skip {
             None
         } else {
             // Only the residual trials use the pre-transform skip test (its
