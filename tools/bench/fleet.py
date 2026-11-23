@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Stage a BP-3 run, run its encode and score stages on rented boxes, collect the records.
+
+    python3 tools/bench/fleet.py stage RUN --jobs JOBS.json --bin DIR --cfg DIR --clips DIR \
+        [--canaries N]
+    python3 tools/bench/fleet.py run RUN --series c8a --type c8a.large --region eu-west-1 \
+        [--boxes K] [--score-here] [--budget USD]
+
+The driver of section 13 (docs/benchmark-procedure.md). `stage` freezes a run directory:
+
+  - `jobs.json` (from `plan.py`), `manifest.json` (every binary's SHA-256, the record's phase,
+    the procedure commit), `canaries.json` (the first N jobs of a fixed seeded draw);
+  - `stage/`: `bin/`, `cfg/`, the clips as `<name>.yuv.zst` (each holds exactly the jobs'
+    frames: box.py refuses any other size), `box.py`, `score.py` and the `nceval` modules
+    they import.
+
+`run` shards the jobs over K on-demand timing boxes of one series (a seeded random shard and
+order per box), and on each: puts the clips on tmpfs, runs `box.py` on vCPU 1 (as root, for
+the cpuset cgroup), then, with `--score-here`, `score.py` on the same box after the timing
+has ended; otherwise the streams come back for a separate scoring session. Records land in
+`RUN/series/<series>/`; the report (`report.py`) reads them. A refusal on any box fails the
+run loudly: the box's records are still downloaded for the audit.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import random
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "eval"))
+sys.path.insert(0, str(REPO / "tools" / "dev"))
+from nceval import fairness  # noqa: E402
+from aws_session import Session, SessionSpec, say  # noqa: E402
+
+#: The nceval modules the box side imports (standard library, numpy, xxhash).
+BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py")
+BOX_SCRIPTS = ("box.py", "score.py")
+TMPFS = "/mnt/nanocodec-clips"
+#: The timing CPU (section 5); vCPU 0 keeps the system and the harness.
+TIMING_CPU = 1
+APT = "ffmpeg python3-numpy python3-xxhash util-linux zstd"
+PURPOSE = "bench"
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def commit() -> str:
+    return subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+
+
+def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path,
+          canaries: int) -> None:
+    jobs = json.loads(jobs_path.read_text())
+    out = run / "stage"
+    if out.exists():
+        raise SystemExit(f"refused: {out} exists (a staged run is frozen)")
+    (out / "nceval").mkdir(parents=True)
+    shutil.copytree(bin_dir, out / "bin", symlinks=False)
+    shutil.copytree(cfg_dir, out / "cfg", symlinks=False)
+    (out / "clips").mkdir()
+    for name in sorted({j["input"] for j in jobs}):
+        job = next(j for j in jobs if j["input"] == name)
+        source = (clips / f"{name}.yuv.zst").resolve()  # zstd skips symbolic links
+        frames_bytes = job["w"] * job["h"] * 3 // 2 * job["frames"]
+        raw = subprocess.run(["zstd", "-dcq", str(source)], capture_output=True, check=True).stdout
+        if len(raw) < frames_bytes:
+            raise SystemExit(f"refused: {name} holds fewer than {job['frames']} frames")
+        subprocess.run(["zstd", "-q", "-o", str(out / "clips" / f"{name}.yuv.zst")],
+                       input=raw[:frames_bytes], check=True)
+    for module in BOX_MODULES:
+        target = out / "nceval" / module
+        if module == "__init__.py":
+            target.write_text('"""The nceval modules the box side imports (copied by fleet)."""\n')
+        else:
+            shutil.copy(REPO / "eval" / "nceval" / module, target)
+    for script in BOX_SCRIPTS:
+        shutil.copy(REPO / "tools" / "bench" / script, out / script)
+    shutil.copy(jobs_path, run / "jobs.json")
+    shutil.copy(jobs_path, out / "jobs.json")
+    draw = random.Random("canaries").sample(jobs, min(canaries, len(jobs)))
+    (out / "canaries.json").write_text(json.dumps(draw, indent=0))
+    manifest = {"procedure_commit": commit(),
+                "phase": {k: int(v) if v.isdigit() else v
+                          for k, v in fairness.phase_values(fairness.load()).items()},
+                "phase_name": fairness.load()["phase"]["current"],
+                "binaries": {p.name: sha256(p) for p in sorted((out / "bin").iterdir())
+                             if p.is_file()}}
+    (run / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    shutil.copy(run / "manifest.json", out / "manifest.json")
+    say(f"staged {len(jobs)} jobs over {len(list((out / 'clips').iterdir()))} clips in {out}")
+
+
+def box_commands(series: str, shard: str, score_here: bool, workers: int) -> list[tuple[str, str, int]]:
+    """(command, log, timeout minutes) for one box."""
+    prepare = (f"sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq "
+               f"install -y {APT} >/dev/null && sudo mkdir -p {TMPFS} && "
+               f"sudo mount -t tmpfs -o size=90% tmpfs {TMPFS} && sudo chmod 777 {TMPFS} && "
+               f"for c in bench/clips/*.yuv.zst; do zstd -dq \"$c\" -o {TMPFS}/$(basename \"$c\" .zst); "
+               f"done && lscpu > bench/lscpu.txt && echo ready")
+    encode = (f"(cd bench && sudo python3 -I box.py --jobs {shard} --manifest manifest.json "
+              f"--cpu {TIMING_CPU} --series {series} --clips {TMPFS} --canaries canaries.json "
+              f"--out out)")
+    steps = [(prepare, "bench/prepare.log", 15), (encode, "bench/encode.log", 60)]
+    if score_here:
+        steps.append((f"(cd bench && sudo python3 -I score.py --encodes out/encodes.jsonl "
+                      f"--jobs jobs.json --clips {TMPFS} --out out --workers {workers})",
+                      "bench/score.log", 60))
+    return steps
+
+
+def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
+    spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
+                       lifetime_minutes=a.lifetime, budget_usd=a.budget, on_demand=True,
+                       root_gb=a.root_gb, spill=False, tags={"Owner": "bench", "Series": series})
+    out = run / "series" / series / f"box{index}"
+    with Session(spec) as s:
+        s.upload(run / "stage", "bench")
+        shard_path = out / "shard.json"
+        out.mkdir(parents=True, exist_ok=True)
+        shard_path.write_text(json.dumps(shard, indent=0))
+        subprocess.run([*s.ssh_base(), "cat > bench/shard.json"], input=shard_path.read_bytes(),
+                       check=True)
+        try:
+            for command, log, minutes in box_commands(series, "shard.json", a.score_here,
+                                                      a.score_workers):
+                s.run_detached(command, log, minutes, max_errors=0)
+        finally:
+            s.download("bench/out", out)
+
+
+def merge(run: Path, series: str) -> None:
+    """The boxes' records into the series' `encodes.jsonl` and `scores.jsonl` (report input)."""
+    base = run / "series" / series
+    base.mkdir(parents=True, exist_ok=True)
+    for name in ("encodes.jsonl", "scores.jsonl"):
+        lines = [line for box in sorted(base.glob("box*")) if (box / name).exists()
+                 for line in (box / name).read_text().splitlines() if line.strip()]
+        (base / name).write_text("\n".join(lines) + "\n")
+    for box in sorted(base.glob("box*")):
+        streams = box / "streams"
+        if streams.exists():
+            (base / "streams").mkdir(exist_ok=True)
+            for f in streams.iterdir():
+                f.rename(base / "streams" / f.name)
+
+
+def run(a) -> None:
+    jobs = json.loads((a.run / "jobs.json").read_text())
+    order = jobs[:]
+    random.Random(f"{a.series}-shards").shuffle(order)
+    shards = [order[i::a.boxes] for i in range(a.boxes)]
+    # one process per box: a Session installs signal handlers, which only a main thread may
+    with concurrent.futures.ProcessPoolExecutor(a.boxes) as pool:
+        futures = [pool.submit(run_box, a.run, a.series, i, shard, a)
+                   for i, shard in enumerate(shards)]
+        failures = [f.exception() for f in futures if f.exception()]
+    for failure in failures:
+        say(f"box failed: {failure!r}")
+    merge(a.run, a.series)
+    if failures:
+        raise SystemExit(f"refused: {len(failures)} boxes failed, e.g. {failures[0]}")
+    say(f"{a.series}: {len(jobs)} jobs on {a.boxes} boxes; records in {a.run / 'series' / a.series}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="step", required=True)
+    st = sub.add_parser("stage")
+    st.add_argument("run", type=Path)
+    st.add_argument("--jobs", type=Path, required=True)
+    st.add_argument("--bin", type=Path, required=True)
+    st.add_argument("--cfg", type=Path, required=True)
+    st.add_argument("--clips", type=Path, required=True, help="<name>.yuv.zst per clip")
+    st.add_argument("--canaries", type=int, default=6)
+    rn = sub.add_parser("run")
+    rn.add_argument("run", type=Path)
+    rn.add_argument("--series", required=True)
+    rn.add_argument("--type", required=True)
+    rn.add_argument("--region", required=True)
+    rn.add_argument("--boxes", type=int, default=1)
+    rn.add_argument("--score-here", action="store_true")
+    rn.add_argument("--score-workers", type=int, default=1)
+    rn.add_argument("--budget", type=float, default=1.0)
+    rn.add_argument("--lifetime", type=int, default=90)
+    rn.add_argument("--root-gb", type=int, default=16)
+    a = ap.parse_args()
+    if a.step == "stage":
+        stage(a.run, a.jobs, a.bin, a.cfg, a.clips, a.canaries)
+    else:
+        run(a)
+
+
+if __name__ == "__main__":
+    main()

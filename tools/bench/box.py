@@ -22,7 +22,9 @@ The single-run rule: each job's one encode gives both its time and its stream. P
   - V19 after the timed span, SEI and metadata are stripped (`nceval.streamstrip`), the bytes
         removed recorded, and the stream's SHA-256 taken from the stripped stream.
 
-V6's canary sets run at the start, the middle and the end (`--canaries`); the report
+Before anything is timed, each tool codes one untimed warm-up encode (`warm_up`), so no
+binary is faulted in from disk during a timed one. V6's canary sets run at the start, the
+middle and the end (`--canaries`); the report
 compares them. A job whose timing check fails (V7, V8) is re-run once at the end of the
 queue; a second failure, or any other check, refuses the run: the box exits non-zero, and
 every record written so far stays for the audit.
@@ -100,6 +102,27 @@ def check_resident(path: Path) -> None:
                          capture_output=True, text=True, check=True).stdout.split()
     if int(out[0]) != path.stat().st_size:
         raise Refusal(f"V5: {path} is not wholly resident")
+
+
+def pin_harness(cpu: int) -> int:
+    """V8: this harness (and its sampler) runs on a CPU of another physical core than the
+    timing CPU, never on its SMT sibling (measured on c6a.large, where the only other vCPU is
+    the sibling: +7.6 % encode time, 4-12 % by encoder; response 2, T15). Returns its CPU."""
+    siblings = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
+    shared = set(cpus(siblings.read_text().strip()))
+    others = sorted(os.sched_getaffinity(0) - shared)
+    if not others:
+        raise Refusal(f"V8: every other CPU shares CPU {cpu}'s core: use a larger instance")
+    os.sched_setaffinity(0, {others[0]})
+    return others[0]
+
+
+def cpus(spec: str) -> list[int]:
+    out = []
+    for part in spec.split(","):
+        first, _, last = part.partition("-")
+        out += range(int(first), int(last or first) + 1)
+    return out
 
 
 def cgroup(cpu: int) -> Path:
@@ -199,8 +222,10 @@ def check_timing(rec: dict) -> None:
         raise TimingRefusal(f"V8: {rec['working_threads']} threads did work")
 
 
-def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path) -> dict:
-    """One job: input checks, the timed encode, its checks, then the strip (V19)."""
+def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
+               checked: bool = True) -> dict:
+    """One job: input checks, the timed encode, its checks (unless a warm-up), then the
+    strip (V19)."""
     clip = box["clips"] / f"{job['input']}.yuv"
     if clip.stat().st_size != job["w"] * job["h"] * 3 // 2 * job["frames"]:
         raise Refusal(f"V9: {clip.name} does not hold exactly {job['frames']} frames "
@@ -217,11 +242,26 @@ def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path) -> dict:
         raise Refusal(f"V9: {job['id']} exit {rec['status']}: {rec['stderr_head'][-300:]}")
     if job.get("banner") and not re.search(job["banner"], rec["stderr_head"]):
         raise Refusal(f"V21: {job['family']}'s banner lacks /{job['banner']}/")
-    check_timing(rec)
+    if checked:
+        check_timing(rec)
     rec["sei_bytes_removed"] = strip(stream, codec)
     rec["bytes"], rec["stream_sha256"] = stream.stat().st_size, sha256(stream)
     rec["stream"] = str(stream.relative_to(out))
     return rec
+
+
+def warm_up(jobs: list[dict], cpu: int, group: Path, box: dict, out: Path, log) -> None:
+    """One untimed encode per tool before anything is timed, so each binary and its libraries
+    are in the page cache (V7 refuses a major page fault: on a fresh box the first exec of a
+    binary faults its pages in from disk)."""
+    first = {}
+    for job in jobs:
+        first.setdefault(job["argv"][0], job)
+    for job in first.values():
+        rec = encode_job({**job, "id": f"warmup|{job['id']}"}, cpu, group, box, out,
+                         checked=False)
+        log.write(json.dumps({"warmup": job["argv"][0], "major_faults": rec["major_faults"]}) + "\n")
+        (out / rec["stream"]).unlink()
 
 
 def run_canaries(canaries: list[dict], where: str, cpu: int, group: Path, box: dict,
@@ -243,6 +283,7 @@ def main() -> int:
     ap.add_argument("--canaries", type=Path, help="the canary jobs (V6)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
+    a.out = a.out.resolve()  # the encoders run in a scratch directory: absolute paths only
     jobs = json.loads(a.jobs.read_text())
     canaries = json.loads(a.canaries.read_text()) if a.canaries else []
     box = {"bin": HERE / "bin", "cfg": HERE / "cfg", "clips": a.clips, "series": a.series,
@@ -250,9 +291,12 @@ def main() -> int:
     for d in (a.out / "streams", box["scratch"]):
         d.mkdir(parents=True, exist_ok=True)
     check_binaries(json.loads(a.manifest.read_text()), box["bin"])
+    harness = pin_harness(a.cpu)
     group = cgroup(a.cpu)
     with open(a.out / "encodes.jsonl", "a") as log:
+        log.write(json.dumps({"box": {"timing_cpu": a.cpu, "harness_cpu": harness}}) + "\n")
         try:
+            warm_up(jobs + canaries, a.cpu, group, box, a.out, log)
             run_canaries(canaries, "start", a.cpu, group, box, a.out, log)
             queue, retried = list(jobs), set()
             middle = len(jobs) // 2

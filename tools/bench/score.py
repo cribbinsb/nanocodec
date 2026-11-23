@@ -10,7 +10,8 @@ the encode stage's records and streams; nothing is re-encoded. Per stream:
 
   - V23 the score record carries the stream's SHA-256, recomputed from the file, and the
         encode record's machine series, so the report can refuse a borrowed score;
-  - V9  the decoded frame count equals the job's; a stream whose frame sizes change is
+  - V9  the decoded frame count equals the job's (a '+drop' row's dropped frames show the
+        previous picture, placed by their IVF timestamps, and are counted); a stream whose frame sizes change is
         decoded at each frame's size and upscaled by the pinned player model
         (`nceval.display.scale_frame`);
   - V10 our streams, and a seeded `--cross-sample` of the references', are decoded by every
@@ -57,6 +58,7 @@ CROSS_DECODERS = {
 #: its own size; ffmpeg would rescale).
 SIZED_DECODERS = {Codec.AV1: "aomdec", Codec.VP9: "vpxdec"}
 OURS_PREFIX = "nanocodec-"
+DROP_SUFFIX = "+drop"
 
 
 class StreamRefusal(RuntimeError):
@@ -122,6 +124,32 @@ def decode(stream: Path, codec: Codec, shown: YuvFormat, raw: Path) -> list[tupl
     return sizes
 
 
+def ivf_slots(data: bytes, fps: float) -> list[int]:
+    """Each coded frame's display slot, from its IVF timestamp and the header's timebase."""
+    rate, scale = (int.from_bytes(data[16 + 4 * i:20 + 4 * i], "little") for i in range(2))
+    slots, pos = [], IVF_HEADER
+    while pos + IVF_FRAME_HEADER <= len(data):
+        size = int.from_bytes(data[pos:pos + 4], "little")
+        pts = int.from_bytes(data[pos + 4:pos + 12], "little")
+        slots.append(round(pts * scale / rate * fps))
+        pos += IVF_FRAME_HEADER + size
+    return slots
+
+
+def fill_dropped(raw: Path, slots: list[int], frame: int, frames: int) -> int:
+    """A '+drop' row: every dropped frame shows the previous picture (review 3 C1). Returns how
+    many frames were dropped."""
+    data = raw.read_bytes()
+    coded = [data[i * frame:(i + 1) * frame] for i in range(len(slots))]
+    shown, k = [], 0
+    for slot in range(frames):
+        while k + 1 < len(slots) and slots[k + 1] <= slot:
+            k += 1
+        shown.append(coded[k])
+    raw.write_bytes(b"".join(shown))
+    return frames - len(slots)
+
+
 def frame_md5s(raw: Path, frame: int) -> list[str]:
     data = raw.read_bytes()
     return [hashlib.md5(data[i:i + frame]).hexdigest() for i in range(0, len(data), frame)]
@@ -170,7 +198,14 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
     raw = work / "dec.yuv"
     try:
         sizes = decode(stream, codec, shown, raw)
-        decoded = raw.stat().st_size // (shown.luma_size * 3 // 2)
+        frame = shown.luma_size * 3 // 2
+        if job["family"].endswith(DROP_SUFFIX):
+            if codec.bitstream_suffix != ".ivf":
+                raise StreamRefusal("a '+drop' row needs frame timestamps (IVF); task T16")
+            num, den = (int(x) for x in job["fps"].split("/"))
+            rec["dropped_frames"] = fill_dropped(raw, ivf_slots(data, num / den), frame,
+                                                 job["frames"])
+        decoded = raw.stat().st_size // frame
         if decoded != job["frames"]:
             raise StreamRefusal(f"V9: decoded {decoded} frames of {job['frames']}")
         rec["coded_small_frames"] = sum(size != (shown.width, shown.height) for size in sizes)

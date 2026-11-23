@@ -49,3 +49,7 @@ def test_a_file_off_tmpfs_is_refused(tmp_path):
         pytest.skip("the test directory is on tmpfs")
     with pytest.raises(box.Refusal, match="V5"):
         box.check_resident(clip)
+
+
+def test_cpu_lists_parse():
+    assert box.cpus("1,3") == [1, 3] and box.cpus("0-2") == [0, 1, 2]

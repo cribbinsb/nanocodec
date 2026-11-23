@@ -17,7 +17,7 @@ outside the project. A result made any other way is not published.
     - built and tested: `tools/bench/plan.py`, `tools/bench/box.py` (encode side),
       `tools/bench/score.py` (score side), `tools/bench/report.py` (checks and tables), and before them `nceval.fairness`,
       `nceval.streamstrip`, `nceval.content_id` and `tools/ci/isa_identity.sh`;
-    - the fleet driver (`tools/bench/fleet.py`) is being built (T10).
+    - the fleet driver `tools/bench/fleet.py` (stage, run on K boxes, merge); a pipe-clean run is in progress (T10).
   - Until a pipe-clean run passes on every stage, no result is labelled BP-3.
 - **The fairness record:** every encoder's command, flag by flag, with what it controls, why
   that value, why it is fair and what asymmetry remains. It lives in
@@ -351,10 +351,11 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
 
 **Other machine sets** (optional series, same procedure):
 - Graviton4: c8g.large, vCPU 1, our aarch64 build and the Graviton reference builds.
-- Zen 3: c6a, vCPU 1. c6a.large is one physical core with two SMT threads, so the harness runs
-  on the encoder's sibling. Its effect is measured (sampler on against off, task T15); if it is
-  not negligible, c6a.xlarge is used with the harness on the other physical core and the
-  encoder's sibling idle.
+- Zen 3: **c6a.xlarge**, vCPU 1, with the harness on another physical core and the encoder's SMT
+  sibling idle. c6a.large is one core with two SMT threads (lscpu), and a harness-like sampler on
+  the sibling made encodes 7.6 % slower (4-12 % by encoder: libaom 9.8 %, ours AV1 8.6 %, libvpx
+  7.4 %, ours H.264 7.0 %, x265 5.4 %; 15 encodes x 6 runs each way, T15). `box.py` refuses to
+  run the harness on the timing CPU's core (V8).
 - Jetson Orin Nano: core 3 under its timing lock.
 - Each series re-runs the encodes on its own machine and **scores its own streams** (review M6).
   - On Graviton (c8g), the x264 and x265 builds code different streams from the x86 encodes
@@ -560,7 +561,7 @@ review 3 C1; coordinator decision).**
 | V5 | Input on tmpfs and 100 % resident before the encode | box |
 | V6 | CPU model = manifest; canary sets within limits at start, middle and end (geometric mean ±2 %, each encoder ±4 %) | box |
 | V7 | Steal < 0.5 %; wall/CPU <= 1.03; MHz >= 95 % of the canary median; no major page fault | box, per encode |
-| V8 | Single thread: unpinned CPU <= 1.02 x wall per family (plan); no second working thread, sampled during every encode (cpuset cgroup) | plan, box |
+| V8 | Single thread: unpinned CPU <= 1.02 x wall per family (plan); no second working thread, sampled during every encode (cpuset cgroup); the harness never on the timing CPU's physical core | plan, box |
 | V9 | Encoder exit 0, stream non-empty, decoded frame count = input frame count for every encoder (no holds, skips or drops); size-changed frames decoded per frame and upscaled by the pinned player model | box, scorer |
 | V10 | Our streams: both standard decoders and ours give identical per-frame MD5s; references: a 2 % sample cross-decoded the same way; stripped and unstripped streams decode identically | scorer |
 | V11 | Our stream determinism: a 2 % random sample of our encodes re-run on a different box codes byte-identical streams, and every machine set's streams of ours equal the c8a run's. Every series scores its own streams | scorer, series |
@@ -779,7 +780,8 @@ Estimates, marked:
 
 **Additions from review 3 (estimates):**
 - the three frame-dropping rows (CBR only): about +$1;
-- c6a.xlarge instead of c6a.large, if T15 finds the harness's effect not negligible: +$22.
+- c6a.xlarge instead of c6a.large (T15 measured the sibling effect at 7.6 %): +$22, so about
+  $141 in all.
 
 **Later option, documented:** the full Graviton (c8g) dataset series, both modes, with its own
 scoring, adds about $34.
@@ -1002,7 +1004,7 @@ Phase now: **interim**; values per phase:
 | T12 | **Screens' rate scaling:** `eval/nceval/cbr.clip_targets` to pixels^0.75 x (fps/30)^0.5, the BP-3 rule, so tuning and results use the same rates; re-baseline the screen caches (points are keyed by rate) | eval | screens and BP-3 plan give equal targets |
 | T13 | **VVenC is charted in Fixed QP only** (coordinator, 2026-11-23) unless its RC look-ahead latency is measured as negligible | measurement | latency measured |
 | T14 | **libaom CLI against example speed:** closed for CBR (libaom runs its example program, BP-3.1); the CLI's 9-14 % gap is not attributed (reference-limiting flags do not close it) and is stated on libaom's Fixed QP rows | - | done |
-| T15 | **c6a harness on the encoder's SMT sibling:** the same encodes with the sampler on and off on c6a.large; if the effect is not negligible, c6a.xlarge with the sibling idle | measurement | the effect is in the response |
+| T15 | **c6a harness on the encoder's SMT sibling: done.** +7.6 % (4-12 % by encoder) on c6a.large: c6a.xlarge with the sibling idle, enforced by `box.py` | - | done |
 
 ## Appendix A. Every angle, decided
 
