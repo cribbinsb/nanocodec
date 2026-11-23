@@ -78,4 +78,63 @@ gates' variable already orders it, so the closed loop decides whether the networ
 (noise, motion around, role) adds anything.
 
 Studies `hevc-medium-gatenet-1` / `-2` (rotations `nn-leg-e` / `nn-leg-f`), 600-frame windows,
-both key shares, k 0.1788, 9 output terms from 0: *running*.
+both key shares, k 0.1788, 9 output terms from 0 (start = HEVC medium as shipped, with the landed
+G2 point); stopped at 21 and 29 full trials (5 min a trial, two at a time).
+
+- Every network trial costs CPU x1.005-1.007 (the inputs and the forward per superblock):
+  0.09-0.13 % J at this k before it gains anything.
+- Study 1's best trial: J -0.14 % at x1.006 (score -0.03). Study 2's: -0.41 % at x1.005 (t25),
+  -0.26 % (t4, which shrank to -0.05 % on its re-check), -0.26 % (t14).
+- **Checked on the day's draw** (`nceval.quick`, L1 = 24 clips at 150 frames, plus the 600-frame
+  probe = 12 clips, mean of the two key shares), all four best trials are **worse than today**:
+
+| trial | its study's clips | L1 J (90 % CI) | 600-frame probe J |
+|---|---|---|---|
+| gatenet-2 t25 | -0.41 % | +0.41 % [+0.04, +0.77] (static +2.11 %) | +0.06 % [-0.08, +0.18] |
+| gatenet-2 t4 | -0.26 % | +0.14 % [+0.02, +0.25] | +0.17 % [+0.05, +0.26] |
+| gatenet-2 t14 | -0.26 % | +0.05 % [-0.02, +0.12] | +0.08 % [+0.00, +0.19] |
+| gatenet-1 t13 | -0.14 % | +0.12 % [+0.02, +0.22] | +0.14 % [+0.01, +0.27] |
+
+## Stop network at AV1 slower and HEVC veryslow (from today's search, stopped)
+
+`av1-slower-stopnet-2` (k 0.0436) and `hevc-veryslow-stopnet-2` (k 0.1078), the linear and
+network terms together from 0, stopped at 24 and 12 full trials: the best scores were -0.24
+(J -0.29 % at x1.011, AV1 slower) and +0.02 (HEVC veryslow). The stop's bookkeeping costs
+x1.012-1.019 on its own at these rungs: a trial whose stop never fires codes today's stream at
+CPU x1.018 (HEVC veryslow). The planned candidate's parts and summary are priced at every planned
+node before the score is known; that cost would have to come off before any stop can pay there.
+
+## What this night says (measured)
+
+1. **The closed-loop tuner cannot tell these networks from noise.** On 16-23 clips of 600 frames
+   a trial's J has a standard error of about 0.2 % (per-clip spread about 0.9 %). The best of
+   20-40 trials sits 0.3-0.5 % below its true value. That is the whole size of what these
+   decisions are worth at their rungs' k. Six studies, two decisions, four rungs: every best
+   point shrank on fresh clips or lost on the day's draw. The linear studies show the same
+   (nn-tools' re-checks drop almost every best point; the AV1 slow linear stop failed held-out).
+   Adding parameters (nine readouts against eleven linear terms) makes the curse worse, not
+   better.
+2. **The network's own CPU is not free at these prizes**: +0.3 % (stop, AV1 slow), +0.5-0.7 %
+   (zero gates, HEVC medium).
+3. **The offline fits don't tell us either**: the stop network beat the linear stop offline by
+   1.5 points of gain at equal work (89.7 % against 88.2 %). The zero-gate network's value
+   follows the zero SAD the gates already read (correlation 0.96-0.98). Neither predicts an
+   encode.
+
+What would be needed before another learned-parameter search: an objective with much smaller
+noise per decision, i.e. fishtest's approach. Each iteration evaluates on a fresh draw (as
+`nceval.quick` does), the iterations are averaged (SPSA over the readouts, hundreds of clip runs,
+not 20 trials picked by their best), and adoption is a sequential test. A tool for that does not
+exist yet. Until it does, a learned term with more than two or three tuned parameters will only
+find noise.
+
+## Kept
+
+Landed default-off (preset_identity 387/387 each): the stop network (`stop_inputs.rs`,
+`stop_value.rs`, `planner.rd_split_stop_net_*`, 252a1f0e3), the zero-gate network
+(`nc_analysis::gate_net`, `analysis.zero_gate_net_*`, eed05677d), the shared integer input
+helpers (`nc_analysis::net_inputs`), the dump columns (`node.stop_inputs`, `node.admitted`,
+`sb.gate_inputs`, `sb.gate_sads`) and the training scripts (`eval/learned/stop_*.py`,
+`gate_*.py`). Data and fits: `~/nanocodec-data/work/nn-leg/` (stop1, gate1: tables, fits; the
+study logs). Studies: `~/nanocodec-data/tuning/{av1-slow-stopnet-1,-2, av1-slower-stopnet-2,
+hevc-veryslow-stopnet-2, hevc-medium-gatenet-1,-2}.sqlite`.
