@@ -3,7 +3,8 @@
 //!
 //! Every observation is a block on which the outcome is known both with
 //! the tool's extra work and without it (the cheap alternative: the
-//! unrefined seed, the pruned candidate, the reused choice). It carries a
+//! unrefined seed, the pruned candidate, the reused choice, the predicted
+//! step). It carries a
 //! weight and the part of that weight the cheap alternative would have
 //! lost. A tool that only knows whether its work changed the decision
 //! reports weight 1 and loss 0 or 1 (a *run* and a *win*); a tool that
@@ -65,6 +66,35 @@ impl Band {
     }
 }
 
+/// How a switched tool runs on a frame ([`Actuator::Switch`]).
+///
+/// [`Actuator::Switch`]: super::tool::Actuator::Switch
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Switch {
+    /// No controller switches it: the preset's setting stands and nothing
+    /// is recorded.
+    #[default]
+    Preset,
+    /// The tool runs; each run is evidence.
+    Full,
+    /// The cheap alternative replaces the tool, bar one opportunity in
+    /// `period`, which runs the tool as a probe: the evidence that can
+    /// switch it back.
+    Cheap { period: u32 },
+}
+
+/// What one opportunity of a switched tool does
+/// ([`FrameEvidence::quarter_turn`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Turn {
+    /// As the preset says, unrecorded.
+    Preset,
+    /// Run the tool and record what it saved.
+    Measure,
+    /// Take the cheap alternative.
+    Cheap,
+}
+
 /// The evidence of one coding of a frame, gathered block by block while a
 /// controller wants it (`band` set); otherwise every record is a single
 /// test, so default encodes pay nothing measurable.
@@ -72,6 +102,9 @@ impl Band {
 pub(crate) struct FrameEvidence {
     band: Option<Band>,
     pub(super) tools: [Evidence; TOOL_COUNT],
+    quarter: Switch,
+    /// The switched quarter stage's opportunities so far (its probes' phase).
+    quarter_turns: u32,
 }
 
 impl FrameEvidence {
@@ -114,12 +147,41 @@ impl FrameEvidence {
         self.band
     }
 
+    /// What the next opportunity of the switched quarter stage does
+    /// ([`Tool::Quarter`]).
+    pub fn quarter_turn(&mut self) -> Turn {
+        match self.quarter {
+            Switch::Preset => Turn::Preset,
+            Switch::Full => Turn::Measure,
+            Switch::Cheap { period } => {
+                self.quarter_turns = self.quarter_turns.wrapping_add(1);
+                if self.quarter_turns.is_multiple_of(period.max(1)) {
+                    Turn::Measure
+                } else {
+                    Turn::Cheap
+                }
+            }
+        }
+    }
+
+    /// A measured quarter stage: an observation weighing the cost `before`
+    /// it, of which the cheap alternative would have lost `before - kept`.
+    pub fn record_quarter(&mut self, before: f32, kept: f32) {
+        self.add(
+            Tool::Quarter,
+            before as u64,
+            (before - kept).max(0.0) as u64,
+        );
+    }
+
     /// Starts a frame's (or a recoding's) evidence afresh, gathered in
-    /// `band` (`None`: not gathered).
-    pub fn clear(&mut self, band: Option<Band>) {
+    /// `band` (`None`: not gathered), with the quarter stage switched as
+    /// `quarter`.
+    pub fn clear(&mut self, band: Option<Band>, quarter: Switch) {
         *self = Self {
             band,
-            tools: [Evidence::default(); TOOL_COUNT],
+            quarter,
+            ..Self::default()
         };
     }
 }
@@ -133,7 +195,7 @@ mod tests {
         let mut evidence = FrameEvidence::default();
         evidence.record_above(Tool::Subpel, 1.2, 1.0, true);
         assert_eq!(evidence.tools[Tool::Subpel as usize], Evidence::default());
-        evidence.clear(Some(Band(2.0)));
+        evidence.clear(Some(Band(2.0)), Switch::Preset);
         evidence.record_above(Tool::Subpel, 0.9, 1.0, true);
         evidence.record_above(Tool::Subpel, 2.5, 1.0, true);
         evidence.record_above(Tool::Subpel, 1.0, 0.0, true);
@@ -154,9 +216,40 @@ mod tests {
     }
 
     #[test]
+    fn a_cheap_switch_probes_one_opportunity_in_its_period() {
+        let mut evidence = FrameEvidence::default();
+        assert_eq!(evidence.quarter_turn(), Turn::Preset);
+        evidence.clear(Some(Band(2.0)), Switch::Full);
+        assert_eq!(evidence.quarter_turn(), Turn::Measure);
+        evidence.clear(Some(Band(2.0)), Switch::Cheap { period: 3 });
+        let turns: Vec<Turn> = (0..6).map(|_| evidence.quarter_turn()).collect();
+        assert_eq!(
+            turns,
+            [
+                Turn::Cheap,
+                Turn::Cheap,
+                Turn::Measure,
+                Turn::Cheap,
+                Turn::Cheap,
+                Turn::Measure
+            ]
+        );
+        evidence.record_quarter(200.0, 190.0);
+        evidence.record_quarter(300.0, 300.0);
+        assert_eq!(
+            evidence.tools[Tool::Quarter as usize],
+            Evidence {
+                runs: 500,
+                wins: 10,
+                samples: 2
+            }
+        );
+    }
+
+    #[test]
     fn a_saving_weighs_its_block_by_the_cost_at_stake() {
         let mut evidence = FrameEvidence::default();
-        evidence.clear(Some(Band(2.0)));
+        evidence.clear(Some(Band(2.0)), Switch::Preset);
         evidence.record_saving_above(Tool::Refine, 150.0, 100.0, (400.0, 380.0));
         evidence.record_saving_above(Tool::Refine, 150.0, 100.0, (600.0, 600.0));
         evidence.record_saving_above(Tool::Refine, 250.0, 100.0, (900.0, 100.0));

@@ -86,7 +86,7 @@ use crate::startup_lookahead::startup_scene_profile;
 use crate::still_plan::StillPlan;
 use crate::still_skip::StaticSkipTest;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
-use crate::threshold_control::{FrameEvidence, ThresholdControl, Tool};
+use crate::threshold_control::{FrameEvidence, Switch, ThresholdControl, Tool};
 use crate::timeline::{FrameTime, Timeline};
 use crate::transplant::{PartitionLog, Transplant};
 use leaf_rd::LeafSearch;
@@ -2395,8 +2395,15 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(term) = self.layer.reuse.as_mut() {
             term.begin_coding();
         }
-        let band = self.threshold_control.as_ref().map(ThresholdControl::band);
-        self.decision_scratch.evidence.clear(band);
+        let control = self
+            .threshold_control
+            .as_ref()
+            .filter(|_| plan.frame_type == FrameType::Inter);
+        let role = self.frame_role(plan.index, &plan.references, false);
+        self.decision_scratch.evidence.clear(
+            self.threshold_control.as_ref().map(ThresholdControl::band),
+            control.map_or(Switch::Preset, |control| control.quarter(role)),
+        );
     }
 
     /// Code one picture from `begin_frame` to `end_frame` (the partition

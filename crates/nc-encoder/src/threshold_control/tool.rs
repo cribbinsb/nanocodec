@@ -28,9 +28,13 @@ pub(crate) enum Tool {
     /// The bilinear ranking's refinement of its winner: the gate below
     /// which it is not refined (`decision.winner_refine_gate_scale`).
     Refine,
+    /// The sub-sample walk's quarter stage after a half stage that did not
+    /// move (`decision.subpel_walk`): run, or replaced by the step the
+    /// half stage's costs predict (`decision.subpel_quarter_predict`).
+    Quarter,
 }
 
-pub(super) const TOOL_COUNT: usize = 7;
+pub(super) const TOOL_COUNT: usize = 8;
 
 /// What a tool's `adapt.min_runs` counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +56,14 @@ pub(super) enum Actuator {
     /// It is an interval between runs of the tool, in frames: never below
     /// the preset's one run a frame.
     Interval,
+    /// It is a switch between the tool (at the preset's multiplier) and
+    /// its cheap alternative (at [`SWITCHED`]), which then replaces the
+    /// tool everywhere bar sampled probes.
+    Switch,
 }
+
+/// The multiplier at which a switched tool runs its cheap alternative.
+pub(super) const SWITCHED: f32 = 2.0;
 
 /// A tool's `adapt.*` settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,6 +85,7 @@ impl Tool {
         Self::Depth,
         Self::Motion,
         Self::Refine,
+        Self::Quarter,
     ];
 
     pub(super) fn actuator(self) -> Actuator {
@@ -82,6 +94,7 @@ impl Tool {
             Self::Subpel | Self::Rank | Self::Probe | Self::Depth | Self::Motion | Self::Refine => {
                 Actuator::Threshold
             }
+            Self::Quarter => Actuator::Switch,
         }
     }
 
@@ -90,7 +103,7 @@ impl Tool {
             Self::Subpel | Self::Rank | Self::Probe | Self::Cdef | Self::Depth | Self::Motion => {
                 Size::Weight
             }
-            Self::Refine => Size::Observations,
+            Self::Refine | Self::Quarter => Size::Observations,
         }
     }
 
@@ -113,6 +126,7 @@ impl Tool {
             Self::Depth => (params.depth, params.depth_target),
             Self::Motion => (params.motion, params.motion_target),
             Self::Refine => (params.refine, params.refine_target),
+            Self::Quarter => (params.quarter, params.quarter_target),
         };
         Setting {
             on: switch >= 0.5,

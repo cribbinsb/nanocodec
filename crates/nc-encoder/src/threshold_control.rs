@@ -48,12 +48,12 @@ use nc_analysis::motion::SearchConfig;
 
 use crate::params::{AdaptParams, DecisionParams, PlannerParams};
 
-pub(crate) use evidence::{Band, FrameEvidence};
+pub(crate) use evidence::{Band, FrameEvidence, Switch, Turn};
 pub(crate) use tool::Tool;
 
 use evidence::Evidence;
 use rule::{PATIENCE, Rule, Travel, Verdict};
-use tool::{Actuator, TOOL_COUNT};
+use tool::{Actuator, SWITCHED, TOOL_COUNT};
 
 /// What one search of a codec's choices changed against the choices the
 /// frame would have reused without it, weighted by what each choice is
@@ -174,6 +174,18 @@ impl ThresholdControl {
         }
     }
 
+    /// How frames of `role` run the walk's quarter stage after a half
+    /// stage that did not move.
+    pub fn quarter(&self, role: FrameRole) -> Switch {
+        match self.adapted(role, Tool::Quarter) {
+            None => Switch::Preset,
+            Some(scale) if scale > PRESET_SCALE => Switch::Cheap {
+                period: self.params.probe_period.round() as u32,
+            },
+            Some(_) => Switch::Full,
+        }
+    }
+
     /// Whether the controller adapts the motion search's exits.
     pub fn adapts_motion(&self) -> bool {
         self.adapts(Tool::Motion)
@@ -253,14 +265,23 @@ impl ThresholdControl {
             FrameRole::Base => self.params.max_scale,
             FrameRole::NonBase => self.params.nonbase_max_scale,
         };
-        let min = match tool.actuator() {
-            Actuator::Threshold => self.params.min_scale,
-            Actuator::Interval => PRESET_SCALE,
-        };
-        Travel {
-            step: self.params.step,
-            min,
-            max,
+        match tool.actuator() {
+            Actuator::Threshold => Travel {
+                step: self.params.step,
+                min: self.params.min_scale,
+                max,
+            },
+            Actuator::Interval => Travel {
+                step: self.params.step,
+                min: PRESET_SCALE,
+                max,
+            },
+            // One step either way: the tool or its cheap alternative.
+            Actuator::Switch => Travel {
+                step: SWITCHED,
+                min: PRESET_SCALE,
+                max: SWITCHED,
+            },
         }
     }
 }
@@ -287,7 +308,7 @@ mod tests {
 
     fn band_with(wins: u32, runs: u32) -> FrameEvidence {
         let mut band = FrameEvidence::default();
-        band.clear(Some(Band(2.0)));
+        band.clear(Some(Band(2.0)), Switch::Preset);
         for i in 0..runs {
             band.record_above(Tool::Subpel, 1.5, 1.0, i < wins);
         }
@@ -372,7 +393,7 @@ mod tests {
         })
         .expect("refine adapts");
         let mut frame = FrameEvidence::default();
-        frame.clear(Some(Band(2.0)));
+        frame.clear(Some(Band(2.0)), Switch::Preset);
         frame.record_saving_above(Tool::Refine, 1.5, 1.0, (1000.0, 999.0));
         frame.record_saving_above(Tool::Refine, 1.5, 1.0, (1000.0, 1000.0));
         control.observe(FrameRole::Base, &frame, None);
@@ -386,6 +407,40 @@ mod tests {
             &mut PlannerParams::default(),
         );
         assert_eq!(decision.winner_refine_gate_scale, 1.25);
+    }
+
+    #[test]
+    fn a_switched_tool_goes_cheap_while_it_saves_little_and_back_when_probes_pay() {
+        let mut control = ThresholdControl::new(AdaptParams {
+            quarter: 1.0,
+            quarter_target: 0.01,
+            probe_period: 4.0,
+            min_runs: 2.0,
+            period: 1.0,
+            ..AdaptParams::default()
+        })
+        .expect("quarter adapts");
+        assert_eq!(control.quarter(FrameRole::Base), Switch::Full);
+        let frame = |kept: f32| {
+            let mut frame = FrameEvidence::default();
+            frame.clear(Some(Band(2.0)), Switch::Full);
+            frame.record_quarter(1000.0, kept);
+            frame.record_quarter(1000.0, kept);
+            frame
+        };
+        control.observe(FrameRole::Base, &frame(999.0), None);
+        assert_eq!(
+            control.quarter(FrameRole::Base),
+            Switch::Cheap { period: 4 }
+        );
+        assert_eq!(control.quarter(FrameRole::NonBase), Switch::Full);
+        control.observe(FrameRole::Base, &frame(990.0), None);
+        assert_eq!(
+            control.quarter(FrameRole::Base),
+            Switch::Cheap { period: 4 }
+        );
+        control.observe(FrameRole::Base, &frame(900.0), None);
+        assert_eq!(control.quarter(FrameRole::Base), Switch::Full);
     }
 
     #[test]

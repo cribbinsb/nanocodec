@@ -34,7 +34,7 @@ use crate::psy::{ac_energy, psy_penalty};
 use crate::quarter_predict::{QuarterPredict, predicted_step};
 use crate::rd_refine::{RdWalk, rd_refine_vector};
 use crate::refresh::RefreshWindow;
-use crate::threshold_control::{Band, FrameEvidence, Tool};
+use crate::threshold_control::{Band, FrameEvidence, Tool, Turn};
 use nc_analysis::linear_threshold::{
     LinearThreshold, block_size_feature, flag_feature, log_lambda_feature,
 };
@@ -100,6 +100,46 @@ fn quarter_predict(params: &DecisionParams) -> QuarterPredict {
         params.subpel_quarter_predict,
         params.subpel_quarter_predict_strength,
     )
+}
+
+/// The adaptive switch of the walk's quarter stage (`threshold_control.rs`,
+/// `adapt.quarter`) as one refinement sees it: asked at each opportunity
+/// (a half stage that did not move), and told what a measured quarter stage
+/// kept of the cost before it.
+trait QuarterSwitch {
+    fn turn(&mut self) -> Turn;
+    fn record(&mut self, before: f32, kept: f32);
+}
+
+/// No switch: the quarter stage runs as the preset says.
+struct PresetQuarter;
+
+impl QuarterSwitch for PresetQuarter {
+    fn turn(&mut self) -> Turn {
+        Turn::Preset
+    }
+
+    fn record(&mut self, _before: f32, _kept: f32) {}
+}
+
+/// The frame's switch, in the decision's gathering instance only: without
+/// `GATHER` it is [`PresetQuarter`], so that instance compiles as before.
+struct FrameQuarter<'a, const GATHER: bool>(&'a mut FrameEvidence);
+
+impl<const GATHER: bool> QuarterSwitch for FrameQuarter<'_, GATHER> {
+    fn turn(&mut self) -> Turn {
+        if GATHER {
+            self.0.quarter_turn()
+        } else {
+            Turn::Preset
+        }
+    }
+
+    fn record(&mut self, before: f32, kept: f32) {
+        if GATHER {
+            self.0.record_quarter(before, kept);
+        }
+    }
 }
 
 /// Area from which `decision.codec_subpel_seed_lambdas_large` applies (32x32).
@@ -637,6 +677,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 area,
                 params,
                 refine_cost,
+                FrameQuarter::<GATHER>(&mut *evidence),
             )
         } else {
             (start.0, start.1, search_mv)
@@ -677,6 +718,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                     area,
                     params,
                     refine_cost,
+                    FrameQuarter::<GATHER>(&mut *evidence),
                 );
                 bilinear.push((refined, refined_distortion));
                 refined
@@ -1086,6 +1128,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
                 one: &one,
                 four: &four,
             },
+            PresetQuarter,
         );
         if refined != mv {
             let stats = match backend.luma_filter() {
@@ -1270,12 +1313,13 @@ fn refine_codec_seed(
     area: f32,
     params: &DecisionParams,
     cost: impl RefineCost,
+    quarter: impl QuarterSwitch,
 ) -> (f32, f32, Mv) {
     let gate = effective_subpel_seed_gate(area, lambda, start.2, params);
     if gate > 0.0 && start.1 < gate * lambda * area {
         start
     } else {
-        refine_codec_subpel(start, params, cost)
+        refine_codec_subpel(start, params, cost, quarter)
     }
 }
 
@@ -1339,6 +1383,7 @@ fn refine_codec_subpel(
     start: (f32, f32, Mv),
     params: &DecisionParams,
     mut cost: impl RefineCost,
+    mut quarter: impl QuarterSwitch,
 ) -> (f32, f32, Mv) {
     if params.subpel_walk < 0.5 {
         return refine_subpel(
@@ -1365,6 +1410,10 @@ fn refine_codec_subpel(
     // distortion pairs rather than running motion compensation a second time.
     // Two legal TRAIN probes: -0.22% P instructions; exact synthetic streams.
     let mut previous_best = start;
+    // The half stage's costs in `CROSS` order, and a measured quarter
+    // stage's cost before it with the step its cheap alternative predicts.
+    let mut half_stage = None;
+    let mut measured = None;
     for step in SUBPEL_STEPS {
         let stage_origin = best.2;
         let old_bias = if stage_origin == Mv::ZERO {
@@ -1377,6 +1426,28 @@ fn refine_codec_subpel(
         // stage walks from the running winner, one vector at a time.
         let half =
             (step != 1).then(|| cost.cost_four(cross_around(stage_origin, step, directions)));
+        // A quarter stage after a half stage that did not move is the
+        // adaptive switch's opportunity (`adapt.quarter`): run and
+        // measured, or replaced by the step the half stage's costs predict.
+        if step == 1
+            && stage_origin == start.2
+            && let Some(half) = half_stage
+        {
+            let bias = if svt {
+                params.subpel_move_bias
+            } else {
+                old_bias
+            };
+            let predict = quarter_predict(params);
+            match quarter.turn() {
+                Turn::Preset => {}
+                Turn::Cheap => return predicted_quarter(best, (half, bias), predict, &mut cost),
+                Turn::Measure => measured = Some((best.0, predicted_vector(best, half, predict))),
+            }
+        }
+        if let Some(half) = half {
+            half_stage = Some(cross_order(half, svt));
+        }
         for (i, (dx, dy)) in directions.into_iter().enumerate() {
             let centre = if step == 1 { best.2 } else { stage_origin };
             let mv = Mv {
@@ -1405,7 +1476,46 @@ fn refine_codec_subpel(
             }
         }
     }
+    // The cheap alternative keeps the whole gain where it predicts the
+    // vector the quarter stage found, and none of it otherwise (it may keep
+    // part: an upper bound of its loss).
+    if let Some((before, predicted)) = measured {
+        let kept = if predicted == Some(best.2) {
+            before
+        } else {
+            best.0
+        };
+        quarter.record(before, kept);
+    }
     best
+}
+
+/// The walk's half-stage costs `half`, measured in its direction order
+/// (SVT's when `svt`), in [`CROSS`] order.
+fn cross_order(half: [(f32, f32); 4], svt: bool) -> [(f32, f32); 4] {
+    if svt {
+        [half[1], half[0], half[3], half[2]]
+    } else {
+        half
+    }
+}
+
+/// The vector [`predicted_quarter`] would move the unmoved half-stage
+/// winner `best` to under `predict`, before any probe of it.
+fn predicted_vector(
+    best: (f32, f32, Mv),
+    half: [(f32, f32); 4],
+    predict: QuarterPredict,
+) -> Option<Mv> {
+    if predict == QuarterPredict::Off {
+        return None;
+    }
+    let (index, _) = predicted_step(best.1, half.map(|(_, d)| d))?;
+    let (dx, dy) = CROSS[index];
+    Some(Mv {
+        x: best.2.x + dx,
+        y: best.2.y + dy,
+    })
 }
 
 /// Whether `list` holds `mv`. Candidate lists are a few vectors long and
@@ -2908,24 +3018,26 @@ mod tests {
         let mut params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());
         let start = (64.0, 64.0, Mv::ZERO);
         let mut calls = 0;
-        refine_codec_seed(start, 1.0, 64.0, &params, |_| {
+        let mut count = |_| {
             calls += 1;
             (100.0, 100.0)
-        });
+        };
+        refine_codec_seed(start, 1.0, 64.0, &params, &mut count, PresetQuarter);
         assert!(calls > 0);
         params.codec_subpel_seed_lambdas = 2.0;
-        let kept = refine_codec_seed(start, 1.0, 64.0, &params, |_| {
-            panic!("seed should bypass search")
-        });
+        let bypassed = |_| panic!("seed should bypass search");
+        let kept = refine_codec_seed(start, 1.0, 64.0, &params, bypassed, PresetQuarter);
         assert_eq!(kept, start);
         params.codec_subpel_seed_lambdas = 1.0;
         calls = 0;
-        refine_codec_seed(start, 1.0, 64.0, &params, |_| {
+        let mut count = |_| {
             calls += 1;
             (100.0, 100.0)
-        });
+        };
+        refine_codec_seed(start, 1.0, 64.0, &params, &mut count, PresetQuarter);
         assert!(calls > 0);
-        refine_codec_seed(start, 0.0, 64.0, &params, |_| (100.0, 100.0));
+        let flat = |_| (100.0, 100.0);
+        refine_codec_seed(start, 0.0, 64.0, &params, flat, PresetQuarter);
     }
 
     #[test]
@@ -2942,12 +3054,12 @@ mod tests {
         };
         let start = (100.0, 100.0, Mv::ZERO);
         assert_eq!(
-            refine_codec_subpel(start, &params, cost).2,
+            refine_codec_subpel(start, &params, cost, PresetQuarter).2,
             Mv { x: -1, y: 0 }
         );
         params.subpel_walk = 1.0;
         assert_eq!(
-            refine_codec_subpel(start, &params, cost).2,
+            refine_codec_subpel(start, &params, cost, PresetQuarter).2,
             Mv { x: -1, y: -1 }
         );
     }
@@ -2957,7 +3069,7 @@ mod tests {
         let mut params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());
         params.subpel_walk = 2.0;
         let mut calls = 0;
-        let result = refine_codec_subpel((100.0, 100.0, Mv { x: 4, y: 0 }), &params, |mv: Mv| {
+        let cost = |mv: Mv| {
             calls += 1;
             let value = match (mv.x, mv.y) {
                 (6, 0) => 95.0,
@@ -2968,9 +3080,71 @@ mod tests {
                 _ => 200.0,
             };
             (value, value)
-        });
+        };
+        let start = (100.0, 100.0, Mv { x: 4, y: 0 });
+        let result = refine_codec_subpel(start, &params, cost, PresetQuarter);
         assert_eq!(result, (74.0, 74.0, Mv { x: 5, y: 3 }));
         assert_eq!(calls, 6);
+    }
+
+    /// A switch that always takes one turn, and keeps what it is told.
+    struct FixedTurn {
+        turn: Turn,
+        recorded: Vec<(f32, f32)>,
+    }
+
+    impl QuarterSwitch for &mut FixedTurn {
+        fn turn(&mut self) -> Turn {
+            self.turn
+        }
+
+        fn record(&mut self, before: f32, kept: f32) {
+            self.recorded.push((before, kept));
+        }
+    }
+
+    #[test]
+    fn a_switched_quarter_stage_is_measured_or_replaced_by_the_predicted_step() {
+        let mut params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());
+        params.subpel_walk = 1.0;
+        params.subpel_move_bias = 1.0;
+        // The half stage does not move; its costs lean towards -x, where the
+        // quarter neighbour is the best vector.
+        let value = |mv: Mv| match (mv.x, mv.y) {
+            (0, 0) => 100.0,
+            (-2, 0) => 120.0,
+            (2, 0) => 300.0,
+            (-1, 0) => 90.0,
+            _ => 400.0,
+        };
+        let start = (100.0, 100.0, Mv::ZERO);
+        let run = |params: &DecisionParams, turn: Turn| {
+            let mut calls = 0;
+            let mut switch = FixedTurn {
+                turn,
+                recorded: Vec::new(),
+            };
+            let cost = |mv: Mv| {
+                calls += 1;
+                (value(mv), value(mv))
+            };
+            let best = refine_codec_subpel(start, params, cost, &mut switch);
+            (best.2, calls, switch.recorded)
+        };
+        let found = Mv { x: -1, y: 0 };
+        // Measured with no prediction: the cheap alternative loses the gain.
+        assert_eq!(run(&params, Turn::Measure), (found, 7, vec![(100.0, 90.0)]));
+        // No step predicted: the cheap turn stops at the half stage.
+        assert_eq!(run(&params, Turn::Cheap), (Mv::ZERO, 4, vec![]));
+        // The parabola predicts the step: one probe finds it, and a
+        // measured turn records that the alternative loses nothing.
+        params.subpel_quarter_predict = 1.0;
+        assert_eq!(run(&params, Turn::Cheap), (found, 5, vec![]));
+        assert_eq!(
+            run(&params, Turn::Measure),
+            (found, 7, vec![(100.0, 100.0)])
+        );
+        assert_eq!(run(&params, Turn::Preset), (found, 7, vec![]));
     }
 
     #[test]
