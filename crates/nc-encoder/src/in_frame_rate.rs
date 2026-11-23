@@ -67,6 +67,15 @@ const CELL_LOG2: u8 = 3;
 /// probe, bodycam and lowlight, 2026-11-23).
 const WATCH_ARMING: f64 = 0.5;
 
+/// Fewest watched units a frame needs to be steered: steering acts on the
+/// units after the one that shows the overshoot, so a picture of a few
+/// superblocks gains nothing, yet still codes block-QP syntax. On the
+/// 128x64 starved-key test (`static_recovery`, AV1 veryfast, two units) the
+/// syntax alone, with no offset ever moved, coded the starved key 10 %
+/// smaller at qindex 177, its re-code stopped a step finer, and the
+/// recovery frame after it lost 1.15 dB.
+const STEER_MIN_UNITS: usize = 8;
+
 /// Share of the wind-back threshold the projection must reach before the
 /// engine opens a node trial around each superblock: a trial on every
 /// superblock of every frame cost AV1 +1.6..+6.7 % cycles (`aws_cpu_ab`,
@@ -302,10 +311,17 @@ impl InFrameRate {
         predicted.max(from_past) > WATCH_ARMING * self.settings.aim * room
     }
 
-    /// Whether a frame [`Self::watches`] is also steered (its blocks then
-    /// carry block-QP syntax, `FramePlan::block_qp`).
-    pub(crate) fn steers_watched(&self, key: bool, bounds: (f64, f64), step: f64) -> bool {
-        self.steers_frame(key) && self.watches(key, bounds, step)
+    /// Whether a frame [`Self::watches`] of `units` watched units is also
+    /// steered (at least [`STEER_MIN_UNITS`]; its blocks then carry
+    /// block-QP syntax, `FramePlan::block_qp`).
+    pub(crate) fn steers_watched(
+        &self,
+        key: bool,
+        bounds: (f64, f64),
+        step: f64,
+        units: usize,
+    ) -> bool {
+        units >= STEER_MIN_UNITS && self.steers_frame(key) && self.watches(key, bounds, step)
     }
 
     /// The frame about to be coded is not watched ([`Self::watches`]).
@@ -362,7 +378,10 @@ impl InFrameRate {
                 total
             })
             .collect();
-        let steer = self.settings.steer.filter(|_| frame.steerable);
+        let steer = self
+            .settings
+            .steer
+            .filter(|_| frame.steerable && units >= STEER_MIN_UNITS);
         let (initial, predicted) = match steer {
             Some(steer) if steer.proactive_correction.is_some() => {
                 let from_past = past_size(past, &self.weights, frame.step, steer.exponent);
@@ -669,11 +688,12 @@ mod tests {
     fn proactive_steering_starts_evenly_coarser_from_the_last_frame() {
         let mut r = control(&[("rate.in_frame", 1.), ("rate.in_frame_proactive", 1.)]);
         // The last frame took 8000 bits at the same step and complexity.
-        r.begin(&frame(&[1.; 2], 1000., 1e6));
-        r.end_superblock(0, 4000., true);
-        r.end_superblock(1, 8000., true);
+        r.begin(&frame(&[1.; 8], 1000., 1e6));
+        for unit in 0..8 {
+            r.end_superblock(unit, 1000. * (unit + 1) as f64, true);
+        }
         r.finish();
-        r.begin(&frame(&[1.; 2], 1000., 4000.));
+        r.begin(&frame(&[1.; 8], 1000., 4000.));
         let start = r.offset_qp();
         assert!(start > 0.);
         // Superblocks move it at most the correction band.
@@ -697,9 +717,17 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_of_a_few_superblocks_is_not_steered() {
+        let mut r = control(&[("rate.in_frame", 1.)]);
+        r.begin(&frame(&[1.; 2], 1000., 4000.));
+        r.end_superblock(0, 1e5, true);
+        assert_eq!(r.offset_qp(), 0.);
+    }
+
+    #[test]
     fn without_a_room_nothing_is_steered() {
         let mut r = control(&[("rate.in_frame", 1.)]);
-        r.begin(&frame(&[1.; 2], 1000., f64::INFINITY));
+        r.begin(&frame(&[1.; 8], 1000., f64::INFINITY));
         r.end_superblock(0, 1e9, true);
         assert_eq!(r.offset_qp(), 0.);
     }

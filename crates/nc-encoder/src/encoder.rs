@@ -951,7 +951,9 @@ impl<B: CodecBackend> Encoder<B> {
         };
         let bounds = controller.in_frame_bounds();
         let step = self.quantizer_steps[quantizer as usize];
-        control.steers_watched(key, (bounds.predicted, bounds.room), step)
+        let sb_log2 = self.backend.superblock_log2();
+        let (columns, rows) = watch_grid(self.layer.coded_width, self.layer.coded_height, sb_log2);
+        control.steers_watched(key, (bounds.predicted, bounds.room), step, columns * rows)
     }
 
     /// The coded quantizer and [`FramePlan::lambda_scale`] of a planned
