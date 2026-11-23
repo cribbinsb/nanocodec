@@ -155,3 +155,12 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+
+# The bilinear ranking's winner refinement gate adapts per clip and frame role (adapt.refine):
+# a quality lever here, it refines more where refining pays (lowlight-like clips) and less on
+# static content (docs/analysis/adaptive-thresholds-2026-11-23.md). nceval.train 2026-11-23
+# (base 00f777521, CPU on its own encodes): dCPU L3 -0.35 %, final -1.44 / +0.55 % at
+# 1/150 / 1/300; at the CBR front slope k 0.3217 L3 J -0.45 % [-0.62, -0.30], final check
+# -0.51 % [-0.72, -0.31] (quality alone L3 -0.34 %).
+adapt.refine = 1
+adapt.refine_target = 0.02
