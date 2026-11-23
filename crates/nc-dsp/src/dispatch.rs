@@ -1905,6 +1905,49 @@ impl Dsp {
         }
     }
 
+    /// The equal-weight average of two compound predictions that
+    /// [`Self::predict_compound`] made with `filter`, in that filter's
+    /// codec's rounding: AV1's (§7.11.3.15, [`Self::average_compound`]) for
+    /// AV1 filters, default bi-prediction (HEVC eq. 8-251, VVC §8.5.6.7.2;
+    /// [`Self::hevc_weighted_prediction_centered`]) for HEVC filters. Mode
+    /// decision ranks a compound candidate with the sample values its codec
+    /// will reconstruct.
+    ///
+    /// # Panics
+    ///
+    /// If `filter` has no compound precision, a buffer does not cover the
+    /// block, or (HEVC filters) `src_stride` is not the block width.
+    pub fn average_compound_for(
+        &self,
+        filter: Filter,
+        size: BlockSize,
+        (p0, p1): (&[i16], &[i16]),
+        src_stride: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        match filter {
+            Filter::HevcLuma | Filter::HevcChroma => {
+                assert_eq!(
+                    src_stride,
+                    size.width(),
+                    "HEVC compound predictions are packed at the block width"
+                );
+                check_covers_i16(size, p0.len(), src_stride, "first compound prediction");
+                check_covers_i16(size, p1.len(), src_stride, "second compound prediction");
+                self.hevc_weighted_prediction_centered(
+                    crate::HevcWeights::DEFAULT_BI_8BIT,
+                    p0,
+                    p1,
+                    dst,
+                );
+            }
+            Filter::Av1 | Filter::Av1Smooth | Filter::Av1Sharp => {
+                self.average_compound(size, (p0, p1), src_stride, dst);
+            }
+            _ => panic!("{filter:?} has no compound precision"),
+        }
+    }
+
     /// A prediction kernel for one H.264 filter and block size, resolved
     /// once (no per-call dispatch, size checks or view construction): for
     /// the per-macroblock hot path.
@@ -5646,6 +5689,58 @@ mod tests {
 
     use super::Dsp;
     use crate::{BlockSize, Isa};
+
+    /// `average_compound_for` reconstructs what each codec's decoder does:
+    /// HEVC's fused default bi-prediction, AV1's compound average.
+    #[test]
+    fn compound_average_follows_the_filter_family() {
+        const W: usize = 16;
+        const H: usize = 8;
+        let size = BlockSize::new(W, H).unwrap();
+        let dsp = Dsp::new();
+        for (filter, fracs) in [
+            (crate::Filter::HevcLuma, [(1, 2), (3, 0)]),
+            (crate::Filter::HevcChroma, [(5, 7), (0, 3)]),
+            (crate::Filter::Av1, [(4, 9), (12, 0)]),
+        ] {
+            let span = (W + filter.taps() - 1, H + filter.taps() - 1);
+            let windows: Vec<Vec<u8>> = (0..2u32)
+                .map(|k| {
+                    (0..span.0 * span.1)
+                        .map(|i| ((i as u32 * (37 + 54 * k) + 11 * k) % 256) as u8)
+                        .collect()
+                })
+                .collect();
+            let view = |k: usize| PlaneView::new(&windows[k], span.0, span.0, span.1).unwrap();
+            let mut preds = [vec![0i16; W * H], vec![0i16; W * H]];
+            for (k, pred) in preds.iter_mut().enumerate() {
+                dsp.predict_compound(filter, size, &view(k), fracs[k], pred, W);
+            }
+            let mut got = vec![0u8; W * H];
+            dsp.average_compound_for(
+                filter,
+                size,
+                (&preds[0], &preds[1]),
+                W,
+                &mut nc_common::PlaneViewMut::new(&mut got, W, W, H).unwrap(),
+            );
+            let mut want = vec![0u8; W * H];
+            let mut want_view = nc_common::PlaneViewMut::new(&mut want, W, W, H).unwrap();
+            if filter == crate::Filter::Av1 {
+                dsp.average_compound(size, (&preds[0], &preds[1]), W, &mut want_view);
+            } else {
+                dsp.hevc_predict_bi(
+                    filter,
+                    size,
+                    &view(1),
+                    fracs[1],
+                    (&preds[0], W),
+                    &mut want_view,
+                );
+            }
+            assert_eq!(got, want, "{filter:?}");
+        }
+    }
 
     #[test]
     fn prediction_buffers_reject_overflowing_final_rows() {

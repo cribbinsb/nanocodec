@@ -1199,7 +1199,8 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
 }
 
 /// Evaluate the equal-weight compound prediction averaging `primary_reference`
-/// at `primary_mv` and `secondary_reference` at `secondary_mv` (`AV1 §7.11.3.15`).
+/// at `primary_mv` and `secondary_reference` at `secondary_mv`, rounded as the
+/// codec's filter family reconstructs it (`AV1 §7.11.3.15`, HEVC eq. 8-251).
 ///
 /// Called only when both single-reference choices are inter and within
 /// `refs.second_compound_margin` of each other, so compound is tried only on
@@ -1257,7 +1258,8 @@ pub(crate) fn choose_compound_mode<B: CodecBackend>(
     // The compound candidate is one block prediction per reference.
     measure.count_positions(2);
     let mut dst_view = PlaneViewMut::new(pred_slice, w, w, h).expect("block fits");
-    dsp.average_compound(
+    dsp.average_compound_for(
+        filter,
         primary_measurer.size,
         (&compound_a[..area], &compound_b[..area]),
         w,
