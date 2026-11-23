@@ -25,6 +25,11 @@ not compared, and the count of checked encodes leaves it out.
 `--added STEM` (repeatable): a rung the new tree adds (`slow`, 2026-11-21) is listed as
 new and not compared, as above.
 
+`--old-env K=V` / `--new-env K=V` (repeatable): environment for one side only. With the
+same binary on both sides this checks that DSP tiers code identical streams
+(tools/ci/isa_identity.sh: `NC_DSP_ISA=scalar` against `avx2`, `avx2` against `avx512`;
+`neon` on aarch64), which every timing machine relies on (docs/benchmark-procedure.md).
+
 `--clip-dir`: where the clips are (`<clip>.yuv`, 1280x720 I420), for a machine
 without the PC's clip sets (the Jetson keeps crowd_mot17_09 in clips/quick).
 A clip missing there is left out, and the count of checked encodes says so.
@@ -121,12 +126,14 @@ def commands(codec: str, preset: list[str], frames: int,
     return out
 
 
-def stream_hash(binary: Path, args: list[str], work: Path) -> str:
-    """SHA-256 of the stream `binary` encodes with `args` (or the failure)."""
+def stream_hash(binary: Path, args: list[str], work: Path,
+                env: dict[str, str] | None = None) -> str:
+    """SHA-256 of the stream `binary` encodes with `args` (and `env` added), or the failure."""
     out = Path(tempfile.mkstemp(dir=work, suffix=".bin")[1])
     try:
         cmd = [str(binary), *args, "--output", str(out)]
-        run = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        run = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                             env={**os.environ, **(env or {})})
         if run.returncode:
             return "FAILED: " + run.stderr.strip()[-200:]
         return hashlib.sha256(out.read_bytes()).hexdigest()
@@ -147,7 +154,9 @@ def on_build_box(a: argparse.Namespace) -> int:
                "--clip-dir", box(a.clip_dir.resolve()), "--local",
                *(["--old-names"] if a.old_names else []),
                *[x for r in a.renamed for x in ("--renamed", r)],
-               *[x for r in a.added for x in ("--added", r)]]
+               *[x for r in a.added for x in ("--added", r)],
+               *[x for e in a.old_env for x in ("--old-env", e)],
+               *[x for e in a.new_env for x in ("--new-env", e)]]
     print("preset_identity on the build box (nc-remote; --local runs it here)", flush=True)
     return subprocess.call([str(NC_REMOTE), "run", "--worktree", str(REPO),
                             "--name", f"preset-identity-{REPO.name}",
@@ -170,6 +179,10 @@ def main() -> int:
                     help="a rung renamed between the builds: OLD_BINARY codes NEW as OLD")
     ap.add_argument("--added", action="append", default=[], metavar="STEM",
                     help="a rung the new tree adds: listed, not compared")
+    ap.add_argument("--old-env", action="append", default=[], metavar="K=V",
+                    help="environment for OLD_BINARY's encodes only (e.g. NC_DSP_ISA=scalar)")
+    ap.add_argument("--new-env", action="append", default=[], metavar="K=V",
+                    help="environment for NEW_BINARY's encodes only")
     ap.add_argument("--clip-dir", type=Path, default=CLIP_DIR,
                     help="the clips' directory (default: the PC's main set)")
     ap.add_argument("--local", action="store_true",
@@ -179,6 +192,8 @@ def main() -> int:
         return on_build_box(a)
 
     renamed = dict(r.split("=", 1) for r in a.renamed)
+    old_env = dict(e.split("=", 1) for e in a.old_env)
+    new_env = dict(e.split("=", 1) for e in a.new_env)
     jobs = []  # (name, old arguments, new arguments)
     added = []  # new rungs OLD_BINARY does not have (`--renamed`, `--added`)
     new_rungs = {*renamed, *a.added}
@@ -196,8 +211,8 @@ def main() -> int:
     with tempdirs.temp_dir("preset-identity") as tmp:
         work = Path(tmp)
         with ThreadPoolExecutor(a.jobs) as pool:
-            old = pool.map(lambda j: stream_hash(a.old, j[1], work), jobs)
-            new = pool.map(lambda j: stream_hash(a.new, j[2], work), jobs)
+            old = pool.map(lambda j: stream_hash(a.old, j[1], work, old_env), jobs)
+            new = pool.map(lambda j: stream_hash(a.new, j[2], work, new_env), jobs)
             pairs = list(zip(jobs, old, new))
     if not pairs:
         print(f"no clip of {', '.join(CLIPS)} in {a.clip_dir}: nothing checked")

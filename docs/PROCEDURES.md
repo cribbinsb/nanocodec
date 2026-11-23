@@ -217,6 +217,7 @@ tools/ci/realuse_conformance.sh            # deployment features (VFR, frame dro
 tools/ci/vp9_conformance.sh               # VP9 decoder: 305 libvpx vectors (303 profile 0, 2 profile 2), 305/305, vs vpxdec (tools/ci/conformance.py --suite vp9-libvpx)
 tools/ci/av1_conformance.sh               # AV1 decoder: 242 libaom Main vectors (176 8-bit, 66 10-bit) vs aomdec (tools/ci/conformance.py --suite av1-libaom)
 tools/ci/syntax_stress.py --quick          # random legal decisions vs standard decoders (section 4)
+tools/ci/isa_identity.sh BINARY            # every shipped preset: scalar = avx2 = avx512 streams (neon on aarch64); the benchmark procedure needs it
 cargo run --release -p nanocodec-checkasm [-- --bench]   # SIMD vs scalar reference, kernel timings
 ```
 
@@ -1490,6 +1491,7 @@ tests.
   stored values (VMAF v1 at 6 decimals, MS-SSIM within 2.2e-6), so cached
   points stay valid across them. Build and numbers:
   `docs/handoff/eval-throughput.md` "GPU VMAF".
+- **Benchmark procedure (draft BP-1, 2026-11-23):** [benchmark-procedure.md](benchmark-procedure.md) is to become the one normative procedure for published results (single run per encode, c8a.large timing, cloud libvmaf scoring), measured in [analysis/benchmark-method-2026-11-23.md](analysis/benchmark-method-2026-11-23.md). Until its scripts exist, the rules below describe what the current charts did.
 - **Results charts: what a published BD number is (results audit 2026-11-23, findings 2,
   7, 9, 11; `eval/nceval/chart.py`, `bdrate.py`, `jreal.regime_terms`, `buffer_use.py`):**
   - **Rungs.** Every encoder codes the real-use ladder 150 / 300 / 600 / 1200 kbps and the
