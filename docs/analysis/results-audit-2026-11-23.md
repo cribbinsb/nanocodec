@@ -614,3 +614,50 @@ ffmpeg.wasm 0.12.10. Old: its module start-up and the whole command counted, our
 - **Damage so far:** on the Fixed QP lens, against the PSNR-tuned zero line, every saving shown is 4–5 points smaller
   in weighted PSNR, and x265 `medium` stays ahead of our HEVC `medium` on that metric (−15.9 against −12.3).
   The CBR headline's damage is not known until the re-measure lands.
+
+### Main chart, 0.6.0 as published and re-measured (findings 1, 2, 3, 12, 16)
+
+Re-measured 2026-11-23 on the main chart's 11 VAL clips (not a published chart view; the
+held-out views follow). Quality: every encode of the chart (the real-use ladder, the upper
+rungs, the low rungs on four clips), plain full-range BD-J against default-tuned x264
+`medium`, references on the timed LTO/PGO builds with 2b8b831d6's settings. Speed: c8a.large,
+the 0.6.0 PGO builds (207745d7; H.264 Default and Veryfast on their own quality builds'
+PGO binaries c9cff89f and 20d31869), every encode its quality point scores, paired rounds on
+one pinned core. Both columns change through the method (quality) and the timing (speed); the
+quality change is mostly the plain BD (no double-weighted low half) and the upper rungs.
+Records: ~/nanocodec-data/charts/timing-cbr/main-060-vs-head-2026-11-23/ (tables.md has
+every point).
+
+| Point (0.6.0) | Published BD-J / fps | Corrected BD-J / fps |
+|---|---:|---:|
+| VVC Veryslow | −57.9 / 30.9 | −52.6 / 38.7 |
+| VVC | −54.4 / 101.7 | −47.7 / 111.2 |
+| AV2 | −52.9 / 150.7 | −46.3 / 148.2 |
+| AV1 | −50.1 / 179.0 | −43.1 / 180.8 |
+| AV1 Fast | −48.4 / 252.9 | −40.7 / 255.0 |
+| HEVC | −49.2 / 167.9 | −42.0 / 175.1 |
+| HEVC Fast | −45.2 / 281.8 | −37.4 / 279.8 |
+| AV1 Veryfast | −40.1 / 419.4 | −27.9 / 402.6 |
+| VP9 Veryfast | −33.4 / 393.8 | −21.7 / 429.3 |
+| H.264 | −23.1 / 198.4 | −19.7 / 217.3 |
+| H.264 Veryfast | −5.3 / 510.6 | +7.1 / 541.9 |
+| x264 `medium` (zero line) | 0 / 112.8 | 0 / 100.3 |
+| x264 `ultrafast` | +48.6 / 1017.0 | +64.3 / 728.5 |
+| SVT-AV1 M13 | −28.8 / 445.4 | −18.9 / 446.1 |
+| libvpx VP9 cpu7 (AQ 3 now) | +1.6 / 122.7 | −9.0 / 186.3 |
+
+- **Our savings are 3–12 points smaller** on every rung; the fast rungs lose most (AV1 Veryfast
+  −40.1 → −27.9, VP9 Veryfast −33.4 → −21.7, H.264 Veryfast −5.3 → +7.1). The references
+  shrink too (SVT-AV1 M13 −28.8 → −18.9), so the ranking moves less than the numbers.
+- **Speed:** most of our points are within ±10 % of the published fps; the slow rungs gain
+  10–28 % (their fixed-QP stand-ins were slower than their CBR encodes). x264 `ultrafast` and
+  `veryfast` lose 25–28 % and x265 gains 1–24 %: the fixed-QP timing favoured some references
+  and penalised others.
+- **H.264 Default and Veryfast (0.6.0) were timed on another build than their quality**
+  (quality c9cff89f / 20d31869, timing 207745d7, which codes other CBR bytes, e.g. 92,251
+  against 92,168 on one encode). The corrected values time each on its own quality build;
+  since 644e71b24 a timed encode whose stream hash is not its quality stream's is refused.
+- **Head (7c1c5334f) against 0.6.0, both corrected:** the front is +0.38 BD-J points
+  (worse) at equal speed and 0.98× the speed at equal BD-J. By codec (J points, speed):
+  H.264 −0.81, 1.038×; HEVC +0.12, 0.985×; AV1 +0.45, 0.958×; VP9 +0.37, 0.967×;
+  AV2 −0.07, 1.011×; VVC −0.14, 1.019×.
