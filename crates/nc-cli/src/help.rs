@@ -385,6 +385,11 @@ pub const COMMANDS: &[CommandDoc] = &[
                     "1: decode every frame and write nothing (for timing).",
                 ),
                 opt(
+                    "--bench",
+                    "N",
+                    "Time N in-process decodes of the stream in memory (JSON lines).",
+                ),
+                opt(
                     "--film-grain",
                     "0|1",
                     "AV1: 0 shows frames without film grain.",
