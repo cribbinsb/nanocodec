@@ -86,7 +86,7 @@ use crate::startup_lookahead::startup_scene_profile;
 use crate::still_plan::StillPlan;
 use crate::still_skip::StaticSkipTest;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
-use crate::threshold_control::{BandEvidence, ThresholdControl, Tool};
+use crate::threshold_control::{FrameEvidence, ThresholdControl, Tool};
 use crate::timeline::{FrameTime, Timeline};
 use crate::transplant::{PartitionLog, Transplant};
 use leaf_rd::LeafSearch;
@@ -4655,7 +4655,7 @@ fn configured_cadence<B: CodecBackend>(config: &EncoderConfig, backend: &B) -> Q
 fn record_motion_evidence(
     motion: &MotionAnalysis,
     search: &SearchConfig,
-    evidence: &mut BandEvidence,
+    evidence: &mut FrameEvidence,
 ) {
     let threshold = search.gates.one_position_per_pixel;
     for stats in motion.sb.cells() {
@@ -4680,7 +4680,7 @@ fn record_depth_evidence<B: CodecBackend>(
     planner: &Planner<'_, B>,
     sb: &Block,
     partition: &Partition,
-    evidence: &mut BandEvidence,
+    evidence: &mut FrameEvidence,
 ) {
     if evidence.band().is_none() {
         return;

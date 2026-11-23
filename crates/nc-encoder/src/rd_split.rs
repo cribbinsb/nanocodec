@@ -130,7 +130,7 @@ use crate::reuse::{CodedBlock, ReuseTerm};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
 use crate::stop_inputs::{StopEvidence, StopInputs};
 use crate::stop_value::StopNetwork;
-use crate::threshold_control::BandEvidence;
+use crate::threshold_control::FrameEvidence;
 use crate::trial_gate::{KeyNodeEvidence, key_trial_score};
 use nc_analysis::linear_threshold::LinearThreshold;
 
@@ -638,7 +638,7 @@ pub(super) struct EngineMark {
     /// The label dump's leaf records (`labels.rs`), while it is on.
     label_leaves: usize,
     reuse: Option<usize>,
-    evidence: BandEvidence,
+    evidence: FrameEvidence,
 }
 
 /// The engine's own state after a node's best candidate so far, put back
@@ -648,7 +648,7 @@ struct EngineKept {
     block_offsets: Vec<(f64, f64)>,
     label_leaves: Vec<labels::LeafLabel>,
     reuse: Vec<CodedBlock>,
-    evidence: BandEvidence,
+    evidence: FrameEvidence,
 }
 
 impl<B: CodecBackend> Encoder<B> {

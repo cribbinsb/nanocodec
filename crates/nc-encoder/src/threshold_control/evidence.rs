@@ -1,0 +1,119 @@
+//! What the adapted tools report: paired evidence from the blocks that ran
+//! them, gathered per coding of a frame.
+//!
+//! Every observation is a block on which the outcome is known both with
+//! the tool's extra work and without it (the cheap alternative: the
+//! unrefined seed, the pruned candidate, the reused choice). It carries a
+//! weight and the part of that weight the cheap alternative would have
+//! lost. A tool that only knows whether its work changed the decision
+//! reports weight 1 and loss 0 or 1 (a *run* and a *win*); a tool that
+//! knows what each choice is worth reports that value and the part its
+//! work changed, so one large change counts for more than many negligible
+//! ones.
+
+use super::tool::{TOOL_COUNT, Tool};
+
+/// A tool's evidence: the weight of its observations (`runs`) and the part
+/// of it the cheap alternative would have lost (`wins`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Evidence {
+    pub(super) runs: u64,
+    pub(super) wins: u64,
+}
+
+impl Evidence {
+    pub(super) fn add(&mut self, other: Self) {
+        self.runs = self.runs.saturating_add(other.runs);
+        self.wins = self.wins.saturating_add(other.wins);
+    }
+
+    /// The share of the weight the cheap alternative would have lost.
+    pub(super) fn rate(self) -> f32 {
+        self.wins as f32 / self.runs as f32
+    }
+}
+
+/// The margin band (`adapt.band`): how far inside its gate a block still
+/// informs the gate's threshold, as a multiple of the threshold. A
+/// threshold of 0 (the gate off) has no band.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Band(pub(super) f32);
+
+impl Band {
+    /// Whether gate value `value` of a tool that runs where it is at least
+    /// `threshold` lies in the band above the threshold.
+    pub fn above(self, value: f32, threshold: f32) -> bool {
+        threshold > 0.0 && value >= threshold && value < self.0 * threshold
+    }
+
+    /// Whether gate value `value` of a tool that runs where it is at most
+    /// `threshold` lies in the band below the threshold.
+    pub fn below(self, value: f32, threshold: f32) -> bool {
+        threshold > 0.0 && value <= threshold && value > threshold / self.0
+    }
+}
+
+/// The evidence of one coding of a frame, gathered block by block while a
+/// controller wants it (`band` set); otherwise every record is a single
+/// test, so default encodes pay nothing measurable.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct FrameEvidence {
+    band: Option<Band>,
+    pub(super) tools: [Evidence; TOOL_COUNT],
+}
+
+impl FrameEvidence {
+    /// A tool that runs where its gate value `value` is at least
+    /// `threshold`: a run when `value` is in the band, won or not.
+    pub fn record_above(&mut self, tool: Tool, value: f32, threshold: f32, won: bool) {
+        if self.band.is_some_and(|band| band.above(value, threshold)) {
+            self.add(tool, 1, u64::from(won));
+        }
+    }
+
+    /// Adds evidence of `tool` of weight `runs`, `wins` of it lost without
+    /// the tool.
+    pub fn add(&mut self, tool: Tool, runs: u64, wins: u64) {
+        self.tools[tool as usize].add(Evidence { runs, wins });
+    }
+
+    /// The band this evidence is gathered in, `None` while none is.
+    pub fn band(&self) -> Option<Band> {
+        self.band
+    }
+
+    /// Starts a frame's (or a recoding's) evidence afresh, gathered in
+    /// `band` (`None`: not gathered).
+    pub fn clear(&mut self, band: Option<Band>) {
+        *self = Self {
+            band,
+            tools: [Evidence::default(); TOOL_COUNT],
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_band_above_the_threshold_counts() {
+        let mut evidence = FrameEvidence::default();
+        evidence.record_above(Tool::Subpel, 1.2, 1.0, true);
+        assert_eq!(evidence.tools[Tool::Subpel as usize], Evidence::default());
+        evidence.clear(Some(Band(2.0)));
+        evidence.record_above(Tool::Subpel, 0.9, 1.0, true);
+        evidence.record_above(Tool::Subpel, 2.5, 1.0, true);
+        evidence.record_above(Tool::Subpel, 1.0, 0.0, true);
+        evidence.record_above(Tool::Subpel, 1.2, 1.0, false);
+        assert_eq!(
+            evidence.tools[Tool::Subpel as usize],
+            Evidence { runs: 1, wins: 0 }
+        );
+        let band = Band(2.0);
+        assert!(band.below(0.08, 0.1));
+        assert!(!band.below(0.04, 0.1));
+        assert!(!band.below(0.12, 0.1));
+        assert!(!band.below(0.0, 0.0));
+    }
+}

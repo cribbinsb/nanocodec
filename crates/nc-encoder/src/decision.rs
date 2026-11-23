@@ -34,7 +34,7 @@ use crate::psy::{ac_energy, psy_penalty};
 use crate::quarter_predict::{QuarterPredict, predicted_step};
 use crate::rd_refine::{RdWalk, rd_refine_vector};
 use crate::refresh::RefreshWindow;
-use crate::threshold_control::{Band, BandEvidence, Tool};
+use crate::threshold_control::{Band, FrameEvidence, Tool};
 use nc_analysis::linear_threshold::{
     LinearThreshold, block_size_feature, flag_feature, log_lambda_feature,
 };
@@ -387,7 +387,7 @@ pub(crate) struct DecisionScratch {
     bilinear: Vec<(Mv, f32)>,
     /// What the gated tools achieved just inside their gates this frame
     /// (`threshold_control.rs`), read by the encoder after the frame.
-    pub(crate) evidence: BandEvidence,
+    pub(crate) evidence: FrameEvidence,
 }
 
 /// What a leaf decision's measurers share ([`Measurer::with_scratch`]).
@@ -1600,7 +1600,7 @@ impl GateOutcomes {
     /// Records each tool that ran, won when its vector is `winner`.
     #[cold]
     #[inline(never)]
-    fn record(self, winner: Mv, evidence: &mut BandEvidence) {
+    fn record(self, winner: Mv, evidence: &mut FrameEvidence) {
         for (tool, outcome) in [(Tool::Subpel, self.subpel), (Tool::Probe, self.probe)] {
             if let Some(o) = outcome {
                 evidence.record_above(tool, o.value, o.threshold, o.found == Some(winner));
@@ -1631,7 +1631,7 @@ impl RankBand {
     /// is the band candidate that last took the lead.
     #[cold]
     #[inline(never)]
-    fn report(&self, winner: Mv, evidence: &mut BandEvidence) {
+    fn report(&self, winner: Mv, evidence: &mut FrameEvidence) {
         let runs = self.runs.get();
         if runs > 0 {
             let won = self.leader.get() == Some(winner);
