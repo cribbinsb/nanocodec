@@ -883,3 +883,19 @@ fn stream_fixed_parameters_are_not_per_frame() {
         assert!(Encoder::<crate::H264Backend>::new(config(32, 32, 30, params)).is_err());
     }
 }
+#[test]
+fn startup_lookahead_switch_turns_the_lookahead_off() {
+    // H.264 asks for the second frame under rate control (its backend's
+    // first-key cap); `rate.startup_lookahead` 0 asks for none, so the CLI
+    // and capture loops code the first frame at once.
+    let wants = |params: ParamOverrides| {
+        let mut enc = Encoder::<crate::H264Backend>::new(config(64, 64, 30, params)).unwrap();
+        enc.set_rate_control(nc_encoder::RateControlConfig::new(200_000))
+            .unwrap();
+        enc.wants_look_ahead()
+    };
+    assert!(wants(ParamOverrides::default()));
+    let mut off = ParamOverrides::default();
+    off.set("rate.startup_lookahead", 0.);
+    assert!(!wants(off));
+}

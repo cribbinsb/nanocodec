@@ -1326,6 +1326,8 @@ param_group! {
             "camera motion (luma samples per frame) at which the start-up lookahead's first-key cap takes its whole value: from 1 sample per frame up to it the cap eases down from `rate.key_cap_buffer` (one buffer when that is off); at most 1 (0 = today) switches the whole cap on at 1 sample per frame",
         first_key_fixed_camera: 0.0, [0.0, 1.0],
             "how far a fixed camera (the start-up lookahead's share of unchanged blocks above 0.8) lifts the first-key cap back towards `rate.key_cap_buffer`, whatever the motion fit reads: 1 lifts it wholly on a fully unchanged picture, 0 ignores the share",
+        startup_lookahead: 1.0, [0.0, 1.0],
+            "1 lets the encoder ask for the second source frame before coding the first (`Encoder::wants_look_ahead`: the first key's rate-control cap and the fixed-QP moving-camera offset read it); 0 asks for none in any codec or rate mode, so the first frame is coded as soon as it arrives (benchmarks against encoders run without lookahead)",
         // 0.8, chosen under the 1.0 re-code ceiling (`rate.recode_overflow`,
         // now 1.15; 1.0 is `RateControlConfig::strict_buffer`): the key's
         // share of the buffer is ours. rc_oracle, medium, draw 2026-11-21 quick (24 clips

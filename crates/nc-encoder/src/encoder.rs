@@ -85,7 +85,7 @@ use crate::second_reference::{
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use crate::source_scale::{SourceScaler, scale_source_picture};
 use crate::spatial::SpatialConfig;
-use crate::startup_lookahead::startup_scene_profile;
+use crate::startup_lookahead::{StartupLookahead, startup_scene_profile};
 use crate::still_plan::StillPlan;
 use crate::still_skip::StaticSkipTest;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
@@ -270,8 +270,9 @@ pub struct Encoder<B: CodecBackend> {
     /// `rate.cadence_fixed_qp`: the cadence also applies without rate control.
     cadence_fixed_qp: bool,
     /// The second source frame, handed over before the first is coded
-    /// ([`Encoder::look_ahead`]); consumed by the first frame.
-    lookahead: Option<Picture>,
+    /// ([`Encoder::look_ahead`]) and consumed by the first frame, unless
+    /// `rate.startup_lookahead` turns the lookahead off.
+    lookahead: StartupLookahead,
     /// The fixed-QP structure under camera motion (`moving_camera.rs`).
     moving_camera: MovingCamera,
     /// `rate.fixed_qp_key_ln_interval`: QP units finer a fixed-QP key is
@@ -451,6 +452,7 @@ impl<B: CodecBackend> Encoder<B> {
                 .key_cells(f64::from(persist.reuse_keys))
         });
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
+        let lookahead = StartupLookahead::new(&RateParams::from_overrides(&config.params));
         let moving_camera = MovingCamera::new(
             &RateParams::from_overrides(&config.params),
             config.key_qp_offset.is_some(),
@@ -574,7 +576,7 @@ impl<B: CodecBackend> Encoder<B> {
             quantizer_steps,
             rate_steps,
             cadence_fixed_qp,
-            lookahead: None,
+            lookahead,
             moving_camera,
             fixed_qp_key_per_ln,
             reuse_frame: None,
@@ -1820,17 +1822,21 @@ impl<B: CodecBackend> Encoder<B> {
                 scale_source_picture(&self.dsp, &picture, &mut scaled);
                 picture = scaled;
             }
-            self.lookahead = Some(picture);
+            self.lookahead.hold(picture);
         }
         Ok(())
     }
 
     /// Whether [`Encoder::look_ahead`] would be used: before the first
     /// frame, with rate control and `rate.first_key_lookahead` on, or at
-    /// fixed QP with `rate.fixed_qp_moving_key`. A capture loop holds the
-    /// first frame back only then.
+    /// fixed QP with `rate.fixed_qp_moving_key`, unless
+    /// `rate.startup_lookahead` is 0. A capture loop holds the first frame
+    /// back only then.
     #[must_use]
     pub fn wants_look_ahead(&self) -> bool {
+        if !self.lookahead.is_on() {
+            return false;
+        }
         if let Some(spatial) = self.spatial.as_ref() {
             return spatial.wants_look_ahead(&self.layer);
         }
