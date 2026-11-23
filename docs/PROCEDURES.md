@@ -860,7 +860,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   owner, 2026-11-11). Each level reports the class-balanced J, a 90 %
   bootstrap interval over clips (resampled within strata) and n. L1/L2 stop
   only a confident loss (lower bound > +0.5 %); L3 adopts when the interval
-  favours the candidate (mean < 0, upper bound ≤ +0.3 %, on L3's own
+  favours the candidate (mean < 0 and the whole interval below 0 since 2026-11-23, on L3's own
   clips: L2 is a different estimator and is no longer pooled), rejects when the whole interval is above 0, else AMBIGUOUS;
   judged as a guideline, guards listed for judgement. Pool: 190 graded clips, 151
   source families (2026-11-11). `--max-level 2` ranks ideas

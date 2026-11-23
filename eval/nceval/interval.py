@@ -9,9 +9,11 @@ bootstrap over clips, resampled within each draw stratum (nceval.pool).
 Decision (owner, 2026-11-11; judged as a guideline):
   - L1 / L2 stop a candidate only when it is confidently worse: the whole
     interval above +STOP_LOWER_PCT. Anything else goes on to the next level.
-  - L3 adopts when the interval favours the candidate: mean < 0 and the
-    upper bound at most +ADOPT_UPPER_PCT; it rejects (WORSE) when the
-    whole interval is above 0; otherwise AMBIGUOUS (not adopted).
+  - L3 adopts when the whole interval is below 0 (and the mean below
+    -ADOPT_MIN_GAIN_PCT); it rejects (WORSE) when the whole interval is above
+    0; otherwise AMBIGUOUS (not adopted): an interval that crosses 0 is no
+    evidence of a gain (coordinator, 2026-11-23; it allowed an upper bound up
+    to +0.3 % before).
   - A level whose candidate and anchor code identical streams (every clip's J
     delta 0, so the whole interval within IDENTICAL_PCT of 0) is NEUTRAL at
     L3: it neither adopts nor rejects, and the decision falls to the other
@@ -33,8 +35,7 @@ BOOTSTRAP_DRAWS = 2000
 #: L1/L2 stop: the interval's lower bound above this (percent J).
 STOP_LOWER_PCT = 0.5
 #: L3 adopt: mean below -ADOPT_MIN_GAIN_PCT (identical builds measure
-#: -0.00%, rounding) and the upper bound at most ADOPT_UPPER_PCT (percent J).
-ADOPT_UPPER_PCT = 0.3
+#: -0.00%, rounding) and the whole interval below 0 (percent J).
 ADOPT_MIN_GAIN_PCT = 0.05
 #: An interval this close to 0 (percent J) on both sides is identical streams:
 #: the J deltas of identical points are 0 up to summation rounding (about 1e-14).
@@ -117,7 +118,7 @@ def decide(stats: dict, final: bool) -> str:
         return WORSE
     if not final:
         return CONTINUE
-    if stats["mean"] < -ADOPT_MIN_GAIN_PCT and stats["hi"] <= ADOPT_UPPER_PCT:
+    if stats["mean"] < -ADOPT_MIN_GAIN_PCT and stats["hi"] < 0:
         return BETTER
     # At L3 a loss the interval is sure of is a loss, however small.
     return WORSE if stats["lo"] > 0 else AMBIGUOUS

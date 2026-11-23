@@ -74,6 +74,7 @@ from pathlib import Path
 
 from .config import load_paths
 from .encoders.nanocodec import preset_values
+from .interval import ADOPT_MIN_GAIN_PCT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEDGER = REPO_ROOT / "eval" / "results" / "levers.jsonl"
@@ -98,10 +99,6 @@ EVIDENCE = ("L3", "final-check", "L2", "tune-ladder", "tune-f2", "L1", "sensitiv
             "tune-f1", "fixedqp", "lens")
 #: ARM and x86 CPU changes count equally (owner, 2026-11-21: no target is special).
 JETSON_WEIGHT = 1.0
-#: Replay decision, as nceval.interval decides L3: adopt below -ADOPT_MIN_GAIN_PCT
-#: with the upper bound at most ADOPT_UPPER_PCT; reject when the bound is above 0.
-ADOPT_MIN_GAIN_PCT = 0.05
-ADOPT_UPPER_PCT = 0.3
 #: A CPU change smaller than this (percent) counts as free: its break-even k is noise.
 CPU_NOISE_PCT = 0.05
 #: Values closer than this are the same setting (float round trips in JSON/TOML).
@@ -735,7 +732,8 @@ def decide(row: dict, k: float) -> str:
         return "no-cpu"
     if lo is None or hi is None:
         return "lead" if j < -ADOPT_MIN_GAIN_PCT else "trail" if j > ADOPT_MIN_GAIN_PCT else "flat"
-    if j < -ADOPT_MIN_GAIN_PCT and hi <= ADOPT_UPPER_PCT:
+    # As nceval.interval decides L3: adopt only when the whole interval is below 0.
+    if j < -ADOPT_MIN_GAIN_PCT and hi < 0:
         return "better"
     return "worse" if lo > 0 else "ambiguous"
 
