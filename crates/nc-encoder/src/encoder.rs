@@ -19,7 +19,8 @@ use nc_dsp::Dsp;
 
 use crate::aq::{BlockAq, native_offset};
 use crate::backend::{
-    BlockDecision, CodecBackend, FramePlan, FrameType, IntraChoice, PredictionMode, ReferenceChoice,
+    BlockDecision, CodecBackend, FinalCandidate, FramePlan, FrameType, IntraChoice, PredictionMode,
+    ReferenceChoice,
 };
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::cu_pricing;
@@ -3919,12 +3920,61 @@ impl<B: CodecBackend> Encoder<B> {
             (&self.frame_decision_params, analysis.0),
             refresh,
         );
-        [searched, merged]
+        let margin = 1.0 - self.frame_decision_params.bi_pair_margin;
+        let Some((pair, second)) = [searched, merged]
             .into_iter()
             .flatten()
-            .filter(|(pair, _)| pair.cost < choice.cost)
+            .filter(|(pair, _)| pair.cost < choice.cost * margin)
             .min_by(|a, b| a.0.cost.total_cmp(&b.0.cost))
-            .unwrap_or(best)
+        else {
+            return best;
+        };
+        if let PredictionMode::Inter(pair_mv) = pair.mode.prediction()
+            && self.frame_decision_params.bi_pair_rd >= 0.5
+            && !self.pair_pays_when_coded(
+                node,
+                source,
+                (reference, secondary),
+                (first_mv, pair_mv, second),
+            )
+        {
+            return best;
+        }
+        (pair, second)
+    }
+
+    /// `decision.bi_pair_rd`: whether the two-hypothesis winner (first
+    /// vector `pair_mv`, second half `second`) costs less than the
+    /// single-reference choice at `single_mv` when both are coded (luma
+    /// transform, quantisation and bits); `true` where the backend cannot
+    /// price either (the ranking stands).
+    fn pair_pays_when_coded(
+        &mut self,
+        node: &Block,
+        source: &Picture,
+        (reference, secondary): (&Picture, Option<&Picture>),
+        (single_mv, pair_mv, second): (Mv, Mv, ReferenceChoice),
+    ) -> bool {
+        let second_reference = match second {
+            ReferenceChoice::Compound { .. } => secondary.unwrap_or(reference),
+            _ => reference,
+        };
+        let paired = self.backend.pair_coded_cost(
+            source,
+            [reference, second_reference],
+            node,
+            (pair_mv, second),
+        );
+        let single = self.backend.final_coded_cost(
+            source,
+            reference,
+            node,
+            FinalCandidate::Inter(single_mv),
+        );
+        match (paired, single) {
+            (Some(paired), Some(single)) => paired < single,
+            _ => true,
+        }
     }
 
     /// The best inter mode of `node` predicted from the `secondary`

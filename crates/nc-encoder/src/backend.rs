@@ -543,6 +543,22 @@ pub trait CodecBackend {
         let _ = (block, out);
     }
 
+    /// The coded luma cost (as [`CodecBackend::final_coded_cost`]) of
+    /// `block` predicted by `pair` ([`ReferenceChoice::PrimaryPair`] or
+    /// [`ReferenceChoice::Compound`]) with first vector `first_mv` into
+    /// `references[0]` and its second half into `references[1]`; `None`
+    /// when the backend cannot price it.
+    fn pair_coded_cost(
+        &mut self,
+        source: &Picture,
+        references: [&Picture; 2],
+        block: &Block,
+        (first_mv, pair): (Mv, ReferenceChoice),
+    ) -> Option<f32> {
+        let _ = (source, references, block, first_mv, pair);
+        None
+    }
+
     /// Estimated bits to signal [`ReferenceChoice::PrimaryPair`] prediction
     /// of `block` at `first_mv` and `second_mv` (prediction direction,
     /// reference indices, both vector differences; residual excluded). Used

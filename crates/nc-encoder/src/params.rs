@@ -601,6 +601,10 @@ param_group! {
         /// for backends that code it (generalised B slices).
         bi_pair: 0.0, [0.0, 1.0],
             "1 tries, for each inter leaf whose primary choice is inter, the average of the primary reference at that vector and at a searched second vector (low-delay bi-prediction, backends that code it); 0 never: 1 costs about 13 block predictions per tried leaf plus 4 per refinement step",
+        bi_pair_margin: 0.0, [0.0, 1.0],
+            "with `decision.bi_pair`: a two-hypothesis candidate replaces the single-reference choice only when it costs at least this fraction less (1 never: B slices without pair trials)",
+        bi_pair_rd: 0.0, [0.0, 1.0],
+            "with `decision.bi_pair`: 1 confirms a two-hypothesis winner on coded luma cost (transform, quantisation, residual bits) against the single-reference choice, as the reference encoders decide; 0 keeps the prediction-variance ranking",
         bi_pair_steps: 2.0, [0.0, 8.0],
             "with `decision.bi_pair`: quarter-sample refinement crosses of the second vector after its candidates are ranked (each 4 block predictions; stops early when a cross finds nothing cheaper): higher is slower",
         intra_gate_variance: 64.0, [0.0, 1024.0],

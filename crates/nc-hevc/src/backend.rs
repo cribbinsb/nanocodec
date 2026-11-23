@@ -1597,6 +1597,16 @@ impl CodecBackend for HevcBackend {
         }
     }
 
+    fn pair_coded_cost(
+        &mut self,
+        source: &Picture,
+        references: [&Picture; 2],
+        block: &Block,
+        pair: (Mv, ReferenceChoice),
+    ) -> Option<f32> {
+        self.price_pair(source, references, block, pair)
+    }
+
     fn primary_pair_mode_bits(&mut self, block: &Block, first_mv: Mv, second_mv: Mv) -> f32 {
         self.bi_mode_bits(block, bi_motion(first_mv, (second_mv, 0)))
     }
