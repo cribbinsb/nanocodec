@@ -222,7 +222,13 @@ adapt.motion = 1
 # final check -0.66 % [-0.89, -0.42]. Not carried to Fast (quick L1 +1.39 %).
 adapt.depth = 1
 adapt.quarter = 1
-decision.subpel_quarter_predict = 1
+# The switch at target 0.02 with the unmeasured parabola step (predict 2), as on Veryfast: it
+# takes the step nearly everywhere (docs/analysis/adaptive-thresholds-2026-11-23.md).
+# nceval.train 2026-11-23 vs fa55faa23 at k 0.4499, CPU on its own encodes (key1 -1.24 %,
+# 1/150 -0.60 %, 1/300 -0.58 %): L3 J -0.49 % [-0.71, -0.28], final check -0.15 % [-0.32, +0.02],
+# both BETTER.
+adapt.quarter_target = 0.02
+decision.subpel_quarter_predict = 2
 # Layer propagation (`layer_propagation.rs`, docs/handoff/block-aq.md "Layer propagation retry"):
 # on layered mini-GOPs, T0 blocks the last period reused little go towards the top layer's
 # quantizer, rounded to a 3-QP grid, stopping in the run-up to a scheduled key (`prekey`; without
