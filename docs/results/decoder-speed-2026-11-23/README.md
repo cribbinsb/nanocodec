@@ -58,27 +58,50 @@ ms per frame: median of the 15 passes (min–max); ratio = ours median / referen
 
 ## Browser: node, `../wasm-yardstick-2026-11-23/wasm.json`
 
-`tools/web/ffmpeg_wasm_yardstick.py` under node v22.21.1 (V8) on the same box and core, 7
-interleaved rounds, one process per run, one decode per process: 7 values per side.
+`tools/web/ffmpeg_wasm_yardstick.py` under node v22.21.1 (V8) on the same machine type and core
+(a second c8a.large session, 2026-11-23), 7 interleaved rounds, one process per run, one
+decode or encode per process: 7 values per side. Both sides are timed on the codec calls
+alone: neither is charged module start-up, probing, demuxing or command parsing.
 
 - Ours: the `BrowserDecoder.decode` calls (`decode_ms_per_frame`; the display hand-off,
-  I420 to RGBA, is reported beside it and not included). Includes copying each packet into
-  the module's memory.
+  I420 to RGBA, is reported beside it and not included; includes copying each packet into
+  the module's memory) and the `BrowserEncoder.encode` calls (`encode_ms_per_frame`;
+  loading each frame into a `SourceFrame` is reported beside it, in `ms_per_frame`).
 - ffmpeg.wasm: `@ffmpeg/core` 0.12.10 (latest on npm on 2026-11-23; no SIMD
-  variant is published: `@ffmpeg/core-mt` is the multi-thread build), FFmpeg 5.1.4 under
-  emscripten with `--disable-asm` and `-O3 -msimd128`: compiler-generated SIMD128 only,
-  FFmpeg's hand-written SIMD kernels are off. One thread. Time = the sum of its
-  `decode_video` calls as FFmpeg's `-benchmark_all` logs them (`decode_ms`).
-- Start-up (module instantiation) and the whole-run measure the earlier record used (start-up
-  plus the whole `exec`, here also carrying `-benchmark_all`'s logging) are recorded beside.
+  variant is published: `@ffmpeg/core-mt` is the multi-thread build), FFmpeg 5.1.4 and x264
+  under emscripten with `--disable-asm` and `-O3 -msimd128`: compiler-generated SIMD128 only,
+  FFmpeg's and x264's hand-written SIMD kernels are off. One thread. Time = the sum of its
+  `decode_video` / `encode_video` calls as FFmpeg's `-benchmark_all` logs them.
+- Start-up (module instantiation) and the whole-run measure the 2026-11-19 record used
+  (start-up plus the whole `exec`, here also carrying `-benchmark_all`'s logging) are
+  recorded beside.
 
 ms per frame: median of 7 (min–max); ratio = ours median / ffmpeg.wasm median.
 
+### Decode
+
 | codec | stream | ours ms/frame | ffmpeg.wasm decode ms/frame | ratio | ffmpeg.wasm start-up ms | ffmpeg.wasm whole run ms/frame |
 |---|---|---|---|---|---|---|
-| hevc | `axis720.cam.hevc` | 1.81 (1.78–1.86) | 2.02 (2.01–2.07) | 0.90 | 117 (115–119) | 3.55 (3.54–3.62) |
-| h264 | `crowd_mot17_09.600k.h264.264` | 1.50 (1.47–1.54) | 1.82 (1.79–1.86) | 0.82 | 116 (114–120) | 3.51 (3.48–3.60) |
-| hevc | `crowd_mot17_09.600k.hevc.hevc` | 1.94 (1.89–1.99) | 3.06 (3.04–3.13) | 0.63 | 117 (116–121) | 4.56 (4.54–4.68) |
-| h264 | `crowd1080.3000k.x264.h264.264` | 5.12 (5.06–5.22) | 6.81 (6.78–7.11) | 0.75 | 117 (116–121) | 8.77 (8.74–9.15) |
-| hevc | `crowd1080.3000k.ours.hevc.hevc` | 5.68 (5.62–5.87) | 11.36 (11.32–11.79) | 0.50 | 117 (116–119) | 13.13 (13.09–13.57) |
-| vp9 | `crowd1080.3000k.vpxenc.vp9.ivf` | 5.00 (4.99–5.12) | 13.37 (13.23–13.64) | 0.37 | 116 (115–119) | 15.40 (15.26–15.65) |
+| hevc | `axis720.cam.hevc` | 1.80 (1.78–1.80) | 2.01 (2.00–2.10) | 0.89 | 114 (113–116) | 3.55 (3.50–3.67) |
+| h264 | `crowd_mot17_09.600k.h264.264` | 1.49 (1.47–1.50) | 1.80 (1.78–1.81) | 0.83 | 114 (113–115) | 3.50 (3.47–3.56) |
+| hevc | `crowd_mot17_09.600k.hevc.hevc` | 1.89 (1.84–1.92) | 3.06 (3.03–3.09) | 0.62 | 113 (113–115) | 4.56 (4.53–4.61) |
+| h264 | `crowd1080.3000k.x264.h264.264` | 5.09 (5.04–5.43) | 6.79 (6.74–6.88) | 0.75 | 114 (114–116) | 8.75 (8.68–8.84) |
+| hevc | `crowd1080.3000k.ours.hevc.hevc` | 5.63 (5.59–5.75) | 11.35 (11.32–11.48) | 0.50 | 115 (113–117) | 13.10 (13.08–13.29) |
+| vp9 | `crowd1080.3000k.vpxenc.vp9.ivf` | 5.05 (4.93–5.20) | 13.31 (13.26–13.55) | 0.38 | 115 (113–116) | 15.32 (15.26–15.59) |
+
+### Encode
+
+crowd_mot17_09, 1280x720, 150 frames, 30 fps. Both sides have the same rate
+limits (`encode_settings` in the record): target 600 kbps, peak
+1200 kbps, buffer 600 kbit (1 s at the target). Ours:
+`set_rate_control(600, 1200, 1000): target kbps, peak kbps, buffer ms`. x264: `-b:v 600k -maxrate 1200k -bufsize 600k -tune zerolatency -bf 0 -rc-lookahead 0`.
+
+| run | encoder | encode calls ms/frame | whole (ours: with frame loading; ffmpeg.wasm: start-up and exec) ms/frame | achieved kbps (median) |
+|---|---|---|---|---|
+| h264 | ours | 9.71 (9.61–9.76) | 9.81 (9.70–9.88) | 586 |
+| h264-fast | ours | 7.18 (7.15–7.28) | 7.27 (7.24–7.37) | 587 |
+| hevc-fast | ours | 9.43 (9.33–9.59) | 9.51 (9.44–9.68) | 586 |
+| vp9 | ours | 14.15 (14.07–14.48) | 14.24 (14.16–14.58) | 590 |
+| av1-fast | ours | 9.60 (9.53–9.71) | 9.71 (9.63–9.80) | 591 |
+| x264 veryfast | ffmpeg.wasm x264 | 30.12 (29.96–31.57) | 31.14 (31.01–32.65) | 527 |
+| x264 ultrafast | ffmpeg.wasm x264 | 11.94 (11.80–12.59) | 13.03 (12.89–13.76) | 558 |

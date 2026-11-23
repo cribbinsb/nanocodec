@@ -60,7 +60,8 @@ function decodeRows(native, browser) {
     if (decodeState.platform !== 'wasm') {
       const v = r[decodeState.platform];
       return { r, reference: r.reference, ours: v?.ours_ms ?? null, ref: v?.ref_ms ?? null, ratio: v?.ratio ?? null,
-        second: v?.second_ratio != null ? `vs ${r.second_reference} ${v.second_ratio.toFixed(2)}` : '' };
+        second: v?.second_ratio != null ? `vs ${r.second_reference} ${v.second_ratio.toFixed(2)}`
+          : (r.second_reference ? `vs ${r.second_reference}: ${native.not_measured}` : '') };
     }
     const w = browser.decode.find((d) => d.codec === r.codec && d.stream === r.stream);
     return { r, reference: 'ffmpeg.wasm', ours: w?.ours_ms ?? null, ref: w?.ref_ms ?? null, ratio: w?.ratio ?? null, second: '' };
@@ -74,14 +75,16 @@ function decodeRows(native, browser) {
 
 function decoders(native, browser, root) {
   const rows = decodeRows(native, browser);
-  const ms = (v) => (v === null ? 'no data' : `${v.toFixed(2)} ms`);
+  // Native cells without an in-process time say so (data/decoders.json not_measured).
+  const missing = decodeState.platform === 'wasm' ? 'no data' : native.not_measured;
+  const ms = (v) => (v === null ? missing : `${v.toFixed(2)} ms`);
   root.querySelector('.decoder-note').textContent = decodeState.platform === 'wasm'
     ? `Browser: our module and ffmpeg.wasm, one x86 core, same session. ffmpeg.wasm has no SIMD and no AV1, VVC or AV2 decoder; streams it was not run on show no data. ${browser.measured.caption}`
     : `${DECODE_PLATFORMS[decodeState.platform]}, every decoder single-threaded. ${native.measured_by_platform[decodeState.platform].caption}`;
   drawRatioBars(root.querySelector('.ratio-chart'), rows.map((x) => ({
     label: `${CODEC_NAMES[x.r.codec]} · ${x.r.stream}`, ratio: x.ratio,
     tip: x.ratio === null ? '' : `${CODEC_NAMES[x.r.codec]} ${x.r.stream}: ours ${ms(x.ours)}, ${x.reference} ${ms(x.ref)}`,
-  })), { axisLabel: 'our decode time ÷ the reference\u2019s (below 1: ours took less time)', missingText: 'no data' });
+  })), { axisLabel: 'our decode time ÷ the reference\u2019s (below 1: ours took less time)', missingText: missing });
   root.querySelector('.decoders').replaceChildren(table([
     { label: 'Codec', cell: (x) => CODEC_NAMES[x.r.codec] },
     { label: 'Stream', cell: (x) => x.r.stream },

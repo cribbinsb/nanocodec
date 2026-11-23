@@ -113,6 +113,13 @@ reader = "the Fixed QP views re-measured against x264 medium --tune psnr (result
 regen = "lens: 36 nceval.ctc local runs on the build box (~1 h); sample views: two aws_measure gap runs (~$1-3 each); timing: fixedqp_timing.py on c8a, c6a, c8g and the Jetson"
 
 [[keep]]
+path = "results/decoder-speed-2026-11-23"
+class = "durable"
+reader = "docs/results/decoder-speed-2026-11-23 and wasm-yardstick-2026-11-23 (site decoder and browser tables): their input streams (streams/, streams2/: tools/dev/aws_decode_speed.py --streams) and each session's raw outputs (session-*/: decoders.json, yardstick.json, platform notes, logs)"
+regen = "streams: copies of the Jetson's ~/speed-audit/streams{,2} (2026-11-10..13 encodes and camera recordings; not regenerable if those go); raw outputs: a c8a session, about 10 min and $0.02"
+require_globs = ["streams/*.hevc", "streams2/*.ivf"]
+
+[[keep]]
 path = "run"
 class = "durable"
 reader = "land.sh (verified-history, verified-head, land queue and locks), release.py (verified heads)"
@@ -676,3 +683,8 @@ class = "durable"
 reader = "docs/analysis/distill-fast-2026-11-22.md: the fast-rung distillation study's measured results (oracle arm screens oracle/*.json, CPU A/B summaries cpu-*-run/summary.json, the partition transplant logs plogs/, the closed-loop A/Bs ab*-*.json and ctx-*.json, the box runs' model results box*/)"
 regen = "the oracle: 48 + 16 L1 screens and three CPU A/B rounds (~$3 on rented boxes, ~1 h); the models: v0 feature extraction and fits (~$4 on demand); about 40 MB"
 evicted_by = []
+
+[[regenerable]]
+path = "work/audit-decoders"
+reader = "nothing: the 2026-11-23 decoder re-measure's working copies (build and session logs, the measured nanocodec binary and browser module, a libavcodec-bench copy); its inputs and raw outputs moved to results/decoder-speed-2026-11-23"
+regen = "the binary and module rebuild from commit 1da4349e (release, tools/web/build.sh); libavcodec-bench is in anchors/*/bin (build_anchors.sh avbench)"
