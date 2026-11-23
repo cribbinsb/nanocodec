@@ -11,10 +11,10 @@
 use super::{GRID_SMALL_BLOCKS, GridBest, GridCosts, PixelFns};
 use core::arch::x86_64::{
     _mm_loadu_si128, _mm_storeu_si128, _mm256_cmplt_epu16_mask, _mm256_loadu_si256,
-    _mm256_mask_storeu_epi16, _mm512_add_epi64, _mm512_broadcast_i32x4, _mm512_cvtepi64_epi16,
-    _mm512_inserti32x4, _mm512_loadu_si512, _mm512_mask_storeu_epi32, _mm512_reduce_add_epi64,
-    _mm512_sad_epu8, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_storeu_si512,
-    _mm512_zextsi128_si512,
+    _mm256_mask_storeu_epi16, _mm256_min_epu16, _mm512_add_epi64, _mm512_broadcast_i32x4,
+    _mm512_cvtepi64_epi16, _mm512_inserti32x4, _mm512_loadu_si512, _mm512_mask_mov_epi32,
+    _mm512_mask_storeu_epi32, _mm512_reduce_add_epi64, _mm512_sad_epu8, _mm512_set1_epi32,
+    _mm512_setzero_si512, _mm512_storeu_si512, _mm512_zextsi128_si512,
 };
 
 /// Override only implemented kernels, retaining AVX2 for narrower shapes.
@@ -130,15 +130,43 @@ unsafe fn grid_x4<const STEP: usize>(
     tags: [u32; 4],
 ) {
     // SAFETY: the dispatcher validates all grids and this ISA.
-    let costs = unsafe { grids::<STEP, 4>(src, ss, refs, rs) };
-    // Fold in exactly the single-candidate order. No winner selection is
-    // reordered across candidates; lowest index wins equal costs.
-    for (grid, tag) in costs.iter().zip(tags) {
-        keep_min(
-            best,
-            &super::grid_costs::<super::avx2::Pairs>(grid, visible, STEP as u16),
-            tag,
-        );
+    let grids = unsafe { grids::<STEP, 4>(src, ss, refs, rs) };
+    let mut storage = core::mem::MaybeUninit::uninit();
+    let costs =
+        super::grid_costs_x4::<super::avx2::Pairs>(&mut storage, &grids, visible, STEP as u16);
+    keep_min_x4(best, costs, tags);
+}
+
+/// Fold four candidates into one masked write per tile group. Equal costs
+/// keep the first minimum, including the persistent result from before this call.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+fn keep_min_x4(best: &mut GridBest, costs: &[GridCosts; 4], tags: [u32; 4]) {
+    let tag_vectors = [
+        _mm512_set1_epi32(tags[0] as i32),
+        _mm512_set1_epi32(tags[1] as i32),
+        _mm512_set1_epi32(tags[2] as i32),
+        _mm512_set1_epi32(tags[3] as i32),
+    ];
+    for i in (0..GRID_SMALL_BLOCKS).step_by(16) {
+        // SAFETY: i..i + 16 stays within the small blocks and their tags.
+        unsafe {
+            let dst = best.small.as_mut_ptr().add(i);
+            let old = _mm256_loadu_si256(dst.cast());
+            let mut values = old;
+            let mut winners = _mm512_setzero_si512();
+            for (cost, tag) in costs.iter().zip(tag_vectors) {
+                let candidate = _mm256_loadu_si256(cost.small.as_ptr().add(i).cast());
+                let lower = _mm256_cmplt_epu16_mask(candidate, values);
+                values = _mm256_min_epu16(values, candidate);
+                winners = _mm512_mask_mov_epi32(winners, lower, tag);
+            }
+            let lower = _mm256_cmplt_epu16_mask(values, old);
+            _mm256_mask_storeu_epi16(dst.cast(), lower, values);
+            _mm512_mask_storeu_epi32(best.tag.as_mut_ptr().add(i).cast(), lower, winners);
+        }
+    }
+    for (cost, tag) in costs.iter().zip(tags) {
+        super::scalar::keep_min_large(best, cost, tag);
     }
 }
 

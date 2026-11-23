@@ -538,6 +538,46 @@ pub(super) fn keep_min(best: &mut GridBest, cost: &GridCosts, tag: u32) {
     super::scalar::keep_min_large(best, cost, tag);
 }
 
+/// Keep the running best and its tags in registers across all four grids.
+#[target_feature(enable = "neon")]
+pub(super) fn keep_min_x4(best: &mut GridBest, costs: &[GridCosts; 4], tag_values: [u32; 4]) {
+    let tags = [
+        vdupq_n_u32(tag_values[0]),
+        vdupq_n_u32(tag_values[1]),
+        vdupq_n_u32(tag_values[2]),
+        vdupq_n_u32(tag_values[3]),
+    ];
+    for i in (0..GRID_SMALL_BLOCKS).step_by(8) {
+        // SAFETY: these eight-lane updates stay inside the 80 small blocks
+        // and their tags. An equal cost cannot change the winning tag.
+        unsafe {
+            let small = best.small.as_mut_ptr().add(i);
+            let tags_lo = best.tag.as_mut_ptr().add(i);
+            let tags_hi = tags_lo.add(4);
+            let mut values = vld1q_u16(small);
+            let mut lo = vld1q_u32(tags_lo);
+            let mut hi = vld1q_u32(tags_hi);
+            for (cost, tag) in costs.iter().zip(tags) {
+                let candidate = vld1q_u16(cost.small.as_ptr().add(i));
+                let lower = vreinterpretq_s16_u16(vcltq_u16(candidate, values));
+                values = vminq_u16(values, candidate);
+                lo = vbslq_u32(
+                    vreinterpretq_u32_s32(vmovl_s16(vget_low_s16(lower))),
+                    tag,
+                    lo,
+                );
+                hi = vbslq_u32(vreinterpretq_u32_s32(vmovl_high_s16(lower)), tag, hi);
+            }
+            vst1q_u16(small, values);
+            vst1q_u32(tags_lo, lo);
+            vst1q_u32(tags_hi, hi);
+        }
+    }
+    for (cost, &tag) in costs.iter().zip(&tag_values) {
+        super::scalar::keep_min_large(best, cost, tag);
+    }
+}
+
 // ----------------------------------------------------------------- SATD ----
 
 #[target_feature(enable = "neon")]

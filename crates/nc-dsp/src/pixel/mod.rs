@@ -323,6 +323,29 @@ pub(crate) fn grid_costs<P: PairwiseU16>(
     GridCosts { small, large }
 }
 
+/// Scale, mask, and aggregate the four candidate grids directly into
+/// caller-owned storage. Every byte of each cost is filled before use.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[allow(clippy::inline_always, unsafe_code)]
+#[inline(always)]
+pub(crate) fn grid_costs_x4<'a, P: PairwiseU16>(
+    storage: &'a mut core::mem::MaybeUninit<[GridCosts; 4]>,
+    grids: &[[u16; 64]; 4],
+    visible: &[u16; 64],
+    scale: u16,
+) -> &'a [GridCosts; 4] {
+    let out = storage.as_mut_ptr().cast::<GridCosts>();
+    for (candidate, grid) in grids.iter().enumerate() {
+        // SAFETY: each candidate writes its own entry of this four-entry array.
+        unsafe {
+            out.add(candidate)
+                .write(grid_costs::<P>(grid, visible, scale));
+        }
+    }
+    // SAFETY: the loop wrote all four entries.
+    unsafe { storage.assume_init_ref() }
+}
+
 /// Four grid positions, folded in input order to preserve ties.
 pub(crate) type SadGridBestX4Fn = unsafe fn(
     src: &[u8],

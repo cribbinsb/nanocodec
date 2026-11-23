@@ -248,11 +248,8 @@ pub(super) unsafe fn sad_grid_best_x4<const STEP: usize>(
             unsafe { vst1q_u16(out.as_mut_ptr(), block_sads(sums)) };
         }
     }
-    for (grid, tag) in grids.iter().zip(tags) {
-        super::neon::keep_min(
-            best,
-            &super::grid_costs::<super::neon::Pairs>(grid, visible, STEP as u16),
-            tag,
-        );
-    }
+    let mut storage = core::mem::MaybeUninit::uninit();
+    let costs =
+        super::grid_costs_x4::<super::neon::Pairs>(&mut storage, &grids, visible, STEP as u16);
+    super::neon::keep_min_x4(best, costs, tags);
 }
