@@ -1134,7 +1134,12 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   (`train.measure_cpu`: each screen writes its `--cpu-plan`, one aws_cpu_ab run
   times them all, each screen gets its verified charge; "One measurement per
   decision"); leave-one-out marginals charge each arm its own CPU. Pass: L3 BETTER and the final check not
-  WORSE. By default the round's screens run on rented spot boxes through
+  WORSE. The final check is always the full ladder (it alone computes the worst-1 % BD and
+  flicker guards; L3 stays single-point). A pass whose screens tripped a guard is
+  PASS-GUARD: its commit block lists them, and land.sh (`tools/dev/land_train_guards.py`)
+  refuses it until the message has a `Guard-justification: <why>` line (2026-11-23: H.264
+  veryfast 327c20052 landed on a single-point final check with its worst frames worse on
+  27/36 clips and was reverted). By default the round's screens run on rented spot boxes through
   `tools/dev/aws_measure.py --batch` (CPU scoring; cloud points stay in the
   cloud cache), all boxes at once: screens are packed onto as few boxes as
   keep each run under ~20 min (one codec x preset's screens share a box, so

@@ -114,6 +114,7 @@ main() {
         if [[ -z "$checked_base" ]]; then
             printf '== land %s on %s %s\n' "$branch" "$target" "${base:0:9}"
             revert_guard "$base"
+            train_guard "$base"
             pre_land_checks "$base"
         elif touches_same_files "$checked_base" "$base"; then
             printf '== %s moved in files %s changes: checking again\n' "$target" "$branch"
@@ -191,6 +192,22 @@ revert_guard() {
     fi
     printf '%s\n' "$found" >&2
     die "refused: this commit reverts other agents' work (above); see the fix"
+}
+
+# A preset change whose nceval.train verdict tripped a guard (PASS-GUARD) lands only
+# with a `Guard-justification:` line in its commit message (tools/dev/land_train_guards.py;
+# 2026-11-23: a tripped worst-1 % guard went unread and H.264 veryfast was reverted).
+train_guard() {
+    local found status=0
+    found=$(python3 tools/dev/land_train_guards.py "$1" 2>&1 >/dev/null) || status=$?
+    ((status == 0)) && return 0
+    if [[ $found != *"Fix: "* ]]; then  # the check itself failed
+        printf '%s\n== WARNING: land_train_guards.py failed (exit %s): guards unchecked\n' \
+            "$found" "$status" >&2
+        return 0
+    fi
+    printf '%s\n' "$found" >&2
+    die "refused: nceval.train guards tripped without a justification (above)"
 }
 
 #: Author of the commits land.sh makes on a lander's branch (regenerated files).

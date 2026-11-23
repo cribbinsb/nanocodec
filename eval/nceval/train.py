@@ -93,10 +93,19 @@ from .config import load_paths
 from .encoders.nanocodec import MEDIUM, PRESETS_PATH, param_text, preset_path, read_preset
 from .gatepolicy import EVALUATION_GATE, GatePolicy
 from .realuse import DEFAULT_FRAMES, DEFAULT_WORKERS, Runner
+from .train_guards import JUSTIFICATION_PREFIX, PLACEHOLDER, TRAIN_GUARD_LINE
 
 QUEUE_ENV = "NC_TRAIN_QUEUE"
 QUEUED, PASSED, EJECTED, DROPPED = "queued", "bundled-pass", "ejected", "dropped"
 FINAL_CHECK, L3 = "final-check", "L3"
+#: Each check's estimator. The final check is always the full ladder: only it computes the
+#: worst-1 % BD and flicker guards (a single-point final check left them uncomputed and
+#: H.264 veryfast 327c20052 landed with its worst frames worse on 27/36 clips, 2026-11-23).
+#: L3 (150 f, one key, 108 clips) stays single-point: the ranker, not the guard.
+ESTIMATOR = {FINAL_CHECK: levels.LADDER, L3: levels.SINGLE}
+#: The verdict of a passing arm whose screens tripped a guard: it lands only with a
+#: `Guard-justification:` line (tools/dev/land_train_guards.py).
+PASS, PASS_GUARD = "PASS", "PASS-GUARD"
 #: The largest group whose leave-one-out arms run in the same round (owner, 2026-11-21).
 LOO_MAX_MEMBERS = 6
 #: Local rounds of eject/bisect per group.
@@ -425,7 +434,7 @@ def screen_command(arm: Arm, base: Base, check: str, json_out: Path,
     keeps it on this machine (nceval.cloud would otherwise offload it)."""
     command = ["python3", "-m", "nceval.screen", "--codec", arm.codec, "--binary",
                str(base.binary), "--clips", "adopt", "--levels", pool.FINAL,
-               "--final-estimator", levels.SINGLE, "--rotation", base.rotation,
+               "--final-estimator", ESTIMATOR[check], "--rotation", base.rotation,
                "--json", str(json_out)] + (["--local"] if local else [])
     base_params = checkrun.preset_params(base.presets, arm.codec, arm.preset)
     command += [x for p in checkrun.pairs(arm.params) for x in ("--param", p)]
@@ -652,8 +661,7 @@ def plan_minutes(arms: list[Arm], base: Base, cloud: bool) -> str:
         anchor, test = checkrun.families(arm.codec, base.binary,
                                          checkrun.preset_params(base.presets, arm.codec,
                                                                 arm.preset), arm.params)
-        priced = [checkrun.price(runner, anchor, test, clips, s.window,
-                                 test_ladder=checkrun.single_rung(clips), key_frames=s.period)
+        priced = [checkrun.price(runner, anchor, test, clips, s.window, key_frames=s.period)
                   for s, clips in share_clips(final)]
         cost_fc, points_fc = sum(c for c, _ in priced), sum(n for _, n in priced)
         cost_l3, points_l3 = checkrun.price(runner, anchor, test, final, DEFAULT_FRAMES,
@@ -696,6 +704,17 @@ def passes(entry: dict) -> bool:
     if l3 == interval.NEUTRAL:
         return final == interval.BETTER
     return l3 == interval.BETTER and final != interval.WORSE
+
+
+def tripped_guards(entry: dict) -> list[str]:
+    """Every guard either check tripped, labelled with the check."""
+    return [f"{check}: {g}" for check in (L3, FINAL_CHECK) for g in level_of(entry[check])["guards"]]
+
+
+def pass_verdict(entry: dict) -> str:
+    """PASS, or PASS-GUARD when a guard tripped (guards are judgement calls, CLAUDE.md:
+    the lander looks at what it flags and justifies it in the commit message)."""
+    return PASS_GUARD if tripped_guards(entry) else PASS
 
 
 def failing(entry: dict) -> list[str]:
@@ -773,15 +792,20 @@ def commit_block(arm: Arm, entry: dict, base: Base, k: float, deferred: list) ->
     lines += [f"- dCPU {check} (its own encodes): {decision_cpu.describe(arm.cpu.get(check))}"
               for check in (L3, FINAL_CHECK)]
     lines.append("- " + summary_line(entry))
+    if guards := tripped_guards(entry):
+        lines.append(f"{TRAIN_GUARD_LINE} {'; '.join(guards)}")
+        lines.append(f"{JUSTIFICATION_PREFIX} {PLACEHOLDER} what the guards flag and why it "
+                     f"is acceptable, or do not land>")
     lines += [f"- deferred: {c.id} {c.idea}: {why}" for c, why in deferred]
     lines.append("- streams change: <preset_identity listing>")
     return "\n".join(lines)
 
 
 def report_pass(arm: Arm, entry: dict, base: Base, k: float, deferred: list) -> dict:
+    verdict = pass_verdict(entry)
     set_status(arm.members, PASSED, f"{arm.role} {arm.key}")
-    record(arm, entry, "PASS", None)
-    print(f"\nPASS {arm.label()}\n--- preset diff (frozen in {arm.directory}) ---\n"
+    record(arm, entry, verdict, None)
+    print(f"\n{verdict} {arm.label()}\n--- preset diff (frozen in {arm.directory}) ---\n"
           f"{arm.diff}--- commit message ---\n{commit_block(arm, entry, base, k, deferred)}\n",
           flush=True)
     return {"arm": arm.label(), "directory": str(arm.directory), "diff": arm.diff}
@@ -850,7 +874,8 @@ def judge_cloud(members: list[Candidate], arms: list[Arm], measured: dict, base:
         if any(s["lo"] is not None and s["lo"] > 0 for s in effects.values()):
             worse.append((member, effects))
     for arm in arms:
-        record(arm, measured[arm.key], "PASS" if passes(measured[arm.key]) else "FAIL", None)
+        record(arm, measured[arm.key],
+               pass_verdict(measured[arm.key]) if passes(measured[arm.key]) else "FAIL", None)
     if not worse and passes(measured[full.key]):
         return proposal(full, measured[full.key])
     for member, effects in worse:

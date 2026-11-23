@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import front_k, levers, levers_ideas, train
+from nceval import front_k, levers, levers_ideas, train, train_guards
 from nceval.config import Paths
 
 CLASSES = ("static", "lowlight", "crowd", "pan")
@@ -267,6 +267,31 @@ def test_screen_commands_run_any_preset_as_params(world):
     assert fc[fc.index("--preset") + 1] == arm.preset
     assert "a.x=2" in l3 and "quant.trellis=0" in l3 and "a.x=1" in l3  # test and anchor
     assert l3[l3.index("--preset") + 1] == arm.preset and "--k" not in l3  # its front slope
+    # the final check is always the full ladder: only it computes the worst-1 % and flicker
+    # guards; L3 stays single-point
+    assert fc[fc.index("--final-estimator") + 1] == "ladder"
+    assert l3[l3.index("--final-estimator") + 1] == "single"
+
+
+def test_a_pass_with_a_tripped_guard_is_pass_guard_and_needs_a_justification(world, capsys):
+    tmp_path, base = world
+    a = queue(tmp_path, "idea-a", {"a.x": 2.0})
+    guard = "bd_worst_psnr_y +3.19 > +2.00"
+    measure = fake(lambda ideas: ("better", "better", [-0.5, -0.4, -0.6, -0.3], [guard]))
+    assert train.run_unit([a], base, measure, cloud=True, rounds=3)["passed"]
+    out = capsys.readouterr().out
+    assert "\nPASS-GUARD " in out
+    message = out.split("--- commit message ---\n", 1)[1]
+    assert f"{train.TRAIN_GUARD_LINE} final-check: {guard}" in message
+    assert train_guards.unjustified(message)  # the placeholder is not a justification
+    assert not train_guards.unjustified(
+        message + "\nGuard-justification: the worst frames are a +0.1 dB key on one clip\n")
+    clean = fake(lambda ideas: ("better", "better", [-0.5, -0.4, -0.6, -0.3], []))
+    b = queue(tmp_path, "idea-b", {"b.x": 2.0})
+    assert train.run_unit([b], base, clean, cloud=True, rounds=3)["passed"]
+    out = capsys.readouterr().out
+    assert "\nPASS " in out and "PASS-GUARD" not in out
+    assert not train_guards.unjustified(out.split("--- commit message ---\n", 1)[1])
 
 
 def test_each_screen_is_charged_the_cpu_of_its_own_encodes(world, monkeypatch):
