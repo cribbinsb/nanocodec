@@ -1164,6 +1164,10 @@ COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7
 #: What the headline's BD-J is, in words (nceval.chart.per_clip_j, nceval.jreal).
 BD_J_WORDS = ("BD-J: BD-rate on PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds, over the whole "
               "overlap of each clip's curves, class-balanced")
+#: The same for a chart rendered before 16de42521 (its values carry no rate regimes): the
+#: mean of the full overlap and its lower-rate half.
+BD_J_WORDS_BEFORE = ("BD-J: BD-rate on PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds, the mean of "
+                     "the full overlap and its lower-rate half, class-balanced")
 
 
 def machine_name(platform: str) -> str:
@@ -1233,7 +1237,7 @@ def readme_block(chart: dict) -> str:
                 json.dumps(cbr_timing()["x86"]["points"]) else "")
     facts = [
         f"- **Bits:** {pct([fresh[d]['j'] for d in defaults])} fewer bits for the same score "
-        f"({BD_J_WORDS}) for our `medium` presets than x264 {fresh_view['tools']['x264']} "
+        f"({BD_J_WORDS if all('j_upper' in fresh[d] for d in defaults) else BD_J_WORDS_BEFORE}) for our `medium` presets than x264 {fresh_view['tools']['x264']} "
         f"`medium --tune zerolatency,psnr`, on {fresh_view['clips']} fresh held-out clips "
         f"({pct([held[d]['j'] for d in defaults])} on all {held_view['clips']} held-out clips). "
         f"Every encoder in its own low-delay CBR: one-second buffer, no B-frames or lookahead, one "
