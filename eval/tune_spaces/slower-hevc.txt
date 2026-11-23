@@ -10,8 +10,8 @@ planner.split_selector_scale 0 1
 planner.inter_min_log2 3 4 int
 decision.winner_walk_steps 0 3 int
 decision.final_margin_lambdas 0 0.3
-decision.codec_subpel_seed_lambdas
-decision.intra_gate_variance
+decision.codec_subpel_seed_lambdas 0 0.1
+decision.intra_gate_variance 0 16
 hevc.intra_rd_candidates 3 8 int
 hevc.intra_nxn_min_cost 0 2
 quant.trellis_states 1 4 int
