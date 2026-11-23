@@ -649,10 +649,10 @@ every point).
 - **Our savings are 3–12 points smaller** on every rung; the fast rungs lose most (AV1 Veryfast
   −40.1 → −27.9, VP9 Veryfast −33.4 → −21.7, H.264 Veryfast −5.3 → +7.1). The references
   shrink too (SVT-AV1 M13 −28.8 → −18.9), so the ranking moves less than the numbers.
-- **Speed:** most of our points are within ±10 % of the published fps; the slow rungs gain
-  10–28 % (their fixed-QP stand-ins were slower than their CBR encodes). x264 `ultrafast` and
-  `veryfast` lose 25–28 % and x265 gains 1–24 %: the fixed-QP timing favoured some references
-  and penalised others.
+- **Speed:** most of our fast and medium rungs are within ±10 % of the published fps; the
+  slow rungs gain 12–28 %. x264 `ultrafast` and `veryfast` lose 25–28 % and x265 gains 1–24 %.
+  Mode (fixed QP against CBR), clips (three training clips against every quality encode) and
+  reference builds all changed at once; how much each contributes is not measured.
 - **H.264 Default and Veryfast (0.6.0) were timed on another build than their quality**
   (quality c9cff89f / 20d31869, timing 207745d7, which codes other CBR bytes, e.g. 92,251
   against 92,168 on one encode). The corrected values time each on its own quality build;
