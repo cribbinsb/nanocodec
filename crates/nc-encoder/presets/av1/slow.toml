@@ -37,5 +37,7 @@ planner.key_rd_shallower = 1
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
 # screened them in its own window; medium reverted them (chart-timing cost).
 planner.key_rd_split = 1
-# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
-rate.key_cap_buffer = 0.8
+# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
+# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
+# streams), final check BETTER at 1/150 and 1/300 (-1.11 / -0.39 %).
+rate.key_cap_buffer_first = 0.8

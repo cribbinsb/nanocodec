@@ -42,5 +42,7 @@ key.h264.intra8x8_rd_candidates = 0
 key.h264.intra8x8_gate_satd = 0
 key.h264.trellis_i8x8 = 0
 key.h264.trellis_intra_lambda_ratio = 1
-# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
-rate.key_cap_buffer = 0.8
+# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
+# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
+# streams), final check BETTER at 1/150 and 1/300 (-1.19 / -0.46 %).
+rate.key_cap_buffer_first = 0.8

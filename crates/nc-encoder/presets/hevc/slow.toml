@@ -79,5 +79,7 @@ planner.rd_split_merge_shift_co_located = -0.763382
 planner.rd_split_merge_shift_margin = 1.5
 planner.rd_split_merge_shift_neighbours = 0.209015
 planner.rd_split_merge_shift_size = -0.754855
-# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
-rate.key_cap_buffer = 0.8
+# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
+# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
+# streams), final check BETTER at 1/150 and 1/300 (-1.22 / -0.35 %).
+rate.key_cap_buffer_first = 0.8

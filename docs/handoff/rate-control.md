@@ -148,6 +148,14 @@ the buffer bound.
   -0.98 / -0.40, faster -1.05 / -0.34; H.264 medium -1.19 / -0.25. `static_recovery` 13/13 with
   H.264 medium so. Every medium / fast / faster rung now codes periodic keys at 1.0; the first
   key is at 1.0 on the ten rungs that passed with it, 0.8 elsewhere.
+- **The rest of the ladder** (ladder rule, 2026-11-23): the same split on every slow, slower,
+  veryslow and veryfast rung, `nceval.train` (base 764c45048): L3 identical on all 17, final check
+  BETTER at both shares on every one (1/150 -0.67..-1.53 %, 1/300 -0.25..-0.97 %; AV1 veryfast
+  -1.53 / -0.97, VVC slower -0.67 / -0.34). Landed on 16: AV1 veryfast is held at 0.8, as it
+  failed `static_recovery`'s layered AV1 Veryfast check (frame 28: the starved key's static half
+  47.65 dB against the undisturbed stream's 51.27, bound 2.5 dB; the requested key's larger cap
+  lifts the undisturbed stream, as on H.264 medium's first key). Not screened: the SVC rungs (AV1
+  and VP9 `l2-*`, `l3-*`), still 0.8 for both.
 
 **One key schedule (fixed 2026-11-22).** Rate control counted frames to the next key from its
 last key (so it restarted at a requested or scene-cut key) while the encoder's schedule did not
