@@ -180,8 +180,27 @@ own frame- and block-level QP behaviour allowed.
   CLI commands with the examples' max-q 52):
   - the libaom example takes 0.94x (speed 10) and 0.90x (speed 8) the CLI command's time;
   - the libvpx example takes 1.01x (speed 9) and 0.99x (speed 7).
-  - So the CLI command is 6-11 % slower for libaom, a gap not yet explained, and equal for
-    libvpx. The record keeps the CLI, which `plan.py` drives, and states the gap.
+  - So the CLI command is 6-11 % slower for libaom, and equal for libvpx.
+  - **Why: references** (libaom `examples/svc_encoder_rtc.cc` at b2347b8, and the streams).
+    - The example runs libaom's SVC path with layering mode 0, which refreshes and references
+      LAST only (`set_layer_pattern`, case 0). The CLI's real-time path keeps its default
+      reference set.
+    - Measured with `aom-inspect -r` on 10 frames of a 720p clip at speed 10 and 600 kbps. The
+      example's inter blocks use LAST only. The CLI's blocks use LAST, plus compound LAST +
+      ALTREF on 2 % and GOLDEN on 0.1 % of blocks, so it searches more references per block.
+    - This matches the BD: the CLI is 0.2-4 % better on VMAF at speed 8, and about equal at
+      speed 10 (N6 above).
+  - **Ruled out:**
+    - tiles: `--auto-tiles=1`, the example's setting, gives a byte-identical CLI stream at 720p;
+    - flags: every other control in the example has the same value in the CLI command (record,
+      kept/dropped list);
+    - threads: both use 1;
+    - I/O: both read raw I420 from tmpfs;
+    - build: both binaries come from one libaom build.
+  - **Confirmation is running** (T14, c8a, 5 rounds): the CLI timed with
+    `--reduced-reference-set=1` and with `--max-reference-frames=3`, against the example.
+  - The record keeps the CLI, which `plan.py` drives, with its default references. That is
+    libaom's real-time default and its better BD.
 - **N5** (resize under the pinned upscaler, main-chart clips, 40-1200 kbps; dynamic resize on
   against off):
   - libaom rt 10 / 8: +7.12 / +6.98 % PSNR-YUV, +11.2 / +14.5 % VMAF worse with resize on;

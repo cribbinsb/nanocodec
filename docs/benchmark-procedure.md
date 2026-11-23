@@ -532,7 +532,7 @@ advance).**
 | V12 | Our tiers bit-exact: `tools/ci/isa_identity.sh` passed on the run's build (x86, and aarch64 for an Arm series) | plan |
 | V13 | Completeness: every planned point has a time, a stream and three metrics; the chart reads only stored points | report |
 | V14 | Curves: the numeric rules of section 4; one clip set per view, a clip excluded for one family excluded for all, counts per family in the headline table | report |
-| V15 | One bucket replay (section 7) for every encoder; over-buffer and over-rate points excluded from every curve alike and counted; no encoder's own rate log read | report |
+| V15 | One bucket replay (section 7) for every encoder; compliance (over-buffer, over-rate, 95th-percentile peak, first frame in buffers) published per encoder beside the BD; no encoder's own rate log read | report |
 | V16 | Provenance complete for every point (section 11) | report |
 | V17 | History subset tracks the full sets on the current build: every rung's subset-minus-full BD-J within 1 point of the median offset, and the same front membership (section 14) | report |
 | V18 | Commands: every argv is `nceval.fairness.command`'s for its family (the record), and `eval/tests/test_fairness_record.py` passes | plan |
@@ -952,6 +952,7 @@ Phase now: **interim**; values per phase:
 | T11 | **Upscaler sensitivity:** our AV1 adaptive-resolution gain, and the references' resize, scored with bilinear (pinned), bicubic and Lanczos | measurement | the table is in the response |
 | T12 | **Screens' rate scaling:** `eval/nceval/cbr.clip_targets` to pixels^0.75 x (fps/30)^0.5, the BP-3 rule, so tuning and results use the same rates; re-baseline the screen caches (points are keyed by rate) | eval | screens and BP-3 plan give equal targets |
 | T13 | **VVenC is charted in Fixed QP only** (coordinator, 2026-11-23) unless its RC look-ahead latency is measured as negligible | measurement | latency measured |
+| T14 | **libaom CLI against example speed (6-11 %):** the stream inspection attributes it to references (the example references LAST only; tiles ruled out, response 2 N6); the timing with `--reduced-reference-set=1` and `--max-reference-frames=3` confirms it | measurement | the gap is attributed |
 
 ## Appendix A. Every angle, decided
 

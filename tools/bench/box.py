@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""The box side of a BP-3 encode stage: one timed encode per job, every check refusing.
+
+    python3 -I box.py --jobs jobs.json --manifest manifest.json --cpu 1 --out out/
+
+Runs on a timing box (docs/benchmark-procedure.md sections 5 and 10), standard library
+only, beside `bin/` (the manifest's binaries), `cfg/`, the clips as raw YUV on tmpfs, and
+a copy of `nceval/streamstrip.py` and `nceval/codecs.py` (`fleet` uploads them).
+
+The single-run rule: each job's one encode gives both its time and its stream. Per encode:
+
+  - V2  every binary's SHA-256 equals the manifest's (once, before the first encode);
+  - V4  the input's SHA-256 equals the job's, when the plan recorded one;
+  - V5  the input is on tmpfs and wholly resident (`fincore`) before the encode;
+  - V8  the encoder runs in a cpuset cgroup holding one CPU; a sampler reads every thread's
+        CPU time while it runs and refuses when a second thread did work;
+  - V7  steal on that CPU under MAX_STEAL, wall over CPU time at most MAX_WALL_OVER_CPU,
+        no major page fault;
+  - V9  exit status 0 and a non-empty stream;
+  - V21 the encoder's banner matches the job's `banner` pattern, when the record gives one;
+  - V19 after the timed span, SEI and metadata are stripped (`nceval.streamstrip`), the bytes
+        removed recorded, and the stream's SHA-256 taken from the stripped stream.
+
+V6's canary sets run at the start, the middle and the end (`--canaries`); the report
+compares them. A job whose timing check fails (V7, V8) is re-run once at the end of the
+queue; a second failure, or any other check, refuses the run: the box exits non-zero, and
+every record written so far stays for the audit.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).absolute().parent
+sys.path.insert(0, str(HERE))
+from nceval.codecs import Codec  # noqa: E402  (shipped beside this file)
+from nceval.streamstrip import strip  # noqa: E402
+
+#: V7 (section 10): steal share of the encode CPU, wall over CPU time.
+MAX_STEAL = 0.005
+MAX_WALL_OVER_CPU = 1.03
+#: V8: a thread "did work" when its CPU time grew by more than this during the encode
+#: (the encoder's own idle helper threads, if any, stay under it).
+THREAD_WORK_S = 0.01
+SAMPLE_S = 0.05
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+CGROUP_NAME = "nanocodec-bench"
+STDERR_KEPT = 2048
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+STEAL_FIELD = 7  # /proc/stat cpuN: user nice system idle iowait irq softirq steal
+
+
+class Refusal(RuntimeError):
+    """A check failed: the run stops (section 10, "each refuses")."""
+
+
+class TimingRefusal(Refusal):
+    """A timing check failed (V7, V8): the job is re-run once before the run refuses."""
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_binaries(manifest: dict, bin_dir: Path) -> None:
+    """V2: the binaries are the manifest's."""
+    for name, digest in manifest["binaries"].items():
+        if sha256(bin_dir / name) != digest:
+            raise Refusal(f"V2: {name}'s SHA-256 is not the manifest's")
+
+
+def mount_type(path: Path) -> str:
+    best, kind = "", ""
+    for line in Path("/proc/mounts").read_text().splitlines():
+        _, point, fstype, *_ = line.split()
+        if str(path).startswith(point.rstrip("/") + "/") and len(point) > len(best):
+            best, kind = point, fstype
+    return kind
+
+
+def check_resident(path: Path) -> None:
+    """V5: on tmpfs and every byte in memory."""
+    if mount_type(path) != "tmpfs":
+        raise Refusal(f"V5: {path} is not on tmpfs")
+    out = subprocess.run(["fincore", "--bytes", "--noheadings", "--output", "RES", str(path)],
+                         capture_output=True, text=True, check=True).stdout.split()
+    if int(out[0]) != path.stat().st_size:
+        raise Refusal(f"V5: {path} is not wholly resident")
+
+
+def cgroup(cpu: int) -> Path:
+    """V8: a cgroup v2 cpuset holding only `cpu`."""
+    (CGROUP_ROOT / "cgroup.subtree_control").write_text("+cpuset")
+    group = CGROUP_ROOT / f"{CGROUP_NAME}-{cpu}"
+    group.mkdir(exist_ok=True)
+    (group / "cpuset.cpus").write_text(str(cpu))
+    (group / "cpuset.mems").write_text("0")
+    if (group / "cpuset.cpus.effective").read_text().strip() != str(cpu):
+        raise Refusal(f"V8: cgroup {group} does not hold CPU {cpu} alone")
+    return group
+
+
+def concrete(job: dict, paths: dict[str, Path]) -> list[str]:
+    out = []
+    for arg in job["argv"]:
+        for key, value in paths.items():
+            arg = arg.replace("{" + key + "}", str(value))
+        out.append(arg)
+    return out
+
+
+def cpu_ticks(cpu: int) -> list[int]:
+    for line in Path("/proc/stat").read_text().splitlines():
+        if line.startswith(f"cpu{cpu} "):
+            return [int(x) for x in line.split()[1:]]
+    raise Refusal(f"cpu{cpu} not in /proc/stat")
+
+
+def thread_times(pid: int) -> dict[int, float]:
+    """CPU seconds of each thread of `pid` (utime + stime, /proc/PID/task/TID/stat)."""
+    times = {}
+    try:
+        for task in os.scandir(f"/proc/{pid}/task"):
+            fields = Path(task.path, "stat").read_text().rsplit(")", 1)[1].split()
+            times[int(task.name)] = (int(fields[11]) + int(fields[12])) / CLK_TCK
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+    return times
+
+
+class ThreadSampler(threading.Thread):
+    """Samples every thread's CPU time while the encoder runs (V8)."""
+
+    def __init__(self, pid: int) -> None:
+        super().__init__(daemon=True)
+        self.pid, self.first, self.last = pid, {}, {}
+        self.done = threading.Event()
+
+    def run(self) -> None:
+        while not self.done.is_set():
+            now = thread_times(self.pid)
+            for tid, t in now.items():
+                self.first.setdefault(tid, t)
+            self.last.update(now)
+            self.done.wait(SAMPLE_S)
+
+    def working(self) -> int:
+        return sum(self.last[t] - self.first.get(t, 0.0) > THREAD_WORK_S for t in self.last)
+
+
+def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scratch: Path) -> dict:
+    """The job's one encode, with V7 and V8 measured around it."""
+    stream = paths["OUTPUT"]
+    stream.unlink(missing_ok=True)
+    stderr_path = scratch / "stderr.txt"
+    ticks0, t0 = cpu_ticks(cpu), time.monotonic()
+    with open(stderr_path, "wb") as err:
+        proc = subprocess.Popen(
+            concrete(job, paths), cwd=scratch, stdout=subprocess.DEVNULL, stderr=err,
+            preexec_fn=lambda: (group / "cgroup.procs").write_text(str(os.getpid())))
+        sampler = ThreadSampler(proc.pid)
+        sampler.start()
+        _, status, usage = os.wait4(proc.pid, 0)
+        sampler.done.set()
+    wall, ticks1 = time.monotonic() - t0, cpu_ticks(cpu)
+    sampler.join()
+    total = sum(ticks1) - sum(ticks0)
+    cpu_s = usage.ru_utime + usage.ru_stime
+    return {"cpu_s": cpu_s, "user_s": usage.ru_utime, "sys_s": usage.ru_stime, "wall_s": wall,
+            "steal": (ticks1[STEAL_FIELD] - ticks0[STEAL_FIELD]) / max(1, total),
+            "major_faults": usage.ru_majflt, "working_threads": sampler.working(),
+            "status": status,
+            "stderr_head": stderr_path.read_bytes()[:STDERR_KEPT].decode(errors="replace")}
+
+
+def check_timing(rec: dict) -> None:
+    """V7 and V8 on one encode's measurements."""
+    if rec["steal"] >= MAX_STEAL:
+        raise TimingRefusal(f"V7: steal {rec['steal']:.4f}")
+    if rec["wall_s"] > MAX_WALL_OVER_CPU * rec["cpu_s"]:
+        raise TimingRefusal(f"V7: wall {rec['wall_s']:.3f} s over CPU {rec['cpu_s']:.3f} s")
+    if rec["major_faults"]:
+        raise TimingRefusal(f"V7: {rec['major_faults']} major page faults")
+    if rec["working_threads"] > 1:
+        raise TimingRefusal(f"V8: {rec['working_threads']} threads did work")
+
+
+def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path) -> dict:
+    """One job: input checks, the timed encode, its checks, then the strip (V19)."""
+    clip = box["clips"] / f"{job['input']}.yuv"
+    if job.get("input_sha256") and sha256(clip) != job["input_sha256"]:
+        raise Refusal(f"V4: {clip.name} is not the manifest's clip")
+    check_resident(clip)
+    codec = Codec(job["codec"])
+    stream = out / "streams" / f"{job['id'].replace('/', '_').replace('|', '_')}{codec.bitstream_suffix}"
+    paths = {"BIN": box["bin"], "CFG": box["cfg"], "INPUT": clip, "OUTPUT": stream}
+    rec = {"id": job["id"], "family": job["family"], "series": box["series"], "cpu": cpu,
+           **timed_encode(job, cpu, group, paths, box["scratch"])}
+    if rec["status"] or not stream.exists() or not stream.stat().st_size:
+        raise Refusal(f"V9: {job['id']} exit {rec['status']}: {rec['stderr_head'][-300:]}")
+    if job.get("banner") and not re.search(job["banner"], rec["stderr_head"]):
+        raise Refusal(f"V21: {job['family']}'s banner lacks /{job['banner']}/")
+    check_timing(rec)
+    rec["sei_bytes_removed"] = strip(stream, codec)
+    rec["bytes"], rec["stream_sha256"] = stream.stat().st_size, sha256(stream)
+    rec["stream"] = str(stream.relative_to(out))
+    return rec
+
+
+def run_canaries(canaries: list[dict], where: str, cpu: int, group: Path, box: dict,
+                 out: Path, log) -> None:
+    """V6: the canary set at one point of the run; the report checks the drift."""
+    for job in canaries:
+        rec = encode_job({**job, "id": f"canary-{where}|{job['id']}"}, cpu, group, box, out)
+        log.write(json.dumps({**rec, "canary": where}) + "\n")
+        log.flush()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--jobs", type=Path, required=True)
+    ap.add_argument("--manifest", type=Path, required=True)
+    ap.add_argument("--cpu", type=int, required=True, help="the one CPU the encodes run on")
+    ap.add_argument("--series", required=True, help="the machine series (V23), e.g. c8a")
+    ap.add_argument("--clips", type=Path, required=True, help="the clips' tmpfs directory")
+    ap.add_argument("--canaries", type=Path, help="the canary jobs (V6)")
+    ap.add_argument("--out", type=Path, required=True)
+    a = ap.parse_args()
+    jobs = json.loads(a.jobs.read_text())
+    canaries = json.loads(a.canaries.read_text()) if a.canaries else []
+    box = {"bin": HERE / "bin", "cfg": HERE / "cfg", "clips": a.clips, "series": a.series,
+           "scratch": a.out / "scratch"}
+    for d in (a.out / "streams", box["scratch"]):
+        d.mkdir(parents=True, exist_ok=True)
+    check_binaries(json.loads(a.manifest.read_text()), box["bin"])
+    group = cgroup(a.cpu)
+    with open(a.out / "encodes.jsonl", "a") as log:
+        try:
+            run_canaries(canaries, "start", a.cpu, group, box, a.out, log)
+            queue, retried = list(jobs), set()
+            middle = len(jobs) // 2
+            done = 0
+            while queue:
+                job = queue.pop(0)
+                try:
+                    rec = encode_job(job, a.cpu, group, box, a.out)
+                except TimingRefusal as why:
+                    if job["id"] in retried:
+                        raise
+                    retried.add(job["id"])
+                    log.write(json.dumps({"id": job["id"], "retry": str(why)}) + "\n")
+                    queue.append(job)
+                    continue
+                log.write(json.dumps(rec) + "\n")
+                log.flush()
+                done += 1
+                if done == middle:
+                    run_canaries(canaries, "middle", a.cpu, group, box, a.out, log)
+            run_canaries(canaries, "end", a.cpu, group, box, a.out, log)
+        except Refusal as why:
+            log.write(json.dumps({"refused": str(why)}) + "\n")
+            print(f"refused: {why}", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
