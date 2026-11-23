@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Identity and speed A/B of two builds of the reference encoders, on one pinned core.
 
-    reference_ab.py --plan bd-vs-speed-plan.json --clip NAME --yuv CLIP.yuv
+    reference_ab.py --plan FULL-PLAN.json --clip NAME[@KBPS] --yuv CLIP.yuv
         --old DIR --new DIR [--frames N] [--repeats 3] [--cpu 1] --out AB.json
 
 Runs on the timing box (tools/dev/aws_reference_builds.py; standard library only).
-For every reference family of the chart's timing plan (docs/results/bd-vs-speed-plan.json,
-the chart's own command lines), the old and the new build of its program code the
+For every reference family of the chart's full timing plan (the one
+docs/results/bd-vs-speed-plan.json names; its points are keyed `clip@kbps`), the chart's
+own command lines, the old and the new build of its program code the
 same clip with the same command, `--repeats` rounds, the order alternating each round
 (old new, new old, ...), pinned to `--cpu` with taskset. Every encode's stream is
 hashed: a rebuild that only changes how the code was compiled (LTO, PGO) must give
@@ -95,6 +96,8 @@ def family_commands(plan: dict, clip: str, extra: list[str]) -> dict[str, list[s
     (`FAMILY+SUFFIX=OPTIONS`, e.g. `x265-medium+neon=--asm NEON`)."""
     commands = {name: points[clip]["argv"] for name, points in plan["points"].items()
                 if not name.startswith(OWN_PREFIX) and clip in points}
+    if not commands:
+        raise SystemExit(f"no reference point of the plan codes {clip!r}")
     variants = dict(VARIANTS)
     for spec in extra:
         name, options = spec.split("=", 1)

@@ -41,11 +41,10 @@ def test_every_reference_family_has_a_record_on_every_timed_machine():
 
 
 def test_every_timed_reference_program_is_recorded():
-    """The timing plan's reference programs (argv[0]) all have a record."""
+    """The timing plan record's reference programs (argv[0]) all have a record."""
     plan = json.loads(PLAN.read_text())
-    programs = {entry["argv"][0].removeprefix("{BIN}/")
-                for name, points in plan["points"].items() if not name.startswith("nanocodec")
-                for entry in points.values()}
+    programs = {point["example"]["argv"][0].removeprefix("{BIN}/")
+                for name, point in plan["points"].items() if not name.startswith("nanocodec")}
     for machine in OPT_MACHINES:
         tools = recorded()[machine]["tools"]
         assert {build_tool(p) for p in programs} <= set(tools), machine

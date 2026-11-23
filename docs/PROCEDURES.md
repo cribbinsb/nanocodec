@@ -1396,7 +1396,7 @@ get the same treatment as far as their own build systems go (results audit
 - **Measured 2026-11-23** (`reference_ab.py`, handheld_mot17_10, 60 frames, the plan's
   commands, 3 interleaved rounds pinned to one core; new/old CPU time, median and
   range):
-  - c8a.large (Zen 5), old = the plain `anchors/x86_64` build (same gcc 15.2): every
+  - Rung 1200 kbps. c8a.large (Zen 5), old = the plain `anchors/x86_64` build (same gcc 15.2): every
     stream identical except x264 medium, whose stream also differs with a plain build
     of the same pinned source today (plain, LTO, PGO and LTO+PGO builds all give one
     stream), so the change is not LTO's or PGO's. x264 0.960-0.985, x265 0.962-0.971,

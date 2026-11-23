@@ -4,7 +4,8 @@
     python3 tools/dev/aws_reference_builds.py graviton [--instance-type c8g.4xlarge]
     python3 tools/dev/aws_reference_builds.py ab --new DIR --old DIR
         [--instance-type c8a.large]
-    common: [--clip handheld_mot17_10] [--frames 60] [--repeats 3] [--budget 8] [--dry-run]
+    common: [--clip handheld_mot17_10] [--kbps 600] [--frames 60] [--repeats 3]
+        [--only F,...] [--variant FAMILY+SUFFIX=OPTIONS] [--budget 8] [--dry-run]
 
 `graviton` builds tools/anchors/build_anchors.sh --opt natively on a Graviton box (the
 x86_64 build runs on the build box through nc-remote): x265 with its SVE/SVE2 kernels,
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import os
 import shlex
 import shutil
@@ -61,7 +63,8 @@ def stage(stage_dir: Path, clip: str, old: Path, new: Path | None, build: bool) 
     if not zst.is_file():
         raise SystemExit(f"no cached timing cut {zst} (aws_timing caches it)")
     (stage_dir / "clip.yuv.zst").symlink_to(zst)
-    (stage_dir / "plan.json").symlink_to(aws_timing.PLAN_FILE)
+    from nceval.chart_timing import load_plan
+    (stage_dir / "plan.json").write_text(json.dumps(load_plan(aws_timing.PLAN_FILE)) + "\n")
     (stage_dir / "reference_ab.py").symlink_to(REPO / "tools/anchors/reference_ab.py")
     (stage_dir / "old").symlink_to(old)
     if new:
@@ -88,14 +91,15 @@ def build_command(prefix: str) -> str:
             f"out/install/ && cp -r {prefix}/build/logs out/install/logs")
 
 
-def ab_command(clip: str, new: str, frames: int, repeats: int, extra: str = "") -> str:
+def ab_command(clip: str, kbps: int, new: str, frames: int, repeats: int,
+               extra: str = "") -> str:
     return (f"set -eo pipefail; cd ~/{REMOTE}; "
             f"command -v zstd >/dev/null || {{ sudo DEBIAN_FRONTEND=noninteractive apt-get -qq "
             f"update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y zstd "
             f">/dev/null; }}; zstd -d -q -f clip.yuv.zst -o clip.yuv; "
             f"grep -m1 -E '^(flags|Features)' /proc/cpuinfo; "
             f"mkdir -p out; "
-            f"python3 -I reference_ab.py --plan plan.json --clip {clip} --yuv clip.yuv "
+            f"python3 -I reference_ab.py --plan plan.json --clip {clip}@{kbps} --yuv clip.yuv "
             f"--old ~/{REMOTE}/old --new {new} --frames {frames} --repeats {repeats} "
             f"--cpu {TIMED_CPU} --out out/ab.json {extra}")
 
@@ -115,6 +119,7 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--old", type=Path, help="the old reference binaries (default PLAIN_TOOLS)")
     parser.add_argument("--new", type=Path, help="ab: the new reference binaries")
     parser.add_argument("--clip", default="handheld_mot17_10")
+    parser.add_argument("--kbps", type=int, default=600, help="the plan's rung to code")
     parser.add_argument("--frames", type=int, default=60)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--region", help="default: aws_timing.INSTANCES' region, else eu-west-1")
@@ -137,7 +142,7 @@ def main(argv: list[str]) -> None:
     stage(stage_dir, args.clip, old, None if build else args.new, build)
     prefix = f"~/{REMOTE}/prefix"
     jobs = ([("build", build_command(prefix), BUILD_MINUTES)] if build else []) + [
-        ("ab", ab_command(args.clip, f"{prefix}/bin" if build else f"~/{REMOTE}/new",
+        ("ab", ab_command(args.clip, args.kbps, f"{prefix}/bin" if build else f"~/{REMOTE}/new",
                           args.frames, args.repeats, ab_options(args)), AB_MINUTES)]
     try:
         if args.dry_run:
