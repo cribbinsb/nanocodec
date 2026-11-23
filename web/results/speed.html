@@ -37,7 +37,10 @@
       land near the chart's middle rung on three development clips; real-time CBR costs our encoders slightly more.
       The Jetson core's clock is locked; on x86 (a rented AMD EPYC 9R45, Zen 5, and a rented AMD EPYC 7R13, Zen 3,
       which has no AVX-512, so every encoder runs its AVX2 code) and on server Arm (a rented AWS Graviton4, Neoverse
-      V2) each run is paired with an x264 run in the same round, one pair at a time.</p>
+      V2) each run is paired with an x264 run in the same round, one pair at a time. Our times are then scaled per
+clip to an earlier session's x264 medium time, and the references keep the times of their own earlier sessions,
+so points from different sessions share one axis. The timing clips are not the clips the charts' quality is
+measured on.</p>
     <p class="note platforms"></p>
     <div class="encode"></div>
     <h2 id="browser">In the browser (WebAssembly)</h2>
@@ -48,7 +51,8 @@
     <div class="wasm"></div>
     <h3 id="wasm-encode">Browser encode against ffmpeg.wasm</h3>
     <p class="prose">Encode speed of our browser module and of the official single-thread ffmpeg.wasm
-      (x264), on one x86 core in the same session: one 720p clip at the chart's middle rung. <strong>ffmpeg.wasm is
+      (x264), on one x86 core in the same session: one 720p clip at the chart's middle rung. The rate settings differ:
+ours runs with a peak rate of twice the target, x264 with a maximum rate and buffer equal to the target. <strong>ffmpeg.wasm is
       a generic build without SIMD</strong>, so it is a weak yardstick for what a SIMD port of x264 would reach;
       no estimate of such a port is plotted. Quality is the chart's point for the same encoder and preset (the
       held-out fresh clips against x264 --tune psnr, native builds); the browser runs were not scored themselves.

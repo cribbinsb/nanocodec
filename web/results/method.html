@@ -38,13 +38,18 @@
         counts; nothing is extrapolated.</li>
       <li><strong>J</strong> is PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds, averaged over the full curve and its
         lower-rate half, and over content classes. PSNR-YUV and VMAF v1 alone are shown too; MS-SSIM alone only
-        where the run recorded it. VMAF is libvmaf's v1 model, scored on every frame.</li>
+        where the run recorded it. PSNR-YUV weights Y:U:V 6:1:1. VMAF is libvmaf's v1 model
+        (<code>vmaf_v1.0.16</code>), scored on every frame at each clip's own size, by default by VMAFx (a GPU
+        implementation with our patches); most held-out clips are below 720p, so these values are not comparable
+        with VMAF from the 1080p protocol.</li>
       <li>No subjective test was run. x264 and x265 default to psychovisual tuning these metrics cannot judge,
         so the headline zero line is x264's own metric tuning (<code>--tune zerolatency,psnr</code>), and the
         default-tuned x264 is shown beside it. Our presets were tuned on this metric mix.</li>
-      <li>Our streams are scored on the encoder's reconstruction, the references' on their standard-decoded
-        output. Every build behind these numbers passed the landing conformance check: short streams of every
-        shipped preset decoded bit-exactly by two standard decoders per format and by ours.</li>
+      <li>Our streams are scored on the encoder's reconstruction, and their PSNR is computed by our encoder; the
+        references' on their standard-decoded output, measured by the harness. Every build behind these numbers
+        passed the landing conformance check: short purpose-made streams of every shipped preset decoded
+        bit-exactly by two standard decoders per format and by ours. The chart streams themselves are not
+        decoded.</li>
     </ul>
     <h2 id="clips">Clips and rates</h2>
     <ul class="clipsets"></ul>
@@ -59,12 +64,19 @@
       <a href="buffer.html">Rate control and the buffer</a>.</p>
     <h2 id="settings">Settings</h2>
     <ul>
-      <li><strong>Low delay, real time:</strong> every encoder in its own real-time rate control at the same
+      <li><strong>Low delay:</strong> every encoder in its own real-time rate control at the same
         targets, forward prediction only (no B-frames, no lookahead), one key frame, one thread, <span class="buffer"></span>.</li>
       <li><strong>openh264</strong> runs through our harness (<code>tools/openh264-harness</code>, a small C
         program over its API, as its own command-line tool cannot set every parameter): Constrained Baseline with
         CAVLC, medium complexity, camera real-time usage, adaptive quantization off, scene-change detection off,
-        frame skipping off, one thread.</li>
+        frame skipping off, one thread. With CABAC on it needs fewer bits; the chart also plots it at CABAC, high
+        complexity.</li>
+      <li><strong>libvpx and libaom</strong> run real-time CBR without cyclic-refresh AQ (their default,
+        <code>--aq-mode=0</code>); cyclic refresh, their usual real-time setting, needed fewer bits on average in a
+        five-clip probe, with mixed signs by clip
+        (<a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/analysis/results-audit-2026-11-23.md#3-reference-settings">audit</a>).</li>
+      <li><strong>Builds:</strong> ours is a PGO, LTO build for <code>x86-64-v3</code>; the references are their
+        projects' stock release builds.</li>
       <li><strong>8-bit 4:2:0 only.</strong> No 10-bit, no other chroma formats.</li>
       <li><strong>Ours do not code repeated frames</strong> that would not change the picture (holds); the
         references code every frame. Holds are rare on these clips.</li>
@@ -76,8 +88,10 @@
     <ul class="machines"></ul>
     <p>Speed is measured at a fixed quantizer near the middle rung on three development clips, which a CBR
       encode costs our encoders slightly more than. The x86 machine is a rented AMD EPYC 9R45 (Zen 5; its SIMD extensions are listed under Machines),
-      timing one encode pair at a time on a core of its own (its repeatability is in the
-      <a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/results/README.md">results notes</a>).</p>
+      timing one encode pair at a time on a core of its own. Our times there are scaled per clip to an earlier
+      session's x264 medium time (the raw times are kept in the timing file), and the references keep their own
+      earlier sessions' times, so points from different sessions share one axis. The timing clips are not the
+      clips the quality is measured on.</p>
     <h2 id="versions">Builds and versions</h2>
     <div class="versions"></div>
     <h2 id="commands">Command lines</h2>
