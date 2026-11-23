@@ -151,13 +151,16 @@ BASELINE_BINARY = "nanocodec-base"
 
 
 def cloud_plan(points: list[str], arch: str, plan_file: Path, isa_variants: bool,
-               baseline: bool = False) -> dict:
+               baseline: bool = False, inputs: set[str] | None = None) -> dict:
     """The plan's entries for `points` (and both anchors), plus the AVX2-only M13 and,
     with `isa_variants`, each of our points again on our AVX2 tier (ISA_VARIANT); with
-    `baseline`, each of our points again on the baseline build (BASELINE_SUFFIX)."""
+    `baseline`, each of our points again on the baseline build (BASELINE_SUFFIX). With
+    `inputs`, only the entries that encode those clips (`input_subset`)."""
     from nceval.chart_timing import load_plan
 
     plan = load_plan(plan_file)
+    if inputs is not None:
+        plan = input_subset(plan, inputs)
     keep = {*points, plan["anchor"], act.SECOND_ANCHOR}
     entries = {n: v for n, v in plan["points"].items() if n in keep}
     if arch == "amd64":
@@ -176,6 +179,19 @@ def cloud_plan(points: list[str], arch: str, plan_file: Path, isa_variants: bool
                        "pair_with": name}
                 for clip, entry in entries[name].items()}
     return {**{k: v for k, v in plan.items() if k != "points"}, "points": entries}
+
+
+def input_subset(plan: dict, inputs: set[str]) -> dict:
+    """`plan` restricted to the entries that encode the clips `inputs`: an every-encode
+    plan split by clip over many sessions, so each uploads only its own clips and every
+    entry's points are paired with the anchor in one session."""
+    keys = [k for k in act.plan_clips(plan) if act.plan_input(plan, k) in inputs]
+    missing = inputs - {act.plan_input(plan, k) for k in keys}
+    if missing:
+        raise SystemExit(f"--inputs not in the plan: {sorted(missing)}")
+    return {**plan, "clips": {k: plan["clips"][k] for k in keys},
+            "inputs": {k: plan["inputs"][k] for k in keys},
+            "points": {n: {k: e[k] for k in keys if k in e} for n, e in plan["points"].items()}}
 
 
 def slowest_first(points: list[str]) -> list[str]:
@@ -474,6 +490,8 @@ def main(argv: list[str]) -> None:
                         "(spot capacity and prices move; stay within check.sh's regions)")
     parser.add_argument("--points", help="comma-separated plan points (default: our chart "
                         "families and " + ", ".join(DEFAULT_REFERENCES) + ")")
+    parser.add_argument("--inputs", help="comma-separated clips: only the plan's entries that "
+                        "encode them (an every-encode plan split by clip over sessions)")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--rounds", type=int, default=act.HOST_ROUNDS)
     parser.add_argument("--binary", type=Path, help="our build for the instance's architecture "
@@ -515,7 +533,8 @@ def main(argv: list[str]) -> None:
     if args.baseline_binary and not args.binary:
         raise SystemExit("--baseline-binary compares with --binary: give both")
     points = args.points.split(",") if args.points else chart_points()
-    plan = cloud_plan(points, arch, args.plan, args.isa_variants, bool(args.baseline_binary))
+    plan = cloud_plan(points, arch, args.plan, args.isa_variants, bool(args.baseline_binary),
+                      set(args.inputs.split(",")) if args.inputs else None)
     if arch == "amd64":
         points = [*points, AVX2_VARIANT]
     if args.isa_variants:

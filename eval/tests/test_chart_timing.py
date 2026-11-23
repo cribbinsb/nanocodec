@@ -173,3 +173,20 @@ def test_planned_sizes_come_from_finished_quality_streams_only(tmp_path):
     (point / "cbr600-bb.264").write_bytes(b"x" * 9)  # not finished: no .done
     (point / "cbr300-aa.rate.csv").write_bytes(b"log")
     assert stream_sizes(tmp_path) == {"clip_a/x264-medium/cbr300-aa": 7}
+
+
+def test_an_every_encode_plan_splits_by_clip():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/dev"))
+    from aws_timing import input_subset
+
+    plan = {"anchor": "x264-medium", "clips": {"a@100": 100, "a@200": 200, "b@100": 100},
+            "inputs": {"a@100": "a", "a@200": "a", "b@100": "b"},
+            "points": {"x264-medium": {"a@100": 1, "a@200": 2, "b@100": 3},
+                       "nanocodec-av1": {"a@100": 4, "a@200": 5, "b@100": 6}}}
+    part = input_subset(plan, {"a"})
+    assert part["clips"] == {"a@100": 100, "a@200": 200}
+    assert part["inputs"] == {"a@100": "a", "a@200": "a"}
+    assert part["points"]["nanocodec-av1"] == {"a@100": 4, "a@200": 5}
+    with pytest.raises(SystemExit):
+        input_subset(plan, {"c"})
