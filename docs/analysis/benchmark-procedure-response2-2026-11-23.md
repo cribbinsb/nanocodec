@@ -35,8 +35,9 @@ Measured where measurable; every number below is measured today unless marked.
 
 ### N1. The headline clip set: measured; the zero-tolerance intersection rule is withdrawn
 
-**Valid share per family and rung** (peak at most one buffer from F = 1.0 s, and bits within
-R x T + F x R + 2 %; record commands, 20 clips):
+**Valid share per family and rung, first run on BP-2.1's 40-4000 ladder** (peak at most one buffer
+from F = 1.0 s, and bits within R x T + F x R + 2 %; record commands with the examples' max-q 52;
+20 clips):
 
 | Family | 40 | 75 | 150 | 300 | 600 | 1200 | 2400 | 4000 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -52,25 +53,44 @@ R x T + F x R + 2 %; record commands, 20 clips):
 | libaom rt 8/10 (record = the example's flags) | 0 % | 0 % | 0 % | 10 % | 35-50 % | 87-100 % | 100 % | 100 % |
 | VVenC low-delay faster/fast (one-pass RC is VBR, no buffer) | 0 % | 0 % | 0 % | 0 % | 0 % | 0 % | 0 % | 0 % |
 
-**Final ladder (300/500/800/1200, owner, final): pending, the re-run r3fin is running; the counts below are for the interim 150-1200 ladder.**
+**Re-measured on the final ladder** (owner: 300/500/800/1200 kbps at 720p30, sub-linear scaling;
+run r3fin, 20 clips, every record command including the added presets, libvpx/libaom at their
+default max-q 63; 75/150 coded for reference only, the very-low view is dropped). Valid share,
+grouped:
 
-**Surviving clips on the interim headline (150, 300, 600, 1200):**
+| Family | 300 | 500 | 800 | 1200 |
+|---|---:|---:|---:|---:|
+| ours, 8 families | 100 % | 100 % | 100 % | 100 % |
+| x264 ultrafast-medium, x265 ultrafast-medium (all tunes) | 100 % | 100 % | 100 % | 100 % |
+| Kvazaar ultrafast-veryfast | 100 % | 100 % | 100 % | 100 % |
+| SVT-AV1 M8-M13 | 90-100 % | 90-100 % | 83-100 % | 93-100 % |
+| openh264 (3 twins) | 55-65 % | 80-95 % | 94-100 % | 100 % |
+| libvpx rt 7/9 (max-q 63) | 65-70 % | 90 % | 94 % | 100 % |
+| libaom rt 8/10 (max-q 63) | 60-65 % | 95 % | 94 % | 100 % |
+| VVenC (one-pass RC is VBR; charted in Fixed QP only) | 0 % | 0 % | 0 % | 0 % |
+
+**Surviving clips:**
 - 15 of the 20 clips have four legal rungs under the 50 % source-rate rule. The other five have
-  three, because low-rate sources cap them.
+  two or three, because low-rate sources cap them.
 
 | Rule (all fixed in advance) | Clips surviving, of 20 |
 |---|---:|
-| R0 BP-2.1: zero tolerance, 4 valid points per family, one clip set for all families | **0** |
-| R1 the same with 1.1 buffers tolerated | 0 |
-| R1b with 1.25 buffers | 0 |
-| R3 a bits-per-pixel ladder floored where references stay inside the buffer: floor 0.01 / 0.02 / 0.03 bpp | 9 / 1 / 0 clips with four rungs at all, 0 all-valid |
+| R0 BP-2.1: zero tolerance, 4 valid points per family, one clip set for all families | **0** (VVenC 0; without VVenC at most 8: openh264 and libaom rt 10 have four valid points on only 8 clips) |
+| R1 the same with 1.1 buffers tolerated | 0 (without VVenC at most 8) |
+| R1b with 1.25 buffers | 0 (without VVenC at most 8) |
+| R3 a bits-per-pixel floor: 0.01 / 0.02 / 0.03 bpp | 15 / 1 / 0 clips with four rungs at all, 0 all-valid |
 | **R2 all points count; compliance is its own published axis** | **15** (= every clip with four legal rungs) |
 
-- **Valid share by target bits per pixel**, every reference family pooled: 46 % below 0.005 bpp,
-  66 % at 0.005-0.01, 71 % at 0.01-0.02, 80 % at 0.02-0.04, 93-95 % at 0.04-0.16. The worst
-  family is VVenC in every band (0 %).
-- So no floor in bits per pixel makes every real-time encoder compliant: VVenC has no buffer at
-  all. A floor high enough for libvpx and libaom removes the conferencing range the owner set.
+- **Valid share by target bits per pixel** (every reference pooled):
+  - 59 % below 0.005 bpp;
+  - 79 % at 0.005-0.01;
+  - 90 % at 0.01-0.02;
+  - 94-97 % at 0.02-0.16.
+- So no bits-per-pixel floor that keeps the owner's ladder makes every real-time reference
+  compliant.
+- The interim 150-1200 ladder gave the same: R0-R1b 0 clips, R2 15 (run r3, with the examples'
+  max-q 52).
+
 - **The reviewer was right on both counts.** The zero-tolerance intersection leaves no clips, and
   it is a rule calibrated to our re-coding (`--strict-buffer`).
 
@@ -194,7 +214,7 @@ own frame- and block-level QP behaviour allowed.
 | VVenC on a real-time chart | Its chart marker is labelled "not real-time, VBR with look-ahead". |
 | Interim key sizes (ours key cap 1.0 vs the references' heuristics) | First-frame sizes per encoder at F = 1.0 s are in the records (`frame_bytes[0]`) and are published on the compliance axis (first frame in buffers). |
 | V8 plan-stage box | The plan stage's unpinned single-thread audit runs on one c8a.4xlarge per run (16 cores, about 1 min). Costed in §15. |
-| N7 re-cost | BP-3 §15, re-costed in full on the final ladder (300-1200, 4 rungs): about $140 as specified (93 families, two headline CPU families each scoring its own streams, history on the full ladder, two 600-frame windows, canaries, repeats), **over the about $96 left**. VVenC alone is about half the encode cost (33x and 68x x264 medium's time). Recommended: VVenC in Fixed QP only and the c8g series, with its own scoring, on the history subset at the current build: about $76. Flagged to the coordinator. |
+| N7 re-cost | BP-3 §15, re-costed in full on the final ladder (300-1200, 4 rungs). The plan the owner chose: c8a and c6a on all three datasets, both modes; c8g on the history subset; each series scoring its own streams; VVenC in Fixed QP only; history and the windows. About **$119** with a 20 % contingency, within the raised $750 cap. Everything on c8g as well would be about $140 + $34. |
 | N9 test gaps | The record test now checks Kvazaar's `--gop 0` and its no-WPP/no-PSNR/no-info flags, and VVenC's low-delay config, peak and intra period. |
 
 ## Owner question: smaller clip sets (60 instead of 100)

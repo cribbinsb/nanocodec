@@ -58,8 +58,8 @@ family = "nanocodec-{codec}@{preset}"
 tool = "nanocodec"
 version = "the run's commit (manifest), one binary for every rung"
 build = "release, fat LTO, -C target-cpu=x86-64-v3 (workspace .cargo/config.toml); PGO only for a release, trained on clips disjoint from every dataset (nceval.content_id). Measured on 0.6.0: the plain build takes 0.984-1.031x the PGO build's time (response M3)"
-cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--strict-buffer", "--param", "rate.key_cap_buffer={KEY_CAP}", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=0", "{PRESET_ARGS}"]
-qp = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--qp", "{QP}", "--param", "hold.enable=0", "{PRESET_ARGS}"]
+cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--strict-buffer", "--param", "rate.key_cap_buffer={KEY_CAP}", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
+qp = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--qp", "{QP}", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
 [[encoder.why]]
 flags = "--bitrate --buffer-ms 1000 --peak-bitrate {KBPS}"
 controls = "CBR target; 1 s buffer; drain at the target"
@@ -156,7 +156,7 @@ remaining = "x264 is designed around threads (review M10): stated"
 flags = "(SEI, post-processing)"
 controls = "x264 writes a ~0.6 kB user-data SEI with its options; x264 0.165 has no switch to omit it (x264 --fullhelp)"
 value = "every SEI NAL is stripped after the timed encode (nceval.streamstrip), the decoded frames checked identical, the bytes removed recorded"
-fair = "the same post-processing strips SEI and metadata from every encoder's stream, ours included"
+fair = "the same post-processing strips SEI and metadata from every encoder's stream, ours included. Ours runs with --param stream.encoder_info=0 (its encoder-information SEI/metadata, about 135 B per key since 117de821a, is charged by our rate control), as x265 runs --no-info. Asymmetry, stated: x264 cannot omit its SEI, so its rate control may spend bits on it that are then stripped; measured (response 2) 662 B median per stream, 0.8 % of the stream median, up to 15 % on the smallest streams"
 remaining = "none"
 [[encoder.why]]
 flags = "--qp {QP}"

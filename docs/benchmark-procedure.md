@@ -716,35 +716,33 @@ Estimates, marked:
 - decoding +20 %;
 - the A2 1080p scaling 2.25x.
 
-| Line | CPU-h | $ |
-|---|---:|---:|
-| c8a encodes, 3 sets x 2 modes, 93 families | 219 | 25.3 |
-| c8a scoring | 2,172 | 13.9 |
-| c8g encodes (second headline CPU family) | 369 | 31.5 |
-| c8g scoring of its own streams (required: V23) | 2,172 | 13.9 |
-| History, 17 frames, both modes, full ladder | 67 + 1,438 scoring | 17.0 |
-| 600-frame windows (two), history subset | | 12.3 |
-| PGO builds (build box), pipe-clean, plan-stage audit (*estimate*) | - | about 3 |
-| Subtotal | | about 117 |
-| Contingency 20 % | | about 23 |
-| **Total** | | **about $140** |
+**The plan (owner, 2026-11-23; AWS cap raised to $750):**
+- c8a (Zen 5) and c6a (Zen 3) run all three datasets in CBR and Fixed QP;
+- Graviton4 (c8g) runs the history subset at the current build only;
+- every series scores its own streams (V23);
+- VVenC is charted in Fixed QP only: its rate control needs a look-ahead.
 
-The ladder's rung mix costs 1.108x the encode time of the old 150-1200 mix (time grows as
-rate^0.32, measured over 23 encoders in the start-up runs); this is included.
-
-**This is over the budget left (about $96 of $650 on 2026-11-23, ledger).** VVenC alone is about
-half the encode cost: its two presets take 33x and 68x x264 medium's time.
-
-| Option | Total with $3 one-offs and 20 % contingency |
+| Line | $ |
 |---|---:|
-| As specified | about $140 |
-| VVenC in Fixed QP only (its CBR is VBR with a look-ahead, 0 % buffer-compliant anyway) | about $117 |
-| VVenC in Fixed QP only, and the c8g series (with its own scoring) on the history subset at the current build only | **about $76** |
-| No VVenC, and c8g on the history subset only | about $65 |
+| c8a encodes, 3 sets x 2 modes (VVenC Fixed QP only) | 19.3 |
+| c8a scoring | 13.7 |
+| c6a encodes, the same | 21.8 |
+| c6a scoring of its own streams (V23; x264/x265 dispatch differs between Zen 3 and Zen 5) | 13.7 |
+| c8g, history subset (30 clips), current build, both modes | 2.3 |
+| c8g scoring of its own streams | 1.3 |
+| History, 17 frames, both modes, full ladder (c8a) | 7.3 + 9.2 scoring |
+| 600-frame windows (two), history subset | 7.7 |
+| PGO builds (build box), pipe-clean, plan-stage audit (*estimate*) | about 3 |
+| Subtotal | about 99 |
+| Contingency 20 % | about 20 |
+| **Total** | **about $119** |
 
-Recommendation: VVenC in Fixed QP only, and c8g on the history subset at the current build (about
-$76, within the about $96 left). The c8g headline then rests on 30 clips: it is labelled as such.
-The coordinator decides.
+- The ladder's rung mix costs 1.108x the encode time of the old 150-1200 mix. Time grows as
+  rate^0.32, measured over 23 encoders in the start-up runs; the costs include it.
+- VVenC in CBR would add about $21: its two presets take 33x and 68x x264 medium's time.
+
+**Later option, documented:** the full Graviton (c8g) dataset series, both modes, with its own
+scoring, adds about $34.
 
 **The Jetson series:** history subset only (coordinator decision 12), our rungs plus 6
 references, CBR: about 9 board-hours per frame (an estimate). Its own streams are scored on the
@@ -843,7 +841,7 @@ Phase now: **interim**; values per phase:
 | `--bitrate --vbv-maxrate {KBPS} --vbv-bufsize {KBPS} --vbv-init {VBV_INIT}` | ABR inside a VBV: peak = target, 1 s buffer, decoder buffer {VBV_INIT} full at start | the shared bucket in the current phase (1.0, then 0.6) | same bucket as everyone; x264's default --vbv-init is 0.9 | measured: 0.9 -> 0.6 costs x264 medium 1.4 % BD-PSNR-YUV (response B3); 0.9 -> 1.0 not measured |
 | `--bframes 0 --rc-lookahead 0 --no-scenecut --keyint/--min-keyint {KEYINT}` | flat P, no lookahead, no scene-cut keys, one key | the shared structure | same for all | none |
 | `--threads 1` | one thread (also no lookahead thread) | the shared thread count | same for all | x264 is designed around threads (review M10): stated |
-| `(SEI, post-processing)` | x264 writes a ~0.6 kB user-data SEI with its options; x264 0.165 has no switch to omit it (x264 --fullhelp) | every SEI NAL is stripped after the timed encode (nceval.streamstrip), the decoded frames checked identical, the bytes removed recorded | the same post-processing strips SEI and metadata from every encoder's stream, ours included | none |
+| `(SEI, post-processing)` | x264 writes a ~0.6 kB user-data SEI with its options; x264 0.165 has no switch to omit it (x264 --fullhelp) | every SEI NAL is stripped after the timed encode (nceval.streamstrip), the decoded frames checked identical, the bytes removed recorded | the same post-processing strips SEI and metadata from every encoder's stream, ours included. Ours runs with --param stream.encoder_info=0 (its encoder-information SEI/metadata, about 135 B per key since 117de821a, is charged by our rate control), as x265 runs --no-info. Asymmetry, stated: x264 cannot omit its SEI, so its rate control may spend bits on it that are then stripped; measured (response 2) 662 B median per stream, 0.8 % of the stream median, up to 15 % on the smallest streams | none |
 | `--qp {QP}` | CQP: no rate control, fixed base QP; key frame at QP - 6 log2(ipratio 1.4) = about 3 QP finer; AQ and MB-tree are switched off by x264 itself in CQP | x264's own CQP mode | Fixed QP = each encoder's no-rate-control mode with its own frame and block QP behaviour (BP-3 section 4) | verified in x264 source at the pinned commit (encoder/encoder.c lines 951-966: i_aq_mode = 0, b_mb_tree = 0; qp_i = qp_p - 6*log2f(f_ip_factor)) and measured (key QP 29 at --qp 32, response M4). Ours keeps block offsets where x264 has none in this mode: stated |
 
 ### x265-{preset}[~{tune}] (x265)

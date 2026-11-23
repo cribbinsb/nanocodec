@@ -247,8 +247,8 @@ def probe(path: str, counted_rate: bool) -> dict | None:
         return None
 
 
-def rank(text: str) -> str:
-    return hashlib.sha256(f"{SEED}/{text}".encode()).hexdigest()
+def rank(text: str, seed: str = SEED) -> str:
+    return hashlib.sha256(f"{seed}/{text}".encode()).hexdigest()
 
 
 def excerpt_seconds(fps: float) -> float:
@@ -275,17 +275,20 @@ def candidate(c: Collection, record: dict) -> dict | None:
                       **({"source_fps": fps} if c.counted_rate else {})}}
 
 
-def draw(candidates: list[dict]) -> list[dict]:
-    """PER_CLASS + RESERVE per class: one per family, round robin over the class's
-    collections, heights rotating over HEIGHTS (capped by what the source allows)."""
+def draw(candidates: list[dict], quotas: dict[str, int] | None = None,
+         seed: str = SEED) -> list[dict]:
+    """PER_CLASS + RESERVE per class (or `quotas` + RESERVE): one per family, round robin
+    over the class's collections, heights rotating over HEIGHTS (capped by what the source
+    allows)."""
     by_class: dict[str, dict[str, list[dict]]] = {}
-    for cand in sorted(candidates, key=lambda x: rank(x["entry"]["source"])):
+    for cand in sorted(candidates, key=lambda x: rank(x["entry"]["source"], seed)):
         by_class.setdefault(cand["entry"]["content_class"], {}) \
             .setdefault(cand["collection"], []).append(cand)
     chosen = []
     for cls in sorted(by_class):
         queues, families, picks, turn = by_class[cls], set(), [], 0
-        while len(picks) < PER_CLASS + RESERVE and any(queues.values()):
+        wanted = (PER_CLASS if quotas is None else quotas.get(cls, 0)) + RESERVE
+        while len(picks) < wanted and any(queues.values()):
             keys = sorted(k for k, q in queues.items() if q)
             queue = queues[keys[turn % len(keys)]]
             turn += 1
@@ -386,9 +389,60 @@ def finalize(clips_dir: Path, outcome_out: Path) -> None:
     print(f"kept {len(kept)} clips, by class {dict(sorted(classes.items()))}; wrote {set_path}")
 
 
+# --------------------------------------------------------------- redraw --------
+
+#: The re-sealed set (docs/results/sealed-log.md entry 1): heldout_2026-11-23 less the clips
+#: seen in design (sealed_exclusions.json), each replaced, with pan and crowd topped up.
+REDRAW_NAME = "heldout_2026-11-23b"
+#: Clips per class in the re-sealed set: PER_CLASS, pan and crowd topped up to TOP_UP
+#: (BP-3 section 3: the thin classes, decided 2026-11-23).
+TOP_UP = 12
+TOP_UP_CLASSES = ("pan", "crowd")
+
+
+def redraw_quotas(first_outcome: dict, selection: dict, seen: set[str]) -> dict[str, int]:
+    """New clips wanted per class: the target less the first set's kept, unseen clips."""
+    classes = {e["name"]: e["content_class"] for e in selection["clips"]}
+    kept: dict[str, int] = {}
+    for name, reason in first_outcome["clips"].items():
+        if reason == "kept" and name not in seen:
+            kept[classes[name]] = kept.get(classes[name], 0) + 1
+    return {cls: max(0, (TOP_UP if cls in TOP_UP_CLASSES else PER_CLASS) - kept.get(cls, 0))
+            for cls in sorted(set(classes.values()))}
+
+
+def redraw(sources: Path, out: Path) -> None:
+    """Draw the replacements from the first draw's probed sources, seeded with REDRAW_NAME,
+    never reusing a family (capture session) the first draw drew from."""
+    clipset = EVAL / "clipset"
+    selection = json.loads((clipset / f"{NAME}.json").read_text())
+    outcome = json.loads((clipset / f"{NAME}.outcome.json").read_text())
+    seen = {c["name"] for c in json.loads((clipset / "sealed_exclusions.json").read_text())["clips"]}
+    quotas = redraw_quotas(outcome, selection, seen)
+    drawn_families = {e["family"] for e in selection["clips"]}
+    by_path = {f: c for c in COLLECTIONS for f in collection_files(c)}
+    candidates = []
+    for record in json.loads(sources.read_text())["clips"]:
+        c = by_path.get(record["path"])
+        cand = candidate(c, record) if c else None
+        if cand and cand["family"] not in drawn_families:
+            cand["entry"]["name"] = cand["entry"]["name"].replace(PREFIX, "hob_", 1)
+            candidates.append(cand)
+    chosen = draw(candidates, quotas, REDRAW_NAME)
+    out.write_text(json.dumps({
+        "name": REDRAW_NAME,
+        "_comment": f"Replacements and the pan/crowd top-up for {REDRAW_NAME} (select_heldout.py "
+                    f"redraw, seed {REDRAW_NAME}): quotas {quotas} plus {RESERVE} reserve per "
+                    f"class, from {len(candidates)} candidates of families {NAME} never drew.",
+        "sealed": "release-only (nceval.sealing)",
+        "quotas": quotas,
+        "clips": [x["entry"] for x in chosen]}, indent=1) + "\n")
+    print(f"quotas {quotas}; drew {len(chosen)} of {len(candidates)}; wrote {out}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("step", choices=("used", "select", "finalize"))
+    parser.add_argument("step", choices=("used", "select", "finalize", "redraw"))
     parser.add_argument("--used", type=Path, default=EVAL / "clipset" / f"{NAME}.used.json")
     parser.add_argument("--out", type=Path, default=EVAL / "clipset" / f"{NAME}.json")
     parser.add_argument("--sources", type=Path,
@@ -400,6 +454,8 @@ def main() -> None:
         print(f"{len(report['used_source_dirs'])} used source directories; fresh candidate "
               f"collections: {fresh}; mentioned: "
               f"{ {k: v for k, v in report['candidate_mentions'].items() if v} }")
+    elif args.step == "redraw":
+        redraw(args.sources, EVAL / "clipset" / f"{REDRAW_NAME}.draw.json")
     elif args.step == "select":
         select(json.loads(args.used.read_text()), args.out, args.sources)
     else:
