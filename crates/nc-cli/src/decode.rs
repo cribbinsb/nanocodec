@@ -9,7 +9,7 @@
 //! `--bench N` times that decode in process instead: the stream is read into
 //! memory once and decoded N times, each pass timed alone and written as one
 //! JSON line, so no pass pays process start-up or file input (the same span
-//! `tools/anchors/libavcodec_bench.c` times for FFmpeg's decoders).
+//! `tools/anchors/libavcodec_bench.c` times for the `FFmpeg` decoders).
 //!
 //! Container framing (`framing.rs`) is bounded independently of the codec
 //! parsers.
