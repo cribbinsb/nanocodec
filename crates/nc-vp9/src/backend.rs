@@ -1361,6 +1361,10 @@ impl CodecBackend for Vp9Backend {
         if self.params.exact_ranking < 0.5 {
             return None;
         }
+        self.exact_luma_filter()
+    }
+
+    fn exact_luma_filter(&self) -> Option<nc_dsp::Filter> {
         Some(match self.header.interp_filter {
             Some(nc_dsp::Vp9Filter::Smooth) => nc_dsp::Filter::Vp9Smooth,
             Some(nc_dsp::Vp9Filter::Sharp) => nc_dsp::Filter::Vp9Sharp,

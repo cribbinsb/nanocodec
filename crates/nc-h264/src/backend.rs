@@ -2900,6 +2900,10 @@ impl CodecBackend for H264Backend {
         (self.tuning.exact_ranking >= 0.5).then_some(nc_dsp::Filter::H264Luma)
     }
 
+    fn exact_luma_filter(&self) -> Option<nc_dsp::Filter> {
+        Some(nc_dsp::Filter::H264Luma)
+    }
+
     // Exact ranking has already filtered the winning fractional luma; the
     // macroblock reuses it instead of predicting it again. Only the
     // `luma_filter` flow calls `cache_exact_luma`, so bilinear ranking is

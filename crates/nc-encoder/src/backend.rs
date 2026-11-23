@@ -786,6 +786,12 @@ pub trait CodecBackend {
         None
     }
 
+    /// The codec's exact luma interpolation filter for finalist re-ranking
+    /// (`decision.exact_finalists`) when [`Self::luma_filter`] is `None`.
+    fn exact_luma_filter(&self) -> Option<nc_dsp::Filter> {
+        self.luma_filter()
+    }
+
     /// Preserve exact fractional luma candidates for the following block encode.
     /// Other backends retain their existing prediction path at compile time.
     const CACHE_EXACT_LUMA: bool = false;

@@ -702,6 +702,8 @@ param_group! {
             "the seed gate for blocks of 32x32 and larger (the larger of this and the general seed gate): higher refines fewer large blocks (faster)",
         winner_refine_gate_scale: 1.0, [0.0625, 64.0],
             "multiplies the gate below which the bilinear ranking does not refine its winner to sub-sample precision (the larger of the codec's variance gate and `decision.codec_subpel_seed_lambdas`): higher refines fewer winners (faster)",
+        exact_finalists: 0.0, [0.0, 4.0],
+            "bilinear-ranking codecs: re-rank the top N (1..4) sub-pel finalists on the codec's exact luma filter where sub-pel search runs and cache the winner's prediction for reuse; 0 disables",
         subpel_seed_shift_bias: 0.0, [-0.5, 0.5],
             "linear shift added to `codec_subpel_seed_lambdas` (all 0 is the fixed gate)",
         subpel_seed_shift_nonbase: 0.0, [-0.5, 0.5],

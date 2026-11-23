@@ -887,9 +887,46 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
         .max(effective_subpel_seed_gate(area, lambda, best.2, params) * lambda)
         * area
         * params.winner_refine_gate_scale;
+    let exact_k = (params.exact_finalists.round() as usize).min(MAX_EXACT_FINALISTS);
+    let exact_filter = (exact_k > 0)
+        .then(|| backend.exact_luma_filter())
+        .flatten();
+    let mut exact_winner_stats: Option<Variance> = None;
     let (inter_cost, inter_distortion, inter_mv) =
         if Some(best.2) == skip_vector && best.1 < negligible {
             best
+        } else if let Some(filter) = exact_filter {
+            let (refined, finalists, searched) = refine_subpel_finalists(
+                best,
+                skip_below,
+                (
+                    params.subpel_move_bias,
+                    params.subpel_move_bias_nonzero,
+                    params.subpel_fractional_bias,
+                ),
+                (QuarterStage::of(params), quarter_predict(params)),
+                exact_k,
+                refine_cost,
+            );
+            if GATHER && evidence.gathers(Tool::Refine) {
+                evidence.record_saving_above(Tool::Refine, best.1, skip_below, (best.0, refined.0));
+            }
+            if searched {
+                let (reranked, stats) = rerank_exact_finalists::<B>(
+                    backend,
+                    &measurer,
+                    block,
+                    filter,
+                    lambda,
+                    refined.0,
+                    finalists.entries(),
+                    &stats_of,
+                );
+                exact_winner_stats = Some(stats);
+                reranked
+            } else {
+                refined
+            }
         } else {
             let refined = refine_subpel(
                 best,
@@ -913,7 +950,8 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     // Only the DC-aware intra decision needs the winner's residual mean:
     // the planner's vectors are cached, others are measured once more.
     let dc = if params.intra_test_dc >= 0.5 {
-        dc_error::<B>(params, stats_of(inter_mv), block)
+        let stats = exact_winner_stats.unwrap_or_else(|| stats_of(inter_mv));
+        dc_error::<B>(params, stats, block)
     } else {
         0.0
     };
@@ -931,8 +969,8 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     let finish = Finish {
         pictures: (source, reference, recon),
         skip_vector,
-        filter: None,
-        winner_sse: stats_of(inter_mv).sse as f32,
+        filter: exact_filter.filter(|_| exact_winner_stats.is_some()),
+        winner_sse: exact_winner_stats.unwrap_or_else(|| stats_of(inter_mv)).sse as f32,
     };
     finish.decide(backend, &measurer, block, lambda, params, inter)
 }
@@ -2253,6 +2291,203 @@ fn predicted_quarter(
     }
 }
 
+/// Maximum number of sub-pel finalists re-ranked on the codec's exact filter
+/// (`decision.exact_finalists`).
+const MAX_EXACT_FINALISTS: usize = 4;
+
+/// Fixed-capacity sorted list of unique motion-vector finalists from
+/// [`refine_subpel_finalists`].
+struct FinalistList {
+    scores: [f32; MAX_EXACT_FINALISTS],
+    mvs: [Mv; MAX_EXACT_FINALISTS],
+    len: usize,
+    cap: usize,
+}
+
+impl FinalistList {
+    fn new(cap: usize) -> Self {
+        Self {
+            scores: [f32::INFINITY; MAX_EXACT_FINALISTS],
+            mvs: [Mv::ZERO; MAX_EXACT_FINALISTS],
+            len: 0,
+            cap: cap.clamp(1, MAX_EXACT_FINALISTS),
+        }
+    }
+
+    fn push(&mut self, score: f32, mv: Mv) {
+        if let Some(pos) = self.mvs[..self.len].iter().position(|&m| m == mv) {
+            if score < self.scores[pos] {
+                self.scores[pos] = score;
+                let mut i = pos;
+                while i > 0 && self.scores[i] < self.scores[i - 1] {
+                    self.scores.swap(i, i - 1);
+                    self.mvs.swap(i, i - 1);
+                    i -= 1;
+                }
+            }
+            return;
+        }
+        if self.len < self.cap {
+            let mut i = self.len;
+            self.scores[i] = score;
+            self.mvs[i] = mv;
+            self.len += 1;
+            while i > 0 && self.scores[i] < self.scores[i - 1] {
+                self.scores.swap(i, i - 1);
+                self.mvs.swap(i, i - 1);
+                i -= 1;
+            }
+        } else if score < self.scores[self.len - 1] {
+            let mut i = self.len - 1;
+            self.scores[i] = score;
+            self.mvs[i] = mv;
+            while i > 0 && self.scores[i] < self.scores[i - 1] {
+                self.scores.swap(i, i - 1);
+                self.mvs.swap(i, i - 1);
+                i -= 1;
+            }
+        }
+    }
+
+    /// Ensure the bilinear winner `winner` is present (and at index 0 if `cap == 1`).
+    fn ensure_winner(&mut self, winner: Mv, winner_cost: f32) {
+        if self.cap == 1 {
+            self.scores[0] = winner_cost;
+            self.mvs[0] = winner;
+            self.len = 1;
+            return;
+        }
+        if !self.mvs[..self.len].contains(&winner) {
+            if self.len < self.cap {
+                self.mvs[self.len] = winner;
+                self.scores[self.len] = winner_cost;
+                self.len += 1;
+            } else {
+                self.mvs[self.len - 1] = winner;
+                self.scores[self.len - 1] = winner_cost;
+            }
+        }
+    }
+
+    fn entries(&self) -> (&[f32], &[Mv]) {
+        (&self.scores[..self.len], &self.mvs[..self.len])
+    }
+}
+
+/// Bilinear sub-sample refinement that also collects the top `cap` unique
+/// finalists for exact-filter re-ranking (`decision.exact_finalists`).
+/// Returns `(bilinear_best, finalists, searched)` where `searched` is `false`
+/// when `start_distortion < skip_below`.
+#[inline(never)]
+fn refine_subpel_finalists(
+    (start_cost, start_distortion, start): (f32, f32, Mv),
+    skip_below: f32,
+    (zero_bias, nonzero_bias, fractional_bias): (f32, f32, f32),
+    (quarter, predict): (QuarterStage, QuarterPredict),
+    cap: usize,
+    mut cost: impl RefineCost,
+) -> ((f32, f32, Mv), FinalistList, bool) {
+    let mut best = (start_cost, start_distortion, start);
+    let mut finalists = FinalistList::new(cap);
+    if start_distortion < skip_below {
+        return (best, finalists, false);
+    }
+    finalists.push(start_cost, start);
+    for step in SUBPEL_STEPS {
+        let centre = best.2;
+        if step == 1 && quarter.skips(centre, start) {
+            break;
+        }
+        let move_bias = if centre == Mv::ZERO {
+            zero_bias
+        } else if centre.is_full_pel() {
+            nonzero_bias
+        } else {
+            fractional_bias
+        };
+        let mvs = cross_around(centre, step, CROSS);
+        let costs = cost.cost_four_below(mvs, (best.0, move_bias));
+        for (mv, (c, d)) in mvs.into_iter().zip(costs) {
+            if c * move_bias < best.0 {
+                best = (c, d, mv);
+            }
+            // Even when bilinear `c` was pruned by `move_bias`, keep the best
+            // distortion candidates so exact-filter re-ranking can recover a
+            // sharp half/quarter-pel match that bilinear blurred.
+            let key = if c.is_finite() { c } else { d * move_bias };
+            finalists.push(key, mv);
+        }
+        if predict != QuarterPredict::Off
+            && step != 1
+            && best.2 == centre
+            && quarter.skips(centre, start)
+        {
+            best = predicted_quarter(best, (costs, move_bias), predict, &mut cost);
+            finalists.push(best.0, best.2);
+            finalists.ensure_winner(best.2, best.0);
+            return (best, finalists, true);
+        }
+    }
+    finalists.ensure_winner(best.2, best.0);
+    (best, finalists, true)
+}
+
+/// Maximum bilinear cost ratio (`score / best_bilinear_cost`) for a fractional
+/// runner-up finalist to be re-evaluated on the codec's exact luma filter.
+const EXACT_FINALIST_MARGIN: f32 = 1.15;
+
+/// Re-rank the top bilinear finalists on the codec's exact luma filter and
+/// cache the winning fractional prediction via [`CodecBackend::cache_exact_luma`].
+#[inline(never)]
+fn rerank_exact_finalists<B: CodecBackend>(
+    backend: &mut B,
+    measurer: &Measurer<'_>,
+    block: &Block,
+    filter: Filter,
+    lambda: f32,
+    bilinear_best_cost: f32,
+    (scores, mvs): (&[f32], &[Mv]),
+    stats_of: &impl Fn(Mv) -> Variance,
+) -> ((f32, f32, Mv), Variance) {
+    let cache_luma = B::CACHE_EXACT_LUMA || B::CACHE_UNWEIGHTED_LUMA;
+    let margin_limit = bilinear_best_cost * EXACT_FINALIST_MARGIN;
+    let mut best: Option<(f32, f32, Mv, Variance)> = None;
+    for (idx, (&score, &mv)) in scores.iter().zip(mvs).enumerate() {
+        // Always evaluate the first finalist and any full-pel finalist (free);
+        // prune fractional runner-ups whose bilinear score is far behind the winner.
+        if idx > 0 && !mv.is_full_pel() && score > margin_limit {
+            continue;
+        }
+        let rate = lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
+        if mv.is_full_pel() {
+            let stats = stats_of(mv);
+            let distortion = n_variance::<B>(stats, block) as f32;
+            let cost = distortion + rate;
+            if best.is_none_or(|(bc, ..)| cost < bc) {
+                best = Some((cost, distortion, mv, stats));
+            }
+        } else if cache_luma && measurer.allows(mv) {
+            measurer.with_exact_prediction_fast(mv, filter, |stats, pixels| {
+                let distortion = n_variance::<B>(stats, block) as f32;
+                let cost = distortion + rate;
+                if best.is_none_or(|(bc, ..)| cost < bc) {
+                    backend.cache_exact_luma(block, mv, filter, pixels, stats);
+                    best = Some((cost, distortion, mv, stats));
+                }
+            });
+        } else {
+            let stats = measurer.measure_exact(mv, filter);
+            let distortion = n_variance::<B>(stats, block) as f32;
+            let cost = distortion + rate;
+            if best.is_none_or(|(bc, ..)| cost < bc) {
+                best = Some((cost, distortion, mv, stats));
+            }
+        }
+    }
+    let (c, d, mv, stats) = best.expect("non-empty finalist list");
+    ((c, d, mv), stats)
+}
+
 /// Whole-sample `start` (residual `start_stats`) of `block` refined to sub-sample
 /// precision by residual variance alone: the half- then quarter-sample
 /// cross walk of mode decision ([`refine_subpel`]) without rate, move bias
@@ -2575,6 +2810,71 @@ impl<'a> Measurer<'a> {
             let mut pred = vec![0; area];
             let (stats, energy) = self.predict_into(filter, x0, y0, span, fx, fy, &mut pred);
             consume(stats, &pred, energy)
+        }
+    }
+
+    /// Like [`Self::with_exact_prediction`], but skips AC-energy computation
+    /// (unused by bilinear-path finalist re-ranking) and dispatches `H264Luma`
+    /// through the phase-specialized `h264_predictor` handle.
+    fn with_exact_prediction_fast<R>(
+        &self,
+        mv: Mv,
+        filter: Filter,
+        consume: impl FnOnce(Variance, &[u8]) -> R,
+    ) -> R {
+        debug_assert!(!mv.is_full_pel());
+        self.count_positions(1);
+        let (dx, dy) = mv.full_pel();
+        let per_unit = filter.positions() as i32 / MV_UNITS_PER_SAMPLE;
+        let (phase_x, phase_y) = mv.fraction();
+        let (fx, fy) = ((phase_x * per_unit) as usize, (phase_y * per_unit) as usize);
+        let before = filter.before() as isize;
+        let extra = filter.taps() - 1;
+        let (w, h) = self.extent();
+        let span = (w + extra, h + extra);
+        let (x0, y0) = (
+            self.block.x as isize + dx as isize - before,
+            self.block.y as isize + dy as isize - before,
+        );
+        let area = w * h;
+        let run = |pred: &mut [u8]| -> Variance {
+            let mut dst = PlaneViewMut::new(pred, w, w, h).expect("block fits");
+            if let Some(window) = self.plane.region(x0, y0, span.0, span.1) {
+                if filter == Filter::H264Luma {
+                    self.dsp
+                        .h264_predictor(filter, self.size)
+                        .predict(window.data(), window.stride(), fx, fy, dst.data_mut(), w);
+                } else {
+                    self.dsp
+                        .predict(filter, self.size, &window, fx, fy, &mut dst);
+                }
+            } else {
+                let gathered = clamped_window(self.plane, x0, y0, span.0, span.1);
+                let window = PlaneView::new(&gathered, span.0, span.0, span.1)
+                    .expect("window covers its samples");
+                if filter == Filter::H264Luma {
+                    self.dsp
+                        .h264_predictor(filter, self.size)
+                        .predict(window.data(), window.stride(), fx, fy, dst.data_mut(), w);
+                } else {
+                    self.dsp
+                        .predict(filter, self.size, &window, fx, fy, &mut dst);
+                }
+            }
+            self.residual_stats(&dst.as_view())
+        };
+        if let Some(buffer) = self.scratch.map(|s| &s.prediction) {
+            let mut buffer = buffer.borrow_mut();
+            if buffer.len() < area {
+                buffer.resize(area, 0);
+            }
+            let pred = &mut buffer[..area];
+            let stats = run(pred);
+            consume(stats, pred)
+        } else {
+            let mut pred = vec![0; area];
+            let stats = run(&mut pred);
+            consume(stats, &pred)
         }
     }
 
