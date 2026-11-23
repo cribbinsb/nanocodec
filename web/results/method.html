@@ -69,8 +69,8 @@
       <li><strong>openh264</strong> runs through our harness (<code>tools/openh264-harness</code>, a small C
         program over its API, as its own command-line tool cannot set every parameter): Constrained Baseline with
         CAVLC, medium complexity, camera real-time usage, adaptive quantization off, scene-change detection off,
-        frame skipping off, one thread. With CABAC on it needs fewer bits; the chart also plots it at CABAC, high
-        complexity.</li>
+        frame skipping off, one thread. With CABAC on it needed fewer bits on every clip of a five-clip probe; a CABAC, high-complexity openh264 row
+        is not yet measured on these charts.</li>
       <li><strong>libvpx and libaom</strong> run real-time CBR without cyclic-refresh AQ (their default,
         <code>--aq-mode=0</code>); cyclic refresh, their usual real-time setting, needed fewer bits on average in a
         five-clip probe, with mixed signs by clip
