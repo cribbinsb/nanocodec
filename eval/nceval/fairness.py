@@ -1,0 +1,116 @@
+"""The benchmark fairness record: every encoder's exact command, built from one file.
+
+docs/benchmark-fairness.toml holds, per encoder, the CBR and Fixed QP command templates
+and a reason for every flag group (what it controls, why the value, why it is fair,
+what asymmetry remains). The benchmark scripts take their command lines from
+`command` only, and `render` writes the procedure's fairness tables, so the record, the
+document and the runs cannot drift (eval/tests/test_fairness_record.py).
+
+    families()                         -> the charted families (name -> template values)
+    command(family, mode, clip values) -> argv
+    render()                           -> the markdown tables of docs/benchmark-procedure.md section 17
+"""
+
+from __future__ import annotations
+
+import argparse
+import tomllib
+from pathlib import Path
+
+RECORD = Path(__file__).resolve().parents[2] / "docs" / "benchmark-fairness.toml"
+#: The charted families and their template values (BP-2 section 2).
+OURS_RUNGS = {"h264": ("veryfast", "faster", "fast", "medium", "slow", "slower"),
+              "hevc": ("faster", "fast", "medium", "slow", "slower", "veryslow"),
+              "vvc": ("faster", "fast", "medium", "slow", "slower", "veryslow"),
+              "av1": ("veryfast", "faster", "fast", "medium", "slow", "slower"),
+              "vp9": ("veryfast", "faster", "fast", "medium", "slow", "slower"),
+              "av2": ("faster", "fast", "medium", "slow", "slower")}
+X26X_PRESETS = {"x264": ("ultrafast", "veryfast", "medium"), "x265": ("ultrafast", "superfast", "medium")}
+METRIC_TUNES = ("psnr", "ssim")
+SVT_PRESETS = (8, 10, 12, 13)
+VPX_SPEEDS, AOM_SPEEDS = (7, 9), (8, 10)
+
+
+def load(path: Path = RECORD) -> dict:
+    return tomllib.loads(path.read_text())
+
+
+def _encoders(record: dict) -> dict[str, dict]:
+    return {e["tool"].split()[0]: e for e in record["encoder"]}
+
+
+def families() -> dict[str, tuple[str, dict]]:
+    """{family: (tool, template values)} for every charted family."""
+    out: dict[str, tuple[str, dict]] = {}
+    for codec, rungs in OURS_RUNGS.items():
+        for rung in rungs:
+            out[f"nanocodec-{codec}@{rung}"] = ("nanocodec", {
+                "CODEC": codec, "PRESET_ARGS": [] if rung == "medium" else ["--preset", rung]})
+    for tool, presets in X26X_PRESETS.items():
+        for preset in presets:
+            for tune in (None, *METRIC_TUNES):
+                name = f"{tool}-{preset}" + (f"~{tune}" if tune else "")
+                if tool == "x264":
+                    values = {"TUNE": "zerolatency" + (f",{tune}" if tune else ""), "TUNE_EXTRA": []}
+                else:
+                    values = {"TUNE": tune or "zerolatency", "TUNE_EXTRA": ["--no-cutree"] if tune else []}
+                out[name] = (tool, {"PRESET": preset, **values})
+    for name, complexity, cabac, aq in (("openh264-baseline", "medium", "0", "0"),
+                                        ("openh264-baseline~cabac", "high", "1", "0"),
+                                        ("openh264-baseline~aq", "medium", "0", "1")):
+        out[name] = ("openh264-harness", {"COMPLEXITY": complexity, "CABAC": cabac, "AQ": aq})
+    for preset in SVT_PRESETS:
+        out[f"svtav1-m{preset}"] = ("SvtAv1EncApp", {"PRESET": str(preset)})
+    for tool, kind, speeds in (("vpxenc", "libvpx-vp9-cpu", VPX_SPEEDS), ("aomenc", "libaom-av1-cpu", AOM_SPEEDS)):
+        for speed in speeds:
+            for tune in (None, "ssim"):
+                out[f"{kind}{speed}" + (f"~{tune}" if tune else "")] = (
+                    tool, {"PRESET": str(speed), "TUNE_EXTRA": ["--tune=ssim"] if tune else []})
+    return out
+
+
+def command(family: str, mode: str, clip: dict, record: dict | None = None) -> list[str]:
+    """The family's argv in `mode` ("cbr" or "qp"); `clip` gives BIN INPUT OUTPUT W H
+    FPS_NUM FPS_DEN N KEYINT and KBPS or QP. Refuses an unfilled placeholder."""
+    record = record or load()
+    tool, values = families()[family]
+    template = _encoders(record)[tool][mode]
+    fps_float = int(clip["FPS_NUM"]) / int(clip["FPS_DEN"])
+    filled = {**{k: str(v) for k, v in clip.items()}, "FPS_FLOAT": f"{fps_float:g}"}
+    argv: list[str] = []
+    for arg in template:
+        key = arg[1:-1] if arg.startswith("{") and arg.endswith("}") else None
+        if key and isinstance(values.get(key), list):
+            argv += values[key]
+            continue
+        for name, value in {**filled, **{k: v for k, v in values.items() if isinstance(v, str)}}.items():
+            arg = arg.replace("{" + name + "}", value)
+        if "{" in arg:
+            raise ValueError(f"{family} {mode}: unfilled {arg}")
+        argv.append(arg)
+    return argv
+
+
+def render(record: dict | None = None) -> str:
+    """The fairness tables: shared constraints, then one table per encoder."""
+    record = record or load()
+    lines = ["### Shared constraints", "", "| Constraint | Value |", "|---|---|"]
+    lines += [f"| {k} | {v} |" for k, v in record["shared"].items()]
+    for e in record["encoder"]:
+        lines += ["", f"### {e['family']} ({e['tool']})", "",
+                  f"- Version: {e['version']}", f"- Build: {e['build']}", "",
+                  "| Flags | Controls | Value | Why fair | Remaining asymmetry |", "|---|---|---|---|---|"]
+        lines += [f"| `{w['flags']}` | {w['controls']} | {w['value']} | {w['fair']} | {w['remaining']} |"
+                  for w in e["why"]]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("action", choices=("render",))
+    ap.parse_args()
+    print(render(), end="")
+
+
+if __name__ == "__main__":
+    main()

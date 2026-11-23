@@ -11,8 +11,8 @@ and what start-up, input I/O and concatenation do to the time. It also settles t
 Every number below is a measurement made today on rented AWS machines, unless it is marked as
 coming from a cited document or as not measured. The PC did no compute: it ran two sub-second
 ISA probes (40 encodes of a 480x360 clip) and the analysis. The scratch tools and raw records
-are in `~/nanocodec-data/scratch/bench-method/` (`tools/`, `runs*/`, `*.txt`). They are not
-landed.
+are kept in `~/nanocodec-data/bench-method-records/` (`tools/`, `runs*/`, `*.txt`; retention
+entry `bench-method-records`).
 
 ## Summary
 

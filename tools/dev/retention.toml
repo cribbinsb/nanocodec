@@ -695,3 +695,10 @@ evicted_by = []
 path = "work/audit-decoders"
 reader = "nothing: the 2026-11-23 decoder re-measure's working copies (build and session logs, the measured nanocodec binary and browser module, a libavcodec-bench copy); its inputs and raw outputs moved to results/decoder-speed-2026-11-23"
 regen = "the binary and module rebuild from commit 1da4349e (release, tools/web/build.sh); libavcodec-bench is in anchors/*/bin (build_anchors.sh avbench)"
+
+[[keep]]
+path = "bench-method-records"
+class = "durable"
+reader = "docs/analysis/benchmark-method-2026-11-23.md and benchmark-procedure-response-2026-11-23.md cite these raw records (per-encode timings, start-up fits, I/O, concatenation, ISA probe, review-response streams' sizes and scores) and the scratch tools that made them"
+regen = "about $2 of AWS and 3 h: the study's sessions (study 'Spend'); cannot be regenerated identically (cloud noise, spot boxes)"
+evicted_by = []
