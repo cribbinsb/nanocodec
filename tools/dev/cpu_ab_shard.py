@@ -56,9 +56,6 @@ TARGETS = {
 BOX_BUDGET_USD = 1.0
 BOX_LIFETIME_MINUTES = 75
 PREPARE_MINUTES = 8
-#: The full run's limit: this many times the pipe-cleaner's estimate, plus a margin.
-RUN_TIMEOUT_FACTOR = 2.5
-RUN_TIMEOUT_MARGIN_MINUTES = 10
 
 
 # --- one box ---------------------------------------------------------------------------
@@ -80,16 +77,28 @@ def box_command(cpu: int, rounds: int, out: str, limit: int | None = None) -> st
             f"--events out/events.json --core {cpu} --rounds {rounds}" + (f" --limit {limit}" if limit else ""))
 
 
-def run_timeout_minutes(pipe_runs: Path, jobs: int, rounds: int) -> float:
-    """The full run's limit from the pipe-cleaner (one round of the first job)."""
+def job_frames(job: dict) -> int:
+    """The frames one job encodes (its base variant's `--frames`)."""
+    argv = job["variants"]["base"]
+    return int(argv[argv.index("--frames") + 1]) if "--frames" in argv else 1
+
+
+def estimate_minutes(pipe_runs: Path, jobs: list[dict], rounds: int) -> float:
+    """The full run's expected wall from the pipe-cleaner (one round of the first job),
+    scaled by frames. Only printed: a shard mixes codecs and 150- to 900-frame windows,
+    so the first job alone cannot bound the rest (2026-11-23: a 150-frame H.264 first
+    job set a 19-minute limit on 900-frame AV1 and VVC jobs and failed a shard twice).
+    The run is bounded by the box's lifetime and aws_session's stall watch instead."""
     seconds = sum(json.loads(line)["wall_s"] for line in pipe_runs.read_text().splitlines())
-    return RUN_TIMEOUT_FACTOR * seconds * jobs * rounds / 60 + RUN_TIMEOUT_MARGIN_MINUTES
+    per_frame = seconds / job_frames(jobs[0])
+    return per_frame * sum(job_frames(job) for job in jobs) * rounds / 60
 
 
 def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand: bool,
               purpose: str, session_for=Session) -> None:
     """One box: upload, readiness, pipe-cleaner, the rounds, results back."""
-    jobs = len(json.loads((stage_dir / "plan.json").read_text())["jobs"])
+    plan_jobs = json.loads((stage_dir / "plan.json").read_text())["jobs"]
+    jobs = len(plan_jobs)
     spec = SessionSpec(region=target.region, instance_type=target.instance_type,
                        arch=target.ami_arch, purpose=purpose, on_demand=on_demand,
                        lifetime_minutes=BOX_LIFETIME_MINUTES, budget_usd=BOX_BUDGET_USD,
@@ -104,9 +113,10 @@ def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand
             session.run_detached(box_command(target.timed_cpu, 1, "out/pipe.jsonl", 1),
                                  f"{remote_out}/pipe.log", PREPARE_MINUTES)
             session.download(remote_out, out)
-            timeout = min(run_timeout_minutes(out / "pipe.jsonl", jobs, rounds),
-                          BOX_LIFETIME_MINUTES - PREPARE_MINUTES)
-            say(f"{jobs} jobs x {rounds} rounds, limit {timeout:.0f} min")
+            timeout = BOX_LIFETIME_MINUTES - 2 * PREPARE_MINUTES
+            say(f"{jobs} jobs x {rounds} rounds, about "
+                f"{estimate_minutes(out / 'pipe.jsonl', plan_jobs, rounds):.0f} min "
+                f"(first job's rate), limit {timeout} min")
             session.run_detached(box_command(target.timed_cpu, rounds, "out/runs.jsonl"),
                                  f"{remote_out}/runs.log", timeout)
         finally:
