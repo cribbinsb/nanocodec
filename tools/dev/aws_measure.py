@@ -153,7 +153,8 @@ DECODE_CHECKS = 2
 MODULES = {("nceval.screen", None), ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab"),
            ("nceval.fixedqp", "gap"),
            ("nceval.quick", None), ("nceval.tune", "search"), ("nceval.tune", "sensitivity"),
-           ("nceval.tune", "finalists"), ("nceval.rc_oracle", None),
+           ("nceval.tune", "finalists"), ("nceval.tune", "spsa"), ("nceval.tune", "sprt"),
+           ("nceval.rc_oracle", None),
            ("nceval.arm_oracle", None)}
 BINARY_OPTIONS = {"nceval.screen": ("--binary", "--anchor-binary"),
                   "nceval.quick": ("--binary",),
@@ -481,7 +482,9 @@ def checkpoint(database: Path) -> None:
 def tune_state(command: Command, paths, rotation: str) -> Path:
     """What a tune command keeps between runs: a study's Optuna storage, or a
     sensitivity sweep's results (tune_pool.sensitivity_dir)."""
-    from nceval import tune_pool
+    from nceval import tune_pool, tune_spsa
+    if command.sub in ("spsa", "sprt"):
+        return tune_spsa.state_path(command.get("--name"))
     if command.sub == "sensitivity":
         return tune_pool.sensitivity_dir(paths.data_root / "tuning", command.get("--codec"),
                                          command.get("--preset") or tune_pool.MEDIUM,
@@ -510,6 +513,9 @@ def tune_clips(command: Command, paths, rotation: str) -> list:
     from nceval import tune, tune_pool
     by_name = {c.name: c for c in tune.load_clips("train")}
     cost = [by_name[n] for n in tune.COST_CLIPS]
+    if command.sub in ("spsa", "sprt"):
+        from nceval import tune_spsa
+        return tune_spsa.staged_clips(command.get, command.sub) + cost
     if command.sub == "sensitivity":
         return tune_pool.draw_sets(rotation, "none")[0][:tune_pool.STAGE_1_CLIPS] + cost
     attrs = tune_attrs(command, paths)

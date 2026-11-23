@@ -1929,7 +1929,9 @@ def cloud_options(parser, what: str) -> None:
 
 
 def add_commands(sub) -> None:
-    """The protocol's subcommands on nceval.tune's parser."""
+    """The protocol's subcommands on nceval.tune's parser (and nceval.tune_spsa's)."""
+    from . import tune_spsa
+    tune_spsa.add_commands(sub)
     s = sub.add_parser("search", help="run or resume a study (J_real vs CPU, pool clips)")
     s.add_argument("--study", required=True)
     s.add_argument("--codec", choices=[c.value for c in Codec])
