@@ -756,8 +756,9 @@ def record(arm: Arm, entry: dict, verdict: str, outcome: str | None) -> None:
     levers.record(rows, f"nceval.train {arm.label()}")
     for member in arm.members:
         levers_ideas.revise(member.idea, [r["id"] for r in rows],
-                            f"nceval.train {arm.role} {arm.key}: {verdict}; "
-                            f"{summary_line(entry)}", "nceval.train", outcome)
+                            f"nceval.train {arm.codec}@{arm.preset} {arm.role} {arm.key}: "
+                            f"{verdict}; {summary_line(entry)}", "nceval.train", outcome,
+                            rung=f"{arm.codec}@{arm.preset}")
 
 
 def commit_block(arm: Arm, entry: dict, base: Base, k: float, deferred: list) -> str:
@@ -798,8 +799,9 @@ def net_j(found: dict) -> tuple[float, float]:
 
 def eject(candidate: Candidate, why: str) -> None:
     set_status([candidate], EJECTED, why)
-    levers_ideas.revise(candidate.idea, [], f"nceval.train: ejected: {why}", "nceval.train",
-                        "rejected")
+    levers_ideas.revise(candidate.idea, [], f"nceval.train {candidate.codec}@{candidate.preset}: "
+                        f"ejected: {why}", "nceval.train", "rejected",
+                        rung=f"{candidate.codec}@{candidate.preset}")
     print(f"EJECT {candidate.id} ({candidate.idea}): {why}", flush=True)
 
 

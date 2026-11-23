@@ -204,6 +204,26 @@ def test_local_failure_ejects_the_member_matching_the_failing_class(world, capsy
     assert rejected["outcome"] == "rejected" and "lowlight" in rejected["reason"]
 
 
+def test_a_fail_on_one_rung_keeps_a_multi_rung_ideas_outcome(world):
+    # 2026-11-23: an H.264 Faster fail turned an idea landed on eight rungs into
+    # "rejected". A rung's fail is recorded for that rung; the overall outcome changes
+    # only for an idea that covers no other rung.
+    tmp_path, base = world
+    levers.append([levers_ideas.make_idea(idea="idea-c", name="idea-c", outcome="adopted",
+                                          codecs=["vp9", "h264"], presets=["faster"])])
+    c = queue(tmp_path, "idea-c", {"c.x": 2.0})
+    a = queue(tmp_path, "idea-a", {"a.x": 2.0})
+    failing = fake(lambda ideas: ("ambiguous", "better", [0.1, -0.1, 0.0, 0.0], []))
+    for candidate in (c, a):
+        assert not train.run_unit([candidate], base, failing, cloud=True, rounds=3)["passed"]
+    ideas = {i["idea"]: i for i in levers_ideas.load_ideas()}
+    assert ideas["idea-c"]["outcome"] == "adopted"
+    assert levers_ideas.rung_outcomes(ideas["idea-c"]) == {"h264@fast": "rejected"}
+    assert "h264@fast" in ideas["idea-c"]["reason"]
+    assert ideas["idea-a"]["outcome"] == "rejected"  # its only rung
+    assert levers_ideas.rung_outcomes(ideas["idea-a"]) == {"h264@fast": "rejected"}
+
+
 def test_an_ambiguous_failure_bisects_and_defers_the_weaker_half(world, capsys):
     tmp_path, base = world
     a = queue(tmp_path, "idea-a", {"a.x": 2.0}, l1=-0.9)
