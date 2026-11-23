@@ -51,6 +51,9 @@ TMPFS = "/mnt/nanocodec-clips"
 TIMING_CPU = 1
 APT = "ffmpeg python3-numpy python3-xxhash util-linux zstd"
 PURPOSE = "bench"
+#: Each box's driver process runs in its own memory-capped scope (PC rule: heavy local
+#: processes under systemd-run with MemoryMax), so many boxes never crowd one scope.
+SCOPE = ("systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=400M")
 
 
 def sha256(path: Path) -> str:
@@ -131,8 +134,9 @@ def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
                        lifetime_minutes=a.lifetime, budget_usd=a.budget, on_demand=True,
                        root_gb=a.root_gb, spill=False, tags={"Owner": "bench", "Series": series})
     out = run / "series" / series / f"box{index}"
+    staged = box_stage(run, index, shard)
     with Session(spec) as s:
-        s.upload(run / "stage", "bench")
+        s.upload(staged, "bench")
         shard_path = out / "shard.json"
         out.mkdir(parents=True, exist_ok=True)
         shard_path.write_text(json.dumps(shard, indent=0))
@@ -152,7 +156,9 @@ def score_box(run: Path, series: str, index: int, a) -> None:
     base = run / "series" / series
     encodes = [r for r in map(json.loads, (base / "encodes.jsonl").read_text().splitlines())
                if "stream" in r and "canary" not in r]
-    shard = encodes[index::a.boxes]
+    clips = sorted({r["id"].split("|")[1] for r in encodes})
+    mine = set(clips[index::a.boxes])  # whole clips per box: only its clips are uploaded
+    shard = [r for r in encodes if r["id"].split("|")[1] in mine]
     work = base / f"score{index}"
     (work / "out" / "streams").mkdir(parents=True, exist_ok=True)
     (work / "out" / "encodes.jsonl").write_text("\n".join(map(json.dumps, shard)) + "\n")
@@ -163,8 +169,10 @@ def score_box(run: Path, series: str, index: int, a) -> None:
     spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
                        lifetime_minutes=a.lifetime, budget_usd=a.budget, on_demand=False,
                        root_gb=a.root_gb, tags={"Owner": "bench", "Series": series})
+    jobs = [j for j in json.loads((run / "jobs.json").read_text()) if j["input"] in mine]
+    staged = box_stage(run, 1000 + index, jobs)
     with Session(spec) as s:
-        s.upload(run / "stage", "bench")
+        s.upload(staged, "bench")
         s.upload(work / "out", "bench/out")
         prepare = box_commands(series, "-", False, 0)[0]
         s.run_detached(*prepare, max_errors=0)
@@ -202,10 +210,37 @@ def merge(run: Path, series: str) -> None:
 
 
 def shards(run: Path, series: str, boxes: int) -> list[list[dict]]:
-    """A seeded random shard and order of the jobs per box."""
-    order = json.loads((run / "jobs.json").read_text())
-    random.Random(f"{series}-shards").shuffle(order)
-    return [order[i::boxes] for i in range(boxes)]
+    """Whole clips per box (a box's tmpfs holds only its own clips: c8a.large has 4 GiB), the
+    clips dealt in a seeded random order, and each box's jobs in a seeded random order."""
+    jobs = json.loads((run / "jobs.json").read_text())
+    clips = sorted({j["input"] for j in jobs})
+    rng = random.Random(f"{series}-shards")
+    rng.shuffle(clips)
+    out = []
+    for i in range(boxes):
+        mine = set(clips[i::boxes])
+        shard = [j for j in jobs if j["input"] in mine]
+        rng.shuffle(shard)
+        out.append(shard)
+    return out
+
+
+def box_stage(run: Path, index: int, shard: list[dict]) -> Path:
+    """The stage as one box sees it: everything but the clips, and its own clips (links)."""
+    stage_dir, target = run / "stage", run / "boxstage" / str(index)
+    (target / "clips").mkdir(parents=True, exist_ok=True)
+    for entry in stage_dir.iterdir():
+        if entry.name not in ("clips", "canaries.json") and not (target / entry.name).exists():
+            (target / entry.name).symlink_to(entry.resolve())
+    # V6's canaries come from the box's own jobs, so their clips are on its tmpfs
+    count = len(json.loads((stage_dir / "canaries.json").read_text()))
+    draw = random.Random(f"canaries-{index}").sample(shard, min(count, len(shard)))
+    (target / "canaries.json").write_text(json.dumps(draw, indent=0))
+    for name in sorted({j["input"] for j in shard}):
+        link = target / "clips" / f"{name}.yuv.zst"
+        if not link.exists():
+            link.symlink_to((stage_dir / "clips" / link.name).resolve())
+    return target
 
 
 def score(a) -> None:
@@ -213,7 +248,7 @@ def score(a) -> None:
     procs = []
     for index in range(a.boxes):
         log = a.run / "series" / a.series / f"score{index}.log"
-        argv = [sys.executable, __file__, "score-box", str(a.run), "--series", a.series,
+        argv = [*SCOPE, sys.executable, __file__, "score-box", str(a.run), "--series", a.series,
                 "--index", str(index), "--type", a.type, "--region", a.region, "--boxes",
                 str(a.boxes), "--budget", str(a.budget), "--lifetime", str(a.lifetime),
                 "--root-gb", str(a.root_gb), "--score-workers", str(a.score_workers)]
@@ -234,7 +269,7 @@ def run(a) -> None:
     for index in range(a.boxes):
         log = a.run / "series" / a.series / f"box{index}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        argv = [sys.executable, __file__, "box", str(a.run), "--series", a.series, "--index",
+        argv = [*SCOPE, sys.executable, __file__, "box", str(a.run), "--series", a.series, "--index",
                 str(index), "--type", a.type, "--region", a.region, "--boxes", str(a.boxes),
                 "--budget", str(a.budget), "--lifetime", str(a.lifetime), "--root-gb",
                 str(a.root_gb), "--score-workers", str(a.score_workers),
