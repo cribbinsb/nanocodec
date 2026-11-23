@@ -134,8 +134,10 @@ grouped:
 - **Short of quota:**
   - pan by 11: the pan class is Caltech only, and every Caltech set is already drawn;
   - lowlight by 4 and drone by 2: no families left.
-  - The fix is a new pan collection, for the owner or coordinator to decide. Until then pan has
-    1 clip and gets no per-class figure.
+  - A search for an unused pan-like collection found none (sealed-log entry 2a), so the set stays
+    at 97. The headline weights clips equally, so the imbalance does not bias it. Per-class
+    results are reported only for classes with at least 8 clips; pan (1), lowlight (11) and
+    drone (13) are stated as thin.
 - `plan.py --sealed` passes on the new set (373 jobs for x264 medium) and refuses the old one.
 
 ### N3. Fixed QP: one definition, each encoder's mode verified and measured
@@ -174,7 +176,12 @@ own frame- and block-level QP behaviour allowed.
 
   So the CLI commands carrying the examples' flags are within 3 % of the examples' efficiency
   (libvpx's example slightly better), and they overshoot the same way: median rate 1.29x (aomenc)
-  against 1.21x (example), 1.58x against 1.41x. **Speed:** pending: c8a.large timing session r3t (running).
+  against 1.21x (example), 1.58x against 1.41x. **Speed** (c8a.large, one encode at a time on vCPU 1, 3 clips x 5 rounds, median CPU time; the
+  CLI commands with the examples' max-q 52):
+  - the libaom example takes 0.94x (speed 10) and 0.90x (speed 8) the CLI command's time;
+  - the libvpx example takes 1.01x (speed 9) and 0.99x (speed 7).
+  - So the CLI command is 6-11 % slower for libaom, a gap not yet explained, and equal for
+    libvpx. The record keeps the CLI, which `plan.py` drives, and states the gap.
 - **N5** (resize under the pinned upscaler, main-chart clips, 40-1200 kbps; dynamic resize on
   against off):
   - libaom rt 10 / 8: +7.12 / +6.98 % PSNR-YUV, +11.2 / +14.5 % VMAF worse with resize on;
@@ -190,8 +197,17 @@ own frame- and block-level QP behaviour allowed.
     published beside the default.
   - The sensitivity to the scaler (bilinear, bicubic, Lanczos) is **not measured**; it is task
     T11.
-- **Our `x86-64-v3` build** against baseline `x86-64`, same tree: pending: r3t (running).
-- **Kvazaar and VVenC speed** on c8a.large: pending: r3t (running); from the packed run, Kvazaar ultrafast-veryfast take 0.76-1.25x and VVenC faster/fast 33x/68x x264 medium's time.
+- **Our `x86-64-v3` build** against baseline `x86-64`, same tree (c8a.large, streams byte-identical): the `x86-64-v3` build is 0.1-4.8 % faster.
+  The baseline takes 1.024x (H.264 medium), 1.032x (H.264 veryfast), 1.001x (HEVC), 1.048x (AV1)
+  and 1.037x (VP9 veryfast) the v3 build's time. The charts use the v3 build, stated in the
+  manifest.
+- **Kvazaar and VVenC speed** on c8a.large, median seconds per 720p 150-frame encode:
+  - Kvazaar ultrafast 1.06, superfast 1.83, veryfast 1.85;
+  - VVenC faster 57.9, fast 125.9 (one round);
+  - x265 medium 3.51;
+  - libaom rt 10 / 8: 0.86 / 1.18;
+  - libvpx rt 9 / 7: 0.68 / 1.11;
+  - x264 medium: 1.85, from the study.
 
 ## Review 2's other items
 
