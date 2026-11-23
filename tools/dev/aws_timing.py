@@ -184,6 +184,17 @@ def cloud_plan(points: list[str], arch: str, plan_file: Path, isa_variants: bool
     return {**{k: v for k, v in plan.items() if k != "points"}, "points": entries}
 
 
+def isolated(function, *args):
+    """`function(*args)` in a child process: the plan and the clip staging import the eval
+    package (~100 MB, nceval.chart), which this process, waiting on its session for hours
+    and run tens at a time, should not hold (the PC's memory, 2026-11-23)."""
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+
+    with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as child:
+        return child.submit(function, *args).result()
+
+
 def input_subset(plan: dict, inputs: set[str]) -> dict:
     """`plan` restricted to the entries that encode the clips `inputs`: an every-encode
     plan split by clip over many sessions, so each uploads only its own clips and every
@@ -540,8 +551,8 @@ def main(argv: list[str]) -> None:
     if args.baseline_binary and not args.binary:
         raise SystemExit("--baseline-binary compares with --binary: give both")
     points = args.points.split(",") if args.points else chart_points()
-    plan = cloud_plan(points, arch, args.plan, args.isa_variants, bool(args.baseline_binary),
-                      set(args.inputs.split(",")) if args.inputs else None)
+    plan = isolated(cloud_plan, points, arch, args.plan, args.isa_variants,
+                    bool(args.baseline_binary), set(args.inputs.split(",")) if args.inputs else None)
     if arch == "amd64":
         points = [*points, AVX2_VARIANT]
     if args.isa_variants:
@@ -567,8 +578,8 @@ def main(argv: list[str]) -> None:
     versions = {name: args.expect_version if args.expect_version is not None else subprocess.run(
         [str(path), "--version"], capture_output=True, text=True, check=not named).stdout.strip()
         for name, path in ours.items()}
-    stage(stage_dir, plan, ours,
-          args.tools_dir or (GRAVITON_TOOLS if arch == "arm64" else X86_TOOLS))
+    isolated(stage, stage_dir, plan, ours,
+             args.tools_dir or (GRAVITON_TOOLS if arch == "arm64" else X86_TOOLS))
     if args.checkasm:
         (stage_dir / "bin/nc-checkasm").symlink_to(args.checkasm.resolve())
     try:
