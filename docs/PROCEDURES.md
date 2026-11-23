@@ -524,6 +524,11 @@ Pre-flight, before launching `--real` (2026-11-21; `land.sh --verify` runs synta
   `tools/ci/realuse_conformance.sh`, `tools/ci/temporal_layers_conformance.sh` and the decoder
   conformance suites (`tools/ci/{hevc,vp9,av1,vvc}_conformance.sh`, `h264_conformance.sh`; the
   counts in "Build and check"): 2026-11-21 found HEVC `extract` broken since 0.5.0 this way;
+  each with `--json` (and `JSON_DIR=` for `tools/ci/wasm_conformance.sh`, the browser module
+  at every depth) into `docs/results/conformance-<date>/`, then
+  `tools/ci/conformance_summary.py DIR --commit BASE` writes its `summary.json`, committed
+  with them: published conformance counts and denominators come from that file
+  (first: `conformance-2026-11-23`);
 - `python3 ~/nanocodec-data/work/overnight/publish_public.py --dry-run` (it and the github
   stage refuse raw video anywhere and a new blob over 4 MiB outside `web/clips/` and
   `eval/results/`).

@@ -12,6 +12,8 @@
 # must (tools/ci/h264_conformance_passing.txt), the others all. A corpus not fetched
 # (tools/dev/conformance_fetch.py) is skipped with a note. JOBS (default 8)
 # sets the parallel decodes; extra arguments go to every runner (e.g. --only).
+# JSON_DIR, when set, receives one result file per build and corpus
+# (<build>-<codec>.json, the runner's --json).
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 DATA=${NC_DATA_ROOT:-$HOME/nanocodec-data}/conformance
@@ -28,10 +30,14 @@ for pkg in "$REPO/web/pkg" "$REPO/web/pkg/relaxed"; do
             echo "skipped $codec: no corpus in $DATA/$codec/streams" >&2
             continue
         fi
+        json=()
+        if [[ -n ${JSON_DIR:-} ]]; then
+            json=(--json "$JSON_DIR/$(basename "$pkg")-$codec.json")
+        fi
         # shellcheck disable=SC2086  # $extra is a flag and its value
         node --no-warnings "$RUNNER" --pkg "$pkg" --codec "$codec" \
             --manifest "$REPO/tools/ci/$manifest" --streams "$DATA/$codec/streams" \
-            --jobs "${JOBS:-8}" $extra "$@" || status=1
+            --jobs "${JOBS:-8}" $extra "${json[@]}" "$@" || status=1
     done
 done
 exit $status
