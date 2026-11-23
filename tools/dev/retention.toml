@@ -207,6 +207,20 @@ regen = "eval/clipset/select_heldout.py redraw, build_pool, grade, finalize-redr
 release = true
 
 [[keep]]
+path = "clips/aomctc_bp3"
+class = "durable"
+reader = "BP-3 AOM-CTC dataset (eval/clipset/aomctc_bp3.manifest.json): <name>.yuv.zst, 130 I420 8-bit frames each, staged by tools/bench/fleet.py stage --clips (the .y4m sources are not kept)"
+regen = "re-download the 34 sequences from media.xiph.org (~14 GB), check MD5/SHA-256, convert with eval/clipset/aomctc_bp3.py (~20 min)"
+release = true
+
+[[keep]]
+path = "clips/bench_raw"
+class = "durable"
+reader = "BP-3 raw clips for tools/bench/fleet.py stage --clips: vc1k/ and heldout_2026-11-23b/ (<name>.yuv.zst, 150 frames, hashed in eval/clipset/*.manifest.json)"
+regen = "eval/clipset/bench_raw.py from clips/vc1k_2026-11-18 and clips/heldout_2026-11-23*, each file checked against its manifest's decoded_sha256 (~30 min)"
+release = true
+
+[[keep]]
 path = "clips/adv12"
 class = "durable"
 reader = "adv12.json: sealed milestone set (nceval.pool SEALED_SETS)"

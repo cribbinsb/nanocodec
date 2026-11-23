@@ -426,7 +426,7 @@
    "sha256": "be25a5ddfc0e5518541741286f6731b1900b59f65c1d80d644bba192b6a6e08f",
    "stored": "clips/heldout_2026-11-23/ho_vcd2_5d6e321656bd27c0a9c882d046933cbc.mp4",
    "frames": 150,
-   "decoded_sha256": "863282aa14b021a2e0f15db7231d11b8dc0374ae91b481fd7b0a93e354fbd8fd",
+   "decoded_sha256": "587345b8339b961cb4c9ddb6cf11426fbb1c52f90a5e04b7926a5526e10ae8e5",
    "status": "audited once, never tuned on"
   },
   {
@@ -443,7 +443,7 @@
    "sha256": "b78337d55e07e1186b2c3c454cd7a409ad44de59bba3b84735254616556033c4",
    "stored": "clips/heldout_2026-11-23/ho_vcd2_677fd570ad379e5423024ba65ec60558.mp4",
    "frames": 150,
-   "decoded_sha256": "a85191bbb2f84982c8dd62e0c09e1981f3986ebb06e0f0448bb66aeb1afaaf46",
+   "decoded_sha256": "873dc0a6c2f855ef1f4d7df57f0bb97dd3160b555c201f2c0820caacab22f8e9",
    "status": "audited once, never tuned on"
   },
   {
@@ -545,7 +545,7 @@
    "sha256": "2ae36206ae8d75edf965e90bf7805816d6d5c5b67f6147c548824c3d6ca9e07d",
    "stored": "clips/heldout_2026-11-23/ho_vcd2_fac675bc4591ea68efda419845af84de.mp4",
    "frames": 150,
-   "decoded_sha256": "9ff76d73257a1e8e527a29defc81a767c61450b57c251fc03d70c7def204436f",
+   "decoded_sha256": "9f7b574bfd76782cc1524a697b83274bc2559a0196ccd4abe674cb43751025e6",
    "status": "audited once, never tuned on"
   },
   {
@@ -1140,7 +1140,7 @@
    "sha256": "db460d8d0ea22a81cb25813e292750be6decb4b6481a5ea0a9407a44ba164013",
    "stored": "clips/heldout_2026-11-23/ho_wm_night_night_of_the_living_dead_ten_minutes_to_.mp4",
    "frames": 150,
-   "decoded_sha256": "c5614d5a4ff032fcdb27d121fc08cb2548a9e71308affefe8c3ef85eafbb30c9",
+   "decoded_sha256": "53da6a526289a3d147be671f209df79943eaa983f58d85e695703244b747639f",
    "status": "audited once, never tuned on"
   },
   {
@@ -1514,7 +1514,7 @@
    "sha256": "88d7be19146c64acfc693649ff6acd505d68d4e1d6cd535061bd9939298304b3",
    "stored": "clips/heldout_2026-11-23b/hob_vcd2_983b4a77468a28343780ef95ebf54a28.mp4",
    "frames": 150,
-   "decoded_sha256": "041ab5964ba209025a2dd8228df6bdf39dd667802b95be99e5721b97d62b1b24",
+   "decoded_sha256": "8f95af0b4bc8868210ef56c0d82c02496ff7e1be4829a8eb0f10695e2c10f122",
    "status": "unseen (redrawn)"
   },
   {
@@ -1531,7 +1531,7 @@
    "sha256": "1f2613dc359ebb212643af7d3c53ea76635b6f91f71f643dd7fda12ee9167c5e",
    "stored": "clips/heldout_2026-11-23b/hob_vcd2_fb8462836f87987983f542020df7158c.mp4",
    "frames": 150,
-   "decoded_sha256": "c61d1a0399d10671c16668cb6a92e5d35432cdd31ea2bd639bd8087de0747048",
+   "decoded_sha256": "44bca738b97290e33eaf0dcd0312f3508c1fc7d1ba27006409e5a83a6851402d",
    "status": "unseen (redrawn)"
   },
   {

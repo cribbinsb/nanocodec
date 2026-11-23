@@ -147,11 +147,13 @@ is reported separately from its other classes (review 3 C2).
   estimate from pixel scaling; measured scaling 360p to 720p was 0.31-0.35x for 0.25x the pixels.
 - The 22 A2 sequences add about 15.7 c8a core-hours (both modes) and about 460 scoring
   CPU-hours: about $1.8 + $3.0.
-- Eleven A2 sequences are 10-bit, and our encoders are 8-bit. Every encoder gets the same 8-bit
-  source: the pinned ffmpeg 8.0.1 converts it (`-pix_fmt yuv420p -sws_dither none`). Before the
-  first run, the converted frames of one sequence are checked against `(x + 2) >> 2` computed
-  independently, and the result is recorded (review, minor; not yet done). The result's SHA-256 is
-  in the manifest, and the conversion is stated with the results.
+- Nine A2 sequences are 10-bit (the .y4m headers; 13 are 8-bit, three are 1080x1920), and our
+  encoders are 8-bit. Every encoder gets the same 8-bit source: the pinned ffmpeg 8.0.1 converts
+  it (`-pix_fmt yuv420p -sws_dither none`). **10-bit check, done 2026-11-23:** for
+  Aerial3200 (130 frames), `min((x + 2) >> 2, 255)` computed with numpy from the .y4m's 10-bit
+  samples equals ffmpeg's output exactly on every frame (0 samples differ;
+  `eval/clipset/aomctc_bp3.manifest.json` `tenbit_check`). Each clip's SHA-256 is in the
+  manifest (`eval/clipset/aomctc_bp3.py`), and the conversion is stated with the results.
 - c8a.large's 4 GiB of RAM holds one 1080p clip on tmpfs (466 MB at 150 frames).
 
 **The selection rule is written before measuring.** Each set's manifest is a JSON file
