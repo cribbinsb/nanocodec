@@ -71,6 +71,49 @@ ms per frame: median of the 15 passes (min–max); ratio = ours median / referen
 | vvc | `crowd_mot17_09.600k.vvc.vvc` | 150 | 1.29 (1.28–1.29) | VVdeC d261469 | 2.23 (2.17–2.37) | 0.58 |
 
 
+## Native on the Jetson: in process, `jetson.json`
+
+Same method and harnesses, built for aarch64 on the board (`build_anchors.sh avbench decbench`):
+Jetson Orin Nano, one Cortex-A78AE core (core 3, clock fixed at 1.728 GHz), under the board's
+exclusive timing lock (`jetson-timed.sh taskset -c 3`), 5 interleaved rounds x 3 passes, median
+of 15. Ours: the board's release build of `1da4349e` (`nceval.jetson.ensure_build`). FFmpeg
+n8.0.1 with its NEON assembly; libvpx v1.16.0; VVdeC d261469. AV2 has no reference on the board
+(AVM is not built there).
+
+| codec | stream | frames | ours ms/frame | reference | reference ms/frame | ratio |
+|---|---|---|---|---|---|---|
+| av1 | `aom720_good4_1000k.av1.ivf` | 40 | 9.16 (9.04–9.36) | dav1d 1.5.4 (libavcodec libdav1d) | 7.70 (7.66–7.79) | 1.19 |
+| av1 | `crowd1080.3000k.ours.av1.ivf` | 150 | 15.52 (15.36–15.61) | dav1d 1.5.4 (libavcodec libdav1d) | 14.55 (14.51–14.62) | 1.07 |
+| av1 | `crowd1080.3000k.svt.av1.ivf` | 150 | 10.83 (10.80–10.94) | dav1d 1.5.4 (libavcodec libdav1d) | 9.75 (9.72–9.77) | 1.11 |
+| av1 | `crowd_mot17_09.600k.av1.ivf` | 150 | 4.56 (4.55–4.59) | dav1d 1.5.4 (libavcodec libdav1d) | 4.67 (4.66–4.70) | 0.98 |
+| av1 | `svt720_p8_1000k.av1.ivf` | 150 | 6.00 (5.95–6.08) | dav1d 1.5.4 (libavcodec libdav1d) | 5.21 (5.19–5.28) | 1.15 |
+| av2 | `crowd1080.3000k.ours.av2.ivf` | 150 | 18.52 (18.41–18.58) | – | not measured in process | – |
+| av2 | `crowd_mot17_09.600k.av2.ivf` | 150 | 5.61 (5.60–5.81) | – | not measured in process | – |
+| h264 | `crowd1080.3000k.ours.h264.264` | 150 | 6.87 (6.78–6.90) | FFmpeg n8.0.1 | 7.13 (7.07–7.18) | 0.96 |
+| h264 | `crowd1080.3000k.x264.h264.264` | 150 | 7.82 (7.68–7.87) | FFmpeg n8.0.1 | 7.66 (7.61–7.72) | 1.02 |
+| h264 | `crowd_mot17_09.600k.h264.264` | 150 | 2.03 (2.02–2.05) | FFmpeg n8.0.1 | 2.07 (2.06–2.08) | 0.98 |
+| h264 | `openh264_cabac_1080p.3000k.264` | 150 | 7.14 (7.02–7.22) | FFmpeg n8.0.1 | 7.04 (6.98–7.06) | 1.01 |
+| hevc | `cam150.axis-m5074-720p.hevc` | 150 | 2.33 (2.31–2.37) | FFmpeg n8.0.1 | 2.59 (2.58–2.64) | 0.90 |
+| hevc | `cam150.axis-p1375e-1080p.hevc` | 150 | 5.53 (5.51–5.55) | FFmpeg n8.0.1 | 6.21 (6.19–6.22) | 0.89 |
+| hevc | `cam150.axis-p3267lv-5mp.hevc` | 150 | 12.26 (12.23–12.34) | FFmpeg n8.0.1 | 13.76 (13.73–13.78) | 0.89 |
+| hevc | `cam150.hanwha-qnvc9011r-4k.hevc` | 150 | 20.59 (20.50–20.71) | FFmpeg n8.0.1 | 23.73 (23.65–23.86) | 0.87 |
+| hevc | `crowd1080.3000k.ours.hevc.hevc` | 150 | 11.34 (11.22–11.36) | FFmpeg n8.0.1 | 13.19 (13.12–13.37) | 0.86 |
+| hevc | `crowd_mot17_09.600k.hevc.hevc` | 150 | 2.71 (2.70–2.75) | FFmpeg n8.0.1 | 3.36 (3.35–3.38) | 0.81 |
+| hevc | `novatek-bodycam-2460x1848-1s.hevc` | 25 | 16.32 (16.18–16.43) | FFmpeg n8.0.1 | 17.16 (17.06–17.45) | 0.95 |
+| hevc | `x265-1080p-b.hevc` | 150 | 14.76 (14.72–14.89) | FFmpeg n8.0.1 | 15.47 (15.41–15.83) | 0.95 |
+| hevc | `x265-4k-b.hevc` | 120 | 23.09 (22.85–23.35) | FFmpeg n8.0.1 | 25.88 (25.61–26.27) | 0.89 |
+| vp9 | `crowd1080.3000k.ours.vp9.ivf` | 150 | 10.87 (10.80–10.99) | FFmpeg n8.0.1 | 10.07 (10.05–10.12) | 1.08 |
+| vp9 | `crowd1080.3000k.ours.vp9.ivf` | 150 | 10.87 (10.80–10.99) | libvpx v1.16.0 | 10.60 (10.54–10.70) | 1.03 |
+| vp9 | `crowd1080.3000k.vpxenc.vp9.ivf` | 150 | 12.24 (12.10–12.32) | FFmpeg n8.0.1 | 11.14 (11.10–11.17) | 1.10 |
+| vp9 | `crowd1080.3000k.vpxenc.vp9.ivf` | 150 | 12.24 (12.10–12.32) | libvpx v1.16.0 | 11.68 (11.64–11.70) | 1.05 |
+| vp9 | `crowd_mot17_09.600k.vp9.ivf` | 150 | 2.83 (2.82–2.85) | FFmpeg n8.0.1 | 2.63 (2.62–2.64) | 1.08 |
+| vp9 | `crowd_mot17_09.600k.vp9.ivf` | 150 | 2.83 (2.82–2.85) | libvpx v1.16.0 | 2.72 (2.71–2.73) | 1.04 |
+| vvc | `crowd1080.3000k.ours.vvc.vvc` | 150 | 18.57 (18.53–18.63) | FFmpeg n8.0.1 | 52.96 (52.71–53.51) | 0.35 |
+| vvc | `crowd1080.3000k.ours.vvc.vvc` | 150 | 18.57 (18.53–18.63) | VVdeC d261469 | 31.93 (31.65–32.07) | 0.58 |
+| vvc | `crowd_mot17_09.600k.vvc.vvc` | 150 | 4.10 (4.09–4.12) | FFmpeg n8.0.1 | 11.86 (11.77–11.91) | 0.35 |
+| vvc | `crowd_mot17_09.600k.vvc.vvc` | 150 | 4.10 (4.09–4.12) | VVdeC d261469 | 7.93 (7.90–7.99) | 0.52 |
+
+
 ## Browser: node, `../wasm-yardstick-2026-11-23/wasm.json`
 
 `tools/web/ffmpeg_wasm_yardstick.py` under node v22.21.1 (V8) on the same machine type and core

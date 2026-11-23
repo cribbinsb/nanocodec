@@ -1028,7 +1028,7 @@ DECODER_DIR = RESULTS / "decoder-speed-2026-11-23"
 #: Each platform's run: tools/dev/decoder_speed.py's record, {"stream|codec|decoder": {"seconds":
 #: every pass, "frames": n, "t": median seconds, "rss": peak KiB}}, both sides in process and
 #: single-threaded. None: a platform with no in-process run (its row cells say NOT_MEASURED).
-DECODER_RUNS = {"x86": "x86.json", "jetson": None}
+DECODER_RUNS = {"x86": "x86.json", "jetson": "jetson.json"}
 #: What the page shows where the in-process record has no time.
 NOT_MEASURED = "not measured in process"
 #: The reference decoder each codec is compared with in process; VP9 and VVC also show FFmpeg's.
