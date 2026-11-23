@@ -87,8 +87,11 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path,
         raw = subprocess.run(["zstd", "-dcq", str(source)], capture_output=True, check=True).stdout
         if len(raw) < frames_bytes:
             raise SystemExit(f"refused: {name} holds fewer than {job['frames']} frames")
-        subprocess.run(["zstd", "-q", "-o", str(out / "clips" / f"{name}.yuv.zst")],
-                       input=raw[:frames_bytes], check=True)
+        target = out / "clips" / f"{name}.yuv.zst"
+        if len(raw) == frames_bytes:  # already exactly the jobs' frames: no copy (disk)
+            target.symlink_to(source)
+        else:
+            subprocess.run(["zstd", "-q", "-o", str(target)], input=raw[:frames_bytes], check=True)
     for module in BOX_MODULES:
         target = out / "nceval" / module
         if module == "__init__.py":
@@ -213,6 +216,65 @@ def merge_scores(run: Path, series: str, tag: str, boxes: int) -> None:
         out.write("\n".join(lines) + "\n")
 
 
+#: BP-3.5 retention (coordinator, pending the owner): a Fixed QP stream is deleted from the PC
+#: once it is scored and its SHA-256 and size are recorded (it is re-generable from its
+#: recorded command, build and clip); CBR streams are kept.
+PRUNE_OWNER = "tools.bench.fleet"
+
+
+def prune(run: Path, series: str) -> tuple[int, int]:
+    """Delete the series' scored Fixed QP streams, path by path, each through the retention
+    guard; returns (files, bytes) removed."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.retention import guard
+    base = run / "series" / series
+    jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+    encodes = {}
+    for line in (base / "encodes.jsonl").read_text().splitlines():
+        r = json.loads(line) if line.strip() else {}
+        if "stream" in r and "canary" not in r:
+            encodes[r["id"]] = r
+    good = {r["id"]: r for r in map(json.loads, filter(str.strip, (base / "scores.jsonl")
+                                                       .read_text().splitlines()))
+            if "refused" not in r}
+    files = size = 0
+    for job_id, enc in encodes.items():
+        score = good.get(job_id)
+        path = base / enc["stream"]
+        if jobs.get(job_id, {}).get("mode") != "qp" or not score or not path.exists():
+            continue
+        if score["stream_sha256"] != enc["stream_sha256"] or enc.get("bytes") is None:
+            continue
+        refused = guard(path, owner=PRUNE_OWNER)
+        if refused:
+            raise SystemExit(f"refused by retention: {refused}")
+        size += path.stat().st_size
+        path.unlink()
+        files += 1
+    return files, size
+
+
+def dedupe_stage(run: Path, clips: Path) -> int:
+    """Replace a staged clip copy by a link to its source when both decode to the same
+    frames (BP-3.5: the stage keeps no second copy of a kept clip); returns bytes freed."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.retention import guard
+    decoded = lambda p: hashlib.sha256(subprocess.run(  # noqa: E731
+        ["zstd", "-dcq", str(p)], capture_output=True, check=True).stdout).hexdigest()
+    freed = 0
+    for copy in sorted((run / "stage" / "clips").glob("*.yuv.zst")):
+        source = (clips / copy.name).resolve()
+        if copy.is_symlink() or not source.exists() or decoded(copy) != decoded(source):
+            continue
+        refused = guard(copy, owner=PRUNE_OWNER)
+        if refused:
+            raise SystemExit(f"refused by retention: {refused}")
+        freed += copy.stat().st_size
+        copy.unlink()
+        copy.symlink_to(source)
+    return freed
+
+
 def merge(run: Path, series: str) -> None:
     """The boxes' records into the series' `encodes.jsonl` and `scores.jsonl` (report input)."""
     base = run / "series" / series
@@ -317,11 +379,22 @@ def main() -> None:
     st.add_argument("--cfg", type=Path, required=True)
     st.add_argument("--clips", type=Path, required=True, help="<name>.yuv.zst per clip")
     st.add_argument("--canaries", type=int, default=6)
+    pr = sub.add_parser("prune")
+    pr.add_argument("run", type=Path)
+    pr.add_argument("--series", required=True)
+    dd = sub.add_parser("dedupe-stage")
+    dd.add_argument("run", type=Path)
+    dd.add_argument("--clips", type=Path, required=True)
     for name in ("run", "box", "score", "score-box"):
         add_run_args(sub.add_parser(name))
     a = ap.parse_args()
     if a.step == "stage":
         stage(a.run, a.jobs, a.bin, a.cfg, a.clips, a.canaries)
+    elif a.step == "dedupe-stage":
+        say(f"dedupe: {dedupe_stage(a.run, a.clips) / 1e9:.1f} GB freed (BP-3.5)")
+    elif a.step == "prune":
+        files, size = prune(a.run, a.series)
+        say(f"pruned {files} scored Fixed QP streams, {size / 1e9:.1f} GB (BP-3.5)")
     elif a.step == "box":
         run_box(a.run, a.series, a.index, shards(a.run, a.series, a.boxes)[a.index], a)
     elif a.step == "score":
