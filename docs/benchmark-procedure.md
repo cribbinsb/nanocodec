@@ -1,10 +1,12 @@
-# Benchmark procedure (BP-2, draft 2026-11-23)
+# Benchmark procedure (BP-2.1, draft 2026-11-23)
 
 This is the single normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures and any number quoted
 outside the project. A result made any other way is not published.
 
-- **Status:** draft BP-2, for owner review. BP-1 was reviewed by a hostile competitor's
+- **Status:** draft BP-2.1, for owner review. BP-2.1 adds the coordinator's decisions of
+  2026-11-23: the initial-fullness phases, the very-low-rate view, and Kvazaar and VVenC as
+  references. BP-1 was reviewed by a hostile competitor's
   reading (docs/analysis/benchmark-procedure-review-2026-11-23.md). BP-2 answers every finding:
   [docs/analysis/benchmark-procedure-response-2026-11-23.md](analysis/benchmark-procedure-response-2026-11-23.md),
   the "response". The scripts below are specified but not yet built (section 13); built so far:
@@ -55,7 +57,12 @@ outside the project. A result made any other way is not published.
 
 **References** (versions and builds: section 17):
 - x264 0.165, x265 4.2, openh264 v2.6.0 (through `tools/openh264-harness`, source and SHA-256
-  published), SVT-AV1 v4.3.0, libaom v3.15.3 and libvpx v1.16.0.
+  published), SVT-AV1 v4.3.0, libaom v3.15.3, libvpx v1.16.0, Kvazaar v2.3.2 (the real-time HEVC
+  reference) and VVenC v1.14.0 (the VVC reference, the AOM-CTC run's build, low-delay faster and
+  fast).
+- **AV2 has no real-time reference.** AVM is a fixed-QP coding-efficiency reference only, so our
+  AV2 rungs are compared with other codecs' encoders in CBR. uvg266 (real-time VVC) has no pinned
+  build; it is not charted until one exists (T9).
 - Built once per version and target, with LTO and PGO for every reference whose build allows it
   (owner, 2026-11-23). The training clips are disjoint from every test set, by the same rule as
   ours. Binaries, logs and hashes are kept in the reference-builds store.
@@ -67,10 +74,15 @@ outside the project. A result made any other way is not published.
     tune and the PSNR and SSIM twins;
   - openh264 (CAVLC, the CABAC twin, the AQ twin);
   - SVT-AV1 M8/M10/M12/M13;
-  - libvpx rt 7/9 and libaom rt 8/10, each also `--tune=ssim`.
+  - libvpx rt 7/9 and libaom rt 8/10, each also `--tune=ssim`;
+  - Kvazaar ultrafast/superfast/veryfast;
+  - VVenC low-delay faster/fast.
 
 **Shared constraints** (section 17, from the record):
-- 1 s buffer, decoder buffer 600 ms full at start, peak equal to the target;
+- 1 s buffer, peak equal to the target;
+- one initial fullness for all: 1.0 s until engine task T2 lands (phase "interim"), then 600 ms
+  (phase "final"). The record's `[phase]` table holds both, and the commands take the current
+  one;
 - one thread;
 - no B-frames, no lookahead, no scene-cut keys, one key per clip;
 - no frame skipping;
@@ -178,8 +190,12 @@ share of the time is 0-7 % (study, section 4), and the procedure states this.
   720p30 kbps.
 - Scaled per clip by (pixel rate / 720p30)^0.75 (`cbr.clip_targets`). A rung over half the
   source bitrate is not coded.
-- The low rungs 40 / 75 kbps are coded on every clip, not only where curves fail to overlap.
-  The set of points then does not depend on any result.
+- The headline ladder is 150-4000 kbps (720p30 terms).
+- The low rungs 40 / 75 kbps are coded on every clip, not only where curves fail to overlap, but
+  they form a **separate, labelled very-low-rate view**, out of the headline (coordinator,
+  2026-11-23). The same exclusion rules apply there, with counts shown per encoder. At these
+  rungs 56-100 % of the references' points overshoot one buffer: their quantizer floors cannot
+  reach the target (response B3).
 
 **Fixed QP** (review M4; the actual tables, `eval/nceval/ctc/conditions.py`):
 - Six base quantizers per encoder: the AOM CTC low-delay qindex points.
@@ -366,26 +382,31 @@ pass per point, on every frame, at the clip's own size, with no scaling.
 
 **One bucket for every encoder:**
 - capacity B = 1 s of the target R;
-- the decoder buffer starts F = 600 ms full, so the first frames may spend 0.6 s of credit;
+- the decoder buffer starts F full, so the first frames may spend F of credit:
+  - F = 1.0 s for every encoder until engine task T2 gives ours an initial-fullness setting;
+  - then F = 600 ms for all (the fairness record's phases, coordinator decision 2026-11-23);
 - it drains at R (peak = R);
 - every counted bit (after section 6's stripping) goes in.
 
 Each encoder is configured to exactly that bucket, as far as its options allow (section 17):
-- x264/x265: `--vbv-maxrate R --vbv-bufsize B --vbv-init 0.6`. It was 0.9 by default before
-  BP-2.
-- SVT, libvpx and libaom: `--buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600`.
-- Ours: `--buffer-ms 1000 --peak-bitrate R --strict-buffer --param rate.key_cap_buffer=0.6`. Ours
-  has no initial-fullness setting: it plans as if the bucket starts empty, and overflows a bucket
-  that starts 60 % full on 51-88 % of points even with the key capped (response B3). Engine task
-  T2 adds one. Until it lands, the interim is F = 1.0 s for every encoder (`--vbv-init 1`,
-  `--buf-initial-sz 1000`), an open owner question (response, "Questions still open").
-- openh264: no buffer options. It is judged by the same replay.
+- x264/x265: `--vbv-maxrate R --vbv-bufsize B --vbv-init F` (1.0, then 0.6; x264's default is
+  0.9).
+- SVT, libvpx and libaom: `--buf-sz 1000 --buf-initial-sz F --buf-optimal-sz 600` (1000, then
+  600).
+- Ours: `--buffer-ms 1000 --peak-bitrate R --strict-buffer --param rate.key_cap_buffer=F`.
+  - Ours has no initial-fullness setting: it plans as if the bucket starts empty. With F =
+    600 ms it overflowed on 51-88 % of points even with the key capped (response B3).
+  - Hence the interim F = 1.0 s for every encoder, which ours meets with `--strict-buffer` on
+    99-100 % of points.
+  - After T2, ours adds `--buffer-initial-ms 600` and the phase switches (a version bump).
+- openh264, Kvazaar and VVenC: no buffer-size, initial-level or peak options. They are judged
+  by the same replay.
 
 **Validity is one external replay** of every stream through that bucket (`bench/report.py`
 `bucket_valid`). A point whose bucket overflows at any frame is **over-buffer**.
 
 **The average-rate rule counts the same initial credit for all:** a point is over-rate when its
-bits exceed R x duration + F x R by more than 2 % (rounding and the last frame). The BP-1 rule
+bits exceed R x duration + F x R (the current phase's F) by more than 2 % (rounding and the last frame). The BP-1 rule
 ("10 % over the whole clip") flagged an encoder that spent its legitimate initial credit.
 
 **No encoder's own logs are read:** our controller's key-loan log and the
@@ -684,9 +705,13 @@ only, our rungs plus 6 references, CBR. That is about 30 clips x (35+6) families
   "ours"), and "ours" sources are x264 re-encodes (section 3).
 - **The headline is equal weight per clip.** Per-class means are shown separately; the classes
   are our own taxonomy and largely follow source collections.
-- **Reference coverage:** no same-codec reference for VVC or AV2 in CBR. VVenC and AVM are
-  fixed-QP-only references. Kvazaar and uvg266 are not charted (task T9). Claims are limited to
-  "against these configurations".
+- **Reference coverage:**
+  - VVC: VVenC low delay (faster, fast). Its low-delay configs are experimental in v1.14.0 and
+    code B slices, and VVenC is not a real-time encoder.
+  - HEVC real time: Kvazaar.
+  - AV2: no real-time reference.
+  - uvg266 is not charted.
+  - Claims are limited to "against these configurations".
 - **One thread, 8-bit, flat P for all.** Every reference is designed around threads, and 10-bit
   suits x265, SVT and libaom better on the 10-bit A2 sources.
 - **VMAF v1 at native size** is an internal relative metric, not comparable with published 1080p
@@ -701,9 +726,9 @@ from the record. The scripts build every command from the same record.
 
 | Constraint | Value |
 |---|---|
-| rate_kbps | the clip's rung: 720p30 ladder kbps x (pixel rate / 720p30)^0.75 |
+| rate_kbps | the clip's rung: 720p30 ladder kbps x (pixel rate / 720p30)^0.75; headline ladder 150-4000; the 40/75 rungs are a separate, labelled very-low-rate view with the same exclusion rule |
 | buffer_ms | 1000 |
-| initial_level_ms | 600 |
+| initial_level_ms | 1000 until T2 lands (phase interim), then 600 for all (phase final) |
 | optimal_level_ms | 600 |
 | peak | equal to the target (no encoder gets a higher drain rate) |
 | frames | 150 |
@@ -716,7 +741,14 @@ from the record. The scripts build every command from the same record.
 | resize | allowed where it is the encoder's own recommended real-time setting: ours on (AV1), the references as their projects' real-time examples set it (off); size-changed frames are scored after one pinned upscale (nceval.display, bilinear centre-aligned) for all |
 | sei | every stream loses its SEI NAL units (H.264 6, HEVC 39/40, VVC 23/24) and AV1 metadata OBUs after the timed encode (nceval.streamstrip); decoded frames are checked identical in both standard decoders and ours; bytes removed recorded per point; x265 also runs --no-info |
 | zero_line | x264 medium --tune zerolatency (owner, 2026-11-23): the familiar, reproducible anchor; the metric-tuned twins (zerolatency,psnr / zerolatency,ssim) are charted beside it; positions on the front do not depend on the anchor |
-| validity | one external replay: 1 s bucket, initial decoder fullness 600 ms, drain at the target, every counted bit; same rule for all |
+| validity | one external replay: 1 s bucket, the phase's initial decoder fullness (1000 ms, then 600 ms), drain at the target, every counted bit; over-buffer and over-rate points excluded for every encoder alike |
+
+Phase now: **interim**; values per phase:
+
+| Phase | INIT_MS | VBV_INIT | KEY_CAP |
+|---|---|---|---|
+| interim | 1000 | 1.0 | 1.0 |
+| final | 600 | 0.6 | 0.6 |
 
 ### nanocodec-{codec}@{preset} (nanocodec)
 
@@ -726,7 +758,7 @@ from the record. The scripts build every command from the same record.
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `--bitrate --buffer-ms 1000 --peak-bitrate {KBPS}` | CBR target; 1 s buffer; drain at the target | the shared rate, buffer and peak | the default peak is 2x the target (rate_control.rs); BP-2 sets it to the target, as x264/x265 --vbv-maxrate | none known |
-| `--strict-buffer --param rate.key_cap_buffer=0.6` | never pass one buffer (re-codes a frame that would); the first key takes at most 0.6 buffer | matches the shared 600 ms initial level (0.6 s of credit for the first key, as SVT/libvpx/libaom --buf-initial-sz=600 and x264/x265 --vbv-init 0.6) | our default allows 1.15 buffers and a whole buffer for a key (params.rs); the references are held to 1 buffer and 0.6 s | our controller re-codes to hold the bucket; the references plan against it and may still overshoot. Both are judged by the same replay. Our RC has no explicit initial-fullness setting: an engine task (response, owner question Q2) |
+| `--strict-buffer --param rate.key_cap_buffer={KEY_CAP}` | never pass one buffer (re-codes a frame that would); a key takes at most {KEY_CAP} buffer | the phase's initial credit: 1.0 s now (as x264/x265 --vbv-init 1.0, SVT/libvpx/libaom --buf-initial-sz=1000), 0.6 s after T2 (then with --buffer-initial-ms 600) | our default allows 1.15 buffers and a whole buffer for a key (params.rs); the references are held to 1 buffer and 0.6 s | our controller re-codes to hold the bucket; the references plan against it and may still overshoot. Both are judged by the same replay. Our RC has no explicit initial-fullness setting: an engine task (response, owner question Q2) |
 | `--param rate.first_key_lookahead_off=1` | the start-up lookahead (frame 1 read before frame 0 is coded) no longer sizes the first key | off | every reference runs with zero lookahead (--rc-lookahead 0, --lag-in-frames=0) | the CLI still reads frame 1 early (I/O only); measured effect of the cap: response B2 |
 | `--param hold.enable=0` | frame hold (a frame that would not change the picture is not coded) | off until the all-skip mode exists, then that mode (owner question Q1) | the references run with frame skipping and dropping off (openh264 --frame-skip 0; libvpx/libaom/SVT without drop-frame); rate-control dropping (--frame-drop) is off by default for ours | measured hold frequency and cost: response B1 |
 | `(adaptive coded resolution: default, on for AV1)` | AV1 codes at half size per dimension at very low rates (standard reference scaling, no key frame) | on (owner, 2026-11-23: an allowed coding tool in standard syntax) | each reference uses resize where its project's recommended real-time configuration does: libvpx's and libaom's real-time examples set it off (vpx_temporal_svc_encoder.c rc_resize_allowed = 0; svc_encoder_rtc.cc rc_resize_mode = 0), SVT's RTC default is off; scoring upscales any size-changed frame with one pinned filter for all (section 6) | measured: response Q3 (how often ours switches, its BD effect, and the references with dynamic resize on) |
@@ -744,7 +776,7 @@ from the record. The scripts build every command from the same record.
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `--tune zerolatency[,psnr|,ssim]` | low-delay settings (no B-frames, no lookahead, no mb-tree, sliced-threads off at 1 thread); the twins turn psycho-visual tuning to the metric | x264's own real-time tune (x264 --fullhelp: 'zerolatency'); twins as x264 documents for metric runs | the twin that suits each metric is charted (review M9: the rule per metric is fixed in the manifest) | --tune psnr disables AQ, which is not x264's best for VMAF/MS-SSIM: the default-tune family is charted beside it |
-| `--bitrate --vbv-maxrate {KBPS} --vbv-bufsize {KBPS} --vbv-init 0.6` | ABR inside a VBV: peak = target, 1 s buffer, decoder buffer 60 % full at start | the shared bucket | same bucket as everyone; --vbv-init was x264's default 0.9 before BP-2 | measured effect of 0.9 -> 0.6: response B3 |
+| `--bitrate --vbv-maxrate {KBPS} --vbv-bufsize {KBPS} --vbv-init {VBV_INIT}` | ABR inside a VBV: peak = target, 1 s buffer, decoder buffer {VBV_INIT} full at start | the shared bucket in the current phase (1.0, then 0.6) | same bucket as everyone; x264's default --vbv-init is 0.9 | measured: 0.9 -> 0.6 costs x264 medium 1.4 % BD-PSNR-YUV (response B3); 0.9 -> 1.0 not measured |
 | `--bframes 0 --rc-lookahead 0 --no-scenecut --keyint/--min-keyint {KEYINT}` | flat P, no lookahead, no scene-cut keys, one key | the shared structure | same for all | none |
 | `--threads 1` | one thread (also no lookahead thread) | the shared thread count | same for all | x264 is designed around threads (review M10): stated |
 | `(SEI, post-processing)` | x264 writes a ~0.6 kB user-data SEI with its options; x264 0.165 has no switch to omit it (x264 --fullhelp) | every SEI NAL is stripped after the timed encode (nceval.streamstrip), the decoded frames checked identical, the bytes removed recorded | the same post-processing strips SEI and metadata from every encoder's stream, ours included | none |
@@ -758,7 +790,7 @@ from the record. The scripts build every command from the same record.
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `--tune zerolatency|psnr|ssim (+ --no-cutree with a metric tune)` | low delay; metric twins (x265 takes one tune, so --no-cutree restores the rest of zerolatency) | x265's own real-time tune | as x264 | as x264 |
-| `--vbv-maxrate {KBPS} --vbv-bufsize {KBPS} --vbv-init 0.6` | the shared bucket | as x264 | as x264 | measured: response B3 |
+| `--vbv-maxrate {KBPS} --vbv-bufsize {KBPS} --vbv-init {VBV_INIT}` | the shared bucket | as x264 | as x264 | measured: response B3 |
 | `--frame-threads 1 --pools none --no-wpp` | one thread | the shared thread count | same for all | x265 is designed around WPP threads: stated |
 | `--no-info` | drops x265's 1.5-2.4 kB user-data SEI | off | SEI is not counted for any encoder anyway; this removes it from the stream too | none |
 | `--asm avx512` | x265's AVX-512 kernels (off by default even on AVX-512 CPUs) | on: the timing CPU has AVX-512 and ours uses it | every encoder runs its best tier (review M2); measured speed effect: response M2 | the AVX-512 kernels can code different bytes; the run's own stream is the one scored (single-run rule) |
@@ -783,7 +815,7 @@ from the record. The scripts build every command from the same record.
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `--rtc 1 --pred-struct 1 --hierarchical-levels 0` | SVT's real-time mode, low-delay P, flat | SVT-AV1's documented RTC configuration (Docs/Parameters.md --rtc) | SVT's flat P scores 3.5-4.5 % better than its default hierarchy here (audit finding 3) | none |
-| `--rc 2 --tbr --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600` | CBR with the shared bucket | the shared bucket | same as all | SVT has no peak setting separate from the target: CBR drains at the target |
+| `--rc 2 --tbr --buf-sz 1000 --buf-initial-sz {INIT_MS} --buf-optimal-sz 600` | CBR with the shared bucket | the shared bucket | same as all | SVT has no peak setting separate from the target: CBR drains at the target |
 | `--lp 1` | one thread | shared | same for all | none |
 | `--scd 0 --keyint {KEYINT}` | no scene-change keys; one key | shared | same for all | none |
 | `--rc 0 --qp {QP}` | Fixed base QP (CQP); SVT's own AQ default and key-frame QP handling stay | SVT's defaults in CQP (the chart ran --aq-mode 0 before BP-2) | owner rule: every encoder keeps its own frame/block QP behaviour | measured key offset: response M4 |
@@ -796,7 +828,7 @@ from the record. The scripts build every command from the same record.
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `--rt --cpu-used --aq-mode=3 --noise-sensitivity=0 --static-thresh=1 --gf-cbr-boost=0 --frame-boost=0 --undershoot-pct=50 --overshoot-pct=50` | libvpx's real-time controls | as libvpx's own real-time example sets them (examples/vpx_temporal_svc_encoder.c, VP9 branch: AQ 3, denoiser off, static threshold 1, GF CBR boost 0, periodic boost 0, 50/50 under/overshoot) | the project's own recommended real-time configuration (review M5); measured against the example program: response M5 | the example also sets FRAME_PARALLEL_DECODING 0 and TUNE_CONTENT default, which vpxenc's defaults already are |
-| `--end-usage=cbr --target-bitrate --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600` | CBR with the shared bucket | the shared bucket (the example uses the same 1000/600/600) | same as all | none |
+| `--end-usage=cbr --target-bitrate --buf-sz=1000 --buf-initial-sz={INIT_MS} --buf-optimal-sz=600` | CBR with the shared bucket | the shared bucket in the current phase (the example uses 1000/600/600; the optimal level stays 600 ms, the rate controller's target level) | same as all | none |
 | `--drop-frame=0 --resize-allowed=0` | no frame dropping, no dynamic resize | off | no encoder drops or resizes (owner question Q3 for resize) | none |
 | `--threads=1 --lag-in-frames=0 --passes=1` | one thread, no lookahead, one pass | shared | same for all | none |
 | `(file reader)` | vpxenc reads the input with 4 KB stdio reads | as shipped | the CLI is the program a user runs | up to about 4 % of its time is input reading (study section 5): stated |
@@ -810,10 +842,35 @@ from the record. The scripts build every command from the same record.
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `--rt --cpu-used --aq-mode=3 and the --enable-*/--*-cost-upd-freq/--deltaq-mode/--use-intra-default-tx-only/--cdf-update-mode/--loopfilter-control set` | libaom's real-time tool set | as libaom's own real-time example sets them (examples/svc_encoder_rtc.cc lines 2036-2067: CDEF on, warped/OBMC/global motion/order hint/TPL off, deltaq 0, cost updates every 3, CfL/smooth/angle-delta/filter intra off, default-tx-only intra) | the project's own recommended real-time configuration (review M5); measured against the example program: response M5 | palette and intraBC are set by the example for screen content only (default otherwise); the example's external-RC and frame-drop controls are not used (drop off for all). The aomenc command is re-timed against the example before freezing (T10) |
-| `--end-usage=cbr --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --undershoot-pct=50 --overshoot-pct=50` | CBR with the shared bucket | the shared bucket (the example's own 1000/600/600 and 50/50) | same as all | none |
+| `--end-usage=cbr --buf-sz=1000 --buf-initial-sz={INIT_MS} --buf-optimal-sz=600 --undershoot-pct=50 --overshoot-pct=50` | CBR with the shared bucket | the shared bucket in the current phase (the example's own 1000/600/600 and 50/50) | same as all | none |
 | `--drop-frame=0 --resize-mode=0` | no frame dropping, no resize | off (the example drops frames when the buffer runs low; off here, as for all) | same for all | none |
 | `(file reader)` | aomenc reads with 4 KB stdio reads | as shipped | as libvpx | stated |
 | `--end-usage=q --cq-level={QP} --min-q={QP} --max-q={QP}` | Fixed QP, as libvpx | as libvpx | as libvpx | as libvpx |
+
+### kvazaar-{PRESET} (kvazaar)
+
+- Version: v2.3.2 (KVAZAAR_COMMIT 6040962b, tools/anchors/versions.env)
+- Build: anchors build_anchors.sh; PGO and LTO per BP-2 rule (task T4)
+
+| Flags | Controls | Value | Why fair | Remaining asymmetry |
+|---|---|---|---|---|
+| `--preset ultrafast|superfast|veryfast` | Kvazaar's speed presets | its real-time range (coordinator, 2026-11-23: the real-time HEVC reference) | Kvazaar is a real-time HEVC encoder; its fast presets are its live-encoding settings | not yet measured in this procedure |
+| `--gop 0 --period {KEYINT} --no-open-gop` | flat P (no GOP structure), one intra picture per clip | the shared structure | same as all | none |
+| `--bitrate {KBPS}` | Kvazaar's rate control (lambda domain) | the shared rate | Kvazaar has no VBV size, initial level or peak option: judged by the same replay, like openh264 | its buffer cannot be set to the shared bucket: stated |
+| `--threads 0 --owf 0` | no worker threads, no frame-level parallelism | one thread | same for all | none |
+| `--qp {QP}` | Fixed base QP with Kvazaar's own frame/block behaviour | its defaults in CQP | owner rule: every encoder keeps its own frame/block QP behaviour | key offset not measured |
+
+### vvenc-{PRESET} (vvencFFapp)
+
+- Version: v1.14.0 (VVENC_COMMIT 9428ea86, tools/anchors/versions.env; the build the CTC run used)
+- Build: anchors build_anchors.sh; PGO and LTO per BP-2 rule (task T4)
+
+| Flags | Controls | Value | Why fair | Remaining asymmetry |
+|---|---|---|---|---|
+| `-c experimental/lowdelay_faster.cfg | lowdelay_fast.cfg` | VVenC's low-delay configuration at its fastest presets | VVenC's own low-delay configs (cfg/experimental/ in the v1.14.0 tree, as the CTC lens used: nceval.ctc.reference_encoders VVENC_CONFIG); the fastest two | the coordinator's VVC reference (2026-11-23); the same build as the AOM-CTC run | the low-delay configs are marked experimental in v1.14.0; low delay codes B slices (no P-only mode); VVenC has no real-time speed class: stated |
+| `-c rc1p.cfg --TargetBitrate {KBPS}000` | VVenC's single-pass rate control | the shared rate (VVenC takes bits/s) | VVenC has no VBV size, initial level or peak option: judged by the same replay | its buffer cannot be set to the shared bucket: stated |
+| `--Threads=1 --MaxParallelFrames=0` | one thread, no frame parallelism | one thread | same for all | VVenC is designed around threads: stated |
+| `--IntraPeriod {KEYINT}` | one intra picture per clip | the shared structure | same as all | none |
 
 ## 18. Tasks before the first BP-2 run
 
@@ -827,7 +884,7 @@ from the record. The scripts build every command from the same record.
 | T6 | **Sealed-set log** and the top-up draw (`heldout_2026-11-23b`), before any BP-2 measurement | coordinator | the log is committed; the new set is sealed |
 | T7 | **Source-pipeline bias**: a few pristine CTC sequences coded directly and through `build_pool.py`; compare the encoders' BD | measurement | the number is in the response doc |
 | T8 | **Canary limits**: false-refusal rate on the pipe-clean run | measurement | limits confirmed or widened |
-| T9 | **Reference coverage**: decide Kvazaar (HEVC real time) and uvg266 (VVC), or state why not | owner | the record says which |
+| T9 | **Reference coverage** (decided): pin and build Kvazaar v2.3.2 and VVenC v1.14.0 with PGO into the reference store; time and pipe-clean their record commands. uvg266 only once a pinned build exists | anchors | both in the store with hashes; their commands pass the pipe-clean |
 | T10 | **tools/bench scripts**: plan / encode / score / report (section 13), every check of section 10 enforced | bench | pipe-clean run passes |
 
 ## Appendix A. Every angle, decided

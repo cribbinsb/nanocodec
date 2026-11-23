@@ -470,15 +470,18 @@ player-model upscale for everyone (V9).
 | 13 | SEI / metadata | Stripped from all, verified | x265 3.8-4.3 points better; others 0.5-1.1 points worse against x264 (B4) |
 | 14 | One clip set per view | Yes | about a third of VMAF clips at risk (B5) |
 
-## Questions still open for the owner
+## Later decisions (coordinator, 2026-11-23; BP-2.1)
 
-1. **Initial fullness until T2 lands.** BP-2 targets F = 600 ms, and ours cannot be configured
-   to it yet.
-   - The fair interim is F = 1.0 s for every encoder (references set to `--vbv-init 1` and
-     `--buf-initial-sz 1000`); ours `strict` then passes on 99-100 % of points.
-   - Recommendation: F = 1.0 s for all until T2, then 600 ms.
-2. **The 40 and 75 kbps rungs.** Most references cannot code that low (56-100 % over-buffer).
-   - Recommendation: keep them out of the headline ladder, and publish them as a labelled
-     very-low-rate view where each encoder's lowest valid point is shown.
-3. **Kvazaar and uvg266** (T9). Recommendation: add Kvazaar as the real-time HEVC comparator,
-   since it is already pinned and built. uvg266 only if VVC claims are wanted.
+1. **Initial fullness:** 1.0 s for every encoder until T2 lands, then 600 ms for all. Both are
+   in the fairness record's `[phase]` table, and the commands take the current phase.
+2. **The 40/75 kbps rungs:** a separate, labelled very-low-rate view, out of the headline. Equal
+   exclusion applies there too, with counts shown.
+3. **References:**
+   - Kvazaar v2.3.2 is the real-time HEVC reference.
+   - VVenC v1.14.0 low-delay faster/fast is the VVC reference (the CTC run's build; its
+     low-delay configs are experimental in that release).
+   - uvg266 only once a pinned build exists (none in `tools/anchors/versions.env`).
+   - The fairness record states that AV2 has no real-time reference.
+   - T9 covers building them with PGO and the pipe-clean.
+
+T2 (initial fullness) and T3 (ours writes an information SEI) go to the engine agent.

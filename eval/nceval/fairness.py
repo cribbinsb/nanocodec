@@ -28,6 +28,8 @@ OURS_RUNGS = {"h264": ("veryfast", "faster", "fast", "medium", "slow", "slower")
 X26X_PRESETS = {"x264": ("ultrafast", "veryfast", "medium"), "x265": ("ultrafast", "superfast", "medium")}
 METRIC_TUNES = ("psnr", "ssim")
 SVT_PRESETS = (8, 10, 12, 13)
+KVAZAAR_PRESETS = ("ultrafast", "superfast", "veryfast")
+VVENC_PRESETS = ("faster", "fast")
 VPX_SPEEDS, AOM_SPEEDS = (7, 9), (8, 10)
 
 
@@ -66,17 +68,28 @@ def families() -> dict[str, tuple[str, dict]]:
             for tune in (None, "ssim"):
                 out[f"{kind}{speed}" + (f"~{tune}" if tune else "")] = (
                     tool, {"PRESET": str(speed), "TUNE_EXTRA": ["--tune=ssim"] if tune else []})
+    for preset in KVAZAAR_PRESETS:
+        out[f"kvazaar-{preset}"] = ("kvazaar", {"PRESET": preset})
+    for preset in VVENC_PRESETS:
+        out[f"vvenc-{preset}"] = ("vvencFFapp", {"PRESET": preset})
     return out
+
+
+def phase_values(record: dict) -> dict[str, str]:
+    """The current phase's shared values (initial fullness): {INIT_MS}, {VBV_INIT}, {KEY_CAP}."""
+    return dict(record["phase"][record["phase"]["current"]])
 
 
 def command(family: str, mode: str, clip: dict, record: dict | None = None) -> list[str]:
     """The family's argv in `mode` ("cbr" or "qp"); `clip` gives BIN INPUT OUTPUT W H
-    FPS_NUM FPS_DEN N KEYINT and KBPS or QP. Refuses an unfilled placeholder."""
+    FPS_NUM FPS_DEN N KEYINT CFG and KBPS or QP; the record's current phase gives the initial
+    fullness. Refuses an unfilled placeholder."""
     record = record or load()
     tool, values = families()[family]
     template = _encoders(record)[tool][mode]
     fps_float = int(clip["FPS_NUM"]) / int(clip["FPS_DEN"])
-    filled = {**{k: str(v) for k, v in clip.items()}, "FPS_FLOAT": f"{fps_float:g}"}
+    filled = {**phase_values(record), **{k: str(v) for k, v in clip.items()},
+              "FPS_FLOAT": f"{fps_float:g}"}
     argv: list[str] = []
     for arg in template:
         key = arg[1:-1] if arg.startswith("{") and arg.endswith("}") else None
@@ -96,6 +109,11 @@ def render(record: dict | None = None) -> str:
     record = record or load()
     lines = ["### Shared constraints", "", "| Constraint | Value |", "|---|---|"]
     lines += [f"| {k} | {v} |" for k, v in record["shared"].items()]
+    lines += ["", f"Phase now: **{record['phase']['current']}**; values per phase:", "",
+              "| Phase | " + " | ".join(phase_values(record)) + " |",
+              "|---|" + "---|" * len(phase_values(record))]
+    lines += ["| " + name + " | " + " | ".join(str(v) for v in values.values()) + " |"
+              for name, values in record["phase"].items() if name != "current"]
     for e in record["encoder"]:
         lines += ["", f"### {e['family']} ({e['tool']})", "",
                   f"- Version: {e['version']}", f"- Build: {e['build']}", "",
