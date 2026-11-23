@@ -731,12 +731,33 @@ nc-checkasm at 0.2.0. Its retag c7cf9cd8 changes only Cargo.lock, so it ships b3
 binaries, which the charts timed (`reuse_binaries`: never a rebuild for a lockfile or
 docs-only change; the release notes name the binaries' commit).
 
-**BOLT (future).** The first release uses PGO only. Afterwards, trial
-`llvm-bolt` on the x86 release binary only, after checking that c8a exposes
-branch records to the VM (perf LBR or BRS); keep it only if the gain holds
-over at least four shuffled link orders per side (the Zen 5 layout noise is
-up to ~2 %). BOLT does not apply to the static library or to crate users.
-On ARM only if the Jetson supports branch recording.
+**BOLT (trialled 2026-11-23, not adopted).** Releases use PGO only. Trial on
+bf6de9198: plain release, `pgo_build.sh` (release training set: the four derf
+clips, 20 frames, every shipped preset) linked with `-Wl,--emit-relocs`, and
+that PGO binary through `llvm-bolt-22` in instrumentation mode, profiled on the
+same training, then `-reorder-blocks=ext-tsp -reorder-functions=hfsort
+-split-functions -split-all-cold`. The c8a.large VM (EPYC 9R45) exposes no
+branch records (no `amd_lbr_v2` or BRS in its flags), so sampling-mode BOLT is
+not available there; instrumentation needs none. Build on the box: 25 min for
+all three. Streams: 43/43 shipped presets byte-identical across the three.
+Paired on c8a.large (aws_cpu_ab, CBR 600, 150 frames, the chart's three timing
+clips, 6 rounds, cycles, 95 % intervals):
+
+| rung | PGO vs plain | PGO+BOLT vs PGO |
+|---|---|---|
+| H.264 veryfast | -3.88 % [-4.24, -3.52] | +0.30 % [-0.45, +1.05] |
+| AV1 veryfast | -2.56 % [-3.26, -1.86] | -0.73 % [-1.44, -0.02] |
+| HEVC fast | -1.03 % [-1.60, -0.44] | +0.00 % [-0.70, +0.72] |
+| VP9 faster | -2.52 % [-2.89, -2.14] | -1.73 % [-2.78, -0.66] |
+| H.264 fast | -3.53 % [-3.97, -3.08] | -0.77 % [-1.49, -0.04] |
+| AV1 faster | -1.65 % [-2.31, -0.99] | -0.64 % [-1.23, -0.05] |
+| HEVC medium | +2.11 % [+1.38, +2.83] | +0.36 % [-0.38, +1.10] |
+
+BOLT executed 0.2-0.3 % fewer instructions and moved cycles by -1.7 to +0.4 %,
+under the ~3 % that would justify a third build stage and within the Zen 5 layout
+noise (up to ~2 %, single link per side here); not adopted. The trial's scripts
+(`bolt_build.sh`, `pgo_build.sh --train-only`) were not landed. BOLT would not
+apply to the static library or to crate users in any case.
 
 ### Measure compression
 
