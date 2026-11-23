@@ -94,7 +94,7 @@
    "ours": false,
    "version_key": "libaom",
    "label": "libaom rt 10",
-   "cbr_command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=10 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
+   "cbr_command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=10 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
     "clip": "crowd_mot20_06",
     "kbps": 699,
@@ -110,7 +110,7 @@
    "ours": false,
    "version_key": "libaom",
    "label": "libaom rt 8",
-   "cbr_command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=8 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
+   "cbr_command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=8 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
     "clip": "crowd_mot20_06",
     "kbps": 699,
@@ -138,7 +138,7 @@
    "ours": false,
    "version_key": "libvpx",
    "label": "libvpx VP9 rt 7",
-   "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
+   "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
     "clip": "crowd_mot20_06",
     "kbps": 699,
@@ -154,7 +154,7 @@
    "ours": false,
    "version_key": "libvpx",
    "label": "libvpx VP9 rt 7, metric-tuned (--tune ssim)",
-   "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --tune=ssim --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
+   "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=7 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --tune=ssim --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
     "clip": "crowd_mot20_06",
     "kbps": 699,
@@ -170,7 +170,7 @@
    "ours": false,
    "version_key": "libvpx",
    "label": "libvpx VP9 rt 9",
-   "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
+   "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
     "clip": "crowd_mot20_06",
     "kbps": 699,
@@ -186,7 +186,7 @@
    "ours": false,
    "version_key": "libvpx",
    "label": "libvpx VP9 rt 9, metric-tuned (--tune ssim)",
-   "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --tune=ssim --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
+   "cbr_command": "vpxenc --codec=vp9 --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=9 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --tune=ssim --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "timing": {
     "clip": "crowd_mot20_06",
     "kbps": 699,

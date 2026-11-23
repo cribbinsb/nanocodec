@@ -580,7 +580,7 @@
    "encoders": "libaom, libvpx",
    "family": "libaom-av1-cpu8",
    "note": "real-time CBR with a 1 s buffer.",
-   "command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=8 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
+   "command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=8 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "label": "libaom rt 8"
   },
   {
