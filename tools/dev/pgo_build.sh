@@ -86,6 +86,10 @@ for codec in sys.argv[3:]:
   done
 }
 shipped_presets > "$work/presets.txt"
+# a build from before the decoder had a CLI (the history page's early frames) trains on
+# its encoder alone
+can_decode=1
+"$instrumented" decode --help > /dev/null 2>&1 || can_decode=0
 while read -r codec preset preset_args; do
   read -r -a preset_args <<< "$preset_args"
   case $codec in h264) ext=264 ;; hevc) ext=hevc ;; vvc) ext=vvc ;; *) ext=ivf ;; esac
@@ -94,7 +98,8 @@ while read -r codec preset preset_args; do
     "$instrumented" encode --codec "$codec" --input "$clip" --width 1280 --height 720 \
       --fps 30 --frames "$frames" --intra-period 300 --bitrate 600 --buffer-ms 1000 \
       "${preset_args[@]}" --output "$stream" > /dev/null
-    "$instrumented" decode --codec "$codec" --input "$stream" --frame-md5 /dev/null > /dev/null
+    [ "$can_decode" = 0 ] ||
+      "$instrumented" decode --codec "$codec" --input "$stream" --frame-md5 /dev/null > /dev/null
   done
 done < "$work/presets.txt"
 
