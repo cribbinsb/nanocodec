@@ -1,15 +1,15 @@
 {
  "source": [
-  "docs/results/wasm-yardstick-2026-11-19/wasm.json"
+  "docs/results/wasm-yardstick-2026-11-23/wasm.json"
  ],
- "build": "c9cff89f",
+ "build": "1da4349e",
  "measured": {
-  "date": "2026-11-19",
+  "date": "2026-11-23",
   "builds": [
-   "release 0.4.0, plain build (c9cff89f) for our browser module (relaxed SIMD)"
+   "development build 1da4349e, plain (crate version 0.6.0) for our browser module (relaxed SIMD); built as 3d37138a, the same source before rebase"
   ],
   "reference_only": null,
-  "caption": "Measured 2026-11-19 on nanocodec release 0.4.0, plain build (c9cff89f) for our browser module (relaxed SIMD). AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core, quiet (1-minute load under 2), ours and the references in the same session, node v22.21.1, both modules in the same 7 interleaved rounds (tools/web/ffmpeg_wasm_yardstick.py); the Axis 720p camera stream is a 150-frame cut (901 frames on 2026-11-12). References: ffmpeg.wasm (@ffmpeg/core 0.12.10: x264 and FFmpeg's decoders, one thread, no SIMD; its times include module start-up)."
+  "caption": "Measured 2026-11-23 on nanocodec development build 1da4349e, plain (crate version 0.6.0) for our browser module (relaxed SIMD); built as 3d37138a, the same source before rebase. AWS c8a.large (AMD EPYC 9R45, Zen 5), one thread pinned to one physical core (CPU 1), one session, ours and the references one after another, node v22.21.1, both modules in the same 7 interleaved rounds (tools/web/ffmpeg_wasm_yardstick.py); decode: the codec calls alone on both sides (ours the decode() calls, ffmpeg.wasm its decode_video calls by -benchmark_all), no module start-up, probing, demuxing or command parsing; encode: ffmpeg.wasm's whole run, start-up included. References: ffmpeg.wasm (@ffmpeg/core 0.12.10: FFmpeg 5.1.4 and x264 under emscripten, one thread, --disable-asm with -O3 -msimd128: compiler-generated SIMD128 only, FFmpeg's hand-written SIMD off)."
  },
  "quality_view": "fresh-psnr",
  "encode": [
@@ -18,8 +18,8 @@
    "family": "nanocodec-h264@fast",
    "label": "nanocodec H.264 Fast",
    "module": "ours-wasm",
-   "ms": 5.35,
-   "fps": 186.9,
+   "ms": 7.27,
+   "fps": 137.5,
    "j": -20.75
   },
   {
@@ -27,8 +27,8 @@
    "family": "nanocodec-hevc@fast",
    "label": "nanocodec HEVC Fast",
    "module": "ours-wasm",
-   "ms": 7.81,
-   "fps": 128.0,
+   "ms": 9.47,
+   "fps": 105.6,
    "j": -40.94
   },
   {
@@ -36,8 +36,8 @@
    "family": "nanocodec-av1@fast",
    "label": "nanocodec AV1 Fast",
    "module": "ours-wasm",
-   "ms": 9.24,
-   "fps": 108.3,
+   "ms": 9.65,
+   "fps": 103.6,
    "j": -41.08
   },
   {
@@ -45,8 +45,8 @@
    "family": "nanocodec-h264",
    "label": "nanocodec H.264 Medium (default)",
    "module": "ours-wasm",
-   "ms": 9.81,
-   "fps": 101.9,
+   "ms": 9.72,
+   "fps": 102.9,
    "j": -25.66
   },
   {
@@ -54,8 +54,8 @@
    "family": "x264-ultrafast",
    "label": "x264 ultrafast",
    "module": "ffmpeg.wasm",
-   "ms": 12.95,
-   "fps": 77.2,
+   "ms": 12.98,
+   "fps": 77.1,
    "j": 39.56
   },
   {
@@ -63,8 +63,8 @@
    "family": "nanocodec-vp9",
    "label": "nanocodec VP9 Medium (default)",
    "module": "ours-wasm",
-   "ms": 13.01,
-   "fps": 76.9,
+   "ms": 14.21,
+   "fps": 70.4,
    "j": -43.18
   },
   {
@@ -72,8 +72,8 @@
    "family": "x264-veryfast",
    "label": "x264 veryfast",
    "module": "ffmpeg.wasm",
-   "ms": 31.3,
-   "fps": 31.9,
+   "ms": 31.17,
+   "fps": 32.1,
    "j": 8.72
   }
  ],
@@ -81,44 +81,44 @@
   {
    "codec": "h264",
    "stream": "ours 720p crowd 600k",
-   "ours_ms": 1.46,
-   "ref_ms": 3.38,
-   "ratio": 0.43
+   "ours_ms": 1.47,
+   "ref_ms": 1.79,
+   "ratio": 0.82
   },
   {
    "codec": "h264",
    "stream": "x264 CABAC 1080p 3M",
-   "ours_ms": 5.12,
-   "ref_ms": 8.65,
-   "ratio": 0.59
+   "ours_ms": 5.06,
+   "ref_ms": 6.78,
+   "ratio": 0.75
   },
   {
    "codec": "hevc",
    "stream": "Axis 720p camera",
-   "ours_ms": 1.81,
-   "ref_ms": 3.46,
-   "ratio": 0.52
+   "ours_ms": 1.78,
+   "ref_ms": 2.01,
+   "ratio": 0.89
   },
   {
    "codec": "hevc",
    "stream": "ours 1080p 3M",
-   "ours_ms": 5.72,
-   "ref_ms": 13.01,
-   "ratio": 0.44
+   "ours_ms": 5.62,
+   "ref_ms": 11.32,
+   "ratio": 0.5
   },
   {
    "codec": "hevc",
    "stream": "ours 720p crowd 600k",
-   "ours_ms": 1.91,
-   "ref_ms": 4.47,
-   "ratio": 0.43
+   "ours_ms": 1.89,
+   "ref_ms": 3.04,
+   "ratio": 0.62
   },
   {
    "codec": "vp9",
    "stream": "vpxenc 1080p 3M",
-   "ours_ms": 5.09,
-   "ref_ms": 15.31,
-   "ratio": 0.33
+   "ours_ms": 4.99,
+   "ref_ms": 13.23,
+   "ratio": 0.38
   }
  ]
 }
