@@ -2448,6 +2448,34 @@ impl CodecBackend for H264Backend {
         // 1c9442eaf, reverted 2026-11-22): on the chart timing (150 f, one
         // key) it cost Zen 5 cycles +2.5 % against the same head with it off,
         // which outweighs its J. Slow sets its own.
+        // Motion and sub-pel exits as linear threshold shifts (G2,
+        // `linear_threshold.rs`): trial 28 of a two-share 600 f study of the
+        // 19 terms (g3-h264-medium, 30 trials, k 0.1963). Rented-core CPU
+        // (aws_cpu_ab --key-shares, CBR 600, cycles) 1/150 Zen 5 -6.01 %,
+        // Graviton 3 / 4 -5.26 / -5.10 %; 1/300 -6.52 / -5.98 / -5.63 %.
+        // Held out (nceval.train, draw 2026-11-23, k 0.1963): L3 150 f J
+        // -0.75 % [-0.92, -0.56] (n 108); final check 1/150 J -1.13 %
+        // [-1.31, -0.94] (n 36), 1/300 J -1.04 % [-1.33, -0.75] (n 28); no
+        // guard. The other H.264 rungs pin 0 (not screened).
+        ("analysis.window_exit_shift_bias", 0.349_365),
+        ("analysis.window_exit_shift_lambda", -0.079_989_9),
+        ("analysis.window_exit_shift_noise", -0.154_972),
+        ("analysis.window_exit_shift_nonbase", 0.542_458),
+        ("analysis.zero_gate_shift_bias", 0.124_463),
+        ("analysis.zero_gate_shift_lambda", 0.087_152_5),
+        ("analysis.zero_gate_shift_neighbour_mv", -0.221_902),
+        ("analysis.zero_gate_shift_noise", -0.769_533),
+        ("analysis.zero_gate_shift_nonbase", 0.937_521),
+        ("decision.skip_no_refine_shift_bias", -0.028_711_5),
+        ("decision.skip_no_refine_shift_lambda", 0.042_874_7),
+        ("decision.skip_no_refine_shift_noise", -0.070_653_5),
+        ("decision.skip_no_refine_shift_nonbase", -0.052_717_9),
+        ("decision.subpel_seed_shift_bias", 0.086_840_4),
+        ("decision.subpel_seed_shift_lambda", -0.033_041_3),
+        ("decision.subpel_seed_shift_noise", 0.044_922_6),
+        ("decision.subpel_seed_shift_nonbase", 0.134_65),
+        ("decision.subpel_seed_shift_size", -0.014_316_6),
+        ("decision.subpel_seed_shift_zero_mv", 0.170_256),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
