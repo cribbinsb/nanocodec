@@ -155,6 +155,13 @@ class = "durable"
 reader = "decoder fuzz corpora (docs/handoff/*: cargo fuzz runs)"
 regen = "hours of fuzzing to rebuild the seeded corpora"
 
+[[keep]]
+path = "fuzz/regressions"
+class = "durable"
+reader = "decoder fuzz findings, one directory per codec (fuzz/README.md 'Regression corpus'): replayed natively and as WASM (fuzz/replay) after decoder changes; copies checked in as crates/nc-*/tests/data/fuzz-*.fuzz"
+regen = "not regenerable: the inputs of past fuzz findings (round 3, 2026-11-23: AV2 CCSO band count, VP9 picture size)"
+require_globs = ["av2/crash-*", "vp9/timeout-*"]
+
 # --- clips -----------------------------------------------------------------------------
 
 [[keep]]

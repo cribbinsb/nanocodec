@@ -125,19 +125,32 @@ Executions, edges and corpus are libFuzzer's final fork-mode totals. Edge
 counts are not comparable with rounds 1 and 2: the binaries hold much more
 code. In all, round 3 ran about 1.3 million executions in 20 worker-hours.
 
-- **AV2, open**: a CCSO band-only filter with `max_band_log2` 7 (3 bits read,
-  128 bands) overruns the 72-entry `PlaneFilter` offset table
-  (`crates/nc-av2/src/ccso.rs:131`, `MAX_BAND_LOG2` 6), an index-out-of-bounds
-  panic (release builds too) reached through `general::filters::ccso_params`
-  from `Decoder::filter_decoded_planes`. All three crash inputs replay to this
-  panic. Not fixed here: whether 7 is legal AV2 syntax decides between a
-  clean error and a larger table.
-- **VP9 timeouts**: the five inputs replay in 6-26 s each under the sanitizer
-  and finish without error; their key frames declare pictures such as
-  2896x65536 and 4081x53478, so decode time is in proportion to picture area
-  (not a finding under the rule in `fuzz/README.md`). The VP9 decoder accepts
-  such sizes; AV1 bounds them by its level limits (`e0336751`).
-- **WASM**: the round-3 corpora were not replayed in the wasm32 build.
+- **AV2, fixed**: a CCSO band-only filter with `max_band_log2` 7 (3 bits read,
+  128 bands) overran the 72-entry `PlaneFilter` offset table
+  (`crates/nc-av2/src/ccso.rs:131`), an index-out-of-bounds panic (release
+  builds too) reached through `general::filters::ccso_params` from
+  `Decoder::filter_decoded_planes`. AVM v1.0.0 rejects more than
+  `CCSO_BAND_NUM` (64) bands ("Invalid CCSO Band number", `decodeframe.c`), so
+  the general header parser now rejects 7 as a clean error, and
+  `ccso_params` checks each filter's shape before filling its table.
+- **VP9 timeouts, fixed**: the five inputs (one, `220c4518`, also logged as a
+  slow unit) replayed in 6-26 s each under the sanitizer; their key frames
+  declare pictures such as 2896x65536 and 4081x53478. The decoder now rejects
+  coded pictures larger than the highest level's area, 6.2 (libvpx
+  `vp9_level_defs`: 35,651,584 samples), as AV1 caps at its level 6.3
+  (`e0336751`). VP9 signals no level, so the side is not capped: the libvpx
+  vector `vp90-2-13-largescaling` is 19200x108, beyond 6.2's 16832.
+- **Regression inputs** live in `~/nanocodec-data/fuzz/regressions/{av2,vp9}`
+  (retained), checked in as `crates/nc-{av2,vp9}/tests/data/fuzz-*.fuzz` and
+  run by each crate's `tests/malformed.rs` (the expected error; VP9 within
+  10 s). The round's corpora and artifacts are kept in
+  `~/nanocodec-data/fuzz/round3-2026-11-23`.
+- **WASM** (2026-11-23, after the fixes): every round-3 corpus input and
+  artifact replayed in the wasm32-wasip1 build (SIMD128) under node 22.22.1
+  without a trap: H.264 1,968, HEVC 1,200, VVC 1,812, AV1 2,667, VP9 2,819,
+  AV2 304. Control: the same replay at the commit before the fixes traps on
+  each of the three AV2 crash inputs (`ccso.rs:131`) and on nothing else in
+  AV2 or VP9.
 
 ## Findings and fixes
 
@@ -150,6 +163,8 @@ code. In all, round 3 ran about 1.3 million executions in 20 worker-hours.
 | H.264 | arithmetic overflow on 32-bit (by reading) | crop offsets were doubled and summed before the size check; on a 32-bit `usize` (WASM) they wrap into a window outside the picture | `17778a70`: bounded as read; 65/65 conformance streams pass |
 | HEVC | arithmetic overflow (by reading) | about twenty `ue(v)` values (log2 sizes, POC bits, DPB and RPS counts and deltas, tiles, merge level, entry-point length, conformance window) were used in `+ n`, shifts or sums before their range check | `fec88cbf`: each read with its §7.4 range (`read_ue_max`); 136/136 HEVC conformance streams match HM |
 | VVC | arithmetic overflow (by reading) | the chroma QP table start was biased before its range check | `d0bb84bf`: checked first (§7.4.3.4); 9/9 VVC Main vectors match |
+| AV2 | index out of bounds (panic in release builds too; 3 inputs, one cause) | band-only CCSO `max_band_log2` 7 (128 bands) indexed past the 64-band offset table | general header rejects more than 64 bands, as AVM does; `ccso_params` checks the filter shape first |
+| VP9 | unbounded picture size (5 timeouts) | the 16-bit size fields admit pictures up to 65536x65536 | coded pictures beyond level 6.2's area (35,651,584 samples) are a clean error; sides uncapped (the libvpx vectors include 19200x108) |
 
 Timeouts seen while merging seeds were valid multi-frame streams decoding
 slowly under the sanitizer (decode time in proportion to picture area); they
@@ -164,9 +179,6 @@ are not findings.
   64 KiB and small foreign encodes; profiles the decoders reject (H.264
   4:2:2 / 4:4:4, interlaced H.264, VP9 profiles 1 and 3, VVC 4:2:2 / 4:4:4
   and multilayer) are exercised only up to the rejection.
-- The round-3 corpora in the WASM build (rounds 1 and 2 were replayed there).
-- The VP9 decoder's acceptance of very large declared pictures (round 3) as a
-  memory or time cost.
 - Fuzzing inside the WASM build: the WASM decoders were only replayed on
   the corpora, not fuzzed there; the JavaScript glue and WebCodecs paths
   are not covered. `nc-web`'s own conversion code (RGBA, I420 packing) is

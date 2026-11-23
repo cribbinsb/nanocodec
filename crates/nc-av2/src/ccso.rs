@@ -53,7 +53,8 @@ pub const SUPPORTS: u8 = 7;
 /// Width of `max_band_log2` with and without edge classes.
 const BAND_ONLY_BITS: u32 = 3;
 const EDGE_BAND_BITS: u32 = 2;
-/// Largest band count (`CCSO_BAND_NUM`), as a power of two.
+/// Largest band count (`CCSO_BAND_NUM`), as a power of two: AVM rejects a
+/// band-only `max_band_log2` of 7 ("Invalid CCSO Band number").
 const MAX_BAND_LOG2: u8 = 6;
 /// Largest band count with edge classes (two bits of `max_band_log2`).
 const MAX_EDGE_BAND_LOG2: u8 = (1 << EDGE_BAND_BITS) - 1;
@@ -204,7 +205,10 @@ impl PlaneFilter {
         }
     }
 
-    fn is_valid(&self) -> bool {
+    /// Whether every field lies in its syntax range (an all-zero filter's
+    /// check covers its shape: bands and edge classes).
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
         let edge_ok = if self.band_only {
             self.quant == 0
                 && self.support == 0
