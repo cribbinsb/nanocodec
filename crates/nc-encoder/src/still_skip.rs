@@ -40,11 +40,6 @@ pub struct StaticSkipTest {
     /// explains (`decision.noise_skip`): the backend should accept it as a
     /// zero-vector skip with no residual whatever its own test says.
     pub within_noise: bool,
-    /// The block's causal neighbours were all coded as skip
-    /// (`decision.neighbour_skip`, [`crate::CodecBackend::neighbours_skipped`]):
-    /// the backend's own zero-residual test of its skip decides, with its
-    /// bounds scaled by this multiple (at most 1: a sure skip only).
-    pub neighbour_bound_scale: Option<f32>,
     /// The block belongs to a repeat frame (`hold.code_skip`, `hold.rs`): a
     /// held frame coded as a copy of its reference. The backend should
     /// accept it as a zero-vector skip with no residual, in its cheapest

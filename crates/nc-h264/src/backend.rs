@@ -2992,12 +2992,9 @@ impl CodecBackend for H264Backend {
             return false;
         }
         let skip = self.static_skip_mv(block);
-        // A neighbour-skip offer (`decision.neighbour_skip`) tests at that
-        // multiple of the static skip's bounds.
-        let offer_scale = test.neighbour_bound_scale.unwrap_or(1.0);
         let limits = self.quantizers.inter_zero_limits_scaled(
-            self.tuning.static_skip_luma_scale * offer_scale,
-            self.tuning.static_skip_chroma_scale * offer_scale,
+            self.tuning.static_skip_luma_scale,
+            self.tuning.static_skip_chroma_scale,
         );
         // A whole-sample skip vector (nearly always zero on still content)
         // is tested and copied straight from the reference: no prediction
@@ -3030,20 +3027,6 @@ impl CodecBackend for H264Backend {
             self.static_skip = Some(Self::mb_index(block));
         }
         accepted
-    }
-
-    fn neighbours_skipped(&self, block: &Block) -> bool {
-        let (col, row) = Self::mb_index(block);
-        let cols = self.params.mb_cols;
-        let skipped =
-            |c: usize, r: usize| self.mbs[r * cols + c].as_ref().is_some_and(MbInfo::is_skip);
-        // Left, top and top-right (openh264's `bKeepSkip`): all must exist.
-        col > 0
-            && row > 0
-            && col + 1 < cols
-            && skipped(col - 1, row)
-            && skipped(col, row - 1)
-            && skipped(col + 1, row - 1)
     }
 
     fn copied_reference(&self, block: &Block) -> bool {

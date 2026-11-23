@@ -4616,9 +4616,7 @@ impl<B: CodecBackend> Encoder<B> {
 impl<B: CodecBackend> Encoder<B> {
     /// Offer `node` to the backend's static skip when pre-analysis marks it
     /// static, when the noise skip (`noise_skip.rs`, while on) finds its
-    /// zero-vector residual within the camera's noise, or, with
-    /// `decision.neighbour_skip`, when its causal neighbours were all
-    /// coded as skip.
+    /// zero-vector residual within the camera's noise.
     fn try_static_skip(
         &mut self,
         node: &Block,
@@ -4637,12 +4635,7 @@ impl<B: CodecBackend> Encoder<B> {
                 params.noise_skip_chroma_ratio,
                 self.sample_step(self.frame_quantizer) as f32,
             );
-        let neighbour_bound_scale = (!within_noise
-            && !static_block
-            && params.neighbour_skip > 0.0
-            && self.backend.neighbours_skipped(node))
-        .then_some(params.neighbour_skip);
-        if !within_noise && !static_block && neighbour_bound_scale.is_none() {
+        if !within_noise && !static_block {
             return false;
         }
         let still = frame.still.is_some_and(|still| is_still::<B>(still, node));
@@ -4654,7 +4647,6 @@ impl<B: CodecBackend> Encoder<B> {
             StaticSkipTest {
                 still,
                 within_noise,
-                neighbour_bound_scale,
                 repeat: false,
             },
         );

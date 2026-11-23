@@ -1884,28 +1884,6 @@ impl CodecBackend for Av1Backend {
         Some(cost + self.lambda() * mode_bits)
     }
 
-    /// The square block's neighbours above, to the left and above-right
-    /// (where already coded, libaom `has_top_right`) were all coded at the
-    /// zero vector without residual: the skip a static skip would code.
-    fn neighbours_skipped(&self, block: &Block) -> bool {
-        let (mi_row, mi_col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
-        let size = block.width() >> MI_LOG2;
-        let right = mi_col + size;
-        let grid = &self.grids.mode_info;
-        let zero_skip = |row: usize, col: usize| {
-            let info = grid.at(row, col);
-            info.is_inter() && info.skip && info.mv == Av1Mv::default()
-        };
-        block.is_square()
-            && mi_row > 0
-            && mi_col > 0
-            && right < grid.mi_cols
-            && crate::mvref::has_top_right(mi_row as i32, mi_col as i32, size as i32)
-            && zero_skip(mi_row - 1, mi_col)
-            && zero_skip(mi_row, mi_col - 1)
-            && zero_skip(mi_row - 1, right)
-    }
-
     fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
         // Also the vector of the engine's noise skip, which needs no
         // `av1.still_skip`.
@@ -2012,15 +1990,10 @@ impl CodecBackend for Av1Backend {
             return false;
         }
         let still = test.still && self.params.still_skip >= 0.5;
-        // A neighbour-skip offer (`decision.neighbour_skip`) tests at that
-        // multiple of the still skip's bounds.
-        let bound_scale = match test.neighbour_bound_scale {
-            Some(scale) if !still => self.params.still_skip_limit_scale * scale,
-            _ => self.params.still_skip_limit_scale,
-        };
+        let bound_scale = self.params.still_skip_limit_scale;
         let accepted = test.within_noise
             || test.repeat
-            || ((still || test.neighbour_bound_scale.is_some()) && {
+            || (still && {
                 let limits = PlaneZeroLimits {
                     luma: self.zero_limits(PlaneIndex::Y),
                     chroma: self.zero_limits(PlaneIndex::U),
