@@ -28,6 +28,9 @@ use super::{
     GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, normalise_satd_4x4,
     normalise_satd_8x8,
 };
+use core::arch::aarch64::{
+    vaddq_u8, vbslq_u16, vqtbx1q_u8, vreinterpretq_u8_u16, vst1q_u8, vzip1q_u16, vzip2q_u16,
+};
 
 /// The NEON kernel table. NEON is always available on `AArch64`.
 pub(crate) fn pixel_fns() -> PixelFns {
@@ -541,36 +544,43 @@ pub(super) fn keep_min(best: &mut GridBest, cost: &GridCosts, tag: u32) {
 /// Keep the running best and its tags in registers across all four grids.
 #[target_feature(enable = "neon")]
 pub(super) fn keep_min_x4(best: &mut GridBest, costs: &[GridCosts; 4], tag_values: [u32; 4]) {
-    let tags = [
-        vdupq_n_u32(tag_values[0]),
-        vdupq_n_u32(tag_values[1]),
-        vdupq_n_u32(tag_values[2]),
-        vdupq_n_u32(tag_values[3]),
+    const TAG_BYTES: [u8; 16] = [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3];
+    let tag_indices = [
+        vdupq_n_u16(0x0000),
+        vdupq_n_u16(0x0404),
+        vdupq_n_u16(0x0808),
+        vdupq_n_u16(0x0c0c),
     ];
+    // SAFETY: both arrays occupy exactly 16 initialized bytes.
+    let (table, offsets) = unsafe {
+        (
+            vld1q_u8(tag_values.as_ptr().cast()),
+            vld1q_u8(TAG_BYTES.as_ptr()),
+        )
+    };
     for i in (0..GRID_SMALL_BLOCKS).step_by(8) {
         // SAFETY: these eight-lane updates stay inside the 80 small blocks
         // and their tags. An equal cost cannot change the winning tag.
         unsafe {
             let small = best.small.as_mut_ptr().add(i);
-            let tags_lo = best.tag.as_mut_ptr().add(i);
-            let tags_hi = tags_lo.add(4);
             let mut values = vld1q_u16(small);
-            let mut lo = vld1q_u32(tags_lo);
-            let mut hi = vld1q_u32(tags_hi);
-            for (cost, tag) in costs.iter().zip(tags) {
+            // An out-of-range byte index keeps the existing tag in TBX.
+            let mut winners = vdupq_n_u16(0x8080);
+            for (cost, index) in costs.iter().zip(tag_indices) {
                 let candidate = vld1q_u16(cost.small.as_ptr().add(i));
-                let lower = vreinterpretq_s16_u16(vcltq_u16(candidate, values));
+                let lower = vcltq_u16(candidate, values);
+                winners = vbslq_u16(lower, index, winners);
                 values = vminq_u16(values, candidate);
-                lo = vbslq_u32(
-                    vreinterpretq_u32_s32(vmovl_s16(vget_low_s16(lower))),
-                    tag,
-                    lo,
-                );
-                hi = vbslq_u32(vreinterpretq_u32_s32(vmovl_high_s16(lower)), tag, hi);
             }
             vst1q_u16(small, values);
-            vst1q_u32(tags_lo, lo);
-            vst1q_u32(tags_hi, hi);
+            // Duplicate each 16-bit winner and select its four tag bytes.
+            let indices = [vzip1q_u16(winners, winners), vzip2q_u16(winners, winners)];
+            for (half, index) in indices.into_iter().enumerate() {
+                let tags = best.tag.as_mut_ptr().add(i + 4 * half).cast();
+                let old = vld1q_u8(tags);
+                let lookup = vaddq_u8(vreinterpretq_u8_u16(index), offsets);
+                vst1q_u8(tags, vqtbx1q_u8(old, table, lookup));
+            }
         }
     }
     for (cost, &tag) in costs.iter().zip(&tag_values) {

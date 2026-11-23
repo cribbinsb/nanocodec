@@ -625,7 +625,7 @@ fn check_grid(
             [(0, 0), (1, 0), (2, 0), (3, 0)],
             [(3, 0), (0, 0), (3, 0), (1, 0)],
         ] {
-            let tags = [17, 3, 29, 8];
+            let tags = [0x1234_5678, 0x2345_6789, 0xffff_8000, 0x8765_4321];
             got = start;
             want = start;
             candidate.sad_grid_best_x4_at(s, wide, positions, &visible, rows, &mut got, tags);
