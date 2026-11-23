@@ -50,7 +50,6 @@ use crate::layer_propagation::{LayerFrame, Period};
 use crate::ltr::{LongTermReference, LtrAction, long_term_slot};
 use crate::moving_camera::MovingCamera;
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
-use crate::neighbour_skip_runs::NeighbourSkipRuns;
 use crate::noise_skip::{NoiseMap, camera_is_still};
 use crate::params::RefParams;
 use crate::params::{
@@ -228,8 +227,6 @@ pub(super) struct LayerState {
     /// Luma area the noise skip took in the frame being coded, for the
     /// skip-aware budget (`rate.skip_budget`).
     pub(super) noise_skipped_area: usize,
-    /// Consecutive neighbour skips per block (`decision.neighbour_skip_max_run`).
-    pub(super) neighbour_skip_runs: NeighbourSkipRuns,
 }
 
 /// The encoder: configuration, a codec backend and the reconstructions.
@@ -509,7 +506,6 @@ impl<B: CodecBackend> Encoder<B> {
                 last_key_index: 0,
                 noise_map: NoiseMap::new(),
                 noise_skipped_area: 0,
-                neighbour_skip_runs: NeighbourSkipRuns::default(),
                 last_quantizer: 0,
             };
             (None, layer)
@@ -2124,10 +2120,6 @@ impl<B: CodecBackend> Encoder<B> {
         self.note_label_overrides(role, key);
         let inter_frame = frame_type == FrameType::Inter;
         self.apply_filter_effort((role, index), inter_frame, motion.filter(|_| inter_frame));
-        if decision_params.neighbour_skip_max_run > 0. && !inter_frame {
-            let (width, height) = (self.layer.coded_width, self.layer.coded_height);
-            self.layer.neighbour_skip_runs.reset(width, height);
-        }
         if decision_params.noise_skip > 0.
             && let (Some(pre), Some(motion)) = (pre, motion)
         {
@@ -4322,17 +4314,12 @@ impl<B: CodecBackend> Encoder<B> {
                 params.noise_skip_chroma_ratio,
                 self.sample_step(self.frame_quantizer) as f32,
             );
-        let max_run = params.neighbour_skip_max_run;
         let neighbour_bound_scale = (!within_noise
             && !static_block
             && params.neighbour_skip > 0.0
-            && self.layer.neighbour_skip_runs.allows(node, max_run)
             && self.backend.neighbours_skipped(node))
         .then_some(params.neighbour_skip);
         if !within_noise && !static_block && neighbour_bound_scale.is_none() {
-            if max_run > 0.0 {
-                self.layer.neighbour_skip_runs.record(node, false);
-            }
             return false;
         }
         let still = frame.still.is_some_and(|still| is_still::<B>(still, node));
@@ -4349,12 +4336,6 @@ impl<B: CodecBackend> Encoder<B> {
         );
         if accepted && within_noise {
             self.layer.noise_skipped_area += node.width() * node.height();
-        }
-        if max_run > 0.0 {
-            let neighbour_skipped = accepted && neighbour_bound_scale.is_some();
-            self.layer
-                .neighbour_skip_runs
-                .record(node, neighbour_skipped);
         }
         accepted
     }

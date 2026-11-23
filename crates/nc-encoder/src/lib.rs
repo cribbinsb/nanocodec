@@ -78,7 +78,6 @@ mod level_shave;
 mod ltr;
 mod moving_camera;
 mod mv;
-mod neighbour_skip_runs;
 mod noise_skip;
 // Public so `param_group!` (which names `$crate::params::…`) works in backend crates.
 pub mod params;

@@ -828,11 +828,6 @@ param_group! {
         // Off by default (exact).
         neighbour_skip: 0.0, [0.0, 1.0],
             "> 0 offers the codec's static skip to blocks whose left, top and top-right neighbours were all coded as skip, before mode decision, with this multiple of the static skip's zero-residual bounds (1 the same bounds; lower accepts only surer skips; 0 off): higher is faster",
-        // A neighbour skip run refreshed by the mode decision
-        // (`neighbour_skip_runs.rs`): long runs of skips accepted against
-        // skipped references lost the worst frames on pans (2026-11-23).
-        neighbour_skip_max_run: 0.0, [0.0, 64.0],
-            "with `decision.neighbour_skip`, a block coded through it this many frames in a row goes through the normal mode decision once (0: no cap): lower refreshes skipped regions sooner (slower)",
         static_zero_vector: 0.0, [0.0, 1.0],
             "1 codes inter blocks the stillness detector (`still.*`) marks still with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the
