@@ -93,6 +93,31 @@ class HmLowDelayB(HmLowDelayP):
     config = HM_B_CONFIG
 
 
+#: HM's low-delay GOP (both cfg files, `Frame1`..`Frame8`): QPoffset,
+#: QPOffsetModelOff and QPOffsetModelScale of each picture.
+HM_LD_GOP = ((5, "-6.5", "0.2590"), (4, "-6.5", "0.2590"), (5, "-6.5", "0.2590"),
+             (4, "-6.5", "0.2590"), (5, "-6.5", "0.2590"), (4, "-6.5", "0.2590"),
+             (5, "-6.5", "0.2590"), (1, "0.0", "0.0"))
+#: The cfg files' four references per list, nearest first, by GOP position.
+HM_LD_REFERENCES = tuple((-1, -9, -17, -25) if poc == 1 else (-1, -poc, -poc - 8, -poc - 16)
+                         for poc in range(1, 9))
+
+
+class HmLowDelayRefs(HmLowDelayP):
+    """HM low delay with the cfg's GOP restricted to the first `refs`
+    references per list (each reference set explicit; the sets keep every
+    picture a later one names): how much of LD-B's gain over LD-P a 1- or
+    2-reference design can reach (`B`), against LD-P at the same count (`P`)."""
+
+    def __init__(self, slice_type: str, refs: int) -> None:
+        self.name = f"hm-ld{slice_type.lower()}-r{refs}"
+        self.config = HM_B_CONFIG if slice_type == "B" else HM_CONFIG
+        self.extra = tuple(
+            f"--Frame{poc}={slice_type} {poc} {qp} {off} {scale} 0 0 1.0 0 0 0 {refs} {refs} "
+            + " ".join(str(r) for r in HM_LD_REFERENCES[poc - 1][:refs]) + " 0"
+            for poc, (qp, off, scale) in enumerate(HM_LD_GOP, start=1))
+
+
 class VtmLowDelayB(VtmLowDelayP):
     """VTM-24.0, JVET low-delay B at 8 bits: `vtm-ldp` with B slices."""
 

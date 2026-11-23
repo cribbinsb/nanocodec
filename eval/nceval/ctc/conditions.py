@@ -32,7 +32,8 @@ from ..encoders.nanocodec import MEDIUM, nanocodec_encoders, nanocodec_with_pres
 from ..encoders.openh264 import BASELINE, Openh264
 from ..plotted import own_rungs
 from . import sequences
-from .reference_encoders import (HmLowDelayB, HmLowDelayP, LibaomGoodLowDelay, VtmLowDelayB,
+from .reference_encoders import (HmLowDelayB, HmLowDelayP, HmLowDelayRefs, LibaomGoodLowDelay,
+                                 VtmLowDelayB,
                                  VtmLowDelayP, VvencLowDelay)
 
 
@@ -56,6 +57,7 @@ class Group(str, Enum):
     STANDARDS = "standards"   # reference software at CTC settings (exhaustive by design)
     PRACTICAL = "practical"   # real-time encoders, low delay, fixed QP, one thread
     SLOW = "slow"             # the same formats' slow settings, low delay (fixed-QP headroom)
+    CEILING = "ceiling"       # reference-software variants that size a tool's gain; named runs only
 
 
 @dataclass(frozen=True)
@@ -98,9 +100,14 @@ def _ours() -> list[CtcEncoder]:
 
 STANDARDS = (CtcEncoder(HmLowDelayP(), Group.STANDARDS, Scale.QP),
              CtcEncoder(VtmLowDelayP(), Group.STANDARDS, Scale.QP),
-             CtcEncoder(LibaomGoodLowDelay(), Group.STANDARDS, Scale.Q63),
-             CtcEncoder(HmLowDelayB(), Group.STANDARDS, Scale.QP),
-             CtcEncoder(VtmLowDelayB(), Group.STANDARDS, Scale.QP))
+             CtcEncoder(LibaomGoodLowDelay(), Group.STANDARDS, Scale.Q63))
+#: Low-delay bi-prediction's ceiling (docs: ldb-ceiling-2026-11-23): LD-B against
+#: LD-P, with the cfg's four references per list and with one or two. Staged only
+#: when named (`--encoders`), never in a full run.
+CEILINGS = (CtcEncoder(HmLowDelayB(), Group.CEILING, Scale.QP),
+            CtcEncoder(VtmLowDelayB(), Group.CEILING, Scale.QP),
+            *(CtcEncoder(HmLowDelayRefs(t, n), Group.CEILING, Scale.QP)
+              for t in ("B", "P") for n in (1, 2)))
 PRACTICAL = (CtcEncoder(X264("medium"), Group.PRACTICAL, Scale.QP),
              CtcEncoder(X265("medium"), Group.PRACTICAL, Scale.QP),
              CtcEncoder(Openh264("openh264-baseline", BASELINE), Group.PRACTICAL, Scale.QP),
@@ -126,7 +133,7 @@ SPEED_RANGE = (CtcEncoder(X264("ultrafast"), Group.PRACTICAL, Scale.QP),
                CtcEncoder(LibaomRealtime(10), Group.PRACTICAL, Scale.Q63),
                CtcEncoder(LibvpxRealtime(9), Group.PRACTICAL, Scale.Q63))
 OURS = tuple(_ours())
-ALL_ENCODERS = OURS + STANDARDS + PRACTICAL + SLOW + SPEED_RANGE
+ALL_ENCODERS = OURS + STANDARDS + PRACTICAL + SLOW + SPEED_RANGE + CEILINGS
 
 
 @dataclass(frozen=True)
