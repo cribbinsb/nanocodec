@@ -16,7 +16,7 @@ use nc_dsp::{Dsp, Filter, Variance};
 use super::{
     Choice, DecidedMode, DecisionScratch, Measurer, PricingHint, Psy, dc_error, holds, n_variance,
 };
-use crate::backend::CodecBackend;
+use crate::backend::{CodecBackend, ReferenceChoice};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::DecisionParams;
 use crate::partition::Block;
@@ -267,4 +267,94 @@ fn step(mv: Mv, dx: i16, dy: i16) -> Mv {
         x: mv.x.saturating_add(dx),
         y: mv.y.saturating_add(dy),
     }
+}
+
+/// The cheapest of the backend's two-hypothesis merge candidates of `block`
+/// (`CodecBackend::pair_merge_candidates`): each averages `primary_reference`
+/// at its first vector with its second half, from `primary_reference`
+/// ([`ReferenceChoice::PrimaryPair`]) or `secondary_reference`
+/// ([`ReferenceChoice::Compound`], skipped without one). Merged motion costs
+/// a few bits, so these are tried as they are, with no search.
+pub(crate) fn choose_pair_merge<B: CodecBackend>(
+    dsp: &Dsp,
+    backend: &mut B,
+    block: &Block,
+    source: &Picture,
+    (primary_reference, secondary_reference): (&Picture, Option<&Picture>),
+    scratch: &mut DecisionScratch,
+    (params, source_moments): (&DecisionParams, Option<&PreAnalysis>),
+    refresh: Option<&RefreshWindow>,
+) -> Option<(Choice, ReferenceChoice)> {
+    let DecisionScratch {
+        measure,
+        compound_a,
+        compound_b,
+        pairs,
+        ..
+    } = scratch;
+    pairs.clear();
+    backend.pair_merge_candidates(block, pairs);
+    if pairs.is_empty() {
+        return None;
+    }
+    let lambda = backend.lambda() * params.lambda_scale;
+    let first = Measurer::new::<B>(dsp, source, primary_reference, block)
+        .with_refresh(refresh)
+        .with_prediction_energy_and_rows(params, source_moments);
+    let secondary = secondary_reference.map(|reference| {
+        Measurer::new::<B>(dsp, source, reference, block)
+            .with_refresh(refresh)
+            .with_row_step(params.distortion_row_step)
+    });
+    let (w, h) = first.extent();
+    let area = w * h;
+    reserve(compound_a, area);
+    reserve(compound_b, area);
+    let mut pred_buf = measure.prediction.borrow_mut();
+    reserve(&mut pred_buf, area);
+    let filter = compound_filter(backend);
+    let psy = Psy::of(params, &first);
+    let mut best: Option<(Choice, ReferenceChoice)> = None;
+    for &(first_mv, second) in pairs.iter() {
+        let (second_measurer, second_mv) = match second {
+            ReferenceChoice::PrimaryPair { second_mv } => (&first, second_mv),
+            ReferenceChoice::Compound { secondary_mv } => match &secondary {
+                Some(measurer) => (measurer, secondary_mv),
+                None => continue,
+            },
+            ReferenceChoice::Primary | ReferenceChoice::Secondary => continue,
+        };
+        if refresh.is_some_and(|w| !w.allows(block, first_mv) || !w.allows(block, second_mv)) {
+            continue;
+        }
+        first.predict_compound_into(filter, first_mv, &mut compound_a[..area]);
+        second_measurer.predict_compound_into(filter, second_mv, &mut compound_b[..area]);
+        measure.count_positions(2);
+        let (stats, penalty) = score_average(
+            dsp,
+            filter,
+            &first,
+            (&compound_a[..area], &compound_b[..area]),
+            &mut pred_buf[..area],
+            psy,
+        );
+        let bits = match second {
+            ReferenceChoice::Compound { .. } => {
+                backend.compound_mode_bits(block, first_mv, second_mv)
+            }
+            _ => backend.primary_pair_mode_bits(block, first_mv, second_mv),
+        };
+        let cost = n_variance::<B>(stats, block) as f32 + lambda * bits + penalty;
+        if cost.is_finite() && best.is_none_or(|(b, _)| cost < b.cost) {
+            best = Some((
+                Choice {
+                    mode: DecidedMode::inter(first_mv),
+                    cost,
+                    pricing: PricingHint::NONE,
+                },
+                second,
+            ));
+        }
+    }
+    best
 }

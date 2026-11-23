@@ -40,7 +40,7 @@ use nc_analysis::linear_threshold::{
 };
 
 mod compound;
-pub(crate) use compound::{choose_compound_mode, choose_primary_pair};
+pub(crate) use compound::{choose_compound_mode, choose_pair_merge, choose_primary_pair};
 
 // The decision's tunable thresholds are `DecisionParams` (`params.rs`); the
 // notes below explain their hand-tuned defaults.
@@ -425,6 +425,8 @@ pub(crate) struct DecisionScratch {
     /// Compound `InterRound1 = 7` `i16` prediction buffers reused across blocks.
     compound_a: Vec<i16>,
     compound_b: Vec<i16>,
+    /// Two-hypothesis merge candidates (`CodecBackend::pair_merge_candidates`).
+    pairs: Vec<(Mv, crate::backend::ReferenceChoice)>,
     /// Bilinear distortions already known for ranking candidates (NEW, the
     /// refined cheap vector, the cheap vectors), for `ExactPrune`.
     bilinear: Vec<(Mv, f32)>,

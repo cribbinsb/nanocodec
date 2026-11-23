@@ -25,8 +25,8 @@ use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::cu_pricing;
 use crate::decision::{
     Choice, DecisionScratch, PricingHint, choose_compound_mode, choose_inter_mode,
-    choose_primary_pair, choose_secondary_mode, is_square_leaf, is_static, is_still, leaf_area,
-    leaf_extent, leaf_log2_min_side,
+    choose_pair_merge, choose_primary_pair, choose_secondary_mode, is_square_leaf, is_static,
+    is_still, leaf_area, leaf_extent, leaf_log2_min_side,
 };
 use crate::depth_context::DepthContext;
 use crate::effort_class::{Classifier, KeyClassifier, LIGHT_PREFIX, LightOverlay, LightParams};
@@ -3858,7 +3858,14 @@ impl<B: CodecBackend> Encoder<B> {
             analysis,
             refresh,
         );
-        self.with_primary_pair(node, source, reference, best, analysis, refresh)
+        self.with_primary_pair(
+            node,
+            source,
+            (reference, secondary.map(|(picture, _)| picture)),
+            best,
+            analysis,
+            refresh,
+        )
     }
 
     /// `best`, or low-delay bi-prediction from the primary reference at
@@ -3868,13 +3875,13 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         node: &Block,
         source: &Picture,
-        reference: &Picture,
+        (reference, secondary): (&Picture, Option<&Picture>),
         best: (Choice, ReferenceChoice),
         analysis: (Option<&PreAnalysis>, bool),
         refresh: Option<&RefreshWindow>,
     ) -> (Choice, ReferenceChoice) {
         let (choice, chosen) = best;
-        // What it skips: the pair trial on static blocks, on blocks whose
+        // What it skips: the pair trials on static blocks, on blocks whose
         // single-reference winner is intra, the secondary reference or an
         // unranked cached planner choice. Why safe: a static block's zero
         // vector already predicts it, and the pair extends the primary
@@ -3889,7 +3896,7 @@ impl<B: CodecBackend> Encoder<B> {
         if !tried || static_block || chosen != ReferenceChoice::Primary || choice.cost <= 0.0 {
             return best;
         }
-        match choose_primary_pair(
+        let searched = choose_primary_pair(
             &self.dsp,
             &mut self.backend,
             node,
@@ -3899,12 +3906,25 @@ impl<B: CodecBackend> Encoder<B> {
             &mut self.decision_scratch,
             (&self.frame_decision_params, analysis.0),
             refresh,
-        ) {
-            Some((pair, second_mv)) if pair.cost < choice.cost => {
-                (pair, ReferenceChoice::PrimaryPair { second_mv })
-            }
-            _ => best,
-        }
+        )
+        .map(|(pair, second_mv)| (pair, ReferenceChoice::PrimaryPair { second_mv }));
+        let secondary = secondary.filter(|_| self.backend.supports_compound_reference());
+        let merged = choose_pair_merge(
+            &self.dsp,
+            &mut self.backend,
+            node,
+            source,
+            (reference, secondary),
+            &mut self.decision_scratch,
+            (&self.frame_decision_params, analysis.0),
+            refresh,
+        );
+        [searched, merged]
+            .into_iter()
+            .flatten()
+            .filter(|(pair, _)| pair.cost < choice.cost)
+            .min_by(|a, b| a.0.cost.total_cmp(&b.0.cost))
+            .unwrap_or(best)
     }
 
     /// The best inter mode of `node` predicted from the `secondary`

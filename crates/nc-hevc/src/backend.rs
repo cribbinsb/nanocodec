@@ -1573,6 +1573,30 @@ impl CodecBackend for HevcBackend {
         self.slice == SliceKind::Bi && self.reference_list.count() > 1
     }
 
+    /// The merge list's genuinely bi-predicted candidates whose list 0 half
+    /// is the first reference: list 1 at `ref_idx` 0 is a primary pair, at
+    /// 1 (the second reference) a compound.
+    fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
+        let merge = self
+            .current
+            .filter(|c| c.of(block, 0))
+            .unwrap_or_else(|| self.predictors_for(block, 0))
+            .merge;
+        for candidate in merge.motions() {
+            let Some(l1) = candidate.l1.filter(|_| candidate.as_uni().is_none()) else {
+                continue;
+            };
+            let second = match (candidate.ref_idx, l1.ref_idx) {
+                (0, 0) => ReferenceChoice::PrimaryPair { second_mv: l1.mv },
+                (0, 1) => ReferenceChoice::Compound {
+                    secondary_mv: l1.mv,
+                },
+                _ => continue,
+            };
+            out.push((candidate.mv, second));
+        }
+    }
+
     fn primary_pair_mode_bits(&mut self, block: &Block, first_mv: Mv, second_mv: Mv) -> f32 {
         self.bi_mode_bits(block, bi_motion(first_mv, (second_mv, 0)))
     }

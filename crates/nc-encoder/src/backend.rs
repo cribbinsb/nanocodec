@@ -534,6 +534,15 @@ pub trait CodecBackend {
         false
     }
 
+    /// The two-hypothesis merge candidates of `block` (the codec signals
+    /// their motion in a few bits): each as its first vector, into the
+    /// primary reference, and its second half, a
+    /// [`ReferenceChoice::PrimaryPair`] or [`ReferenceChoice::Compound`].
+    /// Only called when [`CodecBackend::supports_primary_pair`] is true.
+    fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
+        let _ = (block, out);
+    }
+
     /// Estimated bits to signal [`ReferenceChoice::PrimaryPair`] prediction
     /// of `block` at `first_mv` and `second_mv` (prediction direction,
     /// reference indices, both vector differences; residual excluded). Used
