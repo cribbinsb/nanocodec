@@ -673,7 +673,7 @@ def run(args: argparse.Namespace) -> None:
                            arch="amd64", purpose=args.purpose or "heldout-chart",
                            lifetime_minutes=args.lifetime, budget_usd=args.budget,
                            root_gb=root, fallback_types=fallbacks(args),
-                           launch_wait_minutes=args.launch_wait)
+                           launch_wait_minutes=args.launch_wait, on_demand=args.on_demand)
         timings = {}
         with Session(spec) as session:
             started = time.monotonic()
@@ -825,7 +825,8 @@ def score_cloud(args: argparse.Namespace) -> None:
     spec = SessionSpec(region=args.region or REGION, instance_type=args.instance_type,
                        arch="amd64", purpose=args.purpose or "heldout-score",
                        lifetime_minutes=args.lifetime, budget_usd=args.budget, root_gb=root,
-                       fallback_types=fallbacks(args), launch_wait_minutes=args.launch_wait)
+                       fallback_types=fallbacks(args), launch_wait_minutes=args.launch_wait,
+                       on_demand=args.on_demand)
     retention.ensure_entry_marker(results)
     timings = {}
     cache = load_paths().work / RESULTS_REL
@@ -1144,6 +1145,9 @@ def main_parser() -> argparse.ArgumentParser:
                                 "it when it has no capacity)")
         cloud.add_argument("--region", help="another region than the default (a second "
                            "region's spot quota lets more sessions run side by side)")
+        cloud.add_argument("--on-demand", action="store_true",
+                           help="on-demand instances (no spot quota wait; a release or an "
+                                "urgent re-measure, at the on-demand price)")
         cloud.add_argument("--launch-wait", type=float, default=90.0,
                            help="minutes to wait for spot quota before failing (exit "
                                 f"{EXIT_NO_LAUNCH})")

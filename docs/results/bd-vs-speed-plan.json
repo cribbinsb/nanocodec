@@ -60,7 +60,17 @@
   "static_london_bus@40": 40,
   "static_london_bus@75": 75,
   "bodycam_airport@40": 40,
-  "bodycam_airport@75": 75
+  "bodycam_airport@75": 75,
+  "static_otw_homes390@2400": 2400,
+  "static_otw_homes390@4000": 4000,
+  "pan_bdd_00cef86b@2398": 2398,
+  "pan_bdd_00cef86b@3997": 3997,
+  "crowd_pp22_051@2030": 2030,
+  "crowd_pp22_051@3384": 3384,
+  "crowd_mot20_06@2797": 2797,
+  "lowlight_pp22_049@2030": 2030,
+  "lowlight_pp22_049@3384": 3384,
+  "lowlight_bdd_00ce95b0@2398": 2398
  },
  "inputs": {
   "static_otw_homes390@150": "static_otw_homes390",
@@ -112,7 +122,17 @@
   "static_london_bus@40": "static_london_bus",
   "static_london_bus@75": "static_london_bus",
   "bodycam_airport@40": "bodycam_airport",
-  "bodycam_airport@75": "bodycam_airport"
+  "bodycam_airport@75": "bodycam_airport",
+  "static_otw_homes390@2400": "static_otw_homes390",
+  "static_otw_homes390@4000": "static_otw_homes390",
+  "pan_bdd_00cef86b@2398": "pan_bdd_00cef86b",
+  "pan_bdd_00cef86b@3997": "pan_bdd_00cef86b",
+  "crowd_pp22_051@2030": "crowd_pp22_051",
+  "crowd_pp22_051@3384": "crowd_pp22_051",
+  "crowd_mot20_06@2797": "crowd_mot20_06",
+  "lowlight_pp22_049@2030": "lowlight_pp22_049",
+  "lowlight_pp22_049@3384": "lowlight_pp22_049",
+  "lowlight_bdd_00ce95b0@2398": "lowlight_bdd_00ce95b0"
  },
  "nanocodec_sha256": {
   "nanocodec-h264@slower": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
@@ -151,8 +171,8 @@
   "nanocodec-vvc@fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
   "nanocodec-vvc@faster": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535"
  },
- "plan_file": "bd-vs-speed-plan-317f46900b0c.json",
- "plan_sha256": "317f46900b0caec03870da4cc79fc52de17f00108a8a18e28bc1b341fb8f6f51",
+ "plan_file": "bd-vs-speed-plan-7d4754e5530d.json",
+ "plan_sha256": "7d4754e5530dd40c39547e30342983a3f7c2dc14855aaac81750f9b7094624dd",
  "command": [
   "anchor_chart_timing.py",
   "plan",
@@ -161,13 +181,158 @@
   "static_otw_homes390,static_cam29,static_london_bus,bodycam_airport",
   "--plan",
   "../docs/results/bd-vs-speed-plan.json",
+  "--store",
+  "~/nanocodec-data/charts/timing-cbr/plans",
   "--workers",
   "30",
-  "(families on the 0.6.0 record's builds: --binary 730e4e16 and --binary-for/--presets-for each family's recorded build, docs/results/bd-vs-speed-builds.json; references re-planned at 98069a8b3)"
+  "--binary",
+  "~/nanocodec-data/charts/builds/730e4e16/nanocodec",
+  "--presets-dir",
+  "~/nanocodec-data/charts/builds/730e4e16/presets",
+  "--binary-for",
+  "nanocodec-av1=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av1=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-av1@fast=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av1@fast=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-av1@faster=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av1@faster=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-av1@slow=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av1@slow=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-av1@slower=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av1@slower=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-av1@veryfast=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av1@veryfast=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-av2=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av2=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-av2@fast=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av2@fast=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-av2@faster=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av2@faster=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-av2@slow=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av2@slow=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-av2@slower=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-av2@slower=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-h264=~/nanocodec-data/charts/builds/c9cff89f/nanocodec",
+  "--presets-for",
+  "nanocodec-h264=~/nanocodec-data/charts/builds/c9cff89f/presets",
+  "--binary-for",
+  "nanocodec-h264@fast=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-h264@fast=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-h264@faster=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-h264@faster=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-h264@slow=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-h264@slow=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-h264@slower=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-h264@slower=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-h264@veryfast=~/nanocodec-data/charts/builds/20d31869/nanocodec",
+  "--presets-for",
+  "nanocodec-h264@veryfast=~/nanocodec-data/charts/builds/20d31869/presets",
+  "--binary-for",
+  "nanocodec-hevc=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-hevc=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-hevc@fast=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-hevc@fast=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-hevc@faster=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-hevc@faster=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-hevc@slow=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-hevc@slow=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-hevc@slower=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-hevc@slower=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-hevc@veryslow=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-hevc@veryslow=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vp9=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vp9=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vp9@fast=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vp9@fast=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vp9@faster=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vp9@faster=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vp9@slow=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vp9@slow=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vp9@slower=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vp9@slower=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vp9@veryfast=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vp9@veryfast=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vvc=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vvc=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vvc@fast=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vvc@fast=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vvc@faster=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vvc@faster=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vvc@slow=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vvc@slow=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vvc@slower=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vvc@slower=~/nanocodec-data/charts/builds/4fc9a1de/presets",
+  "--binary-for",
+  "nanocodec-vvc@veryslow=~/nanocodec-data/charts/builds/4fc9a1de/nanocodec",
+  "--presets-for",
+  "nanocodec-vvc@veryslow=~/nanocodec-data/charts/builds/4fc9a1de/presets"
  ],
  "points": {
   "x264-medium": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -214,7 +379,7 @@
    }
   },
   "nanocodec-h264@slower": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -286,7 +451,7 @@
    }
   },
   "nanocodec-h264@slow": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -340,7 +505,7 @@
    }
   },
   "nanocodec-h264": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -380,7 +545,7 @@
    }
   },
   "nanocodec-h264@fast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -490,7 +655,7 @@
    }
   },
   "nanocodec-h264@faster": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -600,7 +765,7 @@
    }
   },
   "nanocodec-h264@veryfast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -740,7 +905,7 @@
    }
   },
   "nanocodec-hevc@veryslow": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -834,7 +999,7 @@
    }
   },
   "nanocodec-hevc@slower": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -918,7 +1083,7 @@
    }
   },
   "nanocodec-hevc@slow": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -972,7 +1137,7 @@
    }
   },
   "nanocodec-hevc": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -1012,7 +1177,7 @@
    }
   },
   "nanocodec-hevc@fast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -1182,7 +1347,7 @@
    }
   },
   "nanocodec-hevc@faster": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -1334,7 +1499,7 @@
    }
   },
   "nanocodec-av1@slower": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -1416,7 +1581,7 @@
    }
   },
   "nanocodec-av1@slow": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -1478,7 +1643,7 @@
    }
   },
   "nanocodec-av1": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -1518,7 +1683,7 @@
    }
   },
   "nanocodec-av1@fast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -1640,7 +1805,7 @@
    }
   },
   "nanocodec-av1@faster": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -1870,7 +2035,7 @@
    }
   },
   "nanocodec-av1@veryfast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -2078,7 +2243,7 @@
    }
   },
   "nanocodec-vp9@slower": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -2154,7 +2319,7 @@
    }
   },
   "nanocodec-vp9@slow": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -2208,7 +2373,7 @@
    }
   },
   "nanocodec-vp9": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -2248,7 +2413,7 @@
    }
   },
   "nanocodec-vp9@fast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -2412,7 +2577,7 @@
    }
   },
   "nanocodec-vp9@faster": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -2562,7 +2727,7 @@
    }
   },
   "nanocodec-vp9@veryfast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -2720,7 +2885,7 @@
    }
   },
   "nanocodec-av2@slower": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -2816,7 +2981,7 @@
    }
   },
   "nanocodec-av2@slow": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -2862,7 +3027,7 @@
    }
   },
   "nanocodec-av2": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -2902,7 +3067,7 @@
    }
   },
   "nanocodec-av2@fast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3044,7 +3209,7 @@
    }
   },
   "nanocodec-av2@faster": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3210,7 +3375,7 @@
    }
   },
   "nanocodec-vvc@veryslow": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3308,7 +3473,7 @@
    }
   },
   "nanocodec-vvc@slower": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3394,7 +3559,7 @@
    }
   },
   "nanocodec-vvc@slow": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3442,7 +3607,7 @@
    }
   },
   "nanocodec-vvc": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3482,7 +3647,7 @@
    }
   },
   "nanocodec-vvc@fast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3616,7 +3781,7 @@
    }
   },
   "nanocodec-vvc@faster": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3756,7 +3921,7 @@
    }
   },
   "openh264-baseline": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3810,8 +3975,63 @@
     "bytes": 95899
    }
   },
+  "openh264-baseline~cabac": {
+   "encodes": 60,
+   "example": {
+    "clip": "static_otw_homes390@150",
+    "argv": [
+     "{BIN}/openh264-harness",
+     "--input",
+     "{INPUT}",
+     "--output",
+     "{OUTPUT}",
+     "--width",
+     "1280",
+     "--height",
+     "720",
+     "--fps",
+     "30",
+     "--frames",
+     "150",
+     "--usage",
+     "camera-realtime",
+     "--complexity",
+     "high",
+     "--cabac",
+     "1",
+     "--bitrate",
+     "150",
+     "--intra-period",
+     "300",
+     "--temporal-layers",
+     "1",
+     "--adaptive-quant",
+     "0",
+     "--scene-change",
+     "0",
+     "--background-detection",
+     "1",
+     "--denoise",
+     "0",
+     "--ltr",
+     "0",
+     "--frame-skip",
+     "0",
+     "--threads",
+     "1"
+    ],
+    "kbps": 150,
+    "input": "static_otw_homes390",
+    "frames": 150,
+    "intra_period": 300,
+    "layers": 1,
+    "fps": 30.0,
+    "key": "df2b000b92b17ac5",
+    "bytes": 93894
+   }
+  },
   "x264-ultrafast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3858,7 +4078,7 @@
    }
   },
   "x264-veryfast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3905,7 +4125,7 @@
    }
   },
   "x265-ultrafast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -3958,7 +4178,7 @@
    }
   },
   "x265-superfast": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -4011,7 +4231,7 @@
    }
   },
   "x265-medium": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -4064,7 +4284,7 @@
    }
   },
   "svtav1-m8": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -4119,7 +4339,7 @@
    }
   },
   "svtav1-m10": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -4174,7 +4394,7 @@
    }
   },
   "svtav1-m12": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -4229,7 +4449,7 @@
    }
   },
   "svtav1-m13": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -4284,7 +4504,7 @@
    }
   },
   "libvpx-vp9-cpu7": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -4325,7 +4545,7 @@
    }
   },
   "libvpx-vp9-cpu9": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -4366,7 +4586,7 @@
    }
   },
   "libaom-av1-cpu8": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -4406,7 +4626,7 @@
    }
   },
   "libaom-av1-cpu10": {
-   "encodes": 50,
+   "encodes": 60,
    "example": {
     "clip": "static_otw_homes390@150",
     "argv": [
@@ -4443,61 +4663,6 @@
     "fps": 30.0,
     "key": "d01c72f4cb5c0f01",
     "bytes": 101349
-   }
-  },
-  "openh264-baseline~cabac": {
-   "encodes": 50,
-   "example": {
-    "clip": "static_otw_homes390@150",
-    "argv": [
-     "{BIN}/openh264-harness",
-     "--input",
-     "{INPUT}",
-     "--output",
-     "{OUTPUT}",
-     "--width",
-     "1280",
-     "--height",
-     "720",
-     "--fps",
-     "30",
-     "--frames",
-     "150",
-     "--usage",
-     "camera-realtime",
-     "--complexity",
-     "high",
-     "--cabac",
-     "1",
-     "--bitrate",
-     "150",
-     "--intra-period",
-     "300",
-     "--temporal-layers",
-     "1",
-     "--adaptive-quant",
-     "0",
-     "--scene-change",
-     "0",
-     "--background-detection",
-     "1",
-     "--denoise",
-     "0",
-     "--ltr",
-     "0",
-     "--frame-skip",
-     "0",
-     "--threads",
-     "1"
-    ],
-    "kbps": 150,
-    "input": "static_otw_homes390",
-    "frames": 150,
-    "intra_period": 300,
-    "layers": 1,
-    "fps": 30.0,
-    "key": "df2b000b92b17ac5",
-    "bytes": 93894
    }
   }
  }
