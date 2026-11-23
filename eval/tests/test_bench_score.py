@@ -31,3 +31,8 @@ def test_dropped_frames_show_the_previous_picture(tmp_path):
 def test_every_stream_is_scored_by_the_standard_decoder_first():
     assert score.CROSS_DECODERS[Codec.AV2][0] == ["{BIN}/avmdec"]
     assert all(d[0] in (["ffmpeg"], ["{BIN}/avmdec"]) for d in score.CROSS_DECODERS.values())
+
+
+def test_ffmpeg_gives_one_frame_per_coded_frame(tmp_path):
+    argv = score.decode_argv(["ffmpeg"], tmp_path / "s.ivf", tmp_path / "d.yuv")
+    assert argv[argv.index("-fps_mode") + 1] == "passthrough"

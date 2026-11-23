@@ -29,6 +29,7 @@ run loudly: the box's records are still downloaded for the audit.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import random
@@ -156,10 +157,11 @@ def score_box(run: Path, series: str, index: int, a) -> None:
     base = run / "series" / series
     encodes = [r for r in map(json.loads, (base / "encodes.jsonl").read_text().splitlines())
                if "stream" in r and "canary" not in r]
+    encodes = [r for r in encodes if needs_score(r, base, a.rescore)]
     clips = sorted({r["id"].split("|")[1] for r in encodes})
     mine = set(clips[index::a.boxes])  # whole clips per box: only its clips are uploaded
     shard = [r for r in encodes if r["id"].split("|")[1] in mine]
-    work = base / f"score{index}"
+    work = base / f"score{a.tag}{index}"
     (work / "out" / "streams").mkdir(parents=True, exist_ok=True)
     (work / "out" / "encodes.jsonl").write_text("\n".join(map(json.dumps, shard)) + "\n")
     for r in shard:
@@ -185,9 +187,27 @@ def score_box(run: Path, series: str, index: int, a) -> None:
             s.download("bench/scores", work)
 
 
-def merge_scores(run: Path, series: str) -> None:
+def needs_score(encode: dict, base: Path, rescore: str | None) -> bool:
+    """A stream is scored unless the series already has a valid score for it; `rescore`
+    (fnmatch on the family) scores those families again (the later record wins in report)."""
+    if rescore and fnmatch.fnmatchcase(encode["family"], rescore):
+        return True
+    return encode["id"] not in scored(base)
+
+
+def scored(base: Path) -> set[str]:
+    """The ids the series already has a valid score for."""
+    path = base / "scores.jsonl"
+    records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()] \
+        if path.exists() else []
+    return {r["id"] for r in records if "refused" not in r}
+
+
+def merge_scores(run: Path, series: str, tag: str, boxes: int) -> None:
+    """This scoring pass's records appended to the series' (a later record for an id wins)."""
     base = run / "series" / series
-    lines = [line for d in sorted(base.glob("score*")) if (d / "scores.jsonl").exists()
+    dirs = [base / f"score{tag}{i}" for i in range(boxes)]
+    lines = [line for d in dirs if (d / "scores.jsonl").exists()
              for line in (d / "scores.jsonl").read_text().splitlines() if line.strip()]
     with open(base / "scores.jsonl", "a") as out:
         out.write("\n".join(lines) + "\n")
@@ -247,15 +267,16 @@ def score(a) -> None:
     """One `score-box` subprocess per spot scoring box, then the scores merged."""
     procs = []
     for index in range(a.boxes):
-        log = a.run / "series" / a.series / f"score{index}.log"
+        log = a.run / "series" / a.series / f"score{a.tag}{index}.log"
         argv = [*SCOPE, sys.executable, __file__, "score-box", str(a.run), "--series", a.series,
+                "--tag", a.tag, *(["--rescore", a.rescore] if a.rescore else []),
                 "--index", str(index), "--type", a.type, "--region", a.region, "--boxes",
                 str(a.boxes), "--budget", str(a.budget), "--lifetime", str(a.lifetime),
                 "--root-gb", str(a.root_gb), "--score-workers", str(a.score_workers)]
         procs.append((index, log, subprocess.Popen(argv, stdout=open(log, "w"),
                                                    stderr=subprocess.STDOUT)))
     failures = [(i, log) for i, log, p in procs if p.wait()]
-    merge_scores(a.run, a.series)
+    merge_scores(a.run, a.series, a.tag, a.boxes)
     for index, log in failures:
         say(f"scoring box {index} failed: {log.read_text().strip().splitlines()[-1]}")
     if failures:
@@ -314,6 +335,8 @@ def main() -> None:
 def add_run_args(rn) -> None:
     rn.add_argument("run", type=Path)
     rn.add_argument("--index", type=int, default=0, help="(box) which shard")
+    rn.add_argument("--rescore", help="(score) score these families again (fnmatch)")
+    rn.add_argument("--tag", default="", help="(score) a name for this scoring pass's dirs")
     rn.add_argument("--series", required=True)
     rn.add_argument("--type", required=True)
     rn.add_argument("--region", required=True)

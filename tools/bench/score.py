@@ -72,8 +72,11 @@ def sha256(data: bytes) -> str:
 
 def decode_argv(template: list[str], stream: Path, raw: Path) -> list[str]:
     if template == ["ffmpeg"]:
-        return ["ffmpeg", "-v", "error", "-y", "-i", str(stream), "-f", "rawvideo",
-                "-pix_fmt", "yuv420p", str(raw)]
+        # passthrough: one output frame per coded frame, as every other decoder gives; by
+        # default ffmpeg repeats frames to fill timestamp gaps (a '+drop' row's dropped frames),
+        # which V10 then sees as other frames, and fill_dropped would place twice
+        return ["ffmpeg", "-v", "error", "-y", "-i", str(stream), "-fps_mode", "passthrough",
+                "-f", "rawvideo", "-pix_fmt", "yuv420p", str(raw)]
     argv = [a.replace("{BIN}", str(BIN)) for a in template]
     if argv[0].endswith(("aomdec", "vpxdec", "avmdec")):
         return [*argv, "--rawvideo", "-o", str(raw), str(stream)]
