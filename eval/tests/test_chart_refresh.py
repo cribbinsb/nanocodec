@@ -193,3 +193,13 @@ def test_a_replaced_builds_streams_go_with_its_points(tmp_path):
     refresh.args = argparse.Namespace(dry_run=False)
     refresh.delete_streams(runner, [SimpleNamespace(name="nanocodec-av1")], [])
     assert sorted(p.name for p in clip.iterdir()) == ["cbr600-new.ivf"]
+
+
+def test_a_point_timed_in_clip_split_sessions_is_one_record():
+    part = {"point": "p", "anchor": "x264-medium", "rate_mode": "cbr", "frames": 150}
+    joined = chart_refresh.combined_records([{**part, "clips": {"a@1": 1}},
+                                             {**part, "clips": {"b@1": 2}}])
+    assert [r["clips"] for r in joined] == [{"a@1": 1, "b@1": 2}]
+    with pytest.raises(SystemExit):
+        chart_refresh.combined_records([{**part, "clips": {"a@1": 1}},
+                                        {**part, "clips": {"a@1": 2}}])

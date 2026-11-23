@@ -1208,6 +1208,19 @@ def scp(sources: list[str], destination: str) -> None:
     subprocess.run(["scp", "-q", *sources, destination], check=True, stdin=subprocess.DEVNULL)
 
 
+def combined_records(records: list[dict]) -> list[dict]:
+    """One record a point: the records of a point timed in several sessions, each on its
+    own clips (aws_timing --inputs), joined. An entry timed twice is an error."""
+    by_point: dict[str, dict] = {}
+    for record in records:
+        joined = by_point.setdefault(record["point"], {**record, "clips": {}})
+        twice = joined["clips"].keys() & record["clips"].keys()
+        if twice:
+            raise SystemExit(f"{record['point']}: entries timed twice: {sorted(twice)[:3]}")
+        joined["clips"].update(record["clips"])
+    return list(by_point.values())
+
+
 def merge_timing(stored_path: Path, records: list[Path], rescale: bool, build: str) -> None:
     """Replace the timed points' entries in a stored timing file, each naming the `build`
     it was timed on (the site's captions say which builds a machine's speeds come from).
@@ -1217,7 +1230,7 @@ def merge_timing(stored_path: Path, records: list[Path], rescale: bool, build: s
     The raw median times and the same-session ratio to the second anchor are kept. A
     stored file of another rate mode or other clips is replaced by a new record.
     """
-    loaded = [json.loads(path.read_text()) for path in records]
+    loaded = combined_records([json.loads(path.read_text()) for path in records])
     settings = {k: loaded[0][k] for k in ("rate_mode", "frames")}
     settings["clips"] = {c: v["kbps"] for c, v in loaded[0]["clips"].items()}
     stored = json.loads(stored_path.read_text()) if stored_path.is_file() else {}
