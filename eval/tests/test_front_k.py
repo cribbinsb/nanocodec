@@ -78,9 +78,8 @@ def test_a_slope_from_another_timing_mode_than_the_screens_cbr_is_refused(tmp_pa
                                front_k.TIMING_MODE_KEY: "fixed-qp"}))
     with pytest.raises(front_k.NoSlope, match="fixed-qp timing"):
         front_k.load(old)
-    # the checked-in table came from fixed-QP timing: no screen may take its k
-    with pytest.raises(front_k.NoSlope):
-        checkrun.preset_k("hevc", "medium")
+    # the checked-in table (2026-11-23: the main chart, timed on its own CBR encodes) serves
+    assert front_k.load()[front_k.TIMING_MODE_KEY] == "cbr"
 
 
 def test_the_screen_charges_cpu_only_with_a_rung_or_k(cbr_table):
