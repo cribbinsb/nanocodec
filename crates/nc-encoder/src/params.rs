@@ -1593,6 +1593,8 @@ param_group! {
             "1 also applies the cadence at fixed QP; 0 keeps fixed-QP frames flat (the cadence then only shapes rate control)",
         fixed_qp_profile: 0.0, [0.0, 1.0],
             "1 applies the codec's fixed-QP profile (`CodecBackend::FIXED_QP_PARAMS`: its static frame-level pattern for coding without rate control) beneath the caller's settings; the CLI sets it for --qp without --bitrate, a preset may pin 0",
+        constant_qp: 0.0, [0.0, 1.0],
+            "fixed QP: 1 codes every picture and block at the configured quantizer, as libaom and libvpx are pinned for quantizer-point comparisons (min-q = max-q, AQ off) (`constant_qp.rs`: no cadence, layer ladder, key-frame offset or block offsets, whatever else is set); 0 keeps the codec's fixed-QP pattern",
         // 6 in every codec's Default (the VC-1K phone-call diagnosis,
         // docs/handoff/hevc.md "VC-1K phone video calls"). Fixed QP, matched
         // QP, pool adopt level, J: HEVC -0.8 [-1.4, -0.4] (draw

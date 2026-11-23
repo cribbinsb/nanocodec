@@ -49,7 +49,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import buildinfo, cloud, interval, levers, plotted, pool
+from . import buildinfo, cloud, interval, jreal, levers, plotted, pool
 from .cbr import CQP_SPAN_MARGIN, Bench, Family, clip_targets, curve_points, preset_anchor
 from .clips import Clip
 from .codecs import Codec
@@ -80,7 +80,10 @@ KEY_ARGS = ("--key-qp-offset", "0")
 #: `--key-share` runs: the reference encoders whose streams open with an information
 #: SEI (x264, x265), dropped from their one-frame streams (nceval.infosei).
 INFO_SEI_CODECS = (Codec.H264, Codec.HEVC)
-TERMS = ("full", "low", "psnr_yuv", "vmaf_v1", "ms_ssim", "xpsnr_yuv")
+TERMS = ("full", "low", "psnr_yuv", "vmaf_v1", "ms_ssim", "xpsnr_yuv", "psnr_y")
+#: PSNR-Y, reported beside J (never in it): the frame average of a point's per-frame
+#: luma PSNR (cached with every real-use point, each frame under the PSNR cap).
+LUMA, FRAME_LUMA = "psnr_y", "frame_psnr_y"
 
 
 def default_rotation() -> str:
@@ -245,11 +248,21 @@ def pair_rows(curves: dict, clips: list[Clip], anchor: str, test: str) -> dict[s
     for clip in clips:
         if (anchor, clip.name) not in curves or (test, clip.name) not in curves:
             continue
-        terms = clip_terms(curves[(anchor, clip.name)], curves[(test, clip.name)])
+        a, t = curves[(anchor, clip.name)], curves[(test, clip.name)]
+        terms = {**clip_terms(a, t), LUMA: luma_bd(a, t)}
         rows[clip.name] = {"class": clip.content_class, "quality": terms["full"],
                            "quality_low": terms["low"],
                            **{m: terms[m] for m in TERMS[2:]}}
     return rows
+
+
+def luma_bd(anchor: list[dict], test: list[dict]) -> float | None:
+    """BD-rate on PSNR-Y (LUMA), or None unless every point carries its frames."""
+    points = anchor + test
+    if not all(p.get(FRAME_LUMA) for p in points):
+        return None
+    luma = lambda curve: [{**p, LUMA: sum(p[FRAME_LUMA]) / len(p[FRAME_LUMA])} for p in curve]
+    return jreal.curve_bd(luma(anchor), luma(test), LUMA)
 
 
 def summary(rows: dict[str, dict]) -> dict:
@@ -447,26 +460,42 @@ def record_levers(args: argparse.Namespace, result: dict) -> None:
                       "nceval.fixedqp cost")
 
 
+def common_clips(pairs: dict[str, dict], clips: list[str]) -> tuple[list[str], dict]:
+    """The clips on which every pair has a BD-J (one clip set for the whole view, as the
+    CBR charts: nceval.chart.common_clips), and for each other clip the tests without one."""
+    def scored(value: dict, clip: str) -> bool:
+        row = value["per_clip"].get(clip)
+        return row is not None and interval.clip_j(row, None, 0.0) is not None
+    unscored = {clip: sorted(pair.partition(" vs ")[0] for pair, value in pairs.items()
+                             if not scored(value, clip)) for clip in clips}
+    return [c for c in clips if not unscored[c]], {c: t for c, t in unscored.items() if t}
+
+
 def site_record(args: argparse.Namespace) -> dict:
     """A results site Fixed QP view on a clip-set sample (nceval.site SAMPLE_QP_VIEWS) from `gap
     --clipset` results sharing one clip set and anchor: each family's BD-rates against
-    the anchor, its interval and clip count, and the clips."""
+    the anchor, its interval and clip count, and the clips. Every family is scored on
+    the same clips (common_clips); the clips left out for all are listed with the
+    tests that had no BD-J there."""
     from .chart import chart_clips
     results = [json.loads(Path(f).read_text()) for f in args.gap]
     clipset = results[0]["clipset"]
     if not clipset or any(r["clipset"] != clipset for r in results):
         raise SystemExit("the gap results must share one --clipset")
     sizes = {c.name: (c.width, c.height) for c in chart_clips(clipset)}
+    pairs = {pair: value for result in results for pair, value in result["pairs"].items()}
+    used, excluded = common_clips(pairs, [c["clip"] for c in results[0]["clips"]])
+    if not used:
+        raise SystemExit("no clip on which every family has a BD-J")
     families, anchors = {}, set()
-    for result in results:
-        for pair, value in result["pairs"].items():
-            test, _, anchor = pair.partition(" vs ")
-            anchors.add(anchor)
-            row = value["summary"]
-            families[test] = {"j": round(row["j"], 2), "lo": round(row["lo"], 2),
-                              "hi": round(row["hi"], 2), "n": row["n"],
-                              **{m: None if row.get(m) is None else round(row[m], 2)
-                                 for m in TERMS[2:]}}
+    for pair, value in pairs.items():
+        test, _, anchor = pair.partition(" vs ")
+        anchors.add(anchor)
+        row = summary({c: value["per_clip"][c] for c in used})
+        families[test] = {"j": round(row["j"], 2), "lo": round(row["lo"], 2),
+                          "hi": round(row["hi"], 2), "n": row["n"],
+                          **{m: None if row.get(m) is None else round(row[m], 2)
+                             for m in TERMS[2:]}}
     if len(anchors) != 1:
         raise SystemExit(f"one anchor expected, got {sorted(anchors)}")
     commits = {r["binary_commit"] for r in results} - {None}
@@ -474,7 +503,8 @@ def site_record(args: argparse.Namespace) -> dict:
               "frames": results[0]["frames"], "points": CURVE_POINTS,
               "build_commit": args.build or ",".join(sorted(commits)),
               "clips": [{**c, "width": sizes[c["clip"]][0], "height": sizes[c["clip"]][1]}
-                        for c in results[0]["clips"]],
+                        for c in results[0]["clips"] if c["clip"] in used],
+              "excluded": [{"clip": c, "unscored": tests} for c, tests in excluded.items()],
               "families": families}
     if args.keep_references:
         keep_references(record, json.loads(Path(args.keep_references).read_text()))

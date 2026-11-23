@@ -397,6 +397,7 @@ impl<B: CodecBackend> Encoder<B> {
     #[allow(clippy::too_many_lines)]
     pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
         config.params = config.params.layered_over(&backend_defaults::<B>(&config));
+        crate::constant_qp::apply(&mut config);
         config.temporal_layers = configured_temporal_layers(&config);
         validate_stream(&config)?;
         let (effort_overlay, light_overlay) = validated_params::<B>(&config.params)?;

@@ -235,9 +235,16 @@ OPENH264_FAMILY = "openh264-baseline"
 VERSIONS_FILE = REPO / "tools/anchors/versions.env"
 LENS_TOOL_VERSIONS = {"HM": "19.0", "VVenC": "1.14.0"}
 #: The fixed-QP lens (written by its run into the site's data, nceval.ctc): the
-#: overview's Fixed QP chart plots one of its columns, against x264 medium at fixed QP.
+#: overview's Fixed QP chart plots one of its columns, against its zero line at fixed QP
+#: (x264 medium --tune zerolatency,psnr once re-based, nceval.ctc.lensrows).
 LENS_DATA = "fixed-qp-lens.json"
 LENS_COLUMN = "profile"
+#: The Fixed QP views' metrics, the first the default (results audit 2026-11-23,
+#: finding 5): BD-PSNR-YUV, 6:1:1 as nceval.metrics computes it (the JVET weighting),
+#: then J beside it and luma PSNR alone; the lens adds the AOM CTC's Weighted
+#: (0.92 Y + 0.04 Cb + 0.04 Cr of the per-plane BD-rates).
+QP_METRICS = ("psnr", "j", "psnr_y", "vmaf", "ms_ssim")
+LENS_METRICS = (*QP_METRICS[:3], "weighted", *QP_METRICS[3:])
 #: The Fixed QP chart's speed: every lens encoder timed on the lens's own encodes
 #: (tools/dev/fixedqp_timing.py), per machine; a machine without a record has no speed.
 LENS_TIMING_FILES = {"jetson": "fixed-qp-timing-jetson.json", "x86": "fixed-qp-timing-x86.json",
@@ -267,7 +274,8 @@ SAMPLE_QP_VIEWS = (
 )
 #: Lens test names that are chart families under another name (the chart's timing
 #: is theirs); the rest are timed only by the lens run.
-LENS_FAMILIES = {"aom-rt-s10": "libaom-av1-cpu10", "aom-rt-s8": "libaom-av1-cpu8",
+LENS_FAMILIES = {"x264-medium+psnr": TUNED_ZERO,
+                 "aom-rt-s10": "libaom-av1-cpu10", "aom-rt-s8": "libaom-av1-cpu8",
                  "vpx-vp9-rt-s7": "libvpx-vp9-cpu7", "vpx-vp9-rt-s9": "libvpx-vp9-cpu9",
                  "vpx-vp9-good-s2": "libvpx-vp9-cpu2~good", "vvenc-faster-ld": "vvenc-ld-faster"}
 #: Lens-only reference encoders the harness has no family for.
@@ -669,14 +677,17 @@ def fixed_qp_view() -> dict | None:
             continue  # a reference encoder's rows are the same in every column
         values[family] = {
             "weighted": row["weighted"], "j": row["j"], "psnr": row["psnr_yuv"],
-            "vmaf": row["vmaf"], "ms_ssim": row["ms_ssim"], "xpsnr": row.get("xpsnr"),
+            "psnr_y": row.get("psnr_y"), "vmaf": row["vmaf"], "ms_ssim": row["ms_ssim"],
+            "xpsnr": row.get("xpsnr"),
             "xpsnr_clips": row.get("xpsnr_clips"), "iqr": None,
             "clips_scored": row["n"], "clips": None, "flagged": False, "chained": 0,
             "rate_invalid_points": 0,
             # never the lens run's own fps: not a timing (other runs, shared load)
             "fps": {platform: (timing[platform]["points"].get(row["test"]) or {}).get("fps")
                     if platform in timing else None for platform in PLATFORMS}}
-    return {"id": "qp", "clipset": "ctc", "zero": lens["rows"][0]["anchor"], "rate_mode": "qp",
+    anchor = lens["rows"][0]["anchor"]
+    return {"id": "qp", "clipset": "ctc", "zero": LENS_FAMILIES.get(anchor, anchor),
+            "rate_mode": "qp",
             "clips": max(v["clips_scored"] for v in values.values()),
             "build_commit": lens["build_commit"], "condition": lens["condition"],
             "column": LENS_COLUMN,
@@ -686,13 +697,15 @@ def fixed_qp_view() -> dict | None:
             "size_range": size_range([(q.width, q.height) for q in AOM_LD.sequences]),
             "lens_names": {row["test"]: LENS_FAMILIES.get(row["test"], row["test"])
                            for row in lens["rows"]},
-            "metrics": with_xpsnr(["weighted", "j", "psnr", "vmaf", "ms_ssim"], values),
+            "metrics": with_xpsnr(list(LENS_METRICS), values),
             "values": values}
 
 
 def sample_qp_view(qp: SampleQpView) -> dict | None:
-    """A Fixed QP chart on a clip-set sample: every encoder at fixed QP against x264
-    medium (qp.data), at its speed on the same encodes (qp.timing)."""
+    """A Fixed QP chart on a clip-set sample: every encoder at fixed QP against the run's
+    anchor (qp.data), at its speed on the same encodes (qp.timing). A point scored on
+    fewer clips than the view's is flagged: nceval.fixedqp site scores every point on
+    one clip set, so only a record made before that rule has such points."""
     path = RESULTS / qp.data
     if not path.is_file():
         return None
@@ -701,15 +714,17 @@ def sample_qp_view(qp: SampleQpView) -> dict | None:
     values = {}
     for family, row in run["families"].items():
         values[family] = {
-            "weighted": None, "j": row["j"], "psnr": row["psnr_yuv"], "vmaf": row["vmaf_v1"],
+            "weighted": None, "j": row["j"], "psnr": row["psnr_yuv"],
+            "psnr_y": row.get("psnr_y"), "vmaf": row["vmaf_v1"],
             "ms_ssim": row["ms_ssim"], "xpsnr": row.get("xpsnr_yuv"),
             "iqr": [row["lo"], row["hi"]] if row["n"] > 1 else None,
-            "clips_scored": row["n"], "clips": len(run["clips"]), "flagged": False,
+            "clips_scored": row["n"], "clips": len(run["clips"]),
+            "flagged": row["n"] < len(run["clips"]),
             "chained": 0, "rate_invalid_points": 0,
             "fps": {platform: (timing[platform]["points"].get(family) or {}).get("fps")
                     if platform in timing else None for platform in PLATFORMS}}
     xpsnr_measured = any(v["xpsnr"] is not None for v in values.values())
-    values[run["anchor"]] = {**{k: 0.0 for k in ("j", "psnr", "vmaf", "ms_ssim")},
+    values[run["anchor"]] = {**{k: 0.0 for k in QP_METRICS},
                              "xpsnr": 0.0 if xpsnr_measured else None,
                              "weighted": None, "iqr": None, "clips_scored": len(run["clips"]),
                              "clips": len(run["clips"]), "flagged": False, "chained": 0,
@@ -724,7 +739,7 @@ def sample_qp_view(qp: SampleQpView) -> dict | None:
                        *(f"docs/results/{qp.timing[p]}" for p in timing)],
             "speed": speed_notes(timing),
             "size_range": size_range([(c["width"], c["height"]) for c in run["clips"]]),
-            "lens_names": {}, "metrics": with_xpsnr(["j", "psnr", "vmaf", "ms_ssim"], values),
+            "lens_names": {}, "metrics": with_xpsnr(list(QP_METRICS), values),
             "values": values}
 
 

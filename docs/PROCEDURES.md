@@ -663,6 +663,36 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
    local` on the x86 PGO build on the build box, seven slots side by side,
    compared here and written into `web/results/data/fixed-qp-lens.json` and
    its CSV (`nceval.ctc lens-rows`; the references' rows stay).
+
+   **The Fixed QP views' method** (`qp`, `qp-fresh`, `qp-vc1k`; results audit
+   2026-11-23, finding 5):
+   - *Zero line:* x264 medium `--tune zerolatency,psnr` at fixed QP on all three
+     (the CBR charts' tuned zero). Lens: its curve is `nceval.ctc local --encoder
+     x264-medium --x264 psnr-qp` (curve `x264-medium+psnr`), every row is re-based
+     on it by `nceval.ctc compare --anchor x264-medium+psnr --stored-tests <every
+     reference> --json C` then `lens-rows --anchor x264-medium+psnr --compare C
+     [--build B]` (refuses if any row lacks a comparison; the anchor gains a zero
+     row); its speed is `fixedqp_timing.py plan --encoders x264-medium+psnr,...`.
+     Sample views: `nceval.fixedqp gap --clipset ... --pairs x264-medium~psnr:<each>`.
+   - *Metric:* each view opens on BD-PSNR-YUV, 6:1:1 of the frame-averaged
+     planes (`nceval.metrics.weighted_yuv`), with J beside it and BD-PSNR-Y
+     (lens: the JVET form's frame-averaged `Y-fa`; samples: the mean of the
+     cached per-frame luma PSNR). The lens also shows the AOM CTC's Weighted
+     (0.92 Y + 0.04 U + 0.04 V of the per-plane BD-rates), which is not 6:1:1.
+   - *Constant QP:* the lens column `constant` is ours with `--param
+     rate.constant_qp=1` (crates/nc-encoder/src/constant_qp.rs: no QP cadence,
+     layer ladder, key-frame offset or block offsets), coded for every preset
+     at each release (`lensrows.RELEASE_COLUMNS`). It is the flat row: libaom
+     and libvpx are pinned the same way (`--min-q = --max-q`, AQ off); x264 and
+     x265 at `--qp` keep their default `--ipratio`, SVT-AV1 at `--rc 0` its
+     own key offset. The chart plots the `profile` column; the Fixed QP page
+     shows all four.
+   - *One clip set per view:* `nceval.fixedqp site` scores every family on the
+     clips where every pair it is given has a BD-J (`common_clips`, the CBR
+     charts' rule) and lists the others under `excluded`; so give it every
+     family's gap run, references included (`--keep-references` refuses an
+     older record on other clips). A point of an older record scored on fewer
+     clips than its view is flagged (hollow, off the front).
 4. **crates.** The release tree's `tools/release/publish_crates.sh`: its
    dry run on the build box unless `--yes-publish`, which publishes from this
    PC's `cargo login`. crates.io carries source, so PGO never reaches crate

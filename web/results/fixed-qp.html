@@ -29,7 +29,7 @@
   <h1>Fixed QP: the standards lens</h1>
   <p class="lede">The charts elsewhere measure real-time CBR, where each encoder's rate control is part of the
     result. Here every encoder codes at fixed quantizers on 12 sequences of the AOM common test conditions in low
-    delay, against x264 medium. Rate control is taken out, but each encoder's own searches and decisions are
+    delay, against x264 medium --tune psnr. Rate control is taken out, but each encoder's own searches and decisions are
     not: this compares encoders, not the coding tools of their formats.</p>
   <div class="controls mode-switch"></div>
   <div id="fixed-qp">
@@ -38,6 +38,12 @@
     <div class="lens-table"></div>
     <h2>Columns</h2>
     <ul class="prose">
+      <li><strong>Constant QP:</strong> ours with every picture and block at the given quantizer
+        (<code>rate.constant_qp</code>: no QP cadence, layer ladder, key-frame offset or block offsets), as libaom
+        and libvpx are pinned here (<code>--min-q</code> = <code>--max-q</code>, AQ off). x264 and x265 at
+        <code>--qp</code> keep their default finer key frame (<code>--ipratio 1.4</code>), and SVT-AV1 at
+        <code>--rc 0</code> its own. This is the flat row; Strict, Profile and CBR settings vary the quantizer by
+        frame role.</li>
       <li><strong>Strict:</strong> ours on the fully static pattern of the test conditions: a fixed-strength QP
         cadence, no adaptive layers and a fixed rule for the second reference.</li>
       <li><strong>Profile:</strong> ours with its fixed-QP profile (<code>rate.fixed_qp_profile</code>): the

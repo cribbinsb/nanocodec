@@ -139,10 +139,13 @@ def log(line: str) -> None:
 # --- plan -----------------------------------------------------------------------------------
 
 def chart_encoders() -> list[str]:
-    """The lens tests the Fixed QP chart shows (its site data), and our ladder's rungs."""
+    """The lens tests the Fixed QP chart shows (its site data, the tuned zero line
+    included), and our ladder's rungs."""
     from nceval.ctc.conditions import AOM_LD
+    from nceval.ctc.local import X264_TUNED_QP
     shown = {row["test"] for row in json.loads(SITE_LENS.read_text())["rows"]}
-    return [e.name for e in AOM_LD.encoders if e.name in shown or e.own]
+    return ([e.name for e in AOM_LD.encoders if e.name in shown or e.own]
+            + [name for name in X264_TUNED_QP if name in shown])
 
 
 def lens_pixel_rates() -> dict[str, float]:
@@ -157,10 +160,13 @@ def lens_pixel_rates() -> dict[str, float]:
 
 
 def estimate_rate(encoder: str, rates: dict[str, float]) -> float:
-    """A lens test's pixel rate; a rung the lens has not run yet takes its Fast rung's."""
+    """A lens test's pixel rate; a rung the lens has not run yet takes its Fast rung's,
+    a tuned variant (x264-medium+psnr) its encoder's."""
     if encoder in rates:
         return rates[encoder]
-    base = encoder.partition("@")[0]
+    base = encoder.partition("@")[0].partition("+")[0]
+    if base in rates:
+        return rates[base]
     return rates.get(f"{base}@fast") or rates[base]
 
 
@@ -194,14 +200,23 @@ def plan_jobs(encoders: list[str], sequences: list[str] | None,
     from nceval.config import load_paths
     from nceval.ctc import plan as planner
     from nceval.ctc.conditions import CONDITIONS
+    from nceval.ctc.local import X264, X264_TUNED_QP, x264_variant
     condition = CONDITIONS[CONDITION]
+    # a tuned x264 curve (the zero line) is x264's lens jobs in that tune
+    tuned = [X264_TUNED_QP[e] for e in encoders if e in X264_TUNED_QP]
+    coded = set(encoders) | ({X264} if tuned else set())
     condition = replace(
-        condition, encoders=tuple(e for e in condition.encoders if e.name in encoders),
+        condition, encoders=tuple(e for e in condition.encoders if e.name in coded),
         sequences=tuple(s for s in condition.sequences if not sequences or s.name in sequences))
     rates = lens_pixel_rates()
     source_dir = Path("/SOURCES")
     jobs = []
-    for job in planner.jobs_for(condition, load_paths(), source_dir):
+    lens_jobs = planner.jobs_for(condition, load_paths(), source_dir)
+    lens_jobs += [variant for job in lens_jobs if job["encoder"] == X264
+                  for mode in tuned for variant in x264_variant(job, mode)]
+    for job in lens_jobs:
+        if job["encoder"] not in encoders:
+            continue
         if job["kind"] != "qp" or (points and job["point"] not in points):
             continue
         if job["encoder"] in thin and job["point"] not in thin[job["encoder"]]:
