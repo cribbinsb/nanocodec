@@ -64,15 +64,16 @@ measured on.</p>
     </div>
     <div class="wasm-encode-table"></div>
     <h2 id="decoders">Decoders against the established ones</h2>
-    <p class="prose">Our decoders' time per frame, natively on one x86 core, against FFmpeg's decoders (H.264,
-      HEVC), libvpx (VP9) and VVdeC (VVC), each with FFmpeg's decoder beside it, dav1d through libavcodec (AV1)
-      and AVM (AV2, a research reference decoder not built for speed). Every reference is timed in process with
+    <p class="prose">Our decoders' time per frame, natively on one x86 core (AWS c8a.large, AMD EPYC 9R45) and on
+      one Jetson Orin Nano core (Cortex-A78AE at a fixed clock), against FFmpeg's decoders (H.264, HEVC),
+      libvpx (VP9) and VVdeC (VVC), each with FFmpeg's decoder beside it, dav1d through libavcodec (AV1), and
+      AVM (AV2, a research reference decoder not built for speed) with dav2d (<span class="version">237229e</span>,
+      with its assembly) beside it; on x86 dav2d decodes both of our AV2 streams in less time than ours. Every reference is timed in process with
       the decode alone: packets already in memory, decoder open, probing and output excluded (our side includes
       building the decoder and scanning the container framing in memory). In the browser, against ffmpeg.wasm
       <span class="version">0.12.10</span> (FFmpeg <span class="version">5.1.4</span> built with <code>--disable-asm</code>: compiler-generated SIMD128 only; it has no
       AV1, VVC or AV2 decoder), timing the decode calls alone on both sides. Every decoder runs with one thread,
-      though the references are normally run multi-threaded and are faster that way. dav2d is not covered;
-      machines without an in-process run are shown as not measured. Streams: ours, and third-party ones (x264,
+      though the references are normally run multi-threaded and are faster that way. Streams: ours, and third-party ones (x264,
       openh264, x265 with B-frames, IP cameras, SVT-AV1, libaom, vpxenc). Below 1 means ours took less time.
       The caption under the chart says which machine, build and rounds.</p>
     <div class="controls decoder-controls"></div>

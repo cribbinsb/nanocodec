@@ -504,7 +504,7 @@ on `variance-integration`.
 | 7 | Metrics disclosure | 400b8fbd1 (README "Scoring", FAQ: VMAF protocol, our PSNR, the stale standard-decoder sentence), 4d2034845 (method page) | 16de42521 (PSNR-Y and MS-SSIM columns), 89b58631d (metric validation: VMAFx against CPU libvmaf, encoder PSNR against libvmaf); text cb56fc120 (which points are scored on a decoder's output); unpinned FFmpeg for source decode: follow-up of `audit-metrics` |
 | 8 | Held-out wording | 400b8fbd1 (README and FAQ: same public datasets; re-measured at seven or more builds) | 3a2194039, e84855b2c, 7faf4d7ce (sealed set `heldout_2026-11-23`, fresh by source collection, 100 clips, runtime seal and CI check; now the main chart set for the re-measure); choosing the buffer default on pool clips: open |
 | 9 | Rate-invalid rule | 400b8fbd1 (FAQ states the loan deduction) | 16de42521 (one rule for every encoder, nothing deducted: over one buffer, over target; on re-render) |
-| 10 | Decoder yardsticks | a6c485c90 (README, FAQ, speed and yardsticks pages; ffmpeg.wasm named exactly) | 1da4349e2, e67bb7a8e, a6c4aecca (decode alone on both sides: native in process against FFmpeg n8.0.1 and dav1d on c8a.large; browser rows from ffmpeg.wasm's per-call decode times). 21abcbef6, a4a0a95b0 (site native table from the in-process record, whole-process figures removed; browser encode re-measured with start-up excluded on both sides and the same peak; `avbench` in every anchor set, Jetson included); page text in this row's next commit. a7f6abbf1 (libvpx, VVdeC and AVM in process; browser encode's borrowed quality axis dropped: speed at one rate only). Open: the Jetson in-process run (waiting for the board's timing lock); dav2d not covered |
+| 10 | Decoder yardsticks | a6c485c90 (README, FAQ, speed and yardsticks pages; ffmpeg.wasm named exactly) | 1da4349e2, e67bb7a8e, a6c4aecca (decode alone on both sides: native in process against FFmpeg n8.0.1 and dav1d on c8a.large; browser rows from ffmpeg.wasm's per-call decode times). 21abcbef6, a4a0a95b0 (site native table from the in-process record, whole-process figures removed; browser encode re-measured with start-up excluded on both sides and the same peak; `avbench` in every anchor set, Jetson included); page text in this row's next commit. a7f6abbf1 (libvpx, VVdeC and AVM in process; browser encode's borrowed quality axis dropped: speed at one rate only). 50894a361 (the Jetson in process, one Cortex-A78AE core at a fixed clock), a7639e270 (AV2: AVM on the Jetson, dav2d with its assembly on both machines) |
 | 11 | Buffer statement | 400b8fbd1 (caption "looser than the references'" replaced by the measured share over one buffer) | 16de42521 (`buffer_note.facts_table`, intervals; filled when buffer use is re-run on the re-measured charts) |
 | 12 | Build asymmetry | 400b8fbd1 (README), 4d2034845 (method page) | `audit-method` with `audit-builds` (reference flags, plain-build fps) |
 | 13 | Conformance | 9423a197a (README and FAQ counts from the record, denominators, reference decoders, browser results) | 55092b606 (every native and browser suite at 98069a8b3, `docs/results/conformance-2026-11-23/summary.json`); browser VVC 221/221 after the runner fix d010259d0; AV2's 30 foreign streams 30/30 and VP9 305/305 after 71f6d92b2 |
@@ -537,12 +537,14 @@ median of 15 passes, 2026-11-23 (`docs/results/decoder-speed-2026-11-23/`). Buil
 | VVC, VVdeC | 0.57 | 0.58 | 0.51–0.58 | 0.52–0.58 |
 | VVC, FFmpeg | not measured | 0.45–0.46 | not measured | 0.35 |
 | AV1, dav1d | 1.15–1.56 | 1.17–1.43 | 0.96–1.26 | 0.98–1.19 |
-| AV2, avmdec / AVM | 0.43–0.47 | 0.43–0.47 | 0.28–0.29 | pending (AVM on the Jetson) |
+| AV2, avmdec / AVM | 0.43–0.47 | 0.43–0.46 | 0.28–0.29 | 0.28–0.30 |
+| AV2, dav2d | not measured | 1.43–1.45 | not measured | 0.72–0.92 |
 
 - **Damage:** the H.264 claim reverses. Ours was published as level with or faster than FFmpeg (x86) and
   17–24 % faster (Jetson); decode alone, FFmpeg's H.264 needs less time than ours on all four x86 streams and
   is level on the Jetson. HEVC and VP9 against FFmpeg move 5–19 points towards FFmpeg, and on the Jetson VP9
-  goes from faster than FFmpeg to slower. VVC, AV1 and the libvpx comparison barely move.
+  goes from faster than FFmpeg to slower. VVC, AV1 and the libvpx comparison barely move. AV2 was published only against AVM, a research decoder
+  not built for speed; against dav2d (new) ours takes 1.43–1.45x its time on x86 and 0.72–0.92x on the Jetson.
 
 ### Browser decode and encode (finding 10)
 
