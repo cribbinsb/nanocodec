@@ -210,7 +210,7 @@ fair = "as x264"
 remaining = "verified in x265 source at the pinned commit (source/encoder/encoder.cpp lines 4049-4056; ratecontrol.cpp 345-350) and measured (key QP 29 at --qp 32)"
 
 [[encoder]]
-family = "openh264-baseline[~cabac|~aq][+drop]"
+family = "openh264-baseline[~cabac|~aq]"
 tool = "openh264-harness (tools/openh264-harness, SHA-256 in the manifest; the harness source is published)"
 version = "openh264 v2.7.0 (OPENH264_COMMIT 1bca6231, tools/anchors/versions.env); harness commit 745b0166 (tools/openh264-harness), SHA-256 recorded in the manifest"
 build = "x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): libopenh264.a -O3 with gcc -flto=auto (archived with gcc-ar; the harness, -O2, links with -flto) and gcc's generic -fprofile-generate / -fprofile-use -fprofile-partial-training (its Makefile offers neither), trained through the harness, trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Plain vs PGO not yet measured"
@@ -231,9 +231,9 @@ remaining = "its buffer cannot be set to the shared bucket: stated; measured com
 [[encoder.why]]
 flags = "--frame-skip {SKIP}"
 controls = "openh264's frame skipping"
-value = "0 on the main rows; 1 on the labelled '+drop' row (review 3 C1)"
-fair = "the main rows match every encoder; the '+drop' row is openh264's rate control as designed, skipped frames shown as the previous picture and counted"
-remaining = "none"
+value = "0. No '+drop' row yet: the harness (tools/openh264-harness) exits when openh264 skips a frame ('every frame must be coded'), and its Annex B output carries no timestamps to place a skipped frame (task T16)"
+fair = "the main rows match every encoder"
+remaining = "openh264's rate control is designed with skipping on, and its '+drop' row is missing until T16: stated beside openh264 wherever it is named"
 
 [[encoder]]
 family = "svtav1-m{PRESET}"

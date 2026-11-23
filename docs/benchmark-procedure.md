@@ -95,8 +95,9 @@ outside the project. A result made any other way is not published.
   - Kvazaar ultrafast/superfast/veryfast;
   - VVenC low-delay faster/fast, **in Fixed QP only**: its one-pass rate control needs a
     look-ahead (coordinator, 2026-11-23).
-  - **Extra labelled rows, CBR:** libvpx, libaom and openh264 with their own frame dropping
-    on (review 3 C1). Dropped frames are shown as the previous picture, and they are counted
+  - **Extra labelled rows, CBR:** libvpx and libaom with their own frame dropping on (review 3
+    C1); openh264's row waits for T16 (its harness refuses a skipped frame, and Annex B carries
+    no timestamps). Dropped frames are shown as the previous picture, and they are counted
     and scored. **Wherever libvpx, libaom or openh264 is named in a headline, chart or table,
     its `+drop` row is shown beside its main row with equal prominence** (same size, same
     table, adjacent).
@@ -941,7 +942,7 @@ Phase now: **interim**; values per phase:
 | `--asm avx512` | x265's AVX-512 kernels (off by default even on AVX-512 CPUs) | on: the timing CPU has AVX-512 and ours uses it | every encoder runs its best tier (review M2); measured speed effect: response M2 | the AVX-512 kernels can code different bytes; the run's own stream is the one scored (single-run rule) |
 | `--qp {QP}` | CQP: fixed base QP, key about 3 QP finer (ipratio); AQ, hevc-aq, AQ-motion and CU-tree switched off by x265 itself in CQP | x265's own CQP mode | as x264 | verified in x265 source at the pinned commit (source/encoder/encoder.cpp lines 4049-4056; ratecontrol.cpp 345-350) and measured (key QP 29 at --qp 32) |
 
-### openh264-baseline[~cabac|~aq][+drop] (openh264-harness (tools/openh264-harness, SHA-256 in the manifest; the harness source is published))
+### openh264-baseline[~cabac|~aq] (openh264-harness (tools/openh264-harness, SHA-256 in the manifest; the harness source is published))
 
 - Version: openh264 v2.7.0 (OPENH264_COMMIT 1bca6231, tools/anchors/versions.env); harness commit 745b0166 (tools/openh264-harness), SHA-256 recorded in the manifest
 - Build: x86_64: anchors/x86_64-opt-bp3 (built 2026-11-23 by tools/anchors/build_anchors.sh --opt on the build box, gcc 15.2; SHA-256s in its SHA256SUMS, flags in its build-flags.json): libopenh264.a -O3 with gcc -flto=auto (archived with gcc-ar; the harness, -O2, links with -flto) and gcc's generic -fprofile-generate / -fprofile-use -fprofile-partial-training (its Makefile offers neither), trained through the harness, trained on the PGO training set eval/clipset/pgo_training_2026-11-23.json (NASA/NOAA, disjoint from every dataset, nceval.content_id) with this record's own commands, every family but the +drop rows, CBR 600 kbps and Fixed QP at the middle of the tool's CTC table (tools/anchors/pgo_train.py). Plain vs PGO not yet measured
@@ -950,7 +951,7 @@ Phase now: **interim**; values per phase:
 |---|---|---|---|---|
 | `--usage camera-realtime --complexity medium|high --cabac 0|1` | openh264's real-time camera mode; CAVLC (baseline) or CABAC (~cabac twin) | openh264's own usage type for live camera; both entropy coders charted | the CABAC twin is about 17 % better (audit finding 3) and is the H.264-to-H.264 comparison | none |
 | `--bitrate {KBPS}` | openh264's rate control | the shared rate | openh264 exposes no buffer size, initial level or peak: it is judged by the same replay | its buffer cannot be set to the shared bucket: stated; measured compliance: response B3 |
-| `--frame-skip {SKIP}` | openh264's frame skipping | 0 on the main rows; 1 on the labelled '+drop' row (review 3 C1) | the main rows match every encoder; the '+drop' row is openh264's rate control as designed, skipped frames shown as the previous picture and counted | none |
+| `--frame-skip {SKIP}` | openh264's frame skipping | 0. No '+drop' row yet: the harness (tools/openh264-harness) exits when openh264 skips a frame ('every frame must be coded'), and its Annex B output carries no timestamps to place a skipped frame (task T16) | the main rows match every encoder | openh264's rate control is designed with skipping on, and its '+drop' row is missing until T16: stated beside openh264 wherever it is named |
 
 ### svtav1-m{PRESET} (SvtAv1EncApp)
 
@@ -1037,6 +1038,7 @@ Phase now: **interim**; values per phase:
 | T13 | **VVenC is charted in Fixed QP only** (coordinator, 2026-11-23) unless its RC look-ahead latency is measured as negligible | measurement | latency measured |
 | T14 | **libaom CLI against example speed:** closed for CBR (libaom runs its example program, BP-3.1); the CLI's 9-14 % gap is not attributed (reference-limiting flags do not close it) and is stated on libaom's Fixed QP rows | - | done |
 | T15 | **c6a harness on the encoder's SMT sibling: done.** +7.6 % (4-12 % by encoder) on c6a.large: c6a.xlarge with the sibling idle, enforced by `box.py` | - | done |
+| T16 | **openh264 `+drop` row:** the harness to write skipped frames' timestamps (or a frame map) instead of exiting, and score.py to place them | eval | the row is charted |
 
 ## Appendix A. Every angle, decided
 

@@ -737,6 +737,13 @@ reader = "nothing: the 2026-11-23 decoder re-measure's working copies (build and
 regen = "the binary and module rebuild from commit 1da4349e (release, tools/web/build.sh); libavcodec-bench is in anchors/*/bin (build_anchors.sh avbench)"
 
 [[keep]]
+path = "bench"
+class = "durable"
+reader = "tools/bench/report.py: each BP-3 run's frozen stage, jobs, manifest, the series' encode and score records and the streams the procedure keeps (docs/benchmark-procedure.md section 13)"
+regen = "re-run the frozen run (tools/bench/fleet.py stage/run/score) on rented boxes: about $100+ for the full plan"
+release = true
+
+[[keep]]
 path = "bench-method-records"
 class = "durable"
 reader = "docs/analysis/benchmark-method-2026-11-23.md and benchmark-procedure-response-2026-11-23.md cite these raw records (per-encode timings, start-up fits, I/O, concatenation, ISA probe, review-response streams' sizes and scores) and the scratch tools that made them"
