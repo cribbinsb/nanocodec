@@ -1399,7 +1399,19 @@ impl CodecBackend for Av1Backend {
         // [-1.37, -0.79], no guard; Zen 5 cycles +0.39% [-0.05, +0.83]. The
         // other rungs pin it off (not screened); Slower had it already.
         ("quant.trellis_key", 1.0),
-        ("quant.trellis_lambda_scale", 0.6),
+        // The trellis trades bits at 0.8 of the mode-decision lambda (was
+        // 0.6): every top trial of the joint medium study ar-av1-medium
+        // (2026-11-23) moved it to 0.74-0.89. nceval.train against bd7aa2af4
+        // (draw 2026-11-23, k 0.1277): L3 J -0.66% [-1.13, -0.17], final
+        // check (600 f, both key shares) -0.99% [-1.21, -0.78], no guard;
+        // cycles 1/150, 1/300: Zen 5 +2.30 / +2.98%, Graviton 3/4 +1.34..1.41
+        // / +2.28..2.30%. 1.0 gained less (quick probe -0.30% against -0.99%).
+        // A codec value, not the engine's 1.0: each codec's trellis prices
+        // levels with its own coefficient-rate model (`coeff_trellis.rs`
+        // here), and the value is measured per codec: HEVC, VVC and AV2
+        // medium did not gain at 0.8 or 1.2 (quick, 2026-11-23). The
+        // presets not yet screened at 0.8 pin 0.6.
+        ("quant.trellis_lambda_scale", 0.8),
         ("av1.keyframe_directional", 1.0),
         ("av1.keyframe_angle_deltas", 1.0),
         ("av1.keyframe_filter_intra", 1.0),
