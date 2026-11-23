@@ -50,6 +50,7 @@ mod decision;
 mod depth_context;
 mod effort_class;
 mod encoder;
+mod encoder_info;
 mod feedback;
 mod filter_effort;
 mod filter_outcome;
@@ -156,6 +157,7 @@ pub use encoder::{
     EncodedFrame, Encoder, FrameMetadata, LayerFrameMetadata, SpatialReferenceStats,
     validate_params,
 };
+pub use encoder_info::{ENCODER_INFO_UUID, ENCODER_NAME};
 pub use feedback::ReferencedFrames;
 pub use filter_effort::{CdefEffort, FilterEffort, UsageGate, merge_skips};
 pub use filter_outcome::{
@@ -184,7 +186,8 @@ pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
     AnalysisParams, ChromaParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
     ParamOverrides, ParamSpec, PersistParams, PlannerParams, QuantParams, RateParams, RefParams,
-    RefreshParams, SceneParams, SpatialParams, StillParams, StructureParams, engine_specs,
+    RefreshParams, SceneParams, SpatialParams, StillParams, StreamParams, StructureParams,
+    engine_specs,
 };
 pub use partition::Block;
 pub use planned_dead_zone::{apply_planned_dead_zone, planned_min_level};

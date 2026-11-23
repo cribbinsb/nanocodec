@@ -50,6 +50,8 @@ pub enum ObuType {
     SequenceHeader = 1,
     /// `OBU_TEMPORAL_DELIMITER`.
     TemporalDelimiter = 2,
+    /// `OBU_METADATA`.
+    Metadata = 5,
     /// `OBU_FRAME`: frame header plus tile group.
     Frame = 6,
 }
@@ -92,6 +94,29 @@ pub fn write_obu_layer(
 /// `obu_extension_header()` carrying `temporal_id` (spatial id 0) if given.
 pub fn write_obu(out: &mut Vec<u8>, obu_type: ObuType, temporal_id: Option<u8>, payload: &[u8]) {
     write_obu_layer(out, obu_type, temporal_id.map(|t| (t, 0)), payload);
+}
+
+/// The `metadata_type` of the encoder information message: the first of
+/// the "unregistered user private" values 6..=31 (AV1 §6.7.1, Table in
+/// `metadata_type` semantics). AV1 has no `user_data_unregistered`, and
+/// ITU-T T.35 (type 4) needs a registered country and provider code; the
+/// payload's leading UUID tells nanocodec's message from other private
+/// uses of the value. libaom and dav1d skip private types (libaom checks
+/// the trailing bits).
+const METADATA_TYPE_UNREGISTERED_USER_PRIVATE: u64 = 6;
+
+/// `trailing_bits()` after a byte-aligned OBU payload (AV1 §5.3.4).
+const TRAILING_ONE_BYTE: u8 = 0x80;
+
+/// The payload of a `metadata_obu()` (AV1 §5.8.1) carrying the encoder
+/// information `payload` (UUID then text) under the private metadata type,
+/// with its trailing bits.
+#[must_use]
+pub fn encoder_info_metadata(payload: &[u8]) -> Vec<u8> {
+    let mut obu = leb128(METADATA_TYPE_UNREGISTERED_USER_PRIVATE);
+    obu.extend_from_slice(payload);
+    obu.push(TRAILING_ONE_BYTE);
+    obu
 }
 
 /// `seq_level_idx` 31: no level constraints signalled (AV1 Annex A.3).

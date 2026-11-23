@@ -30,6 +30,7 @@ use crate::decision::{
 };
 use crate::depth_context::DepthContext;
 use crate::effort_class::{Classifier, KeyClassifier, LIGHT_PREFIX, LightOverlay, LightParams};
+use crate::encoder_info::EncoderInfo;
 use crate::feedback::{LossFeedback, ReferencedFrames};
 use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity};
 use crate::filter_outcome::{FilterOutcomeStats, OutcomeRole};
@@ -238,6 +239,9 @@ pub(super) struct LayerState {
 pub struct Encoder<B: CodecBackend> {
     config: EncoderConfig,
     backend: B,
+    /// The settings the encoder information message names
+    /// (`encoder_info.rs`).
+    info: EncoderInfo,
     /// Engine state of the layer being coded: the stream itself, or one
     /// spatial layer while [`SpatialSession`] parks the other.
     layer: LayerState,
@@ -419,9 +423,11 @@ impl<B: CodecBackend> Encoder<B> {
     /// A [`ConfigError`] if the engine or the backend rejects the settings.
     #[allow(clippy::too_many_lines)]
     pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
+        let caller_params = config.params.clone();
         config.params = config.params.layered_over(&backend_defaults::<B>(&config));
         crate::constant_qp::apply(&mut config);
         config.temporal_layers = configured_temporal_layers(&config);
+        let info = EncoderInfo::new(&config, &caller_params);
         validate_stream(&config)?;
         let (effort_overlay, light_overlay) = validated_params::<B>(&config.params)?;
         let planner_params = PlannerParams::from_overrides(&config.params);
@@ -559,7 +565,9 @@ impl<B: CodecBackend> Encoder<B> {
             .filter(|_| random.is_none() && spatial.is_none());
         let steers = in_frame.as_ref().is_some_and(InFrameRate::steers);
         enable_backend_options(&mut backend, random.as_ref(), use_aq || steers);
+        backend.set_encoder_info(info.payload(config.quantizer));
         let encoder = Self {
+            info,
             recode_identity,
             first_stop,
             key_search_ratio,
@@ -675,8 +683,20 @@ impl<B: CodecBackend> Encoder<B> {
     /// Rejects invalid targets, buffers or actual codec quantizer bounds.
     pub fn set_rate_control(&mut self, config: RateControlConfig) -> Result<(), RateControlError> {
         if self.spatial.is_some() {
-            return self.set_spatial_rate_control(config);
+            self.set_spatial_rate_control(config)?;
+        } else {
+            self.set_layer_rate_control(config)?;
         }
+        self.info.set_rate(Some(config));
+        self.send_encoder_info();
+        Ok(())
+    }
+
+    /// [`Encoder::set_rate_control`] of a single-layer stream.
+    fn set_layer_rate_control(
+        &mut self,
+        config: RateControlConfig,
+    ) -> Result<(), RateControlError> {
         if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.reconfigure(config)?;
         } else {
@@ -707,10 +727,19 @@ impl<B: CodecBackend> Encoder<B> {
     pub fn disable_rate_control(&mut self) {
         if self.spatial.is_some() {
             self.disable_spatial_rate_control();
-            return;
+        } else {
+            self.layer.rate_control = None;
+            self.backend.set_rate_control_enabled(false);
         }
-        self.layer.rate_control = None;
-        self.backend.set_rate_control_enabled(false);
+        self.info.set_rate(None);
+        self.send_encoder_info();
+    }
+
+    /// Hand the backend the encoder information message of the settings
+    /// now in force, for the next key frame on.
+    fn send_encoder_info(&mut self) {
+        self.backend
+            .set_encoder_info(self.info.payload(self.config.quantizer));
     }
 
     /// What the frame-level filter searches decided on the committed
@@ -1193,6 +1222,8 @@ impl<B: CodecBackend> Encoder<B> {
             ..self.config.clone()
         })?;
         next.backend.continue_from(&self.backend);
+        next.info = self.info.clone();
+        next.send_encoder_info();
         if let Some(mut controller) = self.layer.rate_control.take() {
             controller.set_picture_size(width * height);
             next.backend.set_rate_control_enabled(true);

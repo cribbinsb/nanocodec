@@ -12,8 +12,9 @@ timed encode, outside the timed span.
 
 H.264 SEI is NAL type 6 (H.264 Table 7-1), HEVC prefix/suffix SEI 39/40 (HEVC Table
 7-1), VVC prefix/suffix SEI 23/24 (VVC Table 5). AV1 metadata is OBU type 5 (AV1
-section 6.2.2) inside IVF frames. VP9 has no metadata units. AV2's OBU header differs
-from AV1's and no AV2 reference is charted, so an AV2 stream is refused.
+section 6.2.2) inside IVF frames. AV2 metadata is OBU type 8 (OBU_METADATA_SHORT) or 9
+(OBU_METADATA_GROUP) (AVM v1.0.0 avm_codec.h), whose OBU starts with its size (header
+included) and then a header byte holding the type in bits 6..2. VP9 has no metadata units.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from .codecs import Codec
 START_CODE = re.compile(b"\x00\x00\x01")
 SEI_TYPES = {Codec.H264: (6,), Codec.HEVC: (39, 40), Codec.VVC: (23, 24)}
 OBU_METADATA = 5
+AV2_OBU_METADATA = (8, 9)
 IVF_HEADER, IVF_FRAME_HEADER = 32, 12
 
 
@@ -76,20 +78,17 @@ def _leb128_bytes(value: int) -> bytes:
             return bytes(out)
 
 
-def strip_ivf_av1(data: bytes) -> tuple[bytes, int]:
+def _strip_ivf(data: bytes, read_obu) -> tuple[bytes, int]:
+    """IVF `data` without its metadata OBUs: `read_obu(frame, i)` gives whether the OBU
+    at `i` is metadata and where it ends."""
     out, removed, pos = bytearray(data[:IVF_HEADER]), 0, IVF_HEADER
     while pos + IVF_FRAME_HEADER <= len(data):
         size = int.from_bytes(data[pos:pos + 4], "little")
         frame = data[pos + IVF_FRAME_HEADER:pos + IVF_FRAME_HEADER + size]
         kept, i = bytearray(), 0
         while i < len(frame):
-            header = frame[i]
-            has_extension, has_size = (header >> 2) & 1, (header >> 1) & 1
-            if not has_size:
-                raise ValueError("AV1 OBU without obu_size: not supported")
-            body, after = _leb128(frame, i + 1 + has_extension)
-            end = after + body
-            if (header >> 3) & 0xF == OBU_METADATA:
+            metadata, end = read_obu(frame, i)
+            if metadata:
                 removed += end - i
             else:
                 kept += frame[i:end]
@@ -99,6 +98,28 @@ def strip_ivf_av1(data: bytes) -> tuple[bytes, int]:
     return bytes(out), removed
 
 
+def _av2_obu(frame: bytes, i: int) -> tuple[bool, int]:
+    size, header = _leb128(frame, i)
+    return (frame[header] >> 2) & 0x1F in AV2_OBU_METADATA, header + size
+
+
+def _av1_obu(frame: bytes, i: int) -> tuple[bool, int]:
+    header = frame[i]
+    has_extension, has_size = (header >> 2) & 1, (header >> 1) & 1
+    if not has_size:
+        raise ValueError("AV1 OBU without obu_size: not supported")
+    body, after = _leb128(frame, i + 1 + has_extension)
+    return (header >> 3) & 0xF == OBU_METADATA, after + body
+
+
+def strip_ivf_av1(data: bytes) -> tuple[bytes, int]:
+    return _strip_ivf(data, _av1_obu)
+
+
+def strip_ivf_av2(data: bytes) -> tuple[bytes, int]:
+    return _strip_ivf(data, _av2_obu)
+
+
 def strip(stream: Path, codec: Codec) -> int:
     """Rewrite `stream` without its SEI / metadata units; returns the bytes removed."""
     data = stream.read_bytes()
@@ -106,10 +127,12 @@ def strip(stream: Path, codec: Codec) -> int:
         new, removed = strip_annexb(data, codec)
     elif codec is Codec.AV1:
         new, removed = strip_ivf_av1(data)
+    elif codec is Codec.AV2:
+        new, removed = strip_ivf_av2(data)
     elif codec is Codec.VP9:
         return 0
     else:
-        raise ValueError(f"{codec.value}: no metadata rule (BP-2 charts no AV2 reference)")
+        raise ValueError(f"{codec.value}: no metadata rule")
     if removed:
         stream.write_bytes(new)
     return removed

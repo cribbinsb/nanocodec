@@ -369,7 +369,8 @@ pass per point, on every frame, at the clip's own size, with no scaling.
 
 **Bits (review B4; decision 13):**
 - After the timed encode, outside the timed span, every stream (ours included) loses its SEI NAL
-  units (H.264 6, HEVC 39/40, VVC 23/24) and AV1 metadata OBUs (`nceval.streamstrip`).
+  units (H.264 6, HEVC 39/40, VVC 23/24), AV1 metadata OBUs (type 5) and AV2 metadata OBUs
+  (types 8/9) (`nceval.streamstrip`).
 - The stripped stream must decode to frames identical (per-frame MD5) to the unstripped one, in
   both standard decoders, and in ours for our streams. The bytes removed are recorded per point.
 - x265 also runs `--no-info`. x264 has no switch.

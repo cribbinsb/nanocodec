@@ -340,6 +340,9 @@ pub struct VvcBackend {
     /// any: then it uses no temporal candidates.
     refresh: Option<nc_encoder::RefreshWindow>,
     inter: bool,
+    /// The encoder information SEI RBSP written after every key
+    /// picture's parameter sets (`CodecBackend::set_encoder_info`).
+    encoder_info: Option<Vec<u8>>,
     /// The picture's POC (its LSBs are coded) and the next one's.
     poc: u16,
     next_poc: u16,
@@ -1127,6 +1130,7 @@ impl CodecBackend for VvcBackend {
             rd_best_prediction: std::cell::RefCell::default(),
             contexts: Contexts::new(config.quantizer, false),
             inter: false,
+            encoder_info: None,
             poc: 0,
             next_poc: 0,
             temporal_layers: config.temporal_layers,
@@ -1455,6 +1459,14 @@ impl CodecBackend for VvcBackend {
     }
     fn set_filter_effort(&mut self, effort: nc_encoder::FilterEffort) {
         self.filter_usage = effort.usage;
+    }
+
+    /// A `user_data_unregistered` SEI (ITU-T H.274, payloadType 5) after
+    /// the key pictures' parameter sets.
+    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
+        self.encoder_info = payload.map(|payload| {
+            nc_common::nal::sei_rbsp(nc_common::nal::SEI_USER_DATA_UNREGISTERED, &payload)
+        });
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
@@ -1798,6 +1810,10 @@ impl CodecBackend for VvcBackend {
         let mut out = Vec::new();
         if !self.inter {
             self.write_parameter_sets(&mut out);
+            // Prefix SEI precedes the picture's first slice (H.266 §7.4.2.4.4).
+            if let Some(sei) = &self.encoder_info {
+                headers::nal(headers::PREFIX_SEI_NUT, sei, &mut out);
+            }
         }
         // Each picture carries the bank it uses, so no picture depends on
         // another's APS (a lost picture never breaks a later one).

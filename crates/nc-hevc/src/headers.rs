@@ -34,6 +34,8 @@ pub enum NalType {
     Sps = 33,
     /// Picture parameter set.
     Pps = 34,
+    /// Prefix SEI message.
+    PrefixSei = 39,
 }
 
 /// `nal_unit_header()` (HEVC §7.3.1.2): layer 0, `temporal_id`.

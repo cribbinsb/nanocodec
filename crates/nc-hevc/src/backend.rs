@@ -505,6 +505,9 @@ pub struct HevcBackend {
     /// The CU `try_static_skip` accepted: the next `encode_block` codes it
     /// with no residual.
     still_skipped: Option<(usize, usize)>,
+    /// The encoder information SEI RBSP written after every IRAP
+    /// picture's parameter sets (`CodecBackend::set_encoder_info`).
+    encoder_info: Option<Vec<u8>>,
     /// Transform-block scratch (allocated once; only the `n * n` prefix a
     /// block uses is touched, so no per-block clearing of 32x32 buffers).
     scratch: RefCell<Scratch>,
@@ -1427,6 +1430,7 @@ impl CodecBackend for HevcBackend {
             early_merge: None,
             still_skip_limit_scale: still_skip_limit_scale(&params),
             still_skipped: None,
+            encoder_info: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),
             tu_store: Vec::new(),
@@ -1874,6 +1878,13 @@ impl CodecBackend for HevcBackend {
         self.sao_usage = effort.usage;
     }
 
+    /// A `user_data_unregistered` SEI (§D.2.7) after the IRAP pictures'
+    /// parameter sets.
+    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
+        self.encoder_info =
+            payload.map(|payload| nal::sei_rbsp(nal::SEI_USER_DATA_UNREGISTERED, &payload));
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.pending_sao_classes = None;
         self.sao_outcome.begin_picture();
@@ -2172,6 +2183,10 @@ impl CodecBackend for HevcBackend {
             nal::write_nal_unit(&nal_header(NalType::Vps, 0), &vps(&self.info), &mut unit);
             nal::write_nal_unit(&nal_header(NalType::Sps, 0), &sps(&self.info), &mut unit);
             nal::write_nal_unit(&nal_header(NalType::Pps, 0), &pps(&self.info), &mut unit);
+            // A prefix SEI precedes the picture's first slice (§7.4.2.4.4).
+            if let Some(sei) = &self.encoder_info {
+                nal::write_nal_unit(&nal_header(NalType::PrefixSei, 0), sei, &mut unit);
+            }
         }
         nal::write_nal_unit(&nal_header(nal_type, temporal_id), &rbsp, &mut unit);
         unit

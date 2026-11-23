@@ -48,8 +48,8 @@ use crate::mvref::{
 };
 use crate::obu::{
     FrameHeader, FrameIdLengths, FrameIds, FrameKind, FrameSizeSyntax, IntraRefresh, ObuType,
-    RestorationTool, SequenceTools, SlotUse, sequence_header, spatial_sequence_header, write_obu,
-    write_obu_layer,
+    RestorationTool, SequenceTools, SlotUse, encoder_info_metadata, sequence_header,
+    spatial_sequence_header, write_obu, write_obu_layer,
 };
 use crate::predict::{FilterIntraMode, IntraMode, dc_value};
 use crate::quant::QuantSteps;
@@ -565,6 +565,9 @@ pub struct Av1Backend {
     /// The block `try_static_skip` accepted (`av1.still_skip`): the next
     /// `encode_block` codes it with no residual.
     still_skipped: Option<(usize, usize)>,
+    /// The encoder information metadata OBU payload written after every
+    /// sequence header (`CodecBackend::set_encoder_info`).
+    encoder_info: Option<Vec<u8>>,
     /// The block [`CodecBackend::encode_block`] last coded as a copy of the
     /// reference's luma (zero motion, no luma residual), by position.
     luma_copy: Option<(usize, usize)>,
@@ -1537,6 +1540,7 @@ impl CodecBackend for Av1Backend {
             dsp: Dsp::new(),
             scratch: Scratch::new(),
             still_skipped: None,
+            encoder_info: None,
             luma_copy: None,
             refresh: None,
             shave_min_zero_run: params.shave_min_zero_run.round() as usize,
@@ -2137,6 +2141,12 @@ impl CodecBackend for Av1Backend {
         self.filter_effort = effort;
     }
 
+    /// A metadata OBU of a private type after every sequence header
+    /// (`obu::encoder_info_metadata`).
+    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
+        self.encoder_info = payload.map(|payload| encoder_info_metadata(&payload));
+    }
+
     fn coded_skip_share(&self) -> Option<f32> {
         Some(self.grids.mode_info.skip_share())
     }
@@ -2527,6 +2537,7 @@ impl CodecBackend for Av1Backend {
                     },
                 ),
             );
+            self.write_encoder_info(&mut unit);
         }
         let temporal_id = (self.temporal_layers > 1).then_some(refs.position.layer);
         write_obu(&mut unit, ObuType::Frame, temporal_id, &frame_bytes);
@@ -3588,6 +3599,15 @@ impl Av1Backend {
         self.spatial = Some(sp);
     }
 
+    /// The encoder information metadata OBU, after a sequence header and
+    /// before the frame (AV1 §7.5: metadata OBUs may follow the sequence
+    /// header); without an extension, it applies to every operating point.
+    fn write_encoder_info(&self, unit: &mut Vec<u8>) {
+        if let Some(metadata) = &self.encoder_info {
+            write_obu(unit, ObuType::Metadata, None, metadata);
+        }
+    }
+
     fn write_spatial_unit(&self, frame_bytes: &[u8]) -> Vec<u8> {
         let sp = self.spatial.as_ref().expect("spatial mode active");
         let layer = sp.current_layer;
@@ -3613,6 +3633,7 @@ impl Av1Backend {
                     self.random.is_some(),
                 );
                 write_obu_layer(&mut unit, ObuType::SequenceHeader, None, &seq);
+                self.write_encoder_info(&mut unit);
             }
         }
         write_obu_layer(

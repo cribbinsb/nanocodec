@@ -10,7 +10,7 @@
 
 use core::cell::Cell;
 
-use nc_common::nal::write_nal_unit;
+use nc_common::nal::{SEI_USER_DATA_UNREGISTERED, sei_rbsp, write_nal_unit};
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::chroma_policy::ChromaPolicy;
@@ -315,6 +315,8 @@ nc_encoder::param_group! {
 /// NAL unit headers (§7.3.1): `nal_ref_idc` and the unit type.
 const NAL_SPS: u8 = 0x67;
 const NAL_PPS: u8 = 0x68;
+/// SEI NAL unit header: `nal_ref_idc` 0, type 6 (§7.4.1, Table 7-1).
+const NAL_SEI: u8 = 0x06;
 /// `nal_unit_type` of IDR and non-IDR slices (Table 7-1).
 const NAL_TYPE_IDR_SLICE: u8 = 5;
 const NAL_TYPE_NON_IDR_SLICE: u8 = 1;
@@ -408,6 +410,9 @@ pub struct H264Backend {
     /// CABAC bin costs by probability state, for pricing macroblocks.
     bin_costs: BinCosts,
     access_unit: Vec<u8>,
+    /// The encoder information SEI RBSP written after every key frame's
+    /// parameter sets (`CodecBackend::set_encoder_info`), if any.
+    encoder_info: Option<Vec<u8>>,
     /// The motion search's 8x8 vectors of the macroblock about to be coded
     /// (`sub_block_motion`).
     sub_vectors: Option<[Mv; 4]>,
@@ -2070,7 +2075,9 @@ impl H264Backend {
 
     /// Write the SPS and one PPS per chroma QP offset in use (the
     /// frame's offset alone without per-frame chroma offsets) into the
-    /// access unit, as every key frame repeats them.
+    /// access unit, as every key frame repeats them, then the encoder
+    /// information SEI (§7.4.1.2.3: SEI NAL units precede the picture's
+    /// first slice).
     fn write_parameter_sets(&mut self, entropy: Entropy) {
         write_nal_unit(
             &[NAL_SPS],
@@ -2093,6 +2100,9 @@ impl H264Backend {
                 ),
                 &mut self.access_unit,
             );
+        }
+        if let Some(sei) = &self.encoder_info {
+            write_nal_unit(&[NAL_SEI], sei, &mut self.access_unit);
         }
     }
 
@@ -2759,6 +2769,7 @@ impl CodecBackend for H264Backend {
             cavlc: None,
             bin_costs: BinCosts::new(),
             access_unit: Vec::new(),
+            encoder_info: None,
             sub_vectors: None,
             predicted: Cell::new(None),
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
@@ -3107,6 +3118,12 @@ impl CodecBackend for H264Backend {
 
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.rate_control_enabled = enabled;
+    }
+
+    /// A `user_data_unregistered` SEI (§D.1.7) after the key frames'
+    /// parameter sets.
+    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
+        self.encoder_info = payload.map(|payload| sei_rbsp(SEI_USER_DATA_UNREGISTERED, &payload));
     }
 
     fn set_refresh(&mut self, window: Option<&RefreshWindow>) {

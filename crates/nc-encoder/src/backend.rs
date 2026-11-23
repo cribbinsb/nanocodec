@@ -477,6 +477,15 @@ pub trait CodecBackend {
         let _ = previous;
     }
 
+    /// The encoder information message (`encoder_info.rs`): `payload` is
+    /// `uuid_iso_iec_11578` followed by the settings text, written in the
+    /// codec's informative syntax with the sequence headers of every key
+    /// frame from now on (`None`: none). It must not change decoding. The
+    /// default writes nothing (VP9 has no such syntax).
+    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
+        let _ = payload;
+    }
+
     /// Whether this backend codes an inter frame predicted from any
     /// reference slot and refreshing any set of slots, as the long-term
     /// reference needs (`ltr.rs`: slot 1 beside a flat chain's slot 0).

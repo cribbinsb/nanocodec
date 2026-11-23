@@ -2030,6 +2030,15 @@ param_group! {
 }
 
 param_group! {
+    /// Informative stream content (`encoder_info.rs`): never changes the
+    /// decoded pictures.
+    pub struct StreamParams ("stream") {
+        encoder_info: 1.0, [0.0, 1.0],
+            "1 writes the encoder information message (name, release and settings: H.264/HEVC/VVC `user_data_unregistered` SEI, AV1/AV2 metadata OBU; VP9 has no syntax for it) with the sequence headers of every key frame; 0 writes none",
+    }
+}
+
+param_group! {
     /// Test-only modes (`random_decisions.rs`); never set in real encodes.
     pub struct DebugParams ("debug") {
         random_decisions: 0.0, [0.0, 16_777_215.0],
@@ -2066,6 +2075,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         ChromaParams::SPECS,
         ResolutionParams::SPECS,
         SpatialParams::SPECS,
+        StreamParams::SPECS,
         DebugParams::SPECS,
     ]
 }

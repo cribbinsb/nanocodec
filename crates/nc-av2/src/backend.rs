@@ -226,6 +226,9 @@ impl InterTxTypes {
     reason = "independent per-stream and per-frame switches"
 )]
 pub struct Av2Backend {
+    /// The encoder information message written after every sequence
+    /// header (`CodecBackend::set_encoder_info`).
+    encoder_info: Option<Vec<u8>>,
     /// Coded picture size: the visible size padded to whole 8x8 blocks.
     coded_width: usize,
     coded_height: usize,
@@ -1104,6 +1107,7 @@ impl CodecBackend for Av2Backend {
             .validate(&[nc_encoder::engine_specs(), Self::PARAM_SPECS.to_vec()].concat())
             .map_err(ConfigError::Param)?;
         Ok(Self {
+            encoder_info: None,
             coded_width,
             coded_height,
             params: ToolParams::from_overrides(&config.params),
@@ -1469,6 +1473,10 @@ impl CodecBackend for Av2Backend {
         self.rate_control = enabled;
     }
 
+    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
+        self.encoder_info = payload;
+    }
+
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = ToolParams::from_overrides(params);
         self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
@@ -1762,6 +1770,7 @@ impl CodecBackend for Av2Backend {
                     delta_q: self.frame_delta_q(),
                 },
                 &tile,
+                self.encoder_info.as_deref(),
             )
         } else {
             let (reference, refresh_flags) = self.slot_signalling();
