@@ -1705,7 +1705,10 @@ METHODOLOGY = """\
 - **Points:** every encoder in its own real-time rate control at the same targets:
   ours in CBR (`--bitrate`, 1 s buffer; build {commit}, its presets), openh264
   realtime (medium complexity, CAVLC), SVT-AV1 {svt} `--rtc --rc 2` (CBR, 1 s buffer),
-  x264 / x265 {x265} as the anchor (zero latency, no B-frames, one thread / no pools),
+  x264 / x265 {x265} as the anchor (zero latency, no B-frames, one thread / no pools;
+  x265 at its default AVX2 dispatch, AVX-512 off by its own default: `--asm avx512`
+  changes its stream on AVX-512 machines, so the same command would code different
+  streams on the quality and timing machines),
   libvpx {libvpx} VP9 and libaom {libaom} AV1 in realtime CBR (`--rt --end-usage=cbr
   --lag-in-frames=0 --threads=1 --aq-mode=3`, `--cpu-used` as named, 1 s buffer, frame
   dropping off).
