@@ -123,13 +123,20 @@ grouped:
 - `tools/bench/plan.py --sealed` refuses any of them (tested: "refused: 16 clips were seen before
   sealing").
 - All further design measurement uses pool or main-chart clips; N5 below already did.
-- **Not done yet (task T6):** drawing the 16 replacements and the pan/crowd top-up by the written
-  rule, then sealing `heldout_2026-11-23b`.
-  - The draw's reserves cannot cover it: 1 bodycam, 2 static and 6 texture reserves are left
-    (`heldout_2026-11-23.outcome.json`). A new draw by `select_heldout.py` with a new seed and the
-    same rules is needed, with sources built from `/mldata`.
-  - It must finish before any BP-3 measurement. The plan's `--sealed` check enforces the
-    exclusions meanwhile.
+- **Done: re-sealed as `heldout_2026-11-23b`** (sealed-log entry 2), with 97 clips:
+  - the 84 unseen kept clips of the first set;
+  - 13 redrawn by the written rule. `select_heldout.py redraw` uses seed `heldout_2026-11-23b`,
+    takes only families the first draw never drew, and sets each class's quota to its target
+    less its kept unseen clips, with pan and crowd raised to 12. The clips were then built,
+    graded and put through `finalize-redraw`.
+- **By class:** bodycam 15, crowd 12, drone 13, lowlight 11, pan 1, static 15, texture 15,
+  videocall 15.
+- **Short of quota:**
+  - pan by 11: the pan class is Caltech only, and every Caltech set is already drawn;
+  - lowlight by 4 and drone by 2: no families left.
+  - The fix is a new pan collection, for the owner or coordinator to decide. Until then pan has
+    1 clip and gets no per-class figure.
+- `plan.py --sealed` passes on the new set (373 jobs for x264 medium) and refuses the old one.
 
 ### N3. Fixed QP: one definition, each encoder's mode verified and measured
 

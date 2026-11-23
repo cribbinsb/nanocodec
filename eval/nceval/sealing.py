@@ -24,7 +24,7 @@ from __future__ import annotations
 import os
 
 #: The sealed sets (clip set names, as in their JSON "name").
-RELEASE_ONLY_SETS = frozenset({"heldout_2026-11-23"})
+RELEASE_ONLY_SETS = frozenset({"heldout_2026-11-23", "heldout_2026-11-23b"})
 RELEASE_ENV = "NC_RELEASE_MEASURE"
 
 

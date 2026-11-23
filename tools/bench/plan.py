@@ -58,12 +58,19 @@ QP_BY_SCALE = {"qp": 32, "qindex": 128, "q63": 40}
 NTSC_TOLERANCE = 0.005
 
 
-def frame_rate(fps: str) -> tuple[int, int]:
-    num, den = map(int, str(fps).split("/"))
+def frame_rate(fps: str | float) -> tuple[int, int]:
+    """A clip's rate as a fraction: "num/den" from a manifest, or a clip set's float rate
+    (an NTSC rate within NTSC_TOLERANCE becomes N*1000/1001)."""
+    if "/" in str(fps):
+        num, den = map(int, str(fps).split("/"))
+    else:
+        num, den = round(float(fps) * 1000), 1000
     rate = num / den
     ntsc = round(rate * 1001 / 1000) * 1000
     if ntsc and abs(rate - ntsc / 1001) < NTSC_TOLERANCE and den != 1:
         return ntsc, 1001
+    if rate == round(rate):
+        return round(rate), 1
     return num, den
 
 
@@ -139,7 +146,8 @@ def main() -> None:
     ap.add_argument("--sealed", action="store_true",
                     help="a sealed (publishable) run: refuse any clip in sealed_exclusions.json")
     a = ap.parse_args()
-    clips = json.loads(a.clips.read_text())
+    data = json.loads(a.clips.read_text())
+    clips = data["clips"] if isinstance(data, dict) else data  # a clip set file or a plain list
     if a.sealed:
         seen = {e["name"] for e in json.loads(SEALED_EXCLUSIONS.read_text())["clips"]}
         bad = sorted(seen & {c["name"] for c in clips})

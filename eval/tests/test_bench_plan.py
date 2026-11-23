@@ -20,6 +20,8 @@ def test_ntsc_rates_are_normalised_for_every_encoder():
     assert plan.frame_rate("2997/100") == (30000, 1001)
     assert plan.frame_rate("2997/125") == (24000, 1001)
     assert plan.frame_rate("25/1") == (25, 1)
+    assert plan.frame_rate(25.0) == (25, 1)
+    assert plan.frame_rate(29.97) == (30000, 1001)
 
 
 def test_jobs_come_from_the_record_and_respect_the_source_cap():

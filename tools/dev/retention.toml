@@ -200,6 +200,13 @@ regen = "eval/clipset/select_vc1k.py, reproduced exactly"
 release = true
 
 [[keep]]
+path = "clips/heldout_2026-11-23b"
+class = "durable"
+reader = "heldout_2026-11-23b.json: the re-sealed held-out set (nceval.sealing RELEASE_ONLY_SETS); its other clips live in clips/heldout_2026-11-23"
+regen = "eval/clipset/select_heldout.py redraw, build_pool, grade, finalize-redraw, reproduced exactly"
+release = true
+
+[[keep]]
 path = "clips/adv12"
 class = "durable"
 reader = "adv12.json: sealed milestone set (nceval.pool SEALED_SETS)"

@@ -440,9 +440,58 @@ def redraw(sources: Path, out: Path) -> None:
     print(f"quotas {quotas}; drew {len(chosen)} of {len(candidates)}; wrote {out}")
 
 
+def finalize_redraw(clips_dir: Path) -> None:
+    """The re-sealed set: the first set's kept clips less the seen ones, plus, per class, the
+    first `quotas` redrawn clips in draw order that were built, graded usable and hold
+    MEASURED_FRAMES frames. Every redrawn clip's outcome is recorded."""
+    clipset = EVAL / "clipset"
+    seen = {c["name"] for c in json.loads((clipset / "sealed_exclusions.json").read_text())["clips"]}
+    first = json.loads((clips_dir / f"{NAME}.json").read_text())
+    drawn = json.loads((clipset / f"{REDRAW_NAME}.draw.json").read_text())
+    built_path = clips_dir / f"{REDRAW_NAME}.json"
+    built = json.loads(built_path.read_text())
+    by_name = {e["name"]: e for e in built["clips"]}
+    kept = [e for e in first["clips"] if e["name"] not in seen]
+    added: dict[str, int] = {}
+    outcome = {}
+    for spec in sorted(drawn["clips"], key=lambda e: (e["content_class"], e["draw"])):
+        entry, cls = by_name.get(spec["name"]), spec["content_class"]
+        if entry is None:
+            reason = "dropped by the build (scene cut or short excerpt)"
+        elif "grade" not in entry:
+            reason = "not graded"
+        elif not accepted(entry) or (entry["grade"] == "B" and
+                                     (entry.get("source_bpp") or 0.0) < BPP_FLOOR):
+            reason = f"source grade {entry['grade']} (refused)"
+        elif entry["frames"] < MEASURED_FRAMES:
+            reason = f"{entry['frames']} frames"
+        elif added.get(cls, 0) >= drawn["quotas"].get(cls, 0):
+            reason = "reserve (class full)"
+        else:
+            reason = "kept"
+            added[cls] = added.get(cls, 0) + 1
+            kept.append(entry)
+        outcome[spec["name"]] = reason
+    built_path.write_text(json.dumps({**{k: v for k, v in built.items() if k != "clips"},
+                                      "name": REDRAW_NAME,
+                                      "clips": sorted(kept, key=lambda e: e["name"])},
+                                     indent=1) + "\n")
+    (clipset / f"{REDRAW_NAME}.outcome.json").write_text(json.dumps({
+        "_comment": f"Every redrawn clip of {REDRAW_NAME} and what became of it "
+                    "(eval/clipset/select_heldout.py finalize-redraw).",
+        "short_of_quota": {c: q - added.get(c, 0) for c, q in drawn["quotas"].items()
+                           if added.get(c, 0) < q},
+        "clips": outcome}, indent=1) + "\n")
+    classes: dict[str, int] = {}
+    for e in kept:
+        classes[e["content_class"]] = classes.get(e["content_class"], 0) + 1
+    print(f"kept {len(kept)} clips ({sum(added.values())} redrawn), by class "
+          f"{dict(sorted(classes.items()))}; wrote {built_path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("step", choices=("used", "select", "finalize", "redraw"))
+    parser.add_argument("step", choices=("used", "select", "finalize", "redraw", "finalize-redraw"))
     parser.add_argument("--used", type=Path, default=EVAL / "clipset" / f"{NAME}.used.json")
     parser.add_argument("--out", type=Path, default=EVAL / "clipset" / f"{NAME}.json")
     parser.add_argument("--sources", type=Path,
@@ -454,6 +503,8 @@ def main() -> None:
         print(f"{len(report['used_source_dirs'])} used source directories; fresh candidate "
               f"collections: {fresh}; mentioned: "
               f"{ {k: v for k, v in report['candidate_mentions'].items() if v} }")
+    elif args.step == "finalize-redraw":
+        finalize_redraw(DATA_ROOT / "clips")
     elif args.step == "redraw":
         redraw(args.sources, EVAL / "clipset" / f"{REDRAW_NAME}.draw.json")
     elif args.step == "select":
