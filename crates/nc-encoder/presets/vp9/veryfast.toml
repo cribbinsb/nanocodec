@@ -54,7 +54,8 @@ quant.trellis = 0
 quant.trellis_key = 0
 vp9.shave_gap = 8
 planner.depth_removal_min_quantizer = 0
-vp9.intra_mode_estimate = 0
+# The P-frame intra mode estimate is on (2026-11-23 retune, end of file).
+vp9.intra_mode_estimate = 1
 # QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real
 # (k 0.6) vs 1, TRAIN -1.9%, VAL -1.7%, no guard.
 rate.cadence_scale = 1.4
@@ -99,9 +100,10 @@ planner.intra_plan = 1
 # Pre-analysis on even rows of a decimated half level (h264-faster's).
 analysis.preanalysis_rows = 1
 analysis.pyramid_downsample = 2
-# HME: range 8, no level 1, skipped below SAD 8 per pixel (the HME trio).
+# HME: range 8, skipped below SAD 8 per pixel; level 1 back on (2026-11-23 retune, end
+# of file).
 analysis.hme_range_x = 8
-analysis.hme_level1 = 0
+analysis.hme_level1 = 1
 analysis.skip_hme_sad_per_pixel = 8
 # Half-sample vectors only.
 decision.subpel_half_only = 1
@@ -148,7 +150,8 @@ vp9.intra_rd_candidates = 1
 # -6.46] BETTER, no guard. Not taken: the rate set (-0.59, but its rate
 # ceiling guard: 0.68% mean over target), the intra mode estimate (+0.27).
 decision.intra_gate_variance = 6.857
-vp9.chroma_delta_q = -14
+# -11 since the 2026-11-23 retune (end of file).
+vp9.chroma_delta_q = -11
 vp9.chroma_delta_gap_slope = 3
 planner.lambda_scale = 2.379
 
@@ -201,3 +204,15 @@ rate.cadence_startup_period = 8
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.04 / -0.66 %).
 rate.key_cap_buffer_first = 0.8
+
+# Joint retune at the rung's front slope (2026-11-23, tune-rest; study tr-vp9-veryfast t22,
+# eval/tune_spaces/tr-vp9-veryfast.txt) without its key moves (key planning 2, key-period
+# ceiling, key still boost: with them the first key of static CCTV clips lost up to 3 dB,
+# reverted 6962faa87): HME level 1, the P-frame intra mode estimate, the quarter step
+# predicted from the half stage, residual bits 3.7 per level, chroma -11 (values above and
+# below). nceval.train vs 1e17861a3, CBR front k 0.4503, CPU timed on the screens' own
+# encodes (Zen 5 + Graviton 3/4): L3 dCPU -3.03 %, J -4.24 % [-4.89, -3.56] n=108; final
+# check (full ladder) dCPU -1.53 / -0.67 % (1/150 / 1/300), J -2.15 % [-2.49, -1.85] n=64;
+# no guard; first-key pulse at most +0.43 dB (pool_otw_homes_00015).
+decision.subpel_quarter_predict = 1
+vp9.residual_bits_per_level = 3.7
