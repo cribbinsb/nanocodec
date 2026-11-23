@@ -42,16 +42,33 @@ BIN, INPUT, OUTPUT = "{BIN}", "{INPUT}", "{OUTPUT}"
 
 
 def timing_rungs(clips: list[Clip]) -> dict[str, int]:
-    """{clip name: reference rung} of the timing clips among a chart's quality `clips`."""
+    """{clip name: reference rung} of the timing clips among a chart's quality `clips`.
+
+    A slot takes the first clip of its class (by name) with that rung. A slot whose class
+    the chart does not have (VC-1K's clips are all `videocall`) takes a clip of any class
+    with that rung instead, evenly spaced by name over those left (`spread_pick`), so such
+    a chart's slots spread over its strata, which its names lead with."""
     chosen = {}
-    for content_class, rung in TIMING_SLOTS:
-        fits = sorted((c for c in clips if c.content_class == content_class
-                       and c.name not in chosen and clip_targets(c, (rung,))),
-                      key=lambda c: c.name)
-        if not fits:
+    for index, (content_class, rung) in enumerate(TIMING_SLOTS):
+        def fits(c: Clip) -> bool:
+            return c.name not in chosen and bool(clip_targets(c, (rung,)))
+        own = sorted((c for c in clips if c.content_class == content_class and fits(c)),
+                     key=lambda c: c.name)
+        if own:
+            chosen[own[0].name] = rung
+        elif not any(c.content_class == content_class for c in clips):
+            chosen[spread_pick(sorted((c for c in clips if fits(c)), key=lambda c: c.name),
+                               index, content_class, rung).name] = rung
+        else:
             raise ValueError(f"no {content_class} clip with a {rung} kbps rung to time")
-        chosen[fits[0].name] = rung
     return chosen
+
+
+def spread_pick(candidates: list[Clip], index: int, content_class: str, rung: int) -> Clip:
+    """The `index`-th of len(TIMING_SLOTS) evenly spaced positions over `candidates`."""
+    if not candidates:
+        raise ValueError(f"no clip with a {rung} kbps rung for the {content_class} slot")
+    return candidates[index * len(candidates) // len(TIMING_SLOTS)]
 
 
 def timing_kbps(clip: Clip, rung: int) -> int:

@@ -6,6 +6,7 @@ mode and buffer, clips, frames and key structure. These tests fail on any differ
 for every encoder kind the charts carry, and on the stored timing plan.
 """
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -95,9 +96,17 @@ def test_timing_clips_are_the_charts_own_clips_one_per_slot(clips):
     assert rungs == {"lowlight_a": 300, "crowd_a": 600, "bodycam_a": 1200}
 
 
-def test_a_chart_without_a_slots_class_refuses(clips):
+def test_a_chart_whose_slot_class_has_no_rung_refuses(tmp_path, clips):
+    # a source at 400 kbps: its ladder is capped at half that, so it has no 1200 rung
+    tiny = replace(clip(tmp_path, "bodycam_slow", "bodycam"), source_kbps=400.0)
     with pytest.raises(ValueError, match="bodycam"):
-        chart_timing.timing_rungs([c for c in clips if c.content_class != "bodycam"])
+        chart_timing.timing_rungs([*(c for c in clips if c.content_class != "bodycam"), tiny])
+
+
+def test_a_chart_without_the_slot_classes_spreads_its_slots_over_its_clips(tmp_path):
+    calls = [clip(tmp_path, f"call_{i:02d}", "videocall") for i in range(9)]
+    rungs = chart_timing.timing_rungs(calls)
+    assert rungs == {"call_00": 300, "call_03": 600, "call_06": 1200}
 
 
 def test_the_stored_plan_is_cbr_on_the_charts_clips():
