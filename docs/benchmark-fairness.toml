@@ -41,17 +41,17 @@ buffer_ms = 1000
 initial_level_ms = "1000 until T2 lands (phase interim), then 600 for all (phase final)"
 optimal_level_ms = 600
 peak = "equal to the target (no encoder gets a higher drain rate)"
-frames = 150
+frames = "150 (\"ours\", VC-1K); 130 (AOM-CTC, the CTC's count)"
 keyint = 300
 bframes = "0: no picture references a later one (no reordering, past references only); VVenC's low-delay B slices reference past pictures only (verified, VVenC entry)"
 lookahead_frames = 0
 scene_cut = "off"
 threads = 1
-frame_skip = "no encoder sends nothing for a frame: frame skip/drop off for the references; ours codes a held frame as an all-skip frame (engine task T1; until it lands, hold off)"
+frame_skip = "off on every main row (no encoder sends nothing for a frame); libvpx and libaom also have labelled +drop rows with their own frame dropping on (CBR only); ours codes a held frame as an all-skip frame (engine task T1; until it lands, hold off)"
 resize = "allowed where it is the encoder's own recommended real-time setting: ours on (AV1), the references as their projects' real-time examples set it (off); size-changed frames are scored after one pinned upscale (nceval.display, bilinear centre-aligned) for all"
-sei = "every stream loses its SEI NAL units (H.264 6, HEVC 39/40, VVC 23/24) and AV1 metadata OBUs after the timed encode (nceval.streamstrip); decoded frames are checked identical in both standard decoders and ours; bytes removed recorded per point; x265 also runs --no-info"
+sei = "every stream loses its SEI NAL units (H.264 6, HEVC 39/40, VVC 23/24), AV1 metadata OBUs (5) and AV2 metadata OBUs (8/9) after the timed encode (nceval.streamstrip); decoded frames are checked identical in both standard decoders and ours; bytes removed recorded per point; x265 also runs --no-info"
 zero_line = "x264 medium (coordinator for the owner, 2026-11-23): each single-metric BD uses x264 medium's twin tuned for that metric as its zero (BD-PSNR against --tune zerolatency,psnr, BD-MS-SSIM against --tune zerolatency,ssim, BD-VMAF against the default --tune zerolatency); the composite BD-J uses the default tune. Every chart and headline states its zero's tune in the label, and a headline quoting a saving shows the default-tune and PSNR-tune numbers side by side"
-validity = "one external replay: 1 s bucket, the phase's initial decoder fullness (1000 ms, then 600 ms), drain at the target, every counted bit; published per encoder as a compliance axis beside the BD (all points count in the BD; BP-3 section 7)"
+validity = "one external replay: 1 s bucket, the phase's initial decoder fullness (1000 ms, then 600 ms), drain at the target, every counted bit; published per encoder as continuous compliance figures beside the BD (all points count in the BD; procedure section 8)"
 
 [[encoder]]
 family = "nanocodec-{codec}@{preset}"
@@ -117,7 +117,7 @@ remaining = "none known"
 [[encoder.why]]
 flags = "--qp {QP}"
 controls = "Fixed QP = no rate control, a fixed base QP; ours keeps its own frame-level cadence, key offset and block offsets (rate.constant_qp off)"
-value = "the codec's base-QP table (section 4)"
+value = "the codec's base-QP table (procedure section 5)"
 fair = "owner, 2026-11-23: every encoder keeps its own frame- and block-level QP behaviour in fixed-QP mode (x264/x265 --ipratio, SVT and the others as listed in their tables)"
 remaining = "measured key-frame offsets per encoder: response M4"
 
@@ -162,7 +162,7 @@ remaining = "none"
 flags = "--qp {QP}"
 controls = "CQP: no rate control, fixed base QP; key frame at QP - 6 log2(ipratio 1.4) = about 3 QP finer; AQ and MB-tree are switched off by x264 itself in CQP"
 value = "x264's own CQP mode"
-fair = "Fixed QP = each encoder's no-rate-control mode with its own frame and block QP behaviour (BP-3 section 4)"
+fair = "Fixed QP = each encoder's no-rate-control mode with its own frame and block QP behaviour (procedure section 5)"
 remaining = "verified in x264 source at the pinned commit (encoder/encoder.c lines 951-966: i_aq_mode = 0, b_mb_tree = 0; qp_i = qp_p - 6*log2f(f_ip_factor)) and measured (key QP 29 at --qp 32, response M4). Ours keeps block offsets where x264 has none in this mode: stated"
 
 [[encoder]]

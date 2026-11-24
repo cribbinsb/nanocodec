@@ -12,13 +12,13 @@ command the record does not hold.
 
 CLIPS.json: a clip set file or a list of {"name", "width", "height", "fps", "source_kbps",
 "content_class"}. A CBR rung is named by its 720p30 rate; the clip's target is rung x
-(pixels / 1280x720)^0.75 x (fps / 30)^0.5 (section 4). A rung above half the clip's source
+(pixels / 1280x720)^0.75 x (fps / 30)^0.5 (section 5). A rung above half the clip's source
 bitrate is not planned, and a clip without `source_kbps` is refused. Fixed QP plans the six
 base quantizers of the encoder's scale (`nceval.ctc.conditions.POINTS`). A family the record
 does not chart in a mode (`fairness.NotCharted`) is left out and named on stderr.
 
 Each job: id, family, variant ("record"), input, w, h, fps, frames, kbps, rung, qp, class,
-codec, container, decoder (the codec's standard decoder, ours included: section 6), argv
+codec, container, decoder (the codec's standard decoder, ours included: section 7), argv
 (placeholders {BIN} {CFG} {INPUT} {OUTPUT} for the box).
 """
 

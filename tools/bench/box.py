@@ -3,7 +3,7 @@
 
     python3 -I box.py --jobs jobs.json --manifest manifest.json --cpu 1 --out out/
 
-Runs on a timing box (docs/benchmark-procedure.md sections 5 and 10), standard library
+Runs on a timing box (docs/benchmark-procedure.md sections 6 and 10), standard library
 only, beside `bin/` (the manifest's binaries), `cfg/`, the clips as raw YUV on tmpfs, and
 a copy of `nceval/streamstrip.py` and `nceval/codecs.py` (`fleet` uploads them).
 

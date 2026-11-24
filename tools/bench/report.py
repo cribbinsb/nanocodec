@@ -5,7 +5,7 @@
 
 RUN_DIR holds the plan's `jobs.json` and `manifest.json`, and one directory per machine series
 (`series/<name>/`) with the box stages' `encodes.jsonl` and `scores.jsonl`
-(docs/benchmark-procedure.md section 13). The report reads stored records only: nothing is
+(docs/benchmark-procedure.md sections 8-10 and 13). The report reads stored records only: nothing is
 encoded, decoded or measured here. Its checks refuse the whole report (section 10):
 
   - V13 every planned point of every series has an encode record and a score record;

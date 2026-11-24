@@ -1510,8 +1510,8 @@ tests.
   stored values (VMAF v1 at 6 decimals, MS-SSIM within 2.2e-6), so cached
   points stay valid across them. Build and numbers:
   `docs/handoff/eval-throughput.md` "GPU VMAF".
-- **Benchmark procedure (draft BP-1, 2026-11-23):** [benchmark-procedure.md](benchmark-procedure.md) is to become the one normative procedure for published results (single run per encode, c8a.large timing, cloud libvmaf scoring), measured in [analysis/benchmark-method-2026-11-23.md](analysis/benchmark-method-2026-11-23.md). Until its scripts exist, the rules below describe what the current charts did.
-- **Results charts: what a published BD number is (results audit 2026-11-23, findings 2,
+- **Benchmark procedure (BP-3.10, 2026-11-24):** [benchmark-procedure.md](benchmark-procedure.md) is the one normative procedure for published results: c8i.2xlarge spot timing, one run per encode, cloud libvmaf scoring, the 300-1200 kbps ladder, the common-set headline. **The "Results charts" rules below describe the legacy (pre-BP-3) charts only**; where they differ, BP-3.10 governs any new or republished result.
+- **Results charts (legacy, pre-BP-3; superseded by BP-3.10 for new results): what a published BD number was (results audit 2026-11-23, findings 2,
   7, 9, 11; `eval/nceval/chart.py`, `bdrate.py`, `jreal.regime_terms`, `buffer_use.py`):**
   - **Rungs.** Every encoder codes the real-use ladder 150 / 300 / 600 / 1200 kbps and the
     upper rungs 2400 / 4000 kbps (720p30 kbps, scaled per clip by (pixel rate / 720p30)^0.75,

@@ -4,7 +4,7 @@
     python3 -I score.py --encodes encodes.jsonl --jobs jobs.json --clips DIR --out out/ \
         --workers N [--cross-sample 0.02]
 
-Runs on a scoring box (docs/benchmark-procedure.md sections 6 and 10) beside `bin/` (the
+Runs on a scoring box (docs/benchmark-procedure.md sections 7 and 10) beside `bin/` (the
 decoders, `vmaf` and its v1 model) and a copy of `nceval/` (display, yuv, codecs). It reads
 the encode stage's records and streams; nothing is re-encoded. Per stream:
 
