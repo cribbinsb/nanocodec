@@ -3189,7 +3189,8 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
         let own = self.own_cadence_strength(f64::from(analysis.pre.static_fraction), motion);
-        self.inherited_depth(motion).map_or(own, |depth| own.max(depth))
+        self.inherited_depth(motion)
+            .map_or(own, |depth| own.max(depth))
     }
 
     /// The cadence's own strength for a frame's still-block share and
