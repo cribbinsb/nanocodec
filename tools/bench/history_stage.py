@@ -44,13 +44,17 @@ def register(day: dict, build: Path, tools: str) -> None:
 
 
 def bin_dir(base_bin: Path, build: Path, target: Path) -> Path:
-    """The run's reference binaries with the day's nanocodec (links; `stage` copies them)."""
+    """The run's reference binaries with the day's nanocodec, and the benchmark's own build as
+    the timing references' encoder (`fleet.REFERENCE_BINARY`); links, `stage` copies them."""
     target.mkdir(parents=True, exist_ok=True)
     for binary in base_bin.iterdir():
         link = target / binary.name
         if not link.exists():
             link.symlink_to((build / "nanocodec" if binary.name == "nanocodec"
                              else binary).resolve())
+    ref = target / fleet.REFERENCE_BINARY
+    if not ref.exists():
+        ref.symlink_to((base_bin / "nanocodec").resolve())
     return target
 
 

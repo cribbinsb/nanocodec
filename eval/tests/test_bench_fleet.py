@@ -480,3 +480,16 @@ def test_jobs_a_box_settled_go_back_when_its_end_canaries_refuse_it():
     assert q.finished()
     assert q.unsettle({j["id"] for j in unit}) == len(unit)
     assert not q.finished() and q.pending_count() == len(unit)
+
+
+def test_a_history_run_times_its_references_on_the_benchmark_build(tmp_path):
+    """The history rehearsal: 17 of 19 days' builds refused the record's reference command
+    (unknown params, no CBR); a run carrying the benchmark's build as nanocodec-ref runs its
+    references on it."""
+    shard = [{"input": "clip", "w": 1280, "h": 720, "fps": "30/1", "frames": 150}]
+    plain = fleet.references(shard, tmp_path)
+    assert any(j["argv"][0] == "{BIN}/nanocodec" for j in plain)
+    (tmp_path / fleet.REFERENCE_BINARY).write_text("x")
+    fixed = fleet.references(shard, tmp_path)
+    assert all(j["argv"][0] != "{BIN}/nanocodec" for j in fixed)
+    assert any(j["argv"][0] == "{BIN}/nanocodec-ref" for j in fixed)

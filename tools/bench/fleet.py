@@ -659,9 +659,10 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
             s.upload(box_stage(a.run, "queue"), "bench")
             s.run_detached(prepare_command(), "bench/prepare.log", 15, max_errors=0)
             feed = BoxFeed(fleet, s, name, first[0]["input"])
+            refs = references(first, a.run / "stage" / "bin")
             feed.write("bench/canaries.json", json.dumps(canary_jobs(
-                fleet.planned, first[0]["input"], a.canaries, references(first))))
-            feed.write("bench/references.json", json.dumps(references(first)))
+                fleet.planned, first[0]["input"], a.canaries, refs)))
+            feed.write("bench/references.json", json.dumps(refs))
             background = loaded_slot(name, a.background_share)
             row["background"] = background
             if background:
@@ -1206,15 +1207,25 @@ REFERENCE_FAMILIES = ("x264-medium", "nanocodec-av1@medium")
 REFERENCE_RUNG = 500
 
 
-def references(shard: list[dict]) -> list[dict]:
+#: A run whose encoder under test is not today's (the history series' daily builds) carries
+#: the benchmark's own build as this binary: the timing references always run the record's
+#: commands on one fixed build (a day's build may not know them: 2026-11-06 had no CBR).
+REFERENCE_BINARY = "nanocodec-ref"
+
+
+def references(shard: list[dict], bin_dir: Path | None = None) -> list[dict]:
     sys.path.insert(0, str(REPO / "tools" / "bench"))
     import plan
     first = shard[0]
     clip = {"name": first["input"], "width": first["w"], "height": first["h"], "fps": first["fps"],
             "source_kbps": float("inf")}  # a reference, not a ladder point: no source cap
-    jobs = plan.plan([clip], list(REFERENCE_FAMILIES), "cbr", [REFERENCE_RUNG], first["frames"],
-                     300)
-    return [j for j in jobs if not j["anchor_extra"]]
+    jobs = [j for j in plan.plan([clip], list(REFERENCE_FAMILIES), "cbr", [REFERENCE_RUNG],
+                                 first["frames"], 300) if not j["anchor_extra"]]
+    if bin_dir is not None and (bin_dir / REFERENCE_BINARY).exists():
+        for job in jobs:
+            if job["argv"][0] == "{BIN}/nanocodec":
+                job["argv"] = [f"{{BIN}}/{REFERENCE_BINARY}", *job["argv"][1:]]
+    return jobs
 
 
 def box_stage(run: Path, key: str, clips: set[str] = frozenset()) -> Path:
