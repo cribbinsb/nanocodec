@@ -631,7 +631,7 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
                        purpose=plan_purpose(a),
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
-                       preferred_zone=zone, launch_wait_minutes=10, arch=image_arch(a.type),
+                       preferred_zone=zone, launch_wait_minutes=10, arch=image_arch(a.types[0]),
                        purpose_vcpu_cap=a.vcpu_cap,
                        excluded_zones=() if fleet.zone_fallback else AVOID_ZONES,
                        tags={"Owner": "bench", "Series": a.series})
@@ -640,7 +640,7 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
     first = fleet.queue.take(name, set())
     if first is None:
         return "done"
-    row: dict = {"box": name, "type": a.type, "preferred_zone": zone}
+    row: dict = {"box": name, "type": a.types[0], "preferred_zone": zone}
     session: list[Session] = []
     try:
         with Session(spec, stop, fleet.clients) as s:
