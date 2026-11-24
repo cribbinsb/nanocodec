@@ -112,14 +112,14 @@ def estimate_minutes(pipe_runs: Path, jobs: list[dict], rounds: int) -> float:
 
 
 def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand: bool,
-              purpose: str, session_for=Session) -> None:
+              purpose: str, session_for=Session, budget_usd: float = BOX_BUDGET_USD) -> None:
     """One box: upload, readiness, pipe-cleaner, the rounds, results back."""
     plan_jobs = json.loads((stage_dir / "plan.json").read_text())["jobs"]
     jobs = len(plan_jobs)
     spec = SessionSpec(region=target.region, instance_type=target.instance_type,
                        arch=target.ami_arch, purpose=purpose,
                        on_demand=on_demand or target.on_demand,
-                       lifetime_minutes=BOX_LIFETIME_MINUTES, budget_usd=BOX_BUDGET_USD,
+                       lifetime_minutes=BOX_LIFETIME_MINUTES, budget_usd=budget_usd,
                        root_gb=16, spill=False)
     remote_out = f"~/{REMOTE_DIR}/out"
     started = time.monotonic()
@@ -158,8 +158,10 @@ def main(argv: list[str]) -> None:
     p.add_argument("--rounds", type=int, required=True)
     p.add_argument("--purpose", required=True)
     p.add_argument("--on-demand", action="store_true")
+    p.add_argument("--budget", type=float, default=BOX_BUDGET_USD, help="per-box cap, USD")
     a = p.parse_args(argv)
-    run_shard(a.stage, TARGETS[a.target], a.out, a.rounds, a.on_demand, a.purpose)
+    run_shard(a.stage, TARGETS[a.target], a.out, a.rounds, a.on_demand, a.purpose,
+              budget_usd=a.budget)
 
 
 if __name__ == "__main__":

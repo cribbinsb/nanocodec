@@ -74,7 +74,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import say  # noqa: E402
-from cpu_ab_shard import (DEFAULT_TARGETS, MAX_RUN_VCPUS, TARGET_VCPUS, TARGETS,  # noqa: E402
+from cpu_ab_shard import (BOX_BUDGET_USD, DEFAULT_TARGETS, MAX_RUN_VCPUS, TARGET_VCPUS, TARGETS,  # noqa: E402
                           box_command, prepare_command)
 from nceval import decision_cpu, key_shares, retention  # noqa: E402
 from nceval.clipframes import ClipFrames  # noqa: E402
@@ -607,7 +607,7 @@ def stage(stage_dir: Path, jobs: list[dict], binaries: dict[str, Path],
 
 
 def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_demand: bool,
-                  purpose: str) -> list[str]:
+                  purpose: str, box_budget: float) -> list[str]:
     """Every shard in its own process (aws_session's signal handling needs a main thread),
     all at once, each a light cpu_ab_shard.py (about 24 MB, not this module's ~110 MB with
     nceval: 13 runs of 9 shards once filled the PC's memory); a failed shard is retried once on demand. Returns the shards that failed."""
@@ -618,7 +618,8 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
         return subprocess.Popen(
             [sys.executable, str(SHARD_SCRIPT), "--stage", str(stage_dirs[label]),
              "--target", target, "--out", str(run_dir / label), "--rounds", str(rounds),
-             "--purpose", purpose] + (["--on-demand"] if demand else []),
+             "--purpose", purpose, "--budget", str(box_budget)]
+            + (["--on-demand"] if demand else []),
             stdout=log, stderr=subprocess.STDOUT)
 
     running = {label: (start(label, 1, on_demand), 1) for label in stage_dirs}
@@ -822,7 +823,8 @@ def main_ab(args) -> None:
         print(box_command(1, args.rounds, "out/runs.jsonl"))
         return
     try:
-        failed = launch_shards(stage_dirs, run_dir, args.rounds, args.on_demand, args.purpose)
+        failed = launch_shards(stage_dirs, run_dir, args.rounds, args.on_demand, args.purpose,
+                               args.box_budget)
     finally:
         shutil.rmtree(run_dir / "stage", ignore_errors=True)
     summary = summarize(run_dir)
@@ -873,6 +875,8 @@ def main(argv: list[str]) -> None:
                    help=f"comma-separated, of {', '.join(sorted(TARGETS))}")
     p.add_argument("--boxes", type=int, default=1, help="boxes per target (jobs split)")
     p.add_argument("--on-demand", action="store_true", help="on-demand boxes, not spot")
+    p.add_argument("--box-budget", type=float, default=BOX_BUDGET_USD,
+                   help=f"per-box cost cap, USD (default {BOX_BUDGET_USD})")
     p.add_argument("--purpose", default="cpu-ab")
     p.add_argument("--out", type=Path, help="run directory (default under WORK)")
     p.add_argument("--json", type=Path, help="summary file (default RUN/summary.json)")

@@ -1332,7 +1332,8 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   150 frames, CBR 600, 5 rounds, targets `graniterapids` (c8i.2xlarge) and `graviton4`
   (c8g.2xlarge), eu-north-1 spot, no spill to other regions (`cpu_ab_shard.TARGETS` also has
   `zen5`, c8a.2xlarge on demand, never a default; an x86 and an Arm target need the builds
-  as commits, since a binary serves one architecture). One run holds at most 200 spot vCPUs
+  as commits, since a binary serves one architecture; `--box-budget` caps each box, default
+  $1). One run holds at most 200 spot vCPUs
   (`MAX_RUN_VCPUS`, 25 boxes): the region's 1200-vCPU quota is shared with the benchmark.
   It prints, per rung and target, the change in
   cycles (CPU time where a box counts none) as the mean of the per-round paired log ratios
