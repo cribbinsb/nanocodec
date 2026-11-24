@@ -1438,9 +1438,14 @@ def run_scoring(entries: list[tuple[Command, Path]],
         f"{gpuscore.SCOPE_MEMORY_MAX}, {slots} GPU slots, one VMAFx server, "
         f"{gpuscore.worker_share()} workers a command); encodes on boxes")
     started = time.monotonic()
+    service_before = scope_usage(gpuscore.SERVICE_SLICE).get("pc_cpu_s", 0.0)
     subprocess.call(argv, cwd=REPO / "eval", env=common)
     wall = time.monotonic() - started
-    usage = scope_usage(unit)
+    usage = scope_usage(f"{unit}.scope")
+    # the whole service's CPU over this run (other commands in it included): a scope that
+    # ends at once (the VMAFx server already up in another) has no accounting of its own
+    usage["service_cpu_s"] = round(scope_usage(gpuscore.SERVICE_SLICE).get("pc_cpu_s", 0.0)
+                                   - service_before, 1)
     out: list[dict | None] = []
     for command, home in entries:
         status_file = home / "status"
@@ -1466,9 +1471,9 @@ def run_scoring(entries: list[tuple[Command, Path]],
 
 
 def scope_usage(unit: str) -> dict:
-    """The scope's CPU seconds and peak memory so far (systemd accounting); empty when
-    systemd does not report them (the scope already gone)."""
-    shown = subprocess.run(["systemctl", "--user", "show", f"{unit}.scope", "-p",
+    """A unit's (scope's or slice's) CPU seconds and peak memory so far (systemd
+    accounting); empty when systemd does not report them (the scope already gone)."""
+    shown = subprocess.run(["systemctl", "--user", "show", unit, "-p",
                             "CPUUsageNSec", "-p", "MemoryPeak"], capture_output=True,
                            text=True).stdout
     values = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
