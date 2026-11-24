@@ -1771,6 +1771,8 @@ param_group! {
             "1 runs the full mode decision (sub-sample refinement, intra trial) against the second reference; 0 ranks its zero, predicted and scaled-seed vectors only: 0 is faster",
         second_compound_margin: 0.15, [0.0, 4.0],
             "compound inter trial gate: try the equal-weight average of primary and secondary inter winners only when the worse single-reference cost is within this fraction of the better one (0 = off when neither ties; higher tries compound on more blocks)",
+        second_bilinear: 0.0, [0.0, 1.0],
+            "with `refs.second`: 1 ranks the second reference's candidates (zero, the scaled primary winner and search vector, the primary's predicted vectors scaled) on bilinear predictions with a codec-independent bit estimate, and prices only the winner exactly with the codec's filter and mode bits (its predictor lists built for that block alone): cheaper than the cheap ranking",
         second_screen: 0.0, [0.0, 4.0],
             "with `refs.second`: rank the second reference only where the seed's bilinear prediction from it costs less than this times the primary choice (0: every block): lower is faster",
         second_lean: 0.0, [0.0, 8.0],

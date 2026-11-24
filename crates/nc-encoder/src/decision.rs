@@ -39,7 +39,9 @@ use nc_analysis::linear_threshold::{
     LinearThreshold, block_size_feature, flag_feature, log_lambda_feature,
 };
 
+mod bilinear;
 mod compound;
+pub(crate) use bilinear::{exact_inter_cost, rank_bilinear};
 pub(crate) use compound::{choose_compound_mode, choose_pair_merge, choose_primary_pair};
 
 // The decision's tunable thresholds are `DecisionParams` (`params.rs`); the

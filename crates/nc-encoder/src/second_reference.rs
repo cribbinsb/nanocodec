@@ -167,6 +167,9 @@ pub(crate) struct SecondReference {
     pub(crate) refine_margin: f32,
     /// `refs.second_compound_margin` gate for compound inter trials.
     pub(crate) compound_margin: f32,
+    /// `refs.second_bilinear`: the bilinear ranking of the second
+    /// reference's candidates.
+    pub(crate) bilinear: bool,
     /// `refs.second_screen`: the seed's cost bound, as a multiple of the
     /// primary choice's, for ranking the second reference (0: off).
     pub(crate) screen: f32,
@@ -235,6 +238,7 @@ impl SecondReference {
             refine_margin: params.second_refine_margin,
             compound_margin: params.second_compound_margin,
             screen: params.second_screen,
+            bilinear: params.second_bilinear >= 0.5,
             lean: (params.second_lean >= 0.5).then(|| params.second_lean.round() as usize),
             plan: None,
             suspended: false,
