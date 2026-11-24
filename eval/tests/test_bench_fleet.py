@@ -14,25 +14,25 @@ sys.path.insert(0, str(REPO / "eval"))
 import fleet  # noqa: E402
 
 
-def jobs(clips: dict[str, int]) -> list[dict]:
-    return [{"id": f"{c}|{n}", "input": c} for c, count in clips.items() for n in range(count)]
+def jobs(clips: dict[str, int], seconds: float = 20.0) -> list[dict]:
+    return [{"id": f"{c}|{n}", "input": c, "expected_s": seconds}
+            for c, count in clips.items() for n in range(count)]
 
 
 def test_units_stay_on_one_clip_and_prefer_the_box_s_clips():
-    q = fleet.WorkQueue(jobs({"a": 20, "b": 5}), unit_jobs=8)
+    q = fleet.WorkQueue(jobs({"a": 20, "b": 5}))
     unit = q.take("box0", set())
-    assert {j["input"] for j in unit} == {"a"} and len(unit) == 8  # the clip with most work
+    assert {j["input"] for j in unit} == {"a"} and len(unit) == 6  # 120 s of 20 s jobs
     assert {j["input"] for j in q.take("box1", {"b"})} == {"b"}
     assert {j["input"] for j in q.take("box0", {"a"})} == {"a"}
 
 
 def test_a_lost_box_gives_back_only_its_unsettled_jobs():
-    q = fleet.WorkQueue(jobs({"a": 10}), unit_jobs=8)
+    q = fleet.WorkQueue(jobs({"a": 10}))
     unit = q.take("box0", set())
     q.settle("box0", {unit[0]["id"], unit[1]["id"]})
-    assert q.release("box0") == 6
-    assert q.pending_count() == 8  # six back, ahead of the two never taken
-    assert q.take("box1", set())[0]["id"] == unit[2]["id"]
+    assert q.release("box0") == 4
+    assert q.pending_count() == 8  # four back beside the four never taken
     assert not q.finished()
 
 
@@ -110,7 +110,7 @@ def test_coded_jobs_waiting_for_references_do_not_stop_the_feed():
     counting them as held work starved boxes whose jobs were slow, and they stalled)."""
     import datetime
     import types
-    q = fleet.WorkQueue(jobs({"a": 40}), unit_jobs=8)
+    q = fleet.WorkQueue(jobs({"a": 40}, seconds=15.0))
     fake = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=60), queue=q)
     s = types.SimpleNamespace(launched=datetime.datetime.now(datetime.timezone.utc))
     feed = fleet.BoxFeed(fake, s, "box0-0", "a")
@@ -119,9 +119,9 @@ def test_coded_jobs_waiting_for_references_do_not_stop_the_feed():
     feed.write = lambda path, text: sent.append(path)
     feed.send(q.take("box0-0", set()))
     feed.send(q.take("box0-0", set()))
-    coded = {j["id"] for j in q.held("box0-0")}  # 16 coded, none settled yet
-    feed.top_up(job_s=10.0, recorded=coded)  # want = 16 uncoded jobs
-    assert len([p for p in sent if "unit-" in p]) == 4
+    coded = {j["id"] for j in q.held("box0-0")}  # 16 coded (240 s), none settled yet
+    feed.top_up(recorded=coded)  # wants INBOX_SECONDS (120 s) of uncoded work: one more unit
+    assert len([p for p in sent if "unit-" in p]) == 3
 
 
 def test_the_benchmark_cap_counts_every_live_box_of_its_purpose():
@@ -130,7 +130,7 @@ def test_the_benchmark_cap_counts_every_live_box_of_its_purpose():
 
     class Pages:
         def paginate(self, Filters):
-            assert {"Name": "tag:Purpose", "Values": ["bench"]} in Filters
+            assert {"Name": "tag:Purpose", "Values": ["bench", "bench-*"]} in Filters
             return [{"Reservations": [{"Instances": [
                 {"CpuOptions": {"CoreCount": 48, "ThreadsPerCore": 2}},
                 {"CpuOptions": {"CoreCount": 4, "ThreadsPerCore": 2}}]}]}]
@@ -187,12 +187,14 @@ def test_the_rehearsal_takes_whole_clips_largest_and_smallest():
     jobs = [{"id": f"{c}|{n}", "input": c, "w": w, "h": h}
             for c, w, h in (("a", 640, 360), ("b", 1280, 720), ("c", 1920, 1080))
             for n in range(3)]
+    jobs.append({"id": "vvenc|b|1", "input": "b", "w": 1280, "h": 720, "expected_s": 850.0})
     picked = fleet.rehearsal_jobs(jobs, 2)
-    assert {j["input"] for j in picked} == {"a", "c"} and len(picked) == 6
+    assert {j["input"] for j in picked} == {"a", "b", "c"}
+    assert "vvenc|b|1" in {j["id"] for j in picked}  # the long tail is rehearsed too
 
 
 def test_a_short_queue_is_shared_over_every_slot():
-    q = fleet.WorkQueue(jobs({"a": 21}), unit_jobs=8, slots=11)
+    q = fleet.WorkQueue(jobs({"a": 21}), slots=11)
     sizes = [len(q.take(f"box{i}-0", set()) or []) for i in range(11)]
     assert all(sizes) and max(sizes) == 2  # every box gets work at once
     assert sum(sizes) + q.pending_count() == 21
@@ -268,3 +270,27 @@ def test_placement_scores_shrink_the_request_to_what_the_account_may_explore():
     ec2 = Ec2()
     assert fleet.placement_scores(ec2, "c8i.2xlarge", 100, "eu-north-1")["boxes"] == 25
     assert ec2.asked == [100, 50, 25]
+
+
+def test_the_queue_hands_out_the_longest_jobs_first_and_alone():
+    """RCA R10: descending expected duration; a job past UNIT_SECONDS is its own unit."""
+    work = [{"id": f"s{i}", "input": "a", "expected_s": 10.0} for i in range(30)]
+    work += [{"id": "vvenc", "input": "b", "expected_s": 850.0},
+             {"id": "x265", "input": "a", "expected_s": 300.0}]
+    q = fleet.WorkQueue(work, slots=4)
+    assert [j["id"] for j in q.take("box0-0", set())] == ["vvenc"]
+    assert [j["id"] for j in q.take("box1-0", set())] == ["x265"]
+    assert all(j["expected_s"] == 10.0 for j in q.take("box2-0", {"a"}))
+
+
+def test_estimates_and_fleet_size_come_from_expected_seconds():
+    """RCA R10: a job's own measured time, else its family's per-pixel rate; boxes from the
+    expected seconds over the target, not from the job count."""
+    work = [{"id": "f|a|1", "family": "f", "w": 100, "h": 100, "frames": 10},
+            {"id": "f|b|1", "family": "f", "w": 200, "h": 100, "frames": 10},
+            {"id": "g|a|1", "family": "g", "w": 100, "h": 100, "frames": 10}]
+    fleet.expected_seconds(work, {"f|a|1": 50.0, "g|a|1": 7.0})
+    assert [j["expected_s"] for j in work] == [50.0, 100.0, 7.0]
+    assert fleet.fleet_size(work, target_minutes=1, vcpu_cap=1000, box_vcpus=8) == 3
+    many = [{"id": str(i), "expected_s": 6.0} for i in range(1000)]
+    assert fleet.fleet_size(many, target_minutes=30, vcpu_cap=1000, box_vcpus=8) == 5

@@ -63,12 +63,22 @@ TMPFS = "/mnt/nanocodec-clips"
 TIMING_CPU = 1
 APT = "ffmpeg python3-numpy python3-xxhash util-linux zstd"
 PURPOSE = "bench"
+
+
+def plan_purpose(a) -> str:
+    """The boxes' Purpose tag: `bench-<plan>` (RCA R6: each plan's spend is its own ledger
+    rows, `aws_session.py ledger --by purpose`); every benchmark purpose starts `bench`, which
+    the vCPU cap counts together."""
+    return f"{PURPOSE}-{a.plan}" if getattr(a, "plan", None) else PURPOSE
 #: BP-3.10: the timing machine, on spot.
 TIMING_TYPE, TIMING_REGION = "c8i.2xlarge", "eu-north-1"
 #: Untimed boxes (scoring, packed encodes) follow docs/aws-cost-guide.md rows 3 and 4: c7i or
 #: c6i .24xlarge spot in eu-north-1, whichever is cheaper per vCPU at launch (the session
 #: orders its candidate types that way). c7a is never used (owner: double-pumped AVX-512).
 UNTIMED_TYPES = ("c7i.24xlarge", "c6i.24xlarge")
+#: vCPUs per box type the fleets use (for the cap and fleet sizing).
+BOX_VCPUS = {"c8i.2xlarge": 8, "c8g.2xlarge": 8, "c8g.8xlarge": 32, "c7i.24xlarge": 96,
+             "c6i.24xlarge": 96}
 #: Scoring runs on Graviton first (docs/aws-cost-guide.md rule 1: never x86 where Arm is
 #: cheaper and will do): c8g.8xlarge scored 1,113 1080p streams per box-hour at $0.164/h
 #: ($0.147 per 1,000, against $0.22 on c6i.24xlarge) with scores identical to x86 per frame
@@ -106,10 +116,14 @@ def check_free_disk(path: Path) -> None:
                          f"{MIN_FREE_BYTES >> 30} GiB floor (NC_MIN_FREE_GIB)")
 #: The last line of a box's log: done, or failed with its reason.
 BOX_DONE, BOX_FAILED = "box done", "box failed: "
-#: BP-3.11 work units: a unit is up to UNIT_JOBS jobs of one clip; the driver keeps each box
-#: holding at least INBOX_SECONDS of work (and two units), checkpoints its records every
-#: POLL_S, and stops feeding it LIFETIME_MARGIN_MIN before its lifetime ends.
-UNIT_JOBS = 8
+#: BP-3.11 work units: the driver keeps each box holding about INBOX_SECONDS of expected work
+#: not yet coded (a longer unit alone), checkpoints its records every POLL_S, and stops feeding
+#: it LIFETIME_MARGIN_MIN before its lifetime ends.
+#: A unit's expected encode seconds (RCA R10); a longer job is a unit of its own.
+UNIT_SECONDS = 120
+#: The share of a timing box's time spent on jobs (setup, references and canaries are the
+#: rest): 77 % on "ours" CBR, 2026-11-24.
+BOX_BUSY_SHARE = 0.77
 INBOX_SECONDS = 120
 POLL_S = 30
 LIFETIME_MARGIN_MIN = 10
@@ -246,32 +260,46 @@ def serve_command(series: str, discard: bool, packed: int, background: bool = Fa
 
 class WorkQueue:
     """BP-3.11: the run's jobs, pending or in flight on a box, until settled (their record,
-    with its stream's SHA-256, on the PC, and its time bracketed by references). Boxes take
-    small units of one clip; a lost box's unsettled jobs go back to pending. Thread-safe."""
+    with its stream's SHA-256, on the PC, and its time bracketed by references). A lost box's
+    unsettled jobs go back to pending. Thread-safe.
 
-    def __init__(self, jobs: list[dict], unit_jobs: int = UNIT_JOBS, slots: int = 1) -> None:
-        self.lock, self.unit_jobs, self.slots = threading.Lock(), unit_jobs, slots
-        self.pending: dict[str, list[dict]] = {}
-        for job in jobs:
-            self.pending.setdefault(job["input"], []).append(job)
+    Longest first (RCA R10, the standard for parallel queues): jobs are handed out in
+    descending expected duration (`expected_s`, from `expected_seconds`), and units are sized
+    in expected seconds, not jobs: a job longer than UNIT_SECONDS is a unit of its own, shorter
+    ones fill a unit from one clip (the box's own clips first). A short queue's units shrink so
+    every slot gets work. On 2026-11-24 a fill-in's last five 1080p VVenC encodes (up to 14 min
+    each) came last, on 2 boxes, and set its end."""
+
+    def __init__(self, jobs: list[dict], slots: int = 1) -> None:
+        self.lock, self.slots = threading.Lock(), slots
+        self.pending = sorted(jobs, key=lambda j: -j.get("expected_s", 1.0))
         self.inflight: dict[str, dict[str, dict]] = {}
         self.settled: set[str] = set()
         self.total = len(jobs)
 
     def take(self, box: str, resident: set[str]) -> list[dict] | None:
-        """A unit for `box`: from a clip it holds if any is pending, else from the clip with
-        the most pending jobs (a clip's jobs stay together); None when nothing is pending."""
+        """The next unit for `box`, or None when nothing is pending."""
         with self.lock:
-            clips = [c for c in self.pending if self.pending[c]]
-            if not clips:
+            if not self.pending:
                 return None
-            here = [c for c in clips if c in resident]
-            clip = here[0] if here else max(clips, key=lambda c: len(self.pending[c]))
-            # a short queue is shared over every slot, not left to the first few (2026-11-24:
-            # 21 slow tail jobs in units of 8 would have run on 3 of 11 boxes)
-            pending = sum(map(len, self.pending.values()))
-            size = max(1, min(self.unit_jobs, -(-pending // self.slots)))
-            unit, self.pending[clip] = self.pending[clip][:size], self.pending[clip][size:]
+            head = self.pending[0]
+            if head.get("expected_s", 1.0) >= UNIT_SECONDS:
+                unit = [head]
+            else:
+                left = sum(j.get("expected_s", 1.0) for j in self.pending)
+                target = min(UNIT_SECONDS, left / self.slots)
+                here = [j for j in self.pending if j["input"] in resident]
+                clip = (here[0] if here else head)["input"]
+                unit, total = [], 0.0
+                for job in self.pending:  # longest first, from one clip
+                    if job["input"] != clip:
+                        continue
+                    unit.append(job)
+                    total += job.get("expected_s", 1.0)
+                    if total >= target:
+                        break
+            taken = {j["id"] for j in unit}
+            self.pending = [j for j in self.pending if j["id"] not in taken]
             self.inflight.setdefault(box, {}).update((j["id"], j) for j in unit)
             return unit
 
@@ -282,11 +310,10 @@ class WorkQueue:
                 self.inflight.get(box, {}).pop(job_id, None)
 
     def release(self, box: str) -> int:
-        """`box`'s unsettled jobs back to pending (ahead of the rest); how many."""
+        """`box`'s unsettled jobs back to pending, in their longest-first place; how many."""
         with self.lock:
             jobs = [j for j in self.inflight.pop(box, {}).values() if j["id"] not in self.settled]
-            for job in reversed(jobs):
-                self.pending.setdefault(job["input"], []).insert(0, job)
+            self.pending = sorted(self.pending + jobs, key=lambda j: -j.get("expected_s", 1.0))
             return len(jobs)
 
     def held(self, box: str) -> list[dict]:
@@ -295,11 +322,63 @@ class WorkQueue:
 
     def pending_count(self) -> int:
         with self.lock:
-            return sum(map(len, self.pending.values()))
+            return len(self.pending)
+
+    def pending_seconds(self) -> float:
+        with self.lock:
+            return sum(j.get("expected_s", 1.0) for j in self.pending)
 
     def finished(self) -> bool:
         with self.lock:
-            return len(self.settled) >= self.total and not any(self.pending.values())
+            return len(self.settled) >= self.total and not self.pending
+
+
+#: Where measured encode times are kept for the queue's estimates (one line per job id).
+DURATIONS = Path.home() / "nanocodec-data" / "bench" / "durations.json"
+
+
+def measured_durations(bench: Path) -> dict[str, float]:
+    """The median measured wall time of every job id coded on a timing box so far (all runs'
+    merged records), cached in DURATIONS."""
+    walls: dict[str, list[float]] = defaultdict(list)
+    for path in bench.glob("bp3-*/run/series/*/encodes.jsonl"):
+        with open(path) as f:
+            for line in f:
+                if '"wall_s"' not in line or '"untimed"' in line or '"canary"' in line \
+                        or '"reference"' in line or '"warmup"' in line:
+                    continue
+                r = json.loads(line)
+                if "id" in r and "stream_sha256" in r:
+                    walls[r["id"]].append(r["wall_s"])
+    return {k: sorted(v)[len(v) // 2] for k, v in walls.items()}
+
+
+def expected_seconds(jobs: list[dict], measured: dict[str, float]) -> None:
+    """Each job's `expected_s`: its own measured time, else the family's measured seconds per
+    megapixel-frame times the job's frames x size, else the median of all (RCA R10)."""
+    per_px: dict[str, list[float]] = defaultdict(list)
+    sizes = {j["id"]: j["w"] * j["h"] * j["frames"] for j in jobs if "w" in j}
+    for job in jobs:
+        if job["id"] in measured and job["id"] in sizes:
+            per_px[job["family"]].append(measured[job["id"]] / sizes[job["id"]])
+    family_rate = {f: sorted(v)[len(v) // 2] for f, v in per_px.items()}
+    fallback = sorted(measured.values())[len(measured) // 2] if measured else 1.0
+    for job in jobs:
+        if job["id"] in measured:
+            job["expected_s"] = measured[job["id"]]
+        elif job.get("family") in family_rate and job["id"] in sizes:
+            job["expected_s"] = family_rate[job["family"]] * sizes[job["id"]]
+        else:
+            job["expected_s"] = fallback
+
+
+def fleet_size(jobs: list[dict], target_minutes: float, vcpu_cap: int, box_vcpus: int) -> int:
+    """Boxes for a run from its expected seconds, not its job count (RCA R10): enough that the
+    work spread longest-first ends in about `target_minutes` (no fewer than the longest job
+    allows), within the benchmark's vCPU cap."""
+    total = sum(j.get("expected_s", 1.0) for j in jobs) / BOX_BUSY_SHARE
+    boxes = int(-(-total // (target_minutes * 60)))
+    return max(1, min(boxes, len(jobs), vcpu_cap // box_vcpus))
 
 
 def box_records(box_dir: Path) -> list[dict]:
@@ -420,21 +499,22 @@ class BoxFeed:
         subprocess.run([*self.s.ssh_base(), f"cat > {path}.part && mv {path}.part {path}"],
                        input=text.encode(), check=True)
 
-    def top_up(self, job_s: float, recorded: set[str]) -> None:
-        """Keep the box holding INBOX_SECONDS of work not yet coded (at least two units); END
+    def top_up(self, recorded: set[str]) -> None:
+        """Keep the box holding about INBOX_SECONDS of expected work not yet coded (one long
+        unit alone: a deep inbox of long jobs would leave other boxes idle at the end); END
         when the queue is empty or the box nears its lifetime. Coded jobs still waiting for
         their next references are not work the box holds (2026-11-24: counting them starved
         boxes whose units were shorter than a reference interval)."""
         if self.ended:
             return
-        want = max(2 * UNIT_JOBS, int(INBOX_SECONDS / max(job_s, 0.1)))
         near_end = utc_minutes_since(self.s.launched) > \
             self.fleet.a.lifetime - LIFETIME_MARGIN_MIN
 
-        def uncoded() -> int:
-            return sum(j["id"] not in recorded for j in self.fleet.queue.held(self.name))
+        def uncoded_s() -> float:
+            return sum(j.get("expected_s", 1.0) for j in self.fleet.queue.held(self.name)
+                       if j["id"] not in recorded)
 
-        while not near_end and uncoded() < want:
+        while not near_end and uncoded_s() < INBOX_SECONDS:
             unit = self.fleet.queue.take(self.name, set(self.clips))
             if unit is None:
                 break
@@ -463,20 +543,6 @@ def recorded_ids(box_dir: Path) -> set[str]:
     return ids
 
 
-def median_job_s(box_dir: Path) -> float:
-    path = box_dir / "encodes.jsonl"
-    walls = []
-    if path.exists():
-        for line in path.read_text().splitlines()[-50:]:
-            try:
-                r = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if "wall_s" in r:
-                walls.append(r["wall_s"])
-    return sorted(walls)[len(walls) // 2] if walls else 1.0
-
-
 def loaded_slot(name: str, share: float) -> bool:
     """The packing test (owner, 2026-11-24): every round(1/share)-th slot's boxes carry
     background load on their idle cores; none at share 0."""
@@ -499,7 +565,7 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
     every POLL_S, so a loss costs only the jobs it had not yet settled."""
     a, stop = fleet.a, fleet.stop
     spec = SessionSpec(region=a.region, instance_type=a.types[0], fallback_types=a.types[1:],
-                       purpose=PURPOSE,
+                       purpose=plan_purpose(a),
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
                        preferred_zone=zone, launch_wait_minutes=10, arch=image_arch(a.type),
@@ -579,7 +645,7 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
             size, last_growth = log_size.strip(), now
         elif now - last_growth > BOX_STALL_MIN:
             raise BoxLost(f"its log was silent for {BOX_STALL_MIN} min")
-        feed.top_up(median_job_s(local), recorded_ids(local))
+        feed.top_up(recorded_ids(local))
 
 
 #: How long a stopped box gets to finish its encode in progress and code its closing references.
@@ -759,7 +825,8 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
     choices = [a.types] if a.type_given else [ARM_SCORE_TYPES, UNTIMED_TYPES]
     for i, types in enumerate(choices):
         spec = SessionSpec(region=a.region, instance_type=types[0], fallback_types=types[1:],
-                           purpose=PURPOSE, lifetime_minutes=a.lifetime, budget_usd=a.budget,
+                           purpose=plan_purpose(a), lifetime_minutes=a.lifetime,
+                           budget_usd=a.budget,
                            on_demand=False, root_gb=a.root_gb, purpose_vcpu_cap=a.vcpu_cap,
                            launch_wait_minutes=a.lifetime if i else 10,
                            arch=image_arch(types[0]),
@@ -1136,8 +1203,14 @@ def run(a) -> None:
     base = a.run / "series" / a.series
     base.mkdir(parents=True, exist_ok=True)
     jobs = json.loads((a.run / "jobs.json").read_text())
-    done = {r["id"] for r in report_bracketed(base)}
+    done = valid_ids([a.run], a.series)
     todo = [j for j in jobs if j["id"] not in done]
+    expected_seconds(todo, measured_durations(a.run.parent.parent))
+    if not a.boxes:  # RCA R10: from the expected seconds, never the job count
+        a.boxes = fleet_size(todo, a.target_minutes, a.vcpu_cap,
+                             BOX_VCPUS.get(a.types[0], 8))
+    say(f"{len(todo)} jobs, {sum(j['expected_s'] for j in todo) / 3600:.1f} expected encode-hours "
+        f"(longest {max((j['expected_s'] for j in todo), default=0):.0f} s) on {a.boxes} boxes")
     stop = threading.Event()
     fleet = Fleet(a, todo, stop)
     logs = {i: base / f"slot{i}.log" for i in range(a.boxes)}
@@ -1151,13 +1224,6 @@ def run(a) -> None:
     if left:
         raise SystemExit(f"refused: {left} jobs unsettled (fleet budget or attempts); "
                          "`missing` lists them")
-
-
-def report_bracketed(base: Path) -> list[dict]:
-    """The settled job records already merged in a series (a re-started run skips them)."""
-    import report
-    path = base / "encodes.jsonl"
-    return report.bracketed(report.read_jsonl(path)) if path.exists() else []
 
 
 #: `status` measures each stage's rate over this window.
@@ -1190,21 +1256,22 @@ def stage_progress(groups: dict[str, list[dict]], total: int, done: set[str],
 
 def running_boxes(base: Path) -> list[tuple[float, float]]:
     """(price per hour, hours so far) of each box a series' logs show launched and not ended."""
-    import datetime
+    return [box for log in base.glob("*.log") for box in running_boxes_in(log)]
+
+
+def running_boxes_in(log: Path) -> list[tuple[float, float]]:
+    """(price per hour, hours so far) of each box one log shows launched and not ended."""
     boxes = []
-    for log in base.glob("*.log"):
-        text = log.read_text(errors="replace")
-        for session in text.split("] launched ")[1:]:
-            if "session cost" in session:
-                continue
-            price = re.search(r"spot \$([0-9.]+)/h", session)
-            started = re.search(r"\[aws (\d\d):(\d\d):(\d\d)\] .*running at", session)
-            if price and started:
-                now = datetime.datetime.now(datetime.timezone.utc)
-                h, m, sec = (int(x) for x in started.groups())
-                began = now.replace(hour=h, minute=m, second=sec)
-                boxes.append((float(price.group(1)),
-                              max(0.0, (now - began).total_seconds() / 3600)))
+    for session in log.read_text(errors="replace").split("] launched ")[1:]:
+        if "session cost" in session:
+            continue
+        price = re.search(r"spot \$([0-9.]+)/h", session)
+        started = re.search(r"\[aws (\d\d):(\d\d):(\d\d)\] .*running at", session)
+        if price and started:
+            now = datetime.datetime.now(datetime.timezone.utc)
+            h, m, sec = (int(x) for x in started.groups())
+            began = now.replace(hour=h, minute=m, second=sec)
+            boxes.append((float(price.group(1)), max(0.0, (now - began).total_seconds() / 3600)))
     return boxes
 
 
@@ -1217,7 +1284,8 @@ def purpose_spend(ledger_text: str, purpose: str, since: str) -> float:
         if len(cells) < 7 or not cells[0].startswith("20") or cells[0] < since:
             continue
         event = cells[3]
-        if event.split(" (")[0] != purpose or "started" in event:
+        name = event.split(" (")[0]
+        if not (name == purpose or name.startswith(f"{purpose}-")) or "started" in event:
             continue
         cost = re.findall(r"\$([0-9.]+)", cells[6])
         if cost and "cap" not in cells[6]:
@@ -1233,14 +1301,23 @@ def status(runs: list[Path], since: str | None, group: bool = False) -> None:
     import report
     from aws_session import LEDGER
     now, hourly, unbooked, worst_eta = clock.time(), 0.0, 0.0, 0.0
+    measured = measured_durations(runs[0].parent.parent)
     for run in runs:
-        jobs = {j["id"] for j in json.loads((run / "jobs.json").read_text())}
+        planned = json.loads((run / "jobs.json").read_text())
+        jobs = {j["id"] for j in planned}
         for base in sorted((run / "series").iterdir()):
             by_box = {box.name: box_records(box) for box in base.glob("box*") if box.is_dir()}
             records = [r for recs in by_box.values() for r in recs]
             valid = valid_ids([run], base.name)
             enc = stage_progress({b: [r for r in recs if report.is_job(r)]
                                   for b, recs in by_box.items()}, len(jobs), valid & jobs, now)
+            # RCA R10: the encode ETA from the remaining expected seconds over the boxes up
+            left = [j for j in planned if j["id"] not in valid]
+            expected_seconds(left, measured)
+            encode_boxes = max(1, sum(1 for log in base.glob("slot*.log")
+                                      for _ in running_boxes_in(log)))
+            enc["eta_min"] = round(sum(j["expected_s"] for j in left) / BOX_BUSY_SHARE
+                                   / encode_boxes / 60) if left else 0
             score_groups = {f.parent.name: [json.loads(line) for line in f.read_text().splitlines()
                                             if line.strip().endswith("}")]
                             for f in base.glob("score*/scores.jsonl")}
@@ -1265,7 +1342,7 @@ def status(runs: list[Path], since: str | None, group: bool = False) -> None:
         print(f"all {len(runs)} runs ({series}): {len(planned) - len(left)} of {len(planned)} "
               f"planned jobs valid; {len(left)} missing")
     if since is not None:
-        mine = purpose_spend(LEDGER.read_text(), PURPOSE, since)
+        mine = purpose_spend(LEDGER.read_text(), PURPOSE, since)  # every bench-* purpose
         print(f"benchmark ({PURPOSE}) booked since {since}: ${mine:.2f}; running boxes about "
               f"${unbooked:.2f} unbooked at ${hourly:.2f}/h; projected "
               f"${mine + unbooked + hourly * worst_eta / 60:.2f} at the slowest ETA "
@@ -1391,14 +1468,21 @@ def preflight(a) -> None:
         print(f"approval of ${a.approve:.2f} by {a.approved_by} recorded for this tools commit")
 
 
+#: The rehearsal adds the run's longest jobs, so the tail of long encodes is rehearsed too.
+REHEARSAL_LONG_JOBS = 4
+
+
 def rehearsal_jobs(jobs: list[dict], clips: int) -> list[dict]:
     """The rehearsal's sample of a run: every job of `clips` clips (whole clips, so the report
     can draw every curve): the largest clip (the slowest encodes and the heaviest scoring) and
-    the smallest (the shortest encodes, where V7's clock rule bit)."""
+    the smallest (the shortest encodes, where V7's clock rule bit); plus the run's
+    REHEARSAL_LONG_JOBS longest jobs by expected seconds (RCA R10: a tail of long jobs)."""
     sizes = {j["input"]: j["w"] * j["h"] for j in jobs}
     order = sorted(sizes, key=lambda c: (sizes[c], c))
     chosen = {order[-1], order[0], *order[1:max(0, clips - 1)]}
-    return [j for j in jobs if j["input"] in chosen]
+    longest = {j["id"] for j in sorted(jobs, key=lambda j: -j.get("expected_s", 0.0))
+               [:REHEARSAL_LONG_JOBS]}
+    return [j for j in jobs if j["input"] in chosen or j["id"] in longest]
 
 
 def rehearse(a) -> None:
@@ -1410,7 +1494,9 @@ def rehearse(a) -> None:
     import report
     for source in a.runs:
         target = a.out / source.parent.name
-        jobs = rehearsal_jobs(json.loads((source / "jobs.json").read_text()), a.clips)
+        planned = json.loads((source / "jobs.json").read_text())
+        expected_seconds(planned, measured_durations(source.parent.parent))
+        jobs = rehearsal_jobs(planned, a.clips)
         sample = a.out / f"{source.parent.name}-jobs.json"
         a.out.mkdir(parents=True, exist_ok=True)
         sample.write_text(json.dumps(jobs))
@@ -1422,6 +1508,7 @@ def rehearse(a) -> None:
                       canaries=3, score_workers=0, rescore=None, ids=None, no_merge=False,
                       score_bin=None, tag="", type=None, type_given=False)
         run(ap_.Namespace(**common, step="run", boxes=2, chaos=True, rehearsal=True, ungated=None,
+                          target_minutes=15,
                           types=(TIMING_TYPE,), fleet_budget=1.0))
         score(ap_.Namespace(**common, step="score", boxes=1, types=ARM_SCORE_TYPES))
         result = report.report(target)
@@ -1474,6 +1561,8 @@ def main() -> None:
     for name in ("run", "score"):
         add_run_args(sub.add_parser(name))
     a = ap.parse_args()
+    if a.step == "score" and not a.boxes:
+        a.boxes = 1
     if hasattr(a, "type"):
         a.type_given = bool(a.type)
         a.types = resolve_types(a)
@@ -1518,6 +1607,8 @@ def add_run_args(rn) -> None:
     rn.add_argument("--ungated", metavar="REASON",
                     help="(run) launch without a rehearsal and approval for this tools commit; "
                          "printed and recorded (RCA R1)")
+    rn.add_argument("--plan", help="the plan's name: boxes are tagged Purpose bench-<plan>, so "
+                                   "its spend is its own ledger rows (RCA R6)")
     rn.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP,
                     help="the benchmark's share of the region's spot quota, all fleets together "
                          f"(default {BENCH_VCPU_CAP})")
@@ -1539,7 +1630,11 @@ def add_run_args(rn) -> None:
                                    f"(x86 {' or '.join(UNTIMED_TYPES)} as fallback) for scoring, "
                                    f"{' or '.join(UNTIMED_TYPES)} for --packed (the cost guide)")
     rn.add_argument("--region", default=TIMING_REGION, help=f"default {TIMING_REGION}")
-    rn.add_argument("--boxes", type=int, default=1)
+    rn.add_argument("--boxes", type=int, default=0,
+                    help="boxes; 0 (default): from the expected seconds and --target-minutes "
+                         "(run), 1 (score)")
+    rn.add_argument("--target-minutes", type=float, default=30,
+                    help="(run) the wall time the fleet is sized for (RCA R10)")
     rn.add_argument("--score-workers", type=int, default=0,
                     help="scoring workers per box; 0 (default): as many as the box's CPUs and "
                          "memory allow")

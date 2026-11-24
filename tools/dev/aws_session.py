@@ -1043,7 +1043,7 @@ def purpose_vcpus(ec2, purpose: str) -> int:
     """vCPUs of this project's live instances tagged with `purpose` (every live state)."""
     used = 0
     pages = ec2.get_paginator("describe_instances").paginate(Filters=[
-        {"Name": "tag:Purpose", "Values": [purpose]},
+        {"Name": "tag:Purpose", "Values": [purpose, f"{purpose}-*"]},  # and its plans
         {"Name": "instance-state-name",
          "Values": ["pending", "running", "stopping", "shutting-down"]}])
     for page in pages:
