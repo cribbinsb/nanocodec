@@ -36,3 +36,13 @@ def test_every_stream_is_scored_by_the_standard_decoder_first():
 def test_ffmpeg_gives_one_frame_per_coded_frame(tmp_path):
     argv = score.decode_argv(["ffmpeg"], tmp_path / "s.ivf", tmp_path / "d.yuv")
     assert argv[argv.index("-fps_mode") + 1] == "passthrough"
+
+
+def test_scoring_workers_are_capped_by_memory():
+    """2026-11-24: 90 workers' 1080p decodes filled a scoring box's disk; decodes now live in
+    memory, so the workers are capped by what fits (two decodes plus overhead each)."""
+    hd = {"w": 1920, "h": 1080, "frames": 130}  # 404 MB per decode
+    meminfo = f"MemAvailable: {146 * 2**20} kB\n"  # the c6i.24xlarge diagnostic box
+    assert score.worker_cap(90, [hd], meminfo) == (138 << 30) // (2 * 404_352_000 + (1 << 30))
+    assert score.worker_cap(4, [hd], meminfo) == 4
+    assert score.worker_cap(90, [hd], f"MemAvailable: {4 * 2**20} kB\n") == 1

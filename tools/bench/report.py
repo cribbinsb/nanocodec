@@ -76,7 +76,8 @@ BUCKET_S = 1.0
 #: re-run.
 SPEED_UNCHECKED = False
 V6_FAILURES: list[str] = []
-#: V6: the boxes refused (references or canaries), whose jobs are coded again; reported.
+#: V6: the boxes (canaries, missing references) and reference points (diverging references)
+#: refused; their jobs are coded again. Reported.
 REFUSED_BOXES: dict[str, str] = {}
 
 
@@ -101,7 +102,8 @@ def load_series(run: Path, jobs: dict[str, dict],
         # coded stream serves)
         if check_speed:
             encodes, refused = timed_records(series, records)
-            REFUSED_BOXES.update({f"{series}/{b}": why for b, why in refused.items()})
+            REFUSED_BOXES.update({f"{series}/{refusal_name(b)}": why
+                                  for b, why in refused.items()})
         else:
             encodes = [r for r in records if is_job(r)]
         scores = {r["id"]: r for r in read_jsonl(series_dir / "scores.jsonl")}
@@ -153,8 +155,10 @@ def bracketed(records: list[dict]) -> list[dict]:
 def reference_factors(records: list[dict]) -> tuple[dict, dict[str, str]]:
     """BP-3.6: per box, the box's relative speed at each reference point (seq, factor): the
     geometric mean over the two references of its time there over its median time on the
-    box; and the boxes V6 refuses (references missing, or diverging by more than
-    REFERENCE_DIVERGENCE), with the reason."""
+    box; and V6's refusals, keyed by box (references missing: the whole box) or by
+    (box, seq) (BP-3.11: the reference points where the two references, each a 3-point moving
+    median of its time over its box median, diverge by more than REFERENCE_DIVERGENCE; the
+    jobs in the windows on either side of such a point are refused, not the whole box)."""
     refs: dict[str, dict[str, dict[int, float]]] = defaultdict(lambda: defaultdict(dict))
     for r in records:
         if "reference" in r and "cpu_s" in r:
@@ -168,9 +172,10 @@ def reference_factors(records: list[dict]) -> tuple[dict, dict[str, str]]:
         seqs = sorted(set(ta) & set(tb))
         ra = [ta[q] / float(np.median(list(ta.values()))) for q in seqs]
         rb = [tb[q] / float(np.median(list(tb.values()))) for q in seqs]
-        worst = max(abs(x / y - 1) for x, y in zip(moving_median(ra), moving_median(rb)))
-        if worst > REFERENCE_DIVERGENCE:
-            refused[box] = f"V6: {box}: its references {a} and {b} diverge by {worst:.3f}"
+        for q, x, y in zip(seqs, moving_median(ra), moving_median(rb)):
+            if abs(x / y - 1) > REFERENCE_DIVERGENCE:
+                refused[box, q] = (f"V6: {box} at job {q}: its references {a} and {b} diverge "
+                                   f"by {abs(x / y - 1):.3f}")
         factors[box] = (seqs, [math.sqrt(x * y) for x, y in zip(ra, rb)])
     return factors, refused
 
@@ -185,7 +190,24 @@ def speed_factors(records: list[dict]) -> dict[str, tuple[list[int], list[float]
     return factors
 
 
-def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict[str, str]]:
+def refusal_name(key: str | tuple[str, int]) -> str:
+    """A refusal's key as text: a box, or a box and the reference point (`box@seq`)."""
+    return key if isinstance(key, str) else f"{key[0]}@{key[1]}"
+
+
+def refused_window(r: dict, refused: dict, factors: dict) -> bool:
+    """Whether a job's time falls under a V6 refusal: its whole box, or a refused reference
+    point at either end of the window it ran in."""
+    box, seq = r.get("box", ""), r.get("seq", 0)
+    if box in refused:
+        return True
+    points = factors.get(box, ([], []))[0]
+    before = max((q for q in points if q <= seq), default=None)
+    after = min((q for q in points if q > seq), default=None)
+    return (box, before) in refused or (box, after) in refused
+
+
+def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
     """The job records whose times are valid, normalised (BP-3.6), and the refused boxes:
     a box whose references diverge or whose canaries drift is refused (V6), and so is every
     time after a box's last references (V24); their jobs are coded again (`fleet.py
@@ -200,7 +222,7 @@ def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict[st
         refused |= canary_failures(list(canaries.values()))
     slow = check_machine(series, records)
     valid = [r for r in bracketed(records)
-             if SPEED_UNCHECKED or (r.get("box", "") not in refused
+             if SPEED_UNCHECKED or (not refused_window(r, refused, factors)
                                     and (r.get("box", ""), r["id"]) not in slow)]
     if SPEED_UNCHECKED:
         V6_FAILURES.extend(f"{why} (its times stay raw)" for why in refused.values())
@@ -501,7 +523,7 @@ def timing(runs: list[Path]) -> dict[str, dict[str, dict]]:
         for series_dir in sorted((run / "series").iterdir()):
             records = read_jsonl(series_dir / "encodes.jsonl")
             valid, refused = timed_records(series_dir.name, records)
-            REFUSED_BOXES.update({f"{run.parent.name}/{series_dir.name}/{b}": why
+            REFUSED_BOXES.update({f"{run.parent.name}/{series_dir.name}/{refusal_name(b)}": why
                                   for b, why in refused.items()})
             out[series_dir.name].update((r["id"], r) for r in valid)
     return out

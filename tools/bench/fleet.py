@@ -578,6 +578,12 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
                        on_demand=False, root_gb=a.root_gb,
                        tags={"Owner": "bench", "Series": series})
     staged = box_stage(run, f"score{index}", mine)
+    # scoring runs the current score.py, not the run's frozen copy: it does not change a
+    # score (the same decoders, metrics and checks), only how a box does the work (BP-3.11:
+    # decodes in memory, workers capped by it); each pass records its commit
+    current = staged / "score.py"
+    current.unlink()
+    current.symlink_to(REPO / "tools" / "bench" / "score.py")
     with Session(spec, stop, clients) as s:
         s.upload(staged, "bench")
         s.upload(work / "out", "bench/out")
@@ -826,6 +832,8 @@ def score(a) -> None:
     require_capped_scope()
     check_free_disk(a.run)
     base = a.run / "series" / a.series
+    with open(base / "score-passes.jsonl", "a") as f:
+        f.write(json.dumps({"tag": a.tag, "commit": commit(), "types": a.types}) + "\n")
     logs = {i: base / f"score{a.tag}{i}.log" for i in range(a.boxes)}
     clients = SharedClients()
     failed = drive(logs, lambda index, stop: score_box(a.run, a.series, index, a, stop, clients))

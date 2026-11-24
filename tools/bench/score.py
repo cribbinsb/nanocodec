@@ -200,7 +200,9 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
            "stream_sha256": sha256(data), "frame_bytes": frame_bytes(stream, codec, data)}
     if rec["stream_sha256"] != encode["stream_sha256"]:
         raise StreamRefusal("V23: the stream is not the one the encode stage recorded")
-    work = out / "work" / encode["id"].replace("/", "_").replace("|", "_")
+    # the decoded files live on the clips' tmpfs, in memory (2026-11-24: written to a 40 GB
+    # root disk, 90 workers' 1080p decodes filled it and the scoring boxes stalled)
+    work = clips / "work" / encode["id"].replace("/", "_").replace("|", "_")
     work.mkdir(parents=True, exist_ok=True)
     raw = work / "dec.yuv"
     try:
@@ -255,6 +257,25 @@ def heartbeat(out: Path) -> None:
     threading.Thread(target=beat, daemon=True).start()
 
 
+#: Memory per scoring worker beyond its decoded files (libvmaf's frame buffers and features,
+#: the decoder): a generous bound, so the cap errs towards fewer workers.
+WORKER_OVERHEAD_BYTES = 1 << 30
+#: Memory kept free for the system and the clips still to be read.
+MEMORY_MARGIN_BYTES = 8 << 30
+
+
+def worker_cap(requested: int, jobs: list[dict], meminfo: str | None = None) -> int:
+    """The workers that fit in memory: each holds up to two decodes of its stream (the decode
+    and a cross-decode) on tmpfs, plus WORKER_OVERHEAD_BYTES."""
+    if not jobs:
+        return 1
+    decoded = max(j["w"] * j["h"] * 3 // 2 * j["frames"] for j in jobs)
+    text = meminfo if meminfo is not None else Path("/proc/meminfo").read_text()
+    mem = dict(line.split(":", 1) for line in text.splitlines())
+    available = int(mem["MemAvailable"].split()[0]) * 1024 - MEMORY_MARGIN_BYTES
+    return max(1, min(requested, available // (2 * decoded + WORKER_OVERHEAD_BYTES)))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--encodes", type=Path, required=True)
@@ -272,9 +293,11 @@ def main() -> int:
     rng = random.Random("cross-sample")
     cross = {r["id"]: r["family"].startswith(OURS_PREFIX) or rng.random() < a.cross_sample
              for r in encodes}
+    workers = worker_cap(a.workers, [jobs[r["id"]] for r in encodes])
+    print(f"scoring {len(encodes)} streams with {workers} workers", flush=True)
     refused = scored = 0
     with open(a.out / "scores.jsonl", "a") as log, \
-            concurrent.futures.ThreadPoolExecutor(a.workers) as pool:
+            concurrent.futures.ThreadPoolExecutor(workers) as pool:
         futures = {pool.submit(score, r, jobs[r["id"]], a.clips, a.out, cross[r["id"]]): r
                    for r in encodes}
         for done in concurrent.futures.as_completed(futures):

@@ -165,3 +165,19 @@ def test_the_envelope_drops_only_dominated_points():
     curve = [p(100, 30), p(200, 33), p(250, 32), p(300, 35), p(400, 37)]
     kept = report.envelope(curve, "psnr_yuv")
     assert [x["kbps_coded"] for x in kept] == [100, 200, 300, 400]
+
+
+def test_v6_refuses_only_the_windows_around_a_diverging_reference_point():
+    """BP-3.11: references that diverge at one point refuse the jobs in the windows on either
+    side of it; the box's other jobs, bracketed by agreeing references, keep their times."""
+    recs = []
+    for seq in range(0, 200, 20):  # the memory-heavy reference slows alone at 100 and 120
+        heavy = 2.0 * (1.3 if seq in (100, 120) else 1.0)
+        recs += [{"box": "b", "reference": "x264-medium", "seq": seq, "cpu_s": 1.0},
+                 {"box": "b", "reference": "nanocodec-av1@medium", "seq": seq, "cpu_s": heavy}]
+    factors, refused = report.reference_factors(recs)
+    flagged = sorted(q for _, q in refused)
+    assert flagged == [100, 120]
+    jobs = {seq: {"box": "b", "seq": seq} for seq in range(180)}
+    bad = sorted(seq for seq, r in jobs.items() if report.refused_window(r, refused, factors))
+    assert bad == list(range(80, 140))  # the windows on either side of 100 and of 120

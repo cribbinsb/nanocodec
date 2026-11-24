@@ -187,10 +187,13 @@ also code one point past each end:
     (V24). A job coded after a box's last references (a box lost or refused) is coded again.
   - Each job's time is divided by the box's speed factor around it: the geometric mean of the
     two references' time over their box median, interpolated between reference points.
-  - **A box whose two references diverge by more than 2 %** (3-point moving median) **is
-    refused** (V6): interference would then hit encoders differently. So is a box whose
-    canaries drift. A refused box's times are discarded, and `fleet.py missing` lists its jobs
-    to be coded again on other boxes; the report lists the refused boxes.
+  - **V6 judges each reference window.** Each reference's time is taken over its box median
+    and smoothed by a 3-point moving median. Where the two differ by more than 2 % at a
+    reference point, interference was hitting encoders differently then. The jobs in the
+    windows on either side of that point are refused; the box's other jobs keep their times.
+    A box whose canaries drift (they run only at its start, middle and end) or that lacks a
+    reference is refused whole. Refused times are discarded, `fleet.py missing` lists their
+    jobs to be coded again, and the report lists every refusal.
   - The report publishes raw and normalised speed.
 - **Canaries:** three of the box's own jobs (from its first unit), coded three times each at
   the start, after 150 jobs and at the end. The report checks each box's normalised canaries (V6): the set within ±2 %, each within
@@ -250,7 +253,10 @@ also code one point past each end:
   - MS-SSIM (`float_ms_ssim`, BD in dB);
   - PSNR per plane, combined as (6 Y + U + V) / 8.
 
-  Scored on cloud CPU boxes only. The PC's GPU is not used for results.
+  Scored on cloud CPU boxes only (c7i or c6i .24xlarge spot, the cheaper per vCPU, as
+  `docs/aws-cost-guide.md` sets). The PC's GPU is not used for results. Each worker's decodes
+  live in memory (the box's tmpfs), and the workers are capped by the memory they need; each
+  pass runs the current `score.py` and records its commit.
 - **Bits:**
   - After the timed span, every stream loses its SEI and metadata units (`nceval.streamstrip`:
     H.264 6, HEVC 39/40, VVC 23/24, AV1 OBU 5, AV2 OBU 8/9). The stripped stream must decode
@@ -670,4 +676,4 @@ Phase now: **interim**; values per phase:
 | T8 | 2026-11-24 | Reference divergence on a 3-point moving median (2 % kept) | Single-point noise; set after seeing results |
 | BP-3.9 | 2026-11-24 | The monotone envelope | References' non-monotone curves; decided after seeing results (it changed nothing on "ours" CBR) |
 | BP-3.10 | 2026-11-24 | Timing on c8i.2xlarge spot (eu-north-1), c8g.2xlarge the second family; c6a and Jetson dropped from this round | Stability within 1.5 % at about 1/5.8 the cost |
-| BP-3.11 | 2026-11-24 | Fleet designed for failure: one job queue, small units, 30 s checkpoints, spot notices, automatic replacement, zones in turn, settled jobs only (V24); one local driver process | Owner: a reclaimed box lost all its work (records came back only at its end), and 12 of 119 c8i boxes were reclaimed in the first hour |
+| BP-3.11 | 2026-11-24 | Fleet designed for failure: one job queue, small units, 30 s checkpoints, spot notices, automatic replacement, zones in turn, settled jobs only (V24); one local driver process. V6 judged per reference window, not per box; V7's clock check refuses single encodes. Scoring decodes in memory with a memory-derived worker cap, on c7i/c6i | Owner: a reclaimed box lost all its work (records came back only at its end), and 12 of 119 c8i boxes were reclaimed in the first hour. One window's 2.4 % divergence refused all 1,302 jobs of a box (owner: references exist to judge each window). Scoring boxes stalled: 90 workers' 1080p decodes filled the 40 GB root disk (measured: 38 of 38 GB used, I/O pressure) |
