@@ -44,6 +44,7 @@ use crate::in_frame_rate::{
 use crate::inheritance::{Inheritance, Tier};
 use crate::input::write_raw;
 use crate::key_clock::KeyClock;
+use crate::key_group::GroupRefine;
 use crate::key_oracle::{CellAnalysis, with_key_map};
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::labels::{FeatureInputs, FrameContext, FrameLabels, LabelConfig, LabelTool, Labeller};
@@ -1094,17 +1095,15 @@ impl<B: CodecBackend> Encoder<B> {
         self.sample_step(level)
     }
 
-    /// The sample-unit step a key group refines still cells to
-    /// (`RateController::group_refine_quantizer`; `None` on keys and
-    /// outside a group).
-    fn group_refine_step(&self, key: bool) -> Option<f64> {
-        let quantizer = self
-            .layer
+    /// A key group's refinement of the frame about to be planned
+    /// (`RateController::group_refine`; `None` on keys, outside a group
+    /// and without rate control).
+    fn group_refine(&self, key: bool) -> Option<GroupRefine> {
+        self.layer
             .rate_control
             .as_ref()
             .filter(|_| !key)?
-            .group_refine_quantizer()?;
-        Some(self.sample_step(quantizer))
+            .group_refine()
     }
 
     /// Whether key `index` (buffer share `share`) is bounded by rate
@@ -2097,7 +2096,7 @@ impl<B: CodecBackend> Encoder<B> {
                 key,
                 horizon: self.frames_to_next_key(index),
                 sample_step: self.reuse_sample_step(),
-                refine_step: self.group_refine_step(key),
+                group: self.group_refine(key),
                 role_offset: self.reuse_role_offset(index, key, &references, depth),
                 key_bound,
             };

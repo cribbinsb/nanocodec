@@ -52,6 +52,9 @@ pub(crate) struct KeyGroupSettings {
     /// Whether the offset applies to the still cells the reuse term picks
     /// rather than to whole frames (`rate.key_group_blocks`).
     blocks: bool,
+    /// Share of the bits the capped key saved that the group's refinement
+    /// may spend (`rate.key_group_allowance`).
+    allowance: f64,
 }
 
 impl KeyGroupSettings {
@@ -67,6 +70,7 @@ impl KeyGroupSettings {
             level_offset: (params.key_group_level >= 0.5)
                 .then_some(f64::from(params.key_group_level_offset)),
             blocks: params.key_group_blocks >= 0.5,
+            allowance: f64::from(params.key_group_allowance),
         })
     }
 }
@@ -77,6 +81,9 @@ impl KeyGroupSettings {
 pub(crate) struct KeyGroups {
     settings: Option<KeyGroupSettings>,
     group: Option<KeyGroup>,
+    /// The scheduled budget the key being planned would have had without
+    /// the group's cap.
+    ungrouped_key_bits: f64,
 }
 
 impl KeyGroups {
@@ -85,6 +92,7 @@ impl KeyGroups {
         Self {
             settings: KeyGroupSettings::of(params),
             group: None,
+            ungrouped_key_bits: 0.,
         }
     }
 
@@ -96,10 +104,30 @@ impl KeyGroups {
             .map_or(0., |settings| settings.key_frames)
     }
 
-    /// A key was coded: the first opens the group, a later one ends any
-    /// group still under way.
-    pub(crate) fn key_coded(&mut self) {
-        self.group = self.settings.take().map(KeyGroup::start);
+    /// A key is planned whose budget without the group's cap would be
+    /// `ungrouped_bits`.
+    pub(crate) fn plan_key(&mut self, ungrouped_bits: f64) {
+        self.ungrouped_key_bits = ungrouped_bits;
+    }
+
+    /// A key of `bits` was coded: the first opens the group, with a
+    /// refinement allowance of `rate.key_group_allowance` of what it saved
+    /// against its uncapped budget; a later key ends any group under way.
+    pub(crate) fn key_coded(&mut self, bits: f64) {
+        let saved = (self.ungrouped_key_bits - bits).max(0.);
+        self.group = self
+            .settings
+            .take()
+            .map(|settings| KeyGroup::start(settings).with_allowance(settings.allowance * saved));
+    }
+
+    /// The group's P frame `frames_since_key` after the key spent
+    /// `above_normal` bits over its budget without the group:
+    /// [`KeyGroup::spend`].
+    pub(crate) fn spend(&mut self, frames_since_key: u32, above_normal: f64) {
+        if let Some(group) = self.group.as_mut() {
+            group.spend(frames_since_key, above_normal);
+        }
     }
 
     /// The group after the first key, while one exists.
@@ -127,6 +155,16 @@ impl KeyGroups {
     }
 }
 
+/// A key group's refinement of one P frame (`rate.key_group_blocks`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GroupRefine {
+    /// QP units finer than the frame its refined cells are coded at.
+    pub offset: f64,
+    /// Frames since the key (1-based): a refined cell is unchanged for
+    /// that many frames.
+    pub frames_since_key: u32,
+}
+
 /// What the group reads of a P frame's analysis.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GroupFrame {
@@ -144,6 +182,9 @@ pub(crate) struct KeyGroup {
     settings: KeyGroupSettings,
     /// Whether its P frames still take the group's budget.
     active: bool,
+    /// Bits the refinement may still spend above the frames' normal
+    /// budgets (infinite until [`Self::with_allowance`]).
+    allowance: f64,
 }
 
 impl KeyGroup {
@@ -151,7 +192,35 @@ impl KeyGroup {
         Self {
             settings,
             active: settings.frames > 0,
+            allowance: f64::INFINITY,
         }
+    }
+
+    /// The group with a refinement allowance of `bits`.
+    pub(crate) fn with_allowance(self, bits: f64) -> Self {
+        Self {
+            allowance: bits,
+            ..self
+        }
+    }
+
+    /// The group's P frame `frames_since_key` after the key spent
+    /// `above_normal` bits over its normal budget, charged to the
+    /// refinement allowance. Once the allowance is spent, refinement stops
+    /// for the rest of the group, so a wrong gate or block test costs at
+    /// most what the capped key saved: whole-frame refinement on a slow pan
+    /// took 61 mean frames in frames 1-8 against a 13-16-frame key today
+    /// (AV1 medium, `uvg_winter`, 2026-11-25). Refinement is stopped between
+    /// frames, so the frame that spends the allowance may overrun it.
+    pub(crate) fn spend(&mut self, frames_since_key: u32, above_normal: f64) {
+        if self.multiplier(frames_since_key).is_some() {
+            self.allowance -= above_normal.max(0.);
+        }
+    }
+
+    /// Whether the refinement allowance is left.
+    fn refining(&self) -> bool {
+        self.allowance > 0.
     }
 
     /// A P frame is planned: the group ends at the first one that moves or
@@ -184,17 +253,20 @@ impl KeyGroup {
     pub(crate) fn level_offset(&self, frames_since_key: u32) -> Option<f64> {
         self.multiplier(frames_since_key)
             .and(self.settings.level_offset)
-            .filter(|_| !self.settings.blocks)
+            .filter(|_| !self.settings.blocks && self.refining())
     }
 
-    /// The offset of [`Self::level_offset`] for the still cells alone, under
-    /// `rate.key_group_blocks`: a scene still but for moving people (a
-    /// hospital ward, 0.36 of its blocks unchanged) spent 32 mean frames in
-    /// frames 1-8 on whole-frame refinement for no gain.
+    /// QP units finer than the frame at which the group's P frame
+    /// `frames_since_key` after the key codes its unchanged, detailed cells,
+    /// under `rate.key_group_blocks`. A per-cell test instead of a scene
+    /// gate: whole-frame refinement, gated on camera motion, refined slow
+    /// pans (camera 3.4-3.8 luma samples per frame) and video calls moving
+    /// from frame 3, and lost 0.6-1.0 dB PSNR-Y on them (AV1 medium, L1
+    /// windows, 2026-11-25).
     pub(crate) fn block_offset(&self, frames_since_key: u32) -> Option<f64> {
         self.multiplier(frames_since_key)
             .and(self.settings.level_offset)
-            .filter(|_| self.settings.blocks)
+            .filter(|_| self.settings.blocks && self.refining())
     }
 
     /// The budget multiple of the mean frame of the group's P frame
@@ -265,6 +337,20 @@ mod tests {
             static_fraction,
             camera_motion,
         }
+    }
+
+    #[test]
+    fn refinement_stops_once_the_allowance_is_spent() {
+        let mut g = KeyGroup::start(settings(&[
+            ("rate.key_group_level", 1.),
+            ("rate.key_group_blocks", 1.),
+        ]))
+        .with_allowance(100.);
+        assert!(g.block_offset(1).is_some());
+        g.spend(1, 60.);
+        assert!(g.block_offset(2).is_some());
+        g.spend(2, 60.);
+        assert_eq!(g.block_offset(3), None);
     }
 
     #[test]
