@@ -95,23 +95,23 @@ def fake_aws(capacity):
     return aws
 
 
-def spot_without_c7a():
-    return nc_remote.plan_market([box("c7a.24xlarge", "2026-11-20T09:36:10Z")], NOW)
+def spot_without_c7i():
+    return nc_remote.plan_market([box("c7i.24xlarge", "2026-11-20T09:36:10Z")], NOW)
 
 
 def test_the_spot_fleet_offers_no_pool_of_a_reclaimed_type():
-    aws = fake_aws({nc_remote.SPOT: {"c7a.24xlarge", "c6i.24xlarge"}})
-    instance, market = aws.fleet_instance("lt-1", spot_without_c7a(), "end")
+    aws = fake_aws({nc_remote.SPOT: {"c7i.24xlarge", "c6i.24xlarge"}})
+    instance, market = aws.fleet_instance("lt-1", spot_without_c7i(), "end")
     assert (instance, market) == ("i-spot-c6i.24xlarge", nc_remote.SPOT)
     [(_, offered)] = aws.ec2.requests
-    assert "c7a.24xlarge" not in offered
+    assert "c7i.24xlarge" not in offered
     assert len(offered) == 2 * (len(nc_remote.INSTANCE_TYPES) - 1)  # every zone
 
 
 def test_no_spot_capacity_in_any_remaining_pool_falls_back_to_on_demand():
-    aws = fake_aws({nc_remote.SPOT: {"c7a.24xlarge"},
+    aws = fake_aws({nc_remote.SPOT: {"c7i.24xlarge"},
                     nc_remote.ON_DEMAND: set(nc_remote.INSTANCE_TYPES)})
-    instance, market = aws.fleet_instance("lt-1", spot_without_c7a(), "end")
+    instance, market = aws.fleet_instance("lt-1", spot_without_c7i(), "end")
     assert market == nc_remote.ON_DEMAND
     assert [m for m, _ in aws.ec2.requests] == [nc_remote.SPOT, nc_remote.ON_DEMAND]
 

@@ -99,8 +99,10 @@ MAX_USD_PER_HOUR = 1.50
 #: (2026-11-16: c7a.8xlarge $0.23/h against $0.89/h).
 #: 96 vCPU only since 2026-11-21 (coordinator: the 64-vCPU box's 8 slots queued verify,
 #: identity, callgrind and agents' jobs); a running 64-vCPU box drains (make before break).
-TYPE_VCPUS = {"c7a.24xlarge": 96, "c7i.24xlarge": 96, "c6i.24xlarge": 96,
-              "m7a.24xlarge": 96, "m7i.24xlarge": 96, "m6i.24xlarge": 96}
+#: The cost guide's x86 pair, cheapest per vCPU first (docs/aws-cost-guide.md; coordinator,
+#: 2026-11-24: the box relaunched as c7a.24xlarge at $0.63/h, $6.54 per 1000 vCPU-h, against
+#: c6i $4.55 and c7i $5.85; m7a/m7i $9.79-10.74). No c7a (owner: double-pumped AVX-512).
+TYPE_VCPUS = {"c6i.24xlarge": 96, "c7i.24xlarge": 96}
 INSTANCE_TYPES = tuple(TYPE_VCPUS)
 MIN_VCPUS = 96
 #: One heavy job per 8 vCPU (the box makes nproc / JOBS_PER_SLOT slots); each job gets

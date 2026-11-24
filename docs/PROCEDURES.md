@@ -303,8 +303,8 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   through `nc-remote run --name data -- ...`); anchors are built there with
   `tools/anchors/build_anchors.sh` the same way. Baked into the AMI with the
   toolchains, so a restart has them.
-- **Box.** One box in eu-north-1 from an instant EC2 Fleet over c7a / c7i / c6i /
-  m7a / m7i / m6i .24xlarge (96 vCPU, `TYPE_VCPUS`; 2026-11-21: c7a.24xlarge spot
+- **Box.** One box in eu-north-1 from an instant EC2 Fleet over c6i / c7i .24xlarge (the
+  cost guide's pair since 2026-11-24; c7a and the m families before) (96 vCPU, `TYPE_VCPUS`; 2026-11-21: c7a.24xlarge spot
   $0.558/h against c7a.16xlarge $0.559/h) in every zone; one job slot per 8 vCPU (12),
   the first 2 kept for land.sh's verify parts (job names `verifier-*`), so verify
   never queues behind agents. When every other slot has been busy for 2 min, `run`
