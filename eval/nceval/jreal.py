@@ -127,6 +127,8 @@ from typing import Sequence
 
 import numpy as np
 
+from . import bdj
+from .bdj import ms_ssim_db
 from .bdrate import BdResult, bd_rate
 
 #: The metrics J_real averages, in equal thirds (owner decision, 2026-11-11). VMAF v1
@@ -195,11 +197,6 @@ MATCHED_RATE_SAMPLES = 5
 MARGIN_SIGMAS = 2.0
 #: P frames before a periodic key that define its neighbours' level.
 PULSE_NEIGHBOURS = 8
-
-
-def ms_ssim_db(value: float) -> float:
-    """MS-SSIM linearised for BD-rate interpolation (it saturates near 1)."""
-    return -10.0 * math.log10(max(1e-10, 1.0 - value))
 
 
 BD_TRANSFORMS = {"ms_ssim": ms_ssim_db}
@@ -481,6 +478,7 @@ def compare_clip(anchor: list[dict], test: list[dict], min_points: int = BD_MIN_
         terms[f"d_{field}"] = (matched_delta(anchor, test, lambda p: p[field])
                                if all(field in p for p in anchor + test) else None)
     terms.update(headline_quality(terms))
+    terms["bd_j"] = bdj.bd_j(bdj_curve(test), bdj_curve(anchor))
     for name, band in (regimes or {}).items():
         terms.update(regime_terms(anchor, test, name, band, min_points))
     terms["base_quality"] = base_quality(anchor, test, min_points)
@@ -490,6 +488,11 @@ def compare_clip(anchor: list[dict], test: list[dict], min_points: int = BD_MIN_
         terms.update(ceiling_terms(side, points))
     terms["test_long_over_points"] = long_ceiling_failures(anchor, test)
     return terms
+
+
+def bdj_curve(points: list[dict]) -> list[tuple[float, dict[str, float]]]:
+    """A screen's curve as nceval.bdj takes it: achieved rate and the three metrics."""
+    return [(p["kbps"], {m: p[m] for m in bdj.METRICS}) for p in points]
 
 
 def base_quality(anchor: list[dict], test: list[dict],

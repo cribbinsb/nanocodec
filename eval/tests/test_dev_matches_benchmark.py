@@ -61,13 +61,16 @@ INTENDED_DIFFERENCES = {
     "zero_line": "dev compares a candidate against its own base, not x264 medium",
     "long_windows": "dev adds the 600/900-frame key-share windows the benchmark defers",
     "cpu": "dev's CPU is a paired change on its own encodes, not an absolute speed",
+    "class_balance": "dev averages per class first: its draws are stratified by class",
+    "single_point": "L1/L3 code one rung per clip (no curve): their score is the point quality",
 }
 
 
 def test_the_intended_differences_are_the_documented_ones():
     procedures = (Path(__file__).resolve().parents[2] / "docs" / "PROCEDURES.md").read_text()
     for phrase in ("scores the encoder's reconstruction", "its own base",
-                   "600/900-frame key-share windows", "paired change on its own encodes"):
+                   "600/900-frame key-share windows", "paired change on its own encodes",
+                   "class-balanced", "one rung per clip"):
         assert phrase in procedures, phrase
 
 
@@ -79,3 +82,32 @@ def test_the_pre_bp3_charts_keep_the_shipped_defaults_and_their_point_identities
     assert family.own_conditions() == fairness.SHIPPED_DEFAULTS
     argv = family.command(clip(tmp_path), 150, 300, Path("O"), None, kbps=600)
     assert "--strict-buffer" not in argv
+
+
+def curve_points(rates, psnr, vmaf, ssim):
+    return [{"kbps": r, "target_kbps": r, "psnr_yuv": a, "vmaf_v1": b, "ms_ssim": c,
+             "worst_psnr_yuv": a - 2, "worst_vmaf_v1": b - 5, "flicker_psnr_y": 0.3,
+             "first_key_pulse_psnr_y": 0.5}
+            for r, a, b, c in zip(rates, psnr, vmaf, ssim)]
+
+
+def test_the_decision_score_is_the_benchmarks_bd_j_from_the_one_function():
+    """nceval's per-clip decision term and the benchmark's report both come from nceval.bdj:
+    the screens' bd_j equals bdj.bd_j, which the report's clip_bd is built from; the earlier
+    J_real stays a printed secondary score."""
+    import sys
+    from nceval import bdj, interval, jreal
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "bench"))
+    import report
+    anchor = curve_points([300, 500, 800, 1200], [33, 35, 37, 39], [60, 70, 78, 85],
+                          [0.95, 0.96, 0.97, 0.98])
+    test = curve_points([290, 480, 770, 1150], [33, 35, 37, 39], [60, 70, 78, 85],
+                        [0.95, 0.96, 0.97, 0.98])
+    terms = jreal.compare_clip(anchor, test)
+    assert terms["bd_j"] == bdj.bd_j(jreal.bdj_curve(test), jreal.bdj_curve(anchor))
+    assert report.MIN_POINTS == bdj.MIN_POINTS and report.METRICS == bdj.METRICS
+    row = {"class": "static", **terms}
+    assert interval.clip_j(row, None, 0.0) == terms["bd_j"]
+    assert interval.clip_j(row, None, 0.0, "j_real") == (terms["quality"] + terms["quality_low"]) / 2
+    three = curve_points([300, 500, 800], [33, 35, 37], [60, 70, 78], [0.95, 0.96, 0.97])
+    assert jreal.compare_clip(three, three)["bd_j"] is None  # under the 4-point minimum

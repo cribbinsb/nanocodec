@@ -1160,11 +1160,15 @@ intended differences (below):
 - **Intended differences:** dev scores the encoder's reconstruction (decoding is checked
   separately); it compares a candidate against its own base, so the benchmark's anchor and
   zero line do not apply; it adds the 600/900-frame key-share windows the benchmark defers;
-  its CPU is a paired change on its own encodes, not an absolute speed. Being aligned (the
-  coordinator's decision, 2026-11-24): the Fixed QP points (`fixedqp ab` moves to the
-  benchmark's six base quantizers, `nceval.ctc.conditions.POINTS`) and the decision score
-  (the benchmark's BD-J from one shared function; today's low-half J kept as a printed
-  secondary column).
+  its CPU is a paired change on its own encodes, not an absolute speed; its scores are
+  class-balanced (its draws are stratified by class); L1 and L3 code one rung per clip, so
+  their score is the point quality, not a BD.
+- **Decision score (2026-11-24):** the benchmark's BD-J (`nceval.bdj`, which
+  tools/bench/report.py also uses): the mean of the full-overlap BD-rates of PSNR-YUV, VMAF
+  v1 and MS-SSIM (dB), the BP-3.9 envelope, the monotone rule, at least 4 points, overlap at
+  least half the span. The earlier J_real, (full + lower-half BD) / 2, is printed beside it
+  (`j_real_mean`) and no longer decides. Being aligned next: the Fixed QP points
+  (`fixedqp ab` moves to the benchmark's six base quantizers, `nceval.ctc.conditions.POINTS`).
 
 **Same ladder and machines as the benchmark (BP-3.10, 2026-11-24).** Every dev screen and
 tune (`nceval.quick`, `nceval.train`, `nceval.levels`, `nceval.screen`, `nceval.front_k`,

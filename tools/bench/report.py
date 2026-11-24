@@ -40,12 +40,11 @@ import provenance  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
-from nceval.bdrate import bd_rate  # noqa: E402
-from nceval.jreal import ms_ssim_db  # noqa: E402
+from nceval import bdj  # noqa: E402
 from nceval.metrics import weighted_yuv  # noqa: E402
 
-#: Section 4: curve rules.
-MIN_POINTS = 4
+#: Section 4: curve rules (nceval.bdj, the one definition the dev screens share).
+MIN_POINTS = bdj.MIN_POINTS
 #: Section 4: the BD's overlap rule (nceval.bdrate.MIN_OVERLAP_FRACTION).
 MIN_OVERLAP = 0.5
 OURS_PREFIX = "nanocodec-"
@@ -57,14 +56,9 @@ BOOTSTRAP_SEED = 20261123
 #: Section 8: the zero line, x264 medium, with the tune matched to each metric.
 ZERO_FAMILY = {"psnr_yuv": "x264-medium~psnr", "ms_ssim": "x264-medium~ssim",
                "vmaf_v1": "x264-medium", "j": "x264-medium"}
-METRICS = ("psnr_yuv", "vmaf_v1", "ms_ssim")
+METRICS = bdj.METRICS
 RAW = {"psnr_yuv": lambda p: weighted_yuv(p["psnr_y"], p["psnr_u"], p["psnr_v"]),
        "vmaf_v1": lambda p: p["vmaf_v1"], "ms_ssim": lambda p: p["ms_ssim"]}
-#: The quality each BD interpolates: MS-SSIM in dB (`nceval.jreal.BD_TRANSFORMS`).
-QUALITY = {**RAW, "ms_ssim": lambda p: ms_ssim_db(p["ms_ssim"])}
-#: Section 4: a curve is monotone when each metric falls by no more than this between rising
-#: rates; within it, a point that does not improve quality (a quantizer ceiling) is dropped.
-MONOTONE_TOLERANCE = {"psnr_yuv": 0.05, "vmaf_v1": 0.1, "ms_ssim": 0.0005}
 #: BP-3.6: a box whose two timing references disagree on its speed by more than this at any
 #: reference point cannot be normalised, and is refused (V6).
 REFERENCE_DIVERGENCE = 0.02
@@ -426,50 +420,31 @@ ENVELOPE = True
 DROPPED: set[tuple[str, str, str]] = set()  # (family, metric, point id)
 
 
+def bdj_curve(curve: list[dict]) -> list[tuple[float, dict[str, float]]]:
+    """A stored curve as nceval.bdj takes it: coded rate and the pooled metrics."""
+    return [(p["kbps_coded"], {m: RAW[m](p["pooled"]) for m in METRICS}) for p in curve]
+
+
 def envelope(curve: list[dict], metric: str) -> list[dict]:
-    """The points of `curve` that no other point dominates on `metric` (BP-3.9)."""
-    value = RAW[metric]
-    kept = []
+    """The points of `curve` that no other point dominates on `metric` (BP-3.9,
+    nceval.bdj.envelope), each dropped one counted."""
+    kept = set(bdj.envelope(bdj_curve(curve), metric))
     for i, p in enumerate(curve):
-        dominated = any(j != i and q["kbps_coded"] <= p["kbps_coded"]
-                        and value(q["pooled"]) >= value(p["pooled"])
-                        and (q["kbps_coded"], value(q["pooled"])) != (p["kbps_coded"], value(p["pooled"]))
-                        for j, q in enumerate(curve))
-        if dominated:
+        if i not in kept:
             DROPPED.add((p["family"], metric, p["id"]))
-        else:
-            kept.append(p)
-    return kept
-
-
-def rd_curve(curve: list[dict], metric: str) -> tuple[list[float], list[float]]:
-    """Rates and qualities by rising rate, section 4's rules applied (after the BP-3.9
-    envelope): a point whose quality does not rise keeps the lower-rate one; a fall beyond
-    MONOTONE_TOLERANCE (in the metric's own units) refuses."""
-    if ENVELOPE:
-        curve = envelope(curve, metric)
-    rates, quality, raw = [], [], []
-    for p in curve:
-        value = RAW[metric](p["pooled"])
-        if raw and value <= raw[-1]:
-            if raw[-1] - value > MONOTONE_TOLERANCE[metric]:
-                raise CurveRefusal(f"{p['family']} {metric} falls {raw[-1] - value:.4f} "
-                                   f"as its rate rises")
-            continue
-        rates.append(p["kbps_coded"])
-        quality.append(QUALITY[metric](p["pooled"]))
-        raw.append(value)
-    if len(rates) < MIN_POINTS:
-        raise CurveRefusal(f"{curve[0]['family']} {metric}: {len(rates)} rising points")
-    return rates, quality
+    return [p for i, p in enumerate(curve) if i in kept]
 
 
 def clip_bd(test: list[dict], zero: list[dict], metric: str) -> float | None:
-    """BD-rate of `test` against `zero`; None when the overlap is too small (section 4)."""
-    zr, zq = rd_curve(zero, metric)
-    tr, tq = rd_curve(test, metric)
-    result = bd_rate(zr, zq, tr, tq, min_points=MIN_POINTS)
-    return result.bd_rate_percent if result.reliable else None
+    """BD-rate of `test` against `zero` (nceval.bdj.bd); None when the overlap is too small.
+    Raises CurveRefusal for a curve that breaks section 4's rules."""
+    if ENVELOPE:  # the dropped points are counted for the report
+        envelope(test, metric), envelope(zero, metric)
+    label = test[0]["family"] if test else "curve"
+    try:
+        return bdj.bd(bdj_curve(test), bdj_curve(zero), metric, ENVELOPE)
+    except bdj.CurveRefusal as refusal:
+        raise CurveRefusal(f"{label}: {refusal}") from refusal
 
 
 def clip_logs(fam: dict[str, dict[str, list[dict]]], zero: dict[str, dict[str, list[dict]]],
@@ -505,8 +480,12 @@ def clip_table(fam: dict[str, dict[str, list[dict]]],
     for clip in clips:
         try:
             for family in zeros:
+                curve = zero[family].get(clip, [])
                 for metric in METRICS:
-                    rd_curve(zero[family].get(clip, []), metric)
+                    try:
+                        bdj.rd_curve(bdj_curve(curve), metric, ENVELOPE, family)
+                    except bdj.CurveRefusal as refusal:
+                        raise CurveRefusal(str(refusal)) from refusal
             view.append(clip)
         except (CurveRefusal, IndexError):
             continue

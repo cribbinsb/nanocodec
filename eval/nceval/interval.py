@@ -44,12 +44,20 @@ WORSE, BETTER, AMBIGUOUS, CONTINUE = "worse", "better", "ambiguous", "continue"
 NEUTRAL = "neutral"
 
 
-def clip_j(row: dict, dcpu_pct: float | None, k_cpu: float) -> float | None:
-    """One clip's J delta (percent), or None if a term is missing."""
-    full, low = row.get("quality"), row.get("quality_low")
-    if full is None or low is None:
-        return None
-    return (full + low) / 2 + k_cpu * (dcpu_pct or 0.0)
+def clip_j(row: dict, dcpu_pct: float | None, k_cpu: float,
+           score: str = "decision") -> float | None:
+    """One clip's J delta (percent), or None if a term is missing.
+
+    The decision score (2026-11-24, dev matches the benchmark) is the benchmark's BD-J
+    (`bd_j`, nceval.bdj) where the row has a curve; a single-point row (L1, L3: short
+    screens code one rung per clip, no curve) keeps its point quality. `score="j_real"`
+    gives the earlier J_real, (full + lower-half BD) / 2, printed beside it."""
+    if score == "decision" and "bd_j" in row:
+        quality = row["bd_j"]
+    else:
+        full, low = row.get("quality"), row.get("quality_low")
+        quality = None if full is None or low is None else (full + low) / 2
+    return None if quality is None else quality + k_cpu * (dcpu_pct or 0.0)
 
 
 def balanced_mean(values: list[tuple[str, float]]) -> float:
@@ -79,6 +87,10 @@ def interval(per_clip: dict[str, dict], dcpu_pct: float | None, k_cpu: float) ->
     result.update(mean=balanced_mean([(cls, j) for _, cls, j in scored]),
                   lo=means[int(tail * (BOOTSTRAP_DRAWS - 1))],
                   hi=means[int((1 - tail) * (BOOTSTRAP_DRAWS - 1))])
+    # the earlier J_real beside the decision, so a disagreement between the two shows
+    previous = [(row["class"], j) for row in per_clip.values()
+                if (j := clip_j(row, dcpu_pct, k_cpu, "j_real")) is not None]
+    result["j_real_mean"] = balanced_mean(previous) if previous else None
     return result
 
 
