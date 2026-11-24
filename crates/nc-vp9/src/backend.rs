@@ -3896,7 +3896,7 @@ impl Vp9Backend {
             && !self.lossless
             && !exact
             && nc_encoder::WorkGate::partial_transform(&self.gates)
-                .admits_quantizer(self.coding_q_idx as f32 / QINDEX_MAX as f32);
+                .admits_quantizer(f32::from(self.coding_q_idx) / QINDEX_MAX as f32);
         // Speed heuristic (`vp9.pre_transform_zero_scale`): inter residual
         // within a multiple of the zero proof's limit is dropped untransformed.
         // Intra blocks and refined blocks keep the exact proof (a refined
