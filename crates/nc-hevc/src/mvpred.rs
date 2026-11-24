@@ -366,24 +366,6 @@ fn merge_list(
 ) -> MergeList {
     let len = slice.merge_len;
     debug_assert!((1..=MAX_MERGE_CANDIDATES).contains(&len));
-    // §8.5.3.2.3: B1 is pruned against A1, B0 against B1, A0 against A1,
-    // and B2 against A1 and B1 (and dropped when the other four exist).
-    let differs = |c: Option<Motion>, other: Option<Motion>| c.filter(|&v| Some(v) != other);
-    let a1 = n.a1;
-    let b1 = differs(n.b1, n.a1);
-    let b0 = differs(n.b0, n.b1);
-    let a0 = differs(n.a0, n.a1);
-    let four = [a1, b1, b0, a0].iter().filter(|c| c.is_some()).count() == 4;
-    let b2 = if four {
-        None
-    } else {
-        differs(differs(n.b2, n.a1), n.b1)
-    };
-    // The temporal candidate matters only when the spatial ones leave room
-    // in the list (§8.5.3.2.2: it follows them and is not pruned).
-    let spatial = [a1, b1, b0, a0, b2];
-    let room = spatial.iter().flatten().count() < len;
-    let temporal = if room { temporal() } else { None };
     let mut list = MergeList {
         vectors: [Mv::ZERO; MAX_MERGE_CANDIDATES],
         ref_indices: [0; MAX_MERGE_CANDIDATES],
@@ -391,7 +373,35 @@ fn merge_list(
         len,
     };
     let mut filled = 0;
-    for motion in spatial.into_iter().chain([temporal]).flatten().take(len) {
+    let mut push = |candidate| {
+        if let Some(motion) = candidate {
+            list.set(filled, motion);
+            filled += 1;
+        }
+        filled == len
+    };
+
+    // §8.5.3.2.3: B1 is pruned against A1, B0 against B1, A0 against A1,
+    // and B2 against A1 and B1. Once the list is full, candidates beyond
+    // that point cannot change its contents.
+    let differs = |c: Option<Motion>, other: Option<Motion>| c.filter(|&v| Some(v) != other);
+    if push(n.a1)
+        || push(differs(n.b1, n.a1))
+        || push(differs(n.b0, n.b1))
+        || push(differs(n.a0, n.a1))
+    {
+        return list;
+    }
+    if filled < 4
+        && let Some(b2) = differs(differs(n.b2, n.a1), n.b1)
+    {
+        list.set(filled, b2);
+        filled += 1;
+    }
+    // The temporal candidate follows the spatial ones, without pruning.
+    if filled < len
+        && let Some(motion) = temporal()
+    {
         list.set(filled, motion);
         filled += 1;
     }
@@ -402,6 +412,10 @@ fn merge_list(
     // index steps through the list (`zeroIdx`) and then stays 0: zero
     // vectors on `ref_idx` 0 when the slice has one reference. In a B
     // slice they predict from both lists.
+    if !slice.bi && slice.references.count() == 1 {
+        // A one-reference P slice's zero candidates are already in the list.
+        return list;
+    }
     for (zero, index) in (filled..len).enumerate() {
         let ref_idx = if zero < slice.references.count() {
             zero as u8
