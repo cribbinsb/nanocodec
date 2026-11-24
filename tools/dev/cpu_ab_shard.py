@@ -114,10 +114,13 @@ def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand
         try:
             session.run_detached(prepare_command(target.timed_cpu), f"{remote_out}/prepare.log",
                                  PREPARE_MINUTES)
+            # The pipe-cleaner is one round of the first job, which may be the shard's
+            # longest (a 900-frame slower pair: about 13 minutes on a Graviton 3 core).
             session.run_detached(box_command(target.timed_cpu, 1, "out/pipe.jsonl", 1),
-                                 f"{remote_out}/pipe.log", PREPARE_MINUTES)
+                                 f"{remote_out}/pipe.log", RUN_STALL_MINUTES,
+                                 stall_minutes=RUN_STALL_MINUTES)
             session.download(remote_out, out)
-            timeout = BOX_LIFETIME_MINUTES - 2 * PREPARE_MINUTES
+            timeout = BOX_LIFETIME_MINUTES - PREPARE_MINUTES - RUN_STALL_MINUTES
             say(f"{jobs} jobs x {rounds} rounds, about "
                 f"{estimate_minutes(out / 'pipe.jsonl', plan_jobs, rounds):.0f} min "
                 f"(first job's rate), limit {timeout} min")
