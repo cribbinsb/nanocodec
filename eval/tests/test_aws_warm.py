@@ -339,3 +339,21 @@ def test_graviton_boxes_are_arm_and_never_take_an_x86_job(registry):
     assert fresh and box.instance_id != "i-arm"  # an x86 job launched its own box
     box, _, fresh = aws_warm.acquire("arm-job", SPEC, lambda s: None, family="c8g")
     assert box.instance_id == "i-arm" and not fresh
+
+
+def test_a_job_planned_for_a_big_box_never_takes_a_smaller_one(registry):
+    """2026-11-24: a train batch sized for 64 vCPU landed on a 32-vCPU warm box and stopped
+    at the run cap; `min_vcpus` keeps it to boxes of its planned size."""
+    assert [aws_warm.type_vcpus(t) for t in ("c8g.8xlarge", "c8g.12xlarge", "c7i.24xlarge",
+                                             "c7i.xlarge", "c7i.large")] == [32, 48, 96, 4, 2]
+    spec = aws_warm.warm_spec("eu-north-1", 10, "c8g", min_vcpus=48)
+    assert (spec.instance_type, *spec.fallback_types) == ("c8g.16xlarge", "c8g.12xlarge")
+    pricey_box(registry, "i-small", price=0.24, region="eu-north-1")
+    record = json.loads((registry / "i-small.json").read_text())
+    record["spec"]["instance_type"], record["vcpus"] = "c8g.8xlarge", 32
+    (registry / "i-small.json").write_text(json.dumps(record))
+    box, _, fresh = aws_warm.acquire("big-job", spec, lambda s: None, family="c8g",
+                                     min_vcpus=48)
+    assert fresh and box.instance_id != "i-small"
+    box, _, fresh = aws_warm.acquire("small-job", spec, lambda s: None, family="c8g")
+    assert box.instance_id == "i-small" and not fresh

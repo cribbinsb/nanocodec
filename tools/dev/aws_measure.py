@@ -1351,7 +1351,7 @@ def rent(args, warm: bool, machine: str, types, upload: int, session_factory,
         try:
             return warm_session(args, stage_dir, back, stages, expected,
                                 [r.remote_json for r in runs], layout, avoid, copies, machine,
-                                pull)
+                                pull, min_vcpus(args, types))
         except SyncFailed as error:
             if attempt == SESSION_ATTEMPTS:
                 raise
@@ -1523,10 +1523,19 @@ def sync(session, stage_dir: Path) -> None:
                         f"{session.ssh_base()[-1]}:{REMOTE_HOME}/"], check=True)
 
 
+def min_vcpus(args, types) -> int:
+    """The smallest box an `auto`-sized job may take: the smallest of its planned types
+    (auto_types), so a warm box too small to finish it inside the run cap is not used."""
+    if getattr(args, "instance_type", None) != "auto" or not types:
+        return 0
+    import aws_warm
+    return min(aws_warm.type_vcpus(t) for t in types)
+
+
 def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict[str, str],
                  results: list[str], layout: Layout, avoid: set[str] = frozenset(),
                  copies: dict[str, Path] | None = None, machine: str = X86,
-                 pull: Pull | None = None) -> dict:
+                 pull: Pull | None = None, need_vcpus: int = 0) -> dict:
     """The job on a warm box (aws_warm): a running one with room, else a new one set up
     once (the box's readiness and its idle timer); the job syncs, runs and comes back,
     and the box stays up for the next job."""
@@ -1543,9 +1552,9 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
     started = time.monotonic()
     family = getattr(args, "instance_family", None) or (ARM_FAMILY if machine == ARM else None)
     box, session, fresh = aws_warm.acquire(layout.job, aws_warm.warm_spec(
-        args.region, args.warm_budget, family), setup,
+        args.region, args.warm_budget, family, need_vcpus), setup,
         getattr(args, "warm_spend_cap", None) or aws_warm.SPEND_CAP_USD_PER_HOUR, avoid,
-        family)
+        family, need_vcpus)
     timings["box" if not fresh else "launch+setup"] = time.monotonic() - started
     try:
         session.ssh(f"mkdir -p {layout.root} && touch {layout.root}/{aws_warm.JOB_MARK} "

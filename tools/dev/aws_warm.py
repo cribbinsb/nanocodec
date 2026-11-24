@@ -227,7 +227,8 @@ def reap() -> None:
 
 def acquire(job: str, spec: SessionSpec, setup,
             spend_cap: float = SPEND_CAP_USD_PER_HOUR,
-            avoid: set[str] = frozenset(), family: str | None = None) -> tuple[Box, Session, bool]:
+            avoid: set[str] = frozenset(), family: str | None = None,
+            min_vcpus: int = 0) -> tuple[Box, Session, bool]:
     """A warm box for `job`, the job registered on it. In order: a ready box with a free
     job slot; a box being set up, or a launch in progress, with a free slot (queued jobs
     pack onto it: on 2026-11-21 six waiters each launched a box within a minute, $8-10/h
@@ -235,14 +236,17 @@ def acquire(job: str, spec: SessionSpec, setup,
     `setup(session)`, unless the warm boxes together already cost `spend_cap` $/h (then
     the job waits, saying so). Boxes in `avoid` (one that would not take a sync) are not
     used. `family` (an instance family, e.g. c7a): only boxes of it, and only launches
-    asked for it (a tune study pinned to one CPU). The lock is never held across a
-    launch or a setup. Returns (box, session, fresh)."""
+    asked for it (a tune study pinned to one CPU). `min_vcpus`: only boxes at least this
+    big (the job's planned size: 2026-11-24, a train's 964-point batch sized for 64 vCPU
+    landed on a 32-vCPU box and stopped at the run cap); `spec` launches only such types
+    (`warm_spec`). The lock is never held across a launch or a setup. Returns (box,
+    session, fresh)."""
     waited = 0.0
     while True:
         capped = False
         with registry_lock():
             reap()
-            found = registered(job) or place(job, avoid, family)
+            found = registered(job) or place(job, avoid, family, min_vcpus)
             if isinstance(found, Box) and found.record.get("prepared"):
                 return found, found.session(), False
             if found is None:
@@ -302,10 +306,12 @@ def registered(job: str):
     return None
 
 
-def place(job: str, avoid: set[str] = frozenset(), family: str | None = None):
+def place(job: str, avoid: set[str] = frozenset(), family: str | None = None,
+          min_vcpus: int = 0):
     """Count `job` on a ready box, a box being set up, or a launch in progress with a
-    free slot (in that order; of `family` only, when given): the box or "launch" it
-    went to, else None."""
+    free slot (in that order; of `family` only, when given; with `min_vcpus`, only a box
+    that big and no launch, whose size is not known yet): the box or "launch" it went
+    to, else None."""
     every = boxes()
     reference = home_rate(every)
     drain = not recently_spilled()
@@ -314,7 +320,8 @@ def place(job: str, avoid: set[str] = frozenset(), family: str | None = None):
     for box in every:
         kind = box.record["spec"]["instance_type"]
         if box.instance_id in avoid or ami_arch(kind) != arch or (
-                family is not None and not of_family(kind, family)):
+                family is not None and not of_family(kind, family)) or \
+                box.record.get("vcpus", 0) < min_vcpus:
             continue
         if drain and box.per_vcpu() > DRAIN_FACTOR * reference:
             if not box.record.get("draining"):
@@ -341,7 +348,7 @@ def place(job: str, avoid: set[str] = frozenset(), family: str | None = None):
             save(box)
             say(f"joining warm box {box.instance_id}, being set up")
             return box
-    for marker in launching():
+    for marker in launching() if not min_vcpus else ():
         state = json.loads(marker.read_text())
         if len(state["jobs"]) < NOMINAL_JOBS and (family is None
                                                   or state.get("family") == family):
@@ -421,8 +428,20 @@ def ami_arch(instance_type: str) -> str:
     return "arm64" if re.fullmatch(r"[a-z]+\d+g[a-z]*", family) else "amd64"
 
 
-def warm_spec(region: str, budget: float, family: str | None = None) -> SessionSpec:
-    types = family_types(family)
+def type_vcpus(instance_type: str) -> int:
+    """vCPUs of a c-family size by its name (`8xlarge` 32, `xlarge` 4, `large` 2)."""
+    size = instance_type.split(".")[1]
+    count = size.removesuffix("xlarge")
+    return 2 if size == "large" else 4 * int(count or 1)
+
+
+def warm_spec(region: str, budget: float, family: str | None = None,
+              min_vcpus: int = 0) -> SessionSpec:
+    """A new warm box's spec: the family's types, those of at least `min_vcpus` only (the
+    largest when none is)."""
+    every = family_types(family)
+    types = tuple(t for t in every if type_vcpus(t) >= min_vcpus) or \
+        (max(every, key=type_vcpus),)
     return SessionSpec(region=region, instance_type=types[0], arch=ami_arch(types[0]),
                        purpose=WARM_PURPOSE, lifetime_minutes=LIFETIME_MINUTES,
                        budget_usd=budget, root_gb=WARM_ROOT_GB,

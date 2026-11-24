@@ -123,11 +123,14 @@ BOX_ATTEMPTS = 2
 #: A box run's fixed part (PROCEDURES "On a rented box", measured 2026-11-21 for L1):
 #: launch, upload and setup.
 CLOUD_FIXED_MINUTES = 4.0
-#: Box packing: a box runs BOX_WORKERS points at once (96 vCPU, 3 a point; aws_measure's
-#: largest auto size) at about POINT_SECONDS a 150-frame point (PROCEDURES "On a rented
+#: Box packing: a box runs BOX_WORKERS points at once (48 vCPU, 3 a point: the smallest
+#: Graviton box aws_measure's auto sizing allows a train batch, which it no longer moves
+#: to a smaller warm box) at about POINT_SECONDS a 150-frame point (PROCEDURES "On a rented
 #: box": an L1's 117 new points took 0.6 min on 64 workers); a 600-frame point counts
 #: LONG_POINT_FACTOR. Screens are packed while a box's estimate stays under PACK_MINUTES.
-BOX_WORKERS = 32
+#: 2026-11-24: packed for 96 vCPU, a final check and an L3 on one Graviton box ran 30-35
+#: min (estimate 17) and one hit the 35-min run cap.
+BOX_WORKERS = 16
 POINT_SECONDS = 18.0
 LONG_POINT_FACTOR = 4
 PACK_MINUTES = 20.0
