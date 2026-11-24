@@ -202,7 +202,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV1 Medium (default)",
-   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
+   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -218,7 +218,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV1 Fast",
-   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
+   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset fast",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -234,7 +234,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV1 Faster",
-   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
+   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset faster",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -250,7 +250,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV1 Slow",
-   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
+   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slow",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -266,7 +266,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV1 Slower",
-   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slower",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -282,7 +282,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV1 Veryfast",
-   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset veryfast",
+   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset veryfast",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -298,7 +298,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV2 Medium (default)",
-   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
+   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -314,7 +314,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV2 Fast",
-   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
+   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset fast",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -330,7 +330,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV2 Faster",
-   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
+   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset faster",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -346,7 +346,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV2 Slow",
-   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
+   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slow",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -362,7 +362,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec AV2 Slower",
-   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slower",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -378,7 +378,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec H.264 Medium (default)",
-   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
+   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -394,7 +394,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec H.264 Fast",
-   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
+   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset fast",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -410,7 +410,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec H.264 Faster",
-   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
+   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset faster",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -426,7 +426,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec H.264 Slow",
-   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
+   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slow",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -442,7 +442,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec H.264 Slower",
-   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slower",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -458,7 +458,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec H.264 Veryfast",
-   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset veryfast",
+   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset veryfast",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -474,7 +474,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec HEVC Medium (default)",
-   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
+   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -490,7 +490,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec HEVC Fast",
-   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
+   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset fast",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -506,7 +506,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec HEVC Faster",
-   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
+   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset faster",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -522,7 +522,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec HEVC Slow",
-   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
+   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slow",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -538,7 +538,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec HEVC Slower",
-   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slower",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -554,7 +554,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec HEVC Veryslow",
-   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset veryslow",
+   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset veryslow",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -570,7 +570,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VP9 Medium (default)",
-   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
+   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -586,7 +586,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VP9 Fast",
-   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
+   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset fast",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -602,7 +602,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VP9 Faster",
-   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
+   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset faster",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -618,7 +618,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VP9 Slow",
-   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
+   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slow",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -634,7 +634,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VP9 Slower",
-   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slower",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -650,7 +650,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VP9 Veryfast",
-   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset veryfast",
+   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset veryfast",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -666,7 +666,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VVC Medium (default)",
-   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
+   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -682,7 +682,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VVC Fast",
-   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset fast",
+   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset fast",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -698,7 +698,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VVC Faster",
-   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset faster",
+   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset faster",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -714,7 +714,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VVC Slow",
-   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
+   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slow",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -730,7 +730,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VVC Slower",
-   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset slower",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,
@@ -746,7 +746,7 @@
    "ours": true,
    "version_key": "",
    "label": "nanocodec VVC Veryslow",
-   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset veryslow",
+   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0 --preset veryslow",
    "timing": {
     "clip": "static_otw_homes390@150",
     "kbps": 150,

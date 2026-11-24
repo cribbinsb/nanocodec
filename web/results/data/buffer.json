@@ -559,7 +559,7 @@
    "encoders": "nanocodec",
    "family": "nanocodec-av1",
    "note": "its own CBR with a 1 s buffer.",
-   "command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000",
+   "command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --peak-bitrate 600 --strict-buffer --param rate.key_cap_buffer=1.0 --param rate.first_key_lookahead_off=1 --param hold.enable=0 --param stream.encoder_info=0",
    "label": "nanocodec AV1 Medium (default)"
   },
   {
