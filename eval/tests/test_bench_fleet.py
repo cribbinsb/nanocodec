@@ -138,3 +138,11 @@ def test_the_benchmark_cap_counts_every_live_box_of_its_purpose():
 
     assert aws_session.purpose_vcpus(Ec2(), "bench") == 104
     assert fleet.BENCH_VCPU_CAP == 1000
+
+
+def test_a_replacement_scoring_box_skips_what_the_slot_already_scored(tmp_path):
+    for d, ids in (("scorearm13", ["a", "b"]), ("scorearm13-1", ["c"]), ("scorearm113", ["x"])):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "scores.jsonl").write_text(
+            "\n".join(json.dumps({"id": i}) for i in ids) + "\n{partial")
+    assert fleet.pass_scored(tmp_path, "arm1", 3) == {"a", "b", "c"}

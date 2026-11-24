@@ -599,7 +599,7 @@ def drive(logs: dict[int, Path], work: Callable[[int, threading.Event], None],
 
 
 def score_box(run: Path, series: str, index: int, a, stop: threading.Event | None = None,
-              clients: SharedClients | None = None) -> None:
+              clients: SharedClients | None = None, attempt: int = 0) -> None:
     """One spot scoring box: the stage (decoders, clips, scripts), this shard's encode records
     and their streams; score.py with many workers; the scores back."""
     base = run / "series" / series
@@ -613,8 +613,13 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
         encodes = [r for r in encodes if needs_score(r, done, a.rescore)]
     clips = sorted({r["id"].split("|")[1] for r in encodes})
     mine = set(clips[index::a.boxes])  # whole clips per box: only its clips are uploaded
-    shard = [r for r in encodes if r["id"].split("|")[1] in mine]
-    work = base / f"score{a.tag}{index}"
+    # a replacement box skips what this slot's earlier boxes already scored (checkpointed)
+    earlier = pass_scored(base, a.tag, index)
+    shard = [r for r in encodes if r["id"].split("|")[1] in mine and r["id"] not in earlier]
+    if not shard:
+        return
+    work = base / f"score{a.tag}{index}" if attempt == 0 else \
+        base / f"score{a.tag}{index}-{attempt}"
     (work / "out" / "streams").mkdir(parents=True, exist_ok=True)
     (work / "out" / "encodes.jsonl").write_text("\n".join(map(json.dumps, shard)) + "\n")
     for r in shard:
@@ -711,10 +716,39 @@ def scored(base: Path) -> set[str]:
     return done
 
 
+def pass_scored(base: Path, tag: str, index: int) -> set[str]:
+    """The ids a scoring slot's boxes (the first and its replacements) have scored so far."""
+    ids = set()
+    for d in [base / f"score{tag}{index}", *base.glob(f"score{tag}{index}-*")]:
+        path = d / "scores.jsonl"
+        for line in (path.read_text().splitlines() if path.exists() else []):
+            try:
+                ids.add(json.loads(line)["id"])
+            except json.JSONDecodeError:
+                continue
+    return ids
+
+
+def score_slot(run: Path, series: str, index: int, a, stop: threading.Event,
+               clients: SharedClients) -> None:
+    """A scoring slot: its box, and a replacement for each box lost (spot reclaim, stall) while
+    its streams are unscored (BP-3.11, as for the encode fleets)."""
+    for attempt in range(MAX_ATTEMPTS):
+        if stop.is_set():
+            return
+        try:
+            score_box(run, series, index, a, stop, clients, attempt)
+            return
+        except (RemoteFailure, NoCapacity) as why:
+            print(f"scoring box {index}-{attempt}: {str(why).splitlines()[0]}; replacing")
+    raise RuntimeError(f"scoring slot {index}: {MAX_ATTEMPTS} attempts used")
+
+
 def merge_scores(run: Path, series: str, tag: str, boxes: int) -> None:
     """This scoring pass's records appended to the series' (a later record for an id wins)."""
     base = run / "series" / series
-    dirs = [base / f"score{tag}{i}" for i in range(boxes)]
+    dirs = [d for i in range(boxes)
+            for d in [base / f"score{tag}{i}", *sorted(base.glob(f"score{tag}{i}-*"))]]
     lines = [line for d in dirs if (d / "scores.jsonl").exists()
              for line in (d / "scores.jsonl").read_text().splitlines() if line.strip()]
     with open(base / "scores.jsonl", "a") as out:
@@ -891,7 +925,7 @@ def score(a) -> None:
                             "score_bin": str(a.score_bin or "stage/bin")}) + "\n")
     logs = {i: base / f"score{a.tag}{i}.log" for i in range(a.boxes)}
     clients = SharedClients()
-    failed = drive(logs, lambda index, stop: score_box(a.run, a.series, index, a, stop, clients))
+    failed = drive(logs, lambda index, stop: score_slot(a.run, a.series, index, a, stop, clients))
     if not a.no_merge:
         merge_scores(a.run, a.series, a.tag, a.boxes)
     if failed:
