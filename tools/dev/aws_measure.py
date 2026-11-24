@@ -1337,11 +1337,19 @@ def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict 
     lock = gpuscore.GpuQueue()
     wait = getattr(args, "gpu_wait", None)
     say("waiting for a place in the GPU scoring service")
-    busy = lock.acquire(wait_s=(gpuscore.QUEUE_WAIT_MINUTES if wait is None else wait) * 60)
+    wait_s = (gpuscore.QUEUE_WAIT_MINUTES if wait is None else wait) * 60
+    deadline = time.monotonic() + wait_s
+    busy = lock.acquire(wait_s=wait_s)
     if busy:
         say(f"GPU scoring service full ({busy}): CPU scoring on a box")
         return None
     try:
+        # memory in the slice for this command or batch, within the same wait
+        while (short := gpuscore.memory_reason(len(commands))) and time.monotonic() < deadline:
+            time.sleep(gpuscore.QUEUE_POLL_SECONDS)
+        if short:
+            say(f"GPU scoring service short of memory ({short}): CPU scoring on a box")
+            return None
         reason = gpuscore.local_reason(load_paths().work, lambda: gpuscore.gate_reason(
             gpuscore.START_FREE_MIB))
         if reason:

@@ -47,6 +47,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .diskguard import DiskBudgetExceeded, check_disk
@@ -87,7 +88,15 @@ VRAM_POLL_SECONDS = 15
 #: 800 % and 6G since 2026-11-24 (coordinator: the PC has 30 threads and 48 GB free; at
 #: 400 % three concurrent final-checks would take ~50 min each, one alone took 16.7).
 SCOPE_CPU_QUOTA = "800%"
-SCOPE_MEMORY_MAX = "6G"
+#: 10G since 2026-11-24 (coordinator: a 26-screen batch and other commands took the
+#: slice to 6.33 of its 6.44 GB).
+SCOPE_MEMORY_MAX = "10G"
+#: Memory a command may need in the slice (measured peaks 2026-11-24: a quick 1.25 GB, a
+#: final-check 3.0 GB, page cache included), and how many of a batch's commands run at
+#: once: a command or batch is admitted only while the slice has that much headroom for
+#: it (`memory_reason`), never to be OOM-killed inside the slice.
+COMMAND_MEMORY_BYTES = 3 << 30
+BATCH_PARALLEL = 3
 LOCAL_SLOTS = 4
 VMAFX_SERVERS = 1
 
@@ -196,6 +205,32 @@ def ensure_slice() -> None:
     subprocess.run(["systemctl", "--user", "set-property", "--runtime", SERVICE_SLICE,
                     f"CPUQuota={SCOPE_CPU_QUOTA}", f"MemoryMax={SCOPE_MEMORY_MAX}"],
                    check=True, capture_output=True)
+
+
+def slice_memory() -> tuple[int, int] | None:
+    """SERVICE_SLICE's (memory in use, limit) in bytes; None when systemd reports neither
+    (the slice not started yet: no command in it)."""
+    shown = subprocess.run(["systemctl", "--user", "show", SERVICE_SLICE, "-p",
+                            "MemoryCurrent", "-p", "MemoryMax"], capture_output=True,
+                           text=True).stdout
+    values = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+    current, limit = values.get("MemoryCurrent", ""), values.get("MemoryMax", "")
+    return (int(current), int(limit)) if current.isdigit() and limit.isdigit() else None
+
+
+def memory_reason(commands: int,
+                  usage: Callable[[], tuple[int, int] | None] = slice_memory) -> str | None:
+    """Why `commands` commands (at most BATCH_PARALLEL of a batch at once) may not start in
+    the slice now: less than COMMAND_MEMORY_BYTES each of headroom under its limit."""
+    found = usage()
+    if found is None:
+        return None
+    current, limit = found
+    need = COMMAND_MEMORY_BYTES * min(commands, BATCH_PARALLEL)
+    if limit - current < need:
+        return (f"the scoring service uses {current / 2**30:.1f} of its {limit / 2**30:.1f} "
+                f"GiB; {need / 2**30:.1f} GiB needed")
+    return None
 
 
 def worker_share() -> int:
@@ -367,14 +402,17 @@ class EncodeRounds:
 
 
 def run_batch(spec_path: Path) -> None:
-    """The commands of a GPU-scored batch side by side (aws_measure.run_scoring starts
-    this as its scope's main process), each with its own environment additions; each
-    one's exit status goes to its "status" file."""
+    """The commands of a GPU-scored batch, BATCH_PARALLEL side by side (aws_measure.
+    run_scoring starts this as its scope's main process), each with its own environment
+    additions; each one's exit status goes to its "status" file."""
     spec = json.loads(spec_path.read_text())
-    processes = [subprocess.Popen(entry["argv"], env={**os.environ, **entry["env"]})
-                 for entry in spec]
-    for entry, process in zip(spec, processes):
+
+    def run(entry: dict) -> None:
+        process = subprocess.Popen(entry["argv"], env={**os.environ, **entry["env"]})
         Path(entry["status"]).write_text(f"{process.wait()}\n")
+    # BATCH_PARALLEL at once: the memory the batch was admitted with (memory_reason)
+    with ThreadPoolExecutor(BATCH_PARALLEL) as pool:
+        list(pool.map(run, spec))
 
 
 def main(argv: list[str]) -> None:

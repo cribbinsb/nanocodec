@@ -330,3 +330,36 @@ def test_a_prefetch_round_respects_the_guards_and_imports_probes(tmp_path):
     with pytest.raises(SystemExit) as stop:
         blocked.prefetch()
     assert stop.value.code == gpuscore.FALLBACK_EXIT and len(calls) == 1
+
+
+def test_a_command_starts_only_with_memory_headroom_in_the_slice():
+    gib = 2 ** 30
+    assert gpuscore.memory_reason(1, lambda: (int(6.33 * gib), 10 * gib)) is None
+    assert "GiB needed" in gpuscore.memory_reason(1, lambda: (int(9.5 * gib), 10 * gib))
+    # a batch needs room for the commands it runs at once, not all of them
+    big = gpuscore.memory_reason(26, lambda: (1 * gib, 10 * gib))
+    assert (big is None) == (gpuscore.COMMAND_MEMORY_BYTES * gpuscore.BATCH_PARALLEL <= 9 * gib)
+    assert gpuscore.memory_reason(1, lambda: None) is None  # no slice yet: nothing in it
+
+
+def test_a_full_slice_sends_the_command_to_cpu_scoring(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpuscore, "queue_dir", lambda: tmp_path / "queue")
+    monkeypatch.setattr(gpuscore, "memory_reason", lambda n: "no room")
+    monkeypatch.setattr(gpuscore, "local_reason", lambda *a: None)
+    args = type("A", (), {"gpu_wait": 0})()
+    assert aws_measure.gpu_score(args, [["python3", "-m", "nceval.quick", "--json", "x"]]) is None
+    assert gpuscore.GpuQueue(tmp_path / "queue").acquire(wait_s=0) is None  # place released
+
+
+def test_a_batch_runs_at_most_batch_parallel_commands_at_once(tmp_path):
+    marker = tmp_path / "running"
+    marker.mkdir()
+    code = ("import os, sys, time; d = sys.argv[1]; n = os.path.join(d, str(os.getpid())); "
+            "open(n, 'w').close(); time.sleep(0.3); "
+            "c = len(os.listdir(d)); os.remove(n); sys.exit(min(c, 50))")
+    spec = [{"argv": [sys.executable, "-c", code, str(marker)], "env": {},
+             "status": str(tmp_path / f"s{i}")} for i in range(gpuscore.BATCH_PARALLEL + 3)]
+    (tmp_path / "batch.json").write_text(json.dumps(spec))
+    gpuscore.run_batch(tmp_path / "batch.json")
+    peaks = [int((tmp_path / f"s{i}").read_text()) for i in range(len(spec))]
+    assert max(peaks) <= gpuscore.BATCH_PARALLEL
