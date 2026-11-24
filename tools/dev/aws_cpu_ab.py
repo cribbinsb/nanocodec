@@ -124,7 +124,7 @@ SHARD_WALL_MINUTES = 75 + 20
 #: Tries per shard, all on spot in the target's region (aws_session tries every zone) unless
 #: --on-demand, or --retry-on-demand for the retries (coordinator, 2026-11-24: the automatic
 #: on-demand retry cost c8g.2xlarge $0.05 a box against $0.01 spot; docs/aws-cost-guide.md
-#: rule 5). One shard
+#: rule 6). One shard
 #: that fails every try loses the whole run's charge, so a third try (2026-11-23: Zen 5
 #: boxes failed twice in a row on spot capacity and a dropped upload, and a 9-box
 #: re-judge of slow rungs was lost).
@@ -930,7 +930,7 @@ def main(argv: list[str]) -> None:
     p.add_argument("--on-demand", action="store_true", help="on-demand boxes, not spot")
     p.add_argument("--retry-on-demand", action="store_true",
                    help="retry a failed shard on demand (default: spot again; about 5x the "
-                        "price, only with a stated reason: docs/aws-cost-guide.md rule 5)")
+                        "price, only with a stated reason: docs/aws-cost-guide.md rule 6)")
     p.add_argument("--box-budget", type=float, default=BOX_BUDGET_USD,
                    help=f"per-box cost cap, USD (default {BOX_BUDGET_USD})")
     p.add_argument("--purpose", default="cpu-ab")

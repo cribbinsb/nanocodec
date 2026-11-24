@@ -19,28 +19,33 @@ then names the pick.
 
 ## Rules (every agent, every tool)
 
-1. **Check offerings and quotas before choosing.** Run `aws_choose.py`. Families differ by
+1. **The cheapest machine that works (owner, 2026-11-24).** Never x86 where AWS Arm is
+   cheaper and will do. Graviton4 (c8g) costs less per unit of work than the x86 pair:
+   2.3x the scored points and 2.6x the encodes per dollar (below). Every tool defaults to
+   Arm where the work allows it. Each x86-only path states why it is **required**, not
+   merely current, in the table "Arm first, per launch path".
+2. **Check offerings and quotas before choosing.** Run `aws_choose.py`. Families differ by
    region: eu-north-1 has no c8a. Spot prices differ by up to 2x between zones of one
    region.
-2. **Spot first, in eu-north-1.**
+3. **Spot first, in eu-north-1.**
    - Spill regions cost 2.8-3.6x more. On 2026-11-24, c7i.24xlarge spot was $1.58/h in
      eu-central-1 and $2.00/h in eu-west-1, against $0.56/h in eu-north-1.
    - Waiting for home quota is usually cheaper than spilling. Spill only when a result is
      needed now, and say so.
-3. **Use the smallest box that keeps the measurement valid** (table below). One encode at
+4. **Use the smallest box that keeps the measurement valid** (table below). One encode at
    a time needs one quiet physical core, not a big box.
-4. **Estimate the cost before launching, and report spend against the estimate** when the
+5. **Estimate the cost before launching, and report spend against the estimate** when the
    job ends. The ledger's `session cost` line is the spend.
-5. **No on-demand without a stated reason** in the command's output or the commit. The
+6. **No on-demand without a stated reason** in the command's output or the commit. The
    only standing reasons are:
    - nc-remote's reclaim rule;
    - a type with no spot capacity in any region, when the job cannot wait.
-6. **No idle boxes.**
+7. **No idle boxes.**
    - Every box self-terminates: idle watchdog plus hard lifetime.
    - `aws_warm.py stop`, `nc-remote stop` and `aws_warm.py status` exist; use them when
      you finish.
    - Confirm `describe-instances` shows none of yours before you report done.
-7. **Never a 48xlarge, metal or m-family box for packed work.** On 2026-11-24 they cost
+8. **Never a 48xlarge, metal or m-family box for packed work.** On 2026-11-24 they cost
    1.6-2.3x more per vCPU than c7i.24xlarge in eu-north-1:
 
    | Instance | $/h |
@@ -50,7 +55,40 @@ then names the pick.
    | m7i.24xlarge | 1.02 |
    | c7i.24xlarge | 0.56 |
 
-8. **c7a (Zen 4) is not used (owner).** Its AVX-512 is double-pumped.
+9. **c7a (Zen 4) is not used (owner).** Its AVX-512 is double-pumped.
+
+## Arm first, per launch path (2026-11-24)
+
+| Path | Default | x86 required? Why |
+|---|---|---|
+| aws_measure screen / quick / levels (final-check), aws_warm | **Arm** (`--arch auto`, 7c2cf813a); x86 when a build is dirty or no c8g box launches | - |
+| aws_measure fixedqp gap | x86 | **Required:** reference encoders' quality builds are x86 (`nceval.config.QUALITY_MACHINE`, BP) |
+| aws_measure tune | x86 (per study) | **Required per study:** its callgrind CPU objective counts the x86 kernels and a study is pinned to its family. A new study may start on Arm |
+| aws_measure rc_oracle, arm_oracle | x86 | Not required: they code our encoder only. Move them after an Arm parity run |
+| tools/bench/fleet.py score | x86 (`UNTIMED_TYPES`); Arm with `--score-bin` (c20b4f0c7, parity checked) | Not required: Arm default requested from the benchmark agent (it owns fleet.py) |
+| tools/bench/fleet.py packed encodes, aws_heldout_chart, heldout_fleet | x86 | **Required:** the benchmark's and charts' reference encoders run their x86 quality builds (BP) |
+| aws_cpu_ab, benchmark timing, aws_timing, fixedqp_timing | both families | **By definition:** the CPU is what is measured |
+| nc_remote build box | x86 (c6i / c7i .24xlarge) | **Partly.** Proposal under "Build box" |
+| aws_ctc | x86 | Not required: the HM / VVenC encoders have no aarch64 build yet (rare use) |
+| eval/distill/box_run | x86 (r7i / m7i / c6a / c7a) | Not required: torch-CPU, lightgbm and sklearn run on arm64 (r8g / m8g), not yet tried |
+
+**Build box split (proposed; coordinator decision).**
+- **x86 required:**
+  - builds whose binaries come back to the PC (x86);
+  - checkasm on the AVX2 / AVX-512 tiers;
+  - callgrind counts used in decisions;
+  - x86 PGO release builds;
+  - the verifier's x86 runs.
+- **Arm will do:**
+  - tests, clippy, fmt;
+  - preset_identity (streams are ISA-independent);
+  - conformance (the aarch64 decoders are built: "Graviton4 packed path");
+  - aarch64 builds for aws_cpu_ab: native c8g.8xlarge, cold release 243 s for $0.011, against cross-compiling on the x86 box.
+- **Occupancy, the first 4 h logged (136 jobs):**
+  - no job waited;
+  - at most 7 of 10 agent slots were busy, and 3 or fewer 78 % of the time;
+  - a 64-vCPU box (6 agent slots) would have been full 0.8 % of the time, a 48-vCPU box 11.7 %.
+- **Proposal:** the x86 box at 64 vCPU, plus a c8g.8xlarge pool for the Arm-able jobs (`nc-remote run --arch`), decided on the full 24 h log.
 
 ## Spot reclaims: every tool is designed for them (owner, 2026-11-24)
 
@@ -102,7 +140,7 @@ What a reclaim loses, per tool (audit of 2026-11-24, from the code):
 | 1. Benchmark absolute timing | **c8i.2xlarge spot, eu-north-1** (BP-3.10, unchanged) | 0.3-0.4 % per-encode sd; 0.1-0.4 % drift in 20 min; boxes within 1.3 %. $0.057-0.074/h = **$/encode-hour**. | c8g.2xlarge spot ($0.063-0.124/h), the second family | No spot capacity: wait. Never a .large (see below). |
 | 1b. Graviton timing on c8g.medium | **Not for absolute timing** (confirmed on 3 boxes) | Per box quiet (sd 0.4-0.9 %, drift ≤0.4 %), but the boxes differ: AV1 1.549 / 1.553 / 1.620 s (4.6 % apart), x264 1.6 % apart; c8g.2xlarge pair 0.2 % | c8g.2xlarge (unchanged) | - |
 | 2. Paired CPU A/B (aws_cpu_ab) | **c8i.2xlarge + c8g.2xlarge spot, eu-north-1** (current default) | as row 1 | `--targets graviton4medium` (c8g.medium, vCPU 0, harness sharing it): A/A +0.21 % [-0.17, +0.59], round sd 0.80 %, $0.0057/h; box bias cancels in a pair | zen5 (c8a.2xlarge, on demand, eu-west-1, $0.46/h): only when x86 AMD is the question |
-| 3. Metric scoring (CPU libvmaf), packed | **Graviton4 (c8g, 29.6k points/$) via `--arch auto`**; else c7i.24xlarge or c6i.24xlarge spot, eu-north-1, whichever is cheaper per vCPU at launch | c7i: 7,294 points/h, **13.0k points/$** at $0.562/h. c6i: 6,149 points/h, **11.7k/$** at $0.526/h (14.1k/$ at its $0.437 best-zone price) | c8i.4xlarge: 1,787/h, 10.5k/$ | Quota: wait. Spill only if needed now (rule 2). |
+| 3. Metric scoring (CPU libvmaf), packed | **Graviton4 (c8g, 29.6k points/$) via `--arch auto`**; else c7i.24xlarge or c6i.24xlarge spot, eu-north-1, whichever is cheaper per vCPU at launch | c7i: 7,294 points/h, **13.0k points/$** at $0.562/h. c6i: 6,149 points/h, **11.7k/$** at $0.526/h (14.1k/$ at its $0.437 best-zone price) | c8i.4xlarge: 1,787/h, 10.5k/$ | Quota: wait. Spill only if needed now (rule 3). |
 | 4. Untimed packed encodes | **Graviton4 (c8g) via `--arch auto`**, else the row 3 pair | Our AV1 medium, 720p, 150 frames. c7i: 92,790 encodes/h, **165k/$**. c6i: 94,245/h, 179k/$ (216k/$ at best-zone price) | **c8g.8xlarge (Graviton4): 71,068/h at $0.164/h = 434k/$, 2.6x cheaper**. Needs aarch64 builds and tools, see "Not yet possible" | Same as row 3 |
 | 5. Builds and tests (nc-remote) | c7i/c6i .24xlarge spot (current), **recommend 48 vCPU, below** | Cold `cargo build --release -p nanocodec-cli`: c7i.24xlarge 369 s ($0.058); c8i.4xlarge 359 s ($0.017); c8g.8xlarge 243 s ($0.011, aarch64) | c8g.8xlarge for aarch64 work | Reclaim rule (nc-remote) |
 | 6. History, retime, other occasional runs | Packed: as row 3. Timed: as row 1. | - | - | - |
@@ -257,7 +295,7 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
   - `aws_warm.WARM_TYPES` = c7i/c6i at 24/16/12xlarge, cheapest per vCPU first.
   - `aws_heldout_chart` and `heldout_fleet` default to c7i.24xlarge (pipe-cleaner
     c7i.4xlarge).
-- **`tools/dev/aws_choose.py`** is the check for rule 1.
+- **`tools/dev/aws_choose.py`** is the check for rule 2.
 - **Build-box occupancy is logged** from d51e02c3f (2026-11-24 08:56 UTC): every job's slot,
   wait and run time (`nc-remote occupancy --hours 24`). Resize after 24 h, not before.
 - **Unchanged:**

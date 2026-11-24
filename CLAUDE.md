@@ -189,6 +189,7 @@ tools/  eval/  docs/
   preset_identity and static_recovery); GPU scoring for published charts and the
   Jetson are the exceptions.
 - **Which AWS machine (2026-11-24):** `docs/aws-cost-guide.md` (measured, per workload);
+  the cheapest machine that works: never x86 where AWS Arm is cheaper and will do (owner);
   run `tools/dev/aws_choose.py WORKLOAD` before any launch: spot in eu-north-1, the
   smallest valid box, an estimate first and spend reported against it, no on-demand
   without a stated reason, no idle boxes. Every tool that rents spot is designed for reclaims (the guide's

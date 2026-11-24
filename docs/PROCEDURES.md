@@ -1356,7 +1356,7 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   - Measured on a real pair, both commits uncached, 4 builds: the builds were ready in
     6.6 min. One after another they took about 12 min (4 x ~3 min). Warm directories
     took 3.1 min; the two new directories, cold, took 4.7 and 6.4 min. Spot boxes, budget-capped,
-  self-terminating, a failed box retried on spot (on demand only with `--retry-on-demand`, 2026-11-24: docs/aws-cost-guide.md rule 5); the clips go up cut and compressed
+  self-terminating, a failed box retried on spot (on demand only with `--retry-on-demand`, 2026-11-24: docs/aws-cost-guide.md rule 6); the clips go up cut and compressed
   and die with the box. Measured 2026-11-21: one rung (4 clips x 5 rounds) is about 1.5 min
   of encodes after about 2 min of launch and upload, under a cent; the 62-rung calibration
   on 15 boxes took 20 min wall and $0.15.

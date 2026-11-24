@@ -172,7 +172,7 @@ class SessionSpec:
     fallback_types: tuple[str, ...] = ()
     #: Whether a spot session may launch in SPILL_REGIONS when its region is full. Off
     #: unless the caller asks or `NC_AWS_SPILL=1` says a result is needed now: spill boxes
-    #: cost 2.8-3.6x home (docs/aws-cost-guide.md rule 2), and on 2026-11-24 a quick
+    #: cost 2.8-3.6x home (docs/aws-cost-guide.md rule 3), and on 2026-11-24 a quick
     #: screen started a $1.67/h box in eu-central-1 when eu-north-1 was briefly full.
     spill: bool = field(default_factory=lambda: os.environ.get(SPILL_ENV) == "1")
     #: At most this many vCPU of live instances with this session's purpose, in its region
