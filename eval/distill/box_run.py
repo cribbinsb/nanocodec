@@ -31,7 +31,9 @@ VERSION = DATA / "nn-data/v0"
 LEARNED = DATA / "worktrees/nn-lead/eval/learned"
 #: Spot types tried in order (coordinator, 2026-11-22: eu-north-1's quota is the build
 #: boxes'; 64 vCPU families with RAM for the samples, spilling to eu-west-1 / eu-central-1).
-SPOT_TYPES = ("r7i.16xlarge", "m7i.16xlarge", "c6a.16xlarge", "c7a.16xlarge")
+#: No c7a (owner: double-pumped AVX-512; docs/aws-cost-guide.md). Arm (r8g.16xlarge $0.52/h,
+#: m7g.16xlarge $0.29/h spot on 2026-11-24) is cheaper but its torch-CPU stack is untried.
+SPOT_TYPES = ("r7i.16xlarge", "m7i.16xlarge", "c6a.16xlarge")
 #: The on-demand fallback (approved for this study: up to $4/h, 1.5 h).
 ON_DEMAND_TYPE = "m7i.16xlarge"
 RUNGS = {"hevc": "medium,fast,faster", "av1": "medium,fast,faster,veryfast"}

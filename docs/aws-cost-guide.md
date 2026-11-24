@@ -65,12 +65,12 @@ then names the pick.
 | aws_measure fixedqp gap | x86 | **Required:** reference encoders' quality builds are x86 (`nceval.config.QUALITY_MACHINE`, BP) |
 | aws_measure tune | x86 (per study) | **Required per study:** its callgrind CPU objective counts the x86 kernels and a study is pinned to its family. A new study may start on Arm |
 | aws_measure rc_oracle, arm_oracle | x86 | Not required: they code our encoder only. Move them after an Arm parity run |
-| tools/bench/fleet.py score | x86 (`UNTIMED_TYPES`); Arm with `--score-bin` (c20b4f0c7, parity checked) | Not required: Arm default requested from the benchmark agent (it owns fleet.py) |
+| tools/bench/fleet.py score | **Arm** (c8g.8xlarge; x86 fallback after 10 min without capacity: 10e0c027b) | - |
 | tools/bench/fleet.py packed encodes, aws_heldout_chart, heldout_fleet | x86 | **Required:** the benchmark's and charts' reference encoders run their x86 quality builds (BP) |
 | aws_cpu_ab, benchmark timing, aws_timing, fixedqp_timing | both families | **By definition:** the CPU is what is measured |
 | nc_remote build box | x86 (c6i / c7i .24xlarge) | **Partly.** Proposal under "Build box" |
 | aws_ctc | x86 | Not required: the HM / VVenC encoders have no aarch64 build yet (rare use) |
-| eval/distill/box_run | x86 (r7i / m7i / c6a / c7a) | Not required: torch-CPU, lightgbm and sklearn run on arm64 (r8g / m8g), not yet tried |
+| eval/distill/box_run | x86 (r7i / m7i / c6a; c7a dropped) | Not required: torch-CPU, lightgbm and sklearn run on arm64 (r8g / m7g, cheaper), not yet tried |
 
 **Build box split (proposed; coordinator decision).**
 - **x86 required:**
