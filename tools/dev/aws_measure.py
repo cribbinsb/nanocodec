@@ -115,13 +115,16 @@ ROUNDS_LOG = "rounds.jsonl"
 #: A GPU-scored command's kept streams (prebuilt_home) and how long they stay.
 GPU_PREBUILT_PREFIX = "gpu-prebuilt-"
 PREBUILT_KEEP_HOURS = 24
-#: The modules GPU scoring here (nceval.gpuscore) can run: their points go through
-#: nceval.realuse.Runner. `--score auto` takes it for GPU_DEFAULT_MODULES when the GPU
-#: may be used, else CPU scoring on a box.
-GPU_MODULES = ("nceval.quick", "nceval.screen", "nceval.levels")
-#: All of them since 2026-11-24 (coordinator), after the final-check equality run
-#: (docs/aws-cost-guide.md "Scoring on the PC's GPU").
-GPU_DEFAULT_MODULES = GPU_MODULES
+#: The commands (module, sub-command) GPU scoring here (nceval.gpuscore) can run: their
+#: points go through nceval.realuse.Runner's rounds (fixedqp ab: the A/B of two builds of
+#: our encoder; `gap` and `cost` stay on boxes, gap's reference encoders run x86 quality
+#: builds). `--score auto` takes GPU_DEFAULT_COMMANDS there when the GPU may be used,
+#: else CPU scoring on a box.
+GPU_COMMANDS = (("nceval.quick", None), ("nceval.screen", None),
+                ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab"))
+#: Quick, screen and final-check since 2026-11-24 (coordinator), after the final-check
+#: equality run (docs/aws-cost-guide.md "Scoring on the PC's GPU").
+GPU_DEFAULT_COMMANDS = GPU_COMMANDS[:3]
 #: Whether `--score auto` also takes a --batch (train) to the GPU path.
 GPU_DEFAULT_BATCH = True
 SCORE_CHOICES = ("auto", "gpu", "cpu")
@@ -662,7 +665,8 @@ def commit_of(binary: Path) -> str | None:
 def arm_reason(runs: list[Plan], arms: list[Arm]) -> str | None:
     """Why these runs cannot go to an aarch64 box (None: they can), the aarch64 builds
     found on the way set on the arms (made on the build box when missing)."""
-    modules = {r.command.module for r in runs} - set(ARM_MODULES)
+    # an encode round codes our encoder only (nceval.gpuscore): any GPU command may go
+    modules = {r.command.module for r in runs if not getattr(r, "encode_only", False)} - set(ARM_MODULES)
     if modules:
         return f"{', '.join(sorted(modules))} runs reference encoders (x86 quality builds)"
     anchors = load_paths().anchors.parent / ARM
@@ -864,12 +868,22 @@ def encode_env(layout: Layout) -> str:
                      f"{gpuscore.PREBUILT_ENV}={layout.root}/{PREBUILT}"])
 
 
+def rate_probes_command(layout: Layout) -> str:
+    """After an encode round's command: its rate probes (fixedqp's quantizer choice) into
+    the prebuilt directory, at their paths in the work directory, so they come back with
+    the streams (nceval.gpuscore.import_rate_probes)."""
+    work, target = f"{layout.root}/{ENCODE_WORK}", \
+        f"{layout.root}/{PREBUILT}/{gpuscore.RATE_PROBES}"
+    return (f"(cd {work} && find . -name 'rate-*.json' -print0 | "
+            f"xargs -0 -r cp --parents -t {target}) 2>/dev/null || true")
+
+
 def encode_setup(layout: Layout) -> list[str]:
     """An encode round's readiness: its work seeded with the PC's results, the keys the
     PC holds beside its prebuilt directory, the checkpoint marker the streams come back
     from."""
     work, prebuilt = f"{layout.root}/{ENCODE_WORK}", f"{layout.root}/{PREBUILT}"
-    return [f"mkdir -p {work}/{WORK_SUBDIR} {prebuilt}",
+    return [f"mkdir -p {work}/{WORK_SUBDIR} {prebuilt}/{gpuscore.RATE_PROBES}",
             f"cp -rL {layout.root}/seed/. {work}/",
             f"cp {layout.root}/{gpuscore.HAVE_FILE} {prebuilt}/{gpuscore.HAVE_FILE}",
             f"touch {prebuilt}/{layout.marker}"]
@@ -1012,8 +1026,8 @@ def run_command(run: Plan, runs: list[Plan] | None = None) -> str:
         env = remote_env(run.layout) + (f" {encode_env(run.layout)}" if encoding else "")
         # encode-only, the command's decisions on missing results may fail it: its
         # streams are the result, and the PC scores (and encodes) whatever is missing
-        status = "status=0; echo \"encode-only: the command ended with status $?\"" \
-            if encoding else "status=$?"
+        status = ("status=0; echo \"encode-only: the command ended with status $?\"; "
+                  + rate_probes_command(run.layout)) if encoding else "status=$?"
         return (f"cpu0=$(head -1 /proc/stat); {beat}cd {run.layout.repo}/eval && "
                 f"{env} {shlex.join(run.command.argv())} {workers}; "
                 f"{status}; {stop}{busy}; (exit $status)")
@@ -1296,15 +1310,12 @@ def encode_round(args: argparse.Namespace, session_factory=None) -> dict | None:
 
 
 def gpu_scored(commands: list[list[str]], score: str, batch: bool) -> bool:
-    """Whether `--score` sends these commands to the GPU path: `gpu` for GPU_MODULES,
-    `auto` for GPU_DEFAULT_MODULES, and a batch (train's screens) of GPU_MODULES when
-    GPU_DEFAULT_BATCH."""
-    modules = {Command.parse(list(c)).module for c in commands}
+    """Whether `--score` sends these commands to the GPU path: `gpu` for GPU_COMMANDS,
+    `auto` for GPU_DEFAULT_COMMANDS (a batch, train's screens: when GPU_DEFAULT_BATCH)."""
+    kinds = {(parsed.module, parsed.sub) for parsed in map(Command.parse, map(list, commands))}
     if score == "gpu":
-        return modules <= set(GPU_MODULES)
-    if batch:
-        return GPU_DEFAULT_BATCH and modules <= set(GPU_MODULES)
-    return modules <= set(GPU_DEFAULT_MODULES)
+        return kinds <= set(GPU_COMMANDS)
+    return (GPU_DEFAULT_BATCH or not batch) and kinds <= set(GPU_DEFAULT_COMMANDS)
 
 
 def cpu_rest(args: argparse.Namespace, commands: list[list[str]]) -> argparse.Namespace:
@@ -1369,7 +1380,8 @@ def scoring_entry(argv: list[str]) -> tuple[Command, Path, dict]:
     here, as for a box), its streams' home (a retry's kept streams reused); the fields
     put back into its result."""
     command = Command.parse(list(argv))
-    command.set("--rotation", command.get("--rotation") or pool.rotation_key())
+    command.set("--rotation", command.get("--rotation") or (
+        fixedqp.default_rotation() if command.module == "nceval.fixedqp" else pool.rotation_key()))
     fields = {}
     if command.module == "nceval.levels":
         arms, fields = final_check_arms(command, load_paths())
@@ -1890,8 +1902,9 @@ def main(argv: list[str]) -> None:
                    help=f"where the points are scored (default {DEFAULT_SCORE}): gpu = encoded "
                         f"on boxes, scored on this PC's GPU (nceval.gpuscore), falling back to "
                         f"cpu when the GPU may not be used; auto = gpu for "
-                        f"{', '.join(GPU_DEFAULT_MODULES)} (gpu: also {', '.join(GPU_MODULES)}); "
-                        f"cpu = encoded and scored on a box")
+                        f"{', '.join(' '.join(filter(None, c)) for c in GPU_DEFAULT_COMMANDS)} "
+                        f"(gpu: also {', '.join(' '.join(filter(None, c)) for c in GPU_COMMANDS)});"
+                        f" cpu = encoded and scored on a box")
     p.add_argument("--gpu-wait", type=float, metavar="MINUTES",
                    help="with --score gpu|auto: wait up to this long for a place in the GPU "
                         f"scoring service (default {gpuscore.QUEUE_WAIT_MINUTES}), then score "

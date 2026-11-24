@@ -232,7 +232,7 @@ def test_a_batch_runs_side_by_side_and_records_each_status(tmp_path):
 def test_which_commands_take_the_gpu_path():
     quick = ["python3", "-m", "nceval.quick", "--json", "x"]
     screen = ["python3", "-m", "nceval.screen", "--codec", "h264", "--json", "x"]
-    fixedqp = ["python3", "-m", "nceval.fixedqp", "ab", "--json", "x"]
+    fixedqp = ["python3", "-m", "nceval.fixedqp", "gap", "--json", "x"]
     assert aws_measure.gpu_scored([quick], "auto", False)
     assert aws_measure.gpu_scored([screen], "auto", False)
     assert aws_measure.gpu_scored([screen], "gpu", False)
@@ -284,3 +284,49 @@ def test_the_service_admits_its_places_then_queues_then_gives_up(tmp_path):
 def test_each_command_gets_an_equal_share_of_the_workers():
     assert gpuscore.worker_share() * gpuscore.SERVICE_COMMANDS >= gpuscore.LOCAL_SLOTS
     assert gpuscore.worker_share() >= 1
+
+
+def test_fixedqp_ab_takes_the_gpu_path_but_gap_and_cost_stay_on_boxes():
+    ab = ["python3", "-m", "nceval.fixedqp", "ab", "--codec", "av1", "--json", "x"]
+    gap = ["python3", "-m", "nceval.fixedqp", "gap", "--codec", "av1", "--json", "x"]
+    assert aws_measure.gpu_scored([ab], "gpu", False)
+    assert not aws_measure.gpu_scored([gap], "gpu", False)
+    assert not aws_measure.gpu_scored([gap], "auto", False)
+    assert aws_measure.gpu_scored([ab], "auto", False) == \
+        (("nceval.fixedqp", "ab") in aws_measure.GPU_DEFAULT_COMMANDS)
+
+
+def test_an_encode_round_of_our_encoder_may_go_to_an_arm_box_whatever_its_module():
+    command = aws_measure.Command.parse(["python3", "-m", "nceval.fixedqp", "ab", "--json", "x"])
+    run = aws_measure.Plan(command, [], [])
+    assert "reference encoders" in aws_measure.arm_reason([run], [])
+    run.encode_only = True
+    reason = aws_measure.arm_reason([run], [])
+    assert reason is None or "reference encoders" not in reason
+
+
+def test_the_box_s_rate_probes_come_here_without_its_cpu_times(tmp_path):
+    """fixedqp chooses its quantizers on rate probes: the box's are kept here so the
+    choice is not coded again, but not its CPU seconds (its own load)."""
+    source, work = tmp_path / "rate-probes", tmp_path / "work"
+    probe = source / "realuse" / "f150-ip300" / "clip" / "fam" / "rate-qp30-abc.json"
+    probe.parent.mkdir(parents=True)
+    probe.write_text(json.dumps({"kbps": 512.5, "cpu_s": 3.2}))
+    mine = work / "realuse" / "f150-ip300" / "clip" / "fam" / "rate-qp32-abc.json"
+    mine.parent.mkdir(parents=True)
+    mine.write_text(json.dumps({"kbps": 400.0, "cpu_s": 1.0}))
+    (source / mine.relative_to(work)).write_text(json.dumps({"kbps": 999.0}))
+    assert gpuscore.import_rate_probes(source, work) == 1
+    assert json.loads((work / probe.relative_to(source)).read_text()) == {"kbps": 512.5}
+    assert json.loads(mine.read_text())["kbps"] == 400.0  # kept
+
+
+def test_a_prefetch_round_respects_the_guards_and_imports_probes(tmp_path):
+    calls = []
+    encode = rounds(tmp_path, lambda argv: calls.append(argv) or 0)
+    encode.prefetch()
+    assert len(calls) == 1 and encode.rounds == 1
+    blocked = rounds(tmp_path, calls.append, gpu_check=lambda: "1000 MiB free")
+    with pytest.raises(SystemExit) as stop:
+        blocked.prefetch()
+    assert stop.value.code == gpuscore.FALLBACK_EXIT and len(calls) == 1

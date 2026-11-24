@@ -968,7 +968,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
 - **Encode on boxes, score on the PC's GPU (`aws_measure --score gpu|auto|cpu`,
   `eval/nceval/gpuscore.py`, 2026-11-24).** `auto`, the default, does this for nceval.quick;
   `--score gpu` also for nceval.screen and nceval.levels final-check; `--batch` (train)
-  scores on the box's CPU. With `gpu` (and `auto` for GPU_DEFAULT_MODULES)
+  scores on the box's CPU. With `gpu` (and `auto` for GPU_DEFAULT_COMMANDS)
   the command runs here, scored by VMAFx CUDA on one server, and its points land in the
   local point cache under today's keys. Each batch's missing points are encoded on a warm
   Graviton box in an **encode round**: the same command, run encode-only, replays the

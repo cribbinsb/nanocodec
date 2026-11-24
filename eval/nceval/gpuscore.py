@@ -63,6 +63,9 @@ TREE_COMMIT_ENV = "NC_GPU_TREE_COMMIT"
 #: The prebuilt keys this PC already holds, beside the box's prebuilt directory: the
 #: box does not encode them again.
 HAVE_FILE = "have.txt"
+#: The box's rate probes (cbr.Bench.probe), under its prebuilt directory, as its work
+#: directory holds them (aws_measure copies them there after an encode round's command).
+RATE_PROBES = "rate-probes"
 #: The scoring service (owner/coordinator, 2026-11-24: one run at a time sent most
 #: quicks to paid CPU scoring while the card had room): up to SERVICE_COMMANDS commands
 #: score at once, every one in SERVICE_SLICE (one CPU quota and memory cap for them all),
@@ -216,6 +219,25 @@ def have_keys(prebuilt: Path) -> set[str]:
     return set(path.read_text().split()) if path.exists() else set()
 
 
+def import_rate_probes(source: Path, work: Path) -> int:
+    """The box's rate probes (cbr.Bench.probe's cache files, under RATE_PROBES in the
+    prebuilt directory) into this machine's cache at the same relative paths, without
+    their `cpu_s`: that is the box's CPU under its own load, so a probe asked for its
+    time (`timed`) is coded here again. A file here already is kept. Returns how many."""
+    count = 0
+    for path in sorted(source.rglob("rate-*.json")) if source.is_dir() else ():
+        target = work / path.relative_to(source)
+        if target.exists():
+            continue
+        probe = {k: v for k, v in json.loads(path.read_text()).items() if k != "cpu_s"}
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(f".{target.name}.partial")
+        partial.write_text(json.dumps(probe))
+        partial.rename(target)
+        count += 1
+    return count
+
+
 def done_keys(prebuilt: Path) -> list[str]:
     """Every complete prebuilt point under `prebuilt`, as its key."""
     return sorted(str(p.relative_to(prebuilt))[:-len(".done")]
@@ -285,16 +307,35 @@ class EncodeRounds:
             missing = missing_of(jobs)
             if not missing:
                 return
-            status = self._run(self.round_argv())
-            self.rounds += 1
-            if status != 0:
-                raise GpuUnavailable(f"encode round {self.rounds} failed (status {status})")
+            self._round()
             still = missing_of(jobs)
             self.local_encodes += len(still)
             print(f"gpu-score: round {self.rounds}: {len(missing) - len(still)} of "
                   f"{len(missing)} points encoded on the box"
                   + (f"; {len(still)} are encoded here" if still else "")
                   + f" (rounds' CPU here so far {self.round_cpu_s:.1f} s)", flush=True)
+
+    def prefetch(self) -> None:
+        """One round before any batch (the GPU guards first): a command whose first work
+        is not a batch of points (fixedqp ab's rate probes, which choose its quantizers)
+        has the box code that too, and later batches find their streams here."""
+        reason = self._gpu_check()
+        if reason:
+            raise GpuUnavailable(reason)
+        with self._lock:
+            self._round()
+            print(f"gpu-score: round {self.rounds} (ahead of the first batch): "
+                  f"{len(done_keys(self.prebuilt))} streams here", flush=True)
+
+    def _round(self) -> None:
+        """One round (lock held), then its rate probes into the local cache."""
+        status = self._run(self.round_argv())
+        self.rounds += 1
+        if status != 0:
+            raise GpuUnavailable(f"encode round {self.rounds} failed (status {status})")
+        imported = import_rate_probes(self.prebuilt / RATE_PROBES, self.work)
+        if imported:
+            print(f"gpu-score: {imported} rate probes from the box", flush=True)
 
     def _call(self, argv: list[str]) -> int:
         """Run a round; its CPU (it and its children, from its exit status) is counted."""

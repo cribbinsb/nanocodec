@@ -227,11 +227,16 @@ def measure(benches: Benches, families: list[Family], clips: list[Clip],
                          for f in families for c in clips
                          if not quantizers or (f.name, c.name) not in quantizers})
         grids |= quantizers or {}
-        results = collect({(f.name, c.name, p.qp): executor.submit(benches.of(c).measure, p)
-                           for f in families for c in clips if (f.name, c.name) in grids
-                           and (f.name, c.name) not in failed
-                           for p in curve_points(benches.of(c), f, c, EVALUATION_GATE,
-                                                 quantizers=grids[(f.name, c.name)])})
+        points = [(benches.of(c), p) for f in families for c in clips
+                  if (f.name, c.name) in grids and (f.name, c.name) not in failed
+                  for p in curve_points(benches.of(c), f, c, EVALUATION_GATE,
+                                        quantizers=grids[(f.name, c.name)])]
+        rounds = benches.runner.rounds
+        if rounds is not None:  # GPU-scored: the streams this PC lacks, from a box
+            rounds.ensure(points, lambda jobs: [(b, p) for b, p in jobs
+                                                if not b.cached(p) and not b.has_prebuilt(p)])
+        results = collect({(p.family.name, p.clip.name, p.qp): executor.submit(bench.measure, p)
+                           for bench, p in points})
     for (family, clip), reason in sorted(failed.items()):
         print(f"failed: {family} {clip}: {reason}", flush=True)
     curves: dict[tuple[str, str], list[dict]] = {}
@@ -385,6 +390,10 @@ def ab(args: argparse.Namespace) -> dict:
     benches = Benches(paths, args.frames)
     if args.key_share and args.frames != 1:
         raise SystemExit("--key-share sizes one-frame runs: give --frames 1")
+    if benches.runner.rounds is not None:
+        # GPU-scored (nceval.gpuscore): the box codes the rate probes that choose the
+        # quantizers, and the points, before any of them is coded here
+        benches.runner.rounds.prefetch()
     chooser = Quantizers(benches, args.key_share)
     with ThreadPoolExecutor(max_workers=args.workers) as executor:
         jobs = {(anchor.name, c.name): executor.submit(chooser.choose, anchor, c)
