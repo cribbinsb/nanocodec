@@ -71,3 +71,8 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+
+# The second reference by the cheap ranking at fixed QP, as before: VVC's fixed-QP profile
+# took the full decision (`refs.second_full = 1`, 2026-11-24, Brief 20) screened on medium
+# and slow only; this rung is not yet screened with it.
+fixed_qp.refs.second_full = 0
