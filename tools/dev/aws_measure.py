@@ -694,13 +694,8 @@ def stage(stage_dir: Path, run: Plan, machine: str = X86) -> None:
             links[home / "presets"] = arm.presets
     links |= {stage_dir / Path(remote).relative_to(REMOTE_HOME): local
               for remote, local in run.inputs.items()}
-    names = {c.name for c in run.clips}
-    cache = CLOUD_WORK / WORK_SUBDIR
     # A warm box keeps its own point cache: no seed.
-    for window in sorted(cache.iterdir()) if cache.is_dir() and not run.layout.job else ():
-        for clip in sorted(window.iterdir()):
-            if clip.name in names:
-                links[stage_dir / "seed" / window.name / clip.name] = clip
+    links |= {} if run.layout.job else seed_links(stage_dir, {c.name for c in run.clips})
     wrappers = [stage_dir / "ffmpeg/bin" / tool for tool in FFMPEG_TOOLS]
     (stage_dir / "manifest.txt").write_text("".join(f"{p}\n"
                                                     for p in [*links, *wrappers, archive]))
@@ -712,6 +707,31 @@ def stage(stage_dir: Path, run: Plan, machine: str = X86) -> None:
         pinned = clip_decoder().with_name(wrapper.name)
         wrapper.write_text(f"#!/bin/sh\nexec {pinned} \"$@\"\n")
         wrapper.chmod(0o755)
+
+
+def seed_links(stage_dir: Path, names: set[str]) -> dict[Path, Path]:
+    """{staged path: CLOUD_WORK directory} of the earlier cloud points of the clips `names`
+    (one directory per frame window and clip; the upload follows the links, so it sends
+    what the directory holds then)."""
+    cache = CLOUD_WORK / WORK_SUBDIR
+    return {stage_dir / "seed" / window.name / clip.name: clip
+            for window in (sorted(cache.iterdir()) if cache.is_dir() else ())
+            for clip in sorted(window.iterdir()) if clip.name in names}
+
+
+def reseed(stage_dir: Path, names: set[str]) -> int:
+    """Before a retry: link the clips' cloud-point directories made since staging (a lost
+    box's points pulled back into windows the seed did not have), so the next box re-runs
+    only the points still missing; returns how many links were added. The links already
+    there follow their directories' new files by themselves."""
+    added = {link: target for link, target in seed_links(stage_dir, names).items()
+             if not link.is_symlink()}
+    for link, target in added.items():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target.resolve())
+    with (stage_dir / "manifest.txt").open("a") as manifest:
+        manifest.writelines(f"{link}\n" for link in added)
+    return len(added)
 
 
 def archive_tree(archive: Path) -> None:
@@ -1164,8 +1184,10 @@ def cold_session(args, types, upload: int, session_factory, stage_dir: Path, bac
         except RemoteFailure as error:
             if attempt == SESSION_ATTEMPTS or not reclaimed(error):
                 raise
+            linked = reseed(stage_dir, {c.name for r in runs for c in r.clips})
             say(f"the box was reclaimed (spot): a new one, attempt {attempt + 1} of "
-                f"{SESSION_ATTEMPTS}")
+                f"{SESSION_ATTEMPTS}, seeded with the points pulled back ({linked} new "
+                f"point directories linked)")
     return cloud
 
 

@@ -1,4 +1,5 @@
 """tools/dev/aws_session.py: the instance-type fallback, on a fake EC2 (nothing is rented)."""
+import time
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -330,3 +331,18 @@ def test_ssh_rechecks_the_address_at_most_once_a_minute():
         clock[0] += aws_session.ACCESS_RECHECK_S
         made.ssh_base()  # the address moved meanwhile
     assert made.ec2.cidrs == ["203.0.113.7/32", "203.0.113.8/32"]
+
+
+def test_a_spot_notice_pulls_at_once_and_once(monkeypatch, tmp_path):
+    """Session.pulling: the interruption notice brings the files back before the next
+    periodic pull is due (AWS gives two minutes)."""
+    monkeypatch.setattr(aws_session, "NOTICE_POLL_SECONDS", 0.01)
+    made = aws_session.Session.__new__(aws_session.Session)
+    made.spec = aws_session.SessionSpec(region="eu-north-1", instance_type="c6i.24xlarge",
+                                        purpose="t")
+    pulls, notices = [], iter([False, True])
+    made.spot_notice = lambda: next(notices, True)
+    made.download_new = lambda *_: pulls.append(time.monotonic())
+    with made.pulling("r", tmp_path, ".m", every_s=3600):
+        time.sleep(0.2)
+    assert len(pulls) == 2  # the notice's pull and the last one, no periodic pull

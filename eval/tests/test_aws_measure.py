@@ -120,6 +120,9 @@ class FakeSession:
     # the real pull loop over the fake's downloads
     pulling = aws_session.Session.pulling
 
+    def spot_notice(self):
+        return False
+
     def download_new(self, remote, local, marker, names=None):
         point = local / "f150-ip300/a/nanocodec-h264/cbr300-0123.json"
         point.parent.mkdir(parents=True, exist_ok=True)
@@ -390,3 +393,22 @@ def test_only_a_clean_commit_names_an_aarch64_build(monkeypatch):
                               ("nanocodec 0.6.0 unknown", None)):
         monkeypatch.setattr(aws_measure, "version_of", lambda binary, v=version: v)
         assert aws_measure.commit_of(Path("nanocodec")) == expected
+
+
+def test_a_retry_is_seeded_with_the_points_pulled_from_the_lost_box(tmp_path, monkeypatch):
+    cache = tmp_path / "cloud"
+    monkeypatch.setattr(aws_measure, "CLOUD_WORK", cache)
+    old = cache / aws_measure.WORK_SUBDIR / "f150-ip300" / "clip_a"
+    old.mkdir(parents=True)
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "manifest.txt").write_text("")
+    assert aws_measure.reseed(stage, {"clip_a"}) == 1  # staged before: linked once
+    # the lost box's pulls made a new window for clip_a and points of another clip
+    (cache / aws_measure.WORK_SUBDIR / "f900-ip300" / "clip_a").mkdir(parents=True)
+    (cache / aws_measure.WORK_SUBDIR / "f900-ip300" / "clip_b").mkdir(parents=True)
+    assert aws_measure.reseed(stage, {"clip_a"}) == 1
+    assert (stage / "seed/f900-ip300/clip_a").resolve() == \
+        (cache / aws_measure.WORK_SUBDIR / "f900-ip300" / "clip_a").resolve()
+    assert not (stage / "seed/f900-ip300/clip_b").exists()
+    assert len((stage / "manifest.txt").read_text().splitlines()) == 2

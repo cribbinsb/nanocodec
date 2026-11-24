@@ -126,6 +126,15 @@ HOURS_PER_MONTH = 730
 POLL_SECONDS = 20
 #: How often `Session.pulling` brings a running job's finished files back.
 PULL_SECONDS = 60
+#: How often `Session.pulling` looks for the spot interruption notice (AWS gives two
+#: minutes): on a notice it pulls at once, so a reclaim loses no finished file.
+NOTICE_POLL_SECONDS = 15
+#: The box's own view of a pending spot interruption (IMDSv2; empty when none is set).
+SPOT_NOTICE_COMMAND = (
+    "t=$(curl -s -m 2 -X PUT http://169.254.169.254/latest/api/token "
+    "-H 'X-aws-ec2-metadata-token-ttl-seconds: 60') && "
+    "curl -s -f -m 2 -H \"X-aws-ec2-metadata-token: $t\" "
+    "http://169.254.169.254/latest/meta-data/spot/instance-action || true")
 #: A remote job that prints nothing new this long is taken as stuck (fail fast:
 #: the instance's hard lifetime is only the last-resort net).
 STALL_MINUTES = 5
@@ -852,6 +861,7 @@ class Session:
         failed pull is logged, never raised: the next one sends its files again, and what
         came back earlier stays."""
         lock, stop = threading.Lock(), threading.Event()
+        noticed = False
 
         def pull(final: bool) -> None:
             with lock:
@@ -864,8 +874,16 @@ class Session:
                     on_files(files)
 
         def loop() -> None:
-            while not stop.wait(every_s):
+            nonlocal noticed
+            last = time.monotonic()
+            while not stop.wait(min(NOTICE_POLL_SECONDS, every_s)):
+                if not noticed and self.spot_notice():
+                    noticed = True
+                    say("spot interruption notice: pulling the finished files now")
+                elif time.monotonic() - last < every_s:
+                    continue
                 pull(final=False)
+                last = time.monotonic()
         puller = threading.Thread(target=loop, daemon=True)
         puller.start()
         try:
@@ -874,6 +892,14 @@ class Session:
             stop.set()
             puller.join()
             pull(final=True)
+
+    def spot_notice(self) -> bool:
+        """Whether the box has a spot interruption notice (never on demand; a failed
+        look counts as none)."""
+        if self.spec.on_demand:
+            return False
+        probe = self.ssh(SPOT_NOTICE_COMMAND, check=False, quiet=True)
+        return probe.returncode == 0 and "action" in probe.stdout
 
     def run_detached(self, command: str, log: str, timeout_minutes: float,
                      stall_minutes: float = STALL_MINUTES, max_errors: int = 0) -> None:
