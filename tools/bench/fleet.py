@@ -42,6 +42,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import traceback
 from collections import defaultdict
 from pathlib import Path
@@ -505,6 +506,7 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
     last_growth, size = utc_minutes_since(s.launched), ""
     while True:
         if fleet.stop.wait(POLL_S):
+            close_box(s, local, keep, fleet, name)
             raise BoxLost("stopped by the driver")
         probe = s.ssh("cat bench/encode.log.status 2>/dev/null; echo ---; "
                       "stat -c %s bench/encode.log; echo ---; tail -n 3 bench/encode.log",
@@ -532,6 +534,29 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
         elif now - last_growth > BOX_STALL_MIN:
             raise BoxLost(f"its log was silent for {BOX_STALL_MIN} min")
         feed.top_up(median_job_s(local), recorded_ids(local))
+
+
+#: How long a stopped box gets to finish its encode in progress and code its closing references.
+STOP_GRACE_MIN = 12
+
+
+def close_box(s: Session, local: Path, keep: bool, fleet: Fleet, name: str) -> None:
+    """Any stop of a box (a cancel, a spend ceiling, a fleet stop) closes it like a spot notice:
+    STOP in its inbox, box.py finishes the encode in progress and codes its references, and its
+    records come back before the box is terminated, so a stop never costs finished work (owner,
+    2026-11-24: a stopped tail left 214 coded jobs without a valid time)."""
+    deadline = utc_minutes_since(s.launched) + STOP_GRACE_MIN
+    try:
+        subprocess.run([*s.ssh_base(), "touch bench/inbox/STOP"], check=True, timeout=60)
+        while utc_minutes_since(s.launched) < deadline:
+            done = s.ssh("cat bench/encode.log.status 2>/dev/null", check=False, quiet=True)
+            if done.returncode == 0 and done.stdout.strip():
+                break
+            time.sleep(POLL_S / 3)
+        s.download_new("bench/out", local, CHECKPOINT)
+        fleet.queue.settle(name, settled_ids(local, keep))
+    except (subprocess.SubprocessError, RuntimeError, OSError) as error:
+        print(f"{name}: closing failed ({error}); its unsettled jobs go back to the queue")
 
 
 def box_outcome(local: Path, status: str, tail: str) -> str:

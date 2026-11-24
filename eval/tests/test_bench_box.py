@@ -78,7 +78,7 @@ def test_a_queue_box_serves_units_and_stops_on_a_spot_notice(tmp_path, monkeypat
         name = job["id"].replace("|", "_")
         (box_["streams"] / name).write_bytes(b"s")
         return {"id": job["id"], "stream": f"streams/{name}", "stream_sha256": "h",
-                "major_faults": 0, "cpu_s": 1.0}
+                "major_faults": 0, "cpu_s": 1.0, "wall_s": 1.0}
 
     monkeypatch.setattr(box, "encode_job", fake_encode)
     monkeypatch.setattr(box, "REFERENCE_EVERY", 3)
@@ -134,3 +134,47 @@ def test_the_packing_test_loads_only_idle_cores(monkeypatch):
     monkeypatch.setattr(pinning, "siblings", lambda cpu: set(pinning.cpus(topology[cpu])))
     monkeypatch.setattr(pinning.Path, "read_text", lambda self: "0-7")
     assert pinning.idle_core_cpus(1, 0) == [2, 3, 6, 7]
+
+
+def test_references_follow_a_long_encode_and_a_driver_stop(tmp_path, monkeypatch):
+    """BP-3.11: a reference pair after REFERENCE_MAX_S of encode time (here one long encode),
+    and a driver STOP closes the box like a spot notice: references, then exit."""
+    import json
+    import types
+
+    def fake_encode(job, cpu, group, box_, out, checked=True, counters=False):
+        name = job["id"].replace("|", "_")
+        (box_["streams"] / name).write_bytes(b"s")
+        return {"id": job["id"], "stream": f"streams/{name}", "stream_sha256": "h",
+                "major_faults": 0, "cpu_s": 1.0, "wall_s": 400.0 if job["id"] == "j|1" else 1.0}
+
+    monkeypatch.setattr(box, "encode_job", fake_encode)
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "unit-00000.json").write_text(json.dumps([{"id": f"j|{i}", "argv": ["enc"]}
+                                                        for i in range(4)]))
+    calls = iter(range(100))
+    monkeypatch.setattr(box, "spot_notice", lambda: None)
+
+    def stop_after_unit():
+        if next(calls) >= 5:
+            (inbox / "STOP").write_text("")
+    a = types.SimpleNamespace(cpu=1, out=tmp_path / "out", inbox=inbox, discard_streams=False)
+    streams = tmp_path / "out" / "streams"
+    streams.mkdir(parents=True)
+    log_path = tmp_path / "out" / "encodes.jsonl"
+    server = None
+    with open(log_path, "w") as log:
+        server = box.Server(a, {"streams": streams}, tmp_path, log, [],
+                            [{"id": "ref", "family": "x264-medium", "argv": ["ref"]}])
+        original = server.check_notice
+
+        def check():
+            stop_after_unit()
+            original()
+        server.check_notice = check
+        server.serve()
+    records = [json.loads(line) for line in log_path.read_text().splitlines()]
+    refs = [r["seq"] for r in records if "reference" in r]
+    assert refs[:2] == [0, 2]  # at the start, then right after the 400 s encode (seq 1)
+    assert refs[-1] == 4 and any(r.get("interrupted") == "stopped by the driver" for r in records)

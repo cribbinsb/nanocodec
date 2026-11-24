@@ -81,6 +81,10 @@ CANARY_REPEATS = 3
 #: can normalise each job by the box's speed around it (neighbour interference changes the
 #: cycles per instruction on a shared host: response 2's drift diagnosis).
 REFERENCE_EVERY = 20
+#: ... and whenever this much encode time has passed since the last pair, so the time a refused
+#: window can cost is bounded in minutes, not jobs (owner, 2026-11-24: with 1080p encodes, 20
+#: jobs could be an hour unprotected).
+REFERENCE_MAX_S = 300.0
 PROGRESS_EVERY = 10
 #: V6's middle canary set runs after this many jobs (a queue box does not know its total).
 CANARY_MIDDLE = 150
@@ -549,6 +553,7 @@ class Server:
         self.canaries, self.references = canaries, references
         self.warm = Warm(a.cpu, group, box, a.out, log)
         self.done, self.referenced, self.retried = 0, -1, set()
+        self.since_reference_s = 0.0
 
     def serve(self) -> None:
         self.warm(self.canaries + self.references)
@@ -574,6 +579,10 @@ class Server:
                      self.log, self.done)
 
     def check_notice(self) -> None:
+        """A spot notice, or the driver's STOP (any stop of a box: a cancel, a spend ceiling,
+        a fleet stop), ends the work the same way: references first, so coded jobs stay valid."""
+        if (self.a.inbox / "STOP").exists():
+            raise Interrupted("stopped by the driver")
         notice = spot_notice()
         if notice:
             raise Interrupted(notice)
@@ -582,13 +591,13 @@ class Server:
         if self.references and self.done != self.referenced:
             run_references(self.references, self.done, self.a.cpu, self.group, self.box,
                            self.a.out, self.log)
-            self.referenced = self.done
+            self.referenced, self.since_reference_s = self.done, 0.0
 
     def run_unit(self, name: str, jobs: list[dict]) -> None:
         queue = list(jobs)
         while queue:
             self.check_notice()
-            if self.done % REFERENCE_EVERY == 0:
+            if self.done % REFERENCE_EVERY == 0 or self.since_reference_s >= REFERENCE_MAX_S:
                 self.reference()
             job = queue.pop(0)
             self.warm([job])
@@ -606,6 +615,9 @@ class Server:
             self.log.write(json.dumps({**rec, "seq": self.done}) + "\n")
             self.log.flush()
             self.done += 1
+            self.since_reference_s += rec["wall_s"]
+            if self.since_reference_s >= REFERENCE_MAX_S:  # e.g. after one long encode
+                self.reference()
             if self.done % PROGRESS_EVERY == 0:
                 print(f"encoded {self.done}", flush=True)  # the driver's stall watch
             if self.done == CANARY_MIDDLE:
