@@ -75,7 +75,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
-from aws_session import PULL_SECONDS, RemoteFailure, fallbacks_after, say  # noqa: E402
+from aws_session import PULL_SECONDS, NoCapacity, RemoteFailure, fallbacks_after, say  # noqa: E402
 from nceval import fixedqp, levels, levers, pool, retention  # noqa: E402
 from nceval.clipframes import clip_decoder, decode_command, decoder_environment  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
@@ -134,6 +134,21 @@ AUTO_SIZES = ((32, ("c7i.8xlarge", "c6i.8xlarge")),
               (48, ("c7i.12xlarge", "c6i.12xlarge")),
               (64, ("c7i.16xlarge", "c6i.16xlarge")),
               (96, ("c7i.24xlarge", "c6i.24xlarge")))
+#: The box's machine. x86_64 is the packed pair above; aarch64 is Graviton4 (c8g), which coded
+#: 2.6x the packed encodes per dollar of c7i.24xlarge on 2026-11-24 (434k against 165k,
+#: docs/aws-cost-guide.md). `--arch auto` takes aarch64 when `arm_reason` finds nothing
+#: against it (a command that codes only our encoder, a clean commit behind every build,
+#: the aarch64 anchors and libvmaf here), and x86_64 otherwise or when no c8g box launches.
+X86, ARM = "x86_64", "aarch64"
+AMI_ARCH = {X86: "amd64", ARM: "arm64"}
+ARCH_CHOICES = ("auto", X86, ARM)
+#: x86_64 until the owner's benchmark run of 2026-11-24 has finished (coordinator); then auto.
+DEFAULT_ARCH = X86
+#: The commands an aarch64 box runs: those that code and score our encoder only (a reference
+#: encoder's quality is the x86 build's, nceval.config.QUALITY_MACHINE).
+ARM_MODULES = ("nceval.screen", "nceval.quick", "nceval.levels")
+ARM_FAMILY = "c8g"
+AUTO_SIZES_ARM = ((32, ("c8g.8xlarge",)), (48, ("c8g.12xlarge",)), (64, ("c8g.16xlarge",)))
 #: Points each worker should get at least (a box with fewer idles on its tail: the
 #: anchor's curves, then the candidate's single points, each end with a part-empty wave).
 #: A first guess, to be refined from the runs' "box CPUs busy" lines.
@@ -280,6 +295,11 @@ class Arm:
     binary: Path
     presets: Path | None
     remote_dir: str
+    #: The same commit's aarch64 release build (aws_cpu_ab.release_build), for an aarch64 box.
+    aarch64: Path | None = None
+
+    def binary_for(self, machine: str) -> Path:
+        return self.aarch64 if machine == ARM else self.binary
 
     @property
     def remote_binary(self) -> str:
@@ -587,19 +607,58 @@ def job_points(runs: list[Plan]) -> int:
                if isinstance(c, Clip))  # a tune study's cost clips are not ladder clips
 
 
-def auto_types(points: int) -> tuple[str, ...]:
+def auto_types(points: int, sizes=AUTO_SIZES) -> tuple[str, ...]:
     """The types `auto` tries for a job of `points`: the largest AUTO_SIZES size whose
     workers each get MIN_WAVES points (the smallest when none does), its other vendors,
     then the next size down."""
-    fitting = [i for i, (vcpus, _) in enumerate(AUTO_SIZES)
+    fitting = [i for i, (vcpus, _) in enumerate(sizes)
                if points >= MIN_WAVES * vcpus // CPUS_PER_WORKER]
     chosen = fitting[-1] if fitting else 0
-    return AUTO_SIZES[chosen][1] + (AUTO_SIZES[chosen - 1][1] if chosen else ())
+    return sizes[chosen][1] + (sizes[chosen - 1][1] if chosen else ())
+
+
+def commit_of(binary: Path) -> str | None:
+    """The clean commit a build's version names (`nanocodec VERSION COMMIT`), else None."""
+    words = version_of(binary).split()
+    commit = words[2] if len(words) == 3 else ""
+    return commit if len(commit) == 40 and all(c in "0123456789abcdef" for c in commit) else None
+
+
+def arm_reason(runs: list[Plan], arms: list[Arm]) -> str | None:
+    """Why these runs cannot go to an aarch64 box (None: they can), the aarch64 builds
+    found on the way set on the arms (made on the build box when missing)."""
+    modules = {r.command.module for r in runs} - set(ARM_MODULES)
+    if modules:
+        return f"{', '.join(sorted(modules))} runs reference encoders (x86 quality builds)"
+    anchors = load_paths().anchors.parent / ARM
+    missing = [t for t in ("vmaf", *BOX_DECODERS) if not (anchors / "bin" / t).is_file()]
+    if missing or not (anchors / VMAF_V1_MODEL).is_file():
+        return f"{anchors}: no aarch64 {', '.join(missing) or 'VMAF model'}"
+    commits = {arm.binary: commit_of(arm.binary) for arm in arms}
+    dirty = [str(b) for b, c in commits.items() if c is None]
+    if dirty:
+        return f"no clean commit behind {', '.join(dirty)} (an aarch64 build needs one)"
+    import aws_cpu_ab
+    for arm in arms:
+        arm.aarch64 = aws_cpu_ab.release_build(commits[arm.binary], ARM)
+    return None
+
+
+def choose_machine(arch: str, runs: list[Plan], arms: list[Arm]) -> str:
+    """The box's machine for `--arch` (see ARM)."""
+    if arch == X86:
+        return X86
+    reason = arm_reason(runs, arms)
+    if reason and arch == ARM:
+        raise SystemExit(f"--arch {ARM}: {reason}")
+    if reason:
+        say(f"an x86 box: {reason}")
+    return X86 if reason else ARM
 
 
 # --- staging -----------------------------------------------------------------------------
 
-def stage(stage_dir: Path, run: Plan) -> None:
+def stage(stage_dir: Path, run: Plan, machine: str = X86) -> None:
     """The box's home as symlinks (listed in manifest.txt, so a half-made staging is
     removed too): repo.tar, nanocodec-data/ (clip sets, the clips' media, libvmaf and
     its model), arms/, inputs/ and seed/ (earlier cloud points of these clips)."""
@@ -613,18 +672,19 @@ def stage(stage_dir: Path, run: Plan) -> None:
     paths = load_paths()
     links |= {stage_dir / "nanocodec-data/clips" / p.name: p
               for p in sorted(paths.clips.glob("*.json"))}
-    anchors = stage_dir / "nanocodec-data/anchors/x86_64"
-    links[anchors / "bin/vmaf"] = paths.anchors / "bin/vmaf"
-    links[anchors / "share/vmaf"] = paths.anchors / "share/vmaf"
+    anchors = stage_dir / "nanocodec-data/anchors" / machine
+    local_anchors = paths.anchors.parent / machine
+    links[anchors / "bin/vmaf"] = local_anchors / "bin/vmaf"
+    links[anchors / "share/vmaf"] = local_anchors / "share/vmaf"
     for tool in BOX_DECODERS:
-        source = paths.anchors / "bin" / tool
+        source = local_anchors / "bin" / tool
         if not source.is_file():
             raise SystemExit(f"{source}: missing (tools/anchors/build_anchors.sh); every "
                              f"box carries the anchor decoders")
         links[anchors / "bin" / tool] = source
     for arm in run.arms:
         home = stage_dir / Path(arm.remote_dir).relative_to(REMOTE_HOME)
-        links[home / "nanocodec"] = arm.binary
+        links[home / "nanocodec"] = arm.binary_for(machine)
         if arm.presets:
             links[home / "presets"] = arm.presets
     links |= {stage_dir / Path(remote).relative_to(REMOTE_HOME): local
@@ -708,7 +768,7 @@ def remote_env(layout: Layout = Layout()) -> str:
                      f"NC_LEVERS_SPOOL={layout.spool}", f"{ON_BOX_ENV}=1"])
 
 
-def box_setup() -> list[str]:
+def box_setup(machine: str = X86) -> list[str]:
     """A box's own readiness, once: packages (the pinned ffmpeg among them), the
     environment, the point cache's tmpfs, and that its ffmpeg is this machine's pinned
     release and libvmaf (uploaded) runs there."""
@@ -726,14 +786,15 @@ def box_setup() -> list[str]:
         f"{shlex.quote(ffmpeg_version())}",
         f"{REMOTE_FFMPEG}/bin/ffmpeg -hide_banner -filters | grep -qw xpsnr",
         f"{REMOTE_FFMPEG}/bin/ffprobe -version > /dev/null",
-        f"! ldd {REMOTE_DATA}/anchors/x86_64/bin/vmaf | grep 'not found'",
-        f"{REMOTE_DATA}/anchors/x86_64/bin/vmaf --version",
-        f"test -f {REMOTE_DATA}/anchors/x86_64/{VMAF_V1_MODEL}",
+        f"! ldd {REMOTE_DATA}/anchors/{machine}/bin/vmaf | grep 'not found'",
+        f"{REMOTE_DATA}/anchors/{machine}/bin/vmaf --version",
+        f"test -f {REMOTE_DATA}/anchors/{machine}/{VMAF_V1_MODEL}",
+        f"test \"$(uname -m)\" = {machine}",
         "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs",
     ]
 
 
-def job_setup(run: Plan) -> list[str]:
+def job_setup(run: Plan, machine: str = X86) -> list[str]:
     """One job's readiness: its tree, (one-off box) the seed, the checkpoint its points
     are brought back from, each build's version stamp is the one here, the metrics
     backend imports, and the first clips decode to what they decode to here."""
@@ -758,24 +819,24 @@ def job_setup(run: Plan) -> list[str]:
         f"cd {layout.repo}/eval && {remote_env(layout)} python3 -c 'import "
         f"{run.command.module}, nceval.metrics as m; print(\"backend\", m.metrics_backend())'",
         *decodes,
-        *decoder_checks(),
+        *decoder_checks(machine),
         "echo cpus $(nproc) workers $(( $(nproc) / %d ))" % CPUS_PER_WORKER,
     ]
 
 
-def decoder_checks() -> list[str]:
+def decoder_checks(machine: str = X86) -> list[str]:
     """Every anchor decoder is on the box and its libraries resolve (fails fast)."""
     checks = []
     for tool in BOX_DECODERS:
-        path = f"{REMOTE_DATA}/anchors/x86_64/bin/{tool}"
+        path = f"{REMOTE_DATA}/anchors/{machine}/bin/{tool}"
         checks += [f"test -x {path} || (echo 'missing anchor decoder {tool}' >&2; false)",
                    f"! ldd {path} 2>&1 | grep 'not found'"]
     return checks
 
 
-def prepare_command(run: Plan) -> str:
+def prepare_command(run: Plan, machine: str = X86) -> str:
     """Readiness on a one-off box, failing fast: the box's, then the job's."""
-    return " && ".join(box_setup() + job_setup(run))
+    return " && ".join(box_setup(machine) + job_setup(run, machine))
 
 
 def ffmpeg_version() -> str:
@@ -985,19 +1046,23 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     run = merged(runs) if batch else runs[0]
     files = clip_files(run.clips)
     points = job_points(runs)
-    types = auto_types(points) if args.instance_type == "auto" else (args.instance_type,)
+    arch = getattr(args, "arch", DEFAULT_ARCH)
+    machine = choose_machine(arch, runs, run.arms)
+    types = auto_types(points, AUTO_SIZES_ARM if machine == ARM else AUTO_SIZES) \
+        if args.instance_type == "auto" else (args.instance_type,)
     if getattr(args, "instance_family", None):
         import aws_warm
         types = aws_warm.family_types(args.instance_family)
     say(f"{' + '.join(f'{r.command.module} {r.command.sub or ""}'.strip() for r in runs)}: "
         f"{len(run.clips)} clips ({sum(p.stat().st_size for p in files) / 1e9:.1f} GB), "
         f"{len(run.arms)} builds, rotation {run.rotation}, ~{points} points: "
-        + ("a warm box" if warm else types[0]))
+        + ("a warm box" if warm else types[0]) + f" ({machine})")
     stage_dir, back = STAGE_ROOT / f"stage-{stamp}", STAGE_ROOT / f"back-{stamp}"
     try:
-        stage(stage_dir, run)
+        stage(stage_dir, run, machine)
         upload = staged_bytes(stage_dir)
-        stages = [("prepare", " && ".join(job_setup(run)) if warm else prepare_command(run),
+        stages = [("prepare", " && ".join(job_setup(run, machine)) if warm
+                   else prepare_command(run, machine),
                    PREPARE_MINUTES),
                   ("run", run_command(run, runs if batch else None), args.run_minutes)]
         if args.dry_run:
@@ -1007,29 +1072,15 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
             return None
         expected = local_decodes(run)
         copies = {k: v for r in runs for k, v in r.copies.items()}
-        if warm:
-            avoid: set[str] = set()
-            for attempt in range(1, SESSION_ATTEMPTS + 1):
-                try:
-                    cloud = warm_session(args, stage_dir, back, stages, expected,
-                                         [r.remote_json for r in runs], layout, avoid,
-                                         copies)
-                    break
-                except SyncFailed as error:
-                    if attempt == SESSION_ATTEMPTS:
-                        raise
-                    avoid.add(error.box)
-                    say(f"{error}: the job goes to another warm box")
-                    continue
-                except RemoteFailure as error:
-                    if attempt == SESSION_ATTEMPTS or not reclaimed(error):
-                        raise
-                    # the next acquire reaps the reclaimed box from the registry
-                    say(f"the warm box was reclaimed (spot): the job goes to another box, "
-                        f"attempt {attempt + 1} of {SESSION_ATTEMPTS}")
-        else:
-            cloud = cold_session(args, types, upload, session_factory, stage_dir, back, stages,
-                                 expected, runs, copies)
+        try:
+            cloud = rent(args, warm, machine, types, upload, session_factory, stage_dir, back,
+                         stages, expected, runs, layout, copies)
+        except NoCapacity as error:
+            if machine != ARM or arch != "auto":
+                raise
+            say(f"no {ARM_FAMILY} box ({error}): the job goes to an x86 box")
+            unstage(stage_dir)
+            return measure(argparse.Namespace(**{**vars(args), "arch": X86}), session_factory)
         say("stage minutes: " + ", ".join(f"{k} {v}" for k, v in cloud["stage_minutes"].items()))
         kept = cloud.pop("points_kept", 0)  # merged as they came back (run_stages)
         good = [r for r in runs if result_status(back / result_name(r)) == "done"]
@@ -1059,19 +1110,46 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
         remove_back(back)
 
 
+def rent(args, warm: bool, machine: str, types, upload: int, session_factory,
+         stage_dir: Path, back: Path, stages: list, expected: dict[str, str],
+         runs: list[Plan], layout: Layout, copies: dict[str, Path]) -> dict:
+    """The job on a warm box (another one after a failed sync or a reclaim) or a one-off
+    box; NoCapacity when no box of the machine launches."""
+    if not warm:
+        return cold_session(args, types, upload, session_factory, stage_dir, back, stages,
+                            expected, runs, copies, machine)
+    avoid: set[str] = set()
+    for attempt in range(1, SESSION_ATTEMPTS + 1):
+        try:
+            return warm_session(args, stage_dir, back, stages, expected,
+                                [r.remote_json for r in runs], layout, avoid, copies, machine)
+        except SyncFailed as error:
+            if attempt == SESSION_ATTEMPTS:
+                raise
+            avoid.add(error.box)
+            say(f"{error}: the job goes to another warm box")
+        except RemoteFailure as error:
+            if attempt == SESSION_ATTEMPTS or not reclaimed(error):
+                raise
+            # the next acquire reaps the reclaimed box from the registry
+            say(f"the warm box was reclaimed (spot): the job goes to another box, "
+                f"attempt {attempt + 1} of {SESSION_ATTEMPTS}")
+    raise AssertionError("unreachable: the last attempt returns or raises")
+
+
 def cold_session(args, types, upload: int, session_factory, stage_dir: Path, back: Path,
                  stages: list, expected: dict[str, str], runs: list[Plan],
-                 copies: dict[str, Path] | None = None) -> dict:
+                 copies: dict[str, Path] | None = None, machine: str = X86) -> dict:
     """One one-off box for the job, terminated at its end; a spot reclaim gets one more."""
     if session_factory is None:
         from aws_session import Session as session_factory  # boto3 only here
     from aws_session import SessionSpec
     spec = SessionSpec(region=args.region, instance_type=types[0],
-                       arch="amd64", purpose="measure", lifetime_minutes=args.lifetime,
+                       arch=AMI_ARCH[machine], purpose="measure", lifetime_minutes=args.lifetime,
                        budget_usd=args.budget, root_gb=root_gb(upload),
                        fallback_types=() if args.no_fallback else (
                            types[1:] if args.instance_type == "auto" or len(types) > 1
-                           else fallbacks_after(types[0])))
+                           else fallbacks_after(types[0]) if machine == X86 else ()))
     say(f"upload {upload / 1e9:.2f} GB, root volume {spec.root_gb} GB")
     for attempt in range(1, SESSION_ATTEMPTS + 1):
         try:
@@ -1166,7 +1244,7 @@ def sync(session, stage_dir: Path) -> None:
 
 def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict[str, str],
                  results: list[str], layout: Layout, avoid: set[str] = frozenset(),
-                 copies: dict[str, Path] | None = None) -> dict:
+                 copies: dict[str, Path] | None = None, machine: str = X86) -> dict:
     """The job on a warm box (aws_warm): a running one with room, else a new one set up
     once (the box's readiness and its idle timer); the job syncs, runs and comes back,
     and the box stays up for the next job."""
@@ -1174,14 +1252,14 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
 
     def setup(session) -> None:
         sync(session, stage_dir)
-        session.run_detached(" && ".join(box_setup()) + " && "
+        session.run_detached(" && ".join(box_setup(machine)) + " && "
                              + aws_warm.idle_watch_command(box_cleanup_command(),
                                                            args.idle_minutes),
                              f"{REMOTE_HOME}/box-setup.log", PREPARE_MINUTES,
                              stall_minutes=STALL_MINUTES, max_errors=1 << 30)
     timings: dict[str, float] = {}
     started = time.monotonic()
-    family = getattr(args, "instance_family", None)
+    family = getattr(args, "instance_family", None) or (ARM_FAMILY if machine == ARM else None)
     box, session, fresh = aws_warm.acquire(layout.job, aws_warm.warm_spec(
         args.region, args.warm_budget, family), setup,
         getattr(args, "warm_spend_cap", None) or aws_warm.SPEND_CAP_USD_PER_HOUR, avoid,
@@ -1343,6 +1421,9 @@ def main(argv: list[str]) -> None:
     p.add_argument("--warm-spend-cap", type=float,
                    help="$/h all warm boxes may cost together before jobs queue instead of "
                         "launching (default $6, NC_WARM_SPEND_CAP)")
+    p.add_argument("--arch", choices=ARCH_CHOICES, default=DEFAULT_ARCH,
+                   help=f"the box's machine (default {DEFAULT_ARCH}; auto: {ARM} when the job "
+                        f"allows it, docs/aws-cost-guide.md)")
     p.add_argument("--instance-family",
                    help="only boxes of this family (e.g. c7a): a tune study pinned to one CPU")
     p.add_argument("--no-fallback", action="store_true",

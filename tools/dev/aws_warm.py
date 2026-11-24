@@ -58,6 +58,9 @@ WARM_TYPES = ("c7i.24xlarge", "c6i.24xlarge", "c7i.16xlarge", "c6i.16xlarge",
               "c7i.12xlarge", "c6i.12xlarge")
 #: The sizes of an instance family WARM_TYPES does not list (a study pinned to it).
 WARM_SIZES = ("24xlarge", "16xlarge", "12xlarge")
+#: Families with their own sizes: Graviton4 (aws_measure --arch, docs/aws-cost-guide.md),
+#: whose spot price per vCPU was lowest at 8xlarge-16xlarge (c8g.24xlarge 1.8x c8g.8xlarge's).
+FAMILY_TYPES = {"c8g": ("c8g.16xlarge", "c8g.8xlarge", "c8g.12xlarge")}
 WARM_ROOT_GB = 120
 LIFETIME_MINUTES = 240
 IDLE_MINUTES = 20
@@ -304,9 +307,11 @@ def place(job: str, avoid: set[str] = frozenset(), family: str | None = None):
     reference = home_rate(every)
     drain = not recently_spilled()
     usable = []
+    arch = ami_arch(family_types(family)[0])  # a job runs on its own machine's boxes only
     for box in every:
-        if box.instance_id in avoid or (family is not None and not of_family(
-                box.record["spec"]["instance_type"], family)):
+        kind = box.record["spec"]["instance_type"]
+        if box.instance_id in avoid or ami_arch(kind) != arch or (
+                family is not None and not of_family(kind, family)):
             continue
         if drain and box.per_vcpu() > DRAIN_FACTOR * reference:
             if not box.record.get("draining"):
@@ -402,13 +407,20 @@ def family_types(family: str | None) -> tuple[str, ...]:
     """WARM_TYPES, or those of `family` (its WARM_SIZES when WARM_TYPES has none)."""
     if family is None:
         return WARM_TYPES
-    return tuple(t for t in WARM_TYPES if of_family(t, family)) or \
+    return FAMILY_TYPES.get(family) or tuple(t for t in WARM_TYPES if of_family(t, family)) or \
         tuple(f"{family}.{size}" for size in WARM_SIZES)
+
+
+def ami_arch(instance_type: str) -> str:
+    """aws_session's AMI architecture of a type: Graviton families (c7g, c8g, m8g, ...)
+    carry a "g" after their generation."""
+    family = instance_type.split(".")[0]
+    return "arm64" if re.fullmatch(r"[a-z]+\d+g[a-z]*", family) else "amd64"
 
 
 def warm_spec(region: str, budget: float, family: str | None = None) -> SessionSpec:
     types = family_types(family)
-    return SessionSpec(region=region, instance_type=types[0], arch="amd64",
+    return SessionSpec(region=region, instance_type=types[0], arch=ami_arch(types[0]),
                        purpose=WARM_PURPOSE, lifetime_minutes=LIFETIME_MINUTES,
                        budget_usd=budget, root_gb=WARM_ROOT_GB,
                        fallback_types=types[1:])
