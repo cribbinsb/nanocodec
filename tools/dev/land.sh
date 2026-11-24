@@ -284,6 +284,16 @@ pre_land_checks() {
         timed "unit tests ${tested[*]}" cargo test --profile gate --quiet $lib --bins "${tested[@]}" ||
             die "unit tests failed: not landed"
     fi
+    # Kernel changes: no SIMD outlined from its #[target_feature] context. The
+    # verifier ran this alone, so a closure in a kernel (2a1aacb7f, 2026-11-24) failed
+    # every verify after it until fixed forward.
+    if [[ " ${plan[touched]:-} " == *" nanocodec-dsp "* ]]; then
+        timed "build nc-checkasm (gate)" cargo build --profile gate --quiet -p nc-checkasm ||
+            die "nc-checkasm build failed: not landed"
+        timed "outlined SIMD (nc-checkasm)" python3 tools/ci/check_outlined_simd.py \
+            "${CARGO_TARGET_DIR:-target}/gate/nc-checkasm" ||
+            die "SIMD code outside its #[target_feature] context: not landed"
+    fi
     if [[ $mode == full ]]; then
         printf '== NC_LAND_MODE=full: every check, in this tree (target %s)\n' "$CARGO_TARGET_DIR"
         run_checks "$scope" || die "full checks failed: not landed"
