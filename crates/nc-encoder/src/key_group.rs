@@ -42,6 +42,10 @@ pub(crate) struct KeyGroupSettings {
     boost: f64,
     /// Share of unchanged blocks a P frame needs to stay in the group.
     still_from: f64,
+    /// The group's P frames are coded no coarser than the key's step moved
+    /// by this many QP units (`rate.key_group_level_offset`; `None`: by
+    /// budget alone).
+    level_offset: Option<f64>,
 }
 
 impl KeyGroupSettings {
@@ -53,6 +57,8 @@ impl KeyGroupSettings {
             frames: params.key_group_frames.round().max(0.) as u32,
             boost: f64::from(params.key_group_boost),
             still_from: f64::from(params.key_group_still_from),
+            level_offset: (params.key_group_level >= 0.5)
+                .then_some(f64::from(params.key_group_level_offset)),
         })
     }
 }
@@ -124,6 +130,14 @@ impl KeyGroup {
         if frames_since_key > self.settings.frames || static_fraction < self.settings.still_from {
             self.active = false;
         }
+    }
+
+    /// The QP-unit offset from the key's step that the group's P frame
+    /// `frames_since_key` after the key may be coded no coarser than, while
+    /// the group is active and `rate.key_group_level` is on.
+    pub(crate) fn level_offset(&self, frames_since_key: u32) -> Option<f64> {
+        self.multiplier(frames_since_key)
+            .and(self.settings.level_offset)
     }
 
     /// The budget multiple of the mean frame of the group's P frame
