@@ -428,6 +428,7 @@ class Fleet:
         self.failure: str | None = None
         # the rehearsal's forced reclaim: the first box is terminated once it has settled a job
         self.chaos_pending = bool(getattr(a, "chaos", False))
+        self.started = datetime.datetime.now(datetime.timezone.utc).strftime("%H%M%S")
         # RCA R7: once the allowed zones have no capacity, the avoided zone is used too (a
         # re-timed reclaim there costs less than waiting; 2026-11-24: two slots spent their
         # launch attempts on "no zone could launch")
@@ -716,18 +717,32 @@ class BoxRefusedTiming(RuntimeError):
     """V7/V8 failed twice on one box: the box is given up and replaced (section 6)."""
 
 
+#: Errors a box's session can raise that mean "this box is lost", not "the run is wrong"
+#: (review #2: a transient SSH or API error used to end its slot for good).
+LOST_BOX_ERRORS = (BoxLost, BoxRefusedTiming, RemoteFailure, NoCapacity, RuntimeError,
+                   subprocess.SubprocessError, OSError)
+
+
 def slot(fleet: Fleet, index: int) -> None:
-    """One slot of the fleet: a box, then a replacement for each box lost, reclaimed or
-    refused on timing, while the queue has work, the fleet's budget allows and no other box
-    has refused (BP-3.11 rule 3). Each box gets a zone in turn (rule 4)."""
-    for attempt in range(MAX_ATTEMPTS):
+    """One slot of the fleet: a box, then a replacement for each box lost (reclaimed, refused on
+    timing, or any SSH or API error), while the queue has work, the fleet's budget allows and
+    no box has refused on a non-timing check (BP-3.11 rule 3). It gives up after MAX_ATTEMPTS
+    boxes in a row that settled nothing (review #12: a lifetime end or a reclaim after useful
+    work is normal and does not count). Each box gets a zone in turn (rule 4). Box names carry
+    the driver's start time, so a restarted driver never reuses (and overwrites) a box's
+    directory (review #8)."""
+    from botocore.exceptions import BotoCoreError, ClientError
+    barren, attempt = 0, 0
+    while barren < MAX_ATTEMPTS:
         if fleet.stop.is_set() or fleet.queue.pending_count() == 0:
             return
         if not fleet.may_launch():
             print(f"slot {index}: the fleet budget ${fleet.a.fleet_budget:.2f} is reached")
             return
-        name = f"box{index}-{attempt}"
+        name = f"box{index}-{fleet.started}-{attempt}"
         zone = fleet.zones[(index + attempt) % len(fleet.zones)]
+        attempt += 1
+        before = len(fleet.queue.settled)
         try:
             outcome = serve_box(fleet, name, zone)
             print(f"{name}: {outcome}")
@@ -735,12 +750,13 @@ def slot(fleet: Fleet, index: int) -> None:
             fleet.failure = f"{name}: {why}"
             fleet.stop.set()
             raise
-        except (BoxLost, BoxRefusedTiming, RemoteFailure, NoCapacity) as why:
-            print(f"{name}: {type(why).__name__}: {str(why).splitlines()[0]}; replacing")
+        except (*LOST_BOX_ERRORS, ClientError, BotoCoreError) as why:
+            print(f"{name}: {type(why).__name__}: {(str(why).splitlines() or ['?'])[0]}; replacing")
             if isinstance(why, NoCapacity) and not fleet.zone_fallback:
                 fleet.zone_fallback = True
                 print(f"no capacity in the allowed zones: {', '.join(AVOID_ZONES)} allowed too")
-    print(f"slot {index}: {MAX_ATTEMPTS} attempts used")
+        barren = 0 if len(fleet.queue.settled) > before else barren + 1
+    print(f"slot {index}: {MAX_ATTEMPTS} boxes in a row settled nothing; giving up")
 
 
 class ThreadLogs(io.TextIOBase):
@@ -1235,13 +1251,17 @@ def run(a) -> None:
     stop = threading.Event()
     fleet = Fleet(a, todo, stop, planned=jobs)
     logs = {i: base / f"slot{i}.log" for i in range(a.boxes)}
-    drive(logs, lambda index, _stop: slot(fleet, index), stop)
+    failed_slots = drive(logs, lambda index, _stop: slot(fleet, index), stop)
     merge(a.run, a.series)
-    left = fleet.queue.total - len(fleet.queue.settled)
-    say(f"{a.series}: {len(fleet.queue.settled)} of {len(todo)} jobs settled; fleet spend about "
+    # the final count is the report's own (review #4: a job settled early can be refused later,
+    # by its box's end canaries or the V6 moving median)
+    left = len(missing([a.run], a.series))
+    say(f"{a.series}: {len(jobs) - left} of {len(jobs)} jobs valid; fleet spend about "
         f"${fleet.spent:.2f} (the ledger books the exact cost); records in {base}")
     if fleet.failure:
         raise SystemExit(f"refused: {fleet.failure}")
+    if failed_slots:
+        raise SystemExit(f"refused: slots {failed_slots} failed (their logs say why)")
     if left:
         raise SystemExit(f"refused: {left} jobs unsettled (fleet budget or attempts); "
                          "`missing` lists them")
@@ -1397,7 +1417,7 @@ def reclaim_rates(bench: Path) -> dict[tuple[str, str], tuple[int, float]]:
                 # a reclaim: the instance was terminated under it, or box.py stopped on the
                 # spot notice (the slot log's "boxN-M: interrupted")
                 rates[key][0] += "SpotInstanceTermination" in session or \
-                    re.search(r"box\d+-\d+: interrupted", session) is not None
+                    re.search(r"box\d+-[\d-]+: interrupted", session) is not None
     return {k: (v[0], v[1]) for k, v in rates.items()}
 
 

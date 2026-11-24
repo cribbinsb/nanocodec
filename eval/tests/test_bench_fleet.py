@@ -330,3 +330,72 @@ def test_the_default_fleet_budget_follows_the_sized_fleet(tmp_path, monkeypatch)
     except SystemExit:
         pass
     assert seen["a"].boxes > 0 and seen["a"].fleet_budget == 1.5 * seen["a"].boxes * 0.3
+
+
+def fake_fleet(n_jobs: int = 10):
+    import threading
+    import types
+    q = fleet.WorkQueue(jobs({"a": n_jobs}))
+    return types.SimpleNamespace(
+        stop=threading.Event(), queue=q, may_launch=lambda: True, zones=["z1", "z2"],
+        started="150000", zone_fallback=False, failure=None,
+        a=types.SimpleNamespace(fleet_budget=10.0))
+
+
+def test_the_slot_replaces_a_box_lost_to_any_ssh_or_api_error(monkeypatch):
+    """Review #2 and #14: transient errors of every kind are a lost box; the slot replaces it and
+    settles the work; box names carry the driver's start so a restart never reuses one."""
+    import subprocess
+    from botocore.exceptions import ClientError
+    f = fake_fleet()
+    errors = iter([RuntimeError("checkpoint download failed"),
+                   subprocess.CalledProcessError(255, "ssh"),
+                   ClientError({"Error": {"Code": "RequestLimitExceeded"}}, "x"),
+                   fleet.NoCapacity("no zone could launch")])
+    names = []
+
+    def serve(fl, name, zone):
+        names.append(name)
+        error = next(errors, None)
+        if error:
+            raise error
+        unit = fl.queue.take(name, set())
+        while unit:
+            fl.queue.settle(name, {j["id"] for j in unit})
+            unit = fl.queue.take(name, set())
+        return "done"
+
+    monkeypatch.setattr(fleet, "serve_box", serve)
+    fleet.slot(f, 0)
+    assert f.queue.pending_count() == 0 and len(f.queue.settled) == 10
+    assert names == [f"box0-150000-{i}" for i in range(5)]
+    assert f.zone_fallback  # the NoCapacity opened the avoided zone
+
+
+def test_the_slot_gives_up_only_after_boxes_in_a_row_settle_nothing(monkeypatch):
+    """Review #12: reclaims after useful work do not count; MAX_ATTEMPTS barren boxes do."""
+    f = fake_fleet(100)
+    calls = []
+
+    def serve(fl, name, zone):
+        calls.append(name)
+        if len(calls) % 2:  # every other box settles one unit before its reclaim
+            unit = fl.queue.take(name, set())
+            fl.queue.settle(name, {unit[0]["id"]})
+        raise fleet.BoxLost("reclaimed")
+
+    monkeypatch.setattr(fleet, "serve_box", serve)
+    monkeypatch.setattr(fleet, "MAX_ATTEMPTS", 2)
+    fleet.slot(f, 0)
+    assert len(calls) > 2 * fleet.MAX_ATTEMPTS  # productive reclaims kept the slot going
+
+
+def test_a_non_timing_refusal_stops_the_fleet(monkeypatch):
+    f = fake_fleet()
+    monkeypatch.setattr(fleet, "serve_box", lambda fl, n, z: (_ for _ in ()).throw(
+        fleet.BoxRefused("V9: encoder exit 1")))
+    try:
+        fleet.slot(f, 0)
+    except fleet.BoxRefused:
+        pass
+    assert f.stop.is_set() and "V9" in f.failure

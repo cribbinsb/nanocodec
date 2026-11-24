@@ -188,5 +188,13 @@ check in code that refuses or fails; a rule in prose alone is marked as such.
 | R7 | Preflight checks zone capacity; fallback to the cheaper zone | benchmark agent | **landed**: preflight prints the AWS spot placement score per zone and the largest fleet that scores 5/10 in an allowed zone (a warning: the score read 1/10 for 50 c8i while 100+ ran); once a timing fleet finds no capacity in the allowed zones, it allows the avoided zone; tested |
 | R8 | Score while encoding (T19) | benchmark agent | queued |
 | R9 | First live rehearsal, then an incremental "ours" run as the proof | benchmark agent | after this run closes |
+| Rev-1 | Canaries short, never the queue head | benchmark agent | **landed 63e11e067**; tested |
+| Rev-9 | Default fleet budget after sizing (`--boxes 0` gave $0) | benchmark agent | **landed 63e11e067**; tested |
+| Rev-2 | Any SSH or API error is a lost box, replaced | benchmark agent | **landed**: `fleet.LOST_BOX_ERRORS` (+ botocore errors) in `slot`; failed slots refuse the run; fault-injection test |
+| Rev-8 | Unique box dirs per driver start (a restart never overwrites records) | benchmark agent | **landed** (box names carry the driver's start); the journal and re-attach are R4 |
+| Rev-12 | Retry limit counts only boxes in a row that settled nothing | benchmark agent | **landed**; tested |
+| Rev-4 | Final count from the report's rule (retroactive refusals) | benchmark agent | **landed** (run's final count is `missing`); per-poll unsettling is with Rev-6 |
+| Rev-14 | Fake-session fault-injection tests of the slot loop | benchmark agent | **started**: transient errors, barren attempts, refusal |
+| Rev-18 | Procedure drift (score type, status flags, units) | benchmark agent | **landed 63e11e067** |
 
 This document is updated as each action lands.
