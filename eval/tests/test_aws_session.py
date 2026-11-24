@@ -159,14 +159,16 @@ class QuotaEc2(FakeEc2):
 
 
 def regional(monkeypatch, tmp_path, usage: dict[str, list], instance_type="c7a.24xlarge",
-             fallbacks=()):
-    """A session whose regions each answer with their own QuotaEc2 (usage per call)."""
+             fallbacks=(), spill=True):
+    """A session whose regions each answer with their own QuotaEc2 (usage per call); it may
+    spill unless `spill` is False (the default without `NC_AWS_SPILL`)."""
     full = [("m7a.48xlarge", 192, "measure"), ("m7a.48xlarge", 192, "measure"),
             ("c7a.24xlarge", 96, "measure")]  # a region not named is full
     usage = {r: usage.get(r, [full]) for r in ("eu-north-1", "eu-west-1", "eu-central-1")}
     ecs = {region: QuotaEc2(calls) for region, calls in usage.items()}
     run = session(ecs["eu-north-1"], instance_type, fallbacks=fallbacks)
     run._client = lambda service, region: ecs[region]
+    run.spec = aws_session.replace(run.spec, spill=spill)
     monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
     monkeypatch.setattr(aws_session, "QUOTA_POLL_S", 0)
     monkeypatch.setattr(aws_session, "LAUNCH_LOCK_DIR", tmp_path)
@@ -188,6 +190,17 @@ def test_a_full_home_region_spills_to_the_next_region_with_room(monkeypatch, tmp
     assert run.spec.region == "eu-central-1" and candidates[0].instance_type == "c7a.24xlarge"
     assert "chosen over: eu-north-1" in out and "WAITING" not in out
     assert run.ec2 is run._client("ec2", "eu-central-1")
+
+
+def test_without_the_spill_switch_a_full_home_region_waits_at_home(monkeypatch, tmp_path,
+                                                                  capsys):
+    monkeypatch.delenv(aws_session.SPILL_ENV, raising=False)
+    assert not aws_session.SessionSpec(region="eu-north-1", instance_type="c7i.24xlarge",
+                                      purpose="test").spill
+    run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [BUSY, BUSY[1:]],
+                                              "eu-central-1": [[]]}, spill=False)
+    run.claim_room()
+    assert run.spec.region == "eu-north-1"
 
 
 def test_every_region_full_waits_then_takes_the_first_that_frees(monkeypatch, tmp_path, capsys):

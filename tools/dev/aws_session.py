@@ -86,6 +86,8 @@ BUILD_BOX_REGION = "eu-north-1"
 #: home region is full launches in the next of these that has room instead of waiting
 #: (coordinator, 2026-11-21); it waits only when every one is full.
 SPILL_REGIONS = {"eu-north-1": ("eu-west-1", "eu-central-1")}
+#: Set to 1 to let sessions spill when the home region is full (a result needed now).
+SPILL_ENV = "NC_AWS_SPILL"
 #: How often a waiting session re-reads the usage, and how long it waits in all before
 #: it fails loudly (no silent fallback).
 QUOTA_POLL_S = 30
@@ -159,8 +161,11 @@ class SessionSpec:
     #: Types tried in order after `instance_type` (no capacity, quota full), each within
     #: `budget_usd`. Empty for timing: there the type is what is measured.
     fallback_types: tuple[str, ...] = ()
-    #: Whether a spot session may launch in SPILL_REGIONS when its region is full.
-    spill: bool = True
+    #: Whether a spot session may launch in SPILL_REGIONS when its region is full. Off
+    #: unless the caller asks or `NC_AWS_SPILL=1` says a result is needed now: spill boxes
+    #: cost 2.8-3.6x home (docs/aws-cost-guide.md rule 2), and on 2026-11-24 a quick
+    #: screen started a $1.67/h box in eu-central-1 when eu-north-1 was briefly full.
+    spill: bool = field(default_factory=lambda: os.environ.get(SPILL_ENV) == "1")
     #: The zone tried first (a fleet spreads its boxes over zones: BP-3.11); the others
     #: follow, cheapest first.
     preferred_zone: str | None = None
