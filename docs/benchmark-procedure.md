@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.8, draft 2026-11-24)
+# Benchmark procedure (BP-3.9, draft 2026-11-24)
 
 This is the single normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures and any number quoted
@@ -274,6 +274,19 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
 - Two points of one curve at equal quality (a quantizer ceiling) keep the lower-rate one.
 - A curve is monotone if rate rises and each metric does not fall by more than 0.05 dB PSNR,
   0.1 VMAF or 0.0005 MS-SSIM.
+- **The monotone envelope (BP-3.9, owner, decided after seeing the first results):** before
+  these rules, for each encoder, clip and metric, a point is dropped when another point of the
+  same encoder has a lower or equal achieved rate and a higher or equal quality (more bits for
+  less quality). It applies identically to every encoder, ours and the anchor included, and
+  the dropped points are counted per encoder.
+  - Reason: the references' curves fall where they overshoot the low rungs.
+  - The 4-point minimum stays, so the 9 clips with three legal rungs stay out.
+  - Measured on "ours" CBR, the envelope changes nothing in the headline: the common set is
+    still 41 clips (the view 94, against 93), the front is identical, and no family's BD-J
+    moves by more than 0.32 points.
+    - The binding constraint is the 4-point minimum: after the envelope, libaom keeps fewer
+      than 4 points on 14-18 clips and libvpx on 8-10.
+    - Each loses 9 more clips for having only three legal rungs.
 - BD only over the overlap, with no extrapolation.
 - **The view's clips:** every clip on which the zero line's three tunes have well-formed curves.
 - **The anchor is extended (BP-3.4, owner, fixed before any score was read).** On every clip,

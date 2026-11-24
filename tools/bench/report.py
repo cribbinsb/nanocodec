@@ -256,10 +256,37 @@ class CurveRefusal(ValueError):
     """A curve breaks section 4's rules: its clip leaves the view for every family."""
 
 
+#: BP-3.9 (owner, after seeing the first results): the monotone envelope. Before section 4's
+#: rules, a point is dropped when another point of the same encoder and clip has a lower or
+#: equal achieved rate and a higher or equal quality on the metric (more bits for less
+#: quality), identically for every encoder, ours and the anchor included. `--no-envelope`
+#: gives the BP-3.7 view. Dropped points are counted per family and metric.
+ENVELOPE = True
+DROPPED: set[tuple[str, str, str]] = set()  # (family, metric, point id)
+
+
+def envelope(curve: list[dict], metric: str) -> list[dict]:
+    """The points of `curve` that no other point dominates on `metric` (BP-3.9)."""
+    value = RAW[metric]
+    kept = []
+    for i, p in enumerate(curve):
+        dominated = any(j != i and q["kbps_coded"] <= p["kbps_coded"]
+                        and value(q["pooled"]) >= value(p["pooled"])
+                        and (q["kbps_coded"], value(q["pooled"])) != (p["kbps_coded"], value(p["pooled"]))
+                        for j, q in enumerate(curve))
+        if dominated:
+            DROPPED.add((p["family"], metric, p["id"]))
+        else:
+            kept.append(p)
+    return kept
+
+
 def rd_curve(curve: list[dict], metric: str) -> tuple[list[float], list[float]]:
-    """Rates and qualities by rising rate, section 4's rules applied: a point whose quality
-    does not rise keeps the lower-rate one; a fall beyond MONOTONE_TOLERANCE (in the metric's
-    own units) refuses."""
+    """Rates and qualities by rising rate, section 4's rules applied (after the BP-3.9
+    envelope): a point whose quality does not rise keeps the lower-rate one; a fall beyond
+    MONOTONE_TOLERANCE (in the metric's own units) refuses."""
+    if ENVELOPE:
+        curve = envelope(curve, metric)
     rates, quality, raw = [], [], []
     for p in curve:
         value = RAW[metric](p["pooled"])
@@ -466,6 +493,7 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = ()) -> dict:
         if missing:
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
     out = {"manifests": manifests, "series": {}, "speed_provisional": bool(V6_FAILURES),
+           "envelope": ENVELOPE, "envelope_dropped": DROPPED,
            "v6_failures": V6_FAILURES}
     for series, points in merged.items():
         fam, zero = curves(points)
@@ -504,6 +532,10 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = ()) -> dict:
         out["series"][series] = {"view_clips": len(view), "common_clips": len(common),
                                  "families": rows, "zero_line": ZERO_FAMILY,
                                  "front": front(rows)}
+    counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for family, metric, _ in DROPPED:
+        counts[family][metric] += 1
+    out["envelope_dropped"] = {f: dict(m) for f, m in sorted(counts.items())}
     return out
 
 
@@ -513,11 +545,14 @@ def main() -> int:
     ap.add_argument("--out", type=Path)
     ap.add_argument("--timing", type=Path, nargs="*", default=[],
                     help="re-timing runs whose times replace the runs' own (BP-3.7)")
+    ap.add_argument("--no-envelope", action="store_true",
+                    help="the BP-3.7 view, without the BP-3.9 monotone envelope")
     ap.add_argument("--speed-unchecked", action="store_true",
                     help="V6 failures label speed provisional instead of refusing")
     a = ap.parse_args()
-    global SPEED_UNCHECKED
+    global SPEED_UNCHECKED, ENVELOPE
     SPEED_UNCHECKED = a.speed_unchecked
+    ENVELOPE = not a.no_envelope
     try:
         result = report(*a.runs, timing_runs=tuple(a.timing))
     except ReportRefusal as why:

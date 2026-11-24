@@ -151,3 +151,13 @@ def test_one_noisy_reference_point_does_not_refuse_a_box():
                   "cpu_s": 1.03 if seq == 40 else 1.0},
                  {"box": "b", "reference": "nanocodec-av1@medium", "seq": seq, "cpu_s": 2.0}]
     assert "b" in report.speed_factors(recs)
+
+
+def test_the_envelope_drops_only_dominated_points():
+    """BP-3.9: a point with more bits and less quality than another is dropped."""
+    def p(rate, q):
+        return {"family": "f", "id": f"f|{rate}", "kbps_coded": rate,
+                "pooled": {"psnr_y": q, "psnr_u": q, "psnr_v": q, "vmaf_v1": q, "ms_ssim": 0.9}}
+    curve = [p(100, 30), p(200, 33), p(250, 32), p(300, 35), p(400, 37)]
+    kept = report.envelope(curve, "psnr_yuv")
+    assert [x["kbps_coded"] for x in kept] == [100, 200, 300, 400]
