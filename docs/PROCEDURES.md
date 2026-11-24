@@ -1730,7 +1730,12 @@ how much quality/cpu to put into the key ... at a minimum we must consider at le
   share's CPU; the change may not lose at either share (a share decided WORSE makes the
   level WORSE); the verdict is on the shares' equal-weight mean, with their intervals
   combined as independent. Reports print each share's line and the mean. The train's
-  final check now charges CPU too (it was quality-only).
+  final check now charges CPU too (it was quality-only). Once a share settles the
+  level WORSE (its own interval, or the periodic-key pulse measured with the 1/150
+  share) the later shares are not coded (`levels.settled_worse`, 2026-11-24: 5 of the
+  106 stored train final checks; the decision cannot change). The result lists them in
+  `shares_skipped`, and `levels.rejudge` calls such a level AMBIGUOUS when a new CPU
+  charge no longer makes it WORSE.
 - **Tune finalists:** a long-window finalist L3 is judged at every share, its x86 CPU
   per share from callgrind with the key amortised over the share's period
   (`tune_pool.share_dcpu`), the rented cores' Arm change (one share) beside it.

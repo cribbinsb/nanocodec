@@ -59,8 +59,11 @@ def test_the_verdict_is_on_the_equal_weight_mean_of_the_shares():
     assert missing["mean"] is None
 
 
-def test_the_long_window_level_measures_and_charges_every_share(monkeypatch):
-    from nceval import decision_cpu, levels
+def long_window(monkeypatch, loss_at, guards=()):
+    """share_level on four clips with measure_level faked: each share's clips lose
+    `loss_at(key_frames)` (J %), the first share's verdict carries `guards`; returns
+    (the calls to measure_level, a function running share_level with a CPU charge)."""
+    from nceval import levels
     from nceval.clips import Clip
     clip = lambda name, frames: Clip(name=name, yuv=Path(f"/x/{name}.yuv"), width=64,
                                      height=64, fps=25.0, frames=frames, source_kbps=1e4,
@@ -72,7 +75,7 @@ def test_the_long_window_level_measures_and_charges_every_share(monkeypatch):
     def measure_level(runner, families, clips, frames, level, estimator, args, key_frames=None):
         calls.append(([c.name for c in clips], frames, key_frames,
                       {c.start_frame for c in clips}))
-        loss = 0.4 if key_frames == 300 else -0.4  # the change gains at 1/150 only
+        loss = loss_at(key_frames)
         return {"stage": level, "estimator": levels.SINGLE,
                 "per_clip": {c.name: {"class": "crowd", "quality": loss + 0.01 * i,
                                       "quality_low": loss + 0.01 * i}
@@ -80,13 +83,56 @@ def test_the_long_window_level_measures_and_charges_every_share(monkeypatch):
     monkeypatch.setattr(levels, "measure_level", measure_level)
     monkeypatch.setattr(levels, "add_periodic_pulse", lambda *a: None)
     monkeypatch.setattr(levels.jreal, "summarise", lambda rows: {})
-    monkeypatch.setattr(levels.jreal, "objective", lambda *a: {"guards": []})
-    measured = decision_cpu.Charge("d", {"f600-k150": 2.0, "f900-k300": 0.0}, "test")
-    args = argparse.Namespace(frames="150", final_estimator=levels.SINGLE, k=0.5, dcpu=None,
-                              cpu=measured, key_shares=None)
-    result = levels.share_level(None, (None, None), drawn, "final", args)
+    monkeypatch.setattr(levels.jreal, "objective",
+                        lambda *a: {"guards": list(guards) if not calls[1:] else []})
+
+    def run(dcpu_150):
+        from nceval import decision_cpu
+        measured = decision_cpu.Charge("d", {"f600-k150": dcpu_150, "f900-k300": 0.0}, "test")
+        args = argparse.Namespace(frames="150", final_estimator=levels.SINGLE, k=0.5,
+                                  dcpu=None, cpu=measured, key_shares=None)
+        return levels.share_level(None, (None, None), drawn, "final", args)
+    return calls, run
+
+
+def test_the_long_window_level_measures_and_charges_every_share(monkeypatch):
+    # the change gains at 1/150 (also with its CPU) and loses at 1/300
+    calls, run = long_window(monkeypatch, lambda key: 0.4 if key == 300 else -0.4)
+    result = run(dcpu_150=0.2)
     # frames, not seconds, at 25 fps; each share on the clips its window fits, from frame 0
     assert calls == [(["a", "b", "c"], 600, 150, {0}), (["a", "b"], 900, 300, {0})]
-    assert result["share_results"][150]["dcpu"] == 2.0  # CPU charged at its own share
-    assert result["shares"][150]["mean"] == pytest.approx(-0.4 + 0.01 + 0.5 * 2.0)
-    assert result["decision"] == interval.WORSE  # loses at 1/150 once its CPU is charged
+    assert result["share_results"][150]["dcpu"] == 0.2  # CPU charged at its own share
+    assert result["shares"][150]["mean"] == pytest.approx(-0.4 + 0.01 + 0.5 * 0.2)
+    assert result["share_decisions"] == {150: interval.BETTER, 300: interval.WORSE}
+    assert result["decision"] == interval.WORSE and result["shares_skipped"] == []
+
+
+def test_a_share_that_settles_the_level_worse_skips_the_rest(monkeypatch):
+    from nceval import levels
+    calls, run = long_window(monkeypatch, lambda key: -0.4)
+    result = run(dcpu_150=2.0)  # 1/150 loses once its CPU is charged: WORSE already
+    assert [c[2] for c in calls] == [150]
+    assert result["decision"] == interval.WORSE and result["shares_skipped"] == [300]
+    # a re-judge with a CPU that no longer loses cannot decide without the missing share
+    stage = {**result, "stage": "final"}
+    recorded = {"stages": [stage], "frames": "150",
+                "levels": {"final": {"decision": interval.WORSE, "guards": []}}}
+    from nceval import decision_cpu
+    cheap = decision_cpu.Charge("d", {"f600-k150": 0.0, "f900-k300": 0.0}, "test")
+    judged = levels.rejudge(recorded, cheap, 0.5)["levels"]["final"]
+    assert judged["decision"] == interval.AMBIGUOUS and judged["shares_missing"] == [300]
+
+
+def test_a_pulse_at_the_first_share_skips_the_rest(monkeypatch):
+    pulse = "d_periodic_pulse_psnr_y (worst clip) +0.52 > +0.50"
+    calls, run = long_window(monkeypatch, lambda key: -0.4, guards=[pulse])
+    result = run(dcpu_150=0.0)  # BETTER on J, but the pulse fails the level (`run`)
+    assert [c[2] for c in calls] == [150]
+    assert result["shares_skipped"] == [300] and pulse in result["verdict"]["guards"]
+
+
+def test_no_share_is_skipped_while_the_level_can_still_pass(monkeypatch):
+    calls, run = long_window(monkeypatch, lambda key: -0.4)
+    result = run(dcpu_150=0.0)
+    assert [c[2] for c in calls] == [150, 300] and result["shares_skipped"] == []
+    assert result["decision"] == interval.BETTER

@@ -182,7 +182,9 @@ def rejudge(result: dict, cpu: decision_cpu.Charge, k: float) -> dict:
     on its own encodes, at weight `k`: its per-clip quality rows as recorded, each level
     (and each key share of a long-window level) charged its own group's dCPU, decided as
     `run` decides (a periodic-key pulse stays WORSE). Levels after one now WORSE are
-    reported but would not have run. Returns {"levels": {level: {...}}, "decision"}."""
+    reported but would not have run. A long-window level whose later shares were not
+    coded (`settled_worse`) and that is no longer WORSE is AMBIGUOUS, with
+    `shares_missing`: it needs those shares measured. Returns {"levels": {level: {...}}, "decision"}."""
     stages = {s["stage"]: s for s in result["stages"]}
     out, decision = {}, None
     for level, recorded in result["levels"].items():
@@ -201,6 +203,12 @@ def rejudge(result: dict, cpu: decision_cpu.Charge, k: float) -> dict:
             choice = interval.decide(stats, final)
         if final and any(g.startswith(jreal.PULSE_TERMS) for g in recorded.get("guards", [])):
             choice = interval.WORSE
+        missing = stage.get("shares_skipped") or []
+        if missing and choice != interval.WORSE:
+            # the run stopped coding shares once it was WORSE (`settled_worse`); with
+            # this CPU it is not, and the shares never measured could decide it
+            choice = interval.AMBIGUOUS
+            stats = {**stats, "shares_missing": missing}
         out[level] = {**stats, "decision": choice, "recorded": recorded["decision"],
                       "after_worse": decision == interval.WORSE}
         decision = choice if decision != interval.WORSE else decision
@@ -265,10 +273,22 @@ def share_level(runner: Runner, families: tuple[Family, Family], drawn: list[Cli
                 level: str, args: argparse.Namespace) -> dict:
     """The long-window level at every key share (nceval.key_shares): per share the
     clips with its window from frame 0, a key every share period, its J + k dCPU at
-    that share's CPU; decided WORSE if any share is, else on the shares' mean."""
+    that share's CPU; decided WORSE if any share is, else on the shares' mean. Once a
+    share settles the level WORSE (`settled_worse`) the later shares are not coded: a
+    replay of the 106 stored train final checks with both shares (2026-11-24) found 5
+    settled by the first share, each WORSE in the end, so this saves only the later
+    shares' encodes and scores in those runs and never changes a decision."""
     chosen = key_shares.parse_periods(getattr(args, "key_shares", None))
-    per_share, results = {}, {}
+    per_share, results, skipped = {}, {}, []
     for share in chosen:
+        if any(settled_worse(r, level) for r in results.values()):
+            # A share decided WORSE, or the periodic-key pulse (measured with the first
+            # share), already makes the level WORSE (key_shares.judge, `run`): the rest
+            # cannot change the decision, so they are not coded.
+            skipped.append(share.period)
+            print(f"{level}: key share {share.describe()} not measured: the level is "
+                  f"already WORSE", flush=True)
+            continue
         clips = long_clips(drawn, share.window)
         print(f"{level}: key share {share.describe()} on the {len(clips)} of {len(drawn)} "
               f"clips with {share.window} frames", flush=True)
@@ -292,7 +312,18 @@ def share_level(runner: Runner, families: tuple[Family, Family], drawn: list[Cli
     return {**first, "verdict": {**first["verdict"], "guards": guards}, "interval": combined,
             "decision": decision, "shares": per_share, "share_decisions": decisions,
             "share_results": {p: {k: v for k, v in r.items() if k != "stage"}
-                              for p, r in results.items()}}
+                              for p, r in results.items()},
+            "shares_skipped": skipped}
+
+
+def settled_worse(result: dict, level: str) -> bool:
+    """Whether one measured share already decides the long-window level WORSE: its own
+    interval says WORSE (key_shares.judge: any WORSE share is the level's verdict) or
+    its periodic-key pulse guard tripped (`run` fails the level on it)."""
+    if interval.decide(result["interval"], final=level == pool.FINAL) == interval.WORSE:
+        return True
+    return level == pool.FINAL and any(g.startswith(jreal.PULSE_TERMS)
+                                       for g in result["verdict"]["guards"])
 
 
 def measure_level(runner: Runner, families: tuple[Family, Family], clips: list[Clip],
