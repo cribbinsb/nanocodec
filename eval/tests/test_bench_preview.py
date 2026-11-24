@@ -1,0 +1,95 @@
+"""tools/bench/preview.py: a benchmark report as the BP-3 pages' data, figures unchanged."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools" / "bench"))
+import preview as bench_site  # noqa: E402
+
+SERIES = "c8i"
+
+
+def bd(mean):
+    return {m: {"mean": mean, "low": mean - 1, "high": mean + 1} for m in bench_site.METRICS}
+
+
+def row(mean, own_mean=None, drop=False, clips=3):
+    return {"clips": clips, "own_clips": clips + 1, "missing": {"c": "3 points"},
+            "headline_set": "own clips (+drop row)" if drop else "common set",
+            "bd": bd(mean), "bd_own_set": bd(mean if own_mean is None else own_mean),
+            "speed_mpix_per_cpu_s": 50.0, "speed_raw_mpix_per_cpu_s": 51.0, "speed_clips": clips,
+            "compliance": None,
+            "exclusion_check": {"missing_clips": 1, "ours_bd_j_on_missing": float("nan")}}
+
+
+def write_report(bench, dataset, mode, families, view_clips=10, common_clips=8):
+    path = bench_site.report_path(bench, dataset, mode, SERIES)
+    path.parent.mkdir(parents=True)
+    zero = {"j": "x264-medium", "vmaf_v1": "x264-medium", "psnr_yuv": "x264-medium~psnr",
+            "ms_ssim": "x264-medium~ssim"}
+    path.write_text(json.dumps({
+        "manifests": [{"procedure_commit": "abc", "phase": {"INIT_MS": 1000},
+                       "phase_name": "interim", "binaries": {"x264": "00"}}],
+        "series": {SERIES: {"view_clips": view_clips, "common_clips": common_clips,
+                            "families": families, "zero_line": zero, "front": ["x264-medium"]}},
+        "speed_provisional": False, "envelope": True, "envelope_dropped": {},
+        "v6_failures": [], "refused_boxes": {}, "quality_series": "c8a",
+        "timing_series": SERIES}))
+
+
+FAMILIES = {"x264-medium": row(0.0), "x264-medium~psnr": row(-5.0), "nanocodec-av1@fast": row(-30.0, -28.0),
+            "libvpx-vp9-cpu7+drop": row(4.0, drop=True), "openh264-baseline": row(20.0),
+            "openh264-baseline~aq": row(20.0)}
+
+
+def test_a_report_becomes_a_view_with_its_own_figures(tmp_path):
+    write_report(tmp_path, "ours", "cbr", FAMILIES)
+    data = bench_site.site_data(tmp_path, SERIES)
+    (view,) = data["views"]
+    ours = view["values"]["nanocodec-av1@fast"]
+    assert ours["common"]["j"] == {"mean": -30.0, "low": -31.0, "high": -29.0}
+    assert ours["own"]["j"]["mean"] == -28.0 and (ours["clips"], ours["own_clips"], ours["lost"]) == (3, 4, 1)
+    assert ours["exclusion_check"]["ours_bd_j_on_missing"] is None  # NaN is not JSON
+    assert view["primary_set"] == bench_site.SET_COMMON and data["procedure"].startswith("BP-")
+    json.dumps(data, allow_nan=False)
+
+
+def test_missing_reports_are_listed_not_invented(tmp_path):
+    write_report(tmp_path, "ours", "cbr", FAMILIES)
+    data = bench_site.site_data(tmp_path, SERIES)
+    assert {m["id"] for m in data["missing"]} == {"ours-qp", "vc1k-cbr", "vc1k-qp", "aomctc-cbr", "aomctc-qp"}
+
+
+def test_a_thin_common_set_opens_on_each_familys_own_clips(tmp_path):
+    write_report(tmp_path, "aomctc", "cbr", FAMILIES, view_clips=34, common_clips=9)
+    (view,) = bench_site.site_data(tmp_path, SERIES)["views"]
+    assert view["primary_set"] == bench_site.SET_OWN
+
+
+def test_identically_measured_twins_are_shown_once(tmp_path):
+    write_report(tmp_path, "ours", "cbr", FAMILIES)
+    (view,) = bench_site.site_data(tmp_path, SERIES)["views"]
+    assert view["same_streams"] == {"openh264-baseline~aq": "openh264-baseline"}
+    assert "openh264-baseline~aq" not in view["values"] and "x264-medium~psnr" in view["values"]
+
+
+@pytest.mark.parametrize("family, owner, codec, tuned, drop", [
+    ("nanocodec-vvc@veryslow", "nanocodec", "vvc", False, False),
+    ("x265-fast~ssim", "x265", "hevc", True, False),
+    ("openh264-baseline~cabac", "openh264", "h264", False, False),
+    ("libaom-av1-cpu10+drop", "libaom", "av1", False, True),
+    ("svtav1-m12", "SVT-AV1", "av1", False, False),
+])
+def test_families_are_described(family, owner, codec, tuned, drop):
+    p = bench_site.describe(family)
+    assert (p["owner"], p["codec"], p["metric_tuned"], p["drop"]) == (owner, codec, tuned, drop)
+
+
+def test_the_preview_directory_is_self_contained(tmp_path):
+    write_report(tmp_path / "bench", "ours", "cbr", FAMILIES)
+    index = bench_site.write_site(bench_site.site_data(tmp_path / "bench", SERIES), tmp_path / "out")
+    assert index.is_file() and (index.parent / "data" / bench_site.DATA_NAME).is_file()
+    assert all((index.parent / name).is_file() for name in bench_site.SHARED_ASSETS)
