@@ -142,8 +142,10 @@ AUTO_SIZES = ((32, ("c7i.8xlarge", "c6i.8xlarge")),
 X86, ARM = "x86_64", "aarch64"
 AMI_ARCH = {X86: "amd64", ARM: "arm64"}
 ARCH_CHOICES = ("auto", X86, ARM)
-#: x86_64 until the owner's benchmark run of 2026-11-24 has finished (coordinator); then auto.
-DEFAULT_ARCH = X86
+#: auto (owner, 2026-11-24: dev screens and trains go to Graviton4 at once): Graviton4 where
+#: the job allows it (2.3x the scored points and 2.6x the encodes per dollar, scores equal to
+#: x86's on the same streams, docs/aws-cost-guide.md).
+DEFAULT_ARCH = "auto"
 #: The commands an aarch64 box runs: those that code and score our encoder only (a reference
 #: encoder's quality is the x86 build's, nceval.config.QUALITY_MACHINE).
 ARM_MODULES = ("nceval.screen", "nceval.quick", "nceval.levels")

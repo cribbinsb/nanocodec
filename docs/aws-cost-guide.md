@@ -102,8 +102,8 @@ What a reclaim loses, per tool (audit of 2026-11-24, from the code):
 | 1. Benchmark absolute timing | **c8i.2xlarge spot, eu-north-1** (BP-3.10, unchanged) | 0.3-0.4 % per-encode sd; 0.1-0.4 % drift in 20 min; boxes within 1.3 %. $0.057-0.074/h = **$/encode-hour**. | c8g.2xlarge spot ($0.063-0.124/h), the second family | No spot capacity: wait. Never a .large (see below). |
 | 1b. Graviton timing on c8g.medium | **Not for absolute timing** (confirmed on 3 boxes) | Per box quiet (sd 0.4-0.9 %, drift ≤0.4 %), but the boxes differ: AV1 1.549 / 1.553 / 1.620 s (4.6 % apart), x264 1.6 % apart; c8g.2xlarge pair 0.2 % | c8g.2xlarge (unchanged) | - |
 | 2. Paired CPU A/B (aws_cpu_ab) | **c8i.2xlarge + c8g.2xlarge spot, eu-north-1** (current default) | as row 1 | `--targets graviton4medium` (c8g.medium, vCPU 0, harness sharing it): A/A +0.21 % [-0.17, +0.59], round sd 0.80 %, $0.0057/h; box bias cancels in a pair | zen5 (c8a.2xlarge, on demand, eu-west-1, $0.46/h): only when x86 AMD is the question |
-| 3. Metric scoring (CPU libvmaf), packed | **c7i.24xlarge or c6i.24xlarge spot, eu-north-1**, whichever is cheaper per vCPU at launch | c7i: 7,294 points/h, **13.0k points/$** at $0.562/h. c6i: 6,149 points/h, **11.7k/$** at $0.526/h (14.1k/$ at its $0.437 best-zone price) | c8i.4xlarge: 1,787/h, 10.5k/$ | Quota: wait. Spill only if needed now (rule 2). |
-| 4. Untimed packed encodes | same pair as row 3 (Graviton4 after the benchmark run, below) | Our AV1 medium, 720p, 150 frames. c7i: 92,790 encodes/h, **165k/$**. c6i: 94,245/h, 179k/$ (216k/$ at best-zone price) | **c8g.8xlarge (Graviton4): 71,068/h at $0.164/h = 434k/$, 2.6x cheaper**. Needs aarch64 builds and tools, see "Not yet possible" | Same as row 3 |
+| 3. Metric scoring (CPU libvmaf), packed | **Graviton4 (c8g, 29.6k points/$) via `--arch auto`**; else c7i.24xlarge or c6i.24xlarge spot, eu-north-1, whichever is cheaper per vCPU at launch | c7i: 7,294 points/h, **13.0k points/$** at $0.562/h. c6i: 6,149 points/h, **11.7k/$** at $0.526/h (14.1k/$ at its $0.437 best-zone price) | c8i.4xlarge: 1,787/h, 10.5k/$ | Quota: wait. Spill only if needed now (rule 2). |
+| 4. Untimed packed encodes | **Graviton4 (c8g) via `--arch auto`**, else the row 3 pair | Our AV1 medium, 720p, 150 frames. c7i: 92,790 encodes/h, **165k/$**. c6i: 94,245/h, 179k/$ (216k/$ at best-zone price) | **c8g.8xlarge (Graviton4): 71,068/h at $0.164/h = 434k/$, 2.6x cheaper**. Needs aarch64 builds and tools, see "Not yet possible" | Same as row 3 |
 | 5. Builds and tests (nc-remote) | c7i/c6i .24xlarge spot (current), **recommend 48 vCPU, below** | Cold `cargo build --release -p nanocodec-cli`: c7i.24xlarge 369 s ($0.058); c8i.4xlarge 359 s ($0.017); c8g.8xlarge 243 s ($0.011, aarch64) | c8g.8xlarge for aarch64 work | Reclaim rule (nc-remote) |
 | 6. History, retime, other occasional runs | Packed: as row 3. Timed: as row 1. | - | - | - |
 
@@ -222,7 +222,7 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
   - Separately, aarch64 builds for aws_cpu_ab are 5 min cold, cross-compiled on the x86
     box. A native c8g.8xlarge builds in 4 min for $0.011.
 
-## Graviton4 packed path (owner-approved 2026-11-24; prepared, default after the benchmark run)
+## Graviton4 packed path (owner, 2026-11-24: the default)
 
 - **Tools:** the aarch64 standard decoders (dav1d, dav2d, ffmpeg-decode, ldecod, TAppDecoder,
   vvdecapp, aomdec, vpxdec, avmdec) and libvmaf 3.2.1 with its models, built by
@@ -241,14 +241,13 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
     within 1.3e-5 pp (the PC-GPU against cloud-CPU gap was 8e-6 pp).
 - **Throughput:** c8g.8xlarge scores 29.6k points per dollar against c7i.24xlarge's 13.0k
   (2.3x) and encodes 434k against 165k (2.6x).
-- **The switch:** `aws_measure --arch auto|x86_64|aarch64` (`DEFAULT_ARCH = X86` today).
+- **The switch:** `aws_measure --arch auto|x86_64|aarch64` (`DEFAULT_ARCH = "auto"`, owner, 2026-11-24).
   - `auto` takes aarch64 for nceval.screen / quick / levels when every build is a clean commit
     (its aarch64 release build comes from aws_cpu_ab's cache, else the build box: 188 s
     cold) and the aarch64 anchors are here.
   - Otherwise, or when no c8g box launches, it takes x86, with the reason printed.
   - Warm boxes keep to their machine: `aws_warm.ami_arch`, family c8g at 16/8/12xlarge.
   - Pipe-clean (`--arch aarch64 --cold`, c8g.4xlarge): 3.9 min, $0.01; prepare 1.4 min.
-  - After the benchmark run, set `DEFAULT_ARCH = "auto"`.
 
 ## What the tools do by default now
 
