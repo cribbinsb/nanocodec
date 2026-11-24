@@ -186,9 +186,14 @@ quant.trellis_key = 0
 # The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
 # default 0 since the 2026-11-22 bundle): not screened on this rung.
 analysis.zero_gate_cell = 64
-# Pinned before medium's fixed-QP cadence (period 8, base boost 4, no
-# start-up cadence; 2026-11-22): screened on medium, slow and slower only.
-rate.cadence_period = 4
+# Period-8 QP cadence (rate.cadence_period, the Default's since 2026-11-24):
+# nceval.train against ef812fa30 (draw 2026-11-24, k 0.1518), L3 J -0.29%
+# [-0.52, -0.11], final check -0.49% [-0.92, -0.25], both BETTER, no guard;
+# c8i / c8g cycles L3 +0.12 / +0.19%, 1/150 -1.02 / -1.23%, 1/300 +0.87 /
+# +0.60%. Base boost and start-up cadence stay pinned as before medium's
+# fixed-QP cadence (base boost 4, no start-up cadence; 2026-11-22), which was
+# screened on medium, slow and slower only.
+rate.cadence_period = 8
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
 

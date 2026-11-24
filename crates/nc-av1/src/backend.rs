@@ -1399,6 +1399,17 @@ impl CodecBackend for Av1Backend {
         ("rate.cadence_startup_period", 8.0),
         ("rate.cadence_startup_base_boost", 4.0),
         ("rate.cadence_motion_gate", 1.0),
+        // Period-8 QP cadence under rate control too (fixed QP had it already,
+        // `FIXED_QP_PARAMS`): half as many base frames, each inherited by 7
+        // frames. nceval.train against ef812fa30 (draw 2026-11-24, k 0.1412,
+        // c8i front): L3 J -0.51% [-0.79, -0.31], final check (600/900 f)
+        // -0.50% [-1.00, -0.27], both BETTER, no guard; c8i / c8g cycles L3
+        // -0.47 / -0.63%, 1/150 +0.49 / +0.35%, 1/300 -2.13 / -2.43%. Slow and
+        // slower take it unpinned: quick screens J (L1 / 1/150 / 1/300) slow
+        // -0.34 / -1.66 / -0.11%, slower -0.55 / -1.18 / -1.20%; faster,
+        // veryfast and the layered files pin period 4 (veryfast's quick was
+        // +0.19% at 1/300).
+        ("rate.cadence_period", 8.0),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         // The zero-trial split selector at half its fitted shift (engine
