@@ -65,6 +65,9 @@ TIMING_TYPE, TIMING_REGION = "c8i.2xlarge", "eu-north-1"
 #: c6i .24xlarge spot in eu-north-1, whichever is cheaper per vCPU at launch (the session
 #: orders its candidate types that way). c7a is never used (owner: double-pumped AVX-512).
 UNTIMED_TYPES = ("c7i.24xlarge", "c6i.24xlarge")
+#: The vCPU all benchmark boxes together may hold in the region (coordinator, 2026-11-24: of the
+#: 1200 spot quota, the rest is for the dev screens); a launch waits for room under it.
+BENCH_VCPU_CAP = 1000
 EXCLUDED_FAMILIES = ("c7a",)
 #: The project's disk rule (eval/nceval/diskguard.py): no download below this much free.
 MIN_FREE_BYTES = int(os.environ.get("NC_MIN_FREE_GIB", "200")) << 30
@@ -414,6 +417,7 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
                        preferred_zone=zone, launch_wait_minutes=10, arch=image_arch(a.type),
+                       purpose_vcpu_cap=a.vcpu_cap,
                        tags={"Owner": "bench", "Series": a.series})
     local = fleet.base / name
     keep = not a.discard_streams
@@ -615,8 +619,8 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
             target.symlink_to((base / r["stream"]).resolve())
     spec = SessionSpec(region=a.region, instance_type=a.types[0], fallback_types=a.types[1:],
                        purpose=PURPOSE, lifetime_minutes=a.lifetime, budget_usd=a.budget,
-                       on_demand=False, root_gb=a.root_gb,
-                       tags={"Owner": "bench", "Series": series})
+                       on_demand=False, root_gb=a.root_gb, purpose_vcpu_cap=a.vcpu_cap,
+                       launch_wait_minutes=a.lifetime, tags={"Owner": "bench", "Series": series})
     staged = box_stage(run, f"score{index}", mine)
     # scoring runs the current score.py, not the run's frozen copy: it does not change a
     # score (the same decoders, metrics and checks), only how a box does the work (BP-3.11:
@@ -965,6 +969,9 @@ def add_run_args(rn) -> None:
     rn.add_argument("--fleet-budget", type=float,
                     help="(run) USD for all boxes, replacements included (default 1.5 x boxes x "
                          "budget)")
+    rn.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP,
+                    help="the benchmark's share of the region's spot quota, all fleets together "
+                         f"(default {BENCH_VCPU_CAP})")
     rn.add_argument("--background-share", type=float, default=0.0,
                     help="(run) the packing test: this share of slots load their idle cores")
     rn.add_argument("--canaries", type=int, default=3,

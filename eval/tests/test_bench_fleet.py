@@ -119,3 +119,22 @@ def test_coded_jobs_waiting_for_references_do_not_stop_the_feed():
     coded = {j["id"] for j in q.held("box0-0")}  # 16 coded, none settled yet
     feed.top_up(job_s=10.0, recorded=coded)  # want = 16 uncoded jobs
     assert len([p for p in sent if "unit-" in p]) == 4
+
+
+def test_the_benchmark_cap_counts_every_live_box_of_its_purpose():
+    """The fleets' share of the quota (coordinator, 2026-11-24: at most 1000 of 1200 vCPU)."""
+    import aws_session
+
+    class Pages:
+        def paginate(self, Filters):
+            assert {"Name": "tag:Purpose", "Values": ["bench"]} in Filters
+            return [{"Reservations": [{"Instances": [
+                {"CpuOptions": {"CoreCount": 48, "ThreadsPerCore": 2}},
+                {"CpuOptions": {"CoreCount": 4, "ThreadsPerCore": 2}}]}]}]
+
+    class Ec2:
+        def get_paginator(self, name):
+            return Pages()
+
+    assert aws_session.purpose_vcpus(Ec2(), "bench") == 104
+    assert fleet.BENCH_VCPU_CAP == 1000

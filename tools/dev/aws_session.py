@@ -166,6 +166,9 @@ class SessionSpec:
     #: cost 2.8-3.6x home (docs/aws-cost-guide.md rule 2), and on 2026-11-24 a quick
     #: screen started a $1.67/h box in eu-central-1 when eu-north-1 was briefly full.
     spill: bool = field(default_factory=lambda: os.environ.get(SPILL_ENV) == "1")
+    #: At most this many vCPU of live instances with this session's purpose, in its region
+    #: (None: no cap beyond the quota).
+    purpose_vcpu_cap: int | None = None
     #: The zone tried first (a fleet spreads its boxes over zones: BP-3.11); the others
     #: follow, cheapest first.
     preferred_zone: str | None = None
@@ -497,8 +500,16 @@ class Session:
         # 96-vCPU replacement could not start beside measurement boxes at 512/512).
         reserve = BUILD_BOX_VCPUS if self.spec.region == BUILD_BOX_REGION else 0
         free = limit - used - reserve
-        return free, (f"{self.spec.region}: {free} vCPU free of {limit} ({used} in use"
-                      + (f", {reserve} kept for the build box" if reserve else "") + ")")
+        note = (f"{self.spec.region}: {free} vCPU free of {limit} ({used} in use"
+                + (f", {reserve} kept for the build box" if reserve else "") + ")")
+        if self.spec.purpose_vcpu_cap is not None:
+            # a purpose's share of the quota (2026-11-24: the benchmark fleets held 1000 of
+            # 1200 vCPU and starved the dev screens); checked under the launch lock, so this
+            # machine's launches cannot overshoot it together
+            mine = purpose_vcpus(self.ec2, self.spec.purpose)
+            free = min(free, self.spec.purpose_vcpu_cap - mine)
+            note += f"; {self.spec.purpose} holds {mine} of its {self.spec.purpose_vcpu_cap} cap"
+        return free, note
 
     def claim_room(self) -> list[Candidate]:
         """The region to launch in and its priced candidates (cheapest per vCPU first),
@@ -997,6 +1008,21 @@ def instance_vcpus(ec2, instance_type: str) -> int:
         info = ec2.describe_instance_types(InstanceTypes=[instance_type])["InstanceTypes"][0]
         _VCPUS[instance_type] = info["VCpuInfo"]["DefaultVCpus"]
     return _VCPUS[instance_type]
+
+
+def purpose_vcpus(ec2, purpose: str) -> int:
+    """vCPUs of this project's live instances tagged with `purpose` (every live state)."""
+    used = 0
+    pages = ec2.get_paginator("describe_instances").paginate(Filters=[
+        {"Name": "tag:Purpose", "Values": [purpose]},
+        {"Name": "instance-state-name",
+         "Values": ["pending", "running", "stopping", "shutting-down"]}])
+    for page in pages:
+        for reservation in page["Reservations"]:
+            for instance in reservation["Instances"]:
+                cpu = instance.get("CpuOptions") or {}
+                used += cpu.get("CoreCount", 0) * cpu.get("ThreadsPerCore", 1)
+    return used
 
 
 def spot_usage(ec2) -> tuple[int, bool]:
