@@ -1,4 +1,4 @@
-# nn dataset: shard schema (format version 6)
+# nn dataset: shard schema (format version 7)
 
 The labelled dataset that learned encoder models train and are judged on
 (nn-lead's per-superblock policy network, the probe agent's trial gate and
@@ -82,6 +82,7 @@ All values are known before the superblock is coded, except `cost` and `ns`.
 | motion | f4 [4] | 8x8 field: mean mv x, y and std x, y (luma samples) |
 | search_vector | i2 [2] | the superblock's search vector (quarter samples) |
 | residual_energy | f4 | mean squared residual at the search vector |
+| second_residual | f4 [2] | against the frame's second reference where it carries one (else 0): mean squared residual at the search vector scaled to its distance, and at the zero vector (v7) |
 | patch | u1 [32,32] | source luma, averaged down from the superblock (64: 2x2 means) |
 | residual | i2 [32,32] | source minus reference at the whole-sample search vector, averaged the same way; 0 on key frames |
 | block_sad | f4 [8,8] | the motion search's best 8x8 SAD per sample, pooled to an 8x8 grid over the superblock (v5) |

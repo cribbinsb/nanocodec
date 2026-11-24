@@ -4389,7 +4389,7 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon,
         } = pictures;
-        let priced = self.open_superblock_label(&sb, (source, reference), inter);
+        let priced = self.open_superblock_label(&sb, (source, reference, secondary), inter);
         if priced == Some(true) {
             let pictures = FramePictures {
                 source,
@@ -4418,7 +4418,7 @@ impl<B: CodecBackend> Encoder<B> {
     fn open_superblock_label(
         &mut self,
         sb: &Block,
-        (source, reference): (&Picture, &Picture),
+        (source, reference, secondary): (&Picture, &Picture, Option<&Picture>),
         inter: Option<&FrameInputs<'_>>,
     ) -> Option<bool> {
         if self.labels.is_none() || self.spatial.is_some() {
@@ -4428,6 +4428,14 @@ impl<B: CodecBackend> Encoder<B> {
         let inputs = FeatureInputs {
             source,
             reference: inter.map(|frame| (reference, search_vector::<B>(frame.motion, sb))),
+            secondary: inter.and_then(|frame| {
+                let picture = secondary?;
+                let ratio = frame.secondary_ratio?;
+                Some((
+                    picture,
+                    scaled_vector(search_vector::<B>(frame.motion, sb), ratio),
+                ))
+            }),
             pre: inter.and_then(|frame| frame.pre),
             still: inter.and_then(|frame| frame.still),
             motion: inter.and_then(|frame| frame.motion),

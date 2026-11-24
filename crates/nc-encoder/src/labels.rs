@@ -189,6 +189,10 @@ pub struct SuperblockFeatures {
     pub search_vector: [i16; 2],
     /// Residual at the search vector: mean square per sample.
     pub residual_energy: f32,
+    /// Against the frame's second reference, where it carries one (0 otherwise):
+    /// the residual at the search vector scaled to its distance, and at the
+    /// zero vector, mean square per sample (format 7).
+    pub second_residual: [f32; 2],
     /// The motion search's best 8x8 SAD per sample, pooled to a
     /// [`MOTION_GRID`] square over the superblock (0 without a search).
     pub block_sad: [[f32; MOTION_GRID]; MOTION_GRID],
@@ -605,6 +609,8 @@ pub(crate) struct FeatureInputs<'a> {
     pub source: &'a Picture,
     /// The primary reference and the superblock's search vector (inter).
     pub reference: Option<(&'a Picture, Mv)>,
+    /// The second reference and the search vector scaled to its distance.
+    pub secondary: Option<(&'a Picture, Mv)>,
     pub pre: Option<&'a PreAnalysis>,
     pub still: Option<&'a StillMap>,
     pub motion: Option<&'a MotionAnalysis>,
@@ -645,6 +651,23 @@ pub(crate) fn superblock_record(
                 features.residual_energy = (energy / (side * side) as f64) as f32;
                 downscale(side, diff, |i, v| residual[i] = v as i16);
             }
+        }
+        if let Some((secondary, mv)) = inputs.secondary {
+            let plane = secondary.plane(PlaneIndex::Y);
+            let energy_at = |mv: Mv| {
+                let rx = sb.x as isize + isize::from(mv.x).div_euclid(QUARTER);
+                let ry = sb.y as isize + isize::from(mv.y).div_euclid(QUARTER);
+                plane.region(rx, ry, side, side).map_or(0.0, |r| {
+                    let energy: f64 = (0..side)
+                        .flat_map(|y| (0..side).map(move |x| (x, y)))
+                        .map(|(x, y)| {
+                            f64::from((i32::from(rows[y][x]) - i32::from(r.row(y)[x])).pow(2))
+                        })
+                        .sum();
+                    (energy / (side * side) as f64) as f32
+                })
+            };
+            features.second_residual = [energy_at(mv), energy_at(Mv::ZERO)];
         }
     }
     grid_statistics(inputs, sb, &mut features);

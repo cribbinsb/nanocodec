@@ -162,6 +162,9 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
     col!("residual_energy", "<f4", [], |r, _| r
         .features
         .residual_energy),
+    col!("second_residual", "<f4", [2], |r, _| r
+        .features
+        .second_residual),
     col!("block_sad", "<f4", [MOTION_GRID, MOTION_GRID], |r, _| r
         .features
         .block_sad),
