@@ -42,3 +42,13 @@ def test_the_default_bound_is_ours_from_the_day_it_became_the_default():
     assert "--strict-buffer" not in argv and not any("key_cap_buffer" in a for a in argv)
     argv, _ = history_plan.adapt(list(CBR), "2026-11-12", "cbr", "1.15")
     assert "rate.recode_overflow=1.15" in argv and "rate.key_cap_buffer=1.0" in argv
+
+
+def test_a_build_without_version_flag_records_its_commit_not_its_usage(tmp_path):
+    """The builds to 11-10 print their usage for --version: the record names the commit."""
+    import history_stage
+    (tmp_path / "version").write_text("usage: nanocodec encode --codec av1|h264 ...\n")
+    assert history_stage.version(tmp_path, "c" * 40) == \
+        f"nanocodec unknown {'c' * 40} (this build has no --version)"
+    (tmp_path / "version").write_text("nanocodec 0.6.0 abc\n")
+    assert history_stage.version(tmp_path, "c" * 40) == "nanocodec 0.6.0 abc"

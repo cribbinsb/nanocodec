@@ -30,6 +30,18 @@ TRAINING = ("PGO_FRAMES=20, PGO_CLIPS = the four cuts of eval/clipset/pgo_traini
             "(as the benchmark's own build); the day's codecs: {codecs}")
 
 
+def version(build: Path, commit: str) -> str:
+    """The build's `--version` line; a build from before the flag (to 11-10) printed its usage
+    instead, so its version is its crate version (the build's `cargo_version`, else unknown)
+    and commit."""
+    line = (build / "version").read_text().strip().splitlines()[0]
+    if line.startswith("nanocodec "):
+        return line
+    crate = build / "cargo_version"
+    crate_version = crate.read_text().strip() if crate.exists() else "unknown"
+    return f"nanocodec {crate_version} {commit} (this build has no --version)"
+
+
 def register(day: dict, build: Path, tools: str) -> None:
     """The day's build as an anchor store (V25 finds its commit by its hash)."""
     store = provenance.ANCHORS / f"history-{day['day']}"
@@ -38,7 +50,7 @@ def register(day: dict, build: Path, tools: str) -> None:
     (store / "SHA256SUMS").write_text(f"{digest}  nanocodec\n")
     (store / "BUILD.json").write_text(json.dumps({"nanocodec": {
         "commit": day["full"], "day": day["day"],
-        "version": (build / "version").read_text().strip().splitlines()[0],
+        "version": version(build, day["full"]),
         "sha256": digest, "build": BUILT_BY.format(tools=tools),
         "training": TRAINING.format(codecs=day["codecs"])}}, indent=1) + "\n")
 
