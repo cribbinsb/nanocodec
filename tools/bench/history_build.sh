@@ -7,8 +7,10 @@
 # (anchors/x86_64-opt-bp3/BUILD.json): PGO_FRAMES=20 on the four cuts of
 # eval/clipset/pgo_training_2026-11-23.json, every preset of the codecs that day's tree had
 # (the day's "codecs" field). A day whose build fails is reported and left out, never patched
-# (coordinator, 2026-11-24). Output per commit, under bench/history-days/builds/<commit>/:
-# nanocodec, its SHA-256, `--version`, and the build log.
+# (coordinator, 2026-11-24). Output per commit, under the job's own tree
+# (remote-out/history-builds/<commit>/, fetched with `--fetch remote-out/history-builds`; a
+# build box is replaced when idle, so nothing is kept in its home): nanocodec, its SHA-256,
+# `--version`, and the build log.
 set -euo pipefail
 days_json=$1 parallel=${2:-4}
 data=$HOME/nanocodec-data/bench/history-days
@@ -25,7 +27,7 @@ export PGO_CLIPS="$(ls "$clips_dir"/*.yuv | tr '\n' ' ')" PGO_FRAMES=20 JOBS=$((
 
 build_one() {
   local commit=$1 full=$2 codecs=$3
-  local work=$HOME/hist-build/$commit out=$data/builds/$commit
+  local work=$HOME/hist-build/$commit out=$root/remote-out/history-builds/$commit
   mkdir -p "$work/src" "$out"
   tar -xzf "$data/src/$commit.tar.gz" -C "$work/src"
   if NC_BUILD_COMMIT=$full PGO_CODECS=$codecs \
