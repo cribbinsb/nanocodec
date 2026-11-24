@@ -134,6 +134,8 @@ SSH_READY_TIMEOUT_SECONDS = 15 * 60
 SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30",
                "-o", "ServerAliveCountMax=6")
 PUBLIC_IP_URL = "https://checkip.amazonaws.com"
+#: Seconds between checks that this host's public address may still reach a box.
+ACCESS_RECHECK_S = 60.0
 
 
 @dataclass
@@ -300,6 +302,20 @@ class Session:
             "Z", "+00:00")) if record.get("launched") else None
         session.allow_this_host()
         return session
+
+    def recheck_access(self) -> None:
+        """`allow_this_host` at most every ACCESS_RECHECK_S while the box is used: the
+        address changed twice within half an hour on 2026-11-24 (after the reboot, and
+        again mid-job), so a check at attach alone left a running job polling a box that
+        no longer let it in. A failed check is logged; the SSH call then reports itself."""
+        now = time.monotonic()
+        if now - getattr(self, "_access_checked_at", -ACCESS_RECHECK_S) < ACCESS_RECHECK_S:
+            return
+        self._access_checked_at = now
+        try:
+            self.allow_this_host()
+        except Exception as error:  # noqa: BLE001 - never stop a job over the check itself
+            say(f"security group {self.group_id}: address check failed: {error}")
 
     def allow_this_host(self) -> None:
         """Let this host's current public address reach the box over SSH. A box outlives
@@ -700,6 +716,7 @@ class Session:
     # --- remote work -----------------------------------------------------------------
 
     def ssh_base(self) -> list[str]:
+        self.recheck_access()
         return ["ssh", "-i", str(self.key_path), *SSH_OPTIONS,
                 "-o", f"UserKnownHostsFile={self.known_hosts}",
                 "-o", "StrictHostKeyChecking=accept-new", f"{SSH_USER}@{self.host}"]

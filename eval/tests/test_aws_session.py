@@ -302,3 +302,17 @@ def test_a_reattached_box_lets_this_hosts_new_address_in_once():
         made.allow_this_host()
         made.allow_this_host()
     assert made.ec2.cidrs == ["198.51.100.1/32", "203.0.113.7/32"]
+
+
+def test_ssh_rechecks_the_address_at_most_once_a_minute():
+    made = session(FakeEc2(PRICES, {}))
+    made.ec2, made.group_id, made.host = FakeGroups([]), "sg-fake", "192.0.2.5"
+    addresses = iter(["203.0.113.7", "203.0.113.8"])
+    clock = [1000.0]
+    with patch.object(aws_session, "public_ip", side_effect=lambda: next(addresses)), \
+            patch.object(aws_session.time, "monotonic", side_effect=lambda: clock[0]):
+        made.ssh_base()
+        made.ssh_base()  # within the minute: no second lookup
+        clock[0] += aws_session.ACCESS_RECHECK_S
+        made.ssh_base()  # the address moved meanwhile
+    assert made.ec2.cidrs == ["203.0.113.7/32", "203.0.113.8/32"]
