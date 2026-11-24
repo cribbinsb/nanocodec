@@ -241,6 +241,10 @@ def normalise(points: dict[str, dict], factors: dict) -> None:
 
 #: V7: a point whose timing CPU ran below this share of its box's median clock is refused.
 MIN_CLOCK_SHARE = 0.95
+#: V7's clock check needs several clock samples (box.py samples every 50 ms): every encode it
+#: refused on 2026-11-24 (69, x264 ultrafast) lasted 0.02-0.04 s, one sample taken while the
+#: core's clock was still rising from idle, and the same jobs failed again on every re-run.
+MIN_CLOCK_WALL_S = 0.25
 
 
 def check_machine(series: str, records: list[dict]) -> set[tuple[str, str]]:
@@ -253,7 +257,7 @@ def check_machine(series: str, records: list[dict]) -> set[tuple[str, str]]:
         raise ReportRefusal(f"V6: {series} ran on more than one CPU model: {sorted(models)}")
     by_box: dict[str, list[dict]] = defaultdict(list)
     for r in records:
-        if r.get("mhz_median"):
+        if r.get("mhz_median") and r.get("wall_s", 0) >= MIN_CLOCK_WALL_S:
             by_box[r.get("box", "")].append(r)
     slow = set()
     for box, recs in by_box.items():
