@@ -72,8 +72,8 @@ from .fingerprint import measurement_fingerprint
 from .framepipe import PSNR_CAP_DB, FrameHashSink, ProcessFailed
 from .framestats import coded_at_times, probe_frames, with_held_frames
 from .metrics import (REAL_METRICS_REVISION, REAL_MS_SSIM_REVISION, REAL_XPSNR_REVISION, MetricSession,
-                      PsnrMetric, StreamSpec, gpu_slot_need, real_metrics, vmaf_v1_and_ms_ssim)
-from .point import coded_format, encode_streamed, run_point
+                      EncoderPsnrMetric, PsnrMetric, StreamSpec, gpu_slot_need, real_metrics, vmaf_v1_and_ms_ssim)
+from .point import coded_format, encode_streamed, run_point, writes_sse_log
 from .slots import cpu_slots, gpu_slots, nvenc_slots
 from .stages import STAGES, decide
 from .sweep import payload_bytes
@@ -83,6 +83,8 @@ from .yuv import YuvFormat
 REFERENCE_TARGETS_KBPS = (200, 350, 600, 1000, 1500)
 #: Receiver buffer for every encoder, and the strict-CBR replay.
 BUFFER_MS = 1000
+#: A prebuilt point's squared-error log (our encoder's --sse-log, Bench.encode_prebuilt).
+SSE_LOG = ".sse.csv"
 #: SVT's starting and steady-state buffer levels (its RTC CBR examples use 60%).
 SVT_BUFFER_LEVEL_MS = 600
 DEFAULT_FRAMES = 150
@@ -603,24 +605,30 @@ class Bench:
 
     def encode_prebuilt(self, point: Point) -> None:
         """Encode one point into `prebuilt` (encode-only mode): the stream, our encoder's
-        rate log and coded times, and its reconstruction's per-frame digests
-        (yuv.FRAME_HASH), each written under a temporary name and `.done` last; a refusal
-        writes `.failed` (as tools/dev/remote_jobs.py does)."""
+        rate log, coded times and squared-error log against the reference (`--sse-log`,
+        builds that have it: the scoring PC then takes PSNR from it, not from the frames in
+        Python), and its reconstruction's per-frame digests (yuv.FRAME_HASH), each written
+        under a temporary name and `.done` last; a refusal writes `.failed` (as
+        tools/dev/remote_jobs.py does)."""
         family, base = point.family, self.prebuilt_base(point)
         base.parent.mkdir(parents=True, exist_ok=True)
         suffix = family.codec.bitstream_suffix
         outputs = {name: Path(f"{base}{name}.partial")
-                   for name in (suffix, ".rate.csv", ".times.txt", ".recon.txt")}
+                   for name in (suffix, ".rate.csv", ".times.txt", ".recon.txt", SSE_LOG)}
         fmt = YuvFormat(point.clip.width, point.clip.height)
         try:
             with self.frames_of(point.clip) as source:
                 if family.own:
                     rate_log = outputs[".rate.csv"] if point.kbps else None
                     hashes = FrameHashSink()
+                    reference = point.clip.clean_reference or source
+                    sse = (["--sse-log", str(outputs[SSE_LOG]), "--sse-reference",
+                            str(reference if isinstance(reference, Path) else reference.reader())]
+                           if writes_sse_log(str(family.tool)) else [])
                     with cpu_slots(1):
                         frames = encode_streamed(lambda recon: self.command(
                             point, outputs[suffix], recon, rate_log, outputs[".times.txt"],
-                            source), fmt, [hashes])
+                            source) + sse, fmt, [hashes])
                     if frames != self.frames:
                         raise ProcessFailed(f"encoder reconstructed {frames} frames, "
                                             f"expected {self.frames}")
@@ -899,6 +907,10 @@ class Bench:
                 shutil.copyfile(f"{base}.rate.csv", rate_log)
             expected = Path(f"{base}.recon.txt").read_text().split()
         components = self.components(spec)
+        sse_log = Path(f"{base}{SSE_LOG}")
+        if family.own and sse_log.exists():  # PSNR from the encoder's log (encode_prebuilt)
+            components = [EncoderPsnrMetric(spec, sse_log) if type(m) is PsnrMetric else m
+                          for m in components]
         # GPU slots before the gate's CPU slots (nceval.slots).
         with gpu_slots(gpu_slot_need(components)), MetricSession(spec, components) as session:
             # frames coded below the stream size (adaptive resolution) are compared
