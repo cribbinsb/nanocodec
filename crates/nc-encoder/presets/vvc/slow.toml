@@ -48,3 +48,10 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+
+# Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 20; docs/analysis/fixed-qp-medium-slower-2026-11-24.md):
+# base frames at 0.8 λ on top of VVC's FIXED_QP_PARAMS (`refs.second_full = 1`,
+# `structure.secondary_min_depth = 0`). nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24, 600 f):
+# J -0.5% [-0.8, -0.3] (PSNR -0.5, VMAF -0.6, MS-SSIM -0.6); c8i/c8g fixed-QP CPU +1.64% / +1.36%
+# (mean +1.50%; -0.34% J / 1% CPU vs slow front slope -0.072). CBR streams are byte-identical.
+fixed_qp.decision.base_lambda_scale = 0.8

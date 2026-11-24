@@ -2446,16 +2446,18 @@ impl CodecBackend for H264Backend {
     /// `H264Params` defaults (measured together; validated for H.264 only).
     // The fixed-QP profile (`--qp`): a coarser odd-position leaf (+2), the
     // gentler cadence (scale 1, not the CBR Default's 1.4), base frames at
-    // 0.8 λ, and the key 8 QP finer than the P frames (6). Fixed QP, matched
-    // QP (nceval.fixedqp, 14-16 pool clips): draw fixedqp-2026-11-14 J -1.9%
-    // [-2.9, -0.8], draw fixedqp-2026-11-14-second -2.9% [-4.6, -1.6]; each
-    // alone -0.4..-1.7%. docs/analysis/fixed-qp-gap-2026-11-14.md
-    // "fixed-QP profile". The Fast presets pin it off.
+    // 0.8 λ, and the key 10 QP finer than the P frames (8 before 2026-11-24,
+    // Brief 20; 8 QP coarser under camera motion so moving cameras stay
+    // protected). Pool draw fixedqp-2026-11-24 (n=24) vs offset 8 / mk 6:
+    // medium 150 f J -1.1% [-1.4, -0.7], 600 f -0.5% [-0.9, +0.0] (slow 600 f
+    // -0.4%); c8i/c8g fixed-QP CPU -0.08% / -0.05% (free). CBR is untouched.
+    // docs/analysis/fixed-qp-medium-slower-2026-11-24.md.
     const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
         ("rate.cadence_leaf_penalty", 2.0),
         ("rate.cadence_scale", 1.0),
         ("decision.base_lambda_scale", 0.8),
-        ("h264.keyframe_qp_offset", 8.0),
+        ("h264.keyframe_qp_offset", 10.0),
+        ("rate.fixed_qp_moving_key", 8.0),
     ];
 
     /// The high-quality picture is the long-term one beside the layer

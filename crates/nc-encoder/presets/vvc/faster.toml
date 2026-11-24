@@ -220,5 +220,6 @@ decision.subpel_seed_shift_zero_mv = 0
 # (`rate.fixed_qp_moving_key = 6`). nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24):
 # 150 f J -1.4% [-2.8, -0.2], 600 f J -1.6% [-2.6, -0.9]; fixed-QP CPU (aws_cpu_ab, c8i / c8g):
 # +1.16% / +0.30% (mean +0.73%; -2.19% J / 1% CPU vs front slope -0.033). CBR streams are byte-identical.
+fixed_qp.refs.second_full = 0
 fixed_qp.rate.cadence_static_scaling = 0
 fixed_qp.rate.fixed_qp_moving_key = 6

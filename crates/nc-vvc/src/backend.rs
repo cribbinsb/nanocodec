@@ -649,10 +649,18 @@ impl CodecBackend for VvcBackend {
     // thirds): pan_bdd +0.07 / 0.00 / +0.08 dB, chirla -0.20 / -0.09 /
     // -0.04 dB (YUV -0.06): no drift.
     // The fixed-QP profile (`--qp`): the QP cadence at full strength on every
-    // frame (HEVC's profile). Fixed QP, matched QP (nceval.fixedqp, two pool
-    // draws of 16 clips): J -1.0% [-1.9, -0.1] and -1.0% [-1.6, -0.4]; CPU
-    // unchanged. docs/analysis/fixed-qp-gap-2026-11-14.md "fixed-QP profile".
-    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[("rate.cadence_static_scaling", 0.0)];
+    // frame (HEVC's profile), plus full mode decision against the unified
+    // plan's second reference (`refs.second_full`, `structure.secondary_min_depth`,
+    // matching HEVC/AV1/VP9; 2026-11-24, Brief 20). Pool draw fixedqp-2026-11-24
+    // (n=24): medium 150 f J -0.4% [-0.8, -0.2], 600 f -0.4% [-0.6, -0.2] (every
+    // metric and every class improves); c8i/c8g fixed-QP CPU +1.10% / +1.32%
+    // (mean +1.21%; -0.31% J / 1% CPU vs medium front slope -0.088). CBR is untouched.
+    // docs/analysis/fixed-qp-medium-slower-2026-11-24.md.
+    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
+        ("rate.cadence_static_scaling", 0.0),
+        ("refs.second_full", 1.0),
+        ("structure.secondary_min_depth", 0.0),
+    ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
