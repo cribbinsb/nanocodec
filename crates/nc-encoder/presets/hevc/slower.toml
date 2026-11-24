@@ -29,7 +29,9 @@ planner.split_selector = 0
 planner.split_selector_scale = 0.3465
 quant.trellis_chroma = 0.3725
 quant.trellis_states = 1
-refs.second = 2
+# The second reference on the high-quality frames only (the unified plan), as slow:
+# a `refs.second = 2` pin here was masked by the plan (TierPlan::planned) and removed
+# (2026-11-24, docs/analysis/second-reference-consistency-2026-11-24.md; streams identical).
 structure.unified = 1
 # The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
 # is not screened here.
