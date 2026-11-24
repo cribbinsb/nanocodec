@@ -98,6 +98,11 @@ TOOL_CATALOGUE = {
     "final_stage": ("decision.final_stage", 0.0, 1.0),
     "intra_rd_modes": ("decision.intra_rd_modes", 0.0, 4.0),
     "intra_rd_transforms": ("decision.intra_rd_transforms", 0.0, 2.0),
+    # The second reference's trial on a superblock of a frame that carries one
+    # (the per-superblock switch; the frame-level `refs.second` stays as the job sets
+    # it), and the two-hypothesis pair trial in frames coded as generalised B slices.
+    "second_reference": ("decision.second_reference", 0.0, 1.0),
+    "bi_pair": ("decision.bi_pair", 0.0, 1.0),
 }
 #: Tools a codec cannot label (H.264 has no node trials; a backend parameter the codec
 #: does not read per superblock). A tool whose trial leaves
