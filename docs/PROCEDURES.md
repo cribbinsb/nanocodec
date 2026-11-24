@@ -292,6 +292,22 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   directory is used once (`local` skips staging when it exists), so give
   each run its own label. The lens's `user_s` and "time" columns from the box
   are not timings (a shared, different CPU).
+- **Finished outputs leave the box before any planned stop (2026-11-24).** 19
+  finished PGO builds (~$2.7, 49 min) written to the box's home, not declared with
+  `--fetch`, were lost when the idle box was replaced. Now a job's `--fetch` paths
+  are recorded on the box when it ends, finished or killed
+  (`~/ncbox/jobs/NAME/unfetched/RUN_ID.json`), and where they go on the PC is
+  recorded at run start (`buildbox/outputs/`, flock'd by the run). `run` fetches
+  them and drops the marker; if the run has gone (killed, PC restart, dropped
+  link), `reap` (cron, every 10 min) fetches them to the same place (with no
+  record: `buildbox/orphans/NAME/RUN_ID`). While a marker exists, the box's idle
+  watchdog (`nc_remote_idle.sh`, refreshed on the box by every reap) keeps the box
+  up. Reap's idle end, draining, replacement and `nc-remote stop` fetch first and
+  never end a box that still holds outputs. Only `stop --force`, the daily budget
+  and the 12 h hard end can, and they print `LOST:` with each path. A job that
+  writes files into the box's home outside its tree and its `~/` fetch paths gets
+  a loud `UNDECLARED WRITES` warning (also in its occupancy record): such files do
+  not survive the box. Put outputs under `remote-out/` and `--fetch` them.
 - **Python.** Jobs run with a venv first on PATH holding nceval's packages
   (numpy, scipy, opencv, PyAV, xxhash, matplotlib, scikit-learn, optuna,
   pytest).

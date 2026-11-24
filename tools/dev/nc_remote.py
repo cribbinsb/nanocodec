@@ -44,6 +44,14 @@ Lifecycle (see also docs/PROCEDURES.md "Remote build box"):
   drains: no new jobs, its running ones (and their --fetch) finish as before,
   and `reap` ends it once no `run` uses it and no slot is held. A box with no
   job is simply ended (the next `run` launches its successor).
+- Finished outputs leave the box before any planned stop (2026-11-24: 19 finished
+  PGO builds were lost with an idle box). A job's `--fetch` paths are recorded on
+  the box when it ends (nc_remote_job.py UNFETCHED) and where they go on the PC
+  (OUTPUTS_DIR, held by the run until its fetch is done). `run` fetches them and
+  drops the marker; if it has gone (killed, PC restart, dropped link), `reap`
+  fetches them to the same place. Until then the box's idle watchdog keeps the box
+  up, reap, replace and `stop` do not end it (reap and stop fetch first), and only
+  `stop --force`, the budget or the hard lifetime end it, naming what is lost.
 - Budget: the day's estimate (instance hours x price + volume + IPv4,
   per UTC day) must stay under DAILY_BUDGET_USD: no start once it is passed,
   and a running box is stopped.
@@ -172,6 +180,11 @@ LOCK = STATE_DIR / "lock"
 REPLACING = STATE_DIR / "replacing"
 #: One flock'd file per `run` and the box it uses (BoxUse).
 USERS_DIR = STATE_DIR / "users"
+#: Per `run` with --fetch: where its outputs go on the PC (OutputsClaim), flock'd by the
+#: run until it has fetched them; `reap` fetches the outputs of a run that has gone.
+OUTPUTS_DIR = STATE_DIR / "outputs"
+#: Where outputs go whose run left no record (e.g. its STATE_DIR was lost).
+ORPHANS_DIR = STATE_DIR / "orphans"
 KEY = STATE_DIR / "key.pem"
 SSH_USER = "ubuntu"
 #: ssh's own exit status for a failure to connect or authenticate (any other
@@ -353,6 +366,133 @@ def box_in_use(box: Box) -> bool:
     return in_use
 
 
+class OutputsClaim:
+    """A `run`'s record of where its --fetch outputs go (OUTPUTS_DIR/NAME.RUN_ID.json),
+    written before the job starts and flock'd until the run has fetched them. A record
+    nobody holds belongs to a run that has gone: `reap` fetches its outputs."""
+
+    def __init__(self, name: str, fetch_to: Path):
+        OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+        self.run_id = f"{utc_now():%Y%m%dT%H%M%S}-{os.getpid()}-{os.urandom(3).hex()}"
+        self.path = outputs_record(name, self.run_id)
+        self.handle = open(self.path, "w")
+        fcntl.flock(self.handle, fcntl.LOCK_EX)
+        self.handle.write(json.dumps({"name": name, "run_id": self.run_id,
+                                      "fetch_to": str(fetch_to), "written": iso(utc_now())}))
+        self.handle.flush()
+
+    def release(self, fetched: bool) -> None:
+        """Forget the record once the outputs are on the PC and the box's marker is gone;
+        otherwise leave it, unheld, for `reap`."""
+        if fetched:
+            self.path.unlink(missing_ok=True)
+        self.handle.close()
+
+
+def outputs_record(name: str, run_id: str) -> Path:
+    return OUTPUTS_DIR / f"{name}.{run_id}.json"
+
+
+def prune_output_records() -> None:
+    """Drop records no run holds that are older than a box's whole life: their box has
+    ended, and its outputs with it."""
+    if not OUTPUTS_DIR.exists():
+        return
+    oldest = utc_now() - datetime.timedelta(minutes=LIFETIME_MINUTES) - REPLACE_BEFORE_END
+    for path in OUTPUTS_DIR.glob("*.json"):
+        if not flock_held(path) and \
+                datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc) < oldest:
+            path.unlink(missing_ok=True)
+
+
+def unfetched(box: Box, name: str = "") -> list[dict]:
+    """The box's markers of finished jobs whose outputs are not on the PC yet (all jobs,
+    or `name`'s). Raises when the box cannot be asked."""
+    job = (HERE / "nc_remote_job.py").read_text()
+    out = ssh(box, shlex.join(["python3", "-c", job, "--unfetched"]), capture_output=True,
+              text=True, timeout=120)
+    if out.returncode != 0:
+        raise RuntimeError(f"{box.instance_id}: cannot list unfetched outputs: "
+                           f"{out.stderr.strip()}")
+    markers = [json.loads(line) for line in (out.stdout or "").splitlines() if line.strip()]
+    return [m for m in markers if not name or m["name"] == name]
+
+
+def fetch_marked(box: Box, marker: dict) -> bool:
+    """Fetch one finished job's outputs to where its run asked, then drop its marker.
+    False when a live run still owns them (it fetches them itself)."""
+    record = outputs_record(marker["name"], marker["run_id"])
+    if record.exists():
+        handle = open(record, "r+")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            return False
+        fetch_to = Path(json.loads(record.read_text() or "{}").get("fetch_to")
+                        or ORPHANS_DIR / marker["name"] / marker["run_id"])
+    else:
+        handle = None
+        fetch_to = ORPHANS_DIR / marker["name"] / marker["run_id"]
+        say(f"{marker['name']} ({marker['run_id']}): no record of its run's --fetch-to on "
+            f"this PC; its outputs go to {fetch_to}")
+    try:
+        say(f"fetching the outputs of {marker['name']} (run {marker['run_id']}, ended "
+            f"{marker['ended']}, exit {marker['status']}): its caller has gone")
+        fetch(box, marker["name"], marker["paths"], fetch_to)
+        ssh(box, shlex.join(["python3", "-c", (HERE / "nc_remote_job.py").read_text(),
+                             "--fetched", marker["name"], marker["run_id"]]),
+            check=True, capture_output=True, timeout=120)
+        record.unlink(missing_ok=True)
+    finally:
+        if handle:
+            handle.close()
+    return True
+
+
+def fetch_unfetched(box: Box, name: str = "") -> list[dict]:
+    """Fetch every finished job's outputs that no live run is fetching (all jobs, or
+    `name`'s); return the markers still on the box (a live run's, or a failed fetch's).
+    Best effort: an unreachable box returns []."""
+    try:
+        markers = unfetched(box, name)
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        say(f"{box.instance_id}: {error}")
+        return []
+    left = []
+    for marker in markers:
+        try:
+            if fetch_marked(box, marker):
+                continue
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+            say(f"{box.instance_id}: fetching {marker['name']} ({marker['run_id']}) failed: "
+                f"{error}; kept on the box, the next reap tries again")
+        left.append(marker)
+    return left
+
+
+def report_lost(box: Box) -> None:
+    """Say loudly which finished outputs end with the box (stop --force, budget, hard end)."""
+    with contextlib.suppress(Exception):
+        for marker in unfetched(box):
+            say(f"LOST: {box.instance_id} ends with the unfetched outputs of {marker['name']} "
+                f"(run {marker['run_id']}, ended {marker['ended']}): "
+                f"{', '.join(marker['paths'])}")
+
+
+def idle_script() -> str:
+    """The box's idle check (nc_remote_idle.sh) with this pool's idle limit."""
+    return (HERE / "nc_remote_idle.sh").read_text().replace("@IDLE_MINUTES@", str(IDLE_MINUTES))
+
+
+def idle_check(box: Box) -> subprocess.CompletedProcess:
+    """Install this version of the idle check on the box (a box launched by an older
+    nc-remote then keeps unfetched outputs too) and run it."""
+    return ssh(box, "sudo tee /usr/local/sbin/ncbox-idle >/dev/null && "
+                    "sudo chmod 755 /usr/local/sbin/ncbox-idle && sudo /usr/local/sbin/ncbox-idle",
+               input=idle_script().encode(), capture_output=True)
+
+
 class Replacing:
     """Held while a replacement box starts (one at a time, never blocking: a
     second reap finds it held and leaves the replacement to the first). The
@@ -511,6 +651,7 @@ class Aws:
         key, group = self.key_pair(expected_end), self.security_group(expected_end)
         image_id, root_device = self.image()
         user_data = (HERE / "nc_remote_box.sh").read_text() \
+            .replace("@IDLE_SCRIPT@", idle_script().rstrip("\n")) \
             .replace("@LIFETIME_MINUTES@", str(LIFETIME_MINUTES)) \
             .replace("@IDLE_MINUTES@", str(IDLE_MINUTES)).replace("@JOBS_PER_SLOT@", str(JOBS_PER_SLOT))
         template = self.ec2.create_launch_template(
@@ -986,7 +1127,8 @@ def replace(aws: Aws, old: Box, reason: str) -> None:
             save_state(new)
             say(f"{new.instance_id} is now the current box; {old.instance_id} drains (no new "
                 "jobs, its running jobs finish; reap ends it once none is left)")
-            if old.instance_id in {b.instance_id for b in unended()} and unused(old):
+            if old.instance_id in {b.instance_id for b in unended()} and \
+                    not fetch_unfetched(old) and unused(old):
                 say(f"{old.instance_id}: drained")
                 stop_box(aws, old)
 
@@ -1021,8 +1163,14 @@ def collect_occupancy(box: Box) -> None:
 
 
 def stop_box(aws: Aws, box: Box) -> None:
+    """Terminate `box` after copying off its job records and any finished outputs no live
+    run is fetching; outputs still there are named as lost. Callers that must lose
+    nothing check `unused` first (it counts unfetched outputs as use)."""
     with contextlib.suppress(Exception):
         collect_occupancy(box)
+    with contextlib.suppress(Exception):
+        fetch_unfetched(box)
+    report_lost(box)
     # The clips leave the box before it is terminated (owner, 2026-11-20).
     with contextlib.suppress(Exception):
         ssh(box, f"rm -rf -- {BOX_HOME}/{CLIP_ROOT.relative_to(Path.home())}", check=False,
@@ -1188,6 +1336,9 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
     gone = note_job(name, worktree)
     if gone:  # their directories on the box go too (targets: GBs each)
         ssh(box, shlex.join(["python3", "-c", job, "--drop", *gone]))
+    # A finished job of this name whose caller went away: its outputs come back before this
+    # job's sync and run can overwrite them.
+    fetch_unfetched(box, name)
     data = tuple(checked_data_path(p, worktree) for p in args.data)
     warn_excluded(job_command(args.command), worktree, list(data))
     sync(box, worktree, name, [checked_sync_path(p) for p in args.sync],
@@ -1196,6 +1347,13 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
     # always set, so an empty value marks a clean tree.
     argv = ["python3", "-c", job, name, commit, str(args.jobs), job_command(args.command),
             f"NC_BUILD_DIRTY={dirty}", *args.env]
+    claim = None
+    if args.fetch:
+        # Where the outputs go is on record before the job starts, and the box records
+        # them as unfetched when it ends, so they come back even if this run does not
+        # live to fetch them (reap does).
+        claim = OutputsClaim(name, args.fetch_to or worktree)
+        argv[3:3] = ["--outputs", claim.run_id, json.dumps(args.fetch)]
     started = time.monotonic()
     # stdin stays open (and unused) for the job's life: its EOF tells the box
     # that this caller has gone (nc_remote_job.py kills the job then).
@@ -1203,8 +1361,11 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
                                 shlex.join(argv)], stdin=subprocess.PIPE)
     status = job_ssh.wait()
     say(f"exit {status} after {time.monotonic() - started:.0f} s")
-    if args.fetch:
+    if claim:
         fetch(box, name, args.fetch, args.fetch_to or worktree)
+        dropped = ssh(box, shlex.join(["python3", "-c", job, "--fetched", name, claim.run_id]),
+                      capture_output=True, timeout=120)
+        claim.release(dropped.returncode == 0)
     return status
 
 
@@ -1314,11 +1475,15 @@ def cmd_stop(args) -> int:
         boxes = unended()
         if not boxes:
             say("no box running")
-        busy = [box for box in boxes if not args.force and not unused(box)]
+        # Finished outputs leave first; a box still holding some (a live run's, or a
+        # failed fetch) is in use.
+        busy = [box for box in boxes if not args.force and (fetch_unfetched(box)
+                                                           or not unused(box))]
         if busy:
             for box in busy:
-                say(f"{box.instance_id}: other jobs are running; left up (the idle check "
-                    f"stops it when they finish; --force terminates now)")
+                say(f"{box.instance_id}: other jobs are running or their outputs are not "
+                    f"fetched yet; left up (the idle check stops it when they finish; "
+                    f"--force terminates now and loses them)")
             return 0
         stop_all(aws)
     return 0
@@ -1330,6 +1495,12 @@ def cmd_reap(_args) -> int:
     before break), and run the idle check on every live box."""
     aws = Aws()
     replacement = None
+    # Finished outputs whose run has gone come back first, outside the lock (a fetch can
+    # take minutes; runs need the lock to start), so nothing below ends a box holding them.
+    for box in unended():
+        if box.host and aws.regional(box.region).state(box.instance_id) in LIVE_STATES:
+            fetch_unfetched(box)
+    prune_output_records()
     with Locked():
         current = live_box(aws)
         prune_images(aws)
@@ -1357,7 +1528,7 @@ def cmd_reap(_args) -> int:
                 continue
             if action == REPLACE:
                 replacement = (box, reason)
-            if ssh(box, "sudo /usr/local/sbin/ncbox-idle", capture_output=True).returncode != 0:
+            if idle_check(box).returncode != 0:
                 note_unreachable(aws, box)
             else:
                 unreachable_marker(box).unlink(missing_ok=True)
@@ -1399,12 +1570,14 @@ QUIET_SECONDS = 120
 
 
 def between_jobs(box: Box) -> bool:
-    """No job slot is held, no job is waiting on the box, and none has ended in
-    the last QUIET_SECONDS."""
+    """No job slot is held, no job is waiting on the box, no finished job's outputs
+    wait to be fetched, and none has ended in the last QUIET_SECONDS."""
     probe = ("for s in ncbox/slots/*; do flock -n \"$s\" true || exit 1; done; "
              # a waiting record from before this boot (baked, or a reclaim) is no job
              "[ -z \"$(find ncbox/jobs -maxdepth 2 -name waiting.json -newermt "
              "@$(awk '/^btime/ {print $2}' /proc/stat))\" ] && "
+             "[ -z \"$(find ncbox/jobs -mindepth 3 -maxdepth 3 -path '*/unfetched/*.json' "
+             "-newermt @$(awk '/^btime/ {print $2}' /proc/stat))\" ] && "
              f"[ $(( $(date +%s) - $(stat -c %Y ncbox/activity) )) -ge {QUIET_SECONDS} ]")
     return ssh(box, probe, capture_output=True).returncode == 0
 

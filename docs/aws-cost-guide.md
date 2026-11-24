@@ -106,6 +106,14 @@ and a new tool is not landed without them:
 4. **Test it.** A test simulates a reclaim mid-run and asserts that at most the in-flight
    unit is lost.
 
+**Finished outputs leave the box before any planned stop (2026-11-24).** A tool never ends
+a box (idle stop, replacement, drain, scale-down) while finished work on it has not been
+copied off. It copies the work off first, and refuses to stop until it has. Only a forced
+stop, the budget or the hard lifetime may end such a box, and each says what is lost. A
+box's home does not outlive the box: outputs go where the tool fetches them. (19 finished
+PGO builds, ~$2.7, were lost to an idle replacement of the build box when they were
+written outside the job's tree.)
+
 What a reclaim loses, per tool (audit of 2026-11-24, from the code):
 
 | Tool | Unit | Before | Now | Fix, test |
@@ -114,6 +122,7 @@ What a reclaim loses, per tool (audit of 2026-11-24, from the code):
 | aws_measure, warm box (aws_warm) | point | the same; the retry on another warm box recomputed all (no seed) | points in flight | a4a832359 (warm reseed, `cp -n` seed) |
 | aws_cpu_ab | job (a rung x clip, all rounds) | the whole shard: results copied back only at the end; the retry reran every job | the job in flight | ef812fa30 (pulling, `done.json` skip, runs kept across attempts) |
 | nc_remote (build box) | one command | the command in flight; retried once, whole | unchanged unit. On a notice, running jobs are told and new jobs are refused (254) and run on the replacement | dc404a7ef |
+| nc_remote (build box), finished outputs | a job's `--fetch` paths | lost if the caller was gone at the job's end, and with an idle stop or replacement; undeclared home writes always lost | fetched by `reap` when the caller has gone; idle watchdog, reap, drain, replace and `stop` keep a box holding them (fetch first); `stop --force` names them; undeclared home writes warned at job end | this change; eval/tests/test_nc_remote_outputs.py |
 | aws_heldout_chart / heldout_fleet | stream, scored point | minutes since the last pull; a lane is relaunched and skips what it has | as before, plus the notice pull | existing lane tests; 493dd7eff |
 | tools/bench/fleet.py (timing, score) | timed unit, score | the unit in flight (`box.py` reads the notice, checkpoints, replacements rerun what is missing) | unchanged | reference design |
 | aws_ctc, distill box_run | checkpoint | minutes since the last checkpoint; a rerun is whole | not changed (rare use) | open |

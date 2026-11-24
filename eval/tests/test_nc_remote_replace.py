@@ -77,7 +77,8 @@ def world(tmp_path, monkeypatch):
     """PC records under tmp_path; SSH, readiness and the ledger faked."""
     for name, path in (("STATE_DIR", tmp_path), ("STATE", tmp_path / "state.json"),
                        ("HISTORY", tmp_path / "history.json"), ("LOCK", tmp_path / "lock"),
-                       ("REPLACING", tmp_path / "replacing"), ("USERS_DIR", tmp_path / "users")):
+                       ("REPLACING", tmp_path / "replacing"), ("USERS_DIR", tmp_path / "users"),
+                       ("OUTPUTS_DIR", tmp_path / "outputs"), ("ORPHANS_DIR", tmp_path / "orphans")):
         monkeypatch.setattr(nc_remote, name, path)
     aws = FakeAws()
     ledger = []

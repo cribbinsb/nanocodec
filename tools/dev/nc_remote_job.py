@@ -3,12 +3,14 @@
 tools/dev/nc_remote.py sends this file's text over SSH (`python3 -c`), so the
 box always runs the PC's version:
 
-    python3 -c <this file> NAME COMMIT JOBS COMMAND [KEY=VALUE ...]
+    python3 -c <this file> [--outputs RUN_ID PATHS_JSON] NAME COMMIT JOBS COMMAND [KEY=VALUE ...]
 
 (nc-remote passes NC_BUILD_DIRTY=<hash of the local changes, or empty> as the
 first KEY=VALUE: with NC_BUILD_COMMIT it stamps the build, tools/dev/build_stamp.py.)
     python3 -c <this file> --status      (the slots and the queue)
     python3 -c <this file> --drop NAME... (remove jobs whose worktree is gone)
+    python3 -c <this file> --unfetched   (the finished jobs' outputs not yet fetched, JSON lines)
+    python3 -c <this file> --fetched NAME RUN_ID (the PC has them: drop the marker)
 
 It waits for a free slot (one flock'd file per slot under ~/ncbox/slots; the
 idle watchdog of nc_remote_box.sh counts a held slot as busy), then runs
@@ -18,6 +20,16 @@ where `target` is a link to the agent's own CARGO_TARGET_DIR kept on the box
 straight back over SSH and this process exits with its status. When the SSH
 link closes (the caller was interrupted), stdin reaches EOF and the job's
 whole process group is killed, so nothing runs on unattended.
+
+Outputs never stay behind (2026-11-24: 19 finished PGO builds, ~$2.7, were lost when an
+idle box was replaced). With `--outputs`, the job's declared `--fetch` paths are recorded
+when it ends, finished or killed, in ~/ncbox/jobs/NAME/unfetched/RUN_ID.json (UNFETCHED).
+The calling `run` fetches them and drops the marker; if that caller has gone, `nc-remote
+reap` does. While a marker of this boot exists, the box's idle watchdog
+(nc_remote_idle.sh) does not shut it down, the PC does not stop or replace it, and
+eviction keeps that job's directory. At the end, files the job left in the box's home
+outside the job tree and the declared outputs are reported (undeclared_writes): they
+would be lost with the box.
 
 Disk: a starting job evicts the least recently used other job directories while
 fewer than MIN_FREE_BYTES are free (never a running or waiting job's, nor PROTECTED).
@@ -66,6 +78,16 @@ STATUS_ABANDONED = 255
 #: Exit status of a job refused because the box has a spot interruption notice: nc-remote
 #: waits for the box to go and runs the command on its replacement (nc_remote.cmd_run).
 STATUS_SPOT_NOTICE = 254
+#: Per finished job with declared outputs: jobs/NAME/UNFETCHED/RUN_ID.json until fetched.
+UNFETCHED = "unfetched"
+#: Home entries that are the box's own caches and tools, never a job's output.
+HOME_CACHES = (".cargo", ".rustup", ".cache", ".cmake", ".local", ".config", ".npm", ".ssh",
+               "ncbox", "nanocodec-data/clips")
+#: Home files any shell leaves behind.
+HOME_NOISE = (".bash_history", ".python_history", ".lesshst", ".viminfo", ".wget-hsts",
+              ".sudo_as_admin_successful")
+#: How many groups of undeclared files a warning names.
+UNDECLARED_SHOWN = 8
 #: The spot interruption notice (IMDSv2), posted about two minutes before a reclaim.
 IMDS = "http://169.254.169.254/latest"
 NOTICE_POLL_SECONDS = 10
@@ -130,6 +152,10 @@ def print_status() -> None:
                      for path, record in live_records("waiting.json"))
     print(f"  queue: {len(waiting)} waiting" + "".join(
         f"\n    {name} since {since}" for since, name in waiting))
+    markers = [marker for _, marker in unfetched_markers()]
+    print(f"  unfetched outputs: {len(markers)}" + "".join(
+        f"\n    {m['name']} (run {m['run_id']}, ended {m['ended']}): {', '.join(m['paths'])}"
+        for m in markers))
 
 
 def caller_gone(timeout: float) -> bool:
@@ -235,11 +261,86 @@ def kill_on_hangup(process: subprocess.Popen, abandoned: threading.Event) -> Non
             os.killpg(process.pid, signal.SIGKILL)
 
 
+def unfetched_markers() -> list[tuple[Path, dict]]:
+    """The markers of finished jobs whose outputs the PC has not fetched yet. A marker
+    from before this boot (baked into the image) is removed: its box, and so its
+    outputs' owner, is gone."""
+    booted = boot_time()
+    live = []
+    for path in sorted((BOX / "jobs").glob(f"*/{UNFETCHED}/*.json")):
+        try:
+            if path.stat().st_mtime >= booted:
+                live.append((path, json.loads(path.read_text())))
+                continue
+        except (OSError, ValueError):
+            pass
+        path.unlink(missing_ok=True)
+    return live
+
+
+def print_unfetched() -> None:
+    for _, marker in unfetched_markers():
+        print(json.dumps(marker))
+
+
+def mark_fetched(name: str, run_id: str) -> None:
+    (BOX / "jobs" / name / UNFETCHED / f"{run_id}.json").unlink(missing_ok=True)
+
+
+def mark_unfetched(name: str, run_id: str, paths: list[str], status: int) -> None:
+    """Record the job's declared outputs as not yet on the PC (written whole, then
+    renamed, so a reader never sees half a marker)."""
+    directory = BOX / "jobs" / name / UNFETCHED
+    directory.mkdir(parents=True, exist_ok=True)
+    partial = directory / f"{run_id}.partial"
+    partial.write_text(json.dumps({"name": name, "run_id": run_id, "paths": paths,
+                                   "status": status, "ended": now()}))
+    partial.rename(directory / f"{run_id}.json")
+
+
+def undeclared_writes(started: float, declared: list[str]) -> dict[str, int]:
+    """Files in the box's home written since `started` outside the job trees, the
+    caches and the declared `~/` outputs, counted per group (the first two path parts
+    under home). Another job's or a `--sync` upload's writes in that time show too."""
+    home = Path.home()
+    prune = [str(home / p) for p in HOME_CACHES] + \
+        [str(home / p[2:].rstrip("/")) for p in declared if p.startswith("~/")]
+    expression = [x for p in prune for x in ("-o", "-path", p)][1:]
+    try:
+        found = subprocess.run(["find", str(home), "-xdev", "(", *expression, ")", "-prune",
+                                "-o", "-type", "f", "-newermt", f"@{int(started)}", "-print"],
+                               capture_output=True, text=True, timeout=120).stdout
+    except subprocess.TimeoutExpired:
+        return {}
+    groups: dict[str, int] = {}
+    for line in found.splitlines():
+        relative = Path(line).relative_to(home)
+        if str(relative) in HOME_NOISE:
+            continue
+        group = "~/" + "/".join(relative.parts[:2])
+        groups[group] = groups.get(group, 0) + 1
+    return groups
+
+
+def warn_undeclared(groups: dict[str, int]) -> None:
+    if not groups:
+        return
+    shown = sorted(groups.items(), key=lambda item: -item[1])[:UNDECLARED_SHOWN]
+    print(f"[nc-remote] WARNING: UNDECLARED WRITES: {sum(groups.values())} files in the box's "
+          "home outside this job's tree (~/ncbox/jobs/NAME) and its --fetch paths were written "
+          "during the job; the box's home does not outlive the box (idle stop, replacement, "
+          "reclaim). Write outputs under the job's tree (remote-out/) and --fetch them. "
+          "(Another job's or a --sync upload's writes in the same time show here too.)\n"
+          + "".join(f"[nc-remote]   {group}: {count} files\n" for group, count in shown),
+          file=sys.stderr, end="", flush=True)
+
+
 def evictable(keep: set[str]) -> list[Path]:
     """Job directories that may go, least recently used first: not running or waiting,
-    not PROTECTED, not in `keep`."""
+    holding no unfetched outputs, not PROTECTED, not in `keep`."""
     live = {path.parent.name for kind in ("running.json", "waiting.json")
             for path, _ in live_records(kind)}
+    live |= {marker["name"] for _, marker in unfetched_markers()}
     jobs = [d for d in (BOX / "jobs").iterdir() if d.is_dir() and d.name not in live
             and d.name not in keep and not d.name.startswith(PROTECTED)]
     used = lambda d: (d / LAST_USED).stat().st_mtime if (d / LAST_USED).exists() \
@@ -282,7 +383,16 @@ def main() -> int:
     if sys.argv[1:2] == ["--drop"]:
         drop(sys.argv[2:])
         return 0
-    name, commit, jobs, command, *extra = sys.argv[1:]
+    if sys.argv[1:] == ["--unfetched"]:
+        print_unfetched()
+        return 0
+    if sys.argv[1:2] == ["--fetched"]:
+        mark_fetched(*sys.argv[2:4])
+        return 0
+    args, run_id, outputs = sys.argv[1:], "", []
+    if args[:1] == ["--outputs"]:
+        run_id, outputs, args = args[1], json.loads(args[2]), args[3:]
+    name, commit, jobs, command, *extra = args
     job_dir = BOX / "jobs" / name
     src, target = job_dir / "src", job_dir / "target"
     target.mkdir(parents=True, exist_ok=True)
@@ -311,21 +421,29 @@ def main() -> int:
     threading.Thread(target=kill_on_hangup, args=(process, abandoned), daemon=True).start()
     threading.Thread(target=warn_on_notice, args=(process,), daemon=True).start()
     status = process.wait()
+    status = STATUS_ABANDONED if abandoned.is_set() else status
+    # The marker is written before the slot is let go, so the box is never idle (to its
+    # watchdog or the PC) between the job's end and the record of its outputs. A killed
+    # job's outputs are kept too: the units it finished are finished work.
+    if run_id and outputs:
+        mark_unfetched(name, run_id, outputs, status)
     running.unlink(missing_ok=True)
     touch_activity()
     slot.close()
-    status = STATUS_ABANDONED if abandoned.is_set() else status
-    log_occupancy(name, slot_name, requested, started, status, busy)
+    undeclared = undeclared_writes(started, outputs)
+    warn_undeclared(undeclared)
+    log_occupancy(name, slot_name, requested, started, status, busy, undeclared)
     return status
 
 
 def log_occupancy(name: str, slot: str, requested: float, started: float, status: int,
-                  busy: int) -> None:
+                  busy: int, undeclared: dict[str, int]) -> None:
     """One line per finished job in OCCUPANCY_LOG (one short append: whole lines)."""
     record = {"name": name, "slot": int(slot), "requested": requested, "started": started,
               "ended": time.time(), "wait_s": round(started - requested, 1),
               "status": status, "busy_at_start": busy, "slots": len(job_slots(name)),
-              "all_slots": len(list((BOX / "slots").iterdir())), "nproc": os.cpu_count()}
+              "all_slots": len(list((BOX / "slots").iterdir())), "nproc": os.cpu_count(),
+              "undeclared_files": sum(undeclared.values()), "undeclared": undeclared}
     with open(OCCUPANCY_LOG, "a") as log:
         log.write(json.dumps(record) + "\n")
 
