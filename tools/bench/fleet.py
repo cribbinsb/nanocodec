@@ -119,6 +119,8 @@ BOX_DONE, BOX_FAILED = "box done", "box failed: "
 #: BP-3.11 work units: the driver keeps each box holding about INBOX_SECONDS of expected work
 #: not yet coded (a longer unit alone), checkpoints its records every POLL_S, and stops feeding
 #: it LIFETIME_MARGIN_MIN before its lifetime ends.
+#: A job failed on this many boxes is quarantined: listed, not retried (review #5).
+QUARANTINE_AFTER = 2
 #: A unit's expected encode seconds (RCA R10); a longer job is a unit of its own.
 UNIT_SECONDS = 120
 #: The share of a timing box's time spent on jobs (setup, references and canaries are the
@@ -276,6 +278,22 @@ class WorkQueue:
         self.inflight: dict[str, dict[str, dict]] = {}
         self.settled: set[str] = set()
         self.total = len(jobs)
+        self.failures: dict[str, list[str]] = defaultdict(list)  # id -> one reason per box
+        self.quarantined: dict[str, str] = {}
+
+    def fail(self, box: str, job_id: str, reason: str) -> None:
+        """A job failed on `box` (V9, V21, its timeout): back to pending, or quarantined once
+        QUARANTINE_AFTER boxes have failed it (review #5: a poison job must not stop the fleet,
+        nor loop for ever)."""
+        with self.lock:
+            job = self.inflight.get(box, {}).pop(job_id, None)
+            if job is None:
+                return
+            self.failures[job_id].append(f"{box}: {reason}")
+            if len(self.failures[job_id]) >= QUARANTINE_AFTER:
+                self.quarantined[job_id] = "; ".join(self.failures[job_id])
+            else:
+                self.pending = sorted(self.pending + [job], key=lambda j: -j.get("expected_s", 1.0))
 
     def take(self, box: str, resident: set[str]) -> list[dict] | None:
         """The next unit for `box`, or None when nothing is pending."""
@@ -330,7 +348,7 @@ class WorkQueue:
 
     def finished(self) -> bool:
         with self.lock:
-            return len(self.settled) >= self.total and not self.pending
+            return len(self.settled) + len(self.quarantined) >= self.total and not self.pending
 
 
 #: Where measured encode times are kept for the queue's estimates (one line per job id).
@@ -407,7 +425,24 @@ def settled_ids(box_dir: Path, keep_streams: bool) -> set[str]:
         valid, _ = report.timed_records(box_dir.name, records)
     except report.ReportRefusal:  # not judgeable yet (e.g. before its canaries are in)
         return set()
-    return {r["id"] for r in valid if not keep_streams or (box_dir / r["stream"]).exists()}
+    return {r["id"] for r in valid if not keep_streams or stream_arrived(box_dir, r)}
+
+
+def stream_arrived(box_dir: Path, rec: dict) -> bool:
+    """The record's stream is on the PC whole: its size and SHA-256 equal the record's (review
+    #10: a checkpoint caught mid-write must not settle a job). A verified stream is marked by a
+    sidecar, so each stream is hashed once."""
+    stream = box_dir / rec["stream"]
+    mark = box_dir / ".verified" / stream.name  # beside, not among, the streams
+    if mark.exists():
+        return True
+    if not stream.exists() or ("bytes" in rec and stream.stat().st_size != rec["bytes"]):
+        return False
+    if sha256(stream) != rec["stream_sha256"]:
+        return False
+    mark.parent.mkdir(exist_ok=True)
+    mark.write_text(rec["stream_sha256"])
+    return True
 
 
 class BoxLost(RuntimeError):
@@ -650,6 +685,9 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
         s.download_new("bench/out", local, CHECKPOINT)
         settled = settled_ids(local, keep)
         fleet.queue.settle(name, settled)
+        for r in box_records(local):
+            if "failed" in r:
+                fleet.queue.fail(name, r["id"], r["failed"])
         if fleet.chaos_pending and settled:
             fleet.chaos_pending = False
             print(f"{name}: rehearsal: terminating {s.instance_id} (a forced reclaim)")
@@ -1262,6 +1300,10 @@ def run(a) -> None:
         raise SystemExit(f"refused: {fleet.failure}")
     if failed_slots:
         raise SystemExit(f"refused: slots {failed_slots} failed (their logs say why)")
+    if fleet.queue.quarantined:
+        (base / "quarantined.json").write_text(json.dumps(fleet.queue.quarantined, indent=1))
+        raise SystemExit(f"refused: {len(fleet.queue.quarantined)} jobs failed on "
+                         f"{QUARANTINE_AFTER} boxes each, listed in {base / 'quarantined.json'}")
     if left:
         raise SystemExit(f"refused: {left} jobs unsettled (fleet budget or attempts); "
                          "`missing` lists them")

@@ -101,6 +101,12 @@ class Refusal(RuntimeError):
     """A check failed: the run stops (section 10, "each refuses")."""
 
 
+class JobFailure(Refusal):
+    """One job failed (V9 exit or empty stream, V21 banner, its timeout): the box records it
+    and goes on; the driver counts its attempts and quarantines it after two boxes (review #5:
+    one failing job used to stop the whole fleet)."""
+
+
 class TimingRefusal(Refusal):
     """A timing check failed (V7, V8): the job is re-run once before the run refuses."""
 
@@ -308,7 +314,14 @@ def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scrat
             preexec_fn=lambda: (group / "cgroup.procs").write_text(str(os.getpid())))
         sampler = ThreadSampler(proc.pid, cpu)
         sampler.start()
+        NOW["job"], NOW["since"] = job["id"], time.monotonic()
+        # a hung encoder is killed at JOB_TIMEOUT_FACTOR x its expected time (review #5)
+        limit = max(JOB_TIMEOUT_MIN_S, JOB_TIMEOUT_FACTOR * job.get("expected_s", 0.0))
+        killer = threading.Timer(limit, lambda: proc.kill())
+        killer.start()
         _, status, usage = os.wait4(proc.pid, 0)
+        killer.cancel()
+        NOW["job"] = None
         sampler.done.set()
     wall, ticks1 = time.monotonic() - t0, cpu_ticks(cpu)
     sampler.join()
@@ -358,9 +371,9 @@ def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
     rec = {"id": job["id"], "family": job["family"], "series": box["series"], "cpu": cpu,
            **timed_encode(job, cpu, group, paths, box["scratch"], counters)}
     if rec["status"] or not stream.exists() or not stream.stat().st_size:
-        raise Refusal(f"V9: {job['id']} exit {rec['status']}: {rec['stderr_head'][-300:]}")
+        raise JobFailure(f"V9: {job['id']} exit {rec['status']}: {rec['stderr_head'][-300:]}")
     if job.get("banner") and not re.search(job["banner"], rec["stderr_head"]):
-        raise Refusal(f"V21: {job['family']}'s banner lacks /{job['banner']}/")
+        raise JobFailure(f"V21: {job['family']}'s banner lacks /{job['banner']}/")
     if checked:
         try:
             check_timing(rec)
@@ -467,12 +480,21 @@ def run_packed(jobs: list[dict], workers: int, box: dict, out: Path) -> int:
 HEARTBEAT_S = 60
 
 
+#: The job being encoded, for the heartbeat (the box's one encode at a time).
+NOW: dict = {"job": None, "since": 0.0}
+#: A job is killed after this many times its expected seconds (at least JOB_TIMEOUT_MIN_S).
+JOB_TIMEOUT_FACTOR = 5.0
+JOB_TIMEOUT_MIN_S = 600.0
+
+
 def heartbeat() -> None:
     """Print a line every HEARTBEAT_S seconds (on the harness's CPU, outside every timing)."""
     def beat() -> None:
         while True:
             time.sleep(HEARTBEAT_S)
-            print("alive", flush=True)
+            job = NOW["job"]
+            print(f"alive: {job} for {time.monotonic() - NOW['since']:.0f} s" if job
+                  else "alive: between jobs", flush=True)
     threading.Thread(target=beat, daemon=True).start()
 
 
@@ -603,6 +625,10 @@ class Server:
             self.warm([job])
             try:
                 rec = encode_job(job, self.a.cpu, self.group, self.box, self.a.out)
+            except JobFailure as why:
+                self.log.write(json.dumps({"id": job["id"], "failed": str(why)}) + "\n")
+                self.log.flush()
+                continue
             except TimingRefusal as why:
                 if job["id"] in self.retried:
                     raise

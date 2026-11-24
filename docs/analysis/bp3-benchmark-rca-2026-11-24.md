@@ -195,6 +195,8 @@ check in code that refuses or fails; a rule in prose alone is marked as such.
 | Rev-12 | Retry limit counts only boxes in a row that settled nothing | benchmark agent | **landed**; tested |
 | Rev-4 | Final count from the report's rule (retroactive refusals) | benchmark agent | **landed** (run's final count is `missing`); per-poll unsettling is with Rev-6 |
 | Rev-14 | Fake-session fault-injection tests of the slot loop | benchmark agent | **started**: transient errors, barren attempts, refusal |
+| Rev-10 | Streams verified (size and SHA-256) on arrival before a job settles | benchmark agent | **landed**: `fleet.stream_arrived`, hashed once (a mark beside the streams); tested |
+| Rev-5 | Poison jobs and hangs: job-level failures, attempt counts, quarantine after 2 boxes, a kill at 5 x expected seconds (at least 10 min), a heartbeat naming the current job | benchmark agent | **landed**: `box.JobFailure`, `WorkQueue.fail`/`quarantined`, `JOB_TIMEOUT_FACTOR`, heartbeat "alive: <job> for N s"; tested |
 | Rev-18 | Procedure drift (score type, status flags, units) | benchmark agent | **landed 63e11e067** |
 
 This document is updated as each action lands.

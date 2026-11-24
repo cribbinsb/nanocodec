@@ -46,11 +46,11 @@ def test_settled_needs_a_later_reference_and_the_stream(tmp_path):
         {"reference": "x264-medium", "cpu_s": 1.0, "seq": 0},
         {"reference": "nanocodec-av1@medium", "cpu_s": 2.0, "seq": 0},
         {"reference": "nanocodec-av1@medium", "cpu_s": 2.0, "seq": 3},
-        {"id": "j0", "stream_sha256": "h0", "stream": "streams/j0", "seq": 0, "cpu_s": 1.0},
-        {"id": "j1", "stream_sha256": "h1", "stream": "streams/j1", "seq": 1, "cpu_s": 1.0},
-        {"id": "j2", "stream_sha256": "h2", "stream": "streams/j2", "seq": 2, "cpu_s": 1.0},
+        {"id": "j0", "stream_sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", "stream": "streams/j0", "seq": 0, "cpu_s": 1.0},
+        {"id": "j1", "stream_sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", "stream": "streams/j1", "seq": 1, "cpu_s": 1.0},
+        {"id": "j2", "stream_sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", "stream": "streams/j2", "seq": 2, "cpu_s": 1.0},
         {"reference": "x264-medium", "cpu_s": 1.0, "seq": 3},
-        {"id": "j3", "stream_sha256": "h3", "stream": "streams/j3", "seq": 3, "cpu_s": 1.0},
+        {"id": "j3", "stream_sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", "stream": "streams/j3", "seq": 3, "cpu_s": 1.0},
     ]
     (box / "encodes.jsonl").write_text("\n".join(map(json.dumps, records)) + "\n{partial")
     assert fleet.settled_ids(box, keep_streams=True) == {"j0", "j1"}  # j2: no stream on the PC
@@ -399,3 +399,65 @@ def test_a_non_timing_refusal_stops_the_fleet(monkeypatch):
     except fleet.BoxRefused:
         pass
     assert f.stop.is_set() and "V9" in f.failure
+
+
+def test_a_stream_settles_only_when_it_arrived_whole(tmp_path):
+    """Review #10: size and SHA-256 equal the record's; a partial copy does not settle."""
+    import hashlib
+    box = tmp_path / "box0-1-0"
+    (box / "streams").mkdir(parents=True)
+    data = b"stream bytes"
+    rec = {"stream": "streams/s", "bytes": len(data),
+           "stream_sha256": hashlib.sha256(data).hexdigest()}
+    (box / "streams" / "s").write_bytes(data[:5])
+    assert not fleet.stream_arrived(box, rec)
+    (box / "streams" / "s").write_bytes(data)
+    assert fleet.stream_arrived(box, rec) and (box / ".verified" / "s").exists()
+
+
+def test_a_poison_job_is_retried_once_then_quarantined():
+    """Review #5: a failing job goes back once; after QUARANTINE_AFTER boxes it is listed and
+    the rest of the run goes on."""
+    q = fleet.WorkQueue(jobs({"a": 2}, seconds=200.0))
+    first = q.take("box0-1-0", set())[0]
+    q.fail("box0-1-0", first["id"], "V9: exit 1")
+    assert q.pending_count() == 2
+    taken = [q.take("box1-1-0", set())[0], q.take("box1-1-0", set())[0]]
+    assert first["id"] in {j["id"] for j in taken}
+    q.fail("box1-1-0", first["id"], "V9: exit 1")
+    assert first["id"] in q.quarantined and q.pending_count() == 0
+    q.settle("box1-1-0", {j["id"] for j in taken if j["id"] != first["id"]})
+    assert q.finished()
+
+
+def test_a_failed_job_is_recorded_and_the_box_goes_on(tmp_path, monkeypatch):
+    """Review #5, box side: a V9 job failure is a record, not the end of the box."""
+    import types
+    calls = []
+
+    def fake_encode(job, cpu, group, box_, out, checked=True, counters=False):
+        calls.append(job["id"])
+        if job["id"] == "j|0":
+            raise box.JobFailure("V9: j|0 exit -9")
+        name = job["id"].replace("|", "_")
+        (box_["streams"] / name).write_bytes(b"s")
+        return {"id": job["id"], "stream": f"streams/{name}", "stream_sha256": "h",
+                "major_faults": 0, "cpu_s": 1.0, "wall_s": 1.0}
+    import sys
+    sys.path.insert(0, str(REPO / "tools" / "bench"))
+    import box
+    monkeypatch.setattr(box, "encode_job", fake_encode)
+    monkeypatch.setattr(box, "spot_notice", lambda: None)
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "unit-00000.json").write_text(json.dumps([{"id": "j|0", "argv": ["e"]},
+                                                        {"id": "j|1", "argv": ["e"]}]))
+    (inbox / "END").write_text("")
+    a = types.SimpleNamespace(cpu=1, out=tmp_path / "out", inbox=inbox, discard_streams=False)
+    streams = tmp_path / "out" / "streams"
+    streams.mkdir(parents=True)
+    with open(tmp_path / "out" / "encodes.jsonl", "w") as log:
+        box.Server(a, {"streams": streams}, tmp_path, log, [], []).serve()
+    lines = [json.loads(x) for x in (tmp_path / "out" / "encodes.jsonl").read_text().splitlines()]
+    assert any(r.get("failed", "").startswith("V9") for r in lines)
+    assert any(r.get("id") == "j|1" and "stream_sha256" in r for r in lines)
