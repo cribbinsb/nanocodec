@@ -49,11 +49,11 @@ Evaluated on 720p pool/main clips (`crowd_mot17_09`, `pan_jaad_0101`, `crowd_mot
 ## 2. Implemented Rate-Aware Shared Engine Fixes (Default Off, 387/387 Byte-Identical)
 
 1. **Shared `gate.partial_transform_min_quantizer` wired to VP9 and HEVC** (already wired in AV1; default `0.0`):
-   - [nc-vp9/src/backend.rs](file:///home/mark/nanocodec-data/worktrees/gemini-upper-rates/crates/nc-vp9/src/backend.rs) & [nc-hevc/src/backend.rs](file:///home/mark/nanocodec-data/worktrees/gemini-upper-rates/crates/nc-hevc/src/backend.rs): disables `partial_forward` frequency truncation when relative quantizer drops below the threshold.
+   - [nc-vp9/src/backend.rs](../../crates/nc-vp9/src/backend.rs) & [nc-hevc/src/backend.rs](../../crates/nc-hevc/src/backend.rs): disables `partial_forward` frequency truncation when relative quantizer drops below the threshold.
 2. **Shared `decision.nonbase_min_quantizer` (default `0.0`):**
-   - [nc-encoder/src/params.rs](file:///home/mark/nanocodec-data/worktrees/gemini-upper-rates/crates/nc-encoder/src/params.rs) & [nc-encoder/src/encoder.rs](file:///home/mark/nanocodec-data/worktrees/gemini-upper-rates/crates/nc-encoder/src/encoder.rs): when `last_relative_quantizer < decision.nonbase_min_quantizer`, `frame_role()` returns `FrameRole::Base`, bypassing `nonbase.*` cheap overrides at high bitrates across all codecs.
+   - [nc-encoder/src/params.rs](../../crates/nc-encoder/src/params.rs) & [nc-encoder/src/encoder.rs](../../crates/nc-encoder/src/encoder.rs): when `last_relative_quantizer < decision.nonbase_min_quantizer`, `frame_role()` returns `FrameRole::Base`, bypassing `nonbase.*` cheap overrides at high bitrates across all codecs.
 3. **Shared `layers.adaptive_min_quantizer` (default `0.0`):**
-   - [nc-encoder/src/params.rs](file:///home/mark/nanocodec-data/worktrees/gemini-upper-rates/crates/nc-encoder/src/params.rs), [nc-encoder/src/structure.rs](file:///home/mark/nanocodec-data/worktrees/gemini-upper-rates/crates/nc-encoder/src/structure.rs), & [nc-encoder/src/encoder.rs](file:///home/mark/nanocodec-data/worktrees/gemini-upper-rates/crates/nc-encoder/src/encoder.rs): tracks committed relative quantizer EMA in `TemporalStructure` and falls back from layered mini-GOPs to flat distance-1 P-frames below the threshold.
+   - [nc-encoder/src/params.rs](../../crates/nc-encoder/src/params.rs), [nc-encoder/src/structure.rs](../../crates/nc-encoder/src/structure.rs), & [nc-encoder/src/encoder.rs](../../crates/nc-encoder/src/encoder.rs): tracks committed relative quantizer EMA in `TemporalStructure` and falls back from layered mini-GOPs to flat distance-1 P-frames below the threshold.
 
 ---
 
