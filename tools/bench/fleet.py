@@ -967,18 +967,31 @@ def dedupe_stage(run: Path, clips: Path) -> int:
     return freed
 
 
+def valid_ids(runs: list[Path], series: str) -> set[str]:
+    """The jobs with a valid record in any of the runs, merged or still in a box's directory:
+    what the report accepts (`report.timed_records`). `missing` and `status` both count by it,
+    so they agree (RCA R5)."""
+    import report
+    valid = set()
+    for run in runs:
+        base = run / "series" / series
+        sources = [(base.name, report.read_jsonl(base / "encodes.jsonl"))] \
+            if (base / "encodes.jsonl").exists() else []
+        sources += [(box.name, box_records(box)) for box in base.glob("box*") if box.is_dir()]
+        for name, records in sources:
+            try:
+                valid |= {r["id"] for r in report.timed_records(name, records)[0]}
+            except report.ReportRefusal:  # not judgeable yet
+                continue
+    return valid
+
+
 def missing(runs: list[Path], series: str) -> list[dict]:
     """The first run's planned jobs without a valid record in any run (lost or refused boxes,
     times after a box's last references): the jobs of a follow-up run, with the commands they
-    were planned with. Valid means what the report accepts (`report.timed_records`)."""
-    import report
-    coded = set()
-    for run in runs:
-        path = run / "series" / series / "encodes.jsonl"
-        if path.exists():
-            valid, _ = report.timed_records(series, report.read_jsonl(path))
-            coded |= {r["id"] for r in valid}
-    return [j for j in json.loads((runs[0] / "jobs.json").read_text()) if j["id"] not in coded]
+    were planned with."""
+    valid = valid_ids(runs, series)
+    return [j for j in json.loads((runs[0] / "jobs.json").read_text()) if j["id"] not in valid]
 
 
 def tag_box(rec: dict, name: str) -> dict:
@@ -1141,13 +1154,27 @@ def report_bracketed(base: Path) -> list[dict]:
 
 #: `status` measures each stage's rate over this window.
 RATE_WINDOW_S = 600
+#: The shortest span a box's rate is taken over (one record is not a rate).
+MIN_RATE_SPAN_S = 120
 
 
-def stage_progress(records: list[dict], total: int, done: set[str], now: float) -> dict:
-    """Done/total, the rate over the last RATE_WINDOW_S (from the records' end times) and the
-    ETA at that rate."""
-    recent = sum(1 for r in records if r.get("end_unix", 0) > now - RATE_WINDOW_S)
-    rate = recent / RATE_WINDOW_S * 3600
+def group_rate(records: list[dict], now: float) -> float:
+    """One box's rate per hour over the last RATE_WINDOW_S, counted from its first record, not
+    from its launch: setup is not work (RCA R5: a box 2 minutes into scoring after 8 minutes
+    of setup showed 18 per hour)."""
+    ends = [r["end_unix"] for r in records if r.get("end_unix")]
+    if not ends:
+        return 0.0
+    start = max(now - RATE_WINDOW_S, min(ends))
+    recent = sum(1 for t in ends if t > start)
+    return recent / max(now - start, MIN_RATE_SPAN_S) * 3600 if now - max(ends) < RATE_WINDOW_S \
+        else 0.0
+
+
+def stage_progress(groups: dict[str, list[dict]], total: int, done: set[str],
+                   now: float) -> dict:
+    """Done/total, the rate (the sum of each box's own rate, setup excluded) and the ETA at it."""
+    rate = sum(group_rate(records, now) for records in groups.values())
     left = max(0, total - len(done))
     return {"done": len(done), "total": total, "per_hour": round(rate),
             "eta_min": round(left / rate * 60) if rate else None}
@@ -1173,7 +1200,24 @@ def running_boxes(base: Path) -> list[tuple[float, float]]:
     return boxes
 
 
-def status(runs: list[Path], plan_start: float | None) -> None:
+def purpose_spend(ledger_text: str, purpose: str, since: str) -> float:
+    """USD booked by boxes of one purpose since an ISO time, from the ledger's own rows (RCA R6:
+    the ledger total is the whole account; other agents book into it too)."""
+    total = 0.0
+    for line in ledger_text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 7 or not cells[0].startswith("20") or cells[0] < since:
+            continue
+        event = cells[3]
+        if event.split(" (")[0] != purpose or "started" in event:
+            continue
+        cost = re.findall(r"\$([0-9.]+)", cells[6])
+        if cost and "cap" not in cells[6]:
+            total += float(cost[-1])
+    return total
+
+
+def status(runs: list[Path], since: str | None, group: bool = False) -> None:
     """BP-3.11 (owner, 2026-11-24): measured progress, not hand estimates. Per run and stage:
     done/total, the rate over the last 10 minutes, the ETA at that rate; the boxes running and
     their unbooked cost; spend against the plan and the projected total."""
@@ -1184,30 +1228,20 @@ def status(runs: list[Path], plan_start: float | None) -> None:
     for run in runs:
         jobs = {j["id"] for j in json.loads((run / "jobs.json").read_text())}
         for base in sorted((run / "series").iterdir()):
-            records = [r for box in base.glob("box*") if box.is_dir() for r in box_records(box)]
-            valid = set()
-            for box in base.glob("box*"):
-                if box.is_dir():
-                    try:
-                        valid |= {r["id"] for r in report.timed_records(box.name,
-                                                                        box_records(box))[0]}
-                    except report.ReportRefusal:
-                        pass
-            if (base / "encodes.jsonl").exists():
-                merged = report.read_jsonl(base / "encodes.jsonl")
-                try:
-                    valid |= {r["id"] for r in report.timed_records(base.name, merged)[0]}
-                except report.ReportRefusal:
-                    pass
-            enc = stage_progress([r for r in records if report.is_job(r)], len(jobs),
-                                 valid & jobs, now)
-            scores = [json.loads(line) for f in base.glob("score*/scores.jsonl")
-                      for line in f.read_text().splitlines() if line.strip().endswith("}")]
+            by_box = {box.name: box_records(box) for box in base.glob("box*") if box.is_dir()}
+            records = [r for recs in by_box.values() for r in recs]
+            valid = valid_ids([run], base.name)
+            enc = stage_progress({b: [r for r in recs if report.is_job(r)]
+                                  for b, recs in by_box.items()}, len(jobs), valid & jobs, now)
+            score_groups = {f.parent.name: [json.loads(line) for line in f.read_text().splitlines()
+                                            if line.strip().endswith("}")]
+                            for f in base.glob("score*/scores.jsonl")}
+            scores = [r for recs in score_groups.values() for r in recs]
             have = {r["id"] for r in scores if "pooled" in r} | scored(base)
             coded = {r["id"] for r in records if report.is_job(r)} | (
                 {r["id"] for r in report.read_jsonl(base / "encodes.jsonl") if report.is_job(r)}
                 if (base / "encodes.jsonl").exists() else set())
-            sc = stage_progress(scores, len(coded & jobs), have & jobs, now)
+            sc = stage_progress(score_groups, len(coded & jobs), have & jobs, now)
             boxes = running_boxes(base)
             hourly += sum(p for p, _ in boxes)
             unbooked += sum(p * h for p, h in boxes)
@@ -1216,13 +1250,18 @@ def status(runs: list[Path], plan_start: float | None) -> None:
                   f"{enc['per_hour']}/h, ETA {enc['eta_min']} min | score {sc['done']}/"
                   f"{sc['total']}, {sc['per_hour']}/h, ETA {sc['eta_min']} min | "
                   f"{len(boxes)} boxes up")
-    spent = float(re.findall(r"Spent so far: \$([0-9.]+)", LEDGER.read_text())[-1])
-    projected = spent + unbooked + hourly * worst_eta / 60
-    line = (f"ledger ${spent:.2f}, unbooked about ${unbooked:.2f}, running ${hourly:.2f}/h; "
-            f"projected ${projected:.2f} at the slowest ETA ({worst_eta:.0f} min)")
-    if plan_start is not None:
-        line += f"; plan ${spent + unbooked - plan_start:.2f} so far, ${projected - plan_start:.2f} projected"
-    print(line)
+    if group:  # one dataset's runs: the counts `missing` gives
+        series = sorted(p.name for p in (runs[0] / "series").iterdir())[0]
+        planned = json.loads((runs[0] / "jobs.json").read_text())
+        left = missing(runs, series)
+        print(f"all {len(runs)} runs ({series}): {len(planned) - len(left)} of {len(planned)} "
+              f"planned jobs valid; {len(left)} missing")
+    if since is not None:
+        mine = purpose_spend(LEDGER.read_text(), PURPOSE, since)
+        print(f"benchmark ({PURPOSE}) booked since {since}: ${mine:.2f}; running boxes about "
+              f"${unbooked:.2f} unbooked at ${hourly:.2f}/h; projected "
+              f"${mine + unbooked + hourly * worst_eta / 60:.2f} at the slowest ETA "
+              f"({worst_eta:.0f} min)")
 
 
 #: Measured unit costs (docs/analysis/bp3-run-lessons-2026-11-24.md section 3), USD per job:
@@ -1268,6 +1307,9 @@ def preflight(a) -> None:
     ec2 = boto3.client("ec2", region_name=a.region)
     quota, mine = spot_quota(a.region), purpose_vcpus(ec2, PURPOSE)
     print(f"spot quota {quota} vCPU; benchmark holds {mine} of its {a.vcpu_cap} cap")
+    from aws_session import LEDGER
+    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    print(f"benchmark ({PURPOSE}) booked today: ${purpose_spend(LEDGER.read_text(), PURPOSE, today):.2f}")
     try:
         print(f"PC address {public_ip()} (each box's security group admits it)")
     except OSError as error:
@@ -1371,7 +1413,10 @@ def main() -> None:
     rh.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP)
     stt = sub.add_parser("status", help="measured progress, ETAs and spend (BP-3.11)")
     stt.add_argument("runs", type=Path, nargs="+")
-    stt.add_argument("--plan-start", type=float, help="the ledger total when the plan began")
+    stt.add_argument("--since", help="the plan's start (ISO, UTC): spend from the benchmark's "
+                                     "own ledger rows since then")
+    stt.add_argument("--group", action="store_true",
+                     help="the runs are one dataset's: print their combined count (= missing)")
     dd = sub.add_parser("dedupe-stage")
     dd.add_argument("run", type=Path)
     dd.add_argument("--clips", type=Path, required=True)
@@ -1396,7 +1441,7 @@ def main() -> None:
         require_capped_scope()
         rehearse(a)
     elif a.step == "status":
-        status(a.runs, a.plan_start)
+        status(a.runs, a.since, a.group)
     elif a.step == "dedupe-stage":
         say(f"dedupe: {dedupe_stage(a.run, a.clips) / 1e9:.1f} GB freed (BP-3.5)")
     elif a.step == "prune":

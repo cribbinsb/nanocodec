@@ -211,3 +211,41 @@ def test_a_full_launch_needs_a_rehearsal_and_an_approval_on_the_same_tools(tmp_p
         f.write(json.dumps({"kind": "approval", "commit": "abc"}) + "\n")
     assert fleet.gate_refusal("abc", log) is None
     assert fleet.gate_refusal("def", log) is not None
+
+
+def test_plan_spend_counts_only_the_benchmarks_own_rows():
+    """RCA R6: the ledger total is the whole account; the plan's spend is its own rows."""
+    ledger = "\n".join([
+        "| 2026-11-24T07:00:00Z | i-1 | c8i.2xlarge / eu-north-1 | bench (started) | — | — | cap $0.30 |",
+        "| 2026-11-24T07:30:00Z | i-1 | c8i.2xlarge / eu-north-1 | bench (ended) | a | b | $0.05 |",
+        "| 2026-11-24T07:40:00Z | i-2 | c7i.24xlarge / eu-north-1 | measure-warm (ended) | a | b | $2.00 |",
+        "| 2026-11-24T08:00:00Z | i-3 | c8g.8xlarge / eu-north-1 | bench (recovered after the driver died) | a | terminated | $0.10 |",
+        "| 2026-11-23T23:00:00Z | i-4 | c8a.2xlarge / eu-west-1 | bench (ended) | a | b | $9.00 |",
+        "**Spent so far: $711.15 of $750.**"])
+    assert abs(fleet.purpose_spend(ledger, "bench", "2026-11-24T06:54") - 0.15) < 1e-9
+
+
+def test_a_box_rate_ignores_its_setup():
+    """RCA R5: a box that started its work 2 minutes ago (after 8 minutes of setup) and has
+    finished 5 more jobs since its first is at 150 per hour, not the 30 a 10-minute window gives."""
+    now = 10_000.0
+    records = [{"end_unix": now - 120 + 20 * i} for i in range(6)]
+    assert round(fleet.group_rate(records, now)) == 150
+    assert fleet.group_rate([{"end_unix": now - 700}], now) == 0.0  # silent for the window
+
+
+def test_missing_and_status_count_box_records_before_the_merge(tmp_path):
+    """RCA R5: valid records still in a box's directory count for `missing` too."""
+    run = tmp_path / "run"
+    box = run / "series" / "c8i" / "box0-0"
+    box.mkdir(parents=True)
+    (run / "jobs.json").write_text(json.dumps([{"id": "j0"}, {"id": "j1"}]))
+    records = [{"id": "canary-start|j0", "canary": "start", "cpu_s": 1.0, "seq": 0},
+               {"reference": "x264-medium", "cpu_s": 1.0, "seq": 0},
+               {"reference": "nanocodec-av1@medium", "cpu_s": 2.0, "seq": 0},
+               {"id": "j0", "stream_sha256": "h", "stream": "streams/j0", "seq": 0, "cpu_s": 1.0},
+               {"reference": "x264-medium", "cpu_s": 1.0, "seq": 1},
+               {"reference": "nanocodec-av1@medium", "cpu_s": 2.0, "seq": 1}]
+    (box / "encodes.jsonl").write_text("\n".join(map(json.dumps, records)) + "\n")
+    assert fleet.valid_ids([run], "c8i") == {"j0"}
+    assert [j["id"] for j in fleet.missing([run], "c8i")] == ["j1"]
