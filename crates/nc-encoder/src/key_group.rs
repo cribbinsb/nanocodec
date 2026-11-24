@@ -42,9 +42,8 @@ pub(crate) struct KeyGroupSettings {
     boost: f64,
     /// Share of unchanged blocks a P frame needs to stay in the group.
     still_from: f64,
-    /// The group's P frames are coded no coarser than the key's step moved
-    /// by this many QP units (`rate.key_group_level_offset`; `None`: by
-    /// budget alone).
+    /// QP units finer than the key at which the group's P frames are coded
+    /// (`rate.key_group_level_offset`; `None`: by budget).
     level_offset: Option<f64>,
 }
 
@@ -99,6 +98,12 @@ impl KeyGroups {
         self.group.as_ref()
     }
 
+    /// [`KeyGroup::level_offset`] of the group under way, if any.
+    pub(crate) fn level_offset(&self, frames_since_key: u32) -> Option<f64> {
+        self.group
+            .and_then(|group| group.level_offset(frames_since_key))
+    }
+
     /// [`KeyGroup::observe`] of the group under way, if any.
     pub(crate) fn observe(&mut self, frames_since_key: u32, static_fraction: f64) {
         if let Some(group) = self.group.as_mut() {
@@ -132,9 +137,15 @@ impl KeyGroup {
         }
     }
 
-    /// The QP-unit offset from the key's step that the group's P frame
-    /// `frames_since_key` after the key may be coded no coarser than, while
-    /// the group is active and `rate.key_group_level` is on.
+    /// The QP units finer than the key at which the group's P frame
+    /// `frames_since_key` after the key is coded (`rate.key_group_level`),
+    /// while the group is active. On still content a P frame costs what
+    /// refining its reference costs, which neither the budget nor the rate
+    /// model predicts: after a 6-mean-frame key, budgets of 2 mean frames
+    /// coded frames 1-7 at 0.1-0.5 of them with the level's step limit (5
+    /// qindex AV1, 1 QP H.264), and without it the model's level overshot
+    /// tenfold and was re-coded (AV1 and H.264 medium, `static_cevo_ukof`,
+    /// 2026-11-25).
     pub(crate) fn level_offset(&self, frames_since_key: u32) -> Option<f64> {
         self.multiplier(frames_since_key)
             .and(self.settings.level_offset)

@@ -1332,22 +1332,16 @@ impl RateController {
         }
         self.loan_inter_budget()
     }
-    /// An inter frame's `level`, held no coarser than the key's step moved by
-    /// the group's offset while a key group with `rate.key_group_level` is
-    /// active: a still picture's P frame costs what refining it to its own
-    /// step costs, not what its budget says, so a raised budget alone was
-    /// not spent (frames 0-9 after a 6-mean-frame key took 20 mean frames
-    /// against 19 for today's key; AV1 and H.264 medium, 6 pool clips,
-    /// 2026-11-25). The level step limit does not apply to it.
-    fn group_level(&self, level: u32) -> u32 {
-        let (Some(group), Some(key_step)) = (self.key_groups.group(), self.last_key_step) else {
-            return level;
-        };
-        group
+    /// The level of a key group's still P frame under `rate.key_group_level`:
+    /// the key's step refined by the group's offset, set by quality rather
+    /// than budget and past the level's step limit (`KeyGroup::level_offset`).
+    fn group_level(&self, key: bool) -> Option<u32> {
+        let offset = self
+            .key_groups
             .level_offset(self.frames_since_key)
-            .map_or(level, |offset| {
-                level.min(self.quantizer_for(key_step * step_ratio(offset)))
-            })
+            .filter(|_| !key)?;
+        let key_step = self.last_key_step?;
+        Some(self.quantizer_for(key_step * step_ratio(-offset)))
     }
     /// Inter budget after a key group: the key's loan and the group's spend
     /// above the mean (both in `scheduled_key_debt`) repaid evenly over what
@@ -2451,7 +2445,9 @@ impl RateController {
         // Smooth comparable frames, not the deliberately different I/P budget.
         // Cross-class limits otherwise force a low-QP key's following P frames
         // to overspend for several frames and then visibly over-correct.
-        let level = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
+        let level = if let Some(level) = self.group_level(key) {
+            level
+        } else if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
             goal.clamp(
                 previous.saturating_sub(self.level_step()),
                 previous.saturating_add(self.level_step()),
@@ -2460,7 +2456,6 @@ impl RateController {
             goal
         }
         .clamp(self.settings.min, self.settings.max);
-        let level = if key { level } else { self.group_level(level) };
         if let Some(sigma) = hint.residual_sigma {
             self.stats.residual_sigma +=
                 RESIDUAL_SIGMA_SMOOTHING * (sigma - self.stats.residual_sigma);
