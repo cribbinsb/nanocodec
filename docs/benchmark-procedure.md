@@ -454,7 +454,10 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
     - c8a.4xlarge: 1.561 s, creep +0.6 %.
   - One encode at a time on vCPU 1; the other cores stay idle (packing stays invalid). The
     BP-3.6 references stay, to correct the creep.
-  - c6a gets the same test for a size that owns a whole Zen 3 CCX before its leg.
+  - **c6a: c6a.4xlarge** (the whole 32 MiB L3 of one Zen 3 CCX). In the same loop it held
+    within 0.1 % over 35 min (x264 2.511 s). c6a.2xlarge (half a CCX, 16 MiB) was 2.2 % slower
+    with a -0.7 % creep. perf is not available on the c6a kernel; the clock was 3.59-3.60 GHz,
+    with no steal.
   - **Re-timing:** a run's points may be re-timed by an encode-only run
     (`fleet.py run --discard-streams`). It keeps each stream's SHA-256 and size, and must
     reproduce every scored stream byte for byte (V11). `report.py --timing` takes the times
