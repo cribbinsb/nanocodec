@@ -323,8 +323,11 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
 
 `aws_measure --score gpu|auto|cpu` (`eval/nceval/gpuscore.py`; docs/PROCEDURES.md "Encode on
 boxes, score on the PC's GPU"). `auto` is the default and takes the GPU for nceval.quick,
-nceval.screen, nceval.levels final-check and a `--batch` (train's screens, side by side in
-one scope); `--score cpu` keeps today's Graviton CPU scoring. The command runs here with VMAFx CUDA; each batch's missing points
+nceval.screen, nceval.levels final-check, nceval.fixedqp ab and a `--batch` (train's
+screens, side by side in one scope); `--score cpu` keeps today's CPU scoring on a box.
+`fixedqp gap` and `cost` stay on boxes (gap's reference encoders run x86 quality builds).
+fixedqp ab's first round runs ahead of its rate probes: the box codes the probes that choose
+the quantizers and every point, and the probes come back without their CPU times. The command runs here with VMAFx CUDA; each batch's missing points
 are encoded on a warm Graviton box (an encode round: the command run encode-only, replayed
 from the results this run has used); the PC decodes each stream once, checks it against the
 encoder's recon digests and scores it. Results enter the local point cache under today's
@@ -351,12 +354,17 @@ before every batch.
 | quick, Graviton CPU path (before) | 164 | - | - | - | 7.5 min run on c8g.8xlarge | **$0.035** |
 | final-check, h264 faster d51e02c3 vs 3212a2c47, `--estimator single`, GPU (shared source decode) | 303 (20 x 150 f, 167 x 600 f, 116 x 900 f = 1,384 150-frame equivalents) | 3,148 s = **2.27 s per 150-frame point** | 3.0 GB | - | 16.7 min | **$0.015**, 2 rounds |
 | the same final-check, Graviton CPU path (before) | 303 | - | - | - | 26.0 min run (+ 4.3 min launch) on c8g.12xlarge | **$0.146** |
+| fixedqp ab, h264 faster + trellis, 3 clips, 60 frames, GPU | 24 (+ 24 rate probes from the box, none coded here) | 38.6 s in its own scope (the VMAFx server ran in another) | 0.5 GB | - | 9.0 min, of which 4.8 a new warm box | **$0.024**, 1 round |
+| the same fixedqp ab, CPU path (before: x86, `fixedqp` is not in ARM_MODULES) | 24 | - | - | - | 6.8 min, of which 4.9 a new c6i.24xlarge | **$0.052** |
 | batch of 2 screens (2 clips, 60 frames; one all cached) | 7 + cached | - | - | - | 1.6 min | $0.006, 1 round |
 
 - **PC decode per point** (ffmpeg-decode, H.264, one thread, process start included): 0.06-0.34
   CPU-s at 150 frames (360p-720p), 0.39 at 900 frames (360p), 0.76 at 600 frames (1080p). The
   rest of the 2.73 s is not broken down yet. The scope also holds the reference clip's decode,
   the frames' path through Python and the VMAFx client and server.
+- **fixedqp ab equality (24 points):** streams, VMAF and PSNR equal (PSNR to 1.4e-14),
+  MS-SSIM within 8.5e-7; BD-J -2.766428 (GPU) against -2.766434 (CPU), 6.2e-6 pp. Both runs
+  launched a new box, which dominates their wall time and cost.
 - **Final-check equality (298 points on both paths):** streams, PSNR and every per-clip
   quality identical; MS-SSIM within 4.6e-7, a frame's VMAF v1 within 4e-6 on 18 points;
   NEUTRAL on both.

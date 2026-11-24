@@ -122,9 +122,9 @@ PREBUILT_KEEP_HOURS = 24
 #: else CPU scoring on a box.
 GPU_COMMANDS = (("nceval.quick", None), ("nceval.screen", None),
                 ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab"))
-#: Quick, screen and final-check since 2026-11-24 (coordinator), after the final-check
-#: equality run (docs/aws-cost-guide.md "Scoring on the PC's GPU").
-GPU_DEFAULT_COMMANDS = GPU_COMMANDS[:3]
+#: All of them since 2026-11-24 (coordinator; fixedqp ab after its own equality run,
+#: docs/aws-cost-guide.md "Scoring on the PC's GPU").
+GPU_DEFAULT_COMMANDS = GPU_COMMANDS
 #: Whether `--score auto` also takes a --batch (train) to the GPU path.
 GPU_DEFAULT_BATCH = True
 SCORE_CHOICES = ("auto", "gpu", "cpu")
