@@ -3838,11 +3838,17 @@ impl<B: CodecBackend> Encoder<B> {
         if chosen == ReferenceChoice::Secondary {
             self.backend.select_reference(node, chosen);
         }
+        // Far vectors go as far as the scaled seed does (`within_reach`).
+        let reach = |size: usize| size.min(B::VECTOR_REACH) as i32;
         let mode = random_inter_leaf(
             &mut self.backend,
             random,
             node,
             self.decision_scratch.candidates_mut(),
+            (
+                reach(self.layer.coded_width),
+                reach(self.layer.coded_height),
+            ),
             refresh,
         );
         if let ReferenceChoice::Compound { .. } | ReferenceChoice::PrimaryPair { .. } = chosen {
@@ -3855,11 +3861,31 @@ impl<B: CodecBackend> Encoder<B> {
                 } else {
                     Mv::ZERO
                 };
+                let PredictionMode::Inter(first) = mode else {
+                    unreachable!("intra was handled above")
+                };
+                // A pair the codec cannot signal (a far first vector whose
+                // difference has no code in the pair's syntax) stays single.
                 match chosen {
-                    ReferenceChoice::Compound { .. } => ReferenceChoice::Compound {
-                        secondary_mv: second,
-                    },
-                    _ => ReferenceChoice::PrimaryPair { second_mv: second },
+                    ReferenceChoice::Compound { .. }
+                        if self
+                            .backend
+                            .compound_mode_bits(node, first, second)
+                            .is_finite() =>
+                    {
+                        ReferenceChoice::Compound {
+                            secondary_mv: second,
+                        }
+                    }
+                    ReferenceChoice::PrimaryPair { .. }
+                        if self
+                            .backend
+                            .primary_pair_mode_bits(node, first, second)
+                            .is_finite() =>
+                    {
+                        ReferenceChoice::PrimaryPair { second_mv: second }
+                    }
+                    _ => ReferenceChoice::Primary,
                 }
             };
         } else if chosen == ReferenceChoice::Secondary && matches!(mode, PredictionMode::IntraDc) {
@@ -4860,13 +4886,21 @@ fn random_inter_leaf<B: CodecBackend>(
     random: &mut RandomDecisions,
     node: &Block,
     candidates: &mut Vec<Mv>,
+    reach: (i32, i32),
     refresh: Option<&RefreshWindow>,
 ) -> PredictionMode {
     candidates.clear();
     candidates.push(Mv::ZERO);
     backend.mv_candidates(node, candidates);
-    let mode = match random.inter_mode(candidates, |mv| refresh.is_none_or(|w| w.allows(node, mv)))
-    {
+    // Legal: allowed by the refresh window, and a vector the codec can
+    // signal for this block (infinite bits otherwise, as mode decision reads
+    // them: a vector range, a difference with no code).
+    let mode = match random.inter_mode(candidates, reach, |mv| {
+        refresh.is_none_or(|w| w.allows(node, mv))
+            && backend
+                .mode_bits(node, &PredictionMode::Inter(mv))
+                .is_finite()
+    }) {
         // Rectangular leaves are inter only (`CodecBackend::partition_shapes`);
         // shapes are never planned under refresh, so zero is allowed.
         PredictionMode::IntraDc if !is_square_leaf::<B>(node) => PredictionMode::Inter(Mv::ZERO),
