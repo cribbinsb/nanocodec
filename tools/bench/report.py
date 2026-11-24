@@ -35,6 +35,9 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import provenance  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 from nceval.bdrate import bd_rate  # noqa: E402
@@ -565,6 +568,10 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
     """The report over one or more runs of the same dataset and mode (a later run may add
     points, such as the anchor's extra points, BP-3.4); each run is checked on its own."""
     manifests = [json.loads((run / "manifest.json").read_text()) for run in runs]
+    try:  # V25: one recorded build identity for every binary, quality and timing runs alike
+        block = provenance.provenance(list(runs), list(timing_runs))
+    except provenance.ProvenanceRefusal as why:
+        raise ReportRefusal(str(why)) from None
     if len({json.dumps(m["phase"], sort_keys=True) for m in manifests}) != 1:
         raise ReportRefusal("the runs were made in different phases")
     init_s = manifests[0]["phase"]["INIT_MS"] / 1000
@@ -595,7 +602,8 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
         missing = sorted(planned - set(points))
         if missing:
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
-    out = {"manifests": manifests, "series": {}, "speed_provisional": bool(V6_FAILURES),
+    out = {"provenance": block, "manifests": manifests, "series": {},
+           "speed_provisional": bool(V6_FAILURES),
            "envelope": ENVELOPE, "envelope_dropped": DROPPED,
            "v6_failures": V6_FAILURES, "refused_boxes": REFUSED_BOXES,
            "quality_series": quality_series,
@@ -667,6 +675,7 @@ def main() -> int:
         print(f"refused: {why}", file=sys.stderr)
         return 1
     (a.out or a.runs[0] / "report.json").write_text(json.dumps(result, indent=1) + "\n")
+    print("\n".join(provenance.text(result["provenance"])))
     if result["speed_provisional"]:
         print(f"SPEED PROVISIONAL: V6 failed ({len(result['v6_failures'])} canary checks); "
               "BD is unaffected")

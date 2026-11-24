@@ -387,6 +387,7 @@ also code one point past each end:
 | V22 | A sealed run uses no excluded clip, runs a frozen clean commit, and has a sealed-log entry (`plan.py --sealed`) | plan |
 | V23 | Every point is scored from a stream its own machine series coded (score records carry the stream SHA-256 and series) | report |
 | V24 | A job's time counts only with timing references before and after it on the same box; a job is settled only when its record (with the stream's SHA-256, and the stream unless a re-timing) is on the PC | fleet, report |
+| V25 | One recorded build identity: every binary of every quality and timing run has the same SHA-256 across the runs, each encoder's hash has a build record (our commit, version and build; each reference's source commit, flags, LTO/PGO and toolchain), and every run records its tools commit; the report opens with this provenance block | report |
 
 ## 11. Provenance, versioning and sealing
 

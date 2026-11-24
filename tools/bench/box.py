@@ -119,11 +119,13 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def check_binaries(manifest: dict, bin_dir: Path) -> None:
-    """V2: the binaries are the manifest's."""
+def check_binaries(manifest: dict, bin_dir: Path) -> dict[str, str]:
+    """V2: the binaries are the manifest's; their SHA-256 by name (each record carries its own
+    binary's, V25)."""
     for name, digest in manifest["binaries"].items():
         if sha256(bin_dir / name) != digest:
             raise Refusal(f"V2: {name}'s SHA-256 is not the manifest's")
+    return dict(manifest["binaries"])
 
 
 def mount_type(path: Path) -> str:
@@ -369,6 +371,7 @@ def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
     stream = box["streams"] / name
     paths = {"BIN": box["bin"], "CFG": box["cfg"], "INPUT": clip, "OUTPUT": stream}
     rec = {"id": job["id"], "family": job["family"], "series": box["series"], "cpu": cpu,
+           "binary_sha256": box.get("hashes", {}).get(Path(job["argv"][0]).name),
            **timed_encode(job, cpu, group, paths, box["scratch"], counters)}
     if rec["status"] or not stream.exists() or not stream.stat().st_size:
         raise JobFailure(f"V9: {job['id']} exit {rec['status']}: {rec['stderr_head'][-300:]}")
@@ -696,7 +699,7 @@ def main() -> int:
            "streams": scratch / "streams" if a.discard_streams else a.out / "streams"}
     for d in (a.out, box["streams"], scratch):
         d.mkdir(parents=True, exist_ok=True)
-    check_binaries(json.loads(a.manifest.read_text()), box["bin"])
+    box["hashes"] = check_binaries(json.loads(a.manifest.read_text()), box["bin"])
     if a.packed:
         (CGROUP_ROOT / "cgroup.subtree_control").write_text("+cpuset")
         return serve_packed(a, box)

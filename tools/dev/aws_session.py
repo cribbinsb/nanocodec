@@ -607,6 +607,7 @@ class Session:
         only the quota refused, the whole list is tried again after QUOTA_WAIT_S (the
         quota counts instances still shutting down)."""
         image_id, root_device = self.ami()
+        say(f"image {image_id}")  # the machine image, for the report's provenance
         # The hard lifetime comes first: it holds even if this process dies.
         user_data = f"#!/bin/bash\nshutdown -h +{self.spec.lifetime_minutes}\n"
         for attempt in range(QUOTA_RETRIES + 1):

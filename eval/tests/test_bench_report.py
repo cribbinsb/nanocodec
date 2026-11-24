@@ -23,12 +23,28 @@ def point(family, clip, kbps, saving):
     pooled = {"psnr_y": 30 + 4 * q, "psnr_u": 40 + q, "psnr_v": 40 + q, "vmaf_v1": 10 * q,
               "ms_ssim": 1 - 0.5 / kbps}
     job = {"id": f"{family}|{clip}|cbr{kbps}", "family": family, "input": clip, "w": 64, "h": 64,
-           "frames": 30, "fps": "30/1", "kbps": rate, "mode": "cbr"}
+           "frames": 30, "fps": "30/1", "kbps": rate, "mode": "cbr", "argv": ["{BIN}/x264"]}
     enc = {"id": job["id"], "family": family, "series": "c8a", "cpu_s": 0.1,
            "stream_sha256": job["id"]}
     score = {"id": job["id"], "family": family, "series": "c8a", "stream_sha256": job["id"],
              "frame_bytes": frames, "pooled": pooled}
     return job, enc, score
+
+
+X264 = "a" * 64
+
+
+@pytest.fixture(autouse=True)
+def anchor_store(tmp_path_factory, monkeypatch):
+    """A recorded build of the test's one binary (V25 needs one for every encoder used)."""
+    store = tmp_path_factory.mktemp("anchors") / "x86_64-test"
+    store.mkdir()
+    (store / "SHA256SUMS").write_text(f"{X264}  bin/x264\n")
+    (store / "build-flags.json").write_text(json.dumps(
+        {"compiler": {"cc": "gcc 15.2"}, "profile": "opt",
+         "tools": {"x264": {"commit": "b" * 40, "ref": "stable", "lto": True, "pgo": True}}}))
+    import provenance
+    monkeypatch.setattr(provenance, "ANCHORS", store.parent)
 
 
 def make_run(tmp_path, families, canary_end=1.0, borrowed=False):
@@ -45,7 +61,8 @@ def make_run(tmp_path, families, canary_end=1.0, borrowed=False):
     series = tmp_path / "series" / "c8a"
     series.mkdir(parents=True)
     (tmp_path / "jobs.json").write_text(json.dumps(jobs))
-    (tmp_path / "manifest.json").write_text(json.dumps({"phase": {"INIT_MS": 1000}}))
+    (tmp_path / "manifest.json").write_text(json.dumps(
+        {"phase": {"INIT_MS": 1000}, "procedure_commit": "f" * 40, "binaries": {"x264": X264}}))
     (series / "encodes.jsonl").write_text("\n".join(map(json.dumps, encs)))
     (series / "scores.jsonl").write_text("\n".join(map(json.dumps, scores)))
     return tmp_path
@@ -181,3 +198,21 @@ def test_v6_refuses_only_the_windows_around_a_diverging_reference_point():
     jobs = {seq: {"box": "b", "seq": seq} for seq in range(180)}
     bad = sorted(seq for seq, r in jobs.items() if report.refused_window(r, refused, factors))
     assert bad == list(range(80, 140))  # the windows on either side of 100 and of 120
+
+
+def test_the_report_opens_with_its_provenance_and_refuses_a_mixed_identity(tmp_path):
+    """V25 (owner, 2026-11-24): the report says exactly which builds it measured; runs with
+    different binaries, or a binary without a build record, are refused."""
+    run = make_run(tmp_path / "a", {z: 0.0 for z in ZEROS})
+    result = report.report(run)
+    assert next(iter(result)) == "provenance"
+    x264 = result["provenance"]["encoders"]["x264"]
+    assert x264["commit"] == "b" * 40 and x264["sha256"] == X264 and x264["pgo"] is True
+    other = make_run(tmp_path / "b", {z: 0.0 for z in ZEROS})
+    manifest = json.loads((other / "manifest.json").read_text())
+    manifest["binaries"]["x264"] = "c" * 64
+    (other / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(report.ReportRefusal, match="V25"):
+        report.report(run, other)
+    with pytest.raises(report.ReportRefusal, match="V25: x264 .* no build record"):
+        report.report(other)
