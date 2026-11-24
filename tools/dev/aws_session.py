@@ -37,6 +37,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import fcntl
+import itertools
 import json
 import os
 import re
@@ -214,16 +215,23 @@ def public_ip() -> str:
 class Session:
     """One spot instance and its key pair and security group (see the module doc)."""
 
-    def __init__(self, spec: SessionSpec):
+    def __init__(self, spec: SessionSpec, stop: threading.Event | None = None,
+                 clients: "SharedClients | None" = None):
+        """A driver that runs many sessions as threads of one process passes `stop` (only
+        its main thread gets signals; a set event fails the session's waits, so its cleanup
+        runs) and `clients` (one set of boto3 clients for all its sessions)."""
         import boto3  # here: the instance side of a session imports `say` without boto3
 
-        self.spec = spec
-        self._client = lambda service, region: boto3.client(service, region_name=region)
+        self.spec, self.stop = spec, stop
+        self._client = clients or (lambda service, region: boto3.client(service,
+                                                                        region_name=region))
         self.ec2 = self._client("ec2", spec.region)
         self.ssm = self._client("ssm", spec.region)
         # The pid too: two sessions of one purpose started in the same second (the
         # held-out chart's score parts, 2026-11-15) collided on the key pair name.
-        self.name = f"nanocodec-{spec.purpose}-{utc_now():%Y%m%d-%H%M%S}-{os.getpid()}"
+        # and a per-process count: threads of one driver start sessions in the same second
+        self.name = (f"nanocodec-{spec.purpose}-{utc_now():%Y%m%d-%H%M%S}-{os.getpid()}"
+                     f"-{next(_SESSION_COUNT)}")
         self.key_path = WORK_DIR / f"{self.name}.pem"
         self.known_hosts = WORK_DIR / f"{self.name}.known_hosts"
         self.key_name: str | None = None
@@ -242,7 +250,8 @@ class Session:
 
     def __enter__(self) -> "Session":
         self._previous_handlers = {sig: signal.signal(sig, _raise_exit)
-                                   for sig in (signal.SIGTERM, signal.SIGHUP)}
+                                   for sig in (signal.SIGTERM, signal.SIGHUP)} \
+            if _main_thread() else {}
         try:
             candidates = self.candidates() if self.spec.on_demand else self.claim_room()
             self.create_access()
@@ -259,13 +268,15 @@ class Session:
         return self
 
     def __exit__(self, *exc) -> None:
-        # A second Ctrl-C must not interrupt the cleanup.
-        previous_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        # A second Ctrl-C must not interrupt the cleanup (a driver thread's main thread
+        # holds its signals).
+        previous_int = signal.signal(signal.SIGINT, signal.SIG_IGN) if _main_thread() else None
         release_launch_lock(getattr(self, "_launch_lock", None))
         try:
             self.cleanup()
         finally:
-            signal.signal(signal.SIGINT, previous_int)
+            if previous_int is not None:
+                signal.signal(signal.SIGINT, previous_int)
             for sig, handler in getattr(self, "_previous_handlers", {}).items():
                 signal.signal(sig, handler)
 
@@ -551,7 +562,8 @@ class Session:
                                  + "; ".join(notes))
             say("WAITING for spot quota in every region: " + "; ".join(notes)
                 + f"; re-checking in {QUOTA_POLL_S} s")
-            time.sleep(QUOTA_POLL_S)
+            if (self.stop or threading.Event()).wait(QUOTA_POLL_S):
+                raise NoCapacity("stopped by the driver while waiting for spot quota")
 
     def launch(self, candidates: list[Candidate]) -> None:
         """Launch the first candidate type with capacity in any zone. A type without
@@ -860,6 +872,8 @@ class Session:
         shown, errors, last_news = 0, 0, time.monotonic()
         tail: list[str] = []
         while True:
+            if self.stop is not None and self.stop.is_set():
+                raise RemoteFailure("stopped by the driver", tail)
             if time.monotonic() > deadline:
                 raise RemoteFailure(f"no result in {timeout_minutes} min", tail)
             if time.monotonic() - last_news > stall_minutes * 60:
@@ -983,6 +997,31 @@ class RemoteFailure(RuntimeError):
 
     def __init__(self, reason: str, tail: list[str]):
         super().__init__(reason + "\n  remote log tail:\n" + "\n".join(f"    {t}" for t in tail))
+
+
+class SharedClients:
+    """boto3 clients shared by the sessions of one process: a client pair costs about 30 MB,
+    and botocore clients are safe to use from many threads once made (making them is not,
+    hence the lock)."""
+
+    def __init__(self) -> None:
+        import boto3
+
+        self._boto, self._lock, self._made = boto3.session.Session(), threading.Lock(), {}
+
+    def __call__(self, service: str, region: str):
+        with self._lock:
+            if (service, region) not in self._made:
+                self._made[service, region] = self._boto.client(service, region_name=region)
+            return self._made[service, region]
+
+
+_SESSION_COUNT = itertools.count()
+
+
+def _main_thread() -> bool:
+    """Signal handlers can be set only from the main thread."""
+    return threading.current_thread() is threading.main_thread()
 
 
 def _raise_exit(signum, _frame) -> None:

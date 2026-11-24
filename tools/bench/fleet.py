@@ -33,19 +33,24 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import traceback
 from pathlib import Path
+from typing import Callable
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
 from nceval import fairness  # noqa: E402
-from aws_session import Session, SessionSpec, say  # noqa: E402
+from aws_session import Session, SessionSpec, SharedClients, say  # noqa: E402
 
 #: The nceval modules the box side imports (standard library, numpy, xxhash).
 BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py")
@@ -68,9 +73,14 @@ def check_free_disk(path: Path) -> None:
     if free < MIN_FREE_BYTES:
         raise SystemExit(f"refused: {free >> 30} GiB free under {path}, below the "
                          f"{MIN_FREE_BYTES >> 30} GiB floor (NC_MIN_FREE_GIB)")
-#: Each box's driver process runs in its own memory-capped scope (PC rule: heavy local
-#: processes under systemd-run with MemoryMax), so many boxes never crowd one scope.
-SCOPE = ("systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=1500M")
+#: Boxes one driver process drives, one thread each (owner, 2026-11-24: one process per box
+#: held about 6 GB of the PC for 124 boxes; threads share one interpreter and its boto3).
+BOXES_PER_DRIVER = 20
+#: Each driver process runs in its own memory-capped scope (PC rule: local processes under
+#: systemd-run with MemoryMax).
+SCOPE = ("systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=600M")
+#: The last line of a box's log: done, or failed with its reason.
+BOX_DONE, BOX_FAILED = "box done", "box failed: "
 
 
 def sha256(path: Path) -> str:
@@ -153,7 +163,69 @@ def box_commands(series: str, shard: str, score_here: bool, workers: int,
     return steps
 
 
-def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
+class ThreadLogs(io.TextIOBase):
+    """The driver's stdout: each box thread's prints go to that box's own log, anything else
+    to the driver's."""
+
+    def __init__(self, fallback) -> None:
+        super().__init__()
+        self.fallback, self.local = fallback, threading.local()
+
+    def bind(self, log) -> None:
+        self.local.log = log
+
+    def write(self, text: str) -> int:
+        target = getattr(self.local, "log", None) or self.fallback
+        target.write(text)
+        target.flush()
+        return len(text)
+
+    def flush(self) -> None:
+        self.fallback.flush()
+
+
+def driver_groups(indices: list[int], per: int = BOXES_PER_DRIVER) -> list[list[int]]:
+    """The box indices of each driver process."""
+    return [indices[i:i + per] for i in range(0, len(indices), per)]
+
+
+def drive(logs: dict[int, Path], work: Callable[[int, threading.Event], None]) -> list[int]:
+    """Run `work(index, stop)` for every box as a thread of this process, each printing to its
+    own log, which ends with BOX_DONE or BOX_FAILED. SIGTERM or SIGHUP set `stop`, which fails
+    every session's waits so each terminates its box. Returns the failed indices."""
+    stop, failed = threading.Event(), []
+    router = ThreadLogs(sys.stdout)
+
+    def one(index: int) -> None:
+        with open(logs[index], "a") as log:
+            router.bind(log)
+            try:
+                work(index, stop)
+                print(BOX_DONE)
+            except BaseException as error:  # noqa: BLE001 - every failure is the box's result
+                traceback.print_exc(file=log)
+                print(BOX_FAILED + (str(error).strip().splitlines() or [type(error).__name__])[0])
+                failed.append(index)
+
+    previous = {sig: signal.signal(sig, lambda *_: stop.set())
+                for sig in (signal.SIGTERM, signal.SIGHUP)}
+    sys.stdout, original = router, sys.stdout
+    try:
+        threads = [threading.Thread(target=one, args=(index,)) for index in logs]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            while thread.is_alive():  # a timed join, so the main thread still takes signals
+                thread.join(1)
+    finally:
+        sys.stdout = original
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return sorted(failed)
+
+
+def run_box(run: Path, series: str, index: int, shard: list[dict], a,
+            stop: threading.Event | None = None, clients: SharedClients | None = None) -> None:
     # spot by default (BP-3.10: a reclaimed box's unfinished jobs are re-run by `missing`)
     spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
@@ -161,7 +233,7 @@ def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
                        tags={"Owner": "bench", "Series": series})
     out = run / "series" / series / f"box{index}"
     staged = box_stage(run, index, shard)
-    with Session(spec) as s:
+    with Session(spec, stop, clients) as s:
         s.upload(staged, "bench")
         shard_path = out / "shard.json"
         out.mkdir(parents=True, exist_ok=True)
@@ -177,7 +249,8 @@ def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
             s.download("bench/out", out)
 
 
-def score_box(run: Path, series: str, index: int, a) -> None:
+def score_box(run: Path, series: str, index: int, a, stop: threading.Event | None = None,
+              clients: SharedClients | None = None) -> None:
     """One spot scoring box: the stage (decoders, clips, scripts), this shard's encode records
     and their streams; score.py with many workers; the scores back."""
     base = run / "series" / series
@@ -200,7 +273,7 @@ def score_box(run: Path, series: str, index: int, a) -> None:
                        root_gb=a.root_gb, tags={"Owner": "bench", "Series": series})
     jobs = [j for j in json.loads((run / "jobs.json").read_text()) if j["input"] in mine]
     staged = box_stage(run, 1000 + index, jobs)
-    with Session(spec) as s:
+    with Session(spec, stop, clients) as s:
         s.upload(staged, "bench")
         s.upload(work / "out", "bench/out")
         prepare = box_commands(series, "-", False, 0)[0]
@@ -415,52 +488,78 @@ def box_stage(run: Path, index: int, shard: list[dict]) -> Path:
     return target
 
 
-def score(a) -> None:
-    """One `score-box` subprocess per spot scoring box, then the scores merged."""
+def common_args(a) -> list[str]:
+    """The options a driver process passes on to its boxes."""
+    return ["--series", a.series, "--type", a.type, "--region", a.region, "--boxes", str(a.boxes),
+            "--budget", str(a.budget), "--lifetime", str(a.lifetime), "--root-gb", str(a.root_gb),
+            "--score-workers", str(a.score_workers), "--tag", a.tag,
+            *(["--rescore", a.rescore] if a.rescore else []),
+            *(["--score-here"] if a.score_here else []),
+            *(["--discard-streams"] if a.discard_streams else []),
+            *(["--packed", str(a.packed)] if a.packed else []),
+            *(["--on-demand"] if a.on_demand else [])]
+
+
+def box_log(a, kind: str, index: int) -> Path:
+    name = f"box{index}.log" if kind == "box" else f"score{a.tag}{index}.log"
+    return a.run / "series" / a.series / name
+
+
+def launch_drivers(a, kind: str) -> list[int]:
+    """BOXES_PER_DRIVER boxes per driver process, each driver in its own capped scope; the
+    indices of the boxes that failed (from the last line of each box's log)."""
     check_free_disk(a.run)
+    (a.run / "series" / a.series).mkdir(parents=True, exist_ok=True)
     procs = []
+    for group in driver_groups(list(range(a.boxes))):
+        for index in group:
+            box_log(a, kind, index).write_text("")
+        log = a.run / "series" / a.series / f"driver-{kind}{a.tag}{group[0]}.log"
+        argv = [*SCOPE, sys.executable, __file__, "drive", str(a.run), "--kind", kind,
+                "--indices", ",".join(map(str, group)), *common_args(a)]
+        procs.append(subprocess.Popen(argv, stdout=open(log, "w"), stderr=subprocess.STDOUT))
+    for proc in procs:
+        proc.wait()
+    failed = []
     for index in range(a.boxes):
-        log = a.run / "series" / a.series / f"score{a.tag}{index}.log"
-        argv = [*SCOPE, sys.executable, __file__, "score-box", str(a.run), "--series", a.series,
-                "--tag", a.tag, *(["--rescore", a.rescore] if a.rescore else []),
-                "--index", str(index), "--type", a.type, "--region", a.region, "--boxes",
-                str(a.boxes), "--budget", str(a.budget), "--lifetime", str(a.lifetime),
-                "--root-gb", str(a.root_gb), "--score-workers", str(a.score_workers)]
-        procs.append((index, log, subprocess.Popen(argv, stdout=open(log, "w"),
-                                                   stderr=subprocess.STDOUT)))
-    failures = [(i, log) for i, log, p in procs if p.wait()]
+        lines = box_log(a, kind, index).read_text().strip().splitlines() or ["(no output)"]
+        if lines[-1] != BOX_DONE:
+            say(f"{kind} {index} failed: {lines[-1].removeprefix(BOX_FAILED)}")
+            failed.append(index)
+    return failed
+
+
+def drive_step(a) -> None:
+    """One driver process: its boxes as threads (`launch_drivers`)."""
+    indices = [int(i) for i in a.indices.split(",")]
+    logs = {index: box_log(a, a.kind, index) for index in indices}
+    all_shards = shards(a.run, a.series, a.boxes) if a.kind == "box" else []
+    clients = SharedClients()
+
+    def work(index: int, stop: threading.Event) -> None:
+        if a.kind == "box":
+            run_box(a.run, a.series, index, all_shards[index], a, stop, clients)
+        else:
+            score_box(a.run, a.series, index, a, stop, clients)
+
+    failed = drive(logs, work)
+    if failed:
+        raise SystemExit(f"boxes {failed} failed (their logs say why)")
+
+
+def score(a) -> None:
+    """Spot scoring boxes, BOXES_PER_DRIVER per driver process, then the scores merged."""
+    failures = launch_drivers(a, "score")
     merge_scores(a.run, a.series, a.tag, a.boxes)
-    for index, log in failures:
-        tail = log.read_text().strip().splitlines() or ["(no output)"]
-        say(f"scoring box {index} failed: {tail[-1]}")
     if failures:
         raise SystemExit(f"refused: {len(failures)} of {a.boxes} scoring boxes failed")
 
 
 def run(a) -> None:
-    """One `box` subprocess per box (a Session installs signal handlers, which only a main
-    thread may), each with its own log; then the merge."""
-    check_free_disk(a.run)
-    procs = []
-    for index in range(a.boxes):
-        log = a.run / "series" / a.series / f"box{index}.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        argv = [*SCOPE, sys.executable, __file__, "box", str(a.run), "--series", a.series, "--index",
-                str(index), "--type", a.type, "--region", a.region, "--boxes", str(a.boxes),
-                "--budget", str(a.budget), "--lifetime", str(a.lifetime), "--root-gb",
-                str(a.root_gb), "--score-workers", str(a.score_workers),
-                *(["--score-here"] if a.score_here else []),
-                *(["--discard-streams"] if a.discard_streams else []),
-                *(["--packed", str(a.packed)] if a.packed else []),
-                *(["--on-demand"] if a.on_demand else [])]
-        procs.append((index, log, subprocess.Popen(argv, stdout=open(log, "w"),
-                                                   stderr=subprocess.STDOUT)))
-    failures = [(i, log) for i, log, p in procs if p.wait()]
+    """Timing (or packed) boxes, BOXES_PER_DRIVER per driver process, then the merge."""
+    failures = launch_drivers(a, "box")
     merge(a.run, a.series)
     jobs = sum(len(s) for s in shards(a.run, a.series, a.boxes))
-    for index, log in failures:
-        tail = log.read_text().strip().splitlines() or ["(no output)"]
-        say(f"box {index} failed: {tail[-1]}")
     if failures:
         raise SystemExit(f"refused: {len(failures)} of {a.boxes} boxes failed (logs beside)")
     say(f"{a.series}: {jobs} jobs on {a.boxes} boxes; records in {a.run / 'series' / a.series}")
@@ -486,7 +585,7 @@ def main() -> None:
     dd = sub.add_parser("dedupe-stage")
     dd.add_argument("run", type=Path)
     dd.add_argument("--clips", type=Path, required=True)
-    for name in ("run", "box", "score", "score-box"):
+    for name in ("run", "score", "drive"):
         add_run_args(sub.add_parser(name))
     a = ap.parse_args()
     if a.step == "stage":
@@ -500,19 +599,18 @@ def main() -> None:
     elif a.step == "prune":
         files, size = prune(a.run, a.series)
         say(f"pruned {files} scored Fixed QP streams, {size / 1e9:.1f} GB (BP-3.5)")
-    elif a.step == "box":
-        run_box(a.run, a.series, a.index, shards(a.run, a.series, a.boxes)[a.index], a)
+    elif a.step == "drive":
+        drive_step(a)
     elif a.step == "score":
         score(a)
-    elif a.step == "score-box":
-        score_box(a.run, a.series, a.index, a)
     else:
         run(a)
 
 
 def add_run_args(rn) -> None:
     rn.add_argument("run", type=Path)
-    rn.add_argument("--index", type=int, default=0, help="(box) which shard")
+    rn.add_argument("--indices", help="(drive) the boxes of this driver, comma-separated")
+    rn.add_argument("--kind", choices=("box", "score"), help="(drive) timing or scoring boxes")
     rn.add_argument("--on-demand", action="store_true",
                     help="(run) timing boxes on demand; the default is spot (BP-3.10: reclaims "
                          "are filled by `missing`)")

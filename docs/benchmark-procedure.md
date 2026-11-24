@@ -378,7 +378,7 @@ also code one point past each end:
 | prune | `fleet.py prune RUN --series S` | section 12 |
 | report | `report.py RUN... [--timing RUN... --timing-series S] [--no-envelope]` | checks and tables of sections 8-10, the front, both clip-set views. A re-timing applies only to one quality series, from runs that hold exactly the named timing series, with V11 identity for every point |
 
-`aws_session.py` launches every box (tags, ledger, lifetime and budget caps). When a poll fails
+`aws_session.py` launches every box (tags, ledger, lifetime and budget caps). `fleet.py` drives up to 20 boxes from one local process, one thread each, with shared AWS clients and each box's output in its own log; every driver runs in a memory-capped scope (about 70 MB per 20 boxes, measured). When a poll fails
 it adds the PC's current public address to the box's SSH rule.
 
 ## 14. History set
