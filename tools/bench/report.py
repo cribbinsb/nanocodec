@@ -633,6 +633,33 @@ def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -
                             "`fleet.py missing` lists them")
 
 
+def encoder_failures(runs: list[Path]) -> dict[str, dict]:
+    """V26: points whose stream fails a standard decoder (a V9 score refusal) and is
+    deterministic (coded more than once, every time to the same SHA-256) are failures of that
+    encoder: listed at the top of the report and counted against it (the point is absent, so
+    its clip loses the family's curve where the 4-point minimum is missed). Never dropped
+    silently, and never waived for one encoder without the same record for another (owner,
+    2026-11-24, the first case: ours, av1@slow, ControlledBurn qp160)."""
+    refusals: dict[str, str] = {}
+    hashes: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for run in runs:
+        for series_dir in (run / "series").iterdir():
+            for r in read_jsonl(series_dir / "scores.jsonl"):
+                if str(r.get("refused", "")).startswith("V9"):
+                    refusals[r["id"]] = r["refused"]
+            for r in read_jsonl(series_dir / "encodes.jsonl"):
+                if is_job(r) and r["id"] in refusals:
+                    hashes[r["id"]].append((r["stream_sha256"], r.get("bytes", 0)))
+    out = {}
+    for job_id, why in refusals.items():
+        coded = hashes.get(job_id, [])
+        if len(coded) >= 2 and len({h for h, _ in coded}) == 1:
+            out[job_id] = {"family": job_id.split("|")[0], "refusal": why,
+                           "stream_sha256": coded[0][0], "bytes": coded[0][1],
+                           "codings": len(coded)}
+    return out
+
+
 def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str | None = None,
            mode: str | None = None, checks_only: bool = False) -> dict:
     """The report over one or more runs of the same dataset and mode (a later run may add
@@ -671,11 +698,13 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
         merged = {timing_series: points}
     else:
         quality_series = None
+    failures = encoder_failures(list(runs))
     for series, points in merged.items():
-        missing = sorted(planned - set(points))
+        missing = sorted(planned - set(points) - set(failures))
         if missing:
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
-    out = {"provenance": block, "manifests": manifests, "series": {},
+    out = {"provenance": block, "encoder_failures": failures, "manifests": manifests,
+           "series": {},
            "speed_provisional": bool(V6_FAILURES),
            "envelope": ENVELOPE, "envelope_dropped": DROPPED,
            "v6_failures": V6_FAILURES, "refused_boxes": REFUSED_BOXES,
@@ -755,6 +784,10 @@ def main() -> int:
         return 1
     (a.out or a.runs[0] / "report.json").write_text(json.dumps(result, indent=1) + "\n")
     print("\n".join(provenance.text(result["provenance"])))
+    for job_id, f in result["encoder_failures"].items():
+        print(f"ENCODER FAILURE (V26, counted against {f['family']}): {job_id}: {f['refusal']}; "
+              f"the same stream every time ({f['codings']} codings, sha256 "
+              f"{f['stream_sha256'][:16]}, {f['bytes']} bytes)")
     if result["speed_provisional"]:
         print(f"SPEED PROVISIONAL: V6 failed ({len(result['v6_failures'])} canary checks); "
               "BD is unaffected")

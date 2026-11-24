@@ -243,3 +243,25 @@ def test_compliance_gives_both_buckets_the_worse_of_two_and_the_first_key():
     assert set(c["by_fps"]) == {"<=20 fps", ">20 fps"} and set(c["by_class"]) == {"cctv", "crowd"}
     key_s = 8 * 40_000 / (8 * (40_000 + 29 * 3_000) * 30 / 30)
     assert c["by_class"]["crowd"]["first_key_seconds"]["worst"] == pytest.approx(key_s)
+
+
+def test_a_deterministic_decoder_failure_is_counted_against_its_encoder(tmp_path):
+    """V26: a point whose stream fails the standard decoder and was coded twice to the same
+    bytes is listed at the top as that encoder's failure, not a missing point; a stream that
+    differs between codings is not deterministic and stays a V13 refusal."""
+    run = make_run(tmp_path / "a", {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
+    series = run / "series" / "c8a"
+    scores = [json.loads(l) for l in (series / "scores.jsonl").read_text().splitlines()]
+    bad = next(s for s in scores if s["family"] == "ours")
+    bad_id = bad["id"]
+    scores = [s for s in scores if s["id"] != bad_id] + [{"id": bad_id, "refused": "V9: decoded 81 frames of 130"}]
+    (series / "scores.jsonl").write_text("\n".join(map(json.dumps, scores)))
+    encs = (series / "encodes.jsonl").read_text().splitlines()
+    first = next(json.loads(l) for l in encs if json.loads(l).get("id") == bad_id)
+    (series / "encodes.jsonl").write_text("\n".join(encs + [json.dumps(first)]))
+    result = report.report(run)
+    assert result["encoder_failures"][bad_id]["family"] == "ours"
+    assert result["encoder_failures"][bad_id]["codings"] == 2
+    (series / "encodes.jsonl").write_text("\n".join(encs + [json.dumps({**first, "stream_sha256": "x"})]))
+    with pytest.raises(report.ReportRefusal, match="V13"):
+        report.report(run)
