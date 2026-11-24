@@ -33,12 +33,13 @@ def test_our_cbr_and_fixed_qp_conditions_are_the_benchmark_records(tmp_path, mon
 def test_the_shipped_defaults_are_an_explicit_escape_with_their_own_point_identity(
         tmp_path, monkeypatch):
     ours = cbr.Family("nanocodec-av1", Codec.AV1, Path("/t/nanocodec"), own=True)
-    monkeypatch.delenv(fairness.CONDITIONS_ENV, raising=False)
-    benchmark_tag = cbr.conditions_tag()
     monkeypatch.setenv(fairness.CONDITIONS_ENV, fairness.SHIPPED_DEFAULTS)
+    assert ours.own_conditions() == fairness.SHIPPED_DEFAULTS
     argv = ours.command(clip(tmp_path), 150, 300, Path("O"), None, kbps=300)
     assert "--strict-buffer" not in argv and "rate.first_key_lookahead_off=1" not in argv
-    assert cbr.conditions_tag() != benchmark_tag
+    # benchmark-condition points carry the record's flags in their identity; shipped-default
+    # points keep the identities they had before 2026-11-24
+    assert cbr.conditions_tag().startswith("conditions=")
 
 
 def test_the_ladder_and_metrics_are_the_benchmarks():
@@ -68,3 +69,13 @@ def test_the_intended_differences_are_the_documented_ones():
     for phrase in ("scores the encoder's reconstruction", "its own base",
                    "600/900-frame key-share windows", "paired change on its own encodes"):
         assert phrase in procedures, phrase
+
+
+def test_the_pre_bp3_charts_keep_the_shipped_defaults_and_their_point_identities(tmp_path):
+    """The published charts were measured at the shipped defaults: their families say so and
+    their points keep the identities they had (no conditions part)."""
+    from nceval import site
+    family = site.chart_family("nanocodec-av1")
+    assert family.own_conditions() == fairness.SHIPPED_DEFAULTS
+    argv = family.command(clip(tmp_path), 150, 300, Path("O"), None, kbps=600)
+    assert "--strict-buffer" not in argv

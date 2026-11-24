@@ -265,6 +265,13 @@ class Family:
     #: Anchors: False drops the program's information SEI from the stream
     #: (nceval.infosei: one-frame key studies, where it is a large share).
     info_sei: bool = True
+    #: Ours: the conditions it is coded under, fairness.BENCHMARK or SHIPPED_DEFAULTS
+    #: ("" = fairness.conditions(), the dev default). The pre-BP-3 charts were measured
+    #: at the shipped defaults and keep them.
+    conditions: str = ""
+
+    def own_conditions(self) -> str:
+        return self.conditions or fairness.conditions()
 
     @property
     def hardware(self) -> bool:
@@ -281,7 +288,7 @@ class Family:
         num, den = fps_fraction(clip.fps)
         common = {"w": str(clip.width), "h": str(clip.height), "n": str(frames)}
         if self.own:
-            mode = own_mode(kbps, qp)
+            mode = own_mode(kbps, qp, self.own_conditions())
             cmd = [str(self.tool), "encode", "--codec", self.codec.value, "--input",
                    str(clip.yuv), "--width", common["w"], "--height", common["h"],
                    "--fps", f"{num}/{den}", "--frames", common["n"], "--intra-period",
@@ -569,7 +576,7 @@ class Bench:
                 parts.append("x265-tune")
         if not family.info_sei:
             parts.append("no-info-sei")
-        if family.own:
+        if family.own and family.own_conditions() == fairness.BENCHMARK:
             parts.append(conditions_tag())  # 2026-11-24: dev codes ours as the benchmark does
         if label.startswith(CBR_LABEL) and rt_cyclic_aq(family.kind, family.profile):
             parts.append("rt-aq3")  # never the CBR points coded with AQ off
@@ -1095,11 +1102,10 @@ def summarize(point: Point, kbps: float, sizes: list[int], psnr_yuv: float,
     return result
 
 
-def own_mode(kbps: int | None, qp: int | None) -> list[str]:
+def own_mode(kbps: int | None, qp: int | None, conditions: str) -> list[str]:
     """Our encoder's rate (or quantizer) and conditions: the benchmark record's
-    (fairness.own_conditions), or with NC_CONDITIONS=default the shipped defaults at the
-    shared buffer."""
-    if fairness.conditions() == fairness.SHIPPED_DEFAULTS:
+    (fairness.own_conditions), or the shipped defaults at the shared buffer."""
+    if conditions == fairness.SHIPPED_DEFAULTS:
         return ["--bitrate", str(kbps), "--buffer-ms", str(BUFFER_MS)] if kbps else \
             ["--qp", str(qp)]
     mode = "cbr" if kbps else "qp"
@@ -1108,10 +1114,9 @@ def own_mode(kbps: int | None, qp: int | None) -> list[str]:
 
 
 def conditions_tag() -> str:
-    """Our points' conditions in their identity: the record's flags (so a change to them,
-    or the shipped defaults, never reuses another condition's points)."""
-    if fairness.conditions() == fairness.SHIPPED_DEFAULTS:
-        return "conditions=default"
+    """Our benchmark-condition points' identity part: the record's flags, so a change to
+    them never reuses another condition's points. Shipped-default points add none: they keep
+    the identities they were measured under before 2026-11-24."""
     flags = fairness.own_conditions("cbr") + ["|"] + fairness.own_conditions("qp")
     return "conditions=" + hashlib.sha256(json.dumps(flags).encode()).hexdigest()[:12]
 

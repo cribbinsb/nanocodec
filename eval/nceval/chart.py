@@ -70,7 +70,7 @@ import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import buildinfo, jreal, plotted
+from . import buildinfo, fairness, jreal, plotted
 from . import buffer_note
 from .budget import MAX_MINUTES, estimate_minutes
 from .cbr import (METRIC_TUNES, PROFILE_SEPARATOR, Family, anchor_families, clip_targets,
@@ -326,8 +326,11 @@ def chart_families(binary: Path, presets: Path, names: list[str] | None = None,
     # a family on its recorded build (`presets_for`, a chart's record) is the one its points
     # were measured as: its name in that build's own preset files (a rung renamed since,
     # e.g. 0.5.0's `slow`, is today's `slower`; nanocodec.recorded_values)
-    ours = {name: own_family(name, binaries.get(name, binary), presets_for.get(name, presets),
-                             recorded=name in presets_for)
+    # the pre-BP-3 charts coded ours at its shipped defaults (site.CHART_CONDITIONS)
+    ours = {name: replace(own_family(name, binaries.get(name, binary),
+                                     presets_for.get(name, presets),
+                                     recorded=name in presets_for),
+                          conditions=fairness.SHIPPED_DEFAULTS)
             for name, _ in OURS if name in wanted}
     unknown = [n for n in wanted if n not in anchors and n not in ours]
     if unknown:

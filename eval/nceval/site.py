@@ -39,7 +39,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import buffer_note
+from . import buffer_note, fairness
 from .cbr import ANCHOR_PRESET_PREFIXES, ANCHOR_TOOLS, BUFFER_MS, Family, preset_anchor
 from .chart import LENS_REFERENCES, LOW_LADDER_KBPS, OURS, RATE_REGIMES, UPPER_LADDER_KBPS
 from .clips import Clip
@@ -59,6 +59,8 @@ README = REPO / "README.md"
 #: measured on. The dev screens moved to BP-3.10's ladder (nceval.rate_ladder) on 2026-11-24;
 #: these pages describe the charts as measured.
 CHART_LADDER_KBPS = (150, 300, 600, 1200)
+#: The conditions the published pre-BP-3 charts coded ours under: the shipped defaults.
+CHART_CONDITIONS = fairness.SHIPPED_DEFAULTS
 DOCS_EXAMPLES = REPO / "web" / "docs" / "examples"
 #: The sources the usage pages show: crates/nc-capi/examples/roundtrip.c is built
 #: and run by tools/ci/capi_check.sh, the Rust example by the workspace tests.
@@ -369,7 +371,7 @@ def chart_family(family: str) -> Family:
     if base.startswith(OWN_PREFIX):
         codec, _, preset = base.removeprefix(OWN_PREFIX).partition("@")
         return Family(base, Codec(codec), Path(OWN_TOOL), preset_cli_args(codec, preset),
-                      own=True)
+                      own=True, conditions=CHART_CONDITIONS)
     if base == OPENH264_FAMILY:
         return Family(family, Codec.H264, Path(OPENH264_TOOL), kind="openh264",
                       profile=family.partition(TUNE_SEPARATOR)[2])
