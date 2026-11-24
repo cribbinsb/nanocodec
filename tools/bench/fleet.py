@@ -605,8 +605,12 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
     base = run / "series" / series
     encodes = [r for r in map(json.loads, (base / "encodes.jsonl").read_text().splitlines())
                if "stream" in r and "canary" not in r and "reference" not in r]
-    done = scored(base)
-    encodes = [r for r in encodes if needs_score(r, done, a.rescore)]
+    if a.ids:  # exactly these streams, scored or not (an Arm parity check)
+        wanted = set(json.loads(a.ids.read_text()))
+        encodes = [r for r in encodes if r["id"] in wanted]
+    else:
+        done = scored(base)
+        encodes = [r for r in encodes if needs_score(r, done, a.rescore)]
     clips = sorted({r["id"].split("|")[1] for r in encodes})
     mine = set(clips[index::a.boxes])  # whole clips per box: only its clips are uploaded
     shard = [r for r in encodes if r["id"].split("|")[1] in mine]
@@ -620,7 +624,8 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
     spec = SessionSpec(region=a.region, instance_type=a.types[0], fallback_types=a.types[1:],
                        purpose=PURPOSE, lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=False, root_gb=a.root_gb, purpose_vcpu_cap=a.vcpu_cap,
-                       launch_wait_minutes=a.lifetime, tags={"Owner": "bench", "Series": series})
+                       launch_wait_minutes=a.lifetime, arch=image_arch(a.types[0]),
+                       tags={"Owner": "bench", "Series": series})
     staged = box_stage(run, f"score{index}", mine)
     # scoring runs the current score.py, not the run's frozen copy: it does not change a
     # score (the same decoders, metrics and checks), only how a box does the work (BP-3.11:
@@ -628,6 +633,11 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
     current = staged / "score.py"
     current.unlink()
     current.symlink_to(REPO / "tools" / "bench" / "score.py")
+    # an Arm scoring box gets the same decoders and libvmaf built for aarch64 (their scores
+    # are identical to x86, frame by frame: docs/aws-cost-guide.md; each pass re-checks it)
+    tools = staged / "bin"
+    tools.unlink()
+    tools.symlink_to(a.score_bin.resolve() if a.score_bin else (run / "stage" / "bin").resolve())
     with Session(spec, stop, clients) as s:
         s.upload(staged, "bench")
         s.upload(work / "out", "bench/out")
@@ -877,11 +887,13 @@ def score(a) -> None:
     check_free_disk(a.run)
     base = a.run / "series" / a.series
     with open(base / "score-passes.jsonl", "a") as f:
-        f.write(json.dumps({"tag": a.tag, "commit": commit(), "types": a.types}) + "\n")
+        f.write(json.dumps({"tag": a.tag, "commit": commit(), "types": a.types,
+                            "score_bin": str(a.score_bin or "stage/bin")}) + "\n")
     logs = {i: base / f"score{a.tag}{i}.log" for i in range(a.boxes)}
     clients = SharedClients()
     failed = drive(logs, lambda index, stop: score_box(a.run, a.series, index, a, stop, clients))
-    merge_scores(a.run, a.series, a.tag, a.boxes)
+    if not a.no_merge:
+        merge_scores(a.run, a.series, a.tag, a.boxes)
     if failed:
         raise SystemExit(f"refused: {len(failed)} of {a.boxes} scoring boxes failed "
                          "(their unscored streams are picked up by the next `score`)")
@@ -969,6 +981,12 @@ def add_run_args(rn) -> None:
     rn.add_argument("--fleet-budget", type=float,
                     help="(run) USD for all boxes, replacements included (default 1.5 x boxes x "
                          "budget)")
+    rn.add_argument("--score-bin", type=Path,
+                    help="(score) the decoders and libvmaf for the scoring boxes' architecture "
+                         "(default: the run's stage/bin)")
+    rn.add_argument("--ids", type=Path, help="(score) score exactly these stream ids (JSON list)")
+    rn.add_argument("--no-merge", action="store_true",
+                    help="(score) keep this pass's scores in its own dirs (a parity check)")
     rn.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP,
                     help="the benchmark's share of the region's spot quota, all fleets together "
                          f"(default {BENCH_VCPU_CAP})")

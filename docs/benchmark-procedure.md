@@ -261,7 +261,10 @@ also code one point past each end:
   Scored on cloud CPU boxes only (c7i or c6i .24xlarge spot, the cheaper per vCPU, as
   `docs/aws-cost-guide.md` sets). The PC's GPU is not used for results. Each worker's decodes
   live in memory (the box's tmpfs), and the workers are capped by the memory they need; each
-  pass runs the current `score.py` and records its commit.
+  pass runs the current `score.py` and records its commit. Scoring may run on Graviton (c8g.8xlarge) with the
+  same decoders and libvmaf built for aarch64 (`fleet.py score --score-bin`): their scores
+  equal x86's frame by frame (docs/aws-cost-guide.md), and the first Arm pass re-scored 24
+  x86-scored streams across all six codecs with identical results (`arm-parity.json`).
 - **Bits:**
   - After the timed span, every stream loses its SEI and metadata units (`nceval.streamstrip`:
     H.264 6, HEVC 39/40, VVC 23/24, AV1 OBU 5, AV2 OBU 8/9). The stripped stream must decode
