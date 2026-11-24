@@ -244,13 +244,21 @@ def chart_binaries(plan: dict) -> dict[str, Path]:
 
 def prune_clip_cache() -> int:
     """The archives, least recently used first, until the cache is within its cap
-    (retention.toml); returns bytes freed. A partial another session writes is not an
-    archive and is left alone."""
+    (retention.toml), after the partials of sessions that died writing them; returns
+    bytes freed. A live session's partial is left alone."""
     from nceval import retention
     cap = retention.cap_bytes(CLIP_CACHE, DATA)
     if cap is None or not CLIP_CACHE.is_dir():
         return 0
-    return retention.prune_to_cap(sorted(CLIP_CACHE.glob("*.yuv.zst")), cap, "aws_timing")[0]
+    freed = 0
+    for partial in sorted(CLIP_CACHE.glob("*.partial-*")):  # a session that died writing it
+        pid = partial.name.rsplit("-", 1)[-1]
+        if pid.isdigit() and not Path(f"/proc/{pid}").exists() and \
+                retention.guard(partial, "aws_timing") is None:
+            freed += partial.lstat().st_size
+            partial.unlink()
+    return freed + retention.prune_to_cap(sorted(CLIP_CACHE.glob("*.yuv.zst")), cap,
+                                          "aws_timing")[0]
 
 
 def clip_archive(clip, frames: int) -> Path:
