@@ -356,6 +356,13 @@ def median_job_s(box_dir: Path) -> float:
     return sorted(walls)[len(walls) // 2] if walls else 1.0
 
 
+def image_arch(instance_type: str) -> str:
+    """The AMI architecture of an instance type: Graviton families carry a "g" after their
+    generation (c8g, c7gn), others are x86."""
+    family = instance_type.split(".")[0]
+    return "arm64" if family[2:].startswith("g") else "amd64"
+
+
 def serve_box(fleet: Fleet, name: str, zone: str) -> str:
     """One box from launch to end, fed from the queue: "done", "interrupted" (a spot notice:
     it stopped and referenced), or raises (BoxLost, a refusal). Its records are downloaded
@@ -364,7 +371,7 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
     spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
-                       preferred_zone=zone, launch_wait_minutes=10,
+                       preferred_zone=zone, launch_wait_minutes=10, arch=image_arch(a.type),
                        tags={"Owner": "bench", "Series": a.series})
     local = fleet.base / name
     keep = not a.discard_streams

@@ -87,3 +87,9 @@ def test_a_signal_stops_every_box(tmp_path):
     assert time.monotonic() - started < 5
     assert all(log.read_text().strip().splitlines()[-1] ==
                fleet.BOX_FAILED + "stopped by the driver" for log in logs.values())
+
+
+def test_graviton_types_take_the_arm_image():
+    assert fleet.image_arch("c8g.2xlarge") == "arm64"
+    assert fleet.image_arch("c7gn.xlarge") == "arm64"
+    assert fleet.image_arch("c8i.2xlarge") == fleet.image_arch("c7a.24xlarge") == "amd64"
