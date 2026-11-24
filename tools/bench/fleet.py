@@ -9,7 +9,8 @@
 The driver of section 13 (docs/benchmark-procedure.md). `stage` freezes a run directory:
 
   - `jobs.json` (from `plan.py`), `manifest.json` (every binary's SHA-256, the record's phase,
-    the procedure commit), `canaries.json` (the first N jobs of a fixed seeded draw);
+    the procedure commit), and the canary count (each box draws that many of its own jobs,
+    seeded by its index, as its canaries);
   - `stage/`: `bin/`, `cfg/`, the clips as `<name>.yuv.zst` (each holds exactly the jobs'
     frames: box.py refuses any other size), `box.py`, `score.py` and the `nceval` modules
     they import.
@@ -18,7 +19,8 @@ The driver of section 13 (docs/benchmark-procedure.md). `stage` freezes a run di
 boxes (many workers each; scoring is not timed) and merges their records into the series'
 `scores.jsonl`; each score record keeps its encode's series and stream hash (V23).
 
-`run` shards the jobs over K on-demand timing boxes of one series (a seeded random shard and
+`run` shards the jobs over K timing boxes of one series (c8i.2xlarge spot by default;
+`--on-demand` for on demand) (a seeded random shard and
 order per box), and on each: puts the clips on tmpfs, runs `box.py` on vCPU 1 (as root, for
 the cpuset cgroup), then, with `--score-here`, `score.py` on the same box after the timing
 has ended; otherwise the streams come back for a separate scoring session. Records land in
@@ -152,7 +154,7 @@ def box_commands(series: str, shard: str, score_here: bool, workers: int,
 
 
 def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
-    # timing boxes on demand (a reclaim would waste the timing); an untimed packed run on spot
+    # spot by default (BP-3.10: a reclaimed box's unfinished jobs are re-run by `missing`)
     spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
@@ -473,7 +475,7 @@ def main() -> None:
     st.add_argument("--bin", type=Path, required=True)
     st.add_argument("--cfg", type=Path, required=True)
     st.add_argument("--clips", type=Path, required=True, help="<name>.yuv.zst per clip")
-    st.add_argument("--canaries", type=int, default=6)
+    st.add_argument("--canaries", type=int, default=3, help="canary jobs per box (V6)")
     pr = sub.add_parser("prune")
     pr.add_argument("run", type=Path)
     pr.add_argument("--series", required=True)

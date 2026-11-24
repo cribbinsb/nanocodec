@@ -363,7 +363,8 @@ also code one point past each end:
 - Staged clips are links to their kept sources (`fleet.py stage`).
 - Runs live under `~/nanocodec-data/bench/<run>/` (`tools/dev/retention.toml` "bench").
 - **Disk floor:** `fleet.py run` and `score` refuse to start when the PC has less than the
-  project's 200 GiB free (`NC_MIN_FREE_GIB`, as `eval/nceval/diskguard.py`).
+  project's 200 GiB free (`NC_MIN_FREE_GIB`, as `eval/nceval/diskguard.py`). A 60 GiB
+  exception for this round (sealed-log entry 12) was withdrawn unused (entry 13).
 
 ## 13. Scripts
 
@@ -432,7 +433,8 @@ it adds the PC's current public address to the box's SSH rule.
   - the "ours" set was audited once;
   - it has no pan or moving-camera class;
   - pan, lowlight and drone are thin.
-- **Common set:** 41 of 93 view clips on "ours" CBR. libaom and libvpx lose clips where they
+- **Common set:** 41 of the 94 view clips on "ours" CBR (with the envelope, the default; 93
+  without). libaom and libvpx lose clips where they
   overshoot at the low rungs, and the 4-point minimum binds. That set favours us against the
   zero line. Both figures are published.
 - **Sources:**

@@ -1844,7 +1844,7 @@ builds and one sweep tuned `rate.key_cap_buffer` on it).
 
 - Only a release or a published chart measures it. Its command line sets
   `NC_RELEASE_MEASURE=1` by hand, e.g.
-  `NC_RELEASE_MEASURE=1 python3 tools/dev/chart_refresh.py --clipset ~/nanocodec-data/clips/heldout_2026-11-23.json ...`.
+  `NC_RELEASE_MEASURE=1 python3 tools/bench/plan.py --clips eval/clipset/heldout_2026-11-23b.manifest.json --sealed ...`.
   No tool, script or brief sets it for anything else.
 - Without it, `nceval.clips.load_clipset` refuses the set (`SealedSetError`), whatever
   the file is called; its families never enter the screening pool or the learned-search
