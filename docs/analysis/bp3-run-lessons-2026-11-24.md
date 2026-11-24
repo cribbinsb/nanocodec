@@ -121,14 +121,14 @@ Each item is code or a procedure rule; the last column says where it stands.
 | 3 | Score while encoding: a timed box streams finished jobs to scoring boxes, so no stream round-trips through the PC | task T19 | to do. Saves the PC disk and ~1 h of wall time |
 | 4 | Scoring on Graviton from the start (c8g.8xlarge in 1b/1c, Arm tools, per-pass parity check of 24 streams) | `fleet.py --score-bin` | done |
 | 5 | 1080p memory-aware scoring workers | `score.worker_cap` | done |
-| 6 | Avoid eu-north-1a | `fleet.AVOID_ZONES` | done |
+| 6 | Avoid eu-north-1a for timing (c8i: 4.6 reclaims per box-hour there, and dearer); not for scoring, where 1a is cheapest even with its reclaims ($0.164/h, 1.55 reclaims per box-hour, against $0.238-0.249/h in 1b/1c) | `fleet.AVOID_ZONES` | done |
 | 7 | No re-timing where V11 already holds: time the run that codes the streams, on the timing machine, and score those streams (the plan's re-time stage cost 3 h of wall time today because the quality came from another series) | procedure | the next run codes on c8i directly |
 | 8 | Right-size the fleets: total ≤ 1000 vCPU, sized so each stage ends together (~2 h) | `--vcpu-cap` | the cap is done; sizing is a plan step |
 | 9 | Fewer reference points? References are 4-6 % of time. Every 20 jobs gives windows of ~1-4 minutes, and V6 caught real 5-12 % episodes lasting minutes. Keep every 20. | — | keep |
 | 10 | Canaries per box cost 9 % on small fill-in boxes: run them only on boxes expected to code ≥ 100 jobs | task T20 | to do |
 | 11 | A `recover` step for orphans after a PC crash | task T21 | to do (scratch tool) |
 
-**Estimate for the next full run** (all three datasets, CBR and Fixed QP, about 157,000 jobs plus
+**Estimate for the next full run** (superseded on wall time by "Why it was slow" below) (all three datasets, CBR and Fixed QP, about 157,000 jobs plus
 the anchor extras; unit costs above plus 15 % for reclaims and setup):
 - Encode and time on c8i: about $15.
 - Score on Arm: about $13.
@@ -151,3 +151,35 @@ Only our encoders re-run; the competitors' points are reused.
 - **Caveats:**
   - A new build changes the PGO training, so it needs a release PGO build first.
   - The reused competitor points must come from the same procedure version and machine series.
+
+## 6. Why it was slow, and the fixes
+
+Dollars came out roughly on plan; wall time was 2.5-10× over plan at every stage. There are
+five causes.
+
+| # | Cause | Today's cost in time | Fix | State |
+|---|---|---|---|---|
+| 1 | Every stage first ran at full scale. The scoring disk stall, V7 on short encodes, V6 per box, the starved queue, the long-encode stall rule and the missing score-box replacement each first showed up on hundreds of boxes. | most of the 2.5-10× | `fleet.py rehearse RUN...`: the whole pipeline (stage, encode and time on 2 boxes with one forced reclaim, validity as records arrive, Arm scoring, the report) on whole clips of each run: the largest clip (1080p, the slowest encodes) and the smallest (the shortest encodes). BP rule: no full run unless the rehearsal passed on the same tools commit. | code landed and unit-tested; the first live rehearsal waits for spend approval (a few cents) |
+| 2 | Validity was judged only at report time, so each refusal cost another 30-40 min fill-in pass (2-3 passes per report) | ~2 h per report | the driver settles a job only by the report's full rule (bracketed, outside refused V6 windows, not V7-slow, canaries in line); refused jobs go back to the queue while the fleet is up, and V13 is met when the fleet ends | landed (05557b4ee) |
+| 3 | Stages ran one after another: encode, then re-time, then fill-ins, then scoring, then history | ~3 h | the next run codes on c8i directly (no re-time stage). History starts with the main fleets, under the vCPU cap. Score while encoding (T19) | the plan rule is in the procedure; T19 is not implemented yet |
+| 4 | No measured progress: every ETA today was a hand estimate, and wrong | decisions taken late | `fleet.py status RUN... --plan-start X`: per run and stage, done/total (valid), the rate over the last 10 min from the records' end times, the ETA at that rate, the boxes up, unbooked cost, spend against the plan and the projected total | landed; rates start with records written from now on (records now carry end times) |
+| 5 | Mid-run holds for approval: two spend holds, the disk floor, quota | ~1.5 h | `fleet.py preflight RUN...`: disk, quota and the benchmark cap, the PC's address, spot prices and reclaim rates by zone, the unit-cost estimate and an envelope (+25 %, this run's overrun after fixes) to approve once before launch | landed (T18) |
+
+Also found while finishing: the long-encode stall rule. A box was given up when its records
+stopped for 10 minutes, but a 1080p encode can take longer, so boxes were replaced mid-encode
+and their jobs redone; the AOM-CTC Fixed QP c8g arm cycled 24 boxes. Now a box is given up only
+when its log, which gets a heartbeat every minute, is silent (landed eba7ab871).
+
+**Expected wall time of the next full run, with these in place.** The vCPU cap bounds it, not
+the stage order. Measured rates:
+- Encode-and-time needs about 63 encode-hours, plus 4-6 % references and 77 % box use: about
+  82 c8i box-hours, or 650 vCPU-hours.
+- Scoring 157,000 streams on c8g.8xlarge (76 streams per vCPU-hour at 720p, 35 at 1080p): about
+  2,550 vCPU-hours.
+
+Under the 1000-vCPU cap that is at least 3.2 h. Adding ramp-up, reclaims (about 6 min per
+replaced box) and the reports: **3.5-4.5 h**, and about **$32-40**. Scoring is 80 % of the
+vCPU-hours, so the next lever is the scoring work itself, for example cross-decoding our
+streams in one decoder rather than all. Raising the cap to the full 1200 vCPU when no dev
+screens run cuts the time by about 15 %. The 2.5 h in section 4 assumed no cap and is
+superseded.

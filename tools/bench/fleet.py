@@ -30,17 +30,20 @@ not timed), copies each box's scores to the PC every POLL_S, and merges them int
 from __future__ import annotations
 
 import argparse
+import datetime
 import fnmatch
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import traceback
+from collections import defaultdict
 from pathlib import Path
 from typing import Callable
 
@@ -81,9 +84,12 @@ VMAF_MODEL_NAME = "vmaf_v1.0.16_3d0h.json"
 #: The vCPU all benchmark boxes together may hold in the region (coordinator, 2026-11-24: of the
 #: 1200 spot quota, the rest is for the dev screens); a launch waits for room under it.
 BENCH_VCPU_CAP = 1000
-#: Zones the fleets avoid: on 2026-11-24, c8i.2xlarge spot in eu-north-1a was reclaimed 35
-#: times in 7.4 box-hours (4.7 per box-hour) against 0.12 in 1b and 0.17 in 1c, and
-#: c8g.8xlarge 10 times in 3.8 box-hours there (docs/analysis/bp3-run-lessons-2026-11-24.md).
+#: Zones the timing fleets avoid: on 2026-11-24, c8i.2xlarge spot in eu-north-1a was reclaimed
+#: 35 times in 7.7 box-hours (4.6 per box-hour) against 0.12 in 1b and 0.17 in 1c, and cost
+#: more there ($0.075/h against $0.058-0.061). Scoring does not avoid it: c8g.8xlarge there was
+#: reclaimed 1.55 times per box-hour but cost $0.164/h against $0.238-0.249 in 1b/1c, and a
+#: replaced scoring box loses only its setup and the streams in progress (about 6 min), so 1a
+#: is still the cheapest (docs/analysis/bp3-run-lessons-2026-11-24.md; `preflight` prints both).
 AVOID_ZONES = ("eu-north-1a",)
 EXCLUDED_FAMILIES = ("c7a",)
 #: The project's disk rule (eval/nceval/diskguard.py): no download below this much free.
@@ -297,6 +303,8 @@ class Fleet:
         self.lock = threading.Lock()
         self.spent, self.running = 0.0, 0
         self.failure: str | None = None
+        # the rehearsal's forced reclaim: the first box is terminated once it has settled a job
+        self.chaos_pending = bool(getattr(a, "chaos", False))
         ec2 = self.clients("ec2", a.region)
         self.zones = sorted(z["ZoneName"] for z in ec2.describe_availability_zones(
             Filters=[{"Name": "state", "Values": ["available"]}])["AvailabilityZones"]
@@ -508,7 +516,12 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
             s.follow_host_address()
             continue
         s.download_new("bench/out", local, CHECKPOINT)
-        fleet.queue.settle(name, settled_ids(local, keep))
+        settled = settled_ids(local, keep)
+        fleet.queue.settle(name, settled)
+        if fleet.chaos_pending and settled:
+            fleet.chaos_pending = False
+            print(f"{name}: rehearsal: terminating {s.instance_id} (a forced reclaim)")
+            s.ec2.terminate_instances(InstanceIds=[s.instance_id])
         status, _, rest = probe.stdout.partition("---\n")
         log_size, _, tail = rest.partition("---\n")
         if status.strip():
@@ -671,7 +684,7 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
                            purpose=PURPOSE, lifetime_minutes=a.lifetime, budget_usd=a.budget,
                            on_demand=False, root_gb=a.root_gb, purpose_vcpu_cap=a.vcpu_cap,
                            launch_wait_minutes=a.lifetime if i else 10,
-                           arch=image_arch(types[0]), excluded_zones=AVOID_ZONES,
+                           arch=image_arch(types[0]),
                            tags={"Owner": "bench", "Series": series})
         link_score_tools(run, staged, spec.arch, a.score_bin)
         try:
@@ -1040,6 +1053,198 @@ def report_bracketed(base: Path) -> list[dict]:
     return report.bracketed(report.read_jsonl(path)) if path.exists() else []
 
 
+#: `status` measures each stage's rate over this window.
+RATE_WINDOW_S = 600
+
+
+def stage_progress(records: list[dict], total: int, done: set[str], now: float) -> dict:
+    """Done/total, the rate over the last RATE_WINDOW_S (from the records' end times) and the
+    ETA at that rate."""
+    recent = sum(1 for r in records if r.get("end_unix", 0) > now - RATE_WINDOW_S)
+    rate = recent / RATE_WINDOW_S * 3600
+    left = max(0, total - len(done))
+    return {"done": len(done), "total": total, "per_hour": round(rate),
+            "eta_min": round(left / rate * 60) if rate else None}
+
+
+def running_boxes(base: Path) -> list[tuple[float, float]]:
+    """(price per hour, hours so far) of each box a series' logs show launched and not ended."""
+    import datetime
+    boxes = []
+    for log in base.glob("*.log"):
+        text = log.read_text(errors="replace")
+        for session in text.split("] launched ")[1:]:
+            if "session cost" in session:
+                continue
+            price = re.search(r"spot \$([0-9.]+)/h", session)
+            started = re.search(r"\[aws (\d\d):(\d\d):(\d\d)\] .*running at", session)
+            if price and started:
+                now = datetime.datetime.now(datetime.timezone.utc)
+                h, m, sec = (int(x) for x in started.groups())
+                began = now.replace(hour=h, minute=m, second=sec)
+                boxes.append((float(price.group(1)),
+                              max(0.0, (now - began).total_seconds() / 3600)))
+    return boxes
+
+
+def status(runs: list[Path], plan_start: float | None) -> None:
+    """BP-3.11 (owner, 2026-11-24): measured progress, not hand estimates. Per run and stage:
+    done/total, the rate over the last 10 minutes, the ETA at that rate; the boxes running and
+    their unbooked cost; spend against the plan and the projected total."""
+    import time as clock
+    import report
+    from aws_session import LEDGER
+    now, hourly, unbooked, worst_eta = clock.time(), 0.0, 0.0, 0.0
+    for run in runs:
+        jobs = {j["id"] for j in json.loads((run / "jobs.json").read_text())}
+        for base in sorted((run / "series").iterdir()):
+            records = [r for box in base.glob("box*") if box.is_dir() for r in box_records(box)]
+            valid = set()
+            for box in base.glob("box*"):
+                if box.is_dir():
+                    try:
+                        valid |= {r["id"] for r in report.timed_records(box.name,
+                                                                        box_records(box))[0]}
+                    except report.ReportRefusal:
+                        pass
+            if (base / "encodes.jsonl").exists():
+                merged = report.read_jsonl(base / "encodes.jsonl")
+                try:
+                    valid |= {r["id"] for r in report.timed_records(base.name, merged)[0]}
+                except report.ReportRefusal:
+                    pass
+            enc = stage_progress([r for r in records if report.is_job(r)], len(jobs),
+                                 valid & jobs, now)
+            scores = [json.loads(line) for f in base.glob("score*/scores.jsonl")
+                      for line in f.read_text().splitlines() if line.strip().endswith("}")]
+            have = {r["id"] for r in scores if "pooled" in r} | scored(base)
+            coded = {r["id"] for r in records if report.is_job(r)} | (
+                {r["id"] for r in report.read_jsonl(base / "encodes.jsonl") if report.is_job(r)}
+                if (base / "encodes.jsonl").exists() else set())
+            sc = stage_progress(scores, len(coded & jobs), have & jobs, now)
+            boxes = running_boxes(base)
+            hourly += sum(p for p, _ in boxes)
+            unbooked += sum(p * h for p, h in boxes)
+            worst_eta = max(worst_eta, enc["eta_min"] or 0, sc["eta_min"] or 0)
+            print(f"{run.parent.name}/{base.name}: encode {enc['done']}/{enc['total']} valid, "
+                  f"{enc['per_hour']}/h, ETA {enc['eta_min']} min | score {sc['done']}/"
+                  f"{sc['total']}, {sc['per_hour']}/h, ETA {sc['eta_min']} min | "
+                  f"{len(boxes)} boxes up")
+    spent = float(re.findall(r"Spent so far: \$([0-9.]+)", LEDGER.read_text())[-1])
+    projected = spent + unbooked + hourly * worst_eta / 60
+    line = (f"ledger ${spent:.2f}, unbooked about ${unbooked:.2f}, running ${hourly:.2f}/h; "
+            f"projected ${projected:.2f} at the slowest ETA ({worst_eta:.0f} min)")
+    if plan_start is not None:
+        line += f"; plan ${spent + unbooked - plan_start:.2f} so far, ${projected - plan_start:.2f} projected"
+    print(line)
+
+
+#: Measured unit costs (docs/analysis/bp3-run-lessons-2026-11-24.md section 3), USD per job:
+#: encode-and-time on c8i.2xlarge, score on c8g.8xlarge; by the job's picture size.
+UNIT_COST = {"encode_720p": 0.03e-3, "encode_1080p": 0.35e-3,
+             "score_720p": 0.067e-3, "score_1080p": 0.147e-3}
+#: The envelope's margin over the unit-cost estimate: today's run came in 25 % over its plan
+#: after all fixes (reclaims, setup, re-codes).
+ENVELOPE_MARGIN = 0.25
+HD_PIXELS = 1920 * 1080
+
+
+def reclaim_rates(bench: Path) -> dict[tuple[str, str], tuple[int, float]]:
+    """(reclaims, box-hours) per (type, zone) from every run's box logs."""
+    rates: dict[tuple[str, str], list] = defaultdict(lambda: [0, 0.0])
+    for log in bench.glob("bp3-*/run/series/*/*.log"):
+        text = log.read_text(errors="replace")
+        for session in re.split(r"(?=\[aws \S+\] launched )", text)[1:]:
+            launched = re.match(r"\[aws \S+\] launched \S+ \((\S+)\) in (\S+)", session)
+            cost = re.search(r"session cost \$[0-9.]+ \(([0-9.]+) min", session)
+            if launched and cost:
+                key = (launched.group(1), launched.group(2))
+                rates[key][1] += float(cost.group(1)) / 60
+                # a reclaim: the instance was terminated under it, or box.py stopped on the
+                # spot notice (the slot log's "boxN-M: interrupted")
+                rates[key][0] += "SpotInstanceTermination" in session or \
+                    re.search(r"box\d+-\d+: interrupted", session) is not None
+    return {k: (v[0], v[1]) for k, v in rates.items()}
+
+
+def preflight(a) -> None:
+    """BP-3.11 (owner, 2026-11-24): everything a full run needs, checked once before launch, so
+    nothing holds it midway: disk, quota and the benchmark cap, the PC's address, spot prices
+    and reclaim rates by zone, and the cost envelope (unit-cost estimate + margin) to approve
+    once. Refuses on any failed check."""
+    from aws_session import public_ip, purpose_vcpus, spot_quota
+    import boto3
+    failures = []
+    free = shutil.disk_usage(a.runs[0]).free
+    print(f"disk: {free >> 30} GiB free (floor {MIN_FREE_BYTES >> 30})")
+    if free < MIN_FREE_BYTES:
+        failures.append("disk below the floor")
+    ec2 = boto3.client("ec2", region_name=a.region)
+    quota, mine = spot_quota(a.region), purpose_vcpus(ec2, PURPOSE)
+    print(f"spot quota {quota} vCPU; benchmark holds {mine} of its {a.vcpu_cap} cap")
+    try:
+        print(f"PC address {public_ip()} (each box's security group admits it)")
+    except OSError as error:
+        failures.append(f"no public address: {error}")
+    for instance_type in (TIMING_TYPE, *ARM_SCORE_TYPES, "c8g.2xlarge"):
+        history = ec2.describe_spot_price_history(
+            InstanceTypes=[instance_type], ProductDescriptions=["Linux/UNIX"],
+            StartTime=datetime.datetime.now(datetime.timezone.utc))["SpotPriceHistory"]
+        prices = {h["AvailabilityZone"]: float(h["SpotPrice"]) for h in history}
+        print(f"{instance_type}: " + ", ".join(f"{z} ${p:.4f}/h" + (" (avoided)" if z in AVOID_ZONES else "")
+                                               for z, p in sorted(prices.items())))
+    for (instance_type, zone), (n, hours) in sorted(reclaim_rates(a.runs[0].parent.parent).items()):
+        if hours >= 1:
+            print(f"reclaims {instance_type} {zone}: {n} in {hours:.1f} box-h ({n / hours:.2f}/h)")
+    estimate = 0.0
+    for run in a.runs:
+        for job in json.loads((run / "jobs.json").read_text()):
+            size = "1080p" if job["w"] * job["h"] >= HD_PIXELS * 0.9 else "720p"
+            estimate += UNIT_COST[f"encode_{size}"] + UNIT_COST[f"score_{size}"]
+    print(f"cost estimate ${estimate:.2f}; envelope to approve ${estimate * (1 + ENVELOPE_MARGIN):.2f} "
+          f"(+{ENVELOPE_MARGIN:.0%})")
+    if failures:
+        raise SystemExit("refused: " + "; ".join(failures))
+
+
+def rehearsal_jobs(jobs: list[dict], clips: int) -> list[dict]:
+    """The rehearsal's sample of a run: every job of `clips` clips (whole clips, so the report
+    can draw every curve): the largest clip (the slowest encodes and the heaviest scoring) and
+    the smallest (the shortest encodes, where V7's clock rule bit)."""
+    sizes = {j["input"]: j["w"] * j["h"] for j in jobs}
+    order = sorted(sizes, key=lambda c: (sizes[c], c))
+    chosen = {order[-1], order[0], *order[1:max(0, clips - 1)]}
+    return [j for j in jobs if j["input"] in chosen]
+
+
+def rehearse(a) -> None:
+    """BP-3.11 (owner, 2026-11-24): the whole pipeline on a sample before any full run, on the
+    same commit of the tools: stage, encode and time (2 boxes, one forced reclaim), validity as
+    records arrive, scoring (one Arm box), and the report, for every run given. A full run is
+    launched only after this passes; every failure of 2026-11-24 would have shown here."""
+    import argparse as ap_
+    import report
+    for source in a.runs:
+        target = a.out / source.parent.name
+        jobs = rehearsal_jobs(json.loads((source / "jobs.json").read_text()), a.clips)
+        sample = a.out / f"{source.parent.name}-jobs.json"
+        a.out.mkdir(parents=True, exist_ok=True)
+        sample.write_text(json.dumps(jobs))
+        stage(target, sample, source / "stage" / "bin", source / "stage" / "cfg",
+              source / "stage" / "clips")
+        common = dict(run=target, series=a.series, region=TIMING_REGION, budget=0.3,
+                      lifetime=45, root_gb=40, on_demand=False, packed=0,
+                      discard_streams=False, vcpu_cap=a.vcpu_cap, background_share=0.0,
+                      canaries=3, score_workers=0, rescore=None, ids=None, no_merge=False,
+                      score_bin=None, tag="", type=None, type_given=False)
+        run(ap_.Namespace(**common, step="run", boxes=2, chaos=True,
+                          types=(TIMING_TYPE,), fleet_budget=1.0))
+        score(ap_.Namespace(**common, step="score", boxes=1, types=ARM_SCORE_TYPES))
+        result = report.report(target)
+        say(f"rehearsal of {source.parent.name}: {len(jobs)} jobs passed; report series "
+            f"{sorted(result['series'])}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="step", required=True)
@@ -1056,6 +1261,19 @@ def main() -> None:
     ms.add_argument("runs", type=Path, nargs="+")
     ms.add_argument("--series", required=True)
     ms.add_argument("--out", type=Path, required=True)
+    pf = sub.add_parser("preflight", help="the checks and cost envelope before a run (T18)")
+    pf.add_argument("runs", type=Path, nargs="+")
+    pf.add_argument("--region", default=TIMING_REGION)
+    pf.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP)
+    rh = sub.add_parser("rehearse", help="the whole pipeline on a sample of each run (BP-3.11)")
+    rh.add_argument("runs", type=Path, nargs="+", help="staged runs to rehearse")
+    rh.add_argument("--out", type=Path, required=True)
+    rh.add_argument("--series", default="c8i")
+    rh.add_argument("--clips", type=int, default=2, help="clips per run (whole clips)")
+    rh.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP)
+    stt = sub.add_parser("status", help="measured progress, ETAs and spend (BP-3.11)")
+    stt.add_argument("runs", type=Path, nargs="+")
+    stt.add_argument("--plan-start", type=float, help="the ledger total when the plan began")
     dd = sub.add_parser("dedupe-stage")
     dd.add_argument("run", type=Path)
     dd.add_argument("--clips", type=Path, required=True)
@@ -1074,6 +1292,13 @@ def main() -> None:
         jobs = missing(a.runs, a.series)
         a.out.write_text(json.dumps(jobs, indent=0))
         say(f"{len(jobs)} jobs over {len({j['input'] for j in jobs})} clips -> {a.out}")
+    elif a.step == "preflight":
+        preflight(a)
+    elif a.step == "rehearse":
+        require_capped_scope()
+        rehearse(a)
+    elif a.step == "status":
+        status(a.runs, a.plan_start)
     elif a.step == "dedupe-stage":
         say(f"dedupe: {dedupe_stage(a.run, a.clips) / 1e9:.1f} GB freed (BP-3.5)")
     elif a.step == "prune":

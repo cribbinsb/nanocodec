@@ -197,6 +197,7 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
     codec = Codec(job["codec"])
     shown = YuvFormat(job["w"], job["h"])
     rec = {"id": encode["id"], "family": encode["family"], "series": encode["series"],
+           "start_unix": round(time.time(), 1),
            "stream_sha256": sha256(data), "frame_bytes": frame_bytes(stream, codec, data)}
     if rec["stream_sha256"] != encode["stream_sha256"]:
         raise StreamRefusal("V23: the stream is not the one the encode stage recorded")
@@ -222,6 +223,7 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
             cross_decode(stream, codec, shown, work)
             rec["cross_decoded"] = True
         rec.update(vmaf(clips / f"{job['input']}.yuv", raw, shown, work))
+        rec["end_unix"] = round(time.time(), 1)  # for the driver's measured rates
     finally:
         for f in work.iterdir():
             f.unlink()

@@ -49,6 +49,10 @@ outside the project. A result made any other way is not published.
    results is logged as such in `docs/results/sealed-log.md` and in section 19.
 5. **No manual steps.** Stage, run, score and report are commands of `tools/bench/fleet.py` and
    `report.py` (section 13).
+6. **Rehearse, then run (BP-3.11).** No full run starts until `fleet.py rehearse` has passed on
+   the same tools commit, and until `fleet.py preflight` has shown its checks and cost envelope
+   and the envelope has been approved once. Progress, ETAs and spend come from
+   `fleet.py status`, never from hand estimates.
 
 ## 2. Machines (authoritative)
 
@@ -418,7 +422,10 @@ also code one point past each end:
 | stage | `fleet.py stage RUN --jobs J --bin DIR --cfg DIR --clips DIR` | freezes the run: jobs, manifest (binary hashes, phase, commit), binaries, clips, scripts |
 | run | `fleet.py run RUN --series S --boxes K [--fleet-budget USD] [--discard-streams] [--packed N] [--type T --region R --on-demand]` | defaults: c8i.2xlarge, eu-north-1, spot; K slots serving one job queue (section 6, "Designed for failure"); records merged under `series/S` |
 | score | `fleet.py score RUN --series S --type c7a.24xlarge --boxes K` | `score.py` on spot boxes, for streams without a valid score |
-| missing | `fleet.py missing RUN... --series S --out J` | the jobs not yet coded, for a fill-in run |
+| preflight | `fleet.py preflight RUN...` | disk, quota and cap, the PC's address, prices and reclaim rates by zone, the cost envelope |
+| rehearse | `fleet.py rehearse RUN... --out DIR` | the whole pipeline on whole sample clips of each run, with a forced reclaim |
+| status | `fleet.py status RUN... --plan-start X` | measured progress, rates, ETAs, spend against the plan |
+| missing | `fleet.py missing RUN... --series S --out J` | the jobs without a valid record (a last resort) |
 | prune | `fleet.py prune RUN --series S` | section 12 |
 | report | `report.py RUN... [--timing RUN... --timing-series S] [--no-envelope]` | checks and tables of sections 8-10, the front, both clip-set views. A re-timing applies only to one quality series, from runs that hold exactly the named timing series, with V11 identity for every point |
 
@@ -666,7 +673,8 @@ Phase now: **interim**; values per phase:
 | T13 | VVenC look-ahead latency, to decide whether it may run CBR | measured |
 | T16 | openh264 `+drop` row (the harness exits on a skipped frame) | the row is charted |
 | T17 | ISA tier per encoder on c8i (x86) and c8g (NEON / SVE / SVE2), from the runs' banners, into the record | the record lists them |
-| T18 | One `fleet.py preflight` step: spot quota free, benchmark vCPU under the cap, disk floor, the PC's address in the security groups, spot prices against the budget | the next run starts with it |
+| T18 | `fleet.py preflight`: disk, quota and the benchmark cap, the PC's address, spot prices and reclaim rates by zone, the cost envelope to approve once | done (landed); the next run starts with it |
+| T22 | A live `fleet.py rehearse` on the tools commit of the next run (stage, encode and time with a forced reclaim, validity, Arm scoring, report) | it passes before any full run |
 | T19 | Score while encoding: timed boxes stream finished jobs to scoring boxes, no stream through the PC | the next full run's scoring ends with its encodes |
 | T20 | Canaries only on boxes expected to code ≥ 100 jobs (they cost 9 % on small fill-in boxes) | the rule is in `fleet.py` |
 | T21 | `fleet.py recover`: book and clean up orphaned boxes after a PC crash (today a scratch tool) | landed and tested |

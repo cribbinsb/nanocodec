@@ -181,3 +181,11 @@ def test_an_arm_scoring_box_gets_the_aarch64_tools(tmp_path, monkeypatch):
         [*fleet.ARM_SCORE_TOOLS, "nanocodec", fleet.VMAF_MODEL_NAME])
     fleet.link_score_tools(run, staged, "amd64", None)
     assert (staged / "bin").resolve() == (run / "stage" / "bin").resolve()
+
+
+def test_the_rehearsal_takes_whole_clips_largest_and_smallest():
+    jobs = [{"id": f"{c}|{n}", "input": c, "w": w, "h": h}
+            for c, w, h in (("a", 640, 360), ("b", 1280, 720), ("c", 1920, 1080))
+            for n in range(3)]
+    picked = fleet.rehearsal_jobs(jobs, 2)
+    assert {j["input"] for j in picked} == {"a", "c"} and len(picked) == 6
