@@ -89,6 +89,10 @@ class ReportRefusal(RuntimeError):
 
 
 def read_jsonl(path: Path) -> list[dict]:
+    """A records file; a missing one is no records (V13 then names what is incomplete,
+    rather than the report failing on a path)."""
+    if not path.exists():
+        return []
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
@@ -101,6 +105,8 @@ def load_series(run: Path, jobs: dict[str, dict],
     for series_dir in sorted((run / "series").iterdir()):
         series = series_dir.name
         records = read_jsonl(series_dir / "encodes.jsonl")
+        if not any(is_job(r) for r in records):  # an attempt that coded nothing (no series)
+            continue
         # a point needs a valid time from these records unless a re-timing gives it (then any
         # coded stream serves)
         if check_speed:
