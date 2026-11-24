@@ -162,6 +162,9 @@ pub struct RateModel {
     /// what the reuse term's distortion model (`reuse.rs`) and the quality
     /// ceiling (`quality_cap.rs`) need.
     pub sample_step_scale: f64,
+    /// Per-codec deadzone survival-curve calibration for the first key frame
+    /// (`rate.first_key_model`; `None` falls back to `bootstrap_step`).
+    pub first_key: Option<crate::first_key_model::FirstKeyCalibration>,
 }
 impl RateModel {
     /// H.264/HEVC QP scale (step doubles every 6 QP).
@@ -173,6 +176,7 @@ impl RateModel {
         cadence_scale: 1.,
         first_key_lookahead: 0.,
         sample_step_scale: H26X_SAMPLE_STEP_AT_QP0,
+        first_key: None,
     };
     /// AV1 and VP9 qindex: both use the same 8-bit AC step table.
     pub const AC_LOOKUP_QINDEX: Self = Self {
@@ -183,6 +187,7 @@ impl RateModel {
         cadence_scale: 1.,
         first_key_lookahead: 0.,
         sample_step_scale: 1. / AC_LOOKUP_PER_SAMPLE_STEP,
+        first_key: None,
     };
 }
 /// H.264/HEVC/VVC quantiser step at QP 0 in sample units (`Qstep(QP) =
@@ -366,6 +371,9 @@ pub struct RatePlanTrace {
     /// Times the frame was coded: 1, plus its re-codes
     /// (`rate.recode_overflow`, at most `rate.recode_max`).
     pub codings: u32,
+    /// Coded bits of the first coding attempt (before any re-code; equals the
+    /// committed frame's bits when `codings == 1`).
+    pub first_coding_bits: u64,
 }
 /// A quantizer imposed on the next frame in place of the one rate control
 /// planned ([`crate::Encoder::force_next_quantizer`]): an oracle for
@@ -390,6 +398,7 @@ pub struct ForcedQuantizer {
 struct FrameCoding {
     recodes: u32,
     trial: Option<(f64, f64)>,
+    first_bits: Option<u64>,
     forced: bool,
     /// Whether the key size re-code (`rate.key_recode_miss`) has run.
     key_retargeted: bool,
@@ -833,6 +842,12 @@ pub(crate) struct RateController {
     /// cap; [`RateController::observe_startup_scene`]).
     first_key_lookahead: FirstKeyLookahead,
     first_key_cap_buffer: f64,
+    /// `rate.first_key_model` and `rate.first_key_room_aim`, plus the frame-0
+    /// luma energy histograms (and `fast_key` flag) observed before coding the
+    /// first key frame (`None` once a key has been coded or when disabled).
+    first_key_model_enabled: bool,
+    first_key_room_aim: f64,
+    first_key_features: Option<(crate::first_key_model::FirstKeyFeatures, bool)>,
     /// `rate.key_still_boost`, the start-up lookahead's unchanged-block
     /// share (for the first key), and the boost the key being coded took
     /// (`key_still_offset`; 0 for inter frames and unboosted keys).
@@ -980,6 +995,9 @@ impl RateController {
             key_schedule: KeySchedule::default(),
             first_key_lookahead: FirstKeyLookahead::of(params, &calibration),
             first_key_cap_buffer: 0.,
+            first_key_model_enabled: params.first_key_model >= 0.5,
+            first_key_room_aim: f64::from(params.first_key_room_aim),
+            first_key_features: None,
             key_still_boost: f64::from(params.key_still_boost),
             startup_still_share: 0.,
             key_still_applied: 0.,
@@ -1603,7 +1621,9 @@ impl RateController {
     fn key_step(&self, budget_step: f64, reuse_offset: f64, hint: f64) -> f64 {
         let finer = step_ratio(-self.key_still_offset());
         let Some(level_step) = self.key_quality_step(reuse_offset) else {
-            return budget_step * finer;
+            let boosted = budget_step * finer;
+            let allowance_step = self.first_key_allowance_step() / self.block_ratio;
+            return boosted.max(allowance_step);
         };
         let allowance_step = self.key_allowance_step(hint) / self.block_ratio;
         if self.holds_still_key() {
@@ -1612,6 +1632,26 @@ impl RateController {
             return level_step.max(allowance_step);
         }
         (level_step.min(budget_step) * finer).max(allowance_step)
+    }
+
+    /// The finest step the first key may take under `rate.first_key_model`
+    /// while staying within `first_key_room_aim * key_allowance()` (0 when off
+    /// or without frame-0 features).
+    fn first_key_allowance_step(&self) -> f64 {
+        let (Some(cal), Some((features, fast_key))) =
+            (self.calibration.first_key.as_ref(), self.first_key_features.as_ref())
+        else {
+            return 0.;
+        };
+        let aim = (self.first_key_room_aim * self.key_allowance()).max(1.);
+        features.step_for_bits(
+            cal,
+            self.calibration.sample_step_scale,
+            &self.steps,
+            (self.settings.min, self.settings.max),
+            aim,
+            *fast_key,
+        )
     }
 
     /// The step at which the key being planned codes as well as the inter
@@ -2055,9 +2095,41 @@ impl RateController {
         }
     }
 
+    /// Whether the controller wants the frame-0 luma plane to predict the
+    /// first key's size (`rate.first_key_model`).
+    pub fn wants_first_key_picture(&self) -> bool {
+        self.first_key_model_enabled
+            && self.model[KEY_MODEL].is_none()
+            && self.calibration.first_key.is_some()
+    }
+
+    /// Observe the frame-0 luma plane before planning the first key frame.
+    pub fn observe_first_key_picture(&mut self, y: nc_common::PlaneView<'_, u8>, fast_key: bool) {
+        if self.wants_first_key_picture() {
+            self.first_key_features =
+                crate::first_key_model::FirstKeyFeatures::extract(y).map(|f| (f, fast_key));
+        }
+    }
+
     /// Step for a frame with no observed model of its kind: a bits/pixel
-    /// guess at the seed quantizer, scaled by spatial activity.
+    /// guess at the seed quantizer, scaled by spatial activity, or the
+    /// calibrated deadzone survival model on the first key when enabled.
     fn bootstrap_step(&self, key: bool, hint: Complexity, budget: f64) -> f64 {
+        if key
+            && let (Some(cal), Some((features, fast_key))) = (
+                self.calibration.first_key.as_ref(),
+                self.first_key_features.as_ref(),
+            )
+        {
+            return features.step_for_bits(
+                cal,
+                self.calibration.sample_step_scale,
+                &self.steps,
+                (self.settings.min, self.settings.max),
+                budget,
+                *fast_key,
+            );
+        }
         let exponent = self.settings.config.rate_exponent;
         let activity = (hint.spatial / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
         let bpp = self
@@ -2161,6 +2233,7 @@ impl RateController {
         self.learn(discarded_bits);
         if self.coding.recodes == 0 {
             self.stats.recoded_frames += 1;
+            self.coding.first_bits = Some(discarded_bits);
         }
         self.coding.recodes += 1;
         self.coding.trial = Some((current_step, size));
@@ -2478,6 +2551,7 @@ impl RateController {
         }
         if self.coding.recodes == 0 {
             self.stats.recoded_frames += 1;
+            self.coding.first_bits = Some(bits);
         }
         self.coding.recodes += 1;
         self.coding.trial = Some((current_step, size));
@@ -2520,6 +2594,7 @@ impl RateController {
         self.learn(bits);
         if self.coding.recodes == 0 {
             self.stats.recoded_frames += 1;
+            self.coding.first_bits = Some(bits);
         }
         self.coding.recodes += 1;
         self.coding.key_retargeted = true;
@@ -2609,9 +2684,24 @@ impl RateController {
     /// for its complexity hint (`fallback` before the slot has a model).
     fn predicted_bits(&self, q: u32, fallback: f64) -> f64 {
         let exponent = self.settings.config.rate_exponent;
-        let content = self.model[self.current_slot].map_or(fallback, |m| {
-            m * self.last_hint / (self.steps[q as usize] * self.block_ratio).powf(exponent)
-        });
+        let content = self.model[self.current_slot].map_or_else(
+            || {
+                if self.last_key
+                    && let (Some(cal), Some((features, fast_key))) = (
+                        self.calibration.first_key.as_ref(),
+                        self.first_key_features.as_ref(),
+                    )
+                {
+                    let sample_step = self.steps[q as usize]
+                        * self.block_ratio
+                        * self.calibration.sample_step_scale;
+                    features.predict_bits(cal, sample_step, *fast_key)
+                } else {
+                    fallback
+                }
+            },
+            |m| m * self.last_hint / (self.steps[q as usize] * self.block_ratio).powf(exponent),
+        );
         content + self.refinement_price(q)
     }
 
@@ -2867,6 +2957,10 @@ impl RateController {
         self.stats.plan.debit_bits = self.debit.unwrap_or(0.);
         self.stats.plan.capacity_bits = self.settings.capacity;
         self.stats.plan.codings = 1 + self.coding.recodes;
+        self.stats.plan.first_coding_bits = self.coding.first_bits.unwrap_or(bits);
+        if self.last_key {
+            self.first_key_features = None;
+        }
     }
     pub const fn stats(&self) -> RateControlStats {
         self.stats

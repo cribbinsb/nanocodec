@@ -254,6 +254,13 @@ const LAMBDA_AT_QP12: f32 = 0.57;
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     max_quantizer: headers::MAX_QP,
     first_key_lookahead: 0.5,
+    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
+        weights: [
+            0.759462, 0.919782, 0.125094, 0.499735, 0.151881, -0.856442, 0.696318, 0.45091,
+            0.169008,
+        ],
+        fast_bias: 0.034557,
+    }),
     ..nc_encoder::RateModel::QP
 };
 /// Fixed-QP key-frame QP offset at the 60-frame reference period

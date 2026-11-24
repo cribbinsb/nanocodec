@@ -149,6 +149,13 @@ const QINDEX_MAX: u32 = 255;
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     cadence_scale: 1.4,
     first_key_lookahead: 0.3,
+    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
+        weights: [
+            0.635606, 0.940353, 0.14836, 0.841426, 0.142821, -1.421371, 0.475305, 0.402741,
+            0.694098,
+        ],
+        fast_bias: 0.135586,
+    }),
     ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
 };
 /// Engine vectors are in quarter samples, AV1's in eighths.

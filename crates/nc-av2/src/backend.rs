@@ -524,6 +524,13 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     bootstrap_bits_per_pixel: 0.016,
     first_key_lookahead: 0.5,
+    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
+        weights: [
+            0.6161, 0.932962, 0.102032, 0.594097, 0.134361, -0.958692, 0.387916, 0.567124,
+            0.336787,
+        ],
+        fast_bias: 0.115878,
+    }),
     // `rate_control_quantizer_step` divides out the table's Q3 precision
     // (`QUANT_TABLE_BITS`), leaving AV1's scale: eighths of a sample step,
     // AV1's `sample_step_scale`. At 1 the reuse term (`nc_encoder`

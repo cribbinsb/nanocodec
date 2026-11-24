@@ -2146,6 +2146,15 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.block_offsets.clear();
         self.in_frame_offsets.clear();
+        if key
+            && !self.repeating
+            && let Some(controller) = self.layer.rate_control.as_mut()
+            && controller.wants_first_key_picture()
+        {
+            let q = crate::params::QuantParams::from_overrides(&self.config.params);
+            let key_trellis_off = q.trellis < 0.5 || q.trellis_key < 0.5;
+            controller.observe_first_key_picture(source.plane(PlaneIndex::Y).view(), key_trellis_off);
+        }
         let mut plan = if self.repeating {
             self.repeat_plan(index, references)
         } else {

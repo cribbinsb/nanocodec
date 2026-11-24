@@ -56,6 +56,7 @@ mod filter_effort;
 mod filter_outcome;
 mod final_stage;
 mod fine_floor;
+pub mod first_key_model;
 mod flip_guide;
 mod flip_trees;
 mod frame_role;

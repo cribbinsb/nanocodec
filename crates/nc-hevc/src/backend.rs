@@ -117,6 +117,13 @@ const MAX_BLOCK_LOG2: u8 = LOG2_CTB as u8;
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     cadence_scale: 1.2,
     first_key_lookahead: 0.5,
+    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
+        weights: [
+            0.640684, 0.926629, 0.12901, 0.476181, 0.152473, -0.77976, 0.420794, 0.455062,
+            0.398692,
+        ],
+        fast_bias: 0.000763,
+    }),
     ..nc_encoder::RateModel::QP
 };
 /// QP range of 8-bit HEVC.

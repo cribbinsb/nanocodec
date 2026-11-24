@@ -330,6 +330,13 @@ const NAL_REF_IDC_SHIFT: u8 = 5;
 /// byte-identical, no guard tripped).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     first_key_lookahead: 0.3,
+    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
+        weights: [
+            0.61971, 0.954124, 0.065407, 0.513316, 0.131066, -0.611369, -0.043712, 0.265619,
+            0.853049,
+        ],
+        fast_bias: -0.000356,
+    }),
     ..nc_encoder::RateModel::QP
 };
 

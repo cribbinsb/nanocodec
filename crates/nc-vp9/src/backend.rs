@@ -114,6 +114,13 @@ const CODED_INTRA_MODES: [IntraMode; 10] = [
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     cadence_scale: 1.2,
     first_key_lookahead: 0.3,
+    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
+        weights: [
+            0.512549, 0.948092, 0.126744, 0.605836, 0.144182, -0.910492, 0.286988, 0.403286,
+            0.581013,
+        ],
+        fast_bias: 0.016524,
+    }),
     ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
 };
 /// Lowest and highest `base_q_idx`.
