@@ -30,6 +30,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 import random
 import subprocess
 import sys
@@ -228,21 +229,33 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
 
 #: Seconds between heartbeat lines: the driver's stall watch stops a box silent for 5 min, and
 #: on 2026-11-24 five c7a.24xlarge boxes scoring 1080p AOM-CTC streams at 90 workers went
-#: over 5 min between completions (cause not yet known).
+#: over 5 min between completions. Each line carries the box's load, so a slow box shows why.
 HEARTBEAT_S = 60
 
 
-def heartbeat() -> None:
-    """Print a line every HEARTBEAT_S seconds while scoring runs."""
+def box_load(out: Path) -> str:
+    """Free memory, free space under `out` (the work files' disk), the load average, and the
+    MB written to disks since boot."""
+    mem = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+    free_gb = int(mem["MemAvailable"].split()[0]) / 2**20
+    disk = os.statvfs(out)
+    written = sum(int((dev / "stat").read_text().split()[6])  # sectors written, whole disks
+                  for dev in Path("/sys/block").iterdir()
+                  if not dev.name.startswith(("loop", "ram"))) * 512 / 1e6
+    return (f"mem {free_gb:.0f} GB free, disk {disk.f_bavail * disk.f_frsize / 1e9:.1f} GB free, "
+            f"load {Path('/proc/loadavg').read_text().split()[0]}, written {written:.0f} MB")
+
+
+def heartbeat(out: Path) -> None:
+    """Print a line with the box's load every HEARTBEAT_S seconds while scoring runs."""
     def beat() -> None:
         while True:
             time.sleep(HEARTBEAT_S)
-            print("alive", flush=True)
+            print(f"alive: {box_load(out)}", flush=True)
     threading.Thread(target=beat, daemon=True).start()
 
 
 def main() -> int:
-    heartbeat()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--encodes", type=Path, required=True)
     ap.add_argument("--jobs", type=Path, required=True)
@@ -252,6 +265,7 @@ def main() -> int:
     ap.add_argument("--cross-sample", type=float, default=0.02,
                     help="share of reference streams cross-decoded (V10); ours always")
     a = ap.parse_args()
+    heartbeat(a.out)
     jobs = {j["id"]: j for j in json.loads(a.jobs.read_text())}
     encodes = [r for r in map(json.loads, a.encodes.read_text().splitlines())
                if "stream" in r and "canary" not in r and "reference" not in r]
