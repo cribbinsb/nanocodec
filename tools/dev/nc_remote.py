@@ -160,6 +160,11 @@ AMI_EXPECTED_END = "2026-12-31T00:00:00Z"
 STATE_DIR = WORK_DIR / ("buildbox" + (f"-{POOL}" if POOL else ""))
 STATE = STATE_DIR / "state.json"
 HISTORY = STATE_DIR / "history.json"
+#: Every finished job's slot record (nc_remote_job.OCCUPANCY_LOG on the box), copied here by
+#: `reap` and before a box is terminated, with the box's id and type; `occupancy` sums it up.
+OCCUPANCY = STATE_DIR / "occupancy.jsonl"
+#: Per box: the bytes of its log already copied.
+OCCUPANCY_OFFSETS = STATE_DIR / "occupancy-offsets.json"
 LOCK = STATE_DIR / "lock"
 #: Held (flock) while a replacement box starts; holds that box's instance id.
 REPLACING = STATE_DIR / "replacing"
@@ -971,7 +976,32 @@ def stop_all(aws: Aws) -> None:
         stop_box(aws, box)
 
 
+def collect_occupancy(box: Box) -> None:
+    """Copy the box's new job records (nc_remote_job.OCCUPANCY_LOG) to OCCUPANCY. Best
+    effort: an unreachable box loses at most the jobs since the last reap."""
+    offsets = json.loads(OCCUPANCY_OFFSETS.read_text()) if OCCUPANCY_OFFSETS.exists() else {}
+    done = offsets.get(box.instance_id, 0)
+    try:
+        out = ssh(box, f"tail -c +{done + 1} ncbox/occupancy.jsonl 2>/dev/null || true",
+                  capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return
+    if out.returncode != 0 or not out.stdout:
+        return
+    whole = out.stdout[:out.stdout.rfind(b"\n") + 1]  # a line being written waits
+    with OCCUPANCY.open("a") as log:
+        for line in whole.decode().splitlines():
+            record = json.loads(line)
+            log.write(json.dumps({**record, "instance_id": box.instance_id,
+                                  "instance_type": box.instance_type, "pool": POOL or "main"})
+                      + "\n")
+    offsets[box.instance_id] = done + len(whole)
+    OCCUPANCY_OFFSETS.write_text(json.dumps(offsets))
+
+
 def stop_box(aws: Aws, box: Box) -> None:
+    with contextlib.suppress(Exception):
+        collect_occupancy(box)
     # The clips leave the box before it is terminated (owner, 2026-11-20).
     with contextlib.suppress(Exception):
         ssh(box, f"rm -rf -- {BOX_HOME}/{CLIP_ROOT.relative_to(Path.home())}", check=False,
@@ -1286,6 +1316,7 @@ def cmd_reap(_args) -> int:
                 note_unreachable(aws, box)
             else:
                 unreachable_marker(box).unlink(missing_ok=True)
+                collect_occupancy(box)
     if replacement:
         replace(aws, *replacement)
     if not POOL:  # the overflow box's records, budget and idle check too
@@ -1355,6 +1386,44 @@ def prune_images(aws: Aws) -> None:
         say(f"removed the older image {image['ImageId']}")
 
 
+def cmd_occupancy(args) -> int:
+    """The job records of the last --hours (both pools): jobs, waits, and the share of
+    time each number of agent slots was busy (docs/aws-cost-guide.md, build box)."""
+    paths = [WORK_DIR / "buildbox" / OCCUPANCY.name, WORK_DIR / f"buildbox-{OVERFLOW}" / OCCUPANCY.name]
+    since = time.time() - args.hours * 3600
+    records = [json.loads(line) for path in paths if path.exists()
+               for line in path.read_text().splitlines()]
+    records = [r for r in records if r["ended"] >= since]
+    print(occupancy_summary(records, since, time.time()))
+    return 0
+
+
+def occupancy_summary(records: list[dict], start: float, end: float) -> str:
+    """Jobs, wait percentiles, and the time-weighted share of each count of running
+    agent jobs (verifier-* jobs apart) over [start, end) on the main pool."""
+    if not records:
+        return "no job records in the window"
+    waits = sorted(r["wait_s"] for r in records)
+    pick = lambda q: waits[min(len(waits) - 1, int(q * len(waits)))]  # noqa: E731
+    lines = [f"{len(records)} jobs; wait p50 {pick(0.5):.0f} s, p90 {pick(0.9):.0f} s, "
+             f"max {waits[-1]:.0f} s; {sum(w > 0 for w in waits)} waited at all; "
+             f"{sum(r.get('pool') == OVERFLOW for r in records)} on the overflow box"]
+    events = sorted((t, d) for r in records
+                    if r.get("pool", "main") == "main" and not r["name"].startswith("verifier-")
+                    for t, d in ((max(r["started"], start), 1), (min(r["ended"], end), -1))
+                    if r["ended"] > start)
+    share: dict[int, float] = {}
+    running, last = 0, start
+    for t, step in events:
+        share[running] = share.get(running, 0.0) + max(0.0, t - last)
+        running, last = running + step, max(last, t)
+    share[running] = share.get(running, 0.0) + max(0.0, end - last)
+    total = sum(share.values())
+    lines.append("agent jobs running at once (main box), share of the window: " + ", ".join(
+        f"{k}: {100 * v / total:.1f} %" for k, v in sorted(share.items()) if v > 0))
+    return "\n".join(lines)
+
+
 def cmd_bake(_args) -> int:
     """Start imaging the running box (toolchains, data, warm targets) for fast
     restarts. Launches use the newest available image; older ones are pruned
@@ -1412,6 +1481,9 @@ def main() -> int:
                                 ("reap", cmd_reap, "the PC's periodic check (cron)"),
                                 ("bake", cmd_bake, "image the box for fast restarts")):
         commands.add_parser(name, help=text).set_defaults(handler=handler)
+    occupancy = commands.add_parser("occupancy", help="job slots and waits over a window")
+    occupancy.add_argument("--hours", type=float, default=24.0)
+    occupancy.set_defaults(handler=cmd_occupancy)
     shell = commands.add_parser("ssh", help="a shell (or a command) on the box")
     shell.add_argument("command", nargs=argparse.REMAINDER)
     shell.set_defaults(handler=cmd_ssh)

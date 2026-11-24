@@ -28,6 +28,11 @@ as long as its process on this boot (live_records): one whose process is gone, o
 which predates the box's boot (a record baked into the image, or left by a reclaim),
 is removed when read, so it never shows as holding a slot or as waiting (2026-11-21:
 a five-day-old av1-writer record, baked into the AMI, showed in a verifier slot).
+
+Every finished job appends one line to ~/ncbox/occupancy.jsonl (OCCUPANCY_LOG: its
+slot, wait for it, run time, status and the slots busy when it started); `nc-remote reap`
+copies new lines to the PC and `nc-remote occupancy` summarises them, to size the box
+(docs/aws-cost-guide.md, build box).
 """
 
 import calendar
@@ -55,6 +60,7 @@ MIN_FREE_BYTES = 40 << 30
 #: Kept by eviction: the verifier's targets and aws_cpu_ab's warm build directories.
 PROTECTED = ("verifier", "cpuab-")
 LAST_USED = "last-used"
+OCCUPANCY_LOG = BOX / "occupancy.jsonl"
 #: Exit status when the caller went away and the job was killed.
 STATUS_ABANDONED = 255
 
@@ -250,7 +256,10 @@ def main() -> int:
     make_room(name)
     if not (src / "target").is_symlink():
         (src / "target").symlink_to(target)
+    requested = time.time()
     slot, slot_name = take_slot(job_dir / "waiting.json", name)
+    started = time.time()
+    busy = sum(slot_held(path) for path in job_slots(name))  # ours included (another lock)
     touch_activity()
     free = shutil.disk_usage(BOX).free
     if free < LOW_DISK_BYTES:
@@ -266,7 +275,20 @@ def main() -> int:
     running.unlink(missing_ok=True)
     touch_activity()
     slot.close()
-    return STATUS_ABANDONED if abandoned.is_set() else status
+    status = STATUS_ABANDONED if abandoned.is_set() else status
+    log_occupancy(name, slot_name, requested, started, status, busy)
+    return status
+
+
+def log_occupancy(name: str, slot: str, requested: float, started: float, status: int,
+                  busy: int) -> None:
+    """One line per finished job in OCCUPANCY_LOG (one short append: whole lines)."""
+    record = {"name": name, "slot": int(slot), "requested": requested, "started": started,
+              "ended": time.time(), "wait_s": round(started - requested, 1),
+              "status": status, "busy_at_start": busy, "slots": len(job_slots(name)),
+              "all_slots": len(list((BOX / "slots").iterdir())), "nproc": os.cpu_count()}
+    with open(OCCUPANCY_LOG, "a") as log:
+        log.write(json.dumps(record) + "\n")
 
 
 if __name__ == "__main__":

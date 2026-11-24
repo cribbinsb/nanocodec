@@ -29,10 +29,15 @@ def harness_cpu(cpu: int) -> int | None:
     return others[0] if others else None
 
 
-def pin_harness(cpu: int) -> int:
+def pin_harness(cpu: int, single_cpu: bool = False) -> int:
     """Pin this process to `harness_cpu(cpu)`; returns it. Refuses (RuntimeError) a box whose
-    every other CPU shares the timing CPU's core."""
+    every other CPU shares the timing CPU's core, unless `single_cpu` and the box has only that
+    one CPU: on a one-vCPU box (c8g.medium) the harness stays on the timing CPU, where it only
+    waits (wait4) while an encode runs (2026-11-24, docs/aws-cost-guide.md: 0.4-0.7 % per-encode
+    sd, wall/CPU 1.008, as quiet as c8g.2xlarge)."""
     other = harness_cpu(cpu)
+    if other is None and single_cpu and os.sched_getaffinity(0) == {cpu}:
+        return cpu
     if other is None:
         raise RuntimeError(f"every other CPU shares CPU {cpu}'s core: use a larger instance")
     os.sched_setaffinity(0, {other})

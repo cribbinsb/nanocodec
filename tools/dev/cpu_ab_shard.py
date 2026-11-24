@@ -37,6 +37,9 @@ class Target:
     #: The timed CPU: vCPU 1, as the benchmark's boxes (docs/benchmark-procedure.md section 6);
     #: the harness runs on another physical core (tools/bench/pinning.py).
     timed_cpu: int = 1
+    #: A one-vCPU box: the harness shares the timed CPU and only waits during an encode
+    #: (pinning.pin_harness, `single_cpu`).
+    single_cpu: bool = False
 
 
 #: The benchmark's timing machines (BP-3.10, docs/benchmark-procedure.md section 2), the same
@@ -52,6 +55,11 @@ TARGETS = {
                             "Xeon 6 Granite Rapids"),
     "graviton4": Target("c8g.2xlarge", "eu-north-1", "arm64", "aarch64",
                         "Graviton4, Neoverse V2"),
+    #: Graviton4 on one vCPU (c8g.medium, about 1/10 of c8g.2xlarge's spot price): measured as
+    #: quiet as c8g.2xlarge on 2026-11-24 (docs/aws-cost-guide.md); not a default until the
+    #: owner moves the benchmark's Graviton series.
+    "graviton4-1": Target("c8g.medium", "eu-north-1", "arm64", "aarch64",
+                          "Graviton4, Neoverse V2, one vCPU", timed_cpu=0, single_cpu=True),
     "zen5": Target("c8a.2xlarge", "eu-west-1", "amd64", "x86_64", "EPYC Turin, Zen 5",
                    on_demand=True),
 }
@@ -89,9 +97,11 @@ def prepare_command(cpu: int) -> str:
             f"python3 cpu_ab_box.py --plan plan.json --probe out/events.json --core {cpu}")
 
 
-def box_command(cpu: int, rounds: int, out: str, limit: int | None = None) -> str:
+def box_command(cpu: int, rounds: int, out: str, limit: int | None = None,
+                single_cpu: bool = False) -> str:
     return (f"cd ~/{REMOTE_DIR} && python3 cpu_ab_box.py --plan plan.json --out {out} "
-            f"--events out/events.json --core {cpu} --rounds {rounds}" + (f" --limit {limit}" if limit else ""))
+            f"--events out/events.json --core {cpu} --rounds {rounds}"
+            + (f" --limit {limit}" if limit else "") + (" --single-cpu" if single_cpu else ""))
 
 
 def job_frames(job: dict) -> int:
@@ -130,7 +140,7 @@ def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand
                                  PREPARE_MINUTES)
             # The pipe-cleaner is one round of the first job, which may be the shard's
             # longest (a 900-frame slower pair: about 13 minutes on a Graviton 3 core).
-            session.run_detached(box_command(target.timed_cpu, 1, "out/pipe.jsonl", 1),
+            session.run_detached(box_command(target.timed_cpu, 1, "out/pipe.jsonl", 1, target.single_cpu),
                                  f"{remote_out}/pipe.log", RUN_STALL_MINUTES,
                                  stall_minutes=RUN_STALL_MINUTES)
             session.download(remote_out, out)
@@ -138,7 +148,7 @@ def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand
             say(f"{jobs} jobs x {rounds} rounds, about "
                 f"{estimate_minutes(out / 'pipe.jsonl', plan_jobs, rounds):.0f} min "
                 f"(first job's rate), limit {timeout} min")
-            session.run_detached(box_command(target.timed_cpu, rounds, "out/runs.jsonl"),
+            session.run_detached(box_command(target.timed_cpu, rounds, "out/runs.jsonl", single_cpu=target.single_cpu),
                                  f"{remote_out}/runs.log", timeout,
                                  stall_minutes=RUN_STALL_MINUTES)
         finally:

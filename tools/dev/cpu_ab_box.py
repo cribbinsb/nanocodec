@@ -143,6 +143,8 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--core", type=int, default=DEFAULT_CORE)
     parser.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
     parser.add_argument("--limit", type=int, help="only the first N jobs")
+    parser.add_argument("--single-cpu", action="store_true",
+                        help="a one-vCPU box: the harness shares --core (pinning.pin_harness)")
     parser.add_argument("--probe", type=Path, help="write the events counted together, exit")
     parser.add_argument("--events", type=Path, help="the events to count (a --probe file)")
     args = parser.parse_args(argv)
@@ -161,7 +163,8 @@ def main(argv: list[str]) -> None:
         "extras": [n for n in events if n not in BASE_EVENTS], "slots": len(events)}
     if args.out is None:
         parser.error("--out is required")
-    print(f"harness on CPU {pin_harness(args.core)}, encodes on CPU {args.core}", flush=True)
+    harness = pin_harness(args.core, args.single_cpu)
+    print(f"harness on CPU {harness}, encodes on CPU {args.core}", flush=True)
     with args.out.open("a") as out:
         for number, job in enumerate(jobs, 1):
             records = run_job(job, args.rounds, args.core, events, probe)
