@@ -68,6 +68,10 @@ UNTIMED_TYPES = ("c7i.24xlarge", "c6i.24xlarge")
 #: The vCPU all benchmark boxes together may hold in the region (coordinator, 2026-11-24: of the
 #: 1200 spot quota, the rest is for the dev screens); a launch waits for room under it.
 BENCH_VCPU_CAP = 1000
+#: Zones the fleets avoid: on 2026-11-24, c8i.2xlarge spot in eu-north-1a was reclaimed 35
+#: times in 7.4 box-hours (4.7 per box-hour) against 0.12 in 1b and 0.17 in 1c, and
+#: c8g.8xlarge 10 times in 3.8 box-hours there (docs/analysis/bp3-run-lessons-2026-11-24.md).
+AVOID_ZONES = ("eu-north-1a",)
 EXCLUDED_FAMILIES = ("c7a",)
 #: The project's disk rule (eval/nceval/diskguard.py): no download below this much free.
 MIN_FREE_BYTES = int(os.environ.get("NC_MIN_FREE_GIB", "200")) << 30
@@ -268,7 +272,8 @@ class Fleet:
         self.failure: str | None = None
         ec2 = self.clients("ec2", a.region)
         self.zones = sorted(z["ZoneName"] for z in ec2.describe_availability_zones(
-            Filters=[{"Name": "state", "Values": ["available"]}])["AvailabilityZones"])
+            Filters=[{"Name": "state", "Values": ["available"]}])["AvailabilityZones"]
+            if z["ZoneName"] not in AVOID_ZONES)
 
     def may_launch(self) -> bool:
         """Within the fleet's budget, counting each running box at its own cap."""
@@ -417,7 +422,7 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
                        preferred_zone=zone, launch_wait_minutes=10, arch=image_arch(a.type),
-                       purpose_vcpu_cap=a.vcpu_cap,
+                       purpose_vcpu_cap=a.vcpu_cap, excluded_zones=AVOID_ZONES,
                        tags={"Owner": "bench", "Series": a.series})
     local = fleet.base / name
     keep = not a.discard_streams
@@ -630,6 +635,7 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
                        purpose=PURPOSE, lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=False, root_gb=a.root_gb, purpose_vcpu_cap=a.vcpu_cap,
                        launch_wait_minutes=a.lifetime, arch=image_arch(a.types[0]),
+                       excluded_zones=AVOID_ZONES,
                        tags={"Owner": "bench", "Series": series})
     staged = box_stage(run, f"score{index}", mine)
     # scoring runs the current score.py, not the run's frozen copy: it does not change a

@@ -181,6 +181,8 @@ class SessionSpec:
     #: The zone tried first (a fleet spreads its boxes over zones: BP-3.11); the others
     #: follow, cheapest first.
     preferred_zone: str | None = None
+    #: Zones never used (a fleet's measured reclaim rate there was too high).
+    excluded_zones: tuple[str, ...] = ()
     #: How long a spot launch waits for quota room before it fails loudly (NoCapacity).
     #: A fleet's small sessions (heldout_fleet.py) wait about a minute and are relaunched
     #: by their driver, never left waiting silently (2026-11-21: sessions sat
@@ -659,7 +661,8 @@ class Session:
         zone had capacity) or QUOTA (the account's spot quota is full)."""
         from botocore.exceptions import ClientError
         # cheapest first (the preferred zone before all); a zone without capacity is skipped
-        for zone in sorted(candidate.zones, key=lambda z: z != self.spec.preferred_zone):
+        for zone in sorted((z for z in candidate.zones if z not in self.spec.excluded_zones),
+                           key=lambda z: z != self.spec.preferred_zone):
             subnets = self.ec2.describe_subnets(Filters=[
                 {"Name": "availability-zone", "Values": [zone]},
                 {"Name": "default-for-az", "Values": ["true"]}])["Subnets"]
