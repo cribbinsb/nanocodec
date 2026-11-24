@@ -484,6 +484,22 @@ fn reference_lists(params: &ToolParams) -> ListConfig {
     }
 }
 
+#[inline]
+fn inter_mode_bits(type_bits: f32, candidates: Option<mv_refs::Candidates>, mv: Mv) -> f32 {
+    let Some(candidates) = candidates else {
+        return type_bits;
+    };
+    let target = to_av2(mv);
+    let Some((signal, index)) = block_coder::choose_signalling(candidates, target) else {
+        return f32::INFINITY;
+    };
+    let mut bits = type_bits + mv_refs::mode_bits(candidates, signal, index);
+    if signal == InterMode::New {
+        bits += motion::difference_bits(target, candidates.vectors[index]);
+    }
+    bits
+}
+
 fn to_av2(mv: Mv) -> (i32, i32) {
     (
         i32::from(mv.y) * EIGHTHS_PER_QUARTER,
@@ -1420,18 +1436,26 @@ impl CodecBackend for Av2Backend {
         let PredictionMode::Inter(mv) = *mode else {
             return type_bits;
         };
-        let Ok(candidates) = coder.candidates(block.x, block.y, block.size()) else {
-            return type_bits;
-        };
-        let target = to_av2(mv);
-        let Some((signal, index)) = block_coder::choose_signalling(candidates, target) else {
-            return f32::INFINITY;
-        };
-        let mut bits = type_bits + mv_refs::mode_bits(candidates, signal, index);
-        if signal == InterMode::New {
-            bits += motion::difference_bits(target, candidates.vectors[index]);
-        }
-        bits
+        inter_mode_bits(
+            type_bits,
+            coder.candidates(block.x, block.y, block.size()).ok(),
+            mv,
+        )
+    }
+
+    fn inter_mode_pricer(&self, block: &Block) -> impl Fn(&Self, &Block, Mv) -> f32 + use<> {
+        let (type_bits, candidates) = self.coder.as_ref().map_or((0.0, None), |coder| {
+            let type_bits = if self.key {
+                0.0
+            } else {
+                coder.prediction_type_bits(block.x, block.y, block.size(), true)
+            };
+            (
+                type_bits,
+                coder.candidates(block.x, block.y, block.size()).ok(),
+            )
+        });
+        move |_, _, mv| inter_mode_bits(type_bits, candidates, mv)
     }
 
     fn supports_intra_leaf_cost(&self) -> bool {
