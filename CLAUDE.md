@@ -191,7 +191,9 @@ tools/  eval/  docs/
 - **Which AWS machine (2026-11-24):** `docs/aws-cost-guide.md` (measured, per workload);
   run `tools/dev/aws_choose.py WORKLOAD` before any launch: spot in eu-north-1, the
   smallest valid box, an estimate first and spend reported against it, no on-demand
-  without a stated reason, no idle boxes.
+  without a stated reason, no idle boxes. Every tool that rents spot is designed for reclaims (the guide's
+  four rules: copy off as units finish, act on the notice, retry only what is missing, a
+  reclaim test).
 - **Parallel checks against one base (owner, 2026-11-21).** Preset changes go
   quick → queue → bundle (`nceval.quick`, `nceval.train`; docs/PROCEDURES.md
   "Three-stage checks"): checks run in parallel against one base; a gain is

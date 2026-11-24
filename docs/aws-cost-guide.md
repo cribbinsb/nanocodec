@@ -52,6 +52,35 @@ then names the pick.
 
 8. **c7a (Zen 4) is not used (owner).** Its AVX-512 is double-pumped.
 
+## Spot reclaims: every tool is designed for them (owner, 2026-11-24)
+
+Spot reclaimed about 10 % of boxes in one night. A tool that rents spot meets four rules,
+and a new tool is not landed without them:
+
+1. **Copy off as work finishes.** Each finished work unit leaves the box within a few
+   minutes (`aws_session.Session.pulling`, or `download_new` checkpoints), never only at
+   the end.
+2. **Act on the notice.** The 2-minute spot interruption notice (IMDSv2
+   `spot/instance-action`) triggers a final pull and stops new work. `Session.pulling`
+   checks it every 15 s and pulls at once (493dd7eff).
+3. **Retry only what is missing.** A retry or replacement reruns only the missing units,
+   automatically, within the job's budget.
+4. **Test it.** A test simulates a reclaim mid-run and asserts that at most the in-flight
+   unit is lost.
+
+What a reclaim loses, per tool (audit of 2026-11-24, from the code):
+
+| Tool | Unit | Before | Now | Fix, test |
+|---|---|---|---|---|
+| aws_measure, one-off box | point | the run's points since the last pull; the retry recomputed all | points in flight | 493dd7eff (reseed; notice pull) |
+| aws_measure, warm box (aws_warm) | point | the same; the retry on another warm box recomputed all (no seed) | points in flight | a4a832359 (warm reseed, `cp -n` seed) |
+| aws_cpu_ab | job (a rung x clip, all rounds) | the whole shard: results copied back only at the end; the retry reran every job | the job in flight | ef812fa30 (pulling, `done.json` skip, runs kept across attempts) |
+| nc_remote (build box) | one command | the command in flight; retried once, whole | unchanged unit. On a notice, running jobs are told and new jobs are refused (254) and run on the replacement | dc404a7ef |
+| aws_heldout_chart / heldout_fleet | stream, scored point | minutes since the last pull; a lane is relaunched and skips what it has | as before, plus the notice pull | existing lane tests; 493dd7eff |
+| tools/bench/fleet.py (timing, score) | timed unit, score | the unit in flight (`box.py` reads the notice, checkpoints, replacements rerun what is missing) | unchanged | reference design |
+| aws_ctc, distill box_run | checkpoint | minutes since the last checkpoint; a rerun is whole | not changed (rare use) | open |
+| aws_timing, fixedqp_timing | - | on demand by design (timing) | - | - |
+
 ## Quotas and offerings (Service Quotas and describe-instance-type-offerings, 2026-11-24)
 
 | Region | On-demand standard | Spot standard | c-families offered |
