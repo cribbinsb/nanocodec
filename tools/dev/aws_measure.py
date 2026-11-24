@@ -688,7 +688,7 @@ def choose_machine(arch: str, runs: list[Plan], arms: list[Arm]) -> str:
 
 # --- staging -----------------------------------------------------------------------------
 
-def stage(stage_dir: Path, run: Plan, machine: str = X86) -> None:
+def stage(stage_dir: Path, run: Plan, machine: str = X86, commit: str | None = None) -> None:
     """The box's home as symlinks (listed in manifest.txt, so a half-made staging is
     removed too): repo.tar, nanocodec-data/ (clip sets, the clips' media, libvmaf and
     its model), arms/, inputs/ and seed/ (earlier cloud points of these clips)."""
@@ -696,7 +696,7 @@ def stage(stage_dir: Path, run: Plan, machine: str = X86) -> None:
     job_home = stage_dir / Path(run.layout.root).relative_to(REMOTE_HOME)
     archive = job_home / REPO_ARCHIVE
     archive.parent.mkdir(parents=True, exist_ok=True)
-    archive_tree(archive)
+    archive_tree(archive, commit)
     links = {stage_dir / "nanocodec-data" / p.relative_to(DATA): p
              for p in clip_files(run.clips)}
     paths = load_paths()
@@ -759,15 +759,12 @@ def reseed(stage_dir: Path, names: set[str]) -> int:
     return len(added)
 
 
-def archive_tree(archive: Path) -> None:
-    """This tree at HEAD, refusing uncommitted eval/, tools/ or presets: the box runs HEAD."""
-    dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "eval",
-                            "tools", levels.PRESETS_PATH], capture_output=True, text=True,
-                           check=True).stdout.strip()
-    if dirty:
-        raise SystemExit(f"commit eval/, tools/ and the presets first: the box runs this "
-                         f"tree's HEAD ({dirty.splitlines()[0]} ...)")
-    subprocess.run(["git", "-C", str(REPO), "archive", "-o", str(archive), "HEAD"], check=True)
+def archive_tree(archive: Path, commit: str | None = None) -> None:
+    """The tree the box runs: `commit` (a job's pinned tree, `--tree-commit`), else HEAD,
+    refusing uncommitted eval/, tools/ or presets (nceval.cloud.pinned_tree)."""
+    from nceval.cloud import pinned_tree
+    subprocess.run(["git", "-C", str(REPO), "archive", "-o", str(archive),
+                    commit or pinned_tree()], check=True)
 
 
 def unstage(stage_dir: Path) -> None:
@@ -1167,7 +1164,7 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
         + ("a warm box" if warm else types[0]) + f" ({machine})")
     stage_dir, back = STAGE_ROOT / f"stage-{stamp}", STAGE_ROOT / f"back-{stamp}"
     try:
-        stage(stage_dir, run, machine)
+        stage(stage_dir, run, machine, getattr(args, "tree_commit", None))
         upload = staged_bytes(stage_dir)
         stages = [("prepare", " && ".join(job_setup(run, machine)) if warm
                    else prepare_command(run, machine),
@@ -1233,7 +1230,7 @@ def encode_round(args: argparse.Namespace, session_factory=None) -> dict | None:
         f"{run.rotation}, a warm box ({machine})")
     stage_dir, back = STAGE_ROOT / f"stage-{stamp}", STAGE_ROOT / f"back-{stamp}"
     try:
-        stage(stage_dir, run, machine)
+        stage(stage_dir, run, machine, getattr(args, "tree_commit", None))
         job_home = stage_dir / Path(layout.root).relative_to(REMOTE_HOME)
         (job_home / "seed").symlink_to(Path(args.seed).resolve())
         (job_home / gpuscore.HAVE_FILE).symlink_to(Path(args.have).resolve())
@@ -1785,6 +1782,8 @@ def main(argv: list[str]) -> None:
     p.add_argument("--run-minutes", type=float, default=RUN_CAP_MINUTES,
                    help="the command's time limit on the box")
     p.add_argument("--dry-run", action="store_true", help="stage and print, rent nothing")
+    p.add_argument("--tree-commit", help="the commit the box runs (a long job's pinned tree, "
+                   "nceval.cloud.pinned_tree; default: HEAD, refused when uncommitted)")
     p.add_argument("--score", choices=SCORE_CHOICES, default=DEFAULT_SCORE,
                    help=f"where the points are scored (default {DEFAULT_SCORE}): gpu = encoded "
                         f"on boxes, scored on this PC's GPU (nceval.gpuscore), falling back to "

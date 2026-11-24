@@ -78,6 +78,27 @@ def check_fresh() -> None:
                      f"{INTEGRATION}    ({STALE_ENV}=1 runs the stale copy anyway)")
 
 
+#: What a box runs of this tree (aws_measure stages it from git): an uncommitted change
+#: there is not what the box would run.
+TREE_PATHS = ("eval", "tools", "crates/nc-encoder/presets")
+
+
+def pinned_tree() -> str:
+    """The commit a cloud job's boxes run: HEAD, refused at once (before anything is
+    measured or rented) when eval/, tools/ or the presets have uncommitted changes.
+    A long job (`nceval.train run`) pins it at its start and hands it to every box it
+    launches, so later edits to the tree cannot fail its retries (2026-11-24: two
+    trains lost their boxes to a tree edited while they ran)."""
+    dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--",
+                            *TREE_PATHS], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    if dirty:
+        raise SystemExit(f"commit eval/, tools/ and the presets first: the boxes run this "
+                         f"tree's HEAD ({dirty.splitlines()[0]} ...)")
+    return subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+
+
 #: Set in every nc-remote job (the build box has no AWS credentials to offload with).
 BUILD_BOX_ENV = "NC_REMOTE_BOX"
 

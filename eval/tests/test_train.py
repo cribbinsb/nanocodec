@@ -414,3 +414,11 @@ def test_a_rounds_cpu_summary_is_found_again_and_reused_only_when_complete(tmp_p
     directory.mkdir(parents=True)
     summary.write_text(json.dumps({"rows": [], "decisions": {}}))
     assert not train.reusable_cpu(summary, [arm])  # measured, but not this arm
+
+
+def test_a_box_run_waits_its_planned_time_times_the_margin_plus_quota_and_setup():
+    """The driver's limit per box comes from the box's plan, not a fixed number."""
+    small, big = train.Box(points=100), train.Box(points=4000)
+    assert train.box_limit_minutes(big) - train.box_limit_minutes(small) == pytest.approx(
+        train.BOX_LIMIT_MARGIN * (train.box_minutes(4000) - train.box_minutes(100)))
+    assert train.box_limit_minutes(small) > train.QUOTA_WAIT_MINUTES + train.CLOUD_FIXED_MINUTES

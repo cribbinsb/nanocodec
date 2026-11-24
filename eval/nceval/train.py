@@ -88,7 +88,7 @@ from . import (checkrun, cloud, decision_cpu, interval, jreal, key_shares, level
                levers_ideas, pool)
 from .cbr import DEFAULT_INTRA_PERIOD
 from .budget import MAX_MINUTES
-from .cloud import RUN_CAP_MINUTES
+from .cloud import RUN_CAP_MINUTES, pinned_tree
 from .config import load_paths
 from .encoders.nanocodec import MEDIUM, PRESETS_PATH, param_text, preset_path, read_preset
 from .gatepolicy import EVALUATION_GATE, GatePolicy
@@ -116,8 +116,12 @@ BLAME_MARGIN = {"class": 1.0, "pulse": 0.1, "j": 0.3}
 #: Wall-time limits (minutes): a screen here gets the 30-min budget plus a margin for
 #: its last points; a box run its aws_measure lifetime plus the download.
 LOCAL_LIMIT_MINUTES = MAX_MINUTES + 10
-#: A box run may wait up to aws_session.SessionSpec.launch_wait_minutes (90) for quota.
-CLOUD_LIMIT_MINUTES = 180
+#: A box run's limit: its planned run (box_minutes) times BOX_LIMIT_MARGIN, plus the most
+#: a launch may wait for quota (aws_session.SessionSpec.launch_wait_minutes) and the setup
+#: (CLOUD_FIXED_MINUTES). A driver stopped at it, or killed, leaves a resumable round
+#: (finished screens and the CPU summary are reused by a rerun on the same base).
+BOX_LIMIT_MARGIN = 2.0
+QUOTA_WAIT_MINUTES = 90
 #: Tries per box of a round (a failed box is run once more, on another box).
 BOX_ATTEMPTS = 2
 #: A box run's fixed part (PROCEDURES "On a rented box", measured 2026-11-21 for L1):
@@ -429,6 +433,9 @@ class Base:
     rotation: str
     #: An explicit `train run --k`, in place of each rung's front slope (warned loudly).
     k: float | None = None
+    #: The commit of this tree every box of the run stages (nceval.cloud.pinned_tree,
+    #: taken when the run starts); None for a run here.
+    tree: str | None = None
 
 
 def screen_command(arm: Arm, base: Base, check: str, json_out: Path,
@@ -556,6 +563,11 @@ def pack(arms: list[Arm], sizes: dict[str, tuple[int, int]]) -> list[Box]:
     return boxes
 
 
+def box_limit_minutes(box: Box) -> float:
+    """How long the driver waits for one box run (BOX_LIMIT_MARGIN)."""
+    return QUOTA_WAIT_MINUTES + CLOUD_FIXED_MINUTES + BOX_LIMIT_MARGIN * box_minutes(box.points)
+
+
 def box_minutes(points: int) -> float:
     """A box run's estimate: its points in waves of BOX_WORKERS at POINT_SECONDS each."""
     return points / BOX_WORKERS * POINT_SECONDS / 60
@@ -632,7 +644,8 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
             log = directory / f"box-{index}{suffix}.log"  # every attempt keeps its log
             try:
                 run_logged(["python3", str(AWS_MEASURE), "--budget", f"{budget:g}", "--batch",
-                            str(batch)], log, CLOUD_LIMIT_MINUTES)
+                            str(batch), *(["--tree-commit", base.tree] if base.tree else [])],
+                           log, box_limit_minutes(box))
             except RuntimeError as error:  # the screens that finished still count
                 print(f"  box {index}: {str(error).splitlines()[0]}", flush=True)
             results = [finished(arm.directory / f"{check}.json", base)
@@ -1080,9 +1093,11 @@ def run(args: argparse.Namespace, measure: Measure | None = None) -> list[dict]:
         raise SystemExit("nothing queued for that")
     binary = Path(args.binary).resolve() if args.binary else checkrun.landed_binary(args.base)
     from . import buildinfo
-    base = Base(binary, buildinfo.info_of(binary).get("commit") or args.base,
-                checkrun.presets_beside(binary), pool.rotation_key(args.rotation), args.k)
     cloud = not args.local
+    # refused here, in seconds, before anything is measured or rented
+    tree = pinned_tree() if cloud and not args.plan else None
+    base = Base(binary, buildinfo.info_of(binary).get("commit") or args.base,
+                checkrun.presets_beside(binary), pool.rotation_key(args.rotation), args.k, tree)
     if measure is None:
         def measure(arms, base_):
             return measure_arms(arms, base_, cloud, args.budget, args.workers)

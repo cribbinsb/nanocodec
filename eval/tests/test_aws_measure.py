@@ -61,7 +61,7 @@ def data(tmp_path, monkeypatch):
     monkeypatch.setattr(aws_measure, "DATA", root)
     monkeypatch.setattr(aws_measure, "CLOUD_WORK", root / "work/cloud-measure")
     monkeypatch.setattr(aws_measure, "STAGE_ROOT", root / "work/stage")
-    monkeypatch.setattr(aws_measure, "archive_tree", lambda path: path.write_bytes(b"tar"))
+    monkeypatch.setattr(aws_measure, "archive_tree", lambda path, commit=None: path.write_bytes(b"tar"))
     clips = [Clip("a", root / "clips/main/a.yuv", 64, 48, 30.0, 150, 900.0, "static", "train"),
              Clip("b", root / "clips/pool/b.mp4", 64, 48, 30.0, 150, 900.0, "pan", "train")]
     monkeypatch.setattr(aws_measure, "command_clips", lambda command, paths, rotation: clips)
@@ -441,3 +441,28 @@ def test_a_reclaimed_warm_box_s_retry_re_runs_only_the_missing_points(tmp_path, 
     assert seen == [[], ["clip_a", "f150-ip300"]]
     [step] = aws_measure.seed_steps(warm=True)  # copied in without overwriting the box's own
     assert "cp -rn" in step and step.startswith(f"if [ -d {aws_measure.REMOTE_SEED} ]")
+
+
+def test_a_dirty_tree_is_refused_at_once_and_a_pinned_commit_is_archived(tmp_path, monkeypatch):
+    """nceval.cloud.pinned_tree refuses uncommitted eval/, tools/ or presets before
+    anything is rented; a job's pinned commit is what the box gets, whatever the tree."""
+    from nceval import cloud
+    repo = tmp_path / "repo"
+    (repo / "eval").mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True,  # noqa: E731
+                                    capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    (repo / "eval" / "a.py").write_text("1\n")
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a")
+    monkeypatch.setattr(cloud, "REPO", repo)
+    pinned = cloud.pinned_tree()
+    assert pinned == git("rev-parse", "HEAD")
+    (repo / "eval" / "a.py").write_text("2\n")
+    with pytest.raises(SystemExit, match="commit eval/"):
+        cloud.pinned_tree()
+    monkeypatch.setattr(aws_measure, "REPO", repo)
+    aws_measure.archive_tree(tmp_path / "t.tar", pinned)  # the dirty tree does not matter
+    listed = subprocess.run(["tar", "-xOf", str(tmp_path / "t.tar"), "eval/a.py"],
+                            capture_output=True, text=True, check=True).stdout
+    assert listed == "1\n"
