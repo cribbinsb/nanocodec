@@ -179,8 +179,17 @@ def append(rows: list[dict], path: Path | None = None) -> int:
     return len(new)
 
 
+#: Where the run measuring the rows was scored (aws_measure sets it for GPU-scored runs);
+#: appended to each row's `source`, beside the CPU path's own "(aws ..., CPU metrics)".
+SCORED_ON_ENV = "NC_SCORED_ON"
+
+
 def record(rows: list[dict], what: str) -> None:
     """Live append from a measuring tool: never fails the run, but says so loudly."""
+    scored = os.environ.get(SCORED_ON_ENV)
+    if scored:
+        rows = [{**row, "source": f"{row.get('source') or what}; scored on {scored}"}
+                for row in rows]
     try:
         added = append(rows)
         print(f"levers: {added} new row(s) of {what} in {spool_path()}", flush=True)

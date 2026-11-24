@@ -389,6 +389,14 @@ before every batch.
 
 ## What the tools do by default now
 
+- **A fallback from GPU to CPU scoring is loud and recorded (2026-11-24).** Every result
+  has `scored_on` (GPU on the PC, or CPU on a box) and, after a fallback, `fallback_reason`
+  (`disk floor: ...`, `GPU memory: ...`, `queue wait: ...`, `service memory: ...`, `encode
+  round ... failed`); ledger rows carry the same in their `source`. The fallback prints one
+  `!!!` line with the CPU path's planned cost against the GPU path's, and is refused
+  (nothing launched) when that CPU cost passes `--budget`. (A batch had gone to CPU on the
+  disk floor at about 5x the cost, silently.)
+
 - **A run is planned against the run cap before launch (2026-11-24).** `aws_measure` plans
   a screen, quick, final-check or fixedqp ab run as max(job_points x 60 vCPU-s / box vCPUs,
   its longest command's floor: 26 min a long-window final check, 8 min a quick) and needs it

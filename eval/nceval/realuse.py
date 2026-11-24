@@ -333,7 +333,7 @@ class Runner:
                 raise
             # GPU-scored (nceval.gpuscore): a local guard, so the command goes to the
             # CPU path instead of failing (its encoded streams are kept for a retry)
-            raise gpuscore.GpuUnavailable(str(error)) from error
+            raise gpuscore.GpuUnavailable(f"disk floor: {error}") from error
         return results
 
     def curves(self, jobs: list[tuple[Bench, Point]], results: list[dict | None]) -> dict:

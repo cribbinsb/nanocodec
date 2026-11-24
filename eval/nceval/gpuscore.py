@@ -95,6 +95,8 @@ SERVICE_SLICE = "nanocodec-gpu-score.slice"
 SERVICE_COMMANDS = 3
 QUEUE_WAIT_MINUTES = 10
 QUEUE_POLL_SECONDS = 15
+#: Where a GPU-scored command that falls back writes why (aws_measure records it).
+FALLBACK_REASON_ENV = "NC_GPU_FALLBACK_REASON"
 #: aws_measure's exit status when the GPU path cannot go on (a guard, a failed round):
 #: it then runs the command on the CPU path.
 FALLBACK_EXIT = 75
@@ -143,9 +145,9 @@ def gate_reason(minimum_mib: int, free_mib: Callable[[], int | None] = gpu_free_
     """Why the GPU may not score now (under `minimum_mib` free), or None."""
     free = free_mib()
     if free is None:
-        return "nvidia-smi reports no GPU memory"
+        return "GPU memory: nvidia-smi reports none"
     if free < minimum_mib:
-        return f"{free} MiB GPU memory free, under {minimum_mib}"
+        return f"GPU memory: {free} MiB free, under {minimum_mib}"
     return None
 
 
@@ -158,7 +160,7 @@ def local_reason(work: Path, gpu: Callable[[], str | None] | None = None) -> str
     try:
         check_disk(work)
     except DiskBudgetExceeded as error:
-        return str(error)
+        return f"disk floor: {error}"
     return None
 
 
@@ -313,6 +315,9 @@ class GpuUnavailable(SystemExit):
 
     def __init__(self, reason: str):
         print(f"gpu-score: {reason}: falling back to CPU scoring on a box", flush=True)
+        path = os.environ.get(FALLBACK_REASON_ENV)
+        if path:
+            Path(path).write_text(f"{reason}\n")
         super().__init__(FALLBACK_EXIT)
 
 

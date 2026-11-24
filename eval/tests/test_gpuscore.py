@@ -1,6 +1,7 @@
 """nceval.gpuscore and aws_measure's GPU path: the guards, the fallback, the encode rounds
 and a reclaim mid-round (nothing is rented, no GPU is used)."""
 import time
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -16,7 +17,7 @@ def test_the_memory_gate_needs_the_free_memory_it_asks_for():
     assert gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: 11788) is None
     assert "under 8192" in gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: 8000)
     assert gpuscore.gate_reason(gpuscore.BATCH_FREE_MIB, lambda: 8000) is None
-    assert "no GPU memory" in gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: None)
+    assert gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: None).startswith("GPU memory")
 
 
 def test_the_gate_has_no_fixed_hours():
@@ -142,10 +143,10 @@ def test_a_full_service_scores_on_a_box_instead(tmp_path, monkeypatch):
     holders = [gpuscore.GpuQueue() for _ in range(gpuscore.SERVICE_COMMANDS)]
     assert all(h.acquire(wait_s=0) is None for h in holders)
     commands = [["python3", "-m", "nceval.quick", "--json", "x"]]
-    assert aws_measure.gpu_score(None, commands) is None
+    assert aws_measure.gpu_score(None, commands)[0].startswith("queue wait")
     holders[0].release()
-    monkeypatch.setattr(gpuscore, "gate_reason", lambda minimum: "7000 MiB free")
-    assert aws_measure.gpu_score(None, commands) is None
+    monkeypatch.setattr(gpuscore, "gate_reason", lambda minimum: "GPU memory: 7000 MiB free")
+    assert aws_measure.gpu_score(None, commands) == ["GPU memory: 7000 MiB free"]
     for holder in holders[1:]:
         holder.release()
 
@@ -353,7 +354,8 @@ def test_a_full_slice_sends_the_command_to_cpu_scoring(tmp_path, monkeypatch):
     monkeypatch.setattr(gpuscore, "memory_reason", lambda n: "no room")
     monkeypatch.setattr(gpuscore, "local_reason", lambda *a: None)
     args = type("A", (), {"gpu_wait": 0})()
-    assert aws_measure.gpu_score(args, [["python3", "-m", "nceval.quick", "--json", "x"]]) is None
+    assert aws_measure.gpu_score(args, [["python3", "-m", "nceval.quick", "--json", "x"]]) == \
+        ["service memory: no room"]
     assert gpuscore.GpuQueue(tmp_path / "queue").acquire(wait_s=0) is None  # place released
 
 
@@ -512,3 +514,31 @@ def test_stop_if_idle_stops_only_a_box_with_no_job(tmp_path, monkeypatch):
     assert not aws_warm.path_of("i-free").exists()
     assert not aws_warm.stop_if_idle("i-busy") and stopped == ["i-free"]
     assert not aws_warm.stop_if_idle("i-gone")
+
+
+def test_a_fallback_is_loud_with_its_cost_and_refused_past_the_budget(monkeypatch, capsys):
+    monkeypatch.setattr(aws_measure, "planned_rounds_usd", lambda commands: 0.02)
+    monkeypatch.setattr(aws_measure, "planned_cpu_usd", lambda commands: 0.21)
+    commands = [["python3", "-m", "nceval.quick", "--json", f"o{i}"] for i in range(6)]
+    args = argparse.Namespace(budget=4.0)
+    aws_measure.announce_fallback(args, commands, "disk floor: 195 GiB free")
+    err = capsys.readouterr().err
+    assert "scored on CPU because: disk floor" in err and "(+$0.190)" in err
+    with pytest.raises(SystemExit, match="passes --budget"):
+        aws_measure.announce_fallback(argparse.Namespace(budget=0.1), commands, "queue wait")
+
+
+def test_a_fallen_back_command_writes_why(tmp_path, monkeypatch):
+    monkeypatch.setenv(gpuscore.FALLBACK_REASON_ENV, str(tmp_path / "why.txt"))
+    with pytest.raises(SystemExit):
+        raise gpuscore.GpuUnavailable("disk floor: 195 GiB free")
+    assert (tmp_path / "why.txt").read_text().strip() == "disk floor: 195 GiB free"
+
+
+def test_ledger_rows_say_where_they_were_scored(monkeypatch, tmp_path):
+    from nceval import levers
+    seen = []
+    monkeypatch.setattr(levers, "append", lambda rows: seen.extend(rows) or len(rows))
+    monkeypatch.setenv(levers.SCORED_ON_ENV, aws_measure.SCORED_GPU)
+    levers.record([{"id": "x", "source": "quick.json"}], "nceval.quick")
+    assert seen[0]["source"] == f"quick.json; scored on {aws_measure.SCORED_GPU}"
