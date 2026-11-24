@@ -106,7 +106,9 @@ UNIT_JOBS = 8
 INBOX_SECONDS = 120
 POLL_S = 30
 LIFETIME_MARGIN_MIN = 10
-#: A box whose records stop growing this long while it holds work is given up (and replaced).
+#: A box whose log (box.py prints a heartbeat every minute) stops growing this long is given
+#: up and replaced. Not its records: a 1080p encode can take longer than this (2026-11-24: the
+#: AOM-CTC Fixed QP fleets lost boxes in the middle of long encodes on a records rule).
 BOX_STALL_MIN = 10
 #: The clips a box keeps on its tmpfs (c8i.2xlarge: 16 GiB of memory), least recently used
 #: evicted first; the reference clip and clips with work in flight are never evicted.
@@ -480,12 +482,13 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
 def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
               keep: bool) -> str:
     """Poll the box every POLL_S: checkpoint its new records, settle them, keep it fed."""
-    last_growth, size = utc_minutes_since(s.launched), -1
+    last_growth, size = utc_minutes_since(s.launched), ""
     while True:
         if fleet.stop.wait(POLL_S):
             raise BoxLost("stopped by the driver")
         probe = s.ssh("cat bench/encode.log.status 2>/dev/null; echo ---; "
-                      "tail -n 3 bench/encode.log", check=False, quiet=True)
+                      "stat -c %s bench/encode.log; echo ---; tail -n 3 bench/encode.log",
+                      check=False, quiet=True)
         if probe.returncode != 0:
             state = s.state()
             if state != "running":
@@ -494,16 +497,15 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
             continue
         s.download_new("bench/out", local, CHECKPOINT)
         fleet.queue.settle(name, settled_ids(local, keep))
-        status, _, tail = probe.stdout.partition("---\n")
+        status, _, rest = probe.stdout.partition("---\n")
+        log_size, _, tail = rest.partition("---\n")
         if status.strip():
             return box_outcome(local, status.strip(), tail)
-        grown = (local / "encodes.jsonl").stat().st_size if (local / "encodes.jsonl").exists() \
-            else 0
         now = utc_minutes_since(s.launched)
-        if grown != size:
-            size, last_growth = grown, now
-        elif fleet.queue.held(name) and now - last_growth > BOX_STALL_MIN:
-            raise BoxLost(f"no new record for {BOX_STALL_MIN} min")
+        if log_size.strip() != size:
+            size, last_growth = log_size.strip(), now
+        elif now - last_growth > BOX_STALL_MIN:
+            raise BoxLost(f"its log was silent for {BOX_STALL_MIN} min")
         feed.top_up(median_job_s(local), recorded_ids(local))
 
 
