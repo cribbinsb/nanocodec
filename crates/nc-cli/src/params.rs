@@ -335,6 +335,10 @@ mod tests {
         expected.set("fixed_qp.rate.cadence_period", 8.0);
         expected.set("fixed_qp.rate.cadence_base_boost", 4.0);
         expected.set("fixed_qp.rate.cadence_startup_period", 0.0);
+        // Fast's fixed-QP second reference and moving-key coarsening (Brief 19, 2026-11-24).
+        expected.set("fixed_qp.structure.unified", 1.0);
+        expected.set("fixed_qp.structure.secondary_min_depth", 0.0);
+        expected.set("fixed_qp.rate.fixed_qp_moving_key", 6.0);
         // Fast takes the first-key overflow guard (2026-11-24).
         expected.set("rate.first_key_model", 2.0);
         assert_eq!(

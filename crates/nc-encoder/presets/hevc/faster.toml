@@ -114,8 +114,6 @@ rate.period_ceiling = 1
 rate.key_still_boost = 4
 structure.unified = 1
 structure.inherited_depth = 1
-# HEVC Default's fixed-QP profile (2026-11-14) stays off here: pinned, byte-identical.
-rate.fixed_qp_profile = 0
 # The Default's sub-sample refinement gates before 2026-11-15, pinned so this
 # preset's streams do not move with the Default.
 decision.skip_no_refine_lambdas = 0.25
@@ -186,3 +184,14 @@ decision.subpel_seed_shift_zero_mv = 0
 # Periodic keys at rate.key_cap_buffer 1.0, the first key at 0.8: nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams: only the first key, unchanged), final check BETTER at 1/150 and 1/300
 # (-1.02 / -0.42 %). Cap 1.0 on the first key too was ejected on L3 (2026-11-22).
 rate.key_cap_buffer_first = 0.8
+
+# Fixed QP only (`fixed_qp.`; Brief 19, docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
+# restore full cadence (`cadence_static_scaling=0`) when `inherited_depth` turns off at
+# fixed QP, enable moving-key (+6), and restore low-QP partition depth (`depth_removal_min_quantizer=0.86`).
+# Pool `nceval.fixedqp ab`, draw `fixedqp-2026-11-24`, n=24: 600 f J -7.3% [-8.5, -5.5]
+# (PSNR -8.6%, VMAF -6.3%, MS-SSIM -8.5%); c8i / c8g fixed-QP cycles +17.91 / +15.42%
+# (slope -0.44%/1% vs ladder -0.384%). CBR unchanged.
+fixed_qp.refs.second_full = 0
+fixed_qp.rate.cadence_static_scaling = 0
+fixed_qp.rate.fixed_qp_moving_key = 6
+fixed_qp.planner.depth_removal_min_quantizer = 0.86

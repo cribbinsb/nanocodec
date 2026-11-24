@@ -89,8 +89,6 @@ h264.static_skip_chroma_scale = 1.56
 h264.intra_rd = 0
 # Default dropped its motion-search shortcuts (2026-11-14, fixed-qp program); this preset keeps them.
 analysis.static_sad_per_pixel = 1
-# H.264 Default's fixed-QP profile (2026-11-15) stays off here: pinned, byte-identical.
-rate.fixed_qp_profile = 0
 # The Default's split search without the uniform-vector exit (2026-11-15),
 # pinned so this preset's streams do not move with the Default.
 h264.split_uniform_qpel = 4
@@ -172,3 +170,13 @@ adapt.refine_target = 0.02
 # AMBIGUOUS (no loss), final check (full ladder) J -0.73 % [-1.05, -0.46] BETTER, no guard,
 # worst-1 % Y -3.5 %. Three finalists: final check -0.38 % at +4.3..+4.7 % CPU, not taken.
 decision.exact_finalists = 2
+
+# Fixed QP only (`fixed_qp.`; Brief 19, docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
+# unpin H.264's fixed-QP profile (`cadence_leaf_penalty=2`, `base_lambda_scale=0.8`,
+# `keyframe_qp_offset=8`) + moving-key (+6) and relax the low-QP inter zero-residual
+# scale (`2 -> 1`, nonbase `3 -> 2`). Pool `nceval.fixedqp ab`, draw `fixedqp-2026-11-24`,
+# n=24: 600 f J -6.8% [-7.3, -6.0] (PSNR -6.5%, VMAF -5.1%, MS-SSIM -9.3%); c8i / c8g
+# fixed-QP cycles +8.52 / +10.19% (slope -0.73%/1% vs ladder -0.528%). CBR unchanged.
+fixed_qp.rate.fixed_qp_moving_key = 6
+fixed_qp.h264.inter_zero_luma_scale = 1
+fixed_qp.nonbase.h264.inter_zero_luma_scale = 2

@@ -203,6 +203,15 @@ rate.cadence_startup_period = 8
 fixed_qp.rate.cadence_period = 8
 fixed_qp.rate.cadence_base_boost = 4
 fixed_qp.rate.cadence_startup_period = 0
+# Fixed QP only (`fixed_qp.`; Brief 19, docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
+# enable second reference (`structure.unified=1`, `secondary_min_depth=0`) and moving-key (+6)
+# at fixed QP, resolving the AV1 fast vs faster fixed-QP inversion. Pool `nceval.fixedqp ab`,
+# draw `fixedqp-2026-11-24`, n=24: 600 f J -2.9% [-3.3, -2.3] (PSNR -3.2%, VMAF -1.8%,
+# MS-SSIM -3.6%); c8i / c8g fixed-QP cycles +5.00 / +5.66% (slope -0.54%/1% vs ladder -0.140%).
+# CBR unchanged.
+fixed_qp.structure.unified = 1
+fixed_qp.structure.secondary_min_depth = 0
+fixed_qp.rate.fixed_qp_moving_key = 6
 
 # The first-key size model's overflow guard (rate.first_key_model 2, trigger 1.10, room aim
 # 0.92; fa8f526d8 / 4b1da4f5e): a first key predicted past 1.10 of its strict room is
