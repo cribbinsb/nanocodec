@@ -280,7 +280,9 @@ def parse_perf(text: str) -> dict:
         if len(fields) < 3 or line.startswith("#"):
             continue
         value, event = fields[0], fields[2].split(":")[0]
-        if value.startswith("<"):
+        # a count of exactly 0 over an encode means the instance does not expose the event
+        # (2026-11-24: c8i.2xlarge reads 0 cache references and misses)
+        if value.startswith("<") or float(value) == 0:
             missing.append(event)
         else:
             counted[event] = int(float(value))

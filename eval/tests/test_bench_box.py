@@ -113,11 +113,13 @@ def test_perf_counters_parse_and_unsupported_events_are_listed():
             "5023456789,,instructions,1000000,100.00,1.67,insn per cycle\n"
             "<not supported>,,stalled-cycles-backend,0,100.00,,\n"
             "1234567,,cache-misses,1000000,100.00,,\n"
-            "<not counted>,,LLC-load-misses:u,0,0.00,,\n")
+            "<not counted>,,LLC-load-misses:u,0,0.00,,\n"
+            "0,,cache-references,1000000,100.00,,\n")
     out = box.parse_perf(text)
     assert out["counters"] == {"cycles": 3012345678, "instructions": 5023456789,
                                "cache-misses": 1234567}
-    assert out["counters_unavailable"] == ["stalled-cycles-backend", "LLC-load-misses"]
+    assert out["counters_unavailable"] == ["stalled-cycles-backend", "LLC-load-misses",
+                                           "cache-references"]
 
 
 def test_a_box_without_perf_records_the_counters_unavailable(tmp_path, monkeypatch):
