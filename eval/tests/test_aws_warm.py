@@ -323,3 +323,19 @@ def test_a_study_resumed_at_its_recorded_tool_version_is_not_checked(monkeypatch
     monkeypatch.delenv(cloud.PINNED_ENV)
     with pytest.raises(SystemExit):
         tune_pool.check_started("v0")  # tools changed since: checked, and behind
+
+
+def test_graviton_boxes_are_arm_and_never_take_an_x86_job(registry):
+    """aws_measure --arch aarch64 asks for family c8g (docs/aws-cost-guide.md)."""
+    assert aws_warm.ami_arch("c8g.16xlarge") == "arm64" and aws_warm.ami_arch("c7gn.large") == "arm64"
+    assert aws_warm.ami_arch("c7i.24xlarge") == "amd64" and aws_warm.ami_arch("c6g.large") == "arm64"
+    spec = aws_warm.warm_spec("eu-north-1", 10, "c8g")
+    assert spec.arch == "arm64" and spec.instance_type == "c8g.16xlarge"
+    pricey_box(registry, "i-arm", price=0.35, region="eu-north-1")
+    record = json.loads((registry / "i-arm.json").read_text())
+    record["spec"]["instance_type"] = "c8g.16xlarge"
+    (registry / "i-arm.json").write_text(json.dumps(record))
+    box, _, fresh = aws_warm.acquire("x86-job", SPEC, lambda s: None)
+    assert fresh and box.instance_id != "i-arm"  # an x86 job launched its own box
+    box, _, fresh = aws_warm.acquire("arm-job", SPEC, lambda s: None, family="c8g")
+    assert box.instance_id == "i-arm" and not fresh

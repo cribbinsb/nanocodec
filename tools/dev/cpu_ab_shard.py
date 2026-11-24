@@ -58,7 +58,7 @@ TARGETS = {
     #: Graviton4 on one vCPU (c8g.medium, about 1/10 of c8g.2xlarge's spot price): measured as
     #: quiet as c8g.2xlarge on 2026-11-24 (docs/aws-cost-guide.md); not a default until the
     #: owner moves the benchmark's Graviton series.
-    "graviton4-1": Target("c8g.medium", "eu-north-1", "arm64", "aarch64",
+    "graviton4medium": Target("c8g.medium", "eu-north-1", "arm64", "aarch64",
                           "Graviton4, Neoverse V2, one vCPU", timed_cpu=0, single_cpu=True),
     "zen5": Target("c8a.2xlarge", "eu-west-1", "amd64", "x86_64", "EPYC Turin, Zen 5",
                    on_demand=True),

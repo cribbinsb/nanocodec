@@ -366,3 +366,27 @@ def test_a_run_stopped_at_the_cap_keeps_every_point_it_pulled_back(data, tmp_pat
 def test_a_capped_failure_is_told_apart_from_a_failed_command():
     assert aws_measure.capped("no result in 35.0 min\n  remote log tail:")
     assert not aws_measure.capped("exit status 1") and not aws_measure.capped(None)
+
+
+def test_arm_boxes_only_for_our_encoder_with_clean_commits(monkeypatch):
+    """--arch auto: aarch64 when the job allows it, x86_64 otherwise; --arch aarch64 fails loudly."""
+    run = type("R", (), {"command": aws_measure.Command.parse(["--", *SCREEN])})()
+    gap = type("R", (), {"command": aws_measure.Command.parse(
+        ["--", "python3", "-m", "nceval.fixedqp", "gap"])})()
+    assert aws_measure.choose_machine(aws_measure.X86, [gap], []) == aws_measure.X86
+    assert aws_measure.choose_machine("auto", [gap], []) == aws_measure.X86
+    with pytest.raises(SystemExit, match="reference encoders"):
+        aws_measure.choose_machine(aws_measure.ARM, [gap], [])
+    monkeypatch.setattr(aws_measure, "arm_reason", lambda runs, arms: None)
+    assert aws_measure.choose_machine("auto", [run], []) == aws_measure.ARM
+    assert aws_measure.auto_types(5000, aws_measure.AUTO_SIZES_ARM)[0] == "c8g.16xlarge"
+    assert aws_measure.auto_types(20, aws_measure.AUTO_SIZES_ARM)[0] == "c8g.8xlarge"
+
+
+def test_only_a_clean_commit_names_an_aarch64_build(monkeypatch):
+    commit = "d51e02c3f1cf90bd527e296497d568940b1d6daf"
+    for version, expected in ((f"nanocodec 0.6.0 {commit}", commit),
+                              (f"nanocodec 0.6.0 {commit}-dirty.ab12", None),
+                              ("nanocodec 0.6.0 unknown", None)):
+        monkeypatch.setattr(aws_measure, "version_of", lambda binary, v=version: v)
+        assert aws_measure.commit_of(Path("nanocodec")) == expected
