@@ -40,3 +40,15 @@ def test_a_launcher_without_a_reclaim_test_fails():
 
 def test_every_registered_reclaim_test_exists():
     assert check.missing_tests() == []
+
+
+def test_a_tree_without_git_is_walked(tmp_path):
+    """The build box's synced copy has no .git (2026-11-24: `git ls-files` exited 128 there
+    and failed the verifier's checks)."""
+    (tmp_path / "tools/dev").mkdir(parents=True)
+    (tmp_path / "tools/dev/x.py").write_text("x = 1\n")
+    (tmp_path / "eval/tests").mkdir(parents=True)
+    (tmp_path / "eval/tests/test_x.py").write_text("x = 1\n")
+    (tmp_path / "crates").mkdir()
+    (tmp_path / "crates/y.py").write_text("y = 1\n")
+    assert check.tracked(tmp_path) == ["tools/dev/x.py"]

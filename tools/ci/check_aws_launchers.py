@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import ast
 import re
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_names import tracked as python_files  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 GUIDE = REPO / "docs/aws-cost-guide.md"
@@ -82,10 +84,11 @@ RECLAIM_TESTS = {
 }
 
 
-def tracked() -> list[str]:
-    out = subprocess.run(["git", "-C", str(REPO), "ls-files", "tools", "eval"],
-                         capture_output=True, text=True, check=True).stdout.split()
-    return [f for f in out if f.endswith(".py") and "/tests/" not in f
+def tracked(root: Path = REPO) -> list[str]:
+    """The Python files checked (repository-relative): git's list, or a walk of the tree
+    where there is no repository (the build box's synced copy: check_names.tracked)."""
+    files = [str(path.relative_to(root)) for path in python_files(".py", root)]
+    return [f for f in files if f.startswith(("tools/", "eval/")) and "/tests/" not in f
             and not f.startswith("eval/tests") and f != "tools/ci/check_aws_launchers.py"]
 
 
