@@ -328,8 +328,8 @@ CPUQuota 800 %, MemoryMax 6G for them all), on one VMAFx server and 4 machine-wi
 slots, each command with an equal share of the workers; a command waits for a place up to
 10 min (`--gpu-wait`), then scores on a box's CPU. (Until 2026-11-24 one run at a time:
 other agents' quicks held it most of the time and fell back to paid CPU scoring.)
-8 GB free to start and 4 GB before each batch (nvidia-smi, 3-minute wait); never 00:45-03:00
-(the other project's nightly crons, disabled on 2026-11-24, may return); the disk budget
+8 GB free to start and 4 GB before each batch (nvidia-smi, 3-minute wait), at any hour (no fixed
+window since 2026-11-24: the free-memory gate covers anything else on the card); the disk budget
 before every batch.
 
 **Measured** (h264 faster + quant.trellis=1, d51e02c3, draw 2026-11-24):

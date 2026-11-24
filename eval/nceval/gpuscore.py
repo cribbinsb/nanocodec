@@ -29,9 +29,9 @@ path, never oversubscribes:
   - the local work directory's disk budget (nceval.diskguard), checked before every
     batch and so before every encode round (2026-11-24: a quick's round encoded its
     points, then the run died on the budget here with no fallback);
-  - never in the quiet hours QUIET_START..QUIET_END (local time): the other project's
-    nightly cron jobs (01:00 and 03:00) used the card, and the PC crashed at 02:19.
-    They are disabled since 2026-11-24 but may be re-enabled, so the block stays.
+  - no fixed quiet hours (coordinator, 2026-11-24: the other project's nightly cron jobs
+    that used the card are disabled; the free-memory gates above cover anything else on
+    it, before every batch).
 Mid-run, a guard that fails ends the run with FALLBACK_EXIT; aws_measure then runs the
 command on the CPU path. Each batch gets at most one round; what it still lacks is
 encoded here.
@@ -39,7 +39,6 @@ encoded here.
 
 from __future__ import annotations
 
-import datetime
 import fcntl
 import json
 import os
@@ -81,8 +80,6 @@ START_FREE_MIB = 8 * 1024
 BATCH_FREE_MIB = 4 * 1024
 VRAM_WAIT_SECONDS = 180
 VRAM_POLL_SECONDS = 15
-QUIET_START = datetime.time(0, 45)
-QUIET_END = datetime.time(3, 0)
 #: The scoring service's bounds (SERVICE_SLICE) and its GPU slots.
 #: 800 % and 6G since 2026-11-24 (coordinator: the PC has 30 threads and 48 GB free; at
 #: 400 % three concurrent final-checks would take ~50 min each, one alone took 16.7).
@@ -112,16 +109,8 @@ def gpu_free_mib() -> int | None:
     return int(lines[0]) if out.returncode == 0 and lines and lines[0].isdigit() else None
 
 
-def in_quiet_hours(now: datetime.datetime | None = None) -> bool:
-    moment = (now or datetime.datetime.now()).time()
-    return QUIET_START <= moment < QUIET_END
-
-
-def gate_reason(minimum_mib: int, free_mib: Callable[[], int | None] = gpu_free_mib,
-                now: datetime.datetime | None = None) -> str | None:
-    """Why the GPU may not score now (the quiet hours, under `minimum_mib` free), or None."""
-    if in_quiet_hours(now):
-        return f"quiet hours {QUIET_START:%H:%M}-{QUIET_END:%H:%M} (the other project's nightly)"
+def gate_reason(minimum_mib: int, free_mib: Callable[[], int | None] = gpu_free_mib) -> str | None:
+    """Why the GPU may not score now (under `minimum_mib` free), or None."""
     free = free_mib()
     if free is None:
         return "nvidia-smi reports no GPU memory"
@@ -151,7 +140,7 @@ def wait_for_gpu(minimum_mib: int = BATCH_FREE_MIB,
     deadline = time.monotonic() + wait_s
     while True:
         reason = gate_reason(minimum_mib, free_mib)
-        if reason is None or in_quiet_hours() or time.monotonic() >= deadline:
+        if reason is None or time.monotonic() >= deadline:
             return reason
         sleep(poll_s)
 

@@ -967,7 +967,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     with an equal share of the workers. A command waits for a place (flocks under
     `~/nanocodec-data/run/gpu-score/`) up to 10 min (`--gpu-wait`), then scores on a box's CPU.
   - **Guards (all tested in `eval/tests/test_gpuscore.py`).** At least 8 GB of GPU memory
-    free to start, and 4 GB before each batch (3 min wait). Never between 00:45 and 03:00.
+    free to start, and 4 GB before each batch (3 min wait), at any hour (no fixed window).
     The disk budget before every batch. A guard or round that fails mid-run exits 75, and
     aws_measure reruns that command on the Graviton CPU path (its encoded streams are kept
     24 h for a retry).

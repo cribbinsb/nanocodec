@@ -1,6 +1,5 @@
 """nceval.gpuscore and aws_measure's GPU path: the guards, the fallback, the encode rounds
 and a reclaim mid-round (nothing is rented, no GPU is used)."""
-import datetime
 import time
 import json
 import sys
@@ -14,24 +13,19 @@ from nceval import gpuscore  # noqa: E402
 
 
 def test_the_memory_gate_needs_the_free_memory_it_asks_for():
-    noon = datetime.datetime(2026, 11, 24, 12, 0)
-    assert gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: 11788, noon) is None
-    assert "under 8192" in gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: 8000, noon)
-    assert gpuscore.gate_reason(gpuscore.BATCH_FREE_MIB, lambda: 8000, noon) is None
-    assert "no GPU memory" in gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: None, noon)
+    assert gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: 11788) is None
+    assert "under 8192" in gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: 8000)
+    assert gpuscore.gate_reason(gpuscore.BATCH_FREE_MIB, lambda: 8000) is None
+    assert "no GPU memory" in gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: None)
 
 
-@pytest.mark.parametrize("hour,minute,quiet", [(0, 44, False), (0, 45, True), (2, 19, True),
-                                               (2, 59, True), (3, 0, False), (12, 0, False)])
-def test_never_in_the_quiet_hours(hour, minute, quiet):
-    now = datetime.datetime(2026, 11, 24, hour, minute)
-    assert gpuscore.in_quiet_hours(now) is quiet
-    reason = gpuscore.gate_reason(0, lambda: 32000, now)
-    assert (reason is not None and "quiet hours" in reason) is quiet
+def test_the_gate_has_no_fixed_hours():
+    """Coordinator, 2026-11-24: no quiet hours; the free-memory gate decides at 02:19 too."""
+    assert not hasattr(gpuscore, "in_quiet_hours")
+    assert gpuscore.gate_reason(0, lambda: 32000) is None
 
 
 def test_the_batch_gate_waits_for_memory_then_gives_up(monkeypatch):
-    monkeypatch.setattr(gpuscore, "in_quiet_hours", lambda now=None: False)
     free = iter([1000, 1000, 5000])
     slept = []
     assert gpuscore.wait_for_gpu(4096, lambda: next(free), wait_s=60, poll_s=1,
