@@ -51,7 +51,9 @@ outside the project. A result made any other way is not published.
    `report.py` (section 13).
 6. **Rehearse, then run (BP-3.11).** No full run starts until `fleet.py rehearse` has passed on
    the same tools commit, and until `fleet.py preflight` has shown its checks and cost envelope
-   and the envelope has been approved once. Progress, ETAs and spend come from
+   and the envelope has been approved once (`preflight --approve USD`). `fleet.py run` enforces
+   it: it refuses unless both are recorded in `bench/gate.jsonl` for the committed tools it
+   runs; `--ungated REASON` overrides, printed and recorded. Progress, ETAs and spend come from
    `fleet.py status`, never from hand estimates.
 
 ## 2. Machines (authoritative)

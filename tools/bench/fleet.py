@@ -139,6 +139,44 @@ def commit() -> str:
                           text=True, check=True).stdout.strip()
 
 
+#: The benchmark's gate records (RCA R1): a passed rehearsal and an approved preflight envelope,
+#: each for one tools commit.
+GATE_LOG = Path.home() / "nanocodec-data" / "bench" / "gate.jsonl"
+#: The files whose commit a gate record certifies.
+TOOLS_PATHS = ("tools/bench", "tools/dev/aws_session.py", "eval/nceval")
+
+
+def tools_commit() -> str:
+    """The tools commit a gate record names: HEAD, refused when the tools differ from it (a
+    rehearsal of uncommitted tools certifies nothing)."""
+    dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", *TOOLS_PATHS],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    if dirty:
+        raise SystemExit(f"refused: the tools have uncommitted changes:\n{dirty}")
+    return commit()
+
+
+def record_gate(kind: str, **fields) -> None:
+    GATE_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with open(GATE_LOG, "a") as f:
+        f.write(json.dumps({"kind": kind, "commit": tools_commit(),
+                            "time": datetime.datetime.now(datetime.timezone.utc).isoformat(
+                                timespec="seconds"), **fields}) + "\n")
+
+
+def gate_refusal(tools: str, log: Path = GATE_LOG) -> str | None:
+    """Why a full launch on `tools` is refused (RCA R1), or None: it needs a passed rehearsal
+    and an approved preflight envelope recorded for that same commit."""
+    records = [json.loads(line) for line in (log.read_text().splitlines() if log.exists()
+                                             else []) if line.strip()]
+    mine = [r for r in records if r.get("commit") == tools]
+    missing = [what for kind, what in (("rehearsal", "a passed rehearsal (`fleet.py rehearse`)"),
+                                       ("approval", "an approved preflight envelope "
+                                                    "(`fleet.py preflight --approve USD`)"))
+               if not any(r["kind"] == kind for r in mine)]
+    return f"no {' and no '.join(missing)} for tools {tools[:12]}" if missing else None
+
+
 def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path) -> None:
     jobs = json.loads(jobs_path.read_text())
     out = run / "stage"
@@ -1052,11 +1090,27 @@ def score(a) -> None:
                          "(their unscored streams are picked up by the next `score`)")
 
 
+def check_gate(a) -> None:
+    """RCA R1: a full launch needs a passed rehearsal and an approved envelope on the same tools
+    commit; `--ungated REASON` overrides, printed and recorded."""
+    if getattr(a, "rehearsal", False):
+        return
+    tools = tools_commit()
+    why = gate_refusal(tools)
+    if why is None:
+        return
+    if not a.ungated:
+        raise SystemExit(f"refused: {why}. Rehearse and approve first, or pass --ungated REASON")
+    say(f"UNGATED LAUNCH ({why}): {a.ungated}")
+    record_gate("ungated", run=str(a.run), reason=a.ungated, refusal=why)
+
+
 def run(a) -> None:
     """BP-3.11: `--boxes` slots as threads of this process, each serving queue units and
     replacing its lost boxes; then the merge. Jobs left unsettled (budget reached, a refusal)
     are listed by `missing`."""
     require_capped_scope()
+    check_gate(a)
     check_free_disk(a.run)
     base = a.run / "series" / a.series
     base.mkdir(parents=True, exist_ok=True)
@@ -1233,10 +1287,17 @@ def preflight(a) -> None:
         for job in json.loads((run / "jobs.json").read_text()):
             size = "1080p" if job["w"] * job["h"] >= HD_PIXELS * 0.9 else "720p"
             estimate += UNIT_COST[f"encode_{size}"] + UNIT_COST[f"score_{size}"]
-    print(f"cost estimate ${estimate:.2f}; envelope to approve ${estimate * (1 + ENVELOPE_MARGIN):.2f} "
+    envelope = estimate * (1 + ENVELOPE_MARGIN)
+    print(f"cost estimate ${estimate:.2f}; envelope to approve ${envelope:.2f} "
           f"(+{ENVELOPE_MARGIN:.0%})")
     if failures:
         raise SystemExit("refused: " + "; ".join(failures))
+    if a.approve is not None:
+        if a.approve < envelope:
+            raise SystemExit(f"refused: the approval ${a.approve:.2f} is below the envelope")
+        record_gate("approval", runs=[str(r) for r in a.runs], envelope=round(envelope, 2),
+                    approved_usd=a.approve, approved_by=a.approved_by)
+        print(f"approval of ${a.approve:.2f} by {a.approved_by} recorded for this tools commit")
 
 
 def rehearsal_jobs(jobs: list[dict], clips: int) -> list[dict]:
@@ -1269,12 +1330,13 @@ def rehearse(a) -> None:
                       discard_streams=False, vcpu_cap=a.vcpu_cap, background_share=0.0,
                       canaries=3, score_workers=0, rescore=None, ids=None, no_merge=False,
                       score_bin=None, tag="", type=None, type_given=False)
-        run(ap_.Namespace(**common, step="run", boxes=2, chaos=True,
+        run(ap_.Namespace(**common, step="run", boxes=2, chaos=True, rehearsal=True, ungated=None,
                           types=(TIMING_TYPE,), fleet_budget=1.0))
         score(ap_.Namespace(**common, step="score", boxes=1, types=ARM_SCORE_TYPES))
         result = report.report(target)
         say(f"rehearsal of {source.parent.name}: {len(jobs)} jobs passed; report series "
             f"{sorted(result['series'])}")
+    record_gate("rehearsal", runs=[str(r) for r in a.runs], out=str(a.out))
 
 
 def main() -> None:
@@ -1297,6 +1359,10 @@ def main() -> None:
     pf.add_argument("runs", type=Path, nargs="+")
     pf.add_argument("--region", default=TIMING_REGION)
     pf.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP)
+    pf.add_argument("--approve", type=float,
+                    help="record the approved envelope (USD) for this tools commit (RCA R1)")
+    pf.add_argument("--approved-by", default="the owner",
+                    help="who approved it (as relayed), recorded with the approval")
     rh = sub.add_parser("rehearse", help="the whole pipeline on a sample of each run (BP-3.11)")
     rh.add_argument("runs", type=Path, nargs="+", help="staged runs to rehearse")
     rh.add_argument("--out", type=Path, required=True)
@@ -1353,6 +1419,9 @@ def add_run_args(rn) -> None:
     rn.add_argument("--ids", type=Path, help="(score) score exactly these stream ids (JSON list)")
     rn.add_argument("--no-merge", action="store_true",
                     help="(score) keep this pass's scores in its own dirs (a parity check)")
+    rn.add_argument("--ungated", metavar="REASON",
+                    help="(run) launch without a rehearsal and approval for this tools commit; "
+                         "printed and recorded (RCA R1)")
     rn.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP,
                     help="the benchmark's share of the region's spot quota, all fleets together "
                          f"(default {BENCH_VCPU_CAP})")

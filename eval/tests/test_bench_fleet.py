@@ -196,3 +196,18 @@ def test_a_short_queue_is_shared_over_every_slot():
     sizes = [len(q.take(f"box{i}-0", set()) or []) for i in range(11)]
     assert all(sizes) and max(sizes) == 2  # every box gets work at once
     assert sum(sizes) + q.pending_count() == 21
+
+
+def test_a_full_launch_needs_a_rehearsal_and_an_approval_on_the_same_tools(tmp_path):
+    """RCA R1: the gate refuses until both records exist for this exact tools commit."""
+    log = tmp_path / "gate.jsonl"
+    assert "rehearsal" in fleet.gate_refusal("abc", log) and "approved" in fleet.gate_refusal("abc", log)
+    log.write_text(json.dumps({"kind": "rehearsal", "commit": "abc"}) + "\n")
+    assert "approved" in fleet.gate_refusal("abc", log)
+    with open(log, "a") as f:
+        f.write(json.dumps({"kind": "approval", "commit": "old"}) + "\n")
+    assert "approved" in fleet.gate_refusal("abc", log)  # another commit's approval does not count
+    with open(log, "a") as f:
+        f.write(json.dumps({"kind": "approval", "commit": "abc"}) + "\n")
+    assert fleet.gate_refusal("abc", log) is None
+    assert fleet.gate_refusal("def", log) is not None
