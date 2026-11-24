@@ -431,7 +431,8 @@ impl<B: CodecBackend> Encoder<B> {
     #[allow(clippy::too_many_lines)]
     pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
         let caller_params = config.params.clone();
-        config.params = config.params.layered_over(&backend_defaults::<B>(&config));
+        config.params =
+            rate_mode_settings(&config.params.layered_over(&backend_defaults::<B>(&config)));
         crate::constant_qp::apply(&mut config);
         config.temporal_layers = configured_temporal_layers(&config);
         let info = EncoderInfo::new(&config, &caller_params);
@@ -5035,6 +5036,24 @@ fn on_reuse_chain(key: bool, references: &FrameReferences) -> bool {
 /// The prefix of the temporal-structure parameters (`LayerParams`).
 const LAYER_PARAM_PREFIX: &str = "layers.";
 
+/// Prefix of settings (a preset's or `--param`'s) that apply only under the
+/// fixed-QP profile (`rate.fixed_qp_profile`), over the plain ones: a rung's
+/// fixed-QP values beside its rate-controlled ones, where the two modes were
+/// screened apart (2026-11-24: AV1 and VP9 fast code fixed QP at period 8, base
+/// boost 4 and no start-up cadence while their rate control keeps its pins).
+const FIXED_QP_PREFIX: &str = "fixed_qp.";
+
+/// `params` for the stream's rate mode: the `fixed_qp.` settings over the rest
+/// under the fixed-QP profile, and dropped otherwise.
+fn rate_mode_settings(params: &ParamOverrides) -> ParamOverrides {
+    let (fixed_qp_only, plain) = params.split_prefix(FIXED_QP_PREFIX);
+    if RateParams::from_overrides(&plain).fixed_qp_profile >= 0.5 {
+        plain.overlaid_with(&fixed_qp_only)
+    } else {
+        plain
+    }
+}
+
 /// The backend's `DEFAULT_PARAMS` that apply to `config`. The backend's
 /// temporal-structure defaults (H.264 Default's gated L1T3) step aside when
 /// the caller sets the structure itself (a layer count above 1: an explicit
@@ -5347,12 +5366,14 @@ pub fn validate_params<B: CodecBackend>(params: &ParamOverrides) -> Result<(), C
 fn validated_params<B: CodecBackend>(
     params: &ParamOverrides,
 ) -> Result<(Option<EffortOverlay>, Option<LightOverlay>), ConfigError> {
+    let specs = [engine_specs(), B::PARAM_SPECS.to_vec()].concat();
+    // Fixed-QP-only settings are checked whatever the stream's rate mode.
+    let (fixed_qp_only, params) = params.split_prefix(FIXED_QP_PREFIX);
+    fixed_qp_only.validate(&specs).map_err(ConfigError::Param)?;
     let (light, framed) = params.split_prefix(LIGHT_PREFIX);
     let (nonbase, ordinary) = framed.split_prefix(NONBASE_PREFIX);
     let (_, ordinary) = ordinary.split_prefix(KEY_PREFIX);
-    ordinary
-        .validate(&[engine_specs(), B::PARAM_SPECS.to_vec()].concat())
-        .map_err(ConfigError::Param)?;
+    ordinary.validate(&specs).map_err(ConfigError::Param)?;
     let effort =
         EffortOverlay::from_overrides(&framed, B::FRAME_PARAM_SPECS, B::STREAM_FIXED_PARAMS)
             .map_err(ConfigError::Param)?;
@@ -5666,5 +5687,23 @@ mod tests {
         );
         let small = Mv { x: 12, y: -8 };
         assert_eq!(within_picture(small, (64, 64)), small);
+    }
+    #[test]
+    fn fixed_qp_settings_apply_only_under_the_fixed_qp_profile() {
+        let mut params = ParamOverrides::default();
+        params.set("rate.cadence_period", 4.0);
+        params.set("fixed_qp.rate.cadence_period", 8.0);
+        let rate_controlled = rate_mode_settings(&params);
+        assert_eq!(rate_controlled.get("rate.cadence_period"), Some(4.0));
+        assert!(
+            rate_controlled
+                .names()
+                .all(|name| !name.starts_with(FIXED_QP_PREFIX))
+        );
+        params.set("rate.fixed_qp_profile", 1.0);
+        assert_eq!(
+            rate_mode_settings(&params).get("rate.cadence_period"),
+            Some(8.0)
+        );
     }
 }

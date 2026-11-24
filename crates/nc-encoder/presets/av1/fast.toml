@@ -196,6 +196,13 @@ analysis.zero_gate_cell = 64
 rate.cadence_period = 8
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
+# Fixed QP only (`fixed_qp.`): medium's fixed-QP cadence, period 8, base boost 4,
+# no start-up cadence. nceval.fixedqp ab, 600 f, draw fixedqp-2026-11-24, n=24, vs
+# the pins above at period 4: J -1.36% [-1.66, -0.73] (PSNR-YUV -1.55%,
+# VMAF -0.81%, MS-SSIM -1.72%); 150 f -0.18% [-0.28, -0.10].
+fixed_qp.rate.cadence_period = 8
+fixed_qp.rate.cadence_base_boost = 4
+fixed_qp.rate.cadence_startup_period = 0
 
 # The first-key size model's overflow guard (rate.first_key_model 2, trigger 1.10, room aim
 # 0.92; fa8f526d8 / 4b1da4f5e): a first key predicted past 1.10 of its strict room is

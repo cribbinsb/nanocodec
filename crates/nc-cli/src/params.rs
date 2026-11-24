@@ -330,6 +330,11 @@ mod tests {
         expected.set("rate.cadence_period", 8.0);
         expected.set("rate.cadence_base_boost", 3.0);
         expected.set("rate.cadence_startup_period", 8.0);
+        // Fast's fixed-QP-only cadence (2026-11-24): medium's period 8, base
+        // boost 4 and no start-up cadence, under the fixed-QP profile only.
+        expected.set("fixed_qp.rate.cadence_period", 8.0);
+        expected.set("fixed_qp.rate.cadence_base_boost", 4.0);
+        expected.set("fixed_qp.rate.cadence_startup_period", 0.0);
         // Fast takes the first-key overflow guard (2026-11-24).
         expected.set("rate.first_key_model", 2.0);
         assert_eq!(

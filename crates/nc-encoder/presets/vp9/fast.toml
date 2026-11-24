@@ -167,6 +167,13 @@ analysis.zero_gate_cell = 64
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
+# Fixed QP only (`fixed_qp.`): medium's fixed-QP cadence, period 8, base boost 4,
+# no start-up cadence. nceval.fixedqp ab, 600 f, draw fixedqp-2026-11-24, n=24, vs
+# the pins above at period 4: J -1.57% [-1.86, -0.92] (PSNR-YUV -1.66%,
+# VMAF -1.06%, MS-SSIM -1.87%); 150 f -0.43% [-0.55, -0.27].
+fixed_qp.rate.cadence_period = 8
+fixed_qp.rate.cadence_base_boost = 4
+fixed_qp.rate.cadence_startup_period = 0
 # The first key at rate.key_cap_buffer 1.0 too, over VP9's first-key 0.8 (backend
 # DEFAULT_PARAMS): nceval.train at both key shares (base df1506a5, k front slope), L3 J
 # -0.25 % [-0.66, +0.17] BETTER, final check -1.14 % [-1.38, -0.96] BETTER
