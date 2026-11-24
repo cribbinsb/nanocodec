@@ -1343,6 +1343,16 @@ impl RateController {
         let key_step = self.last_key_step?;
         Some(self.quantizer_for(key_step * step_ratio(-offset)))
     }
+
+    /// The quantizer a key group's next P frame refines its still cells to
+    /// under `rate.key_group_blocks` (the key's step refined by the group's
+    /// offset, as [`Self::group_level`] codes whole frames to), while the
+    /// group is active; the reuse term picks the cells (`reuse.rs`).
+    pub fn group_refine_quantizer(&self) -> Option<u32> {
+        let offset = self.key_groups.block_offset(self.frames_since_key)?;
+        let key_step = self.last_key_step?;
+        Some(self.quantizer_for(key_step * step_ratio(-offset)))
+    }
     /// Inter budget after a key group: the key's loan and the group's spend
     /// above the mean (both in `scheduled_key_debt`) repaid evenly over what
     /// is left of the key's repayment phase, at no less than

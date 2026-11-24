@@ -1094,6 +1094,19 @@ impl<B: CodecBackend> Encoder<B> {
         self.sample_step(level)
     }
 
+    /// The sample-unit step a key group refines still cells to
+    /// (`RateController::group_refine_quantizer`; `None` on keys and
+    /// outside a group).
+    fn group_refine_step(&self, key: bool) -> Option<f64> {
+        let quantizer = self
+            .layer
+            .rate_control
+            .as_ref()
+            .filter(|_| !key)?
+            .group_refine_quantizer()?;
+        Some(self.sample_step(quantizer))
+    }
+
     /// Whether key `index` (buffer share `share`) is bounded by rate
     /// control's allowance (`ReuseFrame::key_bound`): asked only when the
     /// reuse term needs it, and false under fixed QP.
@@ -2084,6 +2097,7 @@ impl<B: CodecBackend> Encoder<B> {
                 key,
                 horizon: self.frames_to_next_key(index),
                 sample_step: self.reuse_sample_step(),
+                refine_step: self.group_refine_step(key),
                 role_offset: self.reuse_role_offset(index, key, &references, depth),
                 key_bound,
             };

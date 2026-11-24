@@ -49,6 +49,9 @@ pub(crate) struct KeyGroupSettings {
     /// QP units finer than the key at which the group's P frames are coded
     /// (`rate.key_group_level_offset`; `None`: by budget).
     level_offset: Option<f64>,
+    /// Whether the offset applies to the still cells the reuse term picks
+    /// rather than to whole frames (`rate.key_group_blocks`).
+    blocks: bool,
 }
 
 impl KeyGroupSettings {
@@ -63,6 +66,7 @@ impl KeyGroupSettings {
             camera_from: f64::from(params.key_group_camera_from),
             level_offset: (params.key_group_level >= 0.5)
                 .then_some(f64::from(params.key_group_level_offset)),
+            blocks: params.key_group_blocks >= 0.5,
         })
     }
 }
@@ -101,6 +105,12 @@ impl KeyGroups {
     /// The group after the first key, while one exists.
     pub(crate) fn group(&self) -> Option<&KeyGroup> {
         self.group.as_ref()
+    }
+
+    /// [`KeyGroup::block_offset`] of the group under way, if any.
+    pub(crate) fn block_offset(&self, frames_since_key: u32) -> Option<f64> {
+        self.group
+            .and_then(|group| group.block_offset(frames_since_key))
     }
 
     /// [`KeyGroup::level_offset`] of the group under way, if any.
@@ -174,6 +184,17 @@ impl KeyGroup {
     pub(crate) fn level_offset(&self, frames_since_key: u32) -> Option<f64> {
         self.multiplier(frames_since_key)
             .and(self.settings.level_offset)
+            .filter(|_| !self.settings.blocks)
+    }
+
+    /// The offset of [`Self::level_offset`] for the still cells alone, under
+    /// `rate.key_group_blocks`: a scene still but for moving people (a
+    /// hospital ward, 0.36 of its blocks unchanged) spent 32 mean frames in
+    /// frames 1-8 on whole-frame refinement for no gain.
+    pub(crate) fn block_offset(&self, frames_since_key: u32) -> Option<f64> {
+        self.multiplier(frames_since_key)
+            .and(self.settings.level_offset)
+            .filter(|_| self.settings.blocks)
     }
 
     /// The budget multiple of the mean frame of the group's P frame

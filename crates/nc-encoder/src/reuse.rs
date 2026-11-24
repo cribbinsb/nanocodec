@@ -136,6 +136,10 @@ pub(crate) struct ReuseFrame<'a> {
     /// The inter level's quantiser step in sample units (an orthonormal
     /// transform coefficient's step).
     pub sample_step: f64,
+    /// The step, in sample units, a key group refines still cells to
+    /// (`rate.key_group_blocks`; `None` outside a group): see
+    /// [`ReuseTerm::plan`].
+    pub refine_step: Option<f64>,
     /// QP units the frame itself is planned coarser than the inter level
     /// by its role (a QP cadence leaf frame), which a refinement takes
     /// back; 0 on other frames, and unused without
@@ -421,6 +425,48 @@ impl ReuseTerm {
         (row + self.frame as usize).is_multiple_of(self.period)
     }
 
+    /// The cells [`Self::plan`] looks at: on a key every still cell; on an
+    /// inter frame those of the rows tracked last frame that may be degraded
+    /// at this frame's step ([`degrade_below`], tested in f32 rounded down
+    /// so that it stays a necessary condition).
+    fn find_candidates(&self, frame: &ReuseFrame<'_>, cols: usize, candidates: &mut Vec<usize>) {
+        let squared_step = frame.sample_step * frame.sample_step;
+        let mut squared_step_f32 = squared_step as f32;
+        if f64::from(squared_step_f32) > squared_step {
+            squared_step_f32 = squared_step_f32.next_down();
+        }
+        candidates.clear();
+        let runs = frame.still.runs.cells();
+        let rows = runs.len() / cols;
+        // The rows tracked last frame: their turn was at frame - 1.
+        let last =
+            |row: usize| (row + self.frame as usize + self.period - 1).is_multiple_of(self.period);
+        let every_row = frame.key || self.measured_all == Some(self.frame.wrapping_sub(1));
+        // In a key group every still cell of the tracked rows is looked at:
+        // its test is against the group's step, not this frame's.
+        let group = u8::from(frame.refine_step.is_some());
+        for row in (0..rows).filter(|&row| every_row || last(row)) {
+            let cells = row * cols..(row + 1) * cols;
+            let wanted = |(&run, &below): (&u8, &f32)| {
+                u8::from(run != 0)
+                    & (u8::from(frame.key) | group | u8::from(squared_step_f32 < below))
+            };
+            let (runs, below) = (&runs[cells.clone()], &self.degrade_below[cells]);
+            // A branch-free test of the whole row first: nearly every row
+            // holds no candidate.
+            if runs.iter().zip(below).map(wanted).fold(0, |any, w| any | w) == 0 {
+                continue;
+            }
+            for (i, cell) in runs.iter().zip(below).enumerate() {
+                if wanted(cell) != 0
+                    && (frame.key || group != 0 || squared_step < f64::from(*cell.1))
+                {
+                    candidates.push(row * cols + i);
+                }
+            }
+        }
+    }
+
     /// Plan the offsets of `frame`. Only still cells can carry one: a key,
     /// and the frame after one, look at all of them, other inter frames at
     /// the rows whose turn came last frame (those just tracked), a few
@@ -462,39 +508,8 @@ impl ReuseTerm {
             let offset = reuse_offset(reuse as f64).max(offset_to(noise_step, frame.sample_step));
             (reuse > 0 && offset < 0.).then_some(offset)
         };
-        // The cells to look at: on a key every still cell; on an inter
-        // frame those of the rows tracked last frame that may be degraded
-        // at this frame's step ([`degrade_below`], tested in f32 rounded
-        // down so that it stays a necessary condition).
-        let squared_step = frame.sample_step * frame.sample_step;
-        let mut squared_step_f32 = squared_step as f32;
-        if f64::from(squared_step_f32) > squared_step {
-            squared_step_f32 = squared_step_f32.next_down();
-        }
         let mut candidates = std::mem::take(&mut self.candidates);
-        candidates.clear();
-        let rows = runs.len() / cols;
-        // The rows tracked last frame: their turn was at frame - 1.
-        let last =
-            |row: usize| (row + self.frame as usize + self.period - 1).is_multiple_of(self.period);
-        let every_row = frame.key || self.measured_all == Some(self.frame.wrapping_sub(1));
-        for row in (0..rows).filter(|&row| every_row || last(row)) {
-            let cells = row * cols..(row + 1) * cols;
-            let wanted = |(&run, &below): (&u8, &f32)| {
-                u8::from(run != 0) & (u8::from(frame.key) | u8::from(squared_step_f32 < below))
-            };
-            let (runs, below) = (&runs[cells.clone()], &self.degrade_below[cells]);
-            // A branch-free test of the whole row first: nearly every row
-            // holds no candidate.
-            if runs.iter().zip(below).map(wanted).fold(0, |any, w| any | w) == 0 {
-                continue;
-            }
-            for (i, cell) in runs.iter().zip(below).enumerate() {
-                if wanted(cell) != 0 && (frame.key || squared_step < f64::from(*cell.1)) {
-                    candidates.push(row * cols + i);
-                }
-            }
-        }
+        self.find_candidates(frame, cols, &mut candidates);
         let mut planned = PlannedOffsets {
             offsets: std::mem::take(&mut self.offsets),
             cells: std::mem::take(&mut self.offset_cells),
@@ -523,7 +538,14 @@ impl ReuseTerm {
             // dirty cell is skipped: its error is not its reconstruction's.
             let error = self.error[cell];
             let current = self.flags[cell] & (KNOWN | DIRTY) == KNOWN;
-            if !current || error <= degraded_from(cell) + change {
+            if !current {
+                continue;
+            }
+            if let Some(offset) = group_offset(frame, error, change) {
+                planned.set(cell, offset - self.taken_back(frame));
+                continue;
+            }
+            if error <= degraded_from(cell) + change {
                 continue;
             }
             let Some(price) = price(cell, change) else {
@@ -960,6 +982,22 @@ fn reuse_offset(reuse: f64) -> f64 {
 }
 
 /// QP-unit offset from step `from` to step `to`.
+/// The offset a key group refines a still, current cell with error `error`
+/// (source change `change`) by: to the group's step, when its error is above
+/// that step's quantisation noise beyond the measurements' spread. The
+/// group's frames follow a moderate key on a still scene, whose still cells
+/// are then reused until the scene moves: refining them in the group's
+/// first frames is the key's detail delivered late. Only still cells
+/// qualify (the still map's run, its zero-motion test against the previous
+/// source frame, read before the frame is coded), and only known, clean
+/// ones (a cell coded since its measurement is not a copy): moving content,
+/// new or uncovered content and blocks coded afresh keep the frame's step.
+fn group_offset(frame: &ReuseFrame<'_>, error: f64, change: f64) -> Option<f64> {
+    let step = frame.refine_step?;
+    let offset = offset_to(step, frame.sample_step).min(0.);
+    (offset < 0. && error > expected_distortion(step) * SPREAD + change).then_some(offset)
+}
+
 fn offset_to(to: f64, from: f64) -> f64 {
     QP_UNITS_PER_OCTAVE * (to / from).log2()
 }
@@ -1078,6 +1116,7 @@ mod tests {
             key: false,
             horizon: None,
             sample_step: 16.,
+            refine_step: None,
             role_offset: 0.,
             key_bound: false,
         };
@@ -1113,6 +1152,7 @@ mod tests {
             key: false,
             horizon: None,
             sample_step: 16.,
+            refine_step: None,
             role_offset: 1.5,
             key_bound: false,
         };
@@ -1138,6 +1178,7 @@ mod tests {
             key: true,
             horizon: Some(3),
             sample_step: 16.,
+            refine_step: None,
             role_offset: 0.,
             key_bound: false,
         };

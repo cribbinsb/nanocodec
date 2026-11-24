@@ -1680,6 +1680,8 @@ param_group! {
             "key group, with `rate.key_group_level`: QP units finer than the key at which the group's P frames are coded",
         key_group_still_from: 0.6, [0.0, 1.0],
             "key group: share of unchanged blocks a P frame needs to stay in the group; the first frame below it ends the group (0 = never)",
+        key_group_blocks: 0.0, [0.0, 1.0],
+            "key group, with `rate.key_group_level`: 1 refines only the still, clean cells the reuse term picks to the group's level, leaving the frame at its own (0 = whole frames)",
         key_group_camera_from: 0.0, [0.0, 32.0],
             "key group: camera motion, in luma samples per frame, at which a P frame ends the group (0 = never)",
         key_hold_still: 0.0, [0.0, 4.0],
