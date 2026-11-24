@@ -77,7 +77,8 @@ def verify(run: Path, bound: float) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("runs", type=Path, nargs="+")
-    ap.add_argument("--bound", type=float, default=1.0)
+    ap.add_argument("--bound", type=float, default=1.15,
+                    help="the buffer bound the day ran at (BP-3.12: our default, 1.15)")
     a = ap.parse_args()
     failed = 0
     for run in a.runs:

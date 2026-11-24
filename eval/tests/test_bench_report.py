@@ -74,7 +74,7 @@ def test_a_family_with_a_known_saving_reports_it(tmp_path):
     assert rows["view_clips"] == rows["common_clips"] == 3
     j = rows["families"]["ours"]["bd"]["j"]
     assert j["mean"] == pytest.approx(-30, abs=0.5) and j["low"] <= j["mean"] <= j["high"]
-    assert rows["families"]["ours"]["compliance"]["share_points_over"] == 0
+    assert rows["families"]["ours"]["compliance"]["target_rate"]["share_points_over_1"] == 0
 
 
 def test_a_malformed_curve_costs_only_its_own_family_the_clip(tmp_path):
@@ -216,3 +216,14 @@ def test_the_report_opens_with_its_provenance_and_refuses_a_mixed_identity(tmp_p
         report.report(run, other)
     with pytest.raises(report.ReportRefusal, match="V25: x264 .* no build record"):
         report.report(other)
+
+
+def test_the_own_rate_bucket_is_the_buffer_pages_measure():
+    """BP-3.12 (owner): compliance is judged on the bucket at the stream's own rate, the same
+    measure as the results site's buffer page (nceval.cbr_stats.own_rate_fullness)."""
+    from nceval.cbr_stats import own_rate_fullness
+    frames = [20_000] + [1_000] * 29  # a big key, then a stream at 392 kbps of a 600 target
+    own = report.replay_own_rate(frames, 30.0, 1.0)
+    assert own["peak_buffers"] == pytest.approx(own_rate_fullness([8 * b for b in frames], 30.0, 1000))
+    at_target = report.replay(frames, 600, 30.0, 1.0)
+    assert own["peak_buffers"] > at_target["peak_buffers"]  # undershoot earns no extra room

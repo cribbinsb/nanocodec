@@ -313,17 +313,43 @@ def replay(frame_bytes: list[int], kbps: float, fps: float, init_s: float) -> di
             "rate_over_target": 8 * sum(frame_bytes) / (kbps * 1000 * seconds)}
 
 
+def replay_own_rate(frame_bytes: list[int], fps: float, init_s: float) -> dict:
+    """The same bucket at the stream's own rate: drained at its achieved average rate and
+    holding one second of it (owner, 2026-11-22: a point is plotted at its achieved rate, so
+    an encoder that undershoots must not be credited with a larger buffer; the results site's
+    buffer page, `nceval.cbr_stats.own_rate_fullness`)."""
+    achieved_kbps = 8 * sum(frame_bytes) * fps / len(frame_bytes) / 1000
+    return replay(frame_bytes, achieved_kbps, fps, init_s)
+
+
+#: The bounds compliance is reported against: one buffer, and our default re-code ceiling
+#: (docs/analysis/cbr-buffer-references-2026-11-22.md, the owner's decision).
+BOUNDS = (1.0, 1.15)
+
+
 def compliance(points: list[dict], init_s: float) -> dict:
-    """Continuous figures, one rule, the denominator stated (section 7)."""
-    runs = [replay(p["frame_bytes"], p["kbps"], fraction(p["fps"]), init_s) for p in points]
-    frames = sum(r["frames"] for r in runs)
-    peaks = sorted(r["peak_buffers"] for r in runs)
-    return {"points": len(runs), "frames": frames,
-            "share_frames_over": sum(r["frames_over"] for r in runs) / frames,
-            "share_points_over": sum(r["frames_over"] > 0 for r in runs) / len(runs),
-            "worst_excess_buffers": max(0.0, peaks[-1] - 1),
-            "p95_peak_buffers": peaks[min(len(peaks) - 1, int(0.95 * len(peaks)))],
-            "mean_rate_over_target": float(np.mean([r["rate_over_target"] for r in runs]))}
+    """Continuous figures, one rule, the denominator stated (section 8). Primary: the bucket at
+    each stream's own rate (BP-3.12); secondary: the bucket at the target (as BP-3 to BP-3.11
+    published). The rate over target is reported either way."""
+    def figures(runs: list[dict]) -> dict:
+        peaks = sorted(r["peak_buffers"] for r in runs)
+        frames = sum(r["frames"] for r in runs)
+        return {"median_peak_buffers": float(np.median(peaks)),
+                "p95_peak_buffers": peaks[min(len(peaks) - 1, int(0.95 * len(peaks)))],
+                "worst_peak_buffers": peaks[-1],
+                **{f"share_points_over_{b:g}": sum(p > b for p in peaks) / len(peaks)
+                   for b in BOUNDS},
+                "share_frames_over_1": sum(r["frames_over"] for r in runs) / frames}
+    target = [replay(p["frame_bytes"], p["kbps"], fraction(p["fps"]), init_s) for p in points]
+    own = [replay_own_rate(p["frame_bytes"], fraction(p["fps"]), init_s) for p in points]
+    ratios = [r["rate_over_target"] for r in target]
+    return {"points": len(points), "frames": sum(r["frames"] for r in target),
+            "own_rate": figures(own), "target_rate": figures(target),
+            "median_rate_over_target": float(np.median(ratios)),
+            "mean_rate_over_target": float(np.mean(ratios)),
+            "definition": "own rate: the 1 s bucket drained at the stream's achieved average rate "
+                          "(the results site's buffer page, web/results/buffer.html); target "
+                          "rate: drained at the target"}
 
 
 def fraction(fps: str) -> float:

@@ -27,12 +27,10 @@ current = "interim"
 [phase.interim]
 INIT_MS = "1000"
 VBV_INIT = "1.0"
-KEY_CAP = "1.0"
 [phase.final]
 # after T2 the record's ours command gains --buffer-initial-ms 600 (a BP version bump)
 INIT_MS = "600"
 VBV_INIT = "0.6"
-KEY_CAP = "0.6"
 
 [shared]
 # The one constraint set every encoder is configured to, as far as its options allow.
@@ -58,7 +56,7 @@ family = "nanocodec-{codec}@{preset}"
 tool = "nanocodec"
 version = "the run's commit (manifest), one binary for every rung"
 build = "release, fat LTO, -C target-cpu=x86-64-v3 (workspace .cargo/config.toml); PGO only for a release, trained on clips disjoint from every dataset (nceval.content_id). Measured on 0.6.0: the plain build takes 0.984-1.031x the PGO build's time (response M3). The BP-3 run's PGO build: anchors/x86_64-opt-bp3/nanocodec (BUILD.json: commit, SHA-256, training on eval/clipset/pgo_training_2026-11-23.json)"
-cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--strict-buffer", "--param", "rate.key_cap_buffer={KEY_CAP}", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
+cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
 qp = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--qp", "{QP}", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
 [[encoder.why]]
 flags = "--bitrate --buffer-ms 1000 --peak-bitrate {KBPS}"
@@ -67,11 +65,11 @@ value = "the shared rate, buffer and peak"
 fair = "the default peak is 2x the target (rate_control.rs); BP-2 sets it to the target, as x264/x265 --vbv-maxrate"
 remaining = "none known"
 [[encoder.why]]
-flags = "--strict-buffer --param rate.key_cap_buffer={KEY_CAP}"
-controls = "never pass one buffer (re-codes a frame that would); a key takes at most {KEY_CAP} buffer"
-value = "the phase's initial credit: 1.0 s now (as x264/x265 --vbv-init 1.0, SVT/libvpx/libaom --buf-initial-sz=1000), 0.6 s after T2 (then with --buffer-initial-ms 600)"
-fair = "our default allows 1.15 buffers and a whole buffer for a key (params.rs); the references are held to 1 buffer and 0.6 s"
-remaining = "our controller re-codes to hold the bucket; the references plan against it and may still overshoot. Both are judged by the same replay. Our RC has no explicit initial-fullness setting: an engine task (response, owner question Q2)"
+flags = "(none: the default buffer bound and key cap)"
+controls = "our default: a frame may reach 1.15 buffers (rate.recode_overflow 1.15, re-coding a frame that would pass it) and a key at most one buffer (rate.key_cap_buffer 1.0)"
+value = "the defaults (owner decision, docs/analysis/cbr-buffer-references-2026-11-22.md, restored in BP-3.12: the bound shipped and stated on the public site, web/docs/data/cli.json; the BP-2 review response's --strict-buffer, e7611a666, had reversed it without his approval)"
+fair = "every encoder is judged by the same replay of the same 1 s bucket at its own achieved rate (the buffer page's measure), published beside every result: in the BP-3.10 'ours' CBR run x264 and x265 peaked at 0.74 buffers, SVT-AV1 at 1.04-1.08, libaom, libvpx and openh264 at 14-57; the review's --strict-buffer (BP-3.1 to BP-3.11) held ours to one buffer, stricter than the references achieve, at +0.20 to +0.79 % BD"
+remaining = "our controller re-codes to hold its bound; the references plan against their VBV and may overshoot it. Our RC has no explicit initial-fullness setting: an engine task (response, owner question Q2)"
 [[encoder.why]]
 flags = "--param rate.first_key_lookahead_off=1"
 controls = "the start-up lookahead (frame 1 read before frame 0 is coded) no longer sizes the first key"

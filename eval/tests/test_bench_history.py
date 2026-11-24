@@ -34,3 +34,11 @@ def test_early_days_drop_switches_for_features_they_did_not_have():
     argv, notes = history_plan.adapt(list(CBR), "2026-11-07", "qp", "record")
     assert "--temporal-layers" not in argv and "hold.enable=0" not in argv
     assert len(notes) == 3
+
+
+def test_the_default_bound_is_ours_from_the_day_it_became_the_default():
+    """BP-3.12 (owner): 1.15 buffers, no strict flag on any day, the key cap at its default."""
+    argv, _ = history_plan.adapt(list(CBR), "2026-11-24", "cbr", "1.15")
+    assert "--strict-buffer" not in argv and not any("key_cap_buffer" in a for a in argv)
+    argv, _ = history_plan.adapt(list(CBR), "2026-11-12", "cbr", "1.15")
+    assert "rate.recode_overflow=1.15" in argv and "rate.key_cap_buffer=1.0" in argv
