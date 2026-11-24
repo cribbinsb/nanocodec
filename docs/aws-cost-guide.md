@@ -71,10 +71,10 @@ then names the pick.
 | Workload | Recommended | Measured | Runner-up | Fall back when |
 |---|---|---|---|---|
 | 1. Benchmark absolute timing | **c8i.2xlarge spot, eu-north-1** (BP-3.10, unchanged) | 0.3-0.4 % per-encode sd; 0.1-0.4 % drift in 20 min; boxes within 1.3 %. $0.057-0.074/h = **$/encode-hour**. | c8g.2xlarge spot ($0.063-0.124/h), the second family | No spot capacity: wait. Never a .large (see below). |
-| 1b. Candidate, Graviton timing | **c8g.medium spot** (recommendation to the owner; not a default) | 0.42 % / 0.70 % sd, drift +0.0 / +0.4 %, 1 box. $0.0057-0.0086/h (about $0.013/h with IPv4 and volume) | c8g.2xlarge | Needs a 2-3 box confirmation first (about $0.01) |
-| 2. Paired CPU A/B (aws_cpu_ab) | **c8i.2xlarge + c8g.2xlarge spot, eu-north-1** (current default) | as row 1 | c8g.medium for the Arm side (same notes as 1b) | zen5 (c8a.2xlarge, on demand, eu-west-1, $0.46/h): only when x86 AMD is the question |
+| 1b. Graviton timing on c8g.medium | **Not for absolute timing** (confirmed on 3 boxes) | Per box quiet (sd 0.4-0.9 %, drift ≤0.4 %), but the boxes differ: AV1 1.549 / 1.553 / 1.620 s (4.6 % apart), x264 1.6 % apart; c8g.2xlarge pair 0.2 % | c8g.2xlarge (unchanged) | - |
+| 2. Paired CPU A/B (aws_cpu_ab) | **c8i.2xlarge + c8g.2xlarge spot, eu-north-1** (current default) | as row 1 | `--targets graviton4medium` (c8g.medium, vCPU 0, harness sharing it): A/A +0.21 % [-0.17, +0.59], round sd 0.80 %, $0.0057/h; box bias cancels in a pair | zen5 (c8a.2xlarge, on demand, eu-west-1, $0.46/h): only when x86 AMD is the question |
 | 3. Metric scoring (CPU libvmaf), packed | **c7i.24xlarge or c6i.24xlarge spot, eu-north-1**, whichever is cheaper per vCPU at launch | c7i: 7,294 points/h, **13.0k points/$** at $0.562/h. c6i: 6,149 points/h, **11.7k/$** at $0.526/h (14.1k/$ at its $0.437 best-zone price) | c8i.4xlarge: 1,787/h, 10.5k/$ | Quota: wait. Spill only if needed now (rule 2). |
-| 4. Untimed packed encodes | same pair as row 3 | Our AV1 medium, 720p, 150 frames. c7i: 92,790 encodes/h, **165k/$**. c6i: 94,245/h, 179k/$ (216k/$ at best-zone price) | **c8g.8xlarge (Graviton4): 71,068/h at $0.164/h = 434k/$, 2.6x cheaper**. Needs aarch64 builds and tools, see "Not yet possible" | Same as row 3 |
+| 4. Untimed packed encodes | same pair as row 3 (Graviton4 after the benchmark run, below) | Our AV1 medium, 720p, 150 frames. c7i: 92,790 encodes/h, **165k/$**. c6i: 94,245/h, 179k/$ (216k/$ at best-zone price) | **c8g.8xlarge (Graviton4): 71,068/h at $0.164/h = 434k/$, 2.6x cheaper**. Needs aarch64 builds and tools, see "Not yet possible" | Same as row 3 |
 | 5. Builds and tests (nc-remote) | c7i/c6i .24xlarge spot (current), **recommend 48 vCPU, below** | Cold `cargo build --release -p nanocodec-cli`: c7i.24xlarge 369 s ($0.058); c8i.4xlarge 359 s ($0.017); c8g.8xlarge 243 s ($0.011, aarch64) | c8g.8xlarge for aarch64 work | Reclaim rule (nc-remote) |
 | 6. History, retime, other occasional runs | Packed: as row 3. Timed: as row 1. | - | - | - |
 
@@ -108,12 +108,24 @@ minutes, two boxes each). Their harness also ran perf and a 100 ms frequency sam
   (+7.6 %) and c7i.large (3.2 % round sd).
 - **c8i.xlarge is noisier than c8i.2xlarge:** 2.7 % x264 drift and 1.3 % sd. It saves
   about $0.03/h.
-- **c8g.medium was as quiet as c8g.2xlarge** at about 1/10 of the instance price. The
-  harness shares the only vCPU but only waits; wall/CPU was 1.008.
-  - Its mean was +0.8 % (x264) and +2.1 % (AV1) over the 2xlarge pair. That is within the
-    spread one box can show, but one box cannot separate box bias from size.
-  - So a switch needs 2-3 more boxes (about $0.01). It is a benchmark-machine change, so
-    it goes to the owner.
+- **c8g.medium is quiet per box but not between boxes** (owner-approved confirmation,
+  2026-11-24, two more boxes, same loop, `aws-cost-records/runs-confirm`):
+
+  | Box | x264 CPU s, sd, drift | AV1 CPU s, sd, drift | vs c8g.2xlarge mean (x264, AV1) |
+  |---|---|---|---|
+  | c8g.medium #1 | 3.074, 0.42 %, +0.01 % | 1.549, 0.70 %, +0.36 % | +0.8 %, +2.1 % |
+  | c8g.medium #2 | 3.072, 0.42 %, -0.01 % | 1.553, 0.94 %, +0.04 % | +0.8 %, +2.4 % |
+  | c8g.medium #3 | 3.122, 0.39 %, -0.14 % | 1.620, 0.84 %, -0.29 % | +2.4 %, +6.8 % |
+
+  The harness shares the only vCPU but only waits (wall/CPU 1.008-1.010). Box #3 is 4.6 %
+  slower on AV1 than #1, against 0.2 % between the two c8g.2xlarge boxes, so c8g.medium is
+  not valid for absolute timing: the benchmark keeps c8g.2xlarge (no BP change proposed).
+  - For a paired A/B the box's bias cancels. aws_cpu_ab's real harness on c8g.medium
+    (`--targets graviton4medium`, `pinning.pin_harness(single_cpu=True)`), base = candidate,
+    AV1 medium, 4 clips x 5 rounds, 2 boxes: cycles +0.21 % [-0.17, +0.59], instructions
+    -0.00 %, round sd 0.80 % (Graviton4 .large 0.69 %, 2026-11-21). At $0.0057/h against
+    c8g.2xlarge's $0.063-0.124/h it is a valid, cheaper Arm A/B box. It is not the default:
+    dev A/B runs on the benchmark's machines (BP-3.10), so that is the coordinator's call.
 - **c8g.large was noisier than c8g.medium** on this one box: 1.3-1.8 % sd.
 
 ### 3-4. Packed throughput
@@ -127,7 +139,7 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
 | c7i.24xlarge (Sapphire Rapids) | 96 (48) | 0.5618 | 92,790 | 165k | 7,294 | 13.0k |
 | c6i.24xlarge (Ice Lake) | 96 (48) | 0.5261 (best zone 0.4368) | 94,245 | 179k (216k) | 6,149 | 11.7k (14.1k) |
 | c8i.4xlarge (Granite Rapids) | 16 (8) | 0.1699 | 26,559 | 156k | 1,787 | 10.5k |
-| c8g.8xlarge (Graviton4) | 32 (32) | 0.1639 | 71,068 | **434k** | - (no arm libvmaf) | - |
+| c8g.8xlarge (Graviton4) | 32 (32) | 0.1639 | 71,068 / 71,343 | **434k** | 4,853 | **29.6k** |
 | c7a.24xlarge (2026-11-23, excluded) | 96 (96) | 0.6148 | - | - | 9,590 | 15.6k |
 
 - **Encodes:**
@@ -179,6 +191,34 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
   - Separately, aarch64 builds for aws_cpu_ab are 5 min cold, cross-compiled on the x86
     box. A native c8g.8xlarge builds in 4 min for $0.011.
 
+## Graviton4 packed path (owner-approved 2026-11-24; prepared, default after the benchmark run)
+
+- **Tools:** the aarch64 standard decoders (dav1d, dav2d, ffmpeg-decode, ldecod, TAppDecoder,
+  vvdecapp, aomdec, vpxdec, avmdec) and libvmaf 3.2.1 with its models, built by
+  `tools/anchors/build_anchors.sh` on one c8g.8xlarge (5.2 min, $0.03), are in
+  `~/nanocodec-data/anchors/aarch64` (`SHA256SUMS-c8g-decoders`, `build-flags-c8g-decoders.json`).
+  They are BSD/LGPL builds as on x86 (ffmpeg-decode is the LGPL decode-only build); the clip
+  decoder is Ubuntu's ffmpeg package, `8.0.1-3ubuntu2` on arm64 as on the PC.
+- **Parity, same streams** (`aws-cost-records/parity`):
+  - 13 decodes (6 codecs, every standard decoder plus ffmpeg-decode) of our streams: every
+    output identical (SHA-256) to x86's.
+  - libvmaf, 30 frames of a 720p AV1 recon: VMAF v1, float_ms_ssim, PSNR and every
+    feature identical per frame to the printed digit.
+  - The same `nceval.screen` (h264 faster, 2 clips, 60 frames) on c8g.4xlarge and on an
+    x86 warm box: the same streams and decision (BETTER); VMAF fields identical, PSNR to
+    1e-13, the MS-SSIM BDs (nceval.msssim, numpy) within 4.8e-5 percentage points, J_real
+    within 1.3e-5 pp (the PC-GPU against cloud-CPU gap was 8e-6 pp).
+- **Throughput:** c8g.8xlarge scores 29.6k points per dollar against c7i.24xlarge's 13.0k
+  (2.3x) and encodes 434k against 165k (2.6x).
+- **The switch:** `aws_measure --arch auto|x86_64|aarch64` (`DEFAULT_ARCH = X86` today).
+  - `auto` takes aarch64 for nceval.screen / quick / levels when every build is a clean commit
+    (its aarch64 release build comes from aws_cpu_ab's cache, else the build box: 188 s
+    cold) and the aarch64 anchors are here.
+  - Otherwise, or when no c8g box launches, it takes x86, with the reason printed.
+  - Warm boxes keep to their machine: `aws_warm.ami_arch`, family c8g at 16/8/12xlarge.
+  - Pipe-clean (`--arch aarch64 --cold`, c8g.4xlarge): 3.9 min, $0.01; prepare 1.4 min.
+  - After the benchmark run, set `DEFAULT_ARCH = "auto"`.
+
 ## What the tools do by default now
 
 - **Packed x86 boxes** use the c7i/c6i pair; no c7a, m-family, 48xlarge or metal:
@@ -188,6 +228,8 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
   - `aws_heldout_chart` and `heldout_fleet` default to c7i.24xlarge (pipe-cleaner
     c7i.4xlarge).
 - **`tools/dev/aws_choose.py`** is the check for rule 1.
+- **Build-box occupancy is logged** from d51e02c3f (2026-11-24 08:56 UTC): every job's slot,
+  wait and run time (`nc-remote occupancy --hours 24`). Resize after 24 h, not before.
 - **Unchanged:**
   - `tools/bench/fleet.py`: c8i.2xlarge, BP-3.10.
   - `aws_cpu_ab`: c8i.2xlarge + c8g.2xlarge spot, eu-north-1.
@@ -195,21 +237,14 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
 
 ## Recommendations for the owner (not applied)
 
-1. **Graviton timing on c8g.medium** (benchmark second family and aws_cpu_ab graviton4).
-   - It is about 1/10 of c8g.2xlarge's instance price and measured as quiet.
-   - First run 2-3 more boxes (about $0.01) to check box-to-box spread.
-   - cpu_ab_box would need `timed_cpu=0` on a 1-vCPU box.
+1. **Graviton timing on c8g.medium: rejected for the benchmark** (4.6 % between boxes on
+   AV1, above). Offered for paired A/B only (`graviton4medium`, coordinator's call).
 2. **Build box at 48 vCPU** with overflow, after a day of slot-occupancy logging.
-3. **Packed encodes on Graviton4** (c8g.8xlarge, 2.6x cheaper per encode).
-   - This needs aarch64 builds of ffmpeg/ffprobe and libvmaf for aws_measure / aws_warm.
-   - Our encoder's streams are ISA-independent (checkasm bit-exactness), so quality
-     results would not change.
-   - Until then, x86 packed boxes stay the default.
+3. **Packed work on Graviton4: prepared, switched on after the benchmark run** (see
+   "Graviton4 packed path").
 
 ## Not yet possible / not measured
 
-- **aarch64 tools:** no aarch64 libvmaf or ffmpeg is staged, so scoring on Graviton is
-  unmeasured.
-- **Between-box spread** for c8g.medium, c8g.large, c8i.large and c8i.xlarge: one box
-  each, by the owner's budget.
+- **Between-box spread** for c8g.large, c8i.large and c8i.xlarge: one box each, by the
+  owner's budget (c8g.medium: three, above).
 - **Whole test suite:** time on any box (see the test caveat).

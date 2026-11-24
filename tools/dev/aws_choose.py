@@ -50,7 +50,7 @@ WORKLOADS = {
     "packed": Workload(("c7i.24xlarge", "c6i.24xlarge"),
                        "untimed packed encodes and CPU metric scoring (x86 tools)"),
     "packed-arm": Workload(("c8g.8xlarge", "c8g.16xlarge"),
-                           "untimed packed encodes with aarch64 builds (no arm scoring yet)"),
+                           "packed encodes and scoring on Graviton4 (aws_measure --arch aarch64)"),
     "build": Workload(("c7i.24xlarge", "c6i.24xlarge"),
                       "the build box (nc-remote): x86, many concurrent jobs"),
     "build-arm": Workload(("c8g.8xlarge",),
