@@ -269,3 +269,25 @@ def test_which_commands_take_the_gpu_path():
     assert aws_measure.gpu_scored([screen], "gpu", False)
     assert not aws_measure.gpu_scored([fixedqp], "gpu", False)
     assert aws_measure.gpu_scored([screen, screen], "auto", True) == aws_measure.GPU_DEFAULT_BATCH
+
+
+def test_points_of_one_clip_window_in_flight_share_its_frames(tmp_path):
+    from nceval.cbr import Bench
+    made = []
+
+    class Frames:
+        def __init__(self):
+            self.closed = False
+            made.append(self)
+
+        def close(self, raise_errors=True):
+            self.closed = True
+    bench = Bench(None, 150, 300, tmp_path, prebuilt=tmp_path / "prebuilt")
+    bench.frames_of = lambda clip: Frames()
+    clip = type("C", (), {"name": "c", "yuv": Path("/c.yuv"), "start_frame": 7})()
+    with bench.scoring_frames(clip) as first, bench.scoring_frames(clip) as second:
+        assert first is second and not first.closed
+    assert first.closed and len(made) == 1
+    with bench.scoring_frames(clip) as third:  # a later point: a new one
+        assert third is not first
+    assert len(made) == 2 and not bench._shared_frames

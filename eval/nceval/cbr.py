@@ -534,6 +534,9 @@ class Bench:
     #: already holds (gpuscore.HAVE_FILE) are not encoded again.
     encode_only: bool = False
     _have_keys: set[str] | None = field(default=None, repr=False)
+    #: Scoring prebuilt streams: each clip window's live frames, shared by its points
+    #: in flight ({key: [ClipFrames, users]}; `scoring_frames`).
+    _shared_frames: dict = field(default_factory=dict, repr=False)
 
     def tool_hash(self, family: Family) -> str:
         with self.lock:
@@ -659,6 +662,40 @@ class Bench:
     def frames_of(self, clip: Clip) -> ClipFrames:
         """The point's input frames (nceval.clipframes: one decode, any readers)."""
         return ClipFrames(clip, self.frames, self.work / "frames")
+
+    @contextlib.contextmanager
+    def scoring_frames(self, clip: Clip):
+        """A point's input frames. Scoring prebuilt streams (the GPU path, nceval.gpuscore),
+        the points of one clip window in flight at once share one ClipFrames, so a reader
+        that opens while the current decode still holds its first frame joins it: the
+        source decode was the largest share of that path's PC CPU (1.28 of 3.16 CPU-s per
+        150-frame point, 2026-11-24), once per point. A reader that comes later starts the
+        next decode (ClipFrames), so the frames are the same either way; the window holds
+        at most clipframes.WINDOW_FRAMES frames whatever the readers."""
+        if self.prebuilt is None or self.encode_only:
+            with self.frames_of(clip) as source:
+                yield source
+            return
+        key = (clip.name, str(clip.yuv), clip.start_frame, self.frames)
+        with self.lock:
+            entry = self._shared_frames.get(key)
+            if entry is None:
+                entry = self._shared_frames[key] = [self.frames_of(clip), 0]
+            entry[1] += 1
+        failed = False
+        try:
+            yield entry[0]
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            with self.lock:
+                entry[1] -= 1
+                last = entry[1] == 0
+                if last:
+                    del self._shared_frames[key]
+            if last:
+                entry[0].close(raise_errors=not failed)
 
     @staticmethod
     def spatial(family: Family) -> bool:
@@ -798,7 +835,7 @@ class Bench:
         spatial = self.spatial(family)
         if spatial and self.prebuilt is not None:
             raise ValueError(f"{family.name}: prebuilt streams carry no layer log")
-        with self.frames_of(clip) as source, \
+        with self.scoring_frames(clip) as source, \
                 sibling_temp(result_path, family.codec.bitstream_suffix) as stream, \
                 sibling_temp(result_path, ".rate.csv") as rate_csv, \
                 sibling_temp(result_path, ".times.txt") as coded_times, \
