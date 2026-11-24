@@ -175,6 +175,11 @@ def done_keys(prebuilt: Path) -> list[str]:
                   for p in prebuilt.rglob("*.done"))
 
 
+#: One EncodeRounds per GPU-scored command process (EncodeRounds.from_env).
+_PROCESS_ROUNDS: dict[tuple[str, str, str], "EncodeRounds"] = {}
+_PROCESS_ROUNDS_LOCK = threading.Lock()
+
+
 class GpuUnavailable(SystemExit):
     """The GPU path cannot go on: aws_measure falls back to CPU scoring."""
 
@@ -192,20 +197,30 @@ class EncodeRounds:
         """`runner_round(argv)` runs a round and returns its status (default: a
         subprocess); `gpu_check()` is the guard before each batch."""
         self.command, self.prebuilt, self.work = command, prebuilt, work
-        self._run = runner_round or (lambda argv: subprocess.call(argv))
+        self._run = runner_round or self._call
         self._gpu_check = gpu_check
         self._lock = threading.Lock()
         self.rounds = 0
         self.local_encodes = 0
+        #: The rounds' own CPU here (aws_measure: staging, the clips' check decodes,
+        #: sync, pulls), apart from the scoring.
+        self.round_cpu_s = 0.0
         #: The result files this run has used (cached or measured): the next round's seed.
         self.used: set[Path] = set()
 
     @classmethod
     def from_env(cls, work: Path) -> "EncodeRounds | None":
+        """The process's one instance (every Runner of the command shares it: quick's L1
+        and probe each make a Runner, and two instances ran two rounds at once on two
+        boxes, 2026-11-24), or None outside a GPU-scored run."""
         value, prebuilt = os.environ.get(ROUND_COMMAND_ENV), prebuilt_dir()
         if not value or prebuilt is None or encode_only():
             return None
-        return cls(json.loads(value), prebuilt, work)
+        with _PROCESS_ROUNDS_LOCK:
+            key = (value, str(prebuilt), str(work))
+            if key not in _PROCESS_ROUNDS:
+                _PROCESS_ROUNDS[key] = cls(json.loads(value), prebuilt, work)
+            return _PROCESS_ROUNDS[key]
 
     def note(self, result_path: Path) -> None:
         self.used.add(result_path)
@@ -230,7 +245,15 @@ class EncodeRounds:
             self.local_encodes += len(still)
             print(f"gpu-score: round {self.rounds}: {len(missing) - len(still)} of "
                   f"{len(missing)} points encoded on the box"
-                  + (f"; {len(still)} are encoded here" if still else ""), flush=True)
+                  + (f"; {len(still)} are encoded here" if still else "")
+                  + f" (rounds' CPU here so far {self.round_cpu_s:.1f} s)", flush=True)
+
+    def _call(self, argv: list[str]) -> int:
+        """Run a round; its CPU (it and its children, from its exit status) is counted."""
+        process = subprocess.Popen(argv)
+        _, status, usage = os.wait4(process.pid, 0)
+        self.round_cpu_s += usage.ru_utime + usage.ru_stime
+        return os.waitstatus_to_exitcode(status)
 
     def round_argv(self) -> list[str]:
         """The round's aws_measure call; writes its seed (links to the used results)

@@ -165,3 +165,13 @@ def test_have_keys_reads_the_pc_s_list(tmp_path):
     (tmp_path / gpuscore.HAVE_FILE).write_text("a/b/c\nd/e/f\n")
     assert gpuscore.have_keys(tmp_path) == {"a/b/c", "d/e/f"}
     assert json.dumps(sorted(gpuscore.have_keys(tmp_path / "none"))) == "[]"
+
+
+def test_every_runner_of_a_command_shares_one_rounds_instance(tmp_path, monkeypatch):
+    monkeypatch.setenv(gpuscore.ROUND_COMMAND_ENV, json.dumps(["python3", "-m", "nceval.quick"]))
+    monkeypatch.setenv(gpuscore.PREBUILT_ENV, str(tmp_path / "prebuilt"))
+    monkeypatch.delenv(gpuscore.ENCODE_ONLY_ENV, raising=False)
+    first = gpuscore.EncodeRounds.from_env(tmp_path / "work")
+    assert first is not None and gpuscore.EncodeRounds.from_env(tmp_path / "work") is first
+    monkeypatch.setenv(gpuscore.ENCODE_ONLY_ENV, "1")  # the box: no rounds
+    assert gpuscore.EncodeRounds.from_env(tmp_path / "work") is None
