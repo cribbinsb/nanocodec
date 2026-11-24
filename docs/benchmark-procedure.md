@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.10, 2026-11-24)
+# Benchmark procedure (BP-3.11, 2026-11-24)
 
 This is the one normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures, and any number quoted
@@ -6,7 +6,7 @@ outside the project. A result made any other way is not published.
 
 **How to read this document.**
 - Sections 1-18 state the procedure **as it is now**, and nothing else.
-- Section 19 is the change log: every version from BP-1 to BP-3.10, with its date and reason.
+- Section 19 is the change log: every version from BP-1 to BP-3.11, with its date and reason.
   The full text of each earlier version is in git history.
 - The evidence behind each rule is in:
   - [analysis/benchmark-method-2026-11-23.md](analysis/benchmark-method-2026-11-23.md), "the
@@ -180,21 +180,47 @@ also code one point past each end:
 - **Per encode:** CPU time (user + sys, `wait4`) and wall time. V7 refuses steal ≥ 0.5 %,
   wall over CPU by more than 3 % (and 20 ms), or a major page fault. A failed timing check is
   retried once, then the box is refused.
-- **Timing references:** after every 20 jobs and at the end, the box codes two references on
-  its first clip at the 500 rung: x264 medium (lighter on memory) and our AV1 medium (heavier).
+- **Timing references:** before the first job, after every 20 jobs, at the end, and before a
+  box stops on a spot notice, the box codes two references on its first clip at the 500 rung:
+  x264 medium (lighter on memory) and our AV1 medium (heavier).
+  - **A job's time is valid only with references before and after it on the same box**
+    (V24). A job coded after a box's last references (a box lost or refused) is coded again.
   - Each job's time is divided by the box's speed factor around it: the geometric mean of the
     two references' time over their box median, interpolated between reference points.
   - **A box whose two references diverge by more than 2 %** (3-point moving median) **is
     refused** (V6): interference would then hit encoders differently.
   - The report publishes raw and normalised speed.
-- **Canaries:** three of the box's own jobs, coded three times each at the start, middle and
-  end. The report checks each box's normalised canaries (V6): the set within ±2 %, each within
+- **Canaries:** three of the box's own jobs (from its first unit), coded three times each at
+  the start, after 150 jobs and at the end. The report checks each box's normalised canaries (V6): the set within ±2 %, each within
   ±4 %.
 - **Re-timing:** `fleet.py run --discard-streams` re-runs a scored run's jobs for their times
   only, recording each stream's SHA-256 and size. Every stream must equal the scored one
   (V11); `report.py --timing` then takes the times from it.
-- **Spot:** a reclaimed box loses only its unfinished jobs. `fleet.py missing` lists them for
-  a fill-in run under the same frozen commands.
+- **Designed for failure (BP-3.11).** Spot boxes are reclaimed (12 of 119 c8i boxes in the
+  first hour), so the fleet assumes it:
+  1. **Small work units from one queue.** The driver holds the run's jobs in one queue. Each
+     box takes units of up to 8 jobs of one clip into its inbox, about two minutes of work
+     ahead. A lost box costs only its unsettled jobs, a slow box creates no long tail, and a
+     new box can join at any time. The driver puts each unit's clip on the box's tmpfs first.
+  2. **Checkpoints.** Every 30 s the driver copies the box's new records and streams to the PC
+     and tops up its inbox.
+  3. **Spot notice.** Before each job the box reads the interruption notice (instance metadata,
+     about two minutes' warning). On a notice it takes no more work, codes its references and
+     exits. Its untaken units return to the queue.
+  4. **Replacement.** A box that is lost, interrupted, stalls 10 minutes, or is refused on a
+     timing check (V7, V8) gives its unsettled jobs back, and its slot launches a replacement
+     while the fleet budget allows (`--fleet-budget`, default 1.5 × boxes × per-box budget).
+     Any other refusal (V2, V4, V9, V21) stops the run.
+  5. **Spread.** Each slot's boxes take the region's zones in turn. The type stays
+     c8i.2xlarge: other sizes' timing stability is not measured. Each box's type, zone,
+     instance, outcome and cost estimate go to `boxes.jsonl`.
+  6. **Settled, idempotently.** A job counts as done only when its record, with its stream's
+     SHA-256, is on the PC (and the stream itself, unless a re-timing) and references follow it
+     (V24). A job coded twice is harmless: both runs must give the same stream (V11).
+  - `fleet.py missing` is the last resort: it lists jobs left unsettled when the budget or a
+    slot's six launch attempts run out.
+  - Scoring boxes copy their scores to the PC every 30 s as well, so a reclaimed scoring box
+    loses only the scores in progress.
 - **Speed figure:** per encoder, the geometric mean over the view's clips of megapixels per
   CPU-second over the curve's points. It is never a bare "fps" without picture size, and never
   a real-time claim.
@@ -330,6 +356,7 @@ also code one point past each end:
 | V21 | Each encoder's banner shows the dispatch tier the record names | box records |
 | V22 | A sealed run uses no excluded clip, runs a frozen clean commit, and has a sealed-log entry (`plan.py --sealed`) | plan |
 | V23 | Every point is scored from a stream its own machine series coded (score records carry the stream SHA-256 and series) | report |
+| V24 | A job's time counts only with timing references before and after it on the same box; a job is settled only when its record (with the stream's SHA-256, and the stream unless a re-timing) is on the PC | fleet, report |
 
 ## 11. Provenance, versioning and sealing
 
@@ -345,7 +372,7 @@ also code one point past each end:
   - stream bytes, SHA-256, per-frame bytes and SEI bytes removed;
   - decoder and cross-decode results;
   - metrics, per frame and pooled.
-- **Versioning:** the procedure version is this document's (BP-3.10). A run's manifest carries
+- **Versioning:** the procedure version is this document's (BP-3.11). A run's manifest carries
   its commit. A patch applied to a staged run before any of its scores was read is recorded in
   the run manifest's `patches`.
 - **Sealing:** every reading of a sealed set, every relabelling, and every rule set after
@@ -372,14 +399,17 @@ also code one point past each end:
 |---|---|---|
 | plan | `tools/bench/plan.py --clips MANIFEST --mode cbr\|qp [--sealed --frozen-commit C] [--arch aarch64]` | one job per encode from the record, with the ladder, scaling, anchor extension, source cap and Fixed QP table; refuses clips without a source rate and excluded sealed clips |
 | stage | `fleet.py stage RUN --jobs J --bin DIR --cfg DIR --clips DIR` | freezes the run: jobs, manifest (binary hashes, phase, commit), binaries, clips, scripts |
-| run | `fleet.py run RUN --series S --boxes K [--discard-streams] [--packed N] [--type T --region R --on-demand]` | defaults: c8i.2xlarge, eu-north-1, spot; whole clips per box; `box.py` on each; records merged under `series/S` |
+| run | `fleet.py run RUN --series S --boxes K [--fleet-budget USD] [--discard-streams] [--packed N] [--type T --region R --on-demand]` | defaults: c8i.2xlarge, eu-north-1, spot; K slots serving one job queue (section 6, "Designed for failure"); records merged under `series/S` |
 | score | `fleet.py score RUN --series S --type c7a.24xlarge --boxes K` | `score.py` on spot boxes, for streams without a valid score |
 | missing | `fleet.py missing RUN... --series S --out J` | the jobs not yet coded, for a fill-in run |
 | prune | `fleet.py prune RUN --series S` | section 12 |
 | report | `report.py RUN... [--timing RUN... --timing-series S] [--no-envelope]` | checks and tables of sections 8-10, the front, both clip-set views. A re-timing applies only to one quality series, from runs that hold exactly the named timing series, with V11 identity for every point |
 
-`aws_session.py` launches every box (tags, ledger, lifetime and budget caps). `fleet.py` drives up to 20 boxes from one local process, one thread each, with shared AWS clients and each box's output in its own log; every driver runs in a memory-capped scope (about 70 MB per 20 boxes, measured). When a poll fails
-it adds the PC's current public address to the box's SSH rule.
+`aws_session.py` launches every box (tags, ledger, lifetime and budget caps). When a poll
+fails it adds the PC's current public address to the box's SSH rule. `fleet.py run` and
+`score` drive all their boxes from one local process, one thread each, with shared AWS clients
+and each box's output in its own log. They refuse to start outside a memory-capped scope
+(about 70 MB per 20 boxes' clients, measured).
 
 ## 14. History set
 
@@ -638,3 +668,4 @@ Phase now: **interim**; values per phase:
 | T8 | 2026-11-24 | Reference divergence on a 3-point moving median (2 % kept) | Single-point noise; set after seeing results |
 | BP-3.9 | 2026-11-24 | The monotone envelope | References' non-monotone curves; decided after seeing results (it changed nothing on "ours" CBR) |
 | BP-3.10 | 2026-11-24 | Timing on c8i.2xlarge spot (eu-north-1), c8g.2xlarge the second family; c6a and Jetson dropped from this round | Stability within 1.5 % at about 1/5.8 the cost |
+| BP-3.11 | 2026-11-24 | Fleet designed for failure: one job queue, small units, 30 s checkpoints, spot notices, automatic replacement, zones in turn, settled jobs only (V24); one local driver process | Owner: a reclaimed box lost all its work (records came back only at its end), and 12 of 119 c8i boxes were reclaimed in the first hour |

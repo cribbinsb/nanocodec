@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The box side of a BP-3 encode stage: one timed encode per job, every check refusing.
 
-    python3 -I box.py --jobs jobs.json --manifest manifest.json --cpu 1 --out out/
+    python3 -I box.py --inbox inbox/ --manifest manifest.json --cpu 1 --out out/
 
 Runs on a timing box (docs/benchmark-procedure.md sections 6 and 10), standard library
 only, beside `bin/` (the manifest's binaries), `cfg/`, the clips as raw YUV on tmpfs, and
@@ -24,12 +24,20 @@ The single-run rule: each job's one encode gives both its time and its stream. P
   - V19 after the timed span, SEI and metadata are stripped (`nceval.streamstrip`), the bytes
         removed recorded, and the stream's SHA-256 taken from the stripped stream.
 
-Before anything is timed, each tool codes one untimed warm-up encode (`warm_up`), so no
-binary is faulted in from disk during a timed one. V6's canary sets run at the start, the
-middle and the end (`--canaries`); the report
-compares them. A job whose timing check fails (V7, V8) is re-run once at the end of the
-queue; a second failure, or any other check, refuses the run: the box exits non-zero, and
-every record written so far stays for the audit.
+BP-3.11, work from a queue: the box takes its jobs as small units that the driver (`fleet.py`)
+drops into `--inbox` (`unit-*.json`, each one clip's jobs; the driver puts the clip on tmpfs
+first), until the driver writes `inbox/END`. Each record is appended to `out/encodes.jsonl` as
+its job ends, and the driver downloads `out/` every half minute, so a lost box costs only the
+job in progress. Before each job the box reads the spot interruption notice (instance metadata;
+about two minutes' warning): on a notice it takes no more work, codes its timing references
+(so the jobs since the last ones keep a valid time) and exits.
+
+Before a tool's first timed encode, it codes one untimed warm-up encode (`Warm`), so no
+binary is faulted in from disk during a timed one. V6's canary sets run at the start, after
+CANARY_MIDDLE jobs and at the end (`--canaries`); the report compares them. A job whose timing
+check fails (V7, V8) is re-run once at the end of its unit; a second failure, or any other
+check, refuses the run: the box exits non-zero, and every record written so far stays for the
+audit.
 """
 
 from __future__ import annotations
@@ -72,6 +80,13 @@ CANARY_REPEATS = 3
 #: cycles per instruction on a shared host: response 2's drift diagnosis).
 REFERENCE_EVERY = 20
 PROGRESS_EVERY = 10
+#: V6's middle canary set runs after this many jobs (a queue box does not know its total).
+CANARY_MIDDLE = 150
+#: How often an idle box looks in its inbox.
+INBOX_POLL_S = 1.0
+#: The spot interruption notice (IMDSv2): present about two minutes before a reclaim.
+IMDS = "http://169.254.169.254/latest"
+IMDS_TIMEOUT_S = 0.5
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 STEAL_FIELD = 7  # /proc/stat cpuN: user nice system idle iowait irq softirq steal
 
@@ -273,7 +288,8 @@ def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
         raise Refusal(f"V4: {clip.name} is not the manifest's clip")
     check_resident(clip)
     codec = Codec(job["codec"])
-    stream = out / "streams" / f"{job['id'].replace('/', '_').replace('|', '_')}{codec.bitstream_suffix}"
+    name = f"{job['id'].replace('/', '_').replace('|', '_')}{codec.bitstream_suffix}"
+    stream = box["streams"] / name
     paths = {"BIN": box["bin"], "CFG": box["cfg"], "INPUT": clip, "OUTPUT": stream}
     rec = {"id": job["id"], "family": job["family"], "series": box["series"], "cpu": cpu,
            **timed_encode(job, cpu, group, paths, box["scratch"])}
@@ -288,22 +304,29 @@ def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
             raise type(why)(f"{job['id']}: {why}") from None
     rec["sei_bytes_removed"] = strip(stream, codec)
     rec["bytes"], rec["stream_sha256"] = stream.stat().st_size, sha256(stream)
-    rec["stream"] = str(stream.relative_to(out))
+    rec["stream"] = f"streams/{name}"  # under `out` (a re-timing's streams live in scratch)
     return rec
 
 
-def warm_up(jobs: list[dict], cpu: int, group: Path, box: dict, out: Path, log) -> None:
-    """One untimed encode per tool before anything is timed, so each binary and its libraries
-    are in the page cache (V7 refuses a major page fault: on a fresh box the first exec of a
-    binary faults its pages in from disk)."""
-    first = {}
-    for job in jobs:
-        first.setdefault(job["argv"][0], job)
-    for job in first.values():
-        rec = encode_job({**job, "id": f"warmup|{job['id']}"}, cpu, group, box, out,
-                         checked=False)
-        log.write(json.dumps({"warmup": job["argv"][0], "major_faults": rec["major_faults"]}) + "\n")
-        (out / rec["stream"]).unlink()
+class Warm:
+    """One untimed encode per tool before its first timed one, so each binary and its
+    libraries are in the page cache (V7 refuses a major page fault: on a fresh box the first
+    exec of a binary faults its pages in from disk)."""
+
+    def __init__(self, cpu: int, group: Path, box: dict, out: Path, log) -> None:
+        self.cpu, self.group, self.box, self.out, self.log = cpu, group, box, out, log
+        self.tools: set[str] = set()
+
+    def __call__(self, jobs: list[dict]) -> None:
+        for job in jobs:
+            if job["argv"][0] in self.tools:
+                continue
+            self.tools.add(job["argv"][0])
+            rec = encode_job({**job, "id": f"warmup|{job['id']}"}, self.cpu, self.group,
+                             self.box, self.out, checked=False)
+            self.log.write(json.dumps({"warmup": job["argv"][0],
+                                       "major_faults": rec["major_faults"]}) + "\n")
+            (self.box["streams"] / Path(rec["stream"]).name).unlink()
 
 
 def run_references(references: list[dict], seq: int, cpu: int, group: Path, box: dict,
@@ -317,7 +340,7 @@ def run_references(references: list[dict], seq: int, cpu: int, group: Path, box:
         except TimingRefusal as why:  # re-run once, as a job is
             log.write(json.dumps({"id": reference["id"], "retry": str(why)}) + "\n")
             rec = encode_job(reference, cpu, group, box, out)
-        (out / rec["stream"]).unlink()
+        (box["streams"] / Path(rec["stream"]).name).unlink()
         log.write(json.dumps({**rec, "reference": ref["family"], "seq": seq}) + "\n")
         log.flush()
 
@@ -389,10 +412,132 @@ def heartbeat() -> None:
     threading.Thread(target=beat, daemon=True).start()
 
 
+def spot_notice() -> str | None:
+    """The spot interruption notice, if one is posted (instance metadata, IMDSv2); None off
+    EC2 or with no notice."""
+    import urllib.error
+    import urllib.request
+    try:
+        token = urllib.request.urlopen(urllib.request.Request(
+            f"{IMDS}/api/token", method="PUT",
+            headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"}),
+            timeout=IMDS_TIMEOUT_S).read().decode()
+        return urllib.request.urlopen(urllib.request.Request(
+            f"{IMDS}/meta-data/spot/instance-action",
+            headers={"X-aws-ec2-metadata-token": token}), timeout=IMDS_TIMEOUT_S).read().decode()
+    except (urllib.error.URLError, OSError):
+        return None
+
+
+def next_unit(inbox: Path) -> tuple[str, list[dict]] | None:
+    """The oldest unit the driver has dropped in the inbox, taken (renamed) so it runs once."""
+    for unit in sorted(inbox.glob("unit-*.json")):
+        taken = unit.with_suffix(".taken")
+        unit.rename(taken)
+        return unit.stem, json.loads(taken.read_text())
+    return None
+
+
+class Interrupted(Exception):
+    """A spot interruption notice: stop taking work."""
+
+
+class Server:
+    """BP-3.11: the timed jobs of a queue box, unit by unit from its inbox."""
+
+    def __init__(self, a, box: dict, group: Path, log, canaries: list[dict],
+                 references: list[dict]) -> None:
+        self.a, self.box, self.group, self.log = a, box, group, log
+        self.canaries, self.references = canaries, references
+        self.warm = Warm(a.cpu, group, box, a.out, log)
+        self.done, self.referenced, self.retried = 0, -1, set()
+
+    def serve(self) -> None:
+        self.warm(self.canaries + self.references)
+        run_canaries(self.canaries, "start", self.a.cpu, self.group, self.box, self.a.out, self.log)
+        try:
+            while True:
+                unit = next_unit(self.a.inbox)
+                if unit is None:
+                    if (self.a.inbox / "END").exists():
+                        break
+                    self.check_notice()
+                    time.sleep(INBOX_POLL_S)
+                    continue
+                self.run_unit(*unit)
+        except Interrupted as notice:
+            self.log.write(json.dumps({"interrupted": str(notice), "seq": self.done}) + "\n")
+            print(f"interrupted: {notice}", flush=True)
+            self.reference()  # the jobs since the last references keep a valid time
+            return
+        self.reference()
+        run_canaries(self.canaries, "end", self.a.cpu, self.group, self.box, self.a.out,
+                     self.log, self.done)
+
+    def check_notice(self) -> None:
+        notice = spot_notice()
+        if notice:
+            raise Interrupted(notice)
+
+    def reference(self) -> None:
+        if self.references and self.done != self.referenced:
+            run_references(self.references, self.done, self.a.cpu, self.group, self.box,
+                           self.a.out, self.log)
+            self.referenced = self.done
+
+    def run_unit(self, name: str, jobs: list[dict]) -> None:
+        queue = list(jobs)
+        while queue:
+            self.check_notice()
+            if self.done % REFERENCE_EVERY == 0:
+                self.reference()
+            job = queue.pop(0)
+            self.warm([job])
+            try:
+                rec = encode_job(job, self.a.cpu, self.group, self.box, self.a.out)
+            except TimingRefusal as why:
+                if job["id"] in self.retried:
+                    raise
+                self.retried.add(job["id"])
+                self.log.write(json.dumps({"id": job["id"], "retry": str(why)}) + "\n")
+                queue.append(job)
+                continue
+            if self.a.discard_streams:
+                (self.box["streams"] / Path(rec["stream"]).name).unlink()
+            self.log.write(json.dumps({**rec, "seq": self.done}) + "\n")
+            self.log.flush()
+            self.done += 1
+            if self.done % PROGRESS_EVERY == 0:
+                print(f"encoded {self.done}", flush=True)  # the driver's stall watch
+            if self.done == CANARY_MIDDLE:
+                run_canaries(self.canaries, "middle", self.a.cpu, self.group, self.box,
+                             self.a.out, self.log, self.done)
+        self.log.write(json.dumps({"unit": name, "seq": self.done}) + "\n")
+        self.log.flush()
+
+
+def serve_packed(a, box: dict) -> int:
+    """BP-3.8 untimed quality encodes from the queue: each unit packed over `a.packed` CPUs."""
+    refused = 0
+    while True:
+        if spot_notice():
+            print("interrupted", flush=True)
+            return refused
+        unit = next_unit(a.inbox)
+        if unit is None:
+            if (a.inbox / "END").exists():
+                return refused
+            time.sleep(INBOX_POLL_S)
+            continue
+        refused += run_packed(unit[1], a.packed, box, a.out)
+        with open(a.out / "encodes.jsonl", "a") as log:
+            log.write(json.dumps({"unit": unit[0]}) + "\n")
+
+
 def main() -> int:
     heartbeat()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--jobs", type=Path, required=True)
+    ap.add_argument("--inbox", type=Path, required=True, help="the driver's units (BP-3.11)")
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--cpu", type=int, required=True, help="the one CPU the encodes run on")
     ap.add_argument("--series", required=True, help="the machine series (V23), e.g. c8i")
@@ -406,56 +551,28 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     a.out = a.out.resolve()  # the encoders run in a scratch directory: absolute paths only
-    jobs = json.loads(a.jobs.read_text())
-    canaries = json.loads(a.canaries.read_text()) if a.canaries else []
-    references = json.loads(a.references.read_text()) if a.references else []
+    scratch = a.out.parent / "scratch"  # outside `out`: the driver downloads `out` as it grows
     box = {"bin": HERE / "bin", "cfg": HERE / "cfg", "clips": a.clips, "series": a.series,
-           "scratch": a.out / "scratch"}
-    for d in (a.out / "streams", box["scratch"]):
+           "scratch": scratch,
+           "streams": scratch / "streams" if a.discard_streams else a.out / "streams"}
+    for d in (a.out, box["streams"], scratch):
         d.mkdir(parents=True, exist_ok=True)
     check_binaries(json.loads(a.manifest.read_text()), box["bin"])
     if a.packed:
         (CGROUP_ROOT / "cgroup.subtree_control").write_text("+cpuset")
-        return run_packed(jobs, a.packed, box, a.out)
+        return serve_packed(a, box)
+    canaries = json.loads(a.canaries.read_text()) if a.canaries else []
+    references = json.loads(a.references.read_text()) if a.references else []
     harness = pin_harness(a.cpu)
     group = cgroup(a.cpu)
     with open(a.out / "encodes.jsonl", "a") as log:
         log.write(json.dumps({"box": {"timing_cpu": a.cpu, "harness_cpu": harness,
                                       "cpu_model": cpu_model(), "series": a.series}}) + "\n")
         try:
-            warm_up(jobs + canaries + references, a.cpu, group, box, a.out, log)
-            run_canaries(canaries, "start", a.cpu, group, box, a.out, log)
-            queue, retried = list(jobs), set()
-            middle = len(jobs) // 2
-            done, referenced = 0, -1
-            while queue:
-                if references and done % REFERENCE_EVERY == 0 and done != referenced:
-                    run_references(references, done, a.cpu, group, box, a.out, log)
-                    referenced = done
-                job = queue.pop(0)
-                try:
-                    rec = encode_job(job, a.cpu, group, box, a.out)
-                except TimingRefusal as why:
-                    if job["id"] in retried:
-                        raise
-                    retried.add(job["id"])
-                    log.write(json.dumps({"id": job["id"], "retry": str(why)}) + "\n")
-                    queue.append(job)
-                    continue
-                if a.discard_streams:
-                    (a.out / rec["stream"]).unlink()
-                log.write(json.dumps({**rec, "seq": done}) + "\n")
-                log.flush()
-                done += 1
-                if done % PROGRESS_EVERY == 0 or done == len(jobs):
-                    print(f"encoded {done}/{len(jobs)}", flush=True)  # the driver's stall watch
-                if done == middle:
-                    run_canaries(canaries, "middle", a.cpu, group, box, a.out, log, done)
-            if references and done != referenced:
-                run_references(references, done, a.cpu, group, box, a.out, log)
-            run_canaries(canaries, "end", a.cpu, group, box, a.out, log, done)
+            Server(a, box, group, log, canaries, references).serve()
         except Refusal as why:
-            log.write(json.dumps({"refused": str(why)}) + "\n")
+            log.write(json.dumps({"refused": str(why), "timing": isinstance(why, TimingRefusal)})
+                      + "\n")
             print(f"refused: {why}", file=sys.stderr)
             return 1
     return 0

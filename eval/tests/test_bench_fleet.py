@@ -1,5 +1,6 @@
 """tools/bench/fleet.py's driver: many boxes as threads of one process (owner, 2026-11-24: one
 process per box held about 6 GB of the PC), each box's output in its own log."""
+import json
 import os
 import signal
 import sys
@@ -13,10 +14,44 @@ sys.path.insert(0, str(REPO / "eval"))
 import fleet  # noqa: E402
 
 
-def test_driver_groups_cap_boxes_per_process():
-    groups = fleet.driver_groups(list(range(45)), 20)
-    assert [len(g) for g in groups] == [20, 20, 5]
-    assert sum(groups, []) == list(range(45))
+def jobs(clips: dict[str, int]) -> list[dict]:
+    return [{"id": f"{c}|{n}", "input": c} for c, count in clips.items() for n in range(count)]
+
+
+def test_units_stay_on_one_clip_and_prefer_the_box_s_clips():
+    q = fleet.WorkQueue(jobs({"a": 20, "b": 5}), unit_jobs=8)
+    unit = q.take("box0", set())
+    assert {j["input"] for j in unit} == {"a"} and len(unit) == 8  # the clip with most work
+    assert {j["input"] for j in q.take("box1", {"b"})} == {"b"}
+    assert {j["input"] for j in q.take("box0", {"a"})} == {"a"}
+
+
+def test_a_lost_box_gives_back_only_its_unsettled_jobs():
+    q = fleet.WorkQueue(jobs({"a": 10}), unit_jobs=8)
+    unit = q.take("box0", set())
+    q.settle("box0", {unit[0]["id"], unit[1]["id"]})
+    assert q.release("box0") == 6
+    assert q.pending_count() == 8  # six back, ahead of the two never taken
+    assert q.take("box1", set())[0]["id"] == unit[2]["id"]
+    assert not q.finished()
+
+
+def test_settled_needs_a_later_reference_and_the_stream(tmp_path):
+    box = tmp_path / "box0-0"
+    (box / "streams").mkdir(parents=True)
+    (box / "streams" / "j0").write_bytes(b"x")
+    (box / "streams" / "j1").write_bytes(b"x")
+    records = [
+        {"reference": "x264-medium", "cpu_s": 1.0, "seq": 0},
+        {"id": "j0", "stream_sha256": "h0", "stream": "streams/j0", "seq": 0},
+        {"id": "j1", "stream_sha256": "h1", "stream": "streams/j1", "seq": 1},
+        {"id": "j2", "stream_sha256": "h2", "stream": "streams/j2", "seq": 2},
+        {"reference": "x264-medium", "cpu_s": 1.0, "seq": 3},
+        {"id": "j3", "stream_sha256": "h3", "stream": "streams/j3", "seq": 3},
+    ]
+    (box / "encodes.jsonl").write_text("\n".join(map(json.dumps, records)) + "\n{partial")
+    assert fleet.settled_ids(box, keep_streams=True) == {"j0", "j1"}  # j2: no stream on the PC
+    assert fleet.settled_ids(box, keep_streams=False) == {"j0", "j1", "j2"}  # j3: unbracketed
 
 
 def test_each_box_prints_to_its_own_log(tmp_path):

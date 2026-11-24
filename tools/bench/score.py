@@ -33,6 +33,8 @@ import json
 import random
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 HERE = Path(__file__).absolute().parent
@@ -224,7 +226,23 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
     return rec
 
 
+#: Seconds between heartbeat lines: the driver's stall watch stops a box silent for 5 min, and
+#: on 2026-11-24 five c7a.24xlarge boxes scoring 1080p AOM-CTC streams at 90 workers went
+#: over 5 min between completions (cause not yet known).
+HEARTBEAT_S = 60
+
+
+def heartbeat() -> None:
+    """Print a line every HEARTBEAT_S seconds while scoring runs."""
+    def beat() -> None:
+        while True:
+            time.sleep(HEARTBEAT_S)
+            print("alive", flush=True)
+    threading.Thread(target=beat, daemon=True).start()
+
+
 def main() -> int:
+    heartbeat()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--encodes", type=Path, required=True)
     ap.add_argument("--jobs", type=Path, required=True)

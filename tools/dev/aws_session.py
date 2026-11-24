@@ -161,6 +161,9 @@ class SessionSpec:
     fallback_types: tuple[str, ...] = ()
     #: Whether a spot session may launch in SPILL_REGIONS when its region is full.
     spill: bool = True
+    #: The zone tried first (a fleet spreads its boxes over zones: BP-3.11); the others
+    #: follow, cheapest first.
+    preferred_zone: str | None = None
     #: How long a spot launch waits for quota room before it fails loudly (NoCapacity).
     #: A fleet's small sessions (heldout_fleet.py) wait about a minute and are relaunched
     #: by their driver, never left waiting silently (2026-11-21: sessions sat
@@ -620,7 +623,8 @@ class Session:
         """Launch `candidate` in its cheapest zone with capacity: LAUNCHED, NO_ROOM (no
         zone had capacity) or QUOTA (the account's spot quota is full)."""
         from botocore.exceptions import ClientError
-        for zone in candidate.zones:  # cheapest first; a zone without capacity is skipped
+        # cheapest first (the preferred zone before all); a zone without capacity is skipped
+        for zone in sorted(candidate.zones, key=lambda z: z != self.spec.preferred_zone):
             subnets = self.ec2.describe_subnets(Filters=[
                 {"Name": "availability-zone", "Values": [zone]},
                 {"Name": "default-for-az", "Values": ["true"]}])["Subnets"]
@@ -853,18 +857,26 @@ class Session:
         Raises (with the log's tail) when the job fails, prints nothing new for
         `stall_minutes`, prints more than `max_errors` lines with ERROR_MARK, or
         runs past `timeout_minutes`."""
-        # a subshell, so a command that sets -e and fails still reaches the status line
-        # (2026-11-23: a failed build left no status and was waited on until its stall)
-        job = shlex.quote(f"( {command} ); echo $? > {log}.status")
-        # its own process group (setsid), so a failure stops all of it before any download
-        self.ssh(f"rm -f {log}.status; setsid nohup bash -c {job} > {log} 2>&1 < /dev/null & "
-                 f"echo $! > {log}.pid")
+        self.start_detached(command, log)
         try:
             self._watch(log, timeout_minutes, stall_minutes, max_errors)
         except BaseException:
             self.ssh(f"kill -TERM -- -$(cat {log}.pid) 2>/dev/null; sleep 2; "
                      f"kill -KILL -- -$(cat {log}.pid) 2>/dev/null; true", check=False)
             raise
+
+    def start_detached(self, command: str, log: str) -> None:
+        """Start `command` on the instance under nohup; its exit status lands in `log`.status."""
+        # a subshell, so a command that sets -e and fails still reaches the status line
+        # (2026-11-23: a failed build left no status and was waited on until its stall)
+        job = shlex.quote(f"( {command} ); echo $? > {log}.status")
+        # its own process group (setsid), so a failure stops all of it before any download
+        self.ssh(f"rm -f {log}.status; setsid nohup bash -c {job} > {log} 2>&1 < /dev/null & "
+                 f"echo $! > {log}.pid")
+
+    def state(self) -> str:
+        """The instance's state ("gone" once it is no longer listed)."""
+        return (self.describe() or {}).get("State", {}).get("Name", "gone")
 
     def _watch(self, log: str, timeout_minutes: float, stall_minutes: float,
                max_errors: int) -> None:

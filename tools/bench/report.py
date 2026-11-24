@@ -94,8 +94,9 @@ def load_series(run: Path, jobs: dict[str, dict],
     out = {}
     for series_dir in sorted((run / "series").iterdir()):
         series = series_dir.name
-        encodes = [r for r in read_jsonl(series_dir / "encodes.jsonl")
-                   if "stream_sha256" in r and "canary" not in r]
+        records = read_jsonl(series_dir / "encodes.jsonl")
+        # a time counts only between references (BP-3.11); a stream is valid either way
+        encodes = bracketed(records) if check_speed else [r for r in records if is_job(r)]
         scores = {r["id"]: r for r in read_jsonl(series_dir / "scores.jsonl")}
         coded = {r["id"]: r for r in encodes if r["id"] in jobs}
         hashes = {r["stream_sha256"] for r in encodes}
@@ -107,7 +108,6 @@ def load_series(run: Path, jobs: dict[str, dict],
             if score["series"] != series or score["stream_sha256"] not in hashes:
                 raise ReportRefusal(f"V23: {series}: {job_id} was scored from another stream")
             points[job_id] = {**jobs[job_id], **enc, **score}
-        records = read_jsonl(series_dir / "encodes.jsonl")
         if not check_speed:  # the times come from a re-timing run, checked there
             out[series] = points
             continue
@@ -137,6 +137,24 @@ def moving_median(values: list[float], width: int = REFERENCE_SMOOTHING) -> list
     ends)."""
     half = width // 2
     return [float(np.median(values[max(0, i - half):i + half + 1])) for i in range(len(values))]
+
+
+def is_job(r: dict) -> bool:
+    """A job's encode record (not a canary, reference, warm-up or marker)."""
+    return "stream_sha256" in r and "canary" not in r and "reference" not in r
+
+
+def bracketed(records: list[dict]) -> list[dict]:
+    """BP-3.11 rule 6: the job records whose time is valid, those with a timing reference
+    after them on the same box (one before is always there: a box codes its references
+    before its first job). A box without references (an untimed packed run) keeps all."""
+    last: dict[str, int] = {}
+    for r in records:
+        if "reference" in r and "cpu_s" in r:
+            box = r.get("box", "")
+            last[box] = max(last.get(box, -1), r["seq"])
+    return [r for r in records if is_job(r) and
+            (r.get("box", "") not in last or r.get("seq", 0) < last[r.get("box", "")])]
 
 
 def speed_factors(records: list[dict]) -> dict[str, tuple[list[int], list[float]]]:
@@ -462,8 +480,7 @@ def timing(runs: list[Path]) -> dict[str, dict[str, dict]]:
         for series_dir in sorted((run / "series").iterdir()):
             records = read_jsonl(series_dir / "encodes.jsonl")
             factors = speed_factors(records)
-            jobs = {r["id"]: r for r in records
-                    if "stream_sha256" in r and "canary" not in r and "reference" not in r}
+            jobs = {r["id"]: r for r in bracketed(records)}
             normalise(jobs, factors)
             canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
             normalise(canaries, factors)

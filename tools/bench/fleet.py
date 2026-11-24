@@ -1,31 +1,30 @@
 #!/usr/bin/env python3
 """Stage a BP-3 run, run its encode and score stages on rented boxes, collect the records.
 
-    python3 tools/bench/fleet.py stage RUN --jobs JOBS.json --bin DIR --cfg DIR --clips DIR \
-        [--canaries N]
-    python3 tools/bench/fleet.py run RUN --series c8i [--type c8i.2xlarge --region eu-north-1] \
-        [--boxes K] [--score-here] [--budget USD]
+    python3 tools/bench/fleet.py stage RUN --jobs JOBS.json --bin DIR --cfg DIR --clips DIR
+    systemd-run --user --scope -p MemoryMax=2G python3 tools/bench/fleet.py run RUN \
+        --series c8i --boxes K [--budget USD] [--fleet-budget USD]
 
 The driver of section 13 (docs/benchmark-procedure.md). `stage` freezes a run directory:
+`jobs.json` (from `plan.py`), `manifest.json` (every binary's SHA-256, the record's phase, the
+procedure commit) and `stage/` (`bin/`, `cfg/`, the clips as `<name>.yuv.zst` holding exactly
+the jobs' frames, `box.py`, `score.py` and the `nceval` modules they import).
 
-  - `jobs.json` (from `plan.py`), `manifest.json` (every binary's SHA-256, the record's phase,
-    the procedure commit), and the canary count (each box draws that many of its own jobs,
-    seeded by its index, as its canaries);
-  - `stage/`: `bin/`, `cfg/`, the clips as `<name>.yuv.zst` (each holds exactly the jobs'
-    frames: box.py refuses any other size), `box.py`, `score.py` and the `nceval` modules
-    they import.
+`run` (BP-3.11, designed for failure) drives K slots as threads of this one process (which
+must run in a memory-capped scope). The jobs wait in one queue (`WorkQueue`); each slot
+launches a box (c8i.2xlarge spot by default, its zones taken in turn), which takes small
+units of one clip's jobs from its inbox. Every POLL_S the driver checkpoints the box's new
+records and streams to the PC and tops up its inbox with about INBOX_SECONDS of work. A job is
+settled only when its record, with its stream's SHA-256 (and the stream itself, unless a
+re-timing), is on the PC and a timing reference follows it on the same box, so a double run
+is harmless. A box that is reclaimed, stalls, gets a spot notice (box.py then stops and codes
+its references) or is refused on timing gives its unsettled jobs back to the queue, and its
+slot launches a replacement while the fleet budget allows. Any other refusal stops the run.
+Each box's pool and outcome go to `boxes.jsonl`; `missing` is the last resort.
 
-`score` (after a `run` without `--score-here`) shards the stored streams over K spot scoring
-boxes (many workers each; scoring is not timed) and merges their records into the series'
+`score` (after `run`) shards the stored streams over K spot scoring boxes (many workers each;
+not timed), copies each box's scores to the PC every POLL_S, and merges them into the series'
 `scores.jsonl`; each score record keeps its encode's series and stream hash (V23).
-
-`run` shards the jobs over K timing boxes of one series (c8i.2xlarge spot by default;
-`--on-demand` for on demand) (a seeded random shard and
-order per box), and on each: puts the clips on tmpfs, runs `box.py` on vCPU 1 (as root, for
-the cpuset cgroup), then, with `--score-here`, `score.py` on the same box after the timing
-has ended; otherwise the streams come back for a separate scoring session. Records land in
-`RUN/series/<series>/`; the report (`report.py`) reads them. A refusal on any box fails the
-run loudly: the box's records are still downloaded for the audit.
 """
 
 from __future__ import annotations
@@ -36,7 +35,6 @@ import hashlib
 import io
 import json
 import os
-import random
 import shutil
 import signal
 import subprocess
@@ -50,7 +48,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
 from nceval import fairness  # noqa: E402
-from aws_session import Session, SessionSpec, SharedClients, say  # noqa: E402
+from aws_session import (NoCapacity, RemoteFailure, Session, SessionSpec,  # noqa: E402
+                         SharedClients, say)
 
 #: The nceval modules the box side imports (standard library, numpy, xxhash).
 BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py")
@@ -73,14 +72,24 @@ def check_free_disk(path: Path) -> None:
     if free < MIN_FREE_BYTES:
         raise SystemExit(f"refused: {free >> 30} GiB free under {path}, below the "
                          f"{MIN_FREE_BYTES >> 30} GiB floor (NC_MIN_FREE_GIB)")
-#: Boxes one driver process drives, one thread each (owner, 2026-11-24: one process per box
-#: held about 6 GB of the PC for 124 boxes; threads share one interpreter and its boto3).
-BOXES_PER_DRIVER = 20
-#: Each driver process runs in its own memory-capped scope (PC rule: local processes under
-#: systemd-run with MemoryMax).
-SCOPE = ("systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=600M")
 #: The last line of a box's log: done, or failed with its reason.
 BOX_DONE, BOX_FAILED = "box done", "box failed: "
+#: BP-3.11 work units: a unit is up to UNIT_JOBS jobs of one clip; the driver keeps each box
+#: holding at least INBOX_SECONDS of work (and two units), checkpoints its records every
+#: POLL_S, and stops feeding it LIFETIME_MARGIN_MIN before its lifetime ends.
+UNIT_JOBS = 8
+INBOX_SECONDS = 120
+POLL_S = 30
+LIFETIME_MARGIN_MIN = 10
+#: A box whose records stop growing this long while it holds work is given up (and replaced).
+BOX_STALL_MIN = 10
+#: The clips a box keeps on its tmpfs (c8i.2xlarge: 16 GiB of memory), least recently used
+#: evicted first; the reference clip and clips with work in flight are never evicted.
+TMPFS_CLIP_BYTES = 6 << 30
+#: Launch attempts per slot (the first box and its replacements), so a systematic launch
+#: failure cannot loop.
+MAX_ATTEMPTS = 6
+CHECKPOINT = ".nanocodec-checkpoint"
 
 
 def sha256(path: Path) -> str:
@@ -96,8 +105,7 @@ def commit() -> str:
                           text=True, check=True).stdout.strip()
 
 
-def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path,
-          canaries: int) -> None:
+def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path) -> None:
     jobs = json.loads(jobs_path.read_text())
     out = run / "stage"
     if out.exists():
@@ -128,8 +136,6 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path,
         shutil.copy(REPO / "tools" / "bench" / script, out / script)
     shutil.copy(jobs_path, run / "jobs.json")
     shutil.copy(jobs_path, out / "jobs.json")
-    draw = random.Random("canaries").sample(jobs, min(canaries, len(jobs)))
-    (out / "canaries.json").write_text(json.dumps(draw, indent=0))
     manifest = {"procedure_commit": commit(),
                 "phase": {k: int(v) if v.isdigit() else v
                           for k, v in fairness.phase_values(fairness.load()).items()},
@@ -141,26 +147,341 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path,
     say(f"staged {len(jobs)} jobs over {len(list((out / 'clips').iterdir()))} clips in {out}")
 
 
-def box_commands(series: str, shard: str, score_here: bool, workers: int,
-                 encode_minutes: int = 60, discard: bool = False,
-                 packed: int = 0) -> list[tuple[str, str, int]]:
-    """(command, log, timeout minutes) for one box."""
-    prepare = (f"sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq "
-               f"install -y {APT} >/dev/null && sudo mkdir -p {TMPFS} && "
-               f"sudo mount -t tmpfs -o size=90% tmpfs {TMPFS} && sudo chmod 777 {TMPFS} && "
-               f"for c in bench/clips/*.yuv.zst; do zstd -dq \"$c\" -o {TMPFS}/$(basename \"$c\" .zst); "
-               f"done && lscpu > bench/lscpu.txt && echo ready")
-    encode = (f"(cd bench && sudo python3 -I box.py --jobs {shard} --manifest manifest.json "
-              f"--cpu {TIMING_CPU} --series {series} --clips {TMPFS} --canaries canaries.json "
-              f"--references references.json {'--discard-streams ' if discard else ''}"
-              f"{f'--packed {packed} ' if packed else ''}"
-              f"--out out)")
-    steps = [(prepare, "bench/prepare.log", 15), (encode, "bench/encode.log", encode_minutes)]
-    if score_here:
-        steps.append((f"(cd bench && sudo python3 -I score.py --encodes out/encodes.jsonl "
-                      f"--jobs jobs.json --clips {TMPFS} --out out --workers {workers})",
-                      "bench/score.log", 60))
-    return steps
+def prepare_command() -> str:
+    """A box's setup: packages, the clips' tmpfs, and any clips staged with it."""
+    return (f"sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq "
+            f"install -y {APT} >/dev/null && sudo mkdir -p {TMPFS} && "
+            f"sudo mount -t tmpfs -o size=90% tmpfs {TMPFS} && sudo chmod 777 {TMPFS} && "
+            f"for c in bench/clips/*.yuv.zst; do [ -e \"$c\" ] || continue; "
+            f"zstd -dq \"$c\" -o {TMPFS}/$(basename \"$c\" .zst); "
+            f"done && mkdir -p bench/inbox bench/out && lscpu > bench/lscpu.txt && echo ready")
+
+
+def serve_command(series: str, discard: bool, packed: int) -> str:
+    """box.py taking units from its inbox (BP-3.11)."""
+    return (f"(cd bench && sudo python3 -I box.py --inbox inbox --manifest manifest.json "
+            f"--cpu {TIMING_CPU} --series {series} --clips {TMPFS} --canaries canaries.json "
+            f"--references references.json {'--discard-streams ' if discard else ''}"
+            f"{f'--packed {packed} ' if packed else ''}--out out)")
+
+
+class WorkQueue:
+    """BP-3.11: the run's jobs, pending or in flight on a box, until settled (their record,
+    with its stream's SHA-256, on the PC, and its time bracketed by references). Boxes take
+    small units of one clip; a lost box's unsettled jobs go back to pending. Thread-safe."""
+
+    def __init__(self, jobs: list[dict], unit_jobs: int = UNIT_JOBS) -> None:
+        self.lock, self.unit_jobs = threading.Lock(), unit_jobs
+        self.pending: dict[str, list[dict]] = {}
+        for job in jobs:
+            self.pending.setdefault(job["input"], []).append(job)
+        self.inflight: dict[str, dict[str, dict]] = {}
+        self.settled: set[str] = set()
+        self.total = len(jobs)
+
+    def take(self, box: str, resident: set[str]) -> list[dict] | None:
+        """A unit for `box`: from a clip it holds if any is pending, else from the clip with
+        the most pending jobs (a clip's jobs stay together); None when nothing is pending."""
+        with self.lock:
+            clips = [c for c in self.pending if self.pending[c]]
+            if not clips:
+                return None
+            here = [c for c in clips if c in resident]
+            clip = here[0] if here else max(clips, key=lambda c: len(self.pending[c]))
+            unit, self.pending[clip] = (self.pending[clip][:self.unit_jobs],
+                                        self.pending[clip][self.unit_jobs:])
+            self.inflight.setdefault(box, {}).update((j["id"], j) for j in unit)
+            return unit
+
+    def settle(self, box: str, ids: set[str]) -> None:
+        with self.lock:
+            self.settled |= ids
+            for job_id in ids:
+                self.inflight.get(box, {}).pop(job_id, None)
+
+    def release(self, box: str) -> int:
+        """`box`'s unsettled jobs back to pending (ahead of the rest); how many."""
+        with self.lock:
+            jobs = [j for j in self.inflight.pop(box, {}).values() if j["id"] not in self.settled]
+            for job in reversed(jobs):
+                self.pending.setdefault(job["input"], []).insert(0, job)
+            return len(jobs)
+
+    def held(self, box: str) -> list[dict]:
+        with self.lock:
+            return list(self.inflight.get(box, {}).values())
+
+    def pending_count(self) -> int:
+        with self.lock:
+            return sum(map(len, self.pending.values()))
+
+    def finished(self) -> bool:
+        with self.lock:
+            return len(self.settled) >= self.total and not any(self.pending.values())
+
+
+def settled_ids(box_dir: Path, keep_streams: bool) -> set[str]:
+    """The jobs a box's downloaded records settle: bracketed by references (BP-3.11 rule 6),
+    with the stream itself on the PC when the run keeps streams (rule 5)."""
+    import report
+    path = box_dir / "encodes.jsonl"
+    if not path.exists():
+        return set()
+    records = []
+    for line in path.read_text().splitlines():
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError:  # a line still being written when downloaded
+            continue
+    return {r["id"] for r in report.bracketed(records)
+            if not keep_streams or (box_dir / r["stream"]).exists()}
+
+
+class BoxLost(RuntimeError):
+    """The box stopped answering: reclaimed, stalled or past its lifetime."""
+
+
+class Fleet:
+    """The shared state of one run's boxes: the queue, the costs and the stop."""
+
+    def __init__(self, a, jobs: list[dict], stop: threading.Event) -> None:
+        self.a, self.queue, self.stop = a, WorkQueue(jobs), stop
+        self.base = a.run / "series" / a.series
+        self.clients = SharedClients()
+        self.lock = threading.Lock()
+        self.spent, self.running = 0.0, 0
+        self.failure: str | None = None
+        ec2 = self.clients("ec2", a.region)
+        self.zones = sorted(z["ZoneName"] for z in ec2.describe_availability_zones(
+            Filters=[{"Name": "state", "Values": ["available"]}])["AvailabilityZones"])
+
+    def may_launch(self) -> bool:
+        """Within the fleet's budget, counting each running box at its own cap."""
+        with self.lock:
+            if self.spent + (self.running + 1) * self.a.budget > self.a.fleet_budget:
+                return False
+            self.running += 1
+            return True
+
+    def ended(self, cost: float) -> None:
+        with self.lock:
+            self.running -= 1
+            self.spent += cost
+
+    def record(self, row: dict) -> None:
+        """The pool and outcome of each box (BP-3.11 rule 4), for the audit."""
+        with self.lock, open(self.base / "boxes.jsonl", "a") as f:
+            f.write(json.dumps(row) + "\n")
+
+
+def put_clip(s: Session, run: Path, name: str) -> None:
+    """A clip onto the box's tmpfs, streamed and decompressed there (written whole, then
+    renamed, so box.py never sees a partial clip)."""
+    with open((run / "stage" / "clips" / f"{name}.yuv.zst").resolve(), "rb") as f:
+        s.ssh(f"zstd -dqf -o {TMPFS}/{name}.yuv.part && mv {TMPFS}/{name}.yuv.part "
+              f"{TMPFS}/{name}.yuv", stdin=f)
+
+
+def clip_bytes(job: dict) -> int:
+    return job["w"] * job["h"] * 3 // 2 * job["frames"]
+
+
+class BoxFeed:
+    """What one box holds: its clips (least recently used first) and units sent."""
+
+    def __init__(self, fleet: Fleet, s: Session, name: str, pinned: str) -> None:
+        self.fleet, self.s, self.name, self.pinned = fleet, s, name, pinned
+        self.clips: dict[str, int] = {}  # name -> bytes, in use order
+        self.units, self.ended = 0, False
+
+    def ensure_clip(self, job: dict) -> None:
+        name = job["input"]
+        if name in self.clips:
+            self.clips[name] = self.clips.pop(name)  # most recently used
+            return
+        busy = {j["input"] for j in self.fleet.queue.held(self.name)} | {self.pinned}
+        while sum(self.clips.values()) + clip_bytes(job) > TMPFS_CLIP_BYTES:
+            victim = next((c for c in self.clips if c not in busy), None)
+            if victim is None:
+                break
+            self.s.ssh(f"rm -f {TMPFS}/{victim}.yuv")
+            del self.clips[victim]
+        put_clip(self.s, self.fleet.a.run, name)
+        self.clips[name] = clip_bytes(job)
+
+    def send(self, unit: list[dict]) -> None:
+        self.ensure_clip(unit[0])
+        self.write(f"bench/inbox/unit-{self.units:05d}.json", json.dumps(unit))
+        self.units += 1
+
+    def write(self, path: str, text: str) -> None:
+        """A file on the box, written whole then renamed (box.py never reads a partial one)."""
+        subprocess.run([*self.s.ssh_base(), f"cat > {path}.part && mv {path}.part {path}"],
+                       input=text.encode(), check=True)
+
+    def top_up(self, job_s: float) -> None:
+        """Keep the box holding INBOX_SECONDS of work (at least two units); END when the
+        queue is empty or the box nears its lifetime."""
+        if self.ended:
+            return
+        want = max(2 * UNIT_JOBS, int(INBOX_SECONDS / max(job_s, 0.1)))
+        near_end = utc_minutes_since(self.s.launched) > \
+            self.fleet.a.lifetime - LIFETIME_MARGIN_MIN
+        while not near_end and len(self.fleet.queue.held(self.name)) < want:
+            unit = self.fleet.queue.take(self.name, set(self.clips))
+            if unit is None:
+                break
+            self.send(unit)
+        if near_end or self.fleet.queue.pending_count() == 0:
+            self.write("bench/inbox/END", "")
+            self.ended = True
+
+
+def utc_minutes_since(moment) -> float:
+    import datetime
+    return (datetime.datetime.now(datetime.timezone.utc) - moment).total_seconds() / 60
+
+
+def median_job_s(box_dir: Path) -> float:
+    path = box_dir / "encodes.jsonl"
+    walls = []
+    if path.exists():
+        for line in path.read_text().splitlines()[-50:]:
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if "wall_s" in r:
+                walls.append(r["wall_s"])
+    return sorted(walls)[len(walls) // 2] if walls else 1.0
+
+
+def serve_box(fleet: Fleet, name: str, zone: str) -> str:
+    """One box from launch to end, fed from the queue: "done", "interrupted" (a spot notice:
+    it stopped and referenced), or raises (BoxLost, a refusal). Its records are downloaded
+    every POLL_S, so a loss costs only the jobs it had not yet settled."""
+    a, stop = fleet.a, fleet.stop
+    spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
+                       lifetime_minutes=a.lifetime, budget_usd=a.budget,
+                       on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
+                       preferred_zone=zone, launch_wait_minutes=10,
+                       tags={"Owner": "bench", "Series": a.series})
+    local = fleet.base / name
+    keep = not a.discard_streams
+    first = fleet.queue.take(name, set())
+    if first is None:
+        return "done"
+    row: dict = {"box": name, "type": a.type, "preferred_zone": zone}
+    session: list[Session] = []
+    try:
+        with Session(spec, stop, fleet.clients) as s:
+            session.append(s)
+            row.update(zone=s.zone, instance=s.instance_id, price=s.price)
+            s.upload(box_stage(a.run, "queue"), "bench")
+            s.run_detached(prepare_command(), "bench/prepare.log", 15, max_errors=0)
+            feed = BoxFeed(fleet, s, name, first[0]["input"])
+            feed.write("bench/canaries.json", json.dumps(first[:a.canaries]))
+            feed.write("bench/references.json", json.dumps(references(first)))
+            feed.send(first)
+            s.start_detached(serve_command(a.series, a.discard_streams, a.packed),
+                             "bench/encode.log")
+            outcome = watch_box(fleet, s, feed, name, local, keep)
+            row["outcome"] = outcome
+            return outcome
+    except BaseException as error:
+        row["outcome"] = f"lost: {str(error).strip().splitlines()[0] if str(error) else error!r}"
+        raise
+    finally:
+        s = session[0] if session else None
+        cost = (s.price or 0.0) * utc_minutes_since(s.launched) / 60 \
+            if s is not None and s.launched else 0.0  # the ledger books the exact cost
+        fleet.queue.settle(name, settled_ids(local, keep))
+        row["released"] = fleet.queue.release(name)
+        row["cost_estimate"] = round(cost, 4)
+        fleet.record(row)
+        fleet.ended(cost)
+
+
+def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
+              keep: bool) -> str:
+    """Poll the box every POLL_S: checkpoint its new records, settle them, keep it fed."""
+    last_growth, size = utc_minutes_since(s.launched), -1
+    while True:
+        if fleet.stop.wait(POLL_S):
+            raise BoxLost("stopped by the driver")
+        probe = s.ssh("cat bench/encode.log.status 2>/dev/null; echo ---; "
+                      "tail -n 3 bench/encode.log", check=False, quiet=True)
+        if probe.returncode != 0:
+            state = s.state()
+            if state != "running":
+                raise BoxLost(f"the instance is {state}")
+            s.follow_host_address()
+            continue
+        s.download_new("bench/out", local, CHECKPOINT)
+        fleet.queue.settle(name, settled_ids(local, keep))
+        status, _, tail = probe.stdout.partition("---\n")
+        if status.strip():
+            return box_outcome(local, status.strip(), tail)
+        grown = (local / "encodes.jsonl").stat().st_size if (local / "encodes.jsonl").exists() \
+            else 0
+        now = utc_minutes_since(s.launched)
+        if grown != size:
+            size, last_growth = grown, now
+        elif fleet.queue.held(name) and now - last_growth > BOX_STALL_MIN:
+            raise BoxLost(f"no new record for {BOX_STALL_MIN} min")
+        feed.top_up(median_job_s(local))
+
+
+def box_outcome(local: Path, status: str, tail: str) -> str:
+    """How box.py ended, from its last records: done, interrupted, or a refusal (raised)."""
+    last = {}
+    path = local / "encodes.jsonl"
+    for line in (path.read_text().splitlines() if path.exists() else []):
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if "refused" in r or "interrupted" in r:
+            last = r
+    if "interrupted" in last:
+        return "interrupted"
+    if "refused" in last:
+        raise (BoxRefusedTiming if last.get("timing") else BoxRefused)(last["refused"])
+    if status != "0":
+        raise BoxRefused(f"box.py exit {status}: {tail.strip()[-300:]}")
+    return "done"
+
+
+class BoxRefused(RuntimeError):
+    """A check other than timing refused (V2, V4, V9, V21...): the run stops, never retried."""
+
+
+class BoxRefusedTiming(RuntimeError):
+    """V7/V8 failed twice on one box: the box is given up and replaced (section 6)."""
+
+
+def slot(fleet: Fleet, index: int) -> None:
+    """One slot of the fleet: a box, then a replacement for each box lost, reclaimed or
+    refused on timing, while the queue has work, the fleet's budget allows and no other box
+    has refused (BP-3.11 rule 3). Each box gets a zone in turn (rule 4)."""
+    for attempt in range(MAX_ATTEMPTS):
+        if fleet.stop.is_set() or fleet.queue.pending_count() == 0:
+            return
+        if not fleet.may_launch():
+            print(f"slot {index}: the fleet budget ${fleet.a.fleet_budget:.2f} is reached")
+            return
+        name = f"box{index}-{attempt}"
+        zone = fleet.zones[(index + attempt) % len(fleet.zones)]
+        try:
+            outcome = serve_box(fleet, name, zone)
+            print(f"{name}: {outcome}")
+        except BoxRefused as why:
+            fleet.failure = f"{name}: {why}"
+            fleet.stop.set()
+            raise
+        except (BoxLost, BoxRefusedTiming, RemoteFailure, NoCapacity) as why:
+            print(f"{name}: {type(why).__name__}: {str(why).splitlines()[0]}; replacing")
+    print(f"slot {index}: {MAX_ATTEMPTS} attempts used")
 
 
 class ThreadLogs(io.TextIOBase):
@@ -184,16 +505,12 @@ class ThreadLogs(io.TextIOBase):
         self.fallback.flush()
 
 
-def driver_groups(indices: list[int], per: int = BOXES_PER_DRIVER) -> list[list[int]]:
-    """The box indices of each driver process."""
-    return [indices[i:i + per] for i in range(0, len(indices), per)]
-
-
-def drive(logs: dict[int, Path], work: Callable[[int, threading.Event], None]) -> list[int]:
+def drive(logs: dict[int, Path], work: Callable[[int, threading.Event], None],
+          stop: threading.Event | None = None) -> list[int]:
     """Run `work(index, stop)` for every box as a thread of this process, each printing to its
     own log, which ends with BOX_DONE or BOX_FAILED. SIGTERM or SIGHUP set `stop`, which fails
     every session's waits so each terminates its box. Returns the failed indices."""
-    stop, failed = threading.Event(), []
+    stop, failed = stop or threading.Event(), []
     router = ThreadLogs(sys.stdout)
 
     def one(index: int) -> None:
@@ -224,31 +541,6 @@ def drive(logs: dict[int, Path], work: Callable[[int, threading.Event], None]) -
     return sorted(failed)
 
 
-def run_box(run: Path, series: str, index: int, shard: list[dict], a,
-            stop: threading.Event | None = None, clients: SharedClients | None = None) -> None:
-    # spot by default (BP-3.10: a reclaimed box's unfinished jobs are re-run by `missing`)
-    spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
-                       lifetime_minutes=a.lifetime, budget_usd=a.budget,
-                       on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
-                       tags={"Owner": "bench", "Series": series})
-    out = run / "series" / series / f"box{index}"
-    staged = box_stage(run, index, shard)
-    with Session(spec, stop, clients) as s:
-        s.upload(staged, "bench")
-        shard_path = out / "shard.json"
-        out.mkdir(parents=True, exist_ok=True)
-        shard_path.write_text(json.dumps(shard, indent=0))
-        subprocess.run([*s.ssh_base(), "cat > bench/shard.json"], input=shard_path.read_bytes(),
-                       check=True)
-        try:
-            for command, log, minutes in box_commands(series, "shard.json", a.score_here,
-                                                      a.score_workers, a.lifetime - 15,
-                                                      a.discard_streams, a.packed):
-                s.run_detached(command, log, minutes, max_errors=0)
-        finally:
-            s.download("bench/out", out)
-
-
 def score_box(run: Path, series: str, index: int, a, stop: threading.Event | None = None,
               clients: SharedClients | None = None) -> None:
     """One spot scoring box: the stage (decoders, clips, scripts), this shard's encode records
@@ -271,20 +563,44 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
     spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
                        lifetime_minutes=a.lifetime, budget_usd=a.budget, on_demand=False,
                        root_gb=a.root_gb, tags={"Owner": "bench", "Series": series})
-    jobs = [j for j in json.loads((run / "jobs.json").read_text()) if j["input"] in mine]
-    staged = box_stage(run, 1000 + index, jobs)
+    staged = box_stage(run, f"score{index}", mine)
     with Session(spec, stop, clients) as s:
         s.upload(staged, "bench")
         s.upload(work / "out", "bench/out")
-        prepare = box_commands(series, "-", False, 0)[0]
-        s.run_detached(*prepare, max_errors=0)
+        s.run_detached(prepare_command(), "bench/prepare.log", 15, max_errors=0)
+        checkpoint = ScoreCheckpoint(s, work / "scores.jsonl")
         try:
             s.run_detached(f"(cd bench && python3 -I score.py --encodes out/encodes.jsonl "
                            f"--jobs jobs.json --clips {TMPFS} --out out --workers {a.score_workers})",
                            "bench/score.log", a.lifetime - 10, max_errors=0)
         finally:
-            s.ssh("mkdir -p bench/scores && cp bench/out/scores.jsonl bench/scores/", check=False)
-            s.download("bench/scores", work)
+            checkpoint.close()
+
+
+class ScoreCheckpoint:
+    """BP-3.11 for scoring: the box's scores.jsonl copied to the PC every POLL_S (a small
+    text file, copied whole), so a reclaimed scoring box loses only the scores in progress."""
+
+    def __init__(self, s: Session, local: Path) -> None:
+        self.s, self.local, self.stop = s, local, threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def pull(self) -> None:
+        got = self.s.ssh("cat bench/out/scores.jsonl 2>/dev/null", check=False, quiet=True)
+        if got.returncode == 0 and got.stdout:
+            text = got.stdout[:got.stdout.rfind("\n") + 1]  # whole lines only
+            if len(text) >= (self.local.stat().st_size if self.local.exists() else 0):
+                self.local.write_text(text)
+
+    def loop(self) -> None:
+        while not self.stop.wait(POLL_S):
+            self.pull()
+
+    def close(self) -> None:
+        self.stop.set()
+        self.thread.join()
+        self.pull()
 
 
 def needs_score(encode: dict, done: set[str], rescore: str | None) -> bool:
@@ -433,22 +749,6 @@ def merge(run: Path, series: str) -> None:
                 f.rename(base / "streams" / f.name)
 
 
-def shards(run: Path, series: str, boxes: int) -> list[list[dict]]:
-    """Whole clips per box (a box's tmpfs holds only its own clips), the
-    clips dealt in a seeded random order, and each box's jobs in a seeded random order."""
-    jobs = json.loads((run / "jobs.json").read_text())
-    clips = sorted({j["input"] for j in jobs})
-    rng = random.Random(f"{series}-shards")
-    rng.shuffle(clips)
-    out = []
-    for i in range(boxes):
-        mine = set(clips[i::boxes])
-        shard = [j for j in jobs if j["input"] in mine]
-        rng.shuffle(shard)
-        out.append(shard)
-    return out
-
-
 #: BP-3.6: the two timing references, one lighter on the memory system (x264 medium) and one
 #: heavier (our AV1 medium), coded on the box's first clip at the 500 rung; neighbour
 #: interference may hit them differently, and the report refuses a box whose two references
@@ -469,100 +769,76 @@ def references(shard: list[dict]) -> list[dict]:
     return [j for j in jobs if not j["anchor_extra"]]
 
 
-def box_stage(run: Path, index: int, shard: list[dict]) -> Path:
-    """The stage as one box sees it: everything but the clips, and its own clips (links)."""
-    stage_dir, target = run / "stage", run / "boxstage" / str(index)
+def box_stage(run: Path, key: str, clips: set[str] = frozenset()) -> Path:
+    """The stage as a box sees it: everything but the clips, and the named clips (links); a
+    queue box gets its clips from the driver one at a time (`put_clip`)."""
+    stage_dir, target = run / "stage", run / "boxstage" / key
     (target / "clips").mkdir(parents=True, exist_ok=True)
     for entry in stage_dir.iterdir():
-        if entry.name not in ("clips", "canaries.json") and not (target / entry.name).exists():
+        if entry.name != "clips" and not (target / entry.name).exists():
             (target / entry.name).symlink_to(entry.resolve())
-    # V6's canaries come from the box's own jobs, so their clips are on its tmpfs
-    count = len(json.loads((stage_dir / "canaries.json").read_text()))
-    draw = random.Random(f"canaries-{index}").sample(shard, min(count, len(shard)))
-    (target / "canaries.json").write_text(json.dumps(draw, indent=0))
-    (target / "references.json").write_text(json.dumps(references(shard), indent=0))
-    for name in sorted({j["input"] for j in shard}):
+    for name in sorted(clips):
         link = target / "clips" / f"{name}.yuv.zst"
         if not link.exists():
             link.symlink_to((stage_dir / "clips" / link.name).resolve())
     return target
 
 
-def common_args(a) -> list[str]:
-    """The options a driver process passes on to its boxes."""
-    return ["--series", a.series, "--type", a.type, "--region", a.region, "--boxes", str(a.boxes),
-            "--budget", str(a.budget), "--lifetime", str(a.lifetime), "--root-gb", str(a.root_gb),
-            "--score-workers", str(a.score_workers), "--tag", a.tag,
-            *(["--rescore", a.rescore] if a.rescore else []),
-            *(["--score-here"] if a.score_here else []),
-            *(["--discard-streams"] if a.discard_streams else []),
-            *(["--packed", str(a.packed)] if a.packed else []),
-            *(["--on-demand"] if a.on_demand else [])]
-
-
-def box_log(a, kind: str, index: int) -> Path:
-    name = f"box{index}.log" if kind == "box" else f"score{a.tag}{index}.log"
-    return a.run / "series" / a.series / name
-
-
-def launch_drivers(a, kind: str) -> list[int]:
-    """BOXES_PER_DRIVER boxes per driver process, each driver in its own capped scope; the
-    indices of the boxes that failed (from the last line of each box's log)."""
-    check_free_disk(a.run)
-    (a.run / "series" / a.series).mkdir(parents=True, exist_ok=True)
-    procs = []
-    for group in driver_groups(list(range(a.boxes))):
-        for index in group:
-            box_log(a, kind, index).write_text("")
-        log = a.run / "series" / a.series / f"driver-{kind}{a.tag}{group[0]}.log"
-        argv = [*SCOPE, sys.executable, __file__, "drive", str(a.run), "--kind", kind,
-                "--indices", ",".join(map(str, group)), *common_args(a)]
-        procs.append(subprocess.Popen(argv, stdout=open(log, "w"), stderr=subprocess.STDOUT))
-    for proc in procs:
-        proc.wait()
-    failed = []
-    for index in range(a.boxes):
-        lines = box_log(a, kind, index).read_text().strip().splitlines() or ["(no output)"]
-        if lines[-1] != BOX_DONE:
-            say(f"{kind} {index} failed: {lines[-1].removeprefix(BOX_FAILED)}")
-            failed.append(index)
-    return failed
-
-
-def drive_step(a) -> None:
-    """One driver process: its boxes as threads (`launch_drivers`)."""
-    indices = [int(i) for i in a.indices.split(",")]
-    logs = {index: box_log(a, a.kind, index) for index in indices}
-    all_shards = shards(a.run, a.series, a.boxes) if a.kind == "box" else []
-    clients = SharedClients()
-
-    def work(index: int, stop: threading.Event) -> None:
-        if a.kind == "box":
-            run_box(a.run, a.series, index, all_shards[index], a, stop, clients)
-        else:
-            score_box(a.run, a.series, index, a, stop, clients)
-
-    failed = drive(logs, work)
-    if failed:
-        raise SystemExit(f"boxes {failed} failed (their logs say why)")
+def require_capped_scope() -> None:
+    """Every local driver runs in a memory-capped scope (owner, 2026-11-24: the PC is not to
+    be loaded): refuse to start outside one."""
+    group = Path("/proc/self/cgroup").read_text().strip().split("::", 1)[-1]
+    limit = Path("/sys/fs/cgroup") / group.lstrip("/") / "memory.max"
+    if not limit.exists() or limit.read_text().strip() == "max":
+        raise SystemExit("refused: run me in a memory-capped scope, e.g. "
+                         "systemd-run --user --scope -p MemoryMax=2G python3 tools/bench/fleet.py ...")
 
 
 def score(a) -> None:
-    """Spot scoring boxes, BOXES_PER_DRIVER per driver process, then the scores merged."""
-    failures = launch_drivers(a, "score")
+    """Spot scoring boxes as threads of this process, then the scores merged."""
+    require_capped_scope()
+    check_free_disk(a.run)
+    base = a.run / "series" / a.series
+    logs = {i: base / f"score{a.tag}{i}.log" for i in range(a.boxes)}
+    clients = SharedClients()
+    failed = drive(logs, lambda index, stop: score_box(a.run, a.series, index, a, stop, clients))
     merge_scores(a.run, a.series, a.tag, a.boxes)
-    if failures:
-        raise SystemExit(f"refused: {len(failures)} of {a.boxes} scoring boxes failed")
+    if failed:
+        raise SystemExit(f"refused: {len(failed)} of {a.boxes} scoring boxes failed "
+                         "(their unscored streams are picked up by the next `score`)")
 
 
 def run(a) -> None:
-    """Timing (or packed) boxes, BOXES_PER_DRIVER per driver process, then the merge."""
-    failures = launch_drivers(a, "box")
+    """BP-3.11: `--boxes` slots as threads of this process, each serving queue units and
+    replacing its lost boxes; then the merge. Jobs left unsettled (budget reached, a refusal)
+    are listed by `missing`."""
+    require_capped_scope()
+    check_free_disk(a.run)
+    base = a.run / "series" / a.series
+    base.mkdir(parents=True, exist_ok=True)
+    jobs = json.loads((a.run / "jobs.json").read_text())
+    done = {r["id"] for r in report_bracketed(base)}
+    todo = [j for j in jobs if j["id"] not in done]
+    stop = threading.Event()
+    fleet = Fleet(a, todo, stop)
+    logs = {i: base / f"slot{i}.log" for i in range(a.boxes)}
+    drive(logs, lambda index, _stop: slot(fleet, index), stop)
     merge(a.run, a.series)
-    jobs = sum(len(s) for s in shards(a.run, a.series, a.boxes))
-    if failures:
-        raise SystemExit(f"refused: {len(failures)} of {a.boxes} boxes failed (logs beside)")
-    say(f"{a.series}: {jobs} jobs on {a.boxes} boxes; records in {a.run / 'series' / a.series}")
+    left = fleet.queue.total - len(fleet.queue.settled)
+    say(f"{a.series}: {len(fleet.queue.settled)} of {len(todo)} jobs settled; fleet spend about "
+        f"${fleet.spent:.2f} (the ledger books the exact cost); records in {base}")
+    if fleet.failure:
+        raise SystemExit(f"refused: {fleet.failure}")
+    if left:
+        raise SystemExit(f"refused: {left} jobs unsettled (fleet budget or attempts); "
+                         "`missing` lists them")
+
+
+def report_bracketed(base: Path) -> list[dict]:
+    """The settled job records already merged in a series (a re-started run skips them)."""
+    import report
+    path = base / "encodes.jsonl"
+    return report.bracketed(report.read_jsonl(path)) if path.exists() else []
 
 
 def main() -> None:
@@ -574,7 +850,6 @@ def main() -> None:
     st.add_argument("--bin", type=Path, required=True)
     st.add_argument("--cfg", type=Path, required=True)
     st.add_argument("--clips", type=Path, required=True, help="<name>.yuv.zst per clip")
-    st.add_argument("--canaries", type=int, default=3, help="canary jobs per box (V6)")
     pr = sub.add_parser("prune")
     pr.add_argument("run", type=Path)
     pr.add_argument("--series", required=True)
@@ -585,11 +860,13 @@ def main() -> None:
     dd = sub.add_parser("dedupe-stage")
     dd.add_argument("run", type=Path)
     dd.add_argument("--clips", type=Path, required=True)
-    for name in ("run", "score", "drive"):
+    for name in ("run", "score"):
         add_run_args(sub.add_parser(name))
     a = ap.parse_args()
+    if getattr(a, "fleet_budget", 0) is None:
+        a.fleet_budget = 1.5 * a.boxes * a.budget
     if a.step == "stage":
-        stage(a.run, a.jobs, a.bin, a.cfg, a.clips, a.canaries)
+        stage(a.run, a.jobs, a.bin, a.cfg, a.clips)
     elif a.step == "missing":
         jobs = missing(a.runs, a.series)
         a.out.write_text(json.dumps(jobs, indent=0))
@@ -599,8 +876,6 @@ def main() -> None:
     elif a.step == "prune":
         files, size = prune(a.run, a.series)
         say(f"pruned {files} scored Fixed QP streams, {size / 1e9:.1f} GB (BP-3.5)")
-    elif a.step == "drive":
-        drive_step(a)
     elif a.step == "score":
         score(a)
     else:
@@ -609,8 +884,11 @@ def main() -> None:
 
 def add_run_args(rn) -> None:
     rn.add_argument("run", type=Path)
-    rn.add_argument("--indices", help="(drive) the boxes of this driver, comma-separated")
-    rn.add_argument("--kind", choices=("box", "score"), help="(drive) timing or scoring boxes")
+    rn.add_argument("--fleet-budget", type=float,
+                    help="(run) USD for all boxes, replacements included (default 1.5 x boxes x "
+                         "budget)")
+    rn.add_argument("--canaries", type=int, default=3,
+                    help="(run) canary jobs per box, from its first unit (V6)")
     rn.add_argument("--on-demand", action="store_true",
                     help="(run) timing boxes on demand; the default is spot (BP-3.10: reclaims "
                          "are filled by `missing`)")
@@ -624,7 +902,6 @@ def add_run_args(rn) -> None:
     rn.add_argument("--type", default=TIMING_TYPE, help=f"default {TIMING_TYPE} (BP-3.10)")
     rn.add_argument("--region", default=TIMING_REGION, help=f"default {TIMING_REGION}")
     rn.add_argument("--boxes", type=int, default=1)
-    rn.add_argument("--score-here", action="store_true")
     rn.add_argument("--score-workers", type=int, default=1)
     rn.add_argument("--budget", type=float, default=1.0)
     rn.add_argument("--lifetime", type=int, default=90)

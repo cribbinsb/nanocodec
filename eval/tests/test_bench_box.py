@@ -64,3 +64,42 @@ def test_residency_counts_whole_pages(tmp_path, monkeypatch):
     monkeypatch.setattr(box.subprocess, "run",
                         lambda *a, **k: type("R", (), {"stdout": "8192\n"})())
     box.check_resident(clip)
+
+
+def test_a_queue_box_serves_units_and_stops_on_a_spot_notice(tmp_path, monkeypatch):
+    """BP-3.11: units from the inbox, references every REFERENCE_EVERY jobs and before the box
+    stops; on a notice it takes no more work but references the jobs it coded."""
+    import json
+    import types
+    coded = []
+
+    def fake_encode(job, cpu, group, box_, out, checked=True):
+        coded.append(job["id"])
+        name = job["id"].replace("|", "_")
+        (box_["streams"] / name).write_bytes(b"s")
+        return {"id": job["id"], "stream": f"streams/{name}", "stream_sha256": "h",
+                "major_faults": 0, "cpu_s": 1.0}
+
+    monkeypatch.setattr(box, "encode_job", fake_encode)
+    monkeypatch.setattr(box, "REFERENCE_EVERY", 3)
+    notices = iter([None] * 5 + ["terminate"] * 100)
+    monkeypatch.setattr(box, "spot_notice", lambda: next(notices))
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    job = lambda i: {"id": f"j|{i}", "argv": ["enc"]}  # noqa: E731
+    (inbox / "unit-00000.json").write_text(json.dumps([job(i) for i in range(4)]))
+    (inbox / "unit-00001.json").write_text(json.dumps([job(i) for i in range(4, 8)]))
+    a = types.SimpleNamespace(cpu=1, out=tmp_path / "out", inbox=inbox, discard_streams=False)
+    streams = tmp_path / "out" / "streams"
+    streams.mkdir(parents=True)
+    log_path = tmp_path / "out" / "encodes.jsonl"
+    with open(log_path, "w") as log:
+        box.Server(a, {"streams": streams}, tmp_path, log, [],
+                   [{"id": "ref", "family": "x264-medium", "argv": ["ref"]}]).serve()
+    records = [json.loads(line) for line in log_path.read_text().splitlines()]
+    jobs_done = [r["id"] for r in records if r.get("id", "").startswith("j|") and "seq" in r]
+    assert jobs_done == [f"j|{i}" for i in range(5)]  # the notice came before the sixth job
+    refs = [r["seq"] for r in records if "reference" in r]
+    assert refs == [0, 3, 5]  # at the start, every 3 jobs, and before stopping
+    assert any("interrupted" in r for r in records)
+    assert (inbox / "unit-00001.taken").exists()  # taken: its jobs go back via the driver
