@@ -356,6 +356,13 @@ class Session:
         return [{"ResourceType": resource,
                  "Tags": [{"Key": k, "Value": v} for k, v in tags.items()]}]
 
+    def pause(self, seconds: float, waiting_for: str) -> None:
+        """Sleep while waiting; a driver's stop ends the wait (and the launch) at once."""
+        if self.stop is None:
+            time.sleep(seconds)
+        elif self.stop.wait(seconds):
+            raise NoCapacity(f"stopped by the driver while waiting for {waiting_for}")
+
     def candidates(self) -> list[Candidate]:
         """The type asked for, then its fallbacks, each priced; a type without a price
         in the region, or whose worst case passes the budget, is left out (logged)."""
@@ -545,7 +552,7 @@ class Session:
                     release_launch_lock(other)
                 say(f"{home}: waiting for this machine's other launch there "
                     f"({LAUNCH_LOCK_POLL_S} s)")
-                time.sleep(LAUNCH_LOCK_POLL_S)
+                self.pause(LAUNCH_LOCK_POLL_S, "the launch lock")
                 deadline += LAUNCH_LOCK_POLL_S
                 continue
             if options:
@@ -565,8 +572,7 @@ class Session:
                                  + "; ".join(notes))
             say("WAITING for spot quota in every region: " + "; ".join(notes)
                 + f"; re-checking in {QUOTA_POLL_S} s")
-            if (self.stop or threading.Event()).wait(QUOTA_POLL_S):
-                raise NoCapacity("stopped by the driver while waiting for spot quota")
+            self.pause(QUOTA_POLL_S, "spot quota")
 
     def launch(self, candidates: list[Candidate]) -> None:
         """Launch the first candidate type with capacity in any zone. A type without

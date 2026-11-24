@@ -61,6 +61,11 @@ APT = "ffmpeg python3-numpy python3-xxhash util-linux zstd"
 PURPOSE = "bench"
 #: BP-3.10: the timing machine, on spot.
 TIMING_TYPE, TIMING_REGION = "c8i.2xlarge", "eu-north-1"
+#: Untimed boxes (scoring, packed encodes) follow docs/aws-cost-guide.md rows 3 and 4: c7i or
+#: c6i .24xlarge spot in eu-north-1, whichever is cheaper per vCPU at launch (the session
+#: orders its candidate types that way). c7a is never used (owner: double-pumped AVX-512).
+UNTIMED_TYPES = ("c7i.24xlarge", "c6i.24xlarge")
+EXCLUDED_FAMILIES = ("c7a",)
 #: The project's disk rule (eval/nceval/diskguard.py): no download below this much free.
 MIN_FREE_BYTES = int(os.environ.get("NC_MIN_FREE_GIB", "200")) << 30
 
@@ -368,7 +373,8 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
     it stopped and referenced), or raises (BoxLost, a refusal). Its records are downloaded
     every POLL_S, so a loss costs only the jobs it had not yet settled."""
     a, stop = fleet.a, fleet.stop
-    spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
+    spec = SessionSpec(region=a.region, instance_type=a.types[0], fallback_types=a.types[1:],
+                       purpose=PURPOSE,
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
                        preferred_zone=zone, launch_wait_minutes=10, arch=image_arch(a.type),
@@ -567,9 +573,10 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
         target = work / "out" / r["stream"]
         if not target.exists():
             target.symlink_to((base / r["stream"]).resolve())
-    spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
-                       lifetime_minutes=a.lifetime, budget_usd=a.budget, on_demand=False,
-                       root_gb=a.root_gb, tags={"Owner": "bench", "Series": series})
+    spec = SessionSpec(region=a.region, instance_type=a.types[0], fallback_types=a.types[1:],
+                       purpose=PURPOSE, lifetime_minutes=a.lifetime, budget_usd=a.budget,
+                       on_demand=False, root_gb=a.root_gb,
+                       tags={"Owner": "bench", "Series": series})
     staged = box_stage(run, f"score{index}", mine)
     with Session(spec, stop, clients) as s:
         s.upload(staged, "bench")
@@ -791,6 +798,20 @@ def box_stage(run: Path, key: str, clips: set[str] = frozenset()) -> Path:
     return target
 
 
+def resolve_types(a) -> tuple[str, ...]:
+    """The instance types a step launches: as given, else timing or untimed by role."""
+    if a.type:
+        types = (a.type,)
+    elif a.step == "score" or a.packed:
+        types = UNTIMED_TYPES
+    else:
+        types = (TIMING_TYPE,)
+    for t in types:
+        if t.split(".")[0] in EXCLUDED_FAMILIES:
+            raise SystemExit(f"refused: {t} is excluded by docs/aws-cost-guide.md")
+    return types
+
+
 def require_capped_scope() -> None:
     """Every local driver runs in a memory-capped scope (owner, 2026-11-24: the PC is not to
     be loaded): refuse to start outside one."""
@@ -870,6 +891,9 @@ def main() -> None:
     for name in ("run", "score"):
         add_run_args(sub.add_parser(name))
     a = ap.parse_args()
+    if hasattr(a, "type"):
+        a.types = resolve_types(a)
+        a.type = a.types[0]
     if getattr(a, "fleet_budget", 0) is None:
         a.fleet_budget = 1.5 * a.boxes * a.budget
     if a.step == "stage":
@@ -906,7 +930,8 @@ def add_run_args(rn) -> None:
     rn.add_argument("--rescore", help="(score) score these families again (fnmatch)")
     rn.add_argument("--tag", default="", help="(score) a name for this scoring pass's dirs")
     rn.add_argument("--series", required=True)
-    rn.add_argument("--type", default=TIMING_TYPE, help=f"default {TIMING_TYPE} (BP-3.10)")
+    rn.add_argument("--type", help=f"default {TIMING_TYPE} for timing, {' or '.join(UNTIMED_TYPES)} "
+                                   "for scoring and --packed (the cost guide)")
     rn.add_argument("--region", default=TIMING_REGION, help=f"default {TIMING_REGION}")
     rn.add_argument("--boxes", type=int, default=1)
     rn.add_argument("--score-workers", type=int, default=1)
