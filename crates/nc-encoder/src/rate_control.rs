@@ -1667,8 +1667,7 @@ impl RateController {
             return 0.;
         }
         if self.first_key_model.mode == 2 {
-            let sample_step =
-                boosted_step * self.block_ratio * self.calibration.sample_step_scale;
+            let sample_step = boosted_step * self.block_ratio * self.calibration.sample_step_scale;
             if features.predict_bits(cal, sample_step, *fast_key)
                 <= self.first_key_model.trigger * room
             {
