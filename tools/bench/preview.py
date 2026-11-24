@@ -26,6 +26,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+import preview_history
+
 REPO = Path(__file__).resolve().parents[2]
 PAGES = REPO / "tools" / "bench" / "pages"
 SITE = REPO / "web" / "results"
@@ -37,6 +39,10 @@ SHARED_ASSETS = ("chart.js", "common.js", "domain.js", "frontier.js", "site.css"
 ROOT_ASSETS = ("site-header.css", "icon.svg")
 DATA_NAME = "bp3.json"
 PREVIEW = "Internal preview — not published"
+#: The procedure version of a report that records none (the reports of 2026-11-24, before
+#: report.json had a provenance block, were made at BP-3.11; their run manifests carry only
+#: the commits their encodes were staged at).
+UNRECORDED_PROCEDURE = "BP-3.11"
 
 CODEC_ORDER = ("h264", "hevc", "vvc", "av1", "vp9", "av2")
 CODEC_NAMES = {"h264": "H.264", "hevc": "HEVC", "vvc": "VVC", "av1": "AV1", "vp9": "VP9",
@@ -275,7 +281,7 @@ def site_data(bench: Path, series: str, store: Path = DEFAULT_BUILD_STORE) -> di
                                 "rate_mode": mode, "path": str(path)})
     families = sorted({f for v in views for f in v["values"]})
     return {
-        "procedure": procedure_version(), "preview": PREVIEW,
+        "procedure": UNRECORDED_PROCEDURE, "preview": PREVIEW,
         "datasets": {d.key: {"name": d.name, "about": d.about} for d in DATASETS},
         "modes": MODES, "metrics": list(METRICS),
         "codecs": CODEC_NAMES, "codec_order": list(CODEC_ORDER),
@@ -284,7 +290,7 @@ def site_data(bench: Path, series: str, store: Path = DEFAULT_BUILD_STORE) -> di
     }
 
 
-def write_site(data: dict, out: Path) -> Path:
+def write_site(data: dict, out: Path, history: dict | None = None) -> Path:
     """The preview directory: the pages, the shared site assets and the data."""
     results = out / "results"
     (results / "data").mkdir(parents=True, exist_ok=True)
@@ -295,6 +301,9 @@ def write_site(data: dict, out: Path) -> Path:
     for name in ROOT_ASSETS:
         shutil.copyfile(SITE.parent / name, out / name)
     (results / "data" / DATA_NAME).write_text(json.dumps(data, indent=1, allow_nan=False) + "\n")
+    if history is not None:
+        (results / "data" / preview_history.DATA_NAME).write_text(
+            json.dumps(history, indent=1, allow_nan=False) + "\n")
     return results / "index.html"
 
 
@@ -307,11 +316,20 @@ def main(argv: list[str] | None = None) -> None:
                     help="the timing series")
     ap.add_argument("--build-store", type=Path, default=DEFAULT_BUILD_STORE,
                     help="the build record of the runs' binaries (BUILD.json, build-flags.json)")
+    ap.add_argument("--history", type=Path, default=preview_history.DEFAULT_HISTORY,
+                    help="the history run's directory (days.json, reports/<day>/<mode>/)")
+    ap.add_argument("--captions", type=Path, default=preview_history.DEFAULT_CAPTIONS,
+                    help="the earlier history page's captions (their structural landings)")
     a = ap.parse_args(argv)
     if not a.out.is_absolute():
         ap.error("--out takes an absolute path")
     data = site_data(a.bench, a.series, a.build_store)
-    index = write_site(data, a.out)
+    shared = {"procedure": procedure_version(), "preview": PREVIEW,
+              "machine_name": MACHINES[a.series][0], "machine": MACHINES[a.series][1],
+              "codecs": CODEC_NAMES}
+    history = preview_history.history_data(a.history, a.captions, shared, describe, finite)
+    index = write_site(data, a.out, history)
+    print(f"history: {history['status']}")
     for v in data["views"]:
         print(f"{v['id']}: {len(v['values'])} families, common set {v['common_clips']} of "
               f"{v['view_clips']} clips ({v['source']})")

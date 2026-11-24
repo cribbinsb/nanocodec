@@ -66,7 +66,7 @@ def test_a_report_becomes_a_view_with_its_own_figures(tmp_path):
     assert ours["common"]["j"] == {"mean": -30.0, "low": -31.0, "high": -29.0}
     assert ours["own"]["j"]["mean"] == -28.0 and (ours["clips"], ours["own_clips"], ours["lost"]) == (3, 4, 1)
     assert ours["exclusion_check"]["ours_bd_j_on_missing"] is None  # NaN is not JSON
-    assert view["primary_set"] == bench_site.SET_COMMON and data["procedure"].startswith("BP-")
+    assert view["primary_set"] == bench_site.SET_COMMON and data["procedure"] == bench_site.UNRECORDED_PROCEDURE
     json.dumps(data, allow_nan=False)
 
 
@@ -123,3 +123,41 @@ def test_a_build_the_record_does_not_hold_is_not_recorded(tmp_path):
     none = bench_site.build_identity([{"binaries": BINARIES}], tmp_path / "absent")
     assert other["nanocodec"] is None and none["nanocodec"] is None
     assert all(r["version"] is None for r in none["references"])
+
+
+def history_report(tmp_path, day, mode, families):
+    write_report(tmp_path / "scratch" / day / mode, "ours", mode, families)
+    target = tmp_path / "history" / "reports" / day / mode
+    target.mkdir(parents=True)
+    source = bench_site.report_path(tmp_path / "scratch" / day / mode, "ours", mode, SERIES)
+    (target / "report.json").write_text(source.read_text())
+
+
+def test_history_frames_are_the_finished_days(tmp_path):
+    history = tmp_path / "history"
+    history.mkdir()
+    days = [{"day": d, "commit": COMMIT, "full": COMMIT, "codecs": "av1"}
+            for d in ("2026-11-06", "2026-11-09", "2026-11-10")]
+    (history / "days.json").write_text(json.dumps(days))
+    history_report(tmp_path, "2026-11-06", "qp", FAMILIES)
+    history_report(tmp_path, "2026-11-09", "cbr", FAMILIES)
+    (history / "reports" / "2026-11-06" / "conditions.json").write_text(json.dumps({"cbr": False}))
+    data = bench_site.preview_history.history_data(
+        history, tmp_path / "no-captions.json", {}, bench_site.describe, bench_site.finite)
+    assert [f["id"] for f in data["frames"]] == ["2026-11-06", "2026-11-09"]  # 11-10: no report
+    first, second = data["frames"]
+    assert first["views"]["cbr"] is None and first["views"]["qp"]["values"]["av1@fast"]["j"] == -30.0
+    assert data["absent"]["2026-11-06/cbr"] == bench_site.preview_history.NO_CBR
+    assert data["absent"]["2026-11-10/qp"] == bench_site.preview_history.UNFINISHED
+    assert second["rungs"] == {"av1": ["fast"]}
+    assert set(data["references"]["cbr"]["values"]) == {"x264-medium", "openh264-baseline", "openh264-baseline~aq"}
+    json.dumps(data, allow_nan=False)
+
+
+def test_a_days_compliance_is_the_worst_of_our_families():
+    rows = {"nanocodec-av1@fast": {"compliance": {"own_rate": {"worst_peak_buffers": 1.04}, "mean_rate_over_target": 0.99}},
+            "nanocodec-av1@slow": {"compliance": {"own_rate": {"worst_peak_buffers": 1.0}, "mean_rate_over_target": 1.05}},
+            "x264-medium": {"compliance": {"own_rate": {"worst_peak_buffers": 2.0}}}}
+    figures = {r["label"]: r["value"] for r in bench_site.preview_history.compliance(rows)}
+    assert figures["worst buffer peak at its own rate"] == "1.040 buffers"
+    assert figures["achieved / target rate, highest family mean"] == "1.050"

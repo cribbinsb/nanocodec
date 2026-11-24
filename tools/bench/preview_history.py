@@ -1,0 +1,173 @@
+"""The history page's data for the local BP-3 preview (tools/bench/preview.py).
+
+One frame per day's build, from the per-day benchmark reports the history run writes
+(tools/bench/history_plan.py and report.py `--mode`):
+
+    <history>/days.json                              [{day, commit, full, codecs}]
+    <history>/reports/<day>/<cbr|qp>/report.json     the report stage's JSON, one per rate mode
+    <history>/reports/<day>/conditions.json          the day's conditions, adaptations and note
+
+A day is finished when its report.json exists (it is written in one go); an unfinished day or
+mode is listed with the reason, never drawn. Every figure is a report's: our families' common
+set BD-J and speed per frame, the reference encoders' from the newest frame that has them (they
+are fixed builds), and each day's compliance as the worst over our families.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+DEFAULT_HISTORY = Path.home() / "nanocodec-data" / "bench" / "history-days"
+#: The earlier history page's captions (per day: summary, structural landings, per-codec
+#: items). Only the structural landings are reused: the per-codec items quote figures of the
+#: withdrawn procedure.
+DEFAULT_CAPTIONS = Path.home() / "nanocodec-data" / "work" / "history-anim" / "captions-draft.json"
+DATA_NAME = "bp3-history.json"
+OWN_PREFIX = "nanocodec-"
+MODES = ("cbr", "qp")
+COMMIT_SHOWN = 9
+#: Why a day has no CBR frame (the first CBR rate control landed on 2026-11-07, 2c8eb080f; the
+#: history run's CBR series starts with the 2026-11-09 build).
+NO_CBR = "Fixed QP only: the history run's CBR series starts with the 2026-11-09 build"
+UNFINISHED = "not finished yet (no report)"
+SUBSET_CLIPS = 10
+NOTES = (
+    f"Clips: the \"ours\" history subset, {SUBSET_CLIPS} clips of the \"ours\" held-out set. VC-1K and "
+    "AOM-CTC clips are not in this round.",
+    "CBR and Fixed QP are separate views. CBR starts with the 2026-11-09 build; 2026-11-06 to "
+    "2026-11-08 are Fixed QP only (2026-11-06 has no CBR rate control at all; it first landed on "
+    "2026-11-07).",
+    "Conditions, every day: strict buffer (bound 1.0) and the first key frame's lookahead off. "
+    "Builds from before --strict-buffer (2026-11-22) set the bound with rate.recode_overflow=1.0; "
+    "each frame lists how its commands were adapted.",
+    "Compliance is measured per day and shown with each frame. The 2026-11-09 to 2026-11-12 "
+    "builds run about 4.5–4.8 % over the target rate, and the 2026-11-11, 2026-11-12 and "
+    "2026-11-15 to 2026-11-20 builds have 1–3 points at 1.04–1.085 buffers: those builds have no "
+    "hard bound.",
+    "AV2 key-frame positions are unchecked.",
+    "The reference encoders are fixed points: one build of each, from the newest frame's report.",
+)
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+def series_of(report: dict) -> dict:
+    """The report's one timing series."""
+    (body,) = report["series"].values()
+    return body
+
+
+def point(row: dict) -> dict:
+    """A family's common-set BD-J with its interval, and its speed."""
+    j = (row.get("bd") or {}).get("j") or {}
+    return {"j": j.get("mean"), "low": j.get("low"), "high": j.get("high"),
+            "speed": row.get("speed_mpix_per_cpu_s"), "clips": row.get("clips")}
+
+
+def dig(record: dict | None, *keys):
+    for key in keys:
+        record = record.get(key) if isinstance(record, dict) else None
+    return record
+
+
+def compliance(families: dict) -> list[dict]:
+    """The day's compliance: the worst of each figure over our families, as labelled rows."""
+    ours = [row["compliance"] for f, row in families.items()
+            if f.startswith(OWN_PREFIX) and row.get("compliance")]
+
+    def worst(*keys):
+        values = [v for v in (dig(c, *keys) for c in ours) if isinstance(v, (int, float))]
+        return max(values) if values else None
+
+    def lowest(*keys):
+        values = [v for v in (dig(c, *keys) for c in ours) if isinstance(v, (int, float))]
+        return min(values) if values else None
+
+    rows = [
+        ("worst buffer peak at its own rate", worst("own_rate", "worst_peak_buffers"), "{:.3f} buffers"),
+        ("worst buffer peak at the target rate", worst("target_rate", "worst_peak_buffers"), "{:.3f} buffers"),
+        ("largest share of points over 1.0 buffers (own rate)", worst("own_rate", "share_points_over_1"), "{:.2%}"),
+        ("largest share of points over 1.0 buffers (target rate)", worst("target_rate", "share_points_over_1"), "{:.2%}"),
+        ("achieved / target rate, lowest family mean", lowest("mean_rate_over_target"), "{:.3f}"),
+        ("achieved / target rate, highest family mean", worst("mean_rate_over_target"), "{:.3f}"),
+    ]
+    return [{"label": label, "value": form.format(value)} for label, value, form in rows
+            if value is not None]
+
+
+def mode_view(report: dict, describe) -> dict:
+    body = series_of(report)
+    families = body["families"]
+    return {
+        "clips": body["common_clips"], "view_clips": body["view_clips"],
+        "values": {f.removeprefix(OWN_PREFIX): point(row) for f, row in families.items()
+                   if f.startswith(OWN_PREFIX)},
+        "references": {f: point(row) | {k: describe(f)[k] for k in ("label", "owner")}
+                       for f, row in families.items()
+                       if not f.startswith(OWN_PREFIX) and not describe(f)["drop"]
+                       and not describe(f)["metric_tuned"]},
+        "compliance": compliance(families),
+        "provenance": dig(report, "provenance", "encoders", "nanocodec"),
+    }
+
+
+def caption(captions: dict, day: str) -> list[str]:
+    return list((captions.get(day) or {}).get("structural") or [])
+
+
+def frame(day: dict, reports: Path, captions: dict, describe, finite, absent: dict) -> dict | None:
+    """One day's frame, or None when neither mode has a report yet."""
+    date = day["day"]
+    views = {}
+    for mode in MODES:
+        report = read_json(reports / date / mode / "report.json")
+        views[mode] = finite(mode_view(report, describe)) if report else None
+        if not report:
+            absent[f"{date}/{mode}"] = UNFINISHED
+    conditions = read_json(reports / date / "conditions.json") or {}
+    if not conditions.get("cbr", True) and not views["cbr"]:
+        absent[f"{date}/cbr"] = NO_CBR
+    if not any(views.values()):
+        return None
+    rungs: dict[str, list[str]] = {}
+    for view in filter(None, views.values()):
+        for key in view["values"]:
+            codec, _, preset = key.partition("@")
+            if preset not in rungs.setdefault(codec, []):
+                rungs[codec].append(preset)
+    return {
+        "id": date, "label": day.get("label", date), "tick": day.get("tick", date[5:]),
+        "commit": day["commit"][:COMMIT_SHOWN], "commit_date": day.get("commit_date"),
+        "codecs": day["codecs"].split(), "rungs": rungs, "views": views,
+        "adaptations": conditions.get("adaptations") or {}, "note": conditions.get("note"),
+        "checks": conditions.get("checks"), "caption": caption(captions, date),
+    }
+
+
+def history_data(history: Path, captions_path: Path, shared: dict, describe, finite) -> dict:
+    """The history page's data from whatever days are finished; `shared` is the preview's
+    procedure, preview and machine names."""
+    days = read_json(history / "days.json") or []
+    days += read_json(history / "reports" / "extra.json") or []  # labelled builds beside the days
+    captions = read_json(captions_path) or {}
+    absent: dict[str, str] = {}
+    frames = [f for f in (frame(d, history / "reports", captions, describe, finite, absent)
+                          for d in days) if f]
+    references = {}
+    for mode in MODES:
+        newest = next((f["views"][mode] for f in reversed(frames) if f["views"][mode]), None)
+        references[mode] = {"values": newest["references"]} if newest else None
+    for f in frames:
+        for view in filter(None, f["views"].values()):
+            del view["references"]
+    done = sum(1 for f in frames for v in f["views"].values() if v)
+    return shared | {
+        "modes": {"cbr": "CBR", "qp": "Fixed QP"}, "subset": {"clips": SUBSET_CLIPS},
+        "notes": list(NOTES), "frames": frames, "references": references, "absent": absent,
+        "status": f"{len(frames)} of {len(days)} builds have a finished report ({done} mode "
+                  f"reports); the rest are not drawn.",
+        "source": str(history / "reports"),
+    }
