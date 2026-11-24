@@ -25,10 +25,9 @@ use crate::backend::{
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::cu_pricing;
 use crate::decision::{
-    Choice, DecidedMode, DecisionScratch, PricingHint, choose_compound_mode, choose_inter_mode,
-    choose_pair_merge, choose_primary_pair, choose_secondary_mode, exact_inter_cost,
-    is_square_leaf, is_static, is_still, leaf_area, leaf_extent, leaf_log2_min_side, rank_bilinear,
-    seed_distortion,
+    Choice, DecisionScratch, PricingHint, choose_compound_mode, choose_inter_mode,
+    choose_pair_merge, choose_primary_pair, choose_secondary_mode, is_square_leaf, is_static,
+    is_still, leaf_area, leaf_extent, leaf_log2_min_side,
 };
 use crate::depth_context::DepthContext;
 use crate::effort_class::{Classifier, KeyClassifier, LIGHT_PREFIX, LightOverlay, LightParams};
@@ -3795,52 +3794,19 @@ impl<B: CodecBackend> Encoder<B> {
         if (!primary.mode.is_inter() && ratio > 0.0) || !ranked {
             return (primary, ReferenceChoice::Primary);
         }
-        // `refs.second_lean` seeds from the primary winner, the better
-        // predicted of the two vectors.
-        let lean = self.layer.second.as_ref().is_some_and(|s| s.lean.is_some());
-        let seed_mv = match primary.mode.prediction() {
-            PredictionMode::Inter(mv) if lean => mv,
-            _ => search_mv,
-        };
         let seed = within_picture(
-            scaled_vector(seed_mv, ratio),
+            scaled_vector(search_mv, ratio),
             (self.layer.coded_width, self.layer.coded_height),
         );
-        // What it skips: the second reference's ranking (its codec
-        // predictor lists, exact predictions and mode bits) on blocks where
-        // the seed's prediction from it (one bilinear measurement) costs
-        // more than `refs.second_screen` times the primary choice. Why safe:
-        // the ranking starts from that seed, and a block the second
-        // reference predicts well predicts well at the seed. Effect: not yet
-        // measured (off by default).
-        let screen = self.layer.second.as_ref().map_or(0.0, |s| s.screen);
-        if screen > 0.0
-            && seed_distortion::<B>(&self.dsp, (source, secondary), node, seed, refresh)
-                >= primary.cost * screen
-        {
-            return (primary, ReferenceChoice::Primary);
-        }
         let include_dc = !primary.mode.is_inter();
-        let bilinear = self.layer.second.as_ref().is_some_and(|s| s.bilinear);
-        let second = if bilinear && !include_dc {
-            self.secondary_choice_bilinear(
-                node,
-                (source, secondary),
-                (seed, scaled_vector(search_mv, ratio), ratio),
-                primary.cost,
-                refresh,
-            )
-        } else {
-            self.secondary_choice(
-                node,
-                source,
-                secondary,
-                (seed, primary.cost, include_dc),
-                analysis,
-                refresh,
-            )
-        };
-        let Some(second) = second else {
+        let Some(second) = self.secondary_choice(
+            node,
+            source,
+            secondary,
+            (seed, primary.cost, include_dc),
+            analysis,
+            refresh,
+        ) else {
             self.backend
                 .select_reference(node, ReferenceChoice::Primary);
             return (primary, ReferenceChoice::Primary);
@@ -3972,11 +3938,10 @@ impl<B: CodecBackend> Encoder<B> {
             (&self.frame_decision_params, analysis.0),
             refresh,
         );
-        let margin = 1.0 - self.frame_decision_params.bi_pair_margin;
         let Some((pair, second, blurred)) = [searched, merged]
             .into_iter()
             .flatten()
-            .filter(|(pair, ..)| pair.cost < choice.cost * margin)
+            .filter(|(pair, ..)| pair.cost < choice.cost)
             .min_by(|a, b| a.0.cost.total_cmp(&b.0.cost))
         else {
             return best;
@@ -4055,11 +4020,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.backend
             .select_reference(node, ReferenceChoice::Secondary);
         if !self.layer.second.as_ref().is_some_and(|s| s.full_decision) {
-            let (refine_margin, lean) = self
-                .layer
-                .second
-                .as_ref()
-                .map_or((0.0, None), |s| (s.refine_margin, s.lean));
+            let refine_margin = self.layer.second.as_ref().map_or(0.0, |s| s.refine_margin);
             return choose_secondary_mode(
                 &self.dsp,
                 &mut self.backend,
@@ -4068,7 +4029,6 @@ impl<B: CodecBackend> Encoder<B> {
                 secondary,
                 seed,
                 (primary_cost, refine_margin, include_dc),
-                lean,
                 &mut self.decision_scratch,
                 (&self.frame_decision_params, analysis.0),
                 refresh,
@@ -4087,74 +4047,6 @@ impl<B: CodecBackend> Encoder<B> {
             refresh,
         );
         choice.mode.is_inter().then_some(choice)
-    }
-
-    /// `refs.second_bilinear`: the second reference's choice for `node`
-    /// from the zero vector, `seed` (the primary winner scaled to the second
-    /// reference's distance), the scaled search vector and the primary's
-    /// predicted vectors scaled by `ratio`, ranked on bilinear predictions
-    /// (`decision/bilinear.rs`). Only a winner within the cheap ranking's
-    /// refine margin of `primary_cost` is priced exactly, the backend's
-    /// reference selected (its predictor lists derived) for it alone.
-    fn secondary_choice_bilinear(
-        &mut self,
-        node: &Block,
-        (source, secondary): (&Picture, &Picture),
-        (seed, scaled_search, ratio): (Mv, Mv, f32),
-        primary_cost: f32,
-        refresh: Option<&RefreshWindow>,
-    ) -> Option<Choice> {
-        let picture = (self.layer.coded_width, self.layer.coded_height);
-        let (margin, lean) = self
-            .layer
-            .second
-            .as_ref()
-            .map_or((0.0, None), |s| (s.refine_margin, s.lean));
-        // The primary's predicted vectors, scaled (`refs.second_lean` keeps
-        // the first N of them), then the zero, seed and search vectors.
-        let candidates = self.decision_scratch.candidates_mut();
-        candidates.clear();
-        self.backend.mv_candidates(node, candidates);
-        candidates.truncate(lean.unwrap_or(candidates.len()));
-        for mv in candidates.iter_mut() {
-            *mv = within_picture(scaled_vector(*mv, ratio), picture);
-        }
-        for extra in [Mv::ZERO, seed, scaled_search] {
-            candidates.push(extra);
-        }
-        candidates.sort_unstable_by_key(|mv| mv.bits());
-        candidates.dedup();
-        let lambda = self.backend.lambda() * self.frame_decision_params.lambda_scale;
-        // Only a candidate within the refine margin of the primary choice
-        // is refined and priced exactly (`refs.second_refine_margin`).
-        let bound = primary_cost * (1.0 + margin);
-        let (cost, mv) = rank_bilinear::<B>(
-            &self.dsp,
-            (source, secondary),
-            node,
-            candidates,
-            (seed, SECOND_REFERENCE_BITS, lambda),
-            bound,
-            refresh,
-        )?;
-        if cost >= bound {
-            return None;
-        }
-        self.backend
-            .select_reference(node, ReferenceChoice::Secondary);
-        let exact = exact_inter_cost(
-            &self.dsp,
-            &mut self.backend,
-            (source, secondary),
-            node,
-            (mv, lambda),
-            refresh,
-        );
-        exact.is_finite().then_some(Choice {
-            mode: DecidedMode::inter(mv),
-            cost: exact,
-            pricing: PricingHint::NONE,
-        })
     }
 
     /// Depth-first partition walk of one node, following `plan` where there
@@ -5297,10 +5189,6 @@ fn second_reference<B: CodecBackend>(
             .with_hold(hold as u64, B::SECOND_REFERENCE_REACH),
     ))
 }
-
-/// Estimated bits of selecting the second reference (a reference index),
-/// for `refs.second_bilinear`'s codec-independent ranking.
-const SECOND_REFERENCE_BITS: f32 = 1.0;
 
 /// `mv` scaled by `ratio` (to another reference distance), rounded to the
 /// nearest whole sample: it seeds a search that refines it.
