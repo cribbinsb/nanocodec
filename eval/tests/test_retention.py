@@ -243,3 +243,22 @@ def test_a_capped_cache_loses_its_least_recently_used_entries_first(tmp_path, mo
     # another tool may not evict it
     entries[1].write_bytes(b"x" * 4096)
     assert retention.prune_to_cap([entries[1]], 0, "tool-b") == (0, 0) and entries[1].exists()
+
+
+def test_a_capped_cache_spares_entries_in_use(tmp_path, monkeypatch):
+    """2026-11-24: a prune removed a cloud point directory while another job was staging
+    it as its seed; an entry used within min_idle_s stays, however old it was listed."""
+    manifest = tmp_path / "retention.toml"
+    manifest.write_text(CAPPED)
+    monkeypatch.setenv(retention.MANIFEST_ENV, str(manifest))
+    root = tmp_path / "data"
+    monkeypatch.setenv(retention.DATA_ROOT_ENV, str(root))
+    cache = root / "work/cache-a"
+    cache.mkdir(parents=True)
+    old, claimed = cache / "old.zst", cache / "claimed.zst"
+    for path in (old, claimed):
+        path.write_bytes(b"x" * 4096)
+        age(path, 7200)
+    os.utime(claimed)  # a staging job just claimed it
+    freed, removed = retention.prune_to_cap([old, claimed], 0, "tool-a", min_idle_s=3600)
+    assert (freed, removed) == (4096, 1) and claimed.exists() and not old.exists()

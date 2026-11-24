@@ -61,6 +61,7 @@ docs/PROCEDURES.md "Measure compression" has the measured times and costs.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -739,9 +740,21 @@ def seed_links(stage_dir: Path, names: set[str]) -> dict[Path, Path]:
     (one directory per frame window and clip; the upload follows the links, so it sends
     what the directory holds then)."""
     cache = CLOUD_WORK / WORK_SUBDIR
-    return {stage_dir / "seed" / window.name / clip.name: clip
-            for window in (sorted(cache.iterdir()) if cache.is_dir() else ())
-            for clip in sorted(window.iterdir()) if clip.name in names}
+    found = {stage_dir / "seed" / window.name / clip.name: clip
+             for window in (sorted(cache.iterdir()) if cache.is_dir() else ())
+             for clip in sorted(window.iterdir()) if clip.name in names}
+    return {link: clip for link, clip in found.items() if claim_seed(clip)}
+
+
+def claim_seed(clip: Path) -> bool:
+    """Mark a seed directory as just used, so the cache's prune (which spares entries used
+    within CLOUD_SEED_FRESH_S) leaves it while this job stages and uploads it; False when
+    the prune removed it first (a seed is only a saving: the job measures those points)."""
+    try:
+        os.utime(clip)
+        return True
+    except FileNotFoundError:
+        return False
 
 
 def reseed(stage_dir: Path, names: set[str]) -> int:
@@ -775,6 +788,12 @@ def unstage(stage_dir: Path) -> None:
     shutil.rmtree(stage_dir, ignore_errors=True)
 
 
+#: A cloud point directory used (written, or claimed by a staging job's seed) this
+#: recently is never pruned: a job's staging and upload take minutes (2026-11-24: a prune
+#: removed a directory between another job's seed listing and its upload, which failed).
+CLOUD_SEED_FRESH_S = 2 * 3600
+
+
 def prune_cloud_points() -> int:
     """The cloud point cache within its cap (retention.toml work/cloud-measure): its
     least recently written clip directories (one per frame window and clip; a seed links
@@ -787,7 +806,8 @@ def prune_cloud_points() -> int:
     clips = [clip for window in sorted(cache.iterdir()) if window.is_dir()
              for clip in sorted(window.iterdir()) if clip.is_dir()]
     others = retention.entry_bytes(CLOUD_WORK) - sum(retention.entry_bytes(c) for c in clips)
-    return retention.prune_to_cap(clips, cap, "aws_measure", fixed_bytes=others)[0]
+    return retention.prune_to_cap(clips, cap, "aws_measure", fixed_bytes=others,
+                                  min_idle_s=CLOUD_SEED_FRESH_S)[0]
 
 
 def sweep_staging(root: Path = None) -> int:
@@ -810,7 +830,9 @@ def staged_bytes(stage_dir: Path) -> int:
     """What the upload sends (symlinks followed, as `tar -h` does)."""
     total = 0
     for directory, _, files in os.walk(stage_dir, followlinks=True):
-        total += sum(os.stat(os.path.join(directory, name)).st_size for name in files)
+        for name in files:
+            with contextlib.suppress(FileNotFoundError):  # a seed file pruned meanwhile
+                total += os.stat(os.path.join(directory, name)).st_size
     return total
 
 

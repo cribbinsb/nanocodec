@@ -466,3 +466,11 @@ def test_a_dirty_tree_is_refused_at_once_and_a_pinned_commit_is_archived(tmp_pat
     listed = subprocess.run(["tar", "-xOf", str(tmp_path / "t.tar"), "eval/a.py"],
                             capture_output=True, text=True, check=True).stdout
     assert listed == "1\n"
+
+
+def test_a_seed_directory_pruned_meanwhile_is_left_out_not_fatal(tmp_path):
+    """2026-11-24: a staging job died on a seed directory the cache's prune had removed."""
+    live = tmp_path / "live"
+    live.mkdir()
+    assert aws_measure.claim_seed(live) and time.time() - live.stat().st_mtime < 5
+    assert not aws_measure.claim_seed(tmp_path / "gone")

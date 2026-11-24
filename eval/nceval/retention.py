@@ -427,12 +427,14 @@ def last_use(path: Path) -> float:
 
 
 def prune_to_cap(entries: list[Path], cap_bytes: int, owner: str,
-                 fixed_bytes: int = 0) -> tuple[int, int]:
+                 fixed_bytes: int = 0, min_idle_s: float = 0.0) -> tuple[int, int]:
     """A capped cache's eviction, for the tool that owns it (its manifest entry's
     `evicted_by` and `cap_gb`): the least recently used of `entries` (files or
     directories) go, each through `guard(path, owner)`, until they and `fixed_bytes`
-    (what the cache holds beside them) total at most `cap_bytes`. Returns (bytes freed,
-    entries removed); an entry guard refuses is kept and skipped."""
+    (what the cache holds beside them) total at most `cap_bytes`. An entry used within
+    `min_idle_s` is kept, judged again just before its removal (another process may be
+    using it: aws_measure's seed). Returns (bytes freed, entries removed); an entry guard
+    refuses is kept and skipped."""
     sized = sorted(((last_use(e), entry_bytes(e), e) for e in entries), key=lambda t: t[0])
     total = fixed_bytes + sum(size for _, size, _ in sized)
     freed = removed = 0
@@ -441,7 +443,12 @@ def prune_to_cap(entries: list[Path], cap_bytes: int, owner: str,
             break
         if guard(path, owner) is not None:
             continue
-        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+        try:
+            if time.time() - last_use(path) < min_idle_s:
+                continue
+            shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+        except FileNotFoundError:  # removed by another process meanwhile
+            continue
         freed += size
         removed += 1
     return freed, removed
