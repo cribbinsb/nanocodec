@@ -389,6 +389,15 @@ before every batch.
 
 ## What the tools do by default now
 
+- **A run is planned against the run cap before launch (2026-11-24).** `aws_measure` plans
+  a screen, quick, final-check or fixedqp ab run as max(job_points x 60 vCPU-s / box vCPUs,
+  its longest command's floor: 26 min a long-window final check, 8 min a quick) and needs it
+  under 0.8 x `--run-minutes`. A run over it takes the machine's largest auto size; a batch
+  that fits no one box runs as sub-batches on their own boxes (first fit, largest first);
+  a command over it on its own is refused, nothing launched. (An 8-screen L3-ladder batch,
+  3,856 planned points, had hit the 35-min cap on one c8g.12xlarge with none of its 8
+  results back.)
+
 - **Scoring for dev measurement (quick, screen, final-check, train):** the local GPU scoring
   service by default (`aws_measure --score auto`: encodes on warm c8g boxes, VMAFx CUDA here,
   3 commands at once in `nanocodec-gpu-score.slice`, CPUQuota 800 %, MemoryMax 10G); Graviton

@@ -616,6 +616,56 @@ def clip_files(clips: list[Clip]) -> list[Path]:
     return files
 
 
+#: A box run's time model (`run_minutes`), from measured runs on 2026-11-24: a full box
+#: spends ~60 vCPU-s per planned point (job_points; an 8-screen L3-ladder batch coded 3,995
+#: points in 41 min on a 48-vCPU c8g.12xlarge, about half of its 3,856 planned points'
+#: work), and one command cannot run faster than its own critical path however big the box
+#: (a final-check: 26 min on 48 vCPU; a quick: 7.6 min on 32).
+BOX_VCPU_S_PER_POINT = 60.0
+COMMAND_FLOOR_MINUTES = {"final": 26.0, "quick": 8.0}
+#: A box's planned run must stay under this share of the run cap (--run-minutes).
+RUN_FILL = 0.8
+
+
+def command_floor(command: Command) -> float:
+    """The shortest a command runs on any box (COMMAND_FLOOR_MINUTES): a long-window final
+    check (final-check, or a screen of the final level), a quick, else none."""
+    final = command.module == "nceval.levels" or command.get("--final-frames") or \
+        "final" in (command.get("--levels") or "")
+    if final:
+        return COMMAND_FLOOR_MINUTES["final"]
+    return COMMAND_FLOOR_MINUTES["quick"] if command.module == "nceval.quick" else 0.0
+
+
+def run_minutes(runs: list[Plan], vcpus: int) -> float:
+    """A box run's planned minutes for `runs` on `vcpus`: their work spread over the box, or
+    the longest one's own floor, whichever is longer."""
+    work = job_points(runs) * BOX_VCPU_S_PER_POINT / max(1, vcpus) / 60
+    return max(work, max((command_floor(r.command) for r in runs), default=0.0))
+
+
+def split_to_fit(runs: list[Plan], vcpus: int, limit: float) -> list[list[int]]:
+    """The batch's runs (by index) in the fewest groups, each planned under `limit` minutes
+    on `vcpus` (first fit, largest first); SystemExit naming the runs that cannot fit alone."""
+    alone = {i: run_minutes([r], vcpus) for i, r in enumerate(runs)}
+    over = [i for i, minutes in alone.items() if minutes > limit]
+    if over:
+        raise SystemExit(
+            f"{len(over)} command(s) are planned over {limit:.0f} min on {vcpus} vCPU on their "
+            f"own (run cap --run-minutes x {RUN_FILL}): " + "; ".join(
+                f"#{i} {runs[i].command.module} ~{alone[i]:.0f} min" for i in over)
+            + ". Nothing launched: give them fewer clips (--clips), or a longer --run-minutes")
+    groups: list[list[int]] = []
+    for index in sorted(alone, key=alone.get, reverse=True):
+        for group in groups:
+            if run_minutes([runs[i] for i in group + [index]], vcpus) <= limit:
+                group.append(index)
+                break
+        else:
+            groups.append([index])
+    return [sorted(g) for g in groups]
+
+
 def merged(runs: list[Plan]) -> Plan:
     """One staging plan for a batch: every run's builds and inputs, the union of clips."""
     clips = list({(c.name, getattr(c, "start_frame", 0)): c for r in runs for c in r.clips}.values())
@@ -1241,6 +1291,9 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     if getattr(args, "instance_family", None):
         import aws_warm
         types = aws_warm.family_types(args.instance_family)
+    fitted, types = fit_to_run_cap(args, runs, commands, types, machine, session_factory)
+    if fitted is not None:  # split across boxes
+        return fitted
     say(f"{' + '.join(f'{r.command.module} {r.command.sub or ""}'.strip() for r in runs)}: "
         f"{len(run.clips)} clips ({sum(p.stat().st_size for p in files) / 1e9:.1f} GB), "
         f"{len(run.arms)} builds, rotation {run.rotation}, ~{points} points: "
@@ -1296,6 +1349,64 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     finally:
         unstage(stage_dir)
         remove_back(back)
+
+
+def fit_to_run_cap(args: argparse.Namespace, runs: list[Plan], commands: list[list[str]],
+                   types, machine: str, session_factory) -> tuple[dict | None, tuple]:
+    """Check the run against the run cap before anything launches (2026-11-24: an 8-screen
+    L3-ladder batch on one c8g.12xlarge hit the 35-min cap with none of its 8 results back).
+    Returns (None, the types to run on): it fits on them, or on the machine's largest auto
+    size, which it then asks for. A batch that fits on no one box runs as sub-batches that
+    each do (split_to_fit; each on its own box, side by side, each within --budget):
+    (their merged results, types). A command that cannot fit alone is refused (SystemExit)."""
+    if any((r.command.module, r.command.sub) not in GPU_COMMANDS for r in runs):
+        return None, types  # a study's slices and the oracles bound their own time
+    import aws_warm
+    vcpus = min(aws_warm.type_vcpus(t) for t in types)
+    limit = args.run_minutes * RUN_FILL
+    minutes = run_minutes(runs, vcpus)
+    say(f"planned run: ~{minutes:.0f} min on {vcpus} vCPU (limit {limit:.0f} min: "
+        f"{RUN_FILL:g} x the {args.run_minutes:g}-min run cap)")
+    if minutes <= limit:
+        return None, types
+    sizes = AUTO_SIZES_ARM if machine == ARM else AUTO_SIZES
+    largest, largest_types = max(sizes)
+    groups = split_to_fit(runs, max(vcpus, largest), limit)
+    if len(groups) == 1:
+        if args.instance_type != "auto":
+            raise SystemExit(f"planned ~{minutes:.0f} min on {vcpus} vCPU, over {limit:.0f}: "
+                             f"give --instance-type auto (it fits on {largest} vCPU)")
+        say(f"it fits on {largest} vCPU: asking for that size")
+        return None, largest_types
+    say(f"the batch is planned over the run cap: {len(groups)} sub-batches on their own "
+        f"boxes, " + ", ".join(f"{len(g)} command(s) "
+                               f"~{run_minutes([runs[i] for i in g], largest):.0f} min"
+                               for g in groups))
+    return run_sub_batches(args, [[commands[i] for i in g] for g in groups],
+                           session_factory), largest_types
+
+
+def run_sub_batches(args: argparse.Namespace, groups: list[list[list[str]]],
+                    session_factory) -> dict:
+    """Each group as its own --batch, side by side; their results merged."""
+    from concurrent.futures import ThreadPoolExecutor
+    directory = STAGE_ROOT / f"back-split-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    directory.mkdir(parents=True)
+    files = []
+    for index, group in enumerate(groups):
+        files.append(directory / f"batch-{index}.json")
+        files[-1].write_text(json.dumps(group))
+
+    def one(path: Path) -> dict:
+        return measure(argparse.Namespace(**{**vars(args), "batch": str(path)}),
+                       session_factory) or {}
+    try:
+        with ThreadPoolExecutor(len(files)) as pool:
+            outcomes = list(pool.map(one, files))
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+    return {"results": [r for o in outcomes for r in o.get("results", [])],
+            "sub_batches": len(files)}
 
 
 def encode_rounds(args: argparse.Namespace, requests: list[dict],

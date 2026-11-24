@@ -1,4 +1,5 @@
 """tools/dev/aws_measure.py: one nceval command on a fake session (nothing is rented)."""
+import argparse
 import json
 import subprocess
 import sys
@@ -484,3 +485,69 @@ def test_fixedqp_ab_may_go_to_arm_but_gap_stays_x86():
     assert aws_measure.arm_command(parse("nceval.fixedqp", "ab", "--codec", "h264"))
     assert not aws_measure.arm_command(parse("nceval.fixedqp", "gap"))
     assert aws_measure.arm_command(parse("nceval.screen", "--codec", "av1"))
+
+
+def l3_screen(i):
+    return ["python3", "-m", "nceval.screen", "--codec", "av1", "--clips", "adopt", "--levels",
+            "final", "--final-estimator", "ladder", "--final-frames", "600", "--json", f"o{i}"]
+
+
+def fake_runs(commands, points, monkeypatch):
+    """Plans of `commands` whose job_points are `points` each (no clips needed)."""
+    runs = [aws_measure.Plan(aws_measure.Command.parse(c), [], []) for c in commands]
+    monkeypatch.setattr(aws_measure, "job_points",
+                        lambda rs: sum(points for _ in rs))
+    return runs
+
+
+def test_a_batch_over_the_run_cap_is_split_across_boxes_never_launched_to_time_out(
+        monkeypatch):
+    """2026-11-24: 8 L3-ladder screens (3,856 planned points) on one c8g.12xlarge hit the
+    35-min run cap with none of their results back. Planned first, they go to sub-batches
+    that each fit on the largest Arm box."""
+    commands = [l3_screen(i) for i in range(8)]
+    runs = fake_runs(commands, 482, monkeypatch)
+    assert aws_measure.run_minutes(runs, 48) > 35  # the incident, planned
+    launched = []
+    monkeypatch.setattr(aws_measure, "run_sub_batches",
+                        lambda args, groups, factory: launched.append(groups) or {"results": []})
+    args = argparse.Namespace(run_minutes=35.0, instance_type="auto")
+    result, _ = aws_measure.fit_to_run_cap(args, runs, commands, ("c8g.12xlarge",),
+                                           aws_measure.ARM, None)
+    assert result == {"results": []} and len(launched) == 1
+    groups = launched[0]
+    assert sorted(c[-1] for g in groups for c in g) == sorted(c[-1] for c in commands)
+    limit = 35.0 * aws_measure.RUN_FILL
+    for group in groups:
+        planned = aws_measure.run_minutes(
+            fake_runs(group, 482, monkeypatch), max(v for v, _ in aws_measure.AUTO_SIZES_ARM))
+        assert planned <= limit
+
+
+def test_a_command_that_cannot_fit_alone_is_refused_with_nothing_launched(monkeypatch):
+    commands = [l3_screen(0), l3_screen(1)]
+    runs = fake_runs(commands, 4000, monkeypatch)  # one alone is ~62 min on 64 vCPU
+    args = argparse.Namespace(run_minutes=35.0, instance_type="auto")
+    with pytest.raises(SystemExit, match="Nothing launched"):
+        aws_measure.fit_to_run_cap(args, runs, commands, ("c8g.12xlarge",), aws_measure.ARM,
+                                   None)
+
+
+def test_a_run_that_fits_keeps_its_box_or_asks_for_the_largest(monkeypatch):
+    quick = [["python3", "-m", "nceval.quick", "--codec", "h264", "--json", "q"]]
+    runs = fake_runs(quick, 158, monkeypatch)
+    args = argparse.Namespace(run_minutes=35.0, instance_type="auto")
+    assert aws_measure.fit_to_run_cap(args, runs, quick, ("c8g.8xlarge",), aws_measure.ARM,
+                                      None) == (None, ("c8g.8xlarge",))
+    big = [l3_screen(0), l3_screen(1)]
+    runs = fake_runs(big, 482, monkeypatch)  # ~32 min on 32 vCPU, ~15 on 64
+    result, types = aws_measure.fit_to_run_cap(args, runs, big, ("c8g.8xlarge",),
+                                               aws_measure.ARM, None)
+    assert result is None and types == max(aws_measure.AUTO_SIZES_ARM)[1]
+
+
+def test_a_final_check_alone_is_planned_at_its_own_floor_not_refused(monkeypatch):
+    final = [["python3", "-m", "nceval.levels", "final-check", "--old", "a", "--new", "b",
+              "--json", "f"]]
+    runs = fake_runs(final, 482, monkeypatch)
+    assert aws_measure.run_minutes(runs, 48) == aws_measure.COMMAND_FLOOR_MINUTES["final"]
