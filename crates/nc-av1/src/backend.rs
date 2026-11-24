@@ -1398,8 +1398,12 @@ impl CodecBackend for Av1Backend {
         // AMBIGUOUS, landed as a judgement call (coordinator): it acts only on
         // long key periods, which L3's single-key 150-frame windows hardly
         // reach. Cycles on its own encodes: L3 -0.67%, 1/150 -4.07%, 1/300
-        // -2.17%. Slow and slower pin it off until screened; the fast rungs
-        // have no inherited depth.
+        // -2.17%. Slower (nceval.train against fbac69dc2, k 0.0787): L3 J
+        // -0.37% [-0.52, -0.24], final check -1.05% [-1.28, -0.90], both
+        // BETTER; cycles 1/150 -2.92%, 1/300 -2.02%. Slow takes it on its quick
+        // (L1 -0.35%, 1/150 -0.01%, 1/300 -0.64%) and slower's train: the same
+        // mechanism on the neighbouring rung (coordinator). The layered medium
+        // files pin it off; the fast rungs have no inherited depth.
         ("structure.depth_max", 1.35),
         ("structure.depth_deep_max_noise", 0.75),
         ("decision.intra_test_dc", 0.0),
