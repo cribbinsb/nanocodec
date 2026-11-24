@@ -64,7 +64,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from aws_cpu_ab import SHARE_SUFFIX  # noqa: E402
+from aws_cpu_ab import SHARE_SUFFIX, shard_runs  # noqa: E402
 from aws_timing import BASELINE_SUFFIX  # noqa: E402
 from nceval import chart, front_k, key_shares  # noqa: E402
 from nceval.cbr import Family  # noqa: E402
@@ -379,7 +379,8 @@ def share_fps(run_dir: Path, period: int) -> dict[str, dict[str, float]]:
     of the frames over the median CPU time of the rounds (aws_cpu_ab's runs)."""
     times: dict[tuple[str, str], dict[str, list[float]]] = {}
     pair = f"{SHARE_PAIR}{SHARE_SUFFIX}{period}"
-    for runs in sorted(run_dir.glob("*/runs.jsonl")):
+    # a shard's runs may span a reclaimed box and its retry (aws_cpu_ab.keep_finished)
+    for runs in (f for files in shard_runs(run_dir).values() for f in files):
         for line in runs.read_text().splitlines():
             run = json.loads(line)
             name, rung, clip = run["job"].split("|")

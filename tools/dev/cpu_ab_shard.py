@@ -97,10 +97,17 @@ def prepare_command(cpu: int) -> str:
             f"python3 cpu_ab_box.py --plan plan.json --probe out/events.json --core {cpu}")
 
 
+#: Job ids an earlier box of this shard finished (staged by aws_cpu_ab.launch_shards before
+#: a retry), which the box leaves out.
+DONE_FILE = "done.json"
+#: download_new's marker for the run's incremental pulls (Session.pulling).
+PULL_MARKER = ".pulled"
+
+
 def box_command(cpu: int, rounds: int, out: str, limit: int | None = None,
                 single_cpu: bool = False) -> str:
     return (f"cd ~/{REMOTE_DIR} && python3 cpu_ab_box.py --plan plan.json --out {out} "
-            f"--events out/events.json --core {cpu} --rounds {rounds}"
+            f"--events out/events.json --core {cpu} --rounds {rounds} --skip {DONE_FILE}"
             + (f" --limit {limit}" if limit else "") + (" --single-cpu" if single_cpu else ""))
 
 
@@ -148,9 +155,13 @@ def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand
             say(f"{jobs} jobs x {rounds} rounds, about "
                 f"{estimate_minutes(out / 'pipe.jsonl', plan_jobs, rounds):.0f} min "
                 f"(first job's rate), limit {timeout} min")
-            session.run_detached(box_command(target.timed_cpu, rounds, "out/runs.jsonl", single_cpu=target.single_cpu),
-                                 f"{remote_out}/runs.log", timeout,
-                                 stall_minutes=RUN_STALL_MINUTES)
+            # Each finished job's records come back within PULL_SECONDS (and at once on a
+            # spot notice: Session.pulling), so a reclaim loses only the job in flight.
+            with session.pulling(remote_out, out, PULL_MARKER):
+                session.run_detached(box_command(target.timed_cpu, rounds, "out/runs.jsonl",
+                                                 single_cpu=target.single_cpu),
+                                     f"{remote_out}/runs.log", timeout,
+                                     stall_minutes=RUN_STALL_MINUTES)
         finally:
             session.download(remote_out, out)
     (out / "session.json").write_text(json.dumps({

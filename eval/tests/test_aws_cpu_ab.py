@@ -1,5 +1,6 @@
 """tools/dev/aws_cpu_ab.py: CPU A/B jobs, staging, one box on a fake session that runs
 the box's commands here (nothing is rented), and the summary."""
+import contextlib
 import dataclasses
 import json
 import math
@@ -104,6 +105,14 @@ class LocalSession:
     def download(self, remote_dir, local_dir):
         shutil.copytree(self.home / remote_dir.removeprefix("~/"), local_dir, dirs_exist_ok=True)
 
+    @contextlib.contextmanager
+    def pulling(self, remote_dir, local_dir, marker):
+        self.commands.append(f"pulling {remote_dir}")
+        try:
+            yield
+        finally:
+            self.download(remote_dir, local_dir)
+
 
 def test_one_box_runs_readiness_the_pipe_cleaner_and_the_rounds(data, tmp_path):
     _, encoder = data
@@ -124,7 +133,8 @@ def test_one_box_runs_readiness_the_pipe_cleaner_and_the_rounds(data, tmp_path):
     session = sessions[0]
     assert session.spec.instance_type == "c8g.2xlarge" and not session.spec.spill
     assert session.commands[-1] == "terminated"
-    assert "--limit 1" in session.commands[1] and "--rounds 3" in session.commands[2]
+    assert "--limit 1" in session.commands[1] and session.commands[2].startswith("pulling")
+    assert "--rounds 3" in session.commands[3] and "--skip done.json" in session.commands[3]
     # the clip went up cut to the pair's frames, compressed, and was unpacked there
     assert (tmp_path / "box/cpuab/clips/a-2f.yuv").stat().st_size == 2 * FRAME_BYTES
     runs = [json.loads(line) for line in (out / "runs.jsonl").read_text().splitlines()]

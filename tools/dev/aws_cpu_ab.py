@@ -74,7 +74,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import say  # noqa: E402
-from cpu_ab_shard import (BOX_BUDGET_USD, DEFAULT_TARGETS, MAX_RUN_VCPUS, TARGET_VCPUS, TARGETS,  # noqa: E402
+from cpu_ab_shard import (DONE_FILE, BOX_BUDGET_USD, DEFAULT_TARGETS, MAX_RUN_VCPUS, TARGET_VCPUS, TARGETS,  # noqa: E402
                           box_command, prepare_command)
 from nceval import decision_cpu, key_shares, retention  # noqa: E402
 from nceval.clipframes import ClipFrames  # noqa: E402
@@ -657,8 +657,9 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
             if process.returncode == 0:
                 say(f"{label}: done")
             elif attempt < SHARD_ATTEMPTS:
-                say(f"{label}: failed (exit {process.returncode}), retrying on {retry_market}")
-                shutil.rmtree(run_dir / label, ignore_errors=True)
+                done = keep_finished(run_dir / label, stage_dirs[label], attempt, rounds)
+                say(f"{label}: failed (exit {process.returncode}), retrying on {retry_market}; "
+                    f"{done} finished job(s) kept, the rest measured again")
                 running[label] = (start(label, attempt + 1, on_demand or retry_on_demand),
                                   attempt + 1)
                 started[label] = time.monotonic()
@@ -669,6 +670,45 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
                                     "the spot price), only with a stated reason"))
                 failed.append(label)
     return failed
+
+
+def keep_finished(out: Path, stage_dir: Path, attempt: int, rounds: int) -> int:
+    """Before a shard's retry: the lost box's finished jobs (every variant at every round,
+    pulled while it ran) are kept as runs-attempt<N>.jsonl and their ids staged in
+    DONE_FILE for the next box to skip; the rest of `out` goes. Returns the jobs kept."""
+    runs = out / "runs.jsonl"
+    records = [json.loads(line) for line in runs.read_text().splitlines()] if runs.is_file() else []
+    finished = finished_jobs(records, rounds)
+    kept = [r for r in records if r["job"] in finished]
+    if kept:
+        (out.parent / f"{out.name}.attempt{attempt}-runs.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in kept))
+    shutil.rmtree(out, ignore_errors=True)
+    done = stage_dir / DONE_FILE
+    earlier = set(json.loads(done.read_text())) if done.is_file() else set()
+    done.write_text(json.dumps(sorted(earlier | finished)) + "\n")
+    return len(finished)
+
+
+def finished_jobs(records: list[dict], rounds: int) -> set[str]:
+    """The jobs whose every variant ran every round."""
+    seen: dict[str, set[tuple[str, int]]] = {}
+    for r in records:
+        seen.setdefault(r["job"], set()).add((r["variant"], r["round"]))
+    return {job for job, runs in seen.items()
+            if len({v for v, _ in runs}) * rounds == len(runs)
+            and {i for _, i in runs} == set(range(rounds))}
+
+
+def shard_runs(run_dir: Path) -> dict[str, list[Path]]:
+    """Each shard's record files: the last box's runs.jsonl and the finished jobs kept from
+    boxes lost before it (keep_finished)."""
+    files: dict[str, list[Path]] = {}
+    for path in sorted(run_dir.glob("*/runs.jsonl")):
+        files.setdefault(path.parent.name, []).append(path)
+    for path in sorted(run_dir.glob("*.attempt*-runs.jsonl")):
+        files.setdefault(path.name.split(".attempt")[0], []).append(path)
+    return files
 
 
 def last_line(log: Path) -> str:
@@ -727,9 +767,9 @@ def summarize(run_dir: Path) -> dict:
     """Per pair, rung and target: the headline metric's and the instructions' change with
     intervals, each clip's change, and the rounds' noise (sd of the paired log ratios)."""
     records: dict[tuple[str, str, str], dict[str, list[dict]]] = {}
-    for shard in sorted(p for p in run_dir.iterdir() if (p / "runs.jsonl").is_file()):
-        target = shard.name.split("-")[0]
-        for line in (shard / "runs.jsonl").read_text().splitlines():
+    for shard, files in sorted(shard_runs(run_dir).items()):
+        target = shard.split("-")[0]
+        for line in (line for f in files for line in f.read_text().splitlines()):
             run = json.loads(line)
             pair, rung, clip = run["job"].split("|")
             records.setdefault((pair, rung, target), {}).setdefault(clip, []).append(run)

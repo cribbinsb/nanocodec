@@ -22,7 +22,9 @@ offer fewer counters than its core has (2026-11-21, c6g/c7g/c8g.large: cycles,
 instructions and one more event; seven at once left every count partial), so every
 run counts BASE_EVENTS and the remaining counters take the supported extra events in
 turn, round by round (`schedule`). It writes the schedule to FILE, which `--events`
-reads. `--limit` measures only the first N jobs (the pipe-cleaner).
+reads. `--limit` measures only the first N jobs (the pipe-cleaner). `--skip FILE` (a JSON
+list of job ids) leaves out the jobs a reclaimed box already finished: its retry measures
+only the rest (docs/aws-cost-guide.md, spot reclaims).
 """
 
 from __future__ import annotations
@@ -143,6 +145,7 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--core", type=int, default=DEFAULT_CORE)
     parser.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
     parser.add_argument("--limit", type=int, help="only the first N jobs")
+    parser.add_argument("--skip", type=Path, help="JSON list of job ids already measured")
     parser.add_argument("--single-cpu", action="store_true",
                         help="a one-vCPU box: the harness shares --core (pinning.pin_harness)")
     parser.add_argument("--probe", type=Path, help="write the events counted together, exit")
@@ -151,6 +154,8 @@ def main(argv: list[str]) -> None:
     plan = json.loads(args.plan.read_text())
     events = EVENTS[platform.machine()]
     jobs = plan["jobs"][:args.limit] if args.limit else plan["jobs"]
+    skipped = set(json.loads(args.skip.read_text())) if args.skip and args.skip.is_file() else set()
+    jobs = [job for job in jobs if job["id"] not in skipped]
     if args.probe:
         found = probe_events(short_encode(next(iter(jobs[0]["variants"].values()))),
                              args.core, events)
