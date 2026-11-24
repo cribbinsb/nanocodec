@@ -178,9 +178,9 @@ check in code that refuses or fails; a rule in prose alone is marked as such.
 
 | # | Action | Owner | State |
 |---|---|---|---|
-| R1 | `fleet.py run` refuses a full launch without a rehearsal pass and an approved preflight for the same tools commit | benchmark agent | ordered 2026-11-24 |
+| R1 | `fleet.py run` refuses a full launch without a rehearsal pass and an approved preflight for the same tools commit | benchmark agent | **landed f24c559a7**: records in `bench/gate.jsonl` (`rehearse` writes the pass, `preflight --approve USD` the approval), committed tools required, `--ungated REASON` override printed and recorded; tested |
 | R2 | CI check: every instance launcher uses `aws_session`, has a reclaim test, and sets no type/region/lifecycle outside the guide | cost agent | ordered 2026-11-24 |
-| R3 | Timing references spaced by encode time | benchmark agent | ordered |
+| R3 | Timing references spaced by encode time | benchmark agent | **landed 84cbe1ba3**: a pair every 20 jobs or 5 min of encode time, and right after a long encode; any stop closes a box with references (driver STOP); tested |
 | R4 | Orphan recovery as a landed tool; fleet drivers re-attach after a PC restart | benchmark agent | ordered |
 | R5 | `status`: rate ignores setup; counts agree with `missing` | benchmark agent | ordered |
 | R6 | Ledger purpose per box; plan spend from the plan's own rows | benchmark and cost agents | ordered |
