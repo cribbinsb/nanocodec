@@ -1630,7 +1630,7 @@ def preflight(a) -> None:
         failures.append("the envelope passes the account's stop line")
     streams = sum(expected_stream_bytes(job) for run in a.runs
                   for job in json.loads((run / "jobs.json").read_text()))
-    print(f"streams: about {streams / 2**30:.0f} GiB expected; {(free - streams) >> 30} GiB "
+    print(f"streams: about {streams / 2**30:.0f} GiB expected; {int(free - streams) >> 30} GiB "
           f"free after them (floor {MIN_FREE_BYTES >> 30})")
     if free - streams < MIN_FREE_BYTES:
         failures.append("the runs' streams would take the disk below the floor")
