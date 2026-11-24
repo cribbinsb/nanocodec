@@ -196,7 +196,12 @@ also code one point past each end:
     jobs to be coded again, and the report lists every refusal.
   - The report publishes raw and normalised speed.
 - **Canaries:** three of the box's own jobs (from its first unit), coded three times each at
-  the start, after 150 jobs and at the end. The report checks each box's normalised canaries (V6): the set within ±2 %, each within
+  the start, after 150 jobs and at the end.
+- **Hardware counters:** each reference and canary record carries the timing CPU's counters
+  over its encode (`perf stat -C`, counting beside the encoder, never wrapping it): cycles,
+  instructions, cache and LLC misses and backend stalls where the instance exposes them (the
+  others are listed as unavailable), and the effective clock (cycles per CPU-second). They
+  tell a clock drop from neighbour cache or memory contention. The report checks each box's normalised canaries (V6): the set within ±2 %, each within
   ±4 %.
 - **Re-timing:** `fleet.py run --discard-streams` re-runs a scored run's jobs for their times
   only, recording each stream's SHA-256 and size. Every stream must equal the scored one
@@ -676,4 +681,4 @@ Phase now: **interim**; values per phase:
 | T8 | 2026-11-24 | Reference divergence on a 3-point moving median (2 % kept) | Single-point noise; set after seeing results |
 | BP-3.9 | 2026-11-24 | The monotone envelope | References' non-monotone curves; decided after seeing results (it changed nothing on "ours" CBR) |
 | BP-3.10 | 2026-11-24 | Timing on c8i.2xlarge spot (eu-north-1), c8g.2xlarge the second family; c6a and Jetson dropped from this round | Stability within 1.5 % at about 1/5.8 the cost |
-| BP-3.11 | 2026-11-24 | Fleet designed for failure: one job queue, small units, 30 s checkpoints, spot notices, automatic replacement, zones in turn, settled jobs only (V24); one local driver process. V6 judged per reference window, not per box; V7's clock check refuses single encodes. Scoring decodes in memory with a memory-derived worker cap, on c7i/c6i | Owner: a reclaimed box lost all its work (records came back only at its end), and 12 of 119 c8i boxes were reclaimed in the first hour. One window's 2.4 % divergence refused all 1,302 jobs of a box (owner: references exist to judge each window). Scoring boxes stalled: 90 workers' 1080p decodes filled the 40 GB root disk (measured: 38 of 38 GB used, I/O pressure) |
+| BP-3.11 | 2026-11-24 | Fleet designed for failure: one job queue, small units, 30 s checkpoints, spot notices, automatic replacement, zones in turn, settled jobs only (V24); one local driver process. V6 judged per reference window, not per box; V7's clock check refuses single encodes. References and canaries record the timing CPU's hardware counters (cycles, instructions, cache and LLC misses, backend stalls, as available; `perf stat -C` beside the encode) and the effective clock Scoring decodes in memory with a memory-derived worker cap, on c7i/c6i | Owner: a reclaimed box lost all its work (records came back only at its end), and 12 of 119 c8i boxes were reclaimed in the first hour. Owner: tell clock drops from neighbour cache or memory contention in the slow episodes of box11 and box17. One window's 2.4 % divergence refused all 1,302 jobs of a box (owner: references exist to judge each window). Scoring boxes stalled: 90 workers' 1080p decodes filled the 40 GB root disk (measured: 38 of 38 GB used, I/O pressure) |

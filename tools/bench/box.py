@@ -47,6 +47,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -236,11 +238,63 @@ class ThreadSampler(threading.Thread):
         return sum(self.last[t] - self.first.get(t, 0.0) > THREAD_WORK_S for t in self.last)
 
 
-def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scratch: Path) -> dict:
-    """The job's one encode, with V7 and V8 measured around it."""
+#: BP-3.11: hardware counters on references and canaries, to tell a clock drop (fewer cycles
+#: per second) from neighbour cache or memory contention (more misses at the same clock).
+#: Counted on the timing CPU by `perf stat -C` beside the encode (the encoder is not wrapped);
+#: the events the instance does not expose are recorded as unavailable.
+PERF_EVENTS = ("cycles", "instructions", "cache-references", "cache-misses", "LLC-load-misses",
+               "stalled-cycles-backend")
+
+
+class Counters:
+    """`perf stat -C cpu` running while the encode does; `result` once stopped."""
+
+    def __init__(self, cpu: int, scratch: Path) -> None:
+        self.out = scratch / "perf.csv"
+        self.proc = None
+        perf = shutil.which("perf")
+        if perf:
+            self.proc = subprocess.Popen(
+                [perf, "stat", "-C", str(cpu), "-x", ",", "-o", str(self.out),
+                 "-e", ",".join(PERF_EVENTS)], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            time.sleep(PERF_START_S)  # its counters are set up before the encode starts
+
+    def result(self) -> dict:
+        if self.proc is None:
+            return {"counters_unavailable": "perf not installed"}
+        self.proc.send_signal(signal.SIGINT)
+        self.proc.wait()
+        return parse_perf(self.out.read_text() if self.out.exists() else "")
+
+
+#: How long `perf stat` gets to set up its counters.
+PERF_START_S = 0.05
+
+
+def parse_perf(text: str) -> dict:
+    """`perf stat -x ,` output: the counted events, and the ones not supported or counted."""
+    counted, missing = {}, []
+    for line in text.splitlines():
+        fields = line.split(",")
+        if len(fields) < 3 or line.startswith("#"):
+            continue
+        value, event = fields[0], fields[2].split(":")[0]
+        if value.startswith("<"):
+            missing.append(event)
+        else:
+            counted[event] = int(float(value))
+    return {"counters": counted, "counters_unavailable": missing}
+
+
+def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scratch: Path,
+                 counters: bool = False) -> dict:
+    """The job's one encode, with V7 and V8 measured around it (and, for references and
+    canaries, the timing CPU's hardware counters)."""
     stream = paths["OUTPUT"]
     stream.unlink(missing_ok=True)
     stderr_path = scratch / "stderr.txt"
+    perf = Counters(cpu, scratch) if counters else None
     ticks0, t0 = cpu_ticks(cpu), time.monotonic()
     with open(stderr_path, "wb") as err:
         proc = subprocess.Popen(
@@ -254,7 +308,10 @@ def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scrat
     sampler.join()
     total = sum(ticks1) - sum(ticks0)
     cpu_s = usage.ru_utime + usage.ru_stime
-    return {"cpu_s": cpu_s, "user_s": usage.ru_utime, "sys_s": usage.ru_stime, "wall_s": wall,
+    hw = perf.result() if perf else {}
+    if hw.get("counters", {}).get("cycles"):
+        hw["effective_ghz"] = hw["counters"]["cycles"] / cpu_s / 1e9
+    return {**hw, "cpu_s": cpu_s, "user_s": usage.ru_utime, "sys_s": usage.ru_stime, "wall_s": wall,
             "steal": (ticks1[STEAL_FIELD] - ticks0[STEAL_FIELD]) / max(1, total),
             "major_faults": usage.ru_majflt, "working_threads": sampler.working(),
             "cpus_allowed": sorted(sampler.allowed),
@@ -277,7 +334,7 @@ def check_timing(rec: dict) -> None:
 
 
 def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
-               checked: bool = True) -> dict:
+               checked: bool = True, counters: bool = False) -> dict:
     """One job: input checks, the timed encode, its checks (unless a warm-up), then the
     strip (V19)."""
     clip = box["clips"] / f"{job['input']}.yuv"
@@ -292,7 +349,7 @@ def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
     stream = box["streams"] / name
     paths = {"BIN": box["bin"], "CFG": box["cfg"], "INPUT": clip, "OUTPUT": stream}
     rec = {"id": job["id"], "family": job["family"], "series": box["series"], "cpu": cpu,
-           **timed_encode(job, cpu, group, paths, box["scratch"])}
+           **timed_encode(job, cpu, group, paths, box["scratch"], counters)}
     if rec["status"] or not stream.exists() or not stream.stat().st_size:
         raise Refusal(f"V9: {job['id']} exit {rec['status']}: {rec['stderr_head'][-300:]}")
     if job.get("banner") and not re.search(job["banner"], rec["stderr_head"]):
@@ -336,10 +393,10 @@ def run_references(references: list[dict], seq: int, cpu: int, group: Path, box:
     for ref in references:
         reference = {**ref, "id": f"reference|{ref['id']}|{seq}"}
         try:
-            rec = encode_job(reference, cpu, group, box, out)
+            rec = encode_job(reference, cpu, group, box, out, counters=True)
         except TimingRefusal as why:  # re-run once, as a job is
             log.write(json.dumps({"id": reference["id"], "retry": str(why)}) + "\n")
-            rec = encode_job(reference, cpu, group, box, out)
+            rec = encode_job(reference, cpu, group, box, out, counters=True)
         (box["streams"] / Path(rec["stream"]).name).unlink()
         log.write(json.dumps({**rec, "reference": ref["family"], "seq": seq}) + "\n")
         log.flush()
@@ -352,10 +409,10 @@ def run_canaries(canaries: list[dict], where: str, cpu: int, group: Path, box: d
     for job in canaries * CANARY_REPEATS:
         canary = {**job, "id": f"canary-{where}|{job['id']}"}
         try:
-            rec = encode_job(canary, cpu, group, box, out)
+            rec = encode_job(canary, cpu, group, box, out, counters=True)
         except TimingRefusal as why:
             log.write(json.dumps({"id": canary["id"], "retry": str(why)}) + "\n")
-            rec = encode_job(canary, cpu, group, box, out)
+            rec = encode_job(canary, cpu, group, box, out, counters=True)
         log.write(json.dumps({**rec, "canary": where, "seq": seq}) + "\n")
         log.flush()
 

@@ -159,7 +159,13 @@ def prepare_command() -> str:
             f"sudo mount -t tmpfs -o size=90% tmpfs {TMPFS} && sudo chmod 777 {TMPFS} && "
             f"for c in bench/clips/*.yuv.zst; do [ -e \"$c\" ] || continue; "
             f"zstd -dq \"$c\" -o {TMPFS}/$(basename \"$c\" .zst); "
-            f"done && mkdir -p bench/inbox bench/out && lscpu > bench/lscpu.txt && echo ready")
+            f"done && mkdir -p bench/inbox bench/out && lscpu > bench/lscpu.txt && "
+            # perf for the references' hardware counters (BP-3.11); a box without it records
+            # the counters as unavailable
+            f"(sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "
+            f"linux-tools-$(uname -r) linux-tools-common >/dev/null 2>&1 || true) && "
+            f"(perf stat -e cycles true >/dev/null 2>&1 && echo perf ok || echo perf missing) "
+            f"&& echo ready")
 
 
 def serve_command(series: str, discard: bool, packed: int) -> str:

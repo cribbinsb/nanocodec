@@ -73,7 +73,7 @@ def test_a_queue_box_serves_units_and_stops_on_a_spot_notice(tmp_path, monkeypat
     import types
     coded = []
 
-    def fake_encode(job, cpu, group, box_, out, checked=True):
+    def fake_encode(job, cpu, group, box_, out, checked=True, counters=False):
         coded.append(job["id"])
         name = job["id"].replace("|", "_")
         (box_["streams"] / name).write_bytes(b"s")
@@ -103,3 +103,23 @@ def test_a_queue_box_serves_units_and_stops_on_a_spot_notice(tmp_path, monkeypat
     assert refs == [0, 3, 5]  # at the start, every 3 jobs, and before stopping
     assert any("interrupted" in r for r in records)
     assert (inbox / "unit-00001.taken").exists()  # taken: its jobs go back via the driver
+
+
+def test_perf_counters_parse_and_unsupported_events_are_listed():
+    """BP-3.11: a reference's hardware counters from `perf stat -x ,`, and the events the
+    instance does not expose."""
+    text = ("# started on Mon\n\n"
+            "3012345678,,cycles,1000000,100.00,,\n"
+            "5023456789,,instructions,1000000,100.00,1.67,insn per cycle\n"
+            "<not supported>,,stalled-cycles-backend,0,100.00,,\n"
+            "1234567,,cache-misses,1000000,100.00,,\n"
+            "<not counted>,,LLC-load-misses:u,0,0.00,,\n")
+    out = box.parse_perf(text)
+    assert out["counters"] == {"cycles": 3012345678, "instructions": 5023456789,
+                               "cache-misses": 1234567}
+    assert out["counters_unavailable"] == ["stalled-cycles-backend", "LLC-load-misses"]
+
+
+def test_a_box_without_perf_records_the_counters_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(box.shutil, "which", lambda name: None)
+    assert box.Counters(1, tmp_path).result() == {"counters_unavailable": "perf not installed"}
