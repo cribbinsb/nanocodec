@@ -317,13 +317,20 @@ pub(crate) unsafe fn avx512_granite(
     stride: usize,
     out: &mut [i16],
 ) {
-    let w = tx.width();
-    let h = tx.height();
-    let prefer_avx2 = match kind {
-        Av1TxType::Idtx => matches!((w, h), (8, 32) | (4, 16) | (4, 8) | (16, 4) | (32, 8)),
-        Av1TxType::AdstAdst | Av1TxType::FlipadstAdst => matches!((w, h), (8, 4) | (4, 8)),
-        _ => false,
+    // One bit per pair of log2 dimensions (2..=6), so dispatch needs
+    // only a mask test after selecting the transform type.
+    const fn shape_bit(width_log2: u8, height_log2: u8) -> u32 {
+        1 << ((width_log2 - 2) * 5 + (height_log2 - 2))
+    }
+    const IDTX_AVX2: u32 =
+        shape_bit(3, 5) | shape_bit(2, 4) | shape_bit(2, 3) | shape_bit(4, 2) | shape_bit(5, 3);
+    const ADST_AVX2: u32 = shape_bit(3, 2) | shape_bit(2, 3);
+    let shapes = match kind {
+        Av1TxType::Idtx => IDTX_AVX2,
+        Av1TxType::AdstAdst | Av1TxType::FlipadstAdst => ADST_AVX2,
+        _ => 0,
     };
+    let prefer_avx2 = shapes & shape_bit(tx.width_log2, tx.height_log2) != 0;
     // SAFETY: both entries take the same checked buffers. This function
     // enables all the required ISA features.
     unsafe {
