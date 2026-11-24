@@ -220,6 +220,6 @@ fixed_qp.rate.fixed_qp_moving_key = 6
 # [-0.44, -0.20] n=98; final check dCPU -0.08 / -0.56 % (1/150 / 1/300), J -0.04 %
 # [-0.17, +0.03] n=55; no guard (worst clip pool_otw_lots_064 +2.2 %, periodic pulse +0.28 dB).
 rate.first_key_model = 2
-# Pinned before the Default's leaf penalty 2 (rate.cadence_leaf_penalty, 2026-11-24):
-# screened on medium only.
+# Leaf penalty 1 in both modes: the fixed-QP profile codes leaf 2 (screened on medium's
+# fixed QP only, 2026-11-24).
 rate.cadence_leaf_penalty = 1

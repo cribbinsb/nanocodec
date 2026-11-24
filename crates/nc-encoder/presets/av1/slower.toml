@@ -62,6 +62,11 @@ rate.key_level_finer = 3
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-0.78 / -0.37 %).
 rate.key_cap_buffer_first = 0.8
-# Pinned before the Default's leaf penalty 2 (rate.cadence_leaf_penalty, 2026-11-24):
-# screened on medium only.
+# Cadence depth above 1 (structure.depth_max 1.35, noise cap 0.75): kept on this rung when
+# medium dropped it (2026-11-24): re-validated under the benchmark's conditions, quick J
+# (L1 / 1/150 / 1/300) slow -0.50 / -0.73 / 0.00%, slower -0.40 / -0.77 / -0.80%.
+structure.depth_max = 1.35
+structure.depth_deep_max_noise = 0.75
+# Leaf penalty 1 in both modes: the fixed-QP profile codes leaf 2 (screened on medium's
+# fixed QP only, 2026-11-24).
 rate.cadence_leaf_penalty = 1

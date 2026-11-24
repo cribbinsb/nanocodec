@@ -1297,6 +1297,9 @@ impl CodecBackend for Av1Backend {
         ("rate.cadence_period", 8.0),
         ("rate.cadence_base_boost", 4.0),
         ("rate.cadence_startup_period", 0.0),
+        // Leaf penalty 2 at fixed QP (600 f J -0.33% [-0.54, -0.12]); the rate-controlled
+        // Default went back to 1 (2026-11-24, benchmark conditions: quick screen vs head, L1 +0.77% [+0.22, +1.22] static +6.1% (deep) and +0.61% [+0.20, +0.86] static +3.0% (leaf 2); coordinator's decision).
+        ("rate.cadence_leaf_penalty", 2.0),
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
@@ -1399,34 +1402,6 @@ impl CodecBackend for Av1Backend {
         // veryfast and the layered files pin period 4 (veryfast's quick was
         // +0.19% at 1/300).
         ("rate.cadence_period", 8.0),
-        // Cadence depth above 1 on fully inherited scenes (`structure.depth_max`,
-        // `inheritance.rs`): still, low-noise content at key periods of 150
-        // frames or more, after two closed mini-GOPs. nceval.train on top of
-        // period 8 (base 3928c5f16, draw 2026-11-24, k 0.1412): final check
-        // (600/900 f) J -1.07% [-1.32, -0.92] BETTER; L3 +0.09% [-0.32, +0.27]
-        // AMBIGUOUS, landed as a judgement call (coordinator): it acts only on
-        // long key periods, which L3's single-key 150-frame windows hardly
-        // reach. Cycles on its own encodes: L3 -0.67%, 1/150 -4.07%, 1/300
-        // -2.17%. Slower (nceval.train against fbac69dc2, k 0.0787): L3 J
-        // -0.37% [-0.52, -0.24], final check -1.05% [-1.28, -0.90], both
-        // BETTER; cycles 1/150 -2.92%, 1/300 -2.02%. Slow takes it on its quick
-        // (L1 -0.35%, 1/150 -0.01%, 1/300 -0.64%) and slower's train: the same
-        // mechanism on the neighbouring rung (coordinator). The layered medium
-        // files pin it off; the fast rungs have no inherited depth.
-        ("structure.depth_max", 1.35),
-        ("structure.depth_deep_max_noise", 0.75),
-        // Leaf frames (odd positions of the period-8 cadence) 2 QP units coarser
-        // (engine 1): bits move to the base and middle frames the leaves predict
-        // from. nceval.train on top of period 8 + deep depth (base fbac69dc2, draw
-        // 2026-11-24, k 0.1412): final check (600/900 f) J -0.62% [-0.72, -0.43]
-        // BETTER, L3 -0.16% [-0.40, +0.15] AMBIGUOUS, not worse: landed on the
-        // coordinator's rule for this pair (final check clearly better, L3 not
-        // worse); without deep depth L3 -0.16%, final check -0.85%. Cycles on its
-        // own encodes 1/150 +0.17%, 1/300 -2.63%. Fixed QP takes it too:
-        // nceval.fixedqp ab, draw fixedqp-2026-11-24, n=24, 600 f J -0.33%
-        // [-0.54, -0.12] (PSNR-YUV -0.65, VMAF +0.27, MS-SSIM -0.75%), 150 f
-        // -0.25% [-0.49, -0.01]. Every other AV1 preset pins 1: not screened.
-        ("rate.cadence_leaf_penalty", 2.0),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         // The zero-trial split selector at half its fitted shift (engine
