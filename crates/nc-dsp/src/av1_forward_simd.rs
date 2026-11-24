@@ -306,6 +306,35 @@ pub(crate) unsafe fn avx512(
     }
 }
 
+/// Granite Rapids keeps the AVX2 code generation for measured narrow
+/// shapes while leaving mixed and full-width transforms on the ICL path.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2")]
+pub(crate) unsafe fn avx512_granite(
+    tx: Av1TxSize,
+    kind: Av1TxType,
+    residual: &[i16],
+    stride: usize,
+    out: &mut [i16],
+) {
+    let w = tx.width();
+    let h = tx.height();
+    let prefer_avx2 = match kind {
+        Av1TxType::Idtx => matches!((w, h), (8, 32) | (4, 16) | (4, 8) | (16, 4) | (32, 8)),
+        Av1TxType::AdstAdst | Av1TxType::FlipadstAdst => matches!((w, h), (8, 4) | (4, 8)),
+        _ => false,
+    };
+    // SAFETY: both entries take the same checked buffers. This function
+    // enables all the required ISA features.
+    unsafe {
+        if prefer_avx2 {
+            avx2(tx, kind, residual, stride, out);
+        } else {
+            avx512(tx, kind, residual, stride, out);
+        }
+    }
+}
+
 /// NEON 2-D AV1 forward transform (4 lanes across every AV1 size and type).
 ///
 /// # Safety

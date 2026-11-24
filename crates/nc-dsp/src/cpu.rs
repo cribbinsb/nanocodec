@@ -95,6 +95,28 @@ impl fmt::Display for Isa {
     }
 }
 
+/// Granite Rapids server silicon measured on c8i (family 6, model AD).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn granite_rapids() -> bool {
+    use std::arch::x86_64::__cpuid;
+
+    let vendor = __cpuid(0);
+    if vendor.eax < 1
+        || [vendor.ebx, vendor.edx, vendor.ecx]
+            != [
+                u32::from_le_bytes(*b"Genu"),
+                u32::from_le_bytes(*b"ineI"),
+                u32::from_le_bytes(*b"ntel"),
+            ]
+    {
+        return false;
+    }
+    let signature = __cpuid(1).eax;
+    let family = (signature >> 8) & 0xf;
+    let model = ((signature >> 12) & 0xf0) | ((signature >> 4) & 0xf);
+    family == 6 && model == 0xad
+}
+
 #[cfg(target_arch = "x86_64")]
 fn avx2_supported() -> bool {
     std::arch::is_x86_feature_detected!("avx2")

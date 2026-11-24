@@ -357,7 +357,8 @@ impl Dsp {
         let mut dsp = Self::with_isa(Isa::Avx2)?;
         dsp.isa = Isa::Avx512;
         dsp.copies = crate::BlockCopy::with_isa(Isa::Avx512)?;
-        deblock::avx512::install(&mut dsp.deblock);
+        let granite = crate::cpu::granite_rapids();
+        deblock::avx512::install(&mut dsp.deblock, granite);
         dsp.vp9_filter = crate::vp9_loop_filter::kernel(Isa::Avx512);
         dsp.vp9_line = crate::vp9_loop_filter::line_kernel(Isa::Avx512);
         cdef::avx512::install(&mut dsp.cdef);
@@ -368,8 +369,12 @@ impl Dsp {
         diff::avx512::install(&mut dsp.diff);
         txfm::avx512::install(&mut dsp.txfm);
         codec_txfm::avx512::install(&mut dsp.codec_txfm);
-        crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
-        dsp.av1_forward = crate::av1_forward::kernel(Isa::Avx512);
+        if granite {
+            dsp.av1_forward = crate::av1_forward_simd::avx512_granite;
+        } else {
+            crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
+            dsp.av1_forward = crate::av1_forward::kernel(Isa::Avx512);
+        }
         dsp.cfl_sse = crate::cfl_sse::kernels(Isa::Avx512);
         av2_txfm::avx512::install(&mut dsp.av2_txfm);
         dsp.end_of_block = crate::end_of_block::kernel(Isa::Avx512);
