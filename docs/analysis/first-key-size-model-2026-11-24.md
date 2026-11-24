@@ -74,3 +74,30 @@ Measured on 28 stratified pool clips × 4 ladder rungs (104 points per `(codec, 
 - **Unit & integration tests:** `first_key_model` (1/1), `rate_control` (42/42), `crates/nc-cli/tests/static_recovery.rs` (**13/13 passed**).
 - **Long single-key run (600f, `--intra-period 600`, AV1 `fast` 500 kbps):** 0 first-key re-codes, 0 overflows, 600f rate error `-1.0%` to `-2.6%`, `max_buf = 0.215–0.674`, frame-0 prediction error cut from up to `2.51×` to `2–13%`.
 - **Per-codec carry-over:** Applies cleanly to **all 6 codecs** (`AV1`, `AV2`, `H.264`, `HEVC`, `VP9`, `VVC`) via `RateModel::first_key`; largest re-code reductions on **AV1** (`94 → 13` fast, `69 → 20` medium), **VP9** (`76 → 16` medium — where in-frame steering cannot act), **H.264** (`73 → 10` fast, `62 → 10` medium), **VVC** (`54 → 11` fast, `51 → 8` medium), **AV2** (`37 → 10` fast, `52 → 13` medium), and **HEVC** (`14 → 2` medium).
+
+## 6. Brief 16 Addendum: Fixing the Long-Window Probe Loss (`rate.first_key_trigger = 1.10`, `room_aim = 0.92`)
+
+**Commit:** `7a6ec8e8c` (rebased onto `variance-integration` `d51e02c3f`, unmerged, default off; `387/387 streams identical` on `preset_identity.py`).
+
+### Diagnosis
+100% of `mode=2`'s Brief 15 probe loss (`1/150: +1.25%`, `1/300: +0.67%`) came from 3 clips (`bodycam`, `lowlight`, `pan` were all `0.00%`):
+1. **False positives on non-overflowing keys:** `mode=2` used `first_key_room_aim = 0.85` as both trigger and target, clamping **29/594 (4.9%)** non-overflowing AV1 `fast` keys and **22/615 (3.6%)** H.264 `fast` keys. On `pool_static_chirla` (156 kbps, `strict_room = 179.4k`), baseline never overflowed (`162.7k`, `codings=1`), yet `mode=2` raised QP `82 → 102` (`-1.68 dB` on frame 0, `-1.07 dB` on frames 1–29, `+4.30%` BD-rate loss).
+2. **Aiming too far under `strict_room`:** On genuine 3-coding overflows (`pool_drone_rounda`, `pool_chad_4_109`), `room_aim = 0.85` landed 10–13% below `overflow_recode`'s `0.90 * strict_room` target.
+
+### Fix
+Added `rate.first_key_trigger = 1.10` (in `mode=2`, clamp only when predicted first-key bits exceed `1.10 * strict_room`) and raised `rate.first_key_room_aim` from `0.85` to `0.92`.
+- **184-family census:** False positives dropped **10×** on AV1 `fast` (`29 → 3/594`, **0.5%**) and **7×** on H.264 `fast` (`22 → 3/615`, **0.5%**), while eliminating **-61.7%** of extra first-key codings on AV1 `fast` (`180 → 69`) and **-59.8%** on H.264 `fast` (`117 → 47`).
+- **`pool_static_chirla` (156k):** false positive eliminated (`0.00 dB` loss). `pool_chad_4_109` & `pool_drone_rounda`: `codings 3 → 1`, `0.00` to `+0.01 dB` over 300f (`+0.33/+0.49 dB` on frame 0).
+
+### Dev-Procedure Results (`nceval.quick` + `aws_cpu_ab` on `c8i.2xlarge` / `c8g.2xlarge` `eu-north-1` spot, draw `2026-11-24`)
+| Rung (`k`) | Window | Quality `J` | `c8i.2xlarge` cycles | `c8g.2xlarge` cycles | Mean dCPU | **Net `J` (`qual + k·dCPU`)** | Pulse |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **AV1 `fast`** (`0.2372`) | **L1** (24 clips, 150f) | **-0.02%** `[-0.07, +0.09]` | **-0.77%** | **-1.03%** | **-0.90%** | **-0.23% (WIN)** | — |
+| | **Probe `1/150`** (600f) | **-0.04%** `[-0.06, +0.00]` | **-0.40%** | **-0.53%** | **-0.47%** | **-0.15% (WIN)** | `-0.01 dB` |
+| | **Probe `1/300`** (900f) | `+0.55% [+0.00, +0.91]` | **-0.16%** | **-0.07%** | **-0.12%** | `+0.52%` | `+0.03 dB` |
+| **H.264 `fast`** (`0.2253`) | **L1** (24 clips, 150f) | `+0.21% [-0.44, +0.50]` | `+0.77%` | `+0.87%` | `+0.82%` | `+0.39%` | — |
+| | **Probe `1/150`** (600f) | **`+0.00%`** `[-0.00, +0.00]` | **-0.90%** | **-0.81%** | **-0.86%** | **-0.19% (WIN)** | `+0.00 dB` |
+| | **Probe `1/300`** (900f) | **`-0.00%`** `[-0.00, +0.00]` | `+0.13%` | **-0.13%** | `0.00%` | **`0.00%` (NEUTRAL)** | `+0.00 dB` |
+
+Both rungs returned **`CONTINUE`** on `nceval.quick`. On AV1 `fast`, L1 (`-0.23%`) and `1/150` (`-0.15%`) are clear wins; `1/300` (`+0.52%`) is held back solely by one marginal-overflow clip (`pool_static_chirla` 93k). On H.264 `fast`, `1/150` (`-0.19%`) wins and `1/300` (`0.00%`) is neutral, while L1 has one `drone` clip (`+4.02%`) pushing L1 net to `+0.39%`.
+
