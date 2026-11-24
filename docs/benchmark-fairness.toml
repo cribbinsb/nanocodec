@@ -15,7 +15,7 @@
 # Measured effects cite docs/analysis/benchmark-procedure-response-2026-11-23.md ("response")
 # and docs/analysis/benchmark-method-2026-11-23.md ("study").
 
-version = "BP-3"
+version = "BP-3.10"
 
 # The one initial fullness (coordinator, 2026-11-23): 1.0 s for every encoder until our rate
 # control has an initial-fullness setting (engine task T2), then 600 ms for all. Ours cannot be

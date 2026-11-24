@@ -1,5 +1,7 @@
 # Response to the second hostile review (2026-11-23): BP-3
 
+> **Superseded by BP-3.10** ([benchmark-procedure.md](../benchmark-procedure.md), 2026-11-24). This dated response is kept as the record of its review; where it differs from the current procedure, the procedure governs.
+
 This answers every item of
 [benchmark-procedure-review2-2026-11-23.md](benchmark-procedure-review2-2026-11-23.md) ("review
 2"). The procedure is now BP-3 ([docs/benchmark-procedure.md](../benchmark-procedure.md)) with

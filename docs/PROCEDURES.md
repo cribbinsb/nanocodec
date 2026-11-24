@@ -501,6 +501,11 @@ python3 tools/release/release.py 0.3.0 --real                          # tag, la
 python3 tools/release/release.py 0.3.0 --real --yes-publish --from crates   # uploads: the owner's word only
 ```
 
+**Legacy chart timing (pre-BP-3):** the release chains and chart refreshes in this section and
+in "Results charts" time on c8a.large, c6a.large and c8g.large with the old tools. Results under
+the current procedure come from `tools/bench` on c8i.2xlarge and c8g.2xlarge spot
+([benchmark-procedure.md](benchmark-procedure.md) section 2); the old tools are not BP-3.
+
 Owner decisions (2026-11-17): at a release, the CBR chart timing may upload
 the three private chart-timing clips to the rented timing machines (c8a, c6a,
 c8g), as chart refreshes already do; PGO trains on four local cuts (never
@@ -1253,6 +1258,8 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
     over sessions (only their streams go up), `--region` uses another region's spot quota
     (512 vCPU each: two c7a.metal; eu-west-1 often has no metal capacity, eu-west-2's quota
     is 5).
+  - *(Legacy, pre-BP-3: the speed series below are the old charts' machines; BP-3.10 times on
+    c8i.2xlarge, benchmark-procedure.md section 2.)*
   - `tools/dev/fixedqp_timing.py` times the site's Fixed QP charts on their own encodes: the lens's command lines
     (`plan`) or a held-out `nceval.fixedqp gap --clipset` run's (`plan-pool`). It runs them on c8a.large
     instances side by side (`run`, one encode at a time on core 1, sequences packed per instance) or on the
@@ -1511,7 +1518,7 @@ tests.
   points stay valid across them. Build and numbers:
   `docs/handoff/eval-throughput.md` "GPU VMAF".
 - **Benchmark procedure (BP-3.10, 2026-11-24):** [benchmark-procedure.md](benchmark-procedure.md) is the one normative procedure for published results: c8i.2xlarge spot timing, one run per encode, cloud libvmaf scoring, the 300-1200 kbps ladder, the common-set headline. **The "Results charts" rules below describe the legacy (pre-BP-3) charts only**; where they differ, BP-3.10 governs any new or republished result.
-- **Results charts (legacy, pre-BP-3; superseded by BP-3.10 for new results): what a published BD number was (results audit 2026-11-23, findings 2,
+- **Results charts (the OLD method, pre-BP-3; the current one is [benchmark-procedure.md](benchmark-procedure.md)): what a published BD number was (results audit 2026-11-23, findings 2,
   7, 9, 11; `eval/nceval/chart.py`, `bdrate.py`, `jreal.regime_terms`, `buffer_use.py`):**
   - **Rungs.** Every encoder codes the real-use ladder 150 / 300 / 600 / 1200 kbps and the
     upper rungs 2400 / 4000 kbps (720p30 kbps, scaled per clip by (pixel rate / 720p30)^0.75,
@@ -1824,11 +1831,12 @@ largest per-class losses.
 | `nceval sanity` | absolute bugs relative screens hide (codec ordering, outliers vs SVT/openh264 > +15 %, tool activity vs the reference, PSNR decay over P chains, harness self-checks) | before milestone reports; after a change that could silently disable a tool | small, well-understood changes |
 | `syntax_stress.py` | bugs on rare syntax paths that our encoder and decoder agree on | changes to syntax, prediction, transforms, loop filters or the decoder | rate control, analysis-only or eval changes |
 | `adv12` board | robustness on held-out pristine content | milestone reports | individual changes (never tune on it) |
-| `heldout_2026-11-23` (sealed) | everything, on source collections nothing else has used | release and published-chart measurement only | anything else: tuning, screens, sweeps, studies, ranking ideas |
+| `heldout_2026-11-23` and `heldout_2026-11-23b` (sealed) | everything, on source collections nothing else has used | release and published-chart measurement only | anything else: tuning, screens, sweeps, studies, ranking ideas |
 
 ### Sealed held-out sets
 
-A release-only set (`nceval.sealing.RELEASE_ONLY_SETS`; today `heldout_2026-11-23`,
+A release-only set (`nceval.sealing.RELEASE_ONLY_SETS`; today `heldout_2026-11-23` and its
+re-sealed successor `heldout_2026-11-23b`, the BP-3 "ours" set;
 card `docs/analysis/heldout-2026-11-23.md`) is fresh by source collection, not just
 by file, and stays fresh only if nobody looks at it between releases (results audit
 2026-11-23, finding 8: the earlier held-out set was re-measured at seven or more

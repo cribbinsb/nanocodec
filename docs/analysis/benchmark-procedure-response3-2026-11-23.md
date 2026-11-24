@@ -1,5 +1,7 @@
 # Response to the third hostile review (2026-11-23): BP-3.1
 
+> **Superseded by BP-3.10** ([benchmark-procedure.md](../benchmark-procedure.md), 2026-11-24). This dated response is kept as the record of its review; where it differs from the current procedure, the procedure governs.
+
 This answers [benchmark-procedure-review3-2026-11-23.md](benchmark-procedure-review3-2026-11-23.md)
 ("review 3") with the coordinator's decisions, made under the owner's delegation. The procedure
 is now BP-3.1 ([docs/benchmark-procedure.md](../benchmark-procedure.md)), with its fairness record

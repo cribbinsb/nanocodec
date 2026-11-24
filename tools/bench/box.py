@@ -179,12 +179,35 @@ def thread_times(pid: int) -> dict[int, float]:
     return times
 
 
-class ThreadSampler(threading.Thread):
-    """Samples every thread's CPU time while the encoder runs (V8)."""
+def cpu_mhz(cpu: int) -> float | None:
+    """The CPU's current clock (cpufreq, else /proc/cpuinfo); None where neither reports it."""
+    freq = Path(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_cur_freq")
+    if freq.exists():
+        return int(freq.read_text()) / 1000
+    for block in Path("/proc/cpuinfo").read_text().split("\n\n"):
+        lines = dict(line.split(":", 1) for line in block.splitlines() if ":" in line)
+        if lines.get("processor\t", "").strip() == str(cpu) and "cpu MHz\t\t" in lines:
+            return float(lines["cpu MHz\t\t"])
+    return None
 
-    def __init__(self, pid: int) -> None:
+
+def cpu_model() -> str:
+    """The CPU model (V6): x86 'model name', or lscpu's 'Model name' on Arm."""
+    for line in Path("/proc/cpuinfo").read_text().splitlines():
+        if line.startswith("model name"):
+            return line.split(":", 1)[1].strip()
+    out = subprocess.run(["lscpu"], capture_output=True, text=True).stdout
+    return next((l.split(":", 1)[1].strip() for l in out.splitlines()
+                 if l.startswith("Model name")), "unknown")
+
+
+class ThreadSampler(threading.Thread):
+    """Samples every thread's CPU time (V8) and the timing CPU's clock (V7) while the encoder
+    runs."""
+
+    def __init__(self, pid: int, cpu: int) -> None:
         super().__init__(daemon=True)
-        self.pid, self.first, self.last = pid, {}, {}
+        self.pid, self.cpu, self.first, self.last, self.mhz = pid, cpu, {}, {}, []
         self.allowed: set[str] = set()
         self.done = threading.Event()
 
@@ -196,6 +219,9 @@ class ThreadSampler(threading.Thread):
                         self.allowed.add(line.split(":", 1)[1].strip())
             except (FileNotFoundError, ProcessLookupError):
                 pass
+            mhz = cpu_mhz(self.cpu)
+            if mhz:
+                self.mhz.append(mhz)
             now = thread_times(self.pid)
             for tid, t in now.items():
                 self.first.setdefault(tid, t)
@@ -216,7 +242,7 @@ def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scrat
         proc = subprocess.Popen(
             concrete(job, paths), cwd=scratch, stdout=subprocess.DEVNULL, stderr=err,
             preexec_fn=lambda: (group / "cgroup.procs").write_text(str(os.getpid())))
-        sampler = ThreadSampler(proc.pid)
+        sampler = ThreadSampler(proc.pid, cpu)
         sampler.start()
         _, status, usage = os.wait4(proc.pid, 0)
         sampler.done.set()
@@ -228,6 +254,8 @@ def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scrat
             "steal": (ticks1[STEAL_FIELD] - ticks0[STEAL_FIELD]) / max(1, total),
             "major_faults": usage.ru_majflt, "working_threads": sampler.working(),
             "cpus_allowed": sorted(sampler.allowed),
+            "mhz_median": sorted(sampler.mhz)[len(sampler.mhz) // 2] if sampler.mhz else None,
+            "mhz_min": min(sampler.mhz) if sampler.mhz else None,
             "status": status,
             "stderr_head": stderr_path.read_bytes()[:STDERR_KEPT].decode(errors="replace")}
 
@@ -378,7 +406,7 @@ def main() -> int:
     ap.add_argument("--jobs", type=Path, required=True)
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--cpu", type=int, required=True, help="the one CPU the encodes run on")
-    ap.add_argument("--series", required=True, help="the machine series (V23), e.g. c8a")
+    ap.add_argument("--series", required=True, help="the machine series (V23), e.g. c8i")
     ap.add_argument("--clips", type=Path, required=True, help="the clips' tmpfs directory")
     ap.add_argument("--canaries", type=Path, help="the canary jobs (V6)")
     ap.add_argument("--references", type=Path, help="the two timing references (BP-3.6)")
@@ -403,7 +431,8 @@ def main() -> int:
     harness = pin_harness(a.cpu)
     group = cgroup(a.cpu)
     with open(a.out / "encodes.jsonl", "a") as log:
-        log.write(json.dumps({"box": {"timing_cpu": a.cpu, "harness_cpu": harness}}) + "\n")
+        log.write(json.dumps({"box": {"timing_cpu": a.cpu, "harness_cpu": harness,
+                                      "cpu_model": cpu_model(), "series": a.series}}) + "\n")
         try:
             warm_up(jobs + canaries + references, a.cpu, group, box, a.out, log)
             run_canaries(canaries, "start", a.cpu, group, box, a.out, log)

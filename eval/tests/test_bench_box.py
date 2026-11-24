@@ -35,7 +35,7 @@ def test_the_sampler_sees_a_second_working_thread():
     code = ("import threading\ndef spin():\n    x = 0\n    for i in range(3_000_000): x += i\n"
             "t = threading.Thread(target=spin); t.start(); spin(); t.join()")
     proc = subprocess.Popen([sys.executable, "-c", code])
-    sampler = box.ThreadSampler(proc.pid)
+    sampler = box.ThreadSampler(proc.pid, 0)
     sampler.start()
     proc.wait()
     sampler.done.set()

@@ -117,6 +117,7 @@ def load_series(run: Path, jobs: dict[str, dict],
             canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
             normalise(canaries, factors)
             check_canaries(series, list(canaries.values()))
+            check_machine(series, records)
         except ReportRefusal as why:
             if not SPEED_UNCHECKED:
                 raise
@@ -172,6 +173,29 @@ def normalise(points: dict[str, dict], factors: dict) -> None:
         seqs, f = factors.get(p.get("box", ""), ([], []))
         p["cpu_s_normalised"] = p["cpu_s"] / float(np.interp(p.get("seq", 0), seqs, f)) \
             if seqs else p["cpu_s"]
+
+
+#: V7: a point whose timing CPU ran below this share of its box's median clock is refused.
+MIN_CLOCK_SHARE = 0.95
+
+
+def check_machine(series: str, records: list[dict]) -> None:
+    """V6: every box of a series has one CPU model. V7: no point's median clock below
+    MIN_CLOCK_SHARE of its box's median (where the CPU reports a clock)."""
+    models = {r["box_info"]["cpu_model"] for r in records
+              if isinstance(r.get("box_info"), dict) and "cpu_model" in r["box_info"]}
+    if len(models) > 1:
+        raise ReportRefusal(f"V6: {series} ran on more than one CPU model: {sorted(models)}")
+    by_box: dict[str, list[dict]] = defaultdict(list)
+    for r in records:
+        if r.get("mhz_median"):
+            by_box[r.get("box", "")].append(r)
+    for box, recs in by_box.items():
+        median = float(np.median([r["mhz_median"] for r in recs]))
+        slow = [r["id"] for r in recs if r["mhz_median"] < MIN_CLOCK_SHARE * median]
+        if slow:
+            raise ReportRefusal(f"V7: {series} {box}: {len(slow)} encodes ran below "
+                                f"{MIN_CLOCK_SHARE:.0%} of the box's {median:.0f} MHz, e.g. {slow[0]}")
 
 
 def check_canaries(series: str, records: list[dict]) -> None:
@@ -445,6 +469,7 @@ def timing(runs: list[Path]) -> dict[str, dict[str, dict]]:
             normalise(canaries, factors)
             try:
                 check_canaries(series_dir.name, list(canaries.values()))
+                check_machine(series_dir.name, records)
             except ReportRefusal as why:
                 if not SPEED_UNCHECKED:
                     raise
@@ -471,7 +496,7 @@ def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -
                  retimed=True)
 
 
-def report(*runs: Path, timing_runs: tuple[Path, ...] = ()) -> dict:
+def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str | None = None) -> dict:
     """The report over one or more runs of the same dataset and mode (a later run may add
     points, such as the anchor's extra points, BP-3.4); each run is checked on its own."""
     manifests = [json.loads((run / "manifest.json").read_text()) for run in runs]
@@ -486,21 +511,29 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = ()) -> dict:
         for series, points in load_series(run, jobs, not timing_runs).items():
             merged[series].update(points)
     timed = timing(list(timing_runs)) if timing_runs else {}
+    if timing_runs:
+        # BP-3.10: the scored streams may come from one other machine series (c8a), timed on
+        # the timing series only because V11 proves the re-timing reproduced every one of them
+        # byte for byte. A series never takes another series' times: the timing runs must hold
+        # exactly the named timing series, and the quality runs exactly one series.
+        if set(timed) != {timing_series}:
+            raise ReportRefusal(f"the timing runs hold series {sorted(timed)}, not "
+                                f"{timing_series!r}")
+        if len(merged) != 1:
+            raise ReportRefusal(f"a re-timing applies to one quality series, not {sorted(merged)}")
+        (quality_series, points), = merged.items()
+        apply_timing(points, timed[timing_series], timing_series)
+        merged = {timing_series: points}
+    else:
+        quality_series = None
     for series, points in merged.items():
-        if timing_runs:
-            # BP-3.10: a re-timing may run on another machine series (c8i) than the one that
-            # coded the scored streams; with one timing series, it times every series
-            timing_series = series if series in timed else next(iter(timed)) \
-                if len(timed) == 1 else None
-            if timing_series is None:
-                raise ReportRefusal(f"no re-timing series for {series}")
-            apply_timing(points, timed[timing_series], series)
         missing = sorted(planned - set(points))
         if missing:
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
     out = {"manifests": manifests, "series": {}, "speed_provisional": bool(V6_FAILURES),
            "envelope": ENVELOPE, "envelope_dropped": DROPPED,
-           "v6_failures": V6_FAILURES}
+           "v6_failures": V6_FAILURES, "quality_series": quality_series,
+           "timing_series": timing_series}
     for series, points in merged.items():
         fam, zero = curves(points)
         view, logs, missing = clip_table(fam, zero)
@@ -550,7 +583,8 @@ def main() -> int:
     ap.add_argument("runs", type=Path, nargs="+")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--timing", type=Path, nargs="*", default=[],
-                    help="re-timing runs whose times replace the runs' own (BP-3.7)")
+                    help="re-timing runs whose times replace the runs' own (V11 identity)")
+    ap.add_argument("--timing-series", help="the machine series of the --timing runs (e.g. c8i)")
     ap.add_argument("--no-envelope", action="store_true",
                     help="the BP-3.7 view, without the BP-3.9 monotone envelope")
     ap.add_argument("--speed-unchecked", action="store_true",
@@ -560,7 +594,9 @@ def main() -> int:
     SPEED_UNCHECKED = a.speed_unchecked
     ENVELOPE = not a.no_envelope
     try:
-        result = report(*a.runs, timing_runs=tuple(a.timing))
+        if a.timing and not a.timing_series:
+            raise ReportRefusal("--timing needs --timing-series (the timing machine)")
+        result = report(*a.runs, timing_runs=tuple(a.timing), timing_series=a.timing_series)
     except ReportRefusal as why:
         print(f"refused: {why}", file=sys.stderr)
         return 1

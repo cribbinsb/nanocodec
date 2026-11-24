@@ -21,16 +21,21 @@ outside the project. A result made any other way is not published.
 - The scripts are built, tested and in use: `tools/bench/plan.py`, `box.py`, `score.py`,
   `report.py`, `fleet.py` (section 13).
 - The first runs are: "ours" CBR and Fixed QP; AOM-CTC CBR and Fixed QP; VC-1K CBR.
-- Nothing is published until the owner decides (publish freeze, 2026-11-23). Every run so far
-  is in the **interim phase** (initial buffer fullness 1.0 s, section 8), which is never
-  published.
+- **Nothing is published**: the publish freeze (2026-11-23) holds until the owner decides.
+  The runs are release-measure runs. All are in the **interim phase** (initial buffer fullness
+  1.0 s, section 8), which is never published.
 
 ## 1. Principles
 
 1. **One run per encode.** Each encode runs once, on a box that gives a valid time. That run
-   yields the stream (scored afterwards) and the time. Speed and quality come from the same
-   encodes. A *re-timing* (section 6) re-runs encodes only to replace their times, and must
-   reproduce every scored stream byte for byte.
+   yields the stream (scored afterwards) and the time, so speed and quality come from the same
+   encodes.
+   - **The one exception is an encode-only re-timing** (section 6). It is valid **only because
+     V11 proves it reproduced every scored stream byte for byte**: the timed encode then is the
+     scored encode.
+   - The same identity is what allows streams coded on one machine series (c8a) to be timed on
+     another (c8i) within one procedure version.
+   - Without V11 identity the report refuses.
 2. **Refuse, never warn.** Every check in section 10 stops the run, or rejects the box or
    point, with a message naming the failure. A refused point is re-run, never waived.
 3. **One source per fact.**
@@ -54,7 +59,8 @@ outside the project. A result made any other way is not published.
 | Untimed quality encodes (VVenC's non-timed points, section 15) | c7a.24xlarge, eu-north-1 spot, `--packed` | many encodes at once, never timed | in use |
 | Scoring (decode and metrics) | c7a.24xlarge, eu-north-1 spot | packed; untimed | in use |
 | Superseded timing | c8a.large, then c8a.2xlarge (eu-west-1 etc., on demand) | — | their speeds are replaced by the c8i re-timing; their streams stay valid (V11) |
-| Not run | Zen 3 (c6a), Jetson Orin Nano | — | dropped from this round's plan (owner, 2026-11-24): c6a is on demand and not offered in eu-north-1; the Jetson is optional |
+| Not run this round | Zen 3 (c6a), Jetson Orin Nano | — | owner, 2026-11-24: c6a is on demand, not offered in eu-north-1, and much dearer; an optional future series on c6a.4xlarge (the size that owns a whole Zen 3 CCX). The Jetson is optional and free of AWS cost |
+| Later option | the full c8g dataset series | — | documented, not run this round |
 
 **Why c8i.2xlarge** (measured, same 35-minute loop of x264 medium and our AV1 medium, two
 boxes each; records in `~/nanocodec-data/bench-method-records/runs-stock2-*` and `runs-drift*`):
@@ -168,7 +174,7 @@ also code one point past each end:
   - Clips on tmpfs, wholly resident (V5).
   - The encoder confined to vCPU 1 by a cpuset cgroup (V8).
   - The harness pinned to a CPU on another physical core, never the timing CPU's SMT sibling
-    (`box.pin_harness`).
+    (`box.pin_harness`). On c8i (SMT) the timing CPU's sibling stays idle.
   - Each tool's first encode is an untimed warm-up.
   - A heartbeat line every minute (outside every timing) keeps the driver's stall watch quiet.
 - **Per encode:** CPU time (user + sys, `wait4`) and wall time. V7 refuses steal ≥ 0.5 %,
@@ -306,8 +312,8 @@ also code one point past each end:
 | V3 | Datasets disjoint from every PGO training set, tuning set and each other (`nceval.content_id`) | plan, tests |
 | V4 | The clip's decoded frames hash and frame count match the manifest; the staged input holds exactly the job's frames | box, scorer |
 | V5 | Input on tmpfs and wholly resident before the encode | box |
-| V6 | Timing references agree within 2 % (3-point moving median); normalised canaries within ±2 % (set) and ±4 % (each) | report |
-| V7 | Steal < 0.5 %; wall ≤ 1.03 × CPU (and CPU + 20 ms); no major page fault | box, per encode |
+| V6 | One CPU model for every box of a series; timing references agree within 2 % (3-point moving median); normalised canaries within ±2 % (set) and ±4 % (each) | box records, report |
+| V7 | Steal < 0.5 %; wall ≤ 1.03 × CPU (and CPU + 20 ms); no major page fault (box, per encode); the timing CPU's median clock during each encode at least 95 % of its box's median, where the CPU reports one (report) | box, report |
 | V8 | The encoder confined to its one CPU (cpuset, checked from its Cpus_allowed_list during the encode); the harness never on the timing CPU's core | box |
 | V9 | Encoder exit 0, stream non-empty, decoded frames = input frames (dropped frames only in `+drop` rows, placed by timestamp) | box, scorer |
 | V10 | Our streams, and a 2 % sample of the references', decode identically in every decoder of their codec; stripped and unstripped streams decode identically | scorer |
@@ -356,7 +362,8 @@ also code one point past each end:
   regenerable from their command, build and clip.
 - Staged clips are links to their kept sources (`fleet.py stage`).
 - Runs live under `~/nanocodec-data/bench/<run>/` (`tools/dev/retention.toml` "bench").
-- The PC keeps at least 50 GB free.
+- **Disk floor:** `fleet.py run` and `score` refuse to start when the PC has less than the
+  project's 200 GiB free (`NC_MIN_FREE_GIB`, as `eval/nceval/diskguard.py`).
 
 ## 13. Scripts
 
@@ -364,11 +371,11 @@ also code one point past each end:
 |---|---|---|
 | plan | `tools/bench/plan.py --clips MANIFEST --mode cbr\|qp [--sealed --frozen-commit C] [--arch aarch64]` | one job per encode from the record, with the ladder, scaling, anchor extension, source cap and Fixed QP table; refuses clips without a source rate and excluded sealed clips |
 | stage | `fleet.py stage RUN --jobs J --bin DIR --cfg DIR --clips DIR` | freezes the run: jobs, manifest (binary hashes, phase, commit), binaries, clips, scripts |
-| run | `fleet.py run RUN --series S --type T --region R --spot --boxes K [--discard-streams] [--packed N]` | whole clips per box; `box.py` on each; records merged under `series/S` |
+| run | `fleet.py run RUN --series S --boxes K [--discard-streams] [--packed N] [--type T --region R --on-demand]` | defaults: c8i.2xlarge, eu-north-1, spot; whole clips per box; `box.py` on each; records merged under `series/S` |
 | score | `fleet.py score RUN --series S --type c7a.24xlarge --boxes K` | `score.py` on spot boxes, for streams without a valid score |
 | missing | `fleet.py missing RUN... --series S --out J` | the jobs not yet coded, for a fill-in run |
 | prune | `fleet.py prune RUN --series S` | section 12 |
-| report | `report.py RUN... [--timing RUN...] [--no-envelope]` | checks and tables of sections 8-10, the front, both clip-set views |
+| report | `report.py RUN... [--timing RUN... --timing-series S] [--no-envelope]` | checks and tables of sections 8-10, the front, both clip-set views. A re-timing applies only to one quality series, from runs that hold exactly the named timing series, with V11 identity for every point |
 
 `aws_session.py` launches every box (tags, ledger, lifetime and budget caps). When a poll fails
 it adds the PC's current public address to the box's SSH rule.
@@ -407,6 +414,7 @@ it adds the PC's current public address to the box's SSH rule.
   - the full Graviton dataset series;
   - history frames before the current build;
   - the final phase (F = 600 ms, after T2).
+  - the 600-frame windows (one key, and a key every 150) on the history subset.
 - **Budget:** the AWS cap is $750. This round's c8i plan is estimated at about $36, after
   $55.09 spent earlier in the round (c8a runs, recovery, tests). Stop lines: $735 for the
   account, and the owner's approval for any launch outside the plan.

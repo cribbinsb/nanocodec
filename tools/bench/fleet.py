@@ -3,7 +3,7 @@
 
     python3 tools/bench/fleet.py stage RUN --jobs JOBS.json --bin DIR --cfg DIR --clips DIR \
         [--canaries N]
-    python3 tools/bench/fleet.py run RUN --series c8a --type c8a.large --region eu-west-1 \
+    python3 tools/bench/fleet.py run RUN --series c8i [--type c8i.2xlarge --region eu-north-1] \
         [--boxes K] [--score-here] [--budget USD]
 
 The driver of section 13 (docs/benchmark-procedure.md). `stage` freezes a run directory:
@@ -32,6 +32,7 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import os
 import random
 import shutil
 import subprocess
@@ -52,6 +53,19 @@ TMPFS = "/mnt/nanocodec-clips"
 TIMING_CPU = 1
 APT = "ffmpeg python3-numpy python3-xxhash util-linux zstd"
 PURPOSE = "bench"
+#: BP-3.10: the timing machine, on spot.
+TIMING_TYPE, TIMING_REGION = "c8i.2xlarge", "eu-north-1"
+#: The project's disk rule (eval/nceval/diskguard.py): no download below this much free.
+MIN_FREE_BYTES = int(os.environ.get("NC_MIN_FREE_GIB", "200")) << 30
+
+
+def check_free_disk(path: Path) -> None:
+    """Refuse a run or scoring pass that would download onto a disk under the project's
+    free-space floor (NC_MIN_FREE_GIB, default 200)."""
+    free = shutil.disk_usage(path).free
+    if free < MIN_FREE_BYTES:
+        raise SystemExit(f"refused: {free >> 30} GiB free under {path}, below the "
+                         f"{MIN_FREE_BYTES >> 30} GiB floor (NC_MIN_FREE_GIB)")
 #: Each box's driver process runs in its own memory-capped scope (PC rule: heavy local
 #: processes under systemd-run with MemoryMax), so many boxes never crowd one scope.
 SCOPE = ("systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=1500M")
@@ -141,7 +155,7 @@ def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
     # timing boxes on demand (a reclaim would waste the timing); an untimed packed run on spot
     spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
-                       on_demand=not (a.packed or a.spot), root_gb=a.root_gb, spill=False,
+                       on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
                        tags={"Owner": "bench", "Series": series})
     out = run / "series" / series / f"box{index}"
     staged = box_stage(run, index, shard)
@@ -314,13 +328,20 @@ def missing(runs: list[Path], series: str) -> list[dict]:
     return [j for j in json.loads((runs[0] / "jobs.json").read_text()) if j["id"] not in coded]
 
 
+def tag_box(rec: dict, name: str) -> dict:
+    """A record with its box's name; the box's header record keeps its facts as `box_info`."""
+    if isinstance(rec.get("box"), dict):
+        rec["box_info"] = rec["box"]
+    return {**rec, "box": name}
+
+
 def merge(run: Path, series: str) -> None:
     """The boxes' records into the series' `encodes.jsonl` and `scores.jsonl` (report input)."""
     base = run / "series" / series
     base.mkdir(parents=True, exist_ok=True)
     boxes = sorted(b for b in base.glob("box*") if b.is_dir())
     # each encode record names its box, so V6 can compare a box's canaries with its own
-    encodes = [json.dumps({**json.loads(line), "box": box.name}) for box in boxes
+    encodes = [json.dumps(tag_box(json.loads(line), box.name)) for box in boxes
                if (box / "encodes.jsonl").exists()
                for line in (box / "encodes.jsonl").read_text().splitlines() if line.strip()]
     (base / "encodes.jsonl").write_text("\n".join(encodes) + "\n")
@@ -338,7 +359,7 @@ def merge(run: Path, series: str) -> None:
 
 
 def shards(run: Path, series: str, boxes: int) -> list[list[dict]]:
-    """Whole clips per box (a box's tmpfs holds only its own clips: c8a.large has 4 GiB), the
+    """Whole clips per box (a box's tmpfs holds only its own clips), the
     clips dealt in a seeded random order, and each box's jobs in a seeded random order."""
     jobs = json.loads((run / "jobs.json").read_text())
     clips = sorted({j["input"] for j in jobs})
@@ -394,6 +415,7 @@ def box_stage(run: Path, index: int, shard: list[dict]) -> Path:
 
 def score(a) -> None:
     """One `score-box` subprocess per spot scoring box, then the scores merged."""
+    check_free_disk(a.run)
     procs = []
     for index in range(a.boxes):
         log = a.run / "series" / a.series / f"score{a.tag}{index}.log"
@@ -416,6 +438,7 @@ def score(a) -> None:
 def run(a) -> None:
     """One `box` subprocess per box (a Session installs signal handlers, which only a main
     thread may), each with its own log; then the merge."""
+    check_free_disk(a.run)
     procs = []
     for index in range(a.boxes):
         log = a.run / "series" / a.series / f"box{index}.log"
@@ -427,7 +450,7 @@ def run(a) -> None:
                 *(["--score-here"] if a.score_here else []),
                 *(["--discard-streams"] if a.discard_streams else []),
                 *(["--packed", str(a.packed)] if a.packed else []),
-                *(["--spot"] if a.spot else [])]
+                *(["--on-demand"] if a.on_demand else [])]
         procs.append((index, log, subprocess.Popen(argv, stdout=open(log, "w"),
                                                    stderr=subprocess.STDOUT)))
     failures = [(i, log) for i, log, p in procs if p.wait()]
@@ -488,8 +511,9 @@ def main() -> None:
 def add_run_args(rn) -> None:
     rn.add_argument("run", type=Path)
     rn.add_argument("--index", type=int, default=0, help="(box) which shard")
-    rn.add_argument("--spot", action="store_true",
-                    help="(run) timing boxes on spot (BP-3.10: reclaims are filled by `missing`)")
+    rn.add_argument("--on-demand", action="store_true",
+                    help="(run) timing boxes on demand; the default is spot (BP-3.10: reclaims "
+                         "are filled by `missing`)")
     rn.add_argument("--packed", type=int, default=0,
                     help="(run) an untimed quality run, this many encodes at once (BP-3.8)")
     rn.add_argument("--discard-streams", action="store_true",
@@ -497,8 +521,8 @@ def add_run_args(rn) -> None:
     rn.add_argument("--rescore", help="(score) score these families again (fnmatch)")
     rn.add_argument("--tag", default="", help="(score) a name for this scoring pass's dirs")
     rn.add_argument("--series", required=True)
-    rn.add_argument("--type", required=True)
-    rn.add_argument("--region", required=True)
+    rn.add_argument("--type", default=TIMING_TYPE, help=f"default {TIMING_TYPE} (BP-3.10)")
+    rn.add_argument("--region", default=TIMING_REGION, help=f"default {TIMING_REGION}")
     rn.add_argument("--boxes", type=int, default=1)
     rn.add_argument("--score-here", action="store_true")
     rn.add_argument("--score-workers", type=int, default=1)
