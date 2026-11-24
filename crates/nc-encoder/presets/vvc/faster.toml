@@ -215,10 +215,3 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
-
-# Keys at the 0.8-buffer cap again (e84ef02c7's 1.0 reverted here, 2026-11-23): re-judged
-# with CPU timed on its screens' own encodes at the CBR front k 0.2052, its one-key L3 is
-# WORSE (dCPU +1.72 %, J +0.24 % [+0.11, +0.34] n=108; the larger first key) though the
-# final check is BETTER (J -0.59 % [-0.82, -0.40] n=68). The periodic-keys-only split
-# (rate.key_cap_buffer_first 0.8) is the candidate to screen.
-rate.key_cap_buffer = 0.8
