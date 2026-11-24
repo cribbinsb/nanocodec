@@ -358,7 +358,22 @@ def run_packed(jobs: list[dict], workers: int, box: dict, out: Path) -> int:
     return 1 if refused else 0
 
 
+#: Seconds between heartbeat lines: the driver stops a box that prints nothing for 5 min, and
+#: one VVenC encode of a 1080p clip can take longer than that.
+HEARTBEAT_S = 60
+
+
+def heartbeat() -> None:
+    """Print a line every HEARTBEAT_S seconds (on the harness's CPU, outside every timing)."""
+    def beat() -> None:
+        while True:
+            time.sleep(HEARTBEAT_S)
+            print("alive", flush=True)
+    threading.Thread(target=beat, daemon=True).start()
+
+
 def main() -> int:
+    heartbeat()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--jobs", type=Path, required=True)
     ap.add_argument("--manifest", type=Path, required=True)
