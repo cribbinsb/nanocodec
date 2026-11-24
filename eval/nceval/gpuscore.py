@@ -57,6 +57,9 @@ ENCODE_ONLY_ENV = "NC_ENCODE_ONLY"
 PREBUILT_ENV = "NC_PREBUILT_DIR"
 #: Here: the command the encode rounds run on the box (a JSON argv list).
 ROUND_COMMAND_ENV = "NC_ENCODE_ROUND"
+#: Here: the commit every encode round's box runs (the GPU run's tree, pinned at its
+#: start: the tree may change while it runs).
+TREE_COMMIT_ENV = "NC_GPU_TREE_COMMIT"
 #: The prebuilt keys this PC already holds, beside the box's prebuilt directory: the
 #: box does not encode them again.
 HAVE_FILE = "have.txt"
@@ -306,8 +309,10 @@ class EncodeRounds:
         have = self.prebuilt.parent / HAVE_FILE
         have.write_text("".join(f"{k}\n" for k in done_keys(self.prebuilt)))
         tool = Path(__file__).resolve().parents[2] / "tools" / "dev" / "aws_measure.py"
+        commit = os.environ.get(TREE_COMMIT_ENV)
         return [sys.executable, str(tool), "--encode-round", str(self.prebuilt),
-                "--seed", str(seed), "--have", str(have), "--", *self.command]
+                "--seed", str(seed), "--have", str(have),
+                *(["--tree-commit", commit] if commit else []), "--", *self.command]
 
 
 def run_batch(spec_path: Path) -> None:

@@ -1335,7 +1335,8 @@ def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict 
             return None
         prune_prebuilt()
         entries = [scoring_entry(argv) for argv in commands]
-        facts = run_scoring([(command, home) for command, home, _ in entries])
+        facts = run_scoring([(command, home) for command, home, _ in entries],
+                            getattr(args, "tree_commit", None))
         results = []
         for (command, home, fields), fact in zip(entries, facts):
             if fact is None:  # fell back: its streams are kept for a retry
@@ -1403,7 +1404,8 @@ def prune_prebuilt(root: Path | None = None, now: float | None = None) -> int:
     return gone
 
 
-def run_scoring(entries: list[tuple[Command, Path]]) -> list[dict | None]:
+def run_scoring(entries: list[tuple[Command, Path]],
+                tree_commit: str | None = None) -> list[dict | None]:
     """The commands here, side by side in one bounded systemd scope, scoring with VMAFx
     CUDA on one server; their encode rounds go to boxes. The machine-wide GPU slots
     (LOCAL_SLOTS) queue their points for the server. Returns each command's facts (the
@@ -1415,6 +1417,8 @@ def run_scoring(entries: list[tuple[Command, Path]]) -> list[dict | None]:
               POOL_SIZE_ENV: str(gpuscore.VMAFX_SERVERS), levels.GPU_SLOTS_ENV: slots,
               MAX_WORKERS_ENV: slots}
     common.pop(ON_BOX_ENV, None)
+    from nceval.cloud import pinned_tree
+    common[gpuscore.TREE_COMMIT_ENV] = tree_commit or pinned_tree()
     spec = [{"argv": [sys.executable, "-m", command.module,
                       *([command.sub] if command.sub else []), *command.args, LOCAL_FLAG],
              "env": {gpuscore.PREBUILT_ENV: str(home / PREBUILT),
