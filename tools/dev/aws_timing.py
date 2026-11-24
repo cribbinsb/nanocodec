@@ -68,11 +68,10 @@ X86_TOOLS = reference_bin("x86_64")
 #: work/aws, which holds the durable ledger (until 2026-11-24 they sat in work/aws/cache:
 #: 21 GiB that no tool could prune).
 CLIP_CACHE = WORK_DIR.parent / "aws-clip-cache"
-#: Known timing boxes: (region, AMI architecture). The AMD 7th/8th-generation sizes
+#: Known timing boxes: (region, AMI architecture); no c7a (owner: double-pumped AVX-512,
+#: docs/aws-cost-guide.md). The AMD 8th-generation sizes
 #: have no SMT (a vCPU is a physical core), so even a .large is alone on its cores.
 INSTANCES = {"c7i.metal-24xl": ("eu-north-1", "amd64"),  # Sapphire Rapids, AVX-512 full width
-             "c7a.large": ("eu-north-1", "amd64"),  # Zen 4 (AVX-512 on 256-bit units), 2 cores
-             "c7a.metal-48xl": ("eu-north-1", "amd64"),  # Zen 4, bare metal
              "c8a.large": ("eu-west-1", "amd64"),  # Zen 5, AVX-512 full width, 2 cores
              "c8a.4xlarge": ("eu-west-1", "amd64"),  # Zen 5, 16 cores: the x86 timing machine
              "c8a.metal-24xl": ("eu-west-1", "amd64"),  # Zen 5, bare metal

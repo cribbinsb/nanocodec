@@ -119,6 +119,28 @@ What a reclaim loses, per tool (audit of 2026-11-24, from the code):
 | aws_ctc, distill box_run | checkpoint | minutes since the last checkpoint; a rerun is whole | not changed (rare use) | open |
 | aws_timing, fixedqp_timing | - | on demand by design (timing) | - | - |
 
+## Allowed instance types and regions (tools/ci/check_aws_launchers.py reads this table)
+
+A tool may name only these types and regions; any other needs a row here first, with its use.
+Spot unless the use says on demand (and the check's registry states why).
+
+| Type | Use |
+|---|---|
+| c8i.2xlarge | benchmark timing (BP-3.10), CPU A/B graniterapids |
+| c8g.2xlarge | benchmark timing (second family), CPU A/B graviton4 |
+| c8g.medium, c8g.large | CPU A/B graviton4medium; the charts' Graviton timing (c8g.large) |
+| c8g.4xlarge, c8g.8xlarge, c8g.12xlarge, c8g.16xlarge | packed encodes and scoring on Graviton4 (aws_measure, aws_warm, fleet score), native aarch64 builds |
+| c7i.4xlarge, c7i.8xlarge, c7i.12xlarge, c7i.16xlarge, c7i.24xlarge | packed x86 encodes and scoring, build box, pipe-cleaners |
+| c6i.8xlarge, c6i.12xlarge, c6i.16xlarge, c6i.24xlarge | the same, the cheaper x86 when spot allows |
+| c8i.4xlarge | measured candidate (throughput table) |
+| c8a.large, c8a.2xlarge, c8a.4xlarge, c8a.metal-24xl | Zen 5: CPU A/B zen5 (on demand, eu-west-1: no c8a in eu-north-1), the charts' x86 timing series |
+| c7i.metal-24xl, c8g.metal-24xl | the charts' paired bare-metal timing (aws_timing) |
+| c6a.large | the charts' Zen 3 timing series (on demand) |
+| c7g.large | the decoder yardstick's Graviton3 core |
+| r7i.16xlarge, m7i.16xlarge, c6a.16xlarge | NN fits that need RAM (distill box_run) |
+
+Regions: eu-north-1 (home), eu-west-1 and eu-central-1 (spill, and c8a), us-east-1.
+
 ## Quotas and offerings (Service Quotas and describe-instance-type-offerings, 2026-11-24)
 
 | Region | On-demand standard | Spot standard | c-families offered |
