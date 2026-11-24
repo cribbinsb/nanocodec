@@ -1252,29 +1252,60 @@ pub(crate) struct H264Fdct8;
 impl<V: I32Lanes> Line<V> for H264Fdct8 {
     #[inline(always)]
     fn apply(x: &[V], y: &mut [V]) {
-        let s: [V; 4] = [
-            x[0].add(x[7]),
-            x[1].add(x[6]),
-            x[2].add(x[5]),
-            x[3].add(x[4]),
-        ];
-        let d: [V; 4] = [
-            x[0].sub(x[7]),
-            x[1].sub(x[6]),
-            x[2].sub(x[5]),
-            x[3].sub(x[4]),
-        ];
-        let (e0, e1) = (s[0].add(s[3]), s[1].add(s[2]));
-        let (e2, e3) = (s[0].sub(s[3]), s[1].sub(s[2]));
-        y[0] = e0.add(e1).shl(3);
-        y[4] = e0.sub(e1).shl(3);
-        y[2] = e2.shl(3).add(e3.shl(2));
-        y[6] = e2.shl(2).sub(e3.shl(3));
-        y[1] = dot4(&d, [12, 10, 6, 3]);
-        y[3] = dot4(&d, [10, -3, -12, -6]);
-        y[5] = dot4(&d, [6, -12, 3, 10]);
-        y[7] = dot4(&d, [3, -6, 10, -12]);
+        h264_fdct8(x, y, |d| H264_FDCT8_ODD.map(|w| dot4(d, w)));
     }
+}
+
+const H264_FDCT8_ODD: [[i32; 4]; 4] = [
+    [12, 10, 6, 3],
+    [10, -3, -12, -6],
+    [6, -12, 3, 10],
+    [3, -6, 10, -12],
+];
+
+/// The same transform with two signed-word dot products per odd output.
+/// Both the input samples and first pass coefficients are bounded by
+/// 16320 in magnitude, so their pairwise differences fit signed words.
+#[cfg(target_arch = "x86_64")]
+pub(crate) struct H264Fdct8Paired;
+
+#[cfg(target_arch = "x86_64")]
+impl<V: crate::simd::WordPairLanes> Line<V> for H264Fdct8Paired {
+    #[inline(always)]
+    fn apply(x: &[V], y: &mut [V]) {
+        use crate::simd::packed_pair;
+        h264_fdct8(x, y, |d| {
+            let a = V::word_pairs(d[0], d[1]);
+            let b = V::word_pairs(d[2], d[3]);
+            H264_FDCT8_ODD.map(|[w0, w1, w2, w3]| {
+                V::pair_dot(a, packed_pair(w0 as i16, w1 as i16))
+                    .add(V::pair_dot(b, packed_pair(w2 as i16, w3 as i16)))
+            })
+        });
+    }
+}
+
+#[inline(always)]
+fn h264_fdct8<V: I32Lanes>(x: &[V], y: &mut [V], odd: impl FnOnce(&[V; 4]) -> [V; 4]) {
+    let s = [
+        x[0].add(x[7]),
+        x[1].add(x[6]),
+        x[2].add(x[5]),
+        x[3].add(x[4]),
+    ];
+    let d = [
+        x[0].sub(x[7]),
+        x[1].sub(x[6]),
+        x[2].sub(x[5]),
+        x[3].sub(x[4]),
+    ];
+    let (e0, e1) = (s[0].add(s[3]), s[1].add(s[2]));
+    let (e2, e3) = (s[0].sub(s[3]), s[1].sub(s[2]));
+    y[0] = e0.add(e1).shl(3);
+    y[4] = e0.sub(e1).shl(3);
+    y[2] = e2.shl(3).add(e3.shl(2));
+    y[6] = e2.shl(2).sub(e3.shl(3));
+    [y[1], y[3], y[5], y[7]] = odd(&d);
 }
 
 /// `Σ w[i] · d[i]`.
