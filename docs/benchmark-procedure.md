@@ -308,9 +308,15 @@ also code one point past each end:
     `nceval.cbr_stats.own_rate_fullness`; `report.replay_own_rate`).
   - **Secondary, the bucket at the target:** drained at the target (as BP-3 to BP-3.11
     published).
-  - For each: the median, 95th-percentile and worst peak in buffers, the share of points over
-    1.0 and over 1.15 buffers, and the share of frames over one buffer; and the rate over
-    target (median and mean).
+  - **The worse of the two,** per point: the larger of the two peaks.
+  - For each of the three: the median, 95th-percentile and worst peak in buffers, the share of
+    points over 1.0 and over 1.15 buffers, and the share of frames over one buffer; the rate
+    over target (median and mean); and the first key's size in seconds of the stream's own
+    rate (median, p95, worst). Overall, per class, and per frame-rate band (≤ 20 fps,
+    > 20 fps).
+  - **Ours is measured at both bounds,** shown side by side as two series: "ours" (default,
+    1.15 buffers) and "ours, strict buffer" (`--strict-buffer`, one buffer). The headline's
+    choice between them is the owner's (fairness review, 2026-11-25).
 - Ours is printed "compliant by re-coding", with its re-coded share. No encoder's own rate log
   is read (V15).
 

@@ -227,3 +227,19 @@ def test_the_own_rate_bucket_is_the_buffer_pages_measure():
     assert own["peak_buffers"] == pytest.approx(own_rate_fullness([8 * b for b in frames], 30.0, 1000))
     at_target = report.replay(frames, 600, 30.0, 1.0)
     assert own["peak_buffers"] > at_target["peak_buffers"]  # undershoot earns no extra room
+
+
+def test_compliance_gives_both_buckets_the_worse_of_two_and_the_first_key():
+    """The 2026-11-25 fairness review: both buckets per encoder, the worse of the two, the first
+    key in seconds of the stream's rate, per class and frame-rate band."""
+    low = {"frame_bytes": [20_000] + [1_000] * 29, "kbps": 600, "fps": "15/1", "class": "cctv"}
+    high = {"frame_bytes": [40_000] + [3_000] * 29, "kbps": 600, "fps": "30/1", "class": "crowd"}
+    c = report.compliance([low, high], 1.0)
+    for name in ("own_rate", "target_rate", "worse_of_two"):
+        assert set(c[name]) >= {"median_peak_buffers", "p95_peak_buffers", "worst_peak_buffers",
+                                "share_points_over_1", "share_points_over_1.15"}
+    assert c["worse_of_two"]["worst_peak_buffers"] == max(c["own_rate"]["worst_peak_buffers"],
+                                                          c["target_rate"]["worst_peak_buffers"])
+    assert set(c["by_fps"]) == {"<=20 fps", ">20 fps"} and set(c["by_class"]) == {"cctv", "crowd"}
+    key_s = 8 * 40_000 / (8 * (40_000 + 29 * 3_000) * 30 / 30)
+    assert c["by_class"]["crowd"]["first_key_seconds"]["worst"] == pytest.approx(key_s)

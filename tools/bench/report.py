@@ -327,29 +327,66 @@ def replay_own_rate(frame_bytes: list[int], fps: float, init_s: float) -> dict:
 BOUNDS = (1.0, 1.15)
 
 
-def compliance(points: list[dict], init_s: float) -> dict:
-    """Continuous figures, one rule, the denominator stated (section 8). Primary: the bucket at
-    each stream's own rate (BP-3.12); secondary: the bucket at the target (as BP-3 to BP-3.11
-    published). The rate over target is reported either way."""
-    def figures(runs: list[dict]) -> dict:
-        peaks = sorted(r["peak_buffers"] for r in runs)
-        frames = sum(r["frames"] for r in runs)
-        return {"median_peak_buffers": float(np.median(peaks)),
-                "p95_peak_buffers": peaks[min(len(peaks) - 1, int(0.95 * len(peaks)))],
-                "worst_peak_buffers": peaks[-1],
-                **{f"share_points_over_{b:g}": sum(p > b for p in peaks) / len(peaks)
-                   for b in BOUNDS},
-                "share_frames_over_1": sum(r["frames_over"] for r in runs) / frames}
-    target = [replay(p["frame_bytes"], p["kbps"], fraction(p["fps"]), init_s) for p in points]
-    own = [replay_own_rate(p["frame_bytes"], fraction(p["fps"]), init_s) for p in points]
-    ratios = [r["rate_over_target"] for r in target]
-    return {"points": len(points), "frames": sum(r["frames"] for r in target),
-            "own_rate": figures(own), "target_rate": figures(target),
+#: The frame-rate bands compliance is also reported in (the 2026-11-25 fairness review: the
+#: references' buffer use differs on low-rate static-camera clips).
+FPS_BANDS = (("<=20 fps", 0.0, 20.0), (">20 fps", 20.0, 1e9))
+
+
+def bucket_figures(peaks: list[float], frames_over: int, frames: int) -> dict:
+    """Median, p95 and worst peak in buffers, the shares of points over each of BOUNDS, and
+    the share of frames over one buffer."""
+    peaks = sorted(peaks)
+    return {"median_peak_buffers": float(np.median(peaks)),
+            "p95_peak_buffers": peaks[min(len(peaks) - 1, int(0.95 * len(peaks)))],
+            "worst_peak_buffers": peaks[-1],
+            **{f"share_points_over_{b:g}": sum(p > b for p in peaks) / len(peaks)
+               for b in BOUNDS},
+            "share_frames_over_1": frames_over / frames}
+
+
+def compliance_figures(points: list[dict], init_s: float) -> dict:
+    """Both buckets and the worse of the two per point (section 8), the rate over target, and
+    the first key's size in seconds of the stream's own rate."""
+    rows = []
+    for p in points:
+        fps = fraction(p["fps"])
+        own = replay_own_rate(p["frame_bytes"], fps, init_s)
+        target = replay(p["frame_bytes"], p["kbps"], fps, init_s)
+        achieved_bps = 8 * sum(p["frame_bytes"]) * fps / len(p["frame_bytes"])
+        rows.append((own, target, 8 * p["frame_bytes"][0] / achieved_bps))
+    frames = sum(t["frames"] for _, t, _ in rows)
+    ratios = [t["rate_over_target"] for _, t, _ in rows]
+    keys = sorted(k for _, _, k in rows)
+    worse = [max(o["peak_buffers"], t["peak_buffers"]) for o, t, _ in rows]
+    return {"points": len(rows), "frames": frames,
+            "own_rate": bucket_figures([o["peak_buffers"] for o, _, _ in rows],
+                                       sum(o["frames_over"] for o, _, _ in rows), frames),
+            "target_rate": bucket_figures([t["peak_buffers"] for _, t, _ in rows],
+                                          sum(t["frames_over"] for _, t, _ in rows), frames),
+            "worse_of_two": bucket_figures(
+                worse, sum(max(o["frames_over"], t["frames_over"]) for o, t, _ in rows), frames),
             "median_rate_over_target": float(np.median(ratios)),
             "mean_rate_over_target": float(np.mean(ratios)),
-            "definition": "own rate: the 1 s bucket drained at the stream's achieved average rate "
-                          "(the results site's buffer page, web/results/buffer.html); target "
-                          "rate: drained at the target"}
+            "first_key_seconds": {"median": float(np.median(keys)),
+                                  "p95": keys[min(len(keys) - 1, int(0.95 * len(keys)))],
+                                  "worst": keys[-1]}}
+
+
+def compliance(points: list[dict], init_s: float) -> dict:
+    """Section 8's compliance: overall, per class and per frame-rate band. Primary is the
+    bucket at each stream's own rate, then the bucket at the target, then the worse of the two
+    per point (BP-3.12)."""
+    out = compliance_figures(points, init_s)
+    classes = sorted({p.get("class", "?") for p in points})
+    out["by_class"] = {c: compliance_figures([p for p in points if p.get("class", "?") == c],
+                                             init_s) for c in classes}
+    out["by_fps"] = {name: compliance_figures(band, init_s) for name, low, high in FPS_BANDS
+                     if (band := [p for p in points if low < fraction(p["fps"]) <= high])}
+    out["definition"] = ("own rate: the 1 s bucket drained at the stream's achieved average rate "
+                         "(the results site's buffer page, web/results/buffer.html); target "
+                         "rate: drained at the target; worse of two: the larger peak per point; "
+                         "first key: its bits in seconds of the stream's own rate")
+    return out
 
 
 def fraction(fps: str) -> float:
@@ -495,7 +532,7 @@ def exclusion_check(fam, family: str, missing: dict, logs: dict, init_s: float) 
     their clips. Ours doing better on those clips means leaving them out favours the family."""
     gone, kept = sorted(missing), sorted(logs[family])
     overshoot = lambda clips: float(np.mean([  # noqa: E731
-        compliance(fam[family][c], init_s)["mean_rate_over_target"] for c in clips])) if clips else None
+        compliance_figures(fam[family][c], init_s)["mean_rate_over_target"] for c in clips])) if clips else None
     ours = [f for f in logs if f.startswith(OURS_PREFIX)]
     on = lambda clips: float(np.mean([logs[f][c]["j"] for f in ours for c in clips  # noqa: E731
                                       if c in logs[f]])) if clips and ours else None
