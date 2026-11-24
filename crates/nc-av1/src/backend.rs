@@ -43,6 +43,7 @@ use crate::intra::{
 use crate::loopfilter::{self, LoopFilterParams};
 use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, InterRefs, Log2Dims, MI_LOG2, ModeInfo, ModeInfoGrid};
+use crate::mvcoding;
 use crate::mvref::{
     CompoundMvStack, LastOnly, MvStack, SingleRef, find_compound_mv_stack, find_mv_stack,
 };
@@ -6568,9 +6569,21 @@ fn inter_mode_for(stack: &MvStack, mv: Av1Mv) -> InterMode {
     }
 }
 
-/// Bits of the inter mode, `drl_mode` and vector difference for `mv`.
+/// Bits of the inter mode, `drl_mode` and vector difference for `mv`:
+/// infinite where only `NEWMV` denotes `mv` and its difference from the
+/// list vector has no code ([`mvcoding::codable`]), so that mode decision
+/// never chooses a vector the writer cannot signal. The second reference's
+/// scaled seed reaches the picture's size either way; against a predicted
+/// vector of the other sign that passed the ±2048-sample difference range
+/// at 1280x720 (`ControlledBurn`, Slow, `base_q_idx` 160: the stream stopped
+/// decoding one frame later), as VP9 `new_mv_codable` already refused.
 fn inter_mode_bits(cdfs: &CdfContext, stack: &MvStack, mv: Av1Mv) -> f32 {
     let mode = inter_mode_for(stack, mv);
+    if let InterMode::New(index) = mode
+        && !mvcoding::codable(mv, stack.vector(index))
+    {
+        return f32::INFINITY;
+    }
     let mut bits = cdfs.new_mv[stack.new_mv_context()].bits(usize::from(!mode.is_new()));
     if !mode.is_new() {
         bits += cdfs.zero_mv[stack.zero_mv_context()].bits(usize::from(mode != InterMode::Global));
@@ -6624,9 +6637,18 @@ fn compound_inter_mode_for(stack: &CompoundMvStack, mvs: [Av1Mv; 2]) -> Compound
     CompoundInterMode::NewNew(0)
 }
 
-/// Bits of the compound inter mode, `drl_mode` and vector differences for `mvs`.
+/// Bits of the compound inter mode, `drl_mode` and vector differences for
+/// `mvs`: infinite where a difference has no code ([`inter_mode_bits`]).
 fn compound_inter_mode_bits(cdfs: &CdfContext, stack: &CompoundMvStack, mvs: [Av1Mv; 2]) -> f32 {
     let mode = compound_inter_mode_for(stack, mvs);
+    let bases = mode.new_mv_base();
+    let codable = (0..2).all(|list| {
+        bases[list]
+            .is_none_or(|index| mvcoding::codable(mvs[list], stack.new_base_vector(index)[list]))
+    });
+    if !codable {
+        return f32::INFINITY;
+    }
     let mut bits = cdfs.compound_mode[stack.compound_mode_context()].bits(mode.symbol());
     for (position, symbol) in mode
         .drl()
@@ -6635,7 +6657,6 @@ fn compound_inter_mode_bits(cdfs: &CdfContext, stack: &CompoundMvStack, mvs: [Av
     {
         bits += cdfs.drl[stack.drl_context(position)].bits(usize::from(symbol));
     }
-    let bases = mode.new_mv_base();
     for list in 0..2 {
         if let Some(index) = bases[list] {
             bits += cdfs.mv.bits(mvs[list], stack.new_base_vector(index)[list]);
