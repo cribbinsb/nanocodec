@@ -217,10 +217,14 @@ also code one point past each end:
   (V11); `report.py --timing` then takes the times from it.
 - **Designed for failure (BP-3.11).** Spot boxes are reclaimed (12 of 119 c8i boxes in the
   first hour), so the fleet assumes it:
-  1. **Small work units from one queue.** The driver holds the run's jobs in one queue. Each
-     box takes units of up to 8 jobs of one clip into its inbox, about two minutes of work
-     ahead. A lost box costs only its unsettled jobs, a slow box creates no long tail, and a
-     new box can join at any time. The driver puts each unit's clip on the box's tmpfs first.
+  1. **Small work units from one queue, longest first.** The driver holds the run's jobs in
+     one queue, ordered by expected duration (each job's measured time from earlier runs, else
+     its family's per-pixel rate), longest first. Units are sized in expected seconds (about
+     two minutes; a longer job is a unit of its own), and each box holds about two minutes of
+     uncoded work. The fleet's size comes from the expected seconds and a target wall time. A
+     lost box costs only its unsettled jobs, the long jobs never wait at the end, and a new box
+     can join at any time. The driver puts each unit's clip on the box's tmpfs first. Canaries
+     are short jobs of the box's first clip, never the queue's head.
   2. **Checkpoints.** Every 30 s the driver copies the box's new records and streams to the PC
      and tops up its inbox.
   3. **Spot notice.** Before each job the box reads the interruption notice (instance metadata,
@@ -426,10 +430,10 @@ also code one point past each end:
 | plan | `tools/bench/plan.py --clips MANIFEST --mode cbr\|qp [--sealed --frozen-commit C] [--arch aarch64]` | one job per encode from the record, with the ladder, scaling, anchor extension, source cap and Fixed QP table; refuses clips without a source rate and excluded sealed clips |
 | stage | `fleet.py stage RUN --jobs J --bin DIR --cfg DIR --clips DIR` | freezes the run: jobs, manifest (binary hashes, phase, commit), binaries, clips, scripts |
 | run | `fleet.py run RUN --series S --boxes K [--fleet-budget USD] [--discard-streams] [--packed N] [--type T --region R --on-demand]` | defaults: c8i.2xlarge, eu-north-1, spot; K slots serving one job queue (section 6, "Designed for failure"); records merged under `series/S` |
-| score | `fleet.py score RUN --series S --type c7a.24xlarge --boxes K` | `score.py` on spot boxes, for streams without a valid score |
+| score | `fleet.py score RUN --series S --boxes K` | `score.py` on spot scoring boxes (Graviton c8g.8xlarge by default, x86 c7i/c6i as fallback), for streams without a valid score; slots replace lost boxes |
 | preflight | `fleet.py preflight RUN...` | disk, quota and cap, the PC's address, prices and reclaim rates by zone, the cost envelope |
 | rehearse | `fleet.py rehearse RUN... --out DIR` | the whole pipeline on whole sample clips of each run, with a forced reclaim |
-| status | `fleet.py status RUN... --plan-start X` | measured progress, rates, ETAs, spend against the plan |
+| status | `fleet.py status RUN... [--group] [--since ISO]` | measured progress, rates, ETAs from remaining expected seconds, the benchmark's own spend |
 | missing | `fleet.py missing RUN... --series S --out J` | the jobs without a valid record (a last resort) |
 | prune | `fleet.py prune RUN --series S` | section 12 |
 | report | `report.py RUN... [--timing RUN... --timing-series S] [--no-envelope]` | checks and tables of sections 8-10, the front, both clip-set views. A re-timing applies only to one quality series, from runs that hold exactly the named timing series, with V11 identity for every point |

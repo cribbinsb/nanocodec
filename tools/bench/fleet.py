@@ -417,8 +417,10 @@ class BoxLost(RuntimeError):
 class Fleet:
     """The shared state of one run's boxes: the queue, the costs and the stop."""
 
-    def __init__(self, a, jobs: list[dict], stop: threading.Event) -> None:
+    def __init__(self, a, jobs: list[dict], stop: threading.Event,
+                 planned: list[dict] | None = None) -> None:
         self.a, self.queue, self.stop = a, WorkQueue(jobs, slots=a.boxes), stop
+        self.planned = planned if planned is not None else jobs  # the canaries' pool
         self.base = a.run / "series" / a.series
         self.clients = SharedClients()
         self.lock = threading.Lock()
@@ -552,6 +554,20 @@ def loaded_slot(name: str, share: float) -> bool:
     return slot_index % max(1, round(1 / share)) == 0
 
 
+#: Canaries are short jobs (each is coded 3 times at 3 points of a box's run): the ones whose
+#: expected time is nearest CANARY_TARGET_S, never the queue's head (review #1: with longest
+#: first, the head is the longest job, and its canaries would take a 14-minute VVenC encode 9
+#: times, about 2 hours of a 90-minute box).
+CANARY_TARGET_S = 3.0
+
+
+def canary_jobs(planned: list[dict], clip: str, count: int) -> list[dict]:
+    """`count` short jobs of the box's first clip (on its tmpfs already) for V6's canaries."""
+    pool = [j for j in planned if j["input"] == clip] or planned
+    return sorted(pool, key=lambda j: abs(j.get("expected_s", CANARY_TARGET_S)
+                                          - CANARY_TARGET_S))[:count]
+
+
 def image_arch(instance_type: str) -> str:
     """The AMI architecture of an instance type: Graviton families carry a "g" after their
     generation (c8g, c7gn), others are x86."""
@@ -586,7 +602,8 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
             s.upload(box_stage(a.run, "queue"), "bench")
             s.run_detached(prepare_command(), "bench/prepare.log", 15, max_errors=0)
             feed = BoxFeed(fleet, s, name, first[0]["input"])
-            feed.write("bench/canaries.json", json.dumps(first[:a.canaries]))
+            feed.write("bench/canaries.json",
+                       json.dumps(canary_jobs(fleet.planned, first[0]["input"], a.canaries)))
             feed.write("bench/references.json", json.dumps(references(first)))
             background = loaded_slot(name, a.background_share)
             row["background"] = background
@@ -1206,15 +1223,17 @@ def run(a) -> None:
     base.mkdir(parents=True, exist_ok=True)
     jobs = json.loads((a.run / "jobs.json").read_text())
     done = valid_ids([a.run], a.series)
+    expected_seconds(jobs, measured_durations(a.run.parent.parent))
     todo = [j for j in jobs if j["id"] not in done]
-    expected_seconds(todo, measured_durations(a.run.parent.parent))
     if not a.boxes:  # RCA R10: from the expected seconds, never the job count
         a.boxes = fleet_size(todo, a.target_minutes, a.vcpu_cap,
                              BOX_VCPUS.get(a.types[0], 8))
+    if a.fleet_budget is None:  # after sizing (review #9: before it, 0 boxes gave $0)
+        a.fleet_budget = 1.5 * a.boxes * a.budget
     say(f"{len(todo)} jobs, {sum(j['expected_s'] for j in todo) / 3600:.1f} expected encode-hours "
         f"(longest {max((j['expected_s'] for j in todo), default=0):.0f} s) on {a.boxes} boxes")
     stop = threading.Event()
-    fleet = Fleet(a, todo, stop)
+    fleet = Fleet(a, todo, stop, planned=jobs)
     logs = {i: base / f"slot{i}.log" for i in range(a.boxes)}
     drive(logs, lambda index, _stop: slot(fleet, index), stop)
     merge(a.run, a.series)
@@ -1511,7 +1530,7 @@ def rehearse(a) -> None:
                       score_bin=None, tag="", type=None, type_given=False)
         run(ap_.Namespace(**common, step="run", boxes=2, chaos=True, rehearsal=True, ungated=None,
                           target_minutes=15,
-                          types=(TIMING_TYPE,), fleet_budget=1.0))
+                          types=(TIMING_TYPE,), fleet_budget=None))
         score(ap_.Namespace(**common, step="score", boxes=1, types=ARM_SCORE_TYPES))
         result = report.report(target)
         say(f"rehearsal of {source.parent.name}: {len(jobs)} jobs passed; report series "
@@ -1569,8 +1588,6 @@ def main() -> None:
         a.type_given = bool(a.type)
         a.types = resolve_types(a)
         a.type = a.types[0]
-    if getattr(a, "fleet_budget", 0) is None:
-        a.fleet_budget = 1.5 * a.boxes * a.budget
     if a.step == "stage":
         stage(a.run, a.jobs, a.bin, a.cfg, a.clips)
     elif a.step == "missing":

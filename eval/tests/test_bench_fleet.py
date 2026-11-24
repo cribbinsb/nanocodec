@@ -294,3 +294,39 @@ def test_estimates_and_fleet_size_come_from_expected_seconds():
     assert fleet.fleet_size(work, target_minutes=1, vcpu_cap=1000, box_vcpus=8) == 3
     many = [{"id": str(i), "expected_s": 6.0} for i in range(1000)]
     assert fleet.fleet_size(many, target_minutes=30, vcpu_cap=1000, box_vcpus=8) == 5
+
+
+def test_canaries_are_short_jobs_of_the_first_clip_not_the_queue_head():
+    """Review #1: with longest first, the head is the longest job; canaries must stay short."""
+    planned = [{"id": "vvenc", "input": "a", "expected_s": 850.0},
+               {"id": "x264-uf", "input": "a", "expected_s": 0.5},
+               {"id": "x264-vf", "input": "a", "expected_s": 2.5},
+               {"id": "av1-m", "input": "a", "expected_s": 4.0},
+               {"id": "hevc-s", "input": "a", "expected_s": 30.0},
+               {"id": "other", "input": "b", "expected_s": 3.0}]
+    assert [j["id"] for j in fleet.canary_jobs(planned, "a", 3)] == ["x264-vf", "av1-m", "x264-uf"]
+
+
+def test_the_default_fleet_budget_follows_the_sized_fleet(tmp_path, monkeypatch):
+    """Review #9: `--boxes 0` sizes the fleet first; the budget is then 1.5 x boxes x per-box,
+    never $0."""
+    import types
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "jobs.json").write_text(json.dumps(
+        [{"id": str(i), "input": "a", "family": "f", "w": 1280, "h": 720, "frames": 150,
+          "expected_s": 600.0} for i in range(30)]))
+    seen = {}
+    monkeypatch.setattr(fleet, "require_capped_scope", lambda: None)
+    monkeypatch.setattr(fleet, "check_gate", lambda a: None)
+    monkeypatch.setattr(fleet, "check_free_disk", lambda p: None)
+    monkeypatch.setattr(fleet, "measured_durations", lambda b: {str(i): 600.0 for i in range(30)})
+    monkeypatch.setattr(fleet, "Fleet", lambda a, todo, stop, planned=None:
+                        (_ for _ in ()).throw(SystemExit(seen.update(a=a))))
+    a = types.SimpleNamespace(run=run, series="c8i", boxes=0, target_minutes=30, vcpu_cap=1000,
+                              types=("c8i.2xlarge",), fleet_budget=None, budget=0.3)
+    try:
+        fleet.run(a)
+    except SystemExit:
+        pass
+    assert seen["a"].boxes > 0 and seen["a"].fleet_budget == 1.5 * seen["a"].boxes * 0.3
