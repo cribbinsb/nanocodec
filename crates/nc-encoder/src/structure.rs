@@ -707,6 +707,46 @@ mod tests {
     }
 
     #[test]
+    fn high_rates_keep_still_scenes_flat() {
+        let rule = AdaptiveRule {
+            max_camera_motion: 1.0,
+            max_compensable: 0.5,
+            min_still: 0.0,
+            max_repeat_share: 1.0,
+            max_static: 1.0,
+            max_camera_jitter: CAMERA_JITTER_OFF,
+            max_noise_residual: NOISE_RESIDUAL_OFF,
+            max_inheritance_loss: INHERITANCE_LOSS_OFF,
+            noise_compensable: 0.0,
+            enter_ratio: 0.9,
+            min_quantizer: 0.5,
+        };
+        let still = MotionSignal {
+            camera_motion: 0.0,
+            compensable: Some(0.1),
+            still_fraction: 0.0,
+            repeat: None,
+            static_fraction: None,
+            residual: None,
+        };
+        // A still scene layers at a coarse quantizer and stays flat at a fine one.
+        for (quantizer, layered) in [(0.8, true), (0.2, false)] {
+            let mut s = TemporalStructure::adaptive(3, rule);
+            let mut layers = Vec::new();
+            for i in 0..12u64 {
+                layers.push(s.next(i, i == 0).position.layer);
+                s.observe(still);
+                s.observe_quantizer(quantizer);
+            }
+            assert_eq!(
+                layers.iter().any(|&l| l > 0),
+                layered,
+                "quantizer {quantizer}"
+            );
+        }
+    }
+
+    #[test]
     fn noisy_still_scenes_stay_flat() {
         let rule = AdaptiveRule {
             max_camera_motion: 16.0,
