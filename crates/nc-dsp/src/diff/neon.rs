@@ -101,6 +101,32 @@ pub(crate) fn diff_fns() -> DiffFns {
     functions
 }
 
+/// Install SVE2 dot accumulation for eight-wide sub-pixel variance.
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+pub(crate) fn install_sve2(table: &mut DiffFns) {
+    table.sub_pixel_variance[1] = subpel_8_sve2;
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+#[target_feature(enable = "neon")]
+unsafe fn subpel_8_sve2(
+    rf: &[u8],
+    ref_stride: usize,
+    x_offset: usize,
+    y_offset: usize,
+    src: &[u8],
+    src_stride: usize,
+    h: usize,
+) -> Variance {
+    // SAFETY: runtime dispatch verified SVE2. The generic driver starts
+    // with zero accumulators. At most 8x64 terms of 255^2 fit in i32.
+    unsafe {
+        generic::sub_pixel_variance::<crate::simd::neon::I16x8Sve2, 8>(
+            rf, ref_stride, x_offset, y_offset, src, src_stride, h,
+        )
+    }
+}
+
 /// Defines the four kernels of one width on one lane type.
 macro_rules! width_kernels {
     ($lanes:ty, $width:literal, $residual:ident, $add:ident, $variance:ident, $energy:ident, $subpel:ident) => {

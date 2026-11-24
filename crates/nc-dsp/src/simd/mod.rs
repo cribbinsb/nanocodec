@@ -57,6 +57,10 @@ pub(crate) mod simd128;
 #[allow(unsafe_code)]
 pub(crate) mod neon_dot;
 
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+#[allow(unsafe_code)]
+pub(crate) mod sve2;
+
 /// A vector of `LANES` signed 32-bit lanes (transform arithmetic).
 pub(crate) trait I32Lanes: Copy {
     /// Lanes per vector.

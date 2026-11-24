@@ -208,7 +208,7 @@ impl Default for Dsp {
 
 impl Dsp {
     /// Kernels for the fastest ISA this CPU and build support.
-    /// `NC_DSP_ISA` may force `scalar`, `avx2`, `avx512`, `neon` or `simd128`;
+    /// `NC_DSP_ISA` may force `scalar`, `avx2`, `avx512`, `neon`, `sve2` or `simd128`;
     /// absent or `auto` selects the fastest supported tier. The environment
     /// is read once per table, never in a kernel. [`Self::with_isa`] ignores it.
     ///
@@ -239,6 +239,14 @@ impl Dsp {
         #[cfg(target_arch = "x86_64")]
         if isa == Isa::Avx512 {
             return Self::avx512();
+        }
+        #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+        if isa == Isa::Sve2 {
+            let mut dsp = Self::with_isa(Isa::Neon)?;
+            dsp.isa = isa;
+            diff::neon::install_sve2(&mut dsp.diff);
+            txfm::neon::install_sve2(&mut dsp.txfm);
+            return Some(dsp);
         }
         let (pixel, sample, txfm, mc, diff) = match isa {
             Isa::Scalar => (
@@ -4391,7 +4399,7 @@ impl Dsp {
         );
         let q = txfm::QuantTerms::with_dc_rounding(q, dc_rounding_q7);
         #[cfg(target_arch = "aarch64")]
-        if self.isa == Isa::Neon {
+        if self.isa != Isa::Scalar {
             // SAFETY: the ISA and every slice's extent were checked above.
             return unsafe { txfm::neon::quantize_wide_eob(coeffs, &q, out, scan) };
         }

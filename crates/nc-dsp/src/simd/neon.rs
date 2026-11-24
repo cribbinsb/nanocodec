@@ -45,7 +45,11 @@ pub(crate) struct I32x4(int32x4_t);
 
 /// Eight `i16` lanes.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct I16x8(int16x8_t);
+pub(crate) struct I16x8Kernel<const SVE2: bool>(int16x8_t);
+
+pub(crate) type I16x8 = I16x8Kernel<false>;
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+pub(crate) type I16x8Sve2 = I16x8Kernel<true>;
 
 /// Four `i16` lanes (a 64-bit register).
 #[derive(Debug, Clone, Copy)]
@@ -414,7 +418,7 @@ fn round_shift_narrow_pair(lo: int32x4_t, hi: int32x4_t, round: i32, shift: u32)
     }
 }
 
-impl I16Lanes for I16x8 {
+impl<const SVE2: bool> I16Lanes for I16x8Kernel<SVE2> {
     const LANES: usize = 8;
     type Acc = [int32x4_t; 2];
 
@@ -639,6 +643,14 @@ impl I16Lanes for I16x8 {
 
     #[inline(always)]
     fn acc_add_sq(acc: Self::Acc, a: Self) -> Self::Acc {
+        #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+        if SVE2 {
+            // SAFETY: the SVE2 caller selected this lane type after detection.
+            // Its SSE accumulator starts at zero and holds squared byte
+            // differences for an 8×64 block at most. Each low word remains
+            // below i32::MAX and the other words stay zero.
+            return [unsafe { super::sve2::add_squares(acc[0], a.0) }, acc[1]];
+        }
         // SAFETY: NEON kernels only (module docs).
         unsafe {
             [

@@ -55,6 +55,8 @@ impl BlockCopy {
         if !isa.is_supported() {
             return None;
         }
+        #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+        let isa = if isa == Isa::Sve2 { Isa::Neon } else { isa };
         Some(match isa {
             #[cfg(target_arch = "x86_64")]
             Isa::Avx512 => Self::table::<avx512::Avx512>(
