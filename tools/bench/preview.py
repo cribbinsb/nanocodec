@@ -22,6 +22,7 @@ import json
 import math
 import re
 import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -89,6 +90,24 @@ DATASETS = (
 #: open on each family's own anchor-valid clips and say so (owner, 2026-11-24: AOM-CTC CBR,
 #: 9 of 34).
 THIN_COMMON_SHARE = 0.4
+#: The build record of the binaries a run used (tools/anchors/build_anchors.sh --opt and
+#: tools/dev/pgo_build.sh write it; procedure section 3): BUILD.json (ours), build-flags.json
+#: and SHA256SUMS (the references).
+DEFAULT_BUILD_STORE = Path.home() / "nanocodec-data" / "anchors" / "x86_64-opt-bp3"
+OWN_BINARY = "nanocodec"
+#: The reference encoders: the name shown, its entry in build-flags.json's `tools`, and the
+#: programs of it a run manifest hashes.
+REFERENCE_BUILDS = (
+    ("x264", "x264", ("x264",)),
+    ("x265", "x265", ("x265",)),
+    ("SVT-AV1", "svtav1", ("SvtAv1EncApp",)),
+    ("libaom", "libaom", ("aomenc", "svc_encoder_rtc")),
+    ("libvpx", "libvpx", ("vpxenc",)),
+    ("Kvazaar", "kvazaar", ("kvazaar",)),
+    ("VVenC", "vvenc", ("vvencFFapp",)),
+    ("openh264", "openh264", ("openh264-harness",)),
+)
+COMMIT_SHOWN = 9
 SET_COMMON = "common"
 SET_OWN = "own"
 
@@ -165,13 +184,56 @@ def same_streams(families: dict) -> dict[str, str]:
     return twins
 
 
+def read_json(path: Path) -> dict:
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def commit_date(commit: str) -> str | None:
+    """A commit's date in UTC as git records it, or None where this checkout lacks it."""
+    shown = subprocess.run(
+        ["git", "-C", str(REPO), "show", "-s", "--date=format-local:%Y-%m-%d %H:%M UTC",
+         "--format=%cd", commit], capture_output=True, text=True, env={"TZ": "UTC"}, check=False)
+    return shown.stdout.strip() or None
+
+
+def build_identity(manifests: list[dict], store: Path) -> dict:
+    """The builds a report's runs coded with, from the build record whose SHA-256s equal the
+    run manifests' (never from a name): ours (commit, its date, version, how it was built)
+    and each reference encoder (pinned ref and commit, LTO, PGO). A binary the record does
+    not hold with that hash is None: the pages print it as not recorded."""
+    used: dict[str, set[str]] = {}
+    for m in manifests:
+        for name, sha in m["binaries"].items():
+            used.setdefault(name, set()).add(sha)
+    sums = {}
+    if (store / "SHA256SUMS").is_file():
+        for line in (store / "SHA256SUMS").read_text().splitlines():
+            sha, name = line.split()
+            sums[Path(name).name] = sha
+    ours = read_json(store / "BUILD.json").get(OWN_BINARY)
+    own = None
+    if ours and used.get(OWN_BINARY) == {ours["sha256"]}:
+        own = {"commit": ours["commit"][:COMMIT_SHOWN], "date": commit_date(ours["commit"]),
+               "version": ours["version"].removesuffix(ours["commit"]).strip(),
+               "build": ours["build"], "sha256": ours["sha256"]}
+    tools = read_json(store / "build-flags.json").get("tools", {})
+    references = []
+    for name, key, programs in REFERENCE_BUILDS:
+        hashed = [p for p in programs if p in used]
+        known = key in tools and hashed and all(used[p] == {sums.get(p)} for p in hashed)
+        references.append({"name": name, "programs": list(programs)} | (
+            {"version": tools[key]["ref"], "commit": tools[key]["commit"][:COMMIT_SHOWN],
+             "lto": tools[key]["lto"], "pgo": tools[key]["pgo"]} if known else {"version": None}))
+    return {"nanocodec": own, "references": references, "record": str(store)}
+
+
 def recorded(manifests: list[dict], key: str) -> list[dict]:
     """The entries of a manifest list (patches, exceptions) over a report's runs, each once."""
     entries = [e for m in manifests for e in m.get(key) or []]
     return [e for i, e in enumerate(entries) if e not in entries[:i]]
 
 
-def view(dataset: Dataset, mode: str, series: str, path: Path) -> dict:
+def view(dataset: Dataset, mode: str, series: str, path: Path, store: Path) -> dict:
     """One report (a dataset in a rate mode, timed on one series) as a page view."""
     report = json.loads(path.read_text())
     body = report["series"][series]
@@ -191,7 +253,7 @@ def view(dataset: Dataset, mode: str, series: str, path: Path) -> dict:
         "procedure_commits": sorted({m["procedure_commit"] for m in manifests}),
         "patches": recorded(manifests, "patches"),
         "exceptions": recorded(manifests, "exceptions"),
-        "binaries": manifests[0]["binaries"],
+        "binaries": manifests[0]["binaries"], "build": build_identity(manifests, store),
         "envelope": report["envelope"], "speed_provisional": report["speed_provisional"],
         "refused_windows": report["refused_boxes"],
         "same_streams": twins, "source": str(path),
@@ -200,14 +262,14 @@ def view(dataset: Dataset, mode: str, series: str, path: Path) -> dict:
     }
 
 
-def site_data(bench: Path, series: str) -> dict:
+def site_data(bench: Path, series: str, store: Path = DEFAULT_BUILD_STORE) -> dict:
     """Every report found under `bench`, and the ones not there yet."""
     views, missing = [], []
     for dataset in DATASETS:
         for mode in MODES:
             path = report_path(bench, dataset.key, mode, series)
             if path.is_file():
-                views.append(view(dataset, mode, series, path))
+                views.append(view(dataset, mode, series, path, store))
             else:
                 missing.append({"id": f"{dataset.key}-{mode}", "dataset": dataset.key,
                                 "rate_mode": mode, "path": str(path)})
@@ -243,14 +305,18 @@ def main(argv: list[str] | None = None) -> None:
                     help="where the bp3-<dataset>-<mode>-<series>-report directories are")
     ap.add_argument("--series", default="c8i", choices=sorted(MACHINES),
                     help="the timing series")
+    ap.add_argument("--build-store", type=Path, default=DEFAULT_BUILD_STORE,
+                    help="the build record of the runs' binaries (BUILD.json, build-flags.json)")
     a = ap.parse_args(argv)
     if not a.out.is_absolute():
         ap.error("--out takes an absolute path")
-    data = site_data(a.bench, a.series)
+    data = site_data(a.bench, a.series, a.build_store)
     index = write_site(data, a.out)
     for v in data["views"]:
         print(f"{v['id']}: {len(v['values'])} families, common set {v['common_clips']} of "
               f"{v['view_clips']} clips ({v['source']})")
+        own = v["build"]["nanocodec"]
+        print(f"  nanocodec build: {own['commit'] + ', ' + str(own['date']) if own else 'NOT RECORDED'}")
     for m in data["missing"]:
         print(f"{m['id']}: no report found ({m['path']})")
     print(f"wrote {index}")

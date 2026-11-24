@@ -35,6 +35,33 @@ export function interval(bd) {
 
 export const mean = (bd) => (bd ? bd.mean : null);
 
+const notRecorded = () => el('strong', { class: 'not-recorded' }, 'not recorded');
+
+/** One build identity: our source commit, its date, version and build type, and each
+ * reference encoder's version, from the build record matched by the runs' binary hashes. */
+function buildLines(build, views) {
+  const own = build.nanocodec;
+  return el('div', { class: 'build-identity' },
+    el('div', {}, el('strong', {}, 'nanocodec build: '),
+      own ? [`source commit ${own.commit}, `, own.date || ['commit date ', notRecorded()], `; ${own.version}; build type: ${own.build}`] : notRecorded(),
+      el('span', { class: 'dim' }, ` (${views})`)),
+    el('div', {}, el('strong', {}, 'Reference encoders: '), build.references.flatMap((r, i) => [
+      i ? '; ' : '', `${r.name} `, r.version ? `${r.version} (${r.commit})` : notRecorded()]),
+      '. Each is built with LTO and PGO where its build allows (the Method page lists them).'));
+}
+
+/** The builds the results are for, at the top of every page: one block where every view used
+ * the same binaries, else one per group of views. */
+function buildIdentity(data) {
+  const groups = new Map();
+  for (const view of data.views) {
+    const key = JSON.stringify(view.build);
+    groups.set(key, [...(groups.get(key) || []), view]);
+  }
+  return [...groups.values()].map((views) => buildLines(views[0].build,
+    groups.size === 1 ? 'every view' : views.map((v) => viewTitle(data, v)).join('; ')));
+}
+
 /** The preview banner, with the reports not there yet. */
 export function banner(data) {
   const missing = data.missing.map((m) => `${data.datasets[m.dataset].name} ${data.modes[m.rate_mode]}`);
@@ -43,7 +70,8 @@ export function banner(data) {
     el('strong', {}, `${data.preview}.`),
     ` Benchmark procedure ${data.procedure}; every figure is from the procedure's own reports. `,
     'The runs are at the procedure’s interim phase, which is not a publishable phase. ',
-    missing.length ? `No report found for (not shown): ${missing.join('; ')}.` : null);
+    missing.length ? `No report found for (not shown): ${missing.join('; ')}.` : '',
+    ...buildIdentity(data));
 }
 
 /** What a view measured, on what, against what: the statement under every chart and table. */

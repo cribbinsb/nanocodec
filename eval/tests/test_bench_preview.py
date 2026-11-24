@@ -10,6 +10,19 @@ sys.path.insert(0, str(REPO / "tools" / "bench"))
 import preview as bench_site  # noqa: E402
 
 SERIES = "c8i"
+BINARIES = {"nanocodec": "aa", "x264": "bb", "x265": "cc"}
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+def build_store(path, own_sha="aa"):
+    """A build record: ours at COMMIT, x264 with the run's hash, x265 with another."""
+    path.mkdir()
+    (path / "BUILD.json").write_text(json.dumps({"nanocodec": {
+        "commit": COMMIT, "version": f"nanocodec 9.9.9 {COMMIT}", "sha256": own_sha, "build": "PGO"}}))
+    (path / "SHA256SUMS").write_text("bb  bin/x264\nzz  bin/x265\n")
+    tool = {"ref": "v1", "commit": COMMIT, "lto": "yes", "pgo": "yes"}
+    (path / "build-flags.json").write_text(json.dumps({"tools": {"x264": tool, "x265": tool}}))
+    return path
 
 
 def bd(mean):
@@ -32,7 +45,7 @@ def write_report(bench, dataset, mode, families, view_clips=10, common_clips=8):
             "ms_ssim": "x264-medium~ssim"}
     path.write_text(json.dumps({
         "manifests": [{"procedure_commit": "abc", "phase": {"INIT_MS": 1000},
-                       "phase_name": "interim", "binaries": {"x264": "00"}}],
+                       "phase_name": "interim", "binaries": BINARIES}],
         "series": {SERIES: {"view_clips": view_clips, "common_clips": common_clips,
                             "families": families, "zero_line": zero, "front": ["x264-medium"]}},
         "speed_provisional": False, "envelope": True, "envelope_dropped": {},
@@ -93,3 +106,20 @@ def test_the_preview_directory_is_self_contained(tmp_path):
     index = bench_site.write_site(bench_site.site_data(tmp_path / "bench", SERIES), tmp_path / "out")
     assert index.is_file() and (index.parent / "data" / bench_site.DATA_NAME).is_file()
     assert all((index.parent / name).is_file() for name in bench_site.SHARED_ASSETS)
+
+
+def test_the_build_is_the_record_whose_hashes_equal_the_runs(tmp_path):
+    build = bench_site.build_identity([{"binaries": BINARIES}], build_store(tmp_path / "store"))
+    assert build["nanocodec"]["commit"] == COMMIT[:bench_site.COMMIT_SHOWN]
+    assert build["nanocodec"]["version"] == "nanocodec 9.9.9" and build["nanocodec"]["build"] == "PGO"
+    versions = {r["name"]: r["version"] for r in build["references"]}
+    assert versions["x264"] == "v1"
+    assert versions["x265"] is None  # another binary than the record's
+    assert versions["libvpx"] is None  # not in the run or the record
+
+
+def test_a_build_the_record_does_not_hold_is_not_recorded(tmp_path):
+    other = bench_site.build_identity([{"binaries": BINARIES}], build_store(tmp_path / "store", "ff"))
+    none = bench_site.build_identity([{"binaries": BINARIES}], tmp_path / "absent")
+    assert other["nanocodec"] is None and none["nanocodec"] is None
+    assert all(r["version"] is None for r in none["references"])
