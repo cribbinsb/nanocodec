@@ -866,8 +866,10 @@ def arm_score_bin(run: Path) -> Path:
         if not source.exists():
             raise SystemExit(f"refused: the Arm scoring tool {source} is missing")
         link = target / name
-        if not link.exists():
+        try:  # scoring slots make these links at once: the first wins
             link.symlink_to(source)
+        except FileExistsError:
+            pass
     return target
 
 
