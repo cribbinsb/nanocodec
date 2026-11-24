@@ -11800,9 +11800,9 @@
   "graviton": "release 0.6.0, PGO build (207745d7)"
  },
  "ladder_kbps": [
+  150,
   300,
-  500,
-  800,
+  600,
   1200
  ],
  "low_ladder_kbps": [

@@ -48,13 +48,17 @@ from .config import load_paths
 from .encoders.nanocodec import current_family_name, preset_cli_args
 from .plotted import own_names
 from .publicnames import credit
-from .realuse import DEFAULT_FRAMES, LADDER_KBPS
+from .realuse import DEFAULT_FRAMES
 
 REPO = Path(__file__).resolve().parents[2]
 RESULTS = REPO / "docs" / "results"
 INDEPENDENT = RESULTS / "independent-2026-11-13"
 SITE_DATA = REPO / "web" / "results" / "data"
 README = REPO / "README.md"
+#: The rate ladder (720p30 kbps, scaled by pixel rate^0.75) the published pre-BP-3 charts were
+#: measured on. The dev screens moved to BP-3.10's ladder (nceval.rate_ladder) on 2026-11-24;
+#: these pages describe the charts as measured.
+CHART_LADDER_KBPS = (150, 300, 600, 1200)
 DOCS_EXAMPLES = REPO / "web" / "docs" / "examples"
 #: The sources the usage pages show: crates/nc-capi/examples/roundtrip.c is built
 #: and run by tools/ci/capi_check.sh, the Rust example by the workspace tests.
@@ -862,7 +866,7 @@ def chart_data() -> dict:
         "platforms": platforms, "points": points, "views": views,
         # a machine whose one session timed all our points at one build says which
         "timing_builds": timing_builds,
-        "ladder_kbps": list(LADDER_KBPS), "low_ladder_kbps": list(LOW_LADDER_KBPS),
+        "ladder_kbps": list(CHART_LADDER_KBPS), "low_ladder_kbps": list(LOW_LADDER_KBPS),
         "upper_ladder_kbps": list(UPPER_LADDER_KBPS),
         "rate_regimes": [{"key": r.key, "label": r.label, "low_kbps": r.low_kbps,
                           "high_kbps": r.high_kbps} for r in RATE_REGIMES],
