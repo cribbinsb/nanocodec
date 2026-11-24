@@ -773,9 +773,10 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 stats_and_energy,
             )
         } else {
+            let mode_bits = backend.inter_mode_pricer(block);
             let mut best_cost: Option<f32> = None;
             rank_with_stats(candidates, |i, mv| {
-                let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
+                let bits = mode_bits(backend, block, mv);
                 let scale = if i < cheap { 1.0 } else { new_rate_scale };
                 let rate = lambda * scale * bits;
                 // Isolated legal-rate P probes: HEVC/AV1 −1.2%, parity identical
@@ -863,10 +864,11 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     let distortion_of = |mv: Mv| n_variance::<B>(stats_of(mv), block) as f32;
     let distortion_of_four =
         |mvs: [Mv; 4]| stats_of_four(mvs).map(|stats| n_variance::<B>(stats, block) as f32);
+    let mode_bits = backend.inter_mode_pricer(block);
     let mut refine_cost = RateAfterDistortion {
         distortion: &distortion_of,
         distortion_four: &distortion_of_four,
-        rate: |mv: Mv| lambda * backend.mode_bits(block, &PredictionMode::Inter(mv)),
+        rate: |mv: Mv| lambda * mode_bits(backend, block, mv),
     };
     let best = rank(candidates, |mv| refine_cost.cost(mv));
     // Only the winner is refined: refining every candidate (or the search
@@ -1766,9 +1768,10 @@ fn rank_cached_exact<B: CodecBackend, const GATHER: bool>(
     prune: &ExactPrune<'_>,
     mut stats_and_energy: impl FnMut(Mv) -> (Variance, Option<u64>),
 ) -> ((f32, f32, Mv), Variance) {
+    let mode_bits = backend.inter_mode_pricer(block);
     let mut cached_best_cost = None;
     rank_with_stats(candidates, |i, mv| {
-        let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
+        let bits = mode_bits(backend, block, mv);
         let scale = if i < cheap { 1.0 } else { new_rate_scale };
         let rate = lambda * scale * bits;
         let exact = !mv.is_full_pel() && measurer.allows(mv);

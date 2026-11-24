@@ -1297,6 +1297,13 @@ pub trait CodecBackend {
         0.0
     }
 
+    /// Prepare the part of inter-mode pricing shared by all candidates of a
+    /// block. Caching a candidate's prediction can still mutate the backend
+    /// while ranking, so the returned estimator owns any prepared state.
+    fn inter_mode_pricer(&self, _block: &Block) -> impl Fn(&Self, &Block, Mv) -> f32 + use<Self> {
+        |backend, block, mv| backend.mode_bits(block, &PredictionMode::Inter(mv))
+    }
+
     /// Whether frame quantizers are owned by rate control rather than fixed-QP boosts.
     fn set_rate_control_enabled(&mut self, _enabled: bool) {}
 

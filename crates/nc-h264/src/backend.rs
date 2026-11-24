@@ -350,6 +350,13 @@ const SKIP_BITS: f32 = 1.0;
 const INTER_16X16_OVERHEAD_BITS: f32 = 4.0; // skip flag, mb_type, a cheap cbp
 const INTRA_16X16_BITS: f32 = 9.0; // skip flag, prefix, mb_type, chroma mode
 
+#[inline]
+fn inter_mv_bits(mv: Mv, mvp: Mv, overhead: f32) -> f32 {
+    overhead
+        + mvd_bits(i32::from(mv.x) - i32::from(mvp.x))
+        + mvd_bits(i32::from(mv.y) - i32::from(mvp.y))
+}
+
 /// The H.264 backend.
 #[derive(Debug)]
 pub struct H264Backend {
@@ -3072,10 +3079,30 @@ impl CodecBackend for H264Backend {
                 if Some(mv) == skip {
                     return SKIP_BITS;
                 }
-                INTER_16X16_OVERHEAD_BITS
-                    + ref_idx_bits
-                    + mvd_bits(i32::from(mv.x) - i32::from(mvp.x))
-                    + mvd_bits(i32::from(mv.y) - i32::from(mvp.y))
+                inter_mv_bits(mv, mvp, INTER_16X16_OVERHEAD_BITS + ref_idx_bits)
+            }
+        }
+    }
+
+    // Hoisting the predictor and reference lookup saves cycles on
+    // Graviton 4. On x86, the inlined rate loop regresses the Faster
+    // preset, so use the engine's ordinary per-candidate pricing there.
+    #[cfg(target_arch = "aarch64")]
+    fn inter_mode_pricer(&self, block: &Block) -> impl Fn(&Self, &Block, Mv) -> f32 + use<> {
+        let range = self.mv_range;
+        let PredictedVectors {
+            skip,
+            mvp,
+            ref_idx_bits,
+        } = self.predicted_vectors(block);
+        let overhead = INTER_16X16_OVERHEAD_BITS + ref_idx_bits;
+        move |_, _, mv| {
+            if !range.contains(i32::from(mv.x), i32::from(mv.y)) {
+                f32::INFINITY
+            } else if Some(mv) == skip {
+                SKIP_BITS
+            } else {
+                inter_mv_bits(mv, mvp, overhead)
             }
         }
     }
