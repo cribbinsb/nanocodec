@@ -2499,6 +2499,7 @@ impl<B: CodecBackend> Encoder<B> {
             let (width, height) = (self.layer.coded_width, self.layer.coded_height);
             luma_mse(&self.dsp, coded_source, recon, width, height)
         });
+        let realised_offset = self.realised_block_offset();
         let repeating = self.repeating;
         let inheriting = self.layer.inheritance.as_mut().filter(|_| !repeating);
         if let (Some(inheritance), Some(mse)) = (inheriting, mse) {
@@ -2511,7 +2512,13 @@ impl<B: CodecBackend> Encoder<B> {
             };
             let step =
                 self.quantizer_steps[(quantizer as usize).min(self.quantizer_steps.len() - 1)];
-            inheritance.observe(tier, QP_UNITS_PER_OCTAVE * step.log2(), mse);
+            // The quantizer the blocks were coded at, not the frame's alone: the
+            // block offsets (layer propagation, reuse) move a frame's real
+            // quantizer, and the loss per QP unit read against the frame QP alone
+            // made the inherited depth follow them (AV2 slow, propagation off,
+            // carried no second reference on crowd where medium did, 2026-11-24).
+            let qp_units = QP_UNITS_PER_OCTAVE * step.log2() + realised_offset.unwrap_or(0.);
+            inheritance.observe(tier, qp_units, mse);
         }
         if let Some(term) = self.layer.reuse.as_mut().filter(|_| reuse_frame) {
             self.layer.reuse_last_frame = Some(index);
@@ -2529,21 +2536,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let (Some(controller), true) = (self.layer.rate_control.as_mut(), self.repeating) {
             controller.repeat_frame(bit_count(data));
         } else if let Some(controller) = self.layer.rate_control.as_mut() {
-            let planned_without_offsets = self.still.without_offsets;
-            if let Some(aq) = self
-                .layer
-                .aq
-                .as_ref()
-                .filter(|aq| aq.active() && !planned_without_offsets)
-            {
-                let offsets = self.block_offsets.iter().copied();
-                let realised = controller.effective_block_offset(aq.total_weight(), offsets);
-                controller.set_realised_block_offset(realised);
-            } else if !self.in_frame_offsets.is_empty() {
-                // Steered without block AQ: the offsets are weighted by area.
-                let area = (self.layer.coded_width * self.layer.coded_height) as f64;
-                let offsets = self.in_frame_offsets.iter().copied();
-                let realised = controller.effective_block_offset(area, offsets);
+            if let Some(realised) = realised_offset {
                 controller.set_realised_block_offset(realised);
             }
             if let Some(hold) = self.hold.as_mut() {
@@ -3138,6 +3131,32 @@ impl<B: CodecBackend> Encoder<B> {
     /// `references` of frame `index` (a key frame if `key`, at the cadence
     /// strength `depth` if known) with the second reference, when it is on
     /// (`second_reference.rs`).
+    /// The block-quantizer offset the frame realised, in QP units, under rate
+    /// control: block AQ's offsets weighted as the rate model reads them, or the
+    /// in-frame steering's by area (`None` without rate control or offsets).
+    fn realised_block_offset(&self) -> Option<f64> {
+        let controller = self.layer.rate_control.as_ref()?;
+        if self.repeating {
+            return None;
+        }
+        if let Some(aq) = self
+            .layer
+            .aq
+            .as_ref()
+            .filter(|aq| aq.active() && !self.still.without_offsets)
+        {
+            let offsets = self.block_offsets.iter().copied();
+            Some(controller.effective_block_offset(aq.total_weight(), offsets))
+        } else if !self.in_frame_offsets.is_empty() {
+            // Steered without block AQ: the offsets are weighted by area.
+            let area = (self.layer.coded_width * self.layer.coded_height) as f64;
+            let offsets = self.in_frame_offsets.iter().copied();
+            Some(controller.effective_block_offset(area, offsets))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn with_second(
         &self,
         index: u64,
