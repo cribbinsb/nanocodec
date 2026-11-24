@@ -82,7 +82,8 @@ for codec in sys.argv[3:]:
   for codec in "${codecs[@]}"; do
     echo "$codec default"
     for file in presets/"$codec"-*.toml; do
-      [ -e "$file" ] && echo "$codec $(basename "$file" .toml) --preset $(basename "$file" .toml)"
+      # (a codec without flat presets must not end the function on a failed test: set -e)
+      if [ -e "$file" ]; then echo "$codec $(basename "$file" .toml) --preset $(basename "$file" .toml)"; fi
     done
   done
 }
@@ -91,13 +92,16 @@ shipped_presets > "$work/presets.txt"
 # its encoder alone
 can_decode=1
 "$instrumented" decode --help > /dev/null 2>&1 || can_decode=0
+# a build from before CBR (2026-11-06, the history page's first day) trains at a fixed QP
+rate_args=(--bitrate 600 --buffer-ms 1000)
+"$instrumented" encode --help 2>&1 | grep -q -- --bitrate || rate_args=(--qp 30)
 while read -r codec preset preset_args; do
   read -r -a preset_args <<< "$preset_args"
   case $codec in h264) ext=264 ;; hevc) ext=hevc ;; vvc) ext=vvc ;; *) ext=ivf ;; esac
   for clip in "${clips[@]}"; do
     stream=$work/streams/$codec-$preset-$(basename "$clip" .yuv).$ext
     "$instrumented" encode --codec "$codec" --input "$clip" --width 1280 --height 720 \
-      --fps 30 --frames "$frames" --intra-period 300 --bitrate 600 --buffer-ms 1000 \
+      --fps 30 --frames "$frames" --intra-period 300 "${rate_args[@]}" \
       "${preset_args[@]}" --output "$stream" > /dev/null
     [ "$can_decode" = 0 ] ||
       "$instrumented" decode --codec "$codec" --input "$stream" --frame-md5 /dev/null > /dev/null
