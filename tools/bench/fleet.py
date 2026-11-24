@@ -211,8 +211,8 @@ class WorkQueue:
     with its stream's SHA-256, on the PC, and its time bracketed by references). Boxes take
     small units of one clip; a lost box's unsettled jobs go back to pending. Thread-safe."""
 
-    def __init__(self, jobs: list[dict], unit_jobs: int = UNIT_JOBS) -> None:
-        self.lock, self.unit_jobs = threading.Lock(), unit_jobs
+    def __init__(self, jobs: list[dict], unit_jobs: int = UNIT_JOBS, slots: int = 1) -> None:
+        self.lock, self.unit_jobs, self.slots = threading.Lock(), unit_jobs, slots
         self.pending: dict[str, list[dict]] = {}
         for job in jobs:
             self.pending.setdefault(job["input"], []).append(job)
@@ -229,8 +229,11 @@ class WorkQueue:
                 return None
             here = [c for c in clips if c in resident]
             clip = here[0] if here else max(clips, key=lambda c: len(self.pending[c]))
-            unit, self.pending[clip] = (self.pending[clip][:self.unit_jobs],
-                                        self.pending[clip][self.unit_jobs:])
+            # a short queue is shared over every slot, not left to the first few (2026-11-24:
+            # 21 slow tail jobs in units of 8 would have run on 3 of 11 boxes)
+            pending = sum(map(len, self.pending.values()))
+            size = max(1, min(self.unit_jobs, -(-pending // self.slots)))
+            unit, self.pending[clip] = self.pending[clip][:size], self.pending[clip][size:]
             self.inflight.setdefault(box, {}).update((j["id"], j) for j in unit)
             return unit
 
@@ -298,7 +301,7 @@ class Fleet:
     """The shared state of one run's boxes: the queue, the costs and the stop."""
 
     def __init__(self, a, jobs: list[dict], stop: threading.Event) -> None:
-        self.a, self.queue, self.stop = a, WorkQueue(jobs), stop
+        self.a, self.queue, self.stop = a, WorkQueue(jobs, slots=a.boxes), stop
         self.base = a.run / "series" / a.series
         self.clients = SharedClients()
         self.lock = threading.Lock()

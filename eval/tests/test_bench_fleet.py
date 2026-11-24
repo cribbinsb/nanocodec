@@ -189,3 +189,9 @@ def test_the_rehearsal_takes_whole_clips_largest_and_smallest():
             for n in range(3)]
     picked = fleet.rehearsal_jobs(jobs, 2)
     assert {j["input"] for j in picked} == {"a", "c"} and len(picked) == 6
+
+
+def test_a_short_queue_is_shared_over_every_slot():
+    q = fleet.WorkQueue(jobs({"a": 21}), unit_jobs=8, slots=11)
+    sizes = [len(q.take(f"box{i}-0", set()) or []) for i in range(11)]
+    assert all(sizes) and max(sizes) == 2 and sum(sizes) == 21  # every box gets work
