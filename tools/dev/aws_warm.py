@@ -508,6 +508,29 @@ def stop(_: argparse.Namespace) -> None:
             sync_lock_path(box.instance_id).unlink(missing_ok=True)
 
 
+def stop_if_idle(instance_id: str) -> bool:
+    """Stop one warm box now if no job is on it (a GPU-scored run's broker, done with its
+    rounds, ends the box's idle tail: 2026-11-24, the 10-min tail cost more than the
+    6-quick batch it served). Under the registry lock, so no job can be placed on it
+    meanwhile. Returns whether it was stopped."""
+    with registry_lock():
+        current = path_of(instance_id)
+        if not current.exists():
+            return False
+        box = Box(json.loads(current.read_text()))
+        if box.jobs or not box.record.get("prepared"):
+            return False
+        say(f"stopping idle warm box {instance_id}")
+        box.session().cleanup()
+        current.unlink(missing_ok=True)
+        sync_lock_path(instance_id).unlink(missing_ok=True)
+        return True
+
+
+def stop_idle_command(args: argparse.Namespace) -> None:
+    sys.exit(0 if stop_if_idle(args.instance_id) else 1)
+
+
 def reap_command(_: argparse.Namespace) -> None:
     with registry_lock():
         reap()
@@ -524,6 +547,9 @@ def main(argv: list[str]) -> None:
     sub.add_parser("status").set_defaults(run=status)
     sub.add_parser("stop").set_defaults(run=stop)
     sub.add_parser("reap").set_defaults(run=reap_command)
+    idle = sub.add_parser("stop-if-idle", help="stop one box now if no job is on it")
+    idle.add_argument("instance_id")
+    idle.set_defaults(run=stop_idle_command)
     args = p.parse_args(argv)
     args.run(args)
 

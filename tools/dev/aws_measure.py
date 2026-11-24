@@ -1556,8 +1556,11 @@ def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = N
     rounds = [json.loads(line) for line in rounds_log.read_text().splitlines()] \
         if rounds_log.exists() else []
     rounds_usd = round(sum(r.get("estimated_usd") or 0.0 for r in rounds), 3)
+    tails = [r for r in rounds if "idle_tail_s" in r]  # a released box's idle time
+    rounds = [r for r in rounds if "idle_tail_s" not in r]
     say(f"the batch's encode rounds: {len(rounds)} round(s), "
-        f"{len({r.get('warm_box') for r in rounds})} box(es), ${rounds_usd}")
+        f"{len({r.get('warm_box') for r in rounds})} box(es), ${rounds_usd} with "
+        f"{sum(r['idle_tail_s'] for r in tails)} s of idle tail")
     shutil.rmtree(batch.parent, ignore_errors=True)
     out: list[dict | None] = []
     for command, home in entries:

@@ -455,3 +455,60 @@ def test_a_26_command_round_is_one_box_job(tmp_path, monkeypatch):
     runs, pull = rents[0][10], rents[0][13]
     assert len(runs) == 26 and len(pull.targets) == 26
     assert gpuscore.rounds_spent(tmp_path / "rounds.jsonl") == pytest.approx(0.02)
+
+
+def test_the_box_is_released_after_the_grace_and_its_idle_tail_counted(tmp_path):
+    """2026-11-24: the box's 10-min idle tail (~$0.03) cost more than a 6-quick batch's
+    round ($0.021); the broker stops it after the grace unless another job is on it."""
+    log, now, calls = tmp_path / "rounds.jsonl", [1000.0], []
+
+    def call(argv):
+        calls.append(argv)
+        if "--encode-rounds" in argv:
+            with log.open("a") as out:
+                out.write(json.dumps({"warm_box": "i-1", "spot_usd_per_hour": 0.18,
+                                      "estimated_usd": 0.021}) + "\n")
+        return 0
+    broker = gpuscore.RoundBroker(tmp_path, log, None, call, grace_s=120, clock=lambda: now[0])
+    broker.run_round([{"command": ["x"]}])
+    now[0] += 60
+    assert not broker.release()  # within the grace: a follow-up round may still come
+    now[0] += 61
+    assert broker.release()
+    assert calls[-1][-2:] == ["stop-if-idle", "i-1"]
+    tail = json.loads(log.read_text().splitlines()[-1])
+    assert tail["idle_tail_s"] == 121 and tail["estimated_usd"] == pytest.approx(0.18 * 121 / 3600, abs=1e-4)
+    assert gpuscore.rounds_spent(log) == pytest.approx(0.021 + tail["estimated_usd"])
+    assert not broker.release(force=True)  # released once
+
+
+def test_a_box_another_job_uses_is_left_to_its_idle_timer(tmp_path):
+    log = tmp_path / "rounds.jsonl"
+
+    def call(argv):
+        if "--encode-rounds" in argv:
+            log.write_text(json.dumps({"warm_box": "i-2", "spot_usd_per_hour": 0.18,
+                                       "estimated_usd": 0.02}) + "\n")
+            return 0
+        return 1  # stop-if-idle: a job is on it
+    broker = gpuscore.RoundBroker(tmp_path, log, None, call)
+    broker.run_round([{"command": ["x"]}])
+    assert not broker.release(force=True)
+    assert len(log.read_text().splitlines()) == 1  # no tail charged to this batch
+
+
+def test_stop_if_idle_stops_only_a_box_with_no_job(tmp_path, monkeypatch):
+    import aws_warm
+    monkeypatch.setattr(aws_warm, "REGISTRY", tmp_path / "warm")
+    (tmp_path / "warm").mkdir()
+    stopped = []
+    monkeypatch.setattr(aws_warm.Box, "session",
+                        lambda self: type("S", (), {"cleanup": lambda s: stopped.append(
+                            self.instance_id)})())
+    for name, jobs in (("i-free", {}), ("i-busy", {"other-job": 1})):
+        aws_warm.path_of(name).write_text(json.dumps(
+            {"instance_id": name, "prepared": True, "jobs": jobs, "vcpus": 32}))
+    assert aws_warm.stop_if_idle("i-free") and stopped == ["i-free"]
+    assert not aws_warm.path_of("i-free").exists()
+    assert not aws_warm.stop_if_idle("i-busy") and stopped == ["i-free"]
+    assert not aws_warm.stop_if_idle("i-gone")

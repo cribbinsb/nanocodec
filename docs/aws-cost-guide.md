@@ -332,7 +332,10 @@ their own round launched 14 new boxes ($1.19 against ~$0.3). Now every GPU-score
 once, later rounds carry every request waiting together, and rounds run one at a time, so a
 batch holds at most one warm box. `aws_measure` prints the planned first round's dollars
 before it starts and refuses a batch whose plan passes `--budget`; the broker refuses a
-round once the batch's rounds have cost `--budget`. Each result carries `batch_rounds`,
+round once the batch's rounds have cost `--budget`. After the run's last round its box
+stays 2 min for a follow-up round, then the broker stops it unless another job is on it
+(`aws_warm.py stop-if-idle`); that idle time is counted in the batch's cost (the 10-min idle
+timer had cost ~$0.03, more than a 6-quick batch's round). Each result carries `batch_rounds`,
 `batch_rounds_usd` and `batch_boxes`.
 fixedqp ab's first round runs ahead of its rate probes: the box codes the probes that choose
 the quantizers and every point, and the probes come back without their CPU times. The command runs here with VMAFx CUDA; each batch's missing points

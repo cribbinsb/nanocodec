@@ -70,6 +70,12 @@ ROUNDS_BUDGET_ENV = "NC_GPU_ROUNDS_BUDGET"
 #: running command is already waiting.
 GATHER_SECONDS = 20
 BROKER_POLL_SECONDS = 2
+#: After a run's last round, its box stays this long for a follow-up round that scoring
+#: may ask for, then is stopped unless another job is on it (`RoundBroker.release`):
+#: its idle timer would keep it 10 min, ~$0.03 on a c8g.8xlarge, more than a 6-quick
+#: batch's round ($0.021, 2026-11-24).
+RELEASE_GRACE_SECONDS = 120
+AWS_WARM = Path(__file__).resolve().parents[2] / "tools" / "dev" / "aws_warm.py"
 #: Here: the commit every encode round's box runs (the GPU run's tree, pinned at its
 #: start: the tree may change while it runs).
 TREE_COMMIT_ENV = "NC_GPU_TREE_COMMIT"
@@ -468,10 +474,14 @@ class RoundBroker:
 
     def __init__(self, directory: Path, rounds_log: Path, budget_usd: float | None,
                  call: Callable[[list[str]], int] = subprocess.call,
-                 gather_s: float = GATHER_SECONDS):
+                 gather_s: float = GATHER_SECONDS, grace_s: float = RELEASE_GRACE_SECONDS,
+                 clock: Callable[[], float] = time.time):
         self.directory, self.rounds_log, self.budget = directory, rounds_log, budget_usd
-        self._call, self.gather_s = call, gather_s
+        self._call, self.gather_s, self.grace_s, self._clock = call, gather_s, grace_s, clock
         self.rounds = 0
+        #: The box of the last round, its $/h, and when that round ended (None: released,
+        #: or no round yet).
+        self._box: tuple[str, float, float] | None = None
 
     def run_round(self, requests: list[dict]) -> int:
         spent = rounds_spent(self.rounds_log)
@@ -483,9 +493,40 @@ class RoundBroker:
         listing = self.directory / f"round-{self.rounds}.json"
         listing.write_text(json.dumps(requests))
         commit = os.environ.get(TREE_COMMIT_ENV)
-        return self._call([sys.executable, str(AWS_MEASURE), "--encode-rounds", str(listing),
-                           "--rounds-log", str(self.rounds_log),
-                           *(["--tree-commit", commit] if commit else [])])
+        status = self._call([sys.executable, str(AWS_MEASURE), "--encode-rounds", str(listing),
+                             "--rounds-log", str(self.rounds_log),
+                             *(["--tree-commit", commit] if commit else [])])
+        last = self.last_round()
+        if last.get("warm_box"):
+            self._box = (last["warm_box"], last.get("spot_usd_per_hour") or 0.0, self._clock())
+        return status
+
+    def last_round(self) -> dict:
+        lines = self.rounds_log.read_text().splitlines() if self.rounds_log.exists() else []
+        return json.loads(lines[-1]) if lines else {}
+
+    def release(self, force: bool = False) -> bool:
+        """Stop the last round's box once `grace_s` has passed since that round (`force`:
+        now, the run has no more rounds to ask for), unless another job is on it; its idle
+        time until then goes into the rounds log, so the batch's cost is the real one.
+        Returns whether it was stopped."""
+        if self._box is None:
+            return False
+        box, price, ended = self._box
+        idle_s = self._clock() - ended
+        if not force and idle_s < self.grace_s:
+            return False
+        self._box = None
+        if self._call([sys.executable, str(AWS_WARM), "stop-if-idle", box]) != 0:
+            print(f"gpu-score: warm box {box} is in use: left to its idle timer", flush=True)
+            return False
+        tail = round(price * idle_s / 3600, 4)
+        with self.rounds_log.open("a") as log:
+            log.write(json.dumps({"warm_box": box, "idle_tail_s": round(idle_s),
+                                  "estimated_usd": tail}) + "\n")
+        print(f"gpu-score: warm box {box} stopped after {idle_s:.0f} s idle (${tail})",
+              flush=True)
+        return True
 
     def pending(self) -> list[Path]:
         return sorted(p for p in self.directory.glob("req-*.json"))
@@ -507,8 +548,9 @@ class RoundBroker:
 
     def serve(self, running: Callable[[], int], done: threading.Event) -> None:
         while not (done.is_set() and not self.pending()):
-            if not self.serve_once(running()):
+            if not self.serve_once(running()) and not self.release():
                 time.sleep(BROKER_POLL_SECONDS)
+        self.release(force=True)
 
 
 def first_requests(spec: list[dict], directory: Path) -> list[dict]:
