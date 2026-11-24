@@ -15,7 +15,7 @@
 //! [`RateControlConfig::frame_drop`] the encoder skips inter frames that would
 //! overflow the buffer even at the maximum quantizer ([`RateController::should_drop`]).
 use crate::FrameRate;
-use crate::key_group::KeyGroups;
+use crate::key_group::{GroupFrame, KeyGroups};
 use crate::layer::LayerPosition;
 use crate::moving_camera::camera_motion_share;
 use crate::params::RateParams;
@@ -2410,8 +2410,11 @@ impl RateController {
             self.begin_key(index);
         } else {
             self.track_stillness(hint.static_fraction);
-            self.key_groups
-                .observe(self.frames_since_key, hint.static_fraction);
+            self.key_groups.observe(GroupFrame {
+                frames_since_key: self.frames_since_key,
+                static_fraction: hint.static_fraction,
+                camera_motion: hint.motion.map_or(0., |m| m.camera_motion),
+            });
         }
         let h = hint.value(key);
         self.frame_still_share = hint.static_fraction;

@@ -18,9 +18,10 @@
 //!   `rate.key_group_boost` mean frames, declining linearly to one mean frame
 //!   by the group's end (boost 1: the mean rate, no starving), their spend
 //!   above the mean added to the key's loan rather than read as debt;
-//! - ends the group at the first P frame whose share of unchanged blocks is
-//!   below `rate.key_group_still_from` (0: never), handing the frame back to
-//!   the normal budget;
+//! - ends the group at the first P frame whose camera moves at least
+//!   `rate.key_group_camera_from` luma samples per frame, or whose share of
+//!   unchanged blocks is below `rate.key_group_still_from` (0: neither),
+//!   handing the frame back to the normal budget;
 //! - repays the key and the group's extra over what is left of the key's
 //!   repayment phase after the group.
 //!
@@ -42,6 +43,9 @@ pub(crate) struct KeyGroupSettings {
     boost: f64,
     /// Share of unchanged blocks a P frame needs to stay in the group.
     still_from: f64,
+    /// Camera motion, in luma samples per frame, that ends the group (0:
+    /// none does).
+    camera_from: f64,
     /// QP units finer than the key at which the group's P frames are coded
     /// (`rate.key_group_level_offset`; `None`: by budget).
     level_offset: Option<f64>,
@@ -56,6 +60,7 @@ impl KeyGroupSettings {
             frames: params.key_group_frames.round().max(0.) as u32,
             boost: f64::from(params.key_group_boost),
             still_from: f64::from(params.key_group_still_from),
+            camera_from: f64::from(params.key_group_camera_from),
             level_offset: (params.key_group_level >= 0.5)
                 .then_some(f64::from(params.key_group_level_offset)),
         })
@@ -105,11 +110,22 @@ impl KeyGroups {
     }
 
     /// [`KeyGroup::observe`] of the group under way, if any.
-    pub(crate) fn observe(&mut self, frames_since_key: u32, static_fraction: f64) {
+    pub(crate) fn observe(&mut self, frame: GroupFrame) {
         if let Some(group) = self.group.as_mut() {
-            group.observe(frames_since_key, static_fraction);
+            group.observe(frame);
         }
     }
+}
+
+/// What the group reads of a P frame's analysis.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GroupFrame {
+    /// Frames since the key (1-based).
+    pub frames_since_key: u32,
+    /// Share of the frame's blocks unchanged.
+    pub static_fraction: f64,
+    /// Camera motion, in luma samples per frame (0 without motion analysis).
+    pub camera_motion: f64,
 }
 
 /// A group under way after the first key.
@@ -128,11 +144,20 @@ impl KeyGroup {
         }
     }
 
-    /// A P frame `frames_since_key` after the key, with `static_fraction` of
-    /// its blocks unchanged, is planned: the group ends at the first one that
-    /// moves or once its frames are spent.
-    pub(crate) fn observe(&mut self, frames_since_key: u32, static_fraction: f64) {
-        if frames_since_key > self.settings.frames || static_fraction < self.settings.still_from {
+    /// A P frame is planned: the group ends at the first one that moves or
+    /// once its frames are spent. The unchanged-block share alone shut out
+    /// still, detailed scenes: a noisy still hospital ward (camera motion
+    /// 0.5-2.3) and a waterfall (0.1) held 0.17-0.45 of their blocks
+    /// unchanged, under moving bodycam (0.30-0.40, camera 5-20), while the
+    /// camera separated them (bodycam, pan and videocall 5-27 from frame 1;
+    /// AV1 medium, benchmark conditions, 2026-11-25).
+    pub(crate) fn observe(&mut self, frame: GroupFrame) {
+        let settings = &self.settings;
+        let moving = settings.camera_from > 0. && frame.camera_motion >= settings.camera_from;
+        if frame.frames_since_key > settings.frames
+            || frame.static_fraction < settings.still_from
+            || moving
+        {
             self.active = false;
         }
     }
@@ -192,13 +217,33 @@ mod tests {
     #[test]
     fn a_moving_frame_ends_the_group() {
         let mut g = KeyGroup::start(settings(&[("rate.key_group_still_from", 0.6)]));
-        g.observe(1, 0.9);
+        g.observe(frame(1, 0.9, 0.));
         assert!(g.multiplier(1).is_some());
-        g.observe(2, 0.3);
+        g.observe(frame(2, 0.3, 0.));
         assert_eq!(g.multiplier(2), None);
         // Once ended it stays ended.
-        g.observe(3, 0.9);
+        g.observe(frame(3, 0.9, 0.));
         assert_eq!(g.multiplier(3), None);
+    }
+
+    #[test]
+    fn a_moving_camera_ends_the_group() {
+        let mut g = KeyGroup::start(settings(&[
+            ("rate.key_group_still_from", 0.),
+            ("rate.key_group_camera_from", 4.),
+        ]));
+        g.observe(frame(1, 0.2, 2.));
+        assert!(g.multiplier(1).is_some());
+        g.observe(frame(2, 0.2, 5.));
+        assert_eq!(g.multiplier(2), None);
+    }
+
+    fn frame(frames_since_key: u32, static_fraction: f64, camera_motion: f64) -> GroupFrame {
+        GroupFrame {
+            frames_since_key,
+            static_fraction,
+            camera_motion,
+        }
     }
 
     #[test]
