@@ -176,7 +176,11 @@ ARCH_CHOICES = ("auto", X86, ARM)
 DEFAULT_ARCH = "auto"
 #: The commands an aarch64 box runs: those that code and score our encoder only (a reference
 #: encoder's quality is the x86 build's, nceval.config.QUALITY_MACHINE).
-ARM_MODULES = ("nceval.screen", "nceval.quick", "nceval.levels")
+#: (module, sub-command), None for any sub-command. `nceval.fixedqp ab` A/Bs two builds of
+#: ours (2026-11-24 parity: streams and scores equal on c8g and x86); `fixedqp gap` and
+#: `cost` code reference encoders on their x86 quality builds, so they stay x86.
+ARM_COMMANDS = (("nceval.screen", None), ("nceval.quick", None), ("nceval.levels", None),
+                ("nceval.fixedqp", "ab"))
 ARM_FAMILY = "c8g"
 AUTO_SIZES_ARM = ((32, ("c8g.8xlarge",)), (48, ("c8g.12xlarge",)), (64, ("c8g.16xlarge",)))
 #: Points each worker should get at least (a box with fewer idles on its tail: the
@@ -662,13 +666,20 @@ def commit_of(binary: Path) -> str | None:
     return commit if len(commit) == 40 and all(c in "0123456789abcdef" for c in commit) else None
 
 
+def arm_command(command: Command) -> bool:
+    """Whether `command` may run on an aarch64 box (ARM_COMMANDS)."""
+    return any(command.module == module and sub in (None, command.sub)
+               for module, sub in ARM_COMMANDS)
+
+
 def arm_reason(runs: list[Plan], arms: list[Arm]) -> str | None:
     """Why these runs cannot go to an aarch64 box (None: they can), the aarch64 builds
     found on the way set on the arms (made on the build box when missing)."""
     # an encode round codes our encoder only (nceval.gpuscore): any GPU command may go
-    modules = {r.command.module for r in runs if not getattr(r, "encode_only", False)} - set(ARM_MODULES)
-    if modules:
-        return f"{', '.join(sorted(modules))} runs reference encoders (x86 quality builds)"
+    others = sorted(" ".join(filter(None, (r.command.module, r.command.sub))) for r in runs
+                    if not getattr(r, "encode_only", False) and not arm_command(r.command))
+    if others:
+        return f"{', '.join(others)} runs reference encoders (x86 quality builds)"
     anchors = load_paths().anchors.parent / ARM
     missing = [t for t in ("vmaf", *BOX_DECODERS) if not (anchors / "bin" / t).is_file()]
     if missing or not (anchors / VMAF_V1_MODEL).is_file():
