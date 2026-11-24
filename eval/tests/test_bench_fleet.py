@@ -42,12 +42,15 @@ def test_settled_needs_a_later_reference_and_the_stream(tmp_path):
     (box / "streams" / "j0").write_bytes(b"x")
     (box / "streams" / "j1").write_bytes(b"x")
     records = [
+        {"id": "canary-start|j0", "canary": "start", "cpu_s": 1.0, "seq": 0},
         {"reference": "x264-medium", "cpu_s": 1.0, "seq": 0},
-        {"id": "j0", "stream_sha256": "h0", "stream": "streams/j0", "seq": 0},
-        {"id": "j1", "stream_sha256": "h1", "stream": "streams/j1", "seq": 1},
-        {"id": "j2", "stream_sha256": "h2", "stream": "streams/j2", "seq": 2},
+        {"reference": "nanocodec-av1@medium", "cpu_s": 2.0, "seq": 0},
+        {"reference": "nanocodec-av1@medium", "cpu_s": 2.0, "seq": 3},
+        {"id": "j0", "stream_sha256": "h0", "stream": "streams/j0", "seq": 0, "cpu_s": 1.0},
+        {"id": "j1", "stream_sha256": "h1", "stream": "streams/j1", "seq": 1, "cpu_s": 1.0},
+        {"id": "j2", "stream_sha256": "h2", "stream": "streams/j2", "seq": 2, "cpu_s": 1.0},
         {"reference": "x264-medium", "cpu_s": 1.0, "seq": 3},
-        {"id": "j3", "stream_sha256": "h3", "stream": "streams/j3", "seq": 3},
+        {"id": "j3", "stream_sha256": "h3", "stream": "streams/j3", "seq": 3, "cpu_s": 1.0},
     ]
     (box / "encodes.jsonl").write_text("\n".join(map(json.dumps, records)) + "\n{partial")
     assert fleet.settled_ids(box, keep_streams=True) == {"j0", "j1"}  # j2: no stream on the PC

@@ -254,21 +254,33 @@ class WorkQueue:
             return len(self.settled) >= self.total and not any(self.pending.values())
 
 
-def settled_ids(box_dir: Path, keep_streams: bool) -> set[str]:
-    """The jobs a box's downloaded records settle: bracketed by references (BP-3.11 rule 6),
-    with the stream itself on the PC when the run keeps streams (rule 5)."""
-    import report
+def box_records(box_dir: Path) -> list[dict]:
+    """A box's downloaded records (a line still being written is skipped)."""
     path = box_dir / "encodes.jsonl"
-    if not path.exists():
-        return set()
     records = []
-    for line in path.read_text().splitlines():
+    for line in (path.read_text().splitlines() if path.exists() else []):
         try:
             records.append(json.loads(line))
-        except json.JSONDecodeError:  # a line still being written when downloaded
+        except json.JSONDecodeError:
             continue
-    return {r["id"] for r in report.bracketed(records)
-            if not keep_streams or (box_dir / r["stream"]).exists()}
+    return records
+
+
+def settled_ids(box_dir: Path, keep_streams: bool) -> set[str]:
+    """The jobs a box's downloaded records settle: valid by the report's own rule, checked as
+    the records arrive (BP-3.11: bracketed by references, outside V6-refused windows, not
+    V7-slow, the box's canaries in line), with the stream itself on the PC when the run keeps
+    streams. A refused job never settles, so it goes back to the queue when its box ends and
+    is coded again while the fleet is still up: the report needs no fill-in pass."""
+    import report
+    records = box_records(box_dir)
+    if not records:
+        return set()
+    try:
+        valid, _ = report.timed_records(box_dir.name, records)
+    except report.ReportRefusal:  # not judgeable yet (e.g. before its canaries are in)
+        return set()
+    return {r["id"] for r in valid if not keep_streams or (box_dir / r["stream"]).exists()}
 
 
 class BoxLost(RuntimeError):

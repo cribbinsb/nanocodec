@@ -313,7 +313,8 @@ def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scrat
     hw = perf.result() if perf else {}
     if hw.get("counters", {}).get("cycles"):
         hw["effective_ghz"] = hw["counters"]["cycles"] / cpu_s / 1e9
-    return {**hw, "cpu_s": cpu_s, "user_s": usage.ru_utime, "sys_s": usage.ru_stime, "wall_s": wall,
+    return {**hw, "end_unix": round(time.time(), 1),  # for the driver's measured rates
+            "cpu_s": cpu_s, "user_s": usage.ru_utime, "sys_s": usage.ru_stime, "wall_s": wall,
             "steal": (ticks1[STEAL_FIELD] - ticks0[STEAL_FIELD]) / max(1, total),
             "major_faults": usage.ru_majflt, "working_threads": sampler.working(),
             "cpus_allowed": sorted(sampler.allowed),
