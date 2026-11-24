@@ -1436,6 +1436,28 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   codec at Default and Fast. If the off path costs something, test the flag
   per block or frame, not per coefficient.
 
+### Multi-stage cloud runs
+
+Why: the BP-3 benchmark run took about 19 h against a 3 h estimate, and its failures were found
+one at a time at full scale ([RCA](analysis/bp3-benchmark-rca-2026-11-24.md); the run's numbers in
+[bp3-run-lessons](analysis/bp3-run-lessons-2026-11-24.md)). Every run of several cloud stages
+(benchmarks, chart refreshes, trains of many arms) follows five rules:
+
+1. **Rehearsal first.** A small run through every stage (whole sample clips, the largest and the
+   smallest, with one forced spot reclaim) passes before the full launch (`fleet.py rehearse`).
+2. **Validity during the run.** Each record is checked against the report's validity rules as it
+   arrives, and refused work is redone while the boxes are up, never in a fill-in pass afterwards.
+3. **Stages overlap.** A stage starts as soon as its first inputs exist (scoring while encoding,
+   history with the main fleets), not after the previous stage ends.
+4. **Measured status and ETA.** Progress, rates, ETAs and spend come from measured records
+   (`fleet.py status`), never from estimates; an ETA given to the owner names its basis.
+5. **One approved envelope, no mid-run stops.** The preflight prices the whole run with a stated
+   margin (`fleet.py preflight`); once approved, nothing inside it stops the run for approval.
+
+Every tool that rents spot also follows the reclaim rules of
+[aws-cost-guide.md](aws-cost-guide.md) ("Spot reclaims: every tool is designed for them"), and
+`tools/ci/check_aws_launchers.py` enforces the launch rules.
+
 ### Reference builds
 
 Our timed encoder is a PGO, fat-LTO release build; the references it is timed against
