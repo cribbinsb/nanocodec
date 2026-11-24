@@ -51,8 +51,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
 from nceval import fairness  # noqa: E402
-from aws_session import (NoCapacity, RemoteFailure, Session, SessionSpec,  # noqa: E402
-                         SharedClients, say)
+from aws_session import (BudgetExceeded, NoCapacity, RemoteFailure, Session,  # noqa: E402
+                         SessionSpec, SharedClients, say)
 
 #: The nceval modules the box side imports (standard library, numpy, xxhash).
 BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py")
@@ -689,7 +689,7 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
         link_score_tools(run, staged, spec.arch, a.score_bin)
         try:
             return score_on(spec, staged, work, a, stop, clients)
-        except NoCapacity as why:
+        except (NoCapacity, BudgetExceeded) as why:  # no Graviton room, or none in budget
             if i + 1 == len(choices):
                 raise
             print(f"no {types[0]} capacity ({str(why).splitlines()[0]}): x86 fallback")
