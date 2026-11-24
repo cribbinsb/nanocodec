@@ -38,8 +38,8 @@ commits run side by side in BUILD_DIRS warm target directories per architecture 
 box; only requests for the same (commit, architecture) wait for each other. A pair that
 differs only in `--param` values needs one build.
 
-Boxes. tools/dev/aws_session.py: spot (on demand with `--on-demand`, and for a shard's
-one retry after a reclaim), a budget cap and a hard lifetime per box, quota-aware
+Boxes. tools/dev/aws_session.py: spot (on demand with `--on-demand`; a failed shard's
+retries stay on spot unless `--retry-on-demand`), a budget cap and a hard lifetime per box, quota-aware
 (a session waits in line for spot quota), terminated and verified on every exit, the
 ledger written. Clips are cut to `--frames`, zstd-compressed (cached in CLIP_CACHE),
 uploaded and deleted with the box.
@@ -121,7 +121,10 @@ BUILD_DIRS = 4
 PROGRESS_SECONDS = 60
 #: A shard's wall limit: its box's lifetime, plus a wait for spot quota and the download.
 SHARD_WALL_MINUTES = 75 + 20
-#: Tries per shard (the first on spot unless --on-demand, the rest on demand). One shard
+#: Tries per shard, all on spot in the target's region (aws_session tries every zone) unless
+#: --on-demand, or --retry-on-demand for the retries (coordinator, 2026-11-24: the automatic
+#: on-demand retry cost c8g.2xlarge $0.05 a box against $0.01 spot; docs/aws-cost-guide.md
+#: rule 5). One shard
 #: that fails every try loses the whole run's charge, so a third try (2026-11-23: Zen 5
 #: boxes failed twice in a row on spot capacity and a dropped upload, and a 9-box
 #: re-judge of slow rungs was lost).
@@ -607,10 +610,13 @@ def stage(stage_dir: Path, jobs: list[dict], binaries: dict[str, Path],
 
 
 def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_demand: bool,
-                  purpose: str, box_budget: float) -> list[str]:
+                  purpose: str, box_budget: float, retry_on_demand: bool = False,
+                  start_shard=None) -> list[str]:
     """Every shard in its own process (aws_session's signal handling needs a main thread),
     all at once, each a light cpu_ab_shard.py (about 24 MB, not this module's ~110 MB with
-    nceval: 13 runs of 9 shards once filled the PC's memory); a failed shard is retried once on demand. Returns the shards that failed."""
+    nceval: 13 runs of 9 shards once filled the PC's memory); a failed shard is retried on spot
+    (on demand only with `retry_on_demand`). Returns the shards that failed.
+    `start_shard(label, attempt, demand)` replaces the process start in tests."""
     def start(label: str, attempt: int, demand: bool) -> subprocess.Popen:
         target = label.split("-")[0]
         log = (run_dir / f"{label}.attempt{attempt}.log").open("w")
@@ -622,6 +628,9 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
             + (["--on-demand"] if demand else []),
             stdout=log, stderr=subprocess.STDOUT)
 
+    start = start_shard or start
+    retry_market = "on demand (--retry-on-demand)" if on_demand or retry_on_demand else \
+        "spot in its region, every zone"
     running = {label: (start(label, 1, on_demand), 1) for label in stage_dirs}
     started = {label: time.monotonic() for label in stage_dirs}
     failed, last = [], time.monotonic()
@@ -648,12 +657,16 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
             if process.returncode == 0:
                 say(f"{label}: done")
             elif attempt < SHARD_ATTEMPTS:
-                say(f"{label}: failed (exit {process.returncode}), retrying on demand")
+                say(f"{label}: failed (exit {process.returncode}), retrying on {retry_market}")
                 shutil.rmtree(run_dir / label, ignore_errors=True)
-                running[label] = (start(label, attempt + 1, True), attempt + 1)
+                running[label] = (start(label, attempt + 1, on_demand or retry_on_demand),
+                                  attempt + 1)
                 started[label] = time.monotonic()
             else:
-                say(f"{label}: failed {attempt} times; see its logs in {run_dir}")
+                say(f"{label}: failed {attempt} times on {retry_market}; see its logs in "
+                    f"{run_dir}" + ("" if on_demand or retry_on_demand else
+                                    "; --retry-on-demand allows on-demand retries (about 5x "
+                                    "the spot price), only with a stated reason"))
                 failed.append(label)
     return failed
 
@@ -824,7 +837,7 @@ def main_ab(args) -> None:
         return
     try:
         failed = launch_shards(stage_dirs, run_dir, args.rounds, args.on_demand, args.purpose,
-                               args.box_budget)
+                               args.box_budget, retry_on_demand=args.retry_on_demand)
     finally:
         shutil.rmtree(run_dir / "stage", ignore_errors=True)
     summary = summarize(run_dir)
@@ -875,6 +888,9 @@ def main(argv: list[str]) -> None:
                    help=f"comma-separated, of {', '.join(sorted(TARGETS))}")
     p.add_argument("--boxes", type=int, default=1, help="boxes per target (jobs split)")
     p.add_argument("--on-demand", action="store_true", help="on-demand boxes, not spot")
+    p.add_argument("--retry-on-demand", action="store_true",
+                   help="retry a failed shard on demand (default: spot again; about 5x the "
+                        "price, only with a stated reason: docs/aws-cost-guide.md rule 5)")
     p.add_argument("--box-budget", type=float, default=BOX_BUDGET_USD,
                    help=f"per-box cost cap, USD (default {BOX_BUDGET_USD})")
     p.add_argument("--purpose", default="cpu-ab")
