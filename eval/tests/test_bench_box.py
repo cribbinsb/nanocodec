@@ -9,6 +9,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 sys.path.insert(0, str(REPO / "eval"))
 import box  # noqa: E402
+import pinning  # noqa: E402
 
 GOOD = {"steal": 0.0, "wall_s": 1.0, "cpu_s": 0.99, "major_faults": 0, "working_threads": 3,
         "cpu": 1, "cpus_allowed": ["1"]}
@@ -53,7 +54,7 @@ def test_a_file_off_tmpfs_is_refused(tmp_path):
 
 
 def test_cpu_lists_parse():
-    assert box.cpus("1,3") == [1, 3] and box.cpus("0-2") == [0, 1, 2]
+    assert pinning.cpus("1,3") == [1, 3] and pinning.cpus("0-2") == [0, 1, 2]
 
 
 def test_residency_counts_whole_pages(tmp_path, monkeypatch):

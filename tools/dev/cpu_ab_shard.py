@@ -26,33 +26,46 @@ REMOTE_DIR = "cpuab"
 
 @dataclass(frozen=True)
 class Target:
-    """One CPU target: the instance that has it, alone on a physical core."""
+    """One CPU target: the instance that has it, the encodes alone on one of its cores."""
     instance_type: str
     region: str
     ami_arch: str  # aws_session's AMI architecture
     machine: str  # what the binaries must be built for (uname -m)
     cpu: str
-    #: The timed CPU: vCPU 1 (vCPU 0 keeps the system). On Graviton and AMD .large every
-    #: vCPU is a physical core; on Intel .large the two vCPUs are one core's SMT threads.
+    #: On demand, not spot: a target the benchmark does not time on (no spot series kept).
+    on_demand: bool = False
+    #: The timed CPU: vCPU 1, as the benchmark's boxes (docs/benchmark-procedure.md section 6);
+    #: the harness runs on another physical core (tools/bench/pinning.py).
     timed_cpu: int = 1
 
 
+#: The benchmark's timing machines (BP-3.10, docs/benchmark-procedure.md section 2), the same
+#: instance sizes in the same region and market, so a decision's CPU is measured on the CPUs
+#: the published speeds come from. The 2xlarge sizes give the harness a core of its own and
+#: were measured stable (within 1.5 % between boxes, 0.5-1.1 % drift in 35 minutes); the
+#: .large sizes used until 2026-11-24 shared the timed core's SMT sibling (Intel) or the
+#: CCD's L3 with other tenants (c8a.large: up to 12.6 % between boxes, steps of about 2 %).
+#: zen5 (c8a.2xlarge, on demand, the benchmark's superseded series) is optional, never a
+#: default: decisions are charged on the default pair (nceval.decision_cpu).
 TARGETS = {
-    "graviton2": Target("c6g.large", "eu-west-1", "arm64", "aarch64", "Graviton2, Neoverse N1"),
-    "graviton3": Target("c7g.large", "eu-west-1", "arm64", "aarch64", "Graviton3, Neoverse V1"),
-    "graviton4": Target("c8g.large", "eu-west-1", "arm64", "aarch64", "Graviton4, Neoverse V2"),
-    "zen5": Target("c8a.large", "eu-west-1", "amd64", "x86_64", "EPYC Turin, Zen 5"),
-    "intel": Target("c7i.large", "eu-west-1", "amd64", "x86_64",
-                    "Xeon Sapphire Rapids (one core, its SMT sibling runs the system)"),
+    "graniterapids": Target("c8i.2xlarge", "eu-north-1", "amd64", "x86_64",
+                            "Xeon 6 Granite Rapids"),
+    "graviton4": Target("c8g.2xlarge", "eu-north-1", "arm64", "aarch64",
+                        "Graviton4, Neoverse V2"),
+    "zen5": Target("c8a.2xlarge", "eu-west-1", "amd64", "x86_64", "EPYC Turin, Zen 5",
+                   on_demand=True),
 }
-#: Every decision measures the whole CPU target set (owner, 2026-11-21: no material
-#: regression on any target): Zen 5 for x86 and the two lowest-noise Arm cores
-#: (docs/results/cpu-targets-2026-11-21.md). It was the Arm pair alone until 2026-11-22,
-#: when two landings quoted Graviton-only CPU and Zen 5 disagreed by up to 1 point.
-#: Builds given as binaries serve one architecture: pass commits, or --targets.
+#: Every decision measures the benchmark's two CPU families (owner, 2026-11-21: no material
+#: regression on any target; 2026-11-24: dev measures on the benchmark's machines).
+DEFAULT_TARGETS = ("graniterapids", "graviton4")
+#: The spot vCPUs one A/B run may hold in a region: eu-north-1's 1200-vCPU spot quota is
+#: shared with the benchmark fleet (2026-11-24), which must not be starved.
+MAX_RUN_VCPUS = 200
+#: vCPUs of each target's instance (the 2xlarge sizes).
+TARGET_VCPUS = 8
 
 
-#: Per box: budget cap and hard lifetime (a .large is a few cents an hour).
+#: Per box: budget cap and hard lifetime (a 2xlarge is about $0.1-0.5 an hour).
 BOX_BUDGET_USD = 1.0
 BOX_LIFETIME_MINUTES = 75
 PREPARE_MINUTES = 8
@@ -104,9 +117,10 @@ def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand
     plan_jobs = json.loads((stage_dir / "plan.json").read_text())["jobs"]
     jobs = len(plan_jobs)
     spec = SessionSpec(region=target.region, instance_type=target.instance_type,
-                       arch=target.ami_arch, purpose=purpose, on_demand=on_demand,
+                       arch=target.ami_arch, purpose=purpose,
+                       on_demand=on_demand or target.on_demand,
                        lifetime_minutes=BOX_LIFETIME_MINUTES, budget_usd=BOX_BUDGET_USD,
-                       root_gb=16)
+                       root_gb=16, spill=False)
     remote_out = f"~/{REMOTE_DIR}/out"
     started = time.monotonic()
     with session_for(spec) as session:
@@ -131,7 +145,8 @@ def run_shard(stage_dir: Path, target: Target, out: Path, rounds: int, on_demand
             session.download(remote_out, out)
     (out / "session.json").write_text(json.dumps({
         "instance_type": target.instance_type, "region": target.region,
-        "minutes": round((time.monotonic() - started) / 60, 2), "on_demand": on_demand,
+        "minutes": round((time.monotonic() - started) / 60, 2),
+        "on_demand": on_demand or target.on_demand,
         "jobs": jobs, "rounds": rounds}) + "\n")
 
 

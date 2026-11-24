@@ -39,11 +39,12 @@ from .realuse import DEFAULT_FRAMES, Runner
 #: real-use ladder, pixel-rate scaled like every chart point). Each slot takes the first
 #: clip of its class (by name) in the chart's own quality clips whose ladder has that rung
 #: (`timing_clips`): three classes the earlier timing set covered (low light, crowd,
-#: bodycam), the rungs spread over the ladder (its cheapest rung, 150, is not timed: three
+#: bodycam), the rungs spread over the ladder (its cheapest rung, 300 since BP-3.10, is not
+#: timed: three
 #: encodes per point keep a release's timing session inside its lifetime,
 #: aws_timing.REPEAT_TIMEOUT_MINUTES). On the main chart: lowlight_bdd_00ce95b0,
 #: crowd_mot20_06, handheld_mot17_10.
-TIMING_SLOTS: tuple[tuple[str, int], ...] = (("lowlight", 300), ("crowd", 600), ("bodycam", 1200))
+TIMING_SLOTS: tuple[tuple[str, int], ...] = (("lowlight", 300), ("crowd", 800), ("bodycam", 1200))
 #: Where full timing plans are kept (durable, outside the repository: an every-encode plan
 #: holds thousands of commands); the repository keeps a small record of each
 #: (`plan_record`), which names its plan here by content.

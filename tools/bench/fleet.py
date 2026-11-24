@@ -54,7 +54,7 @@ from aws_session import Session, SessionSpec, SharedClients, say  # noqa: E402
 
 #: The nceval modules the box side imports (standard library, numpy, xxhash).
 BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py")
-BOX_SCRIPTS = ("box.py", "score.py")
+BOX_SCRIPTS = ("box.py", "pinning.py", "score.py")
 TMPFS = "/mnt/nanocodec-clips"
 #: The timing CPU (section 5); vCPU 0 keeps the system and the harness.
 TIMING_CPU = 1

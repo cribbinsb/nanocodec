@@ -32,20 +32,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
-from nceval import fairness  # noqa: E402
+from nceval import fairness, rate_ladder  # noqa: E402
+from nceval.rate_ladder import SOURCE_RATE_SHARE, frame_rate  # noqa: E402
 from nceval.ctc.conditions import POINTS, Scale  # noqa: E402
 
-#: BP-3 ladder (owner, 2026-11-23, final): 300/500/800/1200 kbps at 720p30, the only ladder, scaled
-#: per clip SUB-LINEARLY, fixed in
-#: advance: target = rung x (pixels / 1280x720)^0.75 x (fps / 30)^0.5. The owner's real-time
-#: judgement: the bits needed grow less than proportionally with resolution and frame rate.
-HEADLINE_720P30 = (300, 500, 800, 1200)
-PIXEL_EXPONENT, FPS_EXPONENT = 0.75, 0.5
-LADDER_720P30 = HEADLINE_720P30
+#: BP-3 ladder and its per-clip scaling: one definition, shared with the dev screens.
+LADDER_720P30 = rate_ladder.LADDER_720P30_KBPS
 REPO = Path(__file__).resolve().parents[2]
 #: Clips that left a sealed set because they were seen (docs/results/sealed-log.md).
 SEALED_EXCLUSIONS = REPO / "eval" / "clipset" / "sealed_exclusions.json"
-SOURCE_RATE_SHARE = 0.5
 #: (codec, container) per tool; ours takes the codec from the family name.
 TOOL_STREAM = {"x264": ("h264", "annexb264"), "openh264-harness": ("h264", "annexb264"),
                "x265": ("hevc", "annexb265"), "kvazaar": ("hevc", "annexb265"),
@@ -72,28 +67,6 @@ ANCHOR_LOW, ANCHOR_HIGH = 0.5, 2.0   # x the bottom and top CBR rung
 ANCHOR_QP_STEP, H264_MAX_QP = 5, 51
 
 
-#: A rate within this of N*1000/1001 is that NTSC rate, for every encoder alike: VVenC refuses a
-#: non-standard rate such as 2997/100 ("Detected non-standard Frame Rate", tested 2026-11-23),
-#: and the clip sets store NTSC rates rounded (29.97).
-NTSC_TOLERANCE = 0.005
-
-
-def frame_rate(fps: str | float) -> tuple[int, int]:
-    """A clip's rate as a fraction: "num/den" from a manifest, or a clip set's float rate
-    (an NTSC rate within NTSC_TOLERANCE becomes N*1000/1001)."""
-    if "/" in str(fps):
-        num, den = map(int, str(fps).split("/"))
-    else:
-        num, den = round(float(fps) * 1000), 1000
-    rate = num / den
-    ntsc = round(rate * 1001 / 1000) * 1000
-    if ntsc and abs(rate - ntsc / 1001) < NTSC_TOLERANCE and den != 1:
-        return ntsc, 1001
-    if rate == round(rate):
-        return round(rate), 1
-    return num, den
-
-
 def quantizers(tool: str, codec: str) -> tuple[int, ...]:
     """The six base quantizers of the encoder's scale."""
     if tool in Q63_TOOLS:
@@ -104,10 +77,8 @@ def quantizers(tool: str, codec: str) -> tuple[int, ...]:
 
 
 def scaled_kbps(rung: int, clip: dict) -> int:
-    """The clip's target for a 720p30-named rung (PIXEL_EXPONENT, FPS_EXPONENT)."""
-    num, den = frame_rate(clip["fps"])
-    pixels = clip["width"] * clip["height"] / (1280 * 720)
-    return max(1, round(rung * pixels ** PIXEL_EXPONENT * (num / den / 30) ** FPS_EXPONENT))
+    """A manifest clip's target for a 720p30-named rung (nceval.rate_ladder)."""
+    return rate_ladder.scaled_kbps(rung, clip["width"], clip["height"], clip["fps"])
 
 
 def stream_kind(family: str, tool: str) -> tuple[str, str]:
@@ -147,7 +118,7 @@ def plan(clips: list[dict], families: list[str], mode: str, rungs: list[int], fr
         if mode == "cbr" and not clip.get("source_kbps"):
             raise SystemExit(f"refused: {clip['name']} has no source_kbps (the 50 % rule)")
         targets = [(r, scaled_kbps(r, clip)) for r in rungs]
-        targets = [(r, k) for r, k in targets if k <= SOURCE_RATE_SHARE * clip["source_kbps"]] \
+        targets = [(r, k) for r, k in targets if rate_ladder.allowed(k, clip["source_kbps"])] \
             if mode == "cbr" else []
         for family in families:
             tool, _ = known[family]

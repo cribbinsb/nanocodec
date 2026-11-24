@@ -115,14 +115,15 @@ def test_one_box_runs_readiness_the_pipe_cleaner_and_the_rounds(data, tmp_path):
              for n in clips}
     aws_cpu_ab.stage(stage, jobs, {aws_cpu_ab.build_key(str(encoder)): encoder}, files)
     sessions = []
-    out = tmp_path / "out" / "graviton2-1"
+    out = tmp_path / "out" / "graviton4-1"
     # vCPU 0 here: the build machines' CPU 1 may be offline
-    target = dataclasses.replace(cpu_ab_shard.TARGETS["graviton2"], timed_cpu=0)
+    target = dataclasses.replace(cpu_ab_shard.TARGETS["graviton4"], timed_cpu=0)
     cpu_ab_shard.run_shard(stage, target, out, 3, False, "test",
                            lambda spec: sessions.append(LocalSession(spec, tmp_path / "box"))
                            or sessions[-1])
     session = sessions[0]
-    assert session.spec.instance_type == "c6g.large" and session.commands[-1] == "terminated"
+    assert session.spec.instance_type == "c8g.2xlarge" and not session.spec.spill
+    assert session.commands[-1] == "terminated"
     assert "--limit 1" in session.commands[1] and "--rounds 3" in session.commands[2]
     # the clip went up cut to the pair's frames, compressed, and was unpacked there
     assert (tmp_path / "box/cpuab/clips/a-2f.yuv").stat().st_size == 2 * FRAME_BYTES

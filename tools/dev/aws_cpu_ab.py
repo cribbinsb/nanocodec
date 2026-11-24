@@ -4,17 +4,23 @@
     python3 tools/dev/aws_cpu_ab.py --base COMMIT|BINARY --cand COMMIT|BINARY \\
         [--base-param k=v ...] [--cand-param k=v ...] --rungs hevc:fast,av1:faster \\
         [--clips crowd_mot17_09,bodycam_airport,...] [--frames 150] [--bitrate 600 | --qp Q] \\
-        [--rounds 5] [--targets graviton3,graviton4,zen5] [--boxes 1] [--json OUT] [--dry-run]
+        [--rounds 5] [--targets graniterapids,graviton4[,zen5]] [--boxes 1] [--json OUT]
+        [--dry-run]
         [--key-shares [150,300]]
     python3 tools/dev/aws_cpu_ab.py --plan PAIRS.json ...     # several pairs in one run
     python3 tools/dev/aws_cpu_ab.py summarize --runs DIR [--json OUT]
 
-The everyday CPU targets (docs/PROCEDURES.md "CPU A/B on rented cores"): one .large
-instance per target and shard, base and candidate measured on the same core of the
-same box in interleaved rounds (tools/dev/cpu_ab_box.py: A B, B A, ...), every target
-and shard on its own box at the same time. A target is a CPU, not a judge: where two
-targets disagree on a change, that is a fact about the change on those CPUs (as AVX2
-against AVX-512 is), and the change is judged on the whole set.
+The CPU targets are the benchmark's timing machines (BP-3.10, docs/benchmark-procedure.md
+section 2; tools/dev/cpu_ab_shard.py TARGETS): c8i.2xlarge (Granite Rapids) and c8g.2xlarge
+(Graviton 4), eu-north-1 spot, with c8a.2xlarge (Zen 5, on demand) as an optional third. Each
+target and shard gets its own box, all at the same time, placed as the benchmark's boxes are:
+encodes on vCPU 1, the harness on another physical core (tools/bench/pinning.py). Base and
+candidate are measured on that same core in interleaved rounds (tools/dev/cpu_ab_box.py:
+A B, B A, ...), so the box's level (the benchmark's 1.4-1.5 % spread between c8i boxes) and its
+drift cancel in each pair; the benchmark's timing references (section 6), which correct jobs
+that are compared across time on a box, would cancel out of these paired ratios. A target is
+a CPU, not a judge: where two targets disagree on a change, that is a fact about the change on
+those CPUs (as AVX2 against AVX-512 is), and the change is judged on the whole set.
 
 Each run counts user-space hardware events where the instance offers them (Graviton:
 cycles, instructions, cache refills, backend stalls; most x86 VMs: none) and always
@@ -68,7 +74,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import say  # noqa: E402
-from cpu_ab_shard import TARGETS, box_command, prepare_command  # noqa: E402
+from cpu_ab_shard import (DEFAULT_TARGETS, MAX_RUN_VCPUS, TARGET_VCPUS, TARGETS,  # noqa: E402
+                          box_command, prepare_command)
 from nceval import decision_cpu, key_shares, retention  # noqa: E402
 from nceval.clipframes import ClipFrames  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
@@ -80,12 +87,13 @@ BUILD_CACHE = WORK / "builds"
 CLIP_CACHE = WORK / "clips"
 CLIPSET = DATA / "clips/quick.json"
 NC_REMOTE = DATA / "bin/nc-remote"
-BOX_FILES = ("cpu_ab_box.py", "jperf.py")
+#: The box side: the runner, its counter and the benchmark's CPU placement (one definition).
+BOX_FILES = (REPO / "tools/dev/cpu_ab_box.py", REPO / "tools/dev/jperf.py",
+             REPO / "tools/bench/pinning.py")
 SHARD_SCRIPT = Path(__file__).resolve().parent / "cpu_ab_shard.py"
 COMMIT_MARKER = "COMMIT"
 
 
-DEFAULT_TARGETS = ("zen5", "graviton3", "graviton4")
 DEFAULT_CLIPS = ("crowd_mot17_09", "bodycam_airport", "pan_jaad_0117", "lowlight_pp22_004")
 DEFAULT_FRAMES = 150
 DEFAULT_KBPS = 600
@@ -594,8 +602,8 @@ def stage(stage_dir: Path, jobs: list[dict], binaries: dict[str, Path],
             if not link.exists():
                 link.symlink_to(clip_files[file])
     (stage_dir / "plan.json").write_text(json.dumps({"jobs": jobs}, indent=1) + "\n")
-    for name in BOX_FILES:
-        (stage_dir / name).symlink_to(Path(__file__).resolve().parent / name)
+    for path in BOX_FILES:
+        (stage_dir / path.name).symlink_to(path)
 
 
 def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_demand: bool,
@@ -789,6 +797,10 @@ def main_ab(args) -> None:
                       for p in pairs for n in p.clips}
         builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
         described = {"pairs": [dataclasses.asdict(p) for p in pairs]}
+    spot_vcpus = TARGET_VCPUS * args.boxes * sum(not TARGETS[t].on_demand for t in targets)
+    if spot_vcpus > MAX_RUN_VCPUS and not args.on_demand:
+        raise SystemExit(f"{spot_vcpus} spot vCPUs asked for, over the run cap {MAX_RUN_VCPUS} "
+                         f"(the region's quota is shared with the benchmark): fewer --boxes")
     machines = sorted({TARGETS[t].machine for t in targets})
     binaries = all_builds(builds, machines)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")

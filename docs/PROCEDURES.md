@@ -1013,7 +1013,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     in the same kind of slices, its `results.json` going up and coming back; the table
     and space file are then written here. `tune finalists` first measures the
     finalists' CPU on rented single cores from here (`tools/dev/aws_cpu_ab.py`:
-    graviton3 and graviton4 averaged for Arm, zen5 for x86, equal weight, in place of
+    graviton4 for Arm, graniterapids for x86, equal weight, in place of
     the Jetson; kept in the study as `finalist_cpu`). Their long-horizon guards and L3s
     then run on warm boxes in slices. `--local` runs either here. Measured: an H.264
     Fast sweep took 11.1 min end to end on a warm c7i.24xlarge, $0.09. It covered 2
@@ -1058,7 +1058,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     (Graviton) / +4.6 % (Zen 5) at 1 key in 150. VP9 t7 counted +4.5 / +8.4 % and
     measured +6.6 / +2.2 %. Use the count only to steer the search. A finalist's CPU
     is timed on its L3's own encodes (`tune_pool.measure_l3_cpu`, "One measurement per
-    decision") on all three targets (zen5, graviton3, graviton4), Arm and x86 weighted
+    decision") on the two targets (graniterapids, graviton4), Arm and x86 weighted
     equally, each level and key share charged its own.
   - **Fishtest-style tuning: `nceval.tune spsa` / `sprt` (2026-11-23,
     `eval/nceval/tune_spsa.py`, statistics in `eval/nceval/spsa.py`).** Use this for a
@@ -1098,6 +1098,28 @@ change similar mechanisms. L2 is not part of the default path (on the
 ledger it changed L1's verdict on 13 of 228 candidates, while L3 after it
 and the final check still killed or left ambiguous most of what it passed);
 `nceval.screen --levels adopt` or `--max-level 2` keep it available.
+
+**Same ladder and machines as the benchmark (BP-3.10, 2026-11-24).** Every dev screen and
+tune (`nceval.quick`, `nceval.train`, `nceval.levels`, `nceval.screen`, `nceval.front_k`,
+`tools/dev/aws_cpu_ab.py`) follows `docs/benchmark-procedure.md` on what it codes and where it
+times it:
+- **Ladder:** 300 / 500 / 800 / 1200 kbps at 720p30, scaled per clip ×(pixels/921600)^0.75
+  ×(fps/30)^0.5, a rung above half the source bitrate not coded. One definition,
+  `eval/nceval/rate_ladder.py`, read by `tools/bench/plan.py` and `cbr.clip_targets`, so the
+  two cannot diverge. (Until 2026-11-24 the screens coded 150/300/600/1200 scaled by pixel
+  rate^0.75: of the 221 pool clips, 217 had the screens' three legal rungs then, 206 now;
+  four legal rungs 188, now 187; the pool's targets sum to 26 % more kbps.)
+- **CPU machines:** c8i.2xlarge (Granite Rapids) and c8g.2xlarge (Graviton 4), eu-north-1
+  spot, encodes on vCPU 1 and the harness on another physical core
+  (`tools/bench/pinning.py`); zen5 (c8a.2xlarge, on demand) is an optional third target.
+- **CPU weight k:** the front slopes in `eval/configs/front_k.json`, to come from the
+  benchmark's c8i "ours" CBR report (`python3 -m nceval.front_k generate --report`).
+
+The one intended difference: dev scores our encoder's reconstruction and compares a
+candidate against its base, both ours, on the same encodes and box, so the benchmark's
+anchor, zero line, fairness record and timing references do not apply. Base and candidate
+interleaved on one core cancel the box's level and drift, which the references exist to
+correct across jobs.
 
 ```sh
 # 1. per idea, here (~5 min target): L1 + a mini long-window probe -> KILL / CONTINUE
@@ -1291,23 +1313,28 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
     c8a. CBR chart: `aws_timing.py --instance-type c6a.large --binary B --repeats 1 --points ...` in about 8
     sessions side by side, then `anchor_chart_timing.py merge --machine 'AWS c6a.large, Zen 3, one pair at
     a time' --build C` into `docs/results/bd-vs-speed-timing-zen3.json`.
-- **CPU A/B on rented cores (the everyday CPU targets, 2026-11-21,
-  [cpu-targets-2026-11-21.md](results/cpu-targets-2026-11-21.md)):** `tools/dev/aws_cpu_ab.py`
-  measures base against candidate (commits, or binaries, each with its own `--param`s) on
-  several CPUs at once, one .large box per target and shard, both sides interleaved on one
-  core of one box (A B, B A, ...; `cpu_ab_box.py` with jperf's counters):
+- **CPU A/B on rented cores (the benchmark's timing machines since 2026-11-24, BP-3.10;
+  before, the .large targets of [cpu-targets-2026-11-21.md](results/cpu-targets-2026-11-21.md)):**
+  `tools/dev/aws_cpu_ab.py` measures base against candidate (commits, or binaries, each with
+  its own `--param`s) on several CPUs at once, one 2xlarge box per target and shard, both
+  sides interleaved on vCPU 1 of one box (A B, B A, ...; `cpu_ab_box.py` with jperf's
+  counters), the harness pinned to another physical core (`tools/bench/pinning.py`, as the
+  benchmark's boxes):
 
   ```sh
   python3 tools/dev/aws_cpu_ab.py --base 87fe15c9 --cand da273f66 --rungs hevc:fast,av1:faster
   python3 tools/dev/aws_cpu_ab.py --base B --cand B --cand-param analysis.zero_sads_from_pre=1 \
-      --rungs hevc:faster --targets graviton3,graviton4,zen5
+      --rungs hevc:faster --targets graniterapids,graviton4,zen5
   python3 tools/dev/aws_cpu_ab.py --plan PAIRS.json --boxes 5     # many pairs, split per target
   ```
 
   Defaults: the four quick clips of the decision handoffs (crowd, bodycam, pan, lowlight),
-  150 frames, CBR 600, 5 rounds, targets `graviton3,graviton4` (`TARGETS` also has
-  `graviton2` c6g.large, `zen5` c8a.large and `intel` c7i.large; an x86 target needs the
-  builds as commits, since a binary serves one architecture). It prints, per rung and target, the change in
+  150 frames, CBR 600, 5 rounds, targets `graniterapids` (c8i.2xlarge) and `graviton4`
+  (c8g.2xlarge), eu-north-1 spot, no spill to other regions (`cpu_ab_shard.TARGETS` also has
+  `zen5`, c8a.2xlarge on demand, never a default; an x86 and an Arm target need the builds
+  as commits, since a binary serves one architecture). One run holds at most 200 spot vCPUs
+  (`MAX_RUN_VCPUS`, 25 boxes): the region's 1200-vCPU quota is shared with the benchmark.
+  It prints, per rung and target, the change in
   cycles (CPU time where a box counts none) as the mean of the per-round paired log ratios
   over the clips with a 95 % interval, the instruction change, the extra PMU events and the
   rounds' sd; `summary.json` in the run directory. A commit is built once per architecture
@@ -1327,6 +1354,7 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   and die with the box. Measured 2026-11-21: one rung (4 clips x 5 rounds) is about 1.5 min
   of encodes after about 2 min of launch and upload, under a cent; the 62-rung calibration
   on 15 boxes took 20 min wall and $0.15.
+  - The notes below were measured on the .large targets used until 2026-11-24.
   - **The .large PMU counts cycles, instructions and one more event at a time** (seven at
     once all multiplex: the probe keeps what fits and rotates L2D refill, LL miss, backend
     stall, L1D refill and branch mispredicts over the rounds). Instructions in these VMs move
@@ -1520,7 +1548,8 @@ tests.
 - **Benchmark procedure (BP-3.10, 2026-11-24):** [benchmark-procedure.md](benchmark-procedure.md) is the one normative procedure for published results: c8i.2xlarge spot timing, one run per encode, cloud libvmaf scoring, the 300-1200 kbps ladder, the common-set headline. **The "Results charts" rules below describe the legacy (pre-BP-3) charts only**; where they differ, BP-3.10 governs any new or republished result.
 - **Results charts (the OLD method, pre-BP-3; the current one is [benchmark-procedure.md](benchmark-procedure.md)): what a published BD number was (results audit 2026-11-23, findings 2,
   7, 9, 11; `eval/nceval/chart.py`, `bdrate.py`, `jreal.regime_terms`, `buffer_use.py`):**
-  - **Rungs.** Every encoder codes the real-use ladder 150 / 300 / 600 / 1200 kbps and the
+  - **Rungs.** Every encoder coded the real-use ladder 150 / 300 / 600 / 1200 kbps (since
+    2026-11-24 `nceval.chart` codes BP-3.10's ladder, `nceval.rate_ladder`) and the
     upper rungs 2400 / 4000 kbps (720p30 kbps, scaled per clip by (pixel rate / 720p30)^0.75,
     a rung over half the source bitrate not coded), plus 40 / 75 kbps on the clips where
     some curve does not overlap the zero line's. `chart.chart_jobs` is the one job list:
@@ -1597,8 +1626,9 @@ The default objective (`eval/nceval/jreal.py` terms and aggregation,
 `eval/nceval/realuse.py` runner and board; change code and this section
 together).
 
-- **Mode:** both sides in CBR on the ladder 150/300/600/1200 kbps at 720p30,
-  scaled by pixel rate and capped at half the source bitrate; 1 s buffer,
+- **Mode:** both sides in CBR on the benchmark's ladder (BP-3.10) 300/500/800/1200 kbps
+  at 720p30, scaled ×(pixels/921600)^0.75 ×(fps/30)^0.5 and capped at half the source
+  bitrate (`nceval.rate_ladder`; 150/300/600/1200 by pixel rate^0.75 until 2026-11-24); 1 s buffer,
   intra period 300, 150 frames. Anchors use their own real-time RC:
   openh264 (`--bitrate K`, realtime, medium, CAVLC, no frame skip); SVT-AV1
   M12 (`--rtc 1 --preset 12 --rc 2 --tbr K --buf-sz 1000 --buf-initial-sz 600
@@ -1730,10 +1760,12 @@ be timed on a declared subset of those commands, never on other commands.
   decision codes for it. Both sides' arguments and the jobs make a digest.
 - **Measure:** the decision writes its plan (`nceval.screen --cpu-plan P`,
   `nceval.quick --cpu-plan P`), `tools/dev/aws_cpu_ab.py --decision-plan P --json S`
-  times it (zen5, graviton3, graviton4; both sides on one core, interleaved), and the
+  times it (graniterapids c8i.2xlarge and graviton4 c8g.2xlarge, the benchmark's timing
+  machines; both sides on one core, interleaved), and the
   decision takes `--cpu-summary S`: it recomputes its own plan and refuses a summary of
   other encodes (digest), runs on the plan's draw, and charges each level and key
-  share the dCPU of its own group (x86 and the Arm mean at equal weight). A box gets
+  share the dCPU of its own group (x86 and Arm at equal weight; zen5, when also
+  measured, is reported, not charged). A box gets
   the verified charge (`--cpu-charge`) and checks the digest again. `--dcpu` numbers
   are gone; an aws_cpu_ab run of its own clips (`--rungs`, `--plan`, `--key-shares`)
   is for ad hoc CPU questions and is refused by every decision.

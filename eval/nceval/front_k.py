@@ -8,9 +8,11 @@ accepted CPU bought more dearly than the front between the rungs buys it (the
 front's own exchange rate around R, as `tune front` judges a between-rungs study
 (nceval.tune_pool.chord_of): moving along the front scores 0, below it negative.
 
-The slopes come from one history frame (tools/dev/history_chart.py: every shipped
-rung's BD-J against x264 and its c8a fps, on one basis), through each codec's own
-front (the frame's `codec_fronts`). For rung R:
+The slopes come from one front of every shipped rung's BD-J against x264 medium and its
+speed, on one basis, through each codec's own front (`codec_fronts`): since BP-3.10 a
+benchmark report (tools/bench/report.py report.json: the "ours" CBR run's c8i series,
+`generate --report`), before that a history frame (tools/dev/history_chart.py) or a rendered
+chart (c8a fps). For rung R:
 
   * between two front points: the chord from the nearest slower to the nearest
     faster front point (R itself excluded);
@@ -19,7 +21,8 @@ front (the frame's `codec_fronts`). For rung R:
 
 The chart's J is BD-rate against x264, a screen's J is BD-rate against the rung
 itself; a 1 % saving at the rung is (1 + J_R / 100) chart points, so
-k = -dJ_chart / ((1 + J_R / 100) * 100 * dln CPU), CPU = 1 / fps.
+k = -dJ_chart / ((1 + J_R / 100) * 100 * dln CPU), CPU = 1 / speed (fps, or a report's
+megapixels per CPU-second: only speed ratios enter k).
 
 The table is checked in (`TABLE`) and regenerated with each history frame
 (`python3 -m nceval.front_k generate`, also run by history_chart.py report) or
@@ -159,6 +162,36 @@ def chart_day(csv_path: Path, timing_path: Path, date: str, commit: str) -> dict
             TIMING_MODE_KEY: timing.get("rate_mode")}
 
 
+#: A benchmark report's suffixes of rows that are not a shipped rung: twins and +drop rows.
+REPORT_EXTRA_ROWS = ("~", "+")
+
+
+def report_day(report_path: Path, series: str, date: str, commit: str) -> dict:
+    """A history-day-shaped record of a BP-3 benchmark report (tools/bench/report.py): each of
+    our rungs' BD-J against x264 medium on the series' common clip set and its speed
+    (megapixels per CPU-second, normalised by the box's timing references), from the same
+    encodes. Refused unless the report is CBR (the screens' rate mode) with checked speed."""
+    report = json.loads(report_path.read_text())
+    if report.get("speed_provisional"):
+        raise NoSlope(f"{report_path}: speed is provisional (V6 failures): no slope from it")
+    if series not in report["series"]:
+        raise NoSlope(f"{report_path}: no series {series!r} (has {sorted(report['series'])})")
+    rows = {name.removeprefix(OWN_PREFIX): row
+            for name, row in report["series"][series]["families"].items()
+            if name.startswith(OWN_PREFIX) and not any(m in name for m in REPORT_EXTRA_ROWS)
+            and row.get("bd") and row.get("speed_mpix_per_cpu_s")}
+    if not rows:
+        raise NoSlope(f"{report_path}: series {series} has none of our rungs with BD and speed")
+    cbr = all(row.get("compliance") is not None for row in rows.values())
+    values = {}
+    for name, row in rows.items():
+        codec, _, rung = name.partition("@")
+        values[chart_key(codec, rung or MEDIUM)] = {"j": round(row["bd"]["j"]["mean"], 2),
+                                                    "fps_x86": row["speed_mpix_per_cpu_s"]}
+    return {"date": date, "commit": commit, "values": values, "codec_fronts": codec_fronts(values),
+            TIMING_MODE_KEY: SCREEN_RATE_MODE if cbr else "qp"}
+
+
 def codec_fronts(values: dict[str, dict]) -> dict[str, list[str]]:
     """Each codec's Pareto front over its rungs: no other rung both faster and lower J."""
     fronts: dict[str, list[str]] = {}
@@ -290,6 +323,9 @@ def main(argv: list[str] | None = None) -> None:
                        "or a rendered chart")
     g.add_argument("--history", type=Path, default=HISTORY)
     g.add_argument("--day", help="the frame's date (default: the last)")
+    g.add_argument("--report", type=Path, help="a BP-3 benchmark report.json (the 'ours' CBR "
+                   "run; with --series, --date and --commit): the BP-3.10 source")
+    g.add_argument("--series", default="c8i", help="the report's machine series (default c8i)")
     g.add_argument("--chart", type=Path, help="a rendered chart's x86 CSV instead of a history "
                    "frame (with --timing, --date and --commit)")
     g.add_argument("--timing", type=Path, help="the chart's x86 timing record (CBR)")
@@ -299,7 +335,17 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("show", help="print the table against the fixed k used before")
     args = p.parse_args(argv)
     if args.command == "generate":
-        if args.chart:
+        if args.report:
+            if not (args.date and args.commit):
+                raise SystemExit("--report needs --date and --commit")
+            table = generate_from(report_day(args.report, args.series, args.date, args.commit),
+                                  shown(args.report))
+            table["basis"] = (f"BP-3.10 benchmark report, series {args.series}: BD-J vs x264 "
+                              "medium on the series' common clip set and speed (Mpx per "
+                              "CPU-s, reference-normalised; in the fps fields) of every shipped "
+                              "rung, from the same CBR encodes; k = -dJ / ((1 + J_rung/100) * "
+                              "100 * dln CPU) on the codec's front (nceval.front_k)")
+        elif args.chart:
             if not (args.timing and args.date and args.commit):
                 raise SystemExit("--chart needs --timing, --date and --commit")
             table = generate_from(chart_day(args.chart, args.timing, args.date, args.commit),

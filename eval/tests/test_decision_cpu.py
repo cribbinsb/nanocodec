@@ -143,7 +143,7 @@ def test_the_subset_is_one_clip_per_class_and_group_from_the_decisions_own_jobs(
     assert {(j.frames, j.intra, j.clip, j.kbps) for j in jobs} <= quality
 
 
-def summary_for(entry, change=1.0, targets=("zen5", "graviton3", "graviton4")):
+def summary_for(entry, change=1.0, targets=("graniterapids", "graviton4", "zen5")):
     groups = sorted({decision_cpu.CpuJob.from_record(j).group for j in entry["jobs"]})
     rows = [{"pair": f"{entry['name']}@{g}", "rung": "hevc:fast", "target": t,
              "change_pct": [change, change - 0.3, change + 0.3]} for g in groups for t in targets]
@@ -165,7 +165,8 @@ def test_a_charge_is_refused_unless_it_measured_this_decisions_encodes(runner):
     with pytest.raises(decision_cpu.CpuMismatch):  # an aws_cpu_ab run of its own clips
         decision_cpu.charge({"rows": summary_for(entry)["rows"]}, "screen", "s.json")
     with pytest.raises(decision_cpu.CpuMismatch):  # no Arm target
-        decision_cpu.charge(summary_for(entry, targets=("zen5",)), "screen", "s.json")
+        decision_cpu.charge(summary_for(entry, targets=("graniterapids", "zen5")), "screen",
+                            "s.json")
     assert decision_cpu.parse(found.text()).groups == pytest.approx(found.groups)
 
 

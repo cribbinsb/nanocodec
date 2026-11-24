@@ -183,8 +183,8 @@ FINALISTS = 5
 PARALLEL_TRIALS = 2
 MAX_WORKERS = 8
 #: How a finalist's x86 change is named in its result (levers.finalist_rows): the
-#: rented Zen 5 core of nceval.decision_cpu.
-X86_TARGET = "zen5"
+#: rented x86 target of nceval.decision_cpu (the benchmark's c8i.2xlarge).
+X86_TARGET = "graniterapids"
 TPE_STARTUP_TRIALS = 10
 #: Share of the parameters each start-up trial moves (sparse_moves).
 SPARSE_SHARE = 1 / 3
@@ -1781,7 +1781,7 @@ def print_front(study: optuna.Study) -> None:
 #: (docs/PROCEDURES.md "Tunable parameters and tuning").
 WINNERS_CURSE_NOTE = ("note: trial-clip J and x86 callgrind CPU are selection estimates, not "
                       "results: re-measure a finalist on fresh clips (tune finalists / the "
-                      "long-window L3) and its CPU on rented zen5, graviton3 and graviton4 "
+                      "long-window L3) and its CPU on rented graniterapids and graviton4 "
                       "(aws_cpu_ab) before quoting or landing it")
 
 

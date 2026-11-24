@@ -1,8 +1,9 @@
 """Real-use evaluation: rate-controlled curves judged by J_real (the default screen).
 
 Our encoders are used in CBR, so that is how they are judged. Each clip is
-coded at a target ladder (LADDER_KBPS at 720p30, scaled by pixel rate and
-capped at half the source bitrate, cbr.clip_targets); the anchors run their
+coded at a target ladder (LADDER_KBPS at 720p30, scaled per clip and capped at
+half the source bitrate exactly as the benchmark's BP-3.10 rungs: nceval.rate_ladder,
+cbr.clip_targets); the anchors run their
 own best real-time rate control at the same targets (cbr.anchor_families:
 openh264 RC, SVT M12 --rtc CBR, x264 veryfast / x265 superfast ABR+VBV with
 --tune zerolatency, no B-frames, their default AQ). BD-rate is over the
@@ -11,7 +12,7 @@ breaks the strict leaky bucket, or overshoots its target (ours net of the key
 loan) by more than 10% + buffer/window (rate_valid), is a rate-control
 failure and is reported as such, but against external anchors its point stays
 on the curve: it is a real (rate, quality) point, usually the encoder's rate
-floor (openh264 RC and our H.264 cannot reach 150 kbps on fast 720p pans).
+floor (openh264 RC and our H.264 cannot reach the lowest rungs on fast 720p pans).
 
 Every point is streamed through cbr.Bench (no YUV written; bitstream deleted
 after its packet sizes are read) with the real-use metric set
@@ -54,7 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import jreal, retention
+from . import jreal, rate_ladder, retention
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
@@ -74,8 +75,9 @@ from .rows import ROWS, Row
 from .stages import (ALL_FOUR, PART_FILL, STAGES, TRAIN_PROXY, VAL_PROXY, VAL_STAGES, Stage,
                      balanced_parts, calibrated_plan, cache_root)
 
-#: Target ladder at 720p30 (kbps): the low-bitrate region we are built for.
-LADDER_KBPS = (150, 300, 600, 1200)
+#: Target ladder at 720p30 (kbps): the benchmark's BP-3.10 rungs, one definition
+#: (nceval.rate_ladder).
+LADDER_KBPS = rate_ladder.LADDER_720P30_KBPS
 #: CPU of a real-use point relative to budget.point_cpu_seconds (a VMAF v1
 #: point): MS-SSIM on every 4th frame adds 4.7 CPU-s to the ~10 of a 720p
 #: 150-frame point (measured 2026-11-11: 13-15 CPU-s in all, ~23 priced

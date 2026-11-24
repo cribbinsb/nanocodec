@@ -62,7 +62,7 @@ from .codecs import Codec
 from .config import Paths, find_tool, load_paths, openh264_harness, quality_reference
 from .conformance import gate_stream
 from .encoders.nanocodec import preset_cli_args
-from . import svcbase
+from . import rate_ladder, svcbase
 from .infosei import strip_info_sei
 from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, anchor_check, combination_key,
                          gate_arguments, level_satisfies, point_check)
@@ -76,7 +76,7 @@ from .metrics import (REAL_METRICS_REVISION, REAL_MS_SSIM_REVISION, REAL_XPSNR_R
 from .point import coded_format, run_point
 from .slots import cpu_slots, gpu_slots, nvenc_slots
 from .stages import STAGES, decide
-from .sweep import PIXEL_RATE_EXPONENT, REFERENCE_PIXELS_PER_SECOND, payload_bytes
+from .sweep import payload_bytes
 from .yuv import YuvFormat
 
 #: Target bitrates for a 1280x720 30 fps clip; other clips scale by pixel rate.
@@ -993,20 +993,20 @@ def summarize(point: Point, kbps: float, sizes: list[int], psnr_yuv: float,
 
 
 def rate_scale(clip: Clip) -> float:
-    """The factor from 720p30 kbps to the clip's own: its pixel rate's, to PIXEL_RATE_EXPONENT."""
-    return (clip.width * clip.height * clip.fps / REFERENCE_PIXELS_PER_SECOND) \
-        ** PIXEL_RATE_EXPONENT
+    """The factor from 720p30 kbps to the clip's own (nceval.rate_ladder: BP-3.10's scaling)."""
+    return rate_ladder.scale(clip.width, clip.height, clip.fps)
 
 
 def clip_targets(clip: Clip, reference: tuple[int, ...] = REFERENCE_TARGETS_KBPS,
                  indices: tuple[int, ...] | None = None) -> list[int]:
-    """`reference` targets (720p30 kbps) scaled to the clip's pixel rate, within its cap.
+    """`reference` targets (720p30 kbps) scaled to the clip like the benchmark's rungs
+    (nceval.rate_ladder), within its cap.
 
     `indices` keeps a staged subset of the clip's own legal targets (e.g. the
     outer three of four); a clip with fewer legal targets keeps them all.
     """
-    scale = rate_scale(clip)
-    legal = [round(t * scale) for t in reference if clip.allows_kbps(t * scale)]
+    scaled = (rate_ladder.scaled_kbps(t, clip.width, clip.height, clip.fps) for t in reference)
+    legal = [k for k in scaled if clip.allows_kbps(k)]
     if indices is None or len(legal) < len(reference):
         return legal
     return [legal[i] for i in indices]

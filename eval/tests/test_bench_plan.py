@@ -28,8 +28,8 @@ def test_ntsc_rates_are_normalised_for_every_encoder():
 
 def test_jobs_come_from_the_record_and_respect_the_source_cap():
     clips = [{"name": "c", "width": 640, "height": 360, "fps": "30/1", "source_kbps": 700}]
-    jobs = plan.plan(clips, ["x264-medium", "nanocodec-av1@medium"], "cbr", list(plan.HEADLINE_720P30),
-                     150, 300)
+    jobs = plan.plan(clips, ["x264-medium", "nanocodec-av1@medium"], "cbr",
+                     list(plan.LADDER_720P30), 150, 300)
     ladder = [j for j in jobs if not j["anchor_extra"]]
     assert {j["kbps"] for j in ladder} == {106, 177, 283}  # 424 kbps is over half the 700 kbps source
     assert all(j["argv"][0].startswith("{BIN}/") for j in jobs)
@@ -39,7 +39,7 @@ def test_jobs_come_from_the_record_and_respect_the_source_cap():
 def test_a_clip_without_a_source_rate_is_refused():
     clips = [{"name": "c", "width": 640, "height": 360, "fps": "30/1"}]
     with pytest.raises(SystemExit, match="source_kbps"):
-        plan.plan(clips, ["x264-medium"], "cbr", list(plan.HEADLINE_720P30), 150, 300)
+        plan.plan(clips, ["x264-medium"], "cbr", list(plan.LADDER_720P30), 150, 300)
 
 
 def test_fixed_qp_plans_six_quantizers_and_drop_rows_are_cbr_only():
@@ -53,7 +53,7 @@ def test_fixed_qp_plans_six_quantizers_and_drop_rows_are_cbr_only():
                          "libaom-av1-cpu10": [28, 34, 40, 46, 52, 59],
                          "libaom-av1-cpu10~ssim": [28, 34, 40, 46, 52, 59]}
     cbr = plan.plan(clips, ["libaom-av1-cpu10~ssim", "libvpx-vp9-cpu9+drop"], "cbr",
-                    list(plan.HEADLINE_720P30), 150, 300)
+                    list(plan.LADDER_720P30), 150, 300)
     assert {j["family"] for j in cbr} == {"libvpx-vp9-cpu9+drop"}
     assert any(a == "--drop-frame=30" for a in cbr[0]["argv"])
 
@@ -75,9 +75,26 @@ def test_the_anchor_codes_one_point_past_each_end():
     tight = {**roomy, "name": "t", "source_kbps": 3_000}   # cap 1500: 2x top (2400) capped
     under = {**roomy, "name": "u", "source_kbps": 2_400}   # cap 1200: no high point
     jobs = plan.plan([roomy, tight, under], ["x264-medium~psnr", "svtav1-m12"], "cbr",
-                     list(plan.HEADLINE_720P30), 150, 300)
+                     list(plan.LADDER_720P30), 150, 300)
     extra = {(j["input"], j["kbps"]) for j in jobs if j["anchor_extra"]}
     assert extra == {("r", 150), ("r", 2400), ("t", 150), ("t", 1500), ("u", 150)}
     assert not any(j["anchor_extra"] for j in jobs if j["family"] == "svtav1-m12")
     qp = plan.plan([roomy], ["x264-medium"], "qp", [], 150, 300)
     assert sorted(j["qp"] for j in qp if j["anchor_extra"]) == [17, 51]
+
+
+def test_the_dev_screens_code_the_benchmarks_rungs():
+    """nceval's screens (cbr.clip_targets on realuse.LADDER_KBPS) and the benchmark's planner
+    take their rungs and scaling from one definition (nceval.rate_ladder)."""
+    from nceval.cbr import clip_targets
+    from nceval.clips import Clip
+    from nceval.realuse import LADDER_KBPS
+    assert tuple(LADDER_KBPS) == tuple(plan.LADDER_720P30)
+    for w, h, fps, source in ((1920, 1080, 29.97, 6000), (640, 360, 25.0, 900),
+                              (1280, 720, 60.0, 1500)):
+        clip = Clip(name="c", yuv=Path("c.yuv"), width=w, height=h, fps=fps, frames=150,
+                    source_kbps=source, content_class="static", split="train")
+        entry = {"width": w, "height": h, "fps": fps, "source_kbps": source}
+        jobs = plan.plan([{**entry, "name": "c"}], ["x264-medium"], "cbr",
+                         list(plan.LADDER_720P30), 150, 300)
+        assert clip_targets(clip, LADDER_KBPS) == [j["kbps"] for j in jobs if not j["anchor_extra"]]

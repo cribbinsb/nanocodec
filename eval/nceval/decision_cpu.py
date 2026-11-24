@@ -46,10 +46,12 @@ from .checkrun import combined_dcpu
 PLAN_VERSION = 1
 #: Placeholders for the encoder binary, the input clip and the stream in a job's argv.
 BIN, INPUT, OUTPUT = "{BIN}", "{INPUT}", "{OUTPUT}"
-#: The rented CPU targets a decision's charge needs (aws_cpu_ab.DEFAULT_TARGETS): Zen 5
-#: for x86 and the mean of the two Arm cores, weighted equally (checkrun.combined_dcpu).
-X86_TARGETS = ("zen5",)
-ARM_TARGETS = ("graviton3", "graviton4")
+#: The rented CPU targets a decision's charge needs (cpu_ab_shard.DEFAULT_TARGETS): the
+#: benchmark's two timing machines (BP-3.10), Granite Rapids (c8i.2xlarge) for x86 and
+#: Graviton 4 (c8g.2xlarge) for Arm, weighted equally (checkrun.combined_dcpu). The optional
+#: zen5 target is reported beside them, never charged.
+X86_TARGETS = ("graniterapids",)
+ARM_TARGETS = ("graviton4",)
 #: Separates the decision's name from its group in aws_cpu_ab's pair names.
 GROUP_MARK = "@"
 AWS_CPU_AB = Path(__file__).resolve().parents[2] / "tools" / "dev" / "aws_cpu_ab.py"
@@ -59,7 +61,8 @@ MEASURE_LIMIT_MINUTES = 60
 
 
 #: How the ledger names a charge measured this way (levers rows' x86_how).
-LEDGER_HOW = "decision CPU: own encodes, zen5 + Graviton 3/4 (nceval.decision_cpu)"
+LEDGER_HOW = ("decision CPU: own encodes, c8i Granite Rapids + c8g Graviton 4 "
+              "(nceval.decision_cpu)")
 
 
 class CpuMismatch(SystemExit):

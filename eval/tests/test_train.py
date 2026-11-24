@@ -312,7 +312,7 @@ def test_each_screen_is_charged_the_cpu_of_its_own_encodes(world, monkeypatch):
         rows = [{"pair": f"{d['name']}@{g}", "rung": "h264:fast", "target": t,
                  "change_pct": [v, v, v]}
                 for d, (g, v) in zip(entries, [("f600-k150", 3.0), ("key1", 1.0)])
-                for t in ("zen5", "graviton3", "graviton4")]
+                for t in ("graniterapids", "graviton4")]
         summary = directory / "summary.json"
         summary.write_text(json.dumps({"rows": rows, "decisions": {d["name"]: {
             "digest": d["digest"], "rotation": "r1",

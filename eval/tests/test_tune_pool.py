@@ -147,7 +147,8 @@ def test_a_finalists_cpu_fields_come_from_its_l3s_own_encodes():
                                  "f900-k300": {"x86": -1.0, "arm": -1.0}})
     fields = tune_pool.cpu_fields(found)
     assert fields["dcpu"] == -2.0 and fields["dcpu_x86"] == -1.5 and fields["dcpu_arm"] == -2.5
-    assert fields["dcpu_x86_how"] == "zen5" and decision_cpu.from_record(fields["cpu"]) == found
+    assert fields["dcpu_x86_how"] == "graniterapids"
+    assert decision_cpu.from_record(fields["cpu"]) == found
     assert tune_pool.cpu_fields(None)["dcpu"] is None
 
 

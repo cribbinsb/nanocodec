@@ -13,6 +13,10 @@ kernel offers them (EVENTS, per architecture; a VM without a PMU gets none) and
 always the child's CPU and wall time. One JSON line per run goes to `--out`, and one
 progress line per job to stdout (the session's stall watch reads it).
 
+Placement is the benchmark's (docs/benchmark-procedure.md section 6, tools/bench/pinning.py):
+the encodes run on `--core` (vCPU 1), this harness on a CPU of another physical core, never
+on the timed CPU's SMT sibling; a box without one is refused.
+
 `--probe FILE` finds what this machine counts without multiplexing: a VM's PMU may
 offer fewer counters than its core has (2026-11-21, c6g/c7g/c8g.large: cycles,
 instructions and one more event; seven at once left every count partial), so every
@@ -31,6 +35,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# pinning.py is shipped beside this file on the box; in the repository it is tools/bench's.
+sys.path.insert(1, str(Path(__file__).resolve().parents[1] / "bench"))
+from pinning import pin_harness  # noqa: E402
 from jperf import CYCLES, INSTRUCTIONS, PERF_TYPE_HARDWARE, PERF_TYPE_RAW, measure  # noqa: E402
 
 #: Generic hardware event numbers (linux/perf_event.h) used on x86.
@@ -154,6 +161,7 @@ def main(argv: list[str]) -> None:
         "extras": [n for n in events if n not in BASE_EVENTS], "slots": len(events)}
     if args.out is None:
         parser.error("--out is required")
+    print(f"harness on CPU {pin_harness(args.core)}, encodes on CPU {args.core}", flush=True)
     with args.out.open("a") as out:
         for number, job in enumerate(jobs, 1):
             records = run_job(job, args.rounds, args.core, events, probe)

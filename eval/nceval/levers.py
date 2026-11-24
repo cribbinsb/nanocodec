@@ -602,7 +602,8 @@ def finalist_rows(attrs: dict, finalists: dict, trials: dict[int, dict], start: 
 
 
 #: How a finalist's x86 change was measured (tune_pool.combined_dcpu's dcpu_x86_how).
-X86_HOW = {"callgrind": CALLGRIND_TUNE, "zen5": "aws_cpu_ab zen5 (c8a) cycles"}
+X86_HOW = {"callgrind": CALLGRIND_TUNE, "zen5": "aws_cpu_ab zen5 (c8a) cycles",
+           "graniterapids": "aws_cpu_ab graniterapids (c8i.2xlarge) cycles"}
 
 
 def arm_pct(result: dict) -> float | None:
@@ -611,7 +612,7 @@ def arm_pct(result: dict) -> float | None:
 
 def arm_how(result: dict) -> str | None:
     if result.get("dcpu_arm") is not None:
-        return "aws_cpu_ab graviton3+graviton4 cycles on the L3's own encodes (decision_cpu)"
+        return "aws_cpu_ab graviton4 (c8g.2xlarge) cycles on the L3's own encodes (decision_cpu)"
     if result.get("dcpu_jetson") is not None:
         return "Jetson cycles (tune_pool.jetson_ratios)"
     return None

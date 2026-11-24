@@ -109,3 +109,31 @@ def test_a_chart_csv_gives_slopes_only_when_its_timing_is_cbr(tmp_path):
     timing.write_text(json.dumps({"rung_kbps": 600}))
     with pytest.raises(front_k.NoSlope):
         front_k.generate_from(front_k.chart_day(csv_path, timing, "d", "c"), "x86.csv")
+
+
+def report_row(j, speed, cbr=True):
+    return {"bd": {"j": {"mean": j}}, "speed_mpix_per_cpu_s": speed,
+            "compliance": {"overruns": 0} if cbr else None}
+
+
+def test_a_benchmark_report_gives_slopes_only_when_cbr_with_checked_speed(tmp_path):
+    families = {"nanocodec-av1@slow": report_row(-45.0, 50.0),
+                "nanocodec-av1@medium": report_row(-43.0, 100.0),
+                "nanocodec-av1@fast": report_row(-40.0, 200.0),
+                "nanocodec-av1@fast+drop": report_row(-60.0, 900.0),
+                "x264-medium": report_row(0.0, 300.0)}
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"speed_provisional": False,
+                                "series": {"c8i": {"families": families}}}))
+    day = front_k.report_day(path, "c8i", "2026-11-24", "abc")
+    assert sorted(day["values"]) == ["av1", "av1@fast", "av1@slow"]
+    table = front_k.generate_from(day, "r")
+    assert table["rungs"]["av1"]["medium"]["chord"] == ["av1@slow", "av1@fast"]
+    path.write_text(json.dumps({"speed_provisional": False, "series": {"c8i": {"families": {
+        k: report_row(v["bd"]["j"]["mean"], v["speed_mpix_per_cpu_s"], cbr=False)
+        for k, v in families.items()}}}}))
+    with pytest.raises(front_k.NoSlope, match="qp"):
+        front_k.generate_from(front_k.report_day(path, "c8i", "2026-11-24", "abc"), "r")
+    path.write_text(json.dumps({"speed_provisional": True, "series": {}}))
+    with pytest.raises(front_k.NoSlope, match="provisional"):
+        front_k.report_day(path, "c8i", "2026-11-24", "abc")

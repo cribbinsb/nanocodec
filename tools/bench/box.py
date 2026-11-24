@@ -49,6 +49,7 @@ HERE = Path(__file__).absolute().parent
 sys.path.insert(0, str(HERE))
 from nceval.codecs import Codec  # noqa: E402  (shipped beside this file)
 from nceval.streamstrip import strip  # noqa: E402
+import pinning  # noqa: E402  (shipped beside this file)
 
 #: V7 (section 10): steal share of the encode CPU, wall over CPU time. The wall time includes
 #: the fork, exec and cgroup move, a fixed cost that a short encode cannot hide in 3 %
@@ -120,23 +121,11 @@ def check_resident(path: Path) -> None:
 
 def pin_harness(cpu: int) -> int:
     """V8: this harness (and its sampler) runs on a CPU of another physical core than the
-    timing CPU, never on its SMT sibling (measured on c6a.large, where the only other vCPU is
-    the sibling: +7.6 % encode time, 4-12 % by encoder; response 2, T15). Returns its CPU."""
-    siblings = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
-    shared = set(cpus(siblings.read_text().strip()))
-    others = sorted(os.sched_getaffinity(0) - shared)
-    if not others:
-        raise Refusal(f"V8: every other CPU shares CPU {cpu}'s core: use a larger instance")
-    os.sched_setaffinity(0, {others[0]})
-    return others[0]
-
-
-def cpus(spec: str) -> list[int]:
-    out = []
-    for part in spec.split(","):
-        first, _, last = part.partition("-")
-        out += range(int(first), int(last or first) + 1)
-    return out
+    timing CPU, never on its SMT sibling (pinning.pin_harness). Returns its CPU."""
+    try:
+        return pinning.pin_harness(cpu)
+    except RuntimeError as error:
+        raise Refusal(f"V8: {error}") from error
 
 
 def cgroup(cpu: int) -> Path:
