@@ -324,8 +324,9 @@ mod tests {
         // Fast keeps the zero-vector gates' superblock average when the engine
         // default adopted the noise-relative cells (2026-11-22; not screened).
         expected.set("analysis.zero_gate_cell", 64.0);
-        // Fast keeps the old fixed-QP cadence when medium, slow and slower
-        // adopted period 8 at base boost 4 (2026-11-22; not screened).
+        // Fast takes period 8 (nceval.train, 2026-11-24) and keeps the old
+        // base boost and start-up cadence medium's fixed-QP profile changed
+        // (2026-11-22; not screened on fast).
         expected.set("rate.cadence_period", 8.0);
         expected.set("rate.cadence_base_boost", 3.0);
         expected.set("rate.cadence_startup_period", 8.0);
