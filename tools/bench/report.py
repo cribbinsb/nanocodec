@@ -570,7 +570,8 @@ def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -
                             "`fleet.py missing` lists them")
 
 
-def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str | None = None) -> dict:
+def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str | None = None,
+           mode: str | None = None) -> dict:
     """The report over one or more runs of the same dataset and mode (a later run may add
     points, such as the anchor's extra points, BP-3.4); each run is checked on its own."""
     manifests = [json.loads((run / "manifest.json").read_text()) for run in runs]
@@ -584,7 +585,8 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
     merged: dict[str, dict] = defaultdict(dict)
     planned: set[str] = set()
     for run in runs:
-        jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+        jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())
+                if mode is None or j.get("mode") == mode}  # a run of both modes (history)
         planned |= set(jobs)
         for series, points in load_series(run, jobs, not timing_runs).items():
             merged[series].update(points)
@@ -665,6 +667,8 @@ def main() -> int:
     ap.add_argument("--timing", type=Path, nargs="*", default=[],
                     help="re-timing runs whose times replace the runs' own (V11 identity)")
     ap.add_argument("--timing-series", help="the machine series of the --timing runs (e.g. c8i)")
+    ap.add_argument("--mode", choices=("cbr", "qp"),
+                    help="report only this mode's jobs (a run holding both, as the history's)")
     ap.add_argument("--no-envelope", action="store_true",
                     help="the BP-3.7 view, without the BP-3.9 monotone envelope")
     ap.add_argument("--speed-unchecked", action="store_true",
@@ -676,7 +680,8 @@ def main() -> int:
     try:
         if a.timing and not a.timing_series:
             raise ReportRefusal("--timing needs --timing-series (the timing machine)")
-        result = report(*a.runs, timing_runs=tuple(a.timing), timing_series=a.timing_series)
+        result = report(*a.runs, timing_runs=tuple(a.timing), timing_series=a.timing_series,
+                        mode=a.mode)
     except ReportRefusal as why:
         print(f"refused: {why}", file=sys.stderr)
         return 1
