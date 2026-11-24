@@ -266,9 +266,14 @@ planner.key_rd_split = 0
 rate.key_level_finer = 0
 quant.trellis_key = 0
 
-# Pinned before medium's fixed-QP cadence (period 8, base boost 4, no
-# start-up cadence; 2026-11-22): screened on medium, slow and slower only.
-rate.cadence_period = 4
+# Period-8 QP cadence under rate control (the Default's since 2026-11-24): nceval.train
+# against 3928c5f16 (draw 2026-11-24, k 0.4275), L3 J -0.62% [-0.76, -0.06] BETTER,
+# final check -0.18% [-0.39, +0.03] AMBIGUOUS (not worse); cycles on its own encodes
+# 1/150 -0.71%, 1/300 +0.38%, L3 -0.30%. Base boost and start-up cadence stay pinned as
+# before medium's fixed-QP cadence (2026-11-22), and fixed QP keeps period 4 here: not
+# screened at fixed QP on this rung.
+rate.cadence_period = 8
+fixed_qp.rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
 # Periodic keys at rate.key_cap_buffer 1.0, the first key at 0.8: nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams: only the first key, unchanged), final check BETTER at 1/150 and 1/300
