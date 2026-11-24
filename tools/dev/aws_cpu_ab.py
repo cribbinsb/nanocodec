@@ -341,6 +341,13 @@ def elf_machine(path: Path) -> str | None:
 #: rebuild 3 min on the build box), and clips and run directories used in KEEP_DAYS.
 KEEP_BUILDS = 12
 KEEP_DAYS = 3
+#: The cache's size cap (tools/dev/retention.toml `cap_gb` of work/cpu-ab): past it, the
+#: least recently used cut clips go first (one is re-cut in seconds; 114 of 119 had been
+#: read within a day on 2026-11-24, 16 GiB in all).
+CACHE_CAP_ENTRY = "work/cpu-ab"
+#: A build's temporary worktree and fetch directory (build_on_box: `tree-` / `fetch-`
+#: MACHINE-COMMIT-PID) left by a process that is gone.
+LEFTOVER_PREFIXES = ("tree-", "fetch-")
 
 
 def prune(now: float | None = None) -> int:
@@ -363,7 +370,36 @@ def prune(now: float | None = None) -> int:
         files = [path] if path.is_file() else [f for f in path.rglob("*") if f.is_file()]
         freed += sum(f.stat().st_size for f in files)
         shutil.rmtree(path) if path.is_dir() else path.unlink()
+    freed += remove_leftovers()
+    return freed + cap_clips()
+
+
+def remove_leftovers() -> int:
+    """Builds' temporary worktrees and fetch directories whose process is gone (a build
+    stopped before its cleanup); a worktree is unregistered from the repository too."""
+    freed = 0
+    for path in sorted(WORK.glob("*-*-*-*")) if WORK.is_dir() else ():
+        pid = path.name.rsplit("-", 1)[-1]
+        if not (path.name.startswith(LEFTOVER_PREFIXES) and pid.isdigit() and path.is_dir()) \
+                or Path(f"/proc/{pid}").exists() or retention.guard(path, "aws_cpu_ab"):
+            continue
+        freed += retention.entry_bytes(path)
+        if path.name.startswith("tree-"):
+            subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(path)],
+                           check=False, capture_output=True)
+        if path.exists():
+            shutil.rmtree(path)
     return freed
+
+
+def cap_clips() -> int:
+    """The cut clips, least recently used first, until the cache is within its cap."""
+    cap = retention.cap_bytes(DATA / CACHE_CAP_ENTRY, DATA)
+    if cap is None or not CLIP_CACHE.is_dir():
+        return 0
+    clips = sorted(CLIP_CACHE.glob("*.zst"))
+    others = retention.entry_bytes(WORK) - sum(retention.entry_bytes(c) for c in clips)
+    return retention.prune_to_cap(clips, cap, "aws_cpu_ab", fixed_bytes=others)[0]
 
 
 def locked(path: Path) -> bool:
@@ -472,21 +508,23 @@ def build_on_box(commit: str, machine: str, name: str, binary: Path) -> None:
     """Build `commit` for `machine` as build-box job `name` (its target directory);
     the binary to `binary`."""
     tree = WORK / f"tree-{machine}-{commit[:12]}-{os.getpid()}"
+    fetched = WORK / f"fetch-{machine}-{commit[:12]}-{os.getpid()}"
     subprocess.run(["git", "-C", str(REPO), "worktree", "add", "--detach", str(tree), commit],
                    check=True, capture_output=True)
     try:
         path = f"target/{RUST_TRIPLES[machine]}/release/nanocodec"
-        fetched = WORK / f"fetch-{machine}-{commit[:12]}-{os.getpid()}"
         what = f"building {commit[:12]} for {machine} on the build box ({name})"
         say(what)
         run_watched([str(NC_REMOTE), "run", "--name", name, "--fetch", path,
                      "--fetch-to", str(fetched), "--", build_command(machine)],
                     what, BUILD_TIMEOUT_S, cwd=tree)
         shutil.move(str(fetched / path), binary)
-        shutil.rmtree(fetched)
     finally:
-        subprocess.run(["git", "-C", str(REPO), "worktree", "remove", str(tree)],
+        # --force: the build leaves untracked files (the target link) that a plain remove
+        # refuses, and 30 trees (7.5 GiB) had piled up by 2026-11-24
+        subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(tree)],
                        check=False)
+        shutil.rmtree(fetched, ignore_errors=True)
 
 
 def wait_for_lock(lock, what: str, limit_s: float = LOCK_WAIT_S) -> None:
@@ -833,7 +871,7 @@ def main_ab(args) -> None:
         raise SystemExit(f"unknown targets {unknown}; known: {sorted(TARGETS)}")
     freed = prune()
     if freed:
-        say(f"pruned old builds, clips and runs from {WORK}: {freed / 1e9:.2f} GB")
+        say(f"pruned old builds, clips, runs and leftovers from {WORK}: {freed / 1e9:.2f} GB")
     if args.key_shares and args.clips is None:
         args.clips = ",".join(KEY_SHARE_CLIPS)
         args.clipset = args.clipset or KEY_SHARE_CLIPSET

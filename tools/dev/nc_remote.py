@@ -196,7 +196,7 @@ SETUP_LOG_LINES = 20
 #: boxes and are deleted there afterwards): the box deletes CLIP_ROOT before it
 #: shuts itself down (nc_remote_box.sh), and `stop` before it terminates the box.
 PRIVATE_PATHS = ("/mldata", str(Path.home() / "nanocodec-data/clips"),
-                 str(WORK_DIR / "cache"))
+                 str(WORK_DIR.parent / "aws-clip-cache"))
 CLIP_ROOT = Path.home() / "nanocodec-data/clips"
 #: Clips keep their size and time (data, not build inputs), so one already there
 #: is not sent again.

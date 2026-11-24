@@ -778,6 +778,21 @@ def unstage(stage_dir: Path) -> None:
     shutil.rmtree(stage_dir, ignore_errors=True)
 
 
+def prune_cloud_points() -> int:
+    """The cloud point cache within its cap (retention.toml work/cloud-measure): its
+    least recently written clip directories (one per frame window and clip; a seed links
+    whole ones) go first; returns bytes freed. They are re-measured on the next cloud run
+    that needs them."""
+    cap = retention.cap_bytes(CLOUD_WORK, DATA)
+    cache = CLOUD_WORK / WORK_SUBDIR
+    if cap is None or not cache.is_dir():
+        return 0
+    clips = [clip for window in sorted(cache.iterdir()) if window.is_dir()
+             for clip in sorted(window.iterdir()) if clip.is_dir()]
+    others = retention.entry_bytes(CLOUD_WORK) - sum(retention.entry_bytes(c) for c in clips)
+    return retention.prune_to_cap(clips, cap, "aws_measure", fixed_bytes=others)[0]
+
+
 def sweep_staging(root: Path = None) -> int:
     """Remove the staging and download directories (`stage-STAMP-PID`, `back-STAMP-PID`)
     of jobs whose process is gone (killed before its cleanup); returns bytes freed."""
@@ -1732,6 +1747,10 @@ def main(argv: list[str]) -> None:
     freed = sweep_staging()
     if freed:
         say(f"removed the staging of finished jobs: {freed / 1e9:.1f} GB")
+    freed = prune_cloud_points()
+    if freed:
+        say(f"cloud point cache over its cap: {freed / 1e9:.1f} GB of the least recently "
+            f"written clips freed")
     split = argv.index("--") if "--" in argv else len(argv)
     p = argparse.ArgumentParser(prog="aws_measure.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)

@@ -79,10 +79,10 @@ evicted_by = ["nceval.sweep", "nceval.svc_chart"]
 [[keep]]
 path = "work/cloud-measure"
 class = "cache"
-reader = "aws_measure.py CLOUD_WORK: cloud-scored points uploaded to seed the next cloud run"
+reader = "aws_measure.py CLOUD_WORK: cloud-scored points uploaded to seed the next cloud run (capped, pruned by its tool: aws_measure.prune_cloud_points, least recently written clips first)"
 regen = "re-scored on the next cloud run (cents to a few dollars)"
-cap_gb = 10
-evicted_by = ["nceval.sweep"]
+cap_gb = 12
+evicted_by = ["nceval.sweep", "aws_measure"]
 
 # --- the engine's own state and records -------------------------------------------------
 
@@ -452,10 +452,10 @@ evicted_by = ["chart_refresh"]
 [[keep]]
 path = "work/cpu-ab"
 class = "cache"
-reader = "aws_cpu_ab.py WORK (builds by commit, cut clips, runs)"
+reader = "aws_cpu_ab.py WORK (builds by commit, cut clips, runs; capped, pruned by its tool: aws_cpu_ab.prune, least recently used clips first)"
 regen = "a build ~3 min on the build box; clips seconds"
 evicted_by = ["aws_cpu_ab"]
-cap_gb = 5
+cap_gb = 8
 
 [[keep]]
 path = "work/cloud-measure-stage"
@@ -764,3 +764,11 @@ class = "durable"
 reader = "docs/aws-cost-guide.md cites these raw records (small-box timing loops, packed throughput and build times of 2026-11-24) and the scratch tools that made them"
 regen = "$0.24 of AWS and about 30 min; cannot be regenerated identically (cloud noise, spot boxes)"
 evicted_by = []
+
+[[keep]]
+path = "work/aws-clip-cache"
+class = "cache"
+reader = "aws_timing.py CLIP_CACHE: timing sessions' zstd clip archives (capped, pruned by its tool: aws_timing.prune_clip_cache, least recently used first)"
+regen = "decoded and compressed again from the clip (seconds each)"
+evicted_by = ["aws_timing"]
+cap_gb = 10

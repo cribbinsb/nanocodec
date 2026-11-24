@@ -63,7 +63,11 @@ TIMED_BINARY = "nanocodec-timed-release"
 #: openh264-harness has --bitrate (the plain anchors' 2026-11-06 copy had none, which
 #: X86_OWN_TOOLS worked around until 2026-11-23).
 X86_TOOLS = reference_bin("x86_64")
-CLIP_CACHE = WORK_DIR / "cache"
+#: The timing sessions' clip archives (clip_archive): a capped cache of its own
+#: (tools/dev/retention.toml work/aws-clip-cache, pruned by prune_clip_cache), outside
+#: work/aws, which holds the durable ledger (until 2026-11-24 they sat in work/aws/cache:
+#: 21 GiB that no tool could prune).
+CLIP_CACHE = WORK_DIR.parent / "aws-clip-cache"
 #: Known timing boxes: (region, AMI architecture). The AMD 7th/8th-generation sizes
 #: have no SMT (a vCPU is a physical core), so even a .large is alone on its cores.
 INSTANCES = {"c7i.metal-24xl": ("eu-north-1", "amd64"),  # Sapphire Rapids, AVX-512 full width
@@ -238,6 +242,17 @@ def chart_binaries(plan: dict) -> dict[str, Path]:
     return staged
 
 
+def prune_clip_cache() -> int:
+    """The archives, least recently used first, until the cache is within its cap
+    (retention.toml); returns bytes freed. A partial another session writes is not an
+    archive and is left alone."""
+    from nceval import retention
+    cap = retention.cap_bytes(CLIP_CACHE, DATA)
+    if cap is None or not CLIP_CACHE.is_dir():
+        return 0
+    return retention.prune_to_cap(sorted(CLIP_CACHE.glob("*.yuv.zst")), cap, "aws_timing")[0]
+
+
 def clip_archive(clip, frames: int) -> Path:
     """The clip's measured frames (from its start frame, decoded where it is stored
     encoded: nceval.clipframes, as its quality points read it), zstd-compressed, cached by
@@ -246,7 +261,9 @@ def clip_archive(clip, frames: int) -> Path:
 
     CLIP_CACHE.mkdir(parents=True, exist_ok=True)
     archive = CLIP_CACHE / f"{clip.name}-s{clip.start_frame}-{frames}f.yuv.zst"
-    if not archive.is_file():
+    if archive.is_file():
+        os.utime(archive)  # in use: the cache's eviction is least recently used first
+    else:
         # one partial per process: sessions started side by side stage the same clips
         partial = archive.with_suffix(f".partial-{os.getpid()}")
         with ClipFrames(clip, frames, CLIP_CACHE) as source, open(source.reader(), "rb") as raw:
@@ -545,6 +562,9 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--dry-run", action="store_true",
                         help="stage the upload and print the plan; launch nothing")
     args = parser.parse_args(argv)
+    freed = prune_clip_cache()
+    if freed:
+        say(f"clip cache over its cap: {freed / 1e9:.1f} GB of the least recently used freed")
 
     region, arch = INSTANCES[args.instance_type]
     region = args.region or region
