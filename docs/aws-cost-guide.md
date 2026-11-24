@@ -314,8 +314,10 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
 
 `aws_measure --score gpu|auto|cpu` (`eval/nceval/gpuscore.py`; docs/PROCEDURES.md "Encode on
 boxes, score on the PC's GPU"). `auto` is the default and takes the GPU for nceval.quick;
-`gpu` also runs nceval.screen and nceval.levels (final-check) this way; `--batch` (train)
-stays on the CPU path. The command runs here with VMAFx CUDA; each batch's missing points
+`gpu` also runs nceval.screen and nceval.levels (final-check) this way, and a `--batch`
+(train's screens), whose commands score side by side in one scope; `auto` leaves a batch
+on the CPU path until `GPU_DEFAULT_BATCH`. A training round's batches queue for the GPU
+lock (`NC_GPU_GROUP`, up to 60 min) instead of falling back. The command runs here with VMAFx CUDA; each batch's missing points
 are encoded on a warm Graviton box (an encode round: the command run encode-only, replayed
 from the results this run has used); the PC decodes each stream once, checks it against the
 encoder's recon digests and scores it. Results enter the local point cache under today's
