@@ -180,6 +180,13 @@ def test_the_probe_keeps_the_events_that_count_together(monkeypatch):
     assert cpu_ab_box.schedule(probe, 3) == ["cycles", "instructions"]
 
 
+def test_the_probe_encodes_a_few_frames_only():
+    argv = ["nanocodec", "encode", "--frames", "900", "--start-frame", "30"]
+    assert cpu_ab_box.short_encode(argv) == ["nanocodec", "encode", "--frames",
+                                             str(cpu_ab_box.PROBE_FRAMES), "--start-frame", "30"]
+    assert cpu_ab_box.short_encode(["enc"]) == ["enc"]
+
+
 def test_the_extra_events_take_the_free_counters_in_turn():
     probe = {"base": ["cycles", "instructions"], "extras": ["x", "y", "z"], "slots": 2}
     assert [cpu_ab_box.schedule(probe, r)[2:] for r in range(3)] == [["x", "y"], ["z", "x"],

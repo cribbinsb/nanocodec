@@ -51,12 +51,25 @@ EVENTS = {
                "branch_mispred": (PERF_TYPE_HARDWARE, HW_BRANCH_MISSES)},
 }
 DEFAULT_CORE = 1
+#: Frames the event probe encodes per run. Which counters the PMU counts together does
+#: not depend on the encode's length, and the probe runs the encode once per event set:
+#: at the job's own 900 frames a slow-rung probe ran for over five minutes without output
+#: and failed the box (2026-11-24).
+PROBE_FRAMES = 8
 DEFAULT_ROUNDS = 5
 
 
 def counts_together(argv: list[str], core: int, events: dict, names: list[str]) -> bool:
     run = measure(argv, core, {n: events[n] for n in names})
     return all(run.counts[n] is not None for n in names)
+
+
+def short_encode(argv: list[str]) -> list[str]:
+    """`argv` encoding only PROBE_FRAMES frames (its `--frames` value capped)."""
+    if "--frames" not in argv:
+        return argv
+    at = argv.index("--frames") + 1
+    return [*argv[:at], str(min(int(argv[at]), PROBE_FRAMES)), *argv[at + 1:]]
 
 
 def probe_events(argv: list[str], core: int, events: dict) -> dict:
@@ -130,7 +143,8 @@ def main(argv: list[str]) -> None:
     events = EVENTS[platform.machine()]
     jobs = plan["jobs"][:args.limit] if args.limit else plan["jobs"]
     if args.probe:
-        found = probe_events(next(iter(jobs[0]["variants"].values())), args.core, events)
+        found = probe_events(short_encode(next(iter(jobs[0]["variants"].values()))),
+                             args.core, events)
         args.probe.write_text(json.dumps({"machine": platform.machine(), **found}))
         print(f"counted on every run: {', '.join(found['base']) or 'none'}; extras "
               f"{', '.join(found['extras']) or 'none'}, {found['slots']} at a time", flush=True)
