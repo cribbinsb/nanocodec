@@ -719,17 +719,16 @@ def dedupe_stage(run: Path, clips: Path) -> int:
 
 
 def missing(runs: list[Path], series: str) -> list[dict]:
-    """The first run's planned jobs that no run coded (lost boxes, refusals): the jobs of a
-    follow-up run, with the commands they were planned with."""
+    """The first run's planned jobs without a valid record in any run (lost or refused boxes,
+    times after a box's last references): the jobs of a follow-up run, with the commands they
+    were planned with. Valid means what the report accepts (`report.timed_records`)."""
+    import report
     coded = set()
     for run in runs:
         path = run / "series" / series / "encodes.jsonl"
         if path.exists():
-            with open(path) as f:
-                for line in f:
-                    if '"stream_sha256"' in line and '"canary"' not in line \
-                            and '"reference"' not in line:
-                        coded.add(json.loads(line)["id"])
+            valid, _ = report.timed_records(series, report.read_jsonl(path))
+            coded |= {r["id"] for r in valid}
     return [j for j in json.loads((runs[0] / "jobs.json").read_text()) if j["id"] not in coded]
 
 

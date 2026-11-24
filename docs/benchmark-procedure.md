@@ -188,7 +188,9 @@ also code one point past each end:
   - Each job's time is divided by the box's speed factor around it: the geometric mean of the
     two references' time over their box median, interpolated between reference points.
   - **A box whose two references diverge by more than 2 %** (3-point moving median) **is
-    refused** (V6): interference would then hit encoders differently.
+    refused** (V6): interference would then hit encoders differently. So is a box whose
+    canaries drift. A refused box's times are discarded, and `fleet.py missing` lists its jobs
+    to be coded again on other boxes; the report lists the refused boxes.
   - The report publishes raw and normalised speed.
 - **Canaries:** three of the box's own jobs (from its first unit), coded three times each at
   the start, after 150 jobs and at the end. The report checks each box's normalised canaries (V6): the set within ±2 %, each within

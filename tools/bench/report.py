@@ -76,6 +76,8 @@ BUCKET_S = 1.0
 #: re-run.
 SPEED_UNCHECKED = False
 V6_FAILURES: list[str] = []
+#: V6: the boxes refused (references or canaries), whose jobs are coded again; reported.
+REFUSED_BOXES: dict[str, str] = {}
 
 
 class ReportRefusal(RuntimeError):
@@ -95,8 +97,13 @@ def load_series(run: Path, jobs: dict[str, dict],
     for series_dir in sorted((run / "series").iterdir()):
         series = series_dir.name
         records = read_jsonl(series_dir / "encodes.jsonl")
-        # a time counts only between references (BP-3.11); a stream is valid either way
-        encodes = bracketed(records) if check_speed else [r for r in records if is_job(r)]
+        # a point needs a valid time from these records unless a re-timing gives it (then any
+        # coded stream serves)
+        if check_speed:
+            encodes, refused = timed_records(series, records)
+            REFUSED_BOXES.update({f"{series}/{b}": why for b, why in refused.items()})
+        else:
+            encodes = [r for r in records if is_job(r)]
         scores = {r["id"]: r for r in read_jsonl(series_dir / "scores.jsonl")}
         coded = {r["id"]: r for r in encodes if r["id"] in jobs}
         hashes = {r["stream_sha256"] for r in encodes}
@@ -108,20 +115,6 @@ def load_series(run: Path, jobs: dict[str, dict],
             if score["series"] != series or score["stream_sha256"] not in hashes:
                 raise ReportRefusal(f"V23: {series}: {job_id} was scored from another stream")
             points[job_id] = {**jobs[job_id], **enc, **score}
-        if not check_speed:  # the times come from a re-timing run, checked there
-            out[series] = points
-            continue
-        try:
-            factors = speed_factors(records)
-            normalise(points, factors)
-            canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
-            normalise(canaries, factors)
-            check_canaries(series, list(canaries.values()))
-            check_machine(series, records)
-        except ReportRefusal as why:
-            if not SPEED_UNCHECKED:
-                raise
-            V6_FAILURES.append(str(why))
         out[series] = points
     return out
 
@@ -157,31 +150,61 @@ def bracketed(records: list[dict]) -> list[dict]:
             (r.get("box", "") not in last or r.get("seq", 0) < last[r.get("box", "")])]
 
 
-def speed_factors(records: list[dict]) -> dict[str, tuple[list[int], list[float]]]:
+def reference_factors(records: list[dict]) -> tuple[dict, dict[str, str]]:
     """BP-3.6: per box, the box's relative speed at each reference point (seq, factor): the
     geometric mean over the two references of its time there over its median time on the
-    box. A box whose two references diverge by more than REFERENCE_DIVERGENCE is refused."""
+    box; and the boxes V6 refuses (references missing, or diverging by more than
+    REFERENCE_DIVERGENCE), with the reason."""
     refs: dict[str, dict[str, dict[int, float]]] = defaultdict(lambda: defaultdict(dict))
     for r in records:
         if "reference" in r and "cpu_s" in r:
             refs[r.get("box", "")][r["reference"]][r["seq"]] = r["cpu_s"]
-    factors = {}
+    factors, refused = {}, {}
     for box, by_ref in refs.items():
         if len(by_ref) != 2:
-            raise ReportRefusal(f"V6: {box} has {len(by_ref)} timing references, not 2")
+            refused[box] = f"V6: {box} has {len(by_ref)} timing references, not 2"
+            continue
         (a, ta), (b, tb) = sorted(by_ref.items())
         seqs = sorted(set(ta) & set(tb))
         ra = [ta[q] / float(np.median(list(ta.values()))) for q in seqs]
         rb = [tb[q] / float(np.median(list(tb.values()))) for q in seqs]
         worst = max(abs(x / y - 1) for x, y in zip(moving_median(ra), moving_median(rb)))
         if worst > REFERENCE_DIVERGENCE:
-            why = f"V6: {box}: its references {a} and {b} diverge by {worst:.3f}"
-            if not SPEED_UNCHECKED:
-                raise ReportRefusal(why)
-            V6_FAILURES.append(why + " (its times stay raw)")
-            continue
+            refused[box] = f"V6: {box}: its references {a} and {b} diverge by {worst:.3f}"
         factors[box] = (seqs, [math.sqrt(x * y) for x, y in zip(ra, rb)])
+    return factors, refused
+
+
+def speed_factors(records: list[dict]) -> dict[str, tuple[list[int], list[float]]]:
+    """`reference_factors`, refusing on the first V6 failure (unless --speed-unchecked)."""
+    factors, refused = reference_factors(records)
+    for why in refused.values():
+        if not SPEED_UNCHECKED:
+            raise ReportRefusal(why)
+        V6_FAILURES.append(why + " (its times stay raw)")
     return factors
+
+
+def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict[str, str]]:
+    """The job records whose times are valid, normalised (BP-3.6), and the refused boxes:
+    a box whose references diverge or whose canaries drift is refused (V6), and so is every
+    time after a box's last references (V24); their jobs are coded again (`fleet.py
+    missing`). V7's clock check and V6's one-CPU-model check refuse the whole series. With
+    --speed-unchecked, refused boxes keep their raw times, listed as provisional."""
+    factors, refused = reference_factors(records)
+    canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
+    if factors and not canaries:
+        raise ReportRefusal(f"V6: {series} has no canary records")
+    if canaries:  # a timed series (an untimed packed run has neither)
+        normalise(canaries, factors)
+        refused |= canary_failures(list(canaries.values()))
+        check_machine(series, records)
+    valid = [r for r in bracketed(records)
+             if SPEED_UNCHECKED or r.get("box", "") not in refused]
+    if SPEED_UNCHECKED:
+        V6_FAILURES.extend(f"{why} (its times stay raw)" for why in refused.values())
+    normalise({i: r for i, r in enumerate(valid)}, factors)
+    return valid, refused
 
 
 def normalise(points: dict[str, dict], factors: dict) -> None:
@@ -216,17 +239,15 @@ def check_machine(series: str, records: list[dict]) -> None:
                                 f"{MIN_CLOCK_SHARE:.0%} of the box's {median:.0f} MHz, e.g. {slow[0]}")
 
 
-def check_canaries(series: str, records: list[dict]) -> None:
-    """V6: each box's canary set, at its middle and end, against its own start."""
+def canary_failures(records: list[dict]) -> dict[str, str]:
+    """V6: the boxes whose canary set, at its middle or end, drifted from its own start."""
     runs: dict[str, dict[str, dict[str, list[float]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(list)))
     for r in records:
         if "canary" in r and "cpu_s" in r:
             runs[r.get("box", "")][r["canary"]][r["id"].split("|", 1)[1]].append(
                 r.get("cpu_s_normalised", r["cpu_s"]))
-    if not runs:
-        raise ReportRefusal(f"V6: {series} has no canary records")
-    failures = []
+    failures = {}
     for box, by_where in sorted(runs.items()):
         times = {w: {k: float(np.median(v)) for k, v in ids.items()} for w, ids in by_where.items()}
         start = times["start"]
@@ -237,10 +258,9 @@ def check_canaries(series: str, records: list[dict]) -> None:
             overall = math.exp(np.mean([math.log(v) for v in ratios.values()]))
             worst = max(ratios.items(), key=lambda kv: abs(kv[1] - 1))
             if abs(overall - 1) > CANARY_SET or abs(worst[1] - 1) > CANARY_ONE:
-                failures.append(f"{box} at {where}: set {overall:.3f}, {worst[0]} {worst[1]:.3f}")
-    if failures:
-        raise ReportRefusal(f"V6: {series}: {len(failures)} box canary checks fail, e.g. "
-                            f"{failures[0]}")
+                failures[box] = (f"V6: {box} canaries at {where}: set {overall:.3f}, "
+                                 f"{worst[0]} {worst[1]:.3f}")
+    return failures
 
 
 def replay(frame_bytes: list[int], kbps: float, fps: float, init_s: float) -> dict:
@@ -479,25 +499,17 @@ def timing(runs: list[Path]) -> dict[str, dict[str, dict]]:
     for run in runs:
         for series_dir in sorted((run / "series").iterdir()):
             records = read_jsonl(series_dir / "encodes.jsonl")
-            factors = speed_factors(records)
-            jobs = {r["id"]: r for r in bracketed(records)}
-            normalise(jobs, factors)
-            canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
-            normalise(canaries, factors)
-            try:
-                check_canaries(series_dir.name, list(canaries.values()))
-                check_machine(series_dir.name, records)
-            except ReportRefusal as why:
-                if not SPEED_UNCHECKED:
-                    raise
-                V6_FAILURES.append(str(why))
-            out[series_dir.name].update(jobs)
+            valid, refused = timed_records(series_dir.name, records)
+            REFUSED_BOXES.update({f"{run.parent.name}/{series_dir.name}/{b}": why
+                                  for b, why in refused.items()})
+            out[series_dir.name].update((r["id"], r) for r in valid)
     return out
 
 
 def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -> None:
     """Every point's time from the re-timing run, whose stream must be byte-identical to the
     scored one (V11: the same build codes the same stream)."""
+    untimed, different = [], []
     for job_id, p in points.items():
         if p.get("anchor_extra"):  # the anchor's extra points are not timed (BP-3.4)
             continue
@@ -506,11 +518,20 @@ def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -
             p["untimed"] = True  # BP-3.8 (A): its speed comes from the timed subset only
             continue
         if t is None:
-            raise ReportRefusal(f"V13: {series}: {job_id} was not re-timed")
+            untimed.append(job_id)
+            continue
         if t["stream_sha256"] != p["stream_sha256"]:
-            raise ReportRefusal(f"V11: {series}: {job_id} re-timed to a different stream")
+            different.append(job_id)
+            continue
         p.update(cpu_s=t["cpu_s"], cpu_s_normalised=t["cpu_s_normalised"], box=t.get("box"),
                  retimed=True)
+    if different:
+        raise ReportRefusal(f"V11: {series}: {len(different)} points re-timed to a different "
+                            f"stream, e.g. {different[0]}")
+    if untimed:
+        raise ReportRefusal(f"V13: {series}: {len(untimed)} points have no valid time (refused "
+                            f"boxes: {len(REFUSED_BOXES)}), e.g. {untimed[0]}; "
+                            "`fleet.py missing` lists them")
 
 
 def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str | None = None) -> dict:
@@ -549,7 +570,8 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
     out = {"manifests": manifests, "series": {}, "speed_provisional": bool(V6_FAILURES),
            "envelope": ENVELOPE, "envelope_dropped": DROPPED,
-           "v6_failures": V6_FAILURES, "quality_series": quality_series,
+           "v6_failures": V6_FAILURES, "refused_boxes": REFUSED_BOXES,
+           "quality_series": quality_series,
            "timing_series": timing_series}
     for series, points in merged.items():
         fam, zero = curves(points)
