@@ -110,6 +110,7 @@ def mode_view(report: dict, describe) -> dict:
                        if not f.startswith(OWN_PREFIX) and not describe(f)["drop"]
                        and not describe(f)["metric_tuned"]},
         "compliance": compliance(families),
+        "encoder_failures": len(report.get("encoder_failures") or {}),
         "provenance": dig(report, "provenance", "encoders", "nanocodec"),
     }
 

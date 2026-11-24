@@ -68,7 +68,7 @@ export function banner(data) {
   const box = document.querySelector('.preview-banner');
   box.replaceChildren(
     el('strong', {}, `${data.preview}.`),
-    ` Benchmark procedure ${data.procedure}; every figure is from the procedure's own reports. `,
+    ` Benchmark procedure ${data.procedure}; every figure is from the procedure's own reports. ${data.procedure_note} `,
     'The runs are at the procedure’s interim phase, which is not a publishable phase. ',
     missing.length ? `No report found for (not shown): ${missing.join('; ')}.` : '',
     ...buildIdentity(data));

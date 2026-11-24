@@ -82,6 +82,7 @@ function fillHead(root, data, frame) {
   const adapted = Object.entries(frame.adaptations || {});
   root.querySelector('.frame-adapted').textContent = adapted.length
     ? `Commands adapted to this build: ${adapted.map(([what, jobs]) => `${what} (${jobs} jobs)`).join('; ')}.` : '';
+  if (view.encoder_failures) root.querySelector('.frame-adapted').textContent += ` ${view.encoder_failures} points are encoder failures in this build (counted in its report, absent from the curves).`;
   if (frame.note) root.querySelector('.frame-adapted').textContent += ` ${frame.note}`;
 }
 

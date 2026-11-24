@@ -43,6 +43,10 @@ PREVIEW = "Internal preview — not published"
 #: report.json had a provenance block, were made at BP-3.11; their run manifests carry only
 #: the commits their encodes were staged at).
 UNRECORDED_PROCEDURE = "BP-3.11"
+#: What the pages add beside that version: the current procedure keeps those runs' conditions.
+UNRECORDED_NOTE = ("The reports were made at BP-3.11; the procedure's later versions to "
+                   "{current} keep these runs' conditions as run (its change log), and add "
+                   "compliance measures these reports do not have.")
 
 CODEC_ORDER = ("h264", "hevc", "vvc", "av1", "vp9", "av2")
 CODEC_NAMES = {"h264": "H.264", "hevc": "HEVC", "vvc": "VVC", "av1": "AV1", "vp9": "VP9",
@@ -282,6 +286,7 @@ def site_data(bench: Path, series: str, store: Path = DEFAULT_BUILD_STORE) -> di
     families = sorted({f for v in views for f in v["values"]})
     return {
         "procedure": UNRECORDED_PROCEDURE, "preview": PREVIEW,
+        "procedure_note": UNRECORDED_NOTE.format(current=procedure_version()),
         "datasets": {d.key: {"name": d.name, "about": d.about} for d in DATASETS},
         "modes": MODES, "metrics": list(METRICS),
         "codecs": CODEC_NAMES, "codec_order": list(CODEC_ORDER),
