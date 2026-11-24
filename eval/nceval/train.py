@@ -84,7 +84,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .screen import RUNG_PARAMS_FLAG
-from . import (checkrun, cloud, decision_cpu, gpuscore, interval, jreal, key_shares, levels, levers,
+from . import (checkrun, cloud, decision_cpu, interval, jreal, key_shares, levels, levers,
                levers_ideas, pool)
 from .cbr import DEFAULT_INTRA_PERIOD
 from .budget import MAX_MINUTES
@@ -619,9 +619,6 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
             done = list(threads.map(one, jobs))
     else:
         boxes = pack(arms, screen_sizes(base))
-        # GPU-scored batches (aws_measure --score, nceval.gpuscore) of this round take the
-        # GPU in turn instead of falling back to CPU scoring while another holds it
-        os.environ.setdefault(gpuscore.GROUP_ENV, f"train-{os.getpid()}")
         print(f"  {len(boxes)} box(es): " + "; ".join(
             f"{len(b.screens)} screens ~{box_minutes(b.points):.0f} min" for b in boxes),
               flush=True)

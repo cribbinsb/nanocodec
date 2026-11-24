@@ -13,15 +13,6 @@ import aws_measure  # noqa: E402
 from nceval import gpuscore  # noqa: E402
 
 
-def test_a_second_gpu_run_is_refused_until_the_first_ends(tmp_path):
-    first, second = gpuscore.GpuLock(tmp_path / "gpu.lock"), gpuscore.GpuLock(tmp_path / "gpu.lock")
-    assert first.acquire() is None
-    assert "pid" in second.acquire()  # names the holder, never waits
-    first.release()
-    assert second.acquire() is None
-    second.release()
-
-
 def test_the_memory_gate_needs_the_free_memory_it_asks_for():
     noon = datetime.datetime(2026, 11, 24, 12, 0)
     assert gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: 11788, noon) is None
@@ -151,15 +142,18 @@ def test_the_box_runs_the_command_encode_only_in_its_own_cache():
     assert f"{layout.root}/seed/." in setup and gpuscore.HAVE_FILE in setup
 
 
-def test_a_busy_gpu_scores_on_a_box_instead(tmp_path, monkeypatch):
-    monkeypatch.setattr(gpuscore, "lock_path", lambda: tmp_path / "gpu.lock")
-    holder = gpuscore.GpuLock()
-    assert holder.acquire() is None
+def test_a_full_service_scores_on_a_box_instead(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpuscore, "queue_dir", lambda: tmp_path / "queue")
+    monkeypatch.setattr(gpuscore, "QUEUE_WAIT_MINUTES", 0)
+    holders = [gpuscore.GpuQueue() for _ in range(gpuscore.SERVICE_COMMANDS)]
+    assert all(h.acquire(wait_s=0) is None for h in holders)
     commands = [["python3", "-m", "nceval.quick", "--json", "x"]]
     assert aws_measure.gpu_score(None, commands) is None
-    holder.release()
+    holders[0].release()
     monkeypatch.setattr(gpuscore, "gate_reason", lambda minimum: "7000 MiB free")
     assert aws_measure.gpu_score(None, commands) is None
+    for holder in holders[1:]:
+        holder.release()
 
 
 def test_have_keys_reads_the_pc_s_list(tmp_path):
@@ -232,25 +226,6 @@ def test_a_retry_of_the_same_command_reuses_its_streams(tmp_path, monkeypatch):
     assert not home.exists()
 
 
-def test_a_run_of_the_same_group_queues_for_the_gpu(tmp_path):
-    """A training round's batches take the GPU in turn; any other run falls back at once."""
-    first = gpuscore.GpuLock(tmp_path / "gpu.lock")
-    assert first.acquire(group="train-1") is None
-    waited = []
-
-    def sleep(seconds):
-        waited.append(seconds)
-        first.release()  # the holder finishes while the second waits
-    second = gpuscore.GpuLock(tmp_path / "gpu.lock")
-    assert second.acquire(group="train-1", wait_s=60, sleep=sleep) is None
-    assert waited == [gpuscore.LOCK_POLL_SECONDS]
-    other = gpuscore.GpuLock(tmp_path / "gpu.lock")
-    assert "group train-1" in other.acquire(group="train-2", wait_s=60, sleep=waited.append)
-    assert "group train-1" in other.acquire(wait_s=60, sleep=waited.append)
-    assert len(waited) == 1  # neither waited
-    second.release()
-
-
 def test_a_batch_runs_side_by_side_and_records_each_status(tmp_path):
     spec = [{"argv": [sys.executable, "-c", f"import sys; sys.exit({code})"], "env": {},
              "status": str(tmp_path / f"s{code}")} for code in (0, gpuscore.FALLBACK_EXIT)]
@@ -293,10 +268,25 @@ def test_points_of_one_clip_window_in_flight_share_its_frames(tmp_path):
     assert len(made) == 2 and not bench._shared_frames
 
 
-def test_an_explicit_wait_queues_behind_any_holder(tmp_path):
-    first = gpuscore.GpuLock(tmp_path / "gpu.lock")
-    assert first.acquire() is None
-    second = gpuscore.GpuLock(tmp_path / "gpu.lock")
-    assert second.acquire(wait_s=60, any_holder=True,
-                          sleep=lambda s: first.release()) is None
-    second.release()
+def test_the_service_admits_its_places_then_queues_then_gives_up(tmp_path):
+    """SERVICE_COMMANDS commands score at once; the next waits for a place, and takes
+    one as soon as a command ends; it gives up (CPU scoring) only after its wait."""
+    places = [gpuscore.GpuQueue(tmp_path, places=2) for _ in range(2)]
+    assert all(p.acquire(wait_s=0) is None for p in places)
+    waiting, slept = gpuscore.GpuQueue(tmp_path, places=2), []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        places[1].release()  # a command ends while the next waits
+    assert waiting.acquire(wait_s=600, sleep=sleep) is None
+    assert slept == [gpuscore.QUEUE_POLL_SECONDS]
+    late = gpuscore.GpuQueue(tmp_path, places=2)
+    reason = late.acquire(wait_s=0)
+    assert reason.startswith("all 2 places busy") and "pid" in reason
+    waiting.release()
+    places[0].release()
+
+
+def test_each_command_gets_an_equal_share_of_the_workers():
+    assert gpuscore.worker_share() * gpuscore.SERVICE_COMMANDS >= gpuscore.LOCAL_SLOTS
+    assert gpuscore.worker_share() >= 1

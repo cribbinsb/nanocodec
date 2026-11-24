@@ -316,17 +316,22 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
 boxes, score on the PC's GPU"). `auto` is the default and takes the GPU for nceval.quick;
 `gpu` also runs nceval.screen and nceval.levels (final-check) this way, and a `--batch`
 (train's screens), whose commands score side by side in one scope; `auto` leaves a batch
-on the CPU path until `GPU_DEFAULT_BATCH`. A training round's batches queue for the GPU
-lock (`NC_GPU_GROUP`, up to 60 min) instead of falling back. The command runs here with VMAFx CUDA; each batch's missing points
+on the CPU path until `GPU_DEFAULT_BATCH`. The command runs here with VMAFx CUDA; each batch's missing points
 are encoded on a warm Graviton box (an encode round: the command run encode-only, replayed
 from the results this run has used); the PC decodes each stream once, checks it against the
 encoder's recon digests and scores it. Results enter the local point cache under today's
 keys.
 
 **Guards** (unit-tested; each falls back to the Graviton CPU path, mid-run by exit 75):
-one GPU run at a time (flock), one VMAFx server; 8 GB free to start and 4 GB before each
-batch (nvidia-smi, 3-minute wait); never 00:45-03:00 (the other project's nightly crons,
-disabled on 2026-11-24, may return); a systemd scope with CPUQuota 400 % and MemoryMax 4G.
+**one scoring service** for every agent: up to 3 commands score at once (places under
+`~/nanocodec-data/run/gpu-score/`), all in one systemd slice (`nanocodec-gpu-score.slice`:
+CPUQuota 400 %, MemoryMax 4G for them all), on one VMAFx server and 4 machine-wide GPU
+slots, each command with an equal share of the workers; a command waits for a place up to
+10 min (`--gpu-wait`), then scores on a box's CPU. (Until 2026-11-24 one run at a time:
+other agents' quicks held it most of the time and fell back to paid CPU scoring.)
+8 GB free to start and 4 GB before each batch (nvidia-smi, 3-minute wait); never 00:45-03:00
+(the other project's nightly crons, disabled on 2026-11-24, may return); the disk budget
+before every batch.
 
 **Measured** (h264 faster + quant.trellis=1, d51e02c3, draw 2026-11-24):
 

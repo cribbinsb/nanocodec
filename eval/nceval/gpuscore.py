@@ -21,7 +21,8 @@ box in **encode rounds**:
 Guards (owner, 2026-11-24: the card is shared, and the PC crashed at 02:19 that night
 on GPU memory exhaustion). A run that cannot meet them falls back to the Graviton CPU
 path, never oversubscribes:
-  - one GPU scoring run at a time (`GpuLock`, flock) and one VMAFx server;
+  - one scoring service (`GpuQueue`, SERVICE_SLICE): at most SERVICE_COMMANDS commands,
+    one VMAFx server, one CPU quota and memory cap for them all;
   - at least START_FREE_MIB of free GPU memory (nvidia-smi) to start, and at least
     BATCH_FREE_MIB before each batch (our own server's ~1.3 GB is in use by then),
     waiting up to VRAM_WAIT_SECONDS for it;
@@ -63,12 +64,16 @@ TREE_COMMIT_ENV = "NC_GPU_TREE_COMMIT"
 #: The prebuilt keys this PC already holds, beside the box's prebuilt directory: the
 #: box does not encode them again.
 HAVE_FILE = "have.txt"
-#: The run a GPU-scored command belongs to (nceval.train sets it per training round):
-#: a command of the same group waits for the GPU (up to GROUP_WAIT_MINUTES) instead of
-#: falling back to CPU scoring while another holds it.
-GROUP_ENV = "NC_GPU_GROUP"
-GROUP_WAIT_MINUTES = 60
-LOCK_POLL_SECONDS = 15
+#: The scoring service (owner/coordinator, 2026-11-24: one run at a time sent most
+#: quicks to paid CPU scoring while the card had room): up to SERVICE_COMMANDS commands
+#: score at once, every one in SERVICE_SLICE (one CPU quota and memory cap for them all),
+#: on one VMAFx server, through the machine-wide GPU slots; each gets an equal share of
+#: the workers. A command waits for a place up to QUEUE_WAIT_MINUTES (`--gpu-wait`
+#: overrides), then falls back to CPU scoring.
+SERVICE_SLICE = "nanocodec-gpu-score.slice"
+SERVICE_COMMANDS = 3
+QUEUE_WAIT_MINUTES = 10
+QUEUE_POLL_SECONDS = 15
 #: aws_measure's exit status when the GPU path cannot go on (a guard, a failed round):
 #: it then runs the command on the CPU path.
 FALLBACK_EXIT = 75
@@ -78,7 +83,7 @@ VRAM_WAIT_SECONDS = 180
 VRAM_POLL_SECONDS = 15
 QUIET_START = datetime.time(0, 45)
 QUIET_END = datetime.time(3, 0)
-#: The local scoring run's bounds (systemd scope) and its parallelism.
+#: The scoring service's bounds (SERVICE_SLICE) and its GPU slots.
 SCOPE_CPU_QUOTA = "400%"
 SCOPE_MEMORY_MAX = "4G"
 LOCAL_SLOTS = 4
@@ -89,8 +94,8 @@ def data_root() -> Path:
     return Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 
 
-def lock_path() -> Path:
-    return data_root() / "run" / "gpu-score.lock"
+def queue_dir() -> Path:
+    return data_root() / "run" / "gpu-score"
 
 
 def gpu_free_mib() -> int | None:
@@ -149,47 +154,60 @@ def wait_for_gpu(minimum_mib: int = BATCH_FREE_MIB,
         sleep(poll_s)
 
 
-class GpuLock:
-    """The one GPU scoring run (flock on lock_path); `acquire` never waits."""
+class GpuQueue:
+    """A place in the scoring service (SERVICE_COMMANDS flocks under queue_dir): waits
+    for one up to `wait_s`."""
 
-    def __init__(self, path: Path | None = None):
-        self.path = path or lock_path()
+    def __init__(self, directory: Path | None = None, places: int = SERVICE_COMMANDS):
+        self.directory, self.places = directory or queue_dir(), places
         self._file = None
 
-    def acquire(self, group: str = "", wait_s: float = 0.0, any_holder: bool = False,
+    def acquire(self, wait_s: float = QUEUE_WAIT_MINUTES * 60,
                 sleep: Callable[[float], None] = time.sleep) -> str | None:
-        """None when held now, else who holds it. A run of `group` (non-empty) held by
-        another run of the same group waits for it, up to `wait_s` (a bounded queue: a
-        training round's batches take the GPU in turn); with `any_holder` it waits for
-        any holder (an explicit `--score gpu --gpu-wait`)."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        """None once a place is held, else why not (who holds them all)."""
+        self.directory.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + wait_s
         while True:
-            handle = self.path.open("a+")
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
+            holders = []
+            for place in range(self.places):
+                handle = (self.directory / f"place-{place}.lock").open("a+")
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    handle.seek(0)
+                    holders.append(handle.read().strip() or "a run")
+                    handle.close()
+                    continue
                 handle.seek(0)
-                holder = handle.read().strip() or "another run"
-                handle.close()
-                ours = any_holder or (group and holder.endswith(f" group {group}"))
-                if not ours or time.monotonic() >= deadline:
-                    return holder
-                sleep(LOCK_POLL_SECONDS)
-        handle.seek(0)
-        handle.truncate()
-        handle.write(f"pid {os.getpid()} since {time.strftime('%H:%M:%S')}"
-                     + (f" group {group}" if group else "") + "\n")
-        handle.flush()
-        self._file = handle
-        return None
+                handle.truncate()
+                handle.write(f"pid {os.getpid()} since {time.strftime('%H:%M:%S')}\n")
+                handle.flush()
+                self._file = handle
+                return None
+            if time.monotonic() >= deadline:
+                return (f"all {self.places} places busy for {wait_s / 60:g} min ("
+                        + "; ".join(holders) + ")")
+            sleep(QUEUE_POLL_SECONDS)
 
     def release(self) -> None:
         if self._file is not None:
             fcntl.flock(self._file, fcntl.LOCK_UN)
             self._file.close()
             self._file = None
+
+
+def ensure_slice() -> None:
+    """SERVICE_SLICE with the service's CPU quota and memory cap (idempotent): every
+    GPU-scored command's scope is placed in it."""
+    subprocess.run(["systemctl", "--user", "set-property", "--runtime", SERVICE_SLICE,
+                    f"CPUQuota={SCOPE_CPU_QUOTA}", f"MemoryMax={SCOPE_MEMORY_MAX}"],
+                   check=True, capture_output=True)
+
+
+def worker_share() -> int:
+    """Each command's workers: an equal share of the service's GPU slots (at least 1),
+    so commands in the service take turns at the GPU."""
+    return max(1, LOCAL_SLOTS * 2 // SERVICE_COMMANDS)
 
 
 def encode_only() -> bool:

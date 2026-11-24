@@ -1321,13 +1321,12 @@ def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict 
     """The commands scored here on the GPU, their points encoded on boxes (nceval.gpuscore),
     all in one bounded scope; per command its result, or None for one that fell back (the
     caller scores it on a box's CPU). None when the GPU may not be used now at all."""
-    lock = gpuscore.GpuLock()
-    wait = getattr(args, "gpu_wait", 0.0) or 0.0
-    holder = lock.acquire(group=os.environ.get(gpuscore.GROUP_ENV, ""),
-                          wait_s=max(wait, gpuscore.GROUP_WAIT_MINUTES) * 60,
-                          any_holder=wait > 0)
-    if holder:
-        say(f"GPU scoring is in use ({holder}): CPU scoring on a box")
+    lock = gpuscore.GpuQueue()
+    wait = getattr(args, "gpu_wait", None)
+    say("waiting for a place in the GPU scoring service")
+    busy = lock.acquire(wait_s=(gpuscore.QUEUE_WAIT_MINUTES if wait is None else wait) * 60)
+    if busy:
+        say(f"GPU scoring service full ({busy}): CPU scoring on a box")
         return None
     try:
         reason = gpuscore.local_reason(load_paths().work, lambda: gpuscore.gate_reason(
@@ -1408,16 +1407,17 @@ def prune_prebuilt(root: Path | None = None, now: float | None = None) -> int:
 
 def run_scoring(entries: list[tuple[Command, Path]],
                 tree_commit: str | None = None) -> list[dict | None]:
-    """The commands here, side by side in one bounded systemd scope, scoring with VMAFx
-    CUDA on one server; their encode rounds go to boxes. The machine-wide GPU slots
-    (LOCAL_SLOTS) queue their points for the server. Returns each command's facts (the
+    """The commands here, side by side in one scope in the scoring service's slice
+    (gpuscore.SERVICE_SLICE: one CPU quota and memory cap with every other GPU-scored
+    command), scoring with VMAFx CUDA on one server; their encode rounds go to boxes. The
+    machine-wide GPU slots (LOCAL_SLOTS) queue their points for the server. Returns each command's facts (the
     scope's PC CPU and memory, which also hold the VMAFx server it starts; its rounds and
     their cost), None for one that fell back (gpuscore.FALLBACK_EXIT)."""
     unit = f"nanocodec-gpu-score-{os.getpid()}"
     slots = str(gpuscore.LOCAL_SLOTS)
     common = {**os.environ, METRICS_BACKEND_ENV: VMAFX_CUDA_BACKEND,
               POOL_SIZE_ENV: str(gpuscore.VMAFX_SERVERS), levels.GPU_SLOTS_ENV: slots,
-              MAX_WORKERS_ENV: slots}
+              MAX_WORKERS_ENV: str(gpuscore.worker_share())}
     common.pop(ON_BOX_ENV, None)
     from nceval.cloud import pinned_tree
     common[gpuscore.TREE_COMMIT_ENV] = tree_commit or pinned_tree()
@@ -1429,13 +1429,14 @@ def run_scoring(entries: list[tuple[Command, Path]],
             for command, home in entries]
     batch = entries[0][1] / "batch.json"
     batch.write_text(json.dumps(spec))
+    gpuscore.ensure_slice()
     argv = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
-            "-p", f"CPUQuota={gpuscore.SCOPE_CPU_QUOTA}",
-            "-p", f"MemoryMax={gpuscore.SCOPE_MEMORY_MAX}",
+            f"--slice={gpuscore.SERVICE_SLICE}",
             sys.executable, "-m", "nceval.gpuscore", "run", str(batch)]
-    say(f"GPU scoring here ({unit}: {len(entries)} command(s), CPUQuota "
-        f"{gpuscore.SCOPE_CPU_QUOTA}, MemoryMax {gpuscore.SCOPE_MEMORY_MAX}, {slots} GPU "
-        f"slots, one VMAFx server); encodes on boxes")
+    say(f"GPU scoring here ({unit}: {len(entries)} command(s), in the scoring service "
+        f"{gpuscore.SERVICE_SLICE}: CPUQuota {gpuscore.SCOPE_CPU_QUOTA}, MemoryMax "
+        f"{gpuscore.SCOPE_MEMORY_MAX}, {slots} GPU slots, one VMAFx server, "
+        f"{gpuscore.worker_share()} workers a command); encodes on boxes")
     started = time.monotonic()
     subprocess.call(argv, cwd=REPO / "eval", env=common)
     wall = time.monotonic() - started
@@ -1884,9 +1885,10 @@ def main(argv: list[str]) -> None:
                         f"cpu when the GPU may not be used; auto = gpu for "
                         f"{', '.join(GPU_DEFAULT_MODULES)} (gpu: also {', '.join(GPU_MODULES)}); "
                         f"cpu = encoded and scored on a box")
-    p.add_argument("--gpu-wait", type=float, default=0.0, metavar="MINUTES",
-                   help="with --score gpu|auto: wait up to this long for the GPU lock held by "
-                        "any run (default: fall back to CPU scoring at once)")
+    p.add_argument("--gpu-wait", type=float, metavar="MINUTES",
+                   help="with --score gpu|auto: wait up to this long for a place in the GPU "
+                        f"scoring service (default {gpuscore.QUEUE_WAIT_MINUTES}), then score "
+                        "on a box's CPU")
     p.add_argument("--encode-round", metavar="DIR", help=argparse.SUPPRESS)  # nceval.gpuscore
     p.add_argument("--seed", help=argparse.SUPPRESS)
     p.add_argument("--have", help=argparse.SUPPRESS)

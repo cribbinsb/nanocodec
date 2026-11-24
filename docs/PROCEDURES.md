@@ -961,12 +961,16 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   These are pulled back as they finish, and the PC decodes each stream with the first
   standard decoder, checks it against the digests, and scores it. A point a round did not
   bring back is encoded here, and counted.
-  - **Guards (all tested in `eval/tests/test_gpuscore.py`).** One GPU run at a time
-    (flock `~/nanocodec-data/run/gpu-score.lock`; a second run scores on a box's CPU).
-    At least 8 GB of GPU memory free to start, and 4 GB before each batch (3 min wait).
-    Never between 00:45 and 03:00. The run sits in a systemd scope (CPUQuota 400 %,
-    MemoryMax 4G, 4 workers, `NC_VMAFX_SERVERS=1`). A guard or round that fails mid-run
-    exits 75, and aws_measure reruns the command on the Graviton CPU path.
+  - **One scoring service, shared by every agent.** Up to 3 commands score at once, in
+    one systemd slice (`nanocodec-gpu-score.slice`: CPUQuota 400 %, MemoryMax 4G for them
+    all), on one VMAFx server (`NC_VMAFX_SERVERS=1`) and 4 machine-wide GPU slots, each
+    with an equal share of the workers. A command waits for a place (flocks under
+    `~/nanocodec-data/run/gpu-score/`) up to 10 min (`--gpu-wait`), then scores on a box's CPU.
+  - **Guards (all tested in `eval/tests/test_gpuscore.py`).** At least 8 GB of GPU memory
+    free to start, and 4 GB before each batch (3 min wait). Never between 00:45 and 03:00.
+    The disk budget before every batch. A guard or round that fails mid-run exits 75, and
+    aws_measure reruns that command on the Graviton CPU path (its encoded streams are kept
+    24 h for a retry).
   - **Measured:** see docs/aws-cost-guide.md "Scoring on the PC's GPU".
 - **On a rented box (`tools/dev/aws_measure.py`, 2026-11-21):** when the PC is
   loaded, put the screen, final check or Fixed QP A/B in front of it, unchanged:
