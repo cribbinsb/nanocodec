@@ -25,7 +25,6 @@ decision.intra_gate_variance = 16
 # Every residual reaches the transform: no pre-transform skip, no biased skip.
 av1.pre_tx_skip = 0
 av1.skip_bias_pct = 100
-av1.skip_bias_pct_base = 100
 # Trellis on key frames too, with four survivors.
 quant.trellis_key = 1
 quant.trellis_states = 4

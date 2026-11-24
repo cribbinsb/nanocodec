@@ -540,11 +540,6 @@ pub struct Av1Backend {
     /// Integer MDS3 controls, converted once at encoder creation.
     shave_min_zero_run: usize,
     chroma_skip_sad_num: u32,
-    /// Registered backend base-frame cadence and this frame's cached flag.
-    base_period: u64,
-    is_base_frame: bool,
-    /// Effective optional pre-transform threshold, selected once per frame.
-    pre_tx_score_this_frame: f32,
     /// CDEF strengths of the frame being coded.
     cdef: CdefParams,
     /// Padded input retained across planes; every fill rewrites samples and borders.
@@ -695,8 +690,6 @@ nc_encoder::param_group! {
             "P-frame coefficient rounding offset in 1/128 step: higher preserves more small coefficients",
         inter_chroma_rounding_q7: 48.0, [16.0, 64.0],
             "P-frame chroma rounding offset in 1/128 step: higher keeps the colour detail VMAF's chroma feature measures",
-        base_period: 4.0, [1.0, 16.0],
-            "backend base-frame period: higher searches global CDEF and uses the gentler residual margin less often",
         cdef_search_row_step: 4.0, [1.0, 8.0],
             "luma CDEF search row stride: lower samples more distortion rows at extra search cost",
         /// Per-64x64 luma CDEF with the strong candidate (`cdef_local_strong_*`)
@@ -846,11 +839,6 @@ nc_encoder::param_group! {
             "pre-transform energy threshold: 100*SSE < energy*area*qindex; higher skips more",
         pre_tx_skip_score: 70.0, [0.0, 250.0],
             "base/inherited pre-transform skip score (0 disables this score); positive nonbase override takes precedence; lower skips more",
-        // TRAIN five-class70base/50nonbase vs uniform70: V1 BD -0.209%,
-        // PSNR BD +1.408%. Host GOP300 instructions body/crowd -2.00/-2.35%;
-        // Jetson150f three-pair median CPU -1.24/-2.18%. Optional tradeoff only.
-        pre_tx_skip_score_nonbase: 0.0, [0.0, 250.0],
-            "when pre_tx_skip is enabled, positive score overrides nonbase frames only; 0 inherits pre_tx_skip_score (fractional values preserved)",
         pre_tx_skip_rd: 50.0, [0.0, 400.0],
             "pre-transform RD threshold: 100*skip_cost < threshold*reference_cost; 0 disables RD signal",
         /// 1 replaces the RD signal's fixed guess at the coded alternative
@@ -902,8 +890,6 @@ nc_encoder::param_group! {
             "luma residual RD check only where |vector| ≤ this (1/8 samples): higher checks more blocks",
         skip_bias_pct: 60.0, [40.0, 100.0],
             "biased skip on low-energy blocks: drop the residual if pct% of the skip distortion is below the coded RD cost (SVT lpd1_blk_skip_luma_rd); lower skips more",
-        skip_bias_pct_base: 60.0, [40.0, 100.0],
-            "skip_bias_pct on every 4th frame (SVT flat-IPP pseudo-layer base frames, gentler light-PD1): higher codes more residual there",
         skip_bias_energy: 0.0625, [0.0, 1.0],
             "biased skip applies when the prediction error per sample is below this × λ: higher applies it to more blocks",
         // Default -32 (was -24): staged TRAIN proxy-6 (150f, AV1 Fast)
@@ -1052,10 +1038,6 @@ fn configured_superres(
     Ok(Some(superres))
 }
 
-/// `av1.base_period`, checked by `new`: the base cadence decides which
-/// frames are base frames.
-const BASE_PERIOD_PARAM: &str = "av1.base_period";
-
 /// `av1.frame_ids`: code frame ids without a long-term reference (a
 /// receiver that sends loss feedback but has no RTP dependency descriptor).
 pub const FRAME_IDS_PARAM: &str = "av1.frame_ids";
@@ -1097,7 +1079,6 @@ impl CodecBackend for Av1Backend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
         &[Av1Params::SPECS, GrainParams::SPECS];
     /// Every `av1.*` parameter is read per frame (`set_frame_params`) except
-    /// `av1.base_period`, which `new` rejects as a non-base setting, and
     /// the stream-fixed ones below.
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
     /// Frame ids are sequence-header syntax.
@@ -1124,7 +1105,6 @@ impl CodecBackend for Av1Backend {
         "av1.pre_tx_skip",
         "av1.pre_tx_skip_energy",
         "av1.pre_tx_skip_score",
-        "av1.pre_tx_skip_score_nonbase",
         "av1.pre_tx_skip_rd",
         "av1.pre_tx_skip_model",
         "av1.pre_tx_luma_dominant",
@@ -1504,15 +1484,6 @@ impl CodecBackend for Av1Backend {
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         check_quantizer_and_block(config)?;
         let params = Av1Params::from_overrides(&config.params);
-        // The backend's base cadence decides which frames are base, so it
-        // cannot itself change on non-base frames.
-        let (nonbase, _) = config.params.split_prefix(nc_encoder::NONBASE_PREFIX);
-        if nonbase.names().any(|name| name == BASE_PERIOD_PARAM) {
-            return Err(ConfigError::Param(nc_encoder::ParamError::NotPerFrame(
-                format!("{}{BASE_PERIOD_PARAM}", nc_encoder::NONBASE_PREFIX),
-            )));
-        }
-        let base_period = (params.base_period.round() as u64).max(1);
         let superres = configured_superres(&params, config)?;
         let restoration_sequence = params.restoration >= 0.5 && superres.is_none();
         let width = superres
@@ -1549,9 +1520,6 @@ impl CodecBackend for Av1Backend {
             ),
             rounding_q7: params.keyframe_rounding_q7.round() as i32,
             chroma_rounding_q7: params.keyframe_rounding_q7.round() as i32,
-            base_period,
-            is_base_frame: true,
-            pre_tx_score_this_frame: params.pre_tx_skip_score,
             cdef: CdefParams::default(),
             cdef_input: CdefSource::default(),
             cdef_scratch: CdefScratch::default(),
@@ -2169,7 +2137,6 @@ impl CodecBackend for Av1Backend {
         // What `begin_frame` and `set_frame_params` derive from them.
         self.shave_min_zero_run = self.params.shave_min_zero_run.round() as usize;
         self.chroma_skip_sad_num = self.params.chroma_skip_sad_num.round() as u32;
-        self.pre_tx_score_this_frame = self.pre_tx_score();
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
@@ -2223,13 +2190,6 @@ impl CodecBackend for Av1Backend {
                     .references
                     .secondary
                     .is_some_and(|link| held(link.slot)));
-        // With real temporal layers the base frames are the T0 frames.
-        self.is_base_frame = if plan.references.position.is_flat() {
-            plan.index.is_multiple_of(self.base_period)
-        } else {
-            plan.references.position.layer == 0
-        };
-        self.pre_tx_score_this_frame = self.pre_tx_score();
         self.set_rounding();
 
         self.frame_chroma_delta_q = noise_adapted_chroma_delta(
@@ -3274,7 +3234,7 @@ impl Av1Backend {
             return;
         }
         let mut search = None;
-        if self.kind == FrameKind::Key || self.is_base_frame {
+        if self.kind == FrameKind::Key {
             let candidate = luma_model;
             let found = cdef::choose_luma(
                 &self.dsp,
@@ -5918,11 +5878,7 @@ impl Av1Backend {
             let pct = if (predicted as f32)
                 < self.params.skip_bias_energy * lambda * (width * height) as f32
             {
-                if self.is_base_frame {
-                    self.params.skip_bias_pct_base
-                } else {
-                    self.params.skip_bias_pct
-                }
+                self.params.skip_bias_pct
             } else {
                 100.0
             };
@@ -5959,7 +5915,7 @@ impl Av1Backend {
     /// lambda and syntax CDFs supply the rate-distortion units.
     /// The light-PD1 pre-transform luma skip runs this frame.
     fn pre_tx_skip_enabled(&self) -> bool {
-        self.params.pre_tx_skip > 0.0 && self.pre_tx_score_this_frame > 0.0
+        self.params.pre_tx_skip > 0.0 && self.params.pre_tx_skip_score > 0.0
     }
 
     fn skip_luma_before_transform(
@@ -6007,7 +5963,7 @@ impl Av1Backend {
             rd,
             nc_encoder::QuantizerBand::from_av1_qindex(self.block_q_idx),
             self.params.pre_tx_luma_dominant > 0.0,
-            self.pre_tx_score_this_frame,
+            self.params.pre_tx_skip_score,
         )
     }
 
@@ -6081,20 +6037,6 @@ impl Av1Backend {
     /// Whether this frame's symbols adapt their CDFs (`av1.cdf_update`).
     fn adapts_cdfs(&self) -> bool {
         self.params.cdf_update >= 0.5
-    }
-
-    /// The pre-transform skip's score threshold for this frame's blocks:
-    /// non-base inter frames may take their own.
-    fn pre_tx_score(&self) -> f32 {
-        if self.kind == FrameKind::Inter
-            && self.params.pre_tx_skip > 0.0
-            && !self.is_base_frame
-            && self.params.pre_tx_skip_score_nonbase > 0.0
-        {
-            self.params.pre_tx_skip_score_nonbase
-        } else {
-            self.params.pre_tx_skip_score
-        }
     }
 
     fn set_rounding(&mut self) {
@@ -6207,13 +6149,7 @@ impl Av1Backend {
         let area = (block.size() * block.size()) as f32;
         let skip_distortion = distortion.sse_predicted as f32;
         let pct = if skip_distortion < self.params.skip_bias_energy * lambda * area {
-            // SVT's pseudo-layer cadence: every 4th frame ("base") runs a
-            // gentler light-PD1 level, whose skip margin is wider.
-            if self.is_base_frame {
-                self.params.skip_bias_pct_base
-            } else {
-                self.params.skip_bias_pct
-            }
+            self.params.skip_bias_pct
         } else {
             100.0
         };
@@ -7138,12 +7074,10 @@ mod parameter_tests {
     #[test]
     fn pre_transform_controls_are_optional_and_range_checked() {
         assert_eq!(Av1Params::default().pre_tx_skip, 1.0);
-        assert_eq!(Av1Params::default().pre_tx_skip_score_nonbase, 0.0);
         for (name, low, high) in [
             ("av1.pre_tx_skip", 0.0, 1.0),
             ("av1.pre_tx_skip_energy", 0.0, 100.0),
             ("av1.pre_tx_skip_score", 0.0, 250.0),
-            ("av1.pre_tx_skip_score_nonbase", 0.0, 250.0),
             ("av1.pre_tx_skip_rd", 0.0, 400.0),
             ("av1.pre_tx_luma_dominant", 0.0, 1.0),
         ] {
@@ -7174,48 +7108,6 @@ mod parameter_tests {
             params: ParamOverrides::default(),
         })
         .unwrap()
-    }
-
-    #[test]
-    fn nonbase_pre_transform_score_inherits_and_preserves_fractional_thresholds() {
-        let mut backend = prediction_backend();
-        backend.params.pre_tx_skip_score = 70.0;
-        backend.params.pre_tx_skip_score_nonbase = 50.25;
-        for enabled in [0.0, 1.0] {
-            backend.params.pre_tx_skip = enabled;
-            for index in 0..8 {
-                backend.begin_frame(&FramePlan {
-                    index,
-                    frame_type: if index == 0 {
-                        FrameType::Key
-                    } else {
-                        FrameType::Inter
-                    },
-                    quantizer: 100,
-                    references: nc_encoder::FrameReferences::FLAT,
-                    lambda_scale: 1.0,
-                    block_qp: false,
-                });
-                let expected = if enabled > 0.0 && index % 4 != 0 {
-                    50.25
-                } else {
-                    70.0
-                };
-                assert_eq!(backend.pre_tx_score_this_frame, expected);
-                let _ = backend.end_frame();
-                backend.commit_frame();
-            }
-        }
-        backend.params.pre_tx_skip_score_nonbase = 0.0;
-        backend.begin_frame(&FramePlan {
-            index: 9,
-            frame_type: FrameType::Inter,
-            quantizer: 100,
-            references: nc_encoder::FrameReferences::FLAT,
-            lambda_scale: 1.0,
-            block_qp: false,
-        });
-        assert_eq!(backend.pre_tx_score_this_frame, 70.0);
     }
 
     /// The levels of the split leaves of one 64x64 inter block coded
