@@ -912,9 +912,13 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   `nceval.quick`, `nceval.screen` (real mode, every level), `nceval.levels final-check`,
   `nceval.fixedqp ab` (pool draw) and `nceval.train run` hand themselves to
   `tools/dev/aws_measure.py`; `--local` runs them here. The PC keeps only landing,
-  verify, wall-clock timing and GPU scoring for published charts. A worktree whose
-  copy of the cloud tools is behind `variance-integration` is refused with the fix
-  (`git -C TREE rebase variance-integration`; `NC_ALLOW_STALE_TOOLS=1` overrides).
+  verify, wall-clock timing and GPU scoring for published charts. A job runs on its
+  own committed tree (uncommitted eval/, tools/ or presets are refused at once; a train
+  pins its commit for every box). It is refused only when `variance-integration` is at
+  another measurement protocol (`nceval.cloud.MEASUREMENT_PROTOCOL`, bumped on purpose
+  when results stop being comparable), with the fix (`git -C TREE rebase
+  variance-integration`; `NC_ALLOW_STALE_TOOLS=1` overrides); other tools landings
+  refuse nothing.
   `--batch` brings back every finished command's result and fails only after that.
 - **Warm boxes (`tools/dev/aws_warm.py`; the default, `aws_measure.py --cold` for a
   one-off box):** a box set up
