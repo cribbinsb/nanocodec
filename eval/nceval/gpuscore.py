@@ -25,6 +25,9 @@ path, never oversubscribes:
   - at least START_FREE_MIB of free GPU memory (nvidia-smi) to start, and at least
     BATCH_FREE_MIB before each batch (our own server's ~1.3 GB is in use by then),
     waiting up to VRAM_WAIT_SECONDS for it;
+  - the local work directory's disk budget (nceval.diskguard), checked before every
+    batch and so before every encode round (2026-11-24: a quick's round encoded its
+    points, then the run died on the budget here with no fallback);
   - never in the quiet hours QUIET_START..QUIET_END (local time): the other project's
     nightly cron jobs (01:00 and 03:00) used the card, and the PC crashed at 02:19.
     They are disabled since 2026-11-24 but may be re-enabled, so the block stays.
@@ -45,6 +48,8 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+from .diskguard import DiskBudgetExceeded, check_disk
 
 #: On the box: encode the points into the prebuilt layout, score nothing.
 ENCODE_ONLY_ENV = "NC_ENCODE_ONLY"
@@ -106,6 +111,19 @@ def gate_reason(minimum_mib: int, free_mib: Callable[[], int | None] = gpu_free_
         return "nvidia-smi reports no GPU memory"
     if free < minimum_mib:
         return f"{free} MiB GPU memory free, under {minimum_mib}"
+    return None
+
+
+def local_reason(work: Path, gpu: Callable[[], str | None] | None = None) -> str | None:
+    """Why this PC may not score the next batch: the GPU (`wait_for_gpu`) or the disk
+    budget of `work` (diskguard); None when both allow it."""
+    reason = (gpu or wait_for_gpu)()
+    if reason:
+        return reason
+    try:
+        check_disk(work)
+    except DiskBudgetExceeded as error:
+        return str(error)
     return None
 
 
@@ -193,12 +211,13 @@ class EncodeRounds:
 
     def __init__(self, command: list[str], prebuilt: Path, work: Path,
                  runner_round: Callable[[list[str]], int] | None = None,
-                 gpu_check: Callable[[], str | None] = wait_for_gpu):
+                 gpu_check: Callable[[], str | None] | None = None):
         """`runner_round(argv)` runs a round and returns its status (default: a
-        subprocess); `gpu_check()` is the guard before each batch."""
+        subprocess); `gpu_check()` is the guard before each batch (default
+        `local_reason`: the GPU and the disk budget)."""
         self.command, self.prebuilt, self.work = command, prebuilt, work
         self._run = runner_round or self._call
-        self._gpu_check = gpu_check
+        self._gpu_check = gpu_check or (lambda: local_reason(work))
         self._lock = threading.Lock()
         self.rounds = 0
         self.local_encodes = 0

@@ -1,6 +1,7 @@
 """nceval.gpuscore and aws_measure's GPU path: the guards, the fallback, the encode rounds
 and a reclaim mid-round (nothing is rented, no GPU is used)."""
 import datetime
+import time
 import json
 import sys
 from pathlib import Path
@@ -175,3 +176,57 @@ def test_every_runner_of_a_command_shares_one_rounds_instance(tmp_path, monkeypa
     assert first is not None and gpuscore.EncodeRounds.from_env(tmp_path / "work") is first
     monkeypatch.setenv(gpuscore.ENCODE_ONLY_ENV, "1")  # the box: no rounds
     assert gpuscore.EncodeRounds.from_env(tmp_path / "work") is None
+
+
+def test_the_disk_budget_is_a_guard_before_every_round(tmp_path, monkeypatch):
+    """2026-11-24: a quick's round encoded its points, then the run died on the work
+    directory's budget with no fallback. The budget is now checked before each batch
+    (so before its round) and fails over to the CPU path."""
+    def over(work):
+        raise gpuscore.DiskBudgetExceeded("work holds 111 GiB (budget 100 GiB)")
+    monkeypatch.setattr(gpuscore, "check_disk", over)
+    rounds_run = []
+    encode = gpuscore.EncodeRounds(["python3", "-m", "nceval.quick"], tmp_path / "prebuilt",
+                                   tmp_path / "work", rounds_run.append,
+                                   gpu_check=None)
+    monkeypatch.setattr(gpuscore, "wait_for_gpu", lambda: None)
+    with pytest.raises(SystemExit) as stop:
+        encode.ensure([1], lambda jobs: jobs)
+    assert stop.value.code == gpuscore.FALLBACK_EXIT and rounds_run == []
+    assert "111 GiB" in gpuscore.local_reason(tmp_path, lambda: None)
+
+
+def test_a_budget_hit_while_scoring_falls_back_instead_of_failing(tmp_path, monkeypatch):
+    from nceval import realuse
+    runner = realuse.Runner.__new__(realuse.Runner)
+    runner.cached_only, runner.skip_missing, runner.skipped = False, False, 0
+    runner.encode_only, runner.workers = False, 1
+    runner.rounds = gpuscore.EncodeRounds(["x"], tmp_path / "p", tmp_path, lambda a: 0,
+                                          gpu_check=lambda: None)
+
+    def full(job):
+        raise gpuscore.DiskBudgetExceeded("full")
+    runner._measure_one = full
+    point = type("P", (), {"clip": type("C", (), {"name": "c"})()})()
+    bench = type("B", (), {"cached": lambda self, p: True, "has_prebuilt": lambda self, p: True})()
+    with pytest.raises(SystemExit) as stop:
+        runner.run_jobs([(bench, point)])
+    assert stop.value.code == gpuscore.FALLBACK_EXIT
+    runner.rounds = None  # outside GPU scoring the budget still fails the run
+    with pytest.raises(gpuscore.DiskBudgetExceeded):
+        runner.run_jobs([(bench, point)])
+
+
+def test_a_retry_of_the_same_command_reuses_its_streams(tmp_path, monkeypatch):
+    monkeypatch.setattr(aws_measure, "STAGE_ROOT", tmp_path)
+    command = aws_measure.Command.parse(["python3", "-m", "nceval.quick", "--rotation", "d",
+                                         "--json", "x"])
+    home = aws_measure.prebuilt_home(command)
+    assert aws_measure.prebuilt_home(aws_measure.Command.parse(command.argv())) == home
+    other = aws_measure.Command.parse(["python3", "-m", "nceval.quick", "--rotation", "e",
+                                       "--json", "x"])
+    assert aws_measure.prebuilt_home(other) != home
+    complete(home / aws_measure.PREBUILT, "clip/fam/cbr300-a")
+    assert aws_measure.prune_prebuilt(tmp_path) == 0  # fresh: kept for the retry
+    assert aws_measure.prune_prebuilt(tmp_path, now=time.time() + 25 * 3600) == 1
+    assert not home.exists()

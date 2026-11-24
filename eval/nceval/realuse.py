@@ -62,6 +62,7 @@ from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_
                   clip_targets, curve_points, overshoot, rate_scale)
 from .cachefile import get_or_create, read_json, sibling_temp, write_atomic
 from .cbr_stats import own_rate_fullness, replay_buffer
+from .diskguard import DiskBudgetExceeded
 from .earlystop import StageScope, certain_worse
 from .framepipe import ProcessFailed
 from .framestats import coded_frames, probe_frames, with_held_frames
@@ -319,8 +320,15 @@ class Runner:
                                                  [results[i] for i in members])):
                     stop.set()
 
-        with ThreadPoolExecutor(self.workers) as pool:
-            list(pool.map(measure, range(len(jobs))))
+        try:
+            with ThreadPoolExecutor(self.workers) as pool:
+                list(pool.map(measure, range(len(jobs))))
+        except DiskBudgetExceeded as error:
+            if self.rounds is None:
+                raise
+            # GPU-scored (nceval.gpuscore): a local guard, so the command goes to the
+            # CPU path instead of failing (its encoded streams are kept for a retry)
+            raise gpuscore.GpuUnavailable(str(error)) from error
         return results
 
     def curves(self, jobs: list[tuple[Bench, Point]], results: list[dict | None]) -> dict:

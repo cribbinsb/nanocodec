@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import shlex
@@ -110,6 +111,9 @@ ENCODE_WORK = "encode-work"
 PREBUILT = "prebuilt"
 #: Each encode round's session facts, one JSON line, beside the run's prebuilt directory.
 ROUNDS_LOG = "rounds.jsonl"
+#: A GPU-scored command's kept streams (prebuilt_home) and how long they stay.
+GPU_PREBUILT_PREFIX = "gpu-prebuilt-"
+PREBUILT_KEEP_HOURS = 24
 #: The modules GPU scoring here (nceval.gpuscore) can run: their points go through
 #: nceval.realuse.Runner. `--score auto` takes it for GPU_DEFAULT_MODULES when the GPU
 #: may be used, else CPU scoring on a box.
@@ -1256,31 +1260,63 @@ def gpu_score(args: argparse.Namespace) -> dict | None:
         say(f"GPU scoring is in use ({holder}): CPU scoring on a box")
         return None
     try:
-        reason = gpuscore.gate_reason(gpuscore.START_FREE_MIB)
+        reason = gpuscore.local_reason(load_paths().work, lambda: gpuscore.gate_reason(
+            gpuscore.START_FREE_MIB))
         if reason:
             say(f"no GPU scoring: {reason}: CPU scoring on a box")
             return None
         command = Command.parse(list(args.command))
         command.set("--rotation", command.get("--rotation") or pool.rotation_key())
+        fields = {}
+        if command.module == "nceval.levels":
+            # its commits resolved through the landed-build cache once, here (never a
+            # local compile), and the git checks run here, as for a box
+            arms, fields = final_check_arms(command, load_paths())
+            for arm in arms:
+                command.set(arm.option, str(arm.binary))
         json_out = command.get("--json")
         if not json_out:
             raise SystemExit("give the command --json OUT: the result is written there")
-        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-        home = STAGE_ROOT / f"back-gpu-{stamp}"  # swept with the job's other directories
-        (home / PREBUILT).mkdir(parents=True)
-        try:
-            facts = run_scoring(command, home)
-        finally:
-            shutil.rmtree(home, ignore_errors=True)
-        if facts is None:
+        prune_prebuilt()
+        home = prebuilt_home(command)
+        (home / PREBUILT).mkdir(parents=True, exist_ok=True)
+        kept = len(gpuscore.done_keys(home / PREBUILT))
+        if kept:
+            say(f"{kept} streams encoded by an earlier attempt of this command are reused")
+        facts = run_scoring(command, home)
+        if facts is None:  # kept: a retry of the same command reuses its streams
             return None
+        shutil.rmtree(home, ignore_errors=True)
         result = json.loads(Path(json_out).read_text())
+        result.update(fields)
         result["gpu_score"] = facts
         Path(json_out).write_text(json.dumps(result, indent=2, default=str) + "\n")
         say(f"result: {json_out}")
         return result
     finally:
         lock.release()
+
+
+def prebuilt_home(command: Command) -> Path:
+    """A GPU-scored command's streams, named by the command (its rotation pinned): kept
+    when the run falls back or fails, so the same command's next attempt reuses them
+    (2026-11-24: a quick lost its encoded streams to a local guard). The keys are the
+    encodes' own identities, so a stream there is only ever used for its own point."""
+    digest = hashlib.sha256(json.dumps(command.argv()).encode()).hexdigest()[:16]
+    return STAGE_ROOT / f"{GPU_PREBUILT_PREFIX}{digest}"
+
+
+def prune_prebuilt(root: Path | None = None, now: float | None = None) -> int:
+    """Remove kept GPU streams older than PREBUILT_KEEP_HOURS (no retry comes that late);
+    returns how many directories went."""
+    root = root or STAGE_ROOT
+    cutoff = (now or time.time()) - PREBUILT_KEEP_HOURS * 3600
+    gone = 0
+    for entry in sorted(root.glob(f"{GPU_PREBUILT_PREFIX}*")) if root.is_dir() else ():
+        if entry.stat().st_mtime < cutoff and retention.guard(entry, "aws_measure") is None:
+            shutil.rmtree(entry, ignore_errors=True)
+            gone += 1
+    return gone
 
 
 def run_scoring(command: Command, home: Path) -> dict | None:
