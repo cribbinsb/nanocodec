@@ -275,6 +275,7 @@ class WorkQueue:
     def __init__(self, jobs: list[dict], slots: int = 1) -> None:
         self.lock, self.slots = threading.Lock(), slots
         self.pending = sorted(jobs, key=lambda j: -j.get("expected_s", 1.0))
+        self.by_id = {j["id"]: j for j in jobs}
         self.inflight: dict[str, dict[str, dict]] = {}
         self.settled: set[str] = set()
         self.total = len(jobs)
@@ -326,6 +327,15 @@ class WorkQueue:
             self.settled |= ids
             for job_id in ids:
                 self.inflight.get(box, {}).pop(job_id, None)
+
+    def unsettle(self, ids: set[str]) -> int:
+        """Jobs a box settled that its later records refuse (review #4: the end canaries or the
+        V6 moving median can refuse a box's earlier times) back to pending; how many."""
+        with self.lock:
+            back = [self.by_id[i] for i in ids if i in self.settled and i in self.by_id]
+            self.settled -= {j["id"] for j in back}
+            self.pending = sorted(self.pending + back, key=lambda j: -j.get("expected_s", 1.0))
+            return len(back)
 
     def release(self, box: str) -> int:
         """`box`'s unsettled jobs back to pending, in their longest-first place; how many."""
@@ -669,7 +679,11 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
         s = session[0] if session else None
         cost = (s.price or 0.0) * utc_minutes_since(s.launched) / 60 \
             if s is not None and s.launched else 0.0  # the ledger books the exact cost
-        fleet.queue.settle(name, settled_ids(local, keep))
+        final = settled_ids(local, keep)
+        fleet.queue.settle(name, final)
+        coded = {r["id"] for r in box_records(local) if "stream_sha256" in r
+                 and "canary" not in r and "reference" not in r}
+        row["unsettled"] = fleet.queue.unsettle(coded - final)
         row["released"] = fleet.queue.release(name)
         row["cost_estimate"] = round(cost, 4)
         fleet.record(row)
@@ -1605,7 +1619,10 @@ def rehearse(a) -> None:
                           target_minutes=15,
                           types=(TIMING_TYPE,), fleet_budget=None))
         score(ap_.Namespace(**common, step="score", boxes=1, types=ARM_SCORE_TYPES))
-        result = report.report(target)
+        # a run of ours alone (competitors reused from earlier runs) has no zero line: its
+        # rehearsal checks every point (V6-V13, V23-V25) without the BD
+        alone = not any(j["family"] in report.ZERO_FAMILY.values() for j in jobs)
+        result = report.report(target, checks_only=alone)
         say(f"rehearsal of {source.parent.name}: {len(jobs)} jobs passed; report series "
             f"{sorted(result['series'])}")
     record_gate("rehearsal", runs=[str(r) for r in a.runs], out=str(a.out))

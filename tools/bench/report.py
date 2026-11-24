@@ -634,7 +634,7 @@ def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -
 
 
 def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str | None = None,
-           mode: str | None = None) -> dict:
+           mode: str | None = None, checks_only: bool = False) -> dict:
     """The report over one or more runs of the same dataset and mode (a later run may add
     points, such as the anchor's extra points, BP-3.4); each run is checked on its own."""
     manifests = [json.loads((run / "manifest.json").read_text()) for run in runs]
@@ -679,6 +679,9 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
            "v6_failures": V6_FAILURES, "refused_boxes": REFUSED_BOXES,
            "quality_series": quality_series,
            "timing_series": timing_series}
+    if checks_only:  # a rehearsal of a run without its zero line: every check, no BD
+        out["checked_points"] = {series: len(points) for series, points in merged.items()}
+        return out
     for series, points in merged.items():
         fam, zero = curves(points)
         view, logs, missing = clip_table(fam, zero)

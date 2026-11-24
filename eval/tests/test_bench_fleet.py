@@ -469,3 +469,14 @@ def test_a_run_of_only_long_jobs_uses_its_references_as_canaries():
     planned = [{"id": f"x265|{i}", "input": "a", "expected_s": 480.0} for i in range(6)]
     refs = [{"id": "ref-x264"}, {"id": "ref-av1"}]
     assert fleet.canary_jobs(planned, "a", 3, refs) == refs
+
+
+def test_jobs_a_box_settled_go_back_when_its_end_canaries_refuse_it():
+    """Review #4 (seen in the BP-3.12 rehearsal: a box's end canaries drifted 2.4 % after its 36
+    jobs had settled): the queue takes them back, so the fleet codes them again."""
+    q = fleet.WorkQueue(jobs({"a": 4}))
+    unit = q.take("box0-1-0", set())
+    q.settle("box0-1-0", {j["id"] for j in unit})
+    assert q.finished()
+    assert q.unsettle({j["id"] for j in unit}) == len(unit)
+    assert not q.finished() and q.pending_count() == len(unit)
