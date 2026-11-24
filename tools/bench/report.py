@@ -125,6 +125,19 @@ def load_series(run: Path, jobs: dict[str, dict],
     return out
 
 
+#: T8 (coordinator, set after the first c8a.2xlarge re-timing): the divergence check compares
+#: a 3-point moving median of each reference, because one 0.5-1 s reference encode carries
+#: about 1 % of timing noise (median single-point divergence 1.1 %), while the canaries pass.
+REFERENCE_SMOOTHING = 3
+
+
+def moving_median(values: list[float], width: int = REFERENCE_SMOOTHING) -> list[float]:
+    """Each value replaced by the median of the `width` values centred on it (fewer at the
+    ends)."""
+    half = width // 2
+    return [float(np.median(values[max(0, i - half):i + half + 1])) for i in range(len(values))]
+
+
 def speed_factors(records: list[dict]) -> dict[str, tuple[list[int], list[float]]]:
     """BP-3.6: per box, the box's relative speed at each reference point (seq, factor): the
     geometric mean over the two references of its time there over its median time on the
@@ -141,7 +154,7 @@ def speed_factors(records: list[dict]) -> dict[str, tuple[list[int], list[float]
         seqs = sorted(set(ta) & set(tb))
         ra = [ta[q] / float(np.median(list(ta.values()))) for q in seqs]
         rb = [tb[q] / float(np.median(list(tb.values()))) for q in seqs]
-        worst = max(abs(x / y - 1) for x, y in zip(ra, rb))
+        worst = max(abs(x / y - 1) for x, y in zip(moving_median(ra), moving_median(rb)))
         if worst > REFERENCE_DIVERGENCE:
             why = f"V6: {box}: its references {a} and {b} diverge by {worst:.3f}"
             if not SPEED_UNCHECKED:

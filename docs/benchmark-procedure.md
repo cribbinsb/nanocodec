@@ -440,6 +440,10 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
     points.
   - **A box whose two references diverge by more than 2 % at any point is refused (V6)**:
     interference then hits encoders differently, and normalisation is not valid.
+    - The check compares a 3-point moving median of each reference (T8, coordinator). This was
+      set after the first c8a.2xlarge re-timing: one 0.5-1 s reference encode carries about 1 %
+      of noise (median single-point divergence 1.1 %), and 5 boxes reached 2.1-2.6 % while
+      their canaries passed.
   - The report publishes raw and normalised speed. V6's canary limits apply to the normalised
     canaries.
   - **The timing box is c8a.2xlarge (BP-3.7, coordinator).** The same 35-minute loop showed:

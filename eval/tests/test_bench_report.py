@@ -141,3 +141,13 @@ def test_references_normalise_a_step_and_refuse_divergence():
     recs[-1]["cpu_s"] = 2.0 * 1.3  # the memory-heavy reference alone slows: not normalisable
     with pytest.raises(report.ReportRefusal, match="diverge"):
         report.speed_factors(recs)
+
+
+def test_one_noisy_reference_point_does_not_refuse_a_box():
+    """T8: a single 3 % outlier in one reference is smoothed by the 3-point moving median."""
+    recs = []
+    for seq in range(0, 100, 20):
+        recs += [{"box": "b", "reference": "x264-medium", "seq": seq,
+                  "cpu_s": 1.03 if seq == 40 else 1.0},
+                 {"box": "b", "reference": "nanocodec-av1@medium", "seq": seq, "cpu_s": 2.0}]
+    assert "b" in report.speed_factors(recs)
