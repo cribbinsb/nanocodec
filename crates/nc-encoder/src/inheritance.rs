@@ -74,6 +74,19 @@ pub(crate) enum Tier {
     Other,
 }
 
+/// Fewest closed mini-GOPs before the cadence depth may exceed 1.0: avoids
+/// amplifying offsets on a single noisy initial measurement.
+const MIN_DEEP_SAMPLES: u32 = 2;
+
+/// Linear backoff from `1.0` at `0.5 * limit` to `0.0` at `limit` (`1.0` when `limit <= 0`).
+fn backoff(value: f64, limit: f64) -> f64 {
+    if limit <= 0. {
+        return 1.;
+    }
+    let half = 0.5 * limit;
+    ((limit - value) / half).clamp(0., 1.)
+}
+
 /// The cadence depth as a function of the loss (`structure.inherited_depth`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct DepthRule {
@@ -81,12 +94,45 @@ struct DepthRule {
     full_loss: f64,
     /// `structure.depth_zero_loss`: no depth from this loss on.
     zero_loss: f64,
+    /// `structure.depth_max`: maximum depth on fully inherited scenes (1.0 = off).
+    max_depth: f64,
+    /// `structure.depth_deep_loss`: loss at which depth reaches `max_depth`.
+    deep_loss: f64,
+    /// `structure.depth_deep_min_period`: shortest key period (frames) for depth > 1.
+    deep_min_period: u64,
+    /// `structure.depth_deep_max_motion`: camera motion backoff limit (samples/frame).
+    deep_max_motion: f64,
+    /// `structure.depth_deep_max_noise`: sensor noise backoff limit (sigma).
+    deep_max_noise: f64,
 }
 
 impl DepthRule {
     fn depth(self, loss: f64) -> f64 {
         let span = (self.zero_loss - self.full_loss).max(f64::EPSILON);
         ((self.zero_loss - loss) / span).clamp(MIN_DEPTH, 1.)
+    }
+
+    fn depth_for(
+        self,
+        loss: f64,
+        samples: u32,
+        key_period: u64,
+        camera_motion: Option<f64>,
+        noise_sigma: f64,
+    ) -> f64 {
+        let base = self.depth(loss);
+        if self.max_depth <= 1.
+            || samples < MIN_DEEP_SAMPLES
+            || loss >= self.full_loss
+            || key_period < self.deep_min_period
+        {
+            return base;
+        }
+        let deep_span = (self.full_loss - self.deep_loss).max(f64::EPSILON);
+        let t_loss = ((self.full_loss - loss) / deep_span).clamp(0., 1.);
+        let t_motion = camera_motion.map_or(1., |m| backoff(m, self.deep_max_motion));
+        let t_noise = backoff(noise_sigma, self.deep_max_noise);
+        1. + (self.max_depth - 1.) * t_loss * t_motion * t_noise
     }
 }
 
@@ -101,6 +147,10 @@ pub(crate) struct Inheritance {
     /// dB lost per QP unit, averaged over mini-GOPs; `None` until one has
     /// been measured.
     loss: Option<f64>,
+    /// Number of closed mini-GOPs folded into `loss`.
+    samples: u32,
+    /// Latest frame's sensor noise estimate (luma sigma).
+    noise_sigma: f64,
 }
 
 impl Inheritance {
@@ -109,6 +159,11 @@ impl Inheritance {
         let depth_rule = (structure.inherited_depth >= 0.5).then(|| DepthRule {
             full_loss: f64::from(structure.depth_full_loss),
             zero_loss: f64::from(structure.depth_zero_loss),
+            max_depth: f64::from(structure.depth_max),
+            deep_loss: f64::from(structure.depth_deep_loss),
+            deep_min_period: structure.depth_deep_min_period.round().max(0.) as u64,
+            deep_max_motion: f64::from(structure.depth_deep_max_motion),
+            deep_max_noise: f64::from(structure.depth_deep_max_noise),
         });
         let shape = layers.adaptive_max_inheritance_loss < INHERITANCE_LOSS_OFF;
         (shape || depth_rule.is_some()).then_some(Self {
@@ -116,7 +171,14 @@ impl Inheritance {
             high_quality: None,
             open: (0., 0),
             loss: None,
+            samples: 0,
+            noise_sigma: 0.,
         })
+    }
+
+    /// Record the latest frame's estimated sensor noise sigma (for `structure.depth_deep_max_noise`).
+    pub(crate) fn set_noise_sigma(&mut self, sigma: f64) {
+        self.noise_sigma = sigma;
     }
 
     /// A frame of `tier` was coded at `qp_units` (6 log2 of its quantizer
@@ -152,6 +214,7 @@ impl Inheritance {
                 self.loss
                     .map_or(sample, |old| old + AVERAGE_WEIGHT * (sample - old)),
             );
+            self.samples = self.samples.saturating_add(1);
         }
     }
 
@@ -161,12 +224,27 @@ impl Inheritance {
         self.loss
     }
 
-    /// The least cadence strength (0..1) the loss asks for, or `None` when
-    /// the depth does not follow it. Unmeasured content gets the probe
-    /// depth ([`MIN_DEPTH`]): enough to set the tiers apart and measure it.
+    /// The least cadence strength (0..1) without the deep-scene extension.
+    #[cfg(test)]
     pub(crate) fn depth(&self) -> Option<f64> {
-        self.depth_rule
-            .map(|rule| self.loss.map_or(MIN_DEPTH, |loss| rule.depth(loss)))
+        self.depth_for(0, None)
+    }
+
+    /// The least cadence strength (`0..=depth_max`) the loss asks for, or `None`
+    /// when the depth does not follow it. Unmeasured content gets the probe
+    /// depth ([`MIN_DEPTH`]): enough to set the tiers apart and measure it.
+    pub(crate) fn depth_for(&self, key_period: u64, camera_motion: Option<f64>) -> Option<f64> {
+        self.depth_rule.map(|rule| {
+            self.loss.map_or(MIN_DEPTH, |loss| {
+                rule.depth_for(
+                    loss,
+                    self.samples,
+                    key_period,
+                    camera_motion,
+                    self.noise_sigma,
+                )
+            })
+        })
     }
 }
 
@@ -179,11 +257,49 @@ mod tests {
             depth_rule: depth.then_some(DepthRule {
                 full_loss: 0.25,
                 zero_loss: 0.75,
+                max_depth: 1.0,
+                deep_loss: 0.10,
+                deep_min_period: 150,
+                deep_max_motion: 1.0,
+                deep_max_noise: 1.5,
             }),
             high_quality: None,
             open: (0., 0),
             loss: None,
+            samples: 0,
+            noise_sigma: 0.,
         }
+    }
+
+    #[test]
+    fn deep_depth_rises_on_inherited_still_scenes_and_backs_off_on_motion_or_noise() {
+        let mut m = Inheritance {
+            depth_rule: Some(DepthRule {
+                full_loss: 0.25,
+                zero_loss: 0.75,
+                max_depth: 1.5,
+                deep_loss: 0.10,
+                deep_min_period: 150,
+                deep_max_motion: 1.0,
+                deep_max_noise: 1.5,
+            }),
+            high_quality: None,
+            open: (0., 0),
+            loss: None,
+            samples: 0,
+            noise_sigma: 0.2,
+        };
+        // Fully inherited (0.05 dB/QP loss), 3 mini-GOPs.
+        run(&mut m, 3, 0.2);
+        // Long key period, still camera, low noise -> full 1.5 depth.
+        assert!((m.depth_for(300, Some(0.1)).unwrap() - 1.5).abs() < 1e-6);
+        // Short key period -> capped at 1.0.
+        assert!((m.depth_for(60, Some(0.1)).unwrap() - 1.0).abs() < 1e-6);
+        // Camera motion -> backs off to 1.0.
+        assert!((m.depth_for(300, Some(1.5)).unwrap() - 1.0).abs() < 1e-6);
+        // High sensor noise -> backs off to 1.0.
+        m.set_noise_sigma(2.0);
+        assert!((m.depth_for(300, Some(0.1)).unwrap() - 1.0).abs() < 1e-6);
     }
 
     /// Mean squared error of a frame at `psnr` dB.

@@ -899,7 +899,7 @@ impl<B: CodecBackend> Encoder<B> {
     ) -> FramePlan {
         let cadence_motion = motion
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
-        let depth = self.inherited_depth();
+        let depth = self.inherited_depth(cadence_motion);
         let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_cadence_depth(depth);
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
@@ -2211,6 +2211,9 @@ impl<B: CodecBackend> Encoder<B> {
 
         self.backend
             .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
+        if let Some(inheritance) = self.layer.inheritance.as_mut() {
+            inheritance.set_noise_sigma(f64::from(analysis.map_or(0.0, |a| a.noise_sigma)));
+        }
         if let Some(labeller) = self.labels.as_mut() {
             labeller.noise_sigma = analysis.map_or(0.0, |a| a.noise_sigma);
         }
@@ -3186,7 +3189,7 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
         let own = self.own_cadence_strength(f64::from(analysis.pre.static_fraction), motion);
-        self.inherited_depth().map_or(own, |depth| own.max(depth))
+        self.inherited_depth(motion).map_or(own, |depth| own.max(depth))
     }
 
     /// The cadence's own strength for a frame's still-block share and
@@ -3204,9 +3207,12 @@ impl<B: CodecBackend> Encoder<B> {
     /// The least cadence strength the measured inheritance asks for
     /// (`structure.inherited_depth`), under rate control only: at a fixed
     /// quantizer the tiers never follow content.
-    fn inherited_depth(&self) -> Option<f64> {
+    fn inherited_depth(&self, motion: Option<MotionHint>) -> Option<f64> {
         self.layer.rate_control.as_ref()?;
-        self.layer.inheritance.as_ref()?.depth()
+        self.layer
+            .inheritance
+            .as_ref()?
+            .depth_for(self.key_period(), motion.map(|m| m.camera_motion))
     }
 
     /// The layer propagation term's view of frame `index`

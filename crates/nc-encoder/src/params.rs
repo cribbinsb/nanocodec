@@ -1765,6 +1765,16 @@ param_group! {
             "with `structure.inherited_depth`: inheritance loss (luma dB per QP unit) up to which the cadence has full strength: higher keeps the full cadence on noisier scenes",
         depth_zero_loss: 0.75, [0.0, 4.0],
             "with `structure.inherited_depth`: inheritance loss at which the cadence strength reaches its floor (a quarter, so the loss stays measurable): lower removes the cadence from noisy scenes sooner",
+        depth_max: 1.0, [1.0, 2.0],
+            "with `structure.inherited_depth`: maximum cadence strength on fully inherited scenes (1.0 = today's cap; e.g. 1.5 allows 1.5x cadence offsets on still, low-noise, long-GOP scenes)",
+        depth_deep_loss: 0.10, [0.0, 0.5],
+            "with `structure.depth_max > 1`: inheritance loss (luma dB per QP unit) at which the cadence strength reaches `structure.depth_max`",
+        depth_deep_min_period: 150.0, [0.0, 600.0],
+            "with `structure.depth_max > 1`: shortest key period (frames) at which the cadence strength may exceed 1.0",
+        depth_deep_max_motion: 1.0, [0.0, 16.0],
+            "with `structure.depth_max > 1`: camera displacement (luma samples per frame) at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the motion gate)",
+        depth_deep_max_noise: 1.5, [0.0, 16.0],
+            "with `structure.depth_max > 1`: sensor noise sigma at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the noise gate)",
     }
 }
 
