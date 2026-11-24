@@ -581,6 +581,10 @@ class Session:
             for index, candidate in enumerate(candidates):
                 outcome = self.try_zones(candidate, image_id, root_device, user_data)
                 if outcome == LAUNCHED:
+                    # the quota now counts the pending instance: the next launch from this
+                    # machine need not wait for this one to run (2026-11-24: 100 fleet slots
+                    # queued for the lock about 15 s each)
+                    release_launch_lock(getattr(self, "_launch_lock", None))
                     if candidate.instance_type != self.spec.instance_type:
                         say(f"fell back from {self.spec.instance_type} to "
                             f"{candidate.instance_type}")
