@@ -17,7 +17,7 @@
 //! frequencies (64x64 as a 32x32 block).
 
 use crate::cdf::{Cdf, CdfState, FromDefaults, ResetCounters};
-use crate::range_coder::SymbolSink;
+use crate::range_coder::{MAX_LITERAL_RUN, SymbolSink};
 use crate::tables::{
     COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
     DEFAULT_SCAN_4X8, DEFAULT_SCAN_8X4, DEFAULT_SCAN_8X8, DEFAULT_SCAN_8X16, DEFAULT_SCAN_16X8,
@@ -733,24 +733,37 @@ impl CoeffCdfs {
         );
         with_level_map!(tx, map => magnitudes.write(w, cdfs, map));
 
-        // Signs and Exp-Golomb remainders in scan order, adding up the
-        // magnitudes for the entropy context on the way.
-        let mut sum = 0_u32;
-        for (c, &p) in scan.iter().enumerate() {
+        // Pack the equiprobable AC signs as a run. DC sign still adapts,
+        // and each Golomb remainder follows its own sign in scan order.
+        let dc = i32::from(levels[0]);
+        let mut sum = dc.unsigned_abs();
+        if dc != 0 {
+            w.write_bool(dc < 0, &mut self.dc_sign[pt][ctx.dc_sign]);
+            if sum >= MAX_BASE_BR_RANGE as u32 {
+                write_golomb(w, sum - MAX_BASE_BR_RANGE as u32);
+            }
+        }
+        let mut signs = 0;
+        let mut sign_count = 0;
+        for &p in &scan[1..] {
             let v = i32::from(levels[usize::from(p)]);
             if v == 0 {
                 continue;
             }
-            sum += v.unsigned_abs();
-            if c == 0 {
-                w.write_bool(v < 0, &mut self.dc_sign[pt][ctx.dc_sign]);
-            } else {
-                w.write_literal_bit(v < 0);
-            }
-            if v.abs() > COEFF_BASE_RANGE + NUM_BASE_LEVELS {
-                write_golomb(w, (v.abs() - MAX_BASE_BR_RANGE) as u32);
+            let mag = v.unsigned_abs();
+            sum += mag;
+            signs = (signs << 1) | u32::from(v < 0);
+            sign_count += 1;
+            if mag >= MAX_BASE_BR_RANGE as u32 {
+                w.write_literal(signs, sign_count);
+                sign_count = 0;
+                write_golomb(w, mag - MAX_BASE_BR_RANGE as u32);
+            } else if sign_count == MAX_LITERAL_RUN {
+                w.write_literal(signs, sign_count);
+                sign_count = 0;
             }
         }
+        w.write_literal(signs, sign_count);
         context_byte(sum, levels[0])
     }
 
@@ -1199,10 +1212,7 @@ fn write_range<W: SymbolSink>(w: &mut W, cdf: &mut Cdf<{ BR_CDF_SIZE as usize }>
 fn write_golomb<W: SymbolSink>(w: &mut W, value: u32) {
     let x = value + 1;
     let length = 32 - x.leading_zeros();
-    for _ in 0..length - 1 {
-        w.write_literal_bit(false);
-    }
-    w.write_literal(x, length);
+    w.write_literal(x, 2 * length - 1);
 }
 
 /// Bypass bits [`write_golomb`] spends on `value`.

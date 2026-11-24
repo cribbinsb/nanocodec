@@ -37,6 +37,8 @@ const PROB_SHIFT: u32 = 6;
 const MIN_PROB: u32 = 4;
 /// Probability of a literal bit being 1, as used by `L(1)` (AV1 §8.2.3).
 const HALF: u32 = PROB_TOP / 2;
+/// Maximum literal bits in one deferred log record.
+pub(crate) const MAX_LITERAL_RUN: u32 = 24;
 /// `cnt` of a fresh encoder: it crosses zero once a byte plus a carry bit
 /// have accumulated in `low`.
 const CNT_START: i32 = -9;
@@ -83,6 +85,10 @@ impl SymbolSink for BitCounter {
     fn write_literal_bit(&mut self, _bit: bool) {
         self.add_bypass(1);
     }
+
+    fn write_literal(&mut self, _value: u32, n: u32) {
+        self.add_bypass(n);
+    }
 }
 
 impl SymbolSink for SymbolWriter {
@@ -98,6 +104,21 @@ impl SymbolSink for SymbolWriter {
     #[inline]
     fn write_literal_bit(&mut self, bit: bool) {
         SymbolWriter::write_literal_bit(self, bit);
+    }
+
+    #[inline]
+    fn write_literal(&mut self, value: u32, n: u32) {
+        if self.deferred && (2..=MAX_LITERAL_RUN).contains(&n) {
+            self.recording.intervals.push(Interval::literals(value, n));
+        } else if !self.deferred && (2..=MAX_LITERAL_RUN).contains(&n) {
+            let (low, range, count) = (self.coder.low, self.coder.rng, self.coder.cnt);
+            let (low, range, count) = self.coder.encode_literals(value, n, low, range, count);
+            (self.coder.low, self.coder.rng, self.coder.cnt) = (low, range, count);
+        } else {
+            for i in (0..n).rev() {
+                self.write_literal_bit((value >> i) & 1 != 0);
+            }
+        }
     }
 }
 
@@ -160,6 +181,33 @@ impl Interval {
     const REMAINING_BITS: u32 = 6; // AV1 alphabets have at most 16 symbols
     const REMAINING_SHIFT: u32 = Self::UPPER_BITS + Self::LOWER_BITS;
     const TAIL_SHIFT: u32 = Self::REMAINING_SHIFT + Self::REMAINING_BITS;
+
+    // The two top bits of the upper edge are never both set for a
+    // probability (0..=512). A literal run uses that pair as its tag,
+    // and the top six bits as the run length.
+    const LITERAL_TAG: u32 = 0b11 << 8;
+    const LITERAL_LENGTH: u32 = 26;
+
+    #[inline]
+    fn literals(value: u32, n: u32) -> Self {
+        let bits = value & ((1 << n) - 1);
+        Self(Self::LITERAL_TAG | (bits & 0xff) | ((bits >> 8) << 10) | (n << Self::LITERAL_LENGTH))
+    }
+
+    #[inline]
+    fn is_literal_run(self) -> bool {
+        self.0 & Self::LITERAL_TAG == Self::LITERAL_TAG
+    }
+
+    #[inline]
+    fn literal_count(self) -> u32 {
+        self.0 >> Self::LITERAL_LENGTH
+    }
+
+    #[inline]
+    fn literal_bits(self) -> u32 {
+        (self.0 & 0xff) | (((self.0 >> 10) & 0xffff) << 8)
+    }
 
     #[inline]
     const fn new(fl: u32, fh: u32, remaining: u32) -> Self {
@@ -327,6 +375,53 @@ impl RangeEncoder {
             (self.low, r - v)
         };
         self.normalize(low, rng);
+    }
+
+    /// Code a run of L(1) from an arbitrary range. Once the low byte of
+    /// the range is 8, the two subranges are equal and normalization
+    /// restores the same range. The first 1 bit always gets us there.
+    #[inline(never)]
+    fn encode_literals(
+        &mut self,
+        value: u32,
+        mut bits: u32,
+        mut low: u64,
+        mut range: u32,
+        mut count: i32,
+    ) -> (u64, u32, i32) {
+        while bits != 0 {
+            if range & 255 == 8 {
+                let take = bits.min((FLUSH_BITS - count - 1) as u32);
+                bits -= take;
+                let prefix = (value >> bits) & ((1 << take) - 1);
+                low = (low << take) + u64::from(range) * u64::from(prefix);
+                count += take as i32;
+                if bits == 0 {
+                    break;
+                }
+            }
+
+            bits -= 1;
+            let half = ((range >> 8) << 7) + MIN_PROB;
+            let lower = range - half;
+            let next = if value >> bits & 1 == 0 {
+                lower
+            } else {
+                low += u64::from(lower);
+                half
+            };
+            let shift = next.leading_zeros() as i32 - 16;
+            if count + shift >= FLUSH_BITS {
+                self.cnt = count;
+                self.flush(low, next, shift);
+                (low, range, count) = (self.low, self.rng, self.cnt);
+            } else {
+                low <<= shift;
+                range = next << shift;
+                count += shift;
+            }
+        }
+        (low, range, count)
     }
 
     /// Renormalise `rng` back into [32768, 65536), flushing `low` when it
@@ -677,10 +772,18 @@ impl SymbolWriter {
                 .map(|width| top - (width.max(1) as f32).log2())
                 .collect()
         });
-        self.recording.intervals[mark..]
-            .iter()
-            .map(|iv| costs[iv.width()])
-            .sum()
+        let mut bits = 0.;
+        for &iv in &self.recording.intervals[mark..] {
+            if iv.is_literal_run() {
+                // Keep rounding at every symbol, as before packing the run.
+                for _ in 0..iv.literal_count() {
+                    bits += 1.;
+                }
+            } else {
+                bits += costs[iv.width()];
+            }
+        }
+        bits
     }
 
     /// Bits the tile holds so far: the bytes the coder finished and the bits
@@ -747,6 +850,11 @@ impl RangeEncoder {
     fn encode_run(&mut self, intervals: &[Interval]) {
         let (mut low, mut rng, mut cnt) = (self.low, self.rng, self.cnt);
         for iv in intervals {
+            if iv.is_literal_run() {
+                (low, rng, cnt) =
+                    self.encode_literals(iv.literal_bits(), iv.literal_count(), low, rng, cnt);
+                continue;
+            }
             let r_hi = rng >> 8;
             let reserve = iv.reserve();
             let fl = iv.upper();
@@ -877,6 +985,48 @@ mod tests {
         deferred.span(last).write_bool(true, &mut deferred_cdf);
         assert_eq!(direct_cdf.icdf, deferred_cdf.icdf);
         assert_eq!(direct.finish(), deferred.finish());
+    }
+
+    #[test]
+    fn literal_runs_preserve_bytes_and_pricing() {
+        let mut immediate = SymbolWriter::new();
+        let mut run_now = SymbolWriter::new();
+        let mut loose = SymbolWriter::new_deferred();
+        let mut packed = SymbolWriter::new_deferred();
+        let fixed = [24321, 16769, 8837, 0];
+        let mut state = 7u32;
+        for i in 0..100_000 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let len = 1 + (state >> 24) % 32;
+            let value = match i % 4 {
+                0 => 0,
+                1 => 1,
+                2 => u32::MAX,
+                _ => state,
+            };
+            let symbol = (state >> 16) as usize & 3;
+            for writer in [&mut immediate, &mut run_now, &mut loose, &mut packed] {
+                writer.write_fixed(symbol, &fixed, 4);
+            }
+            for writer in [&mut immediate, &mut loose] {
+                for j in (0..len).rev() {
+                    writer.write_literal_bit(value >> j & 1 != 0);
+                }
+            }
+            run_now.write_literal(value, len);
+            packed.write_literal(value, len);
+            if i % 30 == 0 {
+                assert_eq!(loose.coded_bits().to_bits(), packed.coded_bits().to_bits());
+            }
+        }
+        assert_eq!(
+            loose.bits_since(0).to_bits(),
+            packed.bits_since(0).to_bits()
+        );
+        let expected = immediate.finish();
+        assert_eq!(run_now.finish(), expected);
+        assert_eq!(loose.finish(), expected);
+        assert_eq!(packed.finish(), expected);
     }
 
     #[test]
