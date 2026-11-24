@@ -220,14 +220,20 @@ def ensure_slice() -> None:
 
 
 def slice_memory() -> tuple[int, int] | None:
-    """SERVICE_SLICE's (memory in use, limit) in bytes; None when systemd reports neither
-    (the slice not started yet: no command in it)."""
-    shown = subprocess.run(["systemctl", "--user", "show", SERVICE_SLICE, "-p",
-                            "MemoryCurrent", "-p", "MemoryMax"], capture_output=True,
-                           text=True).stdout
+    """SERVICE_SLICE's (memory it cannot give back, limit) in bytes: anonymous, shared and
+    kernel memory, not its page cache, which the kernel reclaims under the limit (2026-11-24:
+    the slice showed 7.0 of 10 GB in use, all of it page cache, with no command running).
+    None when systemd reports no slice (no command in it yet)."""
+    shown = subprocess.run(["systemctl", "--user", "show", SERVICE_SLICE, "-p", "ControlGroup",
+                            "-p", "MemoryMax"], capture_output=True, text=True).stdout
     values = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
-    current, limit = values.get("MemoryCurrent", ""), values.get("MemoryMax", "")
-    return (int(current), int(limit)) if current.isdigit() and limit.isdigit() else None
+    limit, group = values.get("MemoryMax", ""), values.get("ControlGroup", "")
+    stat = Path("/sys/fs/cgroup") / group.lstrip("/") / "memory.stat"
+    if not limit.isdigit() or not group or not stat.exists():
+        return None
+    fields = dict(line.split() for line in stat.read_text().splitlines())
+    held = sum(int(fields.get(name, 0)) for name in ("anon", "shmem", "kernel"))
+    return held, int(limit)
 
 
 def memory_reason(commands: int,
@@ -240,8 +246,8 @@ def memory_reason(commands: int,
     current, limit = found
     need = COMMAND_MEMORY_BYTES * min(commands, BATCH_PARALLEL)
     if limit - current < need:
-        return (f"the scoring service uses {current / 2**30:.1f} of its {limit / 2**30:.1f} "
-                f"GiB; {need / 2**30:.1f} GiB needed")
+        return (f"the scoring service holds {current / 2**30:.1f} of its {limit / 2**30:.1f} "
+                f"GiB (page cache aside); {need / 2**30:.1f} GiB needed")
     return None
 
 
