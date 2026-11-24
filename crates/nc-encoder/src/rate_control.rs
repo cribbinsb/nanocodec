@@ -935,6 +935,7 @@ pub(crate) struct RateController {
 struct FirstKeyModel {
     mode: u8,
     room_aim: f64,
+    trigger: f64,
     features: Option<(crate::first_key_model::FirstKeyFeatures, bool)>,
 }
 
@@ -943,6 +944,7 @@ impl FirstKeyModel {
         Self {
             mode: params.first_key_model.round().clamp(0., 2.) as u8,
             room_aim: f64::from(params.first_key_room_aim),
+            trigger: f64::from(params.first_key_trigger),
             features: None,
         }
     }
@@ -1637,7 +1639,7 @@ impl RateController {
         let finer = step_ratio(-self.key_still_offset());
         let Some(level_step) = self.key_quality_step(reuse_offset) else {
             let boosted = budget_step * finer;
-            let allowance_step = self.first_key_allowance_step() / self.block_ratio;
+            let allowance_step = self.first_key_allowance_step(boosted) / self.block_ratio;
             return boosted.max(allowance_step);
         };
         let allowance_step = self.key_allowance_step(hint) / self.block_ratio;
@@ -1651,8 +1653,9 @@ impl RateController {
 
     /// The finest step the first key may take under `rate.first_key_model`
     /// while staying within `first_key_room_aim * strict_room(true)` (0 when
-    /// off, unconstrained, or without frame-0 features).
-    fn first_key_allowance_step(&self) -> f64 {
+    /// off, unconstrained, below `first_key_trigger * strict_room` in mode 2,
+    /// or without frame-0 features).
+    fn first_key_allowance_step(&self, boosted_step: f64) -> f64 {
         let (Some(cal), Some((features, fast_key))) = (
             self.calibration.first_key.as_ref(),
             self.first_key_model.features.as_ref(),
@@ -1662,6 +1665,15 @@ impl RateController {
         let room = self.strict_room(true);
         if !room.is_finite() {
             return 0.;
+        }
+        if self.first_key_model.mode == 2 {
+            let sample_step =
+                boosted_step * self.block_ratio * self.calibration.sample_step_scale;
+            if features.predict_bits(cal, sample_step, *fast_key)
+                <= self.first_key_model.trigger * room
+            {
+                return 0.;
+            }
         }
         let aim = (self.first_key_model.room_aim * room).max(1.);
         features.step_for_bits(
