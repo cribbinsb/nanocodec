@@ -1202,6 +1202,20 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
     })
 }
 
+/// The ranking distortion (`n_variance`) of `block` predicted from
+/// `reference` at `seed` by one bilinear measurement: the second reference's
+/// screen (`refs.second_screen`).
+pub(crate) fn seed_distortion<B: CodecBackend>(
+    dsp: &Dsp,
+    (source, reference): (&Picture, &Picture),
+    block: &Block,
+    seed: Mv,
+    refresh: Option<&RefreshWindow>,
+) -> f32 {
+    let measurer = Measurer::new::<B>(dsp, source, reference, block).with_refresh(refresh);
+    n_variance::<B>(measurer.measure(seed), block) as f32
+}
+
 /// The second reference's ranked candidates into `candidates`, returning
 /// how many of them are cheap (predicted) vectors. `refs.second_lean`
 /// (`lean`): the seed (the primary winner scaled to the second reference's

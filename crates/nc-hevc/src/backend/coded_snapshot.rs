@@ -25,7 +25,7 @@ use nc_common::{Picture, PlaneIndex};
 use nc_encoder::Block;
 use nc_encoder::trial_pixels::TrialPixels;
 
-use super::{EarlyMergeHint, HevcBackend, Predictors, plane_rect};
+use super::{EarlyMergeHint, HevcBackend, PredictorCache, plane_rect};
 use crate::cabac::BinSink;
 use crate::contexts::{Contexts, SliceKind};
 use crate::grid::Cell;
@@ -53,7 +53,7 @@ pub(super) struct CodedSnapshot {
     next_cu: u32,
     next_tu: u32,
     group: Option<QuantGroup>,
-    current: Option<Predictors>,
+    current: PredictorCache,
     early_merge: Option<EarlyMergeHint>,
 }
 

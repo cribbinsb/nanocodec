@@ -1771,6 +1771,8 @@ param_group! {
             "1 runs the full mode decision (sub-sample refinement, intra trial) against the second reference; 0 ranks its zero, predicted and scaled-seed vectors only: 0 is faster",
         second_compound_margin: 0.15, [0.0, 4.0],
             "compound inter trial gate: try the equal-weight average of primary and secondary inter winners only when the worse single-reference cost is within this fraction of the better one (0 = off when neither ties; higher tries compound on more blocks)",
+        second_screen: 0.0, [0.0, 4.0],
+            "with `refs.second`: rank the second reference only where the seed's bilinear prediction from it costs less than this times the primary choice (0: every block): lower is faster",
         second_lean: 0.0, [0.0, 8.0],
             "with the cheap ranking (`refs.second_full` 0): N > 0 ranks only the primary winner scaled to the second reference and the codec's first N predicted vectors into it, then one quarter-sample cross (0: the full cheap ranking): lower is faster",
         second_hold: 0.0, [0.0, 10.0],

@@ -175,6 +175,51 @@ impl Predictors {
     }
 }
 
+/// The predictor lists of the block being decided, one per reference
+/// index: the engine switches references within a block
+/// (`CodecBackend::select_reference`) and back, and each switch would
+/// otherwise derive the lists again.
+#[derive(Debug, Clone, Copy, Default)]
+struct PredictorCache {
+    entries: [Option<Predictors>; crate::collocated::MAX_REF_IDX],
+    /// The reference index last stored.
+    last: Option<u8>,
+}
+
+impl PredictorCache {
+    /// The lists of `block` for `ref_idx`, if cached.
+    fn get(&self, block: &Block, ref_idx: u8) -> Option<Predictors> {
+        self.entries[usize::from(ref_idx)].filter(|p| p.of(block, ref_idx))
+    }
+
+    /// As [`Self::get`], by reference.
+    fn get_ref(&self, block: &Block, ref_idx: u8) -> Option<&Predictors> {
+        self.entries[usize::from(ref_idx)]
+            .as_ref()
+            .filter(|p| p.of(block, ref_idx))
+    }
+
+    /// The lists last stored.
+    fn latest(&self) -> Option<Predictors> {
+        self.last.and_then(|r| self.entries[usize::from(r)])
+    }
+
+    /// Keep `p`; lists of another block are dropped.
+    fn set(&mut self, p: Predictors) {
+        for entry in &mut self.entries {
+            if entry.is_some_and(|e| (e.x, e.y, e.log2) != (p.x, p.y, p.log2)) {
+                *entry = None;
+            }
+        }
+        self.entries[usize::from(p.ref_idx)] = Some(p);
+        self.last = Some(p.ref_idx);
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Frame-constant quantisation and decision weights. A plane has one QP;
 /// intra/inter dead zones and four transform sizes are prepared once.
 /// Exact bodycam/crowd P instruction savings:0.23%/0.33% at QP28/39.
@@ -547,7 +592,7 @@ pub struct HevcBackend {
     long_term_slot: usize,
     next_cu: u32,
     next_tu: u32,
-    current: Option<Predictors>,
+    current: PredictorCache,
     /// Key frames are coded this many QP finer than P frames.
     rate_control_enabled: bool,
     key_qp_offset: i32,
@@ -1493,7 +1538,7 @@ impl CodecBackend for HevcBackend {
             long_term_slot: long_term_slot(config.temporal_layers),
             next_cu: 0,
             next_tu: 0,
-            current: None,
+            current: PredictorCache::default(),
             rate_control_enabled: false,
             key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
                 nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
@@ -1638,7 +1683,7 @@ impl CodecBackend for HevcBackend {
     fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
         let merge = self
             .current
-            .filter(|c| c.of(block, 0))
+            .get(block, 0)
             .unwrap_or_else(|| self.predictors_for(block, 0))
             .merge;
         for candidate in merge.motions() {
@@ -1703,7 +1748,7 @@ impl CodecBackend for HevcBackend {
             recon,
         );
         self.end_block_qp();
-        self.current = None;
+        self.current.clear();
         self.cached_luma = None;
         self.early_merge = None;
     }
@@ -1811,6 +1856,7 @@ impl CodecBackend for HevcBackend {
             || !mv.is_full_pel()
             || self
                 .current
+                .latest()
                 .is_none_or(|p| p.merge.get(0).as_uni() != Some(motion))
         {
             return false;
@@ -1994,7 +2040,7 @@ impl CodecBackend for HevcBackend {
 
     fn ranking_vectors(&mut self, block: &Block, out: &mut Vec<Mv>) -> Option<Mv> {
         let p = self.predictors(block);
-        self.current = Some(p);
+        self.current.set(p);
         // Merge candidates cost almost nothing to signal; AMVP predictors
         // cost only a zero vector difference. With a second reference, a
         // merge vector of the other reference is still a likely vector:
@@ -2017,11 +2063,7 @@ impl CodecBackend for HevcBackend {
             }
             PredictionMode::Inter(mv) => {
                 let fallback;
-                let p = if let Some(p) = self
-                    .current
-                    .as_ref()
-                    .filter(|c| c.of(block, self.active_ref))
-                {
+                let p = if let Some(p) = self.current.get_ref(block, self.active_ref) {
                     p
                 } else {
                     fallback = self.predictors(block);
@@ -2125,7 +2167,7 @@ impl CodecBackend for HevcBackend {
         self.grid.reset();
         self.next_cu = 0;
         self.next_tu = 0;
-        self.current = None;
+        self.current.clear();
         self.l1_amvp = None;
         self.early_merge = None;
         if let Some(random) = self.random.as_mut() {
@@ -2203,7 +2245,7 @@ impl CodecBackend for HevcBackend {
             }
         }
         self.end_block_qp();
-        self.current = None;
+        self.current.clear();
         self.cached_luma = None;
         self.early_merge = None;
         // The next CU's decision starts on the structure's reference.
@@ -2520,7 +2562,7 @@ impl HevcBackend {
         let l1 = motion.l1.expect("bi-predicted motion");
         let p = self
             .current
-            .filter(|c| c.of(block, motion.ref_idx))
+            .get(block, motion.ref_idx)
             .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
         if let Some((idx, _)) = p.merge.predicting(motion) {
             return cost::SKIP_FLAG + cost::merge_idx(idx, self.info.merge_candidates);
@@ -2654,7 +2696,7 @@ impl HevcBackend {
     ) {
         let predictors = self
             .current
-            .filter(|c| c.of(block, self.active_ref))
+            .get(block, self.active_ref)
             .unwrap_or_else(|| self.predictors(block));
         let motion = Motion::uni(mv, self.active_ref);
         if self.still_skipped.take() == Some((block.x, block.y)) {
@@ -2708,7 +2750,7 @@ impl HevcBackend {
     ) {
         let predictors = self
             .current
-            .filter(|c| c.of(block, motion.ref_idx))
+            .get(block, motion.ref_idx)
             .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
         predict_bi_cu(
             &self.dsp,

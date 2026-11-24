@@ -27,7 +27,7 @@ use crate::cu_pricing;
 use crate::decision::{
     Choice, DecisionScratch, PricingHint, choose_compound_mode, choose_inter_mode,
     choose_pair_merge, choose_primary_pair, choose_secondary_mode, is_square_leaf, is_static,
-    is_still, leaf_area, leaf_extent, leaf_log2_min_side,
+    is_still, leaf_area, leaf_extent, leaf_log2_min_side, seed_distortion,
 };
 use crate::depth_context::DepthContext;
 use crate::effort_class::{Classifier, KeyClassifier, LIGHT_PREFIX, LightOverlay, LightParams};
@@ -3790,6 +3790,20 @@ impl<B: CodecBackend> Encoder<B> {
             scaled_vector(seed_mv, ratio),
             (self.layer.coded_width, self.layer.coded_height),
         );
+        // What it skips: the second reference's ranking (its codec
+        // predictor lists, exact predictions and mode bits) on blocks where
+        // the seed's prediction from it (one bilinear measurement) costs
+        // more than `refs.second_screen` times the primary choice. Why safe:
+        // the ranking starts from that seed, and a block the second
+        // reference predicts well predicts well at the seed. Effect: not yet
+        // measured (off by default).
+        let screen = self.layer.second.as_ref().map_or(0.0, |s| s.screen);
+        if screen > 0.0
+            && seed_distortion::<B>(&self.dsp, (source, secondary), node, seed, refresh)
+                >= primary.cost * screen
+        {
+            return (primary, ReferenceChoice::Primary);
+        }
         let include_dc = !primary.mode.is_inter();
         let Some(second) = self.secondary_choice(
             node,

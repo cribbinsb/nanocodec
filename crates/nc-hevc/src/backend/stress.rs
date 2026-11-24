@@ -382,7 +382,7 @@ impl HevcBackend {
     ) {
         let predictors = self
             .current
-            .filter(|c| c.of(block, self.active_ref))
+            .get(block, self.active_ref)
             .unwrap_or_else(|| self.predictors(block));
         self.predict_inter_cu(block, mv, reference);
         let (max_log2, depth) = (
