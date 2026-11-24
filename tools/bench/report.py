@@ -190,6 +190,8 @@ def check_canaries(series: str, records: list[dict]) -> None:
         start = times["start"]
         for where in ("middle", "end"):
             ratios = {k: times[where][k] / start[k] for k in start if k in times.get(where, {})}
+            if not ratios:  # a box stopped before this point: its references cover its drift
+                continue
             overall = math.exp(np.mean([math.log(v) for v in ratios.values()]))
             worst = max(ratios.items(), key=lambda kv: abs(kv[1] - 1))
             if abs(overall - 1) > CANARY_SET or abs(worst[1] - 1) > CANARY_ONE:

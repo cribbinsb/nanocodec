@@ -299,6 +299,21 @@ def dedupe_stage(run: Path, clips: Path) -> int:
     return freed
 
 
+def missing(runs: list[Path], series: str) -> list[dict]:
+    """The first run's planned jobs that no run coded (lost boxes, refusals): the jobs of a
+    follow-up run, with the commands they were planned with."""
+    coded = set()
+    for run in runs:
+        path = run / "series" / series / "encodes.jsonl"
+        if path.exists():
+            with open(path) as f:
+                for line in f:
+                    if '"stream_sha256"' in line and '"canary"' not in line \
+                            and '"reference"' not in line:
+                        coded.add(json.loads(line)["id"])
+    return [j for j in json.loads((runs[0] / "jobs.json").read_text()) if j["id"] not in coded]
+
+
 def merge(run: Path, series: str) -> None:
     """The boxes' records into the series' `encodes.jsonl` and `scores.jsonl` (report input)."""
     base = run / "series" / series
@@ -438,6 +453,10 @@ def main() -> None:
     pr = sub.add_parser("prune")
     pr.add_argument("run", type=Path)
     pr.add_argument("--series", required=True)
+    ms = sub.add_parser("missing")
+    ms.add_argument("runs", type=Path, nargs="+")
+    ms.add_argument("--series", required=True)
+    ms.add_argument("--out", type=Path, required=True)
     dd = sub.add_parser("dedupe-stage")
     dd.add_argument("run", type=Path)
     dd.add_argument("--clips", type=Path, required=True)
@@ -446,6 +465,10 @@ def main() -> None:
     a = ap.parse_args()
     if a.step == "stage":
         stage(a.run, a.jobs, a.bin, a.cfg, a.clips, a.canaries)
+    elif a.step == "missing":
+        jobs = missing(a.runs, a.series)
+        a.out.write_text(json.dumps(jobs, indent=0))
+        say(f"{len(jobs)} jobs over {len({j['input'] for j in jobs})} clips -> {a.out}")
     elif a.step == "dedupe-stage":
         say(f"dedupe: {dedupe_stage(a.run, a.clips) / 1e9:.1f} GB freed (BP-3.5)")
     elif a.step == "prune":
