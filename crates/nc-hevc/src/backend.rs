@@ -3531,8 +3531,24 @@ fn plane_rect(plane: PlaneIndex, x: usize, y: usize, log2: u8) -> (usize, usize,
     (x >> shift, y >> shift, 1 << (usize::from(log2) - shift))
 }
 
-/// Bits of `mvd_coding()` for `mv − pred` (exact count of its bins).
+/// A coded vector difference component lies in −2^15..2^15 − 1 quarter
+/// samples (HEVC §7.4.9.9, `lMvd`).
+const MVD_RANGE: std::ops::RangeInclusive<i32> = -(1 << 15)..=(1 << 15) - 1;
+
+/// Bits of `mvd_coding()` for `mv − pred` (exact count of its bins):
+/// infinite where a component is outside [`MVD_RANGE`], so that no mode
+/// decision chooses a difference the syntax cannot carry. Two engine vectors
+/// lie that far apart only on a picture over 4096 samples wide or tall (a
+/// second-reference seed at the picture's size against a predicted vector
+/// of the other sign; AV1's narrower range was passed at 1280 wide).
 fn mvd_bits(mv: Mv, pred: Mv) -> f32 {
+    let difference = [
+        i32::from(mv.x) - i32::from(pred.x),
+        i32::from(mv.y) - i32::from(pred.y),
+    ];
+    if difference.iter().any(|d| !MVD_RANGE.contains(d)) {
+        return f32::INFINITY;
+    }
     let component = |d: i32| -> u32 {
         match d.unsigned_abs() {
             0 => 1,
@@ -3545,8 +3561,7 @@ fn mvd_bits(mv: Mv, pred: Mv) -> f32 {
             }
         }
     };
-    (component(i32::from(mv.x) - i32::from(pred.x))
-        + component(i32::from(mv.y) - i32::from(pred.y))) as f32
+    (component(difference[0]) + component(difference[1])) as f32
 }
 
 /// Motion-compensated prediction of all three planes of `block` from
@@ -3713,6 +3728,25 @@ struct ItemPricing {
     bits: f64,
     /// The contexts as the items before it left them.
     contexts: Contexts,
+}
+
+#[cfg(test)]
+mod mvd_range_tests {
+    use super::{Mv, mvd_bits};
+
+    #[test]
+    fn a_difference_past_the_coded_range_costs_infinite_bits() {
+        // 4100 samples right against 4100 samples left: 32800 quarters.
+        let right = Mv { x: 16_400, y: 0 };
+        let left = Mv { x: -16_400, y: 0 };
+        assert!(mvd_bits(right, left).is_infinite());
+        assert!(mvd_bits(left, right).is_infinite());
+        // The ends of the range itself are coded.
+        let pred = Mv { x: -16_384, y: 0 };
+        assert!(mvd_bits(Mv { x: 16_383, y: 0 }, pred).is_finite());
+        assert!(mvd_bits(pred, Mv { x: 16_384, y: 0 }).is_finite());
+        assert!(mvd_bits(Mv { x: 0, y: 16_384 }, Mv { x: 0, y: -16_384 }).is_infinite());
+    }
 }
 
 #[cfg(test)]
