@@ -63,6 +63,12 @@ LAST_USED = "last-used"
 OCCUPANCY_LOG = BOX / "occupancy.jsonl"
 #: Exit status when the caller went away and the job was killed.
 STATUS_ABANDONED = 255
+#: Exit status of a job refused because the box has a spot interruption notice: nc-remote
+#: waits for the box to go and runs the command on its replacement (nc_remote.cmd_run).
+STATUS_SPOT_NOTICE = 254
+#: The spot interruption notice (IMDSv2), posted about two minutes before a reclaim.
+IMDS = "http://169.254.169.254/latest"
+NOTICE_POLL_SECONDS = 10
 
 
 def touch_activity() -> None:
@@ -190,6 +196,34 @@ def job_env(target: Path, commit: str, jobs: str, extra: list[str]) -> dict[str,
     return env
 
 
+def spot_notice() -> str | None:
+    """The spot interruption notice, if one is posted; None off EC2 or with none."""
+    import urllib.error
+    import urllib.request
+    try:
+        token = urllib.request.urlopen(urllib.request.Request(
+            f"{IMDS}/api/token", method="PUT",
+            headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"}), timeout=2).read().decode()
+        return urllib.request.urlopen(urllib.request.Request(
+            f"{IMDS}/meta-data/spot/instance-action",
+            headers={"X-aws-ec2-metadata-token": token}), timeout=2).read().decode()
+    except (urllib.error.URLError, OSError):
+        return None
+
+
+def warn_on_notice(process: subprocess.Popen, notice=spot_notice) -> None:
+    """While the job runs, say once that the box is being reclaimed: the job dies with it
+    and nc-remote runs the command again on a new box (its output so far is lost; outputs
+    meant to survive go under remote-out/ and are fetched as they are made)."""
+    while process.poll() is None:
+        if notice():
+            print("[nc-remote] SPOT INTERRUPTION NOTICE: this box ends within about 2 "
+                  "minutes; the command will be run again on a new box", file=sys.stderr,
+                  flush=True)
+            return
+        time.sleep(NOTICE_POLL_SECONDS)
+
+
 def kill_on_hangup(process: subprocess.Popen, abandoned: threading.Event) -> None:
     """Kill the job's process group once our stdin (the SSH channel) closes."""
     sys.stdin.buffer.read()
@@ -257,6 +291,10 @@ def main() -> int:
     if not (src / "target").is_symlink():
         (src / "target").symlink_to(target)
     requested = time.time()
+    if spot_notice():
+        print("[nc-remote] this box has a spot interruption notice: not starting the job",
+              file=sys.stderr, flush=True)
+        return STATUS_SPOT_NOTICE
     slot, slot_name = take_slot(job_dir / "waiting.json", name)
     started = time.time()
     busy = sum(slot_held(path) for path in job_slots(name))  # ours included (another lock)
@@ -271,6 +309,7 @@ def main() -> int:
                                    "started": now()}))
     abandoned = threading.Event()
     threading.Thread(target=kill_on_hangup, args=(process, abandoned), daemon=True).start()
+    threading.Thread(target=warn_on_notice, args=(process,), daemon=True).start()
     status = process.wait()
     running.unlink(missing_ok=True)
     touch_activity()

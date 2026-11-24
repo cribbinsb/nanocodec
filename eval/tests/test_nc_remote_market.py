@@ -186,3 +186,25 @@ def test_a_delisted_box_is_never_replaced_under_running_jobs():
     assert act("c7a.24xlarge is no longer a build box type", True, idle=True) == nc_remote.END
     assert act("on-demand while spot is allowed", False, idle=False) == nc_remote.REPLACE
     assert act("", False, idle=True) == ""
+
+
+def test_a_job_lost_to_a_reclaim_or_refused_on_a_notice_runs_again_on_a_new_box():
+    retry = nc_remote.retry_after
+    assert retry(nc_remote.SSH_FAILED, "shutting-down") and retry(nc_remote.SSH_FAILED, "terminated")
+    assert retry(nc_remote.STATUS_SPOT_NOTICE, "terminated")
+    assert not retry(nc_remote.SSH_FAILED, "running")  # a broken link, the box still up
+    assert not retry(1, "terminated")  # the command failed: no retry
+
+
+def test_the_box_side_names_the_same_notice_status():
+    import nc_remote_job
+    assert nc_remote_job.STATUS_SPOT_NOTICE == nc_remote.STATUS_SPOT_NOTICE
+
+
+def test_a_running_job_is_told_once_when_its_box_gets_a_notice(capsys, monkeypatch):
+    import nc_remote_job
+    monkeypatch.setattr(nc_remote_job.time, "sleep", lambda s: None)
+    polls = iter([None, None, '{"action": "terminate"}'])
+    process = type("P", (), {"poll": lambda self: None})()
+    nc_remote_job.warn_on_notice(process, notice=lambda: next(polls))
+    assert capsys.readouterr().err.count("SPOT INTERRUPTION NOTICE") == 1

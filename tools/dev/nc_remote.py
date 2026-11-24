@@ -1225,11 +1225,33 @@ def cmd_run(args) -> int:
         return subprocess.call([sys.executable, __file__, *sys.argv[1:]],
                                env={**os.environ, POOL_ENV: OVERFLOW})
     status, box = run_once(aws, args, worktree, name, commit, dirty)
-    if status == SSH_FAILED and \
-            aws.regional(box.region).state(box.instance_id) not in ("pending", "running"):
+
+    def state() -> str:
+        return aws.regional(box.region).state(box.instance_id)
+    if status == STATUS_SPOT_NOTICE:
+        say("the box has a spot interruption notice: waiting for it to go, then running the "
+            "command on a new box")
+        deadline = time.monotonic() + NOTICE_WAIT_S
+        while state() in LIVE_STATES and time.monotonic() < deadline:
+            time.sleep(OVERFLOW_POLL_SECONDS)
+    if retry_after(status, state()):
         say("the box went away during the job (spot reclaim or limit): restarting, retrying once")
         status, _ = run_once(aws, args, worktree, name, commit, dirty)
     return status
+
+
+#: The box-side refusal of a job on a box with a spot interruption notice
+#: (nc_remote_job.STATUS_SPOT_NOTICE), and how long `run` waits for that box to go.
+STATUS_SPOT_NOTICE = 254
+NOTICE_WAIT_S = 5 * 60
+LIVE_STATES = ("pending", "running")
+
+
+def retry_after(status: int, state: str) -> bool:
+    """Whether a `run` goes again on a new box: its box went away under the job (SSH broke
+    and the box is no longer live), or refused it on a spot notice and has gone since. The
+    command is the unit: it runs once more, whole."""
+    return status in (SSH_FAILED, STATUS_SPOT_NOTICE) and state not in LIVE_STATES
 
 
 def main_box_full(aws: Aws) -> bool:
