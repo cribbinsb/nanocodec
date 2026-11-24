@@ -557,6 +557,7 @@ class Server:
                     if (self.a.inbox / "END").exists():
                         break
                     self.check_notice()
+                    self.reference()  # idle: bracket the jobs coded so far (they settle)
                     time.sleep(INBOX_POLL_S)
                     continue
                 self.run_unit(*unit)

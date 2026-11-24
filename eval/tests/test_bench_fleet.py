@@ -100,3 +100,22 @@ def test_a_quarter_of_the_slots_carry_the_packing_test_load():
     assert loaded == [0, 4, 8]
     assert not fleet.loaded_slot("box0-1", 0.0)
     assert "--background background.json" in fleet.serve_command("c8i", True, 0, True)
+
+
+def test_coded_jobs_waiting_for_references_do_not_stop_the_feed():
+    """A box whose coded jobs await their next references still gets new units (2026-11-24:
+    counting them as held work starved boxes whose jobs were slow, and they stalled)."""
+    import datetime
+    import types
+    q = fleet.WorkQueue(jobs({"a": 40}), unit_jobs=8)
+    fake = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=60), queue=q)
+    s = types.SimpleNamespace(launched=datetime.datetime.now(datetime.timezone.utc))
+    feed = fleet.BoxFeed(fake, s, "box0-0", "a")
+    sent = []
+    feed.ensure_clip = lambda job: None
+    feed.write = lambda path, text: sent.append(path)
+    feed.send(q.take("box0-0", set()))
+    feed.send(q.take("box0-0", set()))
+    coded = {j["id"] for j in q.held("box0-0")}  # 16 coded, none settled yet
+    feed.top_up(job_s=10.0, recorded=coded)  # want = 16 uncoded jobs
+    assert len([p for p in sent if "unit-" in p]) == 4

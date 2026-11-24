@@ -331,15 +331,21 @@ class BoxFeed:
         subprocess.run([*self.s.ssh_base(), f"cat > {path}.part && mv {path}.part {path}"],
                        input=text.encode(), check=True)
 
-    def top_up(self, job_s: float) -> None:
-        """Keep the box holding INBOX_SECONDS of work (at least two units); END when the
-        queue is empty or the box nears its lifetime."""
+    def top_up(self, job_s: float, recorded: set[str]) -> None:
+        """Keep the box holding INBOX_SECONDS of work not yet coded (at least two units); END
+        when the queue is empty or the box nears its lifetime. Coded jobs still waiting for
+        their next references are not work the box holds (2026-11-24: counting them starved
+        boxes whose units were shorter than a reference interval)."""
         if self.ended:
             return
         want = max(2 * UNIT_JOBS, int(INBOX_SECONDS / max(job_s, 0.1)))
         near_end = utc_minutes_since(self.s.launched) > \
             self.fleet.a.lifetime - LIFETIME_MARGIN_MIN
-        while not near_end and len(self.fleet.queue.held(self.name)) < want:
+
+        def uncoded() -> int:
+            return sum(j["id"] not in recorded for j in self.fleet.queue.held(self.name))
+
+        while not near_end and uncoded() < want:
             unit = self.fleet.queue.take(self.name, set(self.clips))
             if unit is None:
                 break
@@ -352,6 +358,20 @@ class BoxFeed:
 def utc_minutes_since(moment) -> float:
     import datetime
     return (datetime.datetime.now(datetime.timezone.utc) - moment).total_seconds() / 60
+
+
+def recorded_ids(box_dir: Path) -> set[str]:
+    """The jobs a box has coded so far (settled or still waiting for references)."""
+    path = box_dir / "encodes.jsonl"
+    ids = set()
+    for line in (path.read_text().splitlines() if path.exists() else []):
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if "stream_sha256" in r and "canary" not in r and "reference" not in r:
+            ids.add(r["id"])
+    return ids
 
 
 def median_job_s(box_dir: Path) -> float:
@@ -462,7 +482,7 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
             size, last_growth = grown, now
         elif fleet.queue.held(name) and now - last_growth > BOX_STALL_MIN:
             raise BoxLost(f"no new record for {BOX_STALL_MIN} min")
-        feed.top_up(median_job_s(local))
+        feed.top_up(median_job_s(local), recorded_ids(local))
 
 
 def box_outcome(local: Path, status: str, tail: str) -> str:
