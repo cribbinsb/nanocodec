@@ -119,9 +119,11 @@ PREBUILT_KEEP_HOURS = 24
 #: nceval.realuse.Runner. `--score auto` takes it for GPU_DEFAULT_MODULES when the GPU
 #: may be used, else CPU scoring on a box.
 GPU_MODULES = ("nceval.quick", "nceval.screen", "nceval.levels")
-GPU_DEFAULT_MODULES = ("nceval.quick",)
+#: All of them since 2026-11-24 (coordinator), after the final-check equality run
+#: (docs/aws-cost-guide.md "Scoring on the PC's GPU").
+GPU_DEFAULT_MODULES = GPU_MODULES
 #: Whether `--score auto` also takes a --batch (train) to the GPU path.
-GPU_DEFAULT_BATCH = False
+GPU_DEFAULT_BATCH = True
 SCORE_CHOICES = ("auto", "gpu", "cpu")
 #: auto since 2026-11-24 (coordinator: quick first, after its pipe-clean and equality
 #: check against the Graviton CPU path, docs/aws-cost-guide.md "Scoring on the PC's GPU").

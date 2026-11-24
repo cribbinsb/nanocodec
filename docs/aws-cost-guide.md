@@ -313,10 +313,9 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
 ## Scoring on the PC's GPU (2026-11-24)
 
 `aws_measure --score gpu|auto|cpu` (`eval/nceval/gpuscore.py`; docs/PROCEDURES.md "Encode on
-boxes, score on the PC's GPU"). `auto` is the default and takes the GPU for nceval.quick;
-`gpu` also runs nceval.screen and nceval.levels (final-check) this way, and a `--batch`
-(train's screens), whose commands score side by side in one scope; `auto` leaves a batch
-on the CPU path until `GPU_DEFAULT_BATCH`. The command runs here with VMAFx CUDA; each batch's missing points
+boxes, score on the PC's GPU"). `auto` is the default and takes the GPU for nceval.quick,
+nceval.screen, nceval.levels final-check and a `--batch` (train's screens, side by side in
+one scope); `--score cpu` keeps today's Graviton CPU scoring. The command runs here with VMAFx CUDA; each batch's missing points
 are encoded on a warm Graviton box (an encode round: the command run encode-only, replayed
 from the results this run has used); the PC decodes each stream once, checks it against the
 encoder's recon digests and scores it. Results enter the local point cache under today's
@@ -341,11 +340,20 @@ before every batch.
 | quick, first (two rounds at once, fixed in ad955800d) | 164 | 1008 s | 4.30 GB (the cap, page cache included) | 1.98 GB peak; card free ≥ 9.5 GB | 9.0 min (two new warm boxes) | $0.046 |
 | quick, fixed | 164 (116 x 150 f, 24 x 600 f, 24 x 900 f = 356 150-frame equivalents) | 972 s = **2.73 s per 150-frame point**; the round's own CPU 5.5 s | 1.25 GB | as above | 5.6 min | **$0.006**, 1 round |
 | quick, Graviton CPU path (before) | 164 | - | - | - | 7.5 min run on c8g.8xlarge | **$0.035** |
+| final-check, h264 faster d51e02c3 vs 3212a2c47, `--estimator single`, GPU (shared source decode) | 303 (20 x 150 f, 167 x 600 f, 116 x 900 f = 1,384 150-frame equivalents) | 3,148 s = **2.27 s per 150-frame point** | 3.0 GB | - | 16.7 min | **$0.015**, 2 rounds |
+| the same final-check, Graviton CPU path (before) | 303 | - | - | - | 26.0 min run (+ 4.3 min launch) on c8g.12xlarge | **$0.146** |
+| batch of 2 screens (2 clips, 60 frames; one all cached) | 7 + cached | - | - | - | 1.6 min | $0.006, 1 round |
 
 - **PC decode per point** (ffmpeg-decode, H.264, one thread, process start included): 0.06-0.34
   CPU-s at 150 frames (360p-720p), 0.39 at 900 frames (360p), 0.76 at 600 frames (1080p). The
   rest of the 2.73 s is not broken down yet. The scope also holds the reference clip's decode,
   the frames' path through Python and the VMAFx client and server.
+- **Final-check equality (298 points on both paths):** streams, PSNR and every per-clip
+  quality identical; MS-SSIM within 4.6e-7, a frame's VMAF v1 within 4e-6 on 18 points;
+  NEUTRAL on both.
+- **NVDEC for the source decode was tried and not used:** identical frames on 11 pool clips
+  (H.264), but no less CPU (0.5-1.2 against 0.2-1.2 CPU-s a 150-frame window): the cost is
+  moving raw frames, not decoding. A clip window's points in flight share one decode instead.
 - **Equality, the same 164 points on both paths:** streams, VMAF v1 and PSNR identical; MS-SSIM
   within 3.4e-6. Quick L1 J -3.408837 (GPU) against -3.408841 (CPU), 3.8e-6 pp; probe mean
   3.2e-5 pp (the 900-frame share 6.2e-5, one clip 3.1e-4); decision CONTINUE on both. The

@@ -240,7 +240,7 @@ def test_which_commands_take_the_gpu_path():
     screen = ["python3", "-m", "nceval.screen", "--codec", "h264", "--json", "x"]
     fixedqp = ["python3", "-m", "nceval.fixedqp", "ab", "--json", "x"]
     assert aws_measure.gpu_scored([quick], "auto", False)
-    assert not aws_measure.gpu_scored([screen], "auto", False)
+    assert aws_measure.gpu_scored([screen], "auto", False)
     assert aws_measure.gpu_scored([screen], "gpu", False)
     assert not aws_measure.gpu_scored([fixedqp], "gpu", False)
     assert aws_measure.gpu_scored([screen, screen], "auto", True) == aws_measure.GPU_DEFAULT_BATCH
