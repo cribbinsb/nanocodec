@@ -249,3 +249,22 @@ def test_missing_and_status_count_box_records_before_the_merge(tmp_path):
     (box / "encodes.jsonl").write_text("\n".join(map(json.dumps, records)) + "\n")
     assert fleet.valid_ids([run], "c8i") == {"j0"}
     assert [j["id"] for j in fleet.missing([run], "c8i")] == ["j1"]
+
+
+def test_placement_scores_shrink_the_request_to_what_the_account_may_explore():
+    """RCA R7: AWS caps the capacity a placement-score request may explore; preflight halves it."""
+    from botocore.exceptions import ClientError
+
+    class Ec2:
+        def __init__(self):
+            self.asked = []
+
+        def get_spot_placement_scores(self, TargetCapacity, **_):
+            self.asked.append(TargetCapacity)
+            if TargetCapacity > 30:
+                raise ClientError({"Error": {"Code": "TargetCapacityLimitExceeded"}}, "x")
+            return {"SpotPlacementScores": []}
+
+    ec2 = Ec2()
+    assert fleet.placement_scores(ec2, "c8i.2xlarge", 100, "eu-north-1")["boxes"] == 25
+    assert ec2.asked == [100, 50, 25]

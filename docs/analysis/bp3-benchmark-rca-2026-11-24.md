@@ -184,7 +184,7 @@ check in code that refuses or fails; a rule in prose alone is marked as such.
 | R4 | Orphan recovery as a landed tool; fleet drivers re-attach after a PC restart | benchmark agent | ordered |
 | R5 | `status`: rate ignores setup; counts agree with `missing` | benchmark agent | **landed**: each box's rate counts from its first record; `missing` and `status` share one validity count (`fleet.valid_ids`, merged and box records); `status --group` prints the dataset's combined count; tested |
 | R6 | Ledger purpose per box; plan spend from the plan's own rows | benchmark and cost agents | **landed (benchmark side)**: `status --since ISO` and `preflight` report the benchmark's own ledger rows (`fleet.purpose_spend`, purpose `bench`); ledger-minus-start is gone; tested |
-| R7 | Preflight checks zone capacity; fallback to the cheaper zone | benchmark agent | ordered |
+| R7 | Preflight checks zone capacity; fallback to the cheaper zone | benchmark agent | **landed**: preflight prints the AWS spot placement score per zone and the largest fleet that scores 5/10 in an allowed zone (a warning: the score read 1/10 for 50 c8i while 100+ ran); once a timing fleet finds no capacity in the allowed zones, it allows the avoided zone; tested |
 | R8 | Score while encoding (T19) | benchmark agent | queued |
 | R9 | First live rehearsal, then an incremental "ours" run as the proof | benchmark agent | after this run closes |
 

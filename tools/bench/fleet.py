@@ -347,6 +347,10 @@ class Fleet:
         self.failure: str | None = None
         # the rehearsal's forced reclaim: the first box is terminated once it has settled a job
         self.chaos_pending = bool(getattr(a, "chaos", False))
+        # RCA R7: once the allowed zones have no capacity, the avoided zone is used too (a
+        # re-timed reclaim there costs less than waiting; 2026-11-24: two slots spent their
+        # launch attempts on "no zone could launch")
+        self.zone_fallback = False
         ec2 = self.clients("ec2", a.region)
         self.zones = sorted(z["ZoneName"] for z in ec2.describe_availability_zones(
             Filters=[{"Name": "state", "Values": ["available"]}])["AvailabilityZones"]
@@ -499,7 +503,8 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
                        preferred_zone=zone, launch_wait_minutes=10, arch=image_arch(a.type),
-                       purpose_vcpu_cap=a.vcpu_cap, excluded_zones=AVOID_ZONES,
+                       purpose_vcpu_cap=a.vcpu_cap,
+                       excluded_zones=() if fleet.zone_fallback else AVOID_ZONES,
                        tags={"Owner": "bench", "Series": a.series})
     local = fleet.base / name
     keep = not a.discard_streams
@@ -649,6 +654,9 @@ def slot(fleet: Fleet, index: int) -> None:
             raise
         except (BoxLost, BoxRefusedTiming, RemoteFailure, NoCapacity) as why:
             print(f"{name}: {type(why).__name__}: {str(why).splitlines()[0]}; replacing")
+            if isinstance(why, NoCapacity) and not fleet.zone_fallback:
+                fleet.zone_fallback = True
+                print(f"no capacity in the allowed zones: {', '.join(AVOID_ZONES)} allowed too")
     print(f"slot {index}: {MAX_ATTEMPTS} attempts used")
 
 
@@ -1271,6 +1279,9 @@ UNIT_COST = {"encode_720p": 0.03e-3, "encode_1080p": 0.35e-3,
 #: The envelope's margin over the unit-cost estimate: today's run came in 25 % over its plan
 #: after all fixes (reclaims, setup, re-codes).
 ENVELOPE_MARGIN = 0.25
+#: The lowest AWS spot placement score (1-10) preflight accepts for a fleet's size in its
+#: allowed zones.
+MIN_PLACEMENT_SCORE = 5
 HD_PIXELS = 1920 * 1080
 
 
@@ -1290,6 +1301,22 @@ def reclaim_rates(bench: Path) -> dict[tuple[str, str], tuple[int, float]]:
                 rates[key][0] += "SpotInstanceTermination" in session or \
                     re.search(r"box\d+-\d+: interrupted", session) is not None
     return {k: (v[0], v[1]) for k, v in rates.items()}
+
+
+def placement_scores(ec2, instance_type: str, boxes: int, region: str) -> dict:
+    """AWS spot placement scores for `boxes` instances; the account caps the capacity it may
+    explore, so the request halves until AWS accepts it (the reply names the size scored)."""
+    from botocore.exceptions import ClientError
+    while True:
+        try:
+            reply = ec2.get_spot_placement_scores(
+                InstanceTypes=[instance_type], TargetCapacity=boxes,
+                SingleAvailabilityZone=True, RegionNames=[region])
+            return {**reply, "boxes": boxes}
+        except ClientError as error:
+            if error.response["Error"]["Code"] != "TargetCapacityLimitExceeded" or boxes <= 1:
+                raise
+            boxes //= 2
 
 
 def preflight(a) -> None:
@@ -1314,6 +1341,28 @@ def preflight(a) -> None:
         print(f"PC address {public_ip()} (each box's security group admits it)")
     except OSError as error:
         failures.append(f"no public address: {error}")
+    zone_names = {z["ZoneId"]: z["ZoneName"]
+                  for z in ec2.describe_availability_zones()["AvailabilityZones"]}
+    for instance_type, boxes in ((TIMING_TYPE, a.timing_boxes), (ARM_SCORE_TYPES[0], a.score_boxes)):
+        # RCA R7: spot capacity in each allowed zone (AWS placement score, 1-10). Printed as the
+        # largest fleet that scores MIN_PLACEMENT_SCORE somewhere allowed: a warning, not a
+        # refusal (on 2026-11-24 the score was 1/10 for 50 c8i while the fleets held 100+)
+        size, best = boxes, 0
+        while size >= 1:
+            reply = placement_scores(ec2, instance_type, size, a.region)
+            size = reply["boxes"]
+            scores = {zone_names.get(r.get("AvailabilityZoneId"), r.get("AvailabilityZoneId")):
+                      r["Score"] for r in reply["SpotPlacementScores"]}
+            allowed = {z: v for z, v in scores.items()
+                       if instance_type != TIMING_TYPE or z not in AVOID_ZONES}
+            best = max(allowed.values(), default=0)
+            if best >= MIN_PLACEMENT_SCORE:
+                break
+            size //= 2
+        print(f"capacity {instance_type}: {size} boxes score {best}/10 in an allowed zone "
+              f"({', '.join(f'{z} {v}' for z, v in sorted(scores.items()))})"
+              + ("" if size >= boxes else f"; WARNING: below the planned {boxes}, and the zone "
+                 "fallback (RCA R7) will use the avoided zone"))
     for instance_type in (TIMING_TYPE, *ARM_SCORE_TYPES, "c8g.2xlarge"):
         history = ec2.describe_spot_price_history(
             InstanceTypes=[instance_type], ProductDescriptions=["Linux/UNIX"],
@@ -1401,6 +1450,8 @@ def main() -> None:
     pf.add_argument("runs", type=Path, nargs="+")
     pf.add_argument("--region", default=TIMING_REGION)
     pf.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP)
+    pf.add_argument("--timing-boxes", type=int, default=100, help="the timing fleet's size")
+    pf.add_argument("--score-boxes", type=int, default=20, help="the scoring fleet's size")
     pf.add_argument("--approve", type=float,
                     help="record the approved envelope (USD) for this tools commit (RCA R1)")
     pf.add_argument("--approved-by", default="the owner",
