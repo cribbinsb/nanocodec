@@ -251,3 +251,11 @@ decision.subpel_quarter_predict = 2
 # Pinned before the Default's leaf penalty 2 (rate.cadence_leaf_penalty, 2026-11-24):
 # screened on medium only.
 rate.cadence_leaf_penalty = 1
+
+# Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 19 Step 4; docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
+# coarser moving keys (`rate.fixed_qp_moving_key = 6`) and fine-quantizer depth-removal floor
+# (`planner.depth_removal_min_quantizer = 0.8`). nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24):
+# 150 f J -8.9% [-10.4, -6.9], 600 f J -9.7% [-11.2, -7.5]; fixed-QP CPU (aws_cpu_ab, c8i / c8g):
+# +11.74% / +8.68% (mean +10.21%; -0.95% J / 1% CPU vs front slope -0.117). CBR streams are byte-identical.
+fixed_qp.rate.fixed_qp_moving_key = 6
+fixed_qp.planner.depth_removal_min_quantizer = 0.8

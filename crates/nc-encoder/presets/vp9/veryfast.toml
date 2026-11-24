@@ -224,3 +224,15 @@ vp9.residual_bits_per_level = 3.7
 # +4.77 % (1/150 / 1/300), J -0.52 % [-0.81, -0.25] n=64; no guard, first-key pulse at most
 # +0.14 dB. VP9 faster with the same value: final check WORSE (+0.38 %), not taken.
 decision.exact_finalists = 2
+
+# Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 19 Step 4; docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
+# period-8 fixed-QP cadence (base boost 4, no start-up cadence), coarser moving keys
+# (`rate.fixed_qp_moving_key = 6`), and fine-quantizer depth-removal floor (`0.86`).
+# nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24): 150 f J -4.3% [-5.2, -2.8],
+# 600 f J -6.0% [-6.7, -4.0]; fixed-QP CPU (aws_cpu_ab, c8i / c8g): +13.20% / +10.05%
+# (mean +11.63%; -0.52% J / 1% CPU vs front slope -0.464). CBR streams are byte-identical.
+fixed_qp.rate.cadence_period = 8
+fixed_qp.rate.cadence_base_boost = 4
+fixed_qp.rate.cadence_startup_period = 0
+fixed_qp.rate.fixed_qp_moving_key = 6
+fixed_qp.planner.depth_removal_min_quantizer = 0.86

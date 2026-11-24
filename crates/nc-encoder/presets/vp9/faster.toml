@@ -212,3 +212,15 @@ rate.cadence_startup_period = 8
 # 1/300 +0.06 %): L3 J -0.35 % [-0.42, -0.29], final check -0.20 % [-0.31, -0.08], both BETTER.
 adapt.refine = 1
 adapt.refine_target = 0.02
+
+# Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 19 Step 4; docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
+# period-8 fixed-QP cadence (base boost 4, no start-up cadence), coarser moving keys
+# (`rate.fixed_qp_moving_key = 6`), and fine-quantizer depth-removal floor (`0.86`).
+# nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24): 150 f J -3.6% [-4.4, -2.3],
+# 600 f J -5.2% [-5.8, -3.5]; fixed-QP CPU (aws_cpu_ab, c8i / c8g): +7.95% / +6.18%
+# (mean +7.07%; -0.74% J / 1% CPU vs front slope -0.177). CBR streams are byte-identical.
+fixed_qp.rate.cadence_period = 8
+fixed_qp.rate.cadence_base_boost = 4
+fixed_qp.rate.cadence_startup_period = 0
+fixed_qp.rate.fixed_qp_moving_key = 6
+fixed_qp.planner.depth_removal_min_quantizer = 0.86

@@ -30,22 +30,43 @@ Decomposed on the **exact same 80 common clips** (eliminating the 41-vs-97 set-c
 
 ---
 
-## 3. Step 4 Carry-Over Across All Codecs & Rungs
+## 3. Step 4 Carry-Over Results (10 Rungs, `nceval.fixedqp ab`, draw `fixedqp-2026-11-24`, `n=24`) & Fixed-QP CPU A/B
 
-| Codec / Rungs | Carry-over recommendation (`fixed_qp.` only, zero CBR impact) |
-|---|---|
-| **H.264 `faster`, `fast`** | Both pin `rate.fixed_qp_profile=0`, `rate.fixed_qp_moving_key=0`, and `nonbase.h264.inter_zero_luma_scale=3`. High-confidence carry-over of `fixed_qp.rate.fixed_qp_profile=1`, `fixed_qp.rate.fixed_qp_moving_key=6`, and `fixed_qp.nonbase.h264.inter_zero_luma_scale=2` (`~-3%` to `-6%` J). |
-| **HEVC `fast`** | Pins `rate.fixed_qp_profile=0`, `rate.fixed_qp_moving_key=0` (already has `depth_removal_min_quantizer=0.86` on base frames, `0` on `light.`). Carry over `fixed_qp.rate.cadence_static_scaling=0`, `fixed_qp.rate.fixed_qp_moving_key=6` (and test `fixed_qp.light.planner.depth_removal_min_quantizer=0.86`). |
-| **VVC `faster`, `fast`** | Both pin `rate.fixed_qp_profile=0` and `rate.fixed_qp_moving_key=0`. Carry over `fixed_qp.rate.cadence_static_scaling=0` and `fixed_qp.rate.fixed_qp_moving_key=6`. |
-| **VP9 `veryfast`, `faster`, `fast`** | `vp9/fast` already got `fixed_qp.` period-8/boost-4 (`0f2b19047`); add `fixed_qp.rate.fixed_qp_moving_key=6` (and test `fixed_qp.structure.secondary_min_depth=0` on `vp9/fast`, plus period-8/boost-4 on `vp9/veryfast` and `vp9/faster`). |
-| **AV1 `veryfast`, `faster`** | Both use `layers.count=3` and pin `rate.fixed_qp_moving_key=0`; carry over `fixed_qp.rate.fixed_qp_moving_key=6`. Do **not** add `layers.count=3` to `av1/fast` (`+2.0%` worse). |
-| **AV2 `faster`, `fast`** | Already small swing (`+5.5%` vs `x264-medium`, `-3.5..-4.8%` vs `x264-medium~psnr`); check `fixed_qp.rate.fixed_qp_moving_key=6` only if pinned to `0`. |
+Every one of the 10 carry-over rungs passed both 150 f and 600 f screens and beat its BP-3.11 fixed-QP front slope (`%J / 1% CPU`) with **0 CBR stream changes**:
+
+| Rung (BP-3 QP front slope) | Candidate (`fixed_qp.` params) | 150 f J [95% CI] | 600 f J [95% CI] | CPU (`c8i` / `c8g`) | Mean CPU | Slope (`%J / 1% CPU`) | Decision |
+|---|---|---:|---:|---:|---:|---:|---|
+| **H.264 `faster`** (`-0.209`) | `f1_prof_mk`: unpin `fixed_qp_profile`, `moving_key=6` | `-3.8% [-4.5, -2.5]` | `-3.2% [-3.6, -2.2]` | `-0.26% / -0.84%` | `-0.55%` | ∞ (faster) | Superseded by `f2_zero` |
+| | **`f2_zero`**: above + `inter_zero_luma_scale=1`, `nonbase=2` | `-4.3% [-5.0, -3.0]` | **`-3.7% [-4.1, -2.9]`** | `+3.04% / +3.09%` | `+3.07%` | **`-1.21%`** | **Adopted (`fixed_qp.`, 5.8×)** |
+| **H.264 `fast`** (`-0.502`) | `f1_prof_mk`: unpin `fixed_qp_profile`, `moving_key=6` | `-3.2% [-3.9, -2.0]` | `-2.7% [-3.1, -1.8]` | `-0.11% / -0.06%` | `-0.09%` | ∞ (faster) | Superseded by `f2_zero` |
+| | **`f2_zero`**: above + `inter_zero_luma_scale=1`, `nonbase=2` | `-3.7% [-4.4, -2.5]` | **`-3.1% [-3.4, -2.2]`** | `+2.98% / +2.68%` | `+2.83%` | **`-1.10%`** | **Adopted (`fixed_qp.`, 2.2×)** |
+| **HEVC `fast`** (`-0.091`) | `f1_nostatic`: unpin `fixed_qp_profile`, `refs.second_full=0`, `cadence_static_scaling=0`, `moving_key=6` | `-1.9% [-3.1, -0.9]` | `-1.5% [-2.5, -0.8]` | `+1.75% / +2.02%` | `+1.89%` | `-0.79%` | Superseded by `f2_all` |
+| | **`f2_all`**: above + `nonbase.pre_transform_zero_scale=2` | `-2.3% [-3.5, -1.3]` | **`-1.9% [-2.9, -1.3]`** | `+4.91% / +5.17%` | `+5.04%` | **`-0.38%`** | **Adopted (`fixed_qp.`, 4.2×)** |
+| **VVC `faster`** (`-0.033`) | **`f1_nostatic`**: unpin `fixed_qp_profile`, `cadence_static_scaling=0`, `moving_key=6` | `-1.4% [-2.8, -0.2]` | **`-1.6% [-2.6, -0.9]`** | `+1.16% / +0.30%` | `+0.73%` | **`-2.19%`** | **Adopted (`fixed_qp.`, 66×)** |
+| **VVC `fast`** (`-0.290`) | **`f1_nostatic`**: unpin `fixed_qp_profile`, `cadence_static_scaling=0`, `moving_key=6` | `-1.6% [-3.0, -0.3]` | **`-1.7% [-2.7, -1.0]`** | `+1.07% / +0.94%` | `+1.01%` | **`-1.69%`** | **Adopted (`fixed_qp.`, 5.8×)** |
+| **VP9 `veryfast`** (`-0.464`) | `f1_p8_mk`: `cadence_period=8`, `base_boost=4`, `startup=0`, `moving_key=6` | `-1.0% [-1.6, -0.6]` | `-2.1% [-2.3, -1.6]` | `-0.66% / -1.00%` | `-0.83%` | ∞ (faster) | Superseded by `f2_depth` |
+| | **`f2_depth`**: above + `depth_removal_min_quantizer=0.86` | `-4.3% [-5.2, -2.8]` | **`-6.0% [-6.7, -4.0]`** | `+13.20% / +10.05%` | `+11.63%` | **`-0.52%`** | **Adopted (`fixed_qp.`, 1.11×)** |
+| **VP9 `faster`** (`-0.177`) | `f1_p8_mk`: `cadence_period=8`, `base_boost=4`, `startup=0`, `moving_key=6` | `-1.0% [-1.5, -0.5]` | `-2.3% [-2.6, -1.7]` | `-0.83% / -0.24%` | `-0.54%` | ∞ (faster) | Superseded by `f2_depth` |
+| | **`f2_depth`**: above + `depth_removal_min_quantizer=0.86` | `-3.6% [-4.4, -2.3]` | **`-5.2% [-5.8, -3.5]`** | `+7.95% / +6.18%` | `+7.07%` | **`-0.74%`** | **Adopted (`fixed_qp.`, 4.2×)** |
+| **VP9 `fast`** (`-0.160`) | **`f2_light_depth`**: `moving_key=6`, `light.depth_removal_min_quantizer=0.86` | `-1.7% [-2.3, -0.7]` | **`-2.1% [-2.6, -1.2]`** | `+5.61% / +4.77%` | `+5.19%` | **`-0.40%`** | **Adopted (`fixed_qp.`, 2.5×)** |
+| **AV1 `veryfast`** (`-0.117`) | `f1_mk`: `moving_key=6` | `-1.3% [-1.9, -0.8]` | `-1.1% [-1.6, -0.6]` | `+0.04% / -0.13%` | `-0.05%` | ∞ (faster) | Superseded by `f2_depth` |
+| | **`f2_depth`**: above + `depth_removal_min_quantizer=0.8` | `-8.9% [-10.4, -6.9]` | **`-9.7% [-11.2, -7.5]`** | `+11.74% / +8.68%` | `+10.21%` | **`-0.95%`** | **Adopted (`fixed_qp.`, 8.1×)** |
+| **AV1 `faster`** (`-0.074`) | `f1_mk`: `moving_key=6` | `-1.5% [-2.4, -0.8]` | `-1.2% [-1.8, -0.7]` | `+0.21% / +0.26%` | `+0.24%` | `-5.00%` | Superseded by `f2_light_depth` |
+| | **`f2_light_depth`**: above + `light.depth_removal_min_quantizer=0.8` | `-5.0% [-5.7, -3.6]` | **`-3.7% [-4.3, -2.8]`** | `+4.13% / +3.15%` | `+3.64%` | **`-1.02%`** | **Adopted (`fixed_qp.`, 13.8×)** |
 
 ---
 
-## 4. AWS Spend (All `eu-north-1` Spot, Cap `$1.00`)
+## 4. AWS Spend (All `eu-north-1` Spot)
+
+### Step 3 (Cap `$1.00`)
 - **150-frame 3-codec screen (`i-0f3fe2c9f27cd88ed`, `c6i.24xlarge` spot, 11.1 min @ `$0.4368/h`):** **`$0.08`**.
 - **600-frame 3-codec confirmation (same warm box `i-0f3fe2c9f27cd88ed`, 14.1 min @ `$0.4368/h`):** **`$0.10`** (+ idle tail `~$0.07`).
 - **Fixed-QP CPU A/B #1 (`c8i.2xlarge` + `c8g.2xlarge` spot, 0.09 h each):** **`$0.01`**.
 - **Fixed-QP CPU A/B #2 (`c8i.2xlarge` + `c8g.2xlarge` spot, 0.06 h each):** **`$0.01`**.
-- **Total Brief 19 AWS spend:** **`~$0.27`** (cap `$1.00`, 0 on-demand, 0 region spills).
+- **Step 3 total:** **`~$0.27`** (cap `$1.00`).
+
+### Step 4 (Cap `$1.00`)
+- **Warm box `i-092760fbc45400517` (`c7i.24xlarge` spot @ `$0.5621/h`, 48.0 min total incl. idle auto-stop):** **`$0.46`** (Batch A 150 f + Batch B 600 f).
+- **Warm box `i-059a8698480923320` (`c7i.24xlarge` spot @ `$0.5621/h`, 49.8 min total):** **`$0.48`** (Batch B 150 f + Batch A 600 f).
+- **Packed 17-pair Fixed-QP CPU A/B (`c8i.2xlarge` 0.20 h @ `$0.0579/h` `$0.01` + `c8g.2xlarge` 0.22 h @ `$0.0648/h` `$0.015`):** **`$0.03`**.
+- **Step 4 total:** **`$0.97`** (cap `$1.00`, 0 on-demand, 0 region spills, 0 boxes left running).

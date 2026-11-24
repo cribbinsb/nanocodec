@@ -179,3 +179,12 @@ fixed_qp.rate.cadence_startup_period = 0
 # -0.25 % [-0.66, +0.17] BETTER, final check -1.14 % [-1.38, -0.96] BETTER
 # (docs/handoff/rate-control.md "Key distance").
 rate.key_cap_buffer_first = 1.0
+
+# Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 19 Step 4; docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
+# coarser moving keys (`rate.fixed_qp_moving_key = 6`) and fine-quantizer depth-removal floor
+# on light frames (`light.planner.depth_removal_min_quantizer = 0.86`), on top of the period-8
+# fixed-QP cadence above. nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24): 150 f J -1.7%
+# [-2.3, -0.7], 600 f J -2.1% [-2.6, -1.2]; fixed-QP CPU (aws_cpu_ab, c8i / c8g):
+# +5.61% / +4.77% (mean +5.19%; -0.40% J / 1% CPU vs front slope -0.160). CBR streams are byte-identical.
+fixed_qp.rate.fixed_qp_moving_key = 6
+fixed_qp.light.planner.depth_removal_min_quantizer = 0.86
