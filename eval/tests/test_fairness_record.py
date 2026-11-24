@@ -51,10 +51,9 @@ def test_shared_cbr_constraints(family):
     f = pairs(argv)
     drop = family.endswith(fairness.DROP_SUFFIX)
     if tool == "nanocodec":
-        # BP-3.12 (owner): our default bound (1.15 buffers) and key cap, no --strict-buffer
-        assert f["--buffer-ms"] == "1000" and f["--peak-bitrate"] == "600"
-        assert "--strict-buffer" not in argv and not any("key_cap_buffer" in a for a in argv)
-        for p in ("rate.first_key_lookahead_off=1", "hold.enable=0"):
+        assert f["--buffer-ms"] == "1000" and f["--peak-bitrate"] == "600" and "--strict-buffer" in argv
+        for p in (f"rate.key_cap_buffer={PHASE['KEY_CAP']}", "rate.first_key_lookahead_off=1",
+                  "hold.enable=0"):
             assert p in argv
         assert f["--intra-period"] == "300"
     elif tool in ("x264", "x265"):
@@ -107,8 +106,8 @@ def test_phases_hold_one_initial_fullness_for_every_encoder():
     record = fairness.load()
     assert record["phase"]["current"] in ("interim", "final")
     interim, final = record["phase"]["interim"], record["phase"]["final"]
-    assert (interim["INIT_MS"], interim["VBV_INIT"]) == ("1000", "1.0")
-    assert (final["INIT_MS"], final["VBV_INIT"]) == ("600", "0.6")
+    assert (interim["INIT_MS"], interim["VBV_INIT"], interim["KEY_CAP"]) == ("1000", "1.0", "1.0")
+    assert (final["INIT_MS"], final["VBV_INIT"], final["KEY_CAP"]) == ("600", "0.6", "0.6")
 
 
 def test_fixed_qp_is_each_encoders_no_rate_control_mode():

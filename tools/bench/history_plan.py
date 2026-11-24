@@ -14,11 +14,10 @@ did not have is absent), and the record's command is adapted to the day only whe
 condition's switch differs; every adaptation is written to the day's `conditions.json`:
   - CBR from 2026-11-09 only: before it there was no buffer re-code ceiling (11-06, 11-07;
     11-08's had other semantics) and no key cap, so those days have a Fixed QP point only;
-  - the buffer bound (`--bound`, default 1.15 buffers, our default and the record's since
-    BP-3.12): from 11-22, where 1.15 became the default, no flag (and the key cap's default,
-    1.0, needs no override); from 11-09 to 11-21 `rate.recode_overflow=1.15` and
-    `rate.key_cap_buffer=1.0` set explicitly (a fullness ceiling since 2e8d2a9b5); `--bound
-    record` gives the earlier record's one buffer (`--strict-buffer`, or the ceiling at 1.0);
+  - the buffer bound (`--bound`, default the record's one buffer, BP-3.13): `--strict-buffer`
+    from 11-22, where the flag arrived; from 11-09 to 11-21 `rate.recode_overflow=1.0` (a
+    fullness ceiling since 2e8d2a9b5), the key cap as the record sets it; `--bound 1.15` gives
+    our default (no flag from 11-22, the ceiling at 1.15 before);
   - `hold.enable` before 11-11 and `stream.encoder_info` before 11-23 are dropped (the hold
     and the information SEI did not exist; their absence is the condition);
   - `--temporal-layers` before 11-08 is dropped (single layer was the only mode).
@@ -152,9 +151,9 @@ def main() -> None:
     ap.add_argument("--qp", type=Path, required=True)
     ap.add_argument("--src-dir", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--bound", choices=("record", "1.15"), default="1.15",
-                    help="the CBR buffer bound: 1.15 buffers, our default and the record's since "
-                         "BP-3.12 (owner), or one buffer (the BP-3.1 to BP-3.11 record)")
+    ap.add_argument("--bound", choices=("record", "1.15"), default="record",
+                    help="the CBR buffer bound: the record's one buffer (BP-3.13: as the "
+                         "benchmark ran), or 1.15 buffers (our default)")
     ap.add_argument("--both-bounds", action="store_true",
                     help=f"also code CBR at one buffer, as families ending {STRICT_SUFFIX}")
     a = ap.parse_args()

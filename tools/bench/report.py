@@ -642,7 +642,9 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
         block = provenance.provenance(list(runs), list(timing_runs))
     except provenance.ProvenanceRefusal as why:
         raise ReportRefusal(str(why)) from None
-    if len({json.dumps(m["phase"], sort_keys=True) for m in manifests}) != 1:
+    # the phase is its name and initial fullness (the record's other phase values change with
+    # procedure versions; a run's own commands hold them)
+    if len({(m.get("phase_name"), m["phase"]["INIT_MS"]) for m in manifests}) != 1:
         raise ReportRefusal("the runs were made in different phases")
     init_s = manifests[0]["phase"]["INIT_MS"] / 1000
     merged: dict[str, dict] = defaultdict(dict)

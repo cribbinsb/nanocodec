@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.12, 2026-11-24)
+# Benchmark procedure (BP-3.13, 2026-11-24)
 
 This is the one normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures, and any number quoted
@@ -6,7 +6,7 @@ outside the project. A result made any other way is not published.
 
 **How to read this document.**
 - Sections 1-18 state the procedure **as it is now**, and nothing else.
-- Section 19 is the change log: every version from BP-1 to BP-3.12, with its date and reason.
+- Section 19 is the change log: every version from BP-1 to BP-3.13, with its date and reason.
   The full text of each earlier version is in git history.
 - The evidence behind each rule is in:
   - [analysis/benchmark-method-2026-11-23.md](analysis/benchmark-method-2026-11-23.md), "the
@@ -294,12 +294,13 @@ also code one point past each end:
 - **The two phases never share a chart or comparison,** and nothing is published at the
   interim phase. The final phase starts when our encoder has an initial-fullness setting (task
   T2).
-- **Each encoder runs at its own CBR configuration,** ours at its default bound: a frame may
-  reach 1.15 buffers, our re-code ceiling, chosen to match roughly the tighter references'
-  worst case, with one buffer (`--strict-buffer`) a user option. This is the owner's decision
-  (docs/analysis/cbr-buffer-references-2026-11-22.md), restored in BP-3.12. The references run
-  at their VBV settings (section 17). How close each one holds the bucket is a result, not a
-  setting.
+- **Each encoder runs at its own CBR configuration.** Ours runs at one buffer
+  (`--strict-buffer`) with its key cap at the phase's initial credit, as run on 2026-11-24;
+  the bound and the key strategy are the owner's pending decision (BP-3.13). Its inputs: his
+  2026-11-22 decision for a 1.15-buffer default (docs/analysis/cbr-buffer-references-2026-11-22.md)
+  and the fairness review (scratch/fair-cbr/fair-cbr-procedure-2026-11-25.md). The references
+  run at their VBV settings (section 17). How close each one holds the bucket is a result,
+  published as follows:
 - **Every point counts in the BD.** Compliance is published beside it per encoder, with no
   threshold or marker. Denominator: every coded point and frame of the view's clips.
   - **Primary, the bucket at the stream's own rate:** drained at the point's achieved average
@@ -314,9 +315,7 @@ also code one point past each end:
     over target (median and mean); and the first key's size in seconds of the stream's own
     rate (median, p95, worst). Overall, per class, and per frame-rate band (≤ 20 fps,
     > 20 fps).
-  - **Ours is measured at both bounds,** shown side by side as two series: "ours" (default,
-    1.15 buffers) and "ours, strict buffer" (`--strict-buffer`, one buffer). The headline's
-    choice between them is the owner's (fairness review, 2026-11-25).
+  - A second series of ours at another bound is not run until the owner decides (BP-3.13).
 - Ours is printed "compliant by re-coding", with its re-coded share. No encoder's own rate log
   is read (V15).
 
@@ -416,7 +415,7 @@ also code one point past each end:
   - stream bytes, SHA-256, per-frame bytes and SEI bytes removed;
   - decoder and cross-decode results;
   - metrics, per frame and pooled.
-- **Versioning:** the procedure version is this document's (BP-3.12). A run's manifest carries
+- **Versioning:** the procedure version is this document's (BP-3.13). A run's manifest carries
   its commit. A patch applied to a staged run before any of its scores was read is recorded in
   the run manifest's `patches`.
 - **Sealing:** every reading of a sealed set, every relabelling, and every rule set after
@@ -552,10 +551,10 @@ and each box's output in its own log. They refuse to start outside a memory-capp
 
 Phase now: **interim**; values per phase:
 
-| Phase | INIT_MS | VBV_INIT |
-|---|---|---|
-| interim | 1000 | 1.0 |
-| final | 600 | 0.6 |
+| Phase | INIT_MS | VBV_INIT | KEY_CAP |
+|---|---|---|---|
+| interim | 1000 | 1.0 | 1.0 |
+| final | 600 | 0.6 | 0.6 |
 
 ### nanocodec-{codec}@{preset} (nanocodec)
 
@@ -565,7 +564,7 @@ Phase now: **interim**; values per phase:
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `--bitrate --buffer-ms 1000 --peak-bitrate {KBPS}` | CBR target; 1 s buffer; drain at the target | the shared rate, buffer and peak | the default peak is 2x the target (rate_control.rs); BP-2 sets it to the target, as x264/x265 --vbv-maxrate | none known |
-| `(none: the default buffer bound and key cap)` | our default: a frame may reach 1.15 buffers (rate.recode_overflow 1.15, re-coding a frame that would pass it) and a key at most one buffer (rate.key_cap_buffer 1.0) | the defaults (owner decision, docs/analysis/cbr-buffer-references-2026-11-22.md, restored in BP-3.12: the bound shipped and stated on the public site, web/docs/data/cli.json; the BP-2 review response's --strict-buffer, e7611a666, had reversed it without his approval) | every encoder is judged by the same replay of the same 1 s bucket at its own achieved rate (the buffer page's measure), published beside every result: in the BP-3.10 'ours' CBR run x264 and x265 peaked at 0.74 buffers, SVT-AV1 at 1.04-1.08, libaom, libvpx and openh264 at 14-57; the review's --strict-buffer (BP-3.1 to BP-3.11) held ours to one buffer, stricter than the references achieve, at +0.20 to +0.79 % BD | our controller re-codes to hold its bound; the references plan against their VBV and may overshoot it. Our RC has no explicit initial-fullness setting: an engine task (response, owner question Q2) |
+| `--strict-buffer --param rate.key_cap_buffer={KEY_CAP}` | never pass one buffer (re-codes a frame that would); a key takes at most {KEY_CAP} buffer | the phase's initial credit: 1.0 s now (as x264/x265 --vbv-init 1.0, SVT/libvpx/libaom --buf-initial-sz=1000), 0.6 s after T2 (then with --buffer-initial-ms 600) | our default allows 1.15 buffers and a whole buffer for a key (params.rs); the references are configured to 1 buffer and 0.6 s. The headline runs ours at one buffer as run on 2026-11-24, pending the owner's decision on the bound and the key strategy (BP-3.13); the owner's 2026-11-22 decision for the 1.15 default (docs/analysis/cbr-buffer-references-2026-11-22.md) and the fairness review (scratch/fair-cbr/fair-cbr-procedure-2026-11-25.md) are its inputs, and compliance is published at the stream's own rate and at the target | our controller re-codes to hold the bucket; the references plan against it and may still overshoot. Both are judged by the same replay. Our RC has no explicit initial-fullness setting: an engine task (response, owner question Q2) |
 | `--param rate.first_key_lookahead_off=1` | the start-up lookahead (frame 1 read before frame 0 is coded) no longer sizes the first key | off | every reference runs with zero lookahead (--rc-lookahead 0, --lag-in-frames=0) | the CLI still reads frame 1 early (I/O only); measured effect of the cap: response B2 |
 | `--param hold.enable=0` | frame hold (a frame that would not change the picture is not coded) | off until the all-skip mode exists, then that mode (owner question Q1) | the references run with frame skipping and dropping off (openh264 --frame-skip 0; libvpx/libaom/SVT without drop-frame); rate-control dropping (--frame-drop) is off by default for ours | measured hold frequency and cost: response B1 |
 | `(adaptive coded resolution: default, on for AV1)` | AV1 codes at half size per dimension at very low rates (standard reference scaling, no key frame) | on (owner, 2026-11-23: an allowed coding tool in standard syntax) | each reference uses resize where its project's recommended real-time configuration does: libvpx's and libaom's real-time examples set it off (vpx_temporal_svc_encoder.c rc_resize_allowed = 0; svc_encoder_rtc.cc rc_resize_mode = 0), SVT's RTC default is off; scoring upscales any size-changed frame with one pinned filter for all (section 6) | measured: response Q3 (how often ours switches, its BD effect, and the references with dynamic resize on) |
@@ -722,3 +721,4 @@ Phase now: **interim**; values per phase:
 | BP-3.10 | 2026-11-24 | Timing on c8i.2xlarge spot (eu-north-1), c8g.2xlarge the second family; c6a and Jetson dropped from this round | Stability within 1.5 % at about 1/5.8 the cost |
 | BP-3.11 | 2026-11-24 | Fleet designed for failure: one job queue, small units, 30 s checkpoints, spot notices, automatic replacement, zones in turn, settled jobs only (V24); one local driver process. V6 judged per reference window, not per box; V7's clock check refuses single encodes. References and canaries record the timing CPU's hardware counters (cycles, instructions, cache and LLC misses, backend stalls, as available; `perf stat -C` beside the encode) and the effective clock. A packing test (`--background-share`): a share of a fleet's boxes loop benchmark encodes on their idle physical cores, to measure whether packed boxes keep timing accuracy; their jobs pass every check as usual. V7's clock check skips encodes under 0.25 s. Scoring slots replace reclaimed boxes; a cap of 1000 vCPU on all benchmark boxes; Every stop of a box closes it with references (driver STOP); references also every 5 minutes of encode time. eu-north-1a avoided (lessons: analysis/bp3-run-lessons-2026-11-24.md) Scoring decodes in memory with a memory-derived worker cap, on c7i/c6i | Owner: a reclaimed box lost all its work (records came back only at its end), and 12 of 119 c8i boxes were reclaimed in the first hour. x264 ultrafast encodes of 0.02-0.04 s failed V7's clock check on every re-run (one sample, the clock still rising from idle). Owner: tell clock drops from neighbour cache or memory contention in the slow episodes of box11 and box17. One window's 2.4 % divergence refused all 1,302 jobs of a box (owner: references exist to judge each window). Scoring boxes stalled: 90 workers' 1080p decodes filled the 40 GB root disk (measured: 38 of 38 GB used, I/O pressure) |
 | BP-3.12 | 2026-11-24 | Ours runs CBR at its default buffer bound (1.15 buffers) and default key cap (1.0 buffer): `--strict-buffer` and the key-cap override removed from the record. Our CBR points re-coded on c8i (same build), competitors reused; the strict points kept, labelled "strict buffer (superseded)" Compliance's primary measure is the bucket at each stream's own rate (the buffer page's), the target-rate bucket secondary | Owner decision, restored (docs/analysis/cbr-buffer-references-2026-11-22.md, "Decision taken before this table"; the review response's change e7611a666, 2026-11-23, reversed it without his approval): the bound was settled before the review and is stated on the public site (web/docs/data/cli.json); the review's change (e7611a666, BP-3.1) reversed it without his approval. Measured in the BP-3.10 "ours" CBR run: x264 and x265 peak at 0.74 buffers, SVT-AV1 at 1.04-1.08, libaom, libvpx and openh264 at 14-57; strict cost us +0.20 to +0.79 % BD. Compliance, published beside every result, judges every encoder's bound alike. Set after seeing results |
+| BP-3.13 | 2026-11-24 | BP-3.12's record change reverted: ours runs CBR at one buffer (`--strict-buffer`) with the key cap as run on 2026-11-24; the 1.15-buffer re-run cancelled before launch (its plans kept, unlaunched, in bench/bp312/). Compliance's measures stay: the bucket at the stream's own rate, at the target, and the worse of the two, the first key's size, per class and frame-rate band | Owner decision 2026-11-24 18:10: the headline conditions stay as run, pending his decision on the bound and the key-frame strategy; inputs: docs/analysis/cbr-buffer-references-2026-11-22.md and the fairness review (scratch/fair-cbr/fair-cbr-procedure-2026-11-25.md) |

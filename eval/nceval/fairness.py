@@ -84,7 +84,7 @@ def families() -> dict[str, tuple[str, dict]]:
 
 
 def phase_values(record: dict) -> dict[str, str]:
-    """The current phase's shared values (initial fullness): {INIT_MS}, {VBV_INIT}."""
+    """The current phase's shared values (initial fullness): {INIT_MS}, {VBV_INIT}, {KEY_CAP}."""
     return dict(record["phase"][record["phase"]["current"]])
 
 
