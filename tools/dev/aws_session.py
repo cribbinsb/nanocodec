@@ -178,6 +178,10 @@ class SessionSpec:
     #: At most this many vCPU of live instances with this session's purpose, in its region
     #: (None: no cap beyond the quota).
     purpose_vcpu_cap: int | None = None
+    #: The purpose whose instances (it and its `-*` plans) count against that cap; None: this
+    #: session's own. A benchmark plan (bench-history) shares the benchmark's one cap with
+    #: the other plans running beside it (bench-remeasure).
+    cap_purpose: str | None = None
     #: The zone tried first (a fleet spreads its boxes over zones: BP-3.11); the others
     #: follow, cheapest first.
     preferred_zone: str | None = None
@@ -517,9 +521,10 @@ class Session:
             # a purpose's share of the quota (2026-11-24: the benchmark fleets held 1000 of
             # 1200 vCPU and starved the dev screens); checked under the launch lock, so this
             # machine's launches cannot overshoot it together
-            mine = purpose_vcpus(self.ec2, self.spec.purpose)
+            capped = self.spec.cap_purpose or self.spec.purpose
+            mine = purpose_vcpus(self.ec2, capped)
             free = min(free, self.spec.purpose_vcpu_cap - mine)
-            note += f"; {self.spec.purpose} holds {mine} of its {self.spec.purpose_vcpu_cap} cap"
+            note += f"; {capped} holds {mine} of its {self.spec.purpose_vcpu_cap} cap"
         return free, note
 
     def claim_room(self) -> list[Candidate]:

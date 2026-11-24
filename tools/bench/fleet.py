@@ -105,6 +105,23 @@ BENCH_VCPU_CAP = 1000
 #: is still the cheapest (docs/analysis/bp3-run-lessons-2026-11-24.md; `preflight` prints both).
 AVOID_ZONES = ("eu-north-1a",)
 EXCLUDED_FAMILIES = ("c7a",)
+#: The account's stop line (owner, 2026-11-24: the AWS cap is $800, the tools stop at $790):
+#: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
+ACCOUNT_STOP_USD = 790.0
+LEDGER_READ_TRIES = 5
+
+
+def account_spent() -> float:
+    """The ledger's booked total for the whole account (its "Spent so far" line)."""
+    from aws_session import LEDGER
+    for _ in range(LEDGER_READ_TRIES):  # another driver may be rewriting it this moment
+        found = re.search(r"\*\*Spent so far: \$([0-9.]+) of", LEDGER.read_text())
+        if found:
+            return float(found.group(1))
+        time.sleep(1)
+    raise SystemExit(f"refused: {LEDGER} has no 'Spent so far' line")
+
+
 #: The project's disk rule (eval/nceval/diskguard.py): no download below this much free.
 MIN_FREE_BYTES = int(os.environ.get("NC_MIN_FREE_GIB", "200")) << 30
 
@@ -486,9 +503,14 @@ class Fleet:
             if z["ZoneName"] not in AVOID_ZONES)
 
     def may_launch(self) -> bool:
-        """Within the fleet's budget, counting each running box at its own cap."""
+        """Within the fleet's budget and under the account's stop line, counting each running
+        box at its own cap (the ledger books a box when it ends)."""
         with self.lock:
             if self.spent + (self.running + 1) * self.a.budget > self.a.fleet_budget:
+                return False
+            if account_spent() + (self.running + 1) * self.a.budget > ACCOUNT_STOP_USD:
+                print(f"the account's stop line ${ACCOUNT_STOP_USD:.0f} would be passed: no "
+                      "more boxes")
                 return False
             self.running += 1
             return True
@@ -644,7 +666,7 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
                        on_demand=a.on_demand and not a.packed, root_gb=a.root_gb, spill=False,
                        preferred_zone=zone, launch_wait_minutes=10, arch=image_arch(a.types[0]),
-                       purpose_vcpu_cap=a.vcpu_cap,
+                       purpose_vcpu_cap=a.vcpu_cap, cap_purpose=PURPOSE,
                        excluded_zones=() if fleet.zone_fallback else AVOID_ZONES,
                        tags={"Owner": "bench", "Series": a.series})
     local = fleet.base / name
@@ -927,6 +949,7 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
                            purpose=plan_purpose(a), lifetime_minutes=a.lifetime,
                            budget_usd=a.budget,
                            on_demand=False, root_gb=a.root_gb, purpose_vcpu_cap=a.vcpu_cap,
+                           cap_purpose=PURPOSE,
                            launch_wait_minutes=a.lifetime if i else 10,
                            arch=image_arch(types[0]),
                            tags={"Owner": "bench", "Series": series})
@@ -1284,6 +1307,11 @@ def score(a) -> None:
     failed = drive(logs, lambda index, stop: score_slot(a.run, a.series, index, a, stop, clients))
     if not a.no_merge:
         merge_scores(a.run, a.series, a.tag, a.boxes)
+        # BP-3.5: a scored Fixed QP stream is not kept (its hash and size are): pruned as each
+        # pass ends, so a long series of runs stays above the disk floor (2026-11-24: the
+        # AOM-CTC Fixed QP runs held 90 GB of scored streams and took the PC under it)
+        files, size = prune(a.run, a.series)
+        print(f"pruned {files} scored Fixed QP streams, {size / 1e9:.1f} GB (BP-3.5)")
     if failed:
         raise SystemExit(f"refused: {len(failed)} of {a.boxes} scoring boxes failed "
                          "(their unscored streams are picked up by the next `score`)")
@@ -1517,6 +1545,22 @@ def placement_scores(ec2, instance_type: str, boxes: int, region: str) -> dict:
             boxes //= 2
 
 
+#: Fixed QP streams' bytes per coded pixel, for the disk check: the mean over the AOM-CTC
+#: Fixed QP run of 2026-11-24 (0.0156; "ours" Fixed QP 0.0101), the larger of the two.
+QP_BYTES_PER_PIXEL = 0.0156
+#: A CBR stream's bytes over its target's (the strict bound allows a little overshoot).
+CBR_STREAM_MARGIN = 1.1
+
+
+def expected_stream_bytes(job: dict) -> float:
+    """A job's stream size before it is coded, for the preflight's disk check (the PC keeps
+    every stream until it is scored)."""
+    num, den = (int(x) for x in job["fps"].split("/"))
+    if job["mode"] == "cbr":
+        return job["kbps"] * 1000 / 8 * job["frames"] * den / num * CBR_STREAM_MARGIN
+    return job["w"] * job["h"] * job["frames"] * QP_BYTES_PER_PIXEL
+
+
 def preflight(a) -> None:
     """BP-3.11 (owner, 2026-11-24): everything a full run needs, checked once before launch, so
     nothing holds it midway: disk, quota and the benchmark cap, the PC's address, spot prices
@@ -1579,6 +1623,17 @@ def preflight(a) -> None:
     envelope = estimate * (1 + ENVELOPE_MARGIN)
     print(f"cost estimate ${estimate:.2f}; envelope to approve ${envelope:.2f} "
           f"(+{ENVELOPE_MARGIN:.0%})")
+    spent = account_spent()
+    print(f"account: ${spent:.2f} booked; with the envelope ${spent + envelope:.2f} "
+          f"(stop line ${ACCOUNT_STOP_USD:.0f})")
+    if spent + envelope > ACCOUNT_STOP_USD:
+        failures.append("the envelope passes the account's stop line")
+    streams = sum(expected_stream_bytes(job) for run in a.runs
+                  for job in json.loads((run / "jobs.json").read_text()))
+    print(f"streams: about {streams / 2**30:.0f} GiB expected; {(free - streams) >> 30} GiB "
+          f"free after them (floor {MIN_FREE_BYTES >> 30})")
+    if free - streams < MIN_FREE_BYTES:
+        failures.append("the runs' streams would take the disk below the floor")
     if failures:
         raise SystemExit("refused: " + "; ".join(failures))
     if a.approve is not None:

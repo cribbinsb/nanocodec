@@ -27,10 +27,12 @@ speed as the geometric mean over clips of megapixels per CPU-second.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import math
 import sys
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -612,13 +614,16 @@ def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -
                             "`fleet.py missing` lists them")
 
 
-def encoder_failures(runs: list[Path]) -> dict[str, dict]:
+def encoder_failures(runs: list[Path], keep=lambda job_id: True) -> dict[str, dict]:
     """V26: points whose stream fails a standard decoder (a V9 score refusal) and is
     deterministic (coded more than once, every time to the same SHA-256) are failures of that
     encoder: listed at the top of the report and counted against it (the point is absent, so
     its clip loses the family's curve where the 4-point minimum is missed). Never dropped
     silently, and never waived for one encoder without the same record for another (owner,
-    2026-11-24, the first case: ours, av1@slow, ControlledBurn qp160)."""
+    2026-11-24, the first case: ours, av1@slow, ControlledBurn qp160). An encode that fails
+    with the same error on every box it was given (the queue quarantines it after
+    QUARANTINE_AFTER boxes) is the same kind of failure, without a stream (2026-11-24: the
+    builds of 11-06 and 11-07 refuse 960x540 in HEVC and AV1)."""
     refusals: dict[str, str] = {}
     hashes: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for run in runs:
@@ -630,7 +635,17 @@ def encoder_failures(runs: list[Path]) -> dict[str, dict]:
                 if is_job(r) and r["id"] in refusals:
                     hashes[r["id"]].append((r["stream_sha256"], r.get("bytes", 0)))
     out = {}
+    for run in runs:  # an encode that fails the same way on every box (the queue's quarantine)
+        for listing in (run / "series").glob("*/quarantined.json"):
+            for job_id, why in json.loads(listing.read_text()).items():
+                reasons = {r.split(": ", 1)[-1].strip() for r in why.split("; ")}
+                if keep(job_id) and len(reasons) == 1 and why.count("; ") >= 1:
+                    out[job_id] = {"family": job_id.split("|")[0], "refusal": reasons.pop(),
+                                   "stream_sha256": None, "bytes": None,
+                                   "codings": why.count("; ") + 1}
     for job_id, why in refusals.items():
+        if not keep(job_id):
+            continue
         coded = hashes.get(job_id, [])
         if len(coded) >= 2 and len({h for h, _ in coded}) == 1:
             out[job_id] = {"family": job_id.split("|")[0], "refusal": why,
@@ -639,15 +654,106 @@ def encoder_failures(runs: list[Path]) -> dict[str, dict]:
     return out
 
 
+@dataclass(frozen=True)
+class Part:
+    """Runs whose points a report takes, with their re-timing runs. A mixed report (the
+    re-measure of our families on a new build beside reused competitor points) takes our
+    families from one part and every other family from another; each part is checked on its
+    own (V6, V11, V23), then V25 per family over all of them."""
+    runs: tuple[Path, ...]
+    timing_runs: tuple[Path, ...] = ()
+    #: "ours" (nanocodec-* families), "others" (every other family) or None (all)
+    take: str | None = None
+    #: V18 for reused points: the plans, made at the report's tools commit, whose commands the
+    #: part's jobs must equal byte for byte (the record did not change under them)
+    commands: tuple[Path, ...] = ()
+    #: only these clips (empty: all): a view's subset, as the history clips of the "ours" set
+    inputs: tuple[str, ...] = ()
+    #: only the families matching these patterns (empty: all), as ours and the zero line for
+    #: a history point, whose common clip set must be the history days' own
+    families: tuple[str, ...] = ()
+
+    def keeps(self, family: str) -> bool:
+        if self.families and not any(fnmatch.fnmatchcase(family, f) for f in self.families):
+            return False
+        if self.take is None:
+            return True
+        return family.startswith(OURS_PREFIX) == (self.take == "ours")
+
+    def keeps_id(self, job_id: str) -> bool:
+        """Whether the part takes this point (an id is family|clip|point)."""
+        family, clip = job_id.split("|")[:2]
+        return self.keeps(family) and (not self.inputs or clip in self.inputs)
+
+
+def check_commands(part: Part, jobs: dict[str, dict]) -> None:
+    """V18 on reused points: each job's argv is the current plan's for the same id."""
+    if not part.commands:
+        return
+    current = {j["id"]: j["argv"] for path in part.commands
+               for j in json.loads(path.read_text())}
+    changed = [i for i, j in jobs.items() if current.get(i) != j["argv"]]
+    if changed:
+        raise ReportRefusal(f"V18: {len(changed)} reused points' commands are not the current "
+                            f"plan's, e.g. {changed[0]}")
+
+
+def part_jobs(part: Part, run: Path, mode: str | None) -> dict[str, dict]:
+    """The jobs of one of the part's runs that the part takes."""
+    return {j["id"]: j for j in json.loads((run / "jobs.json").read_text())
+            if (mode is None or j.get("mode") == mode)  # a run of both modes (history)
+            and part.keeps_id(j["id"])}
+
+
+def part_points(part: Part, timing_series: str | None, mode: str | None,
+                replaced: frozenset[str] = frozenset()
+                ) -> tuple[dict[str, dict], set[str], str | None]:
+    """({series: {id: point}}, the planned ids, the quality series) of one part, without the
+    points a later part codes again (`replaced`)."""
+    merged: dict[str, dict] = defaultdict(dict)
+    planned: set[str] = set()
+    for run in part.runs:
+        jobs = {i: j for i, j in part_jobs(part, run, mode).items() if i not in replaced}
+        check_commands(part, jobs)
+        planned |= set(jobs)
+        for series, points in load_series(run, jobs, not part.timing_runs).items():
+            merged[series].update(points)
+    if not part.timing_runs:
+        return merged, planned, None
+    timed = timing(list(part.timing_runs))
+    # BP-3.10: the scored streams may come from one other machine series (c8a), timed on
+    # the timing series only because V11 proves the re-timing reproduced every one of them
+    # byte for byte. A series never takes another series' times: the timing runs must hold
+    # exactly the named timing series, and the quality runs exactly one series.
+    if set(timed) != {timing_series}:
+        raise ReportRefusal(f"the timing runs hold series {sorted(timed)}, not "
+                            f"{timing_series!r}")
+    if len(merged) != 1:
+        raise ReportRefusal(f"a re-timing applies to one quality series, not {sorted(merged)}")
+    (quality_series, points), = merged.items()
+    apply_timing(points, timed[timing_series], timing_series)
+    return {timing_series: points}, planned, quality_series
+
+
 def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str | None = None,
-           mode: str | None = None, checks_only: bool = False) -> dict:
+           mode: str | None = None, checks_only: bool = False,
+           parts: tuple[Part, ...] = ()) -> dict:
     """The report over one or more runs of the same dataset and mode (a later run may add
-    points, such as the anchor's extra points, BP-3.4); each run is checked on its own."""
-    manifests = [json.loads((run / "manifest.json").read_text()) for run in runs]
+    points, such as the anchor's extra points, BP-3.4); each run is checked on its own. `parts`
+    instead of `runs`: a mixed report, each family taken from the part that holds it."""
+    parts = parts or (Part(tuple(runs), tuple(timing_runs)),)
+    every_run = list(dict.fromkeys(r for p in parts for r in p.runs))
+    manifests = [json.loads((run / "manifest.json").read_text()) for run in every_run]
     try:  # V25: one recorded build identity for every binary, quality and timing runs alike
-        block = provenance.provenance(list(runs), list(timing_runs))
+        if len(parts) == 1 and parts[0].take is None and not parts[0].families:
+            block = provenance.provenance(list(parts[0].runs), list(parts[0].timing_runs))
+        else:
+            block = provenance.merged([
+                (*provenance.identity(list(p.runs), list(p.timing_runs), keep=p.keeps),
+                 p.take != "others") for p in parts])
     except provenance.ProvenanceRefusal as why:
         raise ReportRefusal(str(why)) from None
+    block["procedure"] = provenance.procedure(block)
     # the phase is its name and initial fullness (the record's other phase values change with
     # procedure versions; a run's own commands hold them)
     if len({(m.get("phase_name"), m["phase"]["INIT_MS"]) for m in manifests}) != 1:
@@ -655,29 +761,27 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
     init_s = manifests[0]["phase"]["INIT_MS"] / 1000
     merged: dict[str, dict] = defaultdict(dict)
     planned: set[str] = set()
-    for run in runs:
-        jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())
-                if mode is None or j.get("mode") == mode}  # a run of both modes (history)
-        planned |= set(jobs)
-        for series, points in load_series(run, jobs, not timing_runs).items():
+    quality = set()
+    # a later part's point replaces an earlier part's with the same id (a reused point coded
+    # again, as the "ours" Fixed QP VVenC points whose command the record changed on 11-23)
+    later: list[frozenset[str]] = []
+    for part in reversed(parts):
+        mine = frozenset(i for run in part.runs for i in part_jobs(part, run, mode))
+        later.insert(0, (later[0] | mine) if later else mine)
+    later = later[1:] + [frozenset()]
+    for part, replaced in zip(parts, later):
+        points_of, planned_of, quality_series = part_points(part, timing_series, mode, replaced)
+        planned |= planned_of
+        quality.add(quality_series)
+        for series, points in points_of.items():
             merged[series].update(points)
-    timed = timing(list(timing_runs)) if timing_runs else {}
-    if timing_runs:
-        # BP-3.10: the scored streams may come from one other machine series (c8a), timed on
-        # the timing series only because V11 proves the re-timing reproduced every one of them
-        # byte for byte. A series never takes another series' times: the timing runs must hold
-        # exactly the named timing series, and the quality runs exactly one series.
-        if set(timed) != {timing_series}:
-            raise ReportRefusal(f"the timing runs hold series {sorted(timed)}, not "
-                                f"{timing_series!r}")
-        if len(merged) != 1:
-            raise ReportRefusal(f"a re-timing applies to one quality series, not {sorted(merged)}")
-        (quality_series, points), = merged.items()
-        apply_timing(points, timed[timing_series], timing_series)
-        merged = {timing_series: points}
-    else:
-        quality_series = None
-    failures = encoder_failures(list(runs))
+    quality_series = quality.pop() if len(quality) == 1 else sorted(map(str, quality))
+    # a failure is the result only where no run coded the point (a later fill may have, as the
+    # quarantined jobs of a lost box can be coded on a later run)
+    coded = {i for points in merged.values() for i in points}
+    failures = {i: f for p, replaced in zip(parts, later)
+                for i, f in encoder_failures(list(p.runs), p.keeps_id).items()
+                if i not in replaced and i not in coded}
     for series, points in merged.items():
         missing = sorted(planned - set(points) - set(failures))
         if missing:
@@ -738,7 +842,10 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("runs", type=Path, nargs="+")
+    ap.add_argument("runs", type=Path, nargs="*")
+    ap.add_argument("--parts", type=Path,
+                    help="a mixed report: a JSON list of {runs, timing, take: ours|others, "
+                         "commands, inputs, families}, each family taken from its part (Part)")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--timing", type=Path, nargs="*", default=[],
                     help="re-timing runs whose times replace the runs' own (V11 identity)")
@@ -756,17 +863,27 @@ def main() -> int:
     try:
         if a.timing and not a.timing_series:
             raise ReportRefusal("--timing needs --timing-series (the timing machine)")
+        if bool(a.runs) == bool(a.parts):
+            raise ReportRefusal("give either runs or --parts")
+        if a.parts and not a.out:
+            raise ReportRefusal("--parts needs --out")
+        parts = tuple(Part(tuple(map(Path, p["runs"])), tuple(map(Path, p.get("timing", []))),
+                           p.get("take"), tuple(map(Path, p.get("commands", []))),
+                           tuple(p.get("inputs", [])), tuple(p.get("families", [])))
+                      for p in json.loads(a.parts.read_text())) if a.parts else ()
         result = report(*a.runs, timing_runs=tuple(a.timing), timing_series=a.timing_series,
-                        mode=a.mode)
+                        mode=a.mode, parts=parts)
     except ReportRefusal as why:
         print(f"refused: {why}", file=sys.stderr)
         return 1
     (a.out or a.runs[0] / "report.json").write_text(json.dumps(result, indent=1) + "\n")
     print("\n".join(provenance.text(result["provenance"])))
     for job_id, f in result["encoder_failures"].items():
+        how = (f"the same stream every time ({f['codings']} codings, sha256 "
+               f"{f['stream_sha256'][:16]}, {f['bytes']} bytes)" if f["stream_sha256"] else
+               f"the same encode error on each of {f['codings']} boxes")
         print(f"ENCODER FAILURE (V26, counted against {f['family']}): {job_id}: {f['refusal']}; "
-              f"the same stream every time ({f['codings']} codings, sha256 "
-              f"{f['stream_sha256'][:16]}, {f['bytes']} bytes)")
+              f"{how}")
     if result["speed_provisional"]:
         print(f"SPEED PROVISIONAL: V6 failed ({len(result['v6_failures'])} canary checks); "
               "BD is unaffected")

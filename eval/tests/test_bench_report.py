@@ -265,3 +265,106 @@ def test_a_deterministic_decoder_failure_is_counted_against_its_encoder(tmp_path
     (series / "encodes.jsonl").write_text("\n".join(encs + [json.dumps({**first, "stream_sha256": "x"})]))
     with pytest.raises(report.ReportRefusal, match="V13"):
         report.report(run)
+
+
+OURS_OLD, OURS_NEW = "d" * 64, "e" * 64
+
+
+def ours_run(tmp_path, saving, digest, competitors=X264):
+    """A run of the zero line and one of our families, ours built as `digest`."""
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "nanocodec-av1@fast": saving})
+    jobs = json.loads((run / "jobs.json").read_text())
+    for j in jobs:
+        if j["family"].startswith("nanocodec-"):
+            j["argv"] = ["{BIN}/nanocodec"]
+    (run / "jobs.json").write_text(json.dumps(jobs))
+    manifest = json.loads((run / "manifest.json").read_text())
+    manifest["binaries"] = {"x264": competitors, "nanocodec": digest}
+    (run / "manifest.json").write_text(json.dumps(manifest))
+    return run
+
+
+@pytest.fixture
+def two_builds(anchor_store):
+    """Both of our builds recorded, each in its own store (V25 needs a record for each)."""
+    import provenance
+    for digest, commit in ((OURS_OLD, "1" * 40), (OURS_NEW, "2" * 40)):
+        store = provenance.ANCHORS / f"ours-{commit[:4]}"
+        store.mkdir()
+        (store / "SHA256SUMS").write_text(f"{digest}  bin/nanocodec\n")
+        (store / "BUILD.json").write_text(json.dumps(
+            {"nanocodec": {"commit": commit, "version": "0.6", "build": "pgo"}}))
+
+
+def test_a_mixed_report_takes_our_families_from_the_new_runs(tmp_path, two_builds):
+    """The re-measure: our families from the new build's run, every other family reused from
+    today's run; V25 names one build per family, the reused competitors' binaries must equal
+    the new run's, and V18 refuses a reused point whose command the record has since changed."""
+    old = ours_run(tmp_path / "old", 0.1, OURS_OLD)
+    new = ours_run(tmp_path / "new", 0.3, OURS_NEW)
+    parts = (report.Part((old,), take="others"), report.Part((new,), take="ours"))
+    result = report.report(parts=parts)
+    assert result["provenance"]["encoders"]["nanocodec"]["commit"] == "2" * 40
+    row = result["series"]["c8a"]["families"]["nanocodec-av1@fast"]
+    assert row["bd"]["j"]["mean"] < -20  # the new run's 30 % saving, not the old run's 10 %
+    alone = report.report(new)
+    assert alone["series"] == result["series"]
+    other_x264 = ours_run(tmp_path / "x", 0.3, OURS_NEW, competitors="c" * 64)
+    with pytest.raises(report.ReportRefusal, match="V25: x264 differs"):
+        report.report(parts=(parts[0], report.Part((other_x264,), take="ours")))
+    plan = tmp_path / "plan.json"
+    jobs = json.loads((old / "jobs.json").read_text())
+    plan.write_text(json.dumps([{**j, "argv": ["{BIN}/x264", "--new"]} if j["family"] == ZEROS[0]
+                                else j for j in jobs]))
+    with pytest.raises(report.ReportRefusal, match="V18"):
+        report.report(parts=(report.Part((old,), take="others", commands=(plan,)), parts[1]))
+
+
+def test_an_encode_failing_alike_on_every_box_is_its_encoders_failure(tmp_path):
+    """V26 for encodes: a job the queue quarantined after the same error on each box is listed
+    as its encoder's failure (an old build refusing an input size), not a V13 hole; a job
+    that failed differently on its boxes stays a V13 refusal."""
+    run = make_run(tmp_path / "a", {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
+    series = run / "series" / "c8a"
+    scores = [json.loads(l) for l in (series / "scores.jsonl").read_text().splitlines()]
+    bad_id = next(s["id"] for s in scores if s["family"] == "ours")
+    (series / "scores.jsonl").write_text("\n".join(json.dumps(s) for s in scores if s["id"] != bad_id))
+    error = "V9: x exit 256: nanocodec: 960x540: dimensions must be non-zero multiples of 8"
+    (series / "quarantined.json").write_text(json.dumps({bad_id: f"box0: {error}; box1: {error}"}))
+    assert report.report(run)["encoder_failures"][bad_id]["codings"] == 2
+    (series / "quarantined.json").write_text(json.dumps({bad_id: f"box0: {error}; box1: timeout"}))
+    with pytest.raises(report.ReportRefusal, match="V13"):
+        report.report(run)
+
+
+def test_a_later_part_codes_a_reused_point_again(tmp_path, two_builds):
+    """A reused point whose command the record has since changed is coded again in the new run:
+    the later part's point replaces it, and V18 checks only the reused points that stay."""
+    old = ours_run(tmp_path / "old", 0.1, OURS_OLD)
+    new = ours_run(tmp_path / "new", 0.3, OURS_NEW)
+    plan = tmp_path / "plan.json"
+    jobs = json.loads((old / "jobs.json").read_text())
+    plan.write_text(json.dumps([{**j, "argv": ["{BIN}/x264", "--new"]} if j["family"] == ZEROS[0]
+                                else j for j in jobs]))
+    recoded = report.Part((new,), take=None)
+    result = report.report(parts=(report.Part((old,), take="others", commands=(plan,)), recoded))
+    assert result["provenance"]["encoders"]["nanocodec"]["sha256"] == OURS_NEW
+
+
+def test_the_provenance_states_the_procedure_versions(tmp_path):
+    """Owner, 2026-11-24: each report states the procedure version its runs were made under
+    (from each run's tools commit) and the report code's own, read from the procedure's title."""
+    import provenance
+    result = report.report(make_run(tmp_path / "a", {z: 0.0 for z in ZEROS}))
+    stated = result["provenance"]["procedure"]
+    title = (REPO / "docs" / "benchmark-procedure.md").read_text().splitlines()[0]
+    assert stated["report"] in title and stated["report"].startswith("BP-")
+    assert stated["runs"] == ["unknown"]  # the synthetic run's commit is not in the repository
+    assert provenance.procedure_version("HEAD").startswith("BP-")
+
+
+def test_a_part_can_take_a_subset_of_the_clips(tmp_path):
+    """A view's subset (the history clips of the "ours" set): only those clips' points."""
+    run = make_run(tmp_path / "a", {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
+    result = report.report(parts=(report.Part((run,), inputs=("a", "b")),))
+    assert result["series"]["c8a"]["view_clips"] == 2

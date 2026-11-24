@@ -8,6 +8,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 sys.path.insert(0, str(REPO / "eval"))
@@ -493,3 +495,23 @@ def test_a_history_run_times_its_references_on_the_benchmark_build(tmp_path):
     fixed = fleet.references(shard, tmp_path)
     assert all(j["argv"][0] != "{BIN}/nanocodec" for j in fixed)
     assert any(j["argv"][0] == "{BIN}/nanocodec-ref" for j in fixed)
+
+
+def test_no_box_launches_past_the_accounts_stop_line(monkeypatch):
+    """Owner, 2026-11-24 ($800 cap, stop at $790): a box whose worst case would take the
+    account past the line is not launched, whatever the fleet's own budget allows."""
+    import types
+    fake = types.SimpleNamespace(lock=threading.Lock(), spent=0.0, running=0,
+                                 a=types.SimpleNamespace(budget=1.0, fleet_budget=100.0))
+    monkeypatch.setattr(fleet, "account_spent", lambda: fleet.ACCOUNT_STOP_USD - 1.5)
+    assert fleet.Fleet.may_launch(fake) and fake.running == 1
+    assert not fleet.Fleet.may_launch(fake) and fake.running == 1
+
+
+def test_the_preflight_counts_each_streams_bytes():
+    """The disk check counts what the PC will hold: a CBR stream at its target (with the
+    margin), a Fixed QP stream at the measured bytes per pixel."""
+    cbr = {"mode": "cbr", "kbps": 800, "frames": 150, "fps": "30/1"}
+    qp = {"mode": "qp", "w": 1920, "h": 1080, "frames": 130, "fps": "30/1"}
+    assert fleet.expected_stream_bytes(cbr) == pytest.approx(800e3 / 8 * 5 * fleet.CBR_STREAM_MARGIN)
+    assert fleet.expected_stream_bytes(qp) == pytest.approx(1920 * 1080 * 130 * fleet.QP_BYTES_PER_PIXEL)
