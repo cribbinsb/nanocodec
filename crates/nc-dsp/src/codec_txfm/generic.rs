@@ -1252,7 +1252,11 @@ pub(crate) struct H264Fdct8;
 impl<V: I32Lanes> Line<V> for H264Fdct8 {
     #[inline(always)]
     fn apply(x: &[V], y: &mut [V]) {
-        h264_fdct8(x, y, |d| H264_FDCT8_ODD.map(|w| dot4(d, w)));
+        let d = h264_fdct8_even(x, y);
+        y[1] = dot4(&d, H264_FDCT8_ODD[0]);
+        y[3] = dot4(&d, H264_FDCT8_ODD[1]);
+        y[5] = dot4(&d, H264_FDCT8_ODD[2]);
+        y[7] = dot4(&d, H264_FDCT8_ODD[3]);
     }
 }
 
@@ -1273,20 +1277,36 @@ pub(crate) struct H264Fdct8Paired;
 impl<V: crate::simd::WordPairLanes> Line<V> for H264Fdct8Paired {
     #[inline(always)]
     fn apply(x: &[V], y: &mut [V]) {
-        use crate::simd::packed_pair;
-        h264_fdct8(x, y, |d| {
-            let a = V::word_pairs(d[0], d[1]);
-            let b = V::word_pairs(d[2], d[3]);
-            H264_FDCT8_ODD.map(|[w0, w1, w2, w3]| {
-                V::pair_dot(a, packed_pair(w0 as i16, w1 as i16))
-                    .add(V::pair_dot(b, packed_pair(w2 as i16, w3 as i16)))
-            })
-        });
+        // Written out, not a closure or `array::map`: those are outlined from the
+        // caller's `#[target_feature]` context (the verifier's outlined-SIMD check).
+        let d = h264_fdct8_even(x, y);
+        let low = V::word_pairs(d[0], d[1]);
+        let high = V::word_pairs(d[2], d[3]);
+        y[1] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[0]);
+        y[3] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[1]);
+        y[5] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[2]);
+        y[7] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[3]);
     }
 }
 
+/// `Σ w[i] · d[i]` as two signed-word pair dot products: `low` holds the word pairs
+/// (d0, d1), `high` (d2, d3).
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
-fn h264_fdct8<V: I32Lanes>(x: &[V], y: &mut [V], odd: impl FnOnce(&[V; 4]) -> [V; 4]) {
+fn paired_dot4<V: crate::simd::WordPairLanes>(
+    low: V::Pairs,
+    high: V::Pairs,
+    [w0, w1, w2, w3]: [i32; 4],
+) -> V {
+    use crate::simd::packed_pair;
+    V::pair_dot(low, packed_pair(w0 as i16, w1 as i16))
+        .add(V::pair_dot(high, packed_pair(w2 as i16, w3 as i16)))
+}
+
+/// The 8-point forward transform's even outputs (`y[0, 2, 4, 6]`), returning the odd
+/// half's inputs `d[i] = x[i] - x[7 - i]` for the caller's odd outputs.
+#[inline(always)]
+fn h264_fdct8_even<V: I32Lanes>(x: &[V], y: &mut [V]) -> [V; 4] {
     let s = [
         x[0].add(x[7]),
         x[1].add(x[6]),
@@ -1305,7 +1325,7 @@ fn h264_fdct8<V: I32Lanes>(x: &[V], y: &mut [V], odd: impl FnOnce(&[V; 4]) -> [V
     y[4] = e0.sub(e1).shl(3);
     y[2] = e2.shl(3).add(e3.shl(2));
     y[6] = e2.shl(2).sub(e3.shl(3));
-    [y[1], y[3], y[5], y[7]] = odd(&d);
+    d
 }
 
 /// `Σ w[i] · d[i]`.
