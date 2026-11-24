@@ -597,11 +597,22 @@ def loaded_slot(name: str, share: float) -> bool:
 CANARY_TARGET_S = 3.0
 
 
-def canary_jobs(planned: list[dict], clip: str, count: int) -> list[dict]:
-    """`count` short jobs of the box's first clip (on its tmpfs already) for V6's canaries."""
+#: A canary is coded 9 times per box; a planned job longer than this is never one (2026-11-24:
+#: a 6-job fill-in had only 1080p x265 jobs of ~8 min, and its boxes spent their lifetime on
+#: canaries). With none short enough, the box's timing references serve as its canaries.
+CANARY_MAX_S = 20.0
+
+
+def canary_jobs(planned: list[dict], clip: str, count: int,
+                fallback: list[dict] = ()) -> list[dict]:
+    """`count` short jobs of the box's first clip (on its tmpfs already) for V6's canaries, or
+    `fallback` (the box's references) when no planned job is short enough."""
     pool = [j for j in planned if j["input"] == clip] or planned
-    return sorted(pool, key=lambda j: abs(j.get("expected_s", CANARY_TARGET_S)
-                                          - CANARY_TARGET_S))[:count]
+    short = [j for j in pool if j.get("expected_s", CANARY_TARGET_S) <= CANARY_MAX_S]
+    if not short:
+        return list(fallback)[:count]
+    return sorted(short, key=lambda j: abs(j.get("expected_s", CANARY_TARGET_S)
+                                           - CANARY_TARGET_S))[:count]
 
 
 def image_arch(instance_type: str) -> str:
@@ -638,8 +649,8 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
             s.upload(box_stage(a.run, "queue"), "bench")
             s.run_detached(prepare_command(), "bench/prepare.log", 15, max_errors=0)
             feed = BoxFeed(fleet, s, name, first[0]["input"])
-            feed.write("bench/canaries.json",
-                       json.dumps(canary_jobs(fleet.planned, first[0]["input"], a.canaries)))
+            feed.write("bench/canaries.json", json.dumps(canary_jobs(
+                fleet.planned, first[0]["input"], a.canaries, references(first))))
             feed.write("bench/references.json", json.dumps(references(first)))
             background = loaded_slot(name, a.background_share)
             row["background"] = background

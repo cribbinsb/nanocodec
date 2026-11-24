@@ -461,3 +461,11 @@ def test_a_failed_job_is_recorded_and_the_box_goes_on(tmp_path, monkeypatch):
     lines = [json.loads(x) for x in (tmp_path / "out" / "encodes.jsonl").read_text().splitlines()]
     assert any(r.get("failed", "").startswith("V9") for r in lines)
     assert any(r.get("id") == "j|1" and "stream_sha256" in r for r in lines)
+
+
+def test_a_run_of_only_long_jobs_uses_its_references_as_canaries():
+    """2026-11-24: a fill-in of six 1080p x265 jobs (~8 min each) spent its boxes' lifetime on
+    9 canary encodes; canaries are never longer than CANARY_MAX_S."""
+    planned = [{"id": f"x265|{i}", "input": "a", "expected_s": 480.0} for i in range(6)]
+    refs = [{"id": "ref-x264"}, {"id": "ref-av1"}]
+    assert fleet.canary_jobs(planned, "a", 3, refs) == refs
