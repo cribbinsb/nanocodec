@@ -191,3 +191,11 @@ analysis.zero_gate_cell = 64
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
+
+# The first-key size model's overflow guard (rate.first_key_model 2, trigger 1.10, room aim
+# 0.92; fa8f526d8 / 4b1da4f5e): a first key predicted past 1.10 of its strict room is
+# clamped before coding, sparing most whole-frame first-key re-codes. nceval.train vs the
+# 2026-11-24 head, c8i front k 0.152, CPU on its own encodes: L3 dCPU -1.41 %, J -0.33 %
+# [-0.44, -0.20] n=98; final check dCPU -0.08 / -0.56 % (1/150 / 1/300), J -0.04 %
+# [-0.17, +0.03] n=55; no guard (worst clip pool_otw_lots_064 +2.2 %, periodic pulse +0.28 dB).
+rate.first_key_model = 2
