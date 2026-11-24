@@ -355,7 +355,7 @@ before every batch.
 | final-check, h264 faster d51e02c3 vs 3212a2c47, `--estimator single`, GPU (shared source decode) | 303 (20 x 150 f, 167 x 600 f, 116 x 900 f = 1,384 150-frame equivalents) | 3,148 s = **2.27 s per 150-frame point** | 3.0 GB | - | 16.7 min | **$0.015**, 2 rounds |
 | the same final-check, Graviton CPU path (before) | 303 | - | - | - | 26.0 min run (+ 4.3 min launch) on c8g.12xlarge | **$0.146** |
 | fixedqp ab, h264 faster + trellis, 3 clips, 60 frames, GPU | 24 (+ 24 rate probes from the box, none coded here) | 38.6 s in its own scope (the VMAFx server ran in another) | 0.5 GB | - | 9.0 min, of which 4.8 a new warm box | **$0.024**, 1 round |
-| the same fixedqp ab, CPU path (before: x86, `fixedqp` is not in ARM_MODULES) | 24 | - | - | - | 6.8 min, of which 4.9 a new c6i.24xlarge | **$0.052** |
+| the same fixedqp ab, CPU path on x86 (since d6ce3ca0f its CPU path is Graviton: parity run, same streams, J within 1.0e-5 pp, $0.009 against $0.026) | 24 | - | - | - | 6.8 min, of which 4.9 a new c6i.24xlarge | **$0.052** |
 | batch of 2 screens (2 clips, 60 frames; one all cached) | 7 + cached | - | - | - | 1.6 min | $0.006, 1 round |
 
 - **PC decode per point** (ffmpeg-decode, H.264, one thread, process start included): 0.06-0.34
