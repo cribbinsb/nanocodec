@@ -120,6 +120,8 @@ PREBUILT_KEEP_HOURS = 24
 #: may be used, else CPU scoring on a box.
 GPU_MODULES = ("nceval.quick", "nceval.screen", "nceval.levels")
 GPU_DEFAULT_MODULES = ("nceval.quick",)
+#: Whether `--score auto` also takes a --batch (train) to the GPU path.
+GPU_DEFAULT_BATCH = False
 SCORE_CHOICES = ("auto", "gpu", "cpu")
 #: auto since 2026-11-24 (coordinator: quick first, after its pipe-clean and equality
 #: check against the Graviton CPU path, docs/aws-cost-guide.md "Scoring on the PC's GPU").
@@ -1157,14 +1159,20 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     batch = getattr(args, "batch", None)
     if getattr(args, "encode_round", None):
         return encode_round(args, session_factory)
-    score = getattr(args, "score", DEFAULT_SCORE)
-    if score != "cpu" and not batch and not args.dry_run and session_factory is None:
-        module = Command.parse(list(args.command)).module
-        if module in (GPU_MODULES if score == "gpu" else GPU_DEFAULT_MODULES):
-            result = gpu_score(args)
-            if result is not None:
-                return result
     commands = json.loads(Path(batch).read_text()) if batch else [args.command]
+    score = getattr(args, "score", DEFAULT_SCORE)
+    if score != "cpu" and not args.dry_run and session_factory is None and \
+            gpu_scored(commands, score, bool(batch)):
+        results = gpu_score(args, commands)
+        if results is not None:
+            left = [c for c, r in zip(commands, results) if r is None]
+            if not left:
+                return results[0] if not batch else {"results": results}
+            say(f"{len(left)} of {len(commands)} command(s) fell back: CPU scoring on a box")
+            rest = measure(cpu_rest(args, left), session_factory)
+            if not batch:
+                return rest
+            return {"results": [r for r in results if r is not None] + rest["results"]}
     warm = session_factory is None and not getattr(args, "cold", False)
     stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     layout = warm_layout(stamp) if warm else Layout()
@@ -1285,11 +1293,37 @@ def encode_round(args: argparse.Namespace, session_factory=None) -> dict | None:
         remove_back(back)
 
 
-def gpu_score(args: argparse.Namespace) -> dict | None:
-    """The command scored here on the GPU, its points encoded on boxes (nceval.gpuscore);
-    None when the GPU may not be used now (the caller scores on a box's CPU instead)."""
+def gpu_scored(commands: list[list[str]], score: str, batch: bool) -> bool:
+    """Whether `--score` sends these commands to the GPU path: `gpu` for GPU_MODULES,
+    `auto` for GPU_DEFAULT_MODULES, and a batch (train's screens) of GPU_MODULES when
+    GPU_DEFAULT_BATCH."""
+    modules = {Command.parse(list(c)).module for c in commands}
+    if score == "gpu":
+        return modules <= set(GPU_MODULES)
+    if batch:
+        return GPU_DEFAULT_BATCH and modules <= set(GPU_MODULES)
+    return modules <= set(GPU_DEFAULT_MODULES)
+
+
+def cpu_rest(args: argparse.Namespace, commands: list[list[str]]) -> argparse.Namespace:
+    """`args` for the commands that fell back, on the CPU path (a batch file of them)."""
+    if len(commands) == 1 and not getattr(args, "batch", None):
+        return argparse.Namespace(**{**vars(args), "score": "cpu"})
+    # swept with this job's other staging once its process is gone (sweep_staging)
+    rest = STAGE_ROOT / f"back-fallback-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}" \
+        / "batch.json"
+    rest.parent.mkdir(parents=True, exist_ok=True)
+    rest.write_text(json.dumps(commands))
+    return argparse.Namespace(**{**vars(args), "score": "cpu", "batch": str(rest)})
+
+
+def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict | None] | None:
+    """The commands scored here on the GPU, their points encoded on boxes (nceval.gpuscore),
+    all in one bounded scope; per command its result, or None for one that fell back (the
+    caller scores it on a box's CPU). None when the GPU may not be used now at all."""
     lock = gpuscore.GpuLock()
-    holder = lock.acquire()
+    holder = lock.acquire(group=os.environ.get(gpuscore.GROUP_ENV, ""),
+                          wait_s=gpuscore.GROUP_WAIT_MINUTES * 60)
     if holder:
         say(f"GPU scoring is in use ({holder}): CPU scoring on a box")
         return None
@@ -1299,36 +1333,52 @@ def gpu_score(args: argparse.Namespace) -> dict | None:
         if reason:
             say(f"no GPU scoring: {reason}: CPU scoring on a box")
             return None
-        command = Command.parse(list(args.command))
-        command.set("--rotation", command.get("--rotation") or pool.rotation_key())
-        fields = {}
-        if command.module == "nceval.levels":
-            # its commits resolved through the landed-build cache once, here (never a
-            # local compile), and the git checks run here, as for a box
-            arms, fields = final_check_arms(command, load_paths())
-            for arm in arms:
-                command.set(arm.option, str(arm.binary))
-        json_out = command.get("--json")
-        if not json_out:
-            raise SystemExit("give the command --json OUT: the result is written there")
         prune_prebuilt()
-        home = prebuilt_home(command)
-        (home / PREBUILT).mkdir(parents=True, exist_ok=True)
-        kept = len(gpuscore.done_keys(home / PREBUILT))
-        if kept:
-            say(f"{kept} streams encoded by an earlier attempt of this command are reused")
-        facts = run_scoring(command, home)
-        if facts is None:  # kept: a retry of the same command reuses its streams
-            return None
-        shutil.rmtree(home, ignore_errors=True)
-        result = json.loads(Path(json_out).read_text())
-        result.update(fields)
-        result["gpu_score"] = facts
-        Path(json_out).write_text(json.dumps(result, indent=2, default=str) + "\n")
-        say(f"result: {json_out}")
-        return result
+        entries = [scoring_entry(argv) for argv in commands]
+        facts = run_scoring([(command, home) for command, home, _ in entries])
+        results = []
+        for (command, home, fields), fact in zip(entries, facts):
+            if fact is None:  # fell back: its streams are kept for a retry
+                results.append(None)
+                continue
+            shutil.rmtree(home, ignore_errors=True)
+            out = Path(command.get("--json"))
+            result = json.loads(out.read_text())
+            result.update(fields)
+            result["gpu_score"] = fact
+            # what train and the ledger read of a box run: this run's own box cost
+            result["cloud"] = {"instance_type": f"{ARM_FAMILY} encode rounds + local GPU",
+                               "estimated_usd": fact["rounds_usd"],
+                               "stage_minutes": {"run": round(fact["wall_s"] / 60, 2)},
+                               "metrics_backend": VMAFX_CUDA_BACKEND}
+            out.write_text(json.dumps(result, indent=2, default=str) + "\n")
+            say(f"result: {out}")
+            results.append(result)
+        return results
     finally:
         lock.release()
+
+
+def scoring_entry(argv: list[str]) -> tuple[Command, Path, dict]:
+    """One command as the GPU path runs it: its draw pinned, final-check's commits
+    resolved here (the landed-build cache, never a local compile; its git checks run
+    here, as for a box), its streams' home (a retry's kept streams reused); the fields
+    put back into its result."""
+    command = Command.parse(list(argv))
+    command.set("--rotation", command.get("--rotation") or pool.rotation_key())
+    fields = {}
+    if command.module == "nceval.levels":
+        arms, fields = final_check_arms(command, load_paths())
+        for arm in arms:
+            command.set(arm.option, str(arm.binary))
+    if not command.get("--json"):
+        raise SystemExit("give the command --json OUT: the result is written there")
+    home = prebuilt_home(command)
+    (home / PREBUILT).mkdir(parents=True, exist_ok=True)
+    kept = len(gpuscore.done_keys(home / PREBUILT))
+    if kept:
+        say(f"{kept} streams encoded by an earlier attempt of this command are reused")
+    return command, home, fields
 
 
 def prebuilt_home(command: Command) -> Path:
@@ -1353,43 +1403,59 @@ def prune_prebuilt(root: Path | None = None, now: float | None = None) -> int:
     return gone
 
 
-def run_scoring(command: Command, home: Path) -> dict | None:
-    """The command here, in a bounded systemd scope, scoring with VMAFx CUDA on one
-    server; its encode rounds go to boxes. Returns its facts (PC CPU and memory from the
-    scope, which also holds the VMAFx server it starts; rounds and their cost), None on
-    a fallback (gpuscore.FALLBACK_EXIT)."""
+def run_scoring(entries: list[tuple[Command, Path]]) -> list[dict | None]:
+    """The commands here, side by side in one bounded systemd scope, scoring with VMAFx
+    CUDA on one server; their encode rounds go to boxes. The machine-wide GPU slots
+    (LOCAL_SLOTS) queue their points for the server. Returns each command's facts (the
+    scope's PC CPU and memory, which also hold the VMAFx server it starts; its rounds and
+    their cost), None for one that fell back (gpuscore.FALLBACK_EXIT)."""
     unit = f"nanocodec-gpu-score-{os.getpid()}"
     slots = str(gpuscore.LOCAL_SLOTS)
-    env = {**os.environ, METRICS_BACKEND_ENV: VMAFX_CUDA_BACKEND,
-           POOL_SIZE_ENV: str(gpuscore.VMAFX_SERVERS), levels.GPU_SLOTS_ENV: slots,
-           MAX_WORKERS_ENV: slots, gpuscore.PREBUILT_ENV: str(home / PREBUILT),
-           gpuscore.ROUND_COMMAND_ENV: json.dumps(command.argv())}
-    env.pop(ON_BOX_ENV, None)
+    common = {**os.environ, METRICS_BACKEND_ENV: VMAFX_CUDA_BACKEND,
+              POOL_SIZE_ENV: str(gpuscore.VMAFX_SERVERS), levels.GPU_SLOTS_ENV: slots,
+              MAX_WORKERS_ENV: slots}
+    common.pop(ON_BOX_ENV, None)
+    spec = [{"argv": [sys.executable, "-m", command.module,
+                      *([command.sub] if command.sub else []), *command.args, LOCAL_FLAG],
+             "env": {gpuscore.PREBUILT_ENV: str(home / PREBUILT),
+                     gpuscore.ROUND_COMMAND_ENV: json.dumps(command.argv())},
+             "status": str(home / "status")}
+            for command, home in entries]
+    batch = entries[0][1] / "batch.json"
+    batch.write_text(json.dumps(spec))
     argv = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
             "-p", f"CPUQuota={gpuscore.SCOPE_CPU_QUOTA}",
             "-p", f"MemoryMax={gpuscore.SCOPE_MEMORY_MAX}",
-            sys.executable, "-m", command.module, *([command.sub] if command.sub else []),
-            *command.args, LOCAL_FLAG]
-    say(f"GPU scoring here ({unit}: CPUQuota {gpuscore.SCOPE_CPU_QUOTA}, MemoryMax "
-        f"{gpuscore.SCOPE_MEMORY_MAX}, {slots} workers, one VMAFx server); encodes on boxes")
+            sys.executable, "-m", "nceval.gpuscore", "run", str(batch)]
+    say(f"GPU scoring here ({unit}: {len(entries)} command(s), CPUQuota "
+        f"{gpuscore.SCOPE_CPU_QUOTA}, MemoryMax {gpuscore.SCOPE_MEMORY_MAX}, {slots} GPU "
+        f"slots, one VMAFx server); encodes on boxes")
     started = time.monotonic()
-    status = subprocess.call(argv, cwd=REPO / "eval", env=env)
+    subprocess.call(argv, cwd=REPO / "eval", env=common)
     wall = time.monotonic() - started
     usage = scope_usage(unit)
-    if status == gpuscore.FALLBACK_EXIT:
-        return None
-    if status:
-        raise SystemExit(f"the GPU-scored run failed (status {status})")
-    rounds_log = home / ROUNDS_LOG
-    rounds = [json.loads(line) for line in rounds_log.read_text().splitlines()] \
-        if rounds_log.exists() else []
-    facts = {"wall_s": round(wall, 1), **usage,
-             "box_encoded_points": len(gpuscore.done_keys(home / PREBUILT)),
-             "rounds": len(rounds),
-             "rounds_usd": round(sum(r.get("estimated_usd") or 0.0 for r in rounds), 3),
-             "metrics_backend": VMAFX_CUDA_BACKEND}
-    say("GPU scoring: " + ", ".join(f"{k} {v}" for k, v in facts.items()))
-    return facts
+    out: list[dict | None] = []
+    for command, home in entries:
+        status_file = home / "status"
+        status = int(status_file.read_text()) if status_file.exists() else 1
+        status_file.unlink(missing_ok=True)
+        if status == gpuscore.FALLBACK_EXIT:
+            out.append(None)
+            continue
+        if status:
+            raise SystemExit(f"the GPU-scored run failed (status {status}): "
+                             f"{shlex.join(command.argv())[:160]}")
+        rounds_log = home / ROUNDS_LOG
+        rounds = [json.loads(line) for line in rounds_log.read_text().splitlines()] \
+            if rounds_log.exists() else []
+        facts = {"wall_s": round(wall, 1), **usage, "commands_in_scope": len(entries),
+                 "box_encoded_points": len(gpuscore.done_keys(home / PREBUILT)),
+                 "rounds": len(rounds),
+                 "rounds_usd": round(sum(r.get("estimated_usd") or 0.0 for r in rounds), 3),
+                 "metrics_backend": VMAFX_CUDA_BACKEND}
+        say("GPU scoring: " + ", ".join(f"{k} {v}" for k, v in facts.items()))
+        out.append(facts)
+    return out
 
 
 def scope_usage(unit: str) -> dict:

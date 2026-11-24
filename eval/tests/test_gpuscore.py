@@ -155,11 +155,11 @@ def test_a_busy_gpu_scores_on_a_box_instead(tmp_path, monkeypatch):
     monkeypatch.setattr(gpuscore, "lock_path", lambda: tmp_path / "gpu.lock")
     holder = gpuscore.GpuLock()
     assert holder.acquire() is None
-    args = type("A", (), {"command": ["python3", "-m", "nceval.quick", "--json", "x"]})()
-    assert aws_measure.gpu_score(args) is None
+    commands = [["python3", "-m", "nceval.quick", "--json", "x"]]
+    assert aws_measure.gpu_score(None, commands) is None
     holder.release()
     monkeypatch.setattr(gpuscore, "gate_reason", lambda minimum: "7000 MiB free")
-    assert aws_measure.gpu_score(args) is None
+    assert aws_measure.gpu_score(None, commands) is None
 
 
 def test_have_keys_reads_the_pc_s_list(tmp_path):
@@ -230,3 +230,42 @@ def test_a_retry_of_the_same_command_reuses_its_streams(tmp_path, monkeypatch):
     assert aws_measure.prune_prebuilt(tmp_path) == 0  # fresh: kept for the retry
     assert aws_measure.prune_prebuilt(tmp_path, now=time.time() + 25 * 3600) == 1
     assert not home.exists()
+
+
+def test_a_run_of_the_same_group_queues_for_the_gpu(tmp_path):
+    """A training round's batches take the GPU in turn; any other run falls back at once."""
+    first = gpuscore.GpuLock(tmp_path / "gpu.lock")
+    assert first.acquire(group="train-1") is None
+    waited = []
+
+    def sleep(seconds):
+        waited.append(seconds)
+        first.release()  # the holder finishes while the second waits
+    second = gpuscore.GpuLock(tmp_path / "gpu.lock")
+    assert second.acquire(group="train-1", wait_s=60, sleep=sleep) is None
+    assert waited == [gpuscore.LOCK_POLL_SECONDS]
+    other = gpuscore.GpuLock(tmp_path / "gpu.lock")
+    assert "group train-1" in other.acquire(group="train-2", wait_s=60, sleep=waited.append)
+    assert "group train-1" in other.acquire(wait_s=60, sleep=waited.append)
+    assert len(waited) == 1  # neither waited
+    second.release()
+
+
+def test_a_batch_runs_side_by_side_and_records_each_status(tmp_path):
+    spec = [{"argv": [sys.executable, "-c", f"import sys; sys.exit({code})"], "env": {},
+             "status": str(tmp_path / f"s{code}")} for code in (0, gpuscore.FALLBACK_EXIT)]
+    (tmp_path / "batch.json").write_text(json.dumps(spec))
+    gpuscore.run_batch(tmp_path / "batch.json")
+    assert (tmp_path / "s0").read_text().strip() == "0"
+    assert (tmp_path / f"s{gpuscore.FALLBACK_EXIT}").read_text().strip() == "75"
+
+
+def test_which_commands_take_the_gpu_path():
+    quick = ["python3", "-m", "nceval.quick", "--json", "x"]
+    screen = ["python3", "-m", "nceval.screen", "--codec", "h264", "--json", "x"]
+    fixedqp = ["python3", "-m", "nceval.fixedqp", "ab", "--json", "x"]
+    assert aws_measure.gpu_scored([quick], "auto", False)
+    assert not aws_measure.gpu_scored([screen], "auto", False)
+    assert aws_measure.gpu_scored([screen], "gpu", False)
+    assert not aws_measure.gpu_scored([fixedqp], "gpu", False)
+    assert aws_measure.gpu_scored([screen, screen], "auto", True) == aws_measure.GPU_DEFAULT_BATCH

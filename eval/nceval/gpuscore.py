@@ -60,6 +60,12 @@ ROUND_COMMAND_ENV = "NC_ENCODE_ROUND"
 #: The prebuilt keys this PC already holds, beside the box's prebuilt directory: the
 #: box does not encode them again.
 HAVE_FILE = "have.txt"
+#: The run a GPU-scored command belongs to (nceval.train sets it per training round):
+#: a command of the same group waits for the GPU (up to GROUP_WAIT_MINUTES) instead of
+#: falling back to CPU scoring while another holds it.
+GROUP_ENV = "NC_GPU_GROUP"
+GROUP_WAIT_MINUTES = 60
+LOCK_POLL_SECONDS = 15
 #: aws_measure's exit status when the GPU path cannot go on (a guard, a failed round):
 #: it then runs the command on the CPU path.
 FALLBACK_EXIT = 75
@@ -147,20 +153,30 @@ class GpuLock:
         self.path = path or lock_path()
         self._file = None
 
-    def acquire(self) -> str | None:
-        """None when held now, else who holds it."""
+    def acquire(self, group: str = "", wait_s: float = 0.0,
+                sleep: Callable[[float], None] = time.sleep) -> str | None:
+        """None when held now, else who holds it. A run of `group` (non-empty) held by
+        another run of the same group waits for it, up to `wait_s` (a bounded queue: a
+        training round's batches take the GPU in turn)."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        handle = self.path.open("a+")
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            handle.seek(0)
-            holder = handle.read().strip() or "another run"
-            handle.close()
-            return holder
+        deadline = time.monotonic() + wait_s
+        while True:
+            handle = self.path.open("a+")
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                handle.seek(0)
+                holder = handle.read().strip() or "another run"
+                handle.close()
+                if not group or not holder.endswith(f" group {group}") \
+                        or time.monotonic() >= deadline:
+                    return holder
+                sleep(LOCK_POLL_SECONDS)
         handle.seek(0)
         handle.truncate()
-        handle.write(f"pid {os.getpid()} since {time.strftime('%H:%M:%S')}\n")
+        handle.write(f"pid {os.getpid()} since {time.strftime('%H:%M:%S')}"
+                     + (f" group {group}" if group else "") + "\n")
         handle.flush()
         self._file = handle
         return None
@@ -292,3 +308,24 @@ class EncodeRounds:
         tool = Path(__file__).resolve().parents[2] / "tools" / "dev" / "aws_measure.py"
         return [sys.executable, str(tool), "--encode-round", str(self.prebuilt),
                 "--seed", str(seed), "--have", str(have), "--", *self.command]
+
+
+def run_batch(spec_path: Path) -> None:
+    """The commands of a GPU-scored batch side by side (aws_measure.run_scoring starts
+    this as its scope's main process), each with its own environment additions; each
+    one's exit status goes to its "status" file."""
+    spec = json.loads(spec_path.read_text())
+    processes = [subprocess.Popen(entry["argv"], env={**os.environ, **entry["env"]})
+                 for entry in spec]
+    for entry, process in zip(spec, processes):
+        Path(entry["status"]).write_text(f"{process.wait()}\n")
+
+
+def main(argv: list[str]) -> None:
+    if argv[:1] != ["run"] or len(argv) != 2:
+        raise SystemExit("usage: python3 -m nceval.gpuscore run BATCH.json")
+    run_batch(Path(argv[1]))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
