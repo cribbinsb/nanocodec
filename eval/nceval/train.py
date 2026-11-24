@@ -453,7 +453,7 @@ def measure_cpu(arms: list[Arm], base: Base) -> None:
     """Every arm's CPU on each of its screens' own encodes (nceval.decision_cpu): each
     screen writes its plan (`--cpu-plan`, the screen's own job list), aws_cpu_ab times
     them all at once, and each screen is then given its verified charge."""
-    directory = arms[0].directory.parent / f"cpu-{base.rotation}-{os.getpid()}"
+    directory = cpu_directory(arms, base)
     directory.mkdir(parents=True, exist_ok=True)
     entries = []
     for arm in arms:
@@ -465,12 +465,42 @@ def measure_cpu(arms: list[Arm], base: Base) -> None:
             entries += json.loads(plan.read_text())["decisions"]
     print(f"  CPU of {len(arms)} arm(s) on their screens' own encodes (aws_cpu_ab, "
           f"{directory})", flush=True)
-    summary = decision_cpu.measure(entries, directory, "train-cpu")
+    summary = directory / CPU_SUMMARY
+    if reusable_cpu(summary, arms):
+        print(f"  CPU: reusing {summary} (a run of this round that stopped after its CPU "
+              f"was measured)", flush=True)
+    else:
+        summary = decision_cpu.measure(entries, directory, "train-cpu")
     for arm in arms:
         arm.cpu = {check: decision_cpu.load_charge(summary, cpu_decision(arm, check))
                    for check in (FINAL_CHECK, L3)}
         print(f"  {arm.label()}: " + "; ".join(
             f"{c} {decision_cpu.describe(v)}" for c, v in arm.cpu.items()), flush=True)
+
+
+#: The CPU summary aws_cpu_ab writes in a round's CPU directory (decision_cpu.measure).
+CPU_SUMMARY = "cpu-summary.json"
+
+
+def cpu_directory(arms: list[Arm], base: Base) -> Path:
+    """A round's CPU directory, named by what decides its encodes (the base build, the
+    draw and the arms), so a rerun of the same round after the driver died finds it."""
+    arms_key = hashlib.sha256(",".join(sorted(a.key for a in arms)).encode()).hexdigest()[:10]
+    return arms[0].directory.parent / f"cpu-{base.rotation}-{base.commit[:10]}-{arms_key}"
+
+
+def reusable_cpu(summary: Path, arms: list[Arm]) -> bool:
+    """Whether `summary` already charges every screen of `arms` (each charge is checked
+    against its screen's own digest again when the screen runs, `--cpu-charge`)."""
+    if not summary.exists():
+        return False
+    try:
+        for arm in arms:
+            for check in (FINAL_CHECK, L3):
+                decision_cpu.load_charge(summary, cpu_decision(arm, check))
+    except (decision_cpu.CpuMismatch, KeyError, ValueError):
+        return False
+    return True
 
 
 def cpu_decision(arm: Arm, check: str) -> str:
@@ -592,7 +622,7 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
             suffix = "" if attempt == 1 else f"-retry{attempt - 1}"
             batch = directory / f"box-{index}{suffix}.json"
             todo = [(arm, check) for arm, check in box.screens
-                    if not finished(arm.directory / f"{check}.json")]
+                    if not finished(arm.directory / f"{check}.json", base)]
             batch.write_text(json.dumps([screen_command(arm, base, check,
                                                         arm.directory / f"{check}.json")
                                          for arm, check in todo], indent=1))
@@ -602,7 +632,8 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
                             str(batch)], log, CLOUD_LIMIT_MINUTES)
             except RuntimeError as error:  # the screens that finished still count
                 print(f"  box {index}: {str(error).splitlines()[0]}", flush=True)
-            results = [finished(arm.directory / f"{check}.json") for arm, check in box.screens]
+            results = [finished(arm.directory / f"{check}.json", base)
+                       for arm, check in box.screens]
             if not all(results) and attempt < BOX_ATTEMPTS:
                 print(f"  box {index}: {results.count(None)} screen(s) did not finish (log "
                       f"{log}): once more, on another box", flush=True)
@@ -626,12 +657,15 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
     return measured
 
 
-def finished(path: Path) -> dict | None:
-    """A screen's result when it finished (written, status done), else None."""
+def finished(path: Path, base: Base) -> dict | None:
+    """A screen's result when it finished (written, status done) on `base`'s build, else
+    None: a rerun after the driver died reuses what its boxes brought back, and a round
+    on another base measures again."""
     if not path.exists():
         return None
     result = json.loads(path.read_text())
-    return result if result.get("status", "done") == "done" and "levels" in result else None
+    done = result.get("status", "done") == "done" and "levels" in result
+    return result if done and Path(result.get("binary", "")) == base.binary else None
 
 
 def describe_cloud(cloud: dict) -> str:

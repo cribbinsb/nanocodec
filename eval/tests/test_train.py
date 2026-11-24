@@ -375,6 +375,7 @@ def test_a_failed_box_fails_only_its_units_after_one_retry(world, monkeypatch, c
             if b in arm.members:
                 raise RuntimeError("FAILED (exit 1): rsync to the warm box failed")
             out.write_text(json.dumps({**result(arm, "better", [-0.5] * 4), "status": "done",
+                                       "binary": str(base.binary),
                                        "cloud": {"estimated_usd": 0.1}}))
     monkeypatch.setattr(train, "run_logged", run_logged)
     monkeypatch.setattr(train, "plan_minutes", lambda *_: "")
@@ -385,3 +386,31 @@ def test_a_failed_box_fails_only_its_units_after_one_retry(world, monkeypatch, c
     status = {x.id: x.status for x in train.load_queue()}
     assert status == {a.id: train.PASSED, b.id: train.QUEUED, c.id: train.PASSED}
     assert sum(1 for name in runs if "retry" in name) == 1  # the failed box, once more
+
+
+def test_a_rerun_after_the_driver_died_reuses_only_its_own_bases_results(tmp_path):
+    """A screen's result counts as finished for the base it was measured on, so a rerun of
+    the round fetches nothing again, and a round on another base measures afresh."""
+    base = train.Base(tmp_path / "a/nanocodec", "abc123", tmp_path, "r1")
+    other = train.Base(tmp_path / "b/nanocodec", "def456", tmp_path, "r1")
+    path = tmp_path / "L3.json"
+    path.write_text(json.dumps({"status": "done", "levels": [], "binary": str(base.binary)}))
+    assert train.finished(path, base) and not train.finished(path, other)
+    path.write_text(json.dumps({"status": "running", "levels": [], "binary": str(base.binary)}))
+    assert not train.finished(path, base)
+
+
+def test_a_rounds_cpu_summary_is_found_again_and_reused_only_when_complete(tmp_path):
+    base = train.Base(tmp_path / "nanocodec", "abc123def0", tmp_path, "r1")
+    candidate = train.Candidate("c1", "av1", "medium", {"a.b": 1.0}, "idea", "tag", {}, "now")
+    arm = train.Arm("av1", "medium", [candidate], "single")
+    arm.directory = tmp_path / "bundles" / arm.key
+    directory = train.cpu_directory([arm], base)
+    assert directory == train.cpu_directory([arm], base)  # the same round, the same place
+    elsewhere = train.Base(base.binary, "fff", tmp_path, "r1")
+    assert directory != train.cpu_directory([arm], elsewhere)
+    summary = directory / train.CPU_SUMMARY
+    assert not train.reusable_cpu(summary, [arm])  # nothing measured yet
+    directory.mkdir(parents=True)
+    summary.write_text(json.dumps({"rows": [], "decisions": {}}))
+    assert not train.reusable_cpu(summary, [arm])  # measured, but not this arm
