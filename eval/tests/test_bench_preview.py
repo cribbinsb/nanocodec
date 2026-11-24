@@ -151,7 +151,13 @@ def test_history_frames_are_the_finished_days(tmp_path):
     assert data["absent"]["2026-11-06/cbr"] == bench_site.preview_history.NO_CBR
     assert data["absent"]["2026-11-10/qp"] == bench_site.preview_history.UNFINISHED
     assert second["rungs"] == {"av1": ["fast"]}
-    assert set(data["references"]["cbr"]["values"]) == {"x264-medium", "openh264-baseline", "openh264-baseline~aq"}
+    assert data["references"] == {"cbr": None, "qp": None}
+    history_report(tmp_path, "references", "cbr", FAMILIES)
+    data = bench_site.preview_history.history_data(
+        history, tmp_path / "no-captions.json", {}, bench_site.describe, bench_site.finite)
+    refs = data["references"]["cbr"]["values"]
+    assert set(refs) == {"x264-medium", "openh264-baseline", "openh264-baseline~aq"}
+    assert refs["x264-medium"]["clips"] == 4  # its own anchor-valid clips, not the common set
     json.dumps(data, allow_nan=False)
 
 

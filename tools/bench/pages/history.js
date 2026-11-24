@@ -50,7 +50,7 @@ function referencePoints(data) {
   const refs = data.references[state.mode];
   return Object.entries(refs?.values || {}).filter(([, r]) => r.j !== null && r.speed).map(([family, r]) => ({
     id: family, x: r.speed, y: r.j, iqr: null, kind: 'ref', shape: SHAPES[r.owner] || 'circle', label: r.label, priority: 1,
-    aria: `${r.label}: ${pct(r.j)}, ${speed(r.speed)} ${SPEED_UNIT}`,
+    aria: `${r.label}: ${pct(r.j)} on its ${r.clips} anchor-valid history clips, ${speed(r.speed)} ${SPEED_UNIT} (measured once, benchmark of 2026-11-24)`,
   }));
 }
 
@@ -84,6 +84,23 @@ function fillHead(root, data, frame) {
     ? `Commands adapted to this build: ${adapted.map(([what, jobs]) => `${what} (${jobs} jobs)`).join('; ')}.` : '';
   if (view.encoder_failures) root.querySelector('.frame-adapted').textContent += ` ${view.encoder_failures} points are encoder failures in this build (counted in its report, absent from the curves).`;
   if (frame.note) root.querySelector('.frame-adapted').textContent += ` ${frame.note}`;
+}
+
+/** Reserve the tallest frame's text height above the chart, over every frame of both rate
+ * modes at the current width, so the chart never moves between frames or modes. */
+function fixHeadHeight(root, data) {
+  const head = root.querySelector('.frame-head');
+  const mode = state.mode;
+  head.style.minHeight = '';
+  let tallest = 0;
+  for (state.mode of Object.keys(data.modes)) {
+    for (const frame of framesOf(data)) {
+      fillHead(root, data, frame);
+      tallest = Math.max(tallest, head.getBoundingClientRect().height);
+    }
+  }
+  state.mode = mode;
+  head.style.minHeight = `${Math.ceil(tallest)}px`;
 }
 
 function draw(root, data, domain) {
@@ -134,6 +151,23 @@ function dayTable(data) {
   ], data.frames);
 }
 
+/** The fixed reference points, both modes: BD-J, the clips it rests on, speed. */
+function referenceTable(data) {
+  const modes = Object.keys(data.modes).filter((m) => data.references[m]);
+  const families = [...new Set(modes.flatMap((m) => Object.keys(data.references[m].values)))];
+  const of = (f, m) => data.references[m]?.values[f];
+  return el('div', {},
+    el('h3', {}, 'References: measured once on the history clips, benchmark of 2026-11-24'),
+    el('p', { class: 'note' }, modes.map((m) => `${data.modes[m]}: ${data.references[m].view_clips} of the ${data.subset.clips} history clips have a well-formed zero line; every reference has well-formed curves on ${data.references[m].common_clips} of them.`).join(' ') + ' Each row is over that reference’s own anchor-valid clips (in brackets).'),
+    table([
+      { label: 'Reference', cell: (f) => (of(f, modes[0]) || of(f, modes[1])).label },
+      ...modes.flatMap((m) => [
+        { label: `${data.modes[m]}: BD-J (clips)`, num: true, cell: (f) => (of(f, m) && of(f, m).j !== null ? `${pct(of(f, m).j)} (${of(f, m).clips})` : '–') },
+        { label: SPEED_UNIT, num: true, cell: (f) => speed(of(f, m)?.speed) },
+      ]),
+    ], families));
+}
+
 function setTicks(root, frames) {
   const n = frames.length;
   root.querySelector('.day-ticks').replaceChildren(...frames.map((f, i) => el('span', {
@@ -179,12 +213,13 @@ async function main() {
       })), state.mode, (v) => { stop(); state.mode = v; reset(); })),
       control('Front of', segmented('Front of', [{ value: ALL, label: 'All' }, ...Object.entries(CODEC_NAMES).map(([value, label]) => ({ value, label }))],
         state.codec, (v) => { state.codec = v; draw(root, data, domain); })));
-    root.querySelector('.table-slot').append(dayTable(data));
+    root.querySelector('.table-slot').append(dayTable(data), referenceTable(data));
+    fixHeadHeight(root, data);
     const params = new URLSearchParams(location.search);
     if (params.get('mode') in data.modes && data.frames.some((f) => f.views[params.get('mode')])) state.mode = params.get('mode');
     reset(params.has('frame') ? Number(params.get('frame')) : undefined);
     if (!params.has('frame')) play();
-    window.addEventListener('resize', () => draw(root, data, domain));
+    window.addEventListener('resize', () => { fixHeadHeight(root, data); draw(root, data, domain); });
     document.body.dataset.ready = 'true';
   } catch (error) {
     fail(root, error);
