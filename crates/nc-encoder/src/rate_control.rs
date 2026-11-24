@@ -15,6 +15,7 @@
 //! [`RateControlConfig::frame_drop`] the encoder skips inter frames that would
 //! overflow the buffer even at the maximum quantizer ([`RateController::should_drop`]).
 use crate::FrameRate;
+use crate::key_group::KeyGroups;
 use crate::layer::LayerPosition;
 use crate::moving_camera::camera_motion_share;
 use crate::params::RateParams;
@@ -842,6 +843,8 @@ pub(crate) struct RateController {
     /// cap; [`RateController::observe_startup_scene`]).
     first_key_lookahead: FirstKeyLookahead,
     first_key_cap_buffer: f64,
+    /// `rate.key_group*` (`key_group.rs`).
+    key_groups: KeyGroups,
     /// `rate.first_key_model` and the frame-0 features it predicts from.
     first_key_model: FirstKeyModel,
     /// `rate.key_still_boost`, the start-up lookahead's unchanged-block
@@ -1014,6 +1017,7 @@ impl RateController {
             key_schedule: KeySchedule::default(),
             first_key_lookahead: FirstKeyLookahead::of(params, &calibration),
             first_key_cap_buffer: 0.,
+            key_groups: KeyGroups::of(params),
             first_key_model: FirstKeyModel::of(params),
             key_still_boost: f64::from(params.key_still_boost),
             startup_still_share: 0.,
@@ -1274,6 +1278,10 @@ impl RateController {
         [
             (self.key_cap_buffer(), self.settings.capacity),
             (self.first_key_cap_buffer, self.settings.capacity),
+            (
+                self.key_groups.key_frames(self.stats.frames == 0),
+                self.uniform_budget(),
+            ),
             (self.key_caps.gop, phase),
             initial,
         ]
@@ -1314,10 +1322,28 @@ impl RateController {
     /// uniform budget once the phase is over.
     fn inter_budget(&self) -> f64 {
         if self.frames_since_key >= self.repay_frames() {
-            self.uniform_budget()
-        } else {
-            self.loan_inter_budget()
+            return self.uniform_budget();
         }
+        if let Some(group) = self.key_groups.group() {
+            return group.multiplier(self.frames_since_key).map_or_else(
+                || self.group_repayment_budget(),
+                |multiple| self.uniform_budget() * multiple,
+            );
+        }
+        self.loan_inter_budget()
+    }
+    /// Inter budget after a key group: the key's loan and the group's spend
+    /// above the mean (both in `scheduled_key_debt`) repaid evenly over what
+    /// is left of the key's repayment phase, at no less than
+    /// [`MIN_BUDGET_CORRECTION`] of the uniform budget.
+    fn group_repayment_budget(&self) -> f64 {
+        let uniform = self.uniform_budget();
+        let remaining = self
+            .repay_frames()
+            .saturating_sub(self.frames_since_key)
+            .max(1);
+        (uniform - self.scheduled_key_debt / f64::from(remaining))
+            .max(uniform * MIN_BUDGET_CORRECTION)
     }
     fn budget(&self, key: bool) -> f64 {
         self.budget_at(key, self.frame_skip_scale)
@@ -2373,6 +2399,8 @@ impl RateController {
             self.begin_key(index);
         } else {
             self.track_stillness(hint.static_fraction);
+            self.key_groups
+                .observe(self.frames_since_key, hint.static_fraction);
         }
         let h = hint.value(key);
         self.frame_still_share = hint.static_fraction;
@@ -2940,6 +2968,7 @@ impl RateController {
             }
             self.scheduled_key_debt =
                 (self.loan_inter_budget() * self.loan_boost - uniform).max(0.);
+            self.key_groups.key_coded();
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
         }

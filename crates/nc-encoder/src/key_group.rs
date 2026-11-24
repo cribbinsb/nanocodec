@@ -1,0 +1,183 @@
+//! The key and refinement group (`rate.key_group*`): a moderate first key,
+//! then a few P frames above the mean rate while the scene is still, with the
+//! key's loan repaid only after them.
+//!
+//! Today a first key takes 15-19 mean frames and its loan is repaid from the
+//! very next frame, so the P frames after it run at 0.1-0.7 of the mean; on
+//! static and texture clips they stand 1.3-1.7 dB PSNR-Y below the stream's
+//! steady state at frame 30 (fair-cbr procedure 2026-11-25, sections 13-14).
+//! The references code a key of 2.5-4.5 mean frames; libaom then runs seven
+//! P frames at 1.3-1.6 of the mean and is steady by frame 8. A key's size is
+//! a blind bet at frame 0, while after frame 1 the encoder knows whether the
+//! scene is still; so the group:
+//!
+//! - caps the first key at `rate.key_group_key_frames` mean frames (0 = the
+//!   key as today), through `RateController::key_bits_cap`, so its loan and
+//!   repayment follow the smaller key;
+//! - gives the next `rate.key_group_frames` P frames a budget of
+//!   `rate.key_group_boost` mean frames, declining linearly to one mean frame
+//!   by the group's end (boost 1: the mean rate, no starving), their spend
+//!   above the mean added to the key's loan rather than read as debt;
+//! - ends the group at the first P frame whose share of unchanged blocks is
+//!   below `rate.key_group_still_from` (0: never), handing the frame back to
+//!   the normal budget;
+//! - repays the key and the group's extra over what is left of the key's
+//!   repayment phase after the group.
+//!
+//! Per block, the group adds nothing: in its frames the frame quantizer is
+//! finer, and the reuse term (`reuse.rs`) refines the still cells a moderate
+//! key left below what the inter level delivers. Only the first key forms a
+//! group; periodic keys are planned as today.
+
+use crate::params::RateParams;
+
+/// The settings of the group (`rate.key_group*`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyGroupSettings {
+    /// Largest first key, in mean frames (0 = uncapped).
+    pub key_frames: f64,
+    /// P frames in the group.
+    frames: u32,
+    /// Budget of the group's first P frame, in mean frames.
+    boost: f64,
+    /// Share of unchanged blocks a P frame needs to stay in the group.
+    still_from: f64,
+}
+
+impl KeyGroupSettings {
+    /// The group `params` configure, or `None` when `rate.key_group` is off.
+    pub(crate) fn of(params: &RateParams) -> Option<Self> {
+        (params.key_group >= 0.5).then(|| Self {
+            key_frames: f64::from(params.key_group_key_frames),
+            // A count, rounded: the tuner searches it as a real.
+            frames: params.key_group_frames.round().max(0.) as u32,
+            boost: f64::from(params.key_group_boost),
+            still_from: f64::from(params.key_group_still_from),
+        })
+    }
+}
+
+/// The group of one encoder: its settings until the first key takes them,
+/// then the group under way after it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct KeyGroups {
+    settings: Option<KeyGroupSettings>,
+    group: Option<KeyGroup>,
+}
+
+impl KeyGroups {
+    /// The groups `params` configure (none with `rate.key_group` off).
+    pub(crate) fn of(params: &RateParams) -> Self {
+        Self {
+            settings: KeyGroupSettings::of(params),
+            group: None,
+        }
+    }
+
+    /// The cap on the key about to be planned, in mean frames: the first
+    /// key's `rate.key_group_key_frames` (0: none, and for every later key).
+    pub(crate) fn key_frames(&self, first: bool) -> f64 {
+        self.settings
+            .filter(|_| first)
+            .map_or(0., |settings| settings.key_frames)
+    }
+
+    /// A key was coded: the first opens the group, a later one ends any
+    /// group still under way.
+    pub(crate) fn key_coded(&mut self) {
+        self.group = self.settings.take().map(KeyGroup::start);
+    }
+
+    /// The group after the first key, while one exists.
+    pub(crate) fn group(&self) -> Option<&KeyGroup> {
+        self.group.as_ref()
+    }
+
+    /// [`KeyGroup::observe`] of the group under way, if any.
+    pub(crate) fn observe(&mut self, frames_since_key: u32, static_fraction: f64) {
+        if let Some(group) = self.group.as_mut() {
+            group.observe(frames_since_key, static_fraction);
+        }
+    }
+}
+
+/// A group under way after the first key.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyGroup {
+    settings: KeyGroupSettings,
+    /// Whether its P frames still take the group's budget.
+    active: bool,
+}
+
+impl KeyGroup {
+    pub(crate) fn start(settings: KeyGroupSettings) -> Self {
+        Self {
+            settings,
+            active: settings.frames > 0,
+        }
+    }
+
+    /// A P frame `frames_since_key` after the key, with `static_fraction` of
+    /// its blocks unchanged, is planned: the group ends at the first one that
+    /// moves or once its frames are spent.
+    pub(crate) fn observe(&mut self, frames_since_key: u32, static_fraction: f64) {
+        if frames_since_key > self.settings.frames || static_fraction < self.settings.still_from {
+            self.active = false;
+        }
+    }
+
+    /// The budget multiple of the mean frame of the group's P frame
+    /// `frames_since_key` after the key (1-based), while the group is active:
+    /// `boost` for the first, declining linearly to 1 at the group's end.
+    pub(crate) fn multiplier(&self, frames_since_key: u32) -> Option<f64> {
+        let frames = self.settings.frames;
+        if !self.active || frames_since_key == 0 || frames_since_key > frames {
+            return None;
+        }
+        let done = f64::from(frames_since_key - 1) / f64::from(frames);
+        Some(self.settings.boost + (1. - self.settings.boost) * done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::ParamOverrides;
+
+    fn settings(options: &[(&str, f32)]) -> KeyGroupSettings {
+        let mut o = ParamOverrides::default();
+        o.set("rate.key_group", 1.);
+        for &(name, value) in options {
+            o.set(name, value);
+        }
+        KeyGroupSettings::of(&RateParams::from_overrides(&o)).unwrap()
+    }
+
+    #[test]
+    fn the_budget_declines_from_the_boost_to_the_mean() {
+        let g = KeyGroup::start(settings(&[
+            ("rate.key_group_frames", 4.),
+            ("rate.key_group_boost", 2.),
+        ]));
+        assert_eq!(g.multiplier(1), Some(2.));
+        assert_eq!(g.multiplier(3), Some(1.5));
+        assert_eq!(g.multiplier(5), None);
+    }
+
+    #[test]
+    fn a_moving_frame_ends_the_group() {
+        let mut g = KeyGroup::start(settings(&[("rate.key_group_still_from", 0.6)]));
+        g.observe(1, 0.9);
+        assert!(g.multiplier(1).is_some());
+        g.observe(2, 0.3);
+        assert_eq!(g.multiplier(2), None);
+        // Once ended it stays ended.
+        g.observe(3, 0.9);
+        assert_eq!(g.multiplier(3), None);
+    }
+
+    #[test]
+    fn off_by_default() {
+        assert!(KeyGroupSettings::of(&RateParams::default()).is_none());
+    }
+}
