@@ -298,7 +298,27 @@ class Session:
             Path(record["known_hosts"])
         session.launched = datetime.datetime.fromisoformat(record["launched"].replace(
             "Z", "+00:00")) if record.get("launched") else None
+        session.allow_this_host()
         return session
+
+    def allow_this_host(self) -> None:
+        """Let this host's current public address reach the box over SSH. A box outlives
+        its process (`detach`), and this host's address can change meanwhile (a reboot,
+        a new DHCP lease): 2026-11-24, after a reboot moved the PC from 51.179.192.42 to
+        51.179.200.228, every job on the warm box and the build box timed out on SSH."""
+        if not self.group_id:
+            return
+        source = f"{public_ip()}/32"
+        groups = self.ec2.describe_security_groups(GroupIds=[self.group_id])["SecurityGroups"]
+        allowed = {r["CidrIp"] for g in groups for p in g.get("IpPermissions", [])
+                   for r in p.get("IpRanges", [])}
+        if source in allowed:
+            return
+        self.ec2.authorize_security_group_ingress(
+            GroupId=self.group_id, IpPermissions=[{
+                "IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                "IpRanges": [{"CidrIp": source, "Description": "this host"}]}])
+        say(f"security group {self.group_id}: SSH from this host's new address {source}")
 
     def tags(self, resource: str) -> list[dict]:
         tags = {"Project": PROJECT_TAG, "Owner": OWNER_TAG, "Purpose": self.spec.purpose,

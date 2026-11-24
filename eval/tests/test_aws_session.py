@@ -279,3 +279,26 @@ def test_no_type_within_budget_in_any_region_fails_at_once(monkeypatch, tmp_path
     with pytest.raises(aws_session.BudgetExceeded, match="in any region"):
         run.claim_room()
     assert "WAITING" not in capsys.readouterr().out
+
+
+class FakeGroups:
+    """One security group whose SSH ingress `authorize_security_group_ingress` extends."""
+
+    def __init__(self, cidrs: list[str]):
+        self.cidrs = list(cidrs)
+
+    def describe_security_groups(self, GroupIds):
+        return {"SecurityGroups": [{"GroupId": GroupIds[0], "IpPermissions": [
+            {"IpRanges": [{"CidrIp": c} for c in self.cidrs]}]}]}
+
+    def authorize_security_group_ingress(self, GroupId, IpPermissions):
+        self.cidrs += [r["CidrIp"] for p in IpPermissions for r in p["IpRanges"]]
+
+
+def test_a_reattached_box_lets_this_hosts_new_address_in_once():
+    made = session(FakeEc2(PRICES, {}))
+    made.ec2, made.group_id = FakeGroups(["198.51.100.1/32"]), "sg-fake"
+    with patch.object(aws_session, "public_ip", return_value="203.0.113.7"):
+        made.allow_this_host()
+        made.allow_this_host()
+    assert made.ec2.cidrs == ["198.51.100.1/32", "203.0.113.7/32"]
