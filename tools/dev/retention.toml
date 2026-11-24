@@ -757,3 +757,10 @@ class = "durable"
 reader = "docs/analysis/benchmark-method-2026-11-23.md and benchmark-procedure-response-2026-11-23.md cite these raw records (per-encode timings, start-up fits, I/O, concatenation, ISA probe, review-response streams' sizes and scores) and the scratch tools that made them"
 regen = "about $2 of AWS and 3 h: the study's sessions (study 'Spend'); cannot be regenerated identically (cloud noise, spot boxes)"
 evicted_by = []
+
+[[keep]]
+path = "aws-cost-records"
+class = "durable"
+reader = "docs/aws-cost-guide.md cites these raw records (small-box timing loops, packed throughput and build times of 2026-11-24) and the scratch tools that made them"
+regen = "$0.24 of AWS and about 30 min; cannot be regenerated identically (cloud noise, spot boxes)"
+evicted_by = []

@@ -9,7 +9,7 @@
 --lane-minutes of box time, from the rates measured on 0.6.0's run, `ENCODES_PER_MINUTE`,
 `POINTS_PER_MINUTE`), the clips other consumers wait on first (--first, default the
 history page's slice: tools/dev/history_chart.py). Each lane is `aws_heldout_chart.py run
---clip-list` then `score-cloud --clip-list`, each its own small session (c7a.24xlarge:
+--clip-list` then `score-cloud --clip-list`, each its own small session (c7i.24xlarge:
 up in seconds), and --boxes lanes run side by side. A session that never launched (exit
 aws_heldout_chart.EXIT_NO_LAUNCH: no room within a minute, or nothing within budget) is
 launched again after LAUNCH_RETRY_S; a session that ends any other way (a spot reclaim,
@@ -64,7 +64,7 @@ REFERENCE_PIXELS = 1280 * 720 * heldout.DEFAULT_FRAMES
 #: build box's 96) at five 96-vCPU boxes each.
 LANE_MINUTES = 10.0
 BOXES = 5
-INSTANCE = "c7a.24xlarge"
+INSTANCE = "c7i.24xlarge"  # docs/aws-cost-guide.md
 #: Each session's spending cap, and its hard lifetime: a margin plus this many times its
 #: lane's estimated work (a lane is larger than --lane-minutes when the boxes are few);
 #: a scoring session starts no point after its lifetime less SCORE_STOP_MARGIN.

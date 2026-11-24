@@ -146,7 +146,7 @@ class FakeSession:
 
 def measure_args(command: list[str], **extra):
     return type("Args", (), {"command": command, "dry_run": False, "region": "eu-north-1",
-                             "instance_type": "c7a.48xlarge", "lifetime": 60, "budget": 4.0,
+                             "instance_type": "c7i.12xlarge", "lifetime": 60, "budget": 4.0,
                              "no_fallback": False, "run_minutes": 35.0, **extra})()
 
 
@@ -161,7 +161,7 @@ def test_a_run_comes_back_localised_and_leaves_nothing_behind(data, tmp_path):
         measure_args([*SCREEN, "--binary", str(binary), "--json", str(out)]),
         lambda spec: sessions.append(FakeSession(spec)) or sessions[-1])
     session = sessions[0]
-    assert result["binary"] == str(binary) and result["cloud"]["instance_type"] == "c7a.48xlarge"
+    assert result["binary"] == str(binary) and result["cloud"]["instance_type"] == "c7i.12xlarge"
     assert json.loads(out.read_text())["decision"] == "better"
     # only the run's clips, the clip set files, libvmaf, the build: never the local cache
     assert "nanocodec-data/clips/main/a.yuv" in session.uploaded
@@ -171,7 +171,7 @@ def test_a_run_comes_back_localised_and_leaves_nothing_behind(data, tmp_path):
     assert any("missing anchor decoder dav1d" in c for c in session.commands)
     assert "arms/0/nanocodec" in session.uploaded and not any(
         "realuse" in p for p in session.uploaded)
-    assert session.spec.fallback_types[0] == "c7a.24xlarge"
+    assert session.spec.fallback_types[0] == "c7i.24xlarge"
     run = next(c for c in session.commands if "-m nceval.screen" in c)
     assert "NC_METRICS_BACKEND=libvmaf-cpu" in run and "--workers" in run
     # the clips are deleted on the box before it is terminated
@@ -251,10 +251,13 @@ def test_the_run_command_ends_on_its_status_for_the_watch(tmp_path):
 
 
 def test_auto_sizes_the_box_to_the_points_and_never_past_96_vcpus():
-    assert aws_measure.auto_types(20)[0] == "c7a.8xlarge"  # too few for any: the smallest
-    assert aws_measure.auto_types(170)[0] == "c7a.16xlarge"  # a final check: 64 vCPU
-    assert aws_measure.auto_types(540)[0] == "c7a.24xlarge"  # an L3: 96
-    assert aws_measure.auto_types(5000)[:2] == ("c7a.24xlarge", "c7i.24xlarge")
+    assert aws_measure.auto_types(20)[0] == "c7i.8xlarge"  # too few for any: the smallest
+    assert aws_measure.auto_types(170)[0] == "c7i.16xlarge"  # a final check: 64 vCPU
+    assert aws_measure.auto_types(540)[0] == "c7i.24xlarge"  # an L3: 96
+    assert aws_measure.auto_types(5000)[:2] == ("c7i.24xlarge", "c6i.24xlarge")
+    # the guide's pair only (docs/aws-cost-guide.md): no c7a, no m family
+    assert all(t.split(".")[0] in ("c7i", "c6i") for n in (20, 170, 540, 5000)
+               for t in aws_measure.auto_types(n))
     assert all("48xl" not in t for n in (20, 170, 5000) for t in aws_measure.auto_types(n))
 
 

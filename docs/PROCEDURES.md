@@ -549,8 +549,8 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
 - **Rented throughput machines fall back**: an encode or scoring session
   (`aws_heldout_chart.py run` / `score-cloud`) whose type has no spot capacity in any
   zone, or that the spot quota refuses, tries the next of
-  `aws_session.THROUGHPUT_X86_TYPES` (c7a.metal-48xl, c7a.48xlarge, c7a.24xlarge,
-  c7i.48xlarge, m7a.48xlarge), one log line each, each within the session's budget
+  `aws_session.THROUGHPUT_X86_TYPES` (c7i.24xlarge, c6i.24xlarge:
+  [aws-cost-guide.md](aws-cost-guide.md)), one log line each, each within the session's budget
   cap; `--no-fallback` keeps one type. Workers are counted on the machine launched.
   Timing sessions never fall back: their type is the measurement.
 - **Root volumes are sized to the job** (`aws_heldout_chart.root_gb`: 12 GB of system
@@ -955,7 +955,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   uploads the draw's clips only, the builds, libvmaf and this machine's ffmpeg and ffprobe
   with their libraries (Ubuntu's ffmpeg decoded a 29.917 fps clip from a rotated start
   differently from frame 143, so its streams differed), rents one spot box
-  (c7a.48xlarge, falling back through `aws_session.THROUGHPUT_X86_TYPES`; `--budget`
+  (sized to the job from the c7i/c6i pair, falling back through `aws_session.THROUGHPUT_X86_TYPES`; `--budget`
   caps the worst case, default $4; a spot reclaim gets one new box), checks the builds'
   stamps and that the box decodes the two likeliest-to-differ clips exactly as here, runs
   the command with the CPU metrics backend on all its cores (`NC_MAX_WORKERS`), and brings
@@ -1252,6 +1252,10 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   system.slice AllowedCPUs=0,2-13,16,18-29`; as the user, `systemctl --user
   set-property {app,session,background}.slice AllowedCPUs=0,2-13,16,18-29`
   and `~/.config/systemd/user/timing.slice` with `AllowedCPUs=14,15,30,31`.
+- **Which machine (2026-11-24): [aws-cost-guide.md](aws-cost-guide.md)**, the measured
+  cost guide every tool default and agent follows; check today's prices, offerings and
+  quota with `python3 tools/dev/aws_choose.py WORKLOAD --hours H --boxes N` before a
+  launch, and report spend against that estimate.
 - **Cloud runs (AWS, $300 total budget (owner, raised from $200 on 2026-11-21), ledger
   `~/nanocodec-data/work/aws/ledger.md`, audit `check.sh` there):** only
   through `tools/dev/aws_session.py`. It refuses a session whose worst case

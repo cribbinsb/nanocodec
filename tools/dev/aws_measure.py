@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One nceval quality measurement on a rented spot box: the same command, scored there.
 
-    python3 tools/dev/aws_measure.py [--instance-type c7a.48xlarge] [--budget 4] [--dry-run] \\
+    python3 tools/dev/aws_measure.py [--instance-type c7i.24xlarge] [--budget 4] [--dry-run] \\
         -- python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 --json OUT
     ... -- python3 -m nceval.levels final-check --old C0 --new C1 --codecs av1 --json OUT
     ... -- python3 -m nceval.fixedqp ab --codec av1 --binary BIN --param a.b=1 --json OUT
@@ -124,15 +124,16 @@ REMOTE_FFMPEG = f"{REMOTE_HOME}/ffmpeg"
 FFMPEG_TOOLS = ("ffmpeg", "ffprobe")
 PIP_PACKAGES = ("optuna",)
 CHECKPOINT_MARKER = ".checkpoint"
-#: Defaults: a 192-vCPU spot box (not metal: metal boots in 5-10 min), and the ladder
-#: after it when it has no capacity (aws_session.THROUGHPUT_X86_TYPES).
+#: Defaults: a box sized to the job (AUTO_SIZES), and the ladder after it when it has no
+#: capacity (aws_session.THROUGHPUT_X86_TYPES).
 REGION = "eu-north-1"
 DEFAULT_INSTANCE = "auto"
 #: Box sizes `auto` picks from (vCPUs: types, preferred first), smallest first.
-AUTO_SIZES = ((32, ("c7a.8xlarge", "c7i.8xlarge", "m7a.8xlarge")),
-              (48, ("c7a.12xlarge", "c7i.12xlarge", "m7a.12xlarge")),
-              (64, ("c7a.16xlarge", "c7i.16xlarge", "m7a.16xlarge")),
-              (96, ("c7a.24xlarge", "c7i.24xlarge", "m7a.24xlarge")))
+#: The guide's packed x86 pair at each size (docs/aws-cost-guide.md: no c7a, no m family).
+AUTO_SIZES = ((32, ("c7i.8xlarge", "c6i.8xlarge")),
+              (48, ("c7i.12xlarge", "c6i.12xlarge")),
+              (64, ("c7i.16xlarge", "c6i.16xlarge")),
+              (96, ("c7i.24xlarge", "c6i.24xlarge")))
 #: Points each worker should get at least (a box with fewer idles on its tail: the
 #: anchor's curves, then the candidate's single points, each end with a part-empty wave).
 #: A first guess, to be refined from the runs' "box CPUs busy" lines.

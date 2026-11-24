@@ -37,7 +37,7 @@ class FakeEc2:
         return {"Instances": [{"InstanceId": "i-fake", "SpotInstanceRequestId": "sir-fake"}]}
 
 
-def session(ec2: FakeEc2, instance_type: str = "c7a.metal-48xl", budget: float = 10.0,
+def session(ec2: FakeEc2, instance_type: str = "c7i.24xlarge", budget: float = 10.0,
             fallbacks: tuple[str, ...] | None = None) -> aws_session.Session:
     spec = aws_session.SessionSpec(
         region="eu-north-1", instance_type=instance_type, purpose="test", budget_usd=budget,
@@ -51,41 +51,42 @@ def session(ec2: FakeEc2, instance_type: str = "c7a.metal-48xl", budget: float =
     return made
 
 
-PRICES = {"c7a.metal-48xl": 1.1, "c7a.48xlarge": 1.8, "c7a.24xlarge": 0.55, "c7a.16xlarge": 0.4,
-          "c7i.48xlarge": 2.0, "m7a.48xlarge": 2.2}
+PRICES = {"c7i.24xlarge": 0.56, "c6i.24xlarge": 0.44, "c7i.48xlarge": 2.6, "m7i.48xlarge": 2.4}
+#: The quota tests' own types (their mechanics do not depend on the default ladder).
+QUOTA_PRICES = {"c7a.24xlarge": 0.55, "c7a.16xlarge": 0.4}
 
 
 def test_no_capacity_anywhere_falls_back_to_the_next_type(capsys):
-    """2026-11-20: no c7a.metal-48xl or c7a.48xlarge in any eu-north-1 zone; the
-    c7a.24xlarge launched at once when asked for by hand, two hours later."""
-    ec2 = FakeEc2(PRICES, {"c7a.metal-48xl": "InsufficientInstanceCapacity",
-                           "c7a.48xlarge": "InsufficientInstanceCapacity"})
+    """2026-11-20: no c7a.metal-48xl in any eu-north-1 zone for two hours; the next type
+    launched at once."""
+    ec2 = FakeEc2(PRICES, {"c7i.24xlarge": "InsufficientInstanceCapacity"})
     run = session(ec2)
     run.launch(run.candidates())
-    assert ec2.launched == [("c7a.24xlarge", "eu-north-1a", 40)]
-    assert run.spec.instance_type == "c7a.24xlarge"  # the ledger and cost use it
+    assert ec2.launched == [("c6i.24xlarge", "eu-north-1a", 40)]
+    assert run.spec.instance_type == "c6i.24xlarge"  # the ledger and cost use it
     out = capsys.readouterr().out
-    assert "c7a.metal-48xl: no capacity in any zone; trying c7a.48xlarge" in out
-    assert "fell back from c7a.metal-48xl to c7a.24xlarge" in out
+    assert "c7i.24xlarge: no capacity in any zone; trying c6i.24xlarge" in out
+    assert "fell back from c7i.24xlarge to c6i.24xlarge" in out
 
 
 def test_a_full_spot_quota_tries_the_next_type_before_waiting(capsys):
-    ec2 = FakeEc2(PRICES, {"c7a.metal-48xl": aws_session.QUOTA_FULL})
+    ec2 = FakeEc2(PRICES, {"c7i.24xlarge": aws_session.QUOTA_FULL})
     run = session(ec2)
     with patch.object(aws_session.time, "sleep", side_effect=AssertionError("waited")):
         run.launch(run.candidates())
-    assert ec2.launched[0][0] == "c7a.48xlarge"
-    assert "c7a.metal-48xl: the spot instance quota is full; trying c7a.48xlarge" in \
+    assert ec2.launched[0][0] == "c6i.24xlarge"
+    assert "c7i.24xlarge: the spot instance quota is full; trying c6i.24xlarge" in \
         capsys.readouterr().out
 
 
 def test_types_over_the_budget_or_without_a_price_are_skipped():
     prices = dict(PRICES)
-    del prices["c7i.48xlarge"]  # not offered in the region
-    run = session(FakeEc2(prices, {}), budget=2.0)
-    # worst case 1.5x the price over the hour: metal 1.65, 24xlarge 0.83 fit; 48xlarge 2.7
-    # and m7a 3.3 do not
-    assert [c.instance_type for c in run.candidates()] == ["c7a.metal-48xl", "c7a.24xlarge"]
+    del prices["m7i.48xlarge"]  # not offered in the region
+    ladder = ("c7i.24xlarge", "m7i.48xlarge", "c6i.24xlarge")
+    run = session(FakeEc2(prices, {}), "c7i.48xlarge", budget=2.0, fallbacks=ladder)
+    # worst case 1.5x the price over the hour: c7i 0.84 and c6i 0.66 fit; c7i.48xlarge 3.9
+    # does not, and m7i has no price
+    assert [c.instance_type for c in run.candidates()] == ["c7i.24xlarge", "c6i.24xlarge"]
     with pytest.raises(aws_session.BudgetExceeded):
         session(FakeEc2(prices, {}), budget=0.1).candidates()
 
@@ -110,12 +111,12 @@ def test_a_quota_full_on_every_type_waits_and_retries_the_list():
 
     with patch.object(aws_session.time, "sleep", sleep):
         run.launch(run.candidates())
-    assert len(waits) == 2 and ec2.launched[0][0] == "c7a.metal-48xl"
+    assert len(waits) == 2 and ec2.launched[0][0] == "c7i.24xlarge"
 
 
 def test_the_fallback_ladder_follows_the_type_asked_for():
-    assert aws_session.fallbacks_after("c7a.48xlarge") == aws_session.THROUGHPUT_X86_TYPES[2:]
-    assert aws_session.fallbacks_after("c7a.4xlarge") == aws_session.THROUGHPUT_X86_TYPES
+    assert aws_session.fallbacks_after("c7i.24xlarge") == aws_session.THROUGHPUT_X86_TYPES[1:]
+    assert aws_session.fallbacks_after("c7i.4xlarge") == aws_session.THROUGHPUT_X86_TYPES
 
 
 def test_a_scoring_root_volume_holds_its_upload(tmp_path):
@@ -139,7 +140,7 @@ class QuotaEc2(FakeEc2):
     """Spot instances in use: (type, vCPUs, Purpose) per describe call, in turn."""
 
     def __init__(self, usage_by_call):
-        super().__init__(PRICES, {})
+        super().__init__(QUOTA_PRICES, {})
         self.usage_by_call, self.calls = usage_by_call, 0
 
     def describe_instance_types(self, InstanceTypes):

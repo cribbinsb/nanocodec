@@ -2,7 +2,7 @@
 """The bitrate chart re-measured on a large held-out clip set: encodes rented, scoring here.
 
     python3 tools/dev/aws_heldout_chart.py select --clipset FILE [--count 72]
-    python3 tools/dev/aws_heldout_chart.py run --clipset FILE [--instance-type c7a.metal-48xl]
+    python3 tools/dev/aws_heldout_chart.py run --clipset FILE [--instance-type c7i.24xlarge]
         [--no-fallback]
     python3 tools/dev/aws_heldout_chart.py score --clipset FILE [--minutes 25]
     python3 tools/dev/aws_heldout_chart.py page --clipset FILE --out docs/results/heldout-chart-DATE
@@ -121,10 +121,10 @@ MIN_RUNGS = 3
 #: The sessions' default region and instance type; a session falls back through the
 #: throughput ladder after the type asked for (aws_session.THROUGHPUT_X86_TYPES:
 #: 2026-11-20, no c7a.metal-48xl in any eu-north-1 zone for two hours). The small type
-#: is for pipe-cleaners.
+#: is for pipe-cleaners. The guide's packed x86 box (docs/aws-cost-guide.md).
 REGION = "eu-north-1"
-DEFAULT_INSTANCE = "c7a.metal-48xl"
-PIPE_CLEAN_INSTANCE = "c7a.4xlarge"
+DEFAULT_INSTANCE = "c7i.24xlarge"
+PIPE_CLEAN_INSTANCE = "c7i.4xlarge"
 #: Encode workers: the launched machine's CPUs minus two (for SSH and the job runner),
 #: counted there, since a fallback type may have fewer.
 REMOTE_WORKERS = "$(( $(nproc) - 2 ))"

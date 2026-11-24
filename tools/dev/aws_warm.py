@@ -53,8 +53,9 @@ REGISTRY = DATA / "run" / "warm-boxes"
 #: Box defaults: 96 vCPU (aws_measure's largest auto size), the smaller sizes when the
 #: quota has no room for it; a root volume for the whole pool's clips (it grows job by
 #: job); the hard lifetime, and the idle time after which the box stops itself.
-WARM_TYPES = ("c7a.24xlarge", "c7i.24xlarge", "m7a.24xlarge", "c7a.16xlarge",
-              "c7i.16xlarge", "m7a.16xlarge", "c7a.12xlarge", "c7i.12xlarge")
+#: The guide's packed x86 pair (docs/aws-cost-guide.md; acquire takes the cheapest per vCPU).
+WARM_TYPES = ("c7i.24xlarge", "c6i.24xlarge", "c7i.16xlarge", "c6i.16xlarge",
+              "c7i.12xlarge", "c6i.12xlarge")
 #: The sizes of an instance family WARM_TYPES does not list (a study pinned to it).
 WARM_SIZES = ("24xlarge", "16xlarge", "12xlarge")
 WARM_ROOT_GB = 120

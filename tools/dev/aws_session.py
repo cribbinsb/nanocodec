@@ -107,13 +107,13 @@ def launch_lock_path(region: str) -> Path:
 #: the next type, is tried.
 NO_CAPACITY = ("InsufficientInstanceCapacity", "SpotMaxPriceTooLow", "Unsupported",
                "InsufficientCapacity")
-#: Large x86 machines for throughput jobs (encoding, scoring: any many-core x86 does), in
-#: the order a session falls back through them when the one asked for has no spot
-#: capacity in any zone or the quota refuses it (2026-11-20: no c7a.metal-48xl or
-#: c7a.48xlarge in any eu-north-1 zone for two hours; a c7a.24xlarge launched at once).
-#: Same Zen 4 first, the smaller one before the other vendors' (same AVX-512 tier).
-THROUGHPUT_X86_TYPES = ("c7a.metal-48xl", "c7a.48xlarge", "c7a.24xlarge", "c7i.48xlarge",
-                        "m7a.48xlarge")
+#: Large x86 machines for throughput jobs (packed encodes, CPU scoring), in the order a
+#: session falls back through them when the one asked for has no spot capacity in any
+#: zone or the quota refuses it (docs/aws-cost-guide.md, measured 2026-11-24 in
+#: eu-north-1 spot: c7i.24xlarge 165k packed encodes and 13.0k scored points per dollar,
+#: c6i.24xlarge 179-216k and 11.7-14.1k by zone price). No c7a (owner: its AVX-512 is
+#: double-pumped) and no 48xlarge or m-family size: 1.6-2.3x the price per vCPU that day.
+THROUGHPUT_X86_TYPES = ("c7i.24xlarge", "c6i.24xlarge")
 #: Running costs beside the instance (eu-north-1 list prices, USD).
 GP3_USD_PER_GB_MONTH = 0.0836
 PUBLIC_IPV4_USD_PER_HOUR = 0.005

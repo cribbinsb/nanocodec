@@ -188,6 +188,10 @@ tools/  eval/  docs/
   cloud by default; everything else: `nc-remote run`, including verify,
   preset_identity and static_recovery); GPU scoring for published charts and the
   Jetson are the exceptions.
+- **Which AWS machine (2026-11-24):** `docs/aws-cost-guide.md` (measured, per workload);
+  run `tools/dev/aws_choose.py WORKLOAD` before any launch: spot in eu-north-1, the
+  smallest valid box, an estimate first and spend reported against it, no on-demand
+  without a stated reason, no idle boxes.
 - **Parallel checks against one base (owner, 2026-11-21).** Preset changes go
   quick → queue → bundle (`nceval.quick`, `nceval.train`; docs/PROCEDURES.md
   "Three-stage checks"): checks run in parallel against one base; a gain is
