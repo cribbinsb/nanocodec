@@ -1,0 +1,252 @@
+"""Encode on rented boxes, score on this PC's GPU: the encode rounds and the GPU's guards.
+
+tools/dev/aws_measure.py runs a screen, quick or final check this way by default when the
+GPU is usable (`gate_reason`). Its command then runs on the PC (in a bounded systemd
+scope) with VMAFx CUDA scoring and `cbr.Bench.prebuilt` set, so its results land in the
+local point cache under today's keys. The points it needs are encoded on a warm Graviton
+box in **encode rounds**:
+
+  - Here, `nceval.realuse.Runner.run_jobs` (the batch boundary) hands each batch to
+    `EncodeRounds.ensure`. Points neither cached nor prebuilt start one round:
+    `aws_measure.py --encode-round DIR --seed SEED -- COMMAND`, which blocks until the
+    box's streams are back in DIR. Then the batch is scored here. A point the round did
+    not bring back (e.g. a spatial-layer family) is encoded here, and counted.
+  - On the box, the same command runs in encode-only mode (ENCODE_ONLY_ENV). It
+    replays the command's decisions from the seed: the results this PC run has used,
+    so it reaches the same batch. Every uncached point it reaches is encoded into the
+    prebuilt layout (stream, rate log, coded times, per-frame xxh3-128 digests of the
+    encoder's reconstruction) and counts as missing (None). Every decision stays here:
+    the box's own decisions on missing points only decide what else it encodes ahead.
+
+Guards (owner, 2026-11-24: the card is shared, and the PC crashed at 02:19 that night
+on GPU memory exhaustion). A run that cannot meet them falls back to the Graviton CPU
+path, never oversubscribes:
+  - one GPU scoring run at a time (`GpuLock`, flock) and one VMAFx server;
+  - at least START_FREE_MIB of free GPU memory (nvidia-smi) to start, and at least
+    BATCH_FREE_MIB before each batch (our own server's ~1.3 GB is in use by then),
+    waiting up to VRAM_WAIT_SECONDS for it;
+  - never in the quiet hours QUIET_START..QUIET_END (local time): the other project's
+    nightly cron jobs (01:00 and 03:00) used the card, and the PC crashed at 02:19.
+    They are disabled since 2026-11-24 but may be re-enabled, so the block stays.
+Mid-run, a guard that fails ends the run with FALLBACK_EXIT; aws_measure then runs the
+command on the CPU path. Each batch gets at most one round; what it still lacks is
+encoded here.
+"""
+
+from __future__ import annotations
+
+import datetime
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+#: On the box: encode the points into the prebuilt layout, score nothing.
+ENCODE_ONLY_ENV = "NC_ENCODE_ONLY"
+#: The prebuilt directory (cbr.Bench.prebuilt), on the box and here.
+PREBUILT_ENV = "NC_PREBUILT_DIR"
+#: Here: the command the encode rounds run on the box (a JSON argv list).
+ROUND_COMMAND_ENV = "NC_ENCODE_ROUND"
+#: The prebuilt keys this PC already holds, beside the box's prebuilt directory: the
+#: box does not encode them again.
+HAVE_FILE = "have.txt"
+#: aws_measure's exit status when the GPU path cannot go on (a guard, a failed round):
+#: it then runs the command on the CPU path.
+FALLBACK_EXIT = 75
+START_FREE_MIB = 8 * 1024
+BATCH_FREE_MIB = 4 * 1024
+VRAM_WAIT_SECONDS = 180
+VRAM_POLL_SECONDS = 15
+QUIET_START = datetime.time(0, 45)
+QUIET_END = datetime.time(3, 0)
+#: The local scoring run's bounds (systemd scope) and its parallelism.
+SCOPE_CPU_QUOTA = "400%"
+SCOPE_MEMORY_MAX = "4G"
+LOCAL_SLOTS = 4
+VMAFX_SERVERS = 1
+
+
+def data_root() -> Path:
+    return Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
+
+
+def lock_path() -> Path:
+    return data_root() / "run" / "gpu-score.lock"
+
+
+def gpu_free_mib() -> int | None:
+    """Free memory of the first GPU (nvidia-smi), None when it cannot be read."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free",
+                              "--format=csv,noheader,nounits"], capture_output=True,
+                             text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = out.stdout.split()
+    return int(lines[0]) if out.returncode == 0 and lines and lines[0].isdigit() else None
+
+
+def in_quiet_hours(now: datetime.datetime | None = None) -> bool:
+    moment = (now or datetime.datetime.now()).time()
+    return QUIET_START <= moment < QUIET_END
+
+
+def gate_reason(minimum_mib: int, free_mib: Callable[[], int | None] = gpu_free_mib,
+                now: datetime.datetime | None = None) -> str | None:
+    """Why the GPU may not score now (the quiet hours, under `minimum_mib` free), or None."""
+    if in_quiet_hours(now):
+        return f"quiet hours {QUIET_START:%H:%M}-{QUIET_END:%H:%M} (the other project's nightly)"
+    free = free_mib()
+    if free is None:
+        return "nvidia-smi reports no GPU memory"
+    if free < minimum_mib:
+        return f"{free} MiB GPU memory free, under {minimum_mib}"
+    return None
+
+
+def wait_for_gpu(minimum_mib: int = BATCH_FREE_MIB,
+                 free_mib: Callable[[], int | None] = gpu_free_mib,
+                 wait_s: float = VRAM_WAIT_SECONDS, poll_s: float = VRAM_POLL_SECONDS,
+                 sleep: Callable[[float], None] = time.sleep) -> str | None:
+    """`gate_reason`, waiting up to `wait_s` for memory to free."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        reason = gate_reason(minimum_mib, free_mib)
+        if reason is None or in_quiet_hours() or time.monotonic() >= deadline:
+            return reason
+        sleep(poll_s)
+
+
+class GpuLock:
+    """The one GPU scoring run (flock on lock_path); `acquire` never waits."""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or lock_path()
+        self._file = None
+
+    def acquire(self) -> str | None:
+        """None when held now, else who holds it."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.path.open("a+")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.seek(0)
+            holder = handle.read().strip() or "another run"
+            handle.close()
+            return holder
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"pid {os.getpid()} since {time.strftime('%H:%M:%S')}\n")
+        handle.flush()
+        self._file = handle
+        return None
+
+    def release(self) -> None:
+        if self._file is not None:
+            fcntl.flock(self._file, fcntl.LOCK_UN)
+            self._file.close()
+            self._file = None
+
+
+def encode_only() -> bool:
+    return bool(os.environ.get(ENCODE_ONLY_ENV))
+
+
+def prebuilt_dir() -> Path | None:
+    value = os.environ.get(PREBUILT_ENV)
+    return Path(value) if value else None
+
+
+def have_keys(prebuilt: Path) -> set[str]:
+    """The keys listed in prebuilt/HAVE_FILE (the box: what the PC already holds)."""
+    path = prebuilt / HAVE_FILE
+    return set(path.read_text().split()) if path.exists() else set()
+
+
+def done_keys(prebuilt: Path) -> list[str]:
+    """Every complete prebuilt point under `prebuilt`, as its key."""
+    return sorted(str(p.relative_to(prebuilt))[:-len(".done")]
+                  for p in prebuilt.rglob("*.done"))
+
+
+class GpuUnavailable(SystemExit):
+    """The GPU path cannot go on: aws_measure falls back to CPU scoring."""
+
+    def __init__(self, reason: str):
+        print(f"gpu-score: {reason}: falling back to CPU scoring on a box", flush=True)
+        super().__init__(FALLBACK_EXIT)
+
+
+class EncodeRounds:
+    """This PC's side of the encode rounds (module doc), one per scoring run."""
+
+    def __init__(self, command: list[str], prebuilt: Path, work: Path,
+                 runner_round: Callable[[list[str]], int] | None = None,
+                 gpu_check: Callable[[], str | None] = wait_for_gpu):
+        """`runner_round(argv)` runs a round and returns its status (default: a
+        subprocess); `gpu_check()` is the guard before each batch."""
+        self.command, self.prebuilt, self.work = command, prebuilt, work
+        self._run = runner_round or (lambda argv: subprocess.call(argv))
+        self._gpu_check = gpu_check
+        self._lock = threading.Lock()
+        self.rounds = 0
+        self.local_encodes = 0
+        #: The result files this run has used (cached or measured): the next round's seed.
+        self.used: set[Path] = set()
+
+    @classmethod
+    def from_env(cls, work: Path) -> "EncodeRounds | None":
+        value, prebuilt = os.environ.get(ROUND_COMMAND_ENV), prebuilt_dir()
+        if not value or prebuilt is None or encode_only():
+            return None
+        return cls(json.loads(value), prebuilt, work)
+
+    def note(self, result_path: Path) -> None:
+        self.used.add(result_path)
+
+    def ensure(self, jobs: list, missing_of: Callable[[list], list]) -> None:
+        """Before a batch: the GPU guards, then one round for the points it lacks.
+        `missing_of(jobs)`: the jobs neither cached nor prebuilt."""
+        reason = self._gpu_check()
+        if reason:
+            raise GpuUnavailable(reason)
+        if not missing_of(jobs):
+            return
+        with self._lock:  # concurrent batches (quick's L1 and probe) share one round
+            missing = missing_of(jobs)
+            if not missing:
+                return
+            status = self._run(self.round_argv())
+            self.rounds += 1
+            if status != 0:
+                raise GpuUnavailable(f"encode round {self.rounds} failed (status {status})")
+            still = missing_of(jobs)
+            self.local_encodes += len(still)
+            print(f"gpu-score: round {self.rounds}: {len(missing) - len(still)} of "
+                  f"{len(missing)} points encoded on the box"
+                  + (f"; {len(still)} are encoded here" if still else ""), flush=True)
+
+    def round_argv(self) -> list[str]:
+        """The round's aws_measure call; writes its seed (links to the used results)
+        and the list of points held here."""
+        seed = self.prebuilt.parent / "seed"
+        for link in sorted(seed.rglob("*"), reverse=True) if seed.exists() else ():
+            link.unlink() if link.is_symlink() or link.is_file() else link.rmdir()
+        for path in sorted(self.used):
+            if path.exists():
+                target = seed / path.relative_to(self.work)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(path.resolve())
+        seed.mkdir(parents=True, exist_ok=True)
+        self.prebuilt.mkdir(parents=True, exist_ok=True)
+        have = self.prebuilt.parent / HAVE_FILE
+        have.write_text("".join(f"{k}\n" for k in done_keys(self.prebuilt)))
+        tool = Path(__file__).resolve().parents[2] / "tools" / "dev" / "aws_measure.py"
+        return [sys.executable, str(tool), "--encode-round", str(self.prebuilt),
+                "--seed", str(seed), "--have", str(have), "--", *self.command]

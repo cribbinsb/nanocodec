@@ -1,0 +1,167 @@
+"""nceval.gpuscore and aws_measure's GPU path: the guards, the fallback, the encode rounds
+and a reclaim mid-round (nothing is rented, no GPU is used)."""
+import datetime
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "dev"))
+import aws_measure  # noqa: E402
+from nceval import gpuscore  # noqa: E402
+
+
+def test_a_second_gpu_run_is_refused_until_the_first_ends(tmp_path):
+    first, second = gpuscore.GpuLock(tmp_path / "gpu.lock"), gpuscore.GpuLock(tmp_path / "gpu.lock")
+    assert first.acquire() is None
+    assert "pid" in second.acquire()  # names the holder, never waits
+    first.release()
+    assert second.acquire() is None
+    second.release()
+
+
+def test_the_memory_gate_needs_the_free_memory_it_asks_for():
+    noon = datetime.datetime(2026, 11, 24, 12, 0)
+    assert gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: 11788, noon) is None
+    assert "under 8192" in gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: 8000, noon)
+    assert gpuscore.gate_reason(gpuscore.BATCH_FREE_MIB, lambda: 8000, noon) is None
+    assert "no GPU memory" in gpuscore.gate_reason(gpuscore.START_FREE_MIB, lambda: None, noon)
+
+
+@pytest.mark.parametrize("hour,minute,quiet", [(0, 44, False), (0, 45, True), (2, 19, True),
+                                               (2, 59, True), (3, 0, False), (12, 0, False)])
+def test_never_in_the_quiet_hours(hour, minute, quiet):
+    now = datetime.datetime(2026, 11, 24, hour, minute)
+    assert gpuscore.in_quiet_hours(now) is quiet
+    reason = gpuscore.gate_reason(0, lambda: 32000, now)
+    assert (reason is not None and "quiet hours" in reason) is quiet
+
+
+def test_the_batch_gate_waits_for_memory_then_gives_up(monkeypatch):
+    monkeypatch.setattr(gpuscore, "in_quiet_hours", lambda now=None: False)
+    free = iter([1000, 1000, 5000])
+    slept = []
+    assert gpuscore.wait_for_gpu(4096, lambda: next(free), wait_s=60, poll_s=1,
+                                 sleep=slept.append) is None
+    assert slept == [1, 1]
+    assert "under 4096" in gpuscore.wait_for_gpu(4096, lambda: 1000, wait_s=0, poll_s=1,
+                                                 sleep=slept.append)
+
+
+def rounds(tmp_path, run_round, gpu_check=lambda: None):
+    return gpuscore.EncodeRounds(["python3", "-m", "nceval.quick", "--json", "x"],
+                                 tmp_path / "home" / "prebuilt", tmp_path / "work",
+                                 run_round, gpu_check)
+
+
+def test_a_guard_failing_before_a_batch_falls_back_to_cpu_scoring(tmp_path):
+    encode = rounds(tmp_path, lambda argv: 0, gpu_check=lambda: "1000 MiB free")
+    with pytest.raises(SystemExit) as stop:
+        encode.ensure([1], lambda jobs: jobs)
+    assert stop.value.code == gpuscore.FALLBACK_EXIT
+
+
+def test_a_failed_round_falls_back_to_cpu_scoring(tmp_path):
+    encode = rounds(tmp_path, lambda argv: 1)
+    with pytest.raises(SystemExit) as stop:
+        encode.ensure([1], lambda jobs: jobs)
+    assert stop.value.code == gpuscore.FALLBACK_EXIT
+
+
+def test_one_round_per_batch_seeded_with_the_used_results(tmp_path):
+    work = tmp_path / "work"
+    used = work / "realuse" / "f150-ip300" / "clip" / "fam" / "cbr300-abc.json"
+    used.parent.mkdir(parents=True)
+    used.write_text("{}")
+    missing = {"a", "b", "c"}
+    calls = []
+
+    def run_round(argv):
+        calls.append(argv)
+        seed = Path(argv[argv.index("--seed") + 1])
+        assert (seed / used.relative_to(work)).read_text() == "{}"
+        missing.difference_update({"a", "b"})  # the box brought back two of three
+        return 0
+    encode = rounds(tmp_path, run_round)
+    encode.note(used)
+    encode.ensure(["a", "b", "c"], lambda jobs: [j for j in jobs if j in missing])
+    encode.ensure(["a", "b"], lambda jobs: [j for j in jobs if j in missing])  # no new round
+    assert len(calls) == 1 and encode.rounds == 1 and encode.local_encodes == 1
+    assert calls[0][calls[0].index("--") + 1:] == encode.command
+
+
+def complete(prebuilt: Path, key: str, suffix: str = ".h264") -> None:
+    base = prebuilt / key
+    base.parent.mkdir(parents=True, exist_ok=True)
+    for ext in (suffix, ".recon.txt", ".times.txt"):
+        Path(f"{base}{ext}").write_text(ext)
+    Path(f"{base}.done").touch()
+
+
+def test_a_reclaim_mid_round_loses_only_the_points_in_flight(tmp_path):
+    """The box finished two points, was writing a third (no .done yet) when it was
+    reclaimed: the pull brings the two complete ones into the PC's prebuilt directory,
+    the third does not count as there, and the retry's box is told to skip the two."""
+    back, target = tmp_path / "back" / aws_measure.PREBUILT, tmp_path / "prebuilt"
+    complete(back, "clip/fam/cbr300-a")
+    complete(back, "clip/fam/cbr600-b")
+    Path(f"{back}/clip/fam/cbr900-c.h264").parent.mkdir(parents=True, exist_ok=True)
+    Path(f"{back}/clip/fam/cbr900-c.h264").write_text("half")  # in flight
+    have = tmp_path / "have.txt"
+    have.write_text("")
+    pull = aws_measure.Pull(target, have)
+    assert pull.merge(tmp_path / "back") == 2
+    assert gpuscore.done_keys(target) == ["clip/fam/cbr300-a", "clip/fam/cbr600-b"]
+    pull.refresh_have()
+    assert have.read_text().split() == ["clip/fam/cbr300-a", "clip/fam/cbr600-b"]
+    assert pull.remote(aws_measure.warm_layout("job")).endswith("/prebuilt")
+
+
+def test_a_reclaimed_round_s_retry_skips_what_came_back(tmp_path, monkeypatch):
+    target, have = tmp_path / "prebuilt", tmp_path / "have.txt"
+    have.write_text("")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "manifest.txt").write_text("")
+    monkeypatch.setattr(aws_measure, "CLOUD_WORK", tmp_path / "cloud")
+    runs = [type("R", (), {"clips": [], "remote_json": "r.json"})()]
+    seen = []
+
+    def warm_session(*args):
+        seen.append(have.read_text().split())
+        if len(seen) == 1:
+            complete(target, "clip/fam/cbr300-a")  # pulled while it ran
+            raise aws_measure.RemoteFailure("the instance is terminated: "
+                                            "Server.SpotInstanceTermination", [])
+        return {"stage_minutes": {}}
+    monkeypatch.setattr(aws_measure, "warm_session", warm_session)
+    aws_measure.rent(None, True, aws_measure.ARM, (), 0, None, stage, tmp_path, [], {}, runs,
+                     aws_measure.warm_layout("job"), {}, aws_measure.Pull(target, have))
+    assert seen == [[], ["clip/fam/cbr300-a"]]
+
+
+def test_the_box_runs_the_command_encode_only_in_its_own_cache():
+    layout = aws_measure.warm_layout("job")
+    env = aws_measure.encode_env(layout)
+    assert f"{gpuscore.ENCODE_ONLY_ENV}=1" in env
+    assert f"NC_WORK={layout.root}/" in env  # never the box's CPU-scored cache
+    setup = " && ".join(aws_measure.encode_setup(layout))
+    assert f"{layout.root}/seed/." in setup and gpuscore.HAVE_FILE in setup
+
+
+def test_a_busy_gpu_scores_on_a_box_instead(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpuscore, "lock_path", lambda: tmp_path / "gpu.lock")
+    holder = gpuscore.GpuLock()
+    assert holder.acquire() is None
+    args = type("A", (), {"command": ["python3", "-m", "nceval.quick", "--json", "x"]})()
+    assert aws_measure.gpu_score(args) is None
+    holder.release()
+    monkeypatch.setattr(gpuscore, "gate_reason", lambda minimum: "7000 MiB free")
+    assert aws_measure.gpu_score(args) is None
+
+
+def test_have_keys_reads_the_pc_s_list(tmp_path):
+    (tmp_path / gpuscore.HAVE_FILE).write_text("a/b/c\nd/e/f\n")
+    assert gpuscore.have_keys(tmp_path) == {"a/b/c", "d/e/f"}
+    assert json.dumps(sorted(gpuscore.have_keys(tmp_path / "none"))) == "[]"

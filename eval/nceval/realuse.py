@@ -55,7 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import jreal, rate_ladder, retention
+from . import gpuscore, jreal, rate_ladder, retention
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
@@ -147,6 +147,11 @@ class Runner:
         self.stored_ms_ssim, self.prebuilt, self.xpsnr = stored_ms_ssim, prebuilt, xpsnr
         self.stored_xpsnr = stored_xpsnr
         self.workers, self.over_budget = min(workers, max_workers()), over_budget
+        # Encode on boxes, score on the PC's GPU (nceval.gpuscore): set by aws_measure's
+        # environment, here (the rounds) and on the box (encode-only).
+        self.encode_only = gpuscore.encode_only()
+        self.prebuilt = self.prebuilt or gpuscore.prebuilt_dir()
+        self.rounds = gpuscore.EncodeRounds.from_env(paths.work)
         self._benches: dict[int, Bench] = {}
         #: Points that are not rate-valid (rate_valid: buffer broken, or average
         #: rate too far over the target, e.g. openh264 RC's floor on fast pans).
@@ -165,7 +170,8 @@ class Runner:
                                                    metric_set="real",
                                                    stored_ms_ssim=self.stored_ms_ssim,
                                                    prebuilt=self.prebuilt, xpsnr=self.xpsnr,
-                                                   stored_xpsnr=self.stored_xpsnr)
+                                                   stored_xpsnr=self.stored_xpsnr,
+                                                   encode_only=self.encode_only)
         return self._benches[(frames, intra)]
 
     def points(self, families: list[Family], clips: list[Clip], frames: int,
@@ -280,6 +286,9 @@ class Runner:
             if skip and not self.skip_missing:
                 raise MissingPoints([jobs[i] for i in sorted(skip)])
             self.skipped += len(skip)
+        if self.rounds is not None:
+            self.rounds.ensure(jobs, lambda batch: [
+                (b, p) for b, p in batch if not b.cached(p) and not b.has_prebuilt(p)])
         offsets = offsets or [0, len(jobs)]
         group = lambda index: next(g for g in range(len(offsets) - 1) if index < offsets[g + 1])
         key = lambda index: (group(index), jobs[index][1].clip.name)
@@ -289,7 +298,9 @@ class Runner:
         stop = threading.Event()
 
         def measure(index: int) -> None:
-            if stop.is_set():
+            # encode-only (on a box): every point of the batch, whatever the early
+            # stops on its missing results say (the PC decides; gpuscore)
+            if stop.is_set() and not self.encode_only:
                 return
             try:
                 result = None if index in skip else self._measure_one(jobs[index])
@@ -329,6 +340,8 @@ class Runner:
         bench, point = job
         try:
             result = bench.measure(point)
+            if result is not None and self.rounds is not None:
+                self.rounds.note(bench.result_path(point))
         except ProcessFailed as refusal:
             if not point.family.own:
                 raise

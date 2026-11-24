@@ -62,18 +62,18 @@ from .codecs import Codec
 from .config import Paths, find_tool, load_paths, openh264_harness, quality_reference
 from .conformance import gate_stream
 from .encoders.nanocodec import preset_cli_args
-from . import rate_ladder, svcbase
+from . import gpuscore, rate_ladder, svcbase
 from .infosei import strip_info_sei
 from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, anchor_check, combination_key,
                          gate_arguments, level_satisfies, point_check)
 from .diskguard import check_disk
 from .encoders.base import fps_fraction
 from .fingerprint import measurement_fingerprint
-from .framepipe import PSNR_CAP_DB, ProcessFailed
+from .framepipe import PSNR_CAP_DB, FrameHashSink, ProcessFailed
 from .framestats import coded_at_times, probe_frames, with_held_frames
 from .metrics import (REAL_METRICS_REVISION, REAL_MS_SSIM_REVISION, REAL_XPSNR_REVISION, MetricSession,
                       PsnrMetric, StreamSpec, gpu_slot_need, real_metrics, vmaf_v1_and_ms_ssim)
-from .point import coded_format, run_point
+from .point import coded_format, encode_streamed, run_point
 from .slots import cpu_slots, gpu_slots, nvenc_slots
 from .stages import STAGES, decide
 from .sweep import payload_bytes
@@ -527,6 +527,11 @@ class Bench:
     #: With `xpsnr`: reuse a stored result without it (score XPSNR only on the points
     #: this run measures anyway: a chart render, whose missing points must not lack it).
     stored_xpsnr: bool = False
+    #: Encode only (nceval.gpuscore, on a rented box): an uncached point is encoded into
+    #: `prebuilt` and `measure` returns None; nothing is scored. Points the scoring PC
+    #: already holds (gpuscore.HAVE_FILE) are not encoded again.
+    encode_only: bool = False
+    _have_keys: set[str] | None = field(default=None, repr=False)
 
     def tool_hash(self, family: Family) -> str:
         with self.lock:
@@ -582,11 +587,55 @@ class Bench:
 
     def has_prebuilt(self, point: Point) -> bool:
         """Whether `prebuilt` holds the point's stream (or its refusal)."""
+        if self.encode_only and self.prebuilt_key(point) in self._have():
+            return True
         base = self.prebuilt_base(point)
         suffix = point.family.codec.bitstream_suffix
         # .done without its stream: scored once, the stream deleted since; encode here
         return (Path(f"{base}.done").exists() and Path(f"{base}{suffix}").exists()) \
             or Path(f"{base}.failed").exists()
+
+    def _have(self) -> set[str]:
+        with self.lock:
+            if self._have_keys is None:
+                self._have_keys = gpuscore.have_keys(self.prebuilt)
+            return self._have_keys
+
+    def encode_prebuilt(self, point: Point) -> None:
+        """Encode one point into `prebuilt` (encode-only mode): the stream, our encoder's
+        rate log and coded times, and its reconstruction's per-frame digests
+        (yuv.FRAME_HASH), each written under a temporary name and `.done` last; a refusal
+        writes `.failed` (as tools/dev/remote_jobs.py does)."""
+        family, base = point.family, self.prebuilt_base(point)
+        base.parent.mkdir(parents=True, exist_ok=True)
+        suffix = family.codec.bitstream_suffix
+        outputs = {name: Path(f"{base}{name}.partial")
+                   for name in (suffix, ".rate.csv", ".times.txt", ".recon.txt")}
+        fmt = YuvFormat(point.clip.width, point.clip.height)
+        try:
+            with self.frames_of(point.clip) as source:
+                if family.own:
+                    rate_log = outputs[".rate.csv"] if point.kbps else None
+                    hashes = FrameHashSink()
+                    with cpu_slots(1):
+                        frames = encode_streamed(lambda recon: self.command(
+                            point, outputs[suffix], recon, rate_log, outputs[".times.txt"],
+                            source), fmt, [hashes])
+                    if frames != self.frames:
+                        raise ProcessFailed(f"encoder reconstructed {frames} frames, "
+                                            f"expected {self.frames}")
+                    outputs[".recon.txt"].write_text("".join(f"{d}\n" for d in hashes.digests))
+                else:
+                    self.encode(point, outputs[suffix], source=source)
+        except (ProcessFailed if family.own else RuntimeError) as error:  # a refusal
+            Path(f"{base}.failed").write_text(json.dumps(
+                {"status": 1, "stderr": str(error).splitlines()[-4:]}) + "\n")
+            return
+        finally:
+            for name, partial in outputs.items():
+                if partial.exists():
+                    partial.rename(f"{base}{name}")
+        Path(f"{base}.done").touch()
 
     def point_dir(self, family: Family, clip: Clip) -> Path:
         # The cache keys on the family's name, not its codec (`identity`), so an
@@ -700,6 +749,10 @@ class Bench:
         cached = self._reusable(point, result_path)
         if cached is not None:
             return cached
+        if self.encode_only:
+            if not self.spatial(point.family) and not self.has_prebuilt(point):
+                self.encode_prebuilt(point)
+            return None
         with entry_lock(result_path):
             cached = self._reusable(point, result_path)
             if cached is not None:
