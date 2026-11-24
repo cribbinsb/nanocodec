@@ -89,14 +89,14 @@ def test_a_reclaim_mid_round_loses_only_the_points_in_flight(tmp_path):
     """The box finished two points, was writing a third (no .done yet) when it was
     reclaimed: the pull brings the two complete ones into the PC's prebuilt directory,
     the third does not count as there, and the retry's box is told to skip the two."""
-    back, target = tmp_path / "back" / aws_measure.PREBUILT, tmp_path / "prebuilt"
+    back, target = tmp_path / "back" / aws_measure.PREBUILT / "0", tmp_path / "prebuilt"
     complete(back, "clip/fam/cbr300-a")
     complete(back, "clip/fam/cbr600-b")
     Path(f"{back}/clip/fam/cbr900-c.h264").parent.mkdir(parents=True, exist_ok=True)
     Path(f"{back}/clip/fam/cbr900-c.h264").write_text("half")  # in flight
     have = tmp_path / "have.txt"
     have.write_text("")
-    pull = aws_measure.Pull(target, have)
+    pull = aws_measure.Pull([target], [have])
     assert pull.merge(tmp_path / "back") == 2
     assert gpuscore.done_keys(target) == ["clip/fam/cbr300-a", "clip/fam/cbr600-b"]
     pull.refresh_have()
@@ -123,17 +123,17 @@ def test_a_reclaimed_round_s_retry_skips_what_came_back(tmp_path, monkeypatch):
         return {"stage_minutes": {}}
     monkeypatch.setattr(aws_measure, "warm_session", warm_session)
     aws_measure.rent(None, True, aws_measure.ARM, (), 0, None, stage, tmp_path, [], {}, runs,
-                     aws_measure.warm_layout("job"), {}, aws_measure.Pull(target, have))
+                     aws_measure.warm_layout("job"), {}, aws_measure.Pull([target], [have]))
     assert seen == [[], ["clip/fam/cbr300-a"]]
 
 
 def test_the_box_runs_the_command_encode_only_in_its_own_cache():
     layout = aws_measure.warm_layout("job")
-    env = aws_measure.encode_env(layout)
+    env = aws_measure.encode_env(layout, 1)
     assert f"{gpuscore.ENCODE_ONLY_ENV}=1" in env
-    assert f"NC_WORK={layout.root}/" in env  # never the box's CPU-scored cache
-    setup = " && ".join(aws_measure.encode_setup(layout))
-    assert f"{layout.root}/seed/." in setup and gpuscore.HAVE_FILE in setup
+    assert f"NC_WORK={layout.root}/{aws_measure.ENCODE_WORK}/1" in env  # its own cache
+    setup = " && ".join(aws_measure.encode_setup(layout, 2))
+    assert f"{layout.root}/seed/1/." in setup and f"{layout.root}/have-1.txt" in setup
 
 
 def test_a_full_service_scores_on_a_box_instead(tmp_path, monkeypatch):
@@ -220,11 +220,17 @@ def test_a_retry_of_the_same_command_reuses_its_streams(tmp_path, monkeypatch):
     assert not home.exists()
 
 
+def entry_env(tmp_path, index):
+    return {gpuscore.PREBUILT_ENV: str(tmp_path / f"home{index}" / "prebuilt"),
+            gpuscore.ROUND_COMMAND_ENV: json.dumps(["python3", "-m", "nceval.quick"])}
+
+
 def test_a_batch_runs_side_by_side_and_records_each_status(tmp_path):
-    spec = [{"argv": [sys.executable, "-c", f"import sys; sys.exit({code})"], "env": {},
-             "status": str(tmp_path / f"s{code}")} for code in (0, gpuscore.FALLBACK_EXIT)]
+    spec = [{"argv": [sys.executable, "-c", f"import sys; sys.exit({code})"],
+             "env": entry_env(tmp_path, code), "status": str(tmp_path / f"s{code}")}
+            for code in (0, gpuscore.FALLBACK_EXIT)]
     (tmp_path / "batch.json").write_text(json.dumps(spec))
-    gpuscore.run_batch(tmp_path / "batch.json")
+    gpuscore.run_batch(tmp_path / "batch.json", lambda argv: 0)
     assert (tmp_path / "s0").read_text().strip() == "0"
     assert (tmp_path / f"s{gpuscore.FALLBACK_EXIT}").read_text().strip() == "75"
 
@@ -297,7 +303,7 @@ def test_fixedqp_ab_takes_the_gpu_path_but_gap_and_cost_stay_on_boxes():
 
 
 def test_an_encode_round_of_our_encoder_may_go_to_an_arm_box_whatever_its_module():
-    command = aws_measure.Command.parse(["python3", "-m", "nceval.fixedqp", "ab", "--json", "x"])
+    command = aws_measure.Command.parse(["python3", "-m", "nceval.fixedqp", "gap", "--json", "x"])
     run = aws_measure.Plan(command, [], [])
     assert "reference encoders" in aws_measure.arm_reason([run], [])
     run.encode_only = True
@@ -357,9 +363,95 @@ def test_a_batch_runs_at_most_batch_parallel_commands_at_once(tmp_path):
     code = ("import os, sys, time; d = sys.argv[1]; n = os.path.join(d, str(os.getpid())); "
             "open(n, 'w').close(); time.sleep(0.3); "
             "c = len(os.listdir(d)); os.remove(n); sys.exit(min(c, 50))")
-    spec = [{"argv": [sys.executable, "-c", code, str(marker)], "env": {},
+    spec = [{"argv": [sys.executable, "-c", code, str(marker)], "env": entry_env(tmp_path, i),
              "status": str(tmp_path / f"s{i}")} for i in range(gpuscore.BATCH_PARALLEL + 3)]
     (tmp_path / "batch.json").write_text(json.dumps(spec))
-    gpuscore.run_batch(tmp_path / "batch.json")
+    gpuscore.run_batch(tmp_path / "batch.json", lambda argv: 0)
     peaks = [int((tmp_path / f"s{i}").read_text()) for i in range(len(spec))]
     assert max(peaks) <= gpuscore.BATCH_PARALLEL
+
+
+def test_a_batch_s_first_round_packs_every_command_into_one_round(tmp_path):
+    """2026-11-24: a 26-quick batch whose commands each ran their own round launched 14
+    boxes ($1.19). The batch's first round now carries all 26 commands."""
+    rounds_run = []
+
+    def call(argv):
+        rounds_run.append(json.loads(Path(argv[argv.index("--encode-rounds") + 1]).read_text()))
+        return 0
+    spec = [{"argv": [sys.executable, "-c", "pass"], "env": entry_env(tmp_path, i),
+             "status": str(tmp_path / f"s{i}")} for i in range(26)]
+    (tmp_path / "batch.json").write_text(json.dumps(spec))
+    gpuscore.run_batch(tmp_path / "batch.json", call)
+    assert len(rounds_run) == 1 and len(rounds_run[0]) == 26
+    assert {r["prebuilt"] for r in rounds_run[0]} == \
+        {e["env"][gpuscore.PREBUILT_ENV] for e in spec}
+
+
+def test_requests_waiting_together_go_to_one_round(tmp_path):
+    calls = []
+    broker = gpuscore.RoundBroker(tmp_path, tmp_path / "rounds.jsonl", None,
+                                  lambda argv: calls.append(argv) or 0, gather_s=60)
+    for index in range(5):
+        (tmp_path / f"req-{index}.json").write_text(json.dumps({"command": [str(index)]}))
+    assert broker.serve_once(running=6) == 0  # one more command may still ask
+    assert broker.serve_once(running=5) == 5  # every running command is waiting
+    assert len(calls) == 1
+    assert sorted(p.name for p in tmp_path.glob("req-*.status")) == \
+        [f"req-{i}.json.status" for i in range(5)]
+    (tmp_path / "req-9.json").write_text("{}")
+    assert broker.serve_once(running=3, now=time.time() + 61) == 1  # waited long enough
+
+
+def test_a_round_past_the_batch_budget_is_refused(tmp_path):
+    log = tmp_path / "rounds.jsonl"
+    log.write_text(json.dumps({"estimated_usd": 0.2}) + "\n" +
+                   json.dumps({"estimated_usd": 0.15}) + "\n")
+    calls = []
+    broker = gpuscore.RoundBroker(tmp_path, log, 0.3, calls.append)
+    assert broker.run_round([{"command": ["x"]}]) == 1 and calls == []
+    assert gpuscore.rounds_spent(log) == pytest.approx(0.35)
+
+
+def test_a_command_s_round_goes_through_the_broker(tmp_path, monkeypatch):
+    broker = tmp_path / "broker"
+    broker.mkdir()
+    monkeypatch.setenv(gpuscore.BROKER_ENV, str(broker))
+
+    def answer(seconds):
+        for request in broker.glob("req-*.json"):
+            Path(f"{request}.status").write_text("0\n")
+            request.unlink()
+    monkeypatch.setattr(gpuscore.time, "sleep", answer)
+    calls = []
+    encode = rounds(tmp_path, calls.append)
+    encode.ensure([1], lambda jobs: jobs if encode.rounds == 0 else [])
+    assert encode.rounds == 1 and calls == []  # the broker ran it, not this process
+
+
+def test_a_26_command_round_is_one_box_job(tmp_path, monkeypatch):
+    """Fake session: the 26 requests of a batch's first round are staged, rented and
+    pulled as ONE warm-box job."""
+    rents = []
+    monkeypatch.setattr(aws_measure, "STAGE_ROOT", tmp_path / "stage")
+    monkeypatch.setattr(aws_measure, "plan", lambda command, index, layout: aws_measure.Plan(
+        command, [], [], layout=layout))
+    monkeypatch.setattr(aws_measure, "choose_machine", lambda *a: aws_measure.ARM)
+    monkeypatch.setattr(aws_measure, "stage", lambda stage_dir, *a: stage_dir.mkdir(parents=True))
+    monkeypatch.setattr(aws_measure, "local_decodes", lambda run: {})
+    monkeypatch.setattr(aws_measure, "rent", lambda *a: rents.append(a) or {
+        "estimated_usd": 0.02, "stage_minutes": {"run": 1.0}, "warm_box": "i-1"})
+    requests = []
+    for i in range(26):
+        (tmp_path / f"seed{i}").mkdir()
+        (tmp_path / f"have{i}").write_text("")
+        requests.append({"command": ["python3", "-m", "nceval.quick", "--json", f"o{i}"],
+                         "prebuilt": str(tmp_path / f"p{i}"), "seed": str(tmp_path / f"seed{i}"),
+                         "have": str(tmp_path / f"have{i}")})
+    args = type("A", (), {"arch": "auto", "tree_commit": None, "dry_run": False,
+                          "run_minutes": 35, "rounds_log": str(tmp_path / "rounds.jsonl")})()
+    cloud = aws_measure.encode_rounds(args, requests)
+    assert len(rents) == 1 and cloud["commands"] == 26
+    runs, pull = rents[0][10], rents[0][13]
+    assert len(runs) == 26 and len(pull.targets) == 26
+    assert gpuscore.rounds_spent(tmp_path / "rounds.jsonl") == pytest.approx(0.02)

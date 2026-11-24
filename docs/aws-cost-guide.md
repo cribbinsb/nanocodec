@@ -326,6 +326,14 @@ boxes, score on the PC's GPU"). `auto` is the default and takes the GPU for ncev
 nceval.screen, nceval.levels final-check, nceval.fixedqp ab and a `--batch` (train's
 screens, side by side in one scope); `--score cpu` keeps today's CPU scoring on a box.
 `fixedqp gap` and `cost` stay on boxes (gap's reference encoders run x86 quality builds).
+**Encode rounds are packed (2026-11-24):** a 26-quick batch whose commands each ran
+their own round launched 14 new boxes ($1.19 against ~$0.3). Now every GPU-scored run
+(a batch or one command) has one round broker: its first round carries every command at
+once, later rounds carry every request waiting together, and rounds run one at a time, so a
+batch holds at most one warm box. `aws_measure` prints the planned first round's dollars
+before it starts and refuses a batch whose plan passes `--budget`; the broker refuses a
+round once the batch's rounds have cost `--budget`. Each result carries `batch_rounds`,
+`batch_rounds_usd` and `batch_boxes`.
 fixedqp ab's first round runs ahead of its rate probes: the box codes the probes that choose
 the quantizers and every point, and the probes come back without their CPU times. The command runs here with VMAFx CUDA; each batch's missing points
 are encoded on a warm Graviton box (an encode round: the command run encode-only, replayed

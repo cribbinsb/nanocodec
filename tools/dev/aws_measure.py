@@ -871,33 +871,42 @@ def remote_env(layout: Layout = Layout()) -> str:
                      f"NC_LEVERS_SPOOL={layout.spool}", f"{ON_BOX_ENV}=1"])
 
 
-def encode_env(layout: Layout) -> str:
-    """An encode round's environment on top of remote_env: encode-only, into the job's
-    own prebuilt directory, its point cache the job's own (seeded with the PC's GPU
-    results, which never reach the box's CPU-scored cache)."""
-    return " ".join([f"NC_WORK={layout.root}/{ENCODE_WORK}", f"{gpuscore.ENCODE_ONLY_ENV}=1",
-                     f"{gpuscore.PREBUILT_ENV}={layout.root}/{PREBUILT}"])
+def encode_dirs(layout: Layout, index: int) -> tuple[str, str]:
+    """An encode round's request `index`: its work and prebuilt directories on the box
+    (every request's prebuilt directory under one PREBUILT, the round's one pull)."""
+    return f"{layout.root}/{ENCODE_WORK}/{index}", f"{layout.root}/{PREBUILT}/{index}"
 
 
-def rate_probes_command(layout: Layout) -> str:
-    """After an encode round's command: its rate probes (fixedqp's quantizer choice) into
-    the prebuilt directory, at their paths in the work directory, so they come back with
-    the streams (nceval.gpuscore.import_rate_probes)."""
-    work, target = f"{layout.root}/{ENCODE_WORK}", \
-        f"{layout.root}/{PREBUILT}/{gpuscore.RATE_PROBES}"
+def encode_env(layout: Layout, index: int) -> str:
+    """A request's environment on top of remote_env: encode-only, into its own prebuilt
+    directory, its point cache its own (seeded with the PC's GPU results, which never
+    reach the box's CPU-scored cache)."""
+    work, prebuilt = encode_dirs(layout, index)
+    return " ".join([f"NC_WORK={work}", f"{gpuscore.ENCODE_ONLY_ENV}=1",
+                     f"{gpuscore.PREBUILT_ENV}={prebuilt}"])
+
+
+def rate_probes_command(layout: Layout, index: int) -> str:
+    """After a request's command: its rate probes (fixedqp's quantizer choice) into its
+    prebuilt directory, at their paths in its work directory, so they come back with the
+    streams (nceval.gpuscore.import_rate_probes)."""
+    work, prebuilt = encode_dirs(layout, index)
     return (f"(cd {work} && find . -name 'rate-*.json' -print0 | "
-            f"xargs -0 -r cp --parents -t {target}) 2>/dev/null || true")
+            f"xargs -0 -r cp --parents -t {prebuilt}/{gpuscore.RATE_PROBES}) "
+            f"2>/dev/null || true")
 
 
-def encode_setup(layout: Layout) -> list[str]:
-    """An encode round's readiness: its work seeded with the PC's results, the keys the
-    PC holds beside its prebuilt directory, the checkpoint marker the streams come back
-    from."""
-    work, prebuilt = f"{layout.root}/{ENCODE_WORK}", f"{layout.root}/{PREBUILT}"
-    return [f"mkdir -p {work}/{WORK_SUBDIR} {prebuilt}/{gpuscore.RATE_PROBES}",
-            f"cp -rL {layout.root}/seed/. {work}/",
-            f"cp {layout.root}/{gpuscore.HAVE_FILE} {prebuilt}/{gpuscore.HAVE_FILE}",
-            f"touch {prebuilt}/{layout.marker}"]
+def encode_setup(layout: Layout, requests: int) -> list[str]:
+    """An encode round's readiness: each request's work seeded with the PC's results
+    (staged as seed/<i>), the keys the PC holds (have-<i>.txt) beside its prebuilt
+    directory; the checkpoint marker the streams come back from."""
+    steps = []
+    for index in range(requests):
+        work, prebuilt = encode_dirs(layout, index)
+        steps += [f"mkdir -p {work}/{WORK_SUBDIR} {prebuilt}/{gpuscore.RATE_PROBES}",
+                  f"cp -rL {layout.root}/seed/{index}/. {work}/",
+                  f"cp {layout.root}/have-{index}.txt {prebuilt}/{gpuscore.HAVE_FILE}"]
+    return steps + [f"touch {layout.root}/{PREBUILT}/{layout.marker}"]
 
 
 def box_setup(machine: str = X86) -> list[str]:
@@ -1032,16 +1041,12 @@ def run_command(run: Plan, runs: list[Plan] | None = None) -> str:
             "END {print s + 0}'); [ \"$now\" != \"$prev\" ] && echo \"job CPU ${now} s\"; "
             "prev=$now; done; } & beat=$!; ")
     stop = "pkill -P $beat 2>/dev/null; kill $beat 2>/dev/null; "  # and its sleep
-    encoding = getattr(run, "encode_only", False)
+    if getattr(run, "encode_only", False):
+        return encode_run_command(run, runs or [run], beat, stop, busy, workers)
     if not runs:
-        env = remote_env(run.layout) + (f" {encode_env(run.layout)}" if encoding else "")
-        # encode-only, the command's decisions on missing results may fail it: its
-        # streams are the result, and the PC scores (and encodes) whatever is missing
-        status = ("status=0; echo \"encode-only: the command ended with status $?\"; "
-                  + rate_probes_command(run.layout)) if encoding else "status=$?"
         return (f"cpu0=$(head -1 /proc/stat); {beat}cd {run.layout.repo}/eval && "
-                f"{env} {shlex.join(run.command.argv())} {workers}; "
-                f"{status}; {stop}{busy}; (exit $status)")
+                f"{remote_env(run.layout)} {shlex.join(run.command.argv())} {workers}; "
+                f"status=$?; {stop}{busy}; (exit $status)")
     # A batch: side by side, each with the box's workers (the slots share the cores).
     started = " ".join(f"{remote_env(run.layout)} {shlex.join(r.command.argv())} {workers} & "
                        f"p{i}=$!;" for i, r in enumerate(runs))
@@ -1050,6 +1055,24 @@ def run_command(run: Plan, runs: list[Plan] | None = None) -> str:
     # No `exit` (see above): a failed cd leaves status 1.
     return (f"cpu0=$(head -1 /proc/stat); {beat}status=1; cd {run.layout.repo}/eval && "
             f"{{ {started} status=0; {waits} }}; {stop}{busy}; (exit $status)")
+
+
+def encode_run_command(run: Plan, runs: list[Plan], beat: str, stop: str, busy: str,
+                       workers: str) -> str:
+    """An encode round's run: its requests' commands side by side, each encode-only in
+    its own work and prebuilt directories (`encode_env`), then each one's rate probes
+    beside its streams. A command's decisions on missing results may fail it: its streams
+    are the result, and the PC scores (and encodes) whatever is missing, so the round
+    ends 0."""
+    layout = run.layout
+    started = " ".join(f"{remote_env(layout)} {encode_env(layout, i)} "
+                       f"{shlex.join(r.command.argv())} {workers} & p{i}=$!;"
+                       for i, r in enumerate(runs))
+    waits = " ".join(f"wait $p{i} || echo \"encode-only: command {i} ended with status $?\";"
+                     for i in range(len(runs)))
+    probes = " ".join(f"{rate_probes_command(layout, i)};" for i in range(len(runs)))
+    return (f"cpu0=$(head -1 /proc/stat); {beat}cd {layout.repo}/eval && "
+            f"{{ {started} {waits} }}; {probes} status=0; {stop}{busy}; (exit $status)")
 
 
 def cleanup_command(layout: Layout = Layout()) -> str:
@@ -1184,8 +1207,11 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     """Plan, stage, rent, run, bring back (see the module doc). `session_factory`
     (spec -> context manager) replaces aws_session.Session in tests."""
     batch = getattr(args, "batch", None)
-    if getattr(args, "encode_round", None):
-        return encode_round(args, session_factory)
+    if getattr(args, "encode_round", None) or getattr(args, "encode_rounds", None):
+        if not getattr(args, "rounds_log", None):
+            args.rounds_log = str(Path(getattr(args, "encode_round", None) or args.encode_rounds).parent
+                                  / ROUNDS_LOG)
+        return encode_rounds(args, round_requests(args), session_factory)
     commands = json.loads(Path(batch).read_text()) if batch else [args.command]
     score = getattr(args, "score", DEFAULT_SCORE)
     if score != "cpu" and not args.dry_run and session_factory is None and \
@@ -1272,52 +1298,70 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
         remove_back(back)
 
 
-def encode_round(args: argparse.Namespace, session_factory=None) -> dict | None:
-    """One encode round (nceval.gpuscore): the command encode-only on a warm box, its
-    streams pulled into `args.encode_round` as they finish; returns the session's facts,
-    also appended to ROUNDS_LOG beside that directory."""
-    target = Path(args.encode_round)
+def encode_rounds(args: argparse.Namespace, requests: list[dict],
+                  session_factory=None) -> dict | None:
+    """One encode round (nceval.gpuscore) for `requests` ({command, prebuilt, seed, have}:
+    one command each, a batch's together, 2026-11-24: one round per command launched 14
+    boxes for a 26-screen batch): the commands encode-only side by side on one warm box,
+    each one's streams pulled into its own prebuilt directory as they finish. Returns the
+    session's facts, also appended to `args.rounds_log`."""
     stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     layout = warm_layout(stamp)
-    run = plan(Command.parse(args.command), None, layout)
+    runs = [plan(Command.parse(r["command"]), i, layout) for i, r in enumerate(requests)]
+    for run in runs:
+        run.encode_only = True
+    run = merged(runs)
     run.encode_only = True
     arch = getattr(args, "arch", DEFAULT_ARCH)
-    machine = choose_machine(arch, [run], run.arms)
-    say(f"encode round: {run.command.module}, {len(run.clips)} clips, rotation "
-        f"{run.rotation}, a warm box ({machine})")
+    machine = choose_machine(arch, runs, run.arms)
+    say(f"encode round: {len(runs)} command(s), {len(run.clips)} clips, rotation "
+        f"{run.rotation}, one warm box ({machine})")
     stage_dir, back = STAGE_ROOT / f"stage-{stamp}", STAGE_ROOT / f"back-{stamp}"
     try:
         stage(stage_dir, run, machine, getattr(args, "tree_commit", None))
         job_home = stage_dir / Path(layout.root).relative_to(REMOTE_HOME)
-        (job_home / "seed").symlink_to(Path(args.seed).resolve())
-        (job_home / gpuscore.HAVE_FILE).symlink_to(Path(args.have).resolve())
-        stages = [("prepare", " && ".join(job_setup(run, machine) + encode_setup(layout)),
+        (job_home / "seed").mkdir(parents=True, exist_ok=True)
+        for index, request in enumerate(requests):
+            (job_home / "seed" / str(index)).symlink_to(Path(request["seed"]).resolve())
+            (job_home / f"have-{index}.txt").symlink_to(Path(request["have"]).resolve())
+        stages = [("prepare", " && ".join(job_setup(run, machine)
+                                          + encode_setup(layout, len(requests))),
                    PREPARE_MINUTES),
-                  ("run", run_command(run), args.run_minutes)]
+                  ("run", run_command(run, runs), args.run_minutes)]
         if args.dry_run:
             for name, command, minutes in stages:
                 print(f"{name} ({minutes} min): {command}")
             return None
-        pull = Pull(target, Path(args.have))
+        pull = Pull([Path(r["prebuilt"]) for r in requests], [Path(r["have"]) for r in requests])
         try:
             cloud = rent(args, True, machine, (), 0, session_factory, stage_dir, back, stages,
-                         local_decodes(run), [run], layout, {}, pull)
+                         local_decodes(run), runs, layout, {}, pull)
         except NoCapacity as error:
             if machine != ARM or arch != "auto":
                 raise
             say(f"no {ARM_FAMILY} box ({error}): the round goes to an x86 box")
             unstage(stage_dir)
-            return encode_round(argparse.Namespace(**{**vars(args), "arch": X86}),
-                                session_factory)
-        say(f"encode round: {cloud.pop('points_kept', 0)} points back, "
-            f"~${cloud['estimated_usd']}; stage minutes: "
+            return encode_rounds(argparse.Namespace(**{**vars(args), "arch": X86}), requests,
+                                 session_factory)
+        cloud["commands"] = len(requests)
+        say(f"encode round: {len(requests)} command(s), {cloud.pop('points_kept', 0)} points "
+            f"back, ~${cloud['estimated_usd']}; stage minutes: "
             + ", ".join(f"{k} {v}" for k, v in cloud["stage_minutes"].items()))
-        with (target.parent / ROUNDS_LOG).open("a") as log:
+        with Path(args.rounds_log).open("a") as log:
             log.write(json.dumps(cloud) + "\n")
         return cloud
     finally:
         unstage(stage_dir)
         remove_back(back)
+
+
+def round_requests(args: argparse.Namespace) -> list[dict]:
+    """The encode round's requests: `--encode-rounds FILE`, or the one of
+    `--encode-round DIR --seed --have -- COMMAND`."""
+    if args.encode_rounds:
+        return json.loads(Path(args.encode_rounds).read_text())
+    return [{"command": args.command, "prebuilt": args.encode_round, "seed": args.seed,
+             "have": args.have}]
 
 
 def gpu_scored(commands: list[list[str]], score: str, batch: bool) -> bool:
@@ -1368,8 +1412,15 @@ def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict 
             return None
         prune_prebuilt()
         entries = [scoring_entry(argv) for argv in commands]
+        budget = getattr(args, "budget", None)
+        planned = planned_rounds_usd([command for command, _, _ in entries])
+        say(f"planned encode rounds: one warm {ARM_FAMILY} box at a time, a first round of "
+            f"{len(entries)} command(s) ~${planned:.3f} (budget ${budget})")
+        if budget is not None and planned > budget:
+            raise SystemExit(f"the planned encode rounds (~${planned:.3f}) pass --budget "
+                             f"${budget:g}: nothing launched")
         facts = run_scoring([(command, home) for command, home, _ in entries],
-                            getattr(args, "tree_commit", None))
+                            getattr(args, "tree_commit", None), budget)
         results = []
         for (command, home, fields), fact in zip(entries, facts):
             if fact is None:  # fell back: its streams are kept for a retry
@@ -1391,6 +1442,23 @@ def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict 
         return results
     finally:
         lock.release()
+
+
+#: The planned cost of a GPU batch's first round (`planned_rounds_usd`): a warm c8g box's
+#: price with its root volume and IPv4 (docs/aws-cost-guide.md), a new box's launch and
+#: setup, and encodes per box-minute (c8g.8xlarge: 71,068 150-frame encodes an hour,
+#: 2026-11-24), at the points the commands plan (job_points) and their frames.
+ROUND_BOX_USD_PER_HOUR = 0.25
+ROUND_SETUP_MINUTES = 6.0
+ROUND_ENCODES_PER_MINUTE = 71068 / 60
+
+
+def planned_rounds_usd(commands: list[Command]) -> float:
+    """What the first encode round of these commands should cost: one box, set up anew,
+    for their planned points (an upper estimate: a warm box needs no setup)."""
+    runs = [plan(Command.parse(c.argv()), i) for i, c in enumerate(commands)]
+    minutes = ROUND_SETUP_MINUTES + job_points(runs) / ROUND_ENCODES_PER_MINUTE
+    return ROUND_BOX_USD_PER_HOUR * minutes / 60
 
 
 def scoring_entry(argv: list[str]) -> tuple[Command, Path, dict]:
@@ -1438,8 +1506,8 @@ def prune_prebuilt(root: Path | None = None, now: float | None = None) -> int:
     return gone
 
 
-def run_scoring(entries: list[tuple[Command, Path]],
-                tree_commit: str | None = None) -> list[dict | None]:
+def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = None,
+                budget_usd: float | None = None) -> list[dict | None]:
     """The commands here, side by side in one scope in the scoring service's slice
     (gpuscore.SERVICE_SLICE: one CPU quota and memory cap with every other GPU-scored
     command), scoring with VMAFx CUDA on one server; their encode rounds go to boxes. The
@@ -1454,13 +1522,18 @@ def run_scoring(entries: list[tuple[Command, Path]],
     common.pop(ON_BOX_ENV, None)
     from nceval.cloud import pinned_tree
     common[gpuscore.TREE_COMMIT_ENV] = tree_commit or pinned_tree()
+    if budget_usd is not None:
+        common[gpuscore.ROUNDS_BUDGET_ENV] = str(budget_usd)
     spec = [{"argv": [sys.executable, "-m", command.module,
                       *([command.sub] if command.sub else []), *command.args, LOCAL_FLAG],
              "env": {gpuscore.PREBUILT_ENV: str(home / PREBUILT),
                      gpuscore.ROUND_COMMAND_ENV: json.dumps(command.argv())},
              "status": str(home / "status")}
             for command, home in entries]
-    batch = entries[0][1] / "batch.json"
+    # the run's spec, its round broker and rounds log; swept once this process is gone
+    batch = STAGE_ROOT / f"back-gpubatch-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}" \
+        / "batch.json"
+    batch.parent.mkdir(parents=True)
     batch.write_text(json.dumps(spec))
     gpuscore.ensure_slice()
     argv = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
@@ -1479,6 +1552,13 @@ def run_scoring(entries: list[tuple[Command, Path]],
     # ends at once (the VMAFx server already up in another) has no accounting of its own
     usage["service_cpu_s"] = round(scope_usage(gpuscore.SERVICE_SLICE).get("pc_cpu_s", 0.0)
                                    - service_before, 1)
+    rounds_log = batch.parent / ROUNDS_LOG
+    rounds = [json.loads(line) for line in rounds_log.read_text().splitlines()] \
+        if rounds_log.exists() else []
+    rounds_usd = round(sum(r.get("estimated_usd") or 0.0 for r in rounds), 3)
+    say(f"the batch's encode rounds: {len(rounds)} round(s), "
+        f"{len({r.get('warm_box') for r in rounds})} box(es), ${rounds_usd}")
+    shutil.rmtree(batch.parent, ignore_errors=True)
     out: list[dict | None] = []
     for command, home in entries:
         status_file = home / "status"
@@ -1490,13 +1570,13 @@ def run_scoring(entries: list[tuple[Command, Path]],
         if status:
             raise SystemExit(f"the GPU-scored run failed (status {status}): "
                              f"{shlex.join(command.argv())[:160]}")
-        rounds_log = home / ROUNDS_LOG
-        rounds = [json.loads(line) for line in rounds_log.read_text().splitlines()] \
-            if rounds_log.exists() else []
         facts = {"wall_s": round(wall, 1), **usage, "commands_in_scope": len(entries),
                  "box_encoded_points": len(gpuscore.done_keys(home / PREBUILT)),
-                 "rounds": len(rounds),
-                 "rounds_usd": round(sum(r.get("estimated_usd") or 0.0 for r in rounds), 3),
+                 # the batch's rounds are shared: each command carries its share, and the
+                 # batch's totals beside it
+                 "rounds_usd": round(rounds_usd / len(entries), 4),
+                 "batch_rounds": len(rounds), "batch_rounds_usd": rounds_usd,
+                 "batch_boxes": len({r.get("warm_box") for r in rounds}),
                  "metrics_backend": VMAFX_CUDA_BACKEND}
         say("GPU scoring: " + ", ".join(f"{k} {v}" for k, v in facts.items()))
         out.append(facts)
@@ -1545,7 +1625,7 @@ def rent(args, warm: bool, machine: str, types, upload: int, session_factory,
             # back from it (run_stages) go up as the next box's seed, so it re-runs only
             # the points still missing (the job's prepare copies them into its cache);
             # an encode round's streams pulled back join the keys the next box skips
-            if pull is not None and pull.target is not None:
+            if pull is not None and pull.targets:
                 pull.refresh_have()
             linked = reseed(stage_dir, {c.name for r in runs for c in r.clips})
             say(f"the warm box was reclaimed (spot): the job goes to another box, "
@@ -1642,25 +1722,29 @@ def run_stages(session, stages: list, expected: dict[str, str], back: Path,
 @dataclass(frozen=True)
 class Pull:
     """What a job's run brings back as it goes: the new cloud points (into CLOUD_WORK),
-    or an encode round's streams (into the PC's prebuilt directory `target`)."""
-    target: Path | None = None
-    #: The round's list of the keys the PC holds (gpuscore.HAVE_FILE; staged as a link).
-    have: Path | None = None
+    or an encode round's streams, request i's into the PC's prebuilt directory
+    `targets[i]`."""
+    targets: list[Path] = field(default_factory=list)
+    #: Each request's list of the keys the PC holds (gpuscore.HAVE_FILE; staged as links).
+    haves: list[Path] = field(default_factory=list)
 
     def refresh_have(self) -> None:
         """Before a retry: every stream back so far joins the keys the box skips."""
-        self.have.write_text("".join(f"{k}\n" for k in gpuscore.done_keys(self.target)))
+        for target, have in zip(self.targets, self.haves):
+            have.write_text("".join(f"{k}\n" for k in gpuscore.done_keys(target)))
 
     @property
     def local(self) -> str:
-        return PREBUILT if self.target else WORK_SUBDIR
+        return PREBUILT if self.targets else WORK_SUBDIR
 
     def remote(self, layout: Layout) -> str:
-        return f"{layout.root}/{PREBUILT}" if self.target else f"{REMOTE_WORK}/{WORK_SUBDIR}"
+        return f"{layout.root}/{PREBUILT}" if self.targets else f"{REMOTE_WORK}/{WORK_SUBDIR}"
 
     def merge(self, back: Path) -> int:
-        return merge_prebuilt(back / PREBUILT, self.target) if self.target \
-            else merge_points(back)
+        if not self.targets:
+            return merge_points(back)
+        return sum(merge_prebuilt(back / PREBUILT / str(i), target)
+                   for i, target in enumerate(self.targets))
 
 
 def merge_prebuilt(source: Path, target: Path) -> int:
@@ -1929,11 +2013,13 @@ def main(argv: list[str]) -> None:
                         f"scoring service (default {gpuscore.QUEUE_WAIT_MINUTES}), then score "
                         "on a box's CPU")
     p.add_argument("--encode-round", metavar="DIR", help=argparse.SUPPRESS)  # nceval.gpuscore
+    p.add_argument("--encode-rounds", metavar="FILE", help=argparse.SUPPRESS)  # requests
+    p.add_argument("--rounds-log", help=argparse.SUPPRESS)
     p.add_argument("--seed", help=argparse.SUPPRESS)
     p.add_argument("--have", help=argparse.SUPPRESS)
     args = p.parse_args(argv[:split])
     args.command = argv[split + 1:]
-    if not args.command and not args.batch:
+    if not args.command and not args.batch and not args.encode_rounds:
         p.error("give the nceval command after --, or --batch FILE")
     measure(args)
 

@@ -58,6 +58,18 @@ ENCODE_ONLY_ENV = "NC_ENCODE_ONLY"
 PREBUILT_ENV = "NC_PREBUILT_DIR"
 #: Here: the command the encode rounds run on the box (a JSON argv list).
 ROUND_COMMAND_ENV = "NC_ENCODE_ROUND"
+#: Here: the directory of the scoring run's round broker (`RoundBroker`): a command's
+#: rounds are requests there, packed with its batch's into one round on one box.
+BROKER_ENV = "NC_GPU_ROUND_BROKER"
+#: Here: the broker already ran a round for every command of the batch before starting
+#: them (their first work, fixedqp ab's rate probes included).
+PREFETCHED_ENV = "NC_GPU_PREFETCHED"
+#: Here: the most the batch's rounds may cost together (USD; aws_measure --budget).
+ROUNDS_BUDGET_ENV = "NC_GPU_ROUNDS_BUDGET"
+#: A request waits this long for the batch's other commands to ask too, unless every
+#: running command is already waiting.
+GATHER_SECONDS = 20
+BROKER_POLL_SECONDS = 2
 #: Here: the commit every encode round's box runs (the GPU run's tree, pinned at its
 #: start: the tree may change while it runs).
 TREE_COMMIT_ENV = "NC_GPU_TREE_COMMIT"
@@ -353,10 +365,16 @@ class EncodeRounds:
     def prefetch(self) -> None:
         """One round before any batch (the GPU guards first): a command whose first work
         is not a batch of points (fixedqp ab's rate probes, which choose its quantizers)
-        has the box code that too, and later batches find their streams here."""
+        has the box code that too, and later batches find their streams here. The
+        broker's round for the whole batch (PREFETCHED_ENV) already was that round."""
         reason = self._gpu_check()
         if reason:
             raise GpuUnavailable(reason)
+        if os.environ.get(PREFETCHED_ENV):
+            imported = import_rate_probes(self.prebuilt / RATE_PROBES, self.work)
+            print(f"gpu-score: the batch's first round brought {len(done_keys(self.prebuilt))}"
+                  f" streams and {imported} rate probes", flush=True)
+            return
         with self._lock:
             self._round()
             print(f"gpu-score: round {self.rounds} (ahead of the first batch): "
@@ -364,7 +382,9 @@ class EncodeRounds:
 
     def _round(self) -> None:
         """One round (lock held), then its rate probes into the local cache."""
-        status = self._run(self.round_argv())
+        broker = os.environ.get(BROKER_ENV)
+        status = (submit_request(Path(broker), self.round_request()) if broker
+                  else self._run(self.round_argv()))
         self.rounds += 1
         if status != 0:
             raise GpuUnavailable(f"encode round {self.rounds} failed (status {status})")
@@ -380,8 +400,16 @@ class EncodeRounds:
         return os.waitstatus_to_exitcode(status)
 
     def round_argv(self) -> list[str]:
-        """The round's aws_measure call; writes its seed (links to the used results)
-        and the list of points held here."""
+        """The round's own aws_measure call (no broker)."""
+        request = self.round_request()
+        commit = os.environ.get(TREE_COMMIT_ENV)
+        return [sys.executable, str(AWS_MEASURE), "--encode-round", request["prebuilt"],
+                "--seed", request["seed"], "--have", request["have"],
+                *(["--tree-commit", commit] if commit else []), "--", *self.command]
+
+    def round_request(self) -> dict:
+        """The round's request ({command, prebuilt, seed, have}); writes its seed (links
+        to the used results) and the list of points held here."""
         seed = self.prebuilt.parent / "seed"
         for link in sorted(seed.rglob("*"), reverse=True) if seed.exists() else ():
             link.unlink() if link.is_symlink() or link.is_file() else link.rmdir()
@@ -394,25 +422,141 @@ class EncodeRounds:
         self.prebuilt.mkdir(parents=True, exist_ok=True)
         have = self.prebuilt.parent / HAVE_FILE
         have.write_text("".join(f"{k}\n" for k in done_keys(self.prebuilt)))
-        tool = Path(__file__).resolve().parents[2] / "tools" / "dev" / "aws_measure.py"
+        return {"command": self.command, "prebuilt": str(self.prebuilt), "seed": str(seed),
+                "have": str(have)}
+
+
+AWS_MEASURE = Path(__file__).resolve().parents[2] / "tools" / "dev" / "aws_measure.py"
+
+
+def submit_request(broker: Path, request: dict) -> int:
+    """A round through the batch's broker: the request goes into its directory, and its
+    status comes back when the round that packed it ends."""
+    path = broker / f"req-{os.getpid()}-{time.monotonic_ns()}.json"
+    partial = path.with_name(f".{path.name}")
+    partial.write_text(json.dumps(request))
+    partial.rename(path)
+    status = Path(f"{path}.status")
+    while not status.exists():
+        time.sleep(BROKER_POLL_SECONDS)
+    code = int(status.read_text())
+    status.unlink()
+    return code
+
+
+def rounds_spent(log: Path) -> float:
+    """What a rounds log's rounds cost together (USD)."""
+    if not log.exists():
+        return 0.0
+    return sum(json.loads(line).get("estimated_usd") or 0.0
+               for line in log.read_text().splitlines())
+
+
+class RoundBroker:
+    """The rounds of one scoring run (a batch, or one command): every command's round is
+    a request in `directory`, and the requests that wait together go to ONE round on ONE
+    box (2026-11-24: a 26-quick batch whose commands each ran their own round launched 14
+    new boxes, $1.19 against ~$0.3). Rounds run one at a time, so a batch holds at most
+    one box, which later rounds reuse while it is warm. A round that would pass
+    `budget_usd` (the rounds so far, `rounds_log`) is refused: its commands fall back."""
+
+    def __init__(self, directory: Path, rounds_log: Path, budget_usd: float | None,
+                 call: Callable[[list[str]], int] = subprocess.call,
+                 gather_s: float = GATHER_SECONDS):
+        self.directory, self.rounds_log, self.budget = directory, rounds_log, budget_usd
+        self._call, self.gather_s = call, gather_s
+        self.rounds = 0
+
+    def run_round(self, requests: list[dict]) -> int:
+        spent = rounds_spent(self.rounds_log)
+        if self.budget is not None and spent >= self.budget:
+            print(f"gpu-score: the batch's rounds cost ${spent:.3f}, its budget is "
+                  f"${self.budget:.2f}: no more rounds", flush=True)
+            return 1
+        self.rounds += 1
+        listing = self.directory / f"round-{self.rounds}.json"
+        listing.write_text(json.dumps(requests))
         commit = os.environ.get(TREE_COMMIT_ENV)
-        return [sys.executable, str(tool), "--encode-round", str(self.prebuilt),
-                "--seed", str(seed), "--have", str(have),
-                *(["--tree-commit", commit] if commit else []), "--", *self.command]
+        return self._call([sys.executable, str(AWS_MEASURE), "--encode-rounds", str(listing),
+                           "--rounds-log", str(self.rounds_log),
+                           *(["--tree-commit", commit] if commit else [])])
+
+    def pending(self) -> list[Path]:
+        return sorted(p for p in self.directory.glob("req-*.json"))
+
+    def serve_once(self, running: int, now: float | None = None) -> int:
+        """One look at the requests: when every running command waits, or the oldest has
+        waited `gather_s`, they go to one round and get its status. Returns how many."""
+        pending = self.pending()
+        if not pending:
+            return 0
+        oldest = min(p.stat().st_mtime for p in pending)
+        if len(pending) < running and (now or time.time()) - oldest < self.gather_s:
+            return 0
+        status = self.run_round([json.loads(p.read_text()) for p in pending])
+        for path in pending:
+            path.unlink()
+            Path(f"{path}.status").write_text(f"{status}\n")
+        return len(pending)
+
+    def serve(self, running: Callable[[], int], done: threading.Event) -> None:
+        while not (done.is_set() and not self.pending()):
+            if not self.serve_once(running()):
+                time.sleep(BROKER_POLL_SECONDS)
 
 
-def run_batch(spec_path: Path) -> None:
+def first_requests(spec: list[dict], directory: Path) -> list[dict]:
+    """The batch's first round: every command, unseeded, skipping the streams its prebuilt
+    directory already holds (a retry)."""
+    requests = []
+    for index, entry in enumerate(spec):
+        prebuilt = Path(entry["env"][PREBUILT_ENV])
+        prebuilt.mkdir(parents=True, exist_ok=True)
+        seed, have = directory / f"seed-{index}", directory / f"have-{index}.txt"
+        seed.mkdir(exist_ok=True)
+        have.write_text("".join(f"{k}\n" for k in done_keys(prebuilt)))
+        requests.append({"command": json.loads(entry["env"][ROUND_COMMAND_ENV]),
+                         "prebuilt": str(prebuilt), "seed": str(seed), "have": str(have)})
+    return requests
+
+
+def run_batch(spec_path: Path, call: Callable[[list[str]], int] = subprocess.call) -> None:
     """The commands of a GPU-scored batch, BATCH_PARALLEL side by side (aws_measure.
     run_scoring starts this as its scope's main process), each with its own environment
-    additions; each one's exit status goes to its "status" file."""
+    additions; each one's exit status goes to its "status" file. Their rounds go through
+    one RoundBroker, whose first round codes every command's first work at once."""
     spec = json.loads(spec_path.read_text())
+    directory = spec_path.parent / "broker"
+    directory.mkdir(exist_ok=True)
+    budget = os.environ.get(ROUNDS_BUDGET_ENV)
+    broker = RoundBroker(directory, spec_path.parent / "rounds.jsonl",
+                         float(budget) if budget else None, call)
+    first = broker.run_round(first_requests(spec, directory))
+    prefetched = {PREFETCHED_ENV: "1"} if first == 0 else {}
+    if first:
+        print(f"gpu-score: the batch's first round failed (status {first}); each command "
+              f"asks for its own", flush=True)
+    running, lock, done = [0], threading.Lock(), threading.Event()
 
     def run(entry: dict) -> None:
-        process = subprocess.Popen(entry["argv"], env={**os.environ, **entry["env"]})
-        Path(entry["status"]).write_text(f"{process.wait()}\n")
+        with lock:
+            running[0] += 1
+        try:
+            process = subprocess.Popen(entry["argv"], env={**os.environ, **entry["env"],
+                                                           BROKER_ENV: str(directory),
+                                                           **prefetched})
+            Path(entry["status"]).write_text(f"{process.wait()}\n")
+        finally:
+            with lock:
+                running[0] -= 1
+    server = threading.Thread(target=broker.serve, args=(lambda: running[0], done),
+                              daemon=True)
+    server.start()
     # BATCH_PARALLEL at once: the memory the batch was admitted with (memory_reason)
     with ThreadPoolExecutor(BATCH_PARALLEL) as pool:
         list(pool.map(run, spec))
+    done.set()
+    server.join()
 
 
 def main(argv: list[str]) -> None:
