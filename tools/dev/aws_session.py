@@ -428,6 +428,24 @@ class Session:
                 "IpRanges": [{"CidrIp": source, "Description": "this host"}]}])
         say(f"key pair {self.key_name}, security group {self.group_id} (SSH from {source})")
 
+    def follow_host_address(self) -> None:
+        """Let SSH in from this host's current public address when it has changed (an ISP
+        change on 2026-11-24 cut every running session off: the stall watch then stopped 70
+        boxes). A failed poll is the trigger; the old address's rule is left in place."""
+        try:
+            source = f"{public_ip()}/32"
+            rules = self.ec2.describe_security_groups(GroupIds=[self.group_id])[
+                "SecurityGroups"][0]["IpPermissions"]
+            if any(r.get("CidrIp") == source for p in rules for r in p.get("IpRanges", [])):
+                return
+            self.ec2.authorize_security_group_ingress(
+                GroupId=self.group_id, IpPermissions=[{
+                    "IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                    "IpRanges": [{"CidrIp": source, "Description": "this host (address changed)"}]}])
+            say(f"this host's address changed: SSH now also from {source}")
+        except Exception as e:  # noqa: BLE001  never fatal: the poll retries anyway
+            say(f"could not follow the host address: {e}")
+
     def ami(self) -> tuple[str, str]:
         name = AMI_PARAMETER.format(release=UBUNTU_RELEASE, arch=self.spec.arch)
         image_id = self.ssm.get_parameter(Name=name)["Parameter"]["Value"]
@@ -857,6 +875,7 @@ class Session:
                     # (2026-11-15: 3 min of retries until stopped by hand)
                     reason = instance.get("StateReason", {}).get("Message", "")
                     raise RemoteFailure(f"the instance is {state}: {reason}", tail)
+                self.follow_host_address()
                 say("poll failed (retrying)")
                 continue
             status, _, new = probe.stdout.partition("---\n")
