@@ -80,8 +80,13 @@ nonbase.vp9.inter_intra_dc_only = 1
 rate.period_ceiling = 0
 # Pinned before VP9 Default's key still boost (2026-11-14).
 rate.key_still_boost = 0
-# Pinned before VP9 Default's unified reference plan (2026-11-15).
-structure.unified = 0
+# The Default's unified reference plan (the second reference on high-quality frames),
+# unpinned 2026-11-24 (docs/analysis/second-reference-consistency-2026-11-24.md): nceval.train
+# at k 0.1709, CPU on its own encodes, L3 J -0.95 % [-1.31, -0.33] at +1.5 %, final check
+# J -0.31 % [-0.46, -0.04] at +2.8 / +2.3 %; its long-window pulse guard (one clip,
+# long_static_chirla_s024c2: keys -0.66 dB, the P frames before them +0.37 dB, the clip's
+# J -1.6 %) taken as a modest key loss inside a win (see the commit).
+structure.unified = 1
 # Pinned before VP9 Default's inherited cadence depth (2026-11-15).
 structure.inherited_depth = 0
 persist.reuse_level_price = 0
