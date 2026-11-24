@@ -198,9 +198,10 @@ def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict[st
     if canaries:  # a timed series (an untimed packed run has neither)
         normalise(canaries, factors)
         refused |= canary_failures(list(canaries.values()))
-        check_machine(series, records)
+    slow = check_machine(series, records)
     valid = [r for r in bracketed(records)
-             if SPEED_UNCHECKED or r.get("box", "") not in refused]
+             if SPEED_UNCHECKED or (r.get("box", "") not in refused
+                                    and (r.get("box", ""), r["id"]) not in slow)]
     if SPEED_UNCHECKED:
         V6_FAILURES.extend(f"{why} (its times stay raw)" for why in refused.values())
     normalise({i: r for i, r in enumerate(valid)}, factors)
@@ -220,9 +221,10 @@ def normalise(points: dict[str, dict], factors: dict) -> None:
 MIN_CLOCK_SHARE = 0.95
 
 
-def check_machine(series: str, records: list[dict]) -> None:
-    """V6: every box of a series has one CPU model. V7: no point's median clock below
-    MIN_CLOCK_SHARE of its box's median (where the CPU reports a clock)."""
+def check_machine(series: str, records: list[dict]) -> set[tuple[str, str]]:
+    """V6: every box of a series has one CPU model (else the series is refused). V7: the
+    encodes whose median clock was below MIN_CLOCK_SHARE of their box's median (where the CPU
+    reports a clock), as (box, id): those times are refused and the jobs coded again."""
     models = {r["box_info"]["cpu_model"] for r in records
               if isinstance(r.get("box_info"), dict) and "cpu_model" in r["box_info"]}
     if len(models) > 1:
@@ -231,12 +233,11 @@ def check_machine(series: str, records: list[dict]) -> None:
     for r in records:
         if r.get("mhz_median"):
             by_box[r.get("box", "")].append(r)
+    slow = set()
     for box, recs in by_box.items():
         median = float(np.median([r["mhz_median"] for r in recs]))
-        slow = [r["id"] for r in recs if r["mhz_median"] < MIN_CLOCK_SHARE * median]
-        if slow:
-            raise ReportRefusal(f"V7: {series} {box}: {len(slow)} encodes ran below "
-                                f"{MIN_CLOCK_SHARE:.0%} of the box's {median:.0f} MHz, e.g. {slow[0]}")
+        slow |= {(box, r["id"]) for r in recs if r["mhz_median"] < MIN_CLOCK_SHARE * median}
+    return slow
 
 
 def canary_failures(records: list[dict]) -> dict[str, str]:

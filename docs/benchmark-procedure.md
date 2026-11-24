@@ -341,7 +341,7 @@ also code one point past each end:
 | V4 | The clip's decoded frames hash and frame count match the manifest; the staged input holds exactly the job's frames | box, scorer |
 | V5 | Input on tmpfs and wholly resident before the encode | box |
 | V6 | One CPU model for every box of a series; timing references agree within 2 % (3-point moving median); normalised canaries within ±2 % (set) and ±4 % (each) | box records, report |
-| V7 | Steal < 0.5 %; wall ≤ 1.03 × CPU (and CPU + 20 ms); no major page fault (box, per encode); the timing CPU's median clock during each encode at least 95 % of its box's median, where the CPU reports one (report) | box, report |
+| V7 | Steal < 0.5 %; wall ≤ 1.03 × CPU (and CPU + 20 ms); no major page fault (box, per encode); the timing CPU's median clock during each encode at least 95 % of its box's median, where the CPU reports one (report; a slow encode's time is refused and the job coded again) | box, report |
 | V8 | The encoder confined to its one CPU (cpuset, checked from its Cpus_allowed_list during the encode); the harness never on the timing CPU's core | box |
 | V9 | Encoder exit 0, stream non-empty, decoded frames = input frames (dropped frames only in `+drop` rows, placed by timestamp) | box, scorer |
 | V10 | Our streams, and a 2 % sample of the references', decode identically in every decoder of their codec; stripped and unstripped streams decode identically | scorer |
