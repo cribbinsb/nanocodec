@@ -899,7 +899,7 @@ impl<B: CodecBackend> Encoder<B> {
     ) -> FramePlan {
         let cadence_motion = motion
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
-        let depth = self.inherited_depth(cadence_motion);
+        let depth = self.inherited_depth(index, cadence_motion);
         let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_cadence_depth(depth);
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
@@ -2008,10 +2008,32 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(second) = self.layer.second.as_mut() {
             second.camera_moving(self.moving_camera.moving());
         }
+        if let Some(inheritance) = self.layer.inheritance.as_mut()
+            && inheritance.uses_depth_model()
+            && let Some(a) = analyzer.as_ref().and_then(Analyzer::analysis)
+        {
+            let cam_mot = a
+                .motion
+                .as_ref()
+                .and_then(|m| cadence_motion_hint(m, planned.reference.distance, self.layer.width))
+                .map_or(0.0, |h| h.camera_motion);
+            let cells = a.pre.blocks.cells();
+            let dark_frac = if cells.is_empty() {
+                0.0
+            } else {
+                cells.iter().filter(|b| b.mean < 32).count() as f64 / cells.len() as f64
+            };
+            inheritance.observe_frame_features(
+                f64::from(a.pre.static_fraction),
+                cam_mot,
+                dark_frac,
+                f64::from(a.pre.mean_luma),
+            );
+        }
         let depth = analyzer
             .as_ref()
             .and_then(Analyzer::analysis)
-            .map(|a| self.cadence_depth(a, &references));
+            .map(|a| self.cadence_depth(index, a, &references));
         let references = self.with_second(index, references, (key, depth));
         // A held frame is coded as a copy of the frame just before it, the
         // picture the receiver shows (`hold.rs` "Repeat frames").
@@ -3181,6 +3203,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// here, the depth the unified reference plan reads (`TierPlan`).
     pub(super) fn cadence_depth(
         &self,
+        index: u64,
         analysis: &FrameAnalysis,
         references: &FrameReferences,
     ) -> f64 {
@@ -3189,7 +3212,7 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
         let own = self.own_cadence_strength(f64::from(analysis.pre.static_fraction), motion);
-        self.inherited_depth(motion)
+        self.inherited_depth(index, motion)
             .map_or(own, |depth| own.max(depth))
     }
 
@@ -3208,12 +3231,19 @@ impl<B: CodecBackend> Encoder<B> {
     /// The least cadence strength the measured inheritance asks for
     /// (`structure.inherited_depth`), under rate control only: at a fixed
     /// quantizer the tiers never follow content.
-    fn inherited_depth(&self, motion: Option<MotionHint>) -> Option<f64> {
-        self.layer.rate_control.as_ref()?;
-        self.layer
-            .inheritance
-            .as_ref()?
-            .depth_for(self.key_period(), motion.map(|m| m.camera_motion))
+    fn inherited_depth(&self, index: u64, motion: Option<MotionHint>) -> Option<f64> {
+        let rc = self.layer.rate_control.as_ref()?;
+        let inheritance = self.layer.inheritance.as_ref()?;
+        let fsk = index.saturating_sub(self.layer.last_key_index);
+        let pixels = (self.layer.width * self.layer.height).max(1) as f64;
+        let ctx = crate::inheritance::DepthContext {
+            key_period: self.key_period(),
+            frames_since_key: fsk,
+            in_startup: self.layer.cadence.in_startup(fsk),
+            bpp: rc.inter_frame_budget() / pixels,
+            camera_motion: motion.map(|m| m.camera_motion),
+        };
+        inheritance.depth_for(ctx)
     }
 
     /// The layer propagation term's view of frame `index`

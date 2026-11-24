@@ -77,6 +77,49 @@ pub(crate) enum Tier {
 /// Fewest closed mini-GOPs before the cadence depth may exceed 1.0: avoids
 /// amplifying offsets on a single noisy initial measurement.
 const MIN_DEEP_SAMPLES: u32 = 2;
+/// Default `depth_max` when `structure.depth_model = 1` and `structure.depth_max`
+/// is left at its 1.0 default.
+const DEFAULT_MODEL_MAX_DEPTH: f64 = 1.5;
+/// EMA weight per frame for the linear depth model's causal content features
+/// (~30-frame window time constant).
+const MODEL_FEATURE_ALPHA: f64 = 0.03;
+
+/// Per-frame causal context passed to [`Inheritance::depth_for`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DepthContext {
+    pub(crate) key_period: u64,
+    pub(crate) frames_since_key: u64,
+    pub(crate) in_startup: bool,
+    pub(crate) bpp: f64,
+    pub(crate) camera_motion: Option<f64>,
+}
+
+/// Running causal averages of raw input features for `structure.depth_model`.
+#[derive(Debug, Clone, Copy, Default)]
+struct DepthModelState {
+    initialized: bool,
+    static_share: f64,
+    camera_motion: f64,
+    dark_frac: f64,
+    mean_luma: f64,
+}
+
+impl DepthModelState {
+    fn observe(&mut self, static_share: f64, camera_motion: f64, dark_frac: f64, mean_luma: f64) {
+        if !self.initialized {
+            self.initialized = true;
+            self.static_share = static_share;
+            self.camera_motion = camera_motion;
+            self.dark_frac = dark_frac;
+            self.mean_luma = mean_luma;
+        } else {
+            self.static_share += MODEL_FEATURE_ALPHA * (static_share - self.static_share);
+            self.camera_motion += MODEL_FEATURE_ALPHA * (camera_motion - self.camera_motion);
+            self.dark_frac += MODEL_FEATURE_ALPHA * (dark_frac - self.dark_frac);
+            self.mean_luma += MODEL_FEATURE_ALPHA * (mean_luma - self.mean_luma);
+        }
+    }
+}
 
 /// Linear backoff from `1.0` at `0.5 * limit` to `0.0` at `limit` (`1.0` when `limit <= 0`).
 fn backoff(value: f64, limit: f64) -> f64 {
@@ -104,6 +147,8 @@ struct DepthRule {
     deep_max_motion: f64,
     /// `structure.depth_deep_max_noise`: sensor noise backoff limit (sigma).
     deep_max_noise: f64,
+    /// `structure.depth_model`: use the 8-feature linear chooser instead of hand thresholds.
+    depth_model: bool,
 }
 
 impl DepthRule {
@@ -116,21 +161,51 @@ impl DepthRule {
         self,
         loss: f64,
         samples: u32,
-        key_period: u64,
-        camera_motion: Option<f64>,
+        ctx: DepthContext,
         noise_sigma: f64,
+        model: DepthModelState,
     ) -> f64 {
         let base = self.depth(loss);
+        if self.depth_model {
+            if samples < MIN_DEEP_SAMPLES || loss >= self.full_loss || !model.initialized {
+                return base;
+            }
+            let max_d = if self.max_depth > 1. {
+                self.max_depth
+            } else {
+                DEFAULT_MODEL_MAX_DEPTH
+            };
+            // Pooled 8-feature Ridge model fit on stored structure-oracle CBR walks
+            // (docs/analysis/structure-chooser-offline-2026-11-24.md); negative favors deeper cadence.
+            let kf_long = ((ctx.key_period as f64 - 150.) / 150.).clamp(0., 1.);
+            let fsk_frac = if ctx.key_period > 0 {
+                (ctx.frames_since_key as f64 / ctx.key_period as f64).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let in_startup = if ctx.in_startup { 1. } else { 0. };
+            let log_bpp = ctx.bpp.max(1e-6).ln();
+            let score = 8.1846 + 0.1307 * log_bpp - 1.1498 * kf_long - 2.4037 * fsk_frac
+                + 1.6948 * in_startup
+                - 5.7958 * model.static_share
+                + 0.1441 * model.camera_motion
+                + 1.5214 * model.dark_frac
+                - 0.01256 * model.mean_luma;
+            let t = (-score / 1.5).clamp(0., 1.);
+            return 1. + (max_d - 1.) * t;
+        }
         if self.max_depth <= 1.
             || samples < MIN_DEEP_SAMPLES
             || loss >= self.full_loss
-            || key_period < self.deep_min_period
+            || ctx.key_period < self.deep_min_period
         {
             return base;
         }
         let deep_span = (self.full_loss - self.deep_loss).max(f64::EPSILON);
         let t_loss = ((self.full_loss - loss) / deep_span).clamp(0., 1.);
-        let t_motion = camera_motion.map_or(1., |m| backoff(m, self.deep_max_motion));
+        let t_motion = ctx
+            .camera_motion
+            .map_or(1., |m| backoff(m, self.deep_max_motion));
         let t_noise = backoff(noise_sigma, self.deep_max_noise);
         1. + (self.max_depth - 1.) * t_loss * t_motion * t_noise
     }
@@ -151,6 +226,8 @@ pub(crate) struct Inheritance {
     samples: u32,
     /// Latest frame's sensor noise estimate (luma sigma).
     noise_sigma: f64,
+    /// Running causal features for `structure.depth_model`.
+    model_state: DepthModelState,
 }
 
 impl Inheritance {
@@ -164,6 +241,7 @@ impl Inheritance {
             deep_min_period: structure.depth_deep_min_period.round().max(0.) as u64,
             deep_max_motion: f64::from(structure.depth_deep_max_motion),
             deep_max_noise: f64::from(structure.depth_deep_max_noise),
+            depth_model: structure.depth_model >= 0.5,
         });
         let shape = layers.adaptive_max_inheritance_loss < INHERITANCE_LOSS_OFF;
         (shape || depth_rule.is_some()).then_some(Self {
@@ -173,7 +251,25 @@ impl Inheritance {
             loss: None,
             samples: 0,
             noise_sigma: 0.,
+            model_state: DepthModelState::default(),
         })
+    }
+
+    /// Whether `structure.depth_model` is active.
+    pub(crate) fn uses_depth_model(&self) -> bool {
+        self.depth_rule.is_some_and(|r| r.depth_model)
+    }
+
+    /// Update the running causal content features for `structure.depth_model`.
+    pub(crate) fn observe_frame_features(
+        &mut self,
+        static_share: f64,
+        camera_motion: f64,
+        dark_frac: f64,
+        mean_luma: f64,
+    ) {
+        self.model_state
+            .observe(static_share, camera_motion, dark_frac, mean_luma);
     }
 
     /// Record the latest frame's estimated sensor noise sigma (for `structure.depth_deep_max_noise`).
@@ -227,22 +323,16 @@ impl Inheritance {
     /// The least cadence strength (0..1) without the deep-scene extension.
     #[cfg(test)]
     pub(crate) fn depth(&self) -> Option<f64> {
-        self.depth_for(0, None)
+        self.depth_for(DepthContext::default())
     }
 
     /// The least cadence strength (`0..=depth_max`) the loss asks for, or `None`
     /// when the depth does not follow it. Unmeasured content gets the probe
     /// depth ([`MIN_DEPTH`]): enough to set the tiers apart and measure it.
-    pub(crate) fn depth_for(&self, key_period: u64, camera_motion: Option<f64>) -> Option<f64> {
+    pub(crate) fn depth_for(&self, ctx: DepthContext) -> Option<f64> {
         self.depth_rule.map(|rule| {
             self.loss.map_or(MIN_DEPTH, |loss| {
-                rule.depth_for(
-                    loss,
-                    self.samples,
-                    key_period,
-                    camera_motion,
-                    self.noise_sigma,
-                )
+                rule.depth_for(loss, self.samples, ctx, self.noise_sigma, self.model_state)
             })
         })
     }
@@ -262,12 +352,14 @@ mod tests {
                 deep_min_period: 150,
                 deep_max_motion: 1.0,
                 deep_max_noise: 1.5,
+                depth_model: false,
             }),
             high_quality: None,
             open: (0., 0),
             loss: None,
             samples: 0,
             noise_sigma: 0.,
+            model_state: DepthModelState::default(),
         }
     }
 
@@ -282,24 +374,86 @@ mod tests {
                 deep_min_period: 150,
                 deep_max_motion: 1.0,
                 deep_max_noise: 1.5,
+                depth_model: false,
             }),
             high_quality: None,
             open: (0., 0),
             loss: None,
             samples: 0,
             noise_sigma: 0.2,
+            model_state: DepthModelState::default(),
+        };
+        let ctx = |kp, mot| DepthContext {
+            key_period: kp,
+            camera_motion: Some(mot),
+            ..DepthContext::default()
         };
         // Fully inherited (0.05 dB/QP loss), 3 mini-GOPs.
         run(&mut m, 3, 0.2);
         // Long key period, still camera, low noise -> full 1.5 depth.
-        assert!((m.depth_for(300, Some(0.1)).unwrap() - 1.5).abs() < 1e-6);
+        assert!((m.depth_for(ctx(300, 0.1)).unwrap() - 1.5).abs() < 1e-6);
         // Short key period -> capped at 1.0.
-        assert!((m.depth_for(60, Some(0.1)).unwrap() - 1.0).abs() < 1e-6);
+        assert!((m.depth_for(ctx(60, 0.1)).unwrap() - 1.0).abs() < 1e-6);
         // Camera motion -> backs off to 1.0.
-        assert!((m.depth_for(300, Some(1.5)).unwrap() - 1.0).abs() < 1e-6);
+        assert!((m.depth_for(ctx(300, 1.5)).unwrap() - 1.0).abs() < 1e-6);
         // High sensor noise -> backs off to 1.0.
         m.set_noise_sigma(2.0);
-        assert!((m.depth_for(300, Some(0.1)).unwrap() - 1.0).abs() < 1e-6);
+        assert!((m.depth_for(ctx(300, 0.1)).unwrap() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn linear_depth_model_boosts_bright_still_long_gop_and_guards_dark_or_moving() {
+        let mut m = Inheritance {
+            depth_rule: Some(DepthRule {
+                full_loss: 0.25,
+                zero_loss: 0.75,
+                max_depth: 1.0,
+                deep_loss: 0.10,
+                deep_min_period: 150,
+                deep_max_motion: 1.0,
+                deep_max_noise: 1.5,
+                depth_model: true,
+            }),
+            high_quality: None,
+            open: (0., 0),
+            loss: None,
+            samples: 0,
+            noise_sigma: 0.0,
+            model_state: DepthModelState::default(),
+        };
+        run(&mut m, 3, 0.2);
+        // Bright still scene, post-startup, 300-frame GOP -> boosts above 1.0 toward 1.5.
+        m.observe_frame_features(0.95, 0.0, 0.02, 130.0);
+        let good = DepthContext {
+            key_period: 300,
+            frames_since_key: 210,
+            in_startup: false,
+            bpp: 0.03,
+            camera_motion: Some(0.0),
+        };
+        let d_good = m.depth_for(good).unwrap();
+        assert!(
+            d_good > 1.35 && d_good <= 1.5,
+            "expected deep boost, got {d_good}"
+        );
+
+        // Startup stretch -> stays at 1.0.
+        let startup = DepthContext {
+            frames_since_key: 30,
+            in_startup: true,
+            ..good
+        };
+        assert!((m.depth_for(startup).unwrap() - 1.0).abs() < 1e-6);
+
+        // Dark lowlight scene -> stays at 1.0 even when still.
+        m.model_state = DepthModelState::default();
+        m.observe_frame_features(0.75, 0.2, 0.85, 22.0);
+        assert!((m.depth_for(good).unwrap() - 1.0).abs() < 1e-6);
+
+        // Moving handheld/bodycam -> stays at 1.0.
+        m.model_state = DepthModelState::default();
+        m.observe_frame_features(0.15, 6.0, 0.10, 110.0);
+        assert!((m.depth_for(good).unwrap() - 1.0).abs() < 1e-6);
     }
 
     /// Mean squared error of a frame at `psnr` dB.
