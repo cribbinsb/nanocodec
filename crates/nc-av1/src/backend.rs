@@ -1288,9 +1288,6 @@ impl CodecBackend for Av1Backend {
         ("rate.cadence_period", 8.0),
         ("rate.cadence_base_boost", 4.0),
         ("rate.cadence_startup_period", 0.0),
-        // Leaf penalty 1 at fixed QP: the rate-controlled Default's 2 was not
-        // screened at fixed QP.
-        ("rate.cadence_leaf_penalty", 1.0),
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
@@ -1416,8 +1413,10 @@ impl CodecBackend for Av1Backend {
         // BETTER, L3 -0.16% [-0.40, +0.15] AMBIGUOUS, not worse: landed on the
         // coordinator's rule for this pair (final check clearly better, L3 not
         // worse); without deep depth L3 -0.16%, final check -0.85%. Cycles on its
-        // own encodes 1/150 +0.17%, 1/300 -2.63%. Fixed QP keeps leaf 1
-        // (`FIXED_QP_PARAMS`) and every other AV1 preset pins 1: not screened.
+        // own encodes 1/150 +0.17%, 1/300 -2.63%. Fixed QP takes it too:
+        // nceval.fixedqp ab, draw fixedqp-2026-11-24, n=24, 600 f J -0.33%
+        // [-0.54, -0.12] (PSNR-YUV -0.65, VMAF +0.27, MS-SSIM -0.75%), 150 f
+        // -0.25% [-0.49, -0.01]. Every other AV1 preset pins 1: not screened.
         ("rate.cadence_leaf_penalty", 2.0),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
