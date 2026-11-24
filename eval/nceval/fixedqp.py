@@ -49,7 +49,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import buildinfo, cloud, interval, jreal, levers, plotted, pool
+from . import bdj, buildinfo, cloud, interval, jreal, levers, plotted, pool
+from .ctc.conditions import ours_points
 from .cbr import CQP_SPAN_MARGIN, Bench, Family, clip_targets, curve_points, preset_anchor
 from .clips import Clip
 from .codecs import Codec
@@ -257,6 +258,7 @@ def pair_rows(curves: dict, clips: list[Clip], anchor: str, test: str) -> dict[s
         terms = {**clip_terms(a, t), LUMA: luma_bd(a, t)}
         rows[clip.name] = {"class": clip.content_class, "quality": terms["full"],
                            "quality_low": terms["low"],
+                           "bd_j": bdj.bd_j(jreal.bdj_curve(t), jreal.bdj_curve(a)),
                            **{m: terms[m] for m in TERMS[2:]}}
     return rows
 
@@ -394,14 +396,17 @@ def ab(args: argparse.Namespace) -> dict:
         # GPU-scored (nceval.gpuscore): the box codes the rate probes that choose the
         # quantizers, and the points, before any of them is coded here
         benches.runner.rounds.prefetch()
-    chooser = Quantizers(benches, args.key_share)
-    with ThreadPoolExecutor(max_workers=args.workers) as executor:
-        jobs = {(anchor.name, c.name): executor.submit(chooser.choose, anchor, c)
-                for c in clips}
-        grids = {}
-        for count, (key, job) in enumerate(jobs.items(), 1):
-            grids[key] = job.result()
-            print(f"  quantizers {count}/{len(jobs)}", flush=True)
+    if args.key_share:  # one-frame key studies: quantizers walked to the key's rates
+        chooser = Quantizers(benches, args.key_share)
+        with ThreadPoolExecutor(max_workers=args.workers) as executor:
+            jobs = {(anchor.name, c.name): executor.submit(chooser.choose, anchor, c)
+                    for c in clips}
+            grids = {}
+            for count, (key, job) in enumerate(jobs.items(), 1):
+                grids[key] = job.result()
+                print(f"  quantizers {count}/{len(jobs)}", flush=True)
+    else:  # the benchmark's six base quantizers (dev matches the benchmark, 2026-11-24)
+        grids = {(anchor.name, c.name): list(ours_points(codec)) for c in clips}
     grids |= {(test.name, clip): q for test in tests for (_, clip), q in grids.items()}
     curves = measure(benches, [anchor, *tests], clips, grids, args.workers)
     results = []

@@ -34,7 +34,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval import fairness, rate_ladder  # noqa: E402
 from nceval.rate_ladder import SOURCE_RATE_SHARE, frame_rate  # noqa: E402
-from nceval.ctc.conditions import POINTS, Scale  # noqa: E402
+from nceval.codecs import Codec  # noqa: E402
+from nceval.ctc.conditions import POINTS, Scale, ours_points  # noqa: E402
 
 #: BP-3 ladder and its per-clip scaling: one definition, shared with the dev screens.
 LADDER_720P30 = rate_ladder.LADDER_720P30_KBPS
@@ -53,7 +54,6 @@ OURS_CONTAINER = {"h264": "annexb264", "hevc": "annexb265", "vvc": "annexb266", 
 #: (ours), and the 0-63 quantizer of SVT-AV1, libaom and libvpx.
 #: Fixed QP: the six base quantizers of each scale (section 4, `nceval.ctc.conditions.POINTS`).
 Q63_TOOLS = ("SvtAv1EncApp", "svc_encoder_rtc", "aomenc", "vpxenc")
-QINDEX_CODECS = ("av1", "vp9", "av2")
 #: Every stream is decoded for scoring by its codec's standard decoder, ours included (section 6).
 STANDARD_DECODER = {"h264": "ffmpeg", "hevc": "ffmpeg", "vvc": "ffmpeg", "av1": "ffmpeg",
                     "vp9": "ffmpeg", "av2": "avmdec"}
@@ -71,8 +71,8 @@ def quantizers(tool: str, codec: str) -> tuple[int, ...]:
     """The six base quantizers of the encoder's scale."""
     if tool in Q63_TOOLS:
         return POINTS[Scale.Q63]
-    if tool == "nanocodec" and codec in QINDEX_CODECS:
-        return POINTS[Scale.QINDEX]
+    if tool == "nanocodec":  # one definition with the dev screens (nceval.ctc.conditions)
+        return ours_points(Codec(codec))
     return POINTS[Scale.QP]
 
 

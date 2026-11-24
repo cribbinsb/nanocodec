@@ -111,3 +111,15 @@ def test_the_decision_score_is_the_benchmarks_bd_j_from_the_one_function():
     assert interval.clip_j(row, None, 0.0, "j_real") == (terms["quality"] + terms["quality_low"]) / 2
     three = curve_points([300, 500, 800], [33, 35, 37], [60, 70, 78], [0.95, 0.96, 0.97])
     assert jreal.compare_clip(three, three)["bd_j"] is None  # under the 4-point minimum
+
+
+def test_fixed_qp_ab_codes_the_benchmarks_quantizers():
+    """nceval.fixedqp ab and tools/bench/plan.py take our Fixed QP points from one place."""
+    import sys
+    from nceval.ctc.conditions import ours_points
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "bench"))
+    import plan
+    for codec in Codec:
+        assert plan.quantizers("nanocodec", codec.value) == ours_points(codec)
+    fixedqp_source = (Path(__file__).resolve().parents[1] / "nceval" / "fixedqp.py").read_text()
+    assert "list(ours_points(codec))" in fixedqp_source

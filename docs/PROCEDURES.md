@@ -1167,8 +1167,10 @@ intended differences (below):
   tools/bench/report.py also uses): the mean of the full-overlap BD-rates of PSNR-YUV, VMAF
   v1 and MS-SSIM (dB), the BP-3.9 envelope, the monotone rule, at least 4 points, overlap at
   least half the span. The earlier J_real, (full + lower-half BD) / 2, is printed beside it
-  (`j_real_mean`) and no longer decides. Being aligned next: the Fixed QP points
-  (`fixedqp ab` moves to the benchmark's six base quantizers, `nceval.ctc.conditions.POINTS`).
+  (`j_real_mean`) and no longer decides.
+- **Fixed QP points:** `fixedqp ab` codes the benchmark's six base quantizers
+  (`nceval.ctc.conditions.ours_points`, which tools/bench/plan.py also uses), decided on
+  BD-J; one-frame key studies (`--key-share`) still walk to the key's rates.
 
 **Same ladder and machines as the benchmark (BP-3.10, 2026-11-24).** Every dev screen and
 tune (`nceval.quick`, `nceval.train`, `nceval.levels`, `nceval.screen`, `nceval.front_k`,

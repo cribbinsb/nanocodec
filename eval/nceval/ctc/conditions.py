@@ -82,6 +82,12 @@ class CtcEncoder:
 _QINDEX_CODECS = (Codec.AV1, Codec.VP9, Codec.AV2)
 
 
+def ours_points(codec: Codec) -> tuple[int, ...]:
+    """Our base quantizers at Fixed QP (the benchmark's and the dev screens'): qindex for
+    AV1, VP9 and AV2, the QP scale for the rest."""
+    return POINTS[Scale.QINDEX if codec in _QINDEX_CODECS else Scale.QP]
+
+
 def _ours() -> list[CtcEncoder]:
     """Every shipped single-layer preset of every codec (nceval.plotted), Medium first."""
     encoders = []
