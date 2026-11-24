@@ -286,9 +286,13 @@ rate.key_cap_buffer_first = 0.8
 # (key1 +0.10 %, 1/150 -1.32 %, 1/300 -2.05 %): L3 J -0.08 % [-0.28, +0.12] (neutral),
 # final check -0.84 % [-0.95, -0.74], no guard.
 analysis.zero_gate_cell = 32
-# Pinned before the Default's leaf penalty 2 (rate.cadence_leaf_penalty, 2026-11-24):
-# screened on medium only.
-rate.cadence_leaf_penalty = 1
+# Leaf penalty 2 under rate control (the Default's): nceval.train against 268be2ddc (draw
+# 2026-11-24, k 0.4275; the first train scored on the PC's GPU), final check J -0.61%
+# [-0.77, -0.49] BETTER, L3 -0.30% [-0.51, +0.03] AMBIGUOUS, not worse (the medium
+# rule); cycles 1/150 -0.69%, 1/300 -0.77%, L3 -0.2%. Fixed QP keeps leaf 1: not
+# screened on this rung.
+rate.cadence_leaf_penalty = 2
+fixed_qp.rate.cadence_leaf_penalty = 1
 
 # Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 19 Step 4; docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
 # coarser moving keys (`rate.fixed_qp_moving_key = 6`) and fine-quantizer depth-removal floor
