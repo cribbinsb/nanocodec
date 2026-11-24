@@ -264,7 +264,8 @@ WORKER_OVERHEAD_BYTES = 1 << 30
 MEMORY_MARGIN_BYTES = 8 << 30
 
 
-def worker_cap(requested: int, jobs: list[dict], meminfo: str | None = None) -> int:
+def worker_cap(requested: int, jobs: list[dict], meminfo: str | None = None,
+               cpus: int | None = None) -> int:
     """The workers that fit in memory: each holds up to two decodes of its stream (the decode
     and a cross-decode) on tmpfs, plus WORKER_OVERHEAD_BYTES."""
     if not jobs:
@@ -273,6 +274,8 @@ def worker_cap(requested: int, jobs: list[dict], meminfo: str | None = None) -> 
     text = meminfo if meminfo is not None else Path("/proc/meminfo").read_text()
     mem = dict(line.split(":", 1) for line in text.splitlines())
     available = int(mem["MemAvailable"].split()[0]) * 1024 - MEMORY_MARGIN_BYTES
+    cpus = cpus or os.cpu_count() or 1
+    requested = min(requested, cpus) if requested else cpus  # 0: one worker per CPU
     return max(1, min(requested, available // (2 * decoded + WORKER_OVERHEAD_BYTES)))
 
 

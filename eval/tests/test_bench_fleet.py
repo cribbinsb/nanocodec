@@ -146,3 +146,35 @@ def test_a_replacement_scoring_box_skips_what_the_slot_already_scored(tmp_path):
         (tmp_path / d / "scores.jsonl").write_text(
             "\n".join(json.dumps({"id": i}) for i in ids) + "\n{partial")
     assert fleet.pass_scored(tmp_path, "arm1", 3) == {"a", "b", "c"}
+
+
+def test_scoring_defaults_to_graviton_and_packed_encodes_to_x86():
+    import types
+    score = types.SimpleNamespace(type=None, step="score", packed=0)
+    packed = types.SimpleNamespace(type=None, step="run", packed=48)
+    timing = types.SimpleNamespace(type=None, step="run", packed=0)
+    assert fleet.resolve_types(score) == fleet.ARM_SCORE_TYPES == ("c8g.8xlarge",)
+    assert fleet.resolve_types(packed) == fleet.UNTIMED_TYPES
+    assert fleet.resolve_types(timing) == (fleet.TIMING_TYPE,)
+    assert fleet.image_arch(fleet.ARM_SCORE_TYPES[0]) == "arm64"
+
+
+def test_an_arm_scoring_box_gets_the_aarch64_tools(tmp_path, monkeypatch):
+    tools = tmp_path / "aarch64"
+    (tools / "bin").mkdir(parents=True)
+    model = tools / "share" / "vmaf" / "model" / "vmaf_v1.0.16"
+    model.mkdir(parents=True)
+    for t in fleet.ARM_SCORE_TOOLS:
+        (tools / "bin" / t).write_text("x")
+    (model / fleet.VMAF_MODEL_NAME).write_text("{}")
+    (tmp_path / "nanocodec").write_text("x")
+    monkeypatch.setattr(fleet, "ARM_TOOLS", tools)
+    monkeypatch.setattr(fleet, "ARM_NANOCODEC", tmp_path / "nanocodec")
+    run, staged = tmp_path / "run", tmp_path / "staged"
+    (run / "stage" / "bin").mkdir(parents=True)
+    staged.mkdir()
+    fleet.link_score_tools(run, staged, "arm64", None)
+    assert sorted(p.name for p in (staged / "bin").iterdir()) == sorted(
+        [*fleet.ARM_SCORE_TOOLS, "nanocodec", fleet.VMAF_MODEL_NAME])
+    fleet.link_score_tools(run, staged, "amd64", None)
+    assert (staged / "bin").resolve() == (run / "stage" / "bin").resolve()

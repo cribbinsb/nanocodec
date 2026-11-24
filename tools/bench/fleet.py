@@ -65,6 +65,19 @@ TIMING_TYPE, TIMING_REGION = "c8i.2xlarge", "eu-north-1"
 #: c6i .24xlarge spot in eu-north-1, whichever is cheaper per vCPU at launch (the session
 #: orders its candidate types that way). c7a is never used (owner: double-pumped AVX-512).
 UNTIMED_TYPES = ("c7i.24xlarge", "c6i.24xlarge")
+#: Scoring runs on Graviton first (docs/aws-cost-guide.md rule 1: never x86 where Arm is
+#: cheaper and will do): c8g.8xlarge scored 1,113 1080p streams per box-hour at $0.164/h
+#: ($0.147 per 1,000, against $0.22 on c6i.24xlarge) with scores identical to x86 per frame
+#: (24 of 24 streams, six codecs; arm-parity.json). x86 (UNTIMED_TYPES) is the fallback when
+#: no Graviton capacity is free. Packed encodes stay on x86: the references' quality builds
+#: are x86 (BP-3).
+ARM_SCORE_TYPES = ("c8g.8xlarge",)
+#: The aarch64 decoders and libvmaf 3.2.1 (tools/anchors/build_anchors.sh), and the run's own
+#: encoder built for aarch64 (its decoder cross-checks our streams).
+ARM_TOOLS = Path.home() / "nanocodec-data" / "anchors" / "aarch64"
+ARM_NANOCODEC = Path.home() / "nanocodec-data" / "anchors" / "aarch64-graviton-opt-bp3" / "nanocodec"
+ARM_SCORE_TOOLS = ("vmaf", "aomdec", "vpxdec", "avmdec")
+VMAF_MODEL_NAME = "vmaf_v1.0.16_3d0h.json"
 #: The vCPU all benchmark boxes together may hold in the region (coordinator, 2026-11-24: of the
 #: 1200 spot quota, the rest is for the dev screens); a launch waits for room under it.
 BENCH_VCPU_CAP = 1000
@@ -631,12 +644,6 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
         target = work / "out" / r["stream"]
         if not target.exists():
             target.symlink_to((base / r["stream"]).resolve())
-    spec = SessionSpec(region=a.region, instance_type=a.types[0], fallback_types=a.types[1:],
-                       purpose=PURPOSE, lifetime_minutes=a.lifetime, budget_usd=a.budget,
-                       on_demand=False, root_gb=a.root_gb, purpose_vcpu_cap=a.vcpu_cap,
-                       launch_wait_minutes=a.lifetime, arch=image_arch(a.types[0]),
-                       excluded_zones=AVOID_ZONES,
-                       tags={"Owner": "bench", "Series": series})
     staged = box_stage(run, f"score{index}", mine)
     # scoring runs the current score.py, not the run's frozen copy: it does not change a
     # score (the same decoders, metrics and checks), only how a box does the work (BP-3.11:
@@ -644,11 +651,56 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
     current = staged / "score.py"
     current.unlink()
     current.symlink_to(REPO / "tools" / "bench" / "score.py")
-    # an Arm scoring box gets the same decoders and libvmaf built for aarch64 (their scores
-    # are identical to x86, frame by frame: docs/aws-cost-guide.md; each pass re-checks it)
+    choices = [a.types] if a.type_given else [ARM_SCORE_TYPES, UNTIMED_TYPES]
+    for i, types in enumerate(choices):
+        spec = SessionSpec(region=a.region, instance_type=types[0], fallback_types=types[1:],
+                           purpose=PURPOSE, lifetime_minutes=a.lifetime, budget_usd=a.budget,
+                           on_demand=False, root_gb=a.root_gb, purpose_vcpu_cap=a.vcpu_cap,
+                           launch_wait_minutes=a.lifetime if i else 10,
+                           arch=image_arch(types[0]), excluded_zones=AVOID_ZONES,
+                           tags={"Owner": "bench", "Series": series})
+        link_score_tools(run, staged, spec.arch, a.score_bin)
+        try:
+            return score_on(spec, staged, work, a, stop, clients)
+        except NoCapacity as why:
+            if i + 1 == len(choices):
+                raise
+            print(f"no {types[0]} capacity ({str(why).splitlines()[0]}): x86 fallback")
+
+
+def link_score_tools(run: Path, staged: Path, arch: str, given: Path | None) -> None:
+    """The scoring tools for the box's architecture: an Arm box gets the aarch64 decoders and
+    libvmaf (scores identical to x86 per frame), an x86 box the run's stage/bin."""
     tools = staged / "bin"
-    tools.unlink()
-    tools.symlink_to(a.score_bin.resolve() if a.score_bin else (run / "stage" / "bin").resolve())
+    if tools.is_symlink() or tools.exists():
+        tools.unlink()
+    if given:
+        tools.symlink_to(given.resolve())
+    elif arch == "arm64":
+        tools.symlink_to(arm_score_bin(run).resolve())
+    else:
+        tools.symlink_to((run / "stage" / "bin").resolve())
+
+
+def arm_score_bin(run: Path) -> Path:
+    """The aarch64 scoring tools as one directory (links), beside the run's box stages."""
+    target = run / "boxstage" / "scorebin-aarch64"
+    target.mkdir(parents=True, exist_ok=True)
+    sources = {**{t: ARM_TOOLS / "bin" / t for t in ARM_SCORE_TOOLS},
+               "nanocodec": ARM_NANOCODEC,
+               VMAF_MODEL_NAME: ARM_TOOLS / "share" / "vmaf" / "model" / "vmaf_v1.0.16" /
+               VMAF_MODEL_NAME}
+    for name, source in sources.items():
+        if not source.exists():
+            raise SystemExit(f"refused: the Arm scoring tool {source} is missing")
+        link = target / name
+        if not link.exists():
+            link.symlink_to(source)
+    return target
+
+
+def score_on(spec: SessionSpec, staged: Path, work: Path, a, stop, clients) -> None:
+    """One scoring box: upload, prepare, score.py with many workers, scores checkpointed."""
     with Session(spec, stop, clients) as s:
         s.upload(staged, "bench")
         s.upload(work / "out", "bench/out")
@@ -901,7 +953,9 @@ def resolve_types(a) -> tuple[str, ...]:
     """The instance types a step launches: as given, else timing or untimed by role."""
     if a.type:
         types = (a.type,)
-    elif a.step == "score" or a.packed:
+    elif a.step == "score":
+        types = ARM_SCORE_TYPES
+    elif a.packed:
         types = UNTIMED_TYPES
     else:
         types = (TIMING_TYPE,)
@@ -995,6 +1049,7 @@ def main() -> None:
         add_run_args(sub.add_parser(name))
     a = ap.parse_args()
     if hasattr(a, "type"):
+        a.type_given = bool(a.type)
         a.types = resolve_types(a)
         a.type = a.types[0]
     if getattr(a, "fleet_budget", 0) is None:
@@ -1044,11 +1099,14 @@ def add_run_args(rn) -> None:
     rn.add_argument("--rescore", help="(score) score these families again (fnmatch)")
     rn.add_argument("--tag", default="", help="(score) a name for this scoring pass's dirs")
     rn.add_argument("--series", required=True)
-    rn.add_argument("--type", help=f"default {TIMING_TYPE} for timing, {' or '.join(UNTIMED_TYPES)} "
-                                   "for scoring and --packed (the cost guide)")
+    rn.add_argument("--type", help=f"default {TIMING_TYPE} for timing, {ARM_SCORE_TYPES[0]} "
+                                   f"(x86 {' or '.join(UNTIMED_TYPES)} as fallback) for scoring, "
+                                   f"{' or '.join(UNTIMED_TYPES)} for --packed (the cost guide)")
     rn.add_argument("--region", default=TIMING_REGION, help=f"default {TIMING_REGION}")
     rn.add_argument("--boxes", type=int, default=1)
-    rn.add_argument("--score-workers", type=int, default=1)
+    rn.add_argument("--score-workers", type=int, default=0,
+                    help="scoring workers per box; 0 (default): as many as the box's CPUs and "
+                         "memory allow")
     rn.add_argument("--budget", type=float, default=1.0)
     rn.add_argument("--lifetime", type=int, default=90)
     rn.add_argument("--root-gb", type=int, default=16)

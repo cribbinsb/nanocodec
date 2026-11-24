@@ -258,8 +258,9 @@ also code one point past each end:
   - MS-SSIM (`float_ms_ssim`, BD in dB);
   - PSNR per plane, combined as (6 Y + U + V) / 8.
 
-  Scored on cloud CPU boxes only (c7i or c6i .24xlarge spot, the cheaper per vCPU, as
-  `docs/aws-cost-guide.md` sets). The PC's GPU is not used for results. Each worker's decodes
+  Scored on cloud CPU boxes only: Graviton (c8g.8xlarge spot) by default, with x86 (c7i or
+  c6i .24xlarge, the cheaper per vCPU) when no Graviton capacity is free, as
+  `docs/aws-cost-guide.md` sets. The PC's GPU is not used for results. Each worker's decodes
   live in memory (the box's tmpfs), and the workers are capped by the memory they need; each
   pass runs the current `score.py` and records its commit. Scoring may run on Graviton (c8g.8xlarge) with the
   same decoders and libvmaf built for aarch64 (`fleet.py score --score-bin`): their scores
