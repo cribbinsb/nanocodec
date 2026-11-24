@@ -412,3 +412,32 @@ def test_a_retry_is_seeded_with_the_points_pulled_from_the_lost_box(tmp_path, mo
         (cache / aws_measure.WORK_SUBDIR / "f900-ip300" / "clip_a").resolve()
     assert not (stage / "seed/f900-ip300/clip_b").exists()
     assert len((stage / "manifest.txt").read_text().splitlines()) == 2
+
+
+def test_a_reclaimed_warm_box_s_retry_re_runs_only_the_missing_points(tmp_path, monkeypatch):
+    """The warm box is reclaimed after finishing clip_a's points (pulled back while it ran);
+    the job's next warm box gets them as its seed and its prepare copies them into its cache
+    without overwriting its own, so only the in-flight points are coded again."""
+    cache = tmp_path / "cloud"
+    monkeypatch.setattr(aws_measure, "CLOUD_WORK", cache)
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "manifest.txt").write_text("")
+    runs = [type("R", (), {"clips": [type("C", (), {"name": "clip_a"})()],
+                           "remote_json": "r.json"})()]
+    seen = []
+
+    def warm_session(args, stage_dir, *rest):
+        seen.append(sorted(p.name for p in (stage_dir / "seed").rglob("*")))
+        if len(seen) == 1:  # the pulls brought clip_a back, then the reclaim
+            (cache / aws_measure.WORK_SUBDIR / "f150-ip300" / "clip_a").mkdir(parents=True)
+            raise aws_measure.RemoteFailure("the instance is terminated: "
+                                            "Server.SpotInstanceTermination", [])
+        return {"stage_minutes": {}}
+    monkeypatch.setattr(aws_measure, "warm_session", warm_session)
+    cloud = aws_measure.rent(None, True, aws_measure.X86, (), 0, None, stage, tmp_path, [], {},
+                             runs, aws_measure.warm_layout("job"), {})
+    assert cloud == {"stage_minutes": {}}
+    assert seen == [[], ["clip_a", "f150-ip300"]]
+    [step] = aws_measure.seed_steps(warm=True)  # copied in without overwriting the box's own
+    assert "cp -rn" in step and step.startswith(f"if [ -d {aws_measure.REMOTE_SEED} ]")

@@ -819,6 +819,16 @@ def box_setup(machine: str = X86) -> list[str]:
     ]
 
 
+def seed_steps(warm: bool) -> list[str]:
+    """The seed into the box's point cache. A warm box keeps its own cache and takes a seed
+    only when a reclaimed box's retry staged one (rent: reseed), never overwriting the
+    points it has (cp -n)."""
+    if warm:
+        return [f"if [ -d {REMOTE_SEED} ]; then cp -rn {REMOTE_SEED}/. "
+                f"{REMOTE_WORK}/{WORK_SUBDIR}/; fi"]
+    return [f"mkdir -p {REMOTE_SEED}", f"cp -r {REMOTE_SEED}/. {REMOTE_WORK}/{WORK_SUBDIR}/"]
+
+
 def job_setup(run: Plan, machine: str = X86) -> list[str]:
     """One job's readiness: its tree, (one-off box) the seed, the checkpoint its points
     are brought back from, each build's version stamp is the one here, the metrics
@@ -827,8 +837,7 @@ def job_setup(run: Plan, machine: str = X86) -> list[str]:
     versions = [(arm.remote_binary, version_of(arm.binary)) for arm in run.arms]
     decodes = [f"{shlex.join(remote_decode(c))} | sha256sum | sed 's/-$/{c.name}/'"
                for c in decode_checks(run.clips)]
-    seed = [] if layout.job else [f"mkdir -p {REMOTE_SEED}",
-                                  f"cp -r {REMOTE_SEED}/. {REMOTE_WORK}/{WORK_SUBDIR}/"]
+    seed = seed_steps(warm=bool(layout.job))
     # a tune study's CPU objective is callgrind (once per box)
     tools = (["command -v valgrind > /dev/null || sudo DEBIAN_FRONTEND=noninteractive "
               "apt-get -qq install -y valgrind > /dev/null"]
@@ -1156,9 +1165,13 @@ def rent(args, warm: bool, machine: str, types, upload: int, session_factory,
         except RemoteFailure as error:
             if attempt == SESSION_ATTEMPTS or not reclaimed(error):
                 raise
-            # the next acquire reaps the reclaimed box from the registry
+            # the next acquire reaps the reclaimed box from the registry; the points pulled
+            # back from it (run_stages) go up as the next box's seed, so it re-runs only
+            # the points still missing (the job's prepare copies them into its cache)
+            linked = reseed(stage_dir, {c.name for r in runs for c in r.clips})
             say(f"the warm box was reclaimed (spot): the job goes to another box, "
-                f"attempt {attempt + 1} of {SESSION_ATTEMPTS}")
+                f"attempt {attempt + 1} of {SESSION_ATTEMPTS}, seeded with the points "
+                f"pulled back ({linked} point directories linked)")
     raise AssertionError("unreachable: the last attempt returns or raises")
 
 
