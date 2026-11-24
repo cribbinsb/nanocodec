@@ -2339,6 +2339,9 @@ impl<B: CodecBackend> Encoder<B> {
             };
             data
         };
+        if !B::FILTER_BEFORE_END {
+            self.backend.filter_frame(coded_source, recon);
+        }
         self.backend.commit_frame();
         if let Some(labeller) = self.labels.as_mut() {
             labeller.finish_frame();
@@ -2476,7 +2479,9 @@ impl<B: CodecBackend> Encoder<B> {
                 self.code_node(Block::square(x, y, sb_log2), None, pictures, inter);
             }
         }
-        self.backend.filter_frame(source, recon);
+        if B::FILTER_BEFORE_END {
+            self.backend.filter_frame(source, recon);
+        }
         self.backend.end_frame()
     }
 
@@ -2654,10 +2659,25 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) -> Vec<u8> {
+        let FramePictures {
+            source,
+            reference,
+            secondary,
+            recon,
+        } = pictures;
+        let pictures = FramePictures {
+            source,
+            reference,
+            secondary,
+            recon: &mut *recon,
+        };
         let Ok(data) = self.code_picture(plan, pictures, inter, planner_params, StopRule::Never)
         else {
             unreachable!("a coding that may not stop always finishes");
         };
+        if !B::FILTER_BEFORE_END {
+            self.backend.filter_frame(source, recon);
+        }
         data
     }
 
@@ -3004,7 +3024,9 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(stopped) = stopped {
             return Err(stopped);
         }
-        self.backend.filter_frame(coded_source, recon);
+        if B::FILTER_BEFORE_END {
+            self.backend.filter_frame(coded_source, recon);
+        }
         Ok(self.backend.end_frame())
     }
 

@@ -1366,8 +1366,13 @@ pub trait CodecBackend {
         self.encode_block(block, decision, source, Some(primary_reference), recon);
     }
 
+    /// Whether frame filtering must precede bitstream finalisation. A
+    /// reconstruction-only filter can run once on the accepted coding,
+    /// after the rate controller has inspected the finished bitstream.
+    const FILTER_BEFORE_END: bool = true;
+
     /// In-loop filtering of the finished picture, called after the last
-    /// block and before [`CodecBackend::end_frame`]. `recon` holds the
+    /// block. `recon` holds the
     /// unfiltered reconstruction of every block (intra prediction inside
     /// the frame must see unfiltered samples); the backend filters it in
     /// place, so the filtered picture becomes the next frame's reference

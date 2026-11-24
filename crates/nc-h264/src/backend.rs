@@ -3261,6 +3261,9 @@ impl CodecBackend for H264Backend {
         self.use_qp(self.qp);
     }
 
+    // Deblocking only changes reconstruction. Its syntax is in the slice header.
+    const FILTER_BEFORE_END: bool = false;
+
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
         deblock_picture(
             &self.dsp,
