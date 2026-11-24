@@ -150,16 +150,52 @@ impl SymbolTail {
 /// two-symbol alphabet, and an omitted literal the whole range of a
 /// one-symbol alphabet, which leaves the coder exactly as it was.
 #[derive(Debug, Clone, Copy)]
-struct Interval {
-    /// Upper edge (inverse CDF of symbol `s - 1`), [`PROB_TOP`] for `s` 0.
-    fl: u16,
-    /// Lower edge (inverse CDF of symbol `s`).
-    fh: u16,
-    /// Symbols above this one, `nsyms - 1 - s`.
-    remaining: u16,
-}
+struct Interval(u32);
 
 impl Interval {
+    // Store the bits that range coding consumes in the low 25 bits. Pricing
+    // also needs the difference of the discarded six-bit tails, in [-63, 63].
+    const UPPER_BITS: u32 = 10; // includes PROB_TOP >> PROB_SHIFT
+    const LOWER_BITS: u32 = 9; // a lower edge is strictly below PROB_TOP
+    const REMAINING_BITS: u32 = 6; // AV1 alphabets have at most 16 symbols
+    const REMAINING_SHIFT: u32 = Self::UPPER_BITS + Self::LOWER_BITS;
+    const TAIL_SHIFT: u32 = Self::REMAINING_SHIFT + Self::REMAINING_BITS;
+
+    #[inline]
+    const fn new(fl: u32, fh: u32, remaining: u32) -> Self {
+        debug_assert!(fh <= fl && fl <= PROB_TOP && fh < PROB_TOP);
+        debug_assert!(remaining < (1 << Self::REMAINING_BITS));
+        let mask = (1 << PROB_SHIFT) - 1;
+        let tail = (fl & mask).wrapping_sub(fh & mask);
+        Self(
+            (fl >> PROB_SHIFT)
+                | ((fh >> PROB_SHIFT) << Self::UPPER_BITS)
+                | (remaining << Self::REMAINING_SHIFT)
+                | (tail << Self::TAIL_SHIFT),
+        )
+    }
+
+    #[inline]
+    fn upper(self) -> u32 {
+        self.0 & ((1 << Self::UPPER_BITS) - 1)
+    }
+
+    #[inline]
+    fn lower(self) -> u32 {
+        (self.0 >> Self::UPPER_BITS) & ((1 << Self::LOWER_BITS) - 1)
+    }
+
+    #[inline]
+    fn reserve(self) -> u32 {
+        ((self.0 >> Self::REMAINING_SHIFT) & ((1 << Self::REMAINING_BITS) - 1)) * MIN_PROB
+    }
+
+    #[inline]
+    fn width(self) -> usize {
+        let tail = self.0 as i32 >> Self::TAIL_SHIFT;
+        (((self.upper() - self.lower()) << PROB_SHIFT) as i32 + tail) as usize
+    }
+
     /// Symbol `s` of an alphabet of `nsyms` with inverse CDF `icdf`.
     #[inline]
     fn symbol(s: usize, icdf: &[u16], nsyms: usize) -> Self {
@@ -170,11 +206,7 @@ impl Interval {
         } else {
             PROB_TOP
         };
-        Self {
-            fl: fl as u16,
-            fh: icdf[s],
-            remaining: (nsyms - 1 - s) as u16,
-        }
+        Self::new(fl, u32::from(icdf[s]), (nsyms - 1 - s) as u32)
     }
 
     /// `bit` of a two-symbol alphabet whose inverse CDF starts at `f`
@@ -182,32 +214,24 @@ impl Interval {
     #[inline]
     fn binary(bit: bool, f: u16) -> Self {
         if bit {
-            Self {
-                fl: f,
-                fh: 0,
-                remaining: 0,
-            }
+            Self::new(u32::from(f), 0, 0)
         } else {
-            Self {
-                fl: PROB_TOP as u16,
-                fh: f,
-                remaining: 1,
-            }
+            Self::new(PROB_TOP, u32::from(f), 1)
         }
     }
 
     /// The only symbol of a one-symbol alphabet: the whole range, so coding
     /// it changes nothing (an omitted literal).
-    const NOTHING: Self = Self {
-        fl: PROB_TOP as u16,
-        fh: 0,
-        remaining: 0,
-    };
+    const NOTHING: Self = Self::new(PROB_TOP, 0, 0);
 
     /// An equiprobable bit, `L(1)`.
     #[inline]
     fn literal(bit: bool) -> Self {
-        Self::binary(bit, HALF as u16)
+        if bit {
+            Self::new(HALF, 0, 0)
+        } else {
+            Self::new(PROB_TOP, HALF, 1)
+        }
     }
 }
 
@@ -248,10 +272,10 @@ impl Recording {
 }
 
 /// `r_hi` (the range's top eight bits) times probability `f` at the coder's
-/// resolution.
+/// resolution. Probability `f` has already dropped its low bits.
 #[inline]
 fn scale(r_hi: u32, f: u32) -> u32 {
-    (r_hi * (f >> PROB_SHIFT)) >> (7 - PROB_SHIFT)
+    (r_hi * f) >> (7 - PROB_SHIFT)
 }
 
 /// The arithmetic core: interval state and the bytes it has finished.
@@ -279,15 +303,15 @@ impl RangeEncoder {
     fn encode(&mut self, iv: Interval) {
         let r = self.rng;
         let r_hi = r >> 8;
-        let reserve = MIN_PROB * u32::from(iv.remaining);
-        let fl = u32::from(iv.fl);
-        let (low, upper) = if fl < PROB_TOP {
+        let reserve = iv.reserve();
+        let fl = iv.upper();
+        let (low, upper) = if fl < PROB_TOP >> PROB_SHIFT {
             let u = scale(r_hi, fl) + reserve + MIN_PROB;
             (self.low + u64::from(r - u), u)
         } else {
             (self.low, r)
         };
-        self.normalize(low, upper - (scale(r_hi, u32::from(iv.fh)) + reserve));
+        self.normalize(low, upper - (scale(r_hi, iv.lower()) + reserve));
     }
 
     /// Code `bit` of a two-symbol alphabet whose inverse CDF starts at `f`
@@ -296,7 +320,7 @@ impl RangeEncoder {
     #[inline]
     fn encode_bool(&mut self, bit: bool, f: u32) {
         let r = self.rng;
-        let v = scale(r >> 8, f) + MIN_PROB;
+        let v = scale(r >> 8, f >> PROB_SHIFT) + MIN_PROB;
         let (low, rng) = if bit {
             (self.low + u64::from(r - v), v)
         } else {
@@ -655,7 +679,7 @@ impl SymbolWriter {
         });
         self.recording.intervals[mark..]
             .iter()
-            .map(|iv| costs[usize::from(iv.fl - iv.fh)])
+            .map(|iv| costs[iv.width()])
             .sum()
     }
 
@@ -724,15 +748,15 @@ impl RangeEncoder {
         let (mut low, mut rng, mut cnt) = (self.low, self.rng, self.cnt);
         for iv in intervals {
             let r_hi = rng >> 8;
-            let reserve = MIN_PROB * u32::from(iv.remaining);
-            let fl = u32::from(iv.fl);
-            let upper = if fl < PROB_TOP {
+            let reserve = iv.reserve();
+            let fl = iv.upper();
+            let upper = if fl < PROB_TOP >> PROB_SHIFT {
                 scale(r_hi, fl) + reserve + MIN_PROB
             } else {
                 rng
             };
             low += u64::from(rng - upper);
-            let next = upper - (scale(r_hi, u32::from(iv.fh)) + reserve);
+            let next = upper - (scale(r_hi, iv.lower()) + reserve);
             debug_assert!((1..=0xffff).contains(&next));
             let d = next.leading_zeros() as i32 - 16;
             if cnt + d >= FLUSH_BITS {
@@ -752,6 +776,22 @@ impl RangeEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_interval_preserves_the_range_edges_and_full_width() {
+        for base in [0, 64, 4032, 32_704] {
+            for fl in base..=base + 64 {
+                for fh in base..=fl.min(PROB_TOP - 1) {
+                    let interval = Interval::new(fl, fh, 15);
+                    assert_eq!(interval.upper(), fl >> PROB_SHIFT);
+                    assert_eq!(interval.lower(), fh >> PROB_SHIFT);
+                    assert_eq!(interval.reserve(), 15 * MIN_PROB);
+                    assert_eq!(interval.width(), (fl - fh) as usize);
+                }
+            }
+        }
+        assert_eq!(Interval::NOTHING.width(), PROB_TOP as usize);
+    }
 
     #[test]
     fn empty_stream_flushes_to_minimal_bytes() {
