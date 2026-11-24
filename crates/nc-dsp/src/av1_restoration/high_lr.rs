@@ -120,6 +120,9 @@ impl HighLrFns {
             Isa::Avx512 => x86_avx512::FNS,
             #[cfg(target_arch = "aarch64")]
             Isa::Neon => neon_high::FNS,
+            // As for 8 bits ([`super::kernels::kernels`]): SVE2 runs the NEON rows.
+            #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+            Isa::Sve2 => neon_high::FNS,
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             Isa::Simd128 => simd128_high::FNS,
             _ => Self::SCALAR,
