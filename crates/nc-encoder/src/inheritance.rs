@@ -83,6 +83,39 @@ const DEFAULT_MODEL_MAX_DEPTH: f64 = 1.5;
 /// EMA weight per frame for the linear depth model's causal content features
 /// (~30-frame window time constant).
 const MODEL_FEATURE_ALPHA: f64 = 0.03;
+/// The key period (frames) from which `kf_long` starts to rise, and its span to 1.
+const MODEL_SHORT_KEY_PERIOD: f64 = 150.;
+/// The model's score at which the depth reaches `depth_max` (scores at or above 0 keep 1.0).
+const MODEL_SCORE_SPAN: f64 = 1.5;
+/// Floor of the bits per pixel before its logarithm.
+const MODEL_MIN_BPP: f64 = 1e-6;
+
+/// The pooled 8-feature Ridge fit of `structure.depth_model` on stored structure-oracle
+/// CBR walks (docs/analysis/structure-chooser-offline-2026-11-24.md): a negative score
+/// favours a deeper cadence.
+struct DepthModelWeights {
+    bias: f64,
+    log_bpp: f64,
+    kf_long: f64,
+    frames_since_key: f64,
+    in_startup: f64,
+    static_share: f64,
+    camera_motion: f64,
+    dark_share: f64,
+    mean_luma: f64,
+}
+
+const DEPTH_MODEL: DepthModelWeights = DepthModelWeights {
+    bias: 8.1846,
+    log_bpp: 0.1307,
+    kf_long: -1.1498,
+    frames_since_key: -2.4037,
+    in_startup: 1.6948,
+    static_share: -5.7958,
+    camera_motion: 0.1441,
+    dark_share: 1.5214,
+    mean_luma: -0.01256,
+};
 
 /// Per-frame causal context passed to [`Inheritance::depth_for`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -106,19 +139,42 @@ struct DepthModelState {
 
 impl DepthModelState {
     fn observe(&mut self, static_share: f64, camera_motion: f64, dark_frac: f64, mean_luma: f64) {
-        if !self.initialized {
+        if self.initialized {
+            self.static_share += MODEL_FEATURE_ALPHA * (static_share - self.static_share);
+            self.camera_motion += MODEL_FEATURE_ALPHA * (camera_motion - self.camera_motion);
+            self.dark_frac += MODEL_FEATURE_ALPHA * (dark_frac - self.dark_frac);
+            self.mean_luma += MODEL_FEATURE_ALPHA * (mean_luma - self.mean_luma);
+        } else {
             self.initialized = true;
             self.static_share = static_share;
             self.camera_motion = camera_motion;
             self.dark_frac = dark_frac;
             self.mean_luma = mean_luma;
-        } else {
-            self.static_share += MODEL_FEATURE_ALPHA * (static_share - self.static_share);
-            self.camera_motion += MODEL_FEATURE_ALPHA * (camera_motion - self.camera_motion);
-            self.dark_frac += MODEL_FEATURE_ALPHA * (dark_frac - self.dark_frac);
-            self.mean_luma += MODEL_FEATURE_ALPHA * (mean_luma - self.mean_luma);
         }
     }
+}
+
+/// The depth model's score for the frame `context` describes, from the running content
+/// features `model`.
+fn model_score(context: DepthContext, model: DepthModelState) -> f64 {
+    let w = &DEPTH_MODEL;
+    let kf_long = ((context.key_period as f64 - MODEL_SHORT_KEY_PERIOD) / MODEL_SHORT_KEY_PERIOD)
+        .clamp(0., 1.);
+    let since_key = if context.key_period > 0 {
+        (context.frames_since_key as f64 / context.key_period as f64).clamp(0., 1.)
+    } else {
+        0.
+    };
+    let in_startup = if context.in_startup { 1. } else { 0. };
+    w.bias
+        + w.log_bpp * context.bpp.max(MODEL_MIN_BPP).ln()
+        + w.kf_long * kf_long
+        + w.frames_since_key * since_key
+        + w.in_startup * in_startup
+        + w.static_share * model.static_share
+        + w.camera_motion * model.camera_motion
+        + w.dark_share * model.dark_frac
+        + w.mean_luma * model.mean_luma
 }
 
 /// Linear backoff from `1.0` at `0.5 * limit` to `0.0` at `limit` (`1.0` when `limit <= 0`).
@@ -175,24 +231,9 @@ impl DepthRule {
             } else {
                 DEFAULT_MODEL_MAX_DEPTH
             };
-            // Pooled 8-feature Ridge model fit on stored structure-oracle CBR walks
-            // (docs/analysis/structure-chooser-offline-2026-11-24.md); negative favors deeper cadence.
-            let kf_long = ((ctx.key_period as f64 - 150.) / 150.).clamp(0., 1.);
-            let fsk_frac = if ctx.key_period > 0 {
-                (ctx.frames_since_key as f64 / ctx.key_period as f64).clamp(0., 1.)
-            } else {
-                0.
-            };
-            let in_startup = if ctx.in_startup { 1. } else { 0. };
-            let log_bpp = ctx.bpp.max(1e-6).ln();
-            let score = 8.1846 + 0.1307 * log_bpp - 1.1498 * kf_long - 2.4037 * fsk_frac
-                + 1.6948 * in_startup
-                - 5.7958 * model.static_share
-                + 0.1441 * model.camera_motion
-                + 1.5214 * model.dark_frac
-                - 0.01256 * model.mean_luma;
-            let t = (-score / 1.5).clamp(0., 1.);
-            return 1. + (max_d - 1.) * t;
+            let score = model_score(ctx, model);
+            let deepen = (-score / MODEL_SCORE_SPAN).clamp(0., 1.);
+            return 1. + (max_d - 1.) * deepen;
         }
         if self.max_depth <= 1.
             || samples < MIN_DEEP_SAMPLES

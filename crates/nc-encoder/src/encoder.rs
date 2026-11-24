@@ -120,6 +120,9 @@ const CHROMA_SUBSAMPLING: usize = 2;
 /// sections 3-4), so a ratio outside these is a measurement of something
 /// else (a scene the step change moved) and is not learned past them.
 const KEY_SEARCH_RATIO_RANGE: (f64, f64) = (0.5, 1.25);
+/// 8x8 luma cells darker than this mean count as dark for the depth model
+/// (`structure.depth_model`).
+const DARK_CELL_MEAN: u8 = 32;
 
 /// What the encoder knows about a frame it produced, without parsing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2008,28 +2011,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(second) = self.layer.second.as_mut() {
             second.camera_moving(self.moving_camera.moving());
         }
-        if let Some(inheritance) = self.layer.inheritance.as_mut()
-            && inheritance.uses_depth_model()
-            && let Some(a) = analyzer.as_ref().and_then(Analyzer::analysis)
-        {
-            let cam_mot = a
-                .motion
-                .as_ref()
-                .and_then(|m| cadence_motion_hint(m, planned.reference.distance, self.layer.width))
-                .map_or(0.0, |h| h.camera_motion);
-            let cells = a.pre.blocks.cells();
-            let dark_frac = if cells.is_empty() {
-                0.0
-            } else {
-                cells.iter().filter(|b| b.mean < 32).count() as f64 / cells.len() as f64
-            };
-            inheritance.observe_frame_features(
-                f64::from(a.pre.static_fraction),
-                cam_mot,
-                dark_frac,
-                f64::from(a.pre.mean_luma),
-            );
-        }
+        self.observe_depth_model_features(analyzer.as_ref(), &planned);
         let depth = analyzer
             .as_ref()
             .and_then(Analyzer::analysis)
@@ -3226,6 +3208,49 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             cadence.strength(static_fraction, motion)
         }
+    }
+
+    /// Feed the frame's content features to the inheritance's depth model
+    /// (`structure.depth_model`): still-block share, camera motion, the share of
+    /// dark 8x8 cells and mean luma.
+    fn observe_depth_model_features(
+        &mut self,
+        analyzer: Option<&Analyzer>,
+        planned: &FrameReferences,
+    ) {
+        let width = self.layer.width;
+        let Some(inheritance) = self
+            .layer
+            .inheritance
+            .as_mut()
+            .filter(|i| i.uses_depth_model())
+        else {
+            return;
+        };
+        let Some(analysis) = analyzer.and_then(Analyzer::analysis) else {
+            return;
+        };
+        let camera_motion = analysis
+            .motion
+            .as_ref()
+            .and_then(|m| cadence_motion_hint(m, planned.reference.distance, width))
+            .map_or(0.0, |hint| hint.camera_motion);
+        let cells = analysis.pre.blocks.cells();
+        let dark_share = if cells.is_empty() {
+            0.0
+        } else {
+            cells
+                .iter()
+                .filter(|cell| cell.mean < DARK_CELL_MEAN)
+                .count() as f64
+                / cells.len() as f64
+        };
+        inheritance.observe_frame_features(
+            f64::from(analysis.pre.static_fraction),
+            camera_motion,
+            dark_share,
+            f64::from(analysis.pre.mean_luma),
+        );
     }
 
     /// The least cadence strength the measured inheritance asks for
