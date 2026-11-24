@@ -55,7 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import gpuscore, jreal, rate_ladder, retention
+from . import fairness, gpuscore, jreal, rate_ladder, retention
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
@@ -148,6 +148,11 @@ class Runner:
         self.stored_ms_ssim, self.prebuilt, self.xpsnr = stored_ms_ssim, prebuilt, xpsnr
         self.stored_xpsnr = stored_xpsnr
         self.workers, self.over_budget = min(workers, max_workers()), over_budget
+        if fairness.conditions() == fairness.SHIPPED_DEFAULTS:
+            print(f"!!! {fairness.CONDITIONS_ENV}={fairness.SHIPPED_DEFAULTS}: our encoder runs "
+                  f"at its shipped defaults, NOT the benchmark's conditions (a study of the "
+                  f"defaults; its points never mix with benchmark-condition ones)",
+                  file=sys.stderr, flush=True)
         # Encode on boxes, score on the PC's GPU (nceval.gpuscore): set by aws_measure's
         # environment, here (the rounds) and on the box (encode-only).
         self.encode_only = gpuscore.encode_only()

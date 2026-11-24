@@ -281,6 +281,12 @@ tools/  eval/  docs/
     `nceval.tempdirs` (`$TMPDIR/nanocodec-<user>/`, swept). Outputs take an
     absolute path. `tools/ci/check_names.py` enforces this.
 
+- **Dev conditions match the benchmark's (owner, 2026-11-24).** Screens, trains and CPU
+  A/Bs run our encoder under the benchmark record's conditions, on its ladder, metrics and
+  machines: one shared definition per dimension (`nceval.fairness.own_conditions`,
+  `nceval.rate_ladder`, ...), checked by `eval/tests/test_dev_matches_benchmark.py`; the
+  intended differences, each with its reason, are listed in docs/PROCEDURES.md "Three-stage
+  checks".
 - **Correctness and evaluation are separate tasks.**
   - **Conformance is checked right after landing (owner, 2026-11-13: land
     first, verify beside; occasional rewinds are accepted for speed):**

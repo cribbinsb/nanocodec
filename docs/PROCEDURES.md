@@ -1145,6 +1145,27 @@ ledger it changed L1's verdict on 13 of 228 candidates, while L3 after it
 and the final check still killed or left ambiguous most of what it passed);
 `nceval.screen --levels adopt` or `--max-level 2` keep it available.
 
+**Dev conditions match the benchmark's (owner, 2026-11-24, a general rule).** Every
+dimension that changes a result is the benchmark's, through one shared definition, and
+`eval/tests/test_dev_matches_benchmark.py` fails on any difference not in its list of
+intended differences (below):
+- **How ours is run:** the record's CBR and Fixed QP conditions
+  (`nceval.fairness.own_conditions` reads docs/benchmark-fairness.toml: `--strict-buffer`,
+  `--peak-bitrate` = target, the phase's `rate.key_cap_buffer`, `rate.first_key_lookahead_off=1`,
+  `hold.enable=0`, `stream.encoder_info=0`, `--temporal-layers 1`). `NC_CONDITIONS=default`
+  studies the shipped defaults instead (said loudly; its points carry their own identity).
+  Until 2026-11-24 dev ran the shipped defaults (lookahead on, 1.15 bound, peak 2x, hold on).
+- **Ladder, metrics (VMAF v1.0.16, libvmaf PSNR and float MS-SSIM), machines, CPU weight:**
+  as below.
+- **Intended differences:** dev scores the encoder's reconstruction (decoding is checked
+  separately); it compares a candidate against its own base, so the benchmark's anchor and
+  zero line do not apply; it adds the 600/900-frame key-share windows the benchmark defers;
+  its CPU is a paired change on its own encodes, not an absolute speed. Being aligned (the
+  coordinator's decision, 2026-11-24): the Fixed QP points (`fixedqp ab` moves to the
+  benchmark's six base quantizers, `nceval.ctc.conditions.POINTS`) and the decision score
+  (the benchmark's BD-J from one shared function; today's low-half J kept as a printed
+  secondary column).
+
 **Same ladder and machines as the benchmark (BP-3.10, 2026-11-24).** Every dev screen and
 tune (`nceval.quick`, `nceval.train`, `nceval.levels`, `nceval.screen`, `nceval.front_k`,
 `tools/dev/aws_cpu_ab.py`) follows `docs/benchmark-procedure.md` on what it codes and where it

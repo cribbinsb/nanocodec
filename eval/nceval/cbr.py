@@ -62,7 +62,7 @@ from .codecs import Codec
 from .config import Paths, find_tool, load_paths, openh264_harness, quality_reference
 from .conformance import gate_stream
 from .encoders.nanocodec import preset_cli_args
-from . import gpuscore, rate_ladder, svcbase
+from . import fairness, gpuscore, rate_ladder, svcbase
 from .infosei import strip_info_sei
 from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, anchor_check, combination_key,
                          gate_arguments, level_satisfies, point_check)
@@ -281,8 +281,7 @@ class Family:
         num, den = fps_fraction(clip.fps)
         common = {"w": str(clip.width), "h": str(clip.height), "n": str(frames)}
         if self.own:
-            mode = ["--bitrate", str(kbps), "--buffer-ms", str(BUFFER_MS)] if kbps else \
-                ["--qp", str(qp)]
+            mode = own_mode(kbps, qp)
             cmd = [str(self.tool), "encode", "--codec", self.codec.value, "--input",
                    str(clip.yuv), "--width", common["w"], "--height", common["h"],
                    "--fps", f"{num}/{den}", "--frames", common["n"], "--intra-period",
@@ -570,6 +569,8 @@ class Bench:
                 parts.append("x265-tune")
         if not family.info_sei:
             parts.append("no-info-sei")
+        if family.own:
+            parts.append(conditions_tag())  # 2026-11-24: dev codes ours as the benchmark does
         if label.startswith(CBR_LABEL) and rt_cyclic_aq(family.kind, family.profile):
             parts.append("rt-aq3")  # never the CBR points coded with AQ off
         if self.spatial(family):  # their results carry the base layer too
@@ -1092,6 +1093,27 @@ def summarize(point: Point, kbps: float, sizes: list[int], psnr_yuv: float,
                       overruns=replay.overruns, max_fullness=replay.max_fullness,
                       max_window_ratio=replay.max_window_ratio)
     return result
+
+
+def own_mode(kbps: int | None, qp: int | None) -> list[str]:
+    """Our encoder's rate (or quantizer) and conditions: the benchmark record's
+    (fairness.own_conditions), or with NC_CONDITIONS=default the shipped defaults at the
+    shared buffer."""
+    if fairness.conditions() == fairness.SHIPPED_DEFAULTS:
+        return ["--bitrate", str(kbps), "--buffer-ms", str(BUFFER_MS)] if kbps else \
+            ["--qp", str(qp)]
+    mode = "cbr" if kbps else "qp"
+    flags = [a.replace("{KBPS}", str(kbps)) for a in fairness.own_conditions(mode)]
+    return (["--bitrate", str(kbps)] if kbps else ["--qp", str(qp)]) + flags
+
+
+def conditions_tag() -> str:
+    """Our points' conditions in their identity: the record's flags (so a change to them,
+    or the shipped defaults, never reuses another condition's points)."""
+    if fairness.conditions() == fairness.SHIPPED_DEFAULTS:
+        return "conditions=default"
+    flags = fairness.own_conditions("cbr") + ["|"] + fairness.own_conditions("qp")
+    return "conditions=" + hashlib.sha256(json.dumps(flags).encode()).hexdigest()[:12]
 
 
 def rate_scale(clip: Clip) -> float:

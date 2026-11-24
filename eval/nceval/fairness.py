@@ -14,6 +14,7 @@ document and the runs cannot drift (eval/tests/test_fairness_record.py).
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import tomllib
 from pathlib import Path
@@ -86,6 +87,45 @@ def families() -> dict[str, tuple[str, dict]]:
 def phase_values(record: dict) -> dict[str, str]:
     """The current phase's shared values (initial fullness): {INIT_MS}, {VBV_INIT}, {KEY_CAP}."""
     return dict(record["phase"][record["phase"]["current"]])
+
+
+#: Our encoder's conditions in the dev screens (owner, 2026-11-24: "if the lookahead is off
+#: in the benchmarks it should be off in dev too"): BENCHMARK, the record's own flags
+#: (`own_conditions`), unless NC_CONDITIONS=default asks for the encoder's shipped defaults
+#: (studying them; said loudly by every run that uses it).
+CONDITIONS_ENV = "NC_CONDITIONS"
+BENCHMARK, SHIPPED_DEFAULTS = "benchmark", "default"
+OURS_TOOL = "nanocodec"
+#: Where our record command's condition flags sit: after the rate (or quantizer) value, up
+#: to the rung's own arguments.
+RATE_VALUE = {"cbr": "{KBPS}", "qp": "{QP}"}
+PRESET_ARGS = "{PRESET_ARGS}"
+
+
+def conditions() -> str:
+    """BENCHMARK or SHIPPED_DEFAULTS (NC_CONDITIONS); anything else is refused."""
+    value = os.environ.get(CONDITIONS_ENV, BENCHMARK)
+    if value not in (BENCHMARK, SHIPPED_DEFAULTS):
+        raise SystemExit(f"{CONDITIONS_ENV}={value}: use {BENCHMARK} or {SHIPPED_DEFAULTS}")
+    return value
+
+
+def own_conditions(mode: str, record: dict | None = None) -> list[str]:
+    """Our encoder's condition flags in `mode` ("cbr" or "qp") as the benchmark runs it: the
+    record's command after the rate or quantizer value, up to the rung's arguments, with the
+    phase's values filled ({KBPS} stays for the caller). The one definition: the dev screens
+    code our encoder with these, so dev and benchmark conditions cannot differ."""
+    record = record or load()
+    template = _encoders(record)[OURS_TOOL][mode]
+    start = template.index(RATE_VALUE[mode]) + 1
+    flags = template[start:template.index(PRESET_ARGS)]
+    phase = phase_values(record)
+    out = []
+    for arg in flags:
+        for name, value in phase.items():
+            arg = arg.replace("{" + name + "}", value)
+        out.append(arg)
+    return out
 
 
 #: The labelled frame-dropping rows (review 3 C1): CBR only, for the encoders whose authors
