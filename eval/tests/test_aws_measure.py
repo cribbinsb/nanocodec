@@ -476,11 +476,11 @@ def test_a_seed_directory_pruned_meanwhile_is_left_out_not_fatal(tmp_path):
     assert not aws_measure.claim_seed(tmp_path / "gone")
 
 
-def test_fixedqp_ab_may_go_to_arm_but_gap_and_cost_stay_x86():
+def test_fixedqp_ab_may_go_to_arm_but_gap_stays_x86():
     """2026-11-24 parity on c8g.8xlarge and c6i.24xlarge: the same fixedqp ab, same streams,
-    J within 1.0e-5 pp ($0.009 against $0.026); gap and cost code reference encoders."""
+    J within 1.0e-5 pp ($0.009 against $0.026); gap codes reference encoders (fixedqp cost
+    does not run through aws_measure at all)."""
     parse = lambda *argv: aws_measure.Command.parse(["--", "python3", "-m", *argv])  # noqa: E731
     assert aws_measure.arm_command(parse("nceval.fixedqp", "ab", "--codec", "h264"))
     assert not aws_measure.arm_command(parse("nceval.fixedqp", "gap"))
-    assert not aws_measure.arm_command(parse("nceval.fixedqp", "cost"))
     assert aws_measure.arm_command(parse("nceval.screen", "--codec", "av1"))
