@@ -1322,8 +1322,10 @@ def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict 
     all in one bounded scope; per command its result, or None for one that fell back (the
     caller scores it on a box's CPU). None when the GPU may not be used now at all."""
     lock = gpuscore.GpuLock()
+    wait = getattr(args, "gpu_wait", 0.0) or 0.0
     holder = lock.acquire(group=os.environ.get(gpuscore.GROUP_ENV, ""),
-                          wait_s=gpuscore.GROUP_WAIT_MINUTES * 60)
+                          wait_s=max(wait, gpuscore.GROUP_WAIT_MINUTES) * 60,
+                          any_holder=wait > 0)
     if holder:
         say(f"GPU scoring is in use ({holder}): CPU scoring on a box")
         return None
@@ -1882,6 +1884,9 @@ def main(argv: list[str]) -> None:
                         f"cpu when the GPU may not be used; auto = gpu for "
                         f"{', '.join(GPU_DEFAULT_MODULES)} (gpu: also {', '.join(GPU_MODULES)}); "
                         f"cpu = encoded and scored on a box")
+    p.add_argument("--gpu-wait", type=float, default=0.0, metavar="MINUTES",
+                   help="with --score gpu|auto: wait up to this long for the GPU lock held by "
+                        "any run (default: fall back to CPU scoring at once)")
     p.add_argument("--encode-round", metavar="DIR", help=argparse.SUPPRESS)  # nceval.gpuscore
     p.add_argument("--seed", help=argparse.SUPPRESS)
     p.add_argument("--have", help=argparse.SUPPRESS)

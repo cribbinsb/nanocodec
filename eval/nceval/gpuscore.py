@@ -156,11 +156,12 @@ class GpuLock:
         self.path = path or lock_path()
         self._file = None
 
-    def acquire(self, group: str = "", wait_s: float = 0.0,
+    def acquire(self, group: str = "", wait_s: float = 0.0, any_holder: bool = False,
                 sleep: Callable[[float], None] = time.sleep) -> str | None:
         """None when held now, else who holds it. A run of `group` (non-empty) held by
         another run of the same group waits for it, up to `wait_s` (a bounded queue: a
-        training round's batches take the GPU in turn)."""
+        training round's batches take the GPU in turn); with `any_holder` it waits for
+        any holder (an explicit `--score gpu --gpu-wait`)."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + wait_s
         while True:
@@ -172,8 +173,8 @@ class GpuLock:
                 handle.seek(0)
                 holder = handle.read().strip() or "another run"
                 handle.close()
-                if not group or not holder.endswith(f" group {group}") \
-                        or time.monotonic() >= deadline:
+                ours = any_holder or (group and holder.endswith(f" group {group}"))
+                if not ours or time.monotonic() >= deadline:
                     return holder
                 sleep(LOCK_POLL_SECONDS)
         handle.seek(0)

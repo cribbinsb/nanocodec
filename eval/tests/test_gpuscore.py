@@ -291,3 +291,12 @@ def test_points_of_one_clip_window_in_flight_share_its_frames(tmp_path):
     with bench.scoring_frames(clip) as third:  # a later point: a new one
         assert third is not first
     assert len(made) == 2 and not bench._shared_frames
+
+
+def test_an_explicit_wait_queues_behind_any_holder(tmp_path):
+    first = gpuscore.GpuLock(tmp_path / "gpu.lock")
+    assert first.acquire() is None
+    second = gpuscore.GpuLock(tmp_path / "gpu.lock")
+    assert second.acquire(wait_s=60, any_holder=True,
+                          sleep=lambda s: first.release()) is None
+    second.release()
