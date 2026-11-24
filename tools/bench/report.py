@@ -361,22 +361,40 @@ def mean_interval(logs: list[float], rng: np.random.Generator) -> dict:
     return {"mean": pct(x.mean()), "low": pct(lo), "high": pct(hi)}
 
 
-def speed(fam: dict[str, list[dict]], clips: list[str], key: str = "cpu_s_normalised") -> float:
+#: BP-3.8 (A, coordinator): families timed on a subset of clips only; their other points are
+#: coded untimed on packed boxes for quality, and their speed covers the timed clips only.
+SUBSET_TIMED = ("vvenc-",)
+
+
+def speed(fam: dict[str, list[dict]], clips: list[str],
+          key: str = "cpu_s_normalised") -> float | None:
     """Geometric mean over clips of megapixels per CPU-second over the curve's points (`key`:
     the BP-3.6 normalised CPU time, or the raw `cpu_s`)."""
     rates = []
     for clip in clips:
-        curve = fam[clip]
+        curve = [p for p in fam[clip] if not p.get("untimed")]
+        if not curve:
+            continue
         pixels = sum(p["w"] * p["h"] * p["frames"] for p in curve)
         rates.append(math.log(pixels / 1e6 / sum(p.get(key, p["cpu_s"]) for p in curve)))
-    return math.exp(float(np.mean(rates)))
+    return math.exp(float(np.mean(rates))) if rates else None
+
+
+def speed_text(row: dict) -> str:
+    v = row.get("speed_mpix_per_cpu_s")
+    if v is None:
+        return "   untimed"
+    subset = f" (timed on {row['speed_clips']} clips)" if row.get("speed_clips", row["clips"]) \
+        < row["clips"] else ""
+    return f"{v:7.2f} Mpx/CPU-s{subset}"
 
 
 def front(rows: dict) -> list[str]:
     """The headline speed / BD-J front on the common set: families no other family beats on
     both (faster and lower BD-J). `+drop` rows, on their own clips, are not in it."""
     points = {f: (r["speed_mpix_per_cpu_s"], r["bd"]["j"]["mean"]) for f, r in rows.items()
-              if r.get("clips") and r.get("bd") and r["headline_set"] == "common set"}
+              if r.get("clips") and r.get("bd") and r["headline_set"] == "common set"
+              and r.get("speed_mpix_per_cpu_s") is not None}
     return sorted((f for f, (v, j) in points.items()
                    if not any(v2 >= v and j2 <= j and (v2, j2) != (v, j)
                               for v2, j2 in points.values())),
@@ -413,6 +431,9 @@ def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -
         if p.get("anchor_extra"):  # the anchor's extra points are not timed (BP-3.4)
             continue
         t = timed.get(job_id)
+        if t is None and p["family"].startswith(SUBSET_TIMED):
+            p["untimed"] = True  # BP-3.8 (A): its speed comes from the timed subset only
+            continue
         if t is None:
             raise ReportRefusal(f"V13: {series}: {job_id} was not re-timed")
         if t["stream_sha256"] != p["stream_sha256"]:
@@ -472,6 +493,7 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = ()) -> dict:
                 "bd_own_set": {m: mean_interval([logs[family][c][m] for c in own], rng)
                                for m in (*METRICS, "j")},
                 "speed_mpix_per_cpu_s": speed(fam[family], head) if head else None,
+                "speed_clips": sum(any(not p.get("untimed") for p in fam[family][c]) for c in head),
                 "speed_raw_mpix_per_cpu_s": speed(fam[family], head, "cpu_s") if head else None,
                 "compliance": compliance([p for c in own for p in fam[family][c]], init_s)
                 if mode == "cbr" else None,
@@ -518,7 +540,7 @@ def main() -> int:
                       f"[{o['low']:+.2f}, {o['high']:+.2f}] on {row['own_clips']} "
                       f"(the figure for claims; common set below)")
             print(f"{mark} {family:32s} BD-J {j['mean']:+7.2f} % [{j['low']:+.2f}, {j['high']:+.2f}]"
-                  f" on {row['clips']:3d}  {row['speed_mpix_per_cpu_s']:7.2f} Mpx/CPU-s"
+                  f" on {row['clips']:3d}  {speed_text(row)}"
                   f"  | own set {o['mean']:+7.2f} % on {row['own_clips']:3d}, "
                   f"{len(row['missing'])} lost")
     return 0

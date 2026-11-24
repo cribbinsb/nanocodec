@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.7, draft 2026-11-24)
+# Benchmark procedure (BP-3.8, draft 2026-11-24)
 
 This is the single normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures and any number quoted
@@ -462,6 +462,18 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
     (`fleet.py run --discard-streams`). It keeps each stream's SHA-256 and size, and must
     reproduce every scored stream byte for byte (V11). `report.py --timing` takes the times
     from it.
+- **The budgeted plan (BP-3.8, coordinator for the owner, 2026-11-24):**
+  - **VVenC** (about half of every Fixed QP encode stage): its quality points are coded
+    untimed on packed spot boxes (`fleet.py run --packed N`). They are deterministic, and the
+    timed subset checks their hashes. Its speed is timed on the history subset's clips of
+    each dataset only, and labelled "timed on N clips".
+  - **Zen 3 (c6a.4xlarge) and Graviton (c8g)** run the history subset only, not the full
+    sets.
+  - **History** at the current build only for now; the other frames later.
+  - **VC-1K** CBR only in this round.
+  - The order: "ours" Fixed QP re-time, AOM-CTC CBR and Fixed QP, VC-1K CBR, then the
+    history legs.
+  - Stop and report before this plan passes $140, or the account $735.
 - **The headline machine is c8a (Zen 5)**, stated on every chart. c6a (Zen 3) carries the full
   sets too: two AMD generations. Graviton4 (c8g) carries the history subset at the current
   build; the full Graviton series is a documented later option (section 15). No Intel machine

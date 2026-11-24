@@ -320,6 +320,44 @@ def run_canaries(canaries: list[dict], where: str, cpu: int, group: Path, box: d
         log.flush()
 
 
+def run_packed(jobs: list[dict], workers: int, box: dict, out: Path) -> int:
+    """BP-3.8 (A): an untimed quality run, `workers` encodes at once, each in its own one-CPU
+    cgroup on CPUs 1..workers. Times are not recorded as speed (packing is invalid for
+    timing); the streams are deterministic, and a timed subset run checks their hashes."""
+    import concurrent.futures
+    groups = [cgroup(cpu) for cpu in range(1, workers + 1)]
+    free = list(range(workers))
+    lock = threading.Lock()
+
+    def one(job: dict) -> dict:
+        with lock:
+            slot = free.pop()
+        try:
+            scratch = box["scratch"] / str(slot)  # each encode its own stderr and work files
+            scratch.mkdir(parents=True, exist_ok=True)
+            rec = encode_job(job, slot + 1, groups[slot], {**box, "scratch": scratch}, out,
+                             checked=False)
+        finally:
+            with lock:
+                free.append(slot)
+        return {**rec, "untimed": True}
+
+    refused = 0
+    with open(out / "encodes.jsonl", "a") as log, \
+            concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        futures = {pool.submit(one, job): job for job in jobs}
+        for done, future in enumerate(concurrent.futures.as_completed(futures), 1):
+            try:
+                log.write(json.dumps(future.result()) + "\n")
+            except Refusal as why:
+                refused += 1
+                log.write(json.dumps({"id": futures[future]["id"], "refused": str(why)}) + "\n")
+            log.flush()
+            if done % PROGRESS_EVERY == 0 or done == len(jobs):
+                print(f"encoded {done}/{len(jobs)}", flush=True)
+    return 1 if refused else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--jobs", type=Path, required=True)
@@ -329,6 +367,8 @@ def main() -> int:
     ap.add_argument("--clips", type=Path, required=True, help="the clips' tmpfs directory")
     ap.add_argument("--canaries", type=Path, help="the canary jobs (V6)")
     ap.add_argument("--references", type=Path, help="the two timing references (BP-3.6)")
+    ap.add_argument("--packed", type=int, default=0,
+                    help="an untimed quality run with this many encodes at once (BP-3.8)")
     ap.add_argument("--discard-streams", action="store_true",
                     help="a re-timing run: record each stream's SHA-256 and size, keep no stream")
     ap.add_argument("--out", type=Path, required=True)
@@ -342,6 +382,9 @@ def main() -> int:
     for d in (a.out / "streams", box["scratch"]):
         d.mkdir(parents=True, exist_ok=True)
     check_binaries(json.loads(a.manifest.read_text()), box["bin"])
+    if a.packed:
+        (CGROUP_ROOT / "cgroup.subtree_control").write_text("+cpuset")
+        return run_packed(jobs, a.packed, box, a.out)
     harness = pin_harness(a.cpu)
     group = cgroup(a.cpu)
     with open(a.out / "encodes.jsonl", "a") as log:
