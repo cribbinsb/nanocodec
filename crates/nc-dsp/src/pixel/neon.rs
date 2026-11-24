@@ -54,6 +54,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         sad_4x4_macroblock,
         macroblock_sad: Some(macroblock_sad),
         sad_scan_16x16_even_rows,
+        sad_scan_bounded: None,
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
         sad_grid_best_x4: None,
         sad_quads_16x16,
@@ -65,6 +66,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         use super::neon_dotprod as dot;
         functions.sad_grid_best_x4 = Some([dot::sad_grid_best_x4::<1>, dot::sad_grid_best_x4::<2>]);
         functions.sad_scan_16x16_even_rows = dot::sad_scan_16x16_even_rows;
+        functions.sad_scan_bounded = Some(dot::sad_scan_bounded);
         functions.sad_x4[2] = dot::sad_x4_wide::<16>;
         functions.sad_x4[3] = dot::sad_x4_wide::<32>;
         functions.sad_x4[4] = dot::sad_x4_wide::<64>;

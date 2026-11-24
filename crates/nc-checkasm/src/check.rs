@@ -213,14 +213,7 @@ fn check_case(
         // the reference, up to the scan length the motion search uses.
         let wide = PlaneView::new(&ref_data[rf.start..], rf.stride, rf.count * w, h)
             .expect("test buffer covers every block");
-        let positions = (wide.width() - 16 + 1).min(MAX_SCAN_POSITIONS);
-        for count in [1, 3, 4, 7, 8, 9, 15, 16, 17, 32, positions] {
-            let mut got = vec![0u32; count];
-            let mut want = got.clone();
-            candidate.sad_scan_16x16_even_rows_at(&src_view, &wide, (0, 0), &mut got);
-            reference.sad_scan_16x16_even_rows_at(&src_view, &wide, (0, 0), &mut want);
-            compare("sad_scan_16x16_even_rows", &got, &want);
-        }
+        check_sad_scan(candidate, reference, &src_view, &wide, &mut compare);
     }
     if (w, h) == (64, 64) {
         let wide = PlaneView::new(&ref_data[rf.start..], rf.stride, rf.count * w, h)
@@ -243,6 +236,31 @@ fn check_case(
     }
     if (w, h) == (16, 16) {
         check_quads_16x16(candidate, reference, &src_view, &ref_views, &mut compare);
+    }
+}
+
+fn check_sad_scan(
+    candidate: &Dsp,
+    reference: &Dsp,
+    src: &PlaneView<'_>,
+    wide: &PlaneView<'_>,
+    compare: &mut impl FnMut(&str, &[u32], &[u32]),
+) {
+    let positions = (wide.width() - 16 + 1).min(MAX_SCAN_POSITIONS);
+    for count in [1, 3, 4, 7, 8, 9, 15, 16, 17, 32, positions] {
+        let mut got = vec![0u32; count];
+        let mut want = got.clone();
+        candidate.sad_scan_16x16_even_rows_at(src, wide, (0, 0), &mut got);
+        reference.sad_scan_16x16_even_rows_at(src, wide, (0, 0), &mut want);
+        compare("sad_scan_16x16_even_rows", &got, &want);
+        for bound in [0, 1, want[0], 6000, 8000, 16320, u32::MAX] {
+            candidate.sad_scan_bounded_16x16_at(src, wide, (0, 0), &mut got, bound);
+            compare(
+                "sad_scan_bounded_16x16",
+                &got.iter().map(|&cost| cost.min(bound)).collect::<Vec<_>>(),
+                &want.iter().map(|&cost| cost.min(bound)).collect::<Vec<_>>(),
+            );
+        }
     }
 }
 

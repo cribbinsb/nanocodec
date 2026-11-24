@@ -1060,22 +1060,31 @@ impl SbSearchContext<'_, '_> {
             inside(self.sb_row, q.cur.height()) as isize,
         );
         let src = q.source(x, y, HME_BLOCK);
-        let centre = self.hme_centre(&src, x, y, effort);
+        let (centre, cost) = self.hme_centre(&src, x, y, effort);
         let config = self.inputs.config;
         let (range_x, range_y) = (config.hme_range_x, config.hme_range_y);
         let mut positions = [0u32; HME_ROW_POSITIONS];
         let row = &mut positions[..=2 * range_x as usize];
         let rows = 2 * range_y as usize + 1;
-        let mut best = (u32::MAX, 0, 0);
+        let mut best = (cost, range_x as usize, range_y as usize);
         for iy in 0..rows {
+            // The seed's SAD is already known. An equal cost can replace it
+            // only at an earlier raster position, matching the full scan.
+            let bound = best.0 + u32::from(iy <= best.2);
+            if bound == 0 {
+                break;
+            }
             // `hme_centre` keeps the centre far enough inside the border.
             let left = Mv::new(centre.x - range_x, centre.y - range_y + iy as i16);
-            self.dsp
-                .sad_scan_16x16_even_rows_at(&src, &q.reference, q.position(x, y, left), row);
-            // The row minimum is a vectorisable reduction; the position of
-            // it is looked up only when it beats the best so far.
+            self.dsp.sad_scan_bounded_16x16_at(
+                &src,
+                &q.reference,
+                q.position(x, y, left),
+                row,
+                bound,
+            );
             let row_min = row.iter().copied().min().unwrap_or(u32::MAX);
-            if row_min < best.0 {
+            if row_min < bound {
                 let ix = row.iter().position(|&sad| sad == row_min).unwrap_or(0);
                 best = (row_min, ix, iy);
             }
@@ -1167,7 +1176,13 @@ impl SbSearchContext<'_, '_> {
 
     /// The HME window centre: zero, or a seed candidate if it matches better
     /// (quarter-resolution vector).
-    fn hme_centre(&self, src: &PlaneView<'_>, x: isize, y: isize, effort: &mut MotionEffort) -> Mv {
+    fn hme_centre(
+        &self,
+        src: &PlaneView<'_>,
+        x: isize,
+        y: isize,
+        effort: &mut MotionEffort,
+    ) -> (Mv, u32) {
         let q = self.quarter;
         let mut seeds = [None; 2];
         if SEED_CANDIDATES.temporal {
@@ -1199,7 +1214,7 @@ impl SbSearchContext<'_, '_> {
             }
         }
         effort.hme_seeds += tried - 1;
-        best.1
+        (best.1, best.0)
     }
 
     /// The 8x3 full-pel window around `centre`, every block keeping its own

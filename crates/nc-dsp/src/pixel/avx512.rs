@@ -29,6 +29,7 @@ pub(crate) fn install(table: &mut PixelFns) {
     table.sad_grid_best_x4 = Some([grid_x4::<1>, grid_x4::<2>]);
     // Keep AVX2 quads: measured AVX-512 speedup was only 0.55x.
     table.sad_scan_16x16_even_rows = super::avx2::sad_scan_16x16_even_rows_icl;
+    table.sad_scan_bounded = Some(super::avx2::sad_scan_bounded_icl);
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]

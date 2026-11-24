@@ -1050,8 +1050,25 @@ impl Dsp {
         &self,
         src: &PlaneView<'_>,
         reference: &PlaneView<'_>,
+        position: (usize, usize),
+        out: &mut [u32],
+    ) {
+        self.sad_scan_bounded_16x16_at(src, reference, position, out, u32::MAX);
+    }
+
+    /// As [`Self::sad_scan_16x16_even_rows_at`], with an exclusive SAD bound.
+    /// Costs below the bound are exact. Other costs are at least the bound.
+    ///
+    /// # Panics
+    ///
+    /// Under the same conditions as the unbounded scan.
+    pub fn sad_scan_bounded_16x16_at(
+        &self,
+        src: &PlaneView<'_>,
+        reference: &PlaneView<'_>,
         (x, y): (usize, usize),
         out: &mut [u32],
+        bound: u32,
     ) {
         assert!(!out.is_empty(), "empty SAD scan");
         check_covers(
@@ -1076,6 +1093,13 @@ impl Dsp {
         // rows of `16 + out.len() - 1` samples at its stride (checked above);
         // the table matches a supported ISA.
         unsafe {
+            // Four sampled rows can sum to at most this much.
+            if bound <= 4 * 16 * 255
+                && let Some(scan) = self.pixel.sad_scan_bounded
+            {
+                scan(src.data(), src.stride(), rf, reference.stride(), out, bound);
+                return;
+            }
             (self.pixel.sad_scan_16x16_even_rows)(
                 src.data(),
                 src.stride(),

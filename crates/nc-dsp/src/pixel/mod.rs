@@ -165,6 +165,9 @@ pub(crate) type SatdQuadsFn =
 
 /// SADs of a 16x16 source block, rows 0, 2, ..., 14, against reference
 /// blocks at `out.len()` consecutive x positions starting at `rf`.
+pub(crate) type SadScanBoundedFn = unsafe fn(&[u8], usize, &[u8], usize, &mut [u32], u32);
+
+/// Unbounded SAD scan.
 pub(crate) type SadScan16x16Fn =
     unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [u32]);
 
@@ -401,6 +404,7 @@ pub(crate) struct PixelFns {
     pub sad_x4: [SadX4Fn; 5],
     pub sad_quads_8x8_row: SadQuads8x8RowFn,
     pub sad_scan_16x16_even_rows: SadScan16x16Fn,
+    pub sad_scan_bounded: Option<SadScanBoundedFn>,
     /// Indexed by `GridRows` (every row, every other row).
     pub sad_grid_best_64x64: [SadGridBestFn; 2],
     pub sad_grid_best_x4: Option<[SadGridBestX4Fn; 2]>,

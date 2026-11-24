@@ -26,8 +26,8 @@
 use core::arch::aarch64::{
     uint8x16_t, uint16x8_t, uint32x4_t, vabdq_u8, vadd_u32, vaddq_u16, vaddvq_u32, vandq_u16,
     vbslq_u32, vcltq_u32, vdupq_n_u8, vdupq_n_u32, vget_high_u32, vget_low_u32, vld1q_u8,
-    vld1q_u16, vld1q_u32, vminq_u32, vmovn_high_u32, vmovn_u32, vpaddlq_u16, vpaddq_u16,
-    vpaddq_u32, vshlq_n_u16, vst1_u32, vst1q_u16, vst1q_u32,
+    vld1q_u16, vld1q_u32, vminq_u32, vminvq_u32, vmovn_high_u32, vmovn_u32, vpaddlq_u16,
+    vpaddq_u16, vpaddq_u32, vshlq_n_u16, vst1_u32, vst1q_u16, vst1q_u32,
 };
 
 use super::neon::{GridTags, MAX_COLUMNS};
@@ -68,13 +68,40 @@ pub(super) unsafe fn sad_scan_16x16_even_rows(
     ref_stride: usize,
     out: &mut [u32],
 ) {
+    // SAFETY: dispatch validates the scan inputs and the dot-product tier.
+    unsafe { scan::<false>(src, src_stride, rf, ref_stride, out, 0) }
+}
+
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn sad_scan_bounded(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u32],
+    bound: u32,
+) {
+    // SAFETY: dispatch validates the scan inputs and the dot-product tier.
+    unsafe { scan::<true>(src, src_stride, rf, ref_stride, out, bound) }
+}
+
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn scan<const BOUNDED: bool>(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u32],
+    bound: u32,
+) {
     let mut a = [vdupq_n_u8(0); 8];
     for (k, reg) in a.iter_mut().enumerate() {
         // SAFETY: row 2k (16 bytes) is inside the block.
         *reg = unsafe { vld1q_u8(src.as_ptr().add(2 * k * src_stride)) };
     }
     let batches = out.len() / SCAN_BATCH;
-    for (batch, sads) in out[..batches * SCAN_BATCH]
+    'batch: for (batch, sads) in out[..batches * SCAN_BATCH]
         .as_chunks_mut::<SCAN_BATCH>()
         .0
         .iter_mut()
@@ -88,6 +115,14 @@ pub(super) unsafe fn sad_scan_16x16_even_rows(
                 // reference (kernel contract: 16 + n - 1 columns).
                 let b = unsafe { vld1q_u8(rf.as_ptr().add(2 * k * ref_stride + dx)) };
                 *sums = sad_acc(*sums, reg, b);
+            }
+            if BOUNDED && k == 3 {
+                let left = vpaddq_u32(vpaddq_u32(acc[0], acc[1]), vpaddq_u32(acc[2], acc[3]));
+                let right = vpaddq_u32(vpaddq_u32(acc[4], acc[5]), vpaddq_u32(acc[6], acc[7]));
+                if vminvq_u32(vminq_u32(left, right)) >= bound {
+                    sads.fill(bound);
+                    continue 'batch;
+                }
             }
         }
         for (group, out) in acc

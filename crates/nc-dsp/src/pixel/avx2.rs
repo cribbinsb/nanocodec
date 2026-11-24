@@ -15,21 +15,21 @@ use core::arch::x86_64::{
     __m128i, __m256i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_castps_si128,
     _mm_castsi128_ps, _mm_cmpgt_epi16, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_cvtsi128_si32,
     _mm_cvtsi128_si64, _mm_extract_epi16, _mm_hadd_epi16, _mm_hsub_epi16, _mm_loadl_epi64,
-    _mm_loadu_si128, _mm_madd_epi16, _mm_movemask_epi8, _mm_packs_epi16, _mm_packus_epi32,
-    _mm_sad_epu8, _mm_set1_epi16, _mm_setr_epi32, _mm_setzero_si128, _mm_shuffle_epi32,
-    _mm_shuffle_ps, _mm_srli_si128, _mm_storeu_si128, _mm_sub_epi16, _mm_unpacklo_epi32,
-    _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64,
-    _mm256_blendv_epi8, _mm256_broadcastsi128_si256, _mm256_castps_si256, _mm256_castsi128_si256,
-    _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32,
-    _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_hadd_epi16, _mm256_hsub_epi16,
-    _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_loadu2_m128i, _mm256_madd_epi16,
-    _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8, _mm256_max_epu8, _mm256_min_epu8,
-    _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_packus_epi32, _mm256_permute2x128_si256,
-    _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set1_epi8,
-    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32, _mm256_setr_epi64x,
-    _mm256_setzero_si256, _mm256_shuffle_ps, _mm256_storeu_si256, _mm256_sub_epi8,
-    _mm256_sub_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32,
-    _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
+    _mm_loadu_si128, _mm_madd_epi16, _mm_minpos_epu16, _mm_movemask_epi8, _mm_packs_epi16,
+    _mm_packus_epi32, _mm_sad_epu8, _mm_set1_epi16, _mm_setr_epi32, _mm_setzero_si128,
+    _mm_shuffle_epi32, _mm_shuffle_ps, _mm_srli_si128, _mm_storeu_si128, _mm_sub_epi16,
+    _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32,
+    _mm256_add_epi64, _mm256_blendv_epi8, _mm256_broadcastsi128_si256, _mm256_castps_si256,
+    _mm256_castsi128_si256, _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmpeq_epi16,
+    _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_hadd_epi16,
+    _mm256_hsub_epi16, _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_loadu2_m128i,
+    _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8, _mm256_max_epu8,
+    _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_packus_epi32,
+    _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32,
+    _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32,
+    _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_shuffle_ps, _mm256_storeu_si256,
+    _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
 };
 
 use super::{
@@ -54,6 +54,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         ],
         sad_quads_8x8_row,
         sad_scan_16x16_even_rows,
+        sad_scan_bounded: Some(sad_scan_bounded),
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
         sad_grid_best_x4: None,
         sad_quads_16x16,
@@ -527,7 +528,7 @@ unsafe fn sad_scan_16x16_even_rows(
 ) {
     // SAFETY: the dispatch validates the scan inputs and the AVX2 tier.
     unsafe {
-        scan_sliding::<false>(src, src_stride, rf, ref_stride, out);
+        scan_sliding::<false, false>(src, src_stride, rf, ref_stride, out, 0);
     }
 }
 
@@ -542,8 +543,34 @@ pub(super) unsafe fn sad_scan_16x16_even_rows_icl(
 ) {
     // SAFETY: the dispatch validates the scan inputs and the Ice Lake tier.
     unsafe {
-        scan_sliding::<true>(src, src_stride, rf, ref_stride, out);
+        scan_sliding::<true, false>(src, src_stride, rf, ref_stride, out, 0);
     }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn sad_scan_bounded(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u32],
+    bound: u32,
+) {
+    // SAFETY: the dispatch validates the scan inputs and the AVX2 tier.
+    unsafe { scan_sliding::<false, true>(src, src_stride, rf, ref_stride, out, bound) }
+}
+
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
+pub(super) unsafe fn sad_scan_bounded_icl(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u32],
+    bound: u32,
+) {
+    // SAFETY: the dispatch validates the scan inputs and the Ice Lake tier.
+    unsafe { scan_sliding::<true, true>(src, src_stride, rf, ref_stride, out, bound) }
 }
 
 /// SAD scan of a 16x16 block over rows 0, 2, ..., 14. Each 256-bit load
@@ -584,12 +611,13 @@ unsafe fn scan_short(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize
 /// `ICL` is set only when AVX-512BW/VL are available too.
 #[allow(clippy::inline_always)] // the two backends enable different load instructions
 #[inline(always)]
-unsafe fn scan_sliding<const ICL: bool>(
+unsafe fn scan_sliding<const ICL: bool, const BOUNDED: bool>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
     out: &mut [u32],
+    bound: u32,
 ) {
     // SAFETY: the caller covers every whole group and tail and enables the ISA.
     unsafe {
@@ -604,7 +632,7 @@ unsafe fn scan_sliding<const ICL: bool>(
             let samples = _mm_loadu_si128(src.as_ptr().add(2 * row * src_stride).cast());
             *reg = _mm256_broadcastsi128_si256(samples);
         }
-        for (group, costs) in groups.iter_mut().enumerate() {
+        'group: for (group, costs) in groups.iter_mut().enumerate() {
             let mut first = _mm256_setzero_si256();
             let mut second = _mm256_setzero_si256();
             for (row, &samples) in source.iter().enumerate() {
@@ -633,6 +661,18 @@ unsafe fn scan_sliding<const ICL: bool>(
                     second,
                     _mm256_mpsadbw_epu8::<0b111_101>(references, samples),
                 );
+                if BOUNDED && row == 3 {
+                    let halves = _mm256_add_epi16(first, second);
+                    let partial = _mm_add_epi16(
+                        _mm256_castsi256_si128(halves),
+                        _mm256_extracti128_si256::<1>(halves),
+                    );
+                    // All remaining contributions are nonnegative.
+                    if _mm_extract_epi16::<0>(_mm_minpos_epu16(partial)) as u32 >= bound {
+                        costs.fill(bound);
+                        continue 'group;
+                    }
+                }
             }
             // At most 8 * 16 * 255 = 32640 even after adding the two halves.
             let sum = _mm256_add_epi16(first, second);
