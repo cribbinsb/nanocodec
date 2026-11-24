@@ -62,3 +62,6 @@ rate.cadence_startup_period = 8
 rate.key_cap_buffer = 0.8
 # quant.trellis_lambda_scale 0.8 (AV1 default since 2026-11-23, medium) not yet screened on this rung.
 quant.trellis_lambda_scale = 0.6
+# Pinned before the Default's cadence depth above 1 (structure.depth_max 1.35,
+# 2026-11-24): screened on single-layer medium only.
+structure.depth_max = 1.0

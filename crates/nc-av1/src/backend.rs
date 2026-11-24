@@ -1410,6 +1410,18 @@ impl CodecBackend for Av1Backend {
         // veryfast and the layered files pin period 4 (veryfast's quick was
         // +0.19% at 1/300).
         ("rate.cadence_period", 8.0),
+        // Cadence depth above 1 on fully inherited scenes (`structure.depth_max`,
+        // `inheritance.rs`): still, low-noise content at key periods of 150
+        // frames or more, after two closed mini-GOPs. nceval.train on top of
+        // period 8 (base 3928c5f16, draw 2026-11-24, k 0.1412): final check
+        // (600/900 f) J -1.07% [-1.32, -0.92] BETTER; L3 +0.09% [-0.32, +0.27]
+        // AMBIGUOUS, landed as a judgement call (coordinator): it acts only on
+        // long key periods, which L3's single-key 150-frame windows hardly
+        // reach. Cycles on its own encodes: L3 -0.67%, 1/150 -4.07%, 1/300
+        // -2.17%. Slow and slower pin it off until screened; the fast rungs
+        // have no inherited depth.
+        ("structure.depth_max", 1.35),
+        ("structure.depth_deep_max_noise", 0.75),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         // The zero-trial split selector at half its fitted shift (engine

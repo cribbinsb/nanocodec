@@ -63,3 +63,6 @@ rate.key_level_finer = 3
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-0.78 / -0.37 %).
 rate.key_cap_buffer_first = 0.8
+# Pinned before the Default's cadence depth above 1 (structure.depth_max 1.35,
+# 2026-11-24): screened on medium only.
+structure.depth_max = 1.0
