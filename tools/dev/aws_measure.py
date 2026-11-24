@@ -617,6 +617,11 @@ def auto_types(points: int, sizes=AUTO_SIZES) -> tuple[str, ...]:
     return sizes[chosen][1] + (sizes[chosen - 1][1] if chosen else ())
 
 
+def aws_warm_idle_minutes() -> int:
+    import aws_warm
+    return aws_warm.IDLE_MINUTES
+
+
 def commit_of(binary: Path) -> str | None:
     """The clean commit a build's version names (`nanocodec VERSION COMMIT`), else None."""
     words = version_of(binary).split()
@@ -1411,7 +1416,7 @@ def main(argv: list[str]) -> None:
     p.add_argument("--cold", action="store_true",
                    help="a one-off box for this job (default: a warm box, tools/dev/aws_warm.py)")
     p.add_argument("--warm", action="store_true", help=argparse.SUPPRESS)  # the default
-    p.add_argument("--idle-minutes", type=int, default=20,
+    p.add_argument("--idle-minutes", type=int, default=aws_warm_idle_minutes(),
                    help="a warm box this job starts stops itself after this long idle")
     # $10 lets a 96-vCPU box start in eu-west-1 or eu-central-1, whose spot is ~2.5x
     # eu-north-1's ($1.43-1.55/h, 2026-11-21: at $6 no type fitted there and jobs waited

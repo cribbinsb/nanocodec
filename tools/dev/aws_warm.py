@@ -63,7 +63,10 @@ WARM_SIZES = ("24xlarge", "16xlarge", "12xlarge")
 FAMILY_TYPES = {"c8g": ("c8g.16xlarge", "c8g.8xlarge", "c8g.12xlarge")}
 WARM_ROOT_GB = 120
 LIFETIME_MINUTES = 240
-IDLE_MINUTES = 20
+#: Coordinator, 2026-11-24: 10 min (was 20). Replayed on 131 boxes' gaps between jobs (median
+#: 5 min): about -$13.5 net over the ledger period for 39 extra launches, each ~5 min slower
+#: for its job (docs/aws-cost-guide.md).
+IDLE_MINUTES = 10
 #: The CPU one job is counted as (a box of V vCPUs takes V // JOB_CPUS jobs at once).
 JOB_CPUS = 32
 #: A box with less lifetime left than this takes no new job (a job's 30-min budget,

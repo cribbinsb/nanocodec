@@ -178,7 +178,9 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
   - On one `nc-remote status` sample (08:17 UTC) all 12 slots were free.
   - The box runs 17-26 h a day for about $10-22/day. In total: c6i $77.5, c7i $38.5 and
     c7a $33.1 under `buildbox`, plus the overflow pool.
-- **The idle watchdog (10 min, overflow 20 min) is short enough.** The box is rarely idle
+- **Warm measurement boxes idle out after 10 min** (coordinator, 2026-11-24; was 20: about
+  -$13.5 net over the ledger period for 39 extra launches, replayed on 131 boxes).
+- **The build box's idle watchdog (10 min, overflow 20 min) is short enough.** The box is rarely idle
   for 10 minutes: it is mostly up but nearly empty. The cost is the size, not the idle
   tail.
 - **Recommendation (coordinator decision; not changed here):** a 48-vCPU box (c6i.12xlarge

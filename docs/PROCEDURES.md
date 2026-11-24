@@ -921,7 +921,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   environment and its point cache; a job syncs only what changed (rsync) and runs in
   its own directory, several at once up to the box's CPU (32 vCPU a job), and a second
   box starts when it is full (quota-aware). The box deletes its clips, builds and
-  points and stops itself after 20 idle minutes (`--idle-minutes`), at the latest after
+  points and stops itself after 10 idle minutes (`--idle-minutes`; 20 until 2026-11-24), at the latest after
   its 240-minute lifetime; each aws_measure call (or `aws_warm.py reap`) cleans up
   stopped boxes here and writes their ledger rows. Queued jobs pack: a job joins a
   ready box, a box being set up, or a launch in progress with a free slot (3 jobs a
@@ -942,8 +942,8 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   queue for spot quota and this machine's launch lock) and set up, then 1.4 min of
   run; the next quick on the same box took 1 min 58 s end to end (sync 5 s, prepare
   21 s, run 1.4 min), against 3.8-10.9 min on the loaded PC. A warm c7a.24xlarge
-  costs about $0.58/h ($0.564 spot, root volume and IPv4), and its 20-minute idle
-  tail about $0.19.
+  costs about $0.58/h ($0.564 spot, root volume and IPv4), and its 10-minute idle
+  tail about $0.10 (20 minutes, about $0.19, until 2026-11-24).
 - **On a rented box (`tools/dev/aws_measure.py`, 2026-11-21):** when the PC is
   loaded, put the screen, final check or Fixed QP A/B in front of it, unchanged:
   `python3 tools/dev/aws_measure.py -- python3 -m nceval.screen --codec av1 --binary BIN
