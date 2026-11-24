@@ -346,3 +346,23 @@ def test_a_spot_notice_pulls_at_once_and_once(monkeypatch, tmp_path):
     with made.pulling("r", tmp_path, ".m", every_s=3600):
         time.sleep(0.2)
     assert len(pulls) == 2  # the notice's pull and the last one, no periodic pull
+
+
+LEDGER_TEXT = """| logged | resources | type / region | purpose (event) | start | end | cost |
+| 2026-11-24T07:41:38Z | instance (not launched) | c8i.2xlarge / eu-north-1 | bench (started) | 2026-11-24T07:41:38Z | — | cap $0.06 |
+| 2026-11-24T07:42:05Z | i-1 | c8i.2xlarge / eu-north-1 | bench (ended) | 2026-11-24T07:15:05Z | 2026-11-24T07:42:04Z | $0.03 |
+| 2026-11-24T08:00:00Z | i-2 | c8g.2xlarge / eu-north-1 | astra18-sve2-g4 (ended) | 2026-11-24T07:36:48Z | 2026-11-24T07:59:47Z | $0.01 |
+| 2026-11-24T09:00:00Z | i-3 | c7i.24xlarge / eu-north-1 | astra18-kernels (ended) | 2026-11-24T08:00:00Z | 2026-11-24T09:00:00Z | $0.56 |
+| 2026-11-23T09:00:00Z | i-0 | c7i.24xlarge / eu-north-1 | bench (ended) | 2026-11-23T08:00:00Z | 2026-11-23T09:00:00Z | $9.00 |
+"""
+
+
+def test_the_ledger_summary_books_ended_rows_by_purpose_in_the_window():
+    """RCA action R6: spend by purpose for a time window (`aws_session.py ledger`)."""
+    charges = aws_session.ledger_charges(LEDGER_TEXT)
+    assert len(charges) == 4  # the started row's cap is not a cost
+    text = aws_session.ledger_summary(charges, "2026-11-24T07:00", None, "kind")
+    assert "$    0.57  astra18" in text and "$    0.03  bench" in text
+    assert text.endswith("$    0.60  total")  # yesterday's bench row is outside the window
+    by_purpose = aws_session.ledger_summary(charges, "2026-11-24", "2026-11-24T08:30", "purpose")
+    assert "astra18-sve2-g4" in by_purpose and "astra18-kernels" not in by_purpose

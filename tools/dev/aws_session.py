@@ -1130,3 +1130,72 @@ def _ledger_row_locked(resources: str, event: str, start: str, end: str, cost: s
     total = float(marker.group(1)) + (spent or 0.0)
     body = text[:marker.start()].rstrip("\n")
     LEDGER.write_text(f"{body}\n{row}\n\n**Spent so far: ${total:.2f} of ${marker.group(2)}.**\n")
+
+
+# --- the ledger by purpose (`python3 tools/dev/aws_session.py ledger`) ---------------------
+
+#: A ledger row's cells: logged, resources, type / region, purpose (event), start, end, cost.
+LEDGER_ROW = re.compile(r"^\| (\S+) \| (.*?) \| (.*?) \| (.*?) \| (.*?) \| (.*?) \| (.*?) \|$")
+#: How `ledger --by` groups rows (RCA action R6: spend by purpose for a time window).
+LEDGER_GROUPS = ("purpose", "kind", "type", "region")
+
+
+@dataclass(frozen=True)
+class Charge:
+    """One ledger row that books money: its end, cost and what it was for."""
+    ended: str
+    cost: float
+    purpose: str
+    instance_type: str
+    region: str
+
+    def group(self, by: str) -> str:
+        if by == "kind":  # the purpose's first word: an agent's or a tool's runs together
+            return re.split(r"[-_ ]", self.purpose, maxsplit=1)[0]
+        return {"purpose": self.purpose, "type": self.instance_type,
+                "region": self.region}[by]
+
+
+def ledger_charges(text: str) -> list[Charge]:
+    """The rows that book a cost (a session's end, a box's end, an image removed)."""
+    charges = []
+    for line in text.splitlines():
+        row = LEDGER_ROW.match(line)
+        if row is None or not row.group(7).startswith("$"):
+            continue
+        kind, _, region = row.group(3).partition(" / ")
+        purpose = re.sub(r"\s*\(.*\)$", "", row.group(4))
+        end = row.group(6) if row.group(6) not in ("—", "") else row.group(1)
+        charges.append(Charge(end, float(row.group(7)[1:]), purpose, kind, region))
+    return charges
+
+
+def ledger_summary(charges: list[Charge], since: str, until: str | None, by: str) -> str:
+    """Spend per group for the rows that ended in [since, until), largest first."""
+    totals: dict[str, float] = {}
+    for charge in charges:
+        if charge.ended >= since and (until is None or charge.ended < until):
+            totals[charge.group(by)] = totals.get(charge.group(by), 0.0) + charge.cost
+    lines = [f"spend by {by}, rows ended from {since}" + (f" to {until}" if until else "")]
+    lines += [f"  ${cost:8.2f}  {name}" for name, cost in
+              sorted(totals.items(), key=lambda item: -item[1])]
+    lines.append(f"  ${sum(totals.values()):8.2f}  total")
+    return "\n".join(lines)
+
+
+def main(argv: list[str]) -> None:
+    import argparse
+    parser = argparse.ArgumentParser(description="the AWS ledger's spend, grouped")
+    commands = parser.add_subparsers(dest="command", required=True)
+    ledger = commands.add_parser("ledger", help="spend by purpose (or kind, type, region)")
+    ledger.add_argument("--since", required=True,
+                        help="UTC start, e.g. 2026-11-24T06:54 (ISO; compared as text)")
+    ledger.add_argument("--until", help="UTC end (default: now)")
+    ledger.add_argument("--by", choices=LEDGER_GROUPS, default="purpose")
+    args = parser.parse_args(argv)
+    print(ledger_summary(ledger_charges(LEDGER.read_text()), args.since, args.until, args.by))
+
+
+if __name__ == "__main__":
+    import sys
+    main(sys.argv[1:])
