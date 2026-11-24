@@ -141,6 +141,7 @@ def test_history_frames_are_the_finished_days(tmp_path):
     (history / "days.json").write_text(json.dumps(days))
     history_report(tmp_path, "2026-11-06", "qp", FAMILIES)
     history_report(tmp_path, "2026-11-09", "cbr", FAMILIES)
+    history_report(tmp_path, "2026-11-06", "cbr", {"x264-medium": row(0.0)})  # zero line only
     (history / "reports" / "2026-11-06" / "conditions.json").write_text(json.dumps({"cbr": False}))
     data = bench_site.preview_history.history_data(
         history, tmp_path / "no-captions.json", {}, bench_site.describe, bench_site.finite)

@@ -46,7 +46,12 @@ NOTES = (
     "2026-11-15 to 2026-11-20 builds have 1–3 points at 1.04–1.085 buffers: those builds have no "
     "hard bound.",
     "AV2 key-frame positions are unchecked.",
-    "The reference encoders are fixed points: one build of each, from the newest frame's report.",
+    "Each frame's BD-J is over that day's common set: the history clips on which every family "
+    "of that day's report has well-formed curves. The set differs between days (each frame "
+    "states its count), so small day-to-day moves can be the clips' and not the build's.",
+    "The per-day reports hold our presets and the zero line (x264 medium) only: the other "
+    "reference encoders were not coded on the history clips in this round, so they are not "
+    "drawn here. The overview has them on the full sets.",
 )
 
 
@@ -98,6 +103,23 @@ def compliance(families: dict) -> list[dict]:
             if value is not None]
 
 
+def measured_compliance(measured: dict) -> list[dict]:
+    """The day's compliance as its conditions.json states it (the history run's own summary
+    over our CBR points), as labelled rows."""
+    points = measured.get("cbr_points")
+    rows = [
+        ("worst buffer peak at its own rate", "worst_peak_buffers_own_rate", "{:.3f} buffers"),
+        ("worst buffer peak at the target rate", "worst_peak_buffers_target", "{:.3f} buffers"),
+        (f"points over 1.0 buffers at their own rate, of {points}", "points_over_1_own_rate", "{}"),
+        (f"points over 1.0 buffers at the target rate, of {points}", "points_over_1_target", "{}"),
+        ("achieved / target rate, median", "median_rate_over_target", "{:.3f}"),
+        ("achieved / target rate, worst point", "worst_rate_over_target", "{:.3f}"),
+        ("AV2 key positions", "av2_keys", "{}"),
+    ]
+    return [{"label": label, "value": form.format(measured[key])} for label, key, form in rows
+            if measured.get(key) is not None]
+
+
 def mode_view(report: dict, describe) -> dict:
     body = series_of(report)
     families = body["families"]
@@ -123,14 +145,18 @@ def frame(day: dict, reports: Path, captions: dict, describe, finite, absent: di
     """One day's frame, or None when neither mode has a report yet."""
     date = day["day"]
     views = {}
+    conditions = read_json(reports / date / "conditions.json") or {}
     for mode in MODES:
+        if mode == "cbr" and not conditions.get("cbr", True):
+            # such a day's CBR report holds the zero line only: there is no CBR series
+            views[mode], absent[f"{date}/{mode}"] = None, NO_CBR
+            continue
         report = read_json(reports / date / mode / "report.json")
         views[mode] = finite(mode_view(report, describe)) if report else None
         if not report:
             absent[f"{date}/{mode}"] = UNFINISHED
-    conditions = read_json(reports / date / "conditions.json") or {}
-    if not conditions.get("cbr", True) and not views["cbr"]:
-        absent[f"{date}/cbr"] = NO_CBR
+    if views["cbr"] and conditions.get("measured"):
+        views["cbr"]["compliance"] = measured_compliance(conditions["measured"])
     if not any(views.values()):
         return None
     rungs: dict[str, list[str]] = {}
