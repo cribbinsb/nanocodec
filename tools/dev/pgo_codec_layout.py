@@ -65,6 +65,7 @@ def main() -> None:
         return
 
     args = [arg for arg in args if not arg.startswith("-fuse-ld=")]
+    output = args.index("-o") + 1
     gcc_ld = Path(os.environ["NC_PGO_GCC_LD"])
     if (gcc_ld / "ld.lld").is_file():
         args.append(f"-B{gcc_ld}")
