@@ -526,10 +526,10 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     first_key_lookahead: 0.5,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
         weights: [
-            0.6161, 0.932962, 0.102032, 0.594097, 0.134361, -0.958692, 0.387916, 0.567124,
-            0.336787,
+            0.6161, 0.932_962, 0.102_032, 0.594_097, 0.134_361, -0.958_692, 0.387_916, 0.567_124,
+            0.336_787,
         ],
-        fast_bias: 0.115878,
+        fast_bias: 0.115_878,
     }),
     // `rate_control_quantizer_step` divides out the table's Q3 precision
     // (`QUANT_TABLE_BITS`), leaving AV1's scale: eighths of a sample step,

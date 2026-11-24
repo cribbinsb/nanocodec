@@ -16,6 +16,11 @@
 
 use nc_common::PlaneView;
 
+/// Floor of a histogram energy term before its logarithm (an empty histogram).
+const MIN_ENERGY: f64 = 1e-4;
+/// Bisection halvings of the log-step interval in `step_for_bits` (2^-20 of
+/// the span: far finer than one quantizer step).
+const BISECTION_STEPS: usize = 20;
 /// Number of log-spaced energy bins in each per-block histogram.
 const NUM_BINS: usize = 32;
 /// Lowest bin edge (luma units).
@@ -71,179 +76,28 @@ impl FirstKeyFeatures {
     /// 2x/4x pyramid gradients from the frame-0 luma plane.
     ///
     /// Returns `None` for pictures smaller than 8x8 luma samples.
-    pub(crate) fn extract(y: PlaneView<'_, u8>) -> Option<Self> {
-        let w = y.width();
-        let h = y.height();
-        let bw = w / 8;
-        let bh = h / 8;
-        if bw == 0 || bh == 0 {
+    pub(crate) fn extract(luma: PlaneView<'_, u8>) -> Option<Self> {
+        let grid = BlockGrid {
+            columns: luma.width() / 8,
+            rows: luma.height() / 8,
+        };
+        if grid.columns == 0 || grid.rows == 0 {
             return None;
         }
-        let cw = bw * 8;
-        let ch = bh * 8;
-        let n_blocks = bw * bh;
-        let inv_n = 1.0 / n_blocks as f32;
-
-        // 1. 8x8 block gradient and Laplacian + 2x downsampled luma (y2).
-        let w2 = bw * 4;
-        let h2 = bh * 4;
-        let mut y2 = vec![0.0f32; w2 * h2];
-        let mut g_counts = [0u32; NUM_BINS];
-        let mut lap_counts = [0u32; NUM_BINS];
-
-        for by in 0..bh {
-            let y0 = by * 8;
-            // Cache the up to 10 rows needed (y0-1 ..= y0+8) for fast indexing.
-            let mut blk_g = vec![0u32; bw];
-            let mut blk_lap = vec![0u32; bw];
-
-            for dy in 0..8 {
-                let r = y0 + dy;
-                let row = y.row(r);
-                let row_next = if r + 1 < ch { Some(y.row(r + 1)) } else { None };
-                let row_prev = if r > 0 { Some(y.row(r - 1)) } else { None };
-
-                for bx in 0..bw {
-                    let x0 = bx * 8;
-                    let mut gs = 0u32;
-                    let mut ls = 0u32;
-                    for dx in 0..8 {
-                        let c = x0 + dx;
-                        let p = i32::from(row[c]);
-                        if c + 1 < cw {
-                            gs += p.abs_diff(i32::from(row[c + 1]));
-                        }
-                        if let Some(rn) = row_next {
-                            gs += p.abs_diff(i32::from(rn[c]));
-                        }
-                        if c > 0 && c + 1 < cw && r > 0 && r + 1 < ch {
-                            let rp = row_prev.unwrap();
-                            let rn = row_next.unwrap();
-                            let lap = 4 * p
-                                - i32::from(rp[c])
-                                - i32::from(rn[c])
-                                - i32::from(row[c - 1])
-                                - i32::from(row[c + 1]);
-                            ls += lap.unsigned_abs();
-                        }
-                    }
-                    blk_g[bx] += gs;
-                    blk_lap[bx] += ls;
-                }
-
-                // 2x box downsample on even rows.
-                if dy % 2 == 0 {
-                    let rn = y.row(r + 1);
-                    let dst = &mut y2[(r / 2) * w2..(r / 2 + 1) * w2];
-                    for c2 in 0..w2 {
-                        let c = c2 * 2;
-                        let s = u32::from(row[c])
-                            + u32::from(row[c + 1])
-                            + u32::from(rn[c])
-                            + u32::from(rn[c + 1]);
-                        dst[c2] = s as f32 * 0.25;
-                    }
-                }
-            }
-
-            for bx in 0..bw {
-                g_counts[bin_index(f64::from(blk_g[bx]) / 64.0)] += 1;
-                lap_counts[bin_index(f64::from(blk_lap[bx]) / 256.0)] += 1;
-            }
-        }
-
-        // 2. 2x downsampled 4x4 block gradient + 4x downsampled luma (y4).
-        let w4 = bw * 2;
-        let h4 = bh * 2;
-        let mut y4 = vec![0.0f32; w4 * h4];
-        let mut g2_counts = [0u32; NUM_BINS];
-
-        for by in 0..bh {
-            let mut blk_g2 = vec![0.0f32; bw];
-            for dy in 0..4 {
-                let r = by * 4 + dy;
-                let row = &y2[r * w2..(r + 1) * w2];
-                let row_next = if r + 1 < h2 {
-                    Some(&y2[(r + 1) * w2..(r + 2) * w2])
-                } else {
-                    None
-                };
-                for bx in 0..bw {
-                    let x0 = bx * 4;
-                    let mut gs = 0.0f32;
-                    for dx in 0..4 {
-                        let c = x0 + dx;
-                        let p = row[c];
-                        if c + 1 < w2 {
-                            gs += (p - row[c + 1]).abs();
-                        }
-                        if let Some(rn) = row_next {
-                            gs += (p - rn[c]).abs();
-                        }
-                    }
-                    blk_g2[bx] += gs;
-                }
-                if dy % 2 == 0 {
-                    let rn = &y2[(r + 1) * w2..(r + 2) * w2];
-                    let dst = &mut y4[(r / 2) * w4..(r / 2 + 1) * w4];
-                    for c4 in 0..w4 {
-                        let c = c4 * 2;
-                        dst[c4] = 0.25 * (row[c] + row[c + 1] + rn[c] + rn[c + 1]);
-                    }
-                }
-            }
-            for bx in 0..bw {
-                g2_counts[bin_index(f64::from(blk_g2[bx]) / 16.0)] += 1;
-            }
-        }
-
-        // 3. 4x downsampled 2x2 block gradient.
-        let mut g4_counts = [0u32; NUM_BINS];
-        for by in 0..bh {
-            let mut blk_g4 = vec![0.0f32; bw];
-            for dy in 0..2 {
-                let r = by * 2 + dy;
-                let row = &y4[r * w4..(r + 1) * w4];
-                let row_next = if r + 1 < h4 {
-                    Some(&y4[(r + 1) * w4..(r + 2) * w4])
-                } else {
-                    None
-                };
-                for bx in 0..bw {
-                    let x0 = bx * 2;
-                    let mut gs = 0.0f32;
-                    for dx in 0..2 {
-                        let c = x0 + dx;
-                        let p = row[c];
-                        if c + 1 < w4 {
-                            gs += (p - row[c + 1]).abs();
-                        }
-                        if let Some(rn) = row_next {
-                            gs += (p - rn[c]).abs();
-                        }
-                    }
-                    blk_g4[bx] += gs;
-                }
-            }
-            for bx in 0..bw {
-                g4_counts[bin_index(f64::from(blk_g4[bx]) / 4.0)] += 1;
-            }
-        }
-
-        let norm = |counts: [u32; NUM_BINS]| -> [f32; NUM_BINS] {
-            let mut out = [0.0f32; NUM_BINS];
-            for i in 0..NUM_BINS {
-                out[i] = counts[i] as f32 * inv_n;
-            }
-            out
-        };
-
+        let (g_counts, lap_counts, half) = full_resolution_counts(luma, grid);
+        let (half_width, half_height) = (grid.columns * 4, grid.rows * 4);
+        let g2_counts = block_gradient_counts(&half, half_width, half_height, 4, grid, 16.0);
+        let quarter = halve(&half, half_width, half_height);
+        let g4_counts =
+            block_gradient_counts(&quarter, half_width / 2, half_height / 2, 2, grid, 4.0);
+        let share = 1.0 / (grid.columns * grid.rows) as f32;
+        let normalised = |counts: [u32; NUM_BINS]| counts.map(|count| count as f32 * share);
         Some(Self {
-            pixels: (w * h) as f64,
-            h_lap: norm(lap_counts),
-            h_g: norm(g_counts),
-            h_g2: norm(g2_counts),
-            h_g4: norm(g4_counts),
+            pixels: (luma.width() * luma.height()) as f64,
+            h_lap: normalised(lap_counts),
+            h_g: normalised(g_counts),
+            h_g2: normalised(g2_counts),
+            h_g4: normalised(g4_counts),
         })
     }
 
@@ -266,14 +120,17 @@ impl FirstKeyFeatures {
         let mut s_g2sq = 0.0;
         let mut s_g4 = 0.0;
 
-        for i in 0..NUM_BINS {
-            let r = edges[i] * inv_st;
-            let l1 = r.ln_1p();
-            let l2 = (r * r).ln_1p();
-            let hl = f64::from(self.h_lap[i]);
-            let hg = f64::from(self.h_g[i]);
-            let hg2 = f64::from(self.h_g2[i]);
-            let hg4 = f64::from(self.h_g4[i]);
+        let bins = edges
+            .iter()
+            .zip(&self.h_lap)
+            .zip(&self.h_g)
+            .zip(&self.h_g2)
+            .zip(&self.h_g4);
+        for ((((&edge, &hl), &hg), &hg2), &hg4) in bins {
+            let ratio = edge * inv_st;
+            let l1 = ratio.ln_1p();
+            let l2 = (ratio * ratio).ln_1p();
+            let (hl, hg, hg2, hg4) = (f64::from(hl), f64::from(hg), f64::from(hg2), f64::from(hg4));
             s_lap1 += hl * l1;
             s_lap2 += hl * l2;
             s_g1 += hg * l1;
@@ -286,12 +143,12 @@ impl FirstKeyFeatures {
         let log_bits = w[0]
             + w[1] * self.pixels.ln()
             + w[2] * st.ln()
-            + w[3] * s_lap1.max(1e-4).ln()
-            + w[4] * s_lap2.max(1e-4).ln()
-            + w[5] * s_g1.max(1e-4).ln()
-            + w[6] * s_g2.max(1e-4).ln()
-            + w[7] * s_g2sq.max(1e-4).ln()
-            + w[8] * s_g4.max(1e-4).ln()
+            + w[3] * s_lap1.max(MIN_ENERGY).ln()
+            + w[4] * s_lap2.max(MIN_ENERGY).ln()
+            + w[5] * s_g1.max(MIN_ENERGY).ln()
+            + w[6] * s_g2.max(MIN_ENERGY).ln()
+            + w[7] * s_g2sq.max(MIN_ENERGY).ln()
+            + w[8] * s_g4.max(MIN_ENERGY).ln()
             + if fast_key { cal.fast_bias } else { 0.0 };
         log_bits.exp().max(1.0)
     }
@@ -319,16 +176,136 @@ impl FirstKeyFeatures {
         if self.predict_bits(cal, hi.exp(), fast_key) >= target {
             return steps[bounds.1 as usize];
         }
-        for _ in 0..20 {
-            let mid = 0.5 * (lo + hi);
+        for _ in 0..BISECTION_STEPS {
+            let mid = f64::midpoint(lo, hi);
             if self.predict_bits(cal, mid.exp(), fast_key) > target {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
-        (0.5 * (lo + hi)).exp() / sample_step_scale
+        f64::midpoint(lo, hi).exp() / sample_step_scale
     }
+}
+
+/// The picture's whole 8x8 blocks (columns x rows); each pyramid level keeps
+/// one histogram entry per block of the full-resolution grid.
+#[derive(Clone, Copy)]
+struct BlockGrid {
+    columns: usize,
+    rows: usize,
+}
+
+/// Full-resolution histograms (8x8 block gradient, 8x8 Laplacian) and the 2x
+/// box-downsampled luma of the grid's area.
+fn full_resolution_counts(
+    luma: PlaneView<'_, u8>,
+    grid: BlockGrid,
+) -> ([u32; NUM_BINS], [u32; NUM_BINS], Vec<f32>) {
+    let (width, height) = (grid.columns * 8, grid.rows * 8);
+    let half_width = width / 2;
+    let mut half = vec![0.0f32; half_width * (height / 2)];
+    let mut g_counts = [0u32; NUM_BINS];
+    let mut lap_counts = [0u32; NUM_BINS];
+    for block_row in 0..grid.rows {
+        let mut gradient = vec![0u32; grid.columns];
+        let mut laplacian = vec![0u32; grid.columns];
+        for row_index in block_row * 8..block_row * 8 + 8 {
+            let row = luma.row(row_index);
+            let below = (row_index + 1 < height).then(|| luma.row(row_index + 1));
+            let above = (row_index > 0).then(|| luma.row(row_index - 1));
+            for (column, (g_sum, lap_sum)) in gradient.iter_mut().zip(&mut laplacian).enumerate() {
+                for col in column * 8..column * 8 + 8 {
+                    let pixel = i32::from(row[col]);
+                    if col + 1 < width {
+                        *g_sum += pixel.abs_diff(i32::from(row[col + 1]));
+                    }
+                    if let Some(below) = below {
+                        *g_sum += pixel.abs_diff(i32::from(below[col]));
+                    }
+                    if let (Some(above), Some(below)) = (above, below)
+                        && col > 0
+                        && col + 1 < width
+                    {
+                        let lap = 4 * pixel
+                            - i32::from(above[col])
+                            - i32::from(below[col])
+                            - i32::from(row[col - 1])
+                            - i32::from(row[col + 1]);
+                        *lap_sum += lap.unsigned_abs();
+                    }
+                }
+            }
+            if row_index % 2 == 0 {
+                let below = luma.row(row_index + 1);
+                let out = &mut half[(row_index / 2) * half_width..(row_index / 2 + 1) * half_width];
+                for (half_col, sample) in out.iter_mut().enumerate() {
+                    let col = half_col * 2;
+                    let sum = u32::from(row[col])
+                        + u32::from(row[col + 1])
+                        + u32::from(below[col])
+                        + u32::from(below[col + 1]);
+                    *sample = sum as f32 * 0.25;
+                }
+            }
+        }
+        for (g_sum, lap_sum) in gradient.iter().zip(&laplacian) {
+            g_counts[bin_index(f64::from(*g_sum) / 64.0)] += 1;
+            lap_counts[bin_index(f64::from(*lap_sum) / 256.0)] += 1;
+        }
+    }
+    (g_counts, lap_counts, half)
+}
+
+/// A pyramid level's histogram of block gradients: `side` x `side` blocks (one
+/// per block of the full-resolution grid), each sum divided by `per_block`.
+fn block_gradient_counts(
+    plane: &[f32],
+    width: usize,
+    height: usize,
+    side: usize,
+    grid: BlockGrid,
+    per_block: f64,
+) -> [u32; NUM_BINS] {
+    let mut counts = [0u32; NUM_BINS];
+    for block_row in 0..grid.rows {
+        let mut gradient = vec![0.0f32; grid.columns];
+        for row_index in block_row * side..block_row * side + side {
+            let row = &plane[row_index * width..(row_index + 1) * width];
+            let below = (row_index + 1 < height)
+                .then(|| &plane[(row_index + 1) * width..(row_index + 2) * width]);
+            for (column, sum) in gradient.iter_mut().enumerate() {
+                for col in column * side..column * side + side {
+                    let sample = row[col];
+                    if col + 1 < width {
+                        *sum += (sample - row[col + 1]).abs();
+                    }
+                    if let Some(below) = below {
+                        *sum += (sample - below[col]).abs();
+                    }
+                }
+            }
+        }
+        for sum in gradient {
+            counts[bin_index(f64::from(sum) / per_block)] += 1;
+        }
+    }
+    counts
+}
+
+/// A 2x box-downsample of an even-sized plane.
+fn halve(plane: &[f32], width: usize, height: usize) -> Vec<f32> {
+    let half_width = width / 2;
+    let mut out = vec![0.0f32; half_width * (height / 2)];
+    for (half_row, out_row) in out.chunks_exact_mut(half_width).enumerate() {
+        let row = &plane[half_row * 2 * width..(half_row * 2 + 1) * width];
+        let below = &plane[(half_row * 2 + 1) * width..(half_row * 2 + 2) * width];
+        for (half_col, sample) in out_row.iter_mut().enumerate() {
+            let col = half_col * 2;
+            *sample = 0.25 * (row[col] + row[col + 1] + below[col] + below[col + 1]);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -340,10 +317,10 @@ mod tests {
     fn monotonic_and_responsive_to_texture() {
         let cal = FirstKeyCalibration {
             weights: [
-                0.635606, 0.940353, 0.14836, 0.841426, 0.142821, -1.421371, 0.475305, 0.402741,
-                0.694098,
+                0.635_606, 0.940_353, 0.14836, 0.841_426, 0.142_821, -1.421_371, 0.475_305,
+                0.402_741, 0.694_098,
             ],
-            fast_bias: 0.135586,
+            fast_bias: 0.135_586,
         };
         let mut flat = Plane::<u8>::new(64, 64, 0).unwrap();
         flat.view_mut().data_mut().fill(128);

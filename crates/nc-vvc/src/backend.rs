@@ -256,10 +256,10 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     first_key_lookahead: 0.5,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
         weights: [
-            0.759462, 0.919782, 0.125094, 0.499735, 0.151881, -0.856442, 0.696318, 0.45091,
-            0.169008,
+            0.759_462, 0.919_782, 0.125_094, 0.499_735, 0.151_881, -0.856_442, 0.696_318, 0.45091,
+            0.169_008,
         ],
-        fast_bias: 0.034557,
+        fast_bias: 0.034_557,
     }),
     ..nc_encoder::RateModel::QP
 };

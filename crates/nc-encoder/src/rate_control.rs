@@ -842,13 +842,8 @@ pub(crate) struct RateController {
     /// cap; [`RateController::observe_startup_scene`]).
     first_key_lookahead: FirstKeyLookahead,
     first_key_cap_buffer: f64,
-    /// `rate.first_key_model` (0 = off, 1 = full budget + room guard, 2 = room
-    /// overflow guard only) and `rate.first_key_room_aim`, plus the frame-0
-    /// luma energy histograms (and `fast_key` flag) observed before coding the
-    /// first key frame (`None` once a key has been coded or when disabled).
-    first_key_model_mode: u8,
-    first_key_room_aim: f64,
-    first_key_features: Option<(crate::first_key_model::FirstKeyFeatures, bool)>,
+    /// `rate.first_key_model` and the frame-0 features it predicts from.
+    first_key_model: FirstKeyModel,
     /// `rate.key_still_boost`, the start-up lookahead's unchanged-block
     /// share (for the first key), and the boost the key being coded took
     /// (`key_still_offset`; 0 for inter frames and unboosted keys).
@@ -932,6 +927,27 @@ pub(crate) struct RateController {
     /// Share of unchanged blocks of the frame being coded.
     frame_still_share: f64,
 }
+/// `rate.first_key_model` (0 = off, 1 = full budget + room guard, 2 = room
+/// overflow guard only), `rate.first_key_room_aim`, and the frame-0 luma energy
+/// histograms (with the `fast_key` flag) observed before coding the first key
+/// (`None` once a key has been coded or when off).
+#[derive(Debug, Clone)]
+struct FirstKeyModel {
+    mode: u8,
+    room_aim: f64,
+    features: Option<(crate::first_key_model::FirstKeyFeatures, bool)>,
+}
+
+impl FirstKeyModel {
+    fn of(params: &RateParams) -> Self {
+        Self {
+            mode: params.first_key_model.round().clamp(0., 2.) as u8,
+            room_aim: f64::from(params.first_key_room_aim),
+            features: None,
+        }
+    }
+}
+
 impl RateController {
     pub fn new(
         config: RateControlConfig,
@@ -996,9 +1012,7 @@ impl RateController {
             key_schedule: KeySchedule::default(),
             first_key_lookahead: FirstKeyLookahead::of(params, &calibration),
             first_key_cap_buffer: 0.,
-            first_key_model_mode: params.first_key_model.round().clamp(0., 2.) as u8,
-            first_key_room_aim: f64::from(params.first_key_room_aim),
-            first_key_features: None,
+            first_key_model: FirstKeyModel::of(params),
             key_still_boost: f64::from(params.key_still_boost),
             startup_still_share: 0.,
             key_still_applied: 0.,
@@ -1641,7 +1655,7 @@ impl RateController {
     fn first_key_allowance_step(&self) -> f64 {
         let (Some(cal), Some((features, fast_key))) = (
             self.calibration.first_key.as_ref(),
-            self.first_key_features.as_ref(),
+            self.first_key_model.features.as_ref(),
         ) else {
             return 0.;
         };
@@ -1649,7 +1663,7 @@ impl RateController {
         if !room.is_finite() {
             return 0.;
         }
-        let aim = (self.first_key_room_aim * room).max(1.);
+        let aim = (self.first_key_model.room_aim * room).max(1.);
         features.step_for_bits(
             cal,
             self.calibration.sample_step_scale,
@@ -2104,7 +2118,7 @@ impl RateController {
     /// Whether the controller wants the frame-0 luma plane to predict the
     /// first key's size (`rate.first_key_model`).
     pub fn wants_first_key_picture(&self) -> bool {
-        self.first_key_model_mode > 0
+        self.first_key_model.mode > 0
             && self.model[KEY_MODEL].is_none()
             && self.calibration.first_key.is_some()
     }
@@ -2112,7 +2126,7 @@ impl RateController {
     /// Observe the frame-0 luma plane before planning the first key frame.
     pub fn observe_first_key_picture(&mut self, y: nc_common::PlaneView<'_, u8>, fast_key: bool) {
         if self.wants_first_key_picture() {
-            self.first_key_features =
+            self.first_key_model.features =
                 crate::first_key_model::FirstKeyFeatures::extract(y).map(|f| (f, fast_key));
         }
     }
@@ -2122,10 +2136,10 @@ impl RateController {
     /// calibrated deadzone survival model on the first key when enabled (`=1`).
     fn bootstrap_step(&self, key: bool, hint: Complexity, budget: f64) -> f64 {
         if key
-            && self.first_key_model_mode == 1
+            && self.first_key_model.mode == 1
             && let (Some(cal), Some((features, fast_key))) = (
                 self.calibration.first_key.as_ref(),
-                self.first_key_features.as_ref(),
+                self.first_key_model.features.as_ref(),
             )
         {
             return features.step_for_bits(
@@ -2696,7 +2710,7 @@ impl RateController {
                 if self.last_key
                     && let (Some(cal), Some((features, fast_key))) = (
                         self.calibration.first_key.as_ref(),
-                        self.first_key_features.as_ref(),
+                        self.first_key_model.features.as_ref(),
                     )
                 {
                     let sample_step = self.steps[q as usize]
@@ -2966,7 +2980,7 @@ impl RateController {
         self.stats.plan.codings = 1 + self.coding.recodes;
         self.stats.plan.first_coding_bits = self.coding.first_bits.unwrap_or(bits);
         if self.last_key {
-            self.first_key_features = None;
+            self.first_key_model.features = None;
         }
     }
     pub const fn stats(&self) -> RateControlStats {
