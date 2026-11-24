@@ -143,7 +143,11 @@ def speed_factors(records: list[dict]) -> dict[str, tuple[list[int], list[float]
         rb = [tb[q] / float(np.median(list(tb.values()))) for q in seqs]
         worst = max(abs(x / y - 1) for x, y in zip(ra, rb))
         if worst > REFERENCE_DIVERGENCE:
-            raise ReportRefusal(f"V6: {box}: its references {a} and {b} diverge by {worst:.3f}")
+            why = f"V6: {box}: its references {a} and {b} diverge by {worst:.3f}"
+            if not SPEED_UNCHECKED:
+                raise ReportRefusal(why)
+            V6_FAILURES.append(why + " (its times stay raw)")
+            continue
         factors[box] = (seqs, [math.sqrt(x * y) for x, y in zip(ra, rb)])
     return factors
 
@@ -379,7 +383,12 @@ def timing(runs: list[Path]) -> dict[str, dict[str, dict]]:
             normalise(jobs, factors)
             canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
             normalise(canaries, factors)
-            check_canaries(series_dir.name, list(canaries.values()))
+            try:
+                check_canaries(series_dir.name, list(canaries.values()))
+            except ReportRefusal as why:
+                if not SPEED_UNCHECKED:
+                    raise
+                V6_FAILURES.append(str(why))
             out[series_dir.name].update(jobs)
     return out
 
@@ -388,6 +397,8 @@ def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -
     """Every point's time from the re-timing run, whose stream must be byte-identical to the
     scored one (V11: the same build codes the same stream)."""
     for job_id, p in points.items():
+        if p.get("anchor_extra"):  # the anchor's extra points are not timed (BP-3.4)
+            continue
         t = timed.get(job_id)
         if t is None:
             raise ReportRefusal(f"V13: {series}: {job_id} was not re-timed")
