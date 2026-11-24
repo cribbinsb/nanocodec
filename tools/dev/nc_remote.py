@@ -926,10 +926,29 @@ def replacement_reason(box: Box, plan: MarketPlan, now: datetime.datetime) -> st
     if box.market == ON_DEMAND and plan.market == SPOT:
         return "on-demand while spot is allowed"
     if box.instance_type not in INSTANCE_TYPES:
-        # A type no longer listed (the 64-vCPU boxes, 2026-11-21) keeps serving until a
-        # listed type has started on spot: make before break, never on-demand for this.
-        return f"{box.instance_type} is no longer a build box type"
+        return delisted_reason(box)
     return ""
+
+
+END, REPLACE = "end", "replace"
+
+
+def reap_action(reason: str, delisted: bool, idle: bool) -> str:
+    """What reap does to the current box given its replacement reason: END it when idle (the
+    next run launches a listed type); REPLACE it (make before break) when busy, except a
+    delisted type, which keeps serving its jobs until it idles (coordinator, 2026-11-24: a
+    type change never replaces a box under running jobs); "" otherwise."""
+    if not reason:
+        return ""
+    if idle:
+        return END
+    return "" if delisted else REPLACE
+
+
+def delisted_reason(box: Box) -> str:
+    """A type no longer listed keeps serving its jobs and ends once idle (cmd_reap), never
+    replaced under running jobs; the next launch takes a listed type."""
+    return f"{box.instance_type} is no longer a build box type"
 
 
 def unused(box: Box) -> bool:
@@ -1308,11 +1327,13 @@ def cmd_reap(_args) -> int:
                 continue
             if role(box, current) == "current":
                 reason = replacement_reason(box, market_now(), utc_now())
-            if reason and unused(box) and box.instance_type in INSTANCE_TYPES:
+            action = reap_action(reason, reason == delisted_reason(box),
+                                 bool(reason) and unused(box))
+            if action == END:
                 say(f"{box.instance_id}: {reason} and no job runs: ending it")
                 stop_box(aws, box)
                 continue
-            if reason:
+            if action == REPLACE:
                 replacement = (box, reason)
             if ssh(box, "sudo /usr/local/sbin/ncbox-idle", capture_output=True).returncode != 0:
                 note_unreachable(aws, box)

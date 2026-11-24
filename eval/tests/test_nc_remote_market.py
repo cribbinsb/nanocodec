@@ -176,3 +176,13 @@ def test_a_pool_above_the_price_cap_is_not_offered_and_the_fleet_is_capped():
     aws.create_fleet("lt-1", nc_remote.SPOT, nc_remote.INSTANCE_TYPES, "end")
     subnets = {o["SubnetId"] for o in seen[0]["LaunchTemplateConfigs"][0]["Overrides"]}
     assert subnets == {"subnet-a"} and seen[0]["SpotOptions"]["MaxTotalPrice"] == "1.5000"
+
+
+def test_a_delisted_box_is_never_replaced_under_running_jobs():
+    """2026-11-24: the build box relaunched as c7a after c7a left the list; it serves its
+    jobs and ends once idle, while other reasons still replace a busy box."""
+    act = nc_remote.reap_action
+    assert act("c7a.24xlarge is no longer a build box type", True, idle=False) == ""
+    assert act("c7a.24xlarge is no longer a build box type", True, idle=True) == nc_remote.END
+    assert act("on-demand while spot is allowed", False, idle=False) == nc_remote.REPLACE
+    assert act("", False, idle=True) == ""

@@ -334,9 +334,10 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   (the H.264 x264 supplement, the AV2 foreign set) are not on the box. Eight job slots of 8 vCPU: a job
   waits in the queue for a free slot (`nc-remote status` shows both).
   Targets always stay on the box between runs.
-  When `INSTANCE_TYPES` changes, a running box of an old type drains: it gets
-  no new jobs, finishes its own and is ended by `reap` once drained, while a
-  new box takes the next jobs (targets start cold there). Ctrl-C (or a dropped link) kills the remote job.
+  When `INSTANCE_TYPES` changes, a running box of an old type is not replaced
+  under running jobs (coordinator, 2026-11-24): it keeps serving, `reap` ends it
+  at its first check with no job, and the next `run` launches a listed type
+  (targets start cold there; `nc_remote.reap_action`). Ctrl-C (or a dropped link) kills the remote job.
 - **Lifecycle and cost.** Started on first use, from the newest AMI made by `nc-remote bake` (which
   returns at once: a snapshot takes 10-60 min; older images are pruned when a
   newer one is available)
