@@ -113,3 +113,6 @@ rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
 # rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
 rate.key_cap_buffer = 0.8
+# Pinned before the Default's leaf penalty 2 (rate.cadence_leaf_penalty, 2026-11-24):
+# screened on medium only.
+rate.cadence_leaf_penalty = 1

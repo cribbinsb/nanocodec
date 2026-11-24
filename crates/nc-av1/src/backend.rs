@@ -1288,6 +1288,9 @@ impl CodecBackend for Av1Backend {
         ("rate.cadence_period", 8.0),
         ("rate.cadence_base_boost", 4.0),
         ("rate.cadence_startup_period", 0.0),
+        // Leaf penalty 1 at fixed QP: the rate-controlled Default's 2 was not
+        // screened at fixed QP.
+        ("rate.cadence_leaf_penalty", 1.0),
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
@@ -1406,6 +1409,16 @@ impl CodecBackend for Av1Backend {
         // files pin it off; the fast rungs have no inherited depth.
         ("structure.depth_max", 1.35),
         ("structure.depth_deep_max_noise", 0.75),
+        // Leaf frames (odd positions of the period-8 cadence) 2 QP units coarser
+        // (engine 1): bits move to the base and middle frames the leaves predict
+        // from. nceval.train on top of period 8 + deep depth (base fbac69dc2, draw
+        // 2026-11-24, k 0.1412): final check (600/900 f) J -0.62% [-0.72, -0.43]
+        // BETTER, L3 -0.16% [-0.40, +0.15] AMBIGUOUS, not worse: landed on the
+        // coordinator's rule for this pair (final check clearly better, L3 not
+        // worse); without deep depth L3 -0.16%, final check -0.85%. Cycles on its
+        // own encodes 1/150 +0.17%, 1/300 -2.63%. Fixed QP keeps leaf 1
+        // (`FIXED_QP_PARAMS`) and every other AV1 preset pins 1: not screened.
+        ("rate.cadence_leaf_penalty", 2.0),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         // The zero-trial split selector at half its fitted shift (engine

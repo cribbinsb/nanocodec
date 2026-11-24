@@ -41,3 +41,6 @@ planner.key_rd_split = 1
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.11 / -0.39 %).
 rate.key_cap_buffer_first = 0.8
+# Pinned before the Default's leaf penalty 2 (rate.cadence_leaf_penalty, 2026-11-24):
+# screened on medium only.
+rate.cadence_leaf_penalty = 1

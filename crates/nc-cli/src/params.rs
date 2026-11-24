@@ -335,6 +335,8 @@ mod tests {
         expected.set("fixed_qp.rate.cadence_period", 8.0);
         expected.set("fixed_qp.rate.cadence_base_boost", 4.0);
         expected.set("fixed_qp.rate.cadence_startup_period", 0.0);
+        // Fast pins the leaf penalty the Default moved to 2 (2026-11-24; not screened).
+        expected.set("rate.cadence_leaf_penalty", 1.0);
         // Fast's fixed-QP second reference and moving-key coarsening (Brief 19, 2026-11-24).
         expected.set("fixed_qp.structure.unified", 1.0);
         expected.set("fixed_qp.structure.secondary_min_depth", 0.0);
