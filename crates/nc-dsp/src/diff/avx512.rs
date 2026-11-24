@@ -35,6 +35,7 @@ const LANES: usize = 32;
 
 pub(crate) fn install(table: &mut DiffFns) {
     table.variance_8x8_row = Some(super::x86_variance_row::icl);
+    table.plane_sse = plane_sse;
     table.halfpel_cross = Some([
         halfpel_cross::<16>,
         halfpel_cross::<32>,
@@ -378,4 +379,10 @@ impl PairBlock<'_> {
         }
         reduce(sum, squared)
     }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) -> u64 {
+    // SAFETY: the dispatch verifies the ISA and that both planes match.
+    unsafe { generic::plane_sse::<I16x32>(a, b) }
 }

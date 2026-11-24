@@ -73,6 +73,7 @@ pub(crate) unsafe fn diff_fns() -> DiffFns {
             sub_pixel_variance_w64,
         ],
         sse_8x8_row,
+        plane_sse,
         variance_8x8_row: Some(super::x86_variance_row::avx2),
     }
 }
@@ -343,4 +344,10 @@ unsafe fn sse_8x8(src: &[u8], src_stride: usize, pred: &[u8], pred_stride: usize
     // SAFETY: `lanes` is 32 bytes.
     unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), total) };
     lanes.iter().sum()
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) -> u64 {
+    // SAFETY: the dispatch verifies the ISA and that both planes match.
+    unsafe { generic::plane_sse::<I16x16>(a, b) }
 }
