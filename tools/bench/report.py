@@ -86,7 +86,8 @@ def read_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
-def load_series(run: Path, jobs: dict[str, dict]) -> dict[str, dict[str, dict]]:
+def load_series(run: Path, jobs: dict[str, dict],
+                check_speed: bool = True) -> dict[str, dict[str, dict]]:
     """{series: {job id: point}} after V23 and V6; V13 (every planned point present) is
     checked by `report` over all the runs together, since a later run may code the points an
     earlier run's refused boxes lost."""
@@ -107,6 +108,9 @@ def load_series(run: Path, jobs: dict[str, dict]) -> dict[str, dict[str, dict]]:
                 raise ReportRefusal(f"V23: {series}: {job_id} was scored from another stream")
             points[job_id] = {**jobs[job_id], **enc, **score}
         records = read_jsonl(series_dir / "encodes.jsonl")
+        if not check_speed:  # the times come from a re-timing run, checked there
+            out[series] = points
+            continue
         try:
             factors = speed_factors(records)
             normalise(points, factors)
@@ -362,7 +366,38 @@ def front(rows: dict) -> list[str]:
                   key=lambda f: -points[f][0])
 
 
-def report(*runs: Path) -> dict:
+def timing(runs: list[Path]) -> dict[str, dict[str, dict]]:
+    """BP-3.7: {series: {id: encode record}} from re-timing runs (no streams kept): their own
+    V6 and BP-3.6 normalisation applied."""
+    out: dict[str, dict[str, dict]] = defaultdict(dict)
+    for run in runs:
+        for series_dir in sorted((run / "series").iterdir()):
+            records = read_jsonl(series_dir / "encodes.jsonl")
+            factors = speed_factors(records)
+            jobs = {r["id"]: r for r in records
+                    if "stream_sha256" in r and "canary" not in r and "reference" not in r}
+            normalise(jobs, factors)
+            canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
+            normalise(canaries, factors)
+            check_canaries(series_dir.name, list(canaries.values()))
+            out[series_dir.name].update(jobs)
+    return out
+
+
+def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -> None:
+    """Every point's time from the re-timing run, whose stream must be byte-identical to the
+    scored one (V11: the same build codes the same stream)."""
+    for job_id, p in points.items():
+        t = timed.get(job_id)
+        if t is None:
+            raise ReportRefusal(f"V13: {series}: {job_id} was not re-timed")
+        if t["stream_sha256"] != p["stream_sha256"]:
+            raise ReportRefusal(f"V11: {series}: {job_id} re-timed to a different stream")
+        p.update(cpu_s=t["cpu_s"], cpu_s_normalised=t["cpu_s_normalised"], box=t.get("box"),
+                 retimed=True)
+
+
+def report(*runs: Path, timing_runs: tuple[Path, ...] = ()) -> dict:
     """The report over one or more runs of the same dataset and mode (a later run may add
     points, such as the anchor's extra points, BP-3.4); each run is checked on its own."""
     manifests = [json.loads((run / "manifest.json").read_text()) for run in runs]
@@ -374,9 +409,12 @@ def report(*runs: Path) -> dict:
     for run in runs:
         jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
         planned |= set(jobs)
-        for series, points in load_series(run, jobs).items():
+        for series, points in load_series(run, jobs, not timing_runs).items():
             merged[series].update(points)
+    timed = timing(list(timing_runs)) if timing_runs else {}
     for series, points in merged.items():
+        if timing_runs:
+            apply_timing(points, timed[series], series)
         missing = sorted(planned - set(points))
         if missing:
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
@@ -425,13 +463,15 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("runs", type=Path, nargs="+")
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--timing", type=Path, nargs="*", default=[],
+                    help="re-timing runs whose times replace the runs' own (BP-3.7)")
     ap.add_argument("--speed-unchecked", action="store_true",
                     help="V6 failures label speed provisional instead of refusing")
     a = ap.parse_args()
     global SPEED_UNCHECKED
     SPEED_UNCHECKED = a.speed_unchecked
     try:
-        result = report(*a.runs)
+        result = report(*a.runs, timing_runs=tuple(a.timing))
     except ReportRefusal as why:
         print(f"refused: {why}", file=sys.stderr)
         return 1

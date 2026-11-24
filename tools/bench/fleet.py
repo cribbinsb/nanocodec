@@ -116,7 +116,7 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path,
 
 
 def box_commands(series: str, shard: str, score_here: bool, workers: int,
-                 encode_minutes: int = 60) -> list[tuple[str, str, int]]:
+                 encode_minutes: int = 60, discard: bool = False) -> list[tuple[str, str, int]]:
     """(command, log, timeout minutes) for one box."""
     prepare = (f"sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq "
                f"install -y {APT} >/dev/null && sudo mkdir -p {TMPFS} && "
@@ -125,7 +125,7 @@ def box_commands(series: str, shard: str, score_here: bool, workers: int,
                f"done && lscpu > bench/lscpu.txt && echo ready")
     encode = (f"(cd bench && sudo python3 -I box.py --jobs {shard} --manifest manifest.json "
               f"--cpu {TIMING_CPU} --series {series} --clips {TMPFS} --canaries canaries.json "
-              f"--references references.json "
+              f"--references references.json {'--discard-streams ' if discard else ''}"
               f"--out out)")
     steps = [(prepare, "bench/prepare.log", 15), (encode, "bench/encode.log", encode_minutes)]
     if score_here:
@@ -150,7 +150,8 @@ def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
                        check=True)
         try:
             for command, log, minutes in box_commands(series, "shard.json", a.score_here,
-                                                      a.score_workers, a.lifetime - 15):
+                                                      a.score_workers, a.lifetime - 15,
+                                                      a.discard_streams):
                 s.run_detached(command, log, minutes, max_errors=0)
         finally:
             s.download("bench/out", out)
@@ -404,7 +405,8 @@ def run(a) -> None:
                 str(index), "--type", a.type, "--region", a.region, "--boxes", str(a.boxes),
                 "--budget", str(a.budget), "--lifetime", str(a.lifetime), "--root-gb",
                 str(a.root_gb), "--score-workers", str(a.score_workers),
-                *(["--score-here"] if a.score_here else [])]
+                *(["--score-here"] if a.score_here else []),
+                *(["--discard-streams"] if a.discard_streams else [])]
         procs.append((index, log, subprocess.Popen(argv, stdout=open(log, "w"),
                                                    stderr=subprocess.STDOUT)))
     failures = [(i, log) for i, log, p in procs if p.wait()]
@@ -457,6 +459,8 @@ def main() -> None:
 def add_run_args(rn) -> None:
     rn.add_argument("run", type=Path)
     rn.add_argument("--index", type=int, default=0, help="(box) which shard")
+    rn.add_argument("--discard-streams", action="store_true",
+                    help="(run) a re-timing run: hashes and sizes only, no streams kept")
     rn.add_argument("--rescore", help="(score) score these families again (fnmatch)")
     rn.add_argument("--tag", default="", help="(score) a name for this scoring pass's dirs")
     rn.add_argument("--series", required=True)

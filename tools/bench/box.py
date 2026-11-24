@@ -329,6 +329,8 @@ def main() -> int:
     ap.add_argument("--clips", type=Path, required=True, help="the clips' tmpfs directory")
     ap.add_argument("--canaries", type=Path, help="the canary jobs (V6)")
     ap.add_argument("--references", type=Path, help="the two timing references (BP-3.6)")
+    ap.add_argument("--discard-streams", action="store_true",
+                    help="a re-timing run: record each stream's SHA-256 and size, keep no stream")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     a.out = a.out.resolve()  # the encoders run in a scratch directory: absolute paths only
@@ -364,6 +366,8 @@ def main() -> int:
                     log.write(json.dumps({"id": job["id"], "retry": str(why)}) + "\n")
                     queue.append(job)
                     continue
+                if a.discard_streams:
+                    (a.out / rec["stream"]).unlink()
                 log.write(json.dumps({**rec, "seq": done}) + "\n")
                 log.flush()
                 done += 1

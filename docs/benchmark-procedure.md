@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.6, draft 2026-11-23)
+# Benchmark procedure (BP-3.7, draft 2026-11-24)
 
 This is the single normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures and any number quoted
@@ -442,8 +442,19 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
     interference then hits encoders differently, and normalisation is not valid.
   - The report publishes raw and normalised speed. V6's canary limits apply to the normalised
     canaries.
-  - Being measured: whether c8a.2xlarge or c8a.4xlarge, with more of the shared cache to
-    itself, removes the drift. A clean result would make the larger box the timing box.
+  - **The timing box is c8a.2xlarge (BP-3.7, coordinator).** The same 35-minute loop showed:
+    - c8a.large (an 8 MiB slice of its CCD's L3): the same x264 encode took 1.596-1.797 s
+      across 4 boxes, a 12.6 % spread, plus 2 % steps within a box;
+    - c8a.2xlarge (the whole 32 MiB L3 of one CCD): 1.579 and 1.577 s, with a slow creep of
+      +0.4 to +0.9 % over 35 min, the same for x264 and our AV1;
+    - c8a.4xlarge: 1.561 s, creep +0.6 %.
+  - One encode at a time on vCPU 1; the other cores stay idle (packing stays invalid). The
+    BP-3.6 references stay, to correct the creep.
+  - c6a gets the same test for a size that owns a whole Zen 3 CCX before its leg.
+  - **Re-timing:** a run's points may be re-timed by an encode-only run
+    (`fleet.py run --discard-streams`). It keeps each stream's SHA-256 and size, and must
+    reproduce every scored stream byte for byte (V11). `report.py --timing` takes the times
+    from it.
 - **The headline machine is c8a (Zen 5)**, stated on every chart. c6a (Zen 3) carries the full
   sets too: two AMD generations. Graviton4 (c8g) carries the history subset at the current
   build; the full Graviton series is a documented later option (section 15). No Intel machine
