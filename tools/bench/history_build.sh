@@ -27,7 +27,8 @@ export PGO_CLIPS="$(ls "$clips_dir"/*.yuv | tr '\n' ' ')" PGO_FRAMES=20 JOBS=$((
 
 build_one() {
   local commit=$1 full=$2 codecs=$3
-  local work=$HOME/hist-build/$commit out=$root/remote-out/history-builds/$commit
+  # scratch beside the job's tree, so the box's disk eviction can reclaim it (aws-cost agent)
+  local work=$root/../scratch/$commit out=$root/remote-out/history-builds/$commit
   mkdir -p "$work/src" "$out"
   tar -xzf "$data/src/$commit.tar.gz" -C "$work/src"
   if NC_BUILD_COMMIT=$full PGO_CODECS=$codecs \

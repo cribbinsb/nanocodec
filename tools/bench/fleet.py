@@ -1622,7 +1622,8 @@ def rehearse(a) -> None:
         # a run of ours alone (competitors reused from earlier runs) has no zero line: its
         # rehearsal checks every point (V6-V13, V23-V25) without the BD
         alone = not any(j["family"] in report.ZERO_FAMILY.values() for j in jobs)
-        result = report.report(target, checks_only=alone)
+        for mode in sorted({j.get("mode") for j in jobs}):  # a run of both modes: each alone
+            result = report.report(target, checks_only=alone, mode=mode)
         say(f"rehearsal of {source.parent.name}: {len(jobs)} jobs passed; report series "
             f"{sorted(result['series'])}")
     record_gate("rehearsal", runs=[str(r) for r in a.runs], out=str(a.out))
