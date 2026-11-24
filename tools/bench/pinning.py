@@ -42,3 +42,15 @@ def pin_harness(cpu: int, single_cpu: bool = False) -> int:
         raise RuntimeError(f"every other CPU shares CPU {cpu}'s core: use a larger instance")
     os.sched_setaffinity(0, {other})
     return other
+
+
+def siblings(cpu: int) -> set[int]:
+    path = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
+    return set(cpus(path.read_text().strip()))
+
+
+def idle_core_cpus(timing: int, harness: int) -> list[int]:
+    """The online CPUs on physical cores other than the timing CPU's and the harness's: where
+    a packing test may put background load (owner, 2026-11-24)."""
+    online = cpus(Path("/sys/devices/system/cpu/online").read_text().strip())
+    return sorted(set(online) - siblings(timing) - siblings(harness))

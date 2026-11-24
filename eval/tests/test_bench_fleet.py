@@ -93,3 +93,10 @@ def test_graviton_types_take_the_arm_image():
     assert fleet.image_arch("c8g.2xlarge") == "arm64"
     assert fleet.image_arch("c7gn.xlarge") == "arm64"
     assert fleet.image_arch("c8i.2xlarge") == fleet.image_arch("c7a.24xlarge") == "amd64"
+
+
+def test_a_quarter_of_the_slots_carry_the_packing_test_load():
+    loaded = [i for i in range(12) if fleet.loaded_slot(f"box{i}-0", 0.25)]
+    assert loaded == [0, 4, 8]
+    assert not fleet.loaded_slot("box0-1", 0.0)
+    assert "--background background.json" in fleet.serve_command("c8i", True, 0, True)

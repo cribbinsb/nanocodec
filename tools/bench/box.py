@@ -469,6 +469,44 @@ def heartbeat() -> None:
     threading.Thread(target=beat, daemon=True).start()
 
 
+class BackgroundLoad:
+    """The packing test (owner, 2026-11-24): a constant load on the idle physical cores, one
+    encoder per CPU, each looping over the box's background jobs in its own shuffled order,
+    streams discarded. The timed encodes and their checks are unchanged, so the references'
+    records (with their hardware counters) show whether packed boxes keep timing accuracy."""
+
+    def __init__(self, jobs: list[dict], cpus_: list[int], box: dict) -> None:
+        self.stop, self.encodes, self.failures = threading.Event(), 0, 0
+        self.threads = [threading.Thread(target=self.loop, args=(jobs, cpu, box), daemon=True)
+                        for cpu in cpus_]
+        for thread in self.threads:
+            thread.start()
+
+    def loop(self, jobs: list[dict], cpu: int, box: dict) -> None:
+        import random
+        work = box["scratch"] / f"background{cpu}"
+        work.mkdir(parents=True, exist_ok=True)
+        order = random.Random(cpu)
+        while not self.stop.is_set():
+            job = order.choice(jobs)
+            paths = {"BIN": box["bin"], "CFG": box["cfg"],
+                     "INPUT": box["clips"] / f"{job['input']}.yuv", "OUTPUT": work / "stream"}
+            done = subprocess.run(concrete(job, paths), cwd=work, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL,
+                                  preexec_fn=lambda: os.sched_setaffinity(0, {cpu}))
+            if done.returncode:
+                self.failures += 1
+                self.stop.wait(1.0)  # a failing encoder must not spin
+            else:
+                self.encodes += 1
+
+    def close(self) -> dict:
+        self.stop.set()
+        for thread in self.threads:
+            thread.join()
+        return {"encodes": self.encodes, "failures": self.failures}
+
+
 def spot_notice() -> str | None:
     """The spot interruption notice, if one is posted (instance metadata, IMDSv2); None off
     EC2 or with no notice."""
@@ -605,6 +643,8 @@ def main() -> int:
                     help="an untimed quality run with this many encodes at once (BP-3.8)")
     ap.add_argument("--discard-streams", action="store_true",
                     help="a re-timing run: record each stream's SHA-256 and size, keep no stream")
+    ap.add_argument("--background", type=Path,
+                    help="the packing test: these jobs looped on the idle cores' CPUs")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     a.out = a.out.resolve()  # the encoders run in a scratch directory: absolute paths only
@@ -622,9 +662,13 @@ def main() -> int:
     references = json.loads(a.references.read_text()) if a.references else []
     harness = pin_harness(a.cpu)
     group = cgroup(a.cpu)
+    background_cpus = pinning.idle_core_cpus(a.cpu, harness) if a.background else []
     with open(a.out / "encodes.jsonl", "a") as log:
         log.write(json.dumps({"box": {"timing_cpu": a.cpu, "harness_cpu": harness,
-                                      "cpu_model": cpu_model(), "series": a.series}}) + "\n")
+                                      "cpu_model": cpu_model(), "series": a.series,
+                                      "background_cpus": background_cpus}}) + "\n")
+        load = BackgroundLoad(json.loads(a.background.read_text()), background_cpus, box) \
+            if a.background else None
         try:
             Server(a, box, group, log, canaries, references).serve()
         except Refusal as why:
@@ -632,6 +676,9 @@ def main() -> int:
                       + "\n")
             print(f"refused: {why}", file=sys.stderr)
             return 1
+        finally:
+            if load is not None:
+                log.write(json.dumps({"background": load.close()}) + "\n")
     return 0
 
 

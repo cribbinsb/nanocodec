@@ -123,3 +123,12 @@ def test_perf_counters_parse_and_unsupported_events_are_listed():
 def test_a_box_without_perf_records_the_counters_unavailable(tmp_path, monkeypatch):
     monkeypatch.setattr(box.shutil, "which", lambda name: None)
     assert box.Counters(1, tmp_path).result() == {"counters_unavailable": "perf not installed"}
+
+
+def test_the_packing_test_loads_only_idle_cores(monkeypatch):
+    """The background load never shares the timing CPU's or the harness's physical core."""
+    import pinning
+    topology = {0: "0,4", 1: "1,5", 2: "2,6", 3: "3,7", 4: "0,4", 5: "1,5", 6: "2,6", 7: "3,7"}
+    monkeypatch.setattr(pinning, "siblings", lambda cpu: set(pinning.cpus(topology[cpu])))
+    monkeypatch.setattr(pinning.Path, "read_text", lambda self: "0-7")
+    assert pinning.idle_core_cpus(1, 0) == [2, 3, 6, 7]

@@ -168,9 +168,10 @@ def prepare_command() -> str:
             f"&& echo ready")
 
 
-def serve_command(series: str, discard: bool, packed: int) -> str:
-    """box.py taking units from its inbox (BP-3.11)."""
+def serve_command(series: str, discard: bool, packed: int, background: bool = False) -> str:
+    """box.py taking units from its inbox (BP-3.11); `background`: the packing test's load."""
     return (f"(cd bench && sudo python3 -I box.py --inbox inbox --manifest manifest.json "
+            f"{'--background background.json ' if background else ''}"
             f"--cpu {TIMING_CPU} --series {series} --clips {TMPFS} --canaries canaries.json "
             f"--references references.json {'--discard-streams ' if discard else ''}"
             f"{f'--packed {packed} ' if packed else ''}--out out)")
@@ -367,6 +368,15 @@ def median_job_s(box_dir: Path) -> float:
     return sorted(walls)[len(walls) // 2] if walls else 1.0
 
 
+def loaded_slot(name: str, share: float) -> bool:
+    """The packing test (owner, 2026-11-24): every round(1/share)-th slot's boxes carry
+    background load on their idle cores; none at share 0."""
+    if share <= 0:
+        return False
+    slot_index = int(name.removeprefix("box").split("-")[0])
+    return slot_index % max(1, round(1 / share)) == 0
+
+
 def image_arch(instance_type: str) -> str:
     """The AMI architecture of an instance type: Graviton families carry a "g" after their
     generation (c8g, c7gn), others are x86."""
@@ -401,8 +411,12 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
             feed = BoxFeed(fleet, s, name, first[0]["input"])
             feed.write("bench/canaries.json", json.dumps(first[:a.canaries]))
             feed.write("bench/references.json", json.dumps(references(first)))
+            background = loaded_slot(name, a.background_share)
+            row["background"] = background
+            if background:
+                feed.write("bench/background.json", json.dumps(first))
             feed.send(first)
-            s.start_detached(serve_command(a.series, a.discard_streams, a.packed),
+            s.start_detached(serve_command(a.series, a.discard_streams, a.packed, background),
                              "bench/encode.log")
             outcome = watch_box(fleet, s, feed, name, local, keep)
             row["outcome"] = outcome
@@ -931,6 +945,8 @@ def add_run_args(rn) -> None:
     rn.add_argument("--fleet-budget", type=float,
                     help="(run) USD for all boxes, replacements included (default 1.5 x boxes x "
                          "budget)")
+    rn.add_argument("--background-share", type=float, default=0.0,
+                    help="(run) the packing test: this share of slots load their idle cores")
     rn.add_argument("--canaries", type=int, default=3,
                     help="(run) canary jobs per box, from its first unit (V6)")
     rn.add_argument("--on-demand", action="store_true",
