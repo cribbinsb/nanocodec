@@ -141,6 +141,7 @@ What a reclaim loses, per tool (audit of 2026-11-24, from the code):
 | 1b. Graviton timing on c8g.medium | **Not for absolute timing** (confirmed on 3 boxes) | Per box quiet (sd 0.4-0.9 %, drift ≤0.4 %), but the boxes differ: AV1 1.549 / 1.553 / 1.620 s (4.6 % apart), x264 1.6 % apart; c8g.2xlarge pair 0.2 % | c8g.2xlarge (unchanged) | - |
 | 2. Paired CPU A/B (aws_cpu_ab) | **c8i.2xlarge + c8g.2xlarge spot, eu-north-1** (current default) | as row 1 | `--targets graviton4medium` (c8g.medium, vCPU 0, harness sharing it): A/A +0.21 % [-0.17, +0.59], round sd 0.80 %, $0.0057/h; box bias cancels in a pair | zen5 (c8a.2xlarge, on demand, eu-west-1, $0.46/h): only when x86 AMD is the question |
 | 3. Metric scoring (CPU libvmaf), packed | **Graviton4 (c8g, 29.6k points/$) via `--arch auto`**; else c7i.24xlarge or c6i.24xlarge spot, eu-north-1, whichever is cheaper per vCPU at launch | c7i: 7,294 points/h, **13.0k points/$** at $0.562/h. c6i: 6,149 points/h, **11.7k/$** at $0.526/h (14.1k/$ at its $0.437 best-zone price) | c8i.4xlarge: 1,787/h, 10.5k/$ | Quota: wait. Spill only if needed now (rule 3). |
+| 3b. Metric scoring for dev screens on the PC's GPU | **quick: `aws_measure --score auto` (the default): encoded on a warm c8g box, scored by VMAFx CUDA here**; screen and final-check with `--score gpu`; Graviton CPU scoring (row 3) when the GPU is busy, short or in the quiet hours | h264 faster quick (164 points, 356 150-frame equivalents): $0.006 of box time and 2.73 PC CPU-s per 150-frame point, against $0.035 on the CPU path; decision and J equal (below) | row 3 | Any guard (section "Scoring on the PC's GPU") |
 | 4. Untimed packed encodes | **Graviton4 (c8g) via `--arch auto`**, else the row 3 pair | Our AV1 medium, 720p, 150 frames. c7i: 92,790 encodes/h, **165k/$**. c6i: 94,245/h, 179k/$ (216k/$ at best-zone price) | **c8g.8xlarge (Graviton4): 71,068/h at $0.164/h = 434k/$, 2.6x cheaper**. Needs aarch64 builds and tools, see "Not yet possible" | Same as row 3 |
 | 5. Builds and tests (nc-remote) | c7i/c6i .24xlarge spot (current), **recommend 48 vCPU, below** | Cold `cargo build --release -p nanocodec-cli`: c7i.24xlarge 369 s ($0.058); c8i.4xlarge 359 s ($0.017); c8g.8xlarge 243 s ($0.011, aarch64) | c8g.8xlarge for aarch64 work | Reclaim rule (nc-remote) |
 | 6. History, retime, other occasional runs | Packed: as row 3. Timed: as row 1. | - | - | - |
@@ -286,6 +287,40 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
   - Otherwise, or when no c8g box launches, it takes x86, with the reason printed.
   - Warm boxes keep to their machine: `aws_warm.ami_arch`, family c8g at 16/8/12xlarge.
   - Pipe-clean (`--arch aarch64 --cold`, c8g.4xlarge): 3.9 min, $0.01; prepare 1.4 min.
+
+## Scoring on the PC's GPU (2026-11-24)
+
+`aws_measure --score gpu|auto|cpu` (`eval/nceval/gpuscore.py`; docs/PROCEDURES.md "Encode on
+boxes, score on the PC's GPU"). `auto` is the default and takes the GPU for nceval.quick;
+`gpu` also runs nceval.screen and nceval.levels (final-check) this way; `--batch` (train)
+stays on the CPU path. The command runs here with VMAFx CUDA; each batch's missing points
+are encoded on a warm Graviton box (an encode round: the command run encode-only, replayed
+from the results this run has used); the PC decodes each stream once, checks it against the
+encoder's recon digests and scores it. Results enter the local point cache under today's
+keys.
+
+**Guards** (unit-tested; each falls back to the Graviton CPU path, mid-run by exit 75):
+one GPU run at a time (flock), one VMAFx server; 8 GB free to start and 4 GB before each
+batch (nvidia-smi, 3-minute wait); never 00:45-03:00 (the other project's nightly crons,
+disabled on 2026-11-24, may return); a systemd scope with CPUQuota 400 % and MemoryMax 4G.
+
+**Measured** (h264 faster + quant.trellis=1, d51e02c3, draw 2026-11-24):
+
+| Run | Points | PC CPU | PC peak memory | VMAFx server VRAM | Wall | AWS |
+|---|---|---|---|---|---|---|
+| screen pipe-clean, 2 clips, 60 frames | 24 | 27.6 s (1.15 s a point) | 1.40 GB | - | 4.3 min (2.5 min a new warm box) | $0.013, 2 rounds |
+| quick, first (two rounds at once, fixed in ad955800d) | 164 | 1008 s | 4.30 GB (the cap, page cache included) | 1.98 GB peak; card free ≥ 9.5 GB | 9.0 min (two new warm boxes) | $0.046 |
+| quick, fixed | 164 (116 x 150 f, 24 x 600 f, 24 x 900 f = 356 150-frame equivalents) | 972 s = **2.73 s per 150-frame point**; the round's own CPU 5.5 s | 1.25 GB | as above | 5.6 min | **$0.006**, 1 round |
+| quick, Graviton CPU path (before) | 164 | - | - | - | 7.5 min run on c8g.8xlarge | **$0.035** |
+
+- **PC decode per point** (ffmpeg-decode, H.264, one thread, process start included): 0.06-0.34
+  CPU-s at 150 frames (360p-720p), 0.39 at 900 frames (360p), 0.76 at 600 frames (1080p). The
+  rest of the 2.73 s is not broken down yet. The scope also holds the reference clip's decode,
+  the frames' path through Python and the VMAFx client and server.
+- **Equality, the same 164 points on both paths:** streams, VMAF v1 and PSNR identical; MS-SSIM
+  within 3.4e-6. Quick L1 J -3.408837 (GPU) against -3.408841 (CPU), 3.8e-6 pp; probe mean
+  3.2e-5 pp (the 900-frame share 6.2e-5, one clip 3.1e-4); decision CONTINUE on both. The
+  screen pipe-clean: J -3.521278 against -3.521288 on Graviton (1.1e-5 pp), BETTER on both.
 
 ## What the tools do by default now
 

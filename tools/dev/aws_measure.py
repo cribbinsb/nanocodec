@@ -116,7 +116,9 @@ ROUNDS_LOG = "rounds.jsonl"
 GPU_MODULES = ("nceval.quick", "nceval.screen", "nceval.levels")
 GPU_DEFAULT_MODULES = ("nceval.quick",)
 SCORE_CHOICES = ("auto", "gpu", "cpu")
-DEFAULT_SCORE = "cpu"
+#: auto since 2026-11-24 (coordinator: quick first, after its pipe-clean and equality
+#: check against the Graviton CPU path, docs/aws-cost-guide.md "Scoring on the PC's GPU").
+DEFAULT_SCORE = "auto"
 #: Python packages nceval imports that Ubuntu does not package, installed in a venv over
 #: the system's (apt's numpy, scipy, opencv, xxhash).
 REMOTE_VENV = f"{REMOTE_HOME}/venv"

@@ -945,6 +945,25 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   21 s, run 1.4 min), against 3.8-10.9 min on the loaded PC. A warm c7a.24xlarge
   costs about $0.58/h ($0.564 spot, root volume and IPv4), and its 10-minute idle
   tail about $0.10 (20 minutes, about $0.19, until 2026-11-24).
+- **Encode on boxes, score on the PC's GPU (`aws_measure --score gpu|auto|cpu`,
+  `eval/nceval/gpuscore.py`, 2026-11-24).** `auto`, the default, does this for nceval.quick;
+  `--score gpu` also for nceval.screen and nceval.levels final-check; `--batch` (train)
+  scores on the box's CPU. With `gpu` (and `auto` for GPU_DEFAULT_MODULES)
+  the command runs here, scored by VMAFx CUDA on one server, and its points land in the
+  local point cache under today's keys. Each batch's missing points are encoded on a warm
+  Graviton box in an **encode round**: the same command, run encode-only, replays the
+  command's decisions from a seed of the results this run has used and writes the streams,
+  rate logs, coded times and per-frame recon digests (the prebuilt layout, `cbr.Bench.prebuilt`).
+  These are pulled back as they finish, and the PC decodes each stream with the first
+  standard decoder, checks it against the digests, and scores it. A point a round did not
+  bring back is encoded here, and counted.
+  - **Guards (all tested in `eval/tests/test_gpuscore.py`).** One GPU run at a time
+    (flock `~/nanocodec-data/run/gpu-score.lock`; a second run scores on a box's CPU).
+    At least 8 GB of GPU memory free to start, and 4 GB before each batch (3 min wait).
+    Never between 00:45 and 03:00. The run sits in a systemd scope (CPUQuota 400 %,
+    MemoryMax 4G, 4 workers, `NC_VMAFX_SERVERS=1`). A guard or round that fails mid-run
+    exits 75, and aws_measure reruns the command on the Graviton CPU path.
+  - **Measured:** see docs/aws-cost-guide.md "Scoring on the PC's GPU".
 - **On a rented box (`tools/dev/aws_measure.py`, 2026-11-21):** when the PC is
   loaded, put the screen, final check or Fixed QP A/B in front of it, unchanged:
   `python3 tools/dev/aws_measure.py -- python3 -m nceval.screen --codec av1 --binary BIN
