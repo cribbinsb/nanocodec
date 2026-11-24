@@ -104,8 +104,13 @@ def day_presets(archive: Path, workdir: Path) -> Path:
     return workdir / "presets"
 
 
+#: The strict series' family suffix: ours at one buffer (`--strict-buffer` or its ceiling),
+#: beside the default bound (fairness review, 2026-11-25: both bounds measured, side by side).
+STRICT_SUFFIX = "~strict"
+
+
 def plan_day(day: dict, templates: list[dict], zero: list[dict], src: Path,
-             bound: str) -> tuple[list[dict], dict]:
+             bound: str, both: bool = False) -> tuple[list[dict], dict]:
     jobs, rungs, notes = [], {}, {}
     with tempfile.TemporaryDirectory(prefix="nanocodec-hist-") as tmp:
         presets = day_presets(src / f"{day['commit']}.tar.gz", Path(tmp))
@@ -122,15 +127,21 @@ def plan_day(day: dict, templates: list[dict], zero: list[dict], src: Path,
                     base = t["argv"]
                     if "--preset" in base:  # today's medium names no preset; be safe
                         base = drop_flag(base, "--preset", True)
-                    argv, why = adapt(base + args, day["day"], t["mode"], bound)
-                    family = f"nanocodec-{codec}@{rung}"
-                    point = t["id"].split("|", 1)[1]
-                    jobs.append({**t, "family": family, "id": f"{family}|{point}", "argv": argv})
-                    for note in why:
-                        notes[note] = notes.get(note, 0) + 1
+                    bounds = [bound] + (["record"] if both and t["mode"] == "cbr"
+                                        and bound != "record" else [])
+                    for b in bounds:
+                        argv, why = adapt(base + args, day["day"], t["mode"], b)
+                        family = f"nanocodec-{codec}@{rung}" + (
+                            STRICT_SUFFIX if b == "record" and both else "")
+                        point = t["id"].split("|", 1)[1]
+                        jobs.append({**t, "family": family, "id": f"{family}|{point}",
+                                     "argv": argv})
+                        for note in why:
+                            notes[note] = notes.get(note, 0) + 1
     jobs += zero
     return jobs, {"day": day["day"], "commit": day["full"], "rungs": rungs,
-                  "cbr": day["day"] >= CBR_FROM, "bound": bound, "adaptations": notes,
+                  "cbr": day["day"] >= CBR_FROM, "bound": bound,
+                  "strict_series": both, "adaptations": notes,
                   "jobs": len(jobs)}
 
 
@@ -144,13 +155,15 @@ def main() -> None:
     ap.add_argument("--bound", choices=("record", "1.15"), default="1.15",
                     help="the CBR buffer bound: 1.15 buffers, our default and the record's since "
                          "BP-3.12 (owner), or one buffer (the BP-3.1 to BP-3.11 record)")
+    ap.add_argument("--both-bounds", action="store_true",
+                    help=f"also code CBR at one buffer, as families ending {STRICT_SUFFIX}")
     a = ap.parse_args()
     plans = json.loads(a.cbr.read_text()) + json.loads(a.qp.read_text())
     templates = [j for j in plans if j["family"].endswith("@medium")
                  and j["family"].startswith("nanocodec-")]
     zero = [j for j in plans if j["family"].startswith("x264-medium")]
     for day in json.loads(a.days.read_text()):
-        jobs, conditions = plan_day(day, templates, zero, a.src_dir, a.bound)
+        jobs, conditions = plan_day(day, templates, zero, a.src_dir, a.bound, a.both_bounds)
         out = a.out / day["day"]
         out.mkdir(parents=True, exist_ok=True)
         (out / "jobs.json").write_text(json.dumps(jobs))
