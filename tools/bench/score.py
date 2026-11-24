@@ -293,8 +293,10 @@ def main() -> int:
     a = ap.parse_args()
     heartbeat(a.out)
     jobs = {j["id"]: j for j in json.loads(a.jobs.read_text())}
-    encodes = [r for r in map(json.loads, a.encodes.read_text().splitlines())
-               if "stream" in r and "canary" not in r and "reference" not in r]
+    # one per id (a re-coded job's two records name the same stream; scoring both at once would
+    # share a work dir)
+    encodes = list({r["id"]: r for r in map(json.loads, a.encodes.read_text().splitlines())
+                    if "stream" in r and "canary" not in r and "reference" not in r}.values())
     rng = random.Random("cross-sample")
     cross = {r["id"]: r["family"].startswith(OURS_PREFIX) or rng.random() < a.cross_sample
              for r in encodes}

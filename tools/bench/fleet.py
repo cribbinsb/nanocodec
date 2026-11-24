@@ -648,8 +648,12 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
     """One spot scoring box: the stage (decoders, clips, scripts), this shard's encode records
     and their streams; score.py with many workers; the scores back."""
     base = run / "series" / series
-    encodes = [r for r in map(json.loads, (base / "encodes.jsonl").read_text().splitlines())
-               if "stream" in r and "canary" not in r and "reference" not in r]
+    # one record per id: a job coded twice (re-coded after a refused time) has two records with
+    # the same stream (V11), and scoring both at once made two workers share one work dir
+    # (2026-11-24: score.py crashed on every attempt of one slot)
+    encodes = list({r["id"]: r for r in map(json.loads,
+                                            (base / "encodes.jsonl").read_text().splitlines())
+                    if "stream" in r and "canary" not in r and "reference" not in r}.values())
     if a.ids:  # exactly these streams, scored or not (an Arm parity check)
         wanted = set(json.loads(a.ids.read_text()))
         encodes = [r for r in encodes if r["id"] in wanted]
