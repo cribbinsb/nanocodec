@@ -86,6 +86,8 @@ BOX_VCPUS = {"c8i.2xlarge": 8, "c8g.2xlarge": 8, "c8g.8xlarge": 32, "c7i.24xlarg
 #: no Graviton capacity is free. Packed encodes stay on x86: the references' quality builds
 #: are x86 (BP-3).
 ARM_SCORE_TYPES = ("c8g.8xlarge",)
+#: A scoring box's session budget (c8g.8xlarge is up to $0.25/h, c7i.24xlarge about $0.6/h).
+SCORE_BOX_BUDGET = 1.0
 #: The aarch64 decoders and libvmaf 3.2.1 (tools/anchors/build_anchors.sh), and the run's own
 #: encoder built for aarch64 (its decoder cross-checks our streams).
 ARM_TOOLS = Path.home() / "nanocodec-data" / "anchors" / "aarch64"
@@ -1629,7 +1631,10 @@ def rehearse(a) -> None:
         run(ap_.Namespace(**common, step="run", boxes=2, chaos=True, rehearsal=True, ungated=None,
                           target_minutes=15,
                           types=(TIMING_TYPE,), fleet_budget=None))
-        score(ap_.Namespace(**common, step="score", boxes=1, types=ARM_SCORE_TYPES))
+        # a scoring box's own budget (an Arm box in its dearer zones, or the x86 fallback,
+        # passes the timing boxes' $0.30: seven history rehearsals launched no scoring box)
+        score(ap_.Namespace(**{**common, "budget": SCORE_BOX_BUDGET}, step="score", boxes=1,
+                            types=ARM_SCORE_TYPES))
         # a run of ours alone (competitors reused from earlier runs) has no zero line: its
         # rehearsal checks every point (V6-V13, V23-V25) without the BD
         alone = not any(j["family"] in report.ZERO_FAMILY.values() for j in jobs)
