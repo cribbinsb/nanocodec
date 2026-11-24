@@ -84,8 +84,10 @@ VRAM_POLL_SECONDS = 15
 QUIET_START = datetime.time(0, 45)
 QUIET_END = datetime.time(3, 0)
 #: The scoring service's bounds (SERVICE_SLICE) and its GPU slots.
-SCOPE_CPU_QUOTA = "400%"
-SCOPE_MEMORY_MAX = "4G"
+#: 800 % and 6G since 2026-11-24 (coordinator: the PC has 30 threads and 48 GB free; at
+#: 400 % three concurrent final-checks would take ~50 min each, one alone took 16.7).
+SCOPE_CPU_QUOTA = "800%"
+SCOPE_MEMORY_MAX = "6G"
 LOCAL_SLOTS = 4
 VMAFX_SERVERS = 1
 
