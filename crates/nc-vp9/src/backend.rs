@@ -877,6 +877,10 @@ impl CodecBackend for Vp9Backend {
     /// `begin_frame` continues from committed state only (probability
     /// context, segment map and features, previous grid, last key);
     /// `commit_frame` adapts and advances it.
+    /// A vector component lies strictly within ±2048 samples (libvpx
+    /// `is_mv_valid`: `MV_LOW` < component < `MV_UPP`, 14 bits of eighths; a
+    /// decoder marks the frame corrupt otherwise).
+    const VECTOR_REACH: usize = 2047;
     const RECODE: bool = true;
     // No intra refresh: backward-adapted frame contexts (VP9 §8.4.2) and
     // `use_prev_frame_mvs` carry a lost frame's state into every later

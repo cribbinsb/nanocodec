@@ -402,6 +402,17 @@ pub trait CodecBackend {
     /// second reference (`refs.second_hold`) is refreshed at this age.
     const SECOND_REFERENCE_REACH: u64 = crate::second_reference::MAX_DISTANCE;
 
+    /// Largest vector component, in whole luma samples, the backend's syntax
+    /// can signal whatever the block and its predicted vectors. The engine
+    /// keeps the vectors it makes up itself within it (the second
+    /// reference's scaled seed, the stress test's far vectors); the search
+    /// stays far inside. The default is the engine vector's own range
+    /// (HEVC, VVC and AV2 code at least that). A limit that depends on the
+    /// stream (H.264's level, Table A-1) or on the predicted vector (a
+    /// difference with no code) is refused per vector instead, with infinite
+    /// [`CodecBackend::mode_bits`].
+    const VECTOR_REACH: usize = (i16::MAX as usize) / (crate::mv::MV_UNITS_PER_SAMPLE as usize);
+
     /// Whether the backend codes [`BlockDecision::qp_offset`] with block-level
     /// QP syntax. The engine sends non-zero offsets only to backends that do.
     const SUPPORTS_BLOCK_QP: bool = false;

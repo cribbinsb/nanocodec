@@ -3908,9 +3908,10 @@ impl<B: CodecBackend> Encoder<B> {
         if (!primary.mode.is_inter() && ratio > 0.0) || !ranked {
             return (primary, ReferenceChoice::Primary);
         }
-        let seed = within_picture(
+        let seed = within_reach(
             scaled_vector(search_mv, ratio),
             (self.layer.coded_width, self.layer.coded_height),
+            B::VECTOR_REACH,
         );
         let include_dc = !primary.mode.is_inter();
         let Some(second) = self.secondary_choice(
@@ -5344,13 +5345,14 @@ fn scaled_vector(mv: Mv, ratio: f32) -> Mv {
     }
 }
 
-/// `mv` limited to the picture's size in each direction: a scaled seed
-/// beyond it (a long-held second reference scales by its distance, up to
-/// 255) points wholly into the padding and past the vector range some
-/// codecs can code (VP9 §6.4.19, ±2048 samples).
-fn within_picture(mv: Mv, (width, height): (usize, usize)) -> Mv {
+/// `mv` limited in each direction to the picture's size and to `reach`
+/// whole samples ([`CodecBackend::VECTOR_REACH`]): a scaled seed beyond the
+/// picture (a long-held second reference scales by its distance, up to 255)
+/// points wholly into the padding, and on a picture wider than the codec's
+/// vector range (AV1 and VP9: 2048 samples) past what the codec can code.
+fn within_reach(mv: Mv, (width, height): (usize, usize), reach: usize) -> Mv {
     let clamp = |v: i16, size: usize| {
-        let limit = i32::try_from(size)
+        let limit = i32::try_from(size.min(reach))
             .unwrap_or(i32::MAX)
             .saturating_mul(MV_UNITS_PER_SAMPLE);
         let limit = i16::try_from(limit).unwrap_or(i16::MAX);
@@ -5699,7 +5701,7 @@ mod tests {
     fn a_scaled_seed_past_the_picture_is_held_at_its_edge() {
         // A 40-sample vector to a second reference 255 frames back.
         let seed = scaled_vector(Mv { x: 160, y: -40 }, 255.0);
-        let held = within_picture(seed, (1280, 720));
+        let held = within_reach(seed, (1280, 720), usize::MAX);
         assert_eq!(
             held,
             Mv {
@@ -5708,7 +5710,20 @@ mod tests {
             }
         );
         let small = Mv { x: 12, y: -8 };
-        assert_eq!(within_picture(small, (64, 64)), small);
+        assert_eq!(within_reach(small, (64, 64), usize::MAX), small);
+    }
+    #[test]
+    fn a_scaled_seed_stays_within_the_codec_reach_on_a_wider_picture() {
+        // AV1 and VP9 code components below 2048 samples; the picture is wider.
+        let seed = scaled_vector(Mv { x: 160, y: -40 }, 255.0);
+        let held = within_reach(seed, (2560, 360), 2047);
+        assert_eq!(
+            held,
+            Mv {
+                x: 2047 * 4,
+                y: -360 * 4
+            }
+        );
     }
     #[test]
     fn fixed_qp_settings_apply_only_under_the_fixed_qp_profile() {

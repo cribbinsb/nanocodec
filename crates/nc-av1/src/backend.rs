@@ -42,7 +42,9 @@ use crate::intra::{
 };
 use crate::loopfilter::{self, LoopFilterParams};
 use crate::mds3;
-use crate::modeinfo::{Av1Mv, BlockMode, InterRefs, Log2Dims, MI_LOG2, ModeInfo, ModeInfoGrid};
+use crate::modeinfo::{
+    Av1Mv, BlockMode, InterRefs, Log2Dims, MI_LOG2, MV_UPP, ModeInfo, ModeInfoGrid,
+};
 use crate::mvcoding;
 use crate::mvref::{
     CompoundMvStack, LastOnly, MvStack, SingleRef, find_compound_mv_stack, find_mv_stack,
@@ -161,6 +163,8 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
 };
 /// Engine vectors are in quarter samples, AV1's in eighths.
 const AV1_MV_PER_ENGINE_MV: i32 = 2;
+/// log2 of the eighths in a whole sample of an AV1 vector.
+const MV_EIGHTHS_LOG2: u32 = 3;
 /// Highest list position NEARMV can name (`RefMvIdx` 1 + two `drl_mode` bits).
 const MAX_NEAR_INDEX: usize = 3;
 const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
@@ -1266,6 +1270,10 @@ impl CodecBackend for Av1Backend {
     // a long-term reference, which the second reference never runs beside.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
 
+    /// A vector component lies strictly between `MV_LOW` and `MV_UPP`, ±2048
+    /// samples (AV1 §6.10.25 `is_mv_valid`): [`to_av1_mv`] takes no other.
+    const VECTOR_REACH: usize = (MV_UPP as usize >> MV_EIGHTHS_LOG2) - 1;
+
     // The fixed-QP profile (`--qp`): every high-quality frame of the unified
     // plan carries the second reference (no cadence-strength gate), with the
     // full mode decision against it, a static reference pattern as the
@@ -2056,6 +2064,12 @@ impl CodecBackend for Av1Backend {
                     + filter_flag
             }
             PredictionMode::Inter(mv) => {
+                // A vector outside AV1's range has no code: a far vector
+                // (a second-reference seed at `VECTOR_REACH`, a neighbour's
+                // in the list) refined a step further out reaches it.
+                let Some(mv) = valid_av1_mv(mv) else {
+                    return f32::INFINITY;
+                };
                 let secondary_ref = self.is_secondary();
                 // Mode decision prices every candidate vector of the block
                 // [`Self::stack_for`] cached: read the cache in place (a
@@ -2063,14 +2077,13 @@ impl CodecBackend for Av1Backend {
                 if let Some(c) = self.current.as_ref().filter(|c| {
                     (c.x, c.y) == (block.x, block.y) && c.secondary_ref == secondary_ref
                 }) {
-                    return c.inter_base_bits
-                        + inter_mode_bits(&self.cdfs, &c.stack, to_av1_mv(mv));
+                    return c.inter_base_bits + inter_mode_bits(&self.cdfs, &c.stack, mv);
                 }
                 let (above, left) = self.neighbours(block);
                 let base_bits = self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
                     + self.single_ref_bits(above, left, secondary_ref);
                 let stack = self.single_ref_stack(block, secondary_ref);
-                base_bits + inter_mode_bits(&self.cdfs, &stack, to_av1_mv(mv))
+                base_bits + inter_mode_bits(&self.cdfs, &stack, mv)
             }
         }
     }
@@ -2079,7 +2092,12 @@ impl CodecBackend for Av1Backend {
         let (above, left) = self.neighbours(block);
         let stack =
             find_compound_mv_stack(&self.grids.mode_info, block.x, block.y, block.log2_size());
-        let mvs = [to_av1_mv(primary_mv), to_av1_mv(secondary_mv)];
+        let (Some(primary), Some(secondary)) =
+            (valid_av1_mv(primary_mv), valid_av1_mv(secondary_mv))
+        else {
+            return f32::INFINITY;
+        };
+        let mvs = [primary, secondary];
         self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
             + comp_ref_bits(&self.cdfs, above, left)
             + compound_inter_mode_bits(&self.cdfs, &stack, mvs)
@@ -6860,11 +6878,16 @@ fn luma_copy_at(
 }
 
 fn to_av1_mv(mv: Mv) -> Av1Mv {
+    valid_av1_mv(mv).expect("mode decision chooses only vectors within AV1's range")
+}
+
+/// The AV1 vector of an engine vector, or `None` outside AV1's vector range
+/// (§6.10.25 `is_mv_valid`), which mode decision prices at infinity.
+fn valid_av1_mv(mv: Mv) -> Option<Av1Mv> {
     Av1Mv::checked(
         i32::from(mv.y) * AV1_MV_PER_ENGINE_MV,
         i32::from(mv.x) * AV1_MV_PER_ENGINE_MV,
     )
-    .expect("engine vectors stay within AV1's vector range")
 }
 
 /// An AV1 vector in engine units. List vectors in this encoder are always

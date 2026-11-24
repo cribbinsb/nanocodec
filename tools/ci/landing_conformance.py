@@ -45,6 +45,9 @@ both standard decoders and our own (nceval.conformance.gate_stream):
              passes what AV1 and VP9 can code (±2048 samples). AV1 Slow wrote
              one in the 2026-11-24 benchmark (ControlledBurn, fixed in
              f5e4eff99); this case mismatches on the build before it
+    widefarqp  `farqp` on a picture over 2048 wide: the same seed passes the
+             largest vector AV1 and VP9 can code (the AV1 backend aborted on it
+             before `CodecBackend::VECTOR_REACH`)
     timed    capture timestamps with skipped captures (a live sender that cannot
              keep up, `--timestamps`), three temporal layers, keys every
              TIMED_KEY_PERIOD nominal frames of capture time (medium preset)
@@ -148,6 +151,8 @@ SWITCH = Shape(470, 262, 41, "clips/main/crowd_mot20_06.yuv", (1884, 720), (300,
 # frame 24, once the held key was 23 frames back).
 FLICKER_FRAMES = 40
 FLICKER = Shape(1282, 362, FLICKER_FRAMES, "", (1282, 362), (0, 0))
+# The same picture wider than a 2048-sample vector range.
+FLICKER_WIDE = Shape(2562, 362, FLICKER_FRAMES, "", (2562, 362), (0, 0))
 # Its windows: their size, the column they start at (far vectors to the left
 # must reach from here), the share showing noise each frame, and the dark
 # border (the padding a far vector predicts from).
@@ -237,12 +242,13 @@ class Case:
             clip_tag = self.kind.split("-")[2]
             return SPATIAL_SHAPES[clip_tag]
         return {"large": LARGE, "switch": SWITCH, "still": STILL,
-                "stillqp": STILL, "farqp": FLICKER}.get(self.kind, SMALL)
+                "stillqp": STILL, "farqp": FLICKER,
+                "widefarqp": FLICKER_WIDE}.get(self.kind, SMALL)
 
     @property
     def rate_controlled(self) -> bool:
         """Every case codes in CBR but the fixed-QP one (`--qp`, no rate log)."""
-        return self.kind not in ("fixedqp", "stillqp", "farqp")
+        return self.kind not in ("fixedqp", "stillqp", "farqp", "widefarqp")
 
     @property
     def is_spatial(self) -> bool:
@@ -302,6 +308,9 @@ class Case:
                         "--intra-period", str(KEY_PERIOD)],
             "farqp": ["--qp", str(FIXED_QP["qindex" if self.codec in QINDEX_CODECS else "qp"]),
                       *one_key],
+            "widefarqp": ["--qp",
+                          str(FIXED_QP["qindex" if self.codec in QINDEX_CODECS else "qp"]),
+                          *one_key],
             "still": ["--bitrate", kbps(STARVED_BPP), "--intra-period", str(STILL_KEY_PERIOD),
                       *STILL_PARAMS],
             "stillqp": ["--qp", str(FIXED_QP["qindex" if self.codec in QINDEX_CODECS else "qp"]),
@@ -351,7 +360,7 @@ def fixed_temporal_layers(codec: Codec, preset: str) -> bool:
 
 def cases(codecs: list[Codec]) -> list[Case]:
     kinds = ("main", "starved", "layers", "refresh", "large", "fixedqp", "still", "stillqp",
-             "farqp")
+             "farqp", "widefarqp")
     base = [Case(codec, preset, kind) for codec in codecs for preset in shipped_presets(codec)
             if spatial_layers(codec, preset) == 1
             for kind in kinds
