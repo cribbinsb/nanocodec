@@ -119,8 +119,44 @@ Per-class breakdown of `F1_compact|Ridge` (pooled):
 
 ---
 
-## 5. Compute & AWS Spend
-- **Dedicated AWS boxes launched:** **0** (`$0.00`).
-- **Running AWS boxes:** **0**.
-- **Shared build box (`nc-remote`):** 2 short Python fit runs (~6 min total wall time on the existing shared `c7i.24xlarge` spot build box, `$0.00` extra spend).
-- **Scratch scripts & outputs:** `~/nanocodec-data/scratch/gemini-b18/{oracle_data.json, pixel_features.json, fit_results_v2.json, extract_pixel_features.py, fit_structure_model_v2.py}`.
+## 5. Closed-Loop Screen Results (`b481daec7`, draw `2026-11-24`)
+
+Implemented `structure.depth_model` (default `0.0`, off; zero overhead when off) in `crates/nc-encoder/src/{params,qp_cadence,inheritance,encoder,spatial_encode}.rs` (`b481daec7`) using the pooled 8-feature linear model (`log_bpp`, `kf_long`, `f_since_key_frac`, `in_startup`, plus EMA of `static_share`, `camera_motion`, `dark_frac`, `mean_luma`) with `DEFAULT_MODEL_MAX_DEPTH = 1.5`.
+
+### Verification
+- `cargo test --locked --release -p nanocodec-encoder inheritance`: **5/5 passed** (including `linear_depth_model_boosts_bright_still_long_gop_and_guards_dark_or_moving`).
+- `cargo test --locked --release -p nanocodec-cli --test integration static_recovery`: **13/13 passed**.
+- `tools/dev/preset_identity.py` vs `ef812fa3`: **387/387 streams byte-identical** with `structure.depth_model = 0`.
+
+### `nceval.quick` + `aws_cpu_ab` (`c8i.2xlarge` + `c8g.2xlarge` `eu-north-1` spot, draw `2026-11-24`)
+
+| Codec / Preset (`k`) | Window | J (BD-rate) [90% CI] | dCPU (`c8i` / `c8g`) | Net J (`J + k·dCPU`) | Pulse / Worst class |
+|---|---|---|---|---|---|
+| **HEVC `medium`** (`0.1058`) | L1 | `-0.03%` `[-0.18, +0.08]` | — | — | `drone +0.24%` (`lowlight 0.00%`, `bodycam 0.00%`, `static -0.69%`) |
+| `structure.depth_model=1` | `1/150` | **`-0.24%`** `[-0.39, -0.01]` | `+0.28%` (`+0.35%` / `+0.21%`) | **`-0.21%`** | `-0.02 dB` / `lowlight +0.00%` (all 5 classes <= 0) |
+| | `1/300` | `-0.07%` `[-0.47, +0.62]` | `-0.04%` (`+0.11%` / `-0.18%`) | **`-0.07%`** | `+0.02 dB` / `crowd +1.49%` (`static -1.35%`, `lowlight -0.05%`) |
+| | Probe mean | `-0.16%` `[-0.37, +0.21]` | `+0.12%` | **`-0.14%`** | Retires Brief 17's `lowlight +2.04%` guard |
+| **VVC `medium`** (`0.1836`) | L1 | `+0.20%` `[-0.02, +0.26]` | — | — | `drone +1.38%` (`lowlight 0.00%`, `bodycam 0.00%`) |
+| `structure.depth_model=1` | `1/150` | `+0.20%` `[+0.07, +0.29]` | `-0.24%` (`+0.08%` / `-0.55%`) | `+0.16%` | `-0.05 dB` / `drone +0.56%` (`lowlight 0.00%`) |
+| | `1/300` | **`-0.50%`** `[-1.07, -0.08]` | `-0.33%` (`-0.26%` / `-0.40%`) | **`-0.56%`** | `-0.01 dB` / `lowlight +0.20%` (`crowd -1.39%`, `static -0.90%`) |
+| | Probe mean | `-0.15%` `[-0.44, +0.07]` | `-0.28%` | **`-0.20%`** | Strong `1/300` win traded against `+0.16%` at `1/150` |
+| **AV1 `medium`** (`0.1412`) | L1 | **`-0.69%`** `[-0.98, -0.28]` | — | — | `pan -0.16%` (all 8 classes negative; beats `p8` `-0.54%`) |
+| `rate.cadence_period=8` + | `1/150` | `-0.23%` `[-0.71, +0.20]` | `-0.25%` (`-0.33%` / `-0.17%`) | `-0.27%` | `-0.09 dB` / `lowlight +1.05%` (`depth_max=1.5` too deep at `1/150`) |
+| `structure.depth_model=1` | `1/300` | **`-0.86%`** `[-1.46, -0.18]` | **`-5.11%`** (`-5.05%` / `-5.16%`) | **`-1.58%`** | `-0.01 dB` / `bodycam +0.35%` (`static -2.62%`, `pan -1.67%`) |
+| | Probe mean | **`-0.54%`** `[-0.93, -0.14]` | **`-2.68%`** | **`-0.92%`** | Beats `p8 + depth_max=1.35` on L1 (`-0.69%` vs `-0.51%`) & `1/300` (`-0.86%` vs `-0.65%`), trails on `1/150` (`-0.23%` vs `-1.43%`) |
+
+### Closed-loop verdict
+1. **Did `structure.depth_model=1` beat Brief 17 rules by >= 0.3% J overall?** **No** on probe mean (`HEVC -0.14%` net J vs `-0.12%`, `VVC -0.20%` net J, `AV1 -0.92%` net J vs `p8 + depth_max=1.35` `~-1.45%` net J).
+2. **Where it clearly won:**
+   - **Threshold retirement & lowlight safety:** Completely eliminated the `lowlight` regression on HEVC (`0.00%` / `-0.05%` vs `+2.04%` in Brief 17) and VVC (`0.00%` / `+0.20%`) with zero hard content thresholds.
+   - **`1/300` long-GOP wins:** **`-0.56%` net J** on VVC `1/300` (`-0.50%` J, `-0.33%` CPU) and **`-1.58%` net J** on AV1 `1/300` (`-0.86%` J, `-5.11%` CPU), plus **`-0.69%`** L1 on AV1 (all 8 classes negative).
+3. **Why `1/150` trailed on AV1 & VVC:** `DEFAULT_MODEL_MAX_DEPTH = 1.5` allowed depth > 1.0 at `key_period = 150` (`kf_long = 0`), where `1.5` over-boosted `static`/`lowlight` (AV1) and `drone` (VVC). Keeping `structure.depth_model` default off (`0`) on `feature/gemini-structure-model` preserves the clean infrastructure; capping `depth_max = 1.35` (or gating `key_period >= 240` for `depth > 1`) would immediately recover `1/150` while keeping the `1/300` win.
+
+---
+
+## 6. Compute & AWS Spend (All `eu-north-1` Spot, Cap `$0.50`)
+- **Shared build box (`nc-remote`):** Offline LOCO CV fits, Rust builds/tests, `preset_identity` (`387/387`), and x86/ARM cross-builds (`$0.00` extra).
+- **Packed 3-codec `nceval.quick` (`i-0919bb86e5b019d07`, `c6i.24xlarge` `eu-north-1` spot, `$0.44/h`):** 2 short failed staging attempts (2.5 min total, `$0.02`) + 1 successful packed run (5.1 min, `$0.04`) = **`$0.06`**.
+- **Packed 3-codec `aws_cpu_ab` (`eu-north-1` spot, `--key-shares 150,300`):** `c8i.2xlarge` (0.40 h @ `$0.0573/h`, `$0.02`) + `c8g.2xlarge` (0.47 h @ `$0.0648/h`, `$0.03`) = **`$0.05`**.
+- **Total Brief 18 AWS spend:** **`~$0.11`** (of `$0.50` cap; 0 on-demand, 0 region spills, **0 boxes left running**).
+- **Scratch scripts & outputs:** `~/nanocodec-data/scratch/gemini-b18/{oracle_data.json, pixel_features.json, fit_results_v2.json, quick-*-depthmodel.json, cpu-ab-3codecs.json}`.
