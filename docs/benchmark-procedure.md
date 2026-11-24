@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.9, draft 2026-11-24)
+# Benchmark procedure (BP-3.10, draft 2026-11-24)
 
 This is the single normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures and any number quoted
@@ -475,6 +475,27 @@ equal them (`bench/report.py` defines them, and a test checks them against this 
     (`fleet.py run --discard-streams`). It keeps each stream's SHA-256 and size, and must
     reproduce every scored stream byte for byte (V11). `report.py --timing` takes the times
     from it.
+- **The timing machine is c8i.2xlarge on eu-north-1 spot (BP-3.10, owner, 2026-11-24, after
+  the c8a.2xlarge runs).** The BP-3.6 references and V6 are kept. Spot reclaims are filled by
+  `fleet.py missing`. The same 35-minute loop, two boxes each:
+
+  | | c8i.2xlarge (Granite Rapids) | c8g.2xlarge (Graviton 4) | c8a.2xlarge (Zen 5) |
+  |---|---|---|---|
+  | Spread between boxes | 1.4-1.5 % | 0.4-1.1 % | 0.1 % |
+  | Worst drift over 35 min | 0.5 % | 1.1 % | 0.9 % |
+  | x264 against our AV1, relative shift | ≤ 0.4 % | ≤ 0.7 % | ≤ 0.3 % |
+  | Clock, steal | 3.84 GHz, 0 % | 2.78 GHz, 0 % | 4.47-4.50 GHz, 0 % |
+  | Cost per unit of encode work | about 1/5.8 of c8a.2xlarge | about 1/4.1 | 1 |
+
+  - Cross-box spread is not corrected by the within-box references, because each clip is on
+    one box. It adds per-clip noise that the bootstrap interval carries.
+  - **c8g.2xlarge (spot)** is the second CPU family.
+  - The c8a.2xlarge results of 2026-11-24 are superseded by the encode-only c8i re-timing,
+    which must reproduce every scored stream (V11).
+  - **ISA tiers on c8i** (lscpu: avx512f/bw/dq/vl/vbmi2/vnni/fp16): the encoders' AVX-512 paths
+    run there, ours and x265's (`--asm avx512`) included. Each encoder's tier is taken from
+    its banner in the run's own records (V21) and listed in the fairness record after the
+    first c8i run.
 - **The budgeted plan (BP-3.8, coordinator for the owner, 2026-11-24):**
   - **VVenC** (about half of every Fixed QP encode stage): its quality points are coded
     untimed on packed spot boxes (`fleet.py run --packed N`). They are deterministic, and the

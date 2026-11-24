@@ -488,7 +488,13 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = ()) -> dict:
     timed = timing(list(timing_runs)) if timing_runs else {}
     for series, points in merged.items():
         if timing_runs:
-            apply_timing(points, timed[series], series)
+            # BP-3.10: a re-timing may run on another machine series (c8i) than the one that
+            # coded the scored streams; with one timing series, it times every series
+            timing_series = series if series in timed else next(iter(timed)) \
+                if len(timed) == 1 else None
+            if timing_series is None:
+                raise ReportRefusal(f"no re-timing series for {series}")
+            apply_timing(points, timed[timing_series], series)
         missing = sorted(planned - set(points))
         if missing:
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")

@@ -141,7 +141,7 @@ def run_box(run: Path, series: str, index: int, shard: list[dict], a) -> None:
     # timing boxes on demand (a reclaim would waste the timing); an untimed packed run on spot
     spec = SessionSpec(region=a.region, instance_type=a.type, purpose=PURPOSE,
                        lifetime_minutes=a.lifetime, budget_usd=a.budget,
-                       on_demand=not a.packed, root_gb=a.root_gb, spill=False,
+                       on_demand=not (a.packed or a.spot), root_gb=a.root_gb, spill=False,
                        tags={"Owner": "bench", "Series": series})
     out = run / "series" / series / f"box{index}"
     staged = box_stage(run, index, shard)
@@ -426,7 +426,8 @@ def run(a) -> None:
                 str(a.root_gb), "--score-workers", str(a.score_workers),
                 *(["--score-here"] if a.score_here else []),
                 *(["--discard-streams"] if a.discard_streams else []),
-                *(["--packed", str(a.packed)] if a.packed else [])]
+                *(["--packed", str(a.packed)] if a.packed else []),
+                *(["--spot"] if a.spot else [])]
         procs.append((index, log, subprocess.Popen(argv, stdout=open(log, "w"),
                                                    stderr=subprocess.STDOUT)))
     failures = [(i, log) for i, log, p in procs if p.wait()]
@@ -487,6 +488,8 @@ def main() -> None:
 def add_run_args(rn) -> None:
     rn.add_argument("run", type=Path)
     rn.add_argument("--index", type=int, default=0, help="(box) which shard")
+    rn.add_argument("--spot", action="store_true",
+                    help="(run) timing boxes on spot (BP-3.10: reclaims are filled by `missing`)")
     rn.add_argument("--packed", type=int, default=0,
                     help="(run) an untimed quality run, this many encodes at once (BP-3.8)")
     rn.add_argument("--discard-streams", action="store_true",
