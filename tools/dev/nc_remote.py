@@ -894,8 +894,16 @@ def ensure_box(aws: Aws) -> BoxUse:
             stop_all(aws)
             check_budget()
         else:
+            admit_this_host(aws, box)
             provision(box)  # a no-op unless the PC's toolchains changed
         return BoxUse(box)
+
+
+def admit_this_host(aws: Aws, box: Box) -> None:
+    """Point the box's SSH rule at this PC's current public address. The rule is set at
+    launch; a reused box kept the old one, so after the PC's address changed (a reboot,
+    2026-11-24) every run timed out on SSH until someone edited the group by hand."""
+    aws.regional(box.region).security_group(box.expected_end)
 
 
 def ends_soon(box: Box, now: datetime.datetime) -> bool:

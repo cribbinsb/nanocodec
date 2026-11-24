@@ -57,6 +57,9 @@ class FakeAws:
     def state(self, instance_id):
         return self.states.get(instance_id, "gone")
 
+    def security_group(self, _expected_end):
+        return "sg-fake"  # the SSH rule (tests/test_nc_remote_ssh_rule.py)
+
     def reclaimed(self, _instance_id):
         return False
 
