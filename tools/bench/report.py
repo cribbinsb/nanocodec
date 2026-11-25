@@ -404,6 +404,54 @@ def fraction(fps: str) -> float:
     return int(num) / int(den)
 
 
+#: BP-4.0 windows (D7): a point coded at a long window also serves the short window, its first
+#: frames. Its curve on a clip is then keyed `clip@frames` (WINDOW_SEP); `base_clip` undoes it.
+WINDOW_SEP = "@"
+#: The pooled metrics a window recomputes from the per-frame scores: libvmaf's pooled value is
+#: the per-frame mean (score.py), so the mean of a window's first frames is its pooled value.
+POOLED_KEYS = ("psnr_y", "psnr_u", "psnr_v", "vmaf_v1", "ms_ssim")
+
+
+def base_clip(name: str) -> str:
+    return name.split(WINDOW_SEP)[0]
+
+
+def window_point(p: dict, frames: int) -> dict:
+    """The point as its first `frames` frames: their bytes and the per-frame mean of each
+    metric. Untimed (its time belongs to the whole encode) and out of compliance, which takes
+    the whole encode."""
+    per_frame = p.get("per_frame")
+    if not per_frame or len(p["frame_bytes"]) < frames:
+        raise ReportRefusal(f"{p['id']}: no per-frame scores for its {frames}-frame window")
+    pooled = {k: float(np.mean(per_frame[k][:frames])) for k in POOLED_KEYS if per_frame.get(k)}
+    return {**p, "frame_bytes": p["frame_bytes"][:frames], "frames": frames, "pooled": pooled,
+            "untimed": True, "prefix": True}
+
+
+def with_windows(points: dict[str, dict]) -> dict[str, dict]:
+    """Each point once per window it serves (the job's `windows`), keyed `clip@frames`. A run
+    in which no point serves more than its own length (BP-3) is returned as it is."""
+    served = {pid: p.get("windows") or [p["frames"]] for pid, p in points.items()}
+    if all(len(w) == 1 for w in served.values()):
+        return points
+    out = {}
+    for pid, p in points.items():
+        for frames in served[pid]:
+            q = p if frames == p["frames"] else window_point(p, frames)
+            out[f"{pid}{WINDOW_SEP}{frames}"] = {**q, "window": frames,
+                                                "input": f"{p['input']}{WINDOW_SEP}{frames}"}
+    return out
+
+
+def once_per_clip(logs: dict[str, dict[str, float]], clips: list[str]) -> dict[str, list[float]]:
+    """{metric: per-clip log ratios} with each clip once: its windows' logs averaged (D7)."""
+    grouped: dict[str, list[dict[str, float]]] = defaultdict(list)
+    for c in clips:
+        grouped[base_clip(c)].append(logs[c])
+    return {m: [float(np.mean([w[m] for w in ws])) for ws in grouped.values()]
+            for m in (*METRICS, "j")}
+
+
 def curves(points: dict[str, dict]) -> tuple[dict, dict]:
     """({family: {clip: points}}, {zero family: {clip: points}}), sorted by rate. The first
     holds the ladder's points only; the second, for the anchor's families, also its extra
@@ -854,6 +902,7 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
         out["checked_points"] = {series: len(points) for series, points in merged.items()}
         return out
     for series, points in merged.items():
+        points = with_windows(points)
         fam, zero = curves(points)
         table = clip_table(fam, zero)
         view, logs, missing, overlaps = table.view, table.logs, table.missing, table.overlaps
@@ -874,19 +923,26 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
             # BP-3.3: the headline averages every family over the SAME clips, the common set;
             # a +drop row, which does not define that set, is shown on its own clips, labelled
             head = own if drop else common
+            # D7: each clip counts once in the headline (its windows averaged); each window
+            # length is also its own view
+            head_logs, own_logs = once_per_clip(logs[family], head), once_per_clip(logs[family], own)
+            windows = sorted({int(c.split(WINDOW_SEP)[1]) for c in head if WINDOW_SEP in c})
             rows[family] = {
-                "clips": len(head), "own_clips": len(own), "missing": missing[family],
+                "clips": len({base_clip(c) for c in head}), "own_clips": len({base_clip(c) for c in own}),
+                "missing": missing[family],
                 "headline_set": "own clips (+drop row)" if drop else "common set",
-                "bd": {m: mean_interval([logs[family][c][m] for c in head], rng)
-                       for m in (*METRICS, "j")} if head else None,
-                "bd_own_set": {m: mean_interval([logs[family][c][m] for c in own], rng)
-                               for m in (*METRICS, "j")},
+                "bd": {m: mean_interval(head_logs[m], rng) for m in (*METRICS, "j")} if head else None,
+                "bd_own_set": {m: mean_interval(own_logs[m], rng) for m in (*METRICS, "j")},
+                "bd_by_window": {n: {m: mean_interval([logs[family][c][m] for c in head
+                                                       if c.endswith(f"{WINDOW_SEP}{n}")], rng)
+                                     for m in (*METRICS, "j")} for n in windows} or None,
                 "overlap": overlap_figures(overlaps[family], head) if head else None,
                 "overlap_own_set": overlap_figures(overlaps[family], own),
                 "speed_mpix_per_cpu_s": speed(fam[family], head) if head else None,
                 "speed_clips": sum(any(not p.get("untimed") for p in fam[family][c]) for c in head),
                 "speed_raw_mpix_per_cpu_s": speed(fam[family], head, "cpu_s") if head else None,
-                "compliance": compliance([p for c in own for p in fam[family][c]], init_s)
+                "compliance": compliance([p for c in own for p in fam[family][c]
+                                          if not p.get("prefix")], init_s)
                 if mode == "cbr" else None,
                 "exclusion_check": exclusion_check(fam, family, missing[family], logs, init_s)
                 if missing[family] and mode == "cbr" else None}
