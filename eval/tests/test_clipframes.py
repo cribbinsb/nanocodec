@@ -38,3 +38,22 @@ def test_the_decoder_runs_without_the_python_prefix_libraries(monkeypatch):
     lib = f"{clipframes.sys.prefix}/lib"
     monkeypatch.setenv("LD_LIBRARY_PATH", f"{lib}{os.pathsep}/usr/local/cuda/lib64")
     assert clipframes.decoder_environment()["LD_LIBRARY_PATH"] == "/usr/local/cuda/lib64"
+
+
+def test_frame_sizes_probe_without_the_python_prefix_libraries(tmp_path, monkeypatch):
+    """Rebaseline 2026-11-25: ffprobe in framestats inherited cv2's conda library path and
+    exited 127 (libopenmpt against conda's libmpg123), failing every GPU-scored screen."""
+    from nceval import framestats
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen.update(kwargs)
+        return clipframes.subprocess.CompletedProcess(cmd, 0, stdout='{"packets": []}')
+
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{clipframes.sys.prefix}/lib")
+    monkeypatch.setattr(framestats, "find_tool", lambda name, paths: name)
+    monkeypatch.setattr(framestats.subprocess, "run", fake_run)
+    stream = tmp_path / "s.264"
+    stream.write_bytes(b"\0" * 32)
+    assert framestats.probe_frames(stream, None) == []
+    assert clipframes.sys.prefix not in seen["env"]["LD_LIBRARY_PATH"]
