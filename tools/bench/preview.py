@@ -255,7 +255,7 @@ def view(dataset: Dataset, mode: str, series: str, path: Path, store: Path) -> d
     twins = same_streams(families)
     thin = body["common_clips"] < THIN_COMMON_SHARE * body["view_clips"]
     # the builds the report's points were coded with, as its provenance checked them (V25)
-    checked = report["provenance"].get("encoders", {})
+    checked = report.get("provenance", {}).get("encoders", {})
     manifests = report["manifests"]
     return {
         "id": f"{dataset.key}-{mode}", "dataset": dataset.key, "rate_mode": mode,

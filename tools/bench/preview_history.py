@@ -244,8 +244,10 @@ def history_data(history: Path, captions_path: Path, shared: dict, describe, fin
     done = sum(1 for f in frames for v in f["views"].values() if v)
     subset = read_json(history / "reports" / SUBSET_FILE)
     return shared | {
-        "modes": {"cbr": "CBR", "qp": "Fixed QP"}, "subset": {"clips": subset["clips"]},
-        "notes": [subset_note(subset), *NOTES], "frames": frames, "references": refs, "absent": absent,
+        # a history without a recorded subset (reports/subset.json) says nothing about it
+        "modes": {"cbr": "CBR", "qp": "Fixed QP"},
+        "subset": {"clips": subset["clips"] if subset else None},
+        "notes": [*([subset_note(subset)] if subset else []), *NOTES], "frames": frames, "references": refs, "absent": absent,
         "status": f"{len(frames)} of {len(days)} builds have a finished report ({done} mode "
                   f"reports); the rest are not drawn.",
         "source": str(history / "reports"),

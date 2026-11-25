@@ -34,6 +34,8 @@ from nceval.sealing import RELEASE_ENV, RELEASE_ONLY_SETS  # noqa: E402
 THIS = "tools/ci/check_sealed_sets.py"
 ALLOWED_NAMES = {
     "eval/nceval/sealing.py": "the registry of release-only sets",
+    "tools/bench/preview.py": "names the set in the results page's dataset description only; "
+                              "it reads reports, never clips",
     "eval/clipset/select_heldout.py": "selects the 2026-11-23 set",
     "eval/tests/test_sealing.py": "tests the seal",
     "eval/clipset/bench_raw.py": "release-measure tool: stages the sealed set's raw clips for a "
