@@ -64,10 +64,10 @@ WARM_SIZES = ("24xlarge", "16xlarge", "12xlarge")
 FAMILY_TYPES = {"c8g": ("c8g.16xlarge", "c8g.8xlarge", "c8g.12xlarge")}
 WARM_ROOT_GB = 120
 LIFETIME_MINUTES = 240
-#: Coordinator, 2026-11-24: 10 min (was 20). Replayed on 131 boxes' gaps between jobs (median
-#: 5 min): about -$13.5 net over the ledger period for 39 extra launches, each ~5 min slower
-#: for its job (docs/aws-cost-guide.md).
-IDLE_MINUTES = 10
+#: The orphan guard only: a run's broker holds its box between rounds and stops it at the run's
+#: end (gpuscore.RoundBroker.serve). 30 min covers a PC scoring pass (10-15 min) between rounds
+#: (owner, 2026-11-25: a box dying mid-run cost ~7 min of setup per round; was 10, 20 before).
+IDLE_MINUTES = 30
 #: The CPU one job is counted as (a box of V vCPUs takes V // JOB_CPUS jobs at once).
 JOB_CPUS = 32
 #: A box with less lifetime left than this takes no new job (a job's 30-min budget,
