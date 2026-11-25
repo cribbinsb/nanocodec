@@ -57,8 +57,8 @@ def test_fixed_qp_plans_six_quantizers_and_drop_rows_are_cbr_only():
     assert {j["family"] for j in cbr} == {"libaom-av1-cpu10", "libvpx-vp9-cpu9+drop"}
     drop = next(j for j in cbr if j["family"] == "libvpx-vp9-cpu9+drop")
     assert "--drop-frame=30" in drop["argv"] and "--max-q=52" in drop["argv"]
-    ssim = next(j for j in cbr if j["family"] == "libaom-av1-cpu10~ssim")
-    assert ssim["argv"][0].endswith("/aomenc") and "--tune=ssim" in ssim["argv"]
+    main = next(j for j in cbr if j["family"] == "libaom-av1-cpu10")
+    assert main["argv"][0].endswith("/aomenc") and "--max-q=63" in main["argv"]
 
 
 def test_sealed_run_refuses_clips_seen_in_design(tmp_path):
