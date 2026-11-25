@@ -160,7 +160,8 @@ what regenerating it costs.
   - UNKNOWN.
 
   `retention.py sweep` lists the sweepable paths, and `sweep --apply` removes them
-  path by path. Git worktrees are never swept: review them, then `git worktree remove`.
+  path by path. Git worktrees are never swept: review them, then `git worktree remove`. What may exist, and why, is
+  listed in `docs/handoff/branches-and-worktrees.md`; anything else is removed or added there.
 - **Tools evicting their own outputs** by exact identity call `retention.guard(path,
   owner)`. It refuses anything kept or marked, except inside an entry that names that
   tool in `evicted_by`. The callers are `prune_targets.py`,
