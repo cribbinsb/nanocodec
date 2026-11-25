@@ -1034,16 +1034,21 @@ fn run<B: CodecBackend, S: FrameSink>(
             out.write(frame.metadata.timestamp_us)
                 .map_err(|e| e.to_string())?;
         }
-        let shown_pic = frame
-            .layers
-            .last()
-            .and_then(|l| encoder.layer_reconstruction(l.spatial_id))
-            .unwrap_or_else(|| encoder.reconstruction());
+        let write_recon = (coded && recon_out.coded.is_some())
+            || (!lost && (recon_out.shown.is_some() || recon_out.sse.is_some()));
+        let shown_pic = (write_recon || rate_log.is_some()).then(|| {
+            frame
+                .layers
+                .last()
+                .and_then(|l| encoder.layer_reconstruction(l.spatial_id))
+                .unwrap_or_else(|| encoder.reconstruction())
+        });
         if let Some(log) = &mut rate_log {
             let stats = encoder
                 .rate_control_stats()
                 .ok_or("rate statistics unavailable")?;
-            let size = (shown_pic.width(), shown_pic.height());
+            let picture = shown_pic.expect("the rate log needs the reconstruction dimensions");
+            let size = (picture.width(), picture.height());
             write_rate_row(log, index, &frame, &stats, size, encode_us)
                 .map_err(|error| error.to_string())?;
         }
@@ -1054,8 +1059,10 @@ fn run<B: CodecBackend, S: FrameSink>(
         {
             key_oracle::write_record(log, index, &analysis).map_err(|error| error.to_string())?;
         }
-        let stream = (encoder.config().width, encoder.config().height);
-        recon_out.write(index, shown_pic, stream, coded, lost)?;
+        if let Some(picture) = shown_pic.filter(|_| write_recon) {
+            let stream = (encoder.config().width, encoder.config().height);
+            recon_out.write(index, picture, stream, coded, lost)?;
+        }
     }
     if let Some(log) = &mut analysis_log {
         log.flush().map_err(|error| error.to_string())?;

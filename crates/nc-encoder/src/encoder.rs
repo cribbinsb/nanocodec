@@ -419,7 +419,29 @@ struct FrameLight {
 #[derive(Debug)]
 pub(super) struct Padding {
     source: Picture,
-    visible_recon: Picture,
+    visible_recon: OnceCell<Picture>,
+    spare_recon: RefCell<Option<Picture>>,
+}
+
+impl Padding {
+    /// Bitstream-only callers never need the cropped copy. A caller asking
+    /// for reconstruction gets the same picture until the next coded frame.
+    fn reconstruction(&self, dsp: &Dsp, coded: &Picture) -> &Picture {
+        self.visible_recon.get_or_init(|| {
+            let mut visible = self
+                .spare_recon
+                .take()
+                .expect("the crop buffer is available");
+            copy_visible(dsp, coded, &mut visible);
+            visible
+        })
+    }
+
+    fn reconstructed(&mut self) {
+        if let Some(visible) = self.visible_recon.take() {
+            *self.spare_recon.get_mut() = Some(visible);
+        }
+    }
 }
 
 impl<B: CodecBackend> Encoder<B> {
@@ -676,14 +698,15 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(previous) = self.switched_recon.as_ref() {
             return previous;
         }
-        match self.layer.padding.as_ref() {
-            Some(p) => &p.visible_recon,
-            None => self
-                .layer
-                .references
-                .as_ref()
-                .expect("references are present between frames")
-                .last(),
+        let coded = self
+            .layer
+            .references
+            .as_ref()
+            .expect("references are present between frames")
+            .last();
+        match &self.layer.padding {
+            Some(padding) => padding.reconstruction(&self.dsp, coded),
+            None => coded,
         }
     }
 
@@ -2372,7 +2395,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.layer.input = own_input;
         pool.finish(references.refresh);
         if let Some(p) = padding.as_mut() {
-            copy_visible(&self.dsp, pool.last(), &mut p.visible_recon);
+            p.reconstructed();
         }
         self.layer.references = Some(pool);
         self.layer.padding = padding;
@@ -5216,7 +5239,8 @@ fn padding_buffers(
     }
     Ok(Some(Padding {
         source: Picture::new(coded_width, coded_height, 0)?,
-        visible_recon: Picture::new(config.width, config.height, 0)?,
+        visible_recon: OnceCell::new(),
+        spare_recon: RefCell::new(Some(Picture::new(config.width, config.height, 0)?)),
     }))
 }
 

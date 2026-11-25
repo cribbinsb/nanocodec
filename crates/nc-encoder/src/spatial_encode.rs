@@ -23,9 +23,9 @@ use crate::backend::{
 };
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
 use crate::encoder::{
-    EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures, LayerState, Padding,
-    bit_count, check_dimensions, configured_cadence, copy_padded, copy_visible, frame_buffers,
-    max_quantizer, motion_signal, on_reuse_chain, source_analyzer,
+    EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures, LayerState, bit_count,
+    check_dimensions, configured_cadence, copy_padded, copy_visible, frame_buffers, max_quantizer,
+    motion_signal, on_reuse_chain, source_analyzer,
 };
 use crate::feedback::ReferencedFrames;
 use crate::hold::LastCoded;
@@ -1752,7 +1752,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
         pool.finish(layer_plan.references.refresh);
-        copy_layer_visible_recon(&self.dsp, padding.as_mut(), pool.last(), visible_out);
+        copy_visible(&self.dsp, pool.last(), visible_out);
         self.layer.references = Some(pool);
         self.layer.padding = padding;
         (data, final_plan.quantizer)
@@ -2308,20 +2308,6 @@ fn union_tu_references(layers: &[LayerFrameMetadata]) -> ReferencedFrames {
         }
     }
     ReferencedFrames::from_pair(deps[0], deps[1])
-}
-
-fn copy_layer_visible_recon(
-    dsp: &nc_dsp::Dsp,
-    padding: Option<&mut Padding>,
-    coded_last: &Picture,
-    out: &mut Picture,
-) {
-    if let Some(p) = padding {
-        copy_visible(dsp, coded_last, &mut p.visible_recon);
-        copy_visible(dsp, &p.visible_recon, out);
-    } else {
-        copy_visible(dsp, coded_last, out);
-    }
 }
 
 /// The picture a layer's next source is written into: its analyzer's next
