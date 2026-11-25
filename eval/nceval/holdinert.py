@@ -124,7 +124,13 @@ def _inert_window(key: str, clip: Clip, frames: int, work: Path) -> bool:
     cached = read_json(path)
     if cached is not None:
         return bool(cached["inert"])
-    inert = window_is_inert(_read_lumas(clip, frames, work / "frames"))
+    try:
+        lumas = _read_lumas(clip, frames, work / "frames")
+    except (OSError, RuntimeError):  # frames we cannot read prove nothing: not inert
+        return False
+    if len(lumas) < frames:
+        return False
+    inert = window_is_inert(lumas)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(path, json.dumps({"clip": clip.name, "frames": frames, "inert": inert,
                                    "revision": REVISION}))

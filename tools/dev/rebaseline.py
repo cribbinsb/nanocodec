@@ -31,10 +31,15 @@ REPO = Path(__file__).resolve().parents[2]
 CODECS = ("h264", "hevc", "vvc", "av1", "vp9", "av2")
 #: The batch's spend cap (aws_measure --budget): six codecs' encode rounds on warm Graviton.
 BUDGET_USD = 1.0
+#: The candidate's setting (a screen refuses a candidate identical to its anchor): one the
+#: benchmark conditions already set, so its streams are the anchor's byte for byte, and
+#: scores by stream (nceval.cbr) score each once: the candidate costs its encodes only.
+NEUTRAL_PARAM = "stream.encoder_info=0"
 
 
 def commands(binary: Path, codecs: list[str], out: Path) -> list[list[str]]:
     return [["python3", "-m", "nceval.screen", "--codec", codec, "--binary", str(binary),
+             "--param", NEUTRAL_PARAM,
              "--all-stages", "--final-frames", "--json", str(out / f"rebaseline-{codec}.json")]
             for codec in codecs]
 
