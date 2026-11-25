@@ -166,6 +166,7 @@ impl<T: Sample> Picture<T> {
 
     /// Whether all three planes can expose the requested area in their right
     /// and bottom borders.
+    #[must_use]
     pub fn can_extend_to(&self, width: usize, height: usize) -> bool {
         width.is_multiple_of(2)
             && height.is_multiple_of(2)
