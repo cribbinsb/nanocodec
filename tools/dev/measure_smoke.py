@@ -34,8 +34,9 @@ SMOKE_USD = 0.10
 
 
 def binary_dir(commit: str) -> str:
+    # binary_for.sh prints the directory last (after any build-cache notes)
     return subprocess.run([str(REPO / "tools/dev/binary_for.sh"), commit], check=True,
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, text=True).stdout.strip().splitlines()[-1]
 
 
 def main() -> None:

@@ -53,7 +53,7 @@ def main() -> None:
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", a.commit], check=True,
                             capture_output=True, text=True).stdout.strip()
     binary = Path(subprocess.run([str(REPO / "tools/dev/binary_for.sh"), commit], check=True,
-                                 capture_output=True, text=True).stdout.strip()) / "nanocodec"
+                                 capture_output=True, text=True).stdout.strip().splitlines()[-1]) / "nanocodec"
     with tempfile.TemporaryDirectory(prefix="nanocodec-rebaseline-") as tmp:
         batch = Path(tmp) / "batch.json"
         batch.write_text(json.dumps(commands(binary, a.codecs.split(","), Path(tmp))))
