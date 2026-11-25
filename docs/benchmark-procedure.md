@@ -480,6 +480,22 @@ and each box's output in its own log. They refuse to start outside a memory-capp
     source.
   - Two strata of the written rule are not applied: rate behaviour, and SI/TI for "ours"
     (sealed). The file says so.
+- **The "ours" clips of the daily history series (owner, 2026-11-25):** 21 clips, the ten of the
+  draw and eleven added (`ours_extension` in the same file; `tools/bench/history_clips.py` is
+  the one definition every history tool reads).
+  - Why: on the ten, our families read 3.4 to 4.8 BD-J points worse than on the full 97 and the
+    references up to 3.3 points better, so our front looked 2.2 to 7.1 points closer to the
+    references' than on the main page (builds 74aaa1fcd and 889309c99, both modes).
+  - Rule: clips are added one at a time, each the clip that brings the fixed reference
+    encoders' BD-J on the subset closest to their full-set figures, among the clips whose
+    content class is still under its share of the 97. No result of ours enters the choice.
+  - Measured on the 21: our families' mean is within 0.2 points of the full set and the
+    references' within 0.3 (both builds, both modes); the fronts' gap reads 0.8 to 1.4 points
+    wider than on the full set. Random class-stratified subsets of 21 are not this close
+    (median 1.5 to 1.6 points for ours at 20 to 25 clips).
+  - The added clips' zero line comes from the main record's runs (the same x264 build and
+    commands), so the daily runs code our families only on them.
+  - Record: `~/nanocodec-data/bench/history-days/subset-2026-11-25/`.
 - **Modes:** CBR on the full ladder and Fixed QP.
 - **This round:** the current build only, on c8i.2xlarge and c8g.2xlarge. Earlier release and
   daily frames are deferred.
