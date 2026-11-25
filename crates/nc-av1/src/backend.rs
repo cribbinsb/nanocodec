@@ -2527,10 +2527,16 @@ impl CodecBackend for Av1Backend {
         // The refreshed slots now hold this frame's final CDFs (AV1 §7.20);
         // key frames refresh every slot, whereas intra-only frames refresh
         // only their explicit mask.
-        let saved = Rc::new(self.cdfs.saved());
-        for (slot, cdfs) in self.slot_cdfs.iter_mut().enumerate() {
-            if refresh_all || self.references.refresh.contains(slot) {
-                *cdfs = Some(Rc::clone(&saved));
+        // A frame nothing refreshes from (an unreferenced upper-layer frame)
+        // saves none: the copy of the 35 KiB set was made and dropped (0.18 %
+        // of AV1 veryfast's P-frame instructions with its three layers, x86
+        // callgrind 2026-11-25; streams identical).
+        if refresh_all || !self.references.refresh.is_empty() {
+            let saved = Rc::new(self.cdfs.saved());
+            for (slot, cdfs) in self.slot_cdfs.iter_mut().enumerate() {
+                if refresh_all || self.references.refresh.contains(slot) {
+                    *cdfs = Some(Rc::clone(&saved));
+                }
             }
         }
         std::mem::swap(
