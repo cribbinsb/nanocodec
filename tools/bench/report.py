@@ -226,12 +226,78 @@ def refused_window(r: dict, refused: dict, factors: dict) -> bool:
     return (box, before) in refused or (box, after) in refused
 
 
+#: V6 under BP-4 (section 6): a machine's check set within this of the series median, at its
+#: start and its end, and its start and end within this of each other.
+CHECK_SET_LIMIT = 0.01
+
+
+def half_layout(records: list[dict]) -> bool:
+    """A BP-4 series: its machines ran halfload.py (their header says so)."""
+    return any(isinstance(r.get("box_info"), dict) and r["box_info"].get("layout") == "half"
+               for r in records)
+
+
+def check_set_levels(records: list[dict]) -> dict[tuple[str, str], float]:
+    """{(machine, start|end): the check set's level}: the geometric mean over its jobs of the
+    median time there over the job's median across the series' machines and both ends."""
+    times: dict[tuple[str, str, str], list[float]] = defaultdict(list)
+    for r in records:
+        if r.get("check") and "cpu_s" in r and "stream_sha256" in r:
+            job = r["id"].split("|", 1)[1]
+            times[r.get("box", ""), r["check"], job].append(r["cpu_s"])
+    medians = {k: float(np.median(v)) for k, v in times.items()}
+    by_job: dict[str, list[float]] = defaultdict(list)
+    for (_, _, job), t in medians.items():
+        by_job[job].append(t)
+    centre = {job: float(np.median(ts)) for job, ts in by_job.items()}
+    logs: dict[tuple[str, str], list[float]] = defaultdict(list)
+    for (box, where, job), t in medians.items():
+        logs[box, where].append(math.log(t / centre[job]))
+    return {k: math.exp(float(np.mean(v))) for k, v in logs.items()}
+
+
+def half_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
+    """BP-4's V6 and V24: a machine's times count only if its check set ran at its start and
+    its end, each within CHECK_SET_LIMIT of the series, and the two within CHECK_SET_LIMIT of
+    each other; and a job's time only if its family settled on that machine (`family_done`)
+    and the job was not refused on timing. Times are never rescaled (`cpu_s_normalised` =
+    `cpu_s`). V7's clock check as for BP-3."""
+    levels = check_set_levels(records)
+    machines = {r.get("box", "") for r in records if is_job(r) and not r.get("check")}
+    refused = {}
+    for box in sorted(machines):
+        start, end = levels.get((box, "start")), levels.get((box, "end"))
+        if start is None or end is None:
+            refused[box] = f"V24: {box} lacks its {'start' if start is None else 'end'} check set"
+        elif max(abs(start - 1), abs(end - 1), abs(end / start - 1)) > CHECK_SET_LIMIT:
+            refused[box] = (f"V6: {box}'s check set is {start:.4f} at its start and {end:.4f} at "
+                            f"its end of the series level")
+    done = {(r.get("box", ""), r["family_done"]) for r in records if "family_done" in r}
+    timing_refused = {(r.get("box", ""), r["id"]) for r in records if "timing_refused" in r}
+    slow = check_machine(series, records)
+    valid = []
+    for r in records:
+        if not is_job(r) or r.get("check"):
+            continue
+        key = (r.get("box", ""), r["id"])
+        if (SPEED_UNCHECKED or r.get("box", "") not in refused) and \
+                (r.get("box", ""), r["family"]) in done and key not in timing_refused \
+                and key not in slow:
+            valid.append({**r, "cpu_s_normalised": r["cpu_s"]})
+    if SPEED_UNCHECKED:
+        V6_FAILURES.extend(f"{why} (its times stay raw)" for why in refused.values())
+    return valid, refused
+
+
 def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
     """The job records whose times are valid, normalised (BP-3.6), and the refused boxes:
     a box whose references diverge or whose canaries drift is refused (V6), and so is every
     time after a box's last references (V24); their jobs are coded again (`fleet.py
     missing`). V7's clock check and V6's one-CPU-model check refuse the whole series. With
-    --speed-unchecked, refused boxes keep their raw times, listed as provisional."""
+    --speed-unchecked, refused boxes keep their raw times, listed as provisional. A BP-4
+    series (whole machines at half load) is judged by `half_records`."""
+    if half_layout(records):
+        return half_records(series, records)
     factors, refused = reference_factors(records)
     canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
     if factors and not canaries:

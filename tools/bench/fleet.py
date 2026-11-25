@@ -57,7 +57,7 @@ from aws_session import (BudgetExceeded, NoCapacity, RemoteFailure, Session,  # 
 
 #: The nceval modules the box side imports (standard library, numpy, xxhash).
 BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py")
-BOX_SCRIPTS = ("box.py", "pinning.py", "score.py")
+BOX_SCRIPTS = ("box.py", "pinning.py", "score.py", "halfload.py")
 TMPFS = "/mnt/nanocodec-clips"
 #: The timing CPU (section 5); vCPU 0 keeps the system and the harness.
 TIMING_CPU = 1
@@ -1375,6 +1375,170 @@ def run(a) -> None:
                          "`missing` lists them")
 
 
+# --- BP-4: whole machines at half load (wholebox.py, halfload.py) -------------------------
+
+
+def plan_timing(a) -> dict:
+    """D13/D15: the run's timing plan (`timing-plan.json`), its expected wall time and cost."""
+    import wholebox
+    jobs = json.loads((a.run / "jobs.json").read_text())
+    done = valid_ids([a.run], a.series)
+    todo = [j for j in jobs if j["id"] not in done]
+    expected_seconds(todo, measured_durations(a.run.parent.parent))
+    price = a.price if a.price else wholebox_price(wholebox.machine_type(a.series))
+    plan = wholebox.timing_plan(todo, a.series, a.machines, price)
+    plan["jobs"] = {j["id"]: round(j["expected_s"], 3) for j in todo}
+    (a.run / wholebox.PLAN_FILE).write_text(json.dumps(plan, indent=1))
+    say(f"{len(todo)} jobs over {len(plan['machines'])} {plan['instance_type']}: expected "
+        f"{plan['expected_wall_s'] / 3600:.2f} h wall, {plan['expected_machine_hours']} "
+        f"machine-hours, about ${plan['expected_cost_usd']} at ${price}/h")
+    return plan
+
+
+def spot_price(region: str, instance_type: str) -> float | None:
+    """The cheapest current spot price of a type in a region (None: not offered)."""
+    import boto3
+    history = boto3.client("ec2", region_name=region).describe_spot_price_history(
+        InstanceTypes=[instance_type], ProductDescriptions=["Linux/UNIX"],
+        StartTime=datetime.datetime.now(datetime.timezone.utc))["SpotPriceHistory"]
+    return min((float(h["SpotPrice"]) for h in history), default=None)
+
+
+def wholebox_price(instance_type: str) -> float:
+    import wholebox
+    price = spot_price(wholebox.HOME_REGION, instance_type)
+    if price is None:
+        raise SystemExit(f"refused: {instance_type} is not offered in {wholebox.HOME_REGION}")
+    return price
+
+
+def half_command(series: str) -> str:
+    return (f"(cd bench && sudo python3 -I halfload.py --plan plan.json --checkset "
+            f"checkset.json --manifest manifest.json --series {series} --clips {TMPFS} "
+            f"--out out)")
+
+
+def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: list[str],
+                  name: str, stop: threading.Event, clients) -> set[str]:
+    """One whole machine from launch to end: its families' jobs (whole families, the plan's
+    order), the check set at its start and end, its records copied back every POLL_S. Returns
+    the families it settled; a loss raises after the last copy."""
+    import wholebox
+    by_family = wholebox.families_of([jobs[i] for i in jobs if jobs[i]["family"] in families])
+    clips = {j["input"] for js in by_family.values() for j in js} | \
+        {j["input"] for js in checks.values() for j in js}
+    staged = box_stage(a.run, name, clips)
+    (staged / "plan.json").write_text(json.dumps({
+        "instance_type": plan["instance_type"],
+        "families": [{"family": f, "jobs": by_family[f]} for f in families if f in by_family]}))
+    (staged / "checkset.json").write_text(json.dumps(checks))
+    expected = max(m["expected_s"] for m in plan["machines"])
+    lifetime = int((wholebox.SETUP_S + wholebox.LIFETIME_FACTOR * expected) / 60) + 1
+
+    def spec_for(region: str) -> SessionSpec:
+        return SessionSpec(region=region, instance_type=plan["instance_type"],
+                           purpose=plan_purpose(a), lifetime_minutes=lifetime,
+                           budget_usd=a.budget, on_demand=False, root_gb=a.root_gb,
+                           spill=False, launch_wait_minutes=1,
+                           arch=image_arch(plan["instance_type"]),
+                           tags={"Owner": "bench", "Series": a.series, "Layout": "half"})
+
+    regions = wholebox.capacity_regions(spot_price, plan["instance_type"])
+    local = a.run / "series" / a.series / name
+    s = wholebox.open_session(spec_for, regions, stop, clients)
+    try:
+        s.upload(staged, "bench")
+        s.run_detached(prepare_command(), "bench/prepare.log", 20, max_errors=0)
+        s.start_detached(half_command(a.series), "bench/half.log")
+        chaos = getattr(a, "chaos", False)
+        while True:
+            if stop.wait(wholebox.POLL_S):
+                s.ssh("touch bench/STOP", check=False, quiet=True)
+            s.download_new("bench/out", local, CHECKPOINT)
+            records = wholebox.read_records(local / "encodes.jsonl")
+            settled = wholebox.settled_families(records)
+            if chaos and settled:
+                a.chaos = False  # one forced reclaim per rehearsal; the replacement finishes
+                print(f"{name}: rehearsal: terminating {s.instance_id} (a forced reclaim)")
+                s.ec2.terminate_instances(InstanceIds=[s.instance_id])
+                raise BoxLost("rehearsal reclaim")
+            status = s.ssh("cat bench/half.log.status 2>/dev/null", check=False, quiet=True)
+            if status.returncode != 0:
+                if s.state() != "running":
+                    raise BoxLost(f"the instance is {s.state()}")
+                continue
+            if status.stdout.strip():
+                s.download_new("bench/out", local, CHECKPOINT)
+                records = wholebox.read_records(local / "encodes.jsonl")
+                refused = [r["refused"] for r in records if "refused" in r]
+                if refused:
+                    raise BoxRefused(refused[-1])
+                return wholebox.settled_families(records)
+    finally:
+        s.__exit__(None, None, None)
+
+
+def run_half(a) -> None:
+    """BP-4 `run --layout half`: one thread per planned machine; a machine lost or interrupted
+    hands its unsettled families to a replacement; then the merge (report input)."""
+    import wholebox
+    require_capped_scope()
+    check_gate(a)
+    check_free_disk(a.run)
+    plan_path = a.run / wholebox.PLAN_FILE
+    if not plan_path.exists():
+        raise SystemExit(f"refused: no {wholebox.PLAN_FILE}: run `fleet.py plan-timing` first")
+    plan = json.loads(plan_path.read_text())
+    if plan["series"] != a.series:
+        raise SystemExit(f"refused: the plan is for series {plan['series']}, not {a.series}")
+    # a machine's session budget covers its lifetime at the spot cap (1.5 x today's price)
+    longest = max(m["expected_s"] for m in plan["machines"])
+    need = round(1.5 * plan["price_per_h"] * (wholebox.SETUP_S + wholebox.LIFETIME_FACTOR
+                                              * longest) / 3600 + 0.05, 2)
+    if a.budget < need:
+        say(f"each machine's session budget raised from ${a.budget} to ${need} (its lifetime "
+            f"at the spot cap)")
+        a.budget = need
+    jobs = {j["id"]: {**j, "expected_s": plan["jobs"].get(j["id"], 1.0)}
+            for j in json.loads((a.run / "jobs.json").read_text()) if j["id"] in plan["jobs"]}
+    checks = wholebox.check_jobs(list(jobs.values()))
+    work = wholebox.Assignments(plan)
+    started = datetime.datetime.now(datetime.timezone.utc).strftime("%H%M%S")
+    base = a.run / "series" / a.series
+    base.mkdir(parents=True, exist_ok=True)
+    from aws_session import SharedClients
+    clients = SharedClients()
+
+    def machine_slot(index: int, stop: threading.Event) -> None:
+        from botocore.exceptions import BotoCoreError, ClientError
+        barren, attempt = 0, 0
+        while work.remaining(index) and barren < wholebox.MAX_ATTEMPTS and not stop.is_set():
+            name = f"box{index}-{started}-{attempt}"
+            attempt += 1
+            settled: set[str] = set()
+            try:
+                settled = serve_machine(a, plan, jobs, checks, work.remaining(index), name,
+                                        stop, clients)
+            except BoxRefused:
+                stop.set()
+                raise
+            except (*LOST_BOX_ERRORS, ClientError, BotoCoreError) as why:
+                print(f"{name}: {type(why).__name__}: {(str(why).splitlines() or ['?'])[0]}")
+                settled = wholebox.settled_families(
+                    wholebox.read_records(base / name / "encodes.jsonl"))
+            got = work.settle(index, settled)
+            barren = 0 if got else barren + 1
+            print(f"{name}: settled {got}; {len(work.remaining(index))} families left")
+
+    logs = {m["index"]: base / f"machine{m['index']}.log" for m in plan["machines"]}
+    failed = drive(logs, machine_slot)
+    merge(a.run, a.series)
+    left = {i: work.remaining(i) for i in logs if work.remaining(i)}
+    if failed or left:
+        raise SystemExit(f"refused: machines {failed} failed; unsettled families {left}")
+    say(f"{a.series}: every planned family settled; records in {base}")
+
+
 #: `status` measures each stage's rate over this window.
 RATE_WINDOW_S = 600
 #: The shortest span a box's rate is taken over (one record is not a rate).
@@ -1661,6 +1825,37 @@ def rehearsal_jobs(jobs: list[dict], clips: int) -> list[dict]:
     return [j for j in jobs if j["input"] in chosen or j["id"] in longest]
 
 
+def rehearse_half(a) -> None:
+    """T22 for BP-4: a tiny sample of each run on one whole machine of the series' type, with a
+    forced reclaim after its first settled family (a replacement codes the rest), then BP-4's
+    V6/V24 on the merged records. Encoding and timing only (scoring is its own step)."""
+    import argparse as ap_
+    import report
+    import wholebox
+    for source in a.runs:
+        target = a.out / source.parent.name
+        planned = json.loads((source / "jobs.json").read_text())
+        expected_seconds(planned, measured_durations(source.parent.parent))
+        jobs = rehearsal_jobs(planned, a.clips)
+        sample = a.out / f"{source.parent.name}-jobs.json"
+        a.out.mkdir(parents=True, exist_ok=True)
+        sample.write_text(json.dumps(jobs))
+        stage(target, sample, source / "stage" / "bin", source / "stage" / "cfg",
+              source / "stage" / "clips")
+        common = dict(run=target, series=a.series, machines=1, price=None)
+        plan_timing(ap_.Namespace(**common))
+        run_half(ap_.Namespace(**common, budget=a.budget, root_gb=40, plan="rehearsal",
+                               chaos=True, rehearsal=True, ungated=None))
+        records = [json.loads(line) for line in
+                   (target / "series" / a.series / "encodes.jsonl").read_text().splitlines()]
+        valid, refused = report.half_records(a.series, records)
+        if refused:
+            raise SystemExit(f"refused: rehearsal of {source.parent.name}: {refused}")
+        say(f"rehearsal of {source.parent.name}: {len(valid)} valid times of {len(jobs)} jobs "
+            f"over {len({r['box'] for r in valid})} machines")
+    record_gate("rehearsal", runs=[str(r) for r in a.runs], out=str(a.out), layout="half")
+
+
 def rehearse(a) -> None:
     """BP-3.11 (owner, 2026-11-24): the whole pipeline on a sample before any full run, on the
     same commit of the tools: stage, encode and time (2 boxes, one forced reclaim), validity as
@@ -1668,6 +1863,8 @@ def rehearse(a) -> None:
     launched only after this passes; every failure of 2026-11-24 would have shown here."""
     import argparse as ap_
     import report
+    if getattr(a, "layout", "queue") == "half":
+        return rehearse_half(a)
     for source in a.runs:
         target = a.out / source.parent.name
         planned = json.loads((source / "jobs.json").read_text())
@@ -1732,12 +1929,20 @@ def main() -> None:
     rh.add_argument("--series", default="c8i")
     rh.add_argument("--clips", type=int, default=2, help="clips per run (whole clips)")
     rh.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP)
+    rh.add_argument("--layout", choices=("queue", "half"), default="queue",
+                    help="half: BP-4 whole machines (encode and timing only)")
+    rh.add_argument("--budget", type=float, default=1.0, help="(half) USD per machine")
     stt = sub.add_parser("status", help="measured progress, ETAs and spend (BP-3.11)")
     stt.add_argument("runs", type=Path, nargs="+")
     stt.add_argument("--since", help="the plan's start (ISO, UTC): spend from the benchmark's "
                                      "own ledger rows since then")
     stt.add_argument("--group", action="store_true",
                      help="the runs are one dataset's: print their combined count (= missing)")
+    pt = sub.add_parser("plan-timing", help="BP-4: the whole-machine timing plan (D13-D15)")
+    pt.add_argument("run", type=Path)
+    pt.add_argument("--series", required=True, help="c8i or c8g (the chip)")
+    pt.add_argument("--machines", type=int, default=1)
+    pt.add_argument("--price", type=float, help="USD/h (default: today's home spot price)")
     dd = sub.add_parser("dedupe-stage")
     dd.add_argument("run", type=Path)
     dd.add_argument("--clips", type=Path, required=True)
@@ -1763,6 +1968,8 @@ def main() -> None:
         rehearse(a)
     elif a.step == "status":
         status(a.runs, a.since, a.group)
+    elif a.step == "plan-timing":
+        plan_timing(a)
     elif a.step == "dedupe-stage":
         say(f"dedupe: {dedupe_stage(a.run, a.clips) / 1e9:.1f} GB freed (BP-3.5)")
     elif a.step == "prune":
@@ -1770,6 +1977,8 @@ def main() -> None:
         say(f"pruned {files} scored Fixed QP streams, {size / 1e9:.1f} GB (BP-3.5)")
     elif a.step == "score":
         score(a)
+    elif getattr(a, "layout", "queue") == "half":
+        run_half(a)
     else:
         run(a)
 
@@ -1819,6 +2028,9 @@ def add_run_args(rn) -> None:
     rn.add_argument("--score-workers", type=int, default=0,
                     help="scoring workers per box; 0 (default): as many as the box's CPUs and "
                          "memory allow")
+    rn.add_argument("--layout", choices=("queue", "half"), default="queue",
+                    help="(run) half: BP-4 whole bare-metal machines at half load, from "
+                         "`plan-timing` (D13); queue: BP-3's one encode per small box")
     rn.add_argument("--budget", type=float, default=1.0)
     rn.add_argument("--lifetime", type=int, default=90)
     rn.add_argument("--root-gb", type=int, default=16)
