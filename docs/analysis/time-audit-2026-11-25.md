@@ -43,8 +43,8 @@ The "saved" column is an estimate unless it is marked as measured.
 | 20 | Dev measure readiness (version stamps, 2 decode checks, decoder `ldd`, backend import) | Prepare 0.4 min median, 1.4 min p90 (228) | The decode check never tripped; "missing anchor decoder" did (23 quoted lines) | **KEEP:** cheap, and fails fast | — |
 | 21 | quick (L1 + probes) on the box | 2.5 min median, 4.7 min p90, 12.2 min worst (784 verdicts). The owner's "tens of minutes" is the box setup and scoring around it (#17-19) | — | *Other agent* (staged probes) | — |
 | 22 | Bench rehearsal gate keyed on HEAD | Each rehearsal costs 1-2 metal machines at ~6 min. Gate log: 56 records over 14 commits; 8 launches went ungated | Yes (5 catches: launch without `--type`, history builds, settle bug, no scoring box, cgroup lock) | **MAKE LIGHTWEIGHT** (coordinator): keyed on the git trees of tools/bench, eval/nceval and aws_session.py; principle 6 text updated | a76c09fd0 |
-| 23 | Bench check set after every family (3 rounds, 11-13 s) | ~36 sets a machine: +49 % machine time on the trial plan | V6 refused boxes in BP-3 | **Owner** (D13, V6, V24) | — |
-| 24 | Bench V29: an extra ffprobe decode of every H.264/HEVC/VVC stream | Doubles the decode CPU for those codecs (0.48 s against a 0.47 s decode, one 1080p stream). It also uses the ffprobe on PATH, not the pinned ffmpeg | No logged refusal | **Owner** (D19's list). **Proposed:** read packet positions from the scoring decode | — |
+| 23 | Bench check set after every family (3 rounds, 11-13 s) | ~36 sets a machine: +49 % machine time on the trial plan | V6 refused boxes in BP-3 | **Owner decision:** implemented | a7268327d |
+| 24 | Bench V29: an extra ffprobe decode of every H.264/HEVC/VVC stream | Doubles the decode CPU for those codecs (0.48 s against a 0.47 s decode, one 1080p stream). It also uses the ffprobe on PATH, not the pinned ffmpeg | No logged refusal | **Owner decision:** implemented | cbcfacf1d |
 | 25 | Bench warm-up runs each binary's *longest* job serially | Minutes per binary per machine (not measured on a full run) | The warm-up has a reason; its length has none | **MAKE LIGHTWEIGHT** (coordinator): the shortest job | ea403b2b6 |
 | 26 | Bench capacity: D14's 10-min search | c8i.metal: 0 of 18 launches today; c8g.metal: 13 of 52 | The mechanism, not a guard | **Owner** (D14) | — |
 
@@ -63,11 +63,12 @@ box (~3 min of it, ≈ $0.03).
 Done on the coordinator's direction (2026-11-25): the warm spend cap (#19), the gate key
 (#22), the warm-up (#25) and the image bake (#6).
 
-Waiting for the owner, because they change settled decisions:
-1. **Check sets after every family (D13, V6, V24).** They add 49 % machine time. The
-   coordinator proposes a set only after at least 10 min of machine time since the last
-   passing one, plus the start and end sets.
-2. **V29's extra decode (D19).** The coordinator proposes taking V29 out of scoring, as a
-   separate per-build procedure on a seeded 2 % sample (like `verify_scorer.py`), with
-   scoring refusing a build that has no record of it.
+Owner decisions, 2026-11-25, implemented:
+1. **Check sets (D13, V6, V24):** one when a machine starts, judged at once against the
+   series' machines (a failing machine does no work and is replaced). One more at its end,
+   whose drift is reported. None between families; a family settles the moment it
+   finishes (a7268327d).
+2. **V29 (D19):** no extra decode. H.264/HEVC/VVC reordering is no longer read; their
+   first-picture key comes from the NAL unit type. The AV1/VP9 header checks are kept
+   (cbcfacf1d).
 3. **D14's 10-min capacity search.** Kept as is (coordinator).
