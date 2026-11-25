@@ -226,13 +226,22 @@ vp9.residual_bits_per_level = 3.7
 decision.exact_finalists = 2
 
 # Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 19 Step 4; docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
-# period-8 fixed-QP cadence (base boost 4, no start-up cadence), coarser moving keys
-# (`rate.fixed_qp_moving_key = 6`), and fine-quantizer depth-removal floor (`0.86`).
-# nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24): 150 f J -4.3% [-5.2, -2.8],
-# 600 f J -6.0% [-6.7, -4.0]; fixed-QP CPU (aws_cpu_ab, c8i / c8g): +13.20% / +10.05%
-# (mean +11.63%; -0.52% J / 1% CPU vs front slope -0.464). CBR streams are byte-identical.
+# period-8 fixed-QP cadence (base boost 4, no start-up cadence) and coarser moving keys
+# (`rate.fixed_qp_moving_key = 6`): nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24) 150 f
+# J -1.0% [-1.6, -0.6], 600 f -2.1% [-2.3, -1.6]; fixed-QP CPU (c8i / c8g) -0.66% / -1.00%.
+# CBR streams are byte-identical.
+# The fine-quantizer depth-removal floor (`fixed_qp.planner.depth_removal_min_quantizer = 0.86`)
+# that landed with them was removed on 2026-11-25: it sat under this rung's front slope. On
+# the benchmark's six quantizers (nceval.fixedqp ab, BD-J, draw fixedqp-2026-11-25, n=24,
+# 150 f) the floor was worth J -3.7% [-4.5, -2.9]; its CPU (aws_cpu_ab, cycles, c8i / c8g)
+# at qindex 110 / 160 / 210 was +17.9 / +13.1 / +4.8% and +14.5 / +11.4 / +2.9%, about
+# +11.5 / +9% of the six quantizers' time (interpolated): 0.3-0.4% J per 1% CPU against
+# 0.46-0.6 to VP9 faster, and it left the rung at 1.13x faster's speed in the benchmark's
+# Fixed QP views (1.2x under rate control). Floors 0.5 / 0.6 / 0.7 cost J +2.9 / +1.6 /
+# +0.7% against 0.86: the same line, no knee. VP9 faster keeps its floor (J -2.4% [-3.2,
+# -1.6] for about +6-7.5% CPU, over its 0.13-0.19 slope).
+# docs/analysis/benchmark-anomalies-2026-11-25.md.
 fixed_qp.rate.cadence_period = 8
 fixed_qp.rate.cadence_base_boost = 4
 fixed_qp.rate.cadence_startup_period = 0
 fixed_qp.rate.fixed_qp_moving_key = 6
-fixed_qp.planner.depth_removal_min_quantizer = 0.86
