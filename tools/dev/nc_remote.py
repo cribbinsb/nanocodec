@@ -121,13 +121,16 @@ ROOT_GB = 200
 LIFETIME_MINUTES = 12 * 60
 #: The pool this process manages: "" the build box, OVERFLOW the second box that `run`
 #: starts when every slot of the first has been busy for OVERFLOW_AFTER_SECONDS
-#: (coordinator, 2026-11-21); each has its own state, key pair, history and idle limit.
+#: (coordinator, 2026-11-21); each has its own state, key pair and history.
 POOL_ENV = "NC_REMOTE_POOL"
 OVERFLOW = "overflow"
 POOL = os.environ.get(POOL_ENV, "")
 OVERFLOW_AFTER_SECONDS = 120
 OVERFLOW_POLL_SECONDS = 10
-IDLE_MINUTES = 20 if POOL == OVERFLOW else 10
+#: 30 min (time audit, 2026-11-25): at 10, 42 of 124 relaunches in 10 days came 2-30 min
+#: after an idle end, each paying ~1-3 min to start plus cold builds from the baked image;
+#: the 20 extra idle minutes cost ~$0.15-0.20 an end (c6i/c7i.24xlarge spot, ~$0.44-0.56/h).
+IDLE_MINUTES = 30
 #: A busy box this close to its hard lifetime is replaced (make before break),
 #: so jobs started from then on do not die with it at the hard end; the jobs
 #: already on it have this long to finish.
