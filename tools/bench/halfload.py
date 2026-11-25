@@ -209,8 +209,11 @@ class Machine:
         return rec
 
     def warm(self, jobs: list[dict]) -> None:
-        """One untimed encode per tool before its first timed one (box.Warm's reason)."""
-        for job in jobs:
+        """One untimed encode per tool before its first timed one (box.Warm's reason), with the
+        tool's shortest job: the warm-up only has to touch the binary and its code paths, and
+        jobs come longest first, so the first job made the other slots wait out a family's
+        longest encode (coordinator, 2026-11-25; docs/analysis/time-audit-2026-11-25.md)."""
+        for job in sorted(jobs, key=lambda j: j.get("expected_s", 0.0)):
             if job["argv"][0] not in self.warmed:
                 self.warmed.add(job["argv"][0])
                 self.encode({**job, "id": f"warmup|{job['id']}"}, self.slots[0], False)

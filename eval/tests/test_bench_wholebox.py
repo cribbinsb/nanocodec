@@ -198,6 +198,17 @@ def test_a_machine_counts_only_between_passing_check_sets_and_for_settled_famili
     assert wholebox.settled_families(records("m1")) == {"fam"}
 
 
+def test_each_tool_warms_up_with_its_shortest_job():
+    machine = halfload.Machine.__new__(halfload.Machine)
+    machine.warmed, machine.slots, warmed = set(), [1], []
+    machine.encode = lambda job, cpu, timed: warmed.append(job["id"])
+    jobs = [{"id": "a-long", "argv": ["a"], "expected_s": 90.0},
+            {"id": "b-only", "argv": ["b"], "expected_s": 50.0},
+            {"id": "a-short", "argv": ["a"], "expected_s": 2.0}]
+    machine.warm(jobs)
+    assert warmed == ["warmup|a-short", "warmup|b-only"]
+
+
 def test_a_check_set_follows_every_family():
     """Owner, 2026-11-25 (design for reclaim): check sets at the start and after every family,
     the last one being the end set, so a reclaim loses at most the family in progress."""

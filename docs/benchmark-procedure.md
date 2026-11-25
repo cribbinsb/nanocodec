@@ -314,8 +314,8 @@ also code points past each end:
 - **Pinning:** each encode is pinned to its slot's core by CPU affinity, inherited at the fork
   (V8). A cpuset move per spawn queued 48 slots on the kernel's cgroup migration lock, up to
   0.14 s each, which V7 counted as wall time (rehearsal, 2026-11-25).
-- **Inputs:** clips on tmpfs, wholly resident (V5). Each binary's first encode is an untimed
-  warm-up.
+- **Inputs:** clips on tmpfs, wholly resident (V5). Each binary's shortest job is coded once,
+  untimed, as its warm-up before its first timed encode.
 
 **Schedule: one family at a time, longest first.**
 - **Plan before launch.** `fleet.py plan-timing` (T23):
