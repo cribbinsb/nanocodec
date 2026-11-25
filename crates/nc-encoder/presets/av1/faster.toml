@@ -302,3 +302,7 @@ fixed_qp.rate.cadence_leaf_penalty = 1
 # front slope -0.074). CBR streams are byte-identical.
 fixed_qp.rate.fixed_qp_moving_key = 6
 fixed_qp.light.planner.depth_removal_min_quantizer = 0.8
+
+# Pinned before AV1 medium adopted proactive in-frame steering (Brief 21, 2026-11-24):
+# not screened at L3/FC on this rung.
+rate.in_frame = 0
