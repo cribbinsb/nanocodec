@@ -376,8 +376,12 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     /// planned, and every costed node needs it (re-pricing it per node was
     /// 1.7% of AV1 Faster's P-frame instructions).
     pub leaf_bits: OnceCell<f32>,
-    /// The margins of the superblock being planned ([`Self::plan`]).
-    pub margins: RefCell<Option<NodeMargins>>,
+    /// The margins of the superblock being planned ([`Self::plan`]). Boxed:
+    /// they are 2.7 KiB, and a frame that records none (every fast rung's
+    /// inter frames) moved that much three times per superblock to clear,
+    /// take and store an empty slot (0.56 % of AV1 veryfast's P-frame
+    /// instructions, x86 callgrind 2026-11-25; streams identical).
+    pub margins: RefCell<Option<Box<NodeMargins>>>,
     /// Whether the margins also record the trial value network's inputs
     /// (`trial_inputs.rs`): for the label dump and the value gate.
     pub record_inputs: bool,
@@ -485,13 +489,13 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// and keep the full evidence for a label dump.
     pub fn plan(&self, sb: Block, record_margins: bool) -> Partition {
         *self.margins.borrow_mut() = (record_margins || self.record_inputs)
-            .then(|| NodeMargins::new(&sb, self.record_inputs));
+            .then(|| Box::new(NodeMargins::new(&sb, self.record_inputs)));
         let limits = self.limits(&sb);
         self.plan_node(sb, limits, Known::NONE).1
     }
 
     /// The margins of the superblock last planned.
-    pub fn take_margins(&self) -> Option<NodeMargins> {
+    pub fn take_margins(&self) -> Option<Box<NodeMargins>> {
         self.margins.borrow_mut().take()
     }
 

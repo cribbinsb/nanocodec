@@ -338,7 +338,7 @@ pub struct Encoder<B: CodecBackend> {
     decision_scratch: DecisionScratch,
     /// The planner's margins of the inter superblock being coded, the RD
     /// partition search's gate (`rd_split.rs`).
-    plan_margins: Option<NodeMargins>,
+    plan_margins: Option<Box<NodeMargins>>,
     /// The coded leaf sizes the RD partition search's context gate reads
     /// (`depth_context.rs`).
     depths: DepthContext,

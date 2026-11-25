@@ -75,8 +75,8 @@ pub(crate) struct KeyPlanner<'a, B: CodecBackend> {
 impl<B: CodecBackend> KeyPlanner<'_, B> {
     /// Plan the key-frame superblock `sb`, with how decisively each node was
     /// planned (the key RD search's margin gate, `planner.key_rd_margin`).
-    pub fn plan(&mut self, sb: Block) -> (Partition, NodeMargins) {
-        let mut margins = NodeMargins::new(&sb, false);
+    pub fn plan(&mut self, sb: Block) -> (Partition, Box<NodeMargins>) {
+        let mut margins = Box::new(NodeMargins::new(&sb, false));
         let partition = self.plan_node(sb, &mut margins).1;
         (partition, margins)
     }
