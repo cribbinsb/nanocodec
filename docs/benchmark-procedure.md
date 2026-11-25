@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.13, 2026-11-24)
+# Benchmark procedure (BP-3.14, 2026-11-25)
 
 This is the one normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures, and any number quoted
@@ -6,7 +6,7 @@ outside the project. A result made any other way is not published.
 
 **How to read this document.**
 - Sections 1-18 state the procedure **as it is now**, and nothing else.
-- Section 19 is the change log: every version from BP-1 to BP-3.13, with its date and reason.
+- Section 19 is the change log: every version from BP-1 to BP-3.14, with its date and reason.
   The full text of each earlier version is in git history.
 - The evidence behind each rule is in:
   - [analysis/benchmark-method-2026-11-23.md](analysis/benchmark-method-2026-11-23.md), "the
@@ -325,12 +325,25 @@ also code one point past each end:
 1. **Monotone envelope:** per metric, a point is dropped when another point of the same encoder
    on the clip has a lower or equal achieved rate and a higher or equal quality. This applies
    identically to every encoder, ours and the anchor included, and the drops are counted.
-2. **Curve rules:**
-   - at least four points (`MIN_POINTS = 4`);
+2. **Curve rules** (`nceval.bdj`, the one definition the dev screens share). The aim is a BD
+   for every encoder on every clip, with nothing excluded (owner, 2026-11-25, BP-3.14):
+   - at least two points after the envelope (`MIN_POINTS = 2`). The interpolation is defined
+     from two, so a clip whose ladder has fewer than four rungs under the 50 %-of-source cap
+     is usable;
+   - a point whose stored score lacks a metric is not a point of that metric's curve. It
+     stays in the curves of the metrics it has, and the report counts such points per family;
    - a point whose quality does not rise keeps the lower-rate one;
-   - a fall beyond 0.05 dB PSNR, 0.1 VMAF or 0.0005 MS-SSIM refuses the curve.
-3. **BD-rate** (`nceval.bdrate`): PCHIP over the overlap only, no extrapolation. The overlap
-   must cover at least half the smaller curve's quality span.
+   - a fall beyond 0.05 dB PSNR, 0.1 VMAF or 0.0005 MS-SSIM refuses the curve. With the
+     envelope this never acts: a point with more rate and no more quality is dominated, so
+     what the envelope keeps rises strictly. It acts on the `--no-envelope` view only.
+3. **BD-rate** (`nceval.bdrate`): PCHIP in quality space over whatever quality range the
+   curve and the zero line share, with no extrapolation and no minimum overlap. There is no
+   BD only when the two ranges do not touch at all; the report then says which curve lies
+   above the other.
+4. **Overlap, shown not excluded:** beside each family's figure the report gives the median
+   overlap (the shared range as a fraction of the smaller curve's quality span, the thinnest
+   of the clip's BDs) and the number of clips under the old line
+   (`THIN_OVERLAP_FRACTION = 0.5`).
 
 **Zero line:** x264 medium.
 - BD-PSNR-YUV is against `--tune zerolatency,psnr`.
@@ -342,8 +355,9 @@ also code one point past each end:
 
 **Clip sets:**
 - **The view:** the clips where the zero line's three curves are well formed.
-- **A malformed curve costs only its own family the clip**, counted and listed with the
-  reason.
+- **A family without a BD on a clip loses only that clip**, counted. Every clip the common
+  set lacks is listed with the families that lose it and the exact reason: one point after
+  the envelope, ranges that do not touch (and on which side), or a missing metric.
 - **The headline is the common set:** the view's clips where every non-`+drop` family is well
   formed. Every encoder is averaged over the same clips, and the set's size is stated.
   `+drop` rows are shown on their own clips, labelled.
@@ -400,7 +414,7 @@ also code one point past each end:
 | V23 | Every point is scored from a stream its own machine series coded (score records carry the stream SHA-256 and series) | report |
 | V24 | A job's time counts only with timing references before and after it on the same box; a job is settled only when its record (with the stream's SHA-256, and the stream unless a re-timing) is on the PC | fleet, report |
 | V25 | One recorded build identity: every binary of every quality and timing run has the same SHA-256 across the runs, each encoder's hash has a build record (our commit, version and build; each reference's source commit, flags, LTO/PGO and toolchain), and every run records its tools commit; the report opens with this provenance block. A mixed report (our families re-measured on a new build, the other families reused: `report.py --parts`) checks it per family: each encoder has one identity across the parts, and every binary no ours-part uses (the references, the decoders, the scorer) is byte-identical in every part that records it; only our superseded build may differ, and the block does not list it | report |
-| V26 | A point whose stream fails the codec's standard decoder (V9) and is deterministic (coded more than once, always to the same SHA-256) is a failure of that encoder: listed at the top of the report with its stream hash and counted against it (the point is absent, so its clip loses the family's curve where the 4-point minimum is missed). It is never dropped silently, and never waived for one encoder without the same record for another. The stream and every decoder's output are kept (bench/encoder-failures/). An encode that fails with the same error on every box it was given (the queue quarantines it after two) is the same kind of failure, without a stream | report |
+| V26 | A point whose stream fails the codec's standard decoder (V9) and is deterministic (coded more than once, always to the same SHA-256) is a failure of that encoder: listed at the top of the report with its stream hash and counted against it (the point is absent, so its clip loses the family's curve where the minimum of points is missed). It is never dropped silently, and never waived for one encoder without the same record for another. The stream and every decoder's output are kept (bench/encoder-failures/). An encode that fails with the same error on every box it was given (the queue quarantines it after two) is the same kind of failure, without a stream | report |
 
 ## 11. Provenance, versioning and sealing
 
@@ -416,7 +430,7 @@ also code one point past each end:
   - stream bytes, SHA-256, per-frame bytes and SEI bytes removed;
   - decoder and cross-decode results;
   - metrics, per frame and pooled.
-- **Versioning:** the procedure version is this document's (BP-3.13). A run's manifest carries
+- **Versioning:** the procedure version is this document's (BP-3.14). A run's manifest carries
   its commit. A patch applied to a staged run before any of its scores was read is recorded in
   the run manifest's `patches`.
 - **Sealing:** every reading of a sealed set, every relabelling, and every rule set after
@@ -510,10 +524,15 @@ and each box's output in its own log. They refuse to start outside a memory-capp
   - the "ours" set was audited once;
   - it has no pan or moving-camera class;
   - pan, lowlight and drone are thin.
-- **Common set:** 41 of the 94 view clips on "ours" CBR (with the envelope, the default; 93
-  without). libaom and libvpx lose clips where they
-  overshoot at the low rungs, and the 4-point minimum binds. That set favours us against the
-  zero line. Both figures are published.
+- **Common set:** on the re-measured build (889309c99, BP-3.14 rules) 84 of the 97
+  view clips on "ours" CBR, 99 of 100 on VC-1K CBR and 24 of 34 on AOM-CTC CBR; the Fixed QP
+  views are whole. The clips still lost are mostly libaom's and libvpx's, whose curves lie
+  wholly above the zero line's quality range where they overshoot the low rungs (the ranges
+  do not touch), or keep one point after the envelope. Each report lists them with the
+  reason. Both the common-set and the own-set figures are published.
+- **Thin overlaps and two-point curves** count in full since BP-3.14. A BD over a narrow
+  shared range, or through two points, is a weaker estimate than one over four points and a
+  wide range; the reports show each family's overlap so that this is visible.
 - **Sources:**
   - variable-frame-rate sources are converted to a constant rate by the pinned ffmpeg
     (identical input for every encoder);
@@ -725,3 +744,4 @@ Phase now: **interim**; values per phase:
 | BP-3.13 | 2026-11-24 | BP-3.12's record change reverted: ours runs CBR at one buffer (`--strict-buffer`) with the key cap as run on 2026-11-24; the 1.15-buffer re-run cancelled before launch (its plans kept, unlaunched, in bench/bp312/). Compliance's measures stay: the bucket at the stream's own rate, at the target, and the worse of the two, the first key's size, per class and frame-rate band | Owner decision 2026-11-24 18:10: the headline conditions stay as run, pending his decision on the bound and the key-frame strategy; inputs: docs/analysis/cbr-buffer-references-2026-11-22.md and the fairness review (scratch/fair-cbr/fair-cbr-procedure-2026-11-25.md) |
 | BP-3.13, mixed reports | 2026-11-24 | `report.py --parts`: a report takes each family from the part that holds it (the re-measure: ours from the new build's runs, the references reused from the 74aaa1fcd runs); V25 per family and V18 on the reused commands; V26 also counts an encode that fails alike on every box (the 11-06 and 11-07 builds refuse 960x540 in HEVC and AV1). `fleet.py score` prunes the scored Fixed QP streams as each pass ends (BP-3.5); `preflight` checks the disk floor against the runs' expected stream bytes and the account's stop line ($790 of the $800 cap) against the envelope, and no box launches whose worst case would pass that line; the benchmark plans share one vCPU cap (Purpose `bench` and its plans) | Coordinator for the owner, 2026-11-24 evening: the re-measure on the new head reuses today's reference points; the disk fell under the floor with 90 GB of scored Fixed QP streams; the owner raised the cap to $800 |
 | BP-3.13, V26 | 2026-11-24 | V26: a deterministic standard-decoder failure is reported as that encoder's failure. First case: ours, nanocodec-av1@slow, ControlledBurn_1280x720p30_420, qp160 (build 74aaa1fcd): stream sha256 e0a02a081836fa5b2a69aa52759c90fc65892e6e35a2680e348bf55435e36a6c, 796,998 bytes, coded twice identically; dav1d, aomdec and our decoder all fail at frame 81 of 130 (kept with their outputs in bench/encoder-failures/e0a02a081836/) | Coordinator for the owner: a refused point is re-run, never waived, but a deterministic stream fails every re-run; the failure is a result, counted against the encoder |
+| BP-3.14 | 2026-11-25 | Curve rules: a curve needs 2 points after the envelope (4 before); no minimum overlap, the BD is integrated over whatever quality range the curve and the zero line share, and only ranges that do not touch give no BD; each family's median overlap and its clips under the old 0.5 line are reported beside its figure; a point without a metric is out of that metric's curve only, counted; every clip the common set lacks is listed with its families and reasons. Kept: the envelope, the one baseline, the common-set headline with each family's own-set figure, the fall refusal (which the envelope leaves nothing to act on). Reports regenerated from the stored points, no new encode; the BP-3.13 reports kept beside them as `report-bp313.*`. Common sets: "ours" CBR 41 of 94 to 84 of 97 (83 of 97 on the 74aaa1fcd build), VC-1K CBR 77 of 99 to 99 of 100, AOM-CTC CBR 9 of 34 to 24 of 34; both Fixed QP views were already whole (97 of 97, 34 of 34). | Owner decision 2026-11-25, **after seeing results**: everything is BD against one baseline and every encoder should have a BD on every clip; the 4-point and half-overlap rules had cut the "ours" CBR headline to 41 of 94 clips (sealed log 17) |

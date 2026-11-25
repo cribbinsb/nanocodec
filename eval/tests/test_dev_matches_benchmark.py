@@ -2,6 +2,8 @@
 metrics come from one shared definition each; the intended differences are listed."""
 from pathlib import Path
 
+import pytest
+
 from nceval import cbr, fairness
 from nceval.clips import Clip
 from nceval.codecs import Codec
@@ -109,8 +111,11 @@ def test_the_decision_score_is_the_benchmarks_bd_j_from_the_one_function():
     row = {"class": "static", **terms}
     assert interval.clip_j(row, None, 0.0) == terms["bd_j"]
     assert interval.clip_j(row, None, 0.0, "j_real") == (terms["quality"] + terms["quality_low"]) / 2
-    three = curve_points([300, 500, 800], [33, 35, 37], [60, 70, 78], [0.95, 0.96, 0.97])
-    assert jreal.compare_clip(three, three)["bd_j"] is None  # under the 4-point minimum
+    # BP-3.14 (owner, 2026-11-25): the screens take the benchmark's 2-point minimum with it
+    two = curve_points([300, 800], [33, 37], [60, 78], [0.95, 0.97])
+    assert jreal.compare_clip(two, two, min_points=2)["bd_j"] == pytest.approx(0.0)
+    one = curve_points([300], [33], [60], [0.95])
+    assert jreal.compare_clip(one, one, min_points=2)["bd_j"] is None
 
 
 def test_fixed_qp_ab_codes_the_benchmarks_quantizers():

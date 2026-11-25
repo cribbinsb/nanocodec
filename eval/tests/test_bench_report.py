@@ -95,6 +95,73 @@ def test_a_malformed_curve_costs_only_its_own_family_the_clip(tmp_path):
     assert check["missing_clips"] == 1 and check["ours_bd_j_on_missing"] < 0
 
 
+def rewrite_scores(run, change):
+    """Applies `change(record)` to every stored score (None: the record is unchanged)."""
+    scores = run / "series" / "c8a" / "scores.jsonl"
+    rows = [json.loads(line) for line in scores.read_text().splitlines()]
+    scores.write_text("\n".join(json.dumps(change(r) or r) for r in rows))
+
+
+def replace_curve(run, family, clip, rungs, saving):
+    """Gives `family` these rungs on `clip` in place of the run's."""
+    series = run / "series" / "c8a"
+    made = [point(family, clip, kbps, saving) for kbps in rungs]
+    other = lambda r: not r["id"].startswith(f"{family}|{clip}|")  # noqa: E731
+    jobs = [j for j in json.loads((run / "jobs.json").read_text()) if other(j)]
+    (run / "jobs.json").write_text(json.dumps(jobs + [m[0] for m in made]))
+    for name, index in (("encodes.jsonl", 1), ("scores.jsonl", 2)):
+        rows = [json.loads(line) for line in (series / name).read_text().splitlines()]
+        (series / name).write_text("\n".join(map(json.dumps, [
+            *(r for r in rows if other(r)), *(m[index] for m in made)])))
+
+
+def test_two_points_and_a_thin_overlap_keep_the_clip_and_are_shown(tmp_path):
+    """BP-3.14 (owner, 2026-11-25): a family with two rungs on a clip, sharing only the top
+    of the zero line's range, has a BD there; its thin overlap is counted beside the figure."""
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "nanocodec-x": 0.3, "ref": 0.1})
+    replace_curve(run, "ref", "a", (1100, 4000), 0.1)
+    s = report.report(run)["series"]["c8a"]
+    assert s["view_clips"] == s["common_clips"] == 3 and not s["families"]["ref"]["missing"]
+    assert s["families"]["ref"]["bd"]["j"]["mean"] == pytest.approx(-10, abs=0.5)
+    overlap = s["families"]["ref"]["overlap"]
+    assert overlap["thin_clips"] == 1 and overlap["min"] < report.THIN_OVERLAP <= overlap["median"]
+    assert s["curve_rules"] == {"min_points": 2, "thin_overlap_under": 0.5}
+
+
+def test_a_lost_clip_is_listed_with_its_family_and_exact_reason(tmp_path, capsys, monkeypatch):
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "nanocodec-x": 0.3, "ref": 0.1})
+    jobs = [j for j in json.loads((run / "jobs.json").read_text())
+            if not j["id"].startswith("ref|a|") or j["id"].endswith("cbr300")]
+    (run / "jobs.json").write_text(json.dumps(jobs))
+
+    def far_above(r):  # nanocodec-x on clip b: every quality above the zero line's range
+        if r["id"].startswith("nanocodec-x|b|"):
+            r["pooled"] = {k: v + (0.0004 if k == "ms_ssim" else 50) for k, v in r["pooled"].items()}
+    rewrite_scores(run, far_above)
+    monkeypatch.setattr(sys, "argv", ["report.py", str(run), "--out", str(tmp_path / "r.json")])
+    assert report.main() == 0
+    text = capsys.readouterr().out
+    assert "LOST from the common set: a: ref: 1 points coded" in text
+    assert "LOST from the common set: b: nanocodec-x: " in text
+    assert "ranges do not touch, the test curve lies above the anchor's" in text
+    assert "common set of 1 clips (of 3 in the view)" in text
+
+
+def test_a_point_without_a_metric_is_counted_and_costs_no_crash(tmp_path):
+    """BP-3.14: the stored "ours" CBR runs hold points whose pooled VMAF is None."""
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "nanocodec-x": 0.3})
+
+    def no_vmaf(r):
+        if r["id"] in ("nanocodec-x|a|cbr500", "x264-medium|b|cbr800"):
+            r["pooled"] = {**r["pooled"], "vmaf_v1": None}
+    rewrite_scores(run, no_vmaf)
+    s = report.report(run)["series"]["c8a"]
+    assert s["points_without_a_metric"] == {"nanocodec-x": {"vmaf_v1": 1},
+                                            "x264-medium": {"vmaf_v1": 1}}
+    assert s["view_clips"] == s["common_clips"] == 3
+    assert s["families"]["nanocodec-x"]["bd"]["j"]["mean"] == pytest.approx(-30, abs=0.5)
+
+
 def test_a_borrowed_score_is_refused(tmp_path):
     run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "ours": 0.3}, borrowed=True)
     with pytest.raises(report.ReportRefusal, match="V23"):
@@ -123,6 +190,7 @@ def test_statistics_constants_equal_the_procedure_text():
     assert f"{report.BOOTSTRAP_RESAMPLES:,} resamples" in text
     assert f"{round(report.INTERVAL * 100)} % bootstrap" in text
     assert f"`MIN_POINTS = {report.MIN_POINTS}`" in text
+    assert f"`THIN_OVERLAP_FRACTION = {report.THIN_OVERLAP}`" in text
 
 
 def test_the_anchors_extra_points_serve_only_its_bd_curve(tmp_path):

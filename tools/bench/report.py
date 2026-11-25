@@ -13,8 +13,9 @@ encoded, decoded or measured here. Its checks refuse the whole report (section 1
         among that series' encode records), so no series borrows another's quality;
   - V6  each series' canary times at the middle and end are within CANARY_SET of the start
         (geometric mean) and each canary encoder within CANARY_ONE;
-  - V14 the curve rules of section 4 and one clip set per view: a clip without a full curve
-        for some family is out for every family, and the counts are printed;
+  - V14 the curve rules of section 9 and the clip sets: a family without a BD on a clip
+        loses that clip only, the headline is the common set, and each lost clip is listed
+        with its reason;
   - V15 one bucket replay for every encoder (section 7), published as continuous compliance
         figures beside the BD; no encoder's own rate log is read.
 
@@ -45,10 +46,11 @@ sys.path.insert(0, str(REPO / "eval"))
 from nceval import bdj  # noqa: E402
 from nceval.metrics import weighted_yuv  # noqa: E402
 
-#: Section 4: curve rules (nceval.bdj, the one definition the dev screens share).
+#: Section 9: curve rules (nceval.bdj, the one definition the dev screens share).
 MIN_POINTS = bdj.MIN_POINTS
-#: Section 4: the BD's overlap rule (nceval.bdrate.MIN_OVERLAP_FRACTION).
-MIN_OVERLAP = 0.5
+#: Section 9: an overlap under this fraction of the smaller span is counted as thin beside
+#: each family's figure, never excluded (owner, 2026-11-25, BP-3.14).
+THIN_OVERLAP = bdj.THIN_OVERLAP_FRACTION
 OURS_PREFIX = "nanocodec-"
 DROP_SUFFIX = "+drop"
 #: Section 8: statistics (a test compares them with the procedure's text, V20).
@@ -59,8 +61,18 @@ BOOTSTRAP_SEED = 20261123
 ZERO_FAMILY = {"psnr_yuv": "x264-medium~psnr", "ms_ssim": "x264-medium~ssim",
                "vmaf_v1": "x264-medium", "j": "x264-medium"}
 METRICS = bdj.METRICS
-RAW = {"psnr_yuv": lambda p: weighted_yuv(p["psnr_y"], p["psnr_u"], p["psnr_v"]),
-       "vmaf_v1": lambda p: p["vmaf_v1"], "ms_ssim": lambda p: p["ms_ssim"]}
+
+
+def psnr_yuv(pooled: dict) -> float | None:
+    """The weighted PSNR of a point's pooled planes; None when a plane has no figure."""
+    planes = [pooled.get(k) for k in ("psnr_y", "psnr_u", "psnr_v")]
+    return None if None in planes else weighted_yuv(*planes)
+
+
+#: A point's raw value per metric; None when the stored score has none (the point is then not
+#: a point of that metric's curve, nceval.bdj.has_metric, and is counted in the report).
+RAW = {"psnr_yuv": psnr_yuv, "vmaf_v1": lambda p: p.get("vmaf_v1"),
+       "ms_ssim": lambda p: p.get("ms_ssim")}
 #: BP-3.6: a box whose two timing references disagree on its speed by more than this at any
 #: reference point cannot be normalised, and is refused (V6).
 REFERENCE_DIVERGENCE = 0.02
@@ -410,10 +422,11 @@ def curves(points: dict[str, dict]) -> tuple[dict, dict]:
 
 
 class CurveRefusal(ValueError):
-    """A curve breaks section 4's rules: its clip leaves the view for every family."""
+    """No BD for a family on a clip (a curve breaks section 9's rules, or its quality range
+    does not touch the zero line's): the family loses the clip, with this reason."""
 
 
-#: BP-3.9 (owner, after seeing the first results): the monotone envelope. Before section 4's
+#: BP-3.9 (owner, after seeing the first results): the monotone envelope. Before section 9's
 #: rules, a point is dropped when another point of the same encoder and clip has a lower or
 #: equal achieved rate and a higher or equal quality on the metric (more bits for less
 #: quality), identically for every encoder, ours and the anchor included. `--no-envelope`
@@ -422,9 +435,20 @@ ENVELOPE = True
 DROPPED: set[tuple[str, str, str]] = set()  # (family, metric, point id)
 
 
-def bdj_curve(curve: list[dict]) -> list[tuple[float, dict[str, float]]]:
+def bdj_curve(curve: list[dict]) -> list[tuple[float, dict[str, float | None]]]:
     """A stored curve as nceval.bdj takes it: coded rate and the pooled metrics."""
     return [(p["kbps_coded"], {m: RAW[m](p["pooled"]) for m in METRICS}) for p in curve]
+
+
+def metricless(points: dict[str, dict]) -> dict[str, dict[str, int]]:
+    """{family: {metric: points}} of the points whose stored score lacks the metric. Such a
+    point is in no curve of that metric (BP-3.14); the count is printed so it is seen."""
+    counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for p in points.values():
+        for metric in METRICS:
+            if RAW[metric](p["pooled"]) is None:
+                counts[p["family"]][metric] += 1
+    return {f: dict(m) for f, m in sorted(counts.items())}
 
 
 def envelope(curve: list[dict], metric: str) -> list[dict]:
@@ -437,69 +461,90 @@ def envelope(curve: list[dict], metric: str) -> list[dict]:
     return [p for i, p in enumerate(curve) if i in kept]
 
 
-def clip_bd(test: list[dict], zero: list[dict], metric: str) -> float | None:
-    """BD-rate of `test` against `zero` (nceval.bdj.bd); None when the overlap is too small.
-    Raises CurveRefusal for a curve that breaks section 4's rules."""
+def clip_bd(test: list[dict], zero: list[dict], metric: str) -> bdj.BdResult:
+    """BD-rate of `test` against `zero` with its overlap fraction (nceval.bdj.bd). Raises
+    CurveRefusal, naming the reason, when there is none: a curve that breaks section 9's rules
+    or ranges that do not touch."""
     if ENVELOPE:  # the dropped points are counted for the report
         envelope(test, metric), envelope(zero, metric)
     label = test[0]["family"] if test else "curve"
     try:
         return bdj.bd(bdj_curve(test), bdj_curve(zero), metric, ENVELOPE)
-    except bdj.CurveRefusal as refusal:
+    except bdj.NoBd as refusal:
         raise CurveRefusal(f"{label}: {refusal}") from refusal
 
 
 def clip_logs(fam: dict[str, dict[str, list[dict]]], zero: dict[str, dict[str, list[dict]]],
-              family: str, clip: str) -> dict[str, float]:
+              family: str, clip: str) -> tuple[dict[str, float], float]:
     """The family's per-clip log rate ratios on `clip`: each metric against its matched zero,
-    and BD-J (the mean of the three BDs against the default tune). Raises CurveRefusal when a
-    curve breaks section 4's rules or a BD's overlap is too small."""
+    and BD-J (the mean of the three BDs against the default tune); and the smallest overlap
+    fraction among those BDs (the clip is as thin as its thinnest). Raises CurveRefusal when
+    the family has no BD there, with every metric's reason (the lost-clip list is exact)."""
     curve = fam[family].get(clip, [])
     if len(curve) < MIN_POINTS:
-        raise CurveRefusal(f"{family}: {len(curve)} points")
-    logs = {}
+        raise CurveRefusal(f"{family}: {len(curve)} points coded")
+    bds: dict[tuple[str, str], bdj.BdResult] = {}
+    reasons: dict[str, list[str]] = defaultdict(list)  # {why: the zero lines it holds against}
     for metric in METRICS:
-        bd = clip_bd(curve, zero[ZERO_FAMILY[metric]][clip], metric)
-        if bd is None:
-            raise CurveRefusal(f"{family} {metric}: overlap under {MIN_OVERLAP} of the span")
-        logs[metric] = math.log1p(bd / 100)
-    default = [clip_bd(curve, zero[ZERO_FAMILY["j"]][clip], m) for m in METRICS]
-    if any(bd is None for bd in default):
-        raise CurveRefusal(f"{family}: overlap with the default-tune zero under {MIN_OVERLAP}")
-    logs["j"] = math.log1p(float(np.mean(default)) / 100)
-    return logs
+        for zero_family in dict.fromkeys((ZERO_FAMILY[metric], ZERO_FAMILY["j"])):
+            try:
+                bds[metric, zero_family] = clip_bd(curve, zero[zero_family][clip], metric)
+            except CurveRefusal as why:
+                reasons[str(why)].append(zero_family)
+    if reasons:
+        raise CurveRefusal("; ".join(f"{why} (against {', '.join(zeros)})"
+                                     for why, zeros in reasons.items()))
+    logs = {m: math.log1p(bds[m, ZERO_FAMILY[m]].bd_rate_percent / 100) for m in METRICS}
+    logs["j"] = math.log1p(float(np.mean([bds[m, ZERO_FAMILY["j"]].bd_rate_percent
+                                          for m in METRICS])) / 100)
+    return logs, min(bd.overlap_fraction for bd in bds.values())
+
+
+@dataclass(frozen=True)
+class ClipTable:
+    """V14's clip sets for one series."""
+    #: the clips where the zero line's curves are well formed
+    view: list[str]
+    #: {clip: why} for the clips a malformed zero-line curve keeps out of the view
+    out_of_view: dict[str, str]
+    #: {family: {clip: log rate ratios}} where the family has a BD
+    logs: dict[str, dict[str, dict]]
+    #: {family: {clip: why}} where it has none
+    missing: dict[str, dict[str, str]]
+    #: {family: {clip: the smallest overlap fraction of its BDs}}
+    overlaps: dict[str, dict[str, float]]
 
 
 def clip_table(fam: dict[str, dict[str, list[dict]]],
-               zero: dict[str, dict[str, list[dict]]]) -> tuple[list[str], dict, dict]:
-    """V14 (BP-3.2): the view's clips, {family: {clip: logs}} for well-formed curves, and
-    {family: {clip: why}} for the rest. A clip leaves the view for every family only when a
-    zero line's curve is malformed there; any other family's malformed curve gives that
-    family "no BD on this clip", counted, and the clip stays for the others."""
-    clips = sorted({c for f in fam.values() for c in f})
-    zeros = sorted(set(ZERO_FAMILY.values()))
-    view = []
-    for clip in clips:
+               zero: dict[str, dict[str, list[dict]]]) -> ClipTable:
+    """V14 (BP-3.2). A clip leaves the view for every family only when a zero line's curve is
+    malformed there; any other family without a BD on a clip loses that clip only, counted
+    with its reason, and the clip stays for the others."""
+    table = ClipTable([], {}, defaultdict(dict), defaultdict(dict), defaultdict(dict))
+    for clip in sorted({c for f in fam.values() for c in f}):
         try:
-            for family in zeros:
-                curve = zero[family].get(clip, [])
+            for family in sorted(set(ZERO_FAMILY.values())):
                 for metric in METRICS:
-                    try:
-                        bdj.rd_curve(bdj_curve(curve), metric, ENVELOPE, family)
-                    except bdj.CurveRefusal as refusal:
-                        raise CurveRefusal(str(refusal)) from refusal
-            view.append(clip)
-        except (CurveRefusal, IndexError):
-            continue
-    logs: dict[str, dict[str, dict]] = defaultdict(dict)
-    missing: dict[str, dict[str, str]] = defaultdict(dict)
+                    bdj.rd_curve(bdj_curve(zero[family].get(clip, [])), metric, ENVELOPE, family)
+            table.view.append(clip)
+        except bdj.CurveRefusal as refusal:
+            table.out_of_view[clip] = str(refusal)
     for family in fam:
-        for clip in view:
+        for clip in table.view:
             try:
-                logs[family][clip] = clip_logs(fam, zero, family, clip)
+                table.logs[family][clip], table.overlaps[family][clip] = clip_logs(
+                    fam, zero, family, clip)
             except CurveRefusal as why:
-                missing[family][clip] = str(why)
-    return view, logs, missing
+                table.missing[family][clip] = str(why)
+    return table
+
+
+def overlap_figures(overlaps: dict[str, float], clips: list[str]) -> dict:
+    """How much of the smaller curve's quality span a family's BDs were integrated over, on
+    `clips`: shown beside its figure in place of the old exclusion (BP-3.14)."""
+    values = [overlaps[c] for c in clips]
+    return {"median": float(np.median(values)), "min": float(min(values)),
+            "thin_clips": sum(v < THIN_OVERLAP for v in values), "thin_under": THIN_OVERLAP}
 
 
 def common_clips(view: list[str], logs: dict, families: list[str]) -> list[str]:
@@ -515,8 +560,10 @@ def exclusion_check(fam, family: str, missing: dict, logs: dict, init_s: float) 
     overshoot = lambda clips: float(np.mean([  # noqa: E731
         compliance_figures(fam[family][c], init_s)["mean_rate_over_target"] for c in clips])) if clips else None
     ours = [f for f in logs if f.startswith(OURS_PREFIX)]
-    on = lambda clips: float(np.mean([logs[f][c]["j"] for f in ours for c in clips  # noqa: E731
-                                      if c in logs[f]])) if clips and ours else None
+    ours_j = lambda clips: [logs[f][c]["j"] for f in ours for c in clips  # noqa: E731
+                            if c in logs[f]]
+    # None where none of ours has a BD on those clips either (nothing to average)
+    on = lambda clips: float(np.mean(ours_j(clips))) if ours_j(clips) else None  # noqa: E731
     pct = lambda v: None if v is None else 100 * math.expm1(v)  # noqa: E731
     return {"missing_clips": len(gone), "rate_over_target_missing": overshoot(gone),
             "rate_over_target_kept": overshoot(kept), "ours_bd_j_on_missing": pct(on(gone)),
@@ -618,7 +665,7 @@ def encoder_failures(runs: list[Path], keep=lambda job_id: True) -> dict[str, di
     """V26: points whose stream fails a standard decoder (a V9 score refusal) and is
     deterministic (coded more than once, every time to the same SHA-256) are failures of that
     encoder: listed at the top of the report and counted against it (the point is absent, so
-    its clip loses the family's curve where the 4-point minimum is missed). Never dropped
+    its clip loses the family's curve where the minimum of points is missed). Never dropped
     silently, and never waived for one encoder without the same record for another (owner,
     2026-11-24, the first case: ours, av1@slow, ControlledBurn qp160). An encode that fails
     with the same error on every box it was given (the queue quarantines it after
@@ -802,7 +849,8 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
         return out
     for series, points in merged.items():
         fam, zero = curves(points)
-        view, logs, missing = clip_table(fam, zero)
+        table = clip_table(fam, zero)
+        view, logs, missing, overlaps = table.view, table.logs, table.missing, table.overlaps
         if not view:
             raise ReportRefusal(f"V14: {series}: the zero line has no well-formed curve")
         common = common_clips(view, logs, sorted(fam))
@@ -827,6 +875,8 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
                        for m in (*METRICS, "j")} if head else None,
                 "bd_own_set": {m: mean_interval([logs[family][c][m] for c in own], rng)
                                for m in (*METRICS, "j")},
+                "overlap": overlap_figures(overlaps[family], head) if head else None,
+                "overlap_own_set": overlap_figures(overlaps[family], own),
                 "speed_mpix_per_cpu_s": speed(fam[family], head) if head else None,
                 "speed_clips": sum(any(not p.get("untimed") for p in fam[family][c]) for c in head),
                 "speed_raw_mpix_per_cpu_s": speed(fam[family], head, "cpu_s") if head else None,
@@ -835,6 +885,10 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
                 "exclusion_check": exclusion_check(fam, family, missing[family], logs, init_s)
                 if missing[family] and mode == "cbr" else None}
         out["series"][series] = {"view_clips": len(view), "common_clips": len(common),
+                                 "curve_rules": {"min_points": MIN_POINTS,
+                                                 "thin_overlap_under": THIN_OVERLAP},
+                                 "points_without_a_metric": metricless(points),
+                                 "out_of_view": table.out_of_view,
                                  "families": rows, "zero_line": ZERO_FAMILY,
                                  "front": front(rows)}
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
@@ -842,6 +896,20 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
         counts[family][metric] += 1
     out["envelope_dropped"] = {f: dict(m) for f, m in sorted(counts.items())}
     return out
+
+
+def lost_clips(s: dict) -> None:
+    """Prints each clip the common set lacks, with the families that have no BD there and
+    why (V14: nothing leaves the headline unlisted)."""
+    lost: dict[str, list[str]] = defaultdict(list)
+    for family, row in s["families"].items():
+        if not family.endswith(DROP_SUFFIX):
+            for clip, why in row["missing"].items():
+                lost[clip].append(why)
+    for clip, why in sorted(s["out_of_view"].items()):
+        print(f"  OUT OF THE VIEW (the zero line has no curve): {clip}: {why}")
+    for clip, reasons in sorted(lost.items()):
+        print(f"  LOST from the common set: {clip}: " + "; ".join(reasons))
 
 
 def main() -> int:
@@ -894,6 +962,13 @@ def main() -> int:
     for series, s in result["series"].items():
         print(f"{series}: headline on the common set of {s['common_clips']} clips "
               f"(of {s['view_clips']} in the view); * = front. Secondary: each family's own set")
+        print(f"  curve rules ({result['provenance']['procedure']['report']}): at least "
+              f"{s['curve_rules']['min_points']} points after the envelope; BD over whatever "
+              f"quality range the curves share; overlap = median fraction of the smaller span "
+              f"on the own set, thin = clips under {s['curve_rules']['thin_overlap_under']}")
+        for family, metrics in s["points_without_a_metric"].items():
+            print(f"  POINTS WITHOUT A METRIC (in no curve of that metric): {family}: "
+                  + ", ".join(f"{n} without {m}" for m, n in sorted(metrics.items())))
         for family, row in s["families"].items():
             if not row["clips"]:
                 print(f"  {family:32s} no well-formed curve")
@@ -908,7 +983,10 @@ def main() -> int:
             print(f"{mark} {family:32s} BD-J {j['mean']:+7.2f} % [{j['low']:+.2f}, {j['high']:+.2f}]"
                   f" on {row['clips']:3d}  {speed_text(row)}"
                   f"  | own set {o['mean']:+7.2f} % on {row['own_clips']:3d}, "
-                  f"{len(row['missing'])} lost")
+                  f"{len(row['missing'])} lost"
+                  f"  | overlap {row['overlap_own_set']['median']:.2f}, "
+                  f"{row['overlap_own_set']['thin_clips']} thin")
+        lost_clips(s)
     return 0
 
 

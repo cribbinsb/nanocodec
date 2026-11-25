@@ -31,7 +31,10 @@ from typing import Sequence
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 
-# Below this fraction of either curve's quality span the result is unreliable.
+# Below this fraction of the smaller curve's quality span the result is flagged unreliable.
+# The flag is the caller's to use: the benchmark's BD-J (nceval.bdj) has not excluded on it
+# since BP-3.14 (owner, 2026-11-25: a BD over whatever range the curves share, the thin
+# overlaps counted beside the figure); the J_real terms, the CTC tables and the tune still do.
 MIN_OVERLAP_FRACTION = 0.5
 
 
@@ -42,7 +45,8 @@ class BdResult:
     reliable: bool
 
 
-# Reported BD-rates use four or more points. Staged screens use three outer
+# The default for a caller that does not state its own minimum. The benchmark's BD-J states
+# 2 (nceval.bdj.MIN_POINTS: owner, 2026-11-25, BP-3.14); staged screens use three outer
 # points in their first stage; the error that adds was measured (nceval.screen).
 MIN_POINTS = 4
 
