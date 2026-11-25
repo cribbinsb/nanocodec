@@ -24,7 +24,7 @@ use crate::backend::{
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
 use crate::encoder::{
     EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures, LayerState, bit_count,
-    check_dimensions, configured_cadence, copy_padded, copy_visible, frame_buffers, max_quantizer,
+    check_dimensions, configured_cadence, copy_visible, frame_buffers, max_quantizer,
     motion_signal, on_reuse_chain, source_analyzer,
 };
 use crate::feedback::ReferencedFrames;
@@ -1696,10 +1696,7 @@ impl<B: CodecBackend> Encoder<B> {
 
         let mut padding = self.layer.padding.take();
         let coded_source = match padding.as_mut() {
-            Some(p) => {
-                copy_padded(source, &mut p.source);
-                &p.source
-            }
+            Some(p) => p.copy_source(source, (self.layer.coded_width, self.layer.coded_height)),
             None => source,
         };
         let secondary_ratio = layer_plan.references.secondary.map(|link| {

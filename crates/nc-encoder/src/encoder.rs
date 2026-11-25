@@ -418,12 +418,20 @@ struct FrameLight {
 /// Buffers needed when the codec codes a padded picture.
 #[derive(Debug)]
 pub(super) struct Padding {
-    source: Picture,
+    source: Option<Picture>,
     visible_recon: OnceCell<Picture>,
     spare_recon: RefCell<Option<Picture>>,
 }
 
 impl Padding {
+    fn copy_source(&mut self, source: &Picture, (width, height): (usize, usize)) -> &Picture {
+        let padded = self.source.get_or_insert_with(|| {
+            Picture::new(width, height, 0).expect("the coded dimensions were validated")
+        });
+        copy_padded(source, padded);
+        padded
+    }
+
     /// Bitstream-only callers never need the cropped copy. A caller asking
     /// for reconstruction gets the same picture until the next coded frame.
     fn reconstruction(&self, dsp: &Dsp, coded: &Picture) -> &Picture {
@@ -2055,7 +2063,13 @@ impl<B: CodecBackend> Encoder<B> {
         if let (true, Some(a)) = (cut, analyzer.as_mut()) {
             a.refresh_current(references.refresh);
         }
-        let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
+        let (analyzed, analysis) = match analyzer.as_mut() {
+            Some(a) => {
+                let (source, analysis) = a.frame_and_analysis();
+                (Some(source), analysis)
+            }
+            None => (None, None),
+        };
         // The motion was measured against the planned reference.
         if let Some(analysis) = analysis
             && let Some(motion) = &analysis.motion
@@ -2068,15 +2082,11 @@ impl<B: CodecBackend> Encoder<B> {
                 self.layer.width,
             ));
         }
-        // With an analyzer the source is its copy of the frame (the same
-        // visible samples as `input`).
-        let source = match (analyzer.as_ref(), input) {
-            (Some(a), _) => a.frame(),
-            (None, Some(source)) => source,
-            (None, None) => own_input
-                .as_ref()
-                .expect("an input buffer without an analyzer"),
-        };
+        let input = input.or(own_input.as_ref());
+        let source = analyzed
+            .as_deref()
+            .or(input)
+            .expect("the encoder has an input buffer");
         if let Some(next) = self.lookahead.take()
             && let Some((peak, still)) = startup_scene_profile(
                 &self.config,
@@ -2199,14 +2209,25 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_quantizer = plan.quantizer;
         self.set_in_frame_weights(analysis.map(|a| &a.pre), key, plan.quantizer);
 
-        // The coded source: the input itself, or a padded copy of it.
+        // Analysis has already filled the source's border with the same
+        // edge samples a padded copy would write.
         let mut padding = self.layer.padding.take();
-        let coded_source = match padding.as_mut() {
-            Some(p) => {
-                copy_padded(source, &mut p.source);
-                &p.source
+        let coded = (self.layer.coded_width, self.layer.coded_height);
+        let mut extended = None;
+        let coded_source = match (analyzed, padding.as_mut()) {
+            (Some(source), Some(_)) if source.can_extend_to(coded.0, coded.1) => {
+                &**extended.insert(source.extended(coded.0, coded.1))
             }
-            None => source,
+            (source, padding) => {
+                let source = source
+                    .map(|p| &*p)
+                    .or(input)
+                    .expect("the encoder has an input buffer");
+                match padding {
+                    Some(p) => p.copy_source(source, coded),
+                    None => source,
+                }
+            }
         };
         let secondary_ratio = references
             .secondary
@@ -2391,6 +2412,7 @@ impl<B: CodecBackend> Encoder<B> {
         if frame_type == FrameType::Inter && !self.repeating {
             self.gather_resolution_evidence(stream_input, coded_source, recon);
         }
+        drop(extended);
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
         pool.finish(references.refresh);
@@ -5238,7 +5260,7 @@ fn padding_buffers(
         return Ok(None);
     }
     Ok(Some(Padding {
-        source: Picture::new(coded_width, coded_height, 0)?,
+        source: None,
         visible_recon: OnceCell::new(),
         spare_recon: RefCell::new(Some(Picture::new(config.width, config.height, 0)?)),
     }))

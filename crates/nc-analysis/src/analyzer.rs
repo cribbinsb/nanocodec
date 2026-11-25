@@ -523,6 +523,13 @@ impl Analyzer {
         &self.frames[self.current].picture
     }
 
+    /// Borrow the last analysed source and its independent analysis. The
+    /// encoder may expose the source's existing border as coding samples
+    /// while consuming the analysis of its original visible area.
+    pub fn frame_and_analysis(&mut self) -> (&mut Picture, Option<&FrameAnalysis>) {
+        (&mut self.frames[self.current].picture, self.last.as_ref())
+    }
+
     /// The analysis of the most recently analysed frame, if any.
     #[must_use]
     pub fn analysis(&self) -> Option<&FrameAnalysis> {
