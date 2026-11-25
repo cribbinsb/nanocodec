@@ -164,26 +164,16 @@ def test_a_machine_counts_only_between_passing_check_sets_and_for_settled_famili
     assert wholebox.settled_families(records("m1")) == {"fam"}
 
 
-def test_a_check_set_follows_the_first_family_ending_30_minutes_after_the_last(monkeypatch):
-    """Owner, 2026-11-25 (design for reclaim): check sets at the start, after the first family
-    that ends CHECK_EVERY_S after the last check set, and at the end."""
+def test_a_check_set_follows_every_family():
+    """Owner, 2026-11-25 (design for reclaim): check sets at the start and after every family,
+    the last one being the end set, so a reclaim loses at most the family in progress."""
     machine = halfload.Machine.__new__(halfload.Machine)
-    events, clock = [], [0.0]
-    minutes = {"f1": 20, "f2": 15, "f3": 10, "f4": 40, "f5": 5}  # each family's pass time
-
-    def run_pass(family, jobs, extra):
-        clock[0] += 60 * minutes[family]
-        events.append(family)
-        return "done"
-
-    def check_set(where, checks):
-        events.append(where)
-        return True
-    machine.run_pass, machine.check_set, machine.write = run_pass, check_set, lambda r: None
-    monkeypatch.setattr(halfload.time, "monotonic", lambda: clock[0])
-    machine.serve([{"family": f, "jobs": []} for f in minutes], {})
-    # f1+f2 end 35 min after the start set: check; f3+f4 50 min: check; f5 is last: end set
-    assert events == ["start", "f1", "f2", "mid-0", "f3", "f4", "mid-1", "f5", "end"]
+    events = []
+    machine.run_pass = lambda family, jobs, extra: events.append(family) or "done"
+    machine.check_set = lambda where, checks: events.append(where) or True
+    machine.write = lambda r: None
+    machine.serve([{"family": f, "jobs": []} for f in ("f1", "f2", "f3")], {})
+    assert events == ["start", "f1", "mid-0", "f2", "mid-1", "f3", "end"]
 
 
 def test_a_reclaim_after_a_mid_run_check_set_loses_only_the_work_after_it():

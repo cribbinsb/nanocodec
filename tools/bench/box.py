@@ -305,20 +305,28 @@ def timed_encode(job: dict, cpu: int, group: Path | None, paths: dict[str, Path]
                  scratch: Path, counters: bool = False) -> dict:
     """The job's one encode, with V7 and V8 measured around it (and, for references and
     canaries, the timing CPU's hardware counters). With `group` None the encoder is pinned by
-    CPU affinity (`taskset`) instead of a cpuset move: moving a process into a cgroup takes the
-    kernel's cgroup migration lock, and 48 slots spawning at once (BP-4, halfload.py) waited
-    up to 0.14 s on it per spawn (rehearsal, 2026-11-25), which V7 counts as wall time. V8
-    checks the confinement either way, from the encoder's own Cpus_allowed_list."""
+    CPU affinity instead of a cpuset move: moving a process into a cgroup takes the kernel's
+    cgroup migration lock, and 48 slots spawning at once (BP-4, halfload.py) waited up to
+    0.14 s on it per spawn (rehearsal, 2026-11-25), which V7 counts as wall time. The calling
+    thread takes `cpu` only for the fork, so the child holds it from its first instruction
+    (`taskset` left a window on the harness's CPU that V8 saw), and the sampler stays on the
+    harness's CPU. V8 checks the confinement either way, from the encoder's Cpus_allowed_list."""
     stream = paths["OUTPUT"]
     stream.unlink(missing_ok=True)
     stderr_path = scratch / "stderr.txt"
     perf = Counters(cpu, scratch) if counters else None
     ticks0, t0 = cpu_ticks(cpu), time.monotonic()
-    argv = concrete(job, paths) if group else ["taskset", "-c", str(cpu), *concrete(job, paths)]
     move = (lambda: (group / "cgroup.procs").write_text(str(os.getpid()))) if group else None
+    harness = None if group else os.sched_getaffinity(0)
     with open(stderr_path, "wb") as err:
-        proc = subprocess.Popen(argv, cwd=scratch, stdout=subprocess.DEVNULL, stderr=err,
-                                preexec_fn=move)
+        if harness is not None:
+            os.sched_setaffinity(0, {cpu})  # this thread only, for the fork
+        try:
+            proc = subprocess.Popen(concrete(job, paths), cwd=scratch,
+                                    stdout=subprocess.DEVNULL, stderr=err, preexec_fn=move)
+        finally:
+            if harness is not None:
+                os.sched_setaffinity(0, harness)
         sampler = ThreadSampler(proc.pid, cpu)
         sampler.start()
         NOW["job"], NOW["since"] = job["id"], time.monotonic()
