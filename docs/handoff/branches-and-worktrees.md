@@ -11,7 +11,6 @@ add it here with its reason and the tool that reads it.
 | `variance-integration` | The landing tool's target (`tools/dev/land.sh`, `NC_LAND_TARGET`); identical to `main` | `land.sh` |
 | `public` | The published mirror's history (`tools/dev/mirror.py`) | the mirror tool, only on a publish |
 | `gh-pages` | The published site's built pages (`tools/web/publish.sh`) | the publish tool, only on a publish |
-| `phase0-harness` | The branch the owner's checkout (`~/stuff/cribbinsb/nanocodec`) is on; behind `main` | the owner |
 | `bench-arm` | Open work awaiting an owner decision: the Graviton benchmark series' staging and the timing-reference smoothing (V6) | merge or archive once decided |
 
 An agent's branch lives only while its work is open. When the work lands, or is rejected and
@@ -24,7 +23,7 @@ in `git branch`, their commits are kept, and any one comes back with
 
     git branch NAME refs/archive/NAME
 
-`git for-each-ref refs/archive` lists them. On 2026-11-25 this holds 653 branches: experiments
+`git for-each-ref refs/archive` lists them. On 2026-11-25 this holds 654 branches: experiments
 that were rejected or superseded, backups, older variants of landed work, and the snapshot
 commits of worktrees that had uncommitted files at the cleanup ("archive: the uncommitted state
 of worktree …"). Work that reached the trunk under new hashes was deleted, not archived; its
@@ -61,4 +60,5 @@ finished `release-*` and `chart-build*` trees and about 500 agent trees had been
 - A worktree with uncommitted work is not deleted: commit the state on its branch first, then
   remove the worktree, then archive the branch.
 - `git worktree remove` without `--force`; never `rm` a worktree directory.
-- The owner's checkout is never switched, reset or cleaned by an agent.
+- The repository's primary directory (`~/stuff/cribbinsb/nanocodec`, which holds the `.git` data) stays on
+  `main` with a clean tree. Agents work in their own worktrees, never in it.
