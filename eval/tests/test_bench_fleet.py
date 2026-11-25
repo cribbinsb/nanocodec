@@ -437,7 +437,7 @@ def test_a_failed_job_is_recorded_and_the_box_goes_on(tmp_path, monkeypatch):
     import types
     calls = []
 
-    def fake_encode(job, cpu, group, box_, out, checked=True, counters=False):
+    def fake_encode(job, cpu, group, box_, out, checked=True):
         calls.append(job["id"])
         if job["id"] == "j|0":
             raise box.JobFailure("V9: j|0 exit -9")
