@@ -153,20 +153,16 @@ fairness record (section 17) applies them flag by flag.
    dropping on main rows. Every such flag names its constraint in the record. No flag is added
    for any other reason: not for quality, not for speed, and not to make one encoder look
    like another.
-3. **Fixed QP follows the standards' low-delay test conditions:** JVET's common test
-   conditions, low delay P, for H.264, HEVC and VVC encoders; AOM's common test conditions, low
-   delay, for AV1, VP9 and AV2 encoders. They fix two separate things, and each is matched on
-   its own:
-   - **a. The prediction structure:** which pictures each picture may reference (the CTC's
-     reference lists, past pictures only), and a key frame only at the start. This is not a
-     temporal-layer hierarchy unless the CTC's reference lists make it one.
-   - **b. The quantizer and lambda cadence:** the CTC's per-picture QP offsets and lambda
-     modifiers over its GOP. This is independent of (a). An encoder can apply a QP cadence on
-     sequential prediction, or layered prediction with no cadence.
-
-   Each encoder matches (a) and (b) with its own options as closely as it can. Where it cannot
-   match one of them (for example, QP offsets available only per temporal layer), the record
-   states which part it cannot match and what it runs instead.
+3. **Fixed QP has two rules of its own (owner, 2026-11-25):**
+   - **a. No temporal layers.** Every picture is in the base layer, and every picture
+     references past pictures only. An encoder whose default is layered prediction is set to
+     its non-layered structure. Multiple past references are allowed wherever the encoder
+     uses them by default.
+   - **b. Each encoder's own QP cadence.** Each encoder runs its own fixed-quantizer mode with
+     its default frame-level QP and lambda behaviour, whatever cadence that gives, and its
+     default block-level adaptation. No cadence is imposed and none is removed: no pinning
+     such as min-q = max-q, and no AQ-off flag unless it is the mode's default.
+   - The standards' low-delay test conditions (JVET LDP, AOM low delay) are **not** imposed.
 4. **CBR overrides neither the prediction structure nor the QP cadence.** Each encoder keeps
    its own real-time defaults for both, as long as no picture references a later one.
 5. **Everything not covered by rules 2-4 stays at the encoder's default.** That includes the
@@ -923,4 +919,4 @@ Phase now: **interim**; values per phase:
 | BP-3.13, V26 | 2026-11-24 | V26: a deterministic standard-decoder failure is reported as that encoder's failure. First case: ours, nanocodec-av1@slow, ControlledBurn_1280x720p30_420, qp160 (build 74aaa1fcd): stream sha256 e0a02a081836fa5b2a69aa52759c90fc65892e6e35a2680e348bf55435e36a6c, 796,998 bytes, coded twice identically; dav1d, aomdec and our decoder all fail at frame 81 of 130 (kept with their outputs in bench/encoder-failures/e0a02a081836/) | Coordinator for the owner: a refused point is re-run, never waived, but a deterministic stream fails every re-run; the failure is a result, counted against the encoder |
 | BP-3.14 | 2026-11-25 | Curve rules: a curve needs 2 points after the envelope (4 before); no minimum overlap, the BD is integrated over whatever quality range the curve and the zero line share, and only ranges that do not touch give no BD; each family's median overlap and its clips under the old 0.5 line are reported beside its figure; a point without a metric is out of that metric's curve only, counted; every clip the common set lacks is listed with its families and reasons. Kept: the envelope, the one baseline, the common-set headline with each family's own-set figure, the fall refusal (which the envelope leaves nothing to act on). Reports regenerated from the stored points, no new encode; the BP-3.13 reports kept beside them as `report-bp313.*`. Common sets: "ours" CBR 41 of 94 to 84 of 97 (83 of 97 on the 74aaa1fcd build), VC-1K CBR 77 of 99 to 99 of 100, AOM-CTC CBR 9 of 34 to 24 of 34; both Fixed QP views were already whole (97 of 97, 34 of 34). | Owner decision 2026-11-25, **after seeing results**: everything is BD against one baseline and every encoder should have a BD on every clip; the 4-point and half-overlap rules had cut the "ours" CBR headline to 41 of 94 clips (sealed log 17) |
 | BP-4.0 | 2026-11-25 | **Timing:** loaded speed on whole machines replaces one encode per small box. One bare-metal instance type per chip (c8i.metal-48xl, c8g.metal-24xl; owner, the same day: bare metal only, 2.3-3.1 times cheaper than the non-metal sizes first written here), never mixed, with capacity sought for up to 10 minutes across all zones and cheap regions. One encoder family at a time on every second physical core, longest first, with same-family filler so every timed encode runs under the same load; whole families per machine. A check set at each machine's start and end (V6) replaces the timing references, normalisation and canaries; times are never rescaled. Family-level settling (V24), slot confinement (V8), one type per series (V28). **Scoring:** on the PC (decoders on CPU, VMAF v1 and MS-SSIM on the GPU's VMAFx server), with a 1 % libvmaf CPU parity sample (V27); cloud CPU scoring is the fallback. Scheduler and local scoring are to be built (T23, T25) and trialled (T24) before any run | Owner decision 2026-11-25, on the whole-machine timing test (analysis/whole-box-timing-2026-11-25.md; 100,368 encodes, $3.27): BP-3 timing was slow and dear and refused 8 % (Intel) to 35 % (Graviton) of its times; whole machines repeat to 0.06-0.28 % at half load. Owner: each encoder competing with its own work is a fair test, arguably fairer, and nobody runs an encoder on an unloaded server; half load is the compromise, and our cache sensitivity is to be optimised. Owner: score locally where possible (95 %+ of earlier dev spend was metric computation the local GPU does free). Decided after seeing timing results on 8 sealed clips (sealed log 18); no quality was read |
-| BP-4.0, configuration rule | 2026-11-25 | Section 3's five-rule configuration rule: real-time defaults; overrides only for shared constraints; Fixed QP takes the standards' low-delay test structure (JVET CTC LDP for H.264/HEVC/VVC, AOM CTC low delay for AV1/VP9/AV2); CBR keeps each encoder's own real-time structure; everything else default, including the quantizer range (max 63). Applied to the record after the mapping audit | Owner, 2026-11-25: one definitive answer to what a fair configuration is, after repeated rounds; max-q 52 overshot the low rungs and flattered libvpx/libaom through the common set |
+| BP-4.0, configuration rule | 2026-11-25 | Section 3's five-rule configuration rule: real-time defaults; overrides only for shared constraints; Fixed QP: no temporal layers, and each encoder's own QP cadence (no cadence imposed or removed; amended the same day from "match the standards' low-delay conditions"); CBR keeps each encoder's own real-time structure and cadence; everything else default, including the quantizer range (max 63). Applied to the record after the mapping audit | Owner, 2026-11-25: one definitive answer to what a fair configuration is, after repeated rounds; max-q 52 overshot the low rungs and flattered libvpx/libaom through the common set |
