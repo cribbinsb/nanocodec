@@ -112,6 +112,90 @@
    "seen": "2026-11-23",
    "by": "bench-method (BP-2 review response measurements)",
    "why": "coded and scored by every encoder and variant to design BP-2 (docs/analysis/benchmark-procedure-response-2026-11-23.md)"
+  },
+  {
+   "name": "ho_epic_kitchens_p35_101",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "ho_epic_kitchens_p33_108",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "hob_wm_festivals_canada_day_music_festival_2021_vanier_pa",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "hob_wm_music_ululation",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "ho_wm_drone_drone_video_of_annelinn_2021",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "ho_wm_night_snails_and_slugs_at_night_in_dnipro_by_b",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "ho_ucf_crimes_normal_videos683_x264",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "ho_wm_city_mbta_route_sl1_bus_switching_power_at_si",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "hob_wm_texture_amtrak_cascades_airo_venture_trainset_pu",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "ho_wm_texture_yellowstone_lower_falls_20190716_085646_",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "ho_vcd2_fac675bc4591ea68efda419845af84de",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
+  },
+  {
+   "name": "ho_vcd2_f62c21e3002cc30d30f8a69c7bd0c82f",
+   "set": "heldout_2026-11-23b",
+   "seen": "2026-11-25",
+   "by": "coordinator (reference-options audit, unlogged; found 2026-11-25 09:1x)",
+   "why": "coded and scored by reference-encoder command variants (libvpx, libaom, SVT-AV1, Kvazaar, x264, x265) to choose reference commands (scratch/ref-options; sealed log 20)"
   }
  ]
 }
