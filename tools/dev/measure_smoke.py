@@ -3,7 +3,7 @@
 
     python3 tools/dev/measure_smoke.py [--commit COMMIT]
 
-One staged-off screen of H.264 medium against itself on 2 smoke clips (60 frames), through
+One staged-off screen of H.264 medium against itself on 2 small train clips (60 frames), through
 aws_measure with GPU scoring (`--score gpu`): a warm Graviton box (baked image), the encode
 round, the stream transfer, the PC's GPU scoring service, the result and its phase timeline.
 It fails loudly (non-zero exit, one line saying why) on any error, on any phase over its
@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-SMOKE_CLIPS = ("meva_hospital_static", "mot20_02_crowd")
+SMOKE_CLIPS = ("texture_stockholm_360p", "bodycam_antare_0815")
 SMOKE_FRAMES = 60
 SMOKE_BUDGET_S = 300
 SMOKE_USD = 0.10
