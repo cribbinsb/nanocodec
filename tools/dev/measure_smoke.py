@@ -3,7 +3,7 @@
 
     python3 tools/dev/measure_smoke.py [--commit COMMIT]
 
-One staged-off screen of H.264 medium against itself on 2 small train clips (60 frames), through
+One staged-off screen of H.264 medium (candidate: hold on, SMOKE_PARAM) on 2 small train clips (60 frames), through
 aws_measure with GPU scoring (`--score gpu`): a warm Graviton box (baked image), the encode
 round, the stream transfer, the PC's GPU scoring service, the result and its phase timeline.
 It fails loudly (non-zero exit, one line saying why) on any error, on any phase over its
@@ -24,6 +24,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SMOKE_CLIPS = ("texture_stockholm_360p", "bodycam_antare_0815")
 SMOKE_FRAMES = 60
+#: The candidate's one setting: a screen refuses a candidate identical to its anchor. Hold
+#: leaves these clips' streams unchanged (no repeated frames), so the run decides nothing.
+SMOKE_PARAM = "hold.enable=1"
 SMOKE_BUDGET_S = 300
 SMOKE_USD = 0.10
 
@@ -45,6 +48,7 @@ def main() -> None:
         argv = [sys.executable, str(REPO / "tools/dev/aws_measure.py"), "--score", "gpu",
                 "--budget", str(SMOKE_USD), "--",
                 "python3", "-m", "nceval.screen", "--codec", "h264", "--binary", str(binary),
+                "--param", SMOKE_PARAM,
                 "--clips", ",".join(SMOKE_CLIPS), "--no-staged", "--frames", str(SMOKE_FRAMES),
                 "--json", str(out)]
         started = time.monotonic()

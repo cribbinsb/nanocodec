@@ -57,33 +57,41 @@ REVISION = 1
 def _luma_blocks(frame: np.ndarray) -> np.ndarray:
     """The luma plane padded to whole 8x8 blocks by edge replication, as (rows, cols, 8, 8)."""
     h, w = frame.shape
-    padded = np.pad(frame, ((0, (-h) % BLOCK), (0, (-w) % BLOCK)), mode="edge").astype(np.int32)
+    padded = np.pad(frame, ((0, (-h) % BLOCK), (0, (-w) % BLOCK)), mode="edge").astype(np.int16)
     rows, cols = padded.shape[0] // BLOCK, padded.shape[1] // BLOCK
     return padded.reshape(rows, BLOCK, cols, BLOCK).swapaxes(1, 2)
 
 
-def _could_hold(cur: np.ndarray, ref: np.ndarray) -> bool:
-    diff = np.abs(cur - ref)
-    full = diff.sum(axis=(2, 3))
-    even = diff[:, :, ::2, :].sum(axis=(2, 3)) * EVEN_ROW_SAD_SCALE
-    sad_ok = np.minimum(full, even) <= SAD_LIMIT
-    if sad_ok.all():
+class _Frame:
+    """A frame's blocks and their moments (all rows, and even rows), computed once."""
+
+    def __init__(self, luma: np.ndarray):
+        self.blocks = _luma_blocks(luma)
+        wide = self.blocks.astype(np.int64)
+        even = wide[:, :, ::2, :]
+        self.moments = (wide.sum(axis=(2, 3)), (wide ** 2).sum(axis=(2, 3)))
+        self.even_moments = (even.sum(axis=(2, 3)), (even ** 2).sum(axis=(2, 3)))
+
+
+def _could_hold(cur: _Frame, ref: _Frame) -> bool:
+    diff = np.abs(cur.blocks - ref.blocks)
+    full = diff.sum(axis=(2, 3), dtype=np.int32)
+    even = diff[:, :, ::2, :].sum(axis=(2, 3), dtype=np.int32) * EVEN_ROW_SAD_SCALE
+    failing = np.minimum(full, even) > SAD_LIMIT
+    if not failing.any():
         return True
-    moments_equal = _moments_equal(cur, ref) | _moments_equal(cur[:, :, ::2, :], ref[:, :, ::2, :])
-    return bool((sad_ok | moments_equal).all())
-
-
-def _moments_equal(cur: np.ndarray, ref: np.ndarray) -> np.ndarray:
-    """Per block, equal sum and sum of squares (so equal sum of squared deviations)."""
-    sq = lambda a: (a.astype(np.int64) ** 2).sum(axis=(2, 3))  # noqa: E731
-    return (cur.sum(axis=(2, 3)) == ref.sum(axis=(2, 3))) & (sq(cur) == sq(ref))
+    # the exact-repeat test (against an unreferenced last frame) for the blocks the SAD
+    # bound fails: equal (sum, sum of squares) on all rows, or on the even rows
+    same = ((cur.moments[0] == ref.moments[0]) & (cur.moments[1] == ref.moments[1])) | \
+        ((cur.even_moments[0] == ref.even_moments[0]) & (cur.even_moments[1] == ref.even_moments[1]))
+    return bool(same[failing].all())
 
 
 def window_is_inert(lumas: list[np.ndarray]) -> bool:
-    blocks = [_luma_blocks(y) for y in lumas]
-    for i in range(1, len(blocks)):
+    frames = [_Frame(y) for y in lumas]
+    for i in range(1, len(frames)):
         for d in range(1, min(MAX_REFERENCE_DISTANCE, i) + 1):
-            if _could_hold(blocks[i], blocks[i - d]):
+            if _could_hold(frames[i], frames[i - d]):
                 return False
     return True
 
