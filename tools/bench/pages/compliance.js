@@ -5,6 +5,10 @@ import { el, fail, loadData, pct, table } from './common.js';
 import { banner, statement, viewTitle } from './bp3.js';
 
 const share = (value) => `${(100 * value).toFixed(2)}%`;
+// The bucket replay's two measures (report.py): drained at the stream's own achieved rate (the
+// fair one: an encoder cannot gain by undershooting) and at the target rate.
+const peak = (measure, key) => (measure ? measure[key].toFixed(2) : '–');
+const over = (measure) => (measure ? share(measure.share_points_over_1) : '–');
 const ratio = (value) => (value === null || value === undefined ? '–' : value.toFixed(3));
 
 function section(data, view) {
@@ -20,10 +24,12 @@ function section(data, view) {
       name,
       { label: 'Points', num: true, cell: (r) => String(r.c.points) },
       { label: 'Frames', num: true, cell: (r) => String(r.c.frames) },
-      { label: 'Frames over the bucket', num: true, cell: (r) => share(r.c.share_frames_over) },
-      { label: 'Points with a frame over it', num: true, cell: (r) => share(r.c.share_points_over) },
-      { label: 'Worst excess (buffers)', num: true, cell: (r) => r.c.worst_excess_buffers.toFixed(2) },
-      { label: '95th-percentile peak (buffers)', num: true, cell: (r) => r.c.p95_peak_buffers.toFixed(2) },
+      { label: 'Own rate: 95th-percentile peak (buffers)', num: true, cell: (r) => peak(r.c.own_rate, 'p95_peak_buffers') },
+      { label: 'Own rate: worst peak', num: true, cell: (r) => peak(r.c.own_rate, 'worst_peak_buffers') },
+      { label: 'Own rate: points over 1.0', num: true, cell: (r) => over(r.c.own_rate) },
+      { label: 'Target rate: worst peak', num: true, cell: (r) => peak(r.c.target_rate, 'worst_peak_buffers') },
+      { label: 'Target rate: points over 1.0', num: true, cell: (r) => over(r.c.target_rate) },
+      { label: 'First key, median (s of own rate)', num: true, cell: (r) => (r.c.first_key_seconds ? r.c.first_key_seconds.median.toFixed(2) : '–') },
       { label: 'Rate over target', num: true, cell: (r) => ratio(r.c.mean_rate_over_target) },
     ], rows, cls),
     el('h3', {}, 'Exclusion check: the families that lost clips'),

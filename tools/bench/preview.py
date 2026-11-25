@@ -206,7 +206,7 @@ def commit_date(commit: str) -> str | None:
     return shown.stdout.strip() or None
 
 
-def build_identity(manifests: list[dict], store: Path) -> dict:
+def build_identity(manifests: list[dict], store: Path, checked: dict | None = None) -> dict:
     """The builds a report's runs coded with, from the build record whose SHA-256s equal the
     run manifests' (never from a name): ours (commit, its date, version, how it was built)
     and each reference encoder (pinned ref and commit, LTO, PGO). A binary the record does
@@ -222,7 +222,11 @@ def build_identity(manifests: list[dict], store: Path) -> dict:
             sums[Path(name).name] = sha
     ours = read_json(store / "BUILD.json").get(OWN_BINARY)
     own = None
-    if ours and used.get(OWN_BINARY) == {ours["sha256"]}:
+    # a mixed report (our families re-measured beside reused references) names the one build
+    # its nanocodec families were coded with (V25 per family); the reused runs' manifests
+    # also hash the earlier build, which coded none of the points shown
+    proven = (checked or {}).get(OWN_BINARY, {}).get("sha256")
+    if ours and (proven == ours["sha256"] if proven else used.get(OWN_BINARY) == {ours["sha256"]}):
         own = {"commit": ours["commit"][:COMMIT_SHOWN], "date": commit_date(ours["commit"]),
                "version": ours["version"].removesuffix(ours["commit"]).strip(),
                "build": ours["build"], "sha256": ours["sha256"]}
@@ -250,6 +254,8 @@ def view(dataset: Dataset, mode: str, series: str, path: Path, store: Path) -> d
     families = body["families"]
     twins = same_streams(families)
     thin = body["common_clips"] < THIN_COMMON_SHARE * body["view_clips"]
+    # the builds the report's points were coded with, as its provenance checked them (V25)
+    checked = report["provenance"].get("encoders", {})
     manifests = report["manifests"]
     return {
         "id": f"{dataset.key}-{mode}", "dataset": dataset.key, "rate_mode": mode,
@@ -263,7 +269,10 @@ def view(dataset: Dataset, mode: str, series: str, path: Path, store: Path) -> d
         "procedure_commits": sorted({m["procedure_commit"] for m in manifests}),
         "patches": recorded(manifests, "patches"),
         "exceptions": recorded(manifests, "exceptions"),
-        "binaries": manifests[0]["binaries"], "build": build_identity(manifests, store),
+        "binaries": manifests[0]["binaries"] | {
+            name: encoder["sha256"] for name, encoder in checked.items()
+            if name in manifests[0]["binaries"] and encoder.get("sha256")},
+        "build": build_identity(manifests, store, checked),
         "envelope": report["envelope"], "speed_provisional": report["speed_provisional"],
         "refused_windows": report["refused_boxes"],
         "same_streams": twins, "source": str(path),
