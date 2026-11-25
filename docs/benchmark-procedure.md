@@ -153,16 +153,22 @@ fairness record (section 17) applies them flag by flag.
    dropping on main rows. Every such flag names its constraint in the record. No flag is added
    for any other reason: not for quality, not for speed, and not to make one encoder look
    like another.
-3. **Fixed QP uses the standards' low-delay test structure:**
-   - **which standard:** JVET's common test conditions, low delay P, for H.264, HEVC and VVC
-     encoders; AOM's common test conditions, low delay, for AV1, VP9 and AV2 encoders;
-   - **what it fixes:** past references only, the CTC's GOP and its per-picture QP offsets,
-     and a key frame only at the start;
-   - **how:** each encoder reproduces it with its own options as closely as it can. Where it
-     cannot (for example, no per-picture QP offsets), it runs its default low-delay structure,
-     and the record states what it cannot match.
-4. **CBR takes no structure override.** The encoder's own real-time default structure stands,
-   flat P or temporal layers, as long as no picture references a later one.
+3. **Fixed QP follows the standards' low-delay test conditions:** JVET's common test
+   conditions, low delay P, for H.264, HEVC and VVC encoders; AOM's common test conditions, low
+   delay, for AV1, VP9 and AV2 encoders. They fix two separate things, and each is matched on
+   its own:
+   - **a. The prediction structure:** which pictures each picture may reference (the CTC's
+     reference lists, past pictures only), and a key frame only at the start. This is not a
+     temporal-layer hierarchy unless the CTC's reference lists make it one.
+   - **b. The quantizer and lambda cadence:** the CTC's per-picture QP offsets and lambda
+     modifiers over its GOP. This is independent of (a). An encoder can apply a QP cadence on
+     sequential prediction, or layered prediction with no cadence.
+
+   Each encoder matches (a) and (b) with its own options as closely as it can. Where it cannot
+   match one of them (for example, QP offsets available only per temporal layer), the record
+   states which part it cannot match and what it runs instead.
+4. **CBR overrides neither the prediction structure nor the QP cadence.** Each encoder keeps
+   its own real-time defaults for both, as long as no picture references a later one.
 5. **Everything not covered by rules 2-4 stays at the encoder's default.** That includes the
    quantizer range: libvpx and libaom run their full range (max 63). A clamp such as 52
    overshoots the low rungs (1.4-1.8 times the target in the 2026-11-25 audit) and so drops
