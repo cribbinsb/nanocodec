@@ -176,36 +176,43 @@ def commit() -> str:
 
 
 #: The benchmark's gate records (RCA R1): a passed rehearsal and an approved preflight envelope,
-#: each for one tools commit.
+#: each for one version of the tools.
 GATE_LOG = Path.home() / "nanocodec-data" / "bench" / "gate.jsonl"
-#: The files whose commit a gate record certifies.
+#: The files a gate record certifies: everything a run executes or uploads (tools/bench, the
+#: nceval modules and the AWS session it imports).
 TOOLS_PATHS = ("tools/bench", "tools/dev/aws_session.py", "eval/nceval")
 
 
-def tools_commit() -> str:
-    """The tools commit a gate record names: HEAD, refused when the tools differ from it (a
-    rehearsal of uncommitted tools certifies nothing)."""
+def tools_version() -> str:
+    """The version of the tools a gate record names: a hash of TOOLS_PATHS' git trees at HEAD,
+    so a commit elsewhere (a doc, a crate, another tool) keeps the rehearsal valid; keyed on
+    HEAD, every unrelated landing forced a new metal rehearsal or `--ungated` (8 ungated
+    launches by 2026-11-25; docs/analysis/time-audit-2026-11-25.md). Refused when the tools
+    differ from HEAD (a rehearsal of uncommitted tools certifies nothing)."""
     dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", *TOOLS_PATHS],
                            capture_output=True, text=True, check=True).stdout.strip()
     if dirty:
         raise SystemExit(f"refused: the tools have uncommitted changes:\n{dirty}")
-    return commit()
+    trees = subprocess.run(["git", "-C", str(REPO), "rev-parse",
+                            *(f"HEAD:{path}" for path in TOOLS_PATHS)],
+                           capture_output=True, text=True, check=True).stdout.split()
+    return hashlib.sha256(" ".join(trees).encode()).hexdigest()
 
 
 def record_gate(kind: str, **fields) -> None:
     GATE_LOG.parent.mkdir(parents=True, exist_ok=True)
     with open(GATE_LOG, "a") as f:
-        f.write(json.dumps({"kind": kind, "commit": tools_commit(),
+        f.write(json.dumps({"kind": kind, "tools": tools_version(), "commit": commit(),
                             "time": datetime.datetime.now(datetime.timezone.utc).isoformat(
                                 timespec="seconds"), **fields}) + "\n")
 
 
 def gate_refusal(tools: str, log: Path = GATE_LOG) -> str | None:
-    """Why a full launch on `tools` is refused (RCA R1), or None: it needs a passed rehearsal
-    and an approved preflight envelope recorded for that same commit."""
+    """Why a full launch on tools version `tools` is refused (RCA R1), or None: it needs a
+    passed rehearsal and an approved preflight envelope recorded for that same version."""
     records = [json.loads(line) for line in (log.read_text().splitlines() if log.exists()
                                              else []) if line.strip()]
-    mine = [r for r in records if r.get("commit") == tools]
+    mine = [r for r in records if r.get("tools") == tools]
     missing = [what for kind, what in (("rehearsal", "a passed rehearsal (`fleet.py rehearse`)"),
                                        ("approval", "an approved preflight envelope "
                                                     "(`fleet.py preflight --approve USD`)"))
@@ -1325,10 +1332,10 @@ def score(a) -> None:
 
 def check_gate(a) -> None:
     """RCA R1: a full launch needs a passed rehearsal and an approved envelope on the same tools
-    commit; `--ungated REASON` overrides, printed and recorded."""
+    version; `--ungated REASON` overrides, printed and recorded."""
     if getattr(a, "rehearsal", False):
         return
-    tools = tools_commit()
+    tools = tools_version()
     why = gate_refusal(tools)
     if why is None:
         return

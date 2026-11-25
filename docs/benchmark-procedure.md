@@ -93,10 +93,11 @@ gives the decision, the alternatives that were considered and why they were reje
 5. **No manual steps.** Stage, run, score and report are commands of `tools/bench/fleet.py` and
    `report.py` (section 13).
 6. **Rehearse, then run (BP-3.11).** No full run starts until `fleet.py rehearse` has passed on
-   the same tools commit, and until `fleet.py preflight` has shown its checks and cost envelope
-   and the envelope has been approved once (`preflight --approve USD`). `fleet.py run` enforces
-   it: it refuses unless both are recorded in `bench/gate.jsonl` for the committed tools it
-   runs; `--ungated REASON` overrides, printed and recorded. Progress, ETAs and spend come from
+   the same tools (the git trees of `tools/bench`, `eval/nceval` and `tools/dev/aws_session.py`,
+   so a commit elsewhere keeps a rehearsal valid; 2026-11-25), and until `fleet.py preflight`
+   has shown its checks and cost envelope and the envelope has been approved once
+   (`preflight --approve USD`). `fleet.py run` enforces it: it refuses unless both are recorded
+   in `bench/gate.jsonl` for the committed tools it runs; `--ungated REASON` overrides, printed and recorded. Progress, ETAs and spend come from
    `fleet.py status`, never from hand estimates.
 
 ## 2. Machines (authoritative)
@@ -963,7 +964,7 @@ Phase now: **full-start**; values per phase:
 | T13 | VVenC look-ahead latency, to decide whether it may run CBR | measured |
 | T17 | ISA tier per encoder on c8i (x86) and c8g (NEON / SVE / SVE2), from the runs' banners, into the record | the record lists them |
 | T18 | `fleet.py preflight`: disk, quota and the benchmark cap, the PC's address, spot prices and reclaim rates by zone, the cost envelope to approve once | done (landed); the next run starts with it |
-| T22 | A live `fleet.py rehearse` on the tools commit of the next run (stage, encode and time with a forced reclaim, validity, Arm scoring, report) | it passes before any full run |
+| T22 | A live `fleet.py rehearse` on the tools version of the next run (stage, encode and time with a forced reclaim, validity, Arm scoring, report) | it passes before any full run |
 | T19 | Superseded by BP-4: scoring is local (T25) | — |
 | T20 | Superseded by BP-4: no canaries or references; the check set (section 6) replaces them | — |
 | T21 | `fleet.py recover`: book and clean up orphaned boxes after a PC crash (today a scratch tool) | landed and tested |
