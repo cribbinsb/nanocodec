@@ -55,6 +55,7 @@ use crate::gate_net::{GateEvidence, GateInputs, GateNetConfig};
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::linear_threshold::{LinearThreshold, noise_feature};
+use crate::link::DistanceRatio;
 use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
 
@@ -431,7 +432,7 @@ pub struct MotionInputs<'a> {
     /// Last frame's 32x32 field, if any (temporal full-pel candidates).
     pub last_32x32: Option<&'a AggregatedField>,
     /// Last frame's 16x16 field, if any (candidates for mixed motion).
-    pub last_16x16: Option<&'a AggregatedField>,
+    pub last_16x16: Option<SeedField<'a>>,
     /// Last frame's camera motion (global seed; `GlobalMotion::NONE` if
     /// none).
     pub last_global: GlobalMotion,
@@ -1315,11 +1316,33 @@ impl SbSearchContext<'_, '_> {
     }
 }
 
+/// A field of last frame's vectors, read as candidates at this frame's
+/// reference distance. The vectors are rescaled where they are read: only
+/// the superblocks with mixed motion read their sixteen, so rescaling the
+/// whole field for every frame whose distance changed (most frames of a
+/// layered stream) was nearly all unread work (0.3 % of AV1 veryfast's
+/// P-frame instructions, x86 callgrind 2026-11-25; streams identical).
+#[derive(Debug, Clone, Copy)]
+pub struct SeedField<'a> {
+    /// The field as last frame's search left it.
+    pub field: &'a AggregatedField,
+    /// Last frame's reference distance to this frame's.
+    pub ratio: DistanceRatio,
+}
+
+impl SeedField<'_> {
+    /// The rescaled vector of block (`col`, `row`), if it is in the field.
+    fn vector(&self, col: usize, row: usize) -> Option<Mv> {
+        let block = self.field.blocks.try_get(col as isize, row as isize)?;
+        Some(self.ratio.scale_mv(block.mv))
+    }
+}
+
 /// Candidate vectors for an SB with mixed motion: last frame's 16x16 vectors
 /// of this SB and this frame's 32x32 vectors next to it (left SB's right
 /// column, top SB's bottom row).
 fn mixed_candidates(
-    last_16x16: Option<&AggregatedField>,
+    last_16x16: Option<SeedField<'_>>,
     fields: &Fields,
     sb_col: usize,
     sb_row: usize,
@@ -1327,8 +1350,7 @@ fn mixed_candidates(
     let mut out = [None; 20];
     if let Some(f) = last_16x16 {
         for (i, slot) in out[..16].iter_mut().enumerate() {
-            let (c, r) = (4 * sb_col + i % 4, 4 * sb_row + i / 4);
-            *slot = f.blocks.try_get(c as isize, r as isize).map(|b| b.mv);
+            *slot = f.vector(4 * sb_col + i % 4, 4 * sb_row + i / 4);
         }
     }
     let (c, r) = (2 * sb_col as isize, 2 * sb_row as isize);
