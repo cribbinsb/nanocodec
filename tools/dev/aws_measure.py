@@ -171,8 +171,9 @@ AUTO_SIZES = ((32, ("c7i.8xlarge", "c6i.8xlarge")),
 #: The box's machine. x86_64 is the packed pair above; aarch64 is Graviton4 (c8g), which coded
 #: 2.6x the packed encodes per dollar of c7i.24xlarge on 2026-11-24 (434k against 165k,
 #: docs/aws-cost-guide.md). `--arch auto` takes aarch64 when `arm_reason` finds nothing
-#: against it (a command that codes only our encoder, a clean commit behind every build,
-#: the aarch64 anchors and libvmaf here), and x86_64 otherwise or when no c8g box launches.
+#: against it (a command that codes only our encoder, the aarch64 anchors and libvmaf here),
+#: and x86_64 otherwise or when no c8g box launches; an aarch64-able job whose build has no
+#: clean commit is refused, not moved to x86_64 (only `--arch x86_64` takes it there).
 X86, ARM = "x86_64", "aarch64"
 AMI_ARCH = {X86: "amd64", ARM: "arm64"}
 ARCH_CHOICES = ("auto", X86, ARM)
@@ -730,7 +731,8 @@ def arm_command(command: Command) -> bool:
 
 def arm_reason(runs: list[Plan], arms: list[Arm]) -> str | None:
     """Why these runs cannot go to an aarch64 box (None: they can), the aarch64 builds
-    found on the way set on the arms (made on the build box when missing)."""
+    found on the way set on the arms (made on the build box when missing). SystemExit when
+    they could but a build has no clean commit (its aarch64 twin cannot be built)."""
     # an encode round codes our encoder only (nceval.gpuscore): any GPU command may go
     others = sorted(" ".join(filter(None, (r.command.module, r.command.sub))) for r in runs
                     if not getattr(r, "encode_only", False) and not arm_command(r.command))
@@ -743,7 +745,12 @@ def arm_reason(runs: list[Plan], arms: list[Arm]) -> str | None:
     commits = {arm.binary: commit_of(arm.binary) for arm in arms}
     dirty = [str(b) for b, c in commits.items() if c is None]
     if dirty:
-        return f"no clean commit behind {', '.join(dirty)} (an aarch64 build needs one)"
+        # never a quiet x86 fallback (2026-11-25: a dirty build took a 48-vCPU c6i box in
+        # place of a 96-vCPU Graviton and doubled the wall time); --arch x86_64 still may
+        raise SystemExit(
+            f"no clean commit behind {', '.join(dirty)}: an aarch64 build needs one. Rebuild "
+            f"from the commit (NC_NANOCODEC_BIN=$(tools/dev/binary_for.sh COMMIT)), or pass "
+            f"--arch {X86} to measure this build on an x86 box")
     import aws_cpu_ab
     for arm in arms:
         arm.aarch64 = aws_cpu_ab.release_build(commits[arm.binary], ARM)

@@ -396,6 +396,24 @@ def test_only_a_clean_commit_names_an_aarch64_build(monkeypatch):
         assert aws_measure.commit_of(Path("nanocodec")) == expected
 
 
+def test_auto_refuses_a_dirty_build_instead_of_a_quiet_x86_box(tmp_path, monkeypatch):
+    """2026-11-25: a dirty candidate silently took a 48-vCPU x86 box in place of a 96-vCPU
+    Graviton; --arch auto now refuses it, and only --arch x86_64 takes it to x86."""
+    arm_anchors = tmp_path / aws_measure.ARM
+    for tool in ("vmaf", *aws_measure.BOX_DECODERS):
+        (arm_anchors / "bin" / tool).parent.mkdir(parents=True, exist_ok=True)
+        (arm_anchors / "bin" / tool).write_text("")
+    (arm_anchors / aws_measure.VMAF_V1_MODEL).parent.mkdir(parents=True, exist_ok=True)
+    (arm_anchors / aws_measure.VMAF_V1_MODEL).write_text("")
+    monkeypatch.setenv("NC_ANCHORS", str(tmp_path / aws_measure.X86))
+    monkeypatch.setattr(aws_measure, "version_of", lambda binary: "nanocodec 0.6.0 unknown")
+    run = type("R", (), {"command": aws_measure.Command.parse(["--", *SCREEN])})()
+    dirty = type("A", (), {"binary": Path("nanocodec")})()
+    with pytest.raises(SystemExit, match="binary_for.sh"):
+        aws_measure.choose_machine("auto", [run], [dirty])
+    assert aws_measure.choose_machine(aws_measure.X86, [run], [dirty]) == aws_measure.X86
+
+
 def test_a_retry_is_seeded_with_the_points_pulled_from_the_lost_box(tmp_path, monkeypatch):
     cache = tmp_path / "cloud"
     monkeypatch.setattr(aws_measure, "CLOUD_WORK", cache)
