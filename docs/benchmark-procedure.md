@@ -34,8 +34,8 @@ outside the project. A result made any other way is not published.
   points stay valid. Their speeds measure a
   different thing (one encode on an idle core) and are never mixed with BP-4 speeds.
 - **Nothing is published**: the publish freeze (2026-11-23) holds until the owner decides.
-  The runs are release-measure runs. All are in the **interim phase** (initial buffer fullness
-  1.0 s, section 8), which is never published.
+  The runs are release-measure runs, made with the buffer starting full (1.0 s, section 8). BP-3
+  runs also ran ours at `--strict-buffer`, which BP-4 drops.
 
 ## 1. Principles
 
@@ -131,7 +131,8 @@ A run that has some machines keeps going on them; more join as capacity appears.
 - **Arm SIMD tiers on c8g** (NEON, SVE or SVE2), from each encoder's banner (V21), are listed in
   the record too.
   - x265 is built with SVE2 for Graviton.
-  - **Ours is NEON-only today.**
+  - **Ours: NEON, with SVE2 kernels for the residual (diff) and transform families since
+    7464aac9e (2026-11-24, in build 889309c99); the rest is NEON.**
   - Each encoder uses its own best code, which is fair, but the asymmetry is stated beside
     every c8g figure.
 
@@ -400,19 +401,14 @@ also code one point past each end:
 
 ## 8. Rate compliance (CBR)
 
-- **One bucket shape for every encoder:** capacity 1 s, the decoder side starting F full
-  (F = 1.0 s in the interim phase, all runs so far; 600 ms in the final phase), every counted
-  bit in. Each encoder is configured to its target as far as its options allow (section 17).
-- **The two phases never share a chart or comparison,** and nothing is published at the
-  interim phase. The final phase starts when our encoder has an initial-fullness setting (task
-  T2).
-- **Each encoder runs at its own CBR configuration.** Ours runs at one buffer
-  (`--strict-buffer`) with its key cap at the phase's initial credit, as run on 2026-11-24;
-  the bound and the key strategy are the owner's pending decision (BP-3.13). Its inputs: his
-  2026-11-22 decision for a 1.15-buffer default (docs/analysis/cbr-buffer-references-2026-11-22.md)
-  and the fairness review (scratch/fair-cbr/fair-cbr-procedure-2026-11-25.md). The references
-  run at their VBV settings (section 17). How close each one holds the bucket is a result,
-  published as follows:
+- **One bucket shape for every encoder:** capacity 1 s, the decoder side starting full
+  (1.0 s), every counted bit in. Each encoder is configured to it as far as its options allow
+  (section 17). The 600 ms "final" phase of BP-3 is dropped (owner, 2026-11-25).
+- **Each encoder runs its own CBR rate control against that configured buffer, and none is
+  forced to hard-enforce it** (owner, 2026-11-25, BP-4.0). Ours runs at its default bound
+  (1.15 buffers, a key up to one buffer: `params.rs`), with no `--strict-buffer` and no key-cap
+  override. This restores the owner's 2026-11-22 decision. How close each encoder holds the
+  bucket is a result, published as follows:
 - **Every point counts in the BD.** Compliance is published beside it per encoder, with no
   threshold or marker. Denominator: every coded point and frame of the view's clips.
   - **Primary, the bucket at the stream's own rate:** drained at the point's achieved average
@@ -654,7 +650,6 @@ scored streams can be timed under BP-4 (`--discard-streams`, V11), with no new s
 **Deferred:**
 - the c6a (Zen 3) series;
 - the Jetson series;
-- the final phase (F = 600 ms, after T2);
 - the 600-frame windows (one key, and a key every 150) on the history subset.
 
 **Budget:**
@@ -711,7 +706,7 @@ scored streams can be timed under BP-4 (`--discard-streams`, V11), with no new s
 |---|---|
 | rate_kbps | the only ladder: 300 / 500 / 800 / 1200 kbps at 720p30, target = rung x (pixels / 1280x720)^0.75 x (fps / 30)^0.5, capped at half the source bitrate (owner, 2026-11-23) |
 | buffer_ms | 1000 |
-| initial_level_ms | 1000 until T2 lands (phase interim), then 600 for all (phase final) |
+| initial_level_ms | 1000: the buffer starts full for every encoder (owner, 2026-11-25) |
 | optimal_level_ms | 600 |
 | peak | equal to the target (no encoder gets a higher drain rate) |
 | frames | 150 ("ours", VC-1K); 130 (AOM-CTC, the CTC's count) |
@@ -724,14 +719,13 @@ scored streams can be timed under BP-4 (`--discard-streams`, V11), with no new s
 | resize | allowed where it is the encoder's own recommended real-time setting: ours on (AV1), the references as their projects' real-time examples set it (off); size-changed frames are scored after one pinned upscale (nceval.display, bilinear centre-aligned) for all |
 | sei | every stream loses its SEI NAL units (H.264 6, HEVC 39/40, VVC 23/24), AV1 metadata OBUs (5) and AV2 metadata OBUs (8/9) after the timed encode (nceval.streamstrip); decoded frames are checked identical in both standard decoders and ours; bytes removed recorded per point; x265 also runs --no-info |
 | zero_line | x264 medium (coordinator for the owner, 2026-11-23): each single-metric BD uses x264 medium's twin tuned for that metric as its zero (BD-PSNR against --tune zerolatency,psnr, BD-MS-SSIM against --tune zerolatency,ssim, BD-VMAF against the default --tune zerolatency); the composite BD-J uses the default tune. Every chart and headline states its zero's tune in the label, and a headline quoting a saving shows the default-tune and PSNR-tune numbers side by side |
-| validity | one external replay: 1 s bucket, the phase's initial decoder fullness (1000 ms, then 600 ms), drain at the target, every counted bit; published per encoder as continuous compliance figures beside the BD (all points count in the BD; procedure section 8) |
+| validity | one external replay: 1 s bucket, initial decoder fullness 1000 ms, drain at the target, every counted bit; published per encoder as continuous compliance figures beside the BD (all points count in the BD; procedure section 8) |
 
-Phase now: **interim**; values per phase:
+Phase now: **full-start**; values per phase:
 
-| Phase | INIT_MS | VBV_INIT | KEY_CAP |
-|---|---|---|---|
-| interim | 1000 | 1.0 | 1.0 |
-| final | 600 | 0.6 | 0.6 |
+| Phase | INIT_MS | VBV_INIT |
+|---|---|---|
+| full-start | 1000 | 1.0 |
 
 ### nanocodec-{codec}@{preset} (nanocodec)
 
@@ -741,7 +735,7 @@ Phase now: **interim**; values per phase:
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `--bitrate --buffer-ms 1000 --peak-bitrate {KBPS}` | CBR target; 1 s buffer; drain at the target | the shared rate, buffer and peak | the default peak is 2x the target (rate_control.rs); BP-2 sets it to the target, as x264/x265 --vbv-maxrate | none known |
-| `--strict-buffer --param rate.key_cap_buffer={KEY_CAP}` | never pass one buffer (re-codes a frame that would); a key takes at most {KEY_CAP} buffer | the phase's initial credit: 1.0 s now (as x264/x265 --vbv-init 1.0, SVT/libvpx/libaom --buf-initial-sz=1000), 0.6 s after T2 (then with --buffer-initial-ms 600) | our default allows 1.15 buffers and a whole buffer for a key (params.rs); the references are configured to 1 buffer and 0.6 s. The headline runs ours at one buffer as run on 2026-11-24, pending the owner's decision on the bound and the key strategy (BP-3.13); the owner's 2026-11-22 decision for the 1.15 default (docs/analysis/cbr-buffer-references-2026-11-22.md) and the fairness review (scratch/fair-cbr/fair-cbr-procedure-2026-11-25.md) are its inputs, and compliance is published at the stream's own rate and at the target | our controller re-codes to hold the bucket; the references plan against it and may still overshoot. Both are judged by the same replay. Our RC has no explicit initial-fullness setting: an engine task (response, owner question Q2) |
+| `(no buffer-enforcement flag: --buffer-ms 1000 at our default bound)` | our rate control's own bound against the 1 s buffer (default 1.15 buffers, a key up to one buffer: params.rs) | our default, as every reference runs its own rate control against the configured 1 s buffer | owner, 2026-11-25 (BP-4.0, option a): every encoder is configured to the same 1 s buffer and none is forced to hard-enforce it; ours no longer runs --strict-buffer or a key cap override. Compliance (the one replay at the stream's own rate and at the target) is published beside every BD, so any overshoot shows. Restores the owner's 2026-11-22 decision for the 1.15 default | none |
 | `--param rate.first_key_lookahead_off=1` | the start-up lookahead (frame 1 read before frame 0 is coded) no longer sizes the first key | off | every reference runs with zero lookahead (--rc-lookahead 0, --lag-in-frames=0) | the CLI still reads frame 1 early (I/O only); measured effect of the cap: response B2 |
 | `--param hold.enable=0` | frame hold (a frame that would not change the picture is not coded) | off until the all-skip mode exists, then that mode (owner question Q1) | the references run with frame skipping and dropping off (openh264 --frame-skip 0; libvpx/libaom/SVT without drop-frame); rate-control dropping (--frame-drop) is off by default for ours | measured hold frequency and cost: response B1 |
 | `(adaptive coded resolution: default, on for AV1)` | AV1 codes at half size per dimension at very low rates (standard reference scaling, no key frame) | on (owner, 2026-11-23: an allowed coding tool in standard syntax) | each reference uses resize where its project's recommended real-time configuration does: libvpx's and libaom's real-time examples set it off (vpx_temporal_svc_encoder.c rc_resize_allowed = 0; svc_encoder_rtc.cc rc_resize_mode = 0), SVT's RTC default is off; scoring upscales any size-changed frame with one pinned filter for all (section 6) | measured: response Q3 (how often ours switches, its BD effect, and the references with dynamic resize on) |
@@ -759,7 +753,7 @@ Phase now: **interim**; values per phase:
 | Flags | Controls | Value | Why fair | Remaining asymmetry |
 |---|---|---|---|---|
 | `--tune zerolatency[,psnr|,ssim]` | low-delay settings (no B-frames, no lookahead, no mb-tree, sliced-threads off at 1 thread); the twins turn psycho-visual tuning to the metric | x264's own real-time tune (x264 --fullhelp: 'zerolatency'); twins as x264 documents for metric runs | the twin that suits each metric is charted (review M9: the rule per metric is fixed in the manifest) | --tune psnr disables AQ, which is not x264's best for VMAF/MS-SSIM: the default-tune family is charted beside it |
-| `--bitrate --vbv-maxrate {KBPS} --vbv-bufsize {KBPS} --vbv-init {VBV_INIT}` | ABR inside a VBV: peak = target, 1 s buffer, decoder buffer {VBV_INIT} full at start | the shared bucket in the current phase (1.0, then 0.6) | same bucket as everyone; x264's default --vbv-init is 0.9 | measured: 0.9 -> 0.6 costs x264 medium 1.4 % BD-PSNR-YUV (response B3); 0.9 -> 1.0 not measured |
+| `--bitrate --vbv-maxrate {KBPS} --vbv-bufsize {KBPS} --vbv-init {VBV_INIT}` | ABR inside a VBV: peak = target, 1 s buffer, decoder buffer {VBV_INIT} full at start | the shared bucket: 1 s, starting full | same bucket as everyone; x264's default --vbv-init is 0.9 | measured: 0.9 -> 0.6 costs x264 medium 1.4 % BD-PSNR-YUV (response B3); 0.9 -> 1.0 not measured |
 | `--bframes 0 --rc-lookahead 0 --no-scenecut --keyint/--min-keyint {KEYINT}` | flat P, no lookahead, no scene-cut keys, one key | the shared structure | same for all | none |
 | `--threads 1` | one thread (also no lookahead thread) | the shared thread count | same for all | x264 is designed around threads (review M10): stated |
 | `(SEI, post-processing)` | x264 writes a ~0.6 kB user-data SEI with its options; x264 0.165 has no switch to omit it (x264 --fullhelp) | every SEI NAL is stripped after the timed encode (nceval.streamstrip), the decoded frames checked identical, the bytes removed recorded | the same post-processing strips SEI and metadata from every encoder's stream, ours included. Ours runs with --param stream.encoder_info=0 (its encoder-information SEI/metadata, about 135 B per key since 117de821a, is charged by our rate control), as x265 runs --no-info. Asymmetry, stated: x264 cannot omit its SEI, so its rate control may spend bits on it that are then stripped; measured (response 2) 662 B median per stream, 0.8 % of the stream median, up to 15 % on the smallest streams | none |
@@ -909,5 +903,6 @@ Phase now: **interim**; values per phase:
 | BP-3.14 | 2026-11-25 | Curve rules: a curve needs 2 points after the envelope (4 before); no minimum overlap, the BD is integrated over whatever quality range the curve and the zero line share, and only ranges that do not touch give no BD; each family's median overlap and its clips under the old 0.5 line are reported beside its figure; a point without a metric is out of that metric's curve only, counted; every clip the common set lacks is listed with its families and reasons. Kept: the envelope, the one baseline, the common-set headline with each family's own-set figure, the fall refusal (which the envelope leaves nothing to act on). Reports regenerated from the stored points, no new encode; the BP-3.13 reports kept beside them as `report-bp313.*`. Common sets: "ours" CBR 41 of 94 to 84 of 97 (83 of 97 on the 74aaa1fcd build), VC-1K CBR 77 of 99 to 99 of 100, AOM-CTC CBR 9 of 34 to 24 of 34; both Fixed QP views were already whole (97 of 97, 34 of 34). | Owner decision 2026-11-25, **after seeing results**: everything is BD against one baseline and every encoder should have a BD on every clip; the 4-point and half-overlap rules had cut the "ours" CBR headline to 41 of 94 clips (sealed log 17) |
 | BP-4.0 | 2026-11-25 | **Timing:** loaded speed on whole machines replaces one encode per small box. One bare-metal instance type per chip (c8i.metal-48xl, c8g.metal-24xl; owner, the same day: bare metal only, 2.3-3.1 times cheaper than the non-metal sizes first written here), never mixed, with capacity sought for up to 10 minutes across all zones and cheap regions. One encoder family at a time on every second physical core, longest first, with same-family filler so every timed encode runs under the same load; whole families per machine. A check set at each machine's start and end (V6) replaces the timing references, normalisation and canaries; times are never rescaled. Family-level settling (V24), slot confinement (V8), one type per series (V28). **Scoring:** on the PC (decoders on CPU, VMAF v1 and MS-SSIM on the GPU's VMAFx server), with a 1 % libvmaf CPU parity sample (V27); cloud CPU scoring is the fallback. Scheduler and local scoring are to be built (T23, T25) and trialled (T24) before any run | Owner decision 2026-11-25, on the whole-machine timing test (analysis/whole-box-timing-2026-11-25.md; 100,368 encodes, $3.27): BP-3 timing was slow and dear and refused 8 % (Intel) to 35 % (Graviton) of its times; whole machines repeat to 0.06-0.28 % at half load. Owner: each encoder competing with its own work is a fair test, arguably fairer, and nobody runs an encoder on an unloaded server; half load is the compromise, and our cache sensitivity is to be optimised. Owner: score locally where possible (95 %+ of earlier dev spend was metric computation the local GPU does free). Decided after seeing timing results on 8 sealed clips (sealed log 18); no quality was read |
 | BP-4.0, configuration rule | 2026-11-25 | Section 3's five-rule configuration rule: real-time defaults; overrides only for shared constraints; Fixed QP: no temporal layers, and each encoder's own QP cadence (no cadence imposed or removed; amended the same day from "match the standards' low-delay conditions"); CBR keeps each encoder's own real-time structure and cadence; everything else default, including the quantizer range (max 63). Applied to the record after the mapping audit | Owner, 2026-11-25: one definitive answer to what a fair configuration is, after repeated rounds; max-q 52 overshot the low rungs and flattered libvpx/libaom through the common set |
-| BP-4.0, no Fixed QP | 2026-11-25 | The Fixed QP comparison is removed: BP-4 measures CBR only. BP-3's Fixed QP reports are withdrawn. VVenC (charted in Fixed QP only) leaves the charts. Configuration rule 3 now says there is no Fixed QP mode; rules 1, 2, 4 and 5 apply to CBR | Owner, 2026-11-25: Fixed QP is not well enough defined to be fair or useful. Read from source the same day: at Fixed QP ours varies its quantizer over time (`qp_cadence.rs`, `rate.cadence_fixed_qp`), SVT-AV1 only with temporal layers (`rc_crf_cqp.c: cqp_qindex_calc`), x264 and x265 not at all (`--qp` forces AQ and mb-tree off), and the record had pinned libaom and libvpx to one quantizer |
+| BP-4.0, no Fixed QP | 2026-11-25 | The Fixed QP comparison is removed: BP-4 measures CBR only. BP-3's Fixed QP reports are withdrawn. VVenC (charted in Fixed QP only) leaves the charts. Configuration rule 3 now says there is no Fixed QP mode; rules 1, 2, 4 and 5 apply to CBR | Owner, 2026-11-25: Fixed QP is not well enough defined to be fair or useful. Read from source the same day: at Fixed QP ours varies its quantizer over time (`qp_cadence.rs`, `rate.cadence_fixed_qp`), SVT-AV1 only with temporal layers (`rc_crf_cqp.c: cqp_qindex_calc`), x264 and x265 not at all (`--qp` forces AQ and mb-tree off), and x264's and x265's `--qp` mode forces AQ off. (An earlier text of this row said the record pinned libaom and libvpx to one quantizer; that was wrong: their Fixed QP rows used their own `--end-usage=q` mode, checked in the record on 2026-11-25.) |
 | BP-4.0, CBR definition | 2026-11-25 | Configuration rule rewritten as the final CBR definition. The encoder's choices are limited only by no added latency (no lookahead, no reordering; temporal layers allowed) and the 1 s buffer at the target rate. Four measurement conditions (same input with one key at the start, same target, one thread, every frame coded on main rows). Everything else default, including structure, cadence, scene-cut keys, quantizer range and AQ. Record diffs follow the CBR mapping audit | Owner, 2026-11-25: "the only constraints should be the 1 second buffer, no lookahead"; reordering, rate, threads, input and dropping kept as latency or measurement conditions with his agreement |
+| BP-4.0, buffer | 2026-11-25 | Every encoder runs its own rate control against the configured 1 s buffer and none is forced to hard-enforce it: ours drops `--strict-buffer` and the key-cap override, back to its default 1.15-buffer bound. One phase: the buffer starts full (1.0 s) for everyone; the 600 ms phase and its key cap are dropped. Record, render and tests updated | Owner, 2026-11-25 (options 5a and 6): one rule for every encoder; compliance stays published beside every BD at the stream's own rate and at the target |

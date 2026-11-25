@@ -17,28 +17,20 @@
 
 version = "BP-3.10"
 
-# The one initial fullness (coordinator, 2026-11-23): 1.0 s for every encoder until our rate
-# control has an initial-fullness setting (engine task T2), then 600 ms for all. Ours cannot be
-# configured to a bucket that starts partly full before T2: it overflowed one that starts 60 %
-# full on 51-88 % of points even with the key capped at 0.6 s (response B3). `current` selects
-# the phase; the commands take its values.
+# The one initial fullness (owner, 2026-11-25, BP-4.0): the buffer starts full, 1.0 s, for every
+# encoder. The 600 ms "final" phase is dropped. `current` names the one phase; the commands take its
+# values.
 [phase]
-current = "interim"
-[phase.interim]
+current = "full-start"
+[phase.full-start]
 INIT_MS = "1000"
 VBV_INIT = "1.0"
-KEY_CAP = "1.0"
-[phase.final]
-# after T2 the record's ours command gains --buffer-initial-ms 600 (a BP version bump)
-INIT_MS = "600"
-VBV_INIT = "0.6"
-KEY_CAP = "0.6"
 
 [shared]
 # The one constraint set every encoder is configured to, as far as its options allow.
 rate_kbps = "the only ladder: 300 / 500 / 800 / 1200 kbps at 720p30, target = rung x (pixels / 1280x720)^0.75 x (fps / 30)^0.5, capped at half the source bitrate (owner, 2026-11-23)"
 buffer_ms = 1000
-initial_level_ms = "1000 until T2 lands (phase interim), then 600 for all (phase final)"
+initial_level_ms = "1000: the buffer starts full for every encoder (owner, 2026-11-25)"
 optimal_level_ms = 600
 peak = "equal to the target (no encoder gets a higher drain rate)"
 frames = "150 (\"ours\", VC-1K); 130 (AOM-CTC, the CTC's count)"
@@ -51,14 +43,14 @@ frame_skip = "off on every main row (no encoder sends nothing for a frame); libv
 resize = "allowed where it is the encoder's own recommended real-time setting: ours on (AV1), the references as their projects' real-time examples set it (off); size-changed frames are scored after one pinned upscale (nceval.display, bilinear centre-aligned) for all"
 sei = "every stream loses its SEI NAL units (H.264 6, HEVC 39/40, VVC 23/24), AV1 metadata OBUs (5) and AV2 metadata OBUs (8/9) after the timed encode (nceval.streamstrip); decoded frames are checked identical in both standard decoders and ours; bytes removed recorded per point; x265 also runs --no-info"
 zero_line = "x264 medium (coordinator for the owner, 2026-11-23): each single-metric BD uses x264 medium's twin tuned for that metric as its zero (BD-PSNR against --tune zerolatency,psnr, BD-MS-SSIM against --tune zerolatency,ssim, BD-VMAF against the default --tune zerolatency); the composite BD-J uses the default tune. Every chart and headline states its zero's tune in the label, and a headline quoting a saving shows the default-tune and PSNR-tune numbers side by side"
-validity = "one external replay: 1 s bucket, the phase's initial decoder fullness (1000 ms, then 600 ms), drain at the target, every counted bit; published per encoder as continuous compliance figures beside the BD (all points count in the BD; procedure section 8)"
+validity = "one external replay: 1 s bucket, initial decoder fullness 1000 ms, drain at the target, every counted bit; published per encoder as continuous compliance figures beside the BD (all points count in the BD; procedure section 8)"
 
 [[encoder]]
 family = "nanocodec-{codec}@{preset}"
 tool = "nanocodec"
 version = "the run's commit (manifest), one binary for every rung"
 build = "release, fat LTO, -C target-cpu=x86-64-v3 (workspace .cargo/config.toml); PGO only for a release, trained on clips disjoint from every dataset (nceval.content_id). Measured on 0.6.0: the plain build takes 0.984-1.031x the PGO build's time (response M3). The BP-3 run's PGO build: anchors/x86_64-opt-bp3/nanocodec (BUILD.json: commit, SHA-256, training on eval/clipset/pgo_training_2026-11-23.json)"
-cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--strict-buffer", "--param", "rate.key_cap_buffer={KEY_CAP}", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
+cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
 qp = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--qp", "{QP}", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
 [[encoder.why]]
 flags = "--bitrate --buffer-ms 1000 --peak-bitrate {KBPS}"
@@ -67,11 +59,11 @@ value = "the shared rate, buffer and peak"
 fair = "the default peak is 2x the target (rate_control.rs); BP-2 sets it to the target, as x264/x265 --vbv-maxrate"
 remaining = "none known"
 [[encoder.why]]
-flags = "--strict-buffer --param rate.key_cap_buffer={KEY_CAP}"
-controls = "never pass one buffer (re-codes a frame that would); a key takes at most {KEY_CAP} buffer"
-value = "the phase's initial credit: 1.0 s now (as x264/x265 --vbv-init 1.0, SVT/libvpx/libaom --buf-initial-sz=1000), 0.6 s after T2 (then with --buffer-initial-ms 600)"
-fair = "our default allows 1.15 buffers and a whole buffer for a key (params.rs); the references are configured to 1 buffer and 0.6 s. The headline runs ours at one buffer as run on 2026-11-24, pending the owner's decision on the bound and the key strategy (BP-3.13); the owner's 2026-11-22 decision for the 1.15 default (docs/analysis/cbr-buffer-references-2026-11-22.md) and the fairness review (scratch/fair-cbr/fair-cbr-procedure-2026-11-25.md) are its inputs, and compliance is published at the stream's own rate and at the target"
-remaining = "our controller re-codes to hold the bucket; the references plan against it and may still overshoot. Both are judged by the same replay. Our RC has no explicit initial-fullness setting: an engine task (response, owner question Q2)"
+flags = "(no buffer-enforcement flag: --buffer-ms 1000 at our default bound)"
+controls = "our rate control's own bound against the 1 s buffer (default 1.15 buffers, a key up to one buffer: params.rs)"
+value = "our default, as every reference runs its own rate control against the configured 1 s buffer"
+fair = "owner, 2026-11-25 (BP-4.0, option a): every encoder is configured to the same 1 s buffer and none is forced to hard-enforce it; ours no longer runs --strict-buffer or a key cap override. Compliance (the one replay at the stream's own rate and at the target) is published beside every BD, so any overshoot shows. Restores the owner's 2026-11-22 decision for the 1.15 default"
+remaining = "none"
 [[encoder.why]]
 flags = "--param rate.first_key_lookahead_off=1"
 controls = "the start-up lookahead (frame 1 read before frame 0 is coded) no longer sizes the first key"
@@ -137,7 +129,7 @@ remaining = "--tune psnr disables AQ, which is not x264's best for VMAF/MS-SSIM:
 [[encoder.why]]
 flags = "--bitrate --vbv-maxrate {KBPS} --vbv-bufsize {KBPS} --vbv-init {VBV_INIT}"
 controls = "ABR inside a VBV: peak = target, 1 s buffer, decoder buffer {VBV_INIT} full at start"
-value = "the shared bucket in the current phase (1.0, then 0.6)"
+value = "the shared bucket: 1 s, starting full"
 fair = "same bucket as everyone; x264's default --vbv-init is 0.9"
 remaining = "measured: 0.9 -> 0.6 costs x264 medium 1.4 % BD-PSNR-YUV (response B3); 0.9 -> 1.0 not measured"
 [[encoder.why]]
