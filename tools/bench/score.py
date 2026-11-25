@@ -143,6 +143,30 @@ def ivf_slots(data: bytes, fps: float) -> list[int]:
     return slots
 
 
+def drop_slots(encode: dict, job: dict, codec: Codec, data: bytes) -> list[int]:
+    """A '+drop' row's display slot per coded picture: from IVF timestamps, or, for a stream
+    without timestamps (openh264's Annex B), from the input frame list its encoder recorded
+    (`coded_frames`, box.py; task T16)."""
+    if codec.bitstream_suffix == ".ivf":
+        num, den = (int(x) for x in job["fps"].split("/"))
+        return ivf_slots(data, num / den)
+    if "coded_frames" not in encode:
+        raise StreamRefusal("a '+drop' row needs frame timestamps (IVF) or the encoder's "
+                            "coded-frame list")
+    return encode["coded_frames"]
+
+
+def bytes_per_slot(coded_bytes: list[int], slots: list[int], frames: int) -> list[int]:
+    """Bytes per display slot, 0 for a dropped frame, so the rate and the buffer replay
+    (report.py) count a '+drop' stream over its whole duration, not over its coded pictures."""
+    if len(coded_bytes) != len(slots):
+        raise StreamRefusal(f"V9: {len(coded_bytes)} coded pictures, {len(slots)} slots")
+    out = [0] * frames
+    for size, slot in zip(coded_bytes, slots):
+        out[slot] = size
+    return out
+
+
 def fill_dropped(raw: Path, slots: list[int], frame: int, frames: int) -> int:
     """A '+drop' row: every dropped frame shows the previous picture (review 3 C1). Returns how
     many frames were dropped."""
@@ -210,11 +234,9 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
         sizes = decode(stream, codec, shown, raw)
         frame = shown.luma_size * 3 // 2
         if job["family"].endswith(DROP_SUFFIX):
-            if codec.bitstream_suffix != ".ivf":
-                raise StreamRefusal("a '+drop' row needs frame timestamps (IVF); task T16")
-            num, den = (int(x) for x in job["fps"].split("/"))
-            rec["dropped_frames"] = fill_dropped(raw, ivf_slots(data, num / den), frame,
-                                                 job["frames"])
+            slots = drop_slots(encode, job, codec, data)
+            rec["dropped_frames"] = fill_dropped(raw, slots, frame, job["frames"])
+            rec["frame_bytes"] = bytes_per_slot(rec["frame_bytes"], slots, job["frames"])
         decoded = raw.stat().st_size // frame
         if decoded != job["frames"]:
             raise StreamRefusal(f"V9: decoded {decoded} frames of {job['frames']}")

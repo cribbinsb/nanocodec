@@ -159,3 +159,14 @@ def test_every_flag_group_is_explained():
 def test_procedure_tables_are_the_render():
     doc = (Path(fairness.RECORD).parent / "benchmark-procedure.md").read_text()
     assert fairness.render() in doc
+
+
+def test_openh264_has_a_labelled_drop_row_and_its_main_rows_code_every_frame():
+    """T16: the '+drop' row runs openh264's own frame skipping with the coded-frame list."""
+    drop = fairness.command("openh264-baseline" + fairness.DROP_SUFFIX, "cbr", CLIP)
+    assert drop[drop.index("--frame-skip") + 1] == "1"
+    assert drop[drop.index("--coded-frames") + 1] == CLIP["OUTPUT"] + ".frames"
+    for family in ("openh264-baseline", "openh264-baseline~cabac"):
+        main = fairness.command(family, "cbr", CLIP)
+        assert main[main.index("--frame-skip") + 1] == "0" and "--coded-frames" not in main
+    assert "openh264-baseline~cabac" + fairness.DROP_SUFFIX not in fairness.families()

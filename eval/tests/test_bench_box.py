@@ -178,3 +178,12 @@ def test_references_follow_a_long_encode_and_a_driver_stop(tmp_path, monkeypatch
     refs = [r["seq"] for r in records if "reference" in r]
     assert refs[:2] == [0, 2]  # at the start, then right after the 400 s encode (seq 1)
     assert refs[-1] == 4 and any(r.get("interrupted") == "stopped by the driver" for r in records)
+
+
+def test_the_coded_frame_list_moves_into_the_record(tmp_path):
+    """T16: openh264's '+drop' sidecar is read and removed; without one there is no list."""
+    stream = tmp_path / "s.264"
+    assert box.take_coded_frames(stream) is None
+    box.coded_frames_path(stream).write_text("0\n1\n3\n")
+    assert box.take_coded_frames(stream) == [0, 1, 3]
+    assert not box.coded_frames_path(stream).exists()

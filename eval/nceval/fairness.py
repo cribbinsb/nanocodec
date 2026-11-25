@@ -65,7 +65,10 @@ def families() -> dict[str, tuple[str, dict]]:
     for name, complexity, cabac, aq in (("openh264-baseline", "medium", "0", "1"),
                                         ("openh264-baseline~cabac", "high", "1", "1")):
         values = {"COMPLEXITY": complexity, "CABAC": cabac, "AQ": aq}
-        out[name] = ("openh264-harness", {**values, "SKIP": "0"})
+        out[name] = ("openh264-harness", {**values, "SKIP": "0", "SKIP_ARGS": []})
+        if "~" not in name:  # as libvpx and libaom: a '+drop' row for the main family only
+            out[name + DROP_SUFFIX] = ("openh264-harness",
+                                       {**values, "SKIP": "1", "SKIP_ARGS": OPENH264_DROP_ARGS})
     for preset in SVT_PRESETS:
         out[f"svtav1-m{preset}"] = ("SvtAv1EncApp", {"PRESET": str(preset)})
     # (main-row tool, '+drop' row tool): libaom's main rows run the example's settings through
@@ -134,6 +137,10 @@ def own_conditions(mode: str, record: dict | None = None) -> list[str]:
 #: The labelled frame-dropping rows (review 3 C1): CBR only, for the encoders whose authors
 #: ship them with dropping on.
 DROP_SUFFIX = "+drop"
+#: openh264's '+drop' row: Annex B carries no timestamps, so the harness lists the input frame
+#: of each coded picture beside the stream; the box fills {OUTPUT} and keeps the list in the
+#: encode record (box.py `take_coded_frames`, task T16).
+OPENH264_DROP_ARGS = ["--coded-frames", "{OUTPUT}.frames"]
 VPX_AOM_DROP_THRESHOLD = "30"
 #: libvpx's largest quantizer (owner, 2026-11-25): its full range on the main rows, which code
 #: every frame; the real-time example's 52 (examples/vpx_temporal_svc_encoder.c:814), which
@@ -177,18 +184,21 @@ def command(family: str, mode: str, clip: dict, record: dict | None = None) -> l
     filled["VVENC_TICKS"] = str(VVENC_NTSC_TICKS // num * num)
     if "KBPS" in clip and str(clip["KBPS"]).isdigit():  # VVenC's lowest accepted peak
         filled["KBPS_X1500"] = str(int(clip["KBPS"]) * 1500)
+    strings = {**filled, **{k: v for k, v in values.items() if isinstance(v, str)}}
+
+    def fill(arg: str) -> str:
+        for name, value in strings.items():
+            arg = arg.replace("{" + name + "}", value)
+        if set(re.findall(r"{(\w+)}", arg)) - set(BOX_PLACEHOLDERS):
+            raise ValueError(f"{family} {mode}: unfilled {arg}")
+        return arg
+
     argv: list[str] = []
     for arg in template:
         key = arg[1:-1] if arg.startswith("{") and arg.endswith("}") else None
-        if key and isinstance(values.get(key), list):
-            argv += values[key]
-            continue
-        for name, value in {**filled, **{k: v for k, v in values.items() if isinstance(v, str)}}.items():
-            arg = arg.replace("{" + name + "}", value)
-        left = set(re.findall(r"{(\w+)}", arg)) - set(BOX_PLACEHOLDERS)
-        if left:
-            raise ValueError(f"{family} {mode}: unfilled {arg}")
-        argv.append(arg)
+        # a list placeholder expands to its arguments, each filled like any other
+        argv += [fill(a) for a in values[key]] if key and isinstance(values.get(key), list) \
+            else [fill(arg)]
     return argv
 
 

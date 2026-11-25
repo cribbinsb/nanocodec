@@ -355,6 +355,27 @@ def check_timing(rec: dict) -> None:
         raise Refusal(f"V8: the encoder could run on CPUs {rec['cpus_allowed']}, not CPU {rec['cpu']} alone")
 
 
+#: The sidecar an encoder writes beside its stream when the stream itself carries no
+#: timestamps: one input frame index per coded picture, in stream order (openh264's '+drop'
+#: row, `--coded-frames {OUTPUT}.frames`; procedure task T16).
+CODED_FRAMES_SUFFIX = ".frames"
+
+
+def coded_frames_path(stream: Path) -> Path:
+    return stream.with_name(stream.name + CODED_FRAMES_SUFFIX)
+
+
+def take_coded_frames(stream: Path) -> list[int] | None:
+    """The input frame index of each coded picture, if the encoder wrote the sidecar (which
+    is then removed: the record keeps the list); None otherwise."""
+    sidecar = coded_frames_path(stream)
+    if not sidecar.exists():
+        return None
+    frames = [int(line) for line in sidecar.read_text().split()]
+    sidecar.unlink()
+    return frames
+
+
 def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
                checked: bool = True, counters: bool = False) -> dict:
     """One job: input checks, the timed encode, its checks (unless a warm-up), then the
@@ -370,11 +391,15 @@ def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
     name = f"{job['id'].replace('/', '_').replace('|', '_')}{codec.bitstream_suffix}"
     stream = box["streams"] / name
     paths = {"BIN": box["bin"], "CFG": box["cfg"], "INPUT": clip, "OUTPUT": stream}
+    coded_frames_path(stream).unlink(missing_ok=True)
     rec = {"id": job["id"], "family": job["family"], "series": box["series"], "cpu": cpu,
            "binary_sha256": box.get("hashes", {}).get(Path(job["argv"][0]).name),
            **timed_encode(job, cpu, group, paths, box["scratch"], counters)}
+    coded = take_coded_frames(stream)
     if rec["status"] or not stream.exists() or not stream.stat().st_size:
         raise JobFailure(f"V9: {job['id']} exit {rec['status']}: {rec['stderr_head'][-300:]}")
+    if coded is not None:
+        rec["coded_frames"] = coded
     if job.get("banner") and not re.search(job["banner"], rec["stderr_head"]):
         raise JobFailure(f"V21: {job['family']}'s banner lacks /{job['banner']}/")
     if checked:

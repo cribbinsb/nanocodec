@@ -368,7 +368,9 @@ def compliance_figures(points: list[dict], init_s: float) -> dict:
     ratios = [t["rate_over_target"] for _, t, _ in rows]
     keys = sorted(k for _, _, k in rows)
     worse = [max(o["peak_buffers"], t["peak_buffers"]) for o, t, _ in rows]
-    return {"points": len(rows), "frames": frames,
+    dropped = sum(p.get("dropped_frames", 0) for p in points)
+    return {"points": len(rows), "frames": frames, "dropped_frames": dropped,
+            "share_frames_dropped": dropped / frames,
             "own_rate": bucket_figures([o["peak_buffers"] for o, _, _ in rows],
                                        sum(o["frames_over"] for o, _, _ in rows), frames),
             "target_rate": bucket_figures([t["peak_buffers"] for _, t, _ in rows],
