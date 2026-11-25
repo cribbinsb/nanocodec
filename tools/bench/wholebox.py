@@ -184,17 +184,27 @@ def capacity_regions(price_of, instance_type: str) -> list[str]:
 def open_session(spec_for, regions: list[str], stop: threading.Event, clients,
                  clock=time.monotonic, sleep=None):
     """A Session on the first region with capacity, retried every CAPACITY_RETRY_S for up to
-    CAPACITY_WAIT_S (D14); raises NoCapacity after that. `spec_for(region)` gives the spec."""
-    from aws_session import NoCapacity, Session
+    CAPACITY_WAIT_S (D14); raises NoCapacity after that. `spec_for(region)` gives the spec.
+    A region whose price is over the session budget is left out of the search: a price does
+    not fall within the minutes of the search, and its BudgetExceeded once ended the whole
+    search at once, counted as a lost machine (2026-11-25, eu-central-1 at $1.03 against $1.00:
+    three refusals in 2 min, the run given up and relaunched by hand)."""
+    from aws_session import BudgetExceeded, NoCapacity, Session
     sleep = sleep or (lambda s: stop.wait(s))
     deadline = clock() + CAPACITY_WAIT_S
+    regions = list(regions)
     while True:
-        for region in regions:
+        for region in list(regions):
             session = Session(spec_for(region), stop, clients)
             try:
                 return session.__enter__()
             except NoCapacity as why:
                 print(f"{region}: {why}")
+            except BudgetExceeded as why:
+                print(f"{region}: {why}: left out of the search")
+                regions.remove(region)
+        if not regions:
+            raise BudgetExceeded("every capacity region is over the session budget")
         if clock() + CAPACITY_RETRY_S > deadline:
             raise NoCapacity(f"no {spec_for(regions[0]).instance_type} capacity in "
                              f"{', '.join(regions)} for {CAPACITY_WAIT_S // 60} min")

@@ -1504,8 +1504,10 @@ def run_half(a) -> None:
     if plan["series"] != a.series:
         raise SystemExit(f"refused: the plan is for series {plan['series']}, not {a.series}")
     # a machine's session budget covers its lifetime at the spot cap (1.5 x today's price)
+    # in the dearest region the capacity search may take (D14: up to SPILL_PRICE_FACTOR x
+    # home's price; a budget sized on home's price refused eu-central-1, 2026-11-25)
     longest = max(m["expected_s"] for m in plan["machines"])
-    need = round(1.5 * plan["price_per_h"] * (wholebox.SETUP_S + wholebox.LIFETIME_FACTOR
+    need = round(1.5 * wholebox.SPILL_PRICE_FACTOR * plan["price_per_h"] * (wholebox.SETUP_S + wholebox.LIFETIME_FACTOR
                                               * longest) / 3600 + 0.05, 2)
     if a.budget < need:
         say(f"each machine's session budget raised from ${a.budget} to ${need} (its lifetime "

@@ -130,6 +130,40 @@ def test_capacity_is_sought_for_ten_minutes_then_refused(monkeypatch):
     assert waits == [wholebox.CAPACITY_RETRY_S] * 10  # a round every minute for ten minutes
 
 
+def test_a_region_over_the_session_budget_is_left_out_not_the_search_ended(monkeypatch):
+    import aws_session
+    tried = []
+
+    class Priced:
+        def __init__(self, spec, stop, clients):
+            self.region = spec.region
+
+        def __enter__(self):
+            tried.append(self.region)
+            if self.region == "eu-central-1":
+                raise aws_session.BudgetExceeded("over budget")
+            if len(tried) < 4:
+                raise aws_session.NoCapacity("no zone")
+            return self.region
+
+    monkeypatch.setattr(aws_session, "Session", Priced)
+    now = [0.0]
+
+    def sleep(s):
+        now[0] += s
+        return False
+    spec = lambda region: type("S", (), {"instance_type": "c8i.metal-48xl",  # noqa: E731
+                                         "region": region})()
+    got = wholebox.open_session(spec, ["eu-north-1", "eu-central-1"], threading.Event(), None,
+                                clock=lambda: now[0], sleep=sleep)
+    assert got == "eu-north-1"
+    assert tried == ["eu-north-1", "eu-central-1", "eu-north-1", "eu-north-1"]
+    tried.clear()  # every region over the budget: refused at once, not after 10 min
+    with pytest.raises(aws_session.BudgetExceeded, match="every capacity region"):
+        wholebox.open_session(spec, ["eu-central-1"], threading.Event(), None,
+                              clock=lambda: now[0], sleep=sleep)
+
+
 def records(box_name, start=1.0, end=1.0, settled=("fam",), end_set=True):
     """A machine's records: check set at its start, a family, check set at its end."""
     def check(where, level):
