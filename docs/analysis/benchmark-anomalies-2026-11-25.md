@@ -172,8 +172,10 @@ inheritance measure, on slow and slower, and 60610ba58, their depth above 1):
 ## Left open
 
 - H.264 slower without `subpel_skip_variance 13.76` and `final_margin_lambdas 0.217` (slow
-  plus `rd_refine 1` alone): about 3 % less time and no measured loss; needs its own L3 and
-  final check.
+  plus `rd_refine 1` alone), against slower (nceval.quick, draw 2026-11-25, CPU on its own
+  encodes): L1 -0.13 % [-0.26, +0.08], probe 1/150 +0.04 % [-0.39, +0.31], 1/300 -0.11 %
+  [-0.15, -0.03], cycles -2.5 / -2.7 %: CONTINUE. Queued for the train's L3 and final check
+  (`nceval.train` 723c68b247, idea `h-264-slower-is-slow-plus-rd-refine-alone`); not landed.
 - The fixed-QP key offset 9 / 7 on H.264 veryfast, faster and fast (pinned at 8 / 6).
 - AV1 period 8 on 50 / 60 fps content: the pool needs clips above 30 fps before it can be
   screened.
