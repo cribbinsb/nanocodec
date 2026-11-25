@@ -1,5 +1,5 @@
-"""Scores by stream (owner, 2026-11-25): an identical stream is scored once, whatever the
-command that coded it; a different stream is always scored."""
+"""Scores by pictures (owner, 2026-11-25): identical pictures are scored once, whatever the
+command that coded them; different pictures are always scored."""
 
 import threading
 from pathlib import Path
@@ -71,3 +71,21 @@ def test_an_identical_stream_under_another_command_is_scored_once(tmp_path, monk
     assert again[1] == first[1] and again[0].passed
     score(b, tmp_path, *point(tmp_path, "changed", b"other bytes"), monkeypatch)
     assert FakeSession.calls == 2 and b.scores_reused == 1
+
+
+def test_our_points_key_on_the_reconstruction_so_header_only_changes_reuse(tmp_path, monkeypatch):
+    """2026-11-25: hold changes H.264's fixed_frame_rate_flag (byte 24) in every stream while
+    the pictures stay identical: such points reuse their scores."""
+    monkeypatch.setattr(cbr, "metrics_backend", lambda: "vmafx-cuda")
+    b = bench(tmp_path)
+    p, _ = point(tmp_path, "x", b"")
+    recon = tmp_path / "r.txt"
+    recon.write_text("aa\nbb\n")
+    s1, s2 = tmp_path / "a.264", tmp_path / "b.264"
+    s1.write_bytes(b"header-0 pictures")
+    s2.write_bytes(b"header-1 pictures")
+    assert b.score_key(p, s1, recon, None) == b.score_key(p, s2, recon, None)
+    other = tmp_path / "r2.txt"
+    other.write_text("aa\ncc\n")
+    assert b.score_key(p, s1, recon, None) != b.score_key(p, s1, other, None)
+    assert b.score_key(p, s1, None, None) != b.score_key(p, s2, None, None)  # anchors: bytes

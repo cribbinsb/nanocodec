@@ -62,7 +62,7 @@ from .codecs import Codec
 from .config import Paths, find_tool, load_paths, openh264_harness, quality_reference
 from .conformance import GateResult, gate_stream
 from .encoders.nanocodec import preset_cli_args
-from . import fairness, gpuscore, holdinert, rate_ladder, svcbase
+from . import fairness, gpuscore, rate_ladder, svcbase
 from .infosei import strip_info_sei
 from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, anchor_check, combination_key,
                          gate_arguments, level_satisfies, point_check)
@@ -580,11 +580,7 @@ class Bench:
         if not family.info_sei:
             parts.append("no-info-sei")
         if family.own and family.own_conditions() == fairness.BENCHMARK:
-            # 2026-11-24: dev codes ours as the benchmark does. On a hold-inert window (no
-            # frame can ever be held, nceval.holdinert) the hold flags change nothing, so
-            # they key as hold off: switching hold costs such points nothing (2026-11-25).
-            parts.append(conditions_tag(holdinert.is_inert(clip, self.frames,
-                                                           family.codec.value, self.work)))
+            parts.append(conditions_tag())  # 2026-11-24: dev codes ours as the benchmark does
         if label.startswith(CBR_LABEL) and rt_cyclic_aq(family.kind, family.profile):
             parts.append("rt-aq3")  # never the CBR points coded with AQ off
         if self.spatial(family):  # their results carry the base layer too
@@ -960,7 +956,8 @@ class Bench:
             if rate_log:
                 shutil.copyfile(f"{base}.rate.csv", rate_log)
             expected = Path(f"{base}.recon.txt").read_text().split()
-        key = self.stream_score_key(point, stream, coded_times if family.own else None)
+        key = self.score_key(point, stream, Path(f"{base}.recon.txt") if family.own else None,
+                             coded_times if family.own else None)
         reused = self.reused_scores(key)
         if reused is not None:
             return reused
@@ -985,22 +982,29 @@ class Bench:
             self.store_scores(key, gate, measured)
         return gate, measured
 
-    # Scores by stream (owner, 2026-11-25): a point whose command changed but whose stream is
-    # byte-identical to one already scored (a benchmark condition that does not change the
-    # stream, e.g. hold on clips without repeated frames) reuses those scores exactly:
-    # identical bytes decode to identical pictures, so every metric is identical. Its
-    # encode still runs; only the scoring, the expensive part, is skipped. The store keys
-    # on the stream's SHA-256 and everything else the scores depend on: the clip window,
-    # the frame count, the measurement protocol and metric set, XPSNR, the gate level, the
-    # scorer backend and the encoder's coded-frame times (held frames). It lives in the
-    # point cache's work directory, beside the per-point results.
-    SCORES_BY_STREAM = "scores-by-stream"
+    # Scores by pictures (owner, 2026-11-25): a point whose command changed but whose decoded
+    # pictures are identical to an already-scored point's reuses those scores exactly: every
+    # metric is computed from the pictures against the same source. Its encode still runs (its
+    # bits and rate are its own); only the scoring, the expensive part, is skipped. Our
+    # encoder's points key on their reconstruction's per-frame digests (encode_prebuilt's
+    # .recon.txt, which the gate checks against the decode): a condition change that alters
+    # only header bits (hold, 2026-11-25: H.264's fixed_frame_rate_flag, byte 24 of every
+    # stream, pictures identical) reuses them; other encoders' points key on the stream's
+    # SHA-256. The key also holds everything else the scores depend on: the clip window, the
+    # frame count, the measurement protocol and metric set, XPSNR, the gate level, the scorer
+    # backend and the encoder's coded-frame times (held frames). It lives in the point cache's
+    # work directory, beside the per-point results.
+    SCORES_BY_STREAM = "scores-by-pictures"
     #: The reused gate's reason, recorded in the point's result (`scores_reused`).
-    REUSED_REASON = "scores reused from an identical, already-scored stream"
+    REUSED_REASON = "scores reused from identical, already-scored pictures"
 
-    def stream_score_key(self, point: Point, stream: Path, coded_times: Path | None) -> str:
+    def score_key(self, point: Point, stream: Path, recon: Path | None,
+                  coded_times: Path | None) -> str:
         clip = point.clip
-        parts = [hashlib.sha256(stream.read_bytes()).hexdigest(), point.family.codec.value,
+        pictures = (["recon", hashlib.sha256(recon.read_bytes()).hexdigest()]
+                    if recon is not None and recon.exists()
+                    else ["stream", hashlib.sha256(stream.read_bytes()).hexdigest()])
+        parts = [*pictures, point.family.codec.value,
                  clip.name, str(clip.yuv), clip.yuv.stat().st_size, clip.start_frame,
                  self.frames, self.measurement, self.metric_set, REAL_METRICS_REVISION,
                  REAL_MS_SSIM_REVISION, bool(self.xpsnr), REAL_XPSNR_REVISION,
@@ -1174,15 +1178,11 @@ def own_mode(kbps: int | None, qp: int | None, conditions: str) -> list[str]:
     return (["--bitrate", str(kbps)] if kbps else ["--qp", str(qp)]) + flags
 
 
-def conditions_tag(hold_inert: bool = False) -> str:
+def conditions_tag() -> str:
     """Our benchmark-condition points' identity part: the record's flags, so a change to
     them never reuses another condition's points. Shipped-default points add none: they keep
-    the identities they were measured under before 2026-11-24. `hold_inert`: the window
-    can never hold a frame, so the hold flags key as hold off (holdinert.canonical_hold)."""
-    cbr, qp = fairness.own_conditions("cbr"), fairness.own_conditions("qp")
-    if hold_inert:
-        cbr, qp = holdinert.canonical_hold(cbr), holdinert.canonical_hold(qp)
-    flags = cbr + ["|"] + qp
+    the identities they were measured under before 2026-11-24."""
+    flags = fairness.own_conditions("cbr") + ["|"] + fairness.own_conditions("qp")
     return "conditions=" + hashlib.sha256(json.dumps(flags).encode()).hexdigest()[:12]
 
 

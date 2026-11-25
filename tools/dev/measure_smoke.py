@@ -27,7 +27,9 @@ SMOKE_FRAMES = 60
 #: The candidate's one setting: a screen refuses a candidate identical to its anchor. Hold
 #: leaves these clips' streams unchanged (no repeated frames), so the run decides nothing.
 SMOKE_PARAM = "hold.enable=1"
-SMOKE_BUDGET_S = 300
+#: Measured 2026-11-25: 404-423 s (two rounds: a fresh box from the baked image ~100 s, the
+#: PC's GPU scoring ~100 s); the budget leaves ~15 % on that.
+SMOKE_BUDGET_S = 480
 SMOKE_USD = 0.10
 
 

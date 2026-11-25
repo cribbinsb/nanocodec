@@ -847,14 +847,14 @@ default.
 
 ### Measure compression
 
-**Before any long dev run: the smoke (one command, about 3-4 min, about $0.01).**
+**Before any long dev run: the smoke (one command, about 7 min, about $0.03).**
 
 ```sh
-python3 tools/dev/measure_smoke.py          # the whole GPU path on 2 small clips; fails loudly
+python3 tools/dev/measure_smoke.py          # the whole GPU path on 2 small clips (~7 min); fails loudly
 ```
 
 It fails (non-zero exit, one `SMOKE FAILED` line) on any error, on any phase over 1.5x its
-budget, or over 5 min end to end. Every `aws_measure` round and job prints its phase
+budget, or over 8 min end to end (measured: about 7). Every `aws_measure` round and job prints its phase
 timeline (launch+setup, sync, prepare, run, download; PC scoring and waits) with budgets,
 and one `OVER BUDGET` line per phase past 1.5x: inefficiencies are found by the tools.
 
@@ -866,11 +866,12 @@ and one `OVER BUDGET` line per phase past 1.5x: inefficiencies are found by the 
 - A GPU-scored run keeps its round's box while any command still scores (the broker renews
   the box's idle timer, `aws_warm.py hold`), so the next level's round does not launch a
   new box.
-- Scores by stream (`nceval.cbr`): a prebuilt point whose stream is byte-identical to one
-  already scored reuses its scores; its result records `scores_reused`.
-- Hold-inert windows (`nceval.holdinert`): where hold can never fire (proved from the
-  frames), the hold flags key as hold off, so a hold-only condition change costs those
-  points nothing, not even an encode (not AV1: adaptive resolution).
+- Scores by pictures (`nceval.cbr`): a prebuilt point whose decoded pictures are identical
+  to an already-scored point's (our encoder: the reconstruction's per-frame digests; other
+  encoders: the stream's SHA-256) reuses its scores; its result records `scores_reused`. A
+  condition change that alters only header bits (hold: H.264's fixed_frame_rate_flag) then
+  costs its encodes only. (A "hold-inert, no encode" rule was tried and dropped: the hold
+  flags change every H.264 stream's header, so no encode can be skipped.)
 - When our benchmark conditions change (`eval/tests/test_conditions_lock.py`), land.sh
   prints the command to re-encode the dev baselines once, centrally:
   `systemd-run --user --scope -p MemoryMax=2G python3 tools/dev/rebaseline.py`.
