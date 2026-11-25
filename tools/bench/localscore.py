@@ -140,7 +140,7 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
     queue = gpuscore.GpuQueue()
     why = queue.acquire()
     if why:
-        raise SystemExit(f"refused: the GPU scoring service is busy: {why}")
+        raise GpuBusy(f"the GPU scoring service is busy: {why}")
     clips = work / "clips"
     started = time.time()
     try:
@@ -274,6 +274,10 @@ def merge_pass(base: Path, scores: Path) -> int:
     return len(lines)
 
 
+class GpuBusy(RuntimeError):
+    """The shared GPU scoring service did not take this pass within its queue wait."""
+
+
 class UnverifiedScorer(RuntimeError):
     """The GPU scorer build has not been verified against libvmaf (D19)."""
 
@@ -297,7 +301,16 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
                         lambda r, done: needs_score(r, done, a.rescore))
         if todo:
             work = base / f"score{a.tag}local-{index}"
-            scores = run_pass(run, base, todo, work, workers)
+            try:
+                scores = run_pass(run, base, todo, work, workers)
+            except GpuBusy as why:
+                # The GPU is shared (other projects too): a follower waits its turn instead
+                # of ending, which left a run's streams unscored until someone restarted it.
+                if not a.follow:
+                    raise SystemExit(f"refused: {why}") from None
+                print(f"{why}: trying again in {FOLLOW_POLL_S} s", flush=True)
+                time.sleep(FOLLOW_POLL_S)
+                continue
             if a.verify_scorer:  # tools/bench/verify_scorer.py, not a benchmark run
                 run_parity(a, base, scores, jobs, index, cloud_score)
                 record_proven(scorer_identity(), str(base / f"v27-{a.tag}v27-{index}.json"))

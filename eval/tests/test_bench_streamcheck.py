@@ -1,4 +1,4 @@
-"""tools/bench/streamcheck.py, report.py's V29-V31 and localscore.py's V27 helpers."""
+"""tools/bench/streamcheck.py, report.py's V29-V31 and localscore.py's V27 helpers and follow loop."""
 import sys
 from pathlib import Path
 
@@ -153,3 +153,33 @@ def test_v27_tolerances():
     assert len(localscore.parity_mismatches(worse, cloud)) == 5  # VMAF, MS-SSIM, three planes
     verdict = localscore.check_parity({"a": same}, {}, ["a"])
     assert verdict["mismatched"] == {"a": ["no cloud score"]}
+
+
+def test_a_following_local_scorer_waits_for_a_busy_gpu_instead_of_ending(tmp_path, monkeypatch):
+    import argparse
+    (tmp_path / "jobs.json").write_text("[]")
+    passes = []
+
+    def run_pass(run, base, todo, work, workers):
+        passes.append(work.name)
+        if len(passes) == 1:
+            raise localscore.GpuBusy("the GPU scoring service is busy: queue full")
+        return work / "scores.jsonl"
+    todo = [[{"id": "a|clip"}]]
+    monkeypatch.setattr(localscore, "proven", lambda identity: True)
+    monkeypatch.setattr(localscore, "scorer_identity", lambda: "build")
+    monkeypatch.setattr(localscore, "unscored", lambda *args: todo.pop(0) if todo else [])
+    monkeypatch.setattr(localscore, "run_pass", run_pass)
+    monkeypatch.setattr(localscore, "merge_pass", lambda base, scores: 1)
+    monkeypatch.setattr(localscore.time, "sleep", lambda s: None)
+    clock = iter(range(0, 10**6, 3600))  # an hour a reading: the follow ends when idle
+    monkeypatch.setattr(localscore.time, "monotonic", lambda: next(clock))
+    a = argparse.Namespace(verify_scorer=False, run=tmp_path, series="c8g", ids=None,
+                           score_workers=1, tag="-", rescore=False, no_merge=False, follow=0.0)
+    with pytest.raises(SystemExit, match="refused: the GPU scoring service is busy"):
+        localscore.score_local(a, lambda base: set(), None, None)
+    todo[:] = [[{"id": "a|clip"}], [{"id": "a|clip"}]]
+    passes.clear()
+    a.follow = 30.0
+    localscore.score_local(a, lambda base: set(), None, None)
+    assert passes == ["score-local-0", "score-local-0"]  # the busy pass, then the same again
