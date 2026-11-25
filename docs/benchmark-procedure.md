@@ -1,4 +1,4 @@
-# Benchmark procedure (BP-3.14, 2026-11-25)
+# Benchmark procedure (BP-4.0, 2026-11-25)
 
 This is the one normative procedure for every published compression and speed result of
 nanocodec: the results site's charts and tables, the README figures, and any number quoted
@@ -6,11 +6,13 @@ outside the project. A result made any other way is not published.
 
 **How to read this document.**
 - Sections 1-18 state the procedure **as it is now**, and nothing else.
-- Section 19 is the change log: every version from BP-1 to BP-3.14, with its date and reason.
+- Section 19 is the change log: every version from BP-1 to BP-4.0, with its date and reason.
   The full text of each earlier version is in git history.
 - The evidence behind each rule is in:
   - [analysis/benchmark-method-2026-11-23.md](analysis/benchmark-method-2026-11-23.md), "the
     study";
+  - [analysis/whole-box-timing-2026-11-25.md](analysis/whole-box-timing-2026-11-25.md), the
+    whole-machine timing test behind BP-4's timing (sections 2 and 6);
   - the three hostile reviews and their responses in `docs/analysis/`
     (benchmark-procedure-review*, benchmark-procedure-response*);
   - `docs/results/sealed-log.md`.
@@ -18,9 +20,14 @@ outside the project. A result made any other way is not published.
   [benchmark-fairness.toml](benchmark-fairness.toml), rendered in section 17.
 
 **Status.**
-- The scripts are built, tested and in use: `tools/bench/plan.py`, `box.py`, `score.py`,
-  `report.py`, `fleet.py` (section 13).
-- The first runs are: "ours" CBR and Fixed QP; AOM-CTC CBR and Fixed QP; VC-1K CBR.
+- **BP-4.0 (owner, 2026-11-25) changes how encodes are timed and where they are scored**
+  (sections 2, 6 and 7). Its timing scheduler and its GPU scoring path are **not built yet**
+  (T23, T25), and no run has been made under it: the trial (T24) comes first.
+- Planning, staging, scoring on cloud CPU and reporting are built and in use:
+  `tools/bench/plan.py`, `box.py`, `score.py`, `report.py`, `fleet.py` (section 13).
+- The runs made so far are BP-3.x runs: "ours" CBR and Fixed QP, AOM-CTC CBR and Fixed QP, and
+  VC-1K CBR. They keep their version. Their quality points stay valid. Their speeds measure a
+  different thing (one encode on an idle core) and are never mixed with BP-4 speeds.
 - **Nothing is published**: the publish freeze (2026-11-23) holds until the owner decides.
   The runs are release-measure runs. All are in the **interim phase** (initial buffer fullness
   1.0 s, section 8), which is never published.
@@ -34,7 +41,7 @@ outside the project. A result made any other way is not published.
      V11 proves it reproduced every scored stream byte for byte**: the timed encode then is the
      scored encode.
    - The same identity is what allows streams coded on one machine series (c8a) to be timed on
-     another (c8i) within one procedure version.
+     another (c8i), and BP-3 streams to be timed under BP-4, with no new scoring.
    - Without V11 identity the report refuses.
 2. **Refuse, never warn.** Every check in section 10 stops the run, or rejects the box or
    point, with a message naming the failure. A refused point is re-run, never waived.
@@ -60,37 +67,58 @@ outside the project. A result made any other way is not published.
 
 | Role | Machine | How | Status |
 |---|---|---|---|
-| **Headline timing** | **c8i.2xlarge** (Intel Granite Rapids, 8 vCPU), eu-north-1 **spot** | one encode at a time on vCPU 1, cpuset cgroup, harness on another core, two interleaved timing references (section 6) | in use from BP-3.10 |
-| **Second CPU family** | **c8g.2xlarge** (Graviton 4), eu-north-1 spot | the same, with the aarch64 builds | history subset (section 14) this round |
+| **Timing, Intel** | **c8i.48xlarge** (Xeon 6975P-C, Granite Rapids, 1 socket, 96 cores × 2 threads, 480 MB L3), eu-north-1 **spot** | whole machine, half load: one encoder family at a time on every second physical core (section 6) | BP-4; scheduler to build (T23) |
+| **Timing, Graviton** | **c8g.24xlarge** (Graviton 4, 1 socket, 96 cores, 36 MB L3), eu-north-1 spot | the same, with the aarch64 builds | BP-4; scheduler to build (T23) |
+| **Scoring** (decode and metrics) | the PC: decoding on its CPU (bounded workers), VMAF v1 and MS-SSIM on its GPU (the VMAFx CUDA server, section 7) | untimed | BP-4; bench path to build (T25). Until then, and as the fallback: c8g.8xlarge spot (c7i/c6i .24xlarge when no Graviton is free) |
 | Untimed quality encodes (VVenC's non-timed points, section 15) | c7a.24xlarge, eu-north-1 spot, `--packed` | many encodes at once, never timed | in use |
-| Scoring (decode and metrics) | c7a.24xlarge, eu-north-1 spot | packed; untimed | in use |
-| Superseded timing | c8a.large, then c8a.2xlarge (eu-west-1 etc., on demand) | — | their speeds are replaced by the c8i re-timing; their streams stay valid (V11) |
-| Not run this round | Zen 3 (c6a), Jetson Orin Nano | — | owner, 2026-11-24: c6a is on demand, not offered in eu-north-1, and much dearer; an optional future series on c6a.4xlarge (the size that owns a whole Zen 3 CCX). The Jetson is optional and free of AWS cost |
-| Later option | the full c8g dataset series | — | documented, not run this round |
+| Superseded timing | c8i.2xlarge and c8g.2xlarge, one encode per box with timing references (BP-3.10 to BP-3.14); before them c8a.2xlarge and c8a.large | — | their speeds stay with their BP-3.x runs; their streams stay valid (V11) |
+| Not run | Zen 3 (c6a), Jetson Orin Nano | — | owner, 2026-11-24: c6a is on demand, not offered in eu-north-1, and dearer; the Jetson is optional and free of AWS cost |
 
-**Why c8i.2xlarge** (measured, same 35-minute loop of x264 medium and our AV1 medium, two
-boxes each; records in `~/nanocodec-data/bench-method-records/runs-stock2-*` and `runs-drift*`):
+**One instance type per chip, never mixed** (V28). Two sizes of one chip do not agree. Measured
+2026-11-25, alone, the same jobs:
+- c8g.metal-48xl ran 3.7-4.2 % slower than c8g.metal-24xl, nearly uniformly;
+- c8g.24xlarge ran 0.4-1.3 % slower than c8g.metal-24xl, graded by encoder.
 
-| | c8i.2xlarge | c8g.2xlarge | c8a.2xlarge | c8a.large |
-|---|---|---|---|---|
-| Spread between boxes, same encode | 1.4-1.5 % | 0.4-1.1 % | 0.1 % | up to 12.6 % |
-| Worst drift within 35 min | 0.5 % | 1.1 % | 0.9 % | steps of about 2 % |
-| x264 against our AV1, relative shift | ≤ 0.4 % | ≤ 0.7 % | ≤ 0.3 % | — |
-| Clock, steal | 3.84 GHz, 0 % | 2.78 GHz, 0 % | 4.47-4.50 GHz, 0 % | 4.50 GHz, 0 % |
-| Cost per unit of encode work | about 1/5.8 of c8a.2xlarge | about 1/4.1 | 1 | — |
+When the series' type has no spot capacity, the run waits and asks the owner. It never falls
+back to another size. On demand needs the owner's approval (about 10 times the spot price).
 
-- c8a.large shares its CCD's L3 cache with other tenants. That is the cause of its spread and
-  steps, which are changes in cycles per instruction, not in clock or steal.
-- Cross-box spread is not corrected by the within-box references, because each clip runs on
-  one box. It is per-clip noise, carried by the bootstrap interval (section 9).
-- Every machine series scores its own streams (V23). Streams are compared across series only
-  through V11's hash checks.
-- **ISA tiers on c8i** (lscpu: avx512f/bw/dq/vl/vbmi2/vnni/fp16): each encoder's runtime
-  dispatch tier is read from its banner in the run's records (V21) and listed in the fairness
-  record after the first c8i run. x265 runs `--asm avx512` on x86_64 and its own dispatch on
-  aarch64 (`{X265_ASM}`).
-- **Arm SIMD tiers on c8g** (NEON, SVE or SVE2), from each encoder's banner in the c8g run's
-  records (V21), are listed in the record too.
+**Why these two types** ([analysis/whole-box-timing-2026-11-25.md](analysis/whole-box-timing-2026-11-25.md)):
+- **Availability.** On 2026-11-25 the bare-metal sizes were mostly unavailable on spot:
+  - c8i.metal-48xl: none in eu-north-1 or us-west-2 (4 tries);
+  - c8i.metal-96xl: none in eu-north-1 (2 tries);
+  - c8g.metal-24xl: launched once in three.
+
+  c8i.48xlarge and c8g.24xlarge each launched at the first try. Each is the whole socket of
+  its host (one socket, 96 cores in `lscpu`).
+- **Cost.** They cost more per hour than bare metal:
+  - c8i.48xlarge $2.95 against c8i.metal-48xl's $0.96;
+  - c8g.24xlarge $0.94 against c8g.metal-24xl's $0.41.
+
+  A full series stays a few dollars a chip (section 15), so availability decides.
+- **Stability**, measured on whole machines (alone, full and half load interleaved over
+  40 minutes; 17 families × 8 clips):
+
+| | Graviton 4 (c8g.metal-24xl) | Intel (c8i.48xlarge) |
+|---|---|---|
+| Half load, step to step, worst family | 0.06 % | 0.28 % |
+| Alone, 20 minutes apart, worst family | 0.18 % | 0.15 % |
+| One encode's spread at half load (sd / median per job) | 0.33 % | 0.72 % |
+| Half-load time against alone, range over 17 families | ×1.01-1.23 | ×1.00-1.07 |
+
+  BP-3's small boxes, for comparison:
+  - c8i.2xlarge: 1.4-1.5 % between boxes, with 8 % of timings refused;
+  - c8g.2xlarge: 0.4-1.1 % between boxes, with 35 % refused.
+- **Not measured yet:** whether two machines of one type agree. BP-4 assumes it, as every
+  comparison with past results already does, and checks it on every run (V6) and in the trial
+  (T24). The c8g.24xlarge's half load is likewise first measured in the trial; the figures
+  above are from the c8g.metal-24xl, the same chip and socket.
+
+**ISA tiers.**
+- **On c8i** (lscpu: avx512f/bw/dq/vl/vbmi2/vnni/fp16): each encoder's runtime dispatch tier
+  is read from its banner in the run's records (V21) and listed in the fairness record. x265
+  runs `--asm avx512` on x86_64 and its own dispatch on aarch64 (`{X265_ASM}`).
+- **Arm SIMD tiers on c8g** (NEON, SVE or SVE2), from each encoder's banner (V21), are listed in
+  the record too.
   - x265 is built with SVE2 for Graviton.
   - **Ours is NEON-only today.**
   - Each encoder uses its own best code, which is fair, but the asymmetry is stated beside
@@ -176,78 +204,97 @@ also code one point past each end:
 
 ## 6. Timing
 
-- **Box:** c8i.2xlarge (section 2).
-  - Clips on tmpfs, wholly resident (V5).
-  - The encoder confined to vCPU 1 by a cpuset cgroup (V8).
-  - The harness pinned to a CPU on another physical core, never the timing CPU's SMT sibling
-    (`box.pin_harness`). On c8i (SMT) the timing CPU's sibling stays idle.
-  - Each tool's first encode is an untimed warm-up.
-  - A heartbeat line every minute (outside every timing) keeps the driver's stall watch quiet.
-- **Per encode:** CPU time (user + sys, `wait4`) and wall time. V7 refuses steal ≥ 0.5 %,
-  wall over CPU by more than 3 % (and 20 ms), or a major page fault. A failed timing check is
-  retried once, then the box is refused.
-- **Timing references:** before the first job, after every 20 jobs or 5 minutes of encode time
-  (whichever comes first, so a refused window costs at most minutes), at the end, and before a
-  box stops for any reason (a spot notice, or the driver's STOP on a cancel, a spend ceiling or
-  a fleet stop: the driver waits up to 12 minutes for the box to close), the box codes two
-  references on its first clip at the 500 rung:
-  x264 medium (lighter on memory) and our AV1 medium (heavier).
-  - **A job's time is valid only with references before and after it on the same box**
-    (V24). A job coded after a box's last references (a box lost or refused) is coded again.
-  - Each job's time is divided by the box's speed factor around it: the geometric mean of the
-    two references' time over their box median, interpolated between reference points.
-  - **V6 judges each reference window.** Each reference's time is taken over its box median
-    and smoothed by a 3-point moving median. Where the two differ by more than 2 % at a
-    reference point, interference was hitting encoders differently then. The jobs in the
-    windows on either side of that point are refused; the box's other jobs keep their times.
-    A box whose canaries drift (they run only at its start, middle and end) or that lacks a
-    reference is refused whole. Refused times are discarded, `fleet.py missing` lists their
-    jobs to be coded again, and the report lists every refusal.
-  - The report publishes raw and normalised speed.
-- **Canaries:** three of the box's own jobs (from its first unit), coded three times each at
-  the start, after 150 jobs and at the end.
-- **Hardware counters:** each reference and canary record carries the timing CPU's counters
-  over its encode (`perf stat -C`, counting beside the encoder, never wrapping it): cycles,
-  instructions, cache and LLC misses and backend stalls where the instance exposes them (the
-  others are listed as unavailable), and the effective clock (cycles per CPU-second). They
-  tell a clock drop from neighbour cache or memory contention. The report checks each box's normalised canaries (V6): the set within ±2 %, each within
-  ±4 %.
-- **Re-timing:** `fleet.py run --discard-streams` re-runs a scored run's jobs for their times
-  only, recording each stream's SHA-256 and size. Every stream must equal the scored one
-  (V11); `report.py --timing` then takes the times from it.
-- **Designed for failure (BP-3.11).** Spot boxes are reclaimed (12 of 119 c8i boxes in the
-  first hour), so the fleet assumes it:
-  1. **Small work units from one queue, longest first.** The driver holds the run's jobs in
-     one queue, ordered by expected duration (each job's measured time from earlier runs, else
-     its family's per-pixel rate), longest first. Units are sized in expected seconds (about
-     two minutes; a longer job is a unit of its own), and each box holds about two minutes of
-     uncoded work. The fleet's size comes from the expected seconds and a target wall time. A
-     lost box costs only its unsettled jobs, the long jobs never wait at the end, and a new box
-     can join at any time. The driver puts each unit's clip on the box's tmpfs first. Canaries
-     are short jobs of the box's first clip, never the queue's head.
-  2. **Checkpoints.** Every 30 s the driver copies the box's new records and streams to the PC
-     and tops up its inbox.
-  3. **Spot notice.** Before each job the box reads the interruption notice (instance metadata,
-     about two minutes' warning). On a notice it takes no more work, codes its references and
-     exits. Its untaken units return to the queue.
-  4. **Replacement.** A box that is lost, interrupted, stalls 10 minutes, or is refused on a
-     timing check (V7, V8) gives its unsettled jobs back, and its slot launches a replacement
-     while the fleet budget allows (`--fleet-budget`, default 1.5 × boxes × per-box budget).
-     Any other refusal (V2, V4, V9, V21) stops the run.
-  5. **Spread.** Each slot's boxes take the region's zones in turn. The type stays
-     c8i.2xlarge: other sizes' timing stability is not measured. Each box's type, zone,
-     instance, outcome and cost estimate go to `boxes.jsonl`.
-  6. **Settled, idempotently.** A job counts as done only when its record, with its stream's
-     SHA-256, is on the PC (and the stream itself, unless a re-timing) and references follow it
-     (V24). A job coded twice is harmless: both runs must give the same stream (V11).
-  - `fleet.py missing` is the last resort: it lists jobs left unsettled when the budget or a
-    slot's six launch attempts run out.
-  - Scoring boxes copy their scores to the PC every 30 s as well, so a reclaimed scoring box
-    loses only the scores in progress.
-- **Speed figure:** per encoder, the geometric mean over the view's clips of megapixels per
-  CPU-second over the curve's points. It is never a bare "fps" without picture size, and never
-  a real-time claim.
-- VVenC's speed is timed on the history subset's clips only, and labelled so (section 15).
+**What is measured: loaded speed (owner, 2026-11-25).**
+- Each encode's CPU time (user + sys, `wait4`), while half of the machine's physical cores run
+  the same encoder family.
+- Each encoder competes only with its own work, the way a server full of streams runs it. It is
+  not single-encode speed on an idle core, and is never called that.
+- The difference is measured, and stated beside every speed figure. At half load, against alone
+  (17 families, 2026-11-25):
+  - Intel: ×1.00-1.07;
+  - Graviton: ×1.01-1.23;
+  - the fast presets of ours and SVT-AV1 slow most; on Graviton, our h264 and av1 veryfast reach
+    ×1.23.
+
+**Machine layout.**
+- Physical cores come from `lscpu -p`, one hardware thread per core.
+- **Slots:** every second physical core, from core 1. That is 48 slots on a 96-core socket.
+  The other cores and every SMT sibling stay idle.
+- **Core 0** holds the harness and the machine's own work: staging, decompression and copying
+  records off. No encode runs there.
+- **Pinning:** each encode is pinned to its slot's core (a cpuset; V8).
+- **Inputs:** clips on tmpfs, wholly resident (V5). Each binary's first encode is an untimed
+  warm-up.
+
+**Schedule: one family at a time, longest first.**
+- **Plan before launch.** `fleet.py plan-timing` (T23):
+  - takes each job's expected seconds from its family's last run on the series, else from the
+    family's per-pixel rate;
+  - orders the families by total expected time, longest first;
+  - assigns whole families to the run's machines, each family to the machine with the least
+    planned work;
+  - writes the plan (machine, family order, expected seconds, expected wall and cost) into the
+    run manifest before the first encode (principle 4). `preflight` prices it.
+- **On each machine,** families run one after another.
+  - A family's timed jobs go longest first to the next free slot.
+  - When a slot has no timed job left while others still run, it codes an untimed copy of one
+    of the family's jobs (filler). Every timed encode therefore runs under the same load, made
+    only of its own family. Filler stops when the family's last timed encode ends.
+  - A family never shares a machine with another family's encodes. A family never spans two
+    machines.
+- **The same machine runs the next family.** Setup (upload, decompression, warm-ups) happens
+  once per machine.
+
+**Machine check (V6), instead of BP-3's timing references.**
+- Each machine runs the **check set** at its start and its end:
+  - **encoders:** x264 medium, x264 ultrafast, our AV1 medium and our H.264 veryfast;
+  - **clips and repeats:** 2 fixed clips each, three times;
+  - **layout:** at half load, on all slots, one encoder at a time.
+- The check set's geometric mean, relative to the series median of the run's machines, must lie
+  within ±1 %. The start and end values on one machine must agree within 1 %.
+- A machine that fails has every family it ran since its last passing check set coded again on
+  another machine.
+- **The check never rescales any time.** Its results are reported per machine: the run's
+  measured agreement between machines and its drift.
+
+**Per encode.**
+- V7 refuses:
+  - steal of 0.5 % or more;
+  - wall over CPU by more than 3 % (and 20 ms);
+  - a major page fault;
+  - a slot core's clock below 95 % of the machine's median during an encode of 0.25 s or more.
+- A refused encode is coded again in the same family pass; a family with more than 1 % refused
+  is coded again whole.
+- **Hardware counters:** for one job of each family, the slot core's counters over its encode
+  (`perf stat -C`, beside the encoder): cycles, instructions, and the cache and LLC misses the
+  instance exposes. The effective clock is cycles per CPU-second. They show whether a family's
+  load effect is cache or clock.
+
+**Designed for failure** (spot reclaims; the owner's four rules in `docs/aws-cost-guide.md`).
+1. **Copy off as units finish.** Every 30 s, and at the end of each family, the driver copies
+   the machine's new records and streams to the PC.
+2. **Act on the notice.** The machine reads the spot interruption notice between encodes. On a
+   notice it starts no new encode and copies everything off.
+3. **Retry only what is missing.** A family settles only when all its timed encodes are on the
+   PC, from one machine, under the planned load, between two passing check sets (V24).
+   - A family cut short by a reclaim is coded again whole on a replacement machine of the same
+     type; its partial times are discarded.
+   - Families already settled are kept.
+4. **A reclaim test.** `fleet.py rehearse` forces one reclaim mid-family (T22).
+
+**Re-timing.**
+- `fleet.py run --discard-streams` codes a scored run's jobs again for their times only,
+  recording each stream's SHA-256 and size.
+- Every stream must equal the scored one (V11). `report.py --timing` then takes the times from
+  it.
+- This lets BP-3 runs' scored streams be timed under BP-4 with no new scoring.
+
+**Speed figure.**
+- Per encoder: the geometric mean over the view's clips of megapixels per CPU-second over the
+  curve's points, labelled "loaded speed (half load)".
+- It is never a bare "fps" without picture size, and never a real-time claim.
+
+**VVenC** is timed on the history subset's clips only, and labelled so (section 15).
 
 ## 7. Decoding, metrics and bits
 
@@ -271,14 +318,31 @@ also code one point past each end:
   - MS-SSIM (`float_ms_ssim`, BD in dB);
   - PSNR per plane, combined as (6 Y + U + V) / 8.
 
-  Scored on cloud CPU boxes only: Graviton (c8g.8xlarge spot) by default, with x86 (c7i or
-  c6i .24xlarge, the cheaper per vCPU) when no Graviton capacity is free, as
-  `docs/aws-cost-guide.md` sets. The PC's GPU is not used for results. Each worker's decodes
-  live in memory (the box's tmpfs), and the workers are capped by the memory they need; each
-  pass runs the current `score.py` and records its commit. Scoring may run on Graviton (c8g.8xlarge) with the
-  same decoders and libvmaf built for aarch64 (`fleet.py score --score-bin`): their scores
-  equal x86's frame by frame (docs/aws-cost-guide.md), and the first Arm pass re-scored 24
-  x86-scored streams across all six codecs with identical results (`arm-parity.json`).
+- **Where scoring runs (owner, 2026-11-25: locally where possible).**
+  - **On the PC.** The standard decoders run on its CPU: a memory-capped scope with at most
+    8 workers, decodes in memory. VMAF v1 and MS-SSIM run on its GPU through the one bounded
+    VMAFx CUDA scoring server that the dev tools use (`nceval.metrics`; the patched build and
+    its verification are in `docs/handoff/vmafx-gpu.md`). PSNR comes from exact per-plane
+    squared-error sums.
+  - **Agreement with libvmaf.** On 200 points, VMAFx agreed with libvmaf 3.2.1 on CPU:
+    - VMAF v1: identical per frame;
+    - PSNR-YUV: within 7e-15 dB;
+    - MS-SSIM: within 3.9e-6.
+  - **Frame-0 fix.** Patch 0001 fixed a frame-0 initialisation race that had moved single
+    frames on about 10 % of runs.
+  - **Parity check (V27).** Each scoring pass also scores a 1 % sample of its streams (at
+    least 20, covering every codec in the pass) with libvmaf 3.2.1 on CPU, on a small cloud
+    Graviton box. VMAF v1 must match per frame at libvmaf's printed precision, and MS-SSIM
+    within 1e-5; a mismatch stops the pass.
+  - **The fallback** is cloud CPU scoring: Graviton c8g.8xlarge spot, else c7i or c6i
+    .24xlarge (`fleet.py score`, in use). It is used when the GPU or the PC is unavailable,
+    never silently: each score record names its backend.
+  - **Cloud CPU details:**
+    - decodes live in memory (the box's tmpfs), and the workers are capped by the memory they
+      need;
+    - each pass runs the current `score.py` and records its commit;
+    - Graviton's decoders and libvmaf built for aarch64 (`--score-bin`) equal x86's frame by
+      frame (`arm-parity.json`).
 - **Bits:**
   - After the timed span, every stream loses its SEI and metadata units (`nceval.streamstrip`:
     H.264 6, HEVC 39/40, VVC 23/24, AV1 OBU 5, AV2 OBU 8/9). The stripped stream must decode
@@ -394,9 +458,9 @@ also code one point past each end:
 | V3 | Datasets disjoint from every PGO training set, tuning set and each other (`nceval.content_id`) | plan, tests |
 | V4 | The clip's decoded frames hash and frame count match the manifest; the staged input holds exactly the job's frames | box, scorer |
 | V5 | Input on tmpfs and wholly resident before the encode | box |
-| V6 | One CPU model for every box of a series; timing references agree within 2 % (3-point moving median); normalised canaries within ±2 % (set) and ±4 % (each) | box records, report |
+| V6 | One CPU model for every machine of a series; each machine's check set (section 6) within ±1 % of the series median, at its start and its end, and its start and end within 1 % of each other; a failing machine's families since its last passing check are coded again elsewhere; times are never rescaled | box records, report |
 | V7 | Steal < 0.5 %; wall ≤ 1.03 × CPU (and CPU + 20 ms); no major page fault (box, per encode); the timing CPU's median clock during each encode of 0.25 s or more at least 95 % of its box's median, where the CPU reports one (report; a slow encode's time is refused and the job coded again) | box, report |
-| V8 | The encoder confined to its one CPU (cpuset, checked from its Cpus_allowed_list during the encode); the harness never on the timing CPU's core | box |
+| V8 | Each encode confined to its slot's core (cpuset, checked from its Cpus_allowed_list during the encode); slots on every second physical core, no slot on core 0 or on an SMT sibling; while a family is timed, every slot runs that family (timed or filler) and nothing else | box |
 | V9 | Encoder exit 0, stream non-empty, decoded frames = input frames (dropped frames only in `+drop` rows, placed by timestamp) | box, scorer |
 | V10 | Our streams, and a 2 % sample of the references', decode identically in every decoder of their codec; stripped and unstripped streams decode identically | scorer |
 | V11 | Re-timed and re-coded streams equal the scored streams byte for byte | report |
@@ -412,9 +476,11 @@ also code one point past each end:
 | V21 | Each encoder's banner shows the dispatch tier the record names | box records |
 | V22 | A sealed run uses no excluded clip, runs a frozen clean commit, and has a sealed-log entry (`plan.py --sealed`) | plan |
 | V23 | Every point is scored from a stream its own machine series coded (score records carry the stream SHA-256 and series) | report |
-| V24 | A job's time counts only with timing references before and after it on the same box; a job is settled only when its record (with the stream's SHA-256, and the stream unless a re-timing) is on the PC | fleet, report |
+| V24 | A family's times count only when all its timed encodes ran on one machine, under the planned half load of its own family, between two passing check sets; an encode is settled only when its record (with the stream's SHA-256, and the stream unless a re-timing) is on the PC | fleet, report |
 | V25 | One recorded build identity: every binary of every quality and timing run has the same SHA-256 across the runs, each encoder's hash has a build record (our commit, version and build; each reference's source commit, flags, LTO/PGO and toolchain), and every run records its tools commit; the report opens with this provenance block. A mixed report (our families re-measured on a new build, the other families reused: `report.py --parts`) checks it per family: each encoder has one identity across the parts, and every binary no ours-part uses (the references, the decoders, the scorer) is byte-identical in every part that records it; only our superseded build may differ, and the block does not list it | report |
 | V26 | A point whose stream fails the codec's standard decoder (V9) and is deterministic (coded more than once, always to the same SHA-256) is a failure of that encoder: listed at the top of the report with its stream hash and counted against it (the point is absent, so its clip loses the family's curve where the minimum of points is missed). It is never dropped silently, and never waived for one encoder without the same record for another. The stream and every decoder's output are kept (bench/encoder-failures/). An encode that fails with the same error on every box it was given (the queue quarantines it after two) is the same kind of failure, without a stream | report |
+| V27 | Each GPU scoring pass agrees with libvmaf 3.2.1 on CPU on its 1 % sample (VMAF v1 per frame at printed precision, MS-SSIM within 1e-5); every score record names its backend | scorer, report |
+| V28 | One instance type for every machine of a timing series (from instance metadata), as section 2 names it | box records, report |
 
 ## 11. Provenance, versioning and sealing
 
@@ -426,11 +492,11 @@ also code one point past each end:
   - target;
   - machine series, box and instance;
   - CPU, wall, steal, faults, working threads and allowed CPUs;
-  - the reference speed factor;
+  - the slot core, the family's load (slots busy at its start) and the machine's check sets;
   - stream bytes, SHA-256, per-frame bytes and SEI bytes removed;
   - decoder and cross-decode results;
   - metrics, per frame and pooled.
-- **Versioning:** the procedure version is this document's (BP-3.14). A run's manifest carries
+- **Versioning:** the procedure version is this document's (BP-4.0). A run's manifest carries
   its commit. A patch applied to a staged run before any of its scores was read is recorded in
   the run manifest's `patches`.
 - **Sealing:** every reading of a sealed set, every relabelling, and every rule set after
@@ -457,8 +523,11 @@ also code one point past each end:
 |---|---|---|
 | plan | `tools/bench/plan.py --clips MANIFEST --mode cbr\|qp [--sealed --frozen-commit C] [--arch aarch64]` | one job per encode from the record, with the ladder, scaling, anchor extension, source cap and Fixed QP table; refuses clips without a source rate and excluded sealed clips |
 | stage | `fleet.py stage RUN --jobs J --bin DIR --cfg DIR --clips DIR` | freezes the run: jobs, manifest (binary hashes, phase, commit), binaries, clips, scripts |
-| run | `fleet.py run RUN --series S --boxes K [--fleet-budget USD] [--discard-streams] [--packed N] [--type T --region R --on-demand]` | defaults: c8i.2xlarge, eu-north-1, spot; K slots serving one job queue (section 6, "Designed for failure"); records merged under `series/S` |
-| score | `fleet.py score RUN --series S --boxes K` | `score.py` on spot scoring boxes (Graviton c8g.8xlarge by default, x86 c7i/c6i as fallback), for streams without a valid score; slots replace lost boxes |
+| run (BP-3 layout) | `fleet.py run RUN --series S --boxes K [--fleet-budget USD] [--discard-streams] [--packed N] [--type T --region R --on-demand]` | in use for BP-3 runs and packed untimed encodes; BP-4 timing uses `--layout half` |
+| plan-timing (BP-4, to build: T23) | `fleet.py plan-timing RUN... --series S --machines M` | section 6's plan: family order, whole families to machines, expected wall and cost, into the manifest |
+| run, BP-4 layout (to build: T23) | `fleet.py run RUN --series S --layout half` | whole machines of the series' one type; families one at a time, longest first, filler, check sets, family-level settling (section 6) |
+| score, local (BP-4, to build: T25) | `fleet.py score RUN --series S --local` | decoding on the PC, VMAF v1 and MS-SSIM on the PC's GPU scoring server, the V27 sample on a small cloud box |
+| score | `fleet.py score RUN --series S --boxes K` | in use; under BP-4 the fallback: `score.py` on spot scoring boxes (Graviton c8g.8xlarge by default, x86 c7i/c6i as fallback), for streams without a valid score; slots replace lost boxes |
 | preflight | `fleet.py preflight RUN...` | disk, quota and cap, the PC's address, prices and reclaim rates by zone, the cost envelope |
 | rehearse | `fleet.py rehearse RUN... --out DIR` | the whole pipeline on whole sample clips of each run, with a forced reclaim |
 | status | `fleet.py status RUN... [--group] [--since ISO]` | measured progress, rates, ETAs from remaining expected seconds, the benchmark's own spend |
@@ -497,42 +566,75 @@ and each box's output in its own log. They refuse to start outside a memory-capp
     commands), so the daily runs code our families only on them.
   - Record: `~/nanocodec-data/bench/history-days/subset-2026-11-25/`.
 - **Modes:** CBR on the full ladder and Fixed QP.
-- **This round:** the current build only, on c8i.2xlarge and c8g.2xlarge. Earlier release and
-  daily frames are deferred.
+- **Machines:** timed as section 6, on the same types as the main series (c8i.48xlarge and
+  c8g.24xlarge), so history and the main results measure the same thing. History points timed
+  under BP-3 (one encode per small box) are a different measure: the history graph restarts
+  its speed axis at BP-4, or its BP-3 builds are re-timed (their streams are kept; V11).
+- Earlier release and daily frames are deferred.
 - **Tracking check (V17):** on the current build, every rung's subset-minus-full BD-J offset is
   within 1 point of the median offset, with the same front membership. A failure withdraws the
   history graph until the owner decides.
 
-## 15. This round's plan (owner, 2026-11-24)
+## 15. This round's plan (owner, 2026-11-25)
 
-| Dataset | CBR | Fixed QP |
-|---|---|---|
-| ours | scored on c8a streams; re-timed on c8i (encode-only) | scored on c8a streams; re-timed on c8i (encode-only) |
-| AOM-CTC | scored on c8a streams; re-timed on c8i (encode-only) | coded, timed and scored on c8i |
-| VC-1K | coded, timed and scored on c8i | deferred |
-| History subset | c8i and c8g, current build | c8i and c8g, current build |
+1. **Build** the BP-4 scheduler (T23) and local scoring (T25).
+2. **Trial (T24):** "ours" CBR on two c8g.24xlarge machines. The same subset of families goes
+   on both, to measure agreement between machines of one type, and the rest is split between
+   them. Report the plan's estimate against the actual wall time and cost.
+3. **The full series, both chips,** under BP-4:
+   - **datasets:** "ours" CBR and Fixed QP, AOM-CTC CBR and Fixed QP, VC-1K CBR;
+   - **families:** every family of the record;
+   - **history:** the history subset's builds.
 
-- **VVenC:** its quality points are coded untimed on packed spot boxes. Their streams are
-  deterministic; the timed subset checks their hashes. Its speed is timed on each dataset's
-  history clips only, and labelled.
-- **Deferred:**
-  - VC-1K Fixed QP;
-  - the c6a (Zen 3) series;
-  - the Jetson series;
-  - the full Graviton dataset series;
-  - history frames before the current build;
-  - the final phase (F = 600 ms, after T2).
-  - the 600-frame windows (one key, and a key every 150) on the history subset.
-- **Budget:** the AWS cap is $750. This round's c8i plan is estimated at about $36, after
-  $55.09 spent earlier in the round (c8a runs, recovery, tests). Stop lines: $735 for the
-  account, and the owner's approval for any launch outside the plan.
+**Estimated cost** (from the staged Graviton plan's 124.9 encode-hours a chip, × the measured
+average half-load slowdown, ÷ 48 slots; about 5 % for each family's tail and 10 minutes of
+setup a machine). These are estimates until the trial measures them:
+
+| | Machine-hours | Spot cost | Wall time, 1 machine | Wall time, 5 machines |
+|---|---|---|---|---|
+| Graviton (c8g.24xlarge, $0.94/h) | about 3.0 | about $2.90 | about 3 h | about 45 min |
+| Intel (c8i.48xlarge, $2.95/h) | about 2.8 | about $8.30 | about 2.8 h | about 45 min |
+| Scoring | — | $0 on the PC's GPU (V27's sample: well under $1) | — | — |
+
+BP-3, for comparison:
+- Intel: $11-24 of encoding, measured;
+- Graviton: $29 of encoding plus $4.60 of scoring, pre-flight, never run in full;
+- 8 % (Intel) and 35 % (Graviton) of the timings refused.
+
+**Re-timing instead of re-coding.** Where a BP-3 run's build is still the one to report, its
+scored streams can be timed under BP-4 (`--discard-streams`, V11), with no new scoring.
+
+**VVenC:**
+- its quality points are coded untimed on packed spot boxes;
+- its streams are deterministic, and the timed subset checks their hashes;
+- its speed is timed on each dataset's history clips only, and labelled.
+
+**Deferred:**
+- VC-1K Fixed QP;
+- the c6a (Zen 3) series;
+- the Jetson series;
+- the final phase (F = 600 ms, after T2);
+- the 600-frame windows (one key, and a key every 150) on the history subset.
+
+**Budget:**
+- The AWS cap is $800, and the account's stop line is $790. $769.03 was spent at 2026-11-25
+  08:45Z.
+- The trial and both full series fit within it at the estimates above. `preflight`'s envelope
+  is approved by the owner before each full run (principle 6).
 
 ## 16. Known limitations
 
-- **Machines:** one headline CPU (Intel Granite Rapids). CPUs order encoders differently: in
-  the study's single-encode runs, Zen 4 and Intel moved encoders by up to ±11 % against Zen 5.
-  Graviton 4 is the second family; no AMD series is in this round.
-- **Cross-box spread on c8i** (1.4-1.5 %) is per-clip noise, not corrected.
+- **Machines:** Intel Granite Rapids and Graviton 4, reported separately. CPUs order encoders
+  differently: in the study's single-encode runs, Zen 4 and Intel moved encoders by up to
+  ±11 % against Zen 5. No AMD series is in this round.
+- **Loaded speed, not single-encode speed** (section 6).
+  - On Graviton, half load moves encoders against each other by up to 22 % relative to an
+    idle machine (×1.01-1.23).
+  - Ours and SVT-AV1's fast presets are the most affected; that is the measure, stated, and
+    our encoder's cache sensitivity is open work (T28).
+  - On Intel the range is ×1.00-1.07.
+- **Agreement between machines of one type** is assumed. It is checked on every run (V6), and
+  each report states it.
 - **Rates:** nothing above 1200 kbps (720p30-equivalent) is measured. The 0.6.0 audit saw our
   gap to the references narrow there.
 - **Tuning:** our presets are tuned at these rates and this window (task T12); no reference is.
@@ -733,9 +835,14 @@ Phase now: **interim**; values per phase:
 | T17 | ISA tier per encoder on c8i (x86) and c8g (NEON / SVE / SVE2), from the runs' banners, into the record | the record lists them |
 | T18 | `fleet.py preflight`: disk, quota and the benchmark cap, the PC's address, spot prices and reclaim rates by zone, the cost envelope to approve once | done (landed); the next run starts with it |
 | T22 | A live `fleet.py rehearse` on the tools commit of the next run (stage, encode and time with a forced reclaim, validity, Arm scoring, report) | it passes before any full run |
-| T19 | Score while encoding: timed boxes stream finished jobs to scoring boxes, no stream through the PC | the next full run's scoring ends with its encodes |
-| T20 | Canaries only on boxes expected to code ≥ 100 jobs (they cost 9 % on small fill-in boxes) | the rule is in `fleet.py` |
+| T19 | Superseded by BP-4: scoring is local (T25) | — |
+| T20 | Superseded by BP-4: no canaries or references; the check set (section 6) replaces them | — |
 | T21 | `fleet.py recover`: book and clean up orphaned boxes after a PC crash (today a scratch tool) | landed and tested |
+| T23 | BP-4 scheduler: `fleet.py plan-timing` and `run --layout half` (section 6: slots, family-at-a-time with filler, longest first, check sets, family settling, reclaim handling); the scratch runner `bench-method-records/whole-box-2026-11-25/tools/wb_remote.py` is the starting point | landed with tests and a rehearsal (T22) |
+| T24 | Trial: "ours" CBR on two c8g.24xlarge, a shared subset on both | agreement between machines, wall time and cost measured against the plan's estimate; the owner decides on the full runs |
+| T25 | Local scoring for the bench: `fleet.py score --local` on the PC's decoders and GPU server, with V27's cloud sample | landed; one pass of a BP-3 run re-scored with identical results |
+| T26 | Dev CPU A/Bs (`aws_cpu_ab.py`, screens' timing) moved to section 6's loaded condition on the same types (dev matches benchmark; `eval/tests/test_dev_matches_benchmark.py`) | the test checks it |
+| T28 | Our encoders' cache sensitivity under load (brief `work/briefs/cache-sensitivity-2026-11-25.md`) | our fast presets' half-load slowdown no worse than x264 ultrafast's on Graviton |
 
 ## 19. Change log
 
@@ -761,3 +868,4 @@ Phase now: **interim**; values per phase:
 | BP-3.13, mixed reports | 2026-11-24 | `report.py --parts`: a report takes each family from the part that holds it (the re-measure: ours from the new build's runs, the references reused from the 74aaa1fcd runs); V25 per family and V18 on the reused commands; V26 also counts an encode that fails alike on every box (the 11-06 and 11-07 builds refuse 960x540 in HEVC and AV1). `fleet.py score` prunes the scored Fixed QP streams as each pass ends (BP-3.5); `preflight` checks the disk floor against the runs' expected stream bytes and the account's stop line ($790 of the $800 cap) against the envelope, and no box launches whose worst case would pass that line; the benchmark plans share one vCPU cap (Purpose `bench` and its plans) | Coordinator for the owner, 2026-11-24 evening: the re-measure on the new head reuses today's reference points; the disk fell under the floor with 90 GB of scored Fixed QP streams; the owner raised the cap to $800 |
 | BP-3.13, V26 | 2026-11-24 | V26: a deterministic standard-decoder failure is reported as that encoder's failure. First case: ours, nanocodec-av1@slow, ControlledBurn_1280x720p30_420, qp160 (build 74aaa1fcd): stream sha256 e0a02a081836fa5b2a69aa52759c90fc65892e6e35a2680e348bf55435e36a6c, 796,998 bytes, coded twice identically; dav1d, aomdec and our decoder all fail at frame 81 of 130 (kept with their outputs in bench/encoder-failures/e0a02a081836/) | Coordinator for the owner: a refused point is re-run, never waived, but a deterministic stream fails every re-run; the failure is a result, counted against the encoder |
 | BP-3.14 | 2026-11-25 | Curve rules: a curve needs 2 points after the envelope (4 before); no minimum overlap, the BD is integrated over whatever quality range the curve and the zero line share, and only ranges that do not touch give no BD; each family's median overlap and its clips under the old 0.5 line are reported beside its figure; a point without a metric is out of that metric's curve only, counted; every clip the common set lacks is listed with its families and reasons. Kept: the envelope, the one baseline, the common-set headline with each family's own-set figure, the fall refusal (which the envelope leaves nothing to act on). Reports regenerated from the stored points, no new encode; the BP-3.13 reports kept beside them as `report-bp313.*`. Common sets: "ours" CBR 41 of 94 to 84 of 97 (83 of 97 on the 74aaa1fcd build), VC-1K CBR 77 of 99 to 99 of 100, AOM-CTC CBR 9 of 34 to 24 of 34; both Fixed QP views were already whole (97 of 97, 34 of 34). | Owner decision 2026-11-25, **after seeing results**: everything is BD against one baseline and every encoder should have a BD on every clip; the 4-point and half-overlap rules had cut the "ours" CBR headline to 41 of 94 clips (sealed log 17) |
+| BP-4.0 | 2026-11-25 | **Timing:** loaded speed on whole machines replaces one encode per small box. One instance type per chip (c8i.48xlarge, c8g.24xlarge), never mixed. One encoder family at a time on every second physical core, longest first, with same-family filler so every timed encode runs under the same load; whole families per machine. A check set at each machine's start and end (V6) replaces the timing references, normalisation and canaries; times are never rescaled. Family-level settling (V24), slot confinement (V8), one type per series (V28). **Scoring:** on the PC (decoders on CPU, VMAF v1 and MS-SSIM on the GPU's VMAFx server), with a 1 % libvmaf CPU parity sample (V27); cloud CPU scoring is the fallback. Scheduler and local scoring are to be built (T23, T25) and trialled (T24) before any run | Owner decision 2026-11-25, on the whole-machine timing test (analysis/whole-box-timing-2026-11-25.md; 100,368 encodes, $3.27): BP-3 timing was slow and dear and refused 8 % (Intel) to 35 % (Graviton) of its times; whole machines repeat to 0.06-0.28 % at half load. Owner: each encoder competing with its own work is a fair test, arguably fairer, and nobody runs an encoder on an unloaded server; half load is the compromise, and our cache sensitivity is to be optimised. Owner: score locally where possible (95 %+ of earlier dev spend was metric computation the local GPU does free). Decided after seeing timing results on 8 sealed clips (sealed log 18); no quality was read |
