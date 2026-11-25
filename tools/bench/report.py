@@ -57,9 +57,11 @@ DROP_SUFFIX = "+drop"
 BOOTSTRAP_RESAMPLES = 10_000
 INTERVAL = 0.95
 BOOTSTRAP_SEED = 20261123
-#: Section 8: the zero line, x264 medium, with the tune matched to each metric.
+#: Section 9: the zero line, x264 medium, in its best tune for each metric (owner,
+#: 2026-11-25): ~psnr beats the default tune by 20.6 % on VMAF v1 and 12.5 % on J on the
+#: BP-3 "ours" CBR points (docs/analysis/bp4-adversarial-review-2026-11-25.md, finding 1).
 ZERO_FAMILY = {"psnr_yuv": "x264-medium~psnr", "ms_ssim": "x264-medium~ssim",
-               "vmaf_v1": "x264-medium", "j": "x264-medium"}
+               "vmaf_v1": "x264-medium~psnr", "j": "x264-medium~psnr"}
 METRICS = bdj.METRICS
 
 

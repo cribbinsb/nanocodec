@@ -473,10 +473,12 @@ also code points past each end:
 **Zero line:** x264 medium.
 - BD-PSNR-YUV is against `--tune zerolatency,psnr`.
 - BD-MS-SSIM is against `--tune zerolatency,ssim`.
-- BD-VMAF is against the default tune.
-- **BD-J** is the mean of the three BDs, each against the default tune.
-- Every chart names its zero's tune. A headline quoting a saving shows the default-tune and
-  PSNR-tune numbers side by side.
+- BD-VMAF is against `--tune zerolatency,psnr`.
+- **BD-J** is the mean of the three BDs, each against `--tune zerolatency,psnr`.
+- Each metric's zero is x264 medium's best tune for that metric, measured (owner,
+  2026-11-25): on the BP-3 "ours" CBR points the PSNR twin beat the default tune by 20.6 % on
+  VMAF v1 and 12.5 % on J (docs/analysis/bp4-adversarial-review-2026-11-25.md, finding 1).
+- Every chart names its zero's tune.
 
 **Clip sets:**
 - **The view:** the clips where the zero line's three curves are well formed.
@@ -753,7 +755,7 @@ result is published only with:
 | frame_skip | off on every main row (no encoder sends nothing for a frame); libvpx and libaom also have labelled +drop rows with their own frame dropping on (CBR only); ours codes a held frame as an all-skip frame (engine task T1; until it lands, hold off) |
 | resize | allowed where it is the encoder's own recommended real-time setting: ours on (AV1), the references as their projects' real-time examples set it (off); size-changed frames are scored after one pinned upscale (nceval.display, bilinear centre-aligned) for all |
 | sei | every stream loses its SEI NAL units (H.264 6, HEVC 39/40, VVC 23/24), AV1 metadata OBUs (5) and AV2 metadata OBUs (8/9) after the timed encode (nceval.streamstrip); decoded frames are checked identical in both standard decoders and ours; bytes removed recorded per point; x265 also runs --no-info |
-| zero_line | x264 medium (coordinator for the owner, 2026-11-23): each single-metric BD uses x264 medium's twin tuned for that metric as its zero (BD-PSNR against --tune zerolatency,psnr, BD-MS-SSIM against --tune zerolatency,ssim, BD-VMAF against the default --tune zerolatency); the composite BD-J uses the default tune. Every chart and headline states its zero's tune in the label, and a headline quoting a saving shows the default-tune and PSNR-tune numbers side by side |
+| zero_line | x264 medium in its best tune for each metric (owner, 2026-11-25): BD-PSNR and BD-VMAF and the composite BD-J against --tune zerolatency,psnr, BD-MS-SSIM against --tune zerolatency,ssim; every chart names its zero's tune |
 | validity | one external replay: 1 s bucket, initial decoder fullness 1000 ms, drain at the target, every counted bit; published per encoder as continuous compliance figures beside the BD (all points count in the BD; procedure section 8) |
 
 Phase now: **full-start**; values per phase:
@@ -961,3 +963,4 @@ Phase now: **full-start**; values per phase:
 | BP-4.0, strict buffer | 2026-11-25 | Ours runs `--strict-buffer` again (key cap at its default, one buffer), superseding the same day's option 5a and the 2026-11-22 1.15 bound | Owner, 2026-11-25: "we can go with strict, even if it penalises us, I am just sick of the argument"; final |
 | BP-4.0, held-out set | 2026-11-25 | The held-out set stays at its 97 clips; the 12 excluded by sealed-log 20 are reinstated, and no clip is excluded for use from now on (uses are logged and disclosed). No redraw | Owner, 2026-11-25: exclusion creates selection bias |
 | BP-4.0, windows | 2026-11-25 | Two window lengths: 150 frames on every clip, and 600 frames on every clip whose source allows it (40 held-out, 4 VC-1K at the decision). Each clip is coded once, at its longest window; its 150-frame window is the first 150 frames of that encode (no clip coded twice). The 600-frame window shows mid-sequence key frames. Each clip counts once in the headline. Key every 150 frames in every window, as dev's L3 and final check (`nceval.key_shares`): the 600-frame window has keys at 0, 150, 300 and 450 (T33) | Owner, 2026-11-25: "we need 600 to show mid-sequence I frames properly"; cost about 1.6x today's frames |
+| BP-4.0, zero line | 2026-11-25 | BD-VMAF and BD-J are measured against x264 medium's PSNR twin, x264's best tune for both; BD-PSNR and BD-MS-SSIM unchanged | Owner, 2026-11-25: the intent was always the best twin per metric; the default tune is x264's worst for J (review finding 1: our BD-J against x264 moves 8-14 points) |
