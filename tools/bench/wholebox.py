@@ -13,10 +13,15 @@ docs/benchmark-procedure.md sections 2 and 6 (D13, D14, D15). The box side is `h
     over its families of max(longest job, family total / slots), times the chip's measured
     half-load slowdown, plus setup. The plan, with its expected wall time and cost, goes into
     the run (`timing-plan.json`) before the first encode (principle 4).
-  - **The check set** (V6): CHECK_FAMILIES on the run's first CHECK_CLIPS clips at
-    CHECK_RUNG, coded at each machine's start and end; the report judges it.
+  - **The check set** (V6, D13): CHECK_FAMILIES on the run's first CHECK_CLIPS clips at
+    CHECK_RUNG, coded once when a machine starts and once at its end if it survives. The
+    driver compares the start set with the series' other machines (`start_set_ratio`): a
+    machine more than CHECK_SET_LIMIT off does no work and is replaced. The end set is drift,
+    recorded and reported, never a refusal (owner, 2026-11-25: whole bare-metal machines do
+    not drift, measured < 0.35 % over 40 min and half-load repeats <= 0.28 %).
   - **Designed for failure:** each machine's `out/` comes back every POLL_S; a family settles
-    when its `family_done` marker is on the PC. A machine lost or interrupted gives its
+    the moment its `family_done` marker is on the PC (after the machine's start set), so a
+    reclaim loses only the family in progress. A machine lost or interrupted gives its
     unsettled families to a replacement (at most MAX_ATTEMPTS machines in a row that settle
     nothing).
 """
@@ -24,6 +29,8 @@ docs/benchmark-procedure.md sections 2 and 6 (D13, D14, D15). The box side is `h
 from __future__ import annotations
 
 import json
+import math
+import statistics
 import threading
 import time
 from collections import defaultdict
@@ -36,7 +43,7 @@ SLOTS = 48
 #: The measured mean half-load time against alone over 17 families (2026-11-25,
 #: docs/analysis/whole-box-timing-2026-11-25.md): Intel x1.00-1.07, Graviton x1.01-1.23.
 HALF_LOAD_SLOWDOWN = {"c8i": 1.03, "c8g": 1.11}
-#: A machine's launch, upload, clip decompression, warm-ups and two check sets.
+#: A machine's launch, upload, clip decompression, warm-ups and its two check sets.
 SETUP_S = 600
 #: D14: capacity is sought this long, a round every CAPACITY_RETRY_S.
 CAPACITY_WAIT_S, CAPACITY_RETRY_S = 600, 60
@@ -46,6 +53,8 @@ SPILL_PRICE_FACTOR = 1.5
 #: V6 (section 6): the check set.
 CHECK_FAMILIES = ("x264-medium", "x264-ultrafast", "nanocodec-av1@medium", "nanocodec-h264@medium")
 CHECK_CLIPS, CHECK_RUNG = 2, 500
+#: V6 (D13): a machine's start check set within this of the series' other machines.
+CHECK_SET_LIMIT = 0.01
 #: How often the driver copies a machine's records back (rule 1 of the cost guide); a
 #: rehearsal polls faster, so its forced reclaim lands mid-run on families of seconds.
 POLL_S, REHEARSAL_POLL_S = 30, 2
@@ -126,16 +135,48 @@ def check_jobs(jobs: list[dict]) -> dict[str, list[dict]]:
 
 
 def settled_families(records: list[dict]) -> set[str]:
-    """The families a machine's records show settled: a `family_done` marker followed by a
-    complete check set (`check_done`), so their times lie between two check sets (V24)."""
-    settled, pending = set(), set()
+    """The families a machine's records show settled: each `family_done` marker after the
+    machine's complete start check set (`check_done` start; D13, V24)."""
+    started, settled = False, set()
     for r in records:
-        if "family_done" in r:
-            pending.add(r["family_done"])
-        elif "check_done" in r:
-            settled |= pending
-            pending = set()
+        if r.get("check_done") == "start":
+            started = True
+        elif started and "family_done" in r:
+            settled.add(r["family_done"])
     return settled
+
+
+def check_medians(records: list[dict]) -> dict[tuple[str, str, str], float]:
+    """{(machine, check point, check job): the median of its rounds' CPU times}."""
+    times: dict[tuple[str, str, str], list[float]] = defaultdict(list)
+    for r in records:
+        if r.get("check") and "cpu_s" in r and "stream_sha256" in r:
+            times[r.get("box", ""), r["check"], r["id"].split("|", 1)[1]].append(r["cpu_s"])
+    return {k: statistics.median(v) for k, v in times.items()}
+
+
+def check_set_levels(records: list[dict]) -> dict[tuple[str, str], float]:
+    """{(machine, check point): the check set's level}: the geometric mean over its jobs of the
+    median time there over the job's median across the series' machines and check points."""
+    medians = check_medians(records)
+    by_job: dict[str, list[float]] = defaultdict(list)
+    for (_, _, job), t in medians.items():
+        by_job[job].append(t)
+    centre = {job: statistics.median(ts) for job, ts in by_job.items()}
+    logs: dict[tuple[str, str], list[float]] = defaultdict(list)
+    for (machine, where, job), t in medians.items():
+        logs[machine, where].append(math.log(t / centre[job]))
+    return {k: math.exp(statistics.fmean(v)) for k, v in logs.items()}
+
+
+def start_set_ratio(machine: str, records: list[dict]) -> float | None:
+    """The machine's start check set level among the start sets in `records` (the series'
+    machines so far, as `check_set_levels`, the report's measure); None while it has no start
+    set or no other machine has one (the first machine is judged by the report)."""
+    starts = [r for r in records if r.get("check") == "start"]
+    if not {r.get("box", "") for r in starts} - {machine}:
+        return None
+    return check_set_levels(starts).get((machine, "start"))
 
 
 def read_records(path: Path) -> list[dict]:

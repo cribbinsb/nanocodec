@@ -178,24 +178,28 @@ def records(box_name, start=1.0, end=1.0, settled=("fam",), end_set=True):
     return out + (check("end", end) if end_set else [])
 
 
-def test_a_machine_counts_only_between_passing_check_sets_and_for_settled_families():
+def test_a_family_counts_once_finished_after_a_passing_start_set():
     ok, refused = report.half_records("c8g", records("m1") + records("m2"))
     assert {r["box"] for r in ok} == {"m1", "m2"} and not refused
     assert all(r["cpu_s_normalised"] == r["cpu_s"] for r in ok)  # never rescaled
-    # m2's check set 3 % slow at its end: its times are refused (V6)
+    # m2's end set 3 % slow: its times still count; the drift is reported (D13)
+    report.CHECK_SET_DRIFT.clear()
     ok, refused = report.half_records("c8g", records("m1") + records("m2", end=1.03) +
+                                      records("m3"))
+    assert {r["box"] for r in ok} == {"m1", "m2", "m3"} and not refused
+    assert report.CHECK_SET_DRIFT["c8g/m2"] > 0.02
+    # m2's start set 3 % slow: its times are refused (V6)
+    ok, refused = report.half_records("c8g", records("m1") + records("m2", start=1.03) +
                                       records("m3"))
     assert {r["box"] for r in ok} == {"m1", "m3"} and "m2" in refused
     # a family with no family_done marker (an interrupted pass) does not count (V24)
     ok, _ = report.half_records("c8g", records("m1", settled=()))
     assert ok == []
-    # a machine reclaimed after a family but before its next check set: that family does not
-    # count, and the driver does not take it as settled (it is coded again elsewhere)
+    # a machine reclaimed after a family, before its end set: the family counts and settles
     lost = records("m4", end_set=False)
     ok, refused = report.half_records("c8g", records("m1") + lost)
-    assert {r["box"] for r in ok} == {"m1"} and "m4" in refused
-    assert wholebox.settled_families(lost) == set()
-    assert wholebox.settled_families(records("m1")) == {"fam"}
+    assert {r["box"] for r in ok} == {"m1", "m4"} and not refused
+    assert wholebox.settled_families(lost) == {"fam"}
 
 
 def test_each_tool_warms_up_with_its_shortest_job():
@@ -209,30 +213,49 @@ def test_each_tool_warms_up_with_its_shortest_job():
     assert warmed == ["warmup|a-short", "warmup|b-only"]
 
 
-def test_a_check_set_follows_every_family():
-    """Owner, 2026-11-25 (design for reclaim): check sets at the start and after every family,
-    the last one being the end set, so a reclaim loses at most the family in progress."""
+def test_check_sets_only_at_a_machines_start_and_end():
+    """Owner, 2026-11-25 (D13): whole machines do not drift; a check set when a machine starts
+    and one at its end, none between families."""
     machine = halfload.Machine.__new__(halfload.Machine)
     events = []
     machine.run_pass = lambda family, jobs, extra: events.append(family) or "done"
     machine.check_set = lambda where, checks: events.append(where) or True
     machine.write = lambda r: None
     machine.serve([{"family": f, "jobs": []} for f in ("f1", "f2", "f3")], {})
-    assert events == ["start", "f1", "mid-0", "f2", "mid-1", "f3", "end"]
+    assert events == ["start", "f1", "f2", "f3", "end"]
 
 
-def test_a_reclaim_after_a_mid_run_check_set_loses_only_the_work_after_it():
+def test_a_reclaim_loses_only_the_family_in_progress():
     def check(box_name, where):
         return [{"box": box_name, "check": where, "id": f"check-{where}-0|x", "cpu_s": 1.0,
                  "stream_sha256": "c"}, {"box": box_name, "check_done": where}]
 
-    def fam(box_name, name):
-        return [{"box": box_name, "id": f"{name}|1", "family": name, "cpu_s": 2.0,
-                 "stream_sha256": "s"}, {"box": box_name, "family_done": name}]
+    def fam(box_name, name, done=True):
+        out = [{"box": box_name, "id": f"{name}|1", "family": name, "cpu_s": 2.0,
+                "stream_sha256": "s"}]
+        return out + ([{"box": box_name, "family_done": name}] if done else [])
     head = [{"box": "m", "box_info": {"layout": "half", "cpu_model": "m"}}]
-    lost = head + check("m", "start") + fam("m", "a") + check("m", "mid-0") + fam("m", "b")
+    lost = head + check("m", "start") + fam("m", "a") + fam("m", "b", done=False)
     assert wholebox.settled_families(lost) == {"a"}       # b goes to the replacement
     ok, refused = report.half_records("c8g", lost + head + check("r", "start") +
                                       fam("r", "b") + check("r", "end"))
-    assert {(r["box"], r["family"]) for r in ok} == {("m", "a"), ("r", "b")}
-    assert "V24" in refused["m"]
+    assert {(r["box"], r["family"]) for r in ok} == {("m", "a"), ("r", "b")} and not refused
+    # no family settles before the machine's start set is complete
+    assert wholebox.settled_families(head + fam("m", "a")) == set()
+
+
+def test_a_start_set_off_the_other_machines_refuses_the_machine(tmp_path):
+    import fleet
+
+    def write(name, level):
+        (tmp_path / name).mkdir()
+        rows = [{"check": "start", "id": f"check-start-{r}|{job}", "cpu_s": level * t,
+                 "stream_sha256": "c"} for r in range(3) for job, t in (("x", 1.0), ("y", 4.0))]
+        (tmp_path / name / "encodes.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in rows + [{"check_done": "start"}]) + "\n")
+    write("box0-1-0", 1.0)
+    assert fleet.judge_start_set("box0-1-0", tmp_path) is None  # alone: the report judges it
+    write("box1-1-0", 1.002)
+    write("box2-1-0", 1.03)
+    assert fleet.judge_start_set("box1-1-0", tmp_path) is None
+    assert "V6" in fleet.judge_start_set("box2-1-0", tmp_path)

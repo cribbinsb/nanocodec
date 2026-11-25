@@ -40,6 +40,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provenance  # noqa: E402
+import wholebox  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
@@ -269,9 +270,11 @@ def refused_window(r: dict, refused: dict, factors: dict) -> bool:
     return (box, before) in refused or (box, after) in refused
 
 
-#: V6 under BP-4 (section 6): each of a machine's check sets within this of the series level,
-#: and successive check sets within this of each other.
-CHECK_SET_LIMIT = 0.01
+#: V6 under BP-4 (section 6, D13): a machine's start check set within this of the series level.
+CHECK_SET_LIMIT = wholebox.CHECK_SET_LIMIT
+#: BP-4's end check sets: each surviving machine's end level over its start level, minus one
+#: (reported, never a refusal: D13).
+CHECK_SET_DRIFT: dict[str, float] = {}
 
 
 def half_layout(records: list[dict]) -> bool:
@@ -280,65 +283,41 @@ def half_layout(records: list[dict]) -> bool:
                for r in records)
 
 
-def check_set_levels(records: list[dict]) -> dict[tuple[str, str], float]:
-    """{(machine, check point): the check set's level}: the geometric mean over its jobs of the
-    median time there over the job's median across the series' machines and check points."""
-    times: dict[tuple[str, str, str], list[float]] = defaultdict(list)
-    for r in records:
-        if r.get("check") and "cpu_s" in r and "stream_sha256" in r:
-            job = r["id"].split("|", 1)[1]
-            times[r.get("box", ""), r["check"], job].append(r["cpu_s"])
-    medians = {k: float(np.median(v)) for k, v in times.items()}
-    by_job: dict[str, list[float]] = defaultdict(list)
-    for (_, _, job), t in medians.items():
-        by_job[job].append(t)
-    centre = {job: float(np.median(ts)) for job, ts in by_job.items()}
-    logs: dict[tuple[str, str], list[float]] = defaultdict(list)
-    for (box, where, job), t in medians.items():
-        logs[box, where].append(math.log(t / centre[job]))
-    return {k: math.exp(float(np.mean(v))) for k, v in logs.items()}
-
-
 def valid_families(records: list[dict], levels: dict[tuple[str, str], float]
-                   ) -> tuple[set[tuple[str, str]], dict[str, str]]:
-    """V6/V24 per machine, in record order: a family counts when the check sets just before and
-    just after it are complete (`check_done`), each within CHECK_SET_LIMIT of the series, and
-    within CHECK_SET_LIMIT of each other. Returns ({(machine, family)}, {machine: why} for the
-    machines with a failing or missing check set)."""
-    events: dict[str, list[tuple[str, str]]] = defaultdict(list)
+                   ) -> tuple[set[tuple[str, str]], dict[str, str], dict[str, float]]:
+    """V6/V24 per machine (D13): its families count from the moment each finishes
+    (`family_done`) after a complete start check set within CHECK_SET_LIMIT of the series.
+    Returns ({(machine, family)}, {machine: why} for the machines whose start set fails or is
+    missing, {machine: end set over start set - 1} for the machines that reached their end)."""
+    done: dict[str, list[str]] = defaultdict(list)
+    complete: dict[str, set[str]] = defaultdict(set)
     for r in records:
         if "check_done" in r:
-            events[r.get("box", "")].append(("check", r["check_done"]))
-        elif "family_done" in r:
-            events[r.get("box", "")].append(("family", r["family_done"]))
-    valid, why = set(), {}
-    for box, seq in events.items():
-        before, pending = None, []
-        for kind, name in seq:
-            if kind == "family":
-                pending.append(name)
-                continue
-            level = levels.get((box, name))
-            if level is None or abs(level - 1) > CHECK_SET_LIMIT:
-                why[box] = f"V6: {box}'s check set {name} is {level} of the series level"
-                before, pending = None, []
-                continue
-            if before is not None and abs(level / before - 1) <= CHECK_SET_LIMIT:
-                valid |= {(box, f) for f in pending}
-            elif before is not None:
-                why[box] = f"V6: {box}'s check set moved {level / before - 1:+.4f} by {name}"
-            before, pending = level, []
-        if pending:
-            why.setdefault(box, f"V24: {box} has families after its last check set")
-    return valid, why
+            complete[r.get("box", "")].add(r["check_done"])
+        elif "family_done" in r and "start" in complete[r.get("box", "")]:
+            done[r.get("box", "")].append(r["family_done"])
+    machines = {r.get("box", "") for r in records if "family_done" in r or "check_done" in r}
+    valid, why, drift = set(), {}, {}
+    for box in machines:
+        start = levels.get((box, "start")) if "start" in complete[box] else None
+        if start is None or abs(start - 1) > CHECK_SET_LIMIT:
+            why[box] = f"V6: {box}'s start check set is {start} of the series level"
+            continue
+        valid |= {(box, f) for f in done[box]}
+        end = levels.get((box, "end")) if "end" in complete[box] else None
+        if end is not None:
+            drift[box] = end / start - 1
+    return valid, why, drift
 
 
 def half_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
-    """BP-4's V6 and V24: a job's time counts only if its family settled on its machine between
-    two passing check sets (`valid_families`) and the job was not refused on timing. Times are
+    """BP-4's V6 and V24: a job's time counts only if its family finished on a machine whose
+    start check set passed (`valid_families`) and the job was not refused on timing. Times are
     never rescaled (`cpu_s_normalised` = `cpu_s`). V7's clock check as for BP-3. The second
-    value lists the machines with a failing or missing check set."""
-    done, refused = valid_families(records, check_set_levels(records))
+    value lists the machines with a failing or missing start set; each surviving machine's
+    end-set drift goes to CHECK_SET_DRIFT (reported)."""
+    done, refused, drift = valid_families(records, wholebox.check_set_levels(records))
+    CHECK_SET_DRIFT.update({f"{series}/{box}": round(d, 5) for box, d in drift.items()})
     timing_refused = {(r.get("box", ""), r["id"]) for r in records if "timing_refused" in r}
     slow = check_machine(series, records)
     valid = []
@@ -1030,6 +1009,7 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
            "speed_provisional": bool(V6_FAILURES),
            "envelope": ENVELOPE, "envelope_dropped": DROPPED,
            "v6_failures": V6_FAILURES, "refused_boxes": REFUSED_BOXES,
+           "check_set_drift": CHECK_SET_DRIFT,
            "quality_series": quality_series,
            "timing_series": timing_series}
     if checks_only:  # a rehearsal of a run without its zero line: every check, no BD

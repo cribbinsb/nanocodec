@@ -807,6 +807,11 @@ class BoxRefusedTiming(RuntimeError):
     """V7/V8 failed twice on one box: the box is given up and replaced (section 6)."""
 
 
+class StartSetRefused(BoxRefusedTiming):
+    """V6 (D13): a machine's start check set is off the series' other machines: it does no
+    work and is replaced."""
+
+
 #: Errors a box's session can raise that mean "this box is lost", not "the run is wrong"
 #: (review #2: a transient SSH or API error used to end its slot for good).
 LOST_BOX_ERRORS = (BoxLost, BoxRefusedTiming, RemoteFailure, NoCapacity, RuntimeError,
@@ -1434,8 +1439,9 @@ def half_command(series: str) -> str:
 def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: list[str],
                   name: str, stop: threading.Event, clients) -> set[str]:
     """One whole machine from launch to end: its families' jobs (whole families, the plan's
-    order), the check set at its start and end, its records copied back every POLL_S. Returns
-    the families it settled; a loss raises after the last copy."""
+    order), the check set at its start and end, its records copied back every POLL_S. Its start
+    set is judged as soon as it is back (`judge_start_set`). Returns the families it settled; a
+    loss raises after the last copy."""
     import wholebox
     by_family = wholebox.families_of([jobs[i] for i in jobs if jobs[i]["family"] in families])
     clips = {j["input"] for js in by_family.values() for j in js} | \
@@ -1465,11 +1471,18 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
         s.start_detached(half_command(a.series), "bench/half.log")
         chaos = getattr(a, "chaos", False)
         poll = wholebox.REHEARSAL_POLL_S if chaos else wholebox.POLL_S
+        judged = False
         while True:
             if stop.wait(poll):
                 s.ssh("touch bench/STOP", check=False, quiet=True)
             s.download_new("bench/out", local, CHECKPOINT)
             records = wholebox.read_records(local / "encodes.jsonl")
+            if not judged and any(r.get("check_done") == "start" for r in records):
+                judged = True
+                why = judge_start_set(name, local.parent)
+                if why:
+                    s.ssh("touch bench/STOP", check=False, quiet=True)
+                    raise StartSetRefused(why)
             if chaos and wholebox.settled_families(records):
                 a.chaos = False  # one forced reclaim per rehearsal; the replacement finishes
                 print(f"{name}: rehearsal: terminating {s.instance_id} (a forced reclaim)")
@@ -1489,6 +1502,21 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
                 return wholebox.settled_families(records)
     finally:
         s.__exit__(None, None, None)
+
+
+def judge_start_set(name: str, series_dir: Path) -> str | None:
+    """V6 (D13): why machine `name`'s start check set refuses it, or None: its level among the
+    start sets of the series' machines so far (records under `series_dir`, the report's
+    measure) is more than CHECK_SET_LIMIT off. The first machine of a series has no
+    comparison here; the report judges it against them all."""
+    import wholebox
+    records = [{**r, "box": path.parent.name}
+               for path in sorted(series_dir.glob("box*/encodes.jsonl"))
+               for r in wholebox.read_records(path)]
+    ratio = wholebox.start_set_ratio(name, records)
+    if ratio is None or abs(ratio - 1) <= wholebox.CHECK_SET_LIMIT:
+        return None
+    return f"V6: {name}'s start check set is {ratio:.4f} of the series' other machines"
 
 
 def run_half(a) -> None:
@@ -1539,8 +1567,8 @@ def run_half(a) -> None:
                 raise
             except (*LOST_BOX_ERRORS, ClientError, BotoCoreError) as why:
                 print(f"{name}: {type(why).__name__}: {(str(why).splitlines() or ['?'])[0]}")
-                settled = wholebox.settled_families(
-                    wholebox.read_records(base / name / "encodes.jsonl"))
+                settled = set() if isinstance(why, StartSetRefused) else \
+                    wholebox.settled_families(wholebox.read_records(base / name / "encodes.jsonl"))
             got = work.settle(index, settled)
             barren = 0 if got else barren + 1
             print(f"{name}: settled {got}; {len(work.remaining(index))} families left")

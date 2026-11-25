@@ -19,12 +19,12 @@ only.
     so every timed encode runs under the same load, made only of its own family. A job refused
     on a timing check (V7) is coded again once at the end of its pass; a family with more than
     MAX_REFUSED_SHARE of its jobs refused is marked refused (the report re-codes it whole).
-  - **Check set (V6, V24):** `checkset.json` holds the check families' jobs; each runs as its
-    own family pass (CHECK_ROUNDS times) at the machine's start, after every family
-    (`mid-<k>`) and at its end (section 6; owner, 2026-11-25: design for reclaim; a check set
-    measured 2-3 s on small clips). `check_done` marks each complete set. A family's times
-    count only between two passing check sets, so a reclaim loses at most the family in
-    progress. The report compares machines and successive sets; nothing here rescales a time.
+  - **Check set (V6, D13):** `checkset.json` holds the check families' jobs; each runs as its
+    own family pass (CHECK_ROUNDS times) once when the machine starts and once at its end
+    (section 6; owner, 2026-11-25: whole machines do not drift, minimal overhead).
+    `check_done` marks each complete set. A family settles the moment it finishes, so a
+    reclaim loses only the family in progress. The driver compares the start set with the
+    series' other machines; the end set is drift, reported. Nothing here rescales a time.
   - **Records** (`out/encodes.jsonl`, appended as each encode ends): a header with the layout,
     each timed encode (with `load`, the slots busy when it started), the check encodes
     (`check`: start or end), and a marker when a family ends (`family_done` or
@@ -246,19 +246,15 @@ class Machine:
         if not self.check_set("start", checks):
             self.write({"interrupted": "during the start check set"})
             return 0
-        for index, entry in enumerate(families):
+        for entry in families:
             family = entry["family"]
             outcome = self.run_pass(family, entry["jobs"], {"pass": family})
             if outcome == "interrupted":
                 self.write({"interrupted": family})
                 return 0
             self.write({f"family_{outcome}": family})
-            where = "end" if index == len(families) - 1 else f"mid-{index}"
-            if not self.check_set(where, checks):
-                self.write({"interrupted": f"during check set {where}"})
-                return 0
-        if not families:
-            self.check_set("end", checks)
+        if not self.check_set("end", checks):
+            self.write({"interrupted": "during the end check set"})
         return 0
 
 

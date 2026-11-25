@@ -58,7 +58,7 @@ gives the decision, the alternatives that were considered and why they were reje
 | D10 | Zero line tune | **x264 medium's best tune per metric:** PSNR, VMAF and J against its PSNR twin; MS-SSIM against its SSIM twin (2026-11-25) | **The default tune for VMAF and J:** x264's worst for J (the PSNR twin beats it by 12.5 % on J and 20.6 % on VMAF). The intent had always been the best twin per metric. |
 | D11 | Clips lost from the common set | **Extend the anchor:** x264 medium also codes 0.5x the bottom rung and 2x and 4x the top (2026-11-23, 4x 2026-11-25). Curve rules as BP-3.14 | **Excluding clips or requiring 4 points or half overlap:** they shrank the headline to 41 of 94 clips and biased it. |
 | D12 | Held-out set | **Stays at its 97 clips. No clip is ever excluded for having been used: each use is logged and disclosed** (2026-11-25) | **Exclusion and redraw:** exclusion is selection bias. **A 60-clip subset:** saves under $2 a series under BP-4 and moves levels by over 1 BD point for a third of families. |
-| D13 | How speed is timed | **Loaded speed:** one encoder family at a time on every second physical core of one whole bare-metal machine per chip, longest first, with a check set at each machine's start and after every family, measured 11-13 s on the AOM-CTC check clips; a reclaim loses at most the family in progress (owner 2026-11-25: design for reclaim) (2026-11-25) | **One encode per small shared box (BP-3):** slow and dear, and 8-35 % of times were refused. **Full load:** Graviton slows encoders unevenly (x1.01-1.50). **An idle machine:** nobody runs a real-time encoder on an idle server; each encoder competing with its own work is fair. |
+| D13 | How speed is timed | **Loaded speed:** one encoder family at a time on every second physical core of one whole bare-metal machine per chip, longest first, with one check set when a machine starts (compared with the series' other machines; a failing machine does no work and is replaced) and one at its end if it survives (drift recorded and reported); families settle the moment they finish, so a reclaim loses only the family in progress (owner 2026-11-25: minimal overhead; whole machines do not drift, measured < 0.35 % over 40 min, half-load repeats <= 0.28 %) (2026-11-25) | **One encode per small shared box (BP-3):** slow and dear, and 8-35 % of times were refused. **Full load:** Graviton slows encoders unevenly (x1.01-1.50). **An idle machine:** nobody runs a real-time encoder on an idle server; each encoder competing with its own work is fair. |
 | D14 | Timing machines | **Bare metal only: c8i.metal-48xl and c8g.metal-24xl; capacity sought for 10 minutes across zones and cheap regions; never another size** (2026-11-25) | **Non-metal sizes:** 2.3-3.1x the price. **Mixing sizes:** two sizes of one chip differ (measured 0.4-4.2 %). |
 | D15 | Reference results | **Coded once, reused for every build of ours; re-timed when a run's check set moves more than 1 %** (2026-11-25) | **Re-running references every build:** about two thirds of the cost, for nothing. |
 | D16 | Scoring | **On the PC's GPU** (the existing VMAFx service), with a 1 % libvmaf CPU parity sample; cloud CPU only as a labelled fallback (2026-11-24/25) | **Cloud CPU scoring by default:** about 97 % of earlier dev spend for work the local GPU does free. |
@@ -337,17 +337,20 @@ also code points past each end:
   once per machine.
 
 **Machine check (V6), instead of BP-3's timing references.**
-- Each machine runs the **check set** at its start and after every family, the last one being
-  its end set (owner, 2026-11-25: design for reclaim). A check set measured 11-13 s on a
-  c8g.metal-24xl with the AOM-CTC check clips (1080p and 360p, 130 frames), about $0.0015;
-  a reclaim loses at most the family in progress:
+- Each machine runs the **check set** once when it starts and once at its end if it survives,
+  never between families (owner, 2026-11-25: minimal overhead; whole bare-metal machines do
+  not drift, measured < 0.35 % over 40 min, half-load repeats <= 0.28 %). A check set measured
+  11-13 s on a c8g.metal-24xl with the AOM-CTC check clips (1080p and 360p, 130 frames), about
+  $0.0015:
   - **encoders:** x264 medium, x264 ultrafast, our AV1 medium and our H.264 veryfast;
   - **clips and repeats:** 2 fixed clips each, three times;
   - **layout:** at half load, on all slots, one encoder at a time.
-- The check set's geometric mean, relative to the series median of the run's machines, must lie
-  within ±1 % at every check point. Successive check sets on one machine must agree within 1 %.
-- A machine that fails has every family it ran since its last passing check set coded again on
-  another machine.
+- The start set's geometric mean, relative to the series median of the run's machines' start
+  sets, must lie within ±1 %. The driver judges it as soon as it is back, against the machines
+  so far: a machine that fails does no work and is replaced. The report judges every machine's
+  start set against them all; a machine that fails there has its families coded again.
+- The end set is not a pass/fail check: each surviving machine's drift (end over start) is
+  recorded and reported.
 - **The check never rescales any time.** Its results are reported per machine: the run's
   measured agreement between machines and its drift.
 
@@ -364,10 +367,9 @@ also code points past each end:
    the machine's new records and streams to the PC.
 2. **Act on the notice.** The machine reads the spot interruption notice between encodes. On a
    notice it starts no new encode and copies everything off.
-3. **Retry only what is missing.** A family settles once a passing check set follows it on the
-   same machine: all its timed encodes are on the PC, from one machine, under the planned
-   load, between two passing check sets (V24). A reclaim loses at most the family in progress,
-   which is coded again on a replacement.
+3. **Retry only what is missing.** A family settles the moment it finishes: all its timed
+   encodes are on the PC, from one machine whose start set passed, under the planned load
+   (V24). A reclaim loses only the family in progress, which is coded again on a replacement.
    - A family cut short by a reclaim is coded again whole on a replacement machine of the same
      type; its partial times are discarded.
    - Families already settled are kept.
@@ -568,7 +570,7 @@ also code points past each end:
 | V3 | Datasets disjoint from every PGO training set, tuning set and each other (`nceval.content_id`) | plan, tests |
 | V4 | The clip's decoded frames hash and frame count match the manifest; the staged input holds exactly the job's frames | box, scorer |
 | V5 | Input on tmpfs and wholly resident before the encode | box |
-| V6 | One CPU model for every machine of a series; each machine's check set (section 6) within ±1 % of the series median at every check point (start and after every family), and successive check sets within 1 % of each other; a failing machine's families since its last passing check are coded again elsewhere; times are never rescaled | box records, report |
+| V6 | One CPU model for every machine of a series; each machine's start check set (section 6) within ±1 % of the series median of the machines' start sets (judged by the driver as the set comes back: a failing machine does no work and is replaced; and by the report over every machine); the end set's drift is reported, never a refusal (D13); times are never rescaled | fleet, report |
 | V7 | Steal < 0.5 %; wall ≤ 1.03 × CPU (and CPU + 20 ms); no major page fault (box, per encode); the timing CPU's median clock during each encode of 0.25 s or more at least 95 % of its box's median, where the CPU reports one (report; a slow encode's time is refused and the job coded again) | box, report |
 | V8 | Each encode confined to its slot's core (CPU affinity, checked from its Cpus_allowed_list during the encode); slots on every second physical core, no slot on core 0 or on an SMT sibling; while a family is timed, every slot runs that family (timed or filler) and nothing else | box |
 | V9 | Encoder exit 0, stream non-empty, decoded frames = input frames (dropped frames only in `+drop` rows, placed by timestamp) | box, scorer |
@@ -586,7 +588,7 @@ also code points past each end:
 | V21 | Each encoder's banner shows the dispatch tier the record names | box records |
 | V22 | A sealed run uses no excluded clip, runs a frozen clean commit, and has a sealed-log entry (`plan.py --sealed`) | plan |
 | V23 | Every point is scored from a stream its own machine series coded (score records carry the stream SHA-256 and series) | report |
-| V24 | A family's times count only when all its timed encodes ran on one machine, under the planned half load of its own family, between two passing check sets (the one before it and the next after it); a family settles once a passing check set follows it; an encode is settled only when its record (with the stream's SHA-256, and the stream unless a re-timing) is on the PC | fleet, report |
+| V24 | A family's times count only when all its timed encodes ran on one machine whose start check set passed, under the planned half load of its own family; a family settles the moment it finishes (D13); an encode is settled only when its record (with the stream's SHA-256, and the stream unless a re-timing) is on the PC | fleet, report |
 | V25 | One recorded build identity: every binary of every quality and timing run has the same SHA-256 across the runs, each encoder's hash has a build record (our commit, version and build; each reference's source commit, flags, LTO/PGO and toolchain), and every run records its tools commit; the report opens with this provenance block. A mixed report (our families re-measured on a new build, the other families reused: `report.py --parts`) checks it per family: each encoder has one identity across the parts, and every binary no ours-part uses (the references, the decoders, the scorer) is byte-identical in every part that records it; only our superseded build may differ, and the block does not list it | report |
 | V26 | A point whose stream fails the codec's standard decoder (V9) and is deterministic (coded more than once, always to the same SHA-256) is a failure of that encoder: listed at the top of the report with its stream hash and counted against it (the point is absent, so its clip loses the family's curve where the minimum of points is missed). It is never dropped silently, and never waived for one encoder without the same record for another. The stream and every decoder's output are kept (bench/encoder-failures/). An encode that fails with the same error on every box it was given (the queue quarantines it after two) is the same kind of failure, without a stream | report |
 | V27 | Not a benchmark check (D19). Benchmark scoring refuses a VMAFx build absent from `bench/proven-scorers.json`; a build is entered there by the separate procedure `tools/bench/verify_scorer.py`, run once per build (a 1 % sample, at least 20 streams and every codec, scored again by libvmaf 3.2.1 on CPU: VMAF v1 per frame at printed precision, MS-SSIM within 1e-5, PSNR per plane within 1e-4 dB) | verify_scorer.py |
@@ -1020,3 +1022,4 @@ Phase now: **full-start**; values per phase:
 | BP-4.0, per-run checks | 2026-11-25 | D19: V27 once per scorer build; V12 removed; no hardware counters; every remaining per-run check serves the fair result | Owner, 2026-11-25: fair results quickly and cheaply, nothing else |
 | BP-4.0, twins | 2026-11-25 | D20: metric twins only for x264 medium for now; the others are backfilled later | Owner, 2026-11-25: "make the twins a later addition" |
 | BP-4.0, hold | 2026-11-25 | D21: ours runs frame hold with all-skip output in the main rows; conditions lock updated | Owner, 2026-11-25 |
+| BP-4.0, check sets | 2026-11-25 | D13, V6, V24: one check set when a machine starts (judged against the series' other machines; a failing machine does no work and is replaced) and one at its end (drift reported); none between families; a family settles the moment it finishes | Owner, 2026-11-25: minimal overhead; whole machines do not drift (< 0.35 % over 40 min; half-load repeats <= 0.28 %). The set after every family cost +49 % machine time on the trial plan (docs/analysis/time-audit-2026-11-25.md) |
