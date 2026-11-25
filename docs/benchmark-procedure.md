@@ -20,13 +20,18 @@ outside the project. A result made any other way is not published.
   [benchmark-fairness.toml](benchmark-fairness.toml), rendered in section 17.
 
 **Status.**
+- **BP-4.0 measures CBR only.** The Fixed QP comparison is removed (owner, 2026-11-25): it was
+  not well enough defined to be fair or useful. Each encoder's fixed-quantizer mode varies the
+  quantizer by its own design (ours varies it over time; SVT-AV1 only with temporal layers;
+  x264 and x265 not at all), so equal "QP" meant different things.
 - **BP-4.0 (owner, 2026-11-25) changes how encodes are timed and where they are scored**
   (sections 2, 6 and 7). Its timing scheduler and its GPU scoring path are **not built yet**
   (T23, T25), and no run has been made under it: the trial (T24) comes first.
 - Planning, staging, scoring on cloud CPU and reporting are built and in use:
   `tools/bench/plan.py`, `box.py`, `score.py`, `report.py`, `fleet.py` (section 13).
 - The runs made so far are BP-3.x runs: "ours" CBR and Fixed QP, AOM-CTC CBR and Fixed QP, and
-  VC-1K CBR. They keep their version. Their quality points stay valid. Their speeds measure a
+  VC-1K CBR. Their Fixed QP reports are withdrawn. They keep their version. Their CBR quality
+  points stay valid. Their speeds measure a
   different thing (one encode on an idle core) and are never mixed with BP-4 speeds.
 - **Nothing is published**: the publish freeze (2026-11-23) holds until the owner decides.
   The runs are release-measure runs. All are in the **interim phase** (initial buffer fullness
@@ -70,7 +75,6 @@ outside the project. A result made any other way is not published.
 | **Timing, Intel** | **c8i.metal-48xl** (bare metal; Xeon 6975P-C, Granite Rapids, 1 socket, 96 cores × 2 threads, 480 MB L3), **spot** | whole machine, half load: one encoder family at a time on every second physical core (section 6) | BP-4; scheduler to build (T23) |
 | **Timing, Graviton** | **c8g.metal-24xl** (bare metal; Graviton 4, 1 socket, 96 cores, 36 MB L3), spot | the same, with the aarch64 builds | BP-4; scheduler to build (T23) |
 | **Scoring** (decode and metrics) | the PC: decoding on its CPU (bounded workers), VMAF v1 and MS-SSIM on its GPU (the VMAFx CUDA server, section 7) | untimed | BP-4; bench path to build (T25). Until then, and as the fallback: c8g.8xlarge spot (c7i/c6i .24xlarge when no Graviton is free) |
-| Untimed quality encodes (VVenC's non-timed points, section 15) | c7a.24xlarge, eu-north-1 spot, `--packed` | many encodes at once, never timed | in use |
 | Superseded timing | c8i.2xlarge and c8g.2xlarge, one encode per box with timing references (BP-3.10 to BP-3.14); before them c8a.2xlarge and c8a.large | — | their speeds stay with their BP-3.x runs; their streams stay valid (V11) |
 | Not run | Zen 3 (c6a), Jetson Orin Nano | — | owner, 2026-11-24: c6a is on demand, not offered in eu-north-1, and dearer; the Jetson is optional and free of AWS cost |
 
@@ -145,7 +149,7 @@ fairness record (section 17) applies them flag by flag.
    - libvpx `--rt`;
    - libaom's real-time usage;
    - openh264 `camera-realtime`;
-   - Kvazaar's and VVenC's low-delay configurations;
+   - Kvazaar's low-delay configuration;
    - ours, its preset.
 2. **Only shared constraints override a default.** A flag that changes a default is allowed
    only to impose one of the shared constraints (section 17): rate, buffer, peak, frames, key
@@ -153,16 +157,7 @@ fairness record (section 17) applies them flag by flag.
    dropping on main rows. Every such flag names its constraint in the record. No flag is added
    for any other reason: not for quality, not for speed, and not to make one encoder look
    like another.
-3. **Fixed QP has two rules of its own (owner, 2026-11-25):**
-   - **a. No temporal layers.** Every picture is in the base layer, and every picture
-     references past pictures only. An encoder whose default is layered prediction is set to
-     its non-layered structure. Multiple past references are allowed wherever the encoder
-     uses them by default.
-   - **b. Each encoder's own QP cadence.** Each encoder runs its own fixed-quantizer mode with
-     its default frame-level QP and lambda behaviour, whatever cadence that gives, and its
-     default block-level adaptation. No cadence is imposed and none is removed: no pinning
-     such as min-q = max-q, and no AQ-off flag unless it is the mode's default.
-   - The standards' low-delay test conditions (JVET LDP, AOM low delay) are **not** imposed.
+3. **There is no Fixed QP mode** (owner, 2026-11-25; see Status).
 4. **CBR overrides neither the prediction structure nor the QP cadence.** Each encoder keeps
    its own real-time defaults for both, as long as no picture references a later one.
 5. **Everything not covered by rules 2-4 stays at the encoder's default.** That includes the
@@ -192,7 +187,6 @@ platform.
     - libvpx rt 7/9;
     - libaom rt 8/10 (CBR through its real-time example `svc_encoder_rtc`);
     - Kvazaar ultrafast-veryfast;
-    - VVenC low-delay faster/fast, **Fixed QP only**.
   - Labelled extra CBR rows: libvpx and libaom with their own frame dropping on (`+drop`).
 - **Two twins are the same encoder and are shown once** (measured):
   - openh264's AQ twin codes byte-identical streams to the baseline;
@@ -237,17 +231,10 @@ platform.
   refused.
 - Nothing above 1200 kbps (720p30-equivalent) is measured.
 
-**Fixed QP:** each encoder's no-rate-control mode with a fixed base quantizer, its own frame- and
-block-level QP behaviour allowed. Six base quantizers per encoder (`nceval.ctc.conditions.POINTS`):
-- QP scale (H.264, HEVC, VVC; ours included): 22, 27, 32, 37, 42, 47;
-- ours AV1, VP9, AV2 (qindex): 110, 135, 160, 185, 210, 235;
-- libvpx, libaom, SVT-AV1 (0-63 scale): 28, 34, 40, 46, 52, 59.
-
 **Anchor extension (for BD overlap only):** on every clip, x264 medium and its two tune twins
 also code one point past each end:
-- CBR: 0.5× the bottom rung and 2× the top rung. Where 2× the top is over half the source rate,
-  the anchor codes the cap if it lies above the top rung's target, and nothing otherwise.
-- Fixed QP: QP 17 and 51.
+- 0.5× the bottom rung and 2× the top rung. Where 2× the top is over half the source rate, the
+  anchor codes the cap if it lies above the top rung's target, and nothing otherwise.
 - These points enter only the anchor's BD curve: never compliance, speed, or the anchor's own
   row as a test family (`plan.anchor_points`, `report.curves`).
 
@@ -342,8 +329,6 @@ also code one point past each end:
 - Per encoder: the geometric mean over the view's clips of megapixels per CPU-second over the
   curve's points, labelled "loaded speed (half load)".
 - It is never a bare "fps" without picture size, and never a real-time claim.
-
-**VVenC** is timed on the history subset's clips only, and labelled so (section 15).
 
 ## 7. Decoding, metrics and bits
 
@@ -557,9 +542,7 @@ also code one point past each end:
 ## 12. Retention
 
 - **CBR streams are kept.**
-- **Fixed QP streams are deleted from the PC** once they are scored and their SHA-256 and size
-  are recorded (`fleet.py prune`, path by path through the retention guard). They are
-  regenerable from their command, build and clip.
+- BP-3's Fixed QP streams were deleted once scored (`fleet.py prune`); BP-4 codes none.
 - Staged clips are links to their kept sources (`fleet.py stage`).
 - Runs live under `~/nanocodec-data/bench/<run>/` (`tools/dev/retention.toml` "bench").
 - **Disk floor:** `fleet.py run` and `score` refuse to start when the PC has less than the
@@ -570,7 +553,7 @@ also code one point past each end:
 
 | Step | Command | Does |
 |---|---|---|
-| plan | `tools/bench/plan.py --clips MANIFEST --mode cbr\|qp [--sealed --frozen-commit C] [--arch aarch64]` | one job per encode from the record, with the ladder, scaling, anchor extension, source cap and Fixed QP table; refuses clips without a source rate and excluded sealed clips |
+| plan | `tools/bench/plan.py --clips MANIFEST --mode cbr [--sealed --frozen-commit C] [--arch aarch64]` | one job per encode from the record, with the ladder, scaling, anchor extension, source cap and Fixed QP table; refuses clips without a source rate and excluded sealed clips |
 | stage | `fleet.py stage RUN --jobs J --bin DIR --cfg DIR --clips DIR` | freezes the run: jobs, manifest (binary hashes, phase, commit), binaries, clips, scripts |
 | run (BP-3 layout) | `fleet.py run RUN --series S --boxes K [--fleet-budget USD] [--discard-streams] [--packed N] [--type T --region R --on-demand]` | in use for BP-3 runs and packed untimed encodes; BP-4 timing uses `--layout half` |
 | plan-timing (BP-4, to build: T23) | `fleet.py plan-timing RUN... --series S --machines M` | section 6's plan: family order, whole families to machines, expected wall and cost, into the manifest |
@@ -614,7 +597,7 @@ and each box's output in its own log. They refuse to start outside a memory-capp
   - The added clips' zero line comes from the main record's runs (the same x264 build and
     commands), so the daily runs code our families only on them.
   - Record: `~/nanocodec-data/bench/history-days/subset-2026-11-25/`.
-- **Modes:** CBR on the full ladder and Fixed QP.
+- **Mode:** CBR on the full ladder.
 - **Machines:** timed as section 6, on the same types as the main series (c8i.metal-48xl and
   c8g.metal-24xl), so history and the main results measure the same thing. History points timed
   under BP-3 (one encode per small box) are a different measure: the history graph restarts
@@ -632,7 +615,7 @@ and each box's output in its own log. They refuse to start outside a memory-capp
    on both, to measure agreement between machines of one type, and the rest is split between
    them. Report the plan's estimate against the actual wall time and cost.
 3. **The full series, both chips,** under BP-4:
-   - **datasets:** "ours" CBR and Fixed QP, AOM-CTC CBR and Fixed QP, VC-1K CBR;
+   - **datasets:** "ours", AOM-CTC and VC-1K, CBR;
    - **families:** every family of the record;
    - **history:** the history subset's builds.
 
@@ -654,13 +637,7 @@ BP-3, for comparison:
 **Re-timing instead of re-coding.** Where a BP-3 run's build is still the one to report, its
 scored streams can be timed under BP-4 (`--discard-streams`, V11), with no new scoring.
 
-**VVenC:**
-- its quality points are coded untimed on packed spot boxes;
-- its streams are deterministic, and the timed subset checks their hashes;
-- its speed is timed on each dataset's history clips only, and labelled.
-
 **Deferred:**
-- VC-1K Fixed QP;
 - the c6a (Zen 3) series;
 - the Jetson series;
 - the final phase (F = 600 ms, after T2);
@@ -693,8 +670,7 @@ scored streams can be timed under BP-4 (`--discard-streams`, V11), with no new s
   - it has no pan or moving-camera class;
   - pan, lowlight and drone are thin.
 - **Common set:** on the re-measured build (889309c99, BP-3.14 rules) 84 of the 97
-  view clips on "ours" CBR, 99 of 100 on VC-1K CBR and 24 of 34 on AOM-CTC CBR; the Fixed QP
-  views are whole. The clips still lost are mostly libaom's and libvpx's, whose curves lie
+  view clips on "ours" CBR, 99 of 100 on VC-1K CBR and 24 of 34 on AOM-CTC CBR. The clips still lost are mostly libaom's and libvpx's, whose curves lie
   wholly above the zero line's quality range where they overshoot the low rungs (the ranges
   do not touch), or keep one point after the envelope. Each report lists them with the
   reason. Both the common-set and the own-set figures are published.
@@ -708,9 +684,8 @@ scored streams can be timed under BP-4 (`--discard-streams`, V11), with no new s
   - CrowdRun and OldTownCross carry a standards-only licence notice and are flagged.
 - **Encoders:**
   - one thread, 8-bit, flat P for everyone;
-  - VVenC's rate control is VBR with a look-ahead, so it is charted in Fixed QP only;
-  - libaom's CLI is 9-14 % slower than its example program; the gap is not attributed, and is
-    stated on libaom's Fixed QP rows.
+  - VVenC is not charted: its rate control is VBR with a look-ahead, so it has no real-time CBR
+    mode, and BP-4 has no Fixed QP mode.
 - **Window:** the 150-frame unit includes one key frame.
 - **VMAF v1 at native size** is a relative metric, not comparable with published 1080p VMAF.
 
@@ -920,3 +895,4 @@ Phase now: **interim**; values per phase:
 | BP-3.14 | 2026-11-25 | Curve rules: a curve needs 2 points after the envelope (4 before); no minimum overlap, the BD is integrated over whatever quality range the curve and the zero line share, and only ranges that do not touch give no BD; each family's median overlap and its clips under the old 0.5 line are reported beside its figure; a point without a metric is out of that metric's curve only, counted; every clip the common set lacks is listed with its families and reasons. Kept: the envelope, the one baseline, the common-set headline with each family's own-set figure, the fall refusal (which the envelope leaves nothing to act on). Reports regenerated from the stored points, no new encode; the BP-3.13 reports kept beside them as `report-bp313.*`. Common sets: "ours" CBR 41 of 94 to 84 of 97 (83 of 97 on the 74aaa1fcd build), VC-1K CBR 77 of 99 to 99 of 100, AOM-CTC CBR 9 of 34 to 24 of 34; both Fixed QP views were already whole (97 of 97, 34 of 34). | Owner decision 2026-11-25, **after seeing results**: everything is BD against one baseline and every encoder should have a BD on every clip; the 4-point and half-overlap rules had cut the "ours" CBR headline to 41 of 94 clips (sealed log 17) |
 | BP-4.0 | 2026-11-25 | **Timing:** loaded speed on whole machines replaces one encode per small box. One bare-metal instance type per chip (c8i.metal-48xl, c8g.metal-24xl; owner, the same day: bare metal only, 2.3-3.1 times cheaper than the non-metal sizes first written here), never mixed, with capacity sought for up to 10 minutes across all zones and cheap regions. One encoder family at a time on every second physical core, longest first, with same-family filler so every timed encode runs under the same load; whole families per machine. A check set at each machine's start and end (V6) replaces the timing references, normalisation and canaries; times are never rescaled. Family-level settling (V24), slot confinement (V8), one type per series (V28). **Scoring:** on the PC (decoders on CPU, VMAF v1 and MS-SSIM on the GPU's VMAFx server), with a 1 % libvmaf CPU parity sample (V27); cloud CPU scoring is the fallback. Scheduler and local scoring are to be built (T23, T25) and trialled (T24) before any run | Owner decision 2026-11-25, on the whole-machine timing test (analysis/whole-box-timing-2026-11-25.md; 100,368 encodes, $3.27): BP-3 timing was slow and dear and refused 8 % (Intel) to 35 % (Graviton) of its times; whole machines repeat to 0.06-0.28 % at half load. Owner: each encoder competing with its own work is a fair test, arguably fairer, and nobody runs an encoder on an unloaded server; half load is the compromise, and our cache sensitivity is to be optimised. Owner: score locally where possible (95 %+ of earlier dev spend was metric computation the local GPU does free). Decided after seeing timing results on 8 sealed clips (sealed log 18); no quality was read |
 | BP-4.0, configuration rule | 2026-11-25 | Section 3's five-rule configuration rule: real-time defaults; overrides only for shared constraints; Fixed QP: no temporal layers, and each encoder's own QP cadence (no cadence imposed or removed; amended the same day from "match the standards' low-delay conditions"); CBR keeps each encoder's own real-time structure and cadence; everything else default, including the quantizer range (max 63). Applied to the record after the mapping audit | Owner, 2026-11-25: one definitive answer to what a fair configuration is, after repeated rounds; max-q 52 overshot the low rungs and flattered libvpx/libaom through the common set |
+| BP-4.0, no Fixed QP | 2026-11-25 | The Fixed QP comparison is removed: BP-4 measures CBR only. BP-3's Fixed QP reports are withdrawn. VVenC (charted in Fixed QP only) leaves the charts. Configuration rule 3 now says there is no Fixed QP mode; rules 1, 2, 4 and 5 apply to CBR | Owner, 2026-11-25: Fixed QP is not well enough defined to be fair or useful. Read from source the same day: at Fixed QP ours varies its quantizer over time (`qp_cadence.rs`, `rate.cadence_fixed_qp`), SVT-AV1 only with temporal layers (`rc_crf_cqp.c: cqp_qindex_calc`), x264 and x265 not at all (`--qp` forces AQ and mb-tree off), and the record had pinned libaom and libvpx to one quantizer |
