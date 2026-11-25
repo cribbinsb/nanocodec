@@ -800,9 +800,7 @@ def stage(stage_dir: Path, run: Plan, machine: str = X86, commit: str | None = N
     wrappers = [stage_dir / "ffmpeg/bin" / tool for tool in FFMPEG_TOOLS]
     (stage_dir / "manifest.txt").write_text("".join(f"{p}\n"
                                                     for p in [*links, *wrappers, archive]))
-    for link, target in links.items():
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(target.resolve())
+    make_links(stage_dir, links)
     wrappers[0].parent.mkdir(parents=True)
     for wrapper in wrappers:
         pinned = clip_decoder().with_name(wrapper.name)
@@ -950,6 +948,25 @@ def rate_probes_command(layout: Layout, index: int) -> str:
     return (f"(cd {work} && find . -name 'rate-*.json' -print0 | "
             f"xargs -0 -r cp --parents -t {prebuilt}/{gpuscore.RATE_PROBES}) "
             f"2>/dev/null || true")
+
+
+def make_links(stage_dir: Path, links: dict[Path, Path]) -> None:
+    """The stage's symlinks. A link under another link of the stage is already served by it
+    and is skipped: creating it would follow the parent link out of the stage (2026-11-25:
+    a batch staging a clip set's directory and one of its files tried to write a link into
+    the data root's clips and failed with FileExistsError). A link that already points at
+    its target is kept; nothing is ever created outside `stage_dir`."""
+    stage = stage_dir.resolve()
+    for link in sorted(links, key=lambda p: len(p.parts)):
+        if any(parent in links for parent in link.parents):
+            continue
+        target = links[link].resolve()
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.parent.resolve().is_relative_to(stage):
+            raise RuntimeError(f"stage link {link} would leave the stage {stage_dir}")
+        if link.is_symlink() and link.resolve() == target:
+            continue
+        link.symlink_to(target)
 
 
 def encode_setup(layout: Layout, requests: int) -> list[str]:

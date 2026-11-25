@@ -574,3 +574,21 @@ def test_a_box_from_the_baked_image_skips_the_package_install():
 def test_a_phase_without_a_budget_never_divides_by_zero():
     assert aws_measure.report_phases({"PC scoring and waits": 48.0},
                                      {"PC scoring and waits": 0.0}) == []
+
+
+def test_stage_links_under_another_link_are_skipped_and_never_leave_the_stage(tmp_path):
+    """2026-11-25: a batch staged a clip set's directory and one of its files; creating the
+    file's link followed the directory link into the data root and failed."""
+    data = tmp_path / "data" / "set"
+    data.mkdir(parents=True)
+    (data / "a.yuv").write_bytes(b"x")
+    other = tmp_path / "other.bin"
+    other.write_bytes(b"y")
+    stage = tmp_path / "stage"
+    links = {stage / "clips" / "set": data, stage / "clips" / "set" / "a.yuv": data / "a.yuv",
+             stage / "bin" / "tool": other}
+    aws_measure.make_links(stage, links)
+    aws_measure.make_links(stage, links)  # idempotent
+    assert (stage / "clips" / "set" / "a.yuv").read_bytes() == b"x"
+    assert sorted(p.name for p in data.iterdir()) == ["a.yuv"]  # nothing written into data
+    assert (stage / "bin" / "tool").read_bytes() == b"y"
