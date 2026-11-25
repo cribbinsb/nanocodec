@@ -126,7 +126,7 @@
 //! confirms each planned shape against the square plan: the variance model
 //! proposes, the coded cost decides.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{LazyCell, OnceCell, RefCell};
 
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
@@ -1088,8 +1088,12 @@ impl<B: CodecBackend> Planner<'_, B> {
             * self.params.distortion_cap_per_lambda
             * area;
         // One measurer for both vectors: its setup costs about as much as
-        // a small block's measurement.
-        let measurer = Measurer::new::<B>(self.dsp, self.source, self.reference, node);
+        // a small block's measurement. Set up on first use: a node whose
+        // parent's quadrant measurements cover both vectors (`known`) never
+        // measures (AV1 veryfast P frames -0.1 % instructions, x86
+        // callgrind 2026-11-25; streams identical).
+        let measurer =
+            LazyCell::new(|| Measurer::new::<B>(self.dsp, self.source, self.reference, node));
         let square = is_square_leaf::<B>(node) && node.is_square();
         let mut quadrants = quadrants.filter(|_| square);
         // Known statistics, else the block's own measurement, split over
