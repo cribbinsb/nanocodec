@@ -9,8 +9,9 @@ box.py, whose per-encode checks it reuses (V2, V4, V5, V7, V8, V9, V19, V21). St
 only.
 
   - **Slots:** the first hardware thread of every second physical core from core 1 (`lscpu`);
-    core 0 holds this harness; SMT siblings and the other cores stay idle. Each slot has its
-    own one-CPU cpuset (box.cgroup).
+    core 0 holds this harness; SMT siblings and the other cores stay idle. Each encode is
+    pinned to its slot by CPU affinity (box.timed_encode without a cgroup: 48 cgroup moves at
+    once queued on the kernel's migration lock), and V8 checks it from Cpus_allowed_list.
   - **Families one at a time:** `plan.json` lists this machine's families in order, each with
     its jobs. A family's timed jobs go longest first to the next free slot. A slot with no timed
     job left while others still run codes an untimed copy of one of the family's jobs (filler),
@@ -181,7 +182,6 @@ class Machine:
         self.box = {"bin": HERE / "bin", "cfg": HERE / "cfg", "clips": a.clips,
                     "series": a.series, "streams": a.out / "streams"}
         self.box["hashes"] = box.check_binaries(json.loads(a.manifest.read_text()), self.box["bin"])
-        self.groups = {cpu: box.cgroup(cpu) for cpu in slots}
         self.scratch = {cpu: a.out.parent / "scratch" / str(cpu) for cpu in slots}
         for d in (*self.scratch.values(), self.box["streams"]):
             d.mkdir(parents=True, exist_ok=True)
@@ -199,7 +199,7 @@ class Machine:
         """One encode on one slot (box.encode_job with this slot's scratch); a filler's stream
         is deleted."""
         slot_box = {**self.box, "scratch": self.scratch[cpu]}
-        rec = box.encode_job(job, cpu, self.groups[cpu], slot_box, self.a.out, checked=timed)
+        rec = box.encode_job(job, cpu, None, slot_box, self.a.out, checked=timed)
         if not timed:
             (self.box["streams"] / Path(rec["stream"]).name).unlink(missing_ok=True)
         return rec
@@ -265,7 +265,6 @@ def main() -> int:
                            check=True).stdout
     harness, slots = half_slots(physical_cores(lscpu))
     os.sched_setaffinity(0, {harness})
-    (box.CGROUP_ROOT / "cgroup.subtree_control").write_text("+cpuset")
     machine = Machine(a, slots)
     plan = json.loads(a.plan.read_text())
     checks = json.loads(a.checkset.read_text())
