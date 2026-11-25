@@ -515,3 +515,16 @@ def test_the_preflight_counts_each_streams_bytes():
     qp = {"mode": "qp", "w": 1920, "h": 1080, "frames": 130, "fps": "30/1"}
     assert fleet.expected_stream_bytes(cbr) == pytest.approx(800e3 / 8 * 5 * fleet.CBR_STREAM_MARGIN)
     assert fleet.expected_stream_bytes(qp) == pytest.approx(1920 * 1080 * 130 * fleet.QP_BYTES_PER_PIXEL)
+
+
+def test_box_stage_replaces_a_dangling_link(tmp_path):
+    """A box stage's link left pointing into a removed worktree is made again (2026-11-25: a
+    V27 scoring box failed on FileExistsError)."""
+    run = tmp_path / "run"
+    (run / "stage" / "clips").mkdir(parents=True)
+    (run / "stage" / "score.py").write_text("current")
+    target = run / "boxstage" / "score0"
+    target.mkdir(parents=True)
+    (target / "score.py").symlink_to(tmp_path / "removed-worktree" / "score.py")
+    staged = fleet.box_stage(run, "score0")
+    assert (staged / "score.py").read_text() == "current"

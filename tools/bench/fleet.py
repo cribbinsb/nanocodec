@@ -52,12 +52,13 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
 from nceval import fairness  # noqa: E402
+import localscore  # noqa: E402  (beside this file)
 from aws_session import (BudgetExceeded, NoCapacity, RemoteFailure, Session,  # noqa: E402
                          SessionSpec, SharedClients, say)
 
 #: The nceval modules the box side imports (standard library, numpy, xxhash).
 BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py")
-BOX_SCRIPTS = ("box.py", "pinning.py", "score.py", "halfload.py")
+BOX_SCRIPTS = ("box.py", "pinning.py", "score.py", "halfload.py", "streamcheck.py")
 TMPFS = "/mnt/nanocodec-clips"
 #: The timing CPU (section 5); vCPU 0 keeps the system and the harness.
 TIMING_CPU = 1
@@ -940,9 +941,11 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
     # scoring runs the current score.py, not the run's frozen copy: it does not change a
     # score (the same decoders, metrics and checks), only how a box does the work (BP-3.11:
     # decodes in memory, workers capped by it); each pass records its commit
-    current = staged / "score.py"
-    current.unlink()
-    current.symlink_to(REPO / "tools" / "bench" / "score.py")
+    for name in ("score.py", "streamcheck.py"):  # streamcheck: new in BP-4 (V29, V30)
+        current = staged / name
+        if current.is_symlink() or current.exists():
+            current.unlink()
+        current.symlink_to(REPO / "tools" / "bench" / name)
     choices = [a.types] if a.type_given else [ARM_SCORE_TYPES, UNTIMED_TYPES]
     for i, types in enumerate(choices):
         spec = SessionSpec(region=a.region, instance_type=types[0], fallback_types=types[1:],
@@ -1259,8 +1262,11 @@ def box_stage(run: Path, key: str, clips: set[str] = frozenset()) -> Path:
     stage_dir, target = run / "stage", run / "boxstage" / key
     (target / "clips").mkdir(parents=True, exist_ok=True)
     for entry in stage_dir.iterdir():
-        if entry.name != "clips" and not (target / entry.name).exists():
-            (target / entry.name).symlink_to(entry.resolve())
+        link = target / entry.name
+        if link.is_symlink() and not link.exists():  # dangling: its worktree was removed
+            link.unlink()
+        if entry.name != "clips" and not link.exists():
+            link.symlink_to(entry.resolve())
     for name in sorted(clips):
         link = target / "clips" / f"{name}.yuv.zst"
         if not link.exists():
@@ -1295,13 +1301,19 @@ def require_capped_scope() -> None:
 
 
 def score(a) -> None:
-    """Spot scoring boxes as threads of this process, then the scores merged."""
+    """Spot scoring boxes as threads of this process, then the scores merged; with `--local`,
+    this PC's GPU scoring service instead (`localscore`, BP-4.0 D16)."""
     require_capped_scope()
     check_free_disk(a.run)
     base = a.run / "series" / a.series
     with open(base / "score-passes.jsonl", "a") as f:
-        f.write(json.dumps({"tag": a.tag, "commit": commit(), "types": a.types,
+        f.write(json.dumps({"tag": a.tag, "commit": commit(),
+                            "backend": "vmafx" if a.local else "libvmaf",
+                            "types": None if a.local else a.types,
                             "score_bin": str(a.score_bin or "stage/bin")}) + "\n")
+    if a.local:
+        localscore.score_local(a, scored, needs_score, score)
+        return
     logs = {i: base / f"score{a.tag}{i}.log" for i in range(a.boxes)}
     clients = SharedClients()
     failed = drive(logs, lambda index, stop: score_slot(a.run, a.series, index, a, stop, clients))
@@ -2014,6 +2026,14 @@ def add_run_args(rn) -> None:
     rn.add_argument("--discard-streams", action="store_true",
                     help="(run) a re-timing run: hashes and sizes only, no streams kept")
     rn.add_argument("--rescore", help="(score) score these families again (fnmatch)")
+    rn.add_argument("--local", action="store_true",
+                    help="(score) on this PC's GPU scoring service (BP-4.0 D16), each pass "
+                         "checked against libvmaf on a cloud box (V27)")
+    rn.add_argument("--follow", type=float, default=0, metavar="MINUTES",
+                    help="(score --local) repeat passes while streams arrive; stop after this "
+                         "many minutes with nothing new")
+    rn.add_argument("--no-parity", action="store_true",
+                    help="(score --local) skip V27: a dry run, whose scores stay in the pass dir, never merged")
     rn.add_argument("--tag", default="", help="(score) a name for this scoring pass's dirs")
     rn.add_argument("--series", required=True)
     rn.add_argument("--type", help=f"default {TIMING_TYPE} for timing, {ARM_SCORE_TYPES[0]} "

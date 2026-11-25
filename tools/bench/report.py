@@ -98,6 +98,49 @@ class ReportRefusal(RuntimeError):
     """A check failed: no report is written."""
 
 
+#: V31: an encode's CPU time over its wall time at most this (one thread on its one core;
+#: x265's and Kvazaar's idle helper threads measured 1.02-1.04 in the 2026-11-25 audit), with
+#: ONE_CORE_SLACK_S for process start-up on very short encodes.
+ONE_CORE_MAX = 1.10
+ONE_CORE_SLACK_S = 0.02
+
+
+def check_structure(points: dict[str, dict[str, dict]]) -> dict:
+    """V29-V31 on every point whose score record comes from BP-4's score.py (it names its
+    metrics backend; BP-3 records carry no structure and are listed as unchecked):
+      - V29 no picture coded ahead of its display (streamcheck: no reordering, no hidden
+            frames); a failed probe refuses too;
+      - V30 the window's first frame is a key; keys per stream are reported per family;
+      - V31 the encode used one core (CPU over wall time at most ONE_CORE_MAX).
+    AV2's frame headers are not parsed (streamcheck "count-only"): listed, not refused."""
+    keys: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    unchecked, count_only = 0, defaultdict(int)
+    for series, by_id in points.items():
+        for job_id, p in by_id.items():
+            if "metrics_backend" not in p:
+                unchecked += 1
+                continue
+            s = p.get("structure")
+            if not s or s.get("probe") == "failed":
+                raise ReportRefusal(f"V29: {series}: {job_id}: no structure read from the stream "
+                                    f"({(s or {}).get('error', 'missing')})")
+            if s["probe"] == "count-only":
+                count_only[p["family"]] += 1
+            else:
+                if s["reordered"]:
+                    raise ReportRefusal(f"V29: {series}: {job_id}: {s['hidden_frames']} pictures "
+                                        f"coded ahead of their display ({s['probe']})")
+                if not s["first_is_key"]:
+                    raise ReportRefusal(f"V30: {series}: {job_id}: the first frame is no key")
+                keys[p["family"]][s["keys"]] += 1
+            cpu, wall = p.get("cpu_s"), p.get("wall_s")
+            if cpu is not None and wall and cpu > ONE_CORE_MAX * wall + ONE_CORE_SLACK_S:
+                raise ReportRefusal(f"V31: {series}: {job_id}: {cpu:.2f} CPU-s in {wall:.2f} s "
+                                    f"wall: more than one core")
+    return {"keys_per_stream": {f: dict(sorted(c.items())) for f, c in sorted(keys.items())},
+            "count_only": dict(count_only), "unchecked_points": unchecked}
+
+
 def read_jsonl(path: Path) -> list[dict]:
     """A records file; a missing one is no records (V13 then names what is incomplete,
     rather than the report failing on a path)."""
@@ -959,8 +1002,9 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
         missing = sorted(planned - set(points) - set(failures))
         if missing:
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
+    structure = check_structure(merged)
     out = {"provenance": block, "encoder_failures": failures, "manifests": manifests,
-           "series": {},
+           "series": {}, "stream_structure": structure,
            "speed_provisional": bool(V6_FAILURES),
            "envelope": ENVELOPE, "envelope_dropped": DROPPED,
            "v6_failures": V6_FAILURES, "refused_boxes": REFUSED_BOXES,
@@ -1080,6 +1124,15 @@ def main() -> int:
         return 1
     (a.out or a.runs[0] / "report.json").write_text(json.dumps(result, indent=1) + "\n")
     print("\n".join(provenance.text(result["provenance"])))
+    st = result.get("stream_structure", {})
+    if st:  # V29-V31: read from the streams themselves
+        print(f"stream structure (V29-V31): no reordering, first frame a key, one core; "
+              f"{st['unchecked_points']} points without a structure record (BP-3 scorer)"
+              + (f"; AV2 counted only: {sum(st['count_only'].values())} points" if st["count_only"]
+                 else ""))
+        for family, counts in st["keys_per_stream"].items():
+            if set(counts) != {1}:
+                print(f"  keys per stream, {family}: {counts}")
     for job_id, f in result["encoder_failures"].items():
         how = (f"the same stream every time ({f['codings']} codings, sha256 "
                f"{f['stream_sha256'][:16]}, {f['bytes']} bytes)" if f["stream_sha256"] else

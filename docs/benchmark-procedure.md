@@ -412,21 +412,34 @@ also code points past each end:
   - PSNR per plane, combined as (6 Y + U + V) / 8.
 
 - **Where scoring runs (owner, 2026-11-25: locally where possible).**
-  - **On the PC.** The standard decoders run on its CPU: a memory-capped scope with at most
-    8 workers, decodes in memory. VMAF v1 and MS-SSIM run on its GPU through the one bounded
-    VMAFx CUDA scoring server that the dev tools use (`nceval.metrics`; the patched build and
-    its verification are in `docs/handoff/vmafx-gpu.md`). PSNR comes from exact per-plane
-    squared-error sums.
+  - **On the PC** (`fleet.py score --local`, `tools/bench/localscore.py`): `score.py` itself,
+    with its `vmafx` backend, so the decodes, checks and records are a scoring box's.
+    - The standard decoders (the run's `stage/bin`, ffmpeg the pinned 8.0.1) run on the CPU in
+      the GPU scoring service's slice, at most 8 workers, each pass's clips decompressed into
+      its own directory and deleted after it.
+    - VMAF v1 and MS-SSIM run on the GPU through the one bounded VMAFx CUDA scoring service
+      that the dev tools use (`nceval.metrics`, `nceval.gpuscore`: a place in the service and
+      8 GiB of free GPU memory to start, or the pass is refused with the cloud path named; the
+      patched build and its verification are in `docs/handoff/vmafx-gpu.md`). PSNR comes from
+      exact per-plane squared-error sums with libvmaf's 60 dB cap.
+    - `--follow MINUTES` repeats passes while streams arrive, so scoring runs beside encoding.
+    - A pass's scores enter the series only after its V27 sample agrees.
   - **Agreement with libvmaf.** On 200 points, VMAFx agreed with libvmaf 3.2.1 on CPU:
     - VMAF v1: identical per frame;
     - PSNR-YUV: within 7e-15 dB;
     - MS-SSIM: within 3.9e-6.
+
+    The bench path, checked 2026-11-25: 210 streams of the BP-3 AOM-CTC CBR run (6 clips, all
+    35 of our families, all six codecs) scored locally and compared per frame with their
+    stored cloud libvmaf scores: VMAF v1 identical on every frame, MS-SSIM within 4.7e-6,
+    PSNR per plane within 5e-7 dB.
   - **Frame-0 fix.** Patch 0001 fixed a frame-0 initialisation race that had moved single
     frames on about 10 % of runs.
   - **Parity check (V27).** Each scoring pass also scores a 1 % sample of its streams (at
     least 20, covering every codec in the pass) with libvmaf 3.2.1 on CPU, on a small cloud
-    Graviton box. VMAF v1 must match per frame at libvmaf's printed precision, and MS-SSIM
-    within 1e-5; a mismatch stops the pass.
+    Graviton box (`fleet.py score --ids`). VMAF v1 must match per frame at libvmaf's printed
+    precision, MS-SSIM within 1e-5 and PSNR per plane within 1e-4 dB; a mismatch stops the pass
+    and its scores are not merged (`v27-<tag>.json` lists each difference).
   - **The fallback** is cloud CPU scoring: Graviton c8g.8xlarge spot, else c7i or c6i
     .24xlarge (`fleet.py score`, in use). It is used when the GPU or the PC is unavailable,
     never silently: each score record names its backend.
@@ -569,8 +582,11 @@ also code points past each end:
 | V24 | A family's times count only when all its timed encodes ran on one machine, under the planned half load of its own family, between two passing check sets; an encode is settled only when its record (with the stream's SHA-256, and the stream unless a re-timing) is on the PC | fleet, report |
 | V25 | One recorded build identity: every binary of every quality and timing run has the same SHA-256 across the runs, each encoder's hash has a build record (our commit, version and build; each reference's source commit, flags, LTO/PGO and toolchain), and every run records its tools commit; the report opens with this provenance block. A mixed report (our families re-measured on a new build, the other families reused: `report.py --parts`) checks it per family: each encoder has one identity across the parts, and every binary no ours-part uses (the references, the decoders, the scorer) is byte-identical in every part that records it; only our superseded build may differ, and the block does not list it | report |
 | V26 | A point whose stream fails the codec's standard decoder (V9) and is deterministic (coded more than once, always to the same SHA-256) is a failure of that encoder: listed at the top of the report with its stream hash and counted against it (the point is absent, so its clip loses the family's curve where the minimum of points is missed). It is never dropped silently, and never waived for one encoder without the same record for another. The stream and every decoder's output are kept (bench/encoder-failures/). An encode that fails with the same error on every box it was given (the queue quarantines it after two) is the same kind of failure, without a stream | report |
-| V27 | Each GPU scoring pass agrees with libvmaf 3.2.1 on CPU on its 1 % sample (VMAF v1 per frame at printed precision, MS-SSIM within 1e-5); every score record names its backend | scorer, report |
+| V27 | Each GPU scoring pass agrees with libvmaf 3.2.1 on CPU on its 1 % sample, at least 20 streams and every codec (VMAF v1 per frame at printed precision, MS-SSIM within 1e-5, PSNR per plane within 1e-4 dB); a pass that fails is not merged; every score record names its backend | localscore, report |
 | V28 | One instance type for every machine of a timing series (from instance metadata), as section 2 names it | box records, report |
+| V29 | No picture is coded ahead of its display, read from each stream (`tools/bench/streamcheck.py`): H.264/HEVC/VVC output frames' packet positions never decrease; AV1/VP9 frame headers have no `show_frame = 0` and no `show_existing_frame`. A failed probe refuses too. AV2's headers are not parsed: its points are listed as counted only | scorer, report |
+| V30 | Each stream's first frame is a key (the window starts with one); keys per stream are reported per family (scene-cut keys are the encoder's own choice, D2) | scorer, report |
+| V31 | Each encode used one core: CPU time at most 1.10 x wall time (+20 ms) | report |
 
 ## 11. Provenance, versioning and sealing
 
@@ -614,7 +630,7 @@ also code points past each end:
 | run (BP-3 layout) | `fleet.py run RUN --series S --boxes K [--fleet-budget USD] [--discard-streams] [--packed N] [--type T --region R --on-demand]` | in use for BP-3 runs and packed untimed encodes; BP-4 timing uses `--layout half` |
 | plan-timing (BP-4, to build: T23) | `fleet.py plan-timing RUN... --series S --machines M` | section 6's plan: family order, whole families to machines, expected wall and cost, into the manifest |
 | run, BP-4 layout (to build: T23) | `fleet.py run RUN --series S --layout half` | whole machines of the series' one type; families one at a time, longest first, filler, check sets, family-level settling (section 6) |
-| score, local (BP-4, to build: T25) | `fleet.py score RUN --series S --local` | decoding on the PC, VMAF v1 and MS-SSIM on the PC's GPU scoring server, the V27 sample on a small cloud box |
+| score, local | `fleet.py score RUN --series S --local [--follow MINUTES]` | `score.py --metrics-backend vmafx` on the PC (`localscore.py`): decoding on its CPU, VMAF v1 and MS-SSIM on its GPU scoring service, the V27 sample on a small cloud box; passes merged only after V27 |
 | score | `fleet.py score RUN --series S --boxes K` | in use; under BP-4 the fallback: `score.py` on spot scoring boxes (Graviton c8g.8xlarge by default, x86 c7i/c6i as fallback), for streams without a valid score; slots replace lost boxes |
 | preflight | `fleet.py preflight RUN...` | disk, quota and cap, the PC's address, prices and reclaim rates by zone, the cost envelope |
 | rehearse | `fleet.py rehearse RUN... --out DIR` | the whole pipeline on whole sample clips of each run, with a forced reclaim |
@@ -947,7 +963,7 @@ Phase now: **full-start**; values per phase:
 | T21 | `fleet.py recover`: book and clean up orphaned boxes after a PC crash (today a scratch tool) | landed and tested |
 | T23 | BP-4 scheduler: `fleet.py plan-timing` and `run --layout half` (section 6: slots, family-at-a-time with filler, longest first, check sets, family settling, reclaim handling); the scratch runner `bench-method-records/whole-box-2026-11-25/tools/wb_remote.py` is the starting point | landed with tests and a rehearsal (T22) |
 | T24 | Trial: "ours" CBR on two c8g.metal-24xl (a shared subset on both) and one c8i.metal-48xl when capacity allows | agreement between machines, wall time and cost measured against the plan's estimate; the owner decides on the full runs |
-| T25 | Point the bench's score step at the existing local GPU scorer (`nceval.gpuscore` / `gpuserve`: one bounded VMAFx CUDA service, used by the dev tools and the 2026-11-25 reference audit; measured 550 fps with 16 points at once, docs/handoff/vmafx-gpu.md) and add V27's CPU sample. Wiring, not a new scorer | one pass of a BP-3 run re-scored with identical results |
+| T25 | Bench scoring on the existing local GPU scorer: `fleet.py score --local` (`localscore.py`, `score.py --metrics-backend vmafx`), V27, V29-V31 (`streamcheck.py`) | done 2026-11-25: 210 AOM-CTC streams identical to their cloud scores (section 7) |
 | T26 | Dev CPU A/Bs (`aws_cpu_ab.py`, screens' timing) moved to section 6's loaded condition on the same types (dev matches benchmark; `eval/tests/test_dev_matches_benchmark.py`) | the test checks it |
 | T30 | Anchor 4× top point in `plan.anchor_points` and `report.curves` | landed with tests; the common-set loss per family reported |
 | T31 | History: re-time every history build under BP-4; add the 600-frame windows (one key; a key every 150) | the history page shows BP-4 speeds and the long-window view |
@@ -992,3 +1008,4 @@ Phase now: **full-start**; values per phase:
 | BP-4.0, zero line | 2026-11-25 | BD-VMAF and BD-J are measured against x264 medium's PSNR twin, x264's best tune for both; BD-PSNR and BD-MS-SSIM unchanged | Owner, 2026-11-25: the intent was always the best twin per metric; the default tune is x264's worst for J (review finding 1: our BD-J against x264 moves 8-14 points) |
 | BP-4.0, settled decisions | 2026-11-25 | A "Settled decisions" section (D1-D17) records each argued question, its decision and the rejected alternatives with reasons; none is reopened without new evidence and the owner | Owner, 2026-11-25: stop the repeated loops |
 | BP-4.0, openh264 +drop | 2026-11-25 | T16 done: the labelled `openh264-baseline+drop` row, openh264's own frame skipping on (its library default). The harness continues past a skipped frame and lists the input frame of each coded picture (`--coded-frames`); the box keeps the list in the encode record; scoring places the pictures from it (a skipped frame shows the previous picture, counted). Every '+drop' row's rate and buffer replay now count a dropped frame's slot as 0 bytes over the whole duration (they had counted coded pictures only, which overstated a '+drop' row's rate). Main rows are byte-identical (checked on 2 pool clips). The harness in the anchors stores is rebuilt before the next run | Owner, 2026-11-25: give openh264 the same labelled '+drop' row as libvpx and libaom |
+| BP-4.0, local scoring and stream checks | 2026-11-25 | `fleet.py score --local` scores on the PC's existing GPU service through `score.py`'s `vmafx` backend, with V27's cloud libvmaf sample before any merge. V29-V31: reordering and hidden frames read from every stream, the first frame a key and keys per stream reported, one core per encode | D16; owner: verify behaviour from the streams, not the commands. A check on packet timestamps (the 2026-11-25 audit's) passes every raw Annex-B stream, reordered or not: V29 reads output frames' packet positions instead |
