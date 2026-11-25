@@ -901,5 +901,161 @@
    "subset": 7,
    "subset_share": 0.35
   }
- ]
+ ],
+ "ours_extension": {
+  "_comment": "History subset of the 'ours' set extended from 10 to 21 clips (owner, 2026-11-25: the ten made our front look closer to the references than the full 97 do). The ten are kept.",
+  "date": "2026-11-25",
+  "rule": "Clips are added one at a time. Each step takes the clip that brings the FIXED reference encoders' BD-J on the subset (each on its own anchor-valid clips, CBR and Fixed QP, rms over the reference families) closest to their figures on the full set's common clips, among the clips whose content class is still under its share of the 97 (ceil(share x size)). No result of our encoder enters the choice; our families' error and the gap between the two fronts are the validation.",
+  "data": "per-clip BD tables of the main benchmark runs (BP-3.14 report code, tools commit 22c3e3c54): references and 74aaa1fcd from bp3-ours-{cbr,qp}-c8i-report, 889309c99 from bp3r-ours-{cbr,qp}-c8i-report",
+  "size": "21: the largest size whose re-measure of all 19 daily builds fits the $6.00 envelope (11 clips; our families only, the zero line of the added clips comes from the main record's runs)",
+  "validation": {
+   "_comment": "subset minus full set, BD-J points: mean over our families ('ours'), mean over the reference families ('refs'), and the change in the fronts' gap at matched speed ('gap': our front minus the references' front, log-linear between front points, 12 speeds from 20 to 250 Mpx/CPU-s; positive = our front looks closer to the references on the subset)",
+   "10": {
+    "74aaa1fcd cbr": {
+     "ours": 3.43,
+     "refs": -3.3,
+     "gap": 7.1
+    },
+    "74aaa1fcd qp": {
+     "ours": 4.62,
+     "refs": -0.54,
+     "gap": 2.21
+    },
+    "889309c99 cbr": {
+     "ours": 3.64,
+     "refs": -2.97,
+     "gap": 6.49
+    },
+    "889309c99 qp": {
+     "ours": 4.76,
+     "refs": -0.54,
+     "gap": 2.42
+    }
+   },
+   "21": {
+    "74aaa1fcd cbr": {
+     "ours": -0.0,
+     "refs": -0.07,
+     "gap": -1.36
+    },
+    "74aaa1fcd qp": {
+     "ours": -0.08,
+     "refs": -0.2,
+     "gap": -0.78
+    },
+    "889309c99 cbr": {
+     "ours": 0.21,
+     "refs": 0.26,
+     "gap": -1.24
+    },
+    "889309c99 qp": {
+     "ours": -0.12,
+     "refs": -0.2,
+     "gap": -0.88
+    }
+   }
+  },
+  "scripts": "~/nanocodec-data/bench/history-days/subset-2026-11-25/ (dump.py, lib.py, meta.py, hsel.py, hsel2.py, yard.py)",
+  "clips": [
+   {
+    "name": "ho_wm_texture_rain_in_houston_texas_during_hurricane_h",
+    "dataset": "ours",
+    "class": "texture",
+    "width": 960,
+    "height": 540,
+    "fps": "30000/1001",
+    "difficulty_tercile": "mid"
+   },
+   {
+    "name": "ho_wm_night_late_night_celebration",
+    "dataset": "ours",
+    "class": "lowlight",
+    "width": 960,
+    "height": 540,
+    "fps": "25/1",
+    "difficulty_tercile": "mid"
+   },
+   {
+    "name": "ho_wm_drone_drone_video_of_j_rva_jaani_july_2021",
+    "dataset": "ours",
+    "class": "drone",
+    "width": 960,
+    "height": 540,
+    "fps": "30000/1001",
+    "difficulty_tercile": "easy"
+   },
+   {
+    "name": "hob_vcd2_fb8462836f87987983f542020df7158c",
+    "dataset": "ours",
+    "class": "videocall",
+    "width": 960,
+    "height": 540,
+    "fps": "30/1",
+    "difficulty_tercile": "easy"
+   },
+   {
+    "name": "ho_epic_kitchens_p09_105",
+    "dataset": "ours",
+    "class": "bodycam",
+    "width": 640,
+    "height": 360,
+    "fps": "25/1",
+    "difficulty_tercile": "hard"
+   },
+   {
+    "name": "ho_vcd2_fac675bc4591ea68efda419845af84de",
+    "dataset": "ours",
+    "class": "videocall",
+    "width": 640,
+    "height": 360,
+    "fps": "30/1",
+    "difficulty_tercile": "easy"
+   },
+   {
+    "name": "hob_wm_music_ululation",
+    "dataset": "ours",
+    "class": "crowd",
+    "width": 960,
+    "height": 540,
+    "fps": "30/1",
+    "difficulty_tercile": "easy"
+   },
+   {
+    "name": "ho_wm_city_2025_01_10_st_johannes_der_t_ufer_gerchs",
+    "dataset": "ours",
+    "class": "static",
+    "width": 304,
+    "height": 540,
+    "fps": "30000/1001",
+    "difficulty_tercile": "mid"
+   },
+   {
+    "name": "ho_ucf_crimes_shooting053_x264",
+    "dataset": "ours",
+    "class": "static",
+    "width": 320,
+    "height": 240,
+    "fps": "30/1",
+    "difficulty_tercile": "mid"
+   },
+   {
+    "name": "ho_wm_drone_point_of_the_mountain_drone_flight",
+    "dataset": "ours",
+    "class": "drone",
+    "width": 960,
+    "height": 540,
+    "fps": "30000/1001",
+    "difficulty_tercile": "easy"
+   },
+   {
+    "name": "ho_vcd2_4833396856d9e8505e39dc9b4d60d570",
+    "dataset": "ours",
+    "class": "videocall",
+    "width": 640,
+    "height": 360,
+    "fps": "28/1",
+    "difficulty_tercile": "easy"
+   }
+  ]
+ }
 }
