@@ -4449,6 +4449,7 @@ impl<B: CodecBackend> Encoder<B> {
                 self.in_frame_offsets.push((area, offset));
             }
         }
+        self.reuse_planned_luma_stats(&node, planned, mode, chosen);
         let decision = BlockDecision {
             mode,
             reference: chosen,
@@ -4465,6 +4466,32 @@ impl<B: CodecBackend> Encoder<B> {
         );
         self.record_leaf_label(&node, Some(&decision), (qp_offset, positions));
         self.note_reused_leaf(&node, decision.reference, qp_offset, inter.is_some());
+    }
+
+    /// Hand the final inter coder the planner's measurement for the chosen vector.
+    #[inline]
+    fn reuse_planned_luma_stats(
+        &mut self,
+        node: &Block,
+        planned: Option<&LeafStats>,
+        mode: PredictionMode,
+        chosen: ReferenceChoice,
+    ) {
+        if B::REUSE_PLANNED_LUMA_STATS
+            && chosen == ReferenceChoice::Primary
+            && node.is_square()
+            && let (Some(stats), PredictionMode::Inter(mv)) = (planned, mode)
+            && mv.is_full_pel()
+        {
+            let residual = if mv == stats.search_mv {
+                Some(stats.search)
+            } else {
+                (mv == Mv::ZERO).then_some(stats.zero)
+            };
+            if let Some(residual) = residual {
+                self.backend.reuse_planned_luma_stats(node, mv, residual);
+            }
+        }
     }
 
     /// Tell the reuse term (inter frames it runs on) that leaf `node` was
