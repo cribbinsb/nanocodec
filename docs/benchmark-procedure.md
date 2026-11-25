@@ -672,10 +672,8 @@ scored streams can be timed under BP-4 (`--discard-streams`, V11), with no new s
 - the Jetson series.
 
 **Before the full series (owner, 2026-11-25):**
-- **The held-out set is redrawn back to 97 clips** by its written draw rule (`select_heldout.py
-  redraw`, as for sealed-log entry 2), replacing the clips excluded by entries 1 and 20. The
-  redraw adds a low-frame-rate camera stratum and more 50/60 fps clips (T29, T32). The 8 clips
-  of entry 18 stay: only encode times were read from them.
+- **The held-out set stays as it is: 97 clips** (owner, 2026-11-25). No clip is ever excluded
+  for having been used: a use is logged in `docs/results/sealed-log.md` and disclosed instead.
 - **The tuning pool gains the same strata** (low-fps camera; 50/60 fps), drawn disjoint from
   every sealed set (T32).
 
@@ -920,7 +918,6 @@ Phase now: **full-start**; values per phase:
 | T24 | Trial: "ours" CBR on two c8g.metal-24xl (a shared subset on both) and one c8i.metal-48xl when capacity allows | agreement between machines, wall time and cost measured against the plan's estimate; the owner decides on the full runs |
 | T25 | Local scoring for the bench: `fleet.py score --local` on the PC's decoders and GPU server, with V27's cloud sample | landed; one pass of a BP-3 run re-scored with identical results |
 | T26 | Dev CPU A/Bs (`aws_cpu_ab.py`, screens' timing) moved to section 6's loaded condition on the same types (dev matches benchmark; `eval/tests/test_dev_matches_benchmark.py`) | the test checks it |
-| T29 | Held-out redraw to 97 clips (draw rule, new strata), sealed-log entry | the manifest is committed and the set sealed |
 | T30 | Anchor 4× top point in `plan.anchor_points` and `report.curves` | landed with tests; the common-set loss per family reported |
 | T31 | History: re-time every history build under BP-4; add the 600-frame windows (one key; a key every 150) | the history page shows BP-4 speeds and the long-window view |
 | T32 | Strata: low-fps camera and 50/60 fps clips in the tuning pool and the redraw | in the pool and the held-out manifest |
@@ -958,3 +955,4 @@ Phase now: **full-start**; values per phase:
 | BP-4.0, owner decisions | 2026-11-25 | The 8 clips of sealed-log 18 stay; the held-out set is redrawn back to 97 with low-fps camera and 50/60 fps strata; references are reused across our builds and re-timed when a run's check set moves more than 1 %; the x264 anchor also codes 4× the top rung; history builds are re-timed under BP-4, with 600-frame windows on the history clips; publication only with both platforms, the stated speed measure, compliance and limitations | Owner, 2026-11-25: agreed the eight open decisions as recommended |
 | BP-4.0, reference commands | 2026-11-25 | The audit's CBR record changes applied (docs/analysis/reference-fair-config-2026-11-25.md section 6): x264 drops --no-scenecut/--min-keyint; x265 drops --asm avx512 (and the per-architecture argument mechanism, now unused); openh264 AQ and scene change on, ~aq twin removed; SVT-AV1 drops --hierarchical-levels 0; libvpx max-q 63 on main rows, 52 on +drop rows; libaom main rows and ~ssim twins through aomenc --rt with the example's settings, +drop rows the example as shipped; Kvazaar --gop lp-g8d4t1. Rule 1 names libvpx's and libaom's shipped real-time example configurations. Fixed QP commands untouched (not measured). Coded again once per platform: libaom cpu8/cpu10 main rows and their new ~ssim twins (aomenc), libvpx cpu7/cpu9 main rows (max-q 63), SVT-AV1 M8-M13 (its own 2-level structure), Kvazaar ultrafast/superfast/veryfast (lp-g8d4t1), openh264 baseline and ~cabac (AQ and scene change on), x264 every preset and tune (scene-cut keys allowed; the zero line, so every BD moves slightly), and x265 every preset and tune on x86_64 (default dispatch: speed only, streams identical by design) | Owner, 2026-11-25: the configuration rule applied flag by flag, each default cited from source and measured on 24 tuning-pool clips |
 | BP-4.0, strict buffer | 2026-11-25 | Ours runs `--strict-buffer` again (key cap at its default, one buffer), superseding the same day's option 5a and the 2026-11-22 1.15 bound | Owner, 2026-11-25: "we can go with strict, even if it penalises us, I am just sick of the argument"; final |
+| BP-4.0, held-out set | 2026-11-25 | The held-out set stays at its 97 clips; the 12 excluded by sealed-log 20 are reinstated, and no clip is excluded for use from now on (uses are logged and disclosed). No redraw | Owner, 2026-11-25: exclusion creates selection bias |
