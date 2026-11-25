@@ -83,7 +83,8 @@ def unscored(base: Path, scored: set[str], ids: set[str] | None, rescore) -> lis
         return []
     lines = [line for line in path.read_text().splitlines() if line.strip()]
     encodes = list({r["id"]: r for r in map(json.loads, lines)
-                    if "stream" in r and "canary" not in r and "reference" not in r}.values())
+                    if "stream" in r and "canary" not in r and "reference" not in r
+                    and "check" not in r}.values())  # BP-4 check sets are timing checks only
     if ids is not None:
         return [r for r in encodes if r["id"] in ids]
     return [r for r in encodes if rescore(r, scored)]

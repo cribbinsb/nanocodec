@@ -364,7 +364,8 @@ def main() -> int:
     # one per id (a re-coded job's two records name the same stream; scoring both at once would
     # share a work dir)
     encodes = list({r["id"]: r for r in map(json.loads, a.encodes.read_text().splitlines())
-                    if "stream" in r and "canary" not in r and "reference" not in r}.values())
+                    if "stream" in r and "canary" not in r and "reference" not in r
+                    and "check" not in r}.values())  # BP-4 check sets: timing checks only
     rng = random.Random("cross-sample")
     cross = {r["id"]: rng.random() < a.cross_sample
              for r in encodes}
