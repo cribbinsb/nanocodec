@@ -343,6 +343,8 @@ mod tests {
         expected.set("fixed_qp.rate.fixed_qp_moving_key", 6.0);
         // Fast takes the first-key overflow guard (2026-11-24).
         expected.set("rate.first_key_model", 2.0);
+        // Fast pins in-frame steering off (medium adopted it in Brief 21, 2026-11-24).
+        expected.set("rate.in_frame", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

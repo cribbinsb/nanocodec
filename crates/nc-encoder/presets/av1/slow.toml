@@ -49,3 +49,7 @@ structure.depth_deep_max_noise = 0.75
 # Leaf penalty 1 in both modes: the fixed-QP profile codes leaf 2 (screened on medium's
 # fixed QP only, 2026-11-24).
 rate.cadence_leaf_penalty = 1
+
+# Pinned before AV1 medium adopted proactive in-frame steering (Brief 21, 2026-11-24):
+# not screened at L3/FC on this rung.
+rate.in_frame = 0

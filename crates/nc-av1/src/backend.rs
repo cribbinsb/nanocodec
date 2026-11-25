@@ -1402,6 +1402,16 @@ impl CodecBackend for Av1Backend {
         // veryfast and the layered files pin period 4 (veryfast's quick was
         // +0.19% at 1/300).
         ("rate.cadence_period", 8.0),
+        // Proactive in-frame rate steering under the strict 1.0-buffer benchmark
+        // conditions (Brief 21, 2026-11-24; docs/analysis/rate-control-bp-conditions-2026-11-24.md):
+        // prevents whole-frame re-codes under --strict-buffer while improving quality
+        // and speed. Draw 2026-11-24 (k 0.1412, c8i/c8g CPU -0.78% / -0.88%, mean -0.83%):
+        // L3 (n=98) quality -0.34% [-0.55, +0.06] -> net J -0.46% [-0.67, -0.06] BETTER,
+        // 0 guards; final check (600 f, 1/150 & 1/300, n=55) quality -0.20% [-0.33, +0.15]
+        // -> net J -0.32%, 0 guards. AV1-only: HEVC and H.264 medium were neutral/pulse-guarded
+        // at L3/FC. Other AV1 presets pin rate.in_frame = 0 (not screened at L3/FC).
+        ("rate.in_frame", 1.0),
+        ("rate.in_frame_proactive", 1.0),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         // The zero-trial split selector at half its fitted shift (engine
