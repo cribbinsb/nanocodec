@@ -1165,8 +1165,9 @@ intended differences (below):
   their score is the point quality, not a BD.
 - **Decision score (2026-11-24):** the benchmark's BD-J (`nceval.bdj`, which
   tools/bench/report.py also uses): the mean of the full-overlap BD-rates of PSNR-YUV, VMAF
-  v1 and MS-SSIM (dB), the BP-3.9 envelope, the monotone rule, at least 4 points, overlap at
-  least half the span. The earlier J_real, (full + lower-half BD) / 2, is printed beside it
+  v1 and MS-SSIM (dB), the BP-3.9 envelope, the monotone rule, at least 2 points and any
+  overlap that is not empty (BP-3.14, owner, 2026-11-25; 4 points and half the span before).
+  The earlier J_real, (full + lower-half BD) / 2, is printed beside it
   (`j_real_mean`) and no longer decides.
 - **Fixed QP points:** `fixedqp ab` codes the benchmark's six base quantizers
   (`nceval.ctc.conditions.ours_points`, which tools/bench/plan.py also uses), decided on
