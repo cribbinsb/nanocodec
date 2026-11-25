@@ -162,3 +162,42 @@ def test_a_machine_counts_only_between_passing_check_sets_and_for_settled_famili
     assert {r["box"] for r in ok} == {"m1"} and "m4" in refused
     assert wholebox.settled_families(lost) == set()
     assert wholebox.settled_families(records("m1")) == {"fam"}
+
+
+def test_a_check_set_follows_the_first_family_ending_30_minutes_after_the_last(monkeypatch):
+    """Owner, 2026-11-25 (design for reclaim): check sets at the start, after the first family
+    that ends CHECK_EVERY_S after the last check set, and at the end."""
+    machine = halfload.Machine.__new__(halfload.Machine)
+    events, clock = [], [0.0]
+    minutes = {"f1": 20, "f2": 15, "f3": 10, "f4": 40, "f5": 5}  # each family's pass time
+
+    def run_pass(family, jobs, extra):
+        clock[0] += 60 * minutes[family]
+        events.append(family)
+        return "done"
+
+    def check_set(where, checks):
+        events.append(where)
+        return True
+    machine.run_pass, machine.check_set, machine.write = run_pass, check_set, lambda r: None
+    monkeypatch.setattr(halfload.time, "monotonic", lambda: clock[0])
+    machine.serve([{"family": f, "jobs": []} for f in minutes], {})
+    # f1+f2 end 35 min after the start set: check; f3+f4 50 min: check; f5 is last: end set
+    assert events == ["start", "f1", "f2", "mid-0", "f3", "f4", "mid-1", "f5", "end"]
+
+
+def test_a_reclaim_after_a_mid_run_check_set_loses_only_the_work_after_it():
+    def check(box_name, where):
+        return [{"box": box_name, "check": where, "id": f"check-{where}-0|x", "cpu_s": 1.0,
+                 "stream_sha256": "c"}, {"box": box_name, "check_done": where}]
+
+    def fam(box_name, name):
+        return [{"box": box_name, "id": f"{name}|1", "family": name, "cpu_s": 2.0,
+                 "stream_sha256": "s"}, {"box": box_name, "family_done": name}]
+    head = [{"box": "m", "box_info": {"layout": "half", "cpu_model": "m"}}]
+    lost = head + check("m", "start") + fam("m", "a") + check("m", "mid-0") + fam("m", "b")
+    assert wholebox.settled_families(lost) == {"a"}       # b goes to the replacement
+    ok, refused = report.half_records("c8g", lost + head + check("r", "start") +
+                                      fam("r", "b") + check("r", "end"))
+    assert {(r["box"], r["family"]) for r in ok} == {("m", "a"), ("r", "b")}
+    assert "V24" in refused["m"]

@@ -46,8 +46,9 @@ SPILL_PRICE_FACTOR = 1.5
 #: V6 (section 6): the check set.
 CHECK_FAMILIES = ("x264-medium", "x264-ultrafast", "nanocodec-av1@medium", "nanocodec-h264@medium")
 CHECK_CLIPS, CHECK_RUNG = 2, 500
-#: How often the driver copies a machine's records back (rule 1 of the cost guide).
-POLL_S = 30
+#: How often the driver copies a machine's records back (rule 1 of the cost guide); a
+#: rehearsal polls faster, so its forced reclaim lands mid-run on families of seconds.
+POLL_S, REHEARSAL_POLL_S = 30, 2
 #: Machines in a row that settle nothing before a machine slot gives up.
 MAX_ATTEMPTS = 3
 #: A machine's hard lifetime is its planned wall time times this, plus setup.

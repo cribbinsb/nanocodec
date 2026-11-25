@@ -1424,10 +1424,11 @@ def wholebox_price(instance_type: str) -> float:
     return price
 
 
-def half_command(series: str) -> str:
+def half_command(series: str, check_every_s: float | None = None) -> str:
+    every = f" --check-every-s {check_every_s:g}" if check_every_s is not None else ""
     return (f"(cd bench && sudo python3 -I halfload.py --plan plan.json --checkset "
             f"checkset.json --manifest manifest.json --series {series} --clips {TMPFS} "
-            f"--out out)")
+            f"--out out{every})")
 
 
 def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: list[str],
@@ -1461,14 +1462,17 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
     try:
         s.upload(staged, "bench")
         s.run_detached(prepare_command(), "bench/prepare.log", 20, max_errors=0)
-        s.start_detached(half_command(a.series), "bench/half.log")
         chaos = getattr(a, "chaos", False)
+        # a rehearsal's families take seconds: it checks after every family, so the forced
+        # reclaim (after the first settled family) falls between a check set and later work
+        s.start_detached(half_command(a.series, 0 if chaos else None), "bench/half.log")
+        poll = wholebox.REHEARSAL_POLL_S if chaos else wholebox.POLL_S
         while True:
-            if stop.wait(wholebox.POLL_S):
+            if stop.wait(poll):
                 s.ssh("touch bench/STOP", check=False, quiet=True)
             s.download_new("bench/out", local, CHECKPOINT)
             records = wholebox.read_records(local / "encodes.jsonl")
-            if chaos and any("family_done" in r for r in records):
+            if chaos and wholebox.settled_families(records):
                 a.chaos = False  # one forced reclaim per rehearsal; the replacement finishes
                 print(f"{name}: rehearsal: terminating {s.instance_id} (a forced reclaim)")
                 s.ec2.terminate_instances(InstanceIds=[s.instance_id])
