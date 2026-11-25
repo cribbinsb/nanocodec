@@ -139,7 +139,8 @@ A run that has some machines keeps going on them; more join as capacity appears.
 
 ### The configuration rule (owner, 2026-11-25; final, changed only by the owner)
 
-Every encoder's command, ours included, follows these five rules and nothing else. The
+Every encoder's command, ours included, follows these rules and nothing else. The benchmark is
+CBR only. The
 fairness record (section 17) applies them flag by flag.
 
 1. **Its own real-time defaults.** Each encoder runs its own defaults for its real-time or
@@ -151,19 +152,32 @@ fairness record (section 17) applies them flag by flag.
    - openh264 `camera-realtime`;
    - Kvazaar's low-delay configuration;
    - ours, its preset.
-2. **Only shared constraints override a default.** A flag that changes a default is allowed
-   only to impose one of the shared constraints (section 17): rate, buffer, peak, frames, key
-   interval, past references only, no lookahead, no scene-cut keys, one thread, no frame
-   dropping on main rows. Every such flag names its constraint in the record. No flag is added
-   for any other reason: not for quality, not for speed, and not to make one encoder look
-   like another.
-3. **There is no Fixed QP mode** (owner, 2026-11-25; see Status).
-4. **CBR overrides neither the prediction structure nor the QP cadence.** Each encoder keeps
-   its own real-time defaults for both, as long as no picture references a later one.
-5. **Everything not covered by rules 2-4 stays at the encoder's default.** That includes the
-   quantizer range: libvpx and libaom run their full range (max 63). A clamp such as 52
-   overshoots the low rungs (1.4-1.8 times the target in the 2026-11-25 audit) and so drops
-   clips from the common set.
+2. **Only two constraints limit the encoder's coding choices:**
+   - **No added latency:** no lookahead, and no picture references a later one (no
+     reordering). Temporal layers are allowed: all their references are in the past.
+   - **The 1-second buffer at the target rate:** a 1 s buffer, starting full, drained at the
+     target rate (peak = target).
+3. **Four measurement conditions make the numbers comparable.** They are not choices about
+   coding:
+   - the same input: 8-bit, the clip's frames, and one key frame at its start (the test
+     window). After that, key frames are the encoder's own choice and fit the buffer like any
+     other frame;
+   - the same target rate per clip and rung (section 5);
+   - one thread, so each encode runs on its one pinned core (section 6);
+   - main rows code every frame. Frame dropping appears only in separately labelled `+drop`
+     rows.
+4. **Everything else is the encoder's own default:**
+   - prediction structure and temporal layers;
+   - QP and lambda cadence;
+   - scene-cut keys;
+   - quantizer range (libvpx and libaom: max 63);
+   - AQ;
+   - tools.
+
+   A flag that changes a default is allowed only to impose rule 2 or 3, and it names which
+   constraint in the record. No flag is added for quality, for speed, or to make encoders
+   alike.
+5. **There is no Fixed QP mode** (owner, 2026-11-25; see Status).
 
 Applying the rule to an encoder is a mapping, not a new decision: the record shows each flag
 and the rule it comes from. The mapping for every family, with its measured effect, is in
@@ -896,3 +910,4 @@ Phase now: **interim**; values per phase:
 | BP-4.0 | 2026-11-25 | **Timing:** loaded speed on whole machines replaces one encode per small box. One bare-metal instance type per chip (c8i.metal-48xl, c8g.metal-24xl; owner, the same day: bare metal only, 2.3-3.1 times cheaper than the non-metal sizes first written here), never mixed, with capacity sought for up to 10 minutes across all zones and cheap regions. One encoder family at a time on every second physical core, longest first, with same-family filler so every timed encode runs under the same load; whole families per machine. A check set at each machine's start and end (V6) replaces the timing references, normalisation and canaries; times are never rescaled. Family-level settling (V24), slot confinement (V8), one type per series (V28). **Scoring:** on the PC (decoders on CPU, VMAF v1 and MS-SSIM on the GPU's VMAFx server), with a 1 % libvmaf CPU parity sample (V27); cloud CPU scoring is the fallback. Scheduler and local scoring are to be built (T23, T25) and trialled (T24) before any run | Owner decision 2026-11-25, on the whole-machine timing test (analysis/whole-box-timing-2026-11-25.md; 100,368 encodes, $3.27): BP-3 timing was slow and dear and refused 8 % (Intel) to 35 % (Graviton) of its times; whole machines repeat to 0.06-0.28 % at half load. Owner: each encoder competing with its own work is a fair test, arguably fairer, and nobody runs an encoder on an unloaded server; half load is the compromise, and our cache sensitivity is to be optimised. Owner: score locally where possible (95 %+ of earlier dev spend was metric computation the local GPU does free). Decided after seeing timing results on 8 sealed clips (sealed log 18); no quality was read |
 | BP-4.0, configuration rule | 2026-11-25 | Section 3's five-rule configuration rule: real-time defaults; overrides only for shared constraints; Fixed QP: no temporal layers, and each encoder's own QP cadence (no cadence imposed or removed; amended the same day from "match the standards' low-delay conditions"); CBR keeps each encoder's own real-time structure and cadence; everything else default, including the quantizer range (max 63). Applied to the record after the mapping audit | Owner, 2026-11-25: one definitive answer to what a fair configuration is, after repeated rounds; max-q 52 overshot the low rungs and flattered libvpx/libaom through the common set |
 | BP-4.0, no Fixed QP | 2026-11-25 | The Fixed QP comparison is removed: BP-4 measures CBR only. BP-3's Fixed QP reports are withdrawn. VVenC (charted in Fixed QP only) leaves the charts. Configuration rule 3 now says there is no Fixed QP mode; rules 1, 2, 4 and 5 apply to CBR | Owner, 2026-11-25: Fixed QP is not well enough defined to be fair or useful. Read from source the same day: at Fixed QP ours varies its quantizer over time (`qp_cadence.rs`, `rate.cadence_fixed_qp`), SVT-AV1 only with temporal layers (`rc_crf_cqp.c: cqp_qindex_calc`), x264 and x265 not at all (`--qp` forces AQ and mb-tree off), and the record had pinned libaom and libvpx to one quantizer |
+| BP-4.0, CBR definition | 2026-11-25 | Configuration rule rewritten as the final CBR definition. The encoder's choices are limited only by no added latency (no lookahead, no reordering; temporal layers allowed) and the 1 s buffer at the target rate. Four measurement conditions (same input with one key at the start, same target, one thread, every frame coded on main rows). Everything else default, including structure, cadence, scene-cut keys, quantizer range and AQ. Record diffs follow the CBR mapping audit | Owner, 2026-11-25: "the only constraints should be the 1 second buffer, no lookahead"; reordering, rate, threads, input and dropping kept as latency or measurement conditions with his agreement |
