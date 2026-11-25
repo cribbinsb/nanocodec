@@ -761,13 +761,17 @@ def part_points(part: Part, timing_series: str | None, mode: str | None,
     planned: set[str] = set()
     taken = [{i: j for i, j in part_jobs(part, run, mode).items() if i not in replaced}
              for run in part.runs]
-    for index, (run, jobs) in enumerate(zip(part.runs, taken)):
-        # V18 judges the points the report uses: a point a later run of the part codes again
-        # (a fill run's, after the record's command changed) is replaced below, not reused
-        recoded = set().union(*taken[index + 1:])
-        check_commands(part, {i: j for i, j in jobs.items() if i not in recoded})
+    loaded = [load_series(run, jobs, not part.timing_runs) for run, jobs in zip(part.runs, taken)]
+    for index, (jobs, series_points) in enumerate(zip(taken, loaded)):
+        # V18 judges the points the report uses: a point a later run of the part holds again
+        # (a fill run's, after the record's command changed) is replaced below, not reused.
+        # A later run that only planned the point, without coding it, replaces nothing, so
+        # the earlier point is still judged.
+        used = {i for series, points in series_points.items() for i in points
+                if not any(i in later.get(series, ()) for later in loaded[index + 1:])}
+        check_commands(part, {i: jobs[i] for i in used})
         planned |= set(jobs)
-        for series, points in load_series(run, jobs, not part.timing_runs).items():
+        for series, points in series_points.items():
             merged[series].update(points)
     if not part.timing_runs:
         return merged, planned, None

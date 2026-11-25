@@ -419,6 +419,24 @@ def test_a_later_part_codes_a_reused_point_again(tmp_path, two_builds):
     assert result["provenance"]["encoders"]["nanocodec"]["sha256"] == OURS_NEW
 
 
+def test_v18_judges_an_old_point_a_fill_run_planned_but_did_not_code(tmp_path):
+    """A fill run of the same part replaces the points it holds, and only those: an old-command
+    point the fill planned without coding is still the one the report uses, so V18 judges it."""
+    first = make_run(tmp_path / "first", {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
+    fill = make_run(tmp_path / "fill", {ZEROS[0]: 0.0})
+    plan = tmp_path / "plan.json"
+    jobs = [{**j, "argv": ["{BIN}/x264", "--new"]} if j["family"] == ZEROS[0] else j
+            for j in json.loads((first / "jobs.json").read_text())]
+    plan.write_text(json.dumps(jobs))
+    (fill / "jobs.json").write_text(json.dumps([j for j in jobs if j["family"] == ZEROS[0]]))
+    part = report.Part((first, fill), commands=(plan,))
+    assert report.report(parts=(part,))["series"]["c8a"]["view_clips"] == 3
+    scores = fill / "series" / "c8a" / "scores.jsonl"
+    scores.write_text("\n".join(scores.read_text().splitlines()[1:]))  # one point not coded again
+    with pytest.raises(report.ReportRefusal, match="V18: 1 reused points"):
+        report.report(parts=(part,))
+
+
 def test_the_provenance_states_the_procedure_versions(tmp_path):
     """Owner, 2026-11-24: each report states the procedure version its runs were made under
     (from each run's tools commit) and the report code's own, read from the procedure's title."""
