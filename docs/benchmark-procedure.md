@@ -63,6 +63,7 @@ gives the decision, the alternatives that were considered and why they were reje
 | D15 | Reference results | **Coded once, reused for every build of ours; re-timed when a run's check set moves more than 1 %** (2026-11-25) | **Re-running references every build:** about two thirds of the cost, for nothing. |
 | D16 | Scoring | **On the PC's GPU** (the existing VMAFx service), with a 1 % libvmaf CPU parity sample; cloud CPU only as a labelled fallback (2026-11-24/25) | **Cloud CPU scoring by default:** about 97 % of earlier dev spend for work the local GPU does free. |
 | D17 | Publication | **Only with both platforms complete, the speed measure stated, compliance beside every BD, and the limitations listed; the owner lifts the freeze** (2026-11-25) | **Publishing one platform:** a benchmark was once reported complete with Graviton missing. |
+| D18 | Does the benchmark prove our streams are standard-conformant? | **No. Benchmarking and correctness are separate procedures. The benchmark is optimised for cost and time: each stream is decoded once by its codec's standard decoder, no cross-decoding** (2026-11-25) | **Cross-decoding every one of our streams in every decoder (V10 as written at BP-3):** it re-proves what the landing check (`land.sh --verify`: every shipped preset bit-exact in both standard decoders and ours, cached by stream hash) already proves, and it made scoring 2-5x slower (110-245 frames/s against the GPU's 550). Raised and rejected more than once (owner, 2026-11-25: "BENCHMARKING IS NOT PROVING CORRECTNESS"). **A 2 % sample:** proposed the same day; rejected for the same reason. |
 
 ## 1. Principles
 
@@ -398,8 +399,8 @@ also code points past each end:
   - avmdec for AV2.
 
   ffmpeg runs with `-fps_mode passthrough` (one frame per coded frame).
-  - Our streams, and a 2 % sample of the references', are also decoded by every other decoder
-    of the codec, and the per-frame MD5s must agree (V10).
+  - Each stream is decoded once, by its codec's standard decoder. The benchmark does not
+    cross-decode (D18).
   - A stream whose frames change size is decoded at each frame's size and upscaled by the
     pinned player model (`nceval.display`, bilinear).
   - A `+drop` row's dropped frames show the previous picture, placed by IVF timestamps, and
@@ -565,7 +566,7 @@ also code points past each end:
 | V7 | Steal < 0.5 %; wall ≤ 1.03 × CPU (and CPU + 20 ms); no major page fault (box, per encode); the timing CPU's median clock during each encode of 0.25 s or more at least 95 % of its box's median, where the CPU reports one (report; a slow encode's time is refused and the job coded again) | box, report |
 | V8 | Each encode confined to its slot's core (cpuset, checked from its Cpus_allowed_list during the encode); slots on every second physical core, no slot on core 0 or on an SMT sibling; while a family is timed, every slot runs that family (timed or filler) and nothing else | box |
 | V9 | Encoder exit 0, stream non-empty, decoded frames = input frames (dropped frames only in `+drop` rows, placed by timestamp) | box, scorer |
-| V10 | Our streams, and a 2 % sample of the references', decode identically in every decoder of their codec; stripped and unstripped streams decode identically | scorer |
+| V10 | Removed from benchmark runs (D18): the benchmark does not cross-decode. Conformance of every stream we ship is proved by the landing check (`land.sh --verify`), a separate procedure. `score.py --cross-sample` remains for an explicit investigation only | — |
 | V11 | Re-timed and re-coded streams equal the scored streams byte for byte | report |
 | V12 | Our ISA tiers are bit-exact (`tools/ci/isa_identity.sh`) on the run's build | plan |
 | V13 | Every planned point has a time, a stream and three metrics, over all of a dataset's runs | report |
@@ -600,7 +601,7 @@ also code points past each end:
   - CPU, wall, steal, faults, working threads and allowed CPUs;
   - the slot core, the family's load (slots busy at its start) and the machine's check sets;
   - stream bytes, SHA-256, per-frame bytes and SEI bytes removed;
-  - decoder and cross-decode results;
+  - decoder;
   - metrics, per frame and pooled.
 - **Versioning:** the procedure version is this document's (BP-4.0). A run's manifest carries
   its commit. A patch applied to a staged run before any of its scores was read is recorded in
@@ -1009,3 +1010,4 @@ Phase now: **full-start**; values per phase:
 | BP-4.0, settled decisions | 2026-11-25 | A "Settled decisions" section (D1-D17) records each argued question, its decision and the rejected alternatives with reasons; none is reopened without new evidence and the owner | Owner, 2026-11-25: stop the repeated loops |
 | BP-4.0, openh264 +drop | 2026-11-25 | T16 done: the labelled `openh264-baseline+drop` row, openh264's own frame skipping on (its library default). The harness continues past a skipped frame and lists the input frame of each coded picture (`--coded-frames`); the box keeps the list in the encode record; scoring places the pictures from it (a skipped frame shows the previous picture, counted). Every '+drop' row's rate and buffer replay now count a dropped frame's slot as 0 bytes over the whole duration (they had counted coded pictures only, which overstated a '+drop' row's rate). Main rows are byte-identical (checked on 2 pool clips). The harness in the anchors stores is rebuilt before the next run | Owner, 2026-11-25: give openh264 the same labelled '+drop' row as libvpx and libaom |
 | BP-4.0, local scoring and stream checks | 2026-11-25 | `fleet.py score --local` scores on the PC's existing GPU service through `score.py`'s `vmafx` backend, with V27's cloud libvmaf sample before any merge. V29-V31: reordering and hidden frames read from every stream, the first frame a key and keys per stream reported, one core per encode | D16; owner: verify behaviour from the streams, not the commands. A check on packet timestamps (the 2026-11-25 audit's) passes every raw Annex-B stream, reordered or not: V29 reads output frames' packet positions instead |
+| BP-4.0, no cross-decoding | 2026-11-25 | V10 removed from benchmark runs; each stream decoded once by its standard decoder; D18 records why | Owner, 2026-11-25: benchmarking is optimised for cost and time; correctness is the landing check's job |

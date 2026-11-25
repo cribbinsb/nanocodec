@@ -14,8 +14,9 @@ the encode stage's records and streams; nothing is re-encoded. Per stream:
         previous picture, placed by their IVF timestamps, and are counted); a stream whose frame sizes change is
         decoded at each frame's size and upscaled by the pinned player model
         (`nceval.display.scale_frame`);
-  - V10 our streams, and a seeded `--cross-sample` of the references', are decoded by every
-        decoder of CROSS_DECODERS for their codec, and the per-frame MD5s must agree;
+  - V10, only when asked (`--cross-sample`, default 0; D18): a seeded share of streams is
+        decoded by every decoder of CROSS_DECODERS for their codec, and the per-frame MD5s must
+        agree. The benchmark does not prove conformance: the landing check does;
   - the metrics of `nceval.jreal.HEADLINE_METRICS`: libvmaf's PSNR per plane, VMAF v1 and
         MS-SSIM, per frame and pooled (the report weights PSNR-YUV 6:1:1);
   - the frame sizes in bytes, for the report's bucket replay (section 7);
@@ -75,7 +76,6 @@ CROSS_DECODERS = {
 #: Per-frame-size decoders for streams whose frame size changes (they write each frame at
 #: its own size; ffmpeg would rescale).
 SIZED_DECODERS = {Codec.AV1: "aomdec", Codec.VP9: "vpxdec"}
-OURS_PREFIX = "nanocodec-"
 PROGRESS_EVERY = 10
 DROP_SUFFIX = "+drop"
 
@@ -348,8 +348,9 @@ def main() -> int:
     ap.add_argument("--clips", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True, help="the encode stage's output dir")
     ap.add_argument("--workers", type=int, required=True)
-    ap.add_argument("--cross-sample", type=float, default=0.02,
-                    help="share of reference streams cross-decoded (V10); ours always")
+    ap.add_argument("--cross-sample", type=float, default=0.0,
+                    help="share of streams cross-decoded (V10); 0 in benchmark runs (D18: "
+                         "conformance is proved by the landing check, not the benchmark)")
     ap.add_argument("--bin", type=Path, default=BIN,
                     help="the decoders, `vmaf` and its model (default: bin/ beside this file)")
     ap.add_argument("--metrics-backend", choices=(LIBVMAF_BACKEND, VMAFX_BACKEND),
@@ -365,7 +366,7 @@ def main() -> int:
     encodes = list({r["id"]: r for r in map(json.loads, a.encodes.read_text().splitlines())
                     if "stream" in r and "canary" not in r and "reference" not in r}.values())
     rng = random.Random("cross-sample")
-    cross = {r["id"]: r["family"].startswith(OURS_PREFIX) or rng.random() < a.cross_sample
+    cross = {r["id"]: rng.random() < a.cross_sample
              for r in encodes}
     workers = worker_cap(a.workers, [jobs[r["id"]] for r in encodes])
     print(f"scoring {len(encodes)} streams with {workers} workers", flush=True)
