@@ -32,6 +32,8 @@ OURS_RUNGS = {"h264": ("veryfast", "faster", "fast", "medium", "slow", "slower")
 X26X_PRESETS = {"x264": ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium"),
                 "x265": ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium")}
 METRIC_TUNES = ("psnr", "ssim")
+#: The zero line (section 9): the only family charted with metric twins (D20).
+ZERO_LINE = ("x264", "medium")
 SVT_PRESETS = (8, 9, 10, 11, 12, 13)
 KVAZAAR_PRESETS = ("ultrafast", "superfast", "veryfast")
 VVENC_PRESETS = ("faster", "fast")
@@ -55,7 +57,9 @@ def families() -> dict[str, tuple[str, dict]]:
                 "CODEC": codec, "PRESET_ARGS": [] if rung == "medium" else ["--preset", rung]})
     for tool, presets in X26X_PRESETS.items():
         for preset in presets:
-            for tune in (None, *METRIC_TUNES):
+            # metric twins only for the zero line, x264 medium (owner, 2026-11-25, D20)
+            tunes = (None, *METRIC_TUNES) if (tool, preset) == ZERO_LINE else (None,)
+            for tune in tunes:
                 name = f"{tool}-{preset}" + (f"~{tune}" if tune else "")
                 if tool == "x264":
                     values = {"TUNE": "zerolatency" + (f",{tune}" if tune else ""), "TUNE_EXTRA": []}
@@ -76,7 +80,7 @@ def families() -> dict[str, tuple[str, dict]]:
     for (tool, drop_tool), kind, speeds in ((("vpxenc", "vpxenc"), "libvpx-vp9-cpu", VPX_SPEEDS),
                                             (("aomenc", "svc_encoder_rtc"), "libaom-av1-cpu", AOM_SPEEDS)):
         for speed in speeds:
-            for tune in (None, "ssim"):
+            for tune in (None,):  # no metric twins off the zero line (D20)
                 name = f"{kind}{speed}" + (f"~{tune}" if tune else "")
                 values = {"PRESET": str(speed), "TUNE_EXTRA": ["--tune=ssim"] if tune else []}
                 out[name] = (tool, {**values, "DROP": "0", "MAX_Q": MAIN_ROW_MAX_Q})

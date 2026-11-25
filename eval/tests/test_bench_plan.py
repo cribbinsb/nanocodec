@@ -44,18 +44,17 @@ def test_a_clip_without_a_source_rate_is_refused():
 
 def test_fixed_qp_plans_six_quantizers_and_drop_rows_are_cbr_only():
     clips = [{"name": "c", "width": 640, "height": 360, "fps": "30/1", "source_kbps": 700}]
-    jobs = plan.plan(clips, ["x264-medium", "libaom-av1-cpu10", "libvpx-vp9-cpu9+drop",
-                             "libaom-av1-cpu10~ssim"], "qp", [], 150, 300)
+    jobs = plan.plan(clips, ["x264-medium", "libaom-av1-cpu10", "libvpx-vp9-cpu9+drop"],
+                     "qp", [], 150, 300)
     by_family = {}
     for j in (j for j in jobs if not j["anchor_extra"]):
         by_family.setdefault(j["family"], []).append(j["qp"])
     assert by_family == {"x264-medium": [22, 27, 32, 37, 42, 47],
-                         "libaom-av1-cpu10": [28, 34, 40, 46, 52, 59],
-                         "libaom-av1-cpu10~ssim": [28, 34, 40, 46, 52, 59]}
-    cbr = plan.plan(clips, ["libaom-av1-cpu10~ssim", "libvpx-vp9-cpu9+drop"], "cbr",
+                         "libaom-av1-cpu10": [28, 34, 40, 46, 52, 59]}
+    cbr = plan.plan(clips, ["libaom-av1-cpu10", "libvpx-vp9-cpu9+drop"], "cbr",
                     list(plan.LADDER_720P30), 150, 300)
-    # BP-4.0: libaom's main rows and ~ssim twin run aomenc, which has --tune, in CBR too
-    assert {j["family"] for j in cbr} == {"libaom-av1-cpu10~ssim", "libvpx-vp9-cpu9+drop"}
+    # BP-4.0: libaom's main rows run aomenc; its twins are deferred (D20)
+    assert {j["family"] for j in cbr} == {"libaom-av1-cpu10", "libvpx-vp9-cpu9+drop"}
     drop = next(j for j in cbr if j["family"] == "libvpx-vp9-cpu9+drop")
     assert "--drop-frame=30" in drop["argv"] and "--max-q=52" in drop["argv"]
     ssim = next(j for j in cbr if j["family"] == "libaom-av1-cpu10~ssim")
