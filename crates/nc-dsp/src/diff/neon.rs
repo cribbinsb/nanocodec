@@ -71,6 +71,7 @@ pub(crate) fn diff_fns() -> DiffFns {
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         functions.sse_8x8_row = super::neon_sse::sse_8x8_row;
+        functions.plane_sse = super::neon_sse::plane_sse;
         functions.variance_8x8_row = Some(super::neon_sse::variance_8x8_row);
         functions.halfpel_cross = Some([
             super::neon_dotprod::halfpel_cross::<16>,

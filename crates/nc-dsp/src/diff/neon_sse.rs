@@ -6,13 +6,59 @@
 //! a final eight-byte cell packs two rows instead, without reading padding.
 
 use core::arch::aarch64::{
-    uint32x2_t, uint32x2x2_t, vabdq_u8, vaddvq_u32, vcombine_u8, vdupq_n_u16, vdupq_n_u32,
-    vget_low_s32, vget_low_u32, vld1_u8, vld1q_u8, vpadalq_u8, vpaddlq_s16, vpaddq_s32, vpaddq_u32,
-    vreinterpret_u32_s32, vreinterpretq_s16_u16, vst1_u32, vst2_u32, vsubq_u16,
+    uint32x2_t, uint32x2x2_t, vabdq_u8, vaddq_u32, vaddvq_u32, vcombine_u8, vdupq_n_u16,
+    vdupq_n_u32, vget_low_s32, vget_low_u32, vld1_u8, vld1q_u8, vld1q_u8_x4, vpadalq_u8,
+    vpaddlq_s16, vpaddq_s32, vpaddq_u32, vreinterpret_u32_s32, vreinterpretq_s16_u16, vst1_u32,
+    vst2_u32, vsubq_u16,
 };
 
 use super::Variance;
 use crate::simd::neon_dot::udot;
+
+/// Total SSE, reading both planes in row order with four dot-product
+/// accumulators. The row reduction widens to u64 before the next row.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) -> u64 {
+    const MAX_ROW_WIDTH: usize = (u32::MAX / (u8::MAX as u32).pow(2)) as usize;
+    if a.width() > MAX_ROW_WIDTH {
+        // SAFETY: the dispatch checked the ISA and equal plane dimensions.
+        return unsafe { super::generic::plane_sse::<crate::simd::neon::I16x8>(a, b) };
+    }
+    let mut total = 0;
+    for (a, b) in a.rows().zip(b.rows()) {
+        let ((a, a_tail), (b, b_tail)) = (a.as_chunks::<64>(), b.as_chunks::<64>());
+        let mut s0 = vdupq_n_u32(0);
+        let mut s1 = s0;
+        let mut s2 = s0;
+        let mut s3 = s0;
+        for (a, b) in a.iter().zip(b) {
+            // SAFETY: both chunks contain exactly four complete vectors.
+            let (a, b) = unsafe { (vld1q_u8_x4(a.as_ptr()), vld1q_u8_x4(b.as_ptr())) };
+            let d0 = vabdq_u8(a.0, b.0);
+            let d1 = vabdq_u8(a.1, b.1);
+            let d2 = vabdq_u8(a.2, b.2);
+            let d3 = vabdq_u8(a.3, b.3);
+            s0 = udot(s0, d0, d0);
+            s1 = udot(s1, d1, d1);
+            s2 = udot(s2, d2, d2);
+            s3 = udot(s3, d3, d3);
+        }
+        let ((a, a_tail), (b, b_tail)) = (a_tail.as_chunks::<16>(), b_tail.as_chunks::<16>());
+        for (a, b) in a.iter().zip(b) {
+            // SAFETY: both chunks contain exactly one complete vector.
+            let d = unsafe { vabdq_u8(vld1q_u8(a.as_ptr()), vld1q_u8(b.as_ptr())) };
+            s0 = udot(s0, d, d);
+        }
+        let row = vaddq_u32(vaddq_u32(s0, s1), vaddq_u32(s2, s3));
+        total += u64::from(vaddvq_u32(row));
+        total += a_tail
+            .iter()
+            .zip(b_tail)
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+            .sum::<u64>();
+    }
+    total
+}
 
 /// Dsp validates eight rows of `out.len()*8` bytes in both inputs, and
 /// enables dotprod. Each output is a separate 8x8 cell's exact SSE.
