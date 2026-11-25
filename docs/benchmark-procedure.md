@@ -948,7 +948,7 @@ Phase now: **full-start**; values per phase:
 
 | # | Task | Done when |
 |---|---|---|
-| T1 | All-skip frames on hold (engine), so ours runs with hold on | every codec decodes 150/150 with holds firing |
+| T1 | Ours with hold on and all-skip output in the main rows. The engine mode exists since 96d1626d6 (`hold.code_skip`, default off; conformance 655/655 with it on, 2026-11-23); the owner decides after its 2026-11-25 screen | the owner's decision on the screen |
 | T2 | Initial-fullness setting for our rate control (engine); then the final phase (F = 600 ms) | the replay at 600 ms shows no start-caused overflow |
 | T7 | Source-pipeline bias: pristine CTC sequences coded directly and through `build_pool.py` | the number is published |
 | T9 | Kvazaar and VVenC record commands pass a full pipe-clean | done in this round's runs |
