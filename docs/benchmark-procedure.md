@@ -67,51 +67,58 @@ outside the project. A result made any other way is not published.
 
 | Role | Machine | How | Status |
 |---|---|---|---|
-| **Timing, Intel** | **c8i.48xlarge** (Xeon 6975P-C, Granite Rapids, 1 socket, 96 cores × 2 threads, 480 MB L3), eu-north-1 **spot** | whole machine, half load: one encoder family at a time on every second physical core (section 6) | BP-4; scheduler to build (T23) |
-| **Timing, Graviton** | **c8g.24xlarge** (Graviton 4, 1 socket, 96 cores, 36 MB L3), eu-north-1 spot | the same, with the aarch64 builds | BP-4; scheduler to build (T23) |
+| **Timing, Intel** | **c8i.metal-48xl** (bare metal; Xeon 6975P-C, Granite Rapids, 1 socket, 96 cores × 2 threads, 480 MB L3), **spot** | whole machine, half load: one encoder family at a time on every second physical core (section 6) | BP-4; scheduler to build (T23) |
+| **Timing, Graviton** | **c8g.metal-24xl** (bare metal; Graviton 4, 1 socket, 96 cores, 36 MB L3), spot | the same, with the aarch64 builds | BP-4; scheduler to build (T23) |
 | **Scoring** (decode and metrics) | the PC: decoding on its CPU (bounded workers), VMAF v1 and MS-SSIM on its GPU (the VMAFx CUDA server, section 7) | untimed | BP-4; bench path to build (T25). Until then, and as the fallback: c8g.8xlarge spot (c7i/c6i .24xlarge when no Graviton is free) |
 | Untimed quality encodes (VVenC's non-timed points, section 15) | c7a.24xlarge, eu-north-1 spot, `--packed` | many encodes at once, never timed | in use |
 | Superseded timing | c8i.2xlarge and c8g.2xlarge, one encode per box with timing references (BP-3.10 to BP-3.14); before them c8a.2xlarge and c8a.large | — | their speeds stay with their BP-3.x runs; their streams stay valid (V11) |
 | Not run | Zen 3 (c6a), Jetson Orin Nano | — | owner, 2026-11-24: c6a is on demand, not offered in eu-north-1, and dearer; the Jetson is optional and free of AWS cost |
 
-**One instance type per chip, never mixed** (V28). Two sizes of one chip do not agree. Measured
-2026-11-25, alone, the same jobs:
-- c8g.metal-48xl ran 3.7-4.2 % slower than c8g.metal-24xl, nearly uniformly;
-- c8g.24xlarge ran 0.4-1.3 % slower than c8g.metal-24xl, graded by encoder.
+**One instance type per chip, bare metal, never mixed** (V28; owner, 2026-11-25).
+- Two sizes of one chip do not agree. Measured 2026-11-25, alone, the same jobs:
+  - c8g.metal-48xl ran 3.7-4.2 % slower than c8g.metal-24xl, nearly uniformly;
+  - the non-metal c8g.24xlarge ran 0.4-1.3 % slower, graded by encoder.
+- Bare metal is the cheapest whole machine per hour:
+  - c8i.metal-48xl $0.96 against c8i.48xlarge's $2.95;
+  - c8g.metal-24xl $0.41 against c8g.24xlarge's $0.94;
+  - that is 2.3-3.1 times less.
+- It also runs no hypervisor beside the encoders.
+- Non-metal sizes are never used for timing.
 
-When the series' type has no spot capacity, the run waits and asks the owner. It never falls
-back to another size. On demand needs the owner's approval (about 10 times the spot price).
+**Getting bare-metal capacity.** Bare-metal spot is often short. On 2026-11-25:
+- c8i.metal-48xl: none in eu-north-1 or us-west-2 (4 tries);
+- c8g.metal-24xl: launched once in three tries.
 
-**Why these two types** ([analysis/whole-box-timing-2026-11-25.md](analysis/whole-box-timing-2026-11-25.md)):
-- **Availability.** On 2026-11-25 the bare-metal sizes were mostly unavailable on spot:
-  - c8i.metal-48xl: none in eu-north-1 or us-west-2 (4 tries);
-  - c8i.metal-96xl: none in eu-north-1 (2 tries);
-  - c8g.metal-24xl: launched once in three.
+So the driver retries for up to 10 minutes (owner, 2026-11-25):
+- each round tries every zone of eu-north-1, then every zone of any region whose spot price
+  for the type is within 1.5 × eu-north-1's (`aws_choose.py`'s spill rule). Clips may go to any
+  of our AWS boxes (owner, 2026-11-20). The region never changes the machine type;
+- a new round starts every minute;
+- after 10 minutes without enough machines, the run reports what it got and asks the owner;
+- it never falls back to another size or to non-metal. On demand (about 10 times the spot
+  price) needs the owner's approval.
 
-  c8i.48xlarge and c8g.24xlarge each launched at the first try. Each is the whole socket of
-  its host (one socket, 96 cores in `lscpu`).
-- **Cost.** They cost more per hour than bare metal:
-  - c8i.48xlarge $2.95 against c8i.metal-48xl's $0.96;
-  - c8g.24xlarge $0.94 against c8g.metal-24xl's $0.41.
+A run that has some machines keeps going on them; more join as capacity appears.
 
-  A full series stays a few dollars a chip (section 15), so availability decides.
-- **Stability**, measured on whole machines (alone, full and half load interleaved over
-  40 minutes; 17 families × 8 clips):
+**Stability**, measured on whole machines (alone, full and half load interleaved over
+40 minutes; 17 families × 8 clips;
+[analysis/whole-box-timing-2026-11-25.md](analysis/whole-box-timing-2026-11-25.md)):
 
-| | Graviton 4 (c8g.metal-24xl) | Intel (c8i.48xlarge) |
+| | Graviton 4 (c8g.metal-24xl) | Intel (c8i.48xlarge: no bare-metal capacity that day) |
 |---|---|---|
 | Half load, step to step, worst family | 0.06 % | 0.28 % |
 | Alone, 20 minutes apart, worst family | 0.18 % | 0.15 % |
 | One encode's spread at half load (sd / median per job) | 0.33 % | 0.72 % |
 | Half-load time against alone, range over 17 families | ×1.01-1.23 | ×1.00-1.07 |
 
-  BP-3's small boxes, for comparison:
+- BP-3's small boxes, for comparison:
   - c8i.2xlarge: 1.4-1.5 % between boxes, with 8 % of timings refused;
   - c8g.2xlarge: 0.4-1.1 % between boxes, with 35 % refused.
-- **Not measured yet:** whether two machines of one type agree. BP-4 assumes it, as every
-  comparison with past results already does, and checks it on every run (V6) and in the trial
-  (T24). The c8g.24xlarge's half load is likewise first measured in the trial; the figures
-  above are from the c8g.metal-24xl, the same chip and socket.
+- **Not measured yet:**
+  - whether two machines of one type agree. BP-4 assumes it, as every comparison with past
+    results already does, and checks it on every run (V6) and in the trial (T24);
+  - Intel on bare metal. The Intel figures above are from c8i.48xlarge (the same chip and
+    socket), and the trial measures c8i.metal-48xl.
 
 **ISA tiers.**
 - **On c8i** (lscpu: avx512f/bw/dq/vl/vbmi2/vnni/fp16): each encoder's runtime dispatch tier
@@ -566,8 +573,8 @@ and each box's output in its own log. They refuse to start outside a memory-capp
     commands), so the daily runs code our families only on them.
   - Record: `~/nanocodec-data/bench/history-days/subset-2026-11-25/`.
 - **Modes:** CBR on the full ladder and Fixed QP.
-- **Machines:** timed as section 6, on the same types as the main series (c8i.48xlarge and
-  c8g.24xlarge), so history and the main results measure the same thing. History points timed
+- **Machines:** timed as section 6, on the same types as the main series (c8i.metal-48xl and
+  c8g.metal-24xl), so history and the main results measure the same thing. History points timed
   under BP-3 (one encode per small box) are a different measure: the history graph restarts
   its speed axis at BP-4, or its BP-3 builds are re-timed (their streams are kept; V11).
 - Earlier release and daily frames are deferred.
@@ -578,7 +585,8 @@ and each box's output in its own log. They refuse to start outside a memory-capp
 ## 15. This round's plan (owner, 2026-11-25)
 
 1. **Build** the BP-4 scheduler (T23) and local scoring (T25).
-2. **Trial (T24):** "ours" CBR on two c8g.24xlarge machines. The same subset of families goes
+2. **Trial (T24):** "ours" CBR on two c8g.metal-24xl machines, and on one c8i.metal-48xl
+   when capacity allows. The same subset of families goes
    on both, to measure agreement between machines of one type, and the rest is split between
    them. Report the plan's estimate against the actual wall time and cost.
 3. **The full series, both chips,** under BP-4:
@@ -592,8 +600,8 @@ setup a machine). These are estimates until the trial measures them:
 
 | | Machine-hours | Spot cost | Wall time, 1 machine | Wall time, 5 machines |
 |---|---|---|---|---|
-| Graviton (c8g.24xlarge, $0.94/h) | about 3.0 | about $2.90 | about 3 h | about 45 min |
-| Intel (c8i.48xlarge, $2.95/h) | about 2.8 | about $8.30 | about 2.8 h | about 45 min |
+| Graviton (c8g.metal-24xl, $0.41/h) | about 3.0 | about $1.25 | about 3 h | about 45 min |
+| Intel (c8i.metal-48xl, $0.96/h) | about 2.8 | about $2.70 | about 2.8 h | about 45 min |
 | Scoring | — | $0 on the PC's GPU (V27's sample: well under $1) | — | — |
 
 BP-3, for comparison:
@@ -839,7 +847,7 @@ Phase now: **interim**; values per phase:
 | T20 | Superseded by BP-4: no canaries or references; the check set (section 6) replaces them | — |
 | T21 | `fleet.py recover`: book and clean up orphaned boxes after a PC crash (today a scratch tool) | landed and tested |
 | T23 | BP-4 scheduler: `fleet.py plan-timing` and `run --layout half` (section 6: slots, family-at-a-time with filler, longest first, check sets, family settling, reclaim handling); the scratch runner `bench-method-records/whole-box-2026-11-25/tools/wb_remote.py` is the starting point | landed with tests and a rehearsal (T22) |
-| T24 | Trial: "ours" CBR on two c8g.24xlarge, a shared subset on both | agreement between machines, wall time and cost measured against the plan's estimate; the owner decides on the full runs |
+| T24 | Trial: "ours" CBR on two c8g.metal-24xl (a shared subset on both) and one c8i.metal-48xl when capacity allows | agreement between machines, wall time and cost measured against the plan's estimate; the owner decides on the full runs |
 | T25 | Local scoring for the bench: `fleet.py score --local` on the PC's decoders and GPU server, with V27's cloud sample | landed; one pass of a BP-3 run re-scored with identical results |
 | T26 | Dev CPU A/Bs (`aws_cpu_ab.py`, screens' timing) moved to section 6's loaded condition on the same types (dev matches benchmark; `eval/tests/test_dev_matches_benchmark.py`) | the test checks it |
 | T28 | Our encoders' cache sensitivity under load (brief `work/briefs/cache-sensitivity-2026-11-25.md`) | our fast presets' half-load slowdown no worse than x264 ultrafast's on Graviton |
@@ -868,4 +876,4 @@ Phase now: **interim**; values per phase:
 | BP-3.13, mixed reports | 2026-11-24 | `report.py --parts`: a report takes each family from the part that holds it (the re-measure: ours from the new build's runs, the references reused from the 74aaa1fcd runs); V25 per family and V18 on the reused commands; V26 also counts an encode that fails alike on every box (the 11-06 and 11-07 builds refuse 960x540 in HEVC and AV1). `fleet.py score` prunes the scored Fixed QP streams as each pass ends (BP-3.5); `preflight` checks the disk floor against the runs' expected stream bytes and the account's stop line ($790 of the $800 cap) against the envelope, and no box launches whose worst case would pass that line; the benchmark plans share one vCPU cap (Purpose `bench` and its plans) | Coordinator for the owner, 2026-11-24 evening: the re-measure on the new head reuses today's reference points; the disk fell under the floor with 90 GB of scored Fixed QP streams; the owner raised the cap to $800 |
 | BP-3.13, V26 | 2026-11-24 | V26: a deterministic standard-decoder failure is reported as that encoder's failure. First case: ours, nanocodec-av1@slow, ControlledBurn_1280x720p30_420, qp160 (build 74aaa1fcd): stream sha256 e0a02a081836fa5b2a69aa52759c90fc65892e6e35a2680e348bf55435e36a6c, 796,998 bytes, coded twice identically; dav1d, aomdec and our decoder all fail at frame 81 of 130 (kept with their outputs in bench/encoder-failures/e0a02a081836/) | Coordinator for the owner: a refused point is re-run, never waived, but a deterministic stream fails every re-run; the failure is a result, counted against the encoder |
 | BP-3.14 | 2026-11-25 | Curve rules: a curve needs 2 points after the envelope (4 before); no minimum overlap, the BD is integrated over whatever quality range the curve and the zero line share, and only ranges that do not touch give no BD; each family's median overlap and its clips under the old 0.5 line are reported beside its figure; a point without a metric is out of that metric's curve only, counted; every clip the common set lacks is listed with its families and reasons. Kept: the envelope, the one baseline, the common-set headline with each family's own-set figure, the fall refusal (which the envelope leaves nothing to act on). Reports regenerated from the stored points, no new encode; the BP-3.13 reports kept beside them as `report-bp313.*`. Common sets: "ours" CBR 41 of 94 to 84 of 97 (83 of 97 on the 74aaa1fcd build), VC-1K CBR 77 of 99 to 99 of 100, AOM-CTC CBR 9 of 34 to 24 of 34; both Fixed QP views were already whole (97 of 97, 34 of 34). | Owner decision 2026-11-25, **after seeing results**: everything is BD against one baseline and every encoder should have a BD on every clip; the 4-point and half-overlap rules had cut the "ours" CBR headline to 41 of 94 clips (sealed log 17) |
-| BP-4.0 | 2026-11-25 | **Timing:** loaded speed on whole machines replaces one encode per small box. One instance type per chip (c8i.48xlarge, c8g.24xlarge), never mixed. One encoder family at a time on every second physical core, longest first, with same-family filler so every timed encode runs under the same load; whole families per machine. A check set at each machine's start and end (V6) replaces the timing references, normalisation and canaries; times are never rescaled. Family-level settling (V24), slot confinement (V8), one type per series (V28). **Scoring:** on the PC (decoders on CPU, VMAF v1 and MS-SSIM on the GPU's VMAFx server), with a 1 % libvmaf CPU parity sample (V27); cloud CPU scoring is the fallback. Scheduler and local scoring are to be built (T23, T25) and trialled (T24) before any run | Owner decision 2026-11-25, on the whole-machine timing test (analysis/whole-box-timing-2026-11-25.md; 100,368 encodes, $3.27): BP-3 timing was slow and dear and refused 8 % (Intel) to 35 % (Graviton) of its times; whole machines repeat to 0.06-0.28 % at half load. Owner: each encoder competing with its own work is a fair test, arguably fairer, and nobody runs an encoder on an unloaded server; half load is the compromise, and our cache sensitivity is to be optimised. Owner: score locally where possible (95 %+ of earlier dev spend was metric computation the local GPU does free). Decided after seeing timing results on 8 sealed clips (sealed log 18); no quality was read |
+| BP-4.0 | 2026-11-25 | **Timing:** loaded speed on whole machines replaces one encode per small box. One bare-metal instance type per chip (c8i.metal-48xl, c8g.metal-24xl; owner, the same day: bare metal only, 2.3-3.1 times cheaper than the non-metal sizes first written here), never mixed, with capacity sought for up to 10 minutes across all zones and cheap regions. One encoder family at a time on every second physical core, longest first, with same-family filler so every timed encode runs under the same load; whole families per machine. A check set at each machine's start and end (V6) replaces the timing references, normalisation and canaries; times are never rescaled. Family-level settling (V24), slot confinement (V8), one type per series (V28). **Scoring:** on the PC (decoders on CPU, VMAF v1 and MS-SSIM on the GPU's VMAFx server), with a 1 % libvmaf CPU parity sample (V27); cloud CPU scoring is the fallback. Scheduler and local scoring are to be built (T23, T25) and trialled (T24) before any run | Owner decision 2026-11-25, on the whole-machine timing test (analysis/whole-box-timing-2026-11-25.md; 100,368 encodes, $3.27): BP-3 timing was slow and dear and refused 8 % (Intel) to 35 % (Graviton) of its times; whole machines repeat to 0.06-0.28 % at half load. Owner: each encoder competing with its own work is a fair test, arguably fairer, and nobody runs an encoder on an unloaded server; half load is the compromise, and our cache sensitivity is to be optimised. Owner: score locally where possible (95 %+ of earlier dev spend was metric computation the local GPU does free). Decided after seeing timing results on 8 sealed clips (sealed log 18); no quality was read |
