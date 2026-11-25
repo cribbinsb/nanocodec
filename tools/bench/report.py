@@ -109,13 +109,14 @@ ONE_CORE_SLACK_S = 0.02
 def check_structure(points: dict[str, dict[str, dict]]) -> dict:
     """V29-V31 on every point whose score record comes from BP-4's score.py (it names its
     metrics backend; BP-3 records carry no structure and are listed as unchecked):
-      - V29 no picture coded ahead of its display (streamcheck: no reordering, no hidden
-            frames); a failed probe refuses too;
-      - V30 the window's first frame is a key; keys per stream are reported per family;
+      - V29 no picture coded ahead of its display (streamcheck, AV1/VP9: no hidden frames);
+            a failed probe refuses too; H.264/HEVC/VVC reordering is not read (D19: no extra
+            decode) and their points are listed per family;
+      - V30 the window's first frame is a key; AV1/VP9 keys per stream are reported per family;
       - V31 the encode used one core (CPU over wall time at most ONE_CORE_MAX).
     AV2's frame headers are not parsed (streamcheck "count-only"): listed, not refused."""
     keys: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
-    unchecked, count_only = 0, defaultdict(int)
+    unchecked, count_only, order_unread = 0, defaultdict(int), defaultdict(int)
     for series, by_id in points.items():
         for job_id, p in by_id.items():
             if "metrics_backend" not in p:
@@ -133,13 +134,17 @@ def check_structure(points: dict[str, dict[str, dict]]) -> dict:
                                         f"coded ahead of their display ({s['probe']})")
                 if not s["first_is_key"]:
                     raise ReportRefusal(f"V30: {series}: {job_id}: the first frame is no key")
-                keys[p["family"]][s["keys"]] += 1
+                if s["reordered"] is None:
+                    order_unread[p["family"]] += 1
+                else:
+                    keys[p["family"]][s["keys"]] += 1
             cpu, wall = p.get("cpu_s"), p.get("wall_s")
             if cpu is not None and wall and cpu > ONE_CORE_MAX * wall + ONE_CORE_SLACK_S:
                 raise ReportRefusal(f"V31: {series}: {job_id}: {cpu:.2f} CPU-s in {wall:.2f} s "
                                     f"wall: more than one core")
     return {"keys_per_stream": {f: dict(sorted(c.items())) for f, c in sorted(keys.items())},
-            "count_only": dict(count_only), "unchecked_points": unchecked}
+            "count_only": dict(count_only), "order_unread": dict(order_unread),
+            "unchecked_points": unchecked}
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -1128,8 +1133,10 @@ def main() -> int:
     print("\n".join(provenance.text(result["provenance"])))
     st = result.get("stream_structure", {})
     if st:  # V29-V31: read from the streams themselves
-        print(f"stream structure (V29-V31): no reordering, first frame a key, one core; "
-              f"{st['unchecked_points']} points without a structure record (BP-3 scorer)"
+        print(f"stream structure (V29-V31): no reordering (AV1, VP9), first frame a key, one "
+              f"core; {st['unchecked_points']} points without a structure record (BP-3 scorer)"
+              + (f"; H.26x order not read (D19): {sum(st['order_unread'].values())} points"
+                 if st.get("order_unread") else "")
               + (f"; AV2 counted only: {sum(st['count_only'].values())} points" if st["count_only"]
                  else ""))
         for family, counts in st["keys_per_stream"].items():

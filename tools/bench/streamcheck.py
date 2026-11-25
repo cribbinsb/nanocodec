@@ -6,17 +6,18 @@
 The owner's rule (2026-11-25): check encoder behaviour from the streams, never from the
 commands. Two things are read:
 
-  - **Reordering** (D2: no picture may reference a later one). A stream codes a picture ahead
-    of its display when either:
-      - H.264, HEVC, VVC: a frame is output before a frame whose packet came earlier. ffprobe
-        gives each output frame's packet byte position, so any decrease in output order is
-        reordering. (Raw Annex-B packets carry no timestamps; a check on packet timestamps
-        passes every raw stream, reordered or not.)
-      - AV1, VP9: a frame header with show_frame = 0 (coded now, shown later or never), or a
-        show_existing_frame (an earlier hidden frame shown). Read from the uncompressed frame
-        headers: AV1 §5.9.2, VP9 §6.2; VP9 superframes are split by their index (Annex B).
-  - **Key frames:** their count, and whether the first frame is one (measurement condition: one
-    key at the start of the window). H.26x: the packets' key flag (ffprobe); AV1: frame_type
+Only what costs nothing beyond reading the stream's bytes (owner, 2026-11-25, D19: no
+extra decode in the benchmark):
+
+  - **Reordering** (D2: no picture may reference a later one), AV1 and VP9 only: a frame
+    header with show_frame = 0 (coded now, shown later or never), or a show_existing_frame (an
+    earlier hidden frame shown). Read from the uncompressed frame headers: AV1 §5.9.2, VP9
+    §6.2; VP9 superframes are split by their index (Annex B). H.264, HEVC and VVC are not
+    checked for reordering: their output order needs a decode (an ffprobe pass doubled the
+    decode CPU of every such stream), so their records say "reordered": None.
+  - **Key frames:** whether the first frame is one (measurement condition: one key at the start
+    of the window), and for AV1/VP9 their count. H.26x: the first VCL NAL unit's type (H.264
+    IDR, H.264 §7.4.1.2; HEVC IRAP, §7.4.2.2; VVC IRAP, §7.4.2.2); AV1: frame_type
     KEY_FRAME; VP9: frame_type 0.
 
 AV2 (AVM) frame headers are not parsed here: its record says "probe": "count-only", with
@@ -26,7 +27,6 @@ library only: this runs on scoring boxes beside score.py.
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 IVF_HEADER, IVF_FRAME_HEADER = 32, 12
@@ -154,30 +154,37 @@ def from_headers(headers: list[tuple[bool, int, bool]], probe: str, key_type: in
             "frames": sum(1 for existing, _, shown in headers if existing or shown)}
 
 
-def h26x_structure(stream: Path, ffprobe: str = "ffprobe") -> dict:
-    """Output-order frames' packet positions (reordering) and decode-order packets' key flags
-    (ffmpeg 7.1's VVC decoder sets no frame key flag; its parser flags the packets)."""
-    def probe(entries: str) -> list[list[str]]:
-        out = subprocess.run([ffprobe, "-v", "error", "-show_entries", entries, "-of",
-                              "csv=p=0", str(stream)], capture_output=True, text=True,
-                             check=True).stdout.split()
-        return [line.split(",") for line in out]
-    frames = probe("frame=pkt_pos")
-    positions = [int(r[0]) for r in frames if r and r[0].lstrip("-").isdigit()]
-    if len(positions) != len(frames):
-        raise ValueError("ffprobe gave frames without packet positions")
-    keys = ["K" in r[-1] for r in probe("packet=flags")]
-    return {"probe": "ffprobe pkt_pos, packet flags",
-            "reordered": any(b < a for a, b in zip(positions, positions[1:])),
-            "hidden_frames": 0, "keys": sum(keys), "first_is_key": bool(keys and keys[0]),
-            "frames": len(frames)}
+#: Per codec: (the NAL unit type of a byte-aligned NAL header, its VCL types, its key types).
+H26X_NAL = {
+    "h264": (lambda h: h[0] & 0x1F, range(1, 6), {5}),             # IDR (H.264 Table 7-1)
+    "hevc": (lambda h: (h[0] >> 1) & 0x3F, range(0, 32), set(range(16, 24))),  # IRAP
+    "vvc": (lambda h: h[1] >> 3, range(0, 12), {7, 8, 9}),          # IDR_W_RADL, IDR_N_LP, CRA
+}
 
 
-def structure(stream: Path, codec: str, ffprobe: str = "ffprobe") -> dict:
+def annexb_nal_headers(data: bytes):
+    """The first two bytes of each NAL unit of an Annex-B byte stream (start code 00 00 01)."""
+    pos = data.find(b"\x00\x00\x01")
+    while pos >= 0:
+        yield data[pos + 3:pos + 5]
+        pos = data.find(b"\x00\x00\x01", pos + 3)
+
+
+def h26x_structure(data: bytes, codec: str) -> dict:
+    """Whether the first picture is a key: the type of the stream's first VCL NAL unit."""
+    nal_type, vcl, keys = H26X_NAL[codec]
+    for header in annexb_nal_headers(data):
+        if len(header) == 2 and nal_type(header) in vcl:
+            return {"probe": "annex-b first picture", "reordered": None,
+                    "first_is_key": nal_type(header) in keys}
+    raise ValueError("no coded picture in the stream")
+
+
+def structure(stream: Path, codec: str) -> dict:
     """The stream's reordering and key frames (module docstring); `codec` is the job's."""
-    if codec in ("h264", "hevc", "vvc"):
-        return h26x_structure(stream, ffprobe)
     data = stream.read_bytes()
+    if codec in H26X_NAL:
+        return h26x_structure(data, codec)
     units = ivf_frames(data)
     if codec == "av1":
         reduced = [False]

@@ -85,16 +85,19 @@ def test_vp9_low_delay_stream_is_clean(tmp_path):
     assert not s["reordered"] and s["frames"] == 4
 
 
-def test_h26x_reordering_from_packet_positions(monkeypatch, tmp_path):
-    outputs = {"frame=pkt_pos": "0\n3511\n4581\n3878\n", "packet=flags": "K__\n___\n___\n___\n"}
-
-    class Done:
-        def __init__(self, stdout): self.stdout = stdout
-
-    monkeypatch.setattr(streamcheck.subprocess, "run",
-                        lambda argv, **_: Done(outputs[argv[argv.index("-show_entries") + 1]]))
-    s = streamcheck.structure(tmp_path / "s.264", "h264")
-    assert s["reordered"] and s["keys"] == 1 and s["first_is_key"] and s["frames"] == 4
+@pytest.mark.parametrize("codec, first_vcl, key", [
+    ("h264", b"\x65\x88", True), ("h264", b"\x41\x9a", False),      # IDR / non-IDR slice
+    ("hevc", b"\x26\x01", True), ("hevc", b"\x02\x01", False),      # IDR_W_RADL / TRAIL_R
+    ("vvc", b"\x00\x41", True), ("vvc", b"\x00\x11", False),        # IDR_N_LP / STSA
+])
+def test_h26x_first_picture_key_from_its_nal_type_without_a_decode(tmp_path, codec, first_vcl,
+                                                                   key):
+    parameter_set = {"h264": b"\x67\x42", "hevc": b"\x40\x01", "vvc": b"\x00\x79"}[codec]
+    stream = tmp_path / "s.bin"
+    stream.write_bytes(b"\x00\x00\x00\x01" + parameter_set + b"\xff" * 4 +
+                       b"\x00\x00\x01" + first_vcl + b"\x80" * 8)
+    s = streamcheck.structure(stream, codec)
+    assert s == {"probe": "annex-b first picture", "reordered": None, "first_is_key": key}
 
 
 def test_av2_is_counted_only(tmp_path):
@@ -115,7 +118,10 @@ def test_report_structure_checks_pass_and_summarise():
                                         "c": point(family="av2", structure={"probe": "count-only",
                                                                            "frames": 150})}})
     assert out == {"keys_per_stream": {"f": {1: 1}}, "count_only": {"av2": 1},
-                   "unchecked_points": 1}
+                   "order_unread": {}, "unchecked_points": 1}
+    h26x = point(family="x264", structure={"probe": "annex-b first picture", "reordered": None,
+                                           "first_is_key": True})
+    assert report.check_structure({"s": {"a": h26x}})["order_unread"] == {"x264": 1}
 
 
 @pytest.mark.parametrize("bad, check", [
@@ -124,6 +130,8 @@ def test_report_structure_checks_pass_and_summarise():
     ({"structure": {"probe": "failed", "error": "boom"}}, "V29"),
     ({"structure": None}, "V29"),
     ({"structure": {"probe": "x", "reordered": False, "hidden_frames": 0, "keys": 1,
+                    "first_is_key": False}}, "V30"),
+    ({"structure": {"probe": "annex-b first picture", "reordered": None,
                     "first_is_key": False}}, "V30"),
     ({"cpu_s": 2.0, "wall_s": 1.0}, "V31"),
 ])

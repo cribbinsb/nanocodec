@@ -20,8 +20,8 @@ the encode stage's records and streams; nothing is re-encoded. Per stream:
   - the metrics of `nceval.jreal.HEADLINE_METRICS`: libvmaf's PSNR per plane, VMAF v1 and
         MS-SSIM, per frame and pooled (the report weights PSNR-YUV 6:1:1);
   - the frame sizes in bytes, for the report's bucket replay (section 7);
-  - V29/V30 the stream's own structure (`streamcheck`): whether any picture is coded ahead of
-        its display (reordering, hidden frames) and its key frames, read from the bitstream.
+  - V29/V30 the stream's own structure (`streamcheck`), read from its bytes with no extra
+        decode: AV1/VP9 reordering (hidden frames) and key frames, every codec's first-frame key.
 
 Two metric backends give the same numbers (procedure section 7, V27); every score record names
 the one it used:
@@ -255,7 +255,7 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
         raise StreamRefusal("V23: the stream is not the one the encode stage recorded")
     try:  # a probe failure is recorded, and the report refuses the point on it (V29)
         rec["structure"] = streamcheck.structure(stream, job["codec"])
-    except (ValueError, IndexError, subprocess.CalledProcessError) as why:
+    except (ValueError, IndexError) as why:
         rec["structure"] = {"probe": "failed", "error": str(why)[-200:]}
     # the decoded files live on the clips' tmpfs, in memory (2026-11-24: written to a 40 GB
     # root disk, 90 workers' 1080p decodes filled it and the scoring boxes stalled)
