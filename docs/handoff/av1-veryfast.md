@@ -559,6 +559,75 @@ dense), or faster when sparse. CDEF is already ahead of dav1d. Not compared: for
 encoder-only SAD / variance kernels, because dav1d has no equivalent (libvpx/libaom NEON would be the
 yardstick there).
 
+## Beyond veryfast (fast-front, 2026-11-25)
+
+Owner job: move the weakest points of our front against the references' front in the BP-3.13
+benchmark (build 889309c99, c8i.2xlarge, BD-J against x264 medium). Nothing landed: no
+parameter change gave a front gain on held-out clips. Data: `~/nanocodec-data/scratch/fast-front/`
+(`gap.py` front against front per view, `vc1k.py` point-by-point family comparison, `prof/`),
+`~/nanocodec-data/tuning/sens-av1-veryfast-2026-11-25/`, `tuning/sf-av1-superfast.sqlite`,
+`~/nanocodec-data/work/fast-front/` (quick screens and CPU A/B).
+
+**The gap (speed Mpx/CPU-s / BD-J; the references' front interpolated in log speed).**
+
+| view | where we are behind or absent |
+|---|---|
+| "ours" CBR | above 252 only H.264 veryfast (288 / -8.3); nothing above 288 (openh264 362 / +27.8, x264 ultrafast 394 / +79). At SVT M13 (252 / -8.8) we have H.264 faster (252 / -12.6); AV1 veryfast (217.5 / -24.6) is 0.95x M12's speed |
+| "ours" Fixed QP | nothing competitive above 218: SVT M13 240 / -2.3 and M12 220 / -7.8 against AV1 veryfast 217.7 / -22.5; H.264 veryfast 220 / +21.1 is 29 points behind the references' front at its speed |
+| VC-1K CBR | the worst view: at M13 (247 / -24.0) our front is 17.6 points behind (H.264 faster 265 / +9.5; AV1 veryfast 227 / -30.1 is 0.92x its speed); M11 (182 / -36.6) leads our front by 0.9; elsewhere we lead by 0.6-4.3 |
+| AOM-CTC CBR | at M13 (235 / -21.2) only H.264 above it (251 / -14.4); AV1 veryfast 220 / -32.4 |
+| AOM-CTC Fixed QP | nothing of ours above 194 (AV1 veryfast 193.5 / -20.4 against M13 195 / -2.8) |
+
+Ranked: (1) no AV1 / HEVC / VP9 point at or above M13's speed (every view; worst on VC-1K and
+Fixed QP); (2) H.264's fast rungs at Fixed QP; (3) VC-1K's middle range, where SVT is level.
+
+**VC-1K against SVT M13 at the same targets** (398 points, AV1 veryfast minus M13): bytes
+-2.0 %, PSNR-Y -0.07 dB, VMAF -0.22, CPU x1.11. Our key takes 7.8 % of the stream's bytes
+against 1.4 %; frame 0 is +7.2 dB, the last 30 frames -0.39 dB and -1.7 VMAF. CPU ratio by
+motion class: slow x1.17, medium x1.09, fast x1.06 (dark x1.21): SVT gains most on quiet
+footage. On the "ours" view the same comparison gives key 12.6 % against 2.2 %, last 30
+frames -1.02 dB / -0.2 VMAF, CPU x1.13. The key's share is first-key rate control's (branch
+`first-key`).
+
+**Where AV1 veryfast's time goes** (callgrind, gate build, 720p, benchmark flags, CBR 800,
+four quick clips; share of a P frame): analysis 11-19 % (motion search 5-13 %), planner 6-7 %,
+mode decision 17-26 %, block coding 31-41 %, in-loop filters 10-19 % (almost all CDEF;
+`cdef::choose_superblocks` 6.7-12.2 % of a 61-frame encode), frame end 3-4 %. The key costs
+11-12 P frames (bodycam 4.6): 6.8-7.5 % of a 150-frame encode, against 2.2 % for HEVC faster,
+2.0 % for H.264 veryfast and 4.4 % for VP9 veryfast; half of it is `KeyPlanner::plan_node`
+(`planner.intra_plan` 2).
+
+**A faster rung from parameters: no.** One-sided sweep of 36 levers
+(`eval/tune_spaces/sf-av1-veryfast-sens.txt`, 16 clips, single-point J, callgrind): nothing
+better than 0.23 % J per 1 % CPU, and those are small (search window half-width 2: +0.50 % /
+x0.978; seed gate 0.3: +1.27 % / x0.979; 32x32 minimum on base frames: +1.21 % / x0.980;
+`planner.intra_plan` 1: +1.55 % / x0.984). What SVT drops at this speed costs us far more:
+per-superblock CDEF off +16.4 % / x0.976, base-frame deblocking off +4.5 % / x0.984, the
+light settings on base frames +7.0 % / x0.966. A 13-term search at CPU <= 0.84x
+(`sf-av1-superfast.txt`, 30 trials, $0.17) never got below x0.889 (J +30 %); its best trades
+were x0.956 at +1.5 % and x0.927 at +3.5 %. Held out (`nceval.quick`, draw 2026-11-25):
+
+| candidate | L1 J (n 24) | probe 1/150, 1/300 | CPU |
+|---|---|---|---|
+| core: window 2, static zero vector, seed gate 0.18 | +1.25 % [+0.96, +1.63] | +2.31 %, +1.85 % | cycles -2.1..-2.9 % c8i, -3.5..-3.9 % c8g |
+| S1: core at seed 0.3 + window exit 2, 2 cheap vectors, 1 NEARMV, 32x32 minimum | +5.34 % [+3.41, +8.01] (bodycam +15.8 %) | +5.69 %, +5.33 % | callgrind x0.927 |
+
+The core is neutral at veryfast's front slope (k 0.57); S1 trades about 1:1. The chord from
+AV1 veryfast to H.264 faster is 1.07 % J per 1 % CPU, so neither is a rung.
+
+**CDEF reuse (branch `fast-front-cdef-reuse`, not landed).** The local search period reuses
+little because a changed luma candidate (it follows the frame quantizer) forces a search;
+`av1.cdef_local_candidate_search` 0 removes that. Instructions, 61 frames: CBR -0.4 / +0.2 /
+-0.5 / +0.6 %, with period 16 -2.0 / +3.6 (stream drift) / -2.7 / -0.7 %; fixed QP -1.3 /
+-3.6 / -0.2 / -0.7 % and -2.6 / -7.5 / -0.8 / -1.5 %. The reuse path filters nearly as much
+as the search. Not applying CDEF in the encoder on frames nothing references: -1.8 % mean
+(-0.2..-4.3 %), streams identical; not worth the split.
+
+**What is left.** The range above 220 needs code speed in block coding and mode decision at
+veryfast's decisions (the two are 50-65 % of a P frame), or a cheaper CDEF application; the
+parameters are spent. The key frame (7 % of a 150-frame AV1 veryfast encode) is the one
+stage three times dearer than the other codecs'.
+
 ## Open
 
 - Bodycam with fixed layers: done by the jitter-only gate ("Shaking cameras flat"); oxford_street and
