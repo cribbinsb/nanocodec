@@ -628,6 +628,104 @@ veryfast's decisions (the two are 50-65 % of a P frame), or a cheaper CDEF appli
 parameters are spent. The key frame (7 % of a 150-frame AV1 veryfast encode) is the one
 stage three times dearer than the other codecs'.
 
+## Exact code speed (fast-code, 2026-11-25)
+
+Owner job: the range above 220 Mpx/CPU-s needs code speed; make the AV1 fast rungs faster with
+exact changes (target 5 % of AV1 veryfast's whole-encode instructions). Result: **-1.65 %**
+(streams identical, 387/387 `preset_identity`); the profile holds no larger exact redundancy.
+Data: `~/nanocodec-data/scratch/fast-code/prof/` (`prof.sh`, `run.sh`, `agg.py`, `fdiff.py`,
+`lines.py`, `cmp.py`), callgrind files in the worktree's `remote-out/prof0..4`.
+
+**Method.** x86 callgrind (AVX2 tier: valgrind has no AVX-512), `--profile profiling`
+(release + debug info), 720p, 150 frames, one key, CBR 800 with the benchmark's flags
+(`nceval.fairness.own_conditions`: 1 s buffer, peak = target, strict buffer, key cap 1.0,
+first-key lookahead off, hold off, no encoder info), four quick clips (crowd, bodycam, pan,
+lowlight). P frame = (150-frame run - 1-frame run) / 149. glibc's `rep movsb` / `rep stosb`
+are counted per byte by callgrind, so copies and fills above 2 KiB weigh more there than in
+time.
+
+**Where AV1 veryfast's instructions go** (crowd; base b2c7dba4d). Whole encode 6.02 G: key
+400 M (6.6 %), P 37.7 M a frame.
+
+| P frame, inclusive | share |
+|---|---|
+| block coding (`encode_block`): `code_plane` 22.7 % (forward transform 5.6, quantise 3.4+, prediction 3.2, inverse 2.3), coefficient writing 5.3 | 33.2 % |
+| in-loop filters: CDEF 17.2 (8x8 kernel 6.3, 4x4 pairs 3.2, directions 1.5, glue 4.7), deblock 2.2 | 19.6 % |
+| mode decision (`choose_inter_mode`): measurements 6.1, seed refinement 3.7, mode bits 2.4, vector stack 2.0 | 15.5 % |
+| analysis: motion search 9.7, pre-analysis 3.3, global fit 0.6, still / noise / seeds 1.6 | 15.5 % |
+| planner | 6.1 % |
+| frame end (range coder run) 2.8, feedback (luma MSE 1.2, reuse 0.5) 1.6, per-frame scans and copies about 3 | 7-8 % |
+
+Self cost is flat: the largest function is 6.3 % (CDEF 8x8), no source line above 0.4 %.
+Kernels checked against their minimum per sample (variance 32-wide 16 instructions a row,
+quantiser 18 per 8 coefficients in 32-bit lanes, CDEF 8x8 about 790 a block): only the
+quantiser has room (below).
+
+| key frame, inclusive | share |
+|---|---|
+| planning (`KeyPlanner::plan_node`): 17.8 k nodes costed for 5.8 k leaves; `residual_cost` 39.4 (coefficient cost walk 14.5, quantise 6.1, transforms, gain), DC value 4.8 | 45.8 % |
+| coding: mode choice 13.9 (four modelled candidates on the 51 % of leaves past the flat gate), `code_block` 22.9 (coefficient writing 8.9) | 38.5 % |
+| CDEF 6.0, deblock 2.8, frame end 3.6 | 12.8 % |
+
+Why the key costs 11-12 P frames against HEVC's 3: nothing is repeated; it is the full
+bottom-up plan (every node of every superblock down to 8x8, three planes, each a transform,
+quantisation and coefficient cost walk), 46 % of the key. No re-codes under the strict buffer
+on these clips (one `code_picture` call per frame).
+
+**Landed** (instructions; P = per P frame, whole = 150-frame encode, mean of four clips):
+
+| change | AV1 veryfast | other rungs | commit |
+|---|---|---|---|
+| planner margins boxed (an empty 2.7 KiB slot was moved three times per superblock) | P -0.56 % | HEVC faster -0.49 % whole, VP9 veryfast -0.53 % | 79b655eb2 |
+| coded skip share only when the filter decision reads it (AV1 walked every 4x4 cell) | P -0.30 % | AV1 only | 4ecdf954e |
+| `dc_value` on one window | key -0.77 % | AV1, AV2 keys | e85ba04dd |
+| unreferenced frames: no saved CDF set, no border extension | P -0.34 % | H.264 veryfast -0.11 % | 766f51de6 |
+| last frame's 16x16 seed vectors rescaled on read | P -0.35 % | H.264 veryfast -0.27 % | 1eb8963df |
+| planner's measurer set up on first use | P -0.1 % | within 0.02 % | 16223df9e |
+| scene detector's inter SAD sum as integers | P -0.11 % | every rung -0.09..-0.13 % | 1b9d4809d |
+| **all** | **whole -1.65 %** (P -1.71, key -0.77) | AV1 faster -0.89, H.264 veryfast -0.51, HEVC faster -0.58, VP9 veryfast -0.62 % whole | |
+
+**On the timing machines** (`aws_cpu_ab.py`, the first six commits against b2c7dba4d, CBR 800,
+150 frames, four quick clips, 5 interleaved rounds; cycles with the 95 % interval, then
+instructions; run `~/nanocodec-data/work/cpu-ab/run-20261125-064411-271204`):
+
+| rung | c8i.2xlarge (Granite Rapids, AVX-512) | c8g.2xlarge (Graviton 4) |
+|---|---|---|
+| AV1 veryfast | -2.15 % [-2.25, -2.05], -1.39 % | -1.64 % [-2.53, -0.73], -1.61 % |
+| AV1 faster | -1.03 % [-1.15, -0.91], -0.70 % | -1.62 % [-2.28, -0.96], -0.94 % |
+| H.264 veryfast | -0.37 % [-0.50, -0.23], -0.35 % | -0.63 % [-1.15, -0.11], -0.45 % |
+| HEVC faster | -0.41 % [-0.73, -0.08], -0.37 % | -0.92 % [-1.55, -0.28], -0.59 % |
+| VP9 veryfast | -0.40 % [-0.62, -0.18], -0.37 % | -0.92 % [-1.42, -0.42], -0.59 % |
+
+No rung is slower on either CPU. The scene detector's sum (1b9d4809d) is not in this run.
+
+**Exact, not done** (callgrind share of an AV1 veryfast P frame):
+
+- Per-frame parameter parsing (`Av1Params` / `DecisionParams::from_overrides` from the
+  override map for each frame's role): 0.27 %. Needs a cache keyed on the override set.
+- CDF set copies (`clone_from` and `saved()` build a 35 KiB temporary and move it): 0.19 %,
+  about 0.07 % in time. Needs field-wise in-place copies.
+- `ModeInfoGrid::clear` at frame start: 0.31 %. Exact only if no cell is read before it is
+  written in the frame (the vector-list scans above-right); not proven.
+- 16-bit-lane quantiser (the kernel widens to 32 bits; 3.4 % of a P frame, perhaps a third
+  off): a restructured kernel in four tiers whose exactness needs a proof for numerators
+  past 16 bits.
+
+**Stream-changing, for the coordinator** (key frame; instruction shares of the AV1 veryfast
+key, which is 6.6 % of a 150-frame encode):
+
+- Key plan priced with the linear or modelled coefficient rate instead of the CDF walk
+  (`av1.key_linear_rate_eob_share`, 0 today; `KEY_LEVEL_RATE`): the walk is 14.5 % of the
+  key (1.0 % of the encode).
+- Key plan without the chroma planes (two of the three `residual_cost` calls a node):
+  about a third of planning, 15 % of the key (1.0 % of the encode).
+- Key plan that stops early (`planner.intra_flat_stop`, 0 today, or top-down with a variance
+  pre-selection): 17.8 k nodes are costed for 5.8 k leaves; halving the nodes is 20 % of the
+  key (1.4 % of the encode).
+- Unread-filter skip on unreferenced frames (fast-front, -1.8 %): not exact under CBR
+  because rate control reads the filtered frame's luma MSE; exact only if that MSE were
+  taken before the filters, which changes rate control's input.
+
 ## Open
 
 - Bodycam with fixed layers: done by the jitter-only gate ("Shaking cameras flat"); oxford_street and
