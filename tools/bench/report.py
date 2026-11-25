@@ -269,8 +269,8 @@ def refused_window(r: dict, refused: dict, factors: dict) -> bool:
     return (box, before) in refused or (box, after) in refused
 
 
-#: V6 under BP-4 (section 6): a machine's check set within this of the series median, at its
-#: start and its end, and its start and end within this of each other.
+#: V6 under BP-4 (section 6): each of a machine's check sets within this of the series level,
+#: and successive check sets within this of each other.
 CHECK_SET_LIMIT = 0.01
 
 
@@ -281,8 +281,8 @@ def half_layout(records: list[dict]) -> bool:
 
 
 def check_set_levels(records: list[dict]) -> dict[tuple[str, str], float]:
-    """{(machine, start|end): the check set's level}: the geometric mean over its jobs of the
-    median time there over the job's median across the series' machines and both ends."""
+    """{(machine, check point): the check set's level}: the geometric mean over its jobs of the
+    median time there over the job's median across the series' machines and check points."""
     times: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     for r in records:
         if r.get("check") and "cpu_s" in r and "stream_sha256" in r:
@@ -299,23 +299,46 @@ def check_set_levels(records: list[dict]) -> dict[tuple[str, str], float]:
     return {k: math.exp(float(np.mean(v))) for k, v in logs.items()}
 
 
+def valid_families(records: list[dict], levels: dict[tuple[str, str], float]
+                   ) -> tuple[set[tuple[str, str]], dict[str, str]]:
+    """V6/V24 per machine, in record order: a family counts when the check sets just before and
+    just after it are complete (`check_done`), each within CHECK_SET_LIMIT of the series, and
+    within CHECK_SET_LIMIT of each other. Returns ({(machine, family)}, {machine: why} for the
+    machines with a failing or missing check set)."""
+    events: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for r in records:
+        if "check_done" in r:
+            events[r.get("box", "")].append(("check", r["check_done"]))
+        elif "family_done" in r:
+            events[r.get("box", "")].append(("family", r["family_done"]))
+    valid, why = set(), {}
+    for box, seq in events.items():
+        before, pending = None, []
+        for kind, name in seq:
+            if kind == "family":
+                pending.append(name)
+                continue
+            level = levels.get((box, name))
+            if level is None or abs(level - 1) > CHECK_SET_LIMIT:
+                why[box] = f"V6: {box}'s check set {name} is {level} of the series level"
+                before, pending = None, []
+                continue
+            if before is not None and abs(level / before - 1) <= CHECK_SET_LIMIT:
+                valid |= {(box, f) for f in pending}
+            elif before is not None:
+                why[box] = f"V6: {box}'s check set moved {level / before - 1:+.4f} by {name}"
+            before, pending = level, []
+        if pending:
+            why.setdefault(box, f"V24: {box} has families after its last check set")
+    return valid, why
+
+
 def half_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
-    """BP-4's V6 and V24: a machine's times count only if its check set ran at its start and
-    its end, each within CHECK_SET_LIMIT of the series, and the two within CHECK_SET_LIMIT of
-    each other; and a job's time only if its family settled on that machine (`family_done`)
-    and the job was not refused on timing. Times are never rescaled (`cpu_s_normalised` =
-    `cpu_s`). V7's clock check as for BP-3."""
-    levels = check_set_levels(records)
-    machines = {r.get("box", "") for r in records if is_job(r) and not r.get("check")}
-    refused = {}
-    for box in sorted(machines):
-        start, end = levels.get((box, "start")), levels.get((box, "end"))
-        if start is None or end is None:
-            refused[box] = f"V24: {box} lacks its {'start' if start is None else 'end'} check set"
-        elif max(abs(start - 1), abs(end - 1), abs(end / start - 1)) > CHECK_SET_LIMIT:
-            refused[box] = (f"V6: {box}'s check set is {start:.4f} at its start and {end:.4f} at "
-                            f"its end of the series level")
-    done = {(r.get("box", ""), r["family_done"]) for r in records if "family_done" in r}
+    """BP-4's V6 and V24: a job's time counts only if its family settled on its machine between
+    two passing check sets (`valid_families`) and the job was not refused on timing. Times are
+    never rescaled (`cpu_s_normalised` = `cpu_s`). V7's clock check as for BP-3. The second
+    value lists the machines with a failing or missing check set."""
+    done, refused = valid_families(records, check_set_levels(records))
     timing_refused = {(r.get("box", ""), r["id"]) for r in records if "timing_refused" in r}
     slow = check_machine(series, records)
     valid = []
@@ -323,9 +346,8 @@ def half_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
         if not is_job(r) or r.get("check"):
             continue
         key = (r.get("box", ""), r["id"])
-        if (SPEED_UNCHECKED or r.get("box", "") not in refused) and \
-                (r.get("box", ""), r["family"]) in done and key not in timing_refused \
-                and key not in slow:
+        if (SPEED_UNCHECKED or (r.get("box", ""), r["family"]) in done) \
+                and key not in timing_refused and key not in slow:
             valid.append({**r, "cpu_s_normalised": r["cpu_s"]})
     if SPEED_UNCHECKED:
         V6_FAILURES.extend(f"{why} (its times stay raw)" for why in refused.values())

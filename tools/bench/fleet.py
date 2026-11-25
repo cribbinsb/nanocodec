@@ -1424,10 +1424,11 @@ def wholebox_price(instance_type: str) -> float:
     return price
 
 
-def half_command(series: str) -> str:
+def half_command(series: str, check_every_s: float | None = None) -> str:
+    every = f" --check-every-s {check_every_s:g}" if check_every_s is not None else ""
     return (f"(cd bench && sudo python3 -I halfload.py --plan plan.json --checkset "
             f"checkset.json --manifest manifest.json --series {series} --clips {TMPFS} "
-            f"--out out)")
+            f"--out out{every})")
 
 
 def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: list[str],
@@ -1461,8 +1462,10 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
     try:
         s.upload(staged, "bench")
         s.run_detached(prepare_command(), "bench/prepare.log", 20, max_errors=0)
-        s.start_detached(half_command(a.series), "bench/half.log")
         chaos = getattr(a, "chaos", False)
+        # a rehearsal checks after every family, so its forced reclaim lands between settled
+        # families and the replacement's work (a full run uses halfload's CHECK_EVERY_S)
+        s.start_detached(half_command(a.series, 0 if chaos else None), "bench/half.log")
         while True:
             if stop.wait(wholebox.POLL_S):
                 s.ssh("touch bench/STOP", check=False, quiet=True)

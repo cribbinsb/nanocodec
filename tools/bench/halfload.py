@@ -18,9 +18,11 @@ only.
     so every timed encode runs under the same load, made only of its own family. A job refused
     on a timing check (V7) is coded again once at the end of its pass; a family with more than
     MAX_REFUSED_SHARE of its jobs refused is marked refused (the report re-codes it whole).
-  - **Check set (V6):** `checkset.json` holds the check families' jobs; each runs as its own
-    family pass at the start and the end (CHECK_ROUNDS times). The report compares machines
-    and start with end; nothing here rescales a time.
+  - **Check set (V6, V24):** `checkset.json` holds the check families' jobs; each runs as its
+    own family pass (CHECK_ROUNDS times) at the start, after every CHECK_EVERY_S of family
+    passes (`mid-<k>`), and at the end; `check_done` marks each complete set. A family's times
+    count only between two passing check sets, so a reclaim costs only the families since the
+    last one. The report compares machines and successive sets; nothing here rescales a time.
   - **Records** (`out/encodes.jsonl`, appended as each encode ends): a header with the layout,
     each timed encode (with `load`, the slots busy when it started), the check encodes
     (`check`: start or end), and a marker when a family ends (`family_done` or
@@ -48,8 +50,12 @@ import box  # noqa: E402  (shipped beside this file)
 
 #: D13: slots on every second physical core, starting at core 1 (core 0 holds the harness).
 SLOT_START, SLOT_STRIDE = 1, 2
-#: The check set's repeats at each end (section 6).
+#: The check set's repeats at each check point (section 6).
 CHECK_ROUNDS = 3
+#: A check set between family passes after this much pass time, so a reclaim loses at most
+#: about this much settled work (rehearsal 2026-11-25: a machine reclaimed before its end check
+#: set lost every family it had coded).
+CHECK_EVERY_S = 1200
 #: A family pass with more than this share of its jobs refused on timing is refused whole.
 MAX_REFUSED_SHARE = 0.01
 #: The driver's STOP file (any stop of a machine: a cancel, a spend ceiling).
@@ -232,19 +238,28 @@ class Machine:
                       for j in jobs]
             if self.run_pass(family, rounds, {"check": where}) == "interrupted":
                 return False
+        self.write({"check_done": where})
         return True
 
-    def serve(self, families: list[dict], checks: dict[str, list[dict]]) -> int:
+    def serve(self, families: list[dict], checks: dict[str, list[dict]],
+              check_every_s: float = CHECK_EVERY_S) -> int:
         if not self.check_set("start", checks):
             self.write({"interrupted": "during the start check set"})
             return 0
-        for entry in families:
+        since_check, mid = time.monotonic(), 0
+        for index, entry in enumerate(families):
             family = entry["family"]
             outcome = self.run_pass(family, entry["jobs"], {"pass": family})
             if outcome == "interrupted":
                 self.write({"interrupted": family})
                 return 0
             self.write({f"family_{outcome}": family})
+            last = index == len(families) - 1
+            if not last and time.monotonic() - since_check >= check_every_s:
+                if not self.check_set(f"mid-{mid}", checks):
+                    self.write({"interrupted": f"during check set mid-{mid}"})
+                    return 0
+                since_check, mid = time.monotonic(), mid + 1
         self.check_set("end", checks)
         return 0
 
@@ -258,6 +273,8 @@ def main() -> int:
     ap.add_argument("--series", required=True)
     ap.add_argument("--clips", type=Path, required=True, help="the clips' tmpfs directory")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--check-every-s", type=float, default=CHECK_EVERY_S,
+                    help="pass time between check sets (a rehearsal uses 0: after every family)")
     a = ap.parse_args()
     a.out = a.out.resolve()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -272,7 +289,7 @@ def main() -> int:
                            "cpu_model": box.cpu_model(), "series": a.series,
                            "instance_type": plan.get("instance_type")}})
     try:
-        return machine.serve(plan["families"], checks)
+        return machine.serve(plan["families"], checks, a.check_every_s)
     except box.Refusal as why:
         machine.write({"refused": str(why), "timing": isinstance(why, box.TimingRefusal)})
         print(f"refused: {why}", file=sys.stderr)

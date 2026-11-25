@@ -130,16 +130,18 @@ def test_capacity_is_sought_for_ten_minutes_then_refused(monkeypatch):
     assert waits == [wholebox.CAPACITY_RETRY_S] * 10  # a round every minute for ten minutes
 
 
-def records(box_name, start=1.0, end=1.0, settled=("fam",)):
+def records(box_name, start=1.0, end=1.0, settled=("fam",), end_set=True):
+    """A machine's records: check set at its start, a family, check set at its end."""
+    def check(where, level):
+        out = [{"box": box_name, "check": where, "id": f"check-{where}-{r}|x", "cpu_s": level,
+                "stream_sha256": "c"} for r in range(3)]
+        return out + [{"box": box_name, "check_done": where}]
     out = [{"box": box_name, "box_info": {"layout": "half", "cpu_model": "m"}}]
-    for where, level in (("start", start), ("end", end)):
-        for r in range(3):
-            out.append({"box": box_name, "check": where, "id": f"check-{where}-{r}|x",
-                        "cpu_s": level, "stream_sha256": "c"})
+    out += check("start", start)
     out.append({"box": box_name, "id": "fam|1", "family": "fam", "cpu_s": 2.0,
                 "stream_sha256": "s"})
     out += [{"box": box_name, "family_done": f} for f in settled]
-    return out
+    return out + (check("end", end) if end_set else [])
 
 
 def test_a_machine_counts_only_between_passing_check_sets_and_for_settled_families():
@@ -153,3 +155,10 @@ def test_a_machine_counts_only_between_passing_check_sets_and_for_settled_famili
     # a family with no family_done marker (an interrupted pass) does not count (V24)
     ok, _ = report.half_records("c8g", records("m1", settled=()))
     assert ok == []
+    # a machine reclaimed after a family but before its next check set: that family does not
+    # count, and the driver does not take it as settled (it is coded again elsewhere)
+    lost = records("m4", end_set=False)
+    ok, refused = report.half_records("c8g", records("m1") + lost)
+    assert {r["box"] for r in ok} == {"m1"} and "m4" in refused
+    assert wholebox.settled_families(lost) == set()
+    assert wholebox.settled_families(records("m1")) == {"fam"}

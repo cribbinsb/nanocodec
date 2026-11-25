@@ -125,8 +125,16 @@ def check_jobs(jobs: list[dict]) -> dict[str, list[dict]]:
 
 
 def settled_families(records: list[dict]) -> set[str]:
-    """The families a machine's records show settled (their `family_done` marker)."""
-    return {r["family_done"] for r in records if "family_done" in r}
+    """The families a machine's records show settled: a `family_done` marker followed by a
+    complete check set (`check_done`), so their times lie between two check sets (V24)."""
+    settled, pending = set(), set()
+    for r in records:
+        if "family_done" in r:
+            pending.add(r["family_done"])
+        elif "check_done" in r:
+            settled |= pending
+            pending = set()
+    return settled
 
 
 def read_records(path: Path) -> list[dict]:
