@@ -26,7 +26,7 @@ The "saved" column is an estimate unless it is marked as measured.
 | 3 | Bench capacity search: a spill region over the session budget raised `BudgetExceeded` out of `open_session`, counted as a lost machine | Today: c8i refused 3 times in 2 min, the run gave up and was relaunched by hand (~5 min lost). D14's 10-min search never ran | Bug, not a guard | **FIX:** skip that region; refuse at once only when every region is over budget; size the budget for the spill regions D14 allows (1.5x home) | f18376caa |
 | 4 | Hardware counters in bench: a `linux-tools` apt install in every timing machine's setup, and `perf stat` beside references and canaries | Seconds to a minute of setup per machine (not timed separately; the trial's machines logged "perf missing" anyway) | D19 (owner): no hardware-counter diagnostics | **REMOVE** | bfeb4e0e0 |
 | 5 | `localscore --follow` exited when the shared GPU queue was busy (10-min wait) | A run's streams stayed unscored until someone restarted it | Not a guard | **MAKE LIGHTWEIGHT:** a follower waits and tries again | c815da9c3 |
-| 6 | Build box image 9 days stale (last `nc-remote bake` 2026-11-16) | Every one of ~20 box starts a day begins with 9-day-old cargo targets. Cold release build 193 s (PROCEDURES); warm no-op 2.4 s | — | **MAKE LIGHTWEIGHT (proposed):** `nc-remote reap` bakes about once a day when no job runs; prune_images already keeps one | Not done: it needs a live AWS test. Coordinator: run `nc-remote bake` once now |
+| 6 | Build box image 9 days stale (last `nc-remote bake` 2026-11-16) | Every one of ~20 box starts a day begins with 9-day-old cargo targets. Cold release build 193 s (PROCEDURES); warm no-op 2.4 s | — | **MAKE LIGHTWEIGHT:** baked now; a daily automatic bake from `nc-remote reap` is still proposed | `nc-remote bake` 2026-11-25 15:07 (ami-0fb0f7765da4be442; ~58 GB used, ≈ $0.10/day of snapshot storage, the older image pruned once it is available) |
 | 7 | Verify *tests*: browser module step | 483 s median, 1042 s worst (41 runs; 74 logs with the step), on the build box after landing | **0 failures in 74 runs.** It runs for every nc-dsp/nc-common change | **MAKE LIGHTWEIGHT (proposed):** for a kernel-only change, run the SIMD128 checkasm under node (one nc-checkasm WASM build) instead of both browser modules plus the corpora. Nobody waits on it, but it holds build-box slots ~1 h/day | Not done |
 | 8 | Verify *tests*, the rest (check.sh, eval suite, syntax stress) | 201 s median, 890 s p90, 1882 s worst (176 runs) | **Yes, 17 real failures in 5 days:** unit tests in dependent crates (6), clippy on the box's AVX-512 lints (2), syntax stress (2), a page test (1), eval tests (several). Plus 6 infra failures (SSH mux, box git) | **KEEP.** Already after landing | — |
 | 9 | Verify *streams* (landing conformance, 725 streams, every decoder) | 116 s median, 227 s p90, 429 s worst (184 runs) | 0 real mismatches in 5 days. All 5 failures were infra: vpxdec missing on the box, SSH mux | **KEEP:** correctness, not to be dropped. Already after landing and cached by stream hash | — |
@@ -39,13 +39,13 @@ The "saved" column is an estimate unless it is marked as measured.
 | 16 | `binary_for.sh` / build cache | 15 s median, 142 s worst (30) | Replaced 10+ min builds | **KEEP** | — |
 | 17 | Dev measure: box launch+setup | 4.3 min median, 15.1 min p90 (21 rounds); "box ready" 1.1 min median | — | *Other agent* (baked image, held box) | — |
 | 18 | Dev measure: waiting for a warm box being set up | Up to 705 s (291 progress lines) | — | *Other agent* | — |
-| 19 | Dev measure: warm spend cap $6/h queues new boxes | Queued up to 810 s (`WAITING: ... $6.00/h cap`) | Cost cap | **Owner:** raise the cap, or count held idle boxes at their idle cost | — |
+| 19 | Dev measure: warm spend cap $6/h queues new boxes | Queued up to 810 s (`WAITING: ... $6.00/h cap`) | Cost cap | **MAKE LIGHTWEIGHT** (coordinator): $12/h; the account stop stays | c2f1e1c8c |
 | 20 | Dev measure readiness (version stamps, 2 decode checks, decoder `ldd`, backend import) | Prepare 0.4 min median, 1.4 min p90 (228) | The decode check never tripped; "missing anchor decoder" did (23 quoted lines) | **KEEP:** cheap, and fails fast | — |
 | 21 | quick (L1 + probes) on the box | 2.5 min median, 4.7 min p90, 12.2 min worst (784 verdicts). The owner's "tens of minutes" is the box setup and scoring around it (#17-19) | — | *Other agent* (staged probes) | — |
-| 22 | Bench rehearsal gate keyed on HEAD | Each rehearsal costs 1-2 metal machines at ~6 min. Gate log: 56 records over 14 commits; 8 launches went ungated | Yes (5 catches: launch without `--type`, history builds, settle bug, no scoring box, cgroup lock) | **Owner** (principle 6). **Proposed:** key on the tree hash of the tool paths, not HEAD | — |
+| 22 | Bench rehearsal gate keyed on HEAD | Each rehearsal costs 1-2 metal machines at ~6 min. Gate log: 56 records over 14 commits; 8 launches went ungated | Yes (5 catches: launch without `--type`, history builds, settle bug, no scoring box, cgroup lock) | **MAKE LIGHTWEIGHT** (coordinator): keyed on the git trees of tools/bench, eval/nceval and aws_session.py; principle 6 text updated | a76c09fd0 |
 | 23 | Bench check set after every family (3 rounds, 11-13 s) | ~36 sets a machine: +49 % machine time on the trial plan | V6 refused boxes in BP-3 | **Owner** (D13, V6, V24) | — |
 | 24 | Bench V29: an extra ffprobe decode of every H.264/HEVC/VVC stream | Doubles the decode CPU for those codecs (0.48 s against a 0.47 s decode, one 1080p stream). It also uses the ffprobe on PATH, not the pinned ffmpeg | No logged refusal | **Owner** (D19's list). **Proposed:** read packet positions from the scoring decode | — |
-| 25 | Bench warm-up runs each binary's *longest* job serially | Minutes per binary per machine (not measured on a full run) | The warm-up has a reason; its length has none | **Owner** (timing protocol). **Proposed:** the shortest job | — |
+| 25 | Bench warm-up runs each binary's *longest* job serially | Minutes per binary per machine (not measured on a full run) | The warm-up has a reason; its length has none | **MAKE LIGHTWEIGHT** (coordinator): the shortest job | ea403b2b6 |
 | 26 | Bench capacity: D14's 10-min search | c8i.metal: 0 of 18 launches today; c8g.metal: 13 of 52 | The mechanism, not a guard | **Owner** (D14) | — |
 
 ## Measured and estimated savings
@@ -60,9 +60,14 @@ box (~3 min of it, ≈ $0.03).
 
 ## For the owner
 
-1. **Warm spend cap ($6/h, 2026-11-21).** New measurement boxes queued up to 13.5 min behind it.
-2. **Bench rehearsal gate (principle 6), keyed on HEAD.** Every unrelated commit forces a new metal rehearsal or `--ungated`. Proposal: key it on the tools' tree hash.
-3. **Check set after every family (D13, V6, V24):** +49 % machine time. Proposal: every ~5 min of family time, or 1 round instead of 3.
-4. **V29's extra decode (D19's list).** Proposal: take packet positions from the scoring decode.
-5. **Warm-up with each binary's longest job.** Proposal: the shortest.
-6. **D14's 10-min capacity search.** c8i.metal had no capacity at all today.
+Done on the coordinator's direction (2026-11-25): the warm spend cap (#19), the gate key
+(#22), the warm-up (#25) and the image bake (#6).
+
+Waiting for the owner, because they change settled decisions:
+1. **Check sets after every family (D13, V6, V24).** They add 49 % machine time. The
+   coordinator proposes a set only after at least 10 min of machine time since the last
+   passing one, plus the start and end sets.
+2. **V29's extra decode (D19).** The coordinator proposes taking V29 out of scoring, as a
+   separate per-build procedure on a seeded 2 % sample (like `verify_scorer.py`), with
+   scoring refusing a build that has no record of it.
+3. **D14's 10-min capacity search.** Kept as is (coordinator).
