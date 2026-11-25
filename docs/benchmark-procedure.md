@@ -247,9 +247,11 @@ platform.
 - Nothing above 1200 kbps (720p30-equivalent) is measured.
 
 **Anchor extension (for BD overlap only):** on every clip, x264 medium and its two tune twins
-also code one point past each end:
-- 0.5× the bottom rung and 2× the top rung. Where 2× the top is over half the source rate, the
-  anchor codes the cap if it lies above the top rung's target, and nothing otherwise.
+also code points past each end:
+- 0.5× the bottom rung, and 2× and 4× the top rung (4× added by the owner, 2026-11-25, so that
+  encoders whose curves lie above x264's quality range keep their clips; T30). Where a top point
+  is over half the source rate, the anchor codes the cap if it lies above the top rung's target
+  and has not been coded already, and nothing otherwise.
 - These points enter only the anchor's BD curve: never compliance, speed, or the anchor's own
   row as a test family (`plan.anchor_points`, `report.curves`).
 
@@ -339,6 +341,17 @@ also code one point past each end:
 - Every stream must equal the scored one (V11). `report.py --timing` then takes the times from
   it.
 - This lets BP-3 runs' scored streams be timed under BP-4 with no new scoring.
+
+**Reference reuse (owner, 2026-11-25).**
+- The references' binaries and commands are frozen. Their streams, scores and times are reused
+  by every later run of ours (`report.py --parts`, V25).
+- A new build of ours codes only our families: about a third of a full series.
+- The references are coded again only when:
+  - their command or build changes;
+  - a dataset or the ladder changes;
+  - **a run's check set (section 6) moves more than 1 % from the check sets of the runs that
+    timed the references** (the geometric mean over its encoders, on the same instance type).
+    Then the references are re-timed (encode-only, V11) before the run's report is made.
 
 **Speed figure.**
 - Per encoder: the geometric mean over the view's clips of megapixels per CPU-second over the
@@ -609,9 +622,12 @@ and each box's output in its own log. They refuse to start outside a memory-capp
   - Record: `~/nanocodec-data/bench/history-days/subset-2026-11-25/`.
 - **Mode:** CBR on the full ladder.
 - **Machines:** timed as section 6, on the same types as the main series (c8i.metal-48xl and
-  c8g.metal-24xl), so history and the main results measure the same thing. History points timed
-  under BP-3 (one encode per small box) are a different measure: the history graph restarts
-  its speed axis at BP-4, or its BP-3 builds are re-timed (their streams are kept; V11).
+  c8g.metal-24xl), so history and the main results measure the same thing. **The history builds
+  are re-timed under BP-4** (owner, 2026-11-25): encode-only, their streams kept (V11), so every
+  history point carries a BP-4 speed (T31).
+- **Long windows (owner, 2026-11-25):** the history clips also run 600-frame windows, one with a
+  single key and one with a key every 150 frames, beside the 150-frame view. Key-frame and
+  start-up behaviour is judged there (T31).
 - Earlier release and daily frames are deferred.
 - **Tracking check (V17):** on the current build, every rung's subset-minus-full BD-J offset is
   within 1 point of the median offset, with the same front membership. A failure withdraws the
@@ -649,8 +665,22 @@ scored streams can be timed under BP-4 (`--discard-streams`, V11), with no new s
 
 **Deferred:**
 - the c6a (Zen 3) series;
-- the Jetson series;
-- the 600-frame windows (one key, and a key every 150) on the history subset.
+- the Jetson series.
+
+**Before the full series (owner, 2026-11-25):**
+- **The held-out set is redrawn back to 97 clips** by its written draw rule (`select_heldout.py
+  redraw`, as for sealed-log entry 2), replacing the clips excluded by entries 1 and 20. The
+  redraw adds a low-frame-rate camera stratum and more 50/60 fps clips (T29, T32). The 8 clips
+  of entry 18 stay: only encode times were read from them.
+- **The tuning pool gains the same strata** (low-fps camera; 50/60 fps), drawn disjoint from
+  every sealed set (T32).
+
+**Publication (owner, 2026-11-25).** The publish freeze stands until the owner lifts it. A
+result is published only with:
+- both platforms complete;
+- the speed measure stated ("loaded speed, half load");
+- compliance beside every BD;
+- the known limitations of section 16 listed beside it.
 
 **Budget:**
 - The AWS cap is $800, and the account's stop line is $790. $769.03 was spent at 2026-11-25
@@ -875,6 +905,10 @@ Phase now: **full-start**; values per phase:
 | T24 | Trial: "ours" CBR on two c8g.metal-24xl (a shared subset on both) and one c8i.metal-48xl when capacity allows | agreement between machines, wall time and cost measured against the plan's estimate; the owner decides on the full runs |
 | T25 | Local scoring for the bench: `fleet.py score --local` on the PC's decoders and GPU server, with V27's cloud sample | landed; one pass of a BP-3 run re-scored with identical results |
 | T26 | Dev CPU A/Bs (`aws_cpu_ab.py`, screens' timing) moved to section 6's loaded condition on the same types (dev matches benchmark; `eval/tests/test_dev_matches_benchmark.py`) | the test checks it |
+| T29 | Held-out redraw to 97 clips (draw rule, new strata), sealed-log entry | the manifest is committed and the set sealed |
+| T30 | Anchor 4× top point in `plan.anchor_points` and `report.curves` | landed with tests; the common-set loss per family reported |
+| T31 | History: re-time every history build under BP-4; add the 600-frame windows (one key; a key every 150) | the history page shows BP-4 speeds and the long-window view |
+| T32 | Strata: low-fps camera and 50/60 fps clips in the tuning pool and the redraw | in the pool and the held-out manifest |
 | T28 | Our encoders' cache sensitivity under load (brief `work/briefs/cache-sensitivity-2026-11-25.md`) | our fast presets' half-load slowdown no worse than x264 ultrafast's on Graviton |
 
 ## 19. Change log
@@ -906,3 +940,4 @@ Phase now: **full-start**; values per phase:
 | BP-4.0, no Fixed QP | 2026-11-25 | The Fixed QP comparison is removed: BP-4 measures CBR only. BP-3's Fixed QP reports are withdrawn. VVenC (charted in Fixed QP only) leaves the charts. Configuration rule 3 now says there is no Fixed QP mode; rules 1, 2, 4 and 5 apply to CBR | Owner, 2026-11-25: Fixed QP is not well enough defined to be fair or useful. Read from source the same day: at Fixed QP ours varies its quantizer over time (`qp_cadence.rs`, `rate.cadence_fixed_qp`), SVT-AV1 only with temporal layers (`rc_crf_cqp.c: cqp_qindex_calc`), x264 and x265 not at all (`--qp` forces AQ and mb-tree off), and x264's and x265's `--qp` mode forces AQ off. (An earlier text of this row said the record pinned libaom and libvpx to one quantizer; that was wrong: their Fixed QP rows used their own `--end-usage=q` mode, checked in the record on 2026-11-25.) |
 | BP-4.0, CBR definition | 2026-11-25 | Configuration rule rewritten as the final CBR definition. The encoder's choices are limited only by no added latency (no lookahead, no reordering; temporal layers allowed) and the 1 s buffer at the target rate. Four measurement conditions (same input with one key at the start, same target, one thread, every frame coded on main rows). Everything else default, including structure, cadence, scene-cut keys, quantizer range and AQ. Record diffs follow the CBR mapping audit | Owner, 2026-11-25: "the only constraints should be the 1 second buffer, no lookahead"; reordering, rate, threads, input and dropping kept as latency or measurement conditions with his agreement |
 | BP-4.0, buffer | 2026-11-25 | Every encoder runs its own rate control against the configured 1 s buffer and none is forced to hard-enforce it: ours drops `--strict-buffer` and the key-cap override, back to its default 1.15-buffer bound. One phase: the buffer starts full (1.0 s) for everyone; the 600 ms phase and its key cap are dropped. Record, render and tests updated | Owner, 2026-11-25 (options 5a and 6): one rule for every encoder; compliance stays published beside every BD at the stream's own rate and at the target |
+| BP-4.0, owner decisions | 2026-11-25 | The 8 clips of sealed-log 18 stay; the held-out set is redrawn back to 97 with low-fps camera and 50/60 fps strata; references are reused across our builds and re-timed when a run's check set moves more than 1 %; the x264 anchor also codes 4× the top rung; history builds are re-timed under BP-4, with 600-frame windows on the history clips; publication only with both platforms, the stated speed measure, compliance and limitations | Owner, 2026-11-25: agreed the eight open decisions as recommended |
