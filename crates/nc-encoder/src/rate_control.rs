@@ -121,12 +121,17 @@ impl RateControlConfig {
 /// The re-code ceiling of [`RateControlConfig::strict_buffer`], in buffers.
 pub const STRICT_RECODE_CEILING: f64 = 1.;
 /// The re-code ceiling a frame is held to: `ceiling` (a `rate.recode_overflow*`
-/// value, 0 = never re-code), or one buffer under `strict`.
+/// value, 0 = never re-code), and at most one buffer under `strict`. A
+/// configured ceiling under one buffer stays in force under `strict`: it is
+/// the headroom a stream that lands under its target needs to stay within
+/// one buffer at the rate it achieves (docs/analysis/first-key-2026-11-25.md).
 fn effective_recode_ceiling(ceiling: f64, strict: bool) -> f64 {
-    if strict {
-        STRICT_RECODE_CEILING
-    } else {
+    if !strict {
         ceiling
+    } else if ceiling > 0. {
+        ceiling.min(STRICT_RECODE_CEILING)
+    } else {
+        STRICT_RECODE_CEILING
     }
 }
 /// A codec's rate-model calibration, from [`crate::CodecBackend::rate_model`]:
@@ -3150,6 +3155,13 @@ mod tests {
             &RateParams::from_overrides(&crate::ParamOverrides::default()),
             crate::LayerParams::default().rate_control_ladder(1),
         )
+    }
+    #[test]
+    fn a_strict_buffer_holds_one_buffer_or_a_tighter_configured_ceiling() {
+        assert_eq!(effective_recode_ceiling(1.15, false), 1.15);
+        assert_eq!(effective_recode_ceiling(1.15, true), STRICT_RECODE_CEILING);
+        assert_eq!(effective_recode_ceiling(0., true), STRICT_RECODE_CEILING);
+        assert_eq!(effective_recode_ceiling(0.9, true), 0.9);
     }
     #[test]
     fn initial_fullness_starts_the_buckets_with_the_rest_of_the_buffer_taken() {
