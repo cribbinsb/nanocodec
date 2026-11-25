@@ -1891,6 +1891,7 @@ def rehearse(a) -> None:
                       lifetime=45, root_gb=40, on_demand=False, packed=0,
                       discard_streams=False, vcpu_cap=a.vcpu_cap, background_share=0.0,
                       canaries=3, score_workers=0, rescore=None, ids=None, no_merge=False,
+                      verify_scorer=False,
                       score_bin=None, tag="", type=None, type_given=False)
         run(ap_.Namespace(**common, step="run", boxes=2, chaos=True, rehearsal=True, ungated=None,
                           target_minutes=15,
@@ -2027,13 +2028,12 @@ def add_run_args(rn) -> None:
                     help="(run) a re-timing run: hashes and sizes only, no streams kept")
     rn.add_argument("--rescore", help="(score) score these families again (fnmatch)")
     rn.add_argument("--local", action="store_true",
-                    help="(score) on this PC's GPU scoring service (BP-4.0 D16), each pass "
-                         "checked against libvmaf on a cloud box (V27)")
+                    help="(score) on this PC's GPU scoring service (BP-4.0 D16); refuses a "
+                         "scorer build not verified by tools/bench/verify_scorer.py (D19)")
     rn.add_argument("--follow", type=float, default=0, metavar="MINUTES",
                     help="(score --local) repeat passes while streams arrive; stop after this "
                          "many minutes with nothing new")
-    rn.add_argument("--no-parity", action="store_true",
-                    help="(score --local) skip V27: a dry run, whose scores stay in the pass dir, never merged")
+    rn.add_argument("--verify-scorer", action="store_true", help=argparse.SUPPRESS)
     rn.add_argument("--tag", default="", help="(score) a name for this scoring pass's dirs")
     rn.add_argument("--series", required=True)
     rn.add_argument("--type", help=f"default {TIMING_TYPE} for timing, {ARM_SCORE_TYPES[0]} "

@@ -14,8 +14,10 @@ What this module adds is where and how that runs:
   - the clips a pass needs are decompressed into the pass's own directory, deleted after it;
   - `--follow MINUTES`: passes repeat while streams still arrive (scoring beside encoding),
     and stop once a pass finds nothing new for that long;
-  - V27: each pass's scores are merged into the series only after a sample of them, scored
-    again by libvmaf 3.2.1 on a cloud CPU box (`fleet.py score --ids`), agrees per frame.
+  - Scoring is not verification (D18, D19): a benchmark pass only refuses a VMAFx build that
+    is not in PROVEN_SCORERS. Verifying a build (V27: a sample scored again by libvmaf 3.2.1
+    on a cloud CPU box, compared per frame) is the separate procedure
+    tools/bench/verify_scorer.py, run once per build.
 """
 
 from __future__ import annotations
@@ -47,6 +49,10 @@ LOCAL_WORKERS_MAX = 8
 LOCAL_MEMORY_MAX = "12G"
 #: V27's sample: this share of a pass's scored streams, at least V27_MIN, every codec in it.
 V27_SHARE = 0.01
+#: Scorer builds (the VMAFx tool's SHA-256) already shown to agree with libvmaf 3.2.1 on CPU
+#: (V27, D19): {sha256: the proof's file}. Kept durable beside the bench runs.
+PROVEN_SCORERS = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data")) / \
+    "bench" / "proven-scorers.json"
 V27_MIN = 20
 #: V27's tolerances: VMAF v1 per frame at libvmaf's printed precision (6 decimals); MS-SSIM
 #: per frame within 1e-5; PSNR per plane per frame within 1e-4 dB (exact sums against
@@ -240,6 +246,24 @@ def run_parity(a, base: Path, scores: Path, jobs: dict[str, dict], index: int,
     print(f"V27: {len(ids)} sampled streams agree with libvmaf 3.2.1 on CPU", flush=True)
 
 
+def scorer_identity() -> str:
+    """The SHA-256 of the VMAFx tool the GPU service runs (nceval.metrics)."""
+    import hashlib
+    from nceval import config, metrics
+    tool = metrics.vmafx_tool(config.load_paths())
+    return hashlib.sha256(tool.read_bytes()).hexdigest()
+
+
+def proven(identity: str) -> bool:
+    return PROVEN_SCORERS.exists() and identity in json.loads(PROVEN_SCORERS.read_text())
+
+
+def record_proven(identity: str, proof: str) -> None:
+    table = json.loads(PROVEN_SCORERS.read_text()) if PROVEN_SCORERS.exists() else {}
+    table[identity] = proof
+    PROVEN_SCORERS.write_text(json.dumps(table, indent=1) + "\n")
+
+
 def merge_pass(base: Path, scores: Path) -> int:
     """A passed pass's records appended to the series' (a later record for an id wins)."""
     lines = [line for line in scores.read_text().splitlines() if line.strip()]
@@ -248,10 +272,18 @@ def merge_pass(base: Path, scores: Path) -> int:
     return len(lines)
 
 
+class UnverifiedScorer(RuntimeError):
+    """The GPU scorer build has not been verified against libvmaf (D19)."""
+
+
 def score_local(a, scored: Callable[[Path], set[str]], needs_score,
                 cloud_score: Callable[[argparse.Namespace], None]) -> None:
     """`fleet.py score --local`: passes until nothing is left (or, with --follow, until nothing
     new has arrived for that long); each pass is checked by V27, then merged."""
+    if not a.verify_scorer and not proven(scorer_identity()):
+        raise UnverifiedScorer("refused: this VMAFx build is not in "
+                               f"{PROVEN_SCORERS}; verify it once with tools/bench/verify_scorer.py "
+                               "(a separate procedure, D19)")
     run = a.run
     base = run / "series" / a.series
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
@@ -264,9 +296,11 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
         if todo:
             work = base / f"score{a.tag}local-{index}"
             scores = run_pass(run, base, todo, work, workers)
-            if not a.no_parity:
+            if a.verify_scorer:  # tools/bench/verify_scorer.py, not a benchmark run
                 run_parity(a, base, scores, jobs, index, cloud_score)
-            if not a.no_merge and not a.no_parity:  # unchecked scores never enter the series
+                record_proven(scorer_identity(), str(base / f"v27-{a.tag}v27-{index}.json"))
+                return
+            if not a.no_merge:
                 print(f"merged {merge_pass(base, scores)} records", flush=True)
             index += 1
             quiet_since = time.monotonic()
