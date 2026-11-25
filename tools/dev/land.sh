@@ -142,6 +142,9 @@ conditions_notice() {
         printf '!!! run NOW: systemd-run --user --scope -p MemoryMax=2G python3 tools/dev/rebaseline.py\n'
         printf '!!! (re-encodes every dev baseline point once; until then every screen re-encodes them)\n\n'
     fi
+    # a failed or missing rebaseline is never silent (nceval.baseline_state)
+    (cd eval && python3 -c 'from nceval import baseline_state as b; n = b.notice(); n and print(n)') ||
+        true
 }
 
 # Put a `cargo` on PATH that runs every cargo call through

@@ -28,6 +28,9 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "eval"))
+from nceval import baseline_state  # noqa: E402  (eval/ is not an installed package)
+
 CODECS = ("h264", "hevc", "vvc", "av1", "vp9", "av2")
 #: The batch's spend cap (aws_measure --budget): six codecs' encode rounds on warm Graviton.
 BUDGET_USD = 1.0
@@ -59,7 +62,15 @@ def main() -> None:
         batch.write_text(json.dumps(commands(binary, a.codecs.split(","), Path(tmp))))
         argv = [sys.executable, str(REPO / "tools/dev/aws_measure.py"), "--batch", str(batch),
                 "--budget", str(BUDGET_USD), *(["--dry-run"] if a.dry_run else [])]
-        sys.exit(subprocess.call(argv, cwd=REPO))
+        if a.dry_run:
+            sys.exit(subprocess.call(argv, cwd=REPO))
+        baseline_state.record(commit, baseline_state.RUNNING)
+        status = subprocess.call(argv, cwd=REPO)
+    baseline_state.record(commit, baseline_state.FAILED if status else baseline_state.OK,
+                          f"aws_measure exit {status}; see this run's log" if status else "")
+    if status:
+        print(baseline_state.notice(), file=sys.stderr)
+    sys.exit(status)
 
 
 if __name__ == "__main__":
