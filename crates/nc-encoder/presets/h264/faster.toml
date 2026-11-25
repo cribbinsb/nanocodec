@@ -134,6 +134,6 @@ h264.exact_ranking = 0
 fixed_qp.rate.fixed_qp_moving_key = 6
 fixed_qp.h264.inter_zero_luma_scale = 1
 fixed_qp.nonbase.h264.inter_zero_luma_scale = 2
-# The fixed-QP profile's key offset as screened here (8): the profile moved to 10
-# (2026-11-24, Brief 20) on medium/slow/slower only; this rung is not yet screened with it.
+# The fixed-QP profile's key offset as screened here (8): the profile's 9 (2026-11-25;
+# 10 on 2026-11-24, Brief 20) was screened on medium/slow/slower only.
 fixed_qp.h264.keyframe_qp_offset = 8

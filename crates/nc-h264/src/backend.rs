@@ -2446,18 +2446,25 @@ impl CodecBackend for H264Backend {
     /// `H264Params` defaults (measured together; validated for H.264 only).
     // The fixed-QP profile (`--qp`): a coarser odd-position leaf (+2), the
     // gentler cadence (scale 1, not the CBR Default's 1.4), base frames at
-    // 0.8 λ, and the key 10 QP finer than the P frames (8 before 2026-11-24,
-    // Brief 20; 8 QP coarser under camera motion so moving cameras stay
-    // protected). Pool draw fixedqp-2026-11-24 (n=24) vs offset 8 / mk 6:
-    // medium 150 f J -1.1% [-1.4, -0.7], 600 f -0.5% [-0.9, +0.0] (slow 600 f
-    // -0.4%); c8i/c8g fixed-QP CPU -0.08% / -0.05% (free). CBR is untouched.
-    // docs/analysis/fixed-qp-medium-slower-2026-11-24.md.
+    // 0.8 λ, and the key 9 QP finer than the P frames, 7 QP coarser under
+    // camera motion (so a moving camera's key stays 2 finer, as at 8 / 6).
+    // 8 / 6 until 2026-11-24, then 10 / 8 (Brief 20), screened at four
+    // quantizers walked to the ladder's rates; the benchmark's six base
+    // quantizers showed 10 / 8 past the optimum (held-out "ours" Fixed QP,
+    // medium +0.8 % BD-J [+0.4, +1.2], n=97, the evidence, not the tuning
+    // set). Re-screened on those quantizers (nceval.fixedqp ab, BD-J, draw
+    // fixedqp-2026-11-25, n=24) against 10 / 8: 9 / 7 at 150 f medium -0.35 %
+    // [-0.73, -0.07], slow -0.44 % [-0.81, -0.14], slower -0.39 % [-0.79,
+    // -0.09]; at 300 f medium -0.23 % [-0.58, +0.05]. 8 / 6: -0.47 % [-1.31,
+    // +0.14] at 150 f but -0.15 % [-0.93, +0.45] at 300 f; 7 / 5 and 6 / 4
+    // worse. Key frames only: no P-frame work changes. CBR is untouched.
+    // docs/analysis/benchmark-anomalies-2026-11-25.md.
     const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
         ("rate.cadence_leaf_penalty", 2.0),
         ("rate.cadence_scale", 1.0),
         ("decision.base_lambda_scale", 0.8),
-        ("h264.keyframe_qp_offset", 10.0),
-        ("rate.fixed_qp_moving_key", 8.0),
+        ("h264.keyframe_qp_offset", 9.0),
+        ("rate.fixed_qp_moving_key", 7.0),
     ];
 
     /// The high-quality picture is the long-term one beside the layer
