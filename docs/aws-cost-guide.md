@@ -143,7 +143,7 @@ Spot unless the use says on demand (and the check's registry states why).
 | c6i.8xlarge, c6i.12xlarge, c6i.16xlarge, c6i.24xlarge | the same, the cheaper x86 when spot allows |
 | c8i.4xlarge | measured candidate (throughput table) |
 | c8a.large, c8a.2xlarge, c8a.4xlarge, c8a.metal-24xl | Zen 5: CPU A/B zen5 (on demand, eu-west-1: no c8a in eu-north-1), the charts' x86 timing series |
-| c7i.metal-24xl, c8g.metal-24xl | the charts' paired bare-metal timing (aws_timing) |
+| c7i.metal-24xl, c8g.metal-24xl, c8i.metal-48xl | the charts' paired bare-metal timing (aws_timing); BP-4 benchmark timing (c8i.metal-48xl, c8g.metal-24xl: procedure D14) |
 | c6a.large | the charts' Zen 3 timing series (on demand) |
 | c7g.large | the decoder yardstick's Graviton3 core |
 | r7i.16xlarge, m7i.16xlarge, c6a.16xlarge | NN fits that need RAM (distill box_run) |

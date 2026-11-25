@@ -542,3 +542,29 @@ def test_ledger_rows_say_where_they_were_scored(monkeypatch, tmp_path):
     monkeypatch.setenv(levers.SCORED_ON_ENV, aws_measure.SCORED_GPU)
     levers.record([{"id": "x", "source": "quick.json"}], "nceval.quick")
     assert seen[0]["source"] == f"quick.json; scored on {aws_measure.SCORED_GPU}"
+
+
+def test_the_box_is_held_while_commands_still_score(tmp_path):
+    """2026-11-25: a staged screen's box stopped 2 min into a 9.5-min scoring pass, and its
+    next level's round waited ~10 min for a fresh box. While a command runs, the broker
+    keeps the box (renewing its idle timer) and releases it only once none runs."""
+    log, now, calls = tmp_path / "rounds.jsonl", [1000.0], []
+
+    def call(argv):
+        calls.append(argv)
+        if "--encode-rounds" in argv:
+            with log.open("a") as out:
+                out.write(json.dumps({"warm_box": "i-3", "spot_usd_per_hour": 0.18,
+                                      "estimated_usd": 0.02}) + "\n")
+        return 0
+    broker = gpuscore.RoundBroker(tmp_path, log, None, call, grace_s=120, clock=lambda: now[0])
+    broker.run_round([{"command": ["x"]}])
+    now[0] += 600  # past the grace, but a command still scores
+    assert not broker.release(running=1)
+    assert broker.hold(running=1)
+    assert calls[-1][-2:] == ["hold", "i-3"]
+    now[0] += 10
+    assert not broker.hold(running=1)  # renewed at most every HOLD_EVERY_SECONDS
+    assert not broker.hold(running=0)  # nothing runs: nothing to hold for
+    assert broker.release(running=0)
+    assert calls[-1][-2:] == ["stop-if-idle", "i-3"]

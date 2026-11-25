@@ -73,8 +73,17 @@ BROKER_POLL_SECONDS = 2
 #: After a run's last round, its box stays this long for a follow-up round that scoring
 #: may ask for, then is stopped unless another job is on it (`RoundBroker.release`):
 #: its idle timer would keep it 10 min, ~$0.03 on a c8g.8xlarge, more than a 6-quick
-#: batch's round ($0.021, 2026-11-24).
+#: batch's round ($0.021, 2026-11-24). The grace starts only once no command is running:
+#: while any command still scores, its next level may ask for another round, and a box
+#: released mid-run costs a fresh box's launch and setup (2026-11-25: a staged screen's
+#: box stopped 2 min into a 9.5-min scoring pass; its L2/L3 round waited ~10 min for a
+#: new box, against ~$0.03 for keeping it).
 RELEASE_GRACE_SECONDS = 120
+#: While commands still score, the broker renews the last round's box's idle timer this
+#: often (`aws_warm.py hold`), well inside the box's own IDLE_MINUTES: the box survives a
+#: long scoring pass for the next level's round, and if this PC dies the box still idles
+#: out on its own timer.
+HOLD_EVERY_SECONDS = 240
 AWS_WARM = Path(__file__).resolve().parents[2] / "tools" / "dev" / "aws_warm.py"
 #: Here: the commit every encode round's box runs (the GPU run's tree, pinned at its
 #: start: the tree may change while it runs).
@@ -487,6 +496,8 @@ class RoundBroker:
         #: The box of the last round, its $/h, and when that round ended (None: released,
         #: or no round yet).
         self._box: tuple[str, float, float] | None = None
+        #: When the box's idle timer was last renewed (`hold`).
+        self._held_at = 0.0
 
     def run_round(self, requests: list[dict]) -> int:
         spent = rounds_spent(self.rounds_log)
@@ -510,16 +521,16 @@ class RoundBroker:
         lines = self.rounds_log.read_text().splitlines() if self.rounds_log.exists() else []
         return json.loads(lines[-1]) if lines else {}
 
-    def release(self, force: bool = False) -> bool:
-        """Stop the last round's box once `grace_s` has passed since that round (`force`:
-        now, the run has no more rounds to ask for), unless another job is on it; its idle
-        time until then goes into the rounds log, so the batch's cost is the real one.
-        Returns whether it was stopped."""
+    def release(self, force: bool = False, running: int = 0) -> bool:
+        """Stop the last round's box once no command is `running` and `grace_s` has passed
+        since that round (`force`: now, the run has no more rounds to ask for), unless
+        another job is on it; its idle time until then goes into the rounds log, so the
+        batch's cost is the real one. Returns whether it was stopped."""
         if self._box is None:
             return False
         box, price, ended = self._box
         idle_s = self._clock() - ended
-        if not force and idle_s < self.grace_s:
+        if not force and (running or idle_s < self.grace_s):
             return False
         self._box = None
         if self._call([sys.executable, str(AWS_WARM), "stop-if-idle", box]) != 0:
@@ -531,6 +542,17 @@ class RoundBroker:
                                   "estimated_usd": tail}) + "\n")
         print(f"gpu-score: warm box {box} stopped after {idle_s:.0f} s idle (${tail})",
               flush=True)
+        return True
+
+    def hold(self, running: int) -> bool:
+        """Renew the last round's box's idle timer while commands still run (at most every
+        HOLD_EVERY_SECONDS). Returns whether it was renewed."""
+        if self._box is None or not running or self._clock() - self._held_at < HOLD_EVERY_SECONDS:
+            return False
+        self._held_at = self._clock()
+        if self._call([sys.executable, str(AWS_WARM), "hold", self._box[0]]) != 0:
+            print(f"gpu-score: could not renew warm box {self._box[0]}'s idle timer", flush=True)
+            return False
         return True
 
     def pending(self) -> list[Path]:
@@ -553,7 +575,8 @@ class RoundBroker:
 
     def serve(self, running: Callable[[], int], done: threading.Event) -> None:
         while not (done.is_set() and not self.pending()):
-            if not self.serve_once(running()) and not self.release():
+            if not self.serve_once(running()) and not self.release(running=running()) \
+                    and not self.hold(running()):
                 time.sleep(BROKER_POLL_SECONDS)
         self.release(force=True)
 

@@ -192,6 +192,10 @@ class SessionSpec:
     #: by their driver, never left waiting silently (2026-11-21: sessions sat
     #: "WAITING for spot quota" in eu-central-1 until noticed by hand).
     launch_wait_minutes: float = 90.0
+    #: Launch from our own image with these tags (newest available, owned by this account)
+    #: when the region has one; else the stock Ubuntu image (measure_image: the baked
+    #: measurement image).
+    image_tags: dict[str, str] = field(default_factory=dict)
 
 
 def fallbacks_after(instance_type: str, ladder: tuple[str, ...] = THROUGHPUT_X86_TYPES
@@ -491,10 +495,24 @@ class Session:
             say(f"could not follow the host address: {e}")
 
     def ami(self) -> tuple[str, str]:
+        baked = self.baked_image()
+        if baked is not None:
+            say(f"image {baked['ImageId']} (baked: {baked.get('Name')})")
+            return baked["ImageId"], baked["RootDeviceName"]
         name = AMI_PARAMETER.format(release=UBUNTU_RELEASE, arch=self.spec.arch)
         image_id = self.ssm.get_parameter(Name=name)["Parameter"]["Value"]
         image = self.ec2.describe_images(ImageIds=[image_id])["Images"][0]
         return image_id, image["RootDeviceName"]
+
+    def baked_image(self) -> dict | None:
+        """The newest available image of ours with `spec.image_tags` in this region."""
+        if not self.spec.image_tags:
+            return None
+        filters = [{"Name": "state", "Values": ["available"]},
+                   {"Name": "tag:Project", "Values": [PROJECT_TAG]},
+                   *[{"Name": f"tag:{k}", "Values": [v]} for k, v in self.spec.image_tags.items()]]
+        images = self.ec2.describe_images(Owners=["self"], Filters=filters)["Images"]
+        return max(images, key=lambda i: i["CreationDate"]) if images else None
 
     def use_region(self, region: str) -> None:
         if region != self.spec.region:

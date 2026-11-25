@@ -551,3 +551,21 @@ def test_a_final_check_alone_is_planned_at_its_own_floor_not_refused(monkeypatch
               "--json", "f"]]
     runs = fake_runs(final, 482, monkeypatch)
     assert aws_measure.run_minutes(runs, 48) == aws_measure.COMMAND_FLOOR_MINUTES["final"]
+
+
+def test_a_phase_over_its_budget_is_named_loudly(capsys):
+    """Owner, 2026-11-25: inefficiencies are found by the tools, not by reading narration."""
+    budgets = aws_measure.phase_budgets(0)
+    over = aws_measure.report_phases({"launch+setup": 420.0, "sync": 60.0}, budgets)
+    assert over == ["launch+setup"]
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert "OVER BUDGET: launch+setup took 420 s" in text and "sync" not in text.split("OVER")[1]
+
+
+def test_a_box_from_the_baked_image_skips_the_package_install():
+    import measure_image
+    first = aws_measure.box_setup()[0]
+    assert first == measure_image.install_unless_baked()
+    assert f"{measure_image.MARKER_DIR}/{measure_image.setup_hash()}" in first
+    assert "apt-get" in first  # a stock image still installs

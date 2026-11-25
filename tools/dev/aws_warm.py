@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import measure_image  # noqa: E402
 from aws_session import (PROJECT_TAG, SPILL_REGIONS, Session, SessionSpec,  # noqa: E402
                          instance_vcpus, say, utc_now)
 
@@ -445,7 +446,8 @@ def warm_spec(region: str, budget: float, family: str | None = None,
     return SessionSpec(region=region, instance_type=types[0], arch=ami_arch(types[0]),
                        purpose=WARM_PURPOSE, lifetime_minutes=LIFETIME_MINUTES,
                        budget_usd=budget, root_gb=WARM_ROOT_GB,
-                       fallback_types=types[1:])
+                       fallback_types=types[1:],
+                       image_tags=measure_image.image_tags(ami_arch(types[0])))
 
 
 def idle_watch_command(cleanup: str, idle_minutes: int = IDLE_MINUTES) -> str:
@@ -527,6 +529,23 @@ def stop_if_idle(instance_id: str) -> bool:
         return True
 
 
+def hold(instance_id: str) -> bool:
+    """Renew one warm box's idle timer (its BUSY_FILE) without placing a job on it: a
+    GPU-scored run's broker holds its round's box while the PC still scores, for the next
+    level's round (2026-11-25: a box that idled out mid-run cost a fresh box's ~7 min).
+    Returns whether the box was found and renewed."""
+    with registry_lock():
+        current = path_of(instance_id)
+        if not current.exists():
+            return False
+        box = Box(json.loads(current.read_text()))
+    return box.session().ssh(f"touch {BUSY_FILE}", check=False, quiet=True).returncode == 0
+
+
+def hold_command(args: argparse.Namespace) -> None:
+    sys.exit(0 if hold(args.instance_id) else 1)
+
+
 def stop_idle_command(args: argparse.Namespace) -> None:
     sys.exit(0 if stop_if_idle(args.instance_id) else 1)
 
@@ -550,6 +569,9 @@ def main(argv: list[str]) -> None:
     idle = sub.add_parser("stop-if-idle", help="stop one box now if no job is on it")
     idle.add_argument("instance_id")
     idle.set_defaults(run=stop_idle_command)
+    held = sub.add_parser("hold", help="renew one box's idle timer (no job placed on it)")
+    held.add_argument("instance_id")
+    held.set_defaults(run=hold_command)
     args = p.parse_args(argv)
     args.run(args)
 
