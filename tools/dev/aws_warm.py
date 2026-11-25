@@ -81,8 +81,11 @@ WAIT_SECONDS = 15
 NOMINAL_JOBS = 3
 #: The fleet-wide cap on the warm boxes' cost, $/h over every region (coordinator,
 #: 2026-11-21; NC_WARM_SPEND_CAP or --warm-spend-cap), the cost assumed for a box still
-#: being launched, and the root volume and IPv4 on top of an instance's price.
-SPEND_CAP_USD_PER_HOUR = float(os.environ.get("NC_WARM_SPEND_CAP", "6"))
+#: being launched, and the root volume and IPv4 on top of an instance's price. $12/h, was
+#: $6/h (coordinator, 2026-11-25): new boxes queued up to 13.5 min behind $6/h, which cost
+#: more agent time than the cap saved (docs/analysis/time-audit-2026-11-25.md); the
+#: account's budget stop still applies.
+SPEND_CAP_USD_PER_HOUR = float(os.environ.get("NC_WARM_SPEND_CAP", "12"))
 NEW_BOX_RATE_ESTIMATE = 1.0
 BOX_OVERHEAD = 1.03
 #: Draining: a box costing more than DRAIN_FACTOR times a home-region box per vCPU takes
