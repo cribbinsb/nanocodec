@@ -14,7 +14,7 @@ use nc_analysis::motion::{SbSearch, SearchConfig};
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer};
-use nc_common::{Picture, PlaneIndex, PlaneView, RawFrame};
+use nc_common::{ExtendedPicture, Picture, PlaneIndex, PlaneView, RawFrame};
 use nc_dsp::Dsp;
 
 use crate::aq::{BlockAq, native_offset};
@@ -452,6 +452,60 @@ impl Padding {
     }
 }
 
+/// The analysis has already replicated its source edges. Expose those
+/// samples for coding when they cover the padded area, then restore the
+/// original dimensions before that frame can serve as an analysis reference.
+enum CodedSource<'a> {
+    Picture(&'a Picture),
+    Extended(ExtendedPicture<'a, u8>),
+}
+
+impl core::ops::Deref for CodedSource<'_> {
+    type Target = Picture;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Picture(picture) => picture,
+            Self::Extended(picture) => picture,
+        }
+    }
+}
+
+fn coded_source<'a>(
+    analyzed: Option<&'a mut Picture>,
+    input: Option<&'a Picture>,
+    padding: Option<&'a mut Padding>,
+    (width, height): (usize, usize),
+) -> CodedSource<'a> {
+    match (analyzed, padding) {
+        (Some(source), Some(_)) if source.can_extend_to(width, height) => {
+            CodedSource::Extended(source.extended(width, height))
+        }
+        (analyzed, padding) => {
+            let source = analyzed
+                .map(|picture| &*picture)
+                .or(input)
+                .expect("the encoder owns a source buffer");
+            CodedSource::Picture(match padding {
+                Some(padding) => padding.copy_source(source, (width, height)),
+                None => source,
+            })
+        }
+    }
+}
+
+fn analyzed_frame(
+    analyzer: Option<&mut Analyzer>,
+) -> (Option<&mut Picture>, Option<&FrameAnalysis>) {
+    match analyzer {
+        Some(analyzer) => {
+            let (source, analysis) = analyzer.frame_and_analysis();
+            (Some(source), analysis)
+        }
+        None => (None, None),
+    }
+}
+
 impl<B: CodecBackend> Encoder<B> {
     /// Create an encoder for `config`.
     ///
@@ -697,14 +751,8 @@ impl<B: CodecBackend> Encoder<B> {
     /// cropping).
     #[must_use]
     pub fn reconstruction(&self) -> &Picture {
-        if let Some(spatial) = self.spatial.as_ref() {
-            return spatial.output_reconstruction();
-        }
-        if let Some(output) = self.backend.output_picture() {
-            return output;
-        }
-        if let Some(previous) = self.switched_recon.as_ref() {
-            return previous;
+        if let Some(picture) = self.reconstruction_override() {
+            return picture;
         }
         let coded = self
             .layer
@@ -716,6 +764,23 @@ impl<B: CodecBackend> Encoder<B> {
             Some(padding) => padding.reconstruction(&self.dsp, coded),
             None => coded,
         }
+    }
+
+    /// Visible size of the last reconstruction, without copying its pixels.
+    #[must_use]
+    pub fn reconstruction_size(&self) -> (usize, usize) {
+        self.reconstruction_override()
+            .map_or((self.layer.width, self.layer.height), |picture| {
+                (picture.width(), picture.height())
+            })
+    }
+
+    fn reconstruction_override(&self) -> Option<&Picture> {
+        self.spatial
+            .as_deref()
+            .map(SpatialSession::output_reconstruction)
+            .or_else(|| self.backend.output_picture())
+            .or(self.switched_recon.as_ref())
     }
 
     /// Enable or update rate control without resetting references or learned rate models.
@@ -2063,13 +2128,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let (true, Some(a)) = (cut, analyzer.as_mut()) {
             a.refresh_current(references.refresh);
         }
-        let (analyzed, analysis) = match analyzer.as_mut() {
-            Some(a) => {
-                let (source, analysis) = a.frame_and_analysis();
-                (Some(source), analysis)
-            }
-            None => (None, None),
-        };
+        let (analyzed, analysis) = analyzed_frame(analyzer.as_mut());
         // The motion was measured against the planned reference.
         if let Some(analysis) = analysis
             && let Some(motion) = &analysis.motion
@@ -2209,26 +2268,14 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_quantizer = plan.quantizer;
         self.set_in_frame_weights(analysis.map(|a| &a.pre), key, plan.quantizer);
 
-        // Analysis has already filled the source's border with the same
-        // edge samples a padded copy would write.
         let mut padding = self.layer.padding.take();
-        let coded = (self.layer.coded_width, self.layer.coded_height);
-        let mut extended = None;
-        let coded_source = match (analyzed, padding.as_mut()) {
-            (Some(source), Some(_)) if source.can_extend_to(coded.0, coded.1) => {
-                &**extended.insert(source.extended(coded.0, coded.1))
-            }
-            (source, padding) => {
-                let source = source
-                    .map(|p| &*p)
-                    .or(input)
-                    .expect("the encoder has an input buffer");
-                match padding {
-                    Some(p) => p.copy_source(source, coded),
-                    None => source,
-                }
-            }
-        };
+        let source_for_coding = coded_source(
+            analyzed,
+            input,
+            padding.as_mut(),
+            (self.layer.coded_width, self.layer.coded_height),
+        );
+        let coded_source = &*source_for_coding;
         let secondary_ratio = references
             .secondary
             .map(|link| link.distance as f32 / references.reference.distance.max(1) as f32);
@@ -2412,7 +2459,7 @@ impl<B: CodecBackend> Encoder<B> {
         if frame_type == FrameType::Inter && !self.repeating {
             self.gather_resolution_evidence(stream_input, coded_source, recon);
         }
-        drop(extended);
+        drop(source_for_coding);
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
         pool.finish(references.refresh);

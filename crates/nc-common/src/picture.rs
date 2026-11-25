@@ -55,6 +55,7 @@ pub struct Picture<T: Sample = u8> {
 
 /// Read-only access to a picture with more of its replicated border visible.
 /// Dropping the guard restores the dimensions without moving any samples.
+#[derive(Debug)]
 pub struct ExtendedPicture<'a, T: Sample> {
     picture: &'a mut Picture<T>,
     original: (usize, usize),
