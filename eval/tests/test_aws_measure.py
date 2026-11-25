@@ -569,3 +569,8 @@ def test_a_box_from_the_baked_image_skips_the_package_install():
     assert first == measure_image.install_unless_baked()
     assert f"{measure_image.MARKER_DIR}/{measure_image.setup_hash()}" in first
     assert "apt-get" in first  # a stock image still installs
+
+
+def test_a_phase_without_a_budget_never_divides_by_zero():
+    assert aws_measure.report_phases({"PC scoring and waits": 48.0},
+                                     {"PC scoring and waits": 0.0}) == []

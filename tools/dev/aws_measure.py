@@ -1469,11 +1469,14 @@ def encode_rounds(args: argparse.Namespace, requests: list[dict],
                                  session_factory)
         cloud["commands"] = len(requests)
         cloud["points_back"] = cloud.pop("points_kept", 0)
+        # the budget's point count: the planned points (points pulled during the run are
+        # merged as they come and not all counted in points_back)
+        cloud["points_planned"] = job_points(runs)
         say(f"encode round: {len(requests)} command(s), {cloud['points_back']} points "
             f"back, ~${cloud['estimated_usd']}")
         cloud["over_budget"] = report_phases(
             {k: v * 60 for k, v in cloud["stage_minutes"].items()},
-            phase_budgets(cloud["points_back"]))
+            phase_budgets(max(cloud["points_back"], cloud["points_planned"])))
         with Path(args.rounds_log).open("a") as log:
             log.write(json.dumps(cloud) + "\n")
         return cloud
@@ -1616,8 +1619,10 @@ ROUND_ENCODES_PER_MINUTE = 71068 / 60
 #: launch+setup: a fresh box from the baked image (measure_image; ~7 min on the stock image).
 PHASE_BUDGET_S = {"launch+setup": 240.0, "box": 60.0, "sync": 120.0, "upload": 240.0,
                   "prepare": 180.0, "download": 120.0}
-#: The PC's GPU scoring, per point (2026-11-25: 1,041 quick points in 9.5 min, 0.55 s).
+#: The PC's GPU scoring, per point (2026-11-25: 1,041 quick points in 9.5 min, 0.55 s), and
+#: at least a minute (the service's start, a small batch).
 SCORE_BUDGET_S_PER_POINT = 0.6
+SCORE_BUDGET_FLOOR_S = 60.0
 #: An encode round's run phase: the points at ROUND_ENCODES_PER_MINUTE, plus a minute.
 RUN_BUDGET_FLOOR_S = 60.0
 OVER_BUDGET = 1.5
@@ -1635,7 +1640,7 @@ def report_phases(seconds: dict[str, float], budgets: dict[str, float]) -> list[
         f"{name} {secs:.0f} s" + (f" (budget {budgets[name]:.0f})" if name in budgets else "")
         for name, secs in seconds.items()))
     over = [name for name, secs in seconds.items()
-            if name in budgets and secs > OVER_BUDGET * budgets[name]]
+            if budgets.get(name) and secs > OVER_BUDGET * budgets[name]]
     for name in over:
         say(f"OVER BUDGET: {name} took {seconds[name]:.0f} s, {seconds[name] / budgets[name]:.1f}x "
             f"its budget of {budgets[name]:.0f} s")
@@ -1753,12 +1758,12 @@ def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = N
         f"{len({r.get('warm_box') for r in rounds})} box(es), ${rounds_usd} with "
         f"{sum(r['idle_tail_s'] for r in tails)} s of idle tail")
     round_s = sum(60 * sum(r.get("stage_minutes", {}).values()) for r in rounds)
-    points = sum(r.get("points_back", 0) for r in rounds)
+    counts = [max(r.get("points_back", 0), r.get("points_planned", 0)) for r in rounds]
+    scoring = max(SCORE_BUDGET_FLOOR_S, SCORE_BUDGET_S_PER_POINT * sum(counts))
     report_phases({"encode rounds": round_s, "PC scoring and waits": max(0.0, wall - round_s),
                    "batch": wall},
-                  {"PC scoring and waits": SCORE_BUDGET_S_PER_POINT * points,
-                   "batch": sum(sum(phase_budgets(r.get("points_back", 0)).values())
-                                for r in rounds) + SCORE_BUDGET_S_PER_POINT * points})
+                  {"PC scoring and waits": scoring,
+                   "batch": sum(sum(phase_budgets(n).values()) for n in counts) + scoring})
     shutil.rmtree(batch.parent, ignore_errors=True)
     out: list[dict | None] = []
     for command, home in entries:

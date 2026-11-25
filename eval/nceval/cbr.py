@@ -62,7 +62,7 @@ from .codecs import Codec
 from .config import Paths, find_tool, load_paths, openh264_harness, quality_reference
 from .conformance import GateResult, gate_stream
 from .encoders.nanocodec import preset_cli_args
-from . import fairness, gpuscore, rate_ladder, svcbase
+from . import fairness, gpuscore, holdinert, rate_ladder, svcbase
 from .infosei import strip_info_sei
 from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, anchor_check, combination_key,
                          gate_arguments, level_satisfies, point_check)
@@ -580,7 +580,11 @@ class Bench:
         if not family.info_sei:
             parts.append("no-info-sei")
         if family.own and family.own_conditions() == fairness.BENCHMARK:
-            parts.append(conditions_tag())  # 2026-11-24: dev codes ours as the benchmark does
+            # 2026-11-24: dev codes ours as the benchmark does. On a hold-inert window (no
+            # frame can ever be held, nceval.holdinert) the hold flags change nothing, so
+            # they key as hold off: switching hold costs such points nothing (2026-11-25).
+            parts.append(conditions_tag(holdinert.is_inert(clip, self.frames,
+                                                           family.codec.value, self.work)))
         if label.startswith(CBR_LABEL) and rt_cyclic_aq(family.kind, family.profile):
             parts.append("rt-aq3")  # never the CBR points coded with AQ off
         if self.spatial(family):  # their results carry the base layer too
@@ -1170,11 +1174,15 @@ def own_mode(kbps: int | None, qp: int | None, conditions: str) -> list[str]:
     return (["--bitrate", str(kbps)] if kbps else ["--qp", str(qp)]) + flags
 
 
-def conditions_tag() -> str:
+def conditions_tag(hold_inert: bool = False) -> str:
     """Our benchmark-condition points' identity part: the record's flags, so a change to
     them never reuses another condition's points. Shipped-default points add none: they keep
-    the identities they were measured under before 2026-11-24."""
-    flags = fairness.own_conditions("cbr") + ["|"] + fairness.own_conditions("qp")
+    the identities they were measured under before 2026-11-24. `hold_inert`: the window
+    can never hold a frame, so the hold flags key as hold off (holdinert.canonical_hold)."""
+    cbr, qp = fairness.own_conditions("cbr"), fairness.own_conditions("qp")
+    if hold_inert:
+        cbr, qp = holdinert.canonical_hold(cbr), holdinert.canonical_hold(qp)
+    flags = cbr + ["|"] + qp
     return "conditions=" + hashlib.sha256(json.dumps(flags).encode()).hexdigest()[:12]
 
 
