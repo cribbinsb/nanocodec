@@ -50,7 +50,7 @@ family = "nanocodec-{codec}@{preset}"
 tool = "nanocodec"
 version = "the run's commit (manifest), one binary for every rung"
 build = "release, fat LTO, -C target-cpu=x86-64-v3 (workspace .cargo/config.toml); PGO only for a release, trained on clips disjoint from every dataset (nceval.content_id). Measured on 0.6.0: the plain build takes 0.984-1.031x the PGO build's time (response M3). The BP-3 run's PGO build: anchors/x86_64-opt-bp3/nanocodec (BUILD.json: commit, SHA-256, training on eval/clipset/pgo_training_2026-11-23.json)"
-cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
+cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--strict-buffer", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
 qp = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--qp", "{QP}", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
 [[encoder.why]]
 flags = "--bitrate --buffer-ms 1000 --peak-bitrate {KBPS}"
@@ -59,10 +59,10 @@ value = "the shared rate, buffer and peak"
 fair = "the default peak is 2x the target (rate_control.rs); BP-2 sets it to the target, as x264/x265 --vbv-maxrate"
 remaining = "none known"
 [[encoder.why]]
-flags = "(no buffer-enforcement flag: --buffer-ms 1000 at our default bound)"
-controls = "our rate control's own bound against the 1 s buffer (default 1.15 buffers, a key up to one buffer: params.rs)"
-value = "our default, as every reference runs its own rate control against the configured 1 s buffer"
-fair = "owner, 2026-11-25 (BP-4.0, option a): every encoder is configured to the same 1 s buffer and none is forced to hard-enforce it; ours no longer runs --strict-buffer or a key cap override. Compliance (the one replay at the stream's own rate and at the target) is published beside every BD, so any overshoot shows. Restores the owner's 2026-11-22 decision for the 1.15 default"
+flags = "--strict-buffer"
+controls = "never pass one buffer (re-codes a frame that would); the key cap stays at its default, one buffer (params.rs)"
+value = "the shared 1 s buffer, held"
+fair = "owner, 2026-11-25 (final): ours holds the 1 s buffer strictly, even though x264, x265 and SVT-AV1 merely stay inside it by their own rate control and libaom, libvpx, openh264 and Kvazaar exceed it on 11-14 % of points (2026-11-24 report). It may cost ours a little; it removes the argument. Supersedes the 1.15 default bound of 2026-11-22 and option 5a"
 remaining = "none"
 [[encoder.why]]
 flags = "--param rate.first_key_lookahead_off=1"

@@ -51,9 +51,9 @@ def test_shared_cbr_constraints(family):
     f = pairs(argv)
     drop = family.endswith(fairness.DROP_SUFFIX)
     if tool == "nanocodec":
-        # BP-4.0 (owner, 2026-11-25): the 1 s buffer at our own default bound, not hard-enforced
+        # BP-4.0 (owner, 2026-11-25, final): ours holds the 1 s buffer strictly
         assert f["--buffer-ms"] == "1000" and f["--peak-bitrate"] == "600"
-        assert "--strict-buffer" not in argv and not any("key_cap" in a for a in argv)
+        assert "--strict-buffer" in argv and not any("key_cap" in a for a in argv)
         for p in ("rate.first_key_lookahead_off=1", "hold.enable=0"):
             assert p in argv
         assert f["--intra-period"] == "300"
