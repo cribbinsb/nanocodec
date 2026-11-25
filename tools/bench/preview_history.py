@@ -31,11 +31,41 @@ COMMIT_SHOWN = 9
 #: history run's CBR series starts with the 2026-11-09 build).
 NO_CBR = "Fixed QP only: the history run's CBR series starts with the 2026-11-09 build"
 UNFINISHED = "not finished yet (no report)"
-SUBSET_CLIPS = 10
+#: The history clips' record, written beside the reports from the one clip-list definition
+#: (eval/clipset/history-set.json through tools/bench/history_clips.py): the clip counts, how
+#: the subset was chosen and its measured error against the full set.
+SUBSET_FILE = "subset.json"
 REFERENCES_DIR = "references"
+
+
+def signed_range(values: list[float]) -> str:
+    """"-0.1 to +0.2" for a list of signed differences in BD-J points."""
+    return f"{min(values):+.1f} to {max(values):+.1f}"
+
+
+def subset_note(subset: dict) -> str:
+    """What the frames are measured on: the subset, how it was chosen, and how far its figures
+    sit from the full set's on the benchmark builds (every number is the record's)."""
+    text = (f"Clips: the \"ours\" history subset, {subset['clips']} of the {subset['full_clips']} "
+            "clips of the \"ours\" held-out set. VC-1K and AOM-CTC clips are not in this round.")
+    if not subset.get("validation"):
+        return text
+    now, before = subset["validation"][str(subset["clips"])], subset["validation"][str(subset["base_clips"])]
+    spread = lambda rows, key: signed_range([r[key] for r in rows.values()])  # noqa: E731
+    return text + (
+        f" The subset is the {subset['base_clips']} clips of the first draw and "
+        f"{subset['clips'] - subset['base_clips']} added on {subset['date']}, chosen so that the "
+        "reference encoders score on the subset as on the full set, within the full set's mix of "
+        "content classes; no result of ours entered the choice. Subset minus full set, in BD-J "
+        f"points, over the two benchmark builds ({subset['builds']}) and both rate modes: our "
+        f"families' mean {spread(now, 'ours')} (on the first {subset['base_clips']} alone: "
+        f"{spread(before, 'ours')}), the references' mean {spread(now, 'refs')} "
+        f"({spread(before, 'refs')}), and the gap between our front and the references' front at "
+        f"matched speed {spread(now, 'gap')} ({spread(before, 'gap')}; positive: our front looks "
+        "closer to the references on the subset than on the full set).")
+
+
 NOTES = (
-    f"Clips: the \"ours\" history subset, {SUBSET_CLIPS} clips of the \"ours\" held-out set. VC-1K and "
-    "AOM-CTC clips are not in this round.",
     "CBR and Fixed QP are separate views. CBR starts with the 2026-11-09 build; 2026-11-06 to "
     "2026-11-08 are Fixed QP only (2026-11-06 has no CBR rate control at all; it first landed on "
     "2026-11-07).",
@@ -73,7 +103,7 @@ def series_of(report: dict) -> dict:
 
 def reference_point(row: dict) -> dict:
     """A reference's BD-J over its own anchor-valid history clips (the common set of every
-    reference is too small on ten clips), with its interval, clip count and speed."""
+    reference is small on the history clips), with its interval, clip count and speed."""
     j = (row.get("bd_own_set") or {}).get("j") or {}
     return {"j": j.get("mean"), "low": j.get("low"), "high": j.get("high"),
             "speed": row.get("speed_mpix_per_cpu_s"), "clips": row.get("own_clips")}
@@ -212,9 +242,10 @@ def history_data(history: Path, captions_path: Path, shared: dict, describe, fin
                           for d in days) if f]
     refs = {mode: references(history / "reports", mode, describe, finite) for mode in MODES}
     done = sum(1 for f in frames for v in f["views"].values() if v)
+    subset = read_json(history / "reports" / SUBSET_FILE)
     return shared | {
-        "modes": {"cbr": "CBR", "qp": "Fixed QP"}, "subset": {"clips": SUBSET_CLIPS},
-        "notes": list(NOTES), "frames": frames, "references": refs, "absent": absent,
+        "modes": {"cbr": "CBR", "qp": "Fixed QP"}, "subset": {"clips": subset["clips"]},
+        "notes": [subset_note(subset), *NOTES], "frames": frames, "references": refs, "absent": absent,
         "status": f"{len(frames)} of {len(days)} builds have a finished report ({done} mode "
                   f"reports); the rest are not drawn.",
         "source": str(history / "reports"),
