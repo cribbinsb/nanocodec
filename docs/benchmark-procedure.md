@@ -705,7 +705,10 @@ result is published only with:
   each report states it.
 - **Rates:** nothing above 1200 kbps (720p30-equivalent) is measured. The 0.6.0 audit saw our
   gap to the references narrow there.
-- **Tuning:** our presets are tuned at these rates and this window (task T12); no reference is.
+- **Tuning:** our presets are tuned at these rates; no reference is. Screens rank at 150 frames, but
+  changes to rate, keys, cadence or key quality, and every preset bundle's final check, are
+  decided on long windows (`nceval.levels`, `nceval.key_shares`): 600 frames with a key every
+  150, and 900 frames with a key every 300.
 - **Clip sets:**
   - the "ours" set was audited once;
   - it has no pan or moving-camera class;
