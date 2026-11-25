@@ -81,7 +81,8 @@ def unscored(base: Path, scored: set[str], ids: set[str] | None, rescore) -> lis
     path = base / "encodes.jsonl"
     if not path.exists():
         return []
-    encodes = list({r["id"]: r for r in map(json.loads, path.read_text().splitlines())
+    lines = [line for line in path.read_text().splitlines() if line.strip()]
+    encodes = list({r["id"]: r for r in map(json.loads, lines)
                     if "stream" in r and "canary" not in r and "reference" not in r}.values())
     if ids is not None:
         return [r for r in encodes if r["id"] in ids]
