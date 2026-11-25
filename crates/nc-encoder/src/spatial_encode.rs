@@ -1857,7 +1857,6 @@ impl<B: CodecBackend> Encoder<B> {
             key: rc_key,
             horizon: self.spatial_frames_to_next_key(layer_plan.spatial_id),
             sample_step: self.reuse_sample_step(),
-            group: self.group_refine(rc_key),
             role_offset: self.reuse_role_offset(index, rc_key, &layer_plan.references, depth),
             key_bound,
         };
