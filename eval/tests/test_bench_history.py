@@ -52,3 +52,13 @@ def test_a_build_without_version_flag_records_its_commit_not_its_usage(tmp_path)
         f"nanocodec unknown {'c' * 40} (this build has no --version)"
     (tmp_path / "version").write_text("nanocodec 0.6.0 abc\n")
     assert history_stage.version(tmp_path, "c" * 40) == "nanocodec 0.6.0 abc"
+
+
+def test_days_before_all_skip_output_run_hold_off():
+    """D21: hold with all-skip output from 11-23; earlier builds code every frame, hold off."""
+    cbr = ["{BIN}/nanocodec", "encode", "--param", "hold.enable=1", "--param", "hold.code_skip=1"]
+    argv, notes = history_plan.adapt(list(cbr), "2026-11-20", "cbr", "record")
+    assert "hold.enable=0" in argv and not any("code_skip" in a for a in argv)
+    argv, _ = history_plan.adapt(list(cbr), "2026-11-24", "cbr", "record")
+    assert "hold.enable=1" in argv and "hold.code_skip=1" in argv
+

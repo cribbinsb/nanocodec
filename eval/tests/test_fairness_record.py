@@ -54,7 +54,7 @@ def test_shared_cbr_constraints(family):
         # BP-4.0 (owner, 2026-11-25, final): ours holds the 1 s buffer strictly
         assert f["--buffer-ms"] == "1000" and f["--peak-bitrate"] == "600"
         assert "--strict-buffer" in argv and not any("key_cap" in a for a in argv)
-        for p in ("rate.first_key_lookahead_off=1", "hold.enable=0"):
+        for p in ("rate.first_key_lookahead_off=1", "hold.enable=1", "hold.code_skip=1"):
             assert p in argv
         assert f["--intra-period"] == "300"
     elif tool in ("x264", "x265"):

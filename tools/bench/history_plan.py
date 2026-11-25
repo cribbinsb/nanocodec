@@ -19,7 +19,8 @@ condition's switch differs; every adaptation is written to the day's `conditions
     fullness ceiling since 2e8d2a9b5), the key cap as the record sets it; `--bound 1.15` gives
     our default (no flag from 11-22, the ceiling at 1.15 before);
   - `hold.enable` before 11-11 and `stream.encoder_info` before 11-23 are dropped (the hold
-    and the information SEI did not exist; their absence is the condition);
+    and the information SEI did not exist; their absence is the condition); before 11-23
+    `hold.code_skip` is dropped and hold runs off, so every frame is still coded;
   - `--temporal-layers` before 11-08 is dropped (single layer was the only mode).
 """
 
@@ -40,6 +41,9 @@ from nceval.encoders.nanocodec import preset_cli_args, preset_path  # noqa: E402
 RUNGS = ("veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
 CBR_FROM, HOLD_FROM, INFO_FROM, LAYERS_FROM, STRICT_FLAG_FROM = (
     "2026-11-09", "2026-11-11", "2026-11-23", "2026-11-08", "2026-11-22")
+#: All-skip output for held frames (`hold.code_skip`, 96d1626d6). Before it, a held frame was
+#: not coded at all, so those days run hold off to keep every frame coded (D21).
+CODE_SKIP_FROM = "2026-11-23"
 
 
 def drop_param(argv: list[str], name: str) -> list[str]:
@@ -80,6 +84,11 @@ def adapt(argv: list[str], day: str, mode: str, bound: str) -> tuple[list[str], 
             argv = argv + ["--param", f"rate.recode_overflow={ceiling}"]
             notes.append(f"bound set by rate.recode_overflow={ceiling} (--strict-buffer arrived "
                          f"{STRICT_FLAG_FROM})")
+    if day < CODE_SKIP_FROM and any(a.startswith("hold.code_skip=") for a in argv):
+        argv = drop_param(argv, "hold.code_skip")
+        argv = [("hold.enable=0" if a.startswith("hold.enable=") else a) for a in argv]
+        notes.append(f"hold off: all-skip output (hold.code_skip) arrived {CODE_SKIP_FROM}, so "
+                     "earlier days code every frame without hold")
     if day < HOLD_FROM and any(a.startswith("hold.enable=") for a in argv):
         argv = drop_param(argv, "hold.enable")
         notes.append(f"hold.enable dropped: no hold before {HOLD_FROM}")

@@ -50,7 +50,7 @@ family = "nanocodec-{codec}@{preset}"
 tool = "nanocodec"
 version = "the run's commit (manifest), one binary for every rung"
 build = "release, fat LTO, -C target-cpu=x86-64-v3 (workspace .cargo/config.toml); PGO only for a release, trained on clips disjoint from every dataset (nceval.content_id). Measured on 0.6.0: the plain build takes 0.984-1.031x the PGO build's time (response M3). The BP-3 run's PGO build: anchors/x86_64-opt-bp3/nanocodec (BUILD.json: commit, SHA-256, training on eval/clipset/pgo_training_2026-11-23.json)"
-cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--strict-buffer", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
+cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--strict-buffer", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=1", "--param", "hold.code_skip=1", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
 qp = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--qp", "{QP}", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
 [[encoder.why]]
 flags = "--bitrate --buffer-ms 1000 --peak-bitrate {KBPS}"
@@ -71,11 +71,11 @@ value = "off"
 fair = "every reference runs with zero lookahead (--rc-lookahead 0, --lag-in-frames=0)"
 remaining = "the CLI still reads frame 1 early (I/O only); measured effect of the cap: response B2"
 [[encoder.why]]
-flags = "--param hold.enable=0"
-controls = "frame hold (a frame that would not change the picture is not coded)"
-value = "off until the all-skip mode exists, then that mode (owner question Q1)"
-fair = "the references run with frame skipping and dropping off (openh264 --frame-skip 0; libvpx/libaom/SVT without drop-frame); rate-control dropping (--frame-drop) is off by default for ours"
-remaining = "measured hold frequency and cost: response B1"
+flags = "--param hold.enable=1 --param hold.code_skip=1"
+controls = "frame hold with all-skip output: a near-exact repeat of the last coded frame is coded as a frame whose every block copies it (no residual); every input frame is still coded"
+value = "our default hold, with all-skip output (owner, 2026-11-25, D21)"
+fair = "every frame is coded, as on every main row. Repeats exist in the benchmark sets: held-out 20 of 97 clips (2.4 % of frames, mostly static CCTV and video calls), VC-1K 10 of 100 (0.2 %) (sealed log 23). Conformance: 725/725 streams bit-exact in every standard decoder and ours"
+remaining = "none"
 [[encoder.why]]
 flags = "(adaptive coded resolution: default, on for AV1)"
 controls = "AV1 codes at half size per dimension at very low rates (standard reference scaling, no key frame)"

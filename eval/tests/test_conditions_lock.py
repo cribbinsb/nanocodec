@@ -10,10 +10,11 @@ LOCKED here, in the same commit, with the owner's decision (docs/benchmark-proce
 
 from nceval import fairness
 
-#: D4 (strict buffer, final), D2/D19 conditions: no start-up lookahead, every frame coded
-#: (hold off until the owner decides on hold with all-skip output), no encoder-info SEI.
+#: D4 (strict buffer, final); no start-up lookahead; D21 (owner, 2026-11-25): hold on with
+#: all-skip output, so every frame is still coded; no encoder-info SEI.
 LOCKED = ["--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--strict-buffer",
-          "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=0",
+          "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=1",
+          "--param", "hold.code_skip=1",
           "--param", "stream.encoder_info=0"]
 
 
