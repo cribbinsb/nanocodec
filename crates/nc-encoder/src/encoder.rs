@@ -2414,7 +2414,9 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(second) = self.layer.second.as_mut().filter(|s| s.watches_usage()) {
             second.finish_usage();
         }
-        self.previous_skip_share = self.backend.coded_skip_share();
+        self.previous_skip_share = crate::filter_effort::reads_skip_share(&self.filter_params)
+            .then(|| self.backend.coded_skip_share())
+            .flatten();
         let relative_quantizer = self.backend.relative_quantizer();
         self.last_relative_quantizer = Some(relative_quantizer);
         self.structure.observe_quantizer(relative_quantizer);

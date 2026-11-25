@@ -160,6 +160,17 @@ pub(crate) fn usage_gate(params: &FilterParams, role: FrameRole, frame: u64) -> 
     })
 }
 
+/// Whether [`decide`] reads [`FrameActivity::previous_skip_share`]: only
+/// with the skip-share test on (`filter.deblock_skip_share` below 1). The
+/// engine asks the backend for the share only then: AV1 counts it over
+/// every 4x4 cell of the frame (0.58 % of AV1 veryfast's P-frame
+/// instructions with the test off, x86 callgrind 2026-11-25; streams
+/// identical).
+#[must_use]
+pub(crate) fn reads_skip_share(params: &FilterParams) -> bool {
+    params.deblock_skip_share < 1.0
+}
+
 /// The loop-filter effort of an inter frame with `activity`.
 pub(crate) fn decide(params: &FilterParams, activity: FrameActivity) -> FilterEffort {
     let nonbase = activity.role == FrameRole::NonBase;
@@ -170,9 +181,10 @@ pub(crate) fn decide(params: &FilterParams, activity: FrameActivity) -> FilterEf
     // keep it on the skip-share test (later frames lean on them), and the
     // share and proxy fall as soon as content moves. Effect: measured in
     // `docs/handoff/light-pipeline.md`.
-    let skipped_reference = activity
-        .previous_skip_share
-        .is_some_and(|share| share >= params.deblock_skip_share && params.deblock_skip_share < 1.0);
+    let skipped_reference = reads_skip_share(params)
+        && activity
+            .previous_skip_share
+            .is_some_and(|share| share >= params.deblock_skip_share);
     let deblock = !((nonbase && skipped_reference) || well_predicted(params.deblock_skip_proxy));
     // What it skips: the CDEF strength search of a well-predicted non-base
     // frame, which keeps the strengths chosen last (SVT's leaf frames).
