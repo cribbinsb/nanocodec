@@ -712,9 +712,13 @@ def part_points(part: Part, timing_series: str | None, mode: str | None,
     points a later part codes again (`replaced`)."""
     merged: dict[str, dict] = defaultdict(dict)
     planned: set[str] = set()
-    for run in part.runs:
-        jobs = {i: j for i, j in part_jobs(part, run, mode).items() if i not in replaced}
-        check_commands(part, jobs)
+    taken = [{i: j for i, j in part_jobs(part, run, mode).items() if i not in replaced}
+             for run in part.runs]
+    for index, (run, jobs) in enumerate(zip(part.runs, taken)):
+        # V18 judges the points the report uses: a point a later run of the part codes again
+        # (a fill run's, after the record's command changed) is replaced below, not reused
+        recoded = set().union(*taken[index + 1:])
+        check_commands(part, {i: j for i, j in jobs.items() if i not in recoded})
         planned |= set(jobs)
         for series, points in load_series(run, jobs, not part.timing_runs).items():
             merged[series].update(points)
