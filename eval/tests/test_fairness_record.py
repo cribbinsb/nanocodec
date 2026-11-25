@@ -61,34 +61,51 @@ def test_shared_cbr_constraints(family):
         assert f["--vbv-bufsize"] == f["--vbv-maxrate"] == f["--bitrate"] == "600"
         assert f["--vbv-init"] == PHASE["VBV_INIT"]
         assert f["--rc-lookahead"] == "0" and f["--bframes"] == "0"
-        assert f["--keyint"] == f["--min-keyint"] == "300" and "--no-scenecut" in argv
+        assert f["--keyint"] == "300"
+        if tool == "x264":
+            # BP-4.0 rule 4: scene-cut keys are x264's own choice (default on)
+            assert "--no-scenecut" not in argv and "--min-keyint" not in argv
+        else:
+            # zerolatency's own scene-cut off, restated (x265 param.cpp:674-677)
+            assert "--no-scenecut" in argv and "--asm" not in f
         assert (f["--threads"] == "1") if tool == "x264" else \
             (f["--frame-threads"] == "1" and f["--pools"] == "none" and "--no-wpp" in argv)
     elif tool == "SvtAv1EncApp":
         assert (f["--buf-sz"], f["--buf-initial-sz"], f["--buf-optimal-sz"]) == \
             ("1000", PHASE["INIT_MS"], "600")
         assert f["--lp"] == "1" and f["--scd"] == "0" and f["--keyint"] == "300"
+        # BP-4.0 rule 4: SVT's own low-delay CBR structure (2 levels), not forced flat
+        assert "--hierarchical-levels" not in f
     elif tool in ("vpxenc", "aomenc"):
         assert (f["--buf-sz"], f["--buf-initial-sz"], f["--buf-optimal-sz"]) == \
             ("1000", PHASE["INIT_MS"], "600")
         assert f["--threads"] == "1" and f["--lag-in-frames"] == "0"
         assert f["--drop-frame"] == (fairness.VPX_AOM_DROP_THRESHOLD if drop else "0")
         assert f["--kf-max-dist"] == f["--kf-min-dist"] == "300"
-        assert f.get("--resize-mode", f.get("--resize-allowed")) == "0"
+        # main rows: the full quantizer range (owner, 2026-11-25); +drop: the example's 52
+        assert f["--max-q"] == (fairness.SHIPPED_DROP_MAX_Q if drop else fairness.MAIN_ROW_MAX_Q)
+        if tool == "vpxenc":
+            assert f["--resize-allowed"] == "0"
+        else:
+            # libaom's main rows only: the +drop rows run the example program
+            assert not drop and "--resize-mode" not in f  # aomenc's default: no resize
     elif tool == "svc_encoder_rtc":
-        # libaom's real-time example, one layer: its own bucket (1000 / 600 / 600 ms) is fixed
-        # in the program (record); threads, key distance and dropping are set here
+        # libaom's '+drop' rows only: its real-time example as shipped, one layer; its own bucket
+        # (1000 / 600 / 600 ms) is fixed in the program (record)
+        assert drop
         assert f["-th"] == "1" and f["-k"] == "300" and f["-sl"] == f["-tl"] == "1"
         assert f["-lm"] == "0" and f["-b"] == f["-bl"] == "600"
         assert f["--drop-frame"] == (fairness.VPX_AOM_DROP_THRESHOLD if drop else "0")
     elif tool == "openh264-harness":
         assert f["--frame-skip"] == ("1" if drop else "0")
+        # BP-4.0 rule 4: the library's defaults (param_svc.h:166, 168)
+        assert f["--adaptive-quant"] == "1" and f["--scene-change"] == "1"
         assert f["--threads"] == "1" and f["--intra-period"] == "300"
     elif tool == "kvazaar":
         # Kvazaar's --bitrate is in bits per second (kvazaar --help), not kbps
         assert f["--bitrate"] == "600000"
-        # --gop 0: no GOP structure, so no B pictures and no reordering; Kvazaar has no lookahead
-        assert f["--gop"] == "0" and f["--period"] == "300"
+        # its low-delay P GOP (BP-4.0, record): no reordering; Kvazaar has no lookahead
+        assert f["--gop"] == "lp-g8d4t1" and f["--period"] == "300"
         assert f["--threads"] == "0" and f["--owf"] == "0"
         for flag in ("--no-wpp", "--no-psnr", "--no-info", "--no-open-gop"):
             assert flag in argv

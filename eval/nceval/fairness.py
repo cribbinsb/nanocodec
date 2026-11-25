@@ -62,21 +62,24 @@ def families() -> dict[str, tuple[str, dict]]:
                 else:
                     values = {"TUNE": tune or "zerolatency", "TUNE_EXTRA": ["--no-cutree"] if tune else []}
                 out[name] = (tool, {"PRESET": preset, **values})
-    for name, complexity, cabac, aq in (("openh264-baseline", "medium", "0", "0"),
-                                        ("openh264-baseline~cabac", "high", "1", "0"),
-                                        ("openh264-baseline~aq", "medium", "0", "1")):
+    for name, complexity, cabac, aq in (("openh264-baseline", "medium", "0", "1"),
+                                        ("openh264-baseline~cabac", "high", "1", "1")):
         values = {"COMPLEXITY": complexity, "CABAC": cabac, "AQ": aq}
         out[name] = ("openh264-harness", {**values, "SKIP": "0"})
     for preset in SVT_PRESETS:
         out[f"svtav1-m{preset}"] = ("SvtAv1EncApp", {"PRESET": str(preset)})
-    for tool, kind, speeds in (("vpxenc", "libvpx-vp9-cpu", VPX_SPEEDS), ("svc_encoder_rtc", "libaom-av1-cpu", AOM_SPEEDS)):
+    # (main-row tool, '+drop' row tool): libaom's main rows run the example's settings through
+    # aomenc with the shared bucket, its '+drop' rows the example as shipped (procedure section 3)
+    for (tool, drop_tool), kind, speeds in ((("vpxenc", "vpxenc"), "libvpx-vp9-cpu", VPX_SPEEDS),
+                                            (("aomenc", "svc_encoder_rtc"), "libaom-av1-cpu", AOM_SPEEDS)):
         for speed in speeds:
             for tune in (None, "ssim"):
                 name = f"{kind}{speed}" + (f"~{tune}" if tune else "")
                 values = {"PRESET": str(speed), "TUNE_EXTRA": ["--tune=ssim"] if tune else []}
-                out[name] = (tool, {**values, "DROP": "0"})
+                out[name] = (tool, {**values, "DROP": "0", "MAX_Q": MAIN_ROW_MAX_Q})
                 if not tune:
-                    out[name + DROP_SUFFIX] = (tool, {**values, "DROP": VPX_AOM_DROP_THRESHOLD})
+                    out[name + DROP_SUFFIX] = (drop_tool, {**values, "DROP": VPX_AOM_DROP_THRESHOLD,
+                                                           "MAX_Q": SHIPPED_DROP_MAX_Q})
     for preset in KVAZAAR_PRESETS:
         out[f"kvazaar-{preset}"] = ("kvazaar", {"PRESET": preset})
     for preset in VVENC_PRESETS:
@@ -132,6 +135,11 @@ def own_conditions(mode: str, record: dict | None = None) -> list[str]:
 #: ship them with dropping on.
 DROP_SUFFIX = "+drop"
 VPX_AOM_DROP_THRESHOLD = "30"
+#: libvpx's largest quantizer (owner, 2026-11-25): its full range on the main rows, which code
+#: every frame; the real-time example's 52 (examples/vpx_temporal_svc_encoder.c:814), which
+#: presupposes frame dropping, on the '+drop' rows only.
+MAIN_ROW_MAX_Q = "63"
+SHIPPED_DROP_MAX_Q = "52"
 
 
 class NotCharted(ValueError):
@@ -146,19 +154,13 @@ VVENC_NTSC_TICKS = 27_000_000
 BOX_PLACEHOLDERS = ("BIN", "CFG", "INPUT", "OUTPUT")
 
 
-#: Per-architecture arguments, by placeholder (a list placeholder expands to its args).
-ARCH_ARGS = {"X265_ASM": {"x86_64": ["--asm", "avx512"], "aarch64": []}}
-
-
-def command(family: str, mode: str, clip: dict, record: dict | None = None,
-            arch: str = "x86_64") -> list[str]:
+def command(family: str, mode: str, clip: dict, record: dict | None = None) -> list[str]:
     """The family's argv in `mode` ("cbr" or "qp"); `clip` gives BIN INPUT OUTPUT W H
     FPS_NUM FPS_DEN N KEYINT CFG and KBPS or QP; the record's current phase gives the initial
     fullness. A value may be its own placeholder for BOX_PLACEHOLDERS (a plan leaves the box's
     paths); any other unfilled placeholder is refused."""
     record = record or load()
     tool, values = families()[family]
-    values = {**values, **{name: args[arch] for name, args in ARCH_ARGS.items()}}
     entry = _encoders(record)[tool]
     if mode not in entry.get("modes", ("cbr", "qp")):
         raise NotCharted(f"{family}: charted in {', '.join(entry['modes'])} only (the record)")

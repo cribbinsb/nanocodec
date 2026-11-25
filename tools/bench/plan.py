@@ -109,7 +109,7 @@ def anchor_points(clip: dict, rungs: list[int], mode: str,
 
 
 def plan(clips: list[dict], families: list[str], mode: str, rungs: list[int], frames: int,
-         keyint: int, anchor_only: bool = False, arch: str = "x86_64") -> list[dict]:
+         keyint: int, anchor_only: bool = False) -> list[dict]:
     record = fairness.load()
     known = fairness.families()
     jobs, not_charted = [], set()
@@ -134,7 +134,7 @@ def plan(clips: list[dict], families: list[str], mode: str, rungs: list[int], fr
                           "N": frames, "KEYINT": keyint}
                 values.update({"KBPS": kbps} if mode == "cbr" else {"QP": point})
                 try:
-                    argv = fairness.command(family, mode, values, record, arch)
+                    argv = fairness.command(family, mode, values, record)
                 except fairness.NotCharted:
                     not_charted.add(family)
                     break
@@ -196,8 +196,6 @@ def main() -> None:
                     help="a sealed (publishable) run: refuse excluded clips, an unfrozen tree "
                          "and a set without a sealed-log entry (V22)")
     ap.add_argument("--frozen-commit", help="the frozen procedure commit (a sealed run)")
-    ap.add_argument("--arch", choices=("x86_64", "aarch64"), default="x86_64",
-                    help="the timing machine's architecture (per-arch record arguments)")
     ap.add_argument("--anchor-extra-only", action="store_true",
                     help="only the anchor's extra points (BP-3.4), for a run that lacks them")
     a = ap.parse_args()
@@ -206,8 +204,7 @@ def main() -> None:
     if a.sealed:
         check_sealed(data, clips, a.frozen_commit)
     jobs = plan(clips, select(a.families), a.mode,
-                [int(r) for r in a.rungs.split(",")], a.frames, a.keyint, a.anchor_extra_only,
-                a.arch)
+                [int(r) for r in a.rungs.split(",")], a.frames, a.keyint, a.anchor_extra_only)
     if a.anchor_extra_only:
         jobs = [j for j in jobs if j["anchor_extra"]]
     a.out.write_text(json.dumps(jobs, indent=0) + "\n")

@@ -54,8 +54,12 @@ def test_fixed_qp_plans_six_quantizers_and_drop_rows_are_cbr_only():
                          "libaom-av1-cpu10~ssim": [28, 34, 40, 46, 52, 59]}
     cbr = plan.plan(clips, ["libaom-av1-cpu10~ssim", "libvpx-vp9-cpu9+drop"], "cbr",
                     list(plan.LADDER_720P30), 150, 300)
-    assert {j["family"] for j in cbr} == {"libvpx-vp9-cpu9+drop"}
-    assert any(a == "--drop-frame=30" for a in cbr[0]["argv"])
+    # BP-4.0: libaom's main rows and ~ssim twin run aomenc, which has --tune, in CBR too
+    assert {j["family"] for j in cbr} == {"libaom-av1-cpu10~ssim", "libvpx-vp9-cpu9+drop"}
+    drop = next(j for j in cbr if j["family"] == "libvpx-vp9-cpu9+drop")
+    assert "--drop-frame=30" in drop["argv"] and "--max-q=52" in drop["argv"]
+    ssim = next(j for j in cbr if j["family"] == "libaom-av1-cpu10~ssim")
+    assert ssim["argv"][0].endswith("/aomenc") and "--tune=ssim" in ssim["argv"]
 
 
 def test_sealed_run_refuses_clips_seen_in_design(tmp_path):
