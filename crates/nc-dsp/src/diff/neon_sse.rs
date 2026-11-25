@@ -15,47 +15,56 @@ use core::arch::aarch64::{
 use super::Variance;
 use crate::simd::neon_dot::udot;
 
-/// Total SSE, reading both planes in row order with four dot-product
-/// accumulators. The row reduction widens to u64 before the next row.
+/// Total SSE in raster order. Retain the four accumulators across as
+/// many rows as can be reduced exactly in u32.
 #[target_feature(enable = "neon,dotprod")]
 pub(super) unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) -> u64 {
-    const MAX_ROW_WIDTH: usize = (u32::MAX / (u8::MAX as u32).pow(2)) as usize;
-    if a.width() > MAX_ROW_WIDTH {
+    const MAX_SAMPLES: usize = (u32::MAX / (u8::MAX as u32).pow(2)) as usize;
+    let (width, height) = (a.width(), a.height());
+    if width == 0 || height == 0 {
+        return 0;
+    }
+    if width > MAX_SAMPLES {
         // SAFETY: the dispatch checked the ISA and equal plane dimensions.
         return unsafe { super::generic::plane_sse::<crate::simd::neon::I16x8>(a, b) };
     }
+    let rows_per_sum = MAX_SAMPLES / width;
+    let blocks = width / 64 * 64;
+    let vectors = width / 16 * 16;
     let mut total = 0;
-    for (a, b) in a.rows().zip(b.rows()) {
-        let ((a, a_tail), (b, b_tail)) = (a.as_chunks::<64>(), b.as_chunks::<64>());
+    for top in (0..height).step_by(rows_per_sum) {
         let mut s0 = vdupq_n_u32(0);
         let mut s1 = s0;
         let mut s2 = s0;
         let mut s3 = s0;
-        for (a, b) in a.iter().zip(b) {
-            // SAFETY: both chunks contain exactly four complete vectors.
-            let (a, b) = unsafe { (vld1q_u8_x4(a.as_ptr()), vld1q_u8_x4(b.as_ptr())) };
-            let d0 = vabdq_u8(a.0, b.0);
-            let d1 = vabdq_u8(a.1, b.1);
-            let d2 = vabdq_u8(a.2, b.2);
-            let d3 = vabdq_u8(a.3, b.3);
-            s0 = udot(s0, d0, d0);
-            s1 = udot(s1, d1, d1);
-            s2 = udot(s2, d2, d2);
-            s3 = udot(s3, d3, d3);
+        // SAFETY: views of the same dimensions cover these rows and their
+        // full width. Vector loads end at the last full vector of each row.
+        unsafe {
+            for y in top..(top + rows_per_sum).min(height) {
+                let a = a.data().as_ptr().add(y * a.stride());
+                let b = b.data().as_ptr().add(y * b.stride());
+                for x in (0..blocks).step_by(64) {
+                    let (a, b) = (vld1q_u8_x4(a.add(x)), vld1q_u8_x4(b.add(x)));
+                    let d0 = vabdq_u8(a.0, b.0);
+                    let d1 = vabdq_u8(a.1, b.1);
+                    let d2 = vabdq_u8(a.2, b.2);
+                    let d3 = vabdq_u8(a.3, b.3);
+                    s0 = udot(s0, d0, d0);
+                    s1 = udot(s1, d1, d1);
+                    s2 = udot(s2, d2, d2);
+                    s3 = udot(s3, d3, d3);
+                }
+                for x in (blocks..vectors).step_by(16) {
+                    let difference = vabdq_u8(vld1q_u8(a.add(x)), vld1q_u8(b.add(x)));
+                    s0 = udot(s0, difference, difference);
+                }
+                for x in vectors..width {
+                    total += u64::from(a.add(x).read().abs_diff(b.add(x).read())).pow(2);
+                }
+            }
         }
-        let ((a, a_tail), (b, b_tail)) = (a_tail.as_chunks::<16>(), b_tail.as_chunks::<16>());
-        for (a, b) in a.iter().zip(b) {
-            // SAFETY: both chunks contain exactly one complete vector.
-            let d = unsafe { vabdq_u8(vld1q_u8(a.as_ptr()), vld1q_u8(b.as_ptr())) };
-            s0 = udot(s0, d, d);
-        }
-        let row = vaddq_u32(vaddq_u32(s0, s1), vaddq_u32(s2, s3));
-        total += u64::from(vaddvq_u32(row));
-        total += a_tail
-            .iter()
-            .zip(b_tail)
-            .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
-            .sum::<u64>();
+        let sum = vaddq_u32(vaddq_u32(s0, s1), vaddq_u32(s2, s3));
+        total += u64::from(vaddvq_u32(sum));
     }
     total
 }
