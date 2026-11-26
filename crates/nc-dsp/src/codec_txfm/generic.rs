@@ -1752,6 +1752,20 @@ pub(crate) unsafe fn h264_forward_quantize_chroma<V4: I32Lanes, V: I32Lanes>(
 ) -> ([i16; 4], u32) {
     // SAFETY: forwarded contract.
     unsafe { h264_forward_4x4::<V4>(residual, stride, 2, ac) };
+    // SAFETY: forwarded contract.
+    unsafe { h264_quantize_chroma::<V>(q, ac) }
+}
+
+/// Quantise the four raster-order 4x4 blocks of an already transformed
+/// 8x8 chroma residual, with their DC terms coded separately.
+///
+/// # Safety
+/// V's ISA is enabled. The transform coefficients are from 8-bit pixels.
+#[inline(always)]
+pub(crate) unsafe fn h264_quantize_chroma<V: I32Lanes>(
+    q: &H264Quantizer,
+    ac: &mut [[i16; 16]; 4],
+) -> ([i16; 4], u32) {
     // Each block's DC is at most 16 · 255 = 4080, so their 2x2 Hadamard
     // is at most 16320 and the DC levels fit 16 bits.
     let c: [i16; 4] = core::array::from_fn(|b| ac[b][0]);

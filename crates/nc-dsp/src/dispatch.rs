@@ -5090,6 +5090,14 @@ impl Dsp {
         out: &mut [[i16; 16]; 4],
     ) {
         let size = BlockSize::new(8, 8).expect("valid H.264 chroma block");
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+            check_covers(size, src, "source");
+            check_covers(size, pred, "prediction");
+            // SAFETY: both pixel regions and AVX2 support are checked.
+            unsafe { crate::codec_txfm::avx2_h264::h264_forward_chroma_pixels(src, pred, out) };
+            return;
+        }
         #[cfg(target_arch = "aarch64")]
         if matches!(self.isa, Isa::Neon | Isa::Sve2) {
             check_covers(size, src, "source");
@@ -5117,6 +5125,15 @@ impl Dsp {
         ac: &mut [[i16; 16]; 4],
     ) -> ([i16; 4], u32) {
         let size = BlockSize::new(8, 8).expect("valid H.264 chroma block");
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+            check_covers(size, src, "source");
+            check_covers(size, pred, "prediction");
+            // SAFETY: both pixel regions and AVX2 support are checked.
+            return unsafe {
+                crate::codec_txfm::avx2_h264::h264_forward_quantize_chroma_pixels(src, pred, q, ac)
+            };
+        }
         #[cfg(target_arch = "aarch64")]
         if matches!(self.isa, Isa::Neon | Isa::Sve2) {
             check_covers(size, src, "source");

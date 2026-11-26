@@ -94,6 +94,10 @@ pub(crate) mod avx2;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
+pub(crate) mod avx2_h264;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
 pub(crate) mod avx512;
 
 #[cfg(target_arch = "x86_64")]

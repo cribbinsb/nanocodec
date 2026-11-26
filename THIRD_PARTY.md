@@ -221,6 +221,10 @@ uses the fused pixel subtraction and four 4x4 transforms of
 The same module's NEON inverse-add uses the fused predictor addition and
 clipping of `WelsIDctT4Rec_AArch64_neon` with wide intermediate arithmetic.
 
+The four-block x86 chroma forward kernel in
+`crates/nc-dsp/src/codec_txfm/avx2_h264.rs` uses the packed AVX2 schedule of
+`WelsDctFourT4_avx2` from `codec/common/x86/dct.asm`.
+
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
 

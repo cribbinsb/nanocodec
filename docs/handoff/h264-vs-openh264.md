@@ -205,3 +205,18 @@ QEMU traces, with the same harness overhead across candidates.
 
 The full-register path passed all 54 H.264 preset stream comparisons on
 Jetson. NEON and emulated SVE2 checkasm passed 1,843,782 and 1,406,160 cases.
+
+## AVX2 chroma forward path
+
+The same chroma and chroma-trellis call sites now use the packed four-block
+transform on x86. Each YMM holds rows four scanlines apart. The widening
+shuffle arranges the pixels for the horizontal butterfly, avoiding a
+residual buffer and a separate transpose. The chroma quantizer reuses the
+existing shared DC and AC calculations.
+
+For independent source and prediction strides the probe matched all 1,536
+coefficient cases against OpenH264. The fused Rust kernel uses 122 executed
+instructions per 8×8 region against 678 in the split path and 115 in
+OpenH264, via matched Callgrind slopes. There are no hot calls or spills.
+AVX2 and AVX-512 checkasm passed 1,812,781 cases each. All 54 H.264 preset
+streams were identical on each x86 tier.
