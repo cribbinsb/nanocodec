@@ -90,3 +90,13 @@ def test_halfload_clock_rule_matches_the_report():
     import report
     assert (halfload.CLOCK_MIN_SHARE, halfload.CLOCK_MIN_WALL_S) == \
         (report.MIN_CLOCK_SHARE, report.MIN_CLOCK_WALL_S)
+
+
+def test_a_chained_run_starts_with_a_marker_naming_the_run_with_the_start_set():
+    import wholebox
+    marker = json.loads(fleet.chain_marker("box0-1", "bp4-vc1k-refs-c8i"))
+    assert marker == {"check_done": "start", "box": "box0-1", "chained_from": "bp4-vc1k-refs-c8i"}
+    records = [marker, {"family_done": "x264-medium"}]
+    assert wholebox.settled_families(records) == {"x264-medium"}
+    assert fleet.chain_marker("b", "r") in fleet.next_stage_command("bench-r", fleet.chain_marker("b", "r")) \
+        or "chained_from" in fleet.next_stage_command("bench-r", fleet.chain_marker("b", "r"))
