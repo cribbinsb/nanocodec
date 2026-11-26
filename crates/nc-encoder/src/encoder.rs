@@ -936,10 +936,12 @@ impl<B: CodecBackend> Encoder<B> {
                 }
             }
             let mut quantizer = controller.select(rc_key, index, hint, references.position, share);
-            if let Some(forced) = self.forced_quantizer.take() {
+            let forced = self.forced_quantizer.take();
+            if let Some(forced) = forced {
                 quantizer = controller.force(forced);
             }
             if !rc_key
+                && forced.is_none()
                 && let Some((refine_qp, from, full, mv_sh, mv_sc, cam_sh, cam_sc, max_cam, pass)) =
                     controller.first_key_mc_block_refine(quantizer)
                 && let (Some(pre), Some(motion), Some(aq)) = (pre, motion, self.layer.aq.as_mut())

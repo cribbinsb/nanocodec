@@ -354,9 +354,10 @@ impl BlockAq {
             return None;
         }
         self.cols = pre.blocks.cols();
-        if self.offset.len() != n {
+        if !self.active || self.offset.len() != n {
             self.offset.clear();
             self.offset.resize(n, 0.);
+            self.nonzero.clear();
         }
         let span = full - from;
         let mut refine = vec![0.0f64; n];
@@ -679,5 +680,49 @@ mod tests {
             assert!((leaf(x, y) - square).abs() < 1e-9);
         }
         assert!(leaf(0, 0) < leaf(16, 0));
+    }
+
+    #[test]
+    fn r2_clears_stale_inactive_offsets_before_adding_deltas() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 0.);
+        o.set("persist.reuse", 1.);
+        let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
+        let pre = PreAnalysis {
+            blocks: Grid::from_cells(
+                2,
+                1,
+                vec![
+                    BlockStats {
+                        sum_sq_dev: 100 * 64,
+                        ..BlockStats::default()
+                    },
+                    BlockStats {
+                        sum_sq_dev: 100 * 64,
+                        ..BlockStats::default()
+                    },
+                ],
+            ),
+            static_fraction: 1.,
+            mean_luma: 128.,
+        };
+        // Frame 1: reuse sets a non-zero offset on cell 0.
+        aq.plan(&pre, None, Some(&[-8.0, 0.0]));
+        assert!(aq.active());
+        assert!((aq.offset_qp(&Block::square(0, 0, 3)) + 8.0).abs() < 1e-6);
+        // Frame 2: no reuse offsets -> AQ becomes inactive, leaving stale array behind.
+        aq.plan(&pre, None, None);
+        assert!(!aq.active());
+        // R2 adds zero-centered deltas on frame 2; stale -8.0 must not reappear.
+        let mut analyzer = nc_analysis::Analyzer::new(16, 8, nc_dsp::Dsp::new()).unwrap();
+        let pic = nc_common::Picture::new(16, 8, 128).unwrap();
+        let _ = analyzer.analyze(&pic);
+        let f2 = analyzer.analyze(&pic);
+        let motion = f2.motion.as_ref().expect("second frame has motion");
+        let mean_qp = aq.apply_first_key_mc_refine(&pre, motion, 6.0, 0.5, 0.85, 1.0, 3.0, 1.0, 2.0, 0.0, 0);
+        assert!(mean_qp.is_some());
+        // Both cells are identical -> zero-centered R2 deltas must be 0, not -8.0!
+        assert!(aq.offset_qp(&Block::square(0, 0, 3)).abs() < 1e-6);
+        assert!(aq.offset_qp(&Block::square(8, 0, 3)).abs() < 1e-6);
     }
 }

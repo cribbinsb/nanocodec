@@ -865,6 +865,7 @@ pub(crate) struct RateController {
     r1_lambda_scale: f64,
     last_refine_applied: bool,
     last_refine_mean_qp: f64,
+    frame_min_quantizer: u32,
     first_key_loan_credit: f64,
     key_still_boost: f64,
     startup_still_share: f64,
@@ -1050,6 +1051,7 @@ impl RateController {
             r1_lambda_scale: f64::from(params.r1_lambda_scale),
             last_refine_applied: false,
             last_refine_mean_qp: 0.,
+            frame_min_quantizer: 0,
             first_key_loan_credit: 0.,
             key_still_boost: f64::from(params.key_still_boost),
             startup_still_share: 0.,
@@ -2476,11 +2478,13 @@ impl RateController {
             nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         };
         self.quality_capped = q < floor || goal < floor || held || share_capped;
-        let mut q = q.max(self.frame_floor(floor, offset));
-        q = q.max(self.still_refine_floor(key, hint.static_fraction));
+        let mut frame_min_q = self.frame_floor(floor, offset);
+        frame_min_q = frame_min_q.max(self.still_refine_floor(key, hint.static_fraction));
         if let Some(min_q) = share.min_inter_quantizer.filter(|_| !key) {
-            q = q.max(min_q.clamp(self.settings.min, self.settings.max));
+            frame_min_q = frame_min_q.max(min_q.clamp(self.settings.min, self.settings.max));
         }
+        self.frame_min_quantizer = frame_min_q;
+        let q = q.max(frame_min_q);
         self.last_refine_applied = false;
         self.last_refine_mean_qp = 0.;
         if key {
@@ -2926,6 +2930,9 @@ impl RateController {
     /// Update the current frame's model slot with `bits` coded at the
     /// current quantizer.
     fn learn(&mut self, bits: u64) {
+        if self.last_refine_applied {
+            return;
+        }
         let class = self.current_slot;
         let content = (bits as f64).max(1.);
         let value = content
@@ -3105,9 +3112,13 @@ impl RateController {
         } else {
             return None;
         };
+        if quantizer <= self.frame_min_quantizer {
+            return None;
+        }
         let key_step = self.last_key_step?;
         let frame_step = self.steps[quantizer as usize];
-        let target_step = key_step * step_ratio(-self.first_key_refine_qp);
+        let min_step = self.steps[self.frame_min_quantizer as usize];
+        let target_step = (key_step * step_ratio(-self.first_key_refine_qp)).max(min_step);
         let delta_qp = (QP_UNITS_PER_OCTAVE * (frame_step / target_step).log2()).max(0.);
         (delta_qp > 0.).then_some((
             delta_qp,
@@ -3129,13 +3140,12 @@ impl RateController {
             return self.current;
         }
         let shifted = self.steps[self.current as usize] * step_ratio(-mean_refine_qp);
-        let floor = self.quality_floor();
         let q = nearest_quantizer(
             &self.steps,
             (self.settings.min, self.settings.max),
             shifted,
         )
-        .max(floor);
+        .max(self.frame_min_quantizer);
         if q < self.current {
             self.current = q;
         }
@@ -4319,5 +4329,43 @@ mod tests {
         upper.select(false, 59, HINT, LayerPosition::FLAT, &share);
         let room = upper.ledger_room(false);
         assert!(room > 12_000., "expected uncrushed ledger room, got {room}");
+    }
+
+    #[test]
+    fn r2_respects_spatial_min_inter_quantizer_and_skips_recode_learning() {
+        let mut r = controller_with(500_000, &[]);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback(120_000);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback(15_000);
+        let model_before_r2 = r.model;
+
+        // Spatial layer floor above the refined target must not be bypassed.
+        let share = LayerShare {
+            min_inter_quantizer: Some(36),
+            ..LayerShare::WHOLE
+        };
+        let q2 = r.select(false, 2, HINT, LayerPosition::FLAT, &share);
+        assert!(q2 >= 36);
+        if r.first_key_mc_block_refine(q2).is_some() {
+            let shifted = r.apply_first_key_mc_frame_shift(9.0);
+            assert!(shifted >= 36, "R2 bypassed min_inter_quantizer: {shifted}");
+        }
+
+        // Discarded overflow recode of an R2 frame must not train the inter model.
+        let mut r2 = controller_with(500_000, &[]);
+        r2.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r2.feedback(120_000);
+        r2.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r2.feedback(15_000);
+        let model_before = r2.model;
+        let q = r2.select(false, 2, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        assert!(r2.first_key_mc_block_refine(q).is_some());
+        r2.apply_first_key_mc_frame_shift(6.0);
+        r2.record_external_recode(q + 4, 400_000);
+        assert_eq!(r2.model, model_before, "R2 recode polluted inter model");
+        r2.feedback(100_000);
+        assert_eq!(r2.model, model_before, "R2 feedback polluted inter model");
+        let _ = model_before_r2;
     }
 }

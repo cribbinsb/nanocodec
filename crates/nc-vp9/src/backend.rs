@@ -944,6 +944,15 @@ impl CodecBackend for Vp9Backend {
         // first key), final check BETTER at 1/150 and 1/300: medium -0.99 / -0.38 %, faster -1.09 /
         // -0.39 %. VP9 fast sets the first key at 1.0 (passed).
         ("rate.key_cap_buffer_first", 0.8),
+        // Causal R2 first-key refinement was screened on H.264/HEVC/AV1/VVC;
+        // pin VP9 to its pre-R2 defaults until VP9 L3 is screened.
+        ("rate.key_cap_frames_first", 0.0),
+        ("rate.first_key_keep_loan", 0.0),
+        ("rate.first_key_refine_qp", 0.0),
+        ("rate.first_key_cold_learn_damp", 0.0),
+        ("rate.r1_inter_min_3", 0.0),
+        ("rate.r1_rd_split", 0.0),
+        ("rate.r1_lambda_scale", 0.0),
         // Key intra modes by coded cost among the SATD-best three, trials
         // without the trellis: all-intra PSNR-YUV BD -3.00 % at +43 % key
         // instructions (CBR 150 f +1.7-1.9 %). Pool (k 0.1, dCPU 1.8, draw
