@@ -225,6 +225,11 @@ The four-block x86 chroma forward kernel in
 `crates/nc-dsp/src/codec_txfm/avx2_h264.rs` uses the packed AVX2 schedule of
 `WelsDctFourT4_avx2` from `codec/common/x86/dct.asm`.
 
+The x86 inverse-add in `crates/nc-dsp/src/codec_txfm/avx2_h264_inverse.rs`
+fuses the transform and predictor addition after `WelsIDctFourT4Rec_avx2`.
+It keeps independent 32-bit butterflies to handle the complete scaled
+coefficient range.
+
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
 

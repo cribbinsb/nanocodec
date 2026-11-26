@@ -48,11 +48,11 @@ use super::{
 
 /// Eight `i32` lanes (AVX2).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct I32x8(__m256i);
+pub(crate) struct I32x8(pub(crate) __m256i);
 
 /// Four `i32` lanes (SSE4.1).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct I32x4(__m128i);
+pub(crate) struct I32x4(pub(crate) __m128i);
 
 /// Eight lanes of two `i16` each: the low 16 bits of two [`I32x8`] vectors,
 /// interleaved for `vpmaddwd` dot products.
@@ -2369,7 +2369,7 @@ fn transpose_i32x8(rows: &[I32x8]) -> [I32x8; 8] {
 
 /// Register transpose shared by residual stores and fused reconstruction.
 #[inline(always)]
-fn transpose_i32x4(rows: &[I32x4]) -> [I32x4; 4] {
+pub(crate) fn transpose_i32x4(rows: &[I32x4]) -> [I32x4; 4] {
     // SAFETY: called only by this module's ISA-enabled kernels.
     unsafe {
         let r = [rows[0].0, rows[1].0, rows[2].0, rows[3].0];

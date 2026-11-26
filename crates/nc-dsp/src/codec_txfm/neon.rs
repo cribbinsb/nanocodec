@@ -22,7 +22,7 @@ use core::arch::aarch64::{
     vzip1q_s64, vzip2q_s64,
 };
 
-use super::generic::{Element, HEVC_DEQUANT_LEVEL_LIMIT};
+use super::generic::{Element, H264AddAc4, HEVC_DEQUANT_LEVEL_LIMIT};
 use super::{
     H264_MAX_LEVEL, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode, HevcForwardStaging,
     HevcQuantizer, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
@@ -74,14 +74,14 @@ unsafe fn h264_add_inverse_4x4(
 ) {
     // SAFETY: the dispatcher provides the destination region and selects NEON.
     unsafe {
-        super::generic::h264_add_inverse_4x4::<I32x4>(
+        super::generic::h264_add_inverse_4x4::<I32x4, I32x4>(
             levels,
             dc,
             scale,
             blocks_wide,
             dst,
             stride,
-            h264_inverse_add_ac,
+            H264AddAc4::single(h264_inverse_add_ac),
         );
     }
 }
@@ -100,7 +100,7 @@ unsafe fn h264_add_scaled_4x4(
             blocks_wide,
             dst,
             stride,
-            h264_inverse_add_ac,
+            H264AddAc4::single(h264_inverse_add_ac),
         );
     }
 }
@@ -119,7 +119,7 @@ unsafe fn h264_add_scaled_mb(
             masks,
             dst,
             stride,
-            h264_inverse_add_ac,
+            H264AddAc4::single(h264_inverse_add_ac),
         );
     }
 }

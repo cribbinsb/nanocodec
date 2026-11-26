@@ -220,3 +220,18 @@ instructions per 8×8 region against 678 in the split path and 115 in
 OpenH264, via matched Callgrind slopes. There are no hot calls or spills.
 AVX2 and AVX-512 checkasm passed 1,812,781 cases each. All 54 H.264 preset
 streams were identical on each x86 tier.
+
+## AVX2 inverse transform and predictor addition
+
+AVX2 and AVX-512 ICL now use register-only H.264 4×4 reconstruction for
+encoder and decoder AC blocks. Two adjacent AC blocks in one block row
+share a YMM register. An isolated AC block uses a single XMM tile. The
+butterflies handle the full scaled i16 coefficient range. Empty and
+DC-only blocks retain their shortcuts. The linked x86 kernel bodies
+contain no vector spill or reload traffic and no normal-path calls.
+
+On the 12-frame 720p Crowd Faster encode at QP32, release AVX2 Callgrind
+instructions fell from 770,681,623 to 767,369,324 (0.43%). Decoding the
+45-frame Crowd stream fell from 839,769,941 to 838,442,418 (0.16%).
+Baseline and candidate frame hashes match on both x86 tiers. Each tier
+passed 54 preset stream comparisons and 1,812,781 checkasm cases.
