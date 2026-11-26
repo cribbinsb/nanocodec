@@ -1609,6 +1609,13 @@ def run_half(a) -> None:
     started = datetime.datetime.now(datetime.timezone.utc).strftime("%H%M%S")
     base = a.run / "series" / a.series
     base.mkdir(parents=True, exist_ok=True)
+    # A relaunched driver (its predecessor killed on the PC) keeps the families its earlier
+    # machines already settled, instead of coding them again.
+    for m in plan["machines"]:
+        for box in sorted(base.glob(f"box{m['index']}-*")):
+            done = wholebox.settled_families(wholebox.read_records(box / "encodes.jsonl"))
+            if done:
+                say(f"{box.name}: {work.settle(m['index'], done)} families already settled")
     from aws_session import SharedClients
     clients = SharedClients()
 
