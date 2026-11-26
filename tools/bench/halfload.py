@@ -242,8 +242,9 @@ class Machine:
         self.write({"check_done": where})
         return True
 
-    def serve(self, families: list[dict], checks: dict[str, list[dict]]) -> int:
-        if not self.check_set("start", checks):
+    def serve(self, families: list[dict], checks: dict[str, list[dict]],
+              check_at: tuple[str, ...] = ("start", "end")) -> int:
+        if "start" in check_at and not self.check_set("start", checks):
             self.write({"interrupted": "during the start check set"})
             return 0
         for entry in families:
@@ -253,7 +254,7 @@ class Machine:
                 self.write({"interrupted": family})
                 return 0
             self.write({f"family_{outcome}": family})
-        if not self.check_set("end", checks):
+        if "end" in check_at and not self.check_set("end", checks):
             self.write({"interrupted": "during the end check set"})
         return 0
 
@@ -267,6 +268,11 @@ def main() -> int:
     ap.add_argument("--series", required=True)
     ap.add_argument("--clips", type=Path, required=True, help="the clips' tmpfs directory")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--check-at", choices=("both", "start", "end", "none"), default="both",
+                    help="where this invocation runs the check set: a machine that serves its "
+                         "families in several invocations (the Jetson's clip batches, which do "
+                         "not fit its tmpfs at once) runs the start set only in its first and "
+                         "the end set only in its last")
     a = ap.parse_args()
     a.out = a.out.resolve()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -281,7 +287,8 @@ def main() -> int:
                            "cpu_model": box.cpu_model(), "series": a.series,
                            "instance_type": plan.get("instance_type")}})
     try:
-        return machine.serve(plan["families"], checks)
+        check_at = {"both": ("start", "end"), "none": ()}.get(a.check_at, (a.check_at,))
+        return machine.serve(plan["families"], checks, check_at)
     except box.Refusal as why:
         machine.write({"refused": str(why), "timing": isinstance(why, box.TimingRefusal)})
         print(f"refused: {why}", file=sys.stderr)
