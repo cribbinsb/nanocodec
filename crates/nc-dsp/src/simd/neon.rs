@@ -954,7 +954,7 @@ impl I16Lanes for I16x4 {
 
 // ------------------------------------------------------- filter lanes ----
 
-impl I16FilterLanes for I16x8 {
+impl<const SVE2: bool> I16FilterLanes for I16x8Kernel<SVE2> {
     #[inline(always)]
     fn load_halves(lo: &[i16], hi: &[i16]) -> Self {
         let (lo, hi) = (&lo[..4], &hi[..4]);

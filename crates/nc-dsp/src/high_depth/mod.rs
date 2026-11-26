@@ -310,6 +310,11 @@ mod scalar {
 }
 
 impl HighFns {
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    pub(crate) fn install_sve2_mc(&mut self) {
+        self.prep[family(Filter::HevcLuma)] = vector::sve2::HEVC_LUMA_PREP;
+    }
+
     /// Replace the inherited AVX2 kernels that have an AVX-512 version
     /// (`Dsp::avx512` starts from the AVX2 table, as for every other table).
     #[cfg(target_arch = "x86_64")]

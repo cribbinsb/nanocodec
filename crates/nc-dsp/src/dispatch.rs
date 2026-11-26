@@ -248,6 +248,7 @@ impl Dsp {
             txfm::neon::install_sve2(&mut dsp.txfm);
             dsp.high.av1_mc = crate::av1_mc::high_mc::HighAv1McFns::for_isa(isa);
             dsp.high.vp9_mc = crate::vp9_mc_high::kernels(isa);
+            dsp.high.install_sve2_mc();
             return Some(dsp);
         }
         let (pixel, sample, txfm, mc, diff) = match isa {

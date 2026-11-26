@@ -196,6 +196,14 @@ unsafe fn horiz_ptr_pair_round<const N: usize, S: SimdSample, L: I16Pairs>(
     shift: u32,
 ) -> L {
     if !L::FAST_PAIR_DOT {
+        if N == 8 && S::BYTES == 2 {
+            let taps: &[i16; 8] = cx.as_slice().try_into().unwrap();
+            // SAFETY: Sample's only two-byte implementation is u16. The caller
+            // checked the readable row, and the SVE2 entry limits depth to 12.
+            if let Some(pred) = unsafe { L::horizontal_dot_8tap(p.cast(), *taps, round, shift) } {
+                return pred;
+            }
+        }
         // SAFETY: caller validated `p` covers `L::LANES + N - 1` readable samples.
         return unsafe { horiz_ptr_acc::<N, S, L>(p, six_x, cx, round, shift) };
     }
