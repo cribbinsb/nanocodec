@@ -3,7 +3,7 @@
 //! The short fallback and independent tile transposes are shared with HEVC.
 #![allow(unsafe_code, clippy::inline_always)]
 
-use super::inplace::{derivative, long_derivative, long_middle, spread};
+use super::inplace::{derivative, long_blend, long_derivative, long_middle, spread};
 use super::{VvcLumaEdge, long_limits, long_weights};
 use crate::deblock::batch::{self, Geometry, Tiles};
 use crate::simd::I16x8Tiles;
@@ -143,10 +143,7 @@ fn side<'a, V: I16x8Tiles + 'a, const LENGTH: usize>(
     let far = near.add(side[LENGTH]).add(V::splat(1)).sra(1);
     let difference = middle.sub(far);
     for (i, dst) in out.take(LENGTH).enumerate() {
-        // far + (((middle - far) * w + 32) >> 6), using an exact Q15
-        // multiply with w scaled by 2^9. The signed difference fits i16.
-        let weight = V::splat((long_weights(LENGTH)[i] as i16) << 9);
-        let value = far.add(difference.mul_q15_round(weight));
+        let value = long_blend(far, difference, long_weights(LENGTH)[i]);
         let multiple = long_limits(LENGTH)[i] as i16;
         let limit = tc.mul(V::splat(multiple)).sra(1);
         let original = side[i];
