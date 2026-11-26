@@ -77,7 +77,21 @@ CROSS_DECODERS = {
 #: its own size; ffmpeg would rescale).
 SIZED_DECODERS = {Codec.AV1: "aomdec", Codec.VP9: "vpxdec"}
 PROGRESS_EVERY = 10
+#: "1": decode into memory (memfd) instead of a file under the clips directory (the PC).
+DECODE_IN_MEMORY_ENV = "NC_SCORE_DECODE_IN_MEMORY"
 DROP_SUFFIX = "+drop"
+
+
+def memory_file(name: str) -> int:
+    """An anonymous in-memory file (memfd_create; this Python's os module may lack it)."""
+    if hasattr(os, "memfd_create"):
+        return os.memfd_create(name)
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.memfd_create(name.encode(), 0)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "memfd_create failed")
+    return fd
 
 
 class StreamRefusal(RuntimeError):
@@ -261,7 +275,13 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
     # root disk, 90 workers' 1080p decodes filled it and the scoring boxes stalled)
     work = clips / "work" / encode["id"].replace("/", "_").replace("|", "_")
     work.mkdir(parents=True, exist_ok=True)
-    raw = work / "dec.yuv"
+    raw, memfd = work / "dec.yuv", None
+    if os.environ.get(DECODE_IN_MEMORY_ENV) == "1":
+        # the PC has no tmpfs for this, and its disk measured 38 MB/s at 91 % busy under 16
+        # decodes (2026-11-26): the decode goes to an anonymous memory file instead, freed
+        # when its stream is scored (bounded by the workers and the scope's MemoryMax)
+        memfd = memory_file("nanocodec-dec")
+        raw = Path(f"/proc/{os.getpid()}/fd/{memfd}")
     try:
         sizes = decode(stream, codec, shown, raw)
         frame = shown.luma_size * 3 // 2
@@ -284,6 +304,8 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
             rec.update(vmaf(source, raw, shown, work))
         rec["end_unix"] = round(time.time(), 1)  # for the driver's measured rates
     finally:
+        if memfd is not None:
+            os.close(memfd)
         for f in work.iterdir():
             f.unlink()
         work.rmdir()

@@ -119,7 +119,7 @@ VRAM_POLL_SECONDS = 15
 SCOPE_CPU_QUOTA = os.environ.get("NC_GPU_SCORE_CPU_QUOTA", "800%")
 #: 10G since 2026-11-24 (coordinator: a 26-screen batch and other commands took the
 #: slice to 6.33 of its 6.44 GB).
-SCOPE_MEMORY_MAX = "10G"
+SCOPE_MEMORY_MAX = os.environ.get("NC_GPU_SCORE_MEMORY_MAX", "10G")
 #: Memory a command may need in the slice (measured peaks 2026-11-24: a quick 1.25 GB, a
 #: final-check 3.0 GB, page cache included), and how many of a batch's commands run at
 #: once: a command or batch is admitted only while the slice has that much headroom for
@@ -239,8 +239,13 @@ def ensure_slice() -> None:
         # on 2026-11-26) from a command that runs at the default
         current = float(shown.strip()[:-1]) * 100
         quota = f"{max(current, float(quota.rstrip('%'))):.0f}%"
+    memory = SCOPE_MEMORY_MAX
+    shown_mem = subprocess.run(["systemctl", "--user", "show", SERVICE_SLICE, "-p", "MemoryMax",
+                                "--value"], capture_output=True, text=True).stdout.strip()
+    if shown_mem.isdigit() and memory.endswith("G") and int(shown_mem) > int(memory[:-1]) << 30:
+        memory = shown_mem  # never lowered while a benchmark scores at a higher cap either
     subprocess.run(["systemctl", "--user", "set-property", "--runtime", SERVICE_SLICE,
-                    f"CPUQuota={quota}", f"MemoryMax={SCOPE_MEMORY_MAX}"],
+                    f"CPUQuota={quota}", f"MemoryMax={memory}"],
                    check=True, capture_output=True)
 
 

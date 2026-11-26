@@ -52,7 +52,7 @@ LOCAL_DECODERS = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-da
 #: The PC's scoring workers at most (owner, 2026-11-21: the PC runs agents, not load).
 LOCAL_WORKERS_MAX = 8
 #: The scoring scope's memory cap: the workers' decodes and the service's client side.
-LOCAL_MEMORY_MAX = "12G"
+LOCAL_MEMORY_MAX = os.environ.get("NC_LOCAL_SCORE_MEMORY_MAX", "12G")
 #: V27's sample: this share of a pass's scored streams, at least V27_MIN, every codec in it.
 V27_SHARE = 0.01
 #: Scorer builds (the VMAFx tool's SHA-256) already shown to agree with libvmaf 3.2.1 on CPU
