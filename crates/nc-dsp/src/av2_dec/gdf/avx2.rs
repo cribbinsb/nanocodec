@@ -10,11 +10,12 @@
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_abs_epi16, _mm_add_epi16, _mm_cvtsi128_si32, _mm_loadu_si32,
     _mm_sub_epi16, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_blendv_epi8,
-    _mm256_cmpgt_epi16, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_max_epi16, _mm256_min_epi16,
-    _mm256_mulhrs_epi16, _mm256_mullo_epi16, _mm256_packs_epi32, _mm256_set1_epi16,
-    _mm256_set1_epi32, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_sign_epi16,
-    _mm256_srli_epi16, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32,
-    _mm256_unpackhi_epi16, _mm256_unpacklo_epi16, _mm256_xor_si256,
+    _mm256_cmpgt_epi16, _mm256_dpwssd_epi32, _mm256_loadu_si256, _mm256_madd_epi16,
+    _mm256_max_epi16, _mm256_min_epi16, _mm256_mulhrs_epi16, _mm256_mullo_epi16,
+    _mm256_packs_epi32, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256,
+    _mm256_shuffle_epi8, _mm256_sign_epi16, _mm256_srli_epi16, _mm256_storeu_si256,
+    _mm256_sub_epi16, _mm256_sub_epi32, _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
+    _mm256_xor_si256,
 };
 
 use super::{
@@ -108,6 +109,42 @@ impl Response {
         } else {
             self.low = _mm256_add_epi32(self.low, low);
             self.high = _mm256_add_epi32(self.high, high);
+        }
+    }
+
+    #[target_feature(enable = "avx2,avx512f,avx512vl,avx512vnni")]
+    #[inline]
+    unsafe fn add_dot(&mut self, a: __m256i, b: __m256i, [wa, wb]: [i16; 2]) {
+        let weights = _mm256_set1_epi32(packed_pair(wa, wb));
+        self.low = _mm256_dpwssd_epi32(self.low, _mm256_unpacklo_epi16(a, b), weights);
+        self.high = _mm256_dpwssd_epi32(self.high, _mm256_unpackhi_epi16(a, b), weights);
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "fold the target variant at the row")]
+    unsafe fn accumulate_taps<const VNNI: bool>(
+        &mut self,
+        a: __m256i,
+        b: __m256i,
+        weights: [i16; 2],
+    ) {
+        // SAFETY: the row enables AVX2 and enables AVX-512 VNNI for VNNI.
+        unsafe {
+            if VNNI {
+                self.add_dot(a, b, weights);
+            } else {
+                self.accumulate::<true>(a, b, weights);
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn negated(self) -> Self {
+        let zero = _mm256_setzero_si256();
+        Self {
+            low: _mm256_sub_epi32(zero, self.low),
+            high: _mm256_sub_epi32(zero, self.high),
         }
     }
 
@@ -259,10 +296,10 @@ unsafe fn row(
     out: &mut [i8],
 ) {
     // SAFETY: the caller supplies the validated window and output.
-    unsafe { row_core(pixels, stride, classes, params, out) };
+    unsafe { row_core::<false>(pixels, stride, classes, params, out) };
 }
 
-#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
 unsafe fn row_icl(
     pixels: *const u16,
     stride: isize,
@@ -272,7 +309,7 @@ unsafe fn row_icl(
 ) {
     // SAFETY: as for the AVX2 row. The wider register file gives the
     // same sixteen-column filter more space for its live tap pairs.
-    unsafe { row_core(pixels, stride, classes, params, out) };
+    unsafe { row_core::<true>(pixels, stride, classes, params, out) };
 }
 
 #[inline(always)]
@@ -280,7 +317,7 @@ unsafe fn row_icl(
     clippy::inline_always,
     reason = "generate one intrinsic schedule for both x86 tiers"
 )]
-unsafe fn row_core(
+unsafe fn row_core<const VNNI: bool>(
     pixels: *const u16,
     stride: isize,
     classes: Classes,
@@ -294,6 +331,13 @@ unsafe fn row_core(
         let mut first = Response::splat(params.bias[0]);
         let mut second = Response::splat(params.bias[1]);
         let mut third = classes.bias;
+        // VNNI adds the signed products. Accumulate the negated response
+        // from its negated bias, then restore the sign once per output.
+        if VNNI {
+            first = first.negated();
+            second = second.negated();
+            third = third.negated();
+        }
         let axis = |k: usize| {
             let distance = k as isize + 1;
             let vertical = pair_differences(centre, pixels, distance * stride);
@@ -302,31 +346,31 @@ unsafe fn row_core(
         };
         for k in 0..2 {
             let (v, h) = axis(k);
-            first.accumulate::<true>(v, h, params.weight1[3 * k]);
-            second.accumulate::<true>(v, h, params.weight1[3 * k + 1]);
-            third.accumulate::<true>(v, h, params.weight1[3 * k + 2]);
+            first.accumulate_taps::<VNNI>(v, h, params.weight1[3 * k]);
+            second.accumulate_taps::<VNNI>(v, h, params.weight1[3 * k + 1]);
+            third.accumulate_taps::<VNNI>(v, h, params.weight1[3 * k + 2]);
         }
         // As in dav2d, combine distances 3/4 and 5/6 into the two
         // halfwords of each dot product. Pack the completed third response
         // before the remaining taps to shorten its register live range.
         let (v3, h3) = axis(2);
-        third.accumulate::<true>(v3, h3, params.weight1[6]);
-        let third = third.pack();
+        third.accumulate_taps::<VNNI>(v3, h3, params.weight1[6]);
+        let third = if VNNI { third.negated() } else { third }.pack();
         let (v4, h4) = axis(3);
         let [w3, w4, w5, w6] = params.weight2[0];
         let [u3, u4, u5, u6] = params.weight2[1];
-        first.accumulate::<true>(v3, v4, [w3, w4]);
-        second.accumulate::<true>(h3, h4, [u3, u4]);
+        first.accumulate_taps::<VNNI>(v3, v4, [w3, w4]);
+        second.accumulate_taps::<VNNI>(h3, h4, [u3, u4]);
         let (v5, h5) = axis(4);
         let (v6, h6) = axis(5);
-        first.accumulate::<true>(v5, v6, [w5, w6]);
-        second.accumulate::<true>(h5, h6, [u5, u6]);
+        first.accumulate_taps::<VNNI>(v5, v6, [w5, w6]);
+        second.accumulate_taps::<VNNI>(h5, h6, [u5, u6]);
 
         let d0 = pair_differences(centre, pixels, stride + 1);
         let d1 = pair_differences(centre, pixels, stride - 1);
         let (a, b) = clip_pairs(d0, d1, classes.mirror, params.alpha[6]);
-        first.accumulate::<true>(a, b, params.weight3[0]);
-        second.accumulate::<true>(a, b, params.weight3[1]);
+        first.accumulate_taps::<VNNI>(a, b, params.weight3[0]);
+        second.accumulate_taps::<VNNI>(a, b, params.weight3[1]);
 
         // Transpose first, then mirror, as in the trained table's directions.
         let [td0, td1] = pair_differences(centre, pixels, 2 * stride + 1);
@@ -339,14 +383,16 @@ unsafe fn row_core(
         let (tu0, wu0) = swap_if(mask, tu0, wu0);
         let (tu1, wu1) = swap_if(mask, tu1, wu1);
         let (a, b) = clip_pairs([td0, td1], [tu0, tu1], classes.mirror, params.alpha[7]);
-        first.accumulate::<true>(a, b, params.weight4[0]);
+        first.accumulate_taps::<VNNI>(a, b, params.weight4[0]);
         let (a, b) = clip_pairs([wd0, wd1], [wu0, wu1], classes.mirror, params.alpha[8]);
-        second.accumulate::<true>(a, b, params.weight4[1]);
+        second.accumulate_taps::<VNNI>(a, b, params.weight4[1]);
 
         let scale = _mm256_set1_epi16(params.scale as i16);
         let largest = _mm256_set1_epi16(params.scale as i16 - 1);
         let base = _mm256_add_epi16(scale, scale);
+        let first = if VNNI { first.negated() } else { first };
         let a = digit(first.pack(), scale, largest);
+        let second = if VNNI { second.negated() } else { second };
         let b = digit(second.pack(), scale, largest);
         let c = digit(third, scale, largest);
         let index = _mm256_add_epi16(
