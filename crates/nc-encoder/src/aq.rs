@@ -817,43 +817,33 @@ mod tests {
     fn base_mc_concentration_respects_camera_motion_and_offset_step() {
         let mut o = ParamOverrides::default();
         o.set("rate.aq_strength", 0.);
+        o.set("rate.aq_max_offset", 6.);
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, 8).unwrap(); // 8-segment grid (like VP9)
-        let pre = PreAnalysis {
-            blocks: Grid::from_cells(
-                2,
-                1,
-                vec![
-                    BlockStats {
-                        sum_sq_dev: 100 * 64,
-                        ..BlockStats::default()
-                    },
-                    BlockStats {
-                        sum_sq_dev: 100 * 64,
-                        ..BlockStats::default()
-                    },
-                ],
-            ),
-            static_fraction: 0.5,
-            mean_luma: 128.,
-        };
-        let mut analyzer = nc_analysis::Analyzer::new(16, 8, nc_dsp::Dsp::new()).unwrap();
-        let p0 = nc_common::Picture::new(16, 8, 128).unwrap();
-        let mut p1 = nc_common::Picture::new(16, 8, 128).unwrap();
-        // Make right 8x8 cell change strongly so cell 0 has high MC confidence and cell 1 has low.
-        for y in 0..8 {
-            for x in 8..16 {
-                p1.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = 220;
+        let mut analyzer = nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap();
+        let mut p0 = nc_common::Picture::new(128, 64, 128).unwrap();
+        let mut p1 = nc_common::Picture::new(128, 64, 128).unwrap();
+        // Left 64x64 SB: static smooth gradient (high MC confidence, sad == 0).
+        // Right 64x64 SB: scrambled texture in frame 1 (low MC confidence).
+        for y in 0..64 {
+            for x in 0..128 {
+                let v0 = (60 + (x % 64) * 2 + y) as u8;
+                p0.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = v0;
+                p1.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = if x < 64 {
+                    v0
+                } else {
+                    ((x * 37 + y * 59) % 200 + 20) as u8
+                };
             }
         }
         let _ = analyzer.analyze(&p0);
         let f1 = analyzer.analyze(&p1);
         let motion = f1.motion.as_ref().unwrap();
         // High camera motion shuts it off cleanly.
-        aq.apply_base_mc_concentration(&pre, motion, 4.0, 10.0);
+        aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 10.0);
         assert!(!aq.active());
-        // Still camera concentrates finer QP on cell 0 (high MC) vs cell 1 (low MC).
-        aq.apply_base_mc_concentration(&pre, motion, 4.0, 0.0);
-        assert!(aq.offset_qp(&Block::square(0, 0, 3)) < aq.offset_qp(&Block::square(8, 0, 3)));
+        // Still camera concentrates finer QP on left (high MC) vs right (low MC).
+        aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 0.0);
+        assert!(aq.offset_qp(&Block::square(0, 0, 3)) < aq.offset_qp(&Block::square(80, 0, 3)));
     }
 }
