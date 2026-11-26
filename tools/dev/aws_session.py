@@ -574,7 +574,7 @@ class Session:
                 if not priced[region]:
                     notes.append(f"{region}: no type within budget")
                     continue
-                handle = try_launch_lock(region)
+                handle = try_launch_lock(region, priced[region][0].instance_type.split(".")[0])
                 if handle is None:
                     notes.append(f"{region}: another launch from this machine")
                     home_busy |= region == home
@@ -1016,9 +1016,12 @@ def checkpoint_command(remote_dir: str, marker: str) -> str:
             f" | tar --ignore-failed-read -cf - -T - 2>/dev/null && mv {marker}.next {marker}")
 
 
-def try_launch_lock(region: str):
-    """This machine's launch lock of `region` if free now (an open handle), else None."""
-    path = launch_lock_path(region)
+def try_launch_lock(region: str, family: str = ""):
+    """This machine's launch lock of `region` (per instance family when given) if free now (an
+    open handle), else None. Per family, so drivers hunting different chips do not queue behind
+    each other (2026-11-26: 12 hunting runs let c8i try each zone only every ~7 min); the
+    region's spot quota is far above two metal machines, so the race the lock guards is moot."""
+    path = launch_lock_path(f"{region}-{family}" if family else region)
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("w")
     if _try_lock(handle):
