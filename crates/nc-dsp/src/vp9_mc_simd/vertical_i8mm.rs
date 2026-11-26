@@ -78,7 +78,7 @@ unsafe fn output(first: Columns, last: Columns, taps: int8x8_t) -> uint8x8_t {
 /// I8MM must be available. Height is a positive multiple of four. Source
 /// and destination cover h+7 and h rows respectively, each eight bytes.
 #[target_feature(enable = "neon")]
-unsafe fn strip<const AVG: bool>(
+pub(super) unsafe fn strip<const AVG: bool>(
     mut src: *const u8,
     ss: usize,
     mut dst: *mut u8,

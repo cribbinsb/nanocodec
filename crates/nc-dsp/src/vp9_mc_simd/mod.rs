@@ -41,7 +41,7 @@ pub(crate) fn kernel(isa: Isa) -> ConvolveFn {
             {
                 neon::convolve_i8mm
             } else if std::arch::is_aarch64_feature_detected!("dotprod") {
-                neon::convolve_dotprod
+                neon::convolve_dotprod::<false>
             } else {
                 neon::convolve
             }
@@ -103,7 +103,7 @@ impl Entry for NeonI8mmEntry {
 struct NeonDotprodEntry;
 #[cfg(target_arch = "aarch64")]
 impl Entry for NeonDotprodEntry {
-    const CONVOLVE: ConvolveFn = neon::convolve_dotprod;
+    const CONVOLVE: ConvolveFn = neon::convolve_dotprod::<false>;
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

@@ -134,6 +134,12 @@ pub(crate) struct DotFilter {
 }
 
 impl DotFilter {
+    /// The eight signed weights, in tap order.
+    #[inline]
+    pub(crate) const fn coefficients(&self) -> int8x8_t {
+        self.coefficients
+    }
+
     #[target_feature(enable = "neon,dotprod")]
     pub(crate) unsafe fn new(taps: &[i16; 8]) -> Self {
         // SAFETY: the table contains eight coefficients and each mask sixteen bytes.
