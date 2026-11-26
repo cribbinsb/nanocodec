@@ -37,6 +37,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1234,9 +1235,15 @@ def merge(run: Path, series: str) -> None:
     base.mkdir(parents=True, exist_ok=True)
     boxes = sorted(b for b in base.glob("box*") if b.is_dir())
     # each encode record names its box, so V6 can compare a box's canaries with its own
-    encodes = [json.dumps(tag_box(json.loads(line), box.name)) for box in boxes
-               if (box / "encodes.jsonl").exists()
-               for line in (box / "encodes.jsonl").read_text().splitlines() if line.strip()]
+    encodes = []
+    for box in boxes:
+        if not (box / "encodes.jsonl").exists():
+            continue
+        for line in (box / "encodes.jsonl").read_text().splitlines():
+            try:
+                encodes.append(json.dumps(tag_box(json.loads(line), box.name)))
+            except ValueError:
+                continue  # blank, or a line cut short when its machine was lost
     (base / "encodes.jsonl").write_text("\n".join(encodes) + "\n")
     scores = [line for box in boxes if (box / "scores.jsonl").exists()
               for line in (box / "scores.jsonl").read_text().splitlines() if line.strip()]
@@ -1525,7 +1532,14 @@ def half_command(series: str, remote: str = "bench", check_at: str = "both") -> 
             f"--out out --queue {HALF_QUEUE} --check-at {check_at})")
 
 
-def next_stage_command(remote: str) -> str:
+def chain_marker(box: str, first_run: str) -> str:
+    """The record a chained run's machine starts with: its start check set ran (and passed,
+    or the machine would have stopped) in `first_run`, where its check records are (V6 and
+    `settled_families` read it; the report takes the check records from there)."""
+    return json.dumps({"check_done": "start", "box": box, "chained_from": first_run})
+
+
+def next_stage_command(remote: str, marker: str = "") -> str:
     """A machine taking another run of its chain: the previous run's clips leave the tmpfs,
     this run's are decompressed into it, its records get their own tmpfs directory, and the
     box's own hard stop moves on (MACHINE_EXTEND_MINUTES from now)."""
@@ -1533,7 +1547,10 @@ def next_stage_command(remote: str) -> str:
             f"for c in {remote}/clips/*.yuv.zst; do [ -e \"$c\" ] || continue; "
             f"zstd -dq --rm \"$c\" -o {TMPFS}/$(basename \"$c\" .zst); done && "
             f"mkdir -p {remote}/inbox {TMPFS}/out-{remote} && ln -sfn {TMPFS}/out-{remote} "
-            f"{remote}/out && (sudo shutdown -c || true) && "
+            f"{remote}/out && "
+            + (f"echo {shlex.quote(marker)} >> {TMPFS}/out-{remote}/encodes.jsonl && "
+               if marker else "") +
+            f"(sudo shutdown -c || true) && "
             f"sudo shutdown -h +{MACHINE_EXTEND_MINUTES} && echo ready")
 
 
@@ -1661,10 +1678,11 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
         s.run_detached(next_stage_command(first) if adopt else prepare_command(),
                        f"{first}/prepare.log", 20, max_errors=0)
         last_remote, last_run = first, a.run
+        first_served: Path | None = None  # the run whose records hold the start check set
         if claim_run(a.run, a.series, name):
             own = serve_run(a, s, a.run, staged, first, name, stop,
                             "both" if not chain else "start")
-            served_any = True
+            served_any, first_served = True, a.run
             release_run(a.run, a.series)
         for run in chain:
             if stop.is_set():
@@ -1679,10 +1697,13 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
             await_pending_binaries(staged_c, stop)
             print(f"{name}: taking {run.name} ({len(families_c)} families) on the same machine")
             s.upload(staged_c, remote)
-            s.run_detached(next_stage_command(remote), f"{remote}/prepare.log", 20, max_errors=0)
+            marker = chain_marker(name, first_served.name) if first_served else ""
+            s.run_detached(next_stage_command(remote, marker), f"{remote}/prepare.log", 20,
+                           max_errors=0)
             serve_run(a, s, run, staged_c, remote, name, stop,
                       "start" if not served_any else "none")
             served_any, last_remote, last_run = True, remote, run
+            first_served = first_served or run
             release_run(run, a.series)
             if not run_remaining(run, a.series)[2]:
                 merge(run, a.series)

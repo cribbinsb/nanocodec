@@ -155,6 +155,34 @@ def read_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
+def chained_check_sets(run: Path, series: str, records: list[dict]) -> list[dict]:
+    """The check-set records of this run's machines that served it as a later run of their
+    chain (`fleet.py run --chain`): such a machine runs its check sets once, at its start and
+    final end, so they sit in the other runs of the chip that machine served (same machine
+    name). Returned with their own box name, for V6; nothing else is taken from them."""
+    # a machine's own start-set jobs (a chained run holds only its marker record)
+    with_start = {r.get("box") for r in records if r.get("check") == "start" and "cpu_s" in r}
+    lacking = {r.get("box") for r in records if "family_done" in r
+               and isinstance(r.get("box"), str)} - with_start
+    if not lacking:
+        return []
+    found = []
+    for other in sorted(run.parent.glob("*/series/" + series)):
+        if other.parent.parent == run:
+            continue
+        files = [other / "encodes.jsonl", *(other / box / "encodes.jsonl" for box in lacking)]
+        for f in files:
+            if not f.exists():
+                continue
+            for r in read_jsonl(f):
+                box = r.get("box") if isinstance(r.get("box"), str) else None
+                box = box or (f.parent.name if f.parent.name in lacking else None)
+                if box in lacking and ("check" in r or "check_done" in r) \
+                        and "chained_from" not in r:
+                    found.append({**r, "box": box})
+    return found
+
+
 def load_series(run: Path, jobs: dict[str, dict],
                 check_speed: bool = True) -> dict[str, dict[str, dict]]:
     """{series: {job id: point}} after V23 and V6; V13 (every planned point present) is
@@ -166,6 +194,8 @@ def load_series(run: Path, jobs: dict[str, dict],
         records = read_jsonl(series_dir / "encodes.jsonl")
         if not any(is_job(r) for r in records):  # an attempt that coded nothing (no series)
             continue
+        # first: a machine's start set precedes the families it timed (valid_families)
+        records = chained_check_sets(run, series, records) + records
         # a point needs a valid time from these records unless a re-timing gives it (then any
         # coded stream serves)
         if check_speed:
