@@ -218,6 +218,9 @@ In `crates/nc-dsp/src/codec_txfm/neon.rs`, the H.264 chroma forward path
 uses the fused pixel subtraction and four 4x4 transforms of
 `WelsDctFourT4_AArch64_neon`, implemented with the existing Rust butterfly.
 
+The same module's NEON inverse-add uses the fused predictor addition and
+clipping of `WelsIDctT4Rec_AArch64_neon` with wide intermediate arithmetic.
+
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
 

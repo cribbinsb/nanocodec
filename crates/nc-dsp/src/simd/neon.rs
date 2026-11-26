@@ -1311,19 +1311,23 @@ impl I16x8Shuffles for I16x8 {
 /// Register transpose shared by residual stores and fused reconstruction.
 #[inline(always)]
 fn transpose_i32x4(rows: &[I32x4]) -> [I32x4; 4] {
-    let r = [rows[0], rows[1], rows[2], rows[3]];
-    // SAFETY: NEON kernels only (module docs).
-    let out = unsafe {
-        let t01 = vtrnq_s32(r[0].0, r[1].0);
-        let t23 = vtrnq_s32(r[2].0, r[3].0);
+    transpose_i32x4_vectors([rows[0].0, rows[1].0, rows[2].0, rows[3].0]).map(I32x4)
+}
+
+/// Transpose a 4x4 tile held in four NEON registers.
+#[inline(always)]
+pub(crate) fn transpose_i32x4_vectors([a, b, c, d]: [int32x4_t; 4]) -> [int32x4_t; 4] {
+    // SAFETY: called from NEON kernels.
+    unsafe {
+        let ab = vtrnq_s32(a, b);
+        let cd = vtrnq_s32(c, d);
         [
-            vcombine_s32(vget_low_s32(t01.0), vget_low_s32(t23.0)),
-            vcombine_s32(vget_low_s32(t01.1), vget_low_s32(t23.1)),
-            vcombine_s32(vget_high_s32(t01.0), vget_high_s32(t23.0)),
-            vcombine_s32(vget_high_s32(t01.1), vget_high_s32(t23.1)),
+            vcombine_s32(vget_low_s32(ab.0), vget_low_s32(cd.0)),
+            vcombine_s32(vget_low_s32(ab.1), vget_low_s32(cd.1)),
+            vcombine_s32(vget_high_s32(ab.0), vget_high_s32(cd.0)),
+            vcombine_s32(vget_high_s32(ab.1), vget_high_s32(cd.1)),
         ]
-    };
-    out.map(I32x4)
+    }
 }
 
 /// Two 8x8 byte transposes at once: byte `j` of the low (high) half of

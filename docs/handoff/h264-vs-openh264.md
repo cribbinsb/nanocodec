@@ -185,3 +185,23 @@ NEON checkasm passed 1,843,782 cases on Jetson. SVE2 under QEMU passed
 1,406,160. Native AVX2 and AVX-512 checkasm passed 1,812,781 cases each.
 All 54 H.264 preset streams were byte-identical on Jetson across crowd,
 static and pan, at fixed QP and two CBR settings, 45 frames each.
+
+## Inverse transform and predictor addition
+
+OpenH264 keeps its inverse transform and prediction addition in the same
+register schedule. The NEON reconstruction now does this for H.264 coded
+AC blocks in both encode and decode. A deinterleaving load transposes the
+scaled coefficients. Both butterflies use 32-bit lanes through the second
+pass and finish by rounding, adding and clipping two output rows at a time.
+The shared block drivers retain their zero and DC-only paths.
+
+In a matched four-block probe at coefficient magnitudes up to 1,024,
+the old path took 586 executed Arm instructions, OpenH264 took 125,
+and the full-range Rust path took 289. A guarded two-block prototype took
+188 but required its bounds check and wide fallback. All 1,536 common-range
+fixtures matched OpenH264, and another 4,608 scaled fixtures matched the
+existing full-range path. Instruction counts came from single-instruction
+QEMU traces, with the same harness overhead across candidates.
+
+The full-register path passed all 54 H.264 preset stream comparisons on
+Jetson. NEON and emulated SVE2 checkasm passed 1,843,782 and 1,406,160 cases.

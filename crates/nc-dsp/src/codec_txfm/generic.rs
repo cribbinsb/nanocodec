@@ -1565,6 +1565,9 @@ fn add_block<V: I32Lanes>(block: &[i32], n: usize, dst: &mut [u8], stride: usize
     }
 }
 
+/// Inverse and add one already-scaled H.264 4x4 block containing AC.
+type H264AddAc4Fn = unsafe fn(&[i16; 16], &mut [u8], usize);
+
 /// H.264 residual reconstruction of 4x4 blocks in place: each block of
 /// `levels` (raster order, `blocks_wide` per row of blocks) is scaled
 /// (§8.5.12.1 as [`h264_dequantize`] with `ls` and `shift`), its position 0
@@ -1585,6 +1588,7 @@ pub(crate) unsafe fn h264_add_inverse_4x4<V: I32Lanes>(
     blocks_wide: usize,
     dst: &mut [u8],
     stride: usize,
+    add_ac: H264AddAc4Fn,
 ) {
     for (b, block) in levels.iter().enumerate() {
         let origin = (b / blocks_wide) * 4 * stride + (b % blocks_wide) * 4;
@@ -1611,7 +1615,7 @@ pub(crate) unsafe fn h264_add_inverse_4x4<V: I32Lanes>(
             if let Some(d) = dc_level {
                 scaled[0] = d;
             }
-            add_inverse_4x4::<V, i16>(&scaled, dst, stride);
+            add_ac(&scaled, dst, stride);
         }
     }
 }
@@ -1630,6 +1634,7 @@ pub(crate) unsafe fn h264_add_scaled_4x4<V: I32Lanes>(
     blocks_wide: usize,
     dst: &mut [u8],
     stride: usize,
+    add_ac: H264AddAc4Fn,
 ) {
     for (b, block) in coeffs.iter().enumerate() {
         let origin = (b / blocks_wide) * 4 * stride + (b % blocks_wide) * 4;
@@ -1646,7 +1651,7 @@ pub(crate) unsafe fn h264_add_scaled_4x4<V: I32Lanes>(
             continue;
         }
         // SAFETY: forwarded contract.
-        unsafe { add_inverse_4x4::<V, i16>(block, dst, stride) };
+        unsafe { add_ac(block, dst, stride) };
     }
 }
 
@@ -1668,6 +1673,7 @@ pub(crate) unsafe fn h264_add_scaled_mb<V: I32Lanes>(
     (coded, ac): (u16, u16),
     dst: &mut [u8],
     stride: usize,
+    add_ac: H264AddAc4Fn,
 ) {
     let mut remaining = coded;
     while remaining != 0 {
@@ -1684,7 +1690,7 @@ pub(crate) unsafe fn h264_add_scaled_mb<V: I32Lanes>(
             );
         } else {
             // SAFETY: forwarded contract.
-            unsafe { add_inverse_4x4::<V, i16>(&coeffs[b], dst, stride) };
+            unsafe { add_ac(&coeffs[b], dst, stride) };
         }
     }
 }
@@ -1695,15 +1701,15 @@ pub(crate) unsafe fn h264_add_scaled_mb<V: I32Lanes>(
 ///
 /// As [`h264_add_inverse_4x4`].
 #[inline(always)]
-unsafe fn add_inverse_4x4<V: I32Lanes, E: Element>(
-    scaled: &[E; 16],
+pub(crate) unsafe fn add_inverse_4x4<V: I32Lanes>(
+    scaled: &[i16; 16],
     dst: &mut [u8],
     stride: usize,
 ) {
     let mut residual = [0i32; 16];
     // SAFETY: forwarded contract.
     unsafe {
-        rows_then_columns::<V, E, H264Idct4, H264Idct4, _, 4>(
+        rows_then_columns::<V, i16, H264Idct4, H264Idct4, _, 4>(
             scaled,
             4,
             NO_ROUNDING,
@@ -2123,7 +2129,7 @@ macro_rules! codec_txfm_kernels {
             stride: usize,
         ) {
             // SAFETY: see the module docs.
-            unsafe { g::h264_add_inverse_4x4::<$v4>(levels, dc, scale, blocks_wide, dst, stride) }
+            unsafe { g::h264_add_inverse_4x4::<$v4>(levels, dc, scale, blocks_wide, dst, stride, g::add_inverse_4x4::<$v4>) }
         }
 
         $(#[$attr])*
@@ -2145,7 +2151,7 @@ macro_rules! codec_txfm_kernels {
             stride: usize,
         ) {
             // SAFETY: see the module docs.
-            unsafe { g::h264_add_scaled_4x4::<$v4>(coeffs, blocks_wide, dst, stride) }
+            unsafe { g::h264_add_scaled_4x4::<$v4>(coeffs, blocks_wide, dst, stride, g::add_inverse_4x4::<$v4>) }
         }
 
         $(#[$attr])*
@@ -2156,7 +2162,7 @@ macro_rules! codec_txfm_kernels {
             stride: usize,
         ) {
             // SAFETY: see the module docs.
-            unsafe { g::h264_add_scaled_mb::<$v4>(coeffs, masks, dst, stride) }
+            unsafe { g::h264_add_scaled_mb::<$v4>(coeffs, masks, dst, stride, g::add_inverse_4x4::<$v4>) }
         }
 
         $(#[$attr])*
