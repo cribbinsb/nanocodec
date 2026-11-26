@@ -1414,6 +1414,19 @@ def plan_timing(a) -> dict:
     return plan
 
 
+def region_quota_fits(region: str, instance_type: str) -> bool:
+    """Whether the region's spot vCPU quota can hold one machine of the type at all (several
+    regions have a 5-vCPU quota: a capacity search there only waits on the quota)."""
+    import boto3
+    from aws_session import spot_quota
+    vcpus = boto3.client("ec2", region_name=region).describe_instance_types(
+        InstanceTypes=[instance_type])["InstanceTypes"][0]["VCpuInfo"]["DefaultVCpus"]
+    fits = spot_quota(region) >= vcpus
+    if not fits:
+        say(f"{region}: spot quota below one {instance_type} ({vcpus} vCPU): left out")
+    return fits
+
+
 def spot_price(region: str, instance_type: str) -> float | None:
     """The cheapest current spot price of a type in a region (None: not offered, or a region
     this account has not enabled: AuthFailure)."""
@@ -1470,7 +1483,8 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
                            arch=image_arch(plan["instance_type"]),
                            tags={"Owner": "bench", "Series": a.series, "Layout": "half"})
 
-    regions = wholebox.capacity_regions(spot_price, plan["instance_type"])
+    regions = [r for r in wholebox.capacity_regions(spot_price, plan["instance_type"])
+               if region_quota_fits(r, plan["instance_type"])]
     local = a.run / "series" / a.series / name
     s = wholebox.open_session(spec_for, regions, stop, clients)
     try:
