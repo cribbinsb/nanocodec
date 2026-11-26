@@ -55,6 +55,13 @@ HERE = Path(__file__).absolute().parent
 sys.path.insert(0, str(HERE))
 import box  # noqa: E402  (shipped beside this file)
 
+#: The report's V7 clock rule (report.MIN_CLOCK_SHARE, MIN_CLOCK_WALL_S; a test keeps them
+#: equal), applied here as well, so a timing it would refuse is coded again at once on the
+#: same, now warm core instead of leaving a job for another machine (owner, 2026-11-26).
+CLOCK_MIN_SHARE, CLOCK_MIN_WALL_S = 0.95, 0.25
+#: Timed encodes seen before the running median clock is trusted.
+CLOCK_MIN_SAMPLES = 20
+
 #: D13: slots on every second physical core, starting at core 1 (core 0 holds the harness).
 SLOT_START, SLOT_STRIDE = 1, 2
 #: The check set's repeats at each check point (section 6).
@@ -112,6 +119,7 @@ class FamilyPass:
         self.lock = threading.Lock()
         self.busy = self.settled = self.refused = 0
         self.retried: set[str] = set()
+        self.clocks: list[float] = []  # median clock of each timed encode so far (MHz)
         self.interrupted = False
         self.error: BaseException | None = None
 
@@ -155,10 +163,29 @@ class FamilyPass:
                 with self.lock:
                     self.error = error
                 return
+            if timed and self.clock_too_low(rec):
+                self.timing_refused(job, box.TimingRefusal(
+                    f"V7: clock {rec['mhz_median']:.0f} MHz under {CLOCK_MIN_SHARE:.0%} of the "
+                    f"run's median"), now=True)
+                continue
             if timed:
                 self.done_timed({**rec, "load": load, **self.extra}, job["family"])
 
-    def timing_refused(self, job: dict, why: Exception) -> None:
+    def clock_too_low(self, rec: dict) -> bool:
+        """Whether the report would refuse this timing for a low clock (V7)."""
+        mhz = rec.get("mhz_median")
+        if not mhz:
+            return False
+        with self.lock:
+            self.clocks.append(float(mhz))
+            ordered = sorted(self.clocks)
+            median = ordered[len(ordered) // 2]
+            enough = len(ordered) >= CLOCK_MIN_SAMPLES
+        return enough and rec.get("wall_s", 0) >= CLOCK_MIN_WALL_S and mhz < CLOCK_MIN_SHARE * median
+
+    def timing_refused(self, job: dict, why: Exception, now: bool = False) -> None:
+        """A refused timing is coded again once: at the end of the pass, or with `now` next
+        (a low clock: the core that just finished is warm)."""
         with self.lock:
             self.busy -= 1
             if job["id"] in self.retried:
@@ -167,7 +194,10 @@ class FamilyPass:
                 self.settle(job["family"])
             else:
                 self.retried.add(job["id"])
-                self.queue.append(job)  # coded again once, at the end of the pass
+                if now:
+                    self.queue.insert(0, job)
+                else:
+                    self.queue.append(job)
                 self.write({"id": job["id"], "retry": str(why), **self.extra})
 
     def done_timed(self, rec: dict, family: str) -> None:

@@ -83,3 +83,10 @@ def test_regions_near_the_bid_are_tried_last():
     regions = wholebox.capacity_regions(lambda r, t: prices.get(r), "c8g.metal-24xl")
     assert regions[0] == "eu-north-1" and regions[-1] == "eu-west-1"
     assert regions.index("eu-central-1") < regions.index("us-west-2")
+
+
+def test_halfload_clock_rule_matches_the_report():
+    import halfload
+    import report
+    assert (halfload.CLOCK_MIN_SHARE, halfload.CLOCK_MIN_WALL_S) == \
+        (report.MIN_CLOCK_SHARE, report.MIN_CLOCK_WALL_S)
