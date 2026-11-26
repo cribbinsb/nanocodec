@@ -160,10 +160,14 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
     """One local scoring pass over `encodes`; returns its scores.jsonl."""
     out = work / "out"
     (out / "streams").mkdir(parents=True, exist_ok=True)
-    encodes = [dict(r) for r in encodes]
+    encodes = list({r["id"]: dict(r) for r in encodes}.values())  # a merged and a box record
     for r in encodes:
         source = base / r.pop("stream_src", r["stream"])
+        if not source.exists():  # a box's stream merged into the series since it was listed
+            source = base / r["stream"]
         target = out / r["stream"]
+        if target.is_symlink() and not target.exists():
+            target.unlink()  # dangling from an earlier pass
         if not target.exists():
             target.symlink_to(source.resolve())
     (out / "encodes.jsonl").write_text("\n".join(map(json.dumps, encodes)) + "\n")
