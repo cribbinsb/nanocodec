@@ -904,16 +904,6 @@ impl CodecBackend for Av2Backend {
         // identical (one-key streams keep their first key), final check BETTER at 1/150 and 1/300:
         // medium -1.34 / -0.31 %, fast -0.98 / -0.40 %, faster -1.05 / -0.34 %.
         ("rate.key_cap_buffer_first", 0.8),
-        // Causal R2 first-key refinement was screened on H.264/HEVC/AV1/VVC;
-        // pin AV2 to its pre-R2 defaults until AV2 L3 is screened.
-        ("rate.key_cap_frames_first", 0.0),
-        ("rate.first_key_keep_loan", 0.0),
-        ("rate.first_key_refine_qp", 0.0),
-        ("rate.first_key_cold_learn_damp", 0.0),
-        ("rate.r1_inter_min_3", 0.0),
-        ("rate.r1_rd_split", 0.0),
-        ("rate.r1_lambda_scale", 0.0),
-        ("rate.startup_temporal_ref", 0.0),
         // Where the winner walk runs (Slow), it also walks a winner at the
         // skip vector (the first reference vector,
         // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip
