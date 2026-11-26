@@ -40,3 +40,20 @@ def test_a_missing_stream_is_found_on_the_twin_chip_by_sha(tmp_path):
         {"id": "f|c|cbr500", "stream": "streams/a.ivf", "stream_sha256": "aa"}) + "\n")
     found = localscore.twin_streams(run, run / "series" / "c8i")
     assert found == {"aa": twin / "streams" / "a.ivf"}
+
+
+def test_a_reused_pass_directory_never_leaves_a_stale_entry(tmp_path):
+    """A series' scores.jsonl entry is preferred; a rewritten pass file drops its entries."""
+    bench = tmp_path / "bench"
+    series = bench / "bp4-x-ours-c8i" / "series" / "c8i"
+    pass_out = series / "scorelocal-0" / "out"
+    pass_out.mkdir(parents=True)
+    rec = {"id": "f|c|cbr500", "stream_sha256": "aa", "per_frame": {"vmaf_v1": [1.0]}}
+    (pass_out / "scores.jsonl").write_text(json.dumps(rec) + "\n" + json.dumps(
+        {**rec, "id": "f|c|cbr800", "stream_sha256": "bb"}) + "\n")
+    index = tmp_path / "index"
+    assert localscore.refresh_index(index, bench)["aa"][0].endswith("out/scores.jsonl")
+    (series / "scores.jsonl").write_text(json.dumps(rec) + "\n")
+    (pass_out / "scores.jsonl").write_text("")  # the directory reused by a later pass
+    known = localscore.refresh_index(index, bench)
+    assert known["aa"][0] == str(series / "scores.jsonl") and "bb" not in known
