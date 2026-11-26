@@ -751,6 +751,23 @@ impl<const SVE2: bool> I16Lanes for I16x8Kernel<SVE2> {
             }
         }
     }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    #[inline(always)]
+    unsafe fn horizontal_dot_8tap(
+        src: *const i16,
+        taps: [i16; 8],
+        round: i32,
+        shift: u32,
+    ) -> Option<Self> {
+        if SVE2 {
+            // SAFETY: the SVE2 table was selected and the caller checked the row.
+            let (lo, hi) = unsafe { crate::simd::sve2::horizontal_8tap(src, &taps) };
+            Some(Self::acc_round_shift_narrow([lo, hi], round, shift))
+        } else {
+            None
+        }
+    }
 }
 
 // ---------------------------------------------------------------- I16x4 ----
@@ -1141,23 +1158,6 @@ impl I16x8 {
 impl<const SVE2: bool> I16Pairs for I16x8Kernel<SVE2> {
     const FAST_PAIR_DOT: bool = false;
     type Pairs = I32x4;
-
-    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-    #[inline(always)]
-    unsafe fn horizontal_dot_8tap(
-        src: *const i16,
-        taps: [i16; 8],
-        round: i32,
-        shift: u32,
-    ) -> Option<Self> {
-        if SVE2 {
-            // SAFETY: the SVE2 table was selected and the caller checked the row.
-            let (lo, hi) = unsafe { crate::simd::sve2::horizontal_8tap(src, &taps) };
-            Some(Self::acc_round_shift_narrow([lo, hi], round, shift))
-        } else {
-            None
-        }
-    }
 
     #[inline(always)]
     fn splat_pair(first: i16, second: i16) -> Self {

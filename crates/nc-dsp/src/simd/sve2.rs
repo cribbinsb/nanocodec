@@ -83,16 +83,18 @@ const HORIZONTAL_PAIRS: [[u8; 16]; 4] = [
     [6, 7, 8, 9, 10, 11, 12, 13, 8, 9, 10, 11, 12, 13, 14, 15],
 ];
 
+/// Two groups of four sample/weight products, accumulated in signed words.
+///
+/// # Safety
+/// SVE2 is available and INDEX selects one group of four coefficients.
 #[inline(always)]
-unsafe fn indexed_dot<const INDEX: u32>(
+pub(crate) unsafe fn dot_halfwords<const INDEX: u32>(
     mut acc: int64x2_t,
-    source: uint8x16_t,
-    indices: uint8x16_t,
+    pixels: int16x8_t,
     taps: int16x8_t,
 ) -> int64x2_t {
     // SAFETY: the table selected SVE2 and all operands are initialized.
     unsafe {
-        let pixels = vreinterpretq_s16_u8(vqtbl1q_u8(source, indices));
         asm!(
             aliases!(acc, pixels, taps),
             "sdot nc_sve_acc.d, nc_sve_pixels.h, nc_sve_taps.h[{index}]",
@@ -103,6 +105,17 @@ unsafe fn indexed_dot<const INDEX: u32>(
         );
     }
     acc
+}
+
+#[inline(always)]
+unsafe fn indexed_dot<const INDEX: u32>(
+    acc: int64x2_t,
+    source: uint8x16_t,
+    indices: uint8x16_t,
+    taps: int16x8_t,
+) -> int64x2_t {
+    // SAFETY: the caller supplies the transpose and enables SVE2.
+    unsafe { dot_halfwords::<INDEX>(acc, vreinterpretq_s16_u8(vqtbl1q_u8(source, indices)), taps) }
 }
 
 /// Eight adjacent outputs with dav1d's halfword SDOT schedule

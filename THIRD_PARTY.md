@@ -652,6 +652,10 @@ four-row transpose and merge schedule from
 `vpx_dsp/arm/vpx_convolve8_neon_i8mm.c` at commit
 `0ab8891af8fb3c68f1135f320d551ccc78b8a253`. It retains full-width
 accumulators for the unscaled coefficients and exact-size row loads.
+`crates/nc-dsp/src/vp9_mc_high/sve2.rs` follows the four-row SVE2
+vertical schedule in `vpx_dsp/arm/highbd_vpx_convolve8_sve2.c` at commit
+`98a119c2c67d41f6354281f2cb719c8229c30601`. It uses fixed-size transposes
+and stores within the existing VP9 clipping and averaging contract.
 `tools/codegen/gen_vp9_bool_vector.py` compiles original upstream C routines
 as a temporary external oracle; the resulting test vector is retained.
 `motion.rs` reimplements default-context motion-vector difference coding from
