@@ -1009,10 +1009,47 @@ impl<'a> Reader<'a> {
         Err(DecodeError::Malformed("AV2 entropy symbol"))
     }
 
+    /// Four-level coefficient models often land in the first interval.
+    /// Keep that comparison and its fixed three-entry update inline.
+    #[inline]
+    fn read_four<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
+        let range = self.range;
+        let value = self.value();
+        let first = range - scaled(cdf.inverse[0], range, 0, 4);
+        if value < first {
+            self.range = first;
+            self.normalize()?;
+            cdf.adapt(0);
+            return Ok(0);
+        }
+
+        let second = range - scaled(cdf.inverse[1], range, 1, 4);
+        let (symbol, lower, upper) = if value < second {
+            (1, first, second)
+        } else {
+            let third = range - scaled(cdf.inverse[2], range, 2, 4);
+            if value < third {
+                (2, second, third)
+            } else if value < range {
+                (3, third, range)
+            } else {
+                return Err(DecodeError::Malformed("AV2 entropy symbol"));
+            }
+        };
+        self.window -= u64::from(lower) << VALUE_SHIFT;
+        self.range = upper - lower;
+        self.normalize()?;
+        cdf.adapt(symbol);
+        Ok(symbol)
+    }
+
     /// Read a symbol and apply final AV2's trained-rate adaptation.
     /// # Errors
     /// Rejects invalid intervals and exhausted input.
     pub fn symbol<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
+        if N == 4 {
+            return self.read_four(cdf);
+        }
         let symbol = self.read_valid(&cdf.inverse)?;
         cdf.adapt(symbol);
         Ok(symbol)
