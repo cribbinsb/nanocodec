@@ -408,7 +408,7 @@ class Session:
                 continue
             max_price = min(zones.values()) * (1 if self.spec.on_demand else MAX_PRICE_FACTOR)
             if self.spec.spot_cap_usd and not self.spec.on_demand:
-                max_price = max(max_price, self.spec.spot_cap_usd)
+                max_price = self.spec.spot_cap_usd  # a flat bid: any zone up to the cap
             cap = self.cost(max_price, self.spec.lifetime_minutes / 60)
             market = "on demand" if self.spec.on_demand else "spot"
             say(f"{instance_type} in {self.spec.region}: {market} from "

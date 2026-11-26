@@ -1815,8 +1815,8 @@ def run_half(a) -> None:
     # home's price; a budget sized on home's price refused eu-central-1, 2026-11-25)
     longest = max(m["expected_s"] for m in plan["machines"])
     life_s = max(wholebox.MIN_LIFETIME_S, wholebox.SETUP_S + wholebox.LIFETIME_FACTOR * longest)
-    top = max(1.5 * wholebox.SPILL_PRICE_FACTOR * plan["price_per_h"], wholebox.BENCH_SPOT_CAP_USD)
-    need = round(top * life_s / 3600 + 0.05, 2)
+    # the bid is the flat owner cap (BENCH_SPOT_CAP_USD); 10 % headroom over its worst case
+    need = round(1.1 * wholebox.BENCH_SPOT_CAP_USD * life_s / 3600 + 0.05, 2)
     if a.budget < need:
         say(f"each machine's session budget raised from ${a.budget} to ${need} (its lifetime "
             f"at the spot cap)")
