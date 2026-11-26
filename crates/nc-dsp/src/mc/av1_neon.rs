@@ -29,7 +29,7 @@
 //! Kernel contract: see the `mc` module docs.
 
 mod horizontal_dot;
-mod horizontal_i8mm;
+use super::horizontal_i8mm;
 mod vertical_dot;
 
 use super::neon_dotprod::{DOT_PIXEL_BIAS, DotFilter};
