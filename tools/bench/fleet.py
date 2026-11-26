@@ -1560,8 +1560,10 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
                 print(f"{name}: rehearsal: terminating {s.instance_id} (a forced reclaim)")
                 s.ec2.terminate_instances(InstanceIds=[s.instance_id])
                 raise BoxLost("rehearsal reclaim")
-            status = s.ssh("cat bench/half.log.status 2>/dev/null; pgrep -f halfload.py >/dev/null "
-                           "|| echo DEAD", check=False, quiet=True)
+            # by its wrapper's PID: `pgrep -f halfload.py` would match this very ssh command
+            status = s.ssh("cat bench/half.log.status 2>/dev/null; "
+                           "kill -0 $(cat bench/half.log.pid) 2>/dev/null || echo DEAD",
+                           check=False, quiet=True)
             if status.returncode != 0:
                 if s.state() != "running":
                     raise BoxLost(f"the instance is {s.state()}")
