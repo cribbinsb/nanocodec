@@ -204,6 +204,16 @@ The shared rows matched 306/306 preset streams. Native checkasm passed
 SIMD128 passed 2,909,101 and 3,171,245 cases. The outlined-SIMD checks found
 zero functions. Measurements are under `work/astra-kernels-20261119/`.
 
+### AArch64 high-bit-depth eight-tap rows (2026-11-26)
+
+AV1 sharp and VP9 full-tap interpolation share the eight-output halfword
+SDOT row in `simd/sve2.rs`. In VP9, libvpx's rolling four-row vertical
+schedule consumes the horizontally clipped samples. The vertical pass
+clips again before the optional rounded average. On Graviton4 the
+SVE2 tier cut 10-bit VP9 whole-decode time by 1.34% on crowd and 1.04% on pan,
+with identical frame hashes. NEON and SVE2 each passed 4,758,064 Checkasm
+cases.
+
 ## 6. Loop filters
 
 | Variant | Module (lines) | Tiers | Technique | Hot | Arithmetic | Verdict |
