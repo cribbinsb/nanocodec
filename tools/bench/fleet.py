@@ -106,9 +106,10 @@ BENCH_VCPU_CAP = 1000
 #: is still the cheapest (docs/analysis/bp3-run-lessons-2026-11-24.md; `preflight` prints both).
 AVOID_ZONES = ("eu-north-1a",)
 EXCLUDED_FAMILIES = ("c7a",)
-#: The account's stop line (owner, 2026-11-24: the AWS cap is $800, the tools stop at $790):
+#: The account's stop line (owner, 2026-11-26: the AWS cap is $900, raised by $100 from $800;
+#: the tools stop at $890):
 #: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
-ACCOUNT_STOP_USD = 790.0
+ACCOUNT_STOP_USD = 890.0
 LEDGER_READ_TRIES = 5
 
 
