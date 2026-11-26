@@ -3322,17 +3322,17 @@ mod tests {
         config.strict_buffer = true;
         let full = controller_for(config).unwrap();
         assert_eq!(full.strict_occupancy, 0., "unset: the buffer starts full");
-        config.buffer_initial_ms = Some(600);
+        config.buffer_initial_ms = Some(200);
         let r = controller_for(config).unwrap();
         let capacity = r.settings.capacity;
         for occupancy in [r.occupancy, r.target_occupancy, r.strict_occupancy] {
-            assert!((occupancy - 0.4 * capacity).abs() < 1e-6);
+            assert!((occupancy - 0.8 * capacity).abs() < 1e-6);
         }
         // The first key is planned within the initial fullness, and the
         // budget a strict buffer allows it is no more.
-        assert!(r.key_bits_cap() <= 0.6 * capacity + 1e-6);
-        assert!(r.budget(true) <= 0.6 * capacity + 1e-6);
-        assert!(full.key_bits_cap() > 0.6 * capacity);
+        assert!(r.key_bits_cap() <= 0.2 * capacity + 1e-6);
+        assert!(r.budget(true) <= 0.2 * capacity + 1e-6);
+        assert!(full.key_bits_cap() > 0.2 * capacity);
     }
     #[test]
     fn initial_fullness_must_lie_within_the_buffer() {
@@ -3851,8 +3851,20 @@ mod tests {
     fn startup_camera_motion_caps_only_the_first_key() {
         // A binary fraction, exact as the f32 param.
         let cap = 0.25;
-        let mut still = controller_with(500_000, &[("rate.first_key_lookahead", cap as f32)]);
-        let mut moving = controller_with(500_000, &[("rate.first_key_lookahead", cap as f32)]);
+        let mut still = controller_with(
+            500_000,
+            &[
+                ("rate.first_key_lookahead", cap as f32),
+                ("rate.key_cap_frames_first", 0.),
+            ],
+        );
+        let mut moving = controller_with(
+            500_000,
+            &[
+                ("rate.first_key_lookahead", cap as f32),
+                ("rate.key_cap_frames_first", 0.),
+            ],
+        );
         assert!(still.wants_startup_motion());
         still.observe_startup_scene(STARTUP_CAMERA_MOTION / 2., 0.);
         moving.observe_startup_scene(STARTUP_CAMERA_MOTION * 2., 0.);
