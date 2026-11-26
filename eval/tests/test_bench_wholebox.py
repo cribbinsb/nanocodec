@@ -70,6 +70,22 @@ def test_a_timing_refusal_is_coded_again_once_and_too_many_refuse_the_family():
     assert any("timing_refused" in r for r in written)
 
 
+def test_a_mixed_pass_has_no_filler_and_ends_each_family_with_its_last_job():
+    jobs = [{**job(n, s), "id": f"{f}|{n}", "family": f}
+            for f, n, s in (("f1", "a", 3), ("f2", "b", 2), ("f1", "c", 1), ("f2", "d", 0.5))]
+    enc, written = FakeEncoder(), []
+    outcome = halfload.FamilyPass("mixed", jobs, [1, 3], enc, written.append, lambda: False,
+                                  filler=False).run()
+    assert outcome == "done"
+    assert all(timed for _, _, timed in enc.calls)  # no filler
+    assert sorted(c[0] for c in enc.calls) == sorted(j["id"] for j in jobs)
+    ends = [r["family_done"] for r in written if "family_done" in r]
+    assert sorted(ends) == ["f1", "f2"]
+    for fam in ("f1", "f2"):  # a family ends after its last job's record
+        last = max(i for i, r in enumerate(written) if r.get("id", "").startswith(fam))
+        assert written.index({"family_done": fam}) > last
+
+
 def test_a_stop_interrupts_the_pass():
     jobs = [job(n, 1) for n in "abcdef"]
     calls = []

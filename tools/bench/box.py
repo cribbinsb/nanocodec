@@ -331,7 +331,7 @@ def timed_encode(job: dict, cpu: int, group: Path | None, paths: dict[str, Path]
     stream = paths["OUTPUT"]
     stream.unlink(missing_ok=True)
     stderr_path = scratch / "stderr.txt"
-    ticks0, t0 = cpu_ticks(cpu), time.monotonic()
+    ticks0, t0, start_unix = cpu_ticks(cpu), time.monotonic(), time.time()
     move = (lambda: (group / "cgroup.procs").write_text(str(os.getpid()))) if group else None
     harness = None if group or DARWIN else os.sched_getaffinity(0)
     with open(stderr_path, "wb") as err:
@@ -361,13 +361,15 @@ def timed_encode(job: dict, cpu: int, group: Path | None, paths: dict[str, Path]
     sampler.join()
     total = sum(ticks1) - sum(ticks0)
     if DARWIN:
-        return {"end_unix": round(time.time(), 1), "wall_s": wall, "steal": 0.0,
+        return {"start_unix": start_unix, "end_unix": round(time.time(), 1), "wall_s": wall,
+                "steal": 0.0,
                 "cpu_s": darwin["cycles"] / DARWIN_REF_HZ, "time_measure": "cycles at 4.0 GHz",
                 **darwin, "major_faults": 0, "working_threads": sampler.working(),
                 "cpus_allowed": [], "mhz_median": None, "mhz_min": None, "status": status,
                 "stderr_head": stderr_path.read_bytes()[:STDERR_KEPT].decode(errors="replace")}
     cpu_s = usage.ru_utime + usage.ru_stime
-    return {"end_unix": round(time.time(), 1),  # for the driver's measured rates
+    return {"start_unix": start_unix,  # with end_unix, each slot's gaps between encodes
+            "end_unix": round(time.time(), 1),  # for the driver's measured rates
             "cpu_s": cpu_s, "user_s": usage.ru_utime, "sys_s": usage.ru_stime, "wall_s": wall,
             "steal": (ticks1[STEAL_FIELD] - ticks0[STEAL_FIELD]) / max(1, total),
             "major_faults": usage.ru_majflt, "working_threads": sampler.working(),
