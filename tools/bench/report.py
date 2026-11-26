@@ -204,7 +204,14 @@ def load_series(run: Path, jobs: dict[str, dict],
                                   for b, why in refused.items()})
         else:
             encodes = [r for r in records if is_job(r)]
-        scores = {r["id"]: r for r in read_jsonl(series_dir / "scores.jsonl")}
+        scores: dict[str, dict] = {}
+        for r in read_jsonl(series_dir / "scores.jsonl"):
+            # a later record wins, but a refusal never displaces a valid score of the same id
+            # (2026-11-26: a pass that raced a merge found the stream moved and recorded it
+            # refused after another pass had scored it)
+            if "refused" in r and r["id"] in scores and "refused" not in scores[r["id"]]:
+                continue
+            scores[r["id"]] = r
         coded = {r["id"]: r for r in encodes if r["id"] in jobs}
         hashes = {r["stream_sha256"] for r in encodes}
         points = {}
