@@ -1091,7 +1091,10 @@ def scored(base: Path) -> set[str]:
         with open(path) as f:
             for line in f:  # a score record carries per-frame metrics: read only its id
                 if line.strip() and '"refused"' not in line:
-                    done.add(json.loads(line[:line.index(', "')] + "}")["id"])
+                    try:
+                        done.add(json.loads(line[:line.index(', "')] + "}")["id"])
+                    except (ValueError, KeyError):
+                        continue  # a line cut short (a killed writer): its stream is rescored
     return done
 
 

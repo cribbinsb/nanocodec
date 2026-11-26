@@ -87,15 +87,13 @@ def unscored(base: Path, scored: set[str], ids: set[str] | None, rescore) -> lis
     records = []
     path = base / "encodes.jsonl"
     if path.exists():
-        records += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        records += whole_records(path.read_text())
     # A running series keeps its records per machine until `merge` at the run's end; reading
     # them here lets `--follow` score beside encoding (`stream_src` names the stream in its box).
     for box in sorted(b for b in base.glob("box*") if (b / "encodes.jsonl").exists()):
-        for line in (box / "encodes.jsonl").read_text().splitlines():
-            if line.strip():
-                r = json.loads(line)
-                if "stream" in r and (box / r["stream"]).exists():
-                    records.append({**r, "stream_src": f"{box.name}/{r['stream']}"})
+        for r in whole_records((box / "encodes.jsonl").read_text()):
+            if "stream" in r and (box / r["stream"]).exists():
+                records.append({**r, "stream_src": f"{box.name}/{r['stream']}"})
     encodes = list({r["id"]: r for r in records
                     if "stream" in r and "canary" not in r and "reference" not in r
                     and "check" not in r}.values())  # BP-4 check sets are timing checks only
@@ -109,6 +107,19 @@ def unscored(base: Path, scored: set[str], ids: set[str] | None, rescore) -> lis
 CLIP_CACHE_ENV = "NC_BENCH_CLIP_CACHE"
 #: The scoring workers (LOCAL_WORKERS_MAX by default), raised while the benchmark scores.
 WORKERS_ENV = "NC_LOCAL_SCORE_WORKERS"
+
+
+def whole_records(text: str) -> list[dict]:
+    """The JSON lines of `text` that parse; a line still being copied from a machine, or cut
+    short by a killed writer, is left out (it is read again on the next pass)."""
+    out = []
+    for line in text.splitlines():
+        if line.strip():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+    return out
 
 
 def stage_clips(run: Path, clips: set[str], target: Path) -> None:
@@ -226,7 +237,8 @@ def run_shards(run: Path, out: Path, clips: Path, workers: int, encodes: list[di
     for old in sorted(out.parent.glob("shard*")):  # a killed pass's shares: keep their scores
         if (old / "scores.jsonl").exists():
             with open(out / "scores.jsonl", "a") as merged:
-                merged.write((old / "scores.jsonl").read_text())
+                merged.writelines(json.dumps(r) + "\n"
+                                  for r in whole_records((old / "scores.jsonl").read_text()))
         shutil.rmtree(old)
     for k in range(processes):
         shard = out.parent / f"shard{k}"
@@ -241,7 +253,8 @@ def run_shards(run: Path, out: Path, clips: Path, workers: int, encodes: list[di
         for shard, proc in running:
             codes.append(proc.wait())
             if (shard / "scores.jsonl").exists():
-                merged.write((shard / "scores.jsonl").read_text())
+                merged.writelines(json.dumps(r) + "\n"
+                                  for r in whole_records((shard / "scores.jsonl").read_text()))
             shutil.rmtree(shard)
     return codes
 
