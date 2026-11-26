@@ -52,3 +52,34 @@ def test_the_next_run_of_a_chain_moves_the_machines_own_stop_on():
     command = fleet.next_stage_command("bench-bp4-hist-c8i")
     assert "shutdown -c" in command and f"shutdown -h +{fleet.MACHINE_EXTEND_MINUTES}" in command
     assert "bench-bp4-hist-c8i/clips" in command and "out-bench-bp4-hist-c8i" in command
+
+
+def test_an_interrupted_halfload_never_chains(monkeypatch, tmp_path):
+    """A spot notice or STOP ends halfload with an `interrupted` record: the machine is lost,
+    so serve_run raises BoxLost and the chain never takes another run on it."""
+    import types
+    import pytest
+    run = tmp_path / "bp4-r-c8g"
+    local = run / "series" / "c8g" / "box0"
+    local.mkdir(parents=True)
+    (local / "encodes.jsonl").write_text(json.dumps({"interrupted": "mixed"}) + "\n")
+
+    class Box:
+        def start_detached(self, *a, **k): pass
+        def download_new(self, *a, **k): return 0
+        def ssh(self, *a, **k): return types.SimpleNamespace(returncode=0, stdout="0\n")
+        def state(self): return "running"
+    a = types.SimpleNamespace(series="c8g", chaos=False)
+    import threading
+    monkeypatch.setattr(fleet.wholebox if hasattr(fleet, "wholebox") else __import__("wholebox"),
+                        "POLL_S", 0, raising=False)
+    with pytest.raises(fleet.BoxLost):
+        fleet.serve_run(a, Box(), run, tmp_path, "bench", "box0", threading.Event(), "none")
+
+
+def test_regions_near_the_bid_are_tried_last():
+    import wholebox
+    prices = {"eu-north-1": 0.41, "eu-west-1": 1.92, "eu-central-1": 1.10, "us-west-2": 1.30}
+    regions = wholebox.capacity_regions(lambda r, t: prices.get(r), "c8g.metal-24xl")
+    assert regions[0] == "eu-north-1" and regions[-1] == "eu-west-1"
+    assert regions.index("eu-central-1") < regions.index("us-west-2")

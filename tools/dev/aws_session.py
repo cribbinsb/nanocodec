@@ -63,6 +63,8 @@ SSH_USER = "ubuntu"
 #: Max spot price we bid, relative to the current lowest AZ price: high enough
 #: not to be outbid within a session, low enough to bound the cost.
 MAX_PRICE_FACTOR = 1.5
+#: A zone priced above this share of the session's bid is tried after the cheaper ones.
+NEAR_BID_SHARE = 0.8
 #: The AWS Pricing API's endpoint region (it serves every region's prices).
 PRICING_REGION = "us-east-1"
 #: The account's spot quota is full (EC2 error code): instances still shutting down count.
@@ -690,9 +692,13 @@ class Session:
         """Launch `candidate` in its cheapest zone with capacity: LAUNCHED, NO_ROOM (no
         zone had capacity) or QUOTA (the account's spot quota is full)."""
         from botocore.exceptions import ClientError
-        # cheapest first (the preferred zone before all); a zone without capacity is skipped
+        # the preferred zone first, then cheapest first, a zone priced near the bid last (it is
+        # reclaimed as soon as the price passes the bid); a zone without capacity is skipped
+        def order(z: str) -> tuple:
+            near_bid = candidate.zones[z] > NEAR_BID_SHARE * candidate.max_price
+            return (z != self.spec.preferred_zone, near_bid, candidate.zones[z])
         for zone in sorted((z for z in candidate.zones if z not in self.spec.excluded_zones),
-                           key=lambda z: z != self.spec.preferred_zone):
+                           key=order):
             subnets = self.ec2.describe_subnets(Filters=[
                 {"Name": "availability-zone", "Values": [zone]},
                 {"Name": "default-for-az", "Values": ["true"]}])["Subnets"]

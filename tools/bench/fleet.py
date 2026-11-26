@@ -1779,6 +1779,12 @@ def serve_run(a, s, run: Path, staged: Path, remote: str, name: str, stop: threa
             refused = [r["refused"] for r in records if "refused" in r]
             if refused:
                 raise BoxRefused(refused[-1])
+            interrupted = [r["interrupted"] for r in records if "interrupted" in r]
+            if interrupted:
+                # a spot notice or STOP ended halfload early: the machine is going, so it must
+                # not chain on (2026-11-26: two reclaimed machines took a next run and died);
+                # the slot replaces it, and the finally releases every claim at once
+                raise BoxLost(f"halfload interrupted ({interrupted[-1]})")
             return wholebox.settled_families(records)
 
 

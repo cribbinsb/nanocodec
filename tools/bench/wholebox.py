@@ -226,16 +226,23 @@ class Assignments:
             return before - len(self.todo[index])
 
 
+#: A region or zone priced above this share of the bid is tried only after the cheaper ones.
+SAFE_PRICE_SHARE = 0.8
+
+
 def capacity_regions(price_of, instance_type: str) -> list[str]:
     """The regions a launch round tries: home, then spill regions within SPILL_PRICE_FACTOR of
     home's price (`price_of(region, type)`: the cheapest spot price there, or None)."""
     home = price_of(HOME_REGION, instance_type)
-    out = [HOME_REGION]
+    priced = []
     for region in CAPACITY_REGIONS:
         price = price_of(region, instance_type)
         if home and price and price <= max(SPILL_PRICE_FACTOR * home, BENCH_SPOT_CAP_USD):
-            out.append(region)
-    return out
+            priced.append((price, region))
+    # cheapest first, and regions priced near the bid last: a machine there is reclaimed as
+    # soon as the price passes the cap (2026-11-26: two eu-west-1c machines at $1.917 of $2.00)
+    priced.sort(key=lambda pr: (pr[0] > SAFE_PRICE_SHARE * BENCH_SPOT_CAP_USD, pr[0]))
+    return [HOME_REGION, *(region for _, region in priced)]
 
 
 def open_session(spec_for, regions: list[str], stop: threading.Event, clients,
