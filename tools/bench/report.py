@@ -888,6 +888,15 @@ def apply_timing(points: dict[str, dict], timed: dict[str, dict], series: str) -
                             "`fleet.py missing` lists them")
 
 
+#: Failures of the machine, not the encoder (2026-11-26: a box's disk filled at 16:25 and 86
+#: encodes failed with ENOSPC before being coded again elsewhere): never listed under V26.
+INFRASTRUCTURE_ERRORS = ("No space left on device", "os error 28", "ENOSPC")
+
+
+def infrastructure_failure(message: str) -> bool:
+    return any(e in message for e in INFRASTRUCTURE_ERRORS)
+
+
 def encoder_failures(runs: list[Path], keep=lambda job_id: True) -> dict[str, dict]:
     """V26: points whose stream fails a standard decoder (a V9 score refusal) and is
     deterministic (coded more than once, every time to the same SHA-256) are failures of that
@@ -903,7 +912,8 @@ def encoder_failures(runs: list[Path], keep=lambda job_id: True) -> dict[str, di
     for run in runs:
         for series_dir in (run / "series").iterdir():
             for r in read_jsonl(series_dir / "scores.jsonl"):
-                if str(r.get("refused", "")).startswith("V9"):
+                if str(r.get("refused", "")).startswith("V9") \
+                        and not infrastructure_failure(str(r["refused"])):
                     refusals[r["id"]] = r["refused"]
             for r in read_jsonl(series_dir / "encodes.jsonl"):
                 if is_job(r) and r["id"] in refusals:

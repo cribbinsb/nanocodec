@@ -227,12 +227,18 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
         source = base / r.pop("stream_src", r["stream"])
         if not source.exists():  # a box's stream merged into the series since it was listed
             source = base / r["stream"]
+        if source.exists() and r.get("bytes") and source.stat().st_size != r["bytes"]:
+            # not this record's stream: a failed attempt's partial file under the same name
+            # (2026-11-26: a full box disk left 86 such files; V23 refused them every pass)
+            source = base / "streams" / "nonexistent"
         if not source.exists():
             # the stream never reached the PC (2026-11-26: a full box disk at 16:25 lost 5,526
             # of ours-ours-c8i's streams): the other chip's run holds the byte-identical
             # stream when the SHA-256 matches (ours is bit-exact across chips)
             twins = twin_streams(run, base) if twins is None else twins
             twin = twins.get(r.get("stream_sha256", ""))
+            if twin is not None and r.get("bytes") and twin.stat().st_size != r["bytes"]:
+                twin = None
             if twin is None:
                 lost.append(r["id"])
                 continue
