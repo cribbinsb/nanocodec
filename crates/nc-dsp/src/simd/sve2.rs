@@ -10,7 +10,10 @@
     reason = "These operations stay in their caller's ISA context."
 )]
 
-use core::arch::aarch64::{int16x8_t, int32x4_t, uint32x4_t};
+use core::arch::aarch64::{
+    int16x8_t, int32x4_t, int64x2_t, uint8x16_t, uint32x4_t, vdupq_n_s64, vld1q_s16, vld1q_u8,
+    vqtbl1q_u8, vreinterpretq_s16_u8, vreinterpretq_s32_s64, vreinterpretq_u8_s16, vuzp1q_s32,
+};
 use core::arch::asm;
 
 macro_rules! aliases {
@@ -69,6 +72,65 @@ pub(crate) unsafe fn add_squares(mut sum: int32x4_t, diff: int16x8_t) -> int32x4
         );
     }
     sum
+}
+
+/// Byte indices of two neighbouring four-tap windows. The last load
+/// starts a sample earlier, so its indices shift by two bytes.
+const HORIZONTAL_PAIRS: [[u8; 16]; 4] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 2, 3, 4, 5, 6, 7, 8, 9],
+    [4, 5, 6, 7, 8, 9, 10, 11, 6, 7, 8, 9, 10, 11, 12, 13],
+    [2, 3, 4, 5, 6, 7, 8, 9, 4, 5, 6, 7, 8, 9, 10, 11],
+    [6, 7, 8, 9, 10, 11, 12, 13, 8, 9, 10, 11, 12, 13, 14, 15],
+];
+
+#[inline(always)]
+unsafe fn indexed_dot<const INDEX: u32>(
+    mut acc: int64x2_t,
+    source: uint8x16_t,
+    indices: uint8x16_t,
+    taps: int16x8_t,
+) -> int64x2_t {
+    // SAFETY: the table selected SVE2 and all operands are initialized.
+    unsafe {
+        let pixels = vreinterpretq_s16_u8(vqtbl1q_u8(source, indices));
+        asm!(
+            aliases!(acc, pixels, taps),
+            "sdot nc_sve_acc.d, nc_sve_pixels.h, nc_sve_taps.h[{index}]",
+            unalias!(acc, pixels, taps),
+            acc = inout(vreg) acc, pixels = in(vreg) pixels, taps = in(vreg_low16) taps,
+            index = const INDEX,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    acc
+}
+
+/// Eight adjacent outputs with dav1d's halfword SDOT schedule
+/// (`src/arm/64/mc16_sve.S`, BSD-2-Clause). The three loads cover exactly
+/// 15 samples. Arrange the two four-tap sums in 64-bit lanes, then extract
+/// the low 32 bits of each sum in output order.
+///
+/// # Safety
+/// SVE2 is available, `src` covers 15 signed samples, and sums fit i32.
+#[inline(always)]
+pub(crate) unsafe fn horizontal_8tap(src: *const i16, taps: &[i16; 8]) -> (int32x4_t, int32x4_t) {
+    // SAFETY: the loads and narrowing honor the caller's row and range contract.
+    unsafe {
+        let a = vreinterpretq_u8_s16(vld1q_s16(src));
+        let b = vreinterpretq_u8_s16(vld1q_s16(src.add(4)));
+        let c = vreinterpretq_u8_s16(vld1q_s16(src.add(7)));
+        let taps = vld1q_s16(taps.as_ptr());
+        let [p01, p23, p01_shift, p23_shift] = HORIZONTAL_PAIRS.map(|m| vld1q_u8(m.as_ptr()));
+        let zero = vdupq_n_s64(0);
+        let r01 = indexed_dot::<1>(indexed_dot::<0>(zero, a, p01, taps), b, p01, taps);
+        let r23 = indexed_dot::<1>(indexed_dot::<0>(zero, a, p23, taps), b, p23, taps);
+        let r45 = indexed_dot::<1>(indexed_dot::<0>(zero, b, p01, taps), c, p01_shift, taps);
+        let r67 = indexed_dot::<1>(indexed_dot::<0>(zero, b, p23, taps), c, p23_shift, taps);
+        (
+            vuzp1q_s32(vreinterpretq_s32_s64(r01), vreinterpretq_s32_s64(r23)),
+            vuzp1q_s32(vreinterpretq_s32_s64(r45), vreinterpretq_s32_s64(r67)),
+        )
+    }
 }
 
 /// Widen, multiply-accumulate and round 8 signed halfword rotations.
