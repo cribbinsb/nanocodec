@@ -345,6 +345,9 @@ The byte-pair AVX2 interpolation rows in
 `crates/nc-dsp/src/mc/avx2_byte_dot.rs` retain the schedule of dav1d's
 `put_8tap` and `prep_8tap` in `src/x86/mc_avx2.asm`, shared by AV1,
 HEVC, VVC and VP9 with codec-specific rounding.
+The shared wide vertical pass in `crates/nc-dsp/src/mc/` also follows
+the rolling adjacent-row interleaves in dav1d 1.5.4's
+`src/x86/mc_avx2.asm` and `src/x86/mc_avx512.asm` (BSD-2-Clause).
 
 The AV1 self-guided stripe (`crates/nc-dsp/src/av1_restoration/sgr_stripe.rs`,
 its AVX2 arithmetic in `sgr_avx2.rs`) ports dav1d 1.5.4

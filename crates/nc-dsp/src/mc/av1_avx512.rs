@@ -317,15 +317,19 @@ pub(crate) fn column_32<const P: usize>(
     mut load: impl FnMut(usize) -> __m256i,
     mut store: impl FnMut(usize, __m512i),
 ) {
-    let mut rows = [_mm512_setzero_si512(); 8];
-    for (k, row) in rows.iter_mut().enumerate().take(2 * P - 1) {
-        *row = spread_32(load(k));
-    }
-    for r in 0..h {
-        rows[2 * P - 1] = spread_32(load(r + 2 * P - 1));
-        store(r, vertical_32(&rows, taps));
-        super::slide(&mut rows, 1, 2 * P - 1);
-    }
+    super::byte_column_pairs::<P, _, _>(
+        h,
+        _mm512_setzero_si512(),
+        |i| spread_32(load(i)),
+        |a, b| _mm512_unpacklo_epi8(a, b),
+        |r, pairs| {
+            let mut sum = _mm512_setzero_si512();
+            for (j, weight) in taps.iter().enumerate() {
+                sum = _mm512_add_epi16(sum, _mm512_maddubs_epi16(pairs[2 * j], *weight));
+            }
+            store(r, sum);
+        },
+    );
 }
 
 /// Both directions: rounded horizontal rows of 32 outputs, interleaved in

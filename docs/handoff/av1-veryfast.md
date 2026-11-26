@@ -726,6 +726,22 @@ key, which is 6.6 % of a 150-frame encode):
   because rate control reads the filtered frame's luma MSE; exact only if that MSE were
   taken before the filters, which changes rate control's input.
 
+## x86 wide vertical interpolation (2026-11-26)
+
+AV1, AV2, HEVC, VVC and the relevant VP9 path share the AVX2/AVX-512 ICL
+byte-input filter. dav1d 1.5.4's rolling byte interleave schedule lets the
+32- and 64-wide kernels retain each packed tap pair across output rows.
+
+On an Ice Lake core, the median matched 32/64-wide vertical time moves
+from 1.84×/1.80× dav1d to 1.19×/1.05× on AVX2, and from 1.40×/1.30× to
+1.23×/1.08× on ICL. The 32×32 AVX2 regular put takes 1,363 instructions per
+call, down from 2,079. AV1 release AVX2 on Crowd 720p, 12 frames, takes
+0.10% fewer instructions at Veryfast and 0.08% fewer at Faster.
+
+Both x86 tiers pass 1,812,781 checkasm cases and 333/333 release preset
+streams across the five affected codecs. The end-to-end numbers are
+instruction counts from this clip.
+
 ## Open
 
 - Bodycam with fixed layers: done by the jitter-only gate ("Shaking cameras flat"); oxford_street and

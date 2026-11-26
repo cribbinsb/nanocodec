@@ -890,29 +890,27 @@ unsafe fn vertical_wide<const W: usize, const P: usize, S: Sink, R: Rounding, co
 ) {
     let taps = byte_pairs::<P>(tap_pairs::<R, P>(taps, lead));
     for c0 in (0..W).step_by(LANES) {
-        // SAFETY: rows lead.. at columns c0 + 3.. (see `put`).
-        let load = |k: usize| unsafe { load_pixels::<LANES>(window.at(lead + k, c0 + C)) };
-        let mut rows: [__m128i; 8] = [_mm_cvtsi32_si128(0); 8];
-        for (k, row) in rows.iter_mut().enumerate().take(2 * P - 1) {
-            *row = load(k);
-        }
-        for r in 0..h {
-            rows[2 * P - 1] = load(r + 2 * P - 1);
-            let mut sum = _mm256_set1_epi16(0);
-            for (j, weight) in taps.iter().enumerate() {
-                let (a, b) = (rows[2 * j], rows[2 * j + 1]);
-                let pairs = _mm256_inserti128_si256::<1>(
-                    _mm256_castsi128_si256(_mm_unpacklo_epi8(a, b)),
-                    _mm_unpackhi_epi8(a, b),
-                );
-                sum = _mm256_add_epi16(sum, _mm256_maddubs_epi16(pairs, *weight));
-            }
-            // The byte pairs put outputs 0..8 in the low lane and 8..16 in
-            // the high one: the order `wide` takes.
-            let words = round(sum, if S::PREP { ROUND_2 } else { ROUND_6 });
-            // SAFETY: output row r, columns c0..c0 + 16 (see `put`).
-            unsafe { out.wide(r, c0, words) };
-            slide(&mut rows, 1, 2 * P - 1);
+        // SAFETY: the entry point checked these rows and the output strip.
+        unsafe {
+            super::byte_column_pairs::<P, _, _>(
+                h,
+                _mm256_set1_epi16(0),
+                |k| load_pixels::<LANES>(window.at(lead + k, c0 + C)),
+                |a, b| {
+                    _mm256_inserti128_si256::<1>(
+                        _mm256_castsi128_si256(_mm_unpacklo_epi8(a, b)),
+                        _mm_unpackhi_epi8(a, b),
+                    )
+                },
+                |r, pairs| {
+                    let mut sum = _mm256_set1_epi16(0);
+                    for (j, weight) in taps.iter().enumerate() {
+                        sum = _mm256_add_epi16(sum, _mm256_maddubs_epi16(pairs[2 * j], *weight));
+                    }
+                    let words = round(sum, if S::PREP { ROUND_2 } else { ROUND_6 });
+                    out.wide(r, c0, words);
+                },
+            );
         }
     }
 }
