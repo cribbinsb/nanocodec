@@ -53,17 +53,22 @@ fn slab(e: &VvcLumaEdge, start: usize) -> samples::Edge {
 }
 
 #[inline(always)]
-fn load<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge) -> [V; POSITIONS] {
+fn load<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge, extent: usize) -> [V; POSITIONS] {
     let mut out = [V::splat(0); POSITIONS];
-    for start in (LUMA_REACH - reach(e)..LUMA_REACH + reach(e)).step_by(LANES) {
+    for start in (LUMA_REACH - extent..LUMA_REACH + extent).step_by(LANES) {
         out[start..start + LANES].copy_from_slice(&samples::load::<V>(plane, &slab(e, start)));
     }
     out
 }
 
 #[inline(always)]
-fn store<V: I16x8Shuffles>(plane: &mut [u8], e: &VvcLumaEdge, values: &[V; POSITIONS]) {
-    for start in (LUMA_REACH - reach(e)..LUMA_REACH + reach(e)).step_by(LANES) {
+fn store<V: I16x8Shuffles>(
+    plane: &mut [u8],
+    e: &VvcLumaEdge,
+    extent: usize,
+    values: &[V; POSITIONS],
+) {
+    for start in (LUMA_REACH - extent..LUMA_REACH + extent).step_by(LANES) {
         let block = values[start..start + LANES]
             .try_into()
             .expect("eight positions");
@@ -458,17 +463,18 @@ pub(super) unsafe fn luma<
         }
         return;
     }
-    if reach(e) == LUMA_REACH {
+    let extent = reach(e);
+    if extent == LUMA_REACH {
         if LINES == LANES {
             // SAFETY: the caller enables V's ISA and the checked tile is one edge.
             unsafe { super::long_luma::single::<V>(plane, e) };
         } else {
             let tc = V::splat_segments(&[e.tc as i16, 0, 0, 0, 0, 0, 0, 0]);
             let beta = V::splat(e.beta as i16);
-            let values = load::<V>(plane, e);
+            let values = load::<V>(plane, e, LUMA_REACH);
             if let Some(filtered) = super::long_luma::filter::<V, true>(values, beta, tc, e.lengths)
             {
-                store(plane, e, &filtered);
+                store(plane, e, LUMA_REACH, &filtered);
             }
         }
         return;
@@ -476,13 +482,13 @@ pub(super) unsafe fn luma<
     let values = if LINES == LANES {
         load_full::<V>(plane, e, checked_origin(plane, e))
     } else {
-        load::<V>(plane, e)
+        load::<V>(plane, e, extent)
     };
     if let Some(out) = compute_luma::<V, LINES, EXTENDED>(&values, e) {
         if LINES == LANES {
             store_full(plane, e, checked_origin(plane, e), &out);
         } else {
-            store(plane, e, &out);
+            store(plane, e, extent, &out);
         }
     }
 }

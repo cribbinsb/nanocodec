@@ -103,24 +103,28 @@ pub(super) fn filter<V: I16x8Tiles, const PARTIAL: bool>(
             spread::<V, true>(&p, lengths[0]).add(spread::<V, true>(&q, lengths[1])),
         )));
     let zero = V::splat(0);
-    // A four-line tail carries zero tC in the upper segment and never
-    // stores those lanes. Count just its occupied lanes for the all-long case.
-    let mut non_long = long.eq_mask(zero);
-    if PARTIAL {
-        const { assert!(!PARTIAL || V::LANES == 8) };
-        non_long = non_long.and(V::splat_segments(&[-1, 0, 0, 0, 0, 0, 0, 0]));
-    }
-    let all_long = !non_long.any_nonzero();
+    const { assert!(!PARTIAL || V::LANES == 8) };
+    // Every lane of a four-line segment has the same decision. A partial
+    // tile disables its second segment with zero tC.
+    let all_long = if PARTIAL {
+        long.any_nonzero()
+    } else {
+        !long.eq_mask(zero).any_nonzero()
+    };
     let mut out = values;
     if !all_long {
         let short_inputs = [p3, p2, p1, p0, q0, q1, q2, q3];
         if let Some(short) = batch::filter::<V, true>(short_inputs, beta, long.blend(zero, tc)) {
             out[4..12].copy_from_slice(&short);
-        } else if !long.any_nonzero() {
+        } else if PARTIAL || !long.any_nonzero() {
             return None;
         }
     }
-    if long.any_nonzero() {
+    if if PARTIAL {
+        all_long
+    } else {
+        long.any_nonzero()
+    } {
         let middle = long_middle::<V, true>(&p, &q, lengths);
         let (p_out, q_out) = out.split_at_mut(SIDE);
         match lengths[0] {
