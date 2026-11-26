@@ -839,6 +839,13 @@ const PADDING_BITS: usize = 15;
 #[derive(Debug)]
 pub struct Reader<'a> {
     models: Option<Box<TileCdfs>>,
+    state: SymbolReader<'a>,
+}
+
+/// The range state and input window. Keep these separate from the model
+/// storage so decoding can borrow one CDF in place.
+#[derive(Debug)]
+struct SymbolReader<'a> {
     /// The tile's data not yet in the window.
     data: &'a [u8],
     /// The value in the top [`VALUE_BITS`], then the next stream bits.
@@ -858,14 +865,14 @@ impl<'a> Reader<'a> {
     #[cfg(feature = "analysis")]
     #[must_use]
     pub(crate) fn bits_consumed(&self) -> usize {
-        self.consumed
+        self.state.consumed
     }
 
     /// The arithmetic decoder's range (block traces print it, as dav2d's
     /// `DEBUG_BLOCK_INFO` prints `rng`).
     #[must_use]
     pub(crate) fn range(&self) -> u32 {
-        self.range
+        self.state.range
     }
 
     /// Start one tile. At most 15 implicit zero bits may follow its final byte.
@@ -875,8 +882,7 @@ impl<'a> Reader<'a> {
         if data.is_empty() {
             return Err(DecodeError::Truncated);
         }
-        let mut reader = Self {
-            models: None,
+        let mut state = SymbolReader {
             data,
             window: 0,
             bits: -INIT_BITS,
@@ -884,8 +890,11 @@ impl<'a> Reader<'a> {
             limit: data.len() * 8 + PADDING_BITS,
             range: TOP,
         };
-        reader.refill();
-        Ok(reader)
+        state.refill();
+        Ok(Self {
+            models: None,
+            state,
+        })
     }
 
     /// Enable normative within-tile adaptation before reading syntax symbols.
@@ -913,14 +922,36 @@ impl<'a> Reader<'a> {
         fixed: &[u16],
         select: impl FnOnce(&mut TileCdfs) -> &mut Cdf<N>,
     ) -> Result<usize> {
-        let Some(mut models) = self.models.take() else {
-            return self.fixed(fixed);
-        };
-        let result = self.symbol(select(&mut models));
-        self.models = Some(models);
-        result
+        if let Some(models) = self.models.as_deref_mut() {
+            self.state.symbol(select(models))
+        } else {
+            self.state.fixed(fixed)
+        }
     }
 
+    /// Read one symbol with fixed probabilities.
+    /// # Errors
+    /// Rejects malformed CDFs, invalid intervals and exhausted input.
+    pub fn fixed(&mut self, cdf: &[u16]) -> Result<usize> {
+        self.state.fixed(cdf)
+    }
+
+    /// Read a symbol and apply final AV2's trained-rate adaptation.
+    /// # Errors
+    /// Rejects invalid intervals and exhausted input.
+    pub fn symbol<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
+        self.state.symbol(cdf)
+    }
+
+    /// Read true bypass bits with no probability scaling or adaptation.
+    /// # Errors
+    /// Rejects widths above 32 and exhausted input.
+    pub fn literal(&mut self, bits: u32) -> Result<u32> {
+        self.state.literal(bits)
+    }
+}
+
+impl SymbolReader<'_> {
     /// Load whole bytes below the current value. At the end of the tile
     /// the zero-filled window is valid only through the permitted padding.
     #[cold]
@@ -982,10 +1013,7 @@ impl<'a> Reader<'a> {
         self.shift_in(shift)
     }
 
-    /// Read one symbol with fixed probabilities.
-    /// # Errors
-    /// Rejects malformed CDFs, invalid intervals and exhausted input.
-    pub fn fixed(&mut self, cdf: &[u16]) -> Result<usize> {
+    fn fixed(&mut self, cdf: &[u16]) -> Result<usize> {
         validate_cdf(cdf)?;
         self.read_valid(cdf)
     }
@@ -1043,10 +1071,7 @@ impl<'a> Reader<'a> {
         Ok(symbol)
     }
 
-    /// Read a symbol and apply final AV2's trained-rate adaptation.
-    /// # Errors
-    /// Rejects invalid intervals and exhausted input.
-    pub fn symbol<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
+    fn symbol<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
         if N == 4 {
             return self.read_four(cdf);
         }
@@ -1055,10 +1080,7 @@ impl<'a> Reader<'a> {
         Ok(symbol)
     }
 
-    /// Read true bypass bits with no probability scaling or adaptation.
-    /// # Errors
-    /// Rejects widths above 32 and exhausted input.
-    pub fn literal(&mut self, bits: u32) -> Result<u32> {
+    fn literal(&mut self, bits: u32) -> Result<u32> {
         if bits > 32 {
             return Err(DecodeError::Malformed("AV2 bypass width exceeds 32"));
         }
