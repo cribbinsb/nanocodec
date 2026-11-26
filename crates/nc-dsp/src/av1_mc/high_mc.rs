@@ -97,6 +97,8 @@ impl HighAv1McFns {
             Isa::Avx512 => x86::AVX512_FNS,
             #[cfg(target_arch = "aarch64")]
             Isa::Neon => neon::NEON_FNS,
+            #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+            Isa::Sve2 => neon::SVE2_FNS,
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             Isa::Simd128 => simd128::SIMD128_FNS,
             _ => Self::SCALAR,
@@ -321,6 +323,15 @@ unsafe fn h_convolve_lanes<V: I16Pairs, const PAIRS: usize>(
     round: i32,
     shift: u32,
 ) -> V {
+    if PAIRS == 4 {
+        let taps = [
+            fx[0].0, fx[0].1, fx[1].0, fx[1].1, fx[2].0, fx[2].1, fx[3].0, fx[3].1,
+        ];
+        // SAFETY: the caller validated this horizontal row and enables V's ISA.
+        if let Some(out) = unsafe { V::horizontal_dot_8tap(row.cast(), taps, round, shift) } {
+            return out;
+        }
+    }
     if !V::FAST_PAIR_DOT {
         // SAFETY: `row` covers `V::LANES + 7` words inside the validated window.
         let acc = unsafe { h_dot_lanes::<V, PAIRS>(row, fx) };
@@ -1970,6 +1981,8 @@ mod neon {
         unscaled_put_halves, unscaled_put_lanes, warp8x8_u16_lanes,
     };
     use crate::av1_mc::high_blend::neon::NEON_BLENDS;
+    #[cfg(target_os = "linux")]
+    use crate::simd::neon::I16x8Sve2;
     use crate::simd::neon::{I16x4, I16x8};
 
     #[target_feature(enable = "neon")]
@@ -1997,7 +2010,7 @@ mod neon {
     }
 
     macro_rules! neon_unscaled {
-        ($put:ident, $prep:ident, $v:ty, $w:literal) => {
+        ($put:ident, $prep:ident, $w:literal) => {
             #[target_feature(enable = "neon")]
             unsafe fn $put(
                 src: (&[u16], usize),
@@ -2007,8 +2020,9 @@ mod neon {
                 depth: BitDepth,
             ) {
                 // SAFETY: NEON is enabled by this wrapper.
-                unsafe { unscaled_put_lanes::<$v, $w>(src, dst, h, taps, depth) }
+                unsafe { unscaled_put_lanes::<I16x8, $w>(src, dst, h, taps, depth) }
             }
+
             #[target_feature(enable = "neon")]
             unsafe fn $prep(
                 src: (&[u16], usize),
@@ -2018,15 +2032,93 @@ mod neon {
                 depth: BitDepth,
             ) {
                 // SAFETY: NEON is enabled by this wrapper.
-                unsafe { unscaled_prep_lanes::<$v, $w>(src, dst, h, taps, depth) }
+                unsafe { unscaled_prep_lanes::<I16x8, $w>(src, dst, h, taps, depth) }
             }
         };
     }
 
-    neon_unscaled!(put_w8, prep_w8, I16x8, 8);
-    neon_unscaled!(put_w16, prep_w16, I16x8, 16);
-    neon_unscaled!(put_w32, prep_w32, I16x8, 32);
-    neon_unscaled!(put_w64, prep_w64, I16x8, 64);
+    neon_unscaled!(put_w8, prep_w8, 8);
+    neon_unscaled!(put_w16, prep_w16, 16);
+    neon_unscaled!(put_w32, prep_w32, 32);
+    neon_unscaled!(put_w64, prep_w64, 64);
+
+    // Keep the SVE2 loop's stack frame out of the width entry point so the
+    // common short filters branch straight to the existing NEON functions.
+    #[cfg(target_os = "linux")]
+    #[inline(never)]
+    #[target_feature(enable = "neon")]
+    unsafe fn put_full_taps_sve2<const W: usize>(
+        src: (&[u16], usize),
+        dst: (&mut [u16], usize),
+        h: usize,
+        taps: Av1Taps<'_>,
+        depth: BitDepth,
+    ) {
+        // SAFETY: these functions are only reached from the SVE2 table.
+        unsafe { unscaled_put_lanes::<I16x8Sve2, W>(src, dst, h, taps, depth) }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[inline(never)]
+    #[target_feature(enable = "neon")]
+    unsafe fn prep_full_taps_sve2<const W: usize>(
+        src: (&[u16], usize),
+        dst: (&mut [i16], usize),
+        h: usize,
+        taps: Av1Taps<'_>,
+        depth: BitDepth,
+    ) {
+        // SAFETY: these functions are only reached from the SVE2 table.
+        unsafe { unscaled_prep_lanes::<I16x8Sve2, W>(src, dst, h, taps, depth) }
+    }
+
+    #[cfg(target_os = "linux")]
+    macro_rules! neon_sve2_unscaled {
+        ($put:ident, $prep:ident, $w:literal, $neon_put:ident, $neon_prep:ident) => {
+            unsafe fn $put(
+                src: (&[u16], usize),
+                dst: (&mut [u16], usize),
+                h: usize,
+                taps: Av1Taps<'_>,
+                depth: BitDepth,
+            ) {
+                // SAFETY: the SVE2 table also requires NEON.
+                unsafe {
+                    if taps.0[0] == 0 && taps.0[7] == 0 {
+                        $neon_put(src, dst, h, taps, depth)
+                    } else {
+                        put_full_taps_sve2::<$w>(src, dst, h, taps, depth)
+                    }
+                }
+            }
+
+            unsafe fn $prep(
+                src: (&[u16], usize),
+                dst: (&mut [i16], usize),
+                h: usize,
+                taps: Av1Taps<'_>,
+                depth: BitDepth,
+            ) {
+                // SAFETY: the SVE2 table also requires NEON.
+                unsafe {
+                    if taps.0[0] == 0 && taps.0[7] == 0 {
+                        $neon_prep(src, dst, h, taps, depth)
+                    } else {
+                        prep_full_taps_sve2::<$w>(src, dst, h, taps, depth)
+                    }
+                }
+            }
+        };
+    }
+
+    #[cfg(target_os = "linux")]
+    neon_sve2_unscaled!(put_sve2_w8, prep_sve2_w8, 8, put_w8, prep_w8);
+    #[cfg(target_os = "linux")]
+    neon_sve2_unscaled!(put_sve2_w16, prep_sve2_w16, 16, put_w16, prep_w16);
+    #[cfg(target_os = "linux")]
+    neon_sve2_unscaled!(put_sve2_w32, prep_sve2_w32, 32, put_w32, prep_w32);
+    #[cfg(target_os = "linux")]
+    neon_sve2_unscaled!(put_sve2_w64, prep_sve2_w64, 64, put_w64, prep_w64);
 
     #[target_feature(enable = "neon")]
     unsafe fn scaled_put_neon(
@@ -2072,6 +2164,25 @@ mod neon {
         scaled_prep: scaled_prep_neon,
         warp8x8: warp8x8_neon,
         blend: NEON_BLENDS,
+    };
+
+    #[cfg(target_os = "linux")]
+    pub(super) const SVE2_FNS: HighAv1McFns = HighAv1McFns {
+        put: [
+            put_w4,
+            put_sve2_w8,
+            put_sve2_w16,
+            put_sve2_w32,
+            put_sve2_w64,
+        ],
+        prep: [
+            prep_w4,
+            prep_sve2_w8,
+            prep_sve2_w16,
+            prep_sve2_w32,
+            prep_sve2_w64,
+        ],
+        ..NEON_FNS
     };
 }
 

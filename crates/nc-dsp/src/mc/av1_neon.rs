@@ -367,8 +367,8 @@ unsafe fn filter_i8mm<F: Av1Family, const W: usize, O: Output>(
     }
     check_window::<W>(src, ss, h);
     out.check(W, h);
-    // SAFETY: the source has seven extra rows. Both passes stop before the
-    // last two rows, so each 16-byte load lies within the source allocation.
+    // SAFETY: the source has seven extra rows. Both passes leave a trailing
+    // row, so unused lanes in each 16-byte load stay inside the source slice.
     unsafe {
         let horizontal = horizontal_i8mm::SixTap::new(&halved(F::taps(W, fx)));
         if fy == 0 {

@@ -273,17 +273,24 @@ def main() -> int:
                          "families in several invocations (the Jetson's clip batches, which do "
                          "not fit its tmpfs at once) runs the start set only in its first and "
                          "the end set only in its last")
+    ap.add_argument("--slots", type=int, default=2,
+                    help="macOS only: the number of concurrent encodes (no pinning there)")
     a = ap.parse_args()
     a.out = a.out.resolve()
     a.out.mkdir(parents=True, exist_ok=True)
-    lscpu = subprocess.run(["lscpu", "-p=CPU,CORE,SOCKET"], capture_output=True, text=True,
-                           check=True).stdout
-    harness, slots = half_slots(physical_cores(lscpu))
-    os.sched_setaffinity(0, {harness})
+    if box.DARWIN:
+        # macOS cannot pin: the slots are concurrent encodes the scheduler places, and the
+        # harness is not pinned either (TIMING-METHOD.md of the Mac series measured the count).
+        harness, slots = None, list(range(a.slots))
+    else:
+        lscpu = subprocess.run(["lscpu", "-p=CPU,CORE,SOCKET"], capture_output=True, text=True,
+                               check=True).stdout
+        harness, slots = half_slots(physical_cores(lscpu))
+        os.sched_setaffinity(0, {harness})
     machine = Machine(a, slots)
     plan = json.loads(a.plan.read_text())
     checks = json.loads(a.checkset.read_text())
-    machine.write({"box": {"layout": "half", "harness_cpu": harness, "slots": slots,
+    machine.write({"box": {"layout": "unpinned" if box.DARWIN else "half", "harness_cpu": harness, "slots": slots,
                            "cpu_model": box.cpu_model(), "series": a.series,
                            "instance_type": plan.get("instance_type")}})
     try:

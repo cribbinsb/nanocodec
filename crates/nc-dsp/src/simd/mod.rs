@@ -1101,6 +1101,7 @@ pub(crate) trait WordPairLanes: I32Lanes {
 
 /// Signed 16-bit lanes taken as pairs, with one 32-bit lane per pair: the
 /// pairwise multiply-add of matrix products on 16-bit operands (`vvc_mts`).
+#[allow(unsafe_code)]
 pub(crate) trait I16Pairs: I16Lanes {
     /// Whether [`Self::pair_dot`] executes as a single native dot-product
     /// instruction (`vpmaddwd`, `i32x4.dot_i16x8_s`).
@@ -1121,6 +1122,22 @@ pub(crate) trait I16Pairs: I16Lanes {
     /// `[even[0], odd[0], even[1], odd[1], ...]` (exact when every lane of
     /// `even` and `odd` fits signed `i16`).
     fn interleave_pairs(even: Self::Pairs, odd: Self::Pairs) -> Self;
+
+    /// Eight-tap horizontal interpolation when this ISA can do four
+    /// halfword products per dot-product lane.
+    ///
+    /// # Safety
+    /// The caller enables this type's ISA. `src` covers `Self::LANES + 7`
+    /// signed samples and the rounded dot sums fit in i32.
+    #[inline]
+    unsafe fn horizontal_dot_8tap(
+        _src: *const i16,
+        _taps: [i16; 8],
+        _round: i32,
+        _shift: u32,
+    ) -> Option<Self> {
+        None
+    }
 }
 
 /// `value` saturated to the signed 16-bit range (one lane of
