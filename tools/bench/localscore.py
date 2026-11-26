@@ -161,11 +161,18 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
     out = work / "out"
     (out / "streams").mkdir(parents=True, exist_ok=True)
     encodes = list({r["id"]: dict(r) for r in encodes}.values())  # a merged and a box record
-    # longest first (frames x pixels), so the pass's tail is short streams; the shards take
-    # every n-th stream, so each shard is longest first too
+    # grouped by clip, the largest clips first and each clip's longest streams first: a clip is
+    # then read from disk once while its streams score (2026-11-26: the PC's disk, ~40 MB/s
+    # under load, held scoring at ~300 frames/s when streams of many clips interleaved); the
+    # shards take every n-th stream, so they work on the same clip at the same time
     sizes = {j["id"]: j["frames"] * j["w"] * j["h"]
              for j in json.loads((run / "jobs.json").read_text())}
-    encodes.sort(key=lambda r: -sizes.get(r["id"], 0))
+    clip_size: dict[str, int] = {}
+    for r in encodes:
+        clip = r["id"].split("|")[1]
+        clip_size[clip] = max(clip_size.get(clip, 0), sizes.get(r["id"], 0))
+    encodes.sort(key=lambda r: (-clip_size[r["id"].split("|")[1]], r["id"].split("|")[1],
+                                -sizes.get(r["id"], 0)))
     for r in encodes:
         source = base / r.pop("stream_src", r["stream"])
         if not source.exists():  # a box's stream merged into the series since it was listed
