@@ -125,7 +125,7 @@ struct Tile<'a, 't> {
     frame: &'a FrameHeader,
     sequence: &'a SequenceHeader,
     reader: Reader<'a>,
-    cdfs: Rc<Cdfs>,
+    cdfs: Option<&'a mut Cdfs>,
     /// The models adapt (`disable_cdf_update` 0).
     adapt: bool,
     contexts: Contexts,
@@ -252,10 +252,6 @@ pub struct FrameInputs<'a> {
 /// # Errors
 /// Names the first tool the layer does not have yet; malformed and
 /// truncated data.
-#[expect(
-    clippy::too_many_lines,
-    reason = "initialize and decode the tile in one place"
-)]
 pub fn decode_tile(
     sequence: &SequenceHeader,
     frame: &FrameHeader,
@@ -267,9 +263,9 @@ pub fn decode_tile(
     if frame.tiles.columns() * frame.tiles.rows() != 1 {
         return Err(DecodeError::Unsupported("AV2 multiple tiles"));
     }
-    if frame.tip.mode != TIP_FRAME_MODE {
-        Rc::make_mut(&mut cdfs);
-    }
+    // A coded tile borrows its unique working models for the entire
+    // decode. A TIP frame has no symbols and keeps the inherited models.
+    let models = (frame.tip.mode != TIP_FRAME_MODE).then(|| Rc::make_mut(&mut cdfs));
     let units = |size: u32| ((size + 7) >> 3) << 1;
     let root = BlockSize::superblock(frame.superblock_log2);
     let geometry = Geometry {
@@ -293,7 +289,7 @@ pub fn decode_tile(
         } else {
             data
         })?,
-        cdfs,
+        cdfs: models,
         adapt: !frame.disable_cdf_update,
         contexts: Contexts::new(geometry.columns as usize),
         geometry,
@@ -363,7 +359,7 @@ pub fn decode_tile(
     Ok(DecodedTile {
         planes: tile.planes,
         filters: tile.filters,
-        cdfs: tile.cdfs,
+        cdfs,
         motion_field,
     })
 }
@@ -453,7 +449,11 @@ impl Tile<'_, '_> {
         &mut self,
         select: impl FnOnce(&mut Cdfs) -> &mut Cdf<N>,
     ) -> Result<usize> {
-        let cdf = select(Rc::make_mut(&mut self.cdfs));
+        let models = self
+            .cdfs
+            .as_deref_mut()
+            .ok_or(DecodeError::Malformed("AV2 TIP frame has coded symbols"))?;
+        let cdf = select(models);
         if self.adapt {
             self.reader.symbol(cdf)
         } else {
