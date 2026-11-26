@@ -18,6 +18,13 @@ use crate::Dsp;
 #[allow(unsafe_code)]
 mod avx2;
 
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+mod vector8;
+
 /// Rows and columns of context the window holds on each side of the
 /// block.
 pub const GDF_BORDER: usize = 6;
@@ -241,19 +248,51 @@ pub fn gdf_error_with_dsp(dsp: &Dsp, window: &GdfWindow<'_>, params: &GdfParams,
     if matches!(dsp.isa(), crate::Isa::Avx2 | crate::Isa::Avx512)
         && window.width != 0
         && window.height != 0
-        && window.width.is_multiple_of(16)
-        && matches!(params.scale, 5 | 8)
-        && params.error_lut.len() >= (2 * usize::from(params.scale)).pow(3)
-        && params.alpha.iter().flatten().all(|&cap| cap <= 511)
-        && params.gradient_alpha.iter().all(|&cap| cap <= 511)
+        && vector_params(params)
     {
         // SAFETY: the DSP tier enables AVX2. The window has the documented
         // 10-bit samples, and its geometry, the output and LUT are checked.
-        unsafe { avx2::error(window, params, error) };
+        unsafe {
+            if window.width.is_multiple_of(16) {
+                avx2::error(window, params, error);
+            } else {
+                vector8::error::<crate::simd::avx2::I16x8>(window, params, error);
+            }
+        }
+        return;
+    }
+    #[cfg(any(
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    if dsp.isa() != crate::Isa::Scalar
+        && window.width != 0
+        && window.height != 0
+        && vector_params(params)
+    {
+        #[cfg(target_arch = "aarch64")]
+        type Lanes = crate::simd::neon::I16x8;
+        #[cfg(target_arch = "wasm32")]
+        type Lanes = crate::simd::simd128::I16x8;
+        // SAFETY: the DSP tier enables the architecture's baseline SIMD.
+        // The stripe and LUT are checked and its samples are in 10 bits.
+        unsafe { vector8::error::<Lanes>(window, params, error) };
         return;
     }
     let _ = dsp;
     gdf_error_scalar(window, params, error);
+}
+
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+fn vector_params(params: &GdfParams) -> bool {
+    matches!(params.scale, 5 | 8)
+        && params.error_lut.len() >= (2 * usize::from(params.scale)).pow(3)
+        && params.alpha.iter().flatten().all(|&cap| cap <= 511)
+        && params.gradient_alpha.iter().all(|&cap| cap <= 511)
 }
 
 fn validate_error_window(window: &GdfWindow<'_>, error: &[i8]) {
