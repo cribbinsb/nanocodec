@@ -45,9 +45,17 @@ SLOTS = 48
 HALF_LOAD_SLOWDOWN = {"c8i": 1.03, "c8g": 1.11}
 #: A machine's launch, upload, clip decompression, warm-ups and its two check sets.
 SETUP_S = 600
-#: D14: capacity is sought this long, a round every CAPACITY_RETRY_S.
-CAPACITY_WAIT_S, CAPACITY_RETRY_S = 600, 60
+#: D14: capacity is sought this long, a round every CAPACITY_RETRY_S. Owner, 2026-11-26: with
+#: no spot capacity, keep waiting and retrying (never on demand, never another size), so the
+#: search runs for hours, not 10 minutes; progress shows in each machine's log.
+CAPACITY_WAIT_S, CAPACITY_RETRY_S = 4 * 3600, 60
 HOME_REGION = "eu-north-1"
+#: The regions a capacity search may try beyond home, each only within SPILL_PRICE_FACTOR of
+#: home's price (owner, 2026-11-26: every cheap region, not only the build box's spill pair;
+#: metal spot capacity was absent in eu-north-1 and eu-central-1 for hours).
+CAPACITY_REGIONS = ("eu-west-1", "eu-central-1", "eu-west-3", "eu-west-2", "eu-south-2",
+                    "us-east-1", "us-east-2", "us-west-2", "ca-central-1", "ap-northeast-1",
+                    "ap-southeast-2", "ap-south-1")
 #: A spill region is tried only within this factor of the home price (aws_choose's rule).
 SPILL_PRICE_FACTOR = 1.5
 #: V6 (section 6): the check set.
@@ -212,10 +220,9 @@ class Assignments:
 def capacity_regions(price_of, instance_type: str) -> list[str]:
     """The regions a launch round tries: home, then spill regions within SPILL_PRICE_FACTOR of
     home's price (`price_of(region, type)`: the cheapest spot price there, or None)."""
-    from aws_session import SPILL_REGIONS
     home = price_of(HOME_REGION, instance_type)
     out = [HOME_REGION]
-    for region in SPILL_REGIONS.get(HOME_REGION, ()):
+    for region in CAPACITY_REGIONS:
         price = price_of(region, instance_type)
         if home and price and price <= SPILL_PRICE_FACTOR * home:
             out.append(region)

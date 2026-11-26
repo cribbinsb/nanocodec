@@ -101,11 +101,11 @@ def test_bp4_times_only_on_bare_metal_and_only_the_planned_type():
 
 def test_spill_regions_only_within_the_price_factor():
     prices = {"eu-north-1": 0.40, "eu-west-1": 0.59, "eu-central-1": 0.61}
-    regions = wholebox.capacity_regions(lambda r, t: prices[r], "c8g.metal-24xl")
+    regions = wholebox.capacity_regions(lambda r, t: prices.get(r), "c8g.metal-24xl")
     assert regions == ["eu-north-1", "eu-west-1"]
 
 
-def test_capacity_is_sought_for_ten_minutes_then_refused(monkeypatch):
+def test_capacity_is_sought_for_hours_then_refused(monkeypatch):
     import aws_session
 
     class NoRoom:
@@ -124,10 +124,11 @@ def test_capacity_is_sought_for_ten_minutes_then_refused(monkeypatch):
         now[0] += s
         return False
     spec = lambda region: type("S", (), {"instance_type": "c8g.metal-24xl"})()  # noqa: E731
-    with pytest.raises(aws_session.NoCapacity, match="10 min"):
+    with pytest.raises(aws_session.NoCapacity, match=f"{wholebox.CAPACITY_WAIT_S // 60} min"):
         wholebox.open_session(spec, ["eu-north-1"], threading.Event(), None,
                               clock=lambda: now[0], sleep=sleep)
-    assert waits == [wholebox.CAPACITY_RETRY_S] * 10  # a round every minute for ten minutes
+    rounds = wholebox.CAPACITY_WAIT_S // wholebox.CAPACITY_RETRY_S
+    assert waits == [wholebox.CAPACITY_RETRY_S] * rounds  # a round every minute, for hours
 
 
 def test_a_region_over_the_session_budget_is_left_out_not_the_search_ended(monkeypatch):
