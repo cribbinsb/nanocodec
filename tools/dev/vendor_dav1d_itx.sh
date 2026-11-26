@@ -63,3 +63,15 @@ NOTE
 }
 vendor dav1d_itx_neon.s -D__ELF__
 vendor dav1d_itx_neon_macho.s -U__ELF__ -U__linux__ -D__APPLE__ -D__MACH__ -DPREFIX=1
+# Mach-O's one textual change: Rust assembles global_asm! into an object with
+# .subsections_via_symbols, where every function symbol starts its own atom and Mach-O has no
+# relocation for an ADR to another atom ("unknown AArch64 fixup kind"). dav1d's own objects lack
+# that flag. Each `adr xN, <function>` becomes the ADRP + ADD pair that dav1d's movrel uses on
+# Apple (the same address; one more instruction per transform call, outside the loops).
+sed -i -E -e 's#^// preprocessor directives resolved, nothing else changed\. Do not edit\.$#// preprocessor directives resolved, and each ADR to a function as ADRP + ADD\n// (Mach-O, see the script); nothing else changed. Do not edit.#' \
+    -e 's/^(\s*)adr (x[0-9]+), ([A-Za-z_][^ ]*_neon)$/\1adrp \2, \3@PAGE\n\1add \2, \2, \3@PAGEOFF/' \
+    "$dir/dav1d_itx_neon_macho.s"
+if grep -qE '^\s*adr x' "$dir/dav1d_itx_neon_macho.s"; then
+    echo "vendor_dav1d_itx: an adr to a symbol is left in the Mach-O file" >&2
+    exit 1
+fi
