@@ -245,8 +245,8 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
             source = twin
             r["stream_from_twin"] = str(twin)
         target = out / r["stream"]
-        if target.is_symlink() and not target.exists():
-            target.unlink()  # dangling from an earlier pass
+        if target.is_symlink() and (not target.exists() or target.resolve() != source.resolve()):
+            target.unlink()  # dangling, or to another file, from an earlier pass (reused dir)
         if not target.exists():
             target.symlink_to(source.resolve())
         kept.append(r)
