@@ -115,10 +115,13 @@ def test_bp4_times_only_on_bare_metal_and_only_the_planned_type():
         wholebox.machine_type("c7a")
 
 
-def test_spill_regions_only_within_the_price_factor():
-    prices = {"eu-north-1": 0.40, "eu-west-1": 0.59, "eu-central-1": 0.61}
+def test_spill_regions_within_the_price_factor_or_the_owner_cap():
+    # owner 2026-11-26: any region up to BENCH_SPOT_CAP_USD, or 1.5x home where that is higher
+    cap = wholebox.BENCH_SPOT_CAP_USD
+    prices = {"eu-north-1": 0.40, "eu-west-1": 0.59, "eu-central-1": cap - 0.01,
+              "us-east-1": cap + 0.01}
     regions = wholebox.capacity_regions(lambda r, t: prices.get(r), "c8g.metal-24xl")
-    assert regions == ["eu-north-1", "eu-west-1"]
+    assert regions == ["eu-north-1", "eu-west-1", "eu-central-1"]
 
 
 def test_capacity_is_sought_for_hours_then_refused(monkeypatch):

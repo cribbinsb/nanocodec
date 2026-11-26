@@ -1640,6 +1640,7 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
                            purpose=plan_purpose(a), lifetime_minutes=lifetime,
                            budget_usd=a.budget, on_demand=False, root_gb=a.root_gb,
                            spill=False, launch_wait_minutes=1,
+                           spot_cap_usd=wholebox.BENCH_SPOT_CAP_USD,
                            arch=image_arch(plan["instance_type"]),
                            tags={"Owner": "bench", "Series": a.series, "Layout": "half"})
 
@@ -1814,7 +1815,8 @@ def run_half(a) -> None:
     # home's price; a budget sized on home's price refused eu-central-1, 2026-11-25)
     longest = max(m["expected_s"] for m in plan["machines"])
     life_s = max(wholebox.MIN_LIFETIME_S, wholebox.SETUP_S + wholebox.LIFETIME_FACTOR * longest)
-    need = round(1.5 * wholebox.SPILL_PRICE_FACTOR * plan["price_per_h"] * life_s / 3600 + 0.05, 2)
+    top = max(1.5 * wholebox.SPILL_PRICE_FACTOR * plan["price_per_h"], wholebox.BENCH_SPOT_CAP_USD)
+    need = round(top * life_s / 3600 + 0.05, 2)
     if a.budget < need:
         say(f"each machine's session budget raised from ${a.budget} to ${need} (its lifetime "
             f"at the spot cap)")

@@ -178,6 +178,10 @@ class SessionSpec:
     #: At most this many vCPU of live instances with this session's purpose, in its region
     #: (None: no cap beyond the quota).
     purpose_vcpu_cap: int | None = None
+    #: A spot bid of at least this many USD/h whatever the region's cheapest zone (None: the
+    #: cheapest zone x MAX_PRICE_FACTOR only); the benchmark's metal machines bid it so a
+    #: scarce type is taken in any zone up to it (owner 2026-11-26: "of course we will pay more").
+    spot_cap_usd: float | None = None
     #: The purpose whose instances (it and its `-*` plans) count against that cap; None: this
     #: session's own. A benchmark plan (bench-history) shares the benchmark's one cap with
     #: the other plans running beside it (bench-remeasure).
@@ -403,6 +407,8 @@ class Session:
                 skipped.append(str(error))
                 continue
             max_price = min(zones.values()) * (1 if self.spec.on_demand else MAX_PRICE_FACTOR)
+            if self.spec.spot_cap_usd and not self.spec.on_demand:
+                max_price = max(max_price, self.spec.spot_cap_usd)
             cap = self.cost(max_price, self.spec.lifetime_minutes / 60)
             market = "on demand" if self.spec.on_demand else "spot"
             say(f"{instance_type} in {self.spec.region}: {market} from "

@@ -58,6 +58,10 @@ CAPACITY_REGIONS = ("eu-west-1", "eu-central-1", "eu-west-3", "eu-west-2", "eu-s
                     "ap-southeast-2", "ap-south-1")
 #: A spill region is tried only within this factor of the home price (aws_choose's rule).
 SPILL_PRICE_FACTOR = 1.5
+#: Owner, 2026-11-26 ("of course we will pay more"): the metal timing machines are taken at a spot
+#: price up to this many USD/h in any region, still spot and under half the on-demand price
+#: (c8g.metal-24xl $3.8-4.4, c8i.metal-48xl $9-10.3); 1.5x eu-north-1 had left Graviton one region.
+BENCH_SPOT_CAP_USD = 2.0
 #: V6 (section 6): the check set.
 CHECK_FAMILIES = ("x264-medium", "x264-ultrafast", "nanocodec-av1@medium", "nanocodec-h264@medium")
 CHECK_CLIPS, CHECK_RUNG = 2, 500
@@ -229,7 +233,7 @@ def capacity_regions(price_of, instance_type: str) -> list[str]:
     out = [HOME_REGION]
     for region in CAPACITY_REGIONS:
         price = price_of(region, instance_type)
-        if home and price and price <= SPILL_PRICE_FACTOR * home:
+        if home and price and price <= max(SPILL_PRICE_FACTOR * home, BENCH_SPOT_CAP_USD):
             out.append(region)
     return out
 
