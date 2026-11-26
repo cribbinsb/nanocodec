@@ -183,10 +183,16 @@ pub(crate) unsafe fn inverse64<V: I32Lanes>(
     shifts: (u32, u32),
     out: &mut [i16],
 ) {
-    const SIDE: usize = 2 * MAX_CODED_SIDE;
     let mut coded = [0; MAX_CODED_AREA];
     // SAFETY: forwarded contract.
     unsafe { inverse::<V, MAX_CODED_SIDE>(coeffs, nonzero, shifts, &mut coded) };
+    repeat_inverse64(&coded, out);
+}
+
+/// Expand the coded inverse's samples to the 64x64 reconstruction grid.
+#[inline(always)]
+pub(super) fn repeat_inverse64(coded: &[i16; MAX_CODED_AREA], out: &mut [i16]) {
+    const SIDE: usize = 2 * MAX_CODED_SIDE;
     let (pairs, _) = out[..SIDE * SIDE].as_chunks_mut::<{ 2 * SIDE }>();
     let (rows, _) = coded.as_chunks::<MAX_CODED_SIDE>();
     for (pair, row) in pairs.iter_mut().zip(rows) {

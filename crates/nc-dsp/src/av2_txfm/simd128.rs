@@ -1,7 +1,7 @@
 //! WebAssembly SIMD128 kernels on four lanes. The small forward transforms
 //! use the generic butterfly. The other forward transforms and the inverse
-//! transforms through 32x32 share the paired butterflies of [`super::paired`]
-//! (`i32x4.dot_i16x8_s`). The 64x64 inverse uses the generic driver. This
+//! transforms share the paired butterflies of [`super::paired`]
+//! (`i32x4.dot_i16x8_s`). This
 //! module only exists in builds with SIMD128 enabled.
 
 use super::generic as g;
@@ -59,5 +59,5 @@ unsafe fn inverse<const C: usize>(coeffs: &[i16], nonzero: usize, out: &mut [i16
 
 unsafe fn inverse64(coeffs: &[i16], nonzero: usize, out: &mut [i16]) {
     // SAFETY: SIMD128 is enabled for this whole module.
-    unsafe { g::inverse64::<I32x4>(coeffs, nonzero, Av2TxSize::Tx64.inverse_shifts(), out) }
+    unsafe { paired::inverse64::<I32x4>(coeffs, nonzero, Av2TxSize::Tx64.inverse_shifts(), out) }
 }

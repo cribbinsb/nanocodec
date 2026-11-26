@@ -113,6 +113,11 @@ impl WordPairLanes for I32x8 {
     type Pairs = WordPairs8;
 
     #[inline(always)]
+    fn transpose_registers(rows: &[Self], columns: &mut [Self]) {
+        columns.copy_from_slice(&transpose_i32x8(rows));
+    }
+
+    #[inline(always)]
     fn word_pairs(self, high: Self) -> WordPairs8 {
         I32x8::word_pairs(self, high)
     }

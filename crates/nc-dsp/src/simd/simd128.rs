@@ -146,6 +146,11 @@ impl WordPairLanes for I32x4 {
     type Pairs = WordPairs4;
 
     #[inline(always)]
+    fn transpose_registers(rows: &[Self], columns: &mut [Self]) {
+        columns.copy_from_slice(&transpose_i32x4(rows).map(Self));
+    }
+
+    #[inline(always)]
     fn word_pairs(self, high: Self) -> WordPairs4 {
         // The low (even) word of each lane from `self`, the odd word from
         // the low word of `high`'s lane.

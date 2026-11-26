@@ -1109,6 +1109,9 @@ pub(crate) trait I16x8Shuffles: I16Lanes {
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) trait WordPairLanes: I32Lanes {
+    /// Transpose a square of `LANES` input vectors into `LANES` outputs.
+    fn transpose_registers(rows: &[Self], columns: &mut [Self]);
+
     /// One 16-bit pair per lane.
     type Pairs: Copy;
     /// Lane `i` holds (`self[i]`, `high[i]`) truncated to 16 bits each:
