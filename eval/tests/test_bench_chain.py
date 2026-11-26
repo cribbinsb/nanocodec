@@ -115,3 +115,34 @@ def test_a_points_time_stands_without_its_family_finishing_on_its_machine():
                 "wall_s": 2.0, "stream_sha256": "s1"}]  # no family_done for "fam"
     valid, refused = report.half_records("c8i", records)
     assert refused == {} and [r["id"] for r in valid] == ["fam|clip|cbr500"]
+
+
+def test_a_point_without_a_valid_time_counts_for_quality_but_not_speed(tmp_path):
+    """Owner, 2026-11-26: a point with a valid stream and score but no valid time is a point of
+    its curve (quality, BD), out of its family's speed, and listed; V13 does not refuse it."""
+    import report
+    run = tmp_path / "bp4-x-refs-c8i"
+    d = run / "series" / "c8i"
+    d.mkdir(parents=True)
+    box = "box0-1"
+    recs = [{"box_info": {"layout": "half"}},
+            {"check": "start", "box": box, "id": "check-start-0|x264-medium|c|cbr500",
+             "family": "x264-medium", "cpu_s": 1.0, "stream_sha256": "s0"},
+            {"check_done": "start", "box": box},
+            {"id": "f|c|cbr500", "family": "f", "box": box, "cpu_s": 2.0, "wall_s": 2.0,
+             "stream_sha256": "sa"},
+            {"id": "f|c|cbr800", "family": "f", "box": box, "cpu_s": 2.0, "wall_s": 2.0,
+             "stream_sha256": "sb"},
+            {"id": "f|c|cbr800", "family": "f", "box": box, "timing_refused": "V7: slow clock"}]
+    (d / "encodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+    scores = [{"id": i, "series": "c8i", "stream_sha256": h, "pooled": {}, "per_frame": {}}
+              for i, h in (("f|c|cbr500", "sa"), ("f|c|cbr800", "sb"))]
+    (d / "scores.jsonl").write_text("".join(json.dumps(r) + "\n" for r in scores))
+    jobs = {i: {"id": i, "family": "f", "w": 16, "h": 16, "frames": 1}
+            for i in ("f|c|cbr500", "f|c|cbr800")}
+    report.UNTIMED_POINTS.clear()
+    points = report.load_series(run, jobs)["c8i"]
+    assert set(points) == set(jobs)
+    assert points["f|c|cbr800"]["untimed"] and not points["f|c|cbr500"].get("untimed")
+    assert report.UNTIMED_POINTS == [{"series": "c8i", "id": "f|c|cbr800",
+                                      "reason": "V7: slow clock"}]

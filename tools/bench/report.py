@@ -213,6 +213,18 @@ def load_series(run: Path, jobs: dict[str, dict],
                 continue
             scores[r["id"]] = r
         coded = {r["id"]: r for r in encodes if r["id"] in jobs}
+        if check_speed:
+            # owner, 2026-11-26: a point with a valid stream and score but no valid time counts
+            # for quality and BD; it is left out of its family's speed only, and listed
+            for r in records:
+                if is_job(r) and r["id"] in jobs and r["id"] not in coded and "stream_sha256" in r \
+                        and not r.get("check") and not r.get("filler"):
+                    why = next((x["timing_refused"] for x in records if x.get("id") == r["id"]
+                                and "timing_refused" in x), None) or \
+                        REFUSED_BOXES.get(f"{series}/{refusal_name(r.get('box', ''))}") or \
+                        "no valid time"
+                    coded[r["id"]] = {**r, "untimed": True, "untimed_reason": why}
+            encodes = list(encodes) + [r for r in coded.values() if r.get("untimed")]
         hashes = {r["stream_sha256"] for r in encodes}
         points = {}
         for job_id, enc in coded.items():
@@ -222,6 +234,9 @@ def load_series(run: Path, jobs: dict[str, dict],
             if score["series"] != series or score["stream_sha256"] not in hashes:
                 raise ReportRefusal(f"V23: {series}: {job_id} was scored from another stream")
             points[job_id] = {**jobs[job_id], **enc, **score}
+            if enc.get("untimed"):
+                UNTIMED_POINTS.append({"series": series, "id": job_id,
+                                       "reason": str(enc["untimed_reason"])[:200]})
         out[series] = points
     return out
 
@@ -314,6 +329,9 @@ def refused_window(r: dict, refused: dict, factors: dict) -> bool:
 
 #: V6 under BP-4 (section 6, D13): a machine's start check set within this of the series level.
 CHECK_SET_LIMIT = wholebox.CHECK_SET_LIMIT
+#: Points with a valid stream and score but no valid time (owner, 2026-11-26): in quality and
+#: BD, out of their family's speed, listed at the top of the report.
+UNTIMED_POINTS: list[dict] = []
 #: BP-4's end check sets: each surviving machine's end level over its start level, minus one
 #: (reported, never a refusal: D13).
 CHECK_SET_DRIFT: dict[str, float] = {}
@@ -1052,6 +1070,7 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
     structure = check_structure(merged)
     out = {"provenance": block, "encoder_failures": failures, "manifests": manifests,
+           "untimed_points": list(UNTIMED_POINTS),
            "series": {}, "stream_structure": structure,
            "speed_provisional": bool(V6_FAILURES),
            "envelope": ENVELOPE, "envelope_dropped": DROPPED,
@@ -1172,6 +1191,12 @@ def main() -> int:
         print(f"refused: {why}", file=sys.stderr)
         return 1
     (a.out or a.runs[0] / "report.json").write_text(json.dumps(result, indent=1) + "\n")
+    untimed = result.get("untimed_points", [])
+    if untimed:  # owner, 2026-11-26: listed first; in quality and BD, out of speed
+        print(f"UNTIMED POINTS ({len(untimed)}: valid stream and score, no valid time; counted "
+              f"for quality and BD, left out of their family's speed):")
+        for u in untimed:
+            print(f"  {u['series']} {u['id']}: {u['reason']}")
     print("\n".join(provenance.text(result["provenance"])))
     st = result.get("stream_structure", {})
     if st:  # V29-V31: read from the streams themselves

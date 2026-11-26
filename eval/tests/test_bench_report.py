@@ -168,14 +168,17 @@ def test_a_borrowed_score_is_refused(tmp_path):
         report.report(run)
 
 
-def test_canary_drift_refuses_the_box_and_its_points_must_be_coded_again(tmp_path):
-    """V6 refuses the drifting box: its times are discarded, so the report stops on V13 (the
-    points `fleet.py missing` then lists), naming the refused box."""
+def test_canary_drift_refuses_the_box_and_its_points_lose_only_their_speed(tmp_path):
+    """V6 refuses the drifting box: its times are discarded. Its points keep their streams
+    and scores, so they count for quality and BD, are left out of speed and are listed with
+    the refusal (owner, 2026-11-26: V13 refuses only missing streams or scores)."""
     report.REFUSED_BOXES.clear()
+    report.UNTIMED_POINTS.clear()
     run = make_run(tmp_path, {z: 0.0 for z in ZEROS}, canary_end=1.05)
-    with pytest.raises(report.ReportRefusal, match="V13"):
-        report.report(run)
+    result = report.report(run)
     assert any("canaries" in why for why in report.REFUSED_BOXES.values())
+    assert result["untimed_points"] and all("canaries" in u["reason"]
+                                             for u in result["untimed_points"])
 
 
 def test_the_replay_counts_frames_over_the_bucket():
