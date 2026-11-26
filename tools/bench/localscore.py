@@ -104,14 +104,34 @@ def unscored(base: Path, scored: set[str], ids: set[str] | None, rescore) -> lis
     return [r for r in encodes if rescore(r, scored)]
 
 
+#: A series-long cache of decompressed source clips (owner, 2026-11-26: decompressing every
+#: pass's clips again, 6.5 GB for a VC-1K pass, held each pass for minutes). Unset: per pass.
+CLIP_CACHE_ENV = "NC_BENCH_CLIP_CACHE"
+#: The scoring workers (LOCAL_WORKERS_MAX by default), raised while the benchmark scores.
+WORKERS_ENV = "NC_LOCAL_SCORE_WORKERS"
+
+
 def stage_clips(run: Path, clips: set[str], target: Path) -> None:
-    """The pass's clips, decompressed from the run's stage."""
+    """The pass's clips, decompressed from the run's stage: into the series' clip cache
+    (CLIP_CACHE_ENV, linked from `target`), else into `target` itself."""
     target.mkdir(parents=True, exist_ok=True)
+    cache = Path(os.environ[CLIP_CACHE_ENV]) if os.environ.get(CLIP_CACHE_ENV) else None
     for name in sorted(clips):
         out = target / f"{name}.yuv"
-        if not out.exists():
-            source = (run / "stage" / "clips" / f"{name}.yuv.zst").resolve()
+        if out.exists():
+            continue
+        source = (run / "stage" / "clips" / f"{name}.yuv.zst").resolve()
+        if cache is None:
             subprocess.run(["zstd", "-d", "-q", "-f", str(source), "-o", str(out)], check=True)
+            continue
+        # keyed by the compressed source, so two runs' different cuts of one name never mix
+        kept = cache / f"{name}-{source.stat().st_size:x}-{source.stat().st_mtime_ns:x}.yuv"
+        if not kept.exists():
+            cache.mkdir(parents=True, exist_ok=True)
+            partial = kept.with_suffix(f".part{os.getpid()}")
+            subprocess.run(["zstd", "-d", "-q", "-f", str(source), "-o", str(partial)], check=True)
+            partial.rename(kept)
+        out.symlink_to(kept)
 
 
 def gpu_refusal() -> str | None:
@@ -310,7 +330,8 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
     base = run / "series" / a.series
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
     ids = set(json.loads(a.ids.read_text())) if a.ids else None
-    workers = min(LOCAL_WORKERS_MAX, a.score_workers or LOCAL_WORKERS_MAX)
+    most = int(os.environ.get(WORKERS_ENV, LOCAL_WORKERS_MAX))
+    workers = min(most, a.score_workers or most)
     quiet_since, index = time.monotonic(), 0
     while True:
         todo = unscored(base, scored(base), ids,
