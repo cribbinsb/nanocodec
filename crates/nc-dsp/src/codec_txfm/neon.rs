@@ -409,9 +409,39 @@ pub(crate) unsafe fn h264_forward_chroma_pixels(
     pred: &nc_common::PlaneView<'_>,
     out: &mut [[i16; 16]; 4],
 ) {
-    let (s, p) = (src.data().as_ptr(), pred.data().as_ptr());
-    let (ss, ps) = (src.stride(), pred.stride());
-    for (band, blocks) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+    let [top, bottom] = <&mut [_; 2]>::try_from(out.as_chunks_mut::<2>().0).expect("four blocks");
+    // SAFETY: both views cover 8x8 and NEON is enabled.
+    unsafe {
+        forward_four_pixels(
+            (src.data().as_ptr(), src.stride()),
+            (pred.data().as_ptr(), pred.stride()),
+            [top, bottom],
+        );
+    }
+}
+
+/// Subtract and transform the luma macroblock's sixteen 4x4 blocks.
+///
+/// # Safety
+/// Both views cover 16x16 and NEON is enabled.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn h264_forward_luma_pixels(
+    src: &nc_common::PlaneView<'_>,
+    pred: &nc_common::PlaneView<'_>,
+    out: &mut [[i16; 16]; 16],
+) {
+    // SAFETY: forwarded ISA and view contracts.
+    unsafe { super::generic::h264_forward_luma_pixels(src, pred, out, forward_four_pixels) };
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn forward_four_pixels(
+    (s, ss): (*const u8, usize),
+    (p, ps): (*const u8, usize),
+    out: [&mut [[i16; 16]; 2]; 2],
+) {
+    for (band, blocks) in out.into_iter().enumerate() {
         let rows = core::array::from_fn(|row| {
             let y = band * BLOCK4 + row;
             // SAFETY: the caller provides eight readable bytes on each of

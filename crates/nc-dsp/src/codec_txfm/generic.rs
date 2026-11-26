@@ -1202,6 +1202,47 @@ fn hevc_scale<V: I32Lanes>(levels: V, q: &HevcQuantizer) -> V {
 
 // ----------------------------------------------------------------- H.264
 
+/// Fused subtraction and transform of the four 4x4 blocks in an 8x8 tile.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+type H264ForwardFourPixels =
+    unsafe fn((*const u8, usize), (*const u8, usize), [&mut [[i16; 16]; 2]; 2]);
+
+/// Apply the four-block kernel to each quadrant, storing the outputs in
+/// macroblock raster order so the same indexing serves luma DC and trellis.
+///
+/// # Safety
+/// Both views cover 16x16 and the kernel's ISA is available.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(always)]
+pub(super) unsafe fn h264_forward_luma_pixels(
+    src: &nc_common::PlaneView<'_>,
+    pred: &nc_common::PlaneView<'_>,
+    out: &mut [[i16; 16]; 16],
+    kernel: H264ForwardFourPixels,
+) {
+    let (s, p) = (src.data().as_ptr(), pred.data().as_ptr());
+    let (ss, ps) = (src.stride(), pred.stride());
+    for (i, band) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let [top_left, top_right, bottom_left, bottom_right] =
+            <&mut [_; 4]>::try_from(band.as_chunks_mut::<2>().0).expect("eight blocks");
+        let y = i * 8;
+        // SAFETY: each pointer is at the origin of one 8x8 tile inside
+        // the checked 16x16 views.
+        unsafe {
+            kernel(
+                (s.add(y * ss), ss),
+                (p.add(y * ps), ps),
+                [top_left, bottom_left],
+            );
+            kernel(
+                (s.add(y * ss + 8), ss),
+                (p.add(y * ps + 8), ps),
+                [top_right, bottom_right],
+            );
+        }
+    }
+}
+
 /// H.264 4x4 forward core transform rows of `Cf`.
 pub(crate) struct H264Fdct4;
 impl<V: I32Lanes> Line<V> for H264Fdct4 {

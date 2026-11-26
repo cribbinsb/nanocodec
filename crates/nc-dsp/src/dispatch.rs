@@ -5076,6 +5076,48 @@ impl Dsp {
         unsafe { (self.codec_txfm.h264_forward_quantize_chroma)(residual, stride, q, ac) }
     }
 
+    /// Transform the sixteen raster-order 4x4 blocks of a luma macroblock.
+    ///
+    /// # Panics
+    /// If either pixel view is smaller than 16x16.
+    pub fn h264_forward_luma_pixels(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &PlaneView<'_>,
+        out: &mut [[i16; 16]; 16],
+    ) {
+        let size = BlockSize::new(16, 16).expect("valid H.264 macroblock size");
+        check_covers(size, src, "source");
+        check_covers(size, pred, "prediction");
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+            // SAFETY: both pixel regions and the ISA are checked.
+            unsafe { crate::codec_txfm::avx2_h264::h264_forward_luma_pixels(src, pred, out) };
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+            // SAFETY: both pixel regions and the ISA are checked.
+            unsafe { crate::codec_txfm::neon::h264_forward_luma_pixels(src, pred, out) };
+            return;
+        }
+        self.h264_forward_luma_split(src, pred, out);
+    }
+
+    /// Keep the portable residual scratch out of the fused call frame.
+    #[inline(never)]
+    fn h264_forward_luma_split(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &PlaneView<'_>,
+        out: &mut [[i16; 16]; 16],
+    ) {
+        let size = BlockSize::new(16, 16).expect("valid H.264 macroblock size");
+        let mut residual = [0; 16 * 16];
+        self.residual(size, src, pred, &mut residual, 16);
+        self.h264_forward_4x4(&residual, 16, 4, out);
+    }
+
     /// Transform the four raster-order 4x4 blocks of an 8x8 pixel
     /// difference. The split residual and transform fallback uses the first
     /// 64 entries of `scratch`.

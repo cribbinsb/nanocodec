@@ -235,3 +235,24 @@ instructions fell from 770,681,623 to 767,369,324 (0.43%). Decoding the
 45-frame Crowd stream fell from 839,769,941 to 838,442,418 (0.16%).
 Baseline and candidate frame hashes match on both x86 tiers. Each tier
 passed 54 preset stream comparisons and 1,812,781 checkasm cases.
+
+## Four-by-four luma forward and coefficient reuse
+
+The 16×16 luma macroblock uses the same fused four-block subtraction and
+transform as chroma. The driver visits four 8×8 groups and writes their
+4×4 blocks in macroblock raster order. The luma scratch keeps the
+unquantized coefficients for the 4×4 trellis and rate trimming. Its
+8×8 mode keeps the existing residual scratch and fused quantizer.
+
+The linked AVX2 kernel holds the butterflies in registers. In the 12-frame
+720p Crowd Faster encode at QP32, 5,138 calls to the new luma entry account
+for 2.09M instructions, including public dispatch. The previous transform
+body alone accounted for 6.95M instructions over the same calls, plus the
+separate pixel subtraction. Whole release AVX2 instructions fall 0.76% in
+Faster (770,681,623 to 764,810,358) and 0.58% in Fast (975,350,821 to
+969,672,994). Each x86 tier passed 54 preset stream comparisons and
+1,813,113 SIMD checkasm cases.
+
+The NEON kernel's only vector stack traffic is its ABI save and restore.
+NEON checkasm passed 1,844,118 cases on Jetson, SVE2 passed 1,260,017
+under QEMU, and SIMD128 passed 1,813,113 under Node.

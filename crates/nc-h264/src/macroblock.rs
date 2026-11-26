@@ -371,12 +371,11 @@ pub struct Residual {
     pub cbp_luma: u8,
     /// `CodedBlockPatternChroma`.
     pub cbp_chroma: u8,
-    /// Scratch for the sample residual `source - pred` of the block being
-    /// transformed. Kept with the reused levels so it is neither zeroed nor
-    /// returned by value per block: those memset/memcpy calls cost about
-    /// 0.42M instructions per 720p crowd P frame. Only the first
-    /// `size * size` entries of the current block are meaningful.
-    samples: [i16; MB * MB],
+    /// Pre-quantization luma for trellis and rate trimming. In the 4x4
+    /// modes these are the forward coefficients in the same raster block
+    /// order as `luma`. In Inter8x8 this holds the pixel residual, since
+    /// that forward kernel already fuses quantization.
+    luma_input: [[i16; 16]; 16],
 }
 
 impl Residual {
@@ -405,7 +404,7 @@ impl Residual {
         chroma_ac: [[[0; 16]; 4]; 2],
         cbp_luma: 0,
         cbp_chroma: CBP_CHROMA_NONE,
-        samples: [0; MB * MB],
+        luma_input: [[0; 16]; 16],
     };
 
     /// A residual of `kind` with nothing coded.
@@ -419,7 +418,7 @@ impl Residual {
             chroma_ac: [[[0; 16]; 4]; 2],
             cbp_luma: 0,
             cbp_chroma: CBP_CHROMA_NONE,
-            samples: [0; MB * MB],
+            luma_input: [[0; 16]; 16],
         }
     }
 
@@ -613,25 +612,15 @@ pub fn transform_luma(
 ) {
     let (luma_q, _) = quantizers.for_kind(kind);
     let min_level = quantizers.planned_min_level(kind);
-    residual_into(
-        dsp,
-        source.plane(PlaneIndex::Y),
-        (x, y),
-        luma,
-        MB,
-        &mut out.samples,
-    );
-    let luma_residual = &out.samples;
+    let (src, pred) = residual_views(source.plane(PlaneIndex::Y), (x, y), luma, MB);
     let nonzero_8x8 = if kind == ResidualKind::Inter8x8 {
+        let size = BlockSize::new(MB, MB).expect("macroblock is a kernel size");
+        let samples = out.luma_input.as_flattened_mut();
+        dsp.residual(size, &src, &pred, samples, MB);
         // Keep the omitted quadrants while dispatching the remaining
         // transforms and quantisation together, once per macroblock.
-        let mut nonzero = dsp.h264_forward_quantize_mb(
-            luma_residual,
-            MB,
-            zero_quadrants,
-            luma_q,
-            &mut out.luma_8x8,
-        );
+        let mut nonzero =
+            dsp.h264_forward_quantize_mb(samples, MB, zero_quadrants, luma_q, &mut out.luma_8x8);
         if min_level > NO_DEAD_ZONE {
             for (block, count) in out.luma_8x8.iter_mut().zip(&mut nonzero) {
                 if *count > 0 {
@@ -642,7 +631,8 @@ pub fn transform_luma(
         }
         nonzero
     } else {
-        dsp.h264_forward_4x4(luma_residual, MB, MB / 4, &mut out.luma);
+        dsp.h264_forward_luma_pixels(&src, &pred, &mut out.luma_input);
+        out.luma = out.luma_input;
         [0; 4]
     };
 
@@ -744,8 +734,8 @@ pub(crate) fn scale_8x8(q: &H264Quantizer) -> BlockScale<'static> {
 
 /// Trellis-quantise the coded luma blocks of an inter or `I_16x16`
 /// macroblock in `out` (its 4x4, 8x8 or AC levels, after quantisation and
-/// elimination), re-deriving their coefficients from the luma residual `out`
-/// still holds, and update `cbp_luma`. Blocks the plain quantiser left
+/// elimination), using the coefficients or residual `out` still holds,
+/// and update `cbp_luma`. Blocks the plain quantiser left
 /// empty stay empty; `I_16x16` DC levels keep the plain quantiser.
 pub fn trellis_luma(
     dsp: &Dsp,
@@ -769,7 +759,11 @@ pub fn trellis_luma(
             }
             let (qx, qy) = (MB / 2 * (b8 % 2), MB / 2 * (b8 / 2));
             let mut coeffs = [0; 64];
-            dsp.h264_forward_8x8(&out.samples[qy * MB + qx..], MB, &mut coeffs);
+            dsp.h264_forward_8x8(
+                &out.luma_input.as_flattened()[qy * MB + qx..],
+                MB,
+                &mut coeffs,
+            );
             let mut model = RateModel::new(bins, TrellisBlock::Luma8x8);
             let levels = &mut out.luma_8x8[b8];
             if !search.quantize(
@@ -792,8 +786,6 @@ pub fn trellis_luma(
         (BlockCat::Luma4x4, &ZIGZAG_4X4[..])
     };
     let scale = scale_4x4(luma_q);
-    let mut coeffs = [[0; 16]; 16];
-    dsp.h264_forward_4x4(&out.samples, MB, MB / 4, &mut coeffs);
     let coded = |out: &Residual, blk: usize| out.luma[blk].iter().any(|&l| l != 0);
     for b8 in 0..4 {
         if (out.cbp_luma >> b8) & 1 == 0 {
@@ -821,7 +813,7 @@ pub fn trellis_luma(
             let mut model = RateModel::new(bins, block);
             search.quantize(
                 &mut model,
-                &coeffs[blk],
+                &out.luma_input[blk],
                 scan,
                 (scale, lambda, max_states),
                 &mut out.luma[blk],
@@ -841,7 +833,7 @@ pub fn trellis_luma(
 
 /// The shared rate-aware trimming (`quant.rd_trim`, `nc_encoder::trim_levels`)
 /// of the coded luma blocks of an inter macroblock in `out`, the cheap
-/// substitute for [`trellis_luma`]: the same re-derived coefficients and
+/// substitute for [`trellis_luma`]: the same coefficients and
 /// distortion (`Qstep²` per squared level step), λ `lambda` (sample SSE per
 /// bit), a static rate estimate in place of the CABAC model. Updates
 /// `cbp_luma`.
@@ -865,7 +857,11 @@ pub fn rate_trim_luma(
             }
             let (qx, qy) = (MB / 2 * (b8 % 2), MB / 2 * (b8 / 2));
             let mut coeffs = [0; 64];
-            dsp.h264_forward_8x8(&out.samples[qy * MB + qx..], MB, &mut coeffs);
+            dsp.h264_forward_8x8(
+                &out.luma_input.as_flattened()[qy * MB + qx..],
+                MB,
+                &mut coeffs,
+            );
             if trim_block(
                 trim,
                 &mut out.luma_8x8[b8],
@@ -886,13 +882,9 @@ pub fn rate_trim_luma(
         if (out.cbp_luma >> b8) & 1 == 0 {
             continue;
         }
-        // Only the coded quadrants' coefficients are re-derived, in the
-        // raster order of `blocks_of_8x8`.
-        let (qx, qy) = (MB / 2 * (b8 % 2), MB / 2 * (b8 / 2));
-        let mut coeffs = [[0; 16]; 4];
-        dsp.h264_forward_4x4(&out.samples[qy * MB + qx..], MB, 2, &mut coeffs);
         let mut any = false;
-        for (c, blk) in coeffs.iter().zip(blocks_of_8x8(b8)) {
+        for blk in blocks_of_8x8(b8) {
+            let c = &out.luma_input[blk];
             any |= trim_block(
                 trim,
                 &mut out.luma[blk],
@@ -963,7 +955,8 @@ pub fn trellis_chroma_ac(
             MB_CHROMA,
         );
         let mut coeffs = [[0; 16]; 4];
-        dsp.h264_forward_chroma_pixels(&src, &pred, &mut out.samples, &mut coeffs);
+        let mut scratch = [0; MB_CHROMA * MB_CHROMA];
+        dsp.h264_forward_chroma_pixels(&src, &pred, &mut scratch, &mut coeffs);
         for (blk, coeffs) in coeffs.iter().enumerate() {
             if !coded(out, blk) {
                 continue;
@@ -1093,8 +1086,13 @@ fn transform_chroma(
             &pred.chroma[c],
             MB_CHROMA,
         );
-        let (mut dc, ac_levels) =
-            dsp.h264_forward_quantize_chroma_pixels(&src, &pred, &mut out.samples, chroma_q, ac);
+        let (mut dc, ac_levels) = dsp.h264_forward_quantize_chroma_pixels(
+            &src,
+            &pred,
+            out.luma_input.as_flattened_mut(),
+            chroma_q,
+            ac,
+        );
         apply_planned_dead_zone(&mut dc, min_level);
         out.chroma_dc[c] = dc;
         if ac_levels > 0 {
@@ -1244,21 +1242,7 @@ fn block_mut(plane: &mut Plane, pos: (usize, usize), n: usize) -> PlaneViewMut<'
         .expect("block inside the picture")
 }
 
-/// Residual `source - pred` of the `size` x `size` block at `pos` into the
-/// first `size * size` entries of `out`, raster with stride `size`.
-fn residual_into(
-    dsp: &Dsp,
-    source: &Plane,
-    pos: (usize, usize),
-    pred: &[u8],
-    size: usize,
-    out: &mut [i16; MB * MB],
-) {
-    let block = BlockSize::new(size, size).expect("macroblock sizes are kernel sizes");
-    let (src, pred) = residual_views(source, pos, pred, size);
-    dsp.residual(block, &src, &pred, out, size);
-}
-
+/// Source and prediction views of the requested macroblock region.
 fn residual_views<'a>(
     source: &'a Plane,
     pos: (usize, usize),

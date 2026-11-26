@@ -437,6 +437,27 @@ fn check_h264_mb(
     let isa = candidate.isa();
     let stride_mb = 16 + rng.below(MAX_EXTRA_STRIDE + 1);
     let input_mb = residual(15 * stride_mb + 16, stride_mb, mode, rng);
+    let pred_stride = stride_mb + 7;
+    let mut src = vec![0u8; 15 * stride_mb + 16];
+    let mut pred = vec![0u8; 15 * pred_stride + 16];
+    for y in 0..16 {
+        for x in 0..16 {
+            let r = input_mb[y * stride_mb + x];
+            let common = rng.below(256 - usize::from(r.unsigned_abs())) as u8;
+            src[y * stride_mb + x] = common + r.max(0) as u8;
+            pred[y * pred_stride + x] = common + (-r).max(0) as u8;
+        }
+    }
+    let src = PlaneView::new(&src, stride_mb, 16, 16).unwrap();
+    let pred = PlaneView::new(&pred, pred_stride, 16, 16).unwrap();
+    let mut staged = [[0; 16]; 16];
+    let mut pixels = [[99; 16]; 16];
+    reference.h264_forward_4x4(&input_mb, stride_mb, 4, &mut staged);
+    candidate.h264_forward_luma_pixels(&src, &pred, &mut pixels);
+    record(report, isa, pixels == staged, || {
+        format!("h264_forward_luma_pixels mode={mode} stride={stride_mb}/{pred_stride}")
+    });
+
     let zero_mask = rng.below(16) as u8;
     let q_mb = H264Quantizer::with_rounding_divisor(qp, 2 + rng.below(15) as u8);
     let mut fused = [[99; 64]; 4];

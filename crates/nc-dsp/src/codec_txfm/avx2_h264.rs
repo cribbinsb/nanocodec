@@ -23,6 +23,38 @@ pub(crate) unsafe fn h264_forward_chroma_pixels(
     pred: &PlaneView<'_>,
     out: &mut [[i16; 16]; 4],
 ) {
+    let [top, bottom] = <&mut [_; 2]>::try_from(out.as_chunks_mut::<2>().0).expect("four blocks");
+    // SAFETY: both views cover 8x8 and AVX2 is enabled.
+    unsafe {
+        forward_four_pixels(
+            (src.data().as_ptr(), src.stride()),
+            (pred.data().as_ptr(), pred.stride()),
+            [top, bottom],
+        );
+    }
+}
+
+/// Subtract and transform the luma macroblock's sixteen 4x4 blocks.
+///
+/// # Safety
+/// Both views cover 16x16 and AVX2 is enabled.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn h264_forward_luma_pixels(
+    src: &PlaneView<'_>,
+    pred: &PlaneView<'_>,
+    out: &mut [[i16; 16]; 16],
+) {
+    // SAFETY: forwarded ISA and view contracts.
+    unsafe { super::generic::h264_forward_luma_pixels(src, pred, out, forward_four_pixels) };
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn forward_four_pixels(
+    (s, ss): (*const u8, usize),
+    (p, ps): (*const u8, usize),
+    [top, bottom]: [&mut [[i16; 16]; 2]; 2],
+) {
     // Expand bytes to words in butterfly order (0, 3, 1, 2) for each block.
     const EXTEND: [i8; 32] = [
         0, -128, 3, -128, 1, -128, 2, -128, 4, -128, 7, -128, 5, -128, 6, -128, 0, -128, 3, -128,
@@ -38,8 +70,6 @@ pub(crate) unsafe fn h264_forward_chroma_pixels(
     let swap = unsafe { _mm256_loadu_si256(SWAP_PAIRS.as_ptr().cast()) };
     let signs = _mm256_set1_epi32(-65_535); // Repeated words (1, -1).
     let factors = _mm256_setr_epi16(1, 2, -1, -2, 1, 2, -1, -2, 1, 2, -1, -2, 1, 2, -1, -2);
-    let (s, p) = (src.data().as_ptr(), pred.data().as_ptr());
-    let (ss, ps) = (src.stride(), pred.stride());
     // SAFETY: the two views contain all eight rows. Each load reads eight bytes.
     let rows = core::array::from_fn(|r| unsafe {
         _mm256_sub_epi16(
@@ -63,19 +93,19 @@ pub(crate) unsafe fn h264_forward_chroma_pixels(
         // SAFETY: each store fills eight coefficients of a complete block.
         unsafe {
             _mm_storeu_si128(
-                out[0].as_mut_ptr().add(8 * i).cast(),
+                top[0].as_mut_ptr().add(8 * i).cast(),
                 _mm256_castsi256_si128(left),
             );
             _mm_storeu_si128(
-                out[1].as_mut_ptr().add(8 * i).cast(),
+                top[1].as_mut_ptr().add(8 * i).cast(),
                 _mm256_castsi256_si128(right),
             );
             _mm_storeu_si128(
-                out[2].as_mut_ptr().add(8 * i).cast(),
+                bottom[0].as_mut_ptr().add(8 * i).cast(),
                 _mm256_extracti128_si256::<1>(left),
             );
             _mm_storeu_si128(
-                out[3].as_mut_ptr().add(8 * i).cast(),
+                bottom[1].as_mut_ptr().add(8 * i).cast(),
                 _mm256_extracti128_si256::<1>(right),
             );
         }
