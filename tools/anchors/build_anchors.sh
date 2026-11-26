@@ -78,6 +78,13 @@ readonly CMAKE_MIN_VERSION=3.16
 source "$SCRIPT_DIR/versions.env"
 
 PLATFORM=$(uname -m)
+# macOS (the Mac series, 2026-11-26): the platform compiler is Apple clang, whose PGO writes raw
+# profiles that llvm-profdata merges before the -fprofile-use build (pgo_train), and whose
+# archiver for LTO objects is the system ar.
+DARWIN=0
+[[ $(uname -s) == Darwin ]] && DARWIN=1
+LTO_AR=gcc-ar
+((DARWIN)) && LTO_AR=ar
 PREFIX=""
 JOBS=$(nproc)
 FORCE=0
@@ -257,6 +264,11 @@ pgo_train() {
         --work "$BLD/pgo-train" --jobs "$JOBS" "${PGO_CLIP_LIST[@]}" 2>>"$CURRENT_LOG" | tail -n1)
     [[ -n $PGO_TRAINING ]] || die "$1: PGO training failed (log $CURRENT_LOG)"
     rm -rf "$BLD/pgo-train"
+    # clang's raw profiles (every route here writes them under BLD/pgo) are merged into the
+    # default.profdata that -fprofile-use=BLD/pgo reads.
+    if ((DARWIN)) && compgen -G "$BLD/pgo/*.profraw" >/dev/null; then
+        run xcrun llvm-profdata merge -o "$BLD/pgo/default.profdata" "$BLD/pgo"
+    fi
 }
 
 # gcc's generic PGO for projects with no route of their own: every compile and
@@ -270,6 +282,11 @@ gcc_pgo_flags() {
     PGO_GEN="-fprofile-generate=$PGO_DIR"
     PGO_USE="-fprofile-use=$PGO_DIR -fprofile-partial-training -Wno-missing-profile"
     REC_GCC_PGO="gcc -fprofile-generate / -fprofile-use -fprofile-partial-training"
+    if ((DARWIN)); then
+        # clang reads PGO_DIR/default.profdata, which pgo_train merges from the raw profiles.
+        PGO_USE="-fprofile-use=$PGO_DIR -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
+        REC_GCC_PGO="clang -fprofile-generate / llvm-profdata merge / -fprofile-use"
+    fi
 }
 
 # A CMake project under gcc PGO (--opt): configure with $1 as the extra C, C++
@@ -356,7 +373,7 @@ build_openh264() {
     if ((OPT)); then
         gcc_pgo_flags
         local lto="-flto=auto" stage="$BLD/stage" lib=libopenh264.a
-        openh264_make CFLAGS_OPT="-O3 $lto $PGO_GEN" AR=gcc-ar "$lib"
+        openh264_make CFLAGS_OPT="-O3 $lto $PGO_GEN" AR="$LTO_AR" "$lib"
         openh264_make PREFIX="$stage" install-static
         local harness="$BLD/harness-gen"
         run cmake -S "$HARNESS_DIR" -B "$harness" -DCMAKE_BUILD_TYPE=Release \
@@ -365,9 +382,9 @@ build_openh264() {
         pgo_bin_dir openh264-harness "$harness/openh264-harness"
         pgo_train openh264-harness "$PGO_BIN"
         openh264_make clean
-        openh264_make CFLAGS_OPT="-O3 $lto $PGO_USE" AR=gcc-ar "$lib"
+        openh264_make CFLAGS_OPT="-O3 $lto $PGO_USE" AR="$LTO_AR" "$lib"
         openh264_make PREFIX="$PREFIX" install-static
-        REC_LTO="gcc -flto=auto (CFLAGS_OPT, archived with gcc-ar; the harness links with -flto)"
+        REC_LTO="-flto=auto (CFLAGS_OPT, archived with $LTO_AR; the harness links with -flto)"
         pgo_record "$REC_GCC_PGO, trained through openh264-harness" "$PGO_TRAINING"
     else
         openh264_make PREFIX="$PREFIX" all
@@ -397,7 +414,11 @@ build_harness() {
 build_x264() {
     local lto=()
     REC_LTO="no (plain build)" REC_PGO="no (plain build)"
-    if ((OPT)); then
+    if ((OPT)) && ((DARWIN)); then
+        # Apple clang's LTO build of x264 crashes at its first frame (exit 139; the plain and
+        # the -fprofile-generate builds run: measured 2026-11-26), so macOS builds it without.
+        REC_LTO="no (x264 --enable-lto crashes under Apple clang)"
+    elif ((OPT)); then
         lto=(--enable-lto)
         REC_LTO="x264 configure --enable-lto"
     fi
@@ -428,7 +449,8 @@ build_x265() {
     # rejects; the Orin's Cortex-A78AE has no SVE anyway (Neon is kept). With
     # gcc >= 12 (the Graviton build) they are kept: x265 picks them at run
     # time (getauxval, source/common/aarch64/cpu.h).
-    if [[ $PLATFORM == aarch64 ]] && ! version_ge "$(gcc -dumpversion)" 12; then
+    # Apple silicon has no SVE (and x265 detects it through Linux's getauxval only).
+    if ((DARWIN)) || { [[ $PLATFORM == aarch64 ]] && ! version_ge "$(gcc -dumpversion)" 12; }; then
         arch_opts=(-DENABLE_SVE=OFF -DENABLE_SVE2=OFF -DENABLE_SVE2_BITPERM=OFF)
     fi
     cmake_lto_opts
@@ -477,6 +499,9 @@ build_svtav1() {
     local pgo=()
     REC_LTO="SVT-AV1 SVT_AV1_LTO=ON (its default with gcc >= 9)" REC_PGO="no (plain build)"
     ((OPT)) && pgo=(-DSVT_AV1_PGO=ON -DSVT_AV1_PGO_DIR="$BLD/pgo")
+    # Under clang, SVT-AV1's PGOCompileUse merges *.profraw in the build directory, so the
+    # profiles must be written there (its default SVT_AV1_PGO_DIR).
+    ((OPT)) && ((DARWIN)) && pgo=(-DSVT_AV1_PGO=ON -DSVT_AV1_PGO_DIR="$BLD")
     cmake_configure "$SRC" -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF \
         -DCMAKE_OUTPUT_DIRECTORY="$BLD/Bin" -DSVT_AV1_LTO=ON "${pgo[@]}"
     if ((OPT)); then

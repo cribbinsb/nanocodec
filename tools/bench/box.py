@@ -93,6 +93,10 @@ IMDS = "http://169.254.169.254/latest"
 IMDS_TIMEOUT_S = 0.5
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 STEAL_FIELD = 7  # /proc/stat cpuN: user nice system idle iowait irq softirq steal
+#: macOS (the Mac series, 2026-11-26): no /proc, no CPU pinning (the kernel offers only affinity
+#: hints), bare metal with no steal. The clips sit on a RAM disk (`hdiutil attach ram://`), not
+#: tmpfs. V8 cannot hold there: the record states that encodes are not pinned.
+DARWIN = sys.platform == "darwin"
 
 
 class Refusal(RuntimeError):
@@ -135,8 +139,21 @@ def mount_type(path: Path) -> str:
     return kind
 
 
+def on_ram_disk(path: Path) -> bool:
+    """macOS: `path`'s volume is a RAM disk (`hdiutil attach ram://`), so wholly in memory."""
+    device = subprocess.run(["df", str(path)], capture_output=True, text=True,
+                            check=True).stdout.splitlines()[-1].split()[0]
+    info = subprocess.run(["hdiutil", "info"], capture_output=True, text=True, check=True).stdout
+    return any("ram://" in block and device.removeprefix("/dev/").rstrip("s0123456789") in block
+               for block in info.split("=" * 10))
+
+
 def check_resident(path: Path) -> None:
-    """V5: on tmpfs and every byte in memory."""
+    """V5: on tmpfs and every byte in memory (macOS: on a RAM disk)."""
+    if DARWIN:
+        if not on_ram_disk(path):
+            raise Refusal(f"V5: {path} is not on a RAM disk")
+        return
     if mount_type(path) != "tmpfs":
         raise Refusal(f"V5: {path} is not on tmpfs")
     out = subprocess.run(["fincore", "--bytes", "--noheadings", "--output", "RES", str(path)],
@@ -177,6 +194,8 @@ def concrete(job: dict, paths: dict[str, Path]) -> list[str]:
 
 
 def cpu_ticks(cpu: int) -> list[int]:
+    if DARWIN:
+        return [0] * (STEAL_FIELD + 1)  # bare metal, no steal to count
     for line in Path("/proc/stat").read_text().splitlines():
         if line.startswith(f"cpu{cpu} "):
             return [int(x) for x in line.split()[1:]]
@@ -197,6 +216,8 @@ def thread_times(pid: int) -> dict[int, float]:
 
 def cpu_mhz(cpu: int) -> float | None:
     """The CPU's current clock (cpufreq, else /proc/cpuinfo); None where neither reports it."""
+    if DARWIN:
+        return None
     freq = Path(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_cur_freq")
     if freq.exists():
         return int(freq.read_text()) / 1000
@@ -208,7 +229,10 @@ def cpu_mhz(cpu: int) -> float | None:
 
 
 def cpu_model() -> str:
-    """The CPU model (V6): x86 'model name', or lscpu's 'Model name' on Arm."""
+    """The CPU model (V6): x86 'model name', or lscpu's 'Model name' on Arm (macOS: sysctl)."""
+    if DARWIN:
+        return subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
+                              text=True, check=True).stdout.strip()
     for line in Path("/proc/cpuinfo").read_text().splitlines():
         if line.startswith("model name"):
             return line.split(":", 1)[1].strip()
@@ -263,7 +287,7 @@ def timed_encode(job: dict, cpu: int, group: Path | None, paths: dict[str, Path]
     stderr_path = scratch / "stderr.txt"
     ticks0, t0 = cpu_ticks(cpu), time.monotonic()
     move = (lambda: (group / "cgroup.procs").write_text(str(os.getpid()))) if group else None
-    harness = None if group else os.sched_getaffinity(0)
+    harness = None if group or DARWIN else os.sched_getaffinity(0)
     with open(stderr_path, "wb") as err:
         if harness is not None:
             os.sched_setaffinity(0, {cpu})  # this thread only, for the fork
@@ -307,7 +331,7 @@ def check_timing(rec: dict) -> None:
         raise TimingRefusal(f"V7: wall {rec['wall_s']:.3f} s over CPU {rec['cpu_s']:.3f} s")
     if rec["major_faults"]:
         raise TimingRefusal(f"V7: {rec['major_faults']} major page faults")
-    if rec["cpus_allowed"] != [str(rec["cpu"])]:
+    if not DARWIN and rec["cpus_allowed"] != [str(rec["cpu"])]:
         raise Refusal(f"V8: the encoder could run on CPUs {rec['cpus_allowed']}, not CPU {rec['cpu']} alone")
 
 
@@ -523,6 +547,8 @@ class BackgroundLoad:
 def spot_notice() -> str | None:
     """The spot interruption notice, if one is posted (instance metadata, IMDSv2); None off
     EC2 or with no notice."""
+    if DARWIN:
+        return None
     import urllib.error
     import urllib.request
     try:
