@@ -327,13 +327,12 @@ impl Tile<'_, '_> {
         }
         let offset = self.planes.offset(0, self.row, self.column);
         let stride = self.planes.stride[0];
-        itx::inverse_transform_add(
+        itx::inverse_transform_add_with_dsp(
+            self.dsp,
             &mut self.planes.data[0],
-            offset,
-            stride,
+            (offset, stride),
             &mut coefficients,
-            size,
-            kind,
+            (size, kind),
             eob,
         );
         self.luma_coefficients = coefficients;
@@ -687,13 +686,12 @@ impl Tile<'_, '_> {
             }
             let offset = self.planes.offset(plane + 1, row, column);
             let stride = self.planes.stride[plane + 1];
-            itx::inverse_transform_add(
+            itx::inverse_transform_add_with_dsp(
+                self.dsp,
                 &mut self.planes.data[plane + 1],
-                offset,
-                stride,
+                (offset, stride),
                 &mut store.coefficients[plane][start..],
-                size,
-                kind,
+                (size, kind),
                 eob,
             );
         }
