@@ -18,9 +18,10 @@
 
 use core::arch::aarch64::{
     int16x8_t, uint8x8_t, uint8x16_t, vaddl_u8, vaddq_s16, vcombine_u8, vcombine_u16, vdupq_n_s32,
-    vext_u8, vget_high_s16, vget_high_u8, vget_low_s16, vget_low_u8, vld1_u8, vld1q_s8, vld1q_u8,
-    vmlal_n_s16, vmlaq_n_u16, vmlsl_n_s16, vmlsq_n_u16, vmovl_s16, vqmovn_u16, vqrshrun_n_s16,
-    vqrshrun_n_s32, vreinterpretq_s16_u16, vrhaddq_u8, vst1_u8, vst1q_u8,
+    vdupq_n_u32, vext_u8, vget_high_s16, vget_high_u8, vget_low_s16, vget_low_u8, vgetq_lane_u32,
+    vld1_u8, vld1q_s8, vld1q_u8, vmlal_n_s16, vmlaq_n_u16, vmlsl_n_s16, vmlsq_n_u16, vmovl_s16,
+    vqmovn_u16, vqrshrun_n_s16, vqrshrun_n_s32, vreinterpretq_s16_u16, vreinterpretq_u8_u32,
+    vreinterpretq_u32_u8, vrhaddq_u8, vst1_u8, vst1q_u8,
 };
 
 use super::horizontal_i8mm::{SAMPLES, matrix_sum};
@@ -200,9 +201,11 @@ unsafe fn horizontal_sums<const W: usize, const I8MM: bool>(
 #[inline]
 #[target_feature(enable = "neon")]
 unsafe fn load_luma<const W: usize>(src: *const u8) -> uint8x16_t {
-    // SAFETY: the preceding window check covers the eight or sixteen bytes.
+    // SAFETY: the preceding window check covers four, eight or sixteen bytes.
     unsafe {
-        if W == 8 {
+        if W == 4 {
+            vreinterpretq_u8_u32(vdupq_n_u32(src.cast::<u32>().read_unaligned()))
+        } else if W == 8 {
             let bytes = vld1_u8(src);
             vcombine_u8(bytes, bytes)
         } else {
@@ -214,9 +217,12 @@ unsafe fn load_luma<const W: usize>(src: *const u8) -> uint8x16_t {
 #[inline]
 #[target_feature(enable = "neon")]
 unsafe fn store_luma<const W: usize>(dst: *mut u8, value: uint8x16_t) {
-    // SAFETY: the preceding window check covers the eight or sixteen bytes.
+    // SAFETY: the preceding window check covers four, eight or sixteen bytes.
     unsafe {
-        if W == 8 {
+        if W == 4 {
+            let word = vgetq_lane_u32::<0>(vreinterpretq_u32_u8(value));
+            dst.cast::<u32>().write_unaligned(word);
+        } else if W == 8 {
             vst1_u8(dst, vget_low_u8(value));
         } else {
             vst1q_u8(dst, value);
@@ -250,7 +256,7 @@ pub(crate) unsafe fn h264_luma_i8mm<const W: usize>(
     }
 }
 
-/// H.264 luma prediction at eight columns and multiples of sixteen.
+/// H.264 luma prediction at four, eight or a multiple of sixteen columns.
 ///
 /// # Safety
 ///
@@ -267,7 +273,7 @@ pub(crate) unsafe fn h264_luma<const W: usize, const I8MM: bool>(
     frac_x: usize,
     frac_y: usize,
 ) {
-    const { assert!(W == 8 || W.is_multiple_of(CHUNK)) };
+    const { assert!((W == 4 && !I8MM) || W == 8 || W.is_multiple_of(CHUNK)) };
     super::generic::check_h264_window(src, src_stride, dst, dst_stride, (W, h, 5));
     let (s, d) = (src.as_ptr(), dst.as_mut_ptr());
     // SAFETY: every load below is inside rows 0..h + 5, columns 0..W + 5 of
@@ -344,10 +350,10 @@ unsafe fn two_dimensional<const W: usize, const I8MM: bool>(
     frac_x: usize,
     frac_y: usize,
 ) {
-    if I8MM && frac_x != 2 && frac_y != 2 {
+    if frac_x != 2 && frac_y != 2 {
         // SAFETY: the same checked footprints cover both one-axis filters.
         unsafe {
-            odd_quarter::<W>(s, src_stride, d, dst_stride, h, frac_x >> 1, frac_y >> 1);
+            odd_quarter::<W, I8MM>(s, src_stride, d, dst_stride, h, frac_x >> 1, frac_y >> 1);
         }
         return;
     }
@@ -371,8 +377,6 @@ unsafe fn two_dimensional<const W: usize, const I8MM: bool>(
             }
             for r in 0..h {
                 let value = match (frac_x, frac_y) {
-                    (1 | 3, 1) => vrhaddq_u8(half(sums[2]), half(six_tap(samples))),
-                    (1 | 3, 3) => vrhaddq_u8(half(six_tap(samples)), half(sums[3])),
                     (2, 1) => vrhaddq_u8(half(sums[2]), centre(&sums)),
                     (2, 3) => vrhaddq_u8(centre(&sums), half(sums[3])),
                     (1 | 3, 2) => vrhaddq_u8(half(six_tap(samples)), centre(&sums)),
@@ -397,7 +401,7 @@ unsafe fn two_dimensional<const W: usize, const I8MM: bool>(
 /// horizontal window, so these positions need one horizontal row per output.
 #[inline(never)]
 #[target_feature(enable = "neon")]
-unsafe fn odd_quarter<const W: usize>(
+unsafe fn odd_quarter<const W: usize, const I8MM: bool>(
     src: *const u8,
     src_stride: usize,
     dst: *mut u8,
@@ -406,7 +410,7 @@ unsafe fn odd_quarter<const W: usize>(
     dx: usize,
     dy: usize,
 ) {
-    // SAFETY: the parent checked each row'src w+5 bytes and the height+5 rows.
+    // SAFETY: the parent checked w + 5 bytes in each source row and all h + 5 rows.
     unsafe {
         for col in (0..W).step_by(W.min(CHUNK)) {
             let column = src.add(col + 2 + dx);
@@ -420,7 +424,7 @@ unsafe fn odd_quarter<const W: usize>(
                 load_luma::<W>(column.add(5 * src_stride)),
             ];
             for line in 0..height {
-                let horizontal = half(horizontal_sums::<W, true>(row.add(line * src_stride)));
+                let horizontal = half(horizontal_sums::<W, I8MM>(row.add(line * src_stride)));
                 let filtered = vrhaddq_u8(horizontal, half(six_tap(vertical)));
                 store_luma::<W>(dst.add(line * dst_stride + col), filtered);
                 if line + 1 < height {

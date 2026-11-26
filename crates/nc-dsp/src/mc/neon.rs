@@ -62,7 +62,8 @@ pub(crate) fn mc_fns() -> McFns {
         h264_phases: None,
         av1_mixed: None,
     };
-    // H.264 luma at widths 16..64: byte-vector six-tap (`neon_h264`).
+    // The byte-vector six-tap also improves exact four-byte rows.
+    functions.h264_luma[0] = super::neon_h264::h264_luma::<4, false>;
     functions.h264_luma[2..].copy_from_slice(&[
         super::neon_h264::h264_luma::<16, false>,
         super::neon_h264::h264_luma::<32, false>,
@@ -287,7 +288,13 @@ macro_rules! width_kernels {
             fy: usize,
         ) {
             // SAFETY: NEON is enabled for this function.
-            unsafe { generic::h264_luma::<$lanes>(src, ss, dst, ds, $width, h, fx, fy) }
+            unsafe {
+                if $width == 8 && fx & fy & 1 != 0 {
+                    super::neon_h264::h264_luma::<8, false>(src, ss, dst, ds, h, fx, fy);
+                } else {
+                    generic::h264_luma::<$lanes>(src, ss, dst, ds, $width, h, fx, fy);
+                }
+            }
         }
 
         #[target_feature(enable = "neon")]
