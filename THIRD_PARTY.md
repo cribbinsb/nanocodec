@@ -913,7 +913,10 @@ Reimplemented in Rust from dav2d (licence text checked at the pin above,
   from `src/decode.c` (`decode_b`'s mask updates, `read_sb_restoration`,
   `read_restoration_info`, `read_wiener_filter`), and
   `crates/nc-dsp/src/av2_dec/gdf.rs` from `src/looprestoration_tmpl.c`
-  (`gdf_prep_c`, `gdf_add_c`); `gdf_tables.rs` is generated from
+  (`gdf_prep_c`, `gdf_add_c`), and its AVX2 preparation kernel in
+  `av2_dec/gdf/avx2.rs` from `src/x86/looprestoration_avx2.asm`
+  (`gdf_prep_8bpc_avx2`, Copyright © 2026, VideoLAN and dav2d authors
+  and Two Orioles, LLC); `gdf_tables.rs` is generated from
   `src/gdf_tables.c` by `tools/codegen/gen_av2_gdf_tables.py`;
   `filters/restoration.rs` from `src/lr_apply_tmpl.c`, and
   `crates/nc-dsp/src/av2_dec/wiener.rs` from `src/looprestoration_tmpl.c`

@@ -183,6 +183,11 @@ impl Default for Workspace {
 }
 
 impl Workspace {
+    /// Kernels selected for this decoder.
+    pub(crate) fn dsp(&self) -> &Dsp {
+        &self.dsp
+    }
+
     /// The decoder's kernels and the loop filters' scratch: CDEF's line
     /// buffers and CCSO's deblocked luma.
     pub(crate) fn filter_parts(

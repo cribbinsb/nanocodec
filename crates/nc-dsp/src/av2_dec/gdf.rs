@@ -12,6 +12,12 @@
 
 use nc_common::{BitDepth, Sample};
 
+use crate::Dsp;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2;
+
 /// Rows and columns of context the window holds on each side of the
 /// block.
 pub const GDF_BORDER: usize = 6;
@@ -219,11 +225,50 @@ fn table_index(values: [i32; 3], scale: i32) -> usize {
 /// larger than [`GDF_MAX_SIDE`] or not a multiple of 8, or `error` is too
 /// short.
 pub fn gdf_error(window: &GdfWindow<'_>, params: &GdfParams, error: &mut [i8]) {
+    validate_error_window(window, error);
+    gdf_error_scalar(window, params, error);
+}
+
+/// Compute the block corrections using the selected DSP tier.
+///
+/// # Panics
+///
+/// If the window or output falls outside the requirements of [`gdf_error`].
+#[allow(unsafe_code)]
+pub fn gdf_error_with_dsp(dsp: &Dsp, window: &GdfWindow<'_>, params: &GdfParams, error: &mut [i8]) {
+    validate_error_window(window, error);
+    #[cfg(target_arch = "x86_64")]
+    if matches!(dsp.isa(), crate::Isa::Avx2 | crate::Isa::Avx512)
+        && window.width != 0
+        && window.height != 0
+        && window.width.is_multiple_of(16)
+        && matches!(params.scale, 5 | 8)
+        && params.error_lut.len() >= (2 * usize::from(params.scale)).pow(3)
+        && params.alpha.iter().flatten().all(|&cap| cap <= 511)
+        && params.gradient_alpha.iter().all(|&cap| cap <= 511)
+    {
+        // SAFETY: the DSP tier enables AVX2. The window has the documented
+        // 10-bit samples, and its geometry, the output and LUT are checked.
+        unsafe { avx2::error(window, params, error) };
+        return;
+    }
+    let _ = dsp;
+    gdf_error_scalar(window, params, error);
+}
+
+fn validate_error_window(window: &GdfWindow<'_>, error: &[i8]) {
     let (width, height) = (window.width, window.height);
     assert!(width <= GDF_MAX_SIDE && height <= GDF_MAX_SIDE);
     assert!(width.is_multiple_of(8) && height.is_multiple_of(8));
     assert!(window.stride >= width + 2 * GDF_BORDER);
-    assert!(window.samples.len() >= (height + 2 * GDF_BORDER) * window.stride);
+    assert!(window.samples.len() / window.stride >= height + 2 * GDF_BORDER);
+    if width != 0 && height != 0 {
+        assert!(error.len() >= (height - 1) * GDF_ERROR_STRIDE + width);
+    }
+}
+
+fn gdf_error_scalar(window: &GdfWindow<'_>, params: &GdfParams, error: &mut [i8]) {
+    let (width, height) = (window.width, window.height);
     let scale = i32::from(params.scale);
     for y in (0..height).step_by(2) {
         for x in (0..width).step_by(2) {

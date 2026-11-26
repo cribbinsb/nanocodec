@@ -761,7 +761,13 @@ impl Decoder {
         if header.gdf.mode != 0 {
             let distances = self.reference_distances(header);
             let params = filters::gdf::params(header, &distances);
-            filters::gdf::filter(picture, (&source, deblocked), maps, (header, params));
+            filters::gdf::filter(
+                self.workspace.dsp(),
+                picture,
+                (&source, deblocked),
+                maps,
+                (header, params),
+            );
         }
         if header.lossless.segments != 0 {
             filters::keep_lossless(picture, &source, maps, header, filters::LOSSLESS_UNIT);
