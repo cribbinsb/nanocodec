@@ -395,7 +395,10 @@ def check_timing(rec: dict) -> None:
         raise TimingRefusal(f"V7: wall {rec['wall_s']:.3f} s over CPU {rec['cpu_s']:.3f} s")
     if rec["major_faults"]:
         raise TimingRefusal(f"V7: {rec['major_faults']} major page faults")
-    if not DARWIN and rec["cpus_allowed"] != [str(rec["cpu"])]:
+    # An encode shorter than the sampler's first read leaves `cpus_allowed` empty: not seen,
+    # not wrong (the affinity was set at the fork, pinning.py). A short SVT-AV1 job refused a
+    # whole run this way (2026-11-26); only an observed wrong set refuses.
+    if not DARWIN and rec["cpus_allowed"] and rec["cpus_allowed"] != [str(rec["cpu"])]:
         raise Refusal(f"V8: the encoder could run on CPUs {rec['cpus_allowed']}, not CPU {rec['cpu']} alone")
 
 
