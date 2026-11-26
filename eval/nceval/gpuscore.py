@@ -116,7 +116,7 @@ VRAM_POLL_SECONDS = 15
 #: The scoring service's bounds (SERVICE_SLICE) and its GPU slots.
 #: 800 % and 6G since 2026-11-24 (coordinator: the PC has 30 threads and 48 GB free; at
 #: 400 % three concurrent final-checks would take ~50 min each, one alone took 16.7).
-SCOPE_CPU_QUOTA = "800%"
+SCOPE_CPU_QUOTA = os.environ.get("NC_GPU_SCORE_CPU_QUOTA", "800%")
 #: 10G since 2026-11-24 (coordinator: a 26-screen batch and other commands took the
 #: slice to 6.33 of its 6.44 GB).
 SCOPE_MEMORY_MAX = "10G"
@@ -231,8 +231,16 @@ class GpuQueue:
 def ensure_slice() -> None:
     """SERVICE_SLICE with the service's CPU quota and memory cap (idempotent): every
     GPU-scored command's scope is placed in it."""
+    quota = SCOPE_CPU_QUOTA
+    shown = subprocess.run(["systemctl", "--user", "show", SERVICE_SLICE, "-p",
+                            "CPUQuotaPerSecUSec", "--value"], capture_output=True, text=True).stdout
+    if shown.strip().endswith("s") and shown.strip()[:-1].replace(".", "").isdigit():
+        # never lower a quota raised for a benchmark's scoring (NC_GPU_SCORE_CPU_QUOTA, 1600 %
+        # on 2026-11-26) from a command that runs at the default
+        current = float(shown.strip()[:-1]) * 100
+        quota = f"{max(current, float(quota.rstrip('%'))):.0f}%"
     subprocess.run(["systemctl", "--user", "set-property", "--runtime", SERVICE_SLICE,
-                    f"CPUQuota={SCOPE_CPU_QUOTA}", f"MemoryMax={SCOPE_MEMORY_MAX}"],
+                    f"CPUQuota={quota}", f"MemoryMax={SCOPE_MEMORY_MAX}"],
                    check=True, capture_output=True)
 
 
