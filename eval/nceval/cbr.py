@@ -60,7 +60,7 @@ from .clipframes import ClipFrames
 from .clips import Clip, load_clipset
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths, openh264_harness, quality_reference
-from .conformance import gate_stream
+from .conformance import GateResult, gate_stream
 from .encoders.nanocodec import preset_cli_args
 from . import fairness, gpuscore, rate_ladder, svcbase
 from .infosei import strip_info_sei
@@ -72,7 +72,8 @@ from .fingerprint import measurement_fingerprint
 from .framepipe import PSNR_CAP_DB, FrameHashSink, ProcessFailed
 from .framestats import coded_at_times, probe_frames, with_held_frames
 from .metrics import (REAL_METRICS_REVISION, REAL_MS_SSIM_REVISION, REAL_XPSNR_REVISION, MetricSession,
-                      EncoderPsnrMetric, PsnrMetric, StreamSpec, gpu_slot_need, real_metrics, vmaf_v1_and_ms_ssim)
+                      EncoderPsnrMetric, Measurement, PsnrMetric, StreamSpec, gpu_slot_need,
+                      metrics_backend, real_metrics, vmaf_v1_and_ms_ssim)
 from .point import coded_format, encode_streamed, run_point, writes_sse_log
 from .slots import cpu_slots, gpu_slots, nvenc_slots
 from .stages import STAGES, decide
@@ -543,6 +544,8 @@ class Bench:
     #: Scoring prebuilt streams: each clip window's live frames, shared by its points
     #: in flight ({key: [ClipFrames, users]}; `scoring_frames`).
     _shared_frames: dict = field(default_factory=dict, repr=False)
+    #: Points whose scores came from an identical, already-scored stream (`reused_scores`).
+    scores_reused: int = 0
 
     def tool_hash(self, family: Family) -> str:
         with self.lock:
@@ -892,6 +895,8 @@ class Bench:
                            [f["vmaf_v1"] for f in measured.per_frame])
         if loan_bits is not None:
             add_loan_adjusted_rate(result, loan_bits, point.clip.fps)
+        if gate.reason == self.REUSED_REASON:
+            result["scores_reused"] = True
         keys = [f.frame_type == "I" for f in frames]
         if self.metric_set == "real":
             add_real_series(result, measured, keys)
@@ -951,6 +956,11 @@ class Bench:
             if rate_log:
                 shutil.copyfile(f"{base}.rate.csv", rate_log)
             expected = Path(f"{base}.recon.txt").read_text().split()
+        key = self.score_key(point, stream, Path(f"{base}.recon.txt") if family.own else None,
+                             coded_times if family.own else None)
+        reused = self.reused_scores(key)
+        if reused is not None:
+            return reused
         components = self.components(spec)
         sse_log = Path(f"{base}{SSE_LOG}")
         if family.own and sse_log.exists():  # PSNR from the encoder's log (encode_prebuilt)
@@ -967,7 +977,62 @@ class Bench:
                                else None,
                                **gate_arguments(point.check, family.tool if family.own
                                                 else None))
-            return gate, session.result(self.frames) if gate.passed else None
+            measured = session.result(self.frames) if gate.passed else None
+        if measured is not None:
+            self.store_scores(key, gate, measured)
+        return gate, measured
+
+    # Scores by pictures (owner, 2026-11-25): a point whose command changed but whose decoded
+    # pictures are identical to an already-scored point's reuses those scores exactly: every
+    # metric is computed from the pictures against the same source. Its encode still runs (its
+    # bits and rate are its own); only the scoring, the expensive part, is skipped. Our
+    # encoder's points key on their reconstruction's per-frame digests (encode_prebuilt's
+    # .recon.txt, which the gate checks against the decode): a condition change that alters
+    # only header bits (hold, 2026-11-25: H.264's fixed_frame_rate_flag, byte 24 of every
+    # stream, pictures identical) reuses them; other encoders' points key on the stream's
+    # SHA-256. The key also holds everything else the scores depend on: the clip window, the
+    # frame count, the measurement protocol and metric set, XPSNR, the gate level, the scorer
+    # backend and the encoder's coded-frame times (held frames). It lives in the point cache's
+    # work directory, beside the per-point results.
+    SCORES_BY_STREAM = "scores-by-pictures"
+    #: The reused gate's reason, recorded in the point's result (`scores_reused`).
+    REUSED_REASON = "scores reused from identical, already-scored pictures"
+
+    def score_key(self, point: Point, stream: Path, recon: Path | None,
+                  coded_times: Path | None) -> str:
+        clip = point.clip
+        pictures = (["recon", hashlib.sha256(recon.read_bytes()).hexdigest()]
+                    if recon is not None and recon.exists()
+                    else ["stream", hashlib.sha256(stream.read_bytes()).hexdigest()])
+        parts = [*pictures, point.family.codec.value,
+                 clip.name, str(clip.yuv), clip.yuv.stat().st_size, clip.start_frame,
+                 self.frames, self.measurement, self.metric_set, REAL_METRICS_REVISION,
+                 REAL_MS_SSIM_REVISION, bool(self.xpsnr), REAL_XPSNR_REVISION,
+                 str(point.check), metrics_backend(),
+                 coded_times.read_text() if coded_times is not None and coded_times.exists()
+                 else None]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    def scores_path(self, key: str) -> Path:
+        return self.work / self.SCORES_BY_STREAM / key[:2] / f"{key}.json"
+
+    def reused_scores(self, key: str):
+        """(gate, measurement) of an already-scored identical stream, or None."""
+        record = read_json(self.scores_path(key))
+        if record is None:
+            return None
+        with self.lock:
+            self.scores_reused += 1
+        gate = GateResult(passed=True, reason=self.REUSED_REASON, level=record["level"],
+                          coded=record.get("coded"))
+        return gate, Measurement(record["summary"], record["per_frame"])
+
+    def store_scores(self, key: str, gate, measured) -> None:
+        path = self.scores_path(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(path, json.dumps({"level": gate.level, "reason": gate.reason,
+                                       "coded": gate.coded, "summary": measured.summary,
+                                       "per_frame": measured.per_frame}))
 
     def rate_kbps_from_sizes(self, point: Point, sizes: list[int]) -> float:
         if len(sizes) != self.frames:

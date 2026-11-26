@@ -32,6 +32,8 @@ OURS_RUNGS = {"h264": ("veryfast", "faster", "fast", "medium", "slow", "slower")
 X26X_PRESETS = {"x264": ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium"),
                 "x265": ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium")}
 METRIC_TUNES = ("psnr", "ssim")
+#: The zero line (section 9): the only family charted with metric twins (D20).
+ZERO_LINE = ("x264", "medium")
 SVT_PRESETS = (8, 9, 10, 11, 12, 13)
 KVAZAAR_PRESETS = ("ultrafast", "superfast", "veryfast")
 VVENC_PRESETS = ("faster", "fast")
@@ -55,28 +57,36 @@ def families() -> dict[str, tuple[str, dict]]:
                 "CODEC": codec, "PRESET_ARGS": [] if rung == "medium" else ["--preset", rung]})
     for tool, presets in X26X_PRESETS.items():
         for preset in presets:
-            for tune in (None, *METRIC_TUNES):
+            # metric twins only for the zero line, x264 medium (owner, 2026-11-25, D20)
+            tunes = (None, *METRIC_TUNES) if (tool, preset) == ZERO_LINE else (None,)
+            for tune in tunes:
                 name = f"{tool}-{preset}" + (f"~{tune}" if tune else "")
                 if tool == "x264":
                     values = {"TUNE": "zerolatency" + (f",{tune}" if tune else ""), "TUNE_EXTRA": []}
                 else:
                     values = {"TUNE": tune or "zerolatency", "TUNE_EXTRA": ["--no-cutree"] if tune else []}
                 out[name] = (tool, {"PRESET": preset, **values})
-    for name, complexity, cabac, aq in (("openh264-baseline", "medium", "0", "0"),
-                                        ("openh264-baseline~cabac", "high", "1", "0"),
-                                        ("openh264-baseline~aq", "medium", "0", "1")):
+    for name, complexity, cabac, aq in (("openh264-baseline", "medium", "0", "1"),
+                                        ("openh264-baseline~cabac", "high", "1", "1")):
         values = {"COMPLEXITY": complexity, "CABAC": cabac, "AQ": aq}
-        out[name] = ("openh264-harness", {**values, "SKIP": "0"})
+        out[name] = ("openh264-harness", {**values, "SKIP": "0", "SKIP_ARGS": []})
+        if "~" not in name:  # as libvpx and libaom: a '+drop' row for the main family only
+            out[name + DROP_SUFFIX] = ("openh264-harness",
+                                       {**values, "SKIP": "1", "SKIP_ARGS": OPENH264_DROP_ARGS})
     for preset in SVT_PRESETS:
         out[f"svtav1-m{preset}"] = ("SvtAv1EncApp", {"PRESET": str(preset)})
-    for tool, kind, speeds in (("vpxenc", "libvpx-vp9-cpu", VPX_SPEEDS), ("svc_encoder_rtc", "libaom-av1-cpu", AOM_SPEEDS)):
+    # (main-row tool, '+drop' row tool): libaom's main rows run the example's settings through
+    # aomenc with the shared bucket, its '+drop' rows the example as shipped (procedure section 3)
+    for (tool, drop_tool), kind, speeds in ((("vpxenc", "vpxenc"), "libvpx-vp9-cpu", VPX_SPEEDS),
+                                            (("aomenc", "svc_encoder_rtc"), "libaom-av1-cpu", AOM_SPEEDS)):
         for speed in speeds:
-            for tune in (None, "ssim"):
+            for tune in (None,):  # no metric twins off the zero line (D20)
                 name = f"{kind}{speed}" + (f"~{tune}" if tune else "")
                 values = {"PRESET": str(speed), "TUNE_EXTRA": ["--tune=ssim"] if tune else []}
-                out[name] = (tool, {**values, "DROP": "0"})
+                out[name] = (tool, {**values, "DROP": "0", "MAX_Q": MAIN_ROW_MAX_Q})
                 if not tune:
-                    out[name + DROP_SUFFIX] = (tool, {**values, "DROP": VPX_AOM_DROP_THRESHOLD})
+                    out[name + DROP_SUFFIX] = (drop_tool, {**values, "DROP": VPX_AOM_DROP_THRESHOLD,
+                                                           "MAX_Q": SHIPPED_DROP_MAX_Q})
     for preset in KVAZAAR_PRESETS:
         out[f"kvazaar-{preset}"] = ("kvazaar", {"PRESET": preset})
     for preset in VVENC_PRESETS:
@@ -131,7 +141,16 @@ def own_conditions(mode: str, record: dict | None = None) -> list[str]:
 #: The labelled frame-dropping rows (review 3 C1): CBR only, for the encoders whose authors
 #: ship them with dropping on.
 DROP_SUFFIX = "+drop"
+#: openh264's '+drop' row: Annex B carries no timestamps, so the harness lists the input frame
+#: of each coded picture beside the stream; the box fills {OUTPUT} and keeps the list in the
+#: encode record (box.py `take_coded_frames`, task T16).
+OPENH264_DROP_ARGS = ["--coded-frames", "{OUTPUT}.frames"]
 VPX_AOM_DROP_THRESHOLD = "30"
+#: libvpx's largest quantizer (owner, 2026-11-25): its full range on the main rows, which code
+#: every frame; the real-time example's 52 (examples/vpx_temporal_svc_encoder.c:814), which
+#: presupposes frame dropping, on the '+drop' rows only.
+MAIN_ROW_MAX_Q = "63"
+SHIPPED_DROP_MAX_Q = "52"
 
 
 class NotCharted(ValueError):
@@ -146,19 +165,13 @@ VVENC_NTSC_TICKS = 27_000_000
 BOX_PLACEHOLDERS = ("BIN", "CFG", "INPUT", "OUTPUT")
 
 
-#: Per-architecture arguments, by placeholder (a list placeholder expands to its args).
-ARCH_ARGS = {"X265_ASM": {"x86_64": ["--asm", "avx512"], "aarch64": []}}
-
-
-def command(family: str, mode: str, clip: dict, record: dict | None = None,
-            arch: str = "x86_64") -> list[str]:
+def command(family: str, mode: str, clip: dict, record: dict | None = None) -> list[str]:
     """The family's argv in `mode` ("cbr" or "qp"); `clip` gives BIN INPUT OUTPUT W H
     FPS_NUM FPS_DEN N KEYINT CFG and KBPS or QP; the record's current phase gives the initial
     fullness. A value may be its own placeholder for BOX_PLACEHOLDERS (a plan leaves the box's
     paths); any other unfilled placeholder is refused."""
     record = record or load()
     tool, values = families()[family]
-    values = {**values, **{name: args[arch] for name, args in ARCH_ARGS.items()}}
     entry = _encoders(record)[tool]
     if mode not in entry.get("modes", ("cbr", "qp")):
         raise NotCharted(f"{family}: charted in {', '.join(entry['modes'])} only (the record)")
@@ -175,18 +188,21 @@ def command(family: str, mode: str, clip: dict, record: dict | None = None,
     filled["VVENC_TICKS"] = str(VVENC_NTSC_TICKS // num * num)
     if "KBPS" in clip and str(clip["KBPS"]).isdigit():  # VVenC's lowest accepted peak
         filled["KBPS_X1500"] = str(int(clip["KBPS"]) * 1500)
+    strings = {**filled, **{k: v for k, v in values.items() if isinstance(v, str)}}
+
+    def fill(arg: str) -> str:
+        for name, value in strings.items():
+            arg = arg.replace("{" + name + "}", value)
+        if set(re.findall(r"{(\w+)}", arg)) - set(BOX_PLACEHOLDERS):
+            raise ValueError(f"{family} {mode}: unfilled {arg}")
+        return arg
+
     argv: list[str] = []
     for arg in template:
         key = arg[1:-1] if arg.startswith("{") and arg.endswith("}") else None
-        if key and isinstance(values.get(key), list):
-            argv += values[key]
-            continue
-        for name, value in {**filled, **{k: v for k, v in values.items() if isinstance(v, str)}}.items():
-            arg = arg.replace("{" + name + "}", value)
-        left = set(re.findall(r"{(\w+)}", arg)) - set(BOX_PLACEHOLDERS)
-        if left:
-            raise ValueError(f"{family} {mode}: unfilled {arg}")
-        argv.append(arg)
+        # a list placeholder expands to its arguments, each filled like any other
+        argv += [fill(a) for a in values[key]] if key and isinstance(values.get(key), list) \
+            else [fill(arg)]
     return argv
 
 

@@ -73,7 +73,7 @@ def test_a_queue_box_serves_units_and_stops_on_a_spot_notice(tmp_path, monkeypat
     import types
     coded = []
 
-    def fake_encode(job, cpu, group, box_, out, checked=True, counters=False):
+    def fake_encode(job, cpu, group, box_, out, checked=True):
         coded.append(job["id"])
         name = job["id"].replace("|", "_")
         (box_["streams"] / name).write_bytes(b"s")
@@ -105,28 +105,6 @@ def test_a_queue_box_serves_units_and_stops_on_a_spot_notice(tmp_path, monkeypat
     assert (inbox / "unit-00001.taken").exists()  # taken: its jobs go back via the driver
 
 
-def test_perf_counters_parse_and_unsupported_events_are_listed():
-    """BP-3.11: a reference's hardware counters from `perf stat -x ,`, and the events the
-    instance does not expose."""
-    text = ("# started on Mon\n\n"
-            "3012345678,,cycles,1000000,100.00,,\n"
-            "5023456789,,instructions,1000000,100.00,1.67,insn per cycle\n"
-            "<not supported>,,stalled-cycles-backend,0,100.00,,\n"
-            "1234567,,cache-misses,1000000,100.00,,\n"
-            "<not counted>,,LLC-load-misses:u,0,0.00,,\n"
-            "0,,cache-references,1000000,100.00,,\n")
-    out = box.parse_perf(text)
-    assert out["counters"] == {"cycles": 3012345678, "instructions": 5023456789,
-                               "cache-misses": 1234567}
-    assert out["counters_unavailable"] == ["stalled-cycles-backend", "LLC-load-misses",
-                                           "cache-references"]
-
-
-def test_a_box_without_perf_records_the_counters_unavailable(tmp_path, monkeypatch):
-    monkeypatch.setattr(box.shutil, "which", lambda name: None)
-    assert box.Counters(1, tmp_path).result() == {"counters_unavailable": "perf not installed"}
-
-
 def test_the_packing_test_loads_only_idle_cores(monkeypatch):
     """The background load never shares the timing CPU's or the harness's physical core."""
     import pinning
@@ -142,7 +120,7 @@ def test_references_follow_a_long_encode_and_a_driver_stop(tmp_path, monkeypatch
     import json
     import types
 
-    def fake_encode(job, cpu, group, box_, out, checked=True, counters=False):
+    def fake_encode(job, cpu, group, box_, out, checked=True):
         name = job["id"].replace("|", "_")
         (box_["streams"] / name).write_bytes(b"s")
         return {"id": job["id"], "stream": f"streams/{name}", "stream_sha256": "h",
@@ -178,3 +156,12 @@ def test_references_follow_a_long_encode_and_a_driver_stop(tmp_path, monkeypatch
     refs = [r["seq"] for r in records if "reference" in r]
     assert refs[:2] == [0, 2]  # at the start, then right after the 400 s encode (seq 1)
     assert refs[-1] == 4 and any(r.get("interrupted") == "stopped by the driver" for r in records)
+
+
+def test_the_coded_frame_list_moves_into_the_record(tmp_path):
+    """T16: openh264's '+drop' sidecar is read and removed; without one there is no list."""
+    stream = tmp_path / "s.264"
+    assert box.take_coded_frames(stream) is None
+    box.coded_frames_path(stream).write_text("0\n1\n3\n")
+    assert box.take_coded_frames(stream) == [0, 1, 3]
+    assert not box.coded_frames_path(stream).exists()

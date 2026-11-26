@@ -258,6 +258,22 @@ def resolve_cpu(args: argparse.Namespace) -> decision_cpu.Charge | None:
     return decision_cpu.verify(found, cpu_plan_entry(args)["digest"], "nceval.quick")
 
 
+def l1_kills(l1_result: dict) -> bool:
+    return l1_result["levels"][pool.QUICK]["decision"] == interval.WORSE
+
+
+def staged(run_l1, run_probes: dict) -> tuple[dict, dict]:
+    """L1, then each key share's probe (side by side) unless L1 kills: (L1's result,
+    {period: probe rows}, empty when skipped)."""
+    l1_result = run_l1()
+    if l1_kills(l1_result):
+        print("probes skipped: L1 kills (staged probes)", flush=True)
+        return l1_result, {}
+    with ThreadPoolExecutor(len(run_probes) or 1) as threads:
+        jobs = {period: threads.submit(run) for period, run in run_probes.items()}
+        return l1_result, {period: job.result() for period, job in jobs.items()}
+
+
 def quick(args: argparse.Namespace) -> dict:
     paths = load_paths()
     binary, base, change, anchor, test = setting(args)
@@ -270,8 +286,8 @@ def quick(args: argparse.Namespace) -> dict:
     draw = pool.draw(pool.load_pool(paths, levels.usable), pool.rotation_key(args.rotation),
                      DEFAULT_FRAMES)
     probes = {s.period: probe_clips(draw, s.window) for s in shares}
-    half = max(1, args.workers // 2)
-    runners = [Runner(paths, GatePolicy(EVALUATION_GATE.value), half, args.over_budget)
+    # L1 then the probes (staged, below): each stage gets every worker
+    runners = [Runner(paths, GatePolicy(EVALUATION_GATE.value), args.workers, args.over_budget)
                for _ in range(2)]
     l1_clips = draw.levels[pool.QUICK]
     l1_cost = checkrun.price(runners[0], anchor, test, l1_clips, DEFAULT_FRAMES,
@@ -289,18 +305,22 @@ def quick(args: argparse.Namespace) -> dict:
               f"  probe  {s.describe()}, {len(probes[s.period])} clips "
               f"({', '.join(f'{c.name}/{c.content_class}' for c in probes[s.period])}), "
               f"rungs {PROBE_RUNGS}: {probe_costs[s.period][1]} new points\n" for s in shares)
-          + f"  side by side, each on {half} workers: ~"
+          + f"  L1, then the probes unless L1 kills, on {args.workers} workers: up to ~"
           f"{checkrun.minutes(l1_cost[0] + sum(c[0] for c in probe_costs.values())):.1f}"
           f" min wall expected; abort after {DEADLINE_MINUTES:g} min",
           flush=True)
     screen_args = l1_args(draw, cpu, k)
     started = time.monotonic()
-    with checkrun.Deadline("nceval.quick", DEADLINE_MINUTES), ThreadPoolExecutor(2) as threads:
-        l1_job = threads.submit(levels.run, runners[0], (anchor, test), paths, screen_args)
-        probe_job = threads.submit(lambda: {s.period: probe_rows(runners[1], anchor, test,
-                                                                 probes[s.period], s)
-                                            for s in shares})
-        l1_result, share_rows = l1_job.result(), probe_job.result()
+    with checkrun.Deadline("nceval.quick", DEADLINE_MINUTES):
+        # Staged probes (owner, 2026-11-25): the probes are ~83 % of a quick's frames, and an
+        # L1 KILL is a KILL whatever they show (`verdict`), so they run only when L1 does
+        # not kill: the verdict is the same as running them beside L1, and every candidate
+        # that passes L1 still gets every key share (the key-share rule for adoption).
+        l1_result, share_rows = staged(
+            lambda: levels.run(runners[0], (anchor, test), paths, screen_args),
+            {s.period: (lambda s=s: probe_rows(runners[1], anchor, test, probes[s.period], s))
+             for s in shares})
+        l1_killed = l1_kills(l1_result)
     stage = l1_result["stages"][0]
     l1 = {**summarise_rows(stage["per_clip"], dcpu, k),
           "decision": l1_result["levels"][pool.QUICK]["decision"],
@@ -318,7 +338,7 @@ def quick(args: argparse.Namespace) -> dict:
               "binary": str(binary), "rotation": draw.key, "k": k, "k_source": k_source,
               "dcpu": dcpu, "dcpu_shares": dcpu_shares, "cpu": decision_cpu.record(cpu),
               "l1": l1,
-              "probe": probe_stats, "wall_seconds": round(wall),
+              "probe": probe_stats, "probes_skipped": l1_killed, "wall_seconds": round(wall),
               "screen": {"mode": "real", "codec": args.codec, "binary": str(binary),
                          "params": checkrun.pairs({**base, **change}),
                          "anchor_binary": str(binary), "anchor_params": checkrun.pairs(base),

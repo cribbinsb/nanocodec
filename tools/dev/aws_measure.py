@@ -78,6 +78,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
+import measure_image  # noqa: E402
 from aws_session import PULL_SECONDS, NoCapacity, RemoteFailure, fallbacks_after, say  # noqa: E402
 from nceval import fixedqp, gpuscore, levels, levers, pool, retention  # noqa: E402
 from nceval.clipframes import clip_decoder, decode_command, decoder_environment  # noqa: E402
@@ -138,8 +139,8 @@ SCORE_CHOICES = ("auto", "gpu", "cpu")
 #: check against the Graviton CPU path, docs/aws-cost-guide.md "Scoring on the PC's GPU").
 DEFAULT_SCORE = "auto"
 #: Python packages nceval imports that Ubuntu does not package, installed in a venv over
-#: the system's (apt's numpy, scipy, opencv, xxhash).
-REMOTE_VENV = f"{REMOTE_HOME}/venv"
+#: the system's (apt's numpy, scipy, opencv, xxhash): measure_image owns the package list.
+REMOTE_VENV = measure_image.REMOTE_VENV
 #: The anchor decoders every box carries (tools/anchors/build_anchors.sh builds, under
 #: anchors/x86_64/bin, uploaded from here by `stage`): the standard decoders of every
 #: codec (nceval.conformance.DECODERS: pinned ffmpeg, JM, HM, VVdeC, aomdec, vpxdec,
@@ -156,7 +157,6 @@ BOX_DECODERS = ("ffmpeg-decode", "ldecod", "TAppDecoder", "vvdecapp", "aomdec", 
 REMOTE_FFMPEG = f"{REMOTE_HOME}/ffmpeg"
 #: The ffmpeg programs a measurement runs (decodes, XPSNR; packet sizes).
 FFMPEG_TOOLS = ("ffmpeg", "ffprobe")
-PIP_PACKAGES = ("optuna",)
 CHECKPOINT_MARKER = ".checkpoint"
 #: Defaults: a box sized to the job (AUTO_SIZES), and the ladder after it when it has no
 #: capacity (aws_session.THROUGHPUT_X86_TYPES).
@@ -171,8 +171,9 @@ AUTO_SIZES = ((32, ("c7i.8xlarge", "c6i.8xlarge")),
 #: The box's machine. x86_64 is the packed pair above; aarch64 is Graviton4 (c8g), which coded
 #: 2.6x the packed encodes per dollar of c7i.24xlarge on 2026-11-24 (434k against 165k,
 #: docs/aws-cost-guide.md). `--arch auto` takes aarch64 when `arm_reason` finds nothing
-#: against it (a command that codes only our encoder, a clean commit behind every build,
-#: the aarch64 anchors and libvmaf here), and x86_64 otherwise or when no c8g box launches.
+#: against it (a command that codes only our encoder, the aarch64 anchors and libvmaf here),
+#: and x86_64 otherwise or when no c8g box launches; an aarch64-able job whose build has no
+#: clean commit is refused, not moved to x86_64 (only `--arch x86_64` takes it there).
 X86, ARM = "x86_64", "aarch64"
 AMI_ARCH = {X86: "amd64", ARM: "arm64"}
 ARCH_CHOICES = ("auto", X86, ARM)
@@ -730,7 +731,8 @@ def arm_command(command: Command) -> bool:
 
 def arm_reason(runs: list[Plan], arms: list[Arm]) -> str | None:
     """Why these runs cannot go to an aarch64 box (None: they can), the aarch64 builds
-    found on the way set on the arms (made on the build box when missing)."""
+    found on the way set on the arms (made on the build box when missing). SystemExit when
+    they could but a build has no clean commit (its aarch64 twin cannot be built)."""
     # an encode round codes our encoder only (nceval.gpuscore): any GPU command may go
     others = sorted(" ".join(filter(None, (r.command.module, r.command.sub))) for r in runs
                     if not getattr(r, "encode_only", False) and not arm_command(r.command))
@@ -743,7 +745,12 @@ def arm_reason(runs: list[Plan], arms: list[Arm]) -> str | None:
     commits = {arm.binary: commit_of(arm.binary) for arm in arms}
     dirty = [str(b) for b, c in commits.items() if c is None]
     if dirty:
-        return f"no clean commit behind {', '.join(dirty)} (an aarch64 build needs one)"
+        # never a quiet x86 fallback (2026-11-25: a dirty build took a 48-vCPU c6i box in
+        # place of a 96-vCPU Graviton and doubled the wall time); --arch x86_64 still may
+        raise SystemExit(
+            f"no clean commit behind {', '.join(dirty)}: an aarch64 build needs one. Rebuild "
+            f"from the commit (NC_NANOCODEC_BIN=$(tools/dev/binary_for.sh COMMIT)), or pass "
+            f"--arch {X86} to measure this build on an x86 box")
     import aws_cpu_ab
     for arm in arms:
         arm.aarch64 = aws_cpu_ab.release_build(commits[arm.binary], ARM)
@@ -800,9 +807,7 @@ def stage(stage_dir: Path, run: Plan, machine: str = X86, commit: str | None = N
     wrappers = [stage_dir / "ffmpeg/bin" / tool for tool in FFMPEG_TOOLS]
     (stage_dir / "manifest.txt").write_text("".join(f"{p}\n"
                                                     for p in [*links, *wrappers, archive]))
-    for link, target in links.items():
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(target.resolve())
+    make_links(stage_dir, links)
     wrappers[0].parent.mkdir(parents=True)
     for wrapper in wrappers:
         pinned = clip_decoder().with_name(wrapper.name)
@@ -952,6 +957,25 @@ def rate_probes_command(layout: Layout, index: int) -> str:
             f"2>/dev/null || true")
 
 
+def make_links(stage_dir: Path, links: dict[Path, Path]) -> None:
+    """The stage's symlinks. A link under another link of the stage is already served by it
+    and is skipped: creating it would follow the parent link out of the stage (2026-11-25:
+    a batch staging a clip set's directory and one of its files tried to write a link into
+    the data root's clips and failed with FileExistsError). A link that already points at
+    its target is kept; nothing is ever created outside `stage_dir`."""
+    stage = stage_dir.resolve()
+    for link in sorted(links, key=lambda p: len(p.parts)):
+        if any(parent in links for parent in link.parents):
+            continue
+        target = links[link].resolve()
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.parent.resolve().is_relative_to(stage):
+            raise RuntimeError(f"stage link {link} would leave the stage {stage_dir}")
+        if link.is_symlink() and link.resolve() == target:
+            continue
+        link.symlink_to(target)
+
+
 def encode_setup(layout: Layout, requests: int) -> list[str]:
     """An encode round's readiness: each request's work seeded with the PC's results
     (staged as seed/<i>), the keys the PC holds (have-<i>.txt) beside its prebuilt
@@ -970,12 +994,8 @@ def box_setup(machine: str = X86) -> list[str]:
     environment, the point cache's tmpfs, and that its ffmpeg is this machine's pinned
     release and libvmaf (uploaded) runs there."""
     return [
-        "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq update",
-        "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y python3-numpy "
-        "python3-scipy python3-opencv python3-xxhash python3-venv rsync ffmpeg > /dev/null",
-        # what apt does not package (tune's optuna, imported by nceval.screen), beside apt's
-        f"python3 -m venv --system-site-packages {REMOTE_VENV}",
-        f"{REMOTE_VENV}/bin/pip install -q {' '.join(PIP_PACKAGES)}",
+        # the packages (measure_image): skipped on a box launched from the baked image
+        measure_image.install_unless_baked(),
         f"sudo mkdir -p {REMOTE_WORK}",
         f"sudo mount -t tmpfs -o size={REMOTE_WORK_GB}g,mode=1777 tmpfs {REMOTE_WORK}",
         f"mkdir -p {REMOTE_WORK}/{WORK_SUBDIR}",
@@ -1010,7 +1030,8 @@ def job_setup(run: Plan, machine: str = X86) -> list[str]:
     decodes = [f"{shlex.join(remote_decode(c))} | sha256sum | sed 's/-$/{c.name}/'"
                for c in decode_checks(run.clips)]
     seed = seed_steps(warm=bool(layout.job))
-    # a tune study's CPU objective is callgrind (once per box)
+    # a tune study's CPU objective is callgrind: installed with the packages since
+    # 2026-11-25 (measure_image), checked here for boxes set up before
     tools = (["command -v valgrind > /dev/null || sudo DEBIAN_FRONTEND=noninteractive "
               "apt-get -qq install -y valgrind > /dev/null"]
              if run.command.module == "nceval.tune" else [])
@@ -1335,7 +1356,9 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
             say(f"no {ARM_FAMILY} box ({error}): the job goes to an x86 box")
             unstage(stage_dir)
             return measure(argparse.Namespace(**{**vars(args), "arch": X86}), session_factory)
-        say("stage minutes: " + ", ".join(f"{k} {v}" for k, v in cloud["stage_minutes"].items()))
+        cloud["over_budget"] = report_phases(
+            {k: v * 60 for k, v in cloud["stage_minutes"].items()},
+            phase_budgets(cloud.get("points_kept", 0) or job_points(runs)))
         kept = cloud.pop("points_kept", 0)  # merged as they came back (run_stages)
         good = [r for r in runs if result_status(back / result_name(r)) == "done"]
         results = [finish(r, back, cloud, runs if r is good[0] else None,
@@ -1469,9 +1492,15 @@ def encode_rounds(args: argparse.Namespace, requests: list[dict],
             return encode_rounds(argparse.Namespace(**{**vars(args), "arch": X86}), requests,
                                  session_factory)
         cloud["commands"] = len(requests)
-        say(f"encode round: {len(requests)} command(s), {cloud.pop('points_kept', 0)} points "
-            f"back, ~${cloud['estimated_usd']}; stage minutes: "
-            + ", ".join(f"{k} {v}" for k, v in cloud["stage_minutes"].items()))
+        cloud["points_back"] = cloud.pop("points_kept", 0)
+        # the budget's point count: the planned points (points pulled during the run are
+        # merged as they come and not all counted in points_back)
+        cloud["points_planned"] = job_points(runs)
+        say(f"encode round: {len(requests)} command(s), {cloud['points_back']} points "
+            f"back, ~${cloud['estimated_usd']}")
+        cloud["over_budget"] = report_phases(
+            {k: v * 60 for k, v in cloud["stage_minutes"].items()},
+            phase_budgets(max(cloud["points_back"], cloud["points_planned"])))
         with Path(args.rounds_log).open("a") as log:
             log.write(json.dumps(cloud) + "\n")
         return cloud
@@ -1609,6 +1638,39 @@ ROUND_SETUP_MINUTES = 6.0
 ROUND_ENCODES_PER_MINUTE = 71068 / 60
 
 
+#: Each phase's expected seconds (owner, 2026-11-25: inefficiencies are found by the tools,
+#: not by reading narration). A phase over OVER_BUDGET x its budget prints one loud line.
+#: launch+setup: a fresh box from the baked image (measure_image; ~7 min on the stock image).
+PHASE_BUDGET_S = {"launch+setup": 240.0, "box": 60.0, "sync": 120.0, "upload": 240.0,
+                  "prepare": 180.0, "download": 120.0}
+#: The PC's GPU scoring, per point (2026-11-25: 1,041 quick points in 9.5 min, 0.55 s), and
+#: at least a minute (the service's start, a small batch).
+SCORE_BUDGET_S_PER_POINT = 0.6
+SCORE_BUDGET_FLOOR_S = 60.0
+#: An encode round's run phase: the points at ROUND_ENCODES_PER_MINUTE, plus a minute.
+RUN_BUDGET_FLOOR_S = 60.0
+OVER_BUDGET = 1.5
+
+
+def phase_budgets(points: int) -> dict[str, float]:
+    """Every phase's budget for a round or job that brings back `points` points."""
+    return {**PHASE_BUDGET_S, "run": RUN_BUDGET_FLOOR_S + 60.0 * points / ROUND_ENCODES_PER_MINUTE}
+
+
+def report_phases(seconds: dict[str, float], budgets: dict[str, float]) -> list[str]:
+    """Print the phase timeline with each budget; one loud line per phase over
+    OVER_BUDGET x its budget. Returns the phases over."""
+    say("phases: " + ", ".join(
+        f"{name} {secs:.0f} s" + (f" (budget {budgets[name]:.0f})" if name in budgets else "")
+        for name, secs in seconds.items()))
+    over = [name for name, secs in seconds.items()
+            if budgets.get(name) and secs > OVER_BUDGET * budgets[name]]
+    for name in over:
+        say(f"OVER BUDGET: {name} took {seconds[name]:.0f} s, {seconds[name] / budgets[name]:.1f}x "
+            f"its budget of {budgets[name]:.0f} s")
+    return over
+
+
 def planned_rounds_usd(commands: list[Command]) -> float:
     """What the first encode round of these commands should cost: one box, set up anew,
     for their planned points (an upper estimate: a warm box needs no setup)."""
@@ -1719,6 +1781,13 @@ def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = N
     say(f"the batch's encode rounds: {len(rounds)} round(s), "
         f"{len({r.get('warm_box') for r in rounds})} box(es), ${rounds_usd} with "
         f"{sum(r['idle_tail_s'] for r in tails)} s of idle tail")
+    round_s = sum(60 * sum(r.get("stage_minutes", {}).values()) for r in rounds)
+    counts = [max(r.get("points_back", 0), r.get("points_planned", 0)) for r in rounds]
+    scoring = max(SCORE_BUDGET_FLOOR_S, SCORE_BUDGET_S_PER_POINT * sum(counts))
+    report_phases({"encode rounds": round_s, "PC scoring and waits": max(0.0, wall - round_s),
+                   "batch": wall},
+                  {"PC scoring and waits": scoring,
+                   "batch": sum(sum(phase_budgets(n).values()) for n in counts) + scoring})
     shutil.rmtree(batch.parent, ignore_errors=True)
     out: list[dict | None] = []
     for command, home in entries:

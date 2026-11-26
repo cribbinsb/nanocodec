@@ -14,7 +14,7 @@ use nc_analysis::motion::{SbSearch, SearchConfig};
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer};
-use nc_common::{Picture, PlaneIndex, PlaneView, RawFrame};
+use nc_common::{ExtendedPicture, Picture, PlaneIndex, PlaneView, RawFrame};
 use nc_dsp::Dsp;
 
 use crate::aq::{BlockAq, native_offset};
@@ -418,8 +418,92 @@ struct FrameLight {
 /// Buffers needed when the codec codes a padded picture.
 #[derive(Debug)]
 pub(super) struct Padding {
-    source: Picture,
-    visible_recon: Picture,
+    source: Option<Picture>,
+    visible_recon: OnceCell<Picture>,
+    spare_recon: RefCell<Option<Picture>>,
+}
+
+impl Padding {
+    fn copy_source(&mut self, source: &Picture, (width, height): (usize, usize)) -> &Picture {
+        let padded = self.source.get_or_insert_with(|| {
+            Picture::new(width, height, 0).expect("the coded dimensions were validated")
+        });
+        copy_padded(source, padded);
+        padded
+    }
+
+    /// Bitstream-only callers never need the cropped copy. A caller asking
+    /// for reconstruction gets the same picture until the next coded frame.
+    fn reconstruction(&self, dsp: &Dsp, coded: &Picture) -> &Picture {
+        self.visible_recon.get_or_init(|| {
+            let mut visible = self
+                .spare_recon
+                .take()
+                .expect("the crop buffer is available");
+            copy_visible(dsp, coded, &mut visible);
+            visible
+        })
+    }
+
+    fn reconstructed(&mut self) {
+        if let Some(visible) = self.visible_recon.take() {
+            *self.spare_recon.get_mut() = Some(visible);
+        }
+    }
+}
+
+/// The analysis has already replicated its source edges. Expose those
+/// samples for coding when they cover the padded area, then restore the
+/// original dimensions before that frame can serve as an analysis reference.
+enum CodedSource<'a> {
+    Picture(&'a Picture),
+    Extended(ExtendedPicture<'a, u8>),
+}
+
+impl core::ops::Deref for CodedSource<'_> {
+    type Target = Picture;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Picture(picture) => picture,
+            Self::Extended(picture) => picture,
+        }
+    }
+}
+
+fn coded_source<'a>(
+    analyzed: Option<&'a mut Picture>,
+    input: Option<&'a Picture>,
+    padding: Option<&'a mut Padding>,
+    (width, height): (usize, usize),
+) -> CodedSource<'a> {
+    match (analyzed, padding) {
+        (Some(source), Some(_)) if source.can_extend_to(width, height) => {
+            CodedSource::Extended(source.extended(width, height))
+        }
+        (analyzed, padding) => {
+            let source = analyzed
+                .map(|picture| &*picture)
+                .or(input)
+                .expect("the encoder owns a source buffer");
+            CodedSource::Picture(match padding {
+                Some(padding) => padding.copy_source(source, (width, height)),
+                None => source,
+            })
+        }
+    }
+}
+
+fn analyzed_frame(
+    analyzer: Option<&mut Analyzer>,
+) -> (Option<&mut Picture>, Option<&FrameAnalysis>) {
+    match analyzer {
+        Some(analyzer) => {
+            let (source, analysis) = analyzer.frame_and_analysis();
+            (Some(source), analysis)
+        }
+        None => (None, None),
+    }
 }
 
 impl<B: CodecBackend> Encoder<B> {
@@ -667,24 +751,36 @@ impl<B: CodecBackend> Encoder<B> {
     /// cropping).
     #[must_use]
     pub fn reconstruction(&self) -> &Picture {
-        if let Some(spatial) = self.spatial.as_ref() {
-            return spatial.output_reconstruction();
+        if let Some(picture) = self.reconstruction_override() {
+            return picture;
         }
-        if let Some(output) = self.backend.output_picture() {
-            return output;
+        let coded = self
+            .layer
+            .references
+            .as_ref()
+            .expect("references are present between frames")
+            .last();
+        match &self.layer.padding {
+            Some(padding) => padding.reconstruction(&self.dsp, coded),
+            None => coded,
         }
-        if let Some(previous) = self.switched_recon.as_ref() {
-            return previous;
-        }
-        match self.layer.padding.as_ref() {
-            Some(p) => &p.visible_recon,
-            None => self
-                .layer
-                .references
-                .as_ref()
-                .expect("references are present between frames")
-                .last(),
-        }
+    }
+
+    /// Visible size of the last reconstruction, without copying its pixels.
+    #[must_use]
+    pub fn reconstruction_size(&self) -> (usize, usize) {
+        self.reconstruction_override()
+            .map_or((self.layer.width, self.layer.height), |picture| {
+                (picture.width(), picture.height())
+            })
+    }
+
+    fn reconstruction_override(&self) -> Option<&Picture> {
+        self.spatial
+            .as_deref()
+            .map(SpatialSession::output_reconstruction)
+            .or_else(|| self.backend.output_picture())
+            .or(self.switched_recon.as_ref())
     }
 
     /// Enable or update rate control without resetting references or learned rate models.
@@ -2073,7 +2169,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let (true, Some(a)) = (cut, analyzer.as_mut()) {
             a.refresh_current(references.refresh);
         }
-        let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
+        let (analyzed, analysis) = analyzed_frame(analyzer.as_mut());
         // The motion was measured against the planned reference.
         if let Some(analysis) = analysis
             && let Some(motion) = &analysis.motion
@@ -2086,15 +2182,11 @@ impl<B: CodecBackend> Encoder<B> {
                 self.layer.width,
             ));
         }
-        // With an analyzer the source is its copy of the frame (the same
-        // visible samples as `input`).
-        let source = match (analyzer.as_ref(), input) {
-            (Some(a), _) => a.frame(),
-            (None, Some(source)) => source,
-            (None, None) => own_input
-                .as_ref()
-                .expect("an input buffer without an analyzer"),
-        };
+        let input = input.or(own_input.as_ref());
+        let source = analyzed
+            .as_deref()
+            .or(input)
+            .expect("the encoder has an input buffer");
         if let Some(next) = self.lookahead.take()
             && let Some((peak, still)) = startup_scene_profile(
                 &self.config,
@@ -2217,15 +2309,14 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_quantizer = plan.quantizer;
         self.set_in_frame_weights(analysis.map(|a| &a.pre), key, plan.quantizer);
 
-        // The coded source: the input itself, or a padded copy of it.
         let mut padding = self.layer.padding.take();
-        let coded_source = match padding.as_mut() {
-            Some(p) => {
-                copy_padded(source, &mut p.source);
-                &p.source
-            }
-            None => source,
-        };
+        let source_for_coding = coded_source(
+            analyzed,
+            input,
+            padding.as_mut(),
+            (self.layer.coded_width, self.layer.coded_height),
+        );
+        let coded_source = &*source_for_coding;
         let secondary_ratio = references
             .secondary
             .map(|link| link.distance as f32 / references.reference.distance.max(1) as f32);
@@ -2416,11 +2507,12 @@ impl<B: CodecBackend> Encoder<B> {
         if frame_type == FrameType::Inter && !self.repeating {
             self.gather_resolution_evidence(stream_input, coded_source, recon);
         }
+        drop(source_for_coding);
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
         pool.finish(references.refresh);
         if let Some(p) = padding.as_mut() {
-            copy_visible(&self.dsp, pool.last(), &mut p.visible_recon);
+            p.reconstructed();
         }
         self.layer.references = Some(pool);
         self.layer.padding = padding;
@@ -4405,6 +4497,7 @@ impl<B: CodecBackend> Encoder<B> {
                 self.in_frame_offsets.push((area, offset));
             }
         }
+        self.reuse_planned_luma_stats(&node, planned, mode, chosen);
         let decision = BlockDecision {
             mode,
             reference: chosen,
@@ -4421,6 +4514,32 @@ impl<B: CodecBackend> Encoder<B> {
         );
         self.record_leaf_label(&node, Some(&decision), (qp_offset, positions));
         self.note_reused_leaf(&node, decision.reference, qp_offset, inter.is_some());
+    }
+
+    /// Hand the final inter coder the planner's measurement for the chosen vector.
+    #[inline]
+    fn reuse_planned_luma_stats(
+        &mut self,
+        node: &Block,
+        planned: Option<&LeafStats>,
+        mode: PredictionMode,
+        chosen: ReferenceChoice,
+    ) {
+        if B::REUSE_PLANNED_LUMA_STATS
+            && chosen == ReferenceChoice::Primary
+            && node.is_square()
+            && let (Some(stats), PredictionMode::Inter(mv)) = (planned, mode)
+            && mv.is_full_pel()
+        {
+            let residual = if mv == stats.search_mv {
+                Some(stats.search)
+            } else {
+                (mv == Mv::ZERO).then_some(stats.zero)
+            };
+            if let Some(residual) = residual {
+                self.backend.reuse_planned_luma_stats(node, mv, residual);
+            }
+        }
     }
 
     /// Tell the reuse term (inter frames it runs on) that leaf `node` was
@@ -5263,8 +5382,9 @@ fn padding_buffers(
         return Ok(None);
     }
     Ok(Some(Padding {
-        source: Picture::new(coded_width, coded_height, 0)?,
-        visible_recon: Picture::new(config.width, config.height, 0)?,
+        source: None,
+        visible_recon: OnceCell::new(),
+        spare_recon: RefCell::new(Some(Picture::new(config.width, config.height, 0)?)),
     }))
 }
 

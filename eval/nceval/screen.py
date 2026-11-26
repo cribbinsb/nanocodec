@@ -77,7 +77,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import buildinfo, checkrun, cloud, decision_cpu, front_k, levers, pool, tune
+from . import baseline_state, buildinfo, checkrun, cloud, decision_cpu, front_k, levers, pool, tune
 from .bdrate import bd_rate
 from .codecs import Codec
 from .encoders.nanocodec import MEDIUM
@@ -586,6 +586,8 @@ def main() -> None:
     cpu_argv = resolve_cpu(args)
     args.k, args.k_source = cpu_charge(args)
     print(f"k {args.k:.4g}: {args.k_source}", flush=True)
+    if args.mode == "real" and (cold := baseline_state.notice()):
+        print(cold, flush=True)
     if args.mode == "real" and not cloud.runs_here(args.local):
         argv = decision_cpu.without_local_cpu(sys.argv[1:]) if cpu_argv else sys.argv[1:]
         cloud.offload("nceval.screen", argv + rung_argv + cpu_argv, args.json,

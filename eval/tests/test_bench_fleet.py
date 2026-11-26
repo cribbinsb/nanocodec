@@ -203,18 +203,41 @@ def test_a_short_queue_is_shared_over_every_slot():
 
 
 def test_a_full_launch_needs_a_rehearsal_and_an_approval_on_the_same_tools(tmp_path):
-    """RCA R1: the gate refuses until both records exist for this exact tools commit."""
+    """RCA R1: the gate refuses until both records exist for this exact tools version."""
     log = tmp_path / "gate.jsonl"
     assert "rehearsal" in fleet.gate_refusal("abc", log) and "approved" in fleet.gate_refusal("abc", log)
-    log.write_text(json.dumps({"kind": "rehearsal", "commit": "abc"}) + "\n")
+    log.write_text(json.dumps({"kind": "rehearsal", "tools": "abc"}) + "\n")
     assert "approved" in fleet.gate_refusal("abc", log)
     with open(log, "a") as f:
-        f.write(json.dumps({"kind": "approval", "commit": "old"}) + "\n")
-    assert "approved" in fleet.gate_refusal("abc", log)  # another commit's approval does not count
+        f.write(json.dumps({"kind": "approval", "tools": "old"}) + "\n")
+    assert "approved" in fleet.gate_refusal("abc", log)  # another version's approval does not count
     with open(log, "a") as f:
-        f.write(json.dumps({"kind": "approval", "commit": "abc"}) + "\n")
+        f.write(json.dumps({"kind": "approval", "tools": "abc"}) + "\n")
     assert fleet.gate_refusal("abc", log) is None
     assert fleet.gate_refusal("def", log) is not None
+
+
+def test_the_tools_version_ignores_commits_outside_the_tools(tmp_path, monkeypatch):
+    """A rehearsal stays valid across a commit that does not touch TOOLS_PATHS."""
+    import subprocess
+    git = lambda *args: subprocess.run(["git", "-C", str(tmp_path), *args], check=True,  # noqa: E731
+                                       capture_output=True)
+    git("init", "-q")
+    for path in fleet.TOOLS_PATHS:  # a directory gets a file in it, a file is written
+        target = tmp_path / path if Path(path).suffix else tmp_path / path / "x.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("1\n")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tools")
+    monkeypatch.setattr(fleet, "REPO", tmp_path)
+    before = fleet.tools_version()
+    (tmp_path / "README.md").write_text("doc\n")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "doc")
+    assert fleet.tools_version() == before
+    (tmp_path / "tools" / "bench" / "x.py").write_text("2\n")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "tool")
+    assert fleet.tools_version() != before
 
 
 def test_plan_spend_counts_only_the_benchmarks_own_rows():
@@ -437,7 +460,7 @@ def test_a_failed_job_is_recorded_and_the_box_goes_on(tmp_path, monkeypatch):
     import types
     calls = []
 
-    def fake_encode(job, cpu, group, box_, out, checked=True, counters=False):
+    def fake_encode(job, cpu, group, box_, out, checked=True):
         calls.append(job["id"])
         if job["id"] == "j|0":
             raise box.JobFailure("V9: j|0 exit -9")
@@ -515,3 +538,16 @@ def test_the_preflight_counts_each_streams_bytes():
     qp = {"mode": "qp", "w": 1920, "h": 1080, "frames": 130, "fps": "30/1"}
     assert fleet.expected_stream_bytes(cbr) == pytest.approx(800e3 / 8 * 5 * fleet.CBR_STREAM_MARGIN)
     assert fleet.expected_stream_bytes(qp) == pytest.approx(1920 * 1080 * 130 * fleet.QP_BYTES_PER_PIXEL)
+
+
+def test_box_stage_replaces_a_dangling_link(tmp_path):
+    """A box stage's link left pointing into a removed worktree is made again (2026-11-25: a
+    V27 scoring box failed on FileExistsError)."""
+    run = tmp_path / "run"
+    (run / "stage" / "clips").mkdir(parents=True)
+    (run / "stage" / "score.py").write_text("current")
+    target = run / "boxstage" / "score0"
+    target.mkdir(parents=True)
+    (target / "score.py").symlink_to(tmp_path / "removed-worktree" / "score.py")
+    staged = fleet.box_stage(run, "score0")
+    assert (staged / "score.py").read_text() == "current"

@@ -79,6 +79,8 @@ RECLAIM_TESTS = {
                                          "on failure); the builds are on demand",
     "tools/dev/decoder_yardstick.py": "one-off decoder timing comparison, rerun whole",
     "tools/dev/vp9_efficiency_probe.py": "one-off probe, rerun whole",
+    "tools/dev/aws_bake.py": "one-off image bake (unit: one image, minutes): a reclaim leaves "
+                             "no image and the next warm box uses the stock image; rerun whole",
     "eval/distill/box_run.py": "the distillation study: Session.pulling copies results off "
                                "as written, a rerun redoes the rest; no simulated-reclaim test",
 }

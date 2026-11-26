@@ -23,8 +23,8 @@ use crate::backend::{
 };
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
 use crate::encoder::{
-    EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures, LayerState, Padding,
-    bit_count, check_dimensions, configured_cadence, copy_padded, copy_visible, frame_buffers,
+    EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures, LayerState, analyzed_frame,
+    bit_count, check_dimensions, coded_source, configured_cadence, copy_visible, frame_buffers,
     max_quantizer, motion_signal, on_reuse_chain, source_analyzer,
 };
 use crate::feedback::ReferencedFrames;
@@ -1650,7 +1650,7 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         key_unit: bool,
         layer_plan: &SpatialLayerPlan,
-        analyzer: Option<Analyzer>,
+        mut analyzer: Option<Analyzer>,
         visible_out: &mut Picture,
     ) -> (Vec<u8>, u32) {
         let own_input = self.layer.input.take();
@@ -1661,12 +1661,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.layer.last_key_index = index;
         }
         let from_lower_key = rc_key && layer_plan.predicts_from_lower;
-        let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
-        let source = match (analyzer.as_ref(), own_input.as_ref()) {
-            (Some(a), _) => a.frame(),
-            (None, Some(buf)) => buf,
-            (None, None) => unreachable!("layer owns analyzer or input"),
-        };
+        let (analyzed, analysis) = analyzed_frame(analyzer.as_mut());
         // On an inter-layer key/repair TU, enhancement layers (`S1`, `S2`) predict
         // from the same instant's lower layer: no motion is searched against their
         // own previous picture (`uses_temporal_motion`), only the stillness run is
@@ -1695,13 +1690,13 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_quantizer = plan.quantizer;
 
         let mut padding = self.layer.padding.take();
-        let coded_source = match padding.as_mut() {
-            Some(p) => {
-                copy_padded(source, &mut p.source);
-                &p.source
-            }
-            None => source,
-        };
+        let source_for_coding = coded_source(
+            analyzed,
+            own_input.as_ref(),
+            padding.as_mut(),
+            (self.layer.coded_width, self.layer.coded_height),
+        );
+        let coded_source = &*source_for_coding;
         let secondary_ratio = layer_plan.references.secondary.map(|link| {
             link.distance as f32 / layer_plan.references.reference.distance.max(1) as f32
         });
@@ -1749,10 +1744,11 @@ impl<B: CodecBackend> Encoder<B> {
             (coded_source, recon),
             &data,
         );
+        drop(source_for_coding);
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
         pool.finish(layer_plan.references.refresh);
-        copy_layer_visible_recon(&self.dsp, padding.as_mut(), pool.last(), visible_out);
+        copy_visible(&self.dsp, pool.last(), visible_out);
         self.layer.references = Some(pool);
         self.layer.padding = padding;
         (data, final_plan.quantizer)
@@ -2308,20 +2304,6 @@ fn union_tu_references(layers: &[LayerFrameMetadata]) -> ReferencedFrames {
         }
     }
     ReferencedFrames::from_pair(deps[0], deps[1])
-}
-
-fn copy_layer_visible_recon(
-    dsp: &nc_dsp::Dsp,
-    padding: Option<&mut Padding>,
-    coded_last: &Picture,
-    out: &mut Picture,
-) {
-    if let Some(p) = padding {
-        copy_visible(dsp, coded_last, &mut p.visible_recon);
-        copy_visible(dsp, &p.visible_recon, out);
-    } else {
-        copy_visible(dsp, coded_last, out);
-    }
 }
 
 /// The picture a layer's next source is written into: its analyzer's next

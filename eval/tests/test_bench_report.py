@@ -454,3 +454,29 @@ def test_a_part_can_take_a_subset_of_the_clips(tmp_path):
     run = make_run(tmp_path / "a", {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
     result = report.report(parts=(report.Part((run,), inputs=("a", "b")),))
     assert result["series"]["c8a"]["view_clips"] == 2
+
+
+def test_a_long_window_serves_both_windows_and_counts_each_clip_once(tmp_path):
+    """D7: a clip coded at 60 frames also serves its 30-frame window, read from the first 30
+    frames' bytes and per-frame scores; the headline counts the clip once, each window is its
+    own view, and only the whole encode enters compliance."""
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
+
+    def lengthen(r):  # clip "a" coded at 60 frames, serving windows 30 and 60
+        if "|a|" in r["id"] and "frame_bytes" in r:
+            r["frame_bytes"] = r["frame_bytes"] * 2
+            r["per_frame"] = {k: [v] * 60 for k, v in r["pooled"].items()}
+        return r
+    rewrite_scores(run, lengthen)
+    jobs = json.loads((run / "jobs.json").read_text())
+    for j in jobs:
+        if j["input"] == "a":
+            j["frames"], j["windows"] = 60, [30, 60]
+    (run / "jobs.json").write_text(json.dumps(jobs))
+    s = report.report(run)["series"]["c8a"]
+    ours = s["families"]["ours"]
+    assert ours["clips"] == 3                               # a, b, c: "a" once
+    assert ours["bd"]["j"]["mean"] == pytest.approx(-30, abs=0.5)
+    assert set(ours["bd_by_window"]) == {30, 60}
+    assert ours["bd_by_window"][60]["j"]["mean"] == pytest.approx(-30, abs=0.5)
+    assert ours["compliance"]["points"] == 3 * len(RUNGS)   # whole encodes only

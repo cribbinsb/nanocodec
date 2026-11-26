@@ -52,3 +52,15 @@ def test_probe_takes_one_long_clip_per_target_class_from_l2_first():
     assert "drone" not in classes  # never from L3, which the bundle's final check measures
     assert len(chosen) == quick.PROBE_CLIPS and all(c.start_frame == 0 for c in chosen)
     assert quick.probe_clips(draw, 600) == chosen
+
+
+def test_probes_run_only_when_l1_does_not_kill():
+    """Owner, 2026-11-25: the probes are ~83 % of a quick's frames; an L1 KILL is a KILL
+    whatever they show, so they are skipped; a candidate passing L1 gets every key share."""
+    calls = []
+    probe = lambda period: (lambda: calls.append(period) or {"c": period})
+    l1 = lambda decision: (lambda: {"levels": {pool.QUICK: {"decision": decision}}})
+    _, rows = quick.staged(l1("worse"), {150: probe(150), 300: probe(300)})
+    assert rows == {} and calls == []
+    _, rows = quick.staged(l1("neutral"), {150: probe(150), 300: probe(300)})
+    assert rows == {150: {"c": 150}, 300: {"c": 300}} and sorted(calls) == [150, 300]

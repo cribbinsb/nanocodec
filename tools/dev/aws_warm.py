@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import measure_image  # noqa: E402
 from aws_session import (PROJECT_TAG, SPILL_REGIONS, Session, SessionSpec,  # noqa: E402
                          instance_vcpus, say, utc_now)
 
@@ -63,10 +64,10 @@ WARM_SIZES = ("24xlarge", "16xlarge", "12xlarge")
 FAMILY_TYPES = {"c8g": ("c8g.16xlarge", "c8g.8xlarge", "c8g.12xlarge")}
 WARM_ROOT_GB = 120
 LIFETIME_MINUTES = 240
-#: Coordinator, 2026-11-24: 10 min (was 20). Replayed on 131 boxes' gaps between jobs (median
-#: 5 min): about -$13.5 net over the ledger period for 39 extra launches, each ~5 min slower
-#: for its job (docs/aws-cost-guide.md).
-IDLE_MINUTES = 10
+#: The orphan guard only: a run's broker holds its box between rounds and stops it at the run's
+#: end (gpuscore.RoundBroker.serve). 30 min covers a PC scoring pass (10-15 min) between rounds
+#: (owner, 2026-11-25: a box dying mid-run cost ~7 min of setup per round; was 10, 20 before).
+IDLE_MINUTES = 30
 #: The CPU one job is counted as (a box of V vCPUs takes V // JOB_CPUS jobs at once).
 JOB_CPUS = 32
 #: A box with less lifetime left than this takes no new job (a job's 30-min budget,
@@ -80,8 +81,11 @@ WAIT_SECONDS = 15
 NOMINAL_JOBS = 3
 #: The fleet-wide cap on the warm boxes' cost, $/h over every region (coordinator,
 #: 2026-11-21; NC_WARM_SPEND_CAP or --warm-spend-cap), the cost assumed for a box still
-#: being launched, and the root volume and IPv4 on top of an instance's price.
-SPEND_CAP_USD_PER_HOUR = float(os.environ.get("NC_WARM_SPEND_CAP", "6"))
+#: being launched, and the root volume and IPv4 on top of an instance's price. $12/h, was
+#: $6/h (coordinator, 2026-11-25): new boxes queued up to 13.5 min behind $6/h, which cost
+#: more agent time than the cap saved (docs/analysis/time-audit-2026-11-25.md); the
+#: account's budget stop still applies.
+SPEND_CAP_USD_PER_HOUR = float(os.environ.get("NC_WARM_SPEND_CAP", "12"))
 NEW_BOX_RATE_ESTIMATE = 1.0
 BOX_OVERHEAD = 1.03
 #: Draining: a box costing more than DRAIN_FACTOR times a home-region box per vCPU takes
@@ -445,7 +449,8 @@ def warm_spec(region: str, budget: float, family: str | None = None,
     return SessionSpec(region=region, instance_type=types[0], arch=ami_arch(types[0]),
                        purpose=WARM_PURPOSE, lifetime_minutes=LIFETIME_MINUTES,
                        budget_usd=budget, root_gb=WARM_ROOT_GB,
-                       fallback_types=types[1:])
+                       fallback_types=types[1:],
+                       image_tags=measure_image.image_tags(ami_arch(types[0])))
 
 
 def idle_watch_command(cleanup: str, idle_minutes: int = IDLE_MINUTES) -> str:
@@ -527,6 +532,23 @@ def stop_if_idle(instance_id: str) -> bool:
         return True
 
 
+def hold(instance_id: str) -> bool:
+    """Renew one warm box's idle timer (its BUSY_FILE) without placing a job on it: a
+    GPU-scored run's broker holds its round's box while the PC still scores, for the next
+    level's round (2026-11-25: a box that idled out mid-run cost a fresh box's ~7 min).
+    Returns whether the box was found and renewed."""
+    with registry_lock():
+        current = path_of(instance_id)
+        if not current.exists():
+            return False
+        box = Box(json.loads(current.read_text()))
+    return box.session().ssh(f"touch {BUSY_FILE}", check=False, quiet=True).returncode == 0
+
+
+def hold_command(args: argparse.Namespace) -> None:
+    sys.exit(0 if hold(args.instance_id) else 1)
+
+
 def stop_idle_command(args: argparse.Namespace) -> None:
     sys.exit(0 if stop_if_idle(args.instance_id) else 1)
 
@@ -550,6 +572,9 @@ def main(argv: list[str]) -> None:
     idle = sub.add_parser("stop-if-idle", help="stop one box now if no job is on it")
     idle.add_argument("instance_id")
     idle.set_defaults(run=stop_idle_command)
+    held = sub.add_parser("hold", help="renew one box's idle timer (no job placed on it)")
+    held.add_argument("instance_id")
+    held.set_defaults(run=hold_command)
     args = p.parse_args(argv)
     args.run(args)
 

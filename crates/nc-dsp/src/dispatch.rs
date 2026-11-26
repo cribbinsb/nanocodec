@@ -5518,12 +5518,6 @@ pub(crate) fn check_covers<T: nc_common::Sample>(
 /// Zero every coefficient of the `side`x`side` block `coeffs` outside its
 /// top-left `keep`x`keep` square (the same in column-major and raster order).
 /// Coefficients of the largest coded AV1 transform block (32x32).
-/// Side of the cells [`Dsp::sse`] sums with the 8x8-cell SSE kernel.
-const SSE_CELL: usize = 8;
-/// Cells per kernel call in [`Dsp::sse`] (a 512-sample-wide strip): the
-/// kernel's output buffer lives on the stack.
-const SSE_CELLS_PER_CALL: usize = 64;
-
 const AV1_MAX_CODED_AREA: usize = crate::AV1_MAX_CODED_SIDE * crate::AV1_MAX_CODED_SIDE;
 
 /// `q` for 16-bit levels: positive steps (asserted) and `max_level` capped
@@ -6336,9 +6330,7 @@ impl Dsp {
 }
 
 impl Dsp {
-    /// Sum of squared differences between two equally sized planes (the
-    /// browser demo's PSNR): the 8x8-cell SSE kernel ([`Self::sse_8x8_row`])
-    /// over every whole 8x8 cell, the samples outside them summed here.
+    /// Sum of squared differences between two equally sized planes.
     ///
     /// # Panics
     ///
@@ -6353,34 +6345,9 @@ impl Dsp {
             b.width(),
             b.height()
         );
-        let (width, height) = (a.width(), a.height());
-        let (cells, strips) = (width / SSE_CELL, height / SSE_CELL);
-        let mut cell_sse = [0u32; SSE_CELLS_PER_CALL];
-        let mut sum = 0;
-        for strip in 0..strips {
-            let top = strip * SSE_CELL;
-            for first in (0..cells).step_by(SSE_CELLS_PER_CALL) {
-                let count = (cells - first).min(SSE_CELLS_PER_CALL);
-                let (left, span) = (first * SSE_CELL, count * SSE_CELL);
-                let inside = "whole cells lie inside the plane";
-                let cells_a = a.sub_view(left, top, span, SSE_CELL).expect(inside);
-                let cells_b = b.sub_view(left, top, span, SSE_CELL).expect(inside);
-                self.sse_8x8_row(&cells_a, &cells_b, &mut cell_sse[..count]);
-                sum += cell_sse[..count].iter().map(|&s| u64::from(s)).sum::<u64>();
-            }
-        }
-        // The columns right of the last whole cell, then the rows below.
-        let tail = |y: usize, x0: usize| -> u64 {
-            a.row(y)[x0..]
-                .iter()
-                .zip(&b.row(y)[x0..])
-                .map(|(&p, &q)| u64::from(p.abs_diff(q)).pow(2))
-                .sum()
-        };
-        let covered = strips * SSE_CELL;
-        sum += (0..covered).map(|y| tail(y, cells * SSE_CELL)).sum::<u64>();
-        sum += (covered..height).map(|y| tail(y, 0)).sum::<u64>();
-        sum
+        // SAFETY: the ISA was checked at installation, and both views have
+        // the same dimensions and validate their own coverage.
+        unsafe { (self.diff.plane_sse)(a, b) }
     }
 }
 

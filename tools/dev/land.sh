@@ -124,12 +124,27 @@ main() {
         if git update-ref -m "land.sh: $branch" "refs/heads/$target" HEAD "$base" 2>/dev/null; then
             printf '== landed %s on %s in %ds (verify beside: land.sh --verify)\n' \
                 "$(git log --oneline -1 HEAD)" "$target" $((SECONDS - began))
+            conditions_notice "$base"
             sync_integration_tree
             exit 0
         fi
         printf '== %s moved (attempt %d): rebasing again\n' "$target" "$attempt"
     done
     die "$target kept moving: gave up after $MAX_ATTEMPTS attempts"
+}
+
+# Our benchmark conditions changed (the lock moved): every dev baseline point is stale.
+# Re-encode them once, centrally, now, instead of the next screen paying mid-task (owner,
+# 2026-11-25; tools/dev/rebaseline.py).
+conditions_notice() {
+    if ! git diff --quiet "$1" HEAD -- eval/tests/test_conditions_lock.py; then
+        printf '\n!!! this landing changes our locked benchmark conditions\n'
+        printf '!!! run NOW: systemd-run --user --scope -p MemoryMax=2G python3 tools/dev/rebaseline.py\n'
+        printf '!!! (re-encodes every dev baseline point once; until then every screen re-encodes them)\n\n'
+    fi
+    # a failed or missing rebaseline is never silent (nceval.baseline_state)
+    (cd eval && python3 -c 'from nceval import baseline_state as b; n = b.notice(); n and print(n)') ||
+        true
 }
 
 # Put a `cargo` on PATH that runs every cargo call through

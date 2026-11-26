@@ -51,43 +51,61 @@ def test_shared_cbr_constraints(family):
     f = pairs(argv)
     drop = family.endswith(fairness.DROP_SUFFIX)
     if tool == "nanocodec":
-        assert f["--buffer-ms"] == "1000" and f["--peak-bitrate"] == "600" and "--strict-buffer" in argv
-        for p in (f"rate.key_cap_buffer={PHASE['KEY_CAP']}", "rate.first_key_lookahead_off=1",
-                  "hold.enable=0"):
+        # BP-4.0 (owner, 2026-11-25, final): ours holds the 1 s buffer strictly
+        assert f["--buffer-ms"] == "1000" and f["--peak-bitrate"] == "600"
+        assert "--strict-buffer" in argv and not any("key_cap" in a for a in argv)
+        for p in ("rate.first_key_lookahead_off=1", "hold.enable=1", "hold.code_skip=1"):
             assert p in argv
         assert f["--intra-period"] == "300"
     elif tool in ("x264", "x265"):
         assert f["--vbv-bufsize"] == f["--vbv-maxrate"] == f["--bitrate"] == "600"
         assert f["--vbv-init"] == PHASE["VBV_INIT"]
         assert f["--rc-lookahead"] == "0" and f["--bframes"] == "0"
-        assert f["--keyint"] == f["--min-keyint"] == "300" and "--no-scenecut" in argv
+        assert f["--keyint"] == "300"
+        if tool == "x264":
+            # BP-4.0 rule 4: scene-cut keys are x264's own choice (default on)
+            assert "--no-scenecut" not in argv and "--min-keyint" not in argv
+        else:
+            # zerolatency's own scene-cut off, restated (x265 param.cpp:674-677)
+            assert "--no-scenecut" in argv and "--asm" not in f
         assert (f["--threads"] == "1") if tool == "x264" else \
             (f["--frame-threads"] == "1" and f["--pools"] == "none" and "--no-wpp" in argv)
     elif tool == "SvtAv1EncApp":
         assert (f["--buf-sz"], f["--buf-initial-sz"], f["--buf-optimal-sz"]) == \
             ("1000", PHASE["INIT_MS"], "600")
         assert f["--lp"] == "1" and f["--scd"] == "0" and f["--keyint"] == "300"
+        # BP-4.0 rule 4: SVT's own low-delay CBR structure (2 levels), not forced flat
+        assert "--hierarchical-levels" not in f
     elif tool in ("vpxenc", "aomenc"):
         assert (f["--buf-sz"], f["--buf-initial-sz"], f["--buf-optimal-sz"]) == \
             ("1000", PHASE["INIT_MS"], "600")
         assert f["--threads"] == "1" and f["--lag-in-frames"] == "0"
         assert f["--drop-frame"] == (fairness.VPX_AOM_DROP_THRESHOLD if drop else "0")
         assert f["--kf-max-dist"] == f["--kf-min-dist"] == "300"
-        assert f.get("--resize-mode", f.get("--resize-allowed")) == "0"
+        # main rows: the full quantizer range (owner, 2026-11-25); +drop: the example's 52
+        assert f["--max-q"] == (fairness.SHIPPED_DROP_MAX_Q if drop else fairness.MAIN_ROW_MAX_Q)
+        if tool == "vpxenc":
+            assert f["--resize-allowed"] == "0"
+        else:
+            # libaom's main rows only: the +drop rows run the example program
+            assert not drop and "--resize-mode" not in f  # aomenc's default: no resize
     elif tool == "svc_encoder_rtc":
-        # libaom's real-time example, one layer: its own bucket (1000 / 600 / 600 ms) is fixed
-        # in the program (record); threads, key distance and dropping are set here
+        # libaom's '+drop' rows only: its real-time example as shipped, one layer; its own bucket
+        # (1000 / 600 / 600 ms) is fixed in the program (record)
+        assert drop
         assert f["-th"] == "1" and f["-k"] == "300" and f["-sl"] == f["-tl"] == "1"
         assert f["-lm"] == "0" and f["-b"] == f["-bl"] == "600"
         assert f["--drop-frame"] == (fairness.VPX_AOM_DROP_THRESHOLD if drop else "0")
     elif tool == "openh264-harness":
         assert f["--frame-skip"] == ("1" if drop else "0")
+        # BP-4.0 rule 4: the library's defaults (param_svc.h:166, 168)
+        assert f["--adaptive-quant"] == "1" and f["--scene-change"] == "1"
         assert f["--threads"] == "1" and f["--intra-period"] == "300"
     elif tool == "kvazaar":
         # Kvazaar's --bitrate is in bits per second (kvazaar --help), not kbps
         assert f["--bitrate"] == "600000"
-        # --gop 0: no GOP structure, so no B pictures and no reordering; Kvazaar has no lookahead
-        assert f["--gop"] == "0" and f["--period"] == "300"
+        # its low-delay P GOP (BP-4.0, record): no reordering; Kvazaar has no lookahead
+        assert f["--gop"] == "lp-g8d4t1" and f["--period"] == "300"
         assert f["--threads"] == "0" and f["--owf"] == "0"
         for flag in ("--no-wpp", "--no-psnr", "--no-info", "--no-open-gop"):
             assert flag in argv
@@ -102,12 +120,12 @@ def test_shared_cbr_constraints(family):
         pytest.fail(f"no shared-constraint rule for {tool}")
 
 
-def test_phases_hold_one_initial_fullness_for_every_encoder():
+def test_the_buffer_starts_full_for_every_encoder():
+    """BP-4.0 (owner, 2026-11-25): one phase, the 1 s buffer starting full."""
     record = fairness.load()
-    assert record["phase"]["current"] in ("interim", "final")
-    interim, final = record["phase"]["interim"], record["phase"]["final"]
-    assert (interim["INIT_MS"], interim["VBV_INIT"], interim["KEY_CAP"]) == ("1000", "1.0", "1.0")
-    assert (final["INIT_MS"], final["VBV_INIT"], final["KEY_CAP"]) == ("600", "0.6", "0.6")
+    assert record["phase"]["current"] == "full-start"
+    assert set(record["phase"]) == {"current", "full-start"}
+    assert (PHASE["INIT_MS"], PHASE["VBV_INIT"]) == ("1000", "1.0")
 
 
 def test_fixed_qp_is_each_encoders_no_rate_control_mode():
@@ -141,3 +159,14 @@ def test_every_flag_group_is_explained():
 def test_procedure_tables_are_the_render():
     doc = (Path(fairness.RECORD).parent / "benchmark-procedure.md").read_text()
     assert fairness.render() in doc
+
+
+def test_openh264_has_a_labelled_drop_row_and_its_main_rows_code_every_frame():
+    """T16: the '+drop' row runs openh264's own frame skipping with the coded-frame list."""
+    drop = fairness.command("openh264-baseline" + fairness.DROP_SUFFIX, "cbr", CLIP)
+    assert drop[drop.index("--frame-skip") + 1] == "1"
+    assert drop[drop.index("--coded-frames") + 1] == CLIP["OUTPUT"] + ".frames"
+    for family in ("openh264-baseline", "openh264-baseline~cabac"):
+        main = fairness.command(family, "cbr", CLIP)
+        assert main[main.index("--frame-skip") + 1] == "0" and "--coded-frames" not in main
+    assert "openh264-baseline~cabac" + fairness.DROP_SUFFIX not in fairness.families()

@@ -1,0 +1,327 @@
+"""Score a bench run's streams on this PC's GPU (`fleet.py score --local`, BP-4.0 D16, T25).
+
+The scoring is `score.py` itself, with its `vmafx` backend: the same decodes, V9/V10/V23
+checks and record layout as a scoring box. VMAF v1 and MS-SSIM come from the existing GPU
+scoring service of the dev tools (`nceval.metrics`, `nceval.gpuscore`); nothing here scores.
+What this module adds is where and how that runs:
+
+  - the decoders and `vmaf` model are the run's `stage/bin`; ffmpeg is the pinned 8.0.1 build
+    (procedure section 7), put first on PATH;
+  - the GPU's guards (`nceval.gpuscore`): a place in the one scoring service, free GPU memory
+    to start, the service's CPU and memory slice; a guard that fails refuses the pass, with
+    the cloud path named, never a silent fallback;
+  - at most LOCAL_WORKERS_MAX scoring workers (the PC is not to be loaded);
+  - the clips a pass needs are decompressed into the pass's own directory, deleted after it;
+  - `--follow MINUTES`: passes repeat while streams still arrive (scoring beside encoding),
+    and stop once a pass finds nothing new for that long;
+  - Scoring is not verification (D18, D19): a benchmark pass only refuses a VMAFx build that
+    is not in PROVEN_SCORERS. Verifying a build (V27: a sample scored again by libvmaf 3.2.1
+    on a cloud CPU box, compared per frame) is the separate procedure
+    tools/bench/verify_scorer.py, run once per build.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import math
+import os
+import random
+import shutil
+import subprocess
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+from typing import Callable
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "eval"))
+from nceval import gpuscore  # noqa: E402
+
+#: The pinned decoder build (procedure section 7: ffmpeg 8.0.1, with dav1d for AV1).
+PINNED_FFMPEG_DIR = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data")) / \
+    "anchors" / "x86_64" / "build" / "ffmpeg-n8.0.1"
+#: The PC's scoring workers at most (owner, 2026-11-21: the PC runs agents, not load).
+LOCAL_WORKERS_MAX = 8
+#: The scoring scope's memory cap: the workers' decodes and the service's client side.
+LOCAL_MEMORY_MAX = "12G"
+#: V27's sample: this share of a pass's scored streams, at least V27_MIN, every codec in it.
+V27_SHARE = 0.01
+#: Scorer builds (the VMAFx tool's SHA-256) already shown to agree with libvmaf 3.2.1 on CPU
+#: (V27, D19): {sha256: the proof's file}. Kept durable beside the bench runs.
+PROVEN_SCORERS = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data")) / \
+    "bench" / "proven-scorers.json"
+V27_MIN = 20
+#: V27's tolerances: VMAF v1 per frame at libvmaf's printed precision (6 decimals); MS-SSIM
+#: per frame within 1e-5; PSNR per plane per frame within 1e-4 dB (exact sums against
+#: libvmaf's).
+V27_VMAF_DECIMALS = 6
+V27_MS_SSIM_TOLERANCE = 1e-5
+V27_PSNR_TOLERANCE_DB = 1e-4
+#: The V27 cloud box's limits (one small Graviton scoring box per pass).
+V27_BUDGET_USD = 0.5
+V27_LIFETIME_MIN = 40
+#: Seconds between `--follow` polls for newly settled streams.
+FOLLOW_POLL_S = 60
+
+
+class ParityFailure(SystemExit):
+    """V27 refused a pass: its scores are not merged."""
+
+
+def stream_codec(rec: dict, jobs: dict[str, dict]) -> str:
+    return jobs[rec["id"]]["codec"]
+
+
+def unscored(base: Path, scored: set[str], ids: set[str] | None, rescore) -> list[dict]:
+    """The series' encode records to score now: one per id, with a stream, not yet scored
+    (or exactly `ids`)."""
+    path = base / "encodes.jsonl"
+    if not path.exists():
+        return []
+    lines = [line for line in path.read_text().splitlines() if line.strip()]
+    encodes = list({r["id"]: r for r in map(json.loads, lines)
+                    if "stream" in r and "canary" not in r and "reference" not in r
+                    and "check" not in r}.values())  # BP-4 check sets are timing checks only
+    if ids is not None:
+        return [r for r in encodes if r["id"] in ids]
+    return [r for r in encodes if rescore(r, scored)]
+
+
+def stage_clips(run: Path, clips: set[str], target: Path) -> None:
+    """The pass's clips, decompressed from the run's stage."""
+    target.mkdir(parents=True, exist_ok=True)
+    for name in sorted(clips):
+        out = target / f"{name}.yuv"
+        if not out.exists():
+            source = (run / "stage" / "clips" / f"{name}.yuv.zst").resolve()
+            subprocess.run(["zstd", "-d", "-q", "-f", str(source), "-o", str(out)], check=True)
+
+
+def gpu_refusal() -> str | None:
+    """Why the GPU may not score a pass now (gpuscore's start guard), or None."""
+    return gpuscore.wait_for_gpu(gpuscore.START_FREE_MIB)
+
+
+def score_command(run: Path, out: Path, clips: Path, workers: int) -> list[str]:
+    """score.py with the vmafx backend, in the GPU scoring service's slice."""
+    return ["systemd-run", "--user", "--scope", "--quiet", f"--slice={gpuscore.SERVICE_SLICE}",
+            "-p", f"MemoryMax={LOCAL_MEMORY_MAX}",
+            sys.executable, str(REPO / "tools" / "bench" / "score.py"),
+            "--encodes", str(out / "encodes.jsonl"), "--jobs", str(run / "jobs.json"),
+            "--clips", str(clips), "--out", str(out), "--workers", str(workers),
+            "--bin", str((run / "stage" / "bin").resolve()), "--metrics-backend", "vmafx"]
+
+
+def local_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["PATH"] = f"{PINNED_FFMPEG_DIR}{os.pathsep}{env.get('PATH', '')}"
+    env["PYTHONPATH"] = str(REPO / "eval")
+    return env
+
+
+def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: int) -> Path:
+    """One local scoring pass over `encodes`; returns its scores.jsonl."""
+    out = work / "out"
+    (out / "streams").mkdir(parents=True, exist_ok=True)
+    (out / "encodes.jsonl").write_text("\n".join(map(json.dumps, encodes)) + "\n")
+    for r in encodes:
+        target = out / r["stream"]
+        if not target.exists():
+            target.symlink_to((base / r["stream"]).resolve())
+    if not (PINNED_FFMPEG_DIR / "ffmpeg").exists():
+        raise SystemExit(f"refused: the pinned ffmpeg 8.0.1 is missing ({PINNED_FFMPEG_DIR})")
+    reason = gpu_refusal()
+    if reason:
+        raise SystemExit(f"refused: {reason}; score on cloud boxes instead "
+                         f"(fleet.py score without --local)")
+    queue = gpuscore.GpuQueue()
+    why = queue.acquire()
+    if why:
+        raise GpuBusy(f"the GPU scoring service is busy: {why}")
+    clips = work / "clips"
+    started = time.time()
+    try:
+        stage_clips(run, {r["id"].split("|")[1] for r in encodes}, clips)
+        gpuscore.ensure_slice()
+        proc = subprocess.run(score_command(run, out, clips, workers), env=local_env())
+    finally:
+        queue.release()
+        shutil.rmtree(clips, ignore_errors=True)  # decoded clips: never kept
+    scores = out / "scores.jsonl"
+    print(throughput_line(scores, time.time() - started), flush=True)
+    if proc.returncode not in (0, 1):  # 1: some streams refused, recorded in scores.jsonl
+        raise SystemExit(f"refused: local score.py exited {proc.returncode}")
+    return scores
+
+
+def throughput_line(scores: Path, seconds: float) -> str:
+    recs = [json.loads(line) for line in scores.read_text().splitlines()] if scores.exists() else []
+    frames = sum(len(r["per_frame"]["vmaf_v1"]) for r in recs if "per_frame" in r)
+    return (f"local pass: {len(recs)} streams, {frames} frames in {seconds:.0f} s "
+            f"({frames / max(seconds, 1e-9):.0f} frames/s, workers and VMAFx servers as set)")
+
+
+def v27_sample(records: list[dict], jobs: dict[str, dict], seed: str) -> list[str]:
+    """V27's ids: V27_SHARE of the pass's scored streams, at least V27_MIN, every codec."""
+    scored = [r for r in records if "per_frame" in r]
+    if not scored:
+        return []
+    rng = random.Random(seed)
+    by_codec: dict[str, list[str]] = defaultdict(list)
+    for r in scored:
+        by_codec[stream_codec(r, jobs)].append(r["id"])
+    chosen = {rng.choice(sorted(ids)) for ids in by_codec.values()}
+    want = min(len(scored), max(V27_MIN, math.ceil(V27_SHARE * len(scored))))
+    rest = sorted({r["id"] for r in scored} - chosen)
+    chosen |= set(rng.sample(rest, max(0, want - len(chosen))))
+    return sorted(chosen)
+
+
+def parity_mismatches(local: dict, cloud: dict) -> list[str]:
+    """V27 for one stream: why `local` (vmafx) and `cloud` (libvmaf) differ, if they do."""
+    why = []
+    if local["stream_sha256"] != cloud["stream_sha256"]:
+        why.append("stream SHA-256 differs")
+    lf, cf = local["per_frame"], cloud["per_frame"]
+    if len(lf["vmaf_v1"]) != len(cf["vmaf_v1"]):
+        return why + [f"frames {len(lf['vmaf_v1'])} vs {len(cf['vmaf_v1'])}"]
+    for i, (a, b) in enumerate(zip(lf["vmaf_v1"], cf["vmaf_v1"])):
+        if round(a, V27_VMAF_DECIMALS) != round(b, V27_VMAF_DECIMALS):
+            why.append(f"VMAF v1 frame {i}: {a} vs {b}")
+            break
+    for i, (a, b) in enumerate(zip(lf["ms_ssim"], cf["ms_ssim"])):
+        if abs(a - b) > V27_MS_SSIM_TOLERANCE:
+            why.append(f"MS-SSIM frame {i}: {a} vs {b}")
+            break
+    for plane in ("psnr_y", "psnr_u", "psnr_v"):
+        for i, (a, b) in enumerate(zip(lf[plane], cf[plane])):
+            if abs(a - b) > V27_PSNR_TOLERANCE_DB:
+                why.append(f"{plane} frame {i}: {a} vs {b}")
+                break
+    return why
+
+
+def read_records(path: Path) -> dict[str, dict]:
+    if not path.exists():
+        return {}
+    return {r["id"]: r for r in map(json.loads, path.read_text().splitlines()) if r}
+
+
+def check_parity(local: dict[str, dict], cloud: dict[str, dict], ids: list[str]) -> dict:
+    """V27's verdict over `ids`: a stream missing from either side counts as a mismatch."""
+    bad = {}
+    for i in ids:
+        if i not in local or i not in cloud or "per_frame" not in cloud[i]:
+            bad[i] = ["no cloud score" if i not in cloud or "per_frame" not in cloud[i]
+                      else "no local score"]
+            continue
+        why = parity_mismatches(local[i], cloud[i])
+        if why:
+            bad[i] = why
+    return {"checked": len(ids), "mismatched": bad}
+
+
+def run_parity(a, base: Path, scores: Path, jobs: dict[str, dict], index: int,
+               cloud_score: Callable[[argparse.Namespace], None]) -> None:
+    """V27 for one pass: the sample scored on a cloud CPU box, compared per frame; refuses on
+    any mismatch."""
+    local = read_records(scores)
+    ids = v27_sample(list(local.values()), jobs, f"v27-{a.series}-{a.tag}-{index}")
+    if not ids:
+        return
+    tag = f"{a.tag}v27-{index}"
+    ids_file = base / f"v27-{tag}-ids.json"
+    ids_file.write_text(json.dumps(ids))
+    cloud = copy.copy(a)
+    cloud.local, cloud.ids, cloud.tag, cloud.no_merge, cloud.boxes = False, ids_file, tag, True, 1
+    cloud.budget, cloud.lifetime = V27_BUDGET_USD, V27_LIFETIME_MIN
+    cloud_score(cloud)
+    verdict = check_parity(local, read_records(base / f"score{tag}0" / "scores.jsonl"), ids)
+    (base / f"v27-{tag}.json").write_text(json.dumps(verdict, indent=1))
+    if verdict["mismatched"]:
+        raise ParityFailure(f"refused: V27: {len(verdict['mismatched'])} of {len(ids)} sampled "
+                            f"streams differ between the GPU and libvmaf (v27-{tag}.json); the "
+                            f"pass is not merged")
+    print(f"V27: {len(ids)} sampled streams agree with libvmaf 3.2.1 on CPU", flush=True)
+
+
+def scorer_identity() -> str:
+    """The SHA-256 of the VMAFx tool the GPU service runs (nceval.metrics)."""
+    import hashlib
+    from nceval import config, metrics
+    tool = metrics.vmafx_tool(config.load_paths())
+    return hashlib.sha256(tool.read_bytes()).hexdigest()
+
+
+def proven(identity: str) -> bool:
+    return PROVEN_SCORERS.exists() and identity in json.loads(PROVEN_SCORERS.read_text())
+
+
+def record_proven(identity: str, proof: str) -> None:
+    table = json.loads(PROVEN_SCORERS.read_text()) if PROVEN_SCORERS.exists() else {}
+    table[identity] = proof
+    PROVEN_SCORERS.write_text(json.dumps(table, indent=1) + "\n")
+
+
+def merge_pass(base: Path, scores: Path) -> int:
+    """A passed pass's records appended to the series' (a later record for an id wins)."""
+    lines = [line for line in scores.read_text().splitlines() if line.strip()]
+    with open(base / "scores.jsonl", "a") as out:
+        out.write("\n".join(lines) + "\n")
+    return len(lines)
+
+
+class GpuBusy(RuntimeError):
+    """The shared GPU scoring service did not take this pass within its queue wait."""
+
+
+class UnverifiedScorer(RuntimeError):
+    """The GPU scorer build has not been verified against libvmaf (D19)."""
+
+
+def score_local(a, scored: Callable[[Path], set[str]], needs_score,
+                cloud_score: Callable[[argparse.Namespace], None]) -> None:
+    """`fleet.py score --local`: passes until nothing is left (or, with --follow, until nothing
+    new has arrived for that long); each pass is checked by V27, then merged."""
+    if not a.verify_scorer and not proven(scorer_identity()):
+        raise UnverifiedScorer("refused: this VMAFx build is not in "
+                               f"{PROVEN_SCORERS}; verify it once with tools/bench/verify_scorer.py "
+                               "(a separate procedure, D19)")
+    run = a.run
+    base = run / "series" / a.series
+    jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+    ids = set(json.loads(a.ids.read_text())) if a.ids else None
+    workers = min(LOCAL_WORKERS_MAX, a.score_workers or LOCAL_WORKERS_MAX)
+    quiet_since, index = time.monotonic(), 0
+    while True:
+        todo = unscored(base, scored(base), ids,
+                        lambda r, done: needs_score(r, done, a.rescore))
+        if todo:
+            work = base / f"score{a.tag}local-{index}"
+            try:
+                scores = run_pass(run, base, todo, work, workers)
+            except GpuBusy as why:
+                # The GPU is shared (other projects too): a follower waits its turn instead
+                # of ending, which left a run's streams unscored until someone restarted it.
+                if not a.follow:
+                    raise SystemExit(f"refused: {why}") from None
+                print(f"{why}: trying again in {FOLLOW_POLL_S} s", flush=True)
+                time.sleep(FOLLOW_POLL_S)
+                continue
+            if a.verify_scorer:  # tools/bench/verify_scorer.py, not a benchmark run
+                run_parity(a, base, scores, jobs, index, cloud_score)
+                record_proven(scorer_identity(), str(base / f"v27-{a.tag}v27-{index}.json"))
+                return
+            if not a.no_merge:
+                print(f"merged {merge_pass(base, scores)} records", flush=True)
+            index += 1
+            quiet_since = time.monotonic()
+            if ids is not None:
+                return
+            continue
+        if not a.follow or time.monotonic() - quiet_since >= a.follow * 60:
+            return
+        time.sleep(FOLLOW_POLL_S)

@@ -40,6 +40,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provenance  # noqa: E402
+import wholebox  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
@@ -57,9 +58,11 @@ DROP_SUFFIX = "+drop"
 BOOTSTRAP_RESAMPLES = 10_000
 INTERVAL = 0.95
 BOOTSTRAP_SEED = 20261123
-#: Section 8: the zero line, x264 medium, with the tune matched to each metric.
+#: Section 9: the zero line, x264 medium, in its best tune for each metric (owner,
+#: 2026-11-25): ~psnr beats the default tune by 20.6 % on VMAF v1 and 12.5 % on J on the
+#: BP-3 "ours" CBR points (docs/analysis/bp4-adversarial-review-2026-11-25.md, finding 1).
 ZERO_FAMILY = {"psnr_yuv": "x264-medium~psnr", "ms_ssim": "x264-medium~ssim",
-               "vmaf_v1": "x264-medium", "j": "x264-medium"}
+               "vmaf_v1": "x264-medium~psnr", "j": "x264-medium~psnr"}
 METRICS = bdj.METRICS
 
 
@@ -94,6 +97,54 @@ REFUSED_BOXES: dict[str, str] = {}
 
 class ReportRefusal(RuntimeError):
     """A check failed: no report is written."""
+
+
+#: V31: an encode's CPU time over its wall time at most this (one thread on its one core;
+#: x265's and Kvazaar's idle helper threads measured 1.02-1.04 in the 2026-11-25 audit), with
+#: ONE_CORE_SLACK_S for process start-up on very short encodes.
+ONE_CORE_MAX = 1.10
+ONE_CORE_SLACK_S = 0.02
+
+
+def check_structure(points: dict[str, dict[str, dict]]) -> dict:
+    """V29-V31 on every point whose score record comes from BP-4's score.py (it names its
+    metrics backend; BP-3 records carry no structure and are listed as unchecked):
+      - V29 no picture coded ahead of its display (streamcheck, AV1/VP9: no hidden frames);
+            a failed probe refuses too; H.264/HEVC/VVC reordering is not read (D19: no extra
+            decode) and their points are listed per family;
+      - V30 the window's first frame is a key; AV1/VP9 keys per stream are reported per family;
+      - V31 the encode used one core (CPU over wall time at most ONE_CORE_MAX).
+    AV2's frame headers are not parsed (streamcheck "count-only"): listed, not refused."""
+    keys: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    unchecked, count_only, order_unread = 0, defaultdict(int), defaultdict(int)
+    for series, by_id in points.items():
+        for job_id, p in by_id.items():
+            if "metrics_backend" not in p:
+                unchecked += 1
+                continue
+            s = p.get("structure")
+            if not s or s.get("probe") == "failed":
+                raise ReportRefusal(f"V29: {series}: {job_id}: no structure read from the stream "
+                                    f"({(s or {}).get('error', 'missing')})")
+            if s["probe"] == "count-only":
+                count_only[p["family"]] += 1
+            else:
+                if s["reordered"]:
+                    raise ReportRefusal(f"V29: {series}: {job_id}: {s['hidden_frames']} pictures "
+                                        f"coded ahead of their display ({s['probe']})")
+                if not s["first_is_key"]:
+                    raise ReportRefusal(f"V30: {series}: {job_id}: the first frame is no key")
+                if s["reordered"] is None:
+                    order_unread[p["family"]] += 1
+                else:
+                    keys[p["family"]][s["keys"]] += 1
+            cpu, wall = p.get("cpu_s"), p.get("wall_s")
+            if cpu is not None and wall and cpu > ONE_CORE_MAX * wall + ONE_CORE_SLACK_S:
+                raise ReportRefusal(f"V31: {series}: {job_id}: {cpu:.2f} CPU-s in {wall:.2f} s "
+                                    f"wall: more than one core")
+    return {"keys_per_stream": {f: dict(sorted(c.items())) for f, c in sorted(keys.items())},
+            "count_only": dict(count_only), "order_unread": dict(order_unread),
+            "unchecked_points": unchecked}
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -224,12 +275,78 @@ def refused_window(r: dict, refused: dict, factors: dict) -> bool:
     return (box, before) in refused or (box, after) in refused
 
 
+#: V6 under BP-4 (section 6, D13): a machine's start check set within this of the series level.
+CHECK_SET_LIMIT = wholebox.CHECK_SET_LIMIT
+#: BP-4's end check sets: each surviving machine's end level over its start level, minus one
+#: (reported, never a refusal: D13).
+CHECK_SET_DRIFT: dict[str, float] = {}
+
+
+def half_layout(records: list[dict]) -> bool:
+    """A BP-4 series: its machines ran halfload.py (their header says so)."""
+    return any(isinstance(r.get("box_info"), dict) and r["box_info"].get("layout") == "half"
+               for r in records)
+
+
+def valid_families(records: list[dict], levels: dict[tuple[str, str], float]
+                   ) -> tuple[set[tuple[str, str]], dict[str, str], dict[str, float]]:
+    """V6/V24 per machine (D13): its families count from the moment each finishes
+    (`family_done`) after a complete start check set within CHECK_SET_LIMIT of the series.
+    Returns ({(machine, family)}, {machine: why} for the machines whose start set fails or is
+    missing, {machine: end set over start set - 1} for the machines that reached their end)."""
+    done: dict[str, list[str]] = defaultdict(list)
+    complete: dict[str, set[str]] = defaultdict(set)
+    for r in records:
+        if "check_done" in r:
+            complete[r.get("box", "")].add(r["check_done"])
+        elif "family_done" in r and "start" in complete[r.get("box", "")]:
+            done[r.get("box", "")].append(r["family_done"])
+    machines = {r.get("box", "") for r in records if "family_done" in r or "check_done" in r}
+    valid, why, drift = set(), {}, {}
+    for box in machines:
+        start = levels.get((box, "start")) if "start" in complete[box] else None
+        if start is None or abs(start - 1) > CHECK_SET_LIMIT:
+            why[box] = f"V6: {box}'s start check set is {start} of the series level"
+            continue
+        valid |= {(box, f) for f in done[box]}
+        end = levels.get((box, "end")) if "end" in complete[box] else None
+        if end is not None:
+            drift[box] = end / start - 1
+    return valid, why, drift
+
+
+def half_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
+    """BP-4's V6 and V24: a job's time counts only if its family finished on a machine whose
+    start check set passed (`valid_families`) and the job was not refused on timing. Times are
+    never rescaled (`cpu_s_normalised` = `cpu_s`). V7's clock check as for BP-3. The second
+    value lists the machines with a failing or missing start set; each surviving machine's
+    end-set drift goes to CHECK_SET_DRIFT (reported)."""
+    done, refused, drift = valid_families(records, wholebox.check_set_levels(records))
+    CHECK_SET_DRIFT.update({f"{series}/{box}": round(d, 5) for box, d in drift.items()})
+    timing_refused = {(r.get("box", ""), r["id"]) for r in records if "timing_refused" in r}
+    slow = check_machine(series, records)
+    valid = []
+    for r in records:
+        if not is_job(r) or r.get("check"):
+            continue
+        key = (r.get("box", ""), r["id"])
+        if (SPEED_UNCHECKED or (r.get("box", ""), r["family"]) in done) \
+                and key not in timing_refused and key not in slow:
+            valid.append({**r, "cpu_s_normalised": r["cpu_s"]})
+    if SPEED_UNCHECKED:
+        V6_FAILURES.extend(f"{why} (its times stay raw)" for why in refused.values())
+    return valid, refused
+
+
 def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
     """The job records whose times are valid, normalised (BP-3.6), and the refused boxes:
     a box whose references diverge or whose canaries drift is refused (V6), and so is every
     time after a box's last references (V24); their jobs are coded again (`fleet.py
     missing`). V7's clock check and V6's one-CPU-model check refuse the whole series. With
-    --speed-unchecked, refused boxes keep their raw times, listed as provisional."""
+    --speed-unchecked, refused boxes keep their raw times, listed as provisional. A BP-4
+    series (whole machines at half load) is judged by `half_records`."""
+    if half_layout(records):
+        return half_records(series, records)
     factors, refused = reference_factors(records)
     canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
     if factors and not canaries:
@@ -366,7 +483,9 @@ def compliance_figures(points: list[dict], init_s: float) -> dict:
     ratios = [t["rate_over_target"] for _, t, _ in rows]
     keys = sorted(k for _, _, k in rows)
     worse = [max(o["peak_buffers"], t["peak_buffers"]) for o, t, _ in rows]
-    return {"points": len(rows), "frames": frames,
+    dropped = sum(p.get("dropped_frames", 0) for p in points)
+    return {"points": len(rows), "frames": frames, "dropped_frames": dropped,
+            "share_frames_dropped": dropped / frames,
             "own_rate": bucket_figures([o["peak_buffers"] for o, _, _ in rows],
                                        sum(o["frames_over"] for o, _, _ in rows), frames),
             "target_rate": bucket_figures([t["peak_buffers"] for _, t, _ in rows],
@@ -400,6 +519,54 @@ def compliance(points: list[dict], init_s: float) -> dict:
 def fraction(fps: str) -> float:
     num, den = fps.split("/")
     return int(num) / int(den)
+
+
+#: BP-4.0 windows (D7): a point coded at a long window also serves the short window, its first
+#: frames. Its curve on a clip is then keyed `clip@frames` (WINDOW_SEP); `base_clip` undoes it.
+WINDOW_SEP = "@"
+#: The pooled metrics a window recomputes from the per-frame scores: libvmaf's pooled value is
+#: the per-frame mean (score.py), so the mean of a window's first frames is its pooled value.
+POOLED_KEYS = ("psnr_y", "psnr_u", "psnr_v", "vmaf_v1", "ms_ssim")
+
+
+def base_clip(name: str) -> str:
+    return name.split(WINDOW_SEP)[0]
+
+
+def window_point(p: dict, frames: int) -> dict:
+    """The point as its first `frames` frames: their bytes and the per-frame mean of each
+    metric. Untimed (its time belongs to the whole encode) and out of compliance, which takes
+    the whole encode."""
+    per_frame = p.get("per_frame")
+    if not per_frame or len(p["frame_bytes"]) < frames:
+        raise ReportRefusal(f"{p['id']}: no per-frame scores for its {frames}-frame window")
+    pooled = {k: float(np.mean(per_frame[k][:frames])) for k in POOLED_KEYS if per_frame.get(k)}
+    return {**p, "frame_bytes": p["frame_bytes"][:frames], "frames": frames, "pooled": pooled,
+            "untimed": True, "prefix": True}
+
+
+def with_windows(points: dict[str, dict]) -> dict[str, dict]:
+    """Each point once per window it serves (the job's `windows`), keyed `clip@frames`. A run
+    in which no point serves more than its own length (BP-3) is returned as it is."""
+    served = {pid: p.get("windows") or [p["frames"]] for pid, p in points.items()}
+    if all(len(w) == 1 for w in served.values()):
+        return points
+    out = {}
+    for pid, p in points.items():
+        for frames in served[pid]:
+            q = p if frames == p["frames"] else window_point(p, frames)
+            out[f"{pid}{WINDOW_SEP}{frames}"] = {**q, "window": frames,
+                                                "input": f"{p['input']}{WINDOW_SEP}{frames}"}
+    return out
+
+
+def once_per_clip(logs: dict[str, dict[str, float]], clips: list[str]) -> dict[str, list[float]]:
+    """{metric: per-clip log ratios} with each clip once: its windows' logs averaged (D7)."""
+    grouped: dict[str, list[dict[str, float]]] = defaultdict(list)
+    for c in clips:
+        grouped[base_clip(c)].append(logs[c])
+    return {m: [float(np.mean([w[m] for w in ws])) for ws in grouped.values()]
+            for m in (*METRICS, "j")}
 
 
 def curves(points: dict[str, dict]) -> tuple[dict, dict]:
@@ -841,17 +1008,20 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
         missing = sorted(planned - set(points) - set(failures))
         if missing:
             raise ReportRefusal(f"V13: {series}: {len(missing)} points incomplete, e.g. {missing[0]}")
+    structure = check_structure(merged)
     out = {"provenance": block, "encoder_failures": failures, "manifests": manifests,
-           "series": {},
+           "series": {}, "stream_structure": structure,
            "speed_provisional": bool(V6_FAILURES),
            "envelope": ENVELOPE, "envelope_dropped": DROPPED,
            "v6_failures": V6_FAILURES, "refused_boxes": REFUSED_BOXES,
+           "check_set_drift": CHECK_SET_DRIFT,
            "quality_series": quality_series,
            "timing_series": timing_series}
     if checks_only:  # a rehearsal of a run without its zero line: every check, no BD
         out["checked_points"] = {series: len(points) for series, points in merged.items()}
         return out
     for series, points in merged.items():
+        points = with_windows(points)
         fam, zero = curves(points)
         table = clip_table(fam, zero)
         view, logs, missing, overlaps = table.view, table.logs, table.missing, table.overlaps
@@ -872,19 +1042,26 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
             # BP-3.3: the headline averages every family over the SAME clips, the common set;
             # a +drop row, which does not define that set, is shown on its own clips, labelled
             head = own if drop else common
+            # D7: each clip counts once in the headline (its windows averaged); each window
+            # length is also its own view
+            head_logs, own_logs = once_per_clip(logs[family], head), once_per_clip(logs[family], own)
+            windows = sorted({int(c.split(WINDOW_SEP)[1]) for c in head if WINDOW_SEP in c})
             rows[family] = {
-                "clips": len(head), "own_clips": len(own), "missing": missing[family],
+                "clips": len({base_clip(c) for c in head}), "own_clips": len({base_clip(c) for c in own}),
+                "missing": missing[family],
                 "headline_set": "own clips (+drop row)" if drop else "common set",
-                "bd": {m: mean_interval([logs[family][c][m] for c in head], rng)
-                       for m in (*METRICS, "j")} if head else None,
-                "bd_own_set": {m: mean_interval([logs[family][c][m] for c in own], rng)
-                               for m in (*METRICS, "j")},
+                "bd": {m: mean_interval(head_logs[m], rng) for m in (*METRICS, "j")} if head else None,
+                "bd_own_set": {m: mean_interval(own_logs[m], rng) for m in (*METRICS, "j")},
+                "bd_by_window": {n: {m: mean_interval([logs[family][c][m] for c in head
+                                                       if c.endswith(f"{WINDOW_SEP}{n}")], rng)
+                                     for m in (*METRICS, "j")} for n in windows} or None,
                 "overlap": overlap_figures(overlaps[family], head) if head else None,
                 "overlap_own_set": overlap_figures(overlaps[family], own),
                 "speed_mpix_per_cpu_s": speed(fam[family], head) if head else None,
                 "speed_clips": sum(any(not p.get("untimed") for p in fam[family][c]) for c in head),
                 "speed_raw_mpix_per_cpu_s": speed(fam[family], head, "cpu_s") if head else None,
-                "compliance": compliance([p for c in own for p in fam[family][c]], init_s)
+                "compliance": compliance([p for c in own for p in fam[family][c]
+                                          if not p.get("prefix")], init_s)
                 if mode == "cbr" else None,
                 "exclusion_check": exclusion_check(fam, family, missing[family], logs, init_s)
                 if missing[family] and mode == "cbr" else None}
@@ -954,6 +1131,17 @@ def main() -> int:
         return 1
     (a.out or a.runs[0] / "report.json").write_text(json.dumps(result, indent=1) + "\n")
     print("\n".join(provenance.text(result["provenance"])))
+    st = result.get("stream_structure", {})
+    if st:  # V29-V31: read from the streams themselves
+        print(f"stream structure (V29-V31): no reordering (AV1, VP9), first frame a key, one "
+              f"core; {st['unchecked_points']} points without a structure record (BP-3 scorer)"
+              + (f"; H.26x order not read (D19): {sum(st['order_unread'].values())} points"
+                 if st.get("order_unread") else "")
+              + (f"; AV2 counted only: {sum(st['count_only'].values())} points" if st["count_only"]
+                 else ""))
+        for family, counts in st["keys_per_stream"].items():
+            if set(counts) != {1}:
+                print(f"  keys per stream, {family}: {counts}")
     for job_id, f in result["encoder_failures"].items():
         how = (f"the same stream every time ({f['codings']} codings, sha256 "
                f"{f['stream_sha256'][:16]}, {f['bytes']} bytes)" if f["stream_sha256"] else

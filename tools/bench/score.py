@@ -2,7 +2,7 @@
 """The box side of a BP-3 score stage: decode each stored stream, check it, and measure it.
 
     python3 -I score.py --encodes encodes.jsonl --jobs jobs.json --clips DIR --out out/ \
-        --workers N [--cross-sample 0.02]
+        --workers N [--cross-sample 0.02] [--bin DIR] [--metrics-backend libvmaf|vmafx]
 
 Runs on a scoring box (docs/benchmark-procedure.md sections 7 and 10) beside `bin/` (the
 decoders, `vmaf` and its v1 model) and a copy of `nceval/` (display, yuv, codecs). It reads
@@ -14,11 +14,22 @@ the encode stage's records and streams; nothing is re-encoded. Per stream:
         previous picture, placed by their IVF timestamps, and are counted); a stream whose frame sizes change is
         decoded at each frame's size and upscaled by the pinned player model
         (`nceval.display.scale_frame`);
-  - V10 our streams, and a seeded `--cross-sample` of the references', are decoded by every
-        decoder of CROSS_DECODERS for their codec, and the per-frame MD5s must agree;
+  - V10, only when asked (`--cross-sample`, default 0; D18): a seeded share of streams is
+        decoded by every decoder of CROSS_DECODERS for their codec, and the per-frame MD5s must
+        agree. The benchmark does not prove conformance: the landing check does;
   - the metrics of `nceval.jreal.HEADLINE_METRICS`: libvmaf's PSNR per plane, VMAF v1 and
         MS-SSIM, per frame and pooled (the report weights PSNR-YUV 6:1:1);
-  - the frame sizes in bytes, for the report's bucket replay (section 7).
+  - the frame sizes in bytes, for the report's bucket replay (section 7);
+  - V29/V30 the stream's own structure (`streamcheck`), read from its bytes with no extra
+        decode: AV1/VP9 reordering (hidden frames) and key frames, every codec's first-frame key.
+
+Two metric backends give the same numbers (procedure section 7, V27); every score record names
+the one it used:
+  - `libvmaf` (a scoring box): libvmaf 3.2.1 on the CPU, PSNR per plane, VMAF v1 and MS-SSIM;
+  - `vmafx` (the PC, `fleet.py score --local`): the existing GPU scoring service of the dev
+    tools (`nceval.metrics`: VMAF v1 and MS-SSIM in one VMAFx CUDA run on a shared server,
+    VMAF v1 rounded to libvmaf's printed precision; PSNR per plane from exact squared-error
+    sums with libvmaf's 60 dB cap). It imports `nceval` from the repository.
 
 A failed check refuses the stream: its record says why, and the box exits non-zero after
 the queue, so no point is ever scored silently wrong.
@@ -43,9 +54,14 @@ sys.path.insert(0, str(HERE))
 from nceval.codecs import Codec  # noqa: E402  (shipped beside this file)
 from nceval.display import scale_frame  # noqa: E402
 from nceval.yuv import YuvFormat  # noqa: E402
+import streamcheck  # noqa: E402  (shipped beside this file)
 
 BIN = HERE / "bin"
-VMAF_MODEL = BIN / "vmaf_v1.0.16_3d0h.json"
+VMAF_MODEL_NAME = "vmaf_v1.0.16_3d0h.json"
+#: The metric backends (module docstring); each score record names its own.
+LIBVMAF_BACKEND, VMAFX_BACKEND = "libvmaf", "vmafx"
+#: The record keys of the headline metrics, as both backends report them.
+METRIC_KEYS = ("psnr_y", "psnr_u", "psnr_v", "vmaf_v1", "ms_ssim")
 IVF_HEADER, IVF_FRAME_HEADER = 32, 12
 #: Decoders per codec. The first, the codec's standard decoder, decodes every stream for
 #: scoring, ours included (section 6); V10 needs every one of them to agree, frame by frame.
@@ -60,7 +76,6 @@ CROSS_DECODERS = {
 #: Per-frame-size decoders for streams whose frame size changes (they write each frame at
 #: its own size; ffmpeg would rescale).
 SIZED_DECODERS = {Codec.AV1: "aomdec", Codec.VP9: "vpxdec"}
-OURS_PREFIX = "nanocodec-"
 PROGRESS_EVERY = 10
 DROP_SUFFIX = "+drop"
 
@@ -143,6 +158,30 @@ def ivf_slots(data: bytes, fps: float) -> list[int]:
     return slots
 
 
+def drop_slots(encode: dict, job: dict, codec: Codec, data: bytes) -> list[int]:
+    """A '+drop' row's display slot per coded picture: from IVF timestamps, or, for a stream
+    without timestamps (openh264's Annex B), from the input frame list its encoder recorded
+    (`coded_frames`, box.py; task T16)."""
+    if codec.bitstream_suffix == ".ivf":
+        num, den = (int(x) for x in job["fps"].split("/"))
+        return ivf_slots(data, num / den)
+    if "coded_frames" not in encode:
+        raise StreamRefusal("a '+drop' row needs frame timestamps (IVF) or the encoder's "
+                            "coded-frame list")
+    return encode["coded_frames"]
+
+
+def bytes_per_slot(coded_bytes: list[int], slots: list[int], frames: int) -> list[int]:
+    """Bytes per display slot, 0 for a dropped frame, so the rate and the buffer replay
+    (report.py) count a '+drop' stream over its whole duration, not over its coded pictures."""
+    if len(coded_bytes) != len(slots):
+        raise StreamRefusal(f"V9: {len(coded_bytes)} coded pictures, {len(slots)} slots")
+    out = [0] * frames
+    for size, slot in zip(coded_bytes, slots):
+        out[slot] = size
+    return out
+
+
 def fill_dropped(raw: Path, slots: list[int], frame: int, frames: int) -> int:
     """A '+drop' row: every dropped frame shows the previous picture (review 3 C1). Returns how
     many frames were dropped."""
@@ -181,17 +220,30 @@ def vmaf(source: Path, raw: Path, shown: YuvFormat, work: Path) -> dict:
     out = work / "vmaf.json"
     run([str(BIN / "vmaf"), "-r", str(source), "-d", str(raw), "-w", str(shown.width),
          "-h", str(shown.height), "-p", "420", "-b", "8", "-m",
-         f"path={VMAF_MODEL}:name=vmaf_v1", "--feature", "psnr", "--feature", "float_ms_ssim",
+         f"path={BIN / VMAF_MODEL_NAME}:name=vmaf_v1", "--feature", "psnr", "--feature", "float_ms_ssim",
          "--threads", "1", "-q", "--json", "-o", str(out)])
     result = json.loads(out.read_text())
     keys = {"psnr_y": "psnr_y", "psnr_u": "psnr_cb", "psnr_v": "psnr_cr", "vmaf_v1": "vmaf_v1",
             "ms_ssim": "float_ms_ssim"}
     pooled = {k: result["pooled_metrics"][v]["mean"] for k, v in keys.items()}
     per_frame = {k: [f["metrics"][v] for f in result["frames"]] for k, v in keys.items()}
-    return {"pooled": pooled, "per_frame": per_frame}
+    return {"pooled": pooled, "per_frame": per_frame, "metrics_backend": LIBVMAF_BACKEND}
 
 
-def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
+def gpu_metrics(source: Path, raw: Path, shown: YuvFormat, fps: float) -> dict:
+    """The `vmafx` backend: the dev tools' GPU scoring service (module docstring), in the
+    libvmaf backend's record layout."""
+    from nceval import config, metrics  # the repository's nceval: the PC only
+    measured = metrics.score_files(
+        source, raw, shown, fps, config.load_paths(),
+        lambda spec: [metrics.PsnrMetric(spec), *metrics.vmaf_v1_and_ms_ssim(spec, ms_ssim=True)])
+    pooled = {k: measured.summary[k] for k in METRIC_KEYS}
+    per_frame = {k: [row[k] for row in measured.per_frame] for k in METRIC_KEYS}
+    return {"pooled": pooled, "per_frame": per_frame, "metrics_backend": VMAFX_BACKEND}
+
+
+def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
+          backend: str = LIBVMAF_BACKEND) -> dict:
     stream = out / encode["stream"]
     data = stream.read_bytes()
     codec = Codec(job["codec"])
@@ -201,6 +253,10 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
            "stream_sha256": sha256(data), "frame_bytes": frame_bytes(stream, codec, data)}
     if rec["stream_sha256"] != encode["stream_sha256"]:
         raise StreamRefusal("V23: the stream is not the one the encode stage recorded")
+    try:  # a probe failure is recorded, and the report refuses the point on it (V29)
+        rec["structure"] = streamcheck.structure(stream, job["codec"])
+    except (ValueError, IndexError) as why:
+        rec["structure"] = {"probe": "failed", "error": str(why)[-200:]}
     # the decoded files live on the clips' tmpfs, in memory (2026-11-24: written to a 40 GB
     # root disk, 90 workers' 1080p decodes filled it and the scoring boxes stalled)
     work = clips / "work" / encode["id"].replace("/", "_").replace("|", "_")
@@ -210,11 +266,9 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
         sizes = decode(stream, codec, shown, raw)
         frame = shown.luma_size * 3 // 2
         if job["family"].endswith(DROP_SUFFIX):
-            if codec.bitstream_suffix != ".ivf":
-                raise StreamRefusal("a '+drop' row needs frame timestamps (IVF); task T16")
-            num, den = (int(x) for x in job["fps"].split("/"))
-            rec["dropped_frames"] = fill_dropped(raw, ivf_slots(data, num / den), frame,
-                                                 job["frames"])
+            slots = drop_slots(encode, job, codec, data)
+            rec["dropped_frames"] = fill_dropped(raw, slots, frame, job["frames"])
+            rec["frame_bytes"] = bytes_per_slot(rec["frame_bytes"], slots, job["frames"])
         decoded = raw.stat().st_size // frame
         if decoded != job["frames"]:
             raise StreamRefusal(f"V9: decoded {decoded} frames of {job['frames']}")
@@ -222,7 +276,12 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool) -> dict:
         if cross and not rec["coded_small_frames"]:
             cross_decode(stream, codec, shown, work)
             rec["cross_decoded"] = True
-        rec.update(vmaf(clips / f"{job['input']}.yuv", raw, shown, work))
+        source = clips / f"{job['input']}.yuv"
+        if backend == VMAFX_BACKEND:
+            num, den = (int(x) for x in job["fps"].split("/"))
+            rec.update(gpu_metrics(source, raw, shown, num / den))
+        else:
+            rec.update(vmaf(source, raw, shown, work))
         rec["end_unix"] = round(time.time(), 1)  # for the driver's measured rates
     finally:
         for f in work.iterdir():
@@ -282,30 +341,41 @@ def worker_cap(requested: int, jobs: list[dict], meminfo: str | None = None,
 
 
 def main() -> int:
+    global BIN  # --bin: the scoring tools' directory, read by decode_argv and vmaf
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--encodes", type=Path, required=True)
     ap.add_argument("--jobs", type=Path, required=True)
     ap.add_argument("--clips", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True, help="the encode stage's output dir")
     ap.add_argument("--workers", type=int, required=True)
-    ap.add_argument("--cross-sample", type=float, default=0.02,
-                    help="share of reference streams cross-decoded (V10); ours always")
+    ap.add_argument("--cross-sample", type=float, default=0.0,
+                    help="share of streams cross-decoded (V10); 0 in benchmark runs (D18: "
+                         "conformance is proved by the landing check, not the benchmark)")
+    ap.add_argument("--bin", type=Path, default=BIN,
+                    help="the decoders, `vmaf` and its model (default: bin/ beside this file)")
+    ap.add_argument("--metrics-backend", choices=(LIBVMAF_BACKEND, VMAFX_BACKEND),
+                    default=LIBVMAF_BACKEND)
     a = ap.parse_args()
+    BIN = a.bin
+    if a.metrics_backend == VMAFX_BACKEND:
+        os.environ["NC_METRICS_BACKEND"] = "vmafx-cuda"  # nceval.metrics: never the CPU
     heartbeat(a.out)
     jobs = {j["id"]: j for j in json.loads(a.jobs.read_text())}
     # one per id (a re-coded job's two records name the same stream; scoring both at once would
     # share a work dir)
     encodes = list({r["id"]: r for r in map(json.loads, a.encodes.read_text().splitlines())
-                    if "stream" in r and "canary" not in r and "reference" not in r}.values())
+                    if "stream" in r and "canary" not in r and "reference" not in r
+                    and "check" not in r}.values())  # BP-4 check sets: timing checks only
     rng = random.Random("cross-sample")
-    cross = {r["id"]: r["family"].startswith(OURS_PREFIX) or rng.random() < a.cross_sample
+    cross = {r["id"]: rng.random() < a.cross_sample
              for r in encodes}
     workers = worker_cap(a.workers, [jobs[r["id"]] for r in encodes])
     print(f"scoring {len(encodes)} streams with {workers} workers", flush=True)
     refused = scored = 0
     with open(a.out / "scores.jsonl", "a") as log, \
             concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        futures = {pool.submit(score, r, jobs[r["id"]], a.clips, a.out, cross[r["id"]]): r
+        futures = {pool.submit(score, r, jobs[r["id"]], a.clips, a.out, cross[r["id"]],
+                               a.metrics_backend): r
                    for r in encodes}
         for done in concurrent.futures.as_completed(futures):
             try:

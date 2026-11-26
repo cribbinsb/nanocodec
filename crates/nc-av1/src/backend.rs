@@ -1824,6 +1824,12 @@ impl CodecBackend for Av1Backend {
         });
     }
 
+    const REUSE_PLANNED_LUMA_STATS: bool = true;
+
+    fn reuse_planned_luma_stats(&mut self, block: &Block, mv: Mv, stats: nc_dsp::Variance) {
+        self.scratch.planned_luma = Some((*block, to_av1_mv(mv), stats));
+    }
+
     fn luma_filter(&self) -> Option<nc_dsp::Filter> {
         Some(nc_dsp::Filter::Av1)
     }
@@ -2188,6 +2194,7 @@ impl CodecBackend for Av1Backend {
         self.active_ref = ReferenceChoice::Primary;
         // The engine uses one immutable reference throughout this frame.
         self.scratch.cached_luma = None;
+        self.scratch.planned_luma = None;
         self.scratch.key_tx_ranking = None;
         // Key frames start from the default CDFs; inter frames from those
         // `LAST_FRAME` saved (`load_cdfs`, AV1 §5.9.2). No block information
@@ -2903,6 +2910,8 @@ struct Scratch {
     /// Exact filtered prediction, untouched by forward/inverse transforms.
     luma_prediction: Vec<u8>,
     cached_luma: Option<CachedLuma>,
+    /// Whole-pel primary variance retained from planning, with no pixels.
+    planned_luma: Option<(Block, Av1Mv, nc_dsp::Variance)>,
     /// Residual of the plane being coded, row-major.
     residual: Vec<i16>,
     /// Quantised levels of the block, per plane (libaom layout).
@@ -3019,6 +3028,7 @@ impl Scratch {
         Self {
             luma_prediction: vec![0; MAX_BLOCK_AREA],
             cached_luma: None,
+            planned_luma: None,
             residual: vec![0; MAX_BLOCK_AREA],
             levels: std::array::from_fn(|_| vec![0; MAX_CODED_AREA]),
             dequant: vec![0; MAX_CODED_AREA],
@@ -4046,7 +4056,7 @@ impl Av1Backend {
         // Blocks whose prediction error is below `inter_tx_split_energy` · λ
         // per sample keep the block transform without trial transforms:
         // their residual quantises to little or nothing at any size.
-        let sse = self.cached_luma_stats(block, prediction).map_or_else(
+        let sse = self.known_luma_stats(block, prediction).map_or_else(
             || self.dsp.variance(size, &src, &pred).sse,
             |stats| stats.sse,
         );
@@ -5341,6 +5351,23 @@ impl Av1Backend {
         self.store.held(slot)
     }
 
+    fn known_luma_stats(
+        &self,
+        block: &Block,
+        prediction: &Prediction<'_>,
+    ) -> Option<nc_dsp::Variance> {
+        if let Prediction::Inter { mv, .. } = prediction
+            && let Some((cached, vector, stats)) = self.scratch.planned_luma
+            && *block == cached
+            && *mv == vector
+            && !self.is_secondary()
+            && self.held_reference().is_none()
+        {
+            return Some(stats);
+        }
+        self.cached_luma_stats(block, prediction)
+    }
+
     /// Statistics for the exact cached prediction, if its key matches.
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -5653,7 +5680,7 @@ impl Av1Backend {
         // Full SSE preserves mean residual energy; variance is unsafe here.
         let mut pre_tx_sse = prediction_sse.or_else(|| {
             if plane == PlaneIndex::Y {
-                self.cached_luma_stats(block, prediction)
+                self.known_luma_stats(block, prediction)
                     .map(|stats| stats.sse)
             } else {
                 None
@@ -7289,6 +7316,14 @@ mod parameter_tests {
         backend.cache_exact_luma(&block, mv, nc_dsp::Filter::HevcLuma, &[47; 256], stats);
         assert_eq!(backend.cached_luma_stats(&block, &prediction), None);
         backend.cache_exact_luma(&block, mv, nc_dsp::Filter::Av1, &[47; 256], stats);
+        let whole_pel = Prediction::Inter {
+            reference: &reference,
+            mv: to_av1_mv(Mv::ZERO),
+        };
+        backend.reuse_planned_luma_stats(&block, Mv::ZERO, stats);
+        assert_eq!(backend.known_luma_stats(&block, &whole_pel), Some(stats));
+        assert_eq!(backend.cached_luma_stats(&block, &whole_pel), None);
+        assert_eq!(backend.known_luma_stats(&block, &prediction), Some(stats));
         backend.begin_frame(&FramePlan {
             index: 2,
             frame_type: FrameType::Key,
@@ -7298,6 +7333,7 @@ mod parameter_tests {
             block_qp: false,
         });
         assert_eq!(backend.cached_luma_stats(&block, &prediction), None);
+        assert_eq!(backend.known_luma_stats(&block, &whole_pel), None);
     }
 
     /// The transform-based key-frame leaf cost keeps flat superblocks whole

@@ -396,6 +396,24 @@ def test_only_a_clean_commit_names_an_aarch64_build(monkeypatch):
         assert aws_measure.commit_of(Path("nanocodec")) == expected
 
 
+def test_auto_refuses_a_dirty_build_instead_of_a_quiet_x86_box(tmp_path, monkeypatch):
+    """2026-11-25: a dirty candidate silently took a 48-vCPU x86 box in place of a 96-vCPU
+    Graviton; --arch auto now refuses it, and only --arch x86_64 takes it to x86."""
+    arm_anchors = tmp_path / aws_measure.ARM
+    for tool in ("vmaf", *aws_measure.BOX_DECODERS):
+        (arm_anchors / "bin" / tool).parent.mkdir(parents=True, exist_ok=True)
+        (arm_anchors / "bin" / tool).write_text("")
+    (arm_anchors / aws_measure.VMAF_V1_MODEL).parent.mkdir(parents=True, exist_ok=True)
+    (arm_anchors / aws_measure.VMAF_V1_MODEL).write_text("")
+    monkeypatch.setenv("NC_ANCHORS", str(tmp_path / aws_measure.X86))
+    monkeypatch.setattr(aws_measure, "version_of", lambda binary: "nanocodec 0.6.0 unknown")
+    run = type("R", (), {"command": aws_measure.Command.parse(["--", *SCREEN])})()
+    dirty = type("A", (), {"binary": Path("nanocodec")})()
+    with pytest.raises(SystemExit, match="binary_for.sh"):
+        aws_measure.choose_machine("auto", [run], [dirty])
+    assert aws_measure.choose_machine(aws_measure.X86, [run], [dirty]) == aws_measure.X86
+
+
 def test_a_retry_is_seeded_with_the_points_pulled_from_the_lost_box(tmp_path, monkeypatch):
     cache = tmp_path / "cloud"
     monkeypatch.setattr(aws_measure, "CLOUD_WORK", cache)
@@ -551,3 +569,44 @@ def test_a_final_check_alone_is_planned_at_its_own_floor_not_refused(monkeypatch
               "--json", "f"]]
     runs = fake_runs(final, 482, monkeypatch)
     assert aws_measure.run_minutes(runs, 48) == aws_measure.COMMAND_FLOOR_MINUTES["final"]
+
+
+def test_a_phase_over_its_budget_is_named_loudly(capsys):
+    """Owner, 2026-11-25: inefficiencies are found by the tools, not by reading narration."""
+    budgets = aws_measure.phase_budgets(0)
+    over = aws_measure.report_phases({"launch+setup": 420.0, "sync": 60.0}, budgets)
+    assert over == ["launch+setup"]
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert "OVER BUDGET: launch+setup took 420 s" in text and "sync" not in text.split("OVER")[1]
+
+
+def test_a_box_from_the_baked_image_skips_the_package_install():
+    import measure_image
+    first = aws_measure.box_setup()[0]
+    assert first == measure_image.install_unless_baked()
+    assert f"{measure_image.MARKER_DIR}/{measure_image.setup_hash()}" in first
+    assert "apt-get" in first  # a stock image still installs
+
+
+def test_a_phase_without_a_budget_never_divides_by_zero():
+    assert aws_measure.report_phases({"PC scoring and waits": 48.0},
+                                     {"PC scoring and waits": 0.0}) == []
+
+
+def test_stage_links_under_another_link_are_skipped_and_never_leave_the_stage(tmp_path):
+    """2026-11-25: a batch staged a clip set's directory and one of its files; creating the
+    file's link followed the directory link into the data root and failed."""
+    data = tmp_path / "data" / "set"
+    data.mkdir(parents=True)
+    (data / "a.yuv").write_bytes(b"x")
+    other = tmp_path / "other.bin"
+    other.write_bytes(b"y")
+    stage = tmp_path / "stage"
+    links = {stage / "clips" / "set": data, stage / "clips" / "set" / "a.yuv": data / "a.yuv",
+             stage / "bin" / "tool": other}
+    aws_measure.make_links(stage, links)
+    aws_measure.make_links(stage, links)  # idempotent
+    assert (stage / "clips" / "set" / "a.yuv").read_bytes() == b"x"
+    assert sorted(p.name for p in data.iterdir()) == ["a.yuv"]  # nothing written into data
+    assert (stage / "bin" / "tool").read_bytes() == b"y"

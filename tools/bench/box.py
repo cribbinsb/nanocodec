@@ -47,8 +47,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -250,70 +248,31 @@ class ThreadSampler(threading.Thread):
         return sum(self.last[t] - self.first.get(t, 0.0) > THREAD_WORK_S for t in self.last)
 
 
-#: BP-3.11: hardware counters on references and canaries, to tell a clock drop (fewer cycles
-#: per second) from neighbour cache or memory contention (more misses at the same clock).
-#: Counted on the timing CPU by `perf stat -C` beside the encode (the encoder is not wrapped);
-#: the events the instance does not expose are recorded as unavailable.
-PERF_EVENTS = ("cycles", "instructions", "cache-references", "cache-misses", "LLC-load-misses",
-               "stalled-cycles-backend")
-
-
-class Counters:
-    """`perf stat -C cpu` running while the encode does; `result` once stopped."""
-
-    def __init__(self, cpu: int, scratch: Path) -> None:
-        self.out = scratch / "perf.csv"
-        self.proc = None
-        perf = shutil.which("perf")
-        if perf:
-            self.proc = subprocess.Popen(
-                [perf, "stat", "-C", str(cpu), "-x", ",", "-o", str(self.out),
-                 "-e", ",".join(PERF_EVENTS)], stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL)
-            time.sleep(PERF_START_S)  # its counters are set up before the encode starts
-
-    def result(self) -> dict:
-        if self.proc is None:
-            return {"counters_unavailable": "perf not installed"}
-        self.proc.send_signal(signal.SIGINT)
-        self.proc.wait()
-        return parse_perf(self.out.read_text() if self.out.exists() else "")
-
-
-#: How long `perf stat` gets to set up its counters.
-PERF_START_S = 0.05
-
-
-def parse_perf(text: str) -> dict:
-    """`perf stat -x ,` output: the counted events, and the ones not supported or counted."""
-    counted, missing = {}, []
-    for line in text.splitlines():
-        fields = line.split(",")
-        if len(fields) < 3 or line.startswith("#"):
-            continue
-        value, event = fields[0], fields[2].split(":")[0]
-        # a count of exactly 0 over an encode means the instance does not expose the event
-        # (2026-11-24: c8i.2xlarge reads 0 cache references and misses)
-        if value.startswith("<") or float(value) == 0:
-            missing.append(event)
-        else:
-            counted[event] = int(float(value))
-    return {"counters": counted, "counters_unavailable": missing}
-
-
-def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scratch: Path,
-                 counters: bool = False) -> dict:
-    """The job's one encode, with V7 and V8 measured around it (and, for references and
-    canaries, the timing CPU's hardware counters)."""
+def timed_encode(job: dict, cpu: int, group: Path | None, paths: dict[str, Path],
+                 scratch: Path) -> dict:
+    """The job's one encode, with V7 and V8 measured around it (no hardware counters: D19). With
+    `group` None the encoder is pinned by CPU affinity instead of a cpuset move: moving a
+    process into a cgroup takes the kernel's cgroup migration lock, and 48 slots spawning at
+    once (BP-4, halfload.py) waited up to 0.14 s on it per spawn (rehearsal, 2026-11-25), which
+    V7 counts as wall time. The calling thread takes `cpu` only for the fork, so the child holds
+    it from its first instruction (`taskset` left a window on the harness's CPU that V8 saw),
+    and the sampler stays on the harness's CPU. V8 checks the confinement either way, from the
+    encoder's Cpus_allowed_list."""
     stream = paths["OUTPUT"]
     stream.unlink(missing_ok=True)
     stderr_path = scratch / "stderr.txt"
-    perf = Counters(cpu, scratch) if counters else None
     ticks0, t0 = cpu_ticks(cpu), time.monotonic()
+    move = (lambda: (group / "cgroup.procs").write_text(str(os.getpid()))) if group else None
+    harness = None if group else os.sched_getaffinity(0)
     with open(stderr_path, "wb") as err:
-        proc = subprocess.Popen(
-            concrete(job, paths), cwd=scratch, stdout=subprocess.DEVNULL, stderr=err,
-            preexec_fn=lambda: (group / "cgroup.procs").write_text(str(os.getpid())))
+        if harness is not None:
+            os.sched_setaffinity(0, {cpu})  # this thread only, for the fork
+        try:
+            proc = subprocess.Popen(concrete(job, paths), cwd=scratch,
+                                    stdout=subprocess.DEVNULL, stderr=err, preexec_fn=move)
+        finally:
+            if harness is not None:
+                os.sched_setaffinity(0, harness)
         sampler = ThreadSampler(proc.pid, cpu)
         sampler.start()
         NOW["job"], NOW["since"] = job["id"], time.monotonic()
@@ -329,10 +288,7 @@ def timed_encode(job: dict, cpu: int, group: Path, paths: dict[str, Path], scrat
     sampler.join()
     total = sum(ticks1) - sum(ticks0)
     cpu_s = usage.ru_utime + usage.ru_stime
-    hw = perf.result() if perf else {}
-    if hw.get("counters", {}).get("cycles"):
-        hw["effective_ghz"] = hw["counters"]["cycles"] / cpu_s / 1e9
-    return {**hw, "end_unix": round(time.time(), 1),  # for the driver's measured rates
+    return {"end_unix": round(time.time(), 1),  # for the driver's measured rates
             "cpu_s": cpu_s, "user_s": usage.ru_utime, "sys_s": usage.ru_stime, "wall_s": wall,
             "steal": (ticks1[STEAL_FIELD] - ticks0[STEAL_FIELD]) / max(1, total),
             "major_faults": usage.ru_majflt, "working_threads": sampler.working(),
@@ -355,8 +311,29 @@ def check_timing(rec: dict) -> None:
         raise Refusal(f"V8: the encoder could run on CPUs {rec['cpus_allowed']}, not CPU {rec['cpu']} alone")
 
 
-def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
-               checked: bool = True, counters: bool = False) -> dict:
+#: The sidecar an encoder writes beside its stream when the stream itself carries no
+#: timestamps: one input frame index per coded picture, in stream order (openh264's '+drop'
+#: row, `--coded-frames {OUTPUT}.frames`; procedure task T16).
+CODED_FRAMES_SUFFIX = ".frames"
+
+
+def coded_frames_path(stream: Path) -> Path:
+    return stream.with_name(stream.name + CODED_FRAMES_SUFFIX)
+
+
+def take_coded_frames(stream: Path) -> list[int] | None:
+    """The input frame index of each coded picture, if the encoder wrote the sidecar (which
+    is then removed: the record keeps the list); None otherwise."""
+    sidecar = coded_frames_path(stream)
+    if not sidecar.exists():
+        return None
+    frames = [int(line) for line in sidecar.read_text().split()]
+    sidecar.unlink()
+    return frames
+
+
+def encode_job(job: dict, cpu: int, group: Path | None, box: dict, out: Path,
+               checked: bool = True) -> dict:
     """One job: input checks, the timed encode, its checks (unless a warm-up), then the
     strip (V19)."""
     clip = box["clips"] / f"{job['input']}.yuv"
@@ -370,11 +347,15 @@ def encode_job(job: dict, cpu: int, group: Path, box: dict, out: Path,
     name = f"{job['id'].replace('/', '_').replace('|', '_')}{codec.bitstream_suffix}"
     stream = box["streams"] / name
     paths = {"BIN": box["bin"], "CFG": box["cfg"], "INPUT": clip, "OUTPUT": stream}
+    coded_frames_path(stream).unlink(missing_ok=True)
     rec = {"id": job["id"], "family": job["family"], "series": box["series"], "cpu": cpu,
            "binary_sha256": box.get("hashes", {}).get(Path(job["argv"][0]).name),
-           **timed_encode(job, cpu, group, paths, box["scratch"], counters)}
+           **timed_encode(job, cpu, group, paths, box["scratch"])}
+    coded = take_coded_frames(stream)
     if rec["status"] or not stream.exists() or not stream.stat().st_size:
         raise JobFailure(f"V9: {job['id']} exit {rec['status']}: {rec['stderr_head'][-300:]}")
+    if coded is not None:
+        rec["coded_frames"] = coded
     if job.get("banner") and not re.search(job["banner"], rec["stderr_head"]):
         raise JobFailure(f"V21: {job['family']}'s banner lacks /{job['banner']}/")
     if checked:
@@ -416,10 +397,10 @@ def run_references(references: list[dict], seq: int, cpu: int, group: Path, box:
     for ref in references:
         reference = {**ref, "id": f"reference|{ref['id']}|{seq}"}
         try:
-            rec = encode_job(reference, cpu, group, box, out, counters=True)
+            rec = encode_job(reference, cpu, group, box, out)
         except TimingRefusal as why:  # re-run once, as a job is
             log.write(json.dumps({"id": reference["id"], "retry": str(why)}) + "\n")
-            rec = encode_job(reference, cpu, group, box, out, counters=True)
+            rec = encode_job(reference, cpu, group, box, out)
         (box["streams"] / Path(rec["stream"]).name).unlink()
         log.write(json.dumps({**rec, "reference": ref["family"], "seq": seq}) + "\n")
         log.flush()
@@ -432,10 +413,10 @@ def run_canaries(canaries: list[dict], where: str, cpu: int, group: Path, box: d
     for job in canaries * CANARY_REPEATS:
         canary = {**job, "id": f"canary-{where}|{job['id']}"}
         try:
-            rec = encode_job(canary, cpu, group, box, out, counters=True)
+            rec = encode_job(canary, cpu, group, box, out)
         except TimingRefusal as why:
             log.write(json.dumps({"id": canary["id"], "retry": str(why)}) + "\n")
-            rec = encode_job(canary, cpu, group, box, out, counters=True)
+            rec = encode_job(canary, cpu, group, box, out)
         log.write(json.dumps({**rec, "canary": where, "seq": seq}) + "\n")
         log.flush()
 
@@ -505,7 +486,7 @@ class BackgroundLoad:
     """The packing test (owner, 2026-11-24): a constant load on the idle physical cores, one
     encoder per CPU, each looping over the box's background jobs in its own shuffled order,
     streams discarded. The timed encodes and their checks are unchanged, so the references'
-    records (with their hardware counters) show whether packed boxes keep timing accuracy."""
+    records show whether packed boxes keep timing accuracy."""
 
     def __init__(self, jobs: list[dict], cpus_: list[int], box: dict) -> None:
         self.stop, self.encodes, self.failures = threading.Event(), 0, 0

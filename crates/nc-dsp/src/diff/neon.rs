@@ -66,10 +66,12 @@ pub(crate) fn diff_fns() -> DiffFns {
             sub_pixel_variance_w64,
         ],
         sse_8x8_row,
+        plane_sse,
         variance_8x8_row: None,
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         functions.sse_8x8_row = super::neon_sse::sse_8x8_row;
+        functions.plane_sse = super::neon_sse::plane_sse;
         functions.variance_8x8_row = Some(super::neon_sse::variance_8x8_row);
         functions.halfpel_cross = Some([
             super::neon_dotprod::halfpel_cross::<16>,
@@ -321,4 +323,10 @@ unsafe fn sse_8x8_row(
         }
         *last = vaddvq_u32(acc);
     }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) -> u64 {
+    // SAFETY: the dispatch verifies the ISA and that both planes match.
+    unsafe { generic::plane_sse::<I16x8>(a, b) }
 }

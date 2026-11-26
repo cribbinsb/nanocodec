@@ -899,6 +899,13 @@ pub trait CodecBackend {
     ) {
     }
 
+    /// Whether final coding uses full-resolution luma statistics from the
+    /// partition planner for a matching whole-pel primary prediction.
+    const REUSE_PLANNED_LUMA_STATS: bool = false;
+
+    /// Save the exact planner statistics for a whole-pel primary reference.
+    fn reuse_planned_luma_stats(&mut self, _block: &Block, _mv: Mv, _stats: nc_dsp::Variance) {}
+
     /// Lagrange multiplier at the frame's quantiser: squared-error units per
     /// bit, used to trade prediction error against signalling cost when the
     /// engine ranks modes.

@@ -852,20 +852,28 @@ impl ReconOutputs {
     /// picture coded smaller than the `stream` size (adaptive resolution)
     /// goes to `--recon` as decoded and to `--display-recon` as a player
     /// shows it, scaled to the stream size (`display.rs`).
-    fn write(
+    fn write<B: CodecBackend>(
         &mut self,
         index: u32,
-        picture: &Picture,
-        stream: (usize, usize),
+        frame: &EncodedFrame,
+        encoder: &Encoder<B>,
         coded: bool,
         lost: bool,
     ) -> Result<(), String> {
-        if let (true, Some(out)) = (coded, self.coded.as_mut()) {
-            yuv::write_frame(out, picture).map_err(|e| e.to_string())?;
-        }
-        if lost || (self.shown.is_none() && self.sse.is_none()) {
+        let coded = self.coded.as_mut().filter(|_| coded);
+        let display = !lost && (self.shown.is_some() || self.sse.is_some());
+        if coded.is_none() && !display {
             return Ok(());
         }
+        let picture =
+            last_layer_reconstruction(frame, encoder).unwrap_or_else(|| encoder.reconstruction());
+        if let Some(out) = coded {
+            yuv::write_frame(out, picture).map_err(|e| e.to_string())?;
+        }
+        if !display {
+            return Ok(());
+        }
+        let stream = (encoder.config().width, encoder.config().height);
         let shown = self.display.shown(picture, stream)?;
         if let Some(out) = self.shown.as_mut() {
             yuv::write_frame(out, shown).map_err(|e| e.to_string())?;
@@ -970,6 +978,16 @@ fn write_partition_log<B: CodecBackend>(
     Ok(())
 }
 
+fn last_layer_reconstruction<'a, B: CodecBackend>(
+    frame: &EncodedFrame,
+    encoder: &'a Encoder<B>,
+) -> Option<&'a Picture> {
+    frame
+        .layers
+        .last()
+        .and_then(|layer| encoder.layer_reconstruction(layer.spatial_id))
+}
+
 /// Encode every input frame with backend `B` into `sink`.
 fn run<B: CodecBackend, S: FrameSink>(
     args: &EncodeArgs,
@@ -1034,16 +1052,14 @@ fn run<B: CodecBackend, S: FrameSink>(
             out.write(frame.metadata.timestamp_us)
                 .map_err(|e| e.to_string())?;
         }
-        let shown_pic = frame
-            .layers
-            .last()
-            .and_then(|l| encoder.layer_reconstruction(l.spatial_id))
-            .unwrap_or_else(|| encoder.reconstruction());
         if let Some(log) = &mut rate_log {
             let stats = encoder
                 .rate_control_stats()
                 .ok_or("rate statistics unavailable")?;
-            let size = (shown_pic.width(), shown_pic.height());
+            let size = last_layer_reconstruction(&frame, &encoder).map_or_else(
+                || encoder.reconstruction_size(),
+                |picture| (picture.width(), picture.height()),
+            );
             write_rate_row(log, index, &frame, &stats, size, encode_us)
                 .map_err(|error| error.to_string())?;
         }
@@ -1054,8 +1070,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         {
             key_oracle::write_record(log, index, &analysis).map_err(|error| error.to_string())?;
         }
-        let stream = (encoder.config().width, encoder.config().height);
-        recon_out.write(index, shown_pic, stream, coded, lost)?;
+        recon_out.write(index, &frame, &encoder, coded, lost)?;
     }
     if let Some(log) = &mut analysis_log {
         log.flush().map_err(|error| error.to_string())?;

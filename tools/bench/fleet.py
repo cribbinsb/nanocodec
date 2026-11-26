@@ -52,12 +52,13 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
 from nceval import fairness  # noqa: E402
+import localscore  # noqa: E402  (beside this file)
 from aws_session import (BudgetExceeded, NoCapacity, RemoteFailure, Session,  # noqa: E402
                          SessionSpec, SharedClients, say)
 
 #: The nceval modules the box side imports (standard library, numpy, xxhash).
 BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py")
-BOX_SCRIPTS = ("box.py", "pinning.py", "score.py")
+BOX_SCRIPTS = ("box.py", "pinning.py", "score.py", "halfload.py", "streamcheck.py")
 TMPFS = "/mnt/nanocodec-clips"
 #: The timing CPU (section 5); vCPU 0 keeps the system and the harness.
 TIMING_CPU = 1
@@ -175,36 +176,43 @@ def commit() -> str:
 
 
 #: The benchmark's gate records (RCA R1): a passed rehearsal and an approved preflight envelope,
-#: each for one tools commit.
+#: each for one version of the tools.
 GATE_LOG = Path.home() / "nanocodec-data" / "bench" / "gate.jsonl"
-#: The files whose commit a gate record certifies.
+#: The files a gate record certifies: everything a run executes or uploads (tools/bench, the
+#: nceval modules and the AWS session it imports).
 TOOLS_PATHS = ("tools/bench", "tools/dev/aws_session.py", "eval/nceval")
 
 
-def tools_commit() -> str:
-    """The tools commit a gate record names: HEAD, refused when the tools differ from it (a
-    rehearsal of uncommitted tools certifies nothing)."""
+def tools_version() -> str:
+    """The version of the tools a gate record names: a hash of TOOLS_PATHS' git trees at HEAD,
+    so a commit elsewhere (a doc, a crate, another tool) keeps the rehearsal valid; keyed on
+    HEAD, every unrelated landing forced a new metal rehearsal or `--ungated` (8 ungated
+    launches by 2026-11-25; docs/analysis/time-audit-2026-11-25.md). Refused when the tools
+    differ from HEAD (a rehearsal of uncommitted tools certifies nothing)."""
     dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", *TOOLS_PATHS],
                            capture_output=True, text=True, check=True).stdout.strip()
     if dirty:
         raise SystemExit(f"refused: the tools have uncommitted changes:\n{dirty}")
-    return commit()
+    trees = subprocess.run(["git", "-C", str(REPO), "rev-parse",
+                            *(f"HEAD:{path}" for path in TOOLS_PATHS)],
+                           capture_output=True, text=True, check=True).stdout.split()
+    return hashlib.sha256(" ".join(trees).encode()).hexdigest()
 
 
 def record_gate(kind: str, **fields) -> None:
     GATE_LOG.parent.mkdir(parents=True, exist_ok=True)
     with open(GATE_LOG, "a") as f:
-        f.write(json.dumps({"kind": kind, "commit": tools_commit(),
+        f.write(json.dumps({"kind": kind, "tools": tools_version(), "commit": commit(),
                             "time": datetime.datetime.now(datetime.timezone.utc).isoformat(
                                 timespec="seconds"), **fields}) + "\n")
 
 
 def gate_refusal(tools: str, log: Path = GATE_LOG) -> str | None:
-    """Why a full launch on `tools` is refused (RCA R1), or None: it needs a passed rehearsal
-    and an approved preflight envelope recorded for that same commit."""
+    """Why a full launch on tools version `tools` is refused (RCA R1), or None: it needs a
+    passed rehearsal and an approved preflight envelope recorded for that same version."""
     records = [json.loads(line) for line in (log.read_text().splitlines() if log.exists()
                                              else []) if line.strip()]
-    mine = [r for r in records if r.get("commit") == tools]
+    mine = [r for r in records if r.get("tools") == tools]
     missing = [what for kind, what in (("rehearsal", "a passed rehearsal (`fleet.py rehearse`)"),
                                        ("approval", "an approved preflight envelope "
                                                     "(`fleet.py preflight --approve USD`)"))
@@ -261,13 +269,7 @@ def prepare_command() -> str:
             f"sudo mount -t tmpfs -o size=90% tmpfs {TMPFS} && sudo chmod 777 {TMPFS} && "
             f"for c in bench/clips/*.yuv.zst; do [ -e \"$c\" ] || continue; "
             f"zstd -dq \"$c\" -o {TMPFS}/$(basename \"$c\" .zst); "
-            f"done && mkdir -p bench/inbox bench/out && lscpu > bench/lscpu.txt && "
-            # perf for the references' hardware counters (BP-3.11); a box without it records
-            # the counters as unavailable
-            f"(sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "
-            f"linux-tools-$(uname -r) linux-tools-common >/dev/null 2>&1 || true) && "
-            f"(perf stat -e cycles true >/dev/null 2>&1 && echo perf ok || echo perf missing) "
-            f"&& echo ready")
+            f"done && mkdir -p bench/inbox bench/out && lscpu > bench/lscpu.txt && echo ready")
 
 
 def serve_command(series: str, discard: bool, packed: int, background: bool = False) -> str:
@@ -805,6 +807,11 @@ class BoxRefusedTiming(RuntimeError):
     """V7/V8 failed twice on one box: the box is given up and replaced (section 6)."""
 
 
+class StartSetRefused(BoxRefusedTiming):
+    """V6 (D13): a machine's start check set is off the series' other machines: it does no
+    work and is replaced."""
+
+
 #: Errors a box's session can raise that mean "this box is lost", not "the run is wrong"
 #: (review #2: a transient SSH or API error used to end its slot for good).
 LOST_BOX_ERRORS = (BoxLost, BoxRefusedTiming, RemoteFailure, NoCapacity, RuntimeError,
@@ -940,9 +947,11 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
     # scoring runs the current score.py, not the run's frozen copy: it does not change a
     # score (the same decoders, metrics and checks), only how a box does the work (BP-3.11:
     # decodes in memory, workers capped by it); each pass records its commit
-    current = staged / "score.py"
-    current.unlink()
-    current.symlink_to(REPO / "tools" / "bench" / "score.py")
+    for name in ("score.py", "streamcheck.py"):  # streamcheck: new in BP-4 (V29, V30)
+        current = staged / name
+        if current.is_symlink() or current.exists():
+            current.unlink()
+        current.symlink_to(REPO / "tools" / "bench" / name)
     choices = [a.types] if a.type_given else [ARM_SCORE_TYPES, UNTIMED_TYPES]
     for i, types in enumerate(choices):
         spec = SessionSpec(region=a.region, instance_type=types[0], fallback_types=types[1:],
@@ -1259,8 +1268,11 @@ def box_stage(run: Path, key: str, clips: set[str] = frozenset()) -> Path:
     stage_dir, target = run / "stage", run / "boxstage" / key
     (target / "clips").mkdir(parents=True, exist_ok=True)
     for entry in stage_dir.iterdir():
-        if entry.name != "clips" and not (target / entry.name).exists():
-            (target / entry.name).symlink_to(entry.resolve())
+        link = target / entry.name
+        if link.is_symlink() and not link.exists():  # dangling: its worktree was removed
+            link.unlink()
+        if entry.name != "clips" and not link.exists():
+            link.symlink_to(entry.resolve())
     for name in sorted(clips):
         link = target / "clips" / f"{name}.yuv.zst"
         if not link.exists():
@@ -1295,13 +1307,19 @@ def require_capped_scope() -> None:
 
 
 def score(a) -> None:
-    """Spot scoring boxes as threads of this process, then the scores merged."""
+    """Spot scoring boxes as threads of this process, then the scores merged; with `--local`,
+    this PC's GPU scoring service instead (`localscore`, BP-4.0 D16)."""
     require_capped_scope()
     check_free_disk(a.run)
     base = a.run / "series" / a.series
     with open(base / "score-passes.jsonl", "a") as f:
-        f.write(json.dumps({"tag": a.tag, "commit": commit(), "types": a.types,
+        f.write(json.dumps({"tag": a.tag, "commit": commit(),
+                            "backend": "vmafx" if a.local else "libvmaf",
+                            "types": None if a.local else a.types,
                             "score_bin": str(a.score_bin or "stage/bin")}) + "\n")
+    if a.local:
+        localscore.score_local(a, scored, needs_score, score)
+        return
     logs = {i: base / f"score{a.tag}{i}.log" for i in range(a.boxes)}
     clients = SharedClients()
     failed = drive(logs, lambda index, stop: score_slot(a.run, a.series, index, a, stop, clients))
@@ -1319,10 +1337,10 @@ def score(a) -> None:
 
 def check_gate(a) -> None:
     """RCA R1: a full launch needs a passed rehearsal and an approved envelope on the same tools
-    commit; `--ungated REASON` overrides, printed and recorded."""
+    version; `--ungated REASON` overrides, printed and recorded."""
     if getattr(a, "rehearsal", False):
         return
-    tools = tools_commit()
+    tools = tools_version()
     why = gate_refusal(tools)
     if why is None:
         return
@@ -1373,6 +1391,195 @@ def run(a) -> None:
     if left:
         raise SystemExit(f"refused: {left} jobs unsettled (fleet budget or attempts); "
                          "`missing` lists them")
+
+
+# --- BP-4: whole machines at half load (wholebox.py, halfload.py) -------------------------
+
+
+def plan_timing(a) -> dict:
+    """D13/D15: the run's timing plan (`timing-plan.json`), its expected wall time and cost."""
+    import wholebox
+    jobs = json.loads((a.run / "jobs.json").read_text())
+    done = valid_ids([a.run], a.series)
+    todo = [j for j in jobs if j["id"] not in done]
+    expected_seconds(todo, measured_durations(a.run.parent.parent))
+    price = a.price if a.price else wholebox_price(wholebox.machine_type(a.series))
+    plan = wholebox.timing_plan(todo, a.series, a.machines, price)
+    plan["jobs"] = {j["id"]: round(j["expected_s"], 3) for j in todo}
+    (a.run / wholebox.PLAN_FILE).write_text(json.dumps(plan, indent=1))
+    say(f"{len(todo)} jobs over {len(plan['machines'])} {plan['instance_type']}: expected "
+        f"{plan['expected_wall_s'] / 3600:.2f} h wall, {plan['expected_machine_hours']} "
+        f"machine-hours, about ${plan['expected_cost_usd']} at ${price}/h")
+    return plan
+
+
+def spot_price(region: str, instance_type: str) -> float | None:
+    """The cheapest current spot price of a type in a region (None: not offered)."""
+    import boto3
+    history = boto3.client("ec2", region_name=region).describe_spot_price_history(
+        InstanceTypes=[instance_type], ProductDescriptions=["Linux/UNIX"],
+        StartTime=datetime.datetime.now(datetime.timezone.utc))["SpotPriceHistory"]
+    return min((float(h["SpotPrice"]) for h in history), default=None)
+
+
+def wholebox_price(instance_type: str) -> float:
+    import wholebox
+    price = spot_price(wholebox.HOME_REGION, instance_type)
+    if price is None:
+        raise SystemExit(f"refused: {instance_type} is not offered in {wholebox.HOME_REGION}")
+    return price
+
+
+def half_command(series: str) -> str:
+    return (f"(cd bench && sudo python3 -I halfload.py --plan plan.json --checkset "
+            f"checkset.json --manifest manifest.json --series {series} --clips {TMPFS} "
+            f"--out out)")
+
+
+def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: list[str],
+                  name: str, stop: threading.Event, clients) -> set[str]:
+    """One whole machine from launch to end: its families' jobs (whole families, the plan's
+    order), the check set at its start and end, its records copied back every POLL_S. Its start
+    set is judged as soon as it is back (`judge_start_set`). Returns the families it settled; a
+    loss raises after the last copy."""
+    import wholebox
+    by_family = wholebox.families_of([jobs[i] for i in jobs if jobs[i]["family"] in families])
+    clips = {j["input"] for js in by_family.values() for j in js} | \
+        {j["input"] for js in checks.values() for j in js}
+    staged = box_stage(a.run, name, clips)
+    (staged / "plan.json").write_text(json.dumps({
+        "instance_type": plan["instance_type"],
+        "families": [{"family": f, "jobs": by_family[f]} for f in families if f in by_family]}))
+    (staged / "checkset.json").write_text(json.dumps(checks))
+    expected = max(m["expected_s"] for m in plan["machines"])
+    lifetime = int((wholebox.SETUP_S + wholebox.LIFETIME_FACTOR * expected) / 60) + 1
+
+    def spec_for(region: str) -> SessionSpec:
+        return SessionSpec(region=region, instance_type=plan["instance_type"],
+                           purpose=plan_purpose(a), lifetime_minutes=lifetime,
+                           budget_usd=a.budget, on_demand=False, root_gb=a.root_gb,
+                           spill=False, launch_wait_minutes=1,
+                           arch=image_arch(plan["instance_type"]),
+                           tags={"Owner": "bench", "Series": a.series, "Layout": "half"})
+
+    regions = wholebox.capacity_regions(spot_price, plan["instance_type"])
+    local = a.run / "series" / a.series / name
+    s = wholebox.open_session(spec_for, regions, stop, clients)
+    try:
+        s.upload(staged, "bench")
+        s.run_detached(prepare_command(), "bench/prepare.log", 20, max_errors=0)
+        s.start_detached(half_command(a.series), "bench/half.log")
+        chaos = getattr(a, "chaos", False)
+        poll = wholebox.REHEARSAL_POLL_S if chaos else wholebox.POLL_S
+        judged = False
+        while True:
+            if stop.wait(poll):
+                s.ssh("touch bench/STOP", check=False, quiet=True)
+            s.download_new("bench/out", local, CHECKPOINT)
+            records = wholebox.read_records(local / "encodes.jsonl")
+            if not judged and any(r.get("check_done") == "start" for r in records):
+                judged = True
+                why = judge_start_set(name, local.parent)
+                if why:
+                    s.ssh("touch bench/STOP", check=False, quiet=True)
+                    raise StartSetRefused(why)
+            if chaos and wholebox.settled_families(records):
+                a.chaos = False  # one forced reclaim per rehearsal; the replacement finishes
+                print(f"{name}: rehearsal: terminating {s.instance_id} (a forced reclaim)")
+                s.ec2.terminate_instances(InstanceIds=[s.instance_id])
+                raise BoxLost("rehearsal reclaim")
+            status = s.ssh("cat bench/half.log.status 2>/dev/null", check=False, quiet=True)
+            if status.returncode != 0:
+                if s.state() != "running":
+                    raise BoxLost(f"the instance is {s.state()}")
+                continue
+            if status.stdout.strip():
+                s.download_new("bench/out", local, CHECKPOINT)
+                records = wholebox.read_records(local / "encodes.jsonl")
+                refused = [r["refused"] for r in records if "refused" in r]
+                if refused:
+                    raise BoxRefused(refused[-1])
+                return wholebox.settled_families(records)
+    finally:
+        s.__exit__(None, None, None)
+
+
+def judge_start_set(name: str, series_dir: Path) -> str | None:
+    """V6 (D13): why machine `name`'s start check set refuses it, or None: its level among the
+    start sets of the series' machines so far (records under `series_dir`, the report's
+    measure) is more than CHECK_SET_LIMIT off. The first machine of a series has no
+    comparison here; the report judges it against them all."""
+    import wholebox
+    records = [{**r, "box": path.parent.name}
+               for path in sorted(series_dir.glob("box*/encodes.jsonl"))
+               for r in wholebox.read_records(path)]
+    ratio = wholebox.start_set_ratio(name, records)
+    if ratio is None or abs(ratio - 1) <= wholebox.CHECK_SET_LIMIT:
+        return None
+    return f"V6: {name}'s start check set is {ratio:.4f} of the series' other machines"
+
+
+def run_half(a) -> None:
+    """BP-4 `run --layout half`: one thread per planned machine; a machine lost or interrupted
+    hands its unsettled families to a replacement; then the merge (report input)."""
+    import wholebox
+    require_capped_scope()
+    check_gate(a)
+    check_free_disk(a.run)
+    plan_path = a.run / wholebox.PLAN_FILE
+    if not plan_path.exists():
+        raise SystemExit(f"refused: no {wholebox.PLAN_FILE}: run `fleet.py plan-timing` first")
+    plan = json.loads(plan_path.read_text())
+    if plan["series"] != a.series:
+        raise SystemExit(f"refused: the plan is for series {plan['series']}, not {a.series}")
+    # a machine's session budget covers its lifetime at the spot cap (1.5 x today's price)
+    # in the dearest region the capacity search may take (D14: up to SPILL_PRICE_FACTOR x
+    # home's price; a budget sized on home's price refused eu-central-1, 2026-11-25)
+    longest = max(m["expected_s"] for m in plan["machines"])
+    need = round(1.5 * wholebox.SPILL_PRICE_FACTOR * plan["price_per_h"] * (wholebox.SETUP_S + wholebox.LIFETIME_FACTOR
+                                              * longest) / 3600 + 0.05, 2)
+    if a.budget < need:
+        say(f"each machine's session budget raised from ${a.budget} to ${need} (its lifetime "
+            f"at the spot cap)")
+        a.budget = need
+    jobs = {j["id"]: {**j, "expected_s": plan["jobs"].get(j["id"], 1.0)}
+            for j in json.loads((a.run / "jobs.json").read_text()) if j["id"] in plan["jobs"]}
+    checks = wholebox.check_jobs(list(jobs.values()))
+    work = wholebox.Assignments(plan)
+    started = datetime.datetime.now(datetime.timezone.utc).strftime("%H%M%S")
+    base = a.run / "series" / a.series
+    base.mkdir(parents=True, exist_ok=True)
+    from aws_session import SharedClients
+    clients = SharedClients()
+
+    def machine_slot(index: int, stop: threading.Event) -> None:
+        from botocore.exceptions import BotoCoreError, ClientError
+        barren, attempt = 0, 0
+        while work.remaining(index) and barren < wholebox.MAX_ATTEMPTS and not stop.is_set():
+            name = f"box{index}-{started}-{attempt}"
+            attempt += 1
+            settled: set[str] = set()
+            try:
+                settled = serve_machine(a, plan, jobs, checks, work.remaining(index), name,
+                                        stop, clients)
+            except BoxRefused:
+                stop.set()
+                raise
+            except (*LOST_BOX_ERRORS, ClientError, BotoCoreError) as why:
+                print(f"{name}: {type(why).__name__}: {(str(why).splitlines() or ['?'])[0]}")
+                settled = set() if isinstance(why, StartSetRefused) else \
+                    wholebox.settled_families(wholebox.read_records(base / name / "encodes.jsonl"))
+            got = work.settle(index, settled)
+            barren = 0 if got else barren + 1
+            print(f"{name}: settled {got}; {len(work.remaining(index))} families left")
+
+    logs = {m["index"]: base / f"machine{m['index']}.log" for m in plan["machines"]}
+    failed = drive(logs, machine_slot)
+    merge(a.run, a.series)
+    left = {i: work.remaining(i) for i in logs if work.remaining(i)}
+    if failed or left:
+        raise SystemExit(f"refused: machines {failed} failed; unsettled families {left}")
+    say(f"{a.series}: every planned family settled; records in {base}")
 
 
 #: `status` measures each stage's rate over this window.
@@ -1661,6 +1868,37 @@ def rehearsal_jobs(jobs: list[dict], clips: int) -> list[dict]:
     return [j for j in jobs if j["input"] in chosen or j["id"] in longest]
 
 
+def rehearse_half(a) -> None:
+    """T22 for BP-4: a tiny sample of each run on one whole machine of the series' type, with a
+    forced reclaim after its first settled family (a replacement codes the rest), then BP-4's
+    V6/V24 on the merged records. Encoding and timing only (scoring is its own step)."""
+    import argparse as ap_
+    import report
+    import wholebox
+    for source in a.runs:
+        target = a.out / source.parent.name
+        planned = json.loads((source / "jobs.json").read_text())
+        expected_seconds(planned, measured_durations(source.parent.parent))
+        jobs = rehearsal_jobs(planned, a.clips)
+        sample = a.out / f"{source.parent.name}-jobs.json"
+        a.out.mkdir(parents=True, exist_ok=True)
+        sample.write_text(json.dumps(jobs))
+        stage(target, sample, source / "stage" / "bin", source / "stage" / "cfg",
+              source / "stage" / "clips")
+        common = dict(run=target, series=a.series, machines=1, price=None)
+        plan_timing(ap_.Namespace(**common))
+        run_half(ap_.Namespace(**common, budget=a.budget, root_gb=40, plan="rehearsal",
+                               chaos=True, rehearsal=True, ungated=None))
+        records = [json.loads(line) for line in
+                   (target / "series" / a.series / "encodes.jsonl").read_text().splitlines()]
+        valid, refused = report.half_records(a.series, records)
+        if refused:
+            raise SystemExit(f"refused: rehearsal of {source.parent.name}: {refused}")
+        say(f"rehearsal of {source.parent.name}: {len(valid)} valid times of {len(jobs)} jobs "
+            f"over {len({r['box'] for r in valid})} machines")
+    record_gate("rehearsal", runs=[str(r) for r in a.runs], out=str(a.out), layout="half")
+
+
 def rehearse(a) -> None:
     """BP-3.11 (owner, 2026-11-24): the whole pipeline on a sample before any full run, on the
     same commit of the tools: stage, encode and time (2 boxes, one forced reclaim), validity as
@@ -1668,6 +1906,8 @@ def rehearse(a) -> None:
     launched only after this passes; every failure of 2026-11-24 would have shown here."""
     import argparse as ap_
     import report
+    if getattr(a, "layout", "queue") == "half":
+        return rehearse_half(a)
     for source in a.runs:
         target = a.out / source.parent.name
         planned = json.loads((source / "jobs.json").read_text())
@@ -1682,6 +1922,7 @@ def rehearse(a) -> None:
                       lifetime=45, root_gb=40, on_demand=False, packed=0,
                       discard_streams=False, vcpu_cap=a.vcpu_cap, background_share=0.0,
                       canaries=3, score_workers=0, rescore=None, ids=None, no_merge=False,
+                      verify_scorer=False,
                       score_bin=None, tag="", type=None, type_given=False)
         run(ap_.Namespace(**common, step="run", boxes=2, chaos=True, rehearsal=True, ungated=None,
                           target_minutes=15,
@@ -1732,12 +1973,20 @@ def main() -> None:
     rh.add_argument("--series", default="c8i")
     rh.add_argument("--clips", type=int, default=2, help="clips per run (whole clips)")
     rh.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP)
+    rh.add_argument("--layout", choices=("queue", "half"), default="queue",
+                    help="half: BP-4 whole machines (encode and timing only)")
+    rh.add_argument("--budget", type=float, default=1.0, help="(half) USD per machine")
     stt = sub.add_parser("status", help="measured progress, ETAs and spend (BP-3.11)")
     stt.add_argument("runs", type=Path, nargs="+")
     stt.add_argument("--since", help="the plan's start (ISO, UTC): spend from the benchmark's "
                                      "own ledger rows since then")
     stt.add_argument("--group", action="store_true",
                      help="the runs are one dataset's: print their combined count (= missing)")
+    pt = sub.add_parser("plan-timing", help="BP-4: the whole-machine timing plan (D13-D15)")
+    pt.add_argument("run", type=Path)
+    pt.add_argument("--series", required=True, help="c8i or c8g (the chip)")
+    pt.add_argument("--machines", type=int, default=1)
+    pt.add_argument("--price", type=float, help="USD/h (default: today's home spot price)")
     dd = sub.add_parser("dedupe-stage")
     dd.add_argument("run", type=Path)
     dd.add_argument("--clips", type=Path, required=True)
@@ -1763,6 +2012,8 @@ def main() -> None:
         rehearse(a)
     elif a.step == "status":
         status(a.runs, a.since, a.group)
+    elif a.step == "plan-timing":
+        plan_timing(a)
     elif a.step == "dedupe-stage":
         say(f"dedupe: {dedupe_stage(a.run, a.clips) / 1e9:.1f} GB freed (BP-3.5)")
     elif a.step == "prune":
@@ -1770,6 +2021,8 @@ def main() -> None:
         say(f"pruned {files} scored Fixed QP streams, {size / 1e9:.1f} GB (BP-3.5)")
     elif a.step == "score":
         score(a)
+    elif getattr(a, "layout", "queue") == "half":
+        run_half(a)
     else:
         run(a)
 
@@ -1805,6 +2058,13 @@ def add_run_args(rn) -> None:
     rn.add_argument("--discard-streams", action="store_true",
                     help="(run) a re-timing run: hashes and sizes only, no streams kept")
     rn.add_argument("--rescore", help="(score) score these families again (fnmatch)")
+    rn.add_argument("--local", action="store_true",
+                    help="(score) on this PC's GPU scoring service (BP-4.0 D16); refuses a "
+                         "scorer build not verified by tools/bench/verify_scorer.py (D19)")
+    rn.add_argument("--follow", type=float, default=0, metavar="MINUTES",
+                    help="(score --local) repeat passes while streams arrive; stop after this "
+                         "many minutes with nothing new")
+    rn.add_argument("--verify-scorer", action="store_true", help=argparse.SUPPRESS)
     rn.add_argument("--tag", default="", help="(score) a name for this scoring pass's dirs")
     rn.add_argument("--series", required=True)
     rn.add_argument("--type", help=f"default {TIMING_TYPE} for timing, {ARM_SCORE_TYPES[0]} "
@@ -1819,6 +2079,9 @@ def add_run_args(rn) -> None:
     rn.add_argument("--score-workers", type=int, default=0,
                     help="scoring workers per box; 0 (default): as many as the box's CPUs and "
                          "memory allow")
+    rn.add_argument("--layout", choices=("queue", "half"), default="queue",
+                    help="(run) half: BP-4 whole bare-metal machines at half load, from "
+                         "`plan-timing` (D13); queue: BP-3's one encode per small box")
     rn.add_argument("--budget", type=float, default=1.0)
     rn.add_argument("--lifetime", type=int, default=90)
     rn.add_argument("--root-gb", type=int, default=16)

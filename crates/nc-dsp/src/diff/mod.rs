@@ -211,6 +211,9 @@ pub(crate) type HalfpelCrossFn = unsafe fn(
 pub(crate) type Sse8x8RowFn =
     unsafe fn(src: &[u8], src_stride: usize, pred: &[u8], pred_stride: usize, out: &mut [u32]);
 
+/// Total squared error over two planes of the same size.
+pub(crate) type PlaneSseFn = unsafe fn(&nc_common::PlaneView<'_>, &nc_common::PlaneView<'_>) -> u64;
+
 /// Residual sums and squares of separate 8x8 cells along eight rows.
 pub(crate) type Variance8x8RowFn =
     unsafe fn(src: &[u8], src_stride: usize, pred: &[u8], pred_stride: usize, out: &mut [Variance]);
@@ -227,5 +230,6 @@ pub(crate) struct DiffFns {
     pub sub_pixel_variance: [SubpelVarianceFn; 5],
     pub halfpel_cross: Option<[HalfpelCrossFn; 3]>,
     pub sse_8x8_row: Sse8x8RowFn,
+    pub plane_sse: PlaneSseFn,
     pub variance_8x8_row: Option<Variance8x8RowFn>,
 }

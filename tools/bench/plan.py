@@ -2,8 +2,8 @@
 """Benchmark job plan: every encode's command, built from the fairness record only.
 
     python3 tools/bench/plan.py --clips CLIPS.json --out JOBS.json [--families a,b|all]
-        [--mode cbr|qp] [--rungs 300,500,...] [--frames 150] [--keyint 300]
-        [--sealed --frozen-commit HASH]
+        [--mode cbr|qp] [--rungs 300,500,...] [--frames 150] [--long-frames 600]
+        [--keyint 150] [--sealed --frozen-commit HASH]
 
 The first piece of BP-3's `tools/bench` (docs/benchmark-procedure.md section 13): it turns a clip
 list and a family list into one job per encode, each command taken from
@@ -17,9 +17,15 @@ bitrate is not planned, and a clip without `source_kbps` is refused. Fixed QP pl
 base quantizers of the encoder's scale (`nceval.ctc.conditions.POINTS`). A family the record
 does not chart in a mode (`fairness.NotCharted`) is left out and named on stderr.
 
-Each job: id, family, variant ("record"), input, w, h, fps, frames, kbps, rung, qp, class,
-codec, container, decoder (the codec's standard decoder, ours included: section 7), argv
-(placeholders {BIN} {CFG} {INPUT} {OUTPUT} for the box).
+Windows (BP-4.0, D7/D8): every clip is coded once. A clip whose entry gives
+`frames_available` of at least --long-frames is coded at that length, every other clip at
+--frames; a key comes every --keyint frames. The job lists the windows it serves (`windows`):
+the short one always, read from the first --frames frames of the encode (report.py), and the
+long one when coded at it. No clip is coded twice.
+
+Each job: id, family, variant ("record"), input, w, h, fps, frames, windows, keyint, kbps,
+rung, qp, class, codec, container, decoder (the codec's standard decoder, ours included:
+section 7), argv (placeholders {BIN} {CFG} {INPUT} {OUTPUT} for the box).
 """
 
 from __future__ import annotations
@@ -58,11 +64,17 @@ Q63_TOOLS = ("SvtAv1EncApp", "svc_encoder_rtc", "aomenc", "vpxenc")
 STANDARD_DECODER = {"h264": "ffmpeg", "hevc": "ffmpeg", "vvc": "ffmpeg", "av1": "ffmpeg",
                     "vp9": "ffmpeg", "av2": "avmdec"}
 SEALED_LOG = REPO / "docs" / "results" / "sealed-log.md"
-#: BP-3.4 (owner): the anchor, x264 medium and its per-metric twins, also codes one point past
+#: BP-3.4 (owner): the anchor, x264 medium and its per-metric twins, also codes points past
 #: each end of the ladder, so every other family's curve lies inside its quality range and BD
 #: needs no extrapolation. These points serve the anchor's BD curve only (report.py).
 ANCHOR_FAMILIES = ("x264-medium", "x264-medium~psnr", "x264-medium~ssim")
-ANCHOR_LOW, ANCHOR_HIGH = 0.5, 2.0   # x the bottom and top CBR rung
+ANCHOR_LOW = 0.5   # x the bottom CBR rung
+#: x the top CBR rung; 4x added by the owner on 2026-11-25 (D11, T30) so that encoders whose
+#: curves lie above x264's quality range keep their clips.
+ANCHOR_HIGH = (2.0, 4.0)
+#: BP-4.0 windows (D7, D8): the short window every clip gets, the long one where the source
+#: allows it, and the key interval in both (dev's L3 and final check: nceval.key_shares).
+SHORT_FRAMES, LONG_FRAMES, KEY_INTERVAL = 150, 600, 150
 #: Fixed QP: one CTC step past each end of the QP table, within H.264's QP range.
 ANCHOR_QP_STEP, H264_MAX_QP = 5, 51
 
@@ -90,31 +102,44 @@ def stream_kind(family: str, tool: str) -> tuple[str, str]:
 
 def anchor_points(clip: dict, rungs: list[int], mode: str,
                   qps: tuple[int, ...]) -> list[tuple[int, int, bool]]:
-    """BP-3.4: the anchor's extra points past each end of the ladder, as (point, kbps, True).
+    """The anchor's extra points past each end of the ladder, as (point, kbps, True).
 
-    CBR: 0.5x the bottom rung and 2x the top, scaled like every rung. Where 2x the top is over
-    half the source rate, the anchor codes the cap itself if it lies above the top rung's
-    target, and nothing otherwise (the source is then too compressed to go higher)."""
+    CBR: 0.5x the bottom rung, and 2x and 4x the top (D11), scaled like every rung. A top point
+    over half the source rate becomes the cap itself if the cap lies above the top rung's target
+    and no lower top point is already at it; otherwise it is not coded (the source is then too
+    compressed to go higher)."""
     if mode == "qp":
         return [(qps[0] - ANCHOR_QP_STEP, 0, True),
                 (min(qps[-1] + ANCHOR_QP_STEP, H264_MAX_QP), 0, True)]
     cap = SOURCE_RATE_SHARE * clip["source_kbps"]
     low = scaled_kbps(rungs[0], clip) * ANCHOR_LOW
     top = scaled_kbps(rungs[-1], clip)
-    high = min(top * ANCHOR_HIGH, cap)
     out = [(round(rungs[0] * ANCHOR_LOW), max(1, round(low)), True)] if low <= cap else []
-    if high > top:
-        out.append((round(rungs[-1] * ANCHOR_HIGH), round(high), True))
+    coded = {round(top)}
+    for factor in ANCHOR_HIGH:
+        high = round(min(top * factor, cap))
+        if high > top and high not in coded:
+            coded.add(high)
+            out.append((round(rungs[-1] * factor), high, True))
     return out
 
 
+def clip_frames(clip: dict, short: int, long: int | None) -> tuple[int, list[int]]:
+    """(frames to code, windows served): the long window when the clip's source allows it
+    (`frames_available`), else the short one; the short window is always served."""
+    if long and clip.get("frames_available", 0) >= long:
+        return long, [short, long]
+    return short, [short]
+
+
 def plan(clips: list[dict], families: list[str], mode: str, rungs: list[int], frames: int,
-         keyint: int, anchor_only: bool = False, arch: str = "x86_64") -> list[dict]:
+         keyint: int, anchor_only: bool = False, long_frames: int | None = None) -> list[dict]:
     record = fairness.load()
     known = fairness.families()
     jobs, not_charted = [], set()
     for clip in clips:
         num, den = frame_rate(clip["fps"])
+        coded, windows = clip_frames(clip, frames, long_frames)
         if mode == "cbr" and not clip.get("source_kbps"):
             raise SystemExit(f"refused: {clip['name']} has no source_kbps (the 50 % rule)")
         targets = [(r, scaled_kbps(r, clip)) for r in rungs]
@@ -131,10 +156,10 @@ def plan(clips: list[dict], families: list[str], mode: str, rungs: list[int], fr
             for point, kbps, anchor_extra in points:
                 values = {"BIN": "{BIN}", "CFG": "{CFG}", "INPUT": "{INPUT}", "OUTPUT": "{OUTPUT}",
                           "W": clip["width"], "H": clip["height"], "FPS_NUM": num, "FPS_DEN": den,
-                          "N": frames, "KEYINT": keyint}
+                          "N": coded, "KEYINT": keyint}
                 values.update({"KBPS": kbps} if mode == "cbr" else {"QP": point})
                 try:
-                    argv = fairness.command(family, mode, values, record, arch)
+                    argv = fairness.command(family, mode, values, record)
                 except fairness.NotCharted:
                     not_charted.add(family)
                     break
@@ -143,7 +168,8 @@ def plan(clips: list[dict], families: list[str], mode: str, rungs: list[int], fr
                              "anchor_extra": anchor_extra,
                              "family": family, "variant": "record", "input": clip["name"],
                              "w": clip["width"], "h": clip["height"], "fps": f"{num}/{den}",
-                             "frames": frames, "kbps": kbps, "rung": point if mode == "cbr" else 0,
+                             "frames": coded, "windows": windows, "keyint": keyint,
+                             "kbps": kbps, "rung": point if mode == "cbr" else 0,
                              "qp": point if mode == "qp" else 0,
                              "class": clip.get("content_class", clip.get("class", "")),
                              "codec": codec, "container": container,
@@ -190,14 +216,16 @@ def main() -> None:
     ap.add_argument("--families", default="all")
     ap.add_argument("--mode", choices=("cbr", "qp"), default="cbr")
     ap.add_argument("--rungs", default=",".join(map(str, LADDER_720P30)))
-    ap.add_argument("--frames", type=int, default=150)
-    ap.add_argument("--keyint", type=int, default=300)
+    ap.add_argument("--frames", type=int, default=SHORT_FRAMES,
+                    help="the short window, coded for every clip")
+    ap.add_argument("--long-frames", type=int, default=LONG_FRAMES,
+                    help="the long window, coded instead for clips whose `frames_available` "
+                         "reaches it (0: none)")
+    ap.add_argument("--keyint", type=int, default=KEY_INTERVAL)
     ap.add_argument("--sealed", action="store_true",
                     help="a sealed (publishable) run: refuse excluded clips, an unfrozen tree "
                          "and a set without a sealed-log entry (V22)")
     ap.add_argument("--frozen-commit", help="the frozen procedure commit (a sealed run)")
-    ap.add_argument("--arch", choices=("x86_64", "aarch64"), default="x86_64",
-                    help="the timing machine's architecture (per-arch record arguments)")
     ap.add_argument("--anchor-extra-only", action="store_true",
                     help="only the anchor's extra points (BP-3.4), for a run that lacks them")
     a = ap.parse_args()
@@ -207,7 +235,7 @@ def main() -> None:
         check_sealed(data, clips, a.frozen_commit)
     jobs = plan(clips, select(a.families), a.mode,
                 [int(r) for r in a.rungs.split(",")], a.frames, a.keyint, a.anchor_extra_only,
-                a.arch)
+                a.long_frames or None)
     if a.anchor_extra_only:
         jobs = [j for j in jobs if j["anchor_extra"]]
     a.out.write_text(json.dumps(jobs, indent=0) + "\n")
