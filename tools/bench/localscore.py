@@ -385,11 +385,10 @@ SCORE_INDEX_ENV = "NC_BENCH_SCORE_INDEX"
 
 
 def score_files(bench: Path) -> list[Path]:
+    # not the shards' files: they are merged into out/scores.jsonl and removed at a pass's end
     pats = ("bp4-*/series/*/scores.jsonl", "bp4-*/series/*/score*local-*/out/scores.jsonl",
-            "bp4-*/series/*/score*local-*/shard*/scores.jsonl",
             "bp4-*/runs/*/series/*/scores.jsonl",
-            "bp4-*/runs/*/series/*/score*local-*/out/scores.jsonl",
-            "bp4-*/runs/*/series/*/score*local-*/shard*/scores.jsonl")
+            "bp4-*/runs/*/series/*/score*local-*/out/scores.jsonl")
     return sorted({p for pat in pats for p in bench.glob(pat)})
 
 
@@ -403,7 +402,11 @@ def refresh_index(index_dir: Path, bench: Path) -> dict[str, list]:
         path = index_dir / "index.json"
         state = json.loads(path.read_text()) if path.exists() else {"seen": {}, "sha": {}}
         for f in score_files(bench):
-            start, size = state["seen"].get(str(f), 0), f.stat().st_size
+            try:
+                size = f.stat().st_size
+            except FileNotFoundError:
+                continue  # removed since the glob
+            start = state["seen"].get(str(f), 0)
             if size < start:
                 start = 0  # rewritten
             if size == start:
@@ -443,9 +446,15 @@ def copy_known(base: Path, series: str, todo: list[dict]) -> list[dict]:
         if not hit:
             left.append(r)
             continue
-        with open(hit[0], "rb") as fh:
-            fh.seek(hit[1])
-            rec = json.loads(fh.read(hit[2]))
+        try:
+            with open(hit[0], "rb") as fh:
+                fh.seek(hit[1])
+                rec = json.loads(fh.read(hit[2]))
+            if rec.get("stream_sha256") != r.get("stream_sha256"):
+                raise ValueError("the indexed line moved")
+        except (OSError, ValueError):
+            left.append(r)  # the indexed record is gone or moved: score it
+            continue
         source = Path(hit[0])
         origin = next((p for p in source.parents if p.parent.name == "series"), source.parent)
         rec.update(id=r["id"], family=r.get("family", rec.get("family")), series=series,
