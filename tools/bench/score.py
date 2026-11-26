@@ -79,6 +79,8 @@ SIZED_DECODERS = {Codec.AV1: "aomdec", Codec.VP9: "vpxdec"}
 PROGRESS_EVERY = 10
 #: "1": decode into memory (memfd) instead of a file under the clips directory (the PC).
 DECODE_IN_MEMORY_ENV = "NC_SCORE_DECODE_IN_MEMORY"
+#: Bytes the pass's decodes may hold at once (workers are capped to fit it).
+MEMORY_BUDGET_ENV = "NC_SCORE_MEMORY_BUDGET"
 DROP_SUFFIX = "+drop"
 
 
@@ -357,6 +359,10 @@ def worker_cap(requested: int, jobs: list[dict], meminfo: str | None = None,
     text = meminfo if meminfo is not None else Path("/proc/meminfo").read_text()
     mem = dict(line.split(":", 1) for line in text.splitlines())
     available = int(mem["MemAvailable"].split()[0]) * 1024 - MEMORY_MARGIN_BYTES
+    if os.environ.get(MEMORY_BUDGET_ENV):
+        # a pass running inside a memory-capped unit (the PC): its decodes fit that cap, not
+        # the machine's free memory (2026-11-26: an uncapped pass took the terminal to an OOM)
+        available = min(available, int(os.environ[MEMORY_BUDGET_ENV]))
     cpus = cpus or os.cpu_count() or 1
     requested = min(requested, cpus) if requested else cpus  # 0: one worker per CPU
     return max(1, min(requested, available // (2 * decoded + WORKER_OVERHEAD_BYTES)))
