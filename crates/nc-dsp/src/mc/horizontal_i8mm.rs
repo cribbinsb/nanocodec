@@ -6,7 +6,7 @@ use core::arch::aarch64::{
     vmovn_s16, vqtbl1q_u8, vreinterpretq_s16_s32, vuzp1q_s16,
 };
 
-const SAMPLES: [[u8; 16]; 2] = [
+pub(super) const SAMPLES: [[u8; 16]; 2] = [
     [0, 1, 2, 3, 4, 5, 6, 7, 2, 3, 4, 5, 6, 7, 8, 9],
     [4, 5, 6, 7, 8, 9, 10, 11, 6, 7, 8, 9, 10, 11, 12, 13],
 ];
@@ -41,22 +41,43 @@ impl SixTap {
         reason = "keep matrix operations in the row loop"
     )]
     pub(super) unsafe fn sum(&self, row: *const u8, bias: int32x4_t) -> int16x8_t {
-        // SAFETY: supplied by the caller. The matrix instructions only use registers.
-        unsafe {
-            let pixels = vld1q_u8(row);
-            let first = vqtbl1q_u8(pixels, self.samples[0]);
-            let second = vqtbl1q_u8(pixels, self.samples[1]);
-            let (mut low, mut high) = (bias, bias);
-            core::arch::asm!(
-                ".arch_extension i8mm",
-                "usmmla {low:v}.4s, {first:v}.16b, {taps:v}.16b",
-                "usmmla {high:v}.4s, {second:v}.16b, {taps:v}.16b",
-                low = inout(vreg) low, high = inout(vreg) high,
-                first = in(vreg) first, second = in(vreg) second,
-                taps = in(vreg) self.coefficients,
-                options(pure, nomem, nostack, preserves_flags),
-            );
-            vuzp1q_s16(vreinterpretq_s16_s32(low), vreinterpretq_s16_s32(high))
-        }
+        // SAFETY: the caller supplies 16 readable bytes and I8MM.
+        unsafe { matrix_sum(vld1q_u8(row), self.samples, self.coefficients, bias) }
+    }
+}
+
+/// The first eight outputs from two four-output byte matrix products.
+///
+/// # Safety
+///
+/// Requires I8MM. The input and masks must place all samples used by the
+/// filter in the eight-byte matrix rows, and each sum must fit i16.
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    reason = "keep matrix operations in the row loop"
+)]
+pub(super) unsafe fn matrix_sum(
+    pixels: uint8x16_t,
+    samples: [uint8x16_t; 2],
+    coefficients: int8x16_t,
+    bias: int32x4_t,
+) -> int16x8_t {
+    // SAFETY: the caller enables I8MM and supplies the filter operands. The
+    // two accumulators only touch registers.
+    unsafe {
+        let first = vqtbl1q_u8(pixels, samples[0]);
+        let second = vqtbl1q_u8(pixels, samples[1]);
+        let (mut low, mut high) = (bias, bias);
+        core::arch::asm!(
+            ".arch_extension i8mm",
+            "usmmla {low:v}.4s, {first:v}.16b, {taps:v}.16b",
+            "usmmla {high:v}.4s, {second:v}.16b, {taps:v}.16b",
+            low = inout(vreg) low, high = inout(vreg) high,
+            first = in(vreg) first, second = in(vreg) second,
+            taps = in(vreg) coefficients,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+        vuzp1q_s16(vreinterpretq_s16_s32(low), vreinterpretq_s16_s32(high))
     }
 }

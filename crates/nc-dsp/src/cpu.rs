@@ -21,7 +21,7 @@ pub enum Isa {
     Avx512,
     /// `AArch64` Advanced SIMD.
     Neon,
-    /// AArch64 SVE2 with NEON fallbacks on Linux.
+    /// `AArch64` SVE2 with NEON fallbacks on Linux.
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     Sve2,
     /// WebAssembly 128-bit SIMD.

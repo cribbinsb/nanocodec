@@ -121,6 +121,7 @@ struct Bounds {
 /// where the current block is.
 #[allow(clippy::struct_excessive_bools, reason = "the tile's running flags")]
 struct Tile<'a, 't> {
+    dsp: &'a nc_dsp::Dsp,
     frame: &'a FrameHeader,
     sequence: &'a SequenceHeader,
     reader: Reader<'a>,
@@ -238,8 +239,8 @@ pub struct FrameInputs<'a> {
     pub masks: &'a InterMasks,
     /// Cached diagonal transform scan tables.
     pub scans: &'a Rc<Scans>,
-    /// Pre-dispatched SIMD block-copy kernels.
-    pub copies: nc_dsp::BlockCopy,
+    /// Pre-dispatched pixel kernels.
+    pub dsp: &'a nc_dsp::Dsp,
     /// The references' motion: display orders and temporal fields.
     pub motion: &'a [ReferenceMotion; REFERENCES],
     /// The primary reference's segment map, where the frame predicts
@@ -251,6 +252,10 @@ pub struct FrameInputs<'a> {
 /// # Errors
 /// Names the first tool the layer does not have yet; malformed and
 /// truncated data.
+#[expect(
+    clippy::too_many_lines,
+    reason = "initialize and decode the tile in one place"
+)]
 pub fn decode_tile(
     sequence: &SequenceHeader,
     frame: &FrameHeader,
@@ -279,6 +284,7 @@ pub fn decode_tile(
     let previous_segments =
         SegmentMaps::predicting(filters.segments.as_ref(), inputs.previous_segments);
     let mut tile = Tile {
+        dsp: inputs.dsp,
         frame,
         sequence,
         // TIP frames code no symbols: their reader is never read.
@@ -343,7 +349,7 @@ pub fn decode_tile(
         reference_pictures: inputs.references,
         masks: inputs.masks,
         inter_prediction: None,
-        inter_scratch: InterScratch::new(inputs.copies),
+        inter_scratch: InterScratch::default(),
         sub_pu_level: super::filters::edges::NO_SUB_PU,
         above_cache: AboveCache::default(),
         trace,

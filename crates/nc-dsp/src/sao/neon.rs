@@ -201,9 +201,9 @@ unsafe fn byte_stats<A: EdgeAccumulators>(
     offs: (isize, isize),
     rect: Rect,
 ) -> SaoStats {
+    const LANES: [u8; BYTES] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     let width = rect.x1 - rect.x0;
     let tail = width % BYTES;
-    const LANES: [u8; BYTES] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     // SAFETY: the array holds a full vector.
     let tail_mask = unsafe { vcltq_u8(vld1q_u8(LANES.as_ptr()), vdupq_n_u8(tail as u8)) };
     let mut acc = A::new();
@@ -258,17 +258,17 @@ unsafe fn edge_samples(
 ) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
     // SAFETY: NEON is enabled and every load takes a checked 16-byte slice.
     unsafe {
-        let c = vld1q_u8(center[x..x + BYTES].as_ptr());
-        let a = vld1q_u8(left[x..x + BYTES].as_ptr());
-        let b = vld1q_u8(right[x..x + BYTES].as_ptr());
-        let s = vld1q_u8(source[x..x + BYTES].as_ptr());
+        let middle = vld1q_u8(center[x..x + BYTES].as_ptr());
+        let before = vld1q_u8(left[x..x + BYTES].as_ptr());
+        let after = vld1q_u8(right[x..x + BYTES].as_ptr());
+        let original = vld1q_u8(source[x..x + BYTES].as_ptr());
         // Comparison masks are 0/255. Subtracting modulo 256 represents
-        // sign(c - neighbour) as 0, 1, 255; adding gives edges -2..2.
+        // sign(middle - neighbour) as 0, 1, 255; adding gives edges -2..2.
         let edge = vaddq_u8(
-            vsubq_u8(vcltq_u8(c, a), vcgtq_u8(c, a)),
-            vsubq_u8(vcltq_u8(c, b), vcgtq_u8(c, b)),
+            vsubq_u8(vcltq_u8(middle, before), vcgtq_u8(middle, before)),
+            vsubq_u8(vcltq_u8(middle, after), vcgtq_u8(middle, after)),
         );
-        (edge, s, c)
+        (edge, original, middle)
     }
 }
 

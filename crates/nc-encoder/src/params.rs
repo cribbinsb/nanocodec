@@ -1468,31 +1468,37 @@ param_group! {
         first_key_refine_full: 0.85, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness at which refinement weight reaches 1",
         first_key_refine_mv_shoulder: 1.0, [0.0, 16.0],
-            "rate control, with `rate.first_key_refine_qp`: per-block |mv| (px) below which no displacement decay is applied",
+            "rate control, with `rate.first_key_refine_qp`: per-block `|mv|` (px) below which no displacement decay is applied",
         first_key_refine_mv_scale: 3.0, [0.0, 32.0],
-            "rate control, with `rate.first_key_refine_qp`: exponential decay scale (px) for |mv| above shoulder (0 = off)",
+            "rate control, with `rate.first_key_refine_qp`: exponential decay scale (px) for `|mv|` above shoulder (0 = off)",
         first_key_refine_cam_shoulder: 1.0, [0.0, 16.0],
-            "rate control, with `rate.first_key_refine_qp`: camera_motion (px/frame) below which no global decay is applied",
+            "rate control, with `rate.first_key_refine_qp`: `camera_motion` (px/frame) below which no global decay is applied",
         first_key_refine_cam_scale: 2.0, [0.0, 32.0],
-            "rate control, with `rate.first_key_refine_qp`: exponential decay scale (px/frame) for camera_motion above shoulder (0 = off)",
+            "rate control, with `rate.first_key_refine_qp`: exponential decay scale (px/frame) for `camera_motion` above shoulder (0 = off)",
         first_key_cold_learn_damp: 0.7, [0.0, 1.0],
-            "rate control, with `rate.key_cap_frames_first`: damp cold-start inter model learn() weight on frames 2..4 when bits overshoot prediction after a capped first key",
+            "rate control, with `rate.key_cap_frames_first`: damp cold-start inter model `learn()` weight on frames 2..4 when bits overshoot prediction after a capped first key",
         r1_inter_min_3: 1.0, [0.0, 1.0],
-            "rate control, with `rate.first_key_refine_qp`: when 1, allow 8x8 inter partitions (planner.inter_min_log2=3) on frame 1 when refining",
+            "rate control, with `rate.first_key_refine_qp`: when 1, allow 8x8 inter partitions (`planner.inter_min_log2=3`) on frame 1 when refining",
         r1_rd_split: 1.0, [0.0, 1.0],
-            "rate control, with `rate.first_key_refine_qp`: when 1, enable RD partition search (planner.rd_split=1) on frame 1 when refining",
+            "rate control, with `rate.first_key_refine_qp`: when 1, enable RD partition search (`planner.rd_split=1`) on frame 1 when refining",
         r1_lambda_scale: 0.7, [0.0, 1.0],
-            "rate control, with `rate.first_key_refine_qp`: multiply frame 1 decision/planner lambda_scale by this when refining (0 = off)",
+            "rate control, with `rate.first_key_refine_qp`: multiply frame 1 decision/planner `lambda_scale` by this when refining (0 = off)",
         // Upward-only cold-start temporal scaling (L3 n=98, 150f, --strict-buffer, 2026-11-26):
         // H.264 J -0.28% [-0.47, -0.10], AV1 -0.32% [-0.55, -0.13],
         // HEVC -0.24% [-0.43, -0.11], VVC -0.18% [-0.35, -0.03] (0 guards on all 4).
         startup_temporal_ref: 0.18, [0.0, 1.0],
-            "rate control: when > 0, scale frame-1 inter bootstrap_step reference_bits upward by (temporal_hint / spatial_hint / this).clamp(1.0, 4.0) so high-motion starts do not overshoot",
+            "rate control: when > 0, scale frame-1 inter `bootstrap_step` `reference_bits` upward by `(temporal_hint / spatial_hint / this).clamp(1.0, 4.0)` so high-motion starts do not overshoot",
         // Zero-centered MC-confidence concentration on cadence base frames (L3 n=98,
         // 150f, --strict-buffer, 2026-11-26): HEVC -0.82%, VP9 -0.69%, AV1 -0.45%,
         // AV2 -0.30%, H.264 -0.27%, VVC -0.09% (0 guards on 5/6; HEVC 1-clip 10s pulse).
         base_mc_aq_qp: 4.0, [0.0, 12.0],
             "rate control: zero-centered per-block MC-confidence QP concentration on cadence base frames (f > 2, 0 = off)",
+        // Zero-centered temporal-persistence QP concentration on non-initial keys
+        // (2s periodic keys, 180f, --strict-buffer, 2026-11-26): improves quality
+        // (+0.004..+0.020 dB) and cuts periodic-key pulse (-0.03..-0.08 dB) across
+        // all 6 codecs at ~0% CPU and zero extra key bits.
+        key_aq_qp: 4.0, [0.0, 12.0],
+            "rate control: zero-centered per-block temporal-persistence QP concentration on non-initial key frames (key && f > 0, 0 = off)",
         // The horizon 10 -> 5 s with the debit term: 600-frame long clips
         // (keys every 10 s) AV1 J +0.12% at 5 s, +0.15% at 10 s against
         // the proportional controller; at 150 frames 5 s leaves 3-12 of

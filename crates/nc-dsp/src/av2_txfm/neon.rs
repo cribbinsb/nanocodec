@@ -5,7 +5,7 @@
 //!
 //! The eight-input layout and split wide row pass also appear in libaom's
 //! AV1 `av1_lowbd_fwd_txfm2d_32x32_neon` (BSD-2-Clause with AOM terms,
-//! see THIRD_PARTY.md). AV2 uses its own integer matrix.
+//! see `THIRD_PARTY.md`). AV2 uses its own integer matrix.
 
 use core::mem::MaybeUninit;
 
@@ -93,6 +93,10 @@ unsafe fn forward_wide<const N: usize, const C: usize>(
             *lane = I16x8::load(&residual[r * stride + x0..]);
         }
         forward_dct::<Av2Basis, I16x8, N>(&x, &mut y, C);
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "the two column halves index every row"
+        )]
         for half in 0..2 {
             let values: [I32x4; C] = core::array::from_fn(|i| y[i][half].round_shift(first));
             store_pass::<I32x4>(&values, x0 + half * I32x4::LANES, C, &mut g);

@@ -735,6 +735,10 @@ pub(crate) struct KeyAnchor {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the rate controller tracks independent coding decisions"
+)]
 pub(crate) struct RateController {
     settings: Settings,
     /// The codec's calibration (quantizer range, step limit, bootstrap).
@@ -972,6 +976,10 @@ impl FirstKeyModel {
 }
 
 impl RateController {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "initialize the rate controller from one validated configuration"
+    )]
     pub fn new(
         config: RateControlConfig,
         calibration: RateModel,
@@ -1307,7 +1315,12 @@ impl RateController {
             self.stats.frames == 0,
         )
     }
-    fn key_bits_cap_with(&self, cap_buffer: f64, lookahead_cap: f64, apply_first_frames: bool) -> f64 {
+    fn key_bits_cap_with(
+        &self,
+        cap_buffer: f64,
+        lookahead_cap: f64,
+        apply_first_frames: bool,
+    ) -> f64 {
         let phase = f64::from(self.repay_frames()) * self.uniform_budget();
         // The stream's first key is planned within the decoder buffer's
         // initial fullness (`RateControlConfig::buffer_initial_ms`), all
@@ -2415,6 +2428,10 @@ impl RateController {
     /// the level quantizer, like the flat pseudo-layer cadence).
     /// `share` is the frame's share of a buffer it shares with other frames
     /// of the same instant ([`LayerShare::WHOLE`]: none).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the quantizer decision follows coding order"
+    )]
     pub(crate) fn select(
         &mut self,
         key: bool,
@@ -3028,7 +3045,8 @@ impl RateController {
             }
             self.scheduled_key_debt =
                 (self.loan_inter_budget() * self.loan_boost - uniform).max(0.);
-            self.first_key_loan_credit = if self.stats.frames == 0 && self.first_key_keep_loan > 0. {
+            self.first_key_loan_credit = if self.stats.frames == 0 && self.first_key_keep_loan > 0.
+            {
                 (self.scheduled_key_debt - (bits as f64 - uniform).max(0.)).max(0.)
             } else {
                 0.
@@ -3036,8 +3054,7 @@ impl RateController {
         } else if refined {
             let extra = (bits as f64 - uniform).max(0.);
             let net_extra = (extra - std::mem::take(&mut self.first_key_loan_credit)).max(0.);
-            self.scheduled_key_debt =
-                (self.scheduled_key_debt + net_extra - (uniform - p)).max(0.);
+            self.scheduled_key_debt = (self.scheduled_key_debt + net_extra - (uniform - p)).max(0.);
             let frames = f64::from(self.repay_frames());
             let remaining = (frames - f64::from(self.frames_since_key)).max(1.);
             let repayment = self.scheduled_key_debt / remaining;
@@ -3102,6 +3119,10 @@ impl RateController {
         self.stats
     }
 
+    #[expect(
+        clippy::type_complexity,
+        reason = "the frame planner consumes the refinement parameters together"
+    )]
     pub(crate) fn first_key_mc_block_refine(
         &self,
         quantizer: u32,
@@ -3148,12 +3169,8 @@ impl RateController {
             return self.current;
         }
         let shifted = self.steps[self.current as usize] * step_ratio(-mean_refine_qp);
-        let q = nearest_quantizer(
-            &self.steps,
-            (self.settings.min, self.settings.max),
-            shifted,
-        )
-        .max(self.frame_min_quantizer);
+        let q = nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), shifted)
+            .max(self.frame_min_quantizer);
         if q < self.current {
             self.current = q;
         }
@@ -4413,6 +4430,9 @@ mod tests {
         }
         let q_base = base_hi.select(false, 1, high, LayerPosition::FLAT, &LayerShare::WHOLE);
         let q_tref = tref_hi.select(false, 1, high, LayerPosition::FLAT, &LayerShare::WHOLE);
-        assert!(q_tref > q_base, "high t/s must start coarser: {q_tref} vs {q_base}");
+        assert!(
+            q_tref > q_base,
+            "high t/s must start coarser: {q_tref} vs {q_base}"
+        );
     }
 }

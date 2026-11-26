@@ -174,10 +174,10 @@ tap-pair gather in `mc/avx2_byte_dot.rs`. In the wide AVX-512 tier VP9
 also uses the 32-output gather and sliding byte column in `mc/av1_avx512.rs`.
 VP9's 4- and 8-wide AVX2 rows pair two output rows in the same vector.
 VP9 uses signed SDOT sums from `mc/neon_dotprod.rs` for eight-tap
-horizontal filtering on capable AArch64 cores. Vertical VP9 consumes
-byte-clipped rows with widening products of each tap's magnitude.
-The scalar oracle and the plain NEON fallback cover those arithmetic
-and dispatch cases.
+horizontal filtering on capable AArch64 cores. The vertical I8MM tier
+uses the same rolling four-row transpose for vertical-only and two-axis VP9.
+For two-axis blocks the input to that pass is the byte-clipped horizontal
+prediction. The widening-multiply NEON path covers other shapes and CPUs.
 
 The relaxed SIMD128 filters share the source window, pair masks, byte
 gather, vertical interleave and dot in `mc/simd128_byte_dot.rs`. A VP9
@@ -203,6 +203,30 @@ The shared rows matched 306/306 preset streams. Native checkasm passed
 2,909,101 cases on each x86 tier and 3,064,091 on NEON. Plain and relaxed
 SIMD128 passed 2,909,101 and 3,171,245 cases. The outlined-SIMD checks found
 zero functions. Measurements are under `work/astra-kernels-20261119/`.
+
+### AArch64 high-bit-depth eight-tap rows (2026-11-26)
+
+AV1 sharp and VP9 full-tap interpolation share the eight-output halfword
+SDOT row in `simd/sve2.rs`. In VP9, libvpx's rolling four-row vertical
+schedule consumes the horizontally clipped samples. The vertical pass
+clips again before the optional rounded average. On Graviton4 the
+SVE2 tier cut 10-bit VP9 whole-decode time by 1.34% on crowd and 1.04% on pan,
+with identical frame hashes. NEON and SVE2 each passed 4,758,064 Checkasm
+cases.
+
+HEVC Main 10 luma preparation uses the same halfword row for horizontal
+and two-axis widths of 8 through 64. The shared separable driver keeps the
+HEVC intermediate scale and output bias. On Graviton4 the fractional
+prep kernel was 6–21% faster across 10- and 12-bit test fixtures. Decode of
+the Main 10 weighted-prediction conformance stream was 2.73% faster. The
+two 90-frame general clips stayed within 0.4% of baseline, with identical
+decoded frame hashes in all three.
+
+VVC Main 10 also uses this row for its six-fractional-bit luma predictor,
+including alternate half-pel coefficients. The shared separable passes
+keep VVC's uncentred intermediate. On Graviton4, whole decode was 2.53%
+faster on DMVR_A_3 and 1.00% faster on the 90-frame VVenC crowd stream,
+with identical decoded frame hashes.
 
 ## 6. Loop filters
 
