@@ -269,8 +269,11 @@ def prepare_command() -> str:
             f"install -y {APT} >/dev/null && sudo mkdir -p {TMPFS} && "
             f"sudo mount -t tmpfs -o size=90% tmpfs {TMPFS} && sudo chmod 777 {TMPFS} && "
             f"for c in bench/clips/*.yuv.zst; do [ -e \"$c\" ] || continue; "
-            f"zstd -dq \"$c\" -o {TMPFS}/$(basename \"$c\" .zst); "
-            f"done && mkdir -p bench/inbox bench/out && lscpu > bench/lscpu.txt && echo ready")
+            f"zstd -dq --rm \"$c\" -o {TMPFS}/$(basename \"$c\" .zst); "
+            # streams go to the tmpfs too: a metal box's 15 GB root filled with a run's clips
+            # and streams and killed its halfload mid-run (2026-11-26)
+            f"done && mkdir -p bench/inbox {TMPFS}/out && ln -sfn {TMPFS}/out bench/out && "
+            f"lscpu > bench/lscpu.txt && echo ready")
 
 
 def serve_command(series: str, discard: bool, packed: int, background: bool = False) -> str:
@@ -1557,11 +1560,14 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
                 print(f"{name}: rehearsal: terminating {s.instance_id} (a forced reclaim)")
                 s.ec2.terminate_instances(InstanceIds=[s.instance_id])
                 raise BoxLost("rehearsal reclaim")
-            status = s.ssh("cat bench/half.log.status 2>/dev/null", check=False, quiet=True)
+            status = s.ssh("cat bench/half.log.status 2>/dev/null; pgrep -f halfload.py >/dev/null "
+                           "|| echo DEAD", check=False, quiet=True)
             if status.returncode != 0:
                 if s.state() != "running":
                     raise BoxLost(f"the instance is {s.state()}")
                 continue
+            if status.stdout.strip() == "DEAD":  # halfload died without its exit status
+                raise BoxLost("halfload died on the box (see bench/half.log)")
             if status.stdout.strip():
                 s.download_new("bench/out", local, CHECKPOINT)
                 records = wholebox.read_records(local / "encodes.jsonl")
