@@ -1499,10 +1499,16 @@ def wholebox_price(instance_type: str) -> float:
     return price
 
 
+#: Owner, 2026-11-26 (D13 amended): one longest-first queue of all the machine's timed jobs,
+#: no filler. One family at a time kept a 48-slot machine about 25 % busy (most families are
+#: seconds of work; the per-family overhead dominated), so a run took 2-3x its machine time.
+HALF_QUEUE = "mixed"
+
+
 def half_command(series: str) -> str:
     return (f"(cd bench && sudo python3 -I halfload.py --plan plan.json --checkset "
             f"checkset.json --manifest manifest.json --series {series} --clips {TMPFS} "
-            f"--out out)")
+            f"--out out --queue {HALF_QUEUE})")
 
 
 def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: list[str],
