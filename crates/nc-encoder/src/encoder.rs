@@ -215,6 +215,7 @@ pub(super) struct LayerState {
     pub(super) reuse: Option<ReuseTerm>,
     /// The last frame the reuse term saw (the reference its state describes).
     pub(super) reuse_last_frame: Option<u64>,
+    pub(super) base_mc_aq_qp: f64,
     /// Per-layer quantizer offsets of a layered structure: fixed QP.
     pub(super) ladder: LayerLadder,
     /// The same for rate control (`layers.cbr_*`).
@@ -608,6 +609,7 @@ impl<B: CodecBackend> Encoder<B> {
                 aq,
                 reuse,
                 reuse_last_frame: None,
+                base_mc_aq_qp: f64::from(RateParams::from_overrides(&config.params).base_mc_aq_qp),
                 ladder: layer_params.fixed_ladder(config.temporal_layers),
                 rate_control_ladder: layer_params.rate_control_ladder(config.temporal_layers),
                 cadence,
@@ -1000,6 +1002,7 @@ impl<B: CodecBackend> Encoder<B> {
         let cadence_motion = motion
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
         let depth = self.inherited_depth(index, cadence_motion);
+        let cadence_base = self.is_cadence_base(index, references.position);
         let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_cadence_depth(depth);
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
@@ -1009,6 +1012,20 @@ impl<B: CodecBackend> Encoder<B> {
             }
             hint.motion = cadence_motion;
             hint.key_reuse_offset = key_reuse_offset;
+            if !rc_key
+                && index > 2
+                && self.forced_quantizer.is_none()
+                && self.layer.base_mc_aq_qp > 0.
+                && cadence_base
+                && let (Some(pre), Some(motion), Some(aq)) = (pre, motion, self.layer.aq.as_mut())
+            {
+                aq.apply_base_mc_concentration(
+                    pre,
+                    motion,
+                    self.layer.base_mc_aq_qp,
+                    hint.motion.map_or(0.0, |m| m.camera_motion),
+                );
+            }
             if let Some(aq) = self.layer.aq.as_mut().filter(|aq| aq.active()) {
                 if aq.reuse_only() {
                     // The cells' bit weights summed (`BlockAq::set_total_weight`).
