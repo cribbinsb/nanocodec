@@ -345,6 +345,8 @@ def heartbeat(out: Path) -> None:
 #: Memory per scoring worker beyond its decoded files (libvmaf's frame buffers and features,
 #: the decoder): a generous bound, so the cap errs towards fewer workers.
 WORKER_OVERHEAD_BYTES = 1 << 30
+#: A PC worker beside its decode: the thread, its ffmpeg and the VMAFx client.
+PC_WORKER_OVERHEAD_BYTES = 256 << 20
 #: Memory kept free for the system and the clips still to be read.
 MEMORY_MARGIN_BYTES = 8 << 30
 
@@ -365,7 +367,13 @@ def worker_cap(requested: int, jobs: list[dict], meminfo: str | None = None,
         available = min(available, int(os.environ[MEMORY_BUDGET_ENV]))
     cpus = cpus or os.cpu_count() or 1
     requested = min(requested, cpus) if requested else cpus  # 0: one worker per CPU
-    return max(1, min(requested, available // (2 * decoded + WORKER_OVERHEAD_BYTES)))
+    if os.environ.get(MEMORY_BUDGET_ENV) and os.environ.get(DECODE_IN_MEMORY_ENV) == "1":
+        # the PC: one in-memory decode per worker (no cross-decode), and a worker is a thread,
+        # an ffmpeg and a VMAFx client (the metrics run in the shared GPU servers)
+        per_worker = decoded + PC_WORKER_OVERHEAD_BYTES
+    else:
+        per_worker = 2 * decoded + WORKER_OVERHEAD_BYTES
+    return max(1, min(requested, available // per_worker))
 
 
 def main() -> int:
