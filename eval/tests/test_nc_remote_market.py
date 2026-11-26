@@ -45,21 +45,13 @@ def test_a_reclaim_older_than_the_window_no_longer_excludes():
     assert plan.types == nc_remote.INSTANCE_TYPES
 
 
-def test_two_reclaimed_types_stay_on_spot_three_go_on_demand():
-    two = [box("c7a.24xlarge", "2026-11-20T09:00:00Z"),
-           box("c6i.24xlarge", "2026-11-20T09:30:00Z")]
-    assert nc_remote.plan_market(two, NOW).market == nc_remote.SPOT
-    three = two + [box("c7i.24xlarge", "2026-11-20T09:40:00Z")]
-    plan = nc_remote.plan_market(three, NOW)
-    assert plan.market == nc_remote.ON_DEMAND
-    assert "3 types" in plan.reason
-
-
-def test_on_demand_ends_once_the_window_passes():
+def test_reclaimed_types_never_send_the_box_on_demand():
+    """Owner, 2026-11-26: spot only. However many types spot reclaimed, the next box is spot
+    (the reclaimed types left out while their window lasts)."""
     three = [box(t, "2026-11-20T09:40:00Z")
              for t in ("c7a.24xlarge", "c6i.24xlarge", "c7i.24xlarge")]
+    assert nc_remote.plan_market(three, NOW).market == nc_remote.SPOT
     later = nc_remote.parse("2026-11-20T09:40:00Z") + nc_remote.RECLAIM_WINDOW
-    assert nc_remote.plan_market(three, later).market == nc_remote.ON_DEMAND
     assert nc_remote.plan_market(three, later + datetime.timedelta(seconds=1)).market \
         == nc_remote.SPOT
 
