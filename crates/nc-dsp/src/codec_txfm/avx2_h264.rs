@@ -2,8 +2,10 @@
 //! The packed low-bit-depth schedule follows `OpenH264`
 //! `WelsDctFourT4_avx2` (BSD-2-Clause, see `THIRD_PARTY.md`).
 
-use super::H264Quantizer;
-use crate::simd::avx2::I32x8;
+use super::generic::{self as g, H264Fdct8Paired, H264Forward8x8, Line};
+use super::{CodecTxfmFns, H264Quantizer};
+use crate::simd::I32Lanes;
+use crate::simd::avx2::{I32x8, transpose_i32x8};
 use core::arch::x86_64::{
     __m256i, _mm_loadl_epi64, _mm_storeu_si128, _mm256_add_epi16, _mm256_blend_epi32,
     _mm256_broadcastq_epi64, _mm256_castsi128_si256, _mm256_castsi256_si128,
@@ -155,4 +157,59 @@ pub(crate) unsafe fn h264_forward_quantize_chroma_pixels(
         h264_forward_chroma_pixels(src, pred, ac);
         super::generic::h264_quantize_chroma::<I32x8>(q, ac)
     }
+}
+
+/// Install the same paired-column transform for individual blocks and the
+/// shared macroblock quantizer.
+pub(super) fn install(table: &mut CodecTxfmFns) {
+    table.h264_forward_8x8 = h264_forward_8x8;
+    table.h264_forward_quantize_mb = h264_forward_quantize_mb;
+}
+
+struct Forward8x8;
+
+impl H264Forward8x8 for Forward8x8 {
+    #[inline]
+    unsafe fn forward(residual: &[i16], stride: usize, out: &mut [i16; 64]) {
+        // SAFETY: forwarded ISA, input extent and transform range.
+        unsafe { h264_forward_8x8(residual, stride, out) };
+    }
+}
+
+/// Exact H.264 forward at the ordinary encoder scale. Each tile is
+/// transposed in registers. The odd terms use the same signed-word
+/// products as the AVX-512 macroblock path.
+///
+/// # Safety
+/// AVX2 is enabled and `residual` covers 8x8 samples at `stride`.
+/// Residuals are differences of two 8-bit samples.
+#[inline(never)]
+#[target_feature(enable = "avx2")]
+unsafe fn h264_forward_8x8(residual: &[i16], stride: usize, out: &mut [i16; 64]) {
+    let mut rows = [I32x8::splat(0); 8];
+    for (r, row) in rows.iter_mut().enumerate() {
+        // SAFETY: each of the eight rows holds eight checked samples.
+        let input = unsafe { core::slice::from_raw_parts(residual.as_ptr().add(r * stride), 8) };
+        *row = I32x8::load_i16(input);
+    }
+    let columns = transpose_i32x8(&rows);
+    let mut coefficients = [I32x8::splat(0); 8];
+    H264Fdct8Paired::apply(&columns, &mut coefficients);
+    let rows = transpose_i32x8(&coefficients);
+    H264Fdct8Paired::apply(&rows, &mut coefficients);
+    for (row, dst) in coefficients.into_iter().zip(out.as_chunks_mut::<8>().0) {
+        row.round_shift(6).store_sat16(dst);
+    }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn h264_forward_quantize_mb(
+    residual: &[i16],
+    stride: usize,
+    zero_mask: u8,
+    q: &H264Quantizer,
+    out: &mut [[i16; 64]; 4],
+) -> [u32; 4] {
+    // SAFETY: the caller validates the macroblock and selects AVX2.
+    unsafe { g::h264_forward_quantize_mb::<Forward8x8, I32x8>(residual, stride, zero_mask, q, out) }
 }

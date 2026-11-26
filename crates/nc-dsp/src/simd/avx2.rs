@@ -2328,7 +2328,7 @@ impl I16x8Shuffles for I16x8 {
 
 /// Register transpose shared by residual stores and fused reconstruction.
 #[inline(always)]
-fn transpose_i32x8(rows: &[I32x8]) -> [I32x8; 8] {
+pub(crate) fn transpose_i32x8(rows: &[I32x8]) -> [I32x8; 8] {
     // SAFETY: called only by this module's ISA-enabled kernels.
     unsafe {
         let r = [
