@@ -100,3 +100,18 @@ def test_a_chained_run_starts_with_a_marker_naming_the_run_with_the_start_set():
     assert wholebox.settled_families(records) == {"x264-medium"}
     assert fleet.chain_marker("b", "r") in fleet.next_stage_command("bench-r", fleet.chain_marker("b", "r")) \
         or "chained_from" in fleet.next_stage_command("bench-r", fleet.chain_marker("b", "r"))
+
+
+def test_a_points_time_stands_without_its_family_finishing_on_its_machine():
+    """D13 as amended 2026-11-26 21:28 (owner): a point coded on a machine whose start check
+    set passed keeps its time even though that machine never finished the family."""
+    import report
+    box = "box0-1"
+    records = [{"box": {"layout": "half"}, "box_info": {"layout": "half"}},
+               {"check": "start", "box": box, "id": "check-start-0|x264-medium|c|cbr500",
+                "family": "x264-medium", "cpu_s": 1.0, "stream_sha256": "s0"},
+               {"check_done": "start", "box": box},
+               {"id": "fam|clip|cbr500", "family": "fam", "box": box, "cpu_s": 2.0,
+                "wall_s": 2.0, "stream_sha256": "s1"}]  # no family_done for "fam"
+    valid, refused = report.half_records("c8i", records)
+    assert refused == {} and [r["id"] for r in valid] == ["fam|clip|cbr500"]

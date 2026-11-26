@@ -351,16 +351,21 @@ def half_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
     never rescaled (`cpu_s_normalised` = `cpu_s`). V7's clock check as for BP-3. The second
     value lists the machines with a failing or missing start set; each surviving machine's
     end-set drift goes to CHECK_SET_DRIFT (reported)."""
-    done, refused, drift = valid_families(records, wholebox.check_set_levels(records))
+    _, refused, drift = valid_families(records, wholebox.check_set_levels(records))
     CHECK_SET_DRIFT.update({f"{series}/{box}": round(d, 5) for box, d in drift.items()})
     timing_refused = {(r.get("box", ""), r["id"]) for r in records if "timing_refused" in r}
     slow = check_machine(series, records)
+    machines = {r.get("box", "") for r in records if "family_done" in r or "check_done" in r}
+    passed = machines - set(refused)
     valid = []
     for r in records:
         if not is_job(r) or r.get("check"):
             continue
         key = (r.get("box", ""), r["id"])
-        if (SPEED_UNCHECKED or (r.get("box", ""), r["family"]) in done) \
+        # D13 as amended 2026-11-26 (owner): machines of one type are equivalent, so a point's
+        # time stands on its own (its machine's start check set passed, V7/V8 for the encode),
+        # whichever machine coded the rest of its family
+        if (SPEED_UNCHECKED or r.get("box", "") in passed) \
                 and key not in timing_refused and key not in slow:
             valid.append({**r, "cpu_s_normalised": r["cpu_s"]})
     if SPEED_UNCHECKED:
