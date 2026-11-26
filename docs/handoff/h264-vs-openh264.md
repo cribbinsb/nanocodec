@@ -164,3 +164,24 @@ Where we are cheaper: intra search (gated) and inverse/recon.
 5. Pre-analysis and deblocking (5).
 
 Measure BD on the quick clips after 1 and 2, since both change decisions.
+
+## Chroma pixel subtraction and forward transform
+
+The NEON chroma encode and chroma trellis paths now subtract prediction
+pixels directly into the existing two-block forward butterfly. The
+transform reads each 8×8 pixel region once and stores the four transform
+blocks in the order the quantizer expects. OpenH264's
+`WelsDctFourT4_AArch64_neon` provides the fused structure. Chroma scratch on
+other ISA tiers follows the existing residual and transform passes.
+
+A native Jetson probe matched all 1,536 coefficient fixtures with independent
+source and prediction strides. The same core and five rotating 2C−C rounds
+gave 94–97 cycles for the split path, 69–70 for OpenH264, and 52–53 for the
+Rust fused path. These are four-block forward-transform measurements. The
+final disassembly eliminates the residual stores, uses 144 instructions
+against 416 in the split path, and has no vector spills.
+
+NEON checkasm passed 1,843,782 cases on Jetson. SVE2 under QEMU passed
+1,406,160. Native AVX2 and AVX-512 checkasm passed 1,812,781 cases each.
+All 54 H.264 preset streams were byte-identical on Jetson across crowd,
+static and pan, at fixed QP and two CBR settings, 45 frames each.

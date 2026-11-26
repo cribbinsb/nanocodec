@@ -5076,6 +5076,60 @@ impl Dsp {
         unsafe { (self.codec_txfm.h264_forward_quantize_chroma)(residual, stride, q, ac) }
     }
 
+    /// Transform the four raster-order 4x4 blocks of an 8x8 pixel
+    /// difference. The split residual and transform fallback uses the first
+    /// 64 entries of `scratch`.
+    ///
+    /// # Panics
+    /// If either view is smaller than 8x8 or the fallback scratch is short.
+    pub fn h264_forward_chroma_pixels(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &PlaneView<'_>,
+        scratch: &mut [i16],
+        out: &mut [[i16; 16]; 4],
+    ) {
+        let size = BlockSize::new(8, 8).expect("valid H.264 chroma block");
+        #[cfg(target_arch = "aarch64")]
+        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+            check_covers(size, src, "source");
+            check_covers(size, pred, "prediction");
+            // SAFETY: both pixel regions and the ISA are checked above.
+            unsafe { crate::codec_txfm::neon::h264_forward_chroma_pixels(src, pred, out) };
+            return;
+        }
+        self.residual(size, src, pred, scratch, 8);
+        self.h264_forward_4x4(scratch, 8, 2, out);
+    }
+
+    /// Transform and quantise the 8x8 difference of two pixel views, with
+    /// the outputs of [`Self::h264_forward_quantize_chroma`]. The split
+    /// residual and transform fallback uses the first 64 entries of `scratch`.
+    ///
+    /// # Panics
+    /// If either view is smaller than 8x8 or the fallback scratch is short.
+    pub fn h264_forward_quantize_chroma_pixels(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &PlaneView<'_>,
+        scratch: &mut [i16],
+        q: &H264Quantizer,
+        ac: &mut [[i16; 16]; 4],
+    ) -> ([i16; 4], u32) {
+        let size = BlockSize::new(8, 8).expect("valid H.264 chroma block");
+        #[cfg(target_arch = "aarch64")]
+        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+            check_covers(size, src, "source");
+            check_covers(size, pred, "prediction");
+            // SAFETY: both pixel regions and the ISA are checked above.
+            return unsafe {
+                crate::codec_txfm::neon::h264_forward_quantize_chroma_pixels(src, pred, q, ac)
+            };
+        }
+        self.residual(size, src, pred, scratch, 8);
+        self.h264_forward_quantize_chroma(scratch, 8, q, ac)
+    }
+
     /// H.264 scaling of 4x4 blocks (§8.5.12.1, flat weights), every
     /// position, saturated into 16 bits as our decoder clamps them;
     /// Intra16x16 and chroma callers replace position 0 with the separately

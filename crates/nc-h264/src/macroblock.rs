@@ -956,21 +956,14 @@ pub fn trellis_chroma_ac(
         if (0..4).all(|blk| !coded(out, blk)) {
             continue;
         }
-        residual_into(
-            dsp,
+        let (src, pred) = residual_views(
             source.plane(plane),
             (x / 2, y / 2),
             &pred.chroma[c],
             MB_CHROMA,
-            &mut out.samples,
         );
         let mut coeffs = [[0; 16]; 4];
-        dsp.h264_forward_4x4(
-            &out.samples[..MB_CHROMA * MB_CHROMA],
-            MB_CHROMA,
-            MB_CHROMA / 4,
-            &mut coeffs,
-        );
+        dsp.h264_forward_chroma_pixels(&src, &pred, &mut out.samples, &mut coeffs);
         for (blk, coeffs) in coeffs.iter().enumerate() {
             if !coded(out, blk) {
                 continue;
@@ -1094,20 +1087,14 @@ fn transform_chroma(
             *ac = [[0; 16]; 4];
             continue;
         }
-        residual_into(
-            dsp,
+        let (src, pred) = residual_views(
             source.plane(plane),
             (x / 2, y / 2),
             &pred.chroma[c],
             MB_CHROMA,
-            &mut out.samples,
         );
-        let (mut dc, ac_levels) = dsp.h264_forward_quantize_chroma(
-            &out.samples[..MB_CHROMA * MB_CHROMA],
-            MB_CHROMA,
-            chroma_q,
-            ac,
-        );
+        let (mut dc, ac_levels) =
+            dsp.h264_forward_quantize_chroma_pixels(&src, &pred, &mut out.samples, chroma_q, ac);
         apply_planned_dead_zone(&mut dc, min_level);
         out.chroma_dc[c] = dc;
         if ac_levels > 0 {
@@ -1268,11 +1255,21 @@ fn residual_into(
     out: &mut [i16; MB * MB],
 ) {
     let block = BlockSize::new(size, size).expect("macroblock sizes are kernel sizes");
+    let (src, pred) = residual_views(source, pos, pred, size);
+    dsp.residual(block, &src, &pred, out, size);
+}
+
+fn residual_views<'a>(
+    source: &'a Plane,
+    pos: (usize, usize),
+    pred: &'a [u8],
+    size: usize,
+) -> (PlaneView<'a>, PlaneView<'a>) {
     let src = source
         .region(pos.0 as isize, pos.1 as isize, size, size)
         .expect("block inside the picture");
     let pred = PlaneView::new(pred, size, size, size).expect("prediction covers the block");
-    dsp.residual(block, &src, &pred, out, size);
+    (src, pred)
 }
 
 /// Copy the `N` x `N` prediction (raster, stride `N`) into the block of

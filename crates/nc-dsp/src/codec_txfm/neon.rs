@@ -10,14 +10,14 @@ use core::arch::aarch64::{
     int16x4_t, int16x8_t, int32x4_t, uint16x8_t, uint32x4_t, vabsq_s16, vaddl_s16, vaddlvq_u16,
     vaddq_s16, vaddq_s32, vaddq_u16, vaddv_u8, vandq_u8, vceqzq_s16, vcombine_s16, vcombine_u8,
     vdupq_n_s16, vdupq_n_s32, vdupq_n_u16, vdupq_n_u32, veorq_s16, vget_high_s16, vget_high_u8,
-    vget_low_s16, vget_low_u8, vget_low_u16, vld1q_s16, vld1q_u8, vld1q_u16, vmaxq_s32, vmaxvq_u16,
-    vminq_s32, vminq_u16, vmlal_high_n_u16, vmlal_high_u16, vmlal_n_s16, vmlal_n_u16, vmlal_u16,
-    vmlaq_n_s16, vmovl_high_s16, vmovl_s16, vmovn_u16, vmull_n_s16, vmulq_n_s16, vmulq_s32,
-    vqmovn_high_u32, vqmovn_s32, vqmovn_u32, vqshlq_s32, vreinterpretq_s16_s32,
+    vget_low_s16, vget_low_u8, vget_low_u16, vld1_u8, vld1q_s16, vld1q_u8, vld1q_u16, vmaxq_s32,
+    vmaxvq_u16, vminq_s32, vminq_u16, vmlal_high_n_u16, vmlal_high_u16, vmlal_n_s16, vmlal_n_u16,
+    vmlal_u16, vmlaq_n_s16, vmovl_high_s16, vmovl_s16, vmovn_u16, vmull_n_s16, vmulq_n_s16,
+    vmulq_s32, vqmovn_high_u32, vqmovn_s32, vqmovn_u32, vqshlq_s32, vreinterpretq_s16_s32,
     vreinterpretq_s16_s64, vreinterpretq_s16_u16, vreinterpretq_s32_s16, vreinterpretq_s64_s16,
     vreinterpretq_u16_s16, vrshlq_s32, vrshrq_n_s32, vshlq_n_s16, vshlq_n_s32, vshlq_u32,
-    vshrq_n_s16, vst1q_s16, vst1q_s32, vsubl_s16, vsubq_s16, vsubq_s32, vsubq_u16, vtrn1q_s16,
-    vtrn1q_s32, vtrn2q_s16, vtrn2q_s32, vtstq_s16, vzip1q_s64, vzip2q_s64,
+    vshrq_n_s16, vst1q_s16, vst1q_s32, vsubl_s16, vsubl_u8, vsubq_s16, vsubq_s32, vsubq_u16,
+    vtrn1q_s16, vtrn1q_s32, vtrn2q_s16, vtrn2q_s32, vtstq_s16, vzip1q_s64, vzip2q_s64,
 };
 
 use super::generic::{Element, HEVC_DEQUANT_LEVEL_LIMIT};
@@ -243,31 +243,61 @@ unsafe fn h264_forward_4x4(
             // SAFETY: NEON is enabled here; `row` holds 8 values.
             unsafe { vld1q_s16(row.as_ptr()) }
         });
-        // Lanes are (block, column): the vertical pass, then (block,
-        // vertical frequency) after the transpose: the horizontal pass;
-        // the second transpose puts each coefficient row in its lanes.
-        let coefficients = transpose4(h264_fdct4(transpose4(h264_fdct4(rows))));
-        let [left, right] = blocks;
-        // Two coefficient rows per 128-bit store: the quantiser loads eight
-        // coefficients at a time, and a load spanning two 64-bit stores
-        // cannot be forwarded from them.
-        for (u, pair) in coefficients.as_chunks::<2>().0.iter().enumerate() {
-            let (upper, lower) = (
-                vreinterpretq_s64_s16(pair[0]),
-                vreinterpretq_s64_s16(pair[1]),
+        h264_forward_4x4_pair(rows, blocks);
+    }
+}
+
+/// Transform two adjacent blocks. Lanes are (block, column) before the
+/// vertical pass, then (block, vertical frequency) before the horizontal
+/// pass. The last transpose restores raster coefficient order.
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_forward_4x4_pair(rows: [int16x8_t; 4], [left, right]: &mut [[i16; 16]; 2]) {
+    let coefficients = transpose4(h264_fdct4(transpose4(h264_fdct4(rows))));
+    // Two coefficient rows per 128-bit store, for the quantiser's loads.
+    for (u, pair) in coefficients.as_chunks::<2>().0.iter().enumerate() {
+        let (upper, lower) = (
+            vreinterpretq_s64_s16(pair[0]),
+            vreinterpretq_s64_s16(pair[1]),
+        );
+        // SAFETY: NEON is enabled here; each destination holds 8 values.
+        unsafe {
+            vst1q_s16(
+                left[2 * BLOCK4 * u..][..2 * BLOCK4].as_mut_ptr(),
+                vreinterpretq_s16_s64(vzip1q_s64(upper, lower)),
             );
-            // SAFETY: NEON is enabled here; each destination holds 8 values.
-            unsafe {
-                vst1q_s16(
-                    left[2 * BLOCK4 * u..][..2 * BLOCK4].as_mut_ptr(),
-                    vreinterpretq_s16_s64(vzip1q_s64(upper, lower)),
-                );
-                vst1q_s16(
-                    right[2 * BLOCK4 * u..][..2 * BLOCK4].as_mut_ptr(),
-                    vreinterpretq_s16_s64(vzip2q_s64(upper, lower)),
-                );
-            }
+            vst1q_s16(
+                right[2 * BLOCK4 * u..][..2 * BLOCK4].as_mut_ptr(),
+                vreinterpretq_s16_s64(vzip2q_s64(upper, lower)),
+            );
         }
+    }
+}
+
+/// Subtract pixels and transform the four 4x4 blocks of an 8x8 region.
+/// Fuses the widening loads with the existing two-block butterfly, as in
+/// OpenH264's WelsDctFourT4_AArch64_neon (BSD-2-Clause, see THIRD_PARTY.md).
+///
+/// # Safety
+/// NEON must be available. Each view contains an 8x8 region.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn h264_forward_chroma_pixels(
+    src: &nc_common::PlaneView<'_>,
+    pred: &nc_common::PlaneView<'_>,
+    out: &mut [[i16; 16]; 4],
+) {
+    let (s, p) = (src.data().as_ptr(), pred.data().as_ptr());
+    let (ss, ps) = (src.stride(), pred.stride());
+    for (band, blocks) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let rows = core::array::from_fn(|row| {
+            let y = band * BLOCK4 + row;
+            // SAFETY: the caller provides eight readable bytes on each of
+            // the eight rows of both views.
+            unsafe {
+                vreinterpretq_s16_u16(vsubl_u8(vld1_u8(s.add(y * ss)), vld1_u8(p.add(y * ps))))
+            }
+        });
+        h264_forward_4x4_pair(rows, blocks);
     }
 }
 
@@ -411,6 +441,28 @@ unsafe fn h264_forward_quantize_chroma(
 ) -> ([i16; 4], u32) {
     // SAFETY: NEON is enabled; caller covers the 8x8 chroma block.
     unsafe { h264_forward_4x4(residual, stride, 2, ac) };
+    h264_quantize_chroma(q, ac)
+}
+
+/// Forward transform of an 8x8 pixel pair followed by chroma quantisation.
+///
+/// # Safety
+/// As for [`h264_forward_chroma_pixels`].
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn h264_forward_quantize_chroma_pixels(
+    src: &nc_common::PlaneView<'_>,
+    pred: &nc_common::PlaneView<'_>,
+    q: &H264Quantizer,
+    ac: &mut [[i16; 16]; 4],
+) -> ([i16; 4], u32) {
+    // SAFETY: forwarded contract.
+    unsafe { h264_forward_chroma_pixels(src, pred, ac) };
+    h264_quantize_chroma(q, ac)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_quantize_chroma(q: &H264Quantizer, ac: &mut [[i16; 16]; 4]) -> ([i16; 4], u32) {
     let c: [i16; 4] = core::array::from_fn(|b| ac[b][0]);
     let mut dc = [
         c[0] + c[1] + c[2] + c[3],

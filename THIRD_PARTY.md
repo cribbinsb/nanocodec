@@ -214,6 +214,10 @@ Used in `crates/nc-h264`:
   end-of-data check, every code one table lookup, trailing-one signs read
   together, branch-free level arithmetic.
 
+In `crates/nc-dsp/src/codec_txfm/neon.rs`, the H.264 chroma forward path
+uses the fused pixel subtraction and four 4x4 transforms of
+`WelsDctFourT4_AArch64_neon`, implemented with the existing Rust butterfly.
+
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
 
