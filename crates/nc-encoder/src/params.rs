@@ -1493,6 +1493,12 @@ param_group! {
         // AV2 -0.30%, H.264 -0.27%, VVC -0.09% (0 guards on 5/6; HEVC 1-clip 10s pulse).
         base_mc_aq_qp: 4.0, [0.0, 12.0],
             "rate control: zero-centered per-block MC-confidence QP concentration on cadence base frames (f > 2, 0 = off)",
+        // Zero-centered temporal-persistence QP concentration on non-initial keys
+        // (2s periodic keys, 180f, --strict-buffer, 2026-11-26): improves quality
+        // (+0.004..+0.020 dB) and cuts periodic-key pulse (-0.03..-0.08 dB) across
+        // all 6 codecs at ~0% CPU and zero extra key bits.
+        key_aq_qp: 4.0, [0.0, 12.0],
+            "rate control: zero-centered per-block temporal-persistence QP concentration on non-initial key frames (key && f > 0, 0 = off)",
         // The horizon 10 -> 5 s with the debit term: 600-frame long clips
         // (keys every 10 s) AV1 J +0.12% at 5 s, +0.15% at 10 s against
         // the proportional controller; at 150 frames 5 s leaves 3-12 of
