@@ -61,6 +61,15 @@ pub(crate) struct Plane {
 }
 
 impl Plane {
+    #[inline]
+    pub(super) fn adjacent<F>(&self, first: &EdgeRun<F>, next: &EdgeRun<F>) -> bool {
+        if self.vertical {
+            next.x == first.x && first.y.checked_add(first.lines) == Some(next.y)
+        } else {
+            next.y == first.y && first.x.checked_add(first.lines) == Some(next.x)
+        }
+    }
+
     fn validate<F>(&self, run: &EdgeRun<F>, reach: usize, unit: usize) {
         assert!(run.lines.is_multiple_of(unit), "loop-filter run length");
         let (across, limit, along, end) = if self.vertical {
@@ -146,12 +155,10 @@ impl<F: Copy + Eq, R: Fn(F) -> usize> Iterator for ValidatedRuns<'_, F, R> {
                 .validate(&run, (self.reach)(run.filter), self.unit);
             if self.merge {
                 while let Some(next) = self.runs.get(self.cursor) {
-                    let adjacent = if self.plane.vertical {
-                        next.x == run.x && run.y.checked_add(run.lines) == Some(next.y)
-                    } else {
-                        next.y == run.y && run.x.checked_add(run.lines) == Some(next.x)
-                    };
-                    if next.lines == 0 || next.filter != run.filter || !adjacent {
+                    if next.lines == 0
+                        || next.filter != run.filter
+                        || !self.plane.adjacent(&run, next)
+                    {
                         break;
                     }
                     self.plane

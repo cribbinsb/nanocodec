@@ -68,6 +68,19 @@ trait ShortFilter: Copy + Eq {
     fn short(self) -> bool;
     fn thresholds(self) -> (i16, i16);
     unsafe fn tail(data: &mut [u8], plane: Plane, run: &EdgeRun<Self>, kernel: Self::Tail);
+
+    /// Attempt one eight-line call for two independently validated tails.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    unsafe fn join_four_line_tails(
+        _data: &mut [u8],
+        _plane: Plane,
+        _first: &EdgeRun<Self>,
+        _next: &EdgeRun<Self>,
+        _kernel: Self::Tail,
+    ) -> bool {
+        false
+    }
 }
 #[cfg(any(
     target_arch = "x86_64",
@@ -89,6 +102,33 @@ impl ShortFilter for HevcLumaFilter {
     fn thresholds(self) -> (i16, i16) {
         (i16::from(self.beta), i16::from(self.tc))
     }
+    #[inline(always)]
+    unsafe fn join_four_line_tails(
+        data: &mut [u8],
+        plane: Plane,
+        first: &EdgeRun<Self>,
+        next: &EdgeRun<Self>,
+        kernel: Self::Tail,
+    ) -> bool {
+        if first.filter.beta != next.filter.beta || !plane.adjacent(first, next) {
+            return false;
+        }
+        let (base, across, along) = plane.address(first);
+        let tc = [i16::from(first.filter.tc), i16::from(next.filter.tc), 0, 0];
+        let edge = HevcEdge {
+            base,
+            across,
+            along,
+            lines: 8,
+            tc,
+            beta: i16::from(first.filter.beta),
+        };
+        // SAFETY: both four-line tails were validated. They form one
+        // eight-line edge with separate decisions and disjoint stores.
+        unsafe { kernel(data, &edge) };
+        true
+    }
+
     #[inline(always)]
     unsafe fn tail(data: &mut [u8], plane: Plane, run: &EdgeRun<Self>, kernel: Self::Tail) {
         let (base, across, along) = plane.address(run);
@@ -162,6 +202,15 @@ unsafe fn short_luma_wide<V: crate::simd::I16x8Tiles, F: ShortFilter, const VVC:
     let mut pending = source.next();
     while let Some(first) = pending.take() {
         pending = source.next();
+        if first.lines == 4
+            && let Some(next) = pending.as_ref()
+            && next.lines == 4
+            // SAFETY: both tails and the ISA are validated by the caller.
+            && unsafe { F::join_four_line_tails(data, plane, &first, next, tail) }
+        {
+            pending = source.next();
+            continue;
+        }
         let Some(reach) = first.filter.reach() else {
             // SAFETY: the driver validated this narrow tile and enabled its ISA.
             unsafe { F::tail(data, plane, &first, tail) };
