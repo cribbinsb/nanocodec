@@ -335,6 +335,12 @@ The SIMD implementation uses our shared lane framework.
 
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d
+The wide H-only AV1-family AVX-512 ICL interpolation in
+`crates/nc-dsp/src/mc/av1_avx512.rs` follows the shared byte gathers,
+four-tap dot products and pack-first rounding in dav1d 1.5.4
+`src/x86/mc_avx512.asm` (`PUT_8TAP_H` and `PREP_8TAP_H`,
+BSD-2-Clause).
+
 The AV1 AVX2 fused warp module (`crates/nc-dsp/src/av1_mc/warp_avx2/fused.rs`)
 ports the packed-byte vertical transpose, alternating row pairs, scalar phase
 addressing and register schedule of `src/x86/mc_avx2.asm`
