@@ -675,6 +675,8 @@ pub struct FrameHeader {
     pub chroma_delta_q: i32,
     /// `delta_q_present`: superblocks code `delta_qindex` (§5.11.12).
     pub delta_q_present: bool,
+    /// `delta_q_res` (0..=3): shift applied to coded `delta_qindex`.
+    pub delta_q_res: u8,
     /// `segmentation_params()` (§5.9.14): `SEG_LVL_ALT_Q` of segments 1..7
     /// (segment 0 codes none), every block coding its id; `None`:
     /// segmentation off.
@@ -958,7 +960,7 @@ impl FrameHeader {
         // delta_q_params() (coded because base_q_idx > 0), §5.9.17.
         w.put_bit(self.delta_q_present);
         if self.delta_q_present {
-            w.put_bits(0, 2); // delta_q_res: deltas in qindex units
+            w.put_bits(u32::from(self.delta_q_res & 3), 2); // delta_q_res
             // delta_lf_params(), §5.9.18: allow_intrabc is 0, so
             // delta_lf_present is coded; the loop filter stays frame-level.
             w.put_bit(false);
