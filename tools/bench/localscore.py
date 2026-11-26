@@ -463,7 +463,13 @@ def refresh_index(index_dir: Path, bench: Path) -> dict[str, list]:
                 continue  # removed since the glob
             start = state["seen"].get(str(f), 0)
             if size < start:
-                start = 0  # rewritten
+                # rewritten (a pass directory reused by a later pass): its entries are stale
+                start = 0
+                state["sha"] = {k: v for k, v in state["sha"].items() if v[0] != str(f)}
+            # a series' own scores.jsonl is append-only, so an entry there is preferred over one
+            # in a pass directory (2026-11-26: pass directories are reused, and stale entries
+            # sent 8,372 already-scored streams back to the GPU)
+            stable = f.name == "scores.jsonl" and f.parent.parent.name == "series"
             if size == start:
                 continue
             with open(f, "rb") as fh:
@@ -477,7 +483,7 @@ def refresh_index(index_dir: Path, bench: Path) -> dict[str, list]:
                             sha = json.loads(raw)["stream_sha256"]
                         except (ValueError, KeyError):
                             sha = None
-                        if sha and sha not in state["sha"]:
+                        if sha and (sha not in state["sha"] or stable):
                             state["sha"][sha] = [str(f), offset, len(raw)]
                     offset += len(raw)
             state["seen"][str(f)] = offset
