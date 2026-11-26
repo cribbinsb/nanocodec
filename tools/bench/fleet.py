@@ -1293,7 +1293,18 @@ def box_stage(run: Path, key: str, clips: set[str] = frozenset()) -> Path:
         link = target / "clips" / f"{name}.yuv.zst"
         if not link.exists():
             link.symlink_to((stage_dir / "clips" / link.name).resolve())
+    # The box's harness is this driver's own, never the stage's copy: a stage frozen before a
+    # harness option existed got commands it rejected, and the box ended at once (2026-11-26)
+    for name in HARNESS_FILES:
+        link = target / name
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(REPO / "tools" / "bench" / name)
     return target
+
+
+#: The box-side harness scripts, taken from the driver's tools (`box_stage`).
+HARNESS_FILES = ("halfload.py", "box.py", "pinning.py", "streamcheck.py")
 
 
 def resolve_types(a) -> tuple[str, ...]:
