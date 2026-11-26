@@ -422,6 +422,93 @@ impl BlockAq {
         Some(-mean_delta)
     }
 
+    /// Zero-centered per-block MC-confidence QP concentration on cadence base
+    /// frames: shifts high-MC-confidence, low-MV blocks finer and unpredictable
+    /// blocks coarser at ~zero net bit change.
+    pub fn apply_base_mc_concentration(
+        &mut self,
+        pre: &PreAnalysis,
+        motion: &MotionAnalysis,
+        strength_qp: f64,
+        camera_motion: f64,
+    ) {
+        let pre_cells = pre.blocks.cells();
+        let fine_cells = motion.fine.cells();
+        if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || strength_qp <= 0. {
+            return;
+        }
+        let cam_decay = (-(camera_motion - 1.0).max(0.) / 2.0).exp();
+        let eff_qp = strength_qp * cam_decay;
+        if eff_qp < 0.25 {
+            return;
+        }
+        let n = pre_cells.len();
+        self.cols = pre.blocks.cols();
+        if !self.active || self.offset.len() != n {
+            self.offset.clear();
+            self.offset.resize(n, 0.);
+            self.nonzero.clear();
+        }
+        if self.bit_weight.len() != n {
+            self.bit_weight.clear();
+            self.bit_weight.resize(n, 0.);
+        }
+        let mut w = vec![0.0_f64; n];
+        let mut sum_w = 0.0_f64;
+        let span = 0.35_f64; // 0.50 -> 0.85
+        for i in 0..n {
+            let b = &pre_cells[i];
+            let m = &fine_cells[i];
+            let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
+            let mc_mae = f64::from(m.sad) / 64.0;
+            let mv_mag = (f64::from(m.mv.x).powi(2) + f64::from(m.mv.y).powi(2)).sqrt();
+            let good = if sigma < 4.0 {
+                if mc_mae <= 1.0 { 1.0 } else { 0.0 }
+            } else {
+                (1.0 - mc_mae / sigma).clamp(0.0, 1.0)
+            };
+            let mc_w = ((good - 0.50) / span).clamp(0.0, 1.0);
+            let mv_decay = (-(mv_mag - 1.0).max(0.) / 3.0).exp();
+            let wi = mc_w * mv_decay;
+            w[i] = wi;
+            sum_w += wi;
+        }
+        let mean_w = sum_w / n as f64;
+        // Skip if frame is uniform (all still or all chaotic).
+        let mut deltas = vec![0.0_f64; n];
+        let mut any = false;
+        for i in 0..n {
+            let d = -eff_qp * (w[i] - mean_w);
+            if d.abs() >= 0.1 {
+                deltas[i] = d;
+                any = true;
+            }
+        }
+        if !any {
+            return;
+        }
+        if self.unit_log2 > CELL_LOG2 {
+            pool_units(&mut deltas, self.cols, self.unit_log2);
+        }
+        let mean_d = deltas.iter().sum::<f64>() / n as f64;
+        for i in 0..n {
+            let raw = (deltas[i] - mean_d).clamp(-self.max_offset, self.max_offset);
+            let centered = self
+                .offset_step
+                .map_or(raw, |step| (raw / step).round() * step);
+            if centered.abs() > 1e-6 {
+                self.offset[i] += centered;
+                if self.bit_weight[i] == 0. {
+                    self.bit_weight[i] = bit_weight(&pre_cells[i]);
+                }
+            }
+        }
+        self.nonzero.clear();
+        self.nonzero
+            .extend((0..self.offset.len()).filter(|&cell| self.offset[cell] != 0.));
+        self.active = !self.nonzero.is_empty();
+    }
+
     /// Whether the planned frame has any non-zero offset.
     pub fn active(&self) -> bool {
         self.active
@@ -724,5 +811,49 @@ mod tests {
         // Both cells are identical -> zero-centered R2 deltas must be 0, not -8.0!
         assert!(aq.offset_qp(&Block::square(0, 0, 3)).abs() < 1e-6);
         assert!(aq.offset_qp(&Block::square(8, 0, 3)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn base_mc_concentration_respects_camera_motion_and_offset_step() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 0.);
+        o.set("persist.reuse", 1.);
+        let mut aq = BlockAq::new(&o, 3, 8).unwrap(); // 8-segment grid (like VP9)
+        let pre = PreAnalysis {
+            blocks: Grid::from_cells(
+                2,
+                1,
+                vec![
+                    BlockStats {
+                        sum_sq_dev: 100 * 64,
+                        ..BlockStats::default()
+                    },
+                    BlockStats {
+                        sum_sq_dev: 100 * 64,
+                        ..BlockStats::default()
+                    },
+                ],
+            ),
+            static_fraction: 0.5,
+            mean_luma: 128.,
+        };
+        let mut analyzer = nc_analysis::Analyzer::new(16, 8, nc_dsp::Dsp::new()).unwrap();
+        let p0 = nc_common::Picture::new(16, 8, 128).unwrap();
+        let mut p1 = nc_common::Picture::new(16, 8, 128).unwrap();
+        // Make right 8x8 cell change strongly so cell 0 has high MC confidence and cell 1 has low.
+        for y in 0..8 {
+            for x in 8..16 {
+                p1.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = 220;
+            }
+        }
+        let _ = analyzer.analyze(&p0);
+        let f1 = analyzer.analyze(&p1);
+        let motion = f1.motion.as_ref().unwrap();
+        // High camera motion shuts it off cleanly.
+        aq.apply_base_mc_concentration(&pre, motion, 4.0, 10.0);
+        assert!(!aq.active());
+        // Still camera concentrates finer QP on cell 0 (high MC) vs cell 1 (low MC).
+        aq.apply_base_mc_concentration(&pre, motion, 4.0, 0.0);
+        assert!(aq.offset_qp(&Block::square(0, 0, 3)) < aq.offset_qp(&Block::square(8, 0, 3)));
     }
 }

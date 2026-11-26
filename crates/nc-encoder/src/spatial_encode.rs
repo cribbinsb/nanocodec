@@ -266,6 +266,7 @@ fn spatial_layer_state<B: CodecBackend>(
         aq,
         reuse,
         reuse_last_frame: None,
+        base_mc_aq_qp: 0.0,
         ladder: layer_params.fixed_ladder(temporal_layers),
         rate_control_ladder: layer_params.rate_control_ladder(temporal_layers),
         cadence: configured_cadence(&layer_cfg, backend),
