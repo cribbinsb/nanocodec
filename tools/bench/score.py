@@ -419,6 +419,11 @@ def main() -> int:
             except (StreamRefusal, subprocess.CalledProcessError) as why:
                 refused += 1
                 rec = {"id": futures[done]["id"], "refused": str(why)}
+            except Exception:
+                # a scorer failure (2026-11-26: the MPS daemon gone, every VMAFx job failing)
+                # stops the pass at once; leaving the pool to drain hid it for many minutes
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
             log.write(json.dumps(rec) + "\n")
             log.flush()
             scored += 1
