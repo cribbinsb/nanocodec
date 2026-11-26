@@ -84,11 +84,19 @@ def stream_codec(rec: dict, jobs: dict[str, dict]) -> str:
 def unscored(base: Path, scored: set[str], ids: set[str] | None, rescore) -> list[dict]:
     """The series' encode records to score now: one per id, with a stream, not yet scored
     (or exactly `ids`)."""
+    records = []
     path = base / "encodes.jsonl"
-    if not path.exists():
-        return []
-    lines = [line for line in path.read_text().splitlines() if line.strip()]
-    encodes = list({r["id"]: r for r in map(json.loads, lines)
+    if path.exists():
+        records += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    # A running series keeps its records per machine until `merge` at the run's end; reading
+    # them here lets `--follow` score beside encoding (`stream_src` names the stream in its box).
+    for box in sorted(b for b in base.glob("box*") if (b / "encodes.jsonl").exists()):
+        for line in (box / "encodes.jsonl").read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                if "stream" in r and (box / r["stream"]).exists():
+                    records.append({**r, "stream_src": f"{box.name}/{r['stream']}"})
+    encodes = list({r["id"]: r for r in records
                     if "stream" in r and "canary" not in r and "reference" not in r
                     and "check" not in r}.values())  # BP-4 check sets are timing checks only
     if ids is not None:
@@ -132,11 +140,13 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
     """One local scoring pass over `encodes`; returns its scores.jsonl."""
     out = work / "out"
     (out / "streams").mkdir(parents=True, exist_ok=True)
-    (out / "encodes.jsonl").write_text("\n".join(map(json.dumps, encodes)) + "\n")
+    encodes = [dict(r) for r in encodes]
     for r in encodes:
+        source = base / r.pop("stream_src", r["stream"])
         target = out / r["stream"]
         if not target.exists():
-            target.symlink_to((base / r["stream"]).resolve())
+            target.symlink_to(source.resolve())
+    (out / "encodes.jsonl").write_text("\n".join(map(json.dumps, encodes)) + "\n")
     if not (PINNED_FFMPEG_DIR / "ffmpeg").exists():
         raise SystemExit(f"refused: the pinned ffmpeg 8.0.1 is missing ({PINNED_FFMPEG_DIR})")
     reason = gpu_refusal()
