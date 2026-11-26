@@ -376,6 +376,89 @@ def merge_pass(base: Path, scores: Path) -> int:
     return len(lines)
 
 
+#: Cross-series dedupe (owner, 2026-11-26): a stream already scored in any BP-4 series (same
+#: SHA-256: ours is bit-exact across chips, history c8g = c8i, references where their builds
+#: agree) is not scored again; its record is copied into the series that has it, marked
+#: `copied_from`. The index (sha -> file, offset) lives in this directory, refreshed from the
+#: new bytes of every score file under the bench root before each pass.
+SCORE_INDEX_ENV = "NC_BENCH_SCORE_INDEX"
+
+
+def score_files(bench: Path) -> list[Path]:
+    pats = ("bp4-*/series/*/scores.jsonl", "bp4-*/series/*/score*local-*/out/scores.jsonl",
+            "bp4-*/series/*/score*local-*/shard*/scores.jsonl",
+            "bp4-*/runs/*/series/*/scores.jsonl",
+            "bp4-*/runs/*/series/*/score*local-*/out/scores.jsonl",
+            "bp4-*/runs/*/series/*/score*local-*/shard*/scores.jsonl")
+    return sorted({p for pat in pats for p in bench.glob(pat)})
+
+
+def refresh_index(index_dir: Path, bench: Path) -> dict[str, list]:
+    """sha256 -> [file, offset, length] of a full score record, updated from the bytes each
+    score file gained since the last refresh (under a lock: passes run side by side)."""
+    import fcntl
+    index_dir.mkdir(parents=True, exist_ok=True)
+    with open(index_dir / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = index_dir / "index.json"
+        state = json.loads(path.read_text()) if path.exists() else {"seen": {}, "sha": {}}
+        for f in score_files(bench):
+            start, size = state["seen"].get(str(f), 0), f.stat().st_size
+            if size < start:
+                start = 0  # rewritten
+            if size == start:
+                continue
+            with open(f, "rb") as fh:
+                fh.seek(start)
+                offset = start
+                for raw in fh:
+                    if not raw.endswith(b"\n"):
+                        break  # a line still being written: next refresh
+                    if b'"per_frame"' in raw and b'"refused"' not in raw:
+                        try:
+                            sha = json.loads(raw)["stream_sha256"]
+                        except (ValueError, KeyError):
+                            sha = None
+                        if sha and sha not in state["sha"]:
+                            state["sha"][sha] = [str(f), offset, len(raw)]
+                    offset += len(raw)
+            state["seen"][str(f)] = offset
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state))
+        tmp.rename(path)
+        return state["sha"]
+
+
+def copy_known(base: Path, series: str, todo: list[dict]) -> list[dict]:
+    """Copy the records of `todo`'s already-scored streams (by SHA-256) into the series, marked
+    `copied_from`; returns the streams still to score."""
+    index_dir = os.environ.get(SCORE_INDEX_ENV)
+    if not index_dir or not todo:
+        return todo
+    bench = next(p for p in base.parents if p.name == "bench")
+    known = refresh_index(Path(index_dir), bench)
+    copies, left = [], []
+    for r in todo:
+        hit = known.get(r.get("stream_sha256", ""))
+        if not hit:
+            left.append(r)
+            continue
+        with open(hit[0], "rb") as fh:
+            fh.seek(hit[1])
+            rec = json.loads(fh.read(hit[2]))
+        source = Path(hit[0])
+        origin = next((p for p in source.parents if p.parent.name == "series"), source.parent)
+        rec.update(id=r["id"], family=r.get("family", rec.get("family")), series=series,
+                   copied_from=f"{origin.parent.parent.name}/{origin.name}")
+        copies.append(rec)
+    if copies:
+        path = base / f"scores-copied-{int(time.time())}.jsonl"
+        path.write_text("".join(json.dumps(c) + "\n" for c in copies))
+        print(f"copied {merge_pass(base, path)} scores by stream SHA-256 (dedupe)", flush=True)
+        path.unlink()
+    return left
+
+
 class GpuBusy(RuntimeError):
     """The shared GPU scoring service did not take this pass within its queue wait."""
 
@@ -402,6 +485,8 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
     while True:
         todo = unscored(base, scored(base), ids,
                         lambda r, done: needs_score(r, done, a.rescore))
+        if not a.verify_scorer:
+            todo = copy_known(base, a.series, todo)
         if todo:
             work = base / f"score{a.tag}local-{index}"
             try:
