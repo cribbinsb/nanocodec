@@ -102,7 +102,7 @@ DARWIN = sys.platform == "darwin"
 #: (the M4's measured single-encode P clock), its raw CPU time recorded beside it.
 DARWIN_REF_HZ = 4.0e9
 #: macOS V7: an encode that spent less than this share of its CPU time on P-cores is coded again.
-DARWIN_MIN_P_SHARE = 0.97
+DARWIN_MIN_P_SHARE = 0.98
 #: proc_pid_rusage's RUSAGE_INFO_V6 (sys/resource.h), up to the fields read here.
 DARWIN_RUSAGE_FIELDS = (
     "user_time system_time pkg_idle_wkups interrupt_wkups pageins wired_size resident_size "
@@ -382,11 +382,15 @@ def check_timing(rec: dict) -> None:
     """V7 and V8 on one encode's measurements."""
     if rec["steal"] >= MAX_STEAL:
         raise TimingRefusal(f"V7: steal {rec['steal']:.4f}")
-    cpu = rec.get("cpu_time_s", rec["cpu_s"])  # macOS: the raw CPU time, not cycles
-    if rec["wall_s"] > max(MAX_WALL_OVER_CPU * cpu, cpu + MAX_WALL_SLACK_S):
-        raise TimingRefusal(f"V7: wall {rec['wall_s']:.3f} s over CPU {cpu:.3f} s")
-    if DARWIN and rec["p_share"] < DARWIN_MIN_P_SHARE:
-        raise TimingRefusal(f"V7: only {rec['p_share']:.3f} of the CPU time on P-cores")
+    if DARWIN:
+        # macOS: the time is the encode's cycles, which neither the clock (DVFS) nor time spent
+        # waiting for a core changes, so wall over CPU says nothing about it; an encode is
+        # judged by where it ran (TIMING-METHOD.md of the Mac series).
+        if rec["p_share"] < DARWIN_MIN_P_SHARE:
+            raise TimingRefusal(f"V7: only {rec['p_share']:.3f} of the CPU time on P-cores")
+        return
+    if rec["wall_s"] > max(MAX_WALL_OVER_CPU * rec["cpu_s"], rec["cpu_s"] + MAX_WALL_SLACK_S):
+        raise TimingRefusal(f"V7: wall {rec['wall_s']:.3f} s over CPU {rec['cpu_s']:.3f} s")
     if rec["major_faults"]:
         raise TimingRefusal(f"V7: {rec['major_faults']} major page faults")
     if not DARWIN and rec["cpus_allowed"] != [str(rec["cpu"])]:

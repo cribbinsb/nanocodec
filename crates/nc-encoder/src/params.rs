@@ -1488,6 +1488,11 @@ param_group! {
         // HEVC -0.24% [-0.43, -0.11], VVC -0.18% [-0.35, -0.03] (0 guards on all 4).
         startup_temporal_ref: 0.18, [0.0, 1.0],
             "rate control: when > 0, scale frame-1 inter bootstrap_step reference_bits upward by (temporal_hint / spatial_hint / this).clamp(1.0, 4.0) so high-motion starts do not overshoot",
+        // Zero-centered MC-confidence concentration on cadence base frames (L3 n=98,
+        // 150f, --strict-buffer, 2026-11-26): HEVC -0.82%, VP9 -0.69%, AV1 -0.45%,
+        // AV2 -0.30%, H.264 -0.27%, VVC -0.09% (0 guards on 5/6; HEVC 1-clip 10s pulse).
+        base_mc_aq_qp: 4.0, [0.0, 12.0],
+            "rate control: zero-centered per-block MC-confidence QP concentration on cadence base frames (f > 2, 0 = off)",
         // The horizon 10 -> 5 s with the debit term: 600-frame long clips
         // (keys every 10 s) AV1 J +0.12% at 5 s, +0.15% at 10 s against
         // the proportional controller; at 150 frames 5 s leaves 3-12 of
