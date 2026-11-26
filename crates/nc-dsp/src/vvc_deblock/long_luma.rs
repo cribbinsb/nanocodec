@@ -45,7 +45,7 @@ pub(crate) unsafe fn tiles<V: I16x8Tiles>(
     let batch = Tiles::new::<V, TAPS>(data.len(), edges);
     // SAFETY: the tile bounds were checked above, the caller enables V's ISA.
     let values = unsafe { batch.load::<V, TAPS>(data) };
-    if let Some(out) = filter(values, beta, tc, lengths) {
+    if let Some(out) = filter::<V, false>(values, beta, tc, lengths) {
         // SAFETY: bounds were checked above and the caller established disjointness.
         unsafe { batch.store(data, out) };
     }
@@ -58,7 +58,7 @@ fn max_at_ends<V: I16x8Tiles>(v: V) -> V {
 }
 
 #[inline(always)]
-fn filter<V: I16x8Tiles>(
+pub(super) fn filter<V: I16x8Tiles, const PARTIAL: bool>(
     values: [V; TAPS],
     beta: V,
     tc: V,
@@ -103,7 +103,14 @@ fn filter<V: I16x8Tiles>(
             spread::<V, true>(&p, lengths[0]).add(spread::<V, true>(&q, lengths[1])),
         )));
     let zero = V::splat(0);
-    let all_long = !long.eq_mask(zero).any_nonzero();
+    // A four-line tail carries zero tC in the upper segment and never
+    // stores those lanes. Count just its occupied lanes for the all-long case.
+    let mut non_long = long.eq_mask(zero);
+    if PARTIAL {
+        const { assert!(!PARTIAL || V::LANES == 8) };
+        non_long = non_long.and(V::splat_segments(&[-1, 0, 0, 0, 0, 0, 0, 0]));
+    }
+    let all_long = !non_long.any_nonzero();
     let mut out = values;
     if !all_long {
         let short_inputs = [p3, p2, p1, p0, q0, q1, q2, q3];

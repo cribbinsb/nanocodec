@@ -458,9 +458,19 @@ pub(super) unsafe fn luma<
         }
         return;
     }
-    if LINES == LANES && reach(e) == LUMA_REACH {
-        // SAFETY: the caller enables V's ISA and the checked tile is one edge.
-        unsafe { super::long_luma::single::<V>(plane, e) };
+    if reach(e) == LUMA_REACH {
+        if LINES == LANES {
+            // SAFETY: the caller enables V's ISA and the checked tile is one edge.
+            unsafe { super::long_luma::single::<V>(plane, e) };
+        } else {
+            let tc = V::splat_segments(&[e.tc as i16, 0, 0, 0, 0, 0, 0, 0]);
+            let beta = V::splat(e.beta as i16);
+            let values = load::<V>(plane, e);
+            if let Some(filtered) = super::long_luma::filter::<V, true>(values, beta, tc, e.lengths)
+            {
+                store(plane, e, &filtered);
+            }
+        }
         return;
     }
     let values = if LINES == LANES {
