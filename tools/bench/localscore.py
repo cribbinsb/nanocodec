@@ -186,15 +186,49 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
     try:
         stage_clips(run, {r["id"].split("|")[1] for r in encodes}, clips)
         gpuscore.ensure_slice()
-        proc = subprocess.run(score_command(run, out, clips, workers), env=local_env())
+        codes = run_shards(run, out, clips, workers, encodes)
     finally:
         queue.release()
         shutil.rmtree(clips, ignore_errors=True)  # decoded clips: never kept
     scores = out / "scores.jsonl"
     print(throughput_line(scores, time.time() - started), flush=True)
-    if proc.returncode not in (0, 1):  # 1: some streams refused, recorded in scores.jsonl
-        raise SystemExit(f"refused: local score.py exited {proc.returncode}")
+    if any(code not in (0, 1) for code in codes):  # 1: some streams refused, in scores.jsonl
+        raise SystemExit(f"refused: local score.py exited {codes}")
     return scores
+
+
+#: score.py processes per pass, each over its share of the streams (measured 2026-11-26: one
+#: process with 6 workers scored ~150 frames/s against ~80 with one, its frame pumping and PSNR
+#: sharing one Python interpreter; several processes scale with the cores).
+PROCESSES_ENV = "NC_LOCAL_SCORE_PROCESSES"
+
+
+def run_shards(run: Path, out: Path, clips: Path, workers: int, encodes: list[dict]) -> list[int]:
+    """score.py over `encodes` in PROCESSES_ENV processes at once (each `workers` threads),
+    each in its own directory beside `out` (sharing its streams); their scores are appended to
+    out/scores.jsonl as each process ends. Returns the exit codes."""
+    processes = max(1, min(int(os.environ.get(PROCESSES_ENV, 1)), len(encodes)))
+    if processes == 1:
+        return [subprocess.run(score_command(run, out, clips, workers), env=local_env()).returncode]
+    running = []
+    for k in range(processes):
+        shard = out.parent / f"shard{k}"
+        if shard.exists():
+            shutil.rmtree(shard)
+        shard.mkdir()
+        (shard / "streams").symlink_to((out / "streams").resolve())
+        (shard / "encodes.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in encodes[k::processes]) + "\n")
+        running.append((shard, subprocess.Popen(score_command(run, shard, clips, workers),
+                                                env=local_env())))
+    codes = []
+    with open(out / "scores.jsonl", "a") as merged:
+        for shard, proc in running:
+            codes.append(proc.wait())
+            if (shard / "scores.jsonl").exists():
+                merged.write((shard / "scores.jsonl").read_text())
+            shutil.rmtree(shard)
+    return codes
 
 
 def throughput_line(scores: Path, seconds: float) -> str:
