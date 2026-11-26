@@ -913,6 +913,7 @@ impl CodecBackend for Av2Backend {
         ("rate.r1_inter_min_3", 0.0),
         ("rate.r1_rd_split", 0.0),
         ("rate.r1_lambda_scale", 0.0),
+        ("rate.startup_temporal_ref", 0.0),
         // Where the winner walk runs (Slow), it also walks a winner at the
         // skip vector (the first reference vector,
         // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip

@@ -863,6 +863,7 @@ pub(crate) struct RateController {
     r1_inter_min_3: bool,
     r1_rd_split: bool,
     r1_lambda_scale: f64,
+    startup_temporal_ref: f64,
     last_refine_applied: bool,
     last_refine_mean_qp: f64,
     frame_min_quantizer: u32,
@@ -1049,6 +1050,7 @@ impl RateController {
             r1_inter_min_3: params.r1_inter_min_3 >= 0.5,
             r1_rd_split: params.r1_rd_split >= 0.5,
             r1_lambda_scale: f64::from(params.r1_lambda_scale),
+            startup_temporal_ref: f64::from(params.startup_temporal_ref),
             last_refine_applied: false,
             last_refine_mean_qp: 0.,
             frame_min_quantizer: 0,
@@ -2216,9 +2218,15 @@ impl RateController {
             .config
             .initial_bits_per_pixel
             .unwrap_or(self.calibration.bootstrap_bits_per_pixel);
+        let temporal_scale = if !key && self.startup_temporal_ref > 0. {
+            (hint.temporal / hint.spatial.max(1.) / self.startup_temporal_ref).clamp(1., 4.)
+        } else {
+            1.
+        };
         let reference_bits = self.pixels
             * bpp
             * activity
+            * temporal_scale
             * if key {
                 self.settings.config.initial_key_complexity
             } else {
@@ -4132,6 +4140,7 @@ mod tests {
             &[
                 ("rate.recode_overflow", 1.4),
                 ("rate.recode_overflow_inter", 1.1),
+                ("rate.startup_temporal_ref", 0.),
             ],
         );
         // A long repayment phase, so the key's loan leaves the inter frames
@@ -4153,7 +4162,10 @@ mod tests {
     }
     #[test]
     fn a_burst_just_before_a_key_is_recoded_to_keep_the_keys_room() {
-        let mut r = controller_with(300_000, &[("rate.key_reserve", 1.)]);
+        let mut r = controller_with(
+            300_000,
+            &[("rate.key_reserve", 1.), ("rate.startup_temporal_ref", 0.)],
+        );
         r.period = 30;
         r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(r.uniform_budget() as u64);
@@ -4367,5 +4379,40 @@ mod tests {
         r2.feedback(100_000);
         assert_eq!(r2.model, model_before, "R2 feedback polluted inter model");
         let _ = model_before_r2;
+    }
+
+    #[test]
+    fn startup_temporal_ref_scales_high_motion_f1_upward_only() {
+        let low = Complexity {
+            spatial: 400_000.,
+            temporal: 40_000., // t/s = 0.10 <= 0.18
+            ..HINT
+        };
+        let high = Complexity {
+            spatial: 400_000.,
+            temporal: 200_000., // t/s = 0.50 > 0.18
+            ..HINT
+        };
+        let mut base_low = controller_with(500_000, &[("rate.startup_temporal_ref", 0.)]);
+        let mut tref_low = controller_with(500_000, &[("rate.startup_temporal_ref", 0.18)]);
+        for r in [&mut base_low, &mut tref_low] {
+            r.select(true, 0, low, LayerPosition::FLAT, &LayerShare::WHOLE);
+            r.feedback(120_000);
+        }
+        assert_eq!(
+            base_low.select(false, 1, low, LayerPosition::FLAT, &LayerShare::WHOLE),
+            tref_low.select(false, 1, low, LayerPosition::FLAT, &LayerShare::WHOLE),
+            "low t/s must be unchanged"
+        );
+
+        let mut base_hi = controller_with(500_000, &[("rate.startup_temporal_ref", 0.)]);
+        let mut tref_hi = controller_with(500_000, &[("rate.startup_temporal_ref", 0.18)]);
+        for r in [&mut base_hi, &mut tref_hi] {
+            r.select(true, 0, high, LayerPosition::FLAT, &LayerShare::WHOLE);
+            r.feedback(120_000);
+        }
+        let q_base = base_hi.select(false, 1, high, LayerPosition::FLAT, &LayerShare::WHOLE);
+        let q_tref = tref_hi.select(false, 1, high, LayerPosition::FLAT, &LayerShare::WHOLE);
+        assert!(q_tref > q_base, "high t/s must start coarser: {q_tref} vs {q_base}");
     }
 }

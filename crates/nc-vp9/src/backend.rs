@@ -953,6 +953,7 @@ impl CodecBackend for Vp9Backend {
         ("rate.r1_inter_min_3", 0.0),
         ("rate.r1_rd_split", 0.0),
         ("rate.r1_lambda_scale", 0.0),
+        ("rate.startup_temporal_ref", 0.0),
         // Key intra modes by coded cost among the SATD-best three, trials
         // without the trellis: all-intra PSNR-YUV BD -3.00 % at +43 % key
         // instructions (CBR 150 f +1.7-1.9 %). Pool (k 0.1, dCPU 1.8, draw
