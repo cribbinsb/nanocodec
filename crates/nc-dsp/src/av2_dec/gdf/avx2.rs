@@ -251,8 +251,36 @@ fn clip_pairs(
 }
 
 #[target_feature(enable = "avx2")]
-#[inline]
 unsafe fn row(
+    pixels: *const u16,
+    stride: isize,
+    classes: Classes,
+    params: &GdfParams,
+    out: &mut [i8],
+) {
+    // SAFETY: the caller supplies the validated window and output.
+    unsafe { row_core(pixels, stride, classes, params, out) };
+}
+
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
+unsafe fn row_icl(
+    pixels: *const u16,
+    stride: isize,
+    classes: Classes,
+    params: &GdfParams,
+    out: &mut [i8],
+) {
+    // SAFETY: as for the AVX2 row. The wider register file gives the
+    // same sixteen-column filter more space for its live tap pairs.
+    unsafe { row_core(pixels, stride, classes, params, out) };
+}
+
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    reason = "generate one intrinsic schedule for both x86 tiers"
+)]
+unsafe fn row_core(
     pixels: *const u16,
     stride: isize,
     classes: Classes,
@@ -340,11 +368,17 @@ unsafe fn row(
 /// AVX2 is available. Window and output extents have been checked, width
 /// is a nonzero multiple of 16, and all samples are in 10-bit range.
 /// Each parameter cap and the LUT cover the trained 5/8-digit scales.
+/// For `ICL`, the Ice Lake instruction set must also be enabled.
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn error(window: &GdfWindow<'_>, params: &GdfParams, out: &mut [i8]) {
+pub(super) unsafe fn error<const ICL: bool>(
+    window: &GdfWindow<'_>,
+    params: &GdfParams,
+    out: &mut [i8],
+) {
     let mut previous = [[0; GRADIENT_COLUMNS]; 4];
     let mut next = previous;
     let stride = window.stride;
+    let row = if ICL { row_icl } else { row };
     // SAFETY: the validated window has six context rows above and below.
     unsafe { gradient_pair(window, -1, &mut previous) };
     for y in (0..window.height).step_by(2) {

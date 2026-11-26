@@ -253,10 +253,12 @@ pub fn gdf_error_with_dsp(dsp: &Dsp, window: &GdfWindow<'_>, params: &GdfParams,
         // SAFETY: the DSP tier enables AVX2. The window has the documented
         // 10-bit samples, and its geometry, the output and LUT are checked.
         unsafe {
-            if window.width.is_multiple_of(16) {
-                avx2::error(window, params, error);
-            } else {
+            if !window.width.is_multiple_of(16) {
                 vector8::error::<crate::simd::avx2::I16x8>(window, params, error);
+            } else if dsp.isa() == crate::Isa::Avx512 {
+                avx2::error::<true>(window, params, error);
+            } else {
+                avx2::error::<false>(window, params, error);
             }
         }
         return;
