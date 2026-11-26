@@ -1519,27 +1519,118 @@ def wholebox_price(instance_type: str) -> float:
 HALF_QUEUE = "mixed"
 
 
-def half_command(series: str) -> str:
-    return (f"(cd bench && sudo python3 -I halfload.py --plan plan.json --checkset "
+def half_command(series: str, remote: str = "bench", check_at: str = "both") -> str:
+    return (f"(cd {remote} && sudo python3 -I halfload.py --plan plan.json --checkset "
             f"checkset.json --manifest manifest.json --series {series} --clips {TMPFS} "
-            f"--out out --queue {HALF_QUEUE})")
+            f"--out out --queue {HALF_QUEUE} --check-at {check_at})")
 
 
-def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: list[str],
-                  name: str, stop: threading.Event, clients) -> set[str]:
-    """One whole machine from launch to end: its families' jobs (whole families, the plan's
-    order), the check set at its start and end, its records copied back every POLL_S. Its start
-    set is judged as soon as it is back (`judge_start_set`). Returns the families it settled; a
-    loss raises after the last copy."""
+def next_stage_command(remote: str) -> str:
+    """A machine taking another run of its chain: the previous run's clips leave the tmpfs,
+    this run's are decompressed into it, its records get their own tmpfs directory, and the
+    box's own hard stop moves on (MACHINE_EXTEND_MINUTES from now)."""
+    return (f"sudo find {TMPFS} -maxdepth 1 -name '*.yuv' -delete && "
+            f"for c in {remote}/clips/*.yuv.zst; do [ -e \"$c\" ] || continue; "
+            f"zstd -dq --rm \"$c\" -o {TMPFS}/$(basename \"$c\" .zst); done && "
+            f"mkdir -p {remote}/inbox {TMPFS}/out-{remote} && ln -sfn {TMPFS}/out-{remote} "
+            f"{remote}/out && (sudo shutdown -c || true) && "
+            f"sudo shutdown -h +{MACHINE_EXTEND_MINUTES} && echo ready")
+
+
+#: A machine taking another run of its chain lives this long from then (its own shutdown).
+MACHINE_EXTEND_MINUTES = 180
+#: A run's claim: the driver and machine serving it (O_EXCL; stale once its PID is gone).
+CLAIM_FILE = "claim"
+
+
+def claim_run(run: Path, series: str, box: str) -> bool:
+    """Claim `run` for this driver's machine `box`, atomically; a claim whose driver PID is
+    gone is stale and taken over. True when this driver holds the claim."""
+    path = run / "series" / series / CLAIM_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            holder = run_claim(run, series)
+            if holder and holder.get("pid") == os.getpid():
+                return True
+            if holder and pid_alive(holder.get("pid", 0)):
+                return False
+            path.unlink(missing_ok=True)  # stale: its driver is gone
+            continue
+        with os.fdopen(fd, "w") as f:
+            json.dump({"pid": os.getpid(), "box": box, "since": time.time()}, f)
+        return True
+    return False
+
+
+def run_claim(run: Path, series: str) -> dict | None:
+    try:
+        return json.loads((run / "series" / series / CLAIM_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def release_run(run: Path, series: str) -> None:
+    holder = run_claim(run, series)
+    if holder and holder.get("pid") == os.getpid():
+        (run / "series" / series / CLAIM_FILE).unlink(missing_ok=True)
+
+
+def claimed_elsewhere(run: Path, series: str) -> bool:
+    holder = run_claim(run, series)
+    return bool(holder and holder.get("pid") != os.getpid() and pid_alive(holder.get("pid", 0)))
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, ValueError):
+        return False
+    except PermissionError:
+        return True
+    return pid > 0
+
+
+def run_remaining(run: Path, series: str) -> tuple[dict, dict, list[str]]:
+    """A run's timing plan, its jobs and the planned families not yet settled by any of its
+    machines (its records under series/<series>/box*)."""
+    import wholebox
+    plan = json.loads((run / wholebox.PLAN_FILE).read_text())
+    jobs = {j["id"]: {**j, "expected_s": plan["jobs"].get(j["id"], 1.0)}
+            for j in json.loads((run / "jobs.json").read_text()) if j["id"] in plan["jobs"]}
+    done: set[str] = set()
+    for box in sorted((run / "series" / series).glob("box*")):
+        done |= wholebox.settled_families(wholebox.read_records(box / "encodes.jsonl"))
+    families = [f for m in plan["machines"] for f in m["families"] if f not in done]
+    return plan, jobs, families
+
+
+def stage_run(run: Path, plan: dict, jobs: dict[str, dict], checks: dict, families: list[str],
+              name: str) -> Path:
+    """The box stage of `run` for machine `name`: its families' jobs and its check set."""
     import wholebox
     by_family = wholebox.families_of([jobs[i] for i in jobs if jobs[i]["family"] in families])
     clips = {j["input"] for js in by_family.values() for j in js} | \
         {j["input"] for js in checks.values() for j in js}
-    staged = box_stage(a.run, name, clips)
+    staged = box_stage(run, name, clips)
     (staged / "plan.json").write_text(json.dumps({
         "instance_type": plan["instance_type"],
         "families": [{"family": f, "jobs": by_family[f]} for f in families if f in by_family]}))
     (staged / "checkset.json").write_text(json.dumps(checks))
+    return staged
+
+
+def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: list[str],
+                  name: str, stop: threading.Event, clients) -> set[str]:
+    """One whole machine from launch to end: its own run's families (whole families, the
+    plan's order) and then, with `--chain`, every other unfinished, unclaimed run of its chip
+    on the same machine (capacity is the bottleneck: owner, 2026-11-26). The check set runs
+    at the machine's start and at its final end. Returns the families of ITS OWN run it
+    settled; a loss raises after the last copy."""
+    import wholebox
+    staged = stage_run(a.run, plan, jobs, checks, families, name)
     expected = max(m["expected_s"] for m in plan["machines"])
     lifetime = int(max(wholebox.MIN_LIFETIME_S,
                        wholebox.SETUP_S + wholebox.LIFETIME_FACTOR * expected) / 60) + 1
@@ -1554,51 +1645,140 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
 
     regions = [r for r in wholebox.capacity_regions(spot_price, plan["instance_type"])
                if region_quota_fits(r, plan["instance_type"])]
-    local = a.run / "series" / a.series / name
-    s = wholebox.open_session(spec_for, regions, stop, clients)
+    adopt = getattr(a, "adopt", None)
+    s = adopt_session(adopt, spec_for, regions) if adopt else \
+        wholebox.open_session(spec_for, regions, stop, clients)
+    chain = [Path(r) for r in getattr(a, "chain", None) or []]
+    own: set[str] = set()
+    served_any = False
     try:
         await_pending_binaries(staged, stop)
-        s.upload(staged, "bench")
-        s.run_detached(prepare_command(), "bench/prepare.log", 20, max_errors=0)
-        s.start_detached(half_command(a.series), "bench/half.log")
-        chaos = getattr(a, "chaos", False)
-        poll = wholebox.REHEARSAL_POLL_S if chaos else wholebox.POLL_S
-        judged = False
-        while True:
-            if stop.wait(poll):
-                s.ssh("touch bench/STOP", check=False, quiet=True)
-            s.download_new("bench/out", local, CHECKPOINT)
-            records = wholebox.read_records(local / "encodes.jsonl")
-            if not judged and any(r.get("check_done") == "start" for r in records):
-                judged = True
-                why = judge_start_set(name, local.parent)
-                if why:
-                    s.ssh("touch bench/STOP", check=False, quiet=True)
-                    raise StartSetRefused(why)
-            if chaos and wholebox.settled_families(records):
-                a.chaos = False  # one forced reclaim per rehearsal; the replacement finishes
-                print(f"{name}: rehearsal: terminating {s.instance_id} (a forced reclaim)")
-                s.ec2.terminate_instances(InstanceIds=[s.instance_id])
-                raise BoxLost("rehearsal reclaim")
-            # by its wrapper's PID: `pgrep -f halfload.py` would match this very ssh command
-            status = s.ssh("cat bench/half.log.status 2>/dev/null; "
-                           "kill -0 $(cat bench/half.log.pid) 2>/dev/null || echo DEAD",
-                           check=False, quiet=True)
-            if status.returncode != 0:
-                if s.state() != "running":
-                    raise BoxLost(f"the instance is {s.state()}")
+        # an adopted machine is already set up (tmpfs, packages): it takes its run like a
+        # chained one, in its own directory
+        first = f"bench-{a.run.name}" if adopt else "bench"
+        s.upload(staged, first)
+        s.run_detached(next_stage_command(first) if adopt else prepare_command(),
+                       f"{first}/prepare.log", 20, max_errors=0)
+        last_remote, last_run = first, a.run
+        if claim_run(a.run, a.series, name):
+            own = serve_run(a, s, a.run, staged, first, name, stop,
+                            "both" if not chain else "start")
+            served_any = True
+            release_run(a.run, a.series)
+        for run in chain:
+            if stop.is_set():
+                break
+            if claimed_elsewhere(run, a.series) or not (run / wholebox.PLAN_FILE).exists():
                 continue
-            if status.stdout.strip() == "DEAD":  # halfload died without its exit status
-                raise BoxLost("halfload died on the box (see bench/half.log)")
-            if status.stdout.strip():
-                s.download_new("bench/out", local, CHECKPOINT)
-                records = wholebox.read_records(local / "encodes.jsonl")
-                refused = [r["refused"] for r in records if "refused" in r]
-                if refused:
-                    raise BoxRefused(refused[-1])
-                return wholebox.settled_families(records)
+            plan_c, jobs_c, families_c = run_remaining(run, a.series)
+            if not families_c or not claim_run(run, a.series, name):
+                continue
+            remote = f"bench-{run.name}"
+            staged_c = stage_run(run, plan_c, jobs_c, {}, families_c, name)
+            await_pending_binaries(staged_c, stop)
+            print(f"{name}: taking {run.name} ({len(families_c)} families) on the same machine")
+            s.upload(staged_c, remote)
+            s.run_detached(next_stage_command(remote), f"{remote}/prepare.log", 20, max_errors=0)
+            serve_run(a, s, run, staged_c, remote, name, stop,
+                      "start" if not served_any else "none")
+            served_any, last_remote, last_run = True, remote, run
+            release_run(run, a.series)
+            if not run_remaining(run, a.series)[2]:
+                merge(run, a.series)
+        if chain and served_any and not stop.is_set():
+            # the machine's final check set, in its last run's directory
+            s.ssh(f"echo '{{\"families\": []}}' > {last_remote}/plan-end.json", check=False,
+                  quiet=True)
+            s.run_detached(half_command(a.series, last_remote, "end").replace(
+                "--plan plan.json", "--plan plan-end.json"), f"{last_remote}/end.log", 30,
+                max_errors=0)
+            s.download_new(f"{last_remote}/out", run_local(last_run, a.series, name), CHECKPOINT)
+        return own
     finally:
+        for run in [a.run, *chain]:
+            release_run(run, a.series)
         s.__exit__(None, None, None)
+
+
+def adopt_session(instance_id: str, spec_for, regions: list[str]):
+    """The Session of a live machine whose driver is gone (`run --adopt`), from its instance
+    and the key pair and known-hosts files its driver left in WORK_DIR."""
+    import boto3
+    from aws_session import WORK_DIR, Session, iso
+    for region in regions:
+        found = boto3.client("ec2", region_name=region).describe_instances(
+            Filters=[{"Name": "instance-id", "Values": [instance_id]}])["Reservations"]
+        if not found:
+            continue
+        i = found[0]["Instances"][0]
+        if i["State"]["Name"] != "running":
+            raise SystemExit(f"refused: {instance_id} is {i['State']['Name']}, not running")
+        key = i["KeyName"]
+        if not (WORK_DIR / f"{key}.pem").exists():
+            raise SystemExit(f"refused: no key {WORK_DIR / (key + '.pem')} to adopt it with")
+        spec = spec_for(region)
+        return Session.attach({
+            "name": key, "key_name": key, "group_id": i["SecurityGroups"][0]["GroupId"],
+            "instance_id": instance_id, "host": i["PublicIpAddress"],
+            "zone": i["Placement"]["AvailabilityZone"],
+            "price": spot_price(region, i["InstanceType"]),
+            "spot_request": i.get("SpotInstanceRequestId"),
+            "key_path": str(WORK_DIR / f"{key}.pem"),
+            "known_hosts": str(WORK_DIR / f"{key}.known_hosts"),
+            "launched": iso(i["LaunchTime"]),
+            "spec": {**spec.__dict__, "tags": dict(spec.tags),
+                     "fallback_types": list(spec.fallback_types)}})
+    raise SystemExit(f"refused: no instance {instance_id} in {', '.join(regions)}")
+
+
+def run_local(run: Path, series: str, name: str) -> Path:
+    return run / "series" / series / name
+
+
+def serve_run(a, s, run: Path, staged: Path, remote: str, name: str, stop: threading.Event,
+              check_at: str) -> set[str]:
+    """One run's families on an open machine: halfload in `remote`, its records copied back
+    every POLL_S under the run's own series directory, its start set judged once back.
+    Returns the families it settled."""
+    import wholebox
+    local = run_local(run, a.series, name)
+    s.start_detached(half_command(a.series, remote, check_at), f"{remote}/half.log")
+    chaos = getattr(a, "chaos", False)
+    poll = wholebox.REHEARSAL_POLL_S if chaos else wholebox.POLL_S
+    judged = check_at not in ("start", "both")
+    while True:
+        if stop.wait(poll):
+            s.ssh(f"touch {remote}/STOP", check=False, quiet=True)
+        s.download_new(f"{remote}/out", local, CHECKPOINT)
+        records = wholebox.read_records(local / "encodes.jsonl")
+        if not judged and any(r.get("check_done") == "start" for r in records):
+            judged = True
+            why = judge_start_set(name, local.parent)
+            if why:
+                s.ssh(f"touch {remote}/STOP", check=False, quiet=True)
+                raise StartSetRefused(why)
+        if chaos and wholebox.settled_families(records):
+            a.chaos = False  # one forced reclaim per rehearsal; the replacement finishes
+            print(f"{name}: rehearsal: terminating {s.instance_id} (a forced reclaim)")
+            s.ec2.terminate_instances(InstanceIds=[s.instance_id])
+            raise BoxLost("rehearsal reclaim")
+        # by its wrapper's PID: `pgrep -f halfload.py` would match this very ssh command
+        status = s.ssh(f"cat {remote}/half.log.status 2>/dev/null; "
+                       f"kill -0 $(cat {remote}/half.log.pid) 2>/dev/null || echo DEAD",
+                       check=False, quiet=True)
+        if status.returncode != 0:
+            if s.state() != "running":
+                raise BoxLost(f"the instance is {s.state()}")
+            continue
+        if status.stdout.strip() == "DEAD":  # halfload died without its exit status
+            raise BoxLost("halfload died on the box (see half.log)")
+        if status.stdout.strip():
+            s.download_new(f"{remote}/out", local, CHECKPOINT)
+            records = wholebox.read_records(local / "encodes.jsonl")
+            refused = [r["refused"] for r in records if "refused" in r]
+            if refused:
+                raise BoxRefused(refused[-1])
+            return wholebox.settled_families(records)
 
 
 def judge_start_set(name: str, series_dir: Path) -> str | None:
@@ -1660,6 +1840,11 @@ def run_half(a) -> None:
         from botocore.exceptions import BotoCoreError, ClientError
         barren, attempt = 0, 0
         while work.remaining(index) and barren < wholebox.MAX_ATTEMPTS and not stop.is_set():
+            if claimed_elsewhere(a.run, a.series):
+                # another machine's chain took this run: no second machine for it
+                print(f"slot {index}: {a.run.name} is served by {run_claim(a.run, a.series)}; "
+                      f"this driver stops hunting")
+                return
             name = f"box{index}-{started}-{attempt}"
             attempt += 1
             settled: set[str] = set()
@@ -1679,6 +1864,9 @@ def run_half(a) -> None:
 
     logs = {m["index"]: base / f"machine{m['index']}.log" for m in plan["machines"]}
     failed = drive(logs, machine_slot)
+    if claimed_elsewhere(a.run, a.series):
+        say(f"{a.run.name}: served by another machine's chain ({run_claim(a.run, a.series)})")
+        return
     merge(a.run, a.series)
     left = {i: work.remaining(i) for i in logs if work.remaining(i)}
     if failed or left:
@@ -2203,6 +2391,13 @@ def add_run_args(rn) -> None:
                     help="(run) half: BP-4 whole bare-metal machines at half load, from "
                          "`plan-timing` (D13); queue: BP-3's one encode per small box")
     rn.add_argument("--budget", type=float, default=1.0)
+    rn.add_argument("--adopt", metavar="INSTANCE_ID",
+                    help="(run, half) serve with a live machine whose driver is gone, instead of "
+                         "launching one (its key pair file must still be in work/aws)")
+    rn.add_argument("--chain", type=lambda v: [x for x in v.split(",") if x], default=[],
+                    help="(run, half) the chip's other runs, in priority order: a machine "
+                         "whose own run is done (or served elsewhere) takes the next unfinished, "
+                         "unclaimed one instead of ending")
     rn.add_argument("--lifetime", type=int, default=90)
     rn.add_argument("--root-gb", type=int, default=16)
 
