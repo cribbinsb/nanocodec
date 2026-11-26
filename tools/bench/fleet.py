@@ -403,6 +403,10 @@ def measured_durations(bench: Path) -> dict[str, float]:
     return {k: sorted(v)[len(v) // 2] for k, v in walls.items()}
 
 
+#: The window every measured (BP-3) job time was coded at.
+MEASURED_FRAMES = 150
+
+
 def expected_seconds(jobs: list[dict], measured: dict[str, float]) -> None:
     """Each job's `expected_s`: its own measured time, else the family's measured seconds per
     megapixel-frame times the job's frames x size, else the median of all (RCA R10)."""
@@ -415,7 +419,9 @@ def expected_seconds(jobs: list[dict], measured: dict[str, float]) -> None:
     fallback = sorted(measured.values())[len(measured) // 2] if measured else 1.0
     for job in jobs:
         if job["id"] in measured:
-            job["expected_s"] = measured[job["id"]]
+            # the measured runs coded 150-frame windows (BP-3); a BP-4 long window (D7) codes
+            # the same id at 600 frames: time scales with frames
+            job["expected_s"] = measured[job["id"]] * max(1.0, job.get("frames", 0) / MEASURED_FRAMES)
         elif job.get("family") in family_rate and job["id"] in sizes:
             job["expected_s"] = family_rate[job["family"]] * sizes[job["id"]]
         else:

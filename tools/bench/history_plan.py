@@ -157,19 +157,22 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--days", type=Path, required=True)
     ap.add_argument("--cbr", type=Path, required=True)
-    ap.add_argument("--qp", type=Path, required=True)
+    ap.add_argument("--qp", type=Path, help="the Fixed QP plan (BP-3; BP-4 measures CBR only)")
     ap.add_argument("--src-dir", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--bound", choices=("record", "1.15"), default="record",
                     help="the CBR buffer bound: the record's one buffer (BP-3.13: as the "
                          "benchmark ran), or 1.15 buffers (our default)")
+    ap.add_argument("--no-zero", action="store_true",
+                    help="leave the zero line out: BP-4 reads it from the main series' runs, "
+                         "which code x264 medium on every history clip (D15)")
     ap.add_argument("--both-bounds", action="store_true",
                     help=f"also code CBR at one buffer, as families ending {STRICT_SUFFIX}")
     a = ap.parse_args()
-    plans = json.loads(a.cbr.read_text()) + json.loads(a.qp.read_text())
+    plans = json.loads(a.cbr.read_text()) + (json.loads(a.qp.read_text()) if a.qp else [])
     templates = [j for j in plans if j["family"].endswith("@medium")
                  and j["family"].startswith("nanocodec-")]
-    zero = [j for j in plans if j["family"].startswith("x264-medium")]
+    zero = [] if a.no_zero else [j for j in plans if j["family"].startswith("x264-medium")]
     for day in json.loads(a.days.read_text()):
         jobs, conditions = plan_day(day, templates, zero, a.src_dir, a.bound, a.both_bounds)
         out = a.out / day["day"]
