@@ -391,7 +391,7 @@ and dav1d authors; Copyright © 2018 Two Orioles, LLC.
 
 The shared eight-tap NEON motion-compensation family
 (`crates/nc-dsp/src/mc/av1_neon.rs`, `av1_neon/horizontal_dot.rs`,
-`av1_neon/horizontal_i8mm.rs`, `av1_neon/vertical_dot.rs`, `neon_dotprod.rs`) reimplements dav1d 1.5.4
+`horizontal_i8mm.rs`, `av1_neon/vertical_dot.rs`, `neon_dotprod.rs`) reimplements dav1d 1.5.4
 `src/arm/64/mc_dotprod.S` and `src/arm/64/mc.S`: packed signed-byte
 horizontal dot products with shared shuffles and folded rounding, six-tap
 I8MM horizontal rows using two USMMLA instructions, transposed
@@ -647,6 +647,11 @@ partition/intra syntax and context evolution checked against
 `nc-dsp/src/vp9_loop_filter/packed/neon.rs` follows the sixteen-line dual
 layout of `vpx_dsp/arm/loopfilter_neon.c` (`vpx_lpf_*_dual_neon`), using
 shared byte-mask arithmetic and paired eight-word smoothing.
+`crates/nc-dsp/src/vp9_mc_simd/vertical_i8mm.rs` uses the sliding
+four-row transpose and merge schedule from
+`vpx_dsp/arm/vpx_convolve8_neon_i8mm.c` at commit
+`0ab8891af8fb3c68f1135f320d551ccc78b8a253`. It retains full-width
+accumulators for the unscaled coefficients and exact-size row loads.
 `tools/codegen/gen_vp9_bool_vector.py` compiles original upstream C routines
 as a temporary external oracle; the resulting test vector is retained.
 `motion.rs` reimplements default-context motion-vector difference coding from

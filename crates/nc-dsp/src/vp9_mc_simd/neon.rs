@@ -322,3 +322,38 @@ pub(super) unsafe fn convolve_dotprod(
         }
     }
 }
+
+// Keep the old driver entry on the short, bilinear and two-axis calls. The
+// four-row I8MM schedule has its own register allocation.
+pub(super) unsafe fn convolve_i8mm(
+    kind: Vp9Filter,
+    src: &[u8],
+    stride: usize,
+    phase: (usize, usize),
+    size: (usize, usize),
+    dst: &mut [u8],
+    dst_stride: usize,
+    average: bool,
+) {
+    // SAFETY: the dispatch selected I8MM and DOTPROD and validated the
+    // windows. Noninteger positions of the eight-tap tables fit i8.
+    unsafe {
+        if phase.0 == 0
+            && phase.1 != 0
+            && kind != Vp9Filter::Bilinear
+            && size.0 >= 8
+            && size.0.is_multiple_of(8)
+            && size.1 >= 4
+            && size.1.is_multiple_of(4)
+        {
+            let taps = &kind.kernel()[phase.1];
+            if average {
+                super::vertical_i8mm::filter::<true>(src, stride, size, dst, dst_stride, taps);
+            } else {
+                super::vertical_i8mm::filter::<false>(src, stride, size, dst, dst_stride, taps);
+            }
+        } else {
+            convolve_dotprod(kind, src, stride, phase, size, dst, dst_stride, average);
+        }
+    }
+}
