@@ -57,3 +57,15 @@ def test_a_reused_pass_directory_never_leaves_a_stale_entry(tmp_path):
     (pass_out / "scores.jsonl").write_text("")  # the directory reused by a later pass
     known = localscore.refresh_index(index, bench)
     assert known["aa"][0] == str(series / "scores.jsonl") and "bb" not in known
+
+
+def test_a_c8g_stream_with_a_c8i_twin_is_left_for_the_c8i_pass(tmp_path, monkeypatch):
+    bench = tmp_path / "bench"
+    run = bench / "bp4-x-ours-c8g"
+    (run / "series" / "c8g").mkdir(parents=True)
+    twin = bench / "bp4-x-ours-c8i" / "series" / "c8i"
+    twin.mkdir(parents=True)
+    (twin / "encodes.jsonl").write_text(json.dumps({"id": "a", "stream_sha256": "aa"}) + "\n")
+    monkeypatch.setenv(localscore.SCORE_INDEX_ENV, str(tmp_path / "index"))
+    todo = [{"id": "a", "stream_sha256": "aa"}, {"id": "b", "stream_sha256": "x264-differs"}]
+    assert [r["id"] for r in localscore.defer_to_twin(run, "c8g", todo)] == ["b"]

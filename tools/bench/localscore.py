@@ -135,6 +135,17 @@ def twin_streams(run: Path, base: Path) -> dict[str, Path]:
     return out
 
 
+def twin_shas(run: Path) -> set[str]:
+    """The stream SHA-256s the other chip's run recorded (whether or not its files are here)."""
+    chip = run.name.rsplit("-", 1)[-1]
+    if chip not in TWIN_CHIP:
+        return set()
+    twin_base = run.with_name(run.name[: -len(chip)] + TWIN_CHIP[chip]) / "series" / TWIN_CHIP[chip]
+    return {r["stream_sha256"] for f in [twin_base / "encodes.jsonl",
+                                         *twin_base.glob("box*/encodes.jsonl")] if f.exists()
+            for r in whole_records(f.read_text()) if "stream_sha256" in r}
+
+
 def whole_records(text: str) -> list[dict]:
     """The JSON lines of `text` that parse; a line still being copied from a machine, or cut
     short by a killed writer, is left out (it is read again on the next pass)."""
@@ -529,6 +540,20 @@ def copy_known(base: Path, series: str, todo: list[dict]) -> list[dict]:
     return left
 
 
+def defer_to_twin(run: Path, series: str, todo: list[dict]) -> list[dict]:
+    """A c8g stream whose identical copy (same SHA-256) is coded in the c8i twin run is left for
+    the c8i pass: it is scored there once and copied here by `copy_known` on a later pass, so
+    the two chips' passes never score the same stream twice (c8i is queued first)."""
+    if series != "c8g" or not todo or not os.environ.get(SCORE_INDEX_ENV):
+        return todo
+    twin = twin_shas(run)
+    keep = [r for r in todo if r.get("stream_sha256") not in twin]
+    if len(keep) < len(todo):
+        print(f"{len(todo) - len(keep)} streams left for the c8i twin (scored there once, then "
+              f"copied)", flush=True)
+    return keep
+
+
 class GpuBusy(RuntimeError):
     """The shared GPU scoring service did not take this pass within its queue wait."""
 
@@ -557,6 +582,7 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
                         lambda r, done: needs_score(r, done, a.rescore))
         if not a.verify_scorer:
             todo = copy_known(base, a.series, todo)
+            todo = defer_to_twin(run, a.series, todo)
         if todo:
             work = base / f"score{a.tag}local-{index}"
             try:
