@@ -82,6 +82,11 @@ pub(crate) fn mc_fns() -> McFns {
         functions.vvc_luma = super::neon_dotprod::separable_fns::<VvcLumaTaps>();
         functions.vvc_affine_luma = super::neon_dotprod::separable_fns::<VvcAffineLumaTaps>();
         functions.av1_mixed = Some(super::av1_neon::mixed_fns());
+        if std::arch::is_aarch64_feature_detected!("i8mm") {
+            (functions.av1, functions.compound.prep[0]) = super::av1_neon::i8mm_fns::<Regular>();
+            (functions.av1_smooth, functions.compound.prep[1]) =
+                super::av1_neon::i8mm_fns::<Smooth>();
+        }
     }
     functions
 }

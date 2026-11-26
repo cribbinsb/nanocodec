@@ -391,9 +391,10 @@ and dav1d authors; Copyright © 2018 Two Orioles, LLC.
 
 The shared eight-tap NEON motion-compensation family
 (`crates/nc-dsp/src/mc/av1_neon.rs`, `av1_neon/horizontal_dot.rs`,
-`av1_neon/vertical_dot.rs`, `neon_dotprod.rs`) reimplements dav1d 1.5.4
+`av1_neon/horizontal_i8mm.rs`, `av1_neon/vertical_dot.rs`, `neon_dotprod.rs`) reimplements dav1d 1.5.4
 `src/arm/64/mc_dotprod.S` and `src/arm/64/mc.S`: packed signed-byte
-horizontal dot products with shared shuffles and folded rounding, transposed
+horizontal dot products with shared shuffles and folded rounding, six-tap
+I8MM horizontal rows using two USMMLA instructions, transposed
 four-row vertical dot products with rolling table updates, and horizontal
 i16 rows accumulated vertically. The same passes serve AV1, HEVC and VVC
 with their own coefficients and rounding. VP9 shares the horizontal
