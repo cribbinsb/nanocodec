@@ -150,6 +150,10 @@ DAILY_BUDGET_USD = 40.0
 SPOT, ON_DEMAND = "spot", "on-demand"
 RECLAIM_WINDOW = datetime.timedelta(hours=2)
 RECLAIMED_TYPES_FOR_ON_DEMAND = 3
+#: Owner, 2026-11-26: spot only, never on-demand ("don't spend 10x more"). With no spot
+#: capacity anywhere, the launch fails and is retried later; the rules above that would
+#: choose on-demand are kept for the record but never act while this is False.
+ON_DEMAND_ALLOWED = False
 WINDOW_TEXT = f"{RECLAIM_WINDOW.total_seconds() / 3600:g} h"
 SPOT_RECLAIM_CODE = "Server.SpotInstanceTermination"
 #: The Price List API is served from us-east-1 (prices are still REGION's).
@@ -931,7 +935,7 @@ def reclaimed_types(boxes: list[Box], now: datetime.datetime) -> set[str]:
 def plan_market(boxes: list[Box], now: datetime.datetime) -> MarketPlan:
     """The next launch's market and fleet types, given the box history."""
     excluded = reclaimed_types(boxes, now)
-    if len(excluded) >= RECLAIMED_TYPES_FOR_ON_DEMAND:
+    if ON_DEMAND_ALLOWED and len(excluded) >= RECLAIMED_TYPES_FOR_ON_DEMAND:
         return MarketPlan(ON_DEMAND, INSTANCE_TYPES,
                           f"on-demand: spot reclaimed {len(excluded)} types within "
                           f"{WINDOW_TEXT} ({', '.join(sorted(excluded))})")
@@ -1000,7 +1004,7 @@ def launch_anywhere(aws: Aws, plan: MarketPlan, on_demand_fallback: bool) -> Box
             refusals.append(missing)
     # On-demand only when some region had quota room but no spot capacity.
     every_quota = all(r.quota for r in refusals)
-    if on_demand_fallback and not every_quota:
+    if ON_DEMAND_ALLOWED and on_demand_fallback and not every_quota:
         return aws.launch(MarketPlan(ON_DEMAND, INSTANCE_TYPES, "on-demand: no spot capacity "
                                      "in any region"), on_demand_fallback=False)
     raise NoCapacity("no spot box in any of " + ", ".join(SPILL_REGIONS) + ": "
