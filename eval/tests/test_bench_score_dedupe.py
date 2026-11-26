@@ -27,3 +27,16 @@ def test_a_known_stream_is_copied_and_an_unknown_one_left_to_score(tmp_path, mon
     assert len(copied) == 1 and copied[0]["series"] == "c8g"
     assert copied[0]["copied_from"] == "bp4-x-ours-c8i/c8i"
     assert copied[0]["per_frame"] == rec["per_frame"]
+
+
+def test_a_missing_stream_is_found_on_the_twin_chip_by_sha(tmp_path):
+    bench = tmp_path / "bench"
+    run = bench / "bp4-x-ours-c8i"
+    twin = bench / "bp4-x-ours-c8g" / "series" / "c8g"
+    (run / "series" / "c8i").mkdir(parents=True)
+    (twin / "streams").mkdir(parents=True)
+    (twin / "streams" / "a.ivf").write_bytes(b"same bytes")
+    (twin / "encodes.jsonl").write_text(json.dumps(
+        {"id": "f|c|cbr500", "stream": "streams/a.ivf", "stream_sha256": "aa"}) + "\n")
+    found = localscore.twin_streams(run, run / "series" / "c8i")
+    assert found == {"aa": twin / "streams" / "a.ivf"}

@@ -109,6 +109,32 @@ CLIP_CACHE_ENV = "NC_BENCH_CLIP_CACHE"
 WORKERS_ENV = "NC_LOCAL_SCORE_WORKERS"
 
 
+TWIN_CHIP = {"c8i": "c8g", "c8g": "c8i"}
+
+
+def twin_streams(run: Path, base: Path) -> dict[str, Path]:
+    """sha256 -> stream file in the same run of the other chip (bp4-x-c8i <-> bp4-x-c8g), for
+    the streams that exist there."""
+    chip = run.name.rsplit("-", 1)[-1]
+    if chip not in TWIN_CHIP:
+        return {}
+    twin_run = run.with_name(run.name[: -len(chip)] + TWIN_CHIP[chip])
+    twin_base = twin_run / "series" / TWIN_CHIP[chip]
+    out: dict[str, Path] = {}
+    files = [twin_base / "encodes.jsonl", *twin_base.glob("box*/encodes.jsonl")]
+    for f in files:
+        if not f.exists():
+            continue
+        root = f.parent
+        for r in whole_records(f.read_text()):
+            if "stream" in r and "stream_sha256" in r:
+                for path in (root / r["stream"], twin_base / r["stream"]):
+                    if path.exists():
+                        out.setdefault(r["stream_sha256"], path)
+                        break
+    return out
+
+
 def whole_records(text: str) -> list[dict]:
     """The JSON lines of `text` that parse; a line still being copied from a machine, or cut
     short by a killed writer, is left out (it is read again on the next pass)."""
@@ -184,15 +210,37 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
         clip_size[clip] = max(clip_size.get(clip, 0), sizes.get(r["id"], 0))
     encodes.sort(key=lambda r: (-clip_size[r["id"].split("|")[1]], r["id"].split("|")[1],
                                 -sizes.get(r["id"], 0)))
+    twins: dict[str, Path] | None = None
+    kept, lost = [], []
     for r in encodes:
         source = base / r.pop("stream_src", r["stream"])
         if not source.exists():  # a box's stream merged into the series since it was listed
             source = base / r["stream"]
+        if not source.exists():
+            # the stream never reached the PC (2026-11-26: a full box disk at 16:25 lost 5,526
+            # of ours-ours-c8i's streams): the other chip's run holds the byte-identical
+            # stream when the SHA-256 matches (ours is bit-exact across chips)
+            twins = twin_streams(run, base) if twins is None else twins
+            twin = twins.get(r.get("stream_sha256", ""))
+            if twin is None:
+                lost.append(r["id"])
+                continue
+            source = twin
+            r["stream_from_twin"] = str(twin)
         target = out / r["stream"]
         if target.is_symlink() and not target.exists():
             target.unlink()  # dangling from an earlier pass
         if not target.exists():
             target.symlink_to(source.resolve())
+        kept.append(r)
+    encodes = kept
+    if lost:  # never a failed pass: listed, and the rest scored
+        (work / "missing-streams.json").write_text(json.dumps(lost))
+        print(f"{len(lost)} streams missing on the PC and on the twin chip, not scored "
+              f"(listed in {work / 'missing-streams.json'})", flush=True)
+    if not encodes:
+        (out / "scores.jsonl").write_text("")
+        return out / "scores.jsonl"
     (out / "encodes.jsonl").write_text("\n".join(map(json.dumps, encodes)) + "\n")
     if not (PINNED_FFMPEG_DIR / "ffmpeg").exists():
         raise SystemExit(f"refused: the pinned ffmpeg 8.0.1 is missing ({PINNED_FFMPEG_DIR})")
@@ -214,6 +262,13 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
         queue.release()
         shutil.rmtree(clips, ignore_errors=True)  # decoded clips: never kept
     scores = out / "scores.jsonl"
+    from_twin = {r["id"]: r["stream_from_twin"] for r in encodes if r.get("stream_from_twin")}
+    if from_twin and scores.exists():  # recorded: the scored stream file came from the twin
+        recs = whole_records(scores.read_text())
+        for rec in recs:
+            if rec.get("id") in from_twin:
+                rec["stream_from_twin"] = from_twin[rec["id"]]
+        scores.write_text("".join(json.dumps(rec) + "\n" for rec in recs))
     print(throughput_line(scores, time.time() - started), flush=True)
     if any(code not in (0, 1) for code in codes):  # 1: some streams refused, in scores.jsonl
         raise SystemExit(f"refused: local score.py exited {codes}")
