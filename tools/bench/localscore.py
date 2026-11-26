@@ -211,10 +211,13 @@ def run_shards(run: Path, out: Path, clips: Path, workers: int, encodes: list[di
     if processes == 1:
         return [subprocess.run(score_command(run, out, clips, workers), env=local_env()).returncode]
     running = []
+    for old in sorted(out.parent.glob("shard*")):  # a killed pass's shares: keep their scores
+        if (old / "scores.jsonl").exists():
+            with open(out / "scores.jsonl", "a") as merged:
+                merged.write((old / "scores.jsonl").read_text())
+        shutil.rmtree(old)
     for k in range(processes):
         shard = out.parent / f"shard{k}"
-        if shard.exists():
-            shutil.rmtree(shard)
         shard.mkdir()
         (shard / "streams").symlink_to((out / "streams").resolve())
         (shard / "encodes.jsonl").write_text(
