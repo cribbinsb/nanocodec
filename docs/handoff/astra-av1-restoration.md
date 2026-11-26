@@ -50,3 +50,17 @@ Release benchmark SHA-256: `85ea38847791dd15f0e511cc97bf0044feb8306863cf9a39b051
 - Production safety audit: `work/astra-av1-sgr-recip/UNION-AUDIT.md`. Validation log: `union-validation.log` beside it. Tested production union `5f444e2f`; root's equivalent cherry-pick is `510c94a8`.
 
 Adopt the exact kernel changes on the measured per-stripe time gains and consistent whole-decoder instruction reductions. Whole-decoder wall-time gains remain unproven; none are claimed. The target is still dav1d parity; these changes reduce measured overhead without changing arithmetic or output. Further SGR improvements require a separate, measured layout change and must not be inferred from this result.
+
+## ICL complete-stripe SGR (2026-11-26)
+
+The ICL table now retains the shared complete-stripe SGR kernel. It
+continues to use the wider ICL row kernels when the complete stripe
+cannot run. On one Ice Lake core, across 18 legal 64–256-wide stripes,
+per-call time falls 38–52% with identical pixels. The median mixed,
+3×3 and 5×5 times remain 1.80×, 1.73× and 1.84× dav1d ICL. These are
+public plane calls, which include nc-dsp's border preparation.
+
+All 768 complete-buffer comparisons, 1,813,113 ICL checkasm cases,
+135 AV1 and AV2 release preset streams and 45 restoration-enabled
+AV1 decode frame hashes match. The release check also includes the
+separately benchmarked horizontal AV1-family VNNI change.
