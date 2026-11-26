@@ -5,8 +5,10 @@ checks and record layout as a scoring box. VMAF v1 and MS-SSIM come from the exi
 scoring service of the dev tools (`nceval.metrics`, `nceval.gpuscore`); nothing here scores.
 What this module adds is where and how that runs:
 
-  - the decoders and `vmaf` model are the run's `stage/bin`; ffmpeg is the pinned 8.0.1 build
-    (procedure section 7), put first on PATH;
+  - the decoders (avmdec, aomdec, vpxdec) and `vmaf` are this PC's own x86_64 builds
+    (LOCAL_DECODERS), not the run's `stage/bin`, which holds the timing machine's encoders
+    (aarch64 for a Graviton series); ffmpeg is the pinned 8.0.1 build (procedure section 7),
+    put first on PATH;
   - the GPU's guards (`nceval.gpuscore`): a place in the one scoring service, free GPU memory
     to start, the service's CPU and memory slice; a guard that fails refuses the pass, with
     the cloud path named, never a silent fallback;
@@ -43,6 +45,10 @@ from nceval import gpuscore  # noqa: E402
 #: The pinned decoder build (procedure section 7: ffmpeg 8.0.1, with dav1d for AV1).
 PINNED_FFMPEG_DIR = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data")) / \
     "anchors" / "x86_64" / "build" / "ffmpeg-n8.0.1"
+#: The PC's decoders for every run, whatever the timing machine's architecture (decoding is
+#: deterministic: a Graviton series' streams decode the same here).
+LOCAL_DECODERS = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data")) / \
+    "anchors" / "x86_64" / "bin"
 #: The PC's scoring workers at most (owner, 2026-11-21: the PC runs agents, not load).
 LOCAL_WORKERS_MAX = 8
 #: The scoring scope's memory cap: the workers' decodes and the service's client side.
@@ -112,7 +118,7 @@ def score_command(run: Path, out: Path, clips: Path, workers: int) -> list[str]:
             sys.executable, str(REPO / "tools" / "bench" / "score.py"),
             "--encodes", str(out / "encodes.jsonl"), "--jobs", str(run / "jobs.json"),
             "--clips", str(clips), "--out", str(out), "--workers", str(workers),
-            "--bin", str((run / "stage" / "bin").resolve()), "--metrics-backend", "vmafx"]
+            "--bin", str(LOCAL_DECODERS), "--metrics-backend", "vmafx"]
 
 
 def local_env() -> dict[str, str]:
