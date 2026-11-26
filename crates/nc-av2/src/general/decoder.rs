@@ -637,7 +637,7 @@ impl Decoder {
         let reused = self.reused_ccso_flags(header)?;
         let motion = self.reference_motion(header);
         let previous_segments = self.previous_segments(header);
-        let copies = self.workspace.filter_parts().0.block_copies();
+        let dsp = self.workspace.filter_parts().0;
         let trace = self.block_trace.0.as_mut().map(|sink| {
             let sink: BlockTrace<'_> = &mut **sink;
             sink
@@ -660,7 +660,7 @@ impl Decoder {
             references,
             masks,
             scans,
-            copies,
+            dsp,
             motion: &motion,
             previous_segments: previous_segments.as_deref(),
         };
