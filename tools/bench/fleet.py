@@ -1415,11 +1415,18 @@ def plan_timing(a) -> dict:
 
 
 def spot_price(region: str, instance_type: str) -> float | None:
-    """The cheapest current spot price of a type in a region (None: not offered)."""
+    """The cheapest current spot price of a type in a region (None: not offered, or a region
+    this account has not enabled: AuthFailure)."""
     import boto3
-    history = boto3.client("ec2", region_name=region).describe_spot_price_history(
-        InstanceTypes=[instance_type], ProductDescriptions=["Linux/UNIX"],
-        StartTime=datetime.datetime.now(datetime.timezone.utc))["SpotPriceHistory"]
+    from botocore.exceptions import ClientError
+    try:
+        history = boto3.client("ec2", region_name=region).describe_spot_price_history(
+            InstanceTypes=[instance_type], ProductDescriptions=["Linux/UNIX"],
+            StartTime=datetime.datetime.now(datetime.timezone.utc))["SpotPriceHistory"]
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") != "AuthFailure":
+            raise
+        return None
     return min((float(h["SpotPrice"]) for h in history), default=None)
 
 
