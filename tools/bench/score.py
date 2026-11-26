@@ -157,9 +157,24 @@ def decode(stream: Path, codec: Codec, shown: YuvFormat, raw: Path) -> list[tupl
             frames.append(scale_frame(data[pos:pos + n], coded, shown))
             pos += n
         raw.write_bytes(b"".join(frames))
+    elif codec in OURS_DECODED and os.environ.get(OURS_DECODER_ENV):
+        run([os.environ[OURS_DECODER_ENV], "decode", "--codec", codec.value,
+             "--input", str(stream), "--output", str(raw)])
     else:
         run(decode_argv(CROSS_DECODERS[codec][0], stream, raw))
     return sizes
+
+
+#: The PC's decode for scoring, measured 2026-11-26 (130 frames, CPU seconds; output identical
+#: by MD5 on every path): VVC ours 1.48 against ffmpeg's 6.39, AV2 ours 2.24 against avmdec's
+#: 6.34. Every VVC and AV2 stream of the BP-4 series is ours (VVenC is not charted in CBR, there
+#: is no AV2 reference encoder), and the landing check proves ours bit-exact against the
+#: standard decoders for every shipped preset (725/725 on the frozen 23c962d8b), so the frozen
+#: build decodes them (OURS_DECODER_ENV: its path; owner, 2026-11-26). NVDEC was measured too
+#: and not used: with the frames copied back for VMAFx it cost more CPU than software for
+#: H.264, HEVC and VP9 (1.4-2.9 against 0.7-1.9 CPU-s) and about the same for AV1 (4.9 vs 5.3).
+OURS_DECODED = (Codec.VVC, Codec.AV2)
+OURS_DECODER_ENV = "NC_SCORE_OURS_DECODER"
 
 
 def ivf_slots(data: bytes, fps: float) -> list[int]:
@@ -258,6 +273,42 @@ def gpu_metrics(source: Path, raw: Path, shown: YuvFormat, fps: float) -> dict:
     return {"pooled": pooled, "per_frame": per_frame, "metrics_backend": VMAFX_BACKEND}
 
 
+#: "1": the vmafx backend runs VMAFx once per stream on the decoded file itself, PSNR included
+#: (libvmaf's psnr: per-plane SSE, capped at 60 dB for 8 bits, the same values as ours to the
+#: last digit), so no frame passes through Python (2026-11-26: the frame pumping and the Python
+#: PSNR held local scoring to ~260 frames/s on 16 cores).
+DIRECT_ENV = "NC_SCORE_DIRECT"
+#: libvmaf's psnr feature names, as the records name the planes.
+VMAFX_PSNR_FEATURES = {"psnr_y": "psnr_y", "psnr_cb": "psnr_u", "psnr_cr": "psnr_v"}
+
+
+def gpu_metrics_direct(source: Path, raw: Path, shown: YuvFormat, frames: int,
+                       work: Path) -> dict:
+    """The `vmafx` backend without the frame pipe: one VMAFx run reads the clip's first
+    `frames` frames and the decoded stream, and scores VMAF v1, MS-SSIM and PSNR on CUDA."""
+    from nceval import config, metrics  # the repository's nceval: the PC only
+    paths = config.load_paths()
+    spec = metrics.StreamSpec(source, shown, frames, 0.0, paths)
+    report_path = work / "vmafx.json"
+    argv = [*metrics.vmafx_command(paths), "-r", str(source), "-d", str(raw),
+            "-w", str(shown.width), "-h", str(shown.height), "-p", "420", "-b", "8",
+            "--frame_cnt", str(frames), "--model", metrics._vmaf_v1_model_argument(spec),
+            "--feature", "float_ms_ssim", "--feature", "psnr", "--backend", "cuda",
+            "--precision", "max", "--json", "-o", str(report_path), "-q"]
+    run(argv)
+    report = json.loads(report_path.read_text())
+    metrics.check_vmafx_report(report, frames, ms_ssim=True)
+    rows = [f["metrics"] for f in sorted(report["frames"], key=lambda f: f["frameNum"])]
+    per_frame = {"vmaf_v1": [metrics._libvmaf_printed(r["vmaf_v1"]) for r in rows],
+                 "ms_ssim": [float(r["float_ms_ssim"]) for r in rows]}
+    for theirs, ours in VMAFX_PSNR_FEATURES.items():
+        per_frame[ours] = [min(metrics.PSNR_CAP_DB, float(r[theirs])) for r in rows]
+    pooled = {k: sum(v) / len(v) for k, v in per_frame.items()}
+    pooled["vmaf_v1"] = metrics._libvmaf_printed(report["pooled_metrics"]["vmaf_v1"]["mean"])
+    return {"pooled": {k: pooled[k] for k in METRIC_KEYS},
+            "per_frame": {k: per_frame[k] for k in METRIC_KEYS}, "metrics_backend": VMAFX_BACKEND}
+
+
 def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
           backend: str = LIBVMAF_BACKEND) -> dict:
     stream = out / encode["stream"]
@@ -301,7 +352,10 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
         source = clips / f"{job['input']}.yuv"
         if backend == VMAFX_BACKEND:
             num, den = (int(x) for x in job["fps"].split("/"))
-            rec.update(gpu_metrics(source, raw, shown, num / den))
+            if os.environ.get(DIRECT_ENV) == "1":
+                rec.update(gpu_metrics_direct(source, raw, shown, job["frames"], work))
+            else:
+                rec.update(gpu_metrics(source, raw, shown, num / den))
         else:
             rec.update(vmaf(source, raw, shown, work))
         rec["end_unix"] = round(time.time(), 1)  # for the driver's measured rates

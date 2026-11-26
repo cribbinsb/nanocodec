@@ -161,6 +161,11 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
     out = work / "out"
     (out / "streams").mkdir(parents=True, exist_ok=True)
     encodes = list({r["id"]: dict(r) for r in encodes}.values())  # a merged and a box record
+    # longest first (frames x pixels), so the pass's tail is short streams; the shards take
+    # every n-th stream, so each shard is longest first too
+    sizes = {j["id"]: j["frames"] * j["w"] * j["h"]
+             for j in json.loads((run / "jobs.json").read_text())}
+    encodes.sort(key=lambda r: -sizes.get(r["id"], 0))
     for r in encodes:
         source = base / r.pop("stream_src", r["stream"])
         if not source.exists():  # a box's stream merged into the series since it was listed
