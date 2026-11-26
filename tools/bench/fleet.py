@@ -1823,8 +1823,18 @@ def preflight(a) -> None:
     for (instance_type, zone), (n, hours) in sorted(reclaim_rates(a.runs[0].parent.parent).items()):
         if hours >= 1:
             print(f"reclaims {instance_type} {zone}: {n} in {hours:.1f} box-h ({n / hours:.2f}/h)")
+    import wholebox
     estimate = 0.0
     for run in a.runs:
+        plan_path = run / wholebox.PLAN_FILE
+        if plan_path.exists():
+            # BP-4: the timing plan prices the whole machines (D13); scoring is local (D16)
+            plan = json.loads(plan_path.read_text())
+            estimate += plan["expected_cost_usd"]
+            print(f"{run.name}: timing plan {plan['instance_type']}, "
+                  f"{plan['expected_machine_hours']:.2f} machine-h, "
+                  f"{plan['expected_wall_s'] / 3600:.2f} h wall, ${plan['expected_cost_usd']:.2f}")
+            continue
         for job in json.loads((run / "jobs.json").read_text()):
             size = "1080p" if job["w"] * job["h"] >= HD_PIXELS * 0.9 else "720p"
             estimate += UNIT_COST[f"encode_{size}"] + UNIT_COST[f"score_{size}"]
