@@ -1509,7 +1509,8 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
         "families": [{"family": f, "jobs": by_family[f]} for f in families if f in by_family]}))
     (staged / "checkset.json").write_text(json.dumps(checks))
     expected = max(m["expected_s"] for m in plan["machines"])
-    lifetime = int((wholebox.SETUP_S + wholebox.LIFETIME_FACTOR * expected) / 60) + 1
+    lifetime = int(max(wholebox.MIN_LIFETIME_S,
+                       wholebox.SETUP_S + wholebox.LIFETIME_FACTOR * expected) / 60) + 1
 
     def spec_for(region: str) -> SessionSpec:
         return SessionSpec(region=region, instance_type=plan["instance_type"],
@@ -1595,8 +1596,8 @@ def run_half(a) -> None:
     # in the dearest region the capacity search may take (D14: up to SPILL_PRICE_FACTOR x
     # home's price; a budget sized on home's price refused eu-central-1, 2026-11-25)
     longest = max(m["expected_s"] for m in plan["machines"])
-    need = round(1.5 * wholebox.SPILL_PRICE_FACTOR * plan["price_per_h"] * (wholebox.SETUP_S + wholebox.LIFETIME_FACTOR
-                                              * longest) / 3600 + 0.05, 2)
+    life_s = max(wholebox.MIN_LIFETIME_S, wholebox.SETUP_S + wholebox.LIFETIME_FACTOR * longest)
+    need = round(1.5 * wholebox.SPILL_PRICE_FACTOR * plan["price_per_h"] * life_s / 3600 + 0.05, 2)
     if a.budget < need:
         say(f"each machine's session budget raised from ${a.budget} to ${need} (its lifetime "
             f"at the spot cap)")

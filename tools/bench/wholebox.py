@@ -68,8 +68,13 @@ CHECK_SET_LIMIT = 0.01
 POLL_S, REHEARSAL_POLL_S = 30, 2
 #: Machines in a row that settle nothing before a machine slot gives up.
 MAX_ATTEMPTS = 3
-#: A machine's hard lifetime is its planned wall time times this, plus setup.
+#: A machine's hard lifetime is its planned wall time times this, plus setup, and at least
+#: MIN_LIFETIME_S. 2026-11-26: two c8g.metal-24xl were ended by their own 32-34 min lifetime
+#: part-way through (17 and 30 families left): 16 min of it went waiting for our binary and the
+#: plan's times underestimate Graviton. A finished machine is ended at once, so a long
+#: lifetime costs nothing; the lifetime only bounds a runaway.
 LIFETIME_FACTOR = 2.0
+MIN_LIFETIME_S = 3 * 3600
 PLAN_FILE = "timing-plan.json"
 
 
