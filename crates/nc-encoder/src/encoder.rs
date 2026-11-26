@@ -216,6 +216,8 @@ pub(super) struct LayerState {
     /// The last frame the reuse term saw (the reference its state describes).
     pub(super) reuse_last_frame: Option<u64>,
     pub(super) base_mc_aq_qp: f64,
+    pub(super) key_aq_qp: f64,
+    pub(super) last_camera_motion: f64,
     /// Per-layer quantizer offsets of a layered structure: fixed QP.
     pub(super) ladder: LayerLadder,
     /// The same for rate control (`layers.cbr_*`).
@@ -610,6 +612,8 @@ impl<B: CodecBackend> Encoder<B> {
                 reuse,
                 reuse_last_frame: None,
                 base_mc_aq_qp: f64::from(RateParams::from_overrides(&config.params).base_mc_aq_qp),
+                key_aq_qp: f64::from(RateParams::from_overrides(&config.params).key_aq_qp),
+                last_camera_motion: 0.,
                 ladder: layer_params.fixed_ladder(config.temporal_layers),
                 rate_control_ladder: layer_params.rate_control_ladder(config.temporal_layers),
                 cadence,
@@ -1005,6 +1009,11 @@ impl<B: CodecBackend> Encoder<B> {
     ) -> FramePlan {
         let cadence_motion = motion
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
+        if index == 0 {
+            self.layer.last_camera_motion = 0.;
+        } else if let Some(m) = cadence_motion {
+            self.layer.last_camera_motion = m.camera_motion;
+        }
         let depth = self.inherited_depth(index, cadence_motion);
         let cadence_base = self.is_cadence_base(index, references.position);
         let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
@@ -2293,6 +2302,18 @@ impl<B: CodecBackend> Encoder<B> {
                     motion,
                 });
                 aq.plan(&analysis.pre, motion, offsets);
+                if key
+                    && index > 0
+                    && self.forced_quantizer.is_none()
+                    && self.layer.key_aq_qp > 0.
+                {
+                    aq.apply_periodic_key_aq(
+                        &analysis.pre,
+                        &analysis.still,
+                        self.layer.key_aq_qp,
+                        self.layer.last_camera_motion,
+                    );
+                }
             } else if key {
                 // Without block quantizers a key carries the reuse term as
                 // one frame offset.

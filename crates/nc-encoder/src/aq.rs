@@ -509,6 +509,102 @@ impl BlockAq {
         self.active = !self.nonzero.is_empty();
     }
 
+    /// Zero-centered per-block temporal-persistence QP concentration on
+    /// non-initial (periodic) key frames (`key && index > 0`): uses each 8x8
+    /// cell's frame-to-frame temporal similarity (`1 - sad_prev / (64*sigma)`)
+    /// and still run length (`still.runs`) to concentrate intra bits onto
+    /// persistent background blocks while coarsening fast-changing blocks at
+    /// ~zero net bit change.
+    pub fn apply_periodic_key_aq(
+        &mut self,
+        pre: &PreAnalysis,
+        still: &nc_analysis::still::StillMap,
+        strength_qp: f64,
+        last_camera_motion: f64,
+    ) {
+        let pre_cells = pre.blocks.cells();
+        let runs = still.runs.cells();
+        if pre_cells.is_empty() || pre_cells.len() != runs.len() || strength_qp <= 0. {
+            return;
+        }
+        // Require temporal sad_prev to be present (not frame 0).
+        if pre_cells[0].sad_prev.is_none() {
+            return;
+        }
+        let cam_decay = (-(last_camera_motion - 1.0).max(0.) / 2.0).exp();
+        let eff_qp = strength_qp * cam_decay;
+        if eff_qp < 0.25 {
+            return;
+        }
+        let n = pre_cells.len();
+        self.cols = pre.blocks.cols();
+        if !self.active || self.offset.len() != n {
+            self.offset.clear();
+            self.offset.resize(n, 0.);
+            self.nonzero.clear();
+        }
+        if self.bit_weight.len() != n {
+            self.bit_weight.clear();
+            self.bit_weight.resize(n, 0.);
+        }
+        let mut w = vec![0.0_f64; n];
+        let mut sum_w = 0.0_f64;
+        let span = 0.35_f64; // 0.50 -> 0.85
+        for i in 0..n {
+            let b = &pre_cells[i];
+            let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
+            let mae = f64::from(b.sad_prev.unwrap_or(0)) / 64.0;
+            let good = if sigma < 4.0 {
+                if mae <= 1.0 { 1.0 } else { 0.0 }
+            } else {
+                (1.0 - mae / sigma).clamp(0.0, 1.0)
+            };
+            let temp_w = ((good - 0.50) / span).clamp(0.0, 1.0);
+            let run_w = (f64::from(runs[i]) / 8.0).clamp(0.0, 1.0);
+            let wi = temp_w.max(run_w);
+            w[i] = wi;
+            sum_w += wi;
+        }
+        let mean_w = sum_w / n as f64;
+        // Skip scene cuts (nearly everything changed) or uniform static scenes.
+        if !(0.05..=0.95).contains(&mean_w) {
+            return;
+        }
+        let mut deltas = vec![0.0_f64; n];
+        let mut any = false;
+        for i in 0..n {
+            let d = -eff_qp * (w[i] - mean_w);
+            if d.abs() >= 0.1 {
+                deltas[i] = d;
+                any = true;
+            }
+        }
+        if !any {
+            return;
+        }
+        if self.unit_log2 > CELL_LOG2 {
+            pool_units(&mut deltas, self.cols, self.unit_log2);
+        }
+        let mean_d = deltas.iter().sum::<f64>() / n as f64;
+        let max_pos = self.max_offset.min(2.0);
+        for i in 0..n {
+            let raw = (deltas[i] - mean_d).clamp(-self.max_offset, max_pos);
+            let centered = self
+                .offset_step
+                .map_or(raw, |step| (raw / step).round() * step);
+            if centered.abs() > 1e-6 {
+                self.offset[i] += centered;
+                if self.bit_weight[i] == 0. {
+                    self.bit_weight[i] = bit_weight(&pre_cells[i]);
+                }
+            }
+        }
+        self.nonzero.clear();
+        self.nonzero
+            .extend((0..self.offset.len()).filter(|&cell| self.offset[cell] != 0.));
+        self.active = !self.nonzero.is_empty();
+    }
+
     /// Whether the planned frame has any non-zero offset.
     pub fn active(&self) -> bool {
         self.active
@@ -846,5 +942,38 @@ mod tests {
         // Still camera concentrates finer QP on left (high MC) vs right (low MC).
         aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 0.0);
         assert!(aq.offset_qp(&Block::square(0, 0, 3)) < aq.offset_qp(&Block::square(80, 0, 3)));
+    }
+
+    #[test]
+    fn periodic_key_aq_concentrates_on_persistent_blocks_and_caps_coarsening() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 0.);
+        o.set("rate.aq_max_offset", 6.);
+        o.set("persist.reuse", 1.);
+        let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
+        let mut analyzer = nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap();
+        let mut p0 = nc_common::Picture::new(128, 64, 128).unwrap();
+        let mut p1 = nc_common::Picture::new(128, 64, 128).unwrap();
+        for y in 0..64 {
+            for x in 0..128 {
+                let v0 = (60 + (x % 64) * 2 + y) as u8;
+                p0.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = v0;
+                p1.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = if x < 64 {
+                    v0
+                } else {
+                    ((x * 37 + y * 59) % 200 + 20) as u8
+                };
+            }
+        }
+        let _ = analyzer.analyze(&p0);
+        let f1 = analyzer.analyze(&p1);
+        // High camera motion shuts it off cleanly.
+        aq.apply_periodic_key_aq(&f1.pre, &f1.still, 4.0, 10.0);
+        assert!(!aq.active());
+        // Still camera sharpens persistent left half and caps right-half coarsening <= +2.0.
+        aq.apply_periodic_key_aq(&f1.pre, &f1.still, 4.0, 0.0);
+        let left = aq.offset_qp(&Block::square(0, 0, 3));
+        let right = aq.offset_qp(&Block::square(80, 0, 3));
+        assert!(left < 0.0 && right > 0.0 && right <= 2.0 + 1e-6, "left={left} right={right}");
     }
 }
