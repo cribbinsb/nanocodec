@@ -1420,6 +1420,36 @@ def plan_timing(a) -> dict:
     return plan
 
 
+#: A staged run whose binary is still being built carries this file in stage/bin; `set-binary`
+#: replaces the binary, records its hash in the manifest and removes the file.
+PENDING_MARK = "PENDING"
+
+
+def await_pending_binaries(staged: Path, stop: threading.Event, poll_s: float = 15) -> None:
+    """Hold a machine obtained early until the run's pending binary is set (owner, 2026-11-26:
+    hunt capacity while our build finishes). Nothing is uploaded or coded before it."""
+    mark = staged / "bin" / PENDING_MARK
+    if mark.exists():
+        say(f"machine held: waiting for the pending binary ({mark.read_text().strip()})")
+    while mark.exists():
+        if stop.wait(poll_s):
+            raise RuntimeError("stopped while waiting for the pending binary")
+
+
+def set_binary(run: Path, name: str, binary: Path) -> None:
+    """Replace a staged binary before any machine uses it, with its hash in the manifest (V2)."""
+    stage_dir = run / "stage"
+    target = stage_dir / "bin" / name
+    shutil.copy2(binary.resolve(), target)
+    for manifest_path in (run / "manifest.json", stage_dir / "manifest.json"):
+        if manifest_path.exists():
+            manifest = json.loads(manifest_path.read_text())
+            manifest["binaries"][name] = sha256(target)
+            manifest_path.write_text(json.dumps(manifest, indent=1))
+    (stage_dir / "bin" / PENDING_MARK).unlink(missing_ok=True)
+    say(f"{run.name}: {name} set to {binary} ({sha256(target)[:12]})")
+
+
 def region_quota_fits(region: str, instance_type: str) -> bool:
     """Whether the region's spot vCPU quota can hold one machine of the type at all (several
     regions have a 5-vCPU quota: a capacity search there only waits on the quota)."""
@@ -1494,6 +1524,7 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
     local = a.run / "series" / a.series / name
     s = wholebox.open_session(spec_for, regions, stop, clients)
     try:
+        await_pending_binaries(staged, stop)
         s.upload(staged, "bench")
         s.run_detached(prepare_command(), "bench/prepare.log", 20, max_errors=0)
         s.start_detached(half_command(a.series), "bench/half.log")
@@ -2025,6 +2056,10 @@ def main() -> None:
     pt.add_argument("--series", required=True, help="c8i or c8g (the chip)")
     pt.add_argument("--machines", type=int, default=1)
     pt.add_argument("--price", type=float, help="USD/h (default: today's home spot price)")
+    sb = sub.add_parser("set-binary", help="replace a pending staged binary (V2 hash updated)")
+    sb.add_argument("run", type=Path)
+    sb.add_argument("--name", required=True)
+    sb.add_argument("--binary", type=Path, required=True)
     dd = sub.add_parser("dedupe-stage")
     dd.add_argument("run", type=Path)
     dd.add_argument("--clips", type=Path, required=True)
@@ -2052,6 +2087,8 @@ def main() -> None:
         status(a.runs, a.since, a.group)
     elif a.step == "plan-timing":
         plan_timing(a)
+    elif a.step == "set-binary":
+        set_binary(a.run, a.name, a.binary)
     elif a.step == "dedupe-stage":
         say(f"dedupe: {dedupe_stage(a.run, a.clips) / 1e9:.1f} GB freed (BP-3.5)")
     elif a.step == "prune":
