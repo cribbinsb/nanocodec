@@ -391,7 +391,13 @@ def measured_durations(bench: Path) -> dict[str, float]:
     """The median measured wall time of every job id coded on a timing box so far (all runs'
     merged records), cached in DURATIONS."""
     walls: dict[str, list[float]] = defaultdict(list)
-    for path in bench.glob("bp3-*/run/series/*/encodes.jsonl"):
+    # BP-3 runs live at bench/<run>/run/, BP-4 runs at bench/<run>/ (records per machine box
+    # until the run's merge); callers pass a run's grandparent, which for BP-4 is bench's parent
+    if (bench / "bench").is_dir():
+        bench = bench / "bench"
+    paths = [*bench.glob("bp3-*/run/series/*/encodes.jsonl"),
+             *bench.glob("bp4-*/series/*/box*/encodes.jsonl")]
+    for path in paths:
         with open(path) as f:
             for line in f:
                 if '"wall_s"' not in line or '"untimed"' in line or '"canary"' in line \
@@ -1409,7 +1415,10 @@ def plan_timing(a) -> dict:
     jobs = json.loads((a.run / "jobs.json").read_text())
     done = valid_ids([a.run], a.series)
     todo = [j for j in jobs if j["id"] not in done]
-    expected_seconds(todo, measured_durations(a.run.parent.parent))
+    measured = measured_durations(a.run.parent.parent)
+    if not measured:  # every job would weigh 1 s and families run in name order
+        raise SystemExit("refused: no measured job times found to order the families by")
+    expected_seconds(todo, measured)
     price = a.price if a.price else wholebox_price(wholebox.machine_type(a.series))
     plan = wholebox.timing_plan(todo, a.series, a.machines, price)
     plan["jobs"] = {j["id"]: round(j["expected_s"], 3) for j in todo}
