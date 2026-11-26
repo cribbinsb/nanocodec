@@ -345,7 +345,10 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
     # root disk, 90 workers' 1080p decodes filled it and the scoring boxes stalled)
     work = clips / "work" / encode["id"].replace("/", "_").replace("|", "_")
     work.mkdir(parents=True, exist_ok=True)
-    raw, memfd = work / "dec.yuv", None
+    raw, memfd, held = work / "dec.yuv", None, 0
+    if DECODE_BUDGET is not None:
+        held = shown.luma_size * 3 // 2 * job["frames"] + PC_WORKER_OVERHEAD_BYTES
+        DECODE_BUDGET.acquire(held)
     if os.environ.get(DECODE_IN_MEMORY_ENV) == "1":
         # the PC has no tmpfs for this, and its disk measured 38 MB/s at 91 % busy under 16
         # decodes (2026-11-26): the decode goes to an anonymous memory file instead, freed
@@ -382,6 +385,8 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
     finally:
         if memfd is not None:
             os.close(memfd)
+        if held:
+            DECODE_BUDGET.release(held)
         for f in work.iterdir():
             f.unlink()
         work.rmdir()
@@ -442,12 +447,35 @@ def worker_cap(requested: int, jobs: list[dict], meminfo: str | None = None,
     cpus = cpus or os.cpu_count() or 1
     requested = min(requested, cpus) if requested else cpus  # 0: one worker per CPU
     if os.environ.get(MEMORY_BUDGET_ENV) and os.environ.get(DECODE_IN_MEMORY_ENV) == "1":
-        # the PC: one in-memory decode per worker (no cross-decode), and a worker is a thread,
-        # an ffmpeg and a VMAFx client (the metrics run in the shared GPU servers)
-        per_worker = decoded + PC_WORKER_OVERHEAD_BYTES
-    else:
-        per_worker = 2 * decoded + WORKER_OVERHEAD_BYTES
+        # the PC: each stream takes its own decode's bytes from DECODE_BUDGET while it scores,
+        # so the workers are not all sized for the pass's largest stream (2026-11-26: four
+        # 600-frame clips held a whole VC-1K pass to one worker per process)
+        return max(1, requested)
+    per_worker = 2 * decoded + WORKER_OVERHEAD_BYTES
     return max(1, min(requested, available // per_worker))
+
+
+class ByteBudget:
+    """Bytes of in-memory decodes held at once (MEMORY_BUDGET_ENV); a stream larger than the
+    whole budget still runs, alone."""
+
+    def __init__(self, total: int) -> None:
+        self.total, self.used = total, 0
+        self.cond = threading.Condition()
+
+    def acquire(self, n: int) -> None:
+        with self.cond:
+            while self.used and self.used + n > self.total:
+                self.cond.wait()
+            self.used += n
+
+    def release(self, n: int) -> None:
+        with self.cond:
+            self.used -= n
+            self.cond.notify_all()
+
+
+DECODE_BUDGET: ByteBudget | None = None
 
 
 def main() -> int:
@@ -480,6 +508,9 @@ def main() -> int:
     cross = {r["id"]: rng.random() < a.cross_sample
              for r in encodes}
     workers = worker_cap(a.workers, [jobs[r["id"]] for r in encodes])
+    global DECODE_BUDGET
+    if os.environ.get(MEMORY_BUDGET_ENV) and os.environ.get(DECODE_IN_MEMORY_ENV) == "1":
+        DECODE_BUDGET = ByteBudget(int(os.environ[MEMORY_BUDGET_ENV]))
     print(f"scoring {len(encodes)} streams with {workers} workers", flush=True)
     refused = scored = 0
     with open(a.out / "scores.jsonl", "a") as log, \
