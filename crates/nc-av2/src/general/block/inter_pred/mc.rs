@@ -456,7 +456,7 @@ impl Tile<'_, '_> {
                 if ext {
                     kernels::ext_warp(dst, (src, src_offset, src_stride), (mx, my));
                 } else {
-                    kernels::warp(dst, (src, src_offset, src_stride), abcd, (mx, my));
+                    kernels::warp(self.dsp, dst, (src, src_offset, src_stride), abcd, (mx, my));
                 }
             }
             Target::Compound {
@@ -472,7 +472,13 @@ impl Tile<'_, '_> {
                 if ext {
                     kernels::ext_warp_prep(dst, (src, src_offset, src_stride), (mx, my));
                 } else {
-                    kernels::warp_prep(dst, (src, src_offset, src_stride), abcd, (mx, my));
+                    kernels::warp_prep(
+                        self.dsp,
+                        dst,
+                        (src, src_offset, src_stride),
+                        abcd,
+                        (mx, my),
+                    );
                 }
             }
             Target::Refine { .. } => unreachable!("refinement windows are not warped"),

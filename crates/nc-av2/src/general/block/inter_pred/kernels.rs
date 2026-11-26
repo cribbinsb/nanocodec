@@ -144,33 +144,24 @@ pub(super) fn prep(
 
 /// An 8x8 warp into samples (dav2d `warp8x8`).
 pub(super) fn warp(
-    (dst, dst_offset, dst_stride): (&mut [u8], usize, usize),
-    (src, src_offset, src_stride): (&[u8], usize, usize),
+    dsp: &Dsp,
+    dst: (&mut [u8], usize, usize),
+    src: (&[u8], usize, usize),
     shear: [i16; 4],
     phase: (i32, i32),
 ) {
-    warp::warp_affine_8x8(
-        dst, dst_offset, dst_stride, src, src_offset, src_stride, shear, phase, DEPTH,
-    );
+    warp::warp_affine_8x8_with_dsp(dsp, dst, src, shear, phase);
 }
 
 /// An 8x8 warp into an intermediate (dav2d `warp8x8t`).
 pub(super) fn warp_prep(
+    dsp: &Dsp,
     (tmp, tmp_offset, tmp_stride): (&mut [i16], usize, usize),
-    (src, src_offset, src_stride): (&[u8], usize, usize),
+    src: (&[u8], usize, usize),
     shear: [i16; 4],
     phase: (i32, i32),
 ) {
-    warp::warp_affine_8x8t(
-        &mut tmp[tmp_offset..],
-        tmp_stride,
-        src,
-        src_offset,
-        src_stride,
-        shear,
-        phase,
-        DEPTH,
-    );
+    warp::warp_affine_8x8t_with_dsp(dsp, (&mut tmp[tmp_offset..], tmp_stride), src, shear, phase);
 }
 
 /// A 4x4 warp sub-block into samples (dav2d `ext_warp4x4`).
