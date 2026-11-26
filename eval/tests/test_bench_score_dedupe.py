@@ -69,3 +69,41 @@ def test_a_c8g_stream_with_a_c8i_twin_is_left_for_the_c8i_pass(tmp_path, monkeyp
     monkeypatch.setenv(localscore.SCORE_INDEX_ENV, str(tmp_path / "index"))
     todo = [{"id": "a", "stream_sha256": "aa"}, {"id": "b", "stream_sha256": "x264-differs"}]
     assert [r["id"] for r in localscore.defer_to_twin(run, "c8g", todo)] == ["b"]
+
+
+def test_a_failed_attempts_empty_file_is_not_the_streams_file(tmp_path, monkeypatch):
+    """A zero-byte file left by an ENOSPC attempt under the same name is not the successful
+    record's stream: the twin chip's identical file (same SHA and size) is used instead."""
+    bench = tmp_path / "bench"
+    run = bench / "bp4-x-ours-c8i"
+    base = run / "series" / "c8i"
+    (base / "streams").mkdir(parents=True)
+    (base / "streams" / "a.hevc").write_bytes(b"")
+    twin = bench / "bp4-x-ours-c8g" / "series" / "c8g"
+    (twin / "streams").mkdir(parents=True)
+    (twin / "streams" / "a.hevc").write_bytes(b"12345")
+    (twin / "encodes.jsonl").write_text(json.dumps(
+        {"id": "f|c|cbr500", "stream": "streams/a.hevc", "stream_sha256": "aa", "bytes": 5}) + "\n")
+    (run / "jobs.json").write_text(json.dumps([{"id": "f|c|cbr500", "frames": 1, "w": 1, "h": 1}]))
+    work = base / "scorelocal-0"
+    monkeypatch.setattr(localscore, "gpu_refusal", lambda: None)
+
+    class Queue:
+        def acquire(self): return None
+        def release(self): pass
+    monkeypatch.setattr(localscore.gpuscore, "GpuQueue", Queue)
+    monkeypatch.setattr(localscore.gpuscore, "ensure_slice", lambda: None)
+    monkeypatch.setattr(localscore, "stage_clips", lambda *a: None)
+    monkeypatch.setattr(localscore, "run_shards", lambda *a: [0])
+    monkeypatch.setattr(localscore, "PINNED_FFMPEG_DIR", tmp_path)
+    (tmp_path / "ffmpeg").write_text("")
+    enc = {"id": "f|c|cbr500", "stream": "streams/a.hevc", "stream_sha256": "aa", "bytes": 5}
+    localscore.run_pass(run, base, [enc], work, 1)
+    linked = work / "out" / "streams" / "a.hevc"
+    assert linked.resolve() == (twin / "streams" / "a.hevc").resolve()
+
+
+def test_an_out_of_space_failure_is_not_an_encoder_failure():
+    import report
+    assert report.infrastructure_failure("V9: x exit 256: nanocodec: No space left on device (os error 28)")
+    assert not report.infrastructure_failure("V9: x: decoded 149 frames of 150")
