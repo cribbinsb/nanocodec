@@ -39,7 +39,7 @@ TRAIN_KBPS, FPS = 600, 30
 #: The middle of each scale's CTC table (nceval/ctc/conditions.py POINTS): QP for the
 #: H.264/HEVC/VVC encoders, the 0-63 quantizer for libvpx, libaom and SVT-AV1.
 MID_QP = {"x264": 32, "x265": 32, "openh264-harness": 32, "kvazaar": 32, "vvencFFapp": 32,
-          "SvtAv1EncApp": 40, "vpxenc": 40, "svc_encoder_rtc": 40}
+          "SvtAv1EncApp": 40, "vpxenc": 40, "aomenc": 40, "svc_encoder_rtc": 40}
 #: Ours per codec: the middle of its scale's CTC table (the 0-255 qindex for AV1, VP9, AV2).
 OURS_MID_QP = {"h264": 32, "hevc": 32, "vvc": 32, "av1": 160, "vp9": 160, "av2": 160}
 #: The record's x86-only option pairs, left out on other hosts: x265's AVX-512 tier

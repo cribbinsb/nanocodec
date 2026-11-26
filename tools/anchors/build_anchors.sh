@@ -503,13 +503,14 @@ build_libaom() {
     REC_PGO="no (plain build)"
     if ((OPT)); then
         # libaom documents no PGO route: gcc's generic one, one profile for
-        # both programs the record runs (aomenc in Fixed QP, its real-time
-        # example svc_encoder_rtc in CBR), which is installed beside aomenc.
+        # both programs the record runs (aomenc in the main rows, its real-time
+        # example svc_encoder_rtc in the +drop rows), installed side by side. It is
+        # trained through aomenc: pgo_train leaves the +drop rows out.
         gcc_pgo_flags
         cmake_configure_flags "$PGO_GEN" "${args[@]}"
         run cmake --build "$BLD" -j "$JOBS" --target aomenc svc_encoder_rtc
         pgo_bin_dir aomenc "$BLD/aomenc" svc_encoder_rtc "$BLD/examples/svc_encoder_rtc"
-        pgo_train svc_encoder_rtc "$PGO_BIN"
+        pgo_train aomenc "$PGO_BIN"
         cmake_configure_flags "$PGO_USE" "${args[@]}"
         pgo_record "$REC_GCC_PGO (libaom documents no PGO route), one profile for aomenc and svc_encoder_rtc" "$PGO_TRAINING"
     else

@@ -67,7 +67,7 @@ OURS_PGO_FRAMES = 20
 SMOKE_FRAMES = 5
 #: The scoring decoders' smoke test: each decodes a smoke stream of its codec
 #: (pgo_train.py names them FAMILY-MODE-CLIP.bin under its --work; AV2 is ours).
-SMOKE_DECODES = {"aomdec": "svc_encoder_rtc/libaom-av1-cpu8-qp-0.bin",
+SMOKE_DECODES = {"aomdec": "aomenc/libaom-av1-cpu8-qp-0.bin",
                  "vpxdec": "vpxenc/libvpx-vp9-cpu7-qp-0.bin",
                  "avmdec": "nanocodec/nanocodec-av2@faster-qp-0.bin"}
 #: The A/B's timed core: the second (aws_timing's one-system-core rule on a .large).
@@ -78,16 +78,24 @@ PLAIN_TOOLS = {"amd64": DATA / "anchors/x86_64/bin", "arm64": reference_bin("jet
 #: The encoders the opt build installs (build_anchors.sh tool names, in build order).
 TOOLS = ("openh264", "harness", "x264", "x265", "kvazaar", "svtav1", "libaom", "libvpx", "vvenc",
          "avm")
-#: The record's tool names (pgo_train.py --tool) of the encoders TOOLS installs.
-RECORD_TOOLS = ("openh264-harness", "x264", "x265", "kvazaar", "SvtAv1EncApp", "svc_encoder_rtc",
+#: The record's tool names (pgo_train.py --tool) of the encoders TOOLS installs (libaom:
+#: aomenc, the main rows; svc_encoder_rtc runs only the +drop rows, which are not trained).
+RECORD_TOOLS = ("openh264-harness", "x264", "x265", "kvazaar", "SvtAv1EncApp", "aomenc",
                 "vpxenc", "vvencFFapp")
 
 
-def stage(stage_dir: Path, clip: str, old: Path, new: Path | None, build: bool,
+def stage(stage_dir: Path, clip: str | None, old: Path, new: Path | None, build: bool,
           ours: str | None) -> None:
     """Everything the box needs, as symlinks (Session.upload follows them); with `ours`,
-    our sources at that commit as a tar."""
+    our sources at that commit as a tar. Without `clip` (no A/B) no timing clip is staged."""
     stage_dir.mkdir(parents=True)
+    if clip is not None:
+        stage_clip(stage_dir, clip, old, new)
+    stage_build(stage_dir, build, ours)
+
+
+def stage_clip(stage_dir: Path, clip: str, old: Path, new: Path | None) -> None:
+    """The A/B's inputs: the timing clip, the plan, the A/B script and both builds."""
     zst = aws_timing.CLIP_CACHE / f"{clip}-s0-150f.yuv.zst"
     if not zst.is_file():
         raise SystemExit(f"no cached timing cut {zst} (aws_timing caches it)")
@@ -98,6 +106,10 @@ def stage(stage_dir: Path, clip: str, old: Path, new: Path | None, build: bool,
     (stage_dir / "old").symlink_to(old)
     if new:
         (stage_dir / "new").symlink_to(new)
+
+
+def stage_build(stage_dir: Path, build: bool, ours: str | None) -> None:
+    """The build's inputs: the anchors' scripts, the PGO clips, the record, our sources."""
     if build:
         (stage_dir / "anchors").symlink_to(REPO / "tools/anchors")
         (stage_dir / "openh264-harness").symlink_to(REPO / "tools/openh264-harness")
@@ -221,7 +233,7 @@ def main(argv: list[str]) -> None:
         ours = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--verify",
                                f"{args.ours}^{{commit}}"], check=True, capture_output=True,
                               text=True).stdout.strip()
-    stage(stage_dir, args.clip, old, None if build else args.new, build, ours)
+    stage(stage_dir, None if args.no_ab else args.clip, old, None if build else args.new, build, ours)
     prefix = f"~/{REMOTE}/prefix"
     jobs = ([("build", build_command(prefix, args.jobs, ours), BUILD_MINUTES),
              ("smoke", smoke_command(prefix, bool(ours)), AB_MINUTES)] if build else [])
