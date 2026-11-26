@@ -1289,6 +1289,16 @@ impl CodecBackend for HevcBackend {
         // after the final-check showed HEVC keys pulsing at +1.61 dB).
         // The other HEVC presets pin it off.
         ("rate.key_still_boost", 4.0),
+        // Variance AQ (`rate.aq_strength`, `nc-encoder` `aq.rs`): gentle
+        // 0.25 QP/octave per-64x64-CTU redistribution from detailed to flat
+        // blocks. HEVC CABAC-codes `cu_qp_delta` only on non-zero-CBF blocks
+        // and adapts deblocking per CU. Pool draw 2026-11-26 (`--local`,
+        // `--strict-buffer`): L1 (n=24) J -1.30% [-1.73, -0.57], 0 guards;
+        // formal L3 (n=98, 150 f) J -0.40% [-0.76, -0.03] BETTER, unweighted
+        // -0.54%, 0 guards (drone -2.03%, pan -1.86%, static -0.98%, crowd
+        // -0.89%, bodycam +0.29%, videocall +0.29%); periodic-key pulse 2 s
+        // -0.20 dB, 10 s +0.14 dB; ~0% extra CPU.
+        ("rate.aq_strength", 0.25),
         // The unified structure's reference plan (`structure.unified`,
         // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
         // (key, cadence base) also predict from the high-quality frame before
