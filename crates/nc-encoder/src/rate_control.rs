@@ -849,9 +849,23 @@ pub(crate) struct RateController {
     first_key_cap_buffer: f64,
     /// `rate.first_key_model` and the frame-0 features it predicts from.
     first_key_model: FirstKeyModel,
-    /// `rate.key_still_boost`, the start-up lookahead's unchanged-block
-    /// share (for the first key), and the boost the key being coded took
-    /// (`key_still_offset`; 0 for inter frames and unboosted keys).
+    first_key_keep_loan: f64,
+    first_key_refine_qp: f64,
+    first_key_refine_frame: u64,
+    startup_max_cam: f64,
+    first_key_refine_from: f64,
+    first_key_refine_full: f64,
+    first_key_refine_mv_shoulder: f64,
+    first_key_refine_mv_scale: f64,
+    first_key_refine_cam_shoulder: f64,
+    first_key_refine_cam_scale: f64,
+    first_key_cold_learn_damp: f64,
+    r1_inter_min_3: bool,
+    r1_rd_split: bool,
+    r1_lambda_scale: f64,
+    last_refine_applied: bool,
+    last_refine_mean_qp: f64,
+    first_key_loan_credit: f64,
     key_still_boost: f64,
     startup_still_share: f64,
     key_still_applied: f64,
@@ -1020,6 +1034,23 @@ impl RateController {
             first_key_lookahead: FirstKeyLookahead::of(params, &calibration),
             first_key_cap_buffer: 0.,
             first_key_model: FirstKeyModel::of(params),
+            first_key_keep_loan: f64::from(params.first_key_keep_loan),
+            first_key_refine_qp: f64::from(params.first_key_refine_qp),
+            first_key_refine_frame: params.first_key_refine_frame.round().clamp(1., 4.) as u64,
+            startup_max_cam: 0.,
+            first_key_refine_from: f64::from(params.first_key_refine_from),
+            first_key_refine_full: f64::from(params.first_key_refine_full),
+            first_key_refine_mv_shoulder: f64::from(params.first_key_refine_mv_shoulder),
+            first_key_refine_mv_scale: f64::from(params.first_key_refine_mv_scale),
+            first_key_refine_cam_shoulder: f64::from(params.first_key_refine_cam_shoulder),
+            first_key_refine_cam_scale: f64::from(params.first_key_refine_cam_scale),
+            first_key_cold_learn_damp: f64::from(params.first_key_cold_learn_damp),
+            r1_inter_min_3: params.r1_inter_min_3 >= 0.5,
+            r1_rd_split: params.r1_rd_split >= 0.5,
+            r1_lambda_scale: f64::from(params.r1_lambda_scale),
+            last_refine_applied: false,
+            last_refine_mean_qp: 0.,
+            first_key_loan_credit: 0.,
             key_still_boost: f64::from(params.key_still_boost),
             startup_still_share: 0.,
             key_still_applied: 0.,
@@ -1266,6 +1297,13 @@ impl RateController {
     /// unbounded when both are off. Keys plan within it (`key_boost`), and
     /// the key-level floor may not push a key past it (`key_step_floor`).
     fn key_bits_cap(&self) -> f64 {
+        self.key_bits_cap_with(
+            self.key_cap_buffer(),
+            self.first_key_cap_buffer,
+            self.stats.frames == 0,
+        )
+    }
+    fn key_bits_cap_with(&self, cap_buffer: f64, lookahead_cap: f64, apply_first_frames: bool) -> f64 {
         let phase = f64::from(self.repay_frames()) * self.uniform_budget();
         // The stream's first key is planned within the decoder buffer's
         // initial fullness (`RateControlConfig::buffer_initial_ms`), all
@@ -1276,10 +1314,16 @@ impl RateController {
             .initial_fullness()
             .filter(|_| self.stats.frames == 0)
             .map_or((0., 0.), |full| (1., full));
+        let first_frames = if apply_first_frames && self.key_caps.first_frames > 0. {
+            (self.key_caps.first_frames, self.uniform_budget())
+        } else {
+            (0., 0.)
+        };
         [
-            (self.key_cap_buffer(), self.settings.capacity),
-            (self.first_key_cap_buffer, self.settings.capacity),
+            (cap_buffer, self.settings.capacity),
+            (lookahead_cap, self.settings.capacity),
             (self.key_caps.gop, phase),
+            first_frames,
             initial,
         ]
         .into_iter()
@@ -1287,14 +1331,10 @@ impl RateController {
         .map(|(share, whole)| share * whole)
         .fold(self.share.room_bits, f64::min)
     }
-    /// The key budget's multiple of a repayment-phase inter frame: the
-    /// first key's boost or the configured one, lowered so it stays within
-    /// `key_bits_cap`. The loan and the repayment then follow the capped
-    /// key, not bits it never gets. With F repayment frames and uniform
-    /// budget U, a boost b gives the key b·U·F/(F-1+b), which meets a cap C
-    /// at b = C·(F-1)/(U·F - C).
     fn key_boost(&self) -> f64 {
-        let cap = self.key_bits_cap();
+        self.key_boost_for_cap(self.key_bits_cap())
+    }
+    fn key_boost_for_cap(&self, cap: f64) -> f64 {
         let phase_frames = f64::from(self.repay_frames());
         let phase = phase_frames * self.uniform_budget();
         let boost = self.key_interval.boost(
@@ -2441,8 +2481,18 @@ impl RateController {
         if let Some(min_q) = share.min_inter_quantizer.filter(|_| !key) {
             q = q.max(min_q.clamp(self.settings.min, self.settings.max));
         }
+        self.last_refine_applied = false;
+        self.last_refine_mean_qp = 0.;
         if key {
-            self.loan_boost = self.key_boost();
+            self.startup_max_cam = 0.;
+            let base_boost = self.key_boost();
+            self.loan_boost = if self.stats.frames == 0 && self.first_key_keep_loan > 0. {
+                let uncapped_cap = self.key_bits_cap_with(self.key_caps.buffer(false), 0., false);
+                let uncapped_boost = self.key_boost_for_cap(uncapped_cap).max(base_boost);
+                base_boost + (uncapped_boost - base_boost) * self.first_key_keep_loan
+            } else {
+                base_boost
+            };
             self.key_still_applied = self.key_still_offset();
             if let Some(seed_offset) = share.key_anchor.and_then(|a| a.seed_inter_offset)
                 && self.last_inter_quantizer.is_none()
@@ -2451,6 +2501,11 @@ impl RateController {
                     Some(q.saturating_add(seed_offset).min(self.settings.max));
             }
         } else {
+            if self.stats.frames <= self.first_key_refine_frame {
+                self.startup_max_cam = self
+                    .startup_max_cam
+                    .max(hint.motion.map_or(0., |m| m.camera_motion));
+            }
             self.last_inter_quantizer = Some(level);
             self.last_level_mean_offset = self.level_mean_offset(layer);
             self.last_inter_hint = Some(h);
@@ -2888,7 +2943,7 @@ impl RateController {
         let hint_ratio =
             (self.last_hint / self.model_hint[class]).max(self.model_hint[class] / self.last_hint);
         let relearn = std::mem::take(&mut self.relearn[class]);
-        let weight = if relearn
+        let mut weight = if relearn
             || (ratio > self.settings.config.scene_change_ratio
                 && hint_ratio >= self.scene_hint_ratio)
         {
@@ -2896,12 +2951,25 @@ impl RateController {
         } else {
             self.settings.config.model_smoothing
         };
+        if !self.last_key
+            && self.key_caps.first_frames > 0.
+            && self.first_key_cold_learn_damp > 0.
+            && (2..=4).contains(&self.stats.frames)
+            && (bits as f64) > self.last_predicted
+            && self.model[class].is_some()
+        {
+            weight *= (1. - self.first_key_cold_learn_damp).max(0.05);
+        }
         self.model[class] =
             Some(self.model[class].map_or(value, |old| old * (1. - weight) + value * weight));
         self.model_hint[class] = self.last_hint;
     }
     pub fn feedback(&mut self, bits: u64) {
-        self.learn(bits);
+        let refined = std::mem::take(&mut self.last_refine_applied);
+        self.last_refine_mean_qp = 0.;
+        if !refined {
+            self.learn(bits);
+        }
         self.refine.observe(
             self.last_key,
             self.steps[self.current as usize],
@@ -2945,6 +3013,22 @@ impl RateController {
             }
             self.scheduled_key_debt =
                 (self.loan_inter_budget() * self.loan_boost - uniform).max(0.);
+            self.first_key_loan_credit = if self.stats.frames == 0 && self.first_key_keep_loan > 0. {
+                (self.scheduled_key_debt - (bits as f64 - uniform).max(0.)).max(0.)
+            } else {
+                0.
+            };
+        } else if refined {
+            let extra = (bits as f64 - uniform).max(0.);
+            let net_extra = (extra - std::mem::take(&mut self.first_key_loan_credit)).max(0.);
+            self.scheduled_key_debt =
+                (self.scheduled_key_debt + net_extra - (uniform - p)).max(0.);
+            let frames = f64::from(self.repay_frames());
+            let remaining = (frames - f64::from(self.frames_since_key)).max(1.);
+            let repayment = self.scheduled_key_debt / remaining;
+            if net_extra > 0. && repayment < uniform {
+                self.loan_boost = (uniform + repayment * (frames - 1.)) / (uniform - repayment);
+            }
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
         }
@@ -3002,6 +3086,72 @@ impl RateController {
     pub const fn stats(&self) -> RateControlStats {
         self.stats
     }
+
+    pub(crate) fn first_key_mc_block_refine(
+        &self,
+        quantizer: u32,
+    ) -> Option<(f64, f64, f64, f64, f64, f64, f64, f64, u8)> {
+        if self.last_key || self.first_key_refine_qp <= 0. {
+            return None;
+        }
+        let pass = if self.first_key_refine_frame == 3 {
+            match self.stats.frames {
+                1 => 1,
+                2 => 2,
+                _ => return None,
+            }
+        } else if self.stats.frames == self.first_key_refine_frame {
+            0
+        } else {
+            return None;
+        };
+        let key_step = self.last_key_step?;
+        let frame_step = self.steps[quantizer as usize];
+        let target_step = key_step * step_ratio(-self.first_key_refine_qp);
+        let delta_qp = (QP_UNITS_PER_OCTAVE * (frame_step / target_step).log2()).max(0.);
+        (delta_qp > 0.).then_some((
+            delta_qp,
+            self.first_key_refine_from,
+            self.first_key_refine_full,
+            self.first_key_refine_mv_shoulder,
+            self.first_key_refine_mv_scale,
+            self.first_key_refine_cam_shoulder,
+            self.first_key_refine_cam_scale,
+            self.startup_max_cam,
+            pass,
+        ))
+    }
+
+    pub(crate) fn apply_first_key_mc_frame_shift(&mut self, mean_refine_qp: f64) -> u32 {
+        self.last_refine_applied = true;
+        self.last_refine_mean_qp = mean_refine_qp.max(0.);
+        if mean_refine_qp <= 0. {
+            return self.current;
+        }
+        let shifted = self.steps[self.current as usize] * step_ratio(-mean_refine_qp);
+        let floor = self.quality_floor();
+        let q = nearest_quantizer(
+            &self.steps,
+            (self.settings.min, self.settings.max),
+            shifted,
+        )
+        .max(floor);
+        if q < self.current {
+            self.current = q;
+        }
+        self.current
+    }
+
+    pub(crate) fn r1_tool_overrides(&self) -> Option<(bool, bool, f64)> {
+        if self.last_refine_applied
+            && self.last_refine_mean_qp >= 0.5
+            && (self.r1_inter_min_3 || self.r1_rd_split || self.r1_lambda_scale > 0.)
+        {
+            Some((self.r1_inter_min_3, self.r1_rd_split, self.r1_lambda_scale))
+        } else {
+            None
+        }
+    }
 }
 
 /// Smallest quantizer in `bounds.0..=bounds.1` whose step in `steps` is at
@@ -3022,6 +3172,8 @@ struct KeyCaps {
     first: f64,
     /// `rate.key_cap_gop`: most of its repayment phase's bits (0 = none).
     gop: f64,
+    /// `rate.key_cap_frames_first`: first key cap in mean frames (0 = none).
+    first_frames: f64,
 }
 
 impl KeyCaps {
@@ -3030,6 +3182,7 @@ impl KeyCaps {
             buffer: f64::from(params.key_cap_buffer),
             first: f64::from(params.key_cap_buffer_first),
             gop: f64::from(params.key_cap_gop),
+            first_frames: f64::from(params.key_cap_frames_first),
         }
     }
 

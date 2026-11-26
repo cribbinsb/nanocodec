@@ -660,6 +660,13 @@ pub trait CodecBackend {
         let _ = effort;
     }
 
+    /// Whether the frame being coded is an active first-key refinement frame
+    /// (`rate.r1_*`): backends may disable aggressive pre-transform/biased skips
+    /// on this single reference-building frame.
+    fn set_r1_refine(&mut self, active: bool) {
+        let _ = active;
+    }
+
     /// The share of the last coded frame's area coded with no residual
     /// (skip), read after [`CodecBackend::end_frame`]; `None` where the
     /// backend does not count it.

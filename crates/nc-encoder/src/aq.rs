@@ -81,6 +81,8 @@ pub(crate) struct BlockAq {
     layer_offset: Vec<f64>,
     /// The cells of `offset` that are not zero.
     nonzero: Vec<usize>,
+    /// Cells already refined on R1 (masked out on R2 in split mode).
+    r1_refined: Vec<bool>,
     /// Whether any cell of the planned frame has a non-zero offset.
     active: bool,
     /// Sum of `bit_weight` over the frame.
@@ -116,6 +118,7 @@ impl BlockAq {
             reuse_offset: Vec::new(),
             layer_offset: Vec::new(),
             nonzero: Vec::new(),
+            r1_refined: Vec::new(),
             active: false,
             total_weight: 0.,
             bit_weight: Vec::new(),
@@ -308,6 +311,114 @@ impl BlockAq {
     /// previous frame).
     pub fn set_total_weight(&mut self, total: f64) {
         self.total_weight = total;
+    }
+
+    /// Zero-centered per-block MC-residual first-key refinement offsets on R1/R2.
+    /// `pass`: `0` = single-shot, `1` = split R1 (certain zero-MV blocks only, records mask),
+    /// `2` = split R2 (skips cells already refined in pass 1).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_first_key_mc_refine(
+        &mut self,
+        pre: &PreAnalysis,
+        motion: &MotionAnalysis,
+        refine_qp: f64,
+        from: f64,
+        full: f64,
+        mv_shoulder: f64,
+        mv_scale: f64,
+        cam_shoulder: f64,
+        cam_scale: f64,
+        camera_motion: f64,
+        pass: u8,
+    ) -> Option<f64> {
+        let pre_cells = pre.blocks.cells();
+        let fine_cells = motion.fine.cells();
+        if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || refine_qp <= 0. {
+            return None;
+        }
+        let n = pre_cells.len();
+        if pass == 1 {
+            self.r1_refined.clear();
+            self.r1_refined.resize(n, false);
+            if camera_motion > 0.5 {
+                return None;
+            }
+        }
+        let cam_decay = if cam_scale > 0. {
+            let excess = (camera_motion - cam_shoulder).max(0.);
+            (-excess / cam_scale).exp()
+        } else {
+            1.0
+        };
+        if cam_decay * refine_qp < 0.1 {
+            return None;
+        }
+        self.cols = pre.blocks.cols();
+        if self.offset.len() != n {
+            self.offset.clear();
+            self.offset.resize(n, 0.);
+        }
+        let span = full - from;
+        let mut refine = vec![0.0f64; n];
+        let mut any = false;
+        for i in 0..n {
+            if pass == 2 && self.r1_refined.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let mv_mag = f64::from(fine_cells[i].mv.x).hypot(f64::from(fine_cells[i].mv.y));
+            if pass == 1 && mv_mag > 0.5 {
+                continue;
+            }
+            let sigma = (f64::from(pre_cells[i].sum_sq_dev) / CELL_SAMPLES).sqrt();
+            let mc_mae = f64::from(fine_cells[i].sad) / CELL_SAMPLES;
+            let good = if sigma < 4.0 {
+                if mc_mae <= 1.0 { 1.0 } else { 0.0 }
+            } else {
+                (1.0 - mc_mae / sigma).clamp(0.0, 1.0)
+            };
+            if pass == 1 && good < full {
+                continue;
+            }
+            let mc_weight = if span > 0. {
+                ((good - from) / span).clamp(0.0, 1.0)
+            } else if good >= full {
+                1.0
+            } else {
+                0.0
+            };
+            let mv_decay = if mv_scale > 0. {
+                let excess = (mv_mag - mv_shoulder).max(0.);
+                (-excess / mv_scale).exp()
+            } else {
+                1.0
+            };
+            let weight = mc_weight * mv_decay * cam_decay;
+            if weight * refine_qp >= 0.1 {
+                refine[i] = -refine_qp * weight;
+                any = true;
+                if pass == 1 {
+                    self.r1_refined[i] = true;
+                }
+            }
+        }
+        if !any {
+            return None;
+        }
+        if self.unit_log2 > CELL_LOG2 {
+            pool_units(&mut refine, self.cols, self.unit_log2);
+        }
+        let mean_delta = refine.iter().sum::<f64>() / n as f64;
+        for (dst, &delta) in self.offset.iter_mut().zip(&refine) {
+            let centered = delta - mean_delta;
+            if centered.abs() > 1e-6 {
+                *dst += centered;
+            }
+        }
+        self.nonzero.clear();
+        self.nonzero
+            .extend((0..self.offset.len()).filter(|&cell| self.offset[cell] != 0.));
+        self.active = !self.nonzero.is_empty();
+        Some(-mean_delta)
     }
 
     /// Whether the planned frame has any non-zero offset.

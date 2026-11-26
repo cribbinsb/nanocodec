@@ -939,6 +939,26 @@ impl<B: CodecBackend> Encoder<B> {
             if let Some(forced) = self.forced_quantizer.take() {
                 quantizer = controller.force(forced);
             }
+            if !rc_key
+                && let Some((refine_qp, from, full, mv_sh, mv_sc, cam_sh, cam_sc, max_cam, pass)) =
+                    controller.first_key_mc_block_refine(quantizer)
+                && let (Some(pre), Some(motion), Some(aq)) = (pre, motion, self.layer.aq.as_mut())
+                && let Some(mean_qp) = aq.apply_first_key_mc_refine(
+                    pre,
+                    motion,
+                    refine_qp,
+                    from,
+                    full,
+                    mv_sh,
+                    mv_sc,
+                    cam_sh,
+                    cam_sc,
+                    hint.motion.map_or(0.0, |m| m.camera_motion).max(max_cam),
+                    pass,
+                )
+            {
+                quantizer = controller.apply_first_key_mc_frame_shift(mean_qp);
+            }
             quantizer
         } else if self.config.quantizer < self.quantizer_bounds().0 {
             // A quantizer below the lossy range (qindex 0: lossless in VP9
@@ -1759,6 +1779,25 @@ impl<B: CodecBackend> Encoder<B> {
             decision_params.lambda_scale *= decision_params.base_lambda_scale;
             planner_params.lambda_scale *= decision_params.base_lambda_scale;
         }
+        // R1-only coding tool overrides when frame 1 is refining a capped first key.
+        if !key
+            && let Some((inter_min_3, rd_split, lam_scale)) = self
+                .layer
+                .rate_control
+                .as_ref()
+                .and_then(RateController::r1_tool_overrides)
+        {
+            if inter_min_3 {
+                planner_params.inter_min_log2 = 3.0;
+            }
+            if rd_split {
+                planner_params.rd_split = 1.0;
+            }
+            if lam_scale > 0.0 {
+                decision_params.lambda_scale *= lam_scale as f32;
+                planner_params.lambda_scale *= lam_scale as f32;
+            }
+        }
         // A changed search can fit sensor noise rather than real motion.
         // The noise estimate already exists; apply this content gate once per
         // frame, preserving the legacy search when the configured limit wins.
@@ -2206,6 +2245,13 @@ impl<B: CodecBackend> Encoder<B> {
             self.backend.set_filter_effort(FilterEffort::REPEAT);
         } else {
             self.apply_filter_effort((role, index), inter_frame, motion.filter(|_| inter_frame));
+            let r1_active = inter_frame
+                && self
+                    .layer
+                    .rate_control
+                    .as_ref()
+                    .is_some_and(|rc| rc.r1_tool_overrides().is_some());
+            self.backend.set_r1_refine(r1_active);
         }
         if decision_params.noise_skip > 0.
             && let (Some(pre), Some(motion)) = (pre, motion)

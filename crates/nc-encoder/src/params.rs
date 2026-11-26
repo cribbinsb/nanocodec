@@ -1383,6 +1383,8 @@ param_group! {
         /// shares (docs/handoff/rate-control.md "Key distance").
         key_cap_buffer_first: 0.0, [0.0, 4.0],
             "rate control: most bits the stream's first key may take, as a multiple of the buffer (0 = `rate.key_cap_buffer`): lower starts coarser and quicker, apart from the periodic keys' cap",
+        key_cap_frames_first: 0.0, [0.0, 60.0],
+            "rate control: most bits the stream's first key may take, in mean frames (0 = off)",
         // Off: CBR GOP 60 (2 s), 150 f, 6 TRAIN clips, 0.3 vs off,
         // PSNR/VMAF BD: H.264 +1.8/+1.4% (overrun frames 7 -> 17), VP9
         // +2.5/+1.5% (60 -> 4); lowlight_city_night +6..+11%. Since
@@ -1452,6 +1454,32 @@ param_group! {
             "rate control, with `rate.key_repay_still_seconds`: share of unchanged 8x8 blocks below which a key repays over `rate.key_repay_seconds`",
         key_repay_still_full: 0.9, [0.0, 1.0],
             "rate control, with `rate.key_repay_still_seconds`: share of unchanged 8x8 blocks from which a key repays over the still horizon",
+        first_key_keep_loan: 0.0, [0.0, 1.0],
+            "rate control, with `rate.key_cap_frames_first`: share of uncapped first-key loan to keep scheduled so saved frame-0 bits flow to early inter frames",
+        first_key_refine_qp: 0.0, [0.0, 18.0],
+            "rate control: causal frame-1 per-block MC refinement QP budget relative to capped frame 0 (0 = off)",
+        first_key_refine_frame: 1.0, [1.0, 4.0],
+            "rate control, with `rate.first_key_refine_qp`: refinement schedule (1 = R1 only, 2 = R2 only after normal P1, 3 = split: certain blocks in R1, remaining consistent blocks in R2)",
+        first_key_refine_from: 0.5, [0.0, 1.0],
+            "rate control, with `rate.first_key_refine_qp`: per-block MC goodness below which refinement weight is 0",
+        first_key_refine_full: 0.85, [0.0, 1.0],
+            "rate control, with `rate.first_key_refine_qp`: per-block MC goodness at which refinement weight reaches 1",
+        first_key_refine_mv_shoulder: 1.5, [0.0, 16.0],
+            "rate control, with `rate.first_key_refine_qp`: per-block |mv| (px) below which no displacement decay is applied",
+        first_key_refine_mv_scale: 3.0, [0.0, 32.0],
+            "rate control, with `rate.first_key_refine_qp`: exponential decay scale (px) for |mv| above shoulder (0 = off)",
+        first_key_refine_cam_shoulder: 1.5, [0.0, 16.0],
+            "rate control, with `rate.first_key_refine_qp`: camera_motion (px/frame) below which no global decay is applied",
+        first_key_refine_cam_scale: 4.0, [0.0, 32.0],
+            "rate control, with `rate.first_key_refine_qp`: exponential decay scale (px/frame) for camera_motion above shoulder (0 = off)",
+        first_key_cold_learn_damp: 0.0, [0.0, 1.0],
+            "rate control, with `rate.key_cap_frames_first`: damp cold-start inter model learn() weight on frames 2..4 when bits overshoot prediction after a capped first key",
+        r1_inter_min_3: 0.0, [0.0, 1.0],
+            "rate control, with `rate.first_key_refine_qp`: when 1, allow 8x8 inter partitions (planner.inter_min_log2=3) on frame 1 when refining",
+        r1_rd_split: 0.0, [0.0, 1.0],
+            "rate control, with `rate.first_key_refine_qp`: when 1, enable RD partition search (planner.rd_split=1) on frame 1 when refining",
+        r1_lambda_scale: 0.0, [0.0, 1.0],
+            "rate control, with `rate.first_key_refine_qp`: multiply frame 1 decision/planner lambda_scale by this when refining (0 = off)",
         // The horizon 10 -> 5 s with the debit term: 600-frame long clips
         // (keys every 10 s) AV1 J +0.12% at 5 s, +0.15% at 10 s against
         // the proportional controller; at 150 frames 5 s leaves 3-12 of

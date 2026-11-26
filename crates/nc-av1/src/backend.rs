@@ -604,6 +604,8 @@ pub struct Av1Backend {
     alternate: Option<Alternate>,
     /// The engine's loop-filter decision for this frame (`filter_effort.rs`).
     filter_effort: FilterEffort,
+    /// Active first-key refinement frame: disables pre-transform & biased skips.
+    r1_refine: bool,
     /// The engine's quantizer gates on the partial forward transform and
     /// the transform-split trial (`gate.*`).
     gates: GateParams,
@@ -1563,6 +1565,7 @@ impl CodecBackend for Av1Backend {
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
             alternate: None,
             filter_effort: FilterEffort::FULL,
+            r1_refine: false,
             gates: GateParams::from_overrides(&config.params),
             intra_stage: IntraStage::from_overrides(&config.params),
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
@@ -2130,6 +2133,10 @@ impl CodecBackend for Av1Backend {
 
     fn set_filter_effort(&mut self, effort: FilterEffort) {
         self.filter_effort = effort;
+    }
+
+    fn set_r1_refine(&mut self, active: bool) {
+        self.r1_refine = active;
     }
 
     /// A metadata OBU of a private type after every sequence header
@@ -5901,8 +5908,9 @@ impl Av1Backend {
             if self.params.transform_rd_skip < 1.5 {
                 cached_coefficient_bits = Some(bits);
             }
-            let pct = if (predicted as f32)
-                < self.params.skip_bias_energy * lambda * (width * height) as f32
+            let pct = if !self.r1_refine
+                && (predicted as f32)
+                    < self.params.skip_bias_energy * lambda * (width * height) as f32
             {
                 self.params.skip_bias_pct
             } else {
@@ -5941,7 +5949,7 @@ impl Av1Backend {
     /// lambda and syntax CDFs supply the rate-distortion units.
     /// The light-PD1 pre-transform luma skip runs this frame.
     fn pre_tx_skip_enabled(&self) -> bool {
-        self.params.pre_tx_skip > 0.0 && self.params.pre_tx_skip_score > 0.0
+        !self.r1_refine && self.params.pre_tx_skip > 0.0 && self.params.pre_tx_skip_score > 0.0
     }
 
     fn skip_luma_before_transform(
