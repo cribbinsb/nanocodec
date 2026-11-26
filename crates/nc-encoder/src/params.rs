@@ -1483,6 +1483,11 @@ param_group! {
             "rate control, with `rate.first_key_refine_qp`: when 1, enable RD partition search (planner.rd_split=1) on frame 1 when refining",
         r1_lambda_scale: 0.7, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: multiply frame 1 decision/planner lambda_scale by this when refining (0 = off)",
+        // Upward-only cold-start temporal scaling (L3 n=98, 150f, --strict-buffer, 2026-11-26):
+        // H.264 J -0.28% [-0.47, -0.10], AV1 -0.32% [-0.55, -0.13],
+        // HEVC -0.24% [-0.43, -0.11], VVC -0.18% [-0.35, -0.03] (0 guards on all 4).
+        startup_temporal_ref: 0.18, [0.0, 1.0],
+            "rate control: when > 0, scale frame-1 inter bootstrap_step reference_bits upward by (temporal_hint / spatial_hint / this).clamp(1.0, 4.0) so high-motion starts do not overshoot",
         // The horizon 10 -> 5 s with the debit term: 600-frame long clips
         // (keys every 10 s) AV1 J +0.12% at 5 s, +0.15% at 10 s against
         // the proportional controller; at 150 frames 5 s leaves 3-12 of
