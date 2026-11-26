@@ -119,6 +119,11 @@ fn fill_window(
 ) {
     let up = GDF_INPUT_BITS - 8;
     let frame_width = source.width();
+    let first = left.saturating_sub(GDF_BORDER);
+    let pre = GDF_BORDER.saturating_sub(left);
+    let end = (left + width + GDF_BORDER).min(frame_width);
+    let middle = end - first;
+    let row_width = width + 2 * GDF_BORDER;
     let rows = stripe.height() + 2 * GDF_BORDER;
     for (j, out) in window.chunks_exact_mut(stride).take(rows).enumerate() {
         let offset = j as isize - GDF_BORDER as isize;
@@ -126,9 +131,12 @@ fn fill_window(
             (y, false) => source.row(y),
             (y, true) => deblocked.row(y),
         };
-        for (i, sample) in out[..width + 2 * GDF_BORDER].iter_mut().enumerate() {
-            let x = (left + i).saturating_sub(GDF_BORDER).min(frame_width - 1);
-            *sample = u16::from(row[x]) << up;
+        let (prefix, out) = out[..row_width].split_at_mut(pre);
+        let (pixels, suffix) = out.split_at_mut(middle);
+        prefix.fill(u16::from(row[0]) << up);
+        for (dst, &src) in pixels.iter_mut().zip(&row[first..end]) {
+            *dst = u16::from(src) << up;
         }
+        suffix.fill(u16::from(row[frame_width - 1]) << up);
     }
 }
