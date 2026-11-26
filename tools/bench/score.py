@@ -157,23 +157,40 @@ def decode(stream: Path, codec: Codec, shown: YuvFormat, raw: Path) -> list[tupl
             frames.append(scale_frame(data[pos:pos + n], coded, shown))
             pos += n
         raw.write_bytes(b"".join(frames))
-    elif codec in OURS_DECODED and os.environ.get(OURS_DECODER_ENV):
-        run([os.environ[OURS_DECODER_ENV], "decode", "--codec", codec.value,
-             "--input", str(stream), "--output", str(raw)])
+    elif os.environ.get(OURS_DECODER_ENV):
+        try:
+            run([os.environ[OURS_DECODER_ENV], "decode", "--codec", codec.value,
+                 "--input", str(stream), "--output", str(raw)])
+        except StreamRefusal as why:
+            # a stream ours cannot decode is a decoder bug: recorded, and the stream is scored
+            # with the codec's standard decoder (labelled in its record)
+            record_decoder_bug(stream, codec, str(why))
+            run(decode_argv(CROSS_DECODERS[codec][0], stream, raw))
+            DECODED_BY[stream.name] = "standard (ours failed: decoder bug)"
     else:
         run(decode_argv(CROSS_DECODERS[codec][0], stream, raw))
     return sizes
 
 
-#: The PC's decode for scoring, measured 2026-11-26 (130 frames, CPU seconds; output identical
-#: by MD5 on every path): VVC ours 1.48 against ffmpeg's 6.39, AV2 ours 2.24 against avmdec's
-#: 6.34. Every VVC and AV2 stream of the BP-4 series is ours (VVenC is not charted in CBR, there
-#: is no AV2 reference encoder), and the landing check proves ours bit-exact against the
-#: standard decoders for every shipped preset (725/725 on the frozen 23c962d8b), so the frozen
-#: build decodes them (OURS_DECODER_ENV: its path; owner, 2026-11-26). NVDEC was measured too
-#: and not used: with the frames copied back for VMAFx it cost more CPU than software for
-#: H.264, HEVC and VP9 (1.4-2.9 against 0.7-1.9 CPU-s) and about the same for AV1 (4.9 vs 5.3).
-OURS_DECODED = (Codec.VVC, Codec.AV2)
+#: Streams decoded by the standard decoder after ours failed, by stream file name.
+DECODED_BY: dict[str, str] = {}
+#: Where decoder bugs found while scoring are listed (owner, 2026-11-26).
+DECODER_BUGS_ENV = "NC_SCORE_DECODER_BUGS"
+
+
+def record_decoder_bug(stream: Path, codec: Codec, error: str) -> None:
+    path = os.environ.get(DECODER_BUGS_ENV)
+    if path:
+        with open(path, "a") as f:
+            f.write(f"| {stream.name} | {codec.value} | {stream.name.split('_')[0]} | "
+                    f"ours failed: {error[-200:].replace('|', '/')} |\n")
+
+
+#: The PC's scoring decoder (owner, 2026-11-26): our own frozen build decodes every stream of
+#: every codec, references included (OURS_DECODER_ENV: its path); a stream it cannot decode is a
+#: decoder bug, listed, and decoded by the standard decoder instead. Its identity with the
+#: standard decoders is checked once on a sample (bench/decode-identity-2026-11-26.md). NVDEC
+#: was measured and not used: with frames copied back for VMAFx it cost as much CPU or more.
 OURS_DECODER_ENV = "NC_SCORE_OURS_DECODER"
 
 
@@ -346,6 +363,9 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
         if decoded != job["frames"]:
             raise StreamRefusal(f"V9: decoded {decoded} frames of {job['frames']}")
         rec["coded_small_frames"] = sum(size != (shown.width, shown.height) for size in sizes)
+        rescaled = any(size != (shown.width, shown.height) for size in sizes)
+        rec["decoder"] = DECODED_BY.get(stream.name, "ours" if os.environ.get(OURS_DECODER_ENV)
+                                        and not rescaled else "standard")
         if cross and not rec["coded_small_frames"]:
             cross_decode(stream, codec, shown, work)
             rec["cross_decoded"] = True
