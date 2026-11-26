@@ -988,6 +988,10 @@ impl<B: CodecBackend> Encoder<B> {
         )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "build the frame plan in coding order"
+    )]
     fn frame_plan_with_rc_key(
         &mut self,
         index: u64,

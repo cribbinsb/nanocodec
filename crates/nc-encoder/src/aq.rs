@@ -806,7 +806,8 @@ mod tests {
         let _ = analyzer.analyze(&pic);
         let f2 = analyzer.analyze(&pic);
         let motion = f2.motion.as_ref().expect("second frame has motion");
-        let mean_qp = aq.apply_first_key_mc_refine(&pre, motion, 6.0, 0.5, 0.85, 1.0, 3.0, 1.0, 2.0, 0.0, 0);
+        let mean_qp =
+            aq.apply_first_key_mc_refine(&pre, motion, 6.0, 0.5, 0.85, 1.0, 3.0, 1.0, 2.0, 0.0, 0);
         assert!(mean_qp.is_some());
         // Both cells are identical -> zero-centered R2 deltas must be 0, not -8.0!
         assert!(aq.offset_qp(&Block::square(0, 0, 3)).abs() < 1e-6);
