@@ -222,6 +222,12 @@ the Main 10 weighted-prediction conformance stream was 2.73% faster. The
 two 90-frame general clips stayed within 0.4% of baseline, with identical
 decoded frame hashes in all three.
 
+VVC Main 10 also uses this row for its six-fractional-bit luma predictor,
+including alternate half-pel coefficients. The shared separable passes
+keep VVC's uncentred intermediate. On Graviton4, whole decode was 2.53%
+faster on DMVR_A_3 and 1.00% faster on the 90-frame VVenC crowd stream,
+with identical decoded frame hashes.
+
 ## 6. Loop filters
 
 | Variant | Module (lines) | Tiers | Technique | Hot | Arithmetic | Verdict |
