@@ -19,6 +19,11 @@ only.
     so every timed encode runs under the same load, made only of its own family. A job refused
     on a timing check (V7) is coded again once at the end of its pass; a family with more than
     MAX_REFUSED_SHARE of its jobs refused is marked refused (the report re-codes it whole).
+  - **Mixed queue (`--queue mixed`, the Mac and Jetson series, owner 2026-11-26):** one pass over
+    all the plan's timed jobs, longest first across families, with no filler: every slot always
+    runs a timed job until the queue empties, so each encode is loaded by the run's own mixed
+    jobs. Each family's `family_done` is written when its last job settles, so a restart
+    resumes by family; the driver also leaves out job ids already recorded.
   - **Check set (V6, D13):** `checkset.json` holds the check families' jobs; each runs as its
     own family pass (CHECK_ROUNDS times) once when the machine starts and once at its end
     (section 6; owner, 2026-11-25: whole machines do not drift, minimal overhead).
@@ -93,12 +98,17 @@ class FamilyPass:
 
     def __init__(self, family: str, jobs: list[dict], slots: list[int],
                  encode: Callable[[dict, int, bool], dict], write: Callable[[dict], None],
-                 stopped: Callable[[], bool], extra: dict | None = None) -> None:
+                 stopped: Callable[[], bool], extra: dict | None = None,
+                 filler: bool = True) -> None:
         self.family, self.slots, self.encode, self.write = family, slots, encode, write
         self.stopped, self.extra = stopped, extra or {}
         self.queue = sorted(jobs, key=lambda j: -j.get("expected_s", 0.0))
         self.total = len(self.queue)
-        self.filler = list(self.queue)
+        self.filler = list(self.queue) if filler else []
+        #: Jobs still unsettled per family: a mixed pass writes each family's end as it comes.
+        self.open = {}
+        for job in self.queue:
+            self.open[job["family"]] = self.open.get(job["family"], 0) + 1
         self.lock = threading.Lock()
         self.busy = self.settled = self.refused = 0
         self.retried: set[str] = set()
@@ -138,14 +148,15 @@ class FamilyPass:
                 continue
             except box.JobFailure as why:
                 if timed:
-                    self.done_timed({"id": job["id"], "failed": str(why), **self.extra})
+                    self.done_timed({"id": job["id"], "failed": str(why), **self.extra},
+                                    job["family"])
                 continue
             except BaseException as error:  # noqa: BLE001 - any other refusal ends the pass
                 with self.lock:
                     self.error = error
                 return
             if timed:
-                self.done_timed({**rec, "load": load, **self.extra})
+                self.done_timed({**rec, "load": load, **self.extra}, job["family"])
 
     def timing_refused(self, job: dict, why: Exception) -> None:
         with self.lock:
@@ -153,16 +164,25 @@ class FamilyPass:
             if job["id"] in self.retried:
                 self.refused += 1
                 self.write({"id": job["id"], "timing_refused": str(why), **self.extra})
+                self.settle(job["family"])
             else:
                 self.retried.add(job["id"])
                 self.queue.append(job)  # coded again once, at the end of the pass
                 self.write({"id": job["id"], "retry": str(why), **self.extra})
 
-    def done_timed(self, rec: dict) -> None:
+    def done_timed(self, rec: dict, family: str) -> None:
         with self.lock:
             self.busy -= 1
             self.settled += 1
             self.write(rec)
+            self.settle(family)
+
+    def settle(self, family: str) -> None:
+        """One more of `family`'s jobs settled (lock held); a filler-free pass (several families)
+        marks the family's end with its last job."""
+        self.open[family] -= 1
+        if not self.open[family] and not self.filler:
+            self.write({"family_done": family, **self.extra})
 
     def run(self) -> str:
         """"done", "refused" (too many timing refusals) or "interrupted"; raises a refusal."""
@@ -225,10 +245,10 @@ class Machine:
             self.notice_at, self.notice = time.monotonic(), bool(box.spot_notice())
         return self.notice
 
-    def run_pass(self, family: str, jobs: list[dict], extra: dict) -> str:
+    def run_pass(self, family: str, jobs: list[dict], extra: dict, filler: bool = True) -> str:
         self.warm(jobs)
         outcome = FamilyPass(family, jobs, self.slots, self.encode, self.write, self.stopped,
-                             extra).run()
+                             extra, filler).run()
         print(f"{family} {extra.get('check', '')}: {outcome}", flush=True)
         return outcome
 
@@ -243,10 +263,16 @@ class Machine:
         return True
 
     def serve(self, families: list[dict], checks: dict[str, list[dict]],
-              check_at: tuple[str, ...] = ("start", "end")) -> int:
+              check_at: tuple[str, ...] = ("start", "end"), queue: str = "family") -> int:
         if "start" in check_at and not self.check_set("start", checks):
             self.write({"interrupted": "during the start check set"})
             return 0
+        if queue == "mixed":
+            jobs = [job for entry in families for job in entry["jobs"]]
+            if jobs and self.run_pass("mixed", jobs, {"pass": "mixed"}, filler=False) == "interrupted":
+                self.write({"interrupted": "mixed"})
+                return 0
+            families = []
         for entry in families:
             family = entry["family"]
             outcome = self.run_pass(family, entry["jobs"], {"pass": family})
@@ -273,6 +299,9 @@ def main() -> int:
                          "families in several invocations (the Jetson's clip batches, which do "
                          "not fit its tmpfs at once) runs the start set only in its first and "
                          "the end set only in its last")
+    ap.add_argument("--queue", choices=("family", "mixed"), default="family",
+                    help="family: one family at a time with same-family filler (BP-4, D13); "
+                         "mixed: one queue of every timed job, longest first, no filler")
     ap.add_argument("--slots", type=int, default=2,
                     help="macOS only: the number of concurrent encodes (no pinning there)")
     a = ap.parse_args()
@@ -290,12 +319,12 @@ def main() -> int:
     machine = Machine(a, slots)
     plan = json.loads(a.plan.read_text())
     checks = json.loads(a.checkset.read_text())
-    machine.write({"box": {"layout": "unpinned" if box.DARWIN else "half", "harness_cpu": harness, "slots": slots,
+    machine.write({"box": {"layout": "unpinned" if box.DARWIN else "half", "queue": a.queue, "harness_cpu": harness, "slots": slots,
                            "cpu_model": box.cpu_model(), "series": a.series,
                            "instance_type": plan.get("instance_type")}})
     try:
         check_at = {"both": ("start", "end"), "none": ()}.get(a.check_at, (a.check_at,))
-        return machine.serve(plan["families"], checks, check_at)
+        return machine.serve(plan["families"], checks, check_at, a.queue)
     except box.Refusal as why:
         machine.write({"refused": str(why), "timing": isinstance(why, box.TimingRefusal)})
         print(f"refused: {why}", file=sys.stderr)
