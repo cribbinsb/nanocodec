@@ -482,7 +482,12 @@ impl<T: Pixel> PictureState<T> {
 
     /// The availability process of §6.4.1 for the block at `(xn, yn)` seen
     /// from `(x, y)` by slice `slice` (index + 1).
-    #[inline]
+    // Always inlined: `#[inline]` left it out of line, called per 4x4
+    // neighbour of every intra edge, merge and AMVP candidate (4.2M calls
+    // at 58 instructions in a 1080p stream; inlined, decoding it takes
+    // 0.15 % fewer instructions, the Axis 1080p stream 0.27 %).
+    #[allow(clippy::inline_always, reason = "per-neighbour availability test")]
+    #[inline(always)]
     pub fn available(&self, (x, y): (usize, usize), (xn, yn): (isize, isize), slice: u16) -> bool {
         if xn < 0 || yn < 0 || xn as usize >= self.width || yn as usize >= self.height {
             return false;
