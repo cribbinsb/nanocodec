@@ -131,23 +131,23 @@ unsafe fn add_single(coeffs: &[i16; 16], dst: &mut [u8], stride: usize) {
     let dst = dst.as_mut_ptr();
     // SAFETY: all four rows hold four readable and writable bytes.
     unsafe {
-        let p0 = dst.cast::<u32>();
-        let p1 = dst.add(stride).cast::<u32>();
-        let p2 = dst.add(2 * stride).cast::<u32>();
-        let p3 = dst.add(3 * stride).cast::<u32>();
-        let pred = _mm_cvtsi32_si128(p0.read_unaligned() as i32);
-        let pred = _mm_insert_epi32::<1>(pred, p1.read_unaligned() as i32);
-        let pred = _mm_insert_epi32::<2>(pred, p2.read_unaligned() as i32);
-        let pred = _mm_insert_epi32::<3>(pred, p3.read_unaligned() as i32);
+        let p0 = dst.cast::<[u8; 4]>();
+        let p1 = dst.add(stride).cast::<[u8; 4]>();
+        let p2 = dst.add(2 * stride).cast::<[u8; 4]>();
+        let p3 = dst.add(3 * stride).cast::<[u8; 4]>();
+        let pred = _mm_cvtsi32_si128(i32::from_le_bytes(p0.read()));
+        let pred = _mm_insert_epi32::<1>(pred, i32::from_le_bytes(p1.read()));
+        let pred = _mm_insert_epi32::<2>(pred, i32::from_le_bytes(p2.read()));
+        let pred = _mm_insert_epi32::<3>(pred, i32::from_le_bytes(p3.read()));
         let sum = _mm256_add_epi16(_mm256_cvtepu8_epi16(pred), delta);
         let pixels = _mm_packus_epi16(
             _mm256_castsi256_si128(sum),
             _mm256_extracti128_si256::<1>(sum),
         );
-        p0.write_unaligned(_mm_cvtsi128_si32(pixels) as u32);
-        p1.write_unaligned(_mm_extract_epi32::<1>(pixels) as u32);
-        p2.write_unaligned(_mm_extract_epi32::<2>(pixels) as u32);
-        p3.write_unaligned(_mm_extract_epi32::<3>(pixels) as u32);
+        p0.write(_mm_cvtsi128_si32(pixels).to_le_bytes());
+        p1.write(_mm_extract_epi32::<1>(pixels).to_le_bytes());
+        p2.write(_mm_extract_epi32::<2>(pixels).to_le_bytes());
+        p3.write(_mm_extract_epi32::<3>(pixels).to_le_bytes());
     }
 }
 
