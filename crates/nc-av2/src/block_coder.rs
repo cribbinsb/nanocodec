@@ -4161,9 +4161,13 @@ impl BlockCoder {
             )
         };
         let flags = &self.ccso_flags;
-        ccso::filter_picture(recon, deblocked, &self.ccso_params, |plane, x, y| {
-            flags.get(plane, x, y)
-        });
+        ccso::filter_picture_runs(
+            recon,
+            deblocked,
+            &self.ccso_params,
+            ccso::UNIT,
+            |plane, x, y| flags.get(plane, x, y),
+        );
         self.ccso_params
     }
 

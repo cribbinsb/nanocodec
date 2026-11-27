@@ -336,10 +336,11 @@ pub(crate) fn decode(
         &mut work.cdef_source,
     );
     if params.ccso.is_on() {
-        ccso::filter_picture(
+        ccso::filter_picture_runs(
             &mut decoder.recon,
             &work.ccso_source,
             &params.ccso,
+            ccso::UNIT,
             |plane, x, y| decoder.ccso_flags.get(plane, x, y),
         );
     }

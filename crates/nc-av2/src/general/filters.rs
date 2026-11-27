@@ -256,7 +256,12 @@ pub(crate) fn cdef_and_ccso(
         keep_lossless(picture, deblocked, maps, header, CDEF_LUMA_UNIT);
     }
     if ccso.is_on() {
-        ccso::filter_picture(picture, ccso_source, &ccso, |plane, x, y| {
+        let flag_width = if lossless {
+            LOSSLESS_UNIT
+        } else {
+            1 << (UNITS64_LOG2 + UNIT_LOG2)
+        };
+        ccso::filter_picture_runs(picture, ccso_source, &ccso, flag_width, |plane, x, y| {
             let chroma = plane != PlaneIndex::Y;
             // (x, y) is in luma samples: the plane's unit is a shift less.
             let at = |luma: usize| luma >> (UNIT_LOG2 + u32::from(chroma));
