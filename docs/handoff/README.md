@@ -10,6 +10,8 @@ VMAFx on the GPU (our patches, scoring servers, frame-0 fix, throughput and wher
 
 Long-held second reference for fixed cameras (`refs.second_hold`, reach per codec, usage and re-arm rules; fixed-QP gain vs CBR result): [background-reference.md](background-reference.md).
 
+RTP transport (`nanocodec-rtp`: H.264, HEVC, VVC, AV1 with the Dependency Descriptor, VP9; CLI, C API, browser receiver; interop with GStreamer, Pion and Chrome over WebRTC): [rtp.md](rtp.md).
+
 Quality under packet loss (closed-loop simulator `nceval.losssim`, `nanocodec session`, LTR / key recovery, start-up through loss): [loss-resilience.md](loss-resilience.md).
 
 H.264 Fast preset, CAVLC verdict, rate-matched gap to openh264: [h264-fast.md](h264-fast.md).
