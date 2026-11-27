@@ -6,7 +6,7 @@ use super::inter_pred::InterPrediction;
 use super::inter_record::{CompoundType, InterMode, InterRecord, NO_REFERENCE, TIP_FRAME};
 use super::inter_syntax::TIP_WEIGHTS;
 use super::intra::{IntraModes, mode};
-use super::motion::Mv;
+use super::motion::{Mv, WedgeSides};
 use super::record::BlockRecord;
 use super::size::BlockSize;
 use super::syntax::Neighbours;
@@ -35,7 +35,10 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         let wedge = (inter.compound == CompoundType::Wedge).then(|| {
             let (bw4, bh4) = size.units();
             let luma = ((bw4 << 2) as usize, (bh4 << 2) as usize);
-            masks.wedge_tmvp(luma, inter.wedge_index as usize)
+            WedgeSides {
+                sides: masks.wedge_tmvp(luma, inter.wedge_index as usize),
+                sign: inter.wedge_sign,
+            }
         });
         let motion = self.resolve_motion(depth, record, &mut inter, wedge)?;
         let prediction = InterPrediction {
