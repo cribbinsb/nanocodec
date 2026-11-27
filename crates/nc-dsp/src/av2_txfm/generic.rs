@@ -31,6 +31,65 @@ const MAX_CODED_AREA: usize = MAX_CODED_SIDE * MAX_CODED_SIDE;
 pub(super) const RESIDUAL_MIN: i32 = -256;
 pub(super) const RESIDUAL_MAX: i32 = 255;
 
+/// Inverse of a decoded 2:1 DCT rectangle. Decode stores its coefficients
+/// column-major, so a group of neighbouring rows is already in the lane
+/// order of the shared row butterfly.
+///
+/// # Safety
+/// V's ISA is enabled, its lane count divides both dimensions, and
+/// `rows` bounds the nonzero rows of the active coefficient scan.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+pub(crate) unsafe fn inverse_rect_from_columns<
+    V: I32Lanes,
+    const W: usize,
+    const H: usize,
+    const AREA: usize,
+>(
+    coefficients: &[i16; AREA],
+    rows: usize,
+    shifts: (u32, u32),
+    residual: &mut [i16; AREA],
+) {
+    use crate::av2_dec::itx::{RECT2_SCALE, RECT2_SHIFT};
+    const { assert!(AREA == W * H) };
+    let mut intermediate = [0i16; AREA];
+    let zero = V::splat(0);
+    let scale = V::splat(RECT2_SCALE);
+    let mut horizontal = [zero; W];
+    let mut horizontal_out = [zero; W];
+    for row in (0..rows).step_by(V::LANES) {
+        for (x, lane) in horizontal.iter_mut().enumerate() {
+            *lane = V::load_i16(&coefficients[x * H + row..])
+                .mul(scale)
+                .round_shift(RECT2_SHIFT);
+        }
+        inverse_dct::<Av2Basis, V, W>(&horizontal, W, &mut horizontal_out);
+        for lane in &mut horizontal_out {
+            *lane = lane.round_shift(shifts.0);
+        }
+        store_pass_sat16::<V>(&horizontal_out, row, W, as_uninit(&mut intermediate));
+    }
+
+    let (low, high) = (V::splat(RESIDUAL_MIN), V::splat(RESIDUAL_MAX));
+    let mut vertical = [zero; H];
+    let mut vertical_out = [zero; H];
+    for x in (0..W).step_by(V::LANES) {
+        for (row, lane) in vertical.iter_mut().enumerate().take(rows) {
+            *lane = V::load_i16(&intermediate[row * W + x..]);
+        }
+        inverse_dct::<Av2Basis, V, H>(&vertical, rows, &mut vertical_out);
+        for (row, lane) in vertical_out.iter().enumerate() {
+            let sample = lane.round_shift(shifts.1).max(low).min(high);
+            sample.store_sat16(&mut residual[row * W + x..]);
+        }
+    }
+}
+
 /// AV2's basis ([`DCT_BASIS`], up to 64 points) for the shared butterflies.
 pub(super) struct Av2Basis;
 

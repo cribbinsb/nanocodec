@@ -34,8 +34,16 @@ const PIXEL_MAX: i32 = 255;
 
 /// `1 / sqrt(2)` in 8 fractional bits: the extra input scale of a 2:1
 /// rectangle, whose 1-D gains multiply to `sqrt(2)` times a square's.
-const RECT2_SCALE: i32 = 181;
-const RECT2_SHIFT: u32 = 8;
+pub(crate) const RECT2_SCALE: i32 = 181;
+pub(crate) const RECT2_SHIFT: u32 = 8;
+
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(unsafe_code)]
+mod rect_simd;
 
 /// The DC-only shortcut folds the two DCT passes' DC gain, `64 · 64 =
 /// 2^12`, into one shift (dav2d `inv_txfm_add_c`).
@@ -526,6 +534,17 @@ pub fn inverse_transform_add_with_dsp(
             }
         }
     } else {
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ))]
+        if tx_type == TxType::DCT_DCT
+            && eob != 0
+            && rect_simd::try_add(dsp, dst, (offset, stride), coeffs, size, eob)
+        {
+            return;
+        }
         inverse_transform_add(dst, offset, stride, coeffs, size, tx_type, eob);
     }
 }
