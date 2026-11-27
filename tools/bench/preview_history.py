@@ -26,6 +26,8 @@ import re
 import statistics
 from pathlib import Path
 
+import report
+
 DEFAULT_DAYS = Path.home() / "nanocodec-data" / "bench" / "bp4-prep" / "history" / "days-bp4.json"
 #: The earlier history page's captions (per day: summary, structural landings, per-codec
 #: items). Only the structural landings are reused: the per-codec items quote figures of the
@@ -202,8 +204,12 @@ def tracking_check(history: dict, full: dict) -> dict:
                and (full_families.get(f) or {}).get("clips")}
     median = statistics.median(offsets.values())
     outside = {f: o for f, o in offsets.items() if abs(o - median) > TRACKING_LIMIT}
-    front = sorted(set(history["front"]).intersection(offsets))
-    full_front = sorted(set(full["front"]).intersection(offsets))
+    # Each report's own front also holds families the other lacks (the earlier days' builds in
+    # the history report), which can push current families off it; compare fronts drawn over
+    # the shared families alone.
+    shared = set(offsets)
+    front = report.front({f: r for f, r in families.items() if f in shared})
+    full_front = report.front({f: r for f, r in full_families.items() if f in shared})
     return {"families": len(offsets), "median_offset": median, "limit": TRACKING_LIMIT,
             "outside": dict(sorted(outside.items())), "offsets": dict(sorted(offsets.items())),
             "front_same": front == full_front, "passed": not outside and front == full_front,
