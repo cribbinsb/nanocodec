@@ -991,6 +991,12 @@ impl CodecBackend for VvcBackend {
         ("layers.propagation_flat", 1.0),
         ("layers.propagation_grid", 3.0),
         ("layers.propagation_prekey", 1.0),
+        // Variance AQ (`rate.aq_strength`, `nc-encoder` `aq.rs`, matching HEVC's
+        // 0.25): L3 n=98 (draw 2026-11-27, --strict-buffer) J -0.40% [-0.73, -0.08]
+        // BETTER, 0 guards, periodic-key pulse 2 s -0.10 dB / 10 s -0.39 dB;
+        // carries monotonically across the VVC ladder (quick n=24: faster -0.72%,
+        // fast -0.77%, medium -0.66%, slow -0.69%, 0 guards on all 4).
+        ("rate.aq_strength", 0.25),
         // Periodic keys planned 3 QP units finer than the inter level, adopted
         // with the key-frame RD partition search (3ebca4466). The search itself
         // is off at medium (reverted 2026-11-22): on the published front's chart
