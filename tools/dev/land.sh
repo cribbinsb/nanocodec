@@ -275,6 +275,12 @@ pre_land_checks() {
         printf '== waiting for another lander'"'"'s checks (shared target %s)\n' "$CARGO_TARGET_DIR"
         flock "$lock_fd"
     fi
+    # The shared target holds another worktree's builds of the same crates, and cargo's
+    # freshness check compares source mtimes, not paths: a lander whose sources are older
+    # than the last build would reuse that tree's artifacts (2026-11-27: "no StreamRate in
+    # nc_encoder" in clippy after cargo check passed). Touching this tree's workspace
+    # sources inside the lock rebuilds the workspace crates; dependencies stay warm.
+    find crates -name '*.rs' -o -name Cargo.toml -o -name build.rs | xargs -r touch
     local began=$SECONDS key values budget=${NC_LAND_CHECK_BUDGET:-$DEFAULT_CHECK_BUDGET}
     local -A plan=()
     local scope
