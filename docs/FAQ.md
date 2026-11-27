@@ -248,6 +248,10 @@ keeps in step with the decoders' rejection paths.
   and unspecified NAL unit types and NAL units with `nuh_layer_id` above 0 are an error instead of being
   ignored (§7.4.2.2), and an SPS with `sps_video_parameter_set_id` above 0 is rejected. Also 138 of 138
   short 8-bit streams we coded with VTM and VVenC to cover the tools one by one (our own streams, not a suite).
+  Range extensions (Main 12, Main 12 4:4:4, Main 16 4:4:4 and their Intra/Still Picture profiles): 72 of
+  the 116 streams of the H.266.1 second-edition range-extension set we run (suite `vvc-rext`), against
+  VTM built for high bit depth: all 72 12-bit streams (4:0:0 to 4:4:4, every range-extension tool). Not
+  supported: 16-bit samples (the other 44 streams are refused).
 - **H.264** (Baseline, Constrained Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4
   Predictive and their Intra profiles, CAVLC 4:4:4 Intra; 8 to 14 bits; progressive and interlaced:
   field pictures and MBAFF frames): all 190 of the 190 streams of the official ITU-T H.264.1 conformance

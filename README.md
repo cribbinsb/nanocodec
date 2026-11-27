@@ -41,7 +41,7 @@ Ours is development build 23c962d8b, measured before 0.7.0's last encoder change
     Range extensions (4:0:0, 4:2:2, 4:4:4, up to 16 bits): 49/49 of the JCT-VC RExt set.
   - VVC: 272/283 of the official H.266.1 suite (Main 10 and Main 10 4:4:4: 4:2:2, 4:4:4, palette and
     ACT included; all its single-layer streams but two); not its nine multilayer streams (other
-    profiles) or the 12/16-bit range extensions yet.
+    profiles). Range extensions: 72/116 of the second-edition set (every 12-bit stream; 16-bit not yet).
   - H.264: 190/190 of the official H.264.1 suite (its AVCv1, FRExt and High 10 sets), interlaced
     streams (field pictures, MBAFF) included. Its 4:2:2 / 4:4:4 sets (High 4:2:2, High 4:4:4
     Predictive, up to 14 bits, separate colour planes, lossless): 34/38, not yet the 4 MBAFF ones.
