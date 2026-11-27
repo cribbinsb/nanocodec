@@ -25,8 +25,9 @@ use nc_common::{BitDepth, PlaneViewMut};
 
 use super::kernels::{RowKernels, WIENER_ROWS};
 use super::self_guided::{
-    blend_at, box_ab_at as scalar_box_ab_at, box_sums as scalar_box_sums,
+    ProjectionRows, blend_at, box_ab_at as scalar_box_ab_at, box_sums as scalar_box_sums,
     filter_around as scalar_around, filter_between as scalar_between, filter_on as scalar_on,
+    project_rows,
 };
 use super::sgr_lanes::{self, SgrLanes};
 use super::wiener::{WienerTaps, h_row_at, v_row_at};
@@ -124,6 +125,7 @@ pub(crate) type Around16Fn =
     unsafe fn(a: [&[i16]; 3], b: [&[i32]; 3], src: &[u16], out: &mut [i32], n: usize);
 pub(crate) type Blend16Fn =
     unsafe fn(src: &[u16], filtered: [&[i32]; 2], weights: [i32; 2], dst: &mut [u16], BitDepth);
+type Project16Fn = unsafe fn(ProjectionRows<'_>, &[u16], [i32; 2], &mut [u16], BitDepth);
 
 /// High-bit-depth (`u16`) loop restoration kernels for one ISA.
 #[derive(Debug, Clone, Copy)]
@@ -139,6 +141,7 @@ pub(crate) struct HighLrFns {
     pub on: On16Fn,
     pub around: Around16Fn,
     pub blend: Blend16Fn,
+    project: Option<Project16Fn>,
 }
 
 fn scalar_box_ab16<const N: usize>(
@@ -165,6 +168,7 @@ impl HighLrFns {
         on: scalar_on::<u16, i32>,
         around: scalar_around::<u16, i32>,
         blend: blend_at::<u16, i32>,
+        project: None,
     };
 
     pub fn for_isa(isa: Isa) -> Self {
@@ -201,6 +205,23 @@ fn rows_cover<T>(rows: &[&[T]], n: usize) -> bool {
 
 impl RowKernels<u16> for HighLrBound<'_> {
     type Filtered = i32;
+
+    fn sgr_project(
+        &self,
+        rows: ProjectionRows<'_>,
+        src: &[u16],
+        filtered: [&mut [Self::Filtered]; 2],
+        weights: [i32; 2],
+        dst: &mut [u16],
+    ) {
+        if let Some(project) = self.fns.project {
+            // SAFETY: the selected ISA supports this kernel. It indexes
+            // the row slices with their checked Rust lengths.
+            unsafe { project(rows, src, weights, dst, self.depth) };
+        } else {
+            project_rows(self, rows, src, filtered, weights, dst);
+        }
+    }
 
     fn wiener_stripe(
         &self,
@@ -843,6 +864,7 @@ macro_rules! high_lr_isa {
             use nc_common::{BitDepth, PlaneViewMut};
 
             use super::super::kernels::WIENER_ROWS;
+            use super::super::self_guided::ProjectionRows;
             use super::super::sgr_lanes;
             use super::super::wiener::WienerTaps;
             use super::{
@@ -893,13 +915,13 @@ macro_rules! high_lr_isa {
             $(#[$feature])*
             unsafe fn box_sums3(src: &[u16], sum: &mut [i16], squares: &mut [i32], n: usize) {
                 // SAFETY: target_feature enabled by wrapper.
-                unsafe { sgr_lanes::box_sums::<$sgr_lanes, u16, 1>(src, sum, squares, n) }
+                unsafe { super::super::sgr_words::box_sums::<$w_lanes, 1>(src, sum, squares, n) }
             }
 
             $(#[$feature])*
             unsafe fn box_sums5(src: &[u16], sum: &mut [i16], squares: &mut [i32], n: usize) {
                 // SAFETY: target_feature enabled by wrapper.
-                unsafe { sgr_lanes::box_sums::<$sgr_lanes, u16, 2>(src, sum, squares, n) }
+                unsafe { super::super::sgr_words::box_sums::<$w_lanes, 2>(src, sum, squares, n) }
             }
 
             $(#[$feature])*
@@ -970,6 +992,17 @@ macro_rules! high_lr_isa {
                 unsafe { sgr_lanes::blend::<$sgr_lanes, u16>(src, filtered, weights, dst, depth) }
             }
 
+            $(#[$feature])*
+            unsafe fn project(
+                rows: ProjectionRows<'_>,
+                src: &[u16],
+                weights: [i32; 2],
+                dst: &mut [u16],
+                depth: BitDepth,
+            ) {
+                sgr_lanes::project::<$sgr_lanes>(rows, src, weights, dst, depth);
+            }
+
             pub(super) const FNS: HighLrFns = HighLrFns {
                 wiener_stripe: Some(wiener_stripe),
                 wiener_h,
@@ -982,6 +1015,7 @@ macro_rules! high_lr_isa {
                 on,
                 around,
                 blend,
+                project: Some(project),
             };
         }
     };

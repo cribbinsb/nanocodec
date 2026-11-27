@@ -672,11 +672,14 @@ Storsjo, Janne Grunau):
   DC-only `eob == 1` fast paths and EOB-bounded row/column sub-band pruning
   (`src/itx_tmpl.c`, `src/x86/itx16_avx2.asm`, `src/x86/itx16_avx512.asm`,
   `src/arm/64/itx16.S`).
-- `src/av1_restoration/high_lr.rs` and `src/av1_restoration/sgr_lanes.rs`:
+- `src/av1_restoration/high_lr.rs`, `src/av1_restoration/sgr_lanes.rs` and
+  `src/av1_restoration/sgr_words.rs`:
   register-sliding 10- and 12-bit 5/7-tap Wiener stripe convolution and shared
   8-/16-lane self-guided restoration (`src/looprestoration_tmpl.c`,
   `src/x86/looprestoration16_avx2.asm`,
   `src/x86/looprestoration16_avx512.asm`, `src/arm/64/looprestoration16.S`).
+  The high-depth SGR word-pair box sums, Ice Lake byte-table factor and
+  projection in one output pass follow the same reference.
 - `src/deblock/av1_high.rs`: batched 4/6/8/14-tap `u16` loop filter with
   8x8 and wide 16-/32-row vertical-edge register transpose and modular `u16`
   14-tap smoothing (`src/lpf_tmpl.c`, `src/x86/loopfilter16_avx2.asm`,
