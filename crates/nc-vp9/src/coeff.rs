@@ -11,7 +11,7 @@ use nc_dsp::{Av1Coefficient, Dsp};
 
 use crate::bool_coder::{BitSink, BoolReader};
 use crate::probs::{BandCounts, Counts, EOB_MODEL_TOKEN, FrameContext};
-use crate::recorder::{TileRecorder, coef_slot};
+use crate::recorder::{TileRecorder, coef_model, coef_slot};
 use crate::tables::{self, BandProbs};
 use crate::transform::{TxSize, TxType};
 
@@ -284,14 +284,17 @@ impl<'a> Coder<'a> {
     }
 }
 
-fn write_magnitude(emit: &mut impl FnMut(bool, u8), value: i32, pivot: u8) {
+/// Emit a magnitude above one: its Pareto tail bits (each with the tail
+/// node it codes, `Some(0..PARETO_NODES)`; their probabilities follow the
+/// pivot) and its category's extra bits (`None`: fixed probabilities).
+fn write_magnitude(emit: &mut impl FnMut(bool, u8, Option<usize>), value: i32, pivot: u8) {
     let token = BASE.iter().rposition(|&base| value >= base).unwrap();
     let (code, length) = TAIL_CODES[token];
     let probs = &tables::PARETO[usize::from(pivot) - 1];
     let mut node = 0;
     for shift in (0..length).rev() {
         let bit = (code >> shift) & 1 != 0;
-        emit(bit, probs[node]);
+        emit(bit, probs[node], Some(node));
         let child = TAIL_TREE[node][usize::from(bit)];
         if child < 0 {
             break;
@@ -303,6 +306,7 @@ fn write_magnitude(emit: &mut impl FnMut(bool, u8), value: i32, pivot: u8) {
         emit(
             (offset >> (EXTRA[token].len() - 1 - i)) & 1 != 0,
             probability,
+            None,
         );
     }
 }
@@ -443,9 +447,31 @@ fn emit_tokens_sized<const AREA: usize>(
         );
         needs_eob = magnitude != 0;
         if magnitude != 0 {
-            emit(magnitude > 1, probs[2], None);
+            emit(
+                magnitude > 1,
+                probs[2],
+                Some(Node {
+                    band: b,
+                    ctx,
+                    index: PIVOT_NODE,
+                }),
+            );
             if magnitude > 1 {
-                write_magnitude(&mut |bit, prob| emit(bit, prob, None), magnitude, probs[2]);
+                write_magnitude(
+                    &mut |bit, prob, tail| {
+                        emit(
+                            bit,
+                            prob,
+                            tail.map(|k| Node {
+                                band: b,
+                                ctx,
+                                index: FIRST_TAIL_NODE + k,
+                            }),
+                        );
+                    },
+                    magnitude,
+                    probs[2],
+                );
             }
             emit(value < 0, 128, None);
         }
@@ -453,14 +479,21 @@ fn emit_tokens_sized<const AREA: usize>(
     }
 }
 
-/// A node decision of one band/context model (nodes 0 and 1 may take
-/// forward probability updates).
+/// A decision of one band/context model: its nodes 0 and 1, the pivot
+/// node ([`PIVOT_NODE`]) and the Pareto tail nodes the pivot sets
+/// (`FIRST_TAIL_NODE + k`), all of whose probabilities forward updates
+/// may change.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Node {
     pub band: usize,
     pub ctx: usize,
     pub index: usize,
 }
+
+/// Node 2 of a model: "one" or more; it also selects the Pareto tail.
+pub(crate) const PIVOT_NODE: usize = 2;
+/// [`Node::index`] of tail node 0 (`tables::PARETO`'s first column).
+pub(crate) const FIRST_TAIL_NODE: usize = 3;
 
 /// Write (into the tile recorder) and count raster-order `levels`, whose
 /// end of block is `eob` ([`end_of_block`]), with neighbour context
@@ -481,10 +514,16 @@ pub(crate) fn write(
         Some(coder.counts),
         initial,
         &mut |bit, prob, node| match node {
-            Some(n) => recorder.write_coef(
+            Some(n) if n.index < PIVOT_NODE => recorder.write_coef(
                 bit,
                 prob,
                 coef_slot(model.tx, plane, reference, n.band, n.ctx, n.index),
+            ),
+            Some(n) => recorder.write_pivot(
+                bit,
+                prob,
+                coef_model(model.tx, plane, reference, n.band, n.ctx),
+                n.index - PIVOT_NODE,
             ),
             None => recorder.write(bit, prob),
         },
@@ -855,10 +894,8 @@ mod tests {
                                 eob
                             })
                             .collect();
-                        let packet = writer.finish(
-                            &crate::recorder::slot_probs(&context.coef),
-                            [0; crate::segmentation::TREE_PROBS],
-                        );
+                        let packet =
+                            writer.finish(&context.coef, [0; crate::segmentation::TREE_PROBS]);
                         let mut reader = BoolReader::new(&packet).unwrap();
                         let mut decoded = vec![0i16; area];
                         let mut cache = TokenCache::new();

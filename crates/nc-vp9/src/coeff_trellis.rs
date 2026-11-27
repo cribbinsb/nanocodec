@@ -143,7 +143,7 @@ impl<'a> RateModel<'a> {
 fn magnitude_bits(magnitude: i32, pivot: u8) -> f32 {
     let mut bits = 0.0;
     write_magnitude(
-        &mut |bit, prob| bits += bit_cost(bit, prob),
+        &mut |bit, prob, _| bits += bit_cost(bit, prob),
         magnitude,
         pivot,
     );

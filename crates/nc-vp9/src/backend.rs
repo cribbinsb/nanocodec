@@ -1987,7 +1987,15 @@ impl CodecBackend for Vp9Backend {
         // The context the decoder starts the frame from (`begin_frame`).
         let base_context = &self.context;
         let updates = if self.params.coef_updates >= 0.5 {
-            CoefUpdates::choose(base_context, &self.counts, sizes)
+            // Error-resilient frames (spatial layers, temporal layers above
+            // the base) start from the default probabilities every time, so
+            // they also update each model's pivot and the Pareto tail it
+            // selects; other frames keep their pivots (streams unchanged).
+            let pivots = self
+                .header
+                .error_resilient
+                .then(|| self.writer.pivot_counts());
+            CoefUpdates::choose(base_context, &self.counts, sizes, pivots.as_deref())
         } else {
             CoefUpdates::none(base_context)
         };
@@ -2005,7 +2013,7 @@ impl CodecBackend for Vp9Backend {
             self.header.segmentation.tree_probs = self.writer.segment_tree_probs();
         }
         let tile = std::mem::take(&mut self.writer).finish_with_modes(
-            &recorder::slot_probs(&updates.coef),
+            &updates.coef,
             self.header
                 .segmentation
                 .enabled

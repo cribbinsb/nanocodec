@@ -2363,10 +2363,18 @@ Both tried 2026-11-27 (`nceval.screen` L1, n = 24, cloud), neither landed: RD pr
 per-layer backward-adapted estimate J -0.45 % [-1.05, +0.18] L2T1, +0.11 % [-0.58, +0.81]
 L3T1; exhaustive forward-update search (libvpx walks every value, ours 8 steps) J -0.06 %
 [-0.14, -0.00] L2T1, +0.16 % [-0.13, +0.47] single-layer medium (branch
-`feature/vp9-svc-pricing`). The loss is in what is coded, not in the decisions. Not tried:
-forward updates of the pivot node (node 2, which also sets the Pareto tail; the recorder
-writes it with the probability it was coded with, so it needs recording by slot and a
-model-based saving as libvpx's `vp9_prob_diff_update_savings_search_model`).
+`feature/vp9-svc-pricing`). The loss is in what is coded, not in the decisions.
+
+**Pivot updates (landed 2026-11-27, owner-approved):** error-resilient VP9 frames (every
+spatial layer frame, and temporal layers above the base) also send forward updates of each
+coefficient model's pivot (node 2), priced with the Pareto tail it selects (libvpx
+`vp9_prob_diff_update_savings_search_model`). The recorder now records the pivot and tail
+bits by model and writes them with the final pivot's tail (`recorder.rs`). Other frames keep
+their pivots: plain VP9 presets are byte-identical (`preset_identity.py --codecs vp9`: 54/90
+streams identical, every difference in `l2-*`/`l3-*`); landing conformance VP9 242/242.
+Screen (L1, n = 24, vs 3e951f329): L2T1 -1.14 % [-1.76, -0.60], L3T1 -1.33 % [-1.97, -0.75],
+no guard. Ungated on plain VP9 (all frames, measured, not landed): Medium -0.25 %
+[-0.43, -0.07], Fast -0.27 % [-0.52, +0.01].
 
 **SVC page (docs/results/svc-site.json) re-measured 2026-11-27** for the six VP9 rows only
 (the other rows keep their ce89975 measurements): encodes of an x86 build of 3e951f329's
