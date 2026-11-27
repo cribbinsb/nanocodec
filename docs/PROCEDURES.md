@@ -452,7 +452,7 @@ conflict or a failed pre-land check refuses (fix and rerun). The integration wor
 after each landing when it is merely stale (`run/land-logs/integration-sync.log`).
 
 When a landing changes an input of the generated site data (`eval/nceval/site.py` `INPUTS`),
-land.sh regenerates `web/results/data/*.json`, the examples and the README block and commits them
+land.sh regenerates `web/results/data/*.json` and the examples and commits them
 on top (author `land.sh`); nobody runs `nceval.site` by hand and nothing checks them for staleness.
 
 Everything else runs after landing in `tools/dev/land.sh --verify [streams|tests]` (the coordinator

@@ -12,23 +12,28 @@ repository history.
 
 ## Current results
 
-The interactive pages at **https://cribbinsb.github.io/nanocodec/results/** (source `web/results/`) show every
-current figure. They, and the README's headline block, are generated from the files in this directory by
-`python3 -m nceval.site` (run from `eval/`; land.sh runs it when an input changes) into
-`web/results/data/*.json`. `eval/tests/test_site.py` checks that no page types a figure of its own, and
-`web/tests/results-pages.py` checks in Chromium that every figure a page shows is in its data. Each page's caption
-states its clip set, builds, machines and date, from the chart records and `provenance.json`.
+The current results are the benchmark procedure's (BP-4, CBR only; [benchmark-procedure.md](../benchmark-procedure.md)):
+the interactive pages at **https://cribbinsb.github.io/nanocodec/results/** (overview, by codec, rate
+compliance, method, history), built from the procedure's reports by `tools/bench/preview.py` with the pages in
+`tools/bench/pages/`, and the README's figures and chart (`tools/bench/readme_chart.py`), from the same reports.
 
-| What | Page | Data here |
-|---|---|---|
-| CBR bits against speed: fresh held-out, all held-out, development and VC-1K clips | [overview](https://cribbinsb.github.io/nanocodec/results/), [by codec](https://cribbinsb.github.io/nanocodec/results/codecs.html) | `bd-vs-speed*.csv`, `bd-vs-speed*.md`, `bd-vs-speed-timing*.json` |
-| Fixed QP (12 AOM CTC 8-bit sequences, plus fresh and VC-1K samples) | [Fixed QP](https://cribbinsb.github.io/nanocodec/results/fixed-qp.html) | `fixed-qp-*`, `standards-ctc-2026-11-14/` |
-| Encode speed on four machines, browser, decoders, hardware encoders | [speed](https://cribbinsb.github.io/nanocodec/results/speed.html) | `bd-vs-speed-timing*.json`, `bd-vs-speed-hardware.csv`, `decoder-speed-*/`, `wasm-yardstick-*/`, `wasm-speed.csv` |
-| Buffer use of every encoder in the CBR charts | [buffer](https://cribbinsb.github.io/nanocodec/results/buffer.html) | `cbr-buffer-use-*.json`, `cbr-buffer-cost-*.json` |
-| Rate-control cost (CBR against fixed QP) | [rate control](https://cribbinsb.github.io/nanocodec/results/rate-control.html) | `rc-cost-*.csv` |
-| Spatial scalability | [SVC](https://cribbinsb.github.io/nanocodec/results/svc.html) | `svc-chart.*` |
-| Day-by-day history of the headline chart | [history](https://cribbinsb.github.io/nanocodec/results/history.html) | `history-*/` |
-| Method, settings and command lines | [method](https://cribbinsb.github.io/nanocodec/results/method.html) | `bd-vs-speed.md#method` |
+## Earlier records
+
+The files in this directory are the dated records of the measurements before BP-4: the pre-BP-3 CBR charts,
+the withdrawn Fixed QP comparison, speed on the earlier timing machines, buffer use, rate-control cost,
+spatial scalability, decoder and browser speed, and conformance. Their pages (speed, buffer, Fixed QP, SVC,
+clips, yardsticks, rate control) are no longer published; `python3 -m nceval.site` still renders their data
+into `web/results/data/*.json`. Each record names its build and date.
+
+| What | Data here |
+|---|---|
+| CBR bits against speed (pre-BP-3): fresh held-out, all held-out, development and VC-1K clips | `bd-vs-speed*.csv`, `bd-vs-speed*.md`, `bd-vs-speed-timing*.json` |
+| Fixed QP (withdrawn at BP-4) | `fixed-qp-*`, `standards-ctc-2026-11-14/` |
+| Encode speed, browser, decoders, hardware encoders | `bd-vs-speed-timing*.json`, `bd-vs-speed-hardware.csv`, `decoder-speed-*/`, `wasm-yardstick-*/`, `wasm-speed.csv` |
+| Buffer use of every encoder in the CBR charts | `cbr-buffer-use-*.json`, `cbr-buffer-cost-*.json` |
+| Rate-control cost (CBR against fixed QP) | `rc-cost-*.csv` |
+| Spatial scalability | `svc-chart.*` |
+| Day-by-day history of the pre-BP-3 headline chart | `history-*/` |
 
 ## Presets
 
@@ -39,9 +44,8 @@ section. Each preset's current BD-J and fps are in the [by-codec table](https://
 
 What each decoder supports and how many conformance streams it passes, with denominators, is stated in the
 [FAQ](../FAQ.md#what-is-not-done) and the README, from the dated conformance record below. Decoder speed against
-FFmpeg, dav1d, vpxdec, VVdeC and avmdec, natively and in the browser, is on the
-[speed page](https://cribbinsb.github.io/nanocodec/results/speed.html), from the newest `decoder-speed-*/` and
-`wasm-yardstick-*/` records. Fuzzing: [fuzzing.md](fuzzing.md).
+FFmpeg, dav1d, vpxdec, VVdeC and avmdec, natively and in the browser, is in the newest `decoder-speed-*/` and
+`wasm-yardstick-*/` records here. Fuzzing: [fuzzing.md](fuzzing.md).
 
 ## Per metric
 

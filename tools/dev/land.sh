@@ -229,9 +229,9 @@ train_guard() {
 SITE_AUTHOR="land.sh <land.sh@nanocodec>"
 SITE_SUBJECT="site: regenerate the generated results data (python3 -m nceval.site)"
 #: What eval/nceval/site.py writes.
-SITE_OUTPUTS=(web/results/data web/docs/examples README.md)
+SITE_OUTPUTS=(web/results/data web/docs/examples)
 
-# The generated site data and README block (eval/nceval/site.py), rewritten
+# The generated site data (eval/nceval/site.py), rewritten
 # and committed on top of the branch when the branch changes one of their
 # inputs since base $1: they are generated at landing, never left stale for
 # the verifier to find (2026-11-15: a stale chart.json failed a 56-min verify).

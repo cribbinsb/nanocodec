@@ -1,4 +1,4 @@
-"""The results site's data and the README's headline facts are generated (by land.sh) and figure-checked.
+"""The results site's data is generated (by land.sh) and figure-checked.
 
 The browser side (every figure a rendered page shows is in that page's data) is
 web/tests/results-pages.py; these are the checks that need no browser.
@@ -10,54 +10,14 @@ import re
 from nceval import site
 
 FIGURE = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%|fps\b|kbps\b|×)")
-NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?")
 # Method constants the pages' prose may name: the ladder's reference frame rate
 # and the confidence level of the bootstrap intervals.
 METHOD_CONSTANTS = {"30 fps", "95%"}
-# Names in the README block whose digits are not figures.
-NAMES = re.compile(r"Ryzen 9 5950X|x264|H\.264|AV1|VP9|AV2|720p30|720p|MS-SSIM|PSNR-YUV|VMAF v1|EPYC 9R45"
-                   r"|c8a\.large|Orin Nano|\b[0-9a-f]{8}\b|(?:release|crate version) \d+\.\d+\.\d+")
 
 
 def test_the_generated_files_are_regenerated_only_when_an_input_changed():
     assert site.inputs_changed("HEAD") is False
     assert site.INPUTS and all(not p.startswith("/") for p in site.INPUTS)
-
-
-def test_readme_figures_are_only_in_the_generated_block():
-    text = site.README.read_text()
-    begin, end = text.index(site.README_BEGIN), text.index(site.README_END)
-    outside = text[:begin] + text[end:]
-    assert not FIGURE.findall(outside)
-
-
-def test_readme_block_figures_are_in_the_data():
-    text = site.README.read_text()
-    block = text[text.index(site.README_BEGIN) + len(site.README_BEGIN):text.index(site.README_END)]
-    # the buffer statement's figures are the buffer-use report's (nceval.buffer_note), not chart data
-    block = block.replace(site.buffer_note.statement(), "")
-    caption = site.buffer_note.caption()
-    block = block.replace(caption[:-len(site.buffer_note.HEADING) - 1], "")
-    chart = json.loads((site.SITE_DATA / "chart.json").read_text())
-    # the method's settings the block states (ladder, window, the speed records' clips and rung)
-    allowed = {str(x) for x in (*chart["ladder_kbps"], *chart["low_ladder_kbps"], chart["frames"],
-                                *(v for k, v in chart["timed_on"].items() if k != "rate_mode"))}
-    # the regimes' labels ("up to 600 kbps", "600 kbps–4 Mbps")
-    allowed.update(n for r in chart.get("rate_regimes", []) for n in NUMBER.findall(r["label"]))
-    for view in chart["views"]:
-        if view.get("clips"):
-            allowed.add(str(view["clips"]))
-        allowed.update(str(v) for v in view.get("tools", {}).values())
-        for values in view["values"].values():
-            for x in [values["j"], *values["fps"].values(),
-                      *(values.get(k) for k in ("j_low", "j_upper", "clips_low", "clips_upper"))]:
-                if x is not None:
-                    allowed.update({f"{abs(x):.0f}", f"{abs(x):.1f}"})
-    allowed.add(str(sum(1 for p in chart["points"].values()
-                        if p["ours"] and p["preset"] == site.DEFAULT_PRESET)))
-    figures = NUMBER.findall(NAMES.sub(" ", block))
-    assert figures and all(f in allowed for f in figures), \
-        [f for f in figures if f not in allowed]
 
 
 def test_pages_type_no_figures():

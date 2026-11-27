@@ -1,6 +1,6 @@
 """What every CBR chart and CBR number says about the 1 s buffer: one source for the results
 site's buffer page (web/results/buffer.html, nceval.site.buffer_data), the CBR chart
-captions, the method page, the README's headline block (nceval.site) and the chart pages
+captions, the method page and the chart pages
 (nceval.chart render).
 
 The figures come from the buffer-use report (nceval.buffer_use, the newest REPORT_GLOB in
@@ -123,7 +123,7 @@ def caption() -> str:
 
 @functools.cache
 def statement() -> str:
-    """The one-paragraph statement beside every CBR chart and in the README."""
+    """The one-paragraph statement beside every CBR chart."""
     held = view(STATEMENT_VIEW)
     p = POSITION
     text = (

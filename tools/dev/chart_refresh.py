@@ -941,7 +941,7 @@ class Refresh:
                       *([] if self.on_boxes() else ["--measure-missing"]),
                       "--workers", str(self.args.workers)], "render.log", REPO / "eval",
                      scope=True)
-        # The results site's data and the README's headline facts follow the new charts.
+        # The results site's data follows the new charts.
         self.run(["python3", "-m", "nceval.site"], "site.log", REPO / "eval")
 
     def check(self) -> None:
@@ -1334,8 +1334,8 @@ def main() -> None:
                    help="rented sessions side by side (heldout_fleet.py --boxes)")
     p.add_argument("--heldout", action="store_true",
                    help="after the main chart, refresh the clip-set charts (clipset_chains) "
-                        "for the same families, incrementally, so the README's headline "
-                        "facts follow")
+                        "for the same families, incrementally, so the site data "
+                        "follows")
     p.add_argument("--pgo", action="store_true",
                    help="a release's refresh: time the release's PGO builds of COMMIT (x86 and "
                         "Jetson), placed by tools/release/release.py; never builds them")
