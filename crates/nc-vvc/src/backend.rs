@@ -339,8 +339,8 @@ pub struct VvcBackend {
     /// The SPS's luma-to-chroma QP map.
     chroma_qp: ChromaQpTable,
     colour: nc_common::ColourInfo,
-    /// The SPS's stream timing, when the configuration signals it.
-    timing: Option<headers::Timing>,
+    /// The SPS's stream timing.
+    timing: headers::Timing,
     key_qp_offset: i32,
     rate_control: bool,
     /// The intra-refresh window of the current frame (`set_refresh`), if
@@ -2372,7 +2372,7 @@ impl VvcBackend {
                 self.colour,
                 &self.chroma_qp,
                 self.tools,
-                self.timing,
+                Some(self.timing),
                 self.temporal_layers,
             ),
             out,

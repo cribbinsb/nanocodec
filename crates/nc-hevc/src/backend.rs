@@ -36,7 +36,7 @@ use nc_encoder::{
     Block, BlockDecision, CodecBackend, CodedGroups, ConfigError, EncoderConfig, FramePlan,
     FrameReferences, FrameType, IntraChoice, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits,
     PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, StaticSkipTest, TrellisSettings,
-    ZeroLimits, copy_zero_vector_prediction, holds_second_reference, long_term_slot,
+    ZeroLimits, copy_zero_vector_prediction, holds_second_reference, long_term_slot, luma_level,
     reference_slots, uses_long_term_slot, zero_vector_residual_is_zero,
 };
 
@@ -48,7 +48,7 @@ use crate::headers::ReferenceSet;
 use crate::headers::{
     CraPoc, LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, LONG_POC_LSB_BITS, NalType, POC_LSB_BITS,
     SIGN_DATA_HIDING, SliceDeblocking, SliceQp, SliceReferenceSet, StreamInfo, inter_slice_header,
-    irap_slice_header, level_idc, nal_header, pps, sps, vps,
+    irap_slice_header, nal_header, pps, sps, vps,
 };
 use crate::inter::{predict_bi_into, predict_chroma, predict_luma, predict_samples};
 use crate::mvpred::{
@@ -1519,10 +1519,9 @@ impl CodecBackend for HevcBackend {
         if !(LOG2_MIN_CB as u8..=MAX_BLOCK_LOG2).contains(&config.block_log2) {
             return Err(ConfigError::BlockSize(config.block_log2));
         }
-        let fps = f64::from(config.frame_rate.num) / f64::from(config.frame_rate.den.max(1));
         let qp = config.quantizer as i32;
         let params = HevcParams::from_overrides(&config.params);
-        let info = stream_info(config, &params, fps);
+        let info = stream_info(config, &params);
         let (width, height) = (info.width, info.height);
         let rounding = rounding_of(&params);
         let frame_quantization =
@@ -3686,7 +3685,7 @@ fn policy_chroma_offset(policy: ChromaPolicy, qp: i32) -> i32 {
     )
 }
 
-fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamInfo {
+fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
     let policy = ChromaPolicy::from_params(&config.params);
     // Pictures are coded in whole minimum CUs; a conformance window
     // crops the visible size back out (§7.4.3.2.1).
@@ -3695,7 +3694,7 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
         width,
         height,
         crop: (width - config.width, height - config.height),
-        level_idc: level_idc(width, height, fps),
+        level_idc: luma_level(width, height, config.frame_rate).hevc_idc(),
         init_qp: config.quantizer as i32,
         max_transform_log2: params.max_transform_log2.round() as u8,
         inter_transform_depth: if params.inter_tu_split >= 0.5

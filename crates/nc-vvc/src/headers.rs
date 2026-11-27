@@ -9,7 +9,7 @@ use nc_common::{
     decode::{BitReader, DecodeError, Result},
     nal,
 };
-use nc_encoder::{FrameRate, TimingSignal};
+use nc_encoder::{FrameRate, TimingSignal, luma_level};
 
 /// §7.4.3.4: `CtbLog2SizeY` is `sps_log2_ctu_size_minus5` + 5; a larger
 /// CTU also signals `sps_max_luma_transform_size_64_flag` (§7.3.2.4).
@@ -34,7 +34,9 @@ pub(crate) const PREFIX_SEI_NUT: u8 = 23;
 pub(crate) const IDR_N_LP: u8 = 8;
 pub(crate) const TRAIL_NUT: u8 = 0;
 const MAIN_10_PROFILE: u32 = 1;
-const LEVEL_6: u32 = 96;
+/// `general_level_idc` of an SPS without timing (level 6, §A.4.1): streams
+/// coded before every SPS carried its frame rate.
+const UNTIMED_LEVEL_IDC: u32 = 96;
 /// Bits of `ph_pic_order_cnt_lsb` (`sps_log2_max_pic_order_cnt_lsb_minus4`
 /// plus 4): references within 126 pictures (`references.rs`).
 pub(crate) const POC_BITS: u32 = 8;
@@ -59,14 +61,27 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
-    /// The timing the engine's signalling asks for; none for
-    /// [`TimingSignal::Nominal`], which keeps the historical headers.
-    pub(crate) fn from_signal(signal: TimingSignal, rate: FrameRate) -> Option<Self> {
-        (signal != TimingSignal::Nominal).then_some(Self {
+    /// The `general_level_idc` of a `geometry` stream timed by `timing`:
+    /// the lowest level its coded size and picture rate fit (shared with
+    /// HEVC, `nc_encoder::luma_level`); level 6 without timing, so the
+    /// decoder's SPS comparison still accepts older streams.
+    pub(crate) fn level_idc(timing: Option<Self>, geometry: &Geometry) -> u32 {
+        timing.map_or(UNTIMED_LEVEL_IDC, |t| {
+            let rate = FrameRate {
+                num: t.time_scale,
+                den: t.num_units_in_tick,
+            };
+            luma_level(geometry.coded_width, geometry.coded_height, rate).vvc_idc()
+        })
+    }
+
+    /// The timing the engine's (resolved) signalling asks for.
+    pub(crate) fn from_signal(signal: TimingSignal, rate: FrameRate) -> Self {
+        Self {
             num_units_in_tick: rate.den,
             time_scale: rate.num,
             fixed_rate: signal == TimingSignal::Constant,
-        })
+        }
     }
 }
 
@@ -222,7 +237,7 @@ pub(crate) fn sps_prefix(
     tools: Tools,
     timing: Option<Timing>,
 ) -> BitWriter {
-    let mut w = sps_head(geometry, tools);
+    let mut w = sps_head(geometry, tools, timing);
     chroma_qp.write(&mut w);
     sps_tools(&mut w, tools);
     sps_timing(&mut w, timing, 1);
@@ -230,12 +245,18 @@ pub(crate) fn sps_prefix(
 }
 
 /// The SPS up to `sps_same_qp_table_for_chroma_flag` (§7.3.2.4), with the
-/// transform flags of `tools` (the largest transform, MTS).
-pub(crate) fn sps_head(geometry: &Geometry, tools: Tools) -> BitWriter {
-    sps_layered_head(geometry, tools, 1)
+/// transform flags of `tools` (the largest transform, MTS) and the level
+/// of `timing` ([`Timing::level_idc`]).
+pub(crate) fn sps_head(geometry: &Geometry, tools: Tools, timing: Option<Timing>) -> BitWriter {
+    sps_layered_head(geometry, tools, timing, 1)
 }
 
-fn sps_layered_head(geometry: &Geometry, tools: Tools, layers: u8) -> BitWriter {
+fn sps_layered_head(
+    geometry: &Geometry,
+    tools: Tools,
+    timing: Option<Timing>,
+    layers: u8,
+) -> BitWriter {
     let &Geometry {
         width,
         height,
@@ -253,7 +274,7 @@ fn sps_layered_head(geometry: &Geometry, tools: Tools, layers: u8) -> BitWriter 
     w.put_bit(true); // PTL/DPB/HRD present
     w.put_bits(MAIN_10_PROFILE, 7);
     w.put_bit(false); // main tier
-    w.put_bits(LEVEL_6, 8);
+    w.put_bits(Timing::level_idc(timing, geometry), 8); // general_level_idc
     w.put_bit(true); // frame only
     w.put_bit(false); // multilayer
     w.put_bit(false); // general constraints absent
@@ -379,7 +400,7 @@ pub(crate) fn sps_bits_before_mts(geometry: &Geometry) -> usize {
     let mut after = BitWriter::new();
     write_mts(&mut after, None);
     write_after_mts(&mut after);
-    sps_head(geometry, Tools::default()).bit_len() - after.bit_len()
+    sps_head(geometry, Tools::default(), None).bit_len() - after.bit_len()
 }
 
 /// Bits of the inter partitioning fields and the transform sizes after them.
@@ -566,7 +587,7 @@ pub(crate) fn sps_layered(
     let mut w = if layers == 1 {
         sps_prefix(geometry, chroma_qp, tools, timing)
     } else {
-        let mut w = sps_layered_head(geometry, tools, layers);
+        let mut w = sps_layered_head(geometry, tools, timing, layers);
         chroma_qp.write(&mut w);
         sps_tools(&mut w, tools);
         sps_timing(&mut w, timing, layers);

@@ -148,7 +148,7 @@ pub struct StreamInfo {
     /// Luma samples cropped from the right and bottom of the coded picture
     /// for display (the conformance window; even for 4:2:0).
     pub crop: (usize, usize),
-    /// `general_level_idc` (30 × level number).
+    /// `general_level_idc` (30 × level number, `nc_encoder::luma_level`).
     pub level_idc: u32,
     /// Initial QP signalled in the PPS (`init_qp_minus26 + 26`).
     pub init_qp: i32,
@@ -314,20 +314,17 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_bit(false); // long_term_ref_pics_present_flag
     w.put_bit(true); // sps_temporal_mvp_enabled_flag
     w.put_bit(false); // strong_intra_smoothing_enabled_flag
-    // Without colour signalling there is no VUI at all, which keeps
-    // default streams unchanged.
-    let vui = info.signal.colour.is_signalled() || info.signal.timing != TimingSignal::Nominal;
-    w.put_bit(vui); // vui_parameters_present_flag
-    if vui {
-        write_vui(&mut w, info.signal, info.frame_rate);
-    }
+    // The VUI always carries the timing: a raw Annex-B stream has no other
+    // frame rate.
+    w.put_bit(true); // vui_parameters_present_flag
+    write_vui(&mut w, info.signal, info.frame_rate);
     w.put_bit(false); // sps_extension_present_flag
     w.trailing_bits();
     w.into_bytes()
 }
 
-/// `vui_parameters()` (HEVC §E.2.1) carrying the video signal type and
-/// timing, each when configured.
+/// `vui_parameters()` (HEVC §E.2.1) carrying the video signal type when
+/// configured, and the timing.
 fn write_vui(w: &mut BitWriter, signal: StreamSignal, frame_rate: FrameRate) {
     w.put_bit(false); // aspect_ratio_info_present_flag
     w.put_bit(false); // overscan_info_present_flag
@@ -337,21 +334,18 @@ fn write_vui(w: &mut BitWriter, signal: StreamSignal, frame_rate: FrameRate) {
     w.put_bit(false); // field_seq_flag
     w.put_bit(false); // frame_field_info_present_flag
     w.put_bit(false); // default_display_window_flag
-    let timing = signal.timing != TimingSignal::Nominal;
-    w.put_bit(timing); // vui_timing_info_present_flag
-    if timing {
-        // One clock tick per nominal picture.
-        w.put_bits(frame_rate.den, 32); // vui_num_units_in_tick
-        w.put_bits(frame_rate.num, 32); // vui_time_scale
-        // POC counts frames (no reordering), so at a constant rate it is
-        // proportional to output time, one tick per POC step.
-        let proportional = signal.timing == TimingSignal::Constant;
-        w.put_bit(proportional); // vui_poc_proportional_to_timing_flag
-        if proportional {
-            w.put_ue(0); // vui_num_ticks_poc_diff_one_minus1
-        }
-        w.put_bit(false); // vui_hrd_parameters_present_flag
+    w.put_bit(true); // vui_timing_info_present_flag
+    // One clock tick per nominal picture.
+    w.put_bits(frame_rate.den, 32); // vui_num_units_in_tick
+    w.put_bits(frame_rate.num, 32); // vui_time_scale
+    // POC counts frames (no reordering), so at a constant rate it is
+    // proportional to output time, one tick per POC step.
+    let proportional = signal.timing == TimingSignal::Constant;
+    w.put_bit(proportional); // vui_poc_proportional_to_timing_flag
+    if proportional {
+        w.put_ue(0); // vui_num_ticks_poc_diff_one_minus1
     }
+    w.put_bit(false); // vui_hrd_parameters_present_flag
     w.put_bit(false); // bitstream_restriction_flag
 }
 
@@ -639,49 +633,9 @@ fn write_dpb_sizes(w: &mut BitWriter, info: &StreamInfo) {
     }
 }
 
-/// The lowest level whose picture-size and sample-rate limits hold
-/// (HEVC Table A.8), as `general_level_idc`.
-#[must_use]
-pub fn level_idc(width: usize, height: usize, fps: f64) -> u32 {
-    // (level_idc, MaxLumaPs, MaxLumaSr)
-    const LEVELS: [(u32, u64, u64); 13] = [
-        (30, 36_864, 552_960),
-        (60, 122_880, 3_686_400),
-        (63, 245_760, 7_372_800),
-        (90, 552_960, 16_588_800),
-        (93, 983_040, 33_177_600),
-        (120, 2_228_224, 66_846_720),
-        (123, 2_228_224, 133_693_440),
-        (150, 8_912_896, 267_386_880),
-        (153, 8_912_896, 534_773_760),
-        (156, 8_912_896, 1_069_547_520),
-        (180, 35_651_584, 1_069_547_520),
-        (183, 35_651_584, 2_139_095_040),
-        (186, 35_651_584, 4_278_190_080),
-    ];
-    let ps = (width * height) as u64;
-    let sr = (ps as f64 * fps).ceil() as u64;
-    let max_dim = width.max(height) as u64;
-    LEVELS
-        .iter()
-        .find(|&&(_, max_ps, max_sr)| {
-            // §A.4.1: each dimension at most sqrt(8 * MaxLumaPs).
-            ps <= max_ps && sr <= max_sr && max_dim * max_dim <= 8 * max_ps
-        })
-        .map_or(LEVELS[LEVELS.len() - 1].0, |l| l.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn levels_for_common_sizes() {
-        assert_eq!(level_idc(1280, 720, 30.0), 93); // 3.1
-        assert_eq!(level_idc(1920, 1080, 30.0), 120); // 4
-        assert_eq!(level_idc(1920, 1080, 60.0), 123); // 4.1
-        assert_eq!(level_idc(640, 360, 30.0), 63); // 2.1
-    }
 
     #[test]
     fn nal_header_bytes() {

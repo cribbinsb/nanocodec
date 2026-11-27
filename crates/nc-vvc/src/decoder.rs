@@ -903,7 +903,7 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
         ..headers::Tools::default()
     };
     let mut r = BitReader::new(bytes);
-    r.skip_bits(headers::sps_head(&geometry, transforms).bit_len())?;
+    r.skip_bits(headers::sps_head(&geometry, transforms, None).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
     let tools = headers::Tools {
         mts: transforms.mts,

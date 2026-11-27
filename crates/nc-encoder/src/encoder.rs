@@ -37,7 +37,7 @@ use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity};
 use crate::filter_outcome::{FilterOutcomeStats, OutcomeRole};
 use crate::fine_floor::{self, FineFloorGate};
 use crate::frame_role::{EffortOverlay, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
-use crate::hold::{FrameHold, LastCoded};
+use crate::hold::{FrameHold, LastCoded, signalled_timing};
 use crate::in_frame_rate::{
     FrameStart, InFrameRate, Verdict, superblock_weights, watch_grid, watches_rows,
 };
@@ -531,6 +531,7 @@ impl<B: CodecBackend> Encoder<B> {
             rate_mode_settings(&config.params.layered_over(&backend_defaults::<B>(&config)));
         crate::constant_qp::apply(&mut config);
         config.temporal_layers = configured_temporal_layers(&config);
+        config.signal.timing = signalled_timing(&config);
         let info = EncoderInfo::new(&config, &caller_params);
         validate_stream(&config)?;
         let (effort_overlay, light_overlay) = validated_params::<B>(&config.params)?;
