@@ -64,7 +64,7 @@ use crate::quant::{
 use crate::rate::BinCosts;
 use crate::residual_trellis::{BlockQuantizer, RateModel, TrellisQuantizer};
 use crate::sao::{self, Candidates, CtbTypes, PictureSao};
-use crate::scan::{Scan, ScanKind, Scans, coded_sub_blocks};
+use crate::scan::{Scan, ScanKind, Scans, coded_sub_blocks_counted};
 use crate::syntax::{
     AmvpList, CuKind, CuRecord, Item, LevelStore, MAX_TUS, MVD_EG_ORDER, PlaneResidual,
     TransformSyntax, TransformUnit, TransformUnits, TuRange, split_ctx_inc, split_flag_present,
@@ -3590,7 +3590,7 @@ fn quantised_sub_blocks(levels: &[i16], nonzero: u32, scan: &Scan) -> CodedGroup
     match nonzero {
         0 => CodedGroups::default(),
         1 if levels[0] != 0 => CodedGroups::FIRST,
-        _ => coded_sub_blocks(levels, scan),
+        _ => coded_sub_blocks_counted(levels, scan, nonzero),
     }
 }
 

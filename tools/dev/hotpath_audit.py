@@ -183,8 +183,9 @@ def report_fixed_copies(binary: Path, callers: list[str]):
     print("\n== fixed-size copies in those callers (bytes; * = source is read-only data)")
     dump = subprocess.run(["objdump", "-d", "-C", "--no-show-raw-insn", str(binary)],
                           capture_output=True, text=True, check=True).stdout
-    wanted = {re.sub(r"\[[0-9a-f]{16}\]", "", c) for c in callers}
+    wanted = {unhashed(c) for c in callers}
     for name, body in functions(dump):
+        name = unhashed(name)
         if name not in wanted:
             continue
         sites = sorted({site for site in copy_sites(body)})
@@ -192,6 +193,12 @@ def report_fixed_copies(binary: Path, callers: list[str]):
             text = ", ".join(f"{kind} {size}{'*' if constant else ''}"
                              for kind, size, constant in sites)
             print(f"  {text:40}  {name[:110]}")
+
+
+def unhashed(name: str) -> str:
+    """`name` without the crate disambiguators (`nc_vp9[9ccc6212d1960f00]`) that
+    objdump prints and callgrind does not."""
+    return re.sub(r"\[[0-9a-f]{16}\]", "", name)
 
 
 def functions(dump: str):
@@ -203,7 +210,7 @@ def functions(dump: str):
                 yield name, body
             name, body = match.group(1), []
         elif name:
-            body.append(line.split("#")[0].rstrip())
+            body.append(line.rstrip())
     if name:
         yield name, body
 
@@ -216,6 +223,8 @@ def copy_sites(body: list[str]):
         kind = "memcpy" if "memcpy" in line else "memset"
         size, source, constant = None, "%rsi", False
         for back in reversed(body[max(0, i - TRACE_BACK):i]):
+            # The operands, without objdump's `# address <symbol>` comment.
+            back = back.split("#")[0].rstrip()
             if size is None and (m := re.search(r"mov\s+\$0x([0-9a-f]+),%edx", back)):
                 size = int(m.group(1), 16)
             m = re.search(r"\s(lea|mov)\s+(\S+),(%r\w+)$", back)

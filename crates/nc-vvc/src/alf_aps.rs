@@ -169,22 +169,19 @@ fn integer_change(gram: &Gram, c: &[i32; TAPS]) -> i64 {
 
 /// The real-valued filter minimising [`integer_change`] for `gram`: the
 /// normal equations `A c = −2^7 b`, solved by Cholesky decomposition with
-/// a small ridge. `None` when the group has no usable samples. Indexed
-/// loops: the sums keep their order (exact), and they replaced iterator
-/// chains in c1c1ad202 (VVC -1.8 % with the rest of that change).
-#[allow(clippy::needless_range_loop)]
+/// a small ridge. `None` when the group has no usable samples. The
+/// iterator sums stay: indexed loops (c1c1ad202) cost 3,496 -> 5,267
+/// instructions a call (VVC Default +0.43 % / +0.51 % on crowd / pan 360p).
 fn wiener(gram: &Gram) -> Option<[f64; TAPS]> {
+    let a = |i: usize, j: usize| gram[vvc_alf_gram_index(i.min(j), i.max(j))] as f64;
     let mut l = [[0f64; TAPS]; TAPS];
     for i in 0..TAPS {
         for j in 0..=i {
-            let a_ij = gram[vvc_alf_gram_index(j, i)] as f64;
-            let mut dot = 0f64;
-            for k in 0..j {
-                dot += l[i][k] * l[j][k];
-            }
-            let mut sum = a_ij - dot;
+            let mut sum = a(i, j) - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
             if i == j {
-                sum += RIDGE * a_ij + RIDGE;
+                sum += RIDGE * a(i, i) + RIDGE;
+            }
+            if i == j {
                 if sum <= 0. {
                     return None;
                 }
@@ -197,18 +194,12 @@ fn wiener(gram: &Gram) -> Option<[f64; TAPS]> {
     // Forward then back substitution of L Lᵀ c = −2^7 b.
     let mut y = [0f64; TAPS];
     for i in 0..TAPS {
-        let mut known = 0f64;
-        for k in 0..i {
-            known += l[i][k] * y[k];
-        }
+        let known: f64 = l[i][..i].iter().zip(&y[..i]).map(|(l, y)| l * y).sum();
         y[i] = (-COEFFICIENT_ONE * gram[vvc_alf_gram_index(i, TAPS)] as f64 - known) / l[i][i];
     }
     let mut c = [0f64; TAPS];
     for i in (0..TAPS).rev() {
-        let mut known = 0f64;
-        for k in i + 1..TAPS {
-            known += l[k][i] * c[k];
-        }
+        let known: f64 = (i + 1..TAPS).map(|k| l[k][i] * c[k]).sum();
         c[i] = (y[i] - known) / l[i][i];
     }
     Some(c)
