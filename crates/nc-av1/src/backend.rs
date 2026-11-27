@@ -6085,7 +6085,9 @@ impl Av1Backend {
             }
         };
         Some(TrellisBlock {
-            lambda: self.lambda() * settings.lambda_scale * plane_scale,
+            lambda: self.lambda()
+                * settings.lambda_scale_for(self.kind == FrameKind::Key)
+                * plane_scale,
             max_states: settings.max_states,
             plane: plane_type,
             syntax: match prediction {

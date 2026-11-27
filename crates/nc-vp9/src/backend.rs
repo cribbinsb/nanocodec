@@ -3488,7 +3488,7 @@ impl Vp9Backend {
                 self.block_steps(plane).ac as f32 / self.block_steps(PlaneIndex::Y).ac as f32;
             trellis.settings.chroma_scale? * ratio * ratio
         };
-        Some(self.lambda() * trellis.settings.lambda_scale * scale)
+        Some(self.lambda() * trellis.settings.lambda_scale_for(self.header.key) * scale)
     }
 
     /// The rounding and planned minimum level (past qindex 255) of the

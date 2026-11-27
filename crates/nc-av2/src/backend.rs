@@ -1604,7 +1604,10 @@ impl CodecBackend for Av2Backend {
                 min_nonzero: self.params.inter_tx_min_nonzero.round() as usize,
             },
             trim: self.trim_options(),
-            trellis: self.trellis.filter(|t| t.covers(self.key)),
+            trellis: self.trellis.filter(|t| t.covers(self.key)).map(|mut t| {
+                t.lambda_scale = t.lambda_scale_for(self.key);
+                t
+            }),
             pre_tx_skip: (self.params.pre_tx_skip >= 0.5).then_some(PreTxSkip {
                 energy: self.params.pre_tx_skip_energy,
                 score: self.params.pre_tx_skip_score,

@@ -503,13 +503,19 @@ impl H264Trellis {
 
     /// The trellis λ (sample squared error per bit) of macroblocks coded as
     /// `kind`, from the mode-decision λ `rd_lambda` and the frame's `tuning`.
-    fn lambda(&self, rd_lambda: f32, kind: ResidualKind, tuning: &H264Params) -> f32 {
+    fn lambda(
+        &self,
+        rd_lambda: f32,
+        kind: ResidualKind,
+        slice: SliceKind,
+        tuning: &H264Params,
+    ) -> f32 {
         let intra = if kind.is_inter() {
             1.0
         } else {
             tuning.trellis_intra_lambda_ratio
         };
-        rd_lambda * self.settings.lambda_scale * intra
+        rd_lambda * self.settings.lambda_scale_for(slice == SliceKind::I) * intra
     }
 
     /// Whether macroblocks coded as `kind` in a `slice` are trellised.
@@ -941,7 +947,7 @@ impl H264Backend {
             };
             let (lambda, max_states) = self.trellis.as_ref().map_or((self.rd_lambda, 1), |t| {
                 (
-                    t.lambda(self.rd_lambda, ResidualKind::Intra4x4, &self.tuning),
+                    t.lambda(self.rd_lambda, ResidualKind::Intra4x4, self.slice, &self.tuning),
                     t.settings.max_states,
                 )
             });
@@ -1011,7 +1017,7 @@ impl H264Backend {
             })
             .map(|t| {
                 (
-                    t.lambda(self.rd_lambda, ResidualKind::Intra8x8, &self.tuning),
+                    t.lambda(self.rd_lambda, ResidualKind::Intra8x8, self.slice, &self.tuning),
                     t.settings.max_states,
                 )
             });
@@ -1812,7 +1818,7 @@ impl H264Backend {
         let (col, row) = Self::mb_index(block);
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let intra = !kind.is_inter();
-        let lambda = trellis.lambda(self.rd_lambda, kind, &self.tuning);
+        let lambda = trellis.lambda(self.rd_lambda, kind, self.slice, &self.tuning);
         let settings = |lambda| TrellisSettings {
             bins: &bins,
             lambda,
@@ -1961,7 +1967,7 @@ impl H264Backend {
         let luma = LumaTrellis {
             settings: TrellisSettings {
                 bins: &bins,
-                lambda: trellis.lambda(self.rd_lambda, self.residual.kind, &self.tuning),
+                lambda: trellis.lambda(self.rd_lambda, self.residual.kind, self.slice, &self.tuning),
                 max_states: trellis.settings.max_states,
             },
             left_coded: std::array::from_fn(|by| {
