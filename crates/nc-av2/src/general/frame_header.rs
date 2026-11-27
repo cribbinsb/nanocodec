@@ -815,7 +815,13 @@ impl Parser<'_, '_, '_, '_> {
         let range = 1_u32 << order_hint_bits;
         let half = range >> 1;
         let mut order = u32::from(header.order_hint);
-        if latest >= order && latest - order >= half {
+        // Closed-loop key frames and restricted switch frames take the
+        // coded hint as it is: they drop the references it would be
+        // unwrapped against (AVM v1.0.0 `get_disp_order_hint`; dav2d
+        // 236742f2).
+        let as_coded = header.obu_type == obu_type::CLOSED_LOOP_KEY
+            || (header.frame_type == FrameType::Switch && header.restricted_prediction_switch);
+        if !as_coded && latest >= order && latest - order >= half {
             order += (latest - order + half) & !(range - 1);
         }
         if order >= MAX_ORDER {
