@@ -145,8 +145,6 @@ pub struct Decoder {
     /// Diagnosis: frames not shown when decoded are output then too (as
     /// dav2d's `--outputinvisible 1`).
     invisible: bool,
-    /// Cached diagonal transform scan tables, built at the first general frame.
-    scans: std::cell::OnceCell<Rc<block::Scans>>,
     /// Cached default CDF tables per AVM quantizer category (`0..4`).
     default_cdfs: [std::cell::OnceCell<Rc<Cdfs>>; 4],
 }
@@ -652,12 +650,10 @@ impl Decoder {
                 .flatten()
         });
         let masks = InterMasks::shared();
-        let scans = self.scans.get_or_init(|| Rc::new(block::Scans::new()));
         let inputs = block::FrameInputs {
             reused_ccso,
             references,
             masks,
-            scans,
             dsp,
             motion: &motion,
             previous_segments: previous_segments.as_deref(),

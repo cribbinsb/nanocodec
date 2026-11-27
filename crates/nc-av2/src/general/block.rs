@@ -60,7 +60,6 @@ use super::references::MAX_REFERENCES;
 use super::sequence::{MAX_SEGMENTS, SequenceHeader};
 use crate::entropy::{Cdf, Reader};
 use coefficients::LEVELS;
-pub(super) use coefficients::Scans;
 use context::{AboveCache, Contexts};
 use frame_refs::FrameReferences;
 use inter_pred::{InterPrediction, InterScratch};
@@ -175,7 +174,6 @@ struct Tile<'a, 't> {
     luma_coefficients: Vec<i16>,
     chroma_residuals: ChromaResiduals,
     levels: Vec<i8>,
-    scans: Rc<Scans>,
     /// Whether the last U transform had coefficients (V's skip context).
     u_has_coefficients: bool,
     /// The frame being reconstructed.
@@ -238,7 +236,6 @@ pub struct FrameInputs<'a> {
     /// The wedge and inter-intra masks.
     pub masks: &'a InterMasks,
     /// Cached diagonal transform scan tables.
-    pub scans: &'a Rc<Scans>,
     /// Pre-dispatched pixel kernels.
     pub dsp: &'a nc_dsp::Dsp,
     /// The references' motion: display orders and temporal fields.
@@ -319,7 +316,6 @@ pub fn decode_tile(
         luma_coefficients: vec![0; COEFFICIENTS],
         chroma_residuals: ChromaResiduals::default(),
         levels: vec![0; LEVELS],
-        scans: Rc::clone(inputs.scans),
         u_has_coefficients: false,
         planes: Planes::new(geometry.columns, geometry.rows, geometry.superblock_units),
         palette_map: Vec::with_capacity(palette::MAX_SIDE * palette::MAX_SIDE),
