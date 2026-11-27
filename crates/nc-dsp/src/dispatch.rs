@@ -5161,21 +5161,38 @@ impl Dsp {
         pred: &[u8; 16],
         out: &mut [i16; 16],
     ) {
-        let size = BlockSize::new(4, 4).expect("valid H.264 transform size");
         #[cfg(target_arch = "x86_64")]
         if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
-            check_covers(size, src, "source");
+            assert!(
+                src.width() >= 4 && src.height() >= 4,
+                "short H.264 4x4 source"
+            );
             // SAFETY: the source region and the ISA are checked above.
             unsafe { crate::codec_txfm::avx2_h264::h264_forward_4x4_pixels(src, pred, out) };
             return;
         }
         #[cfg(target_arch = "aarch64")]
         if matches!(self.isa, Isa::Neon | Isa::Sve2) {
-            check_covers(size, src, "source");
+            assert!(
+                src.width() >= 4 && src.height() >= 4,
+                "short H.264 4x4 source"
+            );
             // SAFETY: the source region and the ISA are checked above.
             unsafe { crate::codec_txfm::neon::h264_forward_4x4_pixels(src, pred, out) };
             return;
         }
+        self.h264_forward_4x4_pixels_split(src, pred, out);
+    }
+
+    /// Keep the fallback's residual scratch out of the fused path's frame.
+    #[inline(never)]
+    fn h264_forward_4x4_pixels_split(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &[u8; 16],
+        out: &mut [i16; 16],
+    ) {
+        let size = BlockSize::new(4, 4).expect("valid H.264 transform size");
         let pred = PlaneView::new(pred, 4, 4, 4).expect("4x4 predictor");
         let mut residual = [0_i16; 16];
         self.residual(size, src, &pred, &mut residual, 4);

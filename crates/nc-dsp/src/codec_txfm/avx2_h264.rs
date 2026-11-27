@@ -20,8 +20,7 @@ use core::arch::x86_64::{
 use nc_common::PlaneView;
 
 /// One block's vertical butterfly packs row pairs (0, 3) and (1, 2)
-/// into the two lanes. The predictor is already raster-packed by intra
-/// prediction, so unlike the reference stride interface it needs one load.
+/// into the two lanes. The raster-packed predictor needs one load.
 ///
 /// # Safety
 /// AVX2 is enabled and `src` covers 4x4.

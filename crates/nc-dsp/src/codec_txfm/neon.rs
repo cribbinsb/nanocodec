@@ -523,8 +523,7 @@ pub(crate) unsafe fn h264_forward_4x4_pixels(
         vtrn2_s32(odd01, odd23),
     ]
     .map(|row| I16x4(vreinterpret_s16_s32(row)));
-    // Store rows directly so the compiler can pair the stores instead of
-    // combining the values' lanes before the final butterfly operations.
+    // Direct row stores let the compiler pair the completed butterfly rows.
     for (i, row) in h264_fdct4_words(rows).into_iter().enumerate() {
         // SAFETY: the output holds all four rows.
         unsafe { vst1_s16(out.as_mut_ptr().add(i * BLOCK4), row.0) };
