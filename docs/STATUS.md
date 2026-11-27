@@ -841,10 +841,9 @@ historical results; the overnight log records the current continuation.
 3. H.264: validate the joint-search result on VAL; lighter analysis. Fused per-MB transforms and quantisation are already landed.
 4. HEVC speed: predict all-zero TUs; SAO cost.
 5. Official sweep on the full main set. Run the TEST split at the parity milestone.
-6. Not started:
-   - LTR, intra refresh, the feedback API;
-   - row-level rate correction, spatial/temporal AQ and cyclic refresh;
-   - the C API.
+6. Done since this list was written (2026-11-27 check): LTR, intra refresh, the feedback API and the C API.
+   Row-level rate correction, spatial/temporal AQ and cyclic refresh: check the handoff notes before starting;
+   in-frame rate control and several AQ modes exist.
 
 ## Harness gotchas
 
