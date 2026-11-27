@@ -233,6 +233,18 @@ coefficient range.
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
 
+## libavc — Apache-2.0
+
+Copyright (C) 2015 The Android Open Source Project.
+Originally developed and contributed by Ittiam Systems Pvt. Ltd, Bangalore.
+Source: https://github.com/ittiam-systems/libavc (revision
+`4af87ce6aaad5dd222a044758a93c0bdaa1ba107`).
+
+The H.264 NEON plane predictor in `crates/nc-dsp/src/h264_intra/plane.rs`
+adapts the weighted edges and incremental row ramps from
+`common/armv8/ih264_intra_pred_luma_16x16_av8.s`. The Apache License,
+Version 2.0 is at https://www.apache.org/licenses/LICENSE-2.0.
+
 ## SVT-AV1 — BSD-3-Clause-Clear
 
 Source: https://gitlab.com/AOMediaCodec/SVT-AV1 (pinned v4.3.0,

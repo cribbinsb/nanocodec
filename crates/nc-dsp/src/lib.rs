@@ -102,7 +102,7 @@ pub use gram::{
     GRAM_MAX_MAGNITUDE, GRAM_MAX_ROWS, GRAM_ROW_ALIGN, GRAM_ROW_MAX_LEN, gram_index, gram_terms,
 };
 pub use h264_intra::{
-    H264_INTRA_8X8_SIDE, H264Intra8x8Edges, H264Intra8x8Refs, h264_intra_8x8_mode,
+    H264_INTRA_8X8_SIDE, H264Intra8x8Edges, H264Intra8x8Refs, h264_intra_8x8_mode, h264_plane,
 };
 pub use hevc_intra::PlanarEdges as HevcPlanarEdges;
 pub use hevc_weight::HevcWeights;
