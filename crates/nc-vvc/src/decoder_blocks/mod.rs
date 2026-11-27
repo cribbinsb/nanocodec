@@ -510,6 +510,10 @@ fn initialization_of(h: &SliceHeader) -> (u32, u8) {
     (h.qp.clamp(0, MAX_CONTEXT_QP) as u32, kind)
 }
 
+/// The deepest samples decoded (Main 12, and 12-bit streams of Main 16
+/// 4:4:4): residuals and high-precision inter samples fit 16 bits.
+const MAX_DECODED_BIT_DEPTH: u32 = 12;
+
 /// `baseLevel` of the remainders after the context-coded flags (H.266
 /// §9.3.3.11, VTM `setRiceBaseLevel`): 4, or with the extended Rice
 /// derivation 5, 10 or 15 by depth and slice type.
@@ -532,7 +536,15 @@ const MAX_CONTEXT_QP: i32 = 63;
 
 fn validate_tools(s: &Sequence) -> Result<()> {
     // Each unsupported tool is named, so a corpus run reports what is missing.
-    let unsupported = [(s.ctu_log2 > 7, "VVC CTU size")];
+    let unsupported = [
+        (s.ctu_log2 > 7, "VVC CTU size"),
+        // 16-bit samples need wider residuals and inter intermediates than
+        // the 16-bit buffers the reconstruction uses.
+        (
+            s.depth.bits() > MAX_DECODED_BIT_DEPTH,
+            "VVC bit depth above 12",
+        ),
+    ];
     match unsupported.iter().find(|(present, _)| *present) {
         Some(&(_, tool)) => Err(DecodeError::Unsupported(tool)),
         None => Ok(()),

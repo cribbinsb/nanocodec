@@ -1205,6 +1205,12 @@ impl Pixel for u16 {
         out: &mut [i16],
     ) {
         crate::vvc_dmvr::check_bilinear(size, input, phases, out);
+        // The SIMD tiers filter both directions; above 10 bits a whole-sample
+        // column phase must take one vertical pass (the scalar reference).
+        if kernels.depth.bits() > crate::vvc_dmvr::MAX_TWO_PASS_BITS {
+            crate::vvc_dmvr::bilinear_at(size, input, phases, out, kernels.depth);
+            return;
+        }
         // SAFETY: window, phases and output checked; the table matches a
         // supported ISA.
         unsafe { (kernels.dsp.high.vvc_dmvr_bilinear)(size, input, phases, out, kernels.depth) }

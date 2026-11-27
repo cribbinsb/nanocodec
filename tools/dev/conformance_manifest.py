@@ -375,9 +375,10 @@ VVC_GCI_FIXED_BITS = 71
 
 
 def vvc_sps_format(path):
-    """chroma_format_idc's name and the bit depth of the first SPS (H.266
-    §7.3.2.4), for the depths ffprobe does not describe (16 bits); None
-    for an SPS with subpictures, which this reader does not follow."""
+    """chroma_format_idc's name, the bit depth and the cropped size of the
+    first SPS (H.266 §7.3.2.4), for what ffprobe does not describe (16
+    bits, or streams it gives up on); None for an SPS with subpictures,
+    which this reader does not follow."""
     for unit in annex_b_units(path.read_bytes()):
         if len(unit) < 3 or unit[1] >> 3 != VVC_SPS_NUT:
             continue
@@ -399,30 +400,42 @@ def vvc_sps_format(path):
         r.u(1)  # sps_gdr_enabled_flag
         if r.u(1):  # sps_ref_pic_resampling_enabled_flag
             r.u(1)
-        r.ue(), r.ue()  # sps_pic_width/height_max_in_luma_samples
-        if r.u(1):  # sps_conformance_window_flag
-            for _ in range(4):
-                r.ue()
+        width, height = r.ue(), r.ue()
+        crop = [r.ue() for _ in range(4)] if r.u(1) else [0] * 4
         if r.u(1):  # sps_subpic_info_present_flag
             return None
-        return VVC_CHROMA[chroma], r.ue() + 8
+        sub_w, sub_h = {0: (1, 1), 1: (2, 2), 2: (2, 1), 3: (1, 1)}[chroma]
+        size = (width - sub_w * (crop[0] + crop[1]), height - sub_h * (crop[2] + crop[3]))
+        return VVC_CHROMA[chroma], r.ue() + 8, size
+    return None
+
+
+def vvc_profile_idc(path):
+    """general_profile_idc of the first SPS, as ffprobe prints it."""
+    for unit in annex_b_units(path.read_bytes()):
+        if len(unit) > 4 and unit[1] >> 3 == VVC_SPS_NUT:
+            r = Bits(unit[2:])
+            r.u(8 + 3 + 2 + 2 + 1)
+            return str(r.u(7))
     return None
 
 
 def probe_vvc(path):
     """Profile, chroma format, depth and cropped size from ffprobe (its VVC
     parser reads the SPS, subpictures included), or None."""
-    result = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
-                             "stream=profile,pix_fmt,width,height", "-of", "json", str(path)],
-                            capture_output=True, text=True, timeout=60, check=False)
-    streams = json.loads(result.stdout or "{}").get("streams", [])
-    if len(streams) != 1:
-        return None
-    info = streams[0]
+    try:
+        result = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                                 "stream=profile,pix_fmt,width,height", "-of", "json", str(path)],
+                                capture_output=True, text=True, timeout=60, check=False)
+        streams = json.loads(result.stdout or "{}").get("streams", [])
+    except subprocess.TimeoutExpired:
+        streams = []
+    info = streams[0] if len(streams) == 1 else {}
     if info.get("pix_fmt") in PIXEL_FORMATS:
         chroma, depth = PIXEL_FORMATS[info["pix_fmt"]]
     elif (format_ := vvc_sps_format(path)) is not None:
-        chroma, depth = format_
+        chroma, depth, (info["width"], info["height"]) = format_
+        info.setdefault("profile", vvc_profile_idc(path))
     else:
         return None
     w, h = info["width"], info["height"]
