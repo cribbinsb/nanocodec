@@ -2,6 +2,8 @@
 //! (BSD-2-Clause). One 32-word stripe uses paired word dots in each
 //! 128-bit lane and packs the first and second four samples together.
 
+mod narrow;
+
 use super::vertical_icl::dot_word;
 use super::{
     AV1_FILTER_BEFORE, AV1_FILTER_TAPS, BitDepth, FILTER_BITS, av1_compound_bias, inter_round0,
@@ -43,6 +45,10 @@ pub(super) unsafe fn try_filter<const W: usize, const PUT: bool>(
     fx: &[i16; AV1_FILTER_TAPS],
     depth: BitDepth,
 ) -> bool {
+    if matches!(W, 4 | 8) {
+        // SAFETY: same padded window and Ice Lake feature set.
+        return unsafe { narrow::try_filter::<W, PUT>(src, dst, h, fx, depth) };
+    }
     let pairs = tap_pair_count(fx);
     if !matches!(W, 16 | 32 | 64)
         || (W == 16 && !h.is_multiple_of(2))

@@ -1904,6 +1904,30 @@ mod x86 {
     avx2_unscaled!(put_w32, prep_w32, I16x16, 32);
     avx2_unscaled!(put_w64, prep_w64, I16x16, 64);
 
+    #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
+    unsafe fn put_w8_512(
+        src: (&[u16], usize),
+        dst: (&mut [u16], usize),
+        h: usize,
+        taps: Av1Taps<'_>,
+        depth: BitDepth,
+    ) {
+        // SAFETY: this entry uses the complete Ice Lake feature set.
+        unsafe { unscaled_put_halves::<I16x16, 8, true>(src, dst, h, taps, depth) }
+    }
+
+    #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
+    unsafe fn prep_w4_512(
+        src: (&[u16], usize),
+        dst: (&mut [i16], usize),
+        h: usize,
+        taps: Av1Taps<'_>,
+        depth: BitDepth,
+    ) {
+        // SAFETY: this entry uses the complete Ice Lake feature set.
+        unsafe { unscaled_prep_halves::<I16x8, 4, true>(src, dst, h, taps, depth) }
+    }
+
     #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
     unsafe fn put_w16_512(
         src: (&[u16], usize),
@@ -2057,8 +2081,14 @@ mod x86 {
     };
 
     pub(super) const AVX512_FNS: HighAv1McFns = HighAv1McFns {
-        put: [put_w4, put_w8, put_w16_512, put_w32_512, put_w64_512],
-        prep: [prep_w4, prep_w8, prep_w16_512, prep_w32_512, prep_w64_512],
+        put: [put_w4, put_w8_512, put_w16_512, put_w32_512, put_w64_512],
+        prep: [
+            prep_w4_512,
+            prep_w8,
+            prep_w16_512,
+            prep_w32_512,
+            prep_w64_512,
+        ],
         scaled_put: scaled_put_avx512,
         scaled_prep: scaled_prep_avx512,
         warp8x8: warp8x8_avx2,
