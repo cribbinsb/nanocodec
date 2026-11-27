@@ -1060,19 +1060,30 @@ impl SymbolReader<'_> {
     }
 
     /// Four-level coefficient models often land in the first interval.
-    /// Keep that comparison and its fixed three-entry update inline.
+    /// Keep that comparison and its fixed three-entry update inline; the
+    /// other symbols are read out of line, so this path saves no
+    /// callee-saved registers (inside it, the seven pushes and pops the
+    /// other symbols' registers needed were a quarter of the instructions
+    /// of every four-symbol read).
     #[inline]
     fn read_four<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
         let range = self.range;
-        let value = self.value();
         let first = range - scaled(cdf.inverse[0], range, 0, 4);
-        if value < first {
+        if self.value() < first {
             self.range = first;
             self.normalize()?;
             cdf.adapt(0);
             return Ok(0);
         }
+        self.read_four_above(cdf, first)
+    }
 
+    /// [`Self::read_four`] of a value at or above the first interval's
+    /// upper end `first`.
+    #[inline(never)]
+    fn read_four_above<const N: usize>(&mut self, cdf: &mut Cdf<N>, first: u32) -> Result<usize> {
+        let range = self.range;
+        let value = self.value();
         let second = range - scaled(cdf.inverse[1], range, 1, 4);
         let (symbol, lower, upper) = if value < second {
             (1, first, second)
