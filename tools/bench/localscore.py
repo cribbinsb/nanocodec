@@ -582,7 +582,12 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
     ids = set(json.loads(a.ids.read_text())) if a.ids else None
     most = int(os.environ.get(WORKERS_ENV, LOCAL_WORKERS_MAX))
     workers = min(most, a.score_workers or most)
-    quiet_since, index = time.monotonic(), 0
+    # a fresh pass directory each pass, never one an earlier process used: a reused directory
+    # re-merged its old scores into the series every pass (2026-11-26: ours-ours-c8i's
+    # scores.jsonl grew to 4.8 GB, 297k lines for 13k ids)
+    used = [int(p.name.rsplit("-", 1)[1]) for p in base.glob(f"score{a.tag}local-*")
+            if p.name.rsplit("-", 1)[1].isdigit()]
+    quiet_since, index = time.monotonic(), max(used, default=-1) + 1
     while True:
         todo = unscored(base, scored(base), ids,
                         lambda r, done: needs_score(r, done, a.rescore))
