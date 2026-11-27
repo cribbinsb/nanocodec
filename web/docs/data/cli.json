@@ -78,7 +78,8 @@
     {"flag": "--bench", "value": "N", "help": "Time N in-process decodes of the stream in memory (JSON lines)."},
     {"flag": "--film-grain", "value": "0|1", "help": "AV1: 0 shows frames without film grain."},
     {"flag": "--operating-point", "value": "N", "help": "AV1 or VP9 operating point to decode."},
-    {"flag": "--all-layers", "value": "0|1", "help": "AV1 or VP9: 1 writes every spatial layer's picture."}]}]},
+    {"flag": "--all-layers", "value": "0|1", "help": "AV1 or VP9: 1 writes every spatial layer's picture."},
+    {"flag": "--unbounded", "value": "0|1", "help": "AV1: 1 decodes frames beyond the level 6.3 size bound (conformance streams)."}]}]},
   {"name": "extract", "about": "Keep a temporal or spatial sub-stream of a stream, without re-encoding.", "groups": [
    {"title": "Options", "options": [
     {"flag": "--codec", "value": "av1|h264|hevc|vvc|vp9|av2", "help": "Stream format. Required."},

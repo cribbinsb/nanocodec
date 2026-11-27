@@ -122,6 +122,13 @@ impl Decoder {
         with_core!(self, core => core.set_film_grain(apply));
     }
 
+    /// Refuse (`true`, the default) or decode frames beyond the level 6.3
+    /// size bound (AV1 Annex A.3) that guards untrusted input: lifted for
+    /// conformance streams, which exercise sizes up to the syntax's 65536.
+    pub fn set_size_limit(&mut self, limited: bool) {
+        with_core!(self, core => core.set_size_limit(limited));
+    }
+
     /// Select the operating point (AV1 §7.18, §6.4.1); see
     /// [`Core::set_operating_point`].
     ///

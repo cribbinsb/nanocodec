@@ -141,6 +141,10 @@ pub(crate) struct Core<T: Pixel> {
     /// `dav1d --filmgrain 0` do: what quality is scored on, since the grain
     /// is noise by design.
     apply_film_grain: bool,
+    /// Refuse frames beyond the level 6.3 size bound
+    /// ([`sequence::check_frame_size`]); off only on request, for streams
+    /// whose source is trusted (conformance suites).
+    size_limited: bool,
     /// Selected operating point index into the sequence header's
     /// `operating_point_idc[]` table (`0` = highest quality, AV1 §7.18).
     operating_point: u8,
@@ -212,6 +216,7 @@ impl<T: Pixel> Core<T> {
         let mut next = Core::<U>::new();
         next.operating_point = self.operating_point;
         next.apply_film_grain = self.apply_film_grain;
+        next.size_limited = self.size_limited;
         next.last_spatial_id = self.last_spatial_id;
         #[cfg(feature = "analysis")]
         {
@@ -250,6 +255,7 @@ impl<T: Pixel> Core<T> {
             shown: None,
             grain: None,
             apply_film_grain: true,
+            size_limited: true,
             operating_point: 0,
             last_spatial_id: None,
         }
@@ -282,6 +288,11 @@ impl<T: Pixel> Core<T> {
     /// their parameters signal; references are grain-free either way.
     pub fn set_film_grain(&mut self, apply: bool) {
         self.apply_film_grain = apply;
+    }
+    /// Refuse (`true`, the default) or decode frames beyond the level 6.3
+    /// size bound that guards untrusted input.
+    pub fn set_size_limit(&mut self, limited: bool) {
+        self.size_limited = limited;
     }
     /// Select the operating point (`0`..=`operating_points_cnt_minus_1`, at
     /// most [`MAX_OPERATING_POINT`], default `0` = highest quality, AV1 §7.18,
@@ -540,6 +551,9 @@ impl<T: Pixel> Core<T> {
                     let mut r = BitReader::new(unit.payload);
                     let header =
                         frame_header::parse(&mut r, &seq, &self.slot_headers(), unit.layer)?;
+                    if self.size_limited {
+                        sequence::check_frame_size(header.size.upscaled_width, header.size.height)?;
+                    }
                     if let Some(index) = header.show_existing {
                         let existing = self.show_existing(index, &header)?;
                         if !all_layers

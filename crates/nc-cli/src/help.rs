@@ -440,6 +440,11 @@ pub const COMMANDS: &[CommandDoc] = &[
                     "0|1",
                     "AV1 or VP9: 1 writes every spatial layer's picture.",
                 ),
+                opt(
+                    "--unbounded",
+                    "0|1",
+                    "AV1: 1 decodes frames beyond the level 6.3 size bound (conformance streams).",
+                ),
             ],
         }],
     },

@@ -35,10 +35,30 @@ struct DecodeArgs {
     input: PathBuf,
     output: Option<PathBuf>,
     frame_md5: Option<PathBuf>,
+    stream: StreamOptions,
+    bench: Option<u32>,
+}
+
+/// How the decoder runs over a stream: what it shows, and the size guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StreamOptions {
     film_grain: FilmGrain,
     operating_point: Option<u8>,
     all_layers: bool,
-    bench: Option<u32>,
+    /// AV1: decode frames beyond the level 6.3 size bound that guards
+    /// untrusted input (`--unbounded 1`, for conformance streams).
+    unbounded: bool,
+}
+
+impl Default for StreamOptions {
+    fn default() -> Self {
+        Self {
+            film_grain: FilmGrain::Apply,
+            operating_point: None,
+            all_layers: false,
+            unbounded: false,
+        }
+    }
 }
 
 /// Parse an AV1 `--operating-point` argument in `0..=MAX_OPERATING_POINT`.
@@ -65,6 +85,15 @@ enum FilmGrain {
     Skip,
 }
 
+/// A `0|1` option's value.
+fn switch(flag: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "1" => Ok(true),
+        "0" => Ok(false),
+        _ => Err(format!("{flag} takes 0 or 1, not '{value}'")),
+    }
+}
+
 fn parse(args: &[String]) -> Result<DecodeArgs, String> {
     stdio::check_streams(args, &[], &["--output", "--frame-md5"])?;
     let mut codec = None;
@@ -74,6 +103,7 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
     let mut film_grain = None;
     let mut operating_point = None;
     let mut all_layers = None;
+    let mut unbounded = None;
     let mut discard = None;
     let mut bench = None;
     let (pairs, remainder) = args.as_chunks::<2>();
@@ -105,19 +135,12 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
                 operating_point = Some(parse_operating_point(&value, "")?);
             }
             "--all-layers" if all_layers.is_none() => {
-                all_layers = Some(match value.as_str() {
-                    "1" => true,
-                    "0" => false,
-                    _ => return Err(format!("--all-layers takes 0 or 1, not '{value}'")),
-                });
+                all_layers = Some(switch("--all-layers", &value)?);
             }
-            "--discard" if discard.is_none() => {
-                discard = Some(match value.as_str() {
-                    "1" => true,
-                    "0" => false,
-                    _ => return Err(format!("--discard takes 0 or 1, not '{value}'")),
-                });
+            "--unbounded" if unbounded.is_none() => {
+                unbounded = Some(switch("--unbounded", &value)?);
             }
+            "--discard" if discard.is_none() => discard = Some(switch("--discard", &value)?),
             "--bench" if bench.is_none() => {
                 bench = Some(
                     value
@@ -146,6 +169,9 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
     if all_layers.is_some() && !matches!(codec, Codec::Av1 | Codec::Vp9) {
         return Err("--all-layers applies to AV1 and VP9 only".into());
     }
+    if unbounded.is_some() && codec != Codec::Av1 {
+        return Err("--unbounded applies to AV1 only".into());
+    }
     Ok(DecodeArgs {
         codec,
         input: input.ok_or("missing --input")?,
@@ -159,9 +185,12 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
             output
         },
         frame_md5,
-        film_grain: film_grain.unwrap_or(FilmGrain::Apply),
-        operating_point,
-        all_layers: all_layers.unwrap_or(false),
+        stream: StreamOptions {
+            film_grain: film_grain.unwrap_or(FilmGrain::Apply),
+            operating_point,
+            all_layers: all_layers.unwrap_or(false),
+            unbounded: unbounded.unwrap_or(false),
+        },
         bench,
     })
 }
@@ -183,24 +212,17 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let mut yuv_output = args.output.as_ref().map(create).transpose()?;
     let mut md5_output = args.frame_md5.as_ref().map(create).transpose()?;
     let mut input = stdio::open(&args.input)?;
-    decode_stream_with_op(
-        args.codec,
-        args.film_grain,
-        args.operating_point,
-        args.all_layers,
-        &mut input,
-        &mut |frame: &Shown| {
-            if let Some(output) = yuv_output.as_mut() {
-                frame
-                    .write_rows(output)
-                    .map_err(|error| error.to_string())?;
-            }
-            if let Some(output) = md5_output.as_mut() {
-                writeln!(output, "{}", frame.md5()).map_err(|error| error.to_string())?;
-            }
-            Ok(())
-        },
-    )?;
+    decode_stream_with_op(args.codec, args.stream, &mut input, &mut |frame: &Shown| {
+        if let Some(output) = yuv_output.as_mut() {
+            frame
+                .write_rows(output)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(output) = md5_output.as_mut() {
+            writeln!(output, "{}", frame.md5()).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    })?;
     for output in yuv_output.iter_mut().chain(md5_output.iter_mut()) {
         output.flush().map_err(|error| error.to_string())?;
     }
@@ -219,9 +241,7 @@ fn bench(args: &DecodeArgs, passes: u32) -> Result<(), String> {
         let start = Instant::now();
         let frames = decode_stream_with_op(
             args.codec,
-            args.film_grain,
-            args.operating_point,
-            args.all_layers,
+            args.stream,
             &mut std::io::Cursor::new(stream.as_slice()),
             &mut |_: &Shown| Ok(()),
         )?;
@@ -628,6 +648,13 @@ impl Decoder {
         }
     }
 
+    /// Decode AV1 frames beyond the level 6.3 size bound.
+    pub(crate) fn lift_size_limit(&mut self) {
+        if let Self::Av1(decoder) = self {
+            decoder.set_size_limit(false);
+        }
+    }
+
     /// Select the operating point (`0..=31` on AV1, `0..=2` on VP9).
     pub(crate) fn set_operating_point(
         &mut self,
@@ -649,23 +676,28 @@ fn decode_stream<R: BufRead>(
     input: &mut R,
     output: &mut impl FnMut(&Shown) -> Result<(), String>,
 ) -> Result<u64, String> {
-    decode_stream_with_op(codec, film_grain, None, false, input, output)
+    let stream = StreamOptions {
+        film_grain,
+        ..StreamOptions::default()
+    };
+    decode_stream_with_op(codec, stream, input, output)
 }
 
 fn decode_stream_with_op<R: BufRead>(
     codec: Codec,
-    film_grain: FilmGrain,
-    operating_point: Option<u8>,
-    all_layers: bool,
+    options: StreamOptions,
     input: &mut R,
     output: &mut impl FnMut(&Shown) -> Result<(), String>,
 ) -> Result<u64, String> {
     let mut decoder = Decoder::new(codec);
-    if film_grain == FilmGrain::Skip {
+    if options.film_grain == FilmGrain::Skip {
         decoder.skip_film_grain();
     }
+    if options.unbounded {
+        decoder.lift_size_limit();
+    }
     decoder
-        .set_operating_point(operating_point)
+        .set_operating_point(options.operating_point)
         .map_err(|e| e.to_string())?;
     let mut shown = 0;
     match codec {
@@ -675,7 +707,14 @@ fn decode_stream_with_op<R: BufRead>(
             write_more(&mut decoder, &mut shown, output)?;
         }
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => {
-            decode_ivf_stream(&mut decoder, codec, all_layers, input, &mut shown, output)?;
+            decode_ivf_stream(
+                &mut decoder,
+                codec,
+                options.all_layers,
+                input,
+                &mut shown,
+                output,
+            )?;
             decoder.finish();
             write_more(&mut decoder, &mut shown, output)?;
         }
@@ -864,9 +903,11 @@ mod tests {
     fn decode_flags_are_explicit_and_validated() {
         let args = strings(&["--codec", "av1", "--input", "in.ivf", "--output", "out.yuv"]);
         assert_eq!(parse(&args).unwrap().codec, Codec::Av1);
-        assert_eq!(parse(&args).unwrap().film_grain, FilmGrain::Apply);
+        assert_eq!(parse(&args).unwrap().stream, StreamOptions::default());
         let skip = [&args[..], &strings(&["--film-grain", "0"])].concat();
-        assert_eq!(parse(&skip).unwrap().film_grain, FilmGrain::Skip);
+        assert_eq!(parse(&skip).unwrap().stream.film_grain, FilmGrain::Skip);
+        let unbounded = [&args[..], &strings(&["--unbounded", "1"])].concat();
+        assert!(parse(&unbounded).unwrap().stream.unbounded);
         let bench = strings(&["--codec", "h264", "--input", "a", "--bench", "3"]);
         assert_eq!(parse(&bench).unwrap().bench, Some(3));
         for bad in [
@@ -876,12 +917,19 @@ mod tests {
             strings(&["--input", "a", "--input", "b"]),
             strings(&["--unknown", "a"]),
             [&args[..], &strings(&["--film-grain", "2"])].concat(),
+            [&args[..], &strings(&["--unbounded", "2"])].concat(),
             [&args[..], &strings(&["--bench", "3"])].concat(),
             strings(&["--codec", "h264", "--input", "a", "--bench", "0"]),
             [
                 &strings(&["--codec", "vp9"]),
                 &args[2..],
                 &strings(&["--film-grain", "0"]),
+            ]
+            .concat(),
+            [
+                &strings(&["--codec", "vp9"]),
+                &args[2..],
+                &strings(&["--unbounded", "1"]),
             ]
             .concat(),
         ] {

@@ -11,7 +11,9 @@ reference here is aomdec run on the same input in that form (`--i420`).
 Each stream (Annex B in the `*_core*` and `*_stress` sets, Section 5 in
 `*_not_annexb*`) is first rewritten as IVF, one temporal unit per frame,
 every OBU with its size field (§5.2, Annex B.2); both decoders read that
-file. Nothing decoded is written to disk.
+file. Nothing decoded is written to disk. Our decoder runs with
+`--unbounded 1`: Argon exercises frame sizes beyond the level 6.3 bound
+that guards untrusted input by default.
 
     python3 -I tools/dev/av1_argon.py ARGON_DIR --fetch [--sets ...]
     python3 -I tools/dev/av1_argon.py ARGON_DIR --bin NANOCODEC --aomdec AOMDEC
@@ -216,7 +218,8 @@ def run_one(stream, args, annex_b):
         reference, ref_bytes, ref_error = hashed(
             [args.aomdec, "--i420", "-o", "/dev/stdout", str(ivf)])
         ours, our_bytes, our_error = hashed(
-            [args.bin, "decode", "--codec", "av1", "--input", str(ivf), "--output", "/dev/stdout"])
+            [args.bin, "decode", "--codec", "av1", "--unbounded", "1", "--input", str(ivf),
+             "--output", "/dev/stdout"])
     if reference is None:
         status = "reference-failed"
     elif ours is None:
