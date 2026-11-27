@@ -59,8 +59,10 @@ DEFAULT_BUILD_JOBS=8  # the per-agent cap (CLAUDE.md "Working in parallel")
 #: The pre-land checks' shared target dir (under targets/), jobs and memory (header).
 LAND_TARGET_NAME=land-shared
 LAND_BUILD_JOBS=8
-LAND_MEM_MAX=8G
-LAND_MEM_HIGH=7G
+# nc-dsp's test build needs about 8-10 GB; at 8G/7G it crawled in reclaim (14+ min per lander,
+# 2026-11-27). Landers run one at a time, so 15G stays well inside the PC's 60 GB.
+LAND_MEM_MAX=15G
+LAND_MEM_HIGH=13G
 DEFAULT_CHECK_BUDGET=90
 DEFAULT_PYTEST_WORKERS=4
 #: Seconds the revert guard may take (git blame of the touched files).
