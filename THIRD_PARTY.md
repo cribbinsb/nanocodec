@@ -737,7 +737,8 @@ transform + add (`vp9_inverse/`) follows the eob-class structure of
 `_38`/`_34`/`_135` partial transforms, doubled-cosine `mulhrs` rotations);
 `txfm/sparse_lanes.rs` derives those partial graphs. The AVX2 VP9 vertical
 interpolation (`vp9_mc_simd/avx2.rs`) follows
-`vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c` (`vpx_filter_block1d*_v8_avx2`), and
+`vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c` (the rolling vertical filters
+and the two-dot `vpx_filter_block1d4_h8_avx2` horizontal filter), and
 the 4-tier high-bit-depth (`u16`, 10- and 12-bit) VP9 kernels in
 `nc-dsp/src/deblock/vp9_high.rs`, `nc-dsp/src/vp9_mc_high.rs` and
 `nc-dsp/src/vp9_inverse/high_simd.rs` follow the transposed vertical-edge
