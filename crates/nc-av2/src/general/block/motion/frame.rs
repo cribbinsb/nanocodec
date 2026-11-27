@@ -13,7 +13,7 @@ use super::vector::{
     DIVISION_MULTIPLIERS, QuantizedMv, REFERENCES, RefPair, TIP_REFERENCE, TemporalMv,
 };
 use crate::general::frame_header::FrameHeader;
-use crate::general::references::order_difference;
+use crate::general::references::{order_difference, swap_insertion_order};
 use crate::general::sequence::SequenceHeader;
 use crate::general::warp::{WarpModel, kind};
 
@@ -489,15 +489,9 @@ impl FrameMotion {
         let bits = sequence.inter.order_hint_bits;
         let diff = |a: u32, b: u32| difference(bits, a, b);
         let count = self.params.reference_count;
-        // Nearest past first (largest positive distance first, stable).
-        let mut order: Vec<usize> = Vec::with_capacity(count);
-        for n in 0..count {
-            let at = order
-                .iter()
-                .position(|&m| self.distance[n] > self.distance[m])
-                .unwrap_or(order.len());
-            order.insert(at, n);
-        }
+        // Nearest past first (largest positive distance first), in
+        // dav2d's order for equal distances.
+        let order = swap_insertion_order(count, |a, b| self.distance[a] > self.distance[b]);
         let first_future = order.iter().take_while(|&&n| self.future[n]).count();
         let mut topo = Vec::with_capacity(REFERENCES);
         let mut position = [None; REFERENCES];

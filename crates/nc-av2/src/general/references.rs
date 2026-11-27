@@ -191,6 +191,28 @@ fn demote_furthest(ranked: &mut [Scored]) {
     }
 }
 
+/// The ranks `0..count` ordered by `precedes` the way dav2d orders them
+/// (`find_tip_ref_frames`, `dav2d_refmvs_init_frame`; dav2d 8f30abf3,
+/// 54856741): each rank walks the order so far and swaps into the first
+/// place it precedes, the displaced rank walking on. This is a sort, but
+/// not a stable one: a rank inserted before a run of equal ranks moves
+/// the first of them behind the others, and AVM's references come out in
+/// that order.
+#[must_use]
+pub fn swap_insertion_order(count: usize, precedes: impl Fn(usize, usize) -> bool) -> Vec<usize> {
+    let mut order: Vec<usize> = Vec::with_capacity(count);
+    for n in 0..count {
+        let mut current = n;
+        for held in &mut order {
+            if precedes(current, *held) {
+                std::mem::swap(held, &mut current);
+            }
+        }
+        order.push(current);
+    }
+    order
+}
+
 /// The ranks (into `references`, a frame's slots best first) whose final
 /// entropy contexts a frame of `quantizer` at display order `order` starts
 /// from when it does not name one, and the second choice that averaging
@@ -238,6 +260,15 @@ pub fn context_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swap_insertion_moves_the_first_of_equal_ranks_back() {
+        // Orders 2, 1, 3, 1, 0: dav2d's walk gives 4, 3, 1, 0, 2 (a stable
+        // sort would give 4, 1, 3, 0, 2).
+        let orders = [2, 1, 3, 1, 0];
+        let order = swap_insertion_order(orders.len(), |a, b| orders[a] < orders[b]);
+        assert_eq!(order, [4, 3, 1, 0, 2]);
+    }
 
     #[allow(clippy::unnecessary_wraps, reason = "an occupied slot")]
     fn frame(frame: u32, order: u32, quantizer: u16, inter: bool) -> Option<SlotInfo> {

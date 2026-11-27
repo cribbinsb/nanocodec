@@ -1057,9 +1057,9 @@ impl Parser<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// The two references TIP interpolates between: the nearest on each
-    /// side, or the two nearest on the only side (dav2d
-    /// `find_tip_ref_frames`).
+    /// The two references TIP interpolates between: the nearest past and
+    /// the next one when there are references on both sides, else the two
+    /// nearest past, else the first two (dav2d `find_tip_ref_frames`).
     fn tip_references(&self, header: &FrameHeader) -> Result<[u8; 2]> {
         let count = usize::from(header.reference_count);
         if count == 1 {
@@ -1070,17 +1070,20 @@ impl Parser<'_, '_, '_, '_> {
             let order = self.reference(header, rank as u8)?.order;
             *distance = self.order_difference(order, header.order);
         }
-        // Ranks by distance (stable: equal distances keep rank order).
-        let mut order: Vec<u8> = (0..count as u8).collect();
-        order.sort_by_key(|&rank| distances[usize::from(rank)]);
+        // Ranks by distance, in dav2d's order for equal distances.
+        let order = references::swap_insertion_order(count, |a, b| distances[a] < distances[b]);
         let past = distances[..count].iter().filter(|&&d| d < 0).count();
-        Ok(if past == count {
-            [order[count - 1], order[count - 2]]
-        } else if past == 0 {
-            [order[0], order[1]]
-        } else {
+        let future = distances[..count].iter().any(|&d| d > 0);
+        // References at the current order count on neither side (dav2d
+        // 8f30abf3; AVM v1.0.0 `av2_setup_motion_field`).
+        Ok(if past > 0 && future {
             [order[past - 1], order[past]]
-        })
+        } else if past >= 2 {
+            [order[past - 1], order[past - 2]]
+        } else {
+            [order[0], order[1]]
+        }
+        .map(|rank| rank as u8))
     }
 
     /// The rest of a TIP frame: sub-PU deblocking, its quantizer, tiles
