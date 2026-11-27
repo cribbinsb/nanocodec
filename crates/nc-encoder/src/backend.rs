@@ -1313,9 +1313,11 @@ pub trait CodecBackend {
     /// block, whatever mode the engine chose. Codecs that can split a block's
     /// motion finer than the engine's partition (H.264 16x8 / 8x16 / 8x8
     /// macroblock partitions) use these as candidate vectors; the default
-    /// ignores them.
-    fn sub_block_motion(&mut self, block: &Block, vectors: &[Mv]) {
-        let _ = (block, vectors);
+    /// ignores them. `split` says the engine's split override
+    /// (`split_override.rs`) opens `block`: its own partition search must
+    /// then not take an early exit that keeps the block whole.
+    fn sub_block_motion(&mut self, block: &Block, vectors: &[Mv], split: bool) {
+        let _ = (block, vectors, split);
     }
 
     /// Whether [`CodecBackend::sub_block_motion`] is worth calling: gathering

@@ -432,6 +432,9 @@ pub struct H264Backend {
     /// The motion search's 8x8 vectors of the macroblock about to be coded
     /// (`sub_block_motion`).
     sub_vectors: Option<[Mv; 4]>,
+    /// The engine's split override opens the macroblock about to be coded
+    /// (`sub_block_motion`).
+    split_forced: bool,
     /// Predicted vectors of the macroblock being decided; cleared when a
     /// macroblock is coded (its neighbours' state changes).
     predicted: Cell<Option<PredictionCache>>,
@@ -1213,6 +1216,7 @@ impl H264Backend {
                 refine_steps: self.tuning.split_refine_steps.round() as usize,
                 refine_mv16: self.tuning.split_refine_mv16 >= 0.5,
                 range: self.params.mv_range(),
+                forced: self.split_forced,
             },
         );
         let best_split = best_split.filter(|(_, mvs)| self.refresh_allows_quadrants(x, mvs));
@@ -2856,6 +2860,7 @@ impl CodecBackend for H264Backend {
             access_unit: Vec::new(),
             encoder_info: None,
             sub_vectors: None,
+            split_forced: false,
             predicted: Cell::new(None),
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
             alt_residual: None,
@@ -3123,9 +3128,10 @@ impl CodecBackend for H264Backend {
             })
     }
 
-    fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv]) {
+    fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv], split: bool) {
         // A macroblock has four 8x8 sub-blocks.
         self.sub_vectors = vectors.try_into().ok();
+        self.split_forced = split;
     }
 
     fn wants_sub_block_motion(&self) -> bool {

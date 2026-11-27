@@ -118,6 +118,7 @@ mod shape;
 mod skip_budget;
 mod source_scale;
 pub mod spatial;
+mod split_override;
 mod split_selector;
 mod startup_lookahead;
 mod still_camera;
