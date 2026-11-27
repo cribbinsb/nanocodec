@@ -369,6 +369,10 @@ pub struct FrameHeader {
     pub optical_flow: u8,
     /// Temporal interpolated prediction.
     pub tip: Tip,
+    /// A bridge frame's only reference, the slot it copies resized (AVM
+    /// `bridge_frame_ref_idx`): every block predicts from it at zero
+    /// motion, with no symbols coded.
+    pub bridge_slot: Option<u8>,
     /// log2 of the frame's superblock size.
     pub superblock_log2: u8,
     /// The frame's tiles.
@@ -438,6 +442,13 @@ impl FrameHeader {
     #[must_use]
     pub fn is_intra(&self) -> bool {
         self.frame_type.is_intra()
+    }
+
+    /// Whether the frame codes block symbols: TIP and bridge frames
+    /// predict every block from the header alone.
+    #[must_use]
+    pub fn codes_symbols(&self) -> bool {
+        self.tip.mode != TIP_FRAME_MODE && self.bridge_slot.is_none()
     }
 
     /// Output now or later (dav2d `showable`).
@@ -597,6 +608,16 @@ impl Parser<'_, '_, '_, '_> {
         if sequence_id != u32::from(self.sequence().id) {
             return Err(DecodeError::Malformed("AV2 frame sequence id"));
         }
+        // The slot a bridge frame copies (AVM `read_uncompressed_header`).
+        let bridge_slot = if kind == obu_type::BRIDGE {
+            let slot = self
+                .bits
+                .read_bits(self.sequence().references.slot_bits())? as u8;
+            self.slot(slot)?;
+            Some(slot)
+        } else {
+            None
+        };
         self.checkpoint("post-ids");
         if matches!(
             kind,
@@ -611,6 +632,11 @@ impl Parser<'_, '_, '_, '_> {
             ..FrameHeader::default()
         };
         self.frame_type(&mut header)?;
+        if let Some(slot) = bridge_slot {
+            return self
+                .bridge_frame(header, slot)
+                .map(|header| Parsed::Frame(Box::new(header)));
+        }
         self.order_and_primary(&mut header)?;
         self.refresh(&mut header)?;
         if !header.is_intra() {
@@ -641,6 +667,56 @@ impl Parser<'_, '_, '_, '_> {
         }
         self.film_grain(&mut header)?;
         Ok(Parsed::Frame(Box::new(header)))
+    }
+
+    /// The rest of a bridge frame's header (AVM `read_uncompressed_header`
+    /// and `setup_frame_size` with `is_bridge_frame`; dav2d 237229e does not
+    /// decode them): the copied slot's display order, its refresh, a size
+    /// no larger than the slot's, the copied slot as the only reference
+    /// (AVM `init_ref_map_pair` ranks no other), its quantizer, and no
+    /// filters or symbols.
+    fn bridge_frame(&mut self, mut header: FrameHeader, slot: u8) -> Result<FrameHeader> {
+        let sequence = self.sequence();
+        let copied = self.slot(slot)?;
+        header.frame_size_override = true;
+        header.order_hint = copied.order_hint;
+        header.order = copied.order;
+        // `bridge_frame_overwrite_flag`: refresh as an inter frame codes it,
+        // else the copied slot alone.
+        if self.bits.read_bit()? {
+            self.refresh(&mut header)?;
+        } else {
+            header.refresh = 1 << slot;
+        }
+        let (copied_width, copied_height) = (copied.width, copied.height);
+        let width = self.bits.read_bits(u32::from(sequence.width_bits))? + 1;
+        let height = self.bits.read_bits(u32::from(sequence.height_bits))? + 1;
+        let size = (width.min(copied_width), height.min(copied_height));
+        (header.width, header.height) = size;
+        self.checkpoint("post-framesize");
+        header.references = [slot; MAX_REFERENCES];
+        header.reference_count = 1;
+        header.reference_orders = [copied.order; MAX_REFERENCES];
+        header.bridge_slot = Some(slot);
+        let copied_quantizer = copied.quantizer;
+        header.quantizer.base = copied_quantizer.base;
+        header.quantizer.u_ac = copied_quantizer.u_ac;
+        header.quantizer.v_ac = copied_quantizer.v_ac;
+        header.superblock_log2 = sequence.partition.superblock_log2;
+        let superblocks = |size: u32| {
+            let log2 = u32::from(header.superblock_log2);
+            ((size + (1 << log2) - 1) >> log2) as u16
+        };
+        header.tiles = TileLayout {
+            uniform: true,
+            column_starts: vec![0, superblocks(header.width)],
+            row_starts: vec![0, superblocks(header.height)],
+        };
+        header.disable_cdf_update = true;
+        let (primary, secondary) = self.context_sources(&header)?;
+        header.primary_reference = primary;
+        header.secondary_reference = secondary;
+        Ok(header)
     }
 
     /// A show-existing OBU: the slot, an optional order-hint check, film

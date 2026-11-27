@@ -277,7 +277,7 @@ pub fn decode_tiles<T: Av2Sample>(
     trace: Option<BlockTrace<'_>>,
 ) -> Result<DecodedTile<T>> {
     let count = frame.tiles.columns() * frame.tiles.rows();
-    let coded = frame.tip.mode != TIP_FRAME_MODE;
+    let coded = frame.codes_symbols();
     if coded && tiles.len() != count {
         return Err(DecodeError::Malformed("AV2 tile count"));
     }
@@ -523,7 +523,7 @@ impl<'a, T: Av2Sample> Tile<'a, '_, T> {
     fn decode(&mut self, size: usize) -> Result<()> {
         let range = self.reader.range();
         // dav2d traces no tile of a TIP frame (it has no symbols).
-        if self.frame.tip.mode != TIP_FRAME_MODE {
+        if self.frame.codes_symbols() {
             let (tile_row, tile_column) = self.grid_position;
             trace!(
                 self,

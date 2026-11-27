@@ -5,8 +5,8 @@
 //! the same code ([`sample`], [`instance`]).
 //!
 //! Not supported yet (each rejected as [`nc_common::decode::DecodeError::Unsupported`]
-//! by name): monochrome (4:0:0) and the 4:2:2 and 4:4:4 formats, bridge
-//! frames and extended layers (several streams multiplexed). Embedded layers decode,
+//! by name): monochrome (4:0:0) and the 4:2:2 and 4:4:4 formats and
+//! extended layers (several streams multiplexed). Embedded layers decode,
 //! but not yet the temporal motion candidates of a reference of the same
 //! display order in a lower layer (docs/handoff/av2.md "Multi-frame headers
 //! and layers").

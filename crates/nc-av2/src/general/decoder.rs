@@ -24,8 +24,7 @@ use super::film_grain::{self, OutputGrain};
 use super::filters;
 use super::frame_header::restoration::kind;
 use super::frame_header::{
-    self, Context, FrameHeader, FrameType, MAX_SLOTS, Parsed, ShowExisting, SlotHeader,
-    TIP_FRAME_MODE, obu_type,
+    self, Context, FrameHeader, FrameType, MAX_SLOTS, Parsed, ShowExisting, SlotHeader, obu_type,
 };
 use super::multi_frame_header::{self, MultiFrameHeaders};
 use super::output::{OutputOrder, Position, Release};
@@ -538,11 +537,8 @@ impl<T: Av2Sample> Core<T> {
                 }
                 if obu_type::is_header_only(kind) {
                     bits.trailing_bits()?;
-                    // A TIP frame is predicted whole from its TIP
-                    // references; it has no tile data.
-                    if header.tip.mode != TIP_FRAME_MODE {
-                        return Err(DecodeError::Unsupported("AV2 bridge frames"));
-                    }
+                    // TIP and bridge frames are predicted whole from their
+                    // references; they have no tile data.
                     return self.decode_frame(*header, &[]);
                 }
                 let (first, last) = tile_group_range(&header, &mut bits)?;
@@ -649,9 +645,10 @@ impl<T: Av2Sample> Core<T> {
             let (picture, mut models, extras) = self.decode_general(&header, tiles)?;
             // The frame's final models (`block::decode_tiles`), counts
             // scaled back, are what later frames inherit (dav2d
-            // `dav2d_decode_frame_update_cdf`). A TIP frame reads no symbols and passes
-            // on the models it started from as they are (dav2d `in_cdf`).
-            if header.tip.mode != TIP_FRAME_MODE {
+            // `dav2d_decode_frame_update_cdf`). TIP and bridge frames read no
+            // symbols and pass on the models they started from as they are
+            // (dav2d `in_cdf`, AVM `set_primary_ref_frame_and_ctx`).
+            if header.codes_symbols() {
                 Rc::make_mut(&mut models).restart_adaptation();
             }
             let context = FrameContext::General(models);
@@ -761,6 +758,17 @@ impl<T: Av2Sample> Core<T> {
             });
         }
         let refresh = header.refresh;
+        // A key or switch frame refreshing several slots is held in the
+        // first only and empties the others (AVM `update_frame_buffers`,
+        // `av2_frame_clears_multiple_inserted_in_one`): a later frame that
+        // overwrites that slot leaves it nowhere.
+        let filled = if matches!(header.frame_type, FrameType::Key | FrameType::Switch)
+            && refresh.count_ones() > 1
+        {
+            refresh & refresh.wrapping_neg()
+        } else {
+            refresh
+        };
         let held = SlotHeader {
             header: Rc::new(header),
             frame: self.state.frames,
@@ -776,11 +784,17 @@ impl<T: Av2Sample> Core<T> {
             grain,
         };
         for slot in 0..MAX_SLOTS {
-            if refresh & (1 << slot) != 0 {
-                self.state.headers[slot] = Some(held.clone());
-                if let Some(old) = self.state.data[slot].replace(data.clone()) {
-                    self.retired.push(old.picture);
-                }
+            if refresh & (1 << slot) == 0 {
+                continue;
+            }
+            let (header, data) = if filled & (1 << slot) != 0 {
+                (Some(held.clone()), Some(data.clone()))
+            } else {
+                (None, None)
+            };
+            self.state.headers[slot] = header;
+            if let Some(old) = std::mem::replace(&mut self.state.data[slot], data) {
+                self.retired.push(old.picture);
             }
         }
         Ok(())
@@ -998,7 +1012,7 @@ impl<T: Av2Sample> Core<T> {
             && header.frame_type == FrameType::Inter
             && sequence.transform.average_cdf
             && !sequence.transform.average_cdf_type
-            && header.tip.mode != TIP_FRAME_MODE;
+            && header.codes_symbols();
         let mut models = Rc::clone(self.general_models_rc(header, rank)?);
         if averaged {
             let secondary = header

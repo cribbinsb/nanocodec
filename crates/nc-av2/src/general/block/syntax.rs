@@ -71,6 +71,9 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
             samples(bw4),
             samples(bh4)
         );
+        if self.frame.bridge_slot.is_some() {
+            return self.bridge_block(luma, chroma);
+        }
         let has_luma = luma.is_some();
         let segment_after_skip = self.segment_before_skip(depth, size, has_luma)?;
         let neighbours = self.context_neighbours(size);

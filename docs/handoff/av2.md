@@ -422,6 +422,26 @@ after 237229e changed its projection for that case (`refmvs.c`:
 per-reference `refcnt`); porting it is the remaining step. The pinned
 dav2d rejects both vectors; avmdec and the newer dav2d agree.
 
+### Bridge frames (2026-11-27, gap 15)
+A bridge frame (`OBU_BRIDGE_FRAME`, AVM `bridge_frame_info`; dav2d
+237229e and later do not decode them) copies one slot at a new, no larger
+size: its header codes the slot, a `bridge_frame_overwrite_flag` (else it
+refreshes the copied slot) and a size limit; it takes the slot's display
+order and quantizer, is never shown, codes no symbols (no tile data) and
+no filters, and keeps its primary reference's models unadapted
+(`general::frame_header` `bridge_frame`). Its only reference is the copied
+slot (AVM `init_ref_map_pair`). Every block predicts from it at zero motion
+with the sharp filter, through the scaled prediction of gap 13; the
+partition takes only the splits the frame edge forces (AVM `read_partition`
+sets `do_split` false), and each block's zero vector goes into the motion
+field. Found on the way, and needed by these streams: a key or switch
+frame refreshing several slots is held in the first only and empties the
+others (AVM `update_frame_buffers`, `av2_frame_clears_multiple_inserted_in_one`;
+dav2d fills them all, which no stream before told apart). avmenc makes
+bridge frames only under `--resize-mode=5` (its bridge-frame test pattern:
+the second frame a half-size bridge, then quarter-size frames). Streams:
+`crowd ldp.bridge` and `bodycam ra.bridge`, bit-exact with avmdec.
+
 ### Intra reconstruction and the residual (step 3, `feature/av2-intra`, 2026-11-15)
 
 Still **9 of 30** bit-exact (also after intra block copy, below): every

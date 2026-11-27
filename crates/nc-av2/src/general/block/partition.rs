@@ -481,6 +481,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
     ) -> bool {
         let (w4, h4) = size.units();
         !self.frame.is_intra()
+            && self.frame.bridge_slot.is_none()
             && self.sequence.partition.extended_separate_trees
             && luma.is_some()
             && chroma.is_some()
@@ -535,6 +536,11 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         (plane, shared): (usize, bool),
         direction: &mut Option<bool>,
     ) -> Result<Partition> {
+        // Bridge frames take no split the frame edge leaves open (AVM
+        // `read_partition`: `do_split` false).
+        if self.frame.bridge_slot.is_some() {
+            return Ok(Partition::None);
+        }
         let (w4, h4) = size.units();
         let (log2_w, log2_h) = size.log2_units();
         let subdivision = size.subdivision();
