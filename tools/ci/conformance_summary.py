@@ -46,6 +46,11 @@ NATIVE = {
                           "matrices, superblock quantizer and loop filter deltas, segmentation (AQ modes, "
                           "ROI loop filter / reference / skip features), lossless, odd frame sizes, switch "
                           "frames (tools/dev/av1_conformance_supplement.sh); not an official suite"),
+    "av1-profiles": ("av1_conformance_profiles.json",
+                     "aomdec (libaom v3.15.3): --i420 for 4:2:0 and monochrome, --rawvideo for 4:2:2 "
+                     "and 4:4:4; dav1d 1.5.4 as a cross-check",
+                     "27 High and Professional profile streams of aomenc and ffmpeg's libaom "
+                     "(tools/dev/av1_profile_streams.sh); not an official suite"),
     "vp9": ("vp9_conformance_libvpx.json", "vpxdec-hbd --i420 (libvpx v1.16.0); FFmpeg cross-check "
             "(disagrees on the 64 resize vectors, which FFmpeg scales to the first size: those are checked "
             "against vpxdec alone)",

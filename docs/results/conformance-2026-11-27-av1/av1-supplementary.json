@@ -17,7 +17,7 @@
   "bytes": 2332800,
   "error": "",
   "md5": "74d95857749b60c6905347b6fd89c39a",
-  "seconds": 0.03,
+  "seconds": 0.02,
   "status": "pass"
  },
  "aom_deltalf": {
@@ -38,21 +38,21 @@
   "bytes": 2332800,
   "error": "",
   "md5": "14a20c4687f4d41a0b048ebf1f9f3694",
-  "seconds": 0.03,
+  "seconds": 0.02,
   "status": "pass"
  },
  "aom_deltaq": {
   "bytes": 2332800,
   "error": "",
   "md5": "e05e8f0cabe4a56685ab832f216e9351",
-  "seconds": 0.03,
+  "seconds": 0.02,
   "status": "pass"
  },
  "aom_deltaq_variance_boost": {
   "bytes": 2332800,
   "error": "",
   "md5": "4520fe295eb9be7852905fd126685b91",
-  "seconds": 0.03,
+  "seconds": 0.02,
   "status": "pass"
  },
  "aom_lossless": {

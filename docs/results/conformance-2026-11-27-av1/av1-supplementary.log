@@ -1,11 +1,11 @@
 pass     aom_aq_complexity                           0.02s
 pass     aom_aq_cyclic                               0.03s
-pass     aom_aq_variance                             0.03s
+pass     aom_aq_variance                             0.02s
 pass     aom_deltalf                                 0.02s
 pass     aom_deltalf_10bit                           0.04s
-pass     aom_deltalf_mono                            0.03s
-pass     aom_deltaq                                  0.03s
-pass     aom_deltaq_variance_boost                   0.03s
+pass     aom_deltalf_mono                            0.02s
+pass     aom_deltaq                                  0.02s
+pass     aom_deltaq_variance_boost                   0.02s
 pass     aom_lossless                                0.08s
 pass     aom_odd_351x201_superres                    0.02s
 pass     aom_odd_479x269                             0.02s

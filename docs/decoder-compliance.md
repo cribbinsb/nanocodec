@@ -138,14 +138,14 @@ Not feature gaps:
 | Feature | Spec | Profiles | Status | Rejection names |
 |---|---|---|---|---|
 | Quantizer matrices, block loop-filter deltas, segment features other than the quantizer, lossless segments in a mixed frame, odd frame sizes, switch frames | AV1 §5.9.12, §5.9.18, §5.9.14, §7.12.2, §5.9.5, §7.20 (S-frames) | Main | implemented (2026-11-27, 1be2a18b5 and d489618bb: libaom vectors 242/242, 28/28 supplementary third-party streams, `docs/results/conformance-2026-11-27-av1/`) | |
-| High and Professional profiles: 4:4:4, 4:2:2, 12 bits (4:2:0, 4:2:2, 4:4:4, monochrome), identity matrix (RGB, sRGB), film grain of every format | AV1 §5.5.2 `color_config`, Annex A.2 | High, Professional | implemented (AV1 profiles agent, 2026-11-27: 27/27 aomenc streams against aomdec; `docs/handoff/chroma-formats.md`) | |
+| High and Professional profiles: 4:4:4, 4:2:2, 12 bits (4:2:0, 4:2:2, 4:4:4, monochrome), identity matrix (RGB, sRGB), film grain of every format | AV1 §5.5.2 `color_config`, Annex A.2 | High, Professional | implemented (AV1 profiles agent, 2026-11-27: 27/27 aomenc streams against aomdec; `docs/handoff/chroma-formats.md`; Argon profile 1 and 2 sets, stress included, 2031/2031 against aomdec, error sets robust, `docs/results/conformance-2026-11-27-av1/`) | |
 | Large-scale tile decoding (tile list OBUs) | AV1 §5.12 `tile_list_obu`, Annex D | all (separate decoding mode) | exception (owner confirmed 2026-11-27): only for random access into pre-encoded tiles (light-field/VR tile viewers, `--large-scale-tile` in libaom); never produced for live or streamed video, and dav1d does not implement it either | `AV1 tile list OBUs` |
 
 Not feature gaps:
 
 | Rejection names | Why |
 |---|---|
-| `AV1 frame size limit` | Bound at level 6.3 (`MaxPicSize` 35,651,584, side ≤ 16,384), the highest level AV1 defines limits for. Lifted on request for trusted input (`decode --unbounded 1`, `Decoder::set_size_limit(false)`): the 38 Argon streams beyond it decode bit-exactly (2026-11-27). |
+| `AV1 frame size limit` | Bound at level 6.3 (`MaxPicSize` 35,651,584, side ≤ 16,384), the highest level AV1 defines limits for. Lifted on request for trusted input (`decode --unbounded 1`, `Decoder::set_size_limit(false)`): the Argon streams beyond it decode bit-exactly (2026-11-27). |
 | `AV1 OBUs per temporal unit` `AV1 temporal unit size limit` | Resource bounds against hostile input. |
 | `AV1 operating point > 31` | Guard: at most 32 operating points (§5.5.1, 5-bit count). |
 | `AV1 operating point out of range` | API contract: the caller asked for an operating point the stream does not have. |

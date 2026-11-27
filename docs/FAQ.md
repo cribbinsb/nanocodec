@@ -263,16 +263,18 @@ keeps in step with the decoders' rejection paths.
   4:4:4 with Cb and Cr coded like luma and lossless coding in every chroma format are covered by ten x264
   streams we made (`h264-x264-chroma`, 10/10, JM and ffmpeg agree on each). MVC and SVC streams are not
   fetched (other profiles, not supported).
-- **AV1** (Main, 8- and 10-bit, 4:2:0 and 4:0:0), natively on 2026-11-27 at 7d892c578
-  ([record](results/conformance-2026-11-27-av1/summary.json)):
-  - 889 of 889 streams of the official AOM **Argon** conformance suite (v2.1.1; the profile 0 core,
-    core special, not-Annex-B and not-Annex-B special sets), each compared with aomdec's output on the
-    same stream (not with Argon's own MD5s, which hash aomdec's all-layers raw output). 38 of them have
-    frames larger than level 6.3 allows: our decoder refuses those by default (a bound for untrusted
-    input) and decodes them with `--unbounded 1`, as this run did. The first run that day had 790: 61
-    streams decoded to the wrong output, from two bugs since fixed (the loop filter's chroma transform
-    size in lossless blocks, and intra block copy near the frame's right and bottom edges). The profile 0
-    large-scale-tile, error and stress sets were not run. The nightly verifier runs these four sets.
+- **AV1** (Main, High and Professional: 8- to 12-bit, 4:2:0, 4:2:2, 4:4:4 and 4:0:0), natively on
+  2026-11-27 at ec8cd468b ([record](results/conformance-2026-11-27-av1/summary.json)):
+  - 3343 of 3343 streams of the official AOM **Argon** conformance suite (v2.1.1), in 18 sets: for each
+    of profiles 0, 1 and 2, the core, core special, not-Annex-B, not-Annex-B special and stress sets
+    (3008 streams) each match aomdec's output on the same stream (`aomdec --rawvideo`; not Argon's own
+    MD5s, which hash aomdec's all-layers output), and the error sets' 335 deliberately invalid streams
+    end without a crash or hang (their output is not compared). Some streams have frames larger than
+    level 6.3 allows: our decoder refuses those by default (a bound for untrusted input) and decodes them
+    with `--unbounded 1`, as this run did. The first profile 0 run that day had 790 of 889: 61 streams
+    decoded to the wrong output, from two bugs since fixed (the loop filter's chroma transform size in
+    lossless blocks, and intra block copy near the frame's right and bottom edges). The large-scale-tile
+    sets were not run (not supported). The nightly verifier runs every set but stress.
   - 242/242 libaom v3.15.3 test vectors (176 8-bit, 66 10-bit), against aomdec: an encoder project's
     test vectors, not a conformance suite.
   - 28/28 short streams we made with libaom (aomenc, and its ROI example encoder) and SVT-AV1 v4.3.0 for
@@ -286,7 +288,7 @@ keeps in step with the decoders' rejection paths.
     sRGB and identity-matrix RGB, screen content with palette and intra block copy, film grain, superres,
     lossless, quantizer matrices, 128x128 superblocks, odd sizes) match `aomdec --rawvideo` 27/27 (High
     11/11, Professional 16/16; dav1d agrees on all but monochrome, which it writes as luma only). Our own
-    streams, not a suite; Argon's profile 1 and 2 sets were not run.
+    streams, not a suite (Argon's profile 1 and 2 sets, above, are).
 
   No Main, High or Professional tool is refused any more (quantizer matrices, block loop-filter deltas,
   all segment features, lossless segments, odd frame sizes and switch frames, and the High and

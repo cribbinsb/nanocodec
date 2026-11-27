@@ -1916,3 +1916,24 @@ Record: `docs/results/conformance-2026-11-27-av1/` (Argon 889/889, libaom
 (`conformance-av1-argon` in `tools/ci/nightly_checks.sh`; under 10 minutes).
 Not run: profile 0 large-scale-tile (exception), error and stress sets, and
 the profile 1/2 sets (High/Professional not supported).
+
+## Argon profiles 0-2, stress and error sets: 3343/3343 (2026-11-27, ec8cd468b)
+
+All 18 Argon sets except large scale tile pass, with no decoder change after
+the profile 0 fixes: core, core special, not-Annex-B, not-Annex-B special
+and stress of profiles 0, 1 and 2 (3008 streams) match `aomdec --rawvideo`;
+the 335 invalid streams of the three error sets end without a panic,
+signal or timeout.
+
+- Reference: `--i420` refuses 4:2:2/4:4:4 and streams whose sequences
+  switch format (e.g. profile2 test17359: 4:2:2, monochrome and 4:4:4
+  frames), so av1_argon.py uses `--rawvideo`, and our CLI writes the same
+  form with `--monochrome-chroma 0` (monochrome as luma only; the default
+  keeps mid-grey chroma, the libaom-vector and runner form).
+- Error sets: what our decoder reports (about 140 decode to the end, the
+  rest stop with a malformed-bitstream or missing-reference error) is not
+  compared with aomdec.
+- Cost: the default sets (all but stress) fetch 2.3 GB and decode in 123 s
+  at 24 jobs; the nightly runs them. The stress sets (`--stress`, 3.6 GB of
+  streams, 0.9 TB of output hashed) take about 14 minutes more and the
+  full fetch 15.5 minutes on a fresh box, so they run on demand only.

@@ -52,7 +52,7 @@
   "bytes": 1382400,
   "error": "",
   "md5": "7477fc4e6b8594c99882ff39fc890c17",
-  "seconds": 0.03,
+  "seconds": 0.02,
   "status": "pass"
  },
  "av1-1-b10-00-quantizer-08": {
@@ -227,35 +227,35 @@
   "bytes": 1382400,
   "error": "",
   "md5": "1de5e5c5b904ebcda24b03a186b39792",
-  "seconds": 0.02,
+  "seconds": 0.01,
   "status": "pass"
  },
  "av1-1-b10-00-quantizer-33": {
   "bytes": 1382400,
   "error": "",
   "md5": "b37f6c6d4165c7a63ec12e134eabff5b",
-  "seconds": 0.01,
+  "seconds": 0.02,
   "status": "pass"
  },
  "av1-1-b10-00-quantizer-34": {
   "bytes": 1382400,
   "error": "",
   "md5": "c90f00a0e1e72f834095d2c60b9c4b80",
-  "seconds": 0.02,
+  "seconds": 0.01,
   "status": "pass"
  },
  "av1-1-b10-00-quantizer-35": {
   "bytes": 1382400,
   "error": "",
   "md5": "e3b8468fa7395ff12da67a0f07179c58",
-  "seconds": 0.01,
+  "seconds": 0.02,
   "status": "pass"
  },
  "av1-1-b10-00-quantizer-36": {
   "bytes": 1382400,
   "error": "",
   "md5": "526d21a06b007c9e735640e6470e7888",
-  "seconds": 0.01,
+  "seconds": 0.02,
   "status": "pass"
  },
  "av1-1-b10-00-quantizer-37": {
@@ -269,7 +269,7 @@
   "bytes": 1382400,
   "error": "",
   "md5": "00d04f3f06ae3b6ee759566e0024741b",
-  "seconds": 0.02,
+  "seconds": 0.01,
   "status": "pass"
  },
  "av1-1-b10-00-quantizer-39": {
@@ -815,7 +815,7 @@
   "bytes": 304128,
   "error": "",
   "md5": "548107963e1dda19ebbe984a9750d60a",
-  "seconds": 0.01,
+  "seconds": 0.0,
   "status": "pass"
  },
  "av1-1-b8-00-quantizer-51": {
@@ -871,14 +871,14 @@
   "bytes": 304128,
   "error": "",
   "md5": "bc9c57d1794c3339872299d7677998ad",
-  "seconds": 0.0,
+  "seconds": 0.01,
   "status": "pass"
  },
  "av1-1-b8-00-quantizer-59": {
   "bytes": 304128,
   "error": "",
   "md5": "e10186b8f16a0eb71555eb4b0f694f6e",
-  "seconds": 0.01,
+  "seconds": 0.0,
   "status": "pass"
  },
  "av1-1-b8-00-quantizer-60": {
@@ -1011,7 +1011,7 @@
   "bytes": 117600,
   "error": "",
   "md5": "05332a9ee03e8653f81b1ca2cbf65d9c",
-  "seconds": 0.01,
+  "seconds": 0.0,
   "status": "pass"
  },
  "av1-1-b8-01-size-196x202": {
@@ -1284,7 +1284,7 @@
   "bytes": 124740,
   "error": "",
   "md5": "62cc082bcb3f8ebcc3c76312a7b62089",
-  "seconds": 0.0,
+  "seconds": 0.01,
   "status": "pass"
  },
  "av1-1-b8-01-size-210x200": {
@@ -1417,7 +1417,7 @@
   "bytes": 141024,
   "error": "",
   "md5": "cfeb0eacef3a653e769ef33240de9fc5",
-  "seconds": 0.01,
+  "seconds": 0.0,
   "status": "pass"
  },
  "av1-1-b8-01-size-226x210": {
@@ -1431,14 +1431,14 @@
   "bytes": 151872,
   "error": "",
   "md5": "db8dfd86a80c80e20b9274464f986f35",
-  "seconds": 0.01,
+  "seconds": 0.0,
   "status": "pass"
  },
  "av1-1-b8-01-size-226x226": {
   "bytes": 153228,
   "error": "",
   "md5": "8717076838a34fced3d230c0827e1319",
-  "seconds": 0.01,
+  "seconds": 0.0,
   "status": "pass"
  },
  "av1-1-b8-01-size-32x16": {
@@ -1550,7 +1550,7 @@
   "bytes": 6528,
   "error": "",
   "md5": "74f6149022bd4836b2e6dd926fc32804",
-  "seconds": 0.01,
+  "seconds": 0.0,
   "status": "pass"
  },
  "av1-1-b8-01-size-64x64": {
@@ -1627,7 +1627,7 @@
   "bytes": 15344640,
   "error": "",
   "md5": "9fc474a2842a5632757e4e0cb7492ad4",
-  "seconds": 0.09,
+  "seconds": 0.08,
   "status": "pass"
  },
  "av1-1-b8-04-cdfupdate": {
@@ -1641,7 +1641,7 @@
   "bytes": 608256,
   "error": "",
   "md5": "c2d7f9d19297ce835c9023a6533330b4",
-  "seconds": 0.02,
+  "seconds": 0.01,
   "status": "pass"
  },
  "av1-1-b8-06-mfmv": {
