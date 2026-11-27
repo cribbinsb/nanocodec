@@ -30,8 +30,8 @@ use nc_dsp::VvcQuantizer;
 use nc_encoder::{Candidates, CoeffRateModel, QuantParams, Trellis};
 
 use crate::coeff::{
-    MIN_REGULAR_BUDGET, TEMPLATE, context_bin_budget, last_coordinate_bits, pass_one_magnitude,
-    remainder_bits, rice_parameter, template_contexts,
+    DIAGONAL_CLASSES, DIAGONAL_OFFSETS, MIN_REGULAR_BUDGET, context_bin_budget,
+    last_coordinate_bits, pass_one_magnitude, remainder_bits, rice_parameter, template_contexts,
 };
 use crate::coeff_contexts::CoeffContexts;
 use crate::scan::GROUP_SIZE;
@@ -142,17 +142,27 @@ impl<'a> RateModel<'a> {
     /// The template of raster position `raster` on `state`'s path: the
     /// sum of its first-pass magnitudes, its nonzero count and the sum of
     /// its whole magnitudes.
+    #[inline]
     fn template(&self, state: &ContextState, cell: usize) -> (u32, u32, u32) {
         if state.last.is_none() {
             return (0, 0, 0);
         }
-        let (mut pass_one, mut count, mut whole) = (0, 0, 0);
-        for (dx, dy) in TEMPLATE {
-            let magnitude = self.decided.get(cell + dy * DECIDED_STRIDE + dx);
-            pass_one += pass_one_magnitude(magnitude);
-            count += u32::from(magnitude != 0);
-            whole += magnitude;
-        }
+        let m0 = self.decided.get(cell + 1);
+        let m1 = self.decided.get(cell + 2);
+        let m2 = self.decided.get(cell + DECIDED_STRIDE + 1);
+        let m3 = self.decided.get(cell + DECIDED_STRIDE);
+        let m4 = self.decided.get(cell + 2 * DECIDED_STRIDE);
+        let pass_one = pass_one_magnitude(m0)
+            + pass_one_magnitude(m1)
+            + pass_one_magnitude(m2)
+            + pass_one_magnitude(m3)
+            + pass_one_magnitude(m4);
+        let count = u32::from(m0 != 0)
+            + u32::from(m1 != 0)
+            + u32::from(m2 != 0)
+            + u32::from(m3 != 0)
+            + u32::from(m4 != 0);
+        let whole = m0 + m1 + m2 + m3 + m4;
         (pass_one, count, whole)
     }
 
@@ -375,7 +385,43 @@ impl CoeffRateModel for RateModel<'_> {
     }
 
     fn zero_step(&mut self, state: &mut ContextState, scan_pos: usize) -> f32 {
-        self.step(state, scan_pos, 0)
+        if state.last.is_none() {
+            return self.step(state, scan_pos, 0);
+        }
+        let mut bits = 0.;
+        if scan_pos % GROUP_SIZE == GROUP_SIZE - 1 {
+            bits += self.close_group(state, (scan_pos + 1) / GROUP_SIZE);
+        }
+        if usize::from(state.budget) < MIN_REGULAR_BUDGET {
+            let place = self.places[scan_pos];
+            let cell = usize::from(place.cell);
+            let (_, _, whole) = self.template(state, cell);
+            let rice = rice_parameter(whole, 0);
+            let remainder = remainder_bits(1 << rice, rice);
+            state.zero_bits += remainder;
+            return bits + remainder;
+        }
+        let group = scan_pos / GROUP_SIZE;
+        let inferred = scan_pos.is_multiple_of(GROUP_SIZE) && group != 0 && state.group_levels == 0;
+        if inferred {
+            return bits;
+        }
+        let place = self.places[scan_pos];
+        let cell = usize::from(place.cell);
+        let pass_one = pass_one_magnitude(self.decided.get(cell + 1))
+            + pass_one_magnitude(self.decided.get(cell + 2))
+            + pass_one_magnitude(self.decided.get(cell + DECIDED_STRIDE + 1))
+            + pass_one_magnitude(self.decided.get(cell + DECIDED_STRIDE))
+            + pass_one_magnitude(self.decided.get(cell + 2 * DECIDED_STRIDE));
+        let sig_offset = DIAGONAL_OFFSETS[usize::from(self.ch != 0)]
+            [usize::from(place.diag).min(DIAGONAL_CLASSES - 1)]
+        .0;
+        let sig = ((pass_one + 1) >> 1).min(3) as usize + usize::from(sig_offset);
+        let flag = self.contexts.sig[self.ch][sig].bits(false);
+        state.budget -= 1;
+        state.zero_bits += flag;
+        state.zero_bins += 1;
+        bits + flag
     }
 
     fn empty_rate(&mut self) -> f32 {
@@ -495,6 +541,7 @@ impl Decided {
         y * DECIDED_STRIDE + x
     }
 
+    #[inline]
     fn get(&self, cell: usize) -> u32 {
         u32::from(self.cells[cell].get())
     }
