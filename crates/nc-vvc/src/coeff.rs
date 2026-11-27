@@ -248,14 +248,10 @@ trait LevelValues {
     const TRACKS_SIGN: bool = true;
     fn get(&self, pos: usize) -> i32;
     fn set(&mut self, pos: usize, value: i32);
-    fn template(&self, pos: usize) -> [u32; TEMPLATE.len()];
+    fn template_sum(&self, pos: usize) -> u32;
     /// The sum of `pos`'s [`TEMPLATE`] first-pass magnitudes
     /// ([`pass_one_magnitude`]) and how many of them are nonzero.
-    fn pass_one_template(&self, pos: usize) -> (u32, u32) {
-        self.template(pos).iter().fold((0, 0), |(sum, count), &a| {
-            (sum + pass_one_magnitude(a), count + u32::from(a != 0))
-        })
-    }
+    fn pass_one_template(&self, pos: usize) -> (u32, u32);
 }
 
 impl<const SIDE: usize, const AREA: usize> LevelValues for Levels<SIDE, AREA> {
@@ -269,10 +265,16 @@ impl<const SIDE: usize, const AREA: usize> LevelValues for Levels<SIDE, AREA> {
         self.first_pass[index] = packed_first_pass(value.unsigned_abs());
     }
 
-    /// The magnitudes at `pos`'s [`TEMPLATE`] positions (zero outside).
-    fn template(&self, pos: usize) -> [u32; TEMPLATE.len()] {
+    /// The sum of magnitudes at `pos`'s [`TEMPLATE`] positions (zero outside).
+    #[inline]
+    fn template_sum(&self, pos: usize) -> u32 {
         let reach = template_span::<SIDE, _>(&self.values, self.index(pos));
-        TEMPLATE.map(|(dx, dy)| reach[dy * (SIDE + PAD) + dx].unsigned_abs())
+        let stride = SIDE + PAD;
+        reach[1].unsigned_abs()
+            + reach[2].unsigned_abs()
+            + reach[stride + 1].unsigned_abs()
+            + reach[stride].unsigned_abs()
+            + reach[2 * stride].unsigned_abs()
     }
 
     fn pass_one_template(&self, pos: usize) -> (u32, u32) {
@@ -361,15 +363,28 @@ impl<const SIDE: usize, const AREA: usize> LevelValues for SourceLevels<'_, SIDE
         self.first_pass[index] = packed_first_pass(magnitude);
     }
 
-    fn template(&self, pos: usize) -> [u32; TEMPLATE.len()] {
+    #[inline]
+    fn template_sum(&self, pos: usize) -> u32 {
         let (x, y) = (pos & (self.width - 1), pos >> self.log2);
-        TEMPLATE.map(|(dx, dy)| {
-            if x + dx < self.width && y + dy < self.height {
-                self.source[pos + dy * self.width + dx].unsigned_abs()
-            } else {
-                0
+        let w = self.width;
+        let h = self.height;
+        let mut sum = 0u32;
+        if x + 1 < w {
+            sum += self.source[pos + 1].unsigned_abs();
+            if x + 2 < w {
+                sum += self.source[pos + 2].unsigned_abs();
             }
-        })
+            if y + 1 < h {
+                sum += self.source[pos + w + 1].unsigned_abs();
+            }
+        }
+        if y + 1 < h {
+            sum += self.source[pos + w].unsigned_abs();
+            if y + 2 < h {
+                sum += self.source[pos + 2 * w].unsigned_abs();
+            }
+        }
+        sum
     }
 
     #[inline]
@@ -443,8 +458,9 @@ pub(crate) fn template_contexts(sum: u32, count: u32, diag: usize, ch: usize) ->
     let level = (sum - count).min(4) as usize + 1 + usize::from(level_offset);
     (sig, level)
 }
+#[inline]
 fn rice(values: &impl LevelValues, pos: usize, base: u32) -> u32 {
-    rice_parameter(values.template(pos).iter().sum(), base)
+    rice_parameter(values.template_sum(pos), base)
 }
 
 /// The Rice parameter of a remainder whose template magnitudes sum to
@@ -903,11 +919,13 @@ fn walk<B: Bins>(
 #[derive(Default)]
 pub(crate) struct BitCost(pub f32);
 impl Bins for BitCost {
+    #[inline]
     fn bin(&mut self, c: &mut Context, value: bool) -> Result<bool> {
         self.0 += c.bits(value);
         c.update(value);
         Ok(value)
     }
+    #[inline]
     fn bypass(&mut self, value: u32, bits: u32) -> Result<u32> {
         self.0 += bits as f32;
         Ok(value)
