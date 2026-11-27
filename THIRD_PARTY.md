@@ -1046,6 +1046,10 @@ The AV2 secondary transform in `crates/nc-dsp/src/av2_dec/stx/` adapts
 the paired input rows from `src/x86/stx_avx2.asm` and the Ice Lake
 word dot products from `src/x86/stx_avx512.asm`.
 
+The AV2 64×64 inverse reconstruction in `crates/nc-dsp/src/av2_txfm/`
+adapts the register expansion and predictor add of `write_64x32`
+in `src/x86/itx_avx2.asm`, with the same AV2 paired butterflies.
+
 ## VVenC — BSD-3-Clause-Clear
 
 Source: https://github.com/fraunhoferhhi/vvenc, commit `a455d51e335c97b40eeea7bb90e3ad52b84c6e83`.
