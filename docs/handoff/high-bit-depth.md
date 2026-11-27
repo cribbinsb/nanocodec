@@ -739,6 +739,22 @@ is decoded but not checked (avmdec v1.0.0 refuses it).
   kernel compile differently in the generic instance; the regression sums
   now take a constant block side, `opfl::regressions`). 10-bit ra of the
   same clip: 1.37G (scalar `u16` kernels).
+  **Restored (2026-11-27, `av2-8bit-speed`):** the cost was the optical-flow
+  gradient loop (`opfl_refine_mv`): a closure per sample with clamped
+  indices kept 3-4 bounds checks per sample, and the generic build added
+  one more (+4.5M instructions on pan ra; the GDF part is +0.4M, a split of
+  `gdf::filter` across `restore`, not a kernel change). The gradients now
+  run per row on fixed-size spans (`gradient_span::<N>`) and zipped row
+  slices, with no per-sample checks. Release callgrind, `--discard 1`, all
+  builds re-measured on the build box (pre-generic 2b34561f0 / cdb901bec /
+  main 36583de57 / fix): pan_jaad ra 914.32M / 922.70M / 926.96M /
+  **819.05M**; crowd ra 837.93M / 843.96M / 846.82M / **760.44M**; bodycam
+  ra 224.75M / 225.66M / 227.34M / **223.81M**; the ai and ldp streams use
+  no optical flow and are unchanged by the fix (cdb901bec cost ai +0.21 to
+  +0.39 %, ldp -0.03 to +0.46 %; main's ldp is 0.5 to 1.2 % above
+  cdb901bec from later decoder features, not the sample type). Output
+  identical: the corpus 98 of 128 with avmdec and dav2d, 19 more with
+  avmdec, every 10-bit stream included; `av2_foreign` tests pass.
 - **Corpus result** (`compare.py`, this branch): 74 of 116 bit-exact with
   avmdec and dav2d, 12 of them 10-bit.
 
