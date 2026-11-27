@@ -2013,9 +2013,12 @@ impl Dsp {
             "{filter:?} is not an H.264 filter"
         );
         let shape = (size.width(), size.height());
+        // By reference: by value, the `Option` copied the whole 760-byte
+        // phase table on every call (H.264 Default: 0.65 % of instructions).
         let kernels = self
             .mc
             .h264_phases
+            .as_ref()
             .and_then(|phases| phases.slots(filter, shape))
             .unwrap_or([self.mc.table(filter)[size.width_class()]; mc::H264_PHASE_SLOTS]);
         H264Predictor {

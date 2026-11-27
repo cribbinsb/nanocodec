@@ -3039,19 +3039,20 @@ impl Vp9Backend {
         if limit == 0 {
             return false;
         }
+        // Counting stops once the limit is passed: the later blocks
+        // cannot change the answer.
         let scratch = &self.scratch;
-        scratch
-            .coded
-            .iter()
-            .filter(|c| c.eob_nonzero)
-            .map(|c| {
-                scratch.levels[c.levels()]
-                    .iter()
-                    .filter(|&&l| l != 0)
-                    .count()
-            })
-            .sum::<usize>()
-            <= limit
+        let mut nonzero = 0;
+        for coded in scratch.coded.iter().filter(|c| c.eob_nonzero) {
+            nonzero += scratch.levels[coded.levels()]
+                .iter()
+                .filter(|&&l| l != 0)
+                .count();
+            if nonzero > limit {
+                return false;
+            }
+        }
+        true
     }
 
     /// Speed heuristic (`vp9.inter_tx_split_spread`, HEVC's
