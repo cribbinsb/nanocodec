@@ -245,3 +245,7 @@ pub(super) unsafe fn diagonal<const W: usize>(
         );
     }
 }
+
+#[path = "avx2_h264_center.rs"]
+mod center_filter;
+pub(super) use center_filter::predict as center;

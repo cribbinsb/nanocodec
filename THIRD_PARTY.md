@@ -266,6 +266,10 @@ H.264 vertical half- and quarter-pel interpolation and the diagonal
 quarter-pel combination in `crates/nc-dsp/src/mc/avx2_h264_vertical.rs`
 follow the two-row byte taps in `common/x86/ih264_inter_pred_filters_ssse3.c`.
 
+The two-axis half-pel and adjacent quarter-pel schedule in
+`crates/nc-dsp/src/mc/avx2_h264_center.rs` follows the horizontal
+byte products and vertical word products in the same libavc file.
+
 ## libhevc — Apache-2.0
 
 Copyright (C) 2012 Ittiam Systems Pvt Ltd, Bangalore.
