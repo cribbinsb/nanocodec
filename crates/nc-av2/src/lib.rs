@@ -38,6 +38,7 @@ mod backend;
 mod block_coder;
 mod block_state;
 mod chroma_weight;
+mod level;
 mod packet;
 mod physical_slots;
 mod pre_tx_skip;

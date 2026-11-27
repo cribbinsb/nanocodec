@@ -104,84 +104,150 @@ pub struct LevelLimits {
     pub max_frame_mbs: u32,
     /// `MaxMBPS`: maximum macroblock processing rate.
     pub max_mbs_per_second: u32,
+    /// `MaxBR`, in units of `cpbBrVclFactor` bits/s (Table A-2).
+    pub max_br: u32,
+    /// `MaxCPB`, in units of `cpbBrVclFactor` bits.
+    pub max_cpb: u32,
 }
 
+/// `cpbBrVclFactor` of the High profile (Table A-2): bits per `MaxBR` /
+/// `MaxCPB` unit.
+pub const HIGH_CPB_BR_VCL_FACTOR: u64 = 1250;
+
 /// H.264 Table A-1, in increasing order (level 1b omitted).
-pub const LEVELS: [LevelLimits; 15] = [
+pub const LEVELS: [LevelLimits; 19] = [
     LevelLimits {
         level_idc: 10,
         max_frame_mbs: 99,
         max_mbs_per_second: 1485,
+        max_br: 64,
+        max_cpb: 175,
     },
     LevelLimits {
         level_idc: 11,
         max_frame_mbs: 396,
         max_mbs_per_second: 3000,
+        max_br: 192,
+        max_cpb: 500,
     },
     LevelLimits {
         level_idc: 12,
         max_frame_mbs: 396,
         max_mbs_per_second: 6000,
+        max_br: 384,
+        max_cpb: 1000,
     },
     LevelLimits {
         level_idc: 13,
         max_frame_mbs: 396,
         max_mbs_per_second: 11880,
+        max_br: 768,
+        max_cpb: 2000,
+    },
+    LevelLimits {
+        level_idc: 20,
+        max_frame_mbs: 396,
+        max_mbs_per_second: 11880,
+        max_br: 2000,
+        max_cpb: 2000,
     },
     LevelLimits {
         level_idc: 21,
         max_frame_mbs: 792,
         max_mbs_per_second: 19800,
+        max_br: 4000,
+        max_cpb: 4000,
     },
     LevelLimits {
         level_idc: 22,
         max_frame_mbs: 1620,
         max_mbs_per_second: 20250,
+        max_br: 4000,
+        max_cpb: 4000,
     },
     LevelLimits {
         level_idc: 30,
         max_frame_mbs: 1620,
         max_mbs_per_second: 40500,
+        max_br: 10000,
+        max_cpb: 10000,
     },
     LevelLimits {
         level_idc: 31,
         max_frame_mbs: 3600,
         max_mbs_per_second: 108_000,
+        max_br: 14000,
+        max_cpb: 14000,
     },
     LevelLimits {
         level_idc: 32,
         max_frame_mbs: 5120,
         max_mbs_per_second: 216_000,
+        max_br: 20000,
+        max_cpb: 20000,
     },
     LevelLimits {
         level_idc: 40,
         max_frame_mbs: 8192,
         max_mbs_per_second: 245_760,
+        max_br: 20000,
+        max_cpb: 25000,
+    },
+    LevelLimits {
+        level_idc: 41,
+        max_frame_mbs: 8192,
+        max_mbs_per_second: 245_760,
+        max_br: 50000,
+        max_cpb: 62500,
     },
     LevelLimits {
         level_idc: 42,
         max_frame_mbs: 8704,
         max_mbs_per_second: 522_240,
+        max_br: 50000,
+        max_cpb: 62500,
     },
     LevelLimits {
         level_idc: 50,
         max_frame_mbs: 22080,
         max_mbs_per_second: 589_824,
+        max_br: 135_000,
+        max_cpb: 135_000,
     },
     LevelLimits {
         level_idc: 51,
         max_frame_mbs: 36864,
         max_mbs_per_second: 983_040,
+        max_br: 240_000,
+        max_cpb: 240_000,
     },
     LevelLimits {
         level_idc: 52,
         max_frame_mbs: 36864,
         max_mbs_per_second: 2_073_600,
+        max_br: 240_000,
+        max_cpb: 240_000,
     },
     LevelLimits {
         level_idc: 60,
         max_frame_mbs: 139_264,
         max_mbs_per_second: 4_177_920,
+        max_br: 240_000,
+        max_cpb: 240_000,
+    },
+    LevelLimits {
+        level_idc: 61,
+        max_frame_mbs: 139_264,
+        max_mbs_per_second: 8_355_840,
+        max_br: 480_000,
+        max_cpb: 480_000,
+    },
+    LevelLimits {
+        level_idc: 62,
+        max_frame_mbs: 139_264,
+        max_mbs_per_second: 16_711_680,
+        max_br: 800_000,
+        max_cpb: 800_000,
     },
 ];
 

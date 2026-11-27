@@ -84,7 +84,9 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "--output",
                 "PATH",
                 "The stream: IVF for AV1, VP9 and AV2, Annex-B for H.264, HEVC and VVC; `-` \
-                 writes stdout.",
+                 writes stdout. A path ending .mp4/.m4v (MP4), .mkv (Matroska) or .webm (VP9, \
+                 AV1) writes that container, with every coded frame's time (held frames \
+                 included) and key-frame index (not AV2).",
             ),
             opt(
                 "--recon",

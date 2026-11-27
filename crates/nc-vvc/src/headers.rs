@@ -34,9 +34,9 @@ pub(crate) const PREFIX_SEI_NUT: u8 = 23;
 pub(crate) const IDR_N_LP: u8 = 8;
 pub(crate) const TRAIL_NUT: u8 = 0;
 const MAIN_10_PROFILE: u32 = 1;
-/// `general_level_idc` of an SPS without timing (level 6, §A.4.1): streams
-/// coded before every SPS carried its frame rate.
-const UNTIMED_LEVEL_IDC: u32 = 96;
+/// Bits of the SPS before `general_level_idc` (IDs, sublayers, chroma
+/// format, CTU size, the PTL flag, profile and tier).
+pub(crate) const SPS_BITS_BEFORE_LEVEL: usize = 24;
 /// Bits of `ph_pic_order_cnt_lsb` (`sps_log2_max_pic_order_cnt_lsb_minus4`
 /// plus 4): references within 126 pictures (`references.rs`).
 pub(crate) const POC_BITS: u32 = 8;
@@ -63,20 +63,6 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
-    /// The `general_level_idc` of a `geometry` stream timed by `timing`:
-    /// the lowest level its coded size and picture rate fit (shared with
-    /// HEVC, `nc_encoder::luma_level`); level 6 without timing, so the
-    /// decoder's SPS comparison still accepts older streams.
-    pub(crate) fn level_idc(timing: Option<Self>, geometry: &Geometry) -> u32 {
-        timing.map_or(UNTIMED_LEVEL_IDC, |t| {
-            let rate = FrameRate {
-                num: t.time_scale,
-                den: t.num_units_in_tick,
-            };
-            luma_level(geometry.coded_width, geometry.coded_height, rate).vvc_idc()
-        })
-    }
-
     /// The timing the engine's (resolved) signalling asks for.
     pub(crate) fn from_signal(signal: TimingSignal, rate: FrameRate) -> Self {
         Self {
@@ -242,8 +228,9 @@ pub(crate) fn sps_prefix(
     chroma_qp: &ChromaQpTable,
     tools: Tools,
     timing: Option<Timing>,
+    level_idc: u32,
 ) -> BitWriter {
-    let mut w = sps_head(geometry, tools, timing);
+    let mut w = sps_head(geometry, tools, level_idc);
     chroma_qp.write(&mut w);
     sps_tools(&mut w, tools);
     sps_timing(&mut w, timing, 1);
@@ -251,18 +238,30 @@ pub(crate) fn sps_prefix(
 }
 
 /// The SPS up to `sps_same_qp_table_for_chroma_flag` (§7.3.2.4), with the
-/// transform flags of `tools` (the largest transform, MTS) and the level
-/// of `timing` ([`Timing::level_idc`]).
-pub(crate) fn sps_head(geometry: &Geometry, tools: Tools, timing: Option<Timing>) -> BitWriter {
-    sps_layered_head(geometry, tools, timing, 1)
+/// transform flags of `tools` (the largest transform, MTS) and
+/// `general_level_idc` ([`level_idc`]).
+pub(crate) fn sps_head(geometry: &Geometry, tools: Tools, level_idc: u32) -> BitWriter {
+    sps_layered_head(geometry, tools, level_idc, 1)
 }
 
-fn sps_layered_head(
+/// The `general_level_idc` of a `geometry` stream at `frame_rate`
+/// delivered at `rate`: the lowest level that fits (shared with HEVC,
+/// `nc_encoder::luma_level`).
+pub(crate) fn level_idc(
     geometry: &Geometry,
-    tools: Tools,
-    timing: Option<Timing>,
-    layers: u8,
-) -> BitWriter {
+    frame_rate: FrameRate,
+    rate: Option<nc_encoder::StreamRate>,
+) -> u32 {
+    luma_level(
+        geometry.coded_width,
+        geometry.coded_height,
+        frame_rate,
+        rate,
+    )
+    .vvc_idc()
+}
+
+fn sps_layered_head(geometry: &Geometry, tools: Tools, level_idc: u32, layers: u8) -> BitWriter {
     let &Geometry {
         width,
         height,
@@ -280,7 +279,7 @@ fn sps_layered_head(
     w.put_bit(true); // PTL/DPB/HRD present
     w.put_bits(MAIN_10_PROFILE, 7);
     w.put_bit(false); // main tier
-    w.put_bits(Timing::level_idc(timing, geometry), 8); // general_level_idc
+    w.put_bits(level_idc, 8); // general_level_idc
     w.put_bit(true); // frame only
     w.put_bit(false); // multilayer
     w.put_bit(false); // general constraints absent
@@ -406,7 +405,7 @@ pub(crate) fn sps_bits_before_mts(geometry: &Geometry) -> usize {
     let mut after = BitWriter::new();
     write_mts(&mut after, None);
     write_after_mts(&mut after);
-    sps_head(geometry, Tools::default(), None).bit_len() - after.bit_len()
+    sps_head(geometry, Tools::default(), 0).bit_len() - after.bit_len()
 }
 
 /// Bits of the inter partitioning fields and the transform sizes after them.
@@ -579,8 +578,9 @@ pub(crate) fn sps(
     chroma_qp: &ChromaQpTable,
     tools: Tools,
     timing: Option<Timing>,
+    level_idc: u32,
 ) -> Vec<u8> {
-    sps_layered(geometry, colour, chroma_qp, tools, timing, 1)
+    sps_layered(geometry, colour, chroma_qp, tools, timing, level_idc, 1)
 }
 
 /// SPS for the shared engine's low-delay temporal structure.
@@ -590,12 +590,13 @@ pub(crate) fn sps_layered(
     chroma_qp: &ChromaQpTable,
     tools: Tools,
     timing: Option<Timing>,
+    level_idc: u32,
     layers: u8,
 ) -> Vec<u8> {
     let mut w = if layers == 1 {
-        sps_prefix(geometry, chroma_qp, tools, timing)
+        sps_prefix(geometry, chroma_qp, tools, timing, level_idc)
     } else {
-        let mut w = sps_layered_head(geometry, tools, timing, layers);
+        let mut w = sps_layered_head(geometry, tools, level_idc, layers);
         chroma_qp.write(&mut w);
         sps_tools(&mut w, tools);
         sps_timing(&mut w, timing, layers);

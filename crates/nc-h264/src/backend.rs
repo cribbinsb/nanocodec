@@ -10,7 +10,9 @@
 
 use core::cell::Cell;
 
-use nc_common::nal::{SEI_USER_DATA_UNREGISTERED, sei_rbsp, write_nal_unit};
+use nc_common::nal::{
+    SEI_RECOVERY_POINT, SEI_USER_DATA_UNREGISTERED, sei_payload_bytes, sei_rbsp, write_nal_unit,
+};
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::chroma_policy::ChromaPolicy;
@@ -39,7 +41,7 @@ use crate::mbqp::QpTracker;
 use crate::mc::{MacroblockViews, McKernels, whole_sample_macroblock};
 use crate::mvpred::{predict_16x16, skip_mv_from};
 use crate::params::{
-    Entropy, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
+    Entropy, MAX_FRAME_NUM, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
     sequence_parameter_set,
 };
 use crate::partition::{Motion, SplitSearch, choose_partition, mvd_bits};
@@ -2141,6 +2143,25 @@ impl H264Backend {
         }
     }
 
+    /// The recovery point SEI (§D.1.8) of a frame starting an intra-refresh
+    /// sweep: decoding from it, pictures are exact from the one the sweep
+    /// completes on. `recovery_frame_cnt` counts `frame_num`, which advances
+    /// at most once a frame, so the sweep's frame count reaches that picture
+    /// or a later one; none when it passes `MaxFrameNum`.
+    fn recovery_point(&self) -> Option<Vec<u8>> {
+        let window = self.refresh.as_ref().filter(|w| w.sweep_start)?;
+        let frames = window.recovery_frames;
+        if frames >= MAX_FRAME_NUM {
+            return None;
+        }
+        let mut w = BitWriter::new();
+        w.put_ue(frames); // recovery_frame_cnt
+        w.put_bit(true); // exact_match_flag: clean blocks never read dirty samples
+        w.put_bit(false); // broken_link_flag
+        w.put_bits(0, 2); // changing_slice_group_idc
+        Some(sei_rbsp(SEI_RECOVERY_POINT, &sei_payload_bytes(w)))
+    }
+
     /// The squared-error and SATD weights at `qp`, with the frame's λ scale.
     fn weights_at(&self, qp: u8) -> (f32, f32) {
         let (rd, satd) = frame_weights(qp);
@@ -3186,6 +3207,12 @@ impl CodecBackend for H264Backend {
         self.encoder_info = payload.map(|payload| sei_rbsp(SEI_USER_DATA_UNREGISTERED, &payload));
     }
 
+    /// The SPS level from the next IDR picture on covers `rate`
+    /// (`StreamParams::with_rate`; the vectors keep the size level's range).
+    fn set_stream_rate(&mut self, rate: Option<nc_encoder::StreamRate>) {
+        self.params = self.params.with_rate(rate);
+    }
+
     fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
         self.refresh = window.cloned();
     }
@@ -3330,6 +3357,9 @@ impl CodecBackend for H264Backend {
             NAL_TYPE_NON_IDR_SLICE
         };
         let nal = (self.nal_ref_idc << NAL_REF_IDC_SHIFT) | nal_type;
+        if let Some(sei) = self.recovery_point() {
+            write_nal_unit(&[NAL_SEI], &sei, &mut self.access_unit);
+        }
         write_nal_unit(&[nal], &slice_data, &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
     }

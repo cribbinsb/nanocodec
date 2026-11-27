@@ -507,10 +507,20 @@ pub trait CodecBackend {
     /// The encoder information message (`encoder_info.rs`): `payload` is
     /// `uuid_iso_iec_11578` followed by the settings text, written in the
     /// codec's informative syntax with the sequence headers of every key
-    /// frame from now on (`None`: none). It must not change decoding. The
+    /// frame from now on (AV1, AV2: of the next key frame only; `None`:
+    /// none). It must not change decoding. The
     /// default writes nothing (VP9 has no such syntax).
     fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
         let _ = payload;
+    }
+
+    /// The rate the stream is delivered at under rate control (`None`: a
+    /// fixed quantizer), for the level the sequence headers of the next key
+    /// frame on signal ([`crate::StreamRate`]). It must not change the
+    /// coded pictures. The default ignores it (the codec has no level
+    /// syntax, or signals none).
+    fn set_stream_rate(&mut self, rate: Option<crate::StreamRate>) {
+        let _ = rate;
     }
 
     /// Whether this backend codes an inter frame predicted from any

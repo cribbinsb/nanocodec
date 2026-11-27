@@ -367,6 +367,7 @@ mod tests {
                 &map,
                 headers::Tools::default(),
                 None,
+                0,
             );
             let s = Sequence::parse(&bytes).unwrap();
             assert_eq!(
@@ -402,6 +403,7 @@ mod tests {
                     &ChromaQpTable::hevc(0),
                     headers::Tools::default(),
                     Some(timing),
+                    0,
                     layers,
                 );
                 let s = Sequence::parse(&bytes).unwrap();

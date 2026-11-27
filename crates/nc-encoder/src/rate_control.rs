@@ -14,7 +14,6 @@
 //! make a requested rate unattainable; counters expose that fact. With
 //! [`RateControlConfig::frame_drop`] the encoder skips inter frames that would
 //! overflow the buffer even at the maximum quantizer ([`RateController::should_drop`]).
-use crate::FrameRate;
 use crate::layer::LayerPosition;
 use crate::moving_camera::camera_motion_share;
 use crate::params::RateParams;
@@ -29,6 +28,7 @@ use crate::refinement_gain::RefinementGain;
 use crate::skip_budget::{self, SkipBudget};
 use crate::still_rate::StillRate;
 use crate::still_refine::{KEY_RUN_UP_FRAMES, KeyQuality, RefineCost};
+use crate::{FrameRate, StreamRate};
 use std::fmt;
 
 /// Runtime target and low-delay controller tuning; quantizer bounds are actual QP/qindex.
@@ -115,6 +115,25 @@ impl RateControlConfig {
             frame_drop: false,
             strict_buffer: false,
             temporal_noise_stat: false,
+        }
+    }
+
+    /// The peak drain rate: `peak_bps`, else twice the target.
+    #[must_use]
+    pub const fn peak_rate_bps(&self) -> u64 {
+        match self.peak_bps {
+            Some(peak) => peak,
+            None => self.target_bps.saturating_mul(2),
+        }
+    }
+
+    /// The peak rate and buffer size the stream's level must allow (the
+    /// buffer at the target rate, as rate control sizes it).
+    #[must_use]
+    pub const fn stream_rate(&self) -> StreamRate {
+        StreamRate {
+            peak_bps: self.peak_rate_bps(),
+            buffer_bits: self.target_bps.saturating_mul(self.buffer_ms as u64) / 1000,
         }
     }
 }
@@ -481,9 +500,7 @@ impl Settings {
         {
             return Err(RateControlError("invalid bootstrap bits/pixel"));
         }
-        let peak = config
-            .peak_bps
-            .unwrap_or(config.target_bps.saturating_mul(2));
+        let peak = config.peak_rate_bps();
         if peak < config.target_bps || peak > 100_000_000_000 {
             return Err(RateControlError("peak bitrate must cover target"));
         }

@@ -894,6 +894,7 @@ impl<B: CodecBackend> Encoder<B> {
     fn send_encoder_info(&mut self) {
         self.backend
             .set_encoder_info(self.info.payload(self.config.quantizer));
+        self.backend.set_stream_rate(self.info.stream_rate());
     }
 
     /// What the frame-level filter searches decided on the committed

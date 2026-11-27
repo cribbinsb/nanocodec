@@ -926,6 +926,10 @@ fn parse_own_pps(bytes: &[u8], geometry: &headers::Geometry) -> Result<headers::
 
 fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     let mut r = BitReader::new(bytes);
+    // The level is informative here: the SPS is compared whole below.
+    r.skip_bits(headers::SPS_BITS_BEFORE_LEVEL)?;
+    let level_idc = r.read_bits(8)?;
+    let mut r = BitReader::new(bytes);
     // The subset has a fixed 48-bit prefix (IDs, PTL without GCI/subprofiles),
     // which holds `sps_log2_ctu_size_minus5` after its first 13 bits.
     r.skip_bits(SPS_BITS_BEFORE_CTU_SIZE)?;
@@ -976,7 +980,7 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
         ..headers::Tools::default()
     };
     let mut r = BitReader::new(bytes);
-    r.skip_bits(headers::sps_head(&geometry, transforms, None).bit_len())?;
+    r.skip_bits(headers::sps_head(&geometry, transforms, 0).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
     let tools = headers::Tools {
         mts: transforms.mts,
@@ -994,7 +998,9 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
         .map(|(listed, held)| headers::Tools {
             ..tools.with_long_term_slot(listed, held)
         })
-        .find(|&tools| bytes == headers::sps(&geometry, colour, &chroma_qp, tools, timing))
+        .find(|&tools| {
+            bytes == headers::sps(&geometry, colour, &chroma_qp, tools, timing, level_idc)
+        })
         .ok_or(DecodeError::Unsupported("VVC SPS tools"))?;
     Ok(SequenceInfo {
         geometry,

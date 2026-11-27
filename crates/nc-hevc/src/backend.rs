@@ -2142,6 +2142,12 @@ impl CodecBackend for HevcBackend {
             payload.map(|payload| nal::sei_rbsp(nal::SEI_USER_DATA_UNREGISTERED, &payload));
     }
 
+    /// The VPS and SPS level from the next IRAP picture on covers `rate`.
+    fn set_stream_rate(&mut self, rate: Option<nc_encoder::StreamRate>) {
+        let info = &mut self.info;
+        info.level_idc = luma_level(info.width, info.height, info.frame_rate, rate).hevc_idc();
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.pending_sao_classes = None;
         self.sao_outcome.begin_picture();
@@ -2451,6 +2457,12 @@ impl CodecBackend for HevcBackend {
             if let Some(sei) = &self.encoder_info {
                 nal::write_nal_unit(&nal_header(NalType::PrefixSei, 0), sei, &mut unit);
             }
+        } else if let Some(sei) = self.recovery_point() {
+            nal::write_nal_unit(
+                &nal_header(NalType::PrefixSei, temporal_id),
+                &sei,
+                &mut unit,
+            );
         }
         nal::write_nal_unit(&nal_header(nal_type, temporal_id), &rbsp, &mut unit);
         unit
@@ -2491,6 +2503,27 @@ impl CodecBackend for HevcBackend {
 }
 
 impl HevcBackend {
+    /// The recovery point SEI (§D.2.8) of a picture starting an intra-refresh
+    /// sweep: decoding from it, pictures are exact from the one the sweep
+    /// completes on, `recovery_poc_cnt` pictures later (POC follows the
+    /// frame index, as the sweep's count does). None past the POC LSB range
+    /// the count must stay within (§D.3.8).
+    fn recovery_point(&self) -> Option<Vec<u8>> {
+        let window = self.refresh.as_ref().filter(|w| w.sweep_start)?;
+        let frames = i32::try_from(window.recovery_frames).ok()?;
+        if frames >= 1 << (self.info.poc_lsb_bits - 1) {
+            return None;
+        }
+        let mut w = BitWriter::new();
+        w.put_se(frames); // recovery_poc_cnt
+        w.put_bit(true); // exact_match_flag: clean blocks never read dirty samples
+        w.put_bit(false); // broken_link_flag
+        Some(nal::sei_rbsp(
+            nal::SEI_RECOVERY_POINT,
+            &nal::sei_payload_bytes(w),
+        ))
+    }
+
     /// The VPS and SPS this picture's coded video sequence needs.
     fn sequence_set_bytes(&self) -> Vec<u8> {
         [vps(&self.info), sps(&self.info)].concat()
@@ -3769,7 +3802,7 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
         width,
         height,
         crop: (width - config.width, height - config.height),
-        level_idc: luma_level(width, height, config.frame_rate).hevc_idc(),
+        level_idc: luma_level(width, height, config.frame_rate, None).hevc_idc(),
         init_qp: config.quantizer as i32,
         max_transform_log2: params.max_transform_log2.round() as u8,
         inter_transform_depth: if params.inter_tu_split >= 0.5

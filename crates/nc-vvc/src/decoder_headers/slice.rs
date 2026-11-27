@@ -331,6 +331,7 @@ mod tests {
             &ChromaQpTable::hevc(0),
             headers::Tools::default(),
             None,
+            0,
         ))
         .unwrap();
         let p =
