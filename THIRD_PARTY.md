@@ -687,6 +687,9 @@ Storsjo, Janne Grunau):
   and OBMC blends (`src/mc_tmpl.c`, `src/x86/mc16_avx2.asm`,
   `src/x86/mc16_avx512.asm`, `src/arm/64/mc16.S`). The SVE2 horizontal eight-tap
   schedule uses halfword dot products following `src/arm/64/mc16_sve.S`.
+  The vertical implementation in `src/av1_mc/high_mc/vertical_sve2.rs`
+  reuses the four-row rolling transpose and indexed halfword dot products
+  from that file.
 - `src/av1_inverse/high_simd.rs` and `src/av1_inverse/generic.rs`: 10- and
   12-bit SIMD inverse transforms (`I32Lanes` and guarded 10-bit `NarrowPixel`),
   DC-only `eob == 1` fast paths and EOB-bounded row/column sub-band pruning

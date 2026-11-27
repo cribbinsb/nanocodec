@@ -2096,6 +2096,9 @@ mod x86 {
     };
 }
 
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+mod vertical_sve2;
+
 #[cfg(target_arch = "aarch64")]
 mod neon {
     use super::{
@@ -2196,6 +2199,22 @@ mod neon {
     }
 
     #[cfg(target_os = "linux")]
+    fn check_vertical_sve2<const W: usize>(
+        (src, ss): (&[u16], usize),
+        (dst_len, ds): (usize, usize),
+        h: usize,
+    ) {
+        assert!(
+            h > 0
+                && h <= super::KERNEL_EDGE
+                && src.len()
+                    >= (h + super::AV1_FILTER_TAPS - 2) * ss + W + super::AV1_FILTER_BEFORE
+                && dst_len >= (h - 1) * ds + W,
+            "AV1 u16 vertical window or destination too small"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
     macro_rules! neon_sve2_unscaled {
         ($put:ident, $prep:ident, $w:literal, $neon_put:ident, $neon_prep:ident) => {
             unsafe fn $put(
@@ -2207,10 +2226,20 @@ mod neon {
             ) {
                 // SAFETY: the SVE2 table also requires NEON.
                 unsafe {
-                    if taps.0[0] == 0 && taps.0[7] == 0 {
-                        $neon_put(src, dst, h, taps, depth)
-                    } else {
+                    if taps.0[0] != 0 || taps.0[7] != 0 {
                         put_full_taps_sve2::<$w>(src, dst, h, taps, depth)
+                    } else if (taps.1[0] != 0 || taps.1[7] != 0) && *taps.0 == super::IDENTITY_TAPS
+                    {
+                        check_vertical_sve2::<$w>(src, (dst.0.len(), dst.1), h);
+                        super::vertical_sve2::filter::<true, 7>(
+                            src,
+                            (dst.0.as_mut_ptr(), dst.1),
+                            ($w, h),
+                            taps.1,
+                            depth.max() as i16,
+                        );
+                    } else {
+                        $neon_put(src, dst, h, taps, depth);
                     }
                 }
             }
@@ -2224,10 +2253,32 @@ mod neon {
             ) {
                 // SAFETY: the SVE2 table also requires NEON.
                 unsafe {
-                    if taps.0[0] == 0 && taps.0[7] == 0 {
-                        $neon_prep(src, dst, h, taps, depth)
-                    } else {
+                    if taps.0[0] != 0 || taps.0[7] != 0 {
                         prep_full_taps_sve2::<$w>(src, dst, h, taps, depth)
+                    } else if (taps.1[0] != 0 || taps.1[7] != 0) && *taps.0 == super::IDENTITY_TAPS
+                    {
+                        check_vertical_sve2::<$w>(src, (dst.0.len(), dst.1), h);
+                        let out = (dst.0.as_mut_ptr().cast(), dst.1);
+                        let bias = super::av1_compound_bias(depth) as i16;
+                        if depth.bits() == 12 {
+                            super::vertical_sve2::filter::<false, 5>(
+                                src,
+                                out,
+                                ($w, h),
+                                taps.1,
+                                bias,
+                            );
+                        } else {
+                            super::vertical_sve2::filter::<false, 3>(
+                                src,
+                                out,
+                                ($w, h),
+                                taps.1,
+                                bias,
+                            );
+                        }
+                    } else {
+                        $neon_prep(src, dst, h, taps, depth);
                     }
                 }
             }
