@@ -1,17 +1,20 @@
-//! H.264 decoder of frames for the High and High 10 profiles (Annex
-//! A.2.4, A.2.5): I, P and B slices of 8- to 10-bit 4:2:0 or 4:0:0 video,
-//! CAVLC and CABAC, 8x8 transforms and intra prediction, scaling matrices,
-//! spatial and temporal direct prediction, explicit and implicit weighted
-//! prediction, any number of slices per picture in any order, slice groups
-//! (FMO), redundant pictures (discarded), long-term references, memory
-//! management operations and `frame_num` gaps. That covers the Baseline,
-//! Main, High and High 10 streams of frames. Everything else (field and
-//! MBAFF pictures, SP/SI slices, data partitioning, other chroma formats,
-//! deeper samples) is rejected as unsupported.
+//! H.264 decoder for the High and High 10 profiles (Annex A.2.4, A.2.5):
+//! I, P and B slices of 8- to 10-bit 4:2:0 or 4:0:0 video in frames and
+//! field pictures (PAFF), CAVLC and CABAC, 8x8 transforms and intra
+//! prediction, scaling matrices, spatial and temporal direct prediction,
+//! explicit and implicit weighted prediction, any number of slices per
+//! picture in any order, slice groups (FMO), redundant pictures
+//! (discarded), long-term references, memory management operations and
+//! `frame_num` gaps. That covers the Baseline, Main, High and High 10
+//! streams without MBAFF frames. Everything else (MBAFF frames, SP/SI
+//! slices, data partitioning, other chroma formats, deeper samples) is
+//! rejected as unsupported.
 //!
 //! Module map:
 //! - parameter sets and headers: `sps`, `pps`, `scaling`, `slice`, `poc`,
 //!   `slice_groups` (FMO);
+//! - `structure`: frames and fields (field pictures are rows of their
+//!   frame's buffer);
 //! - the decoding process of one sample type: `core` (`u8` for 8-bit
 //!   streams, `u16` deeper ones, `sample` names what differs);
 //! - reference handling: `dpb` (marking, lists) and `output` (output order);
@@ -58,6 +61,7 @@ mod slice_groups;
 mod sps;
 #[cfg(feature = "analysis")]
 mod stats;
+mod structure;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -75,7 +79,7 @@ use nc_common::{
     BitDepths, ColourInfo, DecodedPicture, OutputPicture, Picture, PlaneViewMut, ShownPicture,
 };
 
-use self::core::{Core, Finished};
+use self::core::Core;
 #[cfg(test)]
 pub(crate) use cavlc::block_for_tests as cavlc_block_for_tests;
 use output::DecodedFrame;
@@ -339,18 +343,12 @@ impl Decoder {
     pub fn flush(&mut self) {
         let ready = &mut self.ready;
         match &mut self.instance {
-            Instance::Eight(core) => ready.extend(
-                core.queue
-                    .flush()
-                    .into_iter()
-                    .map(|f| DecodedPicture::Eight(output_picture(f))),
-            ),
-            Instance::High(core) => ready.extend(
-                core.queue
-                    .flush()
-                    .into_iter()
-                    .map(|f| DecodedPicture::High(output_picture(f))),
-            ),
+            Instance::Eight(core) => {
+                flush_core(core, ready, DecodedPicture::Eight);
+            }
+            Instance::High(core) => {
+                flush_core(core, ready, DecodedPicture::High);
+            }
         }
     }
 
@@ -423,39 +421,75 @@ impl Decoder {
         }
         let params = (&sps, &pps);
         let ready = &mut self.ready;
-        Ok(match &mut self.instance {
-            Instance::Eight(core) => slice_on(core, rbsp, (idr, nal_ref_idc), params)?
-                .map(|f| {
-                    let due = core.queue.push(f.frame());
-                    ready.extend(
-                        due.into_iter()
-                            .map(|f| DecodedPicture::Eight(output_picture(f))),
-                    );
-                })
-                .is_some(),
-            Instance::High(core) => slice_on(core, rbsp, (idr, nal_ref_idc), params)?
-                .map(|f| {
-                    let due = core.queue.push(f.frame());
-                    ready.extend(
-                        due.into_iter()
-                            .map(|f| DecodedPicture::High(output_picture(f))),
-                    );
-                })
-                .is_some(),
-        })
+        match &mut self.instance {
+            Instance::Eight(core) => slice_on(
+                core,
+                rbsp,
+                (idr, nal_ref_idc),
+                params,
+                ready,
+                DecodedPicture::Eight,
+            ),
+            Instance::High(core) => slice_on(
+                core,
+                rbsp,
+                (idr, nal_ref_idc),
+                params,
+                ready,
+                DecodedPicture::High,
+            ),
+        }
     }
 }
 
 /// One slice on `core`; the picture in progress is dropped if it fails.
+/// The frames it completes go through the output queue into `ready`
+/// (`wrap`ped for the sample type, even when the slice failed: an
+/// unpaired field it found is complete). Returns whether it completed a
+/// picture.
 fn slice_on<T: H264Sample>(
     core: &mut Core<T>,
     rbsp: &[u8],
     nal: (bool, u32),
     params: (&Arc<Sps>, &Arc<Pps>),
-) -> Result<Option<Finished<T>>> {
+    ready: &mut VecDeque<DecodedPicture>,
+    wrap: fn(OutputPicture<T>) -> DecodedPicture,
+) -> Result<bool> {
     let result = core.slice(rbsp, nal, params);
     if result.is_err() {
         core.drop_current();
     }
+    queue_finished(core, ready, wrap);
     result
+}
+
+/// Move `core`'s completed frames through its output queue into `ready`.
+fn queue_finished<T: H264Sample>(
+    core: &mut Core<T>,
+    ready: &mut VecDeque<DecodedPicture>,
+    wrap: fn(OutputPicture<T>) -> DecodedPicture,
+) {
+    for finished in core.take_finished() {
+        let due = core.queue.push(finished.frame());
+        ready.extend(due.into_iter().map(|f| wrap(output_picture(f))));
+    }
+}
+
+/// End of stream on `core`: a waiting first field, then every pending
+/// frame, into `ready`.
+fn flush_core<T: H264Sample>(
+    core: &mut Core<T>,
+    ready: &mut VecDeque<DecodedPicture>,
+    wrap: fn(OutputPicture<T>) -> DecodedPicture,
+) {
+    // A field whose output buffer cannot be allocated is dropped.
+    if core.finish_stream().is_ok() {
+        queue_finished(core, ready, wrap);
+    }
+    ready.extend(
+        core.queue
+            .flush()
+            .into_iter()
+            .map(|f| wrap(output_picture(f))),
+    );
 }

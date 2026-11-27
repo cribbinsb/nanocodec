@@ -472,11 +472,13 @@ in docs/FAQ.md#conformance and docs/analysis/decoder-compliance-gaps-2026-11-27.
 (12 dav2d 8-bit vectors, 18 avmenc v1.0.0 streams) bit-exact against avmdec
 v1.0.0 and dav2d (8-bit 4:2:0, one tile per frame;
 `docs/handoff/av2.md`). The H.264 decoder is a High and High 10 decoder
-of frames (8- to 10-bit 4:2:0/4:0:0 I/P/B, CAVLC and CABAC): on the whole
-ITU-T H.264.1 suite 110/190 streams pass MD5-exact against JM, every
-progressive Main (41), High (24) and High 10 (7) stream among them;
-interlace, FMO/ASO and SP/SI are not supported (`tools/ci/h264_conformance.sh`; details in
-[H.264 handoff](handoff/h264.md), "Decoder conformance").
+of frames and field pictures (8- to 10-bit 4:2:0/4:0:0 I/P/B, CAVLC and
+CABAC, FMO/ASO): on the whole ITU-T H.264.1 suite 150/190 streams pass
+MD5-exact against JM (2026-11-27), every progressive stream without SP/SI
+(113) and every interlaced stream without MBAFF frames (37) among them;
+MBAFF frames (38 streams) and SP/SI (2) are not supported
+(`tools/ci/h264_conformance.sh`; details in [H.264 handoff](handoff/h264.md),
+"Decoder: field pictures").
 
 The static browser demo supports webcam, local video and a built-in scene, with
 two independently configured codec/QP/preset/keyframe pipelines. It displays

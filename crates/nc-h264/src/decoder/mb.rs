@@ -16,7 +16,7 @@ use super::mvpred::MotionCache;
 use super::sample::Coefficient;
 use super::slice::SliceType;
 use super::syntax::{Block4x4, Coeffs, MbSyntax};
-use super::transform::{Dequantiser, Residual};
+use super::transform::{Dequantiser, Residual, Scan};
 use super::{DecodeError, Result};
 
 /// Table 7-11: `mb_type` 0 is `I_NxN`, 1..=24 `Intra_16x16`, 25 `I_PCM`.
@@ -240,9 +240,10 @@ fn residual_layer<S: MbSyntax, C: Coefficient>(
     let intra = cur.is_intra();
     let qp = i32::from(cur.qp);
     let i16x16 = matches!(cur.kind, MbKind::Intra16x16(_));
+    let scan = Scan::of(cur.field);
     if i16x16 {
         syntax.luma_dc(nb, cur, coeffs)?;
-        dq.luma_dc(coeffs, qp, residual);
+        dq.luma_dc(coeffs, (qp, scan), residual);
     }
     for b8 in 0..4 {
         if (cur.cbp_luma() >> b8) & 1 == 0 {
@@ -250,7 +251,7 @@ fn residual_layer<S: MbSyntax, C: Coefficient>(
         }
         if cur.transform_8x8 {
             syntax.luma_8x8(nb, cur, b8, coeffs)?;
-            dq.luma_8x8(coeffs, intra, qp, b8, residual);
+            dq.luma_8x8(coeffs, intra, (qp, scan), b8, residual);
             continue;
         }
         for i in 0..4 {
@@ -261,7 +262,7 @@ fn residual_layer<S: MbSyntax, C: Coefficient>(
                 Block4x4::Luma(x, y)
             };
             syntax.block_4x4(nb, cur, block, coeffs)?;
-            dq.luma_4x4(coeffs, i16x16, intra, qp, y * 4 + x, residual);
+            dq.luma_4x4(coeffs, (i16x16, intra), (qp, scan), y * 4 + x, residual);
         }
     }
     cur.nonzero = residual.luma_nonzero();
@@ -276,7 +277,7 @@ fn residual_layer<S: MbSyntax, C: Coefficient>(
         for comp in 0..2 {
             for b in 0..4 {
                 syntax.block_4x4(nb, cur, Block4x4::ChromaAc(comp, b), coeffs)?;
-                dq.chroma_ac(coeffs, intra, qp, comp, b, residual);
+                dq.chroma_ac(coeffs, intra, (qp, scan), (comp, b), residual);
             }
         }
     }

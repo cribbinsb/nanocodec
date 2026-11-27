@@ -8,6 +8,7 @@ use nc_common::{BitDepth, BitDepths, ColourDescription, ColourInfo};
 
 use super::reader::Reader;
 use super::scaling::{self, ScalingMatrix};
+use super::structure::Structure;
 use super::{DecodeError, Result};
 
 /// Range of `bit_depth_luma_minus8` / `bit_depth_chroma_minus8`
@@ -113,8 +114,24 @@ impl Sps {
         1 << self.log2_max_frame_num
     }
 
+    /// Macroblocks of a frame (`FrameHeightInMbs` rows).
     pub fn mbs(&self) -> usize {
         self.width_mbs * self.height_mbs
+    }
+
+    /// `PicHeightInMbs` of a picture of `structure`: a field has half the
+    /// frame's rows (eq. 7-25).
+    pub fn picture_height_mbs(&self, structure: Structure) -> usize {
+        if structure.is_field() {
+            self.height_mbs / 2
+        } else {
+            self.height_mbs
+        }
+    }
+
+    /// `PicSizeInMbs` of a picture of `structure` (eq. 7-26).
+    pub fn picture_mbs(&self, structure: Structure) -> usize {
+        self.width_mbs * self.picture_height_mbs(structure)
     }
 
     /// The visible (cropped) size.

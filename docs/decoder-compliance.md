@@ -35,7 +35,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 
 | Codec | implemented | in progress | open | proposed exception |
 |---|---|---|---|---|
-| H.264 | 2 | 5 | 1 | 2 |
+| H.264 | 3 | 4 | 1 | 2 |
 | HEVC | 0 | 1 | 1 | 1 |
 | VVC | 0 | 4 | 2 | 1 |
 | AV1 | 0 | 1 | 1 | 1 |
@@ -47,7 +47,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 
 | Feature | Spec | Profiles | Status | Rejection names |
 |---|---|---|---|---|
-| Field pictures (PAFF) | H.264 §7.3.3 `field_pic_flag`, §8.2.4.2.5 | Main, Extended, High and above | in progress (H.264 interlace agent) | `H264 field pictures` |
+| Field pictures (PAFF) | H.264 §7.3.3 `field_pic_flag`, §8.2.4.2.5 | Main, Extended, High and above | implemented (2026-11-27: the 37 interlaced H.264.1 streams without MBAFF pass) | |
 | MBAFF frames | H.264 §7.3.4, §6.4.10 | Main, Extended, High and above | in progress (H.264 interlace agent) | `H264 MBAFF frames` |
 | Pictures above level 5.2 (levels 6 to 6.2, 8K) | H.264 Table A-1 | all, levels 6 to 6.2 | in progress (compliance-extras agent: VVC NAL/layer/VPS ids, H.264 level 6, VP9 profile 1 sizing, WASM monochrome) | `H264 picture size` |
 | 4:2:2 and 4:4:4 chroma, separate colour planes, lossless transform bypass, more than 10 bits | H.264 §7.4.2.1.1, §8.5.15, A.2.6 to A.2.11 | High 4:2:2, High 4:4:4 Predictive, their Intra profiles | in progress (non-4:2:0 chroma agent: H.264 High 4:2:2 / 4:4:4) | `H264 chroma format above 4:2:0` `H264 separate colour planes` `H264 lossless transform bypass` `H264 bit depth above 10` |

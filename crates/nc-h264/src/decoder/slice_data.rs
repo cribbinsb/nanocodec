@@ -36,6 +36,8 @@ pub(super) struct SliceDecoder<'a, T: H264Sample> {
     /// `MbToSliceGroupMap` of a picture with slice groups.
     pub slice_groups: Option<&'a [u8]>,
     pub width_mbs: usize,
+    /// A field picture: its macroblocks are field macroblocks.
+    pub field: bool,
     /// `MbState::slice` of this slice's macroblocks.
     pub slice_no: u32,
     pub residual: &'a mut Residual<T::Coeff>,
@@ -80,7 +82,11 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
         // Decoded in place: every neighbour precedes `addr`.
         let (before, rest) = self.mbs.split_at_mut(addr);
         let cur = &mut rest[0];
-        cur.reset(self.slice_no, self.params.slice_type == SliceType::B);
+        cur.reset(
+            self.slice_no,
+            self.params.slice_type == SliceType::B,
+            self.field,
+        );
         let nb = Neighbours::of(before, self.width_mbs, addr, self.slice_no);
         #[cfg(feature = "analysis")]
         let (qp_pred, start) = (self.qp, syntax.bits_consumed());
@@ -134,6 +140,7 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
                 slices: self.slices,
                 monochrome: self.recon.monochrome,
                 depths: self.recon.depths,
+                field: self.field,
             };
             self.deblocker.filter_through(row, &mut self.planes, &ctx);
         }
