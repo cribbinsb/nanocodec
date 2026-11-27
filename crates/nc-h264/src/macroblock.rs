@@ -592,6 +592,10 @@ pub fn transform_macroblock(
 /// The luma half of [`transform_macroblock`]: the residual of `luma`
 /// transformed and quantised into `out` (whose kind and patterns the caller
 /// reset), the quadrants in `zero_quadrants` (8x8 kind) left uncoded.
+///
+/// Sparse luma elimination for 8x8 transform blocks, with the same
+/// per-quadrant and macroblock thresholds as 4x4, uses
+/// [`Dsp::h264_eliminate_luma_8x8`] with the quantiser's counts.
 // Always inlined: `transform_macroblock` ran this code inline before the
 // split; as a call it cost the macroblock coder 0.2 % more instructions.
 #[allow(clippy::too_many_arguments)]
