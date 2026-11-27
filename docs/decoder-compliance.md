@@ -41,7 +41,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 | HEVC | 1 | 0 | 1 | 2 | 1 |
 | VVC | 5 | 1 | 0 | 1 | 0 |
 | AV1 | 2 | 0 | 0 | 1 | 0 |
-| VP9 | 1 | 1 | 2 | 0 | 0 |
+| VP9 | 3 | 1 | 0 | 0 | 0 |
 | AV2 | 0 | 7 | 0 | 0 | 2 |
 | Browser (WASM) module | 1 | 0 | 0 | 0 | 0 |
 
@@ -157,8 +157,8 @@ Not feature gaps:
 |---|---|---|---|---|
 | 4:2:2, 4:4:0, 4:4:4 chroma (and sRGB) | VP9 §6.2 `color_config`, §7.2 | 1, 3 | implemented (libvpx's 9 profile 1/3 vectors 9/9 MD5-exact; `docs/handoff/chroma-formats.md`) | |
 | Profile 1 frame sizing (chroma subsampling in reference-sized frames) | VP9 §7.2 `frame_size_with_refs` | 1, 3 | in progress (non-4:2:0 chroma agent, with the row above, which landed profiles 1 and 3 in 124deac4b; the compliance-extras agent's sizing is superseded) | |
-| Our VP9 spatial SVC, L3T1 with inter-layer prediction off (`spatial.inter_layer=0`): operating point 0 | VP9 §6.1 superframes, show_frame | 0 (our spatial SVC streams) | open (found 2026-11-27 by the 0.8.0 pre-flight, `tools/ci/syntax_stress.py --quick`, 4 of 256 streams, every size; a non-default mode, not changed by 0.8.0's changes): ffmpeg decodes more than the expected 12 frames from the operating-point-0 stream; VP9 SVC agent | |
-| Our VP9 spatial SVC, sparse enhancement (`spatial.enhancement_interval=4`, `spatial.inter_layer=0`, L2T2): operating point 0 | VP9 §6.1 superframes, show_frame | 0 (our spatial SVC streams) | open (found 2026-11-27 by the 0.8.0 pre-flight, `tools/ci/syntax_stress.py --quick`, 4 of 256 streams, every size; a non-default mode, not changed by 0.8.0's changes): our decoder at `--operating-point 0` outputs 9 frames where 3 are expected; VP9 SVC agent | |
+| Our VP9 spatial SVC, L3T1 with inter-layer prediction off (`spatial.inter_layer=0`): operating point 0 | VP9 §6.1 superframes, show_frame | 0 (our spatial SVC streams) | implemented (found 2026-11-27 by the 0.8.0 pre-flight, `tools/ci/syntax_stress.py --quick`, 4 of 256 streams: ffmpeg output 14 frames at operating point 0 where the gate expected 12; no stream, extractor or decoder fault: a VP9 enhancement frame of a key unit cannot be a key frame (§7.2, all eight slots) nor a shown intra-only one (§6.2), so with independent layers it is an inter frame on the base key's slots, and the extractor rightly forwards that key with it (shown, so ffmpeg outputs it too); vpxdec, ffmpeg and ours agree MD5-exactly on every extracted operating point. The syntax-stress / landing gate's expected-frame model (`eval/nceval/conformance.py` `vp9_forwarded_layers`) left the key out; fixed 2026-11-27, with `independent_layer_views_forward_the_base_key_on_key_units` (nc-vp9 roundtrip) and `eval/tests/test_vp9.py`) | |
+| Our VP9 spatial SVC, sparse enhancement (`spatial.enhancement_interval=4`, `spatial.inter_layer=0`, L2T2): operating point 0 | VP9 §6.1 superframes, show_frame | 0 (our spatial SVC streams) | implemented (found 2026-11-27 by the 0.8.0 pre-flight, 4 of 256 streams: ours output 9 frames at `--operating-point 0` where the gate expected 3; the same cause as the row above: with the base key forwarded on the key unit nothing is stripped there, so the top view shows the base until the first enhancement frame coded without it, as the extractor's no-look-ahead rule intends) | |
 
 Not feature gaps:
 

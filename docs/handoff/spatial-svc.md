@@ -1491,6 +1491,16 @@ Branch `feature/svc-key` (Stage 2 commit, worktree `~/nanocodec-data/worktrees/s
   is lost on Key TU 0, however, the receiver's DPB slots `0..=7` still hold `S0`'s
   dimensions (`180p` or `360p`), so non-key standalone `intra_only` repairs force
   `size_from_ref = None` (`backend.rs`) and write explicit 16-bit dimensions.
+- **Independent layers still need the base key on a key unit (2026-11-27):** a VP9
+  enhancement frame of a key unit can be neither a key frame (it refreshes all eight slots)
+  nor, shown, intra-only (`intra_only` is coded only when `show_frame = 0`, `VP9 §6.2`), so
+  with `spatial.inter_layer = 0` it is an inter frame of intra blocks on the slots the base
+  key filled (`begin_frame`, backend.rs). `Vp9StreamExtractor` therefore forwards `S0`'s key
+  with every view's frame there (every layer is shown, so ffmpeg outputs both), and on a
+  sparse enhancement the top view shows `S0` until the first enhancement frame coded without
+  it. The layer table's `inter_layer_ref` stays 0 (nothing is predicted from `S0`); the gate's
+  model is `vp9_forwarded_layers` (`eval/nceval/conformance.py`), tested by
+  `independent_layer_views_forward_the_base_key_on_key_units` (nc-vp9 roundtrip).
 - **Per-layer probability contexts (`BackendSpatial::context_use`, `VP9 §6.2`, `§7.2`, `§8.4`):**
   VP9 provides four probability contexts (`0..=3`); 3-layer SVC assigns
   `frame_context_idx = spatial_id` (`0, 1, 2`):

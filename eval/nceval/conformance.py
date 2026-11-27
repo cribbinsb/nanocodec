@@ -920,6 +920,37 @@ def gate_av1_operating_points(bitstream: Path, layer_md5: Path,
     return GateResult(True, level=GateLevel.FULL.value)
 
 
+#: A VP9 layer table row: (spatial_id, temporal_layer, width, height, md5,
+#: op_mask, inter_layer_ref, frame_type), as `gate_vp9_operating_points` reads it.
+Vp9LayerRow = tuple[int, int, int, int, str, int, int, str]
+
+
+def vp9_forwarded_layers(sel: Vp9LayerRow, below_kept: list[Vp9LayerRow],
+                         key_unit: bool) -> list[Vp9LayerRow]:
+    """The frames of one VP9 unit, lowest first, that the extractor forwards with
+    the selected frame `sel` when it may strip lower layers: `sel`, the lower
+    frames it predicts from (`inter_layer_ref`, each from the layer below), and
+    on a key unit the base key frame. An enhancement frame of a key unit cannot
+    be a key frame (that refreshes all eight slots, VP9 §7.2, losing the base's)
+    nor a shown intra-only frame (`intra_only` is coded only when
+    `show_frame = 0`, VP9 §6.2), so with independent layers it is an inter frame
+    of intra blocks whose references are the slots the base key filled (nc-vp9
+    `backend.rs` `begin_frame`): every decoder needs that key, though nothing
+    is predicted from it (`inter_layer_ref` 0). `below_kept` is the unit's
+    frames of the operating point up to `sel`, lowest first."""
+    chain = [sel]
+    cur = sel
+    while cur[6] != 0 and cur[0] > 0:
+        prev = next((e for e in reversed(below_kept) if e[0] == cur[0] - 1), None)
+        if prev is None:
+            break
+        chain.append(prev)
+        cur = prev
+    if key_unit and chain[-1][0] > 0 and below_kept and below_kept[0][0] == 0:
+        chain.append(below_kept[0])
+    return chain[::-1]
+
+
 def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
                               own_decoder: Path | None = None,
                               standard: bool = True) -> GateResult:
@@ -932,7 +963,7 @@ def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
     from .svcbase import (VP9_ERROR_RESILIENT_BIT, VP9_SHOW_FRAME_BIT, ivf_frames,
                           vp9_coded_layers)
 
-    tus: dict[int, list[tuple[int, int, int, int, str, int, int, str]]] = {}
+    tus: dict[int, list[Vp9LayerRow]] = {}
     with layer_md5.open(newline="") as handle:
         for row in csv.DictReader(handle):
             sid = int(row["spatial_id"])
@@ -997,17 +1028,11 @@ def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
             below_kept = [e for e in kept if e[0] <= sel[0]]
             ext_frames = below_kept
             if (sel[0] + 1 < num_spatial) or top_is_hidden or top_is_resilient:
-                chain = [sel]
-                cur = sel
-                while cur[6] != 0 and cur[0] > 0:
-                    prev = next((e for e in reversed(below_kept) if e[0] == cur[0] - 1), None)
-                    if prev is None:
-                        break
-                    chain.append(prev)
-                    cur = prev
+                key_unit = layers[0][0] == 0 and layers[0][7] == "Key"
+                chain = vp9_forwarded_layers(sel, below_kept, key_unit)
                 if len(chain) < len(below_kept):
                     stripped_lower_since_key = True
-                ext_frames = chain[::-1]
+                ext_frames = chain
             ext_shown.append((sel[2], sel[3], sel[4]))
             ext_all.extend((e[2], e[3], e[4]) for e in (ext_frames if every_layer_shown else [sel]))
         return shown, ext_shown, shown_all, ext_all
