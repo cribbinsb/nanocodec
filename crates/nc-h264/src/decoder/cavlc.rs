@@ -145,11 +145,6 @@ impl<'a, 't, T> CavlcSyntax<'a, 't, T> {
         }
     }
 
-    /// `mb_skip_run`.
-    pub fn mb_skip_run(&mut self) -> Result<u32> {
-        self.reader.ue()
-    }
-
     /// `residual_block_cavlc()` of up to `max_coeffs` coefficients with
     /// context `nc` (-1: chroma DC); returns `TotalCoeff`.
     ///
@@ -304,6 +299,26 @@ pub(crate) fn block_for_tests(bytes: &[u8], nc: i32, max_coeffs: usize) -> Vec<i
         levels[scan] = level;
     }
     levels
+}
+
+/// The slice-level elements of a CAVLC `slice_data()` (§7.3.4) beside the
+/// macroblock layer: `mb_skip_run` and the end of the slice data.
+pub(super) trait CavlcSlice: MbSyntax {
+    fn mb_skip_run(&mut self) -> Result<u32>;
+    /// `more_rbsp_data()`.
+    fn more_rbsp_data(&self) -> bool;
+}
+
+impl<T> CavlcSlice for CavlcSyntax<'_, '_, T> {
+    #[inline]
+    fn mb_skip_run(&mut self) -> Result<u32> {
+        self.reader.ue()
+    }
+
+    #[inline]
+    fn more_rbsp_data(&self) -> bool {
+        self.reader.more_rbsp_data()
+    }
 }
 
 /// `nC` of the luma 4x4 block (`x4`, `y4`) of `cur`.

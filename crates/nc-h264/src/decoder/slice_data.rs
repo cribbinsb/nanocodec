@@ -4,7 +4,7 @@
 //! order or, with slice groups, along `NextMbAddress` (eq. 8-16).
 
 use super::cabac_syntax::CabacSyntax;
-use super::cavlc::CavlcSyntax;
+use super::cavlc::CavlcSlice;
 use super::deblock::{DeblockContext, RowDeblocker, SliceFilter};
 use super::mb::{self, MbExtra, SliceParams};
 use super::mbstate::{MbState, Neighbours};
@@ -162,8 +162,9 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
         }
     }
 
-    /// The CAVLC macroblock loop from `first_mb`.
-    pub fn cavlc(&mut self, syntax: &mut CavlcSyntax<'_, '_, T>, first_mb: usize) -> Result<()> {
+    /// The CAVLC macroblock loop from `first_mb`, of a whole slice or of
+    /// a partitioned one.
+    pub fn cavlc<S: CavlcSlice>(&mut self, syntax: &mut S, first_mb: usize) -> Result<()> {
         let mut addr = first_mb;
         loop {
             if !self.params.slice_type.is_intra() {
@@ -175,13 +176,13 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
                     self.macroblock(syntax, addr, |_, _| true)?;
                     addr = self.next_addr(addr);
                 }
-                if run > 0 && !syntax.reader.more_rbsp_data() {
+                if run > 0 && !syntax.more_rbsp_data() {
                     return Ok(());
                 }
             }
             self.macroblock(syntax, addr, |_, _| false)?;
             addr = self.next_addr(addr);
-            if !syntax.reader.more_rbsp_data() {
+            if !syntax.more_rbsp_data() {
                 return Ok(());
             }
         }

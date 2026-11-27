@@ -459,7 +459,10 @@ fn intra_nxn_modes<S: MbSyntax>(
 /// `predIntra4x4PredMode` / `predIntra8x8PredMode` of the block whose first
 /// 4x4 block is (`x`, `y`): DC when a neighbour is missing (or inter under
 /// `constrained_intra_pred_flag`), else the smaller neighbouring mode, with
-/// non-`I_NxN` neighbours counting as DC.
+/// neighbours without block modes (not `I_NxN` or `SI`) counting as DC.
+/// Inline: the partitioned slice syntax's instance of the macroblock layer
+/// is a second caller, which took it out of line (+0.1 % on CAVLC High).
+#[inline]
 fn predicted_intra_mode(
     params: &SliceParams<'_>,
     nb: &Neighbours<'_>,

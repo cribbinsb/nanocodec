@@ -28,6 +28,7 @@ use super::inter::{IMPLICIT_LOG2_DENOM, InterContext, InterKernels, Weighting};
 use super::mb::{MbExtra, SliceParams};
 use super::mbstate::MbState;
 use super::output::{DecodedFrame, OutputQueue};
+use super::partition::{self, PartitionedCavlc};
 use super::poc::{FramePoc, PocState};
 use super::pool::PicturePool;
 use super::pps::{BipredWeights, Pps};
@@ -259,17 +260,28 @@ impl<T: H264Sample> Core<T> {
         Ok(())
     }
 
-    /// One slice NAL unit's RBSP; returns whether it completed a picture
+    /// One slice, from its NAL unit's RBSP or its partitions; returns whether it completed a picture
     /// (a frame or a field; frames then wait in [`Self::take_finished`]).
     pub fn slice(
         &mut self,
-        rbsp: &[u8],
+        data: SliceData<'_>,
         (idr, nal_ref_idc): (bool, u32),
         (sps, pps): (&Arc<Sps>, &Arc<Pps>),
     ) -> Result<bool> {
         let (sps, pps) = (sps.clone(), pps.clone());
+        let rbsp = match data {
+            SliceData::Whole(rbsp) | SliceData::Partitioned { a: rbsp, .. } => rbsp,
+        };
         let mut reader = Reader::new(rbsp);
         let header = slice::parse(&mut reader, &sps, &pps, idr, nal_ref_idc)?;
+        let source = match data {
+            SliceData::Whole(_) => SliceSource::Whole(reader),
+            SliceData::Partitioned { residuals, .. } => {
+                partition::parse_slice_id(&mut reader)?;
+                let [b, c] = residuals.map(|rbsp| residual_reader(rbsp, &pps));
+                SliceSource::Partitioned([reader, b?, c?])
+            }
+        };
         if header.redundant_pic_cnt > 0 {
             // A slice of a redundant coded picture: a decoder may discard
             // it, the primary coded picture being decoded (§7.4.3).
@@ -298,7 +310,7 @@ impl<T: H264Sample> Core<T> {
         if !Arc::ptr_eq(&current.sps, &sps) {
             return Err(DecodeError::Malformed("slice of another picture"));
         }
-        self.decode_slice_data(&pps, &header, reader)?;
+        self.decode_slice_data(&pps, &header, source)?;
         let current = self.current.as_ref().expect("picture in progress");
         if current.decoded < current.sps.picture_mbs(current.header.structure) {
             return Ok(false);
@@ -481,7 +493,7 @@ impl<T: H264Sample> Core<T> {
         &mut self,
         pps: &Pps,
         header: &SliceHeader,
-        reader: Reader<'_>,
+        source: SliceSource<'_>,
     ) -> Result<()> {
         let current = self.current.as_mut().expect("picture in progress");
         let sps = current.sps.clone();
@@ -573,7 +585,7 @@ impl<T: H264Sample> Core<T> {
             #[cfg(feature = "analysis")]
             cabac: pps.cabac,
         };
-        decode_macroblocks(&mut decoder, reader, (pps, header), &self.cavlc)?;
+        decode_macroblocks(&mut decoder, source, (pps, header), &self.cavlc)?;
         current.decoded += decoder.decoded;
         Ok(())
     }
@@ -690,21 +702,60 @@ impl<T: H264Sample> Core<T> {
 /// The macroblock loop of a slice over its data, by entropy coder.
 fn decode_macroblocks<T: H264Sample>(
     decoder: &mut SliceDecoder<'_, T>,
-    reader: Reader<'_>,
+    source: SliceSource<'_>,
     (pps, header): (&Pps, &SliceHeader),
     cavlc: &CavlcTables,
 ) -> Result<()> {
-    if pps.cabac {
-        let engine = Cabac::new(
-            reader.remaining_bytes(),
-            header.slice_type,
-            header.cabac_init_idc,
-            header.qp,
-        )?;
-        decoder.cabac(&mut CabacSyntax::new(engine), header.first_mb)
-    } else {
-        decoder.cavlc(&mut CavlcSyntax::<T>::new(reader, cavlc), header.first_mb)
+    match source {
+        SliceSource::Whole(reader) if pps.cabac => {
+            let engine = Cabac::new(
+                reader.remaining_bytes(),
+                header.slice_type,
+                header.cabac_init_idc,
+                header.qp,
+            )?;
+            decoder.cabac(&mut CabacSyntax::new(engine), header.first_mb)?;
+        }
+        SliceSource::Whole(reader) => {
+            decoder.cavlc(&mut CavlcSyntax::<T>::new(reader, cavlc), header.first_mb)?;
+        }
+        SliceSource::Partitioned(readers) => {
+            let cip = pps.constrained_intra_pred;
+            let mut syntax = PartitionedCavlc::<T>::new(readers, cavlc, cip);
+            decoder.cavlc(&mut syntax, header.first_mb)?;
+        }
     }
+    Ok(())
+}
+
+/// The coded data of one slice: a slice NAL unit's RBSP, or partition A's
+/// and those of the residual partitions B and C that are present
+/// (§7.3.2.9, CAVLC only: the Extended profile has no CABAC).
+#[derive(Debug, Clone, Copy)]
+pub(super) enum SliceData<'a> {
+    Whole(&'a [u8]),
+    Partitioned {
+        a: &'a [u8],
+        residuals: [Option<&'a [u8]>; 2],
+    },
+}
+
+/// Where a slice's data is read, after its header.
+enum SliceSource<'a> {
+    Whole(Reader<'a>),
+    /// Partitions A, B and C, each at its slice data.
+    Partitioned([Reader<'a>; 3]),
+}
+
+/// A reader at the slice data of residual partition `rbsp`, or over no
+/// data for an absent partition.
+fn residual_reader<'a>(rbsp: Option<&'a [u8]>, pps: &Pps) -> Result<Reader<'a>> {
+    let Some(rbsp) = rbsp else {
+        return Ok(Reader::new(&[]));
+    };
+    let mut reader = Reader::new(rbsp);
+    partition::parse_residual_header(&mut reader, pps)?;
+    Ok(reader)
 }
 
 /// The weighting of a slice's predictions (§8.4.2.3).
