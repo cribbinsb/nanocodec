@@ -946,6 +946,9 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
     else:
         done = scored(base)
         encodes = [r for r in encodes if needs_score(r, done, a.rescore)]
+    # timing check jobs (`check-...|family|clip|rate`) are timed, never scored: their id has the
+    # family where a clip belongs, and a box staged them as clips (2026-11-27)
+    encodes = [r for r in encodes if not r["id"].startswith("check")]
     clips = sorted({r["id"].split("|")[1] for r in encodes})
     mine = set(clips[index::a.boxes])  # whole clips per box: only its clips are uploaded
     # a replacement box skips what this slot's earlier boxes already scored (checkpointed)
