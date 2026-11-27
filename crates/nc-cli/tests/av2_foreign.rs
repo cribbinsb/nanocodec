@@ -21,7 +21,11 @@ use std::process::Command;
 const HASHES: &str = include_str!("data/av2-foreign.md5");
 
 /// Where the corpus keeps its streams, relative to its root.
-const STREAM_DIRS: [&str; 2] = ["streams", "vectors/dav2d-test-data/avm"];
+const STREAM_DIRS: [&str; 3] = [
+    "streams",
+    "vectors/dav2d-test-data/avm",
+    "vectors/dav2d-test-data/avm-10bit",
+];
 
 fn corpus() -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("NC_AV2_FOREIGN") {

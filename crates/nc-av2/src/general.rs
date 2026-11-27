@@ -5,9 +5,12 @@
 //! the same code ([`sample`], [`instance`]).
 //!
 //! Not supported yet (each rejected as [`nc_common::decode::DecodeError::Unsupported`]
-//! by name): monochrome (4:0:0) and the 4:2:2 and 4:4:4 formats, multi-frame header OBUs, bridge frames, wedge compound
-//! blocks whose frame stores a motion field, and embedded or extended
-//! layers.
+//! by name): monochrome (4:0:0) and the 4:2:2 and 4:4:4 formats, bridge
+//! frames, wedge compound blocks whose frame stores a motion field, and
+//! extended layers (several streams multiplexed). Embedded layers decode,
+//! but not yet the temporal motion candidates of a reference of the same
+//! display order in a lower layer (docs/handoff/av2.md "Multi-frame headers
+//! and layers").
 //!
 //! Structure and arithmetic follow dav2d (commit 237229e; Copyright ©
 //! 2018-2026 `VideoLAN` and dav2d authors, BSD-2-Clause, see
@@ -28,6 +31,7 @@ pub mod film_grain;
 pub mod filters;
 pub mod frame_header;
 pub mod instance;
+pub mod multi_frame_header;
 pub mod output;
 pub mod references;
 pub mod sample;

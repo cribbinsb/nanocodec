@@ -27,7 +27,8 @@ use super::frame_header::{
     self, Context, FrameHeader, FrameType, MAX_SLOTS, Parsed, ShowExisting, SlotHeader,
     TIP_FRAME_MODE, obu_type,
 };
-use super::output::{OutputOrder, Release};
+use super::multi_frame_header::{self, MultiFrameHeaders};
+use super::output::{OutputOrder, Position, Release};
 use super::references::{self, MAX_REFERENCES};
 use super::sample::Av2Sample;
 use super::sequence::{self, SequenceHeader};
@@ -44,6 +45,11 @@ use nc_dsp::av2_dec::wedge::InterMasks;
 pub(super) mod other_obu {
     pub const SEQUENCE_HEADER: u8 = 1;
     pub const TEMPORAL_DELIMITER: u8 = 2;
+    pub const MULTI_FRAME_HEADER: u8 = 3;
+    pub const BUFFER_REMOVAL_TIMING: u8 = 15;
+    pub const LAYER_CONFIGURATION_RECORD: u8 = 16;
+    pub const ATLAS_SEGMENT: u8 = 17;
+    pub const OPERATING_POINT_SET: u8 = 18;
     pub const METADATA: u8 = 8;
     pub const METADATA_GROUP: u8 = 9;
     pub const FILM_GRAIN_MODEL: u8 = 23;
@@ -138,6 +144,8 @@ struct State<T: Av2Sample> {
     data: [Option<SlotData<T>>; MAX_SLOTS],
     /// The film grain models FGM OBUs set, by id (dav2d `c->fgm`).
     grain_models: film_grain::Models,
+    /// The multi-frame headers, by id (AVM `mfh_params`).
+    multi_frame_headers: MultiFrameHeaders,
     /// Frames decoded so far: the identity of the next.
     frames: u32,
     /// Which pictures go out when.
@@ -177,6 +185,9 @@ pub(crate) struct Core<T: Av2Sample> {
     /// The frame whose later tile groups are still to come in this
     /// temporal unit.
     pending: Option<PendingFrame>,
+    /// A frame header came in the current temporal unit (dav2d
+    /// `seen_layer_in_tu`).
+    frame_in_unit: bool,
 }
 
 /// A block-trace sink ([`Core::trace_blocks`]).
@@ -276,6 +287,7 @@ impl<T: Av2Sample> Core<T> {
     }
 
     fn decode_obus(&mut self, unit: &[u8]) -> Result<()> {
+        self.frame_in_unit = false;
         let mut remaining = unit;
         while !remaining.is_empty() {
             let (obu, rest) = obu::parse(remaining)?;
@@ -340,6 +352,24 @@ impl<T: Av2Sample> Core<T> {
             .of::<T>()
     }
 
+    /// A closed-loop key frame that starts a temporal unit: output every
+    /// hidden frame still due, restart the output order, and empty the
+    /// slots it does not refresh (with several embedded layers it refreshes
+    /// only some; AVM `read_uncompressed_header` and `flush_remaining_frames`,
+    /// dav2d after 237229e `dav2d_parse_obus`).
+    fn restart_references(&mut self, refresh: u16) {
+        self.flush();
+        self.state.order.restart();
+        for slot in 0..MAX_SLOTS {
+            if refresh & (1 << slot) == 0 {
+                self.state.headers[slot] = None;
+                if let Some(held) = self.state.data[slot].take() {
+                    self.retired.push(held.picture);
+                }
+            }
+        }
+    }
+
     /// End of stream: queue the hidden frames still due for output.
     pub fn flush(&mut self) {
         for slot in self.state.order.flush(&self.state.headers) {
@@ -399,18 +429,16 @@ impl<T: Av2Sample> Core<T> {
 
     fn decode_obu(&mut self, unit: &obu::Obu<'_>) -> Result<()> {
         let kind = unit.header.obu_type;
-        if unit.header.embedded_id != 0 {
-            return Err(DecodeError::Unsupported("AV2 embedded layers"));
-        }
+        // Extended layers are separate streams multiplexed together (AVM
+        // `xlayer_id` contexts); embedded layers decode like any frame.
         if !matches!(unit.header.extended_id, 0 | obu::GLOBAL_XLAYER_ID) {
             return Err(DecodeError::Unsupported("AV2 extended layers"));
         }
         if let Some(sequence) = &self.state.sequence
-            && unit.header.temporal_id > sequence.max_temporal_layer
+            && (unit.header.temporal_id > sequence.max_temporal_layer
+                || unit.header.embedded_id > sequence.max_embedded_layer)
         {
-            return Err(DecodeError::Malformed(
-                "AV2 temporal layer above the sequence's",
-            ));
+            return Err(DecodeError::Malformed("AV2 layer above the sequence's"));
         }
         match kind {
             other_obu::SEQUENCE_HEADER => self.sequence_header(unit.payload),
@@ -420,14 +448,23 @@ impl<T: Av2Sample> Core<T> {
                 }
                 film_grain::parse(unit.payload, &mut self.state.grain_models)
             }
+            other_obu::MULTI_FRAME_HEADER => {
+                multi_frame_header::parse(unit.payload, &mut self.state.multi_frame_headers)
+            }
             other_obu::TEMPORAL_DELIMITER
             | other_obu::METADATA
             | other_obu::METADATA_GROUP
             | other_obu::CONTENT_INTERPRETATION
-            | other_obu::PADDING => Ok(()),
+            | other_obu::PADDING
+            // Layer and operating point descriptions and timing: what a
+            // decoder would select or schedule; decoding every layer, as
+            // avmdec and dav2d do by default, needs none of them.
+            | other_obu::BUFFER_REMOVAL_TIMING
+            | other_obu::LAYER_CONFIGURATION_RECORD
+            | other_obu::ATLAS_SEGMENT
+            | other_obu::OPERATING_POINT_SET => Ok(()),
             _ if obu_type::is_frame(kind) => self.frame(unit),
-            // Multi-frame headers, quantizer matrices, layer and operating
-            // point OBUs.
+            // Quantizer matrices and multi-stream decoder operation.
             _ => Err(DecodeError::Unsupported("AV2 OBU type outside the decoder")),
         }
     }
@@ -457,7 +494,8 @@ impl<T: Av2Sample> Core<T> {
         for held in std::mem::take(&mut self.state.data).into_iter().flatten() {
             self.retired.push(held.picture);
         }
-        self.state.order = OutputOrder::new(parsed.inter.order_hint_bits);
+        self.state.order =
+            OutputOrder::new(parsed.inter.order_hint_bits, parsed.max_embedded_layer);
         self.state.sequence = Some(Rc::new(parsed));
         Ok(())
     }
@@ -479,6 +517,8 @@ impl<T: Av2Sample> Core<T> {
         }
         // A new frame header drops a frame still short of tiles, as dav2d.
         self.pending = None;
+        let first_in_unit = !self.frame_in_unit;
+        self.frame_in_unit = true;
         let header_start = bits.remaining_bits();
         let context = Context {
             sequence,
@@ -486,12 +526,16 @@ impl<T: Av2Sample> Core<T> {
             obu_type: kind,
             temporal_layer: unit.header.temporal_id,
             embedded_layer: unit.header.embedded_id,
+            multi_frame_headers: &self.state.multi_frame_headers,
         };
         let parsed = frame_header::parse(&context, &mut bits, &mut |_, _| {})?;
         let header_bits = header_start - bits.remaining_bits();
         match parsed {
             Parsed::ShowExisting(shown) => self.show_existing(shown),
             Parsed::Frame(header) => {
+                if kind == obu_type::CLOSED_LOOP_KEY && first_in_unit {
+                    self.restart_references(header.refresh);
+                }
                 if obu_type::is_header_only(kind) {
                     bits.trailing_bits()?;
                     // A TIP frame is predicted whole from its TIP
@@ -561,7 +605,7 @@ impl<T: Av2Sample> Core<T> {
         self.queue_output(
             (&data.picture, data.size),
             grain.as_ref(),
-            header.header.order,
+            Position::of(&header.header),
         )?;
         if header.header.frame_type == FrameType::Key {
             for index in 0..MAX_SLOTS {
@@ -708,7 +752,7 @@ impl<T: Av2Sample> Core<T> {
         let size = (header.width as usize, header.height as usize);
         let grain = self.output_grain(header.film_grain)?;
         if header.show_immediate {
-            self.queue_output((&picture, size), grain.as_ref(), header.order)?;
+            self.queue_output((&picture, size), grain.as_ref(), Position::of(&header))?;
         } else if self.invisible {
             self.output.push_back(Output {
                 picture: Rc::clone(&picture),
@@ -1075,20 +1119,20 @@ impl<T: Av2Sample> Core<T> {
         }
     }
 
-    /// Queue a picture of display order `order` for output with its
-    /// `grain`, and the hidden frames it releases.
+    /// Queue a picture at output `position` with its `grain`, and the
+    /// hidden frames it releases.
     /// # Errors
-    /// Rejects a repeat of the last output's display order.
+    /// Rejects a repeat of the last output's position.
     fn queue_output(
         &mut self,
         (picture, size): (&Rc<Picture<T>>, (usize, usize)),
         grain: Option<&OutputGrain>,
-        order: u32,
+        position: Position,
     ) -> Result<()> {
         let released = self
             .state
             .order
-            .show(&self.state.headers, order)
+            .show(&self.state.headers, position)
             .ok_or(DecodeError::Malformed("AV2 output order repeats a frame"))?;
         for release in released {
             match release {

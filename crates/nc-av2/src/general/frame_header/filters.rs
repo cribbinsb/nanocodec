@@ -198,10 +198,17 @@ fn deblock(parser: &mut Parser<'_, '_, '_, '_>, header: &mut FrameHeader) -> Res
         if header.frame_type == FrameType::Inter && parser.context.sequence.inter.deblock_sub_pu {
             d.sub_pu = bits.read_bit()?;
         }
-        d.level_y = [bits.read_bit()?, bits.read_bit()?];
+        // A multi-frame header may set the switches for its frames (AVM
+        // `setup_loopfilter`).
+        let named = parser.multi_frame_header.and_then(|named| named.deblock);
+        let mut flag = |index: usize| match named {
+            Some(flags) => Ok(flags[index]),
+            None => bits.read_bit(),
+        };
+        d.level_y = [flag(0)?, flag(1)?];
         if d.level_y[0] || d.level_y[1] {
-            d.level_u = bits.read_bit()?;
-            d.level_v = bits.read_bit()?;
+            d.level_u = flag(2)?;
+            d.level_v = flag(3)?;
         }
         let width = u32::from(parser.context.sequence.filters.deblock_param_bits);
         let offset = 1_i32 << (width - 1);

@@ -223,8 +223,9 @@ conformance av2 18/18):
   selection, BAWP, warp delta, motion fields, CCSO reuse); sequence-level
   tools are still rejected by the subset sequence parse of the same OBU
   (which now takes reordered output as a `Variants` field). TIP and bridge
-  frames, film grain synthesis, multi-frame headers and QM OBUs are
-  rejected; FGM, metadata and content-interpretation OBUs are skipped.
+  frames, film grain synthesis and QM OBUs are rejected; FGM, metadata,
+  content-interpretation, multi-frame header and layer OBUs are read or
+  skipped ("Multi-frame headers and layers" below).
 - Inter frames of other encoders (single-reference blocks): implicit
   references ranked as AVM ranks them and the primary reference chosen by
   the decoder (`general::references`, from dav2d `get_ref_frames` and
@@ -379,6 +380,47 @@ restoration units are looked up by dav2d's column walk (`unit_columns`).
 Found on the way: CfL on 64x64 chroma (128x128 blocks) overran nc-dsp's
 32x32 buffer (fixed). Not applied: `disable_loopfilters_across_tiles`
 (dav2d ignores it, avmdec does not; they disagree on such streams).
+
+### Multi-frame headers and layers (2026-11-27, gaps 15 and 17)
+**Multi-frame header OBUs** (`general::multi_frame_header`, AVM
+`av2_read_multi_frame_header`): sequence id, frame size, the four
+deblocking switches and segment features, by id 1..15. A frame header
+naming one takes its sequence id from it, its size when it codes none,
+its deblocking switches, and its segment features (reused in place of the
+sequence's when of the sequence's segment count, AVM
+`find_effective_seg_params`). avmenc sends one with each key frame under
+`--enable-mfh-obu-signaling=1` (size only when the frame is not the
+sequence's maximum; never deblocking or segments). dav2d 237229e parses no
+segment features in the OBU and uses only the sequence id; avmenc never
+sends either. Streams: `ra.mfh` of two clips (dav2d agrees) and
+`avm.testsrc.176x144.l2.mfh-resize-kf` (a resized key frame: avmdec, and
+the dav2d test-data MD5 of the newer dav2d; the pinned dav2d rejects it).
+
+**Layers.** Layer configuration records, operating point sets, atlas
+segments and buffer-removal timing OBUs are skipped: avmdec and dav2d
+decode every layer by default and output every shown frame (avmdec
+ignores `--all-layers`). Embedded layers decode as frames: the sequence
+header's `seq_max_mlayer_cnt_minus_1` is read, each embedded layer has its
+own temporal dependency map, references rank over the layers the frame's
+layers depend on with the layer difference added to the display distance
+(AVM `av2_get_ref_frames`), key frames of layered sequences code their
+refresh flags (dav2d 237229e read them for every frame of such sequences;
+fixed after it), a closed-loop key frame starting a temporal unit outputs
+the hidden frames still due and empties the slots it does not refresh,
+and output order sorts by display order then layer (dav2d
+`get_output_order_diff`). Extended layers (several streams multiplexed,
+`xlayer_id`) stay unsupported: avmenc cannot make them. Streams:
+`avm.bus.64x64.l5.lcr1` and an avmenc `ldp --enable-lcr=1
+--enable-operating-point-sets=1` stream (`lcrops`) bit-exact with both.
+The two dav2d `layers-t1m2` vectors (2 embedded layers, TIP frames)
+parse header for header as dav2d after 237229e (`header_trace.py` with
+`DAV2D_TRACE` set to such a build) but differ from the fourth frame on:
+the temporal motion candidates of a frame whose reference is the lower
+layer's frame of the same display order (order difference 0). dav2d
+after 237229e changed its projection for that case (`refmvs.c`:
+`is_overlay`, `INVALID_REF2REF`, `den >= 0`, `dir = pocdiff > 0`,
+per-reference `refcnt`); porting it is the remaining step. The pinned
+dav2d rejects both vectors; avmdec and the newer dav2d agree.
 
 ### Intra reconstruction and the residual (step 3, `feature/av2-intra`, 2026-11-15)
 

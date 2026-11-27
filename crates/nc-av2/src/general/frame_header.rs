@@ -19,6 +19,7 @@ pub mod restoration;
 use std::rc::Rc;
 
 use super::bits::{signed, uniform};
+use super::multi_frame_header::{MultiFrameHeader, MultiFrameHeaders};
 use super::references::{self, Current, MAX_REFERENCES, SlotInfo};
 use super::sequence::{SegmentFeatures, SequenceHeader, Tri};
 use super::tiles::{self, TileGeometry, TileLayout};
@@ -455,6 +456,7 @@ impl FrameHeader {
             quantizer: self.quantizer.base,
             inter: self.frame_type == FrameType::Inter,
             temporal_layer: self.temporal_layer,
+            embedded_layer: self.embedded_layer,
             size: (self.width, self.height),
         }
     }
@@ -497,6 +499,8 @@ pub struct Context<'a> {
     pub temporal_layer: u8,
     /// The OBU's embedded layer.
     pub embedded_layer: u8,
+    /// The multi-frame headers received so far.
+    pub multi_frame_headers: &'a MultiFrameHeaders,
 }
 
 /// Reads one header with its trace.
@@ -504,6 +508,8 @@ struct Parser<'a, 'r, 'd, 't> {
     context: &'r Context<'a>,
     bits: &'r mut BitReader<'d>,
     trace: Trace<'t>,
+    /// The multi-frame header the frame names, if any.
+    multi_frame_header: Option<MultiFrameHeader>,
 }
 
 impl<'a> Parser<'a, '_, '_, '_> {
@@ -548,13 +554,14 @@ impl<'a> Parser<'a, '_, '_, '_> {
 /// are the caller's.
 /// # Errors
 /// Truncation, references to empty slots, out-of-range fields, and the
-/// syntax dav2d leaves unimplemented (multi-frame headers, TIP frames with
-/// an explicit quantizer).
+/// syntax dav2d leaves unimplemented (TIP frames with an explicit
+/// quantizer).
 pub fn parse(context: &Context<'_>, bits: &mut BitReader<'_>, trace: Trace<'_>) -> Result<Parsed> {
     let mut parser = Parser {
         context,
         bits,
         trace,
+        multi_frame_header: None,
     };
     parser.parse()
 }
@@ -562,15 +569,32 @@ pub fn parse(context: &Context<'_>, bits: &mut BitReader<'_>, trace: Trace<'_>) 
 impl Parser<'_, '_, '_, '_> {
     fn parse(&mut self) -> Result<Parsed> {
         let kind = self.context.obu_type;
-        let multi_frame_header = if kind == obu_type::BRIDGE {
+        // `mfh_id`: zero, the header codes its fields itself (AVM
+        // `setup_multiframe_header_id`, `setup_sequence_header_id`).
+        let id = if kind == obu_type::BRIDGE {
             0
         } else {
-            self.bits.read_uvlc()?
+            self.bits.read_uvlc()? as usize
         };
-        if multi_frame_header != 0 {
-            return Err(DecodeError::Unsupported("AV2 multi-frame headers"));
-        }
-        if self.bits.read_uvlc()? != u32::from(self.sequence().id) {
+        let sequence_id = if id == 0 {
+            self.bits.read_uvlc()?
+        } else {
+            let named = self
+                .context
+                .multi_frame_headers
+                .get(id)
+                .copied()
+                .flatten()
+                .ok_or(DecodeError::Malformed("AV2 multi-frame header id"))?;
+            if named.size.is_some_and(|(w, h)| {
+                w > self.sequence().max_width || h > self.sequence().max_height
+            }) {
+                return Err(DecodeError::Malformed("AV2 multi-frame header size"));
+            }
+            self.multi_frame_header = Some(named);
+            named.sequence_id
+        };
+        if sequence_id != u32::from(self.sequence().id) {
             return Err(DecodeError::Malformed("AV2 frame sequence id"));
         }
         self.checkpoint("post-ids");
@@ -747,7 +771,9 @@ impl Parser<'_, '_, '_, '_> {
         let layered = sequence.max_embedded_layer != 0;
         header.refresh = if kind == obu_type::CLOSED_LOOP_KEY && !layered {
             all
-        } else if kind == obu_type::OPEN_LOOP_KEY || layered {
+        } else if matches!(kind, obu_type::OPEN_LOOP_KEY | obu_type::CLOSED_LOOP_KEY) {
+            // Key frames of layered sequences name their slots (AVM
+            // `read_uncompressed_header`; dav2d after 237229e).
             if short {
                 1 << self.bits.read_bits(slot_bits)?
             } else {
@@ -810,29 +836,23 @@ impl Parser<'_, '_, '_, '_> {
     /// `get_ref_frames`), with the frame size when known.
     fn rank_references(&self, header: &mut FrameHeader, size: Option<(u32, u32)>) {
         let sequence = self.sequence();
-        let dependencies = sequence.temporal_dependencies[usize::from(header.temporal_layer)];
+        // Only the layers the frame's layers depend on rank (AVM
+        // `is_tlayer_scalable_and_dependent`, `is_mlayer_scalable_and_dependent`).
+        let embedded = usize::from(header.embedded_layer);
+        let temporal = sequence.temporal_dependencies[embedded][usize::from(header.temporal_layer)];
+        let embedded_dependencies = sequence.embedded_dependencies[embedded];
         let infos: Vec<Option<SlotInfo>> = self
             .context
             .slots
             .iter()
-            .map(|held| {
-                held.as_ref()
-                    .filter(|held| {
-                        dependencies & (1 << held.header.temporal_layer) != 0
-                            && held.header.embedded_layer <= header.embedded_layer
-                    })
-                    .map(|held| SlotInfo {
-                        // Every layer the dependency map allows ranks.
-                        temporal_layer: 0,
-                        ..held.header.slot_info(held.frame)
-                    })
-            })
+            .map(|held| held.as_ref().map(|held| held.header.slot_info(held.frame)))
             .collect();
         let (ranked, count) = references::rank(
             &infos,
             Current {
                 order: header.order,
-                temporal_layer: 0,
+                embedded_layer: header.embedded_layer,
+                layer_masks: (temporal, embedded_dependencies),
                 size,
             },
         );
@@ -859,7 +879,10 @@ impl Parser<'_, '_, '_, '_> {
                 self.bits.read_bits(u32::from(sequence.width_bits))? + 1,
                 self.bits.read_bits(u32::from(sequence.height_bits))? + 1,
             ),
-            None => (sequence.max_width, sequence.max_height),
+            None => self
+                .multi_frame_header
+                .and_then(|named| named.size)
+                .unwrap_or((sequence.max_width, sequence.max_height)),
         };
         header.width = width;
         header.height = height;
@@ -1241,9 +1264,21 @@ impl Parser<'_, '_, '_, '_> {
     /// coded), the map update flags.
     fn segmentation(&mut self, header: &mut FrameHeader) -> Result<()> {
         if self.bits.read_bit()? {
+            // The features to reuse: the multi-frame header's, else the
+            // sequence's, if of the sequence's segment count (AVM
+            // `find_effective_seg_params`, `is_frame_seg_config_reuse_eligible`).
             let sequence = self.sequence().segmentation;
-            let features = match sequence.features {
-                Some(features) if !sequence.adaptive || self.bits.read_bit()? => features,
+            let reusable = self
+                .multi_frame_header
+                .and_then(|named| named.segmentation)
+                .unwrap_or(sequence);
+            let features = match reusable.features {
+                Some(features)
+                    if reusable.extended == sequence.extended
+                        && (!reusable.adaptive || self.bits.read_bit()?) =>
+                {
+                    features
+                }
                 _ => SegmentFeatures::parse(self.bits, sequence.count())?,
             };
             let (update_map, temporal_update) = if header.primary_reference.is_none() {

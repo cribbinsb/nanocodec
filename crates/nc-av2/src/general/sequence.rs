@@ -378,8 +378,8 @@ pub struct SequenceHeader {
     pub max_temporal_layer: u8,
     /// `max_mlayer_id`.
     pub max_embedded_layer: u8,
-    /// Temporal layers' masks.
-    pub temporal_dependencies: [u8; 4],
+    /// Temporal layers' masks, per embedded layer.
+    pub temporal_dependencies: [[u8; 4]; 8],
     /// Embedded layers' masks.
     pub embedded_dependencies: [u8; 8],
     /// Frames are output in coded order (`monotonic_output_order_flag`).
@@ -527,6 +527,15 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
         header.still_picture = bits.read_bit()?;
         header.max_temporal_layer = bits.read_bits(2)? as u8;
         header.max_embedded_layer = bits.read_bits(3)? as u8;
+        if header.max_embedded_layer > 0 {
+            // `seq_max_mlayer_cnt_minus_1`, in ceil(log2(layers)) bits
+            // (AVM `read_sequence_header_obu`): a level limit only.
+            let layers = u32::from(header.max_embedded_layer) + 1;
+            let count = bits.read_bits(layers.next_power_of_two().ilog2())?;
+            if count >= layers {
+                return Err(DecodeError::Malformed("AV2 embedded layer count"));
+            }
+        }
         header.monotonic_output = bits.read_bit()?;
     }
     header.width_bits = bits.read_bits(4)? as u8 + 1;
@@ -610,14 +619,16 @@ fn timing(bits: &mut BitReader<'_>, header: &mut SequenceHeader) -> Result<()> {
 
 /// Each layer's dependency mask over itself and the lower layers: every
 /// one of them unless signalled (AVM `av2_read_mlayer_dependency_info`,
-/// `av2_read_tlayer_dependency_info`). A temporal map signalled per
-/// embedded layer is read; the base embedded layer's is kept.
+/// `av2_read_tlayer_dependency_info`). Each embedded layer has its own
+/// temporal map, the base layer's unless signalled per layer.
 fn layer_dependencies(bits: &mut BitReader<'_>, header: &mut SequenceHeader) -> Result<()> {
     for (layer, mask) in header.embedded_dependencies.iter_mut().enumerate() {
         *mask = u8::MAX >> (7 - layer);
     }
-    for (layer, mask) in header.temporal_dependencies.iter_mut().enumerate() {
-        *mask = u8::MAX >> (7 - layer);
+    for masks in &mut header.temporal_dependencies {
+        for (layer, mask) in masks.iter_mut().enumerate() {
+            *mask = u8::MAX >> (7 - layer);
+        }
     }
     let (max_embedded, max_temporal) = (header.max_embedded_layer, header.max_temporal_layer);
     if max_embedded > 0 && bits.read_bit()? {
@@ -628,17 +639,14 @@ fn layer_dependencies(bits: &mut BitReader<'_>, header: &mut SequenceHeader) -> 
     }
     if max_temporal > 0 && bits.read_bit()? {
         let per_embedded_layer = max_embedded > 0 && bits.read_bit()?;
-        let maps = if per_embedded_layer {
-            max_embedded + 1
-        } else {
-            1
-        };
-        for map in 0..maps {
-            for layer in 1..=max_temporal {
-                let mask = bits.read_bits(u32::from(layer) + 1)? as u8;
-                if map == 0 {
-                    header.temporal_dependencies[usize::from(layer)] = mask;
+        for embedded in 0..=usize::from(max_embedded) {
+            if embedded == 0 || per_embedded_layer {
+                for layer in 1..=max_temporal {
+                    header.temporal_dependencies[embedded][usize::from(layer)] =
+                        bits.read_bits(u32::from(layer) + 1)? as u8;
                 }
+            } else {
+                header.temporal_dependencies[embedded] = header.temporal_dependencies[0];
             }
         }
     }
