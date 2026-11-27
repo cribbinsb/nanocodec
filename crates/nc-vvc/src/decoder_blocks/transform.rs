@@ -17,15 +17,13 @@ pub(super) fn decode_plane_residual(
         &SliceHeader,
         Option<&crate::decoder_headers::ScalingLists>,
     ),
-    coeffs: &[(u16, i32)],
+    coeffs: super::Levels<'_>,
     factors: &mut Vec<u8>,
     level_buf: &mut [i32; 64 * 64],
     residual_out: &mut [i16],
 ) {
     let area = size.0 * size.1;
-    for &(pos, val) in coeffs {
-        level_buf[usize::from(pos)] = val;
-    }
+    coeffs.scatter(&mut level_buf[..]);
     let levels = &level_buf[..area];
     let residual = &mut residual_out[..area];
     let channel = usize::from(plane != 0);
@@ -60,9 +58,7 @@ pub(super) fn decode_plane_residual(
             residual,
         );
     }
-    for &(pos, _) in coeffs {
-        level_buf[usize::from(pos)] = 0;
-    }
+    coeffs.clear(&mut level_buf[..]);
 }
 
 /// Each coded plane's levels to its residual, at the kernels' depth (the

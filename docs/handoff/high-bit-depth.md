@@ -818,7 +818,10 @@ chroma agent). H.266 2nd edition §7.3.2.22, A.3.5:
   starts; `HistValue` for template positions outside the block, VTM's
   count), reverse last position, the slice's TS Rice parameter, and the
   escape code's prefix limit `32 − log2TransformRange`.
-- Extended precision: coefficients are stored as `i32` (the arena), and
+- Extended precision: coefficients beyond 16 bits are stored as `i32`
+  (`CoeffArena::wide`, spans flagged `WIDE_SPAN`; version 1 levels stay
+  `i16`), the residual walk and the escape decode are monomorphised on the
+  range-extension tools (`Walk<EXT>`, `remainder::<EXT>`), and
   blocks scale and transform through `nc_dsp::VvcExtendedBlock`
   (`codec_txfm/vvc_extended.rs`: scalar, i64 dequantisation clipped to
   `log2TransformRange` bits, first stage clipped likewise, second shift
@@ -838,3 +841,16 @@ chroma agent). H.266 2nd edition §7.3.2.22, A.3.5:
   the `i16` buffers of reconstruction, BDOF/DMVR/PROF, GPM and weighting;
   ALF clipping values pass `i16`. The parse of the 16-bit streams also
   diverged before the refusal was added (not investigated).
+- Checks (2026-11-27, landing head): `vvc-rext` 72/116 (12-bit 72/72: Main
+  12 1/1, Main 12 Intra 1/1, Main 12 Still Picture 1/1, Main 12 4:4:4 28/28,
+  Main 12 4:4:4 Intra 8/8, Main 12 4:4:4 Still Picture 14/14, and the 19
+  12-bit streams of the Main 16 4:4:4 profile; 16-bit 0/44 refused),
+  `vvc-v1` 272/272.
+- 4:2:0 speed (callgrind, release with fat LTO, build box, base
+  d9846cea4): QUANT_C_2 2524.5M → 2563.9M (+1.56 %), our `cbr24` VVC
+  stream 1401.80M → 1401.63M (−0.01 %). Over the ~0.5 % budget on the
+  general path: the regular residual parse (`read_into` + the walk) is
+  +35M; it was +90M (+3.5 %) before the walk and escape decode were
+  monomorphised and version 1 levels went back to `i16`. Open: find the
+  rest (per-block Rice state, the `(pos, raster)` regular list, the
+  reverse-last branch are the suspects, not measured one by one).

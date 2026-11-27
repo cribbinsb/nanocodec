@@ -174,7 +174,12 @@ impl Walk<'_> {
             let mut value = self.values[position].abs();
             if value >= cutoff {
                 let (rice, log2_range) = self.rice;
-                value += (remainder(reader, rice, log2_range)? as i32) << u32::from(i < first);
+                let rem = if log2_range > super::coeff::BASE_LOG2_RANGE {
+                    remainder::<true>(reader, rice, log2_range)?
+                } else {
+                    remainder::<false>(reader, rice, log2_range)?
+                };
+                value += (rem as i32) << u32::from(i < first);
                 if value != 0 && i >= first {
                     signs[i] = Some(reader.bypass()?);
                 }
@@ -219,8 +224,9 @@ pub(super) fn read_into(
     rice: (u32, u32),
 ) -> Result<(u32, u16)> {
     let (width, height) = size;
-    let start = u32::try_from(arena.entries.len())
-        .map_err(|_| DecodeError::Malformed("VVC coeff arena"))?;
+    // Levels beyond 16 bits only with extended precision.
+    let wide = rice.1 > super::coeff::BASE_LOG2_RANGE;
+    let start = arena.span_start(wide)?;
     let scan = Scan::of(width, height);
     let area = width * height;
     let values = &mut arena.skip_vals[..area];
@@ -252,10 +258,13 @@ pub(super) fn read_into(
     }
     for (pos, &val) in walk.values.iter().enumerate() {
         if val != 0 {
-            arena.entries.push((pos as u16, val));
+            if wide {
+                arena.wide.push((pos as u16, val));
+            } else {
+                // The range check above kept `val` within 16 bits.
+                arena.entries.push((pos as u16, val as i16));
+            }
         }
     }
-    let count = u16::try_from(arena.entries.len() - start as usize)
-        .map_err(|_| DecodeError::Malformed("VVC coeff count"))?;
-    Ok((start, count))
+    arena.span_from(start)
 }

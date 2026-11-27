@@ -101,13 +101,15 @@ pub(crate) struct DecodeScratch<T: nc_dsp::Pixel> {
     pub(crate) filters: FilterScratch<T>,
 }
 
-/// Slice-reusable compact storage of non-zero `(pos, level)` pairs (32-bit
-/// levels: with extended precision they span up to 20 bits, §7.4.11.11) and
+/// Slice-reusable compact storage of non-zero `(pos, level)` pairs and
 /// coefficient-parsing grids across all transform units, avoiding per-TU
-/// `Vec` allocations and stack `memset`s.
+/// `Vec` allocations and stack `memset`s. Levels are 16-bit
+/// (`log2TransformRange` 15, §7.4.11.11), or 32-bit in `wide` with extended
+/// precision (up to 22 bits); a span into `wide` has [`WIDE_SPAN`] set.
 #[derive(Debug)]
 pub(crate) struct CoeffArena {
-    pub(super) entries: Vec<(u16, i32)>,
+    pub(super) entries: Vec<(u16, i16)>,
+    pub(super) wide: Vec<(u16, i32)>,
     pub(super) grid: Box<[u32; coeff::PADDED_AREA]>,
     pub(super) pass1: Box<[u8; coeff::PADDED_AREA]>,
     pub(super) skip_vals: Box<[i32; 64 * 64]>,
@@ -117,6 +119,7 @@ impl Default for CoeffArena {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            wide: Vec::new(),
             grid: Box::new([0; coeff::PADDED_AREA]),
             pass1: Box::new([0; coeff::PADDED_AREA]),
             skip_vals: Box::new([0; 64 * 64]),
@@ -124,11 +127,94 @@ impl Default for CoeffArena {
     }
 }
 
+/// The flag of a span into [`CoeffArena::wide`].
+pub(super) const WIDE_SPAN: u32 = 1 << 31;
+
 impl CoeffArena {
+    /// The levels of `span`.
     #[inline]
-    pub(super) fn slice(&self, (start, len): (u32, u16)) -> &[(u16, i32)] {
-        let s = start as usize;
-        &self.entries[s..s + usize::from(len)]
+    pub(super) fn slice(&self, (start, len): (u32, u16)) -> Levels<'_> {
+        let s = (start & !WIDE_SPAN) as usize;
+        let end = s + usize::from(len);
+        if start & WIDE_SPAN == 0 {
+            Levels::Narrow(&self.entries[s..end])
+        } else {
+            Levels::Wide(&self.wide[s..end])
+        }
+    }
+
+    /// The span start of the next level pushed to `entries`, or to `wide`.
+    pub(super) fn span_start(&self, wide: bool) -> Result<u32> {
+        let len = if wide {
+            self.wide.len()
+        } else {
+            self.entries.len()
+        };
+        u32::try_from(len)
+            .ok()
+            .filter(|&start| start & WIDE_SPAN == 0)
+            .map(|start| if wide { start | WIDE_SPAN } else { start })
+            .ok_or(DecodeError::Malformed("VVC coeff arena"))
+    }
+
+    /// The span from `start` (from [`Self::span_start`]) to the end.
+    pub(super) fn span_from(&self, start: u32) -> Result<(u32, u16)> {
+        let len = if start & WIDE_SPAN == 0 {
+            self.entries.len()
+        } else {
+            self.wide.len()
+        };
+        u16::try_from(len - (start & !WIDE_SPAN) as usize)
+            .map(|count| (start, count))
+            .map_err(|_| DecodeError::Malformed("VVC coeff count"))
+    }
+}
+
+/// The levels of one coded block: 16-bit, or 32-bit with extended precision.
+#[derive(Clone, Copy)]
+pub(super) enum Levels<'a> {
+    Narrow(&'a [(u16, i16)]),
+    Wide(&'a [(u16, i32)]),
+}
+
+impl Levels<'_> {
+    /// Whether no level is coded.
+    #[inline]
+    pub(super) fn is_empty(self) -> bool {
+        match self {
+            Self::Narrow(levels) => levels.is_empty(),
+            Self::Wide(levels) => levels.is_empty(),
+        }
+    }
+
+    /// Write each level into `buffer` at its raster position.
+    #[inline]
+    pub(super) fn scatter(self, buffer: &mut [i32]) {
+        match self {
+            Self::Narrow(levels) => {
+                for &(pos, value) in levels {
+                    buffer[usize::from(pos)] = i32::from(value);
+                }
+            }
+            Self::Wide(levels) => {
+                for &(pos, value) in levels {
+                    buffer[usize::from(pos)] = value;
+                }
+            }
+        }
+    }
+
+    /// Zero the positions [`Self::scatter`] wrote.
+    #[inline]
+    pub(super) fn clear(self, buffer: &mut [i32]) {
+        match self {
+            Self::Narrow(levels) => levels
+                .iter()
+                .for_each(|&(pos, _)| buffer[usize::from(pos)] = 0),
+            Self::Wide(levels) => levels
+                .iter()
+                .for_each(|&(pos, _)| buffer[usize::from(pos)] = 0),
+        }
     }
 }
 
@@ -283,9 +369,7 @@ pub(super) fn populate_test_levels(units: &mut [Unit], arena: &CoeffArena, s: &S
                 let (width, height) = s.scaled(plane != 0, (block.width(), block.height()));
                 let area = width * height;
                 let mut full = vec![0i32; area];
-                for &(pos, val) in arena.slice(transform.spans[plane]) {
-                    full[usize::from(pos)] = val;
-                }
+                arena.slice(transform.spans[plane]).scatter(&mut full);
                 transform.levels[plane] = full;
             }
         }
@@ -348,6 +432,7 @@ pub(crate) fn parse_filtered_into(
 ) -> Result<()> {
     validate_tools(s)?;
     arena.entries.clear();
+    arena.wide.clear();
     if arena.entries.capacity() < 16_384 {
         arena.entries.reserve(16_384 - arena.entries.capacity());
     }

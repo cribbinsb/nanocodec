@@ -361,8 +361,16 @@ fn grid_sum(grid: &[u32], pad_stride: usize, pad_pos: u16) -> u32 {
 /// parameter `rice`, escaping to Exp-Golomb after 5 prefix bins, the
 /// prefix limited to `32 − log2_range` bins, after which `log2_range`
 /// bits follow.
-pub(super) fn remainder(r: &mut Reader<'_>, rice: u32, log2_range: u32) -> Result<u32> {
+#[inline]
+/// `EXT` with extended precision; without it `log2_range` is 15 and the
+/// escape's bounds are constants.
+pub(super) fn remainder<const EXT: bool>(
+    r: &mut Reader<'_>,
+    rice: u32,
+    log2_range: u32,
+) -> Result<u32> {
     const CUTOFF: u32 = 5;
+    let log2_range = if EXT { log2_range } else { BASE_LOG2_RANGE };
     let max_prefix = ESCAPE_SPAN - log2_range;
     let prefix = r.bypass_unary(max_prefix);
     if prefix < CUTOFF {
@@ -385,6 +393,7 @@ pub(super) fn remainder(r: &mut Reader<'_>, rice: u32, log2_range: u32) -> Resul
 /// Parse one transform block's regular residual coding (§7.3.11.11) of
 /// `plane` into `arena`; `rice` carries the range extension's state.
 #[allow(clippy::too_many_arguments)]
+#[inline]
 pub(super) fn read_into(
     r: &mut Reader<'_>,
     models: &mut Models,
@@ -403,8 +412,8 @@ pub(super) fn read_into(
     {
         return Err(DecodeError::Unsupported("VVC residual geometry"));
     }
-    let start = u32::try_from(arena.entries.len())
-        .map_err(|_| DecodeError::Malformed("VVC coeff arena"))?;
+    // Levels beyond 16 bits only with extended precision.
+    let start = arena.span_start(rice.log2_range > BASE_LOG2_RANGE)?;
     let scan = Scan::of(width, height);
     let last = last_position(
         r,
@@ -416,63 +425,107 @@ pub(super) fn read_into(
         (zero_out, rice.reverse_last),
     )?;
     let statistic = rice.statistics.map(|statistics| statistics[plane]);
-    let stats = {
-        let mut walk = Walk {
-            arena: &mut arena.entries,
-            grid: &mut arena.grid[..],
-            pass1: &mut arena.pass1[..],
-            max_pad: 0,
-            pad_stride: scan.coded_width + PAD,
-            state: 0,
-            // Context-coded bins: 7/4 per coefficient of the area left after
-            // the zero-out (H.266 §7.3.11.11 `remCcbs` from `log2ZoTbWidth`,
-            // `log2ZoTbHeight`; SBT and MTS keep 16 of 32).
-            budget: zero_out_side(width, zero_out) * zero_out_side(height, zero_out) * BUDGET_NUM
-                / BUDGET_DEN,
-            channel,
-            dependent,
-            hiding,
-            stats: CoeffStats::default(),
-            rice: Rice {
-                context: *rice,
-                size: (width, height),
-                history: statistic.map_or(0, |stat| 1 << stat),
-                statistic,
-                pending: statistic.is_some(),
-                general: rice.extension || statistic.is_some(),
-            },
-        };
-        let _ = MAX_CG_COUNT;
-        let mut significant = 0u64;
-        let last_group = last / scan.group_size;
-        for group in (0..=last_group).rev() {
-            let raster = scan.groups[group];
-            let (gx, gy) = (raster % scan.columns, raster / scan.columns);
-            if zero_out
-                && ((width == MAX_CODED_SIDE && gx >= ZERO_OUT_GROUP_LIMIT)
-                    || (height == MAX_CODED_SIDE && gy >= ZERO_OUT_GROUP_LIMIT))
-            {
-                continue;
-            }
-            let adjacent = (gx + 1 < scan.columns && (significant >> (raster + 1)) & 1 != 0)
-                || (gy + 1 < scan.rows && (significant >> (raster + scan.columns)) & 1 != 0);
-            if group != 0
-                && group != last_group
-                && !r.bin(&mut models.common.group[channel][usize::from(adjacent)])?
-            {
-                continue;
-            }
-            significant |= 1u64 << raster;
-            walk.group(r, models, scan, group, last)?;
-        }
-        if let (Some(statistics), Some(statistic)) = (&mut rice.statistics, walk.rice.statistic) {
-            statistics[plane] = statistic;
-        }
-        walk.stats
+    let extended = rice.extension
+        || statistic.is_some()
+        || rice.log2_range != BASE_LOG2_RANGE
+        || rice.base_level != FIRST_RICE_BASE;
+    let block = Block {
+        size: (width, height),
+        plane,
+        scan,
+        last,
+        flags: (dependent, hiding, zero_out),
     };
-    let count = u16::try_from(arena.entries.len() - start as usize)
-        .map_err(|_| DecodeError::Malformed("VVC coeff count"))?;
-    Ok(((start, count), stats))
+    let stats = if extended {
+        walk_groups::<true>(r, models, arena, block, rice)?
+    } else {
+        walk_groups::<false>(r, models, arena, block, rice)?
+    };
+    Ok((arena.span_from(start)?, stats))
+}
+
+/// The transform block a residual walk covers.
+#[derive(Clone, Copy)]
+struct Block<'s> {
+    size: (usize, usize),
+    plane: usize,
+    scan: &'s Scan,
+    last: usize,
+    /// Dependent quantisation, sign hiding and the MTS/SBT zero-out.
+    flags: (bool, bool, bool),
+}
+
+/// The coefficient groups of `block` from its last one back (§7.3.11.11).
+#[inline]
+fn walk_groups<const EXT: bool>(
+    r: &mut Reader<'_>,
+    models: &mut Models,
+    arena: &mut super::CoeffArena,
+    block: Block<'_>,
+    rice: &mut RiceContext,
+) -> Result<CoeffStats> {
+    let Block {
+        size: (width, height),
+        plane,
+        scan,
+        last,
+        flags: (dependent, hiding, zero_out),
+    } = block;
+    let channel = usize::from(plane != 0);
+    let statistic = rice.statistics.map(|statistics| statistics[plane]);
+    let mut walk = Walk::<EXT> {
+        narrow: &mut arena.entries,
+        wide: (rice.log2_range > BASE_LOG2_RANGE).then_some(&mut arena.wide),
+        grid: &mut arena.grid[..],
+        pass1: &mut arena.pass1[..],
+        max_pad: 0,
+        pad_stride: scan.coded_width + PAD,
+        state: 0,
+        // Context-coded bins: 7/4 per coefficient of the area left after
+        // the zero-out (H.266 §7.3.11.11 `remCcbs` from `log2ZoTbWidth`,
+        // `log2ZoTbHeight`; SBT and MTS keep 16 of 32).
+        budget: zero_out_side(width, zero_out) * zero_out_side(height, zero_out) * BUDGET_NUM
+            / BUDGET_DEN,
+        channel,
+        dependent,
+        hiding,
+        stats: CoeffStats::default(),
+        rice: Rice {
+            context: *rice,
+            size: (width, height),
+            history: statistic.map_or(0, |stat| 1 << stat),
+            statistic,
+            pending: statistic.is_some(),
+            general: rice.extension || statistic.is_some(),
+        },
+    };
+    let _ = MAX_CG_COUNT;
+    let mut significant = 0u64;
+    let last_group = last / scan.group_size;
+    for group in (0..=last_group).rev() {
+        let raster = scan.groups[group];
+        let (gx, gy) = (raster % scan.columns, raster / scan.columns);
+        if zero_out
+            && ((width == MAX_CODED_SIDE && gx >= ZERO_OUT_GROUP_LIMIT)
+                || (height == MAX_CODED_SIDE && gy >= ZERO_OUT_GROUP_LIMIT))
+        {
+            continue;
+        }
+        let adjacent = (gx + 1 < scan.columns && (significant >> (raster + 1)) & 1 != 0)
+            || (gy + 1 < scan.rows && (significant >> (raster + scan.columns)) & 1 != 0);
+        if group != 0
+            && group != last_group
+            && !r.bin(&mut models.common.group[channel][usize::from(adjacent)])?
+        {
+            continue;
+        }
+        significant |= 1u64 << raster;
+        walk.group(r, models, scan, group, last)?;
+    }
+    if let (Some(statistics), Some(statistic)) = (&mut rice.statistics, walk.rice.statistic) {
+        statistics[plane] = statistic;
+    }
+    Ok(walk.stats)
 }
 
 #[cfg(test)]
@@ -501,9 +554,9 @@ fn read_general(
         zero_out,
     )?;
     let mut out = vec![0i32; width * height];
-    for &(pos, val) in &arena.entries {
-        out[usize::from(pos)] = val;
-    }
+    arena
+        .slice((0, arena.entries.len() as u16))
+        .scatter(&mut out);
     Ok((out, stats))
 }
 
@@ -516,8 +569,13 @@ struct ActiveCoeff {
     outside_16: bool,
 }
 
-struct Walk<'a> {
-    arena: &'a mut Vec<(u16, i32)>,
+/// One block's regular residual walk; `EXT` when a range-extension tool
+/// (extended precision, Rice extension, persistent Rice) is on, so version
+/// 1 streams run the version 1 derivations with constant bounds.
+struct Walk<'a, const EXT: bool> {
+    /// Where 16-bit levels go, and 32-bit ones with extended precision.
+    narrow: &'a mut Vec<(u16, i16)>,
+    wide: Option<&'a mut Vec<(u16, i32)>>,
     grid: &'a mut [u32],
     pass1: &'a mut [u8],
     max_pad: usize,
@@ -597,13 +655,13 @@ impl Rice {
     }
 }
 
-impl Drop for Walk<'_> {
+impl<const EXT: bool> Drop for Walk<'_, EXT> {
     fn drop(&mut self) {
         self.grid[..self.max_pad].fill(0);
         self.pass1[..self.max_pad].fill(0);
     }
 }
-impl Walk<'_> {
+impl<const EXT: bool> Walk<'_, EXT> {
     #[inline(always)]
     #[allow(clippy::inline_always, reason = "per-coefficient state transition")]
     fn advance(&mut self, parity: u32) {
@@ -619,7 +677,7 @@ impl Walk<'_> {
     #[inline(always)]
     #[allow(clippy::inline_always, reason = "per-coefficient Golomb-Rice lookup")]
     fn rice_parameter(&self, pad_pos: u16, pos: u16, base: u32) -> u32 {
-        if self.rice.general {
+        if EXT && self.rice.general {
             self.rice
                 .parameter(grid_sum(self.grid, self.pad_stride, pad_pos), pos, base)
         } else {
@@ -692,19 +750,27 @@ impl Walk<'_> {
             }
             self.advance(val & 1);
         }
-        let log2_range = self.rice.context.log2_range;
+        let (log2_range, base_level) = if EXT {
+            (self.rice.context.log2_range, self.rice.context.base_level)
+        } else {
+            (BASE_LOG2_RANGE, FIRST_RICE_BASE)
+        };
         for &(pad_pos, pos) in &regular[..regular_len] {
-            let parameter = self.rice_parameter(pad_pos, pos, self.rice.context.base_level);
-            let rem = remainder(r, parameter, log2_range)?;
-            self.rice.update(rem, true);
+            let parameter = self.rice_parameter(pad_pos, pos, base_level);
+            let rem = remainder::<EXT>(r, parameter, log2_range)?;
+            if EXT {
+                self.rice.update(rem, true);
+            }
             self.grid[usize::from(pad_pos)] += 2 * rem;
         }
         for &scan_idx in &bypass[..bypass_len] {
             let entry = scan.entries[usize::from(scan_idx)];
             let parameter = self.rice_parameter(entry.pad_pos, entry.pos, 0);
             let zero = (if self.state < 2 { 1 } else { 2 }) << parameter;
-            let rem = remainder(r, parameter, log2_range)?;
-            self.rice.update(rem, false);
+            let rem = remainder::<EXT>(r, parameter, log2_range)?;
+            if EXT {
+                self.rice.update(rem, false);
+            }
             let val = match rem.cmp(&zero) {
                 std::cmp::Ordering::Equal => 0,
                 std::cmp::Ordering::Less => rem + 1,
@@ -760,10 +826,19 @@ impl Walk<'_> {
             if neg {
                 out = -out;
             }
-            if !self.rice.context.coefficient_range().contains(&out) {
+            let range = if EXT {
+                self.rice.context.coefficient_range()
+            } else {
+                RiceContext::PLAIN.coefficient_range()
+            };
+            if !range.contains(&out) {
                 return Err(DecodeError::Malformed("VVC coefficient dynamic range"));
             }
-            self.arena.push((item.pos, out));
+            match (EXT, self.wide.as_deref_mut()) {
+                (true, Some(wide)) => wide.push((item.pos, out)),
+                // The range check above kept `out` within 16 bits.
+                _ => self.narrow.push((item.pos, out as i16)),
+            }
             self.stats.outside_16 |= item.outside_16;
             self.stats.last_scan = Some(match self.stats.last_scan {
                 Some(prev) => prev.max(item.scan_idx),
