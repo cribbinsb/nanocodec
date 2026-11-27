@@ -5,10 +5,10 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int16x4_t, int16x8_t, vaddq_s32, vdup_n_s16, vdupq_n_s16, vdupq_n_u16, vld1_s16, vld1_u8,
-    vld1q_s16, vld1q_u16, vmaxq_s16, vminq_u16, vmlal_laneq_s16, vmovl_u8, vmull_laneq_s16,
-    vqaddq_s16, vqmovun_s16, vqrshrn_n_s32, vreinterpretq_s16_u16, vreinterpretq_u16_s16, vst1_s16,
-    vst1_u8, vst1q_u16, vsubq_s32,
+    int16x4_t, int16x8_t, int32x4_t, vaddq_s32, vdup_n_s16, vdupq_n_s16, vdupq_n_s32, vdupq_n_u16,
+    vld1_s16, vld1_u8, vld1q_s16, vld1q_u16, vmaxq_s16, vminq_u16, vmlal_laneq_s16, vmovl_u8,
+    vmull_laneq_s16, vqaddq_s16, vqmovun_s16, vqrshrn_n_s32, vreinterpretq_s16_u16,
+    vreinterpretq_u16_s16, vst1_s16, vst1_u8, vst1q_u16, vsubq_s32,
 };
 use nc_common::BitDepth;
 
@@ -32,29 +32,72 @@ const ODD: [[i16; 8]; 8] = {
 };
 
 #[inline(always)]
+pub(super) unsafe fn butterfly<const LIMIT: usize>(
+    c: [int16x4_t; 16],
+    even_weights: int16x8_t,
+) -> [int32x4_t; 16] {
+    // SAFETY: NEON is enabled. The coefficient bank is the same HEVC
+    // DCT-II even-frequency basis used by the 16-point transform.
+    unsafe {
+        let input = [c[0], c[2], c[4], c[6], c[8], c[10], c[12], c[14]];
+        let even = if LIMIT <= 8 {
+            neon_inverse8::butterfly::<true>(input, even_weights)
+        } else {
+            neon_inverse8::butterfly::<false>(input, even_weights)
+        };
+        let mut out = [vdupq_n_s32(0); 16];
+        for x in 0..8 {
+            let odd_inputs = [c[1], c[3], c[5], c[7], c[9], c[11], c[13], c[15]];
+            let odd = odd_dot::<LIMIT>(x, odd_inputs);
+            out[x] = vaddq_s32(even[x], odd);
+            out[15 - x] = vsubq_s32(even[x], odd);
+        }
+        out
+    }
+}
+
+#[inline(always)]
+unsafe fn odd_dot<const LIMIT: usize>(x: usize, c: [int16x4_t; 8]) -> int32x4_t {
+    // SAFETY: NEON is enabled and x selects an eight-word coefficient row.
+    unsafe {
+        let w = vld1q_s16(ODD[x].as_ptr());
+        let mut odd = vmull_laneq_s16::<0>(c[0], w);
+        if LIMIT > 4 {
+            odd = vmlal_laneq_s16::<1>(odd, c[1], w);
+        }
+        if LIMIT > 8 {
+            odd = vmlal_laneq_s16::<2>(odd, c[2], w);
+            odd = vmlal_laneq_s16::<3>(odd, c[3], w);
+        }
+        if LIMIT > 16 {
+            odd = vmlal_laneq_s16::<4>(odd, c[4], w);
+            odd = vmlal_laneq_s16::<5>(odd, c[5], w);
+            odd = vmlal_laneq_s16::<6>(odd, c[6], w);
+            odd = vmlal_laneq_s16::<7>(odd, c[7], w);
+        }
+        odd
+    }
+}
+
+#[inline(always)]
 unsafe fn line<const SHIFT: i32, const SPARSE: bool>(
     c: [int16x4_t; SIDE],
     even_weights: int16x8_t,
 ) -> [int16x4_t; SIDE] {
-    // SAFETY: NEON is enabled. All dword sums have at most 16 terms
-    // of magnitude 32768 × 90, including the extreme coefficient inputs.
+    // SAFETY: only used by the NEON entries, with fixed-size input.
     unsafe {
         let even = neon_inverse8::butterfly::<SPARSE>(
             [c[0], c[2], c[4], c[6], c[8], c[10], c[12], c[14]],
             even_weights,
         );
+        let odd_inputs = [c[1], c[3], c[5], c[7], c[9], c[11], c[13], c[15]];
         let mut out = [vdup_n_s16(0); SIDE];
         for x in 0..8 {
-            let w = vld1q_s16(ODD[x].as_ptr());
-            let mut odd = vmlal_laneq_s16::<1>(vmull_laneq_s16::<0>(c[1], w), c[3], w);
-            if !SPARSE {
-                odd = vmlal_laneq_s16::<2>(odd, c[5], w);
-                odd = vmlal_laneq_s16::<3>(odd, c[7], w);
-                odd = vmlal_laneq_s16::<4>(odd, c[9], w);
-                odd = vmlal_laneq_s16::<5>(odd, c[11], w);
-                odd = vmlal_laneq_s16::<6>(odd, c[13], w);
-                odd = vmlal_laneq_s16::<7>(odd, c[15], w);
-            }
+            let odd = if SPARSE {
+                odd_dot::<8>(x, odd_inputs)
+            } else {
+                odd_dot::<32>(x, odd_inputs)
+            };
             out[x] = vqrshrn_n_s32::<SHIFT>(vaddq_s32(even[x], odd));
             out[SIDE - 1 - x] = vqrshrn_n_s32::<SHIFT>(vsubq_s32(even[x], odd));
         }

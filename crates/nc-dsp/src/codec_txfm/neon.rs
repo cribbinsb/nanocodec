@@ -51,8 +51,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
         super::neon_inverse4::add_u8::<false>;
     table.hevc_inverse_add[super::HevcTransform::Dct8 as usize] = super::neon_inverse8::add_u8;
     table.hevc_inverse_add[super::HevcTransform::Dct16 as usize] = super::neon_inverse16::add_u8;
-    table.hevc_inverse_add[super::HevcTransform::Dct32 as usize] =
-        inverse_add_buffered::<super::generic::HevcIdct32, 32>;
+    table.hevc_inverse_add[super::HevcTransform::Dct32 as usize] = hevc_add_dct32;
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;
     table.hevc_dequantize = hevc_dequantize;
@@ -910,47 +909,32 @@ unsafe fn staged32_bounded(
     }
 }
 
-/// On NEON the bounded inverse plus contiguous eight-pixel reconstruction
-/// beats fused four-lane transposed stores for 16/32-point blocks. Keep that
-/// architecture choice behind the same shared inverse/add entry point.
+/// Reconstruct the DCT32 block from the paired packed column passes.
+/// # Safety
+/// NEON available, coefficient and destination spans cover the block.
 #[target_feature(enable = "neon")]
-unsafe fn inverse_add_buffered<T: super::generic::BoundedLine, const N: usize>(
-    coeffs: &[i16],
-    extent: (usize, usize),
-    dst: &mut [u8],
-    stride: usize,
-) {
-    use super::generic as g;
-    use core::arch::aarch64::{
-        vld1_u8, vmovl_u8, vqaddq_s16, vqmovun_s16, vreinterpretq_s16_u16, vst1_u8,
-    };
+unsafe fn hevc_add_dct32(coeffs: &[i16], extent: (usize, usize), dst: &mut [u8], stride: usize) {
+    use core::arch::aarch64::{vqaddq_s16, vqmovun_s16, vst1_u8};
+
     if extent.0 == 0 || extent.1 == 0 {
         return;
     }
     if extent == (1, 1) {
-        super::inverse_add::dc::<I32x4, N>(coeffs[0], dst, stride);
+        super::inverse_add::dc::<I32x4, 32>(coeffs[0], dst, stride);
         return;
     }
-    let mut residual = [0; g::MAX_AREA];
-    // SAFETY: NEON is enabled; the dispatcher checked the coefficient block.
-    unsafe { g::hevc_inverse_extent::<I32x4, T, N>(coeffs, &mut residual, extent) };
-    for row in 0..N {
-        let output = &mut dst[row * stride..][..N];
-        let residual = &residual[row * N..][..N];
-        for (output, residual) in output
-            .as_chunks_mut::<8>()
-            .0
-            .iter_mut()
-            .zip(residual.as_chunks::<8>().0)
-        {
-            // SAFETY: each chunk contains eight pixels/residuals, and NEON
-            // is enabled. The saturating add preserves the u8 clip.
-            unsafe {
-                let pred = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(output.as_ptr())));
-                let sum = vqaddq_s16(vld1q_s16(residual.as_ptr()), pred);
-                vst1_u8(output.as_mut_ptr(), vqmovun_s16(sum));
-            }
-        }
+    // SAFETY: the dispatcher validated the destination and enabled NEON.
+    unsafe {
+        super::neon_inverse32::reconstruct_extent::<12, _>(
+            coeffs,
+            extent,
+            dst,
+            stride,
+            |out, raw| {
+                let pred = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(out)));
+                vst1_u8(out, vqmovun_s16(vqaddq_s16(raw, pred)));
+            },
+        );
     }
 }
 
