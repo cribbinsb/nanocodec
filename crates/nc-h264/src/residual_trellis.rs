@@ -388,10 +388,10 @@ impl TrellisQuantizer {
         for &p in &scan[..=last] {
             let scaled = rounding.scaled(coeffs, p);
             let value = rounding.value(scaled);
-            self.candidates
-                .push(Candidates::around(rounding.nearest(scaled, levels[p]), |level| {
-                    rounding.distortion(value, level)
-                }));
+            self.candidates.push(Candidates::around(
+                rounding.nearest(scaled, levels[p]),
+                |level| rounding.distortion(value, level),
+            ));
         }
         self.chosen.resize(last + 1, 0);
         let coded = self.search.quantize(
