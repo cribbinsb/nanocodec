@@ -212,6 +212,19 @@ impl ForwardCoeffRateModel for RateModel<'_> {
         state.energies[scan_pos & (WINDOW - 1)] = energy(level as i32);
         state.more_coefs = level != 0;
     }
+
+    fn zero_step(&mut self, state: &mut TokenState, scan_pos: usize) -> f32 {
+        let probs = self.probs_at(state, scan_pos);
+        let more = if state.more_coefs {
+            bit_cost(true, probs[0])
+        } else {
+            0.0
+        };
+        let rate = more + bit_cost(false, probs[1]);
+        state.energies[scan_pos & (WINDOW - 1)] = 0;
+        state.more_coefs = false;
+        rate
+    }
 }
 
 /// Trellis quantisation of VP9 transform blocks, with reusable buffers.
