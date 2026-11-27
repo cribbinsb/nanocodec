@@ -111,7 +111,7 @@ on all 30.
   fixes came from upstream dav2d (a clone at
   `~/nanocodec-data/anchors/vp9-av2/src/dav2d-upstream-20261127`, d5c6a57f;
   `git log 237229e..` there), each checked against AVM v1.0.0 (2026-11-27:
-  89 of 128 with both, 18 more with avmdec alone). For block-level bisects
+  89 of 128 with both, 19 more with avmdec alone). For block-level bisects
   build a `DEBUG_BLOCK_INFO` copy of either dav2d in a job tree (set
   `BLOCK_TO_DEBUG_S` to 1; `DEBUG_REFMV` in `src/refmvs.c` adds the
   candidate sources) and run `block_trace.py` with `DAV2D_BLOCKS` and
