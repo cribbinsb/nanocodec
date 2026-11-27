@@ -43,6 +43,85 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+# RTP over the lossy network (link-panel.js, rtp-link.js), view A live, B the original:
+# per codec, loss with long-term reference feedback and key requests must be followed by
+# recovery (a decoded picture after every freeze); loss in enhancement layers only must
+# not freeze the picture (temporal layers: the receiver drops what is lost; spatial
+# layers: the base layer is shown). The loss is seeded, so every run loses the same packets.
+RTP_CODECS = ('h264', 'hevc', 'vvc', 'av1', 'vp9')
+# [codec, temporal layers, spatial layers]: layered loss, enhancement layers only.
+RTP_LAYERED = (('h264', 2, 1), ('av1', 3, 1), ('vp9', 2, 1), ('av1', 1, 2))
+
+
+def rtp_scenarios(p):
+    browser = p.chromium.launch(headless=True)
+    page = browser.new_page()
+    page_errors = []
+    page.on('pageerror', lambda error: page_errors.append(str(error)))
+    # Each decode worker's newest link state, by the worker's serial, and every encoder
+    # config with the serial of the decode worker started with it (pipeline.js LiveView).
+    page.add_init_script('''window.links = {}; window.configs = []; let serial = 0, decoder = 0;
+      const Original = Worker; window.Worker = class extends Original {
+        constructor(url, ...args) { super(url, ...args);
+          if (String(url).endsWith('decode-worker.js')) this.serial = decoder = ++serial;
+          this.addEventListener('message', e => { if (e.data.link) window.links[this.serial] = e.data.link; }); }
+        postMessage(d, ...rest) { if (d && d.config) window.configs.push({ config: d.config, decoder }); super.postMessage(d, ...rest); } };''')
+    page.goto(f'http://127.0.0.1:{server.server_port}/?views=live')
+    page.locator('[data-source="scene"]').click()
+    page.locator('.view-source [data-view-source="original"]').nth(1).click()
+    page.locator('.resolution').nth(0).select_option('384x216')
+    page.locator('.fps').nth(0).select_option('15')
+    # AV2 has no RTP payload format: the RTP links are offered disabled, with the reason.
+    page.locator('.codec-picker').nth(0).select_option('av2')
+    page.wait_for_function("document.querySelector('[data-link=\"rtp\"]').disabled", timeout=30000)
+    assert 'no RTP payload format' in page.locator('[data-link="rtp"]').first.get_attribute('title')
+    results = {}
+
+    def run(codec, temporal=1, spatial=1, scope='all'):
+        page.locator('.codec-picker').nth(0).select_option(codec)
+        if page.locator('.spatial-layers').nth(0).is_enabled():
+            page.locator('.spatial-layers').nth(0).select_option(str(spatial))
+        page.locator('[data-link="lossy"]').first.click()
+        page.locator('.layers').nth(0).select_option(str(temporal))
+        details = page.locator('.network-advanced').first
+        if not details.evaluate('d => d.open'):
+            details.locator('summary').click()
+        for selector, value in (('.loss-model', 'burst'), ('.loss-scope', scope)):
+            page.locator(selector).first.select_option(value)
+        for selector, value in (('.loss-percent', '5'), ('.burst-length', '2'), ('.delay', '20'), ('.jitter', '5'), ('.seed', '3')):
+            page.locator(selector).first.fill(value)
+            page.locator(selector).first.dispatch_event('change')
+        # The run with these settings: its decode worker's link state.
+        wanted = (f"c.config.codec === '{codec}' && c.config.spatialLayers === {spatial} && c.config.temporalLayers === {temporal}"
+                  " && c.config.link.mode === 'lossy'")
+        page.wait_for_function(f"window.configs.some(c => {wanted})", timeout=60000)
+        LINK_STATE = f"window.links[window.configs.findLast(c => {wanted}).decoder]"
+        # Frames are lost (the receiver dropped at least one), then the stream recovers:
+        # 15 more pictures decoded after that, and the picture is not frozen.
+        page.wait_for_function(f"{LINK_STATE} && {LINK_STATE}.packetsLost > 0 && {LINK_STATE}.framesDropped > 0", timeout=120000, polling=200)
+        dropped_at = page.evaluate(f"{LINK_STATE}.framesDecoded")
+        page.wait_for_function(f"{LINK_STATE}.framesDecoded >= {dropped_at + 15} && !{LINK_STATE}.frozen", timeout=120000, polling=200)
+        state = page.evaluate(LINK_STATE)
+        badge = page.locator('.frame-badge').first.inner_text()
+        assert badge.startswith('RTP · RECEIVED'), badge
+        assert not page_errors, page_errors
+        return {key: state[key] for key in ('packetsSent', 'packetsLost', 'framesDecoded', 'framesFrozen', 'framesDropped', 'keyRequests', 'lossReports', 'recoveries')}
+
+    for codec in RTP_CODECS:
+        results[codec] = run(codec)
+        assert results[codec]['framesDecoded'] > results[codec]['framesFrozen'], results[codec]
+    for codec, temporal, spatial in RTP_LAYERED:
+        name = f'{codec}-L{spatial}T{temporal}-enhancement-loss'
+        results[name] = state = run(codec, temporal, spatial, 'enhancement')
+        # Loss in enhancement layers never freezes the picture.
+        assert state['framesFrozen'] == 0, (name, state)
+        if spatial > 1:
+            page.wait_for_function("document.querySelector('.frame-badge').textContent.includes('BASE LAYER')", timeout=60000, polling=100)
+    page.locator('[data-link="bitstream"]').first.click()
+    browser.close()
+    return results
+
+
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quiet, directory=str(web)))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 errors, notices = [], []
@@ -416,6 +495,7 @@ try:
             assert page.evaluate("[...document.querySelectorAll('.viewport')].map(v => v.dataset.display)") == ['cpu', 'cpu']
             assert not errors, errors
             browser.close()
+        summary['rtp'] = rtp_scenarios(p)
         print(json.dumps(summary | {'context_loss_fallback':True,'software_gl_fallback':True,'no_webgl_fallback':True}))
 except Exception:
     print('page errors:', errors, file=sys.stderr)

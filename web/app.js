@@ -347,6 +347,15 @@ function scheduleRestart(reason) {
 function settingsChanged(change, panel) {
   trace('settings', change ?? 'restart', panel?.letter, running ? 'running' : preparing ? 'starting' : 'stopped');
   if (change === 'rate' && running) { pendingRateChange = true; describeViews(); return; }
+  if (change === 'network') {
+    // An RTP link's network settings apply live; with no link running they wait for the next start.
+    if (!running || !panel.overRtp) return;
+    panel.current = { ...panel.current, link: panel.networkSettings() };
+    panel.intervene('network', lastTick, panel.current.link.network);
+    comparison.updateNetwork(panels.indexOf(panel));
+    describeViews();
+    return;
+  }
   if (change === 'reference' && panel.reference && (kind !== 'clip' || panel.reference.clip !== clip.id)) {
     clip = clipById(panel.reference.clip); clipPicker.value = clip.id;
     sourceChanged('clip'); return;

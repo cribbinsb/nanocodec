@@ -93,7 +93,11 @@ Modules (each one job):
 ## Receiver rules
 
 - Packets go into a reorder window (default 64 packets); a gap that has not filled
-  when the window overflows (or on `flush`) is loss.
+  when the window overflows (or on `flush`) is loss. A caller with a clock sets a
+  playout deadline (`set_playout_deadline`, an RTP timestamp): a gap before a packet
+  that is due is loss at once (at low rates 64 packets are seconds of video).
+- Delivered units carry the frame numbers of their layer frames (`ReceivedUnit::frame_ids`,
+  from the descriptor), which loss feedback acknowledges.
 - Units are assembled by timestamp; a unit ends at its marker or at the first packet
   of a later timestamp (the AV1 spec's rule for a missing marker).
 - A unit with a gap is not delivered whole. AV1 (with DD) and VP9 units are split
@@ -118,8 +122,13 @@ Modules (each one job):
 - Rust: `nc_rtp::{Packetizer, Depacketizer}`; `nanocodec::rtp` re-export.
 - C: `nc_rtp_packetizer_*` (packetize a session's last frame, with its layer
   information) and `nc_rtp_depacketizer_*`, in `include/nanocodec.h`.
-- Browser: `RtpReceiver` in nc-web: push RTP payload bytes, pop decoder-ready units
-  for the existing decoders, `keyframeNeeded()`.
+- Browser (nc-web): `RtpSender` (packetizes a `BrowserEncoder`'s unit with the encoder's
+  layer information; each packet's spatial/temporal id read back from its descriptor),
+  `RtpReceiver` (push RTP packets, pop decoder-ready units with their 16-bit frame numbers,
+  `lost_frames()`, `keyframe_needed()`, `set_playout_deadline(ts)`, counters) and
+  `RtpLayerFilter` (the SFU filter); `BrowserEncoder.report_lost_frame` /
+  `acknowledge_frame` take the receiver's feedback by frame number. The demo's RTP link
+  uses them all (web/README.md "Receiving over a lossy network").
 - CLI: `nanocodec packetize` (stream file to pcap / `.rtp`, no DD unless the stream
   is single-layer), `nanocodec depacketize` (pcap / `.rtp` to a stream file), and
   `nanocodec encode ... --rtp OUT` (the encoder's own metadata: DD for SVC).

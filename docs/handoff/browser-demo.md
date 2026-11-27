@@ -21,6 +21,39 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## RTP link and loss resilience (2026-11-27, demo-rtp)
+
+Owner request: show the RTP feature and our loss resilience in the demo. Each live view
+has a Link setting (Bitstream | RTP | RTP · lossy network); the design and controls are in
+web/README.md "Receiving over a lossy network". Code: `web/link-panel.js` (controls,
+statistics strip, event timeline), `web/rtp-link.js` (SFU filter, emulator, receiver,
+feedback; in the decode worker), `web/network.js` (the emulator, pure and seeded;
+`web/tests/network.test.js`), encode-worker.js (packetizes with nc-web `RtpSender`,
+applies feedback at its arrival time on the source timeline), decode-worker.js
+`receiveOverRtp`. Rust: nc-web `RtpSender`, `RtpLayerFilter`, `RtpReceiver` frame numbers /
+lost frames / playout deadline / counters, `BrowserEncoder.report_lost_frame` /
+`acknowledge_frame` (by 16-bit wire frame number, mapped to the temporal unit and spatial
+layer through the encoder's last 256 layer pictures), `codec_options` `intraRefresh`,
+`longTermReference`, `rtp` (engine probes); nc-rtp `ReceivedUnit::frame_ids` and the
+playout deadline.
+
+Decisions:
+- Every codec sends the Dependency Descriptor (extension id 1), so the receiver drops
+  undecodable frames for every codec (VP9 and AV2 cannot detect a lost reference in band).
+- Timing is source time, not wall time: the emulator, the playout deadline and the
+  feedback delay all run on capture timestamps, so a slow machine sees the same losses
+  and round trips (a paused page pauses the network too).
+- A freeze is 3 or more frame intervals without a new picture; shorter gaps are skips (a
+  lost top-layer frame, or an L1T3 middle-layer frame with the top frame after it).
+- PSNR over RTP averages decoded pictures against their own sources; frozen ones are
+  counted (Frozen) but not scored.
+- With LTR feedback on, the receiver sends loss reports, not key requests; a key request
+  follows only a freeze longer than a round trip plus a frame (the repair was lost).
+- Switching analysis on an RTP view restarts it (the link's state lives in the decoder).
+
+Not done: Firefox/WebKit (no browser-engine work on main; Chromium only), feedback-path
+loss, NACK/RTX, concealment (none on purpose).
+
 ## Reference streams remade with the BP-4 benchmark commands (2026-11-27, refstreams-bp4)
 
 The pre-encoded streams (`web/streams-ref/`, 53) had been made on 2026-11-22 by the old
