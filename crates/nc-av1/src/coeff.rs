@@ -1197,14 +1197,16 @@ impl<const STRIDE: usize, const SIZE: usize> LevelMap<STRIDE, SIZE> {
 
     /// `coeff_base` magnitude sum of the context neighbours of the
     /// coefficient at map index `at`.
-    #[inline]
+    #[inline(always)]
     fn base_sum(&self, at: usize) -> u32 {
         let near = self.near(at);
-        Self::SHARED_NEIGHBOURS
-            .iter()
-            .chain(&Self::FAR_BASE_NEIGHBOURS)
-            .map(|&i| u32::from(near[i]))
-            .sum()
+        let [a, b, c] = Self::SHARED_NEIGHBOURS;
+        let [d, e] = Self::FAR_BASE_NEIGHBOURS;
+        u32::from(near[a])
+            + u32::from(near[b])
+            + u32::from(near[c])
+            + u32::from(near[d])
+            + u32::from(near[e])
     }
 
     /// `coeff_br` magnitude sum (each saturated at `MAX_BASE_BR_RANGE`) of
@@ -1212,21 +1214,19 @@ impl<const STRIDE: usize, const SIZE: usize> LevelMap<STRIDE, SIZE> {
     /// map's neighbour offsets are the same steps in libaom layout: one
     /// row (+1) and one column (+`STRIDE` in the map, + the coded side in
     /// `levels`).
+    #[inline(always)]
     fn range_sum(&self, at: usize, levels: &[i16], pos: usize) -> u32 {
         let near = self.near(at);
-        let in_levels = [self.column, 1, self.column + 1];
-        Self::SHARED_NEIGHBOURS
-            .iter()
-            .zip(in_levels)
-            .map(|(&i, step)| {
-                let saturated = near[i];
-                if saturated < BASE_CONTEXT_LEVEL_MAX {
-                    u32::from(saturated)
-                } else {
-                    u32::from(levels[pos + step].unsigned_abs()).min(MAX_BASE_BR_RANGE as u32)
-                }
-            })
-            .sum()
+        let [a, b, c] = Self::SHARED_NEIGHBOURS;
+        let term = |i: usize, step: usize| {
+            let saturated = near[i];
+            if saturated < BASE_CONTEXT_LEVEL_MAX {
+                u32::from(saturated)
+            } else {
+                u32::from(levels[pos + step].unsigned_abs()).min(MAX_BASE_BR_RANGE as u32)
+            }
+        };
+        term(a, self.column) + term(b, 1) + term(c, self.column + 1)
     }
 }
 

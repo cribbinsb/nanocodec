@@ -126,12 +126,13 @@ impl<'a> RateModel<'a> {
 
     /// The probabilities of the token at scan position `c` (band and
     /// neighbour context, VP9 §9.3.1).
+    #[inline(always)]
     fn probs_at(&self, state: &TokenState, c: usize) -> &[u8; 3] {
         let ctx = if c == 0 {
             self.initial
         } else {
-            let energy = |k: usize| state.energies[usize::from(self.neighbours[k]) % WINDOW];
-            let (a, b) = (energy(2 * c), energy(2 * c + 1));
+            let a = state.energies[usize::from(self.neighbours[2 * c]) & (WINDOW - 1)];
+            let b = state.energies[usize::from(self.neighbours[2 * c + 1]) & (WINDOW - 1)];
             usize::from((1 + a + b) >> 1)
         };
         &self.probs[band(self.tx, c)][ctx]
@@ -202,8 +203,9 @@ impl ForwardCoeffRateModel for RateModel<'_> {
         }
     }
 
+    #[inline]
     fn advance(&self, state: &mut TokenState, scan_pos: usize, level: u32) {
-        state.energies[scan_pos % WINDOW] = energy(level as i32);
+        state.energies[scan_pos & (WINDOW - 1)] = energy(level as i32);
         state.more_coefs = level != 0;
     }
 }
@@ -240,17 +242,28 @@ impl TrellisQuantizer {
         let to_sse = 1.0 / f64::from(1_u32 << (2 * scale_log2));
         let eob = plain_eob.unwrap_or_else(|| model.order.end_of_block(dsp, levels));
         let scan = &model.order.scan[..eob];
+        let dc_step = i64::from(steps.dc);
+        let ac_step = i64::from(steps.ac);
+        let dc_cap =
+            nc_dsp::Vp9QuantStep::max_level(steps.dc, shift).min(super::MAX_LEVEL as u32);
+        let ac_cap =
+            nc_dsp::Vp9QuantStep::max_level(steps.ac, shift).min(super::MAX_LEVEL as u32);
         self.candidates.clear();
-        self.candidates.extend(scan.iter().map(|&p| {
+        self.candidates.reserve(eob);
+        for &p in scan {
             let p = usize::from(p);
-            let step = i64::from(steps.step(p));
+            let (step, cap) = if p == 0 {
+                (dc_step, dc_cap)
+            } else {
+                (ac_step, ac_cap)
+            };
             let magnitude = i64::from(coefficients[p].unsigned_abs());
-            let nearest = nearest_level(magnitude, levels[p].unsigned_abs(), step, shift);
-            Candidates::around(nearest, |level| {
+            let nearest = nearest_level_capped(magnitude, levels[p].unsigned_abs(), step, shift, cap);
+            self.candidates.push(Candidates::around(nearest, |level| {
                 let error = (magnitude - ((i64::from(level) * step) >> shift)) as f64;
                 (error * error * to_sse) as f32
-            })
-        }));
+            }));
+        }
         self.chosen.resize(eob, 0);
         let coded = self.search.quantize(
             model,
@@ -270,16 +283,21 @@ impl TrellisQuantizer {
 
 /// The level nearest `magnitude` (a coefficient's, before the 32x32
 /// `shift`) at `step`, from the plain quantiser's `plain` (rounded below
-/// half a step): one more when the magnitude is past the half step, unless
-/// that would leave the token range or the 16-bit dequantized range.
-fn nearest_level(magnitude: i64, plain: u32, step: i64, shift: u32) -> u32 {
-    let cap = nc_dsp::Vp9QuantStep::max_level(step as i32, shift).min(super::MAX_LEVEL as u32);
+/// half a step), bounded by pre-computed `cap`.
+#[inline(always)]
+fn nearest_level_capped(magnitude: i64, plain: u32, step: i64, shift: u32, cap: u32) -> u32 {
     let past_half = 2 * (magnitude << shift) >= (2 * i64::from(plain) + 1) * step;
     if past_half && plain < cap {
         plain + 1
     } else {
         plain
     }
+}
+
+#[cfg(test)]
+fn nearest_level(magnitude: i64, plain: u32, step: i64, shift: u32) -> u32 {
+    let cap = nc_dsp::Vp9QuantStep::max_level(step as i32, shift).min(super::MAX_LEVEL as u32);
+    nearest_level_capped(magnitude, plain, step, shift, cap)
 }
 
 #[cfg(test)]

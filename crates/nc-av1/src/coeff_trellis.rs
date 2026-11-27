@@ -178,6 +178,18 @@ pub struct ContextState {
 const _: () = assert!(MAX_BASE_BR_RANGE <= 15);
 
 impl ContextState {
+    /// `coeff_base` sum only (for [`RateModel::zero_step`], which needs no `br`).
+    #[inline(always)]
+    fn base_sum(&self, at: Position) -> u32 {
+        const _: () = assert!(super::BASE_CONTEXT_LEVEL_MAX == 3);
+        let next = self.magnitudes[usize::from(at.slots[1])].window(at.shift) & 0xFF;
+        let after = self.magnitudes[usize::from(at.slots[2])].window(at.shift);
+        let five = next | ((after & 0xFFF) << 8);
+        let above_three = ((five >> 2) | (five >> 3)) & 0x11111;
+        let saturated = (five | (above_three * 3)) & 0x33333;
+        (saturated.wrapping_mul(0x11111) >> 16) & 15
+    }
+
     /// `(coeff_base sum, coeff_br sum)` of the coefficient at `row` on
     /// `diagonal`, as `LevelMap::base_sum` and
     /// `LevelMap::range_sum`.
@@ -421,9 +433,10 @@ impl CoeffRateModel for RateModel<'_> {
     /// [`Self::level_rates`] of a zero (only its `coeff_base` symbol, under
     /// the survivor's context: a survivor has coded a level, so its state is
     /// never the initial one), then [`Self::advance`].
+    #[inline]
     fn zero_step(&mut self, state: &mut ContextState, scan_pos: usize) -> f32 {
         let at = self.positions[scan_pos];
-        let (base_sum, _) = state.neighbour_sums(at);
+        let base_sum = state.base_sum(at);
         let ctx = base_context(scan_pos, base_sum, at.base_offset);
         let cost = self.cdfs.base[self.context][self.plane as usize][ctx].cost_q9(0);
         // A scan visits a row only once per diagonal. This nibble is
