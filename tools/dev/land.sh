@@ -267,9 +267,9 @@ drop_site_commit() {
     git reset --quiet --hard HEAD~1
 }
 
-# What cannot wait (header, step 2), on HEAD against base $1.
-pre_land_checks() {
-    local lock_fd slot
+# One of the LAND_SLOTS shared pre-land targets for this lander's cargo checks.
+take_build_slot() {
+    local slot
     mkdir -p "$data_root/locks"
     # LAND_SLOTS shared targets, each taken by one lander at a time: two landers check at once
     # (2 x LAND_MEM_MAX stays well inside the PC), the rest wait for the first slot to free.
@@ -291,11 +291,20 @@ pre_land_checks() {
     # nc_encoder" in clippy after cargo check passed). Touching this tree's workspace
     # sources inside the lock rebuilds the workspace crates; dependencies stay warm.
     find crates -name '*.rs' -o -name Cargo.toml -o -name build.rs | xargs -r touch
-    local began=$SECONDS key values budget=${NC_LAND_CHECK_BUDGET:-$DEFAULT_CHECK_BUDGET}
+}
+
+# What cannot wait (header, step 2), on HEAD against base $1.
+pre_land_checks() {
     local -A plan=()
     local scope
     scope=$(python3 tools/dev/land_scope.py "$1" 2>/dev/null) || die "tools/dev/land_scope.py failed: not landed"
     while read -r key values; do plan[$key]=$values; done <<<"$scope"
+    # A change with no Rust to check (Python, docs, pages) takes no build slot (2026-11-27: a
+    # Python-only landing waited 15 min behind Rust landers).
+    if [[ ${plan[rust]:-none} != none || -n "${plan[touched]:-}" ]]; then
+        take_build_slot
+    fi
+    local began=$SECONDS key values budget=${NC_LAND_CHECK_BUDGET:-$DEFAULT_CHECK_BUDGET}
     [[ -z "${plan[python]:-}" ]] || timed "python byte-compile" python3 -m py_compile ${plan[python]} ||
         die "python byte-compile failed: not landed"
     local file
