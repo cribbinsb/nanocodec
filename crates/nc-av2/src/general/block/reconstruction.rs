@@ -16,7 +16,8 @@ use super::transform::{LumaTransforms, TxPartition, TxSize, chroma_max, luma_max
 use crate::general::sample::Av2Sample;
 use nc_common::decode::Result;
 
-/// Blocks larger than 64x64 reconstruct in 64x64 (256: 128x128) pieces.
+/// Blocks larger than 64x64 reconstruct in 64x64 pieces; 256-sided blocks
+/// split into 128x128 pieces first, each split again (dav2d `recon_b`).
 const PIECE_UNITS: u32 = 16;
 const LARGE_PIECE_UNITS: u32 = 32;
 /// The nominal angle of each directional mode, by mode - 1 (dav2d
@@ -91,7 +92,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         let size = record.luma.or(record.chroma).unwrap_or(BlockSize::B4x4);
         let (bw4, bh4) = size.units();
         if bw4.max(bh4) > PIECE_UNITS {
-            self.reconstruct_pieces(depth, record, modes, transforms)?;
+            self.reconstruct_pieces(depth, (record, size), modes, transforms)?;
             // The pieces move the current position; the block's siblings
             // start from the block's.
             (self.row, self.column) = (record.row, record.column);
@@ -101,14 +102,16 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         self.reconstruct_piece(depth, (record, size), modes, transforms, stages)
     }
 
-    /// A block above 64x64 in 64x64 pieces (128x128 for 256 sides): luma
-    /// piece by piece; chroma coefficients with the first luma piece of
-    /// each chroma piece, its reconstruction with the last (dav2d
-    /// `recon_b`'s split).
+    /// A part of a block of size `whole` above 64x64 in 64x64 pieces
+    /// (128x128 for 256 sides, each split again): luma piece by piece;
+    /// chroma coefficients with the first luma piece of each chroma piece,
+    /// its reconstruction with the last (dav2d `recon_b`'s recursive
+    /// split). The 64x64 limit is the prediction scratch's (masks,
+    /// compound intermediates).
     fn reconstruct_pieces(
         &mut self,
         depth: usize,
-        record: &BlockRecord,
+        (record, whole): (&BlockRecord, BlockSize),
         modes: &IntraModes,
         transforms: LumaTransforms,
     ) -> Result<()> {
@@ -163,7 +166,18 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
                 piece_record.chroma = chroma_piece;
                 (piece_record.row, piece_record.column) = (row, column);
                 (piece_record.chroma_row, piece_record.chroma_column) = (chroma_row, chroma_column);
-                self.reconstruct_piece(depth, (&piece_record, size), modes, transforms, stages)?;
+                if large {
+                    // Interleaved: both chroma stages are the piece's.
+                    self.reconstruct_pieces(depth, (&piece_record, whole), modes, transforms)?;
+                } else {
+                    self.reconstruct_piece(
+                        depth,
+                        (&piece_record, whole),
+                        modes,
+                        transforms,
+                        stages,
+                    )?;
+                }
                 if interleaved {
                     chroma_column += step;
                 } else if x & 1 == 1 {

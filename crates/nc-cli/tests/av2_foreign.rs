@@ -10,11 +10,14 @@
 //! must exist (the nightly verifier sets it, so a missing corpus fails there),
 //! and with a corpus a missing stream fails.
 //!
-//! Three small streams are in the repository (`data/av2-odd-size`, avmenc
-//! v1.0.0 at `--cpu-used=9`, with and without `--lag-in-frames=0`, of a
-//! synthetic pattern at 202x98 and 201x99): frames whose size is not a
-//! multiple of 8, whose prediction reads the reference's coded area past
-//! the frame, and odd sizes. They are always checked.
+//! Small streams are in the repository and always checked: three in
+//! `data/av2-odd-size` (avmenc v1.0.0 at `--cpu-used=9`, with and without
+//! `--lag-in-frames=0`, of a synthetic pattern at 202x98 and 201x99):
+//! frames whose size is not a multiple of 8, whose prediction reads the
+//! reference's coded area past the frame, and odd sizes; one in
+//! `data/av2-sb256` (`tools/dev/av2_foreign/encode.sh bodycam_airport_360p
+//! ra 210 5 --sb-size=256`): 256x256 superblocks whose large TIP and
+//! compound blocks predict in 64x64 pieces.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -62,15 +65,27 @@ fn check_stream(name: &str, stream: &Path, expected: &[&str]) {
     );
 }
 
-#[test]
-fn checked_in_odd_size_streams_decode_to_the_reference_hashes() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/av2-odd-size");
-    for line in include_str!("data/av2-odd-size/hashes.md5").lines() {
+/// Check every stream of a checked-in directory against its `hashes.md5`.
+fn check_checked_in(dir: &str, hashes: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(dir);
+    for line in hashes.lines() {
         let mut fields = line.split_whitespace();
         let name = fields.next().expect("a stream name");
         let expected: Vec<&str> = fields.collect();
         check_stream(name, &root.join(name), &expected);
     }
+}
+
+#[test]
+fn checked_in_odd_size_streams_decode_to_the_reference_hashes() {
+    check_checked_in("av2-odd-size", include_str!("data/av2-odd-size/hashes.md5"));
+}
+
+#[test]
+fn checked_in_256_superblock_stream_decodes_to_the_reference_hashes() {
+    check_checked_in("av2-sb256", include_str!("data/av2-sb256/hashes.md5"));
 }
 
 #[test]
