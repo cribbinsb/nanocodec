@@ -9,7 +9,7 @@ them); nothing in them is executed. Per suite, `SUITES` names the codec's
 probe and the reference decoder's command line.
 
 Usage:
-    python3 -I tools/dev/conformance_manifest.py --suite hevc-v1|vvc-v1|av1-libaom|h264|vp9-libvpx
+    python3 -I tools/dev/conformance_manifest.py --suite hevc-v1|vvc-v1|av1-libaom|h264|h264-x264|h264-jm|vp9-libvpx
         [--profiles "Main,Main 10,Main Still Picture"] [--max-bit-depth 10]
         [--chroma 4:2:0,4:0:0] [--only A,B] [--jobs 4]
 
@@ -515,6 +515,11 @@ SUITES = {
 }
 
 SUITES["h264-x264"] = SUITES["h264"]
+# The JM streams' verified decode, shipped beside each stream
+# (tools/dev/h264_conformance_jm.sh: lencod's reconstruction where JM's or
+# FFmpeg's decode equals it).
+SUITES["h264-jm"] = (probe_h264, lambda bitstream, out: [
+    "cp", str(bitstream.with_suffix(".yuv")), str(out)])
 
 # suite -> a second decoder's command for (bitstream, output path, probe
 # info): its whole-output MD5 is recorded as a cross-check of the reference.
@@ -525,6 +530,7 @@ CROSS_CHECKS = {
         str(out)],
 }
 CROSS_CHECKS["h264-x264"] = CROSS_CHECKS["h264"]
+CROSS_CHECKS["h264-jm"] = CROSS_CHECKS["h264"]
 # FFmpeg's native VP9 decoder; it scales resized pictures to the first
 # size, so those streams record a disagreement.
 VP9_PIXEL_FORMATS = {"4:2:0": "yuv420p", "4:2:2": "yuv422p", "4:4:0": "yuv440p",
