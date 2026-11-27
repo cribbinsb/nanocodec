@@ -14,8 +14,17 @@ pub(crate) trait Bins {
     /// Whether the bins are read (decoding): the walk then skips what only
     /// writing or pricing needs, finding the coded values in the source.
     const READS: bool = false;
+    /// Whether `bypass` inspects the bit value (false for `BitCost`).
+    const NEEDS_BYPASS_VALUE: bool = true;
     fn bin(&mut self, c: &mut Context, value: bool) -> Result<bool>;
     fn bypass(&mut self, value: u32, bits: u32) -> Result<u32>;
+    #[inline]
+    fn with_local<R>(&mut self, code: impl FnOnce(&mut Self) -> R) -> R
+    where
+        Self: Sized,
+    {
+        code(self)
+    }
 }
 #[allow(
     clippy::inline_always,
@@ -32,6 +41,10 @@ impl Bins for CabacWriter {
     fn bypass(&mut self, value: u32, bits: u32) -> Result<u32> {
         self.encode_bypass(value, bits);
         Ok(value)
+    }
+    #[inline]
+    fn with_local<R>(&mut self, code: impl FnOnce(&mut Self) -> R) -> R {
+        CabacWriter::with_local(self, code)
     }
 }
 #[allow(
@@ -591,9 +604,15 @@ fn signs<B: Bins, V: LevelValues>(
     let sign_hidden = hiding && usize::from(last_sig - first_sig) > SIGN_HIDING_THRESHOLD;
     if !B::READS && !V::TRACKS_SIGN {
         let count = nonzero.len() - usize::from(sign_hidden);
-        for &sp in &nonzero[..count] {
-            let p = scan[usize::from(sp)];
-            io.bypass(u32::from(source[p] < 0), 1)?;
+        if B::NEEDS_BYPASS_VALUE {
+            for &sp in &nonzero[..count] {
+                let p = scan[usize::from(sp)];
+                io.bypass(u32::from(source[p] < 0), 1)?;
+            }
+        } else {
+            for _ in 0..count {
+                io.bypass(0, 1)?;
+            }
         }
         return Ok(());
     }
@@ -796,7 +815,7 @@ fn walk_source<const SIDE: usize, const AREA: usize, B: Bins>(
     block: (usize, (usize, usize)),
 ) -> Result<()> {
     let mut values = SourceLevels::<SIDE, AREA>::new(source.0, coded.0, coded.1);
-    walk(io, c, source, coded, block, &mut values)
+    io.with_local(|io| walk(io, c, source, coded, block, &mut values))
 }
 
 /// The syntax walk of [`code`] over reconstructed or already-known magnitudes: the
@@ -955,10 +974,10 @@ fn walk_inner<B: Bins, V: LevelValues, const DEPENDENT: bool>(
 #[derive(Default)]
 pub(crate) struct BitCost(pub f32);
 impl Bins for BitCost {
+    const NEEDS_BYPASS_VALUE: bool = false;
     #[inline]
     fn bin(&mut self, c: &mut Context, value: bool) -> Result<bool> {
-        self.0 += c.bits(value);
-        c.update(value);
+        self.0 += c.price_and_update(value);
         Ok(value)
     }
     #[inline]
