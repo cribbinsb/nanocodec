@@ -24,6 +24,17 @@ const PROJECTION_BLOCK: usize = 8;
 /// The gap filling works in 16-unit blocks of 2x2 samples.
 const GAP_BLOCK: usize = 16;
 
+/// Reset the sampled positions of one contiguous row.
+fn clear_samples<T: Copy>(row: &mut [T], step: usize, invalid: T) {
+    if step == 1 {
+        row.fill(invalid);
+    } else {
+        for sample in row.iter_mut().step_by(step) {
+            *sample = invalid;
+        }
+    }
+}
+
 /// Where a trajectory continues: the offset from one end to the other in
 /// field units (dav2d `refmvs_traj_map`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,22 +141,31 @@ impl Projected {
         let block = PROJECTION_BLOCK * step;
         let mask = block - 1;
         for n in 0..REFERENCES {
+            let trajectory = &mut self.trajectories[n];
             for y in (rows.0..rows.1).step_by(step) {
                 let row = (y - rows.0) * self.stride;
-                for x in (columns.0..columns.1).step_by(step) {
-                    self.trajectories[n][row + x] = TemporalMv::INVALID;
-                }
+                clear_samples(
+                    &mut trajectory[row + columns.0..row + columns.1],
+                    step,
+                    TemporalMv::INVALID,
+                );
             }
             for k in 0..MAP_GROUPS {
                 let shift = (k as isize - 1) * block as isize;
                 let start = (columns.0 as isize - shift).max(0) as usize;
                 let end =
                     (((columns.1 + mask) & !mask) as isize - shift).min(self.columns8 as isize);
+                if end <= start as isize {
+                    continue;
+                }
+                let links = &mut self.links[k][n];
                 for y in (rows.0..rows.1).step_by(step) {
                     let row = (y - rows.0) * self.stride;
-                    for x in (start as isize..end).step_by(step) {
-                        self.links[k][n][row + x as usize] = TrajectoryLink::INVALID;
-                    }
+                    clear_samples(
+                        &mut links[row + start..row + end as usize],
+                        step,
+                        TrajectoryLink::INVALID,
+                    );
                 }
             }
         }
@@ -224,9 +244,12 @@ impl FrameMotion {
         );
         let groups = (columns.0 >> shift, (columns.1 - 1) >> shift);
         for y in (rows.0..rows.1).step_by(step) {
-            for x in (columns.0..columns.1).step_by(step) {
-                field.vectors[y * stride + x] = TemporalMv::INVALID;
-            }
+            let row = y * stride;
+            clear_samples(
+                &mut field.vectors[row + columns.0..row + columns.1],
+                step,
+                TemporalMv::INVALID,
+            );
         }
         let trajectories = !field.trajectories.is_empty();
         if trajectories {
