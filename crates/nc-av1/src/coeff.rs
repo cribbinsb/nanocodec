@@ -373,11 +373,12 @@ impl<'a> Magnitudes<'a> {
     /// block clears and touches only its own few bytes. The last one
     /// (`eob - 1`) is non-zero by definition and codes `coeff_base_eob`
     /// instead of `coeff_base`; the DC's `coeff_base` context is 0.
-    fn write<W: SymbolSink, const STRIDE: usize, const SIZE: usize>(
+    fn write<W: SymbolSink, const STRIDE: usize, const SIZE: usize, const PREPARED: bool>(
         &self,
         w: &mut W,
         (base_eob_cdfs, base_cdfs, range_cdfs): MagnitudeCdfs<'_>,
         map: &mut LevelMap<STRIDE, SIZE>,
+        contexts: &[u8],
     ) {
         let last = self.steps.last();
         let (pos, at, _) = self.steps.step(last);
@@ -387,17 +388,21 @@ impl<'a> Magnitudes<'a> {
             &mut base_eob_cdfs[base_eob_context(last, self.area)],
             BASE_EOB_SYMBOLS,
         );
-        map.code_level(w, range_cdfs, self.levels, pos, at, level);
+        map.code_level::<W, PREPARED>(w, range_cdfs, self.levels, pos, at, level);
         for (pos, at, offset) in self.steps.ac_before(last) {
             let (_, level) = self.level(pos);
-            let ctx = ac_base_context(map.base_sum(at), offset);
+            let ctx = if PREPARED {
+                usize::from(contexts[pos] + offset)
+            } else {
+                ac_base_context(map.base_sum(at), offset)
+            };
             w.write_symbol(level.min(3) as usize, &mut base_cdfs[ctx], BASE_SYMBOLS);
-            map.code_level(w, range_cdfs, self.levels, pos, at, level);
+            map.code_level::<W, PREPARED>(w, range_cdfs, self.levels, pos, at, level);
         }
         if last > 0 {
             let (_, level) = self.level(0);
             w.write_symbol(level.min(3) as usize, &mut base_cdfs[0], BASE_SYMBOLS);
-            map.code_level(w, range_cdfs, self.levels, 0, 0, level);
+            map.code_level::<W, PREPARED>(w, range_cdfs, self.levels, 0, 0, level);
         }
     }
 
@@ -406,12 +411,13 @@ impl<'a> Magnitudes<'a> {
     /// (`dc_sign` for the DC) and Exp-Golomb remainder are counted where its
     /// magnitude is. The `coeff_base` costs add up in a local (integer
     /// costs, so the order of the sum does not matter).
-    fn cost<const STRIDE: usize, const SIZE: usize>(
+    fn cost<const STRIDE: usize, const SIZE: usize, const PREPARED: bool>(
         &self,
         counter: &mut BitCounter,
         (base_eob_cdfs, base_cdfs, range_cdfs): MagnitudeCdfs<'_>,
         dc_sign: &mut Cdf<2>,
         map: &mut LevelMap<STRIDE, SIZE>,
+        contexts: &[u8],
     ) {
         // A nonzero AC level's sign is one bypass bit; any level's remainder
         // past the coded range is Exp-Golomb bypass bits (`write_golomb`).
@@ -426,7 +432,7 @@ impl<'a> Magnitudes<'a> {
         counter.add_q9(
             base_eob_cdfs[base_eob_context(last, self.area)].cost_q9((level.min(3) - 1) as usize),
         );
-        map.code_level(counter, range_cdfs, self.levels, pos, at, level);
+        map.code_level::<_, PREPARED>(counter, range_cdfs, self.levels, pos, at, level);
         if last == 0 {
             counter.add_q9(dc_sign.cost_q9(usize::from(v < 0)));
         } else {
@@ -436,11 +442,15 @@ impl<'a> Magnitudes<'a> {
         let mut base_q9 = 0;
         for (pos, at, offset) in self.steps.ac_before(last) {
             let (_, level) = self.level(pos);
-            base_q9 +=
-                base_cdfs[ac_base_context(map.base_sum(at), offset)].cost_q9(level.min(3) as usize);
+            let ctx = if PREPARED {
+                usize::from(contexts[pos] + offset)
+            } else {
+                ac_base_context(map.base_sum(at), offset)
+            };
+            base_q9 += base_cdfs[ctx].cost_q9(level.min(3) as usize);
             // A zero level leaves the map as it was (zero).
             if level != 0 {
-                map.code_level(counter, range_cdfs, self.levels, pos, at, level);
+                map.code_level::<_, PREPARED>(counter, range_cdfs, self.levels, pos, at, level);
                 counter.add_bypass(1);
                 remainder(counter, level);
             }
@@ -449,7 +459,7 @@ impl<'a> Magnitudes<'a> {
             let (v, level) = self.level(0);
             base_q9 += base_cdfs[0].cost_q9(level.min(3) as usize);
             if level != 0 {
-                map.code_level(counter, range_cdfs, self.levels, 0, 0, level);
+                map.code_level::<_, PREPARED>(counter, range_cdfs, self.levels, 0, 0, level);
                 counter.add_q9(dc_sign.cost_q9(usize::from(v < 0)));
                 remainder(counter, level);
             }
@@ -731,7 +741,14 @@ impl CoeffCdfs {
             &mut self.base[txs][pt],
             &mut self.br[txs.min(3)][pt],
         );
-        with_level_map!(tx, map => magnitudes.write(w, cdfs, map));
+        with_level_map!(tx, map => {
+            if levels.len() >= tx.coded_area() && dense_square(tx, eob) {
+                let base = map.prepare_dense(tx, levels, eob);
+                magnitudes.write::<_, _, _, true>(w, cdfs, map, &base);
+            } else {
+                magnitudes.write::<_, _, _, false>(w, cdfs, map, &[]);
+            }
+        });
 
         // Pack the equiprobable AC signs as a run. DC sign still adapts,
         // and each Golomb remainder follows its own sign in scan order.
@@ -808,7 +825,14 @@ impl CoeffCdfs {
             &mut self.br[txs.min(3)][pt],
         );
         let dc_sign = &mut self.dc_sign[pt][ctx.dc_sign];
-        with_level_map!(tx, map => magnitudes.cost(&mut counter, cdfs, dc_sign, map));
+        with_level_map!(tx, map => {
+            if levels.len() >= tx.coded_area() && dense_square(tx, eob) {
+                let base = map.prepare_dense(tx, levels, eob);
+                magnitudes.cost::<_, _, true>(&mut counter, cdfs, dc_sign, map, &base);
+            } else {
+                magnitudes.cost::<_, _, false>(&mut counter, cdfs, dc_sign, map, &[]);
+            }
+        });
         counter.bits()
     }
 
@@ -1042,6 +1066,14 @@ const MAP_SIZE: usize = MAP_STRIDE * MAP_STRIDE;
 /// Magnitude saturation in the `coeff_base` context sum.
 const BASE_CONTEXT_LEVEL_MAX: u8 = 3;
 
+fn dense_square(tx: TxSize, eob: usize) -> bool {
+    let side = tx.width_log2();
+    cfg!(target_arch = "x86_64")
+        && side == tx.height_log2()
+        && side <= 4
+        && eob >= if side == 2 { 12 } else { tx.coded_area() / 2 }
+}
+
 /// The map for the largest coded transform.
 type FullLevelMap = LevelMap<MAP_STRIDE, MAP_SIZE>;
 /// Stride of the map for coded side `side`.
@@ -1106,7 +1138,7 @@ impl<const STRIDE: usize, const SIZE: usize> LevelMap<STRIDE, SIZE> {
         reason = "called per coefficient from two sites; as a call it cost +0.8..+1.0 % AV1 Faster instructions"
     )]
     #[inline(always)]
-    fn code_level<W: SymbolSink>(
+    fn code_level<W: SymbolSink, const PREPARED: bool>(
         &mut self,
         w: &mut W,
         range_cdfs: &mut [Cdf<{ BR_CDF_SIZE as usize }>; LEVEL_CONTEXTS],
@@ -1120,7 +1152,41 @@ impl<const STRIDE: usize, const SIZE: usize> LevelMap<STRIDE, SIZE> {
             let ctx = br_context(pos, row, col, self.range_sum(at, levels, pos));
             write_range(w, &mut range_cdfs[ctx], level);
         }
-        self.magnitudes[at] = level.min(i32::from(BASE_CONTEXT_LEVEL_MAX)) as u8;
+        if !PREPARED {
+            self.magnitudes[at] = level.min(i32::from(BASE_CONTEXT_LEVEL_MAX)) as u8;
+        }
+    }
+
+    /// Prepare the dense padded level map and raster base contexts before
+    /// scanning, as in libaom's `av1_txb_init_levels` and
+    /// `av1_get_nz_map_contexts`. The EOB table masks the uncoded tail.
+    fn prepare_dense(&mut self, tx: TxSize, levels: &[i16], eob: usize) -> [u8; SIZE] {
+        let side = STRIDE - CONTEXT_REACH;
+        debug_assert_eq!(self.column, side);
+        let area = side * side;
+        let mut contexts = [0; SIZE];
+        let eob = eob as u16;
+        let levels = levels[..area].chunks_exact(side);
+        let order = eob_table(tx)[..area].chunks_exact(side);
+        for ((column, scan), padded) in levels
+            .zip(order)
+            .zip(self.magnitudes.as_chunks_mut::<STRIDE>().0)
+        {
+            for ((out, &level), &index) in padded[..side].iter_mut().zip(column).zip(scan) {
+                let magnitude = level.unsigned_abs().min(u16::from(BASE_CONTEXT_LEVEL_MAX)) as u8;
+                *out = if index <= eob { magnitude } else { 0 };
+            }
+        }
+
+        let columns = self.magnitudes.as_chunks::<STRIDE>().0;
+        for (x, base) in contexts[..area].chunks_exact_mut(side).enumerate() {
+            let [column, next, far] = [&columns[x], &columns[x + 1], &columns[x + 2]];
+            for (y, ctx) in base.iter_mut().enumerate() {
+                let count = column[y + 1] + column[y + 2] + next[y] + next[y + 1] + far[y];
+                *ctx = ((count + 1) >> 1).min(4);
+            }
+        }
+        contexts
     }
 
     /// The context neighbourhood of the coefficient at map index `at`.
@@ -1340,7 +1406,7 @@ mod tests {
                                 &mut reference.br[txs.min(3)][pt],
                             );
                             let sign = &mut reference.dc_sign[pt][dc_sign];
-                            with_level_map!(tx, map => magnitudes.cost(&mut counter, contexts, sign, map));
+                            with_level_map!(tx, map => magnitudes.cost::<_, _, false>(&mut counter, contexts, sign, map, &[]));
                             assert_eq!(
                                 cdfs.cost(tx, plane, syntax, ctx, &levels, 1).to_bits(),
                                 counter.bits().to_bits(),

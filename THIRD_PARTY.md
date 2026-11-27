@@ -20,7 +20,9 @@ Used in `crates/nc-av1`:
 - `src/cdf.rs`: CDF adaptation (`update_cdf`) and the symbol cost
   approximation (`av1_cost_symbol`).
 - `src/mvcoding.rs`: motion-vector difference coding and default CDFs.
-- `src/coeff.rs`: coefficient coding and context derivation.
+- `src/coeff.rs`: coefficient coding and context derivation, including dense
+  level preparation and raster contexts from `av1_txb_init_levels` and
+  `av1_get_nz_map_contexts`.
 - `src/segment_id.rs`: segment-id spatial prediction and context
   (`av1_get_spatial_seg_pred`) and id interleaving (`av1_neg_interleave`,
   `av1_neg_deinterleave`).
