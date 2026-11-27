@@ -165,11 +165,12 @@ def test_a_checkpoint_skips_other_jobs_temp_files_and_vanished_ones(tmp_path):
     assert [f.path for f in files] == ["f150/mine.json"]  # the dot temporary left out
     out = tmp_path / "out.tar"
     with out.open("wb") as sink:  # the other job renamed gone.json away after the listing
-        done = subprocess.run(["bash", "-c", aws_session.batch_tar_command(str(cache))],
-                              input=b"f150/mine.json\0f150/gone.json\0", stdout=sink)
+        done = subprocess.run(["bash", "-c", aws_session.batch_send_command(str(cache))],
+                              input=b"2 0 f150/mine.json\0" + b"2 0 f150/gone.json\0",
+                              stdout=sink)
     assert done.returncode == 0
     with tarfile.open(out) as archive:
-        assert archive.getnames() == ["f150/mine.json"]
+        assert archive.getnames() == ["f150/mine.json", aws_session.BATCH_MANIFEST]
     subprocess.run(["bash", "-c", aws_session.advance_marker_command(str(cache), ".cp")],
                    check=True)
     assert (cache / ".cp").exists()  # the checkpoint moved on

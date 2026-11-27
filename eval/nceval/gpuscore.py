@@ -43,6 +43,7 @@ encoded here.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import subprocess
@@ -338,6 +339,41 @@ def import_rate_probes(source: Path, work: Path) -> int:
         partial.rename(target)
         count += 1
     return count
+
+
+def file_sha256(path: Path) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def write_done(base: Path, suffixes: list[str]) -> None:
+    """A prebuilt point's `.done`, written on the box once its encoder has exited and its
+    files are renamed into place: each file's size and SHA-256 (point_whole checks them
+    after the copy to the PC). Written under a `.partial` name, never copied, and renamed."""
+    files = {}
+    for suffix in suffixes:
+        path = Path(f"{base}{suffix}")
+        if path.exists():
+            files[suffix] = {"bytes": path.stat().st_size, "sha256": file_sha256(path)}
+    partial = Path(f"{base}.done.partial")
+    partial.write_text(json.dumps({"files": files}) + "\n")
+    partial.rename(f"{base}.done")
+
+
+def point_whole(done: Path, base: Path | None = None) -> bool:
+    """Whether the point `done` marks has every file its `.done` records, whole, beside
+    `base` (default: beside `done`). An empty `.done` (written before the manifest) checks
+    nothing."""
+    text = done.read_text()
+    if not text.strip():
+        return True
+    stem = str(base) if base is not None else str(done)[:-len(".done")]
+    for suffix, want in json.loads(text)["files"].items():
+        path = Path(stem + suffix)
+        if (not path.exists() or path.stat().st_size != want["bytes"]
+                or file_sha256(path) != want["sha256"]):
+            return False
+    return True
 
 
 def done_keys(prebuilt: Path) -> list[str]:

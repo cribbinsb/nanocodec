@@ -1,4 +1,5 @@
 """tools/dev/aws_session.py: the instance-type fallback, on a fake EC2 (nothing is rented)."""
+import subprocess
 import time
 import sys
 from pathlib import Path
@@ -418,6 +419,66 @@ def test_a_reclaim_mid_pull_loses_only_the_batches_in_flight(monkeypatch, tmp_pa
     assert len(first) + len(second) == 61
     for i in range(60):
         assert (local / "streams" / f"s{i:03}.bin").read_bytes() == bytes([i % 251]) * 1000
+
+
+class CuttingBox(LocalBox):
+    """A LocalBox whose first `cuts` batch links pass their output through `damage` (a
+    shell filter): a link cut mid-file, or a byte flipped on the way."""
+
+    def __init__(self, damage: str, cuts: int):
+        super().__init__()
+        self.damage, self.cuts = damage, cuts
+
+    def ssh_base(self) -> list[str]:
+        self.commands += 1
+        if self.commands == 1 or self.commands > 1 + self.cuts:  # the listing, or a good link
+            return ["bash", "-c"]
+        return ["bash", "-c", f'bash -c "$1" | {self.damage}', "link"]
+
+
+FLIP_BYTE_700 = ("python3 -c 'import sys; d = bytearray(sys.stdin.buffer.read()); d[700] ^= 1; "
+                 "sys.stdout.buffer.write(d)'")
+
+
+@pytest.mark.parametrize("damage", ["head -c 2560", FLIP_BYTE_700])
+def test_a_damaged_copy_never_lands_and_is_fetched_again(tmp_path, damage):
+    """2026-11-27: streams came back cut at 512-byte multiples. The batch is hashed on the
+    box as it is sent; a cut or damaged copy is never renamed into place, and the link's
+    retry brings the file whole."""
+    out, local = box_out(tmp_path, 1, 5000), tmp_path / "local"
+    box = CuttingBox(damage, cuts=1)
+    names: list[Path] = []
+    box.session.download_new(str(out), local, ".cp", names)
+    assert (local / "streams" / "s000.bin").read_bytes() == bytes([0]) * 5000
+    assert len(names) == 2 and (out / ".cp").exists()
+    assert not list(local.rglob(".*.incoming"))  # no temporaries left behind
+
+
+def test_a_box_lost_mid_copy_leaves_no_truncated_file(tmp_path):
+    """Every link to the box is cut (it is gone): the stream is absent rather than short,
+    the checkpoint does not move, and the next call (or a new encode) fetches it."""
+    out, local = box_out(tmp_path, 1, 5000), tmp_path / "local"
+    gone = CuttingBox("head -c 2560", cuts=aws_session.PULL_ATTEMPTS)
+    with pytest.raises(RuntimeError, match="batches missing"):
+        gone.session.download_new(str(out), local, ".cp", [])
+    assert not (local / "streams" / "s000.bin").exists()
+    assert not (out / ".cp").exists()
+    assert not list(local.rglob(".*.incoming"))
+
+
+def test_a_growing_log_is_sent_as_listed_and_partials_never(tmp_path):
+    """An appended log is sent as the listing saw it (its hash then matches, the rest comes
+    next time); a writer's `.partial` temporary is never listed."""
+    out = box_out(tmp_path, 0, 0)
+    (out / "streams" / "s.h264.partial").write_bytes(b"half a stream")
+    listing = subprocess.run(["bash", "-c", aws_session.new_files_command(str(out), ".cp")],
+                             capture_output=True, text=True, check=True).stdout
+    files = aws_session.parse_new_files(listing)
+    assert [f.path for f in files] == ["encodes.jsonl"]
+    (out / "encodes.jsonl").write_text('{"id": 1}\n{"id": 2}\n')  # grew after the listing
+    local = tmp_path / "local"
+    assert LocalBox().session._fetch_batch(str(out), local, files) == {"encodes.jsonl": True}
+    assert (local / "encodes.jsonl").read_text() == '{"id": 1}\n'
 
 
 def test_pull_batches_spread_small_pulls_and_cap_large_ones():

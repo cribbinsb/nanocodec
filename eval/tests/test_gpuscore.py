@@ -105,6 +105,32 @@ def test_a_reclaim_mid_round_loses_only_the_points_in_flight(tmp_path):
     assert pull.remote(aws_measure.warm_layout("job")).endswith("/prebuilt")
 
 
+def test_a_truncated_stream_holds_its_point_back_for_a_new_encode(tmp_path):
+    """2026-11-27: anchor streams came back cut at 512-byte multiples and scored as decoder
+    mismatches. The box's `.done` records each file's size and SHA-256; a point whose stream
+    is not here whole is not complete on the PC, so the retry's box codes it again."""
+    back, target = tmp_path / "back" / aws_measure.PREBUILT / "0", tmp_path / "prebuilt"
+    for key in ("clip/fam/cbr566-a", "clip/fam/cbr849-b"):
+        base = back / key
+        base.parent.mkdir(parents=True, exist_ok=True)
+        Path(f"{base}.h264").write_bytes(bytes(range(256)) * 40)
+        Path(f"{base}.recon.txt").write_text("digests\n")
+        gpuscore.write_done(base, [".h264", ".recon.txt", ".rate.csv"])  # no rate log: left out
+    whole = Path(f"{back}/clip/fam/cbr566-a.h264").read_bytes()
+    Path(f"{back}/clip/fam/cbr849-b.h264").write_bytes(whole[:512 * 9])  # the cut copy
+    have = tmp_path / "have.txt"
+    have.write_text("")
+    pull = aws_measure.Pull([target], [have])
+    assert pull.merge(tmp_path / "back") == 1
+    assert gpuscore.done_keys(target) == ["clip/fam/cbr566-a"]
+    assert Path(f"{back}/clip/fam/cbr849-b.done").exists()  # held back, not lost
+    pull.refresh_have()
+    assert have.read_text().split() == ["clip/fam/cbr566-a"]  # the box codes b again
+    Path(f"{back}/clip/fam/cbr849-b.h264").write_bytes(whole)  # a later pull: whole
+    assert pull.merge(tmp_path / "back") == 1
+    assert gpuscore.done_keys(target) == ["clip/fam/cbr566-a", "clip/fam/cbr849-b"]
+
+
 def test_a_reclaimed_round_s_retry_skips_what_came_back(tmp_path, monkeypatch):
     target, have = tmp_path / "prebuilt", tmp_path / "have.txt"
     have.write_text("")

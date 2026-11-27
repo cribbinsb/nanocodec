@@ -1921,8 +1921,12 @@ class Pull:
 
 
 def merge_prebuilt(source: Path, target: Path) -> int:
-    """An encode round's streams into `target`, each point's `.done` last (a point is
-    complete there only with all its files); returns the points completed."""
+    """An encode round's streams into `target`, each point's `.done` last and only once the
+    files it records are there whole (gpuscore.point_whole: a point is complete there only
+    with all its files); returns the points completed. A `.done` whose files have not all
+    come back stays in `source` for a later pull to complete; when the box is gone first,
+    the point is not in `target`'s done keys, so the next box codes it again (the reclaim
+    rules, docs/aws-cost-guide.md: retry only what is missing)."""
     if not source.is_dir():
         return 0
     files = sorted((f for f in source.rglob("*") if f.is_file()
@@ -1931,6 +1935,10 @@ def merge_prebuilt(source: Path, target: Path) -> int:
     done = 0
     for file in files:
         destination = target / file.relative_to(source)
+        if file.suffix == ".done" and not gpuscore.point_whole(
+                file, Path(str(destination)[:-len(".done")])):
+            say(f"{destination.name}: held back, its files are not all here whole yet")
+            continue
         destination.parent.mkdir(parents=True, exist_ok=True)
         os.replace(file, destination)
         done += file.suffix in (".done", ".failed")

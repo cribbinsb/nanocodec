@@ -139,6 +139,23 @@ only the batches in flight (`eval/tests/test_aws_session.py`). Why: on 2026-11-2
 fast-subset boxes spilled to us-west-2 / us-east-1 and their single tar stream ran at 2-3 MB/s
 (~190 streams/min); 8 rsyncs per box reached ~72 MB/s in all.
 
+**Every file is verified on arrival (2026-11-27).** Truncated streams (cut at 512-byte
+multiples by a tar extraction whose link died) were scored as decoder mismatches. Now the
+box sends each batch with a Python tarfile sender that hashes exactly the listed bytes and
+ends the batch with a manifest (size, SHA-256); the PC writes each file under a dot
+temporary and renames it into place only when it matches, so a cut or damaged copy never
+appears under its real name and the retry (same call, else the next pull) fetches it again.
+Writers' `*.partial` temporaries are never listed. On top, an encode round's `.done` records
+each of its point's files (`gpuscore.write_done`, written once the encoder has exited), and
+`aws_measure.merge_prebuilt` completes a point on the PC only when they are all there whole;
+if the box is gone first, the point is not in the done keys and the next box codes it again.
+`fleet.py` already did the record-level check (`stream_arrived` against `encodes.jsonl`).
+Tests: `test_a_damaged_copy_never_lands_and_is_fetched_again`,
+`test_a_box_lost_mid_copy_leaves_no_truncated_file` (eval/tests/test_aws_session.py),
+`test_a_truncated_stream_holds_its_point_back_for_a_new_encode` (test_gpuscore.py); a real
+c7g.large spot box with three batch links cut mid-file brought all 40 streams back whole
+($0.00).
+
 Measured from the PC on 2026-11-27, one c7i.large spot box, ~730 KB random files (stream-sized),
 one run each (a one-off script driving `Session.download_new` itself; $0.65 in all, mostly
 egress):
