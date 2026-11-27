@@ -57,7 +57,7 @@ TRACKING_LIMIT = 1.0
 #: The full set the history subset is checked against: the "ours" report of the same machine.
 FULL_REPORT = "ours"
 DROP_SUFFIX = "+drop"
-BENCHMARK_BUILD = "BP-4 benchmark build"
+BENCHMARK_CAPTION = "The BP-4 benchmark build: the build the main results pages measure."
 
 NOTES = (
     "CBR only, strict buffer (bound 1.0), the first key frame's lookahead off. Builds from "
@@ -155,7 +155,8 @@ def frame(day: str, rows: dict[str, dict], build: dict, captions: dict, finite) 
     return {
         "id": day, "label": build.get("label", day), "tick": day[5:],
         "commit": build["commit"][:COMMIT_SHOWN], "codecs": sorted(rungs),
-        "rungs": rungs, "caption": list((captions.get(day) or {}).get("structural") or []),
+        "rungs": rungs, "caption": list(build.get("caption") or [])
+        + list((captions.get(day) or {}).get("structural") or []),
         "view": finite({"clips": max(r["clips"] for r in rows.values()),
                         "values": {k: point(r) for k, r in rows.items()},
                         "compliance": compliance({OWN_PREFIX + k: r for k, r in rows.items()})}),
@@ -178,7 +179,9 @@ def machine_view(report: dict, machine: str, builds: dict[str, dict], captions: 
     body = report["series"][machine]
     families = body["families"]
     own = dig(report, "provenance", "encoders", OWN_BINARY) or {}
-    benchmark = {"commit": own.get("commit") or "", "label": BENCHMARK_BUILD}
+    # The benchmark build is a day's build like the others (the newest the history coded):
+    # labelled by its day, with what it is in the caption.
+    benchmark = {"commit": own.get("commit") or "", "caption": [BENCHMARK_CAPTION]}
     series = {key: [frame(day, rows, builds.get(day, benchmark), captions, finite)
                     for (variant, day), rows in sorted(by_day(families).items(),
                                                        key=lambda item: item[0][1])
