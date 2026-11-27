@@ -166,6 +166,18 @@ def webcodecs_view(paths: list[Path], streams: dict) -> dict | None:
     records = [json.loads(p.read_text()) for p in paths]
     rows = stream_rows(load_entries(paths, "res"), streams, CHROME_OURS)
     unsupported = {k: v for r in records for k, v in r["unsupported"].items()}
+    # a decode that failed on single streams: counted per format and mode, with its reason
+    codec_of = {r["stream"]: r["codec"] for r in rows}
+    totals: dict[str, int] = {}
+    for row in rows:
+        totals[row["codec"]] = totals.get(row["codec"], 0) + 1
+    failed: dict[tuple[str, str, str], int] = {}
+    for key in [k for k in unsupported if k.split("|")[0] in codec_of]:
+        name, decoder = key.split("|")
+        group = (codec_of[name], decoder, unsupported.pop(key))
+        failed[group] = failed.get(group, 0) + 1
+    for (codec, decoder, reason), count in failed.items():
+        unsupported[f"{codec}|{decoder}"] = f"failed on {count} of {totals[codec]} streams: {reason}"
     gpu = paths[0].with_suffix(".gpu.txt")
     video = []
     if gpu.is_file():  # chrome://gpu: its video decode status, renderer and VA-API errors
@@ -176,7 +188,7 @@ def webcodecs_view(paths: list[Path], streams: dict) -> dict | None:
         video += sorted({line.split("] ", 1)[-1].strip(": ") for line in lines if "vaInitialize" in line})
     return {"rows": rows, "summary": summaries(rows, CHROME_OURS, WEBCODECS), "unsupported": unsupported,
             "browser": records[0].get("browser"), "channel": records[0].get("channel"),
-            "flags": records[0].get("flags", []), "gpu_video": video}
+            "flags": records[0].get("flags", []), "headed": records[0].get("headed", False), "gpu_video": video}
 
 
 def platform(machine_dir: Path) -> dict:

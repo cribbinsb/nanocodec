@@ -102,11 +102,8 @@ of the native table each one decodes (102 streams, 6 `pan_*` excluded as nativel
   same browser; both the faster of two passes per fresh page, median over rounds. c8i: Google Chrome
   158.0.8127.88; c8g: Playwright's Chromium 148.0.7778.0 (Google ships no Linux Arm Chrome; this
   build has no H.264 decoder); the PC: Google Chrome 154.0.8037.97, vCPU 14 (host-timed), 3 rounds.
-  Hardware decode on the PC: Chrome ran on the RTX 5090 (ANGLE GL, chrome://gpu "Video Decode:
-  Hardware accelerated"), but with `--enable-features=AcceleratedVideoDecodeLinuxGL,...,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks`
-  VA-API failed to start (`vaInitialize failed: unknown libva error`: the PC has no VA-API driver for
-  NVIDIA, nvidia-vaapi-driver is not installed), so `prefer-hardware` was unsupported for every
-  format: **no hardware decode was measured**. The GPU was shared (17 % busy before the run).
+  Hardware decode on the PC: see "Hardware decode on the PC" below; the first PC run (before the
+  VA-API driver, 3 rounds) is kept in `pc/before-vaapi-driver/`.
 
 Ours ÷ yardstick, geometric mean of per-stream decode-time ratios (below 1: ours took less time).
 
@@ -124,15 +121,41 @@ Ours ÷ yardstick, geometric mean of per-stream decode-time ratios (below 1: our
 
 Ours in Chrome ÷ Chrome's own software decoder (WebCodecs, native code with assembly), same browser:
 
-| format | streams | c8i (Chrome 158) | c8g (Chromium 148) | PC (Chrome 154) |
-|---|---|---|---|---|
-| H.264 | 18 | 1.55 | not in this build | 1.58 |
-| AV1 | 26 | 1.62 | 1.53 | 1.39 |
-| VP9 | 17 | 1.33 | 1.59 | 1.29 |
-| HEVC, VVC, AV2 | | no software decoder / no codec string | | |
+| format | streams | c8i (Chrome 158) | c8g (Chromium 148) | PC (Chrome 154) | PC hardware (NVDEC) |
+|---|---|---|---|---|---|
+| H.264 | 18 | 1.55 | not in this build | 1.51 | 0.55 |
+| HEVC | 23 | no software decoder | no software decoder | no software decoder | 0.88 |
+| AV1 | 26 | 1.62 | 1.53 | 1.39 | failed on all 26 streams |
+| VP9 | 17 | 1.33 | 1.59 | 1.27 | 0.59 |
+| VVC, AV2 | | no WebCodecs codec string | | | |
 
 No run failed. Cost: c8i wasm session $0.02 (20 min; a first c8i launch was spot-reclaimed after one
 round, $0.01, its partial data discarded), c8g wasm $0.03 (23 min; its WebCodecs job failed at
 Playwright's install on the Ubuntu 26.04 image and was rerun with `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE`),
 WebCodecs reruns c8i $0.01, c8g $0.01: $0.08, all spot. Builds: ~8 job-slot minutes on the build box.
 PC: 18 min of one timing core.
+
+### Hardware decode on the PC (after nvidia-vaapi-driver 0.0.14 was installed)
+
+- **Driver:** `/usr/bin/ffmpeg -init_hw_device vaapi` loads `nvidia_drv_video.so` ("VA-API NVDEC driver
+  [direct backend]", kernel driver 610.57.04) without any environment variable; `vainfo` is not installed.
+  ffmpeg's VA-API decode of our AV1, SVT-AV1 and H.264 streams ran without errors.
+- **Chrome 154** (`--enable-features=AcceleratedVideoDecodeLinuxGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks
+  --ignore-gpu-blocklist --ozone-platform=wayland`): VA-API now initialises, and `isConfigSupported`
+  with `prefer-hardware` is true for H.264, HEVC, VP9 and AV1. Headless, every hardware decode failed
+  (`ChromeosStatusCode::6` while creating the decoder's image processor, all flag variants tried), so the
+  timed run drew into a private headless Wayland compositor (`dbus-run-session gnome-shell --headless
+  --wayland --no-x11 --virtual-monitor 1280x720`, its own socket; nothing on the desktop). One earlier
+  probe opened a window on the desktop; it was closed when the owner objected.
+- **Used hardware:** H.264, HEVC and VP9: every stream decoded under `prefer-hardware`, which fails
+  rather than fall back to software, and Chrome's log in the probe runs shows `VaapiVideoDecoder`; `nvidia-smi dmon`
+  (`pc/nvidia-smi-dmon.txt`, 2 s samples) showed decoder use in 15 of 509 samples, at most 26 %.
+  **AV1: no**, every stream fails in Chrome (`vaEndPicture failed, VA error: internal decoding error`)
+  although ffmpeg decodes them through the same driver.
+- **Run:** 2 interleaved rounds, all streams, Chrome bound to vCPU 14 (host-timed), 16 min; ours, Chrome's
+  software and hardware decoders in the same rounds (`pc/webcodecs.json`). GPU shared: 13 % busy, 4.6 GB
+  used before the run (other projects and the VMAF scorer).
+- **Reading the hardware column:** ours in WebAssembly on one core took 0.55 / 0.88 / 0.59 of the time
+  Chrome's hardware path took for H.264 / HEVC / VP9 (Mpx/s, geometric means: ours 341 / 306 / 324,
+  hardware 189 / 271 / 192). What limits the hardware path's throughput was not measured: the GPU's
+  decoder was mostly idle.

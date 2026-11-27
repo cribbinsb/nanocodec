@@ -159,7 +159,7 @@ function webcodecsBlock(data, wc, where) {
   }
   const unsupported = Object.entries(byReason).map(([reason, list]) => `${list.join(', ')} (${reason})`);
   const parts = [
-    el('p', { class: 'chart-sub' }, `${wc.channel === 'chrome' ? 'Google Chrome' : 'Chromium (Playwright build)'} ${wc.browser}, headless, on ${where}; the browser bound to one core.`),
+    el('p', { class: 'chart-sub' }, `${wc.channel === 'chrome' ? 'Google Chrome' : 'Chromium (Playwright build)'} ${wc.browser}, ${wc.headed ? 'in a window on a private headless Wayland compositor (headless Chrome cannot set up hardware decode output)' : 'headless'}, on ${where}; the browser bound to one core.`),
     chart,
     table([
       { label: 'Format', cell: (s) => CODEC_NAMES[s.codec] },

@@ -112,16 +112,22 @@ def main() -> None:
     parser.add_argument("--channel", default="chrome", help="Playwright channel: chrome (Google Chrome) or chromium")
     parser.add_argument("--hardware", action="store_true", help="also time webcodecs-hw")
     parser.add_argument("--chrome-arg", action="append", default=[], help="an extra browser flag")
+    parser.add_argument("--headed", action="store_true",
+                        help="a browser window, for VA-API decode: headless Chrome cannot create the "
+                             "image processor its VA-API output needs. Give it a private headless "
+                             "compositor (WAYLAND_DISPLAY of `gnome-shell --headless --wayland`), never "
+                             "the desktop's display")
     args = parser.parse_args()
     streams = sorted((p.absolute() for d in args.streams for p in d.iterdir()
                       if p.is_file() and not p.name.startswith("pan_")),
                      key=lambda p: p.name)
     base = serve(site(args.pkg.resolve(), streams))
     decoders = [OURS, SOFTWARE] + ([HARDWARE] if args.hardware else [])
-    record: dict = {"channel": args.channel, "flags": args.chrome_arg, "res": {}, "unsupported": {},
+    record: dict = {"channel": args.channel, "flags": args.chrome_arg, "headed": args.headed, "res": {}, "unsupported": {},
                     "codec_strings": {}}
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel=args.channel, args=args.chrome_arg, timeout=PAGE_TIMEOUT_MS)
+        browser = p.chromium.launch(channel=args.channel, args=args.chrome_arg, headless=not args.headed,
+                                    timeout=PAGE_TIMEOUT_MS)
         browser.contexts  # noqa: B018 (the default context is made per page)
         record["browser"] = browser.version
         gpu = browser.new_page()
