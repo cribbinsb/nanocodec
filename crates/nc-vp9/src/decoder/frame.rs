@@ -73,6 +73,8 @@ pub(super) struct FrameDecoder<'a, T: Pixel> {
     pub inputs: FrameInputs<'a, T>,
     pub mi_cols: usize,
     pub mi_rows: usize,
+    /// The chroma planes' subsampling (of `inputs.format`), read per block.
+    pub chroma_subsampling: (usize, usize),
     pub recon: Picture<T>,
     /// Every decoded block; `grid` holds each 8x8 unit's block index.
     pub blocks: Vec<BlockInfo>,
@@ -215,10 +217,12 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
         let mut above_partition = std::mem::take(&mut scratch.above_partition);
         above_partition.clear();
         above_partition.resize(sb_cols * SB_MI, 0);
+        let chroma_subsampling = inputs.format.subsampling();
         Ok(Self {
             inputs,
             mi_cols,
             mi_rows,
+            chroma_subsampling,
             recon,
             blocks,
             grid,
@@ -447,7 +451,7 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
         mi_col: usize,
         bsize: BlockSize,
     ) -> Result<()> {
-        if !bsize.has_chroma_block(self.inputs.format.subsampling()) {
+        if !bsize.has_chroma_block(self.chroma_subsampling) {
             return Err(DecodeError::Malformed(
                 "VP9 block size without a chroma block",
             ));
@@ -590,7 +594,7 @@ impl BlockPosition {
         let cell = |row: usize, col: usize| frame.grid[row * frame.mi_cols + col];
         let to_right = eighths(frame.mi_cols as isize - bw as isize - mi_col as isize);
         let to_bottom = eighths(frame.mi_rows as isize - bh as isize - mi_row as isize);
-        let planes = [(0, 0), frame.inputs.format.subsampling()].map(|(sx, sy)| {
+        let planes = [(0, 0), frame.chroma_subsampling].map(|(sx, sy)| {
             let size = ((bw * 2) >> sx, (bh * 2) >> sy);
             // `max_blocks_wide` / `max_blocks_high`.
             let cut = |edge: i32, size: usize, ss: usize| {

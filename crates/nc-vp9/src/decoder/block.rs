@@ -48,6 +48,65 @@ const MAX_TX: [TxSize; 13] = [
     TxSize::Tx32,
 ];
 
+/// The index of a chroma subsampling `(x, y)` in the per-subsampling
+/// tables below.
+const fn subsampling_index(x: usize, y: usize) -> usize {
+    x * 2 + y
+}
+
+/// Largest chroma transform per block size and subsampling (the cap of
+/// `dec_get_uv_tx_size`, see [`BlockSize::uv_tx`]): the chroma block's
+/// shorter side in 4x4 units, sub-8x8 blocks counting as 8x8, at most
+/// 32x32. A table, as the 4:2:0 cap was, since every block reads it.
+const UV_MAX_TX: [[TxSize; 4]; BLOCK_SIZES] = {
+    let mut table = [[TxSize::Tx4; 4]; BLOCK_SIZES];
+    let mut size = 0;
+    while size < BLOCK_SIZES {
+        let mut index = 0;
+        while index < 4 {
+            let (x, y) = (index / 2, index % 2);
+            let width = max_one(WIDTH_LOG2[size]) as usize - x;
+            let height = max_one(HEIGHT_LOG2[size]) as usize - y;
+            let side = if width < height { width } else { height };
+            table[size][index] = match side {
+                0 => TxSize::Tx4,
+                1 => TxSize::Tx8,
+                2 => TxSize::Tx16,
+                _ => TxSize::Tx32,
+            };
+            index += 1;
+        }
+        size += 1;
+    }
+    table
+};
+
+/// Whether each block size has a chroma block at each subsampling
+/// (see [`BlockSize::has_chroma_block`]).
+const HAS_CHROMA_BLOCK: [[bool; 4]; BLOCK_SIZES] = {
+    let mut table = [[true; 4]; BLOCK_SIZES];
+    // Sub-8x8 blocks (the first three) always have one.
+    let mut size = 3;
+    while size < BLOCK_SIZES {
+        let mut index = 0;
+        while index < 4 {
+            let (x, y) = (index / 2, index % 2);
+            let width = WIDTH_LOG2[size] as i32 - x as i32;
+            let height = HEIGHT_LOG2[size] as i32 - y as i32;
+            table[size][index] = (width - height).abs() <= 1;
+            index += 1;
+        }
+        size += 1;
+    }
+    table
+};
+
+const BLOCK_SIZES: usize = 13;
+
+const fn max_one(log2: u8) -> u8 {
+    if log2 == 0 { 1 } else { log2 }
+}
+
 impl BlockSize {
     pub(super) const ALL: [Self; 13] = [
         Self::B4x4,
@@ -118,11 +177,7 @@ impl BlockSize {
     /// most the shorter side of the chroma block, sub-8x8 blocks counting
     /// as 8x8 (so 4:2:0 codes 4x4 chroma there).
     pub(super) fn uv_tx(self, tx: TxSize, (x, y): (usize, usize)) -> TxSize {
-        let width = usize::from(self.width_log2().max(1)) - x;
-        let height = usize::from(self.height_log2().max(1)) - y;
-        // In 4x4 units; a 4:4:4 64x64 block's chroma may take a 32x32.
-        let largest = width.min(height).min(TxSize::Tx32 as usize);
-        tx.min(TxSize::from_log2(largest as u8 + 2))
+        tx.min(UV_MAX_TX[self as usize][subsampling_index(x, y)])
     }
 
     /// Whether the block has a chroma block in chroma subsampled by `(x,
@@ -131,12 +186,7 @@ impl BlockSize {
     /// 8x16, 16x32, 32x64; 4:4:0 16x8, 32x16, 64x32), which libvpx rejects
     /// as corrupt.
     pub(super) fn has_chroma_block(self, (x, y): (usize, usize)) -> bool {
-        if self.is_sub8x8() {
-            return true;
-        }
-        let width = i32::from(self.width_log2()) - x as i32;
-        let height = i32::from(self.height_log2()) - y as i32;
-        (width - height).abs() <= 1
+        HAS_CHROMA_BLOCK[self as usize][subsampling_index(x, y)]
     }
 
     /// `partition_context_lookup`: (above, left) partition context bits;

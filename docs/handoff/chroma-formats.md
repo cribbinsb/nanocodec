@@ -62,3 +62,11 @@ its block size. Callgrind per codec in its section below.
   scale=WxH,format=FMT -c:v libvpx-vp9 [-deadline realtime -cpu-used 8 -b:v
   400k -g 12 -tile-columns 1 | -deadline good -cpu-used 2 -b:v 300k
   -auto-alt-ref 1 -lag-in-frames 8 -g 24 | -lossless 1] -f ivf OUT.ivf`.
+- 4:2:0 8-bit speed (callgrind, release, build box; base b7553b166 against
+  the landed change plus the table follow-up): our `cbr779` 720p VP9
+  stream 951.28M → 955.30M (+0.42 %), `vp90-2-08-tile-4x4` 315.74M →
+  316.51M (+0.24 %). The first landing measured +0.65 % / +0.56 %: the
+  per-block chroma transform cap computed from the block's sides (`record`
+  +1.2M) and the format read per block (`decode_block` +4.2M) went back to
+  tables (`UV_MAX_TX`, `HAS_CHROMA_BLOCK` per block size and subsampling)
+  and a per-frame `FrameDecoder::chroma_subsampling`.
