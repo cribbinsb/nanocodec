@@ -341,6 +341,7 @@ pub(crate) fn decode(
             &work.ccso_source,
             &params.ccso,
             ccso::UNIT,
+            &decoder.dsp,
             |plane, x, y| decoder.ccso_flags.get(plane, x, y),
         );
     }

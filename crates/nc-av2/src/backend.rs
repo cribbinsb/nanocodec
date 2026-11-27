@@ -1764,7 +1764,7 @@ impl CodecBackend for Av2Backend {
         };
         self.ccso = if ccso {
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
-            coder.ccso(source, recon, &self.ccso_source)
+            coder.ccso(source, recon, &self.ccso_source, &self.dsp)
         } else {
             CcsoParams::OFF
         };

@@ -261,13 +261,20 @@ pub(crate) fn cdef_and_ccso(
         } else {
             1 << (UNITS64_LOG2 + UNIT_LOG2)
         };
-        ccso::filter_picture_runs(picture, ccso_source, &ccso, flag_width, |plane, x, y| {
-            let chroma = plane != PlaneIndex::Y;
-            // (x, y) is in luma samples: the plane's unit is a shift less.
-            let at = |luma: usize| luma >> (UNIT_LOG2 + u32::from(chroma));
-            maps.ccso_flags[maps.filter_block(unit(y), unit(x))][plane as usize]
-                && !(lossless && maps.lossless(header, chroma, (at(y), at(x))))
-        });
+        ccso::filter_picture_runs(
+            picture,
+            ccso_source,
+            &ccso,
+            flag_width,
+            dsp,
+            |plane, x, y| {
+                let chroma = plane != PlaneIndex::Y;
+                // (x, y) is in luma samples: the plane's unit is a shift less.
+                let at = |luma: usize| luma >> (UNIT_LOG2 + u32::from(chroma));
+                maps.ccso_flags[maps.filter_block(unit(y), unit(x))][plane as usize]
+                    && !(lossless && maps.lossless(header, chroma, (at(y), at(x))))
+            },
+        );
     }
     Ok(())
 }

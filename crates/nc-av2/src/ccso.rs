@@ -22,6 +22,8 @@
 
 use nc_common::decode::{BitReader, DecodeError, Result};
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
+use nc_dsp::Dsp;
+use nc_dsp::av2_dec::ccso::{CcsoFilter, CcsoMode};
 
 use crate::cdf_models::TileCdfs;
 use crate::entropy::{Reader, Writer};
@@ -67,8 +69,6 @@ const TWO_LEVEL: usize = 2;
 /// Entries of the look-up table the filter indexes as
 /// `band << 4 | class0 << 2 | class1` (`filter_offset`).
 pub const LUT_LEN: usize = (1 << MAX_BAND_LOG2) << 4;
-/// Largest 8-bit sample.
-const MAX_SAMPLE: i32 = 255;
 /// Planes CCSO may filter.
 const PLANES: usize = 3;
 /// Context of a unit whose left unit is filtered (the left and bottom-left
@@ -188,6 +188,36 @@ impl PlaneFilter {
             }
         }
         lut
+    }
+
+    fn dsp_filter(&self) -> CcsoFilter {
+        let threshold = self.threshold().min(255) as u8;
+        let mode = if self.band_only {
+            CcsoMode::Bands
+        } else if self.two_level {
+            CcsoMode::Two(threshold)
+        } else {
+            CcsoMode::Three(threshold)
+        };
+        let mut codes = [0; 64];
+        for band in 0..self.bands() {
+            for first in 0..self.intervals() {
+                for second in 0..self.intervals() {
+                    let index = if self.band_only {
+                        band
+                    } else {
+                        band << 4 | first << 2 | second
+                    };
+                    codes[index / 2] |=
+                        self.offset(self.entry(band, first, second)) << (4 * (index & 1));
+                }
+            }
+        }
+        let mut offsets = [0; 16];
+        for (code, offset) in offsets[..OFFSET_STEPS.len()].iter_mut().enumerate() {
+            *offset = self.offset_value(code as u8) as i8;
+        }
+        CcsoFilter::new(mode, 8 - self.band_log2, codes, offsets)
     }
 
     /// The classifier of this filter's syntax.
@@ -585,6 +615,11 @@ impl CcsoSource {
         self.samples[py * self.stride + px]
     }
 
+    fn span(&self, x: isize, y: isize, count: usize) -> &[u8] {
+        let start = (y + PADDING as isize) as usize * self.stride + (x + PADDING as isize) as usize;
+        &self.samples[start..start + count]
+    }
+
     /// Luma width.
     #[must_use]
     pub fn width(&self) -> usize {
@@ -618,7 +653,7 @@ pub fn filter_picture(
     params: &CcsoParams,
     flag: impl Fn(PlaneIndex, usize, usize) -> bool,
 ) {
-    filter_picture_runs(picture, source, params, 1, flag);
+    filter_picture_runs(picture, source, params, 1, &Dsp::new(), flag);
 }
 
 /// The frame flag is constant across each aligned span of `flag_width`
@@ -629,14 +664,15 @@ pub(crate) fn filter_picture_runs(
     source: &CcsoSource,
     params: &CcsoParams,
     flag_width: usize,
+    dsp: &Dsp,
     flag: impl Fn(PlaneIndex, usize, usize) -> bool,
 ) {
     for plane in PlaneIndex::ALL {
         let Some(filter) = params.plane(plane) else {
             continue;
         };
-        let lut = filter.lut();
-        let classifier = filter.classifier();
+        let kernel = filter.dsp_filter();
+        let neighbours = filter.classifier().neighbours;
         let shift = usize::from(plane != PlaneIndex::Y);
         let span = (flag_width >> shift).max(1);
         let mut view = picture.plane_mut(plane).view_mut();
@@ -648,10 +684,16 @@ pub(crate) fn filter_picture_runs(
                 if !flag(plane, left << shift, ly) {
                     continue;
                 }
-                for (x, sample) in (left..).zip(output) {
-                    let offset = i32::from(lut[source.lut_index(&classifier, x << shift, ly)]);
-                    *sample = (i32::from(*sample) + offset).clamp(0, MAX_SAMPLE) as u8;
-                }
+                let lx = (left << shift) as isize;
+                let ly = ly as isize;
+                let len = output.len() << shift;
+                let center = source.span(lx, ly, len);
+                let [first, second] = if filter.band_only {
+                    [center; 2]
+                } else {
+                    neighbours.map(|(dx, dy)| source.span(lx + dx, ly + dy, len))
+                };
+                kernel.apply(dsp, output, [center, first, second], shift == 1);
             }
         }
     }
@@ -753,7 +795,7 @@ mod tests {
 
     #[test]
     fn aligned_flag_spans_match_pixel_flags() {
-        let mut original = Picture::new(264, 72, 0).unwrap();
+        let mut original = Picture::new(263, 73, 0).unwrap();
         for plane in PlaneIndex::ALL {
             let mut view = original.plane_mut(plane).view_mut();
             for y in 0..view.height() {
@@ -764,19 +806,52 @@ mod tests {
         }
         let mut source = CcsoSource::default();
         source.fill_from(&original.plane(PlaneIndex::Y).view());
-        let params = CcsoParams::new([Some(filter()); 3]).unwrap();
-        for width in [4, 64, UNIT] {
-            let mut expected = original.clone();
-            let mut actual = original.clone();
-            let flag = |plane: PlaneIndex, x: usize, y: usize| {
-                !(x / width + y / 4 + plane as usize).is_multiple_of(3)
-            };
-            filter_picture(&mut expected, &source, &params, flag);
-            filter_picture_runs(&mut actual, &source, &params, width, flag);
-            for plane in PlaneIndex::ALL {
-                let (a, b) = (actual.plane(plane).view(), expected.plane(plane).view());
-                for y in 0..a.height() {
-                    assert_eq!(a.row(y), b.row(y), "span {width}, {plane:?}, row {y}");
+        let filters = [
+            PlaneFilter::zero(true, 3, 0, 0, false, 6),
+            PlaneFilter::zero(false, 1, 2, 5, true, 3),
+            PlaneFilter::zero(false, 0, 3, 2, false, 3),
+            PlaneFilter::zero(false, 3, 3, 4, false, 0),
+        ];
+        for mut filter in filters {
+            for i in 0..filter.entries() {
+                filter.set_offset(i, ((i + i / 11) % 8) as u8);
+            }
+            let params = CcsoParams::new([Some(filter); 3]).unwrap();
+            let lut = filter.lut();
+            let classifier = filter.classifier();
+            for width in [4, 64, UNIT] {
+                let flag = |plane: PlaneIndex, x: usize, y: usize| {
+                    !(x / width + y / 4 + plane as usize).is_multiple_of(3)
+                };
+                let mut expected = original.clone();
+                for plane in PlaneIndex::ALL {
+                    let shift = usize::from(plane != PlaneIndex::Y);
+                    let mut view = expected.plane_mut(plane).view_mut();
+                    for y in 0..view.height() {
+                        let ly = y << shift;
+                        for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
+                            let lx = x << shift;
+                            if flag(plane, lx, ly) {
+                                let index = source.lut_index(&classifier, lx, ly);
+                                *sample = sample.saturating_add_signed(lut[index]);
+                            }
+                        }
+                    }
+                }
+                for dsp in nc_dsp::Isa::ALL.into_iter().filter_map(Dsp::with_isa) {
+                    let mut actual = original.clone();
+                    filter_picture_runs(&mut actual, &source, &params, width, &dsp, flag);
+                    for plane in PlaneIndex::ALL {
+                        let (a, b) = (actual.plane(plane).view(), expected.plane(plane).view());
+                        for y in 0..a.height() {
+                            assert_eq!(
+                                a.row(y),
+                                b.row(y),
+                                "{:?}, span {width}, {plane:?}, row {y}, {filter:?}",
+                                dsp.isa()
+                            );
+                        }
+                    }
                 }
             }
         }

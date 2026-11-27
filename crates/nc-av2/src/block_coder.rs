@@ -4141,6 +4141,7 @@ impl BlockCoder {
         source: &Picture,
         recon: &mut Picture,
         deblocked: &CcsoSource,
+        dsp: &Dsp,
     ) -> CcsoParams {
         if !self.options.ccso || self.lossless() {
             return CcsoParams::OFF;
@@ -4166,6 +4167,7 @@ impl BlockCoder {
             deblocked,
             &self.ccso_params,
             ccso::UNIT,
+            dsp,
             |plane, x, y| flags.get(plane, x, y),
         );
         self.ccso_params

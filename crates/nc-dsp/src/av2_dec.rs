@@ -17,6 +17,7 @@
 //! serve only the paths other encoders' streams take, so they are scalar.
 
 pub mod bacp;
+pub mod ccso;
 pub mod coefficient;
 pub mod compound;
 pub mod gdf;
