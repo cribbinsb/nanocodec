@@ -49,6 +49,7 @@ pub(crate) unsafe fn inverse_rect_from_columns<
     const W: usize,
     const H: usize,
     const AREA: usize,
+    const NORMALIZE: bool,
 >(
     coefficients: &[i16; AREA],
     rows: usize,
@@ -64,9 +65,12 @@ pub(crate) unsafe fn inverse_rect_from_columns<
     let mut horizontal_out = [zero; W];
     for row in (0..rows).step_by(V::LANES) {
         for (x, lane) in horizontal.iter_mut().enumerate() {
-            *lane = V::load_i16(&coefficients[x * H + row..])
-                .mul(scale)
-                .round_shift(RECT2_SHIFT);
+            let coefficient = V::load_i16(&coefficients[x * H + row..]);
+            *lane = if NORMALIZE {
+                coefficient.mul(scale).round_shift(RECT2_SHIFT)
+            } else {
+                coefficient
+            };
         }
         inverse_dct::<Av2Basis, V, W>(&horizontal, W, &mut horizontal_out);
         for lane in &mut horizontal_out {

@@ -257,8 +257,8 @@ impl RectTxSize {
         self.info().ddt_mask
     }
 
-    /// Whether the sides differ by a factor of two (an odd log2 area),
-    /// which scales the input by `1 / sqrt(2)`.
+    /// Whether the area has an odd log2 (a 2:1 or 8:1 rectangle).
+    /// These shapes scale the input by `1 / sqrt(2)`.
     fn is_rect2(self) -> bool {
         (self.log2_width4() + self.log2_height4()) & 1 == 1
     }
@@ -668,7 +668,7 @@ fn inverse_dc_add(block: Block, coeffs: &mut [i16], size: RectTxSize) {
     block.add(Dpcm::None, |_, _| dc);
 }
 
-/// dav2d's `1 / sqrt(2)` input scaling of 2:1 rectangles.
+/// dav2d's `1 / sqrt(2)` input scaling for rectangles with odd log2 area.
 fn rect2_scale(c: i32) -> i32 {
     (c * RECT2_SCALE + (1 << (RECT2_SHIFT - 1))) >> RECT2_SHIFT
 }
