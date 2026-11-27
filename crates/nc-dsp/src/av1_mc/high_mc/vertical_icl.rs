@@ -148,6 +148,16 @@ pub(super) unsafe fn dot_word(mut sum: __m512i, pixels: __m512i, taps: __m512i) 
     sum
 }
 
+pub(super) const ZIP16: [u8; 64] = {
+    let mut values = [0; 64];
+    let mut index = 0;
+    while index < 64 {
+        values[index] = (index / 4 * 2 + index % 2 + 32 * (index % 4 / 2)) as u8;
+        index += 1;
+    }
+    values
+};
+
 /// Two sixteen-word rows fit in one dot-product register. The odd pairs
 /// are loaded together; a one-word double shift builds the even pairs.
 #[inline(never)]
@@ -160,19 +170,10 @@ unsafe fn rows16<const PAIRS: usize, const PUT: bool, const SHIFT: u32>(
     round: i32,
     depth: BitDepth,
 ) {
-    const ZIP: [u8; 64] = {
-        let mut values = [0; 64];
-        let mut index = 0;
-        while index < 64 {
-            values[index] = (index / 4 * 2 + index % 2 + 32 * (index % 4 / 2)) as u8;
-            index += 1;
-        }
-        values
-    };
     // SAFETY: ICL is enabled and the caller validated complete rows.
     unsafe {
         let src = src.add((AV1_FILTER_TAPS / 2 - PAIRS) * ss + AV1_FILTER_BEFORE);
-        let zip = _mm512_loadu_si512(ZIP.as_ptr().cast());
+        let zip = _mm512_loadu_si512(ZIP16.as_ptr().cast());
         let unstripe = _mm512_set_epi64(7, 5, 3, 1, 6, 4, 2, 0);
         let load = |r: usize| _mm256_loadu_si256(src.add(r * ss).cast());
         let pair = |r| {

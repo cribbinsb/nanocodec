@@ -658,10 +658,11 @@ The AV1 decoder's whole-sample intra block copy in
 prediction path of dav1d 1.5.4 `src/recon_tmpl.c` (`mc`, BSD-2-Clause).
 
 The high-depth AV1 Ice Lake filters in
-`crates/nc-dsp/src/av1_mc/high_mc/{horizontal_icl,vertical_icl}.rs` use word
+`crates/nc-dsp/src/av1_mc/high_mc/{horizontal_icl,vertical_icl,separable_icl}.rs` use word
 dots from dav1d 1.5.4 `src/x86/mc16_avx512.asm` for packed sixteen-wide
 horizontal and vertical pairs, thirty-two-wide rolling vertical windows,
-and wide horizontal stripes.
+wide horizontal stripes, and the sixteen- and thirty-two-wide separable
+filters.
 
 ## libyuv — BSD-3-Clause
 

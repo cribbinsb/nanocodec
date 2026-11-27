@@ -745,19 +745,21 @@ pub(crate) unsafe fn unscaled_put_lanes<V: I16Pairs, const W: usize, const ICL: 
         }
         return;
     }
+
+    #[cfg(target_arch = "x86_64")]
+    if ICL
+        // SAFETY: the entry validated the padded source and output.
+        && unsafe {
+            try_icl::<W, true>(
+                (src_p, ss), (dst_p.cast(), ds), h, (fx, fy), (hx_id, vy_id), depth,
+            )
+        }
+    {
+        return;
+    }
     let (zero, max_v) = (V::splat(0), V::splat(depth.max() as i16));
     let r0 = inter_round0(depth);
     if vy_id {
-        #[cfg(target_arch = "x86_64")]
-        if ICL && {
-            // SAFETY: the entry checked the complete eight-tap source
-            // and destination, and the table selects the full ICL tier.
-            unsafe {
-                horizontal_icl::try_filter::<W, true>((src_p, ss), (dst_p.cast(), ds), h, fx, depth)
-            }
-        } {
-            return;
-        }
         let sink = PutSink::<V, FILTER_BITS> {
             dst_p,
             ds,
@@ -777,16 +779,6 @@ pub(crate) unsafe fn unscaled_put_lanes<V: I16Pairs, const W: usize, const ICL: 
         return;
     }
     if hx_id {
-        #[cfg(target_arch = "x86_64")]
-        if ICL && {
-            // SAFETY: the ICL variant only runs on the complete Ice Lake tier.
-            // The source and output spans were checked at entry.
-            unsafe {
-                vertical_icl::try_filter::<W, true>((src_p, ss), (dst_p.cast(), ds), h, fy, depth)
-            }
-        } {
-            return;
-        }
         let sink = PutSink::<V, FILTER_BITS> {
             dst_p,
             ds,
@@ -798,6 +790,7 @@ pub(crate) unsafe fn unscaled_put_lanes<V: I16Pairs, const W: usize, const ICL: 
         unsafe { v_pass_lanes::<V, _, _, W>(DirectRow { src_p, ss }, sink, fy, h) };
         return;
     }
+
     // SAFETY: window and destination validated above.
     unsafe {
         if depth.bits() == 12 {
@@ -877,25 +870,21 @@ pub(crate) unsafe fn unscaled_prep_lanes<V: I16Pairs, const W: usize, const ICL:
         }
         return;
     }
+
+    #[cfg(target_arch = "x86_64")]
+    if ICL
+        // SAFETY: the entry validated the padded source and output.
+        && unsafe {
+            try_icl::<W, false>(
+                (src_p, ss), (dst_p.cast(), ds), h, (fx, fy), (hx_id, vy_id), depth,
+            )
+        }
+    {
+        return;
+    }
     let r0 = inter_round0(depth);
     let round = (1 << (r0 - 1)) - (bias << r0);
     if vy_id {
-        #[cfg(target_arch = "x86_64")]
-        if ICL && {
-            // SAFETY: the entry checked the complete eight-tap source
-            // and destination, and the table selects the full ICL tier.
-            unsafe {
-                horizontal_icl::try_filter::<W, false>(
-                    (src_p, ss),
-                    (dst_p.cast(), ds),
-                    h,
-                    fx,
-                    depth,
-                )
-            }
-        } {
-            return;
-        }
         // SAFETY: window and destination validated above.
         unsafe {
             if depth.bits() == 12 {
@@ -907,16 +896,6 @@ pub(crate) unsafe fn unscaled_prep_lanes<V: I16Pairs, const W: usize, const ICL:
         return;
     }
     if hx_id {
-        #[cfg(target_arch = "x86_64")]
-        if ICL && {
-            // SAFETY: the ICL variant only runs on the complete Ice Lake tier.
-            // The source and output spans were checked at entry.
-            unsafe {
-                vertical_icl::try_filter::<W, false>((src_p, ss), (dst_p.cast(), ds), h, fy, depth)
-            }
-        } {
-            return;
-        }
         // SAFETY: window and destination validated above.
         unsafe {
             if depth.bits() == 12 {
@@ -929,6 +908,7 @@ pub(crate) unsafe fn unscaled_prep_lanes<V: I16Pairs, const W: usize, const ICL:
         }
         return;
     }
+
     let sink_2d = PrepSink::<INTER_ROUND1_COMPOUND> {
         dst_p,
         ds,
@@ -1322,18 +1302,21 @@ pub(crate) unsafe fn unscaled_put_halves<
         }
         return;
     }
+
+    #[cfg(target_arch = "x86_64")]
+    if ICL
+        // SAFETY: the entry validated the padded source and output.
+        && unsafe {
+            try_icl::<W, true>(
+                (src_p, ss), (dst_p.cast(), ds), h, (fx, fy), (hx_id, vy_id), depth,
+            )
+        }
+    {
+        return;
+    }
     let (zero, max_v) = (V::splat(0), V::splat(depth.max() as i16));
     let r0 = inter_round0(depth);
     if vy_id {
-        #[cfg(target_arch = "x86_64")]
-        if ICL && {
-            // SAFETY: the windows above and full ICL dispatch cover this entry.
-            unsafe {
-                horizontal_icl::try_filter::<W, true>((src_p, ss), (dst_p.cast(), ds), h, fx, depth)
-            }
-        } {
-            return;
-        }
         let sink = PutHalvesSink::<V, W, FILTER_BITS> {
             dst_p,
             ds,
@@ -1353,16 +1336,6 @@ pub(crate) unsafe fn unscaled_put_halves<
         return;
     }
     if hx_id {
-        #[cfg(target_arch = "x86_64")]
-        if ICL && {
-            // SAFETY: the ICL variant only runs on the complete Ice Lake tier.
-            // The source and output spans were checked at entry.
-            unsafe {
-                vertical_icl::try_filter::<W, true>((src_p, ss), (dst_p.cast(), ds), h, fy, depth)
-            }
-        } {
-            return;
-        }
         let sink = PutHalvesSink::<V, W, FILTER_BITS> {
             dst_p,
             ds,
@@ -1374,6 +1347,7 @@ pub(crate) unsafe fn unscaled_put_halves<
         unsafe { v_pass_halves::<V, _, _>(DirectPairRow { src_p, ss }, sink, fy, h) };
         return;
     }
+
     // SAFETY: window and even height `h` validated above.
     unsafe {
         if depth.bits() == 12 {
@@ -1464,24 +1438,21 @@ pub(crate) unsafe fn unscaled_prep_halves<
         }
         return;
     }
+
+    #[cfg(target_arch = "x86_64")]
+    if ICL
+        // SAFETY: the entry validated the padded source and output.
+        && unsafe {
+            try_icl::<W, false>(
+                (src_p, ss), (dst_p.cast(), ds), h, (fx, fy), (hx_id, vy_id), depth,
+            )
+        }
+    {
+        return;
+    }
     let r0 = inter_round0(depth);
     let round = (1 << (r0 - 1)) - (bias << r0);
     if vy_id {
-        #[cfg(target_arch = "x86_64")]
-        if ICL && {
-            // SAFETY: the windows above and full ICL dispatch cover this entry.
-            unsafe {
-                horizontal_icl::try_filter::<W, false>(
-                    (src_p, ss),
-                    (dst_p.cast(), ds),
-                    h,
-                    fx,
-                    depth,
-                )
-            }
-        } {
-            return;
-        }
         // SAFETY: window and even height `h` validated above.
         unsafe {
             if depth.bits() == 12 {
@@ -1495,16 +1466,6 @@ pub(crate) unsafe fn unscaled_prep_halves<
         return;
     }
     if hx_id {
-        #[cfg(target_arch = "x86_64")]
-        if ICL && {
-            // SAFETY: the ICL variant only runs on the complete Ice Lake tier.
-            // The source and output spans were checked at entry.
-            unsafe {
-                vertical_icl::try_filter::<W, false>((src_p, ss), (dst_p.cast(), ds), h, fy, depth)
-            }
-        } {
-            return;
-        }
         // SAFETY: window and even height `h` validated above.
         unsafe {
             if depth.bits() == 12 {
@@ -1517,6 +1478,7 @@ pub(crate) unsafe fn unscaled_prep_halves<
         }
         return;
     }
+
     let sink_2d = PrepHalvesSink::<W, INTER_ROUND1_COMPOUND> {
         dst_p,
         ds,
@@ -1842,7 +1804,34 @@ pub(crate) unsafe fn warp8x8_u16_lanes<V: I16x8Shuffles>(
 mod horizontal_icl;
 
 #[cfg(target_arch = "x86_64")]
+mod separable_icl;
+
+#[cfg(target_arch = "x86_64")]
 mod vertical_icl;
+
+/// Use the dedicated Ice Lake pass for the active axes where available.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn try_icl<const W: usize, const PUT: bool>(
+    src: (*const u16, usize),
+    dst: (*mut u16, usize),
+    height: usize,
+    (fx, fy): Av1Taps<'_>,
+    (horizontal_identity, vertical_identity): (bool, bool),
+    depth: BitDepth,
+) -> bool {
+    // SAFETY: the caller checked both spans and selected the complete tier.
+    unsafe {
+        match (horizontal_identity, vertical_identity) {
+            (false, true) => horizontal_icl::try_filter::<W, PUT>(src, dst, height, fx, depth),
+            (true, false) => vertical_icl::try_filter::<W, PUT>(src, dst, height, fy, depth),
+            (false, false) => {
+                separable_icl::try_filter::<W, PUT>(src, dst, height, (fx, fy), depth)
+            }
+            (true, true) => false,
+        }
+    }
+}
 
 #[cfg(target_arch = "x86_64")]
 mod x86 {
