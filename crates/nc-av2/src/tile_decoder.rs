@@ -232,11 +232,15 @@ fn prepare_references(state: &mut BlockState, reference: Option<InterReference<'
 }
 
 /// Decode one tile of a key (`reference` is `None`) or inter picture and
-/// apply its in-loop filters (deblocking, then CDEF). An adapting tile
+/// apply its in-loop filters in order. An adapting tile
 /// starts from `inherited` models (cross-frame context) or the defaults,
 /// and its final models are returned with the picture.
 /// # Errors
 /// Rejects syntax outside the subset and malformed or truncated data.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep the tile decode and filter order together"
+)]
 pub(crate) fn decode(
     data: &[u8],
     (width, height): (usize, usize),
