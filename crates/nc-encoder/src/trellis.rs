@@ -110,6 +110,7 @@ impl Candidates {
     /// The candidates around `nearest`, the magnitude rounded to the nearest
     /// level: `nearest`, `nearest − 1`, and zero while `nearest` is at most
     /// [`ZERO_CANDIDATE_MAX_LEVEL`]. `distortion(level)` prices each one.
+    #[inline]
     pub fn around(nearest: u32, mut distortion: impl FnMut(u32) -> f32) -> Self {
         // Branch-free: all three slots are always filled and `count` says
         // which are candidates. With `nearest` 1 the level below is zero
@@ -118,6 +119,8 @@ impl Candidates {
         // branching form mispredicted on most positions.
         let below = nearest.saturating_sub(1);
         let levels = [nearest, below, 0];
+        let d_nearest = distortion(nearest);
+        let d_below = if nearest == 0 { 0.0 } else { distortion(below) };
         // Zero as a third slot is rare; pricing it only then is cheaper
         // than always (AV1's distortion is the costlier to evaluate).
         let zero = if nearest == ZERO_CANDIDATE_MAX_LEVEL {
@@ -127,7 +130,7 @@ impl Candidates {
         };
         Self {
             levels,
-            distortion: [distortion(nearest), distortion(below), zero],
+            distortion: [d_nearest, d_below, zero],
             count: 1 + usize::from(nearest >= 1) + usize::from(nearest == ZERO_CANDIDATE_MAX_LEVEL),
         }
     }
@@ -707,6 +710,15 @@ pub trait ForwardCoeffRateModel {
 
     /// Move `state` past `level` coded at `scan_pos`.
     fn advance(&self, state: &mut Self::State, scan_pos: usize, level: u32);
+
+    /// Bits of coding a zero at `scan_pos` in `state`, moving `state` past
+    /// it: [`Self::level_rates`] of the zero then [`Self::advance`].
+    fn zero_step(&mut self, state: &mut Self::State, scan_pos: usize) -> f32 {
+        let mut rate = [0.0];
+        self.level_rates(state, scan_pos, &[0], &mut rate);
+        self.advance(state, scan_pos, 0);
+        rate[0]
+    }
 }
 
 /// The trellis of [`ForwardCoeffRateModel`] codecs: the same dynamic
@@ -797,6 +809,19 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
         let mut rates = [0.0; MAX_CANDIDATES];
         for (pos, cands) in candidates.iter().enumerate() {
             search.end_paths(model, pos, self.zero_suffix[pos], lambda, &mut best);
+            if cands.count == 1 && cands.levels[0] == 0 {
+                let d = f64::from(cands.distortion[0]);
+                for node in &mut search.nodes {
+                    let rate = model.zero_step(&mut node.state, pos);
+                    node.cost = node.cost + d + lambda * f64::from(rate);
+                    search.steps.push(Step {
+                        parent: node.step,
+                        level: 0,
+                    });
+                    node.step = search.steps.len() as u32 - 1;
+                }
+                continue;
+            }
             search.extensions.clear();
             let count = cands.count.min(MAX_CANDIDATES);
             for (from, node) in search.nodes.iter().enumerate() {
@@ -874,6 +899,12 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
         let mut rates = [0.0; MAX_CANDIDATES];
         for (pos, cands) in candidates.iter().enumerate() {
             end_here(model, &state, cost, pos, self.zero_suffix[pos]);
+            if cands.count == 1 && cands.levels[0] == 0 {
+                let rate = model.zero_step(&mut state, pos);
+                cost = cost + f64::from(cands.distortion[0]) + lambda * f64::from(rate);
+                levels[pos] = 0;
+                continue;
+            }
             let count = cands.count.min(MAX_CANDIDATES);
             model.level_rates(&state, pos, &cands.levels[..count], &mut rates);
             // The first of the cheapest, as the beam's stable ranking.
