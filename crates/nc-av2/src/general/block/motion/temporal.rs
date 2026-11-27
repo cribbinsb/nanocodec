@@ -67,8 +67,8 @@ pub struct Projected {
     distances: Vec<u8>,
     /// Per rank, the trajectory vector of each unit of the row.
     trajectories: Vec<Vec<TemporalMv>>,
-    /// Per column group and rank, each unit's link.
-    links: Vec<Vec<Vec<TrajectoryLink>>>,
+    /// Per rank and unit, the links to the three adjacent column groups.
+    links: Vec<Vec<[TrajectoryLink; MAP_GROUPS]>>,
 }
 
 impl Projected {
@@ -85,7 +85,7 @@ impl Projected {
         let (trajectories, links) = if params.trajectories && params.use_motion_fields {
             (
                 vec![vec![TemporalMv::INVALID; row_units]; REFERENCES],
-                vec![vec![vec![TrajectoryLink::INVALID; row_units]; REFERENCES]; MAP_GROUPS],
+                vec![vec![[TrajectoryLink::INVALID; MAP_GROUPS]; row_units]; REFERENCES],
             )
         } else {
             (Vec::new(), Vec::new())
@@ -150,6 +150,7 @@ impl Projected {
                     TemporalMv::INVALID,
                 );
             }
+            let links = &mut self.links[n];
             for k in 0..MAP_GROUPS {
                 let shift = (k as isize - 1) * block as isize;
                 let start = (columns.0 as isize - shift).max(0) as usize;
@@ -158,14 +159,14 @@ impl Projected {
                 if end <= start as isize {
                     continue;
                 }
-                let links = &mut self.links[k][n];
                 for y in (rows.0..rows.1).step_by(step) {
                     let row = (y - rows.0) * self.stride;
-                    clear_samples(
-                        &mut links[row + start..row + end as usize],
-                        step,
-                        TrajectoryLink::INVALID,
-                    );
+                    for cell in links[row + start..row + end as usize]
+                        .iter_mut()
+                        .step_by(step)
+                    {
+                        cell[k] = TrajectoryLink::INVALID;
+                    }
                 }
             }
         }
@@ -417,7 +418,7 @@ impl Projected {
     fn link(&mut self, rank: usize, (y1, x1): (i32, i32), (y2, x2): (i32, i32)) {
         let k = self.group(x1) - self.group(x2) + 1;
         let at = self.unit(y2, x2);
-        self.links[k as usize][rank][at] = TrajectoryLink {
+        self.links[rank][at][k as usize] = TrajectoryLink {
             y: (y1 - y2) as i8,
             x: (x1 - x2) as i8,
         };
@@ -450,7 +451,7 @@ fn intersect_forward(
     let mask = !(field.step as i32 - 1);
     let at = field.unit(y, x);
     for k in field.link_groups(groups, x) {
-        let link = field.links[k as usize][from][at];
+        let link = field.links[from][at][k as usize];
         if link == TrajectoryLink::INVALID {
             continue;
         }
@@ -500,7 +501,7 @@ fn intersect_backward(
     let (y1, x1) = (y1 & mask, x1 & mask);
     let at1 = field.unit(y1, x1);
     for k in field.link_groups(groups, x1) {
-        let link = field.links[k as usize][to][at1];
+        let link = field.links[to][at1][k as usize];
         if link == TrajectoryLink::INVALID {
             continue;
         }
