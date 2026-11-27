@@ -1336,3 +1336,15 @@ for Open Media. All rights reserved, and specifies BSD-2-Clause and the
 Alliance for Open Media Patent License 1.0. The BSD-2-Clause text is
 reproduced under libaom above. Our implementation retains the shared
 signed sum result and adds a single-row tail for odd block heights.
+
+## rav1e — BSD-2-Clause and Alliance for Open Media Patent License 1.0
+
+Copyright (c) 2019, The rav1e contributors. All rights reserved.
+Source: https://github.com/xiph/rav1e (revision
+`31435de9d76fddd38f6dcc31d4014574cebb2092`).
+Notices: [LICENSE](docs/licenses/rav1e/LICENSE) and
+[PATENTS](docs/licenses/rav1e/PATENTS).
+
+The shared x86 SATD in `crates/nc-dsp/src/pixel/` adapts the packed 4×4
+Hadamard, the 8×8 transform transpose and final absolute-max reduction
+from `src/x86/satd.asm`.

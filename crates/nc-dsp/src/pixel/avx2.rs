@@ -2,10 +2,8 @@
 //!
 //! SAD packs rows into 256-bit registers and uses `vpsadbw`. Widths 4 and 8
 //! gather several rows per register, and width 64 is two width-32 columns.
-//! SATD runs the vertical Hadamard stages as butterflies across row
-//! registers, then the horizontal stages with `phaddw`/`phsubw` on pairs of
-//! rows. That gives the full transform without a transpose. For blocks at
-//! least 16 wide, two 8x8 tiles share each 256-bit register (one per lane).
+//! SATD packs independent 8x8 tiles into 128-bit groups and reduces the
+//! last Hadamard butterflies by their exact absolute maxima.
 //!
 //! Kernel contract: see the `pixel` module docs. Arithmetic intrinsics are
 //! safe inside `#[target_feature(enable = "avx2")]` functions; only the
@@ -14,23 +12,25 @@
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_castps_si128,
     _mm_castsi128_ps, _mm_cmpgt_epi16, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_cvtsi128_si32,
-    _mm_cvtsi128_si64, _mm_extract_epi16, _mm_hadd_epi16, _mm_hsub_epi16, _mm_loadl_epi64,
-    _mm_loadu_si128, _mm_madd_epi16, _mm_minpos_epu16, _mm_movemask_epi8, _mm_packs_epi16,
-    _mm_packus_epi32, _mm_sad_epu8, _mm_set1_epi16, _mm_setr_epi32, _mm_setzero_si128,
-    _mm_shuffle_epi32, _mm_shuffle_ps, _mm_srli_si128, _mm_storeu_si128, _mm_sub_epi16,
-    _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32,
-    _mm256_add_epi64, _mm256_blendv_epi8, _mm256_broadcastsi128_si256, _mm256_castps_si256,
-    _mm256_castsi128_si256, _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmpeq_epi16,
-    _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_hadd_epi16,
-    _mm256_hsub_epi16, _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_loadu2_m128i,
-    _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8, _mm256_max_epu8,
-    _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_packus_epi32,
+    _mm_cvtsi128_si64, _mm_extract_epi16, _mm_hadd_epi16, _mm_loadl_epi64, _mm_loadu_si128,
+    _mm_madd_epi16, _mm_maddubs_epi16, _mm_max_epi16, _mm_minpos_epu16, _mm_movemask_epi8,
+    _mm_packs_epi16, _mm_packus_epi32, _mm_sad_epu8, _mm_set1_epi16, _mm_setr_epi32,
+    _mm_setzero_si128, _mm_shuffle_epi32, _mm_shuffle_ps, _mm_srli_si128, _mm_storeu_si128,
+    _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8,
+    _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_add_epi16, _mm256_add_epi64,
+    _mm256_blendv_epi8, _mm256_broadcastsi128_si256, _mm256_castps_si256, _mm256_castsi128_si256,
+    _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32,
+    _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256,
+    _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8,
+    _mm256_max_epu8, _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_packus_epi32,
     _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32,
     _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32,
     _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_shuffle_ps, _mm256_storeu_si256,
     _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
     _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
 };
+
+use crate::simd::avx2::{I16x8, I16x16};
 
 use super::{
     BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, MacroblockSad, PairwiseU16, PixelFns,
@@ -830,6 +830,12 @@ unsafe fn satd_4x4_tiles(
     w: usize,
     h: usize,
 ) -> u32 {
+    if w == 4 && h == 4 {
+        // SAFETY: the checked source and reference cover one full tile.
+        let sum =
+            unsafe { hadamard_4x4_abs_sum(src.as_ptr(), src_stride, rf.as_ptr(), ref_stride) };
+        return normalise_satd_4x4(sum);
+    }
     let mut total = 0;
     for ty in (0..h).step_by(4) {
         for tx in (0..w).step_by(4) {
@@ -860,26 +866,34 @@ pub(super) unsafe fn satd_8x8_tiles(
     w: usize,
     h: usize,
 ) -> u32 {
+    if w == 8 && h == 8 {
+        // SAFETY: the checked source and reference cover one full tile.
+        let sum =
+            unsafe { hadamard_8x8_abs_sum(src.as_ptr(), src_stride, rf.as_ptr(), ref_stride) };
+        return normalise_satd_8x8(sum);
+    }
     let mut total = 0;
-    for ty in (0..h).step_by(8) {
-        if w == 8 {
-            // SAFETY: the 8x8 tile at (0, ty) is inside the block.
-            let sum = unsafe {
-                hadamard_8x8_abs_sum(
+    if w == 8 && h >= 16 {
+        for ty in (0..h).step_by(16) {
+            // SAFETY: both 8x8 tiles lie within the vertically paired rows.
+            let [top, bottom] = unsafe {
+                hadamard_8x8_pair_abs_sums::<true>(
                     src.as_ptr().add(ty * src_stride),
                     src_stride,
                     rf.as_ptr().add(ty * ref_stride),
                     ref_stride,
                 )
             };
-            total += normalise_satd_8x8(sum);
-            continue;
+            total += normalise_satd_8x8(top) + normalise_satd_8x8(bottom);
         }
+        return total;
+    }
+    for ty in (0..h).step_by(8) {
         for tx in (0..w).step_by(16) {
             // SAFETY: the 16x8 region at (tx, ty) is inside the block
             // (w is a multiple of 16 here).
             let [left, right] = unsafe {
-                hadamard_8x8_pair_abs_sums(
+                hadamard_8x8_pair_abs_sums::<false>(
                     src.as_ptr().add(ty * src_stride + tx),
                     src_stride,
                     rf.as_ptr().add(ty * ref_stride + tx),
@@ -905,30 +919,36 @@ unsafe fn hadamard_4x4_abs_sum(
     rf: *const u8,
     ref_stride: usize,
 ) -> u32 {
-    let mut d = [_mm_setzero_si128(); 4];
-    for (y, row) in d.iter_mut().enumerate() {
-        // SAFETY: row y of the tile is readable (caller contract).
-        let (a, b) = unsafe {
-            (
-                read_i32(src.add(y * src_stride)),
-                read_i32(rf.add(y * ref_stride)),
-            )
-        };
-        *row = _mm_sub_epi16(
-            _mm_cvtepu8_epi16(_mm_cvtsi32_si128(a)),
-            _mm_cvtepu8_epi16(_mm_cvtsi32_si128(b)),
-        );
-    }
-    butterflies(&mut d, 1);
-    butterflies(&mut d, 2);
-    // Two rows per register; two pairwise add/sub stages complete each row.
-    let (a, b) = (
-        _mm_unpacklo_epi64(d[0], d[1]),
-        _mm_unpacklo_epi64(d[2], d[3]),
-    );
-    let (s1, d1) = (_mm_hadd_epi16(a, b), _mm_hsub_epi16(a, b));
-    let (s2, d2) = (_mm_hadd_epi16(s1, d1), _mm_hsub_epi16(s1, d1));
-    sum_i32_lanes(_mm_add_epi32(abs_sum_pairs(s2), abs_sum_pairs(d2)))
+    let packed_rows = |first, second| {
+        // SAFETY: each row of the tile has four readable bytes.
+        unsafe {
+            let a = _mm_unpacklo_epi32(
+                _mm_cvtsi32_si128(read_i32(src.add(first * src_stride))),
+                _mm_cvtsi32_si128(read_i32(src.add(second * src_stride))),
+            );
+            let b = _mm_unpacklo_epi32(
+                _mm_cvtsi32_si128(read_i32(rf.add(first * ref_stride))),
+                _mm_cvtsi32_si128(read_i32(rf.add(second * ref_stride))),
+            );
+            _mm_sub_epi16(_mm_cvtepu8_epi16(a), _mm_cvtepu8_epi16(b))
+        }
+    };
+    let even = packed_rows(0, 2);
+    let odd = packed_rows(1, 3);
+    let sum = _mm_add_epi16(even, odd);
+    let diff = _mm_sub_epi16(even, odd);
+    let lo = _mm_unpacklo_epi16(sum, diff);
+    let hi = _mm_unpackhi_epi16(sum, diff);
+    let sum = _mm_add_epi16(lo, hi);
+    let diff = _mm_sub_epi16(lo, hi);
+    let lo = _mm_unpacklo_epi32(sum, diff);
+    let hi = _mm_unpackhi_epi32(sum, diff);
+    let sum = _mm_add_epi16(lo, hi);
+    let diff = _mm_sub_epi16(lo, hi);
+    let even = _mm_unpacklo_epi64(sum, diff);
+    let odd = _mm_unpackhi_epi64(sum, diff);
+    let half = _mm_max_epi16(_mm_abs_epi16(even), _mm_abs_epi16(odd));
+    sum_i32_lanes(_mm_madd_epi16(half, _mm_set1_epi16(2)))
 }
 
 /// Unnormalised Hadamard absolute sum of one 8x8 difference tile.
@@ -953,105 +973,56 @@ unsafe fn hadamard_8x8_abs_sum(
                 _mm_loadl_epi64(rf.add(y * ref_stride).cast()),
             )
         };
-        *row = _mm_sub_epi16(_mm_cvtepu8_epi16(a), _mm_cvtepu8_epi16(b));
+        *row = _mm_maddubs_epi16(_mm_unpacklo_epi8(a, b), _mm_set1_epi16(-255));
     }
-    butterflies(&mut d, 1);
-    butterflies(&mut d, 2);
-    butterflies(&mut d, 4);
-    // Values stay below 8 * 8 * 255 = 16320, well inside i16.
-    let mut sum = _mm_setzero_si128();
-    for pair in d.as_chunks::<2>().0 {
-        let (a, b) = (pair[0], pair[1]);
-        let (s1, d1) = (_mm_hadd_epi16(a, b), _mm_hsub_epi16(a, b));
-        let (s2, d2) = (_mm_hadd_epi16(s1, d1), _mm_hsub_epi16(s1, d1));
-        let (s3, d3) = (_mm_hadd_epi16(s2, d2), _mm_hsub_epi16(s2, d2));
-        sum = _mm_add_epi32(sum, _mm_add_epi32(abs_sum_pairs(s3), abs_sum_pairs(d3)));
-    }
-    sum_i32_lanes(sum)
+    let half = super::satd_x86::satd_half(d.map(I16x8)).0;
+    sum_i32_lanes(_mm_madd_epi16(half, _mm_set1_epi16(2)))
 }
 
-/// Unnormalised Hadamard absolute sums of two horizontally adjacent 8x8
-/// difference tiles: the same algorithm as [`hadamard_8x8_abs_sum`], with
+/// Unnormalised Hadamard absolute sums of two adjacent 8x8 difference tiles: the same algorithm as [`hadamard_8x8_abs_sum`], with
 /// the left tile in the low 128-bit lane and the right tile in the high lane.
 ///
 /// # Safety
 ///
-/// Eight rows of sixteen bytes must be readable at `src` and `rf`.
+/// Each input must contain both adjacent tiles in the specified direction.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn hadamard_8x8_pair_abs_sums(
+unsafe fn hadamard_8x8_pair_abs_sums<const VERTICAL: bool>(
     src: *const u8,
     src_stride: usize,
     rf: *const u8,
     ref_stride: usize,
 ) -> [u32; 2] {
+    let gather = |source: *const u8, stride| {
+        // SAFETY: the caller supplies both complete tiles.
+        unsafe {
+            if VERTICAL {
+                _mm_unpacklo_epi64(
+                    _mm_loadl_epi64(source.cast()),
+                    _mm_loadl_epi64(source.add(8 * stride).cast()),
+                )
+            } else {
+                _mm_loadu_si128(source.cast())
+            }
+        }
+    };
     let mut d = [_mm256_setzero_si256(); 8];
     for (y, row) in d.iter_mut().enumerate() {
-        // SAFETY: row y of the 16x8 region is readable (caller contract).
+        // SAFETY: both tiles are readable (caller contract).
         let (a, b) = unsafe {
             (
-                _mm_loadu_si128(src.add(y * src_stride).cast()),
-                _mm_loadu_si128(rf.add(y * ref_stride).cast()),
+                gather(src.add(y * src_stride), src_stride),
+                gather(rf.add(y * ref_stride), ref_stride),
             )
         };
         *row = _mm256_sub_epi16(_mm256_cvtepu8_epi16(a), _mm256_cvtepu8_epi16(b));
     }
-    butterflies_256(&mut d, 1);
-    butterflies_256(&mut d, 2);
-    butterflies_256(&mut d, 4);
-    let mut sum = _mm256_setzero_si256();
-    for pair in d.as_chunks::<2>().0 {
-        let (a, b) = (pair[0], pair[1]);
-        let (s1, d1) = (_mm256_hadd_epi16(a, b), _mm256_hsub_epi16(a, b));
-        let (s2, d2) = (_mm256_hadd_epi16(s1, d1), _mm256_hsub_epi16(s1, d1));
-        let (s3, d3) = (_mm256_hadd_epi16(s2, d2), _mm256_hsub_epi16(s2, d2));
-        let abs = _mm256_add_epi32(abs_sum_pairs_256(s3), abs_sum_pairs_256(d3));
-        sum = _mm256_add_epi32(sum, abs);
-    }
+    let half = super::satd_x86::satd_half(d.map(I16x16)).0;
+    let sum = _mm256_madd_epi16(half, _mm256_set1_epi16(2));
     [
         sum_i32_lanes(_mm256_castsi256_si128(sum)),
         sum_i32_lanes(_mm256_extracti128_si256::<1>(sum)),
     ]
-}
-
-/// [`butterflies`] on 256-bit rows.
-#[target_feature(enable = "avx2")]
-#[inline]
-fn butterflies_256<const N: usize>(rows: &mut [__m256i; N], half: usize) {
-    for start in (0..N).step_by(2 * half) {
-        for i in start..start + half {
-            let (a, b) = (rows[i], rows[i + half]);
-            rows[i] = _mm256_add_epi16(a, b);
-            rows[i + half] = _mm256_sub_epi16(a, b);
-        }
-    }
-}
-
-/// [`abs_sum_pairs`] on a 256-bit register.
-#[target_feature(enable = "avx2")]
-#[inline]
-fn abs_sum_pairs_256(x: __m256i) -> __m256i {
-    _mm256_madd_epi16(_mm256_abs_epi16(x), _mm256_set1_epi16(1))
-}
-
-/// One butterfly stage across row registers: rows `i` and `i + half`.
-#[target_feature(enable = "avx2")]
-#[inline]
-fn butterflies<const N: usize>(rows: &mut [__m128i; N], half: usize) {
-    for start in (0..N).step_by(2 * half) {
-        for i in start..start + half {
-            let (a, b) = (rows[i], rows[i + half]);
-            rows[i] = _mm_add_epi16(a, b);
-            rows[i + half] = _mm_sub_epi16(a, b);
-        }
-    }
-}
-
-/// |x| summed in pairs of i16 lanes, giving four i32 lanes.
-#[target_feature(enable = "avx2")]
-#[inline]
-fn abs_sum_pairs(x: __m128i) -> __m128i {
-    _mm_madd_epi16(_mm_abs_epi16(x), _mm_set1_epi16(1))
 }
 
 #[target_feature(enable = "avx2")]

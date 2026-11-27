@@ -50,6 +50,8 @@ pub(crate) mod scalar;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 pub(crate) mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod satd_x86;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
