@@ -625,6 +625,13 @@ fn filter_block_u16(
         unsafe { (fns.interior[idx])(src.samples(), src.width(), origin, args, out, stride) };
         return;
     }
+    if idx == 0
+        && let Some(border) = fns.border4
+    {
+        // SAFETY: dispatch selects this ISA and checks the block footprint.
+        unsafe { border(src, (x, y), args, out, stride) };
+        return;
+    }
     if size == LUMA_SIZE {
         filter_edge_u16::<12, 144>(fns.edge[1], src, (x, y), args, out, stride);
     } else {

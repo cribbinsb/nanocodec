@@ -545,6 +545,7 @@ unsafe fn block4_pair(
 /// dual U+V 4x4 interior chroma blocks (adapted from dav1d's
 /// `src/x86/cdef16_avx512.asm`, BSD-2-Clause; see `THIRD_PARTY.md`).
 pub(crate) fn install_high(fns: &mut HighCdefFns) {
+    fns.border4 = Some(super::avx512_high4::border);
     fns.edge[1] = block8_edge_u16;
     fns.interior[1] = block8_interior_u16;
     fns.interior_pair4 = Some(block4_pair_u16);

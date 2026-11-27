@@ -27,6 +27,7 @@ pub(crate) unsafe fn cdef_fns() -> CdefFns {
 pub(crate) const HIGH_FNS: HighCdefFns = HighCdefFns {
     find_dir: super::direction_avx2::find_dir_u16,
     edge: [block4_edge_u16, block8_edge_u16],
+    border4: None,
     interior: [block4_interior_u16, block8_interior_u16],
     interior_pair4: Some(block4_pair_u16),
 };

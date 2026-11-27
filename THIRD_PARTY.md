@@ -665,6 +665,9 @@ Storsjo, Janne Grunau):
   (`pmulhrsw`/`sqrdmulh`) predictors (`src/ipred_tmpl.c`,
   `src/x86/ipred16_avx2.asm`, `src/x86/ipred16_avx512.asm`,
   `src/arm/64/ipred16.S`).
+- `src/cdef/avx512_high4.rs`: paired near and far word taps, two-table
+  permutes and signed multiply-accumulate for 4×4 edge CDEF from
+  `src/x86/cdef16_avx512.asm`.
 - `src/av1_film_grain/high_simd.rs`: 10- and 12-bit interpolated Q15 lookup,
   luma/chroma row synthesis and overlap blending (`src/fg_apply_tmpl.c`,
   `src/x86/filmgrain16_avx2.asm`, `src/x86/filmgrain16_avx512.asm`,
