@@ -2395,3 +2395,8 @@ medium (720p output at the total rate), before -> after:
 the rate that receiver downloads, against single-layer VP9 Medium at 720p.) The base layer loses
 most: it used to keep its own adapted context. libvpx's SVC rows are +29 to +34 (720p
 output). The speed columns keep the ce89975 timings (not re-timed).
+
+Re-measured again on b1cea6354 (pivot updates; same method, $0.02), 720p output / 360p view /
+720p receiver: L2T1 -29.06 / +18.18 / +40.58, L2T3 -28.22 / +12.99 / +43.93, L2T1_KEY -28.83 /
++13.54 / +14.71, L2T1 Fast -21.23 / +30.14 / +62.37, L3T1 -23.65 / +54.96 / +53.32, L3T1_KEY
+-24.89 / +21.76 / +15.06 (0.2-0.9 points better on the 720p output than the row above).
