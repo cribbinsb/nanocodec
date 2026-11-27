@@ -167,6 +167,13 @@ impl Decoder {
         self.showing().shown_frame()
     }
 
+    /// Whether the shown picture's sequence is monochrome: its chroma
+    /// planes are mid-grey, and avmdec writes its luma alone.
+    #[must_use]
+    pub fn is_monochrome(&self) -> bool {
+        with_core!(self.showing(), core => core.is_monochrome())
+    }
+
     /// [`Decoder::shown_frame`] of an 8-bit picture; `None` for a deeper
     /// one.
     #[must_use]

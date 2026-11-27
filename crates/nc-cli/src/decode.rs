@@ -586,13 +586,18 @@ impl Decoder {
         }
     }
 
-    /// The next picture of the AV2 output queue.
+    /// The next picture of the AV2 output queue: luma alone for a
+    /// monochrome sequence, as avmdec writes it.
     fn next_av2(decoder: &mut nc_av2::Decoder) -> Option<Shown<'_>> {
         if !decoder.next_output() {
             return None;
         }
+        let planes = if decoder.is_monochrome() { 1 } else { 3 };
         let shown = decoder.shown_frame().expect("a decoded picture is shown");
-        Some(Shown::frame(shown))
+        Some(Shown {
+            planes,
+            ..Shown::frame(shown)
+        })
     }
 
     /// A further picture the last packet shows (AV2 temporal units may

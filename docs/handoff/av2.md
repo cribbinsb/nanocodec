@@ -456,6 +456,44 @@ bridge frames only under `--resize-mode=5` (its bridge-frame test pattern:
 the second frame a half-size bridge, then quarter-size frames). Streams:
 `crowd ldp.bridge` and `bodycam ra.bridge`, bit-exact with avmdec.
 
+### Monochrome (4:0:0) (2026-11-27)
+
+`chroma_format_idc` 1 (dav2d `DAV2D_PIXEL_LAYOUT_I400`) is decoded, at every
+depth: **9 of 9** avmenc v1.0.0 `--monochrome` streams bit-exact with avmdec
+and dav2d (`dav2d-hbd` for 10-bit), now in `av2-foreign.md5`: `ra.mono` and
+`ra.monograin` (`--film-grain-test=1`), `ai.mono`, `min.mono` (8-bit);
+`ldp.mono10bit`, `ai.mono10bit`, `minai.mono10bit` (`--bit-depth=10`).
+
+- **Headers** (`SequenceHeader::monochrome`, `planes()`): the sequence
+  header leaves out `enable_sdp`/`enable_extended_sdp`, `cfl_ds_filter_index`,
+  `enable_chroma_dctonly`, `enable_cctx`, `separate_uv_delta_q` and the
+  chroma base quantizer deltas; the frame header the chroma quantizer and
+  QM levels, `filter_level_u/v`, the CDEF chroma strengths, and the chroma
+  planes of restoration and CCSO; the FGM OBU must name the sequence's
+  layout and codes luma's points alone.
+- **Blocks:** as dav2d, partitioning runs the shared tree (`decode_sb`
+  with `root_bs` twice) and `decode_b` drops the chroma block
+  (`BlockRecord::chroma` `None`), keeping only whether the trees are shared
+  (`BlockRecord::shared_tree`, dav2d `lbs == cbs_tree`) for `is_inter` and
+  `is_tip`. One trap: dav2d's frame subsampling (`f->ss_hor`, `f->ss_ver`) is
+  0 in monochrome, so the shared tree's three-way and uneven four-way
+  chroma conditions (`bwh4ss2`) reduce to luma's (`extended_partition`);
+  taking 4:2:0's halving there desynchronised the 360p streams at the
+  bottom edge. Nor does AVM's `is_chroma_ref_within_boundary` stop a split
+  at the frame edge in monochrome (`chroma_reference_outside`). TIP and
+  bridge blocks carry no chroma.
+- **Pictures and output:** pictures stay 4:2:0 with mid-grey chroma
+  (`copy_tile_planes`; nothing chroma is reconstructed, the filters leave it
+  alone: no chroma deblocking, zero CDEF strengths, no CCSO/restoration
+  chroma), so library and browser consumers see grey. avmdec and dav2d
+  write luma alone (`Cmono`/`Cmono10` Y4M); `Decoder::is_monochrome` tells
+  the CLI to write and hash one plane, as VVC's monochrome path does
+  (AV1's writes the grey chroma, as aomdec does).
+- **Speed:** 8-bit 4:2:0 decode unchanged: release callgrind,
+  `crowd_mot17_09_360p.ra.f9` (9 frames), 941,014,466 instructions at
+  d2b7c1cca, 941,277,102 with monochrome (+0.03 %). The monochrome `ra.mono`
+  stream of the same clip takes 757,758,166.
+
 ### Intra reconstruction and the residual (step 3, `feature/av2-intra`, 2026-11-15)
 
 Still **9 of 30** bit-exact (also after intra block copy, below): every

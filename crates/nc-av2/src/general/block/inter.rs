@@ -149,8 +149,9 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         (self.chroma_row, self.chroma_column) = (self.row, self.column);
         let record = BlockRecord {
             luma: Some(root),
-            chroma: Some(root),
-            block_chroma: Some(root),
+            chroma: (!self.sequence.monochrome).then_some(root),
+            block_chroma: (!self.sequence.monochrome).then_some(root),
+            shared_tree: true,
             row: self.row,
             column: self.column,
             chroma_row: self.row,
@@ -206,12 +207,14 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         &mut self,
         luma: Option<BlockSize>,
         chroma: Option<BlockSize>,
+        shared_tree: bool,
     ) -> Result<()> {
         let size = luma.ok_or(DecodeError::Malformed("AV2 bridge block without luma"))?;
         let record = BlockRecord {
             luma,
             chroma,
             block_chroma: chroma,
+            shared_tree,
             row: self.row,
             column: self.column,
             chroma_row: self.chroma_row,

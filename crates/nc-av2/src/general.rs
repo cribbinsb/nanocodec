@@ -1,12 +1,12 @@
-//! The general AV2 decoder: 8-, 10- and 12-bit 4:2:0 streams of any
-//! encoder that follows AVM v1.0.0, not only the subset our own encoder
-//! writes (whose 8-bit frames take the subset tile decoder,
+//! The general AV2 decoder: 8-, 10- and 12-bit 4:2:0 and monochrome
+//! (4:0:0) streams of any encoder that follows AVM v1.0.0, not only the
+//! subset our own encoder writes (whose 8-bit frames take the subset tile decoder,
 //! [`crate::tile_decoder`]). Deeper samples decode in a `u16` instance of
 //! the same code ([`sample`], [`instance`]).
 //!
 //! Not supported yet (each rejected as [`nc_common::decode::DecodeError::Unsupported`]
-//! by name): monochrome (4:0:0) and the 4:2:2 and 4:4:4 formats and
-//! extended layers (several streams multiplexed). Embedded layers decode,
+//! by name): the 4:2:2 and 4:4:4 formats and extended layers
+//! (several streams multiplexed). Embedded layers decode,
 //! but not yet the temporal motion candidates of a reference of the same
 //! display order in a lower layer (docs/handoff/av2.md "Multi-frame headers
 //! and layers").

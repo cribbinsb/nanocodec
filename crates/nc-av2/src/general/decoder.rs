@@ -369,6 +369,15 @@ impl<T: Av2Sample> Core<T> {
         }
     }
 
+    /// Whether the active sequence is monochrome (pictures carry mid-grey
+    /// chroma; avmdec writes their luma alone).
+    pub fn is_monochrome(&self) -> bool {
+        self.state
+            .sequence
+            .as_ref()
+            .is_some_and(|sequence| sequence.monochrome)
+    }
+
     /// End of stream: queue the hidden frames still due for output.
     pub fn flush(&mut self) {
         for slot in self.state.order.flush(&self.state.headers) {
@@ -442,10 +451,16 @@ impl<T: Av2Sample> Core<T> {
         match kind {
             other_obu::SEQUENCE_HEADER => self.sequence_header(unit.payload),
             other_obu::FILM_GRAIN_MODEL => {
-                if self.state.sequence.is_none() {
-                    return Err(DecodeError::MissingKey);
-                }
-                film_grain::parse(unit.payload, &mut self.state.grain_models)
+                let sequence = self
+                    .state
+                    .sequence
+                    .as_ref()
+                    .ok_or(DecodeError::MissingKey)?;
+                film_grain::parse(
+                    unit.payload,
+                    sequence.monochrome,
+                    &mut self.state.grain_models,
+                )
             }
             other_obu::MULTI_FRAME_HEADER => {
                 multi_frame_header::parse(unit.payload, &mut self.state.multi_frame_headers)
@@ -914,7 +929,7 @@ impl<T: Av2Sample> Core<T> {
                 dsp,
             );
         }
-        copy_tile_planes(&decoded.planes, &mut filtered);
+        copy_tile_planes(&decoded.planes, &mut filtered, sequence);
         if self.unfiltered {
             return Ok(filtered);
         }
@@ -1240,9 +1255,21 @@ fn split_tiles<'a>(
     Ok(tiles)
 }
 
-/// Copy reconstructed superblock-padded tile planes into `picture`.
-fn copy_tile_planes<T: Av2Sample>(planes: &block::pixels::Planes<T>, picture: &mut Picture<T>) {
+/// Copy reconstructed superblock-padded tile planes into `picture`. A
+/// monochrome frame reconstructs no chroma: its picture's chroma planes
+/// are mid-grey, as AV1's output process makes them (AV1 §7.18), so every
+/// consumer of the picture sees a grey image (avmdec writes luma alone).
+fn copy_tile_planes<T: Av2Sample>(
+    planes: &block::pixels::Planes<T>,
+    picture: &mut Picture<T>,
+    sequence: &SequenceHeader,
+) {
+    let mid = T::from_i32(sequence.depth().mid());
     for (index, plane) in picture.planes_mut().iter_mut().enumerate() {
+        if index >= sequence.planes() {
+            plane.view_mut().fill(mid);
+            continue;
+        }
         let (w, h) = (plane.width(), plane.height());
         let stride = planes.stride[index];
         let mut view = plane.view_mut();

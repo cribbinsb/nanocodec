@@ -26,8 +26,10 @@ pub type Models = [Option<Rc<GrainModel>>; MAX_MODELS];
 
 /// Bits of the OBU's model mask.
 const MASK_BITS: u32 = 8;
-/// `chroma_format_idc` of 4:2:0 (the only layout the decoder takes).
+/// `chroma_format_idc` of 4:2:0 and of monochrome (the layouts the
+/// decoder takes).
 const CHROMA_FORMAT_420: u32 = 0;
+const CHROMA_FORMAT_400: u32 = 1;
 /// Bits of a plane's point count, and the most points it may have.
 const POINT_COUNT_BITS: u32 = 4;
 const MAX_POINTS: usize = 14;
@@ -124,34 +126,41 @@ impl OutputGrain {
 /// Parse an FGM OBU (dav2d `parse_fgm_hdr`) into `models`: each id in its
 /// mask takes a new parameter set.
 /// # Errors
-/// Rejects malformed syntax and layouts other than 4:2:0.
-pub fn parse(payload: &[u8], models: &mut Models) -> Result<()> {
+/// Rejects malformed syntax and a layout other than the sequence's
+/// (`monochrome` or 4:2:0).
+pub fn parse(payload: &[u8], monochrome: bool, models: &mut Models) -> Result<()> {
     let mut bits = BitReader::new(payload);
     let mask = bits.read_bits(MASK_BITS)?;
-    if bits.read_uvlc()? != CHROMA_FORMAT_420 {
+    let layout = if monochrome {
+        CHROMA_FORMAT_400
+    } else {
+        CHROMA_FORMAT_420
+    };
+    if bits.read_uvlc()? != layout {
         return Err(DecodeError::Malformed(
             "AV2 film grain model of another chroma format",
         ));
     }
     for (id, model) in models.iter_mut().enumerate() {
         if mask & (1 << id) != 0 {
-            *model = Some(Rc::new(parse_model(&mut bits)?));
+            *model = Some(Rc::new(parse_model(&mut bits, monochrome)?));
         }
     }
     bits.trailing_bits()
 }
 
-/// One parameter set, 4:2:0.
-fn parse_model(bits: &mut BitReader<'_>) -> Result<GrainModel> {
+/// One parameter set: monochrome codes luma's points alone, so every
+/// chroma field after them is absent too.
+fn parse_model(bits: &mut BitReader<'_>, monochrome: bool) -> Result<GrainModel> {
     let mut p = Av1FilmGrainParams {
         ar_coeffs_y_plus_128: [COEFFICIENT_BIAS as u8; 24],
         ar_coeffs_cb_plus_128: [COEFFICIENT_BIAS as u8; 25],
         ar_coeffs_cr_plus_128: [COEFFICIENT_BIAS as u8; 25],
         ..Av1FilmGrainParams::default()
     };
-    p.chroma_scaling_from_luma = bits.read_bit()?;
+    p.chroma_scaling_from_luma = !monochrome && bits.read_bit()?;
     p.y_points = scaling_points(bits)?;
-    if !p.chroma_scaling_from_luma {
+    if !monochrome && !p.chroma_scaling_from_luma {
         p.cb_points = scaling_points(bits)?;
         p.cr_points = scaling_points(bits)?;
     }

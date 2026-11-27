@@ -205,11 +205,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
     ) -> Result<bool> {
         let size = record.luma.unwrap_or(BlockSize::B4x4);
         let (bw4, bh4) = size.units();
-        if record.skip_mode
-            || self.frame.tip.mode == 0
-            || record.luma != record.chroma
-            || bw4.min(bh4) < 2
-        {
+        if record.skip_mode || self.frame.tip.mode == 0 || !record.shared_tree || bw4.min(bh4) < 2 {
             return Ok(false);
         }
         let context = (0..neighbours.count)

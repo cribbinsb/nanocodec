@@ -388,7 +388,8 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
     /// or bottom (tall) edge would be forced into leaves the sub-block that
     /// carries its 4:2:0 chroma outside the frame: AVM then allows no
     /// partition and codes the block whole, without a symbol (AVM v1.0.0
-    /// `is_chroma_ref_within_boundary`; dav2d 5602d1d3).
+    /// `is_chroma_ref_within_boundary`, never in monochrome; dav2d
+    /// 5602d1d3).
     fn chroma_reference_outside(w4: u32, h4: u32, have_h_split: bool, have_v_split: bool) -> bool {
         let (cw4, ch4) = (w4 >> 1, h4 >> 1);
         if w4 > h4 {
@@ -436,6 +437,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
                 });
             } else if luma.is_some()
                 && chroma.is_some()
+                && !self.sequence.monochrome
                 && Self::chroma_reference_outside(w4, h4, have_h_split, have_v_split)
             {
                 partition = Some(Partition::None);
@@ -633,9 +635,12 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         let have_v_split = geometry.rows > self.row + h4 / 2;
         let chroma_tree = plane == 1;
         let own = [w4 >> u32::from(chroma_tree), h4 >> u32::from(chroma_tree)];
-        // The chroma block of a shared tree in 4:2:0.
-        let subsampled = [w4 >> 1, h4 >> 1];
-        // Only a shared tree's split must also suit its 4:2:0 chroma block.
+        // The chroma block of a shared tree in 4:2:0; a monochrome frame
+        // subsamples nothing (dav2d `f->ss_hor`, `f->ss_ver`), so the
+        // condition is luma's own.
+        let chroma_shift = u32::from(!self.sequence.monochrome);
+        let subsampled = [w4 >> chroma_shift, h4 >> chroma_shift];
+        // Only a shared tree's split must also suit its chroma block.
         let across = usize::from(!vertical);
         let along = usize::from(vertical);
         let not_eight = u32::from(self.sequence.partition.max_aspect_ratio_log2 != 3);

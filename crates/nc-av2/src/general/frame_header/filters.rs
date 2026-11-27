@@ -206,7 +206,7 @@ fn deblock(parser: &mut Parser<'_, '_, '_, '_>, header: &mut FrameHeader) -> Res
             None => bits.read_bit(),
         };
         d.level_y = [flag(0)?, flag(1)?];
-        if d.level_y[0] || d.level_y[1] {
+        if !parser.context.sequence.monochrome && (d.level_y[0] || d.level_y[1]) {
             d.level_u = flag(2)?;
             d.level_v = flag(3)?;
         }
@@ -311,7 +311,9 @@ fn cdef(parser: &mut Parser<'_, '_, '_, '_>, header: &mut FrameHeader) -> Result
         };
         for set in 0..usize::from(strengths) {
             cdef.y_strength[set] = strength(bits)?;
-            cdef.uv_strength[set] = strength(bits)?;
+            if !sequence.monochrome {
+                cdef.uv_strength[set] = strength(bits)?;
+            }
         }
         header.cdef = Some(cdef);
     }
@@ -324,7 +326,7 @@ fn ccso(parser: &mut Parser<'_, '_, '_, '_>, header: &mut FrameHeader) -> Result
     if !header.lossless.all && sequence.filters.ccso {
         header.ccso.enabled = sequence.single_picture || parser.bits.read_bit()?;
         if header.ccso.enabled {
-            for plane in 0..PLANES {
+            for plane in 0..sequence.planes() {
                 header.ccso.planes[plane] = ccso_plane(parser, header, plane)?;
             }
         }

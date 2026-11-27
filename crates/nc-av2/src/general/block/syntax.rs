@@ -55,6 +55,10 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         let size = luma
             .or(chroma)
             .ok_or(DecodeError::Malformed("AV2 block without a tree"))?;
+        // A monochrome block keeps its tree's chroma size only to tell
+        // whether the trees are shared (dav2d `cbs_tree`); it has no chroma.
+        let shared_tree = luma == chroma;
+        let chroma = chroma.filter(|_| !self.sequence.monochrome);
         let (bw4, bh4) = size.units();
         let range = self.reader.range();
         let plane = match (luma, chroma) {
@@ -72,7 +76,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
             samples(bh4)
         );
         if self.frame.bridge_slot.is_some() {
-            return self.bridge_block(luma, chroma);
+            return self.bridge_block(luma, chroma, shared_tree);
         }
         let has_luma = luma.is_some();
         let segment_after_skip = self.segment_before_skip(depth, size, has_luma)?;
@@ -82,7 +86,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
             false
         } else if !self.frame.is_intra() && !self.intra_region {
             // Mixed regions whose chroma block is offset are inter.
-            luma == chroma && {
+            shared_tree && {
                 let context = self.intra_context(neighbours);
                 let inter = self.bool(|m| &mut m.is_inter[context])?;
                 let range = self.reader.range();
@@ -115,6 +119,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
             luma,
             chroma,
             block_chroma: chroma,
+            shared_tree,
             row: self.row,
             column: self.column,
             chroma_row: self.chroma_row,

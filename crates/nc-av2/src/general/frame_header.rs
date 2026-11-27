@@ -1329,6 +1329,7 @@ impl Parser<'_, '_, '_, '_> {
         let q = &mut header.quantizer;
         q.base = self.bits.read_bits(base_bits)? as u16;
         q.y_dc = delta(self.bits, quant.y_dc_delta_enabled)?;
+        // Monochrome sequences code no chroma offsets (their flags are off).
         if quant.uv_dc_delta_enabled || quant.uv_ac_delta_enabled {
             let separate = quant.separate_uv_delta_q && self.bits.read_bit()?;
             q.u_dc = delta(self.bits, quant.uv_dc_delta_enabled)?;
@@ -1411,6 +1412,9 @@ impl Parser<'_, '_, '_, '_> {
             for set in 0..usize::from(count) {
                 let y = self.bits.read_bits(QM_LEVEL_BITS)? as u8;
                 matrices.y[set] = y;
+                if self.sequence().monochrome {
+                    continue;
+                }
                 if self.bits.read_bit()? {
                     matrices.u[set] = y;
                     matrices.v[set] = y;
