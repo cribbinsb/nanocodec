@@ -244,10 +244,8 @@ impl TrellisQuantizer {
         let scan = &model.order.scan[..eob];
         let dc_step = i64::from(steps.dc);
         let ac_step = i64::from(steps.ac);
-        let dc_cap =
-            nc_dsp::Vp9QuantStep::max_level(steps.dc, shift).min(super::MAX_LEVEL as u32);
-        let ac_cap =
-            nc_dsp::Vp9QuantStep::max_level(steps.ac, shift).min(super::MAX_LEVEL as u32);
+        let dc_cap = nc_dsp::Vp9QuantStep::max_level(steps.dc, shift).min(super::MAX_LEVEL as u32);
+        let ac_cap = nc_dsp::Vp9QuantStep::max_level(steps.ac, shift).min(super::MAX_LEVEL as u32);
         self.candidates.clear();
         self.candidates.reserve(eob);
         for &p in scan {
@@ -258,7 +256,8 @@ impl TrellisQuantizer {
                 (ac_step, ac_cap)
             };
             let magnitude = i64::from(coefficients[p].unsigned_abs());
-            let nearest = nearest_level_capped(magnitude, levels[p].unsigned_abs(), step, shift, cap);
+            let nearest =
+                nearest_level_capped(magnitude, levels[p].unsigned_abs(), step, shift, cap);
             self.candidates.push(Candidates::around(nearest, |level| {
                 let error = (magnitude - ((i64::from(level) * step) >> shift)) as f64;
                 (error * error * to_sse) as f32
