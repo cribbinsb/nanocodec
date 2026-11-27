@@ -14,8 +14,10 @@ vp9-av2 anchor prefix or the platform's (the build box keeps them there).
 Prints one
 table row per stream: name, result, first error. `--write-hashes` rewrites
 crates/nc-cli/tests/data/av2-foreign.md5 (the regression test's list) with
-the frame hashes of every stream nanocodec decodes bit-exactly where avmdec
-and dav2d agree.
+the frame hashes of every stream nanocodec decodes bit-exactly: first those
+where avmdec and dav2d agree, then, under a `#` note, those where only avmdec
+does (the pinned dav2d predates some test vectors; avmdec is the reference):
+there nanocodec's own frame hashes, its pictures having matched avmdec's MD5.
 
 dav2d writes each decoded picture to its own file in a temporary directory
 (`nanocodec-av2-compare-*`, removed at once), hashed in output order:
@@ -117,7 +119,7 @@ def main():
     args = sys.argv[1:]
     write = "--write-hashes" in args
     paths = [Path(a) for a in args if a != "--write-hashes"] or corpus()
-    passing, avmdec_only, lines = 0, 0, []
+    passing, avmdec_only, lines, avmdec_lines = 0, 0, [], []
     avmdec, dav2d = anchor("avmdec"), anchor("dav2d-hbd", "dav2d")
     print("| stream | result | first error |\n|---|---|---|")
     for path in paths:
@@ -132,6 +134,8 @@ def main():
             # v1.0.0) is the reference alone there, for the whole stream.
             ok = ours_md5(path) == avm
             avmdec_only += ok
+            if ok:
+                avmdec_lines.append(f"{path.name} {' '.join(ours(path)[0])}\n")
             result = "bit-exact" if ok else "MISMATCH"
             print(f"| {path.name} | {result} (avmdec only: dav2d rc={rc2} disagrees) | {err2} |")
             continue
@@ -143,7 +147,11 @@ def main():
     print(f"\n{passing} of {len(paths)} bit-exact with avmdec and dav2d; "
           f"{avmdec_only} more with avmdec where the pinned dav2d disagrees")
     if write:
-        HASHES.write_text("".join(lines))
+        HASHES.write_text("# Bit-exact with avmdec v1.0.0 and dav2d 237229e (compare.py --write-hashes).\n"
+                          + "".join(lines)
+                          + "# avmdec v1.0.0 only: the pinned dav2d 237229e decodes these differently;\n"
+                          + "# later dav2d agrees with avmdec (docs/handoff/av2.md).\n"
+                          + "".join(avmdec_lines))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 //! AV2 streams of other encoders (avmenc v1.0.0 and the dav2d test
 //! vectors) that the decoder decodes bit-exactly: each must still give
 //! avmdec's frame hashes, listed in `data/av2-foreign.md5`
-//! (`tools/dev/av2_foreign/compare.py --write-hashes`).
+//! (`tools/dev/av2_foreign/compare.py --write-hashes`; it lists apart the
+//! streams where the pinned dav2d disagrees with avmdec, the reference).
 //!
 //! The streams are not in the repository (`tools/dev/av2_foreign/` fetches
 //! and encodes them into `$NC_AV2_FOREIGN`, by default
@@ -94,7 +95,8 @@ fn foreign_streams_decode_to_the_reference_hashes() {
         eprintln!("AV2 foreign-stream corpus not present: nothing checked");
         return;
     };
-    for line in HASHES.lines() {
+    // `#` lines are notes (compare.py marks the avmdec-only streams).
+    for line in HASHES.lines().filter(|line| !line.starts_with('#')) {
         let mut fields = line.split_whitespace();
         let name = fields.next().expect("a stream name");
         let expected: Vec<&str> = fields.collect();
