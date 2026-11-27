@@ -313,7 +313,7 @@ pub fn decode_tile(
         luma_fsc_map: [0; LUMA_MAP_SIDE * LUMA_MAP_SIDE],
         luma_type_map: [0; LUMA_MAP_SIDE * LUMA_MAP_SIDE],
         luma_coefficients: vec![0; COEFFICIENTS],
-        chroma_residuals: ChromaResiduals::default(),
+        chroma_residuals: ChromaResiduals::new(),
         levels: vec![0; LEVELS],
         u_has_coefficients: false,
         planes: Planes::new(geometry.columns, geometry.rows, geometry.superblock_units),
