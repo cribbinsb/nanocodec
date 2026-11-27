@@ -3,9 +3,9 @@
 //!
 //! The encoder codes 8-bit 4:2:0 I/P pictures: every intra mode except
 //! chroma-from-luma, lossless/lossy residuals, skip and quarter-pel motion.
-//! The decoder ([`general`]) decodes other encoders' single-tile 8-bit
-//! 4:2:0 AV2 streams as AVM v1.0.0 writes them (30 of 30 foreign streams;
-//! no AV2 conformance suite exists); 10-bit, monochrome, several tiles and
+//! The decoder ([`general`]) decodes other encoders' 8-bit 4:2:0 AV2
+//! streams as AVM v1.0.0 writes them, of any tile layout (42 of 42 foreign
+//! streams; no AV2 conformance suite exists); 10-bit, monochrome and
 //! reference scaling are not decoded yet (docs/handoff/av2.md,
 //! docs/FAQ.md#conformance).
 #![forbid(unsafe_code)]

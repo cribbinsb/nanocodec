@@ -91,6 +91,17 @@ on all 30.
   tools all-intra (`ai`), low delay (`ldp`), random access (`ra`); "fewest
   tools" (every tool avmenc has a switch for turned off) with one key frame
   (`min`), all key frames (`minai`) and a single picture (`minai.f1`).
+- Tile streams (2026-11-27, same script with `TAG=` and extra avmenc
+  options): 360p `ai --tile-columns=1` (`t2x1`), `ra` 2x2, `ldp
+  --tile-rows=1`, `ldp --tile-columns=2 --num-tile-groups=2`, `ldp` 2x2
+  `--avg-cdf-type=0` (frame CDFs from `context_update_tile_id`), `ra`
+  2x1 `--enable-avg-cdf=0`, `min` and `minai` 2x2; 720p (`Johnny`, a
+  6-frame aomctc_bp3 cut, `NC_AV2_CLIPS`) `ra` 4x2, `ai` 4x4
+  `--mtu-size=3000` and `ldp` 2x2 `--num-tile-groups=3`. A `ldp`
+  `--disable-loopfilters-across-tiles=1` stream is not in the corpus:
+  avmdec applies the flag, dav2d does not, and they disagree. The
+  corpus was lost before 2026-11-27 (undeclared) and remade; it is now
+  declared in `tools/dev/retention.toml`.
 - No AV2 conformance suite was found (searched 2026-11-15: AVM v1.0.0,
   upstream `main` and `av2-normative`, the `aom-test-data` bucket, the
   AOMediaCodec projects, dav2d). The bucket's two AV2 files fail in avmdec
@@ -339,13 +350,35 @@ in `crates/nc-av2/src/general/block/`):
   the tile.
 - Segmentation, tiles, film grain, CDF inheritance/averaging:
   segment ids are `segmentation.rs` (below, `feature/av2-seg`),
-  `decode_tile` rejects several tiles,
+  several tiles and tile groups: below ("Several tiles"),
   `decode_general` inherited CDFs; film grain is rejected in
   `general::subset`/`show_existing`.
 - Reconstruction: `decode_general` returns "reconstruction in the general
   block layer" after a whole tile parses; it should then return the
   picture and final models like `tile_decoder::decode`.
 - Deletion trigger of the subset path unchanged (above).
+
+### Several tiles and tile groups (2026-11-27)
+`block::decode_tiles` decodes a frame's tiles in raster order (dav2d decodes
+tile rows superblock row by row across the tile columns; the result is the
+same): each tile restarts its symbol reader, models (from the frame's
+initial ones), quantizer, restoration filter banks and contexts, and the
+motion store takes its bounds. The frame's final models are the average
+of the first (up to 8) tiles' when `avg_cdf_type`, else tile
+`context_update_tile_id`'s (`FinalModels`; `Cdf::scale_down` and
+`add_scaled`, generated per family). `decoder.rs` collects tile groups
+(`tile_start_and_end_present_flag`, the repeated frame header of later
+groups, the tile size fields) until the frame has every tile; a temporal
+unit ending short of tiles is rejected. Tile-dependent filtering, all as
+dav2d: deblocking caps the levels of edges on a tile's left and top sides
+by the neighbour's (`tx_db_right_edge`, the above contexts of the tile
+row before), and a vertical edge on a tile's left side reaches at most 6
+(chroma 2) samples to its left; restoration and GDF stripes restart at
+each tile row, reading the frame after CDEF across tile-row boundaries;
+restoration units are looked up by dav2d's column walk (`unit_columns`).
+Found on the way: CfL on 64x64 chroma (128x128 blocks) overran nc-dsp's
+32x32 buffer (fixed). Not applied: `disable_loopfilters_across_tiles`
+(dav2d ignores it, avmdec does not; they disagree on such streams).
 
 ### Intra reconstruction and the residual (step 3, `feature/av2-intra`, 2026-11-15)
 

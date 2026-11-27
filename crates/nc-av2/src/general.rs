@@ -9,6 +9,11 @@
 //! `docs/licenses/dav2d`), checked against AVM v1.0.0
 //! (BSD-3-Clause-Clear plus the AOM patent licence, `docs/licenses/avm`),
 //! reimplemented in Rust. See `THIRD_PARTY.md`.
+//!
+//! Frames may have any tile layout and come in several tile groups
+//! ([`block::decode_tiles`], `decoder`); AVM's
+//! `disable_loopfilters_across_tiles` is read but, as in dav2d, not
+//! applied.
 
 pub mod bits;
 pub mod block;

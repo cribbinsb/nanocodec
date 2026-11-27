@@ -18,12 +18,9 @@ use nc_dsp::av2_dec::gdf::{
 use nc_dsp::av2_dec::gdf_tables::{INTER, INTRA};
 
 use super::FilterMaps;
-use super::stripes::{STRIPE_CONTEXT_ROWS, Stripe, stripes};
+use super::stripes::{STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes};
 use crate::general::frame_header::FrameHeader;
 
-/// Rows below a stripe's top whose filter block decides its flag (dav2d
-/// `inc`: the stripe starts 8 rows above its 64-row band).
-const FLAG_ROW_OFFSET: usize = 8;
 /// Reference distance class by the larger distance of the first two
 /// references (dav2d `ref_dst_idx_tbl`).
 const DISTANCE_CLASS: [usize; 12] = [4, 0, 1, 2, 2, 2, 3, 3, 3, 3, 3, 4];
@@ -68,9 +65,12 @@ pub fn filter(
     let mut window = vec![0_u16; stride * stride];
     let mut error = vec![0_i8; GDF_ERROR_STRIDE * GDF_MAX_SIDE];
     let mut output = picture.plane_mut(PlaneIndex::Y).view_mut();
-    for stripe in stripes(height) {
-        let flag_row = if stripe.top != 0 && stripe.top + FLAG_ROW_OFFSET < height {
-            stripe.top + FLAG_ROW_OFFSET
+    let tiles = TileSpans::new(header, (width, height));
+    for stripe in stripes(height, tiles.row_starts()) {
+        // The filter block of the stripe's band decides its flag; the
+        // frame's last stripe has no band below its top (dav2d `inc`).
+        let flag_row = if stripe.band_top < height {
+            stripe.band_top
         } else {
             stripe.top
         };

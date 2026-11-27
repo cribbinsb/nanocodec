@@ -228,6 +228,28 @@ impl<const N: usize> Cdf<N> {
         self.count = mix(u32::from(self.count), u32::from(other.count)) as u8;
     }
 
+    /// Divide the probabilities and the symbol count by `1 << shift`,
+    /// keeping the adaptation rates: the first of the terms that average
+    /// several tiles' final models (dav2d `dav2d_cdf_shift`).
+    pub fn scale_down(&mut self, shift: u32) {
+        for value in &mut self.inverse[..N - 1] {
+            *value >>= shift;
+        }
+        self.count >>= shift;
+    }
+
+    /// Add `other`'s probabilities and symbol count divided by
+    /// `1 << shift` (each term rounded down), keeping this model's rates: a
+    /// further term of the tile average (dav2d
+    /// `dav2d_cdf_shift_accumulate`). The terms of at most `1 << shift`
+    /// models sum to at most the largest of them.
+    pub fn add_scaled(&mut self, other: &Self, shift: u32) {
+        for (value, &term) in self.inverse[..N - 1].iter_mut().zip(&other.inverse) {
+            *value += term >> shift;
+        }
+        self.count += other.count >> shift;
+    }
+
     /// Current inverse probabilities, including the final zero boundary.
     #[must_use]
     pub const fn inverse(&self) -> &[u16; N] {

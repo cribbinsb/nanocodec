@@ -9,10 +9,11 @@
 //! both filter, dav2d `setup_thr_sb_*`), offset per channel by the frame
 //! header; sub-PU edges divide them by eight. Its maximum width comes from
 //! its level ([`super::edges`]); edges on the top row of each 64-row band
-//! leave the rows above shorter (luma at most 6 samples, chroma 2). A side
-//! in a lossless segment is left unchanged.
-//!
-//! Not yet: the tile-boundary level fix-ups (several tiles, rejected).
+//! leave the rows above shorter (luma at most 6 samples, chroma 2), as do
+//! vertical edges along a tile's left side for the columns left of them
+//! (dav2d `deblock_h_sb*`'s `edge`). A side
+//! in a lossless segment is left unchanged. Edges along tile boundaries
+//! come capped by the neighbouring tile's levels (`block::loop_filters`).
 
 use nc_common::PlaneViewMut;
 use nc_dsp::{AV2_EDGE_LINES, Av2EdgeFilter, Dsp};
@@ -60,6 +61,8 @@ struct Channel<'a> {
     directions: [bool; 2],
     /// The segment of each of the plane's 4x4 units.
     segments: Segments<'a>,
+    /// The plane's unit columns where a tile starts (after the first).
+    tile_columns: &'a [usize],
 }
 
 /// A plane's segments as the filter reads them.
@@ -138,6 +141,14 @@ pub fn filter(
     };
     let quantizer = &header.quantizer;
     let u = chroma(quantizer.u_ac, deblock.delta_q_u);
+    // Tile column starts in luma and chroma units.
+    let superblock_units = 1_usize << (header.superblock_log2 - 2);
+    let starts = &header.tiles.column_starts;
+    let luma_tiles: Vec<usize> = starts[1..starts.len() - 1]
+        .iter()
+        .map(|&start| usize::from(start) * superblock_units)
+        .collect();
+    let chroma_tiles: Vec<usize> = luma_tiles.iter().map(|&start| start / 2).collect();
     let channels = [
         Channel {
             plane: 0,
@@ -146,6 +157,7 @@ pub fn filter(
             thresholds: [luma(0), luma(1)],
             directions: deblock.level_y,
             segments: segments(false),
+            tile_columns: &luma_tiles,
         },
         Channel {
             plane: 1,
@@ -154,6 +166,7 @@ pub fn filter(
             thresholds: [u.clone(), u],
             directions: [deblock.level_u; 2],
             segments: segments(true),
+            tile_columns: &chroma_tiles,
         },
         Channel {
             plane: 2,
@@ -165,6 +178,7 @@ pub fn filter(
             ],
             directions: [deblock.level_v; 2],
             segments: segments(true),
+            tile_columns: &chroma_tiles,
         },
     ];
     for channel in &channels {
@@ -238,6 +252,7 @@ fn filter_direction(
     // The frame's left and top borders are not edges.
     for line in 1..lines {
         let mut any = false;
+        let tile_edge = vertical && channel.tile_columns.contains(&line);
         for (position, filter) in filters.iter_mut().enumerate() {
             let (column, row) = if vertical {
                 (line, position)
@@ -272,7 +287,7 @@ fn filter_direction(
             } else {
                 (LUMA_LENGTHS[level], LUMA_BAND_TOP_LENGTH)
             };
-            let length_neg = if !vertical && row % band == 0 {
+            let length_neg = if (!vertical && row % band == 0) || tile_edge {
                 length_pos.min(band_top_length)
             } else {
                 length_pos

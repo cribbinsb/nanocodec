@@ -8,8 +8,13 @@
 //! reader, [`crate::entropy::Cdf`] (models in [`super::cdfs`]), and in time
 //! the coefficient reader, transforms and kernels.
 //!
+//! A frame's tiles are decoded one after another in raster order, each
+//! from the frame's initial models with its own symbol reader and
+//! contexts (dav2d `setup_tile`); the models later frames inherit are one
+//! tile's or the average of the first tiles' ([`FinalModels`]).
+//!
 //! Each tool group reached from a block (intra, inter, residual, loop
-//! filters, segmentation and tiles) answers
+//! filters, segmentation) answers
 //! [`nc_common::decode::DecodeError::Unsupported`] naming itself until it
 //! is built; docs/handoff/av2.md "The general block layer" lists the
 //! interfaces each group plugs into.
@@ -84,6 +89,9 @@ const UNIT_LOG2: u32 = 2;
 
 /// The data of a tile without symbols (TIP frames).
 const NO_SYMBOLS: &[u8] = &[0];
+/// At most this many tiles (as a log2) take part in the average of the
+/// final models (dav2d `dav2d_decode_frame_update_cdf`: eight).
+const MAX_AVERAGED_TILES_LOG2: u32 = 3;
 /// Coefficients of one transform (at most 32x32 are coded).
 const COEFFICIENTS: usize = 32 * 32;
 /// A block copy's source window: up to 64x64 samples and a column and a
@@ -206,10 +214,14 @@ struct Tile<'a, 't> {
     /// The above references and motion modes at the current superblock's
     /// start (inter frames).
     above_cache: AboveCache,
+    /// The deblocking contexts at tile boundaries.
+    boundary_levels: loop_filters::TileEdges,
+    /// The tile's row and column in the frame's tile grid.
+    grid_position: (usize, usize),
     trace: Option<BlockTrace<'t>>,
 }
 
-/// A decoded tile: the reconstructed planes (padded to whole
+/// A frame's decoded tiles: the reconstructed planes (padded to whole
 /// superblocks), what the loop filters need, and the final models.
 #[derive(Debug)]
 pub struct DecodedTile {
@@ -244,24 +256,33 @@ pub struct FrameInputs<'a> {
     pub previous_segments: Option<&'a SegmentMap>,
 }
 
-/// Decode the one tile of a frame through the general block layer.
+/// Decode a frame's tiles through the general block layer: `tiles` holds
+/// each tile's data in raster order (none in TIP frames, which code no
+/// symbols).
 /// # Errors
 /// Names the first tool the layer does not have yet; malformed and
 /// truncated data.
-pub fn decode_tile(
+pub fn decode_tiles(
     sequence: &SequenceHeader,
     frame: &FrameHeader,
     mut cdfs: Rc<Cdfs>,
-    data: &[u8],
+    tiles: &[&[u8]],
     inputs: FrameInputs<'_>,
     trace: Option<BlockTrace<'_>>,
 ) -> Result<DecodedTile> {
-    if frame.tiles.columns() * frame.tiles.rows() != 1 {
-        return Err(DecodeError::Unsupported("AV2 multiple tiles"));
+    let count = frame.tiles.columns() * frame.tiles.rows();
+    let coded = frame.tip.mode != TIP_FRAME_MODE;
+    if coded && tiles.len() != count {
+        return Err(DecodeError::Malformed("AV2 tile count"));
     }
-    // A coded tile borrows its unique working models for the entire
-    // decode. A TIP frame has no symbols and keeps the inherited models.
-    let models = (frame.tip.mode != TIP_FRAME_MODE).then(|| Rc::make_mut(&mut cdfs));
+    let data = |index: usize| if coded { tiles[index] } else { NO_SYMBOLS };
+    // Every tile starts from the frame's initial models; a single tile
+    // adapts them in place.
+    let initial = (coded && count > 1).then(|| (*cdfs).clone());
+    let mut final_models = FinalModels::new(sequence, frame, count);
+    // The tiles borrow their unique working models for the entire decode.
+    // A TIP frame has no symbols and keeps the inherited models.
+    let models = coded.then(|| Rc::make_mut(&mut cdfs));
     let units = |size: u32| ((size + 7) >> 3) << 1;
     let root = BlockSize::superblock(frame.superblock_log2);
     let geometry = Geometry {
@@ -270,31 +291,21 @@ pub fn decode_tile(
         root,
         superblock_units: root.units().0,
     };
-    let size = data.len();
     let mut filters = FilterMaps::new(geometry.columns, geometry.rows, frame.quantizer.base);
     filters.segments = SegmentMaps::of_frame(frame, (geometry.columns, geometry.rows));
     let previous_segments =
         SegmentMaps::predicting(filters.segments.as_ref(), inputs.previous_segments);
+    let bounds = Bounds::of_tile(frame, geometry, 0);
     let mut tile = Tile {
         dsp: inputs.dsp,
         frame,
         sequence,
-        // TIP frames code no symbols: their reader is never read.
-        reader: Reader::new(if frame.tip.mode == TIP_FRAME_MODE {
-            NO_SYMBOLS
-        } else {
-            data
-        })?,
+        reader: Reader::new(data(0))?,
         cdfs: models,
         adapt: !frame.disable_cdf_update,
         contexts: Contexts::new(geometry.columns as usize),
         geometry,
-        bounds: Bounds {
-            column_start: 0,
-            column_end: geometry.columns,
-            row_start: 0,
-            row_end: geometry.rows,
-        },
+        bounds,
         row: 0,
         column: 0,
         chroma_row: 0,
@@ -322,15 +333,7 @@ pub fn decode_tile(
         edge: vec![0; nc_dsp::av2_dec::ipred::EDGE_LEN],
         motion: (!frame.is_intra() || frame.intra_block_copy.is_some()).then(|| {
             MotionStore::new(
-                StoreGeometry {
-                    columns: geometry.columns,
-                    rows: geometry.rows,
-                    superblock_log2: frame.superblock_log2,
-                    column_start: 0,
-                    column_end: geometry.columns,
-                    row_start: 0,
-                    row_end: geometry.rows,
-                },
+                bounds.store_geometry(geometry, frame.superblock_log2),
                 FrameMotion::new(sequence, frame, inputs.motion),
             )
         }),
@@ -343,32 +346,179 @@ pub fn decode_tile(
         inter_scratch: InterScratch::default(),
         sub_pu_level: super::filters::edges::NO_SUB_PU,
         above_cache: AboveCache::default(),
+        boundary_levels: loop_filters::TileEdges::new(geometry, count),
+        grid_position: (0, 0),
         trace,
     };
     tile.dequant = tile.dequantizers(tile.qindex);
-    tile.decode(size)?;
+    for index in 0..count {
+        tile.decode_tile(index, data(index), initial.as_ref(), &mut final_models)?;
+    }
     let motion_field = tile
         .motion
         .filter(|_| !frame.is_intra())
         .and_then(|motion| motion.frame.into_field());
+    let (planes, filters) = (tile.planes, tile.filters);
+    if let Some(models) = final_models.into_models() {
+        *Rc::make_mut(&mut cdfs) = models;
+    }
     Ok(DecodedTile {
-        planes: tile.planes,
-        filters: tile.filters,
+        planes,
+        filters,
         cdfs,
         motion_field,
     })
 }
 
-impl Tile<'_, '_> {
+impl Bounds {
+    /// The extent of tile `index` (raster order) of `frame`.
+    fn of_tile(frame: &FrameHeader, geometry: Geometry, index: usize) -> Self {
+        let layout = &frame.tiles;
+        let (row, column) = (index / layout.columns(), index % layout.columns());
+        let units = |superblocks: u16| u32::from(superblocks) * geometry.superblock_units;
+        Self {
+            column_start: units(layout.column_starts[column]),
+            column_end: units(layout.column_starts[column + 1]).min(geometry.columns),
+            row_start: units(layout.row_starts[row]),
+            row_end: units(layout.row_starts[row + 1]).min(geometry.rows),
+        }
+    }
+
+    /// The motion store's geometry for a tile of these bounds.
+    fn store_geometry(self, geometry: Geometry, superblock_log2: u8) -> StoreGeometry {
+        StoreGeometry {
+            columns: geometry.columns,
+            rows: geometry.rows,
+            superblock_log2,
+            column_start: self.column_start,
+            column_end: self.column_end,
+            row_start: self.row_start,
+            row_end: self.row_end,
+        }
+    }
+}
+
+/// The models a frame leaves for later frames, collected tile by tile
+/// (dav2d `dav2d_decode_frame_update_cdf`): with several tiles, the
+/// average of the first (up to eight, a power of two) tiles' final models
+/// when the sequence averages them (`avg_cdf_type`), else the final models
+/// of the frame's `context_update_tile_id`.
+enum FinalModels {
+    /// The only tile's working models are the result.
+    Single,
+    /// The final models of tile `tile`, once decoded.
+    Tile { tile: usize, models: Option<Cdfs> },
+    /// The sum of the first `1 << shift` tiles' models, each divided by
+    /// `1 << shift`.
+    Average { shift: u32, sum: Option<Cdfs> },
+}
+
+impl FinalModels {
+    fn new(sequence: &SequenceHeader, frame: &FrameHeader, count: usize) -> Self {
+        if count == 1 {
+            Self::Single
+        } else if sequence.transform.average_cdf_type {
+            Self::Average {
+                shift: count.ilog2().min(MAX_AVERAGED_TILES_LOG2),
+                sum: None,
+            }
+        } else {
+            Self::Tile {
+                tile: usize::from(frame.context_update_tile),
+                models: None,
+            }
+        }
+    }
+
+    /// Take in tile `index`'s final `models`.
+    fn collect(&mut self, index: usize, models: &Cdfs) {
+        match self {
+            Self::Single => {}
+            Self::Tile { tile, models: kept } => {
+                if index == *tile {
+                    *kept = Some(models.clone());
+                }
+            }
+            Self::Average { shift, sum } => {
+                if index >= 1 << *shift {
+                    return;
+                }
+                if let Some(sum) = sum {
+                    sum.add_scaled(models, *shift);
+                } else {
+                    let mut first = models.clone();
+                    first.scale_down(*shift);
+                    *sum = Some(first);
+                }
+            }
+        }
+    }
+
+    /// The models later frames inherit, unless they are the working models.
+    fn into_models(self) -> Option<Cdfs> {
+        match self {
+            Self::Single => None,
+            Self::Tile { models, .. } => models,
+            Self::Average { sum, .. } => sum,
+        }
+    }
+}
+
+impl<'a> Tile<'a, '_> {
+    /// Move on to tile `index` (raster order), coded in `data`: its extent,
+    /// symbol reader, models (from the frame's `initial` ones), quantizer
+    /// and restoration filter banks start afresh (dav2d `setup_tile`).
+    fn start_tile(&mut self, index: usize, data: &'a [u8], initial: Option<&Cdfs>) -> Result<()> {
+        let columns = self.frame.tiles.columns();
+        self.grid_position = (index / columns, index % columns);
+        self.bounds = Bounds::of_tile(self.frame, self.geometry, index);
+        self.reader = Reader::new(data)?;
+        if let (Some(models), Some(initial)) = (self.cdfs.as_deref_mut(), initial) {
+            models.clone_from(initial);
+        }
+        self.qindex = self.frame.quantizer.base;
+        self.dequant = self.dequantizers(self.qindex);
+        self.restoration_banks = restoration::Banks::new();
+        self.boundary_levels.next_tile();
+        let store = self
+            .bounds
+            .store_geometry(self.geometry, self.frame.superblock_log2);
+        if let Some(motion) = &mut self.motion {
+            motion.set_tile(store);
+        }
+        Ok(())
+    }
+
+    /// Decode tile `index` from `data` (the first is set up already) and
+    /// take in its final models.
+    fn decode_tile(
+        &mut self,
+        index: usize,
+        data: &'a [u8],
+        initial: Option<&Cdfs>,
+        final_models: &mut FinalModels,
+    ) -> Result<()> {
+        if index > 0 {
+            self.start_tile(index, data, initial)?;
+        }
+        self.decode(data.len())?;
+        self.finish_tile_edges();
+        if let Some(models) = self.cdfs.as_deref() {
+            final_models.collect(index, models);
+        }
+        Ok(())
+    }
+
     /// Every superblock of the tile in raster order.
     fn decode(&mut self, size: usize) -> Result<()> {
         let range = self.reader.range();
         // dav2d traces no tile of a TIP frame (it has no symbols).
         if self.frame.tip.mode != TIP_FRAME_MODE {
+            let (tile_row, tile_column) = self.grid_position;
             trace!(
                 self,
                 0,
-                "decode_tile[tilerow=0/col=0,y={}-{},x={}-{},size={size}]: r={range}",
+                "decode_tile[tilerow={tile_row}/col={tile_column},y={}-{},x={}-{},size={size}]: r={range}",
                 self.bounds.row_start,
                 self.bounds.row_end,
                 self.bounds.column_start,
@@ -411,6 +561,7 @@ impl Tile<'_, '_> {
                 }
                 column += step;
             }
+            self.save_right_edge(row);
             row += step;
         }
         Ok(())

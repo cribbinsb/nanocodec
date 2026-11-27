@@ -26,6 +26,9 @@ const AC_SHIFT: u32 = 11;
 const MAX_PAIRS: usize = 8;
 /// Sides of this length count only every other edge sample in the DC.
 const SUBSAMPLED_SIDE: usize = 64;
+/// Widest and tallest chroma block (64x64: the chroma of a 128x128 luma
+/// block in 4:2:0).
+const MAX_SIDE: usize = 64;
 /// Bits of the explicit alphas once extracted (1/32 units scaled by 32).
 const ALPHA_EXTRACT_BITS: u32 = 5;
 /// The GAUSS filter's top tap stays in the row at multiples of 32 rows
@@ -347,7 +350,7 @@ pub fn cfl_pred_420<T: Sample>(
     );
 }
 
-/// The block's downsampled luma minus its DC, `xlim` x `ylim` (32 wide).
+/// The block's downsampled luma minus its DC, `xlim` x `ylim`.
 fn luma_ac<T: Sample>(
     luma: SampleRef<'_, T>,
     ys: isize,
@@ -355,8 +358,8 @@ fn luma_ac<T: Sample>(
     xlim: usize,
     ylim: usize,
     dc: i32,
-) -> [[i32; 32]; 32] {
-    let mut ac = [[0; 32]; 32];
+) -> [[i32; MAX_SIDE]; MAX_SIDE] {
+    let mut ac = [[0; MAX_SIDE]; MAX_SIDE];
     for (y, ac_row) in ac.iter_mut().enumerate().take(ylim) {
         let row = luma.shifted(2 * y as isize * ys);
         let above = if y % GAUSS_TOP_ROW_PERIOD == 0 { 0 } else { ys };
@@ -375,7 +378,7 @@ fn luma_ac<T: Sample>(
 fn write_plane<T: Sample>(
     plane: &mut CflChroma<'_, T>,
     stride: usize,
-    ac: &[[i32; 32]; 32],
+    ac: &[[i32; MAX_SIDE]; MAX_SIDE],
     alpha: i32,
     dc: i32,
     (xlim, ylim): (usize, usize),

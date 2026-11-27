@@ -28,6 +28,7 @@ use super::output::{OutputOrder, Release};
 use super::references::{self, MAX_REFERENCES};
 use super::sequence::{self, SequenceHeader};
 use super::subset;
+use super::tiles;
 use crate::cdf_models::TileCdfs;
 use crate::obu;
 use crate::tile_decoder::{self, InterReference};
@@ -98,6 +99,16 @@ enum FrameContext {
     General(Rc<Cdfs>),
 }
 
+/// A frame whose tile groups have not all arrived: its header and the
+/// data of its tiles so far.
+#[derive(Debug)]
+struct PendingFrame {
+    header: Box<FrameHeader>,
+    /// Bits of the frame header, which a later tile group may repeat.
+    header_bits: usize,
+    tiles: Vec<Vec<u8>>,
+}
+
 /// One picture in the output queue.
 #[derive(Debug)]
 struct Output {
@@ -158,6 +169,9 @@ pub struct Decoder {
     invisible: bool,
     /// Cached default CDF tables per AVM quantizer category (`0..4`).
     default_cdfs: [std::cell::OnceCell<Rc<Cdfs>>; 4],
+    /// The frame whose later tile groups are still to come in this
+    /// temporal unit.
+    pending: Option<PendingFrame>,
 }
 
 /// A block-trace sink ([`Decoder::trace_blocks`]).
@@ -217,6 +231,10 @@ impl Decoder {
         let saved = self.state.clone();
         let queued = self.output.len();
         let mut result = self.decode_obus(unit);
+        // A frame's tile groups all belong to its temporal unit.
+        if self.pending.take().is_some() && result.is_ok() {
+            result = Err(DecodeError::Malformed("AV2 frame without all its tiles"));
+        }
         if result.is_ok() && shows && self.output.len() == queued {
             result = Err(DecodeError::Unsupported(
                 "AV2 temporal unit without a shown picture",
@@ -422,11 +440,14 @@ impl Decoder {
             .ok_or(DecodeError::MissingKey)?;
         let kind = unit.header.obu_type;
         let mut bits = BitReader::new(unit.payload);
+        // `is_first_tile_group`: later tile groups continue the pending
+        // frame (dav2d `dav2d_parse_obus`).
         if !obu_type::is_header_only(kind) && !bits.read_bit()? {
-            return Err(DecodeError::Unsupported(
-                "AV2 several tile groups in a frame",
-            ));
+            return self.later_tile_group(&mut bits);
         }
+        // A new frame header drops a frame still short of tiles, as dav2d.
+        self.pending = None;
+        let header_start = bits.remaining_bits();
         let context = Context {
             sequence,
             slots: &self.state.headers,
@@ -435,6 +456,7 @@ impl Decoder {
             embedded_layer: unit.header.embedded_id,
         };
         let parsed = frame_header::parse(&context, &mut bits, &mut |_, _| {})?;
+        let header_bits = header_start - bits.remaining_bits();
         match parsed {
             Parsed::ShowExisting(shown) => self.show_existing(shown),
             Parsed::Frame(header) => {
@@ -447,11 +469,48 @@ impl Decoder {
                     }
                     return self.decode_frame(*header, &[]);
                 }
+                let (first, last) = tile_group_range(&header, &mut bits)?;
+                if first != 0 {
+                    return Err(DecodeError::Malformed("AV2 tile groups out of order"));
+                }
                 bits.align_zero()?;
-                let tiles = bits.remaining_bytes()?;
-                self.decode_frame(*header, tiles)
+                let tiles = split_tiles(&header, (first, last), bits.remaining_bytes()?)?;
+                if last + 1 == tile_count(&header) {
+                    return self.decode_frame(*header, &tiles);
+                }
+                self.pending = Some(PendingFrame {
+                    header,
+                    header_bits,
+                    tiles: tiles.into_iter().map(<[u8]>::to_vec).collect(),
+                });
+                Ok(())
             }
         }
+    }
+
+    /// A tile group after a frame's first: its tiles join the pending
+    /// frame, which is decoded once it has them all.
+    fn later_tile_group(&mut self, bits: &mut BitReader<'_>) -> Result<()> {
+        let pending = self.pending.as_mut().ok_or(DecodeError::Malformed(
+            "AV2 tile group without a frame header",
+        ))?;
+        // A copy of the frame header may come again.
+        if bits.read_bit()? {
+            bits.skip_bits(pending.header_bits)?;
+        }
+        let (first, last) = tile_group_range(&pending.header, bits)?;
+        if first != pending.tiles.len() {
+            return Err(DecodeError::Malformed("AV2 tile groups out of order"));
+        }
+        bits.align_zero()?;
+        let tiles = split_tiles(&pending.header, (first, last), bits.remaining_bytes()?)?;
+        pending.tiles.extend(tiles.into_iter().map(<[u8]>::to_vec));
+        if pending.tiles.len() < tile_count(&pending.header) {
+            return Ok(());
+        }
+        let PendingFrame { header, tiles, .. } = self.pending.take().expect("a pending frame");
+        let tiles: Vec<&[u8]> = tiles.iter().map(Vec::as_slice).collect();
+        self.decode_frame(*header, &tiles)
     }
 
     /// Output a slot's picture again; a key frame shown so also fills
@@ -483,8 +542,9 @@ impl Decoder {
         Ok(())
     }
 
-    /// Decode a frame's tiles, queue it if shown now, and refresh its slots.
-    fn decode_frame(&mut self, header: FrameHeader, tiles: &[u8]) -> Result<()> {
+    /// Decode a frame's tiles (each one's data, in raster order), queue it
+    /// if shown now, and refresh its slots.
+    fn decode_frame(&mut self, header: FrameHeader, tiles: &[&[u8]]) -> Result<()> {
         let sequence = self
             .state
             .sequence
@@ -511,9 +571,9 @@ impl Decoder {
             subset_sequence.and_then(|sequence| subset::tile_params(&sequence, &header))
         else {
             let (picture, mut models, extras) = self.decode_general(&header, tiles)?;
-            // The tile's final models, counts scaled back, are what later
-            // frames inherit (dav2d `dav2d_decode_frame_update_cdf`; one
-            // tile: no averaging). A TIP frame reads no symbols and passes
+            // The frame's final models (`block::decode_tiles`), counts
+            // scaled back, are what later frames inherit (dav2d
+            // `dav2d_decode_frame_update_cdf`). A TIP frame reads no symbols and passes
             // on the models it started from as they are (dav2d `in_cdf`).
             if header.tip.mode != TIP_FRAME_MODE {
                 Rc::make_mut(&mut models).restart_adaptation();
@@ -522,6 +582,8 @@ impl Decoder {
             return self.finish_frame(header, picture, Some(context), extras);
         };
         let size = (header.width as usize, header.height as usize);
+        // The subset decoder takes frames of one tile only.
+        let tiles = tiles.first().copied().unwrap_or_default();
         let (picture, models) = if header.is_intra() {
             tile_decoder::decode(tiles, size, params, None, None, &mut self.workspace)?
         } else {
@@ -640,7 +702,7 @@ impl Decoder {
     fn decode_general(
         &mut self,
         header: &FrameHeader,
-        tiles: &[u8],
+        tiles: &[&[u8]],
     ) -> Result<(Picture, Rc<Cdfs>, SlotExtras)> {
         let sequence = self.state.sequence.clone().ok_or(DecodeError::MissingKey)?;
         // The coded size: the frame rounded up to whole 8x8 blocks (dav2d
@@ -687,7 +749,7 @@ impl Decoder {
             motion: &motion,
             previous_segments: previous_segments.as_deref(),
         };
-        let mut decoded = block::decode_tile(&sequence, header, cdfs, tiles, inputs, trace)?;
+        let mut decoded = block::decode_tiles(&sequence, header, cdfs, tiles, inputs, trace)?;
         let ccso_flags = header
             .ccso
             .enabled
@@ -992,6 +1054,53 @@ fn coded_size(header: &FrameHeader) -> (usize, usize) {
         (header.width as usize).next_multiple_of(CODED_BLOCK),
         (header.height as usize).next_multiple_of(CODED_BLOCK),
     )
+}
+
+/// The tiles of a frame.
+fn tile_count(header: &FrameHeader) -> usize {
+    header.tiles.columns() * header.tiles.rows()
+}
+
+/// The first and last tile of a tile group (`tile_start_and_end_present_flag`
+/// and its fields; dav2d `parse_tile_hdr`): every tile unless signalled.
+fn tile_group_range(header: &FrameHeader, bits: &mut BitReader<'_>) -> Result<(usize, usize)> {
+    let count = tile_count(header);
+    if count == 1 || !bits.read_bit()? {
+        return Ok((0, count - 1));
+    }
+    let index_bits = tiles::log2(header.tiles.columns()) + tiles::log2(header.tiles.rows());
+    let first = bits.read_bits(index_bits)? as usize;
+    let last = bits.read_bits(index_bits)? as usize;
+    if first > last || last >= count {
+        return Err(DecodeError::Malformed("AV2 tile group range"));
+    }
+    Ok((first, last))
+}
+
+/// Split a tile group's data into its tiles `first..=last`: each but the
+/// last is prefixed by its size less one in `tile_size_bytes` bytes,
+/// little-endian (dav2d `dav2d_decode_frame_init_cdf`).
+fn split_tiles<'a>(
+    header: &FrameHeader,
+    (first, last): (usize, usize),
+    mut data: &'a [u8],
+) -> Result<Vec<&'a [u8]>> {
+    let truncated = DecodeError::Malformed("AV2 tile size beyond its tile group");
+    let size_bytes = usize::from(header.tile_size_bytes);
+    let mut tiles = Vec::with_capacity(last - first + 1);
+    for _ in first..last {
+        let (size, rest) = data.split_at_checked(size_bytes).ok_or(truncated.clone())?;
+        let size = size
+            .iter()
+            .rev()
+            .fold(0_usize, |value, &byte| value << 8 | usize::from(byte))
+            + 1;
+        let (tile, rest) = rest.split_at_checked(size).ok_or(truncated.clone())?;
+        tiles.push(tile);
+        data = rest;
+    }
+    tiles.push(data);
+    Ok(tiles)
 }
 
 /// Copy reconstructed superblock-padded tile planes into `picture`.

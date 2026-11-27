@@ -17,7 +17,7 @@ use nc_dsp::av2_dec::wiener_tables::{
     FEATURE_CLASS, FRAME_FILTER_OF_CLASS, PRETRAINED_FILTER_OF_CLASS, PRETRAINED_FILTERS,
 };
 
-use super::stripes::{STRIPE_CONTEXT_ROWS, Stripe, stripes};
+use super::stripes::{STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes};
 use super::{FilterMaps, RestorationUnit};
 use crate::general::block::dequantizer_step;
 use crate::general::frame_header::FrameHeader;
@@ -25,9 +25,6 @@ use crate::general::frame_header::restoration::{NsWiener, kind};
 
 /// Width of a restoration column (dav2d `lr_sbrow`'s 64-wide steps).
 const COLUMN: usize = 64;
-/// A stripe's band starts this many rows below the stripe (all but the
-/// first stripe start 8 rows above their 64-row band).
-const BAND_OFFSET: usize = 8;
 /// Quantizer index limits of the class tables' four quantizer classes
 /// (dav2d `init_wiener`).
 const QUANTIZER_CLASS_LIMITS: [u16; 3] = [130, 190, 220];
@@ -45,6 +42,8 @@ struct Frame<'a> {
     model: ClassModel,
     /// `cfl_ds_filter_index`: how chroma's luma part is downsampled.
     downsample: u8,
+    /// The tiles' extents: restoration units restart at each tile.
+    tiles: TileSpans,
 }
 
 /// Restore `picture` from `source` (the frame after CDEF and CCSO) and
@@ -60,13 +59,14 @@ pub fn filter(
         .iter()
         .take_while(|&&limit| qindex >= limit)
         .count();
+    let luma_source = source.plane(PlaneIndex::Y).view();
     let frame = Frame {
         header,
         quantizer_class,
         model: ClassModel::new(dequantizer_step(i32::from(qindex)) as i32),
         downsample,
+        tiles: TileSpans::new(header, (luma_source.width(), luma_source.height())),
     };
-    let luma_source = source.plane(PlaneIndex::Y).view();
     let luma_deblocked = deblocked.plane(PlaneIndex::Y).view();
     if header.restoration.planes[0].kind != kind::NONE {
         let mut out = picture.plane_mut(PlaneIndex::Y).view_mut();
@@ -88,51 +88,61 @@ pub fn filter(
     }
 }
 
-/// The unit's luma position covering a 64-row band starting at luma row
-/// `band_top` and a column starting at luma column `left` of a plane
-/// subsampled by `ss`, units `1 << unit_log2` samples of that plane (dav2d
-/// `lr_sbrow`'s `aligned_unit_pos_*` and `next_iter_start_x`): the
-/// last unit of a row or column absorbs a remainder below half a unit.
-fn unit_position(
-    (band_top, left): (usize, usize),
-    (width, height): (usize, usize),
-    unit_log2: u8,
-    ss: usize,
-) -> (usize, usize) {
+/// The luma column of the unit each 64-wide restoration column of a
+/// plane subsampled by `ss` takes, in a frame `width` luma samples wide,
+/// units `1 << unit_log2` samples of that plane (dav2d `lr_sbrow`'s walk of
+/// `next_iter_start_x`): the unit at the column's unit-aligned position,
+/// or the one before it where that is the last of the frame's row, starts
+/// less than half a unit from the frame's right edge and is not where the
+/// tile the walk has reached starts. The walk moves on one tile at most per
+/// column.
+fn unit_columns(tiles: &TileSpans, width: usize, unit_log2: u8, ss: usize) -> Vec<usize> {
     let unit = 1_usize << unit_log2;
-    let align = |position: usize, extent: usize| {
-        let aligned = position & !(unit - 1);
-        if aligned != 0 && aligned + unit / 2 > extent {
-            aligned - unit
-        } else {
-            aligned
+    let plane_width = width >> ss;
+    let starts: Vec<usize> = tiles.columns.iter().map(|&start| start >> ss).collect();
+    let mut tile = 0;
+    let mut columns = vec![0];
+    let mut x = 0;
+    while x + COLUMN < width {
+        x += COLUMN;
+        let mut aligned = (x >> ss) & !(unit - 1);
+        if tile + 1 < starts.len() && aligned >= starts[tile + 1] {
+            tile += 1;
         }
-    };
-    let y = align(band_top >> ss, height >> ss) << ss;
-    let x = align(left >> ss, width >> ss) << ss;
-    (x, y)
+        if aligned > starts[tile] && plane_width - aligned < unit / 2 {
+            aligned -= unit;
+        }
+        columns.push(aligned << ss);
+    }
+    columns
 }
 
-/// The unit of plane `plane` covering a stripe's column.
+/// The luma row of the unit covering a 64-row band starting at luma row
+/// `band_top` of a plane subsampled by `ss`, in a frame `height` luma rows
+/// tall (dav2d `lr_sbrow`'s `aligned_unit_pos_*`): the last unit of a
+/// column absorbs a remainder below half a unit.
+fn unit_row(band_top: usize, height: usize, unit_log2: u8, ss: usize) -> usize {
+    let unit = 1_usize << unit_log2;
+    let aligned = (band_top >> ss) & !(unit - 1);
+    let aligned = if aligned != 0 && aligned + unit / 2 > height >> ss {
+        aligned - unit
+    } else {
+        aligned
+    };
+    aligned << ss
+}
+
+/// The unit of plane `plane` at luma column `column` (from
+/// [`unit_columns`]) covering a stripe's band.
 fn unit_at(
     maps: &FilterMaps,
     plane: usize,
-    (stripe, left): (Stripe, usize),
-    (width, unit_log2): (usize, u8),
+    (stripe, column): (Stripe, usize),
+    unit_log2: u8,
 ) -> Option<&RestorationUnit> {
-    let band_top = if stripe.top == 0 {
-        0
-    } else {
-        stripe.top + BAND_OFFSET
-    };
     let ss = usize::from(plane > 0);
-    let (x, y) = unit_position(
-        (band_top, left),
-        (width, stripe.frame_height),
-        unit_log2,
-        ss,
-    );
-    let block = maps.filter_block((y >> UNIT_LOG2) as u32, (x >> UNIT_LOG2) as u32);
+    let row = unit_row(stripe.band_top, stripe.frame_height, unit_log2, ss);
+    let block = maps.filter_block((row >> UNIT_LOG2) as u32, (column >> UNIT_LOG2) as u32);
     maps.restoration[plane][block].as_ref()
 }
 
@@ -175,10 +185,12 @@ fn restore_luma(
     let wiener = &restoration.planes[0].wiener;
     let stride = COLUMN + 2 * WINDOW_BORDER;
     let mut window = vec![0_u8; stride * stride];
-    for stripe in stripes(height) {
+    let unit_log2 = restoration.unit_log2[0];
+    let columns = unit_columns(&frame.tiles, width, unit_log2, 0);
+    for stripe in stripes(height, frame.tiles.row_starts()) {
         for left in (0..width).step_by(COLUMN) {
-            let unit_log2 = restoration.unit_log2[0];
-            let Some(unit) = unit_at(maps, 0, (stripe, left), (width, unit_log2)) else {
+            let column = columns[left / COLUMN];
+            let Some(unit) = unit_at(maps, 0, (stripe, column), unit_log2) else {
                 continue;
             };
             if unit.kind == kind::NONE {
@@ -289,19 +301,22 @@ fn restore_chroma(
     let stride = column + 2 * WINDOW_BORDER;
     let mut window = vec![0_u8; stride * (COLUMN / 2 + 2 * WINDOW_BORDER)];
     let mut luma_window = vec![0_u8; stride * (COLUMN / 2 + 2 * WINDOW_BORDER)];
-    for luma_stripe in stripes(luma_height) {
+    let unit_log2 = restoration.unit_log2[1];
+    let unit_columns = unit_columns(&frame.tiles, luma_width, unit_log2, 1);
+    for luma_stripe in stripes(luma_height, frame.tiles.row_starts()) {
         let stripe = Stripe {
             top: luma_stripe.top / 2,
             bottom: luma_stripe.bottom.div_ceil(2).min(height),
             frame_height: height,
+            band_top: luma_stripe.band_top / 2,
+            ..luma_stripe
         };
         for left in (0..width).step_by(column) {
-            let unit_log2 = restoration.unit_log2[1];
             let unit = unit_at(
                 maps,
                 plane,
-                (luma_stripe, left * 2),
-                (luma_width, unit_log2),
+                (luma_stripe, unit_columns[left / column]),
+                unit_log2,
             );
             let Some(unit) = unit.filter(|unit| unit.kind == kind::NS_WIENER) else {
                 continue;
@@ -362,8 +377,11 @@ fn fill_luma_window(
         let offset = j as isize - WINDOW_BORDER as isize;
         // The two luma rows of this chroma row, and which frame they
         // come from.
-        let (pair, plane) = if (0..height).contains(&offset) {
-            let y = 2 * (stripe.top + offset as usize);
+        let (pair, plane) = if (0..height).contains(&offset)
+            || (offset < 0 && stripe.tile_top)
+            || (offset >= height && stripe.tile_bottom)
+        {
+            let y = 2 * stripe.top.wrapping_add_signed(offset);
             ((y, y + 1), source)
         } else if offset < 0 {
             if stripe.top == 0 {

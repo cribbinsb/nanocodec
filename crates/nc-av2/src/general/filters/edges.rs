@@ -83,6 +83,22 @@ impl EdgeMap {
         }
     }
 
+    /// Cap the edge at unit (`column`, `row`) in `direction` at level
+    /// `limit`: the sum of its set levels (its level, as one is set at
+    /// most), at most `limit`, becomes its only level, level 0 when none
+    /// was set (dav2d's tile-boundary fix-ups in
+    /// `dav2d_deblock_slice_cols`). The sub-PU mark stays.
+    pub fn cap(&mut self, direction: Direction, column: usize, row: usize, limit: u8) {
+        if column >= self.columns || row >= self.rows {
+            return;
+        }
+        let set = &mut self.sets[direction as usize][row * self.columns + column];
+        let level: u8 = (1..=MAX_LUMA_LEVEL)
+            .filter(|&level| *set >> level & 1 != 0)
+            .sum();
+        *set = (*set & !LEVELS) | 1 << level.min(limit);
+    }
+
     /// Move every horizontal edge of row `row` from level `from` to level
     /// `to` (dav2d's crop of long edges at the bottom of the frame).
     pub fn lower_row(&mut self, row: usize, from: u8, to: u8) {
