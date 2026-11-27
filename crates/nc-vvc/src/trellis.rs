@@ -77,12 +77,10 @@ struct Position {
 #[derive(Debug, Clone, Copy)]
 enum Coding {
     /// Context-coded flags: the significance context (`None` where the flag
-    /// is implied or inferred), the level context and the Rice parameter of
-    /// a remainder above the flags.
+    /// is implied or inferred) and the level context.
     Regular {
         significance: Option<usize>,
         level: usize,
-        rice: u32,
     },
     /// The budget is spent: the whole magnitude is a bypass remainder.
     Bypass { rice: u32 },
@@ -139,19 +137,19 @@ impl<'a> RateModel<'a> {
         }
     }
 
-    /// The template of raster position `raster` on `state`'s path: the
-    /// sum of its first-pass magnitudes, its nonzero count and the sum of
-    /// its whole magnitudes.
+    /// The template of raster position `cell` on `state`'s path: the
+    /// sum of its first-pass magnitudes and its nonzero count.
     #[inline]
-    fn template(&self, state: &ContextState, cell: usize) -> (u32, u32, u32) {
+    fn pass_one_template(&self, state: &ContextState, cell: usize) -> (u32, u32) {
         if state.last.is_none() {
-            return (0, 0, 0);
+            return (0, 0);
         }
-        let m0 = self.decided.get(cell + 1);
-        let m1 = self.decided.get(cell + 2);
-        let m2 = self.decided.get(cell + DECIDED_STRIDE + 1);
-        let m3 = self.decided.get(cell + DECIDED_STRIDE);
-        let m4 = self.decided.get(cell + 2 * DECIDED_STRIDE);
+        let reach = self.decided.window(cell);
+        let m0 = u32::from(reach[1].get());
+        let m1 = u32::from(reach[2].get());
+        let m2 = u32::from(reach[DECIDED_STRIDE + 1].get());
+        let m3 = u32::from(reach[DECIDED_STRIDE].get());
+        let m4 = u32::from(reach[2 * DECIDED_STRIDE].get());
         let pass_one = pass_one_magnitude(m0)
             + pass_one_magnitude(m1)
             + pass_one_magnitude(m2)
@@ -162,8 +160,20 @@ impl<'a> RateModel<'a> {
             + u32::from(m2 != 0)
             + u32::from(m3 != 0)
             + u32::from(m4 != 0);
-        let whole = m0 + m1 + m2 + m3 + m4;
-        (pass_one, count, whole)
+        (pass_one, count)
+    }
+
+    #[inline]
+    fn whole_template(&self, state: &ContextState, cell: usize) -> u32 {
+        if state.last.is_none() {
+            return 0;
+        }
+        let reach = self.decided.window(cell);
+        u32::from(reach[1].get())
+            + u32::from(reach[2].get())
+            + u32::from(reach[DECIDED_STRIDE + 1].get())
+            + u32::from(reach[DECIDED_STRIDE].get())
+            + u32::from(reach[2 * DECIDED_STRIDE].get())
     }
 
     /// The block's coefficient-group grid: columns and rows.
@@ -215,12 +225,12 @@ impl<'a> RateModel<'a> {
         }
         let place = self.places[scan_pos];
         let cell = usize::from(place.cell);
-        let (pass_one, count, whole) = self.template(state, cell);
         let coding = if usize::from(state.budget) < MIN_REGULAR_BUDGET {
             Coding::Bypass {
-                rice: rice_parameter(whole, 0),
+                rice: rice_parameter(self.whole_template(state, cell), 0),
             }
         } else {
+            let (pass_one, count) = self.pass_one_template(state, cell);
             let is_last = state.last.is_none();
             let group = scan_pos / GROUP_SIZE;
             let inferred = is_last
@@ -230,7 +240,6 @@ impl<'a> RateModel<'a> {
             Coding::Regular {
                 significance: (!inferred).then_some(significance),
                 level: if is_last { 0 } else { level },
-                rice: rice_parameter(whole, PASS_ONE_LIMIT),
             }
         };
         Position { bits, cell, coding }
@@ -250,7 +259,6 @@ impl<'a> RateModel<'a> {
             Coding::Regular {
                 significance,
                 level: ctx,
-                rice,
             } => {
                 if let Some(sig) = significance {
                     let flag = c.sig[ch][sig].bits(level != 0);
@@ -271,6 +279,8 @@ impl<'a> RateModel<'a> {
                     state.budget -= 2;
                 }
                 if level >= PASS_ONE_LIMIT {
+                    let rice =
+                        rice_parameter(self.whole_template(state, position.cell), PASS_ONE_LIMIT);
                     bits += remainder_bits((level - PASS_ONE_LIMIT) >> 1, rice);
                 }
             }
@@ -395,7 +405,7 @@ impl CoeffRateModel for RateModel<'_> {
         if usize::from(state.budget) < MIN_REGULAR_BUDGET {
             let place = self.places[scan_pos];
             let cell = usize::from(place.cell);
-            let (_, _, whole) = self.template(state, cell);
+            let whole = self.whole_template(state, cell);
             let rice = rice_parameter(whole, 0);
             let remainder = remainder_bits(1 << rice, rice);
             state.zero_bits += remainder;
@@ -408,11 +418,12 @@ impl CoeffRateModel for RateModel<'_> {
         }
         let place = self.places[scan_pos];
         let cell = usize::from(place.cell);
-        let pass_one = pass_one_magnitude(self.decided.get(cell + 1))
-            + pass_one_magnitude(self.decided.get(cell + 2))
-            + pass_one_magnitude(self.decided.get(cell + DECIDED_STRIDE + 1))
-            + pass_one_magnitude(self.decided.get(cell + DECIDED_STRIDE))
-            + pass_one_magnitude(self.decided.get(cell + 2 * DECIDED_STRIDE));
+        let reach = self.decided.window(cell);
+        let pass_one = pass_one_magnitude(u32::from(reach[1].get()))
+            + pass_one_magnitude(u32::from(reach[2].get()))
+            + pass_one_magnitude(u32::from(reach[DECIDED_STRIDE + 1].get()))
+            + pass_one_magnitude(u32::from(reach[DECIDED_STRIDE].get()))
+            + pass_one_magnitude(u32::from(reach[2 * DECIDED_STRIDE].get()));
         let sig_offset = DIAGONAL_OFFSETS[usize::from(self.ch != 0)]
             [usize::from(place.diag).min(DIAGONAL_CLASSES - 1)]
         .0;
@@ -542,10 +553,11 @@ impl Decided {
     }
 
     #[inline]
-    fn get(&self, cell: usize) -> u32 {
-        u32::from(self.cells[cell].get())
+    fn window(&self, cell: usize) -> &[Cell<u16>] {
+        &self.cells[cell..][..2 * DECIDED_STRIDE + 1]
     }
 
+    #[inline]
     fn set(&self, cell: usize, scan_pos: usize, level: u32) {
         self.cells[cell].set(u16::try_from(level).unwrap_or(u16::MAX));
         if self.highest.get().is_none_or(|h| h < scan_pos) {
