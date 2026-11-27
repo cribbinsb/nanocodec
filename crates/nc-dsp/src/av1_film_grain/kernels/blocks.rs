@@ -1,18 +1,22 @@
-//! Shared block offsets for direct byte-luma application on NEON and ICL.
+//! Shared block offsets for applying luma grain directly from the template.
 
 use super::{Av1FilmGrainParams, GrainBlocks, PlaneView, PlaneViewMut, Template};
 use crate::av1_film_grain::{AR_PADDING, BLOCK, Random};
+use nc_common::Sample;
 
-pub(super) struct LumaBlock {
-    pub source: (*const u8, usize),
-    pub output: (*mut u8, usize),
-    pub noise: (*const i8, usize),
-    pub left: Option<*const i8>,
-    pub above: Option<(*const i8, Option<*const i8>)>,
+pub(in crate::av1_film_grain) struct LumaBlock<T = u8, G = i8> {
+    pub source: (*const T, usize),
+    pub output: (*mut T, usize),
+    pub noise: (*const G, usize),
+    pub left: Option<*const G>,
+    pub above: Option<(*const G, Option<*const G>)>,
     pub rows: usize,
 }
 
-pub(super) fn whole_blocks(blocks: GrainBlocks, (width, height): (usize, usize)) -> bool {
+pub(in crate::av1_film_grain) fn whole_blocks(
+    blocks: GrainBlocks,
+    (width, height): (usize, usize),
+) -> bool {
     blocks.luma_side() == BLOCK && width.is_multiple_of(BLOCK) && height.is_multiple_of(2)
 }
 
@@ -23,12 +27,12 @@ pub(super) fn whole_blocks(blocks: GrainBlocks, (width, height): (usize, usize))
     reason = "keep each ISA's scaling table in registers"
 )]
 #[inline(always)]
-pub(super) fn visit(
+pub(in crate::av1_film_grain) fn visit<T: Sample, G>(
     (params, blocks): (&Av1FilmGrainParams, GrainBlocks),
-    template: &Template<i8>,
-    (source, output): (&PlaneView<'_>, &mut PlaneViewMut<'_>),
+    template: &Template<G>,
+    (source, output): (&PlaneView<'_, T>, &mut PlaneViewMut<'_, T>),
     (width, height): (usize, usize),
-    mut apply: impl FnMut(LumaBlock),
+    mut apply: impl FnMut(LumaBlock<T, G>),
 ) {
     let ss = source.stride();
     let ds = output.stride();

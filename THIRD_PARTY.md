@@ -388,6 +388,10 @@ The SIMD implementation uses our shared lane framework. The template
 generation in `crates/nc-dsp/src/av1_film_grain/mod.rs` follows dav1d
 1.5.4 `src/x86/filmgrain_avx2.asm` by batching successive Gaussian indices
 and keeping the causal autoregression samples in a rolling window.
+The high-depth luma block application in
+`crates/nc-dsp/src/av1_film_grain/kernels/high_x86_blocks.rs` follows the
+template addressing and overlap schedule in dav1d 1.5.4
+`src/x86/filmgrain16_avx2.asm` and `src/x86/filmgrain16_avx512.asm`.
 
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d

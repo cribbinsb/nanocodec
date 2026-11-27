@@ -9,7 +9,7 @@ use crate::Isa;
 use crate::simd::LOOKUP_TABLE;
 use nc_common::{PlaneView, PlaneViewMut};
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-mod blocks;
+pub(super) mod blocks;
 mod generic;
 
 /// A plane's scaling function for one frame (AV1 §7.18.3.4): the lookup
@@ -20,13 +20,13 @@ mod generic;
 /// shifted per sample.
 #[derive(Debug, Clone)]
 pub struct Av1GrainScaling {
-    lut: [u8; 256],
+    pub(super) lut: [u8; 256],
     #[cfg_attr(
         target_arch = "aarch64",
         allow(dead_code, reason = "NEON looks up `lut`")
     )]
     q15: [i16; LOOKUP_TABLE],
-    shift: u8,
+    pub(super) shift: u8,
 }
 
 /// The Q15 multiply's precision.
