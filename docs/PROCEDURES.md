@@ -315,16 +315,26 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   pytest).
 - **Data on the box.** The standards lens's 15 public CTC sequences
   (xiph AOM CTC and derf, MD5-checked by `ctc/worker.py prepare`, 1.6 GB) are
-  in `~/nanocodec-data/ctc-sources`. The conformance streams are public and fetched on the
-  box into the same `~/nanocodec-data/conformance` layout
-  (`tools/dev/conformance_fetch.py`, `tools/dev/vvc_conformance_fetch.py`, run
-  through `nc-remote run --name data -- ...`); anchors are built there with
-  `tools/anchors/build_anchors.sh` the same way. Baked into the AMI with the
-  toolchains, so a restart has them. The H.264 corpus (streams, x264 and JM
-  supplements) is the exception: verify's tests part and the nightly send it with
-  `--sync` (only changes go up; `--sync` paths have no size cap). Every conformance
-  run first checks its corpus against the manifest's SHA-256s
-  (`conformance.py --check-corpus`), so a partial copy fails once, by name.
+  in `~/nanocodec-data/ctc-sources`. **The anchors and corpora are checked on every
+  `nc-remote run` and restored from the PC** (`tools/dev/nc_remote_data.py`, since
+  2026-11-27): the anchor tools (`anchors/x86_64/bin`) and the hevc-v1, vvc-v1,
+  av1-libaom and vp9-libvpx streams the tests verify decodes must be on the box with
+  the PC copy's size (a full SHA-256 check, against the manifests for streams, once
+  per box and expected set); what is missing is copied from the PC as `--sync` does
+  (all four corpora, ~760 MB, in 12 s) and checked again. The AMI was said to hold
+  them, but the three boxes launched on 2026-11-27 had neither, and every tests
+  verify from 2026-11-25 failed on "corpus incomplete". When a file cannot be
+  restored (the PC lacks it too) nc-remote prints `ENVIRONMENT INCOMPLETE on the
+  build box`, naming each file and what restores it; with `--require-data` (land.sh
+  verify, the nightly) it stops with status 75 before the command, and land.sh
+  reports the part as `NOT VERIFIED: ENVIRONMENT INCOMPLETE` in
+  `run/verify-environment`, not as a failure to revert or fix forward. A check that
+  ran without its corpus says `ENVIRONMENT INCOMPLETE` too
+  (`tools/ci/wasm_conformance.sh`), and the verify's summary line names it. The H.264
+  corpus (streams, x264 and JM supplements) still goes up with verify's tests part
+  and the nightly (`--sync`, only changes). Every conformance run first checks its
+  corpus against the manifest's SHA-256s (`conformance.py --check-corpus`), so a
+  partial copy fails once, by name.
 - **Box.** One box in eu-north-1 from an instant EC2 Fleet over c6i / c7i .24xlarge (the
   cost guide's pair since 2026-11-24; c7a and the m families before) (96 vCPU, `TYPE_VCPUS`; 2026-11-21: c7a.24xlarge spot
   $0.558/h against c7a.16xlarge $0.559/h) in every zone; one job slot per 8 vCPU (12),
@@ -342,9 +352,8 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   else the current box is kept. Measurement boxes
   always leave the build box's 96 vCPU of eu-north-1's quota free (they spill
   first); 200 GB root; Ubuntu with
-  valgrind, cargo-fuzz, python3, ffmpeg, node, the anchors (`build_anchors.sh`,
-  all tools but the GPU VMAF) and every public conformance suite
-  (`tools/dev/nc_remote_provision.sh`).
+  valgrind, cargo-fuzz, python3, ffmpeg, node (`tools/dev/nc_remote_provision.sh`), and
+  the anchors and corpora restored from the PC (`tools/dev/nc_remote_data.py`, above).
 - **Toolchains are pinned to the PC's.** The box's default is the PC's stable
   (`~/.cargo/bin/rustc +stable`, 1.99.1 on 2026-11-16, with clippy, rustfmt,
   wasm32) and `+nightly` is the PC's nightly commit (miri, rust-src), so

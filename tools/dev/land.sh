@@ -451,6 +451,8 @@ verify_streams() {
         record_verified streams "$head"
         rm -f "$failed"
         printf '== streams verified: %s %s\n' "$target" "${head:0:9}"
+    elif environment_incomplete streams "$head" "$base" "$log"; then
+        :
     else
         printf '%s %s %s\n' "$head" "$base" "$log" >"$failed"
         report_failure "STREAMS FAILED (revert or fix at once)" "$head" "$base" "$log"
@@ -492,6 +494,8 @@ verify_tests() {
             mv "$list.new" "$list"
         fi
         printf '== tests verified: %s %s\n' "$target" "${head:0:9}"
+    elif environment_incomplete tests "$head" "$base" "$log"; then
+        :
     else
         printf '%s %s %s\n' "$head" "$base" "$log" >>"$list"
         report_failure "TESTS FAILED (fix forward; listed in $list)" "$head" "$base" "$log"
@@ -516,9 +520,10 @@ verify_part() {
     fi
     local fetched=$tree/remote-out/verify-target clips=() clip binaries=(--fetch target/gate/nanocodec)
     [[ "$part" == tests ]] && binaries+=(--fetch target/gate/nc-checkasm)
-    # The browser smoke decodes every conformance corpus, and the box's AMI has all but
-    # H.264's (fetched on the PC): sent each time, only changes go up (2026-11-27: the
-    # box held partial H.264 folders and 216 decodes failed on missing streams).
+    # The browser smoke decodes every conformance corpus; nc-remote --require-data
+    # restores the others and the anchors (tools/dev/nc_remote_data.py), and H.264's
+    # (fetched on the PC) is sent each time, only changes go up (2026-11-27: the box
+    # held partial H.264 folders and 216 decodes failed on missing streams).
     local corpora=() corpus
     if [[ "$part" == tests ]]; then
         for corpus in streams supplementary jm; do
@@ -538,7 +543,7 @@ verify_part() {
     mkdir -p "$verified"
     "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" \
         --env "NC_VERIFY_SCOPE=$(base64 -w0 <<<"$scope")" \
-        "${changed[@]}" --env NC_CHECK_STRICT=1 --env NC_CHECKASM_REQUIRE=avx2,avx512 \
+        --require-data "${changed[@]}" --env NC_CHECK_STRICT=1 --env NC_CHECKASM_REQUIRE=avx2,avx512 \
         --sync "$verified" --fetch "~/$cache" "${corpora[@]}" \
         "${clips[@]}" "${binaries[@]}" \
         --fetch-to "$fetched" -- "NC_VERIFIED_DIR=\$HOME/$cache NC_CHECK_GROUPS='rust conformance' \
@@ -588,10 +593,31 @@ verifier_tree() {
     git -C "$tree" checkout --quiet --force --detach "$2"
 }
 
+# `environment_incomplete PART HEAD BASE LOG`: when nc-remote --require-data stopped the
+# part before any check ran (its "ENVIRONMENT INCOMPLETE on the build box" report,
+# tools/dev/nc_remote_data.py: the box lacks anchors or corpora and the PC copy did not
+# restore them), report it as such and record it in run/verify-environment, not as a
+# stream mismatch to revert or a test to fix forward; the head stays unverified, so the
+# next verify retries it. 2026-11-25..27: a box without the corpora failed every tests
+# verify as "rust checks FAILED", and nobody acted on it.
+environment_incomplete() {
+    grep -q 'ENVIRONMENT INCOMPLETE on the build box' "$4" || return 1
+    printf '%s %s %s %s\n' "$1" "$2" "$3" "$4" >>"$data_root/run/verify-environment"
+    printf '== %s NOT VERIFIED at %s (since %s): ENVIRONMENT INCOMPLETE, not a test failure; the box lacks:\n' \
+        "${1^^}" "${2:0:9}" "${3:0:9}" >&2
+    sed -n '/ENVIRONMENT INCOMPLETE on the build box/,/^\[/p' "$4" >&2
+}
+
+# A check that ran but lacked data (a corpus check's "ENVIRONMENT INCOMPLETE" line, e.g.
+# tools/ci/wasm_conformance.sh run here) is named in the summary line, beside whatever
+# else failed.
 report_failure() {  # report_failure WHAT HEAD BASE LOG
+    local what=$1
+    grep -q 'ENVIRONMENT INCOMPLETE' "$4" && what+=" [ENVIRONMENT INCOMPLETE too: listed last]"
     printf '== %s at %s (since %s): the last %d lines of %s\n' \
-        "$1" "${2:0:9}" "${3:0:9}" "$FAILURE_TAIL" "$4" >&2
+        "$what" "${2:0:9}" "${3:0:9}" "$FAILURE_TAIL" "$4" >&2
     tail -n "$FAILURE_TAIL" "$4" >&2
+    grep 'ENVIRONMENT INCOMPLETE' "$4" | sort -u >&2 || true
 }
 
 # The conformance check for the plan in $1 (land_scope.py output).

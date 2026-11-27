@@ -4,6 +4,7 @@ fuzzing) on one shared AWS build box instead of the PC.
 
     nc-remote run [--worktree DIR] [--name NAME] [--sync PATH ...] [--data PATH ...]
                   [--fetch PATH ...] [--fetch-to DIR] [--env KEY=VALUE ...] [--jobs N]
+                  [--require-data]
                   -- COMMAND ...
     nc-remote status | stop | reap | bake | ssh
 
@@ -30,7 +31,9 @@ Lifecycle (see also docs/PROCEDURES.md "Remote build box"):
   REGION (spot, price-capacity-optimized, without the types spot reclaimed
   lately; on-demand only after reclaims of several types or no spot capacity),
   from the newest baked AMI (`nc-remote bake`) or plain Ubuntu, provisioned
-  by nc_remote_provision.sh on first boot.
+  by nc_remote_provision.sh on first boot. Every `run` then checks the anchors
+  and corpora the checks need (nc_remote_data.py) and copies what is missing
+  from the PC; `--require-data` stops with status 75 when that fails.
 - Its user-data (nc_remote_box.sh) sets the hard lifetime and an idle
   watchdog on the box itself: terminate after IDLE_MINUTES without a job or
   a sync, so nothing outlives the PC. `nc-remote reap` (run from cron on the
@@ -83,6 +86,7 @@ from aws_session import (  # noqa: E402
     WORK_DIR, AMI_PARAMETER, UBUNTU_RELEASE, SessionSpec, iso, ledger_row, public_ip, say,
     utc_now)
 from build_stamp import diff_identity  # noqa: E402
+import nc_remote_data as box_data  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REGION = "eu-north-1"
@@ -855,9 +859,11 @@ UPLOAD_MODE = ("-rlpD", "--checksum")
 SYNC_MODE = ("-rLpD", "--checksum")
 
 
-def rsync(box: Box, mode: tuple[str, ...], *args: str) -> None:
+def rsync(box: Box, mode: tuple[str, ...], *args: str, check: bool = True,
+          input: bytes | None = None) -> subprocess.CompletedProcess:
     shell = shlex.join(["ssh", *ssh_options(box)])
-    subprocess.run(["rsync", *mode, "--mkpath", "-e", shell, *args], check=True)
+    return subprocess.run(["rsync", *mode, "--mkpath", "-e", shell, *args], check=check,
+                          input=input)
 
 
 def remote(box: Box, path: str) -> str:
@@ -912,6 +918,49 @@ def provision(box: Box) -> None:
     for key, value in {**toolchains, **BROWSER_TOOLS}.items():
         script = script.replace(f"@{key}@", value)
     ssh(box, "bash -s", input=script.encode(), check=True)
+
+
+def check_data(box: Box, files: list[box_data.Expected], full: bool) -> list[list[str]]:
+    """The box's [path, reason] for each expected file it lacks or holds wrong."""
+    out = ssh(box, shlex.join(["python3", "-c", box_data.check_script()]),
+              input=box_data.check_request(files, full), capture_output=True, check=True)
+    return json.loads(out.stdout)["problems"]
+
+
+def ensure_data(box: Box) -> list[str]:
+    """Make the box hold the anchors and corpora its checks need (nc_remote_data.py):
+    a stat of each file when the box has checked the set in full before, else a full
+    SHA-256 check; what is missing or wrong is copied from the PC (as `--sync` does) and
+    checked in full again. Returns what is still missing (the PC lacks it too, or the copy
+    failed), one line per file naming what restores it; empty when all is present."""
+    files, absent = box_data.expected_files()
+    problems = check_data(box, files, full=False)
+    if problems:
+        started = time.monotonic()
+        say(f"box data: {len(problems)} files the checks need are missing or wrong (first: "
+            f"~/{problems[0][0]}, {problems[0][1]}); copying them from the PC")
+        listed = "\n".join(sorted(path for path, _ in problems)) + "\n"
+        rsync(box, SYNC_MODE, "-z", "--files-from=-", f"{Path.home()}/", remote(box, ""),
+              check=False, input=listed.encode())
+        problems = check_data(box, files, full=True)
+        if not problems:
+            say(f"box data restored and checked in {time.monotonic() - started:.0f} s")
+    source = {f.path: f.source for f in files}
+    return absent + [f"~/{path}: {reason} (restore: {source[path]})" for path, reason in problems]
+
+
+def require_data(box: Box, required: bool) -> None:
+    """Restore the box's data (ensure_data); when it stays incomplete, stop with
+    INCOMPLETE_EXIT if the run `required` it (a verify), else warn and go on (a build
+    needs none of it)."""
+    problems = ensure_data(box)
+    if not problems:
+        return
+    print(f"[nc-remote] {box_data.report(problems)}", file=sys.stderr, flush=True)
+    if required:
+        raise SystemExit(box_data.INCOMPLETE_EXIT)
+    print("[nc-remote] WARNING: running anyway (no --require-data); checks that read "
+          "these files will fail", file=sys.stderr, flush=True)
 
 
 # --- lifecycle ---------------------------------------------------------------------------
@@ -1360,6 +1409,7 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
     # A finished job of this name whose caller went away: its outputs come back before this
     # job's sync and run can overwrite them.
     fetch_unfetched(box, name)
+    require_data(box, args.require_data)
     data = tuple(checked_data_path(p, worktree) for p in args.data)
     warn_excluded(job_command(args.command), worktree, list(data))
     sync(box, worktree, name, [checked_sync_path(p) for p in args.sync],
@@ -1711,6 +1761,9 @@ def main() -> int:
     run.add_argument("--fetch-to", type=Path, help="local root for --fetch (default: worktree)")
     run.add_argument("--env", action="append", default=[], help="KEY=VALUE for the command")
     run.add_argument("--jobs", type=int, default=JOBS_PER_SLOT, help="CARGO_BUILD_JOBS")
+    run.add_argument("--require-data", action="store_true",
+                     help=f"stop with status {box_data.INCOMPLETE_EXIT} unless the box holds "
+                          "the anchors and corpora (restored from the PC when missing)")
     run.add_argument("command", nargs=argparse.REMAINDER)
     run.set_defaults(handler=cmd_run)
     stop = commands.add_parser("stop", help="terminate the box when no job runs on it")

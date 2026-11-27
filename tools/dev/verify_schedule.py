@@ -203,7 +203,7 @@ def run_x86(tree: Path, out: Path) -> int:
     syncs = [x for s in X86_SYNC for x in ("--sync", str(DATA / s))]
     with out.with_name(f"{out.name}-run.log").open("w") as log:
         return subprocess.run([str(NC_REMOTE), "run", "--worktree", str(tree),
-                               "--name", "verifier-nightly", *syncs, *clips,
+                               "--name", "verifier-nightly", "--require-data", *syncs, *clips,
                                "--fetch", "remote-out/nightly", "--fetch-to", str(out / "fetch"),
                                "--", "rm -rf remote-out/nightly; bash tools/ci/nightly_checks.sh x86"],
                               stdout=log, stderr=subprocess.STDOUT).returncode
