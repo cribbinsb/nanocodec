@@ -447,7 +447,7 @@ pytest-xdist (no shared fixed paths). Gate builds use `--profile gate`, so run
 **Land first, verify beside; no lock, no queue, no train (owner, 2026-11-15: the queue cost
 agents ~21 h that day, median 7 min and worst 47 min a landing).** Commit, then run
 `tools/dev/land.sh` from your own worktree on your branch. It rebases onto `main`,
-runs only what cannot wait, in your tree and your target dir (~90 s: `cargo check --profile gate`
+runs only what cannot wait, in your tree (~90 s: `cargo check --profile gate`
 of the touched crates and their dependents, the touched crates' unit tests, byte-compile of
 touched Python, `bash -n` of touched scripts), then lands with an atomic compare-and-swap
 (`git update-ref`). If someone landed meanwhile it rebases and retries, re-checking only when the
@@ -455,6 +455,13 @@ arrivals touch your files. Nobody waits on anybody else's checks. The revert gua
 (`tools/dev/land_guard.py`) only warns: it adds a `Land-warning:` trailer to your commit. A rebase
 conflict or a failed pre-land check refuses (fix and rerun). The integration worktree is resynced
 after each landing when it is merely stale (`run/land-logs/integration-sync.log`).
+
+The pre-land cargo calls all build into one shared, warm target dir,
+`~/nanocodec-data/targets/land-shared`, never the lander's own: one lander at a time holds it
+(a flock on `locks/land-shared`; a second prints that it waits), with `CARGO_BUILD_JOBS=8`
+and each cargo call in a `systemd-run --user --scope` of `MemoryMax=8G`, `MemoryHigh=7G`
+(2026-11-27: several landers checking at once from cold target dirs, 4-6.6 GB of rustc each,
+ran the PC out of memory). The ~90 s budget counts from taking the lock.
 
 When a landing changes an input of the generated site data (`eval/nceval/site.py` `INPUTS`),
 land.sh regenerates `web/results/data/*.json` and the examples and commits them

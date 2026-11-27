@@ -76,6 +76,9 @@ enum Expect {
     Refused,
     /// Leave the stream byte-identical (the reason says why that is right).
     Unchanged(&'static str),
+    /// Leave the stream byte-identical, except on the listed codecs, which
+    /// must refuse it (the reason says why on both counts).
+    UnchangedOrRefusedOn(&'static [&'static str], &'static str),
     /// An oracle replaying the encoder's own decisions: it must run or be
     /// refused, and either stream is right (the case's comment says why).
     Oracle,
@@ -139,6 +142,9 @@ const REQUIRED: &[&str] = &[
     "--bitrate",
 ];
 
+/// Why `--rtp` leaves the stream as it is, and why AV2 refuses it.
+const RTP_WHY: &str = "a side output (the coded units, packetized); AV2 has no RTP payload format";
+
 const CASES: &[Case] = &[
     // Input.
     effect(&["--input-format", "nv12"], Base::Qp),
@@ -161,6 +167,29 @@ const CASES: &[Case] = &[
         Base::Qp,
         "a side output",
     ),
+    // RTP packets of the coded units: AV2 has no RTP payload format.
+    Case {
+        args: &["--rtp", "{dir}/{codec}.pcap"],
+        base: Base::Qp,
+        input: Input::Source,
+        expect: Expect::UnchangedOrRefusedOn(&["av2"], RTP_WHY),
+    },
+    Case {
+        args: &[
+            "--rtp",
+            "{dir}/{codec}.rtp",
+            "--rtp-mtu",
+            "600",
+            "--rtp-dd-id",
+            "none",
+        ],
+        base: Base::Qp,
+        input: Input::Source,
+        expect: Expect::UnchangedOrRefusedOn(&["av2"], RTP_WHY),
+    },
+    // Without `--rtp` they would shape no packets.
+    refused(&["--rtp-mtu", "600"], Base::Qp),
+    refused(&["--rtp-dd-id", "none"], Base::Qp),
     // Codec and preset.
     effect(&["--preset", "veryfast"], Base::Qp),
     // Every preset plans its block sizes: an explicit one is refused.
@@ -487,6 +516,12 @@ fn check_codec(dir: &Path, codec: &str) -> Vec<String> {
                 Some(format!("failed without a message: {message}"))
             }
             (Err(_), Expect::Unchanged(why)) => Some(format!("refused, but is {why}")),
+            (Err(_), Expect::UnchangedOrRefusedOn(refusers, why)) if !refusers.contains(&codec) => {
+                Some(format!("refused, but is {why}"))
+            }
+            (Ok(_), Expect::UnchangedOrRefusedOn(refusers, why)) if refusers.contains(&codec) => {
+                Some(format!("accepted, but must be refused: {why}"))
+            }
             (_, Expect::Unproven(note)) => {
                 eprintln!("{name}: unproven: {note}");
                 None
@@ -495,7 +530,9 @@ fn check_codec(dir: &Path, codec: &str) -> Vec<String> {
             (Ok(stream), Expect::Effect) if stream == *baseline => {
                 Some("accepted and changed nothing".into())
             }
-            (Ok(stream), Expect::Unchanged(_)) if stream != *baseline => {
+            (Ok(stream), Expect::Unchanged(_) | Expect::UnchangedOrRefusedOn(..))
+                if stream != *baseline =>
+            {
                 Some("changed the stream".into())
             }
             // Refused where refusing is allowed, changed where it must
