@@ -1,4 +1,4 @@
-//! Sixteen-column byte classifier and CCSO lookup for AArch64.
+//! Sixteen-column byte classifier and CCSO lookup for `AArch64`.
 
 #![allow(unsafe_code)]
 
