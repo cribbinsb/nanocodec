@@ -34,6 +34,7 @@ not lose it; files move as tar streams over SSH.
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import datetime
 import fcntl
@@ -864,29 +865,72 @@ class Session:
         """The files under `remote_dir` changed since the last call with `marker` (all of
         them on the first) into `local_dir`: a checkpoint that a spot reclaim cannot
         take back. Returns the bytes moved (billed as egress); `names` gains the paths
-        of the files brought back (under `local_dir`)."""
+        of the files brought back (under `local_dir`), also when a later batch fails.
+
+        The new files go in batches over PULL_STREAMS parallel ssh links, one tar per batch:
+        one ssh stream from a US box carried 2-3 MB/s on 2026-11-27 (a box's 46 GB of
+        streams would have taken ~2 h more); 8 parallel links carried 24-32 MB/s from one
+        us-west-2 box against 12 MB/s for one (docs/aws-cost-guide.md "Pulling results
+        back"). The marker moves on only when every batch has arrived; a failed call (a reclaim) keeps
+        the batches that landed, and the next call skips the files already here whole (same
+        size and mtime), so a retry fetches only what is missing."""
         local_dir.mkdir(parents=True, exist_ok=True)
-        ssh = subprocess.Popen([*self.ssh_base(), checkpoint_command(remote_dir, marker)],
-                               stdout=subprocess.PIPE)
-        untar = subprocess.Popen(["tar", "-C", str(local_dir), "-xvf", "-"],
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        listing = []
-        reader = threading.Thread(target=lambda: listing.extend(
-            untar.stdout.read().decode().splitlines()))
-        reader.start()
-        moved = 0
-        while chunk := ssh.stdout.read(1 << 20):
-            moved += len(chunk)
-            untar.stdin.write(chunk)
-        untar.stdin.close()
-        status = untar.wait()
-        reader.join()
-        if ssh.wait() != 0 or status != 0:
-            raise RuntimeError(f"checkpoint download of {remote_dir} failed")
-        if names is not None:
-            names.extend(local_dir / name for name in listing if not name.endswith("/"))
+        listing = self.ssh(new_files_command(remote_dir, marker), check=False, quiet=True)
+        if listing.returncode != 0:
+            raise RuntimeError(f"checkpoint listing of {remote_dir} failed")
+        todo = [f for f in parse_new_files(listing.stdout) if not f.arrived(local_dir)]
+        moved, failed = self._fetch_batches(remote_dir, local_dir, pull_batches(todo), names)
         self.egress_bytes += moved
+        if failed:
+            raise RuntimeError(f"checkpoint download of {remote_dir} failed "
+                               f"({failed} batches missing)")
+        if self.ssh(advance_marker_command(remote_dir, marker), check=False,
+                    quiet=True).returncode != 0:
+            raise RuntimeError(f"checkpoint of {remote_dir} could not move on")
         return moved
+
+    def _fetch_batches(self, remote_dir: str, local_dir: Path,
+                       batches: list[list[RemoteFile]], names: list[Path] | None
+                       ) -> tuple[int, int]:
+        """`batches` over PULL_STREAMS parallel links, each tried PULL_ATTEMPTS times:
+        (bytes moved, batches that never arrived)."""
+        moved, failed = 0, 0
+        lock = threading.Lock()
+
+        def one(batch: list[RemoteFile]) -> None:
+            nonlocal moved, failed
+            for _ in range(PULL_ATTEMPTS):
+                got = self._fetch_batch(remote_dir, local_dir, batch)
+                if got is not None:
+                    with lock:
+                        moved += sum(f.size for f in batch)
+                        if names is not None:
+                            names.extend(local_dir / name for name in got)
+                    return
+            with lock:
+                failed += 1
+        with concurrent.futures.ThreadPoolExecutor(PULL_STREAMS) as pool:
+            list(pool.map(one, batches))
+        return moved, failed
+
+    def _fetch_batch(self, remote_dir: str, local_dir: Path,
+                     batch: list[RemoteFile]) -> list[str] | None:
+        """One batch as one tar over its own ssh link: the files extracted, None on failure."""
+        ssh = subprocess.Popen([*self.ssh_base(), batch_tar_command(remote_dir)],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL)
+        untar = subprocess.Popen(["tar", "-C", str(local_dir), "-xvf", "-"], stdin=ssh.stdout,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        ssh.stdout.close()  # untar owns it now
+        try:
+            ssh.stdin.write(b"".join(f.path.encode() + b"\0" for f in batch))
+            ssh.stdin.close()
+        except BrokenPipeError:
+            pass  # the link died: its status says so
+        listing = untar.communicate()[0].decode().splitlines()
+        if ssh.wait() != 0 or untar.returncode != 0:
+            return None
+        return [name for name in listing if not name.endswith("/")]
 
     @contextlib.contextmanager
     def pulling(self, remote_dir: str, local_dir: Path, marker: str,
@@ -1015,17 +1059,80 @@ class Session:
 LAUNCHED, NO_ROOM, QUOTA = "launched", "no capacity", "quota full"
 
 
-def checkpoint_command(remote_dir: str, marker: str) -> str:
-    """The box's side of download_new: a tar of the files under `remote_dir` newer than
-    `marker` (all on the first call). Other jobs on a warm box write the same point
-    cache at the same time, so their in-progress temporary files (dot files, renamed
-    into place when complete) are left out, and a file that vanishes between the list
-    and the tar is skipped, not an error (2026-11-21: one job's checkpoint failed on
-    another's `.cbr150-....json.qlpmzmbo.times.txt`)."""
-    files = "find . -type f ! -name '.*'"
+#: Parallel ssh links (one tar each) of one download_new; see its doc for the measurement.
+PULL_STREAMS = 8
+#: A batch is at most this big: a lost link resends at most this much.
+PULL_BATCH_BYTES = 256 << 20
+#: ... and at least this big when there is that much (one ssh setup is ~1 s across the
+#: Atlantic: smaller batches would spend more time connecting than moving).
+PULL_MIN_BATCH_BYTES = 8 << 20
+#: Tries per batch within one call (a lost link is retried once; a reclaimed box fails fast).
+PULL_ATTEMPTS = 2
+#: The files a checkpoint may bring: another job's in-progress temporaries on a shared box
+#: are dot files, renamed into place when complete, so they are left out (2026-11-21: one
+#: job's checkpoint failed on another's `.cbr150-....json.qlpmzmbo.times.txt`).
+CHECKPOINT_FILES = "find . -type f ! -name '.*'"
+
+
+@dataclass(frozen=True)
+class RemoteFile:
+    """One file a checkpoint lists: its path under the pulled directory, size and mtime."""
+    path: str
+    size: int
+    mtime: int
+
+    def arrived(self, local_dir: Path) -> bool:
+        """Whether an earlier (failed) call already brought this exact file whole: tar keeps
+        the mtime, so the same size and whole-second mtime mean the same file."""
+        try:
+            here = (local_dir / self.path).stat()
+        except OSError:
+            return False
+        return here.st_size == self.size and int(here.st_mtime) == self.mtime
+
+
+def new_files_command(remote_dir: str, marker: str) -> str:
+    """The box's list of the files under `remote_dir` newer than `marker` (all on the first
+    call), NUL-separated `size mtime path` records. `marker`.next is stamped first, so a
+    file written during the pull is listed again next time, never missed."""
+    listed = f"{CHECKPOINT_FILES} -printf '%s %T@ %P\\0'"
     return (f"cd {remote_dir} && touch {marker}.next && "
-            f"{{ if [ -f {marker} ]; then {files} -newer {marker}; else {files}; fi; }}"
-            f" | tar --ignore-failed-read -cf - -T - 2>/dev/null && mv {marker}.next {marker}")
+            f"{{ if [ -f {marker} ]; then {listed} -newer {marker}; else {listed}; fi; }}")
+
+
+def parse_new_files(listing: str) -> list[RemoteFile]:
+    files = []
+    for record in filter(None, listing.split("\0")):
+        size, mtime, path = record.split(" ", 2)
+        files.append(RemoteFile(path, int(size), int(float(mtime))))
+    return files
+
+
+def pull_batches(files: list[RemoteFile], streams: int = PULL_STREAMS) -> list[list[RemoteFile]]:
+    """`files` in path order (a clip's streams together), cut into batches of about a
+    `streams`-th of the total, kept within PULL_MIN_BATCH_BYTES..PULL_BATCH_BYTES, so a small
+    pull still spreads over the links and a large one never risks more than a batch a link."""
+    total = sum(f.size for f in files)
+    target = min(PULL_BATCH_BYTES, max(PULL_MIN_BATCH_BYTES, -(-total // streams)))
+    batches, batch, size = [], [], 0
+    for f in sorted(files, key=lambda f: f.path):
+        if batch and size + f.size > target:
+            batches.append(batch)
+            batch, size = [], 0
+        batch.append(f)
+        size += f.size
+    return batches + ([batch] if batch else [])
+
+
+def batch_tar_command(remote_dir: str) -> str:
+    """The box's tar of the NUL-separated paths on its stdin; a file that vanished since it
+    was listed (another job renamed it) is skipped, not an error."""
+    return f"cd {remote_dir} && tar --ignore-failed-read --null -cf - -T - 2>/dev/null"
+
+
+def advance_marker_command(remote_dir: str, marker: str) -> str:
+    """The box's checkpoint moves on to the moment its last pull was listed."""
+    return f"cd {remote_dir} && mv {marker}.next {marker}"
 
 
 def try_launch_lock(region: str, family: str = ""):

@@ -1549,6 +1549,9 @@ one at a time at full scale ([RCA](analysis/bp3-benchmark-rca-2026-11-24.md); th
 Every tool that rents spot also follows the reclaim rules of
 [aws-cost-guide.md](aws-cost-guide.md) ("Spot reclaims: every tool is designed for them"), and
 `tools/ci/check_aws_launchers.py` enforces the launch rules.
+Results come back through `Session.download_new` over 8 parallel ssh links in tar batches, never
+one stream (a US box's single stream ran at 2-3 MB/s on 2026-11-27); measurements and the S3
+staging decision are in aws-cost-guide.md "Pulling results back".
 
 ### Reference builds
 

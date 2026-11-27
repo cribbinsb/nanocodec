@@ -128,6 +128,40 @@ What a reclaim loses, per tool (audit of 2026-11-24, from the code):
 | aws_ctc, distill box_run | checkpoint | minutes since the last checkpoint; a rerun is whole | not changed (rare use) | open |
 | aws_timing, fixedqp_timing | - | on demand by design (timing) | - | - |
 
+## Pulling results back: parallel ssh links, no S3 staging (2026-11-27)
+
+`Session.download_new` (every checkpoint pull: `fleet.py`, `Session.pulling`, aws_measure,
+the chart tools) lists the box's new files, then fetches them as tar batches over
+`PULL_STREAMS` = 8 parallel ssh links (batches of an eighth of the pull, 8-256 MB each). The
+checkpoint marker moves on only when every batch has landed; a failed call keeps what landed and
+the next call skips files already here whole (same size and mtime), so a reclaim mid-pull loses
+only the batches in flight (`eval/tests/test_aws_session.py`). Why: on 2026-11-27 the history
+fast-subset boxes spilled to us-west-2 / us-east-1 and their single tar stream ran at 2-3 MB/s
+(~190 streams/min); 8 rsyncs per box reached ~72 MB/s in all.
+
+Measured from the PC on 2026-11-27, one c7i.large spot box, ~730 KB random files (stream-sized),
+one run each (a one-off script driving `Session.download_new` itself; $0.65 in all, mostly
+egress):
+
+| Box, data | 1 ssh tar (old) | 8 links | 16 links | 32 links | S3 staged (box PUT, 16 PC GETs) |
+|---|---|---|---|---|---|
+| us-east-1, 0.5 GB | 23.1 MB/s | 17.5 | 27.7 | - | 13.2 (upload 2.0 s, GETs 13.9 MB/s) |
+| us-west-2, 1 GB, run 1 | 12.2 MB/s | 24.1 | 16.1 | 21.1 | (failed: presigned URL redirect) |
+| us-west-2, 1 GB, run 2 | 12.5 MB/s | **31.6** | 16.5 | 13.2 | 22.0 (upload 3.5 s, GETs 23.8 MB/s) |
+
+- **Default: 8 parallel ssh links.** Best in both 1 GB runs, 2-2.5x one link. More links were
+  slower here; why is not known (a candidate, unchecked: sshd's `MaxStartups 10` drops
+  connections beyond 10 starting at once, and each dropped batch is retried).
+- **S3 staging is not built:** the box's tar and in-region upload take seconds, but the PC's
+  parallel GETs ran no faster than the 8 ssh links, and it would add a bucket per region and
+  presigned URLs (the boxes carry no AWS credentials). Revisit only if a pull is again far below
+  ~20 MB/s with 8 links.
+- **Cost per GB brought back:** $0.09 either way (EC2 and S3 egress to the internet are the same
+  price); S3 adds PUT/GET requests ($0.005 / $0.0004 per 1,000, so nothing on 256 MB tar bundles)
+  and a few minutes of storage. The 0.5-1 GB here are too small to show the fixed cost of
+  setting up links: a small pull is 3 ssh round trips (list, batch, move the marker), ~2-5 s
+  from the US.
+
 ## Allowed instance types and regions (tools/ci/check_aws_launchers.py reads this table)
 
 A tool may name only these types and regions; any other needs a row here first, with its use.

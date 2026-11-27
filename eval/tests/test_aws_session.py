@@ -349,6 +349,85 @@ def test_a_spot_notice_pulls_at_once_and_once(monkeypatch, tmp_path):
     assert len(pulls) == 2  # the notice's pull and the last one, no periodic pull
 
 
+
+class LocalBox:
+    """A Session whose "box" is this machine: every ssh command runs under bash, and a
+    reclaim (`reclaim_after` commands) makes every later command fail like a lost link."""
+
+    def __init__(self, reclaim_after: int | None = None):
+        self.session = aws_session.Session.__new__(aws_session.Session)
+        self.session.egress_bytes = 0
+        self.session.ssh_base = self.ssh_base
+        self.reclaim_after, self.commands = reclaim_after, 0
+
+    def ssh_base(self) -> list[str]:
+        self.commands += 1
+        if self.reclaim_after is not None and self.commands > self.reclaim_after:
+            return ["false"]
+        return ["bash", "-c"]
+
+
+def box_out(root: Path, count: int, size: int) -> Path:
+    out = root / "out"
+    (out / "streams").mkdir(parents=True)
+    for i in range(count):
+        (out / "streams" / f"s{i:03}.bin").write_bytes(bytes([i % 251]) * size)
+    (out / "encodes.jsonl").write_text('{"id": 1}\n')
+    (out / ".partial.tmp").write_text("another job's temporary")
+    return out
+
+
+def test_a_parallel_pull_brings_every_new_file_once(monkeypatch, tmp_path):
+    """download_new over parallel links: all new files, in several batches, no dot
+    temporaries; the next call brings only what changed since."""
+    monkeypatch.setattr(aws_session, "PULL_MIN_BATCH_BYTES", 4096)
+    out, local = box_out(tmp_path, 40, 1000), tmp_path / "local"
+    box = LocalBox()
+    names: list[Path] = []
+    moved = box.session.download_new(str(out), local, ".cp", names)
+    assert sorted(p.relative_to(local).as_posix() for p in names) == sorted(
+        ["encodes.jsonl", *(f"streams/s{i:03}.bin" for i in range(40))])
+    assert moved == 40 * 1000 + len('{"id": 1}\n')
+    assert box.commands > 3  # one listing, several batches, one marker move
+    assert not (local / ".partial.tmp").exists()
+    time.sleep(1.1)  # find -newer compares whole mtimes on some file systems
+    (out / "encodes.jsonl").write_text('{"id": 1}\n{"id": 2}\n')
+    again: list[Path] = []
+    box.session.download_new(str(out), local, ".cp", again)
+    assert again == [local / "encodes.jsonl"]
+    assert (local / "encodes.jsonl").read_text().count("id") == 2
+
+
+def test_a_reclaim_mid_pull_loses_only_the_batches_in_flight(monkeypatch, tmp_path):
+    """Rule 4 of the reclaim rules (docs/aws-cost-guide.md): the link dies after the listing
+    and a few batches. The call fails without moving the checkpoint, keeps what landed, and
+    the retry fetches only the missing files."""
+    monkeypatch.setattr(aws_session, "PULL_MIN_BATCH_BYTES", 4096)
+    monkeypatch.setattr(aws_session, "PULL_STREAMS", 2)
+    out, local = box_out(tmp_path, 60, 1000), tmp_path / "local"
+    lost = LocalBox(reclaim_after=1 + 3)  # the listing, then three batches
+    first: list[Path] = []
+    with pytest.raises(RuntimeError, match="batches missing"):
+        lost.session.download_new(str(out), local, ".cp", first)
+    assert 0 < len(first) < 61
+    assert not (out / ".cp").exists()  # the checkpoint did not move on
+    retry = LocalBox()
+    second: list[Path] = []
+    retry.session.download_new(str(out), local, ".cp", second)
+    assert not set(first) & set(second)  # only the missing files came again
+    assert len(first) + len(second) == 61
+    for i in range(60):
+        assert (local / "streams" / f"s{i:03}.bin").read_bytes() == bytes([i % 251]) * 1000
+
+
+def test_pull_batches_spread_small_pulls_and_cap_large_ones():
+    small = [aws_session.RemoteFile(f"s{i}", 1 << 20, 0) for i in range(64)]
+    assert len(aws_session.pull_batches(small, streams=8)) == 8
+    large = [aws_session.RemoteFile(f"s{i}", 64 << 20, 0) for i in range(64)]
+    batches = aws_session.pull_batches(large, streams=8)
+    assert max(sum(f.size for f in b) for b in batches) <= aws_session.PULL_BATCH_BYTES
+    assert sum(len(b) for b in batches) == 64
+
 LEDGER_TEXT = """| logged | resources | type / region | purpose (event) | start | end | cost |
 | 2026-11-24T07:41:38Z | instance (not launched) | c8i.2xlarge / eu-north-1 | bench (started) | 2026-11-24T07:41:38Z | — | cap $0.06 |
 | 2026-11-24T07:42:05Z | i-1 | c8i.2xlarge / eu-north-1 | bench (ended) | 2026-11-24T07:15:05Z | 2026-11-24T07:42:04Z | $0.03 |

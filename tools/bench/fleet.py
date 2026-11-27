@@ -14,7 +14,8 @@ the jobs' frames, `box.py`, `score.py` and the `nceval` modules they import).
 must run in a memory-capped scope). The jobs wait in one queue (`WorkQueue`); each slot
 launches a box (c8i.2xlarge spot by default, its zones taken in turn), which takes small
 units of one clip's jobs from its inbox. Every POLL_S the driver checkpoints the box's new
-records and streams to the PC and tops up its inbox with about INBOX_SECONDS of work. A job is
+records and streams to the PC (`Session.download_new`: tar batches over parallel ssh links)
+and tops up its inbox with about INBOX_SECONDS of work. A job is
 settled only when its record, with its stream's SHA-256 (and the stream itself, unless a
 re-timing), is on the PC and a timing reference follows it on the same box, so a double run
 is harmless. A box that is reclaimed, stalls, gets a spot notice (box.py then stops and codes
