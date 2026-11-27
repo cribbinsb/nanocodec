@@ -1059,6 +1059,29 @@ impl SymbolReader<'_> {
         Err(DecodeError::Malformed("AV2 entropy symbol"))
     }
 
+    /// [`Self::read_valid`] of a two-symbol CDF, unrolled (decoding our
+    /// 1080p and 600k streams: -0.08 % and -0.11 % instructions).
+    #[inline]
+    fn read_two<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
+        let range = self.range;
+        let value = self.value();
+        let first = range - scaled(cdf.inverse[0], range, 0, 2);
+        let second = range - scaled(cdf.inverse[1], range, 1, 2);
+        let symbol = if value < first {
+            self.range = first;
+            0
+        } else if value < second {
+            self.window -= u64::from(first) << VALUE_SHIFT;
+            self.range = second - first;
+            1
+        } else {
+            return Err(DecodeError::Malformed("AV2 entropy symbol"));
+        };
+        self.normalize()?;
+        cdf.adapt(symbol);
+        Ok(symbol)
+    }
+
     /// Four-level coefficient models often land in the first interval.
     /// Keep that comparison and its fixed three-entry update inline; the
     /// other symbols are read out of line, so this path saves no
@@ -1105,6 +1128,9 @@ impl SymbolReader<'_> {
     }
 
     fn symbol<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
+        if N == 2 {
+            return self.read_two(cdf);
+        }
         if N == 4 {
             return self.read_four(cdf);
         }
