@@ -5151,6 +5151,37 @@ impl Dsp {
         unsafe { (self.codec_txfm.h264_forward_quantize_chroma)(residual, stride, q, ac) }
     }
 
+    /// Subtract a raster-packed 4x4 predictor and transform the difference.
+    ///
+    /// # Panics
+    /// If the source view is smaller than 4x4.
+    pub fn h264_forward_4x4_pixels(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &[u8; 16],
+        out: &mut [i16; 16],
+    ) {
+        let size = BlockSize::new(4, 4).expect("valid H.264 transform size");
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+            check_covers(size, src, "source");
+            // SAFETY: the source region and the ISA are checked above.
+            unsafe { crate::codec_txfm::avx2_h264::h264_forward_4x4_pixels(src, pred, out) };
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+            check_covers(size, src, "source");
+            // SAFETY: the source region and the ISA are checked above.
+            unsafe { crate::codec_txfm::neon::h264_forward_4x4_pixels(src, pred, out) };
+            return;
+        }
+        let pred = PlaneView::new(pred, 4, 4, 4).expect("4x4 predictor");
+        let mut residual = [0_i16; 16];
+        self.residual(size, src, &pred, &mut residual, 4);
+        self.h264_forward_4x4(&residual, 4, 1, core::slice::from_mut(out));
+    }
+
     /// Transform the sixteen raster-order 4x4 blocks of a luma macroblock.
     ///
     /// # Panics

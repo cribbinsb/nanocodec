@@ -223,6 +223,8 @@ Used in `crates/nc-h264`:
 In `crates/nc-dsp/src/codec_txfm/neon.rs`, the H.264 chroma forward path
 uses the fused pixel subtraction and four 4x4 transforms of
 `WelsDctFourT4_AArch64_neon`, implemented with the existing Rust butterfly.
+The single-block intra kernel uses the packed loads of
+`WelsDctT4_AArch64_neon` and the same narrow butterfly.
 
 The same module's NEON inverse-add uses the fused predictor addition and
 clipping of `WelsIDctT4Rec_AArch64_neon` with wide intermediate arithmetic.
@@ -230,6 +232,8 @@ clipping of `WelsIDctT4Rec_AArch64_neon` with wide intermediate arithmetic.
 The four-block x86 chroma forward kernel in
 `crates/nc-dsp/src/codec_txfm/avx2_h264.rs` uses the packed AVX2 schedule of
 `WelsDctFourT4_avx2` from `codec/common/x86/dct.asm`.
+The single-block intra kernel uses `WelsDctT4_avx2` from the same file,
+with a single load of the encoder's packed predictor.
 The same module uses the sixteen-word coefficient layout of
 `WelsQuantFour4x4_avx2` in `codec/encoder/core/x86/quant.asm` for 8×8
 macroblock quantisation, with nanocodec's post-product rounding retained.

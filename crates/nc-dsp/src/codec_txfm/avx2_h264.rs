@@ -1,22 +1,74 @@
-//! H.264 8x8 pixel subtraction and four 4x4 forward transforms.
+//! H.264 pixel subtraction and packed 4x4 forward transforms.
 //! The packed low-bit-depth schedule follows `OpenH264`
-//! `WelsDctFourT4_avx2` (BSD-2-Clause, see `THIRD_PARTY.md`).
+//! `WelsDctT4_avx2` and `WelsDctFourT4_avx2` (BSD-2-Clause, see `THIRD_PARTY.md`).
 
 use super::generic::{H264Fdct8Paired, Line};
 use super::{CodecTxfmFns, H264Quantizer, QUANT_MF_8X8_POS};
 use crate::simd::I32Lanes;
 use crate::simd::avx2::{I32x8, transpose_i32x8};
 use core::arch::x86_64::{
-    __m256i, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_storeu_si128, _mm256_abs_epi16,
-    _mm256_add_epi16, _mm256_blend_epi32, _mm256_broadcastq_epi64, _mm256_castsi128_si256,
-    _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cmpgt_epi16, _mm256_extracti128_si256,
+    __m256i, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si32, _mm_loadu_si128, _mm_shuffle_epi8,
+    _mm_storeu_si128, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16,
+    _mm256_blend_epi32, _mm256_broadcastq_epi64, _mm256_castsi128_si256, _mm256_castsi256_si128,
+    _mm256_cmpeq_epi16, _mm256_cmpgt_epi16, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
     _mm256_loadu_si256, _mm256_madd_epi16, _mm256_mulhi_epu16, _mm256_mullo_epi16,
-    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi16, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_sign_epi16, _mm256_slli_epi16,
-    _mm256_srl_epi16, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_unpackhi_epi64,
-    _mm256_unpacklo_epi64, _mm256_xor_si256,
+    _mm256_permute4x64_epi64, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi16,
+    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_sign_epi16,
+    _mm256_slli_epi16, _mm256_srl_epi16, _mm256_storeu_si256, _mm256_sub_epi16,
+    _mm256_unpackhi_epi64, _mm256_unpacklo_epi64, _mm256_xor_si256,
 };
 use nc_common::PlaneView;
+
+/// One block's vertical butterfly packs row pairs (0, 3) and (1, 2)
+/// into the two lanes. The predictor is already raster-packed by intra
+/// prediction, so unlike the reference stride interface it needs one load.
+///
+/// # Safety
+/// AVX2 is enabled and `src` covers 4x4.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn h264_forward_4x4_pixels(
+    src: &PlaneView<'_>,
+    pred: &[u8; 16],
+    out: &mut [i16; 16],
+) {
+    // Reorder both axes for the packed butterflies. The source row
+    // loads are four bytes, including at the right edge of a plane.
+    const SOURCE_ORDER: [i8; 16] = [0, 3, 1, 2, 4, 7, 5, 6, 8, 11, 9, 10, 12, 15, 13, 14];
+    const PRED_ORDER: [i8; 16] = [0, 3, 1, 2, 12, 15, 13, 14, 4, 7, 5, 6, 8, 11, 9, 10];
+    let (source, stride) = (src.data().as_ptr(), src.stride());
+    // SAFETY: the caller checked each source row and the predictor is 16 bytes.
+    let (source, prediction) = unsafe {
+        let row = |y| _mm_loadu_si32(source.add(y * stride));
+        let s03 = _mm_unpacklo_epi32(row(0), row(3));
+        let s12 = _mm_unpacklo_epi32(row(1), row(2));
+        (
+            _mm_shuffle_epi8(
+                _mm_unpacklo_epi64(s03, s12),
+                _mm_loadu_si128(SOURCE_ORDER.as_ptr().cast()),
+            ),
+            _mm_shuffle_epi8(
+                _mm_loadu_si128(pred.as_ptr().cast()),
+                _mm_loadu_si128(PRED_ORDER.as_ptr().cast()),
+            ),
+        )
+    };
+    let pixels = _mm256_sub_epi16(
+        _mm256_cvtepu8_epi16(source),
+        _mm256_cvtepu8_epi16(prediction),
+    );
+    let signs = _mm256_setr_epi16(1, 1, 1, 1, -1, -1, -1, -1, 1, 1, 1, 1, -1, -1, -1, -1);
+    let weights = _mm256_setr_epi16(1, 1, 1, 1, 2, 2, 2, 2, -1, -1, -1, -1, -2, -2, -2, -2);
+    let pairs = _mm256_add_epi16(
+        _mm256_sign_epi16(pixels, signs),
+        _mm256_shuffle_epi32::<0x4e>(pixels),
+    );
+    let rows = _mm256_add_epi16(
+        _mm256_permute4x64_epi64::<0x4e>(pairs),
+        _mm256_mullo_epi16(pairs, weights),
+    );
+    // SAFETY: the destination contains exactly one vector of coefficients.
+    unsafe { _mm256_storeu_si256(out.as_mut_ptr().cast(), horizontal_pairs(rows)) };
+}
 
 /// Transform the four 4x4 blocks of an 8x8 pixel difference.
 ///
@@ -65,16 +117,8 @@ unsafe fn forward_four_pixels(
         0, -128, 3, -128, 1, -128, 2, -128, 4, -128, 7, -128, 5, -128, 6, -128, 0, -128, 3, -128,
         1, -128, 2, -128, 4, -128, 7, -128, 5, -128, 6, -128,
     ];
-    const SWAP_PAIRS: [i8; 32] = [
-        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9,
-        14, 15, 12, 13,
-    ];
     // SAFETY: each constant contains one full vector.
     let extend = unsafe { _mm256_loadu_si256(EXTEND.as_ptr().cast()) };
-    // SAFETY: likewise for the swap indices.
-    let swap = unsafe { _mm256_loadu_si256(SWAP_PAIRS.as_ptr().cast()) };
-    let signs = _mm256_set1_epi32(-65_535); // Repeated words (1, -1).
-    let factors = _mm256_setr_epi16(1, 2, -1, -2, 1, 2, -1, -2, 1, 2, -1, -2, 1, 2, -1, -2);
     // SAFETY: the two views contain all eight rows. Each load reads eight bytes.
     let rows = core::array::from_fn(|r| unsafe {
         _mm256_sub_epi16(
@@ -84,14 +128,7 @@ unsafe fn forward_four_pixels(
     });
     // The vertical butterfly operates on rows r and r+4 in separate halves.
     // The horizontal butterfly pairs neighbours in each reordered group.
-    let coeffs = vertical(rows).map(|row| {
-        let a = _mm256_sign_epi16(row, signs);
-        let b = _mm256_add_epi16(a, _mm256_shuffle_epi8(row, swap));
-        _mm256_add_epi16(
-            _mm256_shuffle_epi32::<0xb1>(b),
-            _mm256_mullo_epi16(b, factors),
-        )
-    });
+    let coeffs = vertical(rows).map(|row| horizontal_pairs(row));
     for (i, [a, b]) in coeffs.as_chunks::<2>().0.iter().enumerate() {
         let left = _mm256_unpacklo_epi64(*a, *b);
         let right = _mm256_unpackhi_epi64(*a, *b);
@@ -115,6 +152,28 @@ unsafe fn forward_four_pixels(
             );
         }
     }
+}
+
+/// Each four-word group holds pixels in butterfly order (0, 3, 1, 2).
+#[inline]
+#[target_feature(enable = "avx2")]
+fn horizontal_pairs(row: __m256i) -> __m256i {
+    const SWAP_PAIRS: [i8; 32] = [
+        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9,
+        14, 15, 12, 13,
+    ];
+    // SAFETY: the indices contain one vector.
+    let swap = unsafe { _mm256_loadu_si256(SWAP_PAIRS.as_ptr().cast()) };
+    let signs = _mm256_set1_epi32(-65_535); // Repeated words (1, -1).
+    let weights = _mm256_setr_epi16(1, 2, -1, -2, 1, 2, -1, -2, 1, 2, -1, -2, 1, 2, -1, -2);
+    let pairs = _mm256_add_epi16(
+        _mm256_sign_epi16(row, signs),
+        _mm256_shuffle_epi8(row, swap),
+    );
+    _mm256_add_epi16(
+        _mm256_shuffle_epi32::<0xb1>(pairs),
+        _mm256_mullo_epi16(pairs, weights),
+    )
 }
 
 #[inline]

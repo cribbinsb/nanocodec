@@ -464,17 +464,94 @@ unsafe fn forward_four_pixels(
     }
 }
 
+/// One block's packed pixel loads and 16-bit forward butterfly. The
+/// `OpenH264` `WelsDctT4_AArch64_neon` schedule packs four source rows
+/// before widening. Our predictor can already be loaded as one vector.
+///
+/// # Safety
+/// NEON is available and `src` covers 4x4.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn h264_forward_4x4_pixels(
+    src: &nc_common::PlaneView<'_>,
+    pred: &[u8; 16],
+    out: &mut [i16; 16],
+) {
+    use crate::simd::neon::I16x4;
+    use core::arch::aarch64::{
+        vdupq_n_u32, vget_high_s16, vget_low_s16, vget_low_u8, vld1q_u8, vreinterpret_s16_s32,
+        vreinterpret_s32_s16, vreinterpretq_u8_u32, vsetq_lane_u32, vst1_s16, vsubl_high_u8,
+        vtrn1_s16, vtrn1_s32, vtrn2_s16, vtrn2_s32, vuzp1q_s16, vuzp2q_s16,
+    };
+
+    let (source, stride) = (src.data().as_ptr(), src.stride());
+    // SAFETY: each source row covers four bytes, including unaligned rows,
+    // and the packed predictor holds one vector.
+    let (source, pred) = unsafe {
+        let row = |y| source.add(y * stride).cast::<u32>().read_unaligned();
+        let packed = vdupq_n_u32(row(0));
+        let packed = vsetq_lane_u32::<1>(row(1), packed);
+        let packed = vsetq_lane_u32::<2>(row(2), packed);
+        let packed = vsetq_lane_u32::<3>(row(3), packed);
+        (vreinterpretq_u8_u32(packed), vld1q_u8(pred.as_ptr()))
+    };
+    let low = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(source), vget_low_u8(pred)));
+    let high = vreinterpretq_s16_u16(vsubl_high_u8(source, pred));
+
+    // Deinterleave the raster residual into the four columns. The
+    // horizontal butterfly then operates on four independent rows.
+    let even = vuzp1q_s16(low, high);
+    let odd = vuzp2q_s16(low, high);
+    let [c01, c23] = [vuzp1q_s16(even, odd), vuzp2q_s16(even, odd)];
+    let columns = [
+        vget_low_s16(c01),
+        vget_high_s16(c01),
+        vget_low_s16(c23),
+        vget_high_s16(c23),
+    ];
+    let [a, b, c, d] = h264_fdct4_words(columns.map(I16x4)).map(|v| v.0);
+    let [even01, odd01, even23, odd23] = [
+        vtrn1_s16(a, b),
+        vtrn2_s16(a, b),
+        vtrn1_s16(c, d),
+        vtrn2_s16(c, d),
+    ]
+    .map(|row| vreinterpret_s32_s16(row));
+    let rows = [
+        vtrn1_s32(even01, even23),
+        vtrn1_s32(odd01, odd23),
+        vtrn2_s32(even01, even23),
+        vtrn2_s32(odd01, odd23),
+    ]
+    .map(|row| I16x4(vreinterpret_s16_s32(row)));
+    // Store rows directly so the compiler can pair the stores instead of
+    // combining the values' lanes before the final butterfly operations.
+    for (i, row) in h264_fdct4_words(rows).into_iter().enumerate() {
+        // SAFETY: the output holds all four rows.
+        unsafe { vst1_s16(out.as_mut_ptr().add(i * BLOCK4), row.0) };
+    }
+}
+
 /// `generic::H264Fdct4` across four vectors.
 #[inline]
 #[target_feature(enable = "neon")]
-fn h264_fdct4(x: [int16x8_t; 4]) -> [int16x8_t; 4] {
-    let (s03, d03) = (vaddq_s16(x[0], x[3]), vsubq_s16(x[0], x[3]));
-    let (s12, d12) = (vaddq_s16(x[1], x[2]), vsubq_s16(x[1], x[2]));
+fn h264_fdct4(rows: [int16x8_t; 4]) -> [int16x8_t; 4] {
+    use crate::simd::neon::I16x8Kernel;
+
+    h264_fdct4_words(rows.map(I16x8Kernel::<false>)).map(|v| v.0)
+}
+
+/// The same H.264 butterfly for one or two adjacent blocks. The input
+/// difference is bounded by ±255, and both passes fit in signed words.
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_fdct4_words<V: crate::simd::I16Lanes>([a, b, c, d]: [V; 4]) -> [V; 4] {
+    let (s03, d03) = (a.add(d), a.sub(d));
+    let (s12, d12) = (b.add(c), b.sub(c));
     [
-        vaddq_s16(s03, s12),
-        vaddq_s16(vshlq_n_s16::<1>(d03), d12),
-        vsubq_s16(s03, s12),
-        vsubq_s16(d03, vshlq_n_s16::<1>(d12)),
+        s03.add(s12),
+        d03.add(d03).add(d12),
+        s03.sub(s12),
+        d03.sub(d12.add(d12)),
     ]
 }
 

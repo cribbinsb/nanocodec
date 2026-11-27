@@ -549,6 +549,15 @@ fn check_h264_mb(
         format!("h264_forward_luma_pixels mode={mode} stride={stride_mb}/{pred_stride}")
     });
 
+    // Use the bottom-right block so each source row has exactly four valid bytes.
+    let single = src.sub_view(12, 12, 4, 4).unwrap();
+    let packed = core::array::from_fn(|i| pred.row(12 + i / 4)[12 + i % 4]);
+    let mut single_coeffs = [99; 16];
+    candidate.h264_forward_4x4_pixels(&single, &packed, &mut single_coeffs);
+    record(report, isa, single_coeffs == staged[15], || {
+        format!("h264_forward_4x4_pixels mode={mode} stride={stride_mb}")
+    });
+
     let zero_mask = rng.below(16) as u8;
     let q_mb = H264Quantizer::with_rounding_divisor(qp, 2 + rng.below(15) as u8);
     let mut fused = [[99; 64]; 4];

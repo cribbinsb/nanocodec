@@ -355,12 +355,8 @@ fn code_block(
     quantizer: &H264Quantizer,
     requantize: impl FnOnce(&[i16; 16], &mut [i16; 16]),
 ) -> CodedBlock {
-    let block4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
-    let pred_view = PlaneView::new(pred, 4, 4, 4).expect("prediction covers the block");
-    let mut residual = [0i16; 16];
-    dsp.residual(block4, src, &pred_view, &mut residual, 4);
     let mut coeffs = [[0i16; 16]; 1];
-    dsp.h264_forward_4x4(&residual, 4, 1, &mut coeffs);
+    dsp.h264_forward_4x4_pixels(src, pred, &mut coeffs[0]);
     let transformed = coeffs[0];
     dsp.h264_quantize_4x4(&mut coeffs, quantizer);
     requantize(&transformed, &mut coeffs[0]);
