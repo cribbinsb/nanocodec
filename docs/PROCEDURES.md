@@ -379,10 +379,12 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   price-capacity-optimized strategy: EC2 picks the type and zone least likely
   to be reclaimed among the cheap ones (not the cheapest: the cheapest pool,
   c6i at $0.29/h, was reclaimed at 12:04, 12:33 and 13:03 that day).
-  **A reclaimed type is left out, not spot (owner, 2026-11-20).** For 2 h
-  after spot reclaims a box, the spot fleet offers no pool of that instance
-  type (any zone: the 2026-11-20 pair hit c7a.16xlarge in eu-north-1b and 1c
-  while c6i spot was $0.30-0.37/h), so the box moves to another type. Launches
+  **A reclaimed type is left out, not spot (owner, 2026-11-20).** For 1 h
+  (2 h until 2026-11-27) after spot reclaims a box, the spot fleet offers no pool
+  of that instance type (any zone: the 2026-11-20 pair hit c7a.16xlarge in
+  eu-north-1b and 1c while c6i spot was $0.30-0.37/h), so the box moves to another
+  type. When every type was reclaimed in the window, all are offered again rather
+  than none (2026-11-27: both types out left the build box unable to launch). Launches
   are on-demand at the lowest price (c6i.16xlarge, $2.91/h list) only when
   reclaims hit 3 distinct types within 2 h, or when the spot fleet finds no
   capacity in any remaining pool; the launch says why. (Until 2026-11-20 any
@@ -1007,11 +1009,12 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   21 s, run 1.4 min), against 3.8-10.9 min on the loaded PC. A warm c7a.24xlarge
   costs about $0.58/h ($0.564 spot, root volume and IPv4), and its 10-minute idle
   tail about $0.10 (20 minutes, about $0.19, until 2026-11-24).
-- **Encode on boxes, score on the PC's GPU (`aws_measure --score gpu|auto|cpu`,
-  `eval/nceval/gpuscore.py`, 2026-11-24).** `auto`, the default, does this for nceval.quick;
-  `--score gpu` also for nceval.screen and nceval.levels final-check; `--batch` (train)
-  scores on the box's CPU. With `gpu` (and `auto` for GPU_DEFAULT_COMMANDS)
-  the command runs here, scored by VMAFx CUDA on one server, and its points land in the
+- **Encode on boxes, score on the PC's GPU (`aws_measure`, `eval/nceval/gpuscore.py`,
+  2026-11-24; no CPU fallback since 2026-11-27).** Always for nceval.quick, nceval.screen,
+  nceval.levels final-check, nceval.fixedqp ab and `--batch` (train): when the GPU cannot
+  score (a guard: disk floor, GPU memory, a full service, a failed round) the measurement is
+  refused with what is wrong and how to fix it, never scored on a box's CPU (owner: no cloud
+  scoring, no silent fallbacks; `--score` is gone). The command runs here, scored by VMAFx CUDA on one server, and its points land in the
   local point cache under today's keys. Each batch's missing points are encoded on a warm
   Graviton box in an **encode round**: the same command, run encode-only, replays the
   command's decisions from a seed of the results this run has used and writes the streams,
