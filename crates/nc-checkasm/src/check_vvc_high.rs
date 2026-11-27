@@ -45,10 +45,14 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         BitDepth::EIGHT,
         BitDepth::new(9).expect("9b"),
         BitDepth::TEN,
+        BitDepth::new(12).expect("12b"),
     ] {
         let (cand, refer) = (candidate.at(depth), reference.at(depth));
         check_alf_filters(depth, (cand, refer), rng, report);
-        check_alf_laplacians_and_classify(depth, (cand, refer), rng, report);
+        // 16-bit Laplacian sums hold samples of at most 10 bits.
+        if depth.bits() <= nc_dsp::VVC_ALF_MAX_BIT_DEPTH {
+            check_alf_laplacians_and_classify(depth, (cand, refer), rng, report);
+        }
         check_high_precision(depth, (cand, refer), rng, report);
         check_weight(depth, (cand, refer), rng, report);
         check_refinement_and_gpm(depth, (cand, refer), rng, report);
@@ -60,9 +64,6 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         check_vvc_intra(depth, (cand, refer), rng, report);
         check_hevc_intra(depth, (cand, refer), rng, report);
     }
-    let d12 = BitDepth::new(12).expect("12b");
-    check_sao(d12, (candidate.at(d12), reference.at(d12)), rng, report);
-    check_hevc_intra(d12, (candidate.at(d12), reference.at(d12)), rng, report);
 }
 
 #[allow(clippy::too_many_lines)]

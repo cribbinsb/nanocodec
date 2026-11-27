@@ -366,6 +366,49 @@ PIXEL_FORMATS = {"gray": ("4:0:0", 8), "yuv420p": ("4:2:0", 8), "gray10le": ("4:
                                          ("yuv422p", "4:2:2"), ("yuv444p", "4:4:4"))}}
 
 
+#: chroma_format_idc names (H.266 Table 2).
+VVC_CHROMA = {0: "4:0:0", 1: "4:2:0", 2: "4:2:2", 3: "4:4:4"}
+#: nal_unit_type of an SPS (H.266 Table 5).
+VVC_SPS_NUT = 15
+#: Fixed bits of general_constraints_info before gci_num_additional_bits.
+VVC_GCI_FIXED_BITS = 71
+
+
+def vvc_sps_format(path):
+    """chroma_format_idc's name and the bit depth of the first SPS (H.266
+    §7.3.2.4), for the depths ffprobe does not describe (16 bits); None
+    for an SPS with subpictures, which this reader does not follow."""
+    for unit in annex_b_units(path.read_bytes()):
+        if len(unit) < 3 or unit[1] >> 3 != VVC_SPS_NUT:
+            continue
+        r = Bits(unit[2:])
+        r.u(8)  # sps_seq_parameter_set_id, sps_video_parameter_set_id
+        sublayers = r.u(3)
+        chroma = r.u(2)
+        r.u(2)  # sps_log2_ctu_size_minus5
+        if r.u(1):  # sps_ptl_dpb_hrd_params_present_flag: profile_tier_level()
+            r.u(7 + 1 + 8 + 1 + 1)  # profile, tier, level, frame only, multilayer
+            if r.u(1):  # gci_present_flag
+                r.u(VVC_GCI_FIXED_BITS)
+                r.u(r.u(8))
+            r.pos = (r.pos + 7) // 8 * 8
+            present = [r.u(1) for _ in range(sublayers)]
+            r.pos = (r.pos + 7) // 8 * 8
+            r.u(8 * sum(present))
+            r.u(32 * r.u(8))  # ptl_num_sub_profiles, general_sub_profile_idc
+        r.u(1)  # sps_gdr_enabled_flag
+        if r.u(1):  # sps_ref_pic_resampling_enabled_flag
+            r.u(1)
+        r.ue(), r.ue()  # sps_pic_width/height_max_in_luma_samples
+        if r.u(1):  # sps_conformance_window_flag
+            for _ in range(4):
+                r.ue()
+        if r.u(1):  # sps_subpic_info_present_flag
+            return None
+        return VVC_CHROMA[chroma], r.ue() + 8
+    return None
+
+
 def probe_vvc(path):
     """Profile, chroma format, depth and cropped size from ffprobe (its VVC
     parser reads the SPS, subpictures included), or None."""
@@ -373,10 +416,15 @@ def probe_vvc(path):
                              "stream=profile,pix_fmt,width,height", "-of", "json", str(path)],
                             capture_output=True, text=True, timeout=60, check=False)
     streams = json.loads(result.stdout or "{}").get("streams", [])
-    if len(streams) != 1 or streams[0].get("pix_fmt") not in PIXEL_FORMATS:
+    if len(streams) != 1:
         return None
     info = streams[0]
-    chroma, depth = PIXEL_FORMATS[info["pix_fmt"]]
+    if info.get("pix_fmt") in PIXEL_FORMATS:
+        chroma, depth = PIXEL_FORMATS[info["pix_fmt"]]
+    elif (format_ := vvc_sps_format(path)) is not None:
+        chroma, depth = format_
+    else:
+        return None
     w, h = info["width"], info["height"]
     sub_w, sub_h = {"4:0:0": (1, 1), "4:2:0": (2, 2), "4:2:2": (2, 1), "4:4:4": (1, 1)}[chroma]
     chroma_samples = 0 if chroma == "4:0:0" else 2 * (w // sub_w) * (h // sub_h)
@@ -580,7 +628,6 @@ SUITES = {
     "vvc-v1": (probe_vvc, lambda bitstream, out: [
         str(DATA / "work/standards-eval/src/VTM/bin/DecoderAppStatic"), "-b", str(bitstream),
         "-o", str(out), "-d", "0"]),
-    "vvc-rext": None,
     "hevc-v1": (probe_hevc, lambda bitstream, out: [
         str(DATA / "anchors/x86_64/bin/TAppDecoder"), "-b", str(bitstream), "-o", str(out), "-d", "0"]),
     # HM built with high bit depth (tools/anchors/build_anchors.sh hmhbd):
@@ -642,7 +689,11 @@ def h264_pixel_format(info):
     suffix = "" if depth == 8 else f"{max(depth, 10)}le"
     return H264_PIXEL_FORMATS[info["chroma_format"]] + suffix
 
-SUITES["vvc-rext"] = SUITES["vvc-v1"]
+# VTM built with ENABLE_HIGH_BITDEPTH (32-bit samples and coefficients),
+# which extended precision and 16-bit streams need.
+SUITES["vvc-rext"] = (probe_vvc, lambda bitstream, out: [
+    str(DATA / "work/standards-eval/src/VTM-hbd/bin/DecoderAppStatic"), "-b", str(bitstream),
+    "-o", str(out), "-d", "0"])
 
 # suite -> a second decoder's command for (bitstream, output path, probe
 # info): its whole-output MD5 is recorded as a cross-check of the reference.
