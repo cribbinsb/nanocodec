@@ -26,8 +26,8 @@ use core::arch::x86_64::{
 
 use super::scalar::{fix_dc, quantize_tail};
 use super::{
-    Av1Quantizer, QuantStorage, QuantTerms, Reciprocal, TxfmFns, avx2_forward, avx2_inverse,
-    generic,
+    Av1Quantizer, QuantStorage, QuantTerms, Reciprocal, TxfmFns, WordQuant, avx2_forward,
+    avx2_inverse, generic,
 };
 use crate::simd::avx2::{I32x4, I32x8};
 
@@ -274,57 +274,6 @@ fn horizontal_sum(lanes: __m256i) -> i32 {
         let quarter = _mm_add_epi32(half, _mm_shuffle_epi32::<0b0100_1110>(half));
         let eighth = _mm_add_epi32(quarter, _mm_shuffle_epi32::<0b1011_0001>(quarter));
         _mm_cvtsi128_si32(eighth)
-    }
-}
-
-/// The word-lane schedule follows libaom's low-depth
-/// `av1/encoder/x86/av1_quantize_avx2.c` (BSD-2-Clause and AOM patent
-/// licence, `THIRD_PARTY.md`). We choose the reciprocal for the exact
-/// shared division and retain the original DC and trailing coefficients.
-struct WordQuant {
-    rounding: u16,
-    reciprocal: u16,
-    shift: u32,
-}
-
-impl WordQuant {
-    fn new(len: usize, q: &QuantTerms) -> Option<Self> {
-        if !(16..=1024).contains(&len) || !(0..=i32::from(i16::MAX)).contains(&q.ac.cap) {
-            return None;
-        }
-        let divisor = q.ac.divisor;
-        // Removing 2^input_shift from the integer division can drop the
-        // same low bits from the rounding offset without changing the quotient.
-        if q.input_shift > divisor.trailing_zeros() {
-            return None;
-        }
-        let divisor = divisor.checked_shr(q.input_shift)?;
-        let rounding = q.ac.offset.checked_shr(q.input_shift)?;
-        let maximum = 32768u32.checked_add(rounding)?;
-        if !(2..=65535).contains(&divisor) || rounding >= divisor || maximum > 65535 {
-            return None;
-        }
-        let shift = divisor.ilog2();
-        if divisor.is_power_of_two() {
-            return Some(Self {
-                rounding: rounding as u16,
-                reciprocal: 32768,
-                shift: shift - 1,
-            });
-        }
-        let scale = 1u64 << (16 + shift);
-        let divisor = u64::from(divisor);
-        let reciprocal = scale / divisor + 1;
-        let error = reciprocal * divisor - scale;
-        // The upward error must remain below 1/divisor for every numerator.
-        if u64::from(maximum) * error >= scale {
-            return None;
-        }
-        Some(Self {
-            rounding: rounding as u16,
-            reciprocal: u16::try_from(reciprocal).ok()?,
-            shift,
-        })
     }
 }
 
