@@ -109,6 +109,7 @@ pub mod sao;
 mod scene;
 mod second_reference;
 pub mod segment_quantizers;
+mod session_switches;
 mod shape;
 mod skip_budget;
 mod source_scale;
@@ -202,6 +203,7 @@ pub use rate_trim::{
 pub use rd_refine::{RdWalk, rd_refine_vector};
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};
+pub use session_switches::SessionSwitches;
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 pub use still_camera::still_camera_params;
 pub use still_skip::{

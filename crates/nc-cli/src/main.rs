@@ -70,8 +70,8 @@ use nc_common::{Picture, yuv};
 use crate::input::{FrameReader, InputFormat};
 use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, EncoderConfig, FrameRate, MICROS_PER_SECOND,
-    ParamOverrides, RateControlConfig, RateControlStats, ScalabilityMode, StreamSignal,
-    TimingSignal,
+    ParamOverrides, RateControlConfig, RateControlStats, ScalabilityMode, SessionSwitches,
+    StreamSignal, TimingSignal,
 };
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
@@ -384,7 +384,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             colour: colour::parse(get)?,
             timing: parse_timing(get("--timing").as_deref(), timestamps.is_some())?,
         },
-        params: with_fixed_qp_profile(encode_params(args, codec)?, rate_control.is_none()),
+        params: encode_params(args, codec, rate_control.is_none())?,
         rate_control,
         rate_changes,
         resizes: parse_resizes(args)?,
@@ -480,21 +480,9 @@ fn parse_temporal_layers(args: &[String]) -> Result<u8, String> {
 
 /// The heuristic parameters (`--preset`, `--still-camera`, `--params`,
 /// `--scalability`, `--param`) with the options that stand for parameters
-/// applied over them.
-/// The fixed-QP profile (`rate.fixed_qp_profile`) for an encode without
-/// rate control, unless the caller or a preset set it: `--qp` codes with
-/// the codec's static fixed-QP pattern (`CodecBackend::FIXED_QP_PARAMS`).
-fn with_fixed_qp_profile(mut params: ParamOverrides, fixed_qp: bool) -> ParamOverrides {
-    if fixed_qp && !params.contains(FIXED_QP_PROFILE_PARAM) {
-        params.set(FIXED_QP_PROFILE_PARAM, 1.0);
-    }
-    params
-}
-
-/// The switch of the codec's fixed-QP profile.
-const FIXED_QP_PROFILE_PARAM: &str = "rate.fixed_qp_profile";
-
-fn encode_params(args: &[String], codec: Codec) -> Result<ParamOverrides, String> {
+/// applied over them (`nc_encoder::SessionSwitches`; `fixed_qp`: no
+/// `--bitrate`, so the codec's fixed-QP profile applies).
+fn encode_params(args: &[String], codec: Codec, fixed_qp: bool) -> Result<ParamOverrides, String> {
     let number = |v: String, flag: &str| {
         v.parse::<u64>()
             .map_err(|_| format!("bad value for {flag}: {v}"))
@@ -511,14 +499,19 @@ fn encode_params(args: &[String], codec: Codec) -> Result<ParamOverrides, String
         &named,
         parse_scalability(args)?,
     )?;
-    // `--intra-refresh N` is `--param refresh.period=N`.
-    if let Some(period) = params::flag_value(args, "--intra-refresh") {
-        params.set("refresh.period", number(period, "--intra-refresh")? as f32);
+    // `--intra-refresh N`, `--ltr-interval N` and `--qp` without `--bitrate`
+    // stand for parameters, mapped as every front end maps them.
+    let flag_number = |flag: &str| {
+        params::flag_value(args, flag)
+            .map(|v| number(v, flag).map(|n| n as u32))
+            .transpose()
+    };
+    SessionSwitches {
+        intra_refresh_period: flag_number("--intra-refresh")?,
+        ltr_interval: flag_number("--ltr-interval")?,
+        fixed_qp,
     }
-    // `--ltr-interval N` is `--param ltr.interval=N`.
-    if let Some(interval) = params::flag_value(args, "--ltr-interval") {
-        params.set("ltr.interval", number(interval, "--ltr-interval")? as f32);
-    }
+    .apply(&mut params);
     if let Some(FilmGrainFlag { strength }) = parse_film_grain(args)? {
         nc_av1::enable_film_grain(codec, strength, &mut params)
             .map_err(|e| format!("--film-grain: {e}"))?;
