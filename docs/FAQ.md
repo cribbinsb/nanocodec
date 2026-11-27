@@ -267,9 +267,17 @@ keeps in step with the decoders' rejection paths.
     segmentation with loop-filter, reference and skip features, lossless, odd frame sizes, switch
     frames), each kept only where aomdec and dav1d agree, against aomdec. Our own streams, not a suite.
 
-  No Main-profile tool is refused any more (quantizer matrices, block loop-filter deltas, all segment
-  features, lossless segments, odd frame sizes and switch frames were added on 2026-11-27). High and
-  Professional profiles and large-scale tile decoding are not supported.
+  - High and Professional profiles (8-, 10- and 12-bit; 4:2:0, 4:2:2, 4:4:4, monochrome, RGB): libaom
+    ships no such vectors, so 27 streams we made with aomenc and ffmpeg's libaom
+    (`tools/dev/av1_profile_streams.sh`: 4:4:4 and 4:2:2 at 8/10/12 bits, 12-bit 4:2:0 and monochrome,
+    sRGB and identity-matrix RGB, screen content with palette and intra block copy, film grain, superres,
+    lossless, quantizer matrices, 128x128 superblocks, odd sizes) match `aomdec --rawvideo` 27/27 (High
+    11/11, Professional 16/16; dav1d agrees on all but monochrome, which it writes as luma only). Our own
+    streams, not a suite; Argon's profile 1 and 2 sets were not run.
+
+  No Main, High or Professional tool is refused any more (quantizer matrices, block loop-filter deltas,
+  all segment features, lossless segments, odd frame sizes and switch frames, and the High and
+  Professional profiles were added on 2026-11-27). Large-scale tile decoding is not supported.
 - **VP9** (profiles 0 to 3, 8- to 12-bit, 4:2:0, 4:2:2, 4:4:0, 4:4:4): 314/314 libvpx v1.16.0 test
   vectors (306 8-bit, four 10-bit, four 12-bit; 303 profile 0, 3 profile 1, 2 profile 2, 6 profile 3),
   against vpxdec and the vectors' shipped MD5s. These are an encoder project's test vectors (the de facto

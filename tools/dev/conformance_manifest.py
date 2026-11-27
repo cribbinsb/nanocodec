@@ -412,13 +412,39 @@ def probe_av1(path):
     high = r.u(1)
     depth = (12 if r.u(1) else 10) if profile == 2 and high else (10 if high else 8)
     mono = 0 if profile == 1 else r.u(1)
+    subsampling = av1_subsampling(r, profile, depth, mono)
     sample_bytes = 2 if depth > 8 else 1
-    # Monochrome pictures are output with grey chroma planes too.
-    chroma = ((width + 1) // 2) * ((height + 1) // 2) * 2
+    # Monochrome pictures are output with grey 4:2:0 chroma planes too.
+    chroma_w = (width + subsampling[0]) >> subsampling[0]
+    chroma_h = (height + subsampling[1]) >> subsampling[1]
     return {"profile": AV1_PROFILES.get(profile, f"seq_profile {profile}"),
-            "chroma_format": "4:0:0" if mono else "4:2:0" if profile == 0 else "4:4:4 or 4:2:2",
+            "chroma_format": "4:0:0" if mono else AV1_CHROMA_NAMES[subsampling],
             "bit_depth": [depth, depth], "width": width, "height": height,
-            "frame_bytes": (width * height + chroma) * sample_bytes}
+            "frame_bytes": (width * height + 2 * chroma_w * chroma_h) * sample_bytes}
+
+
+AV1_CHROMA_NAMES = {(1, 1): "4:2:0", (1, 0): "4:2:2", (0, 0): "4:4:4"}
+#: color_description: BT.709 primaries, sRGB transfer, identity matrix (sRGB).
+AV1_SRGB = (1, 13, 0)
+
+
+def av1_subsampling(r, profile, depth, mono):
+    """(subsampling_x, subsampling_y) from the rest of color_config()
+    (AV1 §5.5.2); monochrome is output as 4:2:0."""
+    description = (r.u(8), r.u(8), r.u(8)) if r.u(1) else None
+    if mono:
+        return (1, 1)
+    if description == AV1_SRGB:
+        return (0, 0)
+    r.u(1)  # color_range
+    if profile == 0:
+        return (1, 1)
+    if profile == 1:
+        return (0, 0)
+    if depth == 12:
+        x = r.u(1)
+        return (x, r.u(1) if x else 0)
+    return (1, 0)
 
 
 VP9_KEY_FRAME = 0
@@ -498,6 +524,14 @@ SUITES = {
     # grain applied.
     "av1-libaom": (probe_av1, lambda bitstream, out: [
         str(DATA / "anchors/x86_64/bin/aomdec"), "--i420", "-o", str(out), str(bitstream)]),
+    # The High and Professional profile streams of
+    # tools/dev/av1_profile_streams.sh: 4:2:2 and 4:4:4 in their own format
+    # (--rawvideo; --i420 would convert them), 4:2:0 and monochrome as
+    # above.
+    "av1-profiles": (probe_av1, lambda bitstream, out: [
+        str(DATA / "anchors/x86_64/bin/aomdec"),
+        "--i420" if probe_av1(bitstream)["chroma_format"] in ("4:2:0", "4:0:0") else "--rawvideo",
+        "-o", str(out), str(bitstream)]),
     # vpxdec built with high bit depth (tools/anchors/build_anchors.sh
     # vpxhbd): shown frames at their own size, 8-bit samples as bytes and
     # deeper ones as 16-bit little-endian (the form of libvpx's .md5 files);
@@ -537,6 +571,11 @@ CROSS_CHECKS["h264-jm"] = CROSS_CHECKS["h264"]
 VP9_PIXEL_FORMATS = {"4:2:0": "yuv420p", "4:2:2": "yuv422p", "4:4:0": "yuv440p",
                      "4:4:4": "yuv444p"}
 VP9_DEPTH_SUFFIX = {8: "", 10: "10le", 12: "12le"}
+# dav1d writes the native format (monochrome as luma only, so those
+# streams record a disagreement), deeper samples as 16-bit little-endian.
+CROSS_CHECKS["av1-profiles"] = lambda bitstream, out, info: [
+    str(DATA / "anchors/x86_64/bin/dav1d"), "-q", "-i", str(bitstream), "-o", str(out),
+    "--muxer", "yuv"]
 CROSS_CHECKS["vp9-libvpx"] = lambda bitstream, out, info: [
     "ffmpeg", "-v", "error", "-nostdin", "-y", "-c:v", "vp9", "-i", str(bitstream),
     "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt",

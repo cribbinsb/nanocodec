@@ -43,8 +43,8 @@ Ours is development build 23c962d8b, measured before 0.7.0's last encoder change
   - H.264: 190/190 of the official H.264.1 suite (its AVCv1, FRExt and High 10 sets), interlaced
     streams (field pictures, MBAFF) included.
   - AV1 and VP9: 242/242 libaom and 314/314 libvpx test vectors (encoder project vectors, not official
-    suites). AV1 not yet: quantizer matrices, loop-filter deltas, segment features other than the
-    quantizer, lossless segments in mixed frames, odd frame sizes, switch frames. VP9: all four profiles.
+    suites). AV1: all three profiles (27/27 High and Professional streams we made with aomenc, 4:2:2,
+    4:4:4, 12-bit, RGB). VP9: all four profiles.
   - AV2 (a draft): 30 streams (12 dav2d vectors, 18 we made with avmenc); no suite exists. Not yet:
     10-bit, monochrome, several tiles, reference scaling.
 

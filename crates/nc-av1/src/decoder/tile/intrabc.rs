@@ -116,21 +116,21 @@ impl<T: Pixel> FrameDecoder<'_, T> {
         let filters = Av1Filters::both(Av1Filter::Bilinear);
         let kernels = self.kernels();
         for &plane in planes {
-            let ss = usize::from(plane != PlaneIndex::Y);
+            let (ss_x, ss_y) = self.subsampling(plane);
             let (origin, size) = Self::plane_block(block, plane);
             let (width, height) = (self.header.size.width, self.header.size.height);
-            let visible = ((width + ss) >> ss, (height + ss) >> ss);
-            let pel = SUBPEL_PER_SAMPLE << ss;
-            if dv.col % pel == 0 && dv.row % pel == 0 {
+            let visible = ((width + ss_x) >> ss_x, (height + ss_y) >> ss_y);
+            let pel = (SUBPEL_PER_SAMPLE << ss_x, SUBPEL_PER_SAMPLE << ss_y);
+            if dv.col % pel.0 == 0 && dv.row % pel.1 == 0 {
                 let source = (
-                    origin.0 as isize + isize::from(dv.col / pel),
-                    origin.1 as isize + isize::from(dv.row / pel),
+                    origin.0 as isize + isize::from(dv.col / pel.0),
+                    origin.1 as isize + isize::from(dv.row / pel.1),
                 );
                 if copy_intrabc(self.recon.plane_mut(plane), (visible, size), source, origin) {
                     continue;
                 }
             }
-            let ((x0, y0), axes) = window_position(origin, dv, (ss == 1, ss == 1));
+            let ((x0, y0), axes) = window_position(origin, dv, (ss_x == 1, ss_y == 1));
             let span = (size.0 + AV1_FILTER_TAPS - 1, size.1 + AV1_FILTER_TAPS - 1);
             // Copied out first: the window and the block are in the same
             // picture.

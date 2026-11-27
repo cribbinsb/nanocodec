@@ -59,6 +59,9 @@ SUITES = {
     # (tools/dev/av1_conformance_supplement.sh).
     "av1-supplementary": ("av1", ROOT / "tools/ci/av1_conformance_supplementary.json",
                           DATA / "conformance/av1/supplementary"),
+    # aomenc High/Professional profile streams (tools/dev/av1_profile_streams.sh).
+    "av1-profiles": ("av1", ROOT / "tools/ci/av1_conformance_profiles.json",
+                     DATA / "conformance/av1/profiles"),
     "vp9-libvpx": ("vp9", ROOT / "tools/ci/vp9_conformance_libvpx.json", DATA / "conformance/vp9/streams"),
     # ITU-T H.264.1 (AVCv1, FRExt, High 10): conformance_fetch.py --suite h264.
     "h264": ("h264", ROOT / "tools/ci/h264_conformance.json", DATA / "conformance/h264/streams"),

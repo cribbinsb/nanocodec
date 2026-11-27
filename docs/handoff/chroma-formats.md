@@ -70,3 +70,52 @@ its block size. Callgrind per codec in its section below.
   +1.2M) and the format read per block (`decode_block` +4.2M) went back to
   tables (`UV_MAX_TX`, `HAS_CHROMA_BLOCK` per block size and subsampling)
   and a per-frame `FrameDecoder::chroma_subsampling`.
+
+## AV1 (High and Professional profiles)
+
+- Header (`decoder/sequence.rs`): `color_config` of every profile: `twelve_bit`
+  (Professional), the subsampling (High 4:4:4, Professional 4:2:2 at 8/10 bits
+  or coded at 12), sRGB (BT.709 / sRGB / identity: full-range 4:4:4) and the
+  identity matrix, which must be 4:4:4. `Sequence::chroma_format` is stream
+  state beside the depth; 12 bits decode in the `u16` instance with the
+  12-bit `Dc_Qlookup` / `Ac_Qlookup` (generated from libaom). Monochrome stays
+  a 4:2:0 picture with mid-grey chroma.
+- Blocks (`decoder/tile.rs` and `tile/`): `BlockPos` carries the subsampling;
+  `HasChroma`, `AvailUChroma`/`AvailLChroma`, the chroma plane block and the
+  sub-8x8 chroma pieces (`plane_block`, `sub8x8_chroma`) only along subsampled
+  axes; `chroma_block` / `TxSize::chroma` take the subsampling
+  (`get_plane_residual_size`, `get_tx_size`); 4:2:2 refuses the vertical
+  partitions whose chroma has no size (dav1d). Coefficient contexts, the
+  decoded-unit corners (`availability.rs`), the intra edge filter's chroma
+  neighbours, inter chroma transform types, OBMC (per-axis overlap, the
+  above-skip rule as `w + h < 16`), masks, intra block copy and palette chroma
+  maps are per axis.
+- `CfL` (nc-dsp `intra_prediction/av1_block/cfl.rs`): the scalar reference
+  subsamples per axis (`t << (3 - subX - subY)`); `DepthKernels::av1_cfl_predict`
+  takes the subsampling and runs the SIMD kernels for 4:2:0 only.
+- Loop filters: deblocking chroma areas per axis (`deblock.rs`); CDEF chroma
+  blocks are 4x4, two 4x4 (4:2:2, each output sample depends only on its own
+  neighbourhood) or 8x8 (4:4:4, the luma kernels), with 4:2:2's `Cdef_Uv_Dir`
+  (nc-dsp `cdef/band.rs`); loop restoration unit grids, `lr_uv_shift` (4:2:0
+  only) and the stripes' vertical subsampling; superres per plane width.
+- Film grain (nc-dsp `av1_film_grain`): chroma templates (`chromaW/H`), the AR
+  filter's luma average, blocks, overlaps and offsets per axis; 4:4:4 feeds
+  the pair-averaging row kernels each luma sample twice. The chroma points
+  are coded unless 4:2:0 without luma points; `mc_identity` clips chroma to
+  luma's restricted range.
+- Checks (2026-11-27): libaom's vectors are Main only (242/242, unchanged);
+  27 High/Professional streams from `tools/dev/av1_profile_streams.sh`
+  (aomenc v3.15.3, and ffmpeg's libaom for 12-bit 4:2:2/4:4:4, which aomenc
+  refuses) from `MOT20-01` and ffmpeg's `testsrc2` (screen content), 20
+  frames at 352x200 / 351x199, match `aomdec --rawvideo` 27/27 (suite
+  `av1-profiles`: High 11/11, Professional 16/16; 8-bit 14/14, 10-bit 5/5,
+  12-bit 8/8); dav1d agrees on all but monochrome (it writes luma only).
+  The Main supplementary suite stays 28/28.
+- 4:2:0 speed (callgrind instructions, release builds on the build box, base
+  1be2a18b5): our 720p stream (`ind_base_clip1` cbr178, 150 frames) +0.31 %,
+  `av1-1-b8-03-sizeup` +0.27 %, `av1-1-b10-00-quantizer-10` +0.42 %. What
+  kept it there: a per-plane subsampling table, the intra residual walk
+  generic over the subsampling (`intra_plane::<SX, SY>`: luma and 4:2:0
+  fold their shifts), the chroma transform computed once per inter block,
+  one context reset for U and V, and CDEF's 4:2:0 chroma inline with the
+  other formats out of line.
