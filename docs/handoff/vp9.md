@@ -74,7 +74,7 @@ the backend writes VP9 syntax.
 | Stress | `stress.rs` | `debug.random_decisions`: filter level, inter-mode representation, intra modes, residual drop |
 | Tables | `tables.rs` | generated: `tools/codegen/gen_vp9_tables.py` |
 
-Coded subset (encoder; the decoder takes any Profile 0 stream): Profile 0, 8-bit 4:2:0, any even size
+Coded subset (encoder; the decoder takes profile 0 and 2 streams, not yet 1 and 3): Profile 0, 8-bit 4:2:0, any even size
 up to 4096 (the header carries it; decoding walks whole 8x8 units, inter
 prediction replicates the visible edge, the output is cropped), one tile,
 backward adaptation into context 0 with previous-frame vectors (error
@@ -123,8 +123,9 @@ vp9` passes. Tests: `crates/nc-vp9/tests/roundtrip.rs` and unit tests.
 
 ## Decoder conformance
 
-The decoder (`crates/nc-vp9/src/decoder/`) decodes any VP9 profile 0 or 2
-stream (8-, 10- and 12-bit 4:2:0), not just ours: all 305 libvpx v1.16.0
+The decoder (`crates/nc-vp9/src/decoder/`) decodes VP9 profile 0 and 2
+streams (8-, 10- and 12-bit 4:2:0), not just ours (no known gap in those
+profiles, but only 2 high-bit-depth vectors and no official suite): all 305 libvpx v1.16.0
 vectors of those profiles (303 `vp90-2-*`, `vp92-2-20-10bit-yuv420`,
 `vp92-2-20-12bit-yuv420`) decode MD5-identical to vpxdec (native AVX2; the
 8-bit ones also as the WASM SIMD128 build under Node). Deeper streams are

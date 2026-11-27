@@ -4,10 +4,14 @@
 (libaom's 242 Main vectors, 66 of them 10-bit, all MD5-exact since
 2026-11-16).
 
-Goal (Mark, 2026-11-09): the AV1 decoder (`crates/nc-av1/src/decoder/`,
-also the WASM browser decode path) decodes any AV1 Main-profile 8-bit
-4:2:0 stream, as H.264 (Constrained High, 65/65) and VP9 (Profile 0,
-303/303) already do. No 10-bit, no 4:4:4/4:2:2; monochrome only if cheap.
+Goal (Mark, 2026-11-09; not yet met): the AV1 decoder
+(`crates/nc-av1/src/decoder/`, also the WASM browser decode path) decodes
+any AV1 Main-profile stream. Today it passes the 242 libaom test vectors (not
+an official suite; Argon not run) but rejects quantizer matrices, block
+loop-filter deltas, segment features other than the quantizer, lossless
+segments in mixed frames, odd frame sizes and switch frames
+(`decoder/subset.rs`). (H.264 is at 110/190 official streams, interlace
+missing; VP9 at 305/305 libvpx vectors.) No 10-bit, no 4:4:4/4:2:2; monochrome only if cheap.
 Hard constraint: decoding our own streams must not get slower (native
 callgrind and WASM), so new tools sit behind per-frame/per-block flags.
 

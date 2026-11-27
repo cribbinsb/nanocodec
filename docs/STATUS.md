@@ -180,8 +180,9 @@ sample type (8-bit `u8`, deeper `u16`). The field-pair streams (`FIELD_A_4`,
 [high-bit-depth handoff](handoff/high-bit-depth.md). 8-bit decode within
 +0.5 % instructions.
 
-**VVC decoder conformance (2026-11-10):** **9/9 official 8-bit streams pass,
-all 313 pictures MD5-exact.** General I/B pictures and monochrome output use the
+**VVC decoder conformance (2026-11-10; since 2026-11-23: 226/283 official
+H.266.1 streams, all Main 10 but two, see docs/FAQ.md#conformance):** then 9/9 official 8-bit streams,
+all 313 pictures MD5-exact. General I/B pictures and monochrome output use the
 existing decoder and shared DSP, including rectangular prediction, CCLM, joint
 chroma, ISP/MTS/LFNST, 64×64 transforms, LMCS/ALF, SBT, affine PROF, BDOF and
 DMVR. The last mismatch was boundary strength at a transform-only edge inside a
@@ -452,11 +453,13 @@ strength cap is the next prototype; accepted AV1 Fast is unchanged.
 
 ## Rust decoders and browser demo
 
-Independent Rust decoders now handle the syntax emitted by all three encoders,
-natively and in browser WASM. They parse compressed packets and maintain their
-own reference state, reusing normative reconstruction kernels. The HEVC, AV1 and
-VP9 ones are subset decoders, not general-purpose decoders for arbitrary
-external streams. The AV2 decoder decodes all 30 of 30 foreign test streams
+Independent Rust decoders decode our streams and other encoders' streams,
+natively and in browser WASM, reusing normative reconstruction kernels. None
+decodes every valid stream of its codec's main profiles yet: the suites passed
+and the gaps (H.264 interlace, AV1 quantizer matrices / loop-filter deltas /
+segment features / odd sizes / switch frames, VVC reserved NAL and layer ids,
+VP9 profiles 1 and 3, AV2 10-bit / tiles / reference scaling / monochrome) are
+in docs/FAQ.md#conformance and docs/analysis/decoder-compliance-gaps-2026-11-27.md. The AV2 decoder decodes all 30 of 30 foreign test streams
 (12 dav2d 8-bit vectors, 18 avmenc v1.0.0 streams) bit-exact against avmdec
 v1.0.0 and dav2d (8-bit 4:2:0, one tile per frame;
 `docs/handoff/av2.md`). The H.264 decoder is a High and High 10 decoder
