@@ -218,6 +218,18 @@ fn explicit_alphas(flags: u32) -> [i32; 2] {
     [u, v]
 }
 
+/// Whether `pad` 4-sample units of a 4:2:0 chroma side of `side` samples
+/// can lie past the picture: at least one 4-sample unit when padded (none
+/// for 4-sample sides), and at least 4 samples visible, 8 for a side of
+/// 64 (its 128-sample luma is split when half or less is visible). Regions
+/// crossing the frame's edge (extended SDP) can leave fewer than half
+/// visible (dav2d a5f62216).
+fn pad_in_range(pad: usize, side: usize) -> bool {
+    const LARGE_CHROMA_SIDE: usize = 64;
+    let unit = if side == LARGE_CHROMA_SIDE { 8 } else { 4 };
+    pad == 0 || (pad >= usize::from(side > 4) && pad < side / unit)
+}
+
 /// The rounded mean of `sum` over `count` samples, at most `max`: the
 /// approximate division can overshoot (dav2d 518e8e32 clips it).
 fn mean(sum: i32, count: usize, max: i32) -> i32 {
@@ -255,7 +267,7 @@ pub fn cfl_pred_420<T: Sample>(
     depth: BitDepth,
 ) {
     let depth = depth.of::<T>();
-    debug_assert!(wpad * 4 < w / 2 && hpad * 4 < h / 2);
+    debug_assert!(pad_in_range(wpad, w) && pad_in_range(hpad, h));
     let has_t = flags & CFL_HAS_TOP != 0;
     let has_l = flags & CFL_HAS_LEFT != 0;
     let xlim = w - 4 * wpad;
