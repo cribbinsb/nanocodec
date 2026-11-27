@@ -40,7 +40,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 | H.264 | 7 | 2 | 0 | 2 | 0 |
 | HEVC | 0 | 1 | 0 | 2 | 0 |
 | VVC | 4 | 1 | 1 | 1 | 0 |
-| AV1 | 0 | 1 | 1 | 1 | 0 |
+| AV1 | 1 | 0 | 1 | 1 | 0 |
 | VP9 | 1 | 1 | 0 | 0 | 0 |
 | AV2 | 0 | 7 | 0 | 0 | 0 |
 | Browser (WASM) module | 1 | 0 | 0 | 0 | 0 |
@@ -133,7 +133,7 @@ Not feature gaps:
 
 | Feature | Spec | Profiles | Status | Rejection names |
 |---|---|---|---|---|
-| Quantizer matrices, block loop-filter deltas, segment features other than the quantizer, lossless segments in a mixed frame, odd frame sizes, switch frames | AV1 §5.9.12, §5.9.18, §5.9.14, §7.12.2, §5.9.5, §7.20 (S-frames) | Main | in progress (AV1 Main-gaps fix agent) | `AV1 quantizer matrices` `AV1 block loop filter deltas` `AV1 segment features other than the quantizer` `AV1 lossless segments` `AV1 odd frame size` `AV1 switch frames` |
+| Quantizer matrices, block loop-filter deltas, segment features other than the quantizer, lossless segments in a mixed frame, odd frame sizes, switch frames | AV1 §5.9.12, §5.9.18, §5.9.14, §7.12.2, §5.9.5, §7.20 (S-frames) | Main | implemented (2026-11-27, 1be2a18b5 and d489618bb: libaom vectors 242/242, 28/28 supplementary third-party streams, `docs/results/conformance-2026-11-27-av1/`) | |
 | High and Professional profiles: 4:4:4, 4:2:2, 12 bits, identity matrix (RGB) | AV1 §5.5.2 `color_config`, Annex A.2 | High, Professional | open (no agent yet; not in the non-4:2:0 brief) | `AV1 profile other than Main` `AV1 identity matrix (4:4:4)` |
 | Large-scale tile decoding (tile list OBUs) | AV1 §5.12 `tile_list_obu`, Annex D | all (separate decoding mode) | exception (owner confirmed 2026-11-27): only for random access into pre-encoded tiles (light-field/VR tile viewers, `--large-scale-tile` in libaom); never produced for live or streamed video, and dav1d does not implement it either | `AV1 tile list OBUs` |
 

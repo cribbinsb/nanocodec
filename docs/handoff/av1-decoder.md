@@ -856,11 +856,8 @@ instructions deterministically (callgrind on node, TurboFan only, no
 tier-up; module compile included): vs f2f7ed68 crowd -3.2%, static
 -0.8%, pan -1.6%.
 
-Remaining AV1 decoder gaps beyond conformance (subset rejections in
-`subset.rs`): odd frame sizes, segment features other than the quantizer
-(`SEG_LVL_ALT_Q`), lossless segments in a frame that is not wholly
-lossless, loop filter deltas, quantizer matrices, switch frames,
-large-scale tile / tile list OBUs, 10-bit.
+Remaining AV1 decoder gaps beyond conformance: closed on 2026-11-27 (see
+"Main profile complete" below), except large-scale tile / tile list OBUs.
 
 ## Session 2026-11-12: decode speed against dav1d (av1-dec-speed)
 
@@ -1826,3 +1823,55 @@ over ours on aom720; percent of our decode):
 4. Warp: +2.2 (6.4 / 4.2; `warp8x8` 4.9 alone).
 5. Inverse transforms: +1.2 (4.0 / 2.8), then deblocking +0.6, intra +0.5,
    Wiener +0.4. CDEF stays ahead (-3.2), self-guided level.
+
+## Main profile complete (2026-11-27, 1be2a18b5)
+
+`subset.rs` no longer rejects any frame tool; it only maps the header onto
+the block layer's `FrameParameters`. Added in one landing:
+
+- **Quantizer matrices** (§7.12.3): `FrameParameters::qm` (per-plane
+  level, `None` when all flat); `residual.rs::quantizer_matrix` picks the
+  table, `coefficients::read` applies it to 2-D types only (`< IDTX`) with
+  `read_signs::<_, WEIGHTED>` (every weighted coefficient takes the 24-bit
+  wrap and clamp; the unweighted fast path is unchanged). Tables and the
+  weighting are shared with AV2 in `nc_dsp::quantizer_matrix` (dav2d's set
+  equals dav1d's AV1 tables for all 420 AV1 shapes).
+- **Delta LF** (§5.11.13): `read_delta_lf` beside `read_delta_qindex`,
+  `DeltaLF` reset per tile; `block_levels` computes a block's levels when a
+  delta is nonzero, else the per-segment `LevelTable`.
+- **Segment features** (§5.9.14): `Segments` keeps the whole feature table;
+  `SegIdPreSkip` ids are read before `skip`; `ForcedSyntax` (reference,
+  skip, global motion) infers skip mode, skip, `is_inter`, the reference and
+  `GLOBALMV`; per-segment loop filter offsets go into `LevelTable`.
+- **Lossless segments**: `block_lossless` / `block_tx_types_coded` per
+  block (`LosslessArray`, `get_qindex(1, ..) > 0`).
+- **Odd sizes**: only `Picture::replicate_beyond` needed `(w + 1) >> 1`
+  chroma; everything else already worked on the 8-aligned coded size.
+- **Switch frames** map to inter frames; the level 6.3 guard moved from the
+  sequence maximum to each frame's size (SVT-AV1 writes 65536x65536 maxima
+  with `--sframe-dist`).
+
+Tests: libaom vectors 242/242; `tools/dev/av1_conformance_supplement.sh`
+(28 aomenc / svc_encoder_rtc ROI / SVT-AV1 streams, kept only where aomdec
+== dav1d; main's decoder refused 16 of them) 28/28 against aomdec;
+`tools/dev/av1_argon.py` runs the AOM Argon streams (fetched from the
+published zip by range requests, Annex B rewritten as IVF, compared with
+aomdec on the same file): 790/889 at d489618bb (record:
+`docs/results/conformance-2026-11-27-av1/`). Follow-up fix d489618bb:
+`Picture` allocates odd sizes again (124deac4b had made film-grain and
+layer outputs of odd-size frames fail) and `MAX_OBUS` is 65536.
+
+**Open (next step):** 61 Argon streams decode but differ from aomdec
+(`argon.json` in the record lists them). Locating a difference: rewrite the
+stream as IVF (`av1_argon.py`'s functions), write aomdec's frames one file
+each (`aomdec --i420 -o f_%w_%h_%4.yuv`) and compare our decode frame by
+frame. Examined: test3359 (17x1152 10-bit, 20
+samples in columns 14-15), test1583 (140x836, columns 135-139 and chroma
+column 67), test9482, test8010 (right edge, widths not multiples of 8);
+test5274, test7374, test7568, test1717, test4208, test42 (interior). One
+hypothesis tested and dropped: deblocking every 4x4 unit that straddles
+the frame's bottom/right edge whole (§7.14.2 `onScreen`) changed none of
+them. 38 Argon streams exceed the level 6.3 picture-size bound
+(`sequence.rs::check_frame_size`, now per frame). Not covered by the
+supplementary streams: `delta_lf_multi` (libaom never sets it) and lossless
+segments in lossy frames (no encoder here makes one); Argon covers both.

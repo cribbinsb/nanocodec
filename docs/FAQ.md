@@ -252,12 +252,24 @@ keeps in step with the decoders' rejection paths.
   frames. **Not yet**: MBAFF frames (38 Main, High and High 10 Intra streams) and pictures larger than
   level 5.2 allows (levels 6 to 6.2, 8K). The other 2 failures use SP/SI slices (Extended only). The
   suite's 4:2:2, 4:4:4, MVC and SVC streams are not fetched (other profiles, not supported).
-- **AV1** (Main, 8- and 10-bit): 242/242 libaom v3.15.3 test vectors (176 8-bit, 66 10-bit), against
-  aomdec. These are an encoder project's test vectors, **not a conformance suite**; the AOM Argon AV1
-  conformance streams have not been run. **Not yet** (valid Main streams rejected): quantizer matrices,
-  block loop-filter deltas, segment features other than the quantizer, lossless segments in a frame that
-  is not wholly lossless, odd frame sizes, switch frames. A fix is in progress. High and Professional
-  profiles are not supported.
+- **AV1** (Main, 8- and 10-bit, 4:2:0 and 4:0:0), natively on 2026-11-27 at d489618bb
+  ([record](results/conformance-2026-11-27-av1/summary.json)):
+  - 790 of 889 streams of the official AOM **Argon** conformance suite (v2.1.1; the profile 0 core,
+    core special, not-Annex-B and not-Annex-B special sets), each compared with aomdec's output on the
+    same stream (not with Argon's own MD5s, which hash aomdec's all-layers raw output). 38 are refused
+    because their frames exceed the level 6.3 picture size our decoder bounds untrusted input to; **61
+    decode but differ from aomdec** (open, not yet diagnosed). The profile 0 large-scale-tile, error and
+    stress sets were not run.
+  - 242/242 libaom v3.15.3 test vectors (176 8-bit, 66 10-bit), against aomdec: an encoder project's
+    test vectors, not a conformance suite.
+  - 28/28 short streams we made with libaom (aomenc, and its ROI example encoder) and SVT-AV1 v4.3.0 for
+    the Main tools those vectors lack (quantizer matrices, superblock quantizer and loop-filter deltas,
+    segmentation with loop-filter, reference and skip features, lossless, odd frame sizes, switch
+    frames), each kept only where aomdec and dav1d agree, against aomdec. Our own streams, not a suite.
+
+  No Main-profile tool is refused any more (quantizer matrices, block loop-filter deltas, all segment
+  features, lossless segments, odd frame sizes and switch frames were added on 2026-11-27). High and
+  Professional profiles and large-scale tile decoding are not supported.
 - **VP9** (profiles 0 to 3, 8- to 12-bit, 4:2:0, 4:2:2, 4:4:0, 4:4:4): 314/314 libvpx v1.16.0 test
   vectors (306 8-bit, four 10-bit, four 12-bit; 303 profile 0, 3 profile 1, 2 profile 2, 6 profile 3),
   against vpxdec and the vectors' shipped MD5s. These are an encoder project's test vectors (the de facto

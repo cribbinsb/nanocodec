@@ -1,0 +1,172 @@
+{
+ "commit": "d489618bb",
+ "date": "2026-11-27-av1",
+ "notes": [
+  "AV1 only: run on the build box at d489618bb (release build); the other codecs' record is conformance-2026-11-23.",
+  "Argon: 790 of the 889 streams of the four sets match aomdec. 38 exceed the decoder's level 6.3 picture-size bound (a resource limit, docs/decoder-compliance.md). 61 differ from aomdec: open, not yet diagnosed. In the 11 examined, between 20 and 4200 samples of one output frame differ (8 of them 10-bit); in 4 the first differing sample lies within 5 samples of the right edge of a frame whose width is not a multiple of 8."
+ ],
+ "native": {
+  "av1": {
+   "passed": 242,
+   "run": 242,
+   "manifest": 242,
+   "by_bit_depth": {
+    "8": [
+     176,
+     176
+    ],
+    "10": [
+     66,
+     66
+    ]
+   },
+   "reference": "aomdec --i420 (libaom v3.15.3)",
+   "denominator": "libaom v3.15.3 Main-profile test vectors: the 176 av1-1-b8-* and 66 av1-1-b10-* (tools/conformance/av1_manifest.txt), film grain applied",
+   "failing": {}
+  },
+  "av1-supplementary": {
+   "passed": 28,
+   "run": 28,
+   "manifest": 28,
+   "by_bit_depth": {
+    "8": [
+     25,
+     25
+    ],
+    "10": [
+     3,
+     3
+    ]
+   },
+   "reference": "aomdec --i420 (libaom v3.15.3); each stream kept only where aomdec and dav1d 1.5.4 agree on every frame",
+   "denominator": "28 short streams of libaom v3.15.3 (aomenc; svc_encoder_rtc with its ROI map) and SVT-AV1 v4.3.0 for Main-profile tools the libaom vectors lack: quantizer matrices, superblock quantizer and loop filter deltas, segmentation (AQ modes, ROI loop filter / reference / skip features), lossless, odd frame sizes, switch frames (tools/dev/av1_conformance_supplement.sh); not an official suite",
+   "failing": {}
+  },
+  "av1-argon": {
+   "passed": 790,
+   "run": 889,
+   "by_set": {
+    "profile0_core": [
+     667,
+     764
+    ],
+    "profile0_core_special": [
+     54,
+     55
+    ],
+    "profile0_not_annexb": [
+     14,
+     15
+    ],
+    "profile0_not_annexb_special": [
+     55,
+     55
+    ]
+   },
+   "reference": "aomdec --i420 (libaom v3.15.3) on the same IVF rewrite of each stream; the Argon reference MD5s (aomdec --rawvideo --all-layers) are not compared",
+   "denominator": "AOM Argon v2.1.1 (argon_coveragetool_av1_base_and_extended_profiles_v2.1.1.zip): every stream of the profile0_core, profile0_core_special, profile0_not_annexb and profile0_not_annexb_special sets; the large scale tile (tile list OBUs), error and stress sets are not run",
+   "failing": {
+    "profile0_core/test10053_10523.obu": "mismatch",
+    "profile0_core/test10054_5951.obu": "mismatch",
+    "profile0_core/test10121_9817.obu": "mismatch",
+    "profile0_core/test10147.obu": "mismatch",
+    "profile0_core/test10179.obu": "mismatch",
+    "profile0_core/test10198_2305.obu": "mismatch",
+    "profile0_core/test10202.obu": "mismatch",
+    "profile0_core/test10235_6646_8041.obu": "mismatch",
+    "profile0_core/test10290.obu": "mismatch",
+    "profile0_core/test10300.obu": "mismatch",
+    "profile0_core/test10406_9013_10089.obu": "mismatch",
+    "profile0_core/test10434_6644.obu": "mismatch",
+    "profile0_core/test10446_512_421.obu": "mismatch",
+    "profile0_core/test10460_122_8193.obu": "mismatch",
+    "profile0_core/test10468_4010_8324.obu": "mismatch",
+    "profile0_core/test10469.obu": "mismatch",
+    "profile0_core/test10482.obu": "mismatch",
+    "profile0_core/test10485.obu": "mismatch",
+    "profile0_core/test10490_1166.obu": "mismatch",
+    "profile0_core/test10505.obu": "mismatch",
+    "profile0_core/test10571_10597_10562.obu": "mismatch",
+    "profile0_core/test10577.obu": "mismatch",
+    "profile0_core/test10578_10581_10610.obu": "mismatch",
+    "profile0_core/test10792_10582_10779.obu": "mismatch",
+    "profile0_core/test11016_11097.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11022_11065_11078.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11023.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11030_11013.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11044_11059.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11050_11095.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11051.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11056_11077_11026.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11060.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11062.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11069_11024.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11076_11125_11120.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11079_11110.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11089.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11099.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11100_11103.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11105_11061.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11106_11154_11129.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11107_11171_11119.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11115_11036_11121.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11117.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11123.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11126_11163.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11131_11057_11015.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11132_11109_11047.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11138_11173_11037.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11144_11035_11111.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11145.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11153.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11159_11088.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11160_11108_11137.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11166_11017.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11168_11073.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11169.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11174.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11175_11064_11019.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11176.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test11180.obu": "error: nanocodec: unsupported bitstream: AV1 frame size limit",
+    "profile0_core/test1523_6742_5518.obu": "mismatch",
+    "profile0_core/test1583.obu": "mismatch",
+    "profile0_core/test1717.obu": "mismatch",
+    "profile0_core/test185_302.obu": "mismatch",
+    "profile0_core/test249_10512_868.obu": "mismatch",
+    "profile0_core/test2686_10005.obu": "mismatch",
+    "profile0_core/test2776_9777.obu": "mismatch",
+    "profile0_core/test3359.obu": "mismatch",
+    "profile0_core/test3731_10470.obu": "mismatch",
+    "profile0_core/test4208.obu": "mismatch",
+    "profile0_core/test5274.obu": "mismatch",
+    "profile0_core/test5371_10384.obu": "mismatch",
+    "profile0_core/test5383_8156_5857.obu": "mismatch",
+    "profile0_core/test5397.obu": "mismatch",
+    "profile0_core/test5413.obu": "mismatch",
+    "profile0_core/test5787_1353_10447.obu": "mismatch",
+    "profile0_core/test5863.obu": "mismatch",
+    "profile0_core/test6664_10226_10061.obu": "mismatch",
+    "profile0_core/test6720_10533.obu": "mismatch",
+    "profile0_core/test7109.obu": "mismatch",
+    "profile0_core/test7374.obu": "mismatch",
+    "profile0_core/test7465_9413_9256.obu": "mismatch",
+    "profile0_core/test7568.obu": "mismatch",
+    "profile0_core/test7588_6663.obu": "mismatch",
+    "profile0_core/test7713_9306_6887.obu": "mismatch",
+    "profile0_core/test7773_2186_1515.obu": "mismatch",
+    "profile0_core/test7870_10283.obu": "mismatch",
+    "profile0_core/test8010.obu": "mismatch",
+    "profile0_core/test8067.obu": "mismatch",
+    "profile0_core/test8103_10321_10481.obu": "mismatch",
+    "profile0_core/test8743_6421.obu": "mismatch",
+    "profile0_core/test8755.obu": "mismatch",
+    "profile0_core/test9011_5900_9105.obu": "mismatch",
+    "profile0_core/test9250_3906.obu": "mismatch",
+    "profile0_core/test9482.obu": "mismatch",
+    "profile0_core_special/test42.obu": "mismatch",
+    "profile0_not_annexb/test12318.obu": "mismatch"
+   }
+  }
+ },
+ "wasm": {}
+}
