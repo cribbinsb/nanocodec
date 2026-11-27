@@ -1126,9 +1126,31 @@ impl Parser<'_, '_, '_, '_> {
             };
         }
         header.disable_cdf_update = true;
+        // A signalled primary reference is kept here too (AVM
+        // `set_primary_ref_frame_and_ctx`; dav2d be9e94d2).
+        self.set_context_sources(header)
+    }
+
+    /// The primary and secondary context references of an inter frame: the
+    /// derived ones, unless the frame signals its primary (dav2d
+    /// `derive_pri_sec_ref`).
+    fn set_context_sources(&self, header: &mut FrameHeader) -> Result<()> {
         let (primary, secondary) = self.context_sources(header)?;
-        header.primary_reference = primary;
-        header.secondary_reference = secondary;
+        if !header.primary_signalled || primary.is_none() {
+            header.primary_reference = primary;
+        } else if header
+            .primary_reference
+            .is_some_and(|rank| rank >= header.reference_count)
+        {
+            return Err(DecodeError::Malformed("AV2 primary reference"));
+        }
+        header.secondary_reference = header.primary_reference.and_then(|chosen| {
+            if secondary == Some(chosen) {
+                primary
+            } else {
+                secondary
+            }
+        });
         Ok(())
     }
 
@@ -1315,22 +1337,7 @@ impl Parser<'_, '_, '_, '_> {
             }
         }
         if header.frame_type == FrameType::Inter {
-            let (primary, secondary) = self.context_sources(header)?;
-            if !header.primary_signalled || primary.is_none() {
-                header.primary_reference = primary;
-            } else if header
-                .primary_reference
-                .is_some_and(|rank| rank >= header.reference_count)
-            {
-                return Err(DecodeError::Malformed("AV2 primary reference"));
-            }
-            header.secondary_reference = header.primary_reference.and_then(|chosen| {
-                if secondary == Some(chosen) {
-                    primary
-                } else {
-                    secondary
-                }
-            });
+            self.set_context_sources(header)?;
         }
         self.checkpoint("post-quant");
         Ok(())
