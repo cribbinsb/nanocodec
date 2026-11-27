@@ -63,6 +63,10 @@ pub(crate) fn add_kernels(isa: Isa) -> [InverseAdd16Fn; 5] {
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => {
             let mut table = neon::ADD_KERNELS;
+            table[crate::HevcTransform::Dst4 as usize] =
+                crate::codec_txfm::neon_inverse4::add_u16::<true>;
+            table[crate::HevcTransform::Dct4 as usize] =
+                crate::codec_txfm::neon_inverse4::add_u16::<false>;
             table[crate::HevcTransform::Dct8 as usize] = crate::codec_txfm::neon_inverse8::add_u16;
             table
         }

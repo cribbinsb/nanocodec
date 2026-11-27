@@ -117,6 +117,9 @@ mod avx2_paired;
 pub(crate) mod neon;
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
+pub(crate) mod neon_inverse4;
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
 pub(crate) mod neon_inverse8;
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
