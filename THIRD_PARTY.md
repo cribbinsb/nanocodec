@@ -665,6 +665,9 @@ Storsjo, Janne Grunau):
   luma/chroma row synthesis and overlap blending (`src/fg_apply_tmpl.c`,
   `src/x86/filmgrain16_avx2.asm`, `src/x86/filmgrain16_avx512.asm`,
   `src/arm/64/filmgrain16.S`).
+- `src/av1_film_grain/kernels/high_sve2.S`: halfword gathers for the
+  high-depth luma scaling lookup in dav1d's `src/arm/64/filmgrain16.S`
+  application schedule.
 - `src/av1_film_grain/kernels/avx512.rs`: 8-bit two-table byte lookup,
   paired luma block rows, grain overlap and chroma scaling indices from
   `src/x86/filmgrain_avx512.asm`. The shared block schedule and NEON

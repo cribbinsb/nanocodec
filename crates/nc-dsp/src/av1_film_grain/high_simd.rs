@@ -21,6 +21,10 @@ use crate::Isa;
 use crate::av1_mc::high_blend::BlendSample;
 use crate::simd::{HIGH_LOOKUP_TABLE, I16Lanes};
 
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+#[path = "kernels/high_sve2.rs"]
+mod sve2;
+
 /// Pre-interpolated Q15 grain scaling lookup for one plane at `depth` (`<= 12` bpc).
 #[derive(Debug, Clone)]
 pub(crate) struct HighGrainScaling {
@@ -160,6 +164,11 @@ impl HighAv1GrainFns {
             },
             #[cfg(target_arch = "aarch64")]
             Isa::Neon => neon_high::FNS,
+            #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+            Isa::Sve2 => Self {
+                luma: sve2::luma,
+                ..neon_high::FNS
+            },
             _ => Self::SCALAR,
         }
     }
