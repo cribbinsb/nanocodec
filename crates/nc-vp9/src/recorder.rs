@@ -452,28 +452,31 @@ impl TileRecorder {
     ) -> Vec<u8> {
         let slot_probs = slot_probs(coef);
         let pivots = pivot_probs(coef);
+        let mut pivot_table = vec![0u8; COEF_MODELS * PIVOT_NODES];
+        for (model, &pivot) in pivots.iter().enumerate() {
+            if pivot == 0 {
+                continue;
+            }
+            let base = model * PIVOT_NODES;
+            pivot_table[base] = pivot;
+            pivot_table[base + 1..base + PIVOT_NODES]
+                .copy_from_slice(&crate::tables::PARETO[usize::from(pivot) - 1]);
+        }
         let mut writer = BoolWriter::new();
         for recorded in self.bits {
             let prob = match recorded.slot {
                 FIXED => recorded.prob,
-                slot if slot >= PIVOT_SLOT_BASE => {
-                    let index = usize::from(slot - PIVOT_SLOT_BASE);
-                    let pivot = pivots[index / PIVOT_NODES];
-                    match index % PIVOT_NODES {
-                        0 => pivot,
-                        node => crate::tables::PARETO[usize::from(pivot) - 1][node - 1],
-                    }
-                }
+                slot if usize::from(slot) < COEF_SLOTS => slot_probs[usize::from(slot)],
+                slot if slot >= PIVOT_SLOT_BASE => pivot_table[usize::from(slot - PIVOT_SLOT_BASE)],
                 slot if slot >= MODE_SLOT_BASE => {
                     mode_probs.map_or(recorded.prob, |m| m[usize::from(slot - MODE_SLOT_BASE)])
                 }
-                slot if slot >= SEGMENT_TREE_SLOT => {
+                slot => {
                     let Some(probs) = segment_tree_probs else {
                         continue;
                     };
                     probs[usize::from(slot - SEGMENT_TREE_SLOT)]
                 }
-                slot => slot_probs[usize::from(slot)],
             };
             writer.write(recorded.bit, prob);
         }
