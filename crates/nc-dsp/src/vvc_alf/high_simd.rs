@@ -10,6 +10,9 @@
 //! Arithmetic follows BSD-3-Clause-Clear `VVenC` / `VVdeC`
 //! `AdaptiveLoopFilter` (`THIRD_PARTY.md`).
 
+#[cfg(target_arch = "aarch64")]
+mod neon_clipped;
+
 use nc_common::BitDepth;
 
 use crate::simd::{I16FilterLanes, SimdSample};
@@ -153,6 +156,25 @@ unsafe fn clipped_block_row_vectors<S: SimdSample, V: I16FilterLanes>(
     start: usize,
     end: usize,
 ) {
+    #[cfg(target_arch = "aarch64")]
+    if V::LANES == 8 {
+        // SAFETY: the containing dispatcher enables NEON and checked the
+        // source halos, parameter arrays and destination lengths.
+        unsafe {
+            neon_clipped::filter_vectors(
+                ptrs,
+                dsts,
+                coefficients,
+                limits,
+                shifts,
+                depth,
+                start,
+                end,
+            );
+        }
+        return;
+    }
+
     let (zero, max_val) = (V::splat(0), V::splat(depth.max() as i16));
     let blocks_per_vec = V::LANES / VVC_ALF_BLOCK;
     let steps = (end - start) / V::LANES;
