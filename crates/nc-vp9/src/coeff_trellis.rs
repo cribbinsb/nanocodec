@@ -19,7 +19,7 @@ use nc_encoder::{Candidates, ForwardCoeffRateModel, ForwardTrellis};
 use super::{
     COL_SCAN_4X4_INVERSE, COL_SCAN_8X8_INVERSE, COL_SCAN_16X16_INVERSE, DEFAULT_SCAN_4X4_INVERSE,
     DEFAULT_SCAN_8X8_INVERSE, DEFAULT_SCAN_16X16_INVERSE, DEFAULT_SCAN_32X32_INVERSE, Model,
-    ROW_SCAN_4X4_INVERSE, ROW_SCAN_8X8_INVERSE, ROW_SCAN_16X16_INVERSE, ScanOrder, band, energy,
+    ROW_SCAN_4X4_INVERSE, ROW_SCAN_8X8_INVERSE, ROW_SCAN_16X16_INVERSE, ScanOrder, energy,
     scan_order, write_magnitude,
 };
 use crate::tables::{self, BandProbs};
@@ -106,6 +106,7 @@ fn neighbour_scan(tx: TxSize, ty: TxType) -> &'static [u16] {
 pub(crate) struct RateModel<'a> {
     probs: &'a BandProbs,
     tx: TxSize,
+    bands: &'static [u8],
     order: ScanOrder,
     /// Scan positions of each position's context neighbours.
     neighbours: &'static [u16],
@@ -118,6 +119,11 @@ impl<'a> RateModel<'a> {
         Self {
             probs,
             tx: model.tx,
+            bands: if model.tx == TxSize::Tx4 {
+                &tables::BANDS_4X4
+            } else {
+                &tables::BANDS_8X8_PLUS
+            },
             order: scan_order(model.tx, model.ty),
             neighbours: neighbour_scan(model.tx, model.ty),
             initial,
@@ -136,7 +142,7 @@ impl<'a> RateModel<'a> {
             let b = state.energies[usize::from(self.neighbours[2 * c + 1]) & (WINDOW - 1)];
             usize::from((1 + a + b) >> 1)
         };
-        &self.probs[band(self.tx, c)][ctx]
+        &self.probs[usize::from(self.bands[c])][ctx]
     }
 }
 
@@ -187,21 +193,25 @@ impl ForwardCoeffRateModel for RateModel<'_> {
         } else {
             0.0
         };
+        let zero_bits = more + bit_cost(false, probs[1]);
         if levels.len() == 1 && levels[0] == 0 {
-            bits[0] = more + bit_cost(false, probs[1]);
+            bits[0] = zero_bits;
             return;
         }
-        let zero_bits = more + bit_cost(false, probs[1]);
         let nz_bit = bit_cost(true, probs[1]);
         let sign_bits = bit_cost(false, SIGN_PROBABILITY);
-        let one_bits = more + (nz_bit + bit_cost(false, probs[2]) + 0.0 + sign_bits);
+        if levels.len() == 2 && levels[0] == 0 && levels[1] == 1 {
+            bits[0] = zero_bits;
+            bits[1] = more + (nz_bit + bit_cost(false, probs[2]) + 0.0 + sign_bits);
+            return;
+        }
         let gt1_prefix = nz_bit + bit_cost(true, probs[2]);
         let n = levels.len().min(bits.len());
         for i in 0..n {
             let level = levels[i];
             bits[i] = match level {
                 0 => zero_bits,
-                1 => one_bits,
+                1 => more + (nz_bit + bit_cost(false, probs[2]) + 0.0 + sign_bits),
                 _ => more + (gt1_prefix + magnitude_bits(level as i32, probs[2]) + sign_bits),
             };
         }
