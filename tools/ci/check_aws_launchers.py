@@ -49,7 +49,8 @@ ON_DEMAND = {
     "tools/dev/aws_timing.py": "the charts' timing sessions: a reclaimed spot box loses the "
                                "timing (four c8a.large spot sessions reclaimed within 6 min)",
     "tools/dev/fixedqp_timing.py": "timing, as aws_timing",
-    "tools/dev/aws_decode_speed.py": "decoder speed timing, as aws_timing",
+    "tools/dev/aws_decode_speed.py": "the c8a.large choice only (the 2026-11-23 records' box: "
+                                     "c8a has no eu-north-1 spot offering); c8i / c8g are spot",
     "eval/distill/box_run.py": "the study's approved fallback after spot was reclaimed twice "
                                "(2026-11-22)",
 }
@@ -72,7 +73,9 @@ RECLAIM_TESTS = {
                                "test_a_reclaim_mid_round_loses_only_the_points_in_flight",
     "tools/dev/aws_timing.py": "on demand only (timing): no spot reclaim",
     "tools/dev/fixedqp_timing.py": "on demand only (timing): no spot reclaim",
-    "tools/dev/aws_decode_speed.py": "on demand only (timing): no spot reclaim",
+    "tools/dev/aws_decode_speed.py": "one timing session of minutes per machine: Session.pulling "
+                                     "copies each finished round off, a lost box is rerun whole; "
+                                     "no simulated-reclaim test",
     "tools/dev/aws_ctc.py": "rare one-off lens run: download_new checkpoints and a rerun "
                             "resumes from them; no simulated-reclaim test yet",
     "tools/dev/aws_reference_builds.py": "one-off reference builds (unit: a whole build, rerun "

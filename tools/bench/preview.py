@@ -28,6 +28,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+import preview_decoders
 import preview_history
 
 REPO = Path(__file__).resolve().parents[2]
@@ -296,7 +297,8 @@ def site_data(reports: Path) -> dict:
     }
 
 
-def write_site(data: dict, out: Path, history: dict | None = None) -> Path:
+def write_site(data: dict, out: Path, history: dict | None = None,
+               decoders: dict | None = None) -> Path:
     """The preview directory: the pages, the shared site assets and the data."""
     results = out / "results"
     (results / "data").mkdir(parents=True, exist_ok=True)
@@ -310,6 +312,9 @@ def write_site(data: dict, out: Path, history: dict | None = None) -> Path:
     if history is not None:
         (results / "data" / preview_history.DATA_NAME).write_text(
             json.dumps(history, indent=1, allow_nan=False) + "\n")
+    if decoders is not None:
+        (results / "data" / preview_decoders.DATA_NAME).write_text(
+            json.dumps(decoders, indent=1, allow_nan=False) + "\n")
     return results / "index.html"
 
 
@@ -322,6 +327,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="the history days' builds (days.json: day, commit, codecs)")
     ap.add_argument("--captions", type=Path, default=preview_history.DEFAULT_CAPTIONS,
                     help="the earlier history page's captions (their structural landings)")
+    ap.add_argument("--decoders", type=Path, default=preview_decoders.DEFAULT_RECORD,
+                    help="the decoder-speed record directory (the Decoders page)")
     a = ap.parse_args(argv)
     if not a.out.is_absolute():
         ap.error("--out takes an absolute path")
@@ -330,7 +337,10 @@ def main(argv: list[str] | None = None) -> None:
               "machines": machines(), "codecs": CODEC_NAMES}
     history = preview_history.history_data(a.reports, a.days, a.captions, list(MACHINES), shared,
                                            describe, finite, report_path)
-    index = write_site(data, a.out, history)
+    decoders = preview_decoders.decoder_data(a.decoders)
+    index = write_site(data, a.out, history, decoders)
+    print(f"decoders: {', '.join(decoders['machines']) or 'no machine'} measured"
+          + (f", missing {', '.join(decoders['missing'])}" if decoders["missing"] else ""))
     for machine, h in history["views"].items():
         print(f"history-{machine}: " + ", ".join(
             f"{key} {len(frames)} frames" for key, frames in h["series"].items())
