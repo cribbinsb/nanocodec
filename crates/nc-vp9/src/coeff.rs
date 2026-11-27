@@ -489,8 +489,8 @@ fn emit_tokens_sized<const AREA: usize>(
                 );
             }
             emit(value < 0, 128, None);
+            cache[usize::from(position)] = energy(magnitude);
         }
-        cache[usize::from(position)] = energy(magnitude);
     }
     if eob < AREA {
         debug_assert!(needs_eob);
