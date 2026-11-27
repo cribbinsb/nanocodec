@@ -77,6 +77,30 @@ pub(super) fn scalar(levels: &mut [[i16; 64]; 4], counts: [u32; 4], limits: (u32
     eliminate(levels, counts, limits, scalar_cost)
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const SCAN: [u8; 64] = {
+    let mut order = [0; 64];
+    let mut i = 0;
+    while i < order.len() {
+        order[i] = H264_ZIGZAG_8X8[i] as u8;
+        i += 1;
+    }
+    order
+};
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline]
+fn run_distances(mask: u64) -> (u64, u64, u64) {
+    // Include a virtual nonzero immediately before scan position zero.
+    // Each set bit is within 4, 12 or 24 positions of the preceding nonzero.
+    let previous = (mask << 1) | 1;
+    let near2 = previous | (previous << 1);
+    let near4 = near2 | (near2 << 2);
+    let near12 = near4 | (near4 << 4) | (near4 << 8);
+    let near24 = near12 | (near12 << 12);
+    (near4, near12, near24)
+}
+
 #[cfg(target_arch = "x86_64")]
 mod x86 {
     use core::arch::x86_64::{
@@ -87,17 +111,7 @@ mod x86 {
         _mm512_slli_epi16, _mm512_test_epi8_mask,
     };
 
-    use super::{EXPENSIVE_COEFF_COST, H264_ZIGZAG_8X8, eliminate};
-
-    const SCAN: [u8; 64] = {
-        let mut order = [0; 64];
-        let mut i = 0;
-        while i < order.len() {
-            order[i] = H264_ZIGZAG_8X8[i] as u8;
-            i += 1;
-        }
-        order
-    };
+    use super::{EXPENSIVE_COEFF_COST, H264_ZIGZAG_8X8, SCAN, eliminate, run_distances};
 
     const INDEX: [u8; 64] = {
         let mut index = [0; 64];
@@ -112,13 +126,7 @@ mod x86 {
     #[target_feature(enable = "popcnt")]
     #[inline]
     fn run_cost(mask: u64) -> u32 {
-        // Include a virtual nonzero immediately before scan position zero.
-        // The run costs are the counts within 4, 12 and 24 positions.
-        let previous = (mask << 1) | 1;
-        let near2 = previous | (previous << 1);
-        let near4 = near2 | (near2 << 2);
-        let near12 = near4 | (near4 << 4) | (near4 << 8);
-        let near24 = near12 | (near12 << 12);
+        let (near4, near12, near24) = run_distances(mask);
         (mask & near4).count_ones() + (mask & near12).count_ones() + (mask & near24).count_ones()
     }
 
@@ -197,3 +205,100 @@ mod x86 {
 
 #[cfg(target_arch = "x86_64")]
 pub(super) use x86::{avx2, icl};
+
+#[cfg(target_arch = "aarch64")]
+mod arm {
+    use core::arch::aarch64::{
+        uint8x16_t, uint8x16x4_t, vabsq_s8, vadd_u8, vaddv_u8, vcntq_u8, vcombine_u64, vcreate_u64,
+        vget_high_u8, vget_lane_u64, vget_low_u8, vld1q_s16, vld1q_u8, vmaxvq_u8, vmulq_u8,
+        vorrq_u8, vpadd_u8, vpaddq_u8, vqmovn_high_s16, vqmovn_s16, vqtbl4q_u8,
+        vreinterpret_u64_u8, vreinterpretq_u8_s8, vreinterpretq_u8_u64, vshl_n_u8,
+    };
+
+    use super::{EXPENSIVE_COEFF_COST, H264_ZIGZAG_8X8, SCAN, eliminate, run_distances};
+
+    const BIT_WEIGHTS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    unsafe fn pack(levels: *const i16) -> uint8x16_t {
+        // SAFETY: each caller supplies 16 consecutive levels.
+        unsafe {
+            let low = vld1q_s16(levels);
+            let high = vld1q_s16(levels.add(8));
+            vreinterpretq_u8_s8(vabsq_s8(vqmovn_high_s16(vqmovn_s16(low), high)))
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn block_cost(levels: &[i16; 64], count: u32) -> u32 {
+        if count <= 2 {
+            // The first eight scan positions can only have run cost 3 or 2.
+            // Stop here if all levels are present in this prefix.
+            let mut left = count;
+            let mut cost = 0;
+            let mut next = 0;
+            for (position, &index) in H264_ZIGZAG_8X8[..8].iter().enumerate() {
+                match levels[index].unsigned_abs() {
+                    0 => {}
+                    1 => {
+                        cost += 2 + u32::from(position - next < 4);
+                        left -= 1;
+                        if left == 0 {
+                            return cost;
+                        }
+                        next = position + 1;
+                    }
+                    _ => return EXPENSIVE_COEFF_COST,
+                }
+            }
+        }
+        // SAFETY: the level and index arrays cover all four 16-lane loads,
+        // and the weight table contains one full vector.
+        unsafe {
+            let first = pack(levels.as_ptr());
+            let second = pack(levels.as_ptr().add(16));
+            let third = pack(levels.as_ptr().add(32));
+            let fourth = pack(levels.as_ptr().add(48));
+            let combined = vorrq_u8(vorrq_u8(first, second), vorrq_u8(third, fourth));
+            if vmaxvq_u8(combined) > 1 {
+                return EXPENSIVE_COEFF_COST;
+            }
+            let bytes = uint8x16x4_t(first, second, third, fourth);
+            let weights = vld1q_u8(BIT_WEIGHTS.as_ptr());
+            let weighted_scan = |offset| {
+                let order = vld1q_u8(SCAN.as_ptr().add(offset));
+                vmulq_u8(vqtbl4q_u8(bytes, order), weights)
+            };
+            let low = vpaddq_u8(weighted_scan(0), weighted_scan(16));
+            let high = vpaddq_u8(weighted_scan(32), weighted_scan(48));
+            let pairs = vpaddq_u8(low, high);
+            let mask = vpadd_u8(vget_low_u8(pairs), vget_high_u8(pairs));
+            let mask = vget_lane_u64::<0>(vreinterpret_u64_u8(mask));
+            let (near4, near12, near24) = run_distances(mask);
+            // The nested distances give each coefficient a weight from 0
+            // to 3. Count its low bit and high bit in parallel.
+            let odd = mask & (near4 ^ near12 ^ near24);
+            let twice = mask & near12;
+            let fields = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(odd), vcreate_u64(twice)));
+            let counts = vcntq_u8(fields);
+            let weighted = vadd_u8(vget_low_u8(counts), vshl_n_u8::<1>(vget_high_u8(counts)));
+            u32::from(vaddv_u8(weighted))
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub(in crate::codec_txfm) unsafe fn neon(
+        levels: &mut [[i16; 64]; 4],
+        counts: [u32; 4],
+        limits: (u32, u32),
+    ) -> u8 {
+        eliminate(levels, counts, limits, |block, count| {
+            block_cost(block, count)
+        })
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(super) use arm::neon;
