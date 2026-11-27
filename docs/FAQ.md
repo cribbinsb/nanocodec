@@ -285,6 +285,34 @@ without FFmpeg's hand-written SIMD kernels), decode alone on both sides, stream 
 AVX2, AVX-512, NEON and WASM for AV1 and VP9, plus WASM for the kernels HEVC and VVC share; VVC's native (x86/Arm) and H.264's 10-bit paths
 are scalar so far.
 
+## Which resilience tools does each codec support?
+
+Checked by running the encoder (2026-11-27, `tools/ci/realuse_conformance.sh`: every stream below decodes
+bit-exactly against our reconstruction in both standard decoders of its codec and in ours, with a simulated
+loss where the row names one). "Yes" means the encoder codes it, alone and combined with the other columns,
+except where a cell says otherwise.
+
+| Codec | Temporal layers | Long-term reference (LTR) | Intra refresh | Key frame on request | Loss recovery (feedback) |
+|---|---|---|---|---|---|
+| H.264 | yes (2-3, fixed or adaptive) | yes | yes | yes | from the LTR, else a key frame |
+| HEVC | yes | yes | yes | yes | from the LTR, else a key frame |
+| VVC | yes | yes | yes | yes | from the LTR, else a key frame |
+| AV1 | yes | yes | yes¹ | yes | from the LTR, else a key frame |
+| VP9 | yes | yes | no² | yes | from the LTR, else a key frame |
+| AV2 | yes | yes | no² | yes | from the LTR, else a key frame |
+
+- With temporal layers, LTRs are marked on base-layer frames and intra refresh sweeps across the base-layer
+  frames only (as many as cover the period, at least two). With an LTR, intra refresh restarts its sweep at a
+  recovery frame.
+- ¹ AV1's intra refresh repairs a decoder whose reference pictures are wrong; a standard decoder (dav1d,
+  aomdec) that missed a whole frame stops there, because inter frames load the probability tables their
+  reference saved: after a dropped frame, recovery is by LTR or key frame.
+- ² Refused: VP9's backward-adapted probabilities and previous-frame motion vectors, and AV2's
+  `primary_ref_frame`, carry state a lost frame changes, so vpxdec and avmdec do not recover by a sweep
+  ([handoff](handoff/loss-resilience.md#intra-refresh-after-a-dropped-frame-2026-11-15)).
+- Not combined: intra refresh with spatial layers (SVC) or with an explicit second reference
+  (`refs.second` 1).
+
 ## What is not done
 
 - **Single-threaded** encode and decode; no slices or tiles beyond one per frame.

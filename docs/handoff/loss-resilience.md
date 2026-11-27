@@ -561,6 +561,25 @@ refuse it (`nc-cli` `intra_refresh_cli`). Making them recover needs
 error-resilient inter frames under refresh (VP9) or `primary_ref_frame`
 none (AV2), a bit cost not worth paying while refresh is low priority.
 
+## VVC LTR; intra refresh with layers and with LTR (2026-11-27)
+
+- **VVC LTR** (`nc-vvc` `references.rs`): the long-term slot's picture stays
+  listed (inactive) in every picture's RPL0 as a short-term entry, as HEVC's
+  backend does, with 16-bit POC LSBs to reach `MAX_REFERENCE_AGE`; a recovery
+  picture lists it alone. No TMVP on a recovery picture (the long-term slot
+  keeps no motion field). Our own decoder's fast path now accepts POC gaps
+  (lost pictures) instead of refusing them.
+- **Intra refresh with fixed temporal layers** (`nc-encoder` `refresh.rs`,
+  `Encoder::encode`): the sweep advances on base-layer frames only, over
+  `ceil(period / mini-GOP)` of them (at least two). Upper-layer frames code no
+  window: nothing in the base layer predicts from them, so they are clean once
+  the base layer is.
+- **Intra refresh with LTR**: a recovery frame restarts the sweep (a receiver
+  that never lost a frame may hold the LTR partly dirty).
+- Checked in `tools/ci/realuse_conformance.sh`, which now covers VVC (VVdeC +
+  ffmpeg) and VP9 (vpxdec + ffmpeg) too; the resilience matrix is in
+  docs/FAQ.md.
+
 ## Summary and next steps
 
 - Works: closed loop for all five codecs, Default and Fast, LTR and
