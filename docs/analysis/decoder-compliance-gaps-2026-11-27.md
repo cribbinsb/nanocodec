@@ -121,7 +121,7 @@ conformance.
 
 2026-11-27 (`tools/dev/av2_foreign/compare.py`, 128 streams with the newer
 dav2d-test-data vectors, 10-bit, tile, scaling, MFH and bridge streams): 89
-bit-exact with avmdec and dav2d 237229e, 15 more with avmdec alone (the
+bit-exact with avmdec and dav2d 237229e, 18 more with avmdec alone (the
 pinned dav2d predates those vectors; avmdec's hashes match the vectors'
 meson.build). Fixes ported from upstream dav2d (d5c6a57f) and checked against
 AVM v1.0.0: 256x256 blocks in 64x64 pieces (a panic before), chroma contexts
@@ -131,8 +131,8 @@ type, restoration units per tile row, boundary partitions, chroma transform
 sets, compound syntax for same-order references, same-order and overlay
 references in the temporal motion setup, TIP references and dav2d's
 reference order, TIP frames' signalled primary reference (S-frame vector).
-Left: 4:2:2/4:4:4/4:0:0 (out of scope), bridge frames, and the
-`kf-refresh-slot0` / `clk-kf70` vectors (key-frame slot refresh and
+Left: 4:2:2/4:4:4/4:0:0 (out of scope) and the
+`clk-kf70` vector (key-frame slot refresh and
 closed-loop key frame order hint, dav2d b91bd1f6, d795ca4f, 236742f2,
 fe2ef786).
 
