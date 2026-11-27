@@ -126,7 +126,8 @@ def identity(runs: list[Path], timing_runs: list[Path] = (), anchors: Path | Non
                                     "in any anchor store")
         build, flags = store_records(where["store"], anchors)
         entry = {"sha256": binaries[name], "store": where["store"]}
-        if name == OURS:
+        # our encoder, or a history day's build of it (nanocodec-<commit>: its store's BUILD.json)
+        if name == OURS or name.startswith(OURS + "-"):
             if not build.get(OURS, {}).get("commit"):
                 raise ProvenanceRefusal(f"V25: store {where['store']} records no commit for "
                                         "our encoder")

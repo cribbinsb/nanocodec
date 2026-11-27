@@ -784,8 +784,12 @@ def exclusion_check(fam, family: str, missing: dict, logs: dict, init_s: float) 
     and kept clips (overshoot marks the hard clips), and our encoders' BD-J there and on all
     their clips. Ours doing better on those clips means leaving them out favours the family."""
     gone, kept = sorted(missing), sorted(logs[family])
+    # only clips the family coded: a history family was never coded on the clips outside the
+    # history subset that the zero line's run covers, so those "missing" clips have no points
+    coded = lambda clips: [c for c in clips if fam[family].get(c)]  # noqa: E731
     overshoot = lambda clips: float(np.mean([  # noqa: E731
-        compliance_figures(fam[family][c], init_s)["mean_rate_over_target"] for c in clips])) if clips else None
+        compliance_figures(fam[family][c], init_s)["mean_rate_over_target"]
+        for c in coded(clips)])) if coded(clips) else None
     ours = [f for f in logs if f.startswith(OURS_PREFIX)]
     ours_j = lambda clips: [logs[f][c]["j"] for f in ours for c in clips  # noqa: E731
                             if c in logs[f]]
