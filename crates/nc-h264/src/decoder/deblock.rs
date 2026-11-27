@@ -50,6 +50,8 @@ pub(super) struct SliceFilter {
     pub chroma_qp_offset: [i8; 2],
     /// A B slice: its macroblocks may predict from list 1.
     pub b_slice: bool,
+    /// An SP or SI slice: its macroblocks filter as intra ones (§8.7.2.1).
+    pub switching: bool,
     /// `QpBdOffsetC`: chroma QPs start at its negative.
     qp_bd_offset_c: i32,
     /// The thresholds at each average QP (biased by [`QP_BIAS`]), under
@@ -62,12 +64,14 @@ impl SliceFilter {
         control: DeblockControl,
         chroma_qp_offset: [i8; 2],
         b_slice: bool,
+        switching: bool,
         depths: BitDepths,
     ) -> Self {
         Self {
             control,
             chroma_qp_offset,
             b_slice,
+            switching,
             qp_bd_offset_c: 6 * depths.chroma.above_eight() as i32,
             thresholds: core::array::from_fn(|index| {
                 Thresholds::at_average(index as i32 - QP_BIAS, control)
@@ -185,18 +189,24 @@ fn deblock_rows<T: Pixel>(
     planes: &mut Planes<'_, T>,
     rows: Range<usize>,
 ) {
-    match (ctx.slices.iter().any(|s| s.b_slice), ctx.field) {
-        (true, false) => deblock_rows_of::<true, false, T>(ctx, planes, rows),
-        (false, false) => deblock_rows_of::<false, false, T>(ctx, planes, rows),
-        (true, true) => deblock_rows_of::<true, true, T>(ctx, planes, rows),
-        (false, true) => deblock_rows_of::<false, true, T>(ctx, planes, rows),
+    let b_slice = ctx.slices.iter().any(|s| s.b_slice);
+    let switching = ctx.slices.iter().any(|s| s.switching);
+    match (b_slice, ctx.field, switching) {
+        (true, false, false) => deblock_rows_of::<true, false, false, T>(ctx, planes, rows),
+        (true, false, true) => deblock_rows_of::<true, false, true, T>(ctx, planes, rows),
+        (true, true, false) => deblock_rows_of::<true, true, false, T>(ctx, planes, rows),
+        (true, true, true) => deblock_rows_of::<true, true, true, T>(ctx, planes, rows),
+        (false, false, false) => deblock_rows_of::<false, false, false, T>(ctx, planes, rows),
+        (false, false, true) => deblock_rows_of::<false, false, true, T>(ctx, planes, rows),
+        (false, true, false) => deblock_rows_of::<false, true, false, T>(ctx, planes, rows),
+        (false, true, true) => deblock_rows_of::<false, true, true, T>(ctx, planes, rows),
     }
 }
 
 /// [`deblock_rows`] of a picture with (`BI`) or without B slices, a field
-/// (`FIELD`) or a frame.
+/// (`FIELD`) or a frame, and with (`SW`) or without SP / SI slices.
 #[inline(never)]
-fn deblock_rows_of<const BI: bool, const FIELD: bool, T: Pixel>(
+fn deblock_rows_of<const BI: bool, const FIELD: bool, const SW: bool, T: Pixel>(
     ctx: &DeblockContext<'_>,
     planes: &mut Planes<'_, T>,
     rows: Range<usize>,
@@ -218,7 +228,7 @@ fn deblock_rows_of<const BI: bool, const FIELD: bool, T: Pixel>(
     }
     let [luma, cb, cr] = planes;
     for addr in rows.start * width_mbs..rows.end * width_mbs {
-        let Some(bs) = strengths::<BI, FIELD, T>(mbs, width_mbs, (first_slice, slices), addr)
+        let Some(bs) = strengths::<BI, FIELD, SW, T>(mbs, width_mbs, (first_slice, slices), addr)
         else {
             continue;
         };
@@ -309,7 +319,7 @@ fn filter_qp(mb: &MbState) -> i32 {
 
 /// The boundary strengths of macroblock `addr`, or `None` when it is not
 /// filtered or every strength is 0.
-fn strengths<const BI: bool, const FIELD: bool, T>(
+fn strengths<const BI: bool, const FIELD: bool, const SW: bool, T>(
     mbs: &[MbState],
     width_mbs: usize,
     (first_slice, slices): (u32, &[SliceFilter]),
@@ -336,7 +346,33 @@ fn strengths<const BI: bool, const FIELD: bool, T>(
     let [vertical, horizontal] = &mut out;
     direction_strengths::<0, BI, FIELD, T>(mb, left, q_uniform, vertical);
     direction_strengths::<1, BI, FIELD, T>(mb, above, q_uniform, horizontal);
+    if SW {
+        switching_strengths::<FIELD>(&mut out, (mb, [left, above]), (first_slice, slices));
+    }
     (out != [[[0; 4]; 4]; 2]).then_some(out)
+}
+
+/// Raise the strengths of a macroblock's edges that have a macroblock of
+/// an SP or SI slice on either side to the intra ones (§8.7.2.1: bS 4 on
+/// macroblock edges, but 3 on the horizontal ones of a field, 3 inside).
+fn switching_strengths<const FIELD: bool>(
+    out: &mut Strengths,
+    (mb, neighbours): (&MbState, [Option<&MbState>; 2]),
+    (first_slice, slices): (u32, &[SliceFilter]),
+) {
+    let switching = |m: &MbState| slices[(m.slice - first_slice) as usize].switching;
+    let inside = switching(mb);
+    for (dir, (edges, neighbour)) in out.iter_mut().zip(neighbours).enumerate() {
+        if inside {
+            for edge in &mut edges[1..] {
+                *edge = [BS_INTRA; 4];
+            }
+        }
+        if neighbour.is_some_and(|n| inside || switching(n)) {
+            let strong = !FIELD || dir == 0;
+            edges[0] = [if strong { BS_INTRA_MB_EDGE } else { BS_INTRA }; 4];
+        }
+    }
 }
 
 /// The strengths of the four luma edges of direction `DIR` (0 vertical) of

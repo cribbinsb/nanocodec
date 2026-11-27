@@ -375,6 +375,11 @@ impl<T> MbSyntax for CabacSyntax<'_, T> {
                 })
             }
             SliceType::B => Ok(self.b_mb_type(nb)),
+            // Refused at the slice header (`switching::parse`): no profile
+            // has CABAC SI slices.
+            SliceType::Si => Err(DecodeError::Unsupported(
+                "H264 SP/SI slices outside the Extended profile",
+            )),
         }
     }
 

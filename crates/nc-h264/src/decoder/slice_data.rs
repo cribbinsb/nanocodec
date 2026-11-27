@@ -153,7 +153,7 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
         let slice_type = self.params.slice_type;
         loop {
             self.macroblock(syntax, addr, |syntax, nb| {
-                slice_type != SliceType::I && syntax.mb_skip_flag(slice_type, nb)
+                !slice_type.is_intra() && syntax.mb_skip_flag(slice_type, nb)
             })?;
             addr = self.next_addr(addr);
             if syntax.end_of_slice() {
@@ -166,7 +166,7 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
     pub fn cavlc(&mut self, syntax: &mut CavlcSyntax<'_, '_, T>, first_mb: usize) -> Result<()> {
         let mut addr = first_mb;
         loop {
-            if self.params.slice_type != SliceType::I {
+            if !self.params.slice_type.is_intra() {
                 let run = syntax.mb_skip_run()? as usize;
                 if run > self.mbs.len() {
                     return Err(DecodeError::Malformed("mb_skip_run"));

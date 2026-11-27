@@ -143,6 +143,8 @@ Sharp_MP_Field_3_B
 Sharp_MP_PAFF_1r2
 Sharp_MP_PAFF_2r
 SL1_SVA_B
+SP1_BT_A
+sp2_bt_b
 SVA_BA1_B
 SVA_BA2_D
 SVA_Base_B

@@ -37,6 +37,11 @@ impl Scan {
     pub fn of(field: bool) -> &'static Self {
         if field { &Self::FIELD } else { &Self::FRAME }
     }
+
+    /// The raster position of each 4x4 scan index.
+    pub fn four(&self) -> &[usize; 16] {
+        &self.four
+    }
 }
 
 /// `QP % 6` period of the scaling factors.

@@ -85,6 +85,8 @@ pub(super) enum MbKind {
     /// `Intra_16x16` with its prediction mode (Table 7-11).
     Intra16x16(u8),
     IPcm,
+    /// `SI` (Table 7-12): `Intra_4x4` prediction, reconstructed by §8.6.2.
+    Si,
     PSkip,
     /// `B_Skip`: direct prediction, no residual.
     BSkip,
@@ -245,8 +247,14 @@ impl MbState {
     pub fn is_intra(&self) -> bool {
         matches!(
             self.kind,
-            MbKind::IntraNxN | MbKind::Intra16x16(_) | MbKind::IPcm
+            MbKind::IntraNxN | MbKind::Intra16x16(_) | MbKind::IPcm | MbKind::Si
         )
+    }
+
+    /// `I_NxN` or `SI`: macroblocks with `Intra_4x4` / `Intra_8x8`
+    /// prediction modes per block (§8.3.1.1).
+    pub fn has_block_modes(&self) -> bool {
+        matches!(self.kind, MbKind::IntraNxN | MbKind::Si)
     }
 
     /// `P_Skip` or `B_Skip`.

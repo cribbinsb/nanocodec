@@ -20,6 +20,8 @@ use crate::tables::cavlc::{
 /// Largest `mb_type` of I slices (Table 7-11), P slices (Table 7-13 + 26)
 /// and B slices (Table 7-14 + 26).
 const MAX_MB_TYPE_I: u32 = 25;
+/// Largest `mb_type` of SI slices (Table 7-12: `SI`, then the I types).
+const MAX_MB_TYPE_SI: u32 = MAX_MB_TYPE_I + 1;
 const MAX_MB_TYPE_P: u32 = 30;
 const MAX_MB_TYPE_B: u32 = 48;
 /// Largest `sub_mb_type` of P slices (Table 7-17) and B slices (Table 7-18).
@@ -319,6 +321,7 @@ impl<T> MbSyntax for CavlcSyntax<'_, '_, T> {
     fn mb_type(&mut self, slice: SliceType, _nb: &Neighbours<'_>) -> Result<u32> {
         let max = match slice {
             SliceType::I => MAX_MB_TYPE_I,
+            SliceType::Si => MAX_MB_TYPE_SI,
             SliceType::P => MAX_MB_TYPE_P,
             SliceType::B => MAX_MB_TYPE_B,
         };

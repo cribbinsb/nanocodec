@@ -491,6 +491,7 @@ impl<T: H264Sample> Core<T> {
             header.deblock,
             pps.chroma_qp_offset,
             header.slice_type == SliceType::B,
+            header.switching.is_some(),
             sps.depths,
         ));
         // Within the picture's budget (`start_picture`) unless the stream
@@ -532,6 +533,7 @@ impl<T: H264Sample> Core<T> {
             transform_8x8_mode: pps.transform_8x8_mode,
             constrained_intra_pred: pps.constrained_intra_pred,
             monochrome: sps.monochrome,
+            switching: header.switching.is_some(),
             dequantiser: &dequantiser,
             qp_bd_offset: 6 * sps.depths.luma.above_eight() as i32,
             pcm_bits: [sps.depths.luma.bits(), sps.depths.chroma.bits()],
@@ -547,6 +549,7 @@ impl<T: H264Sample> Core<T> {
             ),
             constrained_intra_pred: pps.constrained_intra_pred,
             monochrome: sps.monochrome,
+            switching: header.switching,
             depths: sps.depths,
         };
         let mut decoder = SliceDecoder {
@@ -570,17 +573,7 @@ impl<T: H264Sample> Core<T> {
             #[cfg(feature = "analysis")]
             cabac: pps.cabac,
         };
-        if pps.cabac {
-            let engine = Cabac::new(
-                reader.remaining_bytes(),
-                header.slice_type,
-                header.cabac_init_idc,
-                header.qp,
-            )?;
-            decoder.cabac(&mut CabacSyntax::new(engine), header.first_mb)?;
-        } else {
-            decoder.cavlc(&mut CavlcSyntax::new(reader, &self.cavlc), header.first_mb)?;
-        }
+        decode_macroblocks(&mut decoder, reader, (pps, header), &self.cavlc)?;
         current.decoded += decoder.decoded;
         Ok(())
     }
@@ -694,6 +687,26 @@ impl<T: H264Sample> Core<T> {
     }
 }
 
+/// The macroblock loop of a slice over its data, by entropy coder.
+fn decode_macroblocks<T: H264Sample>(
+    decoder: &mut SliceDecoder<'_, T>,
+    reader: Reader<'_>,
+    (pps, header): (&Pps, &SliceHeader),
+    cavlc: &CavlcTables,
+) -> Result<()> {
+    if pps.cabac {
+        let engine = Cabac::new(
+            reader.remaining_bytes(),
+            header.slice_type,
+            header.cabac_init_idc,
+            header.qp,
+        )?;
+        decoder.cabac(&mut CabacSyntax::new(engine), header.first_mb)
+    } else {
+        decoder.cavlc(&mut CavlcSyntax::<T>::new(reader, cavlc), header.first_mb)
+    }
+}
+
 /// The weighting of a slice's predictions (§8.4.2.3).
 fn weighting<'a, T: H264Sample>(
     header: &'a SliceHeader,
@@ -740,7 +753,7 @@ fn ref_lists<T: H264Sample>(
         SliceType::B => {
             dpb.b_ref_lists(current, header.num_ref_idx_active, &header.modifications)?
         }
-        SliceType::I => [Vec::new(), Vec::new()],
+        SliceType::I | SliceType::Si => [Vec::new(), Vec::new()],
     };
     if lists
         .iter()

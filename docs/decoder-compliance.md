@@ -35,7 +35,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 
 | Codec | implemented | in progress | open | proposed exception |
 |---|---|---|---|---|
-| H.264 | 3 | 4 | 1 | 2 |
+| H.264 | 4 | 4 | 1 | 2 |
 | HEVC | 0 | 1 | 1 | 1 |
 | VVC | 0 | 4 | 2 | 1 |
 | AV1 | 0 | 1 | 1 | 1 |
@@ -53,7 +53,8 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 | 4:2:2 and 4:4:4 chroma, separate colour planes, lossless transform bypass, more than 10 bits | H.264 §7.4.2.1.1, §8.5.15, A.2.6 to A.2.11 | High 4:2:2, High 4:4:4 Predictive, their Intra profiles | in progress (non-4:2:0 chroma agent: H.264 High 4:2:2 / 4:4:4) | `H264 chroma format above 4:2:0` `H264 separate colour planes` `H264 lossless transform bypass` `H264 bit depth above 10` |
 | Slice groups (FMO) and arbitrary slice order (ASO) | H.264 §7.3.2.2, §8.2.2, §7.4.1.2.4 | Baseline, Extended | implemented (2026-11-27): all seven map types (`decoder/slice_groups.rs`), any slice order; suite FM1_BT_B, FM1_FT_E, FM2_SVA_C and the JM streams jm_base_aso, jm_base_fmo_dispersed_aso, jm_ext_dp_aso decode MD5-exact (`--suite h264`, `--suite h264-jm`) | |
 | Redundant pictures | H.264 §7.3.2.2 `redundant_pic_cnt_present_flag` | Baseline, Extended | implemented (2026-11-27): redundant coded pictures are discarded, as §7.4.3 allows when the primary one is decoded; jm_base_redundant decodes MD5-exact (`--suite h264-jm`; the suite has no such stream) | |
-| Data partitioning (NAL types 2 to 4), SP/SI slices | H.264 §7.3.2.9, §8.6 | Extended | in progress (H.264 Baseline/Extended agent) | `H264 data partitioning` `H264 SP/SI slices` |
+| SP/SI slices | H.264 §7.3.3, §8.6 | Extended | implemented (2026-11-27): SP slices (§8.6.1, and §8.6.2 for `sp_for_switch_flag`) and SI slices (`decoder/switching.rs`); suite SP1_BT_A, sp2_bt_b and the JM stream jm_ext_si decode MD5-exact. No available stream codes SI macroblocks (JM's encoder disables them) or switching SP slices, so §8.6.2 runs on no reference stream yet | |
+| Data partitioning (NAL types 2 to 4) | H.264 §7.3.2.9, §8.2.3 | Extended | in progress (H.264 Baseline/Extended agent) | `H264 data partitioning` |
 | Monochrome (4:0:0) with an odd cropped size | H.264 §7.4.2.1.1 frame cropping | High and above | open | `odd cropped 4:0:0 size` |
 | MVC (multiview, stereo) | H.264 Annex H | Multiview High, Stereo High | proposed exception (owner to confirm): stereo/multiview video, never produced by live camera encoders or browsers; the base view already decodes | |
 | SVC (scalable) | H.264 Annex G | Scalable Baseline/High | proposed exception (owner to confirm): no browser or WebRTC stack decodes H.264 SVC enhancement layers and current encoders do not produce them; the base layer already decodes | |
@@ -65,6 +66,7 @@ Not feature gaps:
 | `H264 bit depth above 8` | API contract: a deeper stream through the 8-bit call; `push_nal` decodes it. |
 | `H264 packet allocation limit` | Resource bound on one packet's size against hostile input. |
 | `several pictures in one packet` | API contract of the one-picture-per-packet call; `push_nal` takes any NAL sequence. |
+| `H264 SP/SI slices outside the Extended profile` | Bitstream conformance: SP and SI slices exist only in the Extended profile (Annex A.2.3), which has no CABAC, 8x8 transform or deeper samples; a stream combining them is in no profile. |
 
 ## HEVC [hevc]
 

@@ -1,14 +1,14 @@
-//! H.264 decoder for the High and High 10 profiles (Annex A.2.4, A.2.5):
-//! I, P and B slices of 8- to 10-bit 4:2:0 or 4:0:0 video in frames and
-//! field pictures (PAFF), CAVLC and CABAC, 8x8 transforms and intra
-//! prediction, scaling matrices, spatial and temporal direct prediction,
-//! explicit and implicit weighted prediction, any number of slices per
-//! picture in any order, slice groups (FMO), redundant pictures
-//! (discarded), long-term references, memory management operations and
-//! `frame_num` gaps. That covers the Baseline, Main, High and High 10
-//! streams without MBAFF frames. Everything else (MBAFF frames, SP/SI
-//! slices, data partitioning, other chroma formats, deeper samples) is
-//! rejected as unsupported.
+//! H.264 decoder for the High and High 10 profiles (Annex A.2.4, A.2.5)
+//! and the Extended profile's SP and SI slices (A.2.3): I, P, B, SP and SI
+//! slices of 8- to 10-bit 4:2:0 or 4:0:0 video in frames and field pictures
+//! (PAFF), CAVLC and CABAC, 8x8 transforms and intra prediction, scaling
+//! matrices, spatial and temporal direct prediction, explicit and implicit
+//! weighted prediction, any number of slices per picture in any order,
+//! slice groups (FMO), redundant pictures (discarded), long-term
+//! references, memory management operations and `frame_num` gaps. That
+//! covers the Baseline, Main, High and High 10 streams without MBAFF
+//! frames. Everything else (MBAFF frames, data partitioning, other chroma
+//! formats, deeper samples) is rejected as unsupported.
 //!
 //! Module map:
 //! - parameter sets and headers: `sps`, `pps`, `scaling`, `slice`, `poc`,
@@ -22,7 +22,8 @@
 //!   `syntax` (the entropy interface) with `cavlc` / `vlc` and
 //!   `cabac_syntax` / `cabac`, `mbstate` (neighbour state), `mvpred`,
 //!   `direct` (B direct prediction);
-//! - reconstruction: `recon`, `intra`, `inter`, `transform`, `deblock`;
+//! - reconstruction: `recon`, `intra`, `inter`, `transform`, `deblock`,
+//!   `switching` (the requantisation of SP and SI slices);
 //! - `reader`: the RBSP bit reader;
 //! - `stats`: coding-tool analysis (feature `analysis`;
 //!   `Decoder::collect_stats`).
@@ -62,6 +63,7 @@ mod sps;
 #[cfg(feature = "analysis")]
 mod stats;
 mod structure;
+mod switching;
 mod syntax;
 #[cfg(test)]
 mod tests;
