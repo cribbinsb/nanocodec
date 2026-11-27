@@ -6569,6 +6569,20 @@ impl Dsp {
 }
 
 impl Dsp {
+    /// Sum of squared differences of a 4×4 source and a raster-order predictor.
+    ///
+    /// # Panics
+    /// If the source has fewer than four columns or rows.
+    #[must_use]
+    pub fn sse_4x4_packed(&self, src: &PlaneView<'_>, pred: &[u8; 16]) -> u32 {
+        assert!(
+            src.width() >= 4 && src.height() >= 4,
+            "short 4x4 SSE source"
+        );
+        // SAFETY: the source dimensions and the dispatch ISA were checked.
+        unsafe { (self.diff.sse_4x4_packed)(src, pred) }
+    }
+
     /// Sum of squared differences between two equally sized planes.
     ///
     /// # Panics

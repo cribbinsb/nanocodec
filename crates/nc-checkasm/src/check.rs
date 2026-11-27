@@ -168,6 +168,14 @@ fn check_case(
         }
     };
 
+    if (w, h) == (4, 4) {
+        let packed = std::array::from_fn(|i| ref_views[0].row(i / 4)[i % 4]);
+        compare(
+            "sse_4x4_packed",
+            &[candidate.sse_4x4_packed(&src_view, &packed)],
+            &[reference.sse_4x4_packed(&src_view, &packed)],
+        );
+    }
     compare(
         "sad",
         &[candidate.sad(size, &src_view, &ref_views[0])],

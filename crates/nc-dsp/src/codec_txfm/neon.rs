@@ -476,23 +476,20 @@ pub(crate) unsafe fn h264_forward_4x4_pixels(
     pred: &[u8; 16],
     out: &mut [i16; 16],
 ) {
-    use crate::simd::neon::I16x4;
+    use crate::simd::neon::{I16x4, load_u8_4x4};
     use core::arch::aarch64::{
-        vdupq_n_u32, vget_high_s16, vget_low_s16, vget_low_u8, vld1q_u8, vreinterpret_s16_s32,
-        vreinterpret_s32_s16, vreinterpretq_u8_u32, vsetq_lane_u32, vst1_s16, vsubl_high_u8,
-        vtrn1_s16, vtrn1_s32, vtrn2_s16, vtrn2_s32, vuzp1q_s16, vuzp2q_s16,
+        vget_high_s16, vget_low_s16, vget_low_u8, vld1q_u8, vreinterpret_s16_s32,
+        vreinterpret_s32_s16, vst1_s16, vsubl_high_u8, vtrn1_s16, vtrn1_s32, vtrn2_s16, vtrn2_s32,
+        vuzp1q_s16, vuzp2q_s16,
     };
 
-    let (source, stride) = (src.data().as_ptr(), src.stride());
-    // SAFETY: each source row covers four bytes, including unaligned rows,
-    // and the packed predictor holds one vector.
+    // SAFETY: the source covers four readable bytes in each of four rows,
+    // including unaligned rows, and the packed predictor holds one vector.
     let (source, pred) = unsafe {
-        let row = |y| source.add(y * stride).cast::<u32>().read_unaligned();
-        let packed = vdupq_n_u32(row(0));
-        let packed = vsetq_lane_u32::<1>(row(1), packed);
-        let packed = vsetq_lane_u32::<2>(row(2), packed);
-        let packed = vsetq_lane_u32::<3>(row(3), packed);
-        (vreinterpretq_u8_u32(packed), vld1q_u8(pred.as_ptr()))
+        (
+            load_u8_4x4(src.data().as_ptr(), src.stride()),
+            vld1q_u8(pred.as_ptr()),
+        )
     };
     let low = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(source), vget_low_u8(pred)));
     let high = vreinterpretq_s16_u16(vsubl_high_u8(source, pred));

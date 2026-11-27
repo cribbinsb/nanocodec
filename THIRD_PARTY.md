@@ -786,6 +786,10 @@ Copyright (c) 2010 The WebM Project authors. All rights reserved.
 Source: https://github.com/webmproject/libvpx, v1.16.0,
 commit `1024874c5919305883187e2953de8fcb4c3d7fa6`.
 
+`crates/nc-dsp/src/diff/packed_sse.rs` uses the 4×4 byte absolute
+difference and dot-product sequence from
+`vpx_dsp/arm/variance_neon_dotprod.c` for packed reconstruction error.
+
 `crates/nc-vp9/src/bool_coder.rs` reimplements the byte-emission algorithm
 from `vpx_dsp/bitwriter.h` and `bitwriter.c`. Its bounded reader follows the
 VP9 boolean decoding specification. Keyframe header syntax was checked
