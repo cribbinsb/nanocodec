@@ -273,7 +273,10 @@ in `crates/nc-dsp/src/codec_txfm/neon_inverse4.rs` follow
 reconstruction in `crates/nc-dsp/src/codec_txfm/neon_inverse16.rs` uses
 the lane MACs and transposed scratch of `ihevc_itrans_recon_16x16.s`. The
 32×32 variant in `crates/nc-dsp/src/codec_txfm/neon_inverse32.rs` follows
-`ihevc_itrans_recon_32x32.s` in the same directory. The Apache License, Version 2.0 is at
+`ihevc_itrans_recon_32x32.s` in the same directory. The Main 10 luma
+interpolation in `crates/nc-dsp/src/high_depth/hevc_mc_neon.rs` follows the
+NEON row schedules in `common/arm/ihevc_hbd_inter_pred_filters_neon_intr.c`.
+The Apache License, Version 2.0 is at
 https://www.apache.org/licenses/LICENSE-2.0.
 
 ## SVT-AV1 — BSD-3-Clause-Clear
