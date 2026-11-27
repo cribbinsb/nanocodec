@@ -133,40 +133,39 @@ impl Projected {
         (y & (self.superblock8 - 1)) * self.stride
     }
 
-    /// Clear the trajectories and maps of the row.
-    fn clear_trajectories(&mut self, (rows, columns): ((usize, usize), (usize, usize))) {
+    /// Clear the trajectories and maps across a superblock row.
+    fn clear_trajectories(&mut self, rows: (usize, usize)) {
         let step = self.step;
-        // The projection block of the load (8 units per sample step), not
-        // the trajectories' reach.
+        let columns = self.columns8;
         let block = PROJECTION_BLOCK * step;
-        let mask = block - 1;
+        // The previous-group links start one projection block in. The
+        // next-group links end one block before the aligned right edge.
+        let previous = columns.min(block);
+        let next = columns.next_multiple_of(block).saturating_sub(block);
         for n in 0..REFERENCES {
             let trajectory = &mut self.trajectories[n];
+            let links = &mut self.links[n];
             for y in (rows.0..rows.1).step_by(step) {
                 let row = (y - rows.0) * self.stride;
                 clear_samples(
-                    &mut trajectory[row + columns.0..row + columns.1],
+                    &mut trajectory[row..row + columns],
                     step,
                     TemporalMv::INVALID,
                 );
-            }
-            let links = &mut self.links[n];
-            for k in 0..MAP_GROUPS {
-                let shift = (k as isize - 1) * block as isize;
-                let start = (columns.0 as isize - shift).max(0) as usize;
-                let end =
-                    (((columns.1 + mask) & !mask) as isize - shift).min(self.columns8 as isize);
-                if end <= start as isize {
-                    continue;
-                }
-                for y in (rows.0..rows.1).step_by(step) {
-                    let row = (y - rows.0) * self.stride;
-                    for cell in links[row + start..row + end as usize]
-                        .iter_mut()
-                        .step_by(step)
-                    {
-                        cell[k] = TrajectoryLink::INVALID;
+                let (left, tail) = links[row..row + columns].split_at_mut(previous);
+                let (middle, right) = tail.split_at_mut(next.saturating_sub(previous));
+                if next == 0 {
+                    for cell in left.iter_mut().step_by(step) {
+                        cell[1] = TrajectoryLink::INVALID;
                     }
+                } else {
+                    for cell in left.iter_mut().step_by(step) {
+                        cell[1..].fill(TrajectoryLink::INVALID);
+                    }
+                }
+                clear_samples(middle, step, [TrajectoryLink::INVALID; MAP_GROUPS]);
+                for cell in right.iter_mut().step_by(step) {
+                    cell[..2].fill(TrajectoryLink::INVALID);
                 }
             }
         }
@@ -254,7 +253,7 @@ impl FrameMotion {
         }
         let trajectories = !field.trajectories.is_empty();
         if trajectories {
-            field.clear_trajectories((rows, columns));
+            field.clear_trajectories(rows);
         }
         for projection in &self.projections {
             if projection.to_current == INVALID_DISTANCE {
