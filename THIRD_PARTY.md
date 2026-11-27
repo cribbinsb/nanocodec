@@ -425,6 +425,9 @@ The wide H-only AV1-family AVX-512 ICL interpolation in
 four-tap dot products and pack-first rounding in dav1d 1.5.4
 `src/x86/mc_avx512.asm` (`PUT_8TAP_H` and `PREP_8TAP_H`,
 BSD-2-Clause).
+The narrow two-axis AV1 kernels in the same module use the packed
+two-row byte dots, alternating vertical word pairs and word dots of
+`put_8tap_8bpc` and `prep_8tap_8bpc` in that source.
 
 The AV1 AVX2 fused warp module (`crates/nc-dsp/src/av1_mc/warp_avx2/fused.rs`)
 ports the packed-byte vertical transpose, alternating row pairs, scalar phase
