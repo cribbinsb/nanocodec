@@ -386,6 +386,7 @@ impl Dsp {
         }
         dsp.cfl_sse = crate::cfl_sse::kernels(Isa::Avx512);
         av2_txfm::avx512::install(&mut dsp.av2_txfm);
+        av2_txfm::avx512::install_typed(&mut dsp.av2_typed);
         dsp.end_of_block = crate::end_of_block::kernel(Isa::Avx512);
         dsp.av1_grain = crate::av1_film_grain::kernels::kernels(Isa::Avx512);
         dsp.av1_lr = crate::av1_restoration::kernels::kernels(Isa::Avx512);
