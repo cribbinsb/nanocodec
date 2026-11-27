@@ -73,3 +73,5 @@ decision.subpel_seed_shift_zero_mv = 0
 rate.key_cap_buffer_first = 0.8
 # The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
 persist.reuse_keys = 2
+# The split override (2026-11-27) is off here: final 600f +0.14 % J [+0.02, +0.28] (1/150), pulse guard +0.77 dB.
+planner.split_override = 0
