@@ -141,6 +141,7 @@ conformant (README:28, STATUS:9/84/788) are about encoding and are not judged he
 | crates/nc-av1/src/lib.rs:10-11 | "aims at full Main profile conformance" | A (an aim) | keep, add "known gaps: subset.rs" |
 | crates/nc-av2/src/general.rs:1-4 | "8-bit 4:2:0 streams of any encoder that follows AVM v1.0.0" | O | "...single-tile 8-bit 4:2:0 streams without reference scaling, MFH or bridge frames"; also drop the stale "blocks still go through the subset" |
 | crates/nc-av2/src/lib.rs:6-9 | "its blocks still go through the subset our encoder writes" | W (stale, understates) | general block layer decodes the 30 foreign streams |
+| tools/bench/pages/decoders.js:129 (new Decoders page, 26e34034d) | "every decoder passes the landing conformance check ... and its conformance suite" | O | "...and is checked on its codec's conformance or test-vector streams (FAQ#conformance): H.264 passes 110 of 190 (interlaced streams are not supported); AV1 and VP9 are checked on libaom/libvpx test vectors; AV2 has no suite" |
 | web/index.html:34 (site) | "every coded version is decoded here by nanocodec's Rust decoder in WebAssembly" | A (demo streams are progressive 8-bit) | — |
 
 ### Internal docs
