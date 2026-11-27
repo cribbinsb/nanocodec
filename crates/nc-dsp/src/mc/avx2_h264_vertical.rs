@@ -139,17 +139,7 @@ unsafe fn narrow<const W: usize>(
                 bytes = _mm_avg_epu8(bytes, integer);
             }
             let out = output.add(y * ds);
-            if W == 4 {
-                out.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(bytes));
-                out.add(ds)
-                    .cast::<i32>()
-                    .write_unaligned(_mm_extract_epi32::<1>(bytes));
-            } else {
-                _mm_storel_epi64(out.cast(), bytes);
-                out.add(ds)
-                    .cast::<i64>()
-                    .write_unaligned(_mm_extract_epi64::<1>(bytes));
-            }
+            store_pair::<W>(out, ds, bytes);
             pairs = [p2, p3, p4, p5];
             (r2, r3, r4) = (r4, r5, r6);
         }
@@ -212,6 +202,64 @@ unsafe fn horizontal_pair<const W: usize>(
         _mm_packus_epi16(both, both)
     } else {
         pack128(words)
+    }
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn store_pair<const W: usize>(out: *mut u8, stride: usize, rows: __m128i) {
+    // SAFETY: the caller provides two independently writable W-byte rows.
+    unsafe {
+        if W == 4 {
+            out.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(rows));
+            out.add(stride)
+                .cast::<i32>()
+                .write_unaligned(_mm_extract_epi32::<1>(rows));
+        } else {
+            _mm_storel_epi64(out.cast(), rows);
+            out.add(stride)
+                .cast::<i64>()
+                .write_unaligned(_mm_extract_epi64::<1>(rows));
+        }
+    }
+}
+
+/// Two-row horizontal interpolation following libavc's packed tap and
+/// quarter-pel averaging schedule.
+/// # Safety
+/// AVX2 is available, W is 4 or 8, height is even and phase is 1–3.
+#[target_feature(enable = "avx2")]
+#[inline]
+pub(super) unsafe fn horizontal<const W: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    height: usize,
+    phase: usize,
+) {
+    crate::mc::generic::check_h264_window(src, ss, dst, ds, (W, height, 5));
+    let weights = WEIGHTS.map(|w| _mm256_set1_epi16(w));
+    // SAFETY: the checked window covers both rows and their six-tap windows.
+    unsafe {
+        let source = src.as_ptr().add(2 * ss);
+        let output = dst.as_mut_ptr();
+        for y in (0..height).step_by(2) {
+            let from = source.add(y * ss);
+            let mut bytes = horizontal_pair::<W>(from, ss, &weights);
+            if phase != 2 {
+                let integer = from.add(2 + phase / 2);
+                let a = load::<W>(integer);
+                let b = load::<W>(integer.add(ss));
+                let pixels = if W == 4 {
+                    _mm_unpacklo_epi32(a, b)
+                } else {
+                    _mm_unpacklo_epi64(a, b)
+                };
+                bytes = _mm_avg_epu8(bytes, pixels);
+            }
+            store_pair::<W>(output.add(y * ds), ds, bytes);
+        }
     }
 }
 
