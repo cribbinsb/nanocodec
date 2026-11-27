@@ -196,7 +196,7 @@ fn class_sums(
         if x >= right {
             continue;
         }
-        let mut unit_sums = [[ClassSum::default(); 16]; CANDIDATES.len()];
+        let mut unit_sums = [[0_u64; 16]; CANDIDATES.len()];
         let luma_len = (right - x) << shift;
         let lx = luma_x as isize;
         for row in y..bottom {
@@ -216,7 +216,10 @@ fn class_sums(
                 };
                 let vertical = 3 * classes(above[at]) + classes(below[at]);
                 let horizontal = 3 * classes(left[at]) + classes(rightward[at]);
-                let error = i64::from(source) - i64::from(recon);
+                // A unit has at most 65,536 samples with biased errors
+                // in 0..=510. Their sum cannot carry into the count.
+                let biased_error = u16::from(source) + 255 - u16::from(recon);
+                let update = (1_u64 << 32) | u64::from(biased_error);
                 let classes = [
                     vertical & 15,
                     horizontal & 15,
@@ -225,13 +228,18 @@ fn class_sums(
                 ]
                 .map(usize::from);
                 for (bins, class) in unit_sums.iter_mut().zip(classes) {
-                    bins[class].count += 1;
-                    bins[class].error += error;
+                    bins[class] += update;
                 }
             }
         }
         for (candidate, bins) in sums.iter_mut().zip(unit_sums) {
-            candidate[unit].copy_from_slice(&bins[..CLASSES]);
+            for (sum, packed) in candidate[unit].iter_mut().zip(bins) {
+                let count = (packed >> 32) as i64;
+                *sum = ClassSum {
+                    count,
+                    error: i64::from(packed as u32) - 255 * count,
+                };
+            }
         }
     }
     sums
