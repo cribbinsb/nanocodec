@@ -16,7 +16,7 @@ pub use generated::{
 
 /// Frame zig-zag scan of a 4x4 block (H.264 §8.5.6, Table 8-13): scan
 /// position → raster index (`row * 4 + column`).
-pub const ZIGZAG_4X4: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
+pub use nc_dsp::H264_ZIGZAG_4X4 as ZIGZAG_4X4;
 
 /// Frame zig-zag scan of an 8x8 block (H.264 §8.5.7, Table 8-14): scan
 /// position → raster index (`row * 8 + column`).

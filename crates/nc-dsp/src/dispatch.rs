@@ -5055,6 +5055,16 @@ impl Dsp {
         unsafe { (self.codec_txfm.quantize)(coeffs, &mf[..period], offset, qbits, H264_MAX_LEVEL) }
     }
 
+    /// Eliminate sparse H.264 inter luma levels in 4×4 transform blocks.
+    /// Limits apply per 8×8 quadrant and then to the whole macroblock.
+    /// Returns the coded quadrant pattern of the retained levels.
+    #[must_use]
+    pub fn h264_eliminate_luma_4x4(&self, levels: &mut [[i16; 16]; 16], limits: (u32, u32)) -> u8 {
+        // SAFETY: the fixed array covers the macroblock and this instance
+        // only installs kernels for instructions its CPU supports.
+        unsafe { (self.codec_txfm.h264_eliminate_luma_4x4)(levels, limits) }
+    }
+
     /// Bit `i` set where `levels[i]` is non-zero.
     ///
     /// # Panics
