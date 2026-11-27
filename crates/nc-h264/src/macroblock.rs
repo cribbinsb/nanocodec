@@ -1389,7 +1389,7 @@ fn apply_planned_dead_zone(levels: &mut [i16], min_level: i32) {
 /// level is kept.
 const NO_DEAD_ZONE: i32 = 1;
 
-/// [`eliminate_sparse_luma`] for 8x8 transform blocks, with the same
+/// Sparse luma elimination for 8x8 transform blocks, with the same
 /// per-8x8 and per-macroblock thresholds. `nonzero` holds each block's
 /// count of non-zero levels (from the quantiser).
 fn eliminate_sparse_luma_8x8(
