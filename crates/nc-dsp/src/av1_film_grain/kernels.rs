@@ -8,6 +8,8 @@ use super::{Av1FilmGrainParams, GrainBlocks, Template};
 use crate::Isa;
 use crate::simd::LOOKUP_TABLE;
 use nc_common::{PlaneView, PlaneViewMut};
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod blocks;
 mod generic;
 
 /// A plane's scaling function for one frame (AV1 §7.18.3.4): the lookup

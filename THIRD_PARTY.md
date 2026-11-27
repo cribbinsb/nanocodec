@@ -643,7 +643,8 @@ Storsjo, Janne Grunau):
   `src/arm/64/filmgrain16.S`).
 - `src/av1_film_grain/kernels/avx512.rs`: 8-bit two-table byte lookup,
   paired luma block rows, grain overlap and chroma scaling indices from
-  `src/x86/filmgrain_avx512.asm`.
+  `src/x86/filmgrain_avx512.asm`. The shared block schedule and NEON
+  application use `src/arm/64/filmgrain.S` and `src/arm/filmgrain.h`.
 
 The browser SIMD128 extensions to `av1_mc/high_mc.rs`, `av1_mc/high_blend.rs`,
 `av1_inverse/high_simd.rs`, `av1_restoration/high_lr.rs`, `deblock/av1_high.rs`

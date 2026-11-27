@@ -1,8 +1,8 @@
 //! Byte grain lookup and block application adapted from dav1d 1.5.4
 //! `src/x86/filmgrain_avx512.asm` (BSD-2-Clause, see `THIRD_PARTY.md`).
 
-use super::{Av1GrainScaling, Kernels, x86};
-use crate::av1_film_grain::{AR_PADDING, Av1FilmGrainParams, BLOCK, GrainBlocks, Random, Template};
+use super::{Av1GrainScaling, Kernels, blocks, x86};
+use crate::av1_film_grain::{Av1FilmGrainParams, GrainBlocks, Template};
 use core::arch::x86_64::{
     __m512i, _mm_setr_epi8, _mm256_loadu_si256, _mm256_maskz_loadu_epi8, _mm256_storeu_si256,
     _mm512_add_epi8, _mm512_add_epi16, _mm512_avg_epu8, _mm512_broadcast_i32x4,
@@ -203,54 +203,35 @@ unsafe fn luma_plane(
     (source, output): (&PlaneView<'_>, &mut PlaneViewMut<'_>),
     (width, height): (usize, usize),
 ) -> bool {
-    if blocks.luma_side() != BLOCK || !width.is_multiple_of(BLOCK) || !height.is_multiple_of(2) {
+    if !blocks::whole_blocks(blocks, (width, height)) {
         return false;
     }
-    let ss = source.stride();
-    let ds = output.stride();
-    let gs = template.columns;
-    let src = source.data().as_ptr();
-    let dst = output.data_mut().as_mut_ptr();
-    let grain = template.values.as_ptr().cast::<u8>();
-    let next_origin = |rng: &mut Random| {
-        let (x, y) = blocks.offsets(rng);
-        let origin = |offset| AR_PADDING + 2 * (AR_PADDING + offset);
-        origin(y) * gs + origin(x)
-    };
-    // SAFETY: views were checked by synthesis. Each block is 32 columns
-    // and has an even number of visible rows. The GrainBlocks offsets
-    // leave enough template samples for a block and its two-sample overlap.
+    // SAFETY: synthesis validated the views, and whole_blocks checked the
+    // extent. The offsets leave a complete block and overlap in the template.
     unsafe {
         let scale = NoiseScale::new(scaling, bounds);
-        for (index, stripe) in (0..height).step_by(BLOCK).enumerate() {
-            let h = BLOCK.min(height - stripe);
-            let vertical = params.overlap && index != 0;
-            let mut current = Random(blocks.stripe_seed(params.grain_seed, index));
-            let mut previous =
-                Random(blocks.stripe_seed(params.grain_seed, index.saturating_sub(1)));
-            let mut left = 0;
-            let mut top_left = 0;
-            for x in (0..width).step_by(BLOCK) {
-                let origin = next_origin(&mut current);
-                let horizontal = params.overlap && x != 0;
-                let near = grain.add(origin);
-                let s = src.add(stripe * ss + x);
-                let d = dst.add(stripe * ds + x);
-                let first = if vertical {
-                    let top = next_origin(&mut previous) + BLOCK * gs;
-                    let overlap = if horizontal {
-                        left_overlap(load_pair(near, gs), grain.add(left + BLOCK), gs)
+        blocks::visit(
+            (params, blocks),
+            template,
+            (source, output),
+            (width, height),
+            |block| {
+                let (s, ss) = block.source;
+                let (d, ds) = block.output;
+                let (near, gs) = block.noise;
+                let near = near.cast();
+                let first = if let Some((top, top_left)) = block.above {
+                    let current = load_pair(near, gs);
+                    let old = load_pair(top.cast(), gs);
+                    let current = if let Some(left) = block.left {
+                        left_overlap(current, left.cast(), gs)
                     } else {
-                        load_pair(near, gs)
+                        current
                     };
-                    let old = if horizontal {
-                        left_overlap(
-                            load_pair(grain.add(top), gs),
-                            grain.add(top_left + BLOCK),
-                            gs,
-                        )
+                    let old = if let Some(left) = top_left {
+                        left_overlap(old, left.cast(), gs)
                     } else {
-                        load_pair(grain.add(top), gs)
+                        old
                     };
                     let weights = _mm512_set_epi32(
                         0x1b11_1b11,
@@ -273,17 +254,16 @@ unsafe fn luma_plane(
                     store_pair(
                         d,
                         ds,
-                        scale.apply(load_pair(s, ss), mix(old, overlap, weights)),
+                        scale.apply(load_pair(s, ss), mix(old, current, weights)),
                     );
-                    top_left = top;
                     2
                 } else {
                     0
                 };
-                if horizontal {
-                    for y in (first..h).step_by(2) {
+                if let Some(left) = block.left {
+                    for y in (first..block.rows).step_by(2) {
                         let samples = load_pair(near.add(y * gs), gs);
-                        let noise = left_overlap(samples, grain.add(left + BLOCK + y * gs), gs);
+                        let noise = left_overlap(samples, left.add(y * gs).cast(), gs);
                         store_pair(
                             d.add(y * ds),
                             ds,
@@ -291,7 +271,7 @@ unsafe fn luma_plane(
                         );
                     }
                 } else {
-                    for y in (first..h).step_by(2) {
+                    for y in (first..block.rows).step_by(2) {
                         let noise = load_pair(near.add(y * gs), gs);
                         store_pair(
                             d.add(y * ds),
@@ -300,9 +280,8 @@ unsafe fn luma_plane(
                         );
                     }
                 }
-                left = origin;
-            }
-        }
+            },
+        );
     }
     true
 }
