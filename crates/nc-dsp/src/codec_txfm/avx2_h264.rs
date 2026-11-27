@@ -2,16 +2,19 @@
 //! The packed low-bit-depth schedule follows `OpenH264`
 //! `WelsDctFourT4_avx2` (BSD-2-Clause, see `THIRD_PARTY.md`).
 
-use super::generic::{self as g, H264Fdct8Paired, H264Forward8x8, Line};
-use super::{CodecTxfmFns, H264Quantizer};
+use super::generic::{H264Fdct8Paired, Line};
+use super::{CodecTxfmFns, H264Quantizer, QUANT_MF_8X8_POS};
 use crate::simd::I32Lanes;
 use crate::simd::avx2::{I32x8, transpose_i32x8};
 use core::arch::x86_64::{
-    __m256i, _mm_loadl_epi64, _mm_storeu_si128, _mm256_add_epi16, _mm256_blend_epi32,
-    _mm256_broadcastq_epi64, _mm256_castsi128_si256, _mm256_castsi256_si128,
-    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_mullo_epi16, _mm256_set1_epi32,
-    _mm256_setr_epi16, _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_sign_epi16,
-    _mm256_slli_epi16, _mm256_sub_epi16, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64,
+    __m256i, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_storeu_si128, _mm256_abs_epi16,
+    _mm256_add_epi16, _mm256_blend_epi32, _mm256_broadcastq_epi64, _mm256_castsi128_si256,
+    _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cmpgt_epi16, _mm256_extracti128_si256,
+    _mm256_loadu_si256, _mm256_madd_epi16, _mm256_mulhi_epu16, _mm256_mullo_epi16,
+    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi16, _mm256_setzero_si256,
+    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_sign_epi16, _mm256_slli_epi16,
+    _mm256_srl_epi16, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi64, _mm256_xor_si256,
 };
 use nc_common::PlaneView;
 
@@ -166,14 +169,60 @@ pub(super) fn install(table: &mut CodecTxfmFns) {
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
 }
 
-struct Forward8x8;
-
-impl H264Forward8x8 for Forward8x8 {
-    #[inline]
-    unsafe fn forward(residual: &[i16], stride: usize, out: &mut [i16; 64]) {
-        // SAFETY: forwarded ISA, input extent and transform range.
-        unsafe { h264_forward_8x8(residual, stride, out) };
+const QUANT_WORDS_8X8: [[i16; 64]; 6] = {
+    let mut out = [[0; 64]; 6];
+    let mut q = 0;
+    while q < 6 {
+        let mut i = 0;
+        while i < 64 {
+            let factor = QUANT_MF_8X8_POS[q][i];
+            assert!(factor <= i16::MAX as i32);
+            out[q][i] = factor as i16;
+            i += 1;
+        }
+        q += 1;
     }
+    out
+};
+
+/// `OpenH264`'s `WelsQuantFour4x4_avx2` keeps 16 coefficients in words.
+/// Preserve this encoder's post-multiply offset by carrying from the low
+/// product explicitly before shifting the high product. At 8×8 precision
+/// the result magnitude fits a signed word for every i16 coefficient.
+#[target_feature(enable = "avx2")]
+unsafe fn quantize8_words(block: &mut [i16; 64], q: &H264Quantizer) -> u32 {
+    let (qbits, offset) = q.forward_terms(1);
+    let shift = _mm_cvtsi32_si128(qbits as i32 - 16);
+    let rounding = _mm256_set1_epi16((offset >> 16) as i16);
+    let unsigned = _mm256_set1_epi16(i16::MIN);
+    let threshold = _mm256_set1_epi16(i16::MAX.wrapping_sub(offset as i16));
+    let zero = _mm256_setzero_si256();
+    let mut zeros = zero;
+    for (coefficients, factors) in block
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .zip(QUANT_WORDS_8X8[q.rem].as_chunks::<16>().0)
+    {
+        // SAFETY: both chunks are one full vector.
+        let (raw, scale) = unsafe {
+            (
+                _mm256_loadu_si256(coefficients.as_ptr().cast()),
+                _mm256_loadu_si256(factors.as_ptr().cast()),
+            )
+        };
+        let magnitude = _mm256_abs_epi16(raw);
+        let low = _mm256_mullo_epi16(magnitude, scale);
+        let high = _mm256_mulhi_epu16(magnitude, scale);
+        let carry = _mm256_cmpgt_epi16(_mm256_xor_si256(low, unsigned), threshold);
+        let rounded = _mm256_sub_epi16(_mm256_add_epi16(high, rounding), carry);
+        let level = _mm256_sign_epi16(_mm256_srl_epi16(rounded, shift), raw);
+        zeros = _mm256_sub_epi16(zeros, _mm256_cmpeq_epi16(level, zero));
+        // SAFETY: the chunk has sixteen writable words.
+        unsafe { _mm256_storeu_si256(coefficients.as_mut_ptr().cast(), level) };
+    }
+    let zeros = _mm256_madd_epi16(zeros, _mm256_set1_epi16(1));
+    64 - crate::simd::avx2::sum_i32x8(zeros) as u32
 }
 
 /// Exact H.264 forward at the ordinary encoder scale. Each tile is
@@ -210,6 +259,22 @@ unsafe fn h264_forward_quantize_mb(
     q: &H264Quantizer,
     out: &mut [[i16; 64]; 4],
 ) -> [u32; 4] {
-    // SAFETY: the caller validates the macroblock and selects AVX2.
-    unsafe { g::h264_forward_quantize_mb::<Forward8x8, I32x8>(residual, stride, zero_mask, q, out) }
+    for (i, block) in out.iter_mut().enumerate() {
+        if zero_mask & (1 << i) != 0 {
+            block.fill(0);
+        } else {
+            let start = (i / 2) * 8 * stride + (i % 2) * 8;
+            // SAFETY: the caller validates all four macroblock quadrants.
+            unsafe { h264_forward_8x8(&residual[start..], stride, block) };
+        }
+    }
+    let mut counts = [0; 4];
+    // Keep quantiser constants live across blocks without any transform call.
+    for (i, block) in out.iter_mut().enumerate() {
+        if zero_mask & (1 << i) == 0 {
+            // SAFETY: AVX2 is enabled here.
+            counts[i] = unsafe { quantize8_words(block, q) };
+        }
+    }
+    counts
 }

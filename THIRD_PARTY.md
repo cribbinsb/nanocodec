@@ -224,6 +224,9 @@ clipping of `WelsIDctT4Rec_AArch64_neon` with wide intermediate arithmetic.
 The four-block x86 chroma forward kernel in
 `crates/nc-dsp/src/codec_txfm/avx2_h264.rs` uses the packed AVX2 schedule of
 `WelsDctFourT4_avx2` from `codec/common/x86/dct.asm`.
+The same module uses the sixteen-word coefficient layout of
+`WelsQuantFour4x4_avx2` in `codec/encoder/core/x86/quant.asm` for 8×8
+macroblock quantisation, with nanocodec's post-product rounding retained.
 
 The x86 inverse-add in `crates/nc-dsp/src/codec_txfm/avx2_h264_inverse.rs`
 fuses the transform and predictor addition after `WelsIDctFourT4Rec_avx2`.

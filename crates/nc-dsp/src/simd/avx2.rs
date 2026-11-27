@@ -774,7 +774,7 @@ impl I32Lanes for I32x4 {
 
 /// Sum the eight `i32` lanes of `v` into an `i64`.
 #[inline(always)]
-fn sum_i32x8(v: __m256i) -> i64 {
+pub(crate) fn sum_i32x8(v: __m256i) -> i64 {
     let mut lanes = [0i32; 8];
     I32x8(v).store(&mut lanes);
     lanes.iter().map(|&x| i64::from(x)).sum()
