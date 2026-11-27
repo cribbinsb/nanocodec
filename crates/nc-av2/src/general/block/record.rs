@@ -14,6 +14,9 @@ pub struct BlockRecord {
     pub luma: Option<BlockSize>,
     /// The chroma tree size (absent: a luma tree's block).
     pub chroma: Option<BlockSize>,
+    /// The whole block's chroma size: pieces of blocks above 64x64 keep it
+    /// for the chroma coefficient contexts (dav2d `b->cbs`).
+    pub block_chroma: Option<BlockSize>,
     /// Top-left luma row in 4x4 units.
     pub row: u32,
     /// Top-left luma column in 4x4 units.

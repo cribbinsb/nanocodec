@@ -114,6 +114,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         let record = BlockRecord {
             luma,
             chroma,
+            block_chroma: chroma,
             row: self.row,
             column: self.column,
             chroma_row: self.chroma_row,

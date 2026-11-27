@@ -453,7 +453,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
                             let input = TransformInput {
                                 plane: plane + 1,
                                 tx: uvtx,
-                                block: chroma,
+                                block: record.block_chroma.unwrap_or(chroma),
                                 intra,
                                 fsc: modes.fsc,
                                 luma_fsc,
