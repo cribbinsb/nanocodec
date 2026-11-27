@@ -169,7 +169,10 @@ fn integer_change(gram: &Gram, c: &[i32; TAPS]) -> i64 {
 
 /// The real-valued filter minimising [`integer_change`] for `gram`: the
 /// normal equations `A c = −2^7 b`, solved by Cholesky decomposition with
-/// a small ridge. `None` when the group has no usable samples.
+/// a small ridge. `None` when the group has no usable samples. Indexed
+/// loops: the sums keep their order (exact), and they replaced iterator
+/// chains in c1c1ad202 (VVC -1.8 % with the rest of that change).
+#[allow(clippy::needless_range_loop)]
 fn wiener(gram: &Gram) -> Option<[f64; TAPS]> {
     let mut l = [[0f64; TAPS]; TAPS];
     for i in 0..TAPS {

@@ -126,6 +126,7 @@ impl<'a> RateModel<'a> {
 
     /// The probabilities of the token at scan position `c` (band and
     /// neighbour context, VP9 §9.3.1).
+    #[allow(clippy::inline_always)] // measured in c1c1ad202 (VP9 -1.5 % with the caps)
     #[inline(always)]
     fn probs_at(&self, state: &TokenState, c: usize) -> &[u8; 3] {
         let ctx = if c == 0 {
@@ -283,6 +284,7 @@ impl TrellisQuantizer {
 /// The level nearest `magnitude` (a coefficient's, before the 32x32
 /// `shift`) at `step`, from the plain quantiser's `plain` (rounded below
 /// half a step), bounded by pre-computed `cap`.
+#[allow(clippy::inline_always)] // measured in c1c1ad202 (VP9 -1.5 % with probs_at)
 #[inline(always)]
 fn nearest_level_capped(magnitude: i64, plain: u32, step: i64, shift: u32, cap: u32) -> u32 {
     let past_half = 2 * (magnitude << shift) >= (2 * i64::from(plain) + 1) * step;
