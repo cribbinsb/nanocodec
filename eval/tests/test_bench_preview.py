@@ -162,7 +162,8 @@ def test_history_frames_are_the_reports_days_per_key_interval(tmp_path):
     assert set(k150[1]["view"]["values"]) == {"av1@fast"}  # no curve, no point
     assert [f["id"] for f in k600] == ["2026-11-09", "2026-11-26"]
     # a day the days file does not list is the report's own build
-    assert k600[1]["commit"] == COMMIT[:9] and k600[1]["label"] == bench_site.preview_history.BENCHMARK_BUILD
+    assert k600[1]["commit"] == COMMIT[:9] and k600[1]["label"] == "2026-11-26"
+    assert k600[1]["caption"][0] == bench_site.preview_history.BENCHMARK_CAPTION
     assert set(view["references"]) == {"x264-medium"}  # no +drop row, no metric-tuned twin
     assert view["references"]["x264-medium"]["clips"] == 3  # the common set
     json.dumps(data, allow_nan=False)
