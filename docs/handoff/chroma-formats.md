@@ -119,3 +119,77 @@ its block size. Callgrind per codec in its section below.
   fold their shifts), the chroma transform computed once per inter block,
   one context reset for U and V, and CDEF's 4:2:0 chroma inline with the
   other formats out of line.
+
+## VVC (Main 10 4:4:4: 4:2:2, 4:4:4, palette, ACT)
+
+Reference: VTM 24.0 (BSD; built from the JVET repository on the build box
+by `~/nanocodec-data/scratch/vvc-chroma/ensure_vtm.sh`), whose output the
+`vvc-v1` manifest records; the zips' MD5s agree except STILL444_B_1 (as
+STILL_B_1, regenerated after the first edition).
+
+- Headers: `Sequence::format` (`sps_chroma_format_idc`; monochrome keeps a
+  4:2:0 picture with `chroma` false), `subsampling()`, `scaled()` (a luma
+  size or position in a channel's samples) and `crop_units()`
+  (`SubWidthC`, `SubHeightC` for the conformance and scaling windows).
+  `sps_chroma_*_collocated_flag` only in 4:2:0 (1 otherwise),
+  `sps_palette_enabled_flag`, `sps_act_enabled_flag` (4:4:4 without 64-sample
+  transforms) and the ACT scaling-matrix colour-space flags. Profiles 1, 33,
+  65 and 97.
+- Partitioning: chroma-tree split limits in chroma samples
+  (`tree::Limits::chroma` is the subsampling; VTM `canSplit`);
+  `modeTypeCondition` is 0 in 4:4:4 and its BT-of-64 / TT-of-128 cases are
+  4:2:0 only (§7.4.12.4).
+- Intra: 4:2:2 chroma modes through Table 20 (`intra::CHROMA_422_MODES`,
+  `reconstruct::chroma_direction`, also LFNST's mode except for CCLM, as VTM
+  `xInvLfnst`); 4:4:4 single-tree chroma of a MIP CU takes MIP itself in DM
+  (`Unit::chroma_mip`, no explicit-mode substitution); CCLM downsampling per
+  format (4:2:2 the `[1 2 1]` row filter, which is the six-tap filter of one
+  row taken twice; 4:4:4 none); availability per axis
+  (`references::Availability`).
+- Inter: chroma vectors in 1/32 chroma samples per axis
+  (`Sources::plane_motion`, `mvCLX = mvLX · 2 / SubWidthC`) before every
+  interpolation, DMVR refinement (refined in luma, then scaled), GPM and RPR
+  (`resampling::Scaling::origin` takes the axis subsampling and the vector's
+  fractional bits separately); affine chroma subblocks average the luma
+  subblocks they cover (`affine_vector`, VTM `m_storedMv` pairing; 4:4:4
+  takes the subblock's own); SbTMVP/DMVR subblock steps per axis; GPM blend
+  weights at `(x << sx, y << sy)` (the shared `vvc_geometric_blend` family
+  now takes the subsampling pair, every SIMD tier).
+- Residual: chroma TB sizes per axis; 64-sample 4:4:4 chroma takes the
+  32-sample chroma scaling matrices (Table 38, VTM `g_scalingListId`);
+  joint-CbCr and CCLM buffers sized for 64x64 chroma.
+- Loop filters: chroma deblocking on the 8-chroma-sample grid of each axis;
+  where chroma is not subsampled along the edge a 4-luma cell holds 4
+  chroma lines, decided on lines 0 and 3 (VTM `xEdgeFilterChroma`): the
+  shared kernel gained 4-line segments (`vvc_deblock_chroma_edge_segments`,
+  `chroma_at::<T, N>`; scalar, the 2-line SIMD tiers unchanged). SAO CTBs
+  per axis (`nc_dsp::SaoCtb::size` is now a width/height pair, HEVC passes a
+  square). Chroma ALF's virtual boundary 2 rows above the chroma CTB's
+  bottom (`ctu >> SubHeightC`); CC-ALF reads luma at `(x << sx, y << sy)`,
+  in 4:4:4 through the new scalar `vvc_alf_cross_row_unsubsampled`, and
+  without vertical subsampling leaves the two chroma rows at the luma
+  virtual boundary unfiltered (VTM/VVdeC `filterBlkCcAlf`).
+- Palette (§7.3.11.13, §8.4.5.3; `decoder_blocks/palette.rs`): syntax,
+  predictor (slice, tile and WPP resets), escapes at the plane's QP,
+  subsampled chroma in single trees, dual and local dual trees, deblocking
+  that leaves palette sides unfiltered and gives bS 1 against other modes.
+- ACT (§8.7.4.6): `cu_act_enabled_flag` after the palette flag of an intra
+  CU or the coded flag and SBT of another (single tree only), no ISP,
+  derived chroma mode without syntax, luma coded flag inferred when no
+  chroma is, QP offsets −5 / 1 / 3 / 1 (Y, Cb, Cr, joint; §8.7.1, not in
+  deblocking), the scaling matrices of one colour space only, and the
+  inverse YCgCo-R of the three residuals (`nc_dsp::vvc_act_inverse`,
+  inputs clipped to `BitDepth + 1` bits) before LMCS chroma scaling and
+  reconstruction (`reconstruct::prepare_act`).
+- Checks (2026-11-27): `vvc-v1` 272/272 MD5-exact against VTM 24.0 (226
+  before; 4:2:2 24/24, 4:4:4 21/21, PALETTE_E_2 the one 4:2:0 palette
+  stream; 8-bit 11/11, 10-bit 261/261).
+- 4:2:0 speed (callgrind, release with fat LTO, build box, base
+  df89e9df5): QUANT_C_2 (720p 8-bit, the general path) 2505.8M → 2524.5M
+  (+0.75 %), our `cbr24` VVC stream (own-stream path) 1409.50M → 1409.60M
+  (+0.01 %). The gate profile (16 codegen units) first showed +2.2 % on
+  QUANT_C_2: mostly inlining moved by the palette and ACT code in the CU
+  parser, reconstruction and deblocking, which now sit out of line, and the
+  palette deblocking guard, which now runs only under an SPS with palette
+  (gate +1.35 % after that). What is left is in the per-CU parse and
+  reconstruction (residual and plane-block functions inlined differently).

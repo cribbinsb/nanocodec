@@ -38,8 +38,9 @@ Ours is development build 23c962d8b, measured before 0.7.0's last encoder change
   an encoder can make; the benchmark itself does not cross-decode. Our decoders also decode other encoders'
   streams, but not yet every valid one:
   - HEVC: 147/147 of the official ITU-T/ISO HEVC_v1 suite (Main, Main 10); no known gap in those profiles.
-  - VVC: 226/283 of the official H.266.1 suite (all its Main 10 streams but two); reserved NAL types,
-    layer ids above 0 and a VPS id above 0 are rejected, not yet ignored.
+  - VVC: 272/283 of the official H.266.1 suite (Main 10 and Main 10 4:4:4: 4:2:2, 4:4:4, palette and
+    ACT included; all its single-layer streams but two); not its nine multilayer streams (other
+    profiles) or the 12/16-bit range extensions yet.
   - H.264: 190/190 of the official H.264.1 suite (its AVCv1, FRExt and High 10 sets), interlaced
     streams (field pictures, MBAFF) included.
   - AV1 and VP9: 242/242 libaom and 314/314 libvpx test vectors (encoder project vectors, not official

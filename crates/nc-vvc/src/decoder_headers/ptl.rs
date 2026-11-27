@@ -20,7 +20,7 @@ impl Profile {
         let id = r.bits(7)? as u8;
         if !SUPPORTED_PROFILES.contains(&id) {
             return Err(DecodeError::Unsupported(
-                "VVC profile outside Main 10/Still Picture",
+                "VVC profile outside Main 10 and Main 10 4:4:4",
             ));
         }
         let high_tier = r.flag()?;

@@ -30,6 +30,11 @@ pub(super) fn decode_plane_residual(
     let residual = &mut residual_out[..area];
     let channel = usize::from(plane != 0);
     let qp_val = qp(unit.quant(), transform.joint, plane, sequence, header);
+    let qp_val = if unit.act {
+        colour_transform_qp(qp_val, transform.joint, plane, sequence)
+    } else {
+        qp_val
+    };
     if transform.skip[plane] {
         dsp.vvc_inverse_skip(
             size,
@@ -181,7 +186,10 @@ fn inverse_transform(
         lists,
         factors,
     } = scaling;
-    if let Some(lists) = lists.filter(|_| super::scaling_lists::applies(sequence, lfnst.is_some()))
+    // With ACT, the SPS may keep the matrices to one colour space.
+    let colour_space = sequence.tools.act_scaling != Some(unit.act);
+    if let Some(lists) =
+        lists.filter(|_| colour_space && super::scaling_lists::applies(sequence, lfnst.is_some()))
     {
         let intra = unit.inter.is_none();
         super::scaling_lists::factors(lists, intra, plane, size, factors);
@@ -229,6 +237,17 @@ pub(super) fn qp(
 
 /// The largest QP (`QpY`, chroma QPs) at every depth (H.266 §7.4.3.4).
 const MAX_QP: i32 = 63;
+
+/// The QP offsets of ACT CUs' Y, Cb, Cr and joint `CbCr` residuals (H.266
+/// §8.7.1: `ActQpOffsetY` and the others; −5, 1, 3, 1).
+const ACT_QP_OFFSETS: [i32; 4] = [-5, 1, 3, 1];
+
+/// `qp` (a `Qp′` of [`qp`]) of an ACT CU's `plane`, moved by its ACT
+/// offset and clipped to `0 ..= 63 + QpBdOffset` (§8.7.1).
+fn colour_transform_qp(qp: u8, joint: u8, plane: usize, sequence: &Sequence) -> u8 {
+    let component = if plane != 0 && joint == 3 { 3 } else { plane };
+    (i32::from(qp) + ACT_QP_OFFSETS[component]).clamp(0, MAX_QP + sequence.qp_bd_offset()) as u8
+}
 
 pub(super) fn primary_kinds(unit: &Unit, sequence: &Sequence) -> [VvcTransformKind; 2] {
     use VvcTransformKind::{Dct2, Dct8, Dst7};

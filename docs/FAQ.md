@@ -237,11 +237,11 @@ keeps in step with the decoders' rejection paths.
   conformance suite (H.265.1; 136 8-bit, 11 10-bit), against HM. No known gap in these profiles. Not
   supported (other profiles): the range extensions (4:0:0, 4:2:2, 4:4:4, 12-bit); the RExt, SCC,
   MV-HEVC, SHVC and 3D-HEVC suites are not run.
-- **VVC** (Main 10 and Main 10 Still Picture, 4:2:0 and 4:0:0): 226 of the 283 streams of the official
-  ITU-T H.266.1 first-edition conformance suite (9 8-bit, 217 10-bit), against VTM 24.0: all of its Main 10
-  streams but HRD_B_2 (VTM itself fails it) and VPS_C_2 (not run). The other 55 are 4:2:2 / 4:4:4,
-  multilayer, palette and ACT streams (other profiles, not supported). STILL_B_1 is compared with VTM's
-  output, which differs from the MD5 in its zip. **Not yet** (valid Main 10 streams rejected): reserved
+- **VVC** (Main 10, Main 10 4:4:4 and their Still Picture profiles: 4:0:0, 4:2:0, 4:2:2 and 4:4:4,
+  palette and ACT): 272 of the 283 streams of the official ITU-T H.266.1 first-edition conformance suite
+  (11 8-bit, 261 10-bit), against VTM 24.0: all of its single-layer streams but HRD_B_2 (VTM itself fails
+  it) and VPS_C_2 (not run). The other 9 are multilayer streams (other profiles, not supported). STILL_B_1
+  and STILL444_B_1 are compared with VTM's output, which differs from the MD5 in their zips. **Not yet** (valid Main 10 streams rejected): reserved
   and unspecified NAL unit types and NAL units with `nuh_layer_id` above 0 are an error instead of being
   ignored (§7.4.2.2), and an SPS with `sps_video_parameter_set_id` above 0 is rejected. Also 138 of 138
   short 8-bit streams we coded with VTM and VVenC to cover the tools one by one (our own streams, not a suite).
@@ -351,7 +351,7 @@ except where a cell says otherwise.
   Not checked: the AV1 Argon conformance streams; no AV2 suite exists (30 streams only); monochrome in the
   browser. Other profiles not supported: H.264 MBAFF frames with slice groups or data partitioning
   (Extended only) and 4:2:2/4:4:4;
-  HEVC range extensions; VVC 4:2:2 / 4:4:4, multilayer, palette and ACT.
+  HEVC range extensions; VVC multilayer and 12/16-bit (range extensions).
 - **Speed gaps:** decoding in process with one thread (2026-11-23, decode alone on both sides, release 0.6.0's
   PGO build, [record](results/decoder-speed-2026-11-23/README.md)), on one Zen 5 core our H.264 decoder took
   1.10–1.18x FFmpeg's time, our AV1 decoder 1.16–1.43x dav1d's, our VP9 decoder 1.00–1.04x libvpx's (0.91–1.01x

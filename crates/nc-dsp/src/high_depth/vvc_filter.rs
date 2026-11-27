@@ -724,6 +724,7 @@ impl DepthKernels<'_> {
     /// # Panics
     /// As [`Self::vvc_deblock_chroma_edge`], or for a segment other than 2
     /// or 4 lines or `lines` not a whole number of segments.
+    #[inline]
     pub fn vvc_deblock_chroma_edge_segments<T: super::Pixel>(
         self,
         dst: &mut PlaneViewMut<'_, T>,

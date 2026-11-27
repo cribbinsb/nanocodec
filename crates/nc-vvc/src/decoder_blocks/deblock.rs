@@ -485,13 +485,20 @@ fn apply_luma_no_ladf<T: Pixel>(
             let bs = strength(p, q, 0, (x, y), horizontal, sides);
             let inv = bs_invariant_along_run(p, q, bs, perp, horizontal);
             let run = same_pair_run(grid, (at, along, along_limit), step, pair);
-            let kept = palette_sides(
-                &y_view.as_view(),
-                (p, q),
-                (x, y),
-                horizontal,
-                (4 * run, LUMA_REACH),
-            );
+            // Only an SPS that enables palette has palette CUs.
+            let kept = sequence
+                .tools
+                .palette
+                .then(|| {
+                    palette_sides(
+                        &y_view.as_view(),
+                        (p, q),
+                        (x, y),
+                        horizontal,
+                        (4 * run, LUMA_REACH),
+                    )
+                })
+                .flatten();
             if inv {
                 if bs > 0 {
                     let thresholds =
@@ -522,7 +529,9 @@ fn apply_luma_no_ladf<T: Pixel>(
                     dsp,
                 );
             }
-            restore(&mut y_view, kept);
+            if let Some(kept) = kept {
+                restore(&mut y_view, kept);
+            }
             along += 4 * run;
         }
     }
@@ -606,13 +615,20 @@ fn apply_luma<T: Pixel>(
                 };
                 continue;
             }
-            let kept = palette_sides(
-                &picture.plane(PlaneIndex::Y).view(),
-                (p, q),
-                (x, y),
-                horizontal,
-                (4, LUMA_REACH),
-            );
+            // Only an SPS that enables palette has palette CUs.
+            let kept = sequence
+                .tools
+                .palette
+                .then(|| {
+                    palette_sides(
+                        &picture.plane(PlaneIndex::Y).view(),
+                        (p, q),
+                        (x, y),
+                        horizontal,
+                        (4, LUMA_REACH),
+                    )
+                })
+                .flatten();
             filter_luma_edge(
                 picture,
                 (p, q),
@@ -625,7 +641,9 @@ fn apply_luma<T: Pixel>(
                 sides,
                 dsp,
             );
-            restore(&mut picture.plane_mut(PlaneIndex::Y).view_mut(), kept);
+            if let Some(kept) = kept {
+                restore(&mut picture.plane_mut(PlaneIndex::Y).view_mut(), kept);
+            }
             along += 4;
         }
     }
@@ -711,13 +729,20 @@ fn apply_chroma<T: Pixel>(
                     sequence,
                     sides,
                 );
-                let kept = palette_sides(
-                    &picture.plane(plane).view(),
-                    (p, q),
-                    (x / 2, y / 2),
-                    horizontal,
-                    (2 * run, CHROMA_REACH),
-                );
+                // Only an SPS that enables palette has palette CUs.
+                let kept = sequence
+                    .tools
+                    .palette
+                    .then(|| {
+                        palette_sides(
+                            &picture.plane(plane).view(),
+                            (p, q),
+                            (x >> sx, y >> sy),
+                            horizontal,
+                            (run * cell_lines, CHROMA_REACH),
+                        )
+                    })
+                    .flatten();
                 filter_chroma_run(
                     picture,
                     dsp,
@@ -728,7 +753,9 @@ fn apply_chroma<T: Pixel>(
                     (beta, tc),
                     (large, boundary),
                 );
-                restore(&mut picture.plane_mut(plane).view_mut(), kept);
+                if let Some(kept) = kept {
+                    restore(&mut picture.plane_mut(plane).view_mut(), kept);
+                }
             }
             along += 4 * run;
         }
@@ -1096,6 +1123,7 @@ const CHROMA_REACH: usize = 3;
 /// leaves as they are (§8.8.3.6.6, §8.8.3.6.8: `nDp` or `nDq` is 0 when the
 /// CU has `pred_mode_plt_flag`); `None` without palette CUs. `(x, y)` is
 /// the first q sample in plane samples; `length` samples along the edge.
+#[inline]
 fn palette_sides<T: Pixel>(
     view: &nc_common::PlaneView<'_, T>,
     (p, q): (&EdgeBlock<'_>, &EdgeBlock<'_>),
@@ -1107,6 +1135,26 @@ fn palette_sides<T: Pixel>(
     if sides == [false; 2] {
         return None;
     }
+    Some(palette_samples(
+        view,
+        sides,
+        (x, y),
+        horizontal,
+        (length, reach),
+    ))
+}
+
+/// The samples of [`palette_sides`] when either side is a palette CU (out
+/// of line: other edges pay only the check).
+#[cold]
+#[inline(never)]
+fn palette_samples<T: Pixel>(
+    view: &nc_common::PlaneView<'_, T>,
+    sides: [bool; 2],
+    (x, y): (usize, usize),
+    horizontal: bool,
+    (length, reach): (usize, usize),
+) -> Vec<(usize, usize, T)> {
     let (across, along) = if horizontal { (y, x) } else { (x, y) };
     let (across_limit, along_limit) = if horizontal {
         (view.height(), view.width())
@@ -1130,15 +1178,14 @@ fn palette_sides<T: Pixel>(
             }
         }
     }
-    Some(kept)
+    kept
 }
 
 /// Put back the samples [`palette_sides`] kept.
-fn restore<T: Pixel>(
-    view: &mut nc_common::PlaneViewMut<'_, T>,
-    kept: Option<Vec<(usize, usize, T)>>,
-) {
-    for (x, y, value) in kept.into_iter().flatten() {
+#[cold]
+#[inline(never)]
+fn restore<T: Pixel>(view: &mut nc_common::PlaneViewMut<'_, T>, kept: Vec<(usize, usize, T)>) {
+    for (x, y, value) in kept {
         view.row_mut(y)[x] = value;
     }
 }

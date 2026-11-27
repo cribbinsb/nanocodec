@@ -168,6 +168,9 @@ pub(super) struct Unit {
     /// Whether 4:4:4 chroma of a single-tree MIP CU takes the derived mode,
     /// and so is predicted by MIP too (H.266 §8.4.3, §8.4.5.2.2).
     chroma_mip: bool,
+    /// `cu_act_enabled_flag` (H.266 §7.3.11.5): the residuals are coded in
+    /// YCgCo-R and converted back before reconstruction (§8.7.4.6).
+    act: bool,
     /// Luma QP of the CU (`QpY`, `−QpBdOffset ..= 63`; a chroma-tree CU
     /// holds the luma QP its chroma QPs derive from).
     qp: i8,
@@ -211,6 +214,8 @@ struct Parser<'a> {
     coefficients: coeff::Models,
     skip_coefficients: skip_coeff::Models,
     cclm: [Context; 2],
+    /// The `cu_act_enabled_flag` context (§9.3.2.2, Table 51).
+    act: Context,
     intra_models: intra_syntax::Models,
     joint: [Context; 3],
     constraint: [Context; 2],
@@ -464,6 +469,7 @@ impl<'a> Parser<'a> {
             constraint: initialization::bank([[25, 20], [25, 12], [35, 35]], [1, 0], qp, init_kind),
             ref_index: initialization::bank([[5, 35], [20, 35], [35, 35]], [0, 4], qp, init_kind),
             cclm: initialization::bank([[26, 27], [34, 27], [59, 27]], [4, 9], qp, init_kind),
+            act: initialization::bank::<1, 1>([[46], [46], [52]], [1], qp, init_kind)[0],
             joint: initialization::bank(
                 [[42, 43, 52], [27, 36, 45], [12, 21, 35]],
                 [1, 1, 0],

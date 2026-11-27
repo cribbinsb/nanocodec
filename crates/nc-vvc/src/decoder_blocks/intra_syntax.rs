@@ -60,6 +60,7 @@ impl Parser<'_> {
         }
         Ok(())
     }
+    #[inline]
     pub(super) fn luma_prediction(&mut self, r: &mut Reader<'_>, unit: &mut Unit) -> Result<()> {
         self.bdpcm(r, unit, 0)?;
         if unit.bdpcm[0] != 0 {
@@ -146,6 +147,7 @@ impl Parser<'_> {
     fn isp_mode(&mut self, r: &mut Reader<'_>, unit: &mut Unit) -> Result<()> {
         let node = unit.node;
         if self.sequence.tools.isp
+            && !unit.act
             && unit.reference_line == 0
             && node.width * node.height > 16
             && node.width.max(node.height) <= 1 << self.sequence.max_transform_log2
@@ -161,6 +163,13 @@ impl Parser<'_> {
         Ok(())
     }
     pub(super) fn chroma_prediction(&mut self, r: &mut Reader<'_>, unit: &mut Unit) -> Result<()> {
+        if unit.act {
+            // ACT chroma takes the derived mode, without syntax (§7.3.11.5;
+            // MIP for a MIP luma CU, as ACT is 4:4:4 only).
+            unit.chroma_mip = unit.mip.is_some();
+            unit.chroma_mode = unit.luma_mode;
+            return Ok(());
+        }
         self.bdpcm(r, unit, 1)?;
         if unit.bdpcm[1] != 0 {
             unit.chroma_mode = if unit.bdpcm[1] == 2 {

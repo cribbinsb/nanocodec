@@ -77,6 +77,7 @@ impl Constraints {
     }
 }
 impl Parser<'_> {
+    #[inline]
     pub(super) fn transform_selection(
         &mut self,
         reader: &mut Reader<'_>,

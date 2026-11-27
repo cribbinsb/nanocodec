@@ -160,6 +160,7 @@ impl Parser<'_> {
     /// Record the CU's final QP and chroma offsets once its residual syntax
     /// is read (a delta or offset coded in a transform unit applies to the
     /// whole CU).
+    #[inline]
     pub(super) fn end_unit_qp(&mut self, unit: &mut Unit, saved: Option<i8>) {
         unit.qp = self.groups.qp;
         unit.chroma_offsets = match self.groups.offset_index {
@@ -196,6 +197,7 @@ impl Parser<'_> {
 
     /// The QP delta and chroma offset syntax of one transform unit, after its
     /// coded flags (§7.3.11.10).
+    #[inline]
     pub(super) fn unit_qp_syntax(
         &mut self,
         r: &mut Reader<'_>,

@@ -27,6 +27,8 @@ pub(crate) struct ReconScratch<T: Pixel> {
     residual: Box<[i16; 64 * 64]>,
     joint_cb: Box<[i16; 64 * 64]>,
     joint_cr: Box<[i16; 64 * 64]>,
+    /// An ACT transform unit's three converted residuals.
+    act: [Box<[i16; ACT_MAX_AREA]>; 3],
     factors: Vec<u8>,
     prediction_buf: Vec<T>,
     available: Availability,
@@ -42,6 +44,7 @@ impl<T: Pixel> Default for ReconScratch<T> {
             residual: Box::new([0; 64 * 64]),
             joint_cb: Box::new([0; 64 * 64]),
             joint_cr: Box::new([0; 64 * 64]),
+            act: std::array::from_fn(|_| Box::new([0; ACT_MAX_AREA])),
             factors: Vec::new(),
             prediction_buf: vec![T::default(); 64 * 64],
             available: Availability::default(),
@@ -126,6 +129,16 @@ pub(crate) fn reconstruct<T: Pixel>(
             scratch.cclm.invalidate();
             let has_joint =
                 prepare_joint_chroma(dsp, unit, transform, kinds, sequence, res_ctx, scratch);
+            if unit.act {
+                prepare_act(
+                    dsp,
+                    unit,
+                    transform,
+                    (has_joint, kinds),
+                    (sequence, res_ctx),
+                    scratch,
+                );
+            }
             for index in channel_range(unit) {
                 let slice_env = SliceReconEnv {
                     available: &available,
@@ -161,6 +174,7 @@ pub(crate) fn reconstruct<T: Pixel>(
 
 /// Write a palette CU (§8.4.5.3); its escapes dequantise at the plane's QP,
 /// at least `QpPrimeTsMin` (§7.4.3.4).
+#[inline(never)]
 fn reconstruct_palette<T: Pixel>(
     picture: &mut Picture<T>,
     unit: &Unit,
@@ -226,6 +240,61 @@ fn prepare_joint_chroma<T: Pixel>(
     true
 }
 
+/// The largest transform block of an ACT CU: ACT excludes 64-sample
+/// transforms (§7.3.2.4).
+const ACT_MAX_AREA: usize = 32 * 32;
+
+/// The residuals of a transform unit of an ACT CU (§8.7.4.6): each plane's
+/// (zero where none is coded; joint `CbCr` already mixed), converted from
+/// YCgCo-R into `scratch.act`. ACT is 4:4:4 only, so the planes share one
+/// size.
+#[inline(never)]
+fn prepare_act<T: Pixel>(
+    dsp: DepthKernels<'_>,
+    unit: &Unit,
+    transform: &super::Transform,
+    (has_joint, kinds): (bool, [nc_dsp::VvcTransformKind; 2]),
+    (sequence, res_ctx): (&Sequence, ResidualContext<'_>),
+    scratch: &mut ReconScratch<T>,
+) {
+    let size = (transform.block.width(), transform.block.height());
+    let area = size.0 * size.1;
+    for index in 0..3 {
+        let out = &mut scratch.act[index][..area];
+        if transform.joint != 0 && index != 0 {
+            let mixed = if index == 1 {
+                &scratch.joint_cb
+            } else {
+                &scratch.joint_cr
+            };
+            if has_joint {
+                out.copy_from_slice(&mixed[..area]);
+            } else {
+                out.fill(0);
+            }
+        } else if transform.spans[index].1 != 0 {
+            decode_plane_residual(
+                dsp,
+                unit,
+                transform,
+                (index, size, kinds),
+                (sequence, res_ctx.header, res_ctx.lists),
+                res_ctx.arena.slice(transform.spans[index]),
+                &mut scratch.factors,
+                &mut scratch.levels,
+                out,
+            );
+        } else {
+            out.fill(0);
+        }
+    }
+    let [y, cb, cr] = &mut scratch.act;
+    nc_dsp::vvc_act_inverse(
+        (&mut y[..area], &mut cb[..area], &mut cr[..area]),
+        dsp.depth(),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reconstruct_plane_block<T: Pixel>(
     picture: &mut Picture<T>,
@@ -254,7 +323,10 @@ fn reconstruct_plane_block<T: Pixel>(
     let (width, height) = env.sequence.scaled(index != 0, (n.width(), n.height()));
     let area = width * height;
     let overlay = unit.sbt.is_some() && transform_index != 0;
-    let has_residual = if transform.joint != 0 && index != 0 {
+    // An ACT CU's planes all take a converted residual.
+    let has_residual = if unit.act {
+        true
+    } else if transform.joint != 0 && index != 0 {
         has_joint
     } else {
         transform.spans[index].1 != 0
@@ -396,6 +468,7 @@ fn try_reconstruct_inter_direct<T: Pixel>(
     true
 }
 
+#[inline]
 fn prepare_residual_slice<'a, T: Pixel>(
     dsp: DepthKernels<'_>,
     unit: &Unit,
@@ -410,7 +483,9 @@ fn prepare_residual_slice<'a, T: Pixel>(
     scratch: &'a mut ReconScratch<T>,
 ) -> &'a [i16] {
     let area = width * height;
-    let res_slice: &mut [i16] = if transform.joint != 0 && index != 0 {
+    let res_slice: &mut [i16] = if unit.act {
+        &mut scratch.act[index][..area]
+    } else if transform.joint != 0 && index != 0 {
         if index == 1 {
             &mut scratch.joint_cb[..area]
         } else {

@@ -1,10 +1,12 @@
-//! The VVC decoder: general Main 10 streams, with a fast path for our own.
-//! Not yet per §7.4.2.2: reserved NAL unit types and `nuh_layer_id > 0`
-//! units are rejected instead of ignored (docs/FAQ.md#conformance).
+//! The VVC decoder: general Main 10 and Main 10 4:4:4 streams (4:0:0,
+//! 4:2:0, 4:2:2 and 4:4:4, palette and ACT), with a fast path for our own.
+//! Not yet: the 12/16-bit range extensions and multilayer profiles
+//! (docs/decoder-compliance.md, docs/FAQ.md#conformance).
 //!
-//! Canonical parameter sets retain the own-stream fast path (8-bit). General
-//! Main 10 streams (8 to 10 bits) use bounded syntax parsing and the general
-//! decoding process at the sequence's sample type (`general::Instance`);
+//! Canonical parameter sets retain the own-stream fast path (8-bit 4:2:0).
+//! General streams (8 to 10 bits) use bounded syntax parsing and the general
+//! decoding process at the sequence's sample type (`general::Instance`) and
+//! chroma format (`Sequence::format`, docs/handoff/chroma-formats.md);
 //! unsupported reconstruction fails explicitly.
 use crate::quant_group::{QpMap, QuantGroup};
 use crate::{

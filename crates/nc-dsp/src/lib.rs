@@ -193,7 +193,7 @@ mod vvc_refinement;
 pub use vvc_lmcs::VvcLmcs;
 
 mod vvc_recon;
-pub use vvc_recon::vvc_joint_chroma;
+pub use vvc_recon::{vvc_act_inverse, vvc_joint_chroma};
 mod vvc_intra;
 pub use vvc_intra::rectangular::vvc_intra_filter_references;
 pub use vvc_intra::{

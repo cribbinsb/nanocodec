@@ -208,6 +208,7 @@ impl Sequence {
 
     /// Log2 of `SubWidthC` and `SubHeightC` (Table 2): the chroma planes'
     /// subsampling.
+    #[inline]
     pub fn subsampling(&self) -> (usize, usize) {
         self.format.subsampling()
     }
@@ -215,6 +216,7 @@ impl Sequence {
     /// A luma-sample size or position `(x, y)` in the samples of channel
     /// `chroma` (luma when false): divided by `SubWidthC` and `SubHeightC`
     /// for chroma.
+    #[inline]
     pub fn scaled(&self, chroma: bool, (x, y): (usize, usize)) -> (usize, usize) {
         if chroma {
             let (sx, sy) = self.subsampling();
@@ -226,6 +228,7 @@ impl Sequence {
 
     /// `SubWidthC` and `SubHeightC` (Table 2; 1 for monochrome): the unit
     /// of conformance and scaling window offsets.
+    #[inline]
     pub fn crop_units(&self) -> [u32; 2] {
         crop_units(self.chroma, self.format)
     }

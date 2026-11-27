@@ -107,6 +107,7 @@ pub(super) fn empty_units(node: Node, _channel: usize, max_log2: u8) -> Result<V
 }
 
 impl Parser<'_> {
+    #[inline]
     pub(super) fn residuals(&mut self, reader: &mut Reader<'_>, unit: &mut Unit) -> Result<()> {
         let mut transforms = std::mem::take(&mut unit.transforms);
         let split = transforms.len() != 1;
@@ -150,7 +151,11 @@ impl Parser<'_> {
                     false,
                 )?
             } else {
-                (!intra && (!split || unit.sbt.is_some()) && !cbf[1] && !cbf[2])
+                // Inferred when no chroma is coded: an unsplit motion CU
+                // or ACT CU codes something, and luma is all that is left.
+                (((!intra && (!split || unit.sbt.is_some())) || (intra && unit.act && !split))
+                    && !cbf[1]
+                    && !cbf[2])
                     || self.coded_flag(reader, unit, 0, false)?
             };
         }

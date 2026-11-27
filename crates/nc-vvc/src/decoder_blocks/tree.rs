@@ -139,6 +139,7 @@ struct Choices {
     tv: bool,
 }
 impl Choices {
+    #[inline]
     fn new(n: Node, limits: Limits, dimensions: [usize; 2]) -> Self {
         let Limits {
             min_qt,
@@ -169,13 +170,13 @@ impl Choices {
                 tv: false,
             };
         }
-        // A chroma tree splits no block narrower than 8 chroma samples
-        // (H.266 §6.4.1-6.4.3: MIN_DUALTREE_CHROMA_WIDTH 4 after a split),
-        // nor one of 16 chroma samples or fewer (BT) or 32 or fewer (TT).
-        let chroma_size = chroma.map(|(sx, sy)| (w >> sx, h >> sy));
-        let chroma_wider = |side: usize| chroma_size.is_none_or(|(cw, _)| cw > side);
-        let chroma_larger = |area: usize| chroma_size.is_none_or(|(cw, ch)| cw * ch > area);
-        c.quad = matches!(n.parent, Split::None | Split::Quad) && w > min_qt && chroma_wider(4);
+        // A chroma tree splits no block 4 chroma samples wide (H.266
+        // §6.4.1-6.4.3, VTM MIN_DUALTREE_CHROMA_WIDTH), nor one of 16 chroma
+        // samples or fewer (BT) or 32 or fewer (TT).
+        let chroma_width = chroma.map(|(sx, _)| w >> sx);
+        c.quad = matches!(n.parent, Split::None | Split::Quad)
+            && w > min_qt
+            && chroma_width.is_none_or(|cw| cw > MIN_CHROMA_WIDTH);
         let mut mtt = n.mtt_depth < max_depth + n.implicit_depth;
         let right_inside = n.x + w <= dimensions[0];
         let bottom_inside = n.y + h <= dimensions[1];
@@ -186,7 +187,10 @@ impl Choices {
             c.tv = false;
             c.quad |= !binary;
             c.bh = binary && !bottom_inside && (right_inside || !c.quad);
-            c.bv = binary && bottom_inside && !right_inside && chroma_wider(4);
+            c.bv = binary
+                && bottom_inside
+                && !right_inside
+                && chroma_width.is_none_or(|cw| cw > MIN_CHROMA_WIDTH);
             c.quad |= !c.bh && !c.bv;
             return c;
         }
@@ -207,10 +211,13 @@ impl Choices {
         }
         c.th = w <= max_tt && h <= max_tt && w <= 64 && h <= 64 && h > 2 * min_cb;
         c.tv = w <= max_tt && h <= max_tt && w <= 64 && h <= 64 && w > 2 * min_cb;
-        c.bh &= chroma_larger(16);
-        c.bv &= chroma_larger(16) && chroma_wider(4);
-        c.th &= chroma_larger(32);
-        c.tv &= chroma_larger(32) && chroma_wider(8);
+        if let Some((sx, sy)) = chroma {
+            let (cw, ch) = (w >> sx, h >> sy);
+            c.bh &= cw * ch > MIN_CHROMA_BT_AREA;
+            c.bv &= cw * ch > MIN_CHROMA_BT_AREA && cw > MIN_CHROMA_WIDTH;
+            c.th &= cw * ch > 2 * MIN_CHROMA_BT_AREA;
+            c.tv &= cw * ch > 2 * MIN_CHROMA_BT_AREA && cw > 2 * MIN_CHROMA_WIDTH;
+        }
         if inter_only {
             if w * h == 32 {
                 c.bh = false;
@@ -224,6 +231,13 @@ impl Choices {
         c
     }
 }
+/// The chroma-tree split limits in chroma samples (H.266 §6.4.2, §6.4.3;
+/// VTM `MIN_DUALTREE_CHROMA_WIDTH`, `MIN_DUALTREE_CHROMA_SIZE`): no split of
+/// a block this wide, nor a binary split of one this large (a ternary split
+/// of one twice as large or wide).
+const MIN_CHROMA_WIDTH: usize = 4;
+const MIN_CHROMA_BT_AREA: usize = 16;
+
 #[derive(Clone)]
 pub(super) struct Models {
     split: [Context; 9],
@@ -272,6 +286,7 @@ impl Models {
             ),
         }
     }
+    #[inline]
     pub fn read(
         &mut self,
         r: &mut Reader<'_>,
