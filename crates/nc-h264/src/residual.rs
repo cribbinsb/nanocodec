@@ -4,7 +4,7 @@
 
 use nc_dsp::Dsp;
 
-use crate::cabac::{BinRun, BinSink};
+use crate::cabac::{BinRun, BinSink, encode_signed_ueg_suffix};
 use crate::tables::{LAST_CTX_INC_8X8, SIGNIFICANT_CTX_INC_8X8, ZIGZAG_4X4, ZIGZAG_8X8};
 
 /// A coefficient scan (H.264 §8.5.6, §8.5.7) prepared for the residual
@@ -302,21 +302,17 @@ impl<F: Fn(usize) -> usize, G: Fn(usize) -> usize> BinRun for SignificanceAndLev
             cabac.encode_decision(contexts.last + last_inc(last), true);
         }
 
-        let mut num_eq1 = 0usize;
-        let mut num_gt1 = 0usize;
+        // Track the contexts themselves. The first becomes zero after
+        // the first level above one, and the suffix context saturates.
+        let mut first_inc = 1usize;
+        let mut rest_inc = 5usize;
+        let rest_cap = 5 + contexts.gt1_cap;
         let mut rest = significant;
         while rest != 0 {
             let i = (u64::BITS - 1 - rest.leading_zeros()) as usize;
             rest ^= 1 << i;
             let c = levels[scan.position(i)];
             let abs_minus1 = u32::from(c.unsigned_abs()) - 1;
-            let first_inc = if num_gt1 != 0 {
-                0
-            } else {
-                (1 + num_eq1).min(4)
-            };
-            let rest_inc = 5 + num_gt1.min(contexts.gt1_cap);
-
             let prefix = abs_minus1.min(LEVEL_PREFIX_MAX);
             cabac.encode_decision(contexts.level + first_inc, prefix > 0);
             if prefix > 0 {
@@ -326,14 +322,16 @@ impl<F: Fn(usize) -> usize, G: Fn(usize) -> usize> BinRun for SignificanceAndLev
                 }
             }
             if abs_minus1 >= LEVEL_PREFIX_MAX {
-                write_exp_golomb_bypass(cabac, abs_minus1 - LEVEL_PREFIX_MAX);
-            }
-            cabac.encode_bypass(c < 0); // coeff_sign_flag
-
-            if abs_minus1 == 0 {
-                num_eq1 += 1;
+                encode_signed_ueg_suffix(cabac, (abs_minus1 - LEVEL_PREFIX_MAX) as u16, 0, c < 0);
             } else {
-                num_gt1 += 1;
+                cabac.encode_bypass(c < 0);
+            }
+
+            if prefix == 0 {
+                first_inc = (first_inc + usize::from(first_inc != 0)).min(4);
+            } else {
+                first_inc = 0;
+                rest_inc = (rest_inc + 1).min(rest_cap);
             }
         }
     }
@@ -347,21 +345,6 @@ fn significance_ctx_inc(cat: BlockCat, i: usize) -> usize {
         i.min(2)
     } else {
         i
-    }
-}
-
-/// The k = 0 exp-Golomb suffix of UEG0, all bypass bins (§9.3.2.3).
-fn write_exp_golomb_bypass(cabac: &mut impl BinSink, value: u32) {
-    let mut remaining = value;
-    let mut k = 0u32;
-    while remaining >= (1 << k) {
-        cabac.encode_bypass(true);
-        remaining -= 1 << k;
-        k += 1;
-    }
-    cabac.encode_bypass(false);
-    for bit in (0..k).rev() {
-        cabac.encode_bypass((remaining >> bit) & 1 != 0);
     }
 }
 

@@ -248,6 +248,10 @@ adapts the weighted edges and incremental row ramps from
 `common/armv8/ih264_intra_pred_luma_16x16_av8.s`. The Apache License,
 Version 2.0 is at https://www.apache.org/licenses/LICENSE-2.0.
 
+The H.264 CABAC writer in `crates/nc-h264/src/cabac/mod.rs` batches
+bypass bins using the constant-range update described in
+`encoder/ih264e_cabac.c` (`ih264e_cabac_encode_bypass_bins`).
+
 ## libhevc — Apache-2.0
 
 Copyright (C) 2012 Ittiam Systems Pvt Ltd, Bangalore.
