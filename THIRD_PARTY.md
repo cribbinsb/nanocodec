@@ -289,6 +289,11 @@ interpolation in `crates/nc-dsp/src/high_depth/luma_mc_neon.rs` follows the
 NEON row schedules in `common/arm/ihevc_hbd_inter_pred_filters_neon_intr.c`.
 The Apache License, Version 2.0 is at
 https://www.apache.org/licenses/LICENSE-2.0.
+The shared HEVC/VVC SAO edge application in `crates/nc-dsp/src/sao`
+adapts the signed byte table, packed word offsets, and vertical
+sign reuse from `common/arm/ihevc_hbd_sao_neon_intr.c` and
+`common/arm64/ihevc_sao_edge_offset_class1.s`.
+
 
 ## SVT-AV1 — BSD-3-Clause-Clear
 

@@ -2506,3 +2506,33 @@ impl super::I16x8Tiles for I16x16 {
         }
     }
 }
+
+impl crate::sao::high_simd::SaoWordLanes for I16x16 {
+    #[inline(always)]
+    fn offset_table(offsets: [i16; 4]) -> Self {
+        use core::arch::x86_64::{_mm_loadu_si128, _mm256_broadcastsi128_si256};
+        let table = crate::sao::high_simd::offset_words(offsets);
+        // SAFETY: the table is eight readable words, in the AVX2 SAO entry.
+        unsafe {
+            Self(_mm256_broadcastsi128_si256(_mm_loadu_si128(
+                table.as_ptr().cast(),
+            )))
+        }
+    }
+
+    #[inline(always)]
+    fn select_offset(self, table: Self) -> Self {
+        use core::arch::x86_64::{
+            _mm256_add_epi16, _mm256_mullo_epi16, _mm256_set1_epi16, _mm256_shuffle_epi8,
+        };
+        // SAFETY: called from AVX2 SAO. The two byte indices within each
+        // word select the full signed offset, even outside the i8 range.
+        unsafe {
+            let index = _mm256_add_epi16(
+                _mm256_mullo_epi16(self.0, _mm256_set1_epi16(0x0202)),
+                _mm256_set1_epi16(0x0504),
+            );
+            Self(_mm256_shuffle_epi8(table.0, index))
+        }
+    }
+}

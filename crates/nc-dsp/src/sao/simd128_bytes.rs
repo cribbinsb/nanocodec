@@ -39,6 +39,17 @@ impl Bytes for Lanes {
         Self(u8x16_gt(self.0, b.0))
     }
     #[inline(always)]
+    fn table(values: [u8; 16]) -> Self {
+        // SAFETY: the SIMD128 entry is active, and the table is a full 16 bytes.
+        unsafe { Self(v128_load(values.as_ptr().cast())) }
+    }
+
+    #[inline(always)]
+    fn lookup(self, table: Self) -> Self {
+        Self(i8x16_swizzle(table.0, self.0))
+    }
+
+    #[inline(always)]
     fn and(self, b: Self) -> Self {
         Self(v128_and(self.0, b.0))
     }
