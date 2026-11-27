@@ -730,7 +730,9 @@ impl TileDecoder<'_> {
                     is_inter,
                     u_coded,
                 )?;
-                let tx_type = coeff::read_typed(
+                // `levels` is all zero between blocks: each coded block
+                // clears it after its inverse below.
+                let block = coeff::read_typed(
                     reader,
                     levels,
                     tx,
@@ -738,7 +740,7 @@ impl TileDecoder<'_> {
                     self.qindex,
                     (self.tx_set, self.level_coding),
                 )?;
-                let coded = levels.iter().any(|&c| c != 0);
+                let coded = block.eob > 0;
                 if coded {
                     if matches!(source, Source::Inter) {
                         load(
@@ -752,11 +754,12 @@ impl TileDecoder<'_> {
                     }
                     let output = inverse(
                         &self.dsp,
-                        (tx, tx_type),
+                        (tx, block),
                         (levels, self.level_coding == LevelCoding::Tcq && plane == 0),
                         self.plane_qindex.of(index),
                         &mut self.residual[..area],
                     )?;
+                    levels.fill(0);
                     // Into the picture, or for a transform crossing the
                     // picture edge aside, of which the part inside is kept.
                     let side = tx.width();
@@ -795,7 +798,8 @@ impl TileDecoder<'_> {
                         predicted,
                     );
                 }
-                self.state.update_coeff_context(plane, position, tx, levels);
+                self.state
+                    .set_coeff_context(plane, position, tx, block.context);
                 if plane == 1 {
                     u_coded = coded;
                 }
@@ -978,8 +982,8 @@ fn block_view(
 #[inline(always)]
 fn inverse<'a>(
     dsp: &Dsp,
-    (tx, tx_type): (TxSize, crate::tx_type::TxType),
-    (levels, tcq): (&mut [i32], bool),
+    (tx, block): (TxSize, coeff::ReadBlock),
+    (levels, tcq): (&[i32], bool),
     qindex: crate::transform::Qindices,
     residual: &'a mut [i16],
 ) -> Result<Residual16<'a>> {
@@ -988,7 +992,7 @@ fn inverse<'a>(
     } else {
         Dequantizer::Plain
     };
-    let eob = coeff::end_of_block(dsp, &levels[..tx.coded_len()], tx);
+    let (tx_type, eob) = (block.tx_type, block.eob);
     if let Some(constant) =
         transform::dc_only_residual((tx, tx_type), (levels, eob, dequantizer), qindex)
     {
