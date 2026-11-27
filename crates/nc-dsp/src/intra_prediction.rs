@@ -43,7 +43,6 @@ pub fn dc_value(
     have_above: bool,
     have_left: bool,
 ) -> u8 {
-    let log2 = size.trailing_zeros();
     // One window of the plane: the block with the row above and the column
     // to the left that exist, so the bounds are checked once for both edges
     // (with the edge sums below: 215 -> 183 instructions a call, AV1
@@ -61,13 +60,24 @@ pub fn dc_value(
     let (data, stride) = (window.data(), window.stride());
     let above_sum = || -> u32 { row_sum(&data[left..left + size]) };
     let left_sum = || -> u32 { column_sum(&data[above * stride..], stride, size) };
+    rounded_dc(size, (have_above, have_left), (above_sum, left_sum)) as u8
+}
+
+/// Average the available edge samples with the square-block rounding.
+#[inline]
+fn rounded_dc(
+    size: usize,
+    (have_above, have_left): (bool, bool),
+    (above_sum, left_sum): (impl FnOnce() -> u32, impl FnOnce() -> u32),
+) -> u32 {
+    let log2 = size.trailing_zeros();
     let half = (size / 2) as u32;
     match (have_above, have_left) {
         // (w + h) = 2 * size, so the spec's division is an exact shift here.
-        (true, true) => ((above_sum() + left_sum() + size as u32) >> (log2 + 1)) as u8,
-        (true, false) => ((above_sum() + half) >> log2) as u8,
-        (false, true) => ((left_sum() + half) >> log2) as u8,
-        (false, false) => DC_NO_NEIGHBOURS,
+        (true, true) => (above_sum() + left_sum() + size as u32) >> (log2 + 1),
+        (true, false) => (above_sum() + half) >> log2,
+        (false, true) => (left_sum() + half) >> log2,
+        (false, false) => u32::from(DC_NO_NEIGHBOURS),
     }
 }
 
@@ -242,8 +252,14 @@ pub struct IntraEdges<T: Sample = u8> {
     /// `LeftCol[0..2n]`.
     left: [T; EDGE_LEN],
     corner: T,
-    dc: T,
+    dc: IntraDc<T>,
     size: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum IntraDc<T> {
+    Constant(T),
+    Gathered { above: bool, left: bool },
 }
 
 /// `1 << (BitDepth − 1)` (`base` of AV1 §7.11.2 when no neighbour is
@@ -292,7 +308,11 @@ impl IntraEdges {
             above: [DC_NO_NEIGHBOURS - 1; EDGE_LEN],
             left: [DC_NO_NEIGHBOURS + 1; EDGE_LEN],
             corner: DC_NO_NEIGHBOURS,
-            dc: dc_value(plane, x, y, size, have_above, have_left),
+            // Directional and smooth predictors never read the DC value.
+            dc: IntraDc::Gathered {
+                above: have_above,
+                left: have_left,
+            },
             size,
         };
         let reach = |extended: bool| if extended { 2 * size } else { size };
@@ -340,7 +360,7 @@ impl<T: Sample> IntraEdges<T> {
         let n = self.size;
         assert!(dst.width() == n && dst.height() == n);
         if mode == IntraMode::Dc {
-            dst.fill(self.dc);
+            dst.fill(self.gathered_dc());
             return;
         }
         if let Some(angle) = mode.nominal_angle()
@@ -359,6 +379,18 @@ impl<T: Sample> IntraEdges<T> {
                 self.predict_smooth(mode, dst);
             }
             _ => unreachable!("DC and oblique directions handled above"),
+        }
+    }
+
+    fn gathered_dc(&self) -> T {
+        match self.dc {
+            IntraDc::Constant(base) => base,
+            IntraDc::Gathered { above, left } => {
+                let n = self.size;
+                let sum = |edge: &[T]| edge[..n].iter().map(|&pixel| -> u32 { pixel.into() }).sum();
+                let edges = (|| sum(&self.above), || sum(&self.left));
+                T::from_i32(rounded_dc(n, (above, left), edges) as i32)
+            }
         }
     }
 
@@ -520,6 +552,26 @@ mod tests {
             ],
             [30, 41, 71, 60]
         );
+    }
+
+    #[test]
+    fn gathered_dc_matches_the_direct_edge_reader() {
+        let mut plane = Plane::new(68, 68, 8).unwrap();
+        let mut view = plane.view_mut();
+        for y in 0..68 {
+            for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
+                *sample = (x * 31 + y * 67) as u8;
+            }
+        }
+        for size in [4, 8, 16, 32, 64] {
+            for (x, y) in [(0, 0), (0, 4), (4, 0), (4, 4)] {
+                let edges = IntraEdges::new(&plane, x, y, size);
+                assert_eq!(
+                    edges.gathered_dc(),
+                    dc_value(&plane, x, y, size, y > 0, x > 0),
+                );
+            }
+        }
     }
 
     #[test]

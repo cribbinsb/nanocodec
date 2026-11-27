@@ -246,7 +246,7 @@ impl<T: Sample> BlockEdges<T> {
                 above: [base; EDGE_LEN],
                 left: [base; EDGE_LEN],
                 corner: base,
-                dc: base,
+                dc: super::IntraDc::Constant(base),
                 size: MIN_SIDE,
             },
             depth,
@@ -353,7 +353,7 @@ impl<T: Sample> BlockEdges<T> {
             (false, true) => at(x - 1, y),
             (false, false) => base,
         };
-        square.dc = base;
+        square.dc = super::IntraDc::Constant(base);
         square.size = width;
         self.depth = depth;
         self.width = width;
