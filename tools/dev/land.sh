@@ -358,7 +358,8 @@ pre_land_checks() {
         printf '== NC_LAND_MODE=full: every check, in this tree (target %s)\n' "$CARGO_TARGET_DIR"
         run_checks "$scope" || die "full checks failed: not landed"
     fi
-    exec {lock_fd}>&-
+    # no slot taken (nothing to build): no lock to release
+    if [[ -n ${lock_fd:-} ]]; then exec {lock_fd}>&-; fi
     printf -- '-- pre-land checks: %ds\n' $((SECONDS - began))
     (((SECONDS - began) <= budget)) ||
         printf '== note: the pre-land checks took over the %ds budget\n' "$budget"
