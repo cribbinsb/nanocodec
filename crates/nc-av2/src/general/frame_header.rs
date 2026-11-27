@@ -110,11 +110,11 @@ const DELTA_Q_RES_BITS: u32 = 2;
 const REDUCED_TX_SET_BITS: u32 = 2;
 /// Largest display order hint (AVM limit, dav2d `1 << 30`).
 const MAX_ORDER: u32 = 1 << 30;
+/// Width of `base_q_idx` at 8 bits.
+const QINDEX_BITS: u32 = 8;
 /// Choices of `max_drl_bits` and of `max_bvp_drl_bits` overrides.
 const DRL_BITS_CHOICES: u32 = 5;
 const BVP_DRL_BITS_CHOICES: u32 = 3;
-/// Largest 8-bit quantizer index.
-const MAX_QINDEX: i32 = 255;
 
 /// A frame's kind (dav2d `Dav2dFrameType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -452,7 +452,7 @@ impl FrameHeader {
         SlotInfo {
             frame,
             order: self.order,
-            quantizer: self.quantizer.base.min(MAX_QINDEX as u16) as u8,
+            quantizer: self.quantizer.base,
             inter: self.frame_type == FrameType::Inter,
             temporal_layer: self.temporal_layer,
             size: (self.width, self.height),
@@ -1040,10 +1040,9 @@ impl Parser<'_, '_, '_, '_> {
         for rank in 0..header.reference_count {
             infos[usize::from(rank)] = Some(self.reference(header, rank)?.slot_info(0));
         }
-        let quantizer = header.quantizer.base.min(MAX_QINDEX as u16) as u8;
         Ok(references::context_sources(
             &infos[..usize::from(header.reference_count)],
-            quantizer,
+            header.quantizer.base,
             header.order,
         ))
     }
@@ -1195,8 +1194,10 @@ impl Parser<'_, '_, '_, '_> {
                 0
             })
         };
+        // `base_q_idx` takes a bit more above 8 bits (dav2d `8 + !!hbd`).
+        let base_bits = QINDEX_BITS + u32::from(self.sequence().high_bit_depth != 0);
         let q = &mut header.quantizer;
-        q.base = self.bits.read_bits(8)? as u16;
+        q.base = self.bits.read_bits(base_bits)? as u16;
         q.y_dc = delta(self.bits, quant.y_dc_delta_enabled)?;
         if quant.uv_dc_delta_enabled || quant.uv_ac_delta_enabled {
             let separate = quant.separate_uv_delta_q && self.bits.read_bit()?;
@@ -1321,11 +1322,12 @@ impl Parser<'_, '_, '_, '_> {
             all: true,
             ..Lossless::default()
         };
+        let max_qindex = i32::from(self.sequence().max_qindex());
         for segment in 0..super::sequence::MAX_SEGMENTS {
             let qindex = match &header.segmentation {
                 Some(segmentation) => (i32::from(q.base)
                     + i32::from(segmentation.features.delta_q[segment]))
-                .clamp(0, MAX_QINDEX) as u16,
+                .clamp(0, max_qindex) as u16,
                 None => q.base,
             };
             lossless.qindex[segment] = qindex;

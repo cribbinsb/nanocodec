@@ -13,6 +13,7 @@
 //! bit 24 that the children may not split again.
 use super::size::{BlockSize, Partition};
 use super::{Tile, samples};
+use crate::general::sample::Av2Sample;
 use nc_common::decode::{DecodeError, Result};
 
 /// Direction-word fields (see the module docs).
@@ -35,7 +36,7 @@ const LARGE_RECTANGLE_UNITS: u32 = 32;
 /// contexts are `plane context + offset * 4`.
 const CONTEXTS_PER_OFFSET: usize = 4;
 
-impl Tile<'_, '_> {
+impl<T: Av2Sample> Tile<'_, '_, T> {
     /// Decode the partition tree of the block at the current position.
     /// # Errors
     /// Propagates the blocks' errors.

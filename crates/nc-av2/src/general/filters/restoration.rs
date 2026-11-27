@@ -11,7 +11,7 @@
 //! output goes to `picture`, which GDF then corrects
 //! ([`super::gdf`], also from `source`).
 
-use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut, Sample};
 use nc_dsp::av2_dec::wiener::{self, CHROMA_TAPS, ClassModel, LumaFilter, WINDOW_BORDER, Window};
 use nc_dsp::av2_dec::wiener_tables::{
     FEATURE_CLASS, FRAME_FILTER_OF_CLASS, PRETRAINED_FILTER_OF_CLASS, PRETRAINED_FILTERS,
@@ -19,9 +19,10 @@ use nc_dsp::av2_dec::wiener_tables::{
 
 use super::stripes::{STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes};
 use super::{FilterMaps, RestorationUnit};
-use crate::general::block::dequantizer_step;
 use crate::general::frame_header::FrameHeader;
 use crate::general::frame_header::restoration::{NsWiener, kind};
+use crate::general::sequence::SequenceHeader;
+use crate::transform::dequantizer_step;
 
 /// Width of a restoration column (dav2d `lr_sbrow`'s 64-wide steps).
 const COLUMN: usize = 64;
@@ -44,27 +45,34 @@ struct Frame<'a> {
     downsample: u8,
     /// The tiles' extents: restoration units restart at each tile.
     tiles: TileSpans,
+    /// The sample depth.
+    depth: BitDepth,
 }
 
 /// Restore `picture` from `source` (the frame after CDEF and CCSO) and
 /// `deblocked`, per the block layer's restoration units in `maps`.
-pub fn filter(
-    picture: &mut Picture,
-    (source, deblocked): (&Picture, &Picture),
+pub fn filter<T: Sample>(
+    picture: &mut Picture<T>,
+    (source, deblocked): (&Picture<T>, &Picture<T>),
     maps: &FilterMaps,
-    (header, downsample): (&FrameHeader, u8),
+    (header, sequence, depth): (&FrameHeader, &SequenceHeader, BitDepth),
 ) {
-    let qindex = header.quantizer.base.min(255);
+    let qindex = header.quantizer.base.min(sequence.max_qindex());
+    // The classes count raw indices at every depth (dav2d `init_wiener`).
     let quantizer_class = QUANTIZER_CLASS_LIMITS
         .iter()
         .take_while(|&&limit| qindex >= limit)
         .count();
+    // The model's step is on the 8-bit scale, rounded (dav2d `qstep`).
+    let extra = depth.above_eight();
+    let step = dequantizer_step(i32::from(qindex)) as i32;
     let luma_source = source.plane(PlaneIndex::Y).view();
     let frame = Frame {
         header,
         quantizer_class,
-        model: ClassModel::new(dequantizer_step(i32::from(qindex)) as i32),
-        downsample,
+        model: ClassModel::new((step + ((1 << extra) >> 1)) >> extra),
+        downsample: sequence.intra.cfl_downsample_filter,
+        depth: depth.of::<T>(),
         tiles: TileSpans::new(header, (luma_source.width(), luma_source.height())),
     };
     let luma_deblocked = deblocked.plane(PlaneIndex::Y).view();
@@ -149,10 +157,10 @@ fn unit_at(
 /// Fill a window around the block at columns `left..left + width` of
 /// `stripe` from `source` (in the stripe) and `deblocked` (next to it);
 /// columns past the plane repeat its edge columns.
-fn fill_window(
-    window: &mut [u8],
+fn fill_window<T: Sample>(
+    window: &mut [T],
     stride: usize,
-    (source, deblocked): (&PlaneView<'_>, &PlaneView<'_>),
+    (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
     stripe: Stripe,
     (left, width): (usize, usize),
 ) {
@@ -174,17 +182,18 @@ fn fill_window(
 }
 
 /// Luma's restoration, stripe by stripe and column by column.
-fn restore_luma(
-    out: &mut PlaneViewMut<'_>,
-    (source, deblocked): (&PlaneView<'_>, &PlaneView<'_>),
+fn restore_luma<T: Sample>(
+    out: &mut PlaneViewMut<'_, T>,
+    (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
     maps: &FilterMaps,
     frame: &Frame<'_>,
 ) {
+    let depth = frame.depth.of::<T>();
     let (width, height) = (source.width(), source.height());
     let restoration = &frame.header.restoration;
     let wiener = &restoration.planes[0].wiener;
     let stride = COLUMN + 2 * WINDOW_BORDER;
-    let mut window = vec![0_u8; stride * stride];
+    let mut window = vec![T::default(); stride * stride];
     let unit_log2 = restoration.unit_log2[0];
     let columns = unit_columns(&frame.tiles, width, unit_log2, 0);
     for stripe in stripes(height, frame.tiles.row_starts()) {
@@ -215,9 +224,7 @@ fn restore_luma(
                     let (x, y) = (bx * BLOCK, by * BLOCK);
                     let class = classified.then(|| {
                         let skip = skips[by * blocks_across + bx];
-                        let index = frame
-                            .model
-                            .feature_index(&view, (x, y), skip, BitDepth::EIGHT);
+                        let index = frame.model.feature_index(&view, (x, y), skip, depth);
                         usize::from(FEATURE_CLASS[index])
                     });
                     let filter = luma_filter(unit, wiener, class, frame);
@@ -229,7 +236,7 @@ fn restore_luma(
                         (x, y),
                         &mut out.data_mut()[start..],
                         out_stride,
-                        BitDepth::EIGHT,
+                        depth,
                     );
                 }
             }
@@ -286,21 +293,22 @@ fn stripe_skip_counts(
 
 /// One chroma plane's restoration (4:2:0), stripe by stripe and column by
 /// column.
-fn restore_chroma(
-    out: &mut PlaneViewMut<'_>,
-    (source, deblocked): (&PlaneView<'_>, &PlaneView<'_>),
-    luma: (&PlaneView<'_>, &PlaneView<'_>),
+fn restore_chroma<T: Sample>(
+    out: &mut PlaneViewMut<'_, T>,
+    (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
+    luma: (&PlaneView<'_, T>, &PlaneView<'_, T>),
     (maps, plane): (&FilterMaps, usize),
     frame: &Frame<'_>,
 ) {
+    let depth = frame.depth.of::<T>();
     let (width, height) = (source.width(), source.height());
     let (luma_width, luma_height) = (luma.0.width(), luma.0.height());
     let restoration = &frame.header.restoration;
     let wiener = &restoration.planes[plane].wiener;
     let column = COLUMN / 2;
     let stride = column + 2 * WINDOW_BORDER;
-    let mut window = vec![0_u8; stride * (COLUMN / 2 + 2 * WINDOW_BORDER)];
-    let mut luma_window = vec![0_u8; stride * (COLUMN / 2 + 2 * WINDOW_BORDER)];
+    let mut window = vec![T::default(); stride * (COLUMN / 2 + 2 * WINDOW_BORDER)];
+    let mut luma_window = vec![T::default(); stride * (COLUMN / 2 + 2 * WINDOW_BORDER)];
     let unit_log2 = restoration.unit_log2[1];
     let unit_columns = unit_columns(&frame.tiles, luma_width, unit_log2, 1);
     for luma_stripe in stripes(luma_height, frame.tiles.row_starts()) {
@@ -349,7 +357,7 @@ fn restore_chroma(
             for y in 0..stripe.height() {
                 for x in 0..w {
                     data[(stripe.top + y) * out_stride + left + x] =
-                        wiener::chroma_sample(&view, &luma_view, taps, (x, y), BitDepth::EIGHT);
+                        wiener::chroma_sample(&view, &luma_view, taps, (x, y), depth);
                 }
             }
         }
@@ -362,10 +370,10 @@ fn restore_chroma(
 /// second row out pairing the nearest deblocked row with itself; at the
 /// frame's top and bottom the stripe's edge row repeats. Columns past the
 /// plane repeat the downsampled edge column.
-fn fill_luma_window(
-    window: &mut [u8],
+fn fill_luma_window<T: Sample>(
+    window: &mut [T],
     stride: usize,
-    (source, deblocked): (&PlaneView<'_>, &PlaneView<'_>),
+    (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
     stripe: Stripe,
     (left, width): (usize, usize),
     downsample: u8,
@@ -421,12 +429,12 @@ fn fill_luma_window(
 
 /// One downsampled luma sample from columns `x`, `x + 1` of two rows
 /// (dav2d `backup_row_luma`'s `cfl_ds_flt` cases).
-fn downsampled(upper: &[u8], lower: &[u8], x: usize, filter: u8) -> u8 {
-    let (a, b) = (u16::from(upper[x]), u16::from(lower[x]));
+fn downsampled<T: Sample>(upper: &[T], lower: &[T], x: usize, filter: u8) -> T {
+    let (a, b) = (upper[x].to_i32(), lower[x].to_i32());
     let right = (x + 1).min(upper.len() - 1);
     match filter {
-        0 => ((a + b + u16::from(upper[right]) + u16::from(lower[right])) >> 2) as u8,
-        1 => u16::midpoint(a, b) as u8,
+        0 => T::from_i32((a + b + upper[right].to_i32() + lower[right].to_i32()) >> 2),
+        1 => T::from_i32((a + b) >> 1),
         _ => upper[x],
     }
 }

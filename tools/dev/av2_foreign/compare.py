@@ -100,22 +100,29 @@ def main():
     args = sys.argv[1:]
     write = "--write-hashes" in args
     paths = [Path(a) for a in args if a != "--write-hashes"] or corpus()
-    passing, lines = 0, []
+    passing, avmdec_only, lines = 0, 0, []
     avmdec, dav2d = anchor("avmdec"), anchor("dav2d-hbd", "dav2d")
     print("| stream | result | first error |\n|---|---|---|")
     for path in paths:
         _, ref, err, rc = y4m_hashes([avmdec, "-o", "-", str(path)])
         _, second, err2, rc2 = y4m_hashes([dav2d, "-q", "--threads", "1", "-i", str(path),
                                            "--muxer", "yuv4mpeg2", "-o", "-"])
-        if rc or not ref or second != ref:
-            print(f"| {path.name} | references disagree or fail | avmdec rc={rc} {err}; dav2d rc={rc2} {err2} |")
+        if rc or not ref:
+            print(f"| {path.name} | avmdec fails | avmdec rc={rc} {err} |")
             continue
         ok, result, error = verdict(ref, *ours(path))
+        if second != ref:
+            # The pinned dav2d predates some test vectors; avmdec (AVM
+            # v1.0.0) is the reference alone there.
+            avmdec_only += ok
+            print(f"| {path.name} | {result} (avmdec only: dav2d rc={rc2} disagrees) | {error} |")
+            continue
         passing += ok
         if ok:
             lines.append(f"{path.name} {' '.join(ref)}\n")
         print(f"| {path.name} | {result} | {error} |")
-    print(f"\n{passing} of {len(paths)} bit-exact with avmdec and dav2d")
+    print(f"\n{passing} of {len(paths)} bit-exact with avmdec and dav2d; "
+          f"{avmdec_only} more with avmdec where the pinned dav2d disagrees")
     if write:
         HASHES.write_text("".join(lines))
 

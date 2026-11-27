@@ -15,6 +15,7 @@ use super::transform::{self, LumaTransforms, TxSize};
 use super::{Geometry, Tile, context};
 use crate::general::filters::UNITS64_LOG2;
 use crate::general::filters::edges::{self, BlockEdges, Direction, NO_SUB_PU};
+use crate::general::sample::Av2Sample;
 // Sub-PU edges of TIP frames keep their thresholds (dav2d `ds_subpu_mask`).
 use crate::general::frame_header::TIP_FRAME_MODE;
 
@@ -59,7 +60,7 @@ impl TileEdges {
     }
 }
 
-impl Tile<'_, '_> {
+impl<T: Av2Sample> Tile<'_, '_, T> {
     /// After superblock row `row` of a tile with another to its right:
     /// keep the levels at its right side (dav2d `tx_db_right_edge`).
     pub(super) fn save_right_edge(&mut self, row: u32) {

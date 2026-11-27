@@ -223,8 +223,8 @@ its output under the GPL; we distribute only the output streams, not the program
 
 ## Conformance
 
-Our decoders also decode other encoders' streams, natively and in the browser, 8-bit and 10-bit (AV2:
-8-bit only), but **none of them decodes every valid stream of its codec's main profiles yet**. Below, each
+Our decoders also decode other encoders' streams, natively and in the browser, 8-bit and 10-bit, but
+**none of them decodes every valid stream of its codec's main profiles yet**. Below, each
 line names the suite, says whether it is an official ITU-T/ISO conformance suite or an encoder project's
 test vectors, gives the count, and lists every valid-stream feature of the main profiles that decoder
 still rejects. Streams decoded natively and compared picture by picture with the reference decoder named,
@@ -284,13 +284,18 @@ keeps in step with the decoders' rejection paths.
   suite; VP9 has no official one), and only eleven cover profiles 1 to 3; 26 more profile 1 and 3 streams
   we made with ffmpeg's libvpx-vp9 (every format and depth, sRGB, odd sizes, lossless, alt-ref) also
   decode bit-exact against vpxdec (`docs/handoff/chroma-formats.md`).
-- **AV2** (a draft standard, AVM v1.0.0): 30 of 30 foreign streams (12 dav2d test vectors, 18 we made with
-  avmenc v1.0.0), all 8-bit, single tile, 640x360 or smaller, bit-exact against avmdec v1.0.0 and dav2d
-  (re-run on 2026-11-23 against AVM's frame hashes: 30/30; not part of the record above). No AV2
-  conformance suite exists; this is a small check corpus, not conformance. **Not yet**: 10-bit, monochrome
-  (4:0:0), several tiles or tile groups, references of another size (reference scaling), multi-frame
-  headers, bridge frames, wedge compound when motion fields are stored, embedded/extended layers, and the
-  bilinear chroma phase of odd eighth-sample vectors.
+- **AV2** (a draft standard, AVM v1.0.0): 74 of the 116 streams of our check corpus bit-exact against
+  avmdec v1.0.0 and dav2d 237229e (2026-11-27, `tools/dev/av2_foreign/compare.py`; not part of the record
+  above), 12 of them 10-bit and 12 with several tiles or tile groups: the 48 8-bit and 12 deeper dav2d test
+  vectors and 56 avmenc v1.0.0 streams we made (640x360 and smaller, plus three 1280x720 tile streams).
+  The rest are rejected by name (references of another size, monochrome, 4:2:2/4:4:4, multi-frame headers,
+  layers), or the references themselves disagree: 20 dav2d test vectors newer than the pinned dav2d, which
+  decodes them differently from avmdec (ours matches avmdec on one and differs on eight: being fixed).
+  One 10-bit vector with 256x256 superblocks makes our decoder panic (being fixed). 12-bit is decoded but not checked: avmdec v1.0.0 refuses the four 12-bit vectors. No AV2
+  conformance suite exists; this is a check corpus, not conformance. **Not yet**: monochrome (4:0:0),
+  references of another size (reference scaling), multi-frame headers, bridge frames, wedge compound when
+  motion fields are stored, embedded/extended layers, and the bilinear chroma phase of odd eighth-sample
+  vectors.
 
 In the browser (the WebAssembly module, plain and relaxed SIMD), on the suites' 4:2:0 progressive streams:
 HEVC 147/147, AV1 240/240, VP9 305/305 (10- and 12-bit included) and H.264 108/113 (same record), and VVC
@@ -347,8 +352,9 @@ except where a cell says otherwise.
   decoded (valid streams of the main profiles): AV1 quantizer matrices, block loop-filter deltas, segment features other than the quantizer,
   lossless segments in mixed frames, odd frame sizes and switch frames (fix in progress); VVC reserved NAL
   types, `nuh_layer_id` above 0 and a VPS id above 0 (rejected instead of ignored);
-  AV2 10-bit, monochrome, several tiles, reference scaling, multi-frame headers, bridge frames and layers.
-  Not checked: the AV1 Argon conformance streams; no AV2 suite exists (30 streams only); monochrome in the
+  AV2 monochrome, reference scaling, multi-frame headers, bridge frames and layers.
+  Not checked: the AV1 Argon conformance streams; no AV2 suite exists (a 116-stream check corpus only);
+  AV2 12-bit and the AV2 browser path at 10 bits; monochrome in the
   browser. Other profiles not supported: H.264 MBAFF frames with slice groups or data partitioning
   (Extended only) and 4:2:2/4:4:4;
   HEVC range extensions; VVC multilayer and 12/16-bit (range extensions).

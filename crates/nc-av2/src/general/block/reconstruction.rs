@@ -13,6 +13,7 @@ use super::intra::{IntraModes, LUMA_MAP_SIDE, mode};
 use super::record::BlockRecord;
 use super::size::BlockSize;
 use super::transform::{LumaTransforms, TxPartition, TxSize, chroma_max, luma_max};
+use crate::general::sample::Av2Sample;
 use nc_common::decode::Result;
 
 /// Blocks larger than 64x64 reconstruct in 64x64 (256: 128x128) pieces.
@@ -58,23 +59,26 @@ fn wide_angle(tx: TxSize, mode: u8, delta: i8, mrl_index: u8) -> (u8, i32) {
 /// The chroma transforms' decoded residuals of one block (dav2d
 /// `chroma_txtp`, `chroma_eob`, `cf_uv`).
 #[derive(Debug, Clone, Default)]
-pub struct ChromaResiduals {
-    pub coefficients: [Vec<i16>; 2],
+pub struct ChromaResiduals<C> {
+    pub coefficients: [Vec<C>; 2],
     pub residuals: Vec<[Option<Residual>; 2]>,
 }
 
-impl ChromaResiduals {
+impl<C: Default + Clone> ChromaResiduals<C> {
     /// Allocate the tile's coefficient buffers once. Taking the scratch
     /// during reconstruction leaves an empty placeholder in the tile.
     pub(super) fn new() -> Self {
         Self {
-            coefficients: [vec![0; CHROMA_COEFFICIENTS], vec![0; CHROMA_COEFFICIENTS]],
+            coefficients: [
+                vec![C::default(); CHROMA_COEFFICIENTS],
+                vec![C::default(); CHROMA_COEFFICIENTS],
+            ],
             residuals: Vec::new(),
         }
     }
 }
 
-impl Tile<'_, '_> {
+impl<T: Av2Sample> Tile<'_, '_, T> {
     /// Reconstruct an intra or block-copy block (its luma and/or chroma
     /// tree parts).
     pub(super) fn reconstruct(

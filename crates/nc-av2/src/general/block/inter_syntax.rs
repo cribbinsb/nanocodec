@@ -22,6 +22,7 @@ use super::{Tile, context};
 use crate::entropy::Cdf;
 use crate::general::cdfs::Cdfs;
 use crate::general::frame_header::filter_mode;
+use crate::general::sample::Av2Sample;
 use nc_common::decode::{DecodeError, Result};
 
 /// The residual precisions (dav2d `mv_prec`, 0..6 for 8, 4, 2, 1, 1/2,
@@ -125,7 +126,7 @@ const MAX_COLUMN_CONTEXT: u32 = 3;
 const PAIR_SECOND_MIN: u32 = 4;
 const PAIR_REMAINDER_MIN: u32 = 6;
 
-impl Tile<'_, '_> {
+impl<T: Av2Sample> Tile<'_, '_, T> {
     /// Read an inter block's syntax (everything up to its transform
     /// partition).
     #[allow(clippy::too_many_lines, reason = "dav2d decode_b's inter branch")]

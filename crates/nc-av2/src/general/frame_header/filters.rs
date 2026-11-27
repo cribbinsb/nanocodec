@@ -247,7 +247,10 @@ fn gdf(parser: &mut Parser<'_, '_, '_, '_>, header: &mut FrameHeader) -> Result<
             } else {
                 GDF_INTER_QP_BASE
             };
-            let difference = i32::from(header.quantizer.base) - base;
+            // The class is counted on the 8-bit quantizer scale (dav2d
+            // `qp_diff`: `48 * hbd` less above 8 bits).
+            let difference =
+                i32::from(header.quantizer.base) - base - i32::from(sequence.qindex_depth_offset());
             let offset = bits.read_bits(GDF_FIELD_BITS)? as i32;
             // Integer division truncating toward zero, as C's.
             gdf.qp_index = (((difference - GDF_QP_OFFSET) / GDF_QP_STEP)

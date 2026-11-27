@@ -9,6 +9,7 @@ use super::record::BlockRecord;
 use super::size::BlockSize;
 use super::{Tile, UNITS64_LOG2, context, samples};
 use crate::general::frame_header::filters::Cdef;
+use crate::general::sample::Av2Sample;
 use nc_common::decode::{DecodeError, Result};
 
 /// Planes of 4:2:0.
@@ -24,9 +25,8 @@ const SKIP_MODE_CONTEXT_OFFSET: usize = 3;
 const DELTA_Q_ESCAPE: usize = 7;
 const DELTA_Q_LENGTH_BITS: u32 = 3;
 const DELTA_Q_ESCAPE_BASE: i32 = 5;
-/// Superblock quantizer range of 8-bit streams.
+/// Smallest superblock quantizer (the largest is the sequence's).
 const MIN_QINDEX: i32 = 1;
-const MAX_QINDEX: i32 = 255;
 
 /// A context neighbour: an edge and its index there.
 #[derive(Debug, Clone, Copy)]
@@ -43,7 +43,7 @@ pub(super) struct Neighbours {
     pub count: usize,
 }
 
-impl Tile<'_, '_> {
+impl<T: Av2Sample> Tile<'_, '_, T> {
     /// Decode one coding block: `luma` and `chroma` are the sizes of the
     /// trees it belongs to (one may be absent: separate trees).
     pub(super) fn block(
@@ -568,7 +568,8 @@ impl Tile<'_, '_> {
         }
         let scaled = delta << res_log2;
         let previous = self.qindex;
-        self.qindex = (i32::from(self.qindex) + scaled).clamp(MIN_QINDEX, MAX_QINDEX) as u16;
+        let max = i32::from(self.sequence.max_qindex());
+        self.qindex = (i32::from(self.qindex) + scaled).clamp(MIN_QINDEX, max) as u16;
         if self.qindex != previous {
             self.dequant = self.dequantizers(self.qindex);
         }

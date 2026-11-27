@@ -10,7 +10,7 @@
 
 #![allow(unsafe_code)]
 
-use nc_common::{BitDepth, PlaneView, PlaneViewMut};
+use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
 
 use crate::av1_inverse::{Av1TxSize, Av1TxType};
 use crate::av1_mc::filter::Av1Filters;
@@ -3115,6 +3115,36 @@ impl Dsp {
         }
     }
 
+    /// [`Dsp::av2_deblock_edge_keeping`] for samples of `depth` (the
+    /// general AV2 decoder's 10- and 12-bit pictures): the scalar reference,
+    /// clipping to the depth.
+    ///
+    /// # Panics
+    ///
+    /// As [`Dsp::av2_deblock_edge`].
+    pub fn av2_deblock_edge_at<T: Sample>(
+        dst: &mut PlaneViewMut<'_, T>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        (filter, keep): (Av2EdgeFilter, (bool, bool)),
+        depth: BitDepth,
+    ) {
+        let (q0, across, along) = av2_edge_steps(dst, (x, y), vertical, filter);
+        let plane = dst.data_mut();
+        if let Some(mut ramps) = deblock::av2::segment_ramps(plane, q0, across, along, filter) {
+            // A zero scaled step moves no sample of its side.
+            for (neg, pos) in &mut ramps.scaled {
+                if keep.0 {
+                    *neg = 0;
+                }
+                if keep.1 {
+                    *pos = 0;
+                }
+            }
+            deblock::av2::apply_ramps_at(plane, &ramps, depth);
+        }
+    }
+
     /// Filter every segment of one AV2 edge line of `dst`: the vertical edge
     /// with q0 in column `coordinate` (`vertical`), or the horizontal edge
     /// with q0 in row `coordinate`. Segment `k` covers the
@@ -5824,8 +5854,8 @@ pub(crate) fn sao_offsets(class: u8, stride: usize) -> (isize, isize) {
 ///
 /// If a sample `filter` reads ([`Av2EdgeFilter::reach`]) lies outside the
 /// plane.
-fn av2_edge_steps(
-    dst: &PlaneViewMut<'_>,
+fn av2_edge_steps<T: Sample>(
+    dst: &PlaneViewMut<'_, T>,
     (x, y): (usize, usize),
     vertical: bool,
     filter: Av2EdgeFilter,

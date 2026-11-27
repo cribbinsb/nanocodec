@@ -5,11 +5,14 @@
 //!
 //! Each temporal unit is decoded frame OBU by frame OBU; every picture to
 //! show goes to an output queue in display order, read with
-//! [`Decoder::next_output`] (and, at the end of the stream, after
-//! [`Decoder::flush`]), in the order of [`super::output`].
+//! [`Core::next_output`] (and, at the end of the stream, after
+//! [`Core::flush`]), in the order of [`super::output`].
 //!
-//! Blocks are decoded by the subset block layer ([`super::subset`]) until
-//! the general one exists.
+//! The decoding process ([`Core`]) is generic over the sample type
+//! ([`Av2Sample`]); the public decoder ([`super::instance::Decoder`]) holds
+//! the instance of the current sequence's depth. Our own encoder's 8-bit
+//! frames take the subset tile decoder ([`super::subset`]); every other
+//! frame the general block layer.
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -26,6 +29,7 @@ use super::frame_header::{
 };
 use super::output::{OutputOrder, Release};
 use super::references::{self, MAX_REFERENCES};
+use super::sample::Av2Sample;
 use super::sequence::{self, SequenceHeader};
 use super::subset;
 use super::tiles;
@@ -33,11 +37,11 @@ use crate::cdf_models::TileCdfs;
 use crate::obu;
 use crate::tile_decoder::{self, InterReference};
 use nc_common::decode::{BitReader, DecodeError, Result};
-use nc_common::{Picture, ShownPicture};
+use nc_common::{BitDepth, Picture, ShownPicture};
 use nc_dsp::av2_dec::wedge::InterMasks;
 
 /// OBU types other than frames that the decoder reads or skips (AV2 §6.2).
-mod other_obu {
+pub(super) mod other_obu {
     pub const SEQUENCE_HEADER: u8 = 1;
     pub const TEMPORAL_DELIMITER: u8 = 2;
     pub const METADATA: u8 = 8;
@@ -66,11 +70,11 @@ struct SlotExtras {
 
 /// What a reference slot holds beyond the frame's header.
 #[derive(Debug, Clone)]
-struct SlotData {
+struct SlotData<T: Av2Sample> {
     /// The decoded picture at its coded size (dav2d's 8-aligned `bw * 4` x
     /// `bh * 4`): later frames' prediction reads the samples past the
     /// frame's edge up to it, as dav2d and AVM do.
-    picture: Rc<Picture>,
+    picture: Rc<Picture<T>>,
     /// The frame's size (`frame_width`, `frame_height`): what is output.
     size: (usize, usize),
     /// The frame's final CDFs, adaptation restarted (AVM `frame_context`),
@@ -111,8 +115,8 @@ struct PendingFrame {
 
 /// One picture in the output queue.
 #[derive(Debug)]
-struct Output {
-    picture: Rc<Picture>,
+struct Output<T: Av2Sample> {
+    picture: Rc<Picture<T>>,
     /// The frame's size inside the picture's coded size.
     size: (usize, usize),
     /// The grain laid over it when it is shown.
@@ -122,7 +126,7 @@ struct Output {
 /// What a temporal unit changes, restored when it fails: the sequence,
 /// the reference slots, the film grain models and the output order.
 #[derive(Debug, Clone, Default)]
-struct State {
+struct State<T: Av2Sample> {
     /// Shared with the saved state of a unit (cloning it allocates).
     sequence: Option<Rc<SequenceHeader>>,
     /// The same sequence header as the subset block layer reads it, or why
@@ -131,7 +135,7 @@ struct State {
     /// Headers of the frames in the slots (`ref_frame_map`).
     headers: [Option<SlotHeader>; MAX_SLOTS],
     /// Their pictures and contexts.
-    data: [Option<SlotData>; MAX_SLOTS],
+    data: [Option<SlotData<T>>; MAX_SLOTS],
     /// The film grain models FGM OBUs set, by id (dav2d `c->fgm`).
     grain_models: film_grain::Models,
     /// Frames decoded so far: the identity of the next.
@@ -140,25 +144,26 @@ struct State {
     order: OutputOrder,
 }
 
-/// An AV2 decoder: sequence state, reference slots and the output queue.
-/// A temporal unit that fails leaves it as it was.
+/// The AV2 decoding process for samples of type `T`: sequence state,
+/// reference slots and the output queue. A temporal unit that fails
+/// leaves it as it was.
 #[derive(Debug, Default)]
-pub struct Decoder {
-    state: State,
+pub(crate) struct Core<T: Av2Sample> {
+    state: State<T>,
     /// Pictures to show, in display order.
-    output: VecDeque<Output>,
-    /// The picture [`Decoder::shown`] shows, and the frame's size in it.
-    current: Option<Rc<Picture>>,
+    output: VecDeque<Output<T>>,
+    /// The picture [`Core::shown`] shows, and the frame's size in it.
+    current: Option<Rc<Picture<T>>>,
     current_size: (usize, usize),
-    /// [`Decoder::decode_ref`]'s copy of the shown picture's window when it
+    /// [`Core::decode_ref`]'s copy of the shown picture's window when it
     /// crops anything.
-    cropped: Option<Picture>,
+    cropped: Option<Picture<T>>,
     /// Pictures the slots let go of during the current temporal unit,
     /// given to the workspace for reuse once the unit's saved state is gone
     /// (until then they are shared, and would be dropped instead).
-    retired: Vec<Rc<Picture>>,
+    retired: Vec<Rc<Picture<T>>>,
     /// Buffers reused from picture to picture.
-    workspace: tile_decoder::Workspace,
+    workspace: tile_decoder::Workspace<T>,
     /// Where the general block layer's trace goes, if anywhere.
     block_trace: TraceSink,
     /// Diagnosis: general-path frames skip their loop filters (as dav2d's
@@ -174,7 +179,7 @@ pub struct Decoder {
     pending: Option<PendingFrame>,
 }
 
-/// A block-trace sink ([`Decoder::trace_blocks`]).
+/// A block-trace sink ([`Core::trace_blocks`]).
 #[derive(Default)]
 struct TraceSink(Option<BlockSink>);
 
@@ -191,7 +196,7 @@ impl std::fmt::Debug for TraceSink {
     }
 }
 
-impl Decoder {
+impl<T: Av2Sample> Core<T> {
     /// Start collecting coding-tool analysis into `stats` (block records,
     /// and per-frame tallies unless `records_only`) from the next frame on.
     /// Decoding is unchanged.
@@ -214,6 +219,24 @@ impl Decoder {
         let mut stats = self.workspace.stats.take()?;
         stats.finish();
         Some(stats)
+    }
+
+    /// A core of samples `U` for the next sequence, with this one's
+    /// settings: loop filter and output diagnosis, the block trace and the
+    /// analysis (moved).
+    pub fn successor<U: Av2Sample>(&mut self) -> Core<U> {
+        Core::<U> {
+            workspace: self.workspace.successor(),
+            block_trace: std::mem::take(&mut self.block_trace),
+            unfiltered: self.unfiltered,
+            invisible: self.invisible,
+            ..Core::default()
+        }
+    }
+
+    /// Whether pictures are queued for output.
+    pub fn has_output(&self) -> bool {
+        !self.output.is_empty()
     }
 
     /// Decode one temporal unit: its pictures to show join the output
@@ -262,7 +285,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// Show the next queued picture ([`Decoder::shown`]); `false` when none
+    /// Show the next queued picture ([`Core::shown`]); `false` when none
     /// is queued.
     pub fn next_output(&mut self) -> bool {
         let Some(next) = self.output.pop_front() else {
@@ -283,9 +306,14 @@ impl Decoder {
     /// picture of the workspace (of the frame's size rounded up to even:
     /// grain blocks start at the frame's origin, so a sample's grain does
     /// not depend on the frame's extent).
-    fn grained(&mut self, picture: &Picture, size: (usize, usize), grain: &OutputGrain) -> Picture {
+    fn grained(
+        &mut self,
+        picture: &Picture<T>,
+        size: (usize, usize),
+        grain: &OutputGrain,
+    ) -> Picture<T> {
         let even = (size.0.next_multiple_of(2), size.1.next_multiple_of(2));
-        let take = |pictures: &mut nc_common::PictureRecycler| {
+        let take = |pictures: &mut nc_common::PictureRecycler<T>| {
             pictures
                 .take(even.0, even.1, 0)
                 .expect("the geometry of a frame already decoded")
@@ -295,10 +323,21 @@ impl Decoder {
             .expect("the coded size covers the frame")
             .copy_to(&mut frame);
         let mut output = take(&mut self.workspace.pictures);
+        let depth = self.depth();
         let (dsp, ..) = self.workspace.filter_parts();
-        grain.apply(dsp, &frame, &mut output);
+        grain.apply(dsp, &frame, &mut output, depth);
         self.workspace.pictures.give(frame);
         output
+    }
+
+    /// The current sequence's sample depth ([`BitDepth::of`] this instance:
+    /// the constant 8 bits in the `u8` one).
+    pub fn depth(&self) -> BitDepth {
+        self.state
+            .sequence
+            .as_ref()
+            .map_or(BitDepth::EIGHT, |sequence| sequence.depth())
+            .of::<T>()
     }
 
     /// End of stream: queue the hidden frames still due for output.
@@ -311,7 +350,7 @@ impl Decoder {
     /// The visible samples (the sequence's conformance window) of the
     /// picture shown.
     #[must_use]
-    pub fn shown(&self) -> Option<ShownPicture<'_>> {
+    pub fn shown(&self) -> Option<ShownPicture<'_, T>> {
         let picture = self.current.as_deref()?;
         let sequence = self.state.sequence.as_ref()?;
         let crop = sequence.crop.unwrap_or_default();
@@ -328,7 +367,7 @@ impl Decoder {
     /// Decode a temporal unit that shows one picture (as our encoder's
     /// do) and show it.
     /// # Errors
-    /// As [`Decoder::decode_unit`], and units that show nothing.
+    /// As [`Core::decode_unit`], and units that show nothing.
     pub fn decode_shown(&mut self, packet: &[u8]) -> Result<()> {
         self.transaction(packet, true)?;
         self.next_output();
@@ -340,8 +379,8 @@ impl Decoder {
     /// frame copy when nothing is cropped.
     /// The returned picture remains valid until the next mutable decoder operation.
     /// # Errors
-    /// As [`Decoder::decode_shown`].
-    pub fn decode_ref(&mut self, packet: &[u8]) -> Result<&Picture> {
+    /// As [`Core::decode_shown`].
+    pub fn decode_ref(&mut self, packet: &[u8]) -> Result<&Picture<T>> {
         self.decode_shown(packet)?;
         let shown = self
             .shown()
@@ -356,13 +395,6 @@ impl Decoder {
         };
         let current = self.current.as_deref().expect("a shown picture");
         Ok(self.cropped.as_ref().unwrap_or(current))
-    }
-
-    /// Decode a packet and return an owned copy; use `decode_ref` to avoid the copy.
-    /// # Errors
-    /// As [`Decoder::decode_shown`].
-    pub fn decode(&mut self, packet: &[u8]) -> Result<Picture> {
-        self.decode_ref(packet).cloned()
     }
 
     fn decode_obu(&mut self, unit: &obu::Obu<'_>) -> Result<()> {
@@ -581,11 +613,33 @@ impl Decoder {
             let context = FrameContext::General(models);
             return self.finish_frame(header, picture, Some(context), extras);
         };
+        let (picture, models) = self.decode_subset(&header, tiles, params)?;
+        #[cfg(feature = "analysis")]
+        if let Some(stats) = &mut self.workspace.stats {
+            stats.finish();
+        }
+        let models = models.map(|mut models| {
+            models.restart_adaptation();
+            FrameContext::Subset(Rc::from(models))
+        });
+        self.finish_frame(header, picture, models, SlotExtras::default())
+    }
+
+    /// Decode one of our encoder's frames through the subset tile decoder
+    /// (8-bit only: deeper sequences never pass its parameter check).
+    fn decode_subset(
+        &mut self,
+        header: &FrameHeader,
+        tiles: &[&[u8]],
+        params: tile_decoder::TileParams,
+    ) -> Result<(Picture<T>, Option<Box<TileCdfs>>)> {
+        const DEEP: DecodeError = DecodeError::Unsupported("AV2 subset frame of more than 8 bits");
         let size = (header.width as usize, header.height as usize);
         // The subset decoder takes frames of one tile only.
         let tiles = tiles.first().copied().unwrap_or_default();
+        let workspace = self.workspace.as_eight().ok_or(DEEP)?;
         let (picture, models) = if header.is_intra() {
-            tile_decoder::decode(tiles, size, params, None, None, &mut self.workspace)?
+            tile_decoder::decode(tiles, size, params, None, None, workspace)?
         } else {
             let count = usize::from(header.reference_count);
             let mut pictures = [None; MAX_REFERENCES];
@@ -599,7 +653,7 @@ impl Decoder {
                 if (data.picture.width(), data.picture.height()) != size {
                     return Err(DecodeError::Unsupported("AV2 references of another size"));
                 }
-                pictures[rank] = Some(&*data.picture);
+                pictures[rank] = Some(T::as_eight(&data.picture).ok_or(DEEP)?);
                 distances[rank] = references::order_difference(header.order, held.header.order);
             }
             let inherited = match header.primary_reference {
@@ -631,22 +685,14 @@ impl Decoder {
                 Some(InterReference {
                     pictures: &pictures[..count],
                     distances: &distances[..count],
-                    filter: subset::frame_filter(&header),
+                    filter: subset::frame_filter(header),
                     skip_mode: header.skip_mode,
                 }),
                 inherited,
-                &mut self.workspace,
+                workspace,
             )?
         };
-        #[cfg(feature = "analysis")]
-        if let Some(stats) = &mut self.workspace.stats {
-            stats.finish();
-        }
-        let models = models.map(|mut models| {
-            models.restart_adaptation();
-            FrameContext::Subset(Rc::from(models))
-        });
-        self.finish_frame(header, picture, models, SlotExtras::default())
+        Ok((T::from_eight(picture).ok_or(DEEP)?, models))
     }
 
     /// Queue a decoded frame for output when shown and keep it in the slots
@@ -654,7 +700,7 @@ impl Decoder {
     fn finish_frame(
         &mut self,
         header: FrameHeader,
-        picture: Picture,
+        picture: Picture<T>,
         context: Option<FrameContext>,
         extras: SlotExtras,
     ) -> Result<()> {
@@ -703,7 +749,7 @@ impl Decoder {
         &mut self,
         header: &FrameHeader,
         tiles: &[&[u8]],
-    ) -> Result<(Picture, Rc<Cdfs>, SlotExtras)> {
+    ) -> Result<(Picture<T>, Rc<Cdfs>, SlotExtras)> {
         let sequence = self.state.sequence.clone().ok_or(DecodeError::MissingKey)?;
         // The coded size: the frame rounded up to whole 8x8 blocks (dav2d
         // `bw * 4`, `bh * 4`). It is decoded, filtered and kept whole.
@@ -777,10 +823,10 @@ impl Decoder {
     /// frames predict from it, the output crops it to the frame.
     fn filter_decoded_planes(
         &mut self,
-        decoded: &mut block::DecodedTile,
-        mut filtered: Picture,
+        decoded: &mut block::DecodedTile<T>,
+        mut filtered: Picture<T>,
         (header, sequence): (&FrameHeader, &SequenceHeader),
-    ) -> Result<Picture> {
+    ) -> Result<Picture<T>> {
         if !self.unfiltered {
             let (dsp, ..) = self.workspace.filter_parts();
             filters::deblock::filter(
@@ -803,11 +849,12 @@ impl Decoder {
                 .iter()
                 .any(|plane| plane.kind != kind::NONE);
         let deblocked = restored.then(|| filtered.clone());
+        let depth = sequence.depth().of::<T>();
         let (dsp, cdef_scratch, ccso_source) = self.workspace.filter_parts();
         filters::cdef_and_ccso(
             &mut filtered,
             &decoded.filters,
-            (header, sequence.single_picture),
+            (header, sequence.single_picture, depth),
             dsp,
             (cdef_scratch, ccso_source),
         )?;
@@ -816,7 +863,7 @@ impl Decoder {
                 &mut filtered,
                 deblocked,
                 &decoded.filters,
-                (header, sequence.intra.cfl_downsample_filter),
+                (header, sequence),
             );
         }
         Ok(filtered)
@@ -827,13 +874,15 @@ impl Decoder {
     /// stripes); lossless units are put back from that copy.
     fn restore(
         &self,
-        picture: &mut Picture,
-        deblocked: &Picture,
+        picture: &mut Picture<T>,
+        deblocked: &Picture<T>,
         maps: &filters::FilterMaps,
-        (header, downsample): (&FrameHeader, u8),
+        (header, sequence): (&FrameHeader, &SequenceHeader),
     ) {
+        let depth = sequence.depth().of::<T>();
         let source = picture.clone();
-        filters::restoration::filter(picture, (&source, deblocked), maps, (header, downsample));
+        let frame = (header, sequence, depth);
+        filters::restoration::filter(picture, (&source, deblocked), maps, frame);
         if header.gdf.mode != 0 {
             let distances = self.reference_distances(header);
             let params = filters::gdf::params(header, &distances);
@@ -842,7 +891,7 @@ impl Decoder {
                 picture,
                 (&source, deblocked),
                 maps,
-                (header, params),
+                (header, params, depth),
             );
         }
         if header.lossless.segments != 0 {
@@ -1013,7 +1062,7 @@ impl Decoder {
     /// Rejects a repeat of the last output's display order.
     fn queue_output(
         &mut self,
-        (picture, size): (&Rc<Picture>, (usize, usize)),
+        (picture, size): (&Rc<Picture<T>>, (usize, usize)),
         grain: Option<&OutputGrain>,
         order: u32,
     ) -> Result<()> {
@@ -1104,7 +1153,7 @@ fn split_tiles<'a>(
 }
 
 /// Copy reconstructed superblock-padded tile planes into `picture`.
-fn copy_tile_planes(planes: &block::pixels::Planes, picture: &mut Picture) {
+fn copy_tile_planes<T: Av2Sample>(planes: &block::pixels::Planes<T>, picture: &mut Picture<T>) {
     for (index, plane) in picture.planes_mut().iter_mut().enumerate() {
         let (w, h) = (plane.width(), plane.height());
         let stride = planes.stride[index];
@@ -1152,7 +1201,7 @@ mod tests {
             0x9b, 0xdd, 0x16, 0xd8, 0x3e, 0x22, 0x91, 0xff, 0x32, 0xd8, 0xa4, 0x95,
         ];
         unit.resize(23 + 1 + 64, 0);
-        let mut decoder = Decoder::default();
+        let mut decoder = Core::<u8>::default();
         if decoder.decode_unit(&unit).is_ok() && decoder.next_output() {
             assert!(decoder.shown().is_some());
         }

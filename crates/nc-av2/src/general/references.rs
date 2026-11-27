@@ -25,7 +25,7 @@ pub struct SlotInfo {
     /// Display order (the order hint unwrapped; dav2d `frame_offset`).
     pub order: u32,
     /// Base quantizer index.
-    pub quantizer: u8,
+    pub quantizer: u16,
     /// An inter frame (not key or intra-only): only those lend their
     /// entropy contexts.
     pub inter: bool,
@@ -64,7 +64,7 @@ struct Scored {
     order: u32,
     /// Current order minus the reference's: positive for a past reference.
     difference: i32,
-    quantizer: u8,
+    quantizer: u16,
 }
 
 /// The slots `current` predicts from, best first: distinct frames ordered
@@ -183,7 +183,7 @@ fn demote_furthest(ranked: &mut [Scored]) {
 #[must_use]
 pub fn context_sources(
     references: &[Option<SlotInfo>],
-    quantizer: u8,
+    quantizer: u16,
     order: u32,
 ) -> (Option<u8>, Option<u8>) {
     // (rank, quantizer difference, order difference, order), best first.
@@ -224,7 +224,7 @@ mod tests {
     use super::*;
 
     #[allow(clippy::unnecessary_wraps, reason = "an occupied slot")]
-    fn frame(frame: u32, order: u32, quantizer: u8, inter: bool) -> Option<SlotInfo> {
+    fn frame(frame: u32, order: u32, quantizer: u16, inter: bool) -> Option<SlotInfo> {
         Some(SlotInfo {
             frame,
             order,

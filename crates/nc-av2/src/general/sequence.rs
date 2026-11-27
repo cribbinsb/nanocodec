@@ -6,6 +6,7 @@
 //! groups. [`crate::sequence`] is the encoder's subset of the same syntax.
 use super::bits::{flag, signed, uniform};
 use super::tiles::{self, TileGeometry, TileLayout};
+use nc_common::BitDepth;
 use nc_common::decode::{BitReader, DecodeError, Result};
 
 /// Most segments of a frame with `enable_ext_seg` (AVM `MAX_SEGMENTS`).
@@ -367,6 +368,9 @@ pub struct SequenceHeader {
     pub high_tier: bool,
     /// `still_picture`.
     pub still_picture: bool,
+    /// The sample depth as dav2d numbers it (`hbd`): 0 for 8 bits, 1 for
+    /// 10, 2 for 12 (`bit_depth_idc` 1, 0, 2).
+    pub high_bit_depth: u8,
     /// The layer configuration record the sequence follows (`seq_lcr_id`).
     pub layer_config_id: u8,
     /// Highest temporal and embedded layers, with each layer's dependency
@@ -435,16 +439,48 @@ pub struct DecoderModel {
 
 /// Highest profile index of AVM v1.0.0.
 const MAX_PROFILE: u32 = 4;
-/// `chroma_format_idc` of 4:2:0 and `bit_depth_idc` of eight bits.
+/// `chroma_format_idc` of 4:2:0.
 const CHROMA_FORMAT_420: u32 = 0;
-const BIT_DEPTH_EIGHT: u32 = 1;
+/// Largest `bit_depth_idc` (12 bits).
+const MAX_BIT_DEPTH_IDC: u32 = 2;
+/// `bit_depth_idc` of eight bits, which swaps with ten's (0) in
+/// `high_bit_depth` order.
+const BIT_DEPTH_IDC_EIGHT: u32 = 1;
+/// Bits added per `high_bit_depth` step.
+const BITS_PER_DEPTH_STEP: u32 = 2;
+/// Largest quantizer index at 8 bits (`MAXQ_8_BITS`), and the indices
+/// each `high_bit_depth` step adds (dav2d `255 + 48 * hbd`).
+const MAX_QINDEX_EIGHT: u16 = 255;
+const QINDEX_PER_DEPTH_STEP: u16 = 48;
+
+impl SequenceHeader {
+    /// The sample bit depth.
+    #[must_use]
+    pub fn depth(&self) -> BitDepth {
+        BitDepth::new(BitDepth::EIGHT.bits() + BITS_PER_DEPTH_STEP * u32::from(self.high_bit_depth))
+            .expect("AV2 depths are 8, 10 or 12 bits")
+    }
+
+    /// The largest quantizer index (dav2d `qmax`).
+    #[must_use]
+    pub fn max_qindex(&self) -> u16 {
+        MAX_QINDEX_EIGHT + self.qindex_depth_offset()
+    }
+
+    /// The quantizer indices the depth adds to the 8-bit range: each two
+    /// bits double the steps, 24 indices per doubling (dav2d `48 * hbd`).
+    #[must_use]
+    pub fn qindex_depth_offset(&self) -> u16 {
+        QINDEX_PER_DEPTH_STEP * u16::from(self.high_bit_depth)
+    }
+}
 /// Levels from which the sequence codes a tier.
 const FIRST_TIERED_LEVEL: u8 = 4;
 
 /// Parse a sequence-header payload.
 /// # Errors
-/// Truncation, field values outside AVM v1.0.0, and formats other than
-/// 8-bit 4:2:0 ([`DecodeError::Unsupported`]).
+/// Truncation, field values outside AVM v1.0.0, and chroma formats other
+/// than 4:2:0 ([`DecodeError::Unsupported`]).
 pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
     let bits = &mut BitReader::new(payload);
     let id = bits.read_uvlc()?;
@@ -461,9 +497,17 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
     if bits.read_uvlc()? != CHROMA_FORMAT_420 {
         return Err(DecodeError::Unsupported("AV2 chroma format other than 420"));
     }
-    if bits.read_uvlc()? != BIT_DEPTH_EIGHT {
-        return Err(DecodeError::Unsupported("AV2 bit depth other than eight"));
+    let depth_idc = bits.read_uvlc()?;
+    if depth_idc > MAX_BIT_DEPTH_IDC {
+        return Err(DecodeError::Malformed("AV2 bit depth"));
     }
+    // dav2d `hbd`: `bit_depth_idc` 0 and 1 swap so the value counts steps
+    // of two bits above eight.
+    let high_bit_depth = match depth_idc {
+        0 => 1,
+        BIT_DEPTH_IDC_EIGHT => 0,
+        other => other,
+    } as u8;
     let mut header = SequenceHeader {
         id: id as u8,
         profile: profile as u8,
@@ -471,6 +515,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
         level,
         high_tier,
         still_picture: single_picture,
+        high_bit_depth,
         monotonic_output: single_picture,
         // Single pictures choose the screen-content tools per frame.
         screen_content_tools: Tri::Adaptive,

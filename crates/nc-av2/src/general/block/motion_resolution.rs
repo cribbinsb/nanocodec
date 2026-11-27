@@ -11,6 +11,7 @@ use super::motion::vector::{RefPair, TIP_REFERENCE};
 use super::motion::{InterMotion, Mv, WedgeSides};
 use super::record::BlockRecord;
 use super::size::BlockSize;
+use crate::general::sample::Av2Sample;
 use crate::general::warp::{
     BlockArea, IDENTITY, OFF_DIAGONAL_MAX, UNITY, WarpModel, global_vector, kind, model_vector,
 };
@@ -39,7 +40,7 @@ pub struct ResolvedMotion {
     pub warp: [Option<WarpModel>; 2],
 }
 
-impl Tile<'_, '_> {
+impl<T: Av2Sample> Tile<'_, '_, T> {
     /// Resolve an inter block's vectors and warp models, trace them as
     /// dav2d does, and record the block in the banks and the motion store
     /// (dav2d `recon_b`'s inter motion resolution and splats). A skip-mode

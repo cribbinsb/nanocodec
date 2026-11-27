@@ -187,6 +187,7 @@ pub fn opfl_refine_mv<T: Sample>(
     distance: [i8; 2],
     depth: BitDepth,
 ) {
+    let depth = depth.of::<T>();
     assert!(matches!(bs, 4 | 8) && (bs == 8 || (w == 8 && h == 8)));
     assert!(w.is_power_of_two() && (8..=OPFL_MAX_WIDTH).contains(&w) && OPFL_HEIGHTS.contains(&h));
     let shift = depth.above_eight();
@@ -215,22 +216,43 @@ pub fn opfl_refine_mv<T: Sample>(
             gy[y * w + x] = gradient(|i| i32::from(weighted[i * w + x]), y, (0, h - 1));
         }
     }
-    let area = (bs * bs) as i32;
+    let fields = (&gx[..], &gy[..], &difference[..]);
+    // A constant block side gives the sums fixed trip counts.
+    if bs == 8 {
+        regressions::<8>(out, fields, (w, h));
+    } else {
+        regressions::<4>(out, fields, (w, h));
+    }
+}
+
+/// The regression sums of each `BS` x `BS` sub-block of the `w` x `h`
+/// gradient and difference fields, in raster order into `out`.
+fn regressions<const BS: usize>(
+    out: &mut [OpflRegressionData],
+    (gx, gy, difference): (&[i16], &[i16], &[i16]),
+    (w, h): (usize, usize),
+) {
+    let area = (BS * BS) as i32;
     let blocks = (0..h)
-        .step_by(bs)
-        .flat_map(|y| (0..w).step_by(bs).map(move |x| (x, y)));
+        .step_by(BS)
+        .flat_map(|y| (0..w).step_by(BS).map(move |x| (x, y)));
     for (slot, (x0, y0)) in out.iter_mut().zip(blocks) {
         let mut sums = OpflRegressionData {
             su2: area,
             sv2: area,
             ..OpflRegressionData::default()
         };
-        for y in y0..y0 + bs {
-            for x in x0..x0 + bs {
-                let at = y * w + x;
-                let grad_x = i32::from(gx[at]);
-                let grad_y = i32::from(gy[at]);
-                let diff = i32::from(difference[at]);
+        for y in y0..y0 + BS {
+            let row = y * w + x0;
+            let (gx, gy, diff) = (
+                &gx[row..row + BS],
+                &gy[row..row + BS],
+                &difference[row..row + BS],
+            );
+            for x in 0..BS {
+                let grad_x = i32::from(gx[x]);
+                let grad_y = i32::from(gy[x]);
+                let diff = i32::from(diff[x]);
                 sums.su2 += grad_x * grad_x;
                 sums.suv += grad_x * grad_y;
                 sums.sv2 += grad_y * grad_y;

@@ -26,8 +26,10 @@ pub mod stripes;
 
 use edges::EdgeMap;
 use nc_common::decode::{DecodeError, Result};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{BitDepth, Picture, PlaneIndex, Sample};
 use nc_dsp::Dsp;
+
+use super::sample::Av2Sample;
 
 use super::block::segmentation::SegmentMaps;
 use super::frame_header::FrameHeader;
@@ -223,12 +225,12 @@ fn ccso_filter(coded: &CcsoPlane) -> Result<PlaneFilter> {
 /// from the general block layer's maps.
 /// # Errors
 /// Rejects filter parameters out of range.
-pub(crate) fn cdef_and_ccso(
-    picture: &mut Picture,
+pub(crate) fn cdef_and_ccso<T: Av2Sample>(
+    picture: &mut Picture<T>,
     maps: &FilterMaps,
-    (header, single_picture): (&FrameHeader, bool),
+    (header, single_picture, depth): (&FrameHeader, bool, BitDepth),
     dsp: &Dsp,
-    (cdef_scratch, ccso_source): (&mut PictureFilterScratch, &mut CcsoSource),
+    (cdef_scratch, ccso_source): (&mut PictureFilterScratch<T>, &mut CcsoSource<T>),
 ) -> Result<()> {
     let cdef = cdef_params(header, single_picture)?;
     let ccso = ccso_params(header)?;
@@ -251,7 +253,7 @@ pub(crate) fn cdef_and_ccso(
             .any(|&coded| coded);
         (coded || !cdef.passes_over(true)).then_some(set)
     };
-    cdef::filter_picture(picture, unit_set, cdef, dsp, cdef_scratch);
+    cdef::filter_picture(picture, unit_set, cdef, dsp.at(depth), cdef_scratch);
     if let Some(deblocked) = &deblocked {
         keep_lossless(picture, deblocked, maps, header, CDEF_LUMA_UNIT);
     }
@@ -265,7 +267,7 @@ pub(crate) fn cdef_and_ccso(
             picture,
             ccso_source,
             &ccso,
-            flag_width,
+            (flag_width, depth),
             dsp,
             |plane, x, y| {
                 let chroma = plane != PlaneIndex::Y;
@@ -283,9 +285,9 @@ pub(crate) fn cdef_and_ccso(
 /// that reads only such a copy), every lossless 4x4 unit of a frame with
 /// lossless segments; in luma, every `luma_unit`-sided unit holding one
 /// (CDEF leaves whole 8x8 luma units alone, dav2d `y_lossless`).
-pub(crate) fn keep_lossless(
-    picture: &mut Picture,
-    before: &Picture,
+pub(crate) fn keep_lossless<T: Sample>(
+    picture: &mut Picture<T>,
+    before: &Picture<T>,
     maps: &FilterMaps,
     header: &FrameHeader,
     luma_unit: usize,

@@ -691,6 +691,57 @@ other 64 change picture size mid-stream, so those checks cannot split them).
       `3,070.44M → 3,070.44M` (**−0.0002 %**),
       `crowd720.1000k.svc-l2t1.vp9.ivf` `2,885.51M → 2,885.50M`
       (**−0.0004 %**); wall time `250.10 ms → 250.34 ms` (**+0.09 %**).
+## AV2 (general decoder: 8-, 10- and 12-bit 4:2:0)
+
+Status (2026-11-27): every 10-bit stream of the AV2 check corpus that avmdec
+v1.0.0 and dav2d 237229e (its 16-bit build, `build_anchors.sh dav2dhbd` →
+`dav2d-hbd`) agree on decodes bit-exact: 12 of 12 (2 dav2d test vectors,
+10 avmenc v1.0.0 streams: ai/ldp/ra/min/minai of two clips,
+`NC_AV2_TAG=10bit tools/dev/av2_foreign/encode.sh ... --bit-depth=10`);
+`tools/dev/av2_foreign/compare.py` runs them with the 8-bit corpus. 12-bit
+is decoded but not checked (avmdec v1.0.0 refuses it).
+
+- **Structure:** the decoding process is `general::decoder::Core<T:
+  Av2Sample>` (`general/sample.rs`: `Av2Sample: Pixel + Av2Pixel`), the
+  block layer `Tile<'_, '_, T>` with `Planes<T>`, `InterScratch<T>` and
+  coefficients `Coefficient<T>` (`i16` at 8 bits, `i32` above:
+  `nc_dsp::av2_dec::coefficient`); the public `general::instance::Decoder`
+  holds `Instance::{Eight, High}` and switches before a temporal unit whose
+  sequence header needs the other type (`Core::successor`), showing what the
+  old instance still had queued first. The subset tile decoder (our own
+  8-bit streams) is reached only from the `u8` core
+  (`tile_decoder::Workspace::as_eight`, `Av2Sample::as_eight`).
+- **API:** `decode`, `decode_ref`, `decode_shown` and `shown` stay 8-bit and
+  return `Unsupported` (or `None`) in a deeper sequence; `shown_frame`
+  (`nc_common::ShownFrame`) shows either depth: the CLI uses it (16-bit
+  little-endian output, as avmdec's).
+- **Depth arithmetic** (dav2d's 16bpc template; each `grep`-able): sequence
+  `bit_depth_idc` → `SequenceHeader::high_bit_depth` (dav2d `hbd`),
+  `max_qindex` 255 + 48·hbd and `base_q_idx` of 8 + 1 bits; segment and
+  delta-q clamps at `max_qindex`; coefficient clamp `(1 << (bd + 7)) − 1`
+  (`coefficient_max`); deblocking thresholds `q_threshold_at` /
+  `side_threshold_at`; CDEF through the shared u16 band driver (strengths
+  and damping scaled inside); CCSO band shift `bd − max_band_log2`
+  (`classifier_at`); GDF window normalised to 10 bits and `gdf_add` shift
+  `12 − bd`; restoration class model step rounded by `bd − 8`; palette
+  colours of `bd` bits (stored `u16`); film grain through
+  `Dsp::av2_add_film_grain_u16`; intra (`ipred`) and transforms (`itx`,
+  `stx`, CCTX) generic in nc-dsp; MC kernels were already generic.
+- **Kernels for `u16`:** scalar generic references (deblocking
+  `Dsp::av2_deblock_edge_at`, morph, block copy, warp, MC, GDF add); the
+  8-bit instance keeps every SIMD route (`Av2Sample::eight` / `eight_mut`
+  pick the 8-bit kernel where one exists, the other branch folds away).
+  10-bit SIMD is not done yet.
+- **8-bit speed** (release callgrind, `--discard 1`, base 5f2e7909a):
+  our own 360p stream 861.55M → 862.69M (+0.13 %); avmenc 360p ldp
+  353.39M → 353.05M (−0.10 %), ai 272.70M → 273.99M (+0.47 %), ra
+  887.08M → 895.89M (+0.99 %: optical-flow refinement and the GDF error
+  kernel compile differently in the generic instance; the regression sums
+  now take a constant block side, `opfl::regressions`). 10-bit ra of the
+  same clip: 1.37G (scalar `u16` kernels).
+- **Corpus result** (`compare.py`, this branch): 74 of 116 bit-exact with
+  avmdec and dav2d, 12 of them 10-bit.
+
 ## H.264 (High 10 and High 10 Intra, frames)
 
 - ITU-T H.264.1: the 7 progressive High 10 / High 10 Intra streams

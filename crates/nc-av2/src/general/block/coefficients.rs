@@ -16,7 +16,9 @@ use super::Tile;
 use super::context::NO_COEFFICIENTS;
 use super::size::BlockSize;
 use super::transform::TxSize;
+use crate::general::sample::{Av2Sample, Coefficient};
 use nc_common::decode::{DecodeError, Result};
+use nc_dsp::Av1Coefficient;
 
 /// dav2d `enum TxfmType`: horizontal 1-D type | class << 3 | vertical
 /// 1-D type << 5 (`levels.h`).
@@ -307,8 +309,9 @@ const IDTX_MAX_BASE_RANGE: i32 = 6;
 /// Remainder magnitudes are kept in 20 bits, dequantized products in 24.
 const TOKEN_MASK: u32 = 0xf_ffff;
 const PRODUCT_MASK: u32 = 0xff_ffff;
-/// The largest dequantized 8-bit magnitude (dav2d `cf_max`).
-const COEFFICIENT_MAX: u32 = 0x7fff;
+/// The largest dequantized magnitude is `bd + 7` bits (dav2d `cf_max =
+/// ~(~127U << bpc)`: `0x7fff` at 8 bits); this is the 7.
+const COEFFICIENT_EXTRA_BITS: u32 = 7;
 /// Dequantization rounds by 4 before its shift of 3 (+1 with TCQ, + the
 /// size context beyond 2).
 const DEQUANT_ROUNDING: u32 = 4;
@@ -403,7 +406,13 @@ fn tcq_quantizer(state: i32) -> i32 {
     (state & 2) >> 1
 }
 
-impl Tile<'_, '_> {
+impl<T: Av2Sample> Tile<'_, '_, T> {
+    /// The largest dequantized magnitude at the sequence's depth (dav2d
+    /// `cf_max`; a constant in 8-bit tiles).
+    fn coefficient_max(&self) -> u32 {
+        (1 << (self.depth().bits() + COEFFICIENT_EXTRA_BITS)) - 1
+    }
+
     /// Decode one transform's coefficients into `coefficients` (dav2d's
     /// layout: column-major at the coded size) given its above and left
     /// level contexts.
@@ -413,7 +422,7 @@ impl Tile<'_, '_> {
         depth: usize,
         input: &TransformInput,
         (above, left): (&[u8], &[u8]),
-        coefficients: &mut [i16],
+        coefficients: &mut [Coefficient<T>],
     ) -> Result<Residual> {
         let chroma = input.plane > 0;
         let tx = input.tx;
@@ -872,7 +881,7 @@ impl Walk {
     }
 }
 
-impl Tile<'_, '_> {
+impl<T: Av2Sample> Tile<'_, '_, T> {
     /// The level walk of every class but forward skip coding (dav2d
     /// `DECODE_COEFS_CLASS` and the DC that follows).
     #[allow(clippy::too_many_lines, reason = "dav2d's walk")]
@@ -883,7 +892,7 @@ impl Tile<'_, '_> {
         eob: u16,
         flags: LevelFlags,
         dc_sign_context: usize,
-        coefficients: &mut [i16],
+        coefficients: &mut [Coefficient<T>],
         state: &mut LevelState,
     ) -> Result<()> {
         let chroma = input.plane > 0;
@@ -977,7 +986,8 @@ impl Tile<'_, '_> {
                 if chroma { "uv" } else { "y" }
             );
             tcq_state = tcq_next(tcq_state, token);
-            coefficients[if flags.stx { eob as usize } else { rc }] = token as i16;
+            coefficients[if flags.stx { eob as usize } else { rc }] =
+                Av1Coefficient::from_i32(token);
             levels[level_index] = token as i8;
             let mut i = eob - 1;
             loop {
@@ -1030,7 +1040,8 @@ impl Tile<'_, '_> {
                 );
                 tcq_state = tcq_next(tcq_state, token);
                 levels[level_index] = token as i8;
-                coefficients[if flags.stx { i as usize } else { rc }] = token as i16;
+                coefficients[if flags.stx { i as usize } else { rc }] =
+                    Av1Coefficient::from_i32(token);
                 i -= 1;
             }
             // DC
@@ -1143,7 +1154,7 @@ impl Tile<'_, '_> {
         input: &TransformInput,
         (eob, walk, scan, flags): (i32, Walk, &[u16], LevelFlags),
         (tcq_state, hr_average, parity): (&mut i32, &mut i32, u32),
-        coefficients: &mut [i16],
+        coefficients: &mut [Coefficient<T>],
         state: &mut LevelState,
     ) -> Result<()> {
         let chroma = input.plane > 0;
@@ -1164,7 +1175,7 @@ impl Tile<'_, '_> {
                     (((x << walk.shift2) | y) as usize, y)
                 }
             };
-            let mut token = i32::from(coefficients[rc]);
+            let mut token = coefficients[rc].to_i32();
             if token == 0 {
                 *tcq_state = tcq_next(*tcq_state, 0);
                 continue;
@@ -1221,7 +1232,7 @@ impl Tile<'_, '_> {
                 let level = ((token << tcq_on) - tcq) as u32;
                 let value = ((level.wrapping_mul(step) & PRODUCT_MASK) + DEQUANT_ROUNDING)
                     >> state.dequant_shift;
-                value.min(COEFFICIENT_MAX + u32::from(sign))
+                value.min(self.coefficient_max() + u32::from(sign))
             } else {
                 let level = ((token << tcq_on) - tcq) as u32;
                 (level.wrapping_mul(step) + DEQUANT_ROUNDING) >> state.dequant_shift
@@ -1240,7 +1251,7 @@ impl Tile<'_, '_> {
         mut token: i32,
         (tcq_state, hr_average, parity): (i32, i32, u32),
         dc_sign_context: usize,
-        coefficients: &mut [i16],
+        coefficients: &mut [Coefficient<T>],
         state: &mut LevelState,
     ) -> Result<()> {
         let chroma = input.plane > 0;
@@ -1296,7 +1307,7 @@ impl Tile<'_, '_> {
             let level = ((token << tcq_on) - tcq) as u32;
             let value = ((level.wrapping_mul(step) & PRODUCT_MASK) + DEQUANT_ROUNDING)
                 >> state.dequant_shift;
-            value.min(COEFFICIENT_MAX + u32::from(sign))
+            value.min(self.coefficient_max() + u32::from(sign))
         } else {
             let level = ((token << tcq_on) - tcq) as u32;
             (level.wrapping_mul(step) + DEQUANT_ROUNDING) >> state.dequant_shift
@@ -1315,7 +1326,7 @@ impl Tile<'_, '_> {
         depth: usize,
         input: &TransformInput,
         eob: u16,
-        coefficients: &mut [i16],
+        coefficients: &mut [Coefficient<T>],
         state: &mut LevelState,
     ) -> Result<()> {
         let tx = input.tx;
@@ -1340,7 +1351,7 @@ impl Tile<'_, '_> {
             (1 + x) * stride + 1 + y
         };
         let rc = scan[bob as usize];
-        coefficients[usize::from(rc)] = token as i16;
+        coefficients[usize::from(rc)] = Av1Coefficient::from_i32(token);
         levels[at(rc)] = token as i8;
         let range = self.reader.range();
         trace!(
@@ -1357,7 +1368,7 @@ impl Tile<'_, '_> {
             if token == 3 {
                 token += self.symbol(|m| &mut m.range_idtx[size_context][hr_context])? as i32;
             }
-            coefficients[usize::from(rc)] = token as i16;
+            coefficients[usize::from(rc)] = Av1Coefficient::from_i32(token);
             levels[index] = token as i8;
             let range = self.reader.range();
             trace!(
@@ -1373,7 +1384,7 @@ impl Tile<'_, '_> {
         let shift = state.dequant_shift - u32::from(self.frame.tcq && !self.lossless());
         for i in bob..=last {
             let rc = scan[i as usize];
-            let mut token = i32::from(coefficients[usize::from(rc)]);
+            let mut token = coefficients[usize::from(rc)].to_i32();
             if token == 0 {
                 continue;
             }
@@ -1403,7 +1414,7 @@ impl Tile<'_, '_> {
                 token &= TOKEN_MASK as i32;
                 let value = (((token as u32).wrapping_mul(step) & PRODUCT_MASK) + DEQUANT_ROUNDING)
                     >> shift;
-                value.min(COEFFICIENT_MAX + u32::from(sign))
+                value.min(self.coefficient_max() + u32::from(sign))
             } else {
                 ((token as u32).wrapping_mul(step) + DEQUANT_ROUNDING) >> shift
             };
@@ -1457,10 +1468,11 @@ fn weighted(step: u32, matrix: Option<&[u8]>, position: impl FnOnce() -> u16) ->
     })
 }
 
-/// A dequantized magnitude with its sign, as dav2d's 16-bit store.
-fn signed(value: u32, negative: bool) -> i16 {
+/// A dequantized magnitude with its sign, as dav2d's `coef` store (16
+/// bits at 8 bpc, where the magnitude is at most `0x8000`).
+fn signed<C: Av1Coefficient>(value: u32, negative: bool) -> C {
     let value = value as i32;
-    (if negative { -value } else { value }) as i16
+    C::from_i32(if negative { -value } else { value })
 }
 
 /// The all-zero flag's context (dav2d `get_skip_ctx`).

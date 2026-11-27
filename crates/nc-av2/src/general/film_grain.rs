@@ -12,9 +12,11 @@
 use std::rc::Rc;
 
 use nc_common::decode::{BitReader, DecodeError, Result};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{BitDepth, Picture, PlaneIndex};
 use nc_dsp::Dsp;
 use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
+
+use super::sample::Av2Sample;
 
 /// Film grain model ids (`fgm_id`): one bit each in the OBU's mask.
 pub const MAX_MODELS: usize = 8;
@@ -89,8 +91,15 @@ impl OutputGrain {
         Ok(model.changes_picture().then_some(Self { model, seed }))
     }
 
-    /// Lay the grain over `input` into `output`, a picture of its size.
-    pub fn apply(&self, dsp: &Dsp, input: &Picture, output: &mut Picture) {
+    /// Lay the grain over `input` (samples of `depth`) into `output`, a
+    /// picture of its size.
+    pub fn apply<T: Av2Sample>(
+        &self,
+        dsp: &Dsp,
+        input: &Picture<T>,
+        output: &mut Picture<T>,
+        depth: BitDepth,
+    ) {
         let params = Av1FilmGrainParams {
             grain_seed: self.seed,
             ..self.model.params
@@ -98,16 +107,16 @@ impl OutputGrain {
         let size = (input.width(), input.height());
         let [y, u, v] = PlaneIndex::ALL.map(|plane| input.plane(plane).view());
         let [out_y, out_u, out_v] = output.planes_mut();
-        dsp.av2_add_film_grain(
-            &params,
-            self.model.large_blocks,
-            [&y, &u, &v],
-            size,
+        T::add_film_grain(
+            dsp,
+            (&params, self.model.large_blocks),
+            ([&y, &u, &v], size),
             [
                 &mut out_y.view_mut(),
                 &mut out_u.view_mut(),
                 &mut out_v.view_mut(),
             ],
+            depth,
         );
     }
 }

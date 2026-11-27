@@ -596,8 +596,8 @@ impl Decoder {
         if !decoder.next_output() {
             return None;
         }
-        let shown = decoder.shown().expect("a decoded picture is shown");
-        Some(Shown::view(shown, 3))
+        let shown = decoder.shown_frame().expect("a decoded picture is shown");
+        Some(Shown::frame(shown))
     }
 
     /// A further picture the last packet shows (AV2 temporal units may

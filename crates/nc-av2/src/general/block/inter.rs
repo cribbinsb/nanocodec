@@ -14,9 +14,10 @@ use super::transform::{LumaTransforms, TxPartition};
 use super::{Tile, context};
 use crate::general::filters::edges::NO_SUB_PU;
 use crate::general::frame_header::{TIP_FRAME_MODE, filter_mode};
+use crate::general::sample::Av2Sample;
 use nc_common::decode::{DecodeError, Result};
 
-impl Tile<'_, '_> {
+impl<T: Av2Sample> Tile<'_, '_, T> {
     /// Decode an inter block; returns its luma transform layout for the
     /// loop filters.
     pub(super) fn inter_block(

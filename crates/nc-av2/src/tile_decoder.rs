@@ -30,7 +30,7 @@ use crate::tx_size::TxSize;
 use crate::tx_type::TxSetMode;
 use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
-use nc_common::{Picture, PictureRecycler, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{BitDepth, Picture, PictureRecycler, PlaneIndex, PlaneView, PlaneViewMut, Sample};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp, Residual16};
 
@@ -156,19 +156,22 @@ struct TileDecoder<'r> {
 /// Decoding writes every sample of the reconstruction before reading it
 /// (blocks tile the picture; prediction reads only decoded neighbours), so
 /// a reused picture's stale samples never reach the output.
+///
+/// The general decoder keeps one of its sample type (`T`); only the 8-bit
+/// one decodes subset frames.
 #[derive(Debug)]
-pub(crate) struct Workspace {
+pub(crate) struct Workspace<T: Sample = u8> {
     dsp: Dsp,
-    pub(crate) pictures: PictureRecycler,
-    cdef_source: cdef::PictureFilterScratch,
-    ccso_source: CcsoSource,
+    pub(crate) pictures: PictureRecycler<T>,
+    cdef_source: cdef::PictureFilterScratch<T>,
+    ccso_source: CcsoSource<T>,
     deblock_map: deblock::EdgeMap,
     /// The decoder's analysis, collected only when enabled.
     #[cfg(feature = "analysis")]
     pub(crate) stats: Option<nc_common::stream_stats::StreamStats>,
 }
 
-impl Default for Workspace {
+impl<T: Sample> Default for Workspace<T> {
     fn default() -> Self {
         Self {
             dsp: Dsp::new(),
@@ -182,7 +185,7 @@ impl Default for Workspace {
     }
 }
 
-impl Workspace {
+impl<T: Sample> Workspace<T> {
     /// Kernels selected for this decoder.
     pub(crate) fn dsp(&self) -> &Dsp {
         &self.dsp
@@ -192,12 +195,33 @@ impl Workspace {
     /// buffers and CCSO's deblocked luma.
     pub(crate) fn filter_parts(
         &mut self,
-    ) -> (&Dsp, &mut cdef::PictureFilterScratch, &mut CcsoSource) {
+    ) -> (&Dsp, &mut cdef::PictureFilterScratch<T>, &mut CcsoSource<T>) {
         (&self.dsp, &mut self.cdef_source, &mut self.ccso_source)
     }
 
+    /// A fresh workspace of samples `U` for the next sequence, taking over
+    /// the analysis.
+    #[cfg_attr(
+        not(feature = "analysis"),
+        allow(clippy::unused_self, reason = "only the analysis moves over")
+    )]
+    pub(crate) fn successor<U: Sample>(&mut self) -> Workspace<U> {
+        Workspace {
+            #[cfg(feature = "analysis")]
+            stats: self.stats.take(),
+            ..Workspace::default()
+        }
+    }
+
+    /// This workspace as the subset tile decoder takes it: itself in the
+    /// 8-bit general decoder, `None` in a deeper one (whose frames never
+    /// take the subset path).
+    pub(crate) fn as_eight(&mut self) -> Option<&mut Workspace> {
+        (self as &mut dyn std::any::Any).downcast_mut()
+    }
+
     /// Keep a picture nothing else holds for a later reconstruction.
-    pub(crate) fn release(&mut self, picture: std::rc::Rc<Picture>) {
+    pub(crate) fn release(&mut self, picture: std::rc::Rc<Picture<T>>) {
         if let Ok(picture) = std::rc::Rc::try_unwrap(picture) {
             self.pictures.give(picture);
         }
@@ -336,7 +360,7 @@ pub(crate) fn decode(
         &mut decoder.recon,
         |x, y| cdef::skipped_or_set(blocks, passes_over, (x, y)),
         params.cdef,
-        &decoder.dsp,
+        decoder.dsp.at(BitDepth::EIGHT),
         &mut work.cdef_source,
     );
     if params.ccso.is_on() {
@@ -344,7 +368,7 @@ pub(crate) fn decode(
             &mut decoder.recon,
             &work.ccso_source,
             &params.ccso,
-            ccso::UNIT,
+            (ccso::UNIT, BitDepth::EIGHT),
             &decoder.dsp,
             |plane, x, y| decoder.ccso_flags.get(plane, x, y),
         );

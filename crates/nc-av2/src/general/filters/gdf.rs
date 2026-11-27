@@ -7,19 +7,22 @@
 //! its stripe: there the two rows next to the stripe come from the
 //! deblocked frame (dav2d's `lr_db_line`), further rows repeat the second
 //! of them, and at the frame's top and bottom the stripe's own edge row
-//! repeats. Columns outside the frame repeat its edge columns.
+//! repeats. Columns outside the frame repeat its edge columns. The window
+//! holds 10-bit samples whatever the depth (dav2d `gdf_backup_row`'s
+//! `HBD_SHIFT`).
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView};
 use nc_dsp::Dsp;
 use nc_dsp::av2_dec::gdf::{
     GDF_BORDER, GDF_ERROR_STRIDE, GDF_INPUT_BITS, GDF_MAX_SIDE, GdfParams, GdfWindow,
-    gdf_add_with_dsp, gdf_error_with_dsp,
+    gdf_error_with_dsp,
 };
 use nc_dsp::av2_dec::gdf_tables::{INTER, INTRA};
 
 use super::FilterMaps;
 use super::stripes::{STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes};
 use crate::general::frame_header::FrameHeader;
+use crate::general::sample::Av2Sample;
 
 /// Reference distance class by the larger distance of the first two
 /// references (dav2d `ref_dst_idx_tbl`).
@@ -50,13 +53,14 @@ pub fn params(header: &FrameHeader, distances: &[u32]) -> &'static GdfParams {
 /// Correct the luma of `picture` (after the Wiener filters, if any) where
 /// the block layer set GDF flags, from `source` (the frame after CDEF and
 /// CCSO, before restoration) and `deblocked` (the frame before CDEF).
-pub fn filter(
+pub fn filter<T: Av2Sample>(
     dsp: &Dsp,
-    picture: &mut Picture,
-    (source, deblocked): (&Picture, &Picture),
+    picture: &mut Picture<T>,
+    (source, deblocked): (&Picture<T>, &Picture<T>),
     maps: &FilterMaps,
-    (header, params): (&FrameHeader, &GdfParams),
+    (header, params, depth): (&FrameHeader, &GdfParams, BitDepth),
 ) {
+    let depth = depth.of::<T>();
     let source = source.plane(PlaneIndex::Y).view();
     let deblocked = deblocked.plane(PlaneIndex::Y).view();
     let (width, height) = (source.width(), source.height());
@@ -85,7 +89,7 @@ pub fn filter(
                 stride,
                 (&source, &deblocked),
                 stripe,
-                (left, w),
+                (left, w, depth),
             );
             let view = GdfWindow {
                 samples: &window,
@@ -96,28 +100,35 @@ pub fn filter(
             gdf_error_with_dsp(dsp, &view, params, &mut error);
             let out_stride = output.stride();
             let start = stripe.top * out_stride + left;
-            gdf_add_with_dsp(
+            T::gdf_add(
                 dsp,
-                &mut output.data_mut()[start..],
-                out_stride,
+                (&mut output.data_mut()[start..], out_stride),
                 &error,
                 (w, stripe.height()),
-                scale,
+                (scale, depth),
             );
         }
     }
 }
 
 /// The window of the block of `stripe` at columns `left..left + width`,
-/// normalised to 10 bits.
-fn fill_window(
+/// normalised from `depth` to 10 bits.
+fn fill_window<T: Av2Sample>(
     window: &mut [u16],
     stride: usize,
-    (source, deblocked): (&PlaneView<'_>, &PlaneView<'_>),
+    (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
     stripe: Stripe,
-    (left, width): (usize, usize),
+    (left, width, depth): (usize, usize, BitDepth),
 ) {
-    let up = GDF_INPUT_BITS - 8;
+    let bits = depth.of::<T>().bits();
+    let normalise = |sample: T| {
+        let value = sample.to_i32() as u32;
+        (if bits <= GDF_INPUT_BITS {
+            value << (GDF_INPUT_BITS - bits)
+        } else {
+            value >> (bits - GDF_INPUT_BITS)
+        }) as u16
+    };
     let frame_width = source.width();
     let first = left.saturating_sub(GDF_BORDER);
     let pre = GDF_BORDER.saturating_sub(left);
@@ -133,10 +144,10 @@ fn fill_window(
         };
         let (prefix, out) = out[..row_width].split_at_mut(pre);
         let (pixels, suffix) = out.split_at_mut(middle);
-        prefix.fill(u16::from(row[0]) << up);
+        prefix.fill(normalise(row[0]));
         for (dst, &src) in pixels.iter_mut().zip(&row[first..end]) {
-            *dst = u16::from(src) << up;
+            *dst = normalise(src);
         }
-        suffix.fill(u16::from(row[frame_width - 1]) << up);
+        suffix.fill(normalise(row[frame_width - 1]));
     }
 }

@@ -281,6 +281,38 @@ impl Dsp {
         add_film_grain(self, grain, format, &templates, (input, size), output);
     }
 
+    /// [`Self::av2_add_film_grain`] of `u16` samples of `depth` (the general
+    /// AV2 decoder's 10- and 12-bit pictures), with this ISA's high-depth
+    /// row kernels (dav2d's 16bpc `fg_apply_tmpl.c`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av1_add_film_grain`].
+    pub fn av2_add_film_grain_u16(
+        &self,
+        (params, large_blocks): (&Av1FilmGrainParams, bool),
+        input: [&PlaneView<'_, u16>; 3],
+        size: (usize, usize),
+        output: [&mut PlaneViewMut<'_, u16>; 3],
+        depth: BitDepth,
+    ) {
+        let format = ChromaFormat::Yuv420;
+        let templates = templates_at::<i16>(params, depth, format);
+        add_film_grain(
+            &HighRows(self, depth),
+            (
+                params,
+                GrainBlocks::Av2 {
+                    large: large_blocks,
+                },
+            ),
+            format,
+            &templates,
+            (input, size),
+            output,
+        );
+    }
+
     /// [`Self::av1_add_film_grain_in`] of samples of any depth, with the
     /// scalar row kernels (AV1 §7.18.3 at `BitDepth`: grain range, shifts,
     /// clips and the interpolated scaling function).
