@@ -126,13 +126,20 @@ fn unit_columns(tiles: &TileSpans, width: usize, unit_log2: u8, ss: usize) -> Ve
 }
 
 /// The luma row of the unit covering a 64-row band starting at luma row
-/// `band_top` of a plane subsampled by `ss`, in a frame `height` luma rows
-/// tall (dav2d `lr_sbrow`'s `aligned_unit_pos_*`): the last unit of a
-/// column absorbs a remainder below half a unit.
-fn unit_row(band_top: usize, height: usize, unit_log2: u8, ss: usize) -> usize {
+/// `band_top` of a plane subsampled by `ss` (dav2d `lr_sbrow`'s
+/// `aligned_unit_pos_*`): units are laid out from the top of the band's
+/// tile row (`tile_rows`: the tile row starts, then the frame height), and
+/// the tile row's last unit absorbs a remainder below half a unit (AVM
+/// v1.0.0 places units per tile, `av2_get_rutile_rect`;
+/// dav2d 7e899beb).
+fn unit_row(band_top: usize, tile_rows: &[usize], unit_log2: u8, ss: usize) -> usize {
     let unit = 1_usize << unit_log2;
-    let aligned = (band_top >> ss) & !(unit - 1);
-    let aligned = if aligned != 0 && aligned + unit / 2 > height >> ss {
+    // The band of a frame's last stripe can start at its bottom.
+    let starts = &tile_rows[..tile_rows.len() - 1];
+    let tile = starts.partition_point(|&start| start <= band_top) - 1;
+    let (start, end) = (tile_rows[tile] >> ss, tile_rows[tile + 1] >> ss);
+    let aligned = start + (((band_top >> ss) - start) & !(unit - 1));
+    let aligned = if aligned > start && aligned + unit / 2 > end {
         aligned - unit
     } else {
         aligned
@@ -142,14 +149,14 @@ fn unit_row(band_top: usize, height: usize, unit_log2: u8, ss: usize) -> usize {
 
 /// The unit of plane `plane` at luma column `column` (from
 /// [`unit_columns`]) covering a stripe's band.
-fn unit_at(
-    maps: &FilterMaps,
+fn unit_at<'a>(
+    maps: &'a FilterMaps,
     plane: usize,
-    (stripe, column): (Stripe, usize),
+    (stripe, column, tiles): (Stripe, usize, &TileSpans),
     unit_log2: u8,
-) -> Option<&RestorationUnit> {
+) -> Option<&'a RestorationUnit> {
     let ss = usize::from(plane > 0);
-    let row = unit_row(stripe.band_top, stripe.frame_height, unit_log2, ss);
+    let row = unit_row(stripe.band_top, &tiles.rows, unit_log2, ss);
     let block = maps.filter_block((row >> UNIT_LOG2) as u32, (column >> UNIT_LOG2) as u32);
     maps.restoration[plane][block].as_ref()
 }
@@ -199,7 +206,7 @@ fn restore_luma<T: Sample>(
     for stripe in stripes(height, frame.tiles.row_starts()) {
         for left in (0..width).step_by(COLUMN) {
             let column = columns[left / COLUMN];
-            let Some(unit) = unit_at(maps, 0, (stripe, column), unit_log2) else {
+            let Some(unit) = unit_at(maps, 0, (stripe, column, &frame.tiles), unit_log2) else {
                 continue;
             };
             if unit.kind == kind::NONE {
@@ -323,7 +330,7 @@ fn restore_chroma<T: Sample>(
             let unit = unit_at(
                 maps,
                 plane,
-                (luma_stripe, unit_columns[left / column]),
+                (luma_stripe, unit_columns[left / column], &frame.tiles),
                 unit_log2,
             );
             let Some(unit) = unit.filter(|unit| unit.kind == kind::NS_WIENER) else {

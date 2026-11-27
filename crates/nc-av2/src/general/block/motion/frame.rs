@@ -126,8 +126,9 @@ pub struct Projection {
     pub side: usize,
     /// Its distance to the current frame, or [`INVALID_DISTANCE`].
     pub to_current: i8,
-    /// Per reference of it: its distance (0 when out of range).
-    pub to_reference: [i8; REFERENCES],
+    /// Per reference of it: its distance, none when out of range or past
+    /// its reference count (dav2d 54856741 `INVALID_REF2REF`).
+    pub to_reference: [Option<i8>; REFERENCES],
     /// Per reference of it: that frame's rank in the current frame, if any.
     pub reference_rank: [Option<usize>; REFERENCES],
     /// Per reference of it: Q14 factors projecting its vectors to the
@@ -378,6 +379,13 @@ impl FrameMotion {
         let mut edges = [[None; REFERENCES]; REFERENCES];
         let mut has_side = [[false; 2]; REFERENCES];
         let counts: [u8; REFERENCES] = std::array::from_fn(|i| references[i].reference_count);
+        // Only a reference's own references count, not stale slots past
+        // them (AVM marks those unused; dav2d d1bde236).
+        let used = |i: usize| &references[i].reference_orders[..usize::from(counts[i])];
+        // An overlay (a reference with a reference at its own order) ends
+        // no trajectory (dav2d 54856741, e695bd04).
+        let overlay: [bool; REFERENCES] =
+            std::array::from_fn(|i| i < count && used(i).contains(&references[i].order));
         for i in 0..count {
             let reference = &references[i];
             self.future[i] = diff(reference.order, current) < 0;
@@ -387,17 +395,21 @@ impl FrameMotion {
             if counts[i] == 0 {
                 continue;
             }
-            for n in 0..REFERENCES {
-                let order = reference.reference_orders[n];
+            for (n, &order) in used(i).iter().enumerate() {
                 to_reference[i][n] = diff(reference.order, order);
                 has_side[i][0] |= to_reference[i][n] > 0;
                 has_side[i][1] |= to_reference[i][n] < 0;
                 to_current[i][n] = diff(current, order);
-                edges[i][n] = (0..count).find(|&m| references[m].order == order);
+                edges[i][n] = (0..count).find(|&m| references[m].order == order && !overlay[m]);
             }
         }
         let both_sides = header.has_future_references && header.has_past_references;
-        if sequence.references.drl_reorder != DRL_REORDER_ALWAYS && !both_sides {
+        // Only frames that use the temporal fields prioritise them (AVM
+        // v1.0.0 `assign_tmvp_high_priority`; dav2d f782b5f3).
+        if self.params.use_motion_fields
+            && sequence.references.drl_reorder != DRL_REORDER_ALWAYS
+            && !both_sides
+        {
             for i in 0..count {
                 if self.abs_distance[i] <= HIGH_PRIORITY_DISTANCE {
                     self.high_priority |= 2 << i;
@@ -602,7 +614,9 @@ impl FrameMotion {
         let limit = if limit == 1 { 1 } else { MAX_PROJECTIONS };
         if list.len() < limit {
             'rest: for &reference in topo.iter().rev() {
-                let side = usize::from(self.distance[reference] >= 0);
+                // A reference at the current order counts as future
+                // (dav2d 54856741).
+                let side = usize::from(self.distance[reference] > 0);
                 for side in [side, 1 - side] {
                     if !done[reference][side] {
                         list.push((reference, None, side));
@@ -630,7 +644,7 @@ impl FrameMotion {
             target,
             side,
             to_current: INVALID_DISTANCE,
-            to_reference: [0; REFERENCES],
+            to_reference: [None; REFERENCES],
             reference_rank: [None; REFERENCES],
             factors: [[0; 2]; REFERENCES],
         };
@@ -640,15 +654,13 @@ impl FrameMotion {
             return projection;
         }
         projection.to_current = to_current as i8;
-        for m in 0..REFERENCES {
+        let used = usize::from(references[reference].reference_count);
+        for m in 0..used {
             let far = references[reference].reference_orders[m];
             let to_reference = difference(bits, order, far);
-            let d2 = if to_reference.abs() <= MAX_DISTANCE {
-                to_reference
-            } else {
-                0
-            };
-            projection.to_reference[m] = d2 as i8;
+            let in_range = to_reference.abs() <= MAX_DISTANCE;
+            let d2 = if in_range { to_reference } else { 0 };
+            projection.to_reference[m] = in_range.then_some(d2 as i8);
             // Frames at the projected reference's own order (overlays,
             // other layers) end no trajectory.
             if to_reference != 0 {

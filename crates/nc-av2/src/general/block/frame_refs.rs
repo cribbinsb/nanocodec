@@ -105,7 +105,9 @@ impl FrameReferences {
         }
         references.count = usize::from(frame.reference_count);
         let ordered = sequence.inter.order_hint_bits != 0;
-        for rank in 0..MAX_REFERENCES {
+        // Only the active references (dav2d d1bde236): the slots past
+        // them are stale or copies of the first.
+        for rank in 0..references.count {
             let distance = if ordered {
                 (i64::from(frame.reference_orders[rank]) - i64::from(frame.order))
                     .clamp(-MAX_DISTANCE, MAX_DISTANCE) as i8

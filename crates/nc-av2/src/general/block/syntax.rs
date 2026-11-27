@@ -471,14 +471,15 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         } else {
             Some(self.filters.cdef_index[index - stride])
         };
+        // Availability is by position alone: an available unit without a
+        // coded index (only skipped blocks, AVM's -1) counts as not 0 (AVM
+        // v1.0.0 `av2_get_cdef_context`; dav2d 7b187849).
         let zero = |value: Option<Option<u8>>| usize::from(value == Some(Some(0)));
-        // Coded (Some(Some)) neighbours on both sides, else the one coded.
-        let context = match (left, top) {
-            (Some(Some(_)), Some(Some(_))) => {
-                let context = zero(left) + zero(top);
-                context + usize::from(context == 2)
-            }
-            _ => 2 * usize::from(left.flatten().or(top.flatten()) == Some(0)),
+        let context = if left.is_some() && top.is_some() {
+            let context = zero(left) + zero(top);
+            context + usize::from(context == 2)
+        } else {
+            2 * usize::from(zero(left) + zero(top) != 0)
         };
         let value = if self.bool(|m| &mut m.cdef_index0[context])? {
             0

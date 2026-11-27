@@ -304,8 +304,12 @@ fn project_unit(
     if trajectories && let Some(far_rank) = far_rank {
         intersect(field, (projection.reference, far_rank), (y, x), mv, groups);
     }
-    let to_reference = i32::from(projection.to_reference[far]);
-    if to_reference == 0 || usize::from(to_reference < 0) != projection.side {
+    // A reference at the projected reference's own order projects either
+    // side (dav2d 54856741).
+    let Some(to_reference) = projection.to_reference[far].map(i32::from) else {
+        return;
+    };
+    if to_reference != 0 && usize::from(to_reference < 0) != projection.side {
         return;
     }
     let mv1 = scale_temporal(mv, -projection.factors[far][0]);

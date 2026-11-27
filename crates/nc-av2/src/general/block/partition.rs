@@ -384,6 +384,20 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         }
     }
 
+    /// Whether the split a block crossing the frame's right (wide blocks)
+    /// or bottom (tall) edge would be forced into leaves the sub-block that
+    /// carries its 4:2:0 chroma outside the frame: AVM then allows no
+    /// partition and codes the block whole, without a symbol (AVM v1.0.0
+    /// `is_chroma_ref_within_boundary`; dav2d 5602d1d3).
+    fn chroma_reference_outside(w4: u32, h4: u32, have_h_split: bool, have_v_split: bool) -> bool {
+        let (cw4, ch4) = (w4 >> 1, h4 >> 1);
+        if w4 > h4 {
+            (cw4 < 2 || ch4 < 1) && !have_h_split
+        } else {
+            (cw4 < 1 || ch4 < 2) && !have_v_split
+        }
+    }
+
     /// The partition of a block of `size` and the chroma size its children
     /// carry (none once an intra region starts its own chroma tree).
     fn read_partition(
@@ -420,6 +434,11 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
                 } else {
                     Partition::Horizontal
                 });
+            } else if luma.is_some()
+                && chroma.is_some()
+                && Self::chroma_reference_outside(w4, h4, have_h_split, have_v_split)
+            {
+                partition = Some(Partition::None);
             } else if w4 > h4 {
                 if !have_h_split || geometry.rows <= self.row + h4 / 4 {
                     direction = Some(true);

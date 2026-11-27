@@ -432,8 +432,12 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
                 let (row0, column0) = (self.row, self.column);
                 // The luma type at each chroma transform, or, where the
                 // chroma block covers several luma blocks, the current
-                // luma block's (dav2d `recon_b`'s `y_txtp`).
-                let follows_luma = record.luma == Some(chroma);
+                // luma block's (dav2d `recon_b`'s `y_txtp`). Lossless
+                // blocks of intra frames (block copies) keep the first
+                // luma transform's type (AVM v1.0.0 `av2_get_tx_type`'s
+                // lossless chroma; dav2d c3de036d).
+                let follows_luma =
+                    record.luma == Some(chroma) && (!self.lossless() || !self.frame.is_intra());
                 for plane in 0..2 {
                     for y in (0..ch4ss).step_by(uth4 as usize) {
                         for x in (0..cw4ss).step_by(utw4 as usize) {

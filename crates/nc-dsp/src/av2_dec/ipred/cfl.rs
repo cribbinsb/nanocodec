@@ -218,12 +218,13 @@ fn explicit_alphas(flags: u32) -> [i32; 2] {
     [u, v]
 }
 
-/// The rounded mean of `sum` over `count` samples.
-fn mean(sum: i32, count: usize) -> i32 {
+/// The rounded mean of `sum` over `count` samples, at most `max`: the
+/// approximate division can overshoot (dav2d 518e8e32 clips it).
+fn mean(sum: i32, count: usize, max: i32) -> i32 {
     if count.is_power_of_two() {
         (sum + (count >> 1) as i32) >> count.trailing_zeros()
     } else {
-        fast_div32_dc(sum as u32, count as u32) as i32
+        (fast_div32_dc(sum as u32, count as u32) as i32).min(max)
     }
 }
 
@@ -314,7 +315,10 @@ pub fn cfl_pred_420<T: Sample>(
         } else {
             0
         };
-        stats.sum.map(|s| mean(s, count))
+        // Luma's mean keeps its fraction bits.
+        let luma_max = (depth.max() << LUMA_FRACTION_BITS) | ((1 << LUMA_FRACTION_BITS) - 1);
+        let maxima = [luma_max, depth.max(), depth.max()];
+        std::array::from_fn(|plane| mean(stats.sum[plane], count, maxima[plane]))
     } else {
         // Mid-grey: luma `4 << bitdepth` (with its fraction bits), chroma
         // `(bitdepth_max + 1) >> 1`.

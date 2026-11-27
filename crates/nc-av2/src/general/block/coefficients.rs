@@ -62,6 +62,9 @@ pub mod tx_type {
     /// The horizontal (bit 1) and vertical (bit 6) "is an ADST" bits.
     pub const HORIZONTAL_ADST_BIT: u16 = 0x02;
     pub const VERTICAL_ADST_BIT: u16 = 0x40;
+    /// The bits of a horizontal or vertical (flip)ADST or identity.
+    pub const HORIZONTAL_NOT_DCT_BITS: u16 = 0x03;
+    pub const VERTICAL_NOT_DCT_BITS: u16 = 0x60;
     /// The type's low byte; the secondary or cross-chroma transform rides
     /// above it.
     pub const TYPE_MASK: u16 = 0xff;
@@ -71,8 +74,8 @@ pub mod tx_type {
 use tx_type::{
     ADST_ADST, ADST_DCT, ADST_FLIPADST, CLASS_2D, CLASS_2D_INV, CLASS_H, CLASS_MASK, CLASS_SHIFT,
     CLASS_V, DCT_ADST, DCT_DCT, DCT_FLIPADST, EXTRA_SHIFT, FLIPADST_ADST, FLIPADST_DCT,
-    FLIPADST_FLIPADST, H_ADST, H_DCT, H_FLIPADST, HORIZONTAL_ADST_BIT, IDTX, IDTX_INV, V_ADST,
-    V_DCT, V_FLIPADST, VERTICAL_ADST_BIT, WHT_WHT,
+    FLIPADST_FLIPADST, H_ADST, H_DCT, H_FLIPADST, HORIZONTAL_ADST_BIT, HORIZONTAL_NOT_DCT_BITS,
+    IDTX, IDTX_INV, V_ADST, V_DCT, V_FLIPADST, VERTICAL_ADST_BIT, VERTICAL_NOT_DCT_BITS, WHT_WHT,
 };
 
 /// What a transform's coefficients decode to.
@@ -253,8 +256,6 @@ const CHROMA_TYPES: [u16; 14] = [
 /// The three largest end-of-block classes escape at 7 with one or two
 /// bypass bits.
 const EOB_ESCAPE: usize = 7;
-/// Chroma sides of 32 samples (8 units) or more take no ADST.
-const CHROMA_ADST_MAX_UNITS: u32 = 8;
 /// The secondary transform set by mode and coded index (dav2d
 /// `inv_most_probable_stx_mapping` and its `ADST_ADST` variant).
 const STX_SETS: [[u8; 7]; 12] = [
@@ -638,16 +639,30 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         if self.sequence.transform.chroma_dct_only {
             return DCT_DCT;
         }
-        let (tw, th) = input.tx.units();
         let tx_type = if input.intra {
             CHROMA_TYPES[usize::from(input.uv_mode)]
         } else {
             input.luma_type
         };
+        // The chroma size's transform set (AVM v1.0.0 `av2_get_tx_type`
+        // takes DCT_DCT for a type outside it; dav2d ec810ff1): no
+        // (flip)ADST from 32 samples, no identity along a 64-sample side,
+        // only DCT_DCT and IDTX at 32x32, only DCT_DCT from 32x64 up.
+        let (tw, th) = (input.tx.w, input.tx.h);
+        let excluded = |side: u8, adst: u16, not_dct: u16| {
+            side >= TX32_LOG2 && tx_type & if side == TX64_LOG2 { not_dct } else { adst } != 0
+        };
         let square16 = input.tx == TxSize { w: 2, h: 2 };
-        if (tw >= CHROMA_ADST_MAX_UNITS && tx_type & HORIZONTAL_ADST_BIT != 0)
-            || (th >= CHROMA_ADST_MAX_UNITS && tx_type & VERTICAL_ADST_BIT != 0)
+        let square32 = input.tx
+            == TxSize {
+                w: TX32_LOG2,
+                h: TX32_LOG2,
+            };
+        if excluded(tw, HORIZONTAL_ADST_BIT, HORIZONTAL_NOT_DCT_BITS)
+            || excluded(th, VERTICAL_ADST_BIT, VERTICAL_NOT_DCT_BITS)
             || (square16 && ((tx_type & 0x47) == 0x41 || (tx_type & 0xe2) == 0x22))
+            || (square32 && (tx_type == V_DCT || tx_type == H_DCT))
+            || (tw.min(th) >= TX32_LOG2 && tw.max(th) == TX64_LOG2)
         {
             DCT_DCT
         } else if tx_type == IDTX_INV {
@@ -1294,7 +1309,12 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
                 self,
                 depth, "Post-residual_ph[pos=0,{remainder}->{token}]: r={range}"
             );
-            ((token as u32).wrapping_mul(step) + DEQUANT_ROUNDING) >> state.dequant_shift
+            // Masked and clamped as the other high-range path (dav2d
+            // b11a8fd0).
+            token &= TOKEN_MASK as i32;
+            let value = (((token as u32).wrapping_mul(step) & PRODUCT_MASK) + DEQUANT_ROUNDING)
+                >> state.dequant_shift;
+            value.min(self.coefficient_max() + u32::from(sign))
         } else if token >= max_base_range - tcq_on {
             let remainder = self.high_range(hr_average)?;
             token += remainder << tcq_on;
