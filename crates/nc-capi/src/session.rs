@@ -318,6 +318,14 @@ impl Session {
         &self.packet
     }
 
+    /// The stream's layer structure and the most recent packet's layer
+    /// pictures, as RTP transport describes them (`nc_rtp`).
+    #[must_use]
+    pub fn rtp_layers(&self) -> (nc_rtp::LayerStructure, Vec<nc_rtp::LayerFrame>) {
+        let structure = dispatch!(&self.encoder, e => nc_encoder::rtp_layer_structure(e));
+        (structure, nc_encoder::rtp_layer_frames(&self.packet))
+    }
+
     /// Code the next frame as a key frame.
     pub fn request_keyframe(&mut self) {
         dispatch!(&mut self.encoder, e => e.request_keyframe());

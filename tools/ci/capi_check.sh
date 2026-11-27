@@ -89,6 +89,8 @@ done
 for codec in h264 hevc av1 vp9; do
   if result=$("$WORK/roundtrip" "$codec"); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
   printf '%-5s roundtrip  %s  %s\n' "$codec" "$status" "$result"
+  if result=$("$WORK/roundtrip" "$codec" rtp); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
+  printf '%-5s roundtrip over RTP  %s  %s\n' "$codec" "$status" "$result"
 done
 if result=$("$WORK/panic_boundary"); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
 printf 'panic boundary  %s  %s\n' "$status" "$result"

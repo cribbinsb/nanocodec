@@ -2,6 +2,7 @@
 //! The UI transfers captured frames (YUV planes, or RGBA) to workers, which
 //! convert them per view (`source`); compressed bytes alone cross the
 //! encoder/decoder boundary. No reconstruction-buffer shortcut is used.
+//! [`RtpReceiver`] turns received RTP packets into the decoders' units.
 
 #![forbid(unsafe_code)]
 
@@ -9,10 +10,12 @@
 mod error_map;
 mod options;
 mod pixels;
+mod rtp;
 mod source;
 #[cfg(test)]
 mod vvc_corpus_tests;
 
+pub use rtp::RtpReceiver;
 pub use source::SourceFrame;
 
 use nc_common::decode::DecodeError;
