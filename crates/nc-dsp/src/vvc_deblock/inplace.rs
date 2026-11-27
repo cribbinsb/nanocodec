@@ -440,6 +440,16 @@ fn compute_short_edge<V: I16x8Shuffles + I16FilterLanes>(
     })
 }
 
+#[inline(always)]
+fn filter_long_tail<V: crate::simd::I16x8Tiles>(
+    values: [V; POSITIONS],
+    edge: &VvcLumaEdge,
+) -> Option<[V; POSITIONS]> {
+    let tc = V::splat_segments(&[edge.tc as i16, 0, 0, 0, 0, 0, 0, 0]);
+    let beta = V::splat(edge.beta as i16);
+    super::long_luma::filter::<V, true>(values, beta, tc, edge.lengths)
+}
+
 /// # Safety
 /// V's ISA is enabled (dispatch contract); every index is bounds checked.
 #[inline(always)]
@@ -469,11 +479,8 @@ pub(super) unsafe fn luma<
             // SAFETY: the caller enables V's ISA and the checked tile is one edge.
             unsafe { super::long_luma::single::<V>(plane, e) };
         } else {
-            let tc = V::splat_segments(&[e.tc as i16, 0, 0, 0, 0, 0, 0, 0]);
-            let beta = V::splat(e.beta as i16);
             let values = load::<V>(plane, e, LUMA_REACH);
-            if let Some(filtered) = super::long_luma::filter::<V, true>(values, beta, tc, e.lengths)
-            {
+            if let Some(filtered) = filter_long_tail(values, e) {
                 store(plane, e, LUMA_REACH, &filtered);
             }
         }
@@ -497,7 +504,7 @@ pub(super) unsafe fn luma<
 /// V's ISA is enabled (dispatch contract); every index is bounds checked.
 #[inline(always)]
 pub(super) unsafe fn luma_u16<
-    V: I16x8Shuffles + I16FilterLanes,
+    V: I16x8Shuffles + I16FilterLanes + crate::simd::I16x8Tiles,
     const LINES: usize,
     const EXTENDED: bool,
 >(
@@ -519,6 +526,12 @@ pub(super) unsafe fn luma_u16<
         };
         if let Some(out) = compute_short_edge::<V>(samples::load_u16::<V>(plane, &edge), e) {
             samples::store_u16(plane, &edge, out, (1, samples::POSITIONS - 1), max_val);
+        }
+        return;
+    }
+    if LINES == SEGMENT && reach(e) == LUMA_REACH {
+        if let Some(out) = filter_long_tail(load_u16::<V>(plane, e), e) {
+            store_u16(plane, e, &out, max_val);
         }
         return;
     }
