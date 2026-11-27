@@ -259,6 +259,10 @@ The H.264 8×8 inverse output in
 shift before widening the destination bytes, as in
 `common/armv8/ih264_iquant_itrans_recon_av8.s`.
 
+The vertical H.264 half- and quarter-pel interpolation in
+`crates/nc-dsp/src/mc/avx2_h264_vertical.rs` follows the two-row
+byte tap schedule in `common/x86/ih264_inter_pred_filters_ssse3.c`.
+
 ## libhevc — Apache-2.0
 
 Copyright (C) 2012 Ittiam Systems Pvt Ltd, Bangalore.
