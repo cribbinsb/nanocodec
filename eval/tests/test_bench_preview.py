@@ -123,38 +123,36 @@ def test_a_report_without_provenance_is_not_recorded():
     assert none["nanocodec"] is None and all(r["version"] is None for r in none["references"])
 
 
-def history_report(tmp_path, day, families):
-    write_report(tmp_path / "scratch" / day, "ours", families)
-    target = tmp_path / "history" / "reports" / day / "cbr"
-    target.mkdir(parents=True)
-    source = bench_site.report_path(tmp_path / "scratch" / day, "ours", SERIES)
-    (target / "report.json").write_text(source.read_text())
+HISTORY_FAMILIES = {
+    "x264-medium": row(0.0), "x264-medium~psnr": row(-5.0), "libvpx-vp9-cpu7+drop": row(4.0, drop=True),
+    "nanocodec-av1@fast~2026-11-10": row(-12.0), "nanocodec-av1@fast~2026-11-09": row(-10.0),
+    "nanocodec-av1@slow~2026-11-09": row(-20.0), "nanocodec-av1@fast~2026-11-09~k600": row(-11.0),
+    "nanocodec-av1@fast~2026-11-26~k600": row(-15.0),
+    "nanocodec-av1@medium~2026-11-10": {"clips": 0, "missing": {}},  # no well-formed curve
+}
 
 
-def test_history_frames_are_the_finished_days(tmp_path):
-    history = tmp_path / "history"
-    history.mkdir()
-    days = [{"day": d, "commit": COMMIT, "full": COMMIT, "codecs": "av1"}
-            for d in ("2026-11-06", "2026-11-09", "2026-11-10")]
-    (history / "days.json").write_text(json.dumps(days))
-    history_report(tmp_path, "2026-11-09", FAMILIES)
-    history_report(tmp_path, "2026-11-06", {"x264-medium": row(0.0)})  # zero line only
-    (history / "reports" / "2026-11-06" / "conditions.json").write_text(json.dumps({"cbr": False}))
+def test_history_frames_are_the_reports_days_per_key_interval(tmp_path):
+    write_report(tmp_path, bench_site.preview_history.REPORT_NAME, HISTORY_FAMILIES)
+    days = tmp_path / "days.json"
+    days.write_text(json.dumps([{"day": d, "commit": c * 9, "codecs": "av1"}
+                                for d, c in (("2026-11-09", "a"), ("2026-11-10", "b"))]))
     data = bench_site.preview_history.history_data(
-        history, tmp_path / "no-captions.json", {}, bench_site.describe, bench_site.finite)
-    (frame,) = data["frames"]  # 11-06: no CBR series; 11-10: no report
-    assert frame["id"] == "2026-11-09" and frame["view"]["values"]["av1@fast"]["j"] == -30.0
-    assert data["absent"]["2026-11-06"] == bench_site.preview_history.NO_CBR
-    assert data["absent"]["2026-11-10"] == bench_site.preview_history.UNFINISHED
-    assert frame["rungs"] == {"av1": ["fast"]}
-    assert (data["series"], data["procedure"]) == (SERIES, "BP-4.0")
-    assert data["references"] is None
-    history_report(tmp_path, "references", FAMILIES)
-    data = bench_site.preview_history.history_data(
-        history, tmp_path / "no-captions.json", {}, bench_site.describe, bench_site.finite)
-    refs = data["references"]["values"]
-    assert set(refs) == {"x264-medium", "openh264-baseline", "openh264-baseline~aq"}
-    assert refs["x264-medium"]["clips"] == 4  # its own anchor-valid clips, not the common set
+        tmp_path, days, tmp_path / "no-captions.json", list(bench_site.MACHINES), {},
+        bench_site.describe, bench_site.finite, bench_site.report_path)
+    assert data["missing"] == [str(bench_site.report_path(tmp_path, "history", "c8g"))]
+    view = data["views"][SERIES]
+    k150, k600 = view["series"]["k150"], view["series"]["k600"]
+    assert [f["id"] for f in k150] == ["2026-11-09", "2026-11-10"]  # oldest first
+    assert k150[0]["rungs"] == {"av1": ["fast", "slow"]} and k150[0]["commit"] == "a" * 9
+    assert k150[0]["view"]["values"]["av1@fast"] == {"j": -10.0, "low": -11.0, "high": -9.0,
+                                                    "speed": 50.0, "clips": 3}
+    assert set(k150[1]["view"]["values"]) == {"av1@fast"}  # no curve, no point
+    assert [f["id"] for f in k600] == ["2026-11-09", "2026-11-26"]
+    # a day the days file does not list is the report's own build
+    assert k600[1]["commit"] == COMMIT[:9] and k600[1]["label"] == bench_site.preview_history.BENCHMARK_BUILD
+    assert set(view["references"]) == {"x264-medium"}  # no +drop row, no metric-tuned twin
+    assert view["references"]["x264-medium"]["clips"] == 3  # the common set
     json.dumps(data, allow_nan=False)
 
 

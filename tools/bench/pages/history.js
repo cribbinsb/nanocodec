@@ -1,15 +1,14 @@
 // History (history.html): our presets and their Pareto frontier, one frame per day's build,
-// each re-measured under the benchmark procedure on the history clip subset, with the
-// reference encoders as fixed points; CBR only. The form is the earlier
+// from the BP-4 history report of the selected timing machine (procedure section 14), with the
+// reference encoders of the same report as fixed points; CBR only. The form is the earlier
 // history page's (web/results/history.js): fixed axes, earlier frames' frontiers fading,
-// play / pause and a day slider. The history is drawn on the timing machine its reports were
-// timed on; the selector's other machine says what is not there yet. Data:
-// data/bp3-history.json (tools/bench/preview_history.py).
+// play / pause and a day slider. The machine selector and the key-interval control switch
+// between the report's frame lists. Data: data/history.json (tools/bench/preview_history.py).
 import { paretoFront, frontierLine } from './frontier.js';
 import { drawScatter } from './chart.js';
 import { plotDomain } from './domain.js';
 import { CODEC_NAMES, control, el, fail, loadData, pct, segmented, table } from './common.js';
-import { SPEED_UNIT, chosenMachine, machinePicker, speed } from './bp3.js';
+import { SPEED_UNIT, chosenMachine, machinePicker, speed, zeroName } from './bp3.js';
 
 const SHAPES = {
   nanocodec: 'circle', x264: 'square', x265: 'diamond', 'SVT-AV1': 'triangle', openh264: 'triangle-down',
@@ -19,9 +18,10 @@ const FRAME_MS = 700;
 const GHOST_OPACITY = 0.7;
 const GHOST_FADE = 0.6;
 const ALL = 'all';
-const state = { codec: ALL, index: 0, timer: null };
+const state = { codec: ALL, index: 0, timer: null, machine: null, key: null };
 
-const framesOf = (data) => data.frames;
+const viewOf = (data) => data.views[state.machine];
+const framesOf = (data) => viewOf(data).series[state.key];
 const inCodec = (key) => state.codec === ALL || key.split('@')[0] === state.codec;
 const presetLabel = (key) => {
   const [codec, preset] = key.split('@');
@@ -47,10 +47,9 @@ function ourPoints(frame, all) {
 }
 
 function referencePoints(data) {
-  const refs = data.references;
-  return Object.entries(refs?.values || {}).filter(([, r]) => r.j !== null && r.speed).map(([family, r]) => ({
+  return Object.entries(viewOf(data).references).filter(([, r]) => r.j !== null && r.speed).map(([family, r]) => ({
     id: family, x: r.speed, y: r.j, iqr: null, kind: 'ref', shape: SHAPES[r.owner] || 'circle', label: r.label, priority: 1,
-    aria: `${r.label}: ${pct(r.j)} on its ${r.clips} anchor-valid history clips, ${speed(r.speed)} ${SPEED_UNIT} (measured once, benchmark of 2026-11-24)`,
+    aria: `${r.label}: ${pct(r.j)} on the common set of ${r.clips} clips, ${speed(r.speed)} ${SPEED_UNIT}`,
   }));
 }
 
@@ -71,18 +70,14 @@ const complianceText = (view) => (view?.compliance?.length ? view.compliance.map
 
 function fillHead(root, data, frame) {
   const { view } = frame;
+  root.querySelector('.zero-name').textContent = zeroName(viewOf(data), 'j');
   root.querySelector('.frame-day').replaceChildren(
-    `${frame.label} · build `, frame.commit ? el('code', {}, frame.commit) : notRecorded(), frame.commit_date ? ` (${frame.commit_date})` : '',
-    ` · CBR · ${view.clips} of the ${data.subset.clips} history clips`);
+    `${frame.label} · build `, frame.commit ? el('code', {}, frame.commit) : notRecorded(),
+    ` · CBR, ${data.keys[state.key]} · common set of ${view.clips} history clips`);
   root.querySelector('.frame-presets').textContent = `Codecs and presets in this build: ${rungsText(frame)}.`;
   const compliance = complianceText(view);
   root.querySelector('.frame-compliance').replaceChildren('Measured compliance, this build: ', compliance || notRecorded(), '.');
   root.querySelector('.frame-caption').replaceChildren(...(frame.caption || []).map((line) => el('li', {}, line)));
-  const adapted = Object.entries(frame.adaptations || {});
-  root.querySelector('.frame-adapted').textContent = adapted.length
-    ? `Commands adapted to this build: ${adapted.map(([what, jobs]) => `${what} (${jobs} jobs)`).join('; ')}.` : '';
-  if (view.encoder_failures) root.querySelector('.frame-adapted').textContent += ` ${view.encoder_failures} points are encoder failures in this build (counted in its report, absent from the curves).`;
-  if (frame.note) root.querySelector('.frame-adapted').textContent += ` ${frame.note}`;
 }
 
 /** Reserve the tallest frame's text height above the chart, over every frame at the current
@@ -108,7 +103,7 @@ function draw(root, data, domain) {
   fillHead(root, data, frame);
   root.querySelector('.day-label').textContent = `${frame.label} · frame ${state.index + 1} of ${frames.length}`;
   drawScatter(root.querySelector('.chart'), points, {
-    xLabel: `encode speed, ${SPEED_UNIT}, ${data.machine_name} (log scale; faster →)`,
+    xLabel: `encode speed, ${SPEED_UNIT}, ${data.machines[state.machine].name}, half load (log scale; faster →)`,
     yLabel: 'BD-J, % bits for the same quality (lower is fewer bits)',
     describe: (p) => el('div', {}, el('strong', {}, p.label || p.id), el('div', {}, p.aria)), onSelect: () => {},
     frontiers: [
@@ -135,30 +130,20 @@ function dayTable(data) {
     { label: `Front, slowest first (BD-J at ${SPEED_UNIT})`, cell: front },
     { label: 'Compliance', cell: (f) => complianceText(f.view) || notRecorded() },
     { label: 'Main changes since the previous frame', cell: (f) => (f.caption || []).join('; ') },
-  ], data.frames);
+  ], framesOf(data));
 }
 
-/** The fixed reference points: BD-J, the clips it rests on, speed. */
+/** The fixed reference points: BD-J on the common set, speed. */
 function referenceTable(data) {
-  const refs = data.references;
-  if (!refs) return el('p', { class: 'note' }, 'References: no report found.');
+  const view = viewOf(data);
   return el('div', {},
-    el('h3', {}, 'References: measured once on the history clips, benchmark of 2026-11-24'),
-    el('p', { class: 'note' }, `${refs.view_clips} of the ${data.subset.clips} history clips have a well-formed zero line; every reference has well-formed curves on ${refs.common_clips} of them. Each row is over that reference’s own anchor-valid clips (in brackets).`),
+    el('h3', {}, 'References: the same report, on the same common set'),
+    el('p', { class: 'note' }, `${view.view_clips} history clip windows have a well-formed zero line; every family, ours of every day and the references, has well-formed curves on ${view.common_clips} of them (each clip's 150- and 600-frame windows, counted once per clip in the BDs).`),
     table([
       { label: 'Reference', cell: ([, r]) => r.label },
       { label: 'BD-J (clips)', num: true, cell: ([, r]) => (r.j !== null ? `${pct(r.j)} (${r.clips})` : '–') },
       { label: SPEED_UNIT, num: true, cell: ([, r]) => speed(r.speed) },
-    ], Object.entries(refs.values)));
-}
-
-/** What the selected machine has: this history (timed on its own machine), or the BP-4
- * history report's state. */
-function bp4Note(data, machine) {
-  const report = data.bp4_reports?.[machine];
-  const status = !report ? '' : report.found ? ` Its BP-4 history report (${report.path}) is there but this preview does not read it yet.`
-    : ` Its BP-4 history report (${report.path}) is not there yet.`;
-  return `No history timed on ${data.machines[machine].name} is shown.${status}`;
+    ], Object.entries(view.references)));
 }
 
 function setTicks(root, frames) {
@@ -192,8 +177,16 @@ function animate(root, data) {
   slider.addEventListener('input', () => { stop(); show(Number(slider.value)); });
   root.querySelector('.all-toggle').addEventListener('change', () => draw(root, data, domain));
   root.querySelector('.controls').prepend(
+    control('Key frames', segmented('Key frames', Object.entries(data.keys).map(([value, label]) => ({ value, label })),
+      state.key, (v) => { state.key = v; refresh(); })),
     control('Front of', segmented('Front of', [{ value: ALL, label: 'All' }, ...Object.entries(CODEC_NAMES).map(([value, label]) => ({ value, label }))],
       state.codec, (v) => { state.codec = v; draw(root, data, domain); })));
+  // a new machine or key interval: its own frames, axes, tables and text height; from the last frame
+  const refresh = () => {
+    root.querySelector('.table-slot').replaceChildren(dayTable(data), referenceTable(data));
+    fixHeadHeight(root, data);
+    reset();
+  };
   root.querySelector('.table-slot').append(dayTable(data), referenceTable(data));
   fixHeadHeight(root, data);
   const params = new URLSearchParams(location.search);
@@ -204,27 +197,29 @@ function animate(root, data) {
     fixHeadHeight(root, data);
     draw(root, data, domain);
   });
-  return { stop, redraw: () => { fixHeadHeight(root, data); draw(root, data, domain); } };
+  return { stop, refresh };
 }
 
 async function main() {
   const root = document.getElementById('history');
   try {
-    const data = await loadData('bp3-history');
-    document.querySelector('.preview-banner').append(` Benchmark procedure ${data.procedure} (the history reports' record). Timing: ${data.machine_about}. ${data.status}`);
+    const data = await loadData('history');
+    const procedures = [...new Set(Object.values(data.views).map((v) => v.procedure || 'not recorded'))].join(', ');
+    document.querySelector('.preview-banner').append(` Benchmark procedure ${procedures} (the history reports' record; current: ${data.current_procedure}).`);
     document.querySelector('.history-notes').replaceChildren(...data.notes.map((n) => el('li', {}, n)));
     const absent = document.querySelector('.history-absent');
+    state.key = data.primary_key;
     let animation = null;
-    // the history is drawn only on the machine its reports were timed on
     const pick = (machine) => {
-      const shown = machine === data.series && data.frames.length > 0;
+      state.machine = machine;
+      const shown = Boolean(data.views[machine]);
       root.hidden = !shown;
       absent.hidden = shown;
-      absent.textContent = data.frames.length ? bp4Note(data, machine)
-        : `No day has a finished report yet; this page fills in as they arrive. ${bp4Note(data, machine)}`;
+      absent.textContent = shown ? '' : `No history report for ${data.machines[machine].name} yet; this page fills in when it arrives.`;
       if (!shown) animation?.stop();
-      else if (animation) animation.redraw();
+      else if (animation) animation.refresh();
       else animation = animate(root, data);
+      document.querySelector('.history-source').textContent = shown ? `Data: ${data.views[machine].source}` : '';
     };
     machinePicker(data.machines, chosenMachine(data.machines), pick);
     pick(chosenMachine(data.machines));

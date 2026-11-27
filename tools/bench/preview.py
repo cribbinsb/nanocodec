@@ -319,23 +319,25 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--out", type=Path, required=True, help="the preview directory (absolute)")
     ap.add_argument("--reports", type=Path, default=DEFAULT_REPORTS,
                     help="where the <dataset>-<machine>.json reports are")
-    ap.add_argument("--history", type=Path, default=preview_history.DEFAULT_HISTORY,
-                    help="the history run's directory (days.json, reports/<day>/cbr/)")
+    ap.add_argument("--days", type=Path, default=preview_history.DEFAULT_DAYS,
+                    help="the history days' builds (days.json: day, commit, codecs)")
     ap.add_argument("--captions", type=Path, default=preview_history.DEFAULT_CAPTIONS,
                     help="the earlier history page's captions (their structural landings)")
     a = ap.parse_args(argv)
     if not a.out.is_absolute():
         ap.error("--out takes an absolute path")
     data = site_data(a.reports)
-    shared = {"preview": PREVIEW, "machines": machines(), "codecs": CODEC_NAMES}
-    history = preview_history.history_data(a.history, a.captions, shared, describe, finite)
-    # the BP-4 history reports: their shape is not known to this preview yet, so the page lists
-    # each as found (not read) or not there yet
-    history["bp4_reports"] = {
-        m: {"path": str(path), "found": path.is_file()}
-        for m in MACHINES for path in [report_path(a.reports, preview_history.BP4_NAME, m)]}
+    shared = {"preview": PREVIEW, "current_procedure": data["current_procedure"],
+              "machines": machines(), "codecs": CODEC_NAMES}
+    history = preview_history.history_data(a.reports, a.days, a.captions, list(MACHINES), shared,
+                                           describe, finite, report_path)
     index = write_site(data, a.out, history)
-    print(f"history: {history['status']}")
+    for machine, h in history["views"].items():
+        print(f"history-{machine}: " + ", ".join(
+            f"{key} {len(frames)} frames" for key, frames in h["series"].items())
+              + f", common set {h['common_clips']} of {h['view_clips']} ({h['source']})")
+    for path in history["missing"]:
+        print(f"history: no report found ({path})")
     for v in data["views"]:
         print(f"{v['id']}: {len(v['values'])} families, common set {v['common_clips']} of "
               f"{v['view_clips']} clips ({v['source']})")

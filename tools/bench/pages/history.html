@@ -25,7 +25,7 @@
 <main>
   <h1>History of the front</h1>
   <p class="lede">Our encoders' presets and the Pareto frontier they form, one frame per day's last build, each
-    measured again now under the benchmark procedure, against one zero line.</p>
+    measured again under the benchmark procedure on the same timing machines as the other pages, against one zero line.</p>
   <div class="disclaimer preview-banner" role="note"><strong>Internal preview — not published.</strong></div>
   <div class="disclaimer">
     <strong>What this measures.</strong>
@@ -41,11 +41,10 @@
     </div>
     <div class="chart-card">
       <div class="frame-head">
-        <p class="chart-title">BD-J vs x264 medium, default tune (--tune zerolatency), against encode speed</p>
-        <p class="chart-sub"><span class="frame-day"></span> · common set · bold: our Pareto frontier that day (over every codec and preset, or one codec's: Front of), bars its 95 % bootstrap intervals over clips · orange: references, measured once on the history clips, benchmark of 2026-11-24 (each over its own anchor-valid clips), dashed: their front · faint: earlier frames' frontiers · lower is fewer bits, right is faster · Internal preview — not published</p>
+        <p class="chart-title">BD-J vs <span class="zero-name"></span>, against encode speed</p>
+        <p class="chart-sub"><span class="frame-day"></span> · common set · bold: our Pareto frontier that day (over every codec and preset, or one codec's: Front of), bars its 95 % bootstrap intervals over clips · orange: references, the same report and clips, dashed: their front · faint: earlier frames' frontiers · lower is fewer bits, right is faster · Internal preview — not published</p>
         <p class="chart-sub frame-presets"></p>
         <p class="chart-sub frame-compliance"></p>
-        <p class="chart-sub frame-adapted"></p>
         <ul class="frame-caption" aria-live="polite"></ul>
       </div>
       <div class="chart"></div>
@@ -55,6 +54,7 @@
       <summary>Every frame as a table</summary>
       <div class="table-slot"></div>
     </details>
+    <p class="note history-source"></p>
     <p class="note">The captions are the earlier history page's structural landings per day (commit and what landed); its measured figures, from the withdrawn procedure, are not repeated.</p>
   </section>
 </main>
