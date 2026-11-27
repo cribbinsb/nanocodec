@@ -9,11 +9,11 @@
 //! of them, and at the frame's top and bottom the stripe's own edge row
 //! repeats. Columns outside the frame repeat its edge columns.
 
-use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::Dsp;
 use nc_dsp::av2_dec::gdf::{
-    GDF_BORDER, GDF_ERROR_STRIDE, GDF_INPUT_BITS, GDF_MAX_SIDE, GdfParams, GdfWindow, gdf_add,
-    gdf_error_with_dsp,
+    GDF_BORDER, GDF_ERROR_STRIDE, GDF_INPUT_BITS, GDF_MAX_SIDE, GdfParams, GdfWindow,
+    gdf_add_with_dsp, gdf_error_with_dsp,
 };
 use nc_dsp::av2_dec::gdf_tables::{INTER, INTRA};
 
@@ -96,13 +96,13 @@ pub fn filter(
             gdf_error_with_dsp(dsp, &view, params, &mut error);
             let out_stride = output.stride();
             let start = stripe.top * out_stride + left;
-            gdf_add(
+            gdf_add_with_dsp(
+                dsp,
                 &mut output.data_mut()[start..],
                 out_stride,
                 &error,
                 (w, stripe.height()),
                 scale,
-                BitDepth::EIGHT,
             );
         }
     }

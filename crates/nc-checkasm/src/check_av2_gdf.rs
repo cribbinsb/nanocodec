@@ -1,8 +1,10 @@
 //! AV2 GDF corrections for every trained table and complete or partial stripes.
 
+use nc_common::BitDepth;
 use nc_dsp::Dsp;
 use nc_dsp::av2_dec::gdf::{
-    GDF_BORDER, GDF_ERROR_STRIDE, GDF_MAX_SIDE, GdfWindow, gdf_error, gdf_error_with_dsp,
+    GDF_BORDER, GDF_ERROR_STRIDE, GDF_MAX_SIDE, GdfWindow, gdf_add, gdf_add_with_dsp, gdf_error,
+    gdf_error_with_dsp,
 };
 use nc_dsp::av2_dec::gdf_tables::{INTER, INTRA};
 
@@ -42,6 +44,27 @@ pub(crate) fn check(dsp: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
                         actual[sample], expected[sample],
                     ));
                 }
+            }
+        }
+    }
+    // Exercise every signed-byte correction, including exact rounding
+    // ties and -128, whose magnitude is unsigned.
+    for width in [8, 16, 24, 32, 40, 48, 56, 64] {
+        let size = (width, 64);
+        let stride = width + 9;
+        let errors: Vec<_> = (0..GDF_ERROR_STRIDE * size.1)
+            .map(|i| (37 * i + i / GDF_ERROR_STRIDE) as i8)
+            .collect();
+        for scale in 1..=4 {
+            let mut expected: Vec<_> = (0..stride * size.1).map(|_| rng.byte()).collect();
+            let mut actual = expected.clone();
+            gdf_add(&mut expected, stride, &errors, size, scale, BitDepth::EIGHT);
+            gdf_add_with_dsp(dsp, &mut actual, stride, &errors, size, scale);
+            report.cases += 1;
+            if actual != expected {
+                report.failures.push(format!(
+                    "AV2 GDF application mismatch: width {width}, scale {scale}"
+                ));
             }
         }
     }
