@@ -169,6 +169,23 @@ def test_history_frames_are_the_reports_days_per_key_interval(tmp_path):
     json.dumps(data, allow_nan=False)
 
 
+def test_a_listed_day_after_the_benchmark_build_keeps_its_own_frame(tmp_path):
+    families = HISTORY_FAMILIES | {"nanocodec-av1@fast": row(-14.0),
+                                   "nanocodec-av1@fast~2026-11-27": row(-16.0)}
+    write_report(tmp_path, bench_site.preview_history.REPORT_NAME, families)
+    days = tmp_path / "days.json"
+    days.write_text(json.dumps([{"day": d, "commit": c * 9, "codecs": "av1"}
+                                for d, c in (("2026-11-09", "a"), ("2026-11-27", "c"))]))
+    data = bench_site.preview_history.history_data(
+        tmp_path, days, tmp_path / "no-captions.json", list(bench_site.AWS_MACHINES), {},
+        bench_site.describe, bench_site.finite, bench_site.report_path)
+    k150 = {f["id"]: f for f in data["views"][SERIES]["series"]["k150"]}
+    # the benchmark build's families sit on its own (unlisted) day, not the newest one
+    assert k150["2026-11-26"]["view"]["values"]["av1@fast"]["j"] == -14.0
+    assert k150["2026-11-27"]["view"]["values"]["av1@fast"]["j"] == -16.0
+    assert k150["2026-11-27"]["commit"] == "c" * 9
+
+
 def test_a_days_compliance_is_the_worst_of_our_families():
     rows = {"nanocodec-av1@fast": {"compliance": {"own_rate": {"worst_peak_buffers": 1.04}, "mean_rate_over_target": 0.99}},
             "nanocodec-av1@slow": {"compliance": {"own_rate": {"worst_peak_buffers": 1.0}, "mean_rate_over_target": 1.05}},
