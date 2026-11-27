@@ -67,13 +67,18 @@ SCENE_CASES=(
 # Intra refresh instead of periodic keys, at fixed QP and under rate
 # control (recovery itself is tested in each decoder's unit tests); period 7
 # puts range edges inside superblocks (HEVC splits nodes there). With fixed
-# temporal layers the sweep runs on the base layer; with a long-term
-# reference a recovery frame restarts it.
+# temporal layers the sweep runs on the base layer (layers asked for beside
+# intra refresh are fixed by default, and the stream must carry them: some
+# access unit above layer 0); with a long-term reference a recovery frame
+# restarts it.
 REFRESH_CASES=(
   "--intra-refresh 4"
   "--intra-refresh 3 --bitrate 300"
   "--intra-refresh 7"
   "--intra-refresh 8 --temporal-layers 3 --param layers.adaptive=0"
+  "--intra-refresh 8 --temporal-layers 3"
+  "--intra-refresh 6 --temporal-layers 2 --bitrate 300"
+  "--intra-refresh 6 --scalability L1T3 --bitrate 300"
   "--intra-refresh 6 --ltr-interval 4 --simulate-loss 9 --bitrate 300"
 )
 
@@ -352,6 +357,12 @@ for codec in "${CODECS[@]}"; do
   for flags in "${refresh_cases[@]}"; do
     # shellcheck disable=SC2086 # flags are intentionally word-split
     status=$(encode_and_check "$codec" $flags)
+    layers=$(sed -n 's/.*--temporal-layers \([0-9]\).*/\1/p; s/.*--scalability L1T\([0-9]\).*/\1/p' <<<"$flags")
+    if [[ $status == PASS && -n $layers ]]; then
+      upper=$("$NANOCODEC" extract --codec "$codec" --input "$stream" --temporal-layers "$layers" \
+        --list | awk '$1 > 0' | wc -l)
+      ((upper > 0)) || status="FAIL(no access unit above layer 0)"
+    fi
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-77s %s\n' "$codec" "$flags" "$status"
   done
