@@ -1,4 +1,4 @@
-//! libhevc's Main 10 luma interpolation with 16-bit partial products.
+//! Shared 10-bit HEVC and VVC luma interpolation with 16-bit partial products.
 //! The four-row vertical and paired horizontal schedules follow
 //! libhevc's `ihevc_hbd_inter_pred_filters_neon_intr.c` (Apache-2.0).
 
@@ -8,7 +8,7 @@ use nc_common::BitDepth;
 
 use crate::high_depth::Convolve16Fn;
 use crate::high_depth::vector;
-use crate::mc::{HEVC_LUMA, HevcLumaTaps};
+use crate::mc::{HEVC_LUMA, HevcLumaTaps, SeparableTaps, VVC_LUMA, VvcLumaTaps};
 use core::arch::aarch64::{
     int16x8_t, uint16x4_t, uint16x8_t, vdup_n_u16, vdupq_n_u16, veorq_u16, vext_u16, vextq_u16,
     vld1_u16, vld1q_s16, vld1q_u16, vmin_u16, vminq_u16, vmlal_laneq_s16, vmlaq_laneq_u16,
@@ -16,16 +16,44 @@ use core::arch::aarch64::{
     vreinterpretq_u16_s16, vrshrq_n_u16, vst1_u16, vst1q_u16,
 };
 
-pub(super) const PREDICT: [Convolve16Fn; 5] = [
-    predict::<4>,
-    predict::<8>,
-    predict::<16>,
-    predict::<32>,
-    predict::<64>,
+const HEVC_PHASES: u16 = narrow_phases(&HEVC_LUMA);
+const VVC_PHASES: u16 = narrow_phases(&VVC_LUMA);
+
+pub(super) const HEVC: [Convolve16Fn; 5] = [
+    predict::<HevcLumaTaps, 4, HEVC_PHASES>,
+    predict::<HevcLumaTaps, 8, HEVC_PHASES>,
+    predict::<HevcLumaTaps, 16, HEVC_PHASES>,
+    predict::<HevcLumaTaps, 32, HEVC_PHASES>,
+    predict::<HevcLumaTaps, 64, HEVC_PHASES>,
 ];
 
+pub(super) const VVC: [Convolve16Fn; 5] = [
+    predict::<VvcLumaTaps, 4, VVC_PHASES>,
+    predict::<VvcLumaTaps, 8, VVC_PHASES>,
+    predict::<VvcLumaTaps, 16, VVC_PHASES>,
+    predict::<VvcLumaTaps, 32, VVC_PHASES>,
+    predict::<VvcLumaTaps, 64, VVC_PHASES>,
+];
+
+/// A group whose absolute coefficients sum to at most 64 can
+/// accumulate 10-bit samples centered at 512 in signed halfwords.
+const fn narrow_phases(table: &[[i16; 8]]) -> u16 {
+    let mut mask = 0;
+    let mut phase = 1;
+    while phase < table.len() {
+        let t = table[phase];
+        let a = t[0].abs() + t[1].abs() + t[2].abs() + t[4].abs();
+        let b = t[3].abs() + t[5].abs() + t[6].abs() + t[7].abs();
+        if a <= 64 && b <= 64 {
+            mask |= 1 << phase;
+        }
+        phase += 1;
+    }
+    mask
+}
+
 #[target_feature(enable = "neon")]
-unsafe fn predict<const W: usize>(
+unsafe fn predict<T: SeparableTaps<8>, const W: usize, const PHASES: u16>(
     src: &[u16],
     ss: usize,
     dst: &mut [u16],
@@ -37,18 +65,23 @@ unsafe fn predict<const W: usize>(
     // SAFETY: the high-depth dispatcher checked the eight-tap source window
     // and destination. The narrow partial products require Main 10 samples.
     unsafe {
-        if depth == BitDepth::TEN && (fx == 0) != (fy == 0) && height.is_multiple_of(4) {
+        let phase = fx | fy;
+        if depth == BitDepth::TEN
+            && (fx == 0) != (fy == 0)
+            && height.is_multiple_of(4)
+            && (W == 4 || PHASES == HEVC_PHASES || (PHASES >> phase) & 1 != 0)
+        {
             if W == 4 {
                 narrow4(
                     (src.as_ptr(), ss),
                     (dst.as_mut_ptr(), ds),
                     height,
-                    vld1q_s16(HEVC_LUMA[fx | fy].as_ptr()),
+                    vld1q_s16(T::TABLE[phase].as_ptr()),
                     fx != 0,
                 );
                 return;
             }
-            let taps = &HEVC_LUMA[fx | fy];
+            let taps = &T::TABLE[phase];
             let first = taps[0] + taps[1] + taps[2] + taps[4];
             let filter = LumaFilter {
                 coeffs: vld1q_u16(taps.as_ptr().cast()),
@@ -72,7 +105,7 @@ unsafe fn predict<const W: usize>(
                 }
             }
         } else {
-            vector::neon::predict::<HevcLumaTaps, 8, W>(src, ss, dst, ds, height, (fx, fy), depth);
+            vector::neon::predict::<T, 8, W>(src, ss, dst, ds, height, (fx, fy), depth);
         }
     }
 }

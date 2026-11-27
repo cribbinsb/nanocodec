@@ -26,9 +26,9 @@
 
 pub(crate) mod av1;
 mod h264;
-#[cfg(target_arch = "aarch64")]
-mod hevc_mc_neon;
 mod inverse;
+#[cfg(target_arch = "aarch64")]
+mod luma_mc_neon;
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
@@ -437,7 +437,8 @@ impl HighFns {
     #[cfg(target_arch = "aarch64")]
     fn install_neon(&mut self) {
         self.predict = vector::neon::PREDICT;
-        self.predict[family(Filter::HevcLuma)] = hevc_mc_neon::PREDICT;
+        self.predict[family(Filter::HevcLuma)] = luma_mc_neon::HEVC;
+        self.predict[family(Filter::VvcLuma)] = luma_mc_neon::VVC;
         self.prep = vector::neon::PREP;
         self.bi = vector::neon::BI;
         self.hevc_angular = crate::hevc_intra::high_simd::neon::angular;
