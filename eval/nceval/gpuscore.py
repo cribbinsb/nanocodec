@@ -105,9 +105,10 @@ RATE_PROBES = "rate-probes"
 #: the workers. A command waits for a place up to QUEUE_WAIT_MINUTES (`--gpu-wait`
 #: overrides), then is refused.
 SERVICE_SLICE = "nanocodec-gpu-score.slice"
-# 6 since 2026-11-27: a command holds its place through its cloud encode rounds too, so 3
-# places left the card half idle while further screens waited 40+ minutes.
-SERVICE_COMMANDS = 6
+# 8 since 2026-11-27 18:00 (6 from 15:00, 3 before): a command holds its place through its
+# cloud encode rounds too, so with 6 places the card ran at 25-50 % while a priority screen
+# waited for a place.
+SERVICE_COMMANDS = 8
 QUEUE_WAIT_MINUTES = 10
 QUEUE_POLL_SECONDS = 15
 #: Where a GPU-scored command that cannot go on writes why (aws_measure reports it).
