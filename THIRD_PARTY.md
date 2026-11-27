@@ -982,6 +982,11 @@ Reimplemented in Rust from dav2d (licence text checked at the pin above,
   `crates/nc-dsp/src/av1_film_grain/` (`GrainBlocks`) from
   `src/filmgrain_tmpl.c` (`fgy_32x32xn_c`, `fguv_32x32xn_c`).
 
+
+The AV2 secondary transform in `crates/nc-dsp/src/av2_dec/stx/` adapts
+the paired input rows from `src/x86/stx_avx2.asm` and the Ice Lake
+word dot products from `src/x86/stx_avx512.asm`.
+
 ## VVenC — BSD-3-Clause-Clear
 
 Source: https://github.com/fraunhoferhhi/vvenc, commit `a455d51e335c97b40eeea7bb90e3ad52b84c6e83`.

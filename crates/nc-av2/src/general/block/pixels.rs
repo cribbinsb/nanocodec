@@ -316,7 +316,14 @@ impl Tile<'_, '_> {
         if extra != 0 {
             let intra = record.intra && !record.intrabc;
             let transpose = !(intra && UNTRANSPOSED_MODES.contains(&y_mode));
-            eob = stx::apply_secondary(&mut coefficients, size, extra, transpose, eob);
+            eob = stx::apply_secondary_with_dsp(
+                self.dsp,
+                &mut coefficients,
+                size,
+                extra,
+                transpose,
+                eob,
+            );
         }
         let mut kind = TxType(residual.tx_type & tx_type::TYPE_MASK);
         if self.lossless() && record.intra && !record.intrabc && modes.dpcm[0] {
