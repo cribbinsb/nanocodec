@@ -139,6 +139,7 @@ struct Random(u16);
 
 impl Random {
     /// `get_random_number(bits)`: a 16-bit LFSR with taps 0, 1, 3, 12.
+    #[inline]
     fn next(&mut self, bits: u32) -> usize {
         let r = self.0;
         let bit = (r ^ (r >> 1) ^ (r >> 3) ^ (r >> 12)) & 1;
@@ -192,6 +193,7 @@ impl GrainBlocks {
 
     /// The next block's (column, row) offset into the template, in units
     /// of two luma samples.
+    #[inline]
     fn offsets(self, random: &mut Random) -> (usize, usize) {
         match self {
             Self::Av1 => {

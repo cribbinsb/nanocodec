@@ -387,6 +387,7 @@ impl Dsp {
         dsp.cfl_sse = crate::cfl_sse::kernels(Isa::Avx512);
         av2_txfm::avx512::install(&mut dsp.av2_txfm);
         dsp.end_of_block = crate::end_of_block::kernel(Isa::Avx512);
+        dsp.av1_grain = crate::av1_film_grain::kernels::kernels(Isa::Avx512);
         dsp.av1_lr = crate::av1_restoration::kernels::kernels(Isa::Avx512);
         dsp.vvc_alf = &crate::vvc_alf::AVX512;
         dsp.hevc_weight = crate::hevc_weight::kernel(Isa::Avx512);
@@ -7399,6 +7400,10 @@ impl Dsp {
     /// [`crate::av1_restoration::Av1LoopRestoration::apply`]).
     pub(crate) fn av1_lr(&self) -> &crate::av1_restoration::kernels::Kernels {
         &self.av1_lr
+    }
+
+    pub(crate) fn av1_grain(&self) -> crate::av1_film_grain::kernels::Kernels {
+        self.av1_grain
     }
 
     /// Apply AV1 grain to a luma row (8-bit grain, `GrainMin..=GrainMax`);

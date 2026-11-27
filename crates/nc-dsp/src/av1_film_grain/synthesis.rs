@@ -14,7 +14,7 @@ use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
 
 /// The row kernels the synthesis driver calls, on samples `T` with grain
 /// stored as `G`: [`Dsp`]'s 8-bit table, [`HighRows`] (`u16` SIMD), or [`DeepRows`].
-trait GrainRows<T, G> {
+trait GrainRows<T: Sample, G> {
     /// Per-plane scaling lookup table prepared once per frame.
     type Scaling: Clone;
     /// The samples' depth.
@@ -23,6 +23,18 @@ trait GrainRows<T, G> {
     fn prepare_scaling(&self, lut: &[u8; 256], shift: u8) -> Self::Scaling;
     /// Blend the overlap row `old` into `new`.
     fn blend_row(&self, old: &[G], new: &mut [G], weights: [i16; 2]);
+    /// Apply luma directly from the template when the ISA has a block kernel.
+    fn try_luma_plane(
+        &self,
+        _grain: (&Av1FilmGrainParams, GrainBlocks),
+        _template: &Template<G>,
+        _scaling: &Self::Scaling,
+        _bounds: [i32; 2],
+        _views: (&PlaneView<'_, T>, &mut PlaneViewMut<'_, T>),
+        _size: (usize, usize),
+    ) -> bool {
+        false
+    }
     /// Luma grain of one row, clipped to `bounds`.
     fn luma_row(
         &self,
@@ -56,6 +68,32 @@ impl GrainRows<u8, i8> for Dsp {
     }
     fn blend_row(&self, old: &[i8], new: &mut [i8], weights: [i16; 2]) {
         self.av1_grain_blend_row(old, new, weights);
+    }
+    #[allow(
+        unsafe_code,
+        reason = "plane kernel selected for this CPU and checked geometry"
+    )]
+    fn try_luma_plane(
+        &self,
+        grain: (&Av1FilmGrainParams, GrainBlocks),
+        template: &Template<i8>,
+        scaling: &Av1GrainScaling,
+        bounds: [i32; 2],
+        views: (&PlaneView<'_>, &mut PlaneViewMut<'_>),
+        size: (usize, usize),
+    ) -> bool {
+        // SAFETY: the kernel table matches this CPU, and synthesis checked
+        // the input and output geometry.
+        self.av1_grain().luma_plane.is_some_and(|plane| unsafe {
+            plane(
+                grain,
+                template,
+                scaling,
+                bounds.map(|v| v as u8),
+                views,
+                size,
+            )
+        })
     }
     fn luma_row(
         &self,
@@ -311,11 +349,6 @@ fn synthesize_plane<T: Sample, G: Grain, R: GrainRows<T, G>>(
         }
         return;
     }
-    let block = blocks.luma_side() >> sub;
-    let reach = OVERLAP >> sub;
-    let stride = plane_w.div_ceil(block) * block + reach;
-    let mut current = vec![G::default(); (block + reach) * stride];
-    let mut previous = vec![G::default(); current.len()];
     let depth = rows.depth();
     let bits = depth.above_eight();
     let bounds = if params.clip_to_restricted_range {
@@ -330,6 +363,23 @@ fn synthesize_plane<T: Sample, G: Grain, R: GrainRows<T, G>>(
     } else {
         [0, depth.max()]
     };
+    if plane == 0
+        && rows.try_luma_plane(
+            (params, blocks),
+            template,
+            scaling,
+            bounds,
+            (input[0], output),
+            (plane_w, plane_h),
+        )
+    {
+        return;
+    }
+    let block = blocks.luma_side() >> sub;
+    let reach = OVERLAP >> sub;
+    let stride = plane_w.div_ceil(block) * block + reach;
+    let mut current = vec![G::default(); (block + reach) * stride];
+    let mut previous = vec![G::default(); current.len()];
     let coefficients = if params.chroma_scaling_from_luma {
         [0, 64, 0]
     } else {

@@ -19,6 +19,7 @@ pub(super) const KERNELS: Kernels = Kernels {
     luma,
     chroma,
     blend,
+    luma_plane: None,
 };
 
 /// Samples per vector group.
