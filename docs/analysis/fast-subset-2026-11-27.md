@@ -86,7 +86,8 @@ curves play no part.
   10.0). A 1-point V17 therefore tests how closely a subset tracks *these* 91 clips, not the clip
   population. Any subset that passes it is fitted to them.
 
-**Fix for the history report (needed before the first fast-subset history report; open task):**
+**Fix for the history report (done 2026-11-27: `report.py` `OWN_CLIP_ROWS`; `--subset` reads a report on the
+subset):**
 - The single-key `~k600` families must not define the common set. Show them on their own
   long-window clips, labelled, as the `+drop` rows are.
 - The day series and V17 use the key-every-150 families' common set.

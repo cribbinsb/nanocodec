@@ -694,7 +694,8 @@ and each box's output in its own log. They refuse to start outside a memory-capp
     four fast-end families change front membership; a failure is shown with every family's offset.
   - Its common set takes the key-every-150 families only. The single-key (`~k600`) day families are shown
     on their own long-window clips, labelled, as the `+drop` rows are: in BP-4 they alone shrank the
-    history common set from 20 clips to 9 (open task in `report.py`).
+    history common set from 20 clips to 9 (`report.py` `OWN_CLIP_ROWS`). A report on the subset takes
+    `report.py --subset eval/clipset/fast-subset.json`.
   - What a pass means: V17's 1-point limit is below the full set's own sampling noise (its bootstrap moves
     the largest family deviation by 4.7 points at the median), so the subset tracks these 97 clips, not
     the clip population. Read it for the trend across days and for a platform's relative standing.
