@@ -13,13 +13,15 @@
 
 use core::arch::x86_64::{
     __m256i, _mm_add_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadu_si128,
-    _mm_shuffle_epi32, _mm_storeu_si128, _mm256_abs_epi32, _mm256_add_epi32, _mm256_add_epi64,
-    _mm256_blend_epi32, _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cvtepi16_epi32,
-    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_min_epi32, _mm256_mul_epi32,
-    _mm256_mul_epu32, _mm256_packs_epi32, _mm256_permute4x64_epi64, _mm256_set1_epi32,
-    _mm256_set1_epi64x, _mm256_setzero_si256, _mm256_sign_epi32, _mm256_sll_epi32,
-    _mm256_slli_epi32, _mm256_slli_epi64, _mm256_srl_epi64, _mm256_srli_epi64, _mm256_storeu_si256,
-    _mm256_sub_epi32,
+    _mm_shuffle_epi32, _mm_storeu_si128, _mm256_abs_epi16, _mm256_abs_epi32, _mm256_add_epi16,
+    _mm256_add_epi32, _mm256_add_epi64, _mm256_and_si256, _mm256_blend_epi32,
+    _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cmpeq_epi32, _mm256_cvtepi16_epi32,
+    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_min_epi32,
+    _mm256_min_epu16, _mm256_mul_epi32, _mm256_mul_epu32, _mm256_mulhi_epi16, _mm256_packs_epi32,
+    _mm256_permute4x64_epi64, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_set1_epi64x,
+    _mm256_setzero_si256, _mm256_sign_epi16, _mm256_sign_epi32, _mm256_sll_epi32,
+    _mm256_slli_epi32, _mm256_slli_epi64, _mm256_srai_epi16, _mm256_srl_epi16, _mm256_srl_epi64,
+    _mm256_srli_epi64, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32,
 };
 
 use super::scalar::{fix_dc, quantize_tail};
@@ -57,7 +59,7 @@ pub(crate) unsafe fn txfm_fns() -> TxfmFns {
         ],
         coefficient_gain,
         quantize,
-        quantize_from: quantize_from::<i16, i16>,
+        quantize_from: quantize_from_words,
         quantize_from_wide: quantize_from::<i32, i32>,
         quantize_from_widening: quantize_from::<i16, i32>,
         dequantize,
@@ -250,13 +252,118 @@ fn horizontal_sum(lanes: __m256i) -> i32 {
     }
 }
 
-/// [`quantize_levels`] in place.
+/// The word-lane schedule follows libaom's low-depth
+/// `av1/encoder/x86/av1_quantize_avx2.c` (BSD-2-Clause and AOM patent
+/// licence, `THIRD_PARTY.md`). We choose the reciprocal for the exact
+/// shared division and retain the original DC and trailing coefficients.
+struct WordQuant {
+    rounding: u16,
+    reciprocal: u16,
+    shift: u32,
+}
+
+impl WordQuant {
+    fn new(len: usize, q: &QuantTerms) -> Option<Self> {
+        if !(16..=1024).contains(&len) || !(0..=i32::from(i16::MAX)).contains(&q.ac.cap) {
+            return None;
+        }
+        let divisor = q.ac.divisor;
+        // Removing 2^input_shift from the integer division can drop the
+        // same low bits from the rounding offset without changing the quotient.
+        if q.input_shift > divisor.trailing_zeros() {
+            return None;
+        }
+        let divisor = divisor.checked_shr(q.input_shift)?;
+        let rounding = q.ac.offset.checked_shr(q.input_shift)?;
+        let maximum = 32768u32.checked_add(rounding)?;
+        if !(2..=65535).contains(&divisor) || rounding >= divisor || maximum > 65535 {
+            return None;
+        }
+        let shift = divisor.ilog2();
+        if divisor.is_power_of_two() {
+            return Some(Self {
+                rounding: rounding as u16,
+                reciprocal: 32768,
+                shift: shift - 1,
+            });
+        }
+        let scale = 1u64 << (16 + shift);
+        let divisor = u64::from(divisor);
+        let reciprocal = scale / divisor + 1;
+        let error = reciprocal * divisor - scale;
+        // The upward error must remain below 1/divisor for every numerator.
+        if u64::from(maximum) * error >= scale {
+            return None;
+        }
+        Some(Self {
+            rounding: rounding as u16,
+            reciprocal: u16::try_from(reciprocal).ok()?,
+            shift,
+        })
+    }
+}
+
+/// Quantise sixteen coefficients in word lanes when every possible
+/// magnitude fits the certified reciprocal. Other terms use the wider path.
+///
+/// # Safety
+/// The source and destination hold len values and are disjoint or equal.
+#[target_feature(enable = "avx2")]
+unsafe fn quantize_words(src: *const i16, dst: *mut i16, len: usize, q: &QuantTerms) -> u32 {
+    let Some(terms) = WordQuant::new(len, q) else {
+        // SAFETY: same source and destination contract.
+        return unsafe { quantize_levels(src, dst, len, q) };
+    };
+    // SAFETY: the vector path has at least sixteen coefficients.
+    let dc = i32::from(unsafe { *src });
+    let offset = _mm256_set1_epi16(terms.rounding as i16);
+    let reciprocal = _mm256_set1_epi16(terms.reciprocal as i16);
+    let shift = _mm_cvtsi32_si128(terms.shift as i32);
+    let cap = _mm256_set1_epi16(q.ac.cap as i16);
+    let zero = _mm256_setzero_si256();
+    let mut zeros = zero;
+    let done = len / 16 * 16;
+    for i in (0..done).step_by(16) {
+        // SAFETY: exactly sixteen coefficients fit in both buffers at i.
+        unsafe {
+            let c = _mm256_loadu_si256(src.add(i).cast());
+            let numerator = _mm256_add_epi16(_mm256_abs_epi16(c), offset);
+            // Every reciprocal has its high bit set. Interpret both
+            // operands as signed, then add the two unsigned corrections
+            // in the high word. LLVM keeps this multiply in word lanes.
+            let correction = _mm256_and_si256(_mm256_srai_epi16::<15>(numerator), reciprocal);
+            let high = _mm256_mulhi_epi16(numerator, reciprocal);
+            let quotient = _mm256_srl_epi16(
+                _mm256_add_epi16(_mm256_add_epi16(high, numerator), correction),
+                shift,
+            );
+            let signed = _mm256_sign_epi16(_mm256_min_epu16(quotient, cap), c);
+            _mm256_storeu_si256(dst.add(i).cast(), signed);
+            zeros = _mm256_sub_epi16(zeros, _mm256_cmpeq_epi16(signed, zero));
+        }
+    }
+    let counted = horizontal_sum(_mm256_madd_epi16(zeros, _mm256_set1_epi16(1)));
+    // SAFETY: the tail lies within both buffers and the vector pass wrote DC.
+    unsafe {
+        let nonzero = done as u32 - counted as u32 + quantize_tail(src, dst, done, len, q);
+        fix_dc(dst, dc, nonzero, q)
+    }
+}
+
+/// Quantise in place.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn quantize(coeffs: &mut [i16], q: &QuantTerms) -> u32 {
     let (len, coeffs) = (coeffs.len(), coeffs.as_mut_ptr());
-    // SAFETY: source and destination are the same slice; every value is
-    // read before its level is written (`quantize_levels`).
-    unsafe { quantize_levels(coeffs.cast_const(), coeffs, len, q) }
+    // SAFETY: each input vector is read before its output is stored.
+    unsafe { quantize_words(coeffs.cast_const(), coeffs, len, q) }
+}
+
+/// Quantise from separate 16-bit coefficients.
+#[target_feature(enable = "avx2")]
+unsafe fn quantize_from_words(coeffs: &[i16], q: &QuantTerms, out: &mut [i16]) -> u32 {
+    let out = &mut out[..coeffs.len()];
+    // SAFETY: both slices hold coeffs.len() values.
+    unsafe { quantize_words(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q) }
 }
 
 /// [`quantize_levels`] from `coeffs` into `out`, which keeps `coeffs`.

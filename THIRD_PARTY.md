@@ -72,6 +72,10 @@ Used in `crates/nc-dsp`:
   with its per-size row shifts (`av1/common/av1_inv_txfm2d.c`). Golden
   hashes in `crates/nc-checkasm/tests/av1_inverse_golden.rs` come from
   libaom's `av1_inv_txfm2d_add_*_c` and `av1_highbd_iwht4x4_16_add_c`.
+- `src/txfm/avx2.rs`: word-lane absolute value, reciprocal multiplication
+  and sign restoration following libaom v3.15.3's
+  `av1/encoder/x86/av1_quantize_avx2.c`. The shared exact quantizer
+  chooses its own reciprocal for the coefficient range.
 - `src/av1_forward.rs`: the forward ADST4/8/16 butterflies and identity
   scales (`av1/encoder/av1_fwd_txfm1d.c`), the 2-D column/row driver with its
   flips, rectangular scale and per-size shifts and cosine precisions
