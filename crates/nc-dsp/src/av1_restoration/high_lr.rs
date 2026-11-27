@@ -998,7 +998,7 @@ high_lr_isa!(
 #[cfg(target_arch = "x86_64")]
 high_lr_isa!(
     x86_avx512,
-    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")],
+    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")],
     crate::simd::avx512_i16::I16x32,
     super::avx512_sgr::Lanes16
 );
@@ -1025,25 +1025,24 @@ high_lr_isa!(
 mod avx512_sgr {
     use core::arch::x86_64::{
         __m512i, _mm_cvtsi32_si128, _mm_loadu_si128, _mm_storeu_si128, _mm256_loadu_si256,
-        _mm256_storeu_si256, _mm512_add_epi32, _mm512_add_ps, _mm512_cmpeq_epi32_mask,
-        _mm512_cmpneq_epi32_mask, _mm512_cvtepi16_epi32, _mm512_cvtepi32_ps, _mm512_cvtepu8_epi32,
-        _mm512_cvtepu16_epi32, _mm512_cvtsepi32_epi16, _mm512_cvttps_epi32, _mm512_cvtusepi32_epi8,
-        _mm512_cvtusepi32_epi16, _mm512_div_ps, _mm512_loadu_si512, _mm512_maskz_min_epi32,
-        _mm512_maskz_set1_epi32, _mm512_max_epi32, _mm512_min_epi32, _mm512_mul_ps,
-        _mm512_mullo_epi32, _mm512_rcp14_ps, _mm512_set1_epi32, _mm512_set1_ps,
-        _mm512_setzero_si512, _mm512_sll_epi32, _mm512_sra_epi32, _mm512_srl_epi32,
-        _mm512_storeu_si512, _mm512_sub_epi32,
+        _mm256_storeu_si256, _mm512_add_epi32, _mm512_cmpeq_epi32_mask, _mm512_cvtepi16_epi32,
+        _mm512_cvtepi32_ps, _mm512_cvtepu8_epi32, _mm512_cvtepu16_epi32, _mm512_cvtsepi32_epi16,
+        _mm512_cvttps_epi32, _mm512_cvtusepi32_epi8, _mm512_cvtusepi32_epi16, _mm512_div_ps,
+        _mm512_loadu_si512, _mm512_maskz_set1_epi32, _mm512_max_epi32, _mm512_min_epi32,
+        _mm512_mullo_epi32, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_sll_epi32,
+        _mm512_sra_epi32, _mm512_srl_epi32, _mm512_storeu_si512, _mm512_sub_epi32,
     };
 
     use super::super::kernels::Kernels;
-    use super::super::self_guided::{SGR_BITS, Z_MAX};
+    use super::super::self_guided::SGR_BITS;
+    use super::super::sgr_avx2::lookup_complement;
     use super::super::sgr_lanes::{SgrLanes, sgr_kernels};
 
     /// Sixteen `i32` lanes for AVX-512 self-guided kernels (`u8` and `u16`).
     #[derive(Clone, Copy)]
     pub(super) struct Lanes16(__m512i);
 
-    // SAFETY (every method): `Lanes16` exists only inside `avx512f,avx512bw,avx512vl`
+    // SAFETY (every method): `Lanes16` exists only inside `avx512f,avx512bw,avx512vl,avx512vbmi`
     // kernels; slices are indexed before raw loads and stores.
     impl SgrLanes for Lanes16 {
         const LANES: usize = 16;
@@ -1157,22 +1156,13 @@ mod avx512_sgr {
         }
         #[inline(always)]
         fn sgr_factor(self) -> Self {
-            // SAFETY: see `avx2::Lanes::sgr_factor` error bound; `_mm512_rcp14_ps`
-            // has `< 2^-14` relative error, 4x tighter than `_mm256_rcp_ps`.
+            // SAFETY: the Ice Lake callers enable VBMI, and box statistics
+            // clip the index to the byte table's domain.
             unsafe {
-                let unit = _mm512_set1_epi32(1 << SGR_BITS);
-                let den = _mm512_cvtepi32_ps(_mm512_add_epi32(self.0, _mm512_set1_epi32(1)));
-                let rounded = _mm512_cvttps_epi32(_mm512_add_ps(
-                    _mm512_mul_ps(
-                        _mm512_rcp14_ps(den),
-                        _mm512_set1_ps(f32::from(1_u16 << SGR_BITS)),
-                    ),
-                    _mm512_set1_ps(0.5),
-                ));
-                let max = _mm512_set1_epi32(Z_MAX);
-                let not_max = _mm512_cmpneq_epi32_mask(self.0, max);
-                let complement = _mm512_maskz_min_epi32(not_max, rounded, max);
-                Self(_mm512_sub_epi32(unit, complement))
+                Self(_mm512_sub_epi32(
+                    _mm512_set1_epi32(1 << SGR_BITS),
+                    lookup_complement(self.0),
+                ))
             }
         }
         #[inline(always)]
@@ -1187,7 +1177,7 @@ mod avx512_sgr {
         }
     }
 
-    sgr_kernels!(#[target_feature(enable = "avx512f,avx512bw,avx512vl")]; Lanes16);
+    sgr_kernels!(#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi")]; Lanes16);
 
     pub(crate) const fn install_u8(base: Kernels) -> Kernels {
         Kernels {
@@ -1206,21 +1196,21 @@ mod avx512_sgr {
 
     #[cfg(test)]
     mod tests {
-        use super::{Lanes16, SgrLanes, Z_MAX};
+        use super::{Lanes16, SgrLanes};
         use crate::Isa;
-        use crate::av1_restoration::self_guided::x_by_xplus1;
+        use crate::av1_restoration::self_guided::{Z_MAX, x_by_xplus1};
 
         #[test]
-        fn avx512_reciprocal_factor_matches_entire_legal_domain() {
+        fn avx512_lookup_factor_matches_entire_legal_domain() {
             if !Isa::Avx512.is_supported() {
                 return;
             }
-            // SAFETY: AVX-512F/BW/VL detected above.
-            unsafe { check_reciprocal_factors() };
+            // SAFETY: Ice Lake capabilities detected above.
+            unsafe { check_lookup_factors() };
         }
 
-        #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-        unsafe fn check_reciprocal_factors() {
+        #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi")]
+        unsafe fn check_lookup_factors() {
             for first in (0..=Z_MAX).step_by(16) {
                 let z: [i32; 16] = core::array::from_fn(|i| first + i as i32);
                 let mut got = [0; 16];
