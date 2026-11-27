@@ -166,29 +166,31 @@ pub(super) fn warp_prep(
 
 /// A 4x4 warp sub-block into samples (dav2d `ext_warp4x4`).
 pub(super) fn ext_warp(
+    dsp: &Dsp,
     (dst, dst_offset, dst_stride): (&mut [u8], usize, usize),
     (src, src_offset, src_stride): (&[u8], usize, usize),
     phase: (i32, i32),
 ) {
-    mc_8tap::ext_warp4x4(
-        dst, dst_offset, dst_stride, src, src_offset, src_stride, phase, DEPTH,
+    mc_8tap::ext_warp4x4_with_dsp(
+        dsp,
+        (dst, dst_offset, dst_stride),
+        (src, src_offset, src_stride),
+        phase,
     );
 }
 
 /// A 4x4 warp sub-block into an intermediate (dav2d `ext_warp4x4t`).
 pub(super) fn ext_warp_prep(
+    dsp: &Dsp,
     (tmp, tmp_offset, tmp_stride): (&mut [i16], usize, usize),
     (src, src_offset, src_stride): (&[u8], usize, usize),
     phase: (i32, i32),
 ) {
-    mc_8tap::ext_warp4x4t(
-        &mut tmp[tmp_offset..],
-        tmp_stride,
-        src,
-        src_offset,
-        src_stride,
+    mc_8tap::ext_warp4x4t_with_dsp(
+        dsp,
+        (&mut tmp[tmp_offset..], tmp_stride),
+        (src, src_offset, src_stride),
         phase,
-        DEPTH,
     );
 }
 

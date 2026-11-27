@@ -1029,6 +1029,9 @@ Reimplemented in Rust from dav2d (licence text checked at the pin above,
 - `crates/nc-dsp/src/av2_dec/mc.rs` (intra block copy's bilinear
   prediction and block-adaptive scaling): from `src/mc_tmpl.c`
   (`put_bilin_c`, `morph_c`).
+- `crates/nc-dsp/src/av2_dec/mc_8tap.rs` and the 4×4 extended-warp
+  SIMD kernels in `av2_dec/mc_8tap/` and `mc/av1_avx2/extended_warp.rs`
+  adapt dav2d's scalar, AVX2 and NEON `ext_warp4x4` schedules.
 - The general decoder's in-loop filters: `crates/nc-av2/src/general/filters/`
   (`edges.rs` from `src/lf_mask.c`, `deblock.rs` from
   `src/db_apply_tmpl.c` and `src/deblock_tmpl.c`'s threshold set-up,

@@ -454,7 +454,7 @@ impl Tile<'_, '_> {
                     stride,
                 );
                 if ext {
-                    kernels::ext_warp(dst, (src, src_offset, src_stride), (mx, my));
+                    kernels::ext_warp(self.dsp, dst, (src, src_offset, src_stride), (mx, my));
                 } else {
                     kernels::warp(self.dsp, dst, (src, src_offset, src_stride), abcd, (mx, my));
                 }
@@ -470,7 +470,7 @@ impl Tile<'_, '_> {
                     stride,
                 );
                 if ext {
-                    kernels::ext_warp_prep(dst, (src, src_offset, src_stride), (mx, my));
+                    kernels::ext_warp_prep(self.dsp, dst, (src, src_offset, src_stride), (mx, my));
                 } else {
                     kernels::warp_prep(
                         self.dsp,
