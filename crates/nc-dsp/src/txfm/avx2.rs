@@ -59,9 +59,9 @@ pub(crate) unsafe fn txfm_fns() -> TxfmFns {
         ],
         coefficient_gain,
         quantize,
-        quantize_from: quantize_from_words,
+        quantize_from: quantize_from_words::<i16>,
         quantize_from_wide: quantize_from::<i32, i32>,
-        quantize_from_widening: quantize_from::<i16, i32>,
+        quantize_from_widening: quantize_from_words::<i32>,
         dequantize,
         forward_dct_raster: [
             forward_4_raster,
@@ -138,6 +138,14 @@ pub(super) trait Lanes8: QuantStorage {
     ///
     /// AVX2 is enabled; `dst` holds eight values.
     unsafe fn store8(dst: *mut Self, lanes: __m256i);
+
+    /// Store sixteen signed word lanes, widening only when the output
+    /// storage requires it.
+    ///
+    /// # Safety
+    ///
+    /// AVX2 is enabled; `dst` holds sixteen values.
+    unsafe fn store16_words(dst: *mut Self, lanes: __m256i);
 }
 
 impl Lanes8 for i32 {
@@ -150,6 +158,17 @@ impl Lanes8 for i32 {
     unsafe fn store8(dst: *mut Self, lanes: __m256i) {
         // SAFETY: caller contract.
         unsafe { _mm256_storeu_si256(dst.cast(), lanes) }
+    }
+
+    #[inline(always)]
+    unsafe fn store16_words(dst: *mut Self, lanes: __m256i) {
+        // SAFETY: the caller provides two writable groups of eight dwords.
+        unsafe {
+            let low = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(lanes));
+            let high = _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(lanes));
+            _mm256_storeu_si256(dst.cast(), low);
+            _mm256_storeu_si256(dst.add(8).cast(), high);
+        }
     }
 }
 
@@ -168,6 +187,12 @@ impl Lanes8 for i16 {
             let packed = _mm256_permute4x64_epi64::<0b1000>(_mm256_packs_epi32(lanes, lanes));
             _mm_storeu_si128(dst.cast(), _mm256_castsi256_si128(packed));
         }
+    }
+
+    #[inline(always)]
+    unsafe fn store16_words(dst: *mut Self, lanes: __m256i) {
+        // SAFETY: the caller provides sixteen writable words.
+        unsafe { _mm256_storeu_si256(dst.cast(), lanes) };
     }
 }
 
@@ -309,7 +334,12 @@ impl WordQuant {
 /// # Safety
 /// The source and destination hold len values and are disjoint or equal.
 #[target_feature(enable = "avx2")]
-unsafe fn quantize_words(src: *const i16, dst: *mut i16, len: usize, q: &QuantTerms) -> u32 {
+unsafe fn quantize_words<D: Lanes8>(
+    src: *const i16,
+    dst: *mut D,
+    len: usize,
+    q: &QuantTerms,
+) -> u32 {
     let Some(terms) = WordQuant::new(len, q) else {
         // SAFETY: same source and destination contract.
         return unsafe { quantize_levels(src, dst, len, q) };
@@ -338,7 +368,7 @@ unsafe fn quantize_words(src: *const i16, dst: *mut i16, len: usize, q: &QuantTe
                 shift,
             );
             let signed = _mm256_sign_epi16(_mm256_min_epu16(quotient, cap), c);
-            _mm256_storeu_si256(dst.add(i).cast(), signed);
+            D::store16_words(dst.add(i), signed);
             zeros = _mm256_sub_epi16(zeros, _mm256_cmpeq_epi16(signed, zero));
         }
     }
@@ -360,7 +390,7 @@ pub(super) unsafe fn quantize(coeffs: &mut [i16], q: &QuantTerms) -> u32 {
 
 /// Quantise from separate 16-bit coefficients.
 #[target_feature(enable = "avx2")]
-unsafe fn quantize_from_words(coeffs: &[i16], q: &QuantTerms, out: &mut [i16]) -> u32 {
+unsafe fn quantize_from_words<D: Lanes8>(coeffs: &[i16], q: &QuantTerms, out: &mut [D]) -> u32 {
     let out = &mut out[..coeffs.len()];
     // SAFETY: both slices hold coeffs.len() values.
     unsafe { quantize_words(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q) }
