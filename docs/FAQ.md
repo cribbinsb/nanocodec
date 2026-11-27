@@ -245,13 +245,13 @@ keeps in step with the decoders' rejection paths.
   and unspecified NAL unit types and NAL units with `nuh_layer_id` above 0 are an error instead of being
   ignored (§7.4.2.2), and an SPS with `sps_video_parameter_set_id` above 0 is rejected. Also 138 of 138
   short 8-bit streams we coded with VTM and VVenC to cover the tools one by one (our own streams, not a suite).
-- **H.264** (Baseline, Constrained Baseline, Main, High, High 10; frames and field pictures): 150 of the 190
-  streams of the official ITU-T H.264.1 conformance suite's AVCv1, FRExt and Professional (High 10) sets,
-  against JM (2026-11-27 natively, at the field-picture landing; the record above had 110): all 113
-  progressive streams without SP/SI slices (FMO/ASO included) and all 37 interlaced streams without MBAFF
-  frames. **Not yet**: MBAFF frames (38 Main, High and High 10 Intra streams) and pictures larger than
-  level 5.2 allows (levels 6 to 6.2, 8K). The other 2 failures use SP/SI slices (Extended only). The
-  suite's 4:2:2, 4:4:4, MVC and SVC streams are not fetched (other profiles, not supported).
+- **H.264** (Baseline, Constrained Baseline, Extended, Main, High, High 10; progressive and interlaced:
+  field pictures and MBAFF frames): all 190 of the 190 streams of the official ITU-T H.264.1 conformance
+  suite's AVCv1, FRExt and Professional (High 10) sets, against JM (2026-11-27 natively, at the MBAFF
+  landing; the record above had 110), the 75 interlaced ones (37 field-picture, 38 MBAFF) among them.
+  Interlaced streams of x264 `--interlaced` and ffmpeg `-flags +ilme+ildct` (CABAC and CAVLC, B frames,
+  spatial and temporal direct, weighted prediction) decode bit-exactly against ffmpeg. **Not yet**: MBAFF
+  frames with slice groups or data partitioning (Extended only; no stream of either in the suites). The suite's 4:2:2, 4:4:4, MVC and SVC streams are not fetched (other profiles, not supported).
 - **AV1** (Main, 8- and 10-bit, 4:2:0 and 4:0:0), natively on 2026-11-27 at d489618bb
   ([record](results/conformance-2026-11-27-av1/summary.json)):
   - 790 of 889 streams of the official AOM **Argon** conformance suite (v2.1.1; the profile 0 core,
@@ -287,10 +287,10 @@ keeps in step with the decoders' rejection paths.
 In the browser (the WebAssembly module, plain and relaxed SIMD), on the suites' 4:2:0 progressive streams:
 HEVC 147/147, AV1 240/240, VP9 305/305 (10- and 12-bit included) and H.264 108/113 (same record), and VVC
 221/221 by whole-output MD5 against VTM (d010259d0: the record's 214/221 was a runner fault on seven streams
-whose picture size changes or whose fields are output as frames). The 5 H.264 streams not decoded use FMO or
-SP/SI slices, which the native decoder does not support either. Monochrome (4:0:0) and interlaced streams
-are left out of every browser run, so monochrome decoding in the browser is untested; AV2 has no browser
-run in the record.
+whose picture size changes or whose fields are output as frames). Since 2026-11-27 the H.264 browser run
+takes every stream of the suite, interlaced and 4:0:0 ones included: 190/190 in both builds (gate
+profile, at the MBAFF landing). Monochrome streams of the other codecs are still left out, so their
+monochrome decoding in the browser is untested; AV2 has no browser run in the record.
 
 Browser decode time against ffmpeg.wasm 0.12.10 (the official build: FFmpeg 5.1.4 with `--disable-asm`, so
 without FFmpeg's hand-written SIMD kernels), decode alone on both sides, stream by stream, is recorded in
@@ -336,13 +336,13 @@ except where a cell says otherwise.
   natively and in the browser.
 - **Decoders:** no decoder decodes every valid stream of its codec's main profiles yet; the counts, which
   suites are official and which are encoder test vectors, are under [Conformance](#conformance). Not yet
-  decoded (valid streams of the main profiles): H.264 MBAFF frames (field pictures are decoded) and pictures above
-  level 5.2; AV1 quantizer matrices, block loop-filter deltas, segment features other than the quantizer,
+  decoded (valid streams of the main profiles): AV1 quantizer matrices, block loop-filter deltas, segment features other than the quantizer,
   lossless segments in mixed frames, odd frame sizes and switch frames (fix in progress); VVC reserved NAL
   types, `nuh_layer_id` above 0 and a VPS id above 0 (rejected instead of ignored);
   AV2 10-bit, monochrome, several tiles, reference scaling, multi-frame headers, bridge frames and layers.
   Not checked: the AV1 Argon conformance streams; no AV2 suite exists (30 streams only); monochrome in the
-  browser. Other profiles not supported: H.264 Baseline/Extended tools (FMO/ASO, SP/SI) and 4:2:2/4:4:4;
+  browser. Other profiles not supported: H.264 MBAFF frames with slice groups or data partitioning
+  (Extended only) and 4:2:2/4:4:4;
   HEVC range extensions; VVC 4:2:2 / 4:4:4, multilayer, palette and ACT.
 - **Speed gaps:** decoding in process with one thread (2026-11-23, decode alone on both sides, release 0.6.0's
   PGO build, [record](results/decoder-speed-2026-11-23/README.md)), on one Zen 5 core our H.264 decoder took

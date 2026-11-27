@@ -1,20 +1,21 @@
 //! H.264 decoder for the High and High 10 profiles (Annex A.2.4, A.2.5)
 //! and the Extended profile's SP and SI slices (A.2.3): I, P, B, SP and SI
-//! slices of 8- to 10-bit 4:2:0 or 4:0:0 video in frames and field pictures
-//! (PAFF), CAVLC and CABAC, 8x8 transforms and intra prediction, scaling
-//! matrices, spatial and temporal direct prediction, explicit and implicit
-//! weighted prediction, any number of slices per picture in any order,
-//! slice groups (FMO), redundant pictures (discarded), long-term
-//! references, memory management operations, `frame_num` gaps and slice
-//! data partitioning. That covers the Baseline, Extended, Main, High and
-//! High 10 streams without MBAFF frames. Everything else (MBAFF frames,
-//! other chroma formats, deeper samples) is rejected as unsupported.
+//! slices of 8- to 10-bit 4:2:0 or 4:0:0 video in frames, field pictures
+//! (PAFF) and MBAFF frames, CAVLC and CABAC, 8x8 transforms and intra
+//! prediction, scaling matrices, spatial and temporal direct prediction,
+//! explicit and implicit weighted prediction, any number of slices per
+//! picture in any order, slice groups (FMO), redundant pictures
+//! (discarded), long-term references, memory management operations,
+//! `frame_num` gaps and slice data partitioning. That covers the Baseline,
+//! Extended, Main, High and High 10 profiles, except MBAFF frames with slice
+//! groups or data partitioning (Extended only). Everything else (other
+//! chroma formats, deeper samples) is rejected as unsupported.
 //!
 //! Module map:
 //! - parameter sets and headers: `sps`, `pps`, `scaling`, `slice`, `poc`,
 //!   `slice_groups` (FMO);
-//! - `structure`: frames and fields (field pictures are rows of their
-//!   frame's buffer);
+//! - `structure`: frames and fields (field pictures, and the field
+//!   macroblocks of MBAFF frames, are rows of their frame's buffer);
 //! - the decoding process of one sample type: `core` (`u8` for 8-bit
 //!   streams, `u16` deeper ones, `sample` names what differs);
 //! - reference handling: `dpb` (marking, lists) and `output` (output order);

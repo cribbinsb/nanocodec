@@ -14,6 +14,7 @@ use crate::tables::{LAST_CTX_INC_8X8, SIGNIFICANT_CTX_INC_8X8, SIGNIFICANT_CTX_I
 // ctxIdxOffset of each syntax element (Table 9-34, frame coded).
 const MB_TYPE_I: usize = 3;
 const MB_SKIP_P: usize = 11;
+const MB_FIELD_DECODING: usize = 70;
 const MB_TYPE_P_PREFIX: usize = 14;
 const MB_TYPE_P_SUFFIX: usize = 17;
 const SUB_MB_TYPE_P: usize = 21;
@@ -151,6 +152,14 @@ impl<'a, T> CabacSyntax<'a, T> {
         };
         self.engine
             .decision(offset + cond(nb.a, not_skip) + cond(nb.b, not_skip))
+    }
+
+    /// `mb_field_decoding_flag` of an MBAFF pair whose left and above
+    /// pairs are (or are not, or are unavailable) field pairs (`ctxIdxInc`
+    /// §9.3.3.1.1.2).
+    pub fn mb_field_decoding_flag(&mut self, left_field: bool, above_field: bool) -> bool {
+        self.engine
+            .decision(MB_FIELD_DECODING + usize::from(left_field) + usize::from(above_field))
     }
 
     /// `end_of_slice_flag`.
@@ -329,6 +338,44 @@ impl<'a, T> CabacSyntax<'a, T> {
     }
 }
 
+/// `absMvdComp` of component `comp` of list `list` of a neighbouring
+/// block (§9.3.3.1.1.7): intra, skipped and direct blocks and those of the
+/// other list keep a zero record.
+#[inline]
+fn abs_mvd(n: Option<(&MbState, usize, usize)>, list: usize, comp: usize) -> u32 {
+    n.map_or(0, |(m, x, y)| {
+        if m.is_skip() {
+            0
+        } else {
+            u32::from(m.abs_mvd[list][y * 4 + x][comp])
+        }
+    })
+}
+
+/// The `absMvdComp` sums of an MBAFF macroblock's neighbours `left` and
+/// `above`: a vertical difference of a neighbour coded the other way is
+/// scaled to the current macroblock's rows (§9.3.3.1.1.7).
+#[inline(never)]
+fn pair_mvd_sums(
+    nb: &Neighbours<'_>,
+    neighbours: [Option<(&MbState, usize, usize)>; 2],
+    list: usize,
+) -> [u32; 2] {
+    [0, 1].map(|comp| {
+        neighbours
+            .iter()
+            .map(|&n| {
+                let value = abs_mvd(n, list, comp);
+                match (comp, n.and_then(|(m, _, _)| nb.coded_otherwise(m))) {
+                    (1, Some(true)) => value / 2,
+                    (1, Some(false)) => value * 2,
+                    _ => value,
+                }
+            })
+            .sum()
+    })
+}
+
 /// `coded_block_flag` `condTermFlagN` of a neighbouring block (§9.3.3.1.1.9):
 /// unavailable macroblocks count as coded for intra macroblocks, `I_PCM`
 /// macroblocks always, skipped ones never.
@@ -444,11 +491,14 @@ impl<T> MbSyntax for CabacSyntax<'_, T> {
         num_ref_idx_active: usize,
     ) -> Result<u8> {
         // condTermFlagN (§9.3.3.1.1.6): 0 for skipped, intra and
-        // direct-predicted partitions and those not using the list (-1).
+        // direct-predicted partitions and those not using the list (-1); a
+        // frame macroblock of an MBAFF frame counts a field neighbour's
+        // index halved (above 1).
         let positive = |n: Option<(&MbState, usize, usize)>| {
             usize::from(n.is_some_and(|(m, x, y)| {
                 let b8 = (y / 2) * 2 + x / 2;
-                !m.is_skip() && (m.direct >> b8) & 1 == 0 && m.ref_idx[list][b8] > 0
+                let least = i8::from(nb.coded_otherwise(m) == Some(false));
+                !m.is_skip() && (m.direct >> b8) & 1 == 0 && m.ref_idx[list][b8] > least
             }))
         };
         let inc = positive(nb.left(cur, x4, y4)) + 2 * positive(nb.above(cur, x4, y4));
@@ -472,21 +522,17 @@ impl<T> MbSyntax for CabacSyntax<'_, T> {
         x4: usize,
         y4: usize,
     ) -> Result<[i32; 2]> {
-        // Intra, skipped and direct blocks and those of the other list keep
-        // a zero record.
-        let abs = |n: Option<(&MbState, usize, usize)>, comp: usize| {
-            n.map_or(0, |(m, x, y)| {
-                if m.is_skip() {
-                    0
-                } else {
-                    u32::from(m.abs_mvd[list][y * 4 + x][comp])
-                }
-            })
-        };
         let (left, above) = (nb.left(cur, x4, y4), nb.above(cur, x4, y4));
+        let sums = match nb.pair {
+            None => [
+                abs_mvd(left, list, 0) + abs_mvd(above, list, 0),
+                abs_mvd(left, list, 1) + abs_mvd(above, list, 1),
+            ],
+            Some(_) => pair_mvd_sums(nb, [left, above], list),
+        };
         let mut mvd = [0i32; 2];
         for (comp, value) in mvd.iter_mut().enumerate() {
-            let sum = abs(left, comp) + abs(above, comp);
+            let sum = sums[comp];
             let first_inc = if sum < MVD_SUM_LOW {
                 0
             } else if sum > MVD_SUM_HIGH {
@@ -527,29 +573,32 @@ impl<T> MbSyntax for CabacSyntax<'_, T> {
         _cur: &MbState,
         monochrome: bool,
     ) -> Result<u8> {
-        let mut luma = 0u8;
-        for b8 in 0..4 {
-            let (x8, y8) = (b8 % 2, b8 / 2);
-            // condTermFlagN is 1 when the neighbouring 8x8 block is
-            // uncoded (a skipped macroblock's are), 0 when it is coded or
-            // its macroblock is unavailable (§9.3.3.1.1.4).
-            let uncoded = |m: Option<&MbState>, bit: usize| {
-                usize::from(m.is_some_and(|m| m.is_skip() || (m.cbp_luma() >> bit) & 1 == 0))
-            };
-            let a = if x8 == 1 {
-                usize::from((luma >> (b8 - 1)) & 1 == 0)
-            } else {
-                uncoded(nb.a, b8 + 1)
-            };
-            let b = if y8 == 1 {
-                usize::from((luma >> (b8 - 2)) & 1 == 0)
-            } else {
-                uncoded(nb.b, b8 + 2)
-            };
-            if self.engine.decision(CBP_LUMA + a + 2 * b) {
-                luma |= 1 << b8;
-            }
-        }
+        // condTermFlagN is 1 when the neighbouring 8x8 block is uncoded (a
+        // skipped macroblock's are), 0 when it is coded or its macroblock
+        // is unavailable (§9.3.3.1.1.4).
+        let uncoded = |m: Option<&MbState>, bit: usize| {
+            usize::from(m.is_some_and(|m| m.is_skip() || (m.cbp_luma() >> bit) & 1 == 0))
+        };
+        // The left 8x8 blocks of the two rows (in MBAFF frames, Table 6-4's).
+        let left = match nb.pair {
+            None => [uncoded(nb.a, 1), uncoded(nb.a, 3)],
+            Some(_) => [0, 1].map(|y8| {
+                nb.left_row_8x8(y8)
+                    .map_or(0, |(m, row)| uncoded(Some(m), 2 * row + 1))
+            }),
+        };
+        let above = [uncoded(nb.b, 2), uncoded(nb.b, 3)];
+        // The four bins in order, each 8x8 block's left and upper neighbour
+        // inside the macroblock read from the bins before it (written out:
+        // as a loop the bins stayed rolled, 0.7 % of all instructions).
+        let own = |luma: u8, b8: usize| usize::from((luma >> b8) & 1 == 0);
+        let mut luma = u8::from(self.engine.decision(CBP_LUMA + left[0] + 2 * above[0]));
+        luma |= u8::from(self.engine.decision(CBP_LUMA + own(luma, 0) + 2 * above[1])) << 1;
+        luma |= u8::from(self.engine.decision(CBP_LUMA + left[1] + 2 * own(luma, 0))) << 2;
+        luma |= u8::from(
+            self.engine
+                .decision(CBP_LUMA + own(luma, 2) + 2 * own(luma, 1)),
+        ) << 3;
         if monochrome {
             return Ok(luma);
         }
@@ -637,7 +686,14 @@ impl<T> MbSyntax for CabacSyntax<'_, T> {
                 let left = if x > 0 {
                     usize::from(flag(cur, 0, y))
                 } else {
-                    cbf_cond(nb.a, intra, |m| flag(m, 1, y))
+                    // In MBAFF frames the left block row of Table 6-4.
+                    let (n, row) = match nb.pair {
+                        None => (nb.a, y),
+                        Some(_) => nb
+                            .left_row_chroma(y)
+                            .map_or((None, y), |(m, row)| (Some(m), row)),
+                    };
+                    cbf_cond(n, intra, |m| flag(m, 1, row))
                 };
                 let above = if y > 0 {
                     usize::from(flag(cur, x, 0))

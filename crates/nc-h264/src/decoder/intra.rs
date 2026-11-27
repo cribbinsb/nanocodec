@@ -568,11 +568,16 @@ pub(super) fn predict_16x16<T: Sample>(
 }
 
 /// 4:2:0 chroma prediction of the 8x8 block at (`x0`, `y0`) (§8.3.4).
+///
+/// `left_halves`: whether the left samples of the upper and the lower
+/// 4x4 block rows are available (they differ only beside an MBAFF pair
+/// coded the other way under `constrained_intra_pred_flag`); `avail.left`
+/// is both.
 pub(super) fn predict_chroma<T: Sample>(
     plane: &mut PlaneViewMut<'_, T>,
     (x0, y0): (usize, usize),
     mode: u8,
-    (avail, depth): (Avail, BitDepth),
+    (avail, left_halves, depth): (Avail, [bool; 2], BitDepth),
 ) -> Result<()> {
     const SIDE: usize = 8;
     const SUB: usize = 4;
@@ -587,11 +592,13 @@ pub(super) fn predict_chroma<T: Sample>(
             "chroma intra mode needs unavailable samples",
         ));
     }
-    let avail = Avail {
+    // Read the left samples where either half may be used.
+    let gathered = Avail {
         top_right: false,
+        left: left_halves[0] || left_halves[1],
         ..avail
     };
-    let e = Edge::gather(plane, (x0, y0), SIDE, avail, depth);
+    let e = Edge::gather(plane, (x0, y0), SIDE, gathered, depth);
     let at = (x0, y0);
     match mode {
         CHROMA_DC => {
@@ -607,7 +614,7 @@ pub(super) fn predict_chroma<T: Sample>(
                 let both = Edge::<T>::sample((sum_top + sum_left + 4) >> 3);
                 let top = Edge::<T>::sample((sum_top + 2) >> 2);
                 let left = Edge::<T>::sample((sum_left + 2) >> 2);
-                *value = match (blk, avail.top, avail.left) {
+                *value = match (blk, avail.top, left_halves[by]) {
                     (0 | 3, true, true) => both,
                     (1, true, _) | (0 | 2 | 3, true, false) => top,
                     (2, _, true) | (0 | 1 | 3, false, true) => left,

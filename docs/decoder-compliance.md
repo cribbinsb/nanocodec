@@ -37,7 +37,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 
 | Codec | implemented | in progress | open | exception | proposed exception |
 |---|---|---|---|---|---|
-| H.264 | 7 | 2 | 0 | 2 | 0 |
+| H.264 | 8 | 1 | 1 | 2 | 0 |
 | HEVC | 0 | 1 | 0 | 2 | 0 |
 | VVC | 4 | 1 | 1 | 1 | 0 |
 | AV1 | 1 | 0 | 1 | 1 | 0 |
@@ -66,7 +66,8 @@ These are revisited if a use case appears; changing one back means an agent and 
 | Feature | Spec | Profiles | Status | Rejection names |
 |---|---|---|---|---|
 | Field pictures (PAFF) | H.264 §7.3.3 `field_pic_flag`, §8.2.4.2.5 | Main, Extended, High and above | implemented (2026-11-27: the 37 interlaced H.264.1 streams without MBAFF pass) | |
-| MBAFF frames | H.264 §7.3.4, §6.4.10 | Main, Extended, High and above | in progress (H.264 interlace agent) | `H264 MBAFF frames` |
+| MBAFF frames | H.264 §7.3.4, §6.4.10 | Main, Extended, High and above | implemented (2026-11-27: all 38 MBAFF H.264.1 streams pass, and x264 `--interlaced` / ffmpeg `+ilme+ildct` streams match ffmpeg) | |
+| MBAFF frames with slice groups (FMO) or data partitioning | H.264 §8.2.2.8 eq. 8-24, §7.3.2.9 | Extended | open (no stream in the suites; Extended only) | `H264 MBAFF frames with slice groups` `H264 MBAFF frames with data partitioning` |
 | Pictures above level 5.2 (levels 6 to 6.2, 8K) | H.264 Table A-1 | all, levels 6 to 6.2 | implemented (2026-11-27: bound raised to level 6.2's `MaxFS`, 8192x4320; buffers sized from the SPS; test `level_6_picture_size_decodes_exactly`) | `H264 picture size` |
 | 4:2:2 and 4:4:4 chroma, separate colour planes, lossless transform bypass, more than 10 bits | H.264 §7.4.2.1.1, §8.5.15, A.2.6 to A.2.11 | High 4:2:2, High 4:4:4 Predictive, their Intra profiles | in progress (non-4:2:0 chroma agent: H.264 High 4:2:2 / 4:4:4) | `H264 chroma format above 4:2:0` `H264 separate colour planes` `H264 lossless transform bypass` `H264 bit depth above 10` |
 | Slice groups (FMO) and arbitrary slice order (ASO) | H.264 §7.3.2.2, §8.2.2, §7.4.1.2.4 | Baseline, Extended | implemented (2026-11-27): all seven map types (`decoder/slice_groups.rs`), any slice order; suite FM1_BT_B, FM1_FT_E, FM2_SVA_C and the JM streams jm_base_aso, jm_base_fmo_dispersed_aso, jm_ext_dp_aso decode MD5-exact (`--suite h264`, `--suite h264-jm`) | |

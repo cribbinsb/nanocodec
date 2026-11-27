@@ -145,6 +145,11 @@ impl<'a, 't, T> CavlcSyntax<'a, 't, T> {
         }
     }
 
+    /// `mb_field_decoding_flag` (MBAFF frames).
+    pub fn mb_field_decoding_flag(&mut self) -> Result<bool> {
+        self.reader.flag()
+    }
+
     /// `residual_block_cavlc()` of up to `max_coeffs` coefficients with
     /// context `nc` (-1: chroma DC); returns `TotalCoeff`.
     ///
@@ -449,7 +454,7 @@ impl<T> MbSyntax for CavlcSyntax<'_, '_, T> {
                 let left = if x > 0 {
                     Some(count(cur, 0, y))
                 } else {
-                    nb.a.map(|m| count(m, 1, y))
+                    nb.left_row_chroma(y).map(|(m, row)| count(m, 1, row))
                 };
                 let above = if y > 0 {
                     Some(count(cur, x, 0))

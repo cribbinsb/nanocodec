@@ -10,7 +10,7 @@ use nc_dsp::Dsp;
 use super::inter::InterContext;
 use super::intra::{self, Avail};
 use super::mb::{MbExtra, PCM_LUMA_SAMPLES};
-use super::mbstate::{self, MbKind, MbState, Neighbours};
+use super::mbstate::{self, MbKind, MbState, Neighbours, PairNeighbours};
 use super::sample::H264Sample;
 use super::switching::{Switching, SwitchingLevels};
 use super::transform::Residual;
@@ -19,32 +19,55 @@ use super::{Planes, Result};
 const MB_SIZE: usize = 16;
 const CHROMA_MB_SIZE: usize = 8;
 
-/// Which neighbouring macroblocks intra prediction may read (§8.3.1.2,
+/// Which neighbouring samples intra prediction may read (§8.3.1.2,
 /// §8.3.3, §8.3.4: with `constrained_intra_pred_flag`, inter macroblocks
-/// count as unavailable, and `SI` ones unless the current one is `SI`).
+/// count as unavailable, and `SI` ones unless the current one is `SI`): the
+/// left column per 4x4 block row (in an MBAFF frame it may come from both
+/// macroblocks of the left pair), and the macroblocks B, C and D.
 #[derive(Debug, Clone, Copy)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "one availability per neighbouring macroblock"
 )]
 struct IntraNeighbours {
-    a: bool,
+    /// Bit `y4`: the left samples of 4x4 block row `y4` are available.
+    left: u8,
     b: bool,
     c: bool,
     d: bool,
 }
 
 impl IntraNeighbours {
+    /// Nothing available (an inter macroblock reads no neighbouring samples).
+    const NONE: Self = Self {
+        left: 0,
+        b: false,
+        c: false,
+        d: false,
+    };
+
+    #[inline]
     fn of(nb: &Neighbours<'_>, constrained: bool, si: bool) -> Self {
-        let usable = |m: Option<&MbState>| {
-            m.is_some_and(|m| !constrained || (m.is_intra() && (si || m.kind != MbKind::Si)))
+        let usable = |m: &MbState| !constrained || (m.is_intra() && (si || m.kind != MbKind::Si));
+        let left = match &nb.pair {
+            None => {
+                let a = nb.a.is_some_and(usable);
+                rows(a, a)
+            }
+            Some(pair) => left_in_pair(pair, usable),
         };
         Self {
-            a: usable(nb.a),
-            b: usable(nb.b),
-            c: usable(nb.c),
-            d: usable(nb.d),
+            left,
+            b: nb.b.is_some_and(usable),
+            c: nb.c.is_some_and(usable),
+            d: nb.d.is_some_and(usable),
         }
+    }
+
+    /// Whether the left samples of the upper and the lower half are
+    /// available (4:2:0 chroma blocks).
+    fn left_halves(self) -> [bool; 2] {
+        [self.left & 0b0011 == 0b0011, self.left & 0b1100 == 0b1100]
     }
 
     /// Availability for the block of `size4` 4x4 blocks at (`x4`, `y4`).
@@ -56,16 +79,49 @@ impl IntraNeighbours {
             right < 4 && mbstate::decode_index(right, y4 - 1) < mbstate::decode_index(x4, y4)
         };
         Avail {
-            left: x4 > 0 || self.a,
+            left: x4 > 0 || {
+                let block_rows = ((1u8 << size4) - 1) << y4;
+                self.left & block_rows == block_rows
+            },
             top: y4 > 0 || self.b,
             top_right,
             top_left: match (x4 > 0, y4 > 0) {
                 (true, true) => true,
-                (false, true) => self.a,
+                (false, true) => (self.left >> (y4 - 1)) & 1 != 0,
                 (true, false) => self.b,
                 (false, false) => self.d,
             },
         }
+    }
+}
+
+/// Left availability bits of the upper and the lower two 4x4 rows.
+fn rows(upper: bool, lower: bool) -> u8 {
+    (u8::from(upper) * 0b0011) | (u8::from(lower) * 0b1100)
+}
+
+/// The left availability bits of an MBAFF macroblock (`usable` says which
+/// macroblocks intra prediction may read). Its left samples lie in the
+/// left pair row for row (Table 6-4 maps them to the samples beside them):
+/// a pair coded alike gives the macroblock in the same position; a field
+/// pair beside a frame macroblock every row from its two macroblocks in
+/// turn; a frame pair beside a field macroblock its top macroblock to the
+/// upper half.
+#[inline(never)]
+fn left_in_pair(pair: &PairNeighbours<'_>, usable: impl Fn(&MbState) -> bool) -> u8 {
+    let Some((top, bottom)) = pair.left_pair else {
+        return 0;
+    };
+    match (pair.field, top.field) {
+        (false, false) | (true, true) => {
+            let a = usable(if pair.bottom { bottom } else { top });
+            rows(a, a)
+        }
+        (false, true) => {
+            let both = usable(top) && usable(bottom);
+            rows(both, both)
+        }
+        (true, false) => rows(usable(top), usable(bottom)),
     }
 }
 
@@ -91,7 +147,12 @@ pub(super) fn reconstruct<T: H264Sample>(
     extra: &mut MbExtra,
 ) -> Result<()> {
     let (x, y) = (mx * MB_SIZE, my * MB_SIZE);
-    let intra = IntraNeighbours::of(nb, ctx.constrained_intra_pred, mb.kind == MbKind::Si);
+    // Only intra macroblocks read their neighbours' samples.
+    let intra = if mb.is_intra() || mb.kind == MbKind::Si {
+        IntraNeighbours::of(nb, ctx.constrained_intra_pred, mb.kind == MbKind::Si)
+    } else {
+        IntraNeighbours::NONE
+    };
     // Folds to the 8-bit constants in the 8-bit instance.
     let depths = ctx.depths.of::<T>();
     if mb.kind == MbKind::IPcm {
@@ -127,7 +188,7 @@ pub(super) fn reconstruct<T: H264Sample>(
     let (cx, cy) = (x / 2, y / 2);
     for (comp, plane) in [cb, cr].into_iter().enumerate() {
         if mb.is_intra() {
-            let avail = (intra.block(0, 0, 4), depths.chroma);
+            let avail = (intra.block(0, 0, 4), intra.left_halves(), depths.chroma);
             intra::predict_chroma(plane, (cx, cy), mb.chroma_pred_mode, avail)?;
         }
         for b in 0..4 {
@@ -184,7 +245,7 @@ fn requantised<T: H264Sample>(
     let (cx, cy) = (x / 2, y / 2);
     for (comp, plane) in [cb, cr].into_iter().enumerate() {
         if si {
-            let avail = (intra.block(0, 0, 4), depths.chroma);
+            let avail = (intra.block(0, 0, 4), intra.left_halves(), depths.chroma);
             intra::predict_chroma(plane, (cx, cy), mb.chroma_pred_mode, avail)?;
         }
         let dsp = (ctx.dsp, depths.chroma);

@@ -87,6 +87,19 @@ pub(super) struct WeightTable {
 }
 
 impl WeightTable {
+    /// The table of the field macroblocks of an MBAFF frame, indexed by
+    /// their field reference index: entry `refIdx >> 1` of the frame
+    /// table (§8.4.2.3, `refIdxL0WP`).
+    pub fn by_field(&self) -> Self {
+        Self {
+            weights: self
+                .weights
+                .each_ref()
+                .map(|list| list.iter().flat_map(|&entry| [entry, entry]).collect()),
+            ..self.clone()
+        }
+    }
+
     /// Whether every weight of list `list`'s entry `ref_idx` is the
     /// default, so weighting one prediction changes nothing
     /// (`((x * 2^d + 2^(d-1)) >> d) + 0 == x`).
@@ -105,13 +118,18 @@ impl WeightTable {
 
 /// The slice header fields decoding uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "the header's own flags")]
 pub(super) struct SliceHeader {
+    /// The address of the slice's first macroblock (`first_mb_in_slice`,
+    /// doubled in MBAFF frames).
     pub first_mb: usize,
     pub slice_type: SliceType,
     pub pps_id: u32,
     pub frame_num: u32,
     /// A frame, or a field picture (`field_pic_flag`, `bottom_field_flag`).
     pub structure: Structure,
+    /// `MbaffFrameFlag`: a frame of macroblock pairs.
+    pub mbaff: bool,
     pub idr: bool,
     /// `nal_ref_idc != 0`.
     pub reference: bool,
@@ -187,20 +205,17 @@ pub(super) fn parse(
     };
     let pps_id = r.ue_max(MAX_PPS_ID, "pic_parameter_set_id")?;
     let frame_num = r.bits(sps.log2_max_frame_num)?;
-    let structure = if !sps.frame_mbs_only && r.flag()? {
-        Structure::Field(if r.flag()? {
-            Parity::Bottom
-        } else {
-            Parity::Top
-        })
-    } else {
-        Structure::Frame
-    };
-    if structure == Structure::Frame && sps.mbaff {
-        return Err(DecodeError::Unsupported("H264 MBAFF frames"));
-    }
+    let structure = parse_structure(r, sps)?;
+    // MbaffFrameFlag (eq. 7-25): first_mb_in_slice counts pairs.
+    let mbaff = structure == Structure::Frame && sps.mbaff;
+    let first_mb = first_mb << usize::from(mbaff);
     if first_mb >= sps.picture_mbs(structure) {
         return Err(DecodeError::Malformed("first_mb_in_slice"));
+    }
+    if mbaff && pps.slice_groups.is_some() {
+        return Err(DecodeError::Unsupported(
+            "H264 MBAFF frames with slice groups",
+        ));
     }
     if idr && frame_num != 0 {
         return Err(DecodeError::Malformed("IDR frame_num"));
@@ -259,6 +274,7 @@ pub(super) fn parse(
         pps_id,
         frame_num,
         structure,
+        mbaff,
         idr,
         reference: nal_ref_idc != 0,
         idr_pic_id,
@@ -286,6 +302,20 @@ fn parse_change_cycle(r: &mut Reader<'_>, sps: &Sps, pps: &Pps) -> Result<u32> {
         .as_ref()
         .and_then(|groups| groups.change_cycle_bits(MapUnits::of_frame(sps)));
     bits.map_or(Ok(0), |bits| r.bits(bits))
+}
+
+/// `field_pic_flag` and `bottom_field_flag` (sequences of frames code
+/// neither).
+fn parse_structure(r: &mut Reader<'_>, sps: &Sps) -> Result<Structure> {
+    Ok(if !sps.frame_mbs_only && r.flag()? {
+        Structure::Field(if r.flag()? {
+            Parity::Bottom
+        } else {
+            Parity::Top
+        })
+    } else {
+        Structure::Frame
+    })
 }
 
 /// The active reference counts (`num_ref_idx_active_override_flag` and

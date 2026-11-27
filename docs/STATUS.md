@@ -467,20 +467,20 @@ strength cap is the next prototype; accepted AV1 Fast is unchanged.
 Independent Rust decoders decode our streams and other encoders' streams,
 natively and in browser WASM, reusing normative reconstruction kernels. None
 decodes every valid stream of its codec's main profiles yet: the suites passed
-and the gaps (H.264 interlace, AV1 quantizer matrices / loop-filter deltas /
+and the gaps (AV1 quantizer matrices / loop-filter deltas /
 segment features / odd sizes / switch frames, VVC reserved NAL and layer ids,
 VP9 profiles 1 and 3, AV2 10-bit / tiles / reference scaling / monochrome) are
 in docs/FAQ.md#conformance and docs/analysis/decoder-compliance-gaps-2026-11-27.md. The AV2 decoder decodes all 30 of 30 foreign test streams
 (12 dav2d 8-bit vectors, 18 avmenc v1.0.0 streams) bit-exact against avmdec
 v1.0.0 and dav2d (8-bit 4:2:0, one tile per frame;
 `docs/handoff/av2.md`). The H.264 decoder is a High and High 10 decoder
-of frames and field pictures (8- to 10-bit 4:2:0/4:0:0 I/P/B, CAVLC and
-CABAC, FMO/ASO): on the whole ITU-T H.264.1 suite 150/190 streams pass
-MD5-exact against JM (2026-11-27), every progressive stream without SP/SI
-(113) and every interlaced stream without MBAFF frames (37) among them;
-MBAFF frames (38 streams) and SP/SI (2) are not supported
+(8- to 10-bit 4:2:0/4:0:0 I/P/B and SP/SI, CAVLC and CABAC, FMO/ASO, data
+partitioning, field pictures and MBAFF frames): the whole ITU-T H.264.1
+suite, 190/190 streams, passes MD5-exact against JM (2026-11-27), the 75
+interlaced ones among them; MBAFF frames with slice groups or data
+partitioning (Extended only) are not supported
 (`tools/ci/h264_conformance.sh`; details in [H.264 handoff](handoff/h264.md),
-"Decoder: field pictures").
+"Decoder: field pictures" and "Decoder: MBAFF frames").
 
 The static browser demo supports webcam, local video and a built-in scene, with
 two independently configured codec/QP/preset/keyframe pipelines. It displays

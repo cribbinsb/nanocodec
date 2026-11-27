@@ -16,6 +16,8 @@
 //! `r + 1` is complete. Rows are filtered in order, so the result is the
 //! standard's whole-picture raster order.
 
+mod mbaff;
+
 use core::ops::Range;
 
 use nc_common::BitDepths;
@@ -27,6 +29,7 @@ use super::mbstate::{MbKind, MbState};
 use super::transform::chroma_qp_at;
 use crate::deblock::{DEBLOCK_IDC_NO_SLICE_EDGES, DeblockControl};
 use crate::tables::{DEBLOCK_ALPHA, DEBLOCK_BETA, DEBLOCK_TC0};
+pub(super) use mbaff::filter_mbaff;
 
 /// Vector difference (quarter samples) from which `bS` is 1 (§8.7.2.1).
 const MV_THRESHOLD: i32 = 4;

@@ -21,9 +21,9 @@ use nc_dsp::Dsp;
 use super::cabac::Cabac;
 use super::cabac_syntax::CabacSyntax;
 use super::cavlc::{CavlcSyntax, CavlcTables};
-use super::deblock::{DeblockContext, RowDeblocker, SliceFilter};
-use super::direct::{DirectContext, dist_scale_factor};
-use super::dpb::{Dpb, ListPicture, NewReference, RefPicture};
+use super::deblock::{DeblockContext, RowDeblocker, SliceFilter, filter_mbaff};
+use super::direct::{Current, DirectContext, dist_scale_factor};
+use super::dpb::{Dpb, ListPicture, NewReference, RefPicture, field_list};
 use super::inter::{IMPLICIT_LOG2_DENOM, InterContext, InterKernels, Weighting};
 use super::mb::{MbExtra, SliceParams};
 use super::mbstate::MbState;
@@ -36,8 +36,8 @@ use super::reader::Reader;
 use super::recon::ReconContext;
 use super::sample::H264Sample;
 use super::scaling::{self, LevelScale};
-use super::slice::{self, SliceHeader, SliceType};
-use super::slice_data::SliceDecoder;
+use super::slice::{self, SliceHeader, SliceType, WeightTable};
+use super::slice_data::{FieldMbContexts, SliceDecoder};
 use super::slice_groups::MapUnits;
 use super::sps::Sps;
 #[cfg(feature = "analysis")]
@@ -488,6 +488,26 @@ impl<T: H264Sample> Core<T> {
         Ok(())
     }
 
+    /// Record a new slice of the current picture (its deblocking control)
+    /// and return its serial number.
+    fn begin_slice(&mut self, pps: &Pps, header: &SliceHeader) -> Result<u32> {
+        let current = self.current.as_mut().expect("picture in progress");
+        current.slices.push(SliceFilter::new(
+            header.deblock,
+            pps.chroma_qp_offset,
+            header.slice_type == SliceType::B,
+            header.switching.is_some(),
+            current.sps.depths,
+        ));
+        // Within the picture's budget (`start_picture`) unless the stream
+        // has more slices than macroblocks.
+        if current.slices.len() > current.sps.picture_mbs(current.header.structure) {
+            return Err(DecodeError::Malformed("more slices than macroblocks"));
+        }
+        self.slice_serial += 1;
+        Ok(self.slice_serial)
+    }
+
     /// Decode the macroblocks of one slice into the current picture.
     fn decode_slice_data(
         &mut self,
@@ -495,24 +515,11 @@ impl<T: H264Sample> Core<T> {
         header: &SliceHeader,
         source: SliceSource<'_>,
     ) -> Result<()> {
+        let slice_no = self.begin_slice(pps, header)?;
         let current = self.current.as_mut().expect("picture in progress");
         let sps = current.sps.clone();
         let structure = current.header.structure;
         let picture_mbs = sps.picture_mbs(structure);
-        current.slices.push(SliceFilter::new(
-            header.deblock,
-            pps.chroma_qp_offset,
-            header.slice_type == SliceType::B,
-            header.switching.is_some(),
-            sps.depths,
-        ));
-        // Within the picture's budget (`start_picture`) unless the stream
-        // has more slices than macroblocks.
-        if current.slices.len() > picture_mbs {
-            return Err(DecodeError::Malformed("more slices than macroblocks"));
-        }
-        self.slice_serial += 1;
-        let slice_no = self.slice_serial;
         let poc = current.poc.value();
         let coded_size = (current.picture.width(), current.picture.height());
         let list_picture = ListPicture {
@@ -521,22 +528,25 @@ impl<T: H264Sample> Core<T> {
             poc,
         };
         let lists = ref_lists(&self.dpb, header, &list_picture, coded_size)?;
-        let ref_ids: [Vec<Option<u32>>; 2] = lists
-            .each_ref()
-            .map(|list| list.iter().map(|r| r.as_ref().map(|r| r.id)).collect());
-        let direct = (header.slice_type == SliceType::B)
-            .then(|| {
-                DirectContext::new(
-                    (header.direct_spatial, sps.direct_8x8_inference),
-                    [&lists[0], &lists[1]],
-                    &ref_ids[0],
-                    (structure, poc),
-                    (sps.width_mbs, picture_mbs),
-                )
-            })
-            .transpose()?;
-        let weighting = weighting(header, pps, &lists, poc);
+        let ref_ids = lists.each_ref().map(|list| ids_of(list));
+        let kind = Current::of(structure, header.mbaff);
+        let size = (sps.width_mbs, picture_mbs);
+        let direct = direct_context(header, &sps, (&lists, &ref_ids), (kind, poc), size)?;
+        let frame_weighting = weighting(
+            header.weights.as_ref(),
+            (header.slice_type, pps),
+            &lists,
+            poc,
+        );
         let dequantiser = dequantiser(&sps, pps);
+        // MBAFF: the field macroblocks' references by parity.
+        let field_mbs = header
+            .mbaff
+            .then(|| FieldMbLists::new(&lists, header, [current.poc.top, current.poc.bottom]));
+        let field_direct = field_mbs
+            .as_ref()
+            .map(|fields| fields.direct(header, &sps, size))
+            .transpose()?;
         let params = SliceParams {
             slice_type: header.slice_type,
             num_ref_idx_active: header.num_ref_idx_active,
@@ -555,7 +565,7 @@ impl<T: H264Sample> Core<T> {
             inter: InterContext::new(
                 (&self.kernels, &self.dsp),
                 ([&lists[0], &lists[1]], structure),
-                weighting,
+                frame_weighting,
                 sps.monochrome,
                 sps.depths,
             ),
@@ -564,9 +574,21 @@ impl<T: H264Sample> Core<T> {
             switching: header.switching,
             depths: sps.depths,
         };
+        let pair_fields = field_mbs
+            .as_ref()
+            .zip(field_direct.as_ref())
+            .map(|(fields, directs)| {
+                fields.contexts(
+                    &params,
+                    directs,
+                    (&self.kernels, &self.dsp),
+                    (header, pps, &sps),
+                )
+            });
         let mut decoder = SliceDecoder {
             params,
             recon,
+            pair_fields,
             planes: picture_planes(planes(&mut current.picture), structure),
             slices: &current.slices,
             first_slice: current.first_slice,
@@ -622,12 +644,17 @@ impl<T: H264Sample> Core<T> {
             depths: sps.depths,
             field: structure.is_field(),
         };
-        let last_row = sps.picture_height_mbs(structure) - 1;
-        deblocker.filter_through(
-            last_row,
-            &mut picture_planes(planes(&mut picture), structure),
-            &ctx,
-        );
+        if header.mbaff {
+            // Filtered whole, pair by pair (`deblock::filter_mbaff`).
+            filter_mbaff(&mut planes(&mut picture), &ctx);
+        } else {
+            let last_row = sps.picture_height_mbs(structure) - 1;
+            deblocker.filter_through(
+                last_row,
+                &mut picture_planes(planes(&mut picture), structure),
+                &ctx,
+            );
+        }
         let reset = header.marking.resets();
         if header.reference {
             picture.extend_borders();
@@ -645,6 +672,7 @@ impl<T: H264Sample> Core<T> {
                 picture: picture.clone(),
                 poc: [poc.top, poc.bottom],
                 motion,
+                mbaff: header.mbaff,
             };
             self.dpb
                 .mark(header.frame_num, reference, &header.marking)?;
@@ -706,18 +734,30 @@ fn decode_macroblocks<T: H264Sample>(
     (pps, header): (&Pps, &SliceHeader),
     cavlc: &CavlcTables,
 ) -> Result<()> {
+    let first = header.first_mb;
     match source {
         SliceSource::Whole(reader) if pps.cabac => {
-            let engine = Cabac::new(
-                reader.remaining_bytes(),
-                header.slice_type,
-                header.cabac_init_idc,
-                header.qp,
-            )?;
-            decoder.cabac(&mut CabacSyntax::new(engine), header.first_mb)?;
+            let data = reader.remaining_bytes();
+            let engine = Cabac::new(data, header.slice_type, header.cabac_init_idc, header.qp)?;
+            let mut syntax = CabacSyntax::new(engine);
+            if header.mbaff {
+                decoder.cabac_pairs(&mut syntax, first)?;
+            } else {
+                decoder.cabac(&mut syntax, first)?;
+            }
         }
         SliceSource::Whole(reader) => {
-            decoder.cavlc(&mut CavlcSyntax::<T>::new(reader, cavlc), header.first_mb)?;
+            let mut syntax = CavlcSyntax::<T>::new(reader, cavlc);
+            if header.mbaff {
+                decoder.cavlc_pairs(&mut syntax, first)?;
+            } else {
+                decoder.cavlc(&mut syntax, first)?;
+            }
+        }
+        SliceSource::Partitioned(_) if header.mbaff => {
+            return Err(DecodeError::Unsupported(
+                "H264 MBAFF frames with data partitioning",
+            ));
         }
         SliceSource::Partitioned(readers) => {
             let cip = pps.constrained_intra_pred;
@@ -760,18 +800,139 @@ fn residual_reader<'a>(rbsp: Option<&'a [u8]>, pps: &Pps) -> Result<Reader<'a>> 
 
 /// The weighting of a slice's predictions (§8.4.2.3).
 fn weighting<'a, T: H264Sample>(
-    header: &'a SliceHeader,
-    pps: &Pps,
+    table: Option<&'a WeightTable>,
+    (slice_type, pps): (SliceType, &Pps),
     lists: &[Vec<Option<RefPicture<T>>>; 2],
     poc: i64,
 ) -> Weighting<'a> {
-    match (&header.weights, header.slice_type) {
+    match (table, slice_type) {
         (Some(table), _) => Weighting::Explicit(table),
         (None, SliceType::B) if pps.weighted_bipred == BipredWeights::Implicit => {
             Weighting::Implicit(implicit_weights(lists, poc))
         }
         _ => Weighting::Default,
     }
+}
+
+/// A slice's two reference lists.
+type Lists<T> = [Vec<Option<RefPicture<T>>>; 2];
+/// The identities of their pictures.
+type ListIds = [Vec<Option<u32>>; 2];
+
+/// The references of the field macroblocks of an MBAFF slice, by parity
+/// (§8.4.2.1): their lists, the lists' identities, the current frame's
+/// field order counts and the explicit weights by field reference index
+/// (`refIdx >> 1`, §8.4.2.3).
+struct FieldMbLists<T: H264Sample> {
+    lists: [Lists<T>; 2],
+    ids: [ListIds; 2],
+    pocs: [i64; 2],
+    weights: Option<WeightTable>,
+}
+
+impl<T: H264Sample> FieldMbLists<T> {
+    fn new(frame_lists: &Lists<T>, header: &SliceHeader, pocs: [i64; 2]) -> Self {
+        let lists = Parity::BOTH.map(|p| frame_lists.each_ref().map(|list| field_list(list, p)));
+        let ids = lists
+            .each_ref()
+            .map(|by_list| by_list.each_ref().map(|list| ids_of(list)));
+        Self {
+            lists,
+            ids,
+            pocs,
+            weights: header.weights.as_ref().map(WeightTable::by_field),
+        }
+    }
+
+    /// Each parity's direct prediction.
+    fn direct(
+        &self,
+        header: &SliceHeader,
+        sps: &Sps,
+        size: (usize, usize),
+    ) -> Result<[Option<DirectContext<'_>>; 2]> {
+        let [top, bottom] = [0, 1].map(|p| {
+            direct_context(
+                header,
+                sps,
+                (&self.lists[p], &self.ids[p]),
+                (Current::PairField(Parity::BOTH[p]), self.pocs[p]),
+                size,
+            )
+        });
+        Ok([top?, bottom?])
+    }
+
+    /// The field macroblocks' slice parameters and reconstruction, from
+    /// the frame macroblocks' `frame` ones.
+    fn contexts<'a>(
+        &'a self,
+        frame: &SliceParams<'a>,
+        directs: &'a [Option<DirectContext<'a>>; 2],
+        (kernels, dsp): (&'a InterKernels, &'a Dsp),
+        (header, pps, sps): (&SliceHeader, &Pps, &Sps),
+    ) -> FieldMbContexts<'a, T> {
+        let params = |p: usize| SliceParams {
+            num_ref_idx_active: header.num_ref_idx_active.map(|n| 2 * n),
+            ref_ids: [&self.ids[p][0], &self.ids[p][1]],
+            direct: directs[p].as_ref(),
+            ..*frame
+        };
+        let recon = |p: usize| ReconContext {
+            dsp,
+            inter: InterContext::new(
+                (kernels, dsp),
+                (
+                    [&self.lists[p][0], &self.lists[p][1]],
+                    Structure::Field(Parity::BOTH[p]),
+                ),
+                weighting(
+                    self.weights.as_ref(),
+                    (header.slice_type, pps),
+                    &self.lists[p],
+                    self.pocs[p],
+                ),
+                sps.monochrome,
+                sps.depths,
+            ),
+            constrained_intra_pred: pps.constrained_intra_pred,
+            monochrome: sps.monochrome,
+            depths: sps.depths,
+            switching: header.switching,
+        };
+        FieldMbContexts {
+            params: [params(0), params(1)],
+            recon: [recon(0), recon(1)],
+        }
+    }
+}
+
+/// The identities of a list's pictures (`None`: no picture).
+fn ids_of<T: H264Sample>(list: &[Option<RefPicture<T>>]) -> Vec<Option<u32>> {
+    list.iter().map(|r| r.as_ref().map(|r| r.id)).collect()
+}
+
+/// The direct prediction of a B slice's `kind` of picture or macroblock
+/// with order count `poc` from `lists` (identities `ids`); `None` for other
+/// slices.
+fn direct_context<'a, T: H264Sample>(
+    header: &SliceHeader,
+    sps: &Sps,
+    (lists, ids): (&'a Lists<T>, &'a ListIds),
+    (kind, poc): (Current, i64),
+    size: (usize, usize),
+) -> Result<Option<DirectContext<'a>>> {
+    (header.slice_type == SliceType::B)
+        .then(|| {
+            DirectContext::new(
+                (header.direct_spatial, sps.direct_8x8_inference),
+                [&lists[0], &lists[1]],
+                &ids[0],
+                (kind, poc),
+                size,
+            )
+        })
+        .transpose()
 }
 
 /// The scaling of the active parameter sets (§7.4.2.1.1.1, §8.5.9).
