@@ -171,15 +171,17 @@ fn integer_change(gram: &Gram, c: &[i32; TAPS]) -> i64 {
 /// normal equations `A c = −2^7 b`, solved by Cholesky decomposition with
 /// a small ridge. `None` when the group has no usable samples.
 fn wiener(gram: &Gram) -> Option<[f64; TAPS]> {
-    let a = |i: usize, j: usize| gram[vvc_alf_gram_index(i.min(j), i.max(j))] as f64;
     let mut l = [[0f64; TAPS]; TAPS];
     for i in 0..TAPS {
         for j in 0..=i {
-            let mut sum = a(i, j) - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
-            if i == j {
-                sum += RIDGE * a(i, i) + RIDGE;
+            let a_ij = gram[vvc_alf_gram_index(j, i)] as f64;
+            let mut dot = 0f64;
+            for k in 0..j {
+                dot += l[i][k] * l[j][k];
             }
+            let mut sum = a_ij - dot;
             if i == j {
+                sum += RIDGE * a_ij + RIDGE;
                 if sum <= 0. {
                     return None;
                 }
@@ -192,12 +194,18 @@ fn wiener(gram: &Gram) -> Option<[f64; TAPS]> {
     // Forward then back substitution of L Lᵀ c = −2^7 b.
     let mut y = [0f64; TAPS];
     for i in 0..TAPS {
-        let known: f64 = l[i][..i].iter().zip(&y[..i]).map(|(l, y)| l * y).sum();
+        let mut known = 0f64;
+        for k in 0..i {
+            known += l[i][k] * y[k];
+        }
         y[i] = (-COEFFICIENT_ONE * gram[vvc_alf_gram_index(i, TAPS)] as f64 - known) / l[i][i];
     }
     let mut c = [0f64; TAPS];
     for i in (0..TAPS).rev() {
-        let known: f64 = (i + 1..TAPS).map(|k| l[k][i] * c[k]).sum();
+        let mut known = 0f64;
+        for k in i + 1..TAPS {
+            known += l[k][i] * c[k];
+        }
         c[i] = (y[i] - known) / l[i][i];
     }
     Some(c)

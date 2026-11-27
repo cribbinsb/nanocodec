@@ -280,6 +280,7 @@ pub(crate) type GramFn =
 pub const VVC_ALF_GRAM_TERMS: usize = VVC_ALF_GRAM_COLUMNS * (VVC_ALF_GRAM_COLUMNS + 1) / 2;
 
 /// Where Gram entry `(i, j)`, `i ≤ j`, lies in the packed upper triangle.
+#[inline]
 #[must_use]
 pub const fn vvc_alf_gram_index(i: usize, j: usize) -> usize {
     i * VVC_ALF_GRAM_COLUMNS - i * (i + 1) / 2 + j
