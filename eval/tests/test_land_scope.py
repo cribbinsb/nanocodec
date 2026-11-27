@@ -126,9 +126,11 @@ def test_the_plan_names_the_directly_touched_crates_for_their_unit_tests():
     assert touched("docs/STATUS.md") == []
 
 
-def test_a_kernel_change_reaches_every_crate_but_nc_common(graph):
+def test_a_kernel_change_reaches_every_crate_above_the_kernels(graph):
     dirs, dependents, _ = graph
-    assert land_scope.closure({"nanocodec-dsp"}, dependents) == set(dirs) - {"nanocodec-common"}
+    # nc-rtp (RTP payload formats) depends on nc-common alone, below the kernels
+    below_dsp = {"nanocodec-common", "nanocodec-rtp"}
+    assert land_scope.closure({"nanocodec-dsp"}, dependents) == set(dirs) - below_dsp
 
 
 def test_docs_check_finds_broken_links_and_bad_svg(tmp_path):
