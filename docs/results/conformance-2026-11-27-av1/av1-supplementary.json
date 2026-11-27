@@ -3,14 +3,14 @@
   "bytes": 2332800,
   "error": "",
   "md5": "c0742ecfede359ee956421d6048d2226",
-  "seconds": 0.03,
+  "seconds": 0.02,
   "status": "pass"
  },
  "aom_aq_cyclic": {
   "bytes": 2332800,
   "error": "",
   "md5": "c617abcd5defc94785331801f4cb8957",
-  "seconds": 0.04,
+  "seconds": 0.03,
   "status": "pass"
  },
  "aom_aq_variance": {
@@ -24,14 +24,14 @@
   "bytes": 2332800,
   "error": "",
   "md5": "e9f828115564f216f4266003bd23383f",
-  "seconds": 0.04,
+  "seconds": 0.02,
   "status": "pass"
  },
  "aom_deltalf_10bit": {
   "bytes": 4665600,
   "error": "",
   "md5": "f16efc789fcccae14312a8795f15f978",
-  "seconds": 0.05,
+  "seconds": 0.04,
   "status": "pass"
  },
  "aom_deltalf_mono": {
@@ -59,14 +59,14 @@
   "bytes": 2332800,
   "error": "",
   "md5": "24da691db23b2af6cc4db8db18df186f",
-  "seconds": 0.1,
+  "seconds": 0.08,
   "status": "pass"
  },
  "aom_odd_351x201_superres": {
   "bytes": 1273236,
   "error": "",
   "md5": "6cdc2a6d0690154abd748135a3e4f2d9",
-  "seconds": 0.03,
+  "seconds": 0.02,
   "status": "pass"
  },
  "aom_odd_479x269": {
@@ -101,14 +101,14 @@
   "bytes": 4665600,
   "error": "",
   "md5": "102491204343271db599d7716a76af37",
-  "seconds": 0.04,
+  "seconds": 0.03,
   "status": "pass"
  },
  "aom_qm_chroma_deltaq": {
   "bytes": 2332800,
   "error": "",
   "md5": "7c848e30166574c46baf61c1c59849f6",
-  "seconds": 0.03,
+  "seconds": 0.02,
   "status": "pass"
  },
  "aom_qm_mono": {
@@ -122,7 +122,7 @@
   "bytes": 2332800,
   "error": "",
   "md5": "a0a332ca6ed8a8de1c0197d83a46a857",
-  "seconds": 0.03,
+  "seconds": 0.02,
   "status": "pass"
  },
  "aom_sframe_mode2": {
@@ -185,7 +185,7 @@
   "bytes": 2332800,
   "error": "",
   "md5": "1131bd3fb9cc4e0e18d36562599e5738",
-  "seconds": 0.02,
+  "seconds": 0.01,
   "status": "pass"
  },
  "svt_variance_boost": {

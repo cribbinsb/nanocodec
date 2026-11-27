@@ -101,7 +101,7 @@ x86_checks() {
         check "conformance-$suite" env NANOCODEC="$bin" JOBS=8 "tools/ci/${suite}_conformance.sh"
     done
     # AOM Argon AV1 profile 0 (tools/dev/av1_argon.py; the fetch is incremental, about
-    # 0.7 GB on a fresh box), against aomdec: about 9 minutes at 16 jobs.
+    # 0.7 GB on a fresh box), against aomdec: 50 s at 16 jobs once fetched (2026-11-27).
     check conformance-av1-argon bash -c 'python3 -I tools/dev/av1_argon.py "$1" --fetch &&
         python3 -I tools/dev/av1_argon.py "$1" --bin "$2" --aomdec "$3" --jobs 16 --json "$4"' \
         _ "$data/conformance/av1/argon" "$bin" "$anchors/aomdec" "$out/av1-argon.json"

@@ -1861,7 +1861,7 @@ aomdec on the same file): 790/889 at d489618bb (record:
 `Picture` allocates odd sizes again (124deac4b had made film-grain and
 layer outputs of odd-size frames fail) and `MAX_OBUS` is 65536.
 
-**Open (next step):** 61 Argon streams decode but differ from aomdec
+**Resolved** (next section): 61 Argon streams decoded but differed from aomdec
 (`argon.json` in the record lists them). Locating a difference: rewrite the
 stream as IVF (`av1_argon.py`'s functions), write aomdec's frames one file
 each (`aomdec --i420 -o f_%w_%h_%4.yuv`) and compare our decode frame by
@@ -1875,3 +1875,44 @@ them. 38 Argon streams exceed the level 6.3 picture-size bound
 (`sequence.rs::check_frame_size`, now per frame). Not covered by the
 supplementary streams: `delta_lf_multi` (libaom never sets it) and lossless
 segments in lossy frames (no encoder here makes one); Argon covers both.
+
+## Argon profile 0 complete: 889/889 (2026-11-27)
+
+The 61 Argon streams that decoded to the wrong output had two causes, both
+in paths our encoder never codes and the libaom vectors never reach; the 38
+refused ones are decoded with an explicit option. Every stream was identical
+in the scalar and AVX2 tiers (`NC_DSP_ISA=scalar`), so no kernel was at
+fault.
+
+- **Lossless chroma in the loop filter (22 of the 43 smaller streams).** §5.11.34 `residual`
+  codes a lossless block's chroma as TX_4X4 and stores that in
+  `LoopfilterTxSizes`, which §7.14.3 reads; the edge map recorded
+  `get_tx_size`'s chroma size. Lossless segments in lossy frames hit it.
+  `EdgeMap::block` takes the block's chroma transform
+  (`FrameDecoder::recorded_chroma_tx`).
+- **Intra block copy past the frame edge (the other 21; the 18 streams
+  with over 20 MB of output were only checked with both fixes).** A DV may point into the 8x8 units beyond the right or
+  bottom edge (MiCols/MiRows round up to 8). Their samples are decoded and
+  libaom (`extend_mc_border` skips intrabc) and dav1d (`mc` bounds intrabc by
+  the 8-aligned `bw`/`bh`) read them; we clamped at the last visible column.
+  `intrabc.rs::decoded_size` bounds the copy and window by the coded size.
+  This was the "right edge of a width not a multiple of 8" lead; the rest
+  were later blocks copying from such samples.
+- **`--unbounded 1`** (`Decoder::set_size_limit(false)`): the level 6.3
+  size check moved from header parsing to the core and can be lifted for
+  trusted conformance input; the default still refuses.
+
+How the causes were found (reusable): dav1d matches aomdec on most Argon
+streams and has `--inloopfilters none|deblock|cdef|restoration`; a local
+patch with the same switches in our decoder (env checks in
+`FrameDecoder::deblock_until`, `cdef`, and the LR call in `mod.rs`, not
+landed) shows which stage first diverges. Deblock-only divergence pointed
+at the edge map; streams still differing with every filter off were all
+intrabc + palette frames (`aom-inspect -A` lists the tools per block; its
+JSON arrays are indexed [column][row]).
+
+Record: `docs/results/conformance-2026-11-27-av1/` (Argon 889/889, libaom
+242/242, supplementary 28/28). The nightly verifier now runs Argon
+(`conformance-av1-argon` in `tools/ci/nightly_checks.sh`; under 10 minutes).
+Not run: profile 0 large-scale-tile (exception), error and stress sets, and
+the profile 1/2 sets (High/Professional not supported).

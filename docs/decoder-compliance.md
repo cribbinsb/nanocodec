@@ -145,7 +145,7 @@ Not feature gaps:
 
 | Rejection names | Why |
 |---|---|
-| `AV1 frame size limit` | Bound at level 6.3 (`MaxPicSize` 35,651,584, side ≤ 16,384), the highest level AV1 defines limits for. |
+| `AV1 frame size limit` | Bound at level 6.3 (`MaxPicSize` 35,651,584, side ≤ 16,384), the highest level AV1 defines limits for. Lifted on request for trusted input (`decode --unbounded 1`, `Decoder::set_size_limit(false)`): the 38 Argon streams beyond it decode bit-exactly (2026-11-27). |
 | `AV1 OBUs per temporal unit` `AV1 temporal unit size limit` | Resource bounds against hostile input. |
 | `AV1 operating point > 31` | Guard: at most 32 operating points (§5.5.1, 5-bit count). |
 | `AV1 operating point out of range` | API contract: the caller asked for an operating point the stream does not have. |

@@ -263,14 +263,16 @@ keeps in step with the decoders' rejection paths.
   4:4:4 with Cb and Cr coded like luma and lossless coding in every chroma format are covered by ten x264
   streams we made (`h264-x264-chroma`, 10/10, JM and ffmpeg agree on each). MVC and SVC streams are not
   fetched (other profiles, not supported).
-- **AV1** (Main, 8- and 10-bit, 4:2:0 and 4:0:0), natively on 2026-11-27 at d489618bb
+- **AV1** (Main, 8- and 10-bit, 4:2:0 and 4:0:0), natively on 2026-11-27 at 7d892c578
   ([record](results/conformance-2026-11-27-av1/summary.json)):
-  - 790 of 889 streams of the official AOM **Argon** conformance suite (v2.1.1; the profile 0 core,
+  - 889 of 889 streams of the official AOM **Argon** conformance suite (v2.1.1; the profile 0 core,
     core special, not-Annex-B and not-Annex-B special sets), each compared with aomdec's output on the
-    same stream (not with Argon's own MD5s, which hash aomdec's all-layers raw output). 38 are refused
-    because their frames exceed the level 6.3 picture size our decoder bounds untrusted input to; **61
-    decode but differ from aomdec** (open, not yet diagnosed). The profile 0 large-scale-tile, error and
-    stress sets were not run.
+    same stream (not with Argon's own MD5s, which hash aomdec's all-layers raw output). 38 of them have
+    frames larger than level 6.3 allows: our decoder refuses those by default (a bound for untrusted
+    input) and decodes them with `--unbounded 1`, as this run did. The first run that day had 790: 61
+    streams decoded to the wrong output, from two bugs since fixed (the loop filter's chroma transform
+    size in lossless blocks, and intra block copy near the frame's right and bottom edges). The profile 0
+    large-scale-tile, error and stress sets were not run. The nightly verifier runs these four sets.
   - 242/242 libaom v3.15.3 test vectors (176 8-bit, 66 10-bit), against aomdec: an encoder project's
     test vectors, not a conformance suite.
   - 28/28 short streams we made with libaom (aomenc, and its ROI example encoder) and SVT-AV1 v4.3.0 for

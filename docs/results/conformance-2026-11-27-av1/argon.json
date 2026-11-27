@@ -1,25 +1,19 @@
 {
  "summary": {
   "profile0_core": {
-   "pass": 667,
-   "mismatch": 59,
-   "error": 38
+   "pass": 764
   },
   "profile0_core_special": {
-   "pass": 54,
-   "mismatch": 1
+   "pass": 55
   },
   "profile0_not_annexb": {
-   "pass": 14,
-   "mismatch": 1
+   "pass": 15
   },
   "profile0_not_annexb_special": {
    "pass": 55
   }
  },
- "errors": {
-  "nanocodec: unsupported bitstream: AV1 frame size limit": 38
- },
+ "errors": {},
  "streams": {
   "profile0_core/test10001.obu": {
    "status": "pass",
@@ -54,7 +48,7 @@
    "error": ""
   },
   "profile0_core/test10053_10523.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     3205077,
     3205077
@@ -62,7 +56,7 @@
    "error": ""
   },
   "profile0_core/test10054_5951.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     133787727,
     133787727
@@ -142,7 +136,7 @@
    "error": ""
   },
   "profile0_core/test10121_9817.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     15324688,
     15324688
@@ -158,7 +152,7 @@
    "error": ""
   },
   "profile0_core/test10147.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     5848576,
     5848576
@@ -198,7 +192,7 @@
    "error": ""
   },
   "profile0_core/test10179.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     4798800,
     4798800
@@ -246,7 +240,7 @@
    "error": ""
   },
   "profile0_core/test10198_2305.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     37254980,
     37254980
@@ -254,7 +248,7 @@
    "error": ""
   },
   "profile0_core/test10202.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     6495397,
     6495397
@@ -302,7 +296,7 @@
    "error": ""
   },
   "profile0_core/test10235_6646_8041.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     121712964,
     121712964
@@ -398,7 +392,7 @@
    "error": ""
   },
   "profile0_core/test10290.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     46123062,
     46123062
@@ -430,7 +424,7 @@
    "error": ""
   },
   "profile0_core/test10300.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     101603738,
     101603738
@@ -518,7 +512,7 @@
    "error": ""
   },
   "profile0_core/test10406_9013_10089.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     15205280,
     15205280
@@ -566,7 +560,7 @@
    "error": ""
   },
   "profile0_core/test10434_6644.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     15903844,
     15903844
@@ -590,7 +584,7 @@
    "error": ""
   },
   "profile0_core/test10446_512_421.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     10324874,
     10324874
@@ -606,7 +600,7 @@
    "error": ""
   },
   "profile0_core/test10460_122_8193.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     37569020,
     37569020
@@ -630,7 +624,7 @@
    "error": ""
   },
   "profile0_core/test10468_4010_8324.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     57004122,
     57004122
@@ -638,7 +632,7 @@
    "error": ""
   },
   "profile0_core/test10469.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     1762560,
     1762560
@@ -646,7 +640,7 @@
    "error": ""
   },
   "profile0_core/test10482.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     13478400,
     13478400
@@ -662,7 +656,7 @@
    "error": ""
   },
   "profile0_core/test10485.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     12427344,
     12427344
@@ -678,7 +672,7 @@
    "error": ""
   },
   "profile0_core/test10490_1166.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     16595444,
     16595444
@@ -686,7 +680,7 @@
    "error": ""
   },
   "profile0_core/test10505.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     73943248,
     73943248
@@ -774,7 +768,7 @@
    "error": ""
   },
   "profile0_core/test10571_10597_10562.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     290492145,
     290492145
@@ -822,7 +816,7 @@
    "error": ""
   },
   "profile0_core/test10577.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     262633171,
     262633171
@@ -830,7 +824,7 @@
    "error": ""
   },
   "profile0_core/test10578_10581_10610.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     302930701,
     302930701
@@ -966,7 +960,7 @@
    "error": ""
   },
   "profile0_core/test10792_10582_10779.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     175379553,
     175379553
@@ -1078,44 +1072,44 @@
    "error": ""
   },
   "profile0_core/test11016_11097.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    122417920,
     122417920
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11022_11065_11078.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    107796480,
     107796480
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11023.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    121405440,
     121405440
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11030_11013.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    60929717,
     60929717
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11044_11059.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    339636,
+    34342836,
     34342836
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test1105.obu": {
    "status": "pass",
@@ -1126,68 +1120,68 @@
    "error": ""
   },
   "profile0_core/test11050_11095.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    205702314,
     205702314
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11051.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    54082560,
     54082560
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11056_11077_11026.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    127303562,
     127303562
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11060.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    63265280,
     63265280
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11062.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    91159040,
     91159040
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11069_11024.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    242810880,
     242810880
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11076_11125_11120.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    220707746,
     220707746
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11079_11110.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    108692480,
     108692480
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11082.obu": {
    "status": "pass",
@@ -1198,12 +1192,12 @@
    "error": ""
   },
   "profile0_core/test11089.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    60702720,
     60702720
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11098.obu": {
    "status": "pass",
@@ -1214,12 +1208,12 @@
    "error": ""
   },
   "profile0_core/test11099.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    29621760,
     29621760
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test111.obu": {
    "status": "pass",
@@ -1230,92 +1224,92 @@
    "error": ""
   },
   "profile0_core/test11100_11103.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    11570252,
+    20368972,
     20368972
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11105_11061.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    192577242,
     192577242
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11106_11154_11129.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    155562240,
     155562240
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11107_11171_11119.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    340339574,
+    358170140,
     358170140
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11115_11036_11121.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    147255040,
     147255040
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11117.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    60702720,
     60702720
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11123.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    79385600,
     79385600
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11126_11163.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    121405440,
     121405440
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11131_11057_11015.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    6490724,
+    188598884,
     188598884
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11132_11109_11047.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    264178818,
     264178818
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11138_11173_11037.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    295293440,
     295293440
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11142.obu": {
    "status": "pass",
@@ -1326,20 +1320,20 @@
    "error": ""
   },
   "profile0_core/test11144_11035_11111.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    218722394,
     218722394
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11145.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    60702720,
     60702720
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11147.obu": {
    "status": "pass",
@@ -1358,84 +1352,84 @@
    "error": ""
   },
   "profile0_core/test11153.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    60702720,
     60702720
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11159_11088.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    28222378,
+    58374058,
     58374058
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11160_11108_11137.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    178719490,
     178719490
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11166_11017.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    75763422,
+    197168862,
     197168862
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11168_11073.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    69721600,
     69721600
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11169.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    113684480,
     113684480
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11174.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    121405440,
     121405440
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11175_11064_11019.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    653812,
+    122059252,
     122059252
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11176.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    36840960,
     36840960
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test11180.obu": {
-   "status": "error",
+   "status": "pass",
    "bytes": [
-    0,
+    60702720,
     60702720
    ],
-   "error": "nanocodec: unsupported bitstream: AV1 frame size limit"
+   "error": ""
   },
   "profile0_core/test1157.obu": {
    "status": "pass",
@@ -1694,7 +1688,7 @@
    "error": ""
   },
   "profile0_core/test1523_6742_5518.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     688794,
     688794
@@ -1710,7 +1704,7 @@
    "error": ""
   },
   "profile0_core/test1583.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     351120,
     351120
@@ -1766,7 +1760,7 @@
    "error": ""
   },
   "profile0_core/test1717.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     2138112,
     2138112
@@ -1806,7 +1800,7 @@
    "error": ""
   },
   "profile0_core/test185_302.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     1356984,
     1356984
@@ -2070,7 +2064,7 @@
    "error": ""
   },
   "profile0_core/test249_10512_868.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     77206263,
     77206263
@@ -2150,7 +2144,7 @@
    "error": ""
   },
   "profile0_core/test2686_10005.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     1332624,
     1332624
@@ -2174,7 +2168,7 @@
    "error": ""
   },
   "profile0_core/test2776_9777.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     1559382,
     1559382
@@ -2398,7 +2392,7 @@
    "error": ""
   },
   "profile0_core/test3359.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     419328,
     419328
@@ -2606,7 +2600,7 @@
    "error": ""
   },
   "profile0_core/test3731_10470.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     78268320,
     78268320
@@ -2750,7 +2744,7 @@
    "error": ""
   },
   "profile0_core/test4208.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     2460240,
     2460240
@@ -3070,7 +3064,7 @@
    "error": ""
   },
   "profile0_core/test5274.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     338688,
     338688
@@ -3110,7 +3104,7 @@
    "error": ""
   },
   "profile0_core/test5371_10384.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     1757147,
     1757147
@@ -3142,7 +3136,7 @@
    "error": ""
   },
   "profile0_core/test5383_8156_5857.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     5886740,
     5886740
@@ -3206,7 +3200,7 @@
    "error": ""
   },
   "profile0_core/test5397.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     485688,
     485688
@@ -3254,7 +3248,7 @@
    "error": ""
   },
   "profile0_core/test5413.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     1278000,
     1278000
@@ -3518,7 +3512,7 @@
    "error": ""
   },
   "profile0_core/test5787_1353_10447.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     148806209,
     148806209
@@ -3566,7 +3560,7 @@
    "error": ""
   },
   "profile0_core/test5863.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     180911,
     180911
@@ -4030,7 +4024,7 @@
    "error": ""
   },
   "profile0_core/test6664_10226_10061.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     177119042,
     177119042
@@ -4054,7 +4048,7 @@
    "error": ""
   },
   "profile0_core/test6720_10533.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     60199045,
     60199045
@@ -4326,7 +4320,7 @@
    "error": ""
   },
   "profile0_core/test7109.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     217000,
     217000
@@ -4534,7 +4528,7 @@
    "error": ""
   },
   "profile0_core/test7374.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     648390,
     648390
@@ -4582,7 +4576,7 @@
    "error": ""
   },
   "profile0_core/test7465_9413_9256.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     1341073,
     1341073
@@ -4630,7 +4624,7 @@
    "error": ""
   },
   "profile0_core/test7568.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     472909,
     472909
@@ -4646,7 +4640,7 @@
    "error": ""
   },
   "profile0_core/test7588_6663.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     276340,
     276340
@@ -4750,7 +4744,7 @@
    "error": ""
   },
   "profile0_core/test7713_9306_6887.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     937536,
     937536
@@ -4790,7 +4784,7 @@
    "error": ""
   },
   "profile0_core/test7773_2186_1515.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     5850900,
     5850900
@@ -4846,7 +4840,7 @@
    "error": ""
   },
   "profile0_core/test7870_10283.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     42370799,
     42370799
@@ -4934,7 +4928,7 @@
    "error": ""
   },
   "profile0_core/test8010.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     2042018,
     2042018
@@ -4990,7 +4984,7 @@
    "error": ""
   },
   "profile0_core/test8067.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     122314,
     122314
@@ -5014,7 +5008,7 @@
    "error": ""
   },
   "profile0_core/test8103_10321_10481.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     3355581,
     3355581
@@ -5310,7 +5304,7 @@
    "error": ""
   },
   "profile0_core/test8743_6421.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     191235,
     191235
@@ -5326,7 +5320,7 @@
    "error": ""
   },
   "profile0_core/test8755.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     757164,
     757164
@@ -5494,7 +5488,7 @@
    "error": ""
   },
   "profile0_core/test9011_5900_9105.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     1323815,
     1323815
@@ -5654,7 +5648,7 @@
    "error": ""
   },
   "profile0_core/test9250_3906.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     417432,
     417432
@@ -5822,7 +5816,7 @@
    "error": ""
   },
   "profile0_core/test9482.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     184157,
     184157
@@ -6422,7 +6416,7 @@
    "error": ""
   },
   "profile0_core_special/test42.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     17031168,
     17031168
@@ -6662,7 +6656,7 @@
    "error": ""
   },
   "profile0_not_annexb/test12318.obu": {
-   "status": "mismatch",
+   "status": "pass",
    "bytes": [
     6571977,
     6571977
