@@ -52,3 +52,5 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
+persist.reuse_keys = 2

@@ -1,5 +1,27 @@
 # Realtime bitrate control
 
+## Periodic keys without the reuse offsets (midstream-key, 2026-11-27)
+
+Owner: periodic keys were 25-30 KB on FourPeople 854x480 at 400 kbps (keys every 150) where x264
+medium codes 19.2 KB and x265 medium 20.0 KB. Measured on that clip (per-frame bytes and PSNR-Y):
+the key is an intra frame at about the inter level (H.264 q32 flat: 18.5 KB at 36.6 dB, x264's
+key 19.2 KB at 36.6 dB) plus 7-10 KB of the reuse term's finer still cells (`persist.reuse_keys`
+2). SVT-AV1 M12's 5.2 KB key and libvpx cpu7's 8.0 KB key drop 6.7 and 6.3 dB below the frames
+before them and take 30-60 frames to recover.
+
+`persist.reuse_keys` 0 is the Default of H.264, HEVC, AV1 and VP9 since 2026-11-27 (their
+`DEFAULT_PARAMS`; every other preset of the four pins 2 until screened; AV2 and VVC keep 2).
+Final check, medium, 600 f with keys every 150 and 900 f with keys every 300, draw 2026-11-27,
+`--strict-buffer`, no guard on any arm (J %, 90 % interval): H.264 -0.05 [-0.13, +0.02], HEVC
+-0.03 [-0.13, +0.06], AV1 +0.07 [-0.05, +0.21], VP9 +0.04 [-0.07, +0.15]; AV2 +0.20 [+0.02,
++0.39] and VVC +0.32 [+0.14, +0.53] (not changed). FourPeople keys (KB) and the PSNR-Y of the
+150 frames from the key: H.264 25.3 -> 18.2 (+0.00 dB: the frame after the key restores the
+still cells, 8.5 KB), HEVC 26.8 -> 19.4 (-0.33), AV1 30.0 -> 19.9 (-0.54), VP9 26.4 -> 18.0
+(-0.29); AV2 28.4 -> 18.7 (-0.50), VVC 26.5 -> 17.9 (-0.39). Not changed by it: a key at a
+scene cut (the demo's loop point) is planned at the old scene's inter level and bounded by the
+buffer alone (38.8 KB on the looped clip with keys every 300, 15.4 KB for the same picture as
+the stream's first key).
+
 ## Initial buffer fullness (`--buffer-initial-ms`, BP-2 task T2, 2026-11-23)
 
 `RateControlConfig::buffer_initial_ms` (CLI `--buffer-initial-ms MS`): the decoder buffer's

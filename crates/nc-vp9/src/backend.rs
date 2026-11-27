@@ -832,6 +832,13 @@ impl CodecBackend for Vp9Backend {
     /// 720p 20 f CBR 400, callgrind): +1.7%, +0.1%, +0.8%. VP9 Fast keeps
     /// the engine values.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Periodic keys at their own quantizer, without the reuse term's finer
+        // still cells (`reuse.rs`; owner, 2026-11-27: smaller periodic keys at
+        // neutral J). Final check (medium, 600 f keys every 150 and 900 f keys
+        // every 300, draw 2026-11-27, --strict-buffer): J +0.04% [-0.07, +0.15],
+        // no guard; FourPeople 854x480 400 kbps, keys every 150: 26.4 -> 18.0 KB.
+        // The other presets pin 2 until screened.
+        ("persist.reuse_keys", 0.0),
         // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
         // (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium
         // and faster (+0.10 / +0.23 %, the larger first key at 150 f with one key). nceval.train at

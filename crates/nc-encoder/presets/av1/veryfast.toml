@@ -273,3 +273,5 @@ rate.in_frame = 0
 # cycles -0.4 to +0.6% (c8i.2xlarge / c8g.2xlarge). Landed on the owner's order of
 # 2026-11-25 with the L3, final-check and Fixed QP screens curtailed.
 gate.partial_transform_min_quantizer = 0.5
+# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
+persist.reuse_keys = 2

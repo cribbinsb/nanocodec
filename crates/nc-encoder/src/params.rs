@@ -1004,6 +1004,9 @@ param_group! {
         /// 2 since rc-key-budget (2026-11-21; final-check per codec and preset
         /// in docs/handoff/rate-control.md "Reuse offsets on keys"); the SVC
         /// presets pin 1: `ReuseTerm::key_cells`.
+        /// H.264, HEVC, AV1 and VP9 Default set 0 (2026-11-27, their
+        /// `DEFAULT_PARAMS`); AV2 and VVC keep 2: the same final check read
+        /// AV2 +0.20% [+0.02, +0.39] and VVC +0.32% [+0.14, +0.53] with 0.
         reuse_keys: 2.0, [0.0, 2.0],
             "the reuse term on keys: 1 codes each still block at the step that keeps its quality (planned against the inter level), 0 codes keys at their own quantizer, 2 does the first unless rate control's allowance bounds the key (its bits are fixed, so the offsets would coarsen the rest)",
         reuse_level_price: 0.0, [0.0, 1.0],
