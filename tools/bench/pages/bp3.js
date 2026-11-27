@@ -1,7 +1,7 @@
 // Shared parts of the benchmark results pages (tools/bench/pages, assembled by
 // tools/bench/preview.py): the timing machine selector every page carries (kept in the URL),
 // the statement under every view (procedure, machine, dataset and clip counts, zero line,
-// "internal preview"), view lookup and number formats. Every figure comes from data/bp3.json,
+// phase), view lookup and number formats. Every figure comes from data/bp3.json,
 // which is the benchmark reports' own numbers (tools/bench/report.py).
 import { METRIC_NAMES, METRIC_SHORT, control, el, pct, segmented } from './common.js';
 
@@ -104,14 +104,12 @@ function buildIdentity(data, views) {
 /** The procedure versions one machine's reports were made at. */
 const proceduresOf = (views) => [...new Set(views.map((v) => v.procedure))].join(', ') || 'none';
 
-/** The preview banner for one machine, with the reports not there yet. */
+/** The banner for one machine: the procedure, the machine and the reports not there yet. */
 export function banner(data, machine) {
   const views = viewsOn(data, machine);
   const missing = data.missing.filter((m) => m.machine === machine).map((m) => data.datasets[m.dataset].name);
-  document.querySelector('.preview-banner').replaceChildren(
-    el('strong', {}, `${data.preview}.`),
-    ` Benchmark procedure ${proceduresOf(views)} (the reports' own record${proceduresOf(views) === data.current_procedure ? '' : `; the procedure is now at ${data.current_procedure}`}); CBR; every figure is from the procedure's own reports, timed on ${data.machines[machine].name}. `,
-    'The runs are at the procedure’s interim phase, which is not a publishable phase. ',
+  document.querySelector('.results-banner').replaceChildren(
+    `Benchmark procedure ${proceduresOf(views)} (the reports' own record${proceduresOf(views) === data.current_procedure ? '' : `; the procedure is now at ${data.current_procedure}`}); CBR; every figure is from the procedure's own reports, timed on ${data.machines[machine].name}. `,
     missing.length ? `No report found on this machine for (not shown): ${missing.join('; ')}.` : '',
     ...buildIdentity(data, views));
 }
@@ -125,5 +123,5 @@ export function statement(data, view) {
   return `Procedure ${view.procedure}, CBR, ${d.name}: ${d.about}. `
     + `View: ${view.view_clips} clips where the zero line's curves are well formed; common set: ${view.common_clips} of them, where every family but the +drop rows has well-formed curves. Every BD is over the common set (a +drop row's over its own clips); each family's own anchor-valid clip count is in the table. `
     + `Zero line: ${zeros}. Speed: ${SPEED_NAME}, megapixels per CPU-second, geometric mean over clips, on ${data.machines[view.machine].about} (series ${view.timing_series}).${quality} `
-    + `Phase: ${view.phase_name}. ${data.preview}.`;
+    + `Phase: ${view.phase_name}.`;
 }

@@ -106,7 +106,7 @@ function render(data, root) {
   const title = root.querySelector('.chart-title');
   title.textContent = `${NAMES[state.metric]} vs ${zeroName(view, state.metric)}, against encode speed`;
   const sub = root.querySelector('.chart-sub');
-  sub.textContent = `${viewTitle(data, view)} · ${data.machines[view.machine].label} · ${view.procedure} · common set (${view.common_clips} of ${view.view_clips} clips) · lower is fewer bits, right is faster · bars: 95 % bootstrap interval over clips · ${data.preview}`;
+  sub.textContent = `${viewTitle(data, view)} · ${data.machines[view.machine].label} · ${view.procedure} · common set (${view.common_clips} of ${view.view_clips} clips) · lower is fewer bits, right is faster · bars: 95 % bootstrap interval over clips`;
   let pinned = [];
   if (!points.length) {
     chart.replaceChildren(el('p', { class: 'note' }, 'No points match these filters.'));

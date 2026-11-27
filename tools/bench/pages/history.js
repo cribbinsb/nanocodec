@@ -205,7 +205,7 @@ async function main() {
   try {
     const data = await loadData('history');
     const procedures = [...new Set(Object.values(data.views).map((v) => v.procedure || 'not recorded'))].join(', ');
-    document.querySelector('.preview-banner').append(` Benchmark procedure ${procedures} (the history reports' record; current: ${data.current_procedure}).`);
+    document.querySelector('.results-banner').append(`Benchmark procedure ${procedures} (the history reports' record; current: ${data.current_procedure}).`);
     document.querySelector('.history-notes').replaceChildren(...data.notes.map((n) => el('li', {}, n)));
     const absent = document.querySelector('.history-absent');
     state.key = data.primary_key;

@@ -36,7 +36,7 @@ function render(data, root) {
       ], families, (f) => (data.points[f].ours ? 'ours' : '')));
   });
   root.querySelector('.codec-tables').replaceChildren(
-    el('p', { class: 'note' }, `${NAMES[state.metric]} on ${data.machines[state.machine].name}; in brackets, the clips averaged: the common set (every family over the same clips), or a +drop row's own clips. Each dataset has its BD, each family's own anchor-valid clip count, then its loaded speed. A tune twin that a report measured identically to another row (the overview lists them) shows that row's figures. ${data.preview}.`),
+    el('p', { class: 'note' }, `${NAMES[state.metric]} on ${data.machines[state.machine].name}; in brackets, the clips averaged: the common set (every family over the same clips), or a +drop row's own clips. Each dataset has its BD, each family's own anchor-valid clip count, then its loaded speed. A tune twin that a report measured identically to another row (the overview lists them) shows that row's figures.`),
     ...(views.length ? out.filter(Boolean) : [el('p', { class: 'note' }, 'No report found on this machine yet.')]),
     ...views.map((view) => el('p', { class: 'note measured' }, el('strong', {}, `${viewTitle(data, view)}. `), statement(data, view))));
 }

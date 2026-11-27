@@ -13,8 +13,8 @@ here: every figure is a report's, and a report that is not there yet is listed a
 later run of the same command adds it.
 
 The output is a local, self-contained directory (no clip, frame or stream; numbers only). It
-is an internal preview: nothing here publishes, and the pages say so (section 8: nothing is
-published at the interim phase).
+is the results section of the site (web/ with this directory as results/): nothing here
+publishes; the owner decides when it is published (2026-11-27: BP-4 published).
 """
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ DEFAULT_REPORTS = Path.home() / "nanocodec-data" / "bench" / "bp4-prep" / "repor
 SHARED_ASSETS = ("chart.js", "common.js", "domain.js", "frontier.js", "site.css")
 ROOT_ASSETS = ("site-header.css", "icon.svg")
 DATA_NAME = "bp3.json"
-PREVIEW = "Internal preview — not published"
 NOT_RECORDED = "not recorded"
 
 CODEC_ORDER = ("h264", "hevc", "vvc", "av1", "vp9", "av2")
@@ -288,7 +287,7 @@ def site_data(reports: Path) -> dict:
                                 "machine": machine, "path": str(path)})
     families = sorted({f for v in views for f in v["values"]})
     return {
-        "preview": PREVIEW, "current_procedure": procedure_version(),
+        "current_procedure": procedure_version(),
         "datasets": {d.key: {"name": d.name, "about": d.about} for d in DATASETS},
         "machines": machines(), "metrics": list(METRICS),
         "codecs": CODEC_NAMES, "codec_order": list(CODEC_ORDER),
@@ -327,7 +326,7 @@ def main(argv: list[str] | None = None) -> None:
     if not a.out.is_absolute():
         ap.error("--out takes an absolute path")
     data = site_data(a.reports)
-    shared = {"preview": PREVIEW, "current_procedure": data["current_procedure"],
+    shared = {"current_procedure": data["current_procedure"],
               "machines": machines(), "codecs": CODEC_NAMES}
     history = preview_history.history_data(a.reports, a.days, a.captions, list(MACHINES), shared,
                                            describe, finite, report_path)
