@@ -226,7 +226,9 @@ line names the suite, says whether it is an official ITU-T/ISO conformance suite
 test vectors, gives the count, and lists every valid-stream feature of the main profiles that decoder
 still rejects. Streams decoded natively and compared picture by picture with the reference decoder named,
 on 2026-11-23 at 98069a8b3 ([record](results/conformance-2026-11-23/summary.json)); the gap lists are
-from the [audit of 2026-11-27](analysis/decoder-compliance-gaps-2026-11-27.md).
+from the [audit of 2026-11-27](analysis/decoder-compliance-gaps-2026-11-27.md). Every gap, with its status (in progress, open, or proposed
+exception with its reason), is in the [decoder compliance register](decoder-compliance.md), which a check
+keeps in step with the decoders' rejection paths.
 
 - **HEVC** (Main, Main Still Picture, Main 10): 147/147 of the official ITU-T/ISO JCT-VC HEVC_v1
   conformance suite (H.265.1; 136 8-bit, 11 10-bit), against HM. No known gap in these profiles. Not

@@ -39,6 +39,7 @@ results pages ([how we measured](https://cribbinsb.github.io/nanocodec/results/m
     10-bit, monochrome, several tiles, reference scaling.
 
   Work on the gaps is under way; full list: [Conformance](docs/FAQ.md#conformance).
+  Every known gap and its status (in progress, open, or proposed exception): [decoder compliance register](docs/decoder-compliance.md).
 - **Scalable video (SVC).** Spatial and temporal layers for AV1 and VP9, including the WebRTC modes
   (L1T2, L1T3, L2T1, L3T1 and K-SVC), so one stream can serve viewers at different resolutions and bitrates.
   Temporal layers, long-term references, intra refresh and key frames on request (H.264, HEVC, VVC, AV1)
