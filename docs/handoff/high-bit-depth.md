@@ -758,9 +758,12 @@ is decoded but not checked (avmdec v1.0.0 refuses it).
   depth; `decode` / `decode_shown` are 8-bit only.
 - H.264's depth arithmetic in the codec: `QpBdOffset` (QP′ for scaling,
   `QPY` wrap eq. 7-37, slice QP range, chroma `qPI` clip at
-  `−QpBdOffsetC`), deblocking QPs down to −12 (`deblock.rs`, table biased by
-  12), PCM samples of `BitDepth` bits, weighted-prediction offsets
+  `−QpBdOffsetC`), deblocking QPs down to −36 (`deblock.rs`, table biased by
+  36), PCM samples of `BitDepth` bits, weighted-prediction offsets
   `<< (BitDepth − 8)`, intra mid value and `Clip1`, mid-grey 4:0:0 chroma.
+- Since 2026-11-27 up to 14 bits (High 4:4:4 Predictive: `mb_qp_delta`
+  ±44, levels up to 2^21) on the same `u16` instance, with 4:2:2 and 4:4:4:
+  `docs/handoff/chroma-formats.md`.
 - The `u16` kernels are the scalar references (no vector tier yet).
 
 ## Next (state 2026-11-17)

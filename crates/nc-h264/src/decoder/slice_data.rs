@@ -152,7 +152,7 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
                 width_mbs: self.width_mbs,
                 first_slice: self.first_slice,
                 slices: self.slices,
-                monochrome: self.recon.monochrome,
+                chroma: self.recon.chroma,
                 depths: self.recon.depths,
                 field: self.field,
             };

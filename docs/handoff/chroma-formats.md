@@ -193,3 +193,65 @@ STILL_B_1, regenerated after the first edition).
   palette deblocking guard, which now runs only under an SPS with palette
   (gate +1.35 % after that). What is left is in the per-CU parse and
   reconstruction (residual and plane-block functions inlined differently).
+
+## H.264 (High 4:2:2, High 4:4:4 Predictive, their Intra profiles, CAVLC 4:4:4 Intra)
+
+- SPS (`decoder/sps.rs`): `chroma_format_idc` 0..3, `separate_colour_plane_flag`,
+  8 to 14 bits (`u16` above 8, the high-bit-depth design), `qpprime_y_zero_transform_bypass_flag`,
+  the 12 scaling lists of 4:4:4 (six 8x8 lists, Table 7-2 fall-back from the previous
+  component, `decoder/scaling.rs`), crop units by format (odd 4:4:4 sizes); the PPS's
+  8x8 list count follows its SPS's `chroma_format_idc`. `decoder/chroma.rs` holds
+  `ChromaArray` (`ChromaArrayType`: what the macroblock layer codes), the picture format
+  and the 4:2:2 chroma DC transform.
+- 4:2:2 (`ChromaArrayType` 2): chroma DC 2x4 (eqs. 8-329..8-332: `QP′c,DC = QP′c + 3`,
+  the 4:2:2 scan of eq. 8-330), eight AC blocks per component, CAVLC `nC = −2` and
+  Table 9-9b (`tables/cavlc_422.rs`), CABAC chroma DC significance `Min(i / NumC8x8, 2)`,
+  8x16 intra chroma (the DC rules per 4x4 block; the shared `nc_dsp::h264_plane` now
+  takes `W` x `H`, so 8x16 plane prediction is the same kernel with `yCF` 4), chroma MC
+  at eighth samples across and quarter samples down (`Chroma422Grid`: `yFracC =
+  (mvCLX[1] & 3) << 1`, the shared bilinear kernel at 8x16 .. 2x4), and deblocking of the
+  four horizontal chroma edges (luma edges 1 and 3 get strengths even under the 8x8
+  transform) as two 8x8 halves through the 4:2:0 kernel.
+- 4:4:4 (`ChromaArrayType` 3): Cb and Cr coded, predicted and filtered like luma
+  (`residual_luma` per plane, `MbState::chroma_total_coeff` widened to 16 blocks, CABAC
+  `ctxBlockCat` 5..13 with contexts 460..1023 initialised from their luma twins
+  (`decoder/cabac.rs` `CONTEXT_TWINS`; JM's tables repeat the luma values), the 8x8
+  blocks' own `coded_block_flag`, Cb/Cr with the luma interpolation, the luma deblocking
+  filter at the chroma QP); bS counts luma coefficients only, as JM.
+- Separate colour planes: each slice's `colour_plane_id` plane is decoded as a
+  monochrome picture into that plane (`planes` rotated so the plane is first), with its
+  own macroblock states (one picture's worth per plane in `Core::mbs`, also the
+  co-located states of direct prediction), deblocker and scaling lists (`iYCbCr`), and
+  the luma QP and depth.
+- Lossless (`decoder/lossless.rs`): `TransformBypassModeFlag` per macroblock (`QP′Y` 0),
+  levels as residual (`dcY = c`, `dcC = c`), and the §8.5.15 DPCM of horizontal and
+  vertical intra prediction (4x4 / 8x8 blocks, the 16x16 macroblock, the whole 4:2:0 /
+  4:2:2 chroma block); out of line, so the 4:2:0 path is unchanged.
+- Suites: `h264-chroma` (`conformance_fetch.py --suite h264-chroma`: the 38 Hi422,
+  PPH422, PPH444, PPCV444 zips of H.264.1, manifest `tools/ci/h264_conformance_chroma.json`
+  with JM 19; the six Hi422FR10..15 YUVs in the zips agree with JM) and `h264-x264-chroma`
+  (`tools/dev/h264_chroma_supplement.sh`: ten x264 streams of what the suite lacks: 4:4:4
+  with Cb/Cr coded like luma (every 4:4:4 stream of H.264.1 codes its planes separately),
+  CAVLC and CABAC, B slices, temporal direct, weighted prediction, Cb/Cr 8x8 scaling
+  lists, an odd 351x199 size, lossless 4:2:0 / 4:2:2 / 4:4:4 at 8 and 10 bits; JM ==
+  ffmpeg on all ten). The three Sejong streams are GBR (`matrix_coefficients` 0), which
+  JM writes in R, G, B plane order: the manifest tool puts them back in coded order
+  (`reference_plane_order`).
+- Checks (2026-11-27, natively on the build box): `h264-chroma` 34/38 against JM (8-bit 7/7,
+  10-bit 14/18, 14-bit 13/13; High 4:2:2 16/18, High 4:2:2 Intra 5/7, High 4:4:4 Intra 3/3,
+  High 4:4:4 Predictive 6/6, CAVLC 4:4:4 Intra 4/4; the 4 left are MBAFF), `h264-x264-chroma`
+  10/10, and the 4:2:0 suites unchanged (`h264` 152/190, every stream but the 38 MBAFF ones;
+  `h264-x264` 8/8; `h264-jm` 8/8). The two x264 `--qp 0` streams of
+  `tools/ci/foreign_encoder_check.py --codecs h264 --only lossless` pass (High 4:4:4 Predictive
+  profile, 4:2:0, transform bypass).
+- 4:2:0 8-bit speed (callgrind, release, build box; base 7e8f9427e): our `cbr45` 720p
+  P stream (`window-streams-040-f150/ind_base_clip1`) 911.15M → 896.93M (−1.56 %),
+  `brcm_freh3` (CIF, intra 8x8 and B slices) 542.54M → 545.31M (+0.51 %). The component of a
+  luma-like block is a const generic (`PLANE`) from the macroblock layer down to the
+  dequantiser and reconstruction, so the luma instance is the 4:2:0 code; 4:2:2 / 4:4:4 chroma,
+  lossless macroblocks and the 4:2:2 deblocking halves are out of line. The 8-bit `Intra_4x4`
+  kernel keeps one caller (Cb / Cr and lossless blocks use the generic prediction), as
+  `requantised` in `recon.rs` notes. Gate builds (16 codegen units) moved by inlining alone:
+  `InterContext::predict` and `predict_mb` are `#[inline(always)]` (out of line they cost about
+  2 % on the 720p stream there).
+

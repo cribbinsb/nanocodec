@@ -7,10 +7,11 @@
 //!
 //! The co-located picture is `RefPicList1[0]` or the frame or field of its
 //! frame that Table 8-6 selects; its macroblock states are kept with it in
-//! the DPB ([`RefPicture::motion`]). Where the two are coded differently
-//! (a field predicting from a frame, or the reverse) Table 8-8 maps the
-//! macroblock and block rows, and temporal prediction rescales the
-//! vertical vector (`vertMvScale`).
+//! the DPB ([`RefPicture::motion`]; one set per colour plane when the planes
+//! are coded separately, the co-located block being in the same plane).
+//! Where the two are coded differently (a field predicting from a frame, or
+//! the reverse) Table 8-8 maps the macroblock and block rows, and temporal
+//! prediction rescales the vertical vector (`vertMvScale`).
 
 use nc_common::Sample;
 use nc_encoder::Mv;
@@ -88,6 +89,24 @@ enum ColSource<'a> {
     /// An MBAFF frame (AFRM): pair addresses, each macroblock with its
     /// field decoding flag.
     Pair(&'a [MbState]),
+}
+
+impl<'a> ColSource<'a> {
+    /// The states of colour plane `colour_plane` of `planes` (one set of
+    /// `mbs` per plane coded separately).
+    fn plane(self, mbs: usize, (colour_plane, planes): (usize, usize)) -> Result<Self> {
+        let pick = |states: &'a [MbState]| {
+            if states.len() != mbs * planes {
+                return Err(DecodeError::Malformed("co-located picture of another size"));
+            }
+            Ok(&states[mbs * colour_plane..mbs * (colour_plane + 1)])
+        };
+        Ok(match self {
+            Self::Frame(states) => Self::Frame(pick(states)?),
+            Self::Field(states) => Self::Field(pick(states)?),
+            Self::Pair(states) => Self::Pair(pick(states)?),
+        })
+    }
 }
 
 /// `vertMvScale` (§8.4.1.2.1): how a co-located vertical vector and its
@@ -179,7 +198,8 @@ impl<'a> DirectContext<'a> {
     /// The context of a B slice of picture `current` (with order count
     /// `poc`; `mbs` macroblocks of the picture, a frame's for MBAFF frames,
     /// `width_mbs` wide) with lists `l0` and `l1` (whose first entry gives
-    /// the co-located picture) and identities `l0_ids`.
+    /// the co-located picture) and identities `l0_ids`, in colour plane
+    /// `colour_plane` of `planes` coded separately (0 of 1 otherwise).
     ///
     /// # Errors
     ///
@@ -193,18 +213,16 @@ impl<'a> DirectContext<'a> {
         l0_ids: &'a [Option<u32>],
         (current, poc): (Current, i64),
         (width_mbs, mbs): (usize, usize),
+        (colour_plane, planes): (usize, usize),
     ) -> Result<Self> {
         let col = lists[1]
             .first()
             .and_then(Option::as_ref)
             .ok_or(DecodeError::MissingReference)?;
         let (source, col_mbs) = co_located_picture(col, current, poc, mbs)?;
-        let states = match source {
-            ColSource::Frame(states) | ColSource::Field(states) | ColSource::Pair(states) => states,
-        };
-        if states.len() != col_mbs {
-            return Err(DecodeError::Malformed("co-located picture of another size"));
-        }
+        // Separately coded colour planes keep one set of states per plane:
+        // the co-located block is in the same plane (JM's `JVmv_info`).
+        let source = source.plane(col_mbs, (colour_plane, planes))?;
         let scale = if spatial {
             Vec::new()
         } else {

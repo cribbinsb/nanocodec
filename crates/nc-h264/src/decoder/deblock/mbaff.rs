@@ -24,7 +24,8 @@ use super::{
 
 /// bS of a mixed edge between inter macroblocks without coefficients.
 const BS_MIXED: u8 = 1;
-/// Luma lines of a macroblock edge, chroma lines of a 4:2:0 one.
+/// Luma lines of a macroblock edge, chroma lines of a 4:2:0 one (MBAFF
+/// frames are 4:2:0 or 4:0:0 here: `slice::check_mbaff`).
 const LUMA_LINES: usize = 16;
 const CHROMA_LINES: usize = 8;
 
@@ -108,8 +109,8 @@ fn filter_mb<const BI: bool, const FIELD: bool, T: Pixel>(
     let q_uniform = is_uniform_inter(mb);
     {
         let [vertical, horizontal] = &mut bs;
-        direction_strengths::<0, BI, FIELD, T>(mb, None, q_uniform, vertical);
-        direction_strengths::<1, BI, FIELD, T>(mb, None, q_uniform, horizontal);
+        direction_strengths::<0, BI, FIELD, T>(mb, None, q_uniform, false, vertical);
+        direction_strengths::<1, BI, FIELD, T>(mb, None, q_uniform, false, horizontal);
     }
     if let Some(p) = left_alike {
         bs[0][0] = edge_strengths::<0, BI, FIELD, T>(p, mb, 0);
@@ -214,7 +215,7 @@ impl Edges<'_> {
             .dsp
             .at(depths.luma)
             .h264_deblock_mb_luma(y, luma_at, &luma);
-        if self.ctx.monochrome {
+        if self.ctx.chroma.is_mono() {
             return;
         }
         for (comp, plane) in [cb, cr].into_iter().enumerate() {
@@ -277,7 +278,7 @@ impl Edges<'_> {
             let at = (luma_at.0, luma_at.1 + k);
             luma_kernels.h264_deblock_luma_line(y, at, true, &line_params(t, bs));
         }
-        if self.ctx.monochrome {
+        if self.ctx.chroma.is_mono() {
             return;
         }
         let chroma_kernels = self.ctx.dsp.at(depths.chroma);

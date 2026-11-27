@@ -1352,7 +1352,11 @@ HM and VTM are distributed under the BSD-3-Clause licence (copyright the
 ITU-T/ISO/IEC and their contributors): HM's text is
 [docs/licenses/hm/COPYING](docs/licenses/hm/COPYING), and VTM's is reproduced in the
 VTM section above. JM is distributed under the copyright notice in its own
-distribution; from JM only the published λ formula is used, no code. Sources: https://vcgit.hhi.fraunhofer.de/jvet/HM,
+distribution; from JM only the published λ formula is used, no code (the H.264
+decoder's 4:2:2 chroma DC code tables, `crates/nc-h264/src/tables/cavlc_422.rs`, and
+its 4:4:4 CABAC context initialisation are the Recommendation's values, checked
+against JM's tables; JM's output order of GBR pictures is undone in
+`tools/dev/conformance_manifest.py`). Sources: https://vcgit.hhi.fraunhofer.de/jvet/HM,
 https://vcgit.hhi.fraunhofer.de/jvet/VVCSoftware_VTM,
 https://vcgit.hhi.fraunhofer.de/jvet/JM.
 

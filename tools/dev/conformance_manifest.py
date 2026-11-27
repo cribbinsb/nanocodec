@@ -9,7 +9,7 @@ them); nothing in them is executed. Per suite, `SUITES` names the codec's
 probe and the reference decoder's command line.
 
 Usage:
-    python3 -I tools/dev/conformance_manifest.py --suite hevc-v1|vvc-v1|av1-libaom|h264|h264-x264|h264-jm|vp9-libvpx
+    python3 -I tools/dev/conformance_manifest.py --suite hevc-v1|vvc-v1|av1-libaom|h264|h264-x264|h264-jm|h264-chroma|h264-x264-chroma|vp9-libvpx
         [--profiles "Main,Main 10,Main Still Picture"] [--max-bit-depth 10]
         [--chroma 4:2:0,4:0:0] [--only A,B] [--jobs 4]
 
@@ -133,6 +133,15 @@ H264_HIGH_PROFILE_IDCS = {100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 13
 #: profile_idc -> name; constraint_set flags refine some (H.264 Annex A.2).
 H264_PROFILES = {66: "Baseline", 77: "Main", 88: "Extended", 100: "High", 110: "High 10",
                  122: "High 4:2:2", 244: "High 4:4:4 Predictive", 44: "CAVLC 4:4:4 Intra"}
+#: `aspect_ratio_idc` of an explicit SAR and `matrix_coefficients` of GBR
+#: (H.264 Tables E-1, E-5).
+H264_EXTENDED_SAR = 255
+H264_MATRIX_GBR = 0
+#: JM's output plane holding each coded plane of a GBR picture: it writes
+#: R (Cr), G (Y), B (Cb).
+JM_RGB_PLANE_ORDER = [1, 2, 0]
+#: The intra profiles signalled by constraint_set3_flag (Annex A.2.8..A.2.10).
+H264_INTRA_PROFILES = {110: "High 10 Intra", 122: "High 4:2:2 Intra", 244: "High 4:4:4 Intra"}
 #: Table 7-6: slice_type % 5.
 H264_SLICE_P, H264_SLICE_B, H264_SLICE_I, H264_SLICE_SP, H264_SLICE_SI = range(5)
 H264_PARTITION_NAL_TYPES = {2, 3, 4}
@@ -149,8 +158,9 @@ def skip_h264_scaling_list(r, size):
 
 
 def h264_sps(nal):
-    """Profile, chroma format, depths and cropped frame size of an SPS RBSP
-    (H.264 §7.3.2.1.1, cropping §7.4.2.1.1)."""
+    """Profile, chroma format, depths, cropped frame size and VUI
+    `matrix_coefficients` (None when absent) of an SPS RBSP (H.264
+    §7.3.2.1.1, cropping §7.4.2.1.1, VUI §E.1.1)."""
     r = Bits(nal[1:])
     profile_idc, constraints, _level = r.u(8), r.u(8), r.u(8)
     r.ue()
@@ -180,6 +190,17 @@ def h264_sps(nal):
         r.u(1)
     r.u(1)
     crop = [r.ue() for _ in range(4)] if r.u(1) else [0, 0, 0, 0]
+    matrix = None
+    if r.u(1):  # vui_parameters_present_flag
+        if r.u(1) and r.u(8) == H264_EXTENDED_SAR:  # aspect_ratio_info_present_flag
+            r.u(32)
+        if r.u(1):  # overscan_info_present_flag
+            r.u(1)
+        if r.u(1):  # video_signal_type_present_flag
+            r.u(4)
+            if r.u(1):  # colour_description_present_flag
+                r.u(16)
+                matrix = r.u(8)
     sub_w, sub_h = SUBSAMPLING[chroma] if chroma else (1, 1)
     unit_x, unit_y = sub_w, sub_h * (2 - frame_mbs_only)
     w = width * 16 - unit_x * (crop[0] + crop[1])
@@ -187,9 +208,9 @@ def h264_sps(nal):
     name = H264_PROFILES.get(profile_idc, f"profile_idc {profile_idc}")
     if profile_idc == 66 and constraints & 0x40:
         name = "Constrained Baseline"
-    elif profile_idc == 110 and constraints & 0x10:
-        name = "High 10 Intra"
-    return name, chroma, depths, w, h
+    elif profile_idc in H264_INTRA_PROFILES and constraints & 0x10:
+        name = H264_INTRA_PROFILES[profile_idc]
+    return name, chroma, depths, w, h, matrix
 
 
 def h264_trace(path):
@@ -224,7 +245,8 @@ def h264_features(path):
     or MBAFF frames)."""
     packets = h264_trace(path)
     if not packets:
-        return ["unparsed headers (FMO)"], "progressive"
+        # ffmpeg parses neither slice groups nor separate colour planes.
+        return ["headers ffmpeg cannot parse (FMO, separate colour planes)"], "progressive"
     seen = {}
     aso = False
     for packet in packets:
@@ -282,15 +304,21 @@ def probe_h264(path):
     for nal in annex_b_units(path.read_bytes()):
         if not nal or nal[0] & 31 != H264_SPS:
             continue
-        name, chroma, depths, w, h = h264_sps(nal)
+        name, chroma, depths, w, h, matrix = h264_sps(nal)
         features, scan = h264_features(path)
         # Monochrome pictures are output as 4:2:0 with mid-grey chroma (JM, ffmpeg).
         chroma_samples = 2 * ((w + 1) // 2) * ((h + 1) // 2) if chroma in (0, 1) else \
             2 * (w // SUBSAMPLING[chroma][0]) * (h // SUBSAMPLING[chroma][1])
         sample_bytes = 2 if max(depths) > 8 else 1
-        return {"profile": name, "chroma_format": CHROMA_NAMES[chroma], "bit_depth": depths,
+        info = {"profile": name, "chroma_format": CHROMA_NAMES[chroma], "bit_depth": depths,
                 "width": w, "height": h, "frame_bytes": (w * h + chroma_samples) * sample_bytes,
                 "scan": scan, "features": features}
+        if chroma == 3 and matrix == H264_MATRIX_GBR:
+            # JM writes GBR (matrix_coefficients 0) 4:4:4 pictures in R, G, B
+            # plane order (ldecod output.c, `rgb_output`); the hashes are of
+            # the decoded planes in their coded order, Y (G), Cb (B), Cr (R).
+            info["reference_plane_order"] = JM_RGB_PLANE_ORDER
+        return info
     return None
 
 
@@ -559,17 +587,33 @@ SUITES["h264-x264"] = SUITES["h264"]
 SUITES["h264-jm"] = (probe_h264, lambda bitstream, out: [
     "cp", str(bitstream.with_suffix(".yuv")), str(out)])
 SUITES["av1-supplementary"] = SUITES["av1-libaom"]
+SUITES["h264-chroma"] = SUITES["h264"]
+SUITES["h264-x264-chroma"] = SUITES["h264"]
+
+#: ffmpeg's raw output format of JM's: 4:0:0 as 4:2:0, the stream's format
+#: otherwise, 16-bit little-endian beyond 8 bits (10 for 9-bit streams, as
+#: before the 4:2:2 / 4:4:4 suite).
+H264_PIXEL_FORMATS = {"4:0:0": "yuv420p", "4:2:0": "yuv420p", "4:2:2": "yuv422p",
+                      "4:4:4": "yuv444p"}
+
+
+def h264_pixel_format(info):
+    depth = max(info["bit_depth"])
+    suffix = "" if depth == 8 else f"{max(depth, 10)}le"
+    return H264_PIXEL_FORMATS[info["chroma_format"]] + suffix
+
 
 # suite -> a second decoder's command for (bitstream, output path, probe
 # info): its whole-output MD5 is recorded as a cross-check of the reference.
 CROSS_CHECKS = {
     "h264": lambda bitstream, out, info: [
         "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(bitstream), "-fps_mode", "passthrough",
-        "-f", "rawvideo", "-pix_fmt", "yuv420p10le" if max(info["bit_depth"]) > 8 else "yuv420p",
-        str(out)],
+        "-f", "rawvideo", "-pix_fmt", h264_pixel_format(info), str(out)],
 }
 CROSS_CHECKS["h264-x264"] = CROSS_CHECKS["h264"]
 CROSS_CHECKS["h264-jm"] = CROSS_CHECKS["h264"]
+CROSS_CHECKS["h264-chroma"] = CROSS_CHECKS["h264"]
+CROSS_CHECKS["h264-x264-chroma"] = CROSS_CHECKS["h264"]
 # FFmpeg's native VP9 decoder; it scales resized pictures to the first
 # size, so those streams record a disagreement.
 VP9_PIXEL_FORMATS = {"4:2:0": "yuv420p", "4:2:2": "yuv422p", "4:4:0": "yuv440p",
@@ -614,14 +658,39 @@ def shipped_md5s(directory):
     return found
 
 
-def reference_hashes(command, frame_bytes):
-    """Hash the reference decoder's output, written into a FIFO; also its
+class PlaneOrderHashes:
+    """[`Hashes`] of a reference output whose 4:4:4 planes come in another
+    order: each picture is buffered, its three equal planes put back in
+    coded order (`order[k]`: the output plane holding coded plane k)."""
+
+    def __init__(self, frame_bytes, order):
+        self.inner, self.order = Hashes(frame_bytes), order
+        self.frame_bytes, self.pending = frame_bytes, b""
+
+    def update(self, chunk):
+        self.pending += chunk
+        plane = self.frame_bytes // 3
+        while len(self.pending) >= self.frame_bytes:
+            frame, self.pending = self.pending[:self.frame_bytes], self.pending[self.frame_bytes:]
+            self.inner.update(b"".join(frame[k * plane:(k + 1) * plane] for k in self.order))
+
+    def __getattr__(self, name):
+        # Trailing bytes of a partial picture are hashed as they came.
+        if self.pending:
+            self.inner.update(self.pending)
+            self.pending = b""
+        return getattr(self.inner, name)
+
+
+def reference_hashes(command, frame_bytes, plane_order=None):
+    """Hash the reference decoder's output, written into a FIFO (its 4:4:4
+    planes put back in coded order when `plane_order` is given); also its
     exit status (VTM exits 1 on a picture-hash SEI mismatch, as after a GDR
     start, though its output is the conformance output)."""
     with tempdirs.temp_dir("conformance") as scratch:
         fifo = Path(scratch) / "out.yuv"
         os.mkfifo(fifo)
-        hashes = Hashes(frame_bytes)
+        hashes = PlaneOrderHashes(frame_bytes, plane_order) if plane_order else Hashes(frame_bytes)
 
         def drain():
             with open(fifo, "rb") as pipe:
@@ -655,7 +724,8 @@ def build_entry(suite, streams, directory):
     if info is None:
         return directory.name, None
     try:
-        hashes, status = reference_hashes(lambda out: reference(path, out), info["frame_bytes"])
+        hashes, status = reference_hashes(lambda out: reference(path, out), info["frame_bytes"],
+                                          info.get("reference_plane_order"))
     except subprocess.TimeoutExpired:
         print(f"skip {directory.name}: reference decoder timed out", file=sys.stderr)
         return directory.name, None

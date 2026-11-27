@@ -10,6 +10,12 @@
 //! both reference or both not); the frame is output once both are decoded.
 //! A field left unpaired is output as JM writes one: the other field's rows
 //! mid-grey.
+//!
+//! Separately coded colour planes (`separate_colour_plane_flag`, §7.4.2.1.1)
+//! are three monochrome pictures in one: each plane's slices decode into
+//! its own plane with its own macroblock states (`mbs` holds one picture's
+//! worth per plane), are deblocked as luma, and predict from the same plane
+//! of the references.
 
 use std::sync::Arc;
 
@@ -21,6 +27,7 @@ use nc_dsp::Dsp;
 use super::cabac::Cabac;
 use super::cabac_syntax::CabacSyntax;
 use super::cavlc::{CavlcSyntax, CavlcTables};
+use super::chroma::ChromaArray;
 use super::deblock::{DeblockContext, RowDeblocker, SliceFilter, filter_mbaff};
 use super::direct::{Current, DirectContext, dist_scale_factor};
 use super::dpb::{Dpb, ListPicture, NewReference, RefPicture, field_list};
@@ -50,9 +57,14 @@ use super::{DecodeError, Planes, Result};
 const REFERENCE_BORDER: usize = 64;
 
 /// The views of `picture`'s planes.
-fn planes<T: H264Sample>(picture: &mut Picture<T>) -> Planes<'_, T> {
+/// The views of `picture`'s planes, colour plane `colour_plane` first (0
+/// unless the planes are coded separately: the plane a monochrome slice
+/// decodes into).
+fn planes<T: H264Sample>(picture: &mut Picture<T>, colour_plane: usize) -> Planes<'_, T> {
     let [y, u, v] = picture.planes_mut();
-    [y.view_mut(), u.view_mut(), v.view_mut()]
+    let mut views = [y.view_mut(), u.view_mut(), v.view_mut()];
+    views.rotate_left(colour_plane);
+    views
 }
 
 /// The output of a decoded first field, kept until its frame is complete.
@@ -110,9 +122,23 @@ struct CurrentPicture<T: H264Sample> {
     first_slice: u32,
     /// Deblocking control of each slice, by `MbState::slice - first_slice`.
     slices: Vec<SliceFilter>,
-    /// The macroblock rows filtered so far.
-    deblocker: RowDeblocker,
-    decoded: usize,
+    /// The macroblock rows filtered so far, per coded colour plane.
+    deblockers: [RowDeblocker; MAX_PLANES],
+    /// Macroblocks decoded so far, per coded colour plane.
+    decoded: [usize; MAX_PLANES],
+}
+
+/// Colour planes a picture may code separately.
+const MAX_PLANES: usize = 3;
+
+impl<T: H264Sample> CurrentPicture<T> {
+    /// Whether every macroblock of every coded plane is decoded.
+    fn complete(&self) -> bool {
+        let mbs = self.sps.picture_mbs(self.header.structure);
+        self.decoded[..self.sps.coded_planes()]
+            .iter()
+            .all(|&n| n == mbs)
+    }
 }
 
 /// The visible window of a decoded picture.
@@ -312,7 +338,7 @@ impl<T: H264Sample> Core<T> {
         }
         self.decode_slice_data(&pps, &header, source)?;
         let current = self.current.as_ref().expect("picture in progress");
-        if current.decoded < current.sps.picture_mbs(current.header.structure) {
+        if !current.complete() {
             return Ok(false);
         }
         self.finish_picture()?;
@@ -379,7 +405,7 @@ impl<T: H264Sample> Core<T> {
         // (and the serials) only for a new size or before serials could
         // wrap. Otherwise a 2 MB rewrite per 1080p picture, which also
         // evicted the reference blocks from the caches.
-        let picture_mbs = sps.picture_mbs(header.structure);
+        let picture_mbs = sps.picture_mbs(header.structure) * sps.coded_planes();
         let picture_slices = u32::try_from(picture_mbs).unwrap_or(u32::MAX);
         if self.slice_serial > u32::MAX - picture_slices {
             // Serials restart: states of earlier pictures must not look
@@ -389,7 +415,7 @@ impl<T: H264Sample> Core<T> {
             self.slice_serial = 0;
         }
         if self.mbs.len() != picture_mbs {
-            let states = self.free_motion(picture_mbs, sps.mbs());
+            let states = self.free_motion(picture_mbs, sps.mbs() * sps.coded_planes());
             let previous = core::mem::replace(&mut self.mbs, states);
             if !previous.is_empty() {
                 self.motion_pool.push(Arc::new(previous));
@@ -405,17 +431,19 @@ impl<T: H264Sample> Core<T> {
             slice_groups,
             first_slice: self.slice_serial + 1,
             slices: Vec::new(),
-            deblocker: RowDeblocker::default(),
-            decoded: 0,
+            deblockers: Default::default(),
+            decoded: [0; MAX_PLANES],
         });
         Ok(())
     }
 
     /// A frame buffer for a new frame or first field.
     fn new_frame(&mut self, sps: &Sps) -> Result<Picture<T>> {
-        let mut picture =
-            self.pool
-                .take(sps.width_mbs * 16, sps.height_mbs * 16, REFERENCE_BORDER)?;
+        let mut picture = self.pool.take_with_format(
+            (sps.width_mbs * 16, sps.height_mbs * 16),
+            sps.format,
+            REFERENCE_BORDER,
+        )?;
         if sps.monochrome {
             // 4:0:0 is output with mid-grey chroma (`1 << (BitDepthC − 1)`).
             let grey = T::from_i32(sps.depths.chroma.mid());
@@ -438,9 +466,11 @@ impl<T: H264Sample> Core<T> {
             Ok(picture) => return Ok(picture),
             Err(shared) => shared,
         };
-        let mut picture = self
-            .pool
-            .take(shared.width(), shared.height(), REFERENCE_BORDER)?;
+        let mut picture = self.pool.take_with_format(
+            (shared.width(), shared.height()),
+            shared.chroma_format(),
+            REFERENCE_BORDER,
+        )?;
         for plane in PlaneIndex::ALL {
             let source = shared.plane(plane).view().every_other_row(parity.index());
             picture
@@ -458,9 +488,11 @@ impl<T: H264Sample> Core<T> {
         let mut picture = match self.pool.reclaim(first.picture) {
             Ok(picture) => picture,
             Err(shared) => {
-                let mut copy = self
-                    .pool
-                    .take(shared.width(), shared.height(), REFERENCE_BORDER)?;
+                let mut copy = self.pool.take_with_format(
+                    (shared.width(), shared.height()),
+                    shared.chroma_format(),
+                    REFERENCE_BORDER,
+                )?;
                 for plane in PlaneIndex::ALL {
                     copy.plane_mut(plane)
                         .view_mut()
@@ -501,7 +533,8 @@ impl<T: H264Sample> Core<T> {
         ));
         // Within the picture's budget (`start_picture`) unless the stream
         // has more slices than macroblocks.
-        if current.slices.len() > current.sps.picture_mbs(current.header.structure) {
+        let coded_planes = current.sps.coded_planes();
+        if current.slices.len() > current.sps.picture_mbs(current.header.structure) * coded_planes {
             return Err(DecodeError::Malformed("more slices than macroblocks"));
         }
         self.slice_serial += 1;
@@ -531,14 +564,16 @@ impl<T: H264Sample> Core<T> {
         let ref_ids = lists.each_ref().map(|list| ids_of(list));
         let kind = Current::of(structure, header.mbaff);
         let size = (sps.width_mbs, picture_mbs);
-        let direct = direct_context(header, &sps, (&lists, &ref_ids), (kind, poc), size)?;
+        let colour_plane = header.colour_plane;
+        let plane = (colour_plane, sps.coded_planes());
+        let direct = direct_context(header, &sps, (&lists, &ref_ids), (kind, poc), (size, plane))?;
         let frame_weighting = weighting(
             header.weights.as_ref(),
             (header.slice_type, pps),
             &lists,
             poc,
         );
-        let dequantiser = dequantiser(&sps, pps);
+        let dequantiser = dequantiser(&sps, pps, colour_plane);
         // MBAFF: the field macroblocks' references by parity.
         let field_mbs = header
             .mbaff
@@ -554,10 +589,11 @@ impl<T: H264Sample> Core<T> {
             direct: direct.as_ref(),
             transform_8x8_mode: pps.transform_8x8_mode,
             constrained_intra_pred: pps.constrained_intra_pred,
-            monochrome: sps.monochrome,
+            chroma: sps.chroma,
             switching: header.switching.is_some(),
             dequantiser: &dequantiser,
             qp_bd_offset: 6 * sps.depths.luma.above_eight() as i32,
+            transform_bypass: sps.transform_bypass,
             pcm_bits: [sps.depths.luma.bits(), sps.depths.chroma.bits()],
         };
         let recon = ReconContext {
@@ -566,14 +602,15 @@ impl<T: H264Sample> Core<T> {
                 (&self.kernels, &self.dsp),
                 ([&lists[0], &lists[1]], structure),
                 frame_weighting,
-                sps.monochrome,
+                (sps.chroma, colour_plane),
                 sps.depths,
             ),
             constrained_intra_pred: pps.constrained_intra_pred,
-            monochrome: sps.monochrome,
+            chroma: sps.chroma,
             switching: header.switching,
             depths: sps.depths,
         };
+        let plane_mbs = picture_mbs * colour_plane..picture_mbs * (colour_plane + 1);
         let pair_fields = field_mbs
             .as_ref()
             .zip(field_direct.as_ref())
@@ -589,11 +626,11 @@ impl<T: H264Sample> Core<T> {
             params,
             recon,
             pair_fields,
-            planes: picture_planes(planes(&mut current.picture), structure),
+            planes: picture_planes(planes(&mut current.picture, colour_plane), structure),
             slices: &current.slices,
             first_slice: current.first_slice,
-            deblocker: &mut current.deblocker,
-            mbs: &mut self.mbs,
+            deblocker: &mut current.deblockers[colour_plane],
+            mbs: &mut self.mbs[plane_mbs],
             slice_groups: current.slice_groups.as_deref(),
             width_mbs: sps.width_mbs,
             field: structure.is_field(),
@@ -607,8 +644,8 @@ impl<T: H264Sample> Core<T> {
             #[cfg(feature = "analysis")]
             cabac: pps.cabac,
         };
-        decode_macroblocks(&mut decoder, source, (pps, header), &self.cavlc)?;
-        current.decoded += decoder.decoded;
+        decode_macroblocks(&mut decoder, source, (pps, header, sps.chroma), &self.cavlc)?;
+        current.decoded[colour_plane] += decoder.decoded;
         Ok(())
     }
 
@@ -625,7 +662,7 @@ impl<T: H264Sample> Core<T> {
             first_field,
             first_slice,
             slices,
-            mut deblocker,
+            mut deblockers,
             ..
         } = self.current.take().expect("picture in progress");
         #[cfg(feature = "analysis")]
@@ -634,26 +671,27 @@ impl<T: H264Sample> Core<T> {
             s.finish();
         }
         let structure = header.structure;
-        let ctx = DeblockContext {
-            dsp: &self.dsp,
-            mbs: &self.mbs,
-            width_mbs: sps.width_mbs,
-            first_slice,
-            slices: &slices,
-            monochrome: sps.monochrome,
-            depths: sps.depths,
-            field: structure.is_field(),
-        };
-        if header.mbaff {
-            // Filtered whole, pair by pair (`deblock::filter_mbaff`).
-            filter_mbaff(&mut planes(&mut picture), &ctx);
-        } else {
-            let last_row = sps.picture_height_mbs(structure) - 1;
-            deblocker.filter_through(
-                last_row,
-                &mut picture_planes(planes(&mut picture), structure),
-                &ctx,
-            );
+        let last_row = sps.picture_height_mbs(structure) - 1;
+        let picture_mbs = sps.picture_mbs(structure);
+        for (colour_plane, deblocker) in deblockers.iter_mut().enumerate().take(sps.coded_planes())
+        {
+            let ctx = DeblockContext {
+                dsp: &self.dsp,
+                mbs: &self.mbs[picture_mbs * colour_plane..picture_mbs * (colour_plane + 1)],
+                width_mbs: sps.width_mbs,
+                first_slice,
+                slices: &slices,
+                chroma: sps.chroma,
+                depths: sps.depths,
+                field: structure.is_field(),
+            };
+            if header.mbaff {
+                // Filtered whole, pair by pair (`deblock::filter_mbaff`).
+                filter_mbaff(&mut planes(&mut picture, colour_plane), &ctx);
+            } else {
+                let planes = &mut picture_planes(planes(&mut picture, colour_plane), structure);
+                deblocker.filter_through(last_row, planes, &ctx);
+            }
         }
         let reset = header.marking.resets();
         if header.reference {
@@ -731,15 +769,16 @@ impl<T: H264Sample> Core<T> {
 fn decode_macroblocks<T: H264Sample>(
     decoder: &mut SliceDecoder<'_, T>,
     source: SliceSource<'_>,
-    (pps, header): (&Pps, &SliceHeader),
+    (pps, header, chroma): (&Pps, &SliceHeader, ChromaArray),
     cavlc: &CavlcTables,
 ) -> Result<()> {
     let first = header.first_mb;
     match source {
         SliceSource::Whole(reader) if pps.cabac => {
             let data = reader.remaining_bytes();
-            let engine = Cabac::new(data, header.slice_type, header.cabac_init_idc, header.qp)?;
-            let mut syntax = CabacSyntax::new(engine);
+            let init = (header.slice_type, header.cabac_init_idc);
+            let engine = Cabac::new(data, init, header.qp, chroma.is_444())?;
+            let mut syntax = CabacSyntax::new(engine, chroma);
             if header.mbaff {
                 decoder.cabac_pairs(&mut syntax, first)?;
             } else {
@@ -747,7 +786,7 @@ fn decode_macroblocks<T: H264Sample>(
             }
         }
         SliceSource::Whole(reader) => {
-            let mut syntax = CavlcSyntax::<T>::new(reader, cavlc);
+            let mut syntax = CavlcSyntax::<T>::new(reader, cavlc, chroma);
             if header.mbaff {
                 decoder.cavlc_pairs(&mut syntax, first)?;
             } else {
@@ -760,6 +799,7 @@ fn decode_macroblocks<T: H264Sample>(
             ));
         }
         SliceSource::Partitioned(readers) => {
+            // Data partitioning is the Extended profile's: 4:2:0 (A.2.3).
             let cip = pps.constrained_intra_pred;
             let mut syntax = PartitionedCavlc::<T>::new(readers, cavlc, cip);
             decoder.cavlc(&mut syntax, header.first_mb)?;
@@ -857,7 +897,8 @@ impl<T: H264Sample> FieldMbLists<T> {
                 sps,
                 (&self.lists[p], &self.ids[p]),
                 (Current::PairField(Parity::BOTH[p]), self.pocs[p]),
-                size,
+                // One coded plane (`slice::check_mbaff`).
+                (size, (0, 1)),
             )
         });
         Ok([top?, bottom?])
@@ -892,11 +933,12 @@ impl<T: H264Sample> FieldMbLists<T> {
                     &self.lists[p],
                     self.pocs[p],
                 ),
-                sps.monochrome,
+                // MBAFF frames are 4:2:0 or 4:0:0 here (`slice::parse`).
+                (sps.chroma, 0),
                 sps.depths,
             ),
             constrained_intra_pred: pps.constrained_intra_pred,
-            monochrome: sps.monochrome,
+            chroma: sps.chroma,
             depths: sps.depths,
             switching: header.switching,
         };
@@ -920,7 +962,7 @@ fn direct_context<'a, T: H264Sample>(
     sps: &Sps,
     (lists, ids): (&'a Lists<T>, &'a ListIds),
     (kind, poc): (Current, i64),
-    size: (usize, usize),
+    (size, plane): ((usize, usize), (usize, usize)),
 ) -> Result<Option<DirectContext<'a>>> {
     (header.slice_type == SliceType::B)
         .then(|| {
@@ -930,19 +972,33 @@ fn direct_context<'a, T: H264Sample>(
                 &ids[0],
                 (kind, poc),
                 size,
+                plane,
             )
         })
         .transpose()
 }
 
-/// The scaling of the active parameter sets (§7.4.2.1.1.1, §8.5.9).
-fn dequantiser(sps: &Sps, pps: &Pps) -> Dequantiser {
+/// The scaling of the active parameter sets (§7.4.2.1.1.1, §8.5.9) for
+/// colour plane `colour_plane` (0 unless coded separately).
+fn dequantiser(sps: &Sps, pps: &Pps, colour_plane: usize) -> Dequantiser {
     let scaling = match &pps.scaling {
         Some(parsed) => scaling::resolve(parsed, sps.scaling_present.then_some(&sps.scaling)),
         None => sps.scaling,
     };
     let depths = [sps.depths.luma, sps.depths.chroma];
-    Dequantiser::new(LevelScale::new(&scaling), pps.chroma_qp_offset, depths)
+    // The 8x8 lists of each component that codes with them.
+    let lists_8x8 = scaling::LISTS_8X8_PER_PLANE
+        * if sps.chroma.is_444() || sps.separate_planes {
+            MAX_PLANES
+        } else {
+            1
+        };
+    Dequantiser::new(
+        LevelScale::new(&scaling, lists_8x8),
+        pps.chroma_qp_offset,
+        depths,
+        (sps.chroma, colour_plane),
+    )
 }
 
 /// The reference lists of a slice of picture `current` (§8.2.4), whose

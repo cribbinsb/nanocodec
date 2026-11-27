@@ -9,7 +9,8 @@
 //!
 //! Blocks are addressed by their 4x4 position (`x4`, `y4`) inside the
 //! macroblock; luma arrays are raster order (`y4 * 4 + x4`), chroma arrays
-//! raster order of the 2x2 4x4 blocks of each component.
+//! raster order of each component's 4x4 blocks: two per row (4:2:0, 4:2:2),
+//! or four, as luma, where Cb and Cr are coded like luma (4:4:4).
 
 use nc_encoder::Mv;
 
@@ -123,8 +124,9 @@ pub(super) struct MbState {
     /// `TotalCoeff(coeff_token)` (CAVLC) or the coded-block flag (CABAC) of
     /// each luma 4x4 block (AC only for `Intra_16x16`).
     pub total_coeff: [u8; 16],
-    /// Likewise for the chroma AC blocks of Cb and Cr.
-    pub chroma_total_coeff: [[u8; 4]; 2],
+    /// Likewise for the chroma AC blocks of Cb and Cr (4:2:0, 4:2:2), or
+    /// their luma-like 4x4 blocks (4:4:4).
+    pub chroma_total_coeff: [[u8; 16]; 2],
     /// CABAC `coded_block_flag` of the luma DC, Cb DC and Cr DC blocks.
     pub dc_coded: [bool; 3],
     /// Luma 4x4 blocks with non-zero coefficients for the deblocking filter
@@ -168,7 +170,7 @@ impl MbState {
         chroma_pred_mode: 0,
         intra_modes: [DC_PRED_MODE; 16],
         total_coeff: [0; 16],
-        chroma_total_coeff: [[0; 4]; 2],
+        chroma_total_coeff: [[0; 16]; 2],
         dc_coded: [false; 3],
         nonzero: 0,
         mvs: [[Mv::ZERO; 16]; LISTS],
@@ -277,6 +279,25 @@ impl MbState {
 
     pub fn cbp_chroma(&self) -> u8 {
         self.cbp >> CBP_CHROMA_SHIFT
+    }
+
+    /// `TotalCoeff` / coded flags of the luma-like 4x4 blocks of `plane`:
+    /// luma, or Cb and Cr coded like luma (4:4:4).
+    pub fn plane_total_coeff(&self, plane: usize) -> &[u8; 16] {
+        if plane == 0 {
+            &self.total_coeff
+        } else {
+            &self.chroma_total_coeff[plane - 1]
+        }
+    }
+
+    /// [`MbState::plane_total_coeff`], to write.
+    pub fn plane_total_coeff_mut(&mut self, plane: usize) -> &mut [u8; 16] {
+        if plane == 0 {
+            &mut self.total_coeff
+        } else {
+            &mut self.chroma_total_coeff[plane - 1]
+        }
     }
 
     /// Motion vector and reference index of list `list` of the 4x4 block

@@ -65,6 +65,12 @@ SUITES = {
     "vp9-libvpx": ("vp9", ROOT / "tools/ci/vp9_conformance_libvpx.json", DATA / "conformance/vp9/streams"),
     # ITU-T H.264.1 (AVCv1, FRExt, High 10): conformance_fetch.py --suite h264.
     "h264": ("h264", ROOT / "tools/ci/h264_conformance.json", DATA / "conformance/h264/streams"),
+    # Their 4:2:2 and 4:4:4 streams: conformance_fetch.py --suite h264-chroma.
+    "h264-chroma": ("h264", ROOT / "tools/ci/h264_conformance_chroma.json",
+                    DATA / "conformance/h264/streams"),
+    # x264 4:2:2 / 4:4:4 and lossless streams (tools/dev/h264_chroma_supplement.sh).
+    "h264-x264-chroma": ("h264", ROOT / "tools/ci/h264_conformance_x264_chroma.json",
+                         DATA / "conformance/h264/supplementary-chroma"),
     # x264 streams for I/P-only High tools (tools/dev/h264_conformance_supplement.sh).
     "h264-x264": ("h264", ROOT / "tools/ci/h264_conformance_x264.json",
                   DATA / "conformance/h264/supplementary"),

@@ -245,13 +245,21 @@ keeps in step with the decoders' rejection paths.
   and unspecified NAL unit types and NAL units with `nuh_layer_id` above 0 are an error instead of being
   ignored (§7.4.2.2), and an SPS with `sps_video_parameter_set_id` above 0 is rejected. Also 138 of 138
   short 8-bit streams we coded with VTM and VVenC to cover the tools one by one (our own streams, not a suite).
-- **H.264** (Baseline, Constrained Baseline, Extended, Main, High, High 10; progressive and interlaced:
+- **H.264** (Baseline, Constrained Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4
+  Predictive and their Intra profiles, CAVLC 4:4:4 Intra; 8 to 14 bits; progressive and interlaced:
   field pictures and MBAFF frames): all 190 of the 190 streams of the official ITU-T H.264.1 conformance
   suite's AVCv1, FRExt and Professional (High 10) sets, against JM (2026-11-27 natively, at the MBAFF
   landing; the record above had 110), the 75 interlaced ones (37 field-picture, 38 MBAFF) among them.
   Interlaced streams of x264 `--interlaced` and ffmpeg `-flags +ilme+ildct` (CABAC and CAVLC, B frames,
   spatial and temporal direct, weighted prediction) decode bit-exactly against ffmpeg. **Not yet**: MBAFF
-  frames with slice groups or data partitioning (Extended only; no stream of either in the suites). The suite's 4:2:2, 4:4:4, MVC and SVC streams are not fetched (other profiles, not supported).
+  frames with slice groups or data partitioning (Extended only; no stream of either in the suites). The
+  suite's 4:2:2 and 4:4:4 sets (fetched as their own suite, `h264-chroma`): 34 of 38 against JM
+  (2026-11-27 natively; 8-bit 7/7, 10-bit 14/18, 14-bit 13/13: every progressive one, separate colour
+  planes and lossless included, and the 2 field-picture ones); **not yet** the 4 MBAFF ones (MBAFF frames
+  in 4:2:2 and 4:4:4 are refused). Every 4:4:4 stream of the suite codes its colour planes separately, so
+  4:4:4 with Cb and Cr coded like luma and lossless coding in every chroma format are covered by ten x264
+  streams we made (`h264-x264-chroma`, 10/10, JM and ffmpeg agree on each). MVC and SVC streams are not
+  fetched (other profiles, not supported).
 - **AV1** (Main, 8- and 10-bit, 4:2:0 and 4:0:0), natively on 2026-11-27 at d489618bb
   ([record](results/conformance-2026-11-27-av1/summary.json)):
   - 790 of 889 streams of the official AOM **Argon** conformance suite (v2.1.1; the profile 0 core,

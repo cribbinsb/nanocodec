@@ -2,9 +2,11 @@
 //!
 //! Small normative tables are written out here with their spec references;
 //! the large CABAC tables are generated from openh264 (`generated`), as are
-//! the decoder's CAVLC code tables (`cavlc`).
+//! the decoder's CAVLC code tables (`cavlc`), except the 4:2:2 chroma DC
+//! ones (`cavlc_422`).
 
 pub mod cavlc;
+pub mod cavlc_422;
 mod generated;
 
 pub use generated::{

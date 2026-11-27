@@ -42,7 +42,8 @@ Ours is development build 23c962d8b, measured before 0.7.0's last encoder change
     ACT included; all its single-layer streams but two); not its nine multilayer streams (other
     profiles) or the 12/16-bit range extensions yet.
   - H.264: 190/190 of the official H.264.1 suite (its AVCv1, FRExt and High 10 sets), interlaced
-    streams (field pictures, MBAFF) included.
+    streams (field pictures, MBAFF) included. Its 4:2:2 / 4:4:4 sets (High 4:2:2, High 4:4:4
+    Predictive, up to 14 bits, separate colour planes, lossless): 34/38, not yet the 4 MBAFF ones.
   - AV1 and VP9: 242/242 libaom and 314/314 libvpx test vectors (encoder project vectors, not official
     suites). AV1: all three profiles (27/27 High and Professional streams we made with aomenc, 4:2:2,
     4:4:4, 12-bit, RGB). VP9: all four profiles.
