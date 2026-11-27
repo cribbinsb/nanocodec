@@ -422,39 +422,53 @@ impl<'a> Magnitudes<'a> {
     ) {
         // A nonzero AC level's sign is one bypass bit; any level's remainder
         // past the coded range is Exp-Golomb bypass bits (`write_golomb`).
-        let remainder = |counter: &mut BitCounter, level: i32| {
+        let remainder_q9 = |level: i32| -> u32 {
             if level > COEFF_BASE_RANGE + NUM_BASE_LEVELS {
-                counter.add_bypass(golomb_bits((level - MAX_BASE_BR_RANGE) as u32));
+                golomb_bits((level - MAX_BASE_BR_RANGE) as u32)
+                    * nc_encoder::symbol_cost::COST_UNITS_PER_BIT
+            } else {
+                0
             }
         };
         let last = self.steps.last();
         let (pos, at, _) = self.steps.step(last);
         let (v, level) = self.level(pos);
-        counter.add_q9(
-            base_eob_cdfs[base_eob_context(last, self.area)].cost_q9((level.min(3) - 1) as usize),
-        );
+        let mut base_q9 =
+            base_eob_cdfs[base_eob_context(last, self.area)].cost_q9((level.min(3) - 1) as usize);
         map.code_level::<_, PREPARED>(counter, range_cdfs, self.levels, pos, at, level);
         if last == 0 {
-            counter.add_q9(dc_sign.cost_q9(usize::from(v < 0)));
+            base_q9 += dc_sign.cost_q9(usize::from(v < 0));
         } else {
-            counter.add_bypass(1);
+            base_q9 += nc_encoder::symbol_cost::COST_UNITS_PER_BIT;
         }
-        remainder(counter, level);
-        let mut base_q9 = 0;
-        for c in (1..last).rev() {
-            let (pos, at, offset) = self.steps.step(c);
-            let (_, level) = self.level(pos);
-            let ctx = if PREPARED {
-                usize::from(contexts[pos] + offset)
-            } else {
-                ac_base_context(map.base_sum(at), offset)
-            };
-            base_q9 += base_cdfs[ctx].cost_q9(level.min(3) as usize);
-            // A zero level leaves the map as it was (zero).
-            if level != 0 {
-                map.code_level::<_, PREPARED>(counter, range_cdfs, self.levels, pos, at, level);
-                counter.add_bypass(1);
-                remainder(counter, level);
+        base_q9 += remainder_q9(level);
+        if PREPARED {
+            for c in (1..last).rev() {
+                let pos = usize::from(self.steps.pos[c]);
+                let offset = self.steps.nz_offset[c];
+                let level = i32::from(self.levels[pos]).abs();
+                let ctx = usize::from(contexts[pos] + offset);
+                base_q9 += base_cdfs[ctx].cost_q9(level.min(3) as usize);
+                if level != 0 {
+                    base_q9 += nc_encoder::symbol_cost::COST_UNITS_PER_BIT;
+                    if level > NUM_BASE_LEVELS {
+                        let at = usize::from(self.steps.at[c]);
+                        map.code_level::<_, true>(counter, range_cdfs, self.levels, pos, at, level);
+                        base_q9 += remainder_q9(level);
+                    }
+                }
+            }
+        } else {
+            for c in (1..last).rev() {
+                let (pos, at, offset) = self.steps.step(c);
+                let (_, level) = self.level(pos);
+                let ctx = ac_base_context(map.base_sum(at), offset);
+                base_q9 += base_cdfs[ctx].cost_q9(level.min(3) as usize);
+                // A zero level leaves the map as it was (zero).
+                if level != 0 {
+                    map.code_level::<_, false>(counter, range_cdfs, self.levels, pos, at, level);
+                    base_q9 += nc_encoder::symbol_cost::COST_UNITS_PER_BIT + remainder_q9(level);
+                }
             }
         }
         if last > 0 {
@@ -462,8 +476,7 @@ impl<'a> Magnitudes<'a> {
             base_q9 += base_cdfs[0].cost_q9(level.min(3) as usize);
             if level != 0 {
                 map.code_level::<_, PREPARED>(counter, range_cdfs, self.levels, 0, 0, level);
-                counter.add_q9(dc_sign.cost_q9(usize::from(v < 0)));
-                remainder(counter, level);
+                base_q9 += dc_sign.cost_q9(usize::from(v < 0)) + remainder_q9(level);
             }
         }
         counter.add_q9(base_q9);

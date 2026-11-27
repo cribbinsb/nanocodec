@@ -206,15 +206,6 @@ fn scan_order(tx: TxSize, ty: TxType) -> ScanOrder {
     }
 }
 
-#[inline]
-fn band(tx: TxSize, c: usize) -> usize {
-    usize::from(if tx == TxSize::Tx4 {
-        tables::BANDS_4X4[c]
-    } else {
-        tables::BANDS_8X8_PLUS[c]
-    })
-}
-
 /// `vp9_pt_energy_class` of a token magnitude.
 #[inline]
 fn energy(magnitude: i32) -> u8 {
@@ -695,11 +686,16 @@ fn cost_sized<const AREA: usize>(
         let position = usize::from(order.scan[c]);
         let magnitude = levels[position].abs();
         debug_assert!(magnitude <= MAX_LEVEL);
-        bits += bit_cost(magnitude != 0, p[1]);
-        needs_eob = magnitude != 0;
-        if magnitude != 0 {
-            bits += bit_cost(magnitude > 1, p[2]);
-            if magnitude > 1 {
+        if magnitude == 0 {
+            bits += bit_cost(false, p[1]);
+            needs_eob = false;
+        } else {
+            bits += bit_cost(true, p[1]);
+            needs_eob = true;
+            if magnitude == 1 {
+                bits += bit_cost(false, p[2]);
+            } else {
+                bits += bit_cost(true, p[2]);
                 write_magnitude(
                     &mut |bit, prob, _| bits += bit_cost(bit, prob),
                     magnitude,

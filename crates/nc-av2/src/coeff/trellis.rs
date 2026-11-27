@@ -586,23 +586,26 @@ impl CoeffRateModel for RateModel<'_> {
         for (&level, out) in candidates.iter().zip(bits) {
             debug_assert!(level >= offset, "the last coded level is nonzero");
             let sym = (level.min(base_limit) - offset) as usize;
-            let base_entry = &mut self.costs.base[base_key];
-            if base_entry.costs[sym] == UNPRICED {
+            let mut q9 = base_entry.costs[sym];
+            if q9 == UNPRICED {
                 models::base(&mut self.pricer, sym, self.block, family, base_context)
                     .expect("pricing codes nothing and cannot fail");
-                base_entry.costs[sym] = self.pricer.take_q9();
+                q9 = self.pricer.take_q9();
+                base_entry.costs[sym] = q9;
             }
-            let mut q9 = base_entry.costs[sym];
+            if level == 0 {
+                *out = q9 as f32 / COST_UNITS_PER_BIT as f32;
+                continue;
+            }
             if let Some(low_range) = low_range.filter(|_| level >= base_limit) {
                 q9 += low_range[(level - base_limit).min(MAX_LOW_RANGE) as usize];
             }
-            let mut extra_bits = 0;
-            if level != 0 {
-                q9 += sign_q9;
-                if level >= saturation {
-                    extra_bits = high_range_bits(level - saturation, FIRST_HIGH_RANGE_AVERAGE);
-                }
-            }
+            q9 += sign_q9;
+            let extra_bits = if level >= saturation {
+                high_range_bits(level - saturation, FIRST_HIGH_RANGE_AVERAGE)
+            } else {
+                0
+            };
             *out = (q9 + extra_bits * COST_UNITS_PER_BIT) as f32 / COST_UNITS_PER_BIT as f32;
         }
     }
