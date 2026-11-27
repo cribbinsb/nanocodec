@@ -466,10 +466,24 @@ pub(crate) fn rice_parameter(sum: u32, base: u32) -> u32 {
 }
 /// Bits of [`remainder`] coding `value` with Rice parameter `rice` (all
 /// bypass bins).
+#[inline]
 pub(crate) fn remainder_bits(value: u32, rice: u32) -> f32 {
-    let mut cost = BitCost::default();
-    remainder(&mut cost, value, rice).expect("pricing a remainder cannot fail");
-    cost.0
+    const CUTOFF: u32 = 5;
+    const MAX_PREFIX: u32 = 12;
+    let quotient = value >> rice;
+    let bits = if quotient < CUTOFF {
+        quotient + 1 + rice
+    } else {
+        let escape = (quotient - CUTOFF + 1).ilog2().min(MAX_PREFIX);
+        let prefix_bins = CUTOFF + escape + u32::from(escape < MAX_PREFIX);
+        let suffix_bits = if escape == MAX_PREFIX {
+            15
+        } else {
+            escape + rice
+        };
+        prefix_bins + suffix_bits
+    };
+    bits as f32
 }
 
 /// Limited Rice/escape code, cutoff five and 15-bit transform dynamic range.
