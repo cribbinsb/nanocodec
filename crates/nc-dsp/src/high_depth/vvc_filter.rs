@@ -99,7 +99,7 @@ impl VvcFilterFns {
         deblock_luma_edge: vvc_deblock::luma_edge_at::<u16>,
         deblock_luma: vvc_deblock::luma_at::<u16>,
         deblock_chroma_edge: vvc_deblock::chroma_edge_at::<u16>,
-        deblock_chroma: vvc_deblock::chroma_at::<u16>,
+        deblock_chroma: vvc_deblock::chroma_at::<u16, 2>,
         alf_filter_block_row: vvc_alf::filter_block_row_at::<u16>,
         alf_laplacians: vvc_alf::laplacians_at::<u16>,
         alf_classify: vvc_alf::classify_at,
@@ -715,6 +715,48 @@ impl DepthKernels<'_> {
         T::vvc_deblock_chroma_edge(self, dst, at, vertical, lines, beta, tc, large, boundary);
     }
 
+    /// [`Self::vvc_deblock_chroma_edge`] of `lines` filtered in segments of
+    /// `segment` lines, each decided on its first and last line: 2 where
+    /// chroma is subsampled along the edge (the SIMD tiers), 4 where it is
+    /// not (4:2:2 vertical and 4:4:4 edges; scalar, VTM
+    /// `xEdgeFilterChroma`).
+    ///
+    /// # Panics
+    /// As [`Self::vvc_deblock_chroma_edge`], or for a segment other than 2
+    /// or 4 lines or `lines` not a whole number of segments.
+    pub fn vvc_deblock_chroma_edge_segments<T: super::Pixel>(
+        self,
+        dst: &mut PlaneViewMut<'_, T>,
+        (at, vertical): ((usize, usize), bool),
+        (lines, segment): (usize, usize),
+        (beta, tc): (i32, i32),
+        (large, boundary): (bool, bool),
+    ) {
+        if segment == vvc_deblock::CHROMA_PAIR {
+            T::vvc_deblock_chroma_edge(self, dst, at, vertical, lines, beta, tc, large, boundary);
+            return;
+        }
+        assert!(segment == vvc_deblock::CHROMA_QUAD && lines.is_multiple_of(segment));
+        check_thresholds(beta, tc, self.depth);
+        let edge = vvc_chroma_edge_at(dst, at, vertical, lines, beta, tc, (large, boundary));
+        vvc_deblock::chroma_edge_quads_at(dst.data_mut(), &edge, self.depth);
+    }
+
+    /// [`Self::vvc_deblock_chroma`] of four rows decided on rows 0 and 3
+    /// (scalar; see [`Self::vvc_deblock_chroma_edge_segments`]).
+    ///
+    /// # Panics
+    /// As [`Self::vvc_deblock_chroma`].
+    pub fn vvc_deblock_chroma_quad<T: super::Pixel>(
+        self,
+        edge: &mut [[T; 8]; 4],
+        (beta, tc): (i32, i32),
+        (large, boundary): (bool, bool),
+    ) {
+        check_thresholds(beta, tc, self.depth);
+        vvc_deblock::chroma_at(edge, beta, tc, large, boundary, self.depth);
+    }
+
     /// [`crate::Dsp::vvc_deblock_chroma`] at this depth (`beta`, `tc` as
     /// for [`Self::vvc_deblock_luma_segment`]).
     ///
@@ -835,6 +877,23 @@ impl DepthKernels<'_> {
         out: &mut [T],
     ) {
         T::vvc_alf_cross_row(self, rows, coefficients, out);
+    }
+
+    /// [`Self::vvc_alf_cross_row`] of chroma that is not horizontally
+    /// subsampled (4:4:4): each chroma sample's luma is the sample under it.
+    /// Scalar (the profiles that need it are not speed-critical here).
+    ///
+    /// # Panics
+    /// As [`Self::vvc_alf_cross_row`], with rows of `out.len() + 2` samples.
+    pub fn vvc_alf_cross_row_unsubsampled<T: super::Pixel>(
+        self,
+        rows: &[&[T]; 4],
+        coefficients: [i16; 7],
+        out: &mut [T],
+    ) {
+        vvc_alf::check_depth(self.depth);
+        vvc_alf::check_cross_row_step(rows, coefficients, out, 1);
+        vvc_alf::cross_row_step_at(rows, coefficients, (out, 1), self.depth);
     }
 }
 

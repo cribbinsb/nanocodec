@@ -38,6 +38,7 @@ impl Parser<'_> {
             mts: 0,
             luma_mode: intra::PLANAR,
             chroma_mode: intra::PLANAR,
+            chroma_mip: false,
             qp: 0,
             chroma_offsets: [0; 3],
             tile: self.ctu.tile,

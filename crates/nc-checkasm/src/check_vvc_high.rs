@@ -615,9 +615,8 @@ fn check_refinement_and_gpm(
         }
     }
     for &(cu_w, cu_h) in &[(8, 8), (16, 8), (16, 16), (32, 16), (64, 32)] {
-        for chroma in [false, true] {
-            let sub = usize::from(chroma);
-            let (w, h) = (cu_w >> sub, cu_h >> sub);
+        for subsampling in [(0, 0), (1, 0), (1, 1)] {
+            let (w, h) = (cu_w >> subsampling.0, cu_h >> subsampling.1);
             let a: Vec<i16> = (0..w * h)
                 .map(|_| (rng.below(36000) as i32 - 6000) as i16)
                 .collect();
@@ -628,12 +627,26 @@ fn check_refinement_and_gpm(
                 let mask = VvcGeometric::new((cu_w, cu_h), split);
                 for origin in [(0, 0), (4, 8), (600, 12)] {
                     let mut out = [vec![0u16; w * h], vec![0u16; w * h]];
-                    cand.vvc_geometric_blend(mask, origin, (w, h), chroma, (&a, &b), &mut out[0]);
-                    refer.vvc_geometric_blend(mask, origin, (w, h), chroma, (&a, &b), &mut out[1]);
+                    cand.vvc_geometric_blend(
+                        mask,
+                        origin,
+                        (w, h),
+                        subsampling,
+                        (&a, &b),
+                        &mut out[0],
+                    );
+                    refer.vvc_geometric_blend(
+                        mask,
+                        origin,
+                        (w, h),
+                        subsampling,
+                        (&a, &b),
+                        &mut out[1],
+                    );
                     report.cases += 1;
                     if out[0] != out[1] {
                         report.failures.push(format!(
-                            "u16 vvc_geometric_blend {depth:?} cu={cu_w}x{cu_h} chroma={chroma} split={split} origin={origin:?}"
+                            "u16 vvc_geometric_blend {depth:?} cu={cu_w}x{cu_h} subsampling={subsampling:?} split={split} origin={origin:?}"
                         ));
                     }
                 }

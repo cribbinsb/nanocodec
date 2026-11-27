@@ -110,6 +110,18 @@ const HALF_SAMPLE: i32 = 8;
 /// `SbTMVP` CU (H.266 §8.8.3.4: 8 luma samples).
 const SUBBLOCK_EDGE_GRID: usize = 8;
 
+/// The chroma edge grid in chroma samples (H.266 §8.8.3.3), and the
+/// smallest chroma block side on both sides of a long-filtered edge.
+const CHROMA_EDGE_GRID: usize = 8;
+
+/// The most chroma lines one call of the chroma edge kernel filters.
+const MAX_CHROMA_LINES: usize = 8;
+
+/// Chroma lines of one 4-luma-sample cell along an edge: 2 where chroma
+/// is subsampled along it, 4 where it is not.
+const CHROMA_PAIR: usize = 2;
+const CHROMA_QUAD: usize = 4;
+
 /// Samples along an edge segment whose ends set the LADF luma level.
 const LADF_SEGMENT: usize = 4;
 
@@ -623,7 +635,14 @@ fn apply_chroma<T: Pixel>(
     let (p_off, along_step) = if horizontal { (stride, 1) } else { (1, stride) };
     let depth = nc_common::BitDepth::of::<T>(dsp.depth());
     let bd_offset = crate::decoder_headers::qp_bd_offset(depth);
-    for perp in (16..perp_limit).step_by(16) {
+    // Chroma edges lie on an 8-sample chroma grid (§8.8.3.3); a 4-luma
+    // grid cell holds `cell_lines` chroma lines along the edge.
+    let (sx, sy) = sequence.subsampling();
+    let (perp_shift, along_shift) = if horizontal { (sy, sx) } else { (sx, sy) };
+    let edge_step = CHROMA_EDGE_GRID << perp_shift;
+    let cell_lines = 4 >> along_shift;
+    let max_run = MAX_CHROMA_LINES / cell_lines;
+    for perp in (edge_step..perp_limit).step_by(edge_step) {
         if closed_positions.contains(&(perp as u32)) {
             continue;
         }
@@ -638,7 +657,7 @@ fn apply_chroma<T: Pixel>(
             let at = (y >> 2) * stride + (x >> 2);
             let (p_raw, q_raw) = (grid[at - p_off], grid[at]);
             let mut run = 1usize;
-            while run < 4
+            while run < max_run
                 && along + 4 * run < along_limit
                 && grid[at + run * along_step - p_off] == p_raw
                 && grid[at + run * along_step] == q_raw
@@ -658,7 +677,9 @@ fn apply_chroma<T: Pixel>(
                 continue;
             }
             let sides = (&headers[usize::from(p.unit.slice)], header);
-            let large = p.size_perp(1, horizontal) >= 16 && q.size_perp(1, horizontal) >= 16;
+            // The long filter needs 8 chroma samples on each side.
+            let large = p.size_perp(1, horizontal) >> perp_shift >= CHROMA_EDGE_GRID
+                && q.size_perp(1, horizontal) >> perp_shift >= CHROMA_EDGE_GRID;
             for plane in [PlaneIndex::U, PlaneIndex::V] {
                 let bs = chroma_strength(p, q, plane as usize);
                 if bs == 0 || (bs == 1 && !large) {
@@ -678,8 +699,8 @@ fn apply_chroma<T: Pixel>(
                     picture,
                     dsp,
                     plane,
-                    (x / 2, y / 2),
-                    run,
+                    (x >> sx, y >> sy),
+                    (run * cell_lines, cell_lines),
                     horizontal,
                     (beta, tc),
                     (large, boundary),
@@ -842,18 +863,20 @@ fn filter_luma<T: Pixel>(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Filter `lines` chroma lines of an edge from `(cx, cy)`, decided in
+/// segments of `segment` lines: the chroma lines of one 4-luma-sample grid
+/// cell (VTM `xEdgeFilterChroma`).
 fn filter_chroma_run<T: Pixel>(
     picture: &mut Picture<T>,
     dsp: DepthKernels<'_>,
     plane: PlaneIndex,
     (cx, cy): (usize, usize),
-    run: usize,
+    (lines, segment): (usize, usize),
     horizontal: bool,
     (beta, tc): (i32, i32),
     (large, boundary): (bool, bool),
 ) {
     const REACH: usize = 4;
-    let lines = 2 * run;
     let (vw, vh) = {
         let view = picture.plane(plane).view();
         (view.width(), view.height())
@@ -865,27 +888,30 @@ fn filter_chroma_run<T: Pixel>(
     };
     if inside {
         let mut view = picture.plane_mut(plane).view_mut();
-        dsp.vvc_deblock_chroma_edge(
+        dsp.vvc_deblock_chroma_edge_segments(
             &mut view,
-            (cx, cy),
-            !horizontal,
-            lines,
-            beta,
-            tc,
-            large,
-            boundary,
+            ((cx, cy), !horizontal),
+            (lines, segment),
+            (beta, tc),
+            (large, boundary),
         );
         return;
     }
-    for k in 0..run {
+    for line in (0..lines).step_by(segment) {
         let at = if horizontal {
-            (cx + 2 * k, cy)
+            (cx + line, cy)
         } else {
-            (cx, cy + 2 * k)
+            (cx, cy + line)
         };
-        let mut edge = gather::<T, 2, { 2 * REACH }>(picture, plane, at, horizontal);
-        dsp.vvc_deblock_chroma(&mut edge, beta, tc, large, boundary);
-        store(picture, plane, at, horizontal, &edge);
+        if segment == CHROMA_PAIR {
+            let mut edge = gather::<T, CHROMA_PAIR, { 2 * REACH }>(picture, plane, at, horizontal);
+            dsp.vvc_deblock_chroma(&mut edge, beta, tc, large, boundary);
+            store(picture, plane, at, horizontal, &edge);
+        } else {
+            let mut edge = gather::<T, CHROMA_QUAD, { 2 * REACH }>(picture, plane, at, horizontal);
+            dsp.vvc_deblock_chroma_quad(&mut edge, (beta, tc), (large, boundary));
+            store(picture, plane, at, horizontal, &edge);
+        }
     }
 }
 

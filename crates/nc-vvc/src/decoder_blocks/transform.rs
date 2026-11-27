@@ -94,7 +94,7 @@ pub(crate) fn inverse_residuals(
                 } else {
                     transform.chroma_block.unwrap()
                 };
-                let size = (block.width() >> channel, block.height() >> channel);
+                let size = sequence.scaled(plane != 0, (block.width(), block.height()));
                 let qp = qp(quant, transform.joint, plane, sequence, header);
                 let levels = &transform.levels[plane];
                 let residual = &mut transform.residuals[plane];
@@ -152,12 +152,14 @@ fn inverse_transform(
     levels: &[i32],
     residual: &mut [i16],
 ) {
+    // CCLM chroma takes the collocated luma mode, unmapped (VTM
+    // `xInvLfnst`); other chroma its `IntraPredModeC`.
     let direction = if unit.mip.is_some() {
         0
     } else if unit.channel == 0 || unit.chroma_mode >= 67 {
         unit.luma_mode
     } else {
-        unit.chroma_mode
+        super::reconstruct::chroma_direction(unit, sequence)
     };
     let lfnst = (unit.lfnst != 0 && (plane == 0 || !unit.combined)).then(|| VvcLfnst {
         index: unit.lfnst,

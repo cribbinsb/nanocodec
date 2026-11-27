@@ -413,7 +413,7 @@ fn filter_ctb<T: Pixel>(
         y0,
         x1,
         y1,
-        size,
+        size: (size, size),
         width: pw,
         height: ph,
     };

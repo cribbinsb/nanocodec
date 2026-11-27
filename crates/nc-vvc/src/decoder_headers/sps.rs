@@ -1,6 +1,6 @@
-//! H.266 §7.3.2.4 single-layer Main 10 sequence parameter sets (8 to 10
-//! bits). Geometry, DPB and coding tools are parsed before any picture
-//! allocation.
+//! H.266 §7.3.2.4 single-layer sequence parameter sets of the Main 10 and
+//! Main 10 4:4:4 profiles (8 to 10 bits; 4:0:0, 4:2:0, 4:2:2 and 4:4:4).
+//! Geometry, DPB and coding tools are parsed before any picture allocation.
 use super::{
     DecodeError, Reader, Result,
     ptl::Profile,
@@ -8,7 +8,7 @@ use super::{
     tools::{Tools, Transforms},
     vui,
 };
-use nc_common::{BitDepth, ColourInfo};
+use nc_common::{BitDepth, ChromaFormat, ColourInfo};
 
 /// The deepest samples of the Main 10 profiles (H.266 A.3.1:
 /// `sps_bitdepth_minus8` in 0..=2).
@@ -56,7 +56,13 @@ impl Partition {
 pub(crate) struct Sequence {
     pub id: u8,
     pub profile: Profile,
+    /// Whether the pictures have chroma planes (`sps_chroma_format_idc` 1
+    /// to 3).
     pub chroma: bool,
+    /// The chroma format of the pictures (`sps_chroma_format_idc`, Table 2);
+    /// a monochrome sequence's pictures are 4:2:0 pictures whose chroma is
+    /// never coded or output.
+    pub format: ChromaFormat,
     pub ctu_log2: u8,
     pub dimensions: [u32; 2],
     pub crop: [u32; 4],
@@ -105,11 +111,7 @@ impl Sequence {
         if max_layer > 6 {
             return Err(DecodeError::Malformed("VVC temporal sublayers"));
         }
-        let chroma = match r.bits(2)? {
-            0 => false,
-            1 => true,
-            _ => return Err(DecodeError::Unsupported("VVC non-Main chroma format")),
-        };
+        let (chroma, format) = chroma_format(r.bits(2)?);
         let ctu_log2 = r.bits(2)? + 5;
         if ctu_log2 > 7 {
             return Err(DecodeError::Malformed("VVC CTU size"));
@@ -121,7 +123,8 @@ impl Sequence {
         let gdr = r.flag()?;
         let resampling = r.flag()?;
         let resolution_change = resampling && r.flag()?;
-        let (dimensions, crop, subpictures, depth) = geometry(&mut r, chroma, ctu_log2 as u8)?;
+        let (dimensions, crop, subpictures, depth) =
+            geometry(&mut r, crop_units(chroma, format), ctu_log2 as u8)?;
         let entropy_sync = r.flag()?;
         let entry_offsets = r.flag()?;
         let (poc_bits, poc_msb_bits) = poc_widths(&mut r)?;
@@ -148,7 +151,7 @@ impl Sequence {
         let transforms = Transforms::parse(&mut r, chroma, qp_bd_offset(depth))?;
         let tools = Tools::parse(
             &mut r,
-            (chroma, depth),
+            (chroma.then_some(format), depth, max_transform_log2),
             ctu_log2,
             poc_bits,
             dimensions,
@@ -170,6 +173,7 @@ impl Sequence {
             id,
             profile,
             chroma,
+            format,
             ctu_log2: ctu_log2 as u8,
             dimensions,
             crop,
@@ -201,6 +205,47 @@ impl Sequence {
     pub fn qp_bd_offset(&self) -> i32 {
         qp_bd_offset(self.depth)
     }
+
+    /// Log2 of `SubWidthC` and `SubHeightC` (Table 2): the chroma planes'
+    /// subsampling.
+    pub fn subsampling(&self) -> (usize, usize) {
+        self.format.subsampling()
+    }
+
+    /// A luma-sample size or position `(x, y)` in the samples of channel
+    /// `chroma` (luma when false): divided by `SubWidthC` and `SubHeightC`
+    /// for chroma.
+    pub fn scaled(&self, chroma: bool, (x, y): (usize, usize)) -> (usize, usize) {
+        if chroma {
+            let (sx, sy) = self.subsampling();
+            (x >> sx, y >> sy)
+        } else {
+            (x, y)
+        }
+    }
+
+    /// `SubWidthC` and `SubHeightC` (Table 2; 1 for monochrome): the unit
+    /// of conformance and scaling window offsets.
+    pub fn crop_units(&self) -> [u32; 2] {
+        crop_units(self.chroma, self.format)
+    }
+}
+
+/// Whether `sps_chroma_format_idc` codes chroma, and the pictures' format
+/// (Table 2; a monochrome sequence's pictures are 4:2:0).
+fn chroma_format(idc: u32) -> (bool, ChromaFormat) {
+    match idc {
+        0 => (false, ChromaFormat::Yuv420),
+        1 => (true, ChromaFormat::Yuv420),
+        2 => (true, ChromaFormat::Yuv422),
+        _ => (true, ChromaFormat::Yuv444),
+    }
+}
+
+/// `SubWidthC` and `SubHeightC` of a format (Table 2; 1 when monochrome).
+fn crop_units(chroma: bool, format: ChromaFormat) -> [u32; 2] {
+    let (x, y) = if chroma { format.subsampling() } else { (0, 0) };
+    [1 << x, 1 << y]
 }
 
 /// `QpBdOffset` of samples of `depth` (H.266 §7.4.3.4).
@@ -271,7 +316,7 @@ const MAX_PICTURE_SIDE: u32 = 16_888;
 /// The picture size, conformance window, subpictures and bit depth.
 fn geometry(
     r: &mut Reader<'_>,
-    chroma: bool,
+    units: [u32; 2],
     ctu_log2: u8,
 ) -> Result<([u32; 2], [u32; 4], Subpictures, BitDepth)> {
     let dimensions = [
@@ -286,9 +331,8 @@ fn geometry(
         for value in &mut crop {
             *value = r.ue(4096, "VVC conformance crop")?;
         }
-        let scale = if chroma { 2 } else { 1 };
-        if scale * (crop[0] + crop[1]) >= dimensions[0]
-            || scale * (crop[2] + crop[3]) >= dimensions[1]
+        if units[0] * (crop[0] + crop[1]) >= dimensions[0]
+            || units[1] * (crop[2] + crop[3]) >= dimensions[1]
         {
             return Err(DecodeError::Malformed(
                 "VVC conformance crop exceeds picture",

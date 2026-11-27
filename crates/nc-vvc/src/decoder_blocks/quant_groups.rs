@@ -224,9 +224,9 @@ impl Parser<'_> {
             && self.groups.enabled[1]
             && !self.groups.offset_coded[self.offset_tree(unit.channel)]
         {
-            // A chroma tree measures its own (half-size) block.
-            let shift = usize::from(separate);
-            if n.width >> shift > 64 || n.height >> shift > 64 || chroma_coded {
+            // A chroma tree measures its own (subsampled) block.
+            let (width, height) = self.sequence.scaled(separate, (n.width, n.height));
+            if width > 64 || height > 64 || chroma_coded {
                 self.groups.offset_index = self.chroma_offset_index(r)?;
                 let tree = self.offset_tree(unit.channel);
                 self.groups.offset_coded[tree] = true;

@@ -214,7 +214,7 @@ pub(super) fn inside(
 
 /// Copy a block's prediction from the picture's reconstruction so far
 /// (before the loop filters), displaced by the block vector; chroma uses the
-/// halved vector (§8.6.3).
+/// vector divided by the subsampling (§8.6.3).
 pub(super) fn predict<T: nc_common::Sample>(
     picture: &Picture<T>,
     plane: PlaneIndex,
@@ -222,11 +222,11 @@ pub(super) fn predict<T: nc_common::Sample>(
     (x, y, width, height): (usize, usize, usize, usize),
     out: &mut [T],
 ) {
-    let shift = FRACTION_BITS + u32::from(plane != PlaneIndex::Y);
+    let (sx, sy) = picture.chroma_format().plane_subsampling(plane);
     // Motion derivation accepted the vector (`inside`), so the region exists.
     if let Some(source) = picture.plane(plane).region(
-        x as isize + (vector.x >> shift) as isize,
-        y as isize + (vector.y >> shift) as isize,
+        x as isize + (vector.x >> (FRACTION_BITS + sx as u32)) as isize,
+        y as isize + (vector.y >> (FRACTION_BITS + sy as u32)) as isize,
         width,
         height,
     ) {

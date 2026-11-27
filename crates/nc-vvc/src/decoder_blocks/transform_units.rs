@@ -172,6 +172,9 @@ impl Parser<'_> {
                 } else {
                     transform.chroma_block.unwrap()
                 };
+                let (width, height) = self
+                    .sequence
+                    .scaled(plane != 0, (block.width(), block.height()));
                 (transform.spans[plane], transform.stats[plane]) =
                     if transform.skip[plane] && !self.header.ts_residual_disabled {
                         (
@@ -179,7 +182,7 @@ impl Parser<'_> {
                                 reader,
                                 &mut self.skip_coefficients,
                                 self.arena,
-                                (block.width() >> channel, block.height() >> channel),
+                                (width, height),
                                 unit.bdpcm[channel] != 0,
                             )?,
                             coeff::CoeffStats::default(),
@@ -189,8 +192,8 @@ impl Parser<'_> {
                             reader,
                             &mut self.coefficients,
                             self.arena,
-                            block.width() >> channel,
-                            block.height() >> channel,
+                            width,
+                            height,
                             channel,
                             self.header.dependent_quant,
                             self.header.sign_hiding,

@@ -295,11 +295,15 @@ def probe_h264(path):
 
 
 VVC_PROFILES = {"Main 10": "Main 10", "65": "Main 10 Still Picture",
-                "Main 10 Still Picture": "Main 10 Still Picture"}
+                "Main 10 Still Picture": "Main 10 Still Picture",
+                "Main 10 4:4:4": "Main 10 4:4:4", "33": "Main 10 4:4:4",
+                "97": "Main 10 4:4:4 Still Picture",
+                "Main 10 4:4:4 Still Picture": "Main 10 4:4:4 Still Picture"}
 #: ffprobe pixel formats: chroma format and bit depth.
 PIXEL_FORMATS = {"gray": ("4:0:0", 8), "yuv420p": ("4:2:0", 8), "gray10le": ("4:0:0", 10),
-                 "yuv420p10le": ("4:2:0", 10), "yuv422p10le": ("4:2:2", 10),
-                 "yuv444p10le": ("4:4:4", 10), "yuv444p": ("4:4:4", 8)}
+                 "yuv420p10le": ("4:2:0", 10), "yuv422p": ("4:2:2", 8),
+                 "yuv422p10le": ("4:2:2", 10), "yuv444p10le": ("4:4:4", 10),
+                 "yuv444p": ("4:4:4", 8)}
 
 
 def probe_vvc(path):

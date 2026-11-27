@@ -1112,10 +1112,11 @@ impl Region {
 
     /// The same region in a plane subsampled by two both ways (4:2:0
     /// chroma).
-    pub(crate) fn halved(&self) -> Self {
+    /// The region in samples of a plane subsampled by `(sx, sy)`.
+    pub(crate) fn scaled(&self, (sx, sy): (usize, usize)) -> Self {
         let (x, y, w, h) = self.rect;
         Self {
-            rect: (x / 2, y / 2, w / 2, h / 2),
+            rect: (x >> sx, y >> sy, w >> sx, h >> sy),
             ..*self
         }
     }

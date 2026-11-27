@@ -131,7 +131,7 @@ pub(crate) type GeometricBlend16Fn = unsafe fn(
     VvcGeometric,
     (usize, usize),
     (usize, usize),
-    bool,
+    (usize, usize),
     (&[i16], &[i16]),
     &mut [u16],
     BitDepth,
@@ -569,7 +569,7 @@ pub trait Pixel:
         mask: VvcGeometric,
         origin: (usize, usize),
         size: (usize, usize),
-        chroma: bool,
+        subsampling: (usize, usize),
         sources: (&[i16], &[i16]),
         out: &mut [Self],
     );
@@ -832,13 +832,13 @@ impl Pixel for u8 {
         mask: VvcGeometric,
         origin: (usize, usize),
         size: (usize, usize),
-        chroma: bool,
+        subsampling: (usize, usize),
         sources: (&[i16], &[i16]),
         out: &mut [u8],
     ) {
         kernels
             .dsp
-            .vvc_geometric_blend(mask, origin, size, chroma, sources, out);
+            .vvc_geometric_blend(mask, origin, size, subsampling, sources, out);
     }
 
     fn vvc_dmvr_bilinear(
@@ -1174,7 +1174,7 @@ impl Pixel for u16 {
         mask: VvcGeometric,
         origin: (usize, usize),
         size: (usize, usize),
-        chroma: bool,
+        subsampling: (usize, usize),
         sources: (&[i16], &[i16]),
         out: &mut [u16],
     ) {
@@ -1190,7 +1190,7 @@ impl Pixel for u16 {
                 mask,
                 origin,
                 size,
-                chroma,
+                subsampling,
                 sources,
                 out,
                 kernels.depth,
@@ -1579,11 +1579,11 @@ impl DepthKernels<'_> {
         mask: VvcGeometric,
         origin: (usize, usize),
         size: (usize, usize),
-        chroma: bool,
+        subsampling: (usize, usize),
         sources: (&[i16], &[i16]),
         out: &mut [T],
     ) {
-        T::vvc_geometric_blend(self, mask, origin, size, chroma, sources, out);
+        T::vvc_geometric_blend(self, mask, origin, size, subsampling, sources, out);
     }
 
     /// [`Dsp::vvc_dmvr_bilinear`] at this depth (H.266 §8.5.3.2.2: `shift1 =

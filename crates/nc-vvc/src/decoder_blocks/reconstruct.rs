@@ -5,7 +5,7 @@ use super::{
     references::{Availability, RefScratch, References},
     transform::{decode_plane_residual, primary_kinds},
 };
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{ChromaFormat, Picture, PlaneIndex};
 use nc_dsp::{DepthKernels, Pixel, VvcIntraMode};
 
 fn channel_range(unit: &Unit) -> std::ops::Range<usize> {
@@ -25,8 +25,8 @@ pub(crate) struct ReconScratch<T: Pixel> {
     cclm: cclm::CclmScratch<T>,
     levels: Box<[i32; 64 * 64]>,
     residual: Box<[i16; 64 * 64]>,
-    joint_cb: Box<[i16; 32 * 32]>,
-    joint_cr: Box<[i16; 32 * 32]>,
+    joint_cb: Box<[i16; 64 * 64]>,
+    joint_cr: Box<[i16; 64 * 64]>,
     factors: Vec<u8>,
     prediction_buf: Vec<T>,
     available: Availability,
@@ -40,8 +40,8 @@ impl<T: Pixel> Default for ReconScratch<T> {
             cclm: cclm::CclmScratch::default(),
             levels: Box::new([0; 64 * 64]),
             residual: Box::new([0; 64 * 64]),
-            joint_cb: Box::new([0; 32 * 32]),
-            joint_cr: Box::new([0; 32 * 32]),
+            joint_cb: Box::new([0; 64 * 64]),
+            joint_cr: Box::new([0; 64 * 64]),
             factors: Vec::new(),
             prediction_buf: vec![T::default(); 64 * 64],
             available: Availability::default(),
@@ -91,7 +91,7 @@ pub(crate) fn reconstruct<T: Pixel>(
     scratch.available.reset(
         dimensions,
         sequence.entropy_sync.then_some(sequence.ctu_log2),
-        max_tile,
+        (max_tile, sequence.subsampling()),
     );
     let mut chroma_scale = reshape.filter(|(_, enabled)| *enabled).map(|(model, _)| {
         super::reshape::ChromaScale::new(model, units, dimensions, sequence.ctu_log2)
@@ -169,7 +169,7 @@ fn prepare_joint_chroma<T: Pixel>(
     let Some(cb_blk) = transform.chroma_block.filter(|_| !coeffs.is_empty()) else {
         return false;
     };
-    let c_size = (cb_blk.width() >> 1, cb_blk.height() >> 1);
+    let c_size = sequence.scaled(true, (cb_blk.width(), cb_blk.height()));
     let c_area = c_size.0 * c_size.1;
     decode_plane_residual(
         dsp,
@@ -216,13 +216,8 @@ fn reconstruct_plane_block<T: Pixel>(
     }) else {
         return;
     };
-    let shift = usize::from(index != 0);
-    let (x, y, width, height) = (
-        n.x >> shift,
-        n.y >> shift,
-        n.width() >> shift,
-        n.height() >> shift,
-    );
+    let (x, y) = env.sequence.scaled(index != 0, (n.x, n.y));
+    let (width, height) = env.sequence.scaled(index != 0, (n.width(), n.height()));
     let area = width * height;
     let overlay = unit.sbt.is_some() && transform_index != 0;
     let has_residual = if transform.joint != 0 && index != 0 {
@@ -286,7 +281,15 @@ fn reconstruct_plane_block<T: Pixel>(
         env.dsp.vvc_forward_lmcs(model, prediction);
     }
     if let Some(ciip_planes) = unit_env.ciip {
-        super::ciip::blend(unit, n, index, &ciip_planes[index], prediction, env.dsp);
+        let subsampling = picture.chroma_format().plane_subsampling(plane);
+        super::ciip::blend(
+            unit,
+            n,
+            subsampling,
+            &ciip_planes[index],
+            prediction,
+            env.dsp,
+        );
     }
     if has_residual {
         let res = prepare_residual_slice(
@@ -414,17 +417,13 @@ fn predict_into<T: Pixel>(
     prediction: &mut [T],
 ) {
     let plane = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V][index];
-    let shift = usize::from(index != 0);
-    let (x, y, width, height) = (
-        block.x >> shift,
-        block.y >> shift,
-        block.width() >> shift,
-        block.height() >> shift,
-    );
+    let channel = usize::from(index != 0);
+    let (x, y) = sequence.scaled(index != 0, (block.x, block.y));
+    let (width, height) = sequence.scaled(index != 0, (block.width(), block.height()));
     let direction = if index == 0 {
         unit.luma_mode
     } else {
-        unit.chroma_mode
+        chroma_direction(unit, sequence)
     };
     if unit.motion.is_some() {
         super::inter_prediction::predict_unit(
@@ -455,11 +454,14 @@ fn predict_into<T: Pixel>(
             refs.corner,
             prediction,
         );
-    } else if unit.bdpcm[shift] != 0 || (index == 0 && unit.mip.is_some()) {
+    } else if unit.bdpcm[channel] != 0
+        || (index == 0 && unit.mip.is_some())
+        || (index != 0 && unit.chroma_mip)
+    {
         predict_from_edges(
             unit,
             (picture, available),
-            (plane, shift),
+            (plane, channel),
             (x, y, width, height),
             dsp,
             &mut scratch.refs,
@@ -505,12 +507,28 @@ fn predict_into<T: Pixel>(
     }
 }
 
-/// BDPCM (H.266 §8.4.5.2.12) or MIP (§8.4.5.2.2) prediction of `plane`
-/// (channel `shift`) of `unit`'s block at `rect` from its unfiltered edges.
+/// The intra prediction mode of `unit`'s chroma (`IntraPredModeC`, H.266
+/// §8.4.3): its coded or derived direction, mapped through Table 20 in
+/// 4:2:2 (CCLM modes, 67 to 69, are not mapped).
+pub(super) fn chroma_direction(unit: &Unit, sequence: &Sequence) -> u8 {
+    let mode = unit.chroma_mode;
+    if sequence.format == ChromaFormat::Yuv422 && mode < CCLM_FIRST_MODE {
+        crate::intra::CHROMA_422_MODES[usize::from(mode)]
+    } else {
+        mode
+    }
+}
+
+/// The first CCLM mode (`INTRA_LT_CCLM`, H.266 Table 19).
+const CCLM_FIRST_MODE: u8 = 67;
+
+/// BDPCM (H.266 §8.4.5.2.12) or MIP (§8.4.5.2.2; of 4:4:4 chroma too)
+/// prediction of `plane` (channel `channel`) of `unit`'s block at `rect`
+/// from its unfiltered edges.
 fn predict_from_edges<T: Pixel>(
     unit: &Unit,
     (picture, available): (&Picture<T>, &Availability),
-    (plane, shift): (PlaneIndex, usize),
+    (plane, channel): (PlaneIndex, usize),
     (x, y, width, height): (usize, usize, usize, usize),
     dsp: DepthKernels<'_>,
     ref_scratch: &mut RefScratch,
@@ -524,10 +542,10 @@ fn predict_from_edges<T: Pixel>(
         (x, y, width, height),
         false,
     );
-    if unit.bdpcm[shift] != 0 {
+    if unit.bdpcm[channel] != 0 {
         dsp.vvc_bdpcm_predict(
             (width, height),
-            unit.bdpcm[shift] == 2,
+            unit.bdpcm[channel] == 2,
             refs.top,
             refs.left,
             prediction,
@@ -597,13 +615,8 @@ pub(crate) fn reconstructed(
                 }) else {
                     continue;
                 };
-                let shift = usize::from(index != 0);
-                let (x, y, width, height) = (
-                    n.x >> shift,
-                    n.y >> shift,
-                    n.width() >> shift,
-                    n.height() >> shift,
-                );
+                let (x, y) = sequence.scaled(index != 0, (n.x, n.y));
+                let (width, height) = sequence.scaled(index != 0, (n.width(), n.height()));
                 let area = width * height;
                 let overlay = unit.sbt.is_some() && transform_index != 0;
                 if area > prediction_buf.len() {
@@ -639,7 +652,8 @@ pub(crate) fn reconstructed(
                 {
                     kernels.vvc_forward_lmcs(model, prediction);
                 }
-                super::ciip::blend(unit, n, index, &ciip[index], prediction, kernels);
+                let subsampling = picture.chroma_format().plane_subsampling(plane);
+                super::ciip::blend(unit, n, subsampling, &ciip[index], prediction, kernels);
                 let residual = if transform.joint != 0 && index != 0 {
                     &mixed[index - 1]
                 } else {

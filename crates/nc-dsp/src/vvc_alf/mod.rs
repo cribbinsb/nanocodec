@@ -73,7 +73,7 @@ pub(crate) use clipped::{
     check_chroma_row, check_clipped_block_row, check_clipped_row, chroma_row_at,
     clipped_block_row_at, clipped_row_at,
 };
-pub(crate) use cross::{check_cross_row, cross_row_at};
+pub(crate) use cross::{check_cross_row, check_cross_row_step, cross_row_at, cross_row_step_at};
 
 /// The deepest samples the ALF kernels take: VVC Main 10. Up to here a
 /// Laplacian group sum ([`vvc_alf_max_group_sum`]) fits `u16` and the

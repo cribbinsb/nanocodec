@@ -122,7 +122,9 @@ pub(super) struct Limits {
     pub max_bt: usize,
     pub max_tt: usize,
     pub max_depth: u8,
-    pub chroma: bool,
+    /// The chroma subsampling (log2 `SubWidthC`, `SubHeightC`) of a chroma
+    /// tree, `None` for a luma or single tree.
+    pub chroma: Option<(usize, usize)>,
     pub dual: bool,
     pub inter_only: bool,
 }
@@ -167,7 +169,13 @@ impl Choices {
                 tv: false,
             };
         }
-        c.quad = matches!(n.parent, Split::None | Split::Quad) && w > min_qt && (!chroma || w > 8);
+        // A chroma tree splits no block narrower than 8 chroma samples
+        // (H.266 §6.4.1-6.4.3: MIN_DUALTREE_CHROMA_WIDTH 4 after a split),
+        // nor one of 16 chroma samples or fewer (BT) or 32 or fewer (TT).
+        let chroma_size = chroma.map(|(sx, sy)| (w >> sx, h >> sy));
+        let chroma_wider = |side: usize| chroma_size.is_none_or(|(cw, _)| cw > side);
+        let chroma_larger = |area: usize| chroma_size.is_none_or(|(cw, ch)| cw * ch > area);
+        c.quad = matches!(n.parent, Split::None | Split::Quad) && w > min_qt && chroma_wider(4);
         let mut mtt = n.mtt_depth < max_depth + n.implicit_depth;
         let right_inside = n.x + w <= dimensions[0];
         let bottom_inside = n.y + h <= dimensions[1];
@@ -178,7 +186,7 @@ impl Choices {
             c.tv = false;
             c.quad |= !binary;
             c.bh = binary && !bottom_inside && (right_inside || !c.quad);
-            c.bv = binary && bottom_inside && !right_inside && (!chroma || w > 8);
+            c.bv = binary && bottom_inside && !right_inside && chroma_wider(4);
             c.quad |= !c.bh && !c.bv;
             return c;
         }
@@ -199,13 +207,10 @@ impl Choices {
         }
         c.th = w <= max_tt && h <= max_tt && w <= 64 && h <= 64 && h > 2 * min_cb;
         c.tv = w <= max_tt && h <= max_tt && w <= 64 && h <= 64 && w > 2 * min_cb;
-        if chroma {
-            let area = w * h / 4;
-            c.bh &= area > 16;
-            c.bv &= area > 16 && w > 8;
-            c.th &= area > 32;
-            c.tv &= area > 32 && w > 16;
-        }
+        c.bh &= chroma_larger(16);
+        c.bv &= chroma_larger(16) && chroma_wider(4);
+        c.th &= chroma_larger(32);
+        c.tv &= chroma_larger(32) && chroma_wider(8);
         if inter_only {
             if w * h == 32 {
                 c.bh = false;
@@ -345,7 +350,7 @@ mod tests {
             max_bt: 32,
             max_tt: 32,
             max_depth: 3,
-            chroma: false,
+            chroma: None,
             dual: true,
             inter_only: false,
         }
@@ -380,7 +385,7 @@ mod tests {
     #[test]
     fn smallest_chroma_unit_cannot_split() {
         let limits = Limits {
-            chroma: true,
+            chroma: Some((1, 1)),
             ..limits()
         };
         let choices = Choices::new(Node::root(0, 0, 8), limits, [32, 32]);

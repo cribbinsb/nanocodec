@@ -79,7 +79,10 @@ use crate::{
     decoder_headers::{PictureParameters, Sequence, SliceHeader},
     intra,
 };
-use nc_common::decode::{DecodeError, Result};
+use nc_common::{
+    ChromaFormat,
+    decode::{DecodeError, Result},
+};
 #[cfg(test)]
 pub(super) use transform::inverse_residuals;
 use tree::{Node, Split};
@@ -159,6 +162,9 @@ pub(super) struct Unit {
     mts: u8,
     luma_mode: u8,
     chroma_mode: u8,
+    /// Whether 4:4:4 chroma of a single-tree MIP CU takes the derived mode,
+    /// and so is predicted by MIP too (H.266 §8.4.3, §8.4.5.2.2).
+    chroma_mip: bool,
     /// Luma QP of the CU (`QpY`, `−QpBdOffset ..= 63`; a chroma-tree CU
     /// holds the luma QP its chroma QPs derive from).
     qp: i8,
@@ -237,25 +243,25 @@ pub(super) fn parse(
         &mut filters,
         &mut arena,
     )?;
-    populate_test_levels(&mut units, &arena);
+    populate_test_levels(&mut units, &arena, s);
     Ok(units)
 }
 
 #[cfg(test)]
-pub(super) fn populate_test_levels(units: &mut [Unit], arena: &CoeffArena) {
+pub(super) fn populate_test_levels(units: &mut [Unit], arena: &CoeffArena, s: &Sequence) {
     for unit in units {
         for transform in &mut unit.transforms {
             for plane in 0..3 {
                 if !transform.coded[plane] {
                     continue;
                 }
-                let shift = usize::from(plane != 0);
                 let block = if plane == 0 {
                     transform.block
                 } else {
                     transform.chroma_block.unwrap()
                 };
-                let area = (block.width() >> shift) * (block.height() >> shift);
+                let (width, height) = s.scaled(plane != 0, (block.width(), block.height()));
+                let area = width * height;
                 let mut full = vec![0i32; area];
                 for &(pos, val) in arena.slice(transform.spans[plane]) {
                     full[usize::from(pos)] = i32::from(val);
@@ -561,7 +567,7 @@ impl Parser<'_> {
             max_bt: 1 << partition.max_bt_log2,
             max_tt: 1 << partition.max_tt_log2,
             max_depth: partition.mtt_depth,
-            chroma: channel != 0,
+            chroma: (channel != 0).then(|| self.sequence.subsampling()),
             dual,
             inter_only: constraint == Constraint::Inter,
         };
@@ -603,7 +609,9 @@ impl Parser<'_> {
         combined: bool,
         parent: Constraint,
     ) -> Result<Constraint> {
-        if !combined || parent != Constraint::Any {
+        // H.266 §7.4.12.4 modeTypeCondition: 0 in 4:4:4 (and monochrome,
+        // which has no combined tree).
+        if !combined || parent != Constraint::Any || self.sequence.format == ChromaFormat::Yuv444 {
             return Ok(parent);
         }
         let divisor = if matches!(
@@ -617,7 +625,10 @@ impl Parser<'_> {
         let area = node.width * node.height / divisor;
         let narrow = (node.width == 8 && split == Split::Vertical)
             || (node.width == 16 && split == Split::TripleVertical);
-        if area >= 64 && !narrow {
+        // Children of 32 luma samples (BT of 64, TT of 128) constrain only
+        // 4:2:0, where their chroma blocks would be 2 samples wide.
+        let small = area < 64 && (area < 32 || self.sequence.format == ChromaFormat::Yuv420);
+        if !small && !narrow {
             return Ok(parent);
         }
         // H.266 §7.4.12.4 modeTypeCondition: an I slice infers intra without a flag.

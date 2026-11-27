@@ -1,6 +1,11 @@
 //! H.266 §7.3.3 profile/tier/level and general constraint information.
 use super::{DecodeError, Reader, Result};
 
+/// `general_profile_idc` of the decoded profiles (H.266 Table A.1 and
+/// A.3.2): Main 10 (1), Main 10 4:4:4 (33) and their Still Picture
+/// profiles (65, 97).
+const SUPPORTED_PROFILES: [u8; 4] = [1, 33, 65, 97];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Profile {
     pub id: u8,
@@ -13,7 +18,7 @@ pub(crate) struct Profile {
 impl Profile {
     pub fn parse(r: &mut Reader<'_>, max_layer: usize) -> Result<Self> {
         let id = r.bits(7)? as u8;
-        if !matches!(id, 1 | 65) {
+        if !SUPPORTED_PROFILES.contains(&id) {
             return Err(DecodeError::Unsupported(
                 "VVC profile outside Main 10/Still Picture",
             ));
