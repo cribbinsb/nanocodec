@@ -217,6 +217,7 @@ tools/ci/capi_check.sh                     # C API example reproduces the CLI's 
 tools/ci/realuse_conformance.sh            # deployment features (VFR, frame drop, intra refresh, loss recovery...)
 tools/ci/vp9_conformance.sh               # VP9 decoder: 305 libvpx vectors (303 profile 0, 2 profile 2), 305/305, vs vpxdec (tools/ci/conformance.py --suite vp9-libvpx)
 tools/ci/av1_conformance.sh               # AV1 decoder: 242 libaom Main vectors (176 8-bit, 66 10-bit) vs aomdec (tools/ci/conformance.py --suite av1-libaom)
+tools/ci/foreign_encoder_check.py --clips DIR  # our six decoders on x264/x265/kvazaar/VVenC/aomenc/SVT/rav1e/vpxenc/avmenc streams vs the reference decoders (~20 min on the build box; record docs/results/foreign-encoders-*)
 tools/ci/syntax_stress.py --quick          # random legal decisions vs standard decoders (section 4)
 tools/ci/isa_identity.sh BINARY            # every shipped preset: scalar = avx2 = avx512 streams (neon on aarch64); the benchmark procedure needs it
 cargo run --release -p nanocodec-checkasm [-- --bench]   # SIMD vs scalar reference, kernel timings
