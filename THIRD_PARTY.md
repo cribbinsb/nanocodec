@@ -635,6 +635,11 @@ The AV1 decoder's whole-sample intra block copy in
 `crates/nc-av1/src/decoder/tile/intrabc.rs` follows the direct in-bounds
 prediction path of dav1d 1.5.4 `src/recon_tmpl.c` (`mc`, BSD-2-Clause).
 
+The high-depth AV1 Ice Lake vertical filters in
+`crates/nc-dsp/src/av1_mc/high_mc/vertical_icl.rs` use rolling word dots
+from dav1d 1.5.4 `src/x86/mc16_avx512.asm`, including the packed sixteen-wide
+pairs and the thirty-two-wide rolling window.
+
 ## libyuv — BSD-3-Clause
 
 Copyright 2011 The LibYuv Project Authors. All rights reserved.

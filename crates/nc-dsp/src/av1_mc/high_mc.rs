@@ -717,7 +717,7 @@ unsafe fn hv_pass_lanes<V: I16Pairs, S: McSink<V>, const W: usize, const R0: u32
 
 /// Unscaled `put` (`u16` output, clipped to `depth`) over `V: I16Pairs` (`W >= V::LANES`).
 #[inline(always)]
-pub(crate) unsafe fn unscaled_put_lanes<V: I16Pairs, const W: usize>(
+pub(crate) unsafe fn unscaled_put_lanes<V: I16Pairs, const W: usize, const ICL: bool>(
     (src, ss): (&[u16], usize),
     (dst, ds): (&mut [u16], usize),
     h: usize,
@@ -767,6 +767,16 @@ pub(crate) unsafe fn unscaled_put_lanes<V: I16Pairs, const W: usize>(
         return;
     }
     if hx_id {
+        #[cfg(target_arch = "x86_64")]
+        if ICL && {
+            // SAFETY: the ICL variant only runs on the complete Ice Lake tier.
+            // The source and output spans were checked at entry.
+            unsafe {
+                vertical_icl::try_filter::<W, true>((src_p, ss), (dst_p.cast(), ds), h, fy, depth)
+            }
+        } {
+            return;
+        }
         let sink = PutSink::<V, FILTER_BITS> {
             dst_p,
             ds,
@@ -823,7 +833,7 @@ unsafe fn h_dispatch_lanes<V: I16Pairs, S: McSink<V>, const W: usize>(
 
 /// Unscaled `prep` (`i16` compound output less bias) over `V: I16Pairs` (`W >= V::LANES`).
 #[inline(always)]
-pub(crate) unsafe fn unscaled_prep_lanes<V: I16Pairs, const W: usize>(
+pub(crate) unsafe fn unscaled_prep_lanes<V: I16Pairs, const W: usize, const ICL: bool>(
     (src, ss): (&[u16], usize),
     (dst, ds): (&mut [i16], usize),
     h: usize,
@@ -871,6 +881,16 @@ pub(crate) unsafe fn unscaled_prep_lanes<V: I16Pairs, const W: usize>(
         return;
     }
     if hx_id {
+        #[cfg(target_arch = "x86_64")]
+        if ICL && {
+            // SAFETY: the ICL variant only runs on the complete Ice Lake tier.
+            // The source and output spans were checked at entry.
+            unsafe {
+                vertical_icl::try_filter::<W, false>((src_p, ss), (dst_p.cast(), ds), h, fy, depth)
+            }
+        } {
+            return;
+        }
         // SAFETY: window and destination validated above.
         unsafe {
             if depth.bits() == 12 {
@@ -1236,7 +1256,11 @@ unsafe fn hv_pass_halves<V: I16FilterLanes + I16Pairs, S: McHalvesSink<V>, const
 
 /// Unscaled `put` over `V: I16FilterLanes + I16Pairs` packing two rows per vector (`2 * W == V::LANES`).
 #[inline(always)]
-pub(crate) unsafe fn unscaled_put_halves<V: I16FilterLanes + I16Pairs, const W: usize>(
+pub(crate) unsafe fn unscaled_put_halves<
+    V: I16FilterLanes + I16Pairs,
+    const W: usize,
+    const ICL: bool,
+>(
     (src, ss): (&[u16], usize),
     (dst, ds): (&mut [u16], usize),
     h: usize,
@@ -1294,6 +1318,16 @@ pub(crate) unsafe fn unscaled_put_halves<V: I16FilterLanes + I16Pairs, const W: 
         return;
     }
     if hx_id {
+        #[cfg(target_arch = "x86_64")]
+        if ICL && {
+            // SAFETY: the ICL variant only runs on the complete Ice Lake tier.
+            // The source and output spans were checked at entry.
+            unsafe {
+                vertical_icl::try_filter::<W, true>((src_p, ss), (dst_p.cast(), ds), h, fy, depth)
+            }
+        } {
+            return;
+        }
         let sink = PutHalvesSink::<V, W, FILTER_BITS> {
             dst_p,
             ds,
@@ -1350,7 +1384,11 @@ unsafe fn h_dispatch_halves<V: I16FilterLanes + I16Pairs, S: McHalvesSink<V>>(
 
 /// Unscaled `prep` over `V: I16FilterLanes + I16Pairs` packing two rows per vector (`2 * W == V::LANES`).
 #[inline(always)]
-pub(crate) unsafe fn unscaled_prep_halves<V: I16FilterLanes + I16Pairs, const W: usize>(
+pub(crate) unsafe fn unscaled_prep_halves<
+    V: I16FilterLanes + I16Pairs,
+    const W: usize,
+    const ICL: bool,
+>(
     (src, ss): (&[u16], usize),
     (dst, ds): (&mut [i16], usize),
     h: usize,
@@ -1407,6 +1445,16 @@ pub(crate) unsafe fn unscaled_prep_halves<V: I16FilterLanes + I16Pairs, const W:
         return;
     }
     if hx_id {
+        #[cfg(target_arch = "x86_64")]
+        if ICL && {
+            // SAFETY: the ICL variant only runs on the complete Ice Lake tier.
+            // The source and output spans were checked at entry.
+            unsafe {
+                vertical_icl::try_filter::<W, false>((src_p, ss), (dst_p.cast(), ds), h, fy, depth)
+            }
+        } {
+            return;
+        }
         // SAFETY: window and even height `h` validated above.
         unsafe {
             if depth.bits() == 12 {
@@ -1741,6 +1789,9 @@ pub(crate) unsafe fn warp8x8_u16_lanes<V: I16x8Shuffles>(
 // ------------------------------------------------------ ISA Instantiations --
 
 #[cfg(target_arch = "x86_64")]
+mod vertical_icl;
+
+#[cfg(target_arch = "x86_64")]
 mod x86 {
     use super::{
         Av1Filters, Av1McAxis, Av1Taps, BitDepth, HighAv1McFns, PlaneView, PlaneViewMut, WarpOut,
@@ -1762,7 +1813,7 @@ mod x86 {
                 depth: BitDepth,
             ) {
                 // SAFETY: AVX2 is enabled by this wrapper.
-                unsafe { unscaled_put_halves::<$v, $w>(src, dst, h, taps, depth) }
+                unsafe { unscaled_put_halves::<$v, $w, false>(src, dst, h, taps, depth) }
             }
             #[target_feature(enable = "avx2")]
             unsafe fn $prep(
@@ -1773,7 +1824,7 @@ mod x86 {
                 depth: BitDepth,
             ) {
                 // SAFETY: AVX2 is enabled by this wrapper.
-                unsafe { unscaled_prep_halves::<$v, $w>(src, dst, h, taps, depth) }
+                unsafe { unscaled_prep_halves::<$v, $w, false>(src, dst, h, taps, depth) }
             }
         };
     }
@@ -1789,7 +1840,7 @@ mod x86 {
                 depth: BitDepth,
             ) {
                 // SAFETY: AVX2 is enabled by this wrapper.
-                unsafe { unscaled_put_lanes::<$v, $w>(src, dst, h, taps, depth) }
+                unsafe { unscaled_put_lanes::<$v, $w, false>(src, dst, h, taps, depth) }
             }
             #[target_feature(enable = "avx2")]
             unsafe fn $prep(
@@ -1800,7 +1851,7 @@ mod x86 {
                 depth: BitDepth,
             ) {
                 // SAFETY: AVX2 is enabled by this wrapper.
-                unsafe { unscaled_prep_lanes::<$v, $w>(src, dst, h, taps, depth) }
+                unsafe { unscaled_prep_lanes::<$v, $w, false>(src, dst, h, taps, depth) }
             }
         };
     }
@@ -1820,7 +1871,7 @@ mod x86 {
         depth: BitDepth,
     ) {
         // SAFETY: AVX-512F/BW/VL is enabled by this wrapper.
-        unsafe { unscaled_put_halves::<I16x32, 16>(src, dst, h, taps, depth) }
+        unsafe { unscaled_put_halves::<I16x32, 16, true>(src, dst, h, taps, depth) }
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
@@ -1832,7 +1883,7 @@ mod x86 {
         depth: BitDepth,
     ) {
         // SAFETY: AVX-512F/BW/VL is enabled by this wrapper.
-        unsafe { unscaled_put_lanes::<I16x32, 32>(src, dst, h, taps, depth) }
+        unsafe { unscaled_put_lanes::<I16x32, 32, true>(src, dst, h, taps, depth) }
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
@@ -1844,7 +1895,7 @@ mod x86 {
         depth: BitDepth,
     ) {
         // SAFETY: AVX-512F/BW/VL is enabled by this wrapper.
-        unsafe { unscaled_put_lanes::<I16x32, 64>(src, dst, h, taps, depth) }
+        unsafe { unscaled_put_lanes::<I16x32, 64, true>(src, dst, h, taps, depth) }
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
@@ -1856,7 +1907,7 @@ mod x86 {
         depth: BitDepth,
     ) {
         // SAFETY: AVX-512F/BW/VL is enabled by this wrapper.
-        unsafe { unscaled_prep_halves::<I16x32, 16>(src, dst, h, taps, depth) }
+        unsafe { unscaled_prep_halves::<I16x32, 16, true>(src, dst, h, taps, depth) }
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
@@ -1868,7 +1919,7 @@ mod x86 {
         depth: BitDepth,
     ) {
         // SAFETY: AVX-512F/BW/VL is enabled by this wrapper.
-        unsafe { unscaled_prep_lanes::<I16x32, 32>(src, dst, h, taps, depth) }
+        unsafe { unscaled_prep_lanes::<I16x32, 32, true>(src, dst, h, taps, depth) }
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
@@ -1880,7 +1931,7 @@ mod x86 {
         depth: BitDepth,
     ) {
         // SAFETY: AVX-512F/BW/VL is enabled by this wrapper.
-        unsafe { unscaled_prep_lanes::<I16x32, 64>(src, dst, h, taps, depth) }
+        unsafe { unscaled_prep_lanes::<I16x32, 64, true>(src, dst, h, taps, depth) }
     }
 
     #[target_feature(enable = "avx2")]
@@ -1994,7 +2045,7 @@ mod neon {
         depth: BitDepth,
     ) {
         // SAFETY: NEON is enabled by this wrapper.
-        unsafe { unscaled_put_halves::<I16x8, 4>(src, dst, h, taps, depth) }
+        unsafe { unscaled_put_halves::<I16x8, 4, false>(src, dst, h, taps, depth) }
     }
 
     #[target_feature(enable = "neon")]
@@ -2006,7 +2057,7 @@ mod neon {
         depth: BitDepth,
     ) {
         // SAFETY: NEON is enabled by this wrapper.
-        unsafe { unscaled_prep_halves::<I16x8, 4>(src, dst, h, taps, depth) }
+        unsafe { unscaled_prep_halves::<I16x8, 4, false>(src, dst, h, taps, depth) }
     }
 
     macro_rules! neon_unscaled {
@@ -2020,7 +2071,7 @@ mod neon {
                 depth: BitDepth,
             ) {
                 // SAFETY: NEON is enabled by this wrapper.
-                unsafe { unscaled_put_lanes::<I16x8, $w>(src, dst, h, taps, depth) }
+                unsafe { unscaled_put_lanes::<I16x8, $w, false>(src, dst, h, taps, depth) }
             }
 
             #[target_feature(enable = "neon")]
@@ -2032,7 +2083,7 @@ mod neon {
                 depth: BitDepth,
             ) {
                 // SAFETY: NEON is enabled by this wrapper.
-                unsafe { unscaled_prep_lanes::<I16x8, $w>(src, dst, h, taps, depth) }
+                unsafe { unscaled_prep_lanes::<I16x8, $w, false>(src, dst, h, taps, depth) }
             }
         };
     }
@@ -2055,7 +2106,7 @@ mod neon {
         depth: BitDepth,
     ) {
         // SAFETY: these functions are only reached from the SVE2 table.
-        unsafe { unscaled_put_lanes::<I16x8Sve2, W>(src, dst, h, taps, depth) }
+        unsafe { unscaled_put_lanes::<I16x8Sve2, W, false>(src, dst, h, taps, depth) }
     }
 
     #[cfg(target_os = "linux")]
@@ -2069,7 +2120,7 @@ mod neon {
         depth: BitDepth,
     ) {
         // SAFETY: these functions are only reached from the SVE2 table.
-        unsafe { unscaled_prep_lanes::<I16x8Sve2, W>(src, dst, h, taps, depth) }
+        unsafe { unscaled_prep_lanes::<I16x8Sve2, W, false>(src, dst, h, taps, depth) }
     }
 
     #[cfg(target_os = "linux")]
@@ -2205,7 +2256,7 @@ mod simd128 {
         depth: BitDepth,
     ) {
         // SAFETY: SIMD128 is enabled by this wrapper.
-        unsafe { unscaled_put_halves::<I16x8, 4>(src, dst, h, taps, depth) }
+        unsafe { unscaled_put_halves::<I16x8, 4, false>(src, dst, h, taps, depth) }
     }
 
     #[target_feature(enable = "simd128")]
@@ -2217,7 +2268,7 @@ mod simd128 {
         depth: BitDepth,
     ) {
         // SAFETY: SIMD128 is enabled by this wrapper.
-        unsafe { unscaled_prep_halves::<I16x8, 4>(src, dst, h, taps, depth) }
+        unsafe { unscaled_prep_halves::<I16x8, 4, false>(src, dst, h, taps, depth) }
     }
 
     macro_rules! simd128_unscaled {
@@ -2231,7 +2282,7 @@ mod simd128 {
                 depth: BitDepth,
             ) {
                 // SAFETY: SIMD128 is enabled by this wrapper.
-                unsafe { unscaled_put_lanes::<$v, $w>(src, dst, h, taps, depth) }
+                unsafe { unscaled_put_lanes::<$v, $w, false>(src, dst, h, taps, depth) }
             }
             #[target_feature(enable = "simd128")]
             unsafe fn $prep(
@@ -2242,7 +2293,7 @@ mod simd128 {
                 depth: BitDepth,
             ) {
                 // SAFETY: SIMD128 is enabled by this wrapper.
-                unsafe { unscaled_prep_lanes::<$v, $w>(src, dst, h, taps, depth) }
+                unsafe { unscaled_prep_lanes::<$v, $w, false>(src, dst, h, taps, depth) }
             }
         };
     }
