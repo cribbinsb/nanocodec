@@ -611,7 +611,9 @@ pub struct HevcBackend {
     rounding: [(i32, i32); 2],
     /// Multiple of HM's λ (`hevc.lambda_scale`).
     lambda_scale: f32,
-    frame_quantization: FrameQuantization,
+    /// Boxed: a block QP swaps it with a parked one per CU
+    /// (`block_qp.rs`), and by value each swap moved its 792 bytes.
+    frame_quantization: Box<FrameQuantization>,
     /// Per-CU QPs (`cu_qp_delta`), once the engine enables block QP.
     block_qp: Option<BlockQp>,
     column_zero_scale: f32,
@@ -1534,8 +1536,12 @@ impl CodecBackend for HevcBackend {
         let info = stream_info(config, &params);
         let (width, height) = (info.width, info.height);
         let rounding = rounding_of(&params);
-        let frame_quantization =
-            FrameQuantization::without_headroom(qp, info.chroma_qp_offset, rounding, &params);
+        let frame_quantization = Box::new(FrameQuantization::without_headroom(
+            qp,
+            info.chroma_qp_offset,
+            rounding,
+            &params,
+        ));
         Ok(Self {
             info,
             slice: SliceKind::Intra,
@@ -2199,7 +2205,7 @@ impl CodecBackend for HevcBackend {
             pre_transform_zero_scale: self.pre_transform_zero_scale * headroom_step,
             headroom_step,
         };
-        self.frame_quantization = settings.at(self.qp);
+        *self.frame_quantization = settings.at(self.qp);
         if let Some(block_qp) = self.block_qp.as_mut() {
             block_qp.begin_frame(self.qp, settings);
         }
