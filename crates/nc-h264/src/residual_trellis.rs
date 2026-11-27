@@ -173,17 +173,18 @@ impl CoeffRateModel for RateModel<'_> {
         levels: &[u32],
         bits: &mut [f32],
     ) {
-        let first_ctx = self.level
-            + if state.gt1 != 0 {
-                0
-            } else {
-                usize::from(1 + state.eq1)
-            };
-        let later_ctx = self.level + LATER_BINS_INC + usize::from(state.gt1);
+        let n = levels.len().min(bits.len());
         if !state.started {
+            let first_ctx = self.level
+                + if state.gt1 != 0 {
+                    0
+                } else {
+                    usize::from(1 + state.eq1)
+                };
+            let later_ctx = self.level + LATER_BINS_INC + usize::from(state.gt1);
             // The last level: its flags went with the end of block.
-            for (&level, bits) in levels.iter().zip(bits) {
-                *bits = self.level_bits_ctx(first_ctx, later_ctx, level);
+            for i in 0..n {
+                bits[i] = self.level_bits_ctx(first_ctx, later_ctx, levels[i]);
             }
             return;
         }
@@ -191,14 +192,32 @@ impl CoeffRateModel for RateModel<'_> {
         // no significance flags.
         let (significant, last) = self.significance_contexts(scan_pos);
         let zero_bits = self.bins.bin_bits(significant, false);
+        if n == 1 && levels[0] == 0 {
+            bits[0] = zero_bits;
+            return;
+        }
+        let first_ctx = self.level
+            + if state.gt1 != 0 {
+                0
+            } else {
+                usize::from(1 + state.eq1)
+            };
+        let later_ctx = self.level + LATER_BINS_INC + usize::from(state.gt1);
         let nz_flags = self.bins.bin_bits(significant, true) + self.bins.bin_bits(last, false);
-        for (&level, bits) in levels.iter().zip(bits) {
-            *bits = if level == 0 {
+        for i in 0..n {
+            let level = levels[i];
+            bits[i] = if level == 0 {
                 zero_bits
             } else {
                 nz_flags + self.level_bits_ctx(first_ctx, later_ctx, level)
             };
         }
+    }
+
+    fn zero_step(&mut self, state: &mut LevelState, scan_pos: usize) -> f32 {
+        debug_assert!(state.started);
+        let (significant, _) = self.significance_contexts(scan_pos);
+        self.bins.bin_bits(significant, false)
     }
 
     fn advance(&self, state: &mut LevelState, _scan_pos: usize, level: u32) {

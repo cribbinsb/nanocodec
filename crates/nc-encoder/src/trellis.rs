@@ -146,6 +146,7 @@ impl Candidates {
         }
     }
 
+    #[cfg(test)]
     fn iter(&self) -> impl Iterator<Item = (u32, f32)> + '_ {
         self.levels[..self.count]
             .iter()
@@ -416,13 +417,16 @@ impl<S: Clone + PartialEq> Trellis<S> {
             }
             self.extensions.clear();
             let mut rates = [0.0; MAX_CANDIDATES];
+            let count = cands.count.min(MAX_CANDIDATES);
             for (from, node) in self.nodes.iter().enumerate() {
-                model.beam_level_rates(&node.state, pos, &cands.levels[..cands.count], &mut rates);
-                for ((level, distortion), &rate) in cands.iter().zip(&rates) {
-                    let cost = node.cost + f64::from(distortion) + lambda * f64::from(rate);
+                model.beam_level_rates(&node.state, pos, &cands.levels[..count], &mut rates);
+                for i in 0..count {
+                    let cost = node.cost
+                        + f64::from(cands.distortion[i])
+                        + lambda * f64::from(rates[i]);
                     self.extensions.push(Extension {
                         from: from as u32,
-                        level,
+                        level: cands.levels[i],
                         cost,
                     });
                 }
@@ -430,19 +434,23 @@ impl<S: Clone + PartialEq> Trellis<S> {
             if let Some(tail_cost) = tail {
                 let initial = model.initial_state();
                 // Candidates are ordered nearest first, so zero is last.
-                let nonzero = cands.levels[..cands.count].partition_point(|&l| l > 0);
+                let nonzero = cands.levels[..count].partition_point(|&l| l > 0);
                 if nonzero > 0 {
                     let eob = model.eob_rate(pos);
                     model.last_level_rates(&initial, pos, &cands.levels[..nonzero], &mut rates);
-                    rates[..nonzero].iter_mut().for_each(|r| *r += eob);
-                }
-                for ((level, distortion), &rate) in cands.iter().zip(&rates).take(nonzero) {
-                    let cost = tail_cost + f64::from(distortion) + lambda * f64::from(rate);
-                    self.extensions.push(Extension {
-                        from: NO_PARENT,
-                        level,
-                        cost,
-                    });
+                    for r in &mut rates[..nonzero] {
+                        *r += eob;
+                    }
+                    for i in 0..nonzero {
+                        let cost = tail_cost
+                            + f64::from(cands.distortion[i])
+                            + lambda * f64::from(rates[i]);
+                        self.extensions.push(Extension {
+                            from: NO_PARENT,
+                            level: cands.levels[i],
+                            cost,
+                        });
+                    }
                 }
             }
             tail = tail.zip(cands.zero()).map(|(t, d)| t + f64::from(d));
@@ -510,21 +518,25 @@ impl<S: Clone + PartialEq> Trellis<S> {
             // The survivor's extensions are compared first, then the
             // tail's, as in the beam's order (which breaks ties alike).
             // (cost, level, from the tail)
+            let count = cands.count.min(MAX_CANDIDATES);
             let mut best: Option<(f64, u32, bool)> = None;
             if let Some((state, cost, _)) = survivor.as_ref() {
-                model.level_rates(state, pos, &cands.levels[..cands.count], &mut rates);
-                for ((level, distortion), &rate) in cands.iter().zip(&rates) {
-                    let extended = cost + f64::from(distortion) + lambda * f64::from(rate);
-                    consider(&mut best, (extended, level, false));
+                model.level_rates(state, pos, &cands.levels[..count], &mut rates);
+                for i in 0..count {
+                    let extended =
+                        cost + f64::from(cands.distortion[i]) + lambda * f64::from(rates[i]);
+                    consider(&mut best, (extended, cands.levels[i], false));
                 }
             }
-            let nonzero = cands.levels[..cands.count].partition_point(|&l| l > 0);
+            let nonzero = cands.levels[..count].partition_point(|&l| l > 0);
             let initial = tail.filter(|_| nonzero > 0).and_then(|tail_cost| {
                 let (state, tail_rates) =
                     Self::price_tail(model, cands, nonzero, pos, (tail_cost, lambda), best)?;
-                for ((level, distortion), &rate) in cands.iter().zip(&tail_rates).take(nonzero) {
-                    let extended = tail_cost + f64::from(distortion) + lambda * f64::from(rate);
-                    consider(&mut best, (extended, level, true));
+                for i in 0..nonzero {
+                    let extended = tail_cost
+                        + f64::from(cands.distortion[i])
+                        + lambda * f64::from(tail_rates[i]);
+                    consider(&mut best, (extended, cands.levels[i], true));
                 }
                 Some(state)
             });
@@ -738,11 +750,15 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
     fn prepare_zero_suffix(&mut self, candidates: &[Candidates]) {
         let n = candidates.len();
         self.zero_suffix.clear();
-        self.zero_suffix.resize(n + 1, Some(0.0));
+        self.zero_suffix.resize(n + 1, None);
+        self.zero_suffix[n] = Some(0.0);
+        let mut acc = 0.0_f64;
         for (i, cands) in candidates.iter().enumerate().rev() {
-            self.zero_suffix[i] = self.zero_suffix[i + 1]
-                .zip(cands.zero())
-                .map(|(rest, d)| rest + f64::from(d));
+            let Some(d) = cands.zero() else {
+                break;
+            };
+            acc += f64::from(d);
+            self.zero_suffix[i] = Some(acc);
         }
     }
 
@@ -771,13 +787,16 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
         for (pos, cands) in candidates.iter().enumerate() {
             search.end_paths(model, pos, self.zero_suffix[pos], lambda, &mut best);
             search.extensions.clear();
+            let count = cands.count.min(MAX_CANDIDATES);
             for (from, node) in search.nodes.iter().enumerate() {
-                model.level_rates(&node.state, pos, &cands.levels[..cands.count], &mut rates);
-                for ((level, distortion), &rate) in cands.iter().zip(&rates) {
-                    let cost = node.cost + f64::from(distortion) + lambda * f64::from(rate);
+                model.level_rates(&node.state, pos, &cands.levels[..count], &mut rates);
+                for i in 0..count {
+                    let cost = node.cost
+                        + f64::from(cands.distortion[i])
+                        + lambda * f64::from(rates[i]);
                     search.extensions.push(Extension {
                         from: from as u32,
-                        level,
+                        level: cands.levels[i],
                         cost,
                     });
                 }
@@ -841,13 +860,15 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
         let mut rates = [0.0; MAX_CANDIDATES];
         for (pos, cands) in candidates.iter().enumerate() {
             end_here(model, &state, cost, pos, self.zero_suffix[pos]);
-            model.level_rates(&state, pos, &cands.levels[..cands.count], &mut rates);
+            let count = cands.count.min(MAX_CANDIDATES);
+            model.level_rates(&state, pos, &cands.levels[..count], &mut rates);
             // The first of the cheapest, as the beam's stable ranking.
             let mut chosen: Option<(f64, u32)> = None;
-            for ((level, distortion), &rate) in cands.iter().zip(&rates) {
-                let extended = cost + f64::from(distortion) + lambda * f64::from(rate);
+            for i in 0..count {
+                let extended =
+                    cost + f64::from(cands.distortion[i]) + lambda * f64::from(rates[i]);
                 if chosen.is_none_or(|(c, _)| extended < c) {
-                    chosen = Some((extended, level));
+                    chosen = Some((extended, cands.levels[i]));
                 }
             }
             let (extended, level) = chosen.expect("every position has a candidate");

@@ -187,13 +187,19 @@ impl ForwardCoeffRateModel for RateModel<'_> {
         } else {
             0.0
         };
+        if levels.len() == 1 && levels[0] == 0 {
+            bits[0] = more + bit_cost(false, probs[1]);
+            return;
+        }
         let zero_bits = more + bit_cost(false, probs[1]);
         let nz_bit = bit_cost(true, probs[1]);
         let sign_bits = bit_cost(false, SIGN_PROBABILITY);
         let one_bits = more + (nz_bit + bit_cost(false, probs[2]) + 0.0 + sign_bits);
         let gt1_prefix = nz_bit + bit_cost(true, probs[2]);
-        for (&level, bits) in levels.iter().zip(bits) {
-            *bits = match level {
+        let n = levels.len().min(bits.len());
+        for i in 0..n {
+            let level = levels[i];
+            bits[i] = match level {
                 0 => zero_bits,
                 1 => one_bits,
                 _ => more + (gt1_prefix + magnitude_bits(level as i32, probs[2]) + sign_bits),
