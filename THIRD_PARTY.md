@@ -369,10 +369,10 @@ Ideas only, reimplemented (no code copied):
 AV1 film-grain row scaling, chroma indexing and overlap arithmetic in
 `nc-dsp/src/av1_film_grain/kernels` are independently reimplemented from
 dav1d 1.5.4 `src/filmgrain_tmpl.c` (2018–2025 VideoLAN and dav1d authors).
-The SIMD implementation uses our shared lane framework. The causal
-autoregressive row finish in `crates/nc-dsp/src/av1_film_grain/mod.rs`
-keeps previous shaped samples in a rolling window as in dav1d 1.5.4
-`src/x86/filmgrain_avx2.asm`.
+The SIMD implementation uses our shared lane framework. The template
+generation in `crates/nc-dsp/src/av1_film_grain/mod.rs` follows dav1d
+1.5.4 `src/x86/filmgrain_avx2.asm` by batching successive Gaussian indices
+and keeping the causal autoregression samples in a rolling window.
 
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d

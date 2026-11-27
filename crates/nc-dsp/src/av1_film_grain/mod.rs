@@ -146,6 +146,25 @@ impl Random {
         self.0 = (r >> 1) | (bit << 15);
         usize::from(self.0 >> (16 - bits)) & ((1 << bits) - 1)
     }
+
+    /// Sixteen successive Gaussian indices from a single register.
+    /// As in dav1d's batched grain generator, compute feedback in parallel.
+    /// Feedback reaches taps 12, 3 and 1 after 4, 13 and 15 steps.
+    /// The two doubling folds account for repeated four-step feedback.
+    #[inline]
+    fn gaussian16(&mut self) -> [usize; 16] {
+        let state = u32::from(self.0);
+        let feedback = state ^ (state >> 1) ^ (state >> 3) ^ (state >> 12);
+        let feedback = feedback ^ (feedback << 4);
+        let feedback = feedback ^ (feedback << 8);
+        let feedback = (feedback ^ (feedback << 13) ^ (feedback << 15)) & 0xffff;
+        let extended = state | (feedback << 16);
+        self.0 = (extended >> 16) as u16;
+        let shift = (u16::BITS - GAUSSIAN_BITS) as usize;
+        core::array::from_fn(|i| {
+            ((extended >> (i + 1 + shift)) as usize) & (GAUSSIAN_SEQUENCE.len() - 1)
+        })
+    }
 }
 
 /// `Round2` of a signed value.
@@ -270,18 +289,51 @@ fn white_noise<G: Grain>(
     shift: u32,
     enabled: bool,
 ) -> Template<G> {
-    let mut values = [G::default(); MAX_TEMPLATE_SAMPLES];
-    if enabled {
-        let round = if shift == 0 { 0 } else { 1 << (shift - 1) };
-        for out in &mut values[..rows * columns] {
-            let g = i32::from(GAUSSIAN_SEQUENCE[random.next(GAUSSIAN_BITS)]);
-            *out = G::from_i32((g + round) >> shift);
-        }
-    }
-    Template {
+    let mut template = Template {
         rows,
         columns,
-        values,
+        values: [G::default(); MAX_TEMPLATE_SAMPLES],
+    };
+    if enabled {
+        fill_gaussian(random, &mut template.values[..rows * columns], shift);
+    }
+    template
+}
+
+// Every normative shift is in 0..=7. One table is active for a given
+// frame, so the inner generator is a lookup and store with no rounding work.
+static ROUNDED_GAUSSIAN: [[i16; GAUSSIAN_SEQUENCE.len()]; 8] = {
+    let mut tables = [[0; GAUSSIAN_SEQUENCE.len()]; 8];
+    let mut shift = 0;
+    while shift < tables.len() {
+        let mut i = 0;
+        while i < GAUSSIAN_SEQUENCE.len() {
+            let round = if shift == 0 { 0 } else { 1i32 << (shift - 1) };
+            tables[shift][i] = ((GAUSSIAN_SEQUENCE[i] as i32 + round) >> shift) as i16;
+            i += 1;
+        }
+        shift += 1;
+    }
+    tables
+};
+
+#[inline(never)]
+fn fill_gaussian<G: Grain>(random: &mut Random, values: &mut [G], shift: u32) {
+    if let Some(table) = ROUNDED_GAUSSIAN.get(shift as usize) {
+        let (groups, tail) = values.as_chunks_mut::<16>();
+        for group in groups {
+            for (out, index) in group.iter_mut().zip(random.gaussian16()) {
+                *out = G::from_i32(i32::from(table[index]));
+            }
+        }
+        for out in tail {
+            *out = G::from_i32(i32::from(table[random.next(GAUSSIAN_BITS)]));
+        }
+    } else {
+        for out in values {
+            let g = i32::from(GAUSSIAN_SEQUENCE[random.next(GAUSSIAN_BITS)]);
+            *out = G::from_i32(round2(g, shift));
+        }
     }
 }
 
@@ -570,6 +622,19 @@ mod tests {
                     assert!((delta_y.min(0)..=delta_y.max(0)).contains(&step));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn gaussian_batch_covers_every_seed() {
+        for seed in 0..=u16::MAX {
+            let mut scalar = Random(seed);
+            let mut batch = Random(seed);
+            assert_eq!(
+                batch.gaussian16(),
+                core::array::from_fn(|_| scalar.next(GAUSSIAN_BITS))
+            );
+            assert_eq!(batch.0, scalar.0);
         }
     }
 }
