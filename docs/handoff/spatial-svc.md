@@ -2358,3 +2358,32 @@ with it. Not tried yet, both encoder-side only (no syntax change): pricing RD de
 per-layer adapted estimate of the probabilities instead of the defaults (the coded
 probabilities are the defaults plus forward updates either way), and more aggressive forward
 updates (a frame starts from the defaults every time).
+
+Both tried 2026-11-27 (`nceval.screen` L1, n = 24, cloud), neither landed: RD pricing with a
+per-layer backward-adapted estimate J -0.45 % [-1.05, +0.18] L2T1, +0.11 % [-0.58, +0.81]
+L3T1; exhaustive forward-update search (libvpx walks every value, ours 8 steps) J -0.06 %
+[-0.14, -0.00] L2T1, +0.16 % [-0.13, +0.47] single-layer medium (branch
+`feature/vp9-svc-pricing`). The loss is in what is coded, not in the decisions. Not tried:
+forward updates of the pivot node (node 2, which also sets the Pareto tail; the recorder
+writes it with the probability it was coded with, so it needs recording by slot and a
+model-based saving as libvpx's `vp9_prob_diff_update_savings_search_model`).
+
+**SVC page (docs/results/svc-site.json) re-measured 2026-11-27** for the six VP9 rows only
+(the other rows keep their ce89975 measurements): encodes of an x86 build of 3e951f329's
+encoder on a c6i.12xlarge spot box (`tools/dev/aws_svc_encodes.py`, 372 encodes, $0.02),
+scoring on this PC's GPU (`svc_chart site --prebuilt`); same 8 of 11 clips. BD-J vs x264
+medium (720p output at the total rate), before -> after:
+
+| row | 720p output | 360p view | 720p receiver | base share |
+|---|---:|---:|---:|---:|
+| VP9 L2T1 | -34.97 -> -28.74 | +3.18 -> +17.69 | +26.85 -> +41.48 | 0.211 -> 0.224 |
+| VP9 L2T3 | -31.84 -> -27.73 | +6.10 -> +13.32 | +34.36 -> +45.43 | 0.216 -> 0.224 |
+| VP9 L2T1_KEY | -33.96 -> -28.08 | +2.57 -> +14.26 | +6.29 -> +16.41 | 0.208 -> 0.216 |
+| VP9 L2T1 Fast | -26.72 -> -20.62 | +14.33 -> +32.25 | +48.19 -> +64.27 | 0.231 -> 0.241 |
+| VP9 L3T1 | -29.95 -> -23.44 | +30.16 -> +55.82 | +38.64 -> +54.32 | 0.269 -> 0.287 |
+| VP9 L3T1_KEY | -30.73 -> -24.00 | +5.56 -> +22.55 | +7.07 -> +16.65 | 0.197 -> 0.200 |
+
+(The 360p view is BD-J against VP9 Medium coded at 360p alone; the 720p receiver view, at
+the rate that receiver downloads, against single-layer VP9 Medium at 720p.) The base layer loses
+most: it used to keep its own adapted context. libvpx's SVC rows are +29 to +34 (720p
+output). The speed columns keep the ce89975 timings (not re-timed).
