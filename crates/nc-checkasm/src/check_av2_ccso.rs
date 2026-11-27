@@ -30,8 +30,8 @@ pub(crate) fn check(dsp: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Chec
             for width in [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 255, 256] {
                 let mut expected = samples;
                 let mut actual = samples;
-                filter.apply(reference, &mut expected[1..1 + width], spans, chroma);
-                filter.apply(dsp, &mut actual[1..1 + width], spans, chroma);
+                filter.apply(reference, &mut expected[1..][..width], spans, chroma);
+                filter.apply(dsp, &mut actual[1..][..width], spans, chroma);
                 report.cases += 1;
                 if actual != expected {
                     report.failures.push(format!(
