@@ -54,14 +54,15 @@ struct CdefPlane<'a> {
     destination_stride: usize,
     interior: cdef::CdefFn8,
     edge: cdef::CdefFn,
+    border: Option<cdef::CdefBorderFn8>,
 }
 
 impl<'a> CdefPlane<'a> {
     #[inline]
     fn new(dsp: &Dsp, size: usize, source: &'a CdefSource, dst: &PlaneViewMut<'_>) -> Self {
-        let (interior, edge) = match size {
-            8 => (dsp.cdef.block8_interior, dsp.cdef.block8),
-            4 => (dsp.cdef.block4_interior, dsp.cdef.block4),
+        let (interior, edge, index) = match size {
+            8 => (dsp.cdef.block8_interior, dsp.cdef.block8, 1),
+            4 => (dsp.cdef.block4_interior, dsp.cdef.block4, 0),
             _ => panic!("CDEF blocks are 8x8 or 4x4, not {size}"),
         };
         let (width, height) = (source.width(), source.height());
@@ -82,6 +83,7 @@ impl<'a> CdefPlane<'a> {
             destination_stride: dst.stride(),
             interior,
             edge,
+            border: dsp.cdef.border.map(|kernels| kernels[index]),
         }
     }
 
@@ -115,6 +117,10 @@ impl<'a> CdefPlane<'a> {
                     stride,
                 );
             }
+        } else if let Some(filter) = self.border {
+            // SAFETY: the block and the available source halo are covered
+            // above. The selected table matches the current ISA.
+            unsafe { filter(self.source, (x, y), args, out, stride) };
         } else {
             let side = self.size + 2 * reach;
             let window = self.source.padded_window(x, y, self.size);
@@ -2326,8 +2332,12 @@ impl Dsp {
         damping: u8,
         dst: &mut PlaneViewMut<'_>,
     ) {
-        let block = CdefBlock { x, y, pri, dir };
-        self.cdef_filter_blocks(size, src, &[block], sec, damping, dst);
+        assert!(
+            pri <= 15 && matches!(sec, 0 | 1 | 2 | 4),
+            "CDEF strength out of range"
+        );
+        let args = CdefArgs::new(pri, sec, dir, damping);
+        CdefPlane::new(self, size, src, dst).filter((x, y), &args, dst.data_mut());
     }
 
     /// [`Dsp::cdef_filter`] on every block of `blocks`, which share `size`,

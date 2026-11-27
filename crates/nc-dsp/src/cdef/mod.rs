@@ -288,6 +288,9 @@ impl HighCdefFns {
     };
 }
 
+/// Byte filter on a source and its available halo at frame borders.
+pub(crate) type CdefBorderFn8 = unsafe fn(&CdefSource, (usize, usize), &CdefArgs, &mut [u8], usize);
+
 /// The CDEF kernels of one ISA.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CdefFns {
@@ -297,6 +300,8 @@ pub(crate) struct CdefFns {
     pub block8: CdefFn,
     /// 4x4 blocks (4:2:0 chroma).
     pub block4: CdefFn,
+    /// Byte border kernels for 4×4 and 8×8 blocks.
+    pub border: Option<[CdefBorderFn8; 2]>,
     /// 8x8 blocks away from the plane's edges, read from 8-bit samples.
     pub block8_interior: CdefFn8,
     /// 4x4 blocks away from the plane's edges, read from 8-bit samples.

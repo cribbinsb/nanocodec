@@ -499,6 +499,8 @@ The AVX2 schedule combines signed byte constraints with paired weighting
 and rounded-high pixel adjustment. The AVX512ICL schedule selects four taps
 per pixel from 8x8 register tables, shifts unsigned byte magnitudes with
 GFNI, and accumulates them with signed weights through VNNI dot products.
+The byte border filter uses the same reference's BITALG availability masks.
+The 8×8 border loads a single twelve-column halo and shares it across quarters.
 Source storage, exact-size row loads and scalar equations use nanocodec's
 shared family contracts. The GFNI matrix builder is also shared with loop
 filters (`simd/gfni.rs`). The full dav1d notice is above and in
