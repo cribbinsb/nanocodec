@@ -628,7 +628,7 @@ impl<T: Sample> CcsoSource<T> {
         self.samples[py * self.stride + px]
     }
 
-    fn span(&self, x: isize, y: isize, count: usize) -> &[T] {
+    pub(crate) fn span(&self, x: isize, y: isize, count: usize) -> &[T] {
         let start = (y + PADDING as isize) as usize * self.stride + (x + PADDING as isize) as usize;
         &self.samples[start..start + count]
     }

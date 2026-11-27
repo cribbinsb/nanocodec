@@ -16,12 +16,18 @@
 
 use nc_common::{Picture, PlaneIndex};
 
-use crate::ccso::{CcsoParams, CcsoSource, PlaneFilter, UNIT, UnitFlags};
+use crate::ccso::{CcsoParams, CcsoSource, PlaneFilter, UNIT, UnitFlags, neighbour_pair};
 
 /// The classifiers tried per plane: (`scale`, `quant`, `support`).
 /// Scale 0 keeps offsets small (±1, ±3, ±7, −10) for 8-bit video;
 /// thresholds 8 and 16 (`quant` 1 and 0); vertical and horizontal pairs.
-const CANDIDATES: [(u8, u8, u8); 4] = [(0, 1, 0), (0, 1, 1), (0, 0, 0), (0, 0, 1)];
+const SEARCH_QUANTS: [u8; 2] = [1, 0];
+const CANDIDATES: [(u8, u8, u8); 4] = [
+    (0, SEARCH_QUANTS[0], 0),
+    (0, SEARCH_QUANTS[0], 1),
+    (0, SEARCH_QUANTS[1], 0),
+    (0, SEARCH_QUANTS[1], 1),
+];
 /// Edge classes per sample: 3×3 (three levels per neighbour, one band).
 const CLASSES: usize = 9;
 /// Offset codes by value order, so the search tries each value once.
@@ -155,8 +161,16 @@ fn code_bits(code: u8) -> u32 {
     u32::from(code) + u32::from(code < CODES - 1)
 }
 
-/// The class sums of every candidate for `plane`, per unit of `flags`, in
-/// one pass over the plane.
+/// The nine joint edge classes use three bins per neighbour.
+fn edge_pair(first: i16, second: i16, threshold: i16) -> usize {
+    let class =
+        |difference| usize::from(difference >= -threshold) + usize::from(difference > threshold);
+    class(first) * 3 + class(second)
+}
+
+/// Accumulate all four classifiers while their shared luma neighbours
+/// and the reconstruction error are in registers.
+#[inline(never)]
 fn class_sums(
     source: &Picture,
     recon: &Picture,
@@ -164,33 +178,56 @@ fn class_sums(
     plane: PlaneIndex,
     flags: &UnitFlags,
 ) -> Vec<UnitSums> {
-    let units = flags.positions().len();
-    let columns = deblocked.width().div_ceil(UNIT);
-    let mut sums = vec![vec![[ClassSum::default(); CLASSES]; units]; CANDIDATES.len()];
-    let classifiers: Vec<_> = CANDIDATES
-        .iter()
-        .map(|&(scale, quant, support)| {
-            PlaneFilter::zero(false, scale, quant, support, false, 0).classifier()
-        })
-        .collect();
+    let positions = flags.positions();
+    let mut sums = vec![vec![[ClassSum::default(); CLASSES]; positions.len()]; CANDIDATES.len()];
+    let [small, large] = SEARCH_QUANTS
+        .map(|quant| PlaneFilter::zero(false, 0, quant, 0, false, 0).threshold() as i16);
     let shift = usize::from(plane != PlaneIndex::Y);
+    let unit_width = UNIT >> shift;
     let source = source.plane(plane).view();
     let recon = recon.plane(plane).view();
-    for y in 0..recon.height() {
-        let (source_row, recon_row) = (source.row(y), recon.row(y));
-        let ly = y << shift;
-        for (x, (&s, &r)) in source_row.iter().zip(recon_row).enumerate() {
-            let lx = x << shift;
-            let unit = ly / UNIT * columns + lx / UNIT;
-            let error = i64::from(s) - i64::from(r);
-            for (candidate, classifier) in classifiers.iter().enumerate() {
-                // One band: the look-up index is class0 << 2 | class1.
-                let index = deblocked.lut_index(classifier, lx, ly);
-                let class = (index >> 2) * 3 + (index & 3);
-                let sum = &mut sums[candidate][unit][class];
-                sum.count += 1;
-                sum.error += error;
+    let width = source.width().min(recon.width());
+    for (unit, &(luma_x, luma_y)) in positions.iter().enumerate() {
+        let x = luma_x >> shift;
+        let y = luma_y >> shift;
+        let right = (x + unit_width).min(width);
+        let bottom = (y + unit_width).min(recon.height());
+        if x >= right {
+            continue;
+        }
+        let mut unit_sums = [[ClassSum::default(); CLASSES]; CANDIDATES.len()];
+        let luma_len = (right - x) << shift;
+        let lx = luma_x as isize;
+        for row in y..bottom {
+            let ly = (row << shift) as isize;
+            let span = |(dx, dy)| deblocked.span(lx + dx, ly + dy, luma_len);
+            let center = span((0, 0));
+            let [above, below] = neighbour_pair(0).map(span);
+            let [left, rightward] = neighbour_pair(1).map(span);
+            let original = &source.row(row)[x..right];
+            let rebuilt = &recon.row(row)[x..right];
+            for (sample, (&source, &recon)) in original.iter().zip(rebuilt).enumerate() {
+                let at = sample << shift;
+                let center = i16::from(center[at]);
+                let up = i16::from(above[at]) - center;
+                let down = i16::from(below[at]) - center;
+                let left = i16::from(left[at]) - center;
+                let right = i16::from(rightward[at]) - center;
+                let error = i64::from(source) - i64::from(recon);
+                let classes = [
+                    edge_pair(up, down, small),
+                    edge_pair(left, right, small),
+                    edge_pair(up, down, large),
+                    edge_pair(left, right, large),
+                ];
+                for (bins, class) in unit_sums.iter_mut().zip(classes) {
+                    bins[class].count += 1;
+                    bins[class].error += error;
+                }
             }
+        }
+        for (candidate, bins) in sums.iter_mut().zip(unit_sums) {
+            candidate[unit] = bins;
         }
     }
     sums
