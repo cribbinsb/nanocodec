@@ -153,11 +153,12 @@ impl TrellisQuantizer {
                 Some(above) if above < at_plain => plain + 1,
                 _ => plain,
             };
-            self.candidates.push(Candidates::around(nearest, |level| match above {
-                _ if level == plain => at_plain,
-                Some(above) if level == plain + 1 => above,
-                _ => distortion(qindex, magnitude, level),
-            }));
+            self.candidates
+                .push(Candidates::around(nearest, |level| match above {
+                    _ if level == plain => at_plain,
+                    Some(above) if level == plain + 1 => above,
+                    _ => distortion(qindex, magnitude, level),
+                }));
         }
         self.chosen.resize(eob, 0);
         let mut model = RateModel::new(writer, &mut self.costs, block, coefficients[0] < 0);
