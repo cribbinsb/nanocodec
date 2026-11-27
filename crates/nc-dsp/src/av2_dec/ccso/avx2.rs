@@ -1,10 +1,17 @@
 //! Byte classification and packed offset lookup from dav2d's CCSO AVX2
-//! kernels, BSD-2-Clause. Copyright © 2025–2026, VideoLAN and dav2d
-//! authors and Two Orioles, LLC. See THIRD_PARTY.md.
+//! kernels, BSD-2-Clause. Copyright © 2025–2026, `VideoLAN` and dav2d
+//! authors and Two Orioles, LLC. See `THIRD_PARTY.md`.
 
 #![allow(unsafe_code)]
 
-use core::arch::x86_64::*;
+use core::arch::x86_64::{
+    __m256i, _mm_cvtsi32_si128, _mm_loadu_si128, _mm256_abs_epi8, _mm256_add_epi8,
+    _mm256_adds_epu8, _mm256_and_si256, _mm256_blendv_epi8, _mm256_broadcastsi128_si256,
+    _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_or_si256, _mm256_packus_epi16,
+    _mm256_permute4x64_epi64, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_setzero_si256,
+    _mm256_shuffle_epi8, _mm256_slli_epi16, _mm256_srl_epi16, _mm256_srli_epi16,
+    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_subs_epu8,
+};
 
 use super::{CcsoFilter, CcsoMode};
 
@@ -87,7 +94,7 @@ unsafe fn span<const CHROMA: bool, const LEVELS: u8>(
             _mm256_broadcastsi128_si256(_mm_loadu_si128(table.add(i * 16).cast()))
         });
         let offsets = _mm256_broadcastsi128_si256(_mm_loadu_si128(filter.offsets.as_ptr().cast()));
-        for (chunk, dst) in dst.chunks_exact_mut(LANES).enumerate() {
+        for (chunk, dst) in dst.as_chunks_mut::<LANES>().0.iter_mut().enumerate() {
             let at = chunk * pitch;
             let center = load_luma::<CHROMA>(center.add(at));
             let bands = _mm256_and_si256(_mm256_srl_epi16(center, band_shift), band_mask);

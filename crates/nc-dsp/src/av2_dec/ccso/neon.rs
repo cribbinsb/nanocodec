@@ -2,7 +2,12 @@
 
 #![allow(unsafe_code)]
 
-use core::arch::aarch64::*;
+use core::arch::aarch64::{
+    uint8x16_t, uint8x16x2_t, vabsq_s8, vaddq_u8, vandq_u8, vbslq_u8, vcleq_u8, vcltzq_s8,
+    vdupq_n_s8, vdupq_n_u8, vld1q_u8, vld1q_u8_x4, vld2q_u8, vorrq_u8, vqaddq_u8, vqsubq_u8,
+    vqtbl1q_u8, vqtbl2q_u8, vqtbl4q_u8, vreinterpretq_s8_u8, vreinterpretq_u8_s8, vshlq_n_u8,
+    vshlq_u8, vshrq_n_u8, vst1q_u8, vsubq_u8, vtstq_u8,
+};
 
 use super::{CcsoFilter, CcsoMode};
 
@@ -53,7 +58,7 @@ unsafe fn span<const CHROMA: bool, const LEVELS: u8>(
     unsafe {
         let codes = vld1q_u8_x4(filter.codes.as_ptr());
         let offsets = vld1q_u8(filter.offsets.as_ptr().cast());
-        for (chunk, dst) in dst.chunks_exact_mut(LANES).enumerate() {
+        for (chunk, dst) in dst.as_chunks_mut::<LANES>().0.iter_mut().enumerate() {
             let at = chunk * pitch;
             let center = load_luma::<CHROMA>(center.add(at));
             let band = vshlq_u8(center, shift);
