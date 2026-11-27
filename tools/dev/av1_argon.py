@@ -19,6 +19,9 @@ that guards untrusted input by default.
     python3 -I tools/dev/av1_argon.py ARGON_DIR --bin NANOCODEC --aomdec AOMDEC
         [--sets profile0_core,profile0_not_annexb] [--jobs 8] [--json OUT]
 
+Exits 1 when any stream does not match (the nightly verifier's
+`conformance-av1-argon` check).
+
 ARGON_DIR holds the `argon_coveragetool_av1_base_and_extended_profiles_v2.1`
 tree (untrusted data: only read). `--fetch` fills it with the chosen sets'
 streams straight from the published zip by HTTP range requests (the whole
@@ -265,7 +268,7 @@ def main():
     if args.json:
         args.json.write_text(json.dumps({"summary": summary, "errors": errors,
                                          "streams": dict(sorted(results.items()))}, indent=1))
-    return 0
+    return 0 if all(result["status"] == "pass" for result in results.values()) else 1
 
 
 if __name__ == "__main__":
