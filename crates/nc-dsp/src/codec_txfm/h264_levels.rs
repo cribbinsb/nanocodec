@@ -90,7 +90,11 @@ pub(super) fn scalar(levels: &mut [[i16; 16]; 16], limits: (u32, u32)) -> u8 {
     eliminate(levels, limits, |block| scalar_cost(block, 0))
 }
 
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 const SCAN: [u8; 16] = {
     let mut order = [0; 16];
     let mut i = 0;
@@ -104,7 +108,11 @@ const SCAN: [u8; 16] = {
 /// Mark each nonzero with a predecessor within 1, 3 or 6 positions,
 /// corresponding to zero runs of 0, 0–2 and 0–5. Bit zero is the implicit
 /// predecessor of the first coefficient.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline]
 fn run_matches(mask: u32) -> [u32; 3] {
     let bits = (mask << 1) | 1;
@@ -217,3 +225,49 @@ mod arm {
 
 #[cfg(target_arch = "aarch64")]
 pub(super) use arm::neon;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm {
+    use core::arch::wasm32::{
+        i8x16_abs, i8x16_bitmask, i8x16_narrow_i16x8, i8x16_splat, i8x16_swizzle, i16x8_shl,
+        v128_and, v128_any_true, v128_load,
+    };
+
+    use super::{LARGE_LEVEL_COST, SCAN, eliminate, run_matches};
+
+    #[target_feature(enable = "simd128")]
+    #[inline]
+    fn block_cost(levels: &[i16; 16]) -> Option<u32> {
+        // SAFETY: the two loads consume exactly sixteen levels.
+        let values = unsafe {
+            i8x16_narrow_i16x8(
+                v128_load(levels.as_ptr().cast()),
+                v128_load(levels.as_ptr().add(8).cast()),
+            )
+        };
+        if !v128_any_true(values) {
+            return None;
+        }
+        let magnitudes = i8x16_abs(values);
+        if v128_any_true(v128_and(magnitudes, i8x16_splat(-2))) {
+            return Some(LARGE_LEVEL_COST);
+        }
+        // SAFETY: the scan vector has sixteen entries in 0..16.
+        let scan = unsafe { v128_load(SCAN.as_ptr().cast()) };
+        let ordered = i8x16_swizzle(magnitudes, scan);
+        let mask = u32::from(i8x16_bitmask(i16x8_shl(ordered, 7)));
+        let [adjacent, short, medium] = run_matches(mask);
+        Some(adjacent.count_ones() + short.count_ones() + medium.count_ones())
+    }
+
+    #[target_feature(enable = "simd128")]
+    pub(in crate::codec_txfm) unsafe fn simd128(
+        levels: &mut [[i16; 16]; 16],
+        limits: (u32, u32),
+    ) -> u8 {
+        eliminate(levels, limits, |block| block_cost(block))
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub(super) use wasm::simd128;
