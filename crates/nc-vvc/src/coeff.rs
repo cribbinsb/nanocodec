@@ -427,15 +427,6 @@ pub(crate) fn pass_one_magnitude(magnitude: u32) -> u32 {
     magnitude.min(4 + (magnitude & 1))
 }
 
-/// [`template_contexts`] of raster position `pos` of a block `1 << log2`
-/// wide.
-#[inline]
-fn contexts(values: &impl LevelValues, pos: usize, log2: u32, ch: usize) -> (usize, usize) {
-    let (sum, count) = values.pass_one_template(pos);
-    let diag = (pos & ((1 << log2) - 1)) + (pos >> log2);
-    template_contexts(sum, count, diag, ch)
-}
-
 /// Anti-diagonals past which a position's context offsets no longer change.
 pub(crate) const DIAGONAL_CLASSES: usize = 11;
 /// The `sig_coeff_flag` and greater-than/parity context offsets of a
@@ -797,13 +788,28 @@ fn walk_source<const SIDE: usize, const AREA: usize, B: Bins>(
 /// The syntax walk of [`code`] over reconstructed or already-known magnitudes: the
 /// coded region `width` x `height` of channel `ch`'s transform block of
 /// `sides`.
-fn walk<B: Bins>(
+fn walk<B: Bins, V: LevelValues>(
+    io: &mut B,
+    c: &mut CoeffContexts,
+    source: (&[i32], usize),
+    coded: (usize, usize),
+    block: (usize, (usize, usize)),
+    values: &mut V,
+) -> Result<()> {
+    if c.dependent {
+        walk_inner::<B, V, true>(io, c, source, coded, block, values)
+    } else {
+        walk_inner::<B, V, false>(io, c, source, coded, block, values)
+    }
+}
+
+fn walk_inner<B: Bins, V: LevelValues, const DEPENDENT: bool>(
     io: &mut B,
     c: &mut CoeffContexts,
     (source, last): (&[i32], usize),
     (width, height): (usize, usize),
     (ch, sides): (usize, (usize, usize)),
-    values: &mut impl LevelValues,
+    values: &mut V,
 ) -> Result<()> {
     let scan = crate::scan::rect_positions(width, height);
     let last = last_position(io, c, (width, height), (ch, sides), (scan, last))?;
@@ -819,13 +825,8 @@ fn walk<B: Bins>(
     // state to itself).
     let mut state = 0u8;
     let log2 = width.ilog2();
-    let dependent = c.dependent;
+    let width_mask = width - 1;
     let mut c = c.channel(ch);
-    let step = |state: &mut u8, level: u32| {
-        if dependent {
-            *state = next_state(*state, level);
-        }
-    };
     for g in (0..=last_group).rev() {
         let first = g * GROUP_SIZE;
         let end = (first + GROUP_SIZE - 1).min(last);
@@ -846,32 +847,39 @@ fn walk<B: Bins>(
         }
         significant |= 1 << gp;
         let mut nonzero = GroupPositions::default();
-        let mut bypass = GroupPositions::default();
+        let mut bypass_end = None;
         let mut has_gt3 = false;
         for sp in (first..=end).rev() {
-            let p = scan[sp];
             if budget < MIN_REGULAR_BUDGET {
-                bypass.push(sp);
-                continue;
+                bypass_end = Some(sp);
+                break;
             }
+            let p = scan[sp];
             // The last level has inferred significance and level context 0:
             // neither is derived from its (zero) template.
-            let (sig_ctx, level_ctx) = if sp == last {
-                (0, 0)
+            let level_ctx = if sp == last {
+                0
             } else {
-                contexts(values, p, log2, ch)
+                let (sum, count) = values.pass_one_template(p);
+                let diag = (p & width_mask) + (p >> log2);
+                let (sig_offset, level_offset) =
+                    DIAGONAL_OFFSETS[usize::from(ch != 0)][diag.min(DIAGONAL_CLASSES - 1)];
+                if !(sp == first && g != 0 && nonzero.is_empty()) {
+                    let sig_ctx = ((sum + 1) >> 1).min(3) as usize + usize::from(sig_offset);
+                    budget -= 1;
+                    let sig = io.bin(
+                        c.significance(if DEPENDENT { state } else { 0 }, sig_ctx),
+                        source[p] != 0,
+                    )?;
+                    if !sig {
+                        if DEPENDENT {
+                            state = next_state(state, 0);
+                        }
+                        continue;
+                    }
+                }
+                (sum - count).min(4) as usize + 1 + usize::from(level_offset)
             };
-            let inferred = sp == last || (sp == first && g != 0 && nonzero.is_empty());
-            let sig = if inferred {
-                true
-            } else {
-                budget -= 1;
-                io.bin(c.significance(state, sig_ctx), source[p] != 0)?
-            };
-            if !sig {
-                step(&mut state, 0);
-                continue;
-            }
             let abs = source[p].unsigned_abs();
             budget -= 1;
             let mut level = 1;
@@ -883,12 +891,15 @@ fn walk<B: Bins>(
                 level = 2 + u32::from(parity) + 2 * u32::from(gt2);
             }
             values.set(p, level as i32);
-            step(&mut state, level);
+            if DEPENDENT {
+                state = next_state(state, level);
+            }
             nonzero.push(sp);
         }
         // The nonzero levels so far are exactly the context-coded ones.
         if has_gt3 {
-            for p in nonzero.as_slice().iter().map(|&sp| scan[usize::from(sp)]) {
+            for &sp in nonzero.as_slice() {
+                let p = scan[usize::from(sp)];
                 if values.get(p) >= 4 {
                     let rice_parameter = rice(values, p, 4);
                     let rem = remainder(
@@ -896,20 +907,31 @@ fn walk<B: Bins>(
                         source[p].unsigned_abs().saturating_sub(4) >> 1,
                         rice_parameter,
                     )?;
-                    values.set(p, values.get(p) + 2 * rem as i32);
+                    if B::READS || V::TRACKS_SIGN {
+                        values.set(p, values.get(p) + 2 * rem as i32);
+                    }
                 }
             }
         }
-        for sp in bypass.as_slice().iter().map(|&sp| usize::from(sp)) {
-            let p = scan[sp];
-            let level = bypass_level(io, source[p].unsigned_abs(), rice(values, p, 0), state)?;
-            values.set(p, level as i32);
-            step(&mut state, level);
-            if level != 0 {
-                nonzero.push(sp);
+        if let Some(bypass_end) = bypass_end {
+            for sp in (first..=bypass_end).rev() {
+                let p = scan[sp];
+                let level = bypass_level(
+                    io,
+                    source[p].unsigned_abs(),
+                    rice(values, p, 0),
+                    if DEPENDENT { state } else { 0 },
+                )?;
+                values.set(p, level as i32);
+                if DEPENDENT {
+                    state = next_state(state, level);
+                }
+                if level != 0 {
+                    nonzero.push(sp);
+                }
             }
         }
-        signs(io, source, values, scan, nonzero.as_slice(), !dependent)?;
+        signs(io, source, values, scan, nonzero.as_slice(), !DEPENDENT)?;
     }
     Ok(())
 }
