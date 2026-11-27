@@ -98,24 +98,29 @@ def native_suite(results_dir, stem, manifest, reference, denominator):
 
 def argon_suite(path):
     """The AOM Argon streams run by tools/dev/av1_argon.py: per set, the
-    streams whose output equals aomdec's."""
+    streams whose output equals aomdec's (in the `*_error` sets of invalid
+    streams, those our decoder ends without a panic, signal or timeout)."""
     results = json.loads(path.read_text())
     streams = results["streams"]
+    passed = ("pass", "robust", "unframed")
     by_set = {}
     for name, r in streams.items():
         counts = by_set.setdefault(name.split("/")[0], [0, 0])
-        counts[0] += r["status"] == "pass"
+        counts[0] += r["status"] in passed
         counts[1] += 1
-    return {"passed": sum(r["status"] == "pass" for r in streams.values()), "run": len(streams),
+    sets = sorted(by_set)
+    return {"passed": sum(r["status"] in passed for r in streams.values()), "run": len(streams),
             "by_set": by_set,
-            "reference": "aomdec --i420 (libaom v3.15.3) on the same IVF rewrite of each stream; the "
-                         "Argon reference MD5s (aomdec --rawvideo --all-layers) are not compared",
+            "reference": "aomdec --rawvideo (libaom v3.15.3) on the same IVF rewrite of each stream, "
+                         "against our decoder's --unbounded 1 --monochrome-chroma 0 output; the "
+                         "*_error sets (invalid streams) check only that our decoder ends without a "
+                         "panic, signal or timeout; the Argon reference MD5s (aomdec --rawvideo "
+                         "--all-layers) are not compared",
             "denominator": "AOM Argon v2.1.1 (argon_coveragetool_av1_base_and_extended_profiles_v2.1.1"
-                           ".zip): every stream of the profile0_core, profile0_core_special, "
-                           "profile0_not_annexb and profile0_not_annexb_special sets; the large scale "
-                           "tile (tile list OBUs), error and stress sets are not run",
+                           f".zip): every stream of the sets {', '.join(sets)}; the large scale tile "
+                           "sets (tile list OBUs, an exception) are not run",
             "failing": {n: r["status"] + (f": {r['error']}" if r.get("error") else "")
-                        for n, r in sorted(streams.items()) if r["status"] != "pass"}}
+                        for n, r in sorted(streams.items()) if r["status"] not in passed}}
 
 
 def wasm_suites(results_dir):

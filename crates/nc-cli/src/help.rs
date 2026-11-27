@@ -449,6 +449,11 @@ pub const COMMANDS: &[CommandDoc] = &[
                     "0|1",
                     "AV1: 1 decodes frames beyond the level 6.3 size bound (conformance streams).",
                 ),
+                opt(
+                    "--monochrome-chroma",
+                    "0|1",
+                    "AV1: 0 writes monochrome pictures as luma only (aomdec --rawvideo, dav1d).",
+                ),
             ],
         }],
     },
