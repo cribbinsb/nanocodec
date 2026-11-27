@@ -55,8 +55,9 @@ Ours is development build 23c962d8b, measured before 0.7.0's last encoder change
   the standard decoders.
 - **RTP / WebRTC transport.** Packetizers and depacketizers for all five standard formats (`nanocodec-rtp`;
   AV1 with the Dependency Descriptor for SVC forwarding), tested against GStreamer and Pion. Headless Chrome
-  decodes our H.264, AV1 (including two-layer SVC) and VP9 packets over a real WebRTC session, bit-exact. VP9
-  spatial layers are not carried yet ([details](docs/handoff/rtp.md)).
+  decodes our H.264, AV1 (including SVC) and VP9 packets (including two- and three-layer spatial SVC and K-SVC,
+  whole or forwarded to a lower layer by the payload descriptor alone) over a real WebRTC session, bit-exact
+  ([details](docs/handoff/rtp.md)).
 - **Built for loss.** Temporal layers and key frames on request (all six formats), long-term references with
   loss feedback (all six) and intra refresh (H.264, HEVC, VVC, AV1), combinable with each other and with
   temporal layers. Recovery from a lost frame is tested with the standard decoders for all six formats
