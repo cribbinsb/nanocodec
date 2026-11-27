@@ -4,7 +4,7 @@
 //! codec writes the level in its own `general_level_idc` form.
 //!
 //! The level follows the coded picture size and the frame rate, as x265 and
-//! VVenC choose theirs; a fixed high level makes hardware and browser
+//! `VVenC` choose theirs; a fixed high level makes hardware and browser
 //! decoders reserve (or refuse) far more than a stream needs.
 
 use crate::config::FrameRate;
