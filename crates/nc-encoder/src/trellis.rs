@@ -396,6 +396,10 @@ impl<S: Clone + PartialEq> Trellis<S> {
     }
 
     /// [`Self::quantize`] with a beam of `max_states` survivors.
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "Keep candidate and rate iteration indexed in this measured hot path"
+    )]
     fn quantize_beam<M: CoeffRateModel<State = S>>(
         &mut self,
         model: &mut M,
@@ -421,9 +425,8 @@ impl<S: Clone + PartialEq> Trellis<S> {
             for (from, node) in self.nodes.iter().enumerate() {
                 model.beam_level_rates(&node.state, pos, &cands.levels[..count], &mut rates);
                 for i in 0..count {
-                    let cost = node.cost
-                        + f64::from(cands.distortion[i])
-                        + lambda * f64::from(rates[i]);
+                    let cost =
+                        node.cost + f64::from(cands.distortion[i]) + lambda * f64::from(rates[i]);
                     self.extensions.push(Extension {
                         from: from as u32,
                         level: cands.levels[i],
@@ -493,6 +496,10 @@ impl<S: Clone + PartialEq> Trellis<S> {
     /// ranks them) without the beam's ranking, state copies or decision
     /// arena. The survivor's path is kept as one level per position, from
     /// its start (the last coded position) down.
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "Keep candidate and rate iteration indexed in this measured hot path"
+    )]
     fn quantize_single<M: CoeffRateModel<State = S>>(
         model: &mut M,
         candidates: &[Candidates],
@@ -764,6 +771,10 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
 
     /// [`Self::quantize`] with a beam of `max_states` survivors, after
     /// `zero_suffix` is set.
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "Keep candidate and rate iteration indexed in this measured hot path"
+    )]
     fn quantize_beam<M: ForwardCoeffRateModel<State = S>>(
         &mut self,
         model: &mut M,
@@ -791,9 +802,8 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
             for (from, node) in search.nodes.iter().enumerate() {
                 model.level_rates(&node.state, pos, &cands.levels[..count], &mut rates);
                 for i in 0..count {
-                    let cost = node.cost
-                        + f64::from(cands.distortion[i])
-                        + lambda * f64::from(rates[i]);
+                    let cost =
+                        node.cost + f64::from(cands.distortion[i]) + lambda * f64::from(rates[i]);
                     search.extensions.push(Extension {
                         from: from as u32,
                         level: cands.levels[i],
@@ -835,6 +845,10 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
     /// decision arena. A single forward path never branches back, so its
     /// levels are written as they are decided and an ending remembers only
     /// its position.
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "Keep candidate and rate iteration indexed in this measured hot path"
+    )]
     fn quantize_single<M: ForwardCoeffRateModel<State = S>>(
         &mut self,
         model: &mut M,
@@ -865,8 +879,7 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
             // The first of the cheapest, as the beam's stable ranking.
             let mut chosen: Option<(f64, u32)> = None;
             for i in 0..count {
-                let extended =
-                    cost + f64::from(cands.distortion[i]) + lambda * f64::from(rates[i]);
+                let extended = cost + f64::from(cands.distortion[i]) + lambda * f64::from(rates[i]);
                 if chosen.is_none_or(|(c, _)| extended < c) {
                     chosen = Some((extended, cands.levels[i]));
                 }
