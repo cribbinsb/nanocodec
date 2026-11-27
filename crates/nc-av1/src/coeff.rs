@@ -1197,16 +1197,20 @@ impl<const STRIDE: usize, const SIZE: usize> LevelMap<STRIDE, SIZE> {
 
     /// `coeff_base` magnitude sum of the context neighbours of the
     /// coefficient at map index `at`.
+    #[allow(
+        clippy::inline_always,
+        reason = "Keep the neighbour loads in the coefficient loop"
+    )]
     #[inline(always)]
     fn base_sum(&self, at: usize) -> u32 {
         let near = self.near(at);
-        let [a, b, c] = Self::SHARED_NEIGHBOURS;
-        let [d, e] = Self::FAR_BASE_NEIGHBOURS;
-        u32::from(near[a])
-            + u32::from(near[b])
-            + u32::from(near[c])
-            + u32::from(near[d])
-            + u32::from(near[e])
+        let [shared0, shared1, shared2] = Self::SHARED_NEIGHBOURS;
+        let [far0, far1] = Self::FAR_BASE_NEIGHBOURS;
+        u32::from(near[shared0])
+            + u32::from(near[shared1])
+            + u32::from(near[shared2])
+            + u32::from(near[far0])
+            + u32::from(near[far1])
     }
 
     /// `coeff_br` magnitude sum (each saturated at `MAX_BASE_BR_RANGE`) of
@@ -1214,6 +1218,10 @@ impl<const STRIDE: usize, const SIZE: usize> LevelMap<STRIDE, SIZE> {
     /// map's neighbour offsets are the same steps in libaom layout: one
     /// row (+1) and one column (+`STRIDE` in the map, + the coded side in
     /// `levels`).
+    #[allow(
+        clippy::inline_always,
+        reason = "Keep the neighbour loads in the coefficient loop"
+    )]
     #[inline(always)]
     fn range_sum(&self, at: usize, levels: &[i16], pos: usize) -> u32 {
         let near = self.near(at);
