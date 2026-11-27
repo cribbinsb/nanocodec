@@ -146,8 +146,8 @@ const fn runs_len(edge: usize) -> usize {
 /// Samples `start..start + len` of a reference chain, all available or not.
 #[derive(Clone, Copy, Default)]
 struct Run {
-    start: usize,
-    len: usize,
+    start: u16,
+    len: u8,
     available: bool,
 }
 
@@ -239,29 +239,34 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
         let mut push = |start: usize, len: usize, (px, py): (isize, isize)| {
             let available = available(px, py);
             runs[run_count] = Run {
-                start,
-                len,
+                start: start as u16,
+                len: len as u8,
                 available,
             };
             run_count += 1;
             available
         };
+        let data = view.data();
+        let stride = view.stride();
         for start in (0..2 * n).step_by(unit) {
             // Bottom-up: chain index `start` is row y + 2n - 1 - start.
             let bottom = y + 2 * n - 1 - start;
             if push(start, unit, (x as isize - 1, bottom as isize)) {
-                for (i, sample) in chain[start..start + unit].iter_mut().enumerate() {
-                    *sample = i32::from(view.row(bottom - i)[x - 1]);
+                let mut idx = bottom * stride + (x - 1);
+                for sample in &mut chain[start..start + unit] {
+                    *sample = i32::from(data[idx]);
+                    idx = idx.wrapping_sub(stride);
                 }
             }
         }
+        let top_row = (y > 0).then(|| view.row(y - 1));
         if push(2 * n, 1, (x as isize - 1, y as isize - 1)) {
-            chain[2 * n] = i32::from(view.row(y - 1)[x - 1]);
+            chain[2 * n] = i32::from(top_row.expect("y > 0")[x - 1]);
         }
         for start in (2 * n + 1..=4 * n).step_by(unit) {
             let left = x + start - 2 * n - 1;
             if push(start, unit, (left as isize, y as isize - 1)) {
-                let row = &view.row(y - 1)[left..left + unit];
+                let row = &top_row.expect("y > 0")[left..left + unit];
                 for (sample, &value) in chain[start..start + unit].iter_mut().zip(row) {
                     *sample = i32::from(value);
                 }
@@ -274,11 +279,13 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
         let mut last = runs
             .iter()
             .find(|run| run.available)
-            .map_or(SUBSTITUTE, |run| chain[run.start]);
+            .map_or(SUBSTITUTE, |run| chain[usize::from(run.start)]);
         for run in runs {
-            let samples = &mut chain[run.start..run.start + run.len];
+            let start = usize::from(run.start);
+            let len = usize::from(run.len);
+            let samples = &mut chain[start..start + len];
             if run.available {
-                last = samples[run.len - 1];
+                last = samples[len - 1];
             } else {
                 samples.fill(last);
             }
