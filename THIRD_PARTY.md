@@ -254,6 +254,11 @@ The H.264 CABAC writer in `crates/nc-h264/src/cabac/mod.rs` batches
 bypass bins using the constant-range update described in
 `encoder/ih264e_cabac.c` (`ih264e_cabac_encode_bypass_bins`).
 
+The H.264 8×8 inverse output in
+`crates/nc-dsp/src/codec_txfm/h264_inverse8.rs` applies a signed rounding
+shift before widening the destination bytes, as in
+`common/armv8/ih264_iquant_itrans_recon_av8.s`.
+
 ## libhevc — Apache-2.0
 
 Copyright (C) 2012 Ittiam Systems Pvt Ltd, Bangalore.

@@ -1058,6 +1058,14 @@ pub(crate) trait I16x8Shuffles: I16Lanes {
     /// Four 32-bit lanes.
     type Wide: I32Lanes;
 
+    /// Signed rounding right shift, with `SHIFT` in 1..=15. Q15 rounding
+    /// by the corresponding power of two is exact for every signed word.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn rounded_shr<const SHIFT: i32>(self) -> Self {
+        self.mul_q15_round(Self::splat(1 << (15 - SHIFT)))
+    }
+
     /// Byte `i` of the result is byte `pattern[i]` of `self`, or zero where
     /// `pattern[i]` is 0x80 (every entry is below 16 or 0x80).
     fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self;

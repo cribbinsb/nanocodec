@@ -1202,6 +1202,12 @@ impl I16x8Shuffles for I16x8 {
     type Wide = I32x4;
 
     #[inline(always)]
+    fn rounded_shr<const SHIFT: i32>(self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(core::arch::aarch64::vrshrq_n_s16::<SHIFT>(self.0)) }
+    }
+
+    #[inline(always)]
     fn lanes_up(self, n: usize) -> Self {
         // SAFETY: NEON is enabled. Extracting from zero || self shifts whole
         // signed lanes without changing any bits; n=0/8 are the endpoints.
