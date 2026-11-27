@@ -176,11 +176,20 @@ def check_resident(path: Path) -> None:
         return
     if mount_type(path) != "tmpfs":
         raise Refusal(f"V5: {path} is not on tmpfs")
-    out = subprocess.run(["fincore", "--bytes", "--noheadings", "--output", "RES", str(path)],
-                         capture_output=True, text=True, check=True).stdout.split()
-    # fincore counts whole pages: a file whose size is not a page multiple shows its last page
-    if int(out[0]) < path.stat().st_size:
-        raise Refusal(f"V5: {path} is not wholly resident ({out[0]} of {path.stat().st_size} bytes)")
+    def resident() -> int:
+        out = subprocess.run(["fincore", "--bytes", "--noheadings", "--output", "RES", str(path)],
+                             capture_output=True, text=True, check=True).stdout.split()
+        return int(out[0])
+    # fincore counts whole pages: a file whose size is not a page multiple shows its last page.
+    # A small machine (the Jetson, 8 GB with zram) may swap a few tmpfs pages out under load:
+    # read the file once to bring them back, then judge (2026-11-26: two batches refused for
+    # ~100 KB of a 200 MB clip)
+    if resident() < path.stat().st_size:
+        with open(path, "rb") as f:
+            while f.read(1 << 24):
+                pass
+    if resident() < path.stat().st_size:
+        raise Refusal(f"V5: {path} is not wholly resident ({resident()} of {path.stat().st_size} bytes)")
 
 
 def pin_harness(cpu: int) -> int:
