@@ -9,8 +9,8 @@ use core::arch::aarch64::{
     int16x4_t, int16x8_t, vaddl_s16, vaddq_s32, vcombine_s16, vdupq_n_s16, vget_high_s16,
     vget_low_s16, vld1_s16, vld1_u8, vld1q_s16, vld1q_u16, vmaxq_s16, vminq_u16, vmlal_laneq_s16,
     vmlsl_laneq_s16, vmovl_u8, vmull_laneq_s16, vqaddq_s16, vqmovun_s16, vqrshrn_n_s32,
-    vreinterpretq_s16_u16, vreinterpretq_u16_s16, vshlq_n_s32, vst1_u8, vst1q_u16, vsubl_s16,
-    vsubq_s32,
+    vreinterpretq_s16_u16, vreinterpretq_u16_s16, vshlq_n_s32, vst1_u8, vst1q_s16, vst1q_u16,
+    vsubl_s16, vsubq_s32,
 };
 use nc_common::BitDepth;
 
@@ -126,6 +126,34 @@ unsafe fn residual<const SHIFT: i32, const LOW: bool>(coeffs: &[i16]) -> [int16x
             pass::<7, false>(rows, w)
         };
         transpose(pass::<SHIFT, LOW>(transpose(col), w))
+    }
+}
+
+/// The same inverse writes signed residuals for HEVC and VVC encoders.
+///
+/// # Safety
+/// NEON is enabled and both slices cover 8×8.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn inverse(coeffs: &[i16], out: &mut [i16]) {
+    let extent = super::generic::nonzero_extent::<SIDE>(coeffs);
+    if extent == (0, 0) || extent == (1, 1) {
+        // SAFETY: the nonzero span and both checked blocks are unchanged.
+        unsafe {
+            super::generic::hevc_inverse_extent::<I32x4, HevcIdct8, SIDE>(coeffs, out, extent);
+        }
+        return;
+    }
+    let out = &mut out[..SIDE * SIDE];
+    // SAFETY: complete validated output rows and NEON are available.
+    unsafe {
+        let rows = if extent.0.max(extent.1) <= 4 {
+            residual::<12, true>(coeffs)
+        } else {
+            residual::<12, false>(coeffs)
+        };
+        for (y, row) in rows.into_iter().enumerate() {
+            vst1q_s16(out.as_mut_ptr().add(y * SIDE), row);
+        }
     }
 }
 
