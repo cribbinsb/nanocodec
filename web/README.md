@@ -124,9 +124,9 @@ are needed: each worker has its own ordinary WASM memory.
 - **Pre-encoded streams (`reference.js`, `streams-ref/`):** "Pre-encoded reference" at
   a version's top (disabled, with the reason, for the webcam, a file or the test
   scene: streams exist for the sample clips only). A
-  reference stream is a clip coded offline by x264, openh264, x265,
-  SVT-AV1, libaom, libvpx or NVENC in the chart configurations
-  (`docs/results/bd-vs-speed.md`), fetched with progress when chosen and decoded here
+  reference stream is a clip coded offline by x264, openh264, x265, Kvazaar,
+  SVT-AV1, libaom or libvpx with the BP-4 benchmark's exact CBR command for one of its
+  families (`docs/benchmark-fairness.toml`) and its x86_64 encoder build, fetched with progress when chosen and decoded here
   by our WASM decoder (no encode worker). The picker lists the playing clip's streams
   grouped by encoder, each named by encoder, codec, size, frame rate and bitrate, then
   other clips' (choosing one switches the clip; a clip with none says so). A reference

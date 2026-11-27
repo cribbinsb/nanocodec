@@ -21,6 +21,29 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Reference streams remade with the BP-4 benchmark commands (2026-11-27, refstreams-bp4)
+
+The pre-encoded streams (`web/streams-ref/`, 53) had been made on 2026-11-22 by the old
+`eval/nceval/cbr.py` command builder, older than the BP-4 configuration audit
+(docs/analysis/reference-fair-config-2026-11-25.md): libvpx and libaom ran bare (no
+`--aq-mode=3`, undershoot/overshoot, quantizer range or the real-time example's tools,
+worth about 10 % BD-J for libvpx), openh264 without AQ and scene-change detection, every
+buffer started at 600 ms, SVT-AV1 had `--hierarchical-levels 0`, x264 `--no-scenecut`,
+and the key interval was 10 s; so they looked worse than the references in the benchmark. `tools/web/make-reference-streams.py` now takes every command from the benchmark
+fairness record (`nceval.fairness.command`, the builder `tools/bench/plan.py` uses), the
+key interval from plan.py (`KEY_INTERVAL`, 150 frames), runs the benchmark's own x86_64
+builds (`anchors/x86_64-opt-bp4/bin`, SHA-256s equal to the BP-4 run manifests', recorded
+per stream) and strips SEI/metadata as the benchmark does (`nceval.streamstrip`).
+- Only record families: the 3 NVENC and 3 libvpx `--good` entries (not in BP-4) became
+  record families at the same clip, size, rate and target (SVT-AV1 M12 x2, libvpx rt 7 x2,
+  rt 9, Kvazaar superfast). The manifest's `chartConfiguration` became `family` + `record`.
+- Native decode check with the released 0.7.0 CLI (x86_64 tarball); run on the build box
+  (`nc-remote`, 302 s). WASM (both builds, pkg of a6234d0d1): 106/106 bit-exact;
+  `browser-product-smoke.py` passes (its matched live view now has the stream's 150-frame
+  key interval), `reference-psnr.py` passes.
+- The page's nanocodec side is still the live WASM encoder of the page build; there are no
+  pre-encoded nanocodec streams.
+
 ## Build: faster publish (2026-11-15, fast-publish)
 
 `tools/web/build.sh` now builds two modules (SIMD128, relaxed) side by side,
