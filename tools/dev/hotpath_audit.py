@@ -17,11 +17,23 @@ a `profiling`-profile build so inlined code keeps its source files). Four lists:
    taken by value, a struct swapped by value) appear only as libc symbols otherwise;
 4. with --binary (the same build): the fixed byte size of each hot caller's memcpy /
    memset sites, from its disassembly, and the copies whose source is read-only data
-   (`lea ...(%rip)`): a constant copied to the stack on every call.
+   (`lea ...(%rip)`): a constant copied to the stack on every call;
+5. tiny hot loops outside the nc-dsp kernels: per function, the most-executed
+   instruction's count (the loop's trips) and the instructions executed at least half
+   as often (its body); a body of at most TINY_BODY instructions costing LOOP_SHARE of
+   the total is a scan, fill or clear inside a larger function (an `any()` over a
+   coefficient block, a per-picture scan of a block map), invisible in list 1;
+6. with --binary: functions called at least PROLOGUE_CALLS times whose register saves
+   and restores (`push`, `pop`, `vzeroupper`, `ret`) are PROLOGUE_SHARE or more of
+   their self cost: a hot path paying for registers only a rare path needs (split the
+   rare path out of line).
 
 Why (docs/PROCEDURES.md "Hot-path audit"): on 2026-11-27 this found a 1 KiB const
 table memcpy'd per call (VP9 -3.8 %), a 760-byte Option copy (H.264 -0.85 %) and a
-792-byte struct swap (HEVC -0.6 %) that many rounds of kernel profiling had missed.
+792-byte struct swap (HEVC -0.6 %) that many rounds of kernel profiling had missed;
+lists 5 and 6 come from the decoder audit of the same day (AV2 -3.0 % and HEVC
+-1.8 % from scans, AV2 -0.65 % from a four-symbol read's register saves;
+docs/handoff/decoder-audit-2026-11-27.md).
 Reads the profile only; writes nothing.
 """
 from __future__ import annotations
@@ -44,6 +56,18 @@ FILE_SHARE = 0.05
 LIBC = ("memcpy", "memmove", "memset", "malloc", "realloc", "free")
 #: Instructions searched back from a memcpy call for its size and source.
 TRACE_BACK = 300
+#: A loop body of at most this many instructions...
+TINY_BODY = 8
+#: ...costing at least this share of the total is listed as a tiny hot loop.
+LOOP_SHARE = 0.003
+#: Functions named with this prefix are kernels, whose loops are the work itself.
+KERNEL_PREFIX = "nc_dsp::"
+#: A function called at least this often...
+PROLOGUE_CALLS = 1_000_000
+#: ...whose register saves and restores are at least this share of its self cost.
+PROLOGUE_SHARE = 0.2
+#: The instructions of a function's register saves and restores.
+PROLOGUE_MNEMONICS = ("push", "pop", "vzeroupper", "ret")
 
 
 @dataclass
@@ -52,6 +76,10 @@ class Profile:
 
     self_cost: collections.Counter = field(default_factory=collections.Counter)
     line_cost: collections.Counter = field(default_factory=collections.Counter)
+    #: (function, instruction address) -> self Ir, which is its execution count.
+    instr_cost: collections.Counter = field(default_factory=collections.Counter)
+    #: instruction address -> (source file, line) of its cost.
+    instr_line: dict = field(default_factory=dict)
     #: (caller, callee) -> [calls, inclusive Ir]
     edges: dict = field(default_factory=lambda: collections.defaultdict(lambda: [0, 0]))
 
@@ -75,6 +103,7 @@ def parse(path: Path) -> Profile:
     fn = file = function_file = callee = None
     pending_calls = None
     line_no = 0
+    address = 0
 
     def resolve(kind: str, value: str) -> str:
         match = re.match(r"\((\d+)\)\s*(.*)", value)
@@ -106,6 +135,11 @@ def parse(path: Path) -> Profile:
                 pending_calls = int(value.split()[0])
             elif line[0].isdigit() or line[0] in "+-*":
                 parts = line.split()
+                # `positions: instr line`: the address, absolute or relative.
+                if parts[0].startswith("0x"):
+                    address = int(parts[0], 16)
+                elif parts[0][0] in "+-":
+                    address += int(parts[0])
                 if pending_calls is not None:
                     edge = profile.edges[(fn, callee)]
                     edge[0] += pending_calls
@@ -122,6 +156,8 @@ def parse(path: Path) -> Profile:
                     line_no = int(position)
                 profile.self_cost[(fn, file)] += int(parts[2])
                 profile.line_cost[(fn, file, line_no)] += int(parts[2])
+                profile.instr_cost[(fn, address)] += int(parts[2])
+                profile.instr_line[address] = (file, line_no)
     return profile
 
 
@@ -176,6 +212,61 @@ def report_libc(profile: Profile, total: int) -> list[str]:
               f"{caller[:110]}")
         listed.append(caller)
     return listed
+
+
+def instructions_by_function(profile: Profile) -> dict:
+    """function -> {address: self Ir}."""
+    out = collections.defaultdict(dict)
+    for (fn, address), ir in profile.instr_cost.items():
+        out[fn][address] = ir
+    return out
+
+
+def report_loops(profile: Profile, total: int):
+    """Tiny hot loops outside the kernels (list 5)."""
+    print(f"\n== tiny hot loops (body <= {TINY_BODY} instructions, >= {100 * LOOP_SHARE:.1f} %"
+          f" of the total, outside {KERNEL_PREFIX})")
+    rows = []
+    for fn, costs in instructions_by_function(profile).items():
+        # Kernels loop by design; libc's own loops are list 3, by caller.
+        if fn.startswith(KERNEL_PREFIX) or any(symbol in fn for symbol in LIBC):
+            continue
+        trips = max(costs.values())
+        body = [address for address, ir in costs.items() if 2 * ir >= trips]
+        loop_ir = sum(costs[address] for address in body)
+        if len(body) <= TINY_BODY and loop_ir >= LOOP_SHARE * total:
+            rows.append((loop_ir, trips, len(body), fn, min(body)))
+    for loop_ir, trips, size, fn, first in sorted(rows, reverse=True)[:25]:
+        file, number = profile.instr_line.get(first, ("?", 0))
+        print(f"{loop_ir:>14,} {100 * loop_ir / total:5.2f}%  {trips:>12,} trips x {size}  "
+              f"{short(file)}:{number}  {fn[:90]}")
+
+
+def report_prologues(binary: Path, profile: Profile, total: int):
+    """Hot functions whose register saves and restores are a large share (list 6)."""
+    print(f"\n== register saves and restores (>= {PROLOGUE_CALLS:,} calls, >= "
+          f"{100 * PROLOGUE_SHARE:.0f} % of self cost)")
+    calls = profile.calls_to()
+    hot = {fn: costs for fn, costs in instructions_by_function(profile).items()
+           if calls.get(fn, 0) >= PROLOGUE_CALLS}
+    wanted = {address for costs in hot.values() for address in costs}
+    mnemonic = {}
+    dump = subprocess.run(["objdump", "-d", "--no-show-raw-insn", str(binary)],
+                          capture_output=True, text=True, check=True).stdout
+    for line in dump.splitlines():
+        match = re.match(r"\s*([0-9a-f]+):\s+(\S+)", line)
+        if match and int(match.group(1), 16) in wanted:
+            mnemonic[int(match.group(1), 16)] = match.group(2)
+    rows = []
+    for fn, costs in hot.items():
+        own = sum(costs.values())
+        saved = sum(ir for address, ir in costs.items()
+                    if mnemonic.get(address, "").startswith(PROLOGUE_MNEMONICS))
+        if saved >= PROLOGUE_SHARE * own:
+            rows.append((own, saved, calls[fn], fn))
+    for own, saved, n, fn in sorted(rows, reverse=True)[:25]:
+        print(f"{own:>14,} {100 * own / total:5.2f}%  saves {100 * saved / own:4.1f}%  "
+              f"x{n:>10,}  {fn[:100]}")
 
 
 def report_fixed_copies(binary: Path, callers: list[str]):
@@ -257,6 +348,9 @@ def main() -> int:
     callers = report_libc(profile, total)
     if args.binary:
         report_fixed_copies(args.binary, callers)
+    report_loops(profile, total)
+    if args.binary:
+        report_prologues(args.binary, profile, total)
     return 0
 
 

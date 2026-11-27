@@ -1355,7 +1355,10 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   helpers (many calls, few instructions each, where inlining also drops
   work a caller discards); and `memcpy` / `memset` / `malloc` by caller,
   with the fixed copy sizes and copies of read-only data (a `const` table
-  indexed at run time is copied to the stack per call: make it a `static`).
+  indexed at run time is copied to the stack per call: make it a `static`);
+  tiny hot loops outside nc-dsp (a scan, fill or clear inside a large
+  function); and hot functions whose register saves and restores are a
+  fifth of their cost (split the rare path out of line).
   `inline` hints are measured, not assumed: LLVM ignores `#[inline]` often,
   and `#[inline(always)]` can push a larger caller out of line. On
   2026-11-27 it found VP9 -3.8 %, H.264 -0.85 % and HEVC -0.6 % that kernel
