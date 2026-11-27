@@ -53,7 +53,7 @@ pub(crate) type I16x8Sve2 = I16x8Kernel<true>;
 
 /// Four `i16` lanes (a 64-bit register).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct I16x4(int16x4_t);
+pub(crate) struct I16x4(pub(crate) int16x4_t);
 
 /// Four bytes as the low lanes of a byte vector.
 #[inline(always)]
