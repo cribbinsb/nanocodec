@@ -234,9 +234,12 @@ exception with its reason), is in the [decoder compliance register](decoder-comp
 keeps in step with the decoders' rejection paths.
 
 - **HEVC** (Main, Main Still Picture, Main 10): 147/147 of the official ITU-T/ISO JCT-VC HEVC_v1
-  conformance suite (H.265.1; 136 8-bit, 11 10-bit), against HM. No known gap in these profiles. Not
-  supported (other profiles): the range extensions (4:0:0, 4:2:2, 4:4:4, 12-bit); the RExt, SCC,
-  MV-HEVC, SHVC and 3D-HEVC suites are not run.
+  conformance suite (H.265.1; 136 8-bit, 11 10-bit), against HM. No known gap in these profiles.
+  **Range extensions** (4:0:0, 4:2:2, 4:4:4, 8 to 16 bits and every RExt tool): 49/49 of the JCT-VC RExt
+  conformance set (15 8-bit, 13 10-bit, 15 12-bit, 6 16-bit; 4:0:0 3/3, 4:2:0 8/8, 4:2:2 7/7, 4:4:4 31/31),
+  against HM 19.0 built with high bit depth and the streams' shipped MD5s (2026-11-27, not part of the
+  record above). **Not yet**: inter prediction above 12 bits (Monochrome 16; no conformance stream codes
+  it). Not supported: screen content coding; the SCC, MV-HEVC, SHVC and 3D-HEVC suites are not run.
 - **VVC** (Main 10, Main 10 4:4:4 and their Still Picture profiles: 4:0:0, 4:2:0, 4:2:2 and 4:4:4,
   palette and ACT): 272 of the 283 streams of the official ITU-T H.266.1 first-edition conformance suite
   (11 8-bit, 261 10-bit), against VTM 24.0: all of its single-layer streams but HRD_B_2 (VTM itself fails
@@ -359,7 +362,7 @@ except where a cell says otherwise.
 - **Single-threaded** encode and decode; no slices or tiles beyond one per frame.
 - **8-bit 4:2:0 encoders.** The encoders code 8-bit 4:2:0 only (no 10-bit, no 4:4:4, no HDR). The decoders
   also decode 10-bit (HEVC Main 10, AV1 10-bit, VP9 profile 2 at 10 and 12 bits, H.264 High 10, VVC Main 10),
-  natively and in the browser.
+  natively and in the browser, and natively HEVC's range extensions (4:0:0 to 4:4:4, up to 16 bits).
 - **Decoders:** no decoder decodes every valid stream of its codec's main profiles yet; the counts, which
   suites are official and which are encoder test vectors, are under [Conformance](#conformance). Not yet
   decoded (valid streams of the main profiles): AV1 quantizer matrices, block loop-filter deltas, segment features other than the quantizer,
@@ -370,7 +373,7 @@ except where a cell says otherwise.
   AV2 12-bit and the AV2 browser path at 10 bits; monochrome in the
   browser. Other profiles not supported: H.264 MBAFF frames with slice groups or data partitioning
   (Extended only) and 4:2:2/4:4:4;
-  HEVC range extensions; VVC multilayer and 12/16-bit (range extensions).
+  HEVC screen content coding; VVC multilayer and 12/16-bit (range extensions).
 - **Speed gaps:** decoding in process with one thread (2026-11-23, decode alone on both sides, release 0.6.0's
   PGO build, [record](results/decoder-speed-2026-11-23/README.md)), on one Zen 5 core our H.264 decoder took
   1.10–1.18x FFmpeg's time, our AV1 decoder 1.16–1.43x dav1d's, our VP9 decoder 1.00–1.04x libvpx's (0.91–1.01x

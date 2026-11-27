@@ -38,6 +38,7 @@ Ours is development build 23c962d8b, measured before 0.7.0's last encoder change
   an encoder can make; the benchmark itself does not cross-decode. Our decoders also decode other encoders'
   streams, but not yet every valid one:
   - HEVC: 147/147 of the official ITU-T/ISO HEVC_v1 suite (Main, Main 10); no known gap in those profiles.
+    Range extensions (4:0:0, 4:2:2, 4:4:4, up to 16 bits): 49/49 of the JCT-VC RExt set.
   - VVC: 272/283 of the official H.266.1 suite (Main 10 and Main 10 4:4:4: 4:2:2, 4:4:4, palette and
     ACT included; all its single-layer streams but two); not its nine multilayer streams (other
     profiles) or the 12/16-bit range extensions yet.

@@ -50,7 +50,7 @@ use crate::headers::{
     NalType, POC_LSB_BITS, SIGN_DATA_HIDING, SliceDeblocking, SliceQp, SliceReferenceSet,
     StreamInfo, inter_slice_header, irap_slice_header, nal_header, pps, sps, vps,
 };
-use crate::inter::{predict_bi_into, predict_chroma, predict_luma, predict_samples};
+use crate::inter::{Component, predict_bi_into, predict_chroma, predict_luma, predict_samples};
 use crate::mvpred::{
     AMVP_CANDIDATES, DEFAULT_MERGE_CANDIDATES, List, ListMotion, MAX_MERGE_CANDIDATES, MergeList,
     Motion, ReferenceDistances, SliceLists, amvp_candidates, candidate_lists,
@@ -3753,14 +3753,18 @@ fn predict_bi_cu(
     let kernels = dsp.at(nc_common::BitDepth::EIGHT);
     for (plane, pred) in PlaneIndex::ALL.into_iter().zip(planes) {
         let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
-        let chroma = plane != PlaneIndex::Y;
+        let component = if plane == PlaneIndex::Y {
+            Component::Luma
+        } else {
+            Component::CHROMA_420
+        };
         predict_samples(
             kernels,
             references[0].plane(plane),
             (x, y),
             (n, n),
             motion.mv,
-            chroma,
+            component,
             first,
         );
         let mut dst = PlaneViewMut::new(&mut pred[..n * n], n, n, n).expect("CU prediction");
@@ -3769,7 +3773,7 @@ fn predict_bi_cu(
             references[1].plane(plane),
             (x, y),
             l1.mv,
-            chroma,
+            component,
             &first[..n * n],
             &mut dst,
         );

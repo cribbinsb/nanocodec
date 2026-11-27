@@ -40,7 +40,6 @@ mod vvc_filter;
 mod vvc_recon;
 
 pub use h264::H264Pixel;
-pub(crate) use inverse::whole_block as inverse_whole_block;
 pub use vvc_recon::VvcReconPixel;
 
 use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
@@ -1290,6 +1289,10 @@ impl Pixel for u16 {
         );
         assert_eq!(refs.len(), 3 * n + 1, "HEVC main reference length");
         let out = &mut out[..n * n];
+        if kernels.depth.bits() > crate::hevc_intra::HIGH_SIMD_MAX_BITS {
+            crate::hevc_intra::reference::angular::<u16>(refs, n, angle, out);
+            return;
+        }
         // SAFETY: checked sizes; the table matches a supported ISA.
         unsafe { (kernels.dsp.high.hevc_angular)(refs, n, angle, out) }
     }
@@ -1307,6 +1310,10 @@ impl Pixel for u16 {
             ..*edges
         };
         let out = &mut out[..n * n];
+        if kernels.depth.bits() > crate::hevc_intra::HIGH_SIMD_MAX_BITS {
+            crate::hevc_intra::reference::planar::<u16>(&edges, n, out);
+            return;
+        }
         // SAFETY: as for `hevc_intra_angular`.
         unsafe { (kernels.dsp.high.hevc_planar)(&edges, n, out) }
     }
@@ -1711,6 +1718,21 @@ impl DepthKernels<'_> {
         dst: &mut PlaneViewMut<'_, T>,
     ) {
         T::hevc_inverse_add(self, transform, coeffs, extent, dst);
+    }
+
+    /// [`Dsp::hevc_inverse`] at this depth: the residual of a whole block,
+    /// the second pass shifting by `20 − BitDepth` (HEVC §8.6.4.2, VVC's
+    /// square DCT-II), for decoders that change the residual before adding
+    /// it (HEVC cross-component prediction and RDPCM).
+    ///
+    /// # Panics
+    /// As [`Dsp::hevc_inverse`].
+    pub fn hevc_inverse(self, transform: HevcTransform, coeffs: &[i16], out: &mut [i16]) {
+        if self.depth == BitDepth::EIGHT {
+            self.dsp.hevc_inverse(transform, coeffs, out);
+        } else {
+            inverse::whole_block(self.dsp, transform, coeffs, out, self.depth);
+        }
     }
 
     /// [`Dsp::hevc_deblock_luma_edge`] at this depth, `tc` and `beta`

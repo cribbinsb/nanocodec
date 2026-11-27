@@ -14,7 +14,7 @@ Two kinds of suite:
 The bitstreams are untrusted data: nothing in them is executed. Files
 already fetched or extracted are kept.
 
-Usage: conformance_fetch.py --suite hevc-v1|h264|h264-chroma|av1-libaom|vp9-libvpx [--data DIR]
+Usage: conformance_fetch.py --suite hevc-v1|hevc-rext|h264|h264-chroma|av1-libaom|vp9-libvpx [--data DIR]
 """
 
 import argparse
@@ -45,6 +45,9 @@ H264_CHROMA_ZIPS = r"^(Hi422|PPH422|PPH444|PPCV444)"
 SUITES = {
     "hevc-v1": ("zips", (ITU + "/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/",),
                 None, DATA / "conformance/hevc"),
+    # JCT-VC range extensions (4:0:0, 4:2:2, 4:4:4, 12 and 16 bits, the RExt tools).
+    "hevc-rext": ("zips", (ITU + "/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/RExt/",),
+                  None, DATA / "conformance/hevc-rext"),
     # ITU-T H.264.1: AVCv1 (Baseline, Extended, Main), FRExt (High) and the
     # High 10 streams of the professional profiles; MVC and SVC are not
     # fetched.

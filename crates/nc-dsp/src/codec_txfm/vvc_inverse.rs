@@ -94,11 +94,7 @@ fn square_inverse(
     out: &mut [i16],
     depth: BitDepth,
 ) {
-    if depth == BitDepth::EIGHT {
-        dsp.hevc_inverse(transform, coeffs, out);
-    } else {
-        crate::high_depth::inverse_whole_block(dsp, transform, coeffs, out, depth);
-    }
+    dsp.at(depth).hevc_inverse(transform, coeffs, out);
 }
 
 /// [`inverse`] of a block whose enclosing square transform has `AREA`

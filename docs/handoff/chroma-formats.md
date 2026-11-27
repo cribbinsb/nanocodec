@@ -255,3 +255,71 @@ STILL_B_1, regenerated after the first edition).
   `InterContext::predict` and `predict_mb` are `#[inline(always)]` (out of line they cost about
   2 % on the 720p stream there).
 
+
+## HEVC (range extensions)
+
+All of the format range extensions profiles (H.265 A.3.5, A.3.6): 4:0:0,
+4:2:2, 4:4:4 at 8 to 16 bits with every range extension tool. Code:
+`crates/nc-hevc/src/dec/` (`params`, `vui`, `ctu`, `residual`, `deblock`,
+`sao`, `mc`, `slice`), `crates/nc-hevc/src/{inter,predict,transform}.rs`.
+
+- Parameter sets: `chroma_format_idc` (`Sps::chroma`, `None` for 4:0:0;
+  separate colour planes refused, HM asserts them off), conformance window
+  in `SubWidthC`/`SubHeightC` units, depths 8..=16, the whole VUI and HRD
+  (`dec/vui.rs`) to reach `sps_range_extension()` (`SpsRange`) and
+  `pps_range_extension()` (`PpsRange`, checked against the SPS in
+  `Pps::check`). The probe of `tools/dev/conformance_manifest.py` names
+  RExt profiles from the constraint flags (Table A.2).
+- Block syntax (`ctu.rs`, `ChromaLayout` resolved per slice): 4:2:2 chroma
+  as two stacked square blocks with their own `cbf_cb`/`cbf_cr` (the second
+  coded where the blocks are), Table 8-3 mode mapping
+  (`predict::chroma_mode_422`); 4:4:4 4x4 chroma blocks, four chroma modes
+  per NxN coding unit, luma's mode-dependent scans and reference filtering
+  (`predict::IntraFilters`); chroma QP `Min(qPi, 51)` outside 4:2:0
+  (`params::chroma_qp`); 32x32 chroma scaling lists from the 16x16 ones; PCM
+  per plane size. A fix in the shared significance table: chroma 8x8 blocks
+  take context offset 9 whatever the scan (only 4:4:4 scans them
+  horizontally or vertically).
+- RExt tools: transform skip up to `Log2MaxTransformSkipSize`
+  (`tsShift = 5 + Log2(nTbS)`, flat scaling above 4x4), rotation, implicit
+  and explicit RDPCM, the transform-skip significance context,
+  persistent Rice adaptation (`StatCoeff`, saved with the contexts for WPP
+  and dependent segments), bypass alignment (`CabacReader::align_bypass`),
+  cross-component prediction, chroma QP offset lists, high precision
+  weighted-prediction offsets, `intra_smoothing_disabled`, SAO offset
+  scaling (`log2_sao_offset_scale_*`, which replaces version 1's implicit
+  `BitDepth − 10` shift). The residual parser has a range-extension instance
+  (`EXT`) so Main streams keep the version 1 code.
+- Extended precision and samples above 12 bits (`ctu::WideRange`): `i32`
+  levels (`CoeffMinY = −2^Max(15, BitDepth + 6)`), the limited-prefix
+  remainder binarization, 64-bit scaling and the normative 64-bit inverse
+  transform (`transform::inverse_extended`, formerly the test reference).
+  The `u16` intra SIMD kernels are exact up to 12 bits; deeper samples take
+  the scalar reference (`hevc_intra::HIGH_SIMD_MAX_BITS`). Inter prediction
+  above 12 bits (Monochrome 16 allows it; no conformance stream codes it)
+  is refused: open in `docs/decoder-compliance.md`.
+- Chroma inter prediction: `inter::Component` addresses each chroma axis
+  (`2 + s` fractional bits, phase `frac << (1 − s)`), shared with the
+  encoder's 4:2:0; deblocking takes the chroma grid per axis
+  (`deblock::ChromaGeometry`); SAO CTBs per axis (the shared
+  `SaoCtb::size` is now a pair).
+- Output: 4:0:0 pictures are 4:2:0 with mid-grey chroma; the CLI writes luma
+  alone (`Decoder::is_monochrome`), as HM does.
+- Checks (2026-11-27): JCT-VC RExt set (`hevc-rext` suite, 49 streams,
+  `conformance_fetch.py --suite hevc-rext`) 49/49 MD5-exact against HM 19.0
+  built with high bit depth (`build_anchors.sh hmhbd`, `TAppDecoder-hbd`; the
+  default HM refuses extended precision and 16 bits) and every stream's
+  shipped MD5: 8-bit 15/15, 10-bit 13/13, 12-bit 15/15, 16-bit 6/6; 4:0:0 3/3,
+  4:2:0 8/8, 4:2:2 7/7, 4:4:4 31/31. `hevc-v1` stays 147/147.
+- 4:2:0 8-bit speed (callgrind instructions, gate builds, base df89e9df5):
+  our stream `ind_base_clip1` cbr45 772.68 M → 769.17 M (−0.45 %), JCT-VC
+  `AMP_A_Samsung_7` 1678.73 M → 1690.46 M (+0.70 %). What it took: the
+  deblocking tables built once per slice and picture (they were rebuilt per
+  CTB row for every slice, and the chroma `tC` tables were copied per
+  piece), the chroma geometry and intra filters resolved per slice
+  (`ChromaLayout`), the range-extension residual options built only for
+  their parser instance, and the 4:2:0 chroma vector split as a constant
+  case (`inter::Component`). The rest of AMP_A's +0.70 % is in the
+  transform tree and block decoder (the 4:2:2 second `cbf` and the
+  cross-component and chroma QP offset checks per transform unit) and in
+  the inter wrappers' component match.

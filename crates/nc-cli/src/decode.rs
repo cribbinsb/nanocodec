@@ -351,11 +351,6 @@ impl<'a> Shown<'a> {
         }
     }
 
-    /// An HEVC picture in output order (all three planes).
-    fn hevc(frame: DecodedPicture) -> Result<Self, String> {
-        Self::decoded(frame, 3)
-    }
-
     /// A picture in output order, its first `planes` planes, shared with the
     /// decoder without copying.
     #[allow(clippy::unnecessary_wraps, reason = "uniform signature at call sites")]
@@ -723,10 +718,12 @@ fn decode_stream_with_op<R: BufRead>(
                 unreachable!("HEVC decoder for HEVC input");
             };
             let mut write = |hevc: &mut nc_hevc::Decoder| -> Result<(), String> {
+                // 4:0:0 is written as luma alone, as HM writes it.
+                let planes = if hevc.is_monochrome() { 1 } else { 3 };
                 while let Some(picture) = hevc.next_output() {
                     shown += 1;
                     // Dropped after writing, the buffer returns to the decoder.
-                    output(&Shown::hevc(picture)?)?;
+                    output(&Shown::decoded(picture, planes)?)?;
                 }
                 Ok(())
             };

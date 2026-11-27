@@ -9,7 +9,7 @@ them); nothing in them is executed. Per suite, `SUITES` names the codec's
 probe and the reference decoder's command line.
 
 Usage:
-    python3 -I tools/dev/conformance_manifest.py --suite hevc-v1|vvc-v1|av1-libaom|h264|h264-x264|h264-jm|h264-chroma|h264-x264-chroma|vp9-libvpx
+    python3 -I tools/dev/conformance_manifest.py --suite hevc-v1|hevc-rext|vvc-v1|av1-libaom|h264|h264-x264|h264-jm|h264-chroma|h264-x264-chroma|vp9-libvpx
         [--profiles "Main,Main 10,Main Still Picture"] [--max-bit-depth 10]
         [--chroma 4:2:0,4:0:0] [--only A,B] [--jobs 4]
 
@@ -87,6 +87,25 @@ SUBSAMPLING = {0: (1, 1), 1: (2, 2), 2: (2, 1), 3: (1, 1)}
 CHROMA_NAMES = {0: "4:0:0", 1: "4:2:0", 2: "4:2:2", 3: "4:4:4"}
 
 
+#: Format range extensions and high throughput (H.265 §A.3.5, §A.3.6).
+HEVC_REXT_PROFILE_IDCS = {4: "Main", 5: "High Throughput"}
+
+
+def hevc_rext_profile(profile_idc, constraints):
+    """The range-extensions profile name from the ten general constraint
+    flags max_12bit .. max_14bit (H.265 Tables A.2, A.3): e.g. "Main 4:2:2
+    10", "Monochrome 12", "Main 4:4:4 16 Intra", "Main 4:4:4 Still Picture"."""
+    flag = [constraints >> (9 - i) & 1 for i in range(10)]
+    max12, max10, max8, max422, max420, mono, intra, one_picture, _lower_rate, max14 = flag
+    depth = "" if max8 else "10" if max10 else "12" if max12 else "14" if max14 else "16"
+    if mono:
+        return " ".join(filter(None, ("Monochrome", depth)))
+    chroma = "" if max420 else "4:2:2" if max422 else "4:4:4"
+    kind = "Still Picture" if one_picture else "Intra" if intra else ""
+    name = " ".join(filter(None, (HEVC_REXT_PROFILE_IDCS[profile_idc], chroma, depth, kind)))
+    return "Main" if name == "Main" else name
+
+
 def probe_hevc(path):
     """Profile, chroma format, depths and cropped size from the first SPS
     (H.265 §7.3.2.2), or None."""
@@ -100,7 +119,9 @@ def probe_hevc(path):
         r.u(2), r.u(1)
         profile_idc = r.u(5)
         compatibility = r.u(32)
-        r.u(48), r.u(8)  # constraint flags, general_level_idc
+        r.u(4)  # progressive, interlaced, non-packed, frame-only source flags
+        constraints = r.u(10)  # general_max_12bit_constraint_flag .. max_14bit
+        r.u(34), r.u(8)  # the remaining constraint flags, general_level_idc
         present = [(r.u(1), r.u(1)) for _ in range(sub_layers)]
         if sub_layers:
             r.u(2 * (8 - sub_layers))
@@ -116,13 +137,15 @@ def probe_hevc(path):
         if profile_idc == 0:
             # Some streams signal the profile only in the compatibility flags.
             profile_idc = next((j for j in range(1, 32) if compatibility >> (31 - j) & 1), 0)
+        profile = HEVC_PROFILES.get(profile_idc, f"profile_idc {profile_idc}")
+        if profile_idc in HEVC_REXT_PROFILE_IDCS:
+            profile = hevc_rext_profile(profile_idc, constraints)
         sub_w, sub_h = SUBSAMPLING[chroma]
         w = width - sub_w * (crop[0] + crop[1])
         h = height - sub_h * (crop[2] + crop[3])
         chroma_samples = 0 if chroma == 0 else 2 * (w // sub_w) * (h // sub_h)
         sample_bytes = 2 if max(depths) > 8 else 1
-        return {"profile": HEVC_PROFILES.get(profile_idc, f"profile_idc {profile_idc}"),
-                "chroma_format": CHROMA_NAMES[chroma], "bit_depth": depths,
+        return {"profile": profile, "chroma_format": CHROMA_NAMES[chroma], "bit_depth": depths,
                 "width": w, "height": h, "frame_bytes": (w * h + chroma_samples) * sample_bytes}
     return None
 
@@ -550,6 +573,13 @@ SUITES = {
         "-o", str(out), "-d", "0"]),
     "hevc-v1": (probe_hevc, lambda bitstream, out: [
         str(DATA / "anchors/x86_64/bin/TAppDecoder"), "-b", str(bitstream), "-o", str(out), "-d", "0"]),
+    # HM built with high bit depth (tools/anchors/build_anchors.sh hmhbd):
+    # the default build refuses extended precision processing and 16-bit
+    # samples. It writes each picture in its own chroma format (4:0:0 as
+    # one plane) and depth.
+    "hevc-rext": (probe_hevc, lambda bitstream, out: [
+        str(DATA / "anchors/x86_64/bin/TAppDecoder-hbd"), "-b", str(bitstream), "-o", str(out),
+        "-d", "0"]),
     # aomdec --i420 writes each picture at its own depth (16-bit
     # little-endian beyond 8 bits), monochrome with mid-grey chroma planes
     # (what libaom's per-frame MD5s hash; --rawvideo would drop them), film

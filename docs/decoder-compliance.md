@@ -38,7 +38,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 | Codec | implemented | in progress | open | exception | proposed exception |
 |---|---|---|---|---|---|
 | H.264 | 9 | 1 | 1 | 2 | 0 |
-| HEVC | 0 | 1 | 0 | 2 | 0 |
+| HEVC | 1 | 0 | 1 | 2 | 1 |
 | VVC | 5 | 1 | 0 | 1 | 0 |
 | AV1 | 2 | 0 | 0 | 1 | 0 |
 | VP9 | 1 | 1 | 0 | 0 | 0 |
@@ -93,7 +93,9 @@ Not feature gaps:
 
 | Feature | Spec | Profiles | Status | Rejection names |
 |---|---|---|---|---|
-| Range extensions: 4:0:0, 4:2:2, 4:4:4, 12 and 16 bits, RExt tools | H.265 §7.3.2.2.2 `sps_range_extension`, A.3.5 | Main 12, Main 4:2:2 10/12, Main 4:4:4 (8 to 16), Monochrome, their Intra/Still profiles | in progress (non-4:2:0 chroma agent: HEVC RExt) | `range extension` `chroma format other than 4:2:0` `bit depth above 10` |
+| Range extensions: 4:0:0, 4:2:2, 4:4:4, 12 and 16 bits, RExt tools | H.265 §7.3.2.2.2 `sps_range_extension`, §7.3.2.3.2 `pps_range_extension`, A.3.5, A.3.6 | Main 12, Main 4:2:2 10/12, Main 4:4:4 (8 to 16), Monochrome (8 to 16), High Throughput 4:4:4 16 Intra, their Intra/Still profiles | implemented (2026-11-27): the JCT-VC RExt suite 49/49 against HM (`hevc-rext`, `docs/handoff/chroma-formats.md`), but for inter prediction above 12 bits (next row) | |
+| Inter prediction above 12 bits | H.265 §8.5.3.3.3.1 (`shift1 = Min(4, BitDepth − 8)`, `shift3 = Max(2, 14 − BitDepth)`) | Monochrome 16 (the other 16-bit profiles are intra) | open: no conformance stream codes it; the interpolation and weighting kernels hold 14-bit prediction samples in 16 bits, so it needs a 32-bit prediction path (about a day); refused cleanly | `HEVC inter prediction above 12 bits` |
+| Separate colour planes (4:4:4 coded as three monochrome planes, `colour_plane_id`) | H.265 §7.4.3.2.1 `separate_colour_plane_flag`, §7.4.7.1 | 4:4:4 profiles | proposed exception (owner to confirm): HM 19.0, the reference decoder, refuses it (asserts the flag is 0, "not supported in this version of the standard") and no JCT-VC conformance stream codes it; refused cleanly. About half a day if wanted (three 4:0:0 planes, `colour_plane_id` in the slice header) | `separate colour planes` |
 | Screen content coding (palette, IBC, ACT, adaptive MV resolution) | H.265 §7.3.2.2.3 `sps_scc_extension`, §7.3.2.3.3 `pps_scc_extension`, A.3.7 | Screen-Extended Main, Main 10, Main 4:4:4 (and High Throughput 4:4:4) | exception (owner confirmed 2026-11-27): screen-sharing tools (palette, intra block copy, adaptive colour transform); live camera encoders do not produce them and x265 does not encode them. Streams are refused cleanly (since 2026-11-27) rather than decoded wrongly. | `HEVC screen content coding` |
 | Multilayer: MV-HEVC, SHVC, 3D-HEVC | H.265 Annexes F, G, H, I | Multiview Main, Scalable Main/Main 10, 3D Main | exception (owner confirmed 2026-11-27): stereo/3D and scalable broadcast layers are not produced by live camera encoders and no browser decodes them; the base layer already decodes | |
 

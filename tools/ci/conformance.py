@@ -53,6 +53,8 @@ DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 # suite here and build its manifest with tools/dev/conformance_manifest.py.
 SUITES = {
     "hevc-v1": ("hevc", ROOT / "tools/ci/hevc_conformance_v1.json", DATA / "conformance/hevc/streams"),
+    "hevc-rext": ("hevc", ROOT / "tools/ci/hevc_conformance_rext.json",
+                  DATA / "conformance/hevc-rext/streams"),
     "vvc-v1": ("vvc", ROOT / "tools/ci/vvc_conformance_v1.json", DATA / "conformance/vvc/streams"),
     "av1-libaom": ("av1", ROOT / "tools/ci/av1_conformance_libaom.json", DATA / "conformance/av1/streams"),
     # libaom / SVT-AV1 streams for Main-profile tools the libaom vectors lack
