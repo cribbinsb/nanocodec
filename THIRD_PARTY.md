@@ -655,7 +655,8 @@ dav1d 1.5.4 `src/arm/64/cdef.S` (Copyright 2018 VideoLAN/dav1d authors,
 2019 Martin Storsjo) and `cdef_tmpl.S` (2020 Martin Storsjo), BSD-2-Clause:
 compact 16/8-stride padding, the byte and unavailable-edge filters, split
 byte accumulators with halving rounding, and the one-pass direction sums.
-The existing scalar reference and AV1/AV2 shared dispatch are retained.
+The existing scalar reference and AV1/AV2 shared dispatch are retained. The Ice Lake 8×8 interior
+filter also uses dav1d’s shared halo rows for all four quarters.
 
 The AV1 decoder's whole-sample intra block copy in
 `crates/nc-av1/src/decoder/tile/intrabc.rs` follows the direct in-bounds
