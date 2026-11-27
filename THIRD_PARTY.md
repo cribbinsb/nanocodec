@@ -245,6 +245,17 @@ adapts the weighted edges and incremental row ramps from
 `common/armv8/ih264_intra_pred_luma_16x16_av8.s`. The Apache License,
 Version 2.0 is at https://www.apache.org/licenses/LICENSE-2.0.
 
+## libhevc — Apache-2.0
+
+Copyright (C) 2012 Ittiam Systems Pvt Ltd, Bangalore.
+Source: https://github.com/ittiam-systems/libhevc (revision
+`05da776e6e565546072c39192a7ed190e7f15275`).
+
+The shared HEVC NEON 8×8 inverse and reconstruction in
+`crates/nc-dsp/src/codec_txfm/neon_inverse8.rs` uses the lane-MAC schedule of
+`common/arm64/ihevc_itrans_recon_8x8.s`. The Apache License, Version 2.0 is
+at https://www.apache.org/licenses/LICENSE-2.0.
+
 ## SVT-AV1 — BSD-3-Clause-Clear
 
 Source: https://gitlab.com/AOMediaCodec/SVT-AV1 (pinned v4.3.0,
