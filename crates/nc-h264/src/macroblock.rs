@@ -666,7 +666,12 @@ pub fn transform_luma(
             dsp.h264_eliminate_luma_4x4(&mut out.luma, (limits.luma_8x8, limits.luma_mb))
         }
         ResidualKind::Inter8x8 => {
-            eliminate_sparse_luma_8x8(&mut out.luma_8x8, nonzero_8x8, &quantizers.elimination)
+            let limits = &quantizers.elimination;
+            dsp.h264_eliminate_luma_8x8(
+                &mut out.luma_8x8,
+                nonzero_8x8,
+                (limits.luma_8x8, limits.luma_mb),
+            )
         }
         ResidualKind::Intra4x4 | ResidualKind::Intra8x8 => {
             unreachable!("I_NxN luma is coded block by block")
@@ -1341,39 +1346,6 @@ pub struct Elimination {
     pub chroma_ac: u32,
 }
 
-const EXPENSIVE_COEFF_COST: u32 = 9;
-
-/// Cost of a lone ±1 level in an 8x8 block by the number of zeros before it
-/// in scan order (JM `COEFF_COST8x8`, frame scan).
-const COEFF_COST_8X8_BY_RUN: [u32; 24] = [
-    3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-];
-
-/// The elimination cost of one 8x8 block's levels (raster).
-fn coefficient_cost_8x8(levels: &[i16; 64], nonzero: u32) -> u32 {
-    // The quantiser counted the non-zero levels: the scan stops after the
-    // last one instead of walking all 64 positions (most coded blocks hold
-    // a handful of low-frequency levels).
-    let mut remaining = nonzero;
-    let mut cost = 0;
-    let mut run = 0usize;
-    for &pos in &ZIGZAG_8X8 {
-        if remaining == 0 {
-            break;
-        }
-        match levels[pos].unsigned_abs() {
-            0 => run += 1,
-            1 => {
-                cost += COEFF_COST_8X8_BY_RUN.get(run).copied().unwrap_or(0);
-                run = 0;
-                remaining -= 1;
-            }
-            _ => return EXPENSIVE_COEFF_COST,
-        }
-    }
-    cost
-}
-
 /// [`nc_encoder::apply_planned_dead_zone`] (the planned step's dead zone,
 /// [`MbQuantizers::with_planned_step`]) where it can zero a level. Below
 /// the λ-headroom cap `min_level` is 1, which zeroes nothing, so the pass
@@ -1388,36 +1360,6 @@ fn apply_planned_dead_zone(levels: &mut [i16], min_level: i32) {
 /// The smallest `min_level` of [`apply_planned_dead_zone`]: every non-zero
 /// level is kept.
 const NO_DEAD_ZONE: i32 = 1;
-
-/// Sparse luma elimination for 8x8 transform blocks, with the same
-/// per-8x8 and per-macroblock thresholds. `nonzero` holds each block's
-/// count of non-zero levels (from the quantiser).
-fn eliminate_sparse_luma_8x8(
-    levels: &mut [[i16; 64]; 4],
-    mut nonzero: [u32; 4],
-    limits: &Elimination,
-) -> u8 {
-    let mut total = 0;
-    for (block, count) in levels.iter_mut().zip(nonzero.iter_mut()) {
-        if *count == 0 {
-            continue;
-        }
-        let cost = coefficient_cost_8x8(block, *count);
-        if cost < limits.luma_8x8 {
-            *block = [0; 64];
-            *count = 0;
-        } else {
-            total += cost;
-        }
-    }
-    if total < limits.luma_mb {
-        if nonzero.iter().any(|&c| c != 0) {
-            *levels = [[0; 64]; 4];
-        }
-        return 0;
-    }
-    (0..4).fold(0u8, |cbp, b8| cbp | (u8::from(nonzero[b8] != 0) << b8))
-}
 
 /// Drop cheap, sparse inter chroma AC residual (both components together).
 fn eliminate_sparse_chroma_ac(ac: &mut [[[i16; 16]; 4]; 2], limits: &Elimination) {

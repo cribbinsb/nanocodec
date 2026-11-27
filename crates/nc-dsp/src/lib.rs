@@ -138,9 +138,9 @@ pub use cdef::band::{
 };
 pub use cdef::{CDEF_PADDING, CDEF_UNAVAILABLE, CdefBlock, CdefSource};
 pub use codec_txfm::{
-    H264_ZIGZAG_4X4, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
-    HevcTransform, VvcExtendedBlock, VvcLfnst, VvcQuantizer, VvcTransformKind, h264_blocks_of_8x8,
-    h264_coefficient_cost, scale_coefficient,
+    H264_ZIGZAG_4X4, H264_ZIGZAG_8X8, H264Quantizer, HevcForwardMode, HevcForwardStaging,
+    HevcQuantizer, HevcTransform, VvcExtendedBlock, VvcLfnst, VvcQuantizer, VvcTransformKind,
+    h264_blocks_of_8x8, h264_coefficient_cost, scale_coefficient,
 };
 pub use convert::DisplayMatrix;
 pub use cpu::Isa;

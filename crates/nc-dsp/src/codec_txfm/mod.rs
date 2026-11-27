@@ -63,7 +63,10 @@ pub(crate) mod generic;
 pub(crate) mod h264_inverse8;
 #[allow(unsafe_code)]
 mod h264_levels;
+#[allow(unsafe_code)]
+mod h264_levels8;
 pub use h264_levels::{H264_ZIGZAG_4X4, h264_blocks_of_8x8, h264_coefficient_cost};
+pub use h264_levels8::H264_ZIGZAG_8X8;
 #[allow(unsafe_code)]
 pub(crate) mod inverse_add;
 #[allow(unsafe_code)]
@@ -882,6 +885,7 @@ pub(crate) struct CodecTxfmFns {
     pub h264_hadamard_4x4: H264Blocks4Fn,
     pub h264_forward_8x8: H264Forward8Fn,
     pub h264_forward_quantize_mb: H264ForwardQuantizeMbFn,
+    pub h264_eliminate_luma_8x8: unsafe fn(&mut [[i16; 64]; 4], [u32; 4], (u32, u32)) -> u8,
     pub h264_eliminate_luma_4x4: unsafe fn(&mut [[i16; 16]; 16], (u32, u32)) -> u8,
     pub h264_inverse_8x8: H264Inverse8Fn,
     pub h264_dequantize: H264ScaleFn,

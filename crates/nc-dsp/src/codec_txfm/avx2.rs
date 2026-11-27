@@ -35,6 +35,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.nonzero_mask = nonzero_mask;
     if std::arch::is_x86_feature_detected!("popcnt") {
         table.h264_eliminate_luma_4x4 = super::h264_levels::avx2;
+        table.h264_eliminate_luma_8x8 = super::h264_levels8::avx2;
     }
     super::avx2_h264_inverse::install(&mut table);
     super::avx2_h264::install(&mut table);
