@@ -60,7 +60,7 @@ means `Plane<u8>`.
 | `predict_high_precision` (uncentred 14-bit `predSamplesLX`, 1..=64 sides, alternate half filter; H.266 §8.5.6.3.2) | VVC | `mc::precision::high_precision_at` |
 | `vvc_predict_scaled` (32-phase 1/1024-sample RPR luma, affine luma and chroma; H.266 §8.5.6.3.2) | VVC | `mc::rpr::vvc_predict_scaled_at` |
 | `vvc_geometric_blend` (`shift1 = Max(5, 17 − BitDepth)`, §8.5.7.3) | VVC | `vvc_geo::blend_at` |
-| `vvc_dmvr_bilinear` (`shift1 = BitDepth − 6`, 10-bit output at every depth, §8.5.3.2.2) | VVC | `vvc_dmvr::bilinear_at` |
+| `vvc_dmvr_bilinear` (`shift1 = BitDepth − 6`, 10-bit output at every depth, §8.5.3.2.2; a whole-sample column phase is one vertical pass, which above 10 bits differs from two and so takes the scalar reference) | VVC | `vvc_dmvr::bilinear_at` |
 | `vvc_bdof` (`shift4 = Max(3, 15 − BitDepth)`, §8.5.6.5) | VVC | `vvc_bdof::scalar_at` |
 | `vvc_intra`, `vvc_intra_rectangular`, `vvc_cclm_predict` (square and rectangular Planar, DC, Horizontal, Vertical, Angular 2..=66 with wide-angle & PDPC, and CCLM; table `HighFns::vvc_recon`) | VVC | `vvc_intra::{predict_at, rectangular::predict_at, cclm::predict_at}` |
 | `vvc_add_residual`, `vvc_lmcs_map` (clipped residual add and 16-bin piecewise-linear LMCS forward/inverse reshape; table `HighFns::vvc_recon`) | VVC | `vvc_recon::add_residual_at`, `vvc_lmcs::map_at` |
@@ -80,7 +80,7 @@ means `Plane<u8>`.
 | `h264_deblock_mb_luma`, `h264_deblock_mb_chroma`, `h264_deblock_mb_chroma_plane` (`H264MbEdges` with the 8-bit α, β, `tC0`; scaled by `2^(BitDepth − 8)` inside, eqs. 8-463/8-464/8-466) | H.264 | `deblock::scalar::{luma_edge_at, chroma_edge_at}` |
 | `h264_inverse_add_4x4`, `h264_inverse_add_8x8` (scaled coefficients in `i32`: `±2^(7 + BitDepth)`, §8.5.12.1) | H.264 | the `i32` inverse transforms (`Dsp::h264_inverse_4x4` / `_8x8`, SIMD) + a clipped add |
 | `vvc_deblock_luma_edge`, `vvc_deblock_luma_segment`, `vvc_deblock_luma`, `vvc_deblock_chroma_edge`, `vvc_deblock_chroma` (`beta`, `tc` as `i32` at the depth: `vvc_deblock_beta(β′, depth)`, `vvc_deblock_tc(tC′, depth)`, H.266 §8.8.3.6.2) | VVC | `vvc_deblock::{luma_edge_at, luma_at, chroma_edge_at, chroma_at}` |
-| `vvc_alf_filter_block_row`, `vvc_alf_laplacians`, `vvc_alf_classify::<T>` (activity shift `BitDepth + 4`), `vvc_alf_filter_clipped_block_row`, `vvc_alf_filter_clipped_row`, `vvc_alf_filter_chroma_row` (`limits` = `vvc_alf_clip_value(idx, depth)`, §7.4.3.18), `vvc_alf_cross_row` (correction clip `±2^(BitDepth − 1)`, §8.8.5.7); at most `VVC_ALF_MAX_BIT_DEPTH` = 10 | VVC | `vvc_alf::{filter_block_row_at, laplacians_at, classify_at, clipped_block_row_at, clipped_row_at, chroma_row_at, cross_row_at}` |
+| `vvc_alf_filter_block_row`, `vvc_alf_laplacians`, `vvc_alf_classify::<T>` (activity shift `BitDepth + 4`), `vvc_alf_filter_clipped_block_row`, `vvc_alf_filter_clipped_row`, `vvc_alf_filter_chroma_row` (`limits` = `vvc_alf_clip_value(idx, depth)`, §7.4.3.18), `vvc_alf_cross_row` (correction clip `±2^(BitDepth − 1)`, §8.8.5.7); SIMD tiers and 16-bit Laplacian sums up to `VVC_ALF_MAX_BIT_DEPTH` = 10, deeper samples the scalar references (`VVC_ALF_MAX_SCALAR_BIT_DEPTH` = 14) and `vvc_alf_laplacians_wide` / `vvc_alf_classify_wide` (32-bit sums) | VVC | `vvc_alf::{filter_block_row_at, laplacians_at, classify_at, clipped_block_row_at, clipped_row_at, chroma_row_at, cross_row_at}` |
 
 - A family with many kernels keeps its routing in a supertrait of `Pixel`
   beside it (VVC filters: `high_depth/vvc_filter.rs`, `VvcFilterPixel`,
@@ -800,3 +800,41 @@ reused eight-bit display conversion, plus profile-led SIMD128 tiers in
 the existing AV1, HEVC/VVC and VP9 u16 families. See
 [the review handoff](ext-wasm10.md) for scope, exactness and performance
 evidence; the branch is reserved for coordinator merge.
+
+## VVC range extension (12 bits; 16 open)
+
+Part 2 of the chroma-format brief (branch `vvc-rext`, merged by the VVC
+chroma agent). H.266 2nd edition §7.3.2.22, A.3.5:
+
+- Headers: the RExt profile ids (Main 12 2/10/66, Main 12 4:4:4 34/42/98,
+  Main 16 4:4:4 35/43/99), GCI's additional bits (six range-extension
+  constraint flags), `sps_range_extension()` (`Sequence::range`), and the
+  slice header's `sh_ts_residual_coding_rice_idx_minus1` and
+  `sh_reverse_last_sig_coeff_flag`. Chroma QP tables span `QpBdOffset` 48.
+- Residual coding (`decoder_blocks/coeff.rs` `RiceContext`): the extended
+  Rice derivation (`baseLevel` 5/10/15 by depth and slice type, the
+  32/128/512/2048 shift ladder), persistent Rice adaptation (`StatCoeff`
+  per component, reset with the contexts at slice, tile and WPP row
+  starts; `HistValue` for template positions outside the block, VTM's
+  count), reverse last position, the slice's TS Rice parameter, and the
+  escape code's prefix limit `32 − log2TransformRange`.
+- Extended precision: coefficients are stored as `i32` (the arena), and
+  blocks scale and transform through `nc_dsp::VvcExtendedBlock`
+  (`codec_txfm/vvc_extended.rs`: scalar, i64 dequantisation clipped to
+  `log2TransformRange` bits, first stage clipped likewise, second shift
+  `range + 5 − BitDepth`, residual saturated to 16 bits as VTM's `Pel`).
+  The 16-bit kernels take depths up to 12 without it (`bdShift` stays
+  within the 32-bit product clamp).
+- Filters: SAO `SaoOffsetVal << (BitDepth − 10)`; ALF at 12 bits through
+  the scalar references and 32-bit Laplacian sums; LADF thresholds summed
+  in 32 bits.
+- Reference: VTM built with `ENABLE_HIGH_BITDEPTH` (the extended-precision
+  streams make the default build fail) at
+  `work/standards-eval/src/VTM-hbd/bin/DecoderAppStatic` on the build box;
+  the suite is `vvc-rext` (`conformance_fetch.py --suite vvc-rext`, the
+  2nd edition FDIS set, 118 streams, 116 in the manifest).
+- 16 bits (`VVC bit depth above 12`): open. Residuals reach 17 bits and the
+  high-precision inter samples 18 (`shift1 = Min(4, BitDepth − 8)`), past
+  the `i16` buffers of reconstruction, BDOF/DMVR/PROF, GPM and weighting;
+  ALF clipping values pass `i16`. The parse of the 16-bit streams also
+  diverged before the refusal was added (not investigated).

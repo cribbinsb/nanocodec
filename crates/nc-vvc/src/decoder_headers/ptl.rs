@@ -93,8 +93,9 @@ mod tests {
         for _ in 0..71 {
             w.put_bit(false);
         }
-        w.put_bits(3, 8);
-        w.put_bits(0, 3);
+        // The six range-extension constraint flags and one reserved bit.
+        w.put_bits(7, 8);
+        w.put_bits(0b101_0101, 7);
         w.byte_align_zero();
         w.put_bit(false);
         w.put_bit(true);
