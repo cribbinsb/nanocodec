@@ -47,24 +47,6 @@ const MAX_TX: [TxSize; 13] = [
     TxSize::Tx32,
     TxSize::Tx32,
 ];
-/// Largest transform of the 4:2:0 chroma block (`uv_txsize_lookup` cap:
-/// `max_txsize_lookup[ss_size_lookup[bsize][1][1]]`); sub-8x8 blocks
-/// code 4x4 chroma.
-const UV_MAX_TX: [TxSize; 13] = [
-    TxSize::Tx4,
-    TxSize::Tx4,
-    TxSize::Tx4,
-    TxSize::Tx4,
-    TxSize::Tx4,
-    TxSize::Tx4,
-    TxSize::Tx8,
-    TxSize::Tx8,
-    TxSize::Tx8,
-    TxSize::Tx16,
-    TxSize::Tx16,
-    TxSize::Tx16,
-    TxSize::Tx32,
-];
 
 impl BlockSize {
     pub(super) const ALL: [Self; 13] = [
@@ -131,10 +113,30 @@ impl BlockSize {
         MAX_TX[self as usize]
     }
 
-    /// The 4:2:0 chroma transform of a block with luma transform `tx`
-    /// (`get_uv_tx_size`).
-    pub(super) fn uv_tx(self, tx: TxSize) -> TxSize {
-        tx.min(UV_MAX_TX[self as usize])
+    /// The chroma transform of a block with luma transform `tx` in chroma
+    /// subsampled by `(x, y)` (libvpx decoder `dec_get_uv_tx_size`): at
+    /// most the shorter side of the chroma block, sub-8x8 blocks counting
+    /// as 8x8 (so 4:2:0 codes 4x4 chroma there).
+    pub(super) fn uv_tx(self, tx: TxSize, (x, y): (usize, usize)) -> TxSize {
+        let width = usize::from(self.width_log2().max(1)) - x;
+        let height = usize::from(self.height_log2().max(1)) - y;
+        // In 4x4 units; a 4:4:4 64x64 block's chroma may take a 32x32.
+        let largest = width.min(height).min(TxSize::Tx32 as usize);
+        tx.min(TxSize::from_log2(largest as u8 + 2))
+    }
+
+    /// Whether the block has a chroma block in chroma subsampled by `(x,
+    /// y)`: `ss_size_lookup` has none for blocks of 8x8 or more whose
+    /// chroma would be four times as long as wide or the reverse (4:2:2
+    /// 8x16, 16x32, 32x64; 4:4:0 16x8, 32x16, 64x32), which libvpx rejects
+    /// as corrupt.
+    pub(super) fn has_chroma_block(self, (x, y): (usize, usize)) -> bool {
+        if self.is_sub8x8() {
+            return true;
+        }
+        let width = i32::from(self.width_log2()) - x as i32;
+        let height = i32::from(self.height_log2()) - y as i32;
+        (width - height).abs() <= 1
     }
 
     /// `partition_context_lookup`: (above, left) partition context bits;

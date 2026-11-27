@@ -39,7 +39,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 | HEVC | 0 | 1 | 1 | 1 |
 | VVC | 0 | 4 | 2 | 1 |
 | AV1 | 0 | 1 | 1 | 1 |
-| VP9 | 0 | 2 | 0 | 0 |
+| VP9 | 1 | 1 | 0 | 0 |
 | AV2 | 0 | 7 | 0 | 0 |
 | Browser (WASM) module | 0 | 1 | 0 | 0 |
 
@@ -128,14 +128,15 @@ Not feature gaps:
 
 | Feature | Spec | Profiles | Status | Rejection names |
 |---|---|---|---|---|
-| 4:2:2, 4:4:0, 4:4:4 chroma (and sRGB) | VP9 §6.2 `color_config`, §7.2 | 1, 3 | in progress (non-4:2:0 chroma agent: VP9 profiles 1/3) | `VP9 profile 1 or 3 (4:4:4, 4:2:2 or 4:4:0)` |
+| 4:2:2, 4:4:0, 4:4:4 chroma (and sRGB) | VP9 §6.2 `color_config`, §7.2 | 1, 3 | implemented (libvpx's 9 profile 1/3 vectors 9/9 MD5-exact; `docs/handoff/chroma-formats.md`) | |
 | Profile 1 frame sizing (chroma subsampling in reference-sized frames) | VP9 §7.2 `frame_size_with_refs` | 1, 3 | in progress (compliance-extras agent: VVC NAL/layer/VPS ids, H.264 level 6, VP9 profile 1 sizing, WASM monochrome) | |
 
 Not feature gaps:
 
 | Rejection names | Why |
 |---|---|
-| `VP9 reserved profile` | Guard: the reserved bit after profile 3 must be 0 (§7.2). |
+| `VP9 reserved profile` `VP9 reserved bit` | Guard: the reserved bits after profile 3 and after the subsampling must be 0 (§7.2). |
+| `VP9 4:2:0 in profile 1 or 3` | Guard: profiles 1 and 3 do not allow 4:2:0 (§7.2). |
 | `VP9 sRGB in profile 0` `VP9 sRGB in profile 0 or 2` | Guard: `color_space` CS_RGB is not allowed in profiles 0 and 2 (§7.2). |
 | `VP9 frame marker` `VP9 empty compressed header` | Guards: `frame_marker` must be 2 and `header_size_in_bytes` non-zero (§7.2). |
 | `VP9 frame size beyond level 6.2` `VP9 frame size` | Bound at level 6.2, the highest VP9 level, and the picture allocation that follows from it. |
