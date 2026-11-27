@@ -263,3 +263,26 @@ all-anchor-valid figure with the common-set figure beside it.
 - Whether the c8i "ours" machines agree with each other.
 - The "By codec" page.
 - Jetson and Mac VC-1K records that were copied into scores.
+
+## Fixes (2026-11-27, same day)
+
+- **1, 2:** `eval/clipset/tuned_on.json` records the 9 VC-1K and 12 AOM-CTC in-sample clips;
+  V3's test (`eval/tests/test_content_id.py`) requires every dataset-tuning overlap to be listed
+  there; `report.py --exclude-clips` leaves them out. Reports
+  `bench/bp4-prep/reports/{vc1k,aomctc}-out-of-sample-{c8i,c8g}.json`. VC-1K's site headline is
+  the view without the 9, the full set beside it; AOM-CTC is labelled with A2 alone beside it.
+  Without the 9, every one of our families reads 0.08-1.31 points *better* on VC-1K (mean 0.41;
+  the references -0.44 to +1.07): AV1 medium -31.01 % against -30.84 % (c8i), so the tuning did
+  not inflate VC-1K. Sealed log 28-30.
+- **3:** each family's median first key and its 600-frame-window BD-J are in the overview table;
+  the start-up statement (5.0-7.8 % J, references unmeasured) is beside every view and in
+  section 16.
+- **4:** section 16's limitations, compliance, own-clip BDs, untimed points and lost clips with
+  reasons are on the overview; the click panel is fixed; README wording (stream checking,
+  held-out label, chart tooltip unit) corrected.
+- **5:** procedure section 7 and the Method page state what was done and the identity evidence.
+- **6:** stated on the c8i "ours" view and in section 16.
+- **7:** the site withdraws the history graph itself on a V17 failure (`preview_history.tracking_check`),
+  showing the offsets instead.
+- **10:** scene cuts and keyint 150 in the fairness record; section 16's structures; section 9's
+  lost-clip direction.

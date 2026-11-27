@@ -10,23 +10,29 @@ cameras, drones and robots streaming at low bitrate to the cloud or straight int
 **[Try it in your browser](https://cribbinsb.github.io/nanocodec/)** · **[Interactive results](https://cribbinsb.github.io/nanocodec/results/)** ·
 [Docs](https://cribbinsb.github.io/nanocodec/docs/) · [FAQ](docs/FAQ.md)
 
-![Bitrate vs encode speed on the held-out clips, Arm (Graviton 4)](docs/images/bd-vs-speed-bp4.svg)
+![Bitrate vs encode speed on the held-out clips (audited once, never tuned on), Arm (Graviton 4)](docs/images/bd-vs-speed-bp4.svg)
 
 *Lower = fewer bits for the same picture quality; right = faster. Blue is nanocodec, orange the established
 encoders, all in the same low-delay, single-thread live setting, timed on Arm (AWS Graviton 4); x86 is on the
-results pages ([how we measured](https://cribbinsb.github.io/nanocodec/results/method.html)).*
+results pages ([how we measured](https://cribbinsb.github.io/nanocodec/results/method.html); the procedure's
+[known limitations](https://cribbinsb.github.io/nanocodec/results/#limitations) are listed beside the results). The held-out clips
+are "audited once, never tuned on"; rate compliance and each family's own-clip figure are on the results pages.*
 
 ## Why it's interesting
 
 - **About a third fewer bits than x264.** At their `medium` presets our VVC, AV2, AV1 and HEVC encoders need
-  30–36 % fewer bits than x264 `medium` (tuned for PSNR) for the same quality on our held-out camera clips, at a similar or higher
+  30–36 % fewer bits than x264 `medium` (tuned for PSNR) for the same quality on our held-out camera clips
+  (audited once, never tuned on), at a similar or higher
   speed. ([All results](https://cribbinsb.github.io/nanocodec/results/))
 - **One engine, six formats.** Rate control, motion search and mode decisions are shared; each format adds
   only its own syntax. An improvement lands once and every format gets it.
 - **Plays in any browser.** All six decoders compile to WebAssembly, so a web page can play HEVC, VVC or AV2
   with no plug-in and no help from the browser's own codecs.
-- **Standard streams, checked.** Every stream our encoders make is checked against two independent
-  decoders per format. Our decoders also decode other encoders' streams, but not yet every valid one:
+- **Standard streams, checked.** On every landing, short test streams of every shipped preset of every
+  format (layers, holds, intra refresh, starved keys and the main coding tools) must decode bit-exactly in
+  two independent decoders per format and in ours. That checks the presets' coding paths, not every stream
+  an encoder can make; the benchmark itself does not cross-decode. Our decoders also decode other encoders'
+  streams, but not yet every valid one:
   - HEVC: 147/147 of the official ITU-T/ISO HEVC_v1 suite (Main, Main 10); no known gap in those profiles.
   - VVC: 226/283 of the official H.266.1 suite (all its Main 10 streams but two); reserved NAL types,
     layer ids above 0 and a VPS id above 0 are rejected, not yet ignored.
