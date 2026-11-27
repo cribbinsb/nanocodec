@@ -17,7 +17,7 @@ use nc_dsp::av2_dec::wiener_tables::{
     FEATURE_CLASS, FRAME_FILTER_OF_CLASS, PRETRAINED_FILTER_OF_CLASS, PRETRAINED_FILTERS,
 };
 
-use super::stripes::{STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes};
+use super::stripes::{Boundary, STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes};
 use super::{FilterMaps, RestorationUnit};
 use crate::general::frame_header::FrameHeader;
 use crate::general::frame_header::restoration::{NsWiener, kind};
@@ -73,7 +73,11 @@ pub fn filter<T: Sample>(
         model: ClassModel::new((step + ((1 << extra) >> 1)) >> extra),
         downsample: sequence.intra.cfl_downsample_filter,
         depth: depth.of::<T>(),
-        tiles: TileSpans::new(header, (luma_source.width(), luma_source.height())),
+        tiles: TileSpans::new(
+            header,
+            (luma_source.width(), luma_source.height()),
+            sequence.filters.disable_across_tiles,
+        ),
     };
     let luma_deblocked = deblocked.plane(PlaneIndex::Y).view();
     if header.restoration.planes[0].kind != kind::NONE {
@@ -163,15 +167,18 @@ fn unit_at<'a>(
 
 /// Fill a window around the block at columns `left..left + width` of
 /// `stripe` from `source` (in the stripe) and `deblocked` (next to it);
-/// columns past the plane repeat its edge columns.
+/// columns past `span_start..span_end` (the plane, or its tile with loop
+/// filters kept within tiles: AVM v1.0.0
+/// `av2_loop_restoration_filter_unit`'s `tile_boundary_left`/`_right`)
+/// repeat its edge columns.
 fn fill_window<T: Sample>(
     window: &mut [T],
     stride: usize,
     (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
     stripe: Stripe,
     (left, width): (usize, usize),
+    (span_start, span_end): (usize, usize),
 ) {
-    let plane_width = source.width();
     let rows = stripe.height() + 2 * WINDOW_BORDER;
     for (j, out) in window.chunks_exact_mut(stride).take(rows).enumerate() {
         let offset = j as isize - WINDOW_BORDER as isize;
@@ -182,7 +189,7 @@ fn fill_window<T: Sample>(
         for (i, sample) in out[..width + 2 * WINDOW_BORDER].iter_mut().enumerate() {
             let x = (left + i)
                 .saturating_sub(WINDOW_BORDER)
-                .min(plane_width - 1);
+                .clamp(span_start, span_end - 1);
             *sample = row[x];
         }
     }
@@ -203,7 +210,7 @@ fn restore_luma<T: Sample>(
     let mut window = vec![T::default(); stride * stride];
     let unit_log2 = restoration.unit_log2[0];
     let columns = unit_columns(&frame.tiles, width, unit_log2, 0);
-    for stripe in stripes(height, frame.tiles.row_starts()) {
+    for stripe in stripes(height, frame.tiles.row_starts(), frame.tiles.isolated) {
         for left in (0..width).step_by(COLUMN) {
             let column = columns[left / COLUMN];
             let Some(unit) = unit_at(maps, 0, (stripe, column, &frame.tiles), unit_log2) else {
@@ -213,7 +220,15 @@ fn restore_luma<T: Sample>(
                 continue;
             }
             let w = (width - left).min(COLUMN);
-            fill_window(&mut window, stride, (source, deblocked), stripe, (left, w));
+            let span = frame.tiles.column_span(left);
+            fill_window(
+                &mut window,
+                stride,
+                (source, deblocked),
+                stripe,
+                (left, w),
+                span,
+            );
             let view = Window {
                 samples: &window,
                 stride,
@@ -318,7 +333,7 @@ fn restore_chroma<T: Sample>(
     let mut luma_window = vec![T::default(); stride * (COLUMN / 2 + 2 * WINDOW_BORDER)];
     let unit_log2 = restoration.unit_log2[1];
     let unit_columns = unit_columns(&frame.tiles, luma_width, unit_log2, 1);
-    for luma_stripe in stripes(luma_height, frame.tiles.row_starts()) {
+    for luma_stripe in stripes(luma_height, frame.tiles.row_starts(), frame.tiles.isolated) {
         let stripe = Stripe {
             top: luma_stripe.top / 2,
             bottom: luma_stripe.bottom.div_ceil(2).min(height),
@@ -342,13 +357,23 @@ fn restore_chroma<T: Sample>(
                 &unit.filters[0]
             };
             let w = (width - left).min(column);
-            fill_window(&mut window, stride, (source, deblocked), stripe, (left, w));
+            // The chroma columns of the tile (4:2:0).
+            let (start, end) = frame.tiles.column_span(left * 2);
+            let span = (start / 2, end.div_ceil(2).min(width));
+            fill_window(
+                &mut window,
+                stride,
+                (source, deblocked),
+                stripe,
+                (left, w),
+                span,
+            );
             fill_luma_window(
                 &mut luma_window,
                 stride,
                 luma,
                 stripe,
-                (left, w),
+                (left, w, span),
                 frame.downsample,
             );
             let view = Window {
@@ -375,17 +400,17 @@ fn restore_chroma<T: Sample>(
 /// resolution (dav2d `backup_row_luma`, `wiener_uv_luma_c`'s rows): in
 /// the stripe from `source`; next to it from the deblocked rows, the
 /// second row out pairing the nearest deblocked row with itself; at the
-/// frame's top and bottom the stripe's edge row repeats. Columns past the
-/// plane repeat the downsampled edge column.
+/// frame's top and bottom (and isolated tiles') the stripe's edge row
+/// repeats. Chroma columns past `span` (the plane, or its tile) repeat the
+/// downsampled edge column.
 fn fill_luma_window<T: Sample>(
     window: &mut [T],
     stride: usize,
     (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
     stripe: Stripe,
-    (left, width): (usize, usize),
+    (left, width, (span_start, span_end)): (usize, usize, (usize, usize)),
     downsample: u8,
 ) {
-    let chroma_width = source.width().div_ceil(2);
     let rows = stripe.height() + 2 * WINDOW_BORDER;
     let height = stripe.height() as isize;
     for (j, out) in window.chunks_exact_mut(stride).take(rows).enumerate() {
@@ -393,13 +418,13 @@ fn fill_luma_window<T: Sample>(
         // The two luma rows of this chroma row, and which frame they
         // come from.
         let (pair, plane) = if (0..height).contains(&offset)
-            || (offset < 0 && stripe.tile_top)
-            || (offset >= height && stripe.tile_bottom)
+            || (offset < 0 && stripe.above == Boundary::TileRow)
+            || (offset >= height && stripe.below == Boundary::TileRow)
         {
             let y = 2 * stripe.top.wrapping_add_signed(offset);
             ((y, y + 1), source)
         } else if offset < 0 {
-            if stripe.top == 0 {
+            if stripe.above == Boundary::Edge {
                 ((2 * stripe.top, 2 * stripe.top + 1), source)
             } else {
                 let top = 2 * stripe.top;
@@ -412,7 +437,7 @@ fn fill_luma_window<T: Sample>(
                 };
                 (pair, deblocked)
             }
-        } else if stripe.bottom == stripe.frame_height {
+        } else if stripe.below == Boundary::Edge {
             let y = 2 * (stripe.bottom - 1);
             ((y, y + 1), source)
         } else {
@@ -428,7 +453,7 @@ fn fill_luma_window<T: Sample>(
         for (i, sample) in out[..width + 2 * WINDOW_BORDER].iter_mut().enumerate() {
             let x = (left + i)
                 .saturating_sub(WINDOW_BORDER)
-                .min(chroma_width - 1);
+                .clamp(span_start, span_end - 1);
             *sample = downsampled(upper, lower, 2 * x, downsample);
         }
     }

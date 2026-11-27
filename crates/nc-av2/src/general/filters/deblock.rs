@@ -110,8 +110,7 @@ pub fn filter<T: Av2Sample>(
     if !deblock.level_y.iter().any(|&on| on) {
         return;
     }
-    crop_bottom(&mut maps.luma_edges);
-    crop_frame_edges(&mut maps.luma_edges, &mut maps.chroma_edges);
+    adjust_edges(maps, header, sequence);
     let count = if header.segmentation.is_some() {
         MAX_SEGMENTS
     } else {
@@ -259,6 +258,37 @@ fn crop_frame_edges(luma: &mut EdgeMap, chroma: &mut EdgeMap) {
         (Direction::Vertical, columns - CROP_CHROMA_UNITS),
     ] {
         chroma.lower_line(direction, line, MAX_CHROMA_LEVEL, MAX_CHROMA_LEVEL - 1);
+    }
+}
+
+/// The changes to the block layer's edges before filtering: the crops at
+/// the frame's edges, and tile boundaries where the sequence keeps loop
+/// filters within tiles.
+fn adjust_edges(maps: &mut FilterMaps, header: &FrameHeader, sequence: &SequenceHeader) {
+    crop_bottom(&mut maps.luma_edges);
+    crop_frame_edges(&mut maps.luma_edges, &mut maps.chroma_edges);
+    if sequence.filters.disable_across_tiles {
+        isolate_tiles(maps, header);
+    }
+}
+
+/// Remove the edges on tile boundaries, luma and chroma (AVM v1.0.0
+/// `set_lpf_parameters` and `filter_block_plane_vert`/`_horz` with
+/// `disable_loopfilters_across_tiles`; dav2d ignores the flag).
+fn isolate_tiles(maps: &mut FilterMaps, header: &FrameHeader) {
+    let superblock_units = 1_usize << (header.superblock_log2 - 2);
+    let tiles = &header.tiles;
+    let lines = [
+        (Direction::Vertical, &tiles.column_starts),
+        (Direction::Horizontal, &tiles.row_starts),
+    ];
+    for (direction, starts) in lines {
+        // The last entry ends the frame.
+        for &start in &starts[1..starts.len() - 1] {
+            let line = usize::from(start) * superblock_units;
+            maps.luma_edges.clear_line(direction, line);
+            maps.chroma_edges.clear_line(direction, line / 2);
+        }
     }
 }
 

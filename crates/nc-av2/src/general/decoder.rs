@@ -931,7 +931,12 @@ impl<T: Av2Sample> Core<T> {
         filters::cdef_and_ccso(
             &mut filtered,
             &decoded.filters,
-            (header, sequence.single_picture, depth),
+            (
+                header,
+                sequence.single_picture,
+                depth,
+                sequence.filters.disable_across_tiles,
+            ),
             dsp,
             (cdef_scratch, ccso_source),
         )?;
@@ -968,11 +973,17 @@ impl<T: Av2Sample> Core<T> {
                 picture,
                 (&source, deblocked),
                 maps,
-                (header, params, depth),
+                (header, params, depth, sequence.filters.disable_across_tiles),
             );
         }
         if header.lossless.segments != 0 {
-            filters::keep_lossless(picture, &source, maps, header, filters::LOSSLESS_UNIT);
+            filters::keep_lossless(
+                picture,
+                &source,
+                (maps, (0, 0)),
+                header,
+                filters::LOSSLESS_UNIT,
+            );
         }
     }
 

@@ -99,6 +99,27 @@ impl EdgeMap {
         *set = (*set & !LEVELS) | 1 << level.min(limit);
     }
 
+    /// Remove every horizontal edge of row `line` (`direction`
+    /// horizontal) or vertical edge of column `line`: AVM's
+    /// `set_lpf_parameters` leaves edges on tile boundaries unfiltered in a
+    /// sequence that keeps loop filters within tiles.
+    pub fn clear_line(&mut self, direction: Direction, line: usize) {
+        let columns = self.columns;
+        let sets = &mut self.sets[direction as usize];
+        match direction {
+            Direction::Horizontal if line < self.rows => {
+                sets[line * columns..(line + 1) * columns].fill(0);
+            }
+            Direction::Vertical if line < columns => {
+                sets[line..]
+                    .iter_mut()
+                    .step_by(columns)
+                    .for_each(|set| *set = 0);
+            }
+            _ => {}
+        }
+    }
+
     /// Move every horizontal edge of row `line` (`direction`
     /// horizontal) or vertical edge of column `line` from level `from` to
     /// level `to` (dav2d's crop of long edges at the frame's bottom and
