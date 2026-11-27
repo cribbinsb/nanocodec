@@ -311,8 +311,8 @@ fn auto_regress<G: Grain>(
     let (rows, columns) = (template.rows, template.columns);
     let mut above = [(0isize, 0isize, 0i32); MAX_AR_ABOVE];
     let mut above_len = 0;
-    let mut left = [(0isize, 0i32); MAX_AR_LEFT];
-    let mut left_len = 0;
+    let mut left = [0; MAX_AR_LEFT];
+    let mut reach = 0;
     for ((row, column), &value) in ar_positions(lag).zip(coefficients) {
         let coefficient = i32::from(value) - 128;
         if coefficient == 0 {
@@ -322,12 +322,18 @@ fn auto_regress<G: Grain>(
             above[above_len] = (row, column, coefficient);
             above_len += 1;
         } else {
-            left[left_len] = (column, coefficient);
-            left_len += 1;
+            let distance = column.unsigned_abs();
+            left[distance - 1] = coefficient;
+            reach = reach.max(distance);
         }
     }
     let above = &above[..above_len];
-    let left = &left[..left_len];
+    let finish = match reach {
+        0 => finish_ar_row::<G, 0>,
+        1 => finish_ar_row::<G, 1>,
+        2 => finish_ar_row::<G, 2>,
+        _ => finish_ar_row::<G, 3>,
+    };
     let (first, last) = (AR_PADDING, columns - AR_PADDING);
     let shaped = last - first;
     let round = if shift == 0 { 0 } else { 1 << (shift - 1) };
@@ -344,12 +350,38 @@ fn auto_regress<G: Grain>(
         }
         extra(y, sums);
         let row = &mut template.values[y * columns..(y + 1) * columns];
-        for (x, &partial) in (first..last).zip(sums.iter()) {
-            let mut sum = partial;
-            for &(column, coefficient) in left {
-                sum += coefficient * row[(x as isize + column) as usize].into();
-            }
-            row[x] = G::from_i32((row[x].into() + ((sum + round) >> shift)).clamp(min, max));
+        finish(row, sums, left, (shift, round), (min, max));
+    }
+}
+
+/// The causal part of one AR row. The one to three previously shaped
+/// samples stay in a short rolling window, as in dav1d's grain generator.
+fn finish_ar_row<G: Grain, const REACH: usize>(
+    row: &mut [G],
+    sums: &[i32],
+    weights: [i32; MAX_AR_LEFT],
+    (shift, round): (u32, i32),
+    (min, max): (i32, i32),
+) {
+    let mut previous = [0; MAX_AR_LEFT];
+    for (i, sample) in previous[..REACH].iter_mut().enumerate() {
+        *sample = row[AR_PADDING - 1 - i].into();
+    }
+    for (sample, &partial) in row[AR_PADDING..].iter_mut().zip(sums) {
+        let mut sum = partial;
+        for i in 0..REACH {
+            sum += weights[i] * previous[i];
+        }
+        let shaped = ((*sample).into() + ((sum + round) >> shift)).clamp(min, max);
+        *sample = G::from_i32(shaped);
+        if REACH >= 3 {
+            previous[2] = previous[1];
+        }
+        if REACH >= 2 {
+            previous[1] = previous[0];
+        }
+        if REACH >= 1 {
+            previous[0] = shaped;
         }
     }
 }
@@ -371,7 +403,9 @@ fn templates_at<G: Grain>(p: &Av1FilmGrainParams, depth: BitDepth) -> [Template<
         shift,
         p.y_points.count > 0,
     );
-    if p.y_points.count > 0 {
+    // The initial Gaussian samples are already in range. Luma lag zero
+    // has no active AR taps, so proceed directly to the chroma template.
+    if p.y_points.count > 0 && lag != 0 {
         auto_regress(&mut luma, lag, &p.ar_coeffs_y_plus_128, ar, |_, _| {});
     }
     let cb_enabled = p.cb_points.count > 0 || p.chroma_scaling_from_luma;
@@ -404,6 +438,9 @@ fn templates_at<G: Grain>(p: &Av1FilmGrainParams, depth: BitDepth) -> [Template<
         }
         let luma_coefficient = i32::from(coefficients[luma_coeff_idx]) - 128;
         let use_luma = with_luma && luma_coefficient != 0;
+        if lag == 0 && !use_luma {
+            return grain;
+        }
         auto_regress(&mut grain, lag, coefficients, ar, |y, sums| {
             if !use_luma {
                 return;
