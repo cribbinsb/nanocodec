@@ -42,7 +42,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 | VVC | 5 | 1 | 0 | 1 | 0 |
 | AV1 | 2 | 0 | 0 | 1 | 0 |
 | VP9 | 1 | 1 | 0 | 0 | 0 |
-| AV2 | 0 | 7 | 0 | 0 | 0 |
+| AV2 | 0 | 7 | 0 | 0 | 2 |
 | Browser (WASM) module | 1 | 0 | 0 | 0 | 0 |
 
 ## Exceptions
@@ -182,7 +182,9 @@ streams. The rows below are the general decoder's gaps.
 | 10-bit, monochrome (4:0:0) and other chroma formats | AVM v1.0.0 `color_config` | Main 4:2:0 10-bit and above | in progress (AV2 agent) | `AV2 bit depth other than eight` `AV2 chroma format other than 420` `AV2 transform requires an 8-bit residual` |
 | Several tiles, several tile groups | AVM `tile_info`, tile group OBU | all | in progress (AV2 agent) | `AV2 multiple tiles` `AV2 several tile groups in a frame` |
 | References of another size (reference scaling) | AVM motion compensation with scaled references | all | in progress (AV2 agent) | `AV2 references of another size` |
-| Multi-frame headers, bridge frames, quantizer-matrix / layer / operating-point OBUs, embedded and extended layers | AVM OBU syntax | all | in progress (AV2 agent) | `AV2 multi-frame headers` `AV2 bridge frames` `AV2 OBU type outside the decoder` `AV2 embedded layers` `AV2 extended layers` |
+| Multi-frame headers, bridge frames, quantizer-matrix / layer / operating-point OBUs, embedded layers | AVM OBU syntax | all | in progress (AV2 agent) | `AV2 multi-frame headers` `AV2 bridge frames` `AV2 OBU type outside the decoder` `AV2 embedded layers` |
+| 4:2:2 and 4:4:4 chroma | AVM v1.0.0 `color_config` (`chroma_format_idc`) | AV2 profiles above 4:2:0 | proposed exception (owner to confirm): live camera, WebRTC and browser pipelines are 4:2:0 (and 4:0:0, which decodes); refused cleanly (`compare.py` reports the 7 such dav2d test vectors as rejected) | `AV2 chroma format other than 4:2:0 and 4:0:0` |
+| Extended layers (several streams multiplexed by `xlayer_id`) | AVM OBU extension header `xlayer_id` | all | proposed exception (owner to confirm): separate streams carried in one bitstream, as the HEVC and VVC multilayer exceptions; not produced by live camera encoders; refused cleanly (embedded layers, the scalable layers within one stream, decode) | `AV2 extended layers` |
 | Wedge compound when motion fields are stored, TIP frames with an explicit quantizer, odd 4:2:0 sizes and conformance windows | AVM inter prediction, TIP, frame size | all | in progress (AV2 agent) | `AV2 wedge compound motion field` `AV2 TIP frames with an explicit quantizer` `AV2 4:2:0 frame of odd width or height` `AV2 conformance window of odd or empty size` |
 | Bilinear chroma phase of odd eighth-sample vectors | AVM inter prediction | all | in progress (AV2 agent) | |
 | Block tools inside a frame routed to the subset tile decoder (our encoder's syntax) that the subset lacks, and mixing subset and general CDF contexts | AVM block syntax | all | in progress (AV2 agent: the general block layer replaces the subset path) | `AV2 subset frames inheriting a general frame's CDFs` `AV2 general frames inheriting a subset frame's CDFs` `AV2 cross-frame context without CDF updates` `AV2 skip mode with switchable filters` `AV2 skip mode with two references` `AV2 palette` `AV2 intra DPCM` `AV2 chroma DPCM` `AV2 CCSO filter reuse` `AV2 large lossless inter transform` `AV2 lossless coding uses only the 4x4 WHT` `AV2 lossless inter IDTX` `AV2 lossless requires TX4` `AV2 non-DCT transform type` `AV2 1-D transform type` `AV2 intra mode-dependent transform type` `AV2 reduced transform set` `AV2 transform type is inferred as DCT here` `AV2 transform type outside the frame's set` `AV2 transform type does not exist at this size` `AV2 chroma transforms stop at TX32` `AV2 transform partition block size` `AV2 transform partition other than the 4-way split` `AV2 chroma mode outside the luma's list` `AV2 non-8x8 leaf` `AV2 rectangular partition leaf` `AV2 sub-8x8 partition` `AV2 partition implied at the boundary differs from the decision` `AV2 partition split implied at the boundary` `AV2 prediction block size` |
@@ -193,6 +195,8 @@ Not feature gaps:
 |---|---|
 | `AV2 MV grid dimensions` `AV2 reference distances` | Guards on internal motion-field bounds (sizes above the decoder's maximum dimension, distances outside 1 to 7 references). |
 | `AV2 temporal unit without a shown picture` | API contract of the one-picture call; `next_output` takes such units. |
+| `AV2 picture of more than 8 bits through an 8-bit call` | API contract: the 8-bit picture calls refuse a deeper sequence; `shown_frame` shows any depth. |
+| `AV2 subset frame of more than 8 bits` | Routing guard: deeper sequences never pass the subset path's parameter check and take the general decoder. |
 
 The subset sequence parse (`sequence.rs`), the subset frame-tool check (`general/subset.rs`) and the
 encoder's header writer and test oracle (`frame_header.rs`, `frame_header/read_back.rs`) are excluded in

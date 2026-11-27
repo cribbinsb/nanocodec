@@ -72,12 +72,14 @@ def stream_md5(cmd):
 
 
 def ours_md5(path):
-    """The MD5 of all nanocodec's pictures of `path`."""
+    """The MD5 of all nanocodec's pictures of `path`, last stderr line and
+    exit code."""
     with tempfile.TemporaryDirectory(prefix="nanocodec-av2-compare-") as directory:
         out = Path(directory) / "out.yuv"
-        subprocess.run([str(NC), "decode", "--codec", "av2", "--input", str(path), "--output", str(out)],
-                       capture_output=True)
-        return hashlib.md5(out.read_bytes()).hexdigest() if out.exists() else ""
+        p = subprocess.run([str(NC), "decode", "--codec", "av2", "--input", str(path), "--output", str(out)],
+                           capture_output=True)
+        md5 = hashlib.md5(out.read_bytes()).hexdigest() if out.exists() else ""
+        return md5, last_line(p.stderr).removeprefix("nanocodec: "), p.returncode
 
 
 def ours(path):
@@ -132,12 +134,15 @@ def main():
         if rc2 or whole != avm:
             # The pinned dav2d predates some test vectors; avmdec (AVM
             # v1.0.0) is the reference alone there, for the whole stream.
-            ok = ours_md5(path) == avm
+            md5, our_err, our_rc = ours_md5(path)
+            ok = our_rc == 0 and md5 == avm
             avmdec_only += ok
             if ok:
                 avmdec_lines.append(f"{path.name} {' '.join(ours(path)[0])}\n")
-            result = "bit-exact" if ok else "MISMATCH"
-            print(f"| {path.name} | {result} (avmdec only: dav2d rc={rc2} disagrees) | {err2} |")
+            # A stream we refuse (its error, a nonzero exit) is rejected, not
+            # a mismatch, whatever pictures came before the refusal.
+            result = "bit-exact" if ok else "MISMATCH" if our_rc == 0 else "rejected"
+            print(f"| {path.name} | {result} (avmdec only: dav2d rc={rc2} disagrees) | {our_err or err2} |")
             continue
         ok, result, error = verdict(ref, *ours(path))
         passing += ok
