@@ -16,9 +16,7 @@ unsafe fn load_luma<const CHROMA: bool>(luma: *const u8) -> __m256i {
         if CHROMA {
             let hi = _mm256_loadu_si256(luma.add(32).cast());
             let even = _mm256_set1_epi16(255);
-            let packed =
-                _mm256_packus_epi16(_mm256_and_si256(lo, even), _mm256_and_si256(hi, even));
-            _mm256_permute4x64_epi64::<0xd8>(packed)
+            _mm256_packus_epi16(_mm256_and_si256(lo, even), _mm256_and_si256(hi, even))
         } else {
             lo
         }
@@ -113,6 +111,13 @@ unsafe fn span<const CHROMA: bool, const LEVELS: u8>(
                     _mm256_slli_epi16::<4>(bands),
                     _mm256_or_si256(_mm256_slli_epi16::<2>(a), b),
                 )
+            };
+            // The three deinterleaved loads share the packed qword order.
+            // Classify in that order and permute only the final indices.
+            let index = if CHROMA {
+                _mm256_permute4x64_epi64::<0xd8>(index)
+            } else {
+                index
             };
             let pixels = _mm256_loadu_si256(dst.as_ptr().cast());
             let result = if LEVELS == 1 {
