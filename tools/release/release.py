@@ -1757,8 +1757,8 @@ def chain_minutes() -> dict[str, float]:
 def build_notes(version: str) -> str:
     return (f"Binaries: the `nanocodec` command-line tool and the C API (`libnanocodec.a`, "
             f"`libnanocodec.so`, `include/nanocodec.h`) for x86_64 and aarch64 Linux, "
-            f"profile-guided (PGO) release builds of {version}, the builds the results site's "
-            f"speed figures come from. crates.io carries the same version as source; a "
+            f"profile-guided (PGO) release builds of {version}, trained on public clips. "
+            f"crates.io carries the same version as source; a "
             f"cargo build of it is a plain release build. SHA256SUMS lists the files' hashes.")
 
 
