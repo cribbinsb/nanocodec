@@ -19,7 +19,7 @@ use nc_common::{BitDepth, PlaneViewMut};
 use nc_dsp::{AV2_EDGE_LINES, Av2EdgeFilter, Dsp};
 
 use super::FilterMaps;
-use super::edges::{Direction, EdgeMap, LEVELS, MAX_LUMA_LEVEL, SUB_PU};
+use super::edges::{Direction, EdgeMap, LEVELS, MAX_CHROMA_LEVEL, MAX_LUMA_LEVEL, SUB_PU};
 use crate::deblock::thresholds::{q_threshold_at, side_threshold_at};
 use crate::general::block::pixels::Planes;
 use crate::general::block::segmentation::SegmentMap;
@@ -46,6 +46,10 @@ const SUB_PU_SHIFT: u32 = 3;
 /// edges two units above the bottom shortened to level 2.
 const CROP_REACH: usize = 4;
 const CROP_ROWS_ABOVE: usize = 2;
+/// The right crop: luma edges this many units left of the frame's right
+/// side; chroma (bottom and right) edges on its last unit.
+const CROP_LUMA_COLUMNS_LEFT: usize = 2;
+const CROP_CHROMA_UNITS: usize = 1;
 
 /// Quantizer and side thresholds of one filter block for one channel.
 type Thresholds = (u16, u16);
@@ -107,6 +111,7 @@ pub fn filter<T: Av2Sample>(
         return;
     }
     crop_bottom(&mut maps.luma_edges);
+    crop_frame_edges(&mut maps.luma_edges, &mut maps.chroma_edges);
     let count = if header.segmentation.is_some() {
         MAX_SEGMENTS
     } else {
@@ -223,8 +228,37 @@ fn crop_bottom(edges: &mut EdgeMap) {
         if top + BAND_UNITS + CROP_REACH > rows {
             let height = (rows - top).min(BAND_UNITS);
             let row = top + height - CROP_ROWS_ABOVE;
-            edges.lower_row(row, MAX_LUMA_LEVEL, MAX_LUMA_LEVEL - 1);
+            edges.lower_line(
+                Direction::Horizontal,
+                row,
+                MAX_LUMA_LEVEL,
+                MAX_LUMA_LEVEL - 1,
+            );
         }
+    }
+}
+
+/// Shorten the edges whose filter would read past the 8-aligned frame:
+/// AVM caps the transform size right of or below an edge within 16 luma
+/// or 8 chroma samples of the frame's end at 16x16 or 8x8 (AVM v1.0.0
+/// `set_lpf_parameters`' `clipped_ts`; dav2d ad6cdb05). Luma vertical
+/// edges two units left of the right side, and chroma edges on the last
+/// unit row and column, go one level down; [`crop_bottom`] does luma's
+/// horizontal edges.
+fn crop_frame_edges(luma: &mut EdgeMap, chroma: &mut EdgeMap) {
+    let luma_column = luma.columns - CROP_LUMA_COLUMNS_LEFT;
+    luma.lower_line(
+        Direction::Vertical,
+        luma_column,
+        MAX_LUMA_LEVEL,
+        MAX_LUMA_LEVEL - 1,
+    );
+    let (columns, rows) = (chroma.columns, chroma.rows);
+    for (direction, line) in [
+        (Direction::Horizontal, rows - CROP_CHROMA_UNITS),
+        (Direction::Vertical, columns - CROP_CHROMA_UNITS),
+    ] {
+        chroma.lower_line(direction, line, MAX_CHROMA_LEVEL, MAX_CHROMA_LEVEL - 1);
     }
 }
 

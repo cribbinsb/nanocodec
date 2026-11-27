@@ -99,15 +99,23 @@ impl EdgeMap {
         *set = (*set & !LEVELS) | 1 << level.min(limit);
     }
 
-    /// Move every horizontal edge of row `row` from level `from` to level
-    /// `to` (dav2d's crop of long edges at the bottom of the frame).
-    pub fn lower_row(&mut self, row: usize, from: u8, to: u8) {
-        let start = row * self.columns;
-        let sets = &mut self.sets[Direction::Horizontal as usize][start..start + self.columns];
-        for set in sets {
+    /// Move every horizontal edge of row `line` (`direction`
+    /// horizontal) or vertical edge of column `line` from level `from` to
+    /// level `to` (dav2d's crop of long edges at the frame's bottom and
+    /// right).
+    pub fn lower_line(&mut self, direction: Direction, line: usize, from: u8, to: u8) {
+        let columns = self.columns;
+        let sets = &mut self.sets[direction as usize];
+        let lower = |set: &mut u8| {
             if *set & (1 << from) != 0 {
                 *set = (*set & !(1 << from)) | 1 << to;
             }
+        };
+        match direction {
+            Direction::Horizontal => sets[line * columns..(line + 1) * columns]
+                .iter_mut()
+                .for_each(lower),
+            Direction::Vertical => sets[line..].iter_mut().step_by(columns).for_each(lower),
         }
     }
 }
