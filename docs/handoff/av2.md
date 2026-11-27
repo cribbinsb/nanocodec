@@ -381,7 +381,7 @@ remaining stream needs a tool of another group or of this one still open
   and forward skip coding's IDTX walk, intra luma types (long, extended,
   reduced sets), chroma types, secondary transform and cross-chroma syntax,
   TCQ and parity hiding, dequantization with the predefined quantizer
-  matrices (`quantizer_matrices.rs`, generated from dav2d `quantizer.c` by
+  matrices (shared with AV1 in `nc_dsp::quantizer_matrix`, generated from dav2d `quantizer.c` by
   `tools/codegen/gen_av2_qm_tables.py DAV2D_SRC --write`: untriangle,
   subsample, transpose as `dav2d_init_predefined_qm_tables`; the first
   set's levels as dav2d; IDTX, WHT and the 1-D classes unweighted).

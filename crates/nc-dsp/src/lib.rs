@@ -74,6 +74,8 @@ mod nn;
 mod pixel;
 #[allow(unsafe_code)]
 mod prefetch;
+/// The AV1 / AV2 predefined quantizer matrices.
+pub mod quantizer_matrix;
 pub mod resample;
 pub mod reversible_wht4;
 mod sample;

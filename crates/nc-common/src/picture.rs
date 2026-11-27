@@ -327,8 +327,10 @@ impl<T: Sample> Picture<T> {
     pub fn replicate_beyond(&mut self, width: usize, height: usize) {
         let format = self.format;
         for (plane, index) in self.planes.iter_mut().zip(PlaneIndex::ALL) {
+            // A subsampled plane of an odd luma size keeps its last,
+            // half-covered sample (`(width + 1) >> 1`).
             let (x, y) = format.plane_subsampling(index);
-            let (keep_w, keep_h) = (width >> x, height >> y);
+            let (keep_w, keep_h) = ((width + x) >> x, (height + y) >> y);
             let mut view = plane.view_mut();
             assert!(keep_w > 0 && keep_h > 0 && keep_w <= view.width() && keep_h <= view.height());
             for y in 0..keep_h {

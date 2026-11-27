@@ -48,6 +48,10 @@ SUITES = {
     "hevc-v1": ("hevc", ROOT / "tools/ci/hevc_conformance_v1.json", DATA / "conformance/hevc/streams"),
     "vvc-v1": ("vvc", ROOT / "tools/ci/vvc_conformance_v1.json", DATA / "conformance/vvc/streams"),
     "av1-libaom": ("av1", ROOT / "tools/ci/av1_conformance_libaom.json", DATA / "conformance/av1/streams"),
+    # libaom / SVT-AV1 streams for Main-profile tools the libaom vectors lack
+    # (tools/dev/av1_conformance_supplement.sh).
+    "av1-supplementary": ("av1", ROOT / "tools/ci/av1_conformance_supplementary.json",
+                          DATA / "conformance/av1/supplementary"),
     "vp9-libvpx": ("vp9", ROOT / "tools/ci/vp9_conformance_libvpx.json", DATA / "conformance/vp9/streams"),
     # ITU-T H.264.1 (AVCv1, FRExt, High 10): conformance_fetch.py --suite h264.
     "h264": ("h264", ROOT / "tools/ci/h264_conformance.json", DATA / "conformance/h264/streams"),
