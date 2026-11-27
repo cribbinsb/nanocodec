@@ -22,12 +22,8 @@ function lostCell(data, view, clip) {
     .filter((p) => p.families.length);
   if (!parts.length) return 'none';
   return parts.map((p) => el('div', { title: p.families.join(', ') },
-    `${clip.windows.length > 1 ? `${p.w}: ` : ''}${p.families.length === 1 ? p.families[0] : `${p.families.length} families`}`));
-}
-
-function commonCell(data, view, clip) {
-  if (!view) return '–';
-  return clip.windows.map((w) => `${clip.windows.length > 1 ? `${w}: ` : ''}${losses(data, view, clip, w).out ? 'no' : 'yes'}`).join(', ');
+    `${clip.windows.length > 1 ? `${p.w}: ` : ''}${p.families.length === 1 ? p.families[0] : `${p.families.length} families`}`,
+    p.out ? el('strong', {}, ' (out of the common set)') : ''));
 }
 
 function render(data, machine, root) {
@@ -47,8 +43,7 @@ function render(data, machine, root) {
     { label: 'Windows (frames)', num: true, cell: (c) => c.windows.join(' + ') },
     { label: 'Source kbps', num: true, cell: (c) => c.source_kbps.toLocaleString('en') },
     { label: 'Rungs (kbps)', num: true, cell: (c) => c.rungs.join(' / ') },
-    { label: 'Malformed curves', cell: (c) => lostCell(data, view, c) },
-    { label: 'In the common set', cell: (c) => commonCell(data, view, c) },
+    { label: 'Malformed curves (hover for the families)', cell: (c) => lostCell(data, view, c) },
   ], d.clips, (c) => (view && c.windows.every((w) => losses(data, view, c, w).out) ? 'out' : '')));
 }
 
