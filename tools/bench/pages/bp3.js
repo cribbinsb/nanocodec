@@ -44,12 +44,18 @@ function keepMachine(machine) {
   }
 }
 
-/** The timing machine selector in the results bar; onChange(machine) re-renders the page. */
+/** The timing machine selector, first among the page's other controls (the results bar on a
+ *  page that has none); onChange(machine) re-renders the page. A page that rebuilds its
+ *  controls calls this again after them. */
 export function machinePicker(machines, machine, onChange) {
   keepMachine(machine);
-  document.querySelector('.machine-picker').replaceChildren(control('Timing machine', segmented('Timing machine',
+  const host = document.querySelector('.controls') || document.querySelector('.machine-picker');
+  host.querySelector('.machine-control')?.remove();
+  const node = control('Timing machine', segmented('Timing machine',
     Object.entries(machines).map(([value, m]) => ({ value, label: m.label, title: m.name })), machine,
-    (v) => { keepMachine(v); onChange(v); })));
+    (v) => { keepMachine(v); onChange(v); }));
+  node.classList.add('machine-control');
+  host.prepend(node);
 }
 
 /** Megapixels per CPU-second: one decimal below 100, whole numbers above. */

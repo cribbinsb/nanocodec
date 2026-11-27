@@ -73,6 +73,7 @@ function render(data, root) {
   const views = viewsOn(data, state.machine);
   if (!views.length) {
     root.querySelector('.controls').replaceChildren();
+    machinePicker(data.machines, state.machine, (machine) => pickMachine(data, root, machine));
     root.querySelector('.view-note').textContent = `No report found on ${data.machines[state.machine].name} yet.`;
     for (const slot of ['.chart', '.detail-slot', '.table-slot']) root.querySelector(slot).replaceChildren();
     root.querySelector('.chart-title').textContent = '';
@@ -82,6 +83,7 @@ function render(data, root) {
   const view = viewOf(data, state.dataset, state.machine) || views[0];
   state.dataset = view.dataset;
   controls(data, root);
+  machinePicker(data.machines, state.machine, (machine) => pickMachine(data, root, machine));
   root.querySelector('.view-note').replaceChildren(statement(data, view));
 
   const entries = visible(data, view);
@@ -179,6 +181,14 @@ function legend(data, root) {
   el('span', { class: 'pin-key', hidden: true }, pinSwatch(), PIN_NOTE));
 }
 
+/** A new timing machine: the banner and everything below it, the selection cleared. */
+function pickMachine(data, root, machine) {
+  state.machine = machine;
+  state.selected = null;
+  banner(data, machine);
+  render(data, root);
+}
+
 function controls(data, root) {
   const rerender = () => render(data, root);
   const open = () => { state.selected = null; rerender(); };
@@ -207,12 +217,6 @@ async function main() {
   try {
     const data = await loadData('bp3');
     state.machine = chosenMachine(data.machines);
-    machinePicker(data.machines, state.machine, (machine) => {
-      state.machine = machine;
-      state.selected = null;
-      banner(data, machine);
-      render(data, root);
-    });
     banner(data, state.machine);
     legend(data, root);
     render(data, root);
