@@ -8,9 +8,11 @@ use crate::Dsp;
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+#[cfg(target_arch = "aarch64")]
+mod neon;
 
 /// Edge classes and threshold for an 8-bit luma sample.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub enum CcsoMode {
     /// Classify by band alone.
     Bands,
@@ -21,6 +23,7 @@ pub enum CcsoMode {
 }
 
 /// One plane's CCSO lookup, reused across all active spans of that plane.
+#[derive(Debug)]
 pub struct CcsoFilter {
     mode: CcsoMode,
     band_shift: u8,
@@ -34,8 +37,7 @@ impl CcsoFilter {
     /// indices are band numbers and edge indices are `band << 4 | a << 2 | b`.
     ///
     /// # Panics
-    /// If the band shift would produce indices outside this mode’s lookup.
-    ///
+    /// If the band shift would produce indices outside this mode's lookup.
     #[must_use]
     pub fn new(mode: CcsoMode, band_shift: u8, codes: [u8; 64], offsets: [i8; 16]) -> Self {
         let first_shift = match mode {
@@ -71,7 +73,15 @@ impl CcsoFilter {
             } else {
                 0
             };
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        let processed = if dst.len() >= 16 && dsp.isa() != crate::Isa::Scalar {
+            // SAFETY: the Arm SIMD tiers include NEON and the source spans
+            // cover every destination lane, including its chroma spacing.
+            unsafe { neon::apply(self, dst, source, chroma) }
+        } else {
+            0
+        };
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let processed = {
             let _ = dsp;
             0
