@@ -30,6 +30,7 @@ impl Parser<'_> {
             reference_line: 0,
             isp: None,
             sbt: None,
+            palette: None,
             prof: self.sequence.tools.prof && !self.header.picture.motion.prof_disabled,
             smvd: false,
             bdof: false,
@@ -47,6 +48,18 @@ impl Parser<'_> {
         };
         let luma_qp = self.begin_unit_qp(&mut unit);
         let intra = self.prediction(r, &mut unit, constraint)?;
+        if intra && self.palette_flag(r, &unit)? {
+            // A palette CU codes no prediction modes or residual (§7.3.11.5).
+            unit.transforms = super::transform_units::empty_units(
+                node,
+                channel,
+                self.sequence.max_transform_log2,
+            )?;
+            self.palette_unit(r, &mut unit)?;
+            self.end_unit_qp(&mut unit, luma_qp);
+            self.finish_unit(unit);
+            return Ok(());
+        }
         if unit.skip
             || (matches!(
                 unit.inter,

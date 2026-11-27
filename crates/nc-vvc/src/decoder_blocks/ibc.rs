@@ -68,7 +68,7 @@ impl Parser<'_> {
             |test: fn(&Unit) -> bool| neighbours.iter().filter(|u| u.is_some_and(test)).count();
         let skip_context = count(|u| u.skip);
         let ibc_context = count(|u| matches!(u.inter, Some(Inter::Ibc(_))));
-        let intra_context = usize::from(count(|u| u.inter.is_none()) != 0);
+        let intra_context = usize::from(count(Unit::intra) != 0);
         let ibc = if self.header.kind == 2 || constraint == Constraint::Intra {
             // Only intra and IBC are possible; a skipped CU is IBC.
             if !allowed {

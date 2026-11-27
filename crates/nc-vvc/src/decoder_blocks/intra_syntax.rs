@@ -175,8 +175,9 @@ impl Parser<'_> {
             let luma = self
                 .neighbour(node.x + node.width / 2, node.y + node.height / 2, 0)
                 .ok_or(DecodeError::Malformed("VVC missing collocated luma"))?;
-            // The derived mode of chroma under an IBC luma CU is DC (§8.4.3).
-            unit.luma_mode = if luma.block_vector_signalled() {
+            // The derived mode of chroma under an IBC or palette luma CU is
+            // DC (§8.4.3).
+            unit.luma_mode = if luma.block_vector_signalled() || luma.palette.is_some() {
                 intra::DC
             } else {
                 luma.luma_mode

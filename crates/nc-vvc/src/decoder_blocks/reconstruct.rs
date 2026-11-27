@@ -103,6 +103,13 @@ pub(crate) fn reconstruct<T: Pixel>(
     let mut available = std::mem::take(&mut scratch.available);
     for unit in units {
         available.enter(unit);
+        if let Some(palette) = &unit.palette {
+            reconstruct_palette(picture, unit, palette, sequence, res_ctx.header);
+            for transform in &unit.transforms {
+                available.mark_transform(unit, transform);
+            }
+            continue;
+        }
         let mut isp = super::isp::Prediction::prepare(unit, picture, &available, dsp.depth());
         let ciip = matches!(unit.inter, Some(Inter::Ciip(_)))
             .then(|| super::ciip::prepare(unit, picture, &available, dsp));
@@ -151,6 +158,33 @@ pub(crate) fn reconstruct<T: Pixel>(
     scratch.available = available;
     scratch.prediction_buf = prediction_buf;
 }
+
+/// Write a palette CU (§8.4.5.3); its escapes dequantise at the plane's QP,
+/// at least `QpPrimeTsMin` (§7.4.3.4).
+fn reconstruct_palette<T: Pixel>(
+    picture: &mut Picture<T>,
+    unit: &Unit,
+    palette: &super::palette::Palette,
+    sequence: &Sequence,
+    header: &SliceHeader,
+) {
+    let minimum = MIN_TS_QP + TS_QP_STEP * sequence.tools.min_qp_ts;
+    let mut qps = [0; 3];
+    let planes = palette.planes();
+    for (plane, qp) in qps
+        .iter_mut()
+        .enumerate()
+        .take(planes.end)
+        .skip(planes.start)
+    {
+        *qp = super::transform::qp(unit.quant(), 0, plane, sequence, header).max(minimum);
+    }
+    super::palette::reconstruct(picture, unit, palette, qps, sequence.depth.bits());
+}
+
+/// `QpPrimeTsMin = 4 + 6 · sps_min_qp_prime_ts` (H.266 §7.4.3.4).
+const MIN_TS_QP: u8 = 4;
+const TS_QP_STEP: u8 = 6;
 
 fn prepare_joint_chroma<T: Pixel>(
     dsp: DepthKernels<'_>,

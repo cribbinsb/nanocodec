@@ -485,6 +485,13 @@ fn apply_luma_no_ladf<T: Pixel>(
             let bs = strength(p, q, 0, (x, y), horizontal, sides);
             let inv = bs_invariant_along_run(p, q, bs, perp, horizontal);
             let run = same_pair_run(grid, (at, along, along_limit), step, pair);
+            let kept = palette_sides(
+                &y_view.as_view(),
+                (p, q),
+                (x, y),
+                horizontal,
+                (4 * run, LUMA_REACH),
+            );
             if inv {
                 if bs > 0 {
                     let thresholds =
@@ -515,6 +522,7 @@ fn apply_luma_no_ladf<T: Pixel>(
                     dsp,
                 );
             }
+            restore(&mut y_view, kept);
             along += 4 * run;
         }
     }
@@ -598,6 +606,13 @@ fn apply_luma<T: Pixel>(
                 };
                 continue;
             }
+            let kept = palette_sides(
+                &picture.plane(PlaneIndex::Y).view(),
+                (p, q),
+                (x, y),
+                horizontal,
+                (4, LUMA_REACH),
+            );
             filter_luma_edge(
                 picture,
                 (p, q),
@@ -610,6 +625,7 @@ fn apply_luma<T: Pixel>(
                 sides,
                 dsp,
             );
+            restore(&mut picture.plane_mut(PlaneIndex::Y).view_mut(), kept);
             along += 4;
         }
     }
@@ -695,6 +711,13 @@ fn apply_chroma<T: Pixel>(
                     sequence,
                     sides,
                 );
+                let kept = palette_sides(
+                    &picture.plane(plane).view(),
+                    (p, q),
+                    (x / 2, y / 2),
+                    horizontal,
+                    (2 * run, CHROMA_REACH),
+                );
                 filter_chroma_run(
                     picture,
                     dsp,
@@ -705,6 +728,7 @@ fn apply_chroma<T: Pixel>(
                     (beta, tc),
                     (large, boundary),
                 );
+                restore(&mut picture.plane_mut(plane).view_mut(), kept);
             }
             along += 4 * run;
         }
@@ -985,7 +1009,7 @@ fn store<T: Sample, const L: usize, const W: usize>(
 
 #[inline]
 fn chroma_strength(p: &EdgeBlock<'_>, q: &EdgeBlock<'_>, plane: usize) -> i32 {
-    if p.unit.inter.is_none() || q.unit.inter.is_none() {
+    if p.unit.intra() || q.unit.intra() {
         return if p.unit.bdpcm[1] != 0 && q.unit.bdpcm[1] != 0 {
             0
         } else {
@@ -1014,7 +1038,7 @@ fn strength(
     horizontal: bool,
     headers: (&SliceHeader, &SliceHeader),
 ) -> i32 {
-    if p.unit.inter.is_none() || q.unit.inter.is_none() {
+    if p.unit.intra() || q.unit.intra() {
         let channel = usize::from(plane != 0);
         return if p.unit.bdpcm[channel] != 0 && q.unit.bdpcm[channel] != 0 {
             0
@@ -1045,6 +1069,10 @@ fn strength(
         }
     }
     if plane == 0 {
+        // A palette CU beside a CU of another prediction mode (§8.8.3.5).
+        if p.unit.palette.is_some() != q.unit.palette.is_some() {
+            return 1;
+        }
         match (p.unit.block_vector, q.unit.block_vector) {
             (Some(p), Some(q)) => {
                 return i32::from(
@@ -1057,6 +1085,62 @@ fn strength(
         return subblock_motion_bs(p, q, (x, y), horizontal, headers);
     }
     0
+}
+
+/// The deepest samples the luma and chroma filters modify on each side of
+/// an edge (§8.8.3.6: `maxFilterLength` 7 and 3).
+const LUMA_REACH: usize = 7;
+const CHROMA_REACH: usize = 3;
+
+/// The samples of an edge segment's palette-coded sides, which deblocking
+/// leaves as they are (§8.8.3.6.6, §8.8.3.6.8: `nDp` or `nDq` is 0 when the
+/// CU has `pred_mode_plt_flag`); `None` without palette CUs. `(x, y)` is
+/// the first q sample in plane samples; `length` samples along the edge.
+fn palette_sides<T: Pixel>(
+    view: &nc_common::PlaneView<'_, T>,
+    (p, q): (&EdgeBlock<'_>, &EdgeBlock<'_>),
+    (x, y): (usize, usize),
+    horizontal: bool,
+    (length, reach): (usize, usize),
+) -> Option<Vec<(usize, usize, T)>> {
+    let sides = [p.unit.palette.is_some(), q.unit.palette.is_some()];
+    if sides == [false; 2] {
+        return None;
+    }
+    let (across, along) = if horizontal { (y, x) } else { (x, y) };
+    let (across_limit, along_limit) = if horizontal {
+        (view.height(), view.width())
+    } else {
+        (view.width(), view.height())
+    };
+    let mut kept = Vec::new();
+    for (side, palette) in sides.into_iter().enumerate() {
+        if !palette {
+            continue;
+        }
+        let span = if side == 0 {
+            across.saturating_sub(reach)..across
+        } else {
+            across..(across + reach).min(across_limit)
+        };
+        for a in span {
+            for b in along..(along + length).min(along_limit) {
+                let (sx, sy) = if horizontal { (b, a) } else { (a, b) };
+                kept.push((sx, sy, view.row(sy)[sx]));
+            }
+        }
+    }
+    Some(kept)
+}
+
+/// Put back the samples [`palette_sides`] kept.
+fn restore<T: Pixel>(
+    view: &mut nc_common::PlaneViewMut<'_, T>,
+    kept: Option<Vec<(usize, usize, T)>>,
+) {
+    for (x, y, value) in kept.into_iter().flatten() {
+        view.row_mut(y)[x] = value;
+    }
 }
 
 fn fill_edge_grid(

@@ -1139,7 +1139,11 @@ and subpicture layout of H.266 §6.5.1 and §7.3.2.4/7.3.2.5 in our own Rust, ch
 against VTM's `PPS::initRectSliceMap`, `PPS::initSubPic` and `HLSyntaxReader` (the same
 inferences and slice ordering).
 `crates/nc-dsp/src/mc/rpr.rs` takes the reference-picture-resampling filter coefficients
-(RPR luma, affine luma and chroma sets) from VTM's `InterpolationFilter`. No other VTM code is linked or copied; its decoder is the
+(RPR luma, affine luma and chroma sets) from VTM's `InterpolationFilter`.
+`crates/nc-vvc/src/decoder_blocks/palette.rs` reimplements palette mode (H.266 §7.3.11.13,
+§8.4.5.3) in our own Rust following the structure of VTM's `CABACReader::cu_palette_info`,
+`CodingStructure::reorderPrevPLT` and `DecCu::xReconPLT`, with VTM's palette context
+initialisation values. No other VTM code is linked or copied; its decoder is the
 reference our foreign-corpus streams are compared with.
 
 ## VVdeC — BSD-3-Clause-Clear

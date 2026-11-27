@@ -12,6 +12,7 @@ mod deblock;
 mod filter_syntax;
 mod filters;
 mod ibc;
+mod palette;
 pub(crate) use filter_syntax::{CtuFilters, counts as filter_counts};
 #[cfg(test)]
 pub(crate) use filters::apply as apply_filters;
@@ -154,6 +155,8 @@ pub(super) struct Unit {
     reference_line: u8,
     isp: Option<crate::isp::Split>,
     sbt: Option<sbt::Sbt>,
+    /// The palette of a palette-coded CU (`pred_mode_plt_flag`).
+    palette: Option<Box<palette::Palette>>,
     prof: bool,
     smvd: bool,
     bdof: bool,
@@ -181,6 +184,11 @@ impl Unit {
     /// The CU's luma QP and chroma QP offsets, as `transform::qp` takes them.
     fn quant(&self) -> (i8, [i8; 3]) {
         (self.qp, self.chroma_offsets)
+    }
+    /// Whether the CU is intra predicted (`MODE_INTRA`; palette CUs are
+    /// `MODE_PLT`, H.266 §7.4.12.2).
+    fn intra(&self) -> bool {
+        self.inter.is_none() && self.palette.is_none()
     }
     /// Whether this is an IBC CU (known from its syntax, before its vector
     /// is resolved).
@@ -211,6 +219,9 @@ struct Parser<'a> {
     transform_models: transform_syntax::Models,
     sbt_models: sbt::Models,
     ibc_models: ibc::Models,
+    palette_models: palette::Models,
+    /// The palette predictor (§7.4.12.13), kept across the slice's CUs.
+    palette_predictor: palette::Predictor,
     groups: quant_groups::QuantGroups,
     /// The CTU being parsed.
     ctu: layout::Ctu,
@@ -438,6 +449,8 @@ impl<'a> Parser<'a> {
             transform_models: transform_syntax::Models::new(qp, init_kind),
             sbt_models: sbt::Models::new(qp, init_kind),
             ibc_models: ibc::Models::new(qp, init_kind),
+            palette_models: palette::Models::new(qp, init_kind),
+            palette_predictor: palette::Predictor::default(),
             groups: quant_groups::QuantGroups::new(
                 [p.cu_qp_delta, h.cu_chroma_offsets],
                 [
@@ -483,10 +496,7 @@ const MAX_CONTEXT_QP: i32 = 63;
 
 fn validate_tools(s: &Sequence) -> Result<()> {
     // Each unsupported tool is named, so a corpus run reports what is missing.
-    let unsupported = [
-        (s.ctu_log2 > 7, "VVC CTU size"),
-        (s.tools.palette, "VVC palette mode"),
-    ];
+    let unsupported = [(s.ctu_log2 > 7, "VVC CTU size")];
     match unsupported.iter().find(|(present, _)| *present) {
         Some(&(_, tool)) => Err(DecodeError::Unsupported(tool)),
         None => Ok(()),
@@ -641,7 +651,7 @@ impl Parser<'_> {
                 self.neighbour(node.x, node.y.wrapping_sub(1), 0),
             ]
             .iter()
-            .any(|u| u.is_some_and(|u| u.inter.is_none())),
+            .any(|u| u.is_some_and(Unit::intra)),
         );
         Ok(if r.bin(&mut self.constraint[context])? {
             Constraint::Intra
