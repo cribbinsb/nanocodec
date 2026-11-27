@@ -626,18 +626,98 @@ pub(crate) fn cost(
     probs: &BandProbs,
     initial: usize,
 ) -> f32 {
-    let mut bits = 0.0;
-    emit_tokens(
-        levels,
-        eob,
-        model,
-        probs,
-        None,
-        initial,
-        &mut |bit, prob, _| {
-            bits += crate::tree::bit_cost(bit, prob);
-        },
-    );
+    if eob == 0 {
+        return crate::tree::bit_cost(false, probs[0][initial][0]);
+    }
+    match model.tx {
+        TxSize::Tx4 => cost_sized::<16>(levels, eob, model, probs, initial),
+        TxSize::Tx8 => cost_sized::<64>(levels, eob, model, probs, initial),
+        TxSize::Tx16 => cost_sized::<256>(levels, eob, model, probs, initial),
+        TxSize::Tx32 => cost_sized::<1024>(levels, eob, model, probs, initial),
+    }
+}
+
+/// [`cost`] with a token cache of `AREA`, avoiding closure/Node/counts overhead
+/// and peeling DC (`c == 0`) out of the neighbour-context loop.
+fn cost_sized<const AREA: usize>(
+    levels: &[i32],
+    eob: usize,
+    model: Model,
+    probs: &BandProbs,
+    initial: usize,
+) -> f32 {
+    use crate::tree::bit_cost;
+    debug_assert_eq!(model.tx.area(), AREA);
+    let order = scan_order(model.tx, model.ty);
+    debug_assert_eq!(eob, scanned_eob(levels, &order));
+    let bands: &[u8] = if AREA == 16 {
+        &tables::BANDS_4X4
+    } else {
+        &tables::BANDS_8X8_PLUS
+    };
+    let mut cache = [0u8; AREA];
+    let mut bits = 0.0_f32;
+    let sign_bits = bit_cost(false, 128);
+    // c == 0 (DC): band 0, ctx = initial, needs_eob = true.
+    let mut needs_eob = {
+        let p = &probs[0][initial];
+        bits += bit_cost(true, p[0]);
+        let position = usize::from(order.scan[0]);
+        let magnitude = levels[position].abs();
+        debug_assert!(magnitude <= MAX_LEVEL);
+        bits += bit_cost(magnitude != 0, p[1]);
+        if magnitude != 0 {
+            bits += bit_cost(magnitude > 1, p[2]);
+            if magnitude > 1 {
+                write_magnitude(
+                    &mut |bit, prob, _| bits += bit_cost(bit, prob),
+                    magnitude,
+                    p[2],
+                );
+            }
+            bits += sign_bits;
+            cache[position] = energy(magnitude);
+            true
+        } else {
+            false
+        }
+    };
+    let neighbors = order.neighbors;
+    for c in 1..eob {
+        let b = usize::from(bands[c]);
+        let a = cache[usize::from(neighbors[2 * c])];
+        let nb = cache[usize::from(neighbors[2 * c + 1])];
+        let ctx = usize::from((1 + a + nb) >> 1);
+        let p = &probs[b][ctx];
+        if needs_eob {
+            bits += bit_cost(true, p[0]);
+        }
+        let position = usize::from(order.scan[c]);
+        let magnitude = levels[position].abs();
+        debug_assert!(magnitude <= MAX_LEVEL);
+        bits += bit_cost(magnitude != 0, p[1]);
+        needs_eob = magnitude != 0;
+        if magnitude != 0 {
+            bits += bit_cost(magnitude > 1, p[2]);
+            if magnitude > 1 {
+                write_magnitude(
+                    &mut |bit, prob, _| bits += bit_cost(bit, prob),
+                    magnitude,
+                    p[2],
+                );
+            }
+            bits += sign_bits;
+            cache[position] = energy(magnitude);
+        }
+    }
+    if eob < AREA {
+        debug_assert!(needs_eob);
+        let b = usize::from(bands[eob]);
+        let a = cache[usize::from(neighbors[2 * eob])];
+        let nb = cache[usize::from(neighbors[2 * eob + 1])];
+        let ctx = usize::from((1 + a + nb) >> 1);
+        bits += bit_cost(false, probs[b][ctx][0]);
+    }
     bits
 }
 
