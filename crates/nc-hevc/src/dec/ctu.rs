@@ -840,6 +840,7 @@ impl<T: Pixel> SegmentDecoder<'_, '_, T> {
         }
         if bypass {
             flags |= flag::NO_FILTER;
+            self.pic.filter_exempt = true;
         }
         let info = BlockInfo {
             slice,
@@ -982,6 +983,7 @@ impl<T: Pixel> SegmentDecoder<'_, '_, T> {
         let mut flags = 0;
         if pcm.loop_filter_disabled {
             flags |= flag::NO_FILTER;
+            self.pic.filter_exempt = true;
         }
         self.pic
             .fill((cu.x, cu.y), (size, size), |b| b.flags |= flags);

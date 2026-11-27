@@ -248,6 +248,7 @@ pub(super) fn apply_band<T: Pixel>(
     } else {
         [false; 3]
     };
+    let filter_exempt = pic.filter_exempt;
     let (samples, blocks) = pic.split();
     let format = samples.chroma_format();
     let ctb = 1usize << layout.log2_ctb;
@@ -300,9 +301,10 @@ pub(super) fn apply_band<T: Pixel>(
     let ctbs = row * layout.ctb_w..(row + 1) * layout.ctb_w;
     let band_blocks = blocks.stride * ((row * ctb) >> GRID_LOG2)
         ..blocks.stride * ((((row + 1) * ctb).min(blocks.height)) >> GRID_LOG2);
-    let any_exempt = blocks.info[band_blocks]
-        .iter()
-        .any(|b| b.flags & flag::NO_FILTER != 0);
+    let any_exempt = filter_exempt
+        && blocks.info[band_blocks]
+            .iter()
+            .any(|b| b.flags & flag::NO_FILTER != 0);
     for ctb in ctbs {
         let params = blocks.sao[ctb];
         if params.iter().all(|c| c.kind == Kind::Off) {
