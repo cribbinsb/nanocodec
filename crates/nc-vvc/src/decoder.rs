@@ -1291,12 +1291,13 @@ fn parse_slice_header<'a, 'b>(
         r.skip_bits(1)?; // no-output flag
     }
     let (alf, bank) = slice_alf(&mut r, tools, alf_banks)?;
-    let references = crate::references::Syntax {
-        poc_bits: tools.poc_bits,
-        ..if inter_frame {
-            read_reference_lists(&mut r, temporal_mvp == Some(true))?
-        } else {
-            crate::references::Syntax::FLAT
+    let references = if inter_frame {
+        read_reference_lists(&mut r, (poc, tools), temporal_mvp == Some(true))?
+    } else {
+        crate::references::Syntax {
+            poc_bits: tools.poc_bits,
+            long_term_refs: tools.long_term_refs,
+            ..crate::references::Syntax::FLAT
         }
     };
     let qp = 26i64 + i64::from(r.read_se()?);
@@ -1331,25 +1332,51 @@ fn parse_slice_header<'a, 'b>(
     ))
 }
 
-/// A P slice's local RPL0 (up to `references::MAX_LISTED` short-term
-/// entries), empty RPL1, active-reference override and collocated
-/// reference (§7.3.7.1, §7.3.10), as `headers::slice_layered` writes them; the caller checks
+/// A P slice's local RPL0 (up to `references::MAX_LISTED` entries, with
+/// the SPS's `sps_long_term_ref_pics_flag` short- or long-term), the
+/// long-term entries' POC LSBs, empty RPL1, active-reference override and
+/// collocated reference (§7.3.7.1, §7.3.9, §7.3.10) of the picture at POC
+/// LSBs `poc`, as `headers::slice_layered` writes them; the caller checks
 /// the whole header against its canonical form.
 fn read_reference_lists(
     r: &mut BitReader<'_>,
+    (poc, tools): (u16, headers::Tools),
     temporal_mvp: bool,
 ) -> Result<crate::references::Syntax> {
-    let mut syntax = crate::references::Syntax::FLAT;
+    let mut syntax = crate::references::Syntax {
+        poc_bits: tools.poc_bits,
+        long_term_refs: tools.long_term_refs,
+        ..crate::references::Syntax::FLAT
+    };
     let count = r.read_ue()? as usize;
     if !(1..=syntax.distances.len()).contains(&count) {
         return Err(DecodeError::Unsupported("VVC RPL0 size"));
     }
     let mut previous = 0;
-    for distance in &mut syntax.distances[..count] {
+    for index in 0..count {
+        // st_ref_pic_flag; a long-term entry's POC LSBs follow the list.
+        if tools.long_term_refs && !r.read_bit()? {
+            syntax.long_term[index] = true;
+            continue;
+        }
         // Cumulative delta, then strp_entry_sign_flag (earlier pictures).
-        *distance = previous + r.read_ue_max(u32::from(u8::MAX), "abs_delta_poc_st")? + 1;
+        let distance = previous + r.read_ue_max(u32::from(u8::MAX), "abs_delta_poc_st")? + 1;
         r.skip_bits(1)?;
-        previous = *distance;
+        syntax.distances[index] = distance;
+        previous = distance;
+    }
+    let lsb_mask = (1u32 << tools.poc_bits) - 1;
+    for index in (0..count).filter(|&index| syntax.long_term[index]) {
+        let lsb = r.read_bits(tools.poc_bits)?; // poc_lsb_lt
+        if r.read_bit()? {
+            return Err(DecodeError::Unsupported("VVC long-term MSB cycle"));
+        }
+        // Our streams' long-term pictures lie within one LSB cycle.
+        let distance = u32::from(poc).wrapping_sub(lsb) & lsb_mask;
+        if distance == 0 {
+            return Err(DecodeError::Malformed("VVC long-term reference to itself"));
+        }
+        syntax.distances[index] = distance;
     }
     syntax.count = count;
     r.read_ue()?; // RPL1, empty

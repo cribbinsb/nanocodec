@@ -40,9 +40,11 @@ const UNTIMED_LEVEL_IDC: u32 = 96;
 /// Bits of `ph_pic_order_cnt_lsb` (`sps_log2_max_pic_order_cnt_lsb_minus4`
 /// plus 4): references within 126 pictures (`references.rs`).
 pub(crate) const POC_BITS: u32 = 8;
-/// With a long-term reference (`ltr.interval`) or a long-held second
-/// reference (`nc_encoder::holds_second_reference`): 16, the most §7.4.3.4 allows, for references up to
-/// `nc_encoder::MAX_REFERENCE_AGE` back, at one more byte a picture.
+/// With a long-held second reference (`nc_encoder::holds_second_reference`):
+/// 16, the most §7.4.3.4 allows, for short-term references up to
+/// `nc_encoder::MAX_REFERENCE_AGE` back, at one more byte a picture. The
+/// long-term reference (`ltr.interval`) needs no more: it is a long-term
+/// entry (`references.rs`).
 pub(crate) const LONG_POC_BITS: u32 = 16;
 
 /// Stream timing in the SPS without HRD buffer models
@@ -165,12 +167,15 @@ pub(crate) struct Tools {
     pub long_term_slot: bool,
     /// Bits of the POC LSBs: [`POC_BITS`] or [`LONG_POC_BITS`].
     pub poc_bits: u32,
+    /// `sps_long_term_ref_pics_flag`: the long-term reference
+    /// (`ltr.interval`) is a long-term entry of the lists (`references.rs`).
+    pub long_term_refs: bool,
 }
 
 impl Tools {
     /// These tools, the DPB also holding the long-term slot's picture when
-    /// `listed`, with POC LSBs reaching it when it is `held` long (the
-    /// long-term reference, `refs.second_hold`).
+    /// `listed`, with POC LSBs reaching it when it is `held` long as a
+    /// short-term entry (`refs.second_hold`).
     pub(crate) fn with_long_term_slot(self, listed: bool, held: bool) -> Self {
         Self {
             long_term_slot: listed,
@@ -201,6 +206,7 @@ impl Default for Tools {
             large_transforms: false,
             long_term_slot: false,
             poc_bits: POC_BITS,
+            long_term_refs: false,
         }
     }
 }
@@ -422,7 +428,7 @@ pub(crate) fn sps_tools(w: &mut BitWriter, tools: Tools) {
     w.put_bit(false); // LMCS
     w.put_bit(false); // weighted prediction
     w.put_bit(false); // weighted biprediction
-    w.put_bit(false); // long term references
+    w.put_bit(tools.long_term_refs); // sps_long_term_ref_pics_flag
     w.put_bit(false); // IDR RPL
     w.put_bit(true); // RPL1 copies RPL0
     w.put_ue(0); // no SPS RPLs
@@ -529,7 +535,9 @@ pub(crate) fn read_sps_tools(r: &mut BitReader<'_>) -> Result<Tools> {
     if tools.alf {
         r.skip_bits(1)?; // CC-ALF
     }
-    r.skip_bits(6)?; // LMCS, weighted (bi)prediction, LTR, IDR RPL, RPL1 copies RPL0
+    r.skip_bits(3)?; // LMCS, weighted (bi)prediction
+    tools.long_term_refs = r.read_bit()?; // sps_long_term_ref_pics_flag
+    r.skip_bits(2)?; // IDR RPL, RPL1 copies RPL0
     r.read_ue()?; // SPS RPLs
     r.skip_bits(1)?; // wraparound
     tools.temporal_mvp = r.read_bit()?;
@@ -751,13 +759,7 @@ pub(crate) fn slice_layered(
         w.put_bit(false); // ph_mvd_l1_zero_flag; no RPL in PH
         w.put_ue(1); // P slice
         slice_alf(&mut w, alf);
-        w.put_ue(references.count as u32);
-        let mut previous = 0;
-        for &distance in &references.distances[..references.count] {
-            w.put_ue(distance - previous - 1); // cumulative short-term POC delta
-            w.put_bit(true);
-            previous = distance;
-        }
+        write_reference_list(&mut w, poc, references);
         w.put_ue(0); // empty local RPL1
         if references.count > 1 {
             // sh_num_ref_idx_active_override_flag: the PPS default is one
@@ -787,6 +789,36 @@ pub(crate) fn slice_layered(
     w.put_bit(true);
     w.trailing_bits(); // byte_alignment before CABAC
     w.into_bytes()
+}
+
+/// The local RPL0 of `ref_pic_lists()` (§7.3.9) of the picture at `poc`:
+/// `ref_pic_list_struct(0, 0)` (§7.3.10; no SPS lists), then the POC LSBs of
+/// its long-term entries (`ltrp_in_header_flag` is inferred 1 for a local
+/// list, §7.4.11).
+fn write_reference_list(w: &mut BitWriter, poc: u16, references: &crate::references::Syntax) {
+    let entries = references.distances[..references.count]
+        .iter()
+        .zip(&references.long_term);
+    w.put_ue(references.count as u32); // num_ref_entries
+    let mut previous = 0;
+    for (&distance, &long_term) in entries.clone() {
+        if references.long_term_refs {
+            w.put_bit(!long_term); // st_ref_pic_flag
+        }
+        if !long_term {
+            // Short-term deltas run from one short-term entry to the next.
+            w.put_ue(distance - previous - 1); // abs_delta_poc_st
+            w.put_bit(true); // strp_entry_sign_flag: an earlier picture
+            previous = distance;
+        }
+    }
+    let lsb_mask = (1u32 << references.poc_bits) - 1;
+    for (&distance, _) in entries.filter(|(_, long_term)| **long_term) {
+        let lsb = u32::from(poc).wrapping_sub(distance) & lsb_mask;
+        w.put_bits(lsb, references.poc_bits); // poc_lsb_lt
+        // Within one LSB cycle no other picture shares the LSBs.
+        w.put_bit(false); // delta_poc_msb_cycle_present_flag
+    }
 }
 
 /// `sh_alf_enabled_flag` and, when set, the luma APS ids (none or one),

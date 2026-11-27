@@ -494,6 +494,7 @@ impl VvcParams {
             // The backend sets them from the engine's parameters (`new`).
             long_term_slot: false,
             poc_bits: headers::POC_BITS,
+            long_term_refs: false,
         }
     }
 
@@ -601,16 +602,20 @@ const VVC_LOOP_FILTER_REACH: usize = 16;
 /// long-term reference (`ltr.interval`), and with the second reference in
 /// flat streams only: beside temporal layers the engine refuses
 /// `refs.second` and its plan steps aside, so nothing is listed for it.
-/// Either one reaching back up to `nc_encoder::MAX_REFERENCE_AGE` pictures
-/// widens the POC LSBs (`headers::LONG_POC_BITS`).
+/// The long-term reference is a long-term entry
+/// (`sps_long_term_ref_pics_flag`); a second reference held up to
+/// `nc_encoder::MAX_REFERENCE_AGE` pictures, a short-term one, widens the
+/// POC LSBs (`headers::LONG_POC_BITS`).
 fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (bool, headers::Tools) {
     let long_term = nc_encoder::long_term_requested(config);
     let long_term_slot = long_term
         || (nc_encoder::uses_long_term_slot(&config.params) && config.temporal_layers == 1);
-    let tools = params.tools().with_long_term_slot(
-        long_term_slot,
-        long_term || holds_second_reference(&config.params),
-    );
+    let tools = headers::Tools {
+        long_term_refs: long_term,
+        ..params
+            .tools()
+            .with_long_term_slot(long_term_slot, holds_second_reference(&config.params))
+    };
     (long_term_slot, tools)
 }
 
@@ -1154,7 +1159,7 @@ impl CodecBackend for VvcBackend {
             poc: 0,
             next_poc: 0,
             temporal_layers: config.temporal_layers,
-            references: References::new(config.temporal_layers, long_term_slot, tools.poc_bits),
+            references: References::new(config.temporal_layers, long_term_slot, &tools),
             active_ref: PRIMARY_REF_IDX,
             lambda: 1.,
             dsp: Dsp::new(),

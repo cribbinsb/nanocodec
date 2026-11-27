@@ -564,9 +564,8 @@ none (AV2), a bit cost not worth paying while refresh is low priority.
 ## VVC LTR; intra refresh with layers and with LTR (2026-11-27)
 
 - **VVC LTR** (`nc-vvc` `references.rs`): the long-term slot's picture stays
-  listed (inactive) in every picture's RPL0 as a short-term entry, as HEVC's
-  backend does, with 16-bit POC LSBs to reach `MAX_REFERENCE_AGE`; a recovery
-  picture lists it alone. No TMVP on a recovery picture (the long-term slot
+  listed (inactive) in every picture's RPL0 (a long-term entry since the
+  section below); a recovery picture lists it alone. No TMVP on a recovery picture (the long-term slot
   keeps no motion field). Our own decoder's fast path now accepts POC gaps
   (lost pictures) instead of refusing them.
 - **Intra refresh with fixed temporal layers** (`nc-encoder` `refresh.rs`,
@@ -579,6 +578,84 @@ none (AV2), a bit cost not worth paying while refresh is low priority.
 - Checked in `tools/ci/realuse_conformance.sh`, which now covers VVC (VVdeC +
   ffmpeg) and VP9 (vpxdec + ffmpeg) too; the resilience matrix is in
   docs/FAQ.md.
+
+## LTR as a long-term reference picture in HEVC and VVC (2026-11-27)
+
+Owner decision: signal the LTR with the standards' long-term mechanism, not
+as an inactive short-term entry. Engine behaviour is unchanged (which picture
+is held, when it recovers); only the syntax and the motion-vector rules that
+follow from it changed.
+
+- **HEVC** (`nc-hevc` `headers.rs` `KeptSlot`, `LongTermEntry`; `backend.rs`
+  `long_term_set`): with `ltr.interval` the SPS sets
+  `long_term_ref_pics_present_flag` (`num_long_term_ref_pics_sps` 0) and each
+  slice codes the LTR as `num_long_term_pics` 1, `poc_lsb_lt`,
+  `used_by_curr_pic_lt_flag` (1 on a recovery picture), and
+  `delta_poc_msb_present_flag` / `delta_poc_msb_cycle_lt` only once the
+  picture is a whole LSB cycle back (§7.3.6.1, §7.4.7.1; within one cycle no
+  picture of `setOfPrevPocVals` can share its LSBs). CRA slices code
+  `num_long_term_pics` 0. The second reference (`refs.second`) stays a
+  short-term entry (`KeptSlot::ShortTerm`), its 16-bit LSBs when held
+  unchanged.
+- **VVC** (`nc-vvc` `references.rs`, `headers.rs` `write_reference_list`):
+  `sps_long_term_ref_pics_flag` 1; every RPL0 entry codes `st_ref_pic_flag`,
+  the LTR entry's `poc_lsb_lt` follows the list (`ltrp_in_header_flag` is
+  inferred 1 for a local list), `delta_poc_msb_cycle_present_flag` 0
+  (H.266 §7.3.9, §7.3.10, §7.4.11, §8.3.2). The POC LSBs go back to 8 bits
+  with an LTR (they were 16 only for it); a held second reference keeps 16.
+- **When the LTR is long-term:** the pictures right after a mark predict
+  from it as their short-term reference (and a T0 picture keeps it as T0),
+  so it is a short-term entry until no short-term entry names it; then it is
+  long-term and stays so (§8.3.2: no return to short-term) until a key frame
+  empties the sets. A recovery picture names it long-term (it replaces
+  slot 0).
+- **Long-term MV rules** (HEVC §8.5.3.2.7-8, H.266 §8.5.2.12): a long-term
+  reference is never scaled, and a temporal (or HEVC spatial AMVP) candidate
+  is unavailable when exactly one of its reference and the target is
+  long-term; an unavailable bottom-right collocated candidate falls back to
+  the centre one. The encoders keep, with each saved motion field, which of
+  its references were long-term (`collocated.rs` `ListKinds`, VVC
+  `ActiveReferences::long_term`). In our streams this drops the temporal
+  candidate on an HEVC recovery picture (its collocated picture, the LTR, points
+  at short-term pictures) and on the picture after a recovery picture in both
+  codecs (its collocated vectors point at the LTR); VVC codes recovery
+  pictures without TMVP, as before.
+- **Decoders:** HEVC's (one path) already handled long-term pictures. VVC's
+  own-stream path reads `st_ref_pic_flag` / `poc_lsb_lt` (no MSB cycle in our
+  streams); layered streams go to the general path, which already did.
+  Tests: `nc-hevc` `long_term_reference_recovers_*`, new `nc-vvc` `ltr_tests`
+  (flat = own path, two and three layers = general path, and an LTR 140
+  frames back, beyond what 8-bit LSBs reach as a short-term entry).
+
+Checked: `preset_identity` HEVC + VVC 108/108 streams identical (LTR is off
+in every preset). `landing_conformance.py --codecs hevc,vvc --param
+ltr.interval=4`: 122/122 streams bit-exact (HM + ffmpeg, VVdeC + ffmpeg,
+ours). `realuse_conformance.sh hevc vvc`: every stream bit-exact in every
+decoder, all LTR/loss rows (flat, L1T2, L1T3, with intra refresh) recover
+with an inter frame; the 6 failures are the known resize key-position
+expectation (`0 10 18`, pre-existing, see above).
+
+Bit effect (gate builds 0dc748fb9 vs this change; 3 clips: base_clip1 720p,
+bdd100k 720p, antare 540p; 150 frames, `--ltr-interval 30`, keys off,
+`--simulate-loss 100` or no loss; CBR 600 kbit/s and `--qp 32`):
+
+| | HEVC | VVC |
+|---|---|---|
+| header bits, fixed QP, no loss (whole stream, all 3 clips) | +29 B (+0.19 B/frame) | −136 B (−0.91 B/frame) |
+| same, CBR | −144 … +33 B | −181 … +13 B |
+| recovery frame, fixed QP | +4, +16, −80 B (0.2-0.6 %) | −1 B each |
+| frame after recovery, fixed QP | −11, −8, +23 B | +3, +10, −58 B |
+| whole stream with the loss | −0.06 … +0.11 % | −0.12 … +0.08 % |
+
+HEVC's header grows a little (`num_long_term_pics` + 8-bit `poc_lsb_lt` +
+flags, against a short-term delta); VVC's shrinks by about a byte a picture
+(8-bit instead of 16-bit POC LSBs, less the long-term entry). Differences in
+the recovery frame (HEVC: no temporal candidate from the long-term
+collocated picture) and the frame after it (both codecs: no temporal
+candidate pointing at the long-term picture) are within ±1-2 % per frame and
+of either sign; the frames after them diverge, so whole-stream totals with
+a loss move by at most ±0.12 %, noise-sized. Per-frame sizes:
+`~/nanocodec-data/scratch/lt-sizes.csv` (not kept).
 
 ## Summary and next steps
 

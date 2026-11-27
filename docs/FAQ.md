@@ -302,6 +302,8 @@ except where a cell says otherwise.
 | VP9 | yes | yes | no² | yes | from the LTR, else a key frame |
 | AV2 | yes | yes | no² | yes | from the LTR, else a key frame |
 
+- How the LTR is signalled: H.264 by long-term marking (MMCO), HEVC and VVC as a long-term reference picture
+  (`long_term_ref_pics_present_flag`, `sps_long_term_ref_pics_flag`), AV1, VP9 and AV2 as a held reference slot.
 - With temporal layers, LTRs are marked on base-layer frames and intra refresh sweeps across the base-layer
   frames only (as many as cover the period, at least two). With an LTR, intra refresh restarts its sweep at a
   recovery frame.
