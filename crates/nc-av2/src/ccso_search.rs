@@ -161,13 +161,6 @@ fn code_bits(code: u8) -> u32 {
     u32::from(code) + u32::from(code < CODES - 1)
 }
 
-/// The nine joint edge classes use three bins per neighbour.
-fn edge_pair(first: i16, second: i16, threshold: i16) -> usize {
-    let class =
-        |difference| usize::from(difference >= -threshold) + usize::from(difference > threshold);
-    class(first) * 3 + class(second)
-}
-
 /// Accumulate all four classifiers while their shared luma neighbours
 /// and the reconstruction error are in registers.
 #[inline(never)]
@@ -182,6 +175,14 @@ fn class_sums(
     let mut sums = vec![vec![[ClassSum::default(); CLASSES]; positions.len()]; CANDIDATES.len()];
     let [small, large] = SEARCH_QUANTS
         .map(|quant| PlaneFilter::zero(false, 0, quant, 0, false, 0).threshold() as i16);
+    // Put the two threshold classes in separate nibbles. A pair's class
+    // is 3 * first + second, so the two results never carry into each other.
+    let classes_by_difference: [u8; 512] = std::array::from_fn(|index| {
+        let difference = index as i16 - 256;
+        let class =
+            |threshold: i16| u8::from(difference >= -threshold) + u8::from(difference > threshold);
+        class(small) | class(large) << 4
+    });
     let shift = usize::from(plane != PlaneIndex::Y);
     let unit_width = UNIT >> shift;
     let source = source.plane(plane).view();
@@ -195,7 +196,7 @@ fn class_sums(
         if x >= right {
             continue;
         }
-        let mut unit_sums = [[ClassSum::default(); CLASSES]; CANDIDATES.len()];
+        let mut unit_sums = [[ClassSum::default(); 16]; CANDIDATES.len()];
         let luma_len = (right - x) << shift;
         let lx = luma_x as isize;
         for row in y..bottom {
@@ -209,17 +210,20 @@ fn class_sums(
             for (sample, (&source, &recon)) in original.iter().zip(rebuilt).enumerate() {
                 let at = sample << shift;
                 let center = i16::from(center[at]);
-                let up = i16::from(above[at]) - center;
-                let down = i16::from(below[at]) - center;
-                let left = i16::from(left[at]) - center;
-                let right = i16::from(rightward[at]) - center;
+                let classes = |neighbour| {
+                    let difference = i16::from(neighbour) - center;
+                    classes_by_difference[((difference + 256) as usize) & 511]
+                };
+                let vertical = 3 * classes(above[at]) + classes(below[at]);
+                let horizontal = 3 * classes(left[at]) + classes(rightward[at]);
                 let error = i64::from(source) - i64::from(recon);
                 let classes = [
-                    edge_pair(up, down, small),
-                    edge_pair(left, right, small),
-                    edge_pair(up, down, large),
-                    edge_pair(left, right, large),
-                ];
+                    vertical & 15,
+                    horizontal & 15,
+                    vertical >> 4,
+                    horizontal >> 4,
+                ]
+                .map(usize::from);
                 for (bins, class) in unit_sums.iter_mut().zip(classes) {
                     bins[class].count += 1;
                     bins[class].error += error;
@@ -227,7 +231,7 @@ fn class_sums(
             }
         }
         for (candidate, bins) in sums.iter_mut().zip(unit_sums) {
-            candidate[unit] = bins;
+            candidate[unit].copy_from_slice(&bins[..CLASSES]);
         }
     }
     sums
