@@ -67,27 +67,27 @@ impl TrellisQuantizer {
         // Coefficient-domain squared error to sample SSE.
         let to_sse = 1.0 / f64::from(1_u32 << (COEFFICIENT_GAIN_LOG2 - 2 * log_scale));
         model.beam_rates = None;
+        let dc_step = i64::from(quantizer.dc_step);
+        let ac_step = i64::from(quantizer.ac_step);
+        let max_level = quantizer.max_level;
         self.candidates.clear();
-        self.candidates.extend(scan.iter().map(|&p| {
+        self.candidates.reserve(eob);
+        for &p in scan {
             let pos = usize::from(p);
-            let step = i64::from(if pos == 0 {
-                quantizer.dc_step
-            } else {
-                quantizer.ac_step
-            });
+            let step = if pos == 0 { dc_step } else { ac_step };
             let magnitude = i64::from(coeffs[pos].unsigned_abs());
             let plain = u32::from(levels[pos].unsigned_abs());
             let past_half = 2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * step;
-            let nearest = if past_half && (plain as i32) < quantizer.max_level {
+            let nearest = if past_half && (plain as i32) < max_level {
                 plain + 1
             } else {
                 plain
             };
-            Candidates::around(nearest, |level| {
+            self.candidates.push(Candidates::around(nearest, |level| {
                 let error = (magnitude - ((i64::from(level) * step) >> log_scale)) as f64;
                 (error * error * to_sse) as f32
-            })
-        }));
+            }));
+        }
         self.chosen.resize(eob, 0);
         let coded = self.search.quantize(
             model,

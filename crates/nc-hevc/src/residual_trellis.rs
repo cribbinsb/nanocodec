@@ -402,6 +402,17 @@ impl CoeffRateModel for RateModel<'_> {
         }
     }
 
+    fn zero_step(&mut self, state: &mut ContextState, scan_pos: usize) -> f32 {
+        let position = self.enter(state, scan_pos);
+        if let Some(ctx) = position.significance {
+            let sig = self.bin(ctx, false);
+            state.zero_bits += sig;
+            position.bits + sig
+        } else {
+            position.bits
+        }
+    }
+
     fn final_rate(&mut self, state: &ContextState) -> f32 {
         self.close_sub_block(&mut state.clone())
     }
