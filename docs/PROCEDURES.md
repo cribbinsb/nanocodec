@@ -1346,6 +1346,20 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   encode ...`, `callgrind_annotate --inclusive=yes`. openh264-baseline is
   44.3M instructions/frame on `crowd_mot17_09` 720p QP 36. Callgrind counts
   each `memset` byte, so confirm memset-driven wins on the Jetson.
+- **Hot-path audit (every speed round, owner 2026-11-27):** run
+  `python3 tools/dev/hotpath_audit.py PROFILE --binary BIN` on the round's
+  release callgrind profile (`profiling` build, `--dump-instr=yes`) of each
+  codec touched, medium and faster, and fix what it lists before tuning
+  kernels. Self-cost rankings hide three overheads it shows: a function's
+  cost split by the inlined source file it came from; small out-of-line
+  helpers (many calls, few instructions each, where inlining also drops
+  work a caller discards); and `memcpy` / `memset` / `malloc` by caller,
+  with the fixed copy sizes and copies of read-only data (a `const` table
+  indexed at run time is copied to the stack per call: make it a `static`).
+  `inline` hints are measured, not assumed: LLVM ignores `#[inline]` often,
+  and `#[inline(always)]` can push a larger caller out of line. On
+  2026-11-27 it found VP9 -3.8 %, H.264 -0.85 % and HEVC -0.6 % that kernel
+  profiling had missed.
 - **Jetson counters** (no perf or valgrind there), from its repo copy:
 
   ```sh
