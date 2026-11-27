@@ -53,8 +53,10 @@ Modules (each one job):
 - `vp9`: payload descriptor, SS data, fragmentation.
 - `assembler`: the receiver: reorder window, frame assembly, loss detection,
   decodability and the keyframe request.
-- `filter`: SFU-style layer dropping by DD decode target (renumbers sequence numbers,
-  sets the marker on the last forwarded packet of a unit).
+- `filter`: SFU-style layer dropping (renumbers sequence numbers, sets the marker on the
+  last forwarded packet of a unit), by DD decode target, or for VP9 by the payload
+  descriptor's layer ids plus the stream's inter-layer mode (K-SVC: lower layers on key
+  pictures only), as an SFU knows it from the negotiated scalability mode.
 - `dump`: pcap (Ethernet/IPv4/UDP, LINKTYPE_ETHERNET; also reads Linux cooked and raw
   IP captures) and RFC 4571 framed streams (`.rtp`; what GStreamer's
   `rtpstreampay`/`rtpstreamdepay` read and write).
@@ -85,6 +87,15 @@ Modules (each one job):
   otherwise; a lower-layer frame belongs to a higher layer's targets only when a
   higher-layer picture predicts from it (`Full`: always; `KeyOnly`: key units; `Off`:
   never).
+- VP9 spatial SVC (RFC 9628): each layer frame of a picture is its own RTP frame (`B`..`E`),
+  all with the picture's ID and timestamp; `SID`/`TID` from the encoder; `D = 1` when the
+  frame predicts from the layer below in the same picture; `Z = 1` when no frame of the
+  layer above predicts from it; `P = 0` and no `P_DIFF` on a key picture's frames (the
+  upper ones predict only from the layer below); the SS (layer sizes, `Y = 1`, no `G`) on
+  the first packet of a key picture; the marker on the last packet of the picture's top
+  frame. Our VP9 encoder codes every layer frame shown and error resilient, as libvpx's
+  SVC does, so a receiver of any layer decodes what it gets (docs/handoff/spatial-svc.md
+  §17).
 - Frame diffs beyond what the format can express (DD: 4096 frames; VP9 P_DIFF: 127
   pictures; a long-term reference that old) are left out. A VP9 frame left with no
   expressible reference is sent with `P = 0` (decoded on its own buffers), which is
@@ -150,9 +161,9 @@ Modules (each one job):
 Landed: the crate with all five formats, the receiver, the layer filter, captures; the encoder
 mapping; `encode --rtp`, `packetize`, `depacketize [--layers S:T]`; the C API
 (`nc_rtp_sender_*`, `nc_rtp_receiver_*`, `examples/roundtrip.c rtp`); the browser module's
-`RtpReceiver`. Not carried: AV2 (no payload format), VP9 spatial SVC (our VP9 SVC hides lower
-layers and shows them with `show_existing_frame`, which RFC 9628's picture model does not carry;
-VP9 temporal layers are carried), H.264 interleaved mode, HEVC/VVC DONL and PACI.
+`RtpReceiver`. VP9 spatial SVC is carried since 2026-11-27 (L2/L3, Full and K-SVC: our VP9
+SVC now codes every layer frame shown and error resilient, libvpx's layout; spatial-svc.md §17).
+Not carried: AV2 (no payload format), H.264 interleaved mode, HEVC/VVC DONL and PACI.
 
 Checks, on a 352x288 synthetic pan (`tools/rtp/interop.py`, ~1 min on the PC; GStreamer 1.28,
 Pion rtp v1.10.6 / webrtc v4.2.29, ffmpeg 8.0 decoding, Chrome 154 headless):
@@ -168,7 +179,7 @@ Pion rtp v1.10.6 / webrtc v4.2.29, ffmpeg 8.0 decoding, Chrome 154 headless):
 | one P-frame packet lost: exact until it, exact again from the next key | pass | pass | pass | pass | pass |
 | 3 % random loss: every shown picture exact, in order | pass | pass | pass | pass | pass |
 | top-temporal-layer frame lost (L1T2): no wait for a key | pass (with DD) | | | pass | pass |
-| Chrome over WebRTC (Pion sender, Chrome's own depacketizer and decoder), every picture bit-exact | pass | | | pass (L1T1, L1T3, L2T2) | pass (L1T1, L1T2) |
+| Chrome over WebRTC (Pion sender, Chrome's own depacketizer and decoder), every picture bit-exact | pass | | | pass (L1T1, L1T3, L2T2) | pass (L1T1, L1T2, L2T1, L3T1, L2T1_KEY, L3T1_KEY, each whole and forwarded to every lower layer) |
 
 "pass" means every decoded picture equals the stream's own (ffmpeg `framemd5`; Chrome: SHA-256
 of each `VideoFrame`'s I420 planes from `MediaStreamTrackProcessor`). GStreamer 1.28's
@@ -178,6 +189,16 @@ checked against Pion only; Chrome's WebRTC has no HEVC/VVC receive path here.
 AV1 SVC forwarding by the Dependency Descriptor alone (`depacketize --layers S:T`, what an SFU
 does): L2T2 to S1T1, S0T1, S0T0; L3T1 to S1T0, S0T0; L2T1 K-SVC to S0T0: each decodes (dav1d
 via ffmpeg) exactly as `nanocodec extract --operating-point` of the same point.
+
+VP9 spatial SVC (`interop.py`, L2T1, L3T1, L2T1_KEY, L3T1_KEY): the whole stream ours -> ours,
+ours -> Pion and ours -> GStreamer decode exactly as the stream (ffmpeg: every layer's picture;
+GStreamer's `rtpvp9depay` joins a picture's layer frames without a superframe index, which libvpx
+decodes and ffmpeg does not split, so that check compares vpxdec's pictures); every spatial
+layer forwarded by the VP9 payload descriptor alone (`depacketize --layers S:0`, `--inter-layer
+key` for K-SVC) decodes exactly as `nanocodec extract --operating-point` of it. Chrome
+(`webrtc_check.py`, cases `vp9-L2T1`, `vp9-L2T1-S0`, ... `vp9-L3T1_KEY-S1`): 12/12 cases, 60/60
+pictures each equal to vpxdec's decode of the stream or of the extracted layer. The Pion tool's
+`depay` writes a picture of several frames as a superframe (by the `B` bits).
 
 Found on the way: Pion's `VP9Packet` keeps P_DIFFs across `Unmarshal` calls (it appends without
 resetting), so a reused depacketizer fails on flexible-mode streams with references after a few

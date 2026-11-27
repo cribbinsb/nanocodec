@@ -3,10 +3,12 @@
 **RTP transport (2026-11-27, owner-approved):** new crate `nanocodec-rtp` packetizes and
 depacketizes our streams for RTP/WebRTC: H.264 (RFC 6184), HEVC (RFC 7798), VVC (RFC 9328),
 AV1 with the Dependency Descriptor built from the encoder's layer structure (L1Tn, L2/L3, K-SVC),
-VP9 (RFC 9628, temporal layers; spatial SVC not carried). In the CLI (`encode --rtp`,
+VP9 (RFC 9628, temporal and spatial layers, Full and K-SVC: since 2026-11-27 our VP9 SVC codes
+every layer frame shown and error resilient, as libvpx does, handoff/spatial-svc.md §17). In the CLI (`encode --rtp`,
 `packetize`, `depacketize --layers`), the C API and the browser module. Interop both ways with
 GStreamer and Pion, loss/reorder checks, SVC forwarding by the descriptor, and Chrome decoding
-our packets over WebRTC bit-exact (H.264, AV1 L1T1/L1T3/L2T2, VP9). See
+our packets over WebRTC bit-exact (H.264, AV1 L1T1/L1T3/L2T2, VP9 L1T1/L1T2 and L2/L3 SVC
+and K-SVC, whole and forwarded to each lower layer). See
 [handoff/rtp.md](handoff/rtp.md).
 
 **Jetson cache locality (2026-11-18):** CDEF now reuses bounded source bands

@@ -532,7 +532,20 @@ pub const COMMANDS: &[CommandDoc] = &[
                     "--layers",
                     "S:T",
                     "Forward only spatial layers 0..S and temporal layers 0..T first, by the \
-                     Dependency Descriptor, as a forwarding server would.",
+                     Dependency Descriptor (VP9 without one: its payload descriptor), as a \
+                     forwarding server would.",
+                ),
+                opt(
+                    "--inter-layer",
+                    "full|key",
+                    "VP9 --layers: upper layers predict from the layer below on every picture \
+                     (full, default) or on key pictures only (key: K-SVC).",
+                ),
+                opt(
+                    "--forward",
+                    "PATH",
+                    "With --layers: also write the forwarded packets (pcap for .pcap, \
+                     otherwise RFC 4571).",
                 ),
                 opt(
                     "--deliver-after-loss",

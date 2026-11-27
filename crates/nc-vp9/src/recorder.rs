@@ -132,12 +132,6 @@ pub(crate) fn mode_slot_probs(fc: &FrameContext) -> [u8; MODE_SLOTS] {
     probs
 }
 
-/// Put the [`MODE_SLOTS`] probabilities `probs` into `fc` (a frame's
-/// forward mode updates, VP9 §6.3).
-pub(crate) fn set_mode_slot_probs(fc: &mut FrameContext, probs: &[u8; MODE_SLOTS]) {
-    visit_mode_slots(fc, |slot, prob| *prob = probs[slot]);
-}
-
 /// Call `visit` with each mode slot and its probability in `fc`.
 fn visit_mode_slots(fc: &mut FrameContext, mut visit: impl FnMut(usize, &mut u8)) {
     let mut run = |first: usize, probs: &mut [u8]| {

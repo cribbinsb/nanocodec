@@ -106,7 +106,9 @@
     {"flag": "--output", "value": "PATH", "help": "IVF (AV1, VP9) or Annex B."},
     {"flag": "--payload-type", "value": "PT", "help": "Keep only this payload type."},
     {"flag": "--dd-id", "value": "ID|none", "help": "Dependency Descriptor extension id (AV1 default 1, others none)."},
-    {"flag": "--layers", "value": "S:T", "help": "Forward only spatial layers 0..S and temporal layers 0..T first, by the Dependency Descriptor, as a forwarding server would."},
+    {"flag": "--layers", "value": "S:T", "help": "Forward only spatial layers 0..S and temporal layers 0..T first, by the Dependency Descriptor (VP9 without one: its payload descriptor), as a forwarding server would."},
+    {"flag": "--inter-layer", "value": "full|key", "help": "VP9 --layers: upper layers predict from the layer below on every picture (full, default) or on key pictures only (key: K-SVC)."},
+    {"flag": "--forward", "value": "PATH", "help": "With --layers: also write the forwarded packets (pcap for .pcap, otherwise RFC 4571)."},
     {"flag": "--deliver-after-loss", "value": "", "help": "Keep delivering after a loss instead of waiting for a key frame."}]}]},
   {"name": "session", "about": "Encoder and receiver stepped by commands on stdin (encode options, no --output).", "groups": [
    {"title": "Options", "options": [

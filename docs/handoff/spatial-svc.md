@@ -2289,3 +2289,72 @@ at `1.375× -> 1.376×` cycles.)
    `TierPlan::new_for_spatial` automatically withholds HQ second-reference slots
    on VP9 when `temporal_layers > 1` so all 8 DPB slots remain reserved for
    `3 × (T0 + T1)` + `2` `T2` scratch slots.
+
+## 17. VP9 SVC in libvpx's layout: every layer shown, carried over RTP (2026-11-27)
+
+Why: our VP9 spatial SVC hid the lower layers (`show_frame = 0`) and showed them with
+`show_existing_frame` (§7.1, §11, §14.2). RFC 9628 carries a picture as one RTP frame per
+spatial layer and has no place for a `show_existing_frame` that only some receivers need,
+so `nanocodec-rtp` refused VP9 spatial SVC, and WebRTC is the main use of VP9 SVC.
+
+**libvpx's layout (checked 2026-11-27 on the pinned v1.16.0, `vp9_spatial_svc_encoder`
+L2T1, L3T1, L2T1 with `--inter-layer-pred=2`, headers dumped frame by frame):** every
+spatial layer frame has `show_frame = 1` and `error_resilient_mode = 1`
+(`examples/svc_encodeframe.c` forces `g_error_resilient = 1` unless multiple frame
+contexts are asked for; WebRTC sets it for VP9 SVC too), `frame_context_idx = 0`; the key
+picture is `[S0 KEY_FRAME (refresh 0xff), S1 inter from S0's slot, S2 ...]`; each layer
+then refreshes its own slot (`S0` slot 0, `S1` slot 1, `S2` slot 2) and predicts from it
+(`LAST`) and, with inter-layer prediction, from the layer below in the same picture
+(`GOLDEN`); K-SVC upper layers use their own slot only. Decoders: vpxdec (and Chrome's
+libvpx) outputs one picture per superframe, its last frame; ffmpeg outputs every shown
+frame, so each layer's picture at its own size (`-fps_mode passthrough -noautoscale`).
+libvpx encoder and decoder both derive `use_prev_frame_mvs` from the previous decoded
+frame being shown, of the same size and not error resilient
+(`vp9_encodeframe.c`, `vp9_decodeframe.c`): with every layer shown, a base-only receiver
+(previous frame: its own `S0`) and a receiver of two layers (previous frame: `S1`)
+differ, which is why every frame is error resilient.
+
+**Ours now (one structure, `nc-vp9` `backend.rs` `begin_frame`, `superframe.rs`):**
+- every spatial layer frame is shown and error resilient (`frame_context_idx = 0`, no
+  backward adaptation, forward updates of coefficients and the 211 mode slots as before);
+  key pictures too;
+- no `show_existing_frame`, no hidden scratch slots (`hidden_scratch_slot` is gone; a
+  disposable `T2` picture refreshes nothing); a unit is `[S0, S1(, S2)]`, a unit without
+  its upper layers is the lower frames alone;
+- the per-layer contexts (`BackendSpatial::context_use`, `context_diverged`,
+  `base_since_key`, `LayerGrids::context`) are gone: error resilience makes them moot;
+- `Vp9StreamExtractor` strips lower layers whenever the selected frame is error
+  resilient (or hidden, for older streams), so a K-SVC receiver gets `[Sk]` alone on
+  non-key units; `strip_superframe_to_base` / `pack_coded_layers` still add a
+  `show_existing_frame` for a hidden frame (other encoders' and our older streams).
+- Checks: `gate_vp9_operating_points` expects vpxdec (and ours) to show each unit's last
+  frame and ffmpeg every layer frame; landing conformance checks a VP9 spatial stream's
+  full-stream picture sequence with ours only (`run_point`), the standard decoders at
+  every operating point there. `landing_conformance.py --codecs vp9`: 242/242 streams
+  bit-exact (vpxdec, ffmpeg, ours), `static_recovery` 13/13.
+
+**RTP (`nanocodec-rtp`, docs/handoff/rtp.md):** the refusal is gone; `SID`, `D`
+(inter-layer), `Z` (the layer above does not predict from it), the SS on key pictures; the
+VP9 layer filter (`LayerFilter::vp9`, `depacketize --layers S:T [--inter-layer key]
+[--forward OUT]`) forwards by the payload descriptor alone.
+
+Results (`tools/rtp/interop.py --codecs vp9`, `tools/rtp/webrtc_check.py`, 352x288
+synthetic pan, Chrome 154 headless): see the status table in rtp.md.
+
+**Coding cost (measured 2026-11-27):** `nceval.screen --codec vp9 --preset l2-medium` /
+`l3-medium` (operating point 0 at the total stream rate, real-use CBR ladder, L1 draw of the
+day, n = 24 clips, 150 frames, on a c6i.12xlarge spot box via `tools/dev/aws_measure.py`,
+about $0.03), this layout against the hidden one (main `1be2a18b5`):
+
+| mode | J_real BD (90 % CI) |
+|---|---:|
+| L2T1 (`l2-medium`) | +10.0 % [+9.1, +10.8] |
+| L3T1 (`l3-medium`) | +9.5 % [+8.6, +10.5] (PSNR-YUV +9.9 %, VMAF v1 +9.1 %, MS-SSIM +9.6 %) |
+
+(Positive is worse: more rate at equal quality.) Every class loses (videocall least, +6.5 %).
+The cost is the lost per-layer backward adaptation (§11: error resilience alone cost 2.6-18 %
+bytes on single-layer 360p); libvpx's SVC pays the same. The SVC page's VP9 numbers change
+with it. Not tried yet, both encoder-side only (no syntax change): pricing RD decisions with a
+per-layer adapted estimate of the probabilities instead of the defaults (the coded
+probabilities are the defaults plus forward updates either way), and more aggressive forward
+updates (a frame starts from the defaults every time).

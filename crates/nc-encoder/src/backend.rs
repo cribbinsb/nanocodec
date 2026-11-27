@@ -843,7 +843,7 @@ pub trait CodecBackend {
     /// Finalize a multi-layer spatial temporal unit's coded bytes (`data`, the
     /// layers' pictures of `layer_lengths` bytes each) once all scheduled
     /// layers of the temporal unit have been encoded (VP9: the Annex B
-    /// superframe index, and the picture showing a unit's lone hidden base).
+    /// superframe index).
     fn finish_spatial_tu(&mut self, data: &mut Vec<u8>, layer_lengths: &[usize]) {
         let _ = (data, layer_lengths);
     }
