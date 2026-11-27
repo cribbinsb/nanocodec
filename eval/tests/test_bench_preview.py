@@ -79,8 +79,20 @@ def test_both_machines_are_views_and_missing_reports_are_listed_not_invented(tmp
     write_report(tmp_path, "vc1k-out-of-sample", FAMILIES, series="c8g")
     data = bench_site.site_data(tmp_path)
     assert {v["id"] for v in data["views"]} == {"ours-c8i", "vc1k-c8g"}
-    assert {m["id"] for m in data["missing"]} == {"vc1k-c8i", "aomctc-c8i", "ours-c8g", "aomctc-c8g"}
-    assert list(data["machines"]) == ["c8i", "c8g"]  # x86 first: the pages open on it
+    assert {m["id"] for m in data["missing"]} == {
+        "vc1k-c8i", "aomctc-c8i", "ours-c8g", "aomctc-c8g",
+        "fast-c8i", "fast-c8g", "fast-mac-m4", "fast-jetson-a78ae"}
+    assert list(data["machines"])[:2] == ["c8i", "c8g"]  # x86 first: the pages open on it
+
+
+def test_the_slow_platforms_have_only_the_fast_subset(tmp_path):
+    write_report(tmp_path, "fast", FAMILIES, series="mac-m4")
+    data = bench_site.site_data(tmp_path)
+    assert [v["id"] for v in data["views"]] == ["fast-mac-m4"]
+    assert not any(m["machine"] == "mac-m4" and m["dataset"] != "fast" for m in data["missing"])
+    assert data["datasets"]["fast"]["machines"] == ["c8i", "c8g", "mac-m4", "jetson-a78ae"]
+    assert data["datasets"]["ours"]["machines"] == ["c8i", "c8g"]
+    assert list(bench_site.machines(bench_site.AWS_MACHINES)) == ["c8i", "c8g"]  # history, SVC
 
 
 def test_identically_measured_twins_are_shown_once(tmp_path):
@@ -138,7 +150,7 @@ def test_history_frames_are_the_reports_days_per_key_interval(tmp_path):
     days.write_text(json.dumps([{"day": d, "commit": c * 9, "codecs": "av1"}
                                 for d, c in (("2026-11-09", "a"), ("2026-11-10", "b"))]))
     data = bench_site.preview_history.history_data(
-        tmp_path, days, tmp_path / "no-captions.json", list(bench_site.MACHINES), {},
+        tmp_path, days, tmp_path / "no-captions.json", list(bench_site.AWS_MACHINES), {},
         bench_site.describe, bench_site.finite, bench_site.report_path)
     assert data["missing"] == [str(bench_site.report_path(tmp_path, "history", "c8g"))]
     view = data["views"][SERIES]
