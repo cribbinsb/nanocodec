@@ -97,11 +97,25 @@ on all 30.
   `--avg-cdf-type=0` (frame CDFs from `context_update_tile_id`), `ra`
   2x1 `--enable-avg-cdf=0`, `min` and `minai` 2x2; 720p (`Johnny`, a
   6-frame aomctc_bp3 cut, `NC_AV2_CLIPS`) `ra` 4x2, `ai` 4x4
-  `--mtu-size=3000` and `ldp` 2x2 `--num-tile-groups=3`. A `ldp`
-  `--disable-loopfilters-across-tiles=1` stream is not in the corpus:
-  avmdec applies the flag, dav2d does not, and they disagree. The
+  `--mtu-size=3000` and `ldp` 2x2 `--num-tile-groups=3`. `ldp`
+  `--disable-loopfilters-across-tiles=1` streams (`t2x1nolfx`,
+  `t2x2nolfx`): avmdec applies the flag, dav2d does not; we follow
+  avmdec. `ra --sb-size=256`, 8- and 10-bit (`sb256`, `sb256.10bit`; the
+  8-bit one is also checked in, `crates/nc-cli/tests/data/av2-sb256`). The
   corpus was lost before 2026-11-27 (undeclared) and remade; it is now
   declared in `tools/dev/retention.toml`.
+- The newer dav2d-test-data vectors (ca. 2026-11) are decoded differently
+  by the pinned dav2d 237229e and by avmdec; avmdec matches the md5s in
+  their meson.build, so it is the reference there: compare.py marks them
+  "(avmdec only)" and `--write-hashes` lists them under a `#` note. Their
+  fixes came from upstream dav2d (a clone at
+  `~/nanocodec-data/anchors/vp9-av2/src/dav2d-upstream-20261127`, d5c6a57f;
+  `git log 237229e..` there), each checked against AVM v1.0.0 (2026-11-27:
+  78 of 119 with both, 16 more with avmdec alone). For block-level bisects
+  build a `DEBUG_BLOCK_INFO` copy of either dav2d in a job tree (set
+  `BLOCK_TO_DEBUG_S` to 1; `DEBUG_REFMV` in `src/refmvs.c` adds the
+  candidate sources) and run `block_trace.py` with `DAV2D_BLOCKS` and
+  `TRACE_BLOCKS` pointing at it and at `examples/trace_blocks`.
 - No AV2 conformance suite was found (searched 2026-11-15: AVM v1.0.0,
   upstream `main` and `av2-normative`, the `aom-test-data` bucket, the
   AOMediaCodec projects, dav2d). The bucket's two AV2 files fail in avmdec
