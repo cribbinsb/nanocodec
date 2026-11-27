@@ -389,7 +389,8 @@ impl<'a> Magnitudes<'a> {
             BASE_EOB_SYMBOLS,
         );
         map.code_level::<W, PREPARED>(w, range_cdfs, self.levels, pos, at, level);
-        for (pos, at, offset) in self.steps.ac_before(last) {
+        for c in (1..last).rev() {
+            let (pos, at, offset) = self.steps.step(c);
             let (_, level) = self.level(pos);
             let ctx = if PREPARED {
                 usize::from(contexts[pos] + offset)
@@ -440,7 +441,8 @@ impl<'a> Magnitudes<'a> {
         }
         remainder(counter, level);
         let mut base_q9 = 0;
-        for (pos, at, offset) in self.steps.ac_before(last) {
+        for c in (1..last).rev() {
+            let (pos, at, offset) = self.steps.step(c);
             let (_, level) = self.level(pos);
             let ctx = if PREPARED {
                 usize::from(contexts[pos] + offset)
@@ -604,24 +606,13 @@ impl ScanSteps<'_> {
     }
 
     /// Coefficient, map index and context offset of scan index `c`.
+    #[inline]
     fn step(&self, c: usize) -> (usize, usize, u8) {
         (
             usize::from(self.pos[c]),
             usize::from(self.at[c]),
             self.nz_offset[c],
         )
-    }
-
-    /// The AC steps before scan index `last` (scan indices `last - 1` down
-    /// to 1), in reverse scan order.
-    fn ac_before(&self, last: usize) -> impl Iterator<Item = (usize, usize, u8)> + '_ {
-        let ac = 1.min(last)..last;
-        self.pos[ac.clone()]
-            .iter()
-            .zip(&self.at[ac.clone()])
-            .zip(&self.nz_offset[ac])
-            .rev()
-            .map(|((&pos, &at), &offset)| (usize::from(pos), usize::from(at), offset))
     }
 }
 

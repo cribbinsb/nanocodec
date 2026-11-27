@@ -388,6 +388,14 @@ impl TrellisQuantizer {
         for &p in &scan[..=last] {
             let scaled = rounding.scaled(coeffs, p);
             let value = rounding.value(scaled);
+            if levels[p] == 0 && scaled < rounding.half {
+                self.candidates.push(Candidates {
+                    levels: [0, 0, 0],
+                    distortion: [(value * value) as f32 * rounding.scale.step_sse, 0.0, 0.0],
+                    count: 1,
+                });
+                continue;
+            }
             self.candidates.push(Candidates::around(
                 rounding.nearest(scaled, levels[p]),
                 |level| rounding.distortion(value, level),

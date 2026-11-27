@@ -258,6 +258,7 @@ pub fn write_residual(
 
 /// Greater-1/greater-2 flags, signs and remaining levels of one sub-block.
 /// `magnitudes` are in reverse scan order (as coded).
+#[inline]
 fn write_levels(
     w: &mut impl BinSink,
     ctx: &mut Contexts,

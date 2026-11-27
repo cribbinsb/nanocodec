@@ -265,20 +265,34 @@ impl TrellisQuantizer {
         let ac_cap = nc_dsp::Vp9QuantStep::max_level(steps.ac, shift).min(super::MAX_LEVEL as u32);
         self.candidates.clear();
         self.candidates.reserve(eob);
-        for &p in scan {
-            let p = usize::from(p);
-            let (step, cap) = if p == 0 {
-                (dc_step, dc_cap)
-            } else {
-                (ac_step, ac_cap)
-            };
+        if let Some((&dc_p, ac_scan)) = scan.split_first() {
+            let p = usize::from(dc_p);
             let magnitude = i64::from(coefficients[p].unsigned_abs());
             let nearest =
-                nearest_level_capped(magnitude, levels[p].unsigned_abs(), step, shift, cap);
+                nearest_level_capped(magnitude, levels[p].unsigned_abs(), dc_step, shift, dc_cap);
             self.candidates.push(Candidates::around(nearest, |level| {
-                let error = (magnitude - ((i64::from(level) * step) >> shift)) as f64;
+                let error = (magnitude - ((i64::from(level) * dc_step) >> shift)) as f64;
                 (error * error * to_sse) as f32
             }));
+            for &p in ac_scan {
+                let p = usize::from(p);
+                let magnitude = i64::from(coefficients[p].unsigned_abs());
+                let plain = levels[p].unsigned_abs();
+                if plain == 0 && (magnitude << (shift + 1)) < ac_step {
+                    let error = magnitude as f64;
+                    self.candidates.push(Candidates {
+                        levels: [0, 0, 0],
+                        distortion: [(error * error * to_sse) as f32, 0.0, 0.0],
+                        count: 1,
+                    });
+                    continue;
+                }
+                let nearest = nearest_level_capped(magnitude, plain, ac_step, shift, ac_cap);
+                self.candidates.push(Candidates::around(nearest, |level| {
+                    let error = (magnitude - ((i64::from(level) * ac_step) >> shift)) as f64;
+                    (error * error * to_sse) as f32
+                }));
+            }
         }
         self.chosen.resize(eob, 0);
         let coded = self.search.quantize(

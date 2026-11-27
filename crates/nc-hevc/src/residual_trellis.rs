@@ -468,6 +468,14 @@ impl TrellisQuantizer {
         for &p in &positions[..=last] {
             let value = (i64::from(coeffs[p].unsigned_abs()) * quantizer.scale) as f64 * unit;
             let plain = u32::from(levels[p].unsigned_abs());
+            if plain == 0 && value < 0.5 {
+                self.candidates.push(Candidates {
+                    levels: [0, 0, 0],
+                    distortion: [(value * value) as f32 * quantizer.step_sse, 0.0, 0.0],
+                    count: 1,
+                });
+                continue;
+            }
             let nearest = (value.round() as u32).max(plain);
             self.candidates.push(Candidates::around(nearest, |level| {
                 let error = value - f64::from(level);
