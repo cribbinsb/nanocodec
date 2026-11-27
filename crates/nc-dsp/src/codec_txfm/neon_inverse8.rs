@@ -6,11 +6,11 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int16x4_t, int16x8_t, vaddl_s16, vaddq_s32, vcombine_s16, vdupq_n_s16, vget_high_s16,
-    vget_low_s16, vld1_s16, vld1_u8, vld1q_s16, vld1q_u16, vmaxq_s16, vminq_u16, vmlal_laneq_s16,
-    vmlsl_laneq_s16, vmovl_u8, vmull_laneq_s16, vqaddq_s16, vqmovun_s16, vqrshrn_n_s32,
-    vreinterpretq_s16_u16, vreinterpretq_u16_s16, vshlq_n_s32, vst1_u8, vst1q_s16, vst1q_u16,
-    vsubl_s16, vsubq_s32,
+    int16x4_t, int16x8_t, int32x4_t, vaddl_s16, vaddq_s32, vcombine_s16, vdupq_n_s16,
+    vget_high_s16, vget_low_s16, vld1_s16, vld1_u8, vld1q_s16, vld1q_u16, vmaxq_s16, vminq_u16,
+    vmlal_laneq_s16, vmlsl_laneq_s16, vmovl_u8, vmull_laneq_s16, vqaddq_s16, vqmovun_s16,
+    vqrshrn_n_s32, vreinterpretq_s16_u16, vreinterpretq_u16_s16, vshlq_n_s32, vst1_u8, vst1q_s16,
+    vst1q_u16, vsubl_s16, vsubq_s32,
 };
 use nc_common::BitDepth;
 
@@ -19,7 +19,7 @@ use crate::simd::neon::I32x4;
 use crate::txfm::neon_forward::transpose;
 
 const SIDE: usize = 8;
-const WEIGHTS: [i16; 8] = [
+pub(super) const WEIGHTS: [i16; 8] = [
     DCT32[8][0] as i16, // 83
     DCT32[8][1] as i16, // 36
     DCT32[4][0] as i16, // 89
@@ -31,10 +31,10 @@ const WEIGHTS: [i16; 8] = [
 ];
 
 #[inline(always)]
-unsafe fn line<const SHIFT: i32, const LOW: bool>(
+pub(super) unsafe fn butterfly<const LOW: bool>(
     c: [int16x4_t; SIDE],
     w: int16x8_t,
-) -> [int16x4_t; SIDE] {
+) -> [int32x4_t; SIDE] {
     // SAFETY: only instantiated in the NEON entry points below.
     unsafe {
         let (e0, e1) = if LOW {
@@ -65,16 +65,25 @@ unsafe fn line<const SHIFT: i32, const LOW: bool>(
         let c = vsubq_s32(e1, e3);
         let d = vsubq_s32(e0, e2);
         [
-            vqrshrn_n_s32::<SHIFT>(vaddq_s32(a, o0)),
-            vqrshrn_n_s32::<SHIFT>(vaddq_s32(b, o1)),
-            vqrshrn_n_s32::<SHIFT>(vaddq_s32(c, o2)),
-            vqrshrn_n_s32::<SHIFT>(vaddq_s32(d, o3)),
-            vqrshrn_n_s32::<SHIFT>(vsubq_s32(d, o3)),
-            vqrshrn_n_s32::<SHIFT>(vsubq_s32(c, o2)),
-            vqrshrn_n_s32::<SHIFT>(vsubq_s32(b, o1)),
-            vqrshrn_n_s32::<SHIFT>(vsubq_s32(a, o0)),
+            vaddq_s32(a, o0),
+            vaddq_s32(b, o1),
+            vaddq_s32(c, o2),
+            vaddq_s32(d, o3),
+            vsubq_s32(d, o3),
+            vsubq_s32(c, o2),
+            vsubq_s32(b, o1),
+            vsubq_s32(a, o0),
         ]
     }
+}
+
+#[inline(always)]
+unsafe fn line<const SHIFT: i32, const LOW: bool>(
+    c: [int16x4_t; SIDE],
+    w: int16x8_t,
+) -> [int16x4_t; SIDE] {
+    // SAFETY: only entered by the NEON inverse.
+    unsafe { butterfly::<LOW>(c, w).map(|v| vqrshrn_n_s32::<SHIFT>(v)) }
 }
 
 /// Both coefficient halves use the same four-line partial butterfly.

@@ -50,8 +50,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.hevc_inverse_add[super::HevcTransform::Dct4 as usize] =
         super::neon_inverse4::add_u8::<false>;
     table.hevc_inverse_add[super::HevcTransform::Dct8 as usize] = super::neon_inverse8::add_u8;
-    table.hevc_inverse_add[super::HevcTransform::Dct16 as usize] =
-        inverse_add_buffered::<super::generic::HevcIdct16, 16>;
+    table.hevc_inverse_add[super::HevcTransform::Dct16 as usize] = super::neon_inverse16::add_u8;
     table.hevc_inverse_add[super::HevcTransform::Dct32 as usize] =
         inverse_add_buffered::<super::generic::HevcIdct32, 32>;
     table.hevc_forward_bounded[2] = staged16_bounded;

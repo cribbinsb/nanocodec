@@ -258,8 +258,10 @@ The shared HEVC NEON 8×8 inverse and reconstruction in
 `crates/nc-dsp/src/codec_txfm/neon_inverse8.rs` uses the lane-MAC schedule of
 `common/arm64/ihevc_itrans_recon_8x8.s`. The corresponding 4×4 DCT and DST
 in `crates/nc-dsp/src/codec_txfm/neon_inverse4.rs` follow
-`ihevc_itrans_recon_4x4.s` and `ihevc_itrans_recon_4x4_ttype1.s` in the
-same directory. The Apache License, Version 2.0 is at
+`ihevc_itrans_recon_4x4.s` and `ihevc_itrans_recon_4x4_ttype1.s`. The 16×16
+reconstruction in `crates/nc-dsp/src/codec_txfm/neon_inverse16.rs` uses
+the lane MACs and transposed scratch of `ihevc_itrans_recon_16x16.s` in
+the same directory. The Apache License, Version 2.0 is at
 https://www.apache.org/licenses/LICENSE-2.0.
 
 ## SVT-AV1 — BSD-3-Clause-Clear

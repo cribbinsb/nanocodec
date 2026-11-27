@@ -30,7 +30,7 @@ const DST_COEFFS: [i16; 4] = [
 ];
 
 #[inline(always)]
-unsafe fn transpose4([a, b, c, d]: [int16x4_t; 4]) -> [int16x4_t; 4] {
+pub(super) unsafe fn transpose4([a, b, c, d]: [int16x4_t; 4]) -> [int16x4_t; 4] {
     // SAFETY: used inside the NEON entry points.
     unsafe {
         let ab0 = vreinterpret_s32_s16(vtrn1_s16(a, b));

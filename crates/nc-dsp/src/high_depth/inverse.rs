@@ -68,6 +68,8 @@ pub(crate) fn add_kernels(isa: Isa) -> [InverseAdd16Fn; 5] {
             table[crate::HevcTransform::Dct4 as usize] =
                 crate::codec_txfm::neon_inverse4::add_u16::<false>;
             table[crate::HevcTransform::Dct8 as usize] = crate::codec_txfm::neon_inverse8::add_u16;
+            table[crate::HevcTransform::Dct16 as usize] =
+                crate::codec_txfm::neon_inverse16::add_u16;
             table
         }
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
