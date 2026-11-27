@@ -346,6 +346,11 @@ except where a cell says otherwise.
 - ² Refused: VP9's backward-adapted probabilities and previous-frame motion vectors, and AV2's
   `primary_ref_frame`, carry state a lost frame changes, so vpxdec and avmdec do not recover by a sweep
   ([handoff](handoff/loss-resilience.md#intra-refresh-after-a-dropped-frame-2026-11-15)).
+- Each sweep's first frame is marked as a recovery point, so a decoder joining mid-stream knows when its
+  pictures become exact: H.264 and HEVC write a recovery-point SEI, VVC codes the frame as a GDR picture.
+  VVdeC-based players skip the first refresh sweep after a stream start (they withhold the first GDR
+  picture's recovering pictures even after an IDR picture); the stream is spec-conformant per H.266
+  §8.1.1/§8.1.2, and FFmpeg and our decoder show every frame.
 - Not combined: intra refresh with spatial layers (SVC) or with an explicit second reference
   (`refs.second` 1).
 

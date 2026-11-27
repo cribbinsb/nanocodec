@@ -97,6 +97,11 @@ class _Decoder:
     name: str
 
     tool = ""  # the executable, located with find_tool
+    # Withholds the output of the first GDR picture's recovering pictures
+    # even after an IDR picture (VVdeC, as VTM: `DecLibParser.cpp`
+    # `m_gdrRecovered`), where H.266 §8.1.1/§8.1.2 output them: its frames
+    # are the others' with that one sweep left out (`withheld_sweep`).
+    withholds_first_gdr_sweep = False
 
     def binary(self, paths: Paths) -> Path:
         return find_tool(self.tool, paths)
@@ -154,6 +159,7 @@ class _Hm(_Decoder):
 
 class _Vvdec(_Decoder):
     tool = "vvdecapp"
+    withholds_first_gdr_sweep = True
 
     def binary(self, paths: Paths) -> Path:
         # The pinned VVdeC build (build_anchors.sh vvdec), never one on $PATH.
@@ -311,6 +317,11 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
         errors.update(_run_decoders(bitstream, codec, output_fmt, paths, group,
                                    len(group) + extra_threads if hold_slots else 0))
     decoded = {name: sink.digests for name, sink in hashes.items()}
+    # A decoder that withholds the first GDR sweep is checked apart, against
+    # the first other decoder (module `withheld_sweep`).
+    withholding = {name: decoded.pop(name) for name, decoder, _ in decoders
+                   if getattr(decoder, "withholds_first_gdr_sweep", False)
+                   and name in decoded and has_gdr_picture(bitstream, codec)}
     for name, digests in decoded.items():
         if errors.get(name):
             return GateResult(False, f"{name}: {errors[name]}")
@@ -331,6 +342,13 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
         mismatch = first_mismatch(first, digests)
         if mismatch is not None:
             return GateResult(False, f"{first_name} and {name} differ at frame {mismatch}")
+    for name, digests in withholding.items():
+        if errors.get(name):
+            return GateResult(False, f"{name}: {errors[name]}")
+        if withheld_sweep(first, digests) is None:
+            mismatch = first_mismatch(first, digests)
+            return GateResult(False, f"{first_name} and {name} differ at frame {mismatch} "
+                                     f"(beyond the first GDR sweep {name} withholds)")
     coded = None
     if expected_hashes is not None:
         coded = shown_frames(first, expected_hashes)
@@ -348,6 +366,36 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
 # output (a stream gated without its reconstruction): this mark keeps them
 # apart from grain-free hashes.
 AV1_GRAIN_FREE_MARK = "grain=off"
+
+
+# VVC `nal_unit_type` of a GDR picture (H.266 Table 5).
+VVC_GDR_NUT = 10
+
+
+def has_gdr_picture(bitstream: Path, codec: Codec) -> bool:
+    """Whether the VVC Annex-B `bitstream` has a GDR picture: a NAL unit
+    after a start code whose header (two bytes) says `GDR_NUT`."""
+    if codec is not Codec.VVC:
+        return False
+    data = Path(bitstream).read_bytes()
+    at = data.find(b"\x00\x00\x01")
+    while at != -1 and at + 4 < len(data):
+        if data[at + 4] >> 3 == VVC_GDR_NUT:
+            return True
+        at = data.find(b"\x00\x00\x01", at + 3)
+    return False
+
+
+def withheld_sweep(reference: list[str], digests: list[str]) -> int | None:
+    """How many frames `digests` lacks as one contiguous run of `reference`
+    left out (0 when they are equal), or None when it is anything else."""
+    missing = len(reference) - len(digests)
+    if missing < 0:
+        return None
+    start = first_mismatch(reference, digests)
+    if start is None:
+        return 0
+    return missing if reference[start + missing:] == digests[start:] and missing else None
 
 
 def _decoder_identity(codec: Codec, paths: Paths) -> str:

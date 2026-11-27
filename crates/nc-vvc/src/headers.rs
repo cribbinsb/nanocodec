@@ -33,6 +33,41 @@ pub(crate) const PREFIX_APS_NUT: u8 = 17;
 pub(crate) const PREFIX_SEI_NUT: u8 = 23;
 pub(crate) const IDR_N_LP: u8 = 8;
 pub(crate) const TRAIL_NUT: u8 = 0;
+/// Gradual decoding refresh picture (H.266 Table 5): an inter picture that
+/// starts an intra-refresh sweep.
+pub(crate) const GDR_NUT: u8 = 10;
+
+/// How a picture is coded, as its NAL unit type and picture header say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PictureKind {
+    /// An IDR picture (`IDR_N_LP`), all intra.
+    Idr,
+    /// A trailing inter picture (`TRAIL_NUT`).
+    Trailing,
+    /// A GDR inter picture starting an intra-refresh sweep (`GDR_NUT`):
+    /// decoding from it, pictures are exact from POC `recovery_poc_cnt`
+    /// later on (`ph_recovery_poc_cnt`, §7.4.3.8).
+    Gdr {
+        /// `ph_recovery_poc_cnt`.
+        recovery_poc_cnt: u32,
+    },
+}
+
+impl PictureKind {
+    /// Whether the picture has inter slices.
+    pub(crate) fn inter(self) -> bool {
+        self != Self::Idr
+    }
+
+    /// The NAL unit type of its slices.
+    pub(crate) fn nal_type(self) -> u8 {
+        match self {
+            Self::Idr => IDR_N_LP,
+            Self::Trailing => TRAIL_NUT,
+            Self::Gdr { .. } => GDR_NUT,
+        }
+    }
+}
 const MAIN_10_PROFILE: u32 = 1;
 /// Bits of the SPS before `general_level_idc` (IDs, sublayers, chroma
 /// format, CTU size, the PTL flag, profile and tier).
@@ -156,6 +191,9 @@ pub(crate) struct Tools {
     /// `sps_long_term_ref_pics_flag`: the long-term reference
     /// (`ltr.interval`) is a long-term entry of the lists (`references.rs`).
     pub long_term_refs: bool,
+    /// `sps_gdr_enabled_flag`: intra-refresh sweeps start with GDR pictures
+    /// ([`PictureKind::Gdr`]).
+    pub gdr: bool,
 }
 
 impl Tools {
@@ -193,6 +231,7 @@ impl Default for Tools {
             long_term_slot: false,
             poc_bits: POC_BITS,
             long_term_refs: false,
+            gdr: false,
         }
     }
 }
@@ -289,7 +328,7 @@ fn sps_layered_head(geometry: &Geometry, tools: Tools, level_idc: u32, layers: u
     }
     w.byte_align_zero();
     w.put_bits(0, 8); // subprofiles
-    w.put_bit(false); // GDR
+    w.put_bit(tools.gdr); // sps_gdr_enabled_flag
     w.put_bit(false); // reference picture resampling
     w.put_ue(coded_w as u32);
     w.put_ue(coded_h as u32);
@@ -709,7 +748,11 @@ pub(crate) fn slice(
 ) -> Vec<u8> {
     slice_layered(
         qp,
-        inter,
+        if inter {
+            PictureKind::Trailing
+        } else {
+            PictureKind::Idr
+        },
         poc,
         alf,
         block_qp,
@@ -723,20 +766,25 @@ pub(crate) fn slice(
 /// `references` (`references.rs`).
 pub(crate) fn slice_layered(
     qp: u32,
-    inter: bool,
+    kind: PictureKind,
     poc: u16,
     alf: Option<SliceAlf>,
     block_qp: bool,
     temporal_mvp: Option<bool>,
     references: &crate::references::Syntax,
 ) -> Vec<u8> {
+    let inter = kind.inter();
+    let gdr = match kind {
+        PictureKind::Gdr { recovery_poc_cnt } => Some(recovery_poc_cnt),
+        PictureKind::Idr | PictureKind::Trailing => None,
+    };
     let mut w = BitWriter::new();
     w.put_bit(true); // PH embedded in slice header
-    w.put_bit(!inter); // IRAP
+    w.put_bit(!inter || gdr.is_some()); // ph_gdr_or_irap_pic_flag
     w.put_bit(inter && references.non_reference); // ph_non_ref_pic_flag
-    if !inter {
-        w.put_bit(false);
-    } // not GDR
+    if !inter || gdr.is_some() {
+        w.put_bit(gdr.is_some()); // ph_gdr_pic_flag
+    }
     w.put_bit(inter); // inter slices allowed
     if inter {
         w.put_bit(true);
@@ -744,6 +792,9 @@ pub(crate) fn slice_layered(
     w.put_ue(0); // PPS id
     let lsb_mask = (1u32 << references.poc_bits) - 1;
     w.put_bits(u32::from(poc) & lsb_mask, references.poc_bits); // ph_pic_order_cnt_lsb
+    if let Some(recovery_poc_cnt) = gdr {
+        w.put_ue(recovery_poc_cnt); // ph_recovery_poc_cnt
+    }
     if block_qp {
         // ph_cu_qp_delta_subdiv_intra_slice, then (P pictures)
         // ph_cu_qp_delta_subdiv_inter_slice: quantization groups are CTBs
@@ -759,6 +810,9 @@ pub(crate) fn slice_layered(
         }
         w.put_bit(false); // ph_mvd_l1_zero_flag; no RPL in PH
         w.put_ue(1); // P slice
+        if gdr.is_some() {
+            w.put_bit(false); // sh_no_output_of_prior_pics_flag (GDR_NUT)
+        }
         slice_alf(&mut w, alf);
         write_reference_list(&mut w, poc, references);
         w.put_ue(0); // empty local RPL1

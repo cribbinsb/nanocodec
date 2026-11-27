@@ -32,13 +32,15 @@
 //!   would the vector a merge index selects.
 //!
 //! The dirty region is unconstrained. The frame starting a sweep is marked
-//! as a recovery point where the codec has the syntax (H.264 and HEVC
-//! recovery-point SEI; [`RefreshWindow::recovery_frames`]), so a decoder
-//! joining there knows when its pictures become correct. VVC's GDR
-//! pictures are not used: `VVdeC` (as VTM) withholds the output of the first
-//! GDR picture's recovering pictures even in a stream that started with an
-//! IDR picture (`DecLibParser.cpp` `m_gdrRecovered`, d261469), so a stream
-//! decoded from its start would lose a sweep of frames there.
+//! as a recovery point (H.264 and HEVC recovery-point SEI, VVC GDR
+//! pictures; [`RefreshWindow::recovery_frames`]), so a decoder joining there
+//! knows when its pictures become correct. `VVdeC` (as VTM) withholds the
+//! output of the first GDR picture's recovering pictures even in a stream
+//! that started with an IDR picture (`DecLibParser.cpp` `m_gdrRecovered`,
+//! d261469), where H.266 §8.1.1/§8.1.2 output them
+//! (`NoOutputBeforeRecoveryFlag` 0): `VVdeC`-based players skip the first
+//! sweep after a stream start (owner decision 2026-11-27: GDR kept, the
+//! behaviour documented).
 
 use std::ops::Range;
 

@@ -242,7 +242,9 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "Intra refresh sweep over this many frames in place of periodic key frames \
                  (`refresh.period`). With --temporal-layers 2|3 or --scalability LxT2/T3 the \
                  layers are fixed and the sweep runs on the base layer. Not with spatial layers, \
-                 VP9 or AV2.",
+                 VP9 or AV2. Each sweep's first frame is a recovery point (H.264/HEVC SEI, VVC GDR \
+                 picture); VVdeC-based players skip the first refresh sweep after a stream start \
+                 (spec-conformant per H.266 §8.1.1/§8.1.2).",
             ),
             opt(
                 "--ltr-interval",
