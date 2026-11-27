@@ -58,6 +58,7 @@ MAX_ATTEMPTS=20
 DEFAULT_BUILD_JOBS=8  # the per-agent cap (CLAUDE.md "Working in parallel")
 #: The pre-land checks' shared target dir (under targets/), jobs and memory (header).
 LAND_TARGET_NAME=land-shared
+LAND_SLOTS=2
 LAND_BUILD_JOBS=8
 # nc-dsp's test build needs about 8-10 GB; at 8G/7G it crawled in reclaim (14+ min per lander,
 # 2026-11-27). Landers run one at a time, so 15G stays well inside the PC's 60 GB.
@@ -268,13 +269,22 @@ drop_site_commit() {
 
 # What cannot wait (header, step 2), on HEAD against base $1.
 pre_land_checks() {
-    local lock_fd
+    local lock_fd slot
     mkdir -p "$data_root/locks"
-    exec {lock_fd}>"$data_root/locks/$LAND_TARGET_NAME"
-    if ! flock -n "$lock_fd"; then
-        printf '== waiting for another lander'"'"'s checks (shared target %s)\n' "$CARGO_TARGET_DIR"
+    # LAND_SLOTS shared targets, each taken by one lander at a time: two landers check at once
+    # (2 x LAND_MEM_MAX stays well inside the PC), the rest wait for the first slot to free.
+    for ((slot = 1; slot <= LAND_SLOTS; slot++)); do
+        exec {lock_fd}>"$data_root/locks/$LAND_TARGET_NAME-$slot"
+        flock -n "$lock_fd" && break
+        exec {lock_fd}>&-
+    done
+    if ((slot > LAND_SLOTS)); then
+        slot=1
+        exec {lock_fd}>"$data_root/locks/$LAND_TARGET_NAME-$slot"
+        printf '== waiting for another lander'"'"'s checks (shared target slot %d)\n' "$slot"
         flock "$lock_fd"
     fi
+    export CARGO_TARGET_DIR=$data_root/targets/$LAND_TARGET_NAME-$slot
     # The shared target holds another worktree's builds of the same crates, and cargo's
     # freshness check compares source mtimes, not paths: a lander whose sources are older
     # than the last build would reuse that tree's artifacts (2026-11-27: "no StreamRate in
