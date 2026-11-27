@@ -1070,9 +1070,12 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
             levels: self.block_levels(INTRA_FRAME, 0),
         };
         let luma_tx = (tx.width_log2(), tx.height_log2());
-        self.maps
-            .edges
-            .block(at, edge_block, Some(luma_tx), block.has_chroma());
+        self.maps.edges.block(
+            at,
+            edge_block,
+            Some(luma_tx),
+            self.recorded_chroma_tx(block),
+        );
         self.intra_residual(r, block, &modes, skip, tx)?;
         let y_mode = modes.luma.mode.symbol() as u8;
         self.maps.blocks.fill(

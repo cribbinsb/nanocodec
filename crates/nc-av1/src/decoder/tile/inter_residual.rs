@@ -173,7 +173,7 @@ impl<T: Pixel> FrameDecoder<'_, T> {
         }
         self.maps
             .edges
-            .block(at, edge_block, whole, block.has_chroma());
+            .block(at, edge_block, whole, self.recorded_chroma_tx(block));
     }
 
     /// `residual()` of a non-skipped inter block (§5.11.34): per 64x64

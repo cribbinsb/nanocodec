@@ -45,6 +45,11 @@ impl<T: Pixel> FrameDecoder<'_, T> {
             TxSize::chroma(size, self.subsampling(PlaneIndex::U))
         }
     }
+    /// The chroma transform the loop filter records for `block`: its
+    /// [`Self::chroma_tx`] when the block carries its chroma.
+    pub(super) fn recorded_chroma_tx(&self, block: BlockPos) -> Option<TxSize> {
+        block.has_chroma().then(|| self.chroma_tx(block.size))
+    }
     /// `read_tx_size()` of an intra block (§5.11.16): the largest
     /// transform, split `tx_depth` times in `TX_MODE_SELECT` frames.
     pub(super) fn intra_tx_size(
