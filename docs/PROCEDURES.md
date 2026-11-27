@@ -92,7 +92,7 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   target dir only for code you have changed, and then on the build box.
 - **Landing:** only through `tools/dev/land.sh` (below). Never `merge
   --ff-only` by hand, `update-ref`, `branch -f` or push to
-  `variance-integration`.
+  `main`.
 - **Conformance is checked right after landing, not in evaluation.** `land.sh --verify` runs
   `tools/ci/landing_conformance.py` for every change that can alter a stream:
   short streams of every shipped preset of every codec must decode bit-exact
@@ -441,7 +441,7 @@ pytest-xdist (no shared fixed paths). Gate builds use `--profile gate`, so run
 
 **Land first, verify beside; no lock, no queue, no train (owner, 2026-11-15: the queue cost
 agents ~21 h that day, median 7 min and worst 47 min a landing).** Commit, then run
-`tools/dev/land.sh` from your own worktree on your branch. It rebases onto `variance-integration`,
+`tools/dev/land.sh` from your own worktree on your branch. It rebases onto `main`,
 runs only what cannot wait, in your tree and your target dir (~90 s: `cargo check --profile gate`
 of the touched crates and their dependents, the touched crates' unit tests, byte-compile of
 touched Python, `bash -n` of touched scripts), then lands with an atomic compare-and-swap
@@ -960,10 +960,10 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   `tools/dev/aws_measure.py`; `--local` runs them here. The PC keeps only landing,
   verify, wall-clock timing and GPU scoring for published charts. A job runs on its
   own committed tree (uncommitted eval/, tools/ or presets are refused at once; a train
-  pins its commit for every box). It is refused only when `variance-integration` is at
+  pins its commit for every box). It is refused only when `main` is at
   another measurement protocol (`nceval.cloud.MEASUREMENT_PROTOCOL`, bumped on purpose
   when results stop being comparable), with the fix (`git -C TREE rebase
-  variance-integration`; `NC_ALLOW_STALE_TOOLS=1` overrides); other tools landings
+  main`; `NC_ALLOW_STALE_TOOLS=1` overrides); other tools landings
   refuse nothing.
   `--batch` brings back every finished command's result and fails only after that.
 - **Warm boxes (`tools/dev/aws_warm.py`; the default, `aws_measure.py --cold` for a
