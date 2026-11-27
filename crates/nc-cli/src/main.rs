@@ -46,6 +46,7 @@ mod outcome_tests;
 mod params;
 mod qp_replay;
 mod rate_control;
+mod rtp;
 mod session;
 mod spatial_stats;
 mod sse_log;
@@ -112,6 +113,7 @@ const ENCODE_OUTPUT_FLAGS: &[&str] = &[
     "--partition-record",
     "--timestamps-out",
     "--display",
+    "--rtp",
 ];
 
 #[derive(Debug)]
@@ -174,6 +176,8 @@ struct EncodeArgs {
     /// acknowledged at once, except frame `N` (or spatial layer `S` on TU `N`),
     /// which is reported lost and left out of every output.
     simulate_loss: Option<SimulatedLoss>,
+    /// `--rtp` and its options: the coded units as RTP packets.
+    rtp: Option<rtp::RtpOptions>,
 }
 
 /// `--simulate-loss FRAME[:SPATIAL_ID]`.
@@ -241,6 +245,20 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some(command @ ("packetize" | "depacketize")) = args.first().map(String::as_str) {
+        let result = if command == "packetize" {
+            rtp::run_packetize(&args[1..])
+        } else {
+            rtp::run_depacketize(&args[1..])
+        };
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("nanocodec: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("extract") {
         return match extract::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
@@ -299,6 +317,10 @@ fn parse_block_log2(block: Option<&str>, codec: Codec) -> Result<u8, String> {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one struct field per option; the parsing itself lives in helpers"
+)]
 fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
     stdio::check_streams(args, ENCODE_INPUT_FLAGS, ENCODE_OUTPUT_FLAGS)?;
     let get = |flag: &str| -> Option<String> {
@@ -396,6 +418,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         transplant: parse_transplant(get("--partition-record"), get("--partition-replay"))?,
         timestamps,
         timestamps_out: get("--timestamps-out").map(PathBuf::from),
+        rtp: rtp::RtpOptions::parse(args, codec)?,
         simulate_loss: get("--simulate-loss")
             .as_deref()
             .map(parse_simulate_loss)
@@ -1012,6 +1035,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         })
         .transpose()?;
     let mut recon_out = ReconOutputs::create(args)?;
+    let mut rtp_out = args.rtp.as_ref().map(rtp::RtpOutput::create).transpose()?;
     let mut telemetry = SpatialTelemetry::default();
     input.look_ahead_second(&mut encoder)?;
     let mut pending = PendingChanges::new(args);
@@ -1038,6 +1062,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         let coded = !uncoded && !lost;
         if coded {
             sink.write_frame(&frame.data, pts)?;
+            rtp::write(rtp_out.as_mut(), &frame, &encoder)?;
             telemetry.observe(&frame);
             recon_out.write_layers(index, &frame, &encoder)?;
         }
@@ -1080,6 +1105,7 @@ fn run<B: CodecBackend, S: FrameSink>(
     write_partition_log(args, &mut encoder)?;
     labels.map_or(Ok(()), |dump| dump.finish(&mut encoder, args.codec))?;
     recon_out.finish()?;
+    rtp_out.map_or(Ok(()), rtp::RtpOutput::finish)?;
     if let Some(out) = timestamps_out {
         out.finish().map_err(|e| e.to_string())?;
     }
