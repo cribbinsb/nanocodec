@@ -19,8 +19,6 @@ use crate::scan::{SUB_BLOCK_COEFFS, SUB_BLOCK_LOG2, Scan, ScanKind};
 pub const SIGN_HIDING_THRESHOLD: usize = 3;
 /// At most this many `coeff_abs_level_greater1_flag`s per sub-block.
 pub(crate) const MAX_GREATER1_FLAGS: usize = 8;
-/// 4x4 sub-blocks in the largest (32x32) transform block.
-const MAX_SUB_BLOCKS: usize = 64;
 /// Largest Rice parameter for `coeff_abs_level_remaining` (HEVC §9.3.3.11).
 pub(crate) const MAX_RICE_PARAM: u32 = 4;
 /// Prefix length below which `coeff_abs_level_remaining` is plain Rice
@@ -148,12 +146,12 @@ pub fn write_residual(
     let size = 1usize << log2;
     let sub_side = size >> SUB_BLOCK_LOG2;
 
-    // Coded flags of each 4x4 sub-block, raster order of sub-blocks; the
-    // last level is searched for only inside the last coded one.
-    let mut coded = [false; MAX_SUB_BLOCKS];
+    // Coded flags of each 4x4 sub-block as a bitmask in sub-block raster order;
+    // the last level is searched for only inside the last coded one.
+    let mut coded = 0u64;
     for i in sub_blocks.iter() {
         let (xs, ys) = scan.sub_blocks[i];
-        coded[ys * sub_side + xs] = true;
+        coded |= 1u64 << (ys * sub_side + xs);
     }
     let last_coded = sub_blocks
         .last()
@@ -175,66 +173,83 @@ pub fn write_residual(
     for i in (0..=last_sub_block).rev() {
         let (xs, ys) = scan.sub_blocks[i];
         let first = i * SUB_BLOCK_COEFFS;
-        let mut magnitudes = [0u32; SUB_BLOCK_COEFFS];
-        let mut count = 0;
-        let mut signs = 0u32;
-        // Scan positions of the sub-block's last and first non-zero levels.
-        let (mut last_nz, mut first_nz) = (None, 0);
-
-        if scan_pos == last_scan_pos as isize {
-            let l = i32::from(levels[last_pos]);
-            magnitudes[0] = l.unsigned_abs();
-            count = 1;
-            signs = u32::from(l < 0);
-            (last_nz, first_nz) = (Some(last_scan_pos), last_scan_pos);
-            scan_pos -= 1;
-        }
+        let sb_pos = ys * sub_side + xs;
+        let sb_bit = 1u64 << sb_pos;
 
         // coded_sub_block_flag: inferred 1 for the first and last sub-blocks.
-        if i == last_sub_block || i == 0 {
-            coded[ys * sub_side + xs] = true;
+        let is_coded = if i == last_sub_block || i == 0 {
+            coded |= sb_bit;
+            true
         } else {
-            let csbf_ctx = usize::from(neighbour_coded(&coded, sub_side, xs, ys));
+            let is_coded = coded & sb_bit != 0;
+            let right = xs + 1 < sub_side && (coded >> (sb_pos + 1)) & 1 != 0;
+            let below = ys + 1 < sub_side && (coded >> (sb_pos + sub_side)) & 1 != 0;
+            let csbf_ctx = usize::from(right || below);
             let base = if luma {
                 0
             } else {
                 CODED_SUB_BLOCK_CHROMA_OFFSET
             };
-            w.encode_bin(
-                &mut ctx.coded_sub_block_flag[base + csbf_ctx],
-                coded[ys * sub_side + xs],
-            );
-        }
-
-        if coded[ys * sub_side + xs] {
-            let pattern = sig_pattern(&coded, sub_side, xs, ys).unwrap_or(0);
-            let sig_contexts = &sig_cases[usize::from(i == 0)][pattern];
-            while scan_pos >= first as isize {
-                let p = scan.positions[scan_pos as usize];
-                let level = i32::from(levels[p]);
-                // The DC of a coded, non-first sub-block is inferred to be
-                // significant if nothing else in it was (HEVC §7.4.9.11).
-                let inferred = scan_pos as usize == first && i > 0 && count == 0;
-                if !inferred {
-                    let sig_ctx = sig_contexts[scan_pos as usize - first];
-                    w.encode_bin(&mut ctx.sig_coeff_flag[usize::from(sig_ctx)], level != 0);
-                }
-                if level != 0 {
-                    magnitudes[count] = level.unsigned_abs();
-                    count += 1;
-                    signs = (signs << 1) | u32::from(level < 0);
-                    last_nz.get_or_insert(scan_pos as usize);
-                    first_nz = scan_pos as usize;
-                }
-                scan_pos -= 1;
-            }
-        } else {
-            scan_pos = first as isize - 1;
-        }
-
-        let Some(last_nz) = last_nz else {
-            continue;
+            w.encode_bin(&mut ctx.coded_sub_block_flag[base + csbf_ctx], is_coded);
+            is_coded
         };
+
+        if !is_coded {
+            scan_pos = first as isize - 1;
+            continue;
+        }
+
+        let mut magnitudes = [0u16; SUB_BLOCK_COEFFS];
+        let mut count = 0;
+        let mut signs = 0u32;
+        // Scan positions of the sub-block's last and first non-zero levels.
+        let mut last_nz = 0;
+        let mut first_nz = 0;
+
+        if scan_pos == last_scan_pos as isize {
+            let l = levels[last_pos];
+            magnitudes[0] = l.unsigned_abs();
+            count = 1;
+            signs = u32::from(l < 0);
+            last_nz = last_scan_pos;
+            first_nz = last_scan_pos;
+            scan_pos -= 1;
+        }
+
+        let pattern = if sub_side == 1 {
+            0
+        } else {
+            let right = xs + 1 < sub_side && (coded >> (sb_pos + 1)) & 1 != 0;
+            let below = ys + 1 < sub_side && (coded >> (sb_pos + sub_side)) & 1 != 0;
+            usize::from(right) | (usize::from(below) << 1)
+        };
+        let sig_contexts = &sig_cases[usize::from(i == 0)][pattern];
+        while scan_pos >= first as isize {
+            let sp = scan_pos as usize;
+            let p = scan.positions[sp];
+            let level = levels[p];
+            // The DC of a coded, non-first sub-block is inferred to be
+            // significant if nothing else in it was (HEVC §7.4.9.11).
+            let inferred = sp == first && i > 0 && count == 0;
+            if !inferred {
+                let sig_ctx = sig_contexts[sp - first];
+                w.encode_bin(&mut ctx.sig_coeff_flag[usize::from(sig_ctx)], level != 0);
+            }
+            if level != 0 {
+                if count == 0 {
+                    last_nz = sp;
+                }
+                magnitudes[count] = level.unsigned_abs();
+                count += 1;
+                signs = (signs << 1) | u32::from(level < 0);
+                first_nz = sp;
+            }
+            scan_pos -= 1;
+        }
+
+        if count == 0 {
+            continue;
+        }
         // The sign of the first (lowest scan position) level is hidden in
         // the parity of the level sum when the levels span more than
         // SIGN_HIDING_THRESHOLD positions (§7.3.8.11 signHidden).
@@ -262,7 +277,7 @@ pub fn write_residual(
 fn write_levels(
     w: &mut impl BinSink,
     ctx: &mut Contexts,
-    magnitudes: &[u32],
+    magnitudes: &[u16],
     (signs, sign_count): (u32, u32),
     sub_block: usize,
     luma: bool,
@@ -303,6 +318,7 @@ fn write_levels(
         let mut rice = 0u32;
         let mut first_greater2_pending = true;
         for (idx, &m) in magnitudes.iter().enumerate() {
+            let m = u32::from(m);
             // Levels already implied by the flags coded above.
             let base = if idx < MAX_GREATER1_FLAGS {
                 2 + u32::from(first_greater2_pending)
