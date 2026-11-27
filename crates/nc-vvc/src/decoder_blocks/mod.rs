@@ -101,12 +101,13 @@ pub(crate) struct DecodeScratch<T: nc_dsp::Pixel> {
     pub(crate) filters: FilterScratch<T>,
 }
 
-/// Slice-reusable compact storage of non-zero `(pos, level)` pairs and
+/// Slice-reusable compact storage of non-zero `(pos, level)` pairs (32-bit
+/// levels: with extended precision they span up to 20 bits, §7.4.11.11) and
 /// coefficient-parsing grids across all transform units, avoiding per-TU
 /// `Vec` allocations and stack `memset`s.
 #[derive(Debug)]
 pub(crate) struct CoeffArena {
-    pub(super) entries: Vec<(u16, i16)>,
+    pub(super) entries: Vec<(u16, i32)>,
     pub(super) grid: Box<[u32; coeff::PADDED_AREA]>,
     pub(super) pass1: Box<[u8; coeff::PADDED_AREA]>,
     pub(super) skip_vals: Box<[i32; 64 * 64]>,
@@ -125,7 +126,7 @@ impl Default for CoeffArena {
 
 impl CoeffArena {
     #[inline]
-    pub(super) fn slice(&self, (start, len): (u32, u16)) -> &[(u16, i16)] {
+    pub(super) fn slice(&self, (start, len): (u32, u16)) -> &[(u16, i32)] {
         let s = start as usize;
         &self.entries[s..s + usize::from(len)]
     }
@@ -228,6 +229,9 @@ struct Parser<'a> {
     /// The palette predictor (§7.4.12.13), kept across the slice's CUs.
     palette_predictor: palette::Predictor,
     groups: quant_groups::QuantGroups,
+    /// The range extension's residual coding state (persistent Rice
+    /// statistics and the slice's Rice and range parameters).
+    rice: coeff::RiceContext,
     /// The CTU being parsed.
     ctu: layout::Ctu,
     /// The index of the slice being parsed in its picture.
@@ -280,7 +284,7 @@ pub(super) fn populate_test_levels(units: &mut [Unit], arena: &CoeffArena, s: &S
                 let area = width * height;
                 let mut full = vec![0i32; area];
                 for &(pos, val) in arena.slice(transform.spans[plane]) {
-                    full[usize::from(pos)] = i32::from(val);
+                    full[usize::from(pos)] = val;
                 }
                 transform.levels[plane] = full;
             }
@@ -434,7 +438,16 @@ impl<'a> Parser<'a> {
         units.clear();
         let inter = h.kind != 2;
         let (qp, init_kind) = initialization_of(h);
+        let mut rice = coeff::RiceContext {
+            log2_range: s.log2_transform_range(),
+            base_level: rice_base_level(s, h),
+            extension: s.range.rice_extension,
+            statistics: s.range.persistent_rice.then_some([0; 3]),
+            reverse_last: h.reverse_last,
+        };
+        rice.reset_statistics(s.depth.bits());
         Self {
+            rice,
             ctu: first,
             slice: 0,
             no_backward_prediction: false,
@@ -495,6 +508,23 @@ fn initialization_of(h: &SliceHeader) -> (u32, u8) {
         h.kind
     };
     (h.qp.clamp(0, MAX_CONTEXT_QP) as u32, kind)
+}
+
+/// `baseLevel` of the remainders after the context-coded flags (H.266
+/// §9.3.3.11, VTM `setRiceBaseLevel`): 4, or with the extended Rice
+/// derivation 5, 10 or 15 by depth and slice type.
+fn rice_base_level(s: &Sequence, h: &SliceHeader) -> u32 {
+    const STEP: u32 = 5;
+    const DEEP_BITS: u32 = 12;
+    if !s.range.rice_extension {
+        return coeff::RiceContext::PLAIN.base_level;
+    }
+    let intra = u32::from(h.kind == 2);
+    if s.depth.bits() > DEEP_BITS {
+        STEP * (2 - intra)
+    } else {
+        STEP * (3 - intra)
+    }
 }
 
 /// The largest QP of context initialisation (§9.3.2.2).

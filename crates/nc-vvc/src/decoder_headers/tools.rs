@@ -4,9 +4,9 @@ use nc_common::{BitDepth, ChromaFormat};
 
 /// The largest QP (`QpY`, chroma QPs) at every depth (H.266 §7.4.3.4).
 const MAX_QP: i32 = 63;
-/// The deepest `QpBdOffset` of the Main 10 profiles (10 bits): the chroma
-/// QP tables hold `−QP_TABLE_LOW ..= 63`.
-pub(crate) const QP_TABLE_LOW: i32 = 12;
+/// The deepest `QpBdOffset` (16 bits, Main 16 4:4:4): the chroma QP
+/// tables hold `−QP_TABLE_LOW ..= 63`.
+pub(crate) const QP_TABLE_LOW: i32 = 48;
 /// `MaxTbLog2SizeY` with `sps_max_luma_transform_size_64_flag`, which
 /// excludes the adaptive colour transform (§7.3.2.4).
 const MAX_TRANSFORM_LOG2: u8 = 6;
@@ -317,15 +317,16 @@ impl Tools {
         if r.flag()? {
             let count = r.bits(2)? + 2;
             self.ladf.push((0, r.se(-63, 63, "VVC LADF offset")? as i8));
-            let mut lower = 0;
-            let largest = depth.max() as u16;
+            // The sum is checked in 32 bits: two 16-bit deltas overflow u16.
+            let mut lower = 0u32;
+            let largest = depth.max() as u32;
             for _ in 1..count {
                 let offset = r.se(-63, 63, "VVC LADF offset")? as i8;
-                lower += r.ue(u32::from(largest) - 2, "VVC LADF threshold")? as u16 + 1;
+                lower += r.ue(largest - 2, "VVC LADF threshold")? + 1;
                 if lower > largest {
                     return Err(DecodeError::Malformed("VVC LADF interval"));
                 }
-                self.ladf.push((lower, offset));
+                self.ladf.push((lower as u16, offset));
             }
         }
         Ok(())

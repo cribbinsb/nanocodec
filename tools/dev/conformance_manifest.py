@@ -9,7 +9,7 @@ them); nothing in them is executed. Per suite, `SUITES` names the codec's
 probe and the reference decoder's command line.
 
 Usage:
-    python3 -I tools/dev/conformance_manifest.py --suite hevc-v1|hevc-rext|vvc-v1|av1-libaom|h264|h264-x264|h264-jm|h264-chroma|h264-x264-chroma|vp9-libvpx
+    python3 -I tools/dev/conformance_manifest.py --suite hevc-v1|hevc-rext|vvc-v1|vvc-rext|av1-libaom|h264|h264-x264|h264-jm|h264-chroma|h264-x264-chroma|vp9-libvpx
         [--profiles "Main,Main 10,Main Still Picture"] [--max-bit-depth 10]
         [--chroma 4:2:0,4:0:0] [--only A,B] [--jobs 4]
 
@@ -349,12 +349,21 @@ VVC_PROFILES = {"Main 10": "Main 10", "65": "Main 10 Still Picture",
                 "Main 10 Still Picture": "Main 10 Still Picture",
                 "Main 10 4:4:4": "Main 10 4:4:4", "33": "Main 10 4:4:4",
                 "97": "Main 10 4:4:4 Still Picture",
-                "Main 10 4:4:4 Still Picture": "Main 10 4:4:4 Still Picture"}
+                "Main 10 4:4:4 Still Picture": "Main 10 4:4:4 Still Picture",
+                # The range extension profiles, by general_profile_idc
+                # (H.266 Table A.1), which ffprobe prints as numbers.
+                "2": "Main 12", "10": "Main 12 Intra", "66": "Main 12 Still Picture",
+                "34": "Main 12 4:4:4", "42": "Main 12 4:4:4 Intra",
+                "98": "Main 12 4:4:4 Still Picture", "35": "Main 16 4:4:4",
+                "43": "Main 16 4:4:4 Intra", "99": "Main 16 4:4:4 Still Picture"}
 #: ffprobe pixel formats: chroma format and bit depth.
 PIXEL_FORMATS = {"gray": ("4:0:0", 8), "yuv420p": ("4:2:0", 8), "gray10le": ("4:0:0", 10),
                  "yuv420p10le": ("4:2:0", 10), "yuv422p": ("4:2:2", 8),
                  "yuv422p10le": ("4:2:2", 10), "yuv444p10le": ("4:4:4", 10),
-                 "yuv444p": ("4:4:4", 8)}
+                 "yuv444p": ("4:4:4", 8),
+                 **{f"{name}{depth}le": (chroma, depth) for depth in (12, 14, 16)
+                    for name, chroma in (("gray", "4:0:0"), ("yuv420p", "4:2:0"),
+                                         ("yuv422p", "4:2:2"), ("yuv444p", "4:4:4"))}}
 
 
 def probe_vvc(path):
@@ -571,6 +580,7 @@ SUITES = {
     "vvc-v1": (probe_vvc, lambda bitstream, out: [
         str(DATA / "work/standards-eval/src/VTM/bin/DecoderAppStatic"), "-b", str(bitstream),
         "-o", str(out), "-d", "0"]),
+    "vvc-rext": None,
     "hevc-v1": (probe_hevc, lambda bitstream, out: [
         str(DATA / "anchors/x86_64/bin/TAppDecoder"), "-b", str(bitstream), "-o", str(out), "-d", "0"]),
     # HM built with high bit depth (tools/anchors/build_anchors.sh hmhbd):
@@ -632,6 +642,7 @@ def h264_pixel_format(info):
     suffix = "" if depth == 8 else f"{max(depth, 10)}le"
     return H264_PIXEL_FORMATS[info["chroma_format"]] + suffix
 
+SUITES["vvc-rext"] = SUITES["vvc-v1"]
 
 # suite -> a second decoder's command for (bitstream, output path, probe
 # info): its whole-output MD5 is recorded as a cross-check of the reference.

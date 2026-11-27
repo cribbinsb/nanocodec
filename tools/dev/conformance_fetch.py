@@ -14,7 +14,7 @@ Two kinds of suite:
 The bitstreams are untrusted data: nothing in them is executed. Files
 already fetched or extracted are kept.
 
-Usage: conformance_fetch.py --suite hevc-v1|hevc-rext|h264|h264-chroma|av1-libaom|vp9-libvpx [--data DIR]
+Usage: conformance_fetch.py --suite hevc-v1|hevc-rext|vvc-rext|h264|h264-chroma|av1-libaom|vp9-libvpx [--data DIR]
 """
 
 import argparse
@@ -57,6 +57,12 @@ SUITES = {
     # Predictive, CAVLC 4:4:4 Intra), kept beside them as their own suite.
     "h264-chroma": ("zips", (JVT + "FRExt/", JVT + "Professional_profiles/"),
                     None, H264_CHROMA_ZIPS, DATA / "conformance/h264"),
+    # ITU-T H.266.1 (2nd edition): the operating range extension streams
+    # (12 and 16 bits: Main 12, Main 12 4:4:4, Main 16 4:4:4 and their
+    # Intra and Still Picture profiles). The first-edition streams are the
+    # vvc-v1 suite (tools/dev/vvc_conformance_fetch.py).
+    "vvc-rext": ("zips", (ITU + "/wftp3/av-arch/jvet-site/bitstream_exchange/VVC2ndEd/FDIS/",),
+                 r"^(?!1[26]b)", DATA / "conformance/vvc-rext"),
     "av1-libaom": ("listed", AOM_TEST_DATA, ROOT / "tools/conformance/av1_manifest.txt",
                    DATA / "conformance/av1"),
     # libvpx's VP9 vectors of every profile (4:2:0, 4:2:2, 4:4:0, 4:4:4).

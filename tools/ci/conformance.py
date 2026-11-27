@@ -56,6 +56,10 @@ SUITES = {
     "hevc-rext": ("hevc", ROOT / "tools/ci/hevc_conformance_rext.json",
                   DATA / "conformance/hevc-rext/streams"),
     "vvc-v1": ("vvc", ROOT / "tools/ci/vvc_conformance_v1.json", DATA / "conformance/vvc/streams"),
+    # H.266.1 2nd edition: the 12- and 16-bit range extension profiles
+    # (conformance_fetch.py --suite vvc-rext).
+    "vvc-rext": ("vvc", ROOT / "tools/ci/vvc_conformance_rext.json",
+                 DATA / "conformance/vvc-rext/streams"),
     "av1-libaom": ("av1", ROOT / "tools/ci/av1_conformance_libaom.json", DATA / "conformance/av1/streams"),
     # libaom / SVT-AV1 streams for Main-profile tools the libaom vectors lack
     # (tools/dev/av1_conformance_supplement.sh).

@@ -1,7 +1,7 @@
 //! H.266 decoder QP derivation and rectangular inverse residuals via shared DSP:
 //! each coded plane's levels to its 16-bit residual (`Transform::residuals`).
 use super::{Sequence, SliceHeader, Unit};
-use nc_dsp::{DepthKernels, VvcLfnst, VvcTransformKind};
+use nc_dsp::{DepthKernels, VvcExtendedBlock, VvcLfnst, VvcTransformKind};
 
 /// Inverse-scale and inverse-transform one non-zero plane of `transform` from
 /// its sparse `(pos, level)` entries into `residual_out[..size.0 * size.1]`,
@@ -17,14 +17,14 @@ pub(super) fn decode_plane_residual(
         &SliceHeader,
         Option<&crate::decoder_headers::ScalingLists>,
     ),
-    coeffs: &[(u16, i16)],
+    coeffs: &[(u16, i32)],
     factors: &mut Vec<u8>,
     level_buf: &mut [i32; 64 * 64],
     residual_out: &mut [i16],
 ) {
     let area = size.0 * size.1;
     for &(pos, val) in coeffs {
-        level_buf[usize::from(pos)] = i32::from(val);
+        level_buf[usize::from(pos)] = val;
     }
     let levels = &level_buf[..area];
     let residual = &mut residual_out[..area];
@@ -36,13 +36,13 @@ pub(super) fn decode_plane_residual(
         qp_val
     };
     if transform.skip[plane] {
-        dsp.vvc_inverse_skip(
-            size,
-            levels,
-            qp_val.max(4 + 6 * sequence.tools.min_qp_ts),
-            unit.bdpcm[channel],
-            residual,
-        );
+        let qp = qp_val.max(4 + 6 * sequence.tools.min_qp_ts);
+        if sequence.range.extended_precision {
+            let block = extended(size, (qp, false), None, sequence);
+            dsp.vvc_inverse_skip_extended(block, unit.bdpcm[channel], levels, residual);
+        } else {
+            dsp.vvc_inverse_skip(size, levels, qp, unit.bdpcm[channel], residual);
+        }
     } else {
         let scaling = Scaling {
             qp: qp_val,
@@ -188,9 +188,16 @@ fn inverse_transform(
     } = scaling;
     // With ACT, the SPS may keep the matrices to one colour space.
     let colour_space = sequence.tools.act_scaling != Some(unit.act);
-    if let Some(lists) =
-        lists.filter(|_| colour_space && super::scaling_lists::applies(sequence, lfnst.is_some()))
-    {
+    let lists = lists
+        .filter(|_| colour_space && super::scaling_lists::applies(sequence, lfnst.is_some()));
+    if sequence.range.extended_precision {
+        let matrix = lists.map(|lists| {
+            super::scaling_lists::factors(lists, unit.inter.is_none(), plane, size, factors);
+            &factors[..]
+        });
+        let block = extended(size, (qp, dependent), matrix, sequence);
+        dsp.vvc_inverse_extended(block, (kinds, lfnst), levels, residual);
+    } else if let Some(lists) = lists {
         let intra = unit.inter.is_none();
         super::scaling_lists::factors(lists, intra, plane, size, factors);
         dsp.vvc_inverse_with_matrix(
@@ -206,6 +213,22 @@ fn inverse_transform(
         dsp.vvc_inverse_lfnst(size, lfnst, levels, qp, dependent, residual);
     } else {
         dsp.vvc_inverse_primary(size, kinds, levels, qp, dependent, residual);
+    }
+}
+
+/// One block of extended-precision inverse scaling and transform
+/// (`sps_extended_precision_flag`, §7.4.3.22).
+fn extended<'a>(
+    size: (usize, usize),
+    quantizer: (u8, bool),
+    matrix: Option<&'a [u8]>,
+    sequence: &Sequence,
+) -> VvcExtendedBlock<'a> {
+    VvcExtendedBlock {
+        size,
+        quantizer,
+        matrix,
+        log2_range: sequence.log2_transform_range(),
     }
 }
 

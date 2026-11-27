@@ -66,6 +66,7 @@ pub(crate) mod inverse_add;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
 mod scaling_matrix;
+mod vvc_extended;
 pub(crate) mod vvc_forward;
 #[cfg(any(
     target_arch = "x86_64",
@@ -82,6 +83,7 @@ mod vvc_forward_narrow;
 mod vvc_forward_simd;
 pub(crate) mod vvc_inverse;
 pub use scaling_matrix::scale_coefficient;
+pub use vvc_extended::VvcExtendedBlock;
 mod vvc_lfnst;
 pub(crate) mod vvc_primary;
 pub(crate) use generic::{H264_MAX_LEVEL, scale_level as h264_scale_level};

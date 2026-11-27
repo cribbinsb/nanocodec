@@ -189,6 +189,7 @@ impl Parser<'_> {
                                 self.arena,
                                 (width, height),
                                 unit.bdpcm[channel] != 0,
+                                (u32::from(self.header.ts_rice), self.rice.log2_range),
                             )?,
                             coeff::CoeffStats::default(),
                         )
@@ -199,7 +200,7 @@ impl Parser<'_> {
                             self.arena,
                             width,
                             height,
-                            channel,
+                            (plane, &mut self.rice),
                             self.header.dependent_quant,
                             self.header.sign_hiding,
                             plane == 0

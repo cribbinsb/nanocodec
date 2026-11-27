@@ -10,9 +10,17 @@ use super::{
 };
 use nc_common::{BitDepth, ChromaFormat, ColourInfo};
 
-/// The deepest samples of the Main 10 profiles (H.266 A.3.1:
-/// `sps_bitdepth_minus8` in 0..=2).
-const MAX_BIT_DEPTH: u32 = 10;
+/// The deepest samples of the decoded profiles (H.266 A.3.5: Main 16 4:4:4,
+/// `sps_bitdepth_minus8` in 0..=8).
+const MAX_BIT_DEPTH: u32 = 16;
+/// The deepest samples without the range extension (H.266 §7.4.3.22:
+/// `sps_range_extension_flag` is 0 up to 10 bits).
+const MAX_BASE_BIT_DEPTH: u32 = 10;
+/// `log2TransformRange` without extended precision (H.266 §7.4.3.22).
+const BASE_LOG2_RANGE: u32 = 15;
+/// Extended precision's `log2TransformRange` margin over the depth, and cap.
+const EXTENDED_RANGE_MARGIN: u32 = 6;
+const MAX_LOG2_RANGE: u32 = 20;
 /// `QpBdOffset = 6 · sps_bitdepth_minus8` (H.266 §7.4.3.4).
 const QP_BD_OFFSET_STEP: i32 = 6;
 
@@ -88,6 +96,57 @@ pub(crate) struct Sequence {
     pub tools: Tools,
     pub field_pictures: bool,
     pub colour: ColourInfo,
+    /// The range extension's tools (all off without it).
+    pub range: RangeExtension,
+}
+
+/// `sps_range_extension()` (H.266 §7.3.2.22, §7.4.3.22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent flags mandated by SPS syntax.
+pub(crate) struct RangeExtension {
+    /// `sps_extended_precision_flag`: coefficients and transforms span
+    /// `Max(15, BitDepth + 6)` bits.
+    pub extended_precision: bool,
+    /// `sps_ts_residual_coding_rice_present_in_sh_flag`.
+    pub ts_rice_in_slice: bool,
+    /// `sps_rrc_rice_extension_flag`: the extended Rice parameter
+    /// derivation of regular residual coding.
+    pub rice_extension: bool,
+    /// `sps_persistent_rice_adaptation_enabled_flag`: `StatCoeff` across
+    /// transform blocks.
+    pub persistent_rice: bool,
+    /// `sps_reverse_last_sig_coeff_enabled_flag`.
+    pub reverse_last: bool,
+}
+
+impl RangeExtension {
+    /// `sps_extension_present_flag` onward (§7.3.2.4): the range extension
+    /// when flagged; the other extensions' data is skipped by `finish`.
+    fn parse(r: &mut Reader<'_>, transform_skip: bool, depth: BitDepth) -> Result<(Self, bool)> {
+        if !r.flag()? {
+            return Ok((Self::default(), false));
+        }
+        let range = r.flag()?;
+        let others = r.bits(7)? != 0;
+        if !range {
+            return Ok((Self::default(), others));
+        }
+        if depth.bits() <= MAX_BASE_BIT_DEPTH {
+            return Err(DecodeError::Malformed("VVC range extension at 10 bits"));
+        }
+        let extended_precision = r.flag()?;
+        let ts_rice_in_slice = transform_skip && r.flag()?;
+        Ok((
+            Self {
+                extended_precision,
+                ts_rice_in_slice,
+                rice_extension: r.flag()?,
+                persistent_rice: r.flag()?,
+                reverse_last: r.flag()?,
+            },
+            others,
+        ))
+    }
 }
 /// The error of an SPS without `profile_tier_level`: a layer whose PTL is
 /// in the VPS is not the base layer (§7.4.3.4); without a VPS it is invalid.
@@ -167,7 +226,8 @@ impl Sequence {
         } else {
             ColourInfo::default()
         };
-        let extension = r.flag()?;
+        let (range, extension) =
+            RangeExtension::parse(&mut r, transforms.skip_log2.is_some(), depth)?;
         r.finish(extension)?;
         Ok(Self {
             id,
@@ -198,12 +258,24 @@ impl Sequence {
             tools,
             field_pictures,
             colour,
+            range,
         })
     }
 
     /// `QpBdOffset` (H.266 §7.4.3.4): the QP range below zero at this depth.
     pub fn qp_bd_offset(&self) -> i32 {
         qp_bd_offset(self.depth)
+    }
+
+    /// `log2TransformRange` (§7.4.3.22): 15, or with extended precision
+    /// `Max(15, Min(20, BitDepth + 6))`: coefficients span
+    /// `−2^range ..= 2^range − 1`.
+    pub fn log2_transform_range(&self) -> u32 {
+        if self.range.extended_precision {
+            (self.depth.bits() + EXTENDED_RANGE_MARGIN).clamp(BASE_LOG2_RANGE, MAX_LOG2_RANGE)
+        } else {
+            BASE_LOG2_RANGE
+        }
     }
 
     /// Log2 of `SubWidthC` and `SubHeightC` (Table 2): the chroma planes'
@@ -265,13 +337,10 @@ fn field_pictures(r: &mut Reader<'_>, profile: &Profile) -> Result<bool> {
     Ok(field)
 }
 
-/// `sps_bitdepth_minus8` (H.266 §7.3.2.4): 8 to 10 bits.
+/// `sps_bitdepth_minus8` (H.266 §7.3.2.4): 8 to 16 bits.
 fn bit_depth(r: &mut Reader<'_>) -> Result<BitDepth> {
-    let bits = r.ue(8, "VVC bit depth")? + 8;
-    if bits > MAX_BIT_DEPTH {
-        return Err(DecodeError::Unsupported("VVC bit depth above 10"));
-    }
-    Ok(BitDepth::new(bits).expect("8 to 10 bits"))
+    let bits = r.ue(MAX_BIT_DEPTH - 8, "VVC bit depth")? + 8;
+    Ok(BitDepth::new(bits).expect("8 to 16 bits"))
 }
 
 /// `sps_log2_max_pic_order_cnt_lsb_minus4 + 4` and, with
@@ -413,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_twelve_bit_before_parsing_coding_tools() {
+    fn rejects_depth_beyond_sixteen_bits_before_parsing_coding_tools() {
         let mut w = nc_common::BitWriter::new();
         w.put_bits(0, 8); // SPS/VPS ids.
         w.put_bits(0, 3);
@@ -434,11 +503,11 @@ mod tests {
         w.put_ue(32);
         w.put_bit(false);
         w.put_bit(false);
-        w.put_ue(4);
+        w.put_ue(9);
         w.trailing_bits();
         assert!(matches!(
             Sequence::parse(&w.into_bytes()),
-            Err(DecodeError::Unsupported("VVC bit depth above 10"))
+            Err(DecodeError::Malformed("VVC bit depth"))
         ));
     }
 

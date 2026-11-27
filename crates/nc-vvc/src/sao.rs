@@ -150,6 +150,17 @@ pub(crate) fn apply_band<T: Pixel>(
     kernels.sao_band_apply_masked(position, offsets, &mut view, area, &[]);
 }
 
+/// The offsets of an edge class (`SaoOffsetVal`, H.266 §7.4.9.3.2): the
+/// coded offsets scaled by `log2OffsetScale = Max(0, BitDepth − 10)`.
+pub(crate) fn offset_values(coded: [i8; 4], depth: BitDepth) -> [i16; 4] {
+    let scale = depth.bits().saturating_sub(MAX_UNSCALED_OFFSET_BITS);
+    coded.map(|offset| i16::from(offset) << scale)
+}
+
+/// The deepest samples whose SAO offsets are the coded values themselves
+/// (§7.4.9.3.2).
+const MAX_UNSCALED_OFFSET_BITS: u32 = 10;
+
 /// What a decoded picture's edge offsets may not compare across (H.266
 /// §8.8.4.2): CTBs at closed slice, tile or subpicture edges, and virtual
 /// boundaries.
@@ -269,7 +280,7 @@ fn apply_plane<T: Pixel>(
                     cuts: [&cuts[0], &band_cuts],
                     exempt: &[],
                 };
-                let offsets = sao.offsets[plane as usize].map(i16::from);
+                let offsets = offset_values(sao.offsets[plane as usize], dsp.depth());
                 let parameters = (class, offsets, dsp.depth());
                 nc_dsp::sao_edge_restricted(&input, &mut output, area, parameters, &limits);
                 continue;
@@ -283,7 +294,7 @@ fn apply_plane<T: Pixel>(
             );
             dsp.sao_edge_apply(
                 class,
-                sao.offsets[plane as usize].map(i16::from),
+                offset_values(sao.offsets[plane as usize], dsp.depth()),
                 &input,
                 &mut output,
                 (x0, y0 - first, x1, y1 - first),

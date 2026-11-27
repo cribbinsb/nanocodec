@@ -68,5 +68,8 @@ impl Parser<'_> {
         self.joint = saved.joint;
         self.constraint = saved.constraint;
         self.ref_index = saved.ref_index;
+        // StatCoeff restarts with the contexts, not synchronised (VTM
+        // `riceStatReset` at each tile and entropy-coding-sync row start).
+        self.rice.reset_statistics(self.sequence.depth.bits());
     }
 }
