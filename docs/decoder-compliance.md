@@ -41,7 +41,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 | HEVC | 1 | 0 | 1 | 2 | 1 |
 | VVC | 5 | 1 | 0 | 1 | 0 |
 | AV1 | 2 | 0 | 0 | 1 | 0 |
-| VP9 | 1 | 1 | 0 | 0 | 0 |
+| VP9 | 1 | 1 | 2 | 0 | 0 |
 | AV2 | 0 | 7 | 0 | 0 | 2 |
 | Browser (WASM) module | 1 | 0 | 0 | 0 | 0 |
 
@@ -157,6 +157,8 @@ Not feature gaps:
 |---|---|---|---|---|
 | 4:2:2, 4:4:0, 4:4:4 chroma (and sRGB) | VP9 §6.2 `color_config`, §7.2 | 1, 3 | implemented (libvpx's 9 profile 1/3 vectors 9/9 MD5-exact; `docs/handoff/chroma-formats.md`) | |
 | Profile 1 frame sizing (chroma subsampling in reference-sized frames) | VP9 §7.2 `frame_size_with_refs` | 1, 3 | in progress (non-4:2:0 chroma agent, with the row above, which landed profiles 1 and 3 in 124deac4b; the compliance-extras agent's sizing is superseded) | |
+| Our VP9 spatial SVC, L3T1 with inter-layer prediction off (`spatial.inter_layer=0`): operating point 0 | VP9 §6.1 superframes, show_frame | 0 (our spatial SVC streams) | open (found 2026-11-27 by the 0.8.0 pre-flight, `tools/ci/syntax_stress.py --quick`, 4 of 256 streams, every size; a non-default mode, not changed by 0.8.0's changes): ffmpeg decodes more than the expected 12 frames from the operating-point-0 stream; VP9 SVC agent | |
+| Our VP9 spatial SVC, sparse enhancement (`spatial.enhancement_interval=4`, `spatial.inter_layer=0`, L2T2): operating point 0 | VP9 §6.1 superframes, show_frame | 0 (our spatial SVC streams) | open (found 2026-11-27 by the 0.8.0 pre-flight, `tools/ci/syntax_stress.py --quick`, 4 of 256 streams, every size; a non-default mode, not changed by 0.8.0's changes): our decoder at `--operating-point 0` outputs 9 frames where 3 are expected; VP9 SVC agent | |
 
 Not feature gaps:
 
