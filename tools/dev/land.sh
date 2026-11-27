@@ -471,6 +471,15 @@ verify_part() {
     fi
     local fetched=$tree/remote-out/verify-target clips=() clip binaries=(--fetch target/gate/nanocodec)
     [[ "$part" == tests ]] && binaries+=(--fetch target/gate/nc-checkasm)
+    # The browser smoke decodes every conformance corpus, and the box's AMI has all but
+    # H.264's (fetched on the PC): sent each time, only changes go up (2026-11-27: the
+    # box held partial H.264 folders and 216 decodes failed on missing streams).
+    local corpora=() corpus
+    if [[ "$part" == tests ]]; then
+        for corpus in streams supplementary jm; do
+            corpora+=(--sync "$data_root/conformance/h264/$corpus")
+        done
+    fi
     local changed=()  # the box's tree has no git: the page tests' selection goes with it
     if [[ -n "${NC_WEB_TESTS_SINCE:-}" ]]; then
         changed=(--env "NC_WEB_TESTS_CHANGED=$(git -C "$tree" diff --name-only "$NC_WEB_TESTS_SINCE" HEAD | tr '\n' ' ')")
@@ -485,7 +494,7 @@ verify_part() {
     "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" \
         --env "NC_VERIFY_SCOPE=$(base64 -w0 <<<"$scope")" \
         "${changed[@]}" --env NC_CHECK_STRICT=1 --env NC_CHECKASM_REQUIRE=avx2,avx512 \
-        --sync "$verified" --fetch "~/$cache" \
+        --sync "$verified" --fetch "~/$cache" "${corpora[@]}" \
         "${clips[@]}" "${binaries[@]}" \
         --fetch-to "$fetched" -- "NC_VERIFIED_DIR=\$HOME/$cache NC_CHECK_GROUPS='rust conformance' \
 NC_CONFORMANCE_WORKERS=\$(( \$(nproc) / 4 )) \
@@ -589,7 +598,9 @@ print_group() {  # print_group DIR GROUP [FAILED]
 
 python_checks() {
     local -n p=$1
-    [[ -z "${p[docs]}" ]] || timed docs python3 tools/dev/check_docs.py ${p[docs]} || return 1
+    # Every tracked document, whatever changed (under a second): a rename or a deleted
+    # section breaks links in files the change did not touch.
+    timed docs python3 tools/dev/check_docs.py --all || return 1
     [[ -z "${p[python]}" ]] || timed "python byte-compile" python3 -m py_compile ${p[python]} || return 1
     if [[ -n "${p[shell]}" ]]; then
         for file in ${p[shell]}; do timed "bash -n $file" bash -n "$file" || return 1; done

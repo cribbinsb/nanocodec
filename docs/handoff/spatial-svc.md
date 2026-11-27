@@ -1431,7 +1431,7 @@ the same build). Full SVC L3T1 on this build: 720p view +35.7%, 360p view
 curve +110.6% (rt 10) / +109.1% (rt 8) BD-J against our L3T3_KEY (11 clips,
 10 overlapping); the branch's finding that its modes 9 and 10 give identical
 streams holds (the GOLDEN inter-layer reference is set only after `case 11`,
-which mode 9 does not reach). Details: [svc-chart.md](../results/svc-chart.md#k-svc-key-modes-av1-l3t1_key-and-l3t3_key).
+which mode 9 does not reach). Details: [svc-chart.md](../results/svc-chart.md).
 
    references into `FREE_SLOTS_2LAYER_KEY` / `FREE_SLOTS_3LAYER_KEY` is open for a
    follow-up.
@@ -1448,9 +1448,9 @@ Branch `feature/svc-key` (Stage 2 commit, worktree `~/nanocodec-data/worktrees/s
 
 ### 14.1 Presets, configuration, and 8-slot VP9 DPB map
 
-- **Presets:** [vp9/l3-medium.toml](../../presets/vp9/l3-medium.toml) (VP9 Default +
+- **Presets:** [vp9/l3-medium.toml](../../crates/nc-encoder/presets/vp9/l3-medium.toml) (VP9 Default +
   `spatial.layers = 3`, `s0_scale = 0.25`, `s1_scale = 0.5`, `s0_rate_share = 0.08`,
-  `s1_rate_share = 0.26`) and [vp9/l3-fast.toml](../../presets/vp9/l3-fast.toml)
+  `s1_rate_share = 0.26`) and [vp9/l3-fast.toml](../../crates/nc-encoder/presets/vp9/l3-fast.toml)
   (VP9 L2 Fast's levers + 3 spatial layers), registered in `nc-cli`,
   `landing_conformance.py`, `static_recovery.rs`, and `svc_chart.py` without
   modifying any existing preset file.
@@ -1694,7 +1694,7 @@ L3T1_KEY 180p view on the 11 clips (+5.9%; it holds on the chart's 8).
 Full SVC VP9 L3T1 on this build: 720p view +35.6%, 360p +23.6%, 180p +5.2%,
 1.90x. libvpx L3T1_KEY (speed 9 / 7): total +95.9% / +96.9% BD-J against
 our full-SVC L3T1 (11 clips, 9 overlapping). Details:
-[svc-chart.md](../results/svc-chart.md#vp9-three-layers-l3t1-l3t3-and-k-svc-l3t1_key-l3t3_key).
+[svc-chart.md](../results/svc-chart.md).
 
 
 ## 15. Post-merge K-SVC CPU, VP9 `180p` view, and WebRTC `L1T2` / `L1T3` check (`feature/svc-next`, 2026-11-14)

@@ -320,7 +320,11 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   (`tools/dev/conformance_fetch.py`, `tools/dev/vvc_conformance_fetch.py`, run
   through `nc-remote run --name data -- ...`); anchors are built there with
   `tools/anchors/build_anchors.sh` the same way. Baked into the AMI with the
-  toolchains, so a restart has them.
+  toolchains, so a restart has them. The H.264 corpus (streams, x264 and JM
+  supplements) is the exception: verify's tests part and the nightly send it with
+  `--sync` (only changes go up; `--sync` paths have no size cap). Every conformance
+  run first checks its corpus against the manifest's SHA-256s
+  (`conformance.py --check-corpus`), so a partial copy fails once, by name.
 - **Box.** One box in eu-north-1 from an instant EC2 Fleet over c6i / c7i .24xlarge (the
   cost guide's pair since 2026-11-24; c7a and the m families before) (96 vCPU, `TYPE_VCPUS`; 2026-11-21: c7a.24xlarge spot
   $0.558/h against c7a.16xlarge $0.559/h) in every zone; one job slot per 8 vCPU (12),
