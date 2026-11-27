@@ -42,6 +42,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.vvc_forward_dct = super::vvc_forward_simd::neon;
     wide::install_bounded_inverse(&mut table);
     table.hevc_inverse[super::HevcTransform::Dct8 as usize] = super::neon_inverse8::inverse;
+    table.hevc_inverse[super::HevcTransform::Dct16 as usize] = super::neon_inverse16::inverse;
     table.hevc_inverse[super::HevcTransform::Dst4 as usize] = super::neon_inverse4::inverse::<true>;
     table.hevc_inverse[super::HevcTransform::Dct4 as usize] =
         super::neon_inverse4::inverse::<false>;

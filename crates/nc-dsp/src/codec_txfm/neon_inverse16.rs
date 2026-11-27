@@ -80,23 +80,25 @@ unsafe fn odd_dot<const LIMIT: usize>(x: usize, c: [int16x4_t; 8]) -> int32x4_t 
 }
 
 #[inline(always)]
-unsafe fn line<const SHIFT: i32, const SPARSE: bool>(
+unsafe fn line<const SHIFT: i32, const ROWS: usize>(
     c: [int16x4_t; SIDE],
     even_weights: int16x8_t,
 ) -> [int16x4_t; SIDE] {
     // SAFETY: only used by the NEON entries, with fixed-size input.
     unsafe {
-        let even = neon_inverse8::butterfly::<SPARSE>(
-            [c[0], c[2], c[4], c[6], c[8], c[10], c[12], c[14]],
-            even_weights,
-        );
+        let coefficients = [c[0], c[2], c[4], c[6], c[8], c[10], c[12], c[14]];
+        let even = if ROWS <= 8 {
+            neon_inverse8::butterfly::<true>(coefficients, even_weights)
+        } else {
+            neon_inverse8::butterfly::<false>(coefficients, even_weights)
+        };
         let odd_inputs = [c[1], c[3], c[5], c[7], c[9], c[11], c[13], c[15]];
         let mut out = [vdup_n_s16(0); SIDE];
         for x in 0..8 {
-            let odd = if SPARSE {
-                odd_dot::<8>(x, odd_inputs)
-            } else {
-                odd_dot::<32>(x, odd_inputs)
+            let odd = match ROWS {
+                4 => odd_dot::<8>(x, odd_inputs),
+                8 => odd_dot::<16>(x, odd_inputs),
+                _ => odd_dot::<32>(x, odd_inputs),
             };
             out[x] = vqrshrn_n_s32::<SHIFT>(vaddq_s32(even[x], odd));
             out[SIDE - 1 - x] = vqrshrn_n_s32::<SHIFT>(vsubq_s32(even[x], odd));
@@ -106,22 +108,21 @@ unsafe fn line<const SHIFT: i32, const SPARSE: bool>(
 }
 
 #[inline(always)]
-unsafe fn pass<const SHIFT: i32, const SPARSE: bool>(
+unsafe fn pass<const SHIFT: i32, const ROWS: usize>(
     input: &[i16; AREA],
     output: &mut [i16; AREA],
     columns: usize,
     even_weights: int16x8_t,
 ) {
     // SAFETY: every column group fits the 16×16 raster. Partial inputs
-    // have zero coefficients after the fourth row in this pass.
+    // have zero coefficients after the selected row bound in this pass.
     unsafe {
         for x in (0..columns).step_by(4) {
             let mut c = [vdup_n_s16(0); SIDE];
-            let rows = if SPARSE { 4 } else { SIDE };
-            for (y, row) in c[..rows].iter_mut().enumerate() {
+            for (y, row) in c[..ROWS].iter_mut().enumerate() {
                 *row = vld1_s16(input.as_ptr().add(y * SIDE + x));
             }
-            let transformed = line::<SHIFT, SPARSE>(c, even_weights);
+            let transformed = line::<SHIFT, ROWS>(c, even_weights);
             for (y, &group) in transformed.as_chunks::<4>().0.iter().enumerate() {
                 for (i, row) in transpose4(group).into_iter().enumerate() {
                     vst1_s16(output.as_mut_ptr().add((x + i) * SIDE + 4 * y), row);
@@ -139,13 +140,62 @@ unsafe fn residual<const SHIFT: i32>(coeffs: &[i16], sparse: bool, output: &mut 
     unsafe {
         let even_weights = vld1q_s16(neon_inverse8::WEIGHTS.as_ptr());
         if sparse {
-            pass::<7, true>(coeffs, &mut scratch, 4, even_weights);
-            pass::<SHIFT, true>(&scratch, output, SIDE, even_weights);
+            pass::<7, 4>(coeffs, &mut scratch, 4, even_weights);
+            pass::<SHIFT, 4>(&scratch, output, SIDE, even_weights);
         } else {
-            pass::<7, false>(coeffs, &mut scratch, SIDE, even_weights);
-            pass::<SHIFT, false>(&scratch, output, SIDE, even_weights);
+            pass::<7, SIDE>(coeffs, &mut scratch, SIDE, even_weights);
+            pass::<SHIFT, SIDE>(&scratch, output, SIDE, even_weights);
         }
     }
+}
+
+/// The encoder uses independent row and column extents from the sparse
+/// coefficient block. Each pass applies the smallest covered butterfly.
+#[inline(always)]
+unsafe fn residual_with_extent(
+    coeffs: &[i16],
+    (rows, columns): (usize, usize),
+    out: &mut [i16; AREA],
+) {
+    let coeffs = coeffs.first_chunk::<AREA>().expect("complete DCT block");
+    let mut scratch = [0; AREA];
+    let groups = columns.next_multiple_of(4);
+    // SAFETY: the selected bounds cover nonzero coefficients. The first
+    // pass initializes the transposed rows the second pass can reach.
+    unsafe {
+        let weights = vld1q_s16(neon_inverse8::WEIGHTS.as_ptr());
+        match rows {
+            0..=4 => pass::<7, 4>(coeffs, &mut scratch, groups, weights),
+            5..=8 => pass::<7, 8>(coeffs, &mut scratch, groups, weights),
+            _ => pass::<7, SIDE>(coeffs, &mut scratch, groups, weights),
+        }
+        match columns {
+            0..=4 => pass::<12, 4>(&scratch, out, SIDE, weights),
+            5..=8 => pass::<12, 8>(&scratch, out, SIDE, weights),
+            _ => pass::<12, SIDE>(&scratch, out, SIDE, weights),
+        }
+    }
+}
+
+/// Signed DCT16 residuals for HEVC and VVC, with the same packed passes
+/// as the decoder's reconstruction.
+/// # Safety
+/// NEON is enabled and both slices cover the complete transform.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn inverse(coeffs: &[i16], out: &mut [i16]) {
+    let extent = super::generic::nonzero_extent::<SIDE>(coeffs);
+    if extent == (0, 0) || extent == (1, 1) {
+        // SAFETY: identical validated block and coefficient extent.
+        unsafe {
+            super::generic::hevc_inverse_extent::<I32x4, HevcIdct16, SIDE>(coeffs, out, extent);
+        }
+        return;
+    }
+    let out = out
+        .first_chunk_mut::<AREA>()
+        .expect("complete residual block");
+    // SAFETY: the checked arrays and extent cover both NEON passes.
+    unsafe { residual_with_extent(coeffs, extent, out) };
 }
 
 /// # Safety
