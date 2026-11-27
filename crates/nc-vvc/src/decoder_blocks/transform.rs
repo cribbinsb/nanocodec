@@ -188,8 +188,8 @@ fn inverse_transform(
     } = scaling;
     // With ACT, the SPS may keep the matrices to one colour space.
     let colour_space = sequence.tools.act_scaling != Some(unit.act);
-    let lists = lists
-        .filter(|_| colour_space && super::scaling_lists::applies(sequence, lfnst.is_some()));
+    let lists =
+        lists.filter(|_| colour_space && super::scaling_lists::applies(sequence, lfnst.is_some()));
     if sequence.range.extended_precision {
         let matrix = lists.map(|lists| {
             super::scaling_lists::factors(lists, unit.inter.is_none(), plane, size, factors);

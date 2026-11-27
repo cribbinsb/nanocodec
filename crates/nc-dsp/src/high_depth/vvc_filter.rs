@@ -168,7 +168,7 @@ impl VvcFilterFns {
 /// The ALF filter kernels for `kernels`' depth: the ISA's up to
 /// [`crate::VVC_ALF_MAX_BIT_DEPTH`], whose 16-bit lanes hold the tap
 /// differences, the scalar references (32-bit sums) deeper.
-fn alf_fns<'a>(kernels: DepthKernels<'a>) -> &'a VvcFilterFns {
+fn alf_fns(kernels: DepthKernels<'_>) -> &VvcFilterFns {
     if kernels.depth.bits() > crate::VVC_ALF_MAX_BIT_DEPTH {
         &VvcFilterFns::SCALAR
     } else {

@@ -61,8 +61,9 @@ struct Walk<'a> {
     values: &'a mut [i32],
     budget: usize,
     bdpcm: bool,
-    /// The remainders' Rice parameter (`sh_ts_residual_coding_rice_idx_minus1
-    /// + 1`, H.266 §7.4.8.1) and `log2TransformRange`.
+    /// The remainders' Rice parameter (one more than
+    /// `sh_ts_residual_coding_rice_idx_minus1`, H.266 §7.4.8.1) and
+    /// `log2TransformRange`.
     rice: (u32, u32),
 }
 impl Walk<'_> {

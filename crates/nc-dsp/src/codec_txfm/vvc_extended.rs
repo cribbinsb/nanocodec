@@ -102,7 +102,8 @@ impl DepthKernels<'_> {
         let rect = (log2_w + log2_h) & 1 == 1;
         // VTM clips the transform shift (`log2TransformRange − BitDepth −
         // mean`) at zero with extended precision.
-        let transform_shift = (block.log2_range as i32 - depth - (log2_w + log2_h) / 2).max(0);
+        let transform_shift =
+            (block.log2_range as i32 - depth - i32::midpoint(log2_w, log2_h)).max(0);
         let bd_shift =
             SCALING_SHIFT_BASE - transform_shift + i32::from(rect) + i32::from(block.quantizer.1);
         let mut coefficients = vec![0i32; length];
