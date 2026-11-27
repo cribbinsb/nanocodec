@@ -762,8 +762,23 @@ temporal summaries) and inter-intra mask exhaustively: 1,164,452 checks,
 predictions) is caught. In-repo: fixed cases captured from the C in each
 module's tests (`cargo test -p nanocodec-dsp --lib av2_dec`).
 
-Left out: the `_scaled` variants (references of another size are
-rejected); no SIMD (`morph` stays u8-only, unchanged).
+Left out: no SIMD (`morph` stays u8-only, unchanged). The `_scaled`
+variants came later (`mc_scaled`, below).
+
+### References of another size (2026-11-27)
+A reference whose frame size differs from the frame's (avmenc
+`--resize-mode`, at most twice its size and at least a sixteenth) is read
+through its scale (`frame_refs::ReferenceScale`, dav2d `svc`): translational
+prediction steps through it with nc-dsp's `av2_dec::mc_scaled` (dav2d
+`put/prep_8tap_scaled_c`, `*_bilin_scaled_c`; scalar), and warps go through
+the scaled extended warp (`ext_warp_scaled`). As dav2d, such references
+turn off global warp, optical flow, MV refinement, BAWP and the implicit
+masked blend (syntax and reconstruction), and their motion fields and
+segment maps are used only when their 8-rounded size matches. Streams: the
+four avmenc `resize1`/`resize2` streams and dav2d's `resize-mode2`,
+`resize9` and 10-bit `resize9-fwdkf` vectors. `compare.py` now hashes
+dav2d's per-frame files (frames change size) and checks avmdec by its MD5
+of all frames.
 ### Inter motion (step 5, motion part, `feature/av2-inter-motion`, 2026-11-16)
 
 Everything between "the inter syntax is parsed" and "final vectors and warp

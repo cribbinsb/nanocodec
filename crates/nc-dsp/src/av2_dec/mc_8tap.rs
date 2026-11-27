@@ -109,7 +109,7 @@ impl InterpFilter {
     /// The taps at 1/16-sample `phase` along an edge of `length` samples
     /// (`GET_H_FILTER`): short edges take the 4-tap regular filter (sharp
     /// too) or the 4-tap smooth one. `None` at phase 0.
-    fn taps(self, phase: i32, length: usize) -> Option<&'static [i8; TAPS]> {
+    pub(super) fn taps(self, phase: i32, length: usize) -> Option<&'static [i8; TAPS]> {
         let family = match (self, length > SHORT_EDGE) {
             (Self::Regular | Self::Sharp, false) => &SHORT_FAMILIES[0],
             (Self::Smooth, false) => &SHORT_FAMILIES[1],

@@ -5,9 +5,7 @@
 //! the same code ([`sample`], [`instance`]).
 //!
 //! Not supported yet (each rejected as [`nc_common::decode::DecodeError::Unsupported`]
-//! by name): several tiles or tile groups in a frame, references of
-//! another size (reference scaling), monochrome (4:0:0) and the 4:2:2 and
-//! 4:4:4 formats, multi-frame header OBUs, bridge frames, wedge compound
+//! by name): monochrome (4:0:0) and the 4:2:2 and 4:4:4 formats, multi-frame header OBUs, bridge frames, wedge compound
 //! blocks whose frame stores a motion field, and embedded or extended
 //! layers.
 //!

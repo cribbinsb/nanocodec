@@ -67,7 +67,7 @@ use crate::entropy::{Cdf, Reader};
 use crate::transform::dequantizer_step;
 use coefficients::LEVELS;
 use context::{AboveCache, Contexts};
-use frame_refs::FrameReferences;
+use frame_refs::{FrameReferences, ReferenceScale};
 use inter_pred::{InterPrediction, InterScratch};
 use intra::LUMA_MAP_SIDE;
 use motion::frame::{FrameMotion, ReferenceMotion, TemporalField};
@@ -258,6 +258,8 @@ pub struct FrameInputs<'a, T: Av2Sample> {
     /// The primary reference's segment map, where the frame predicts
     /// segment ids from it (dav2d `prev_segmap`).
     pub previous_segments: Option<&'a SegmentMap>,
+    /// The scale of each reference rank of another size than the frame.
+    pub scales: [Option<ReferenceScale>; MAX_REFERENCES],
 }
 
 /// Decode a frame's tiles through the general block layer: `tiles` holds
@@ -339,11 +341,14 @@ pub fn decode_tiles<T: Av2Sample>(
         motion: (!frame.is_intra() || frame.intra_block_copy.is_some()).then(|| {
             MotionStore::new(
                 bounds.store_geometry(geometry, frame.superblock_log2),
-                FrameMotion::new(sequence, frame, inputs.motion),
+                FrameMotion::new(sequence, frame, inputs.motion, &inputs.scales),
             )
         }),
         window: vec![T::default(); BLOCK_COPY_WINDOW],
-        references: FrameReferences::new(sequence, frame),
+        references: FrameReferences {
+            scales: inputs.scales,
+            ..FrameReferences::new(sequence, frame)
+        },
         reused_ccso: inputs.reused_ccso,
         reference_pictures: inputs.references,
         masks: inputs.masks,

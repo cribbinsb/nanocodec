@@ -408,6 +408,8 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
             && mode != InterMode::GlobalGlobal as u8
             && bw4.min(bh4) >= 2
             && refs.future[r0 as usize] != refs.future[r1 as usize]
+            && !refs.scaled(r0 as usize)
+            && !refs.scaled(r1 as usize)
         {
             let opfl_context = usize::from(mode > InterMode::NearNear as u8);
             if optical_flow == 2 || self.bool(|m| &mut m.opfl[opfl_context])? {
@@ -897,6 +899,8 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
             || inter.mode == InterMode::GlobalGlobal
             || refs.distance[r0] != -refs.distance[r1]
             || refs.distance[r0] == 0
+            || refs.scaled(r0)
+            || refs.scaled(r1)
             || switchable_new
         {
             return Ok(0);
@@ -1253,7 +1257,11 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
     ) -> Result<()> {
         let size = record.luma.unwrap_or(BlockSize::B4x4);
         let (bw4, bh4) = size.units();
-        if !self.frame.bawp || inter.mode == InterMode::Global || bw4.min(bh4) < 2 {
+        if !self.frame.bawp
+            || inter.mode == InterMode::Global
+            || bw4.min(bh4) < 2
+            || self.references.scaled(inter.references[0] as usize)
+        {
             return Ok(());
         }
         let mut luma = u8::from(self.bool(|m| &mut m.bawp[0])?);

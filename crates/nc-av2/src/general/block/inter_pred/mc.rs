@@ -79,6 +79,19 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
     ) {
         let shift = plane.shift();
         let mul = 4 >> shift;
+        if let Some(scale) = self.references.scales[reference] {
+            let (w, h) = ((bw4 as i32 * mul) as usize, (bh4 as i32 * mul) as usize);
+            self.mc_scaled(
+                target,
+                plane,
+                (w, h),
+                (bx, by),
+                mv,
+                (reference, scale),
+                filter,
+            );
+            return;
+        }
         let phase_mask = 15 >> (1 - shift);
         let (mx, my) = (mv.x & phase_mask, mv.y & phase_mask);
         let dx = bx as i32 * mul + (mv.x >> (3 + shift));
@@ -266,6 +279,17 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         let shift = plane.shift();
         let (bw4, bh4) = size.units();
         let (w, h) = ((bw4 << UNIT_LOG2) >> shift, (bh4 << UNIT_LOG2) >> shift);
+        if let Some(scale) = self.references.scales[reference] {
+            self.ext_warp_scaled(
+                target,
+                plane,
+                (w as i32, h as i32),
+                (bx, by),
+                (reference, scale),
+                model,
+            );
+            return;
+        }
         if !model.affine || w.min(h) < WARP_BLOCK as u32 {
             self.ext_warp(
                 target,

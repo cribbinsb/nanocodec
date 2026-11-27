@@ -14,9 +14,16 @@ vp9-av2 anchor prefix or the platform's (the build box keeps them there).
 Prints one
 table row per stream: name, result, first error. `--write-hashes` rewrites
 crates/nc-cli/tests/data/av2-foreign.md5 (the regression test's list) with
-avmdec's frame hashes of every stream nanocodec decodes bit-exactly.
+the frame hashes of every stream nanocodec decodes bit-exactly where avmdec
+and dav2d agree.
 
-Decoded pictures go through pipes into hashes; nothing is written.
+dav2d writes each decoded picture to its own file in a temporary directory
+(`nanocodec-av2-compare-*`, removed at once), hashed in output order:
+frames may change size within a stream (reference scaling), which one Y4M
+stream cannot carry. avmdec agrees when its MD5 of all pictures (`--md5`)
+is that of dav2d's pictures in order; where it does not, nanocodec's
+pictures are held against avmdec's MD5 alone. nanocodec's frame hashes come
+through a pipe.
 """
 import hashlib
 import os
@@ -34,31 +41,41 @@ NC = Path(os.environ.get("NC_NANOCODEC_BIN", HOME / "nanocodec-data/targets/av2-
 HASHES = ROOT / "crates/nc-cli/tests/data/av2-foreign.md5"
 
 
-def y4m_hashes(cmd):
-    """Run cmd (Y4M on stdout); return (tags, [md5 per frame], last stderr line, rc).
+def last_line(stderr):
+    lines = stderr.decode(errors="replace").strip().splitlines()
+    return lines[-1] if lines else ""
 
-    stderr goes to a temporary file, and stdout is read to its end, so a
-    decoder blocked on either pipe never deadlocks the comparison (a stream
-    whose frames change size misaligns the frame reads)."""
-    errors = tempfile.TemporaryFile()
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors)
-    header = p.stdout.readline().decode(errors="replace").strip()
-    tags, hashes = {}, []
-    if header.startswith("YUV4MPEG2"):
-        tags = {t[0]: t[1:] for t in header.split()[1:]}
-        w, h = int(tags["W"]), int(tags["H"])
-        deep = "p1" in tags.get("C", "420")
-        size = (w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)) * (2 if deep else 1)
-        while p.stdout.readline().startswith(b"FRAME"):
-            data = p.stdout.read(size)
-            if len(data) < size:
-                break
+
+def frame_hashes(cmd):
+    """Run cmd(directory) (it writes one file per picture, numbered in
+    output order); return ([md5 per frame], md5 of all, last stderr line, rc)."""
+    whole = hashlib.md5()
+    with tempfile.TemporaryDirectory(prefix="nanocodec-av2-compare-") as directory:
+        p = subprocess.run(cmd(directory), capture_output=True)
+        number = lambda f: int("".join(c for c in f.stem if c.isdigit()) or 0)
+        hashes = []
+        for f in sorted(Path(directory).iterdir(), key=number):
+            data = f.read_bytes()
+            whole.update(data)
             hashes.append(hashlib.md5(data).hexdigest())
-    p.stdout.read()
-    rc = p.wait()
-    errors.seek(0)
-    err = errors.read().decode(errors="replace").strip().splitlines()
-    return tags, hashes, err[-1] if err else "", rc
+    return hashes, whole.hexdigest(), last_line(p.stderr), p.returncode
+
+
+def stream_md5(cmd):
+    """Run cmd (it prints the MD5 of all its pictures first); return (md5,
+    last stderr line, rc)."""
+    p = subprocess.run(cmd, capture_output=True)
+    words = p.stdout.decode(errors="replace").split()
+    return (words[0] if words else ""), last_line(p.stderr), p.returncode
+
+
+def ours_md5(path):
+    """The MD5 of all nanocodec's pictures of `path`."""
+    with tempfile.TemporaryDirectory(prefix="nanocodec-av2-compare-") as directory:
+        out = Path(directory) / "out.yuv"
+        subprocess.run([str(NC), "decode", "--codec", "av2", "--input", str(path), "--output", str(out)],
+                       capture_output=True)
+        return hashlib.md5(out.read_bytes()).hexdigest() if out.exists() else ""
 
 
 def ours(path):
@@ -104,19 +121,21 @@ def main():
     avmdec, dav2d = anchor("avmdec"), anchor("dav2d-hbd", "dav2d")
     print("| stream | result | first error |\n|---|---|---|")
     for path in paths:
-        _, ref, err, rc = y4m_hashes([avmdec, "-o", "-", str(path)])
-        _, second, err2, rc2 = y4m_hashes([dav2d, "-q", "--threads", "1", "-i", str(path),
-                                           "--muxer", "yuv4mpeg2", "-o", "-"])
-        if rc or not ref:
+        avm, err, rc = stream_md5([avmdec, "--rawvideo", "--md5", str(path)])
+        ref, whole, err2, rc2 = frame_hashes(lambda d: [dav2d, "-q", "--threads", "1", "-i", str(path),
+                                                        "--muxer", "frameyuv", "-o", f"{d}/f_%n.yuv"])
+        if rc or not avm:
             print(f"| {path.name} | avmdec fails | avmdec rc={rc} {err} |")
             continue
-        ok, result, error = verdict(ref, *ours(path))
-        if second != ref:
+        if rc2 or whole != avm:
             # The pinned dav2d predates some test vectors; avmdec (AVM
-            # v1.0.0) is the reference alone there.
+            # v1.0.0) is the reference alone there, for the whole stream.
+            ok = ours_md5(path) == avm
             avmdec_only += ok
-            print(f"| {path.name} | {result} (avmdec only: dav2d rc={rc2} disagrees) | {error} |")
+            result = "bit-exact" if ok else "MISMATCH"
+            print(f"| {path.name} | {result} (avmdec only: dav2d rc={rc2} disagrees) | {err2} |")
             continue
+        ok, result, error = verdict(ref, *ours(path))
         passing += ok
         if ok:
             lines.append(f"{path.name} {' '.join(ref)}\n")

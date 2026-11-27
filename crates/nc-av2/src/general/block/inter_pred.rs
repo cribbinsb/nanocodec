@@ -12,6 +12,7 @@ mod blend;
 mod kernels;
 mod mc;
 mod refine;
+mod scaled;
 
 use super::Tile;
 use super::inter_record::{CompoundType, InterMode, InterRecord, MotionMode, Reference, TIP_FRAME};
@@ -69,6 +70,9 @@ pub struct InterScratch<T> {
     pub(super) intra: Vec<T>,
     /// Reference windows of predictions reaching past the frame.
     pub(super) window: Vec<T>,
+    /// Reference windows of predictions from references of another size,
+    /// grown on first use.
+    pub(super) scaled_window: Vec<T>,
     /// Refined vectors per 8x8 of a 128x128 area, luma and chroma (dav2d
     /// `t->rmv`).
     pub(super) refined: Vec<[[Mv; 2]; 2]>,
@@ -112,6 +116,7 @@ impl<T: Av2Sample> Default for InterScratch<T> {
             ],
             intra: vec![T::default(); MAX_SIDE * MAX_SIDE],
             window: vec![T::default(); WINDOW_SIDE * WINDOW_SIDE],
+            scaled_window: Vec::new(),
             refined: vec![[[Mv::default(); 2]; 2]; REFINED_SIDE * REFINED_SIDE],
             bawp: [(0, 0); 3],
             covered: vec![
@@ -466,9 +471,12 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
     /// Whether a compound block may blend by the implicit mask of its
     /// predictions' positions (dav2d `imp_msk_bld`, `bacp = 2`).
     fn implicit_state(&self, block: &InterPrediction) -> Implicit {
+        let [r0, r1] = block.inter.references.map(|r| r as usize);
         if self.sequence.inter.implicit_masked_blend
             && block.inter.motion_mode != MotionMode::WarpCausal
             && block.inter.mode != InterMode::GlobalGlobal
+            && !self.references.scaled(r0)
+            && !self.references.scaled(r1)
         {
             Implicit::Pending
         } else {

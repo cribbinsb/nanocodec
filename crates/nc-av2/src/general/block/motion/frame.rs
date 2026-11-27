@@ -8,6 +8,7 @@
 //! field, kept with the picture for later frames.
 use std::rc::Rc;
 
+use super::super::frame_refs::ReferenceScale;
 use super::vector::{
     DIVISION_MULTIPLIERS, QuantizedMv, REFERENCES, RefPair, TIP_REFERENCE, TemporalMv,
 };
@@ -285,6 +286,7 @@ impl FrameMotion {
         sequence: &SequenceHeader,
         header: &FrameHeader,
         references: &[ReferenceMotion; REFERENCES],
+        scales: &[Option<ReferenceScale>; REFERENCES],
     ) -> Self {
         let params = MotionParams {
             superblock_units: 1 << (header.superblock_log2 - 2),
@@ -318,9 +320,12 @@ impl FrameMotion {
             let warp = header.global_motion.warps[rank];
             let mut model = WarpModel::of_matrix(warp.kind, warp.matrix);
             let sheared = model.shear();
-            // References of the frame's size only (no scaled prediction).
-            global_warp_allowed[rank] =
-                warp.kind > kind::TRANSLATION && !header.force_integer_mv && sheared;
+            // References of the frame's size only (dav2d
+            // `gmv_warp_allowed`'s `!svc[i][0].scale`).
+            global_warp_allowed[rank] = warp.kind > kind::TRANSLATION
+                && !header.force_integer_mv
+                && sheared
+                && scales[rank].is_none();
             global[rank] = model;
         }
         let mut motion = Self {

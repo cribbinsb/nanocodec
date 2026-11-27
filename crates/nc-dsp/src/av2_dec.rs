@@ -29,6 +29,7 @@ mod itx_1d;
 mod itx_kernels;
 pub mod mc;
 pub mod mc_8tap;
+pub mod mc_scaled;
 mod mc_tables;
 pub mod opfl;
 pub mod stx;

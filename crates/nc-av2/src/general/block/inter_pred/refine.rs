@@ -196,8 +196,11 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
             && self.sequence.inter.optical_flow != 0
             && self.frame.has_future_references
             && self.frame.has_past_references;
-        let implicit =
-            self.sequence.inter.implicit_masked_blend && block.inter.weight == EQUAL_WEIGHT;
+        // Not from references of another size (dav2d `bacp`'s `svc` test).
+        let implicit = self.sequence.inter.implicit_masked_blend
+            && block.inter.weight == EQUAL_WEIGHT
+            && !self.references.scaled(r0)
+            && !self.references.scaled(r1);
         if implicit {
             self.inter_scratch.mask[0] = DEFERRED_MASK;
         }

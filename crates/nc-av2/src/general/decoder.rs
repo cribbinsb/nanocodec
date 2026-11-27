@@ -742,6 +742,34 @@ impl<T: Av2Sample> Core<T> {
         Ok(())
     }
 
+    /// The scale of each reference rank of another size than the frame
+    /// (dav2d `dav2d_submit_frame`'s `svc`), from the sizes of the frames
+    /// in its slots.
+    fn reference_scales(
+        &self,
+        header: &FrameHeader,
+    ) -> Result<[Option<block::frame_refs::ReferenceScale>; MAX_REFERENCES]> {
+        let mut scales = [None; MAX_REFERENCES];
+        if header.is_intra() {
+            return Ok(scales);
+        }
+        for (rank, scale) in scales
+            .iter_mut()
+            .enumerate()
+            .take(usize::from(header.reference_count))
+        {
+            let slot = usize::from(header.references[rank]);
+            let held = self.state.headers[slot]
+                .as_ref()
+                .ok_or(DecodeError::MissingKey)?;
+            *scale = block::frame_refs::ReferenceScale::new(
+                (held.header.width, held.header.height),
+                (header.width, header.height),
+            )?;
+        }
+        Ok(scales)
+    }
+
     /// Decode a frame through the general block layer: the filtered
     /// picture and the tile's final models, or the first tool not built
     /// yet.
@@ -754,17 +782,7 @@ impl<T: Av2Sample> Core<T> {
         // The coded size: the frame rounded up to whole 8x8 blocks (dav2d
         // `bw * 4`, `bh * 4`). It is decoded, filtered and kept whole.
         let (coded_w, coded_h) = coded_size(header);
-        for rank in 0..usize::from(header.reference_count) {
-            let slot = usize::from(header.references[rank]);
-            let reference = self.state.data[slot].as_ref();
-            if !header.is_intra()
-                && reference.is_some_and(|data| {
-                    (data.picture.width(), data.picture.height()) != (coded_w, coded_h)
-                })
-            {
-                return Err(DecodeError::Unsupported("AV2 references of another size"));
-            }
-        }
+        let scales = self.reference_scales(header)?;
         let filtered = self.workspace.pictures.take(coded_w, coded_h, 0)?;
         let cdfs = self.initial_models(header, &sequence)?;
         let reused = self.reused_ccso_flags(header)?;
@@ -794,6 +812,7 @@ impl<T: Av2Sample> Core<T> {
             dsp,
             motion: &motion,
             previous_segments: previous_segments.as_deref(),
+            scales,
         };
         let mut decoded = block::decode_tiles(&sequence, header, cdfs, tiles, inputs, trace)?;
         let ccso_flags = header
