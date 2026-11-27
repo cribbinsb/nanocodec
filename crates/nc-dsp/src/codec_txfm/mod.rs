@@ -799,6 +799,8 @@ pub(crate) type H264ForwardQuantizeMbFn = unsafe fn(
     q: &H264Quantizer,
     out: &mut [[i16; 64]; 4],
 ) -> [u32; 4];
+/// Drop sparse H.264 inter luma in one macroblock of four 8x8 transforms.
+type H264EliminateLuma8x8Fn = unsafe fn(&mut [[i16; 64]; 4], [u32; 4], (u32, u32)) -> u8;
 /// Inverse H.264 8x8 transform.
 pub(crate) type H264Inverse8Fn = unsafe fn(coeffs: &[i32; 64], out: &mut [i32; 64]);
 /// H.264 reconstruction of 4x4 blocks in place: scaling (`ls`, `shift`),
@@ -885,7 +887,7 @@ pub(crate) struct CodecTxfmFns {
     pub h264_hadamard_4x4: H264Blocks4Fn,
     pub h264_forward_8x8: H264Forward8Fn,
     pub h264_forward_quantize_mb: H264ForwardQuantizeMbFn,
-    pub h264_eliminate_luma_8x8: unsafe fn(&mut [[i16; 64]; 4], [u32; 4], (u32, u32)) -> u8,
+    pub h264_eliminate_luma_8x8: H264EliminateLuma8x8Fn,
     pub h264_eliminate_luma_4x4: unsafe fn(&mut [[i16; 16]; 16], (u32, u32)) -> u8,
     pub h264_inverse_8x8: H264Inverse8Fn,
     pub h264_dequantize: H264ScaleFn,
