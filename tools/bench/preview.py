@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""The BP-3 results pages: the benchmark reports as the results site's data, and a local preview.
+"""The benchmark results pages: the benchmark reports as the results site's data, and a local preview.
 
-    python3 tools/bench/preview.py --out /abs/dir     # every report found under --bench
+    python3 tools/bench/preview.py --out /abs/dir     # every report found under --reports
 
-Reads the report stage's `report.json` of each dataset and rate mode (tools/bench/report.py;
-docs/benchmark-procedure.md sections 8-9) and writes one data file, `results/data/bp3.json`,
-that the pages in tools/bench/pages/ render with the results site's own chart, table and
-style code (web/results/chart.js, common.js, frontier.js, domain.js, site.css), copied beside
-them. Nothing is measured, averaged or rounded here: every figure is a report's, and a report
-that is not there yet is listed as missing, so a later run of the same command adds it.
+Reads the report stage's JSON of each dataset on each timing machine, `<dataset>-<machine>.json`
+(tools/bench/report.py; docs/benchmark-procedure.md sections 8-9; CBR only since BP-4), and
+writes one data file, `results/data/bp3.json`, with both machines' views (the pages show one
+machine at a time and switch between them), that the pages in tools/bench/pages/ render with
+the results site's own chart, table and style code (web/results/chart.js, common.js,
+frontier.js, domain.js, site.css), copied beside them. Nothing is measured, averaged or rounded
+here: every figure is a report's, and a report that is not there yet is listed as missing, so a
+later run of the same command adds it.
 
 The output is a local, self-contained directory (no clip, frame or stream; numbers only). It
 is an internal preview: nothing here publishes, and the pages say so (section 8: nothing is
@@ -33,20 +35,14 @@ PAGES = REPO / "tools" / "bench" / "pages"
 SITE = REPO / "web" / "results"
 PROCEDURE_DOC = REPO / "docs" / "benchmark-procedure.md"
 PROCEDURE_VERSION = re.compile(r"^# Benchmark procedure \((BP-[\d.]+),")
-DEFAULT_BENCH = Path.home() / "nanocodec-data" / "bench"
+#: Where the report stage writes this round's reports, one `<dataset>-<machine>.json` each.
+DEFAULT_REPORTS = Path.home() / "nanocodec-data" / "bench" / "bp4-prep" / "reports"
 #: The results site's own modules and styles the pages use unchanged.
 SHARED_ASSETS = ("chart.js", "common.js", "domain.js", "frontier.js", "site.css")
 ROOT_ASSETS = ("site-header.css", "icon.svg")
 DATA_NAME = "bp3.json"
 PREVIEW = "Internal preview — not published"
-#: The procedure version of a report that records none (the reports of 2026-11-24, before
-#: report.json had a provenance block, were made at BP-3.11; their run manifests carry only
-#: the commits their encodes were staged at).
-UNRECORDED_PROCEDURE = "BP-3.11"
-#: What the pages add beside that version: the current procedure keeps those runs' conditions.
-UNRECORDED_NOTE = ("The reports were made at BP-3.11; the procedure's later versions to "
-                   "{current} keep these runs' conditions as run (its change log), and add "
-                   "compliance measures these reports do not have.")
+NOT_RECORDED = "not recorded"
 
 CODEC_ORDER = ("h264", "hevc", "vvc", "av1", "vp9", "av2")
 CODEC_NAMES = {"h264": "H.264", "hevc": "HEVC", "vvc": "VVC", "av1": "AV1", "vp9": "VP9",
@@ -70,14 +66,30 @@ REFERENCES = (
 METRIC_TUNES = ("psnr", "ssim")
 #: The report's metric keys, in the pages' order (J first: the composite).
 METRICS = ("j", "psnr_yuv", "vmaf_v1", "ms_ssim")
-#: The timing series' machines (procedure section 2): the short name and how it is timed.
+
+
+@dataclass(frozen=True)
+class Machine:
+    """A timing series of procedure section 2: the pages' selector label, the instance type,
+    and how it is timed (section 6, with its measured half-load against alone factor)."""
+    label: str
+    name: str
+    about: str
+
+
+#: The timing series (procedure sections 2 and 6), x86 first: the pages open on it.
 MACHINES = {
-    "c8i": ("c8i.2xlarge (Intel Granite Rapids)",
-            "AWS c8i.2xlarge (Intel Granite Rapids, 8 vCPU), one encode at a time on vCPU 1"),
-    "c8g": ("c8g.2xlarge (Graviton 4)",
-            "AWS c8g.2xlarge (Graviton 4), one encode at a time on one core"),
+    "c8i": Machine("x86 (Intel Granite Rapids)", "c8i.metal-48xl (Intel Granite Rapids)",
+                   "AWS c8i.metal-48xl (bare metal; Intel Xeon 6975P-C, Granite Rapids, 96 "
+                   "cores), loaded speed at half load: one longest-first queue of the machine's "
+                   "timed jobs on every second physical core (against alone, ×1.00-1.07, "
+                   "procedure section 6)"),
+    "c8g": Machine("Arm (Graviton 4)", "c8g.metal-24xl (Graviton 4)",
+                   "AWS c8g.metal-24xl (bare metal; Graviton 4, 96 cores), with the aarch64 "
+                   "builds, loaded speed at half load: one longest-first queue of the machine's "
+                   "timed jobs on every second physical core (against alone, ×1.01-1.23, "
+                   "procedure section 6)"),
 }
-MODES = {"cbr": "CBR", "qp": "Fixed QP"}
 
 
 @dataclass(frozen=True)
@@ -96,34 +108,26 @@ DATASETS = (
     Dataset("aomctc", "AOM-CTC", "the AOM common test conditions' sequences "
                                  "(eval/clipset/aomctc_bp3.manifest.json), A2 included"),
 )
-#: Below this share of the view's clips, the common set is too thin to lead with: the pages
-#: open on each family's own anchor-valid clips and say so (owner, 2026-11-24: AOM-CTC CBR,
-#: 9 of 34).
-THIN_COMMON_SHARE = 0.4
-#: The build record of the binaries a run used (tools/anchors/build_anchors.sh --opt and
-#: tools/dev/pgo_build.sh write it; procedure section 3): BUILD.json (ours), build-flags.json
-#: and SHA256SUMS (the references).
-DEFAULT_BUILD_STORE = Path.home() / "nanocodec-data" / "anchors" / "x86_64-opt-bp3"
+#: The report's headline set of a family averaged over the common set; a +drop row's headline
+#: is its own clips (section 9).
+COMMON_HEADLINE = "common set"
 OWN_BINARY = "nanocodec"
-#: The reference encoders: the name shown, its entry in build-flags.json's `tools`, and the
-#: programs of it a run manifest hashes.
+#: The reference encoders: the name shown and the programs of it a report's provenance names.
 REFERENCE_BUILDS = (
-    ("x264", "x264", ("x264",)),
-    ("x265", "x265", ("x265",)),
-    ("SVT-AV1", "svtav1", ("SvtAv1EncApp",)),
-    ("libaom", "libaom", ("aomenc", "svc_encoder_rtc")),
-    ("libvpx", "libvpx", ("vpxenc",)),
-    ("Kvazaar", "kvazaar", ("kvazaar",)),
-    ("VVenC", "vvenc", ("vvencFFapp",)),
-    ("openh264", "openh264", ("openh264-harness",)),
+    ("x264", ("x264",)),
+    ("x265", ("x265",)),
+    ("SVT-AV1", ("SvtAv1EncApp",)),
+    ("libaom", ("aomenc", "svc_encoder_rtc")),
+    ("libvpx", ("vpxenc",)),
+    ("Kvazaar", ("kvazaar",)),
+    ("VVenC", ("vvencFFapp",)),
+    ("openh264", ("openh264-harness",)),
 )
 COMMIT_SHOWN = 9
-SET_COMMON = "common"
-SET_OWN = "own"
 
 
-def report_path(bench: Path, dataset: str, mode: str, series: str) -> Path:
-    return bench / f"bp3-{dataset}-{mode}-{series}-report" / "report.json"
+def report_path(reports: Path, dataset: str, machine: str) -> Path:
+    return reports / f"{dataset}-{machine}.json"
 
 
 def procedure_version() -> str:
@@ -165,11 +169,13 @@ def finite(value):
 
 
 def family_values(row: dict, dropped: dict) -> dict:
-    """One family's figures in a view: both clip sets' BDs, speed, compliance, lost clips."""
+    """One family's figures in a view: its headline BDs (the common set; a +drop row's own
+    clips) and the clips they average, its own anchor-valid clip count, speed, compliance."""
+    common = row["headline_set"] == COMMON_HEADLINE
     return finite({
-        SET_COMMON: row["bd"], SET_OWN: row["bd_own_set"],
-        "clips": row["clips"], "own_clips": row["own_clips"], "lost": len(row["missing"]),
-        "headline_set": row["headline_set"],
+        "bd": row["bd"] if common else row["bd_own_set"],
+        "clips": row["clips"] if common else row["own_clips"], "own_only": not common,
+        "own_clips": row["own_clips"], "lost": len(row["missing"]),
         "speed": row["speed_mpix_per_cpu_s"], "speed_raw": row["speed_raw_mpix_per_cpu_s"],
         "speed_clips": row["speed_clips"],
         "compliance": row["compliance"], "exclusion_check": row["exclusion_check"],
@@ -194,10 +200,6 @@ def same_streams(families: dict) -> dict[str, str]:
     return twins
 
 
-def read_json(path: Path) -> dict:
-    return json.loads(path.read_text()) if path.is_file() else {}
-
-
 def commit_date(commit: str) -> str | None:
     """A commit's date in UTC as git records it, or None where this checkout lacks it."""
     shown = subprocess.run(
@@ -206,39 +208,28 @@ def commit_date(commit: str) -> str | None:
     return shown.stdout.strip() or None
 
 
-def build_identity(manifests: list[dict], store: Path, checked: dict | None = None) -> dict:
-    """The builds a report's runs coded with, from the build record whose SHA-256s equal the
-    run manifests' (never from a name): ours (commit, its date, version, how it was built)
-    and each reference encoder (pinned ref and commit, LTO, PGO). A binary the record does
-    not hold with that hash is None: the pages print it as not recorded."""
-    used: dict[str, set[str]] = {}
-    for m in manifests:
-        for name, sha in m["binaries"].items():
-            used.setdefault(name, set()).add(sha)
-    sums = {}
-    if (store / "SHA256SUMS").is_file():
-        for line in (store / "SHA256SUMS").read_text().splitlines():
-            sha, name = line.split()
-            sums[Path(name).name] = sha
-    ours = read_json(store / "BUILD.json").get(OWN_BINARY)
-    own = None
-    # a mixed report (our families re-measured beside reused references) names the one build
-    # its nanocodec families were coded with (V25 per family); the reused runs' manifests
-    # also hash the earlier build, which coded none of the points shown
-    proven = (checked or {}).get(OWN_BINARY, {}).get("sha256")
-    if ours and (proven == ours["sha256"] if proven else used.get(OWN_BINARY) == {ours["sha256"]}):
-        own = {"commit": ours["commit"][:COMMIT_SHOWN], "date": commit_date(ours["commit"]),
-               "version": ours["version"].removesuffix(ours["commit"]).strip(),
-               "build": ours["build"], "sha256": ours["sha256"]}
-    tools = read_json(store / "build-flags.json").get("tools", {})
+def build_identity(encoders: dict, used: set[str]) -> dict:
+    """The builds a report's points were coded with, as its provenance checked them by SHA-256
+    against the build records (V25): ours (commit, its date, version, how it was built) and
+    each reference encoder the runs used (`used`: their manifests' programs; pinned ref and
+    commit, LTO, PGO). A binary the provenance does not name is None: the pages print it as
+    not recorded."""
+    ours = encoders.get(OWN_BINARY)
+    own = ours and {
+        "commit": ours["commit"][:COMMIT_SHOWN], "date": commit_date(ours["commit"]),
+        "version": ours["version"].removesuffix(ours["commit"]).strip(),
+        "build": ours["build"], "sha256": ours["sha256"]}
     references = []
-    for name, key, programs in REFERENCE_BUILDS:
-        hashed = [p for p in programs if p in used]
-        known = key in tools and hashed and all(used[p] == {sums.get(p)} for p in hashed)
+    for name, programs in REFERENCE_BUILDS:
+        if not used.intersection(programs):
+            continue
+        tool = next((encoders[p] for p in programs if p in encoders), None)
         references.append({"name": name, "programs": list(programs)} | (
-            {"version": tools[key]["ref"], "commit": tools[key]["commit"][:COMMIT_SHOWN],
-             "lto": tools[key]["lto"], "pgo": tools[key]["pgo"]} if known else {"version": None}))
-    return {"nanocodec": own, "references": references, "record": str(store)}
+            {"version": tool["ref"], "commit": tool["commit"][:COMMIT_SHOWN],
+             "lto": tool["lto"], "pgo": tool["pgo"]} if tool else {"version": None}))
+    stores = sorted({e["store"] for e in encoders.values() if e.get("store")})
+    return {"nanocodec": own or None, "references": references,
+            "record": ", ".join(stores) or NOT_RECORDED}
 
 
 def recorded(manifests: list[dict], key: str) -> list[dict]:
@@ -247,24 +238,22 @@ def recorded(manifests: list[dict], key: str) -> list[dict]:
     return [e for i, e in enumerate(entries) if e not in entries[:i]]
 
 
-def view(dataset: Dataset, mode: str, series: str, path: Path, store: Path) -> dict:
-    """One report (a dataset in a rate mode, timed on one series) as a page view."""
+def view(dataset: Dataset, machine: str, path: Path) -> dict:
+    """One report (a dataset timed on one machine) as a page view."""
     report = json.loads(path.read_text())
-    body = report["series"][series]
+    body = report["series"][machine]
     families = body["families"]
     twins = same_streams(families)
-    thin = body["common_clips"] < THIN_COMMON_SHARE * body["view_clips"]
-    # the builds the report's points were coded with, as its provenance checked them (V25)
-    checked = report.get("provenance", {}).get("encoders", {})
+    provenance = report.get("provenance", {})
+    checked = provenance.get("encoders", {})
     manifests = report["manifests"]
     return {
-        "id": f"{dataset.key}-{mode}", "dataset": dataset.key, "rate_mode": mode,
+        "id": f"{dataset.key}-{machine}", "dataset": dataset.key, "machine": machine,
+        "procedure": (provenance.get("procedure") or {}).get("report") or NOT_RECORDED,
         "view_clips": body["view_clips"], "common_clips": body["common_clips"],
-        "primary_set": SET_OWN if thin else SET_COMMON,
         "zero_line": body["zero_line"], "front": body["front"],
-        "machine_name": MACHINES[series][0], "machine": MACHINES[series][1],
-        "timing_series": report["timing_series"] or series,
-        "quality_series": report["quality_series"] or series,
+        "timing_series": report["timing_series"] or machine,
+        "quality_series": report["quality_series"] or machine,
         "phase_name": manifests[0]["phase_name"], "phase": manifests[0]["phase"],
         "procedure_commits": sorted({m["procedure_commit"] for m in manifests}),
         "patches": recorded(manifests, "patches"),
@@ -272,7 +261,7 @@ def view(dataset: Dataset, mode: str, series: str, path: Path, store: Path) -> d
         "binaries": manifests[0]["binaries"] | {
             name: encoder["sha256"] for name, encoder in checked.items()
             if name in manifests[0]["binaries"] and encoder.get("sha256")},
-        "build": build_identity(manifests, store, checked),
+        "build": build_identity(checked, set(manifests[0]["binaries"])),
         "envelope": report["envelope"], "speed_provisional": report["speed_provisional"],
         "refused_windows": report["refused_boxes"],
         "same_streams": twins, "source": str(path),
@@ -281,23 +270,27 @@ def view(dataset: Dataset, mode: str, series: str, path: Path, store: Path) -> d
     }
 
 
-def site_data(bench: Path, series: str, store: Path = DEFAULT_BUILD_STORE) -> dict:
-    """Every report found under `bench`, and the ones not there yet."""
+def machines() -> dict:
+    """The timing machines as the pages show them, in the selector's order."""
+    return {key: {"label": m.label, "name": m.name, "about": m.about} for key, m in MACHINES.items()}
+
+
+def site_data(reports: Path) -> dict:
+    """Every report found under `reports`, on every machine, and the ones not there yet."""
     views, missing = [], []
-    for dataset in DATASETS:
-        for mode in MODES:
-            path = report_path(bench, dataset.key, mode, series)
+    for machine in MACHINES:
+        for dataset in DATASETS:
+            path = report_path(reports, dataset.key, machine)
             if path.is_file():
-                views.append(view(dataset, mode, series, path, store))
+                views.append(view(dataset, machine, path))
             else:
-                missing.append({"id": f"{dataset.key}-{mode}", "dataset": dataset.key,
-                                "rate_mode": mode, "path": str(path)})
+                missing.append({"id": f"{dataset.key}-{machine}", "dataset": dataset.key,
+                                "machine": machine, "path": str(path)})
     families = sorted({f for v in views for f in v["values"]})
     return {
-        "procedure": UNRECORDED_PROCEDURE, "preview": PREVIEW,
-        "procedure_note": UNRECORDED_NOTE.format(current=procedure_version()),
+        "preview": PREVIEW, "current_procedure": procedure_version(),
         "datasets": {d.key: {"name": d.name, "about": d.about} for d in DATASETS},
-        "modes": MODES, "metrics": list(METRICS),
+        "machines": machines(), "metrics": list(METRICS),
         "codecs": CODEC_NAMES, "codec_order": list(CODEC_ORDER),
         "points": {f: describe(f) for f in families},
         "views": views, "missing": missing,
@@ -324,24 +317,23 @@ def write_site(data: dict, out: Path, history: dict | None = None) -> Path:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True, help="the preview directory (absolute)")
-    ap.add_argument("--bench", type=Path, default=DEFAULT_BENCH,
-                    help="where the bp3-<dataset>-<mode>-<series>-report directories are")
-    ap.add_argument("--series", default="c8i", choices=sorted(MACHINES),
-                    help="the timing series")
-    ap.add_argument("--build-store", type=Path, default=DEFAULT_BUILD_STORE,
-                    help="the build record of the runs' binaries (BUILD.json, build-flags.json)")
+    ap.add_argument("--reports", type=Path, default=DEFAULT_REPORTS,
+                    help="where the <dataset>-<machine>.json reports are")
     ap.add_argument("--history", type=Path, default=preview_history.DEFAULT_HISTORY,
-                    help="the history run's directory (days.json, reports/<day>/<mode>/)")
+                    help="the history run's directory (days.json, reports/<day>/cbr/)")
     ap.add_argument("--captions", type=Path, default=preview_history.DEFAULT_CAPTIONS,
                     help="the earlier history page's captions (their structural landings)")
     a = ap.parse_args(argv)
     if not a.out.is_absolute():
         ap.error("--out takes an absolute path")
-    data = site_data(a.bench, a.series, a.build_store)
-    shared = {"procedure": procedure_version(), "preview": PREVIEW,
-              "machine_name": MACHINES[a.series][0], "machine": MACHINES[a.series][1],
-              "codecs": CODEC_NAMES}
+    data = site_data(a.reports)
+    shared = {"preview": PREVIEW, "machines": machines(), "codecs": CODEC_NAMES}
     history = preview_history.history_data(a.history, a.captions, shared, describe, finite)
+    # the BP-4 history reports: their shape is not known to this preview yet, so the page lists
+    # each as found (not read) or not there yet
+    history["bp4_reports"] = {
+        m: {"path": str(path), "found": path.is_file()}
+        for m in MACHINES for path in [report_path(a.reports, preview_history.BP4_NAME, m)]}
     index = write_site(data, a.out, history)
     print(f"history: {history['status']}")
     for v in data["views"]:

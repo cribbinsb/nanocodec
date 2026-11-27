@@ -8,7 +8,7 @@
   <title>nanocodec benchmark results (internal preview)</title>
   <link rel="stylesheet" href="../site-header.css">
   <link rel="stylesheet" href="site.css">
-  <style>.build-identity { margin-top: 8px; } .build-identity .dim { color: var(--muted); } .not-recorded { color: #c62828; }</style>
+  <style>.build-identity { margin-top: 8px; } .build-identity .dim { color: var(--muted); } .not-recorded { color: #c62828; } .results-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 18px; } .machine-picker .control { flex-direction: row; align-items: center; gap: 8px; padding: 4px 0; }</style>
 </head>
 <body>
 <header class="site-header"><a class="brand" href="./"><span class="brand-mark" aria-hidden="true">▦</span> nano<span>codec</span></a><nav class="site-sections" aria-label="Site"><a href="./" aria-current="page">Results (internal preview)</a></nav></header>
@@ -20,16 +20,17 @@
     <a href="compliance.html">Rate compliance</a>
     <a href="method.html">Method</a>
   </nav>
+  <div class="machine-picker"></div>
 </div>
 <main>
   <h1>Bits against speed</h1>
-  <p class="lede">Every nanocodec preset and every reference encoder of the benchmark procedure, each on one CPU core, compared with one zero line. Lower is fewer bits for the same quality; right is faster. Pick the dataset, the rate mode, the clip set and the metric.</p>
+  <p class="lede">Every nanocodec preset and every reference encoder of the benchmark procedure, each timed at half load on one machine (x86 or Arm), compared with one zero line, in CBR. Lower is fewer bits for the same quality; right is faster. Pick the timing machine, the dataset and the metric.</p>
   <div class="disclaimer preview-banner" role="note"><strong>Internal preview — not published.</strong></div>
   <div class="disclaimer">
     <strong>Our own measurements.</strong> BD-J is the mean of the BD-rates on PSNR-YUV, VMAF v1 and MS-SSIM, each
-    against x264 medium at its default tune; no subjective test was run. The common set averages every family over
-    the same clips; "all anchor-valid clips" averages each family over its own clips, so families can differ in
-    clips there. For our own rows, read both: the table shows them side by side. The references are measured only at
+    against x264 medium at its default tune; no subjective test was run. Every BD averages every family over the
+    same clips (the common set), except the +drop rows, each over its own clips; the table also gives each
+    family's own anchor-valid clip count. The references are measured only at
     the low-delay, one-thread settings of the procedure; their other modes may do better.
   </div>
 

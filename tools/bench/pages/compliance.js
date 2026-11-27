@@ -1,8 +1,8 @@
-// Rate compliance (compliance.html): for each CBR view, every encoder's figures from the one
+// Rate compliance (compliance.html): for each dataset on the chosen timing machine, every encoder's figures from the one
 // external bucket replay (procedure section 8), and the exclusion check of each family that
 // lost clips (section 9). Data: data/bp3.json (tools/bench/preview.py).
 import { el, fail, loadData, pct, table } from './common.js';
-import { banner, statement, viewTitle } from './bp3.js';
+import { banner, chosenMachine, machinePicker, statement, viewTitle, viewsOn } from './bp3.js';
 
 const share = (value) => `${(100 * value).toFixed(2)}%`;
 // The bucket replay's two measures (report.py): drained at the stream's own achieved rate (the
@@ -48,8 +48,13 @@ async function main() {
   const root = document.getElementById('compliance');
   try {
     const data = await loadData('bp3');
-    banner(data);
-    root.replaceChildren(...data.views.filter((v) => v.rate_mode === 'cbr').map((v) => section(data, v)));
+    const show = (machine) => {
+      banner(data, machine);
+      const views = viewsOn(data, machine);
+      root.replaceChildren(...(views.length ? views.map((v) => section(data, v)) : [el('p', { class: 'note' }, 'No report found on this machine yet.')]));
+    };
+    machinePicker(data.machines, chosenMachine(data.machines), show);
+    show(chosenMachine(data.machines));
   } catch (error) {
     fail(root, error);
   }

@@ -8,7 +8,7 @@
   <title>nanocodec front history (internal preview)</title>
   <link rel="stylesheet" href="../site-header.css">
   <link rel="stylesheet" href="site.css">
-  <style>.build-identity { margin-top: 8px; } .build-identity .dim { color: var(--muted); } .not-recorded { color: #c62828; } .day-control label > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .day-control { min-width: 0; } html { overflow-y: scroll; }</style>
+  <style>.build-identity { margin-top: 8px; } .build-identity .dim { color: var(--muted); } .not-recorded { color: #c62828; } .results-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 18px; } .machine-picker .control { flex-direction: row; align-items: center; gap: 8px; padding: 4px 0; } .day-control label > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .day-control { min-width: 0; } html { overflow-y: scroll; }</style>
 </head>
 <body>
 <header class="site-header"><a class="brand" href="./"><span class="brand-mark" aria-hidden="true">▦</span> nano<span>codec</span></a><nav class="site-sections" aria-label="Site"><a href="./" aria-current="page">Results (internal preview)</a></nav></header>
@@ -20,6 +20,7 @@
     <a href="compliance.html">Rate compliance</a>
     <a href="method.html">Method</a>
   </nav>
+  <div class="machine-picker"></div>
 </div>
 <main>
   <h1>History of the front</h1>
@@ -31,6 +32,7 @@
     <ul class="history-notes"></ul>
   </div>
 
+  <p class="disclaimer history-absent" role="note" hidden></p>
   <section id="history" aria-label="History animation">
     <div class="controls">
       <button type="button" class="play" aria-pressed="false">Play</button>
@@ -39,7 +41,7 @@
     </div>
     <div class="chart-card">
       <div class="frame-head">
-        <p class="chart-title">BD-J vs x264 medium, default tune (--tune zerolatency), against single-thread encode speed</p>
+        <p class="chart-title">BD-J vs x264 medium, default tune (--tune zerolatency), against encode speed</p>
         <p class="chart-sub"><span class="frame-day"></span> · common set · bold: our Pareto frontier that day (over every codec and preset, or one codec's: Front of), bars its 95 % bootstrap intervals over clips · orange: references, measured once on the history clips, benchmark of 2026-11-24 (each over its own anchor-valid clips), dashed: their front · faint: earlier frames' frontiers · lower is fewer bits, right is faster · Internal preview — not published</p>
         <p class="chart-sub frame-presets"></p>
         <p class="chart-sub frame-compliance"></p>

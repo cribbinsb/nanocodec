@@ -1,14 +1,15 @@
-"""The history page's data for the local BP-3 preview (tools/bench/preview.py).
+"""The history page's data for the local benchmark preview (tools/bench/preview.py).
 
-One frame per day's build, from the per-day benchmark reports the history run writes
-(tools/bench/history_plan.py and report.py `--mode`):
+One frame per day's build, from the per-day CBR benchmark reports the history run writes
+(tools/bench/history_plan.py and report.py `--mode`; the run's Fixed QP reports are not shown,
+BP-4 being CBR only):
 
     <history>/days.json                              [{day, commit, full, codecs}]
-    <history>/reports/<day>/<cbr|qp>/report.json     the report stage's JSON, one per rate mode
+    <history>/reports/<day>/cbr/report.json          the report stage's JSON
     <history>/reports/<day>/conditions.json          the day's conditions, adaptations and note
 
-A day is finished when its report.json exists (it is written in one go); an unfinished day or
-mode is listed with the reason, never drawn. Every figure is a report's: our families' common
+A day is finished when its report.json exists (it is written in one go); an unfinished day is
+listed with the reason, never drawn. Every figure is a report's: our families' common
 set BD-J and speed per frame, the reference encoders' from the newest frame that has them (they
 are fixed builds), and each day's compliance as the worst over our families.
 """
@@ -25,11 +26,20 @@ DEFAULT_HISTORY = Path.home() / "nanocodec-data" / "bench" / "history-days"
 DEFAULT_CAPTIONS = Path.home() / "nanocodec-data" / "work" / "history-anim" / "captions-draft.json"
 DATA_NAME = "bp3-history.json"
 OWN_PREFIX = "nanocodec-"
-MODES = ("cbr", "qp")
+MODE = "cbr"
+#: The BP-4 history reports' name in the main reports directory (`history-<machine>.json`),
+#: listed on the page until this preview reads them.
+BP4_NAME = "history"
+#: How the history run's points are timed: BP-3's one-encode boxes, until the history builds are
+#: re-timed under BP-4 (procedure section 14, T31).
+BP3_MACHINE_NAME = "one encode at a time on c8i.2xlarge (Intel Granite Rapids)"
+BP3_TIMING = ("AWS c8i.2xlarge (Intel Granite Rapids, 8 vCPU), one encode at a time on vCPU 1: "
+              "the BP-3 timing; the history builds are re-timed under BP-4 later (procedure "
+              "section 14)")
 COMMIT_SHOWN = 9
 #: Why a day has no CBR frame (the first CBR rate control landed on 2026-11-07, 2c8eb080f; the
 #: history run's CBR series starts with the 2026-11-09 build).
-NO_CBR = "Fixed QP only: the history run's CBR series starts with the 2026-11-09 build"
+NO_CBR = "no CBR series: the history run's CBR series starts with the 2026-11-09 build"
 UNFINISHED = "not finished yet (no report)"
 #: The history clips' record, written beside the reports from the one clip-list definition
 #: (eval/clipset/history-set.json through tools/bench/history_clips.py): the clip counts, how
@@ -66,8 +76,8 @@ def subset_note(subset: dict) -> str:
 
 
 NOTES = (
-    "CBR and Fixed QP are separate views. CBR starts with the 2026-11-09 build; 2026-11-06 to "
-    "2026-11-08 are Fixed QP only (2026-11-06 has no CBR rate control at all; it first landed on "
+    "CBR only. The history run's CBR series starts with the 2026-11-09 build; 2026-11-06 to "
+    "2026-11-08 are not shown (2026-11-06 has no CBR rate control at all; it first landed on "
     "2026-11-07).",
     "Conditions, every day: strict buffer (bound 1.0) and the first key frame's lookahead off. "
     "Builds from before --strict-buffer (2026-11-22) set the bound with rate.recode_overflow=1.0; "
@@ -109,10 +119,10 @@ def reference_point(row: dict) -> dict:
             "speed": row.get("speed_mpix_per_cpu_s"), "clips": row.get("own_clips")}
 
 
-def references(reports: Path, mode: str, describe, finite) -> dict | None:
-    """The reference encoders as fixed points: reports/references/<mode>/report.json, the
+def references(reports: Path, describe, finite) -> dict | None:
+    """The reference encoders as fixed points: reports/references/cbr/report.json, the
     main "ours" benchmark's stored runs restricted to the history clips."""
-    report = read_json(reports / REFERENCES_DIR / mode / "report.json")
+    report = read_json(reports / REFERENCES_DIR / MODE / "report.json")
     if not report:
         return None
     body = series_of(report)
@@ -181,7 +191,7 @@ def measured_compliance(measured: dict) -> list[dict]:
             if measured.get(key) is not None]
 
 
-def mode_view(report: dict, describe) -> dict:
+def day_view(report: dict) -> dict:
     body = series_of(report)
     families = body["families"]
     return {
@@ -191,6 +201,8 @@ def mode_view(report: dict, describe) -> dict:
         "compliance": compliance(families),
         "encoder_failures": len(report.get("encoder_failures") or {}),
         "provenance": dig(report, "provenance", "encoders", "nanocodec"),
+        "procedure": dig(report, "provenance", "procedure", "report"),
+        "series": next(iter(report["series"])),
     }
 
 
@@ -198,34 +210,30 @@ def caption(captions: dict, day: str) -> list[str]:
     return list((captions.get(day) or {}).get("structural") or [])
 
 
-def frame(day: dict, reports: Path, captions: dict, describe, finite, absent: dict) -> dict | None:
-    """One day's frame, or None when neither mode has a report yet."""
+def frame(day: dict, reports: Path, captions: dict, finite, absent: dict) -> dict | None:
+    """One day's frame, or None (its reason in `absent`) when it has no CBR report."""
     date = day["day"]
-    views = {}
     conditions = read_json(reports / date / "conditions.json") or {}
-    for mode in MODES:
-        if mode == "cbr" and not conditions.get("cbr", True):
-            # such a day's CBR report holds the zero line only: there is no CBR series
-            views[mode], absent[f"{date}/{mode}"] = None, NO_CBR
-            continue
-        report = read_json(reports / date / mode / "report.json")
-        views[mode] = finite(mode_view(report, describe)) if report else None
-        if not report:
-            absent[f"{date}/{mode}"] = UNFINISHED
-    if views["cbr"] and conditions.get("measured"):
-        views["cbr"]["compliance"] = measured_compliance(conditions["measured"])
-    if not any(views.values()):
+    if not conditions.get("cbr", True):
+        # such a day's CBR report holds the zero line only: there is no CBR series
+        absent[date] = NO_CBR
         return None
+    report = read_json(reports / date / MODE / "report.json")
+    if not report:
+        absent[date] = UNFINISHED
+        return None
+    view = finite(day_view(report))
+    if conditions.get("measured"):
+        view["compliance"] = measured_compliance(conditions["measured"])
     rungs: dict[str, list[str]] = {}
-    for view in filter(None, views.values()):
-        for key in view["values"]:
-            codec, _, preset = key.partition("@")
-            if preset not in rungs.setdefault(codec, []):
-                rungs[codec].append(preset)
+    for key in view["values"]:
+        codec, _, preset = key.partition("@")
+        if preset not in rungs.setdefault(codec, []):
+            rungs[codec].append(preset)
     return {
         "id": date, "label": day.get("label", date), "tick": day.get("tick", date[5:]),
         "commit": day["commit"][:COMMIT_SHOWN], "commit_date": day.get("commit_date"),
-        "codecs": day["codecs"].split(), "rungs": rungs, "views": views,
+        "codecs": day["codecs"].split(), "rungs": rungs, "view": view,
         "adaptations": conditions.get("adaptations") or {}, "note": conditions.get("note"),
         "checks": conditions.get("checks"), "caption": caption(captions, date),
     }
@@ -233,22 +241,26 @@ def frame(day: dict, reports: Path, captions: dict, describe, finite, absent: di
 
 def history_data(history: Path, captions_path: Path, shared: dict, describe, finite) -> dict:
     """The history page's data from whatever days are finished; `shared` is the preview's
-    procedure, preview and machine names."""
+    name and the machines of its selector. The history's own timing machine is its reports'
+    series, timed as BP3_TIMING."""
     days = read_json(history / "days.json") or []
     days += read_json(history / "reports" / "extra.json") or []  # labelled builds beside the days
     captions = read_json(captions_path) or {}
     absent: dict[str, str] = {}
-    frames = [f for f in (frame(d, history / "reports", captions, describe, finite, absent)
+    frames = [f for f in (frame(d, history / "reports", captions, finite, absent)
                           for d in days) if f]
-    refs = {mode: references(history / "reports", mode, describe, finite) for mode in MODES}
-    done = sum(1 for f in frames for v in f["views"].values() if v)
+    procedures = sorted({f["view"]["procedure"] for f in frames if f["view"]["procedure"]})
+    series = sorted({f["view"]["series"] for f in frames})
     subset = read_json(history / "reports" / SUBSET_FILE)
     return shared | {
         # a history without a recorded subset (reports/subset.json) says nothing about it
-        "modes": {"cbr": "CBR", "qp": "Fixed QP"},
+        "procedure": ", ".join(procedures) or "not recorded",
+        "series": series[0] if len(series) == 1 else None, "machine_name": BP3_MACHINE_NAME,
+        "machine_about": BP3_TIMING,
         "subset": {"clips": subset["clips"] if subset else None},
-        "notes": [*([subset_note(subset)] if subset else []), *NOTES], "frames": frames, "references": refs, "absent": absent,
-        "status": f"{len(frames)} of {len(days)} builds have a finished report ({done} mode "
-                  f"reports); the rest are not drawn.",
+        "notes": [*([subset_note(subset)] if subset else []), *NOTES], "frames": frames,
+        "references": references(history / "reports", describe, finite), "absent": absent,
+        "status": f"{len(frames)} of {len(days)} builds have a finished CBR report; the rest "
+                  "are not drawn.",
         "source": str(history / "reports"),
     }

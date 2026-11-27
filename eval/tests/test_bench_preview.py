@@ -1,4 +1,4 @@
-"""tools/bench/preview.py: a benchmark report as the BP-3 pages' data, figures unchanged."""
+"""tools/bench/preview.py: a benchmark report as the results pages' data, figures unchanged."""
 import json
 import sys
 from pathlib import Path
@@ -12,17 +12,13 @@ import preview as bench_site  # noqa: E402
 SERIES = "c8i"
 BINARIES = {"nanocodec": "aa", "x264": "bb", "x265": "cc"}
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
-
-
-def build_store(path, own_sha="aa"):
-    """A build record: ours at COMMIT, x264 with the run's hash, x265 with another."""
-    path.mkdir()
-    (path / "BUILD.json").write_text(json.dumps({"nanocodec": {
-        "commit": COMMIT, "version": f"nanocodec 9.9.9 {COMMIT}", "sha256": own_sha, "build": "PGO"}}))
-    (path / "SHA256SUMS").write_text("bb  bin/x264\nzz  bin/x265\n")
-    tool = {"ref": "v1", "commit": COMMIT, "lto": "yes", "pgo": "yes"}
-    (path / "build-flags.json").write_text(json.dumps({"tools": {"x264": tool, "x265": tool}}))
-    return path
+#: A report's provenance: ours at COMMIT and x264 checked; x265 ran but is not recorded.
+ENCODERS = {
+    "nanocodec": {"commit": COMMIT, "version": f"nanocodec 9.9.9 {COMMIT}", "sha256": "aa",
+                  "build": "PGO", "store": "x86_64-opt-bp4"},
+    "x264": {"ref": "v1", "commit": COMMIT, "lto": "yes", "pgo": "yes", "sha256": "bb",
+             "store": "x86_64-opt-bp4"},
+}
 
 
 def bd(mean):
@@ -38,19 +34,20 @@ def row(mean, own_mean=None, drop=False, clips=3):
             "exclusion_check": {"missing_clips": 1, "ours_bd_j_on_missing": float("nan")}}
 
 
-def write_report(bench, dataset, mode, families, view_clips=10, common_clips=8):
-    path = bench_site.report_path(bench, dataset, mode, SERIES)
-    path.parent.mkdir(parents=True)
+def write_report(reports, dataset, families, view_clips=10, common_clips=8, series=SERIES):
+    path = bench_site.report_path(reports, dataset, series)
+    path.parent.mkdir(parents=True, exist_ok=True)
     zero = {"j": "x264-medium", "vmaf_v1": "x264-medium", "psnr_yuv": "x264-medium~psnr",
             "ms_ssim": "x264-medium~ssim"}
     path.write_text(json.dumps({
         "manifests": [{"procedure_commit": "abc", "phase": {"INIT_MS": 1000},
                        "phase_name": "interim", "binaries": BINARIES}],
-        "series": {SERIES: {"view_clips": view_clips, "common_clips": common_clips,
+        "provenance": {"encoders": ENCODERS, "procedure": {"report": "BP-4.0"}},
+        "series": {series: {"view_clips": view_clips, "common_clips": common_clips,
                             "families": families, "zero_line": zero, "front": ["x264-medium"]}},
         "speed_provisional": False, "envelope": True, "envelope_dropped": {},
         "v6_failures": [], "refused_boxes": {}, "quality_series": "c8a",
-        "timing_series": SERIES}))
+        "timing_series": series}))
 
 
 FAMILIES = {"x264-medium": row(0.0), "x264-medium~psnr": row(-5.0), "nanocodec-av1@fast": row(-30.0, -28.0),
@@ -58,33 +55,37 @@ FAMILIES = {"x264-medium": row(0.0), "x264-medium~psnr": row(-5.0), "nanocodec-a
             "openh264-baseline~aq": row(20.0)}
 
 
-def test_a_report_becomes_a_view_with_its_own_figures(tmp_path):
-    write_report(tmp_path, "ours", "cbr", FAMILIES)
-    data = bench_site.site_data(tmp_path, SERIES)
+def test_a_report_becomes_a_view_with_its_common_set_figures(tmp_path):
+    write_report(tmp_path, "ours", FAMILIES)
+    data = bench_site.site_data(tmp_path)
     (view,) = data["views"]
     ours = view["values"]["nanocodec-av1@fast"]
-    assert ours["common"]["j"] == {"mean": -30.0, "low": -31.0, "high": -29.0}
-    assert ours["own"]["j"]["mean"] == -28.0 and (ours["clips"], ours["own_clips"], ours["lost"]) == (3, 4, 1)
+    assert ours["bd"]["j"] == {"mean": -30.0, "low": -31.0, "high": -29.0}
+    assert (ours["clips"], ours["own_clips"], ours["lost"], ours["own_only"]) == (3, 4, 1, False)
     assert ours["exclusion_check"]["ours_bd_j_on_missing"] is None  # NaN is not JSON
-    assert view["primary_set"] == bench_site.SET_COMMON and data["procedure"] == bench_site.UNRECORDED_PROCEDURE
+    assert (view["machine"], view["procedure"]) == (SERIES, "BP-4.0")
     json.dumps(data, allow_nan=False)
 
 
-def test_missing_reports_are_listed_not_invented(tmp_path):
-    write_report(tmp_path, "ours", "cbr", FAMILIES)
-    data = bench_site.site_data(tmp_path, SERIES)
-    assert {m["id"] for m in data["missing"]} == {"ours-qp", "vc1k-cbr", "vc1k-qp", "aomctc-cbr", "aomctc-qp"}
+def test_a_drop_row_is_over_its_own_clips(tmp_path):
+    write_report(tmp_path, "ours", FAMILIES | {"libvpx-vp9-cpu7+drop": row(4.0, own_mean=6.0, drop=True)})
+    (view,) = bench_site.site_data(tmp_path)["views"]
+    drop = view["values"]["libvpx-vp9-cpu7+drop"]
+    assert (drop["bd"]["j"]["mean"], drop["clips"], drop["own_only"]) == (6.0, 4, True)
 
 
-def test_a_thin_common_set_opens_on_each_familys_own_clips(tmp_path):
-    write_report(tmp_path, "aomctc", "cbr", FAMILIES, view_clips=34, common_clips=9)
-    (view,) = bench_site.site_data(tmp_path, SERIES)["views"]
-    assert view["primary_set"] == bench_site.SET_OWN
+def test_both_machines_are_views_and_missing_reports_are_listed_not_invented(tmp_path):
+    write_report(tmp_path, "ours", FAMILIES)
+    write_report(tmp_path, "vc1k", FAMILIES, series="c8g")
+    data = bench_site.site_data(tmp_path)
+    assert {v["id"] for v in data["views"]} == {"ours-c8i", "vc1k-c8g"}
+    assert {m["id"] for m in data["missing"]} == {"vc1k-c8i", "aomctc-c8i", "ours-c8g", "aomctc-c8g"}
+    assert list(data["machines"]) == ["c8i", "c8g"]  # x86 first: the pages open on it
 
 
 def test_identically_measured_twins_are_shown_once(tmp_path):
-    write_report(tmp_path, "ours", "cbr", FAMILIES)
-    (view,) = bench_site.site_data(tmp_path, SERIES)["views"]
+    write_report(tmp_path, "ours", FAMILIES)
+    (view,) = bench_site.site_data(tmp_path)["views"]
     assert view["same_streams"] == {"openh264-baseline~aq": "openh264-baseline"}
     assert "openh264-baseline~aq" not in view["values"] and "x264-medium~psnr" in view["values"]
 
@@ -102,34 +103,31 @@ def test_families_are_described(family, owner, codec, tuned, drop):
 
 
 def test_the_preview_directory_is_self_contained(tmp_path):
-    write_report(tmp_path / "bench", "ours", "cbr", FAMILIES)
-    index = bench_site.write_site(bench_site.site_data(tmp_path / "bench", SERIES), tmp_path / "out")
+    write_report(tmp_path / "reports", "ours", FAMILIES)
+    index = bench_site.write_site(bench_site.site_data(tmp_path / "reports"), tmp_path / "out")
     assert index.is_file() and (index.parent / "data" / bench_site.DATA_NAME).is_file()
     assert all((index.parent / name).is_file() for name in bench_site.SHARED_ASSETS)
 
 
-def test_the_build_is_the_record_whose_hashes_equal_the_runs(tmp_path):
-    build = bench_site.build_identity([{"binaries": BINARIES}], build_store(tmp_path / "store"))
+def test_the_build_is_the_reports_checked_provenance():
+    build = bench_site.build_identity(ENCODERS, set(BINARIES))
     assert build["nanocodec"]["commit"] == COMMIT[:bench_site.COMMIT_SHOWN]
     assert build["nanocodec"]["version"] == "nanocodec 9.9.9" and build["nanocodec"]["build"] == "PGO"
     versions = {r["name"]: r["version"] for r in build["references"]}
-    assert versions["x264"] == "v1"
-    assert versions["x265"] is None  # another binary than the record's
-    assert versions["libvpx"] is None  # not in the run or the record
+    assert versions == {"x264": "v1", "x265": None}  # x265 ran unrecorded; libvpx did not run
+    assert build["record"] == "x86_64-opt-bp4"
 
 
-def test_a_build_the_record_does_not_hold_is_not_recorded(tmp_path):
-    other = bench_site.build_identity([{"binaries": BINARIES}], build_store(tmp_path / "store", "ff"))
-    none = bench_site.build_identity([{"binaries": BINARIES}], tmp_path / "absent")
-    assert other["nanocodec"] is None and none["nanocodec"] is None
-    assert all(r["version"] is None for r in none["references"])
+def test_a_report_without_provenance_is_not_recorded():
+    none = bench_site.build_identity({}, set(BINARIES))
+    assert none["nanocodec"] is None and all(r["version"] is None for r in none["references"])
 
 
-def history_report(tmp_path, day, mode, families):
-    write_report(tmp_path / "scratch" / day / mode, "ours", mode, families)
-    target = tmp_path / "history" / "reports" / day / mode
+def history_report(tmp_path, day, families):
+    write_report(tmp_path / "scratch" / day, "ours", families)
+    target = tmp_path / "history" / "reports" / day / "cbr"
     target.mkdir(parents=True)
-    source = bench_site.report_path(tmp_path / "scratch" / day / mode, "ours", mode, SERIES)
+    source = bench_site.report_path(tmp_path / "scratch" / day, "ours", SERIES)
     (target / "report.json").write_text(source.read_text())
 
 
@@ -139,23 +137,22 @@ def test_history_frames_are_the_finished_days(tmp_path):
     days = [{"day": d, "commit": COMMIT, "full": COMMIT, "codecs": "av1"}
             for d in ("2026-11-06", "2026-11-09", "2026-11-10")]
     (history / "days.json").write_text(json.dumps(days))
-    history_report(tmp_path, "2026-11-06", "qp", FAMILIES)
-    history_report(tmp_path, "2026-11-09", "cbr", FAMILIES)
-    history_report(tmp_path, "2026-11-06", "cbr", {"x264-medium": row(0.0)})  # zero line only
+    history_report(tmp_path, "2026-11-09", FAMILIES)
+    history_report(tmp_path, "2026-11-06", {"x264-medium": row(0.0)})  # zero line only
     (history / "reports" / "2026-11-06" / "conditions.json").write_text(json.dumps({"cbr": False}))
     data = bench_site.preview_history.history_data(
         history, tmp_path / "no-captions.json", {}, bench_site.describe, bench_site.finite)
-    assert [f["id"] for f in data["frames"]] == ["2026-11-06", "2026-11-09"]  # 11-10: no report
-    first, second = data["frames"]
-    assert first["views"]["cbr"] is None and first["views"]["qp"]["values"]["av1@fast"]["j"] == -30.0
-    assert data["absent"]["2026-11-06/cbr"] == bench_site.preview_history.NO_CBR
-    assert data["absent"]["2026-11-10/qp"] == bench_site.preview_history.UNFINISHED
-    assert second["rungs"] == {"av1": ["fast"]}
-    assert data["references"] == {"cbr": None, "qp": None}
-    history_report(tmp_path, "references", "cbr", FAMILIES)
+    (frame,) = data["frames"]  # 11-06: no CBR series; 11-10: no report
+    assert frame["id"] == "2026-11-09" and frame["view"]["values"]["av1@fast"]["j"] == -30.0
+    assert data["absent"]["2026-11-06"] == bench_site.preview_history.NO_CBR
+    assert data["absent"]["2026-11-10"] == bench_site.preview_history.UNFINISHED
+    assert frame["rungs"] == {"av1": ["fast"]}
+    assert (data["series"], data["procedure"]) == (SERIES, "BP-4.0")
+    assert data["references"] is None
+    history_report(tmp_path, "references", FAMILIES)
     data = bench_site.preview_history.history_data(
         history, tmp_path / "no-captions.json", {}, bench_site.describe, bench_site.finite)
-    refs = data["references"]["cbr"]["values"]
+    refs = data["references"]["values"]
     assert set(refs) == {"x264-medium", "openh264-baseline", "openh264-baseline~aq"}
     assert refs["x264-medium"]["clips"] == 4  # its own anchor-valid clips, not the common set
     json.dumps(data, allow_nan=False)

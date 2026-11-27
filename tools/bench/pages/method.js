@@ -1,8 +1,8 @@
-// How each view was measured (method.html): the provenance each benchmark report carries
+// How each view on the chosen timing machine was measured (method.html): the provenance each benchmark report carries
 // (procedure commits, phase, series, clip counts, zero lines, envelope drops, refused timing
 // windows, patches, exceptions, binaries). Data: data/bp3.json (tools/bench/preview.py).
 import { el, fail, loadData, table } from './common.js';
-import { SHORT, banner, statement, viewTitle, zeroName } from './bp3.js';
+import { SHORT, banner, chosenMachine, machinePicker, statement, viewTitle, viewsOn, zeroName } from './bp3.js';
 
 const SHA_SHOWN = 16;
 
@@ -12,15 +12,14 @@ function section(data, view) {
   const twins = Object.entries(view.same_streams);
   const rows = [
     ['Report', el('code', {}, view.source)],
-    ['Procedure', `${data.procedure}; run manifests at commits ${view.procedure_commits.map((c) => c.slice(0, 9)).join(', ')}`],
-    ['Timing machine', `${view.machine} (series ${view.timing_series})`],
+    ['Procedure', `${view.procedure} (the report's record); run manifests at commits ${view.procedure_commits.map((c) => c.slice(0, 9)).join(', ')}`],
+    ['Timing machine', `${data.machines[view.machine].about} (series ${view.timing_series})`],
     ['Quality series', view.quality_series === view.timing_series ? `${view.quality_series} (the timed streams)` : `${view.quality_series}; the timed streams equal them byte for byte`],
     ['Phase', `${view.phase_name} (${Object.entries(view.phase).map(([k, v]) => `${k} ${v}`).join(', ')})`],
     ['nanocodec build', view.build.nanocodec ? `commit ${view.build.nanocodec.commit} (${view.build.nanocodec.date || 'date not recorded'}); ${view.build.nanocodec.version}; ${view.build.nanocodec.build}; SHA-256 ${view.build.nanocodec.sha256.slice(0, SHA_SHOWN)}` : el('strong', { class: 'not-recorded' }, 'not recorded')],
     ...view.build.references.map((r) => [`${r.name} build`, r.version ? `${r.version} (${r.commit}); LTO: ${r.lto}; PGO: ${r.pgo}` : el('strong', { class: 'not-recorded' }, 'not recorded')]),
     ['Build record', el('code', {}, view.build.record)],
     ['Clips', `${view.view_clips} in the view; ${view.common_clips} in the common set`],
-    ['Opens on', view.primary_set === 'own' ? 'each family’s own anchor-valid clips (the common set is thin)' : 'the common set'],
     ['Zero line', data.metrics.map((m) => `${SHORT[m]}: ${zeroName(view, m)}`).join('; ')],
     ['Monotone envelope', view.envelope ? `on; ${dropped} points dropped over all families and metrics` : 'off'],
     ['Speed', view.speed_provisional ? 'provisional (a timing check failed)' : 'every timing check passed for the times used'],
@@ -47,8 +46,13 @@ async function main() {
   const root = document.getElementById('method');
   try {
     const data = await loadData('bp3');
-    banner(data);
-    root.replaceChildren(...data.views.map((v) => section(data, v)));
+    const show = (machine) => {
+      banner(data, machine);
+      const views = viewsOn(data, machine);
+      root.replaceChildren(...(views.length ? views.map((v) => section(data, v)) : [el('p', { class: 'note' }, 'No report found on this machine yet.')]));
+    };
+    machinePicker(data.machines, chosenMachine(data.machines), show);
+    show(chosenMachine(data.machines));
   } catch (error) {
     fail(root, error);
   }
