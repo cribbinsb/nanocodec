@@ -72,21 +72,45 @@ impl TrellisQuantizer {
         let max_level = quantizer.max_level;
         self.candidates.clear();
         self.candidates.reserve(eob);
-        for &p in scan {
-            let pos = usize::from(p);
-            let step = if pos == 0 { dc_step } else { ac_step };
+        if let Some((&dc_p, ac_scan)) = scan.split_first() {
+            let pos = usize::from(dc_p);
             let magnitude = i64::from(coeffs[pos].unsigned_abs());
             let plain = u32::from(levels[pos].unsigned_abs());
-            let past_half = 2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * step;
+            let past_half = 2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * dc_step;
             let nearest = if past_half && (plain as i32) < max_level {
                 plain + 1
             } else {
                 plain
             };
             self.candidates.push(Candidates::around(nearest, |level| {
-                let error = (magnitude - ((i64::from(level) * step) >> log_scale)) as f64;
+                let error = (magnitude - ((i64::from(level) * dc_step) >> log_scale)) as f64;
                 (error * error * to_sse) as f32
             }));
+            for &p in ac_scan {
+                let pos = usize::from(p);
+                let magnitude = i64::from(coeffs[pos].unsigned_abs());
+                let plain = u32::from(levels[pos].unsigned_abs());
+                if plain == 0 && (magnitude << (log_scale + 1)) < ac_step {
+                    let error = magnitude as f64;
+                    self.candidates.push(Candidates {
+                        levels: [0, 0, 0],
+                        distortion: [(error * error * to_sse) as f32, 0.0, 0.0],
+                        count: 1,
+                    });
+                    continue;
+                }
+                let past_half =
+                    2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * ac_step;
+                let nearest = if past_half && (plain as i32) < max_level {
+                    plain + 1
+                } else {
+                    plain
+                };
+                self.candidates.push(Candidates::around(nearest, |level| {
+                    let error = (magnitude - ((i64::from(level) * ac_step) >> log_scale)) as f64;
+                    (error * error * to_sse) as f32
+                }));
+            }
         }
         self.chosen.resize(eob, 0);
         let coded = self.search.quantize(
