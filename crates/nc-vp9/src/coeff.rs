@@ -396,6 +396,15 @@ fn emit_tokens(
     }
 }
 
+/// One past the last nonzero level of `levels` in `order`'s scan (0: none).
+fn scanned_eob(levels: &[i32], order: &ScanOrder) -> usize {
+    order
+        .scan
+        .iter()
+        .rposition(|&p| levels[usize::from(p)] != 0)
+        .map_or(0, |c| c + 1)
+}
+
 /// [`emit_tokens`] with a token cache of `AREA` (the transform's area).
 #[inline]
 fn emit_tokens_sized<const AREA: usize>(
@@ -409,14 +418,7 @@ fn emit_tokens_sized<const AREA: usize>(
 ) {
     debug_assert_eq!(model.tx.area(), AREA);
     let order = scan_order(model.tx, model.ty);
-    debug_assert_eq!(
-        eob,
-        order
-            .scan
-            .iter()
-            .rposition(|&p| levels[usize::from(p)] != 0)
-            .map_or(0, |c| c + 1)
-    );
+    debug_assert_eq!(eob, scanned_eob(levels, &order));
     let bands: &[u8] = if AREA == 16 {
         &tables::BANDS_4X4
     } else {
