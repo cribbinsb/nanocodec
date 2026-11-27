@@ -48,6 +48,9 @@ pub struct ContextState {
     /// Scan index of the current sub-block; `None` before the block's last
     /// level is coded.
     sub_block: Option<u8>,
+    /// Cached `prevCsbf` pattern (0..4) of the current sub-block, derived from
+    /// `coded` and `sub_block` on sub-block entry.
+    sub_block_pattern: u8,
     /// Whether the current sub-block holds the block's last level (its
     /// `coded_sub_block_flag` is inferred).
     in_last_sub_block: bool,
@@ -200,9 +203,17 @@ impl<'a> RateModel<'a> {
         if is_last {
             state.in_last_sub_block = true;
             state.sub_block = Some(sub_block as u8);
+            state.sub_block_pattern = 0;
         } else if state.sub_block != Some(sub_block as u8) {
             bits += self.close_sub_block(state);
             state.sub_block = Some(sub_block as u8);
+            state.sub_block_pattern = if self.side() > 1 {
+                let (xs, ys) = self.scan.sub_blocks[sub_block];
+                u8::from(self.is_coded(state, xs + 1, ys))
+                    | (u8::from(self.is_coded(state, xs, ys + 1)) << 1)
+            } else {
+                0
+            };
             state.in_last_sub_block = false;
             state.count = 0;
             state.zero_bits = 0.0;
@@ -212,14 +223,8 @@ impl<'a> RateModel<'a> {
         // DC of a coded sub-block (not the first) with no other level.
         let inferred = in_sub == 0 && sub_block > 0 && state.count == 0;
         let significance = (!is_last && !inferred).then(|| {
-            let pattern = if self.side() > 1 {
-                let (xs, ys) = self.scan.sub_blocks[sub_block];
-                usize::from(self.is_coded(state, xs + 1, ys))
-                    | (usize::from(self.is_coded(state, xs, ys + 1)) << 1)
-            } else {
-                0
-            };
-            let ctx = self.sig_cases[usize::from(sub_block == 0)][pattern][in_sub];
+            let ctx = self.sig_cases[usize::from(sub_block == 0)]
+                [usize::from(state.sub_block_pattern)][in_sub];
             self.contexts.sig_coeff_flag[usize::from(ctx)]
         });
         Position {
@@ -320,6 +325,7 @@ impl CoeffRateModel for RateModel<'_> {
         ContextState {
             coded: 0,
             sub_block: None,
+            sub_block_pattern: 0,
             in_last_sub_block: false,
             count: 0,
             greater1: GREATER1_INITIAL,
