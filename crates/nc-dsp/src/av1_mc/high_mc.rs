@@ -1325,6 +1325,15 @@ pub(crate) unsafe fn unscaled_put_halves<
     let (zero, max_v) = (V::splat(0), V::splat(depth.max() as i16));
     let r0 = inter_round0(depth);
     if vy_id {
+        #[cfg(target_arch = "x86_64")]
+        if ICL && {
+            // SAFETY: the windows above and full ICL dispatch cover this entry.
+            unsafe {
+                horizontal_icl::try_filter::<W, true>((src_p, ss), (dst_p.cast(), ds), h, fx, depth)
+            }
+        } {
+            return;
+        }
         let sink = PutHalvesSink::<V, W, FILTER_BITS> {
             dst_p,
             ds,
@@ -1458,6 +1467,21 @@ pub(crate) unsafe fn unscaled_prep_halves<
     let r0 = inter_round0(depth);
     let round = (1 << (r0 - 1)) - (bias << r0);
     if vy_id {
+        #[cfg(target_arch = "x86_64")]
+        if ICL && {
+            // SAFETY: the windows above and full ICL dispatch cover this entry.
+            unsafe {
+                horizontal_icl::try_filter::<W, false>(
+                    (src_p, ss),
+                    (dst_p.cast(), ds),
+                    h,
+                    fx,
+                    depth,
+                )
+            }
+        } {
+            return;
+        }
         // SAFETY: window and even height `h` validated above.
         unsafe {
             if depth.bits() == 12 {
