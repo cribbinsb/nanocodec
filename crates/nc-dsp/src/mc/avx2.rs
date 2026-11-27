@@ -201,6 +201,8 @@ macro_rules! width_kernels {
             unsafe {
                 if $width <= 16 && fx == 0 && fy != 0 && h.is_multiple_of(2) {
                     h264_vertical::predict::<$width>(src, ss, dst, ds, h, fy);
+                } else if $width <= 8 && fx & fy & 1 != 0 && h.is_multiple_of(2) {
+                    h264_vertical::diagonal::<$width>(src, ss, dst, ds, h, (fx, fy));
                 } else {
                     generic::h264_luma::<$lanes>(src, ss, dst, ds, $width, h, fx, fy);
                 }
@@ -273,6 +275,8 @@ unsafe fn h264_luma_phase<
     unsafe {
         if FX == 0 && FY != 0 {
             h264_vertical::predict::<W>(src, ss, dst, ds, H, FY);
+        } else if W <= 8 && FX & FY & 1 != 0 {
+            h264_vertical::diagonal::<W>(src, ss, dst, ds, H, (FX, FY));
         } else {
             generic::h264_luma::<V>(src, ss, dst, ds, W, H, FX, FY);
         }

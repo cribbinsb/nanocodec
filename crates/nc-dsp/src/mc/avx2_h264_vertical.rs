@@ -78,7 +78,7 @@ pub(super) unsafe fn predict<const W: usize>(
         if W == 16 {
             wide((source, ss), (output, ds), height, phase);
         } else {
-            narrow::<W>((source, ss), (output, ds), height, phase);
+            narrow::<W>((source, ss), (output, ds), height, phase, None);
         }
     }
 }
@@ -90,6 +90,7 @@ unsafe fn narrow<const W: usize>(
     (output, ds): (*mut u8, usize),
     height: usize,
     phase: usize,
+    horizontal: Option<*const u8>,
 ) {
     // SAFETY: the input rows include the five-tap halo after the last output.
     unsafe {
@@ -126,7 +127,9 @@ unsafe fn narrow<const W: usize>(
                 );
                 pack128(words)
             };
-            if phase & 1 != 0 {
+            if let Some(top) = horizontal {
+                bytes = _mm_avg_epu8(bytes, horizontal_pair::<W>(top.add(y * ss), ss, &w256));
+            } else if phase & 1 != 0 {
                 let (a, b) = if phase == 1 { (r2, r3) } else { (r3, r4) };
                 let integer = if W == 4 {
                     _mm_unpacklo_epi32(a, b)
@@ -187,5 +190,58 @@ unsafe fn wide(
             pairs = [p2, p3, p4, p5];
             (r2, r3, r4) = (r4, r5, r6);
         }
+    }
+}
+
+/// Two horizontal halves packed as two adjacent four- or eight-byte rows.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn horizontal_pair<const W: usize>(
+    source: *const u8,
+    stride: usize,
+    weights: &[__m256i; 3],
+) -> __m128i {
+    // SAFETY: the caller provides W + 5 readable bytes on each row.
+    let sum =
+        unsafe { crate::mc::avx2_byte_dot::two_rows::<3, W>(source, source.add(stride), weights) };
+    let words = _mm256_mulhrs_epi16(sum, _mm256_set1_epi16(1024));
+    if W == 4 {
+        let lo = _mm256_castsi256_si128(words);
+        let hi = _mm256_extracti128_si256::<1>(words);
+        let both = _mm_unpacklo_epi64(lo, hi);
+        _mm_packus_epi16(both, both)
+    } else {
+        pack128(words)
+    }
+}
+
+/// Diagonal quarter-pel outputs average a vertical and a horizontal half.
+/// The tap groups follow libavc. Each pair of halves stays in registers
+/// until the average is stored.
+/// # Safety
+/// AVX2 is available, width is 4 or 8, height is even, and both offsets
+/// are 1 or 3.
+#[target_feature(enable = "avx2")]
+#[inline]
+pub(super) unsafe fn diagonal<const W: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    height: usize,
+    (fx, fy): (usize, usize),
+) {
+    crate::mc::generic::check_h264_window(src, ss, dst, ds, (W, height, 5));
+    // SAFETY: the checked source covers all six filter taps of both
+    // passes and the one-sample shifts.
+    unsafe {
+        let source = src.as_ptr();
+        narrow::<W>(
+            (source.add(2 + fx / 2), ss),
+            (dst.as_mut_ptr(), ds),
+            height,
+            2,
+            Some(source.add((2 + fy / 2) * ss)),
+        );
     }
 }
