@@ -748,6 +748,16 @@ pub(crate) unsafe fn unscaled_put_lanes<V: I16Pairs, const W: usize, const ICL: 
     let (zero, max_v) = (V::splat(0), V::splat(depth.max() as i16));
     let r0 = inter_round0(depth);
     if vy_id {
+        #[cfg(target_arch = "x86_64")]
+        if ICL && {
+            // SAFETY: the entry checked the complete eight-tap source
+            // and destination, and the table selects the full ICL tier.
+            unsafe {
+                horizontal_icl::try_filter::<W, true>((src_p, ss), (dst_p.cast(), ds), h, fx, depth)
+            }
+        } {
+            return;
+        }
         let sink = PutSink::<V, FILTER_BITS> {
             dst_p,
             ds,
@@ -870,6 +880,22 @@ pub(crate) unsafe fn unscaled_prep_lanes<V: I16Pairs, const W: usize, const ICL:
     let r0 = inter_round0(depth);
     let round = (1 << (r0 - 1)) - (bias << r0);
     if vy_id {
+        #[cfg(target_arch = "x86_64")]
+        if ICL && {
+            // SAFETY: the entry checked the complete eight-tap source
+            // and destination, and the table selects the full ICL tier.
+            unsafe {
+                horizontal_icl::try_filter::<W, false>(
+                    (src_p, ss),
+                    (dst_p.cast(), ds),
+                    h,
+                    fx,
+                    depth,
+                )
+            }
+        } {
+            return;
+        }
         // SAFETY: window and destination validated above.
         unsafe {
             if depth.bits() == 12 {
@@ -1787,6 +1813,9 @@ pub(crate) unsafe fn warp8x8_u16_lanes<V: I16x8Shuffles>(
 }
 
 // ------------------------------------------------------ ISA Instantiations --
+
+#[cfg(target_arch = "x86_64")]
+mod horizontal_icl;
 
 #[cfg(target_arch = "x86_64")]
 mod vertical_icl;

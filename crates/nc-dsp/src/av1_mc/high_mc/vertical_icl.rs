@@ -130,12 +130,11 @@ unsafe fn rows<const PAIRS: usize, const PUT: bool, const SHIFT: u32>(
     }
 }
 
-// LLVM expands several of the sixteen-wide intrinsic accumulators into
-// separate multiply-add and add instructions. Keep the independent
-// two-row chains in this exact instruction form for the ICL entry.
+// LLVM can separate the intrinsic into multiply-add and add instructions.
+// Keep the independent horizontal and vertical chains in word-dot form.
 #[inline]
 #[target_feature(enable = "avx512f,avx512vnni")]
-unsafe fn dot_word(mut sum: __m512i, pixels: __m512i, taps: __m512i) -> __m512i {
+pub(super) unsafe fn dot_word(mut sum: __m512i, pixels: __m512i, taps: __m512i) -> __m512i {
     // SAFETY: the target feature enables the register class and instruction.
     unsafe {
         core::arch::asm!(
