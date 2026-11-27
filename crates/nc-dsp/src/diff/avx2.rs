@@ -211,9 +211,13 @@ macro_rules! width_kernels {
             pred_stride: usize,
             h: usize,
         ) -> Variance {
-            // SAFETY: AVX2 is enabled for this function.
+            // SAFETY: AVX2 is enabled and dispatch validates the block.
             unsafe {
-                $stats::variance::<$stats_lanes, $width>(src, src_stride, pred, pred_stride, h)
+                if $width == 16 {
+                    x86_narrow::variance_w16(src, src_stride, pred, pred_stride, h)
+                } else {
+                    $stats::variance::<$stats_lanes, $width>(src, src_stride, pred, pred_stride, h)
+                }
             }
         }
 

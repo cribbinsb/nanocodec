@@ -1274,6 +1274,8 @@ BSD-2-Clause and AOM Patent License (the libaom notices
 above). Four-wide row packing, exact-size tails and optional prediction/source
 statistics follow our block
 contracts; the scalar reference and NEON/SIMD128 implementations remain independent.
+The AVX2 sixteen-wide variance also follows the same file's
+`variance16_kernel_avx2` memory-operand row inserts and low/high byte pairing.
 
 `crates/nc-dsp/src/sample/avx512.rs` also reviews that file's full-width
 load and widened sum layout. Its pair sums derive from our AVX2 code;
