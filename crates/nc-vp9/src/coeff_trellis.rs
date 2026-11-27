@@ -142,6 +142,7 @@ impl<'a> RateModel<'a> {
 
 /// Bits of a magnitude above one: the Pareto tail tokens and their extra
 /// bits (`write_magnitude`).
+#[inline]
 fn magnitude_bits(magnitude: i32, pivot: u8) -> f32 {
     let mut bits = 0.0;
     write_magnitude(
@@ -186,21 +187,17 @@ impl ForwardCoeffRateModel for RateModel<'_> {
         } else {
             0.0
         };
+        let zero_bits = more + bit_cost(false, probs[1]);
+        let nz_bit = bit_cost(true, probs[1]);
+        let sign_bits = bit_cost(false, SIGN_PROBABILITY);
+        let one_bits = more + (nz_bit + bit_cost(false, probs[2]) + 0.0 + sign_bits);
+        let gt1_prefix = nz_bit + bit_cost(true, probs[2]);
         for (&level, bits) in levels.iter().zip(bits) {
-            *bits = more
-                + if level == 0 {
-                    bit_cost(false, probs[1])
-                } else {
-                    let tail = if level > 1 {
-                        magnitude_bits(level as i32, probs[2])
-                    } else {
-                        0.0
-                    };
-                    bit_cost(true, probs[1])
-                        + bit_cost(level > 1, probs[2])
-                        + tail
-                        + bit_cost(false, SIGN_PROBABILITY)
-                };
+            *bits = match level {
+                0 => zero_bits,
+                1 => one_bits,
+                _ => more + (gt1_prefix + magnitude_bits(level as i32, probs[2]) + sign_bits),
+            };
         }
     }
 

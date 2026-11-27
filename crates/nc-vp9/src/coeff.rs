@@ -206,6 +206,7 @@ fn scan_order(tx: TxSize, ty: TxType) -> ScanOrder {
     }
 }
 
+#[inline]
 fn band(tx: TxSize, c: usize) -> usize {
     usize::from(if tx == TxSize::Tx4 {
         tables::BANDS_4X4[c]
@@ -215,6 +216,7 @@ fn band(tx: TxSize, c: usize) -> usize {
 }
 
 /// `vp9_pt_energy_class` of a token magnitude.
+#[inline]
 fn energy(magnitude: i32) -> u8 {
     match magnitude {
         0 => 0,
@@ -227,6 +229,7 @@ fn energy(magnitude: i32) -> u8 {
 }
 
 /// Context of scan position `c` from its two already-coded neighbours.
+#[inline]
 fn context(cache: &[u8], c: usize, initial: usize, neighbors: &[u16]) -> usize {
     if c == 0 {
         initial
@@ -287,8 +290,19 @@ impl<'a> Coder<'a> {
 /// Emit a magnitude above one: its Pareto tail bits (each with the tail
 /// node it codes, `Some(0..PARETO_NODES)`; their probabilities follow the
 /// pivot) and its category's extra bits (`None`: fixed probabilities).
+#[inline]
 fn write_magnitude(emit: &mut impl FnMut(bool, u8, Option<usize>), value: i32, pivot: u8) {
-    let token = BASE.iter().rposition(|&base| value >= base).unwrap();
+    let token = if value <= 4 {
+        (value - 2) as usize
+    } else if value < 11 {
+        if value < 7 { 3 } else { 4 }
+    } else if value < 35 {
+        if value < 19 { 5 } else { 6 }
+    } else if value < 67 {
+        7
+    } else {
+        8
+    };
     let (code, length) = TAIL_CODES[token];
     let probs = &tables::PARETO[usize::from(pivot) - 1];
     let mut node = 0;
@@ -342,6 +356,7 @@ fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8, categories: &Categorie
 /// Emit the token bits of raster-order `levels`, whose end of block is
 /// `eob` ([`end_of_block`]), with neighbour context `initial`, counting
 /// them when `counts` is given.
+#[inline]
 fn emit_tokens(
     levels: &[i32],
     eob: usize,
@@ -382,6 +397,7 @@ fn emit_tokens(
 }
 
 /// [`emit_tokens`] with a token cache of `AREA` (the transform's area).
+#[inline]
 fn emit_tokens_sized<const AREA: usize>(
     levels: &[i32],
     eob: usize,
@@ -401,24 +417,24 @@ fn emit_tokens_sized<const AREA: usize>(
             .rposition(|&p| levels[usize::from(p)] != 0)
             .map_or(0, |c| c + 1)
     );
+    let bands: &[u8] = if AREA == 16 {
+        &tables::BANDS_4X4
+    } else {
+        &tables::BANDS_8X8_PLUS
+    };
     let mut cache = [0u8; AREA];
     let mut needs_eob = true;
-    for (c, &position) in order.scan.iter().enumerate() {
-        let (b, ctx) = (
-            band(model.tx, c),
-            context(&cache, c, initial, order.neighbors),
-        );
+    for (c, &position) in order.scan[..eob].iter().enumerate() {
+        let b = usize::from(bands[c]);
+        let ctx = context(&cache, c, initial, order.neighbors);
         let probs = &probs[b][ctx];
         let mut count = counts.as_deref_mut().map(|counts| &mut counts[b][ctx]);
         if needs_eob {
             if let Some(count) = count.as_deref_mut() {
                 count.eob_branch += 1;
-                if c == eob {
-                    count.tokens[EOB_MODEL_TOKEN] += 1;
-                }
             }
             emit(
-                c < eob,
+                true,
                 probs[0],
                 Some(Node {
                     band: b,
@@ -426,9 +442,6 @@ fn emit_tokens_sized<const AREA: usize>(
                     index: 0,
                 }),
             );
-            if c == eob {
-                break;
-            }
         }
         let value = levels[usize::from(position)];
         let magnitude = value.abs();
@@ -476,6 +489,25 @@ fn emit_tokens_sized<const AREA: usize>(
             emit(value < 0, 128, None);
         }
         cache[usize::from(position)] = energy(magnitude);
+    }
+    if eob < AREA {
+        debug_assert!(needs_eob);
+        let b = usize::from(bands[eob]);
+        let ctx = context(&cache, eob, initial, order.neighbors);
+        if let Some(counts) = counts {
+            let count = &mut counts[b][ctx];
+            count.eob_branch += 1;
+            count.tokens[EOB_MODEL_TOKEN] += 1;
+        }
+        emit(
+            false,
+            probs[b][ctx][0],
+            Some(Node {
+                band: b,
+                ctx,
+                index: 0,
+            }),
+        );
     }
 }
 
