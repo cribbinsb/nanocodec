@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The official H.264, HEVC, VVC, AV1 and VP9 conformance corpora through the browser
-# module, both builds (web/pkg: SIMD128; web/pkg/relaxed: plus relaxed SIMD),
+# module, all three builds (web/pkg: SIMD128; web/pkg/relaxed: plus relaxed SIMD;
+# web/pkg/scalar: no SIMD, for engines without it),
 # under node, split into per-picture packets (IVF frames, or Annex-B access
 # units) as the page's tools split them
 # (tools/web/conformance-runner.mjs has the comparison). The native corpus runs
@@ -37,7 +38,7 @@ for suite in "${SUITES[@]}"; do
         status=1
     fi
 done
-for pkg in "$REPO/web/pkg" "$REPO/web/pkg/relaxed"; do
+for pkg in "$REPO/web/pkg" "$REPO/web/pkg/relaxed" "$REPO/web/pkg/scalar"; do
     for suite in "${SUITES[@]}"; do
         read -r codec _ manifest extra <<< "$suite"
         [[ -n ${intact[$codec]:-} ]] || continue

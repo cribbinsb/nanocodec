@@ -77,6 +77,67 @@ per stream) and strips SEI/metadata as the benchmark does (`nceval.streamstrip`)
 - The page's nanocodec side is still the live WASM encoder of the page build; there are no
   pre-encoded nanocodec streams.
 
+## Every engine, and a scalar fallback (2026-11-27, browser-engines)
+
+The module and the page were tested in Chromium only. `tools/web/browser_engines.py`
+now runs them in Playwright's headless Chromium, Firefox and WebKit (Safari's engine):
+
+- `conformance`: the official corpora (as `tools/ci/wasm_conformance.sh`) decoded inside
+  the engine's page by module workers (`tools/web/engine-conformance.{html,mjs}`,
+  `-worker.mjs`, MD5 in JS: `md5.mjs`), with the build `web/wasm.js` picks there.
+- `smoke`: `web/tests/browser-product-smoke.py --engine E` (the demo end to end).
+- `all --out DIR`: both, every engine, plus Chromium without SIMD; writes `DIR/engines.json`.
+  Every run is headless with DISPLAY and WAYLAND_DISPLAY unset (owner, 2026-11-27: test
+  windows stole his focus); headless Firefox then has no WebGL2 and the smoke checks the
+  CPU display path there.
+  The nightly verifier calls it (`tools/ci/nightly_checks.sh`, check `browser-engines`).
+
+Host setup: Playwright 1.60 has only Ubuntu 24.04 builds for our 26.04 hosts
+(`PLAYWRIGHT_HOST_PLATFORM_OVERRIDE`, set by the script); WebKit also lacks five 24.04
+libraries, which `tools/web/webkit_host_libs.sh` unpacks under
+`$NC_DATA_ROOT/tools/webkit-noble-libs` (no root needed) and `tools/web/webkit-minibrowser.sh`
+adds to its library path. The build box also needs `libgtk-3-0t64` for Firefox
+(`nc_remote_provision.sh`). `python3 -m playwright install firefox webkit` needs
+`PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1` there.
+
+What broke and was fixed:
+
+- WebKit: the clip decoder (WebCodecs over GStreamer) gave its first frame only after 18
+  samples, and `clip-source.js` never fed more than 16: the page stayed on "Loading codec
+  workers". It now feeds one sample at a time past the bound while a frame is waited for
+  and the decoder has taken everything (`dequeue`).
+- WebKit: a 640x338 clip came out as 640x337 NV12; nc-web's NV12 path needed even sizes
+  ("Invalid frame size"). Odd sizes now work (unit test `odd_sized_nv12_matches_i420`).
+- WebKit: H.264 decoded with wrong chroma in 51 of the 110 required official streams,
+  nondeterministically (picture counts right, MD5s wrong; the scalar build and every other
+  engine exact). JavaScriptCore's optimizing WebAssembly tier (OMG) miscompiles
+  `nc_dsp::deblock::simd128::chroma_pair` (`h264_bytes::chroma_pair` on both planes):
+  `JSC_useOMGJIT=0` or `JSC_useBBQJIT=0` hid it, and bisecting
+  `JSC_wasmFunctionIndexRangeToCompile` (with `JSC_thresholdForOMGOptimize{AfterWarmUp,Soon}=50`
+  to tier up early) named the one function (index 1578 of the stripped module, matched by
+  body to a build with names: `CARGO_PROFILE_WEB_STRIP=false`). Plain scalar reads in place
+  of its lane loads did not help. The SIMD128 table now filters the two planes one after the
+  other with the single-plane kernel; WebKit then matched on the failing set twice. The
+  exact instruction JSC gets wrong is not known; worth a WebKit bug report with the module.
+- NOT FIXED, WebKit: 203 of 221 VVC streams (the 10-bit ones) decode wrong, deterministically;
+  same method named `nc_dsp::vvc_intra::high_simd::simd128::predict_rect` (index 29 of the
+  stripped module; matched by size to a named build). `JSC_useOMGJIT=0` and the scalar build
+  decode them exactly. Next: an alternative path for that kernel in the SIMD128 table (as
+  for chroma_pair), checked with `browser_engines.py conformance --engine webkit --codec vvc`.
+- No WebAssembly SIMD (Safari < 16.4, Firefox < 89, Chrome < 91): the module failed to
+  load. A third build, `web/pkg/scalar` (nc-dsp's scalar kernels; three nc-dsp modules
+  had their cfg widened from wasm32+simd128 to wasm32 so it compiles), is picked by
+  `wasm.js` when a SIMD128 probe does not validate; the page then says it is slower.
+  Decode at 720p is 3.7-6.4x slower than SIMD128 (H.264 4.9x, AV1 3.7x, VP9 6.4x, node 22,
+  best of three, PC under load). Tested as Chromium with `--js-flags=--no-enable-sse4-1`
+  (V8 then offers no SIMD, as on a CPU without SSE4.1; Firefox 150 has no switch).
+
+Not covered: real Safari (macOS/iOS: other media back ends than WebKit's Linux port),
+mobile browsers, and the webcam in WebKit (Playwright's Linux WebKit refuses
+getUserMedia whatever the mock-capture features; the smoke runs those steps on the test
+scene there). Firefox 150 validates relaxed SIMD, so it gets `pkg/relaxed`; WebKit does not
+and gets `pkg/`. Record: `docs/results/browser-engines-2026-11-27/`.
+
 ## Build: faster publish (2026-11-15, fast-publish)
 
 `tools/web/build.sh` now builds two modules (SIMD128, relaxed) side by side,

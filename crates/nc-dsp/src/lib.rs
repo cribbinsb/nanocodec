@@ -63,7 +63,7 @@ mod intra_runs;
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
+    target_arch = "wasm32"
 ))]
 #[allow(unsafe_code)]
 mod lpf_bytes;
