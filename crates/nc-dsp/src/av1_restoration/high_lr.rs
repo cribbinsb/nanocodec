@@ -1099,8 +1099,7 @@ mod avx512_sgr {
             on,
             around,
             blend,
-            // The complete stripe in `base` amortizes setup across rows.
-            // These wider row kernels still handle the stripe fallback.
+            sgr_stripe: Some(super::super::sgr_avx2::sgr_stripe_icl),
             ..base
         }
     }

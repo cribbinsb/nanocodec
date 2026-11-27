@@ -402,6 +402,9 @@ difference, over our padded stripe window. Its NEON arithmetic
 `looprestoration_common.S` (`sgr_box35_row_h_8bpc_neon`'s `ext` taps and
 widening sums, `sgr_box5_vert_neon`'s saturating `z` and table lookup of
 `x` in place of a division).
+The Ice Lake variant (`sgr_avx2/icl.rs`) follows
+`src/x86/looprestoration_avx512.asm` for VBMI factor lookup, VNNI
+sum-of-squares accumulation and sixteen-lane projection.
 
 The AV1 AVX2 filter intra patches (`crates/nc-dsp/src/av1_intra/avx2.rs`,
 `filter_patches`) follow the byte-pair multiply-adds of `ipred_filter_8bpc`
