@@ -393,7 +393,9 @@ def read_arm(run: Path) -> dict:
 
 def resume(a) -> dict:
     """Take up screens already submitted (their pool requests still queued, the calling process
-    gone): wait for each arm's runs to be routed, then judge them as `screen` would."""
+    gone): adopt their requests (a pool started since drops a request whose screen ended, and
+    removes its streams), wait for each arm's runs to be routed, then judge them as `screen`
+    would."""
     def screen_name(run: str) -> str:
         name = Path(run).name
         for series in SERIES:
@@ -404,6 +406,8 @@ def resume(a) -> dict:
     for name in names:
         runs = {s: RUNS / f"{name}-{s}" for s in SERIES}
         arm = read_arm(runs["c8i"])
+        for series, run in runs.items():  # a pool that restarts codes them again
+            devpool.adopt(series, run)
         a.codec = arm["codec"]
         by_commit.setdefault((arm["commit"], arm["base_commit"]), []).append(
             (Arm(arm["preset"], tuple(arm["params"]), tuple(arm["base_params"])), runs))

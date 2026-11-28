@@ -103,6 +103,19 @@ def submit(series: str, run: Path, jobs: list[dict]) -> Path:
     return path
 
 
+def adopt(series: str, run: Path) -> bool:
+    """Make a screen's request this process's (a resumed screen, `devscreen.py judge`): a pool
+    that starts takes up only the requests whose screen still runs (`unrouted`), so a request
+    left by a screen that ended is coded again only once it is adopted. False when there is
+    no request for the run, or it is already routed."""
+    path = pool_dir(series) / "requests" / f"{run.name}.json"
+    if done(run, series) or not path.exists():
+        return False
+    request = json.loads(path.read_text())
+    submit(series, Path(request["run"]), request["jobs"])
+    return True
+
+
 def running(series: str) -> bool:
     """Whether a driver holds the chip's pool (its lock)."""
     lock = pool_dir(series) / LOCK

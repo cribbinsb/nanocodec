@@ -3,6 +3,7 @@ verdict, and the retired packed screen's refusals."""
 import argparse
 import json
 import math
+import os
 import sys
 import threading
 from pathlib import Path
@@ -321,3 +322,16 @@ def test_a_run_gives_back_its_arm_for_resume(tmp_path, monkeypatch):
         "commit": "d59c940fbd67", "base_commit": None}
     devscreen.write_arm(tmp_path, "vp9", arm, "d59c940fbd67aa", None)
     assert devscreen.read_arm(tmp_path)["commit"] == "d59c940fbd67aa"
+
+
+def test_a_resumed_screen_adopts_its_request(tmp_path, monkeypatch):
+    monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
+    run = tmp_path / "runs" / "r1-c8i"
+    (run / "series" / "c8i").mkdir(parents=True)
+    path = devpool.submit("c8i", run, [{"id": "r1/j"}])
+    path.write_text(json.dumps({**json.loads(path.read_text()), "pid": 0}))  # its screen ended
+    assert devpool.adopt("c8i", run)
+    request = json.loads(path.read_text())
+    assert request["pid"] == os.getpid() and request["jobs"] == [{"id": "r1/j"}]
+    (devpool.series_dir(run, "c8i") / devpool.DONE_MARK).write_text("{}")
+    assert not devpool.adopt("c8i", run)  # routed: nothing to adopt
