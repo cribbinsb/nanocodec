@@ -1301,6 +1301,13 @@ impl CodecBackend for HevcBackend {
         // after the final-check showed HEVC keys pulsing at +1.61 dB).
         // The other HEVC presets pin it off.
         ("rate.key_still_boost", 4.0),
+        // Key-frame trellis λ at half the inter one (`quant.trellis_key_lambda_scale`, as
+        // VVC's `vvc.trellis_key_lambda_scale`): keys keep more levels for the frames that
+        // predict from them. Re-landed 2026-11-28 after 0a0db3584 removed it: without it
+        // static_recovery::hevc_presets_recover fails (frame 17 41.93 vs 42.68 dB); quick
+        // (draw 2026-11-28, medium) L1 J -0.57 % [-1.07, +0.37] n=24, long-window probe
+        // +0.00 % [-0.21, +0.24] n=12 (1/150 and 1/300 keys); no CPU change (λ only).
+        ("quant.trellis_key_lambda_scale", 0.5),
         // The unified structure's reference plan (`structure.unified`,
         // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
         // (key, cadence base) also predict from the high-quality frame before
