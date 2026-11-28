@@ -83,6 +83,7 @@ unsafe fn forward_wide<const N: usize, const C: usize>(
     stride: usize,
     out: &mut [i32],
 ) {
+    const { assert!(N.is_multiple_of(I16x8::LANES)) };
     let (first, second) = Av2TxSize::from_side(N).unwrap().forward_shifts();
     let mut x = [I16x8::splat(0); N];
     let mut y = [[I32x4::splat(0); 2]; N];
@@ -90,7 +91,11 @@ unsafe fn forward_wide<const N: usize, const C: usize>(
 
     for x0 in (0..N).step_by(I16x8::LANES) {
         for (r, lane) in x.iter_mut().enumerate() {
-            *lane = I16x8::load(&residual[r * stride + x0..]);
+            let start = r * stride + x0;
+            // SAFETY: the forward entry validated the input rectangle and
+            // each column tile covers eight samples within the current row.
+            let row = unsafe { residual.get_unchecked(start..start + I16x8::LANES) };
+            *lane = I16x8::load(row);
         }
         forward_dct::<Av2Basis, I16x8, N>(&x, &mut y, C);
         #[expect(

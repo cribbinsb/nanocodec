@@ -4501,10 +4501,18 @@ impl Dsp {
     /// If `residual` does not cover `n` rows at `stride >= n`, or
     /// `out.len() < size.coded_area()`.
     pub fn av2_forward(&self, size: Av2TxSize, residual: &[i16], stride: usize, out: &mut [i32]) {
-        check_square_i16(size.side(), residual.len(), stride);
+        let side = size.side();
+        let span = (side - 1)
+            .checked_mul(stride)
+            .and_then(|last| last.checked_add(side));
+        assert!(
+            stride >= side && span.is_some_and(|span| span <= residual.len()),
+            "residual of {} values at stride {stride} does not cover {side}x{side}",
+            residual.len()
+        );
         check_coeffs(size.coded_side(), out.len());
-        // SAFETY: the table matches a supported ISA (checked in `with_isa`);
-        // the kernel bounds-checks its slices.
+        // SAFETY: the table matches a supported ISA. The checked span covers
+        // every input row and the output covers the coded square.
         unsafe { (self.av2_txfm.forward[size as usize])(residual, stride, out) }
     }
 
@@ -6049,6 +6057,17 @@ mod tests {
                 super::check_covers_i16(size, 3, usize::MAX / 3, "compound");
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "does not cover 16x16")]
+    fn av2_forward_rejects_overflowing_row_span() {
+        super::Dsp::new().av2_forward(
+            super::Av2TxSize::Tx16,
+            &[0; 16 * 16],
+            usize::MAX,
+            &mut [0; 16 * 16],
         );
     }
 

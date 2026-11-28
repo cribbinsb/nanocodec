@@ -465,7 +465,8 @@ mod forward_pass {
     ///
     /// # Safety
     ///
-    /// `V`'s ISA must be available; `V::LANES <= C`.
+    /// `V`'s ISA must be available. The caller checked the complete
+    /// `N`×`N` residual block at `stride` and the `C`×`C` output.
     #[inline(always)]
     pub(crate) unsafe fn forward<V: WordPairLanes, const N: usize, const C: usize>(
         residual: &[i16],
@@ -473,13 +474,17 @@ mod forward_pass {
         shifts: (u32, u32),
         out: &mut [i32],
     ) {
+        const { assert!(V::LANES <= C && N.is_multiple_of(V::LANES)) };
         let lanes = V::LANES;
         let mut x = [V::splat(0); N];
         let mut y = [V::splat(0); N];
         let mut g = [MaybeUninit::<i32>::uninit(); MAX_POINTS * MAX_CODED_SIDE];
         for x0 in (0..N).step_by(lanes) {
             for (r, lane) in x.iter_mut().enumerate() {
-                *lane = V::load_i16(&residual[r * stride + x0..]);
+                let start = r * stride + x0;
+                // SAFETY: x0..x0 + LANES is within row r of the checked block.
+                let row = unsafe { residual.get_unchecked(start..start + lanes) };
+                *lane = V::load_i16(row);
             }
             forward_dct::<V, N, true>(&x, &mut y, C);
             for lane in &mut y[..C] {

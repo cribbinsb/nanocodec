@@ -294,7 +294,8 @@ pub(crate) const DCT_BASIS: [[i8; MAX_POINTS / 2]; MAX_POINTS] = {
 };
 
 /// Forward AV2 DCT: residual (row-major at `stride`) to coded row-major
-/// coefficients.
+/// coefficients. The caller checks the required source rectangle with
+/// overflow-checked geometry and the complete coded destination.
 pub(crate) type Av2ForwardFn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32]);
 /// Inverse AV2 DCT: coded row-major coefficients to the row-major residual.
 /// Coefficient rows and columns from `nonzero` (at most the coded side) on
