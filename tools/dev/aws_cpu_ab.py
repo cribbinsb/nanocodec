@@ -705,8 +705,12 @@ def stage(stage_dir: Path, jobs: list[dict], binaries: dict[str, Path],
         for argv in job["variants"].values():
             file = argv[argv.index("--input") + 1].removeprefix("clips/")
             link = stage_dir / "clips" / f"{file}.zst"
-            if not link.exists():
-                link.symlink_to(clip_files[file])
+            if link.is_symlink():  # a later variant of a clip already linked (exists()
+                continue           # is False for a link whose cut was swept meanwhile)
+            if not Path(clip_files[file]).exists():
+                raise SystemExit(f"refused: the cut clip {clip_files[file]} is gone (swept by "
+                                 "another run's cleanup?); rerun to cut it again")
+            link.symlink_to(clip_files[file])
     (stage_dir / "plan.json").write_text(json.dumps({"jobs": jobs}, indent=1) + "\n")
     for path in BOX_FILES:
         (stage_dir / path.name).symlink_to(path)
