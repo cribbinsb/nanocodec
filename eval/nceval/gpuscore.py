@@ -170,7 +170,11 @@ VRAM_POLL_SECONDS = 15
 #: The scoring service's bounds (SERVICE_SLICE) and its GPU slots.
 #: 800 % and 6G since 2026-11-24 (coordinator: the PC has 30 threads and 48 GB free; at
 #: 400 % three concurrent final-checks would take ~50 min each, one alone took 16.7).
-SCOPE_CPU_QUOTA = os.environ.get("NC_GPU_SCORE_CPU_QUOTA", "800%")
+#: 1600 % since 2026-11-28: at 800 % the slice was throttled in 97-100 % of its periods
+#: while the PC stood 62 % idle and the card at 55-64 %; a quick's 24 L1 candidate points
+#: took 2.7 min to score there against 0.4 min uncontended. The decoders, source decodes
+#: and frame plumbing of scoring are CPU; 16 of the PC's 26 CPUs still leave 10 for agents.
+SCOPE_CPU_QUOTA = os.environ.get("NC_GPU_SCORE_CPU_QUOTA", "1600%")
 #: 10G since 2026-11-24 (coordinator: a 26-screen batch and other commands took the
 #: slice to 6.33 of its 6.44 GB).
 SCOPE_MEMORY_MAX = os.environ.get("NC_GPU_SCORE_MEMORY_MAX", "10G")
