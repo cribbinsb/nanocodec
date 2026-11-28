@@ -1542,6 +1542,14 @@ impl CodecBackend for Av1Backend {
         ("av1.keyframe_chroma_modes", 2.0),
         ("av1.restoration", 2.0),
         ("av1.restoration_luma_taps", 5.0),
+        // Up to four CDEF strength sets on keys (AV2's multi-set search,
+        // docs/analysis/av1-key-intra-2026-11-28.md section 6): key loop J
+        // -0.68 at 1.09x key CPU; nceval.quick (draw 2026-11-28) L1 -0.26
+        // [-0.48, +0.05], probe -0.39 [-0.63, -0.03]; long windows (12
+        // clips) medium -0.03 / -0.58, slow -0.32 / -0.15 at 1 in 150 / 300,
+        // none worse. Not a gain on the speed rungs (fast L1 -0.04, probe
+        // +0.12), which pin it off, as does slower (not screened alone).
+        ("av1.cdef_key_sets", 4.0),
         // Periodic keys planned 3 QP units finer than the inter level, adopted
         // with the key-frame RD partition search (3ebca4466). The search itself
         // is off at medium (reverted 2026-11-22): on the published front's chart

@@ -241,3 +241,42 @@ boxes ~$3, build-box share ~$1).
   modes (HEVC's four by coded cost in the leaf search, `vvc.chroma_search`), H.264 by SATD, VP9
   codes a (y, uv) pair and AV2 its chroma list (`nc-av2/src/intra_modes.rs`). Only AV1 coded every
   key chroma DC or CfL. The type estimate and key-only restoration are AV1 syntax.
+
+## 6. The follow-ups (key-followups, 2026-11-28)
+
+Code landed default off at 880d72eb0 (`preset_identity` 387/387 identical): `quant.trellis_key_states`
+(shared, `TrellisSettings::states_for`, read by H.264, HEVC, AV1, VP9 and AV2), `av1.cdef_key_sets`
+(AV2's multi-set CDEF search on AV1 keys; the candidate grid and the joint luma x chroma selection now
+live in `nc_encoder::cdef_search`, called by both), `planner.key_rd_shape_leaves` and
+`av1.keyframe_tx_type_ranked`. Key loop (`~/nanocodec-data/scratch/key-followups/`, same ten clips;
+J % against the rung's own key, key CPU x):
+
+| idea | rung | key J | key CPU |
+|---|---|---|---|
+| key trellis states 3 / 4 / 8 | AV1 medium | -0.99 / -1.01 / -0.93 | 1.13 / 1.19 / 1.53 |
+| key trellis states 4 | AV1 slow / AV2 medium, slow, slower | -0.71 / -1.02, -0.41, -0.53 | 1.20 / 1.23, 1.29, 1.29 |
+| key trellis states 4 / 8 | HEVC medium | -0.29 / -0.43 | 1.44 / 1.96 |
+| key trellis states 4 | VP9 medium | -0.21 | 1.34 |
+| key trellis states | H.264 medium | identical (no intra trellis; with `h264.trellis_i*` 1 a further -0.4 at 2x) | |
+| CDEF key sets 2 / 4 / 8 | AV1 medium | -0.66 / -0.68 / -0.69 | 1.07 / 1.09 / 1.12 |
+| CDEF key sets 4 | veryfast / fast / slow / slower | -0.63 / -0.72 / -0.67 / -0.63 | 1.04 / 1.06 / 1.03 / 1.03 |
+| key rectangles: all / plan's leaves / leaf-split margin 0.1 | slow | -0.75 / -0.38 / -0.96 | 1.55 / 1.18 / 1.44 |
+| plan's leaves only | slower | +0.27 | 0.72 |
+
+dav1d decoded every multi-set CDEF stream of the loop bit-exactly.
+
+Pool checks. `nceval.quick` (draw 2026-11-28): medium states 3 + CDEF sets 4 L1 -0.78 [-0.93, -0.39],
+probe -0.44; states 3 alone -0.27 [-0.49, -0.02]; CDEF sets 4 alone -0.26 [-0.48, +0.05], probe -0.39
+[-0.63, -0.03]; fast CDEF sets 4 L1 -0.04, probe +0.12; slower CDEF sets + plan's-leaf rectangles L1
+-0.03, probe +0.20 [+0.04, +0.32]; AV2 medium states 4 L1 -0.37 [-0.82, +0.05], probe +0.02. Long windows
+(12 clips, 1 in 150 at 600 f / 1 in 300 at 900 f): medium states 3 + CDEF -0.02 / -0.12, slow +0.13 /
++0.53, the loss from the trellis states on static content (meva_admin_g326 slow 1/300: states 3 J +7.9,
+VMAF +21.6; CDEF sets -0.06); CDEF sets alone medium -0.03 / -0.58, slow -0.32 / -0.15, none worse.
+
+Decision: `av1.cdef_key_sets` 4 in the Default (medium, slow); the speed rungs, slower (not screened
+alone) and the layered presets pin 0. The key trellis states are not adopted anywhere (static-content
+long-window loss on AV1; AV2's probe flat; HEVC and VP9 under their key CPU). Cheaper rectangles,
+the cheaper speed-rung bundle (in the key loop the bundle's key CPU there is mostly the type
+estimate, 31 % of the key; restoration 7 %, chroma modes 5 %; ranking 3 types +0.2-0.35 J at 0.90x,
+unit 256 -0.02 at 0.97x) and larger blocks with transform splits (not rebuilt) are recorded in the
+idea ledger.

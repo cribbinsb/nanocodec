@@ -91,3 +91,7 @@ av1.keyframe_tx_type_search = 0
 av1.keyframe_chroma_modes = 0
 av1.restoration = 0
 av1.restoration_luma_taps = 7
+
+# Multi-set key CDEF (the Default's `av1.cdef_key_sets` 4, 2026-11-28): not screened on the
+# layered presets; off here.
+av1.cdef_key_sets = 0

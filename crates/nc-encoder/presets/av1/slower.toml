@@ -82,3 +82,7 @@ planner.split_override = 0
 # bundle (docs/analysis/av1-key-intra-2026-11-28.md): quick L1 J -0.75 % with the bundle.
 planner.key_rd_shapes = 1
 av1.key_rect_partitions = 1
+
+# Multi-set key CDEF (the Default's `av1.cdef_key_sets` 4, 2026-11-28) is not screened
+# alone on this rung (with planner.key_rd_shape_leaves 0: probe +0.20 %): off here.
+av1.cdef_key_sets = 0

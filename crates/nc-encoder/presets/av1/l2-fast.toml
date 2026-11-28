@@ -129,3 +129,7 @@ av1.keyframe_tx_type_search = 0
 av1.keyframe_chroma_modes = 0
 av1.restoration = 0
 av1.restoration_luma_taps = 7
+
+# Multi-set key CDEF (the Default's `av1.cdef_key_sets` 4, 2026-11-28): no gain at the
+# speed rungs (fast quick L1 -0.04 %, probe +0.12 %); off here.
+av1.cdef_key_sets = 0

@@ -18,6 +18,11 @@ Full record: `docs/analysis/av1-key-intra-2026-11-28.md`.
   `LumaIntra::subsampled_edges`). CfL then competes on coded cost, not prediction gain.
 - **`av1.restoration` 2**: Wiener restoration on key frames only; 5 luma taps
   (`restoration_luma_taps` 5) beat 7 on keys.
+- **`av1.cdef_key_sets`** (default 4 in medium and slow, 0 elsewhere): key frames search up to
+  four CDEF strength sets per 64x64 block with AV2's multi-set search (shared
+  `nc_encoder::select_joint_strength_sets`, `CdefStrengthSets` in the header). Not a gain at the
+  speed rungs. `quant.trellis_key_states`, `planner.key_rd_shape_leaves` and
+  `av1.keyframe_tx_type_ranked` exist default off; why they are off: the analysis doc section 6.
 - Candidate bundle (stage 3 at the time of writing): `keyframe_tx_type_search` 1,
   `restoration` 2, `restoration_luma_taps` 5, `keyframe_chroma_modes` 2 on every rung, slower also
   key rectangles.

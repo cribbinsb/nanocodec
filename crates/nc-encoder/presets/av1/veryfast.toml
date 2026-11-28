@@ -278,3 +278,7 @@ rate.in_frame = 0
 gate.partial_transform_min_quantizer = 0.5
 # The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
 persist.reuse_keys = 2
+
+# Multi-set key CDEF (the Default's `av1.cdef_key_sets` 4, 2026-11-28): no gain at the
+# speed rungs (fast quick L1 -0.04 %, probe +0.12 %); off here.
+av1.cdef_key_sets = 0
