@@ -80,6 +80,7 @@ pub mod labels;
 mod layer;
 mod layer_propagation;
 mod level_shave;
+mod loss_rate;
 mod ltr;
 mod luma_level;
 mod moving_camera;
@@ -193,6 +194,7 @@ pub use key_qp::{
 };
 pub use layer::LayerPosition;
 pub use level_shave::shave_isolated_ones;
+pub use loss_rate::MAX_PACKET_LOSS_RATE;
 pub use ltr::{MAX_REFERENCE_AGE, long_term_requested, long_term_slot, reference_reach};
 pub use luma_level::{LumaLevel, luma_level};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};

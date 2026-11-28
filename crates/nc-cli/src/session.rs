@@ -13,6 +13,8 @@
 //!                 layer S in {0,1}) arrived
 //! loss N [S]      its report that frame/TU N (or spatial layer S in {0,1})
 //!                 is missing arrived
+//! loss-rate P     the transport's packet loss rate P (0..0.5), a hint for
+//!                 loss-aware CBR (`rate.loss_aware=1`; ignored when off)
 //! encode          code the next input frame; reply
 //!                 "frame INDEX key|inter|held|dropped LAYER BYTES REFS [op=S:T layers=B0:B1 [repair=s1]]"
 //! receive N A [E] frame N reaches the receiver: single-layer uses A in {0,1};
@@ -191,6 +193,13 @@ fn serve<B: CodecBackend>(
                 (idx, Some(sid)) => encoder.report_layer_loss(idx, sid),
                 (idx, None) => encoder.report_loss(idx),
             },
+            "loss-rate" => {
+                let rate: f32 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("session: invalid loss-rate '{line}'"))?;
+                encoder.set_packet_loss_rate(rate);
+            }
             "encode" => {
                 let frame = input
                     .encode_next(&mut encoder, None)?

@@ -1531,6 +1531,18 @@ param_group! {
         // all 6 codecs at ~0% CPU and zero extra key bits.
         key_aq_qp: 4.0, [0.0, 12.0],
             "rate control: zero-centered per-block temporal-persistence QP concentration on non-initial key frames (key && f > 0, 0 = off)",
+        loss_aware: 0.0, [0.0, 1.0],
+            "rate control: 1 enables loss-aware CBR — tracks packet loss from receiver feedback (or `rate.loss_rate` / `set_packet_loss_rate`), caps key and inter frame sizes for high whole-frame arrival probability, backs off exponentially on consecutive lost keys, and reinvests saved key bits into following inter frames (0 = off)",
+        loss_rate: 0.0, [0.0, 0.5],
+            "rate control, with `rate.loss_aware`: explicit/initial packet loss fraction (0..0.5; 0 = estimate solely from feedback)",
+        loss_key_prob: 0.20, [0.05, 0.95],
+            "rate control, with `rate.loss_aware`: target whole-key-frame arrival probability `(1 - p)^N` used to derive the key-frame packet cap",
+        loss_inter_prob: 0.10, [0.05, 0.95],
+            "rate control, with `rate.loss_aware`: target whole-inter-frame arrival probability `(1 - p)^N` used to derive the inter/recovery frame packet cap",
+        loss_min_key_packets: 4.0, [1.0, 16.0],
+            "rate control, with `rate.loss_aware`: minimum key-frame packet cap under backoff (1200-byte RTP payloads)",
+        loss_refine_frames: 6.0, [0.0, 30.0],
+            "rate control, with `rate.loss_aware`: inter frames over which bits saved by loss-capping a key frame are reinvested (0 = off)",
         // The horizon 10 -> 5 s with the debit term: 600-frame long clips
         // (keys every 10 s) AV1 J +0.12% at 5 s, +0.15% at 10 s against
         // the proportional controller; at 150 frames 5 s leaves 3-12 of

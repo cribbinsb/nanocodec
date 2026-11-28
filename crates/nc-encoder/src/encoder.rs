@@ -334,6 +334,9 @@ pub struct Encoder<B: CodecBackend> {
     ltr: Option<LongTermReference>,
     /// Receiver feedback: slot contents and repairs (`feedback.rs`).
     feedback: LossFeedback,
+    /// The transport's packet loss hint for loss-aware CBR, kept for rate
+    /// controllers created later (`Encoder::set_packet_loss_rate`).
+    packet_loss_rate: Option<f64>,
     /// Intra-refresh sweep, when enabled ([`Encoder::set_intra_refresh`]).
     refresh: Option<RefreshSweep>,
     /// The refresh window of the frame being coded.
@@ -685,6 +688,7 @@ impl<B: CodecBackend> Encoder<B> {
             key_search_ratio,
             hold: FrameHold::new(&config),
             repeating: false,
+            packet_loss_rate: None,
             config,
             backend,
             layer,
@@ -866,7 +870,7 @@ impl<B: CodecBackend> Encoder<B> {
                 max_quantizer: model.max_quantizer + headroom,
                 ..model
             };
-            self.layer.rate_control = Some(RateController::new(
+            let mut controller = RateController::new(
                 config,
                 model,
                 self.config.frame_rate,
@@ -876,7 +880,11 @@ impl<B: CodecBackend> Encoder<B> {
                 self.layer.width * self.layer.height,
                 &RateParams::from_overrides(&self.config.params),
                 self.layer.rate_control_ladder,
-            )?);
+            )?;
+            if let Some(loss_rate) = self.packet_loss_rate {
+                controller.set_packet_loss_rate(loss_rate);
+            }
+            self.layer.rate_control = Some(controller);
         }
         self.backend.set_rate_control_enabled(true);
         Ok(())
@@ -1016,6 +1024,22 @@ impl<B: CodecBackend> Encoder<B> {
     /// Request an intra refresh on the next input frame, without resetting RC history.
     pub fn request_keyframe(&mut self) {
         self.force_keyframe = true;
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.note_keyframe_requested();
+        }
+    }
+
+    /// The transport's packet loss rate, a hint for loss-aware CBR
+    /// (`rate.loss_aware=1`, `loss_rate.rs`), clamped to
+    /// `0..=`[`MAX_PACKET_LOSS_RATE`](crate::MAX_PACKET_LOSS_RATE). It takes
+    /// effect from the next frame and holds across later
+    /// [`Self::set_rate_control`] calls; ignored when loss-aware CBR is off.
+    pub fn set_packet_loss_rate(&mut self, loss_rate: f32) {
+        let rate = f64::from(loss_rate);
+        self.packet_loss_rate = Some(rate);
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.set_packet_loss_rate(rate);
+        }
     }
 
     /// `motion`: the frame's analysis, whose temporal noise only rate
@@ -3621,6 +3645,9 @@ impl<B: CodecBackend> Encoder<B> {
     /// long-term reference (`ltr.interval`), a marked frame becomes the
     /// one recovery can predict from. Ignored otherwise.
     pub fn acknowledge(&mut self, index: u64) {
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.acknowledge_frame(index);
+        }
         if let Some(ltr) = self.ltr.as_mut() {
             ltr.acknowledge(index);
         }
@@ -3653,6 +3680,9 @@ impl<B: CodecBackend> Encoder<B> {
                 self.report_layer_loss(index, sid);
             }
             return;
+        }
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.report_frame_loss(index);
         }
         if !self.feedback.needs_repair(index) {
             return;
