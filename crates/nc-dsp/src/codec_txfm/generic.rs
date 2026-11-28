@@ -1593,10 +1593,30 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
             d.round_shift(shift.unsigned_abs())
         }
     };
-    for i in (0..done).step_by(step) {
-        let (low, high) = V::load_i16_pair(&levels[i..]);
-        let (ls_low, ls_high) = i32::load_pair::<V>(&ls[i % period..]);
-        V::store_sat16_pair(scale(low, ls_low), scale(high, ls_high), &mut out[i..]);
+    // The wide AVX2 tables benefit from eliminating per-vector division.
+    if V::LANES == 8 {
+        let blocks = levels[..done].chunks_exact(step);
+        let output = out[..done].chunks_exact_mut(step);
+        if period == step && done != 0 {
+            let (ls_low, ls_high) = i32::load_pair::<V>(ls);
+            for (levels, out) in blocks.zip(output) {
+                let (low, high) = V::load_i16_pair(levels);
+                V::store_sat16_pair(scale(low, ls_low), scale(high, ls_high), out);
+            }
+        } else {
+            let factors = ls.chunks_exact(step).cycle();
+            for ((levels, ls), out) in blocks.zip(factors).zip(output) {
+                let (low, high) = V::load_i16_pair(levels);
+                let (ls_low, ls_high) = i32::load_pair::<V>(ls);
+                V::store_sat16_pair(scale(low, ls_low), scale(high, ls_high), out);
+            }
+        }
+    } else {
+        for i in (0..done).step_by(step) {
+            let (low, high) = V::load_i16_pair(&levels[i..]);
+            let (ls_low, ls_high) = i32::load_pair::<V>(&ls[i % period..]);
+            V::store_sat16_pair(scale(low, ls_low), scale(high, ls_high), &mut out[i..]);
+        }
     }
     for i in done..levels.len() {
         out[i] = i16::saturate(scale_level(i32::from(levels[i]), ls[i % period], shift));
