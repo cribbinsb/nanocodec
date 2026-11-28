@@ -458,6 +458,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.cpu is not None:
         print(f"dCPU per group: {decision_cpu.describe(args.cpu)}", flush=True)
     if not cloud.runs_here(args.local):
+        # the parameters are checked here, before any box (2026-11-28: an unknown one was
+        # refused only on the box, after a fresh box's 3-min launch)
+        setting(args)
         forwarded = list(argv if argv is not None else sys.argv[1:])
         if "--binary" not in forwarded:
             forwarded += ["--binary", args.binary]

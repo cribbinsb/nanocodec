@@ -595,6 +595,11 @@ def main() -> None:
     if args.mode == "real" and (cold := baseline_state.notice()):
         print(cold, flush=True)
     if args.mode == "real" and not cloud.runs_here(args.local):
+        # the parameters are checked here, before any box (as nceval.quick)
+        checkrun.check_known(Path(args.binary), args.codec, parse_params(args.param))
+        if args.anchor_binary or args.anchor_param:
+            checkrun.check_known(Path(args.anchor_binary or args.binary), args.codec,
+                                 parse_params(args.anchor_param))
         argv = decision_cpu.without_local_cpu(sys.argv[1:]) if cpu_argv else sys.argv[1:]
         cloud.offload("nceval.screen", argv + rung_argv + cpu_argv, args.json,
                       cloud.default_json("screen"))
