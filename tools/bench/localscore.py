@@ -457,10 +457,16 @@ def run_parity(a, base: Path, scores: Path, jobs: dict[str, dict], index: int,
     ids_file = base / f"v27-{tag}-ids.json"
     ids_file.write_text(json.dumps(ids))
     cloud = copy.copy(a)
-    cloud.cloud, cloud.ids, cloud.tag, cloud.no_merge, cloud.boxes = False, ids_file, tag, True, 1
+    # the sample on a cloud CPU box (5c06c8679 renamed `local` to `cloud` but kept False here,
+    # which sent V27's sample back to this GPU)
+    cloud.cloud, cloud.ids, cloud.tag, cloud.no_merge, cloud.boxes = True, ids_file, tag, True, 1
     cloud.budget, cloud.lifetime = V27_BUDGET_USD, V27_LIFETIME_MIN
     cloud_score(cloud)
-    verdict = check_parity(local, read_records(base / f"score{tag}0" / "scores.jsonl"), ids)
+    import fleet  # beside this file (it imports this module: imported here, when it is loaded)
+    cloud_records = {}
+    for box in fleet.pass_dirs(base, tag):  # the sample's box and any replacement
+        cloud_records.update(read_records(box / "scores.jsonl"))
+    verdict = check_parity(local, cloud_records, ids)
     (base / f"v27-{tag}.json").write_text(json.dumps(verdict, indent=1))
     if verdict["mismatched"]:
         raise ParityFailure(f"refused: V27: {len(verdict['mismatched'])} of {len(ids)} sampled "

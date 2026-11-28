@@ -145,12 +145,102 @@ def test_the_benchmark_cap_counts_every_live_box_of_its_purpose():
     assert fleet.BENCH_VCPU_CAP == 1000
 
 
-def test_a_replacement_scoring_box_skips_what_the_slot_already_scored(tmp_path):
-    for d, ids in (("scorearm13", ["a", "b"]), ("scorearm13-1", ["c"]), ("scorearm113", ["x"])):
-        (tmp_path / d).mkdir()
-        (tmp_path / d / "scores.jsonl").write_text(
+def score_records(clips: dict[str, int]) -> tuple[list[dict], dict[str, dict]]:
+    encodes = [{"id": f"fam|{c}|{n}", "stream": f"streams/{c}-{n}.ivf"}
+               for c, count in clips.items() for n in range(count)]
+    return encodes, {r["id"]: {"w": 64, "h": 64, "frames": 10} for r in encodes}
+
+
+def test_scoring_units_are_whole_clips_costliest_first_several_per_box():
+    encodes, jobs = score_records({"big": 8, "mid": 4, "a": 1, "b": 1, "c": 1, "d": 1})
+    q = fleet.ScoreQueue(encodes, jobs, slots=1)
+    units = [q.take("box0") for _ in range(len(q.pending))]
+    clips = [{r["id"].split("|")[1] for r in u} for u in units]
+    assert clips[0] == {"big"} and clips[1] == {"mid"}  # longest first, each alone
+    assert all(len(c) >= 1 for c in clips) and len(units) >= 3
+    assert q.take("box0") is None and q.busy()  # all in flight
+    for u in units:
+        q.finish("box0", u)
+    assert not q.busy() and q.done == len(encodes)
+
+
+def test_a_lost_scoring_box_gives_back_only_what_it_did_not_score():
+    encodes, jobs = score_records({"x": 4, "y": 4})
+    q = fleet.ScoreQueue(encodes, jobs, slots=2)
+    unit = q.take("box0-a")
+    back = q.give_back("box0-a", {unit[0]["id"]})
+    assert back == len(unit) - 1 and q.done == 1
+    again = q.take("box1-a")  # the next box takes it first, without the scored stream
+    assert [r["id"] for r in again] == [r["id"] for r in unit[1:]]
+
+
+def test_boxes_that_launch_take_the_work_of_a_slot_that_cannot(tmp_path, monkeypatch):
+    """2026-11-27: two of five slots never launched; their static shards stayed unscored."""
+    encodes, jobs = score_records({f"c{i}": 3 for i in range(10)})
+    q = fleet.ScoreQueue(encodes, jobs, slots=3)
+    scored_by = {}
+
+    def box(run, series, name, queue, first, a, stop, clients):
+        if name.startswith("box2-"):
+            raise fleet.NoCapacity("no room")
+        unit = first
+        while unit is not None:
+            scored_by.setdefault(name.split("-")[0], 0)
+            scored_by[name.split("-")[0]] += len(unit)
+            queue.finish(name, unit)
+            unit = queue.take(name)
+    monkeypatch.setattr(fleet, "score_box", box)
+    import types
+    a = types.SimpleNamespace(tag="t")
+    (tmp_path / "series" / "s").mkdir(parents=True)
+    stop = threading.Event()
+    threads = [threading.Thread(target=fleet.score_slot,
+                                args=(tmp_path, "s", i, "20261128-120000", q, a, stop, None))
+               for i in range(3)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(10)
+    assert q.done == len(encodes) and not q.busy()
+    assert "box2" not in scored_by and sum(scored_by.values()) == len(encodes)
+
+
+def test_pass_dirs_are_never_reused_and_unmerged_ones_count_as_scored(tmp_path):
+    base = tmp_path
+    (base / "encodes.jsonl").write_text("\n".join(json.dumps(
+        {"id": f"f|c|{i}", "stream": f"s/{i}"}) for i in range(3)) + "\n")
+    for d, ids, merged in (("scorez-box0-20261127-220914-0", ["f|c|0"], True),
+                           ("scorez-box1-20261127-220914-0", ["f|c|1"], False),
+                           ("scorez1-box0-20261127-220914-0", ["f|c|2"], False),
+                           ("scorez0", ["f|c|2"], False)):  # another tag; an old-style dir
+        (base / d).mkdir()
+        (base / d / "scores.jsonl").write_text(
             "\n".join(json.dumps({"id": i}) for i in ids) + "\n{partial")
-    assert fleet.pass_scored(tmp_path, "arm1", 3) == {"a", "b", "c"}
+        if merged:
+            (base / d / fleet.MERGED_MARK).write_text("")
+    encodes, unmerged = fleet.pass_records(base, "z")
+    assert [d.name for d in unmerged] == ["scorez-box1-20261127-220914-0"]
+    assert fleet.ids_in(unmerged[0] / "scores.jsonl") == {"f|c|1"}
+    assert len(encodes) == 3
+
+
+def test_scoring_tools_are_checked_for_presence_and_architecture(tmp_path):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    arm = b"\x7fELF" + bytes(14) + (0xB7).to_bytes(2, "little")
+    x86 = b"\x7fELF" + bytes(14) + (0x3E).to_bytes(2, "little")
+    for t in fleet.SCORE_TOOLS:
+        (tools / t).write_bytes(arm)
+    with pytest.raises(SystemExit, match="vmaf_v1.0.16"):
+        fleet.check_score_tools(tools, "arm64")
+    (tools / fleet.VMAF_MODEL_NAME).write_text("{}")
+    fleet.check_score_tools(tools, "arm64")
+    with pytest.raises(SystemExit, match="vmaf is not an amd64 executable"):
+        fleet.check_score_tools(tools, "amd64")
+    (tools / "vmaf").write_bytes(x86)
+    (tools / "avmdec").unlink()
+    with pytest.raises(SystemExit, match="avmdec missing"):
+        fleet.check_score_tools(tools, "amd64")
 
 
 def test_scoring_defaults_to_graviton_and_packed_encodes_to_x86():
@@ -164,25 +254,34 @@ def test_scoring_defaults_to_graviton_and_packed_encodes_to_x86():
     assert fleet.image_arch(fleet.ARM_SCORE_TYPES[0]) == "arm64"
 
 
-def test_an_arm_scoring_box_gets_the_aarch64_tools(tmp_path, monkeypatch):
-    tools = tmp_path / "aarch64"
-    (tools / "bin").mkdir(parents=True)
-    model = tools / "share" / "vmaf" / "model" / "vmaf_v1.0.16"
-    model.mkdir(parents=True)
-    for t in fleet.ARM_SCORE_TOOLS:
-        (tools / "bin" / t).write_text("x")
-    (model / fleet.VMAF_MODEL_NAME).write_text("{}")
-    (tmp_path / "nanocodec").write_text("x")
-    monkeypatch.setattr(fleet, "ARM_TOOLS", tools)
+def test_each_scoring_box_gets_its_architectures_anchor_tools(tmp_path, monkeypatch):
+    elf = {"arm64": b"\x7fELF" + bytes(14) + (0xB7).to_bytes(2, "little"),
+           "amd64": b"\x7fELF" + bytes(14) + (0x3E).to_bytes(2, "little")}
+    roots = {"arm64": tmp_path / "aarch64", "amd64": tmp_path / "x86_64"}
+    for arch, tools in roots.items():
+        (tools / "bin").mkdir(parents=True)
+        model = tools / "share" / "vmaf" / "model" / "vmaf_v1.0.16"
+        model.mkdir(parents=True)
+        for t in fleet.SCORE_TOOLS:
+            (tools / "bin" / t).write_bytes(elf[arch])
+        (model / fleet.VMAF_MODEL_NAME).write_text("{}")
+    (tmp_path / "nanocodec").write_bytes(elf["arm64"])
+    monkeypatch.setattr(fleet, "ARM_TOOLS", roots["arm64"])
+    monkeypatch.setattr(fleet, "X86_TOOLS", roots["amd64"])
     monkeypatch.setattr(fleet, "ARM_NANOCODEC", tmp_path / "nanocodec")
     run, staged = tmp_path / "run", tmp_path / "staged"
     (run / "stage" / "bin").mkdir(parents=True)
+    (run / "stage" / "bin" / "nanocodec").write_bytes(elf["arm64"])  # a Graviton series' build
     staged.mkdir()
     fleet.link_score_tools(run, staged, "arm64", None)
     assert sorted(p.name for p in (staged / "bin").iterdir()) == sorted(
-        [*fleet.ARM_SCORE_TOOLS, "nanocodec", fleet.VMAF_MODEL_NAME])
+        [*fleet.SCORE_TOOLS, "nanocodec", fleet.VMAF_MODEL_NAME])
+    # the x86 fallback: the x86 anchors, never the run's stage/bin (no vmaf there); the
+    # stage's aarch64 encoder is left out
     fleet.link_score_tools(run, staged, "amd64", None)
-    assert (staged / "bin").resolve() == (run / "stage" / "bin").resolve()
+    assert sorted(p.name for p in (staged / "bin").iterdir()) == sorted(
+        [*fleet.SCORE_TOOLS, fleet.VMAF_MODEL_NAME])
+    assert (staged / "bin" / "vmaf").resolve() == (roots["amd64"] / "bin" / "vmaf").resolve()
 
 
 def test_the_rehearsal_takes_whole_clips_largest_and_smallest():

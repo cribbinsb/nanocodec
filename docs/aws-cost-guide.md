@@ -333,7 +333,11 @@ was 2 scores per worker: libvmaf 3.2.1 with VMAF v1 + float_ms_ssim + psnr, `--t
   - The box runs 17-26 h a day for about $10-22/day. In total: c6i $77.5, c7i $38.5 and
     c7a $33.1 under `buildbox`, plus the overflow pool.
 - **Warm measurement boxes idle out after 10 min** (coordinator, 2026-11-24; was 20: about
-  -$13.5 net over the ledger period for 39 extra launches, replayed on 131 boxes).
+  -$13.5 net over the ledger period for 39 extra launches, replayed on 131 boxes). It was
+  30 from 2026-11-25 to cover a scoring pass between a GPU run's rounds; since the run's
+  broker renews the timer every 4 min while it scores (`aws_warm.py hold`), the timer only
+  ends orphaned boxes and CPU-path ends, and is 10 again (2026-11-28: up to $0.07 a box end
+  on c8g.8xlarge).
 - **The build box's idle watchdog (10 min, overflow 20 min) is short enough.** The box is rarely idle
   for 10 minutes: it is mostly up but nearly empty. The cost is the size, not the idle
   tail.
