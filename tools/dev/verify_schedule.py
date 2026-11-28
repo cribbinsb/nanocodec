@@ -50,6 +50,8 @@ import threading
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "eval"))
+from nceval import heartbeat  # noqa: E402
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 RUN = DATA / "run"
 LOGS = RUN / "land-logs"
@@ -73,6 +75,9 @@ X86_SYNC = ("work/av2-foreign", "fuzz/round3-2026-11-23", "fuzz/regressions",
 #: land.sh --verify's line when a part is already running elsewhere (its heads are
 #: covered by that run, so nothing is recorded here).
 ALREADY_RUNNING = "verifier is already running"
+#: What an hourly `land.sh --verify` should take (streams minutes, tests tens of minutes),
+#: for the heartbeat: the watchdog flags a wait over 1.5x this.
+HOURLY_EXPECTED_SECONDS = 60 * 60
 #: verify_arm.py's exit status when the run could not complete.
 ARM_INCOMPLETE = 2
 
@@ -143,9 +148,12 @@ def hourly() -> int:
             return 0
     log = LOGS / f"scheduled-hourly-{head[:9]}.log"
     print(f"hourly: land.sh --verify at {head[:9]} (log {log})", flush=True)
+    beat = heartbeat.current("verify-hourly")
+    beat.waiting(f"land.sh --verify at {head[:9]} (log {log})", HOURLY_EXPECTED_SECONDS)
     with log.open("w") as out:
         code = subprocess.run(["bash", "tools/dev/land.sh", "--verify"], cwd=REPO, stdout=out,
                               stderr=subprocess.STDOUT).returncode
+    beat.waiting(None)
     text = log.read_text()
     complete = True
     with Records() as status:
@@ -160,6 +168,10 @@ def hourly() -> int:
             record(status, f"hourly/{part}", result, head, LOGS / part_log, fix_forward=False)
         if complete:
             status["parts"]["hourly"] = {"commit": head, "exit": code}
+    if code:  # a failed or incomplete verify is loud (2026-11-25..28: three silent days)
+        beat.fail(f"land.sh --verify exited {code} at {head[:9]}: see {log}")
+    else:
+        beat.finish()
     return code
 
 

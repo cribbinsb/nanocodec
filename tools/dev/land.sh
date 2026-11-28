@@ -81,6 +81,8 @@ LOG_DAYS=3
 
 main() {
     data_root=${NC_DATA_ROOT:-$HOME/nanocodec-data}
+    # this tree (its eval package: nceval.heartbeat); the build box's copy has no git
+    repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
     mode=${NC_LAND_MODE:-fast}
     target=${NC_LAND_TARGET:-main}
     logs=$data_root/run/land-logs
@@ -662,6 +664,11 @@ verifier_tree() {
 environment_incomplete() {
     grep -q 'ENVIRONMENT INCOMPLETE on the build box' "$4" || return 1
     printf '%s %s %s %s\n' "$1" "$2" "$3" "$4" >>"$data_root/run/verify-environment"
+    # Loud, not only a record: a missing corpus failed every verify from 2026-11-25 to 28
+    # with nobody alerted (nceval.heartbeat: alerts.log and the journal; the exit stays
+    # non-zero).
+    PYTHONPATH=$repo_root/eval python3 -m nceval.heartbeat alert "land.sh-verify-$1" \
+        "${1} NOT VERIFIED at ${2:0:9}: ENVIRONMENT INCOMPLETE on the build box (log $4)" || true
     printf '== %s NOT VERIFIED at %s (since %s): ENVIRONMENT INCOMPLETE, not a test failure; the box lacks:\n' \
         "${1^^}" "${2:0:9}" "${3:0:9}" >&2
     sed -n '/ENVIRONMENT INCOMPLETE on the build box/,/^\[/p' "$4" >&2

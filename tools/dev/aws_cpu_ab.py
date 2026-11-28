@@ -76,7 +76,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import say  # noqa: E402
 from cpu_ab_shard import (DONE_FILE, BOX_BUDGET_USD, DEFAULT_TARGETS, MAX_RUN_VCPUS, TARGET_VCPUS, TARGETS,  # noqa: E402
                           box_command, prepare_command)
-from nceval import decision_cpu, key_shares, retention  # noqa: E402
+from nceval import decision_cpu, heartbeat, key_shares, retention  # noqa: E402
 from nceval.clipframes import ClipFrames  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 
@@ -114,6 +114,9 @@ CROSS_LINKER_ENV = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-
 #: A/B sat 30 min silent before its aarch64 build, queued behind other agents' builds on
 #: the per-architecture lock). A build is ~3 min warm; the lock waits for at most a few.
 BUILD_TIMEOUT_S = 20 * 60
+#: What a build (or a wait for one) should take, for the heartbeat (the watchdog flags 1.5x):
+#: a release build was 5-11 min on 2026-11-21..28, a gate build ~1 min.
+BUILD_EXPECTED_S = 12 * 60
 LOCK_WAIT_S = 45 * 60
 #: Build-box target directories per architecture: builds of this many commits run at
 #: once (each a slot of the 96-vCPU box), each directory kept warm for the next.
@@ -492,9 +495,12 @@ def build_dir(machine: str):
                 except BlockingIOError:
                     continue
                 mark(lock, "building")
+                heartbeat.current().waiting(None)
                 # the first keeps the name (and the warm target) of the one directory before
                 yield f"cpuab-{machine}" + (f"-{k}" if k else "")
                 return
+            heartbeat.current().waiting(f"a free {machine} build directory on the build box",
+                                        BUILD_EXPECTED_S)
             waited = time.monotonic() - started
             if waited > LOCK_WAIT_S:
                 raise SystemExit(f"!!! all {BUILD_DIRS} {machine} build directories busy for "
@@ -529,9 +535,11 @@ def build_on_box(commit: str, machine: str, name: str, binary: Path,
         path = f"target/{RUST_TRIPLES[machine]}/{profile}/nanocodec"
         what = f"building {commit[:12]} for {machine} ({profile}) on the build box ({name})"
         say(what)
+        heartbeat.current().waiting(what, BUILD_EXPECTED_S)
         run_watched([str(NC_REMOTE), "run", "--name", name, "--fetch", path,
                      "--fetch-to", str(fetched), "--", build_command(machine, profile)],
                     what, BUILD_TIMEOUT_S, cwd=tree)
+        heartbeat.current().waiting(None)
         shutil.move(str(fetched / path), binary)
     finally:
         # --force: the build leaves untracked files (the target link) that a plain remove
@@ -547,9 +555,10 @@ def wait_for_lock(lock, what: str, limit_s: float = LOCK_WAIT_S) -> None:
     while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            heartbeat.current().waiting(None)
             return
         except BlockingIOError:
-            pass
+            heartbeat.current().waiting(what, BUILD_EXPECTED_S)
         waited = time.monotonic() - started
         if waited > limit_s:
             raise SystemExit(f"!!! waited {waited / 60:.0f} min for {what} "
@@ -994,4 +1003,5 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    with heartbeat.current():  # its build and lock waits show (watchdog), a failure alerts
+        main(sys.argv[1:])

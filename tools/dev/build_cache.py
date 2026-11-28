@@ -70,7 +70,7 @@ sys.path.insert(0, str(HERE.parents[1] / "eval"))
 from chart_refresh import (  # noqa: E402
     BUILD_INPUTS, BUILDS_ROOT, COMPLETE_MARKER, OLD_PRESETS_PATH, PRESETS_PATH, SCORING_BINARY,
     place)
-from nceval import retention, tempdirs  # noqa: E402
+from nceval import heartbeat, retention, tempdirs  # noqa: E402
 from nceval.buildinfo import info_of, stamp_problem  # noqa: E402
 
 REPO = HERE.parents[1]
@@ -101,6 +101,9 @@ NC_REMOTE = DATA / "bin" / "nc-remote"
 #: A waiter for the build box says what it waits for this often; it tries this often.
 WAIT_REPORT_SECONDS = 60
 WAIT_POLL_SECONDS = 2
+#: What a build box gate build (or a wait for one) should take, for the heartbeat (the
+#: watchdog flags 1.5x): a few minutes warm.
+BUILD_EXPECTED_S = 10 * 60
 
 
 def git(*args: str) -> str:
@@ -265,7 +268,8 @@ def wait_for(lock) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return
         except BlockingIOError:
-            pass
+            heartbeat.current().waiting(f"the binary-for build of another request "
+                                        f"({holder(lock)})", BUILD_EXPECTED_S)
         if time.monotonic() - last >= WAIT_REPORT_SECONDS:
             print(f"build cache: waiting {time.monotonic() - started:.0f} s for the build box "
                   f"build another request is making ({holder(lock)})",
@@ -294,12 +298,15 @@ def remote_build(commit: str) -> Path:
         with tempdirs.temp_dir("binary-for") as fetched:
             print(f"build cache: {full[:SHORT]} not cached: building it on the build box",
                   file=sys.stderr)
+            heartbeat.current().waiting(f"the build box gate build of {full[:SHORT]}",
+                                        BUILD_EXPECTED_S)
             subprocess.run([str(NC_REMOTE), "run", "--worktree", str(REMOTE_TREE), "--name",
                             "binary-for", "--fetch", f"target/gate/{SCORING_BINARY}",
                             "--fetch-to", fetched, "--", "cargo", "build", "--profile", "gate",
                             "--quiet", "-p", "nanocodec-cli"],
                            check=True, stdout=sys.stderr)
             directory = store(full, Path(fetched) / "target" / "gate", None)
+    heartbeat.current().waiting(None)
     if directory is None:
         raise SystemExit(f"build cache: the build box's build of {full[:SHORT]} was not stored")
     return directory
@@ -374,4 +381,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with heartbeat.current():  # its waits show (watchdog), a failure alerts
+        main()
