@@ -70,6 +70,14 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 RTP_CODECS = ('h264', 'hevc', 'vvc', 'av1', 'vp9')
 # [codec, temporal layers, spatial layers]: layered loss, enhancement layers only.
 RTP_LAYERED = (('h264', 2, 1), ('av1', 3, 1), ('vp9', 2, 1), ('av1', 1, 2))
+# Loss (%) on every packet, and on enhancement packets only: there only the
+# few small enhancement packets draw losses.
+LOSS_PERCENT = {'all': '5', 'enhancement': '20'}
+# The waits are bounded in frames, not time: a loaded page runs slowly, not
+# wrongly. Each must be met within this many frames past the receiver...
+WAIT_FRAMES = 400
+# ...and the wall clock only catches a hung page.
+HUNG_PAGE_MS = 600000
 
 
 def rtp_scenarios(p):
@@ -108,7 +116,7 @@ def rtp_scenarios(p):
             details.locator('summary').click()
         for selector, value in (('.loss-model', 'burst'), ('.loss-scope', scope)):
             page.locator(selector).first.select_option(value)
-        for selector, value in (('.loss-percent', '5'), ('.burst-length', '2'), ('.delay', '20'), ('.jitter', '5'), ('.seed', '3')):
+        for selector, value in (('.loss-percent', LOSS_PERCENT[scope]), ('.burst-length', '2'), ('.delay', '20'), ('.jitter', '5'), ('.seed', '3')):
             page.locator(selector).first.fill(value)
             page.locator(selector).first.dispatch_event('change')
         page.locator('.loss-aware').first.set_checked(loss_aware)
@@ -117,11 +125,27 @@ def rtp_scenarios(p):
                   f" && c.config.link.mode === 'lossy' && c.config.link.resilience.lossAwareRc === {str(loss_aware).lower()}")
         page.wait_for_function(f"window.configs.some(c => {wanted})", timeout=60000)
         LINK_STATE = f"window.links[window.configs.findLast(c => {wanted}).decoder]"
+        frames_past = f"({LINK_STATE}.framesDecoded + {LINK_STATE}.framesDropped)"
+
+        def wait_frames(condition, what, start=0):
+            # `condition` within WAIT_FRAMES frames past the receiver after `start`.
+            page.wait_for_function(f"{LINK_STATE} && (({condition}) || {frames_past} >= {start + WAIT_FRAMES})",
+                                   timeout=HUNG_PAGE_MS, polling=200)
+            assert page.evaluate(condition), (codec, temporal, spatial, scope, what, page.evaluate(LINK_STATE))
+            return page.evaluate(frames_past)
+
         # Frames are lost (the receiver dropped at least one), then the stream recovers:
-        # 15 more pictures decoded after that, and the picture is not frozen.
-        page.wait_for_function(f"{LINK_STATE} && {LINK_STATE}.packetsLost > 0 && {LINK_STATE}.framesDropped > 0", timeout=120000, polling=200)
+        # 15 more pictures decoded after that, and the picture is not frozen. With
+        # enhancement loss only, a lost packet is the loss: a one-packet top-layer frame
+        # lost whole never reaches the receiver to be counted dropped (VP9 L1T2 lost 28
+        # packets in 385 frames for one drop, 2026-11-28; at 5 % H.264 L1T2 took 393
+        # frames and VP9 781 to the first drop, past a wall-clock wait on a loaded box).
+        lost = f"{LINK_STATE}.packetsLost > 0" + ("" if scope == 'enhancement' else f" && {LINK_STATE}.framesDropped > 0")
+        page.wait_for_function(f"{LINK_STATE}", timeout=HUNG_PAGE_MS, polling=200)
+        start = page.evaluate(frames_past)
+        dropped = wait_frames(lost, 'no frame lost', start)
         dropped_at = page.evaluate(f"{LINK_STATE}.framesDecoded")
-        page.wait_for_function(f"{LINK_STATE}.framesDecoded >= {dropped_at + 15} && !{LINK_STATE}.frozen", timeout=120000, polling=200)
+        wait_frames(f"{LINK_STATE}.framesDecoded >= {dropped_at + 15} && !{LINK_STATE}.frozen", 'no recovery', dropped)
         state = page.evaluate(LINK_STATE)
         badge = page.locator('.frame-badge').first.inner_text()
         assert badge.startswith('RTP · RECEIVED'), badge
