@@ -750,8 +750,9 @@ unsafe fn filter_i8mm<F: Av1Family, const W: usize, O: Output>(
     // SAFETY: the source has seven extra rows. Both passes leave a trailing
     // row, so unused lanes in each 16-byte load stay inside the source slice.
     unsafe {
-        let horizontal = horizontal_i8mm::SixTap::new(&halved(F::taps(W, fx)));
+        let h_taps = halved(F::taps(W, fx));
         if fy == 0 {
+            let horizontal = horizontal_i8mm::SixTap::new(&h_taps);
             let bias = vdupq_n_s32(O::HORIZONTAL_BIAS - DOT_PIXEL_BIAS);
             for row in 0..h {
                 let source = src.as_ptr().add((row + TAP_CENTRE) * ss + 1);
@@ -761,16 +762,54 @@ unsafe fn filter_i8mm<F: Av1Family, const W: usize, O: Output>(
             }
         } else {
             let vertical = halved(F::taps(h, fy));
-            let bias = vdupq_n_s32(2);
-            both_rows_with::<W, 6, _>(
-                src.as_ptr().add(ss + 1),
-                ss,
-                h,
-                |row| vshrq_n_s16::<2>(horizontal.sum(row, bias)),
-                six_taps(&vertical),
-                out,
-            );
+            if let Some(vertical) = four_taps(&vertical) {
+                both_rows_four_i8mm::<W, O>(
+                    src.as_ptr().add(2 * ss + 1),
+                    ss,
+                    h,
+                    &h_taps,
+                    vertical,
+                    out,
+                );
+            } else {
+                let horizontal = horizontal_i8mm::SixTap::new(&h_taps);
+                let bias = vdupq_n_s32(2);
+                both_rows_with::<W, 6, _>(
+                    src.as_ptr().add(ss + 1),
+                    ss,
+                    h,
+                    |row| vshrq_n_s16::<2>(horizontal.sum(row, bias)),
+                    six_taps(&vertical),
+                    out,
+                );
+            }
         }
+    }
+}
+
+/// Keep the four-tap specialization independent of the usual six-tap loop.
+#[inline(never)]
+#[target_feature(enable = "neon,dotprod,i8mm")]
+unsafe fn both_rows_four_i8mm<const W: usize, O: Output>(
+    src: *const u8,
+    ss: usize,
+    h: usize,
+    h_taps: &[i16; TAPS],
+    v_taps: &[i16; 4],
+    out: &mut O,
+) {
+    let horizontal = horizontal_i8mm::SixTap::new(h_taps);
+    let bias = vdupq_n_s32(2);
+    // SAFETY: the caller supplies the full source and output footprint.
+    unsafe {
+        both_rows_with::<W, 4, O>(
+            src,
+            ss,
+            h,
+            |row| vshrq_n_s16::<2>(horizontal.sum(row, bias)),
+            v_taps,
+            out,
+        );
     }
 }
 
@@ -976,14 +1015,25 @@ unsafe fn filter<'t, const W: usize, O: Output, Z: OuterTaps, const AV1: bool>(
                 let h_taps = DotFilter::new(&coefficients::<AV1>(h_taps));
                 let v_taps = coefficients::<AV1>(v_taps);
                 if Z::OUTER_ZERO {
-                    both_rows::<W, 6, O, AV1>(
-                        src.as_ptr().add(ss),
-                        ss,
-                        h,
-                        h_taps,
-                        six_taps(&v_taps),
-                        out,
-                    );
+                    if let Some(vertical) = (W >= LANES).then(|| four_taps(&v_taps)).flatten() {
+                        both_rows::<W, 4, O, AV1>(
+                            src.as_ptr().add(2 * ss),
+                            ss,
+                            h,
+                            h_taps,
+                            vertical,
+                            out,
+                        );
+                    } else {
+                        both_rows::<W, 6, O, AV1>(
+                            src.as_ptr().add(ss),
+                            ss,
+                            h,
+                            h_taps,
+                            six_taps(&v_taps),
+                            out,
+                        );
+                    }
                 } else if W >= 16 {
                     both::<W, TAPS, O, AV1, 2>(src.as_ptr(), ss, h, h_taps, &v_taps, out);
                 } else {
@@ -1127,6 +1177,17 @@ unsafe fn row_sum<const W: usize, const N: usize, const START: usize>(
         }
     }
     (low, high)
+}
+
+/// Shorten a six-tap span when the filter has zero coefficients at both ends.
+#[inline]
+fn four_taps(taps: &[i16; TAPS]) -> Option<&[i16; 4]> {
+    let [_, first, .., last, _] = *taps;
+    if first == 0 && last == 0 {
+        Some(taps[2..6].try_into().expect("four middle taps"))
+    } else {
+        None
+    }
 }
 
 /// The six inner taps of a family whose outer taps are zero, as an array.
