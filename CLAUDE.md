@@ -1,5 +1,13 @@
 # nanocodec — working rules
 
+> **OVERRIDING RULE (owner, 2026-11-28): use common sense; time and money are the
+> cost.** Every rule below is a default, not a law. Before launching any job, and while
+> it runs, check that it is an efficient use of time and money: state its size (encodes,
+> boxes, wall time, $) and ask whether a smaller, faster or cheaper check answers the
+> same question. If it does, do that instead. Never run a check because a rule names
+> it when common sense says it is oversized, redundant or not needed. Where a rule
+> below conflicts with this, this wins.
+
 Start here: `docs/STATUS.md` (where things stand), `docs/PROCEDURES.md` (how to
 build, measure, profile, and the multi-agent rules), `docs/handoff/` (per-area
 notes). Keep them current: they are how work is handed over.
