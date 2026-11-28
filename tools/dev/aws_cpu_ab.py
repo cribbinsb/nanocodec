@@ -740,9 +740,10 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
         "spot in its region, every zone"
     running = {label: (start(label, 1, on_demand), 1) for label in stage_dirs}
     started = {label: time.monotonic() for label in stage_dirs}
-    failed, last = [], time.monotonic()
+    failed, last, counted = [], time.monotonic(), 0
     while running:
         time.sleep(10)
+        counted = beat_progress(run_dir, rounds, counted)
         if time.monotonic() - last >= 5 * PROGRESS_SECONDS:
             for label in running:
                 say(f"{label}: {time.monotonic() - started[label]:.0f} s, "
@@ -777,6 +778,23 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
                                     "the spot price), only with a stated reason"))
                 failed.append(label)
     return failed
+
+
+def beat_progress(run_dir: Path, rounds: int, counted: int) -> int:
+    """Count the jobs finished so far (every shard's pulled records) into the heartbeat, so
+    the watchdog sees a slow run advance instead of flagging a STALL (2026-11-28: two
+    40-min A/Bs looked stalled at "0 of 0 done"). A retried shard's kept jobs were counted
+    while its first box ran, so the count never goes back. Returns the new count."""
+    done = 0
+    for path in run_dir.glob("*/runs.jsonl"):
+        try:
+            records = [json.loads(line) for line in path.read_text().splitlines() if line]
+        except (OSError, ValueError):
+            continue  # a pull mid-write: counted on the next pass
+        done += len(finished_jobs(records, rounds))
+    if done > counted:
+        heartbeat.current().progress(done - counted, f"{done} jobs finished")
+    return max(done, counted)
 
 
 def keep_finished(out: Path, stage_dir: Path, attempt: int, rounds: int) -> int:
@@ -984,6 +1002,7 @@ def main_ab(args) -> None:
             print(prepare_command(1))
             print(box_command(1, args.rounds, "out/runs.jsonl"))
             return
+        heartbeat.current().plan(len(jobs) * len(targets))
         try:
             failed = launch_shards(stage_dirs, run_dir, args.rounds, args.on_demand, args.purpose,
                                    args.box_budget, retry_on_demand=args.retry_on_demand)
