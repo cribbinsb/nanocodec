@@ -233,12 +233,14 @@ class Driver:
         self.home = pool_dir(series)
         self.open: dict[str, dict] = {}
         self.idle_since: float | None = None
+        self.seq = 0  # requests in arrival order: the queue codes the oldest first (fleet.queue_order)
 
     def step(self, now: float) -> None:
         for name, request in unrouted(self.home).items():
             if name not in self.open:
                 self.open[name] = request
-                self.pool.queue.add(request["jobs"])
+                self.seq += 1
+                self.pool.queue.add([{**job, "queue_seq": self.seq} for job in request["jobs"]])
                 print(f"request {name}: {len(request['jobs'])} jobs", flush=True)
         queue = self.pool.queue
         for name, request in list(self.open.items()):

@@ -296,6 +296,11 @@ def serve_command(series: str, discard: bool, packed: int, background: bool = Fa
             f"{f'--packed {packed} ' if packed else ''}--out out)")
 
 
+def queue_order(job: dict) -> tuple[int, float]:
+    """WorkQueue's hand-out order: the oldest request (`queue_seq`), then the longest job."""
+    return job.get("queue_seq", 0), -job.get("expected_s", 1.0)
+
+
 class WorkQueue:
     """BP-3.11: the run's jobs, pending or in flight on a box, until settled (their record,
     with its stream's SHA-256, on the PC, and its time bracketed by references). A lost box's
@@ -306,11 +311,17 @@ class WorkQueue:
     in expected seconds, not jobs: a job longer than UNIT_SECONDS is a unit of its own, shorter
     ones fill a unit from one clip (the box's own clips first). A short queue's units shrink so
     every slot gets work. On 2026-11-24 a fill-in's last five 1080p VVenC encodes (up to 14 min
-    each) came last, on 2 boxes, and set its end."""
+    each) came last, on 2 boxes, and set its end.
+
+    Oldest request first: a job may carry `queue_seq` (a warm pool's request number, devpool.py),
+    and lower numbers go out first, longest first within one. Round-robin across a pool's ~140
+    requests made every verdict land at once, ~45 min after submission, so sequential chains
+    waited on everyone's speculation (2026-11-28); request by request, verdicts come back in
+    submission order. Jobs without it (a benchmark run) keep pure longest first."""
 
     def __init__(self, jobs: list[dict], slots: int = 1) -> None:
         self.lock, self.slots = threading.Lock(), slots
-        self.pending = sorted(jobs, key=lambda j: -j.get("expected_s", 1.0))
+        self.pending = sorted(jobs, key=queue_order)
         self.by_id = {j["id"]: j for j in jobs}
         self.inflight: dict[str, dict[str, dict]] = {}
         self.settled: set[str] = set()
@@ -325,7 +336,7 @@ class WorkQueue:
             fresh = [j for j in jobs if j["id"] not in self.by_id]
             self.by_id.update((j["id"], j) for j in fresh)
             self.total += len(fresh)
-            self.pending = sorted(self.pending + fresh, key=lambda j: -j.get("expected_s", 1.0))
+            self.pending = sorted(self.pending + fresh, key=queue_order)
 
     def idle(self) -> bool:
         """Nothing pending and nothing in flight on any box."""
@@ -344,7 +355,7 @@ class WorkQueue:
             if len(self.failures[job_id]) >= QUARANTINE_AFTER:
                 self.quarantined[job_id] = "; ".join(self.failures[job_id])
             else:
-                self.pending = sorted(self.pending + [job], key=lambda j: -j.get("expected_s", 1.0))
+                self.pending = sorted(self.pending + [job], key=queue_order)
 
     def take(self, box: str, resident: set[str]) -> list[dict] | None:
         """The next unit for `box`, or None when nothing is pending. Jobs that name a `unit`
@@ -389,14 +400,14 @@ class WorkQueue:
         with self.lock:
             back = [self.by_id[i] for i in ids if i in self.settled and i in self.by_id]
             self.settled -= {j["id"] for j in back}
-            self.pending = sorted(self.pending + back, key=lambda j: -j.get("expected_s", 1.0))
+            self.pending = sorted(self.pending + back, key=queue_order)
             return len(back)
 
     def release(self, box: str) -> int:
         """`box`'s unsettled jobs back to pending, in their longest-first place; how many."""
         with self.lock:
             jobs = [j for j in self.inflight.pop(box, {}).values() if j["id"] not in self.settled]
-            self.pending = sorted(self.pending + jobs, key=lambda j: -j.get("expected_s", 1.0))
+            self.pending = sorted(self.pending + jobs, key=queue_order)
             return len(jobs)
 
     def held(self, box: str) -> list[dict]:
