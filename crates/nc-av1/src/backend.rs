@@ -985,12 +985,14 @@ nc_encoder::param_group! {
             "1 codes frame ids (frame_id_numbers_present_flag, AV1 §5.9.2) so a decoder can tell a lost reference from the stream alone (receivers without the RTP dependency descriptor); on anyway with ltr.interval; costs idLen + 7 delta lengths per inter frame (23 bits flat or layered, up to 65 with a long-term reference)",
         segment_qp: 0.0, [0.0, 1.0],
             "1 codes block quantizer offsets as 8x8 segment ids with up to seven quantizers a frame (AV1 §5.9.14, §5.11.9, `backend/segments.rs`) instead of one delta per 64x64 superblock: the reuse term's hold and refinements reach single cells; stream-fixed",
-        // 0 (deltas in qindex units) as before 2026-11-26: 2 (a step of 4
-        // qindex, about 1 QP, AV1 §5.9.17 / §5.11.12) codes small superblock
-        // deltas without escape bits but was screened only on 150-frame
-        // single-key windows (reverted 0a0db3584); it is re-screened as a
-        // parameter.
-        delta_q_res: 0.0, [0.0, 3.0],
+        // 2: a step of 4 qindex (about 1 QP, AV1 §5.9.17 / §5.11.12), so the
+        // small superblock deltas code without escape bits (Gemini R6a,
+        // 53620f8dd, reverted in 0a0db3584). Re-screen (nceval.quick, draw
+        // 2026-11-28, medium): L1 J -0.29 % [-0.54, +0.11] n=24; long-window
+        // probe -0.28 % [-0.58, -0.04] n=12 (600 f keys every 150: -0.27 %,
+        // 900 f keys every 300: -0.28 %), pulse +0.04 / -0.03 dB. Entropy
+        // syntax only: no CPU change.
+        delta_q_res: 2.0, [0.0, 3.0],
             "AV1 delta_q_res (0..3, §5.9.17): superblock delta_qindex step is 1 << delta_q_res qindex units (2 = 4 qindex ≈ 1 QP, avoiding escape bits on small deltas)",
         /// Super-resolution (`superres.rs`): fewer coded samples per frame
         /// at starved bitrates, upscaled normatively by the decoder.
