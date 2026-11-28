@@ -249,11 +249,11 @@ def legacy_checks(prev: dict, state: dict, now: float, data_root: Path) -> list[
 
 
 def ledger_pricing(rows: list[dict], day: str) -> tuple[int, int, int]:
-    """(adoption-class rows, priced ones, unpriced ones with a CPU price k > 0) of `day`."""
+    """(adoption-class rows, priced ones, ones with neither a cost nor a reason) of `day`."""
     today = [r for r in rows if str(r.get("date", ""))[:10] == day
              and ADOPTION_LEVELS.match(str(r.get("level") or ""))]
     priced = sum(r.get("x86_pct") is not None for r in today)
-    unpriced = sum(r.get("x86_pct") is None and (r.get("k") or 0) > 0 for r in today)
+    unpriced = sum(not levers.costed(r) for r in today)
     return len(today), priced, unpriced
 
 
@@ -265,6 +265,12 @@ def ledger_problems(now: float) -> list[Problem]:
     except OSError:
         return []
     total, priced, unpriced = ledger_pricing(rows, day)
+    try:
+        refused = sum(str(r.get("date", ""))[:10] == day
+                      for r in levers.read_rows(levers.unpriced_path()))
+    except OSError:
+        refused = 0
+    unpriced += refused
     if not unpriced:
         return []
     return [Problem("UNPRICED", "ledger", f"{unpriced} of today's {total} acceptance rows have "

@@ -185,7 +185,8 @@ def test_a_run_comes_back_localised_and_leaves_nothing_behind(data, tmp_path):
     kept = aws_measure.CLOUD_WORK / "realuse/f150-ip300/a/nanocodec-h264/cbr300-0123.json"
     assert json.loads(kept.read_text())["ms_ssim"] == 0.95
     assert json.loads(local_point.read_text())["ms_ssim"] == 0.9500004
-    rows = levers.read_rows(levers.spool_path())
+    # a row without a cost is kept apart from the ledger (levers.record), source and all
+    rows = levers.read_rows(levers.spool_path()) + levers.read_rows(levers.unpriced_path())
     assert rows[0]["source"].startswith(str(out)) and "aws" in rows[0]["source"]
     assert not any(aws_measure.STAGE_ROOT.iterdir())  # staging and downloads removed
 

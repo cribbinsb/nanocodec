@@ -191,12 +191,37 @@ def append(rows: list[dict], path: Path | None = None) -> int:
 SCORED_ON_ENV = "NC_SCORED_ON"
 
 
+def costed(row: dict) -> bool:
+    """Whether a row carries its cost, or a written reason it needs none (owner, 2026-11-28:
+    every ledger row has quality and a cost entry, or says why no cost is needed, e.g.
+    x86_how "exact: streams identical"). CPU_MISSING is not a reason."""
+    how = row.get("x86_how")
+    return row.get("x86_pct") is not None or (bool(how) and how != CPU_MISSING)
+
+
+def unpriced_path() -> Path:
+    """Where `record` keeps the rows it refuses (beside the spool): kept, never the ledger."""
+    return spool_path().with_name("levers-unpriced.jsonl")
+
+
 def record(rows: list[dict], what: str) -> None:
-    """Live append from a measuring tool: never fails the run, but says so loudly."""
+    """Live append from a measuring tool: never fails the run, but says so loudly. A row
+    with neither a cost nor a reason for none (`costed`) is refused: it goes to
+    `unpriced_path()`, not the ledger, so its quality is kept for re-pricing."""
     scored = os.environ.get(SCORED_ON_ENV)
     if scored:
         rows = [{**row, "source": f"{row.get('source') or what}; scored on {scored}"}
                 for row in rows]
+    refused = [row for row in rows if not costed(row)]
+    rows = [row for row in rows if costed(row)]
+    if refused:
+        try:
+            append(refused, unpriced_path())
+        except (OSError, ValueError) as error:
+            print(f"!!! levers: could not keep the refused rows: {error}", file=sys.stderr)
+        print(f"\n!!! levers: {len(refused)} row(s) of {what} REFUSED: no cost and no reason "
+              f"for none (kept in {unpriced_path()} for re-pricing)\n", file=sys.stderr,
+              flush=True)
     try:
         added = append(rows)
         print(f"levers: {added} new row(s) of {what} in {spool_path()}", flush=True)

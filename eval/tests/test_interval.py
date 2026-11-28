@@ -44,3 +44,16 @@ def test_a_missing_cpu_charge_is_unpriced_not_zero():
 def test_an_unpriced_screen_still_stops_when_worse():
     rows = {f"c{i}": {"class": "static", "bd_j": 3.0 + i / 10} for i in range(6)}
     assert interval.decide(interval.interval(rows, None, 0.4), final=True) == interval.WORSE
+
+
+def test_the_ledger_refuses_rows_without_a_cost_or_a_reason(tmp_path, monkeypatch):
+    from nceval import levers
+    monkeypatch.setenv("NC_LEVERS_SPOOL", str(tmp_path / "levers.jsonl"))
+    row = lambda **kw: levers.make_row(codec="av1", base="medium", rate="cbr", level="L1",
+                                       overrides={"a.b": 1.0}, j=-0.5, **kw)
+    levers.record([row(), row(x86_pct=1.2, x86_how="decision CPU", change="priced"),
+                   row(x86_how="exact: streams identical", change="exact"),
+                   row(x86_how=levers.CPU_MISSING, change="missing")], "test")
+    kept = levers.read_rows(tmp_path / "levers.jsonl")
+    assert sorted(r.get("change") for r in kept) == ["exact", "priced"]
+    assert len(levers.read_rows(levers.unpriced_path())) == 2

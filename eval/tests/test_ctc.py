@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from nceval import pool
+from nceval import levers, pool
 from nceval.config import Paths
 from nceval.ctc import conditions, local, plan, report, sequences, worker
 
@@ -190,7 +190,8 @@ def test_compare_records_a_variant_against_its_base_in_the_lever_ledger(tmp_path
     local.compare(argparse.Namespace(
         results=str(results), points=str(stored), anchor="x264-medium",
         paired_with=None, stored_tests=None, json=None, ledger="nanocodec-av1@faster"))
-    [row] = [json.loads(line) for line in spool.read_text().splitlines()]
+    # the lens row has no CPU, so it is kept apart from the ledger (levers.record)
+    [row] = levers.read_rows(levers.unpriced_path())
     assert row["level"] == "lens" and row["base"] == "faster" and row["commit"] == "abc"
     assert row["overrides"] == {"av1.cdef_local_search_period": 8.0} and row["n"] == 1
     assert row["weighted"] == pytest.approx(-50.0, abs=0.1)
