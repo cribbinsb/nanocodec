@@ -938,7 +938,7 @@ trait McHalvesSink<V: I16FilterLanes>: Copy {
 }
 
 #[derive(Clone, Copy)]
-struct PutHalvesSink<V, const W: usize, const SHIFT: u32> {
+struct PutHalvesSink<V, const W: usize, const SHIFT: u32, const AVG: bool = false> {
     dst_p: *mut u16,
     ds: usize,
     round: i32,
@@ -946,8 +946,8 @@ struct PutHalvesSink<V, const W: usize, const SHIFT: u32> {
     max_v: V,
 }
 
-impl<V: I16FilterLanes, const W: usize, const SHIFT: u32> McHalvesSink<V>
-    for PutHalvesSink<V, W, SHIFT>
+impl<V: I16FilterLanes, const W: usize, const SHIFT: u32, const AVG: bool> McHalvesSink<V>
+    for PutHalvesSink<V, W, SHIFT, AVG>
 {
     #[inline(always)]
     fn round_shift(self) -> (i32, u32) {
@@ -959,6 +959,14 @@ impl<V: I16FilterLanes, const W: usize, const SHIFT: u32> McHalvesSink<V>
         let clamped = out.max(self.zero).min(self.max_v);
         // SAFETY: caller validated `dst` covers rows `r` and `r + 1` of width `W`.
         unsafe {
+            let clamped = if AVG {
+                let first = self.dst_p.add(r * self.ds);
+                let prior = load_halves_u16::<V>(first, first.add(self.ds));
+                // Both predictions are at most 4095 for the averaging caller.
+                clamped.add(prior).add(V::splat(1)).sra(1)
+            } else {
+                clamped
+            };
             if self.ds == W {
                 store_u16(clamped, self.dst_p.add(r * W));
             } else {
@@ -1185,6 +1193,46 @@ unsafe fn v_pass_halves<V: I16FilterLanes, R: PairRowSource<V>, S: McHalvesSink<
             2 => v_halves_2(rows, sink, tap_pairs::<2>(fy), h),
             3 => v_halves_3(rows, sink, tap_pairs::<3>(fy), h),
             _ => v_halves_4(rows, sink, tap_pairs::<4>(fy), h),
+        }
+    }
+}
+
+/// One filtered axis, with two output rows in each vector. The caller
+/// supplies single-axis rounding and selects rounded pixel averaging.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) unsafe fn mono_put_halves<
+    V: I16FilterLanes + I16Pairs,
+    const W: usize,
+    const AVG: bool,
+>(
+    (src_p, ss): (*const u16, usize),
+    (dst_p, ds): (*mut u16, usize),
+    h: usize,
+    (taps, horizontal): (&[i16; AV1_FILTER_TAPS], bool),
+    depth: BitDepth,
+    round: i32,
+) {
+    debug_assert_eq!(2 * W, V::LANES);
+    let sink = PutHalvesSink::<V, W, FILTER_BITS, AVG> {
+        dst_p,
+        ds,
+        round,
+        zero: V::splat(0),
+        max_v: V::splat(depth.max() as i16),
+    };
+    // SAFETY: the caller enables V's ISA and validates the padded source,
+    // both destination halves, the sample depth and the even height.
+    unsafe {
+        if horizontal {
+            match tap_pair_count(taps) {
+                1 => h_pass_halves::<V, _, 1>(src_p, ss, taps, h, sink),
+                2 => h_pass_halves::<V, _, 2>(src_p, ss, taps, h, sink),
+                3 => h_pass_halves::<V, _, 3>(src_p, ss, taps, h, sink),
+                _ => h_pass_halves::<V, _, 4>(src_p, ss, taps, h, sink),
+            }
+        } else {
+            v_pass_halves::<V, _, _>(DirectPairRow { src_p, ss }, sink, taps, h);
         }
     }
 }

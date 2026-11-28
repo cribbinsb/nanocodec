@@ -321,12 +321,16 @@ unsafe fn dispatch_avg<V: I16Lanes, const W: usize, const SVE2: bool>(
 mod x86 {
     use nc_common::BitDepth;
 
-    use super::{VP9_TAPS, Vp9Mc16Fn, dispatch_avg};
+    use super::{
+        IDENTITY_TAPS, MAX_BLOCK_HEIGHT, MAX_SIMD_BITS, ROUND, VP9_TAPS, Vp9Mc16Fn, dispatch_avg,
+    };
+    use crate::av1_mc::high_mc::mono_put_halves;
     use crate::simd::avx2::{I16x4, I16x8, I16x16};
     use crate::simd::avx512_i16::I16x32;
 
     macro_rules! x86_width {
-        ($name:ident, $feat:literal, $v:ty, $w:literal) => {
+        ($(#[$attr:meta])* $name:ident, $feat:literal, $v:ty, $w:literal) => {
+            $(#[$attr])*
             #[target_feature(enable = $feat)]
             unsafe fn $name(
                 src: (&[u16], usize),
@@ -343,7 +347,80 @@ mod x86 {
     }
 
     x86_width!(mc_w4, "avx2", I16x4, 4);
-    x86_width!(mc_w8, "avx2", I16x8, 8);
+    x86_width!(
+        #[inline(never)]
+        mc_w8_generic,
+        "avx2",
+        I16x8,
+        8
+    );
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn mc_w8(
+        (src, ss): (&[u16], usize),
+        (dst, ds): (&mut [u16], usize),
+        height: usize,
+        (horizontal, vertical): (&[i16; VP9_TAPS], &[i16; VP9_TAPS]),
+        average: bool,
+        depth: BitDepth,
+    ) {
+        const WIDTH: usize = 8;
+        let horizontal_identity = *horizontal == IDENTITY_TAPS;
+        let vertical_identity = *vertical == IDENTITY_TAPS;
+        if horizontal_identity == vertical_identity
+            || !height.is_multiple_of(2)
+            || depth.bits() > MAX_SIMD_BITS
+        {
+            // SAFETY: the wrapper enables AVX2, and the generic entry validates the buffers.
+            unsafe {
+                mc_w8_generic(
+                    (src, ss),
+                    (dst, ds),
+                    height,
+                    (horizontal, vertical),
+                    average,
+                    depth,
+                )
+            };
+            return;
+        }
+        assert!(
+            height > 0
+                && height <= MAX_BLOCK_HEIGHT
+                && src.len() >= (height + VP9_TAPS - 2) * ss + WIDTH + VP9_TAPS - 1
+                && dst.len() >= (height - 1) * ds + WIDTH,
+            "VP9 u16 MC window or destination too small"
+        );
+        let taps = if vertical_identity {
+            horizontal
+        } else {
+            vertical
+        };
+        let src = (src.as_ptr(), ss);
+        let dst = (dst.as_mut_ptr(), ds);
+        // SAFETY: the ISA, complete tap footprint and even height are checked.
+        unsafe {
+            if average {
+                mono_put_halves::<I16x16, WIDTH, true>(
+                    src,
+                    dst,
+                    height,
+                    (taps, vertical_identity),
+                    depth,
+                    ROUND,
+                );
+            } else {
+                mono_put_halves::<I16x16, WIDTH, false>(
+                    src,
+                    dst,
+                    height,
+                    (taps, vertical_identity),
+                    depth,
+                    ROUND,
+                );
+            }
+        }
+    }
     x86_width!(mc_w16, "avx2", I16x16, 16);
     x86_width!(mc_w32, "avx2", I16x16, 32);
     x86_width!(mc_w64, "avx2", I16x16, 64);
