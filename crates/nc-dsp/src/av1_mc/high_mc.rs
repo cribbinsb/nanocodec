@@ -2281,20 +2281,7 @@ mod neon {
             let (fx, fy) = taps;
             let center = super::AV1_FILTER_BEFORE;
             let can_be_identity = (fx[center] | fy[center]) & super::IDENTITY_TAPS[center] != 0;
-            if !can_be_identity {
-                if super::tap_pair_count(fx) <= 2 && super::tap_pair_count(fy) <= 2 {
-                    let (source, output) = check_4x4_put(src, dst);
-                    // SAFETY: the checked footprint includes every tap of both axes.
-                    unsafe {
-                        if depth.bits() == 12 {
-                            put_both_4x4::<5, 9>(source, output, taps, depth);
-                        } else {
-                            put_both_4x4::<3, 11>(source, output, taps, depth);
-                        }
-                    }
-                    return;
-                }
-            } else {
+            if can_be_identity {
                 let horizontal_identity = *fx == super::IDENTITY_TAPS;
                 let vertical_identity = *fy == super::IDENTITY_TAPS;
                 if horizontal_identity != vertical_identity {
@@ -2312,6 +2299,17 @@ mod neon {
                         return;
                     }
                 }
+            } else if super::tap_pair_count(fx) <= 2 && super::tap_pair_count(fy) <= 2 {
+                let (source, output) = check_4x4_put(src, dst);
+                // SAFETY: the checked footprint includes every tap of both axes.
+                unsafe {
+                    if depth.bits() == 12 {
+                        put_both_4x4::<5, 9>(source, output, taps, depth);
+                    } else {
+                        put_both_4x4::<3, 11>(source, output, taps, depth);
+                    }
+                }
+                return;
             }
         }
         // SAFETY: NEON is enabled by this wrapper.
