@@ -366,9 +366,8 @@ def test_a_free_place_goes_to_the_oldest_waiter(tmp_path):
     held.release()
 
 
-def test_each_command_gets_an_equal_share_of_the_workers():
-    assert gpuscore.worker_share() * gpuscore.SERVICE_COMMANDS >= gpuscore.LOCAL_SLOTS
-    assert gpuscore.worker_share() >= 1
+def test_a_command_alone_in_the_service_can_fill_every_gpu_slot():
+    assert gpuscore.worker_share() == gpuscore.LOCAL_SLOTS
 
 
 def test_fixedqp_ab_takes_the_gpu_path_but_gap_and_cost_stay_on_boxes():

@@ -858,12 +858,18 @@ def reseed(stage_dir: Path, names: set[str]) -> int:
     return len(added)
 
 
+#: The tree's site directory, which a box never reads (`archive_tree`).
+SITE_TREE = "web"
+
+
 def archive_tree(archive: Path, commit: str | None = None) -> None:
     """The tree the box runs: `commit` (a job's pinned tree, `--tree-commit`), else HEAD,
     refusing uncommitted eval/, tools/ or presets (nceval.cloud.pinned_tree)."""
     from nceval.cloud import pinned_tree
+    # web/ (the site's clips and pages, 187 of the tree's 270 MB, 2026-11-28) is never read
+    # on a box: left out, each job's sync carries a third of the bytes
     subprocess.run(["git", "-C", str(REPO), "archive", "-o", str(archive),
-                    commit or pinned_tree()], check=True)
+                    commit or pinned_tree(), "--", ".", f":(exclude){SITE_TREE}"], check=True)
 
 
 def unstage(stage_dir: Path) -> None:

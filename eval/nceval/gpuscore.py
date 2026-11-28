@@ -179,7 +179,9 @@ SCOPE_MEMORY_MAX = os.environ.get("NC_GPU_SCORE_MEMORY_MAX", "10G")
 #: it (`memory_reason`), never to be OOM-killed inside the slice.
 COMMAND_MEMORY_BYTES = 3 << 30
 BATCH_PARALLEL = 3
-LOCAL_SLOTS = 4
+#: The machine-wide GPU slots: at most this many points score at once on the PC, whatever
+#: the commands (nceval.slots.gpu_slots); NC_GPU_SCORE_SLOTS overrides.
+LOCAL_SLOTS = int(os.environ.get("NC_GPU_SCORE_SLOTS", "4"))
 VMAFX_SERVERS = 1
 
 
@@ -373,9 +375,11 @@ def memory_reason(commands: int,
 
 
 def worker_share() -> int:
-    """Each command's workers: an equal share of the service's GPU slots (at least 1),
-    so commands in the service take turns at the GPU."""
-    return max(1, LOCAL_SLOTS * 2 // SERVICE_COMMANDS)
+    """Each command's workers: every GPU slot. The machine-wide slots already share the
+    card between commands; a fixed share (2 of 4 until 2026-11-28) left a quick alone in
+    the service scoring 2 points at a time, the card at 20 % and the PC's CPU mostly idle
+    (its 164 points took 1.5 min)."""
+    return LOCAL_SLOTS
 
 
 def encode_only() -> bool:
