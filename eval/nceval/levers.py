@@ -18,6 +18,11 @@ tools append to the machine-wide spool `$NC_DATA_ROOT/results/levers.jsonl`
 (NC_LEVERS_SPOOL overrides; tests point it at a temporary file); `sync`
 copies its new rows into the repo ledger. Readers take the union.
 
+The spool is the ledger of record: `sync` is run by hand and was not run after
+2026-11-21, so the repo copy lacks every later row (docs/analysis/front-regression-rca-
+2026-11-28.md §5). Count and audit from the spool, or from both through `read_rows` on
+each, never from the repo copy alone.
+
 Writers: nceval.screen (every mode), nceval.fixedqp ab/cost, the tune
 studies (each trial, sensitivity point and finalist; nceval.tune_pool),
 nceval.levels final-check and the standards lens (`nceval.ctc compare

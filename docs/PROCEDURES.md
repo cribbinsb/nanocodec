@@ -2108,7 +2108,7 @@ not list with a reason (or lists one the view has since measured);
   it stays byte-identical when Default moves.
 - **Lever ledger:** every screen, fixed-QP ab/cost, tune trial, sensitivity point and
   final check appends its J, per-metric BD and CPU to the ledger automatically
-  (`eval/results/levers.jsonl` + the machine spool; `nceval.levers`); derive a rung at
+  (the machine spool `$NC_DATA_ROOT/results/levers.jsonl` is the ledger of record; the repo copy `eval/results/levers.jsonl` is synced by hand with `nceval.levers sync` and lagged from 11-21 to 11-28; `nceval.levers`); derive a rung at
   another CPU charge by replay (`python3 -m nceval.levers replay --codec X --k 0.03`,
   `levers table` for the ranked ΔJ/ΔCPU gradients), not by re-running.
 - **Idea records (owner, 2026-11-18):** the ledger also answers "have we tried X, and
