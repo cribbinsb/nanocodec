@@ -116,6 +116,9 @@ struct Entered {
     position: Position,
 }
 
+/// Largest transform side (32x32).
+const MAX_SIDE: usize = 32;
+
 /// Prices one transform block's levels.
 pub struct RateModel<'a> {
     contexts: &'a Contexts,
@@ -124,6 +127,8 @@ pub struct RateModel<'a> {
     sig_cases: &'static [[[u8; SUB_BLOCK_COEFFS]; 4]; 2],
     luma: bool,
     entered: Option<Entered>,
+    /// Cached `last_sig_coeff_{x,y}` prefix+suffix bits by axis and coordinate.
+    last_bits: [[Option<f32>; MAX_SIDE]; 2],
 }
 
 impl<'a> RateModel<'a> {
@@ -138,6 +143,7 @@ impl<'a> RateModel<'a> {
             sig_cases: sig_contexts(scan, luma),
             luma,
             entered: None,
+            last_bits: [[None; MAX_SIDE]; 2],
         }
     }
 
@@ -184,13 +190,6 @@ impl<'a> RateModel<'a> {
         if coded { flag } else { flag - state.zero_bits }
     }
 
-    /// Code `level` at `scan_pos` in `state`: its bits, and `state` moved
-    /// past it.
-    fn step(&self, state: &mut ContextState, scan_pos: usize, level: u32) -> f32 {
-        let position = self.enter(state, scan_pos);
-        position.bits + self.code_level(state, &position, level)
-    }
-
     /// Move `state` to `scan_pos` before its level is chosen: close the
     /// previous sub-block on entering a new one, and find the
     /// `sig_coeff_flag` context, which every candidate level shares.
@@ -234,26 +233,77 @@ impl<'a> RateModel<'a> {
         }
     }
 
-    /// Code `level` at the position `state` has entered: its bits after
-    /// the transition's, and `state` moved past it.
+    /// Price `level` at the position `state` has entered without mutating `state`.
     #[inline]
-    fn code_level(&self, state: &mut ContextState, position: &Position, level: u32) -> f32 {
+    fn price_level(&self, state: &ContextState, position: &Position, level: u32) -> f32 {
         let mut bits = 0.0;
         if let Some(ctx) = position.significance {
-            let sig = self.bin(ctx, level != 0);
-            bits += sig;
-            if level == 0 {
-                state.zero_bits += sig;
-            }
+            bits += self.bin(ctx, level != 0);
         }
         if level == 0 {
             return bits;
         }
-        let sub_block = position.sub_block;
+        let (index, set, g1_state, g2_coded, g2_pending, rice) = if state.count == 0 {
+            let mut set = if position.sub_block > 0 && self.luma {
+                2
+            } else {
+                0
+            };
+            if state.greater1 == 0 {
+                set += 1;
+            }
+            (0usize, set, GREATER1_INITIAL, false, true, 0u32)
+        } else {
+            (
+                usize::from(state.count),
+                usize::from(state.context_set),
+                state.greater1,
+                state.greater2_coded,
+                state.greater2_pending,
+                u32::from(state.rice),
+            )
+        };
+        if index < MAX_GREATER1_FLAGS {
+            let base = if self.luma { 0 } else { GREATER1_CHROMA_OFFSET };
+            let ctx = base + GREATER1_CONTEXTS_PER_SET * set + usize::from(g1_state);
+            bits += self.bin(self.contexts.greater1_flag[ctx], level > 1);
+            if level > 1 && !g2_coded {
+                let base = if self.luma { 0 } else { GREATER2_CHROMA_OFFSET };
+                bits += self.bin(self.contexts.greater2_flag[base + set], level > 2);
+            }
+        }
+        // The sign, then coeff_abs_level_remaining above what the flags
+        // implied.
+        bits += 1.0;
+        if level > 1 || index >= MAX_GREATER1_FLAGS {
+            let base = if index < MAX_GREATER1_FLAGS {
+                2 + u32::from(g2_pending)
+            } else {
+                1
+            };
+            if level >= base {
+                bits += remaining_bits(level - base, rice) as f32;
+            }
+        }
+        bits
+    }
 
+    /// Update `state` after coding `level` at `position` (without pricing
+    /// nonzero bins).
+    #[inline]
+    fn advance_level(&self, state: &mut ContextState, position: &Position, level: u32) {
+        if level == 0 {
+            if let Some(ctx) = position.significance {
+                state.zero_bits += self.bin(ctx, false);
+            }
+            return;
+        }
         if state.count == 0 {
-            // First level of the sub-block: its context set (§9.3.4.2.6).
-            let mut set = if sub_block > 0 && self.luma { 2 } else { 0 };
+            let mut set = if position.sub_block > 0 && self.luma {
+                2
+            } else {
+                0
+            };
             if state.greater1 == 0 {
                 set += 1;
             }
@@ -265,57 +315,38 @@ impl<'a> RateModel<'a> {
         }
         let index = usize::from(state.count);
         state.count += 1;
-        let set = usize::from(state.context_set);
         if index < MAX_GREATER1_FLAGS {
-            let base = if self.luma { 0 } else { GREATER1_CHROMA_OFFSET };
-            let ctx = base + GREATER1_CONTEXTS_PER_SET * set + usize::from(state.greater1);
-            bits += self.bin(self.contexts.greater1_flag[ctx], level > 1);
             if level > 1 {
                 state.greater1 = 0;
-                if !state.greater2_coded {
-                    let base = if self.luma { 0 } else { GREATER2_CHROMA_OFFSET };
-                    bits += self.bin(self.contexts.greater2_flag[base + set], level > 2);
-                    state.greater2_coded = true;
-                }
+                state.greater2_coded = true;
             } else if GREATER1_RISING.contains(&state.greater1) {
                 state.greater1 += 1;
             }
         }
-        // The sign, then coeff_abs_level_remaining above what the flags
-        // implied.
-        bits += 1.0;
-        let base = if index < MAX_GREATER1_FLAGS {
-            2 + u32::from(state.greater2_pending)
-        } else {
-            1
-        };
-        if level >= base {
-            let rice = u32::from(state.rice);
-            bits += remaining_bits(level - base, rice) as f32;
-            if level > 3 * (1 << rice) {
+        if level > 1 {
+            let base = if index < MAX_GREATER1_FLAGS {
+                2 + u32::from(state.greater2_pending)
+            } else {
+                1
+            };
+            if level >= base && level > 3 * (1 << u32::from(state.rice)) {
                 state.rice = (state.rice + 1).min(MAX_RICE_PARAM as u8);
             }
-        }
-        if level >= 2 {
             state.greater2_pending = false;
         }
-        bits
     }
 }
 
 /// Bypass bins of `coeff_abs_level_remaining` = `value` with Rice
 /// parameter `rice` (HEVC §9.3.3.11; `residual::write_remaining`).
+#[inline]
 fn remaining_bits(value: u32, rice: u32) -> u32 {
     if value < (RICE_PREFIX_LIMIT << rice) {
         return (value >> rice) + 1 + rice;
     }
-    let mut length = rice;
-    let mut rest = value - (RICE_PREFIX_LIMIT << rice);
-    while rest >= (1 << length) {
-        rest -= 1 << length;
-        length += 1;
-    }
-    RICE_PREFIX_LIMIT + length + 1 - rice + length
+    let rest = value - (RICE_PREFIX_LIMIT << rice);
+    let length = ((rest >> rice) + 1).ilog2() + rice;
+    RICE_PREFIX_LIMIT + 2 * length + 1 - rice
 }
 
 impl CoeffRateModel for RateModel<'_> {
@@ -347,31 +378,40 @@ impl CoeffRateModel for RateModel<'_> {
             ScanKind::Vertical => (p / size, p % size),
             _ => (p % size, p / size),
         };
-        let log2 = u32::from(log2);
-        let (offset, shift) = if self.luma {
-            (
-                (3 * (log2 - 2) + ((log2 - 1) >> 2)) as usize,
-                (log2 + 1) >> 2,
-            )
-        } else {
-            (LAST_CHROMA_OFFSET, log2 - 2)
-        };
-        let max_group = GROUP_IDX[size - 1];
         let mut bits = 0.0;
-        for (coord, contexts) in [
-            (x, &self.contexts.last_x_prefix),
-            (y, &self.contexts.last_y_prefix),
-        ] {
+        for (axis, coord) in [(0, x), (1, y)] {
+            if let Some(cached) = self.last_bits[axis][coord] {
+                bits += cached;
+                continue;
+            }
+            let log2 = u32::from(log2);
+            let (offset, shift) = if self.luma {
+                (
+                    (3 * (log2 - 2) + ((log2 - 1) >> 2)) as usize,
+                    (log2 + 1) >> 2,
+                )
+            } else {
+                (LAST_CHROMA_OFFSET, log2 - 2)
+            };
+            let max_group = GROUP_IDX[size - 1];
+            let contexts = if axis == 0 {
+                &self.contexts.last_x_prefix
+            } else {
+                &self.contexts.last_y_prefix
+            };
             let group = GROUP_IDX[coord];
+            let mut coord_bits = 0.0;
             for bin in 0..group {
-                bits += self.bin(contexts[offset + (bin >> shift) as usize], true);
+                coord_bits += self.bin(contexts[offset + (bin >> shift) as usize], true);
             }
             if group < max_group {
-                bits += self.bin(contexts[offset + (group >> shift) as usize], false);
+                coord_bits += self.bin(contexts[offset + (group >> shift) as usize], false);
             }
             if group > 3 {
-                bits += ((group - 2) / 2) as f32;
+                coord_bits += ((group - 2) / 2) as f32;
             }
+            self.last_bits[axis][coord] = Some(coord_bits);
+            bits += coord_bits;
         }
         bits
     }
@@ -386,7 +426,7 @@ impl CoeffRateModel for RateModel<'_> {
         let mut entered = *state;
         let position = self.enter(&mut entered, scan_pos);
         for (i, &level) in levels.iter().enumerate() {
-            bits[i] = position.bits + self.code_level(&mut { entered }, &position, level);
+            bits[i] = position.bits + self.price_level(&entered, &position, level);
         }
         self.entered = Some(Entered {
             scan_pos,
@@ -400,15 +440,28 @@ impl CoeffRateModel for RateModel<'_> {
         match &self.entered {
             Some(e) if e.scan_pos == scan_pos && e.from.same_as(state) => {
                 *state = e.to;
-                self.code_level(state, &e.position, level);
+                self.advance_level(state, &e.position, level);
             }
             _ => {
-                self.step(state, scan_pos, level);
+                let position = self.enter(state, scan_pos);
+                self.advance_level(state, &position, level);
             }
         }
     }
 
     fn zero_step(&mut self, state: &mut ContextState, scan_pos: usize) -> f32 {
+        let sub_block = scan_pos / SUB_BLOCK_COEFFS;
+        if state.sub_block == Some(sub_block as u8) {
+            let in_sub = scan_pos % SUB_BLOCK_COEFFS;
+            if in_sub == 0 && sub_block > 0 && state.count == 0 {
+                return 0.0;
+            }
+            let ctx = self.sig_cases[usize::from(sub_block == 0)]
+                [usize::from(state.sub_block_pattern)][in_sub];
+            let sig = self.bin(self.contexts.sig_coeff_flag[usize::from(ctx)], false);
+            state.zero_bits += sig;
+            return sig;
+        }
         let position = self.enter(state, scan_pos);
         if let Some(ctx) = position.significance {
             let sig = self.bin(ctx, false);

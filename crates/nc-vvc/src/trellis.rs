@@ -218,6 +218,7 @@ impl<'a> RateModel<'a> {
     /// Move `state` to `scan_pos` before its level is chosen: close the
     /// previous group on entering a new one, and find the contexts every
     /// candidate level shares.
+    #[inline]
     fn enter(&self, state: &mut ContextState, scan_pos: usize) -> Position {
         let mut bits = 0.;
         if state.last.is_some() && scan_pos % GROUP_SIZE == GROUP_SIZE - 1 {
@@ -245,13 +246,9 @@ impl<'a> RateModel<'a> {
         Position { bits, cell, coding }
     }
 
-    /// Code `level` at the position `state` has entered: its bits after
-    /// the transition's, and `state` moved past it. Inlined (with
-    /// [`Self::record`]): out of line (1.6M calls on 60 frames of 360p,
-    /// Default) its bits were still looked up for
-    /// [`CoeffRateModel::advance`], which discards them.
+    /// Price `level` at the position `state` has entered without mutating `state`.
     #[inline]
-    fn code_level(&self, state: &mut ContextState, position: &Position, level: u32) -> f32 {
+    fn price_level(&self, state: &ContextState, position: &Position, level: u32) -> f32 {
         let c = self.contexts;
         let ch = self.ch;
         let mut bits = 0.;
@@ -261,32 +258,24 @@ impl<'a> RateModel<'a> {
                 level: ctx,
             } => {
                 if let Some(sig) = significance {
-                    let flag = c.sig[ch][sig].bits(level != 0);
-                    bits += flag;
-                    state.budget -= 1;
-                    if level == 0 {
-                        state.zero_bits += flag;
-                        state.zero_bins += 1;
-                    }
+                    bits += c.sig[ch][sig].bits(level != 0);
                 }
                 if level == 0 {
                     return bits;
                 }
                 bits += c.gt1[ch][ctx].bits(level > 1);
-                state.budget -= 1;
                 if level > 1 {
                     bits += c.parity[ch][ctx].bits(level & 1 != 0) + c.gt2[ch][ctx].bits(level > 3);
-                    state.budget -= 2;
-                }
-                if level >= PASS_ONE_LIMIT {
-                    let rice =
-                        rice_parameter(self.whole_template(state, position.cell), PASS_ONE_LIMIT);
-                    bits += remainder_bits((level - PASS_ONE_LIMIT) >> 1, rice);
+                    if level >= PASS_ONE_LIMIT {
+                        let rice = rice_parameter(
+                            self.whole_template(state, position.cell),
+                            PASS_ONE_LIMIT,
+                        );
+                        bits += remainder_bits((level - PASS_ONE_LIMIT) >> 1, rice);
+                    }
                 }
             }
             Coding::Bypass { rice } => {
-                // dec_abs_level: zero maps to 1 << rice (dependent
-                // quantisation off), the levels at or below it one down.
                 let zero = 1 << rice;
                 let value = match level {
                     0 => zero,
@@ -296,37 +285,58 @@ impl<'a> RateModel<'a> {
                 let remainder = remainder_bits(value, rice);
                 bits += remainder;
                 if level == 0 {
-                    state.zero_bits += remainder;
                     return bits;
                 }
             }
         }
-        state.group_levels += 1;
         bits + 1. // the sign
+    }
+
+    /// Update `state` after coding `level` at `position` (skipping nonzero bit lookups).
+    #[inline]
+    fn advance_level(&self, state: &mut ContextState, position: &Position, level: u32) {
+        match position.coding {
+            Coding::Regular { significance, .. } => {
+                if let Some(sig) = significance {
+                    state.budget -= 1;
+                    if level == 0 {
+                        state.zero_bits += self.contexts.sig[self.ch][sig].bits(false);
+                        state.zero_bins += 1;
+                        return;
+                    }
+                } else if level == 0 {
+                    return;
+                }
+                state.budget -= if level > 1 { 3 } else { 1 };
+                state.group_levels += 1;
+            }
+            Coding::Bypass { rice } => {
+                if level == 0 {
+                    state.zero_bits += remainder_bits(1 << rice, rice);
+                } else {
+                    state.group_levels += 1;
+                }
+            }
+        }
     }
 
     fn step(&self, state: &mut ContextState, scan_pos: usize, level: u32) -> f32 {
         let position = self.enter(state, scan_pos);
-        position.bits + self.record(state, &position, scan_pos, level)
+        let bits = self.price_level(state, &position, level);
+        self.record(state, &position, scan_pos, level);
+        position.bits + bits
     }
 
-    /// [`Self::code_level`], keeping `level` as the survivor's decision.
+    /// Update `state` and record `level` as the survivor's decision.
     #[inline]
-    fn record(
-        &self,
-        state: &mut ContextState,
-        position: &Position,
-        scan_pos: usize,
-        level: u32,
-    ) -> f32 {
-        let bits = self.code_level(state, position, level);
+    fn record(&self, state: &mut ContextState, position: &Position, scan_pos: usize, level: u32) {
+        self.advance_level(state, position, level);
         if state.last.is_none() {
             // A new path starts here: what an older one decided past it is gone.
             self.decided.restart(scan_pos, self.places);
             state.last = Some(scan_pos as u16);
         }
         self.decided.set(position.cell, scan_pos, level);
-        bits
     }
 }
 
@@ -372,7 +382,7 @@ impl CoeffRateModel for RateModel<'_> {
         let mut entered = *state;
         let position = self.enter(&mut entered, scan_pos);
         for (bits, &level) in bits.iter_mut().zip(levels) {
-            *bits = position.bits + self.code_level(&mut { entered }, &position, level);
+            *bits = position.bits + self.price_level(&entered, &position, level);
         }
         self.entered = Some(Entered {
             scan_pos,
