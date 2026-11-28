@@ -554,7 +554,11 @@ pub(super) fn predict_16x16<T: Sample>(
     let at = (x0, y0);
     match mode {
         I16_VERTICAL => fill_rows(plane, at, e.top()),
-        I16_HORIZONTAL => fill_flat(plane, at, MAX_SIDE, |y| e.line[MAX_SIDE - 1 - y]),
+        I16_HORIZONTAL => {
+            let left = e.line.first_chunk::<MAX_SIDE>().expect("left edge");
+            let mut out = block(plane, x0, y0, MAX_SIDE);
+            nc_dsp::intra_prediction::fill_left_16x16::<T, true>(&mut out, left);
+        }
         I16_DC => {
             let dc = e.dc(avail.top, avail.left);
             fill_flat(plane, at, MAX_SIDE, |_| dc);

@@ -294,6 +294,9 @@ libavc's packed reference averages and row-window selection from
 `common/x86/ih264_luma_intra_pred_filters_ssse3.c` and
 `common/armv8/ih264_intra_pred_luma_8x8_av8.s`.
 
+The H.264 16×16 horizontal predictor loads the left edge once and
+broadcasts its lanes, as in `common/armv8/ih264_intra_pred_luma_16x16_av8.s`.
+
 ## libhevc — Apache-2.0
 
 Copyright (C) 2012 Ittiam Systems Pvt Ltd, Bangalore.

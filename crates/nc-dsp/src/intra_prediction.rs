@@ -14,8 +14,10 @@ pub mod av1_block;
 pub mod av2;
 pub mod directional;
 pub mod filter;
+mod row_fill;
 
 pub use filter::FilterIntraMode;
+pub use row_fill::fill_left_16x16;
 
 use nc_common::{BitDepth, Plane, PlaneViewMut, Sample};
 
