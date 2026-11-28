@@ -569,13 +569,17 @@ class EncodeRounds:
     def ready_order(self, jobs: list, missing_of: Callable[[list], list]) -> Iterator[int]:
         """The batch's job indices as their streams arrive while a round is in flight, so
         each is scored while the box still codes the rest; once none is, one round
-        (`ensure`) for what is still missing, then the rest."""
-        pending = list(range(len(jobs)))
+        (`ensure`) for what is still missing, then the rest. The points of one clip window
+        come out together, once all of theirs are here: scored side by side, they share
+        one decode of the window (cbr.Bench.scoring_frames; a point that starts after
+        the others' first frame decodes it again, 71 decodes for 34 windows, 2026-11-28)."""
+        pending = by_window(jobs, range(len(jobs)))
         while pending and self.in_flight():
             missing = set(map(id, missing_of([jobs[i] for i in pending])))
-            ready = [i for i in pending if id(jobs[i]) not in missing]
+            waiting = {window_of(jobs[i]) for i in pending if id(jobs[i]) in missing}
+            ready = [i for i in pending if window_of(jobs[i]) not in waiting]
             yield from ready
-            pending = [i for i in pending if id(jobs[i]) in missing]
+            pending = [i for i in pending if window_of(jobs[i]) in waiting]
             if pending and not ready:
                 time.sleep(STREAM_POLL_SECONDS)
         if pending:
@@ -821,6 +825,20 @@ class RoundBroker:
         while not (done.is_set() and not self.pending()):
             if not self.serve_once(running()) and not self.hold(running()):
                 time.sleep(BROKER_POLL_SECONDS)
+
+
+def window_of(job) -> tuple:
+    """A (bench, point) job's clip window: the points that read the same source frames."""
+    bench, point = job
+    return (point.clip.name, point.clip.start_frame, getattr(bench, "frames", None))
+
+
+def by_window(jobs: list, indices) -> list[int]:
+    """`indices` with each clip window's jobs together, windows in first-seen order."""
+    first: dict[tuple, int] = {}
+    for position, index in enumerate(indices):
+        first.setdefault(window_of(jobs[index]), position)
+    return sorted(indices, key=lambda i: first[window_of(jobs[i])])
 
 
 def round_marker(prebuilt: Path) -> Path:

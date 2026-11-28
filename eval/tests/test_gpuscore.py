@@ -255,7 +255,7 @@ def test_a_budget_hit_while_scoring_stops_the_gpu_run(tmp_path, monkeypatch):
     def full(job):
         raise gpuscore.DiskBudgetExceeded("full")
     runner._measure_one = full
-    point = type("P", (), {"clip": type("C", (), {"name": "c"})()})()
+    point = type("P", (), {"clip": type("C", (), {"name": "c", "start_frame": 0})()})()
     bench = type("B", (), {"cached": lambda self, p: True, "has_prebuilt": lambda self, p: True})()
     with pytest.raises(SystemExit) as stop:
         runner.run_jobs([(bench, point)])
@@ -645,18 +645,25 @@ def test_points_are_scored_as_their_streams_arrive_while_a_round_is_in_flight(tm
                                    runner_round=lambda argv: 0, gpu_check=lambda: None)
     marker = gpuscore.round_marker(rounds.prebuilt)
     marker.touch()
-    jobs = [("bench", "a"), ("bench", "b"), ("bench", "c")]
-    here, polls = {"b"}, []
+    from types import SimpleNamespace
+    point = lambda name, clip: SimpleNamespace(name=name, clip=SimpleNamespace(
+        name=clip, start_frame=0))
+    bench = SimpleNamespace(frames=150)
+    # a and d read clip x (one window: out together), b clip y, c clip z
+    jobs = [(bench, point("a", "x")), (bench, point("b", "y")), (bench, point("c", "z")),
+            (bench, point("d", "x"))]
+    here, polls = {"b", "d"}, []
 
     def missing_of(batch):
         polls.append(1)
         if len(polls) == 2:
             here.add("a")
             marker.unlink()  # the round ends with "c" still missing
-        return [j for j in batch if j[1] not in here]
+        return [j for j in batch if j[1].name not in here]
     rounded = []
     monkeypatch.setattr(rounds, "_round", lambda: rounded.append(1) or here.add("c"))
-    assert list(rounds.ready_order(jobs, missing_of)) == [1, 0, 2]
+    # b first; d waits for a (same window), then both together; c after its own round
+    assert list(rounds.ready_order(jobs, missing_of)) == [1, 0, 3, 2]
     assert rounded == [1]
 
 
