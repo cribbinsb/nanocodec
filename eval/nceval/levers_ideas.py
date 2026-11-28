@@ -41,7 +41,9 @@ import re
 from . import levers
 
 KIND = "idea"
-OUTCOMES = ("adopted", "rejected", "held", "partial", "unclear")
+#: "remediate": taken out of the defaults because, priced, it does not improve the front, but
+#: kept on docs/analysis/remediation-*.md with a fix candidate, to come back through the gate.
+OUTCOMES = ("adopted", "rejected", "held", "partial", "unclear", "remediate")
 FIELDS = ("id", "kind", "idea", "name", "what", "first", "last", "codecs", "presets", "branch",
           "commits", "params", "outcome", "rungs", "reason", "docs", "rows", "date", "source")
 LISTS = ("codecs", "presets", "commits", "params", "docs", "rows", "rungs")
