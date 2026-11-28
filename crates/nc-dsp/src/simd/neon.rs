@@ -41,7 +41,7 @@ use super::{I16FilterLanes, I16Lanes, I16Pairs, I16x8Shuffles, I32Lanes, packed_
 
 /// Four `i32` lanes.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct I32x4(int32x4_t);
+pub(crate) struct I32x4(pub(crate) int32x4_t);
 
 /// Eight `i16` lanes.
 #[derive(Debug, Clone, Copy)]
