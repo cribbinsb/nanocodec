@@ -1002,8 +1002,16 @@ fn check_deblock(
     let side = 32;
     for (bp, tcp) in [(18, 12), (52, 95), (88, 395)] {
         let (beta, tc) = (vvc_deblock_beta(bp, depth), vvc_deblock_tc(tcp, depth));
-        for mode in 0..2 {
-            let base = deblock_plane(rng, depth, mode, side * side);
+        for mode in 0..2 + usize::from(depth.bits() == 12) {
+            let base = if mode == 2 {
+                // The smooth bright sides select long filtering. Their
+                // weighted middle numerator exceeds signed i16.
+                (0..side * side)
+                    .map(|i| 3840 + (((i / side / 8) + (i % side / 8)) % 2) as u16 * 9)
+                    .collect()
+            } else {
+                deblock_plane(rng, depth, mode, side * side)
+            };
             for lengths in DEBLOCK_REACHES {
                 for vertical in [false, true] {
                     let (mut p0, mut p1) = (base.clone(), base.clone());
