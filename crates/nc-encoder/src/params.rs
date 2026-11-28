@@ -2179,8 +2179,7 @@ param_group! {
     /// Informative stream content (`encoder_info.rs`): never changes the
     /// decoded pictures.
     pub struct StreamParams ("stream") {
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        encoder_info: 0.0, [0.0, 1.0],
+        encoder_info: 1.0, [0.0, 1.0],
             "1 writes the encoder information message (name, release and settings: H.264/HEVC/VVC `user_data_unregistered` SEI, AV1/AV2 metadata OBU; VP9 has no syntax for it) with the sequence headers of every key frame; 0 writes none",
     }
 }
