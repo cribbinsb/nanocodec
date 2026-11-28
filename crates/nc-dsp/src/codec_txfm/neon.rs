@@ -12,15 +12,15 @@ use core::arch::aarch64::{
     vcombine_u8, vdup_n_u32, vdupq_n_s16, vdupq_n_s32, vdupq_n_u16, vdupq_n_u32, veorq_s16,
     vget_high_s16, vget_high_u8, vget_lane_u32, vget_low_s16, vget_low_u8, vget_low_u16, vld1_u8,
     vld1q_s16, vld1q_u8, vld1q_u16, vld4_s16, vmaxq_s32, vmaxvq_u16, vminq_s32, vminq_u16,
-    vmlal_high_n_u16, vmlal_high_u16, vmlal_n_s16, vmlal_n_u16, vmlal_u16, vmlaq_n_s16,
-    vmovl_high_s16, vmovl_s16, vmovl_u8, vmovn_u16, vmull_n_s16, vmulq_n_s16, vmulq_s32,
-    vqmovn_high_u32, vqmovn_s32, vqmovn_u32, vqmovun_s16, vqshlq_s32, vreinterpret_u8_u32,
-    vreinterpret_u32_u8, vreinterpretq_s16_s32, vreinterpretq_s16_s64, vreinterpretq_s16_u16,
-    vreinterpretq_s32_s16, vreinterpretq_s64_s16, vreinterpretq_u16_s16, vrshlq_s32,
-    vrshrn_high_n_s32, vrshrn_n_s32, vrshrq_n_s32, vset_lane_u32, vshlq_n_s16, vshlq_n_s32,
-    vshlq_u32, vshr_n_s16, vshrq_n_s16, vshrq_n_s32, vst1_u8, vst1q_s16, vst1q_s32, vsubl_s16,
-    vsubl_u8, vsubq_s16, vsubq_s32, vsubq_u16, vtrn1q_s16, vtrn1q_s32, vtrn2q_s16, vtrn2q_s32,
-    vtstq_s16, vzip1q_s64, vzip2q_s64,
+    vmlal_high_n_u16, vmlal_high_u16, vmlal_laneq_s16, vmlal_n_u16, vmlal_u16, vmlaq_laneq_s16,
+    vmovl_high_s16, vmovl_s16, vmovl_u8, vmovn_u16, vmull_laneq_s16, vmulq_laneq_s16, vmulq_s32,
+    vqmovn_high_u32, vqmovn_s32, vqmovn_u32, vqmovun_s16, vqrshrn_high_n_s32, vqrshrn_n_s32,
+    vqshlq_s32, vreinterpret_u8_u32, vreinterpret_u32_u8, vreinterpretq_s16_s32,
+    vreinterpretq_s16_s64, vreinterpretq_s16_u16, vreinterpretq_s32_s16, vreinterpretq_s64_s16,
+    vreinterpretq_u16_s16, vrshlq_s32, vrshrn_high_n_s32, vrshrn_n_s32, vset_lane_u32, vshlq_n_s16,
+    vshlq_n_s32, vshlq_u32, vshr_n_s16, vshrq_n_s16, vshrq_n_s32, vst1_u8, vst1q_s16, vst1q_s32,
+    vsubl_s16, vsubl_u8, vsubq_s16, vsubq_s32, vsubq_u16, vtrn1q_s16, vtrn1q_s32, vtrn2q_s16,
+    vtrn2q_s32, vtstq_s16, vzip1q_s64, vzip2q_s64,
 };
 
 use super::generic::{Element, H264AddAc4, HEVC_DEQUANT_LEVEL_LIMIT};
@@ -274,43 +274,72 @@ unsafe fn nonzero_mask(levels: &[i16]) -> u64 {
 }
 
 /// H.264 forward 8x8, as `generic::h264_forward_8x8`. With `|r| <= 255`
-/// (module docs) every row-pass output stays within ±16320 (DC: 64 · 255),
-/// so the row pass runs on eight 16-bit lanes between two in-register
-/// transposes; the column pass (outputs up to 64 times larger) widens to 32
-/// bits after its first butterfly ([`h264_fdct8_columns`]).
+/// the row-pass values stay within ±16320, so the row pass and the first
+/// column butterfly fit in 16 bits. Widen the remaining column arithmetic
+/// before the final rounded narrow.
 #[target_feature(enable = "neon")]
 unsafe fn h264_forward_8x8(residual: &[i16], stride: usize, out: &mut [i16; 64]) {
+    assert!(
+        stride
+            .checked_mul(7)
+            .and_then(|offset| offset.checked_add(8))
+            .is_some_and(|len| residual.len() >= len),
+        "H.264 8x8 forward source window is too small",
+    );
     let rows: [int16x8_t; 8] = core::array::from_fn(|r| {
-        let row = &residual[r * stride..][..8];
-        // SAFETY: NEON is enabled here; `row` holds 8 values.
-        unsafe { vld1q_s16(row.as_ptr()) }
+        // SAFETY: the last row bound covers each eight-sample load.
+        unsafe { vld1q_s16(residual.as_ptr().add(r * stride)) }
     });
     // SAFETY: NEON is enabled here.
     unsafe {
         // Lane r of columns[c] is residual (r, c); lane j of coefficients[r]
         // is row r's coefficient j.
+        // Keep the coefficients in one vector for both passes. LLVM otherwise
+        // duplicates each constant and uses separate whole-vector multiplies.
+        let mut weights = vld1q_s16([12, 10, 6, 3, -3, -12, -6, -10].as_ptr());
+        core::arch::asm!("// {weights:v}", weights = inout(vreg_low16) weights,
+                         options(pure, nomem, nostack, preserves_flags));
         let columns = transpose(rows);
-        let coefficients = transpose(h264_fdct8_rows(columns));
-        // Each row narrows (saturating; outputs are at most 16320) into one
-        // 128-bit store.
-        for (u, [low, high]) in h264_fdct8_columns(coefficients).into_iter().enumerate() {
-            vst1q_s16(
-                out[u * 8..][..8].as_mut_ptr(),
-                vcombine_s16(vqmovn_s32(low), vqmovn_s32(high)),
-            );
+        let coefficients = transpose(h264_fdct8_rows(columns, weights));
+        for (u, block) in h264_fdct8_columns(coefficients, weights)
+            .into_iter()
+            .enumerate()
+        {
+            vst1q_s16(out.as_mut_ptr().add(u * 8), block);
         }
     }
 }
 
-/// The column pass of the H.264 forward 8x8 (`generic::H264Fdct8`, then
-/// the `(x + 32) >> 6` rounding): `x[r]` holds row `r`'s eight row-pass
-/// coefficients, output `u` coefficient row `u` as two halves. The first
-/// butterfly stays in 16 bits (`|x| <= 16320`, so `x[i] ± x[7 − i]` fits);
-/// everything after it widens: the even half with widening adds, the odd
-/// half with widening multiply-adds straight from the 16-bit differences.
 #[inline]
 #[target_feature(enable = "neon")]
-fn h264_fdct8_columns(x: [int16x8_t; 8]) -> [[int32x4_t; 2]; 8] {
+fn h264_fdct8_dot4<const A: i32, const B: i32, const C: i32, const D: i32>(
+    x: [int16x8_t; 4],
+    w: int16x8_t,
+) -> int16x8_t {
+    let sum = vmulq_laneq_s16::<A>(x[0], w);
+    let sum = vmlaq_laneq_s16::<B>(sum, x[1], w);
+    let sum = vmlaq_laneq_s16::<C>(sum, x[2], w);
+    vmlaq_laneq_s16::<D>(sum, x[3], w)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_fdct8_widening_dot4<const A: i32, const B: i32, const C: i32, const D: i32>(
+    x: [int16x4_t; 4],
+    w: int16x8_t,
+) -> int32x4_t {
+    let sum = vmull_laneq_s16::<A>(x[0], w);
+    let sum = vmlal_laneq_s16::<B>(sum, x[1], w);
+    let sum = vmlal_laneq_s16::<C>(sum, x[2], w);
+    vmlal_laneq_s16::<D>(sum, x[3], w)
+}
+
+/// The first column butterfly fits in i16. Accumulate the remaining terms in
+/// i32 and fold the common factors of eight or four in the even coefficients
+/// into their rounding shifts.
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_fdct8_columns(x: [int16x8_t; 8], weights: int16x8_t) -> [int16x8_t; 8] {
     let s = [
         vaddq_s16(x[0], x[7]),
         vaddq_s16(x[1], x[6]),
@@ -338,52 +367,49 @@ fn h264_fdct8_columns(x: [int16x8_t; 8]) -> [[int32x4_t; 2]; 8] {
         );
         let (e0, e1) = (vaddl_s16(s[0], s[3]), vaddl_s16(s[1], s[2]));
         let (e2, e3) = (vsubl_s16(s[0], s[3]), vsubl_s16(s[1], s[2]));
-        let dot4 = |w: [i16; 4]| {
-            let sum = vmlal_n_s16(vmull_n_s16(d[0], w[0]), d[1], w[1]);
-            vmlal_n_s16(vmlal_n_s16(sum, d[2], w[2]), d[3], w[3])
-        };
+
         let coefficients = [
-            vshlq_n_s32::<3>(vaddq_s32(e0, e1)),
-            dot4([12, 10, 6, 3]),
-            vaddq_s32(vshlq_n_s32::<3>(e2), vshlq_n_s32::<2>(e3)),
-            dot4([10, -3, -12, -6]),
-            vshlq_n_s32::<3>(vsubq_s32(e0, e1)),
-            dot4([6, -12, 3, 10]),
-            vsubq_s32(vshlq_n_s32::<2>(e2), vshlq_n_s32::<3>(e3)),
-            dot4([3, -6, 10, -12]),
+            vaddq_s32(e0, e1),
+            h264_fdct8_widening_dot4::<0, 1, 2, 3>(d, weights),
+            vaddq_s32(vshlq_n_s32::<1>(e2), e3),
+            h264_fdct8_widening_dot4::<1, 4, 5, 6>(d, weights),
+            vsubq_s32(e0, e1),
+            h264_fdct8_widening_dot4::<2, 5, 3, 1>(d, weights),
+            vsubq_s32(e2, vshlq_n_s32::<1>(e3)),
+            h264_fdct8_widening_dot4::<3, 6, 1, 5>(d, weights),
         ];
         for (row, value) in y.iter_mut().zip(coefficients) {
-            row[half] = vrshrq_n_s32::<6>(value);
+            row[half] = value;
         }
     }
-    y
+    core::array::from_fn(|row| {
+        let [low, high] = y[row];
+        match row {
+            0 | 4 => vqrshrn_high_n_s32::<3>(vqrshrn_n_s32::<3>(low), high),
+            2 | 6 => vqrshrn_high_n_s32::<4>(vqrshrn_n_s32::<4>(low), high),
+            _ => vqrshrn_high_n_s32::<6>(vqrshrn_n_s32::<6>(low), high),
+        }
+    })
 }
 
-/// `generic::H264Fdct8` on eight 16-bit lanes: `x[c]` holds sample `c` of
-/// eight lines, the result holds their coefficients `0..8`.
+/// Row pass on eight i16 lanes, with one independent row per lane.
 #[inline]
 #[target_feature(enable = "neon")]
-fn h264_fdct8_rows(x: [int16x8_t; 8]) -> [int16x8_t; 8] {
+fn h264_fdct8_rows(x: [int16x8_t; 8], weights: int16x8_t) -> [int16x8_t; 8] {
     let s = [0, 1, 2, 3].map(|i| vaddq_s16(x[i], x[7 - i]));
     let d = [0, 1, 2, 3].map(|i| vsubq_s16(x[i], x[7 - i]));
     let (e0, e1) = (vaddq_s16(s[0], s[3]), vaddq_s16(s[1], s[2]));
     let (e2, e3) = (vsubq_s16(s[0], s[3]), vsubq_s16(s[1], s[2]));
-    let dot4 = |w: [i16; 4]| {
-        let mut sum = vmulq_n_s16(d[0], w[0]);
-        for k in 1..4 {
-            sum = vmlaq_n_s16(sum, d[k], w[k]);
-        }
-        sum
-    };
+
     [
         vshlq_n_s16::<3>(vaddq_s16(e0, e1)),
-        dot4([12, 10, 6, 3]),
+        h264_fdct8_dot4::<0, 1, 2, 3>(d, weights),
         vaddq_s16(vshlq_n_s16::<3>(e2), vshlq_n_s16::<2>(e3)),
-        dot4([10, -3, -12, -6]),
+        h264_fdct8_dot4::<1, 4, 5, 6>(d, weights),
         vshlq_n_s16::<3>(vsubq_s16(e0, e1)),
-        dot4([6, -12, 3, 10]),
+        h264_fdct8_dot4::<2, 5, 3, 1>(d, weights),
         vsubq_s16(vshlq_n_s16::<2>(e2), vshlq_n_s16::<3>(e3)),
-        dot4([3, -6, 10, -12]),
+        h264_fdct8_dot4::<3, 6, 1, 5>(d, weights),
     ]
 }
 
