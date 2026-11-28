@@ -296,6 +296,11 @@ take_build_slot() {
     # nc_encoder" in clippy after cargo check passed). Touching this tree's workspace
     # sources inside the lock rebuilds the workspace crates; dependencies stay warm.
     find crates -name '*.rs' -o -name Cargo.toml -o -name build.rs | xargs -r touch
+    # Inside the lock no other lander builds here: other worktrees' copies of the workspace
+    # crates and their incremental sessions go (each worktree's path gives new hashes;
+    # 2026-11-28: 16 GB a slot, 15 of it incremental). Capped at janitor.LAND_TARGET_CAP_GB.
+    python3 tools/dev/janitor.py prune-target "$CARGO_TARGET_DIR" ||
+        echo "== (pruning $CARGO_TARGET_DIR failed; the build goes on)"
 }
 
 # `lint NAME BASE CARGO-ARGS...`: a clippy call of the pre-land checks. A failure whose
