@@ -377,7 +377,11 @@ class WorkQueue:
                 return None
             head = self.pending[0]
             if head.get("unit"):
-                unit = sorted((j for j in self.pending if j.get("unit") == head["unit"]),
+                # one request's unit only: a dev screen names its units by clip, so without the
+                # request number a unit held that clip's jobs of every queued screen and every
+                # request finished only when the whole queue did (2026-11-28)
+                unit = sorted((j for j in self.pending if j.get("unit") == head["unit"]
+                               and j.get("queue_seq", 0) == head.get("queue_seq", 0)),
                               key=lambda j: j.get("unit_order", 0))
             elif head.get("expected_s", 1.0) >= UNIT_SECONDS:
                 unit = [head]

@@ -32,3 +32,11 @@ def test_jobs_an_earlier_driver_settled_are_never_handed_out_again():
     assert "kept" in queue.settled and queue.total == 2
     assert [j["id"] for j in queue.take("box", set())] == ["new"]
     assert queue.take("box", set()) is None
+
+
+def test_a_unit_is_one_requests_clip_not_every_requests():
+    queue = fleet.WorkQueue([])
+    queue.add([job("a1", 1, 1.0, "clip"), job("a2", 1, 1.0, "clip")])
+    queue.add([job("b1", 2, 1.0, "clip")])
+    assert sorted(j["id"] for j in queue.take("box", set())) == ["a1", "a2"]
+    assert [j["id"] for j in queue.take("box", set())] == ["b1"]
