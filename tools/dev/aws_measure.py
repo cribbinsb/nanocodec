@@ -1698,6 +1698,10 @@ def scoring_entry(argv: list[str]) -> tuple[Command, Path, dict]:
         raise SystemExit("give the command --json OUT: the result is written there")
     home = prebuilt_home(command)
     (home / PREBUILT).mkdir(parents=True, exist_ok=True)
+    # A retry reuses an earlier attempt's home, whose mtime is that attempt's: refresh it, or
+    # another run's prune_prebuilt can take it as older than PREBUILT_KEEP_HOURS and remove
+    # it before this command's batch names it (2026-11-28 14:51: a quick's home vanished).
+    os.utime(home)
     kept = len(gpuscore.done_keys(home / PREBUILT))
     if kept:
         say(f"{kept} streams encoded by an earlier attempt of this command are reused")
