@@ -248,7 +248,7 @@ def sweep_tool_caches(apply: bool) -> int:
         return retention.sweep(apply=False, say=say)
     import aws_cpu_ab
     import aws_measure
-    freed = aws_measure.sweep_staging()
+    freed = aws_measure.sweep_staging() + aws_measure.prune_cloud_points()
     gone = aws_measure.prune_prebuilt()
     freed += aws_cpu_ab.prune()
     say(f"tool caches: {freed / GB:.2f} GB and {gone} kept GPU stream homes")

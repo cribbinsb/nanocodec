@@ -9,6 +9,7 @@
         [--key-shares [150,300]]
     python3 tools/dev/aws_cpu_ab.py --plan PAIRS.json ...     # several pairs in one run
     python3 tools/dev/aws_cpu_ab.py summarize --runs DIR [--json OUT]
+    python3 tools/dev/aws_cpu_ab.py prebuild COMMIT    # its aarch64 gate build, ahead
 
 The CPU targets are the benchmark's timing machines (BP-3.10, docs/benchmark-procedure.md
 section 2; tools/dev/cpu_ab_shard.py TARGETS): c8i.2xlarge (Granite Rapids) and c8g.2xlarge
@@ -994,7 +995,20 @@ def main_ab(args) -> None:
             raise SystemExit(f"shards failed: {failed} (their rows are missing)")
 
 
+def prebuild(commit: str) -> Path:
+    """`commit`'s aarch64 gate build, made ahead of need: land.sh starts this in the
+    background after a landing that changes the build. Every GPU-scored screen's encode
+    round codes on a Graviton box with the head's gate build (aws_measure.arm_reason), and
+    the first screen after a landing waited for it: 3.4 and 5.5 min of an 11.6- and a
+    21.4-min quick (2026-11-28). A screen that starts while this runs waits on the same
+    build lock and then finds the build (release_build: never a second build)."""
+    return release_build(resolve_commit(commit), "aarch64", STREAMS_PROFILE)
+
+
 def main(argv: list[str]) -> None:
+    if argv[:1] == ["prebuild"] and len(argv) == 2:
+        say(f"aarch64 gate build ready: {prebuild(argv[1])}")
+        return
     if argv[:1] == ["summarize"]:
         p = argparse.ArgumentParser()
         p.add_argument("--runs", type=Path, required=True)

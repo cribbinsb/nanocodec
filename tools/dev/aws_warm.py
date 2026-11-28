@@ -51,6 +51,8 @@ HOME_REGION = "eu-north-1"
 
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 REGISTRY = DATA / "run" / "warm-boxes"
+#: Where a background stop (`stop-if-idle --background`) writes what it did.
+BACKGROUND_STOPS_LOG = DATA / "run" / "warm-box-stops.log"
 #: Box defaults: 96 vCPU (aws_measure's largest auto size), the smaller sizes when the
 #: quota has no room for it; a root volume for the whole pool's clips (it grows job by
 #: job); the hard lifetime, and the idle time after which the box stops itself.
@@ -517,23 +519,31 @@ def stop(_: argparse.Namespace) -> None:
             sync_lock_path(box.instance_id).unlink(missing_ok=True)
 
 
-def stop_if_idle(instance_id: str) -> bool:
-    """Stop one warm box now if no job is on it (a GPU-scored run's broker, done with its
-    rounds, ends the box's idle tail: 2026-11-24, the 10-min tail cost more than the
-    6-quick batch it served). Under the registry lock, so no job can be placed on it
-    meanwhile. Returns whether it was stopped."""
+def take_if_idle(instance_id: str) -> "Box | None":
+    """One warm box out of the registry if no job is on it (a GPU-scored run's broker,
+    done with its rounds, ends the box's idle tail: 2026-11-24, the 10-min tail cost more
+    than the 6-quick batch it served), for the caller to stop. Under the registry lock, so
+    no job can be placed on it meanwhile, nor after: its record is gone."""
     with registry_lock():
         current = path_of(instance_id)
         if not current.exists():
-            return False
+            return None
         box = Box(json.loads(current.read_text()))
         if box.jobs or not box.record.get("prepared"):
-            return False
-        say(f"stopping idle warm box {instance_id}")
-        box.session().cleanup()
+            return None
         current.unlink(missing_ok=True)
         sync_lock_path(instance_id).unlink(missing_ok=True)
-        return True
+        return box
+
+
+def stop_if_idle(instance_id: str) -> bool:
+    """Stop one warm box now if no job is on it (`take_if_idle`). Returns whether it was."""
+    box = take_if_idle(instance_id)
+    if box is None:
+        return False
+    say(f"stopping idle warm box {instance_id}")
+    box.session().cleanup()
+    return True
 
 
 def hold(instance_id: str) -> bool:
@@ -554,7 +564,27 @@ def hold_command(args: argparse.Namespace) -> None:
 
 
 def stop_idle_command(args: argparse.Namespace) -> None:
-    sys.exit(0 if stop_if_idle(args.instance_id) else 1)
+    if not args.background:
+        sys.exit(0 if stop_if_idle(args.instance_id) else 1)
+    # --background: the box is taken out of the registry here, and the exit status says
+    # so at once; its termination (about 20 s: terminate, verify, cancel the spot request,
+    # delete its key and group) goes on in a child the caller does not wait for (a quick
+    # ended 22 s after its verdict, 2026-11-28). A child that dies leaves the box to its
+    # own idle timer, as a PC that dies does. Its output goes to BACKGROUND_STOPS_LOG: a
+    # caller reading this command's output through a pipe would otherwise wait for it.
+    box = take_if_idle(args.instance_id)
+    if box is None:
+        sys.exit(1)
+    sys.stdout.flush()
+    if os.fork():
+        sys.exit(0)
+    os.setsid()
+    log = os.open(BACKGROUND_STOPS_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    for stream in (1, 2):
+        os.dup2(log, stream)
+    os.close(log)
+    say(f"stopping idle warm box {args.instance_id} (in the background)")
+    box.session().cleanup()
 
 
 def reap_command(_: argparse.Namespace) -> None:
@@ -575,6 +605,8 @@ def main(argv: list[str]) -> None:
     sub.add_parser("reap").set_defaults(run=reap_command)
     idle = sub.add_parser("stop-if-idle", help="stop one box now if no job is on it")
     idle.add_argument("instance_id")
+    idle.add_argument("--background", action="store_true",
+                      help="exit once the box is taken; terminate it in a child")
     idle.set_defaults(run=stop_idle_command)
     held = sub.add_parser("hold", help="renew one box's idle timer (no job placed on it)")
     held.add_argument("instance_id")

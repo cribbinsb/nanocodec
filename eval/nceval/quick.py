@@ -55,8 +55,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import (checkrun, cloud, decision_cpu, heartbeat, interval, jreal, key_shares, launch,
-               levels, levers, pool)
+from . import (checkrun, cloud, decision_cpu, gpuscore, heartbeat, interval, jreal, key_shares,
+               launch, levels, levers, pool)
 from .cbr import DEFAULT_INTRA_PERIOD, Bench, Family, Point
 from .clips import Clip
 from .config import load_paths
@@ -275,7 +275,27 @@ def staged(run_l1, run_probes: dict) -> tuple[dict, dict]:
         return l1_result, {period: job.result() for period, job in jobs.items()}
 
 
-def quick(args: argparse.Namespace) -> dict:
+def encode_ahead(run_l1, run_probes: dict) -> None:
+    """A box's encode round (nceval.gpuscore.encode_only): L1 and every probe side by side,
+    all in this one round. Nothing is scored on the box, so L1 cannot decide there whether
+    the probes run; the scoring PC still stages them (`staged`), and finds their streams
+    already here. A probe's streams cost about a minute of box time (under $0.01), wasted
+    only when L1 kills; a second round for them cost about 2 of a quick's 11 min wall
+    (2026-11-28: box, sync, prepare, run and pull again). Each stage ends on its unscored
+    points (singlepoint refuses a set without them): expected here, so it is only printed;
+    a point the round did not bring back is encoded on the PC, and counted there."""
+    stages = {"L1": run_l1, **{f"probe 1/{period}": run for period, run in run_probes.items()}}
+    with ThreadPoolExecutor(len(stages)) as threads:
+        jobs = {name: threads.submit(run) for name, run in stages.items()}
+        for name, job in jobs.items():
+            try:
+                job.result()
+            except Exception as error:  # noqa: BLE001 (unscored points; see above)
+                print(f"encode-only: {name} encoded, ends unscored "
+                      f"({type(error).__name__}: {str(error)[:120]})", flush=True)
+
+
+def quick(args: argparse.Namespace) -> dict | None:
     paths = load_paths()
     binary, base, change, anchor, test = setting(args)
     k, k_source = checkrun.preset_k(args.codec, args.preset, args.k)
@@ -313,16 +333,21 @@ def quick(args: argparse.Namespace) -> dict:
     launch.gate(f"quick {args.codec}@{args.preset}", checkrun.minutes(
         l1_cost[0] + sum(c[0] for c in probe_costs.values())))
     screen_args = l1_args(draw, cpu, k)
+    run_l1 = lambda: levels.run(runners[0], (anchor, test), paths, screen_args)
+    run_probes = {s.period: (lambda s=s: probe_rows(runners[1], anchor, test,
+                                                    probes[s.period], s))
+                  for s in shares}
+    if gpuscore.encode_only():
+        encode_ahead(run_l1, run_probes)
+        return None
     started = time.monotonic()
     with checkrun.Deadline("nceval.quick", DEADLINE_MINUTES):
         # Staged probes (owner, 2026-11-25): the probes are ~83 % of a quick's frames, and an
         # L1 KILL is a KILL whatever they show (`verdict`), so they run only when L1 does
         # not kill: the verdict is the same as running them beside L1, and every candidate
         # that passes L1 still gets every key share (the key-share rule for adoption).
-        l1_result, share_rows = staged(
-            lambda: levels.run(runners[0], (anchor, test), paths, screen_args),
-            {s.period: (lambda s=s: probe_rows(runners[1], anchor, test, probes[s.period], s))
-             for s in shares})
+        # A GPU-scored run's box encodes them ahead anyway (`encode_ahead`): one round.
+        l1_result, share_rows = staged(run_l1, run_probes)
         l1_killed = l1_kills(l1_result)
     stage = l1_result["stages"][0]
     l1 = {**summarise_rows(stage["per_clip"], dcpu, k),
@@ -447,6 +472,8 @@ def main(argv: list[str] | None = None) -> None:
             Path(args.json).write_text(json.dumps(
                 {"status": "error", "reason": f"{type(error).__name__}: {error}"}) + "\n")
         raise
+    if report is None:  # a box's encode round: its streams are the result
+        sys.exit(0)
     if args.json:
         Path(args.json).write_text(json.dumps(report, indent=1, default=str) + "\n")
     levers.record(ledger_rows(report, args.json or "nceval.quick"), "nceval.quick")

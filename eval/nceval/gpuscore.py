@@ -126,13 +126,24 @@ PLACE_WAIT_ENV = "NC_GPU_PLACE_WAIT_MINUTES"
 #: 2026-11-28, apart from the earlier whole-run "place-" files: commands of the earlier
 #: code still hold those through their rounds, and must not block the new ones.
 PLACE_PREFIX = "scoring-place-"
+#: A batch's place is kept this long after it scored, for the command's next batch if its
+#: streams are here: quick's probes after L1 (both encoded in one round) went back to the
+#: queue for a second place, behind every waiter, 2026-11-28. A round never runs in it.
+PLACE_LINGER_SECONDS = 10
+#: The waiters' tickets (`GpuQueue.acquire`), under queue_dir: places go to the oldest
+#: waiters first. Until 2026-11-28 a place went to whichever poll came first, so a
+#: command scoring its next batch took it back at once and older waiters starved (a
+#: quick waited 5 min while three later arrivals were let in).
+TICKET_DIR = "scoring-tickets"
 #: What an encode round may take before the watchdog flags the wait (the box's run cap,
 #: nceval.cloud.RUN_CAP_MINUTES, plus its setup); the round's own aws_measure heartbeat
 #: reports its points as they come back, so a stalled box shows sooner there.
 ROUND_EXPECTED_SECONDS = 36 * 60
 #: A waiting command prints who holds the places this often.
 PLACE_PROGRESS_SECONDS = 60
-QUEUE_POLL_SECONDS = 15
+#: 2 since 2026-11-28 (15 before): with tickets each place goes to the next waiter on its
+#: next poll, a few file operations.
+QUEUE_POLL_SECONDS = 2
 #: Where a GPU-scored command that cannot go on writes why (aws_measure reports it).
 UNAVAILABLE_REASON_ENV = "NC_GPU_UNAVAILABLE_REASON"
 #: A GPU-scored command's exit status when it cannot go on (a guard, a failed round):
@@ -231,7 +242,7 @@ def wait_for_gpu(minimum_mib: int = BATCH_FREE_MIB,
 
 class GpuQueue:
     """A place in the scoring service (SERVICE_COMMANDS flocks under queue_dir): waits
-    for one up to `wait_s`."""
+    for one up to `wait_s`, in the order the waiters came (TICKET_DIR)."""
 
     def __init__(self, directory: Path | None = None, places: int = SERVICE_COMMANDS):
         self.directory, self.places = directory or queue_dir(), places
@@ -242,11 +253,23 @@ class GpuQueue:
                 progress: Callable[[str], None] | None = None) -> str | None:
         """None once a place is held, else why not (who holds them all). `progress(line)`
         hears who holds them every PLACE_PROGRESS_SECONDS while it waits."""
-        self.directory.mkdir(parents=True, exist_ok=True)
+        tickets = self.directory / TICKET_DIR
+        tickets.mkdir(parents=True, exist_ok=True)
+        ticket = tickets / f"{time.time_ns():020d}-{os.getpid()}-{id(self)}"
+        ticket.touch()
+        try:
+            return self._wait(ticket, wait_s, sleep, progress)
+        finally:
+            ticket.unlink(missing_ok=True)
+
+    def _wait(self, ticket: Path, wait_s: float, sleep: Callable[[float], None],
+              progress: Callable[[str], None] | None) -> str | None:
         start = time.monotonic()
         deadline, told = start + wait_s, start
         while True:
             holders = []
+            # the k-th free place is the k-th waiter's: older waiters take theirs first
+            rank, free = self._rank(ticket), 0
             for place in range(self.places):
                 handle = (self.directory / f"{PLACE_PREFIX}{place}.lock").open("a+")
                 try:
@@ -254,6 +277,11 @@ class GpuQueue:
                 except BlockingIOError:
                     handle.seek(0)
                     holders.append(handle.read().strip() or "a run")
+                    handle.close()
+                    continue
+                if free < rank:  # an older waiter's
+                    free += 1
+                    fcntl.flock(handle, fcntl.LOCK_UN)
                     handle.close()
                     continue
                 handle.seek(0)
@@ -264,13 +292,26 @@ class GpuQueue:
                 return None
             now = time.monotonic()
             if now >= deadline:
-                return (f"all {self.places} places busy for {wait_s / 60:g} min ("
-                        + "; ".join(holders) + ")")
+                return (f"all {self.places} places busy for {wait_s / 60:g} min, "
+                        f"{rank} waiting ahead (" + "; ".join(holders) + ")")
             if progress is not None and now - told >= PLACE_PROGRESS_SECONDS:
                 told = now
                 progress(f"waiting {(now - start) / 60:.0f} of {wait_s / 60:g} min for a "
-                         f"scoring place: " + "; ".join(holders))
+                         f"scoring place, {rank} waiting ahead: " + "; ".join(holders))
             sleep(QUEUE_POLL_SECONDS)
+
+    @staticmethod
+    def _rank(ticket: Path) -> int:
+        """How many live waiters came before `ticket` (a dead waiter's ticket is removed)."""
+        ahead = 0
+        for other in sorted(ticket.parent.iterdir()):
+            if other.name >= ticket.name:
+                break
+            if Path(f"/proc/{other.name.split('-')[1]}").exists():
+                ahead += 1
+            else:
+                other.unlink(missing_ok=True)
+        return ahead
 
     def release(self) -> None:
         if self._file is not None:
@@ -467,6 +508,8 @@ class EncodeRounds:
         self._place: GpuQueue | None = None
         self._scorers = 0
         self._place_lock = threading.Lock()
+        #: The timer that releases an unused place after PLACE_LINGER_SECONDS.
+        self._linger: threading.Timer | None = None
 
     @classmethod
     def from_env(cls, work: Path) -> "EncodeRounds | None":
@@ -497,6 +540,7 @@ class EncodeRounds:
             missing = missing_of(jobs)
             if not missing:
                 return
+            self._drop_place()
             self._round()
             still = missing_of(jobs)
             self.local_encodes += len(still)
@@ -512,7 +556,10 @@ class EncodeRounds:
         and probe) share one place; it is released as the last one ends, so a command
         waiting on its next round holds none."""
         with self._place_lock:
-            if self._scorers == 0:
+            if self._linger is not None:  # the last batch's place, kept for this one
+                self._linger.cancel()
+                self._linger = None
+            if self._place is None:
                 self._place = self._take_place()
             self._scorers += 1
         try:
@@ -521,8 +568,20 @@ class EncodeRounds:
             with self._place_lock:
                 self._scorers -= 1
                 if self._scorers == 0 and self._place is not None:
-                    self._place.release()
-                    self._place = None
+                    self._linger = threading.Timer(PLACE_LINGER_SECONDS, self._drop_place)
+                    self._linger.daemon = True
+                    self._linger.start()
+
+    def _drop_place(self) -> None:
+        """Release the place unless a batch is scoring in it (the linger's end, or a round
+        about to start: no place is held through a round)."""
+        with self._place_lock:
+            if self._linger is not None:
+                self._linger.cancel()
+                self._linger = None
+            if self._scorers == 0 and self._place is not None:
+                self._place.release()
+                self._place = None
 
     def _take_place(self) -> GpuQueue:
         """A place (waiting up to PLACE_WAIT_ENV or QUEUE_WAIT_MINUTES), then memory in
@@ -693,7 +752,9 @@ class RoundBroker:
         if not force and (running or idle_s < self.grace_s):
             return False
         self._box = None
-        if self._call([sys.executable, str(AWS_WARM), "stop-if-idle", box]) != 0:
+        # the run waits only for the box to be taken, not for its termination
+        if self._call([sys.executable, str(AWS_WARM), "stop-if-idle", "--background",
+                       box]) != 0:
             print(f"gpu-score: warm box {box} is in use: left to its idle timer", flush=True)
             return False
         tail = round(price * idle_s / 3600, 4)

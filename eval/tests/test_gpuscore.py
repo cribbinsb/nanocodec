@@ -189,6 +189,14 @@ def test_scoring_holds_one_place_only_while_inside(tmp_path, monkeypatch):
         others.extend(taken)
     for queue in others:
         queue.release()
+    # kept for the command's next batch (its streams here), then released
+    others = [gpuscore.GpuQueue() for _ in range(gpuscore.SERVICE_COMMANDS)]
+    assert sum(q.acquire(wait_s=0) is None for q in others) == gpuscore.SERVICE_COMMANDS - 1
+    with rounds.scoring():  # the next batch takes the kept place: no wait in the queue
+        pass
+    rounds._drop_place()  # the linger's end
+    for queue in others:
+        queue.release()
     held = [gpuscore.GpuQueue() for _ in range(gpuscore.SERVICE_COMMANDS)]
     assert all(q.acquire(wait_s=0) is None for q in held)  # all free again after
     monkeypatch.setenv(gpuscore.PLACE_WAIT_ENV, "0")
@@ -335,6 +343,26 @@ def test_the_service_admits_its_places_then_queues_then_gives_up(tmp_path):
     assert reason.startswith("all 2 places busy") and "pid" in reason
     waiting.release()
     places[0].release()
+
+
+def test_a_free_place_goes_to_the_oldest_waiter(tmp_path):
+    """2026-11-28: places went to whichever poll came first, and a quick waited 5 min
+    while later arrivals were let in. A live older waiter's ticket keeps the one free
+    place for it; a dead waiter's ticket is dropped."""
+    import os
+    held = gpuscore.GpuQueue(tmp_path, places=2)
+    assert held.acquire(wait_s=0) is None
+    tickets = tmp_path / gpuscore.TICKET_DIR
+    older = tickets / f"{0:020d}-{os.getpid()}-1"  # a live waiter that came first
+    older.touch()
+    late = gpuscore.GpuQueue(tmp_path, places=2)
+    assert late.acquire(wait_s=0).startswith("all 2 places busy")
+    older.unlink()
+    (tickets / f"{0:020d}-4194999-1").touch()  # above pid_max: a waiter that died
+    assert late.acquire(wait_s=0) is None
+    assert list(tickets.iterdir()) == []
+    late.release()
+    held.release()
 
 
 def test_each_command_gets_an_equal_share_of_the_workers():
@@ -523,7 +551,7 @@ def test_the_box_is_released_after_the_grace_and_its_idle_tail_counted(tmp_path)
     assert not broker.release()  # within the grace: a follow-up round may still come
     now[0] += 61
     assert broker.release()
-    assert calls[-1][-2:] == ["stop-if-idle", "i-1"]
+    assert calls[-1][-3:] == ["stop-if-idle", "--background", "i-1"]
     tail = json.loads(log.read_text().splitlines()[-1])
     assert tail["idle_tail_s"] == 121 and tail["estimated_usd"] == pytest.approx(0.18 * 121 / 3600, abs=1e-4)
     assert gpuscore.rounds_spent(log) == pytest.approx(0.021 + tail["estimated_usd"])
@@ -642,4 +670,4 @@ def test_the_box_is_held_while_commands_still_score(tmp_path):
     assert not broker.hold(running=1)  # renewed at most every HOLD_EVERY_SECONDS
     assert not broker.hold(running=0)  # nothing runs: nothing to hold for
     assert broker.release(running=0)
-    assert calls[-1][-2:] == ["stop-if-idle", "i-3"]
+    assert calls[-1][-3:] == ["stop-if-idle", "--background", "i-3"]

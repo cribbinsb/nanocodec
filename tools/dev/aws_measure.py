@@ -896,6 +896,27 @@ def prune_cloud_points() -> int:
                                   min_idle_s=CLOUD_SEED_FRESH_S)[0]
 
 
+#: The prune walks every file of the cache (2.2 M files, ~20 s, 2026-11-28) and ran at the
+#: start of every aws_measure call: twice per quick (its offload and its encode round),
+#: and once per call of each of the day's ~15 concurrent screens. The cache grows only on
+#: box-scored runs (none since GPU scoring, 2026-11-27), so it is pruned at most this often
+#: (`prune_cloud_points_due`), by the first call after it falls due.
+PRUNE_EVERY_S = 30 * 60
+PRUNE_STAMP = ".pruned"
+
+
+def prune_cloud_points_due(now: float | None = None) -> int:
+    """`prune_cloud_points` once PRUNE_EVERY_S has passed since the last (the stamp, set
+    before the walk, so concurrent calls do not all walk); returns bytes freed."""
+    stamp = CLOUD_WORK / PRUNE_STAMP
+    now = time.time() if now is None else now
+    if stamp.exists() and now - stamp.stat().st_mtime < PRUNE_EVERY_S:
+        return 0
+    CLOUD_WORK.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    return prune_cloud_points()
+
+
 def sweep_staging(root: Path = None) -> int:
     """Remove the staging and download directories (`stage-STAMP-PID`, `back-STAMP-PID`)
     of jobs whose process is gone (killed before its cleanup); returns bytes freed."""
@@ -2216,7 +2237,7 @@ def main(argv: list[str]) -> None:
     freed = sweep_staging()
     if freed:
         say(f"removed the staging of finished jobs: {freed / 1e9:.1f} GB")
-    freed = prune_cloud_points()
+    freed = prune_cloud_points_due()
     if freed:
         say(f"cloud point cache over its cap: {freed / 1e9:.1f} GB of the least recently "
             f"written clips freed")

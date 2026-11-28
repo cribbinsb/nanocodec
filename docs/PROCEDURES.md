@@ -1105,8 +1105,18 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     all), on one VMAFx server (`NC_VMAFX_SERVERS=1`) and 4 machine-wide GPU slots, each
     with an equal share of the workers; a batch runs 3 of its commands at once. A command
     starts only with 3 GiB of memory headroom per command in the slice (else it waits, then
-    falls back), never to be OOM-killed there. A command waits for a place (flocks under
-    `~/nanocodec-data/run/gpu-score/`) up to 10 min (`--gpu-wait`), then scores on a box's CPU.
+    falls back), never to be OOM-killed there. A command holds a place only while a batch
+    scores, kept 10 s for its next batch whose streams are already here (quick's probes after
+    its L1). Waiters take places oldest first (tickets beside the place flocks under
+    `~/nanocodec-data/run/gpu-score/`, since 2026-11-28: a first-poll-wins queue let later
+    arrivals in while a quick waited 5 min), up to 60 min (`--gpu-wait`); then the
+    measurement is refused.
+  - **One encode round per quick (2026-11-28).** The box codes L1 and both probes in the
+    batch's first round (`nceval.quick.encode_ahead`: nothing is scored there, so L1 cannot
+    stage the probes); the PC still scores the probes only when L1 does not kill. A landing
+    that changes the build starts its aarch64 gate build in the background
+    (`aws_cpu_ab.py prebuild`), and a run's box is stopped in the background at its end
+    (`aws_warm.py stop-if-idle --background`).
   - **Guards (all tested in `eval/tests/test_gpuscore.py`).** At least 8 GB of GPU memory
     free to start, and 4 GB before each batch (3 min wait), at any hour (no fixed window).
     The disk budget before every batch. A guard or round that fails mid-run exits 75, and

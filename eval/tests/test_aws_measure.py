@@ -613,3 +613,14 @@ def test_stage_links_under_another_link_are_skipped_and_never_leave_the_stage(tm
     assert (stage / "clips" / "set" / "a.yuv").read_bytes() == b"x"
     assert sorted(p.name for p in data.iterdir()) == ["a.yuv"]  # nothing written into data
     assert (stage / "bin" / "tool").read_bytes() == b"y"
+
+
+def test_the_cloud_point_prune_runs_at_most_every_prune_interval(tmp_path, monkeypatch):
+    """Its walk took ~20 s at the start of every aws_measure call (2026-11-28)."""
+    walks = []
+    monkeypatch.setattr(aws_measure, "CLOUD_WORK", tmp_path / "cloud-measure")
+    monkeypatch.setattr(aws_measure, "prune_cloud_points", lambda: walks.append(1) or 7)
+    assert aws_measure.prune_cloud_points_due() == 7
+    assert aws_measure.prune_cloud_points_due() == 0 and len(walks) == 1
+    later = time.time() + aws_measure.PRUNE_EVERY_S + 1
+    assert aws_measure.prune_cloud_points_due(now=later) == 7 and len(walks) == 2

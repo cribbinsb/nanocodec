@@ -144,11 +144,25 @@ main() {
                 "$(git log --oneline -1 HEAD)" "$target" $((SECONDS - began))
             conditions_notice "$base"
             sync_integration_tree
+            prebuild_stream_build "$base"
             exit 0
         fi
         printf '== %s moved (attempt %d): rebasing again\n' "$target" "$attempt"
     done
     die "$target kept moving: gave up after $MAX_ATTEMPTS attempts"
+}
+
+# A landing that changes the build: its aarch64 gate build is made now, in the background
+# on the build box (aws_cpu_ab.py prebuild), not by the first GPU-scored screen's encode
+# round, which waited 3-6 min for it (2026-11-28). Detached: landing never waits for it.
+prebuild_stream_build() {
+    git diff --quiet "$1" HEAD -- $(python3 -c 'import sys; sys.path.insert(0, "tools/dev")
+import chart_refresh; print(" ".join(chart_refresh.BUILD_INPUTS))') && return 0
+    mkdir -p "$data_root/run"
+    setsid nohup python3 tools/dev/aws_cpu_ab.py prebuild "$(git rev-parse HEAD)" \
+        >>"$data_root/run/prebuild.log" 2>&1 </dev/null &
+    printf '== aarch64 gate build of %s started in the background (%s)\n' \
+        "$(git rev-parse --short=9 HEAD)" "$data_root/run/prebuild.log"
 }
 
 # Our benchmark conditions changed (the lock moved): every dev baseline point is stale.
