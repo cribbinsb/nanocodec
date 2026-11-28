@@ -35,6 +35,8 @@ use crate::simd::I16Lanes;
 use crate::vp9_mc::{FILTER_BITS, VP9_TAPS, VP9_TAPS_BEFORE, rows_at};
 
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+mod neon4;
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 mod sve2;
 
 const IDENTITY_TAPS: [i16; VP9_TAPS] = [0, 0, 0, 128, 0, 0, 0, 0];
@@ -356,11 +358,14 @@ mod x86 {
 mod neon {
     use nc_common::BitDepth;
 
+    #[cfg(target_os = "linux")]
+    use super::{IDENTITY_TAPS, MAX_SIMD_BITS, neon4, tap_pair_count};
     use super::{VP9_TAPS, Vp9Mc16Fn, dispatch_avg};
     use crate::simd::neon::{I16x4, I16x8};
 
     macro_rules! neon_width {
-        ($name:ident, $v:ty, $w:literal) => {
+        ($(#[$attr:meta])* $name:ident, $v:ty, $w:literal) => {
+            $(#[$attr])*
             #[target_feature(enable = "neon")]
             unsafe fn $name(
                 src: (&[u16], usize),
@@ -376,13 +381,54 @@ mod neon {
         };
     }
 
-    neon_width!(mc_w4, I16x4, 4);
+    #[target_feature(enable = "neon")]
+    #[cfg(target_os = "linux")]
+    unsafe fn mc_w4_sve2(
+        src: (&[u16], usize),
+        dst: (&mut [u16], usize),
+        h: usize,
+        taps: (&[i16; VP9_TAPS], &[i16; VP9_TAPS]),
+        average: bool,
+        depth: BitDepth,
+    ) {
+        let (fx, fy) = taps;
+        let horizontal = *fy == IDENTITY_TAPS;
+        let vertical = *fx == IDENTITY_TAPS;
+        // SAFETY: the depth dispatcher checks the full source window and destination.
+        unsafe {
+            if depth.bits() <= MAX_SIMD_BITS && h.is_multiple_of(4) {
+                let input = (src.0.as_ptr(), src.1);
+                let output = (dst.0.as_mut_ptr(), dst.1);
+                if horizontal != vertical {
+                    let coefficients = if horizontal { fx } else { fy };
+                    neon4::mono(input, output, h, coefficients, horizontal, average, depth);
+                    return;
+                }
+                if !horizontal && tap_pair_count(fx) > 2 && tap_pair_count(fy) > 2 {
+                    if average {
+                        neon4::both::<true>(input, output, h, taps, depth);
+                    } else {
+                        neon4::both::<false>(input, output, h, taps, depth);
+                    }
+                    return;
+                }
+            }
+            mc_w4_generic(src, dst, h, taps, average, depth);
+        }
+    }
+
+    neon_width!(
+        #[inline(never)]
+        mc_w4_generic,
+        I16x4,
+        4
+    );
     neon_width!(mc_w8, I16x8, 8);
     neon_width!(mc_w16, I16x8, 16);
     neon_width!(mc_w32, I16x8, 32);
     neon_width!(mc_w64, I16x8, 64);
 
-    pub(super) const NEON: [Vp9Mc16Fn; 5] = [mc_w4, mc_w8, mc_w16, mc_w32, mc_w64];
+    pub(super) const NEON: [Vp9Mc16Fn; 5] = [mc_w4_generic, mc_w8, mc_w16, mc_w32, mc_w64];
 
     #[cfg(target_os = "linux")]
     #[inline(never)]
@@ -440,8 +486,13 @@ mod neon {
     sve2_width!(mc_w64_sve2, mc_w64, 64);
 
     #[cfg(target_os = "linux")]
-    pub(super) const SVE2: [Vp9Mc16Fn; 5] =
-        [mc_w4, mc_w8_sve2, mc_w16_sve2, mc_w32_sve2, mc_w64_sve2];
+    pub(super) const SVE2: [Vp9Mc16Fn; 5] = [
+        mc_w4_sve2,
+        mc_w8_sve2,
+        mc_w16_sve2,
+        mc_w32_sve2,
+        mc_w64_sve2,
+    ];
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

@@ -835,6 +835,10 @@ and stores within the existing VP9 clipping and averaging contract.
 mask before adjusting samples, following libvpx v1.16.0's
 `vpx_dsp/arm/highbd_loopfilter_neon.c` (BSD-3-Clause). The common
 high-depth path clips the adjusted output directly in pixel range.
+`crates/nc-dsp/src/vp9_mc_high/neon4.rs` follows the four-wide horizontal,
+vertical and fused two-axis rolling schedules in libvpx v1.16.0's
+`vpx_dsp/arm/highbd_vpx_convolve8_neon.c` (BSD-3-Clause). It retains
+VP9's coded-depth clipping and upward-rounded compound average.
 `tools/codegen/gen_vp9_bool_vector.py` compiles original upstream C routines
 as a temporary external oracle; the resulting test vector is retained.
 `motion.rs` reimplements default-context motion-vector difference coding from
