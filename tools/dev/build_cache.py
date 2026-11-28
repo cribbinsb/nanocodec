@@ -98,6 +98,9 @@ DONOR_DEPTH = 200
 #: The worktree a missing build is checked out in and sent to the build box from.
 REMOTE_TREE = DATA / "worktrees" / "binary-for"
 NC_REMOTE = DATA / "bin" / "nc-remote"
+#: A waiter for the build box says what it waits for this often; it tries this often.
+WAIT_REPORT_SECONDS = 60
+WAIT_POLL_SECONDS = 2
 
 
 def git(*args: str) -> str:
@@ -248,13 +251,40 @@ def canonical(commit: str) -> str:
     return full
 
 
+def holder(lock) -> str:
+    lock.seek(0)
+    return lock.read().strip() or "holder unknown"
+
+
+def wait_for(lock) -> None:
+    """flock `lock` (one checkout of the shared binary-for tree at a time), saying every
+    WAIT_REPORT_SECONDS what it waits for: a silent wait looked like a hang (2026-11-27)."""
+    started = last = time.monotonic()
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            pass
+        if time.monotonic() - last >= WAIT_REPORT_SECONDS:
+            print(f"build cache: waiting {time.monotonic() - started:.0f} s for the build box "
+                  f"build another request is making ({holder(lock)})",
+                  file=sys.stderr, flush=True)
+            last = time.monotonic()
+        time.sleep(WAIT_POLL_SECONDS)
+
+
 def remote_build(commit: str) -> Path:
     """COMMIT's gate CLI built on the build box, then stored in the cache."""
     full = git("rev-parse", f"{commit}^{{commit}}")
     lock_path = DATA / "run" / "binary-for.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # one checkout of the shared binary-for tree at a time
+    with lock_path.open("a+") as lock:
+        wait_for(lock)
+        lock.seek(0)
+        lock.truncate()
+        lock.write(f"{full[:SHORT]} pid {os.getpid()} since {time.strftime('%H:%M:%S')}\n")
+        lock.flush()
         if complete(CACHE / short(full)):  # a request before ours just built it
             return CACHE / short(full)
         if not (REMOTE_TREE / ".git").exists():
