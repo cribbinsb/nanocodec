@@ -332,7 +332,18 @@ unsafe fn column_pass<'buf, V: ForwardWords, const N: usize, const KEEP: usize>(
     let mut output = input;
     for x in groups(N, V::LANES) {
         for (r, column) in input[..N].iter_mut().enumerate() {
-            *column = column_input::<V, N>(V::load(&residual[r * stride + x..]));
+            let start = r * stride + x;
+            let row = if N == 16 {
+                // The unchecked load saves repeated tests in the 16-point
+                // graph. The 32- and 64-point variants made more AVX2
+                // stack accesses with the same change.
+                // SAFETY: the caller established all N rows, and each
+                // complete lane group fits in the current row.
+                unsafe { residual.get_unchecked(start..start + V::LANES) }
+            } else {
+                &residual[start..]
+            };
+            *column = column_input::<V, N>(V::load(row));
         }
         column_dct::<V, N, KEEP>(&input, &mut output);
         for k in groups(KEEP, V::LANES) {

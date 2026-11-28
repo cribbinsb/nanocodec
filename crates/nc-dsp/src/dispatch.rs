@@ -3837,7 +3837,7 @@ impl Dsp {
     pub fn av1_forward_dct(&self, size: DctSize, residual: &[i16], stride: usize, out: &mut [i16]) {
         let n = size.side();
         assert!(
-            stride >= n && residual.len() >= (n - 1) * stride + n,
+            square_i16_covers(n, residual.len(), stride),
             "residual of {} values at stride {stride} does not cover {n}x{n}",
             residual.len()
         );
@@ -3846,8 +3846,8 @@ impl Dsp {
             "{} coefficients for a {n}x{n} block",
             out.len()
         );
-        // SAFETY: the table matches a supported ISA (checked in `with_isa`);
-        // the kernel bounds-checks its slices.
+        // SAFETY: the table matches a supported ISA and the slices cover
+        // every residual row and the coefficient block.
         unsafe { (self.txfm.forward_dct[size as usize])(residual, stride, out) }
     }
 
@@ -3876,9 +3876,7 @@ impl Dsp {
         };
         let coded = side.min(32);
         assert!(
-            stride >= side
-                && residual.len() >= (side - 1) * stride + side
-                && out.len() >= coded * coded,
+            square_i16_covers(side, residual.len(), stride) && out.len() >= coded * coded,
             "AV1 forward DCT slices do not cover {side}x{side}"
         );
         if let Some(low) = self.txfm.forward_dct_low[index] {
@@ -3918,7 +3916,7 @@ impl Dsp {
         };
         let n = size.side();
         assert!(
-            stride >= n && residual.len() >= (n - 1) * stride + n && out.len() >= n * n,
+            square_i16_covers(n, residual.len(), stride) && out.len() >= n * n,
             "AV1 forward DCT slices do not cover {n}x{n}"
         );
         // SAFETY: the table matches a supported ISA; the slices cover the
@@ -3945,9 +3943,7 @@ impl Dsp {
             _ => panic!("raster low-frequency forward of a {side}x{side} block"),
         };
         assert!(
-            stride >= side
-                && residual.len() >= (side - 1) * stride + side
-                && out.len() >= side * side,
+            square_i16_covers(side, residual.len(), stride) && out.len() >= side * side,
             "AV1 forward DCT slices do not cover {side}x{side}"
         );
         if let Some(low) = self.txfm.forward_dct_raster_low[index] {
@@ -3975,7 +3971,7 @@ impl Dsp {
     ) {
         let n = size.side();
         assert!(
-            stride >= n && residual.len() >= (n - 1) * stride + n && out.len() >= n * n,
+            square_i16_covers(n, residual.len(), stride) && out.len() >= n * n,
             "AV1 forward DCT slices do not cover {n}x{n}"
         );
         // SAFETY: the table matches a supported ISA; the slices cover the
@@ -4288,7 +4284,7 @@ impl Dsp {
     /// than 1024.
     pub fn av1_forward_dct_64(&self, residual: &[i16], stride: usize, out: &mut [i16]) {
         assert!(
-            stride >= 64 && residual.len() >= 63 * stride + 64,
+            square_i16_covers(64, residual.len(), stride),
             "residual of {} values at stride {stride} does not cover 64x64",
             residual.len()
         );
@@ -4501,15 +4497,7 @@ impl Dsp {
     /// If `residual` does not cover `n` rows at `stride >= n`, or
     /// `out.len() < size.coded_area()`.
     pub fn av2_forward(&self, size: Av2TxSize, residual: &[i16], stride: usize, out: &mut [i32]) {
-        let side = size.side();
-        let span = (side - 1)
-            .checked_mul(stride)
-            .and_then(|last| last.checked_add(side));
-        assert!(
-            stride >= side && span.is_some_and(|span| span <= residual.len()),
-            "residual of {} values at stride {stride} does not cover {side}x{side}",
-            residual.len()
-        );
+        check_square_i16(size.side(), residual.len(), stride);
         check_coeffs(size.coded_side(), out.len());
         // SAFETY: the table matches a supported ISA. The checked span covers
         // every input row and the output covers the coded square.
@@ -5548,9 +5536,18 @@ impl Dsp {
 /// Panics unless an `i16` slice of `len` covers `n` rows of `n` at `stride`.
 fn check_square_i16(n: usize, len: usize, stride: usize) {
     assert!(
-        stride >= n && len >= (n - 1) * stride + n,
+        square_i16_covers(n, len, stride),
         "residual of {len} values at stride {stride} does not cover {n}x{n}"
     );
+}
+
+/// Whether a residual slice covers a nonempty square at the given stride.
+fn square_i16_covers(n: usize, len: usize, stride: usize) -> bool {
+    stride >= n
+        && (n - 1)
+            .checked_mul(stride)
+            .and_then(|last| last.checked_add(n))
+            .is_some_and(|span| span <= len)
 }
 
 /// Panics unless `len` holds an `n`x`n` block of coefficients.
