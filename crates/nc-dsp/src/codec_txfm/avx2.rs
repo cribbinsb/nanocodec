@@ -39,8 +39,45 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     }
     super::avx2_h264_inverse::install(&mut table);
     super::avx2_h264::install(&mut table);
+    table.h264_add_inverse_8x8 = Some(h264_add_inverse_8x8);
     table.h264_add_scaled_8x8 = h264_add_scaled_8x8;
     table
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn h264_add_inverse_8x8(
+    levels: &[i16; 64],
+    q: &super::H264Quantizer,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    use core::arch::x86_64::{_mm256_and_si256, _mm256_or_si256, _mm256_testz_si256};
+
+    const AC_MASK: [i16; 16] = [
+        0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    ];
+    let scale = (q.level_scale_8x8(), q.per as i32 - 6);
+    // SAFETY: AVX2 is enabled. All four 16-coefficient chunks are present
+    // and the dispatcher checked the strided destination.
+    unsafe {
+        let has_ac = (levels[1] | levels[8] | levels[9]) != 0 || {
+            let p = levels.as_ptr();
+            let first = _mm256_and_si256(
+                _mm256_loadu_si256(p.cast()),
+                _mm256_loadu_si256(AC_MASK.as_ptr().cast()),
+            );
+            let a = _mm256_or_si256(first, _mm256_loadu_si256(p.add(16).cast()));
+            let b = _mm256_or_si256(
+                _mm256_loadu_si256(p.add(32).cast()),
+                _mm256_loadu_si256(p.add(48).cast()),
+            );
+            let all = _mm256_or_si256(a, b);
+            _mm256_testz_si256(all, all) == 0
+        };
+        super::h264_inverse8::add_inverse_8x8_lanes::<crate::simd::avx2::I16x8>(
+            levels, scale, has_ac, dst, stride,
+        );
+    }
 }
 
 /// The H.264 8x8 decoder inverse in eight 16-bit lanes (`h264_inverse8`).

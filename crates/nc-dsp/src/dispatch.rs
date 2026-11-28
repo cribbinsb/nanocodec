@@ -5526,6 +5526,16 @@ impl Dsp {
         q: &H264Quantizer,
         dst: &mut PlaneViewMut<'_>,
     ) {
+        if let Some(add_inverse) = self.codec_txfm.h264_add_inverse_8x8 {
+            assert!(
+                dst.width() >= 8 && dst.height() >= 8,
+                "destination smaller than 8x8"
+            );
+            let stride = dst.stride();
+            // SAFETY: dst covers an 8x8 region and the native table is supported.
+            unsafe { add_inverse(levels, q, dst.data_mut(), stride) };
+            return;
+        }
         let mut scaled = [0; 64];
         self.h264_dequantize_8x8(levels, q, &mut scaled);
         self.h264_add_scaled_8x8(&scaled, dst);

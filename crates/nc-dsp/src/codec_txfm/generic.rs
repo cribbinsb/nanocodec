@@ -1585,14 +1585,7 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
     } else {
         0
     };
-    let scale = |l: V, ls: V| {
-        let d = l.mul(ls);
-        if shift >= 0 {
-            d.shl(shift.unsigned_abs())
-        } else {
-            d.round_shift(shift.unsigned_abs())
-        }
-    };
+    let scale = |l: V, ls: V| scale_h264_lanes(l, ls, shift);
     // The wide AVX2 tables benefit from eliminating per-vector division.
     if V::LANES == 8 {
         let blocks = levels[..done].chunks_exact(step);
@@ -1863,6 +1856,17 @@ pub(crate) unsafe fn add_inverse_4x4<V: I32Lanes>(
         );
     }
     add_block::<V>(&residual, 4, dst, stride);
+}
+
+/// A vector of H.264 levels, scaled with one factor per lane before saturation.
+#[inline(always)]
+pub(super) fn scale_h264_lanes<V: I32Lanes>(levels: V, factors: V, shift: i32) -> V {
+    let scaled = levels.mul(factors);
+    if shift >= 0 {
+        scaled.shl(shift.unsigned_abs())
+    } else {
+        scaled.round_shift(shift.unsigned_abs())
+    }
 }
 
 /// One level of [`h264_dequantize`], before its saturation.
@@ -2262,6 +2266,7 @@ macro_rules! codec_txfm_kernels {
                 h264_dequantize,
                 h264_add_inverse_4x4,
                 h264_add_scaled_4x4,
+                h264_add_inverse_8x8: None,
                 h264_add_scaled_8x8: $crate::codec_txfm::h264_inverse8::add_scaled_8x8,
                 h264_add_scaled_mb,
                 h264_forward_quantize_chroma,

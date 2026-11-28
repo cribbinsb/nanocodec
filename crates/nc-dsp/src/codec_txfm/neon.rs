@@ -69,6 +69,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.h264_add_inverse_4x4 = h264_add_inverse_4x4;
     table.h264_add_scaled_4x4 = h264_add_scaled_4x4;
     table.h264_add_scaled_mb = h264_add_scaled_mb;
+    table.h264_add_inverse_8x8 = Some(h264_add_inverse_8x8);
     table.h264_add_scaled_8x8 = h264_add_scaled_8x8;
     table.nonzero_mask = nonzero_mask;
     table.h264_eliminate_luma_4x4 = super::h264_levels::neon;
@@ -231,6 +232,50 @@ unsafe fn h264_inverse_add_pair([left, right]: [&[i16; 16]; 2], dst: &mut [u8], 
             let sum = vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(delta), samples));
             vst1_u8(dst, vqmovun_s16(sum));
         }
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn h264_add_inverse_8x8(
+    levels: &[i16; 64],
+    q: &H264Quantizer,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    use crate::simd::neon::I16x8Kernel;
+    use core::arch::aarch64::{
+        vmaxvq_u16, vmull_high_s16, vmull_s16, vorrq_u16, vqmovn_high_s32, vsetq_lane_u16,
+    };
+
+    let factors = q.level_scale_8x8_words();
+    let shift = q.per as i32 - 6;
+    let scale_dc = || super::h264_scale_level(i32::from(levels[0]), i32::from(factors[0]), shift);
+    // SAFETY: all eight rows are present, NEON is available, and the
+    // dispatcher checked that dst covers the strided 8x8 region.
+    unsafe {
+        let has_ac = (levels[1] | levels[8] | levels[9]) != 0 || {
+            let levels_ptr = levels.as_ptr().cast::<u16>();
+            let first = vsetq_lane_u16::<0>(0, vld1q_u16(levels_ptr));
+            let first_pair = vorrq_u16(first, vld1q_u16(levels_ptr.add(8)));
+            let second_pair =
+                vorrq_u16(vld1q_u16(levels_ptr.add(16)), vld1q_u16(levels_ptr.add(24)));
+            let third_pair =
+                vorrq_u16(vld1q_u16(levels_ptr.add(32)), vld1q_u16(levels_ptr.add(40)));
+            let last_pair = vorrq_u16(vld1q_u16(levels_ptr.add(48)), vld1q_u16(levels_ptr.add(56)));
+            vmaxvq_u16(vorrq_u16(
+                vorrq_u16(first_pair, second_pair),
+                vorrq_u16(third_pair, last_pair),
+            )) != 0
+        };
+        let shifts = vdupq_n_s32(shift);
+        let scale_row = |start| {
+            let row = vld1q_s16(levels.as_ptr().add(start));
+            let scale = vld1q_s16(factors.as_ptr().add(start));
+            let lo = vrshlq_s32(vmull_s16(vget_low_s16(row), vget_low_s16(scale)), shifts);
+            let hi = vrshlq_s32(vmull_high_s16(row, scale), shifts);
+            I16x8Kernel::<false>(vqmovn_high_s32(vqmovn_s32(lo), hi))
+        };
+        super::h264_inverse8::add_inverse_8x8_rows(has_ac, scale_dc, scale_row, dst, stride);
     }
 }
 

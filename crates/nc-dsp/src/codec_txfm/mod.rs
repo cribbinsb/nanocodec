@@ -609,6 +609,12 @@ impl H264Quantizer {
         &LEVEL_SCALE_8X8_SCALED[self.scaling as usize][self.rem]
     }
 
+    /// The same inverse factors as signed words for widening NEON products.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn level_scale_8x8_words(&self) -> &'static [i16; 64] {
+        &LEVEL_SCALE_8X8_WORDS[self.scaling as usize][self.rem]
+    }
+
     /// The largest SAD of a 4x4 residual block whose 4x4 core transform
     /// is guaranteed to quantise to all zeros (DC included).
     ///
@@ -848,6 +854,28 @@ const LEVEL_SCALE_8X8_SCALED: [[[i32; 64]; 6]; H264_SCALINGS] = {
     out
 };
 
+/// Word factors from the same normative table, with the range checked here.
+#[cfg(target_arch = "aarch64")]
+const LEVEL_SCALE_8X8_WORDS: [[[i16; 64]; 6]; H264_SCALINGS] = {
+    let mut out = [[[0; 64]; 6]; H264_SCALINGS];
+    let mut kind = 0;
+    while kind < H264_SCALINGS {
+        let mut rem = 0;
+        while rem < 6 {
+            let mut pos = 0;
+            while pos < 64 {
+                let scale = LEVEL_SCALE_8X8_SCALED[kind][rem][pos];
+                assert!(scale > 0 && scale <= i16::MAX as i32);
+                out[kind][rem][pos] = scale as i16;
+                pos += 1;
+            }
+            rem += 1;
+        }
+        kind += 1;
+    }
+    out
+};
+
 /// The forward 8x8 multipliers matching [`LEVEL_SCALE_8X8_SCALED`]: the
 /// flat ones times `16 / weight`, rounded (flat: unchanged).
 const QUANT_MF_8X8_SCALED: [[[i32; 64]; 6]; H264_SCALINGS] = {
@@ -1019,6 +1047,9 @@ pub(crate) type H264AddScaled4Fn =
 /// with known coded and AC masks (`generic::h264_add_scaled_mb`).
 pub(crate) type H264AddScaledMbFn =
     unsafe fn(coeffs: &[[i16; 16]; 16], masks: (u16, u16), dst: &mut [u8], stride: usize);
+/// H.264 scaling and reconstruction of one 8x8 block in place.
+pub(crate) type H264AddInverse8Fn =
+    unsafe fn(levels: &[i16; 64], q: &H264Quantizer, dst: &mut [u8], stride: usize);
 /// H.264 reconstruction of an already-scaled 8x8 block in place
 /// (`h264_inverse8`, in 16-bit lanes).
 pub(crate) type H264AddScaled8Fn = unsafe fn(coeffs: &[i16; 64], dst: &mut [u8], stride: usize);
@@ -1100,6 +1131,7 @@ pub(crate) struct CodecTxfmFns {
     pub h264_dequantize: H264ScaleFn,
     pub h264_add_inverse_4x4: H264AddInverse4Fn,
     pub h264_add_scaled_4x4: H264AddScaled4Fn,
+    pub h264_add_inverse_8x8: Option<H264AddInverse8Fn>,
     pub h264_add_scaled_8x8: H264AddScaled8Fn,
     pub h264_add_scaled_mb: H264AddScaledMbFn,
     pub h264_forward_quantize_chroma: H264ForwardQuantizeChromaFn,

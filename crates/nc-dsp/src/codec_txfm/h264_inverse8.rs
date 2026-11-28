@@ -26,6 +26,23 @@
 #![allow(clippy::inline_always)]
 
 use crate::simd::I16x8Shuffles;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+use crate::simd::saturate_i16;
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+use crate::simd::{I16Pairs, I32Lanes};
+
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+use super::generic::{Element, scale_h264_lanes, scale_level};
 
 /// Side of the block.
 const N: usize = 8;
@@ -129,17 +146,91 @@ pub(crate) unsafe fn add_scaled_8x8_lanes<V: I16x8Shuffles>(
         }
         [V::splat(dc); N]
     } else {
-        let pass = |lines: [V; N]| {
-            idct8(
-                lines,
-                |a: V, b| a.add(b),
-                |a: V, b| a.sub(b),
-                |a: V, s| a.sra(s),
-            )
-        };
-        let rows: [V; N] = core::array::from_fn(|r| V::load(&coeffs[r * N..]));
-        pass(transpose(pass(transpose(rows)))).map(V::rounded_shr::<6>)
+        let rows = core::array::from_fn(|r| V::load(&coeffs[r * N..]));
+        inverse_lanes(rows)
     };
+    // SAFETY: forwarded destination contract.
+    unsafe { add_rows(residual, dst, stride) };
+}
+
+/// Fused inverse quantization and add following libavc's register schedule for feeding
+/// saturated dequantized rows directly into the two inverse passes.
+/// Reference: Ittiam libavc `common/armv8/ih264_iquant_itrans_recon_av8.s`
+/// (Apache-2.0). Dequantization and butterflies reuse the Rust DSP arithmetic.
+///
+/// # Safety
+///
+/// As [`add_scaled_8x8_lanes`].
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+pub(crate) unsafe fn add_inverse_8x8_lanes<V: I16x8Shuffles + I16Pairs>(
+    levels: &[i16; N * N],
+    (factors, shift): (&[i32; N * N], i32),
+    has_ac: bool,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    let scale_row = |start| {
+        let (lo, hi) = V::Pairs::load_i16_pair(&levels[start..]);
+        let (flo, fhi) = i32::load_pair::<V::Pairs>(&factors[start..]);
+        V::narrow_pairs(
+            scale_h264_lanes(lo, flo, shift),
+            scale_h264_lanes(hi, fhi, shift),
+        )
+    };
+    let dc = || scale_level(i32::from(levels[0]), factors[0], shift);
+    // SAFETY: forwarded destination and ISA contracts.
+    unsafe { add_inverse_8x8_rows(has_ac, dc, scale_row, dst, stride) };
+}
+
+/// Inverse and add from dequantized rows, with a constant-block path.
+/// `scale_row` takes the raster start of a row and saturates to signed words.
+///
+/// # Safety
+///
+/// As [`add_scaled_8x8_lanes`].
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+pub(super) unsafe fn add_inverse_8x8_rows<V: I16x8Shuffles>(
+    has_ac: bool,
+    scale_dc: impl FnOnce() -> i32,
+    mut scale_row: impl FnMut(usize) -> V,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    let residual = if has_ac {
+        inverse_lanes(core::array::from_fn(|r| scale_row(r * N)))
+    } else {
+        let dc = round6(saturate_i16(scale_dc()));
+        if dc == 0 {
+            return;
+        }
+        [V::splat(dc); N]
+    };
+    // SAFETY: forwarded destination contract.
+    unsafe { add_rows(residual, dst, stride) };
+}
+
+#[inline(always)]
+fn inverse_lanes<V: I16x8Shuffles>(rows: [V; N]) -> [V; N] {
+    let pass = |lines: [V; N]| idct8(lines, V::add, V::sub, V::sra);
+    pass(transpose(pass(transpose(rows)))).map(V::rounded_shr::<6>)
+}
+
+/// Add the residual rows into the matching prediction rows.
+///
+/// # Safety
+///
+/// The caller provides an 8x8 destination at the stated stride.
+#[inline(always)]
+unsafe fn add_rows<V: I16x8Shuffles>(residual: [V; N], dst: &mut [u8], stride: usize) {
     let base = dst.as_mut_ptr();
     for (r, h) in residual.into_iter().enumerate() {
         // SAFETY: the dispatcher validated one 8x8 destination at stride.

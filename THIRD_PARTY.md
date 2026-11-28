@@ -276,7 +276,11 @@ bypass bins using the constant-range update described in
 The H.264 8×8 inverse output in
 `crates/nc-dsp/src/codec_txfm/h264_inverse8.rs` applies a signed rounding
 shift before widening the destination bytes, as in
-`common/armv8/ih264_iquant_itrans_recon_av8.s`.
+`common/armv8/ih264_iquant_itrans_recon_av8.s`. The encoder's fused
+inverse quantization feeds saturated word coefficients directly to
+the inverse passes, following the same file. The DC-only
+inverse scaling and constant-add are guided by
+`common/armv8/ih264_iquant_itrans_recon_dc_av8.s`.
 
 The vertical H.264 half- and quarter-pel interpolation in
 `crates/nc-dsp/src/mc/avx2_h264_vertical.rs` follows the two-row
