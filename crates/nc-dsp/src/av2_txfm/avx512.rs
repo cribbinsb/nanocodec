@@ -57,7 +57,7 @@ unsafe fn forward<const N: usize, const C: usize>(
     unsafe { paired::forward::<I32x16, N, C>(residual, stride, shifts, out) }
 }
 
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 pub(super) unsafe fn inverse_large(
     coefficients: &[i16],
     rows: usize,
@@ -67,7 +67,20 @@ pub(super) unsafe fn inverse_large(
 ) {
     // SAFETY: the caller has checked the coded area, ISA and row bound.
     unsafe {
-        paired::inverse_from_columns::<I32x16, 32>(coefficients, rows, narrow, shifts, residual);
+        paired::inverse_from_columns::<I32x16, 32>(
+            coefficients,
+            rows,
+            narrow,
+            shifts,
+            residual,
+            |acc, pairs, weight| {
+                // A paired odd half contains at most 16 signed word products
+                // with weights within ±90. The sum is bounded by 47,185,920.
+                // Saturation is unreachable and keeps LLVM from splitting
+                // the word dot into multiply-add and add instructions.
+                pairs.add_dot_sat_vnni(acc, weight)
+            },
+        );
     }
 }
 

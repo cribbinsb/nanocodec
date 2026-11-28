@@ -75,17 +75,19 @@ const INVERSE8: [[i32; 4]; 4] = inverse_weights(&ODD8);
 const INVERSE16: [[i32; 8]; 8] = inverse_weights(&ODD16);
 const INVERSE32: [[i32; 16]; 16] = inverse_weights(&ODD32);
 
-/// `Σ_p pairs[p] · weights[p]` over the first `live` pairs (at most
-/// `H / 2`).
+/// `Σ_p pairs[p] · weights[p]` over the first `live` pairs, with
+/// `1 <= live <= H / 2`. Seed with the first product so a single
+/// live pair needs no zero accumulator or fused dot.
 #[inline(always)]
 fn paired_dot<V: WordPairLanes, const H: usize>(
     pairs: &[V::Pairs; H],
     weights: &[i32; H],
     live: usize,
+    dot_add: impl Fn(V, V::Pairs, i32) -> V,
 ) -> V {
-    let mut acc = V::splat(0);
-    for p in 0..live {
-        acc = acc.add(V::pair_dot(pairs[p], weights[p]));
+    let mut acc = V::pair_dot(pairs[0], weights[0]);
+    for p in 1..live {
+        acc = dot_add(acc, pairs[p], weights[p]);
     }
     acc
 }
@@ -118,6 +120,7 @@ fn inverse_level<V: WordPairLanes, const H: usize>(
     step: usize,
     live: usize,
     y: &mut [V],
+    dot_add: impl Fn(V, V::Pairs, i32) -> V,
 ) {
     let odd_inputs: [V; H] = core::array::from_fn(|r| c[(2 * r + 1) * step]);
     let pairs = pair_up(&odd_inputs);
@@ -127,7 +130,7 @@ fn inverse_level<V: WordPairLanes, const H: usize>(
         } else if H == 1 {
             odd_inputs[0].mul_scalar(odd_matrix[0][i])
         } else {
-            paired_dot::<V, H>(&pairs, &packed[i], live.div_ceil(2))
+            paired_dot::<V, H>(&pairs, &packed[i], live.div_ceil(2), &dot_add)
         };
         let even = y[i];
         y[i] = even.add(odd);
@@ -137,22 +140,33 @@ fn inverse_level<V: WordPairLanes, const H: usize>(
 
 /// `butterfly::inverse_dct` on paired levels, inputs from `inputs` on zero.
 #[inline(always)]
-fn inverse_dct<V: WordPairLanes, const N: usize>(c: &[V; N], inputs: usize, y: &mut [V; N]) {
+fn inverse_dct<V: WordPairLanes, const N: usize>(
+    c: &[V; N],
+    inputs: usize,
+    y: &mut [V; N],
+    dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
+) {
     y[0] = c[0].mul_scalar(DC_WEIGHT);
     let live = |h, step| live_odd_inputs(h, step, inputs);
-    inverse_level(&ODD2, &NO_PAIRS, c, N / 2, live(1, N / 2), y);
+    inverse_level(&ODD2, &NO_PAIRS, c, N / 2, live(1, N / 2), y, dot_add);
     if N >= 4 {
-        inverse_level(&ODD4, &INVERSE4, c, N / 4, live(2, N / 4), y);
+        inverse_level(&ODD4, &INVERSE4, c, N / 4, live(2, N / 4), y, dot_add);
     }
     if N >= 8 {
-        inverse_level(&ODD8, &INVERSE8, c, N / 8, live(4, N / 8), y);
+        inverse_level(&ODD8, &INVERSE8, c, N / 8, live(4, N / 8), y, dot_add);
     }
     if N >= 16 {
-        inverse_level(&ODD16, &INVERSE16, c, N / 16, live(8, N / 16), y);
+        inverse_level(&ODD16, &INVERSE16, c, N / 16, live(8, N / 16), y, dot_add);
     }
     if N >= 32 {
-        inverse_level(&ODD32, &INVERSE32, c, N / 32, live(16, N / 32), y);
+        inverse_level(&ODD32, &INVERSE32, c, N / 32, live(16, N / 32), y, dot_add);
     }
+}
+
+/// Ordinary word-pair product and add, inlined into each ISA's inverse.
+#[inline(always)]
+pub(super) fn add_pair_dot<V: WordPairLanes>(acc: V, pairs: V::Pairs, weight: i32) -> V {
+    acc.add(V::pair_dot(pairs, weight))
 }
 
 /// `generic::inverse` on paired butterflies, skipping as it does the row
@@ -173,13 +187,34 @@ pub(crate) unsafe fn inverse<V: WordPairLanes, const C: usize>(
     unsafe {
         match corner_bound::<C>(nonzero) {
             CornerBound::Quarter => {
-                inverse_within::<V, C, false>(coeffs, nonzero, (C / 4, C / 4), shifts, out);
+                inverse_within::<V, C, false>(
+                    coeffs,
+                    nonzero,
+                    (C / 4, C / 4),
+                    shifts,
+                    out,
+                    add_pair_dot::<V>,
+                );
             }
             CornerBound::Half => {
-                inverse_within::<V, C, false>(coeffs, nonzero, (C / 2, C / 2), shifts, out);
+                inverse_within::<V, C, false>(
+                    coeffs,
+                    nonzero,
+                    (C / 2, C / 2),
+                    shifts,
+                    out,
+                    add_pair_dot::<V>,
+                );
             }
             CornerBound::Full => {
-                inverse_within::<V, C, false>(coeffs, nonzero, (C, C), shifts, out);
+                inverse_within::<V, C, false>(
+                    coeffs,
+                    nonzero,
+                    (C, C),
+                    shifts,
+                    out,
+                    add_pair_dot::<V>,
+                );
             }
         }
     }
@@ -199,24 +234,25 @@ pub(super) unsafe fn inverse_from_columns<V: WordPairLanes, const C: usize>(
     narrow: bool,
     shifts: (u32, u32),
     out: &mut [i16],
+    dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
 ) {
     // SAFETY: forwarded contract.
     unsafe {
         match (narrow, corner_bound::<C>(rows)) {
             (true, CornerBound::Quarter) => {
-                inverse_within::<V, C, true>(coeffs, rows, (C / 4, C / 4), shifts, out);
+                inverse_within::<V, C, true>(coeffs, rows, (C / 4, C / 4), shifts, out, dot_add);
             }
             (true, CornerBound::Half) => {
-                inverse_within::<V, C, true>(coeffs, rows, (C / 4, C / 2), shifts, out);
+                inverse_within::<V, C, true>(coeffs, rows, (C / 4, C / 2), shifts, out, dot_add);
             }
             (false, CornerBound::Quarter) => {
-                inverse_within::<V, C, true>(coeffs, rows, (C, C / 4), shifts, out);
+                inverse_within::<V, C, true>(coeffs, rows, (C, C / 4), shifts, out, dot_add);
             }
             (false, CornerBound::Half) => {
-                inverse_within::<V, C, true>(coeffs, rows, (C, C / 2), shifts, out);
+                inverse_within::<V, C, true>(coeffs, rows, (C, C / 2), shifts, out, dot_add);
             }
             (_, CornerBound::Full) => {
-                inverse_within::<V, C, true>(coeffs, rows, (C, C), shifts, out);
+                inverse_within::<V, C, true>(coeffs, rows, (C, C), shifts, out, dot_add);
             }
         }
     }
@@ -234,6 +270,7 @@ unsafe fn inverse_within<V: WordPairLanes, const C: usize, const COLUMN_MAJOR: b
     (horizontal, vertical): (usize, usize),
     shifts: (u32, u32),
     out: &mut [i16],
+    dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
 ) {
     debug_assert!(nonzero <= vertical);
     let lanes = V::LANES;
@@ -259,7 +296,7 @@ unsafe fn inverse_within<V: WordPairLanes, const C: usize, const COLUMN_MAJOR: b
                     V::transpose_registers(tile, &mut x[k0..k0 + lanes]);
                 }
             }
-            inverse_dct(&x, horizontal, &mut y);
+            inverse_dct(&x, horizontal, &mut y, dot_add);
             for lane in &mut y {
                 *lane = lane.round_shift(shifts.0);
             }
@@ -281,7 +318,7 @@ unsafe fn inverse_within<V: WordPairLanes, const C: usize, const COLUMN_MAJOR: b
         for (r, lane) in x[..rows].iter_mut().enumerate() {
             *lane = V::load_i16(&m[r * C + x0..]);
         }
-        inverse_dct(&x, vertical, &mut y);
+        inverse_dct(&x, vertical, &mut y, dot_add);
         for (r, lane) in y.iter().enumerate() {
             let sample = lane.round_shift(shifts.1).max(low).min(high);
             sample.store_sat16(&mut out[r * C + x0..]);
@@ -317,7 +354,9 @@ mod forward_pass {
 
     use super::super::generic::Av2Basis;
     use super::super::{DC_WEIGHT, MAX_CODED_SIDE, MAX_POINTS};
-    use super::{NO_PAIRS, ODD2, ODD4, ODD8, ODD16, ODD32, pack, pair_up, paired_dot};
+    use super::{
+        NO_PAIRS, ODD2, ODD4, ODD8, ODD16, ODD32, add_pair_dot, pack, pair_up, paired_dot,
+    };
     use crate::codec_txfm::butterfly::DctBasis;
 
     /// The 64-point level's odd matrix.
@@ -378,7 +417,7 @@ mod forward_pass {
                 if k >= outputs {
                     break;
                 }
-                y[k] = paired_dot::<V, H>(&pairs, weights, H / 2);
+                y[k] = paired_dot::<V, H>(&pairs, weights, H / 2, add_pair_dot::<V>);
             }
             return;
         }

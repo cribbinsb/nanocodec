@@ -422,6 +422,20 @@ impl I32x16 {
     }
 }
 impl WordPairs16 {
+    /// Accumulate two signed word products with signed i32 saturation.
+    ///
+    /// # Safety
+    /// The caller must support AVX-512 VNNI.
+    #[target_feature(enable = "avx512f,avx512vnni")]
+    #[inline]
+    pub(crate) unsafe fn add_dot_sat_vnni(self, acc: I32x16, weights: i32) -> I32x16 {
+        I32x16(core::arch::x86_64::_mm512_dpwssds_epi32(
+            acc.0,
+            self.0,
+            _mm512_set1_epi32(weights),
+        ))
+    }
+
     /// Exact signed paired dot product, with two packed i16 weights.
     #[inline(always)]
     pub(crate) fn dot(self, weights: i32) -> I32x16 {
