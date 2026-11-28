@@ -51,16 +51,16 @@ pub(super) const CUBIC: [[i32; 4]; 32] = [
 /// Prepared rows include the corner at index zero and a negative main margin.
 /// The codec has already substituted unavailable references and smoothed any
 /// required integer-slope luma edges. Fractional filtering happens here.
-pub(super) struct Angular {
+pub(super) struct Angular<T> {
     pub angle: i32,
     pub vertical: bool,
     pub pdpc_scale: Option<u32>,
     pub inverse: i32,
     gaussian: bool,
-    main: [i32; MAIN_LEN],
+    main: [T; MAIN_LEN],
     side: [i32; 2 * MAX_SIDE + 1],
 }
-impl Angular {
+impl<T: Copy> Angular<T> {
     pub fn new(
         n: usize,
         direction: u8,
@@ -68,6 +68,7 @@ impl Angular {
         top: &[i32],
         left: &[i32],
         corner: i32,
+        pixel: impl Fn(i32) -> T,
     ) -> Self {
         let vertical = direction >= 34;
         let mode = if vertical {
@@ -87,17 +88,30 @@ impl Angular {
         let diff = direction.abs_diff(18).min(direction.abs_diff(50));
         let gaussian = luma && diff > FILTER_THRESHOLD[n.ilog2() as usize - 2];
         let (main_edge, side_edge) = if vertical { (top, left) } else { (left, top) };
-        let mut main = [main_edge[2 * n - 1]; MAIN_LEN];
-        let mut side = [side_edge[2 * n - 1]; 2 * MAX_SIDE + 1];
-        main[MAIN_ORIGIN] = corner;
-        main[MAIN_ORIGIN + 1..MAIN_ORIGIN + 1 + 2 * n].copy_from_slice(&main_edge[..2 * n]);
+        let mut main = [pixel(main_edge[2 * n - 1]); MAIN_LEN];
+        main[MAIN_ORIGIN] = pixel(corner);
+        for (sample, &edge) in main[MAIN_ORIGIN + 1..MAIN_ORIGIN + 1 + 2 * n]
+            .iter_mut()
+            .zip(&main_edge[..2 * n])
+        {
+            *sample = pixel(edge);
+        }
+        let side_pad = if pdpc_scale.is_some() {
+            side_edge[2 * n - 1]
+        } else {
+            corner
+        };
+        let mut side = [side_pad; 2 * MAX_SIDE + 1];
         side[0] = corner;
-        side[1..=2 * n].copy_from_slice(&side_edge[..2 * n]);
         if angle < 0 {
             for distance in 1..=n {
                 let index = ((distance as i32 * inverse + 256) >> 9).min(n as i32) as usize;
-                main[MAIN_ORIGIN - distance] = side[index];
+                // A nonzero inverse angle is at least 512, so index starts
+                // at one and the corner is never selected on this extension.
+                main[MAIN_ORIGIN - distance] = pixel(side_edge[index - 1]);
             }
+        } else if pdpc_scale.is_some() {
+            side[1..=2 * n].copy_from_slice(&side_edge[..2 * n]);
         }
         Self {
             angle,
@@ -109,7 +123,7 @@ impl Angular {
             side,
         }
     }
-    pub fn row(&self, y: usize) -> &[i32] {
+    pub fn row(&self, y: usize) -> &[T] {
         &self.main[self.row_start(y)..]
     }
     /// Where row `y`'s interpolation window starts in [`Self::main`].
@@ -118,7 +132,7 @@ impl Angular {
         (MAIN_ORIGIN as i32 + offset) as usize
     }
     /// The extended main reference every row interpolates from.
-    pub fn main(&self) -> &[i32] {
+    pub fn main(&self) -> &[T] {
         &self.main
     }
     pub fn phase(&self, y: usize) -> i32 {
@@ -162,7 +176,15 @@ pub(super) fn predict<T: Sample>(
 ) -> bool {
     // Folds to the constant 8 in the 8-bit instance.
     let depth = depth.of::<T>();
-    let angular = Angular::new(n, direction, luma, top, left, corner);
+    let angular = Angular::new(
+        n,
+        direction,
+        luma,
+        top,
+        left,
+        corner,
+        core::convert::identity,
+    );
     for y in 0..n {
         let row = angular.row(y);
         let phase = angular.phase(y);

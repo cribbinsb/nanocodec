@@ -7,7 +7,7 @@
 //! (BSD-3-Clause-Clear; see `THIRD_PARTY.md`); a PDPC term is at most
 //! 32 x 255 in magnitude, so its 16-bit arithmetic is exact.
 #![allow(unsafe_code, clippy::inline_always)]
-use super::angular::{Angular, MAIN_LEN, MAX_SIDE};
+use super::angular::{Angular, MAX_SIDE};
 use crate::intra_runs::Runs;
 use crate::simd::I16Lanes;
 
@@ -35,12 +35,10 @@ pub(super) unsafe fn predict<V: I16Lanes, R: Runs>(
     transposed_ok: bool,
     out: &mut [u8],
 ) -> bool {
-    let angular = Angular::new(n, direction, luma, top, left, corner);
-    // References are 8-bit samples (`check_square`): narrowing is exact.
-    let mut main = [0u8; MAIN_LEN];
-    for (narrow, &wide) in main.iter_mut().zip(angular.main()) {
-        *narrow = wide as u8;
-    }
+    // Reference samples were checked before dispatch. Preparing them
+    // directly in byte lanes avoids writing and narrowing a wide row.
+    let angular = Angular::new(n, direction, luma, top, left, corner, |v| v as u8);
+    let main = angular.main();
     // Only the first `pdpc_width` columns carry a non-zero PDPC weight, so
     // only the vectors covering them gather side samples and blend: the
     // rest of each row is interpolation alone. The side sample offsets are
@@ -77,9 +75,8 @@ pub(super) unsafe fn predict<V: I16Lanes, R: Runs>(
         // lie inside `main` (the extended reference has the last taps).
         unsafe {
             if exact {
-                // A whole-sample angle copies `row[x + 1]`: the 2-tap run
-                // at weight 32 from `row[x]`.
-                R::run2(&main[start..=start + n], 32, line);
+                // Whole-sample angles select the second tap exactly.
+                line.copy_from_slice(&main[start + 1..=start + n]);
             } else if luma {
                 let taps = angular.coefficients(phase).map(|c| c as i8);
                 R::run4(&main[start..start + n + 3], taps, line);

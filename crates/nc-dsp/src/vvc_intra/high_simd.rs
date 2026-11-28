@@ -16,7 +16,7 @@ use crate::intra_runs::high::{run2_u16, run4_u16};
 use crate::simd::I16Lanes;
 
 use super::VvcIntraMode;
-use super::angular::{Angular, CUBIC, MAIN_LEN, MAX_SIDE};
+use super::angular::{Angular, CUBIC, MAX_SIDE};
 use super::rectangular::{self, ORIGIN, Projection};
 
 const PDPC_REACH: usize = 3;
@@ -159,11 +159,8 @@ unsafe fn square_angular<V: I16Lanes>(
     out: &mut [u16],
     max_val: i16,
 ) -> bool {
-    let angular = Angular::new(n, direction, luma, top, left, corner);
-    let mut main = [0u16; MAIN_LEN];
-    for (dst, &v) in main.iter_mut().zip(angular.main()) {
-        *dst = v as u16;
-    }
+    let angular = Angular::new(n, direction, luma, top, left, corner, |v| v as u16);
+    let main = angular.main();
     let pdpc_width = angular
         .pdpc_scale
         .map_or(0, |scale| (3usize << scale).min(n));
