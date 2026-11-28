@@ -3,7 +3,7 @@
 
     python3 tools/bench/devpool.py serve --series c8i [--boxes 6] [--idle-minutes 20] \\
         [--fleet-budget USD] [--reference BINARY]      # started by devscreen when none runs
-    python3 tools/bench/devpool.py stop --series c8i   # end it now (as an idle stop)
+    python3 tools/bench/devpool.py stop --series c8i --force --reason WHY   # end it now
     python3 tools/bench/devpool.py status
 
 A screen used to launch its own box per chip and spend ~1.5 min of its ~9 on the launch and
@@ -337,6 +337,25 @@ def serve(a) -> None:
               flush=True)
 
 
+def stop_pool(series: str, force: bool, reason: str) -> None:
+    """Ask the chip's driver to stop. Refused without `force`: a stop ends every box and its
+    work in flight, and twice on 2026-11-28 a stop cost the night thousands of encodes. The
+    caller (user, pid, parent command) and reason go to the pool's log."""
+    if not force:
+        raise SystemExit("refused: a pool stop ends every box and its work in flight; give "
+                         "--force and --reason if you mean it (the pool idle-stops on its own)")
+    try:
+        parent = Path(f"/proc/{os.getppid()}/cmdline").read_bytes().replace(b"\0", b" ")
+    except OSError:
+        parent = b"?"
+    home = pool_dir(series)
+    with open(home / "pool.log", "a") as log:
+        log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} STOP requested by "
+                  f"{os.environ.get('USER', '?')} pid {os.getpid()} (parent: "
+                  f"{parent.decode(errors='replace')[:200].strip()}): {reason or 'no reason'}\n")
+    (home / STOP).write_text(reason)
+
+
 def status() -> None:
     for series in TYPES:
         home = pool_dir(series)
@@ -355,12 +374,15 @@ def main(argv: list[str] | None = None) -> None:
     sv.add_argument("--idle-minutes", type=float, default=IDLE_MINUTES)
     st = sub.add_parser("stop")
     st.add_argument("--series", required=True, choices=sorted(TYPES))
+    st.add_argument("--force", action="store_true",
+                    help="required: a stop ends the boxes and their work in flight")
+    st.add_argument("--reason", default="", help="why, written to pool.log with the caller")
     sub.add_parser("status")
     a = ap.parse_args(argv)
     if a.step == "serve":
         serve(a)
     elif a.step == "stop":
-        (pool_dir(a.series) / STOP).write_text("")
+        stop_pool(a.series, a.force, a.reason)
     else:
         status()
 
