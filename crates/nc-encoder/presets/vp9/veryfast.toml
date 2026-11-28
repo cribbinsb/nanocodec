@@ -53,7 +53,10 @@ quant.trellis = 0
 # engine values.
 quant.trellis_key = 0
 vp9.shave_gap = 8
-planner.depth_removal_min_quantizer = 0
+# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md): depth removal and the non-base shortcuts stop
+# below relative quantizer 0.5 (qindex 128): 4-9 Mbit/s 720p BD -8.7 %, 300-800 kbit/s -0.8 %.
+planner.depth_removal_min_quantizer = 0.5
+decision.nonbase_min_quantizer = 0.5
 # The P-frame intra mode estimate is on (2026-11-23 retune, end of file).
 vp9.intra_mode_estimate = 1
 # QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real

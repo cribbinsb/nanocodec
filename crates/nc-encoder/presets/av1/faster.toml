@@ -44,7 +44,13 @@ av1.cdef_local_strong_model_scale = 3
 # (n 34) -2.00% [-3.12, -1.10] BETTER (docs/analysis/unused-tools-2026-11-21.md).
 av1.loop_filter = 1
 nonbase.av1.loop_filter = 0
-light.planner.depth_removal_min_quantizer = 0
+# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md): depth removal, the partial forward transform and
+# the non-base shortcuts stop below relative quantizer 0.5 (qindex 128), as Veryfast's partial
+# forward gate: at every quantizer they capped high-rate quality (P frames could not refine).
+# 4-9 Mbit/s 720p BD -15.5 %, 300-800 kbit/s -0.5 %.
+light.planner.depth_removal_min_quantizer = 0.5
+gate.partial_transform_min_quantizer = 0.5
+decision.nonbase_min_quantizer = 0.5
 quant.trellis = 0
 av1.keyframe_directional = 0
 av1.keyframe_angle_deltas = 0

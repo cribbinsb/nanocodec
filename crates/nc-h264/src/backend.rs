@@ -133,8 +133,14 @@ nc_encoder::param_group! {
         /// vector removes is worth far more bits: on grainy high-rate crowd
         /// content (crowd_pp22_027, QP 25) the fixed gate costs ~16% rate at
         /// equal PSNR. Positive values cap the gate at this multiple of λ
-        /// per sample, so refinement widens at high rates only.
-        subpel_skip_lambda: 0.0, [0.0, 1.0],
+        /// per sample, so refinement widens at high rates only. It acts only
+        /// where the bilinear ranking refines its winner (Faster, Veryfast;
+        /// the exact ranking of Fast and up has no such gate). 0.2 binds below
+        /// about QP 33 (λ < 120), so the benchmark ladder (QP 31-53) is almost
+        /// untouched; rate-scaling audit 2026-11-28 (5 clips, 150 f, CBR):
+        /// Faster -14.4 % / Veryfast -8.6 % BD at 4-9 Mbit/s 720p, -1.2 / -0.2 %
+        /// on the 300-800 kbit/s ladder, lowlight up to -27 %.
+        subpel_skip_lambda: 0.2, [0.0, 1.0],
             "if > 0, the sub-pel skip gate is at most this many lambda of residual variance/sample: lower refines more at fine QPs",
         /// Ranks candidate vectors with the exact H.264 6-tap prediction
         /// (the engine's SVT light-PD1 flow, as HEVC and AV1 do) instead of

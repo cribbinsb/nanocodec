@@ -14,6 +14,11 @@ h264.intra4x4_all_modes = 0
 analysis.mixed_motion = 0
 quant.trellis_lambda_scale = 1
 h264.split_gate_lambda = 0
+# High-rate floor for the non-base shortcuts (rate-scaling audit 2026-11-28, docs/analysis/rate-scaling-audit-2026-11-28.md):
+# below relative quantizer 0.5 non-base frames take the base settings. 0.5 sits under the
+# benchmark ladder, so it acts only at high rates.
+# 4-9 Mbit/s BD -1.5 %, ladder 0.0 %.
+decision.nonbase_min_quantizer = 0.5
 h264.split_gate_satd = 96
 h264.split_refine_steps = 1
 h264.intra4x4_gate_satd = 64

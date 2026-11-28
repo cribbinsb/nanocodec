@@ -17,7 +17,15 @@ decision.subpel_walk = 0
 h264.intra4x4_all_modes = 0
 analysis.window_half_width = 3
 quant.trellis_lambda_scale = 1
-h264.split_gate_lambda = 0
+# Split gate in sqrt(lambda) units, 1.8 = the fixed 33.3 SATD/sample at QP ~38, so the
+# ladder keeps its gate and fine quantizers search more (the fixed gate searched the same
+# macroblocks at every QP). Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md):
+# 4-9 Mbit/s 720p BD -17.8 % with the sub-pel cap and the non-base floor (faster); 300-800 kbit/s -0.4..-0.5 %.
+h264.split_gate_lambda = 1.8
+# High-rate floor for the non-base shortcuts (rate-scaling audit 2026-11-28, docs/analysis/rate-scaling-audit-2026-11-28.md):
+# below relative quantizer 0.5 non-base frames take the base settings. 0.5 sits under the
+# benchmark ladder, so it acts only at high rates.
+decision.nonbase_min_quantizer = 0.5
 # Fast keeps Default's start-up QP cadence (base boost 4) and cadence motion
 # gate: proxy-6 J_real (k 0.6) vs both off BETTER -0.4% (crowd -2.4%), no
 # guard, pulse -0.04 dB; CPU-neutral (docs/handoff/vvc.md, qp-cascade).
