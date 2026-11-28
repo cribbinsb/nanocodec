@@ -290,7 +290,7 @@ def decision_clip_file(job: "decision_cpu.CpuJob") -> str:
     return f"{job.clip}-s{job.start_frame}-{job.frames}f.yuv"
 
 
-def decision_clips(plan: dict) -> dict[str, Path]:
+def decision_clips(plan: dict, leases: ClipLeases | None = None) -> dict[str, Path]:
     """{clip file: its compressed frames} for every job of a --decision-plan."""
     files = {}
     for decision in plan["decisions"]:
@@ -299,7 +299,7 @@ def decision_clips(plan: dict) -> dict[str, Path]:
             source = decision["clips"][job.clip]
             files[decision_clip_file(job)] = cached_frames(
                 Clip(**{**source, "yuv": Path(source["yuv"])}, start_frame=job.start_frame),
-                job.frames, decision_clip_file(job))
+                job.frames, decision_clip_file(job), leases)
     return files
 
 
@@ -609,9 +609,46 @@ def clip_file(name: str, frames: int) -> str:
     return f"{name}-{frames}f.yuv"
 
 
-def cached_clip(clip: dict, frames: int) -> Path:
-    """The clip's first `frames` frames, zstd-compressed, made once."""
+class ClipLeases:
+    """The cut clips a run uses, each under a shared lock (`<clip>.lease`) taken before the
+    clip is looked up and held for the run; at its end each clip no other run holds goes
+    (owner, 2026-11-28: clips were re-cut every run and kept until the cache cap, 9 GB; one
+    is re-cut in seconds). A run that opened a lease just before its removal finds the clip
+    gone and cuts it again."""
+
+    def __init__(self) -> None:
+        self.held: dict[Path, object] = {}
+
+    def __enter__(self) -> "ClipLeases":
+        return self
+
+    def take(self, clip: Path) -> None:
+        if clip in self.held:
+            return
+        CLIP_CACHE.mkdir(parents=True, exist_ok=True)
+        handle = clip.with_suffix(".lease").open("a")
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        self.held[clip] = handle
+
+    def __exit__(self, *exc) -> None:
+        for clip, handle in self.held.items():
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # no other run holds it
+            except BlockingIOError:
+                handle.close()
+                continue
+            if retention.guard(clip, "aws_cpu_ab") is None:
+                clip.unlink(missing_ok=True)
+                clip.with_suffix(".lease").unlink(missing_ok=True)
+            handle.close()
+        self.held.clear()
+
+
+def cached_clip(clip: dict, frames: int, leases: ClipLeases | None = None) -> Path:
+    """The clip's first `frames` frames, zstd-compressed, made once (leased for the run)."""
     out = CLIP_CACHE / f"{clip_file(clip['name'], frames)}.zst"
+    if leases is not None:
+        leases.take(out)
     if out.is_file():
         out.touch()  # in use: prune keeps it
         return out
@@ -623,10 +660,12 @@ def cached_clip(clip: dict, frames: int) -> Path:
         return compressed(raw.read(frames * frame_bytes), out)
 
 
-def cached_frames(clip: Clip, frames: int, file: str) -> Path:
+def cached_frames(clip: Clip, frames: int, file: str, leases: ClipLeases | None = None) -> Path:
     """`frames` frames of a decision's clip from its start frame, as its quality encodes
-    read them (nceval.clipframes: raw or decoded), zstd-compressed, made once."""
+    read them (nceval.clipframes: raw or decoded), zstd-compressed, made once (leased)."""
     out = CLIP_CACHE / f"{file}.zst"
+    if leases is not None:
+        leases.take(out)
     if out.is_file():
         out.touch()
         return out
@@ -899,57 +938,59 @@ def main_ab(args) -> None:
     if args.key_shares and args.clips is None:
         args.clips = ",".join(KEY_SHARE_CLIPS)
         args.clipset = args.clipset or KEY_SHARE_CLIPSET
-    if args.decision_plan:
-        plan = json.loads(args.decision_plan.read_text())
-        jobs, clip_files = decision_jobs(plan), decision_clips(plan)
-        builds = sorted({d[s]["build"] for d in plan["decisions"] for s in ("base", "cand")})
-        described = {"decision_plan": str(args.decision_plan), **plan}
-    else:
-        args.clips = args.clips or ",".join(DEFAULT_CLIPS)
-        pairs = pairs_from_args(args)
-        clips = load_clips({c for p in pairs for c in p.clips}, args.clipset)
-        jobs = jobs_for(pairs, clips)
-        clip_files = {clip_file(n, p.frames): cached_clip(clips[n], p.frames)
-                      for p in pairs for n in p.clips}
-        builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
-        described = {"pairs": [dataclasses.asdict(p) for p in pairs]}
-    spot_vcpus = TARGET_VCPUS * args.boxes * sum(not TARGETS[t].on_demand for t in targets)
-    if spot_vcpus > MAX_RUN_VCPUS and not args.on_demand:
-        raise SystemExit(f"{spot_vcpus} spot vCPUs asked for, over the run cap {MAX_RUN_VCPUS} "
-                         f"(the region's quota is shared with the benchmark): fewer --boxes")
-    machines = sorted({TARGETS[t].machine for t in targets})
-    binaries = all_builds(builds, machines)
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    run_dir = args.out or WORK / f"run-{stamp}-{os.getpid()}"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "pairs.json").write_text(json.dumps(described, indent=1) + "\n")
-    stage_dirs = {}
-    for target in targets:
-        for index, part in enumerate(shards(jobs, args.boxes), 1):
-            label = f"{target}-{index}"
-            stage_dirs[label] = run_dir / "stage" / label
-            stage(stage_dirs[label], part, binaries[TARGETS[target].machine], clip_files)
-    say(f"{len(jobs)} jobs x {args.rounds} rounds on {len(stage_dirs)} boxes "
-        f"({', '.join(f'{t} {TARGETS[t].instance_type}' for t in targets)}); results in {run_dir}")
-    if args.dry_run:
-        for label, path in stage_dirs.items():
-            subprocess.run(["du", "-shL", str(path)], check=True)
-        print(prepare_command(1))
-        print(box_command(1, args.rounds, "out/runs.jsonl"))
-        return
-    try:
-        failed = launch_shards(stage_dirs, run_dir, args.rounds, args.on_demand, args.purpose,
-                               args.box_budget, retry_on_demand=args.retry_on_demand)
-    finally:
-        shutil.rmtree(run_dir / "stage", ignore_errors=True)
-    summary = summarize(run_dir)
-    summary["failed_shards"] = failed
-    if args.decision_plan:
-        summary["decisions"] = decisions_record(plan)
-    (args.json or run_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
-    print_summary(summary)
-    if failed:
-        raise SystemExit(f"shards failed: {failed} (their rows are missing)")
+    with ClipLeases() as leases:  # this run's cut clips go at its end
+        if args.decision_plan:
+            plan = json.loads(args.decision_plan.read_text())
+            jobs, clip_files = decision_jobs(plan), decision_clips(plan, leases)
+            builds = sorted({d[s]["build"] for d in plan["decisions"] for s in ("base", "cand")})
+            described = {"decision_plan": str(args.decision_plan), **plan}
+        else:
+            args.clips = args.clips or ",".join(DEFAULT_CLIPS)
+            pairs = pairs_from_args(args)
+            clips = load_clips({c for p in pairs for c in p.clips}, args.clipset)
+            jobs = jobs_for(pairs, clips)
+            clip_files = {clip_file(n, p.frames): cached_clip(clips[n], p.frames, leases)
+                          for p in pairs for n in p.clips}
+            builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
+            described = {"pairs": [dataclasses.asdict(p) for p in pairs]}
+        spot_vcpus = TARGET_VCPUS * args.boxes * sum(not TARGETS[t].on_demand for t in targets)
+        if spot_vcpus > MAX_RUN_VCPUS and not args.on_demand:
+            raise SystemExit(f"{spot_vcpus} spot vCPUs asked for, over the run cap {MAX_RUN_VCPUS} "
+                             f"(the region's quota is shared with the benchmark): fewer --boxes")
+        machines = sorted({TARGETS[t].machine for t in targets})
+        binaries = all_builds(builds, machines)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+        run_dir = args.out or WORK / f"run-{stamp}-{os.getpid()}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "pairs.json").write_text(json.dumps(described, indent=1) + "\n")
+        stage_dirs = {}
+        for target in targets:
+            for index, part in enumerate(shards(jobs, args.boxes), 1):
+                label = f"{target}-{index}"
+                stage_dirs[label] = run_dir / "stage" / label
+                stage(stage_dirs[label], part, binaries[TARGETS[target].machine], clip_files)
+        say(f"{len(jobs)} jobs x {args.rounds} rounds on {len(stage_dirs)} boxes "
+            f"({', '.join(f'{t} {TARGETS[t].instance_type}' for t in targets)}); "
+            f"results in {run_dir}")
+        if args.dry_run:
+            for label, path in stage_dirs.items():
+                subprocess.run(["du", "-shL", str(path)], check=True)
+            print(prepare_command(1))
+            print(box_command(1, args.rounds, "out/runs.jsonl"))
+            return
+        try:
+            failed = launch_shards(stage_dirs, run_dir, args.rounds, args.on_demand, args.purpose,
+                                   args.box_budget, retry_on_demand=args.retry_on_demand)
+        finally:
+            shutil.rmtree(run_dir / "stage", ignore_errors=True)
+        summary = summarize(run_dir)
+        summary["failed_shards"] = failed
+        if args.decision_plan:
+            summary["decisions"] = decisions_record(plan)
+        (args.json or run_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+        print_summary(summary)
+        if failed:
+            raise SystemExit(f"shards failed: {failed} (their rows are missing)")
 
 
 def main(argv: list[str]) -> None:
