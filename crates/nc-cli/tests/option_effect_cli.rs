@@ -405,7 +405,7 @@ fn write_inputs(dir: &Path) {
         )
         .unwrap();
     }
-    let cells = format!("{}\n", vec!["-4"; WIDTH / 8].join(" "));
+    let cells = format!("{}\n", ["-4"; WIDTH / 8].join(" "));
     fs::write(
         dir.join("key_offsets.txt"),
         format!("frame 0\n{}", cells.repeat(HEIGHT / 8)),

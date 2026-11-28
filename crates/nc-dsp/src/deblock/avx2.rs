@@ -87,7 +87,7 @@ unsafe fn chroma(plane: &mut [u8], edge: &Edge) {
 unsafe fn chroma_pair(u: &mut [u8], v: &mut [u8], edge: &Edge) {
     // SAFETY: AVX2 (and so SSE4.1) is enabled for this function (dispatch
     // contract).
-    unsafe { super::h264_bytes::chroma_pair::<super::h264_bytes::x86::B>(u, v, edge) }
+    unsafe { super::h264_bytes::chroma::chroma_pair::<super::h264_bytes::x86::B>(u, v, edge) }
 }
 
 #[target_feature(enable = "avx2")]

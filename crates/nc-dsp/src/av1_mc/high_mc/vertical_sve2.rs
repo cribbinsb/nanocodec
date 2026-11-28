@@ -1,5 +1,5 @@
 //! Rolling four-row transposes and halfword dot products for a full vertical
-//! filter, following dav1d 1.5.4's `mc16_sve.S` (BSD-2-Clause, THIRD_PARTY.md).
+//! filter, following dav1d 1.5.4's `mc16_sve.S` (BSD-2-Clause, `THIRD_PARTY.md`).
 
 use core::arch::aarch64::{
     int16x8_t, uint8x16_t, uint8x16x2_t, vdupq_n_s16, vdupq_n_s64, vld1q_s16, vld1q_u8, vminq_u16,
@@ -68,6 +68,8 @@ unsafe fn row<const PUT: bool, const SHIFT: i32>(
 /// # Safety
 /// The caller's dispatch table enables SVE2. Source rows include the AV1
 /// top and bottom padding, and the destination covers the full rectangle.
+// a..d: the four row-append shuffles, named as in dav1d's `mc16_sve.S`.
+#[allow(clippy::many_single_char_names)]
 #[inline(never)]
 pub(super) unsafe fn filter<const PUT: bool, const SHIFT: i32>(
     (src, ss): (&[u16], usize),

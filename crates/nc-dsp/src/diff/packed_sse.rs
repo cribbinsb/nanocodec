@@ -69,11 +69,12 @@ pub(super) unsafe fn neon(src: &PlaneView<'_>, pred: &[u8; 16]) -> u32 {
 }
 
 /// Byte absolute differences and a dot product follow libvpx v1.16.0
-/// `vpx_dsp/arm/variance_neon_dotprod.c` (BSD-3-Clause, THIRD_PARTY.md).
+/// `vpx_dsp/arm/variance_neon_dotprod.c` (BSD-3-Clause, `THIRD_PARTY.md`).
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,dotprod")]
 pub(super) unsafe fn neon_dotprod(src: &PlaneView<'_>, pred: &[u8; 16]) -> u32 {
-    use core::arch::aarch64::{vabdq_u8, vaddvq_u32, vdotq_u32, vdupq_n_u32, vld1q_u8};
+    use crate::simd::neon_dot::udot;
+    use core::arch::aarch64::{vabdq_u8, vaddvq_u32, vdupq_n_u32, vld1q_u8};
     // SAFETY: Dsp checked four pixels in each row. The predictor holds 16 bytes.
     let (source, prediction) = unsafe {
         (
@@ -82,7 +83,7 @@ pub(super) unsafe fn neon_dotprod(src: &PlaneView<'_>, pred: &[u8; 16]) -> u32 {
         )
     };
     let difference = vabdq_u8(source, prediction);
-    vaddvq_u32(vdotq_u32(vdupq_n_u32(0), difference, difference))
+    vaddvq_u32(udot(vdupq_n_u32(0), difference, difference))
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

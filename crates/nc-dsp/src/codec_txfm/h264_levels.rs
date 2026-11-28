@@ -188,6 +188,8 @@ mod arm {
     #[target_feature(enable = "neon")]
     #[inline]
     fn block_cost(levels: &[i16; 16]) -> Option<u32> {
+        /// Bit `i % 8` of mask byte `i / 8`: the sum of each half is a byte mask.
+        const WEIGHTS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
         // SAFETY: the two loads consume exactly sixteen levels.
         let values = unsafe {
             let low = vqmovn_s16(vld1q_s16(levels.as_ptr()));
@@ -199,7 +201,6 @@ mod arm {
             1 => (),
             _ => return Some(LARGE_LEVEL_COST),
         }
-        const WEIGHTS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
         // SAFETY: both tables have sixteen entries and every magnitude is 0 or 1.
         let bits = unsafe {
             let ordered = vqtbl1q_u8(magnitudes, vld1q_u8(SCAN.as_ptr()));

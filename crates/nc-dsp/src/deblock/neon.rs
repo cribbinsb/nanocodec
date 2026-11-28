@@ -86,7 +86,7 @@ unsafe fn chroma(plane: &mut [u8], edge: &Edge) {
 #[target_feature(enable = "neon")]
 unsafe fn chroma_pair(u: &mut [u8], v: &mut [u8], edge: &Edge) {
     // SAFETY: NEON is enabled for this function (dispatch contract).
-    unsafe { super::h264_bytes::chroma_pair::<super::h264_bytes::neon::B>(u, v, edge) }
+    unsafe { super::h264_bytes::chroma::chroma_pair::<super::h264_bytes::neon::B>(u, v, edge) }
 }
 
 #[target_feature(enable = "neon")]

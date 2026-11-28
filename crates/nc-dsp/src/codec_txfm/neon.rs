@@ -193,8 +193,9 @@ unsafe fn h264_inverse_add_ac(coeffs: &[i16; 16], dst: &mut [u8], stride: usize)
         // SAFETY: the checked destination has four readable and writable bytes
         // in each row, including when the rows are unaligned.
         unsafe {
-            let top = dst.add(2 * r * stride).cast::<u32>();
-            let bottom = dst.add((2 * r + 1) * stride).cast::<u32>();
+            // Only read and written unaligned.
+            #[allow(clippy::cast_ptr_alignment)]
+            let [top, bottom] = [2 * r, 2 * r + 1].map(|row| dst.add(row * stride).cast::<u32>());
             let samples = vset_lane_u32::<0>(top.read_unaligned(), vdup_n_u32(0));
             let samples = vreinterpret_u8_u32(vset_lane_u32::<1>(bottom.read_unaligned(), samples));
             // The rounded result plus a byte fits i16. Widening the bytes

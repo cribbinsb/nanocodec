@@ -9,6 +9,7 @@
 //! unsigned saturation (one of them is zero). Rows transpose with the
 //! unpack ladder (bytes, words, doublewords, quadwords).
 
+use super::chroma::ChromaPairBytes;
 use super::{H264Bytes, H264Math};
 use core::arch::x86_64::{
     __m128i, _mm_add_epi16, _mm_adds_epu8, _mm_and_si128, _mm_andnot_si128, _mm_avg_epu8,
@@ -178,14 +179,6 @@ impl H264Bytes for B {
         unsafe { _mm_storeu_si128(p.cast(), self.0) }
     }
     #[inline(always)]
-    unsafe fn load_halves(lo: *const u8, hi: *const u8) -> Self {
-        // SAFETY: the caller provides 8 readable bytes at each pointer.
-        unsafe {
-            let low = _mm_castsi128_pd(_mm_loadl_epi64(lo.cast()));
-            Self(_mm_castpd_si128(_mm_loadh_pd(low, hi.cast())))
-        }
-    }
-    #[inline(always)]
     unsafe fn store_halves(self, lo: *mut u8, hi: *mut u8) {
         // SAFETY: the caller provides 8 writable bytes at each pointer.
         unsafe {
@@ -268,6 +261,17 @@ impl H264Bytes for B {
         for (k, pair) in rows_pairs.into_iter().enumerate() {
             // SAFETY: the caller provides 8 writable bytes at each row.
             unsafe { Self(pair).store_halves(rows[2 * k], rows[2 * k + 1]) };
+        }
+    }
+}
+
+impl ChromaPairBytes for B {
+    #[inline(always)]
+    unsafe fn load_halves(lo: *const u8, hi: *const u8) -> Self {
+        // SAFETY: the caller provides 8 readable bytes at each pointer.
+        unsafe {
+            let low = _mm_castsi128_pd(_mm_loadl_epi64(lo.cast()));
+            Self(_mm_castpd_si128(_mm_loadh_pd(low, hi.cast())))
         }
     }
     #[inline(always)]

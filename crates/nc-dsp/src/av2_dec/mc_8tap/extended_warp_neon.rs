@@ -100,6 +100,8 @@ fn vertical_pair(a: [int16x8_t; ACTIVE_TAPS], w: int16x8_t) -> int16x8_t {
     vhaddq_s16(left, right)
 }
 
+// a..g: consecutive source rows, the operands of the paired taps.
+#[allow(clippy::many_single_char_names)]
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn vertical<const PREP: bool>(
@@ -135,6 +137,8 @@ unsafe fn vertical<const PREP: bool>(
     store(3, vget_high_s16(odd));
 }
 
+// a..i: the nine horizontally filtered rows the vertical taps read.
+#[allow(clippy::many_single_char_names)]
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn filter<const PREP: bool, H: Copy>(
@@ -272,7 +276,7 @@ pub(super) unsafe fn prep(
     // SAFETY: the filter and each four-word store keep to checked spans.
     unsafe {
         dispatch::<true>(src, src_stride, (h, v), padded, |row, words| {
-            vst1_s16(dst.add(row * stride), words)
+            vst1_s16(dst.add(row * stride), words);
         });
     }
 }
