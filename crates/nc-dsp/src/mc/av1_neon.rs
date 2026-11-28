@@ -453,6 +453,8 @@ unsafe fn filter_short<F: Av1Family, O: Output, const I8MM: bool>(
             horizontal_short_dot::<O, I8MM>(src, ss, h, F::taps(4, fx), out);
         } else if fx == 0 && (1..AV1_POSITIONS).contains(&fy) && h >= 4 && h.is_multiple_of(2) {
             vertical_short_dot::<O, I8MM>(src, ss, h, F::taps(h, fy), out);
+        } else if h == 4 && (1..AV1_POSITIONS).contains(&fx) && (1..AV1_POSITIONS).contains(&fy) {
+            both_short_4x4::<O, I8MM>(src, ss, (F::taps(4, fx), F::taps(4, fy)), out);
         } else {
             return false;
         }
@@ -520,6 +522,47 @@ unsafe fn horizontal_short_dot<O: Output, const I8MM: bool>(
             let b = short_dot4::<I8MM>(source.add(ss), gather, sum, taps);
             let both = vuzp1q_s16(vreinterpretq_s16_s32(a), vreinterpretq_s16_s32(b));
             out.short_pair(row, both);
+        }
+    }
+}
+
+/// Four-wide two-axis filter from dav1d 1.5.4's `mc_dotprod.S`
+/// (BSD-2-Clause). Keep the seven short horizontal rows in registers
+/// for the vertical widening multiplies.
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn both_short_4x4<O: Output, const I8MM: bool>(
+    src: &[u8],
+    ss: usize,
+    (fx, fy): TapPair<'_>,
+    out: &mut O,
+) {
+    use core::arch::aarch64::{
+        int16x4_t, vld1_s16, vld1q_u8, vmlal_lane_s16, vmull_lane_s16, vshr_n_s16,
+    };
+    #[cfg(debug_assertions)]
+    {
+        check_window::<4>(src, ss, 4);
+        out.check(4, 4);
+    }
+    // SAFETY: the table caller checked the source/output and enables the ISA.
+    // The short horizontal and vertical kernels use only the middle four taps.
+    unsafe {
+        let origin = src.as_ptr().add(2 * ss + 2);
+        let taps = short_dot_taps(fx);
+        let gather = vld1q_u8(GATHER[0].as_ptr());
+        let rounding = vdupq_n_s32(if I8MM { 2 } else { DOT_PIXEL_BIAS + 2 });
+        let horizontal: [int16x4_t; 7] = std::array::from_fn(|r| {
+            let sum = short_dot4::<I8MM>(origin.add(r * ss), gather, rounding, taps);
+            vshrn_n_s32::<2>(sum)
+        });
+        let coeff = vshr_n_s16::<1>(vld1_s16(fy.as_ptr().add(2)));
+        for r in 0..4 {
+            let sum = vmull_lane_s16::<0>(horizontal[r], coeff);
+            let sum = vmlal_lane_s16::<1>(sum, horizontal[r + 1], coeff);
+            let sum = vmlal_lane_s16::<2>(sum, horizontal[r + 2], coeff);
+            let sum = vmlal_lane_s16::<3>(sum, horizontal[r + 3], coeff);
+            out.both(r, 0, sum, vdupq_n_s32(0));
         }
     }
 }
