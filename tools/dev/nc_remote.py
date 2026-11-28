@@ -140,6 +140,10 @@ OVERFLOW_POLL_SECONDS = 10
 #: after an idle end, each paying ~1-3 min to start plus cold builds from the baked image;
 #: the 20 extra idle minutes cost ~$0.15-0.20 an end (c6i/c7i.24xlarge spot, ~$0.44-0.56/h).
 IDLE_MINUTES = 30
+#: The overflow box (96 vCPU, for peaks only) ends sooner once idle (owner 2026-11-28: it
+#: sat idle 11+ min after a short peak at about twice the main box's price).
+if POOL == OVERFLOW:
+    IDLE_MINUTES = 10
 #: A busy box this close to its hard lifetime is replaced (make before break),
 #: so jobs started from then on do not die with it at the hard end; the jobs
 #: already on it have this long to finish.
