@@ -656,10 +656,11 @@ def test_points_are_scored_as_their_streams_arrive_while_a_round_is_in_flight(tm
 
     def missing_of(batch):
         polls.append(1)
-        if len(polls) == 2:
+        if len(polls) == 8:  # the second look (one call per pending job)
             here.add("a")
             marker.unlink()  # the round ends with "c" still missing
-        return [j for j in batch if j[1].name not in here]
+        # new tuples, as Runner's missing_of returns: never the jobs themselves
+        return [(b, p) for b, p in batch if p.name not in here]
     rounded = []
     monkeypatch.setattr(rounds, "_round", lambda: rounded.append(1) or here.add("c"))
     # b first; d waits for a (same window), then both together; c after its own round

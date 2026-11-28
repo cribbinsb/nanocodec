@@ -576,8 +576,10 @@ class EncodeRounds:
         the others' first frame decodes it again, 71 decodes for 34 windows, 2026-11-28)."""
         pending = by_window(jobs, range(len(jobs)))
         while pending and self.in_flight():
-            missing = set(map(id, missing_of([jobs[i] for i in pending])))
-            waiting = {window_of(jobs[i]) for i in pending if id(jobs[i]) in missing}
+            # one job at a time: missing_of returns new tuples, never the jobs themselves
+            # (an identity test on them took every job for ready, 2026-11-28 11:44-12:10:
+            # the PC encoded every point itself while the box coded them too)
+            waiting = {window_of(jobs[i]) for i in pending if missing_of([jobs[i]])}
             ready = [i for i in pending if window_of(jobs[i]) not in waiting]
             yield from ready
             pending = [i for i in pending if window_of(jobs[i]) in waiting]
