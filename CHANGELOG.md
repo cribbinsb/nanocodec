@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.9.0 (2026-11-28)
+
+Builds published on crates.io carry source only; no PGO.
+
+### Results
+
+- The BP-4 benchmark pages (CBR, low delay, one thread) still measure development build 23c962d8b. The
+  history page adds this release's PGO build as its 2026-11-28 point, on the 30-clip fast subset, on Arm
+  (AWS Graviton 4) and x86 (Intel Granite Rapids): https://cribbinsb.github.io/nanocodec/results/.
+- Figures below are from our development checks (the day's rotating clip draw, J = PSNR-YUV, VMAF v1
+  and MS-SSIM in equal thirds, CBR benchmark conditions), against the previous build of the same preset;
+  negative is better. They are not the benchmark pages' results.
+
+### Encoders
+
+- **Psychovisual tools:** HEVC default scaling lists and H.264 8x8 psychovisual lists on every rung
+  (medium: J -1.4 % HEVC, -0.8 % H.264 on the quick check; 600-frame check on 12 clips -2.5 % and -1.7 %);
+  a contrast-sensitivity-weighted trellis with SSIM-weighted RD on HEVC slow, slower and veryslow and on
+  VVC slow, slower and veryslow (HEVC -1.4 to -1.8 %, VVC -0.5 to -0.8 %, at +5 to +9 % CPU). This is a
+  perceptual trade: PSNR is worse on every rung (HEVC medium +2.7 %, H.264 medium +1.6 % BD-rate on
+  PSNR-YUV), VMAF and MS-SSIM better.
+- **High rates on the fast rungs** (rate-scaling audit, `docs/analysis/rate-scaling-audit-2026-11-28.md`):
+  speed shortcuts on H.264 Veryfast, Faster and Fast, HEVC Faster, AV1 Faster, VP9 Veryfast and Faster,
+  AV1/VP9 two- and three-layer Fast and AV2 Faster stop below half the quantiser range, where they capped
+  quality. At 4-9 Mbit/s on five 720p clips, BD-rate (PSNR-YUV and MS-SSIM) improves by 4 to 16 % on these
+  rungs; at 300-800 kbit/s by 0 to 1.5 %.
+- **AV1 and VP9 chroma:** the finer chroma quantiser offset now ramps in with the quantiser, so chroma no
+  longer takes luma's bits at high rates (AV1 medium J -0.5 %; BD-rate at 4-9 Mbit/s -2.7 % AV1, -8.8 %
+  VP9).
+- **AV1 key frames:** a key-frame intra bundle (transform-type search, chroma modes by coded cost,
+  key-only loop restoration) on veryfast to slower (J -0.5 to -1.0 % on the quick check), and up to four
+  CDEF strength sets per block on key frames on every single-layer rung.
+- **H.264:** base-frame motion-confidence AQ off on every preset: 1.9 to 4.6 % less CPU on c8i and c8g, J
+  -0.6 % (medium) and -0.2 % (fast).
+- **Loss-aware CBR** (`rate.loss_aware`, off by default): frame caps from the packet-loss estimate,
+  backoff of lost key frames and reinvestment of their saved bits; in the CLI session, the C API
+  (`nc_encoder_set_packet_loss_rate`), the browser module and the demo. In our loss simulator (1000 kbit/s,
+  10 % uniform loss, 3 clips x 2 seeds, loss feedback only): at 200 ms round trip, H.264 +1.08 dB PSNR-YUV
+  and first picture 924 to 508 ms, AV1 +0.41 dB and 728 to 488 ms; at 50 ms round trip H.264 is 0.69 dB
+  worse (+0.32 dB with the transport's loss hint).
+- **Speed:** further exact hot-path speed-ups (streams unchanged) across the six codecs.
+
+### Decoders
+
+- **AV2:** faster inverse transforms (packed word paths on x86 and NEON, shared fixed butterflies,
+  reused transform scratch) and a fix to the inverse DST's dimensions at dispatch.
+
+### Platforms
+
+- The browser module's SIMD128 build no longer crashes rustc (an LLVM fault in one AV2 forward-transform
+  kernel, avoided by moving its row pass into its own function; output unchanged).
+
+### Tooling
+
+- Every measurement job states its expected wall time and cost before launch; heartbeats and one watchdog
+  report failed or stalled jobs; GPU scoring overlaps encoding; data retention and cleanup are automatic.
+
 ## 0.8.0 (2026-11-27)
 
 Builds published on crates.io carry source only; no PGO.
