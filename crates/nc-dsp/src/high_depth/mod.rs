@@ -440,6 +440,7 @@ impl HighFns {
         self.predict[family(Filter::HevcLuma)] = luma_mc_neon::HEVC;
         self.predict[family(Filter::VvcLuma)] = luma_mc_neon::VVC;
         self.prep = vector::neon::PREP;
+        self.prep[family(Filter::HevcLuma)] = luma_mc_neon::HEVC_PREP;
         self.bi = vector::neon::BI;
         self.hevc_angular = crate::hevc_intra::high_simd::neon::angular;
         self.hevc_planar = crate::hevc_intra::high_simd::neon::planar;

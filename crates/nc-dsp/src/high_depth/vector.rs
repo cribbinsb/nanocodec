@@ -105,7 +105,7 @@ pub(crate) mod neon {
 pub(super) mod sve2 {
     use nc_common::BitDepth;
 
-    use crate::high_depth::Prep16Fn;
+    use crate::high_depth::{Prep16Fn, luma_mc_neon};
     use crate::mc::HevcLumaTaps;
     use crate::mc::separable_u16_simd::prep_lanes;
     use crate::simd::neon::{I16x4, I16x8Sve2};
@@ -138,7 +138,9 @@ pub(super) mod sve2 {
         // SAFETY: the dispatcher checks SVE2 and the caller checks the footprint.
         // The dot expects signed halfword samples with sums fitting in i32.
         unsafe {
-            if frac.0 != 0 && depth.bits() <= 12 {
+            if luma_mc_neon::main10_prep_applies(frac, h, depth) {
+                luma_mc_neon::HEVC_PREP[W.ilog2() as usize - 2](src, ss, dst, ds, h, frac, depth);
+            } else if frac.0 != 0 && depth.bits() <= 12 {
                 prep_horizontal::<W>(src, ss, dst, ds, h, frac, depth);
             } else {
                 super::neon::prep::<HevcLumaTaps, 8, W>(src, ss, dst, ds, h, frac, depth);
@@ -147,7 +149,7 @@ pub(super) mod sve2 {
     }
 
     pub(in crate::high_depth) const HEVC_LUMA_PREP: [Prep16Fn; 5] = [
-        super::neon::prep::<HevcLumaTaps, 8, 4>,
+        luma_mc_neon::HEVC_PREP[0],
         prep::<8>,
         prep::<16>,
         prep::<32>,

@@ -6,14 +6,16 @@
 
 use nc_common::BitDepth;
 
-use crate::high_depth::Convolve16Fn;
 use crate::high_depth::vector;
+use crate::high_depth::{Convolve16Fn, Prep16Fn};
 use crate::mc::{HEVC_LUMA, HevcLumaTaps, SeparableTaps, VVC_LUMA, VvcLumaTaps};
 use core::arch::aarch64::{
-    int16x8_t, uint16x4_t, uint16x8_t, vdup_n_u16, vdupq_n_u16, veorq_u16, vext_u16, vld1_u16,
-    vld1q_s16, vld1q_u16, vmin_u16, vminq_u16, vmlal_laneq_s16, vmlaq_laneq_u16, vmull_laneq_s16,
-    vqaddq_s16, vqrshrun_n_s32, vreinterpret_s16_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16,
-    vrshrq_n_u16, vst1_u16, vst1q_u16,
+    int16x8_t, uint16x4_t, uint16x8_t, vdup_n_u16, vdupq_n_s32, vdupq_n_u16, veorq_u16, vext_u16,
+    vget_low_s16, vhaddq_s16, vld1_u16, vld1q_s16, vld1q_u16, vmin_u16, vminq_u16,
+    vmlal_high_laneq_s16, vmlal_laneq_s16, vmlaq_laneq_u16, vmull_high_laneq_s16, vmull_laneq_s16,
+    vqaddq_s16, vqrshrun_n_s32, vreinterpret_s16_u16, vreinterpret_u16_s16, vreinterpretq_s16_u16,
+    vreinterpretq_u16_s16, vrshrq_n_u16, vshrn_high_n_s32, vshrn_n_s32, vshrq_n_s16, vst1_u16,
+    vst1q_s16, vst1q_u16, vsubq_s32,
 };
 
 const HEVC_PHASES: u16 = narrow_phases(&HEVC_LUMA);
@@ -34,6 +36,52 @@ pub(super) const VVC: [Convolve16Fn; 5] = [
     predict::<VvcLumaTaps, 32, VVC_PHASES>,
     predict::<VvcLumaTaps, 64, VVC_PHASES>,
 ];
+
+pub(super) const HEVC_PREP: [Prep16Fn; 5] =
+    [prep::<4>, prep::<8>, prep::<16>, prep::<32>, prep::<64>];
+
+pub(super) fn main10_prep_applies(
+    (fx, fy): (usize, usize),
+    height: usize,
+    depth: BitDepth,
+) -> bool {
+    depth == BitDepth::TEN && (fx == 0) != (fy == 0) && height.is_multiple_of(4)
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn prep<const W: usize>(
+    src: &[u16],
+    ss: usize,
+    dst: &mut [i16],
+    ds: usize,
+    height: usize,
+    (fx, fy): (usize, usize),
+    depth: BitDepth,
+) {
+    // SAFETY: the dispatcher checks the source and destination footprints.
+    unsafe {
+        let phase = fx | fy;
+        if main10_prep_applies((fx, fy), height, depth) {
+            mono_axis::<HevcLumaTaps, W, true>(
+                (src.as_ptr(), ss),
+                (dst.as_mut_ptr().cast(), ds),
+                height,
+                phase,
+                fx != 0,
+            );
+        } else if W >= 8 && depth == BitDepth::TEN && fx != 0 && fy != 0 {
+            prep_two_axis::<W>(
+                (src.as_ptr(), ss),
+                (dst.as_mut_ptr(), ds),
+                height,
+                LumaFilter::from_taps(&HEVC_LUMA[fx]),
+                vld1q_s16(HEVC_LUMA[fy].as_ptr()),
+            );
+        } else {
+            vector::neon::prep::<HevcLumaTaps, 8, W>(src, ss, dst, ds, height, (fx, fy), depth);
+        }
+    }
+}
 
 /// A group whose absolute coefficients sum to at most 64 can
 /// accumulate 10-bit samples centered at 512 in signed halfwords.
@@ -72,7 +120,7 @@ unsafe fn predict<T: SeparableTaps<8>, const W: usize, const PHASES: u16>(
             && (W == 4 || PHASES == HEVC_PHASES || (PHASES >> phase) & 1 != 0)
         {
             if W == 4 {
-                narrow4(
+                narrow4::<false>(
                     (src.as_ptr(), ss),
                     (dst.as_mut_ptr(), ds),
                     height,
@@ -81,31 +129,52 @@ unsafe fn predict<T: SeparableTaps<8>, const W: usize, const PHASES: u16>(
                 );
                 return;
             }
-            let taps = &T::TABLE[phase];
-            let first = taps[0] + taps[1] + taps[2] + taps[4];
-            let filter = LumaFilter {
-                coeffs: vld1q_u16(taps.as_ptr().cast()),
-                first_bias: vdupq_n_u16((-i32::from(first) * 512) as u16),
-                second_bias: vdupq_n_u16((i32::from(first - 64) * 512) as u16),
-            };
-            if fx == 0 {
-                vertical::<W>(
-                    (src.as_ptr().add(3), ss),
-                    (dst.as_mut_ptr(), ds),
-                    height,
-                    filter,
-                );
-            } else {
-                let source = (src.as_ptr().add(3 * ss), ss);
-                let output = (dst.as_mut_ptr(), ds);
-                if W == 8 || W == 64 {
-                    horizontal::<W, 2>(source, output, height, filter);
-                } else {
-                    horizontal::<W, 1>(source, output, height, filter);
-                }
-            }
+            mono_axis::<T, W, false>(
+                (src.as_ptr(), ss),
+                (dst.as_mut_ptr(), ds),
+                height,
+                phase,
+                fx != 0,
+            );
         } else {
             vector::neon::predict::<T, 8, W>(src, ss, dst, ds, height, (fx, fy), depth);
+        }
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn mono_axis<T: SeparableTaps<8>, const W: usize, const PREP: bool>(
+    (src, ss): (*const u16, usize),
+    output: (*mut u16, usize),
+    height: usize,
+    phase: usize,
+    along_rows: bool,
+) {
+    // SAFETY: the caller checks the tap bounds, depth and both footprints.
+    // Signed prep values have the same layout as the returned u16 lane bits.
+    unsafe {
+        let taps = &T::TABLE[phase];
+        if W == 4 {
+            narrow4::<PREP>(
+                (src, ss),
+                output,
+                height,
+                vld1q_s16(taps.as_ptr()),
+                along_rows,
+            );
+        } else {
+            let filter = LumaFilter::from_taps(taps);
+            if along_rows {
+                let source = (src.add(3 * ss), ss);
+                if W == 8 || W == 64 {
+                    horizontal::<W, 2, PREP>(source, output, height, filter);
+                } else {
+                    horizontal::<W, 1, PREP>(source, output, height, filter);
+                }
+            } else {
+                vertical::<W, PREP>((src.add(3), ss), output, height, filter);
+            }
         }
     }
 }
@@ -117,13 +186,28 @@ struct LumaFilter {
     second_bias: uint16x8_t,
 }
 
+impl LumaFilter {
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn from_taps(taps: &[i16; 8]) -> Self {
+        let first = taps[0] + taps[1] + taps[2] + taps[4];
+        Self {
+            // SAFETY: all eight coefficients are present.
+            coeffs: unsafe { vld1q_u16(taps.as_ptr().cast()) },
+            first_bias: vdupq_n_u16((-i32::from(first) * 512) as u16),
+            second_bias: vdupq_n_u16((i32::from(first - 64) * 512) as u16),
+        }
+    }
+}
+
 #[target_feature(enable = "neon")]
 #[inline]
-fn filter8(a: [uint16x8_t; 8], filter: LumaFilter) -> uint16x8_t {
+fn filter8<const PREP: bool>(a: [uint16x8_t; 8], filter: LumaFilter) -> uint16x8_t {
     // The absolute tap sums of the two groups are at most 64 in every
     // fractional phase. Bias each group as if its input were in -512..=511.
     // Both centered partials fit a signed word, even when individual MACs
-    // wrap. Saturating their sum implements the final clip about 512.
+    // wrap. Pixel output saturates the sum for the final clip about 512.
+    // Compound output keeps the full sum with an exact halving add.
     let c = filter.coeffs;
     let left = vmlaq_laneq_u16::<0>(filter.first_bias, a[0], c);
     let left = vmlaq_laneq_u16::<1>(left, a[1], c);
@@ -133,14 +217,20 @@ fn filter8(a: [uint16x8_t; 8], filter: LumaFilter) -> uint16x8_t {
     let right = vmlaq_laneq_u16::<5>(right, a[5], c);
     let right = vmlaq_laneq_u16::<6>(right, a[6], c);
     let right = vmlaq_laneq_u16::<7>(right, a[7], c);
-    let sum = vqaddq_s16(vreinterpretq_s16_u16(left), vreinterpretq_s16_u16(right));
-    let unsigned = veorq_u16(vreinterpretq_u16_s16(sum), vdupq_n_u16(0x8000));
-    vminq_u16(vrshrq_n_u16::<6>(unsigned), vdupq_n_u16(1023))
+    let left = vreinterpretq_s16_u16(left);
+    let right = vreinterpretq_s16_u16(right);
+    if PREP {
+        vreinterpretq_u16_s16(vshrq_n_s16::<1>(vhaddq_s16(left, right)))
+    } else {
+        let sum = vqaddq_s16(left, right);
+        let unsigned = veorq_u16(vreinterpretq_u16_s16(sum), vdupq_n_u16(0x8000));
+        vminq_u16(vrshrq_n_u16::<6>(unsigned), vdupq_n_u16(1023))
+    }
 }
 
 #[target_feature(enable = "neon")]
 #[inline]
-unsafe fn vertical<const W: usize>(
+unsafe fn vertical<const W: usize, const PREP: bool>(
     (source, ss): (*const u16, usize),
     (output, ds): (*mut u16, usize),
     height: usize,
@@ -180,7 +270,7 @@ unsafe fn vertical<const W: usize>(
                         a[j + 6],
                         a[j + 7],
                     ];
-                    vst1q_u16(out.add(j * ds), filter8(taps, filter));
+                    vst1q_u16(out.add(j * ds), filter8::<PREP>(taps, filter));
                 }
                 kept = [a[4], a[5], a[6], a[7], a[8], a[9], a[10]];
             }
@@ -190,7 +280,7 @@ unsafe fn vertical<const W: usize>(
 
 #[target_feature(enable = "neon")]
 #[inline]
-unsafe fn horizontal<const W: usize, const ROWS: usize>(
+unsafe fn horizontal<const W: usize, const ROWS: usize, const PREP: bool>(
     (source, ss): (*const u16, usize),
     (output, ds): (*mut u16, usize),
     height: usize,
@@ -207,10 +297,10 @@ unsafe fn horizontal<const W: usize, const ROWS: usize>(
             // vectors so the arithmetic does not wait on lane permutes.
             for x in (0..W).step_by(8) {
                 let top = core::array::from_fn(|tap| vld1q_u16(p.add(x + tap)));
-                vst1q_u16(out.add(x), filter8(top, filter));
+                vst1q_u16(out.add(x), filter8::<PREP>(top, filter));
                 if ROWS == 2 {
                     let bottom = core::array::from_fn(|tap| vld1q_u16(q.add(x + tap)));
-                    vst1q_u16(out.add(x + ds), filter8(bottom, filter));
+                    vst1q_u16(out.add(x + ds), filter8::<PREP>(bottom, filter));
                 }
             }
         }
@@ -219,7 +309,7 @@ unsafe fn horizontal<const W: usize, const ROWS: usize>(
 
 #[target_feature(enable = "neon")]
 #[inline]
-fn filter4(a: [uint16x4_t; 8], coeffs: int16x8_t) -> uint16x4_t {
+fn filter4<const PREP: bool>(a: [uint16x4_t; 8], coeffs: int16x8_t) -> uint16x4_t {
     let a = a.map(|v| vreinterpret_s16_u16(v));
     let sum = vmull_laneq_s16::<0>(a[0], coeffs);
     let sum = vmlal_laneq_s16::<1>(sum, a[1], coeffs);
@@ -229,12 +319,17 @@ fn filter4(a: [uint16x4_t; 8], coeffs: int16x8_t) -> uint16x4_t {
     let sum = vmlal_laneq_s16::<5>(sum, a[5], coeffs);
     let sum = vmlal_laneq_s16::<6>(sum, a[6], coeffs);
     let sum = vmlal_laneq_s16::<7>(sum, a[7], coeffs);
-    vmin_u16(vqrshrun_n_s32::<6>(sum), vdup_n_u16(1023))
+    if PREP {
+        let centered = vsubq_s32(sum, vdupq_n_s32(512 * 64));
+        vreinterpret_u16_s16(vshrn_n_s32::<2>(centered))
+    } else {
+        vmin_u16(vqrshrun_n_s32::<6>(sum), vdup_n_u16(1023))
+    }
 }
 
 #[target_feature(enable = "neon")]
 #[inline]
-unsafe fn narrow4(
+unsafe fn narrow4<const PREP: bool>(
     (source, ss): (*const u16, usize),
     (output, ds): (*mut u16, usize),
     height: usize,
@@ -248,6 +343,11 @@ unsafe fn narrow4(
             let source = source.add(3 * ss);
             for y in 0..height {
                 let p = source.add(y * ss);
+                if PREP {
+                    let taps = core::array::from_fn(|tap| vld1_u16(p.add(tap)));
+                    vst1_u16(output.add(y * ds), filter4::<PREP>(taps, coeffs));
+                    continue;
+                }
                 let a = vld1_u16(p);
                 let b = vld1_u16(p.add(4));
                 let c = vld1_u16(p.add(8));
@@ -261,7 +361,7 @@ unsafe fn narrow4(
                     vext_u16::<2>(b, c),
                     vext_u16::<3>(b, c),
                 ];
-                vst1_u16(output.add(y * ds), filter4(taps, coeffs));
+                vst1_u16(output.add(y * ds), filter4::<PREP>(taps, coeffs));
             }
         } else {
             let source = source.add(3);
@@ -279,8 +379,77 @@ unsafe fn narrow4(
                         a[j + 6],
                         a[j + 7],
                     ];
-                    vst1_u16(output.add((y + j) * ds), filter4(taps, coeffs));
+                    vst1_u16(output.add((y + j) * ds), filter4::<PREP>(taps, coeffs));
                 }
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn prep_horiz8(source: *const u16, coefficients: LumaFilter) -> int16x8_t {
+    // SAFETY: the caller checked the eight outputs and their seven neighbours.
+    let samples = core::array::from_fn(|tap| unsafe { vld1q_u16(source.add(tap)) });
+    vreinterpretq_s16_u16(filter8::<true>(samples, coefficients))
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+fn prep_vert8(a: [int16x8_t; 8], c: int16x8_t) -> int16x8_t {
+    let lo = vmull_laneq_s16::<0>(vget_low_s16(a[0]), c);
+    let hi = vmull_high_laneq_s16::<0>(a[0], c);
+    let lo = vmlal_laneq_s16::<1>(lo, vget_low_s16(a[1]), c);
+    let hi = vmlal_high_laneq_s16::<1>(hi, a[1], c);
+    let lo = vmlal_laneq_s16::<2>(lo, vget_low_s16(a[2]), c);
+    let hi = vmlal_high_laneq_s16::<2>(hi, a[2], c);
+    let lo = vmlal_laneq_s16::<3>(lo, vget_low_s16(a[3]), c);
+    let hi = vmlal_high_laneq_s16::<3>(hi, a[3], c);
+    let lo = vmlal_laneq_s16::<4>(lo, vget_low_s16(a[4]), c);
+    let hi = vmlal_high_laneq_s16::<4>(hi, a[4], c);
+    let lo = vmlal_laneq_s16::<5>(lo, vget_low_s16(a[5]), c);
+    let hi = vmlal_high_laneq_s16::<5>(hi, a[5], c);
+    let lo = vmlal_laneq_s16::<6>(lo, vget_low_s16(a[6]), c);
+    let hi = vmlal_high_laneq_s16::<6>(hi, a[6], c);
+    let lo = vmlal_laneq_s16::<7>(lo, vget_low_s16(a[7]), c);
+    let hi = vmlal_high_laneq_s16::<7>(hi, a[7], c);
+    // The horizontal rows already include the −8192 offset. The vertical
+    // coefficients sum to 64, so the final shift preserves that centering.
+    // The absolute tap sums are at most 112 on both axes. The shifted
+    // second pass is bounded by 512 * 112 * 112 / (4 * 64) = 25088.
+    vshrn_high_n_s32::<6>(vshrn_n_s32::<6>(lo), hi)
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn prep_two_axis<const W: usize>(
+    (source, ss): (*const u16, usize),
+    (output, ds): (*mut i16, usize),
+    height: usize,
+    cx: LumaFilter,
+    cy: int16x8_t,
+) {
+    // SAFETY: the dispatcher checked the full tap window and output; each
+    // strip consumes eight columns and the seven additional rows/columns.
+    unsafe {
+        for x in (0..W).step_by(8) {
+            let mut row = source.add(x);
+            let out = output.add(x);
+            let mut r0 = prep_horiz8(row, cx);
+            let mut r1 = prep_horiz8(row.add(ss), cx);
+            let mut r2 = prep_horiz8(row.add(2 * ss), cx);
+            let mut r3 = prep_horiz8(row.add(3 * ss), cx);
+            let mut r4 = prep_horiz8(row.add(4 * ss), cx);
+            let mut r5 = prep_horiz8(row.add(5 * ss), cx);
+            let mut r6 = prep_horiz8(row.add(6 * ss), cx);
+            for y in 0..height {
+                let r7 = prep_horiz8(row.add(7 * ss), cx);
+                vst1q_s16(
+                    out.add(y * ds),
+                    prep_vert8([r0, r1, r2, r3, r4, r5, r6, r7], cy),
+                );
+                (r0, r1, r2, r3, r4, r5, r6) = (r1, r2, r3, r4, r5, r6, r7);
+                row = row.add(ss);
             }
         }
     }
