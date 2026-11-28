@@ -1,9 +1,13 @@
 """The data every build box must hold for the checks that run there, checked on each
 `nc-remote run` and restored from the PC when it is missing (tools/dev/nc_remote.py).
 
-Two sets, both mirrored from the PC under the same path below the box's home:
-- the standard decoders and other anchor tools (ANCHORS, `anchors/x86_64/bin`): the
-  landing conformance check decodes with them;
+Three sets, all mirrored from the PC under the same path below the box's home:
+- the standard decoders, the foreign encoders and other anchor tools (ANCHOR_DIRS,
+  `anchors/x86_64/bin` and `anchors/vp9-av2/bin`): the landing conformance check decodes
+  with them, the nightly foreign-encoder check (tools/ci/foreign_encoder_check.py) also
+  encodes with them (x264, x265, kvazaar, VVenC, aomenc, SVT-AV1, vpxenc, avmenc);
+- that check's source clips (FOREIGN_CLIPS, 96 MB): small scaled cuts of project clips
+  that no script on the box can recreate;
 - the conformance corpora the tests verify decodes through the browser module
   (CORPUS_SUITES, tools/ci/wasm_conformance.sh), each stream with its manifest's SHA-256.
   H.264's corpus goes up with every tests verify instead (tools/dev/land.sh verify_part).
@@ -16,7 +20,7 @@ four corpora (975 streams, ~760 MB) went up in 12 s on 2026-11-27. Fetching them
 box from the ITU and Google mirrors (tools/dev/conformance_fetch.py) is not a substitute:
 vvc_conformance_fetch.py keeps only the 8-bit Main streams, not the vvc-v1 manifest's 272.
 
-Cost when present: the PC stats the ~1000 files and hashes the anchors (~0.1 s), and one
+Cost when present: the PC stats the ~1000 files and hashes the anchors and clips (~0.3 s), and one
 SSH call stats them on the box. The box hashes everything (~1 GB) only once per expected
 set (a marker named by the set's digest), so a new box, or a changed anchor or manifest,
 is checked in full.
@@ -34,8 +38,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "ci"))
 import conformance  # noqa: E402  (tools/ci: the suites' manifests and stream directories)
 
-#: The anchor tools' directory, the same path under both homes.
-ANCHORS = Path.home() / "nanocodec-data/anchors/x86_64/bin"
+#: The anchor tools' directories, the same paths under both homes.
+ANCHOR_DIRS = (Path.home() / "nanocodec-data/anchors/x86_64/bin",
+               Path.home() / "nanocodec-data/anchors/vp9-av2/bin")
+#: The foreign-encoder check's source clips (tools/ci/nightly_checks.sh passes --clips).
+FOREIGN_CLIPS = Path.home() / "nanocodec-data/clips/foreign-encoders"
 #: The corpora wasm_conformance.sh requires besides H.264 (conformance.py SUITES names).
 CORPUS_SUITES = ("hevc-v1", "vvc-v1", "av1-libaom", "vp9-libvpx")
 #: The line that marks a missing environment, not a failing check (tools/dev/land.sh
@@ -70,11 +77,22 @@ def home_relative(path: Path) -> str:
 
 
 def anchor_files() -> list[Expected]:
-    """Every tool in the PC's anchors directory, as the box gets it (a link as its target)."""
+    """Every tool in the PC's anchors directories, as the box gets it (a link as its
+    target)."""
     hint = "tools/anchors/build_anchors.sh on the PC"
     return [Expected(home_relative(path), path.stat().st_size, sha256(path), hint,
                      own_link_ok=path.is_symlink())
-            for path in sorted(ANCHORS.iterdir()) if path.exists()]
+            for directory in ANCHOR_DIRS
+            for path in sorted(directory.iterdir()) if path.exists()]
+
+
+def foreign_clip_files() -> tuple[list[Expected], list[str]]:
+    """The foreign-encoder check's source clips, or why the PC cannot provide them."""
+    hint = "the clips of results/foreign-encoders-2026-11-27/clips on the PC"
+    if not FOREIGN_CLIPS.is_dir():
+        return [], [f"{home_relative(FOREIGN_CLIPS)}: missing on the PC too ({hint})"]
+    return [Expected(home_relative(path), path.stat().st_size, sha256(path), hint)
+            for path in sorted(FOREIGN_CLIPS.glob("*.yuv"))], []
 
 
 def corpus_files() -> tuple[list[Expected], list[str]]:
@@ -97,7 +115,8 @@ def corpus_files() -> tuple[list[Expected], list[str]]:
 def expected_files() -> tuple[list[Expected], list[str]]:
     """What the box must hold, and what of it cannot be restored (missing on the PC)."""
     corpora, absent = corpus_files()
-    return anchor_files() + corpora, absent
+    clips, clips_absent = foreign_clip_files()
+    return anchor_files() + clips + corpora, absent + clips_absent
 
 
 def digest(files: list[Expected]) -> str:

@@ -179,6 +179,13 @@ regen = "eval/clipset/extract.py from /mldata (~20 GB of YUV, an hour)"
 release = true
 
 [[keep]]
+path = "clips/foreign-encoders"
+class = "tool"
+reader = "tools/ci/foreign_encoder_check.py --clips (the nightly's foreign-encoders check, tools/ci/nightly_checks.sh); mirrored to the build box by tools/dev/nc_remote_data.py"
+regen = "copies of results/foreign-encoders-2026-11-27/clips (scaled cuts of project clips, 96 MB); recut with ffmpeg as that check's docs say"
+require_globs = ["market_416x240_8.yuv", "box_202x98_8.yuv"]
+
+[[keep]]
 path = "clips/pool"
 class = "durable"
 reader = "pool.json and the held-out sets independent_2026-11-13 / heldout_chart (POOL_SETS)"
