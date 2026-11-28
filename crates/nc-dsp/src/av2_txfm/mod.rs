@@ -71,7 +71,7 @@ pub(crate) mod avx512;
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 #[allow(unsafe_code)]
-mod paired;
+pub(crate) mod paired;
 
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]

@@ -140,7 +140,7 @@ fn inverse_level<V: WordPairLanes, const H: usize>(
 
 /// `butterfly::inverse_dct` on paired levels, inputs from `inputs` on zero.
 #[inline(always)]
-fn inverse_dct<V: WordPairLanes, const N: usize>(
+pub(crate) fn inverse_dct<V: WordPairLanes, const N: usize>(
     c: &[V; N],
     inputs: usize,
     y: &mut [V; N],
@@ -165,7 +165,7 @@ fn inverse_dct<V: WordPairLanes, const N: usize>(
 
 /// Ordinary word-pair product and add, inlined into each ISA's inverse.
 #[inline(always)]
-pub(super) fn add_pair_dot<V: WordPairLanes>(acc: V, pairs: V::Pairs, weight: i32) -> V {
+pub(crate) fn add_pair_dot<V: WordPairLanes>(acc: V, pairs: V::Pairs, weight: i32) -> V {
     acc.add(V::pair_dot(pairs, weight))
 }
 

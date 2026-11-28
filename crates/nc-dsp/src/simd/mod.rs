@@ -1171,8 +1171,8 @@ pub(crate) fn saturate_i16(value: i32) -> i16 {
 /// The two 16-bit halves of a 32-bit lane holding `first` in its low half.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(crate) fn packed_pair(first: i16, second: i16) -> i32 {
-    (i32::from(second) << 16) | i32::from(first as u16)
+pub(crate) const fn packed_pair(first: i16, second: i16) -> i32 {
+    ((second as i32) << 16) | (first as u16 as i32)
 }
 
 /// Sample load/store adapter so `i16`-lane SIMD kernels (`vvc_alf::high_simd`,

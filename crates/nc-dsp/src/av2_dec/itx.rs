@@ -47,6 +47,10 @@ pub(crate) const RECT2_SHIFT: u32 = 8;
 #[allow(unsafe_code)]
 mod rect_simd;
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod mixed8_x86;
+
 /// The DC-only shortcut folds the two DCT passes' DC gain, `64 · 64 =
 /// 2^12`, into one shift (dav2d `inv_txfm_add_c`).
 const DC_GAIN_LOG2: u32 = 12;
@@ -520,7 +524,29 @@ pub(super) fn inverse_transform_add_simd(
     (size, tx_type): (RectTxSize, TxType),
     eob: u16,
 ) -> bool {
-    if tx_type != TxType::DCT_DCT || dsp.isa() == Isa::Scalar {
+    if dsp.isa() == Isa::Scalar {
+        return false;
+    }
+    if tx_type != TxType::DCT_DCT {
+        #[cfg(target_arch = "x86_64")]
+        if size == RectTxSize::Tx8x8
+            && matches!(dsp.isa(), Isa::Avx2 | Isa::Avx512)
+            && tx_type.class() == TxClass::TwoD
+            && tx_type.dpcm() == Dpcm::None
+        {
+            let block = Block::new(dst, offset, stride, 8, 8);
+            // SAFETY: the selected x86 table has AVX2 and the 8×8 2-D
+            // scan dispatch supplies four or eight rows.
+            #[allow(unsafe_code)]
+            return unsafe {
+                mixed8_x86::try_add(
+                    block,
+                    coeffs,
+                    (tx_type.horizontal(), tx_type.vertical()),
+                    size.rows_2d(eob),
+                )
+            };
+        }
         return false;
     }
     let square = match size {
