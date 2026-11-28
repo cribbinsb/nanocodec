@@ -2653,6 +2653,14 @@ impl CodecBackend for H264Backend {
         ("decision.final_margin_lambdas", 0.03),
         ("decision.final_max_winner_lambdas", 1.0),
         ("quant.trellis_lambda_scale", 1.3),
+        // MC-confidence QP concentration on cadence base frames off (the engine's
+        // `rate.base_mc_aq_qp` 4, e26b2447d, was adopted on a 150-frame L3 without CPU):
+        // for H.264 it costs 2-4.6 % CPU and loses quality. Off, quick draw 2026-11-28:
+        // medium L1 J -0.57 % [-1.03, -0.11], long probe -0.47 % [-1.42, -0.12]; fast
+        // L1 -0.16 % [-0.72, +0.35], probe -0.14 %; CPU c8i medium -1.85 / -4.15 %,
+        // fast -4.39 / -4.03 %, c8g medium -2.08 / -4.24 %, fast -4.58 / -4.58 %
+        // (keys every 150 / 300).
+        ("rate.base_mc_aq_qp", 0.0),
         ("h264.split_gate_lambda", 0.8),
         // Split search without the uniform-vector exit: whole-sample
         // quadrant vectors that agree with the 16x16 one still hide the
