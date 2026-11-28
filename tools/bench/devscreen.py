@@ -102,7 +102,10 @@ CAND_SUFFIX = "~cand"
 EXPECTED_MINUTES = 8.0
 EXPECTED_USD = 0.5
 #: How long a screen waits for its pool to route its runs, and how often it looks.
-WAIT_MINUTES = 60
+#: How long a screen waits for its pool to route it. A shared pool's queue can hold every
+#: chain's speculative arms (2026-11-28: ~140 requests a chip, ~70 min), so 60 min gave up
+#: on requests still in the queue; they stay queued and route later either way.
+WAIT_MINUTES = 240
 POLL_S = 5
 #: Pool starts one screen may make while it waits (a driver that ends before routing it: an
 #: idle stop racing the request, or boxes that cannot launch).
