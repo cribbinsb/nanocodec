@@ -57,6 +57,13 @@ impl TrajectoryLink {
     fn x(self) -> i8 {
         (self.0 >> 8) as i8
     }
+
+    /// An empty cell can skip the neighbour-group range calculation.
+    #[inline]
+    fn cell_is_empty(cells: &[[Self; MAP_GROUPS]], at: usize) -> bool {
+        let [left, middle, right] = &cells[at];
+        [left.0, middle.0] == [Self::INVALID.0; 2] && right.0 == Self::INVALID.0
+    }
 }
 
 /// The projected field, trajectories and maps.
@@ -462,6 +469,9 @@ fn intersect_forward(
 ) {
     let mask = !(field.step as i32 - 1);
     let at = field.unit(y, x);
+    if TrajectoryLink::cell_is_empty(&field.links[from], at) {
+        return;
+    }
     for k in field.link_groups(groups, x) {
         let link = field.links[from][at][k as usize];
         if link == TrajectoryLink::INVALID {
@@ -512,6 +522,9 @@ fn intersect_backward(
     }
     let (y1, x1) = (y1 & mask, x1 & mask);
     let at1 = field.unit(y1, x1);
+    if TrajectoryLink::cell_is_empty(&field.links[to], at1) {
+        return;
+    }
     for k in field.link_groups(groups, x1) {
         let link = field.links[to][at1][k as usize];
         if link == TrajectoryLink::INVALID {
