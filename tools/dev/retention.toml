@@ -754,7 +754,7 @@ regen = "the binary and module rebuild from commit 1da4349e (release, tools/web/
 path = "bench"
 class = "durable"
 evicted_by = ["tools.bench.fleet"]  # BP-3.5: scored Fixed QP streams, by exact path; score passes once merged
-reader = "tools/bench/report.py and the site's history pages: each BP-4 run's frozen stage, jobs, manifest, the series' encode and score records (scores*.jsonl, encodes.jsonl), the reports, the score index (bp4-prep/score-index: later days copy scores by SHA-256), the staged clips (bp4-prep/clipcache) and the history day builds (history-days). Owner, 2026-11-28 08:10: streams already scored, the BP-3 runs and bp4trial were deleted ('I don't care about any old stuff unless it's needed for faster future runs'); a scored stream is not kept"
+reader = "tools/bench/report.py and the site's history pages: each BP-4 run's frozen stage, jobs, manifest, the series' encode and score records (scores*.jsonl, encodes.jsonl), the reports, the score index (bp4-prep/score-index: later days copy scores by SHA-256) and the history day builds (history-days). Owner, 2026-11-28 08:10: streams already scored, the BP-3 runs, bp4trial and the decoded clips of bp4-prep/clipcache (23 GB, no reader) were deleted ('I don't care about any old stuff unless it's needed for faster future runs'); a scored stream is not kept"
 regen = "re-run the frozen run (tools/bench/fleet.py stage/run/score) on rented boxes: about $100+ for the full plan"
 release = true
 
