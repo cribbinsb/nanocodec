@@ -224,12 +224,18 @@ tools/  eval/  docs/
     `nceval.screen --clips adopt`: L1 quick, L2 adopt, L3 final over the
     whole ~190-clip graded pool, rotated clips and start frames, decided on a
     bootstrap interval of per-clip J). No agent picks its clips; fixed sets
-    (`--clips train|val|names`) only rank ideas. L3 is required before any
-    preset/Default change lands. Run `python3 -m nceval.levels final-check`
-    for every preset bundle, starting it alongside L1 rather than after L3:
-    its long windows and key pulse decided both of the 2026-11-16 Fast
-    candidates after hours of passing screens. TEST and adv12 stay sealed for
+    (`--clips train|val|names`) only rank ideas. TEST and adv12 stay sealed for
     milestones.
+  - **Proportionate checks (owner, 2026-11-28, replaces "L3 + full final-check for every
+    preset bundle"):** size the check to the risk, never run the whole pool on every
+    rung by default. Land on: a confident quick-screen win, no WORSE on the long windows
+    run on a stratified ~10-12-clip subsample (one per pool class) at ONE key share on
+    the main rungs (medium + one fast), and dCPU within the rung's front slope. Changes
+    that touch keys, RC or long-run behaviour need those long windows (a 150-frame screen
+    has one key); others do not. Other rungs' long windows run after landing; pin off any
+    that come out WORSE. Full-pool final checks are for milestones and releases only.
+    (2026-11-28: ~850 long encodes per rung x 7 rungs for one AV1 key change wasted
+    hours and money.)
   - **A codec `DEFAULT_PARAMS` or engine-default change reaches every preset
     that does not pin the value.** Run `tools/dev/preset_identity.py` over all
     presets and list each preset whose streams change in the commit message.
