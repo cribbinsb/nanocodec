@@ -207,7 +207,12 @@ impl Intra4x4Rdo<'_, '_> {
             &mut model,
             coeffs,
             &ZIGZAG_4X4,
-            (scale_4x4(quantizer), settings.lambda, settings.max_states),
+            (
+                scale_4x4(quantizer),
+                settings.lambda,
+                settings.max_states,
+                settings.csf_tilt,
+            ),
             levels,
         );
     }

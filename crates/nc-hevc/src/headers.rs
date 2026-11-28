@@ -274,6 +274,9 @@ pub struct StreamInfo {
     /// `MaxNumMergeCand` of every P slice (1..=5,
     /// `mvpred::MAX_MERGE_CANDIDATES`).
     pub merge_candidates: usize,
+    /// Enable HEVC normative default scaling lists (Table 7-5 / 7-6) via
+    /// `scaling_list_enabled_flag = 1`, `sps_scaling_list_data_present_flag = 0`.
+    pub scaling_list: bool,
 }
 
 impl StreamInfo {
@@ -391,7 +394,11 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_ue(u32::from(info.max_transform_log2) - LOG2_MIN_TB); // log2_diff_max_min_luma_transform_block_size
     w.put_ue(u32::from(info.inter_transform_depth)); // max_transform_hierarchy_depth_inter
     w.put_ue(u32::from(info.intra_transform_depth)); // max_transform_hierarchy_depth_intra
-    w.put_bit(false); // scaling_list_enabled_flag
+    w.put_bit(info.scaling_list); // scaling_list_enabled_flag
+    if info.scaling_list {
+        // sps_scaling_list_data_present_flag = 0: normative default scaling lists (Table 7-5, 7-6).
+        w.put_bit(false);
+    }
     w.put_bit(false); // amp_enabled_flag
     w.put_bit(true); // sample_adaptive_offset_enabled_flag
     w.put_bit(false); // pcm_enabled_flag

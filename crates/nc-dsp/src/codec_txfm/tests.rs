@@ -1294,3 +1294,65 @@ fn hevc_low_frequencies_keep_the_low_quarter() {
         }
     }
 }
+
+/// HEVC under a scaling list, on the shared per-position kernels: scaling
+/// equals eq. 8-309 with the factor (`scale_coefficient`, the decoders'
+/// path), and quantisation the HM rule with the multiplier over `m / 16`.
+#[test]
+fn hevc_scaled_quantise_and_scale_match_the_scalar_equations() {
+    let mut rng = Rng(0x5ca1_ab1e);
+    for log2 in 2..=5u8 {
+        let area = 1usize << (2 * log2);
+        let weights: Vec<u8> = (0..area).map(|i| 16 + (i * 7 % 100) as u8).collect();
+        for qp in [0u8, 7, 22, 37, 51] {
+            for rounding in [85, 171] {
+                let q = HevcQuantizer::with_rounding(qp, log2, rounding);
+                let scaling = super::HevcScaling::new(&q, &weights);
+                let coeffs: Vec<i16> = (0..area).map(|_| rng.next(32767) as i16).collect();
+                let (qbits, scale, offset) = q.forward_terms();
+                let expected: Vec<i16> = coeffs
+                    .iter()
+                    .zip(&weights)
+                    .map(|(&c, &m)| {
+                        let mf = (i64::from(scale) * 16 + i64::from(m) / 2) / i64::from(m);
+                        let level = ((i64::from(c.unsigned_abs()) * mf + i64::from(offset))
+                            >> qbits)
+                            .min(32767) as i16;
+                        if c < 0 { -level } else { level }
+                    })
+                    .collect();
+                let per = u32::from(qp / 6);
+                let level_scale = HEVC_LEVEL_SCALE_FOR_TESTS[usize::from(qp % 6)];
+                let bd_shift = 8 + u32::from(log2) - 5;
+                let rescaled: Vec<i16> = expected
+                    .iter()
+                    .zip(&weights)
+                    .map(|(&l, &m)| {
+                        super::scale_coefficient(
+                            i32::from(l),
+                            i32::from(m),
+                            level_scale,
+                            per,
+                            bd_shift,
+                        )
+                    })
+                    .collect();
+                for dsp in dsps() {
+                    let mut levels = vec![0; area];
+                    let nonzero = dsp.hevc_quantize_scaled(&coeffs, &q, &scaling, &mut levels);
+                    assert_eq!(levels, expected, "quantise log2 {log2} qp {qp}");
+                    assert_eq!(
+                        nonzero as usize,
+                        expected.iter().filter(|&&l| l != 0).count()
+                    );
+                    let mut out = vec![0; area];
+                    dsp.hevc_dequantize_scaled(&levels, &q, &scaling, &mut out);
+                    assert_eq!(out, rescaled, "scale log2 {log2} qp {qp}");
+                }
+            }
+        }
+    }
+}
+
+/// `levelScale` of H.265 §8.6.3, by `qP % 6`.
+const HEVC_LEVEL_SCALE_FOR_TESTS: [i32; 6] = [40, 45, 51, 57, 64, 72];

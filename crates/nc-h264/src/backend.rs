@@ -299,6 +299,12 @@ nc_encoder::param_group! {
         /// CABAC model (its contexts at their slice-initial state).
         cavlc: 0.0, [0.0, 1.0],
             "1 codes the slice data with CAVLC instead of CABAC: faster entropy coding, more bits",
+        /// The encoder's 8x8 scaling lists (`nc_dsp::H264_PSY_8X8_ZIGZAG`,
+        /// coded in the SPS): H.264's own defaults (Table 7-4) were tried
+        /// first and lost (quick, draw 2026-11-28, medium: L1 +10.7 %),
+        /// their DC weight 6 being 2.7x finer than flat.
+        scaling_list: 0.0, [0.0, 1.0],
+            "1 codes 8x8 scaling lists (flat DC and low frequencies, coarser high ones, 16..64 intra / 16..54 inter) and quantises with them; 0 flat",
         /// x264's `subme` 8/9: inter macroblocks decided by their coded cost
         /// (squared error of all three planes after quantisation plus λ
         /// times the macroblock's CABAC bits) instead of SATD + λ·vector
@@ -971,22 +977,25 @@ impl H264Backend {
             let coded = |m: Option<&MbInfo>, bx: usize, by: usize| {
                 cond_term_flag(m, true, |m| m.luma_block_coded(bx, by))
             };
-            let (lambda, max_states) = self.trellis.as_ref().map_or((self.rd_lambda, 1), |t| {
-                (
-                    t.lambda(
-                        self.rd_lambda,
-                        ResidualKind::Intra4x4,
-                        self.slice,
-                        &self.tuning,
-                    ),
-                    t.settings.states_for(self.slice == SliceKind::I),
-                )
-            });
+            let (lambda, max_states, csf_tilt) =
+                self.trellis.as_ref().map_or((self.rd_lambda, 1, 0.0), |t| {
+                    (
+                        t.lambda(
+                            self.rd_lambda,
+                            ResidualKind::Intra4x4,
+                            self.slice,
+                            &self.tuning,
+                        ),
+                        t.settings.states_for(self.slice == SliceKind::I),
+                        t.settings.csf_tilt,
+                    )
+                });
             LumaTrellis {
                 settings: TrellisSettings {
                     bins,
                     lambda,
                     max_states,
+                    csf_tilt,
                 },
                 left_coded: std::array::from_fn(|by| coded(nb.left, 3, by)),
                 above_coded: std::array::from_fn(|bx| coded(nb.above, bx, 3)),
@@ -1055,6 +1064,7 @@ impl H264Backend {
                         &self.tuning,
                     ),
                     t.settings.states_for(self.slice == SliceKind::I),
+                    t.settings.csf_tilt,
                 )
             });
         let candidates = self.tuning.intra8x8_rd_candidates.round() as usize;
@@ -1860,6 +1870,7 @@ impl H264Backend {
             bins: &bins,
             lambda,
             max_states: trellis.settings.states_for(self.slice == SliceKind::I),
+            csf_tilt: trellis.settings.csf_tilt,
         };
         if luma {
             let luma = LumaTrellis {
@@ -2011,6 +2022,7 @@ impl H264Backend {
                     &self.tuning,
                 ),
                 max_states: trellis.settings.states_for(self.slice == SliceKind::I),
+                csf_tilt: trellis.settings.csf_tilt,
             },
             left_coded: std::array::from_fn(|by| {
                 cond_term_flag(nb.left, false, |m| m.luma_block_coded(3, by))
@@ -2204,6 +2216,7 @@ impl H264Backend {
                 tuning.inter_zero_luma_scale * zero_scale,
                 tuning.inter_zero_chroma_scale * zero_scale,
                 chroma_offset,
+                tuning.scaling_list >= 0.5,
             )
         };
         if self.lambda_scale > 1.0 {
@@ -2523,13 +2536,14 @@ impl CodecBackend for H264Backend {
     /// Every `h264.*` heuristic is re-read per frame (`set_frame_params`),
     /// so disposable frames can run cheaper ones (`nonbase.h264.*`).
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
-    /// The chroma QP offsets are PPS syntax.
+    /// The chroma QP offsets are PPS syntax; the scaling lists SPS syntax.
     const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
         "h264.chroma_qp_offset",
         "h264.chroma_qp_offset_coarse",
         "h264.chroma_qp_offset_coarse_start",
         "h264.chroma_qp_offset_coarse_end",
         "h264.cavlc",
+        "h264.scaling_list",
     ];
     /// Read per macroblock ([`H264Params::with_macroblock_settings`]).
     const SUPERBLOCK_PARAMS: &'static [&'static str] = H264Params::MACROBLOCK_SETTINGS;
@@ -2854,6 +2868,7 @@ impl CodecBackend for H264Backend {
         if long_term {
             params = params.with_long_term_reference();
         }
+        params.scaling_lists = tuning.scaling_list >= 0.5;
         let dsp = Dsp::new();
         let chroma_offset = tuning.chroma_qp_offset();
         Ok(Self {
@@ -2884,6 +2899,7 @@ impl CodecBackend for H264Backend {
                 tuning.inter_zero_luma_scale,
                 tuning.inter_zero_chroma_scale,
                 tuning.chroma_qp_offset(),
+                tuning.scaling_list >= 0.5,
             ),
             slice: SliceKind::I,
             references: ReferenceTracker::new(

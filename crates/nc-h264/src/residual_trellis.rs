@@ -243,6 +243,9 @@ pub(crate) struct BlockScale<'a> {
     pub mf: &'a [i32],
     pub qbits: u32,
     /// Squared error of one level step, in sample-SSE units (`Qstep²`).
+    /// Under an 8x8 scaling list a level's error is priced in its own
+    /// position's steps at this weight, as HEVC's are (`nc-hevc`
+    /// `quant.rs` module docs: the list is a perceptual weighting).
     pub step_sse: f32,
 }
 
@@ -251,6 +254,8 @@ pub(crate) struct BlockScale<'a> {
 pub(crate) struct TrellisQuantizer {
     search: Trellis<LevelState>,
     candidates: Vec<Candidates>,
+    /// The CSF weights of `quant.trellis_csf` (`nc_encoder::CsfWeights`).
+    csf: nc_encoder::CsfWeights,
     chosen: Vec<u32>,
     /// A lone level's zero distortions ([`Self::lone_level`]).
     zero_distortion: Vec<f32>,
@@ -316,14 +321,16 @@ impl TrellisQuantizer {
         model: &mut RateModel<'_>,
         coeffs: &[i16],
         scan: &[usize],
-        (scale, lambda, max_states): (BlockScale<'_>, f32, usize),
+        (scale, lambda, max_states, csf_tilt): (BlockScale<'_>, f32, usize, f32),
         levels: &mut [i16],
     ) -> bool {
         let Some(last) = scan.iter().rposition(|&p| levels[p] != 0) else {
             return false;
         };
         let rounding = Rounding::of(scale);
-        if let Some(lone) = self.lone_level(coeffs, scan, &rounding, last, levels) {
+        if csf_tilt <= 0.0
+            && let Some(lone) = self.lone_level(coeffs, scan, &rounding, last, levels)
+        {
             let kept = lone_level_kept(model, lone, lambda);
             if !kept {
                 levels[scan[last]] = 0;
@@ -334,7 +341,7 @@ impl TrellisQuantizer {
             model,
             coeffs,
             (scan, last),
-            (&rounding, lambda, max_states),
+            (&rounding, lambda, max_states, csf_tilt),
             levels,
         )
     }
@@ -380,7 +387,7 @@ impl TrellisQuantizer {
         model: &mut RateModel<'_>,
         coeffs: &[i16],
         (scan, last): (&[usize], usize),
-        (rounding, lambda, max_states): (&Rounding<'_>, f32, usize),
+        (rounding, lambda, max_states, csf_tilt): (&Rounding<'_>, f32, usize, f32),
         levels: &mut [i16],
     ) -> bool {
         self.candidates.clear();
@@ -391,7 +398,7 @@ impl TrellisQuantizer {
             if levels[p] == 0 && scaled < rounding.half {
                 self.candidates.push(Candidates {
                     levels: [0, 0, 0],
-                    distortion: [(value * value) as f32 * rounding.scale.step_sse, 0.0, 0.0],
+                    distortion: [rounding.distortion(value, 0), 0.0, 0.0],
                     count: 1,
                 });
                 continue;
@@ -401,6 +408,7 @@ impl TrellisQuantizer {
                 |level| rounding.distortion(value, level),
             ));
         }
+        self.csf.weigh_candidates(csf_tilt, &mut self.candidates);
         self.chosen.resize(last + 1, 0);
         let coded = self.search.quantize(
             model,
@@ -513,7 +521,7 @@ mod tests {
                         &mut model,
                         &coeffs,
                         scan,
-                        (scale, lambda, max_states),
+                        (scale, lambda, max_states, 0.0),
                         &mut fast,
                     );
                     let mut model = RateModel::new(&bins, block);
@@ -521,7 +529,7 @@ mod tests {
                         &mut model,
                         &coeffs,
                         (scan, last),
-                        (&rounding, lambda, max_states),
+                        (&rounding, lambda, max_states, 0.0),
                         &mut full,
                     );
                     assert_eq!((kept_fast, &fast), (kept_full, &full), "qp {qp} {block:?}");

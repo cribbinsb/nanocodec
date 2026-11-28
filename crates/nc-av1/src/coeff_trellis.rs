@@ -35,6 +35,8 @@ const COEFFICIENT_GAIN_LOG2: u32 = 6;
 pub struct TrellisQuantizer {
     search: Trellis<ContextState>,
     candidates: Vec<Candidates>,
+    /// The CSF weights of `quant.trellis_csf` (`nc_encoder::CsfWeights`).
+    csf: nc_encoder::CsfWeights,
     chosen: Vec<u32>,
 }
 
@@ -57,8 +59,10 @@ impl TrellisQuantizer {
         model: &mut RateModel<'_>,
         coeffs: &[i16],
         quantizer: &Av1Quantizer,
+        matrix: Option<&[u8]>,
         lambda: f32,
         max_states: usize,
+        csf_tilt: f32,
         levels: &mut [i16],
         eob: usize,
     ) -> usize {
@@ -67,8 +71,10 @@ impl TrellisQuantizer {
         // Coefficient-domain squared error to sample SSE.
         let to_sse = 1.0 / f64::from(1_u32 << (COEFFICIENT_GAIN_LOG2 - 2 * log_scale));
         model.beam_rates = None;
-        let dc_step = i64::from(quantizer.dc_step);
-        let ac_step = i64::from(quantizer.ac_step);
+        let dc_step = i64::from(matrix.map_or(quantizer.dc_step, |w| {
+            crate::transform::weighted_quant_step(quantizer, w, 0)
+        }));
+        let base_ac_step = i64::from(quantizer.ac_step);
         let max_level = quantizer.max_level;
         self.candidates.clear();
         self.candidates.reserve(eob);
@@ -88,6 +94,9 @@ impl TrellisQuantizer {
             }));
             for &p in ac_scan {
                 let pos = usize::from(p);
+                let ac_step = matrix.map_or(base_ac_step, |w| {
+                    i64::from(crate::transform::weighted_quant_step(quantizer, w, pos))
+                });
                 let magnitude = i64::from(coeffs[pos].unsigned_abs());
                 let plain = u32::from(levels[pos].unsigned_abs());
                 if plain == 0 && (magnitude << (log_scale + 1)) < ac_step {
@@ -112,6 +121,7 @@ impl TrellisQuantizer {
                 }));
             }
         }
+        self.csf.weigh_candidates(csf_tilt, &mut self.candidates);
         self.chosen.resize(eob, 0);
         let coded = self.search.quantize(
             model,
@@ -486,11 +496,13 @@ impl CoeffRateModel for RateModel<'_> {
 /// `coeffs` (libaom layout), at `lambda` (sample SSE per bit), with
 /// distortion in coefficient units as [`TrellisQuantizer::quantize`] prices
 /// it. Returns the new end of block.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn rate_trim(
     trim: &nc_encoder::RateTrim,
     lambda: f64,
     tx: TxSize,
     quantizer: &Av1Quantizer,
+    matrix: Option<&[u8]>,
     coeffs: &[i16],
     levels: &mut [i16],
     eob: usize,
@@ -498,10 +510,10 @@ pub(crate) fn rate_trim(
     let log_scale = quantizer.log_scale;
     let to_sse = 1.0 / f64::from(1_u32 << (COEFFICIENT_GAIN_LOG2 - 2 * log_scale));
     nc_encoder::trim_levels(trim, levels, scan(tx), eob, lambda, |pos, magnitude| {
-        let step = i64::from(if pos == 0 {
-            quantizer.dc_step
-        } else {
-            quantizer.ac_step
+        let step = i64::from(match matrix {
+            Some(w) => crate::transform::weighted_quant_step(quantizer, w, pos),
+            None if pos == 0 => quantizer.dc_step,
+            None => quantizer.ac_step,
         });
         let dequantized = (i64::from(magnitude) * step) >> log_scale;
         nc_encoder::dequantized_removal_sse(

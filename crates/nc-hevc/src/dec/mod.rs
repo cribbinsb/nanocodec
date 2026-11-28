@@ -45,7 +45,7 @@ mod deblock;
 mod loop_filter;
 mod mc;
 mod mvpred;
-mod params;
+pub(crate) mod params;
 mod picture;
 mod residual;
 mod sao;

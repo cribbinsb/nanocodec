@@ -62,6 +62,7 @@ use crate::params::{
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, NodeMargins, NoiseTest, Partition, Planner};
+use crate::psy::ActivityMap;
 use crate::qp_cadence::{
     CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
     step_ratio,
@@ -368,6 +369,8 @@ pub struct Encoder<B: CodecBackend> {
     decision_params: DecisionParams,
     /// `decision_params` as adjusted for the frame being coded (cadence).
     frame_decision_params: DecisionParams,
+    /// Per-frame spatial-activity λ map (`decision.ssim_rd_strength`).
+    activity_map: ActivityMap,
     /// Cheaper settings for non-base frames (`nonbase.*`, `frame_role.rs`);
     /// `None` without such settings.
     effort_overlay: Option<EffortOverlay>,
@@ -731,6 +734,7 @@ impl<B: CodecBackend> Encoder<B> {
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
+            activity_map: ActivityMap::default(),
             effort_overlay,
             light_overlay,
             frame_light: None,
@@ -2340,6 +2344,10 @@ impl<B: CodecBackend> Encoder<B> {
                     .frames_to_next_key(index)
                     .is_some_and(|frames| frames as f64 <= window);
             let (layer, top_offset) = self.propagation_role(index, &references, depth);
+            if self.decision_params.ssim_rd_strength > 0.0 {
+                self.activity_map
+                    .plan(&analysis.pre, self.decision_params.ssim_rd_strength);
+            }
             if let Some(aq) = self.layer.aq.as_mut() {
                 aq.plan_layer(&LayerFrame {
                     index,
@@ -4579,6 +4587,9 @@ impl<B: CodecBackend> Encoder<B> {
                 let frame_lambda_scale = self.frame_decision_params.lambda_scale;
                 if qp_offset != 0 {
                     self.frame_decision_params.lambda_scale *= self.block_lambda_ratio(qp_offset);
+                }
+                if self.decision_params.ssim_rd_strength > 0.0 {
+                    self.frame_decision_params.lambda_scale *= self.activity_map.block_scale(&node);
                 }
                 let decided =
                     self.decide_inter_leaf(&node, planned, frame, pictures, clean, qp_offset < 0);

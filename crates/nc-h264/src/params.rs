@@ -98,6 +98,10 @@ pub struct StreamParams {
     /// `seq_parameter_set_id` and `pic_parameter_set_id` (0, or 1 after an
     /// odd number of resolution changes; see the module notes).
     pub parameter_set_id: u32,
+    /// Whether the SPS codes the encoder's 8x8 scaling lists
+    /// (`nc_dsp::H264_PSY_8X8_ZIGZAG`, `h264.scaling_list`) and flat 4x4
+    /// ones; otherwise no scaling matrix (flat 16 everywhere).
+    pub scaling_lists: bool,
 }
 
 /// The motion vectors a level allows, in quarter luma samples: Table A-1
@@ -163,6 +167,7 @@ impl StreamParams {
             signal: StreamSignal::default(),
             fixed_frame_rate: true,
             parameter_set_id: 0,
+            scaling_lists: false,
         }
     }
 
@@ -256,7 +261,10 @@ pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
     w.put_ue(0); // bit_depth_luma_minus8
     w.put_ue(0); // bit_depth_chroma_minus8
     w.put_bit(false); // qpprime_y_zero_transform_bypass_flag
-    w.put_bit(false); // seq_scaling_matrix_present_flag
+    w.put_bit(p.scaling_lists); // seq_scaling_matrix_present_flag
+    if p.scaling_lists {
+        write_psy_scaling_lists(&mut w);
+    }
     w.put_ue(LOG2_MAX_FRAME_NUM_MINUS4);
     w.put_ue(PIC_ORDER_CNT_TYPE);
     w.put_ue(p.max_num_ref_frames);
@@ -279,6 +287,53 @@ pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
     write_vui(&mut w, p);
     w.trailing_bits();
     w.into_bytes()
+}
+
+/// The `seq_scaling_list_present_flag`s and `scaling_list()`s of a 4:2:0
+/// SPS (§7.3.2.1.1): the 4x4 lists flat, the 8x8 ones the encoder's. Only
+/// the luma 4x4 lists are coded (intra list 0 and inter list 3); the chroma
+/// ones are absent and so copy them (fall-back rule A, Table 7-2), whereas
+/// an absent list 0 or 3 would take Table 7-3's default instead.
+fn write_psy_scaling_lists(w: &mut BitWriter) {
+    for list in 0..SCALING_LISTS_4X4 {
+        let coded = list == INTRA_Y_4X4_LIST || list == INTER_Y_4X4_LIST;
+        w.put_bit(coded); // seq_scaling_list_present_flag
+        if coded {
+            write_flat_scaling_list(w);
+        }
+    }
+    for list in &nc_dsp::H264_PSY_8X8_ZIGZAG {
+        w.put_bit(true); // seq_scaling_list_present_flag
+        write_scaling_list(w, list);
+    }
+}
+
+/// 4x4 scaling lists of a 4:2:0 SPS: intra Y, Cb, Cr, then inter Y, Cb, Cr.
+const SCALING_LISTS_4X4: usize = 6;
+const INTRA_Y_4X4_LIST: usize = 0;
+const INTER_Y_4X4_LIST: usize = 3;
+/// `lastScale` before a list's first `delta_scale` (§7.3.2.1.1.1).
+const SCALING_LIST_START: i32 = 8;
+/// The flat weight (§8.5.6: 16 is the unscaled step).
+const FLAT_WEIGHT: i32 = 16;
+
+/// A flat `scaling_list()` (§7.3.2.1.1.1): `delta_scale` 8 makes the first
+/// weight 16, then a delta to `nextScale` 0 repeats it to the end.
+fn write_flat_scaling_list(w: &mut BitWriter) {
+    w.put_se(FLAT_WEIGHT - SCALING_LIST_START);
+    w.put_se(-FLAT_WEIGHT);
+}
+
+/// `scaling_list()` (§7.3.2.1.1.1) of `list`'s weights (zig-zag order,
+/// each 1..=255): each `delta_scale` is the change from the previous
+/// weight, wrapped into -128..=127 as `nextScale` wraps modulo 256.
+fn write_scaling_list(w: &mut BitWriter, list: &[u8]) {
+    let mut last = SCALING_LIST_START;
+    for &weight in list {
+        let delta = (i32::from(weight) - last + 128).rem_euclid(256) - 128;
+        w.put_se(delta);
+        last = i32::from(weight);
+    }
 }
 
 /// `vui_parameters()` (§E.1.1): colour signalling when configured, timing

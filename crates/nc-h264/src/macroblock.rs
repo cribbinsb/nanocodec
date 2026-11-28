@@ -10,7 +10,7 @@
 //! inverse transforms, so it is exactly what a decoder sees.
 
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, H264Quantizer, copy_square, copy_square_samples};
+use nc_dsp::{BlockSize, Dsp, H264Quantizer, H264Scaling, copy_square, copy_square_samples};
 use nc_encoder::Mv;
 
 use crate::cabac::BitCounter;
@@ -492,18 +492,30 @@ impl MbQuantizers {
         luma_zero_scale: f32,
         chroma_zero_scale: f32,
         chroma_offset: i8,
+        scaling_lists: bool,
     ) -> Self {
         let qpc = chroma_qp(qp, chroma_offset);
-        let luma_inter = H264Quantizer::with_rounding_divisor(qp, inter_rounding_divisor);
-        let chroma_inter = H264Quantizer::with_rounding_divisor(qpc, inter_rounding_divisor);
+        let (intra_scale, inter_scale) = if scaling_lists {
+            (H264Scaling::PsyIntra, H264Scaling::PsyInter)
+        } else {
+            (H264Scaling::Flat, H264Scaling::Flat)
+        };
+        let luma_inter = H264Quantizer::with_scaling(qp, inter_rounding_divisor, inter_scale);
+        let chroma_inter = H264Quantizer::with_scaling(qpc, inter_rounding_divisor, inter_scale);
         let inter_zero_limits = [
             (luma_inter.zero_sad_threshold_4x4() as f32 * luma_zero_scale) as u32,
             (chroma_inter.zero_sad_threshold_4x4() as f32 * chroma_zero_scale) as u32,
             (chroma_inter.zero_sad_threshold_chroma_dc() as f32 * chroma_zero_scale) as u32,
         ];
         Self {
-            luma: [H264Quantizer::new(qp, true), luma_inter],
-            chroma: [H264Quantizer::new(qpc, true), chroma_inter],
+            luma: [
+                H264Quantizer::with_scaling(qp, INTRA_ROUNDING_DIVISOR, intra_scale),
+                luma_inter,
+            ],
+            chroma: [
+                H264Quantizer::with_scaling(qpc, INTRA_ROUNDING_DIVISOR, intra_scale),
+                chroma_inter,
+            ],
             elimination,
             inter_zero_limits,
             planned_min_level: [NO_DEAD_ZONE; 2],
@@ -691,6 +703,7 @@ pub struct TrellisSettings<'a> {
     pub bins: &'a BitCounter<'a>,
     pub lambda: f32,
     pub max_states: usize,
+    pub csf_tilt: f32,
 }
 
 /// [`TrellisSettings`] for a macroblock's luma, with the `coded_block_flag`
@@ -760,6 +773,7 @@ pub fn trellis_luma(
         bins,
         lambda,
         max_states,
+        ..
     } = trellis.settings;
     if out.kind == ResidualKind::Inter8x8 {
         let scale = scale_8x8(luma_q);
@@ -780,7 +794,7 @@ pub fn trellis_luma(
                 &mut model,
                 &coeffs,
                 &ZIGZAG_8X8,
-                (scale, lambda, max_states),
+                (scale, lambda, max_states, trellis.settings.csf_tilt),
                 levels,
             ) {
                 out.cbp_luma &= !(1 << b8);
@@ -825,7 +839,7 @@ pub fn trellis_luma(
                 &mut model,
                 &out.luma_input[blk],
                 scan,
-                (scale, lambda, max_states),
+                (scale, lambda, max_states, trellis.settings.csf_tilt),
                 &mut out.luma[blk],
             );
         }
@@ -859,8 +873,8 @@ pub fn rate_trim_luma(
     let step = luma_q.step();
     let step_sse = step * step;
     if out.kind == ResidualKind::Inter8x8 {
-        let (mf, qbits) = luma_q.forward_scale_8x8();
-        let unit = 1.0 / f64::from(1_u32 << qbits);
+        let scale = scale_8x8(luma_q);
+        let unit = 1.0 / f64::from(1_u32 << scale.qbits);
         for b8 in 0..4 {
             if (out.cbp_luma >> b8) & 1 == 0 {
                 continue;
@@ -877,7 +891,7 @@ pub fn rate_trim_luma(
                 &mut out.luma_8x8[b8],
                 &ZIGZAG_8X8,
                 lambda,
-                |p| (i64::from(coeffs[p].unsigned_abs()) * i64::from(mf[p])) as f64 * unit,
+                |p| (i64::from(coeffs[p].unsigned_abs()) * i64::from(scale.mf[p])) as f64 * unit,
                 step_sse,
             ) == 0
             {
@@ -911,8 +925,9 @@ pub fn rate_trim_luma(
 }
 
 /// [`rate_trim_luma`] on one block of `levels` coded in `scan`, whose
-/// coefficient at raster `p` is `value(p)` quantiser steps. Returns the new
-/// end of block.
+/// coefficient at raster `p` is `value(p)` quantiser steps (of its own
+/// position under a scaling list), each of squared error `step_sse`.
+/// Returns the new end of block.
 fn trim_block(
     trim: &nc_encoder::RateTrim,
     levels: &mut [i16],
@@ -952,6 +967,7 @@ pub fn trellis_chroma_ac(
         bins,
         lambda,
         max_states,
+        ..
     } = trellis.settings;
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
         let coded = |out: &Residual, blk: usize| !all_zero(&out.chroma_ac[c][blk]);
@@ -991,7 +1007,7 @@ pub fn trellis_chroma_ac(
                 &mut model,
                 coeffs,
                 &ZIGZAG_4X4[1..],
-                (scale, lambda, max_states),
+                (scale, lambda, max_states, trellis.settings.csf_tilt),
                 &mut out.chroma_ac[c][blk],
             );
         }
@@ -1399,7 +1415,7 @@ mod tests {
         };
         for qp in 0..=51 {
             for divisor in 2..=16 {
-                let cached = MbQuantizers::new(qp, elimination, divisor, 1.0, 1.0, 0);
+                let cached = MbQuantizers::new(qp, elimination, divisor, 1.0, 1.0, 0, false);
                 let (luma, chroma) = cached.for_kind(ResidualKind::Inter);
                 let legacy = [
                     luma.zero_sad_threshold_4x4(),

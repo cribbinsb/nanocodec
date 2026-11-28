@@ -176,13 +176,17 @@ pub fn content_interpretation(colour: ColourInfo, rate: FrameRate, constant: boo
 /// `check_temporal_unit_structure`).
 /// # Errors
 /// Propagates header and framing errors.
-pub fn key(
+/// Like [`key`], coding quantizer matrix levels `[qm_y, qm_uv]` (`15` = flat).
+/// # Errors
+/// Propagates header and framing errors.
+pub fn key_with_qm(
     sequence: &sequence::SequenceHeader,
     header: frame_header::KeyframeHeader,
+    qm_levels: [u8; 2],
     tile: &[u8],
     (content, encoder_info): (&[u8], Option<&[u8]>),
 ) -> Result<Vec<u8>> {
-    let mut payload = frame_header::write_keyframe(sequence, header)?;
+    let mut payload = frame_header::write_keyframe_with_qm(sequence, header, qm_levels)?;
     payload.extend_from_slice(tile);
     let mut packet = Vec::new();
     delimiter(&mut packet)?;
@@ -211,13 +215,19 @@ pub fn key(
 /// `temporal_layer` (the tile-group OBU's `temporal_id`).
 /// # Errors
 /// Propagates header and framing errors.
-pub fn inter(
+/// A forward-predicted picture of `sequence` in temporal layer
+/// `temporal_layer` (the tile-group OBU's `temporal_id`), coding quantizer
+/// matrix levels `[qm_y, qm_uv]` (`15` = flat).
+/// # Errors
+/// Propagates header and framing errors.
+pub fn inter_with_qm(
     sequence: &sequence::SequenceHeader,
     temporal_layer: u8,
     header: frame_header::InterHeader,
+    qm_levels: [u8; 2],
     tile: &[u8],
 ) -> Result<Vec<u8>> {
-    let mut payload = frame_header::write_inter(sequence, header)?;
+    let mut payload = frame_header::write_inter_with_qm(sequence, header, qm_levels)?;
     payload.extend_from_slice(tile);
     let mut packet = Vec::new();
     delimiter(&mut packet)?;

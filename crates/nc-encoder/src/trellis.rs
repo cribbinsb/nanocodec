@@ -53,6 +53,8 @@ pub struct TrellisSettings {
     /// Survivors per scan position on key frames (`quant.trellis_key_states`,
     /// or `max_states` while that is 0).
     pub key_max_states: usize,
+    /// Psychovisual CSF frequency tilt (`quant.trellis_csf`, 0 = flat/off).
+    pub csf_tilt: f32,
 }
 
 impl TrellisSettings {
@@ -70,6 +72,7 @@ impl TrellisSettings {
             } else {
                 quant.trellis_states.round() as usize
             },
+            csf_tilt: quant.trellis_csf,
         })
     }
 

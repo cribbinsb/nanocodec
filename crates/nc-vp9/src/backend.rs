@@ -735,7 +735,11 @@ impl Vp9Trellis {
             &mut rates,
             coefficients,
             steps,
-            (lambda, self.settings.states_for(key)),
+            (
+                lambda,
+                self.settings.states_for(key),
+                self.settings.csf_tilt,
+            ),
             levels,
         )
     }

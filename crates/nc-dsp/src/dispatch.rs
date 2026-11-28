@@ -20,9 +20,9 @@ use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
 use crate::block::BlockSize;
 use crate::cdef::{self, CdefArgs, CdefBlock, CdefFns, CdefSource};
 use crate::codec_txfm::{
-    self, CodecTxfmFns, H264_MAX_LEVEL, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode,
-    HevcQuantizer, HevcTransform, LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, MAX_MASK_LEVELS,
-    QUANT_MF_4X4_POS, QUANT_MF_8X8_POS, h264_scale_level,
+    self, CodecTxfmFns, H264_MAX_LEVEL, H264Quantizer, H264Scaling, HEVC_MAX_LEVEL,
+    HevcForwardMode, HevcQuantizer, HevcTransform, LEVEL_SCALE_4X4, MAX_MASK_LEVELS,
+    QUANT_MF_4X4_POS, h264_scale_level,
 };
 use crate::convert::{self, ConvertFns, DisplayMatrix};
 use crate::cpu::Isa;
@@ -4866,6 +4866,61 @@ impl Dsp {
         unsafe { (self.codec_txfm.hevc_dequantize)(levels, q, out) }
     }
 
+    /// HEVC quantisation of 16-bit `coeffs` into `out` under a scaling list
+    /// (`scaling`, made for `q`), by the shared per-position quantiser:
+    /// `(|c| · forward[p] + offset) >> qbits`. Returns the number of
+    /// non-zero levels.
+    ///
+    /// # Panics
+    ///
+    /// If `coeffs`, `out` and `scaling` differ in length.
+    pub fn hevc_quantize_scaled(
+        &self,
+        coeffs: &[i16],
+        q: &HevcQuantizer,
+        scaling: &codec_txfm::HevcScaling,
+        out: &mut [i16],
+    ) -> u32 {
+        let forward = scaling.forward();
+        assert!(
+            coeffs.len() == forward.len() && out.len() == forward.len(),
+            "scaled quantisation of a block of another size"
+        );
+        out.copy_from_slice(coeffs);
+        // SAFETY: as for `hevc_forward`; one period of factors covers the
+        // block, and the factors are at most the flat multiplier, so the
+        // products keep `hevc_quantize`'s bound.
+        unsafe { (self.codec_txfm.quantize)(out, forward, q.offset, q.qbits, HEVC_MAX_LEVEL) }
+    }
+
+    /// HEVC scaling (§8.6.3, eq. 8-309) of `levels` into `out` under a
+    /// scaling list (`scaling`, made for `q`), by the shared per-position
+    /// scaling: `level · m[p] · levelScale` shifted by `qP / 6 − bdShift`
+    /// (left, or right with rounding: equal to eq. 8-309's shift left by
+    /// `qP / 6` then rounded right by `bdShift`), clamped to 16 bits. The
+    /// 32-bit product holds for the encoder's levels, which are those of
+    /// 16-bit coefficients (their scaled values come back near them).
+    ///
+    /// # Panics
+    ///
+    /// If `levels`, `out` and `scaling` differ in length.
+    pub fn hevc_dequantize_scaled(
+        &self,
+        levels: &[i16],
+        q: &HevcQuantizer,
+        scaling: &codec_txfm::HevcScaling,
+        out: &mut [i16],
+    ) {
+        let inverse = scaling.inverse();
+        assert!(
+            levels.len() == inverse.len() && out.len() == inverse.len(),
+            "scaled dequantisation of a block of another size"
+        );
+        let shift = q.per as i32 - q.bd_shift as i32;
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.h264_dequantize)(levels, inverse, shift, out) }
+    }
+
     /// VVC independent quantization with nearest rounding of 16-bit
     /// coefficients in place. Returns nonzero count.
     pub fn vvc_quantize(&self, coeffs: &mut [i16], q: &crate::VvcQuantizer) -> u32 {
@@ -5098,7 +5153,7 @@ impl Dsp {
     /// H.264 quantisation of an 8x8 block in place (`qbits = 16 + qP / 6`).
     pub fn h264_quantize_8x8(&self, coeffs: &mut [i16; 64], q: &H264Quantizer) -> u32 {
         let (qbits, offset) = q.forward_terms(1);
-        let mf = &QUANT_MF_8X8_POS[q.rem];
+        let mf = q.quant_mf_8x8();
         // SAFETY: as for `hevc_forward`.
         unsafe { (self.codec_txfm.quantize)(coeffs, mf, offset, qbits, H264_MAX_LEVEL) }
     }
@@ -5119,6 +5174,21 @@ impl Dsp {
         out: &mut [[i16; 64]; 4],
     ) -> [u32; 4] {
         check_square_i16(16, residual.len(), stride);
+        if q.scaling != H264Scaling::Flat {
+            // The fused kernels pack the flat multipliers; a scaling list's
+            // blocks take the separate transform and quantiser.
+            let mut counts = [0; 4];
+            for (i, block) in out.iter_mut().enumerate() {
+                if zero_mask & (1 << i) != 0 {
+                    block.fill(0);
+                    continue;
+                }
+                let start = (i / 2) * 8 * stride + (i % 2) * 8;
+                self.h264_forward_8x8(&residual[start..], stride, block);
+                counts[i] = self.h264_quantize_8x8(block, q);
+            }
+            return counts;
+        }
         // SAFETY: the complete macroblock is checked above, and dispatch
         // selects kernels only for an available ISA.
         unsafe { (self.codec_txfm.h264_forward_quantize_mb)(residual, stride, zero_mask, q, out) }
@@ -5523,12 +5593,7 @@ impl Dsp {
     pub fn h264_dequantize_8x8(&self, levels: &[i16; 64], q: &H264Quantizer, out: &mut [i16; 64]) {
         // SAFETY: as for `hevc_forward`.
         unsafe {
-            (self.codec_txfm.h264_dequantize)(
-                levels,
-                &LEVEL_SCALE_8X8[q.rem],
-                q.per as i32 - 6,
-                out,
-            );
+            (self.codec_txfm.h264_dequantize)(levels, q.level_scale_8x8(), q.per as i32 - 6, out);
         }
     }
 }

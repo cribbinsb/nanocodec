@@ -111,7 +111,37 @@ nc_encoder::param_group! {
         skip_mode_candidates: 2.0, [1.0, 6.0], "leading skip-mode list entries each block ranks (av2.skip_mode); rounded",
         drl_ranked_entries: 6.0, [1.0, 6.0], "leading DRL entries mode decision ranks with the exact filter as candidate vectors; later entries only seed sub-sample refinement (bilinear-measured, nc_encoder mv_seeds) and are coded when refinement keeps them; 6: all ranked; rounded",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
+        qm_min: 15.0, [0.0, 15.0], "minimum luma quantizer matrix level (at qindex 0; 15 = flat/off): interpolated linearly with base_q_idx to qm_max",
+        qm_max: 15.0, [0.0, 15.0], "maximum luma quantizer matrix level (at qindex 255; 15 = flat/off): interpolated linearly with base_q_idx from qm_min",
+        qm_chroma_min: 15.0, [0.0, 15.0], "minimum chroma quantizer matrix level (at qindex 0; 15 = flat/off): interpolated linearly with base_q_idx to qm_chroma_max",
+        qm_chroma_max: 15.0, [0.0, 15.0], "maximum chroma quantizer matrix level (at qindex 255; 15 = flat/off): interpolated linearly with base_q_idx from qm_chroma_min",
     }
+}
+
+/// Frame quantizer matrix levels `[qm_y, qm_uv]` (0..=15; 15 = flat),
+/// interpolated linearly with `qindex` (as SVT-AV1 / libaom `aom_get_qmlevel`).
+fn frame_qm_levels(qindex: u8, params: &ToolParams) -> [u8; 2] {
+    const FLAT: u8 = 15;
+    let luma = (params.qm_min.round() as u8, params.qm_max.round() as u8);
+    let chroma = (
+        params.qm_chroma_min.round() as u8,
+        params.qm_chroma_max.round() as u8,
+    );
+    let pick = |(first, last): (u8, u8)| -> u8 {
+        let first = first.min(FLAT);
+        let last = last.min(FLAT);
+        if first == last {
+            return first;
+        }
+        let (lo, hi) = (u32::from(first.min(last)), u32::from(first.max(last)));
+        let step = (u32::from(qindex) * (hi + 1 - lo)) / 256;
+        if first < last {
+            (lo + step).min(u32::from(FLAT)) as u8
+        } else {
+            (hi - step).min(u32::from(FLAT)) as u8
+        }
+    };
+    [pick(luma), pick(chroma)]
 }
 
 /// `intra_modes` values from which every direction is ranked rather than
@@ -1610,6 +1640,7 @@ impl CodecBackend for Av2Backend {
                 self.params.p_intra_type_retry >= 0.5,
             )
         };
+        let qm_levels = frame_qm_levels(self.qindex, &self.params);
         let options = CoderOptions {
             adaptive_cdf: self.params.cdf_adaptation >= 0.5,
             split,
@@ -1625,6 +1656,7 @@ impl CodecBackend for Av2Backend {
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
             rounding: self.rounding(),
             quant_deltas: self.quant_deltas,
+            qm_levels,
             delta_q: self.frame_delta_q().is_some(),
             filter: self.frame_filter,
             skip_mode: self
@@ -1832,6 +1864,7 @@ impl CodecBackend for Av2Backend {
             Rc::from(models)
         });
         let adaptive_cdf = self.params.cdf_adaptation >= 0.5;
+        let qm_levels = frame_qm_levels(self.qindex, &self.params);
         let packet = if self.key {
             self.sequence.level = crate::level::seq_level_idx(crate::level::LevelBasis {
                 size: (
@@ -1843,7 +1876,7 @@ impl CodecBackend for Av2Backend {
                 max_bitrate_bps: self.signalling.max_bitrate_bps,
                 random_decisions: self.random.is_some(),
             });
-            packet::key(
+            packet::key_with_qm(
                 &self.sequence,
                 KeyframeHeader {
                     order_hint: 0,
@@ -1859,6 +1892,7 @@ impl CodecBackend for Av2Backend {
                     ccso: self.ccso,
                     delta_q: self.frame_delta_q(),
                 },
+                qm_levels,
                 &tile,
                 (&self.signalling.content, self.encoder_info.as_deref()),
             )
@@ -1885,10 +1919,11 @@ impl CodecBackend for Av2Backend {
                 skip_mode: self.skip_mode_enabled(),
                 delta_q: self.frame_delta_q(),
             };
-            packet::inter(
+            packet::inter_with_qm(
                 &self.sequence,
                 self.references.position.layer,
                 header,
+                qm_levels,
                 &tile,
             )
         };
@@ -2035,6 +2070,43 @@ mod tests {
                     if quantizer == 0 {
                         assert_eq!(decoded, bytes(&source));
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quantizer_matrix_round_trips_exact_with_and_without_trellis() {
+        for trellis in [0.0, 1.0] {
+            for (qm_min, qm_max) in [(5.0, 15.0), (8.0, 15.0), (10.0, 10.0)] {
+                let mut cfg = config();
+                cfg.width = 64;
+                cfg.height = 64;
+                cfg.quantizer = 140;
+                cfg.intra_period = 3;
+                cfg.params.set("av2.qm_min", qm_min);
+                cfg.params.set("av2.qm_max", qm_max);
+                cfg.params.set("av2.qm_chroma_min", qm_min);
+                cfg.params.set("av2.qm_chroma_max", qm_max);
+                cfg.params.set("quant.trellis", trellis);
+                let mut encoder = Encoder::<Av2Backend>::new(cfg).unwrap();
+                let mut decoder = crate::Decoder::default();
+                for frame in 0..5 {
+                    let mut source = Picture::new(64, 64, 0).unwrap();
+                    for plane in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(plane).view_mut();
+                        for y in 0..v.height() {
+                            for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                                *s = ((x * 17 + y * 29 + x * y + frame * 7 + plane as usize * 31)
+                                    % 256) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source);
+                    let decoded = decoder.decode_ref(&packet.data).unwrap_or_else(|e| {
+                        panic!("trellis={trellis} qm=({qm_min},{qm_max}) frame={frame}: {e}")
+                    });
+                    assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
                 }
             }
         }

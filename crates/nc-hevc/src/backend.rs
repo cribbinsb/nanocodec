@@ -26,10 +26,12 @@
 //! with each CTU's SAO parameters in front of it.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{
-    BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform, Residual16,
+    BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcScaling, HevcTransform,
+    Residual16,
 };
 use nc_encoder::ChromaRamp;
 use nc_encoder::chroma_policy::ChromaPolicy;
@@ -44,6 +46,7 @@ use nc_encoder::{
 use crate::collocated::MotionStore;
 use crate::contexts::{Contexts, SliceKind};
 use crate::deblock::{Strength, deblock};
+use crate::dec::params::ScalingLists;
 use crate::grid::{Cell, Grid};
 use crate::headers::ReferenceSet;
 use crate::headers::{
@@ -247,9 +250,12 @@ struct PlaneQuantization {
     inter_zero_limit: f32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct TransformQuantization {
     quantizer: HevcQuantizer,
+    /// The default scaling list's steps (`hevc.scaling_list`), `None` while
+    /// flat (also for 4x4 blocks, whose default list is flat, Table 7-5).
+    scaling: Option<Rc<HevcScaling>>,
     zero_limit: u64,
     pre_transform_sad_limit: u32,
     column_zero_limit: u32,
@@ -266,11 +272,22 @@ impl TransformQuantization {
     /// path and the key-frame cost estimate share it, so decisions are
     /// priced as blocks are coded.
     fn quantize(&self, dsp: &Dsp, coeffs: &[i16], levels: &mut [i16]) -> u32 {
-        let nonzero = dsp.hevc_quantize_from(coeffs, &self.quantizer, levels);
+        let nonzero = match self.scaling.as_deref() {
+            Some(scaling) => dsp.hevc_quantize_scaled(coeffs, &self.quantizer, scaling, levels),
+            None => dsp.hevc_quantize_from(coeffs, &self.quantizer, levels),
+        };
         if self.planned_min_level > 1 && nonzero > 0 {
             nc_encoder::apply_planned_dead_zone(levels, self.planned_min_level) as u32
         } else {
             nonzero
+        }
+    }
+
+    /// Scale `levels` into `scaled` (§8.6.3), under the scaling list if any.
+    fn dequantize(&self, dsp: &Dsp, levels: &[i16], scaled: &mut [i16]) {
+        match self.scaling.as_deref() {
+            Some(scaling) => dsp.hevc_dequantize_scaled(levels, &self.quantizer, scaling, scaled),
+            None => dsp.hevc_dequantize(levels, &self.quantizer, scaled),
         }
     }
 }
@@ -283,6 +300,7 @@ impl FrameQuantization {
         chroma_offset: i32,
         rounding: [(i32, i32); 2],
         params: &HevcParams,
+        scaling: Option<&DefaultScaling>,
     ) -> Self {
         Self::new(
             qp,
@@ -292,9 +310,11 @@ impl FrameQuantization {
             params.column_zero_scale,
             params.pre_transform_zero_scale,
             1.0,
+            scaling,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new(
         qp: i32,
         chroma_offset: i32,
@@ -303,6 +323,7 @@ impl FrameQuantization {
         column_zero_scale: f32,
         pre_transform_zero_scale: f32,
         headroom_step: f32,
+        scaling: Option<&DefaultScaling>,
     ) -> Self {
         let lambda = lambda_scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
         Self {
@@ -321,10 +342,12 @@ impl FrameQuantization {
                         let log2 = index as u8 + 2;
                         let zero_limit = largest_zero_coefficient(qp, log2, rounding);
                         let keep = 1.0 - rounding as f32 / ROUNDING_UNITS_PER_STEP;
+                        let quantizer = HevcQuantizer::with_rounding(qp as u8, log2, rounding);
                         TransformQuantization {
                             planned_min_level: nc_encoder::planned_min_level(keep, headroom_step),
                             column_zero_limit: (zero_limit as f32 * column_zero_scale) as u32,
-                            quantizer: HevcQuantizer::with_rounding(qp as u8, log2, rounding),
+                            scaling: scaling.and_then(|s| s.at(qp, intra != 0, log2)),
+                            quantizer,
                             zero_limit,
                             pre_transform_sad_limit: crate::transform::forward_zero_sad_limit(
                                 log2,
@@ -341,6 +364,61 @@ impl FrameQuantization {
         }
     }
 }
+
+/// The default scaling lists' steps (`hevc.scaling_list`) of every
+/// `qP % 6`, prediction and transform size, built once per stream: a
+/// step depends on the QP only through `qP % 6` (`quantScale`,
+/// `levelScale`).
+#[derive(Debug)]
+struct DefaultScaling {
+    /// By `qP % 6`, intra (0 inter, 1 intra) and `log2 − 2`; `None` where
+    /// the list is flat (4x4, Table 7-5).
+    steps: [[[Option<Rc<HevcScaling>>; 4]; 2]; QP_PERIOD],
+}
+
+/// QPs over which the quantiser step doubles (§8.6.3: `levelScale[qP % 6]`).
+const QP_PERIOD: usize = 6;
+
+impl DefaultScaling {
+    fn new() -> Self {
+        let lists = ScalingLists::default_lists();
+        Self {
+            steps: std::array::from_fn(|rem| {
+                std::array::from_fn(|intra| {
+                    std::array::from_fn(|index| {
+                        let log2 = index as u8 + 2;
+                        let weights = lists.factors(log2, default_matrix(intra != 0));
+                        weights.iter().any(|&m| m != nc_dsp::FLAT_WEIGHT).then(|| {
+                            // Only `qP % 6` matters to the steps; the
+                            // rounding is the caller's.
+                            let q = HevcQuantizer::new(rem as u8, log2, intra != 0);
+                            Rc::new(HevcScaling::new(&q, weights))
+                        })
+                    })
+                })
+            }),
+        }
+    }
+
+    /// The steps at `qp` of a `2^log2` block, if its list is not flat.
+    fn at(&self, qp: i32, intra: bool, log2: u8) -> Option<Rc<HevcScaling>> {
+        self.steps[qp as usize % QP_PERIOD][usize::from(intra)][usize::from(log2 - 2)].clone()
+    }
+}
+
+/// The `matrixId` of a default scaling list (§7.3.4: 0 intra luma, 3 inter
+/// luma). The default chroma lists equal the luma ones (Table 7-6 gives one
+/// list per prediction), so both planes take these.
+fn default_matrix(intra: bool) -> usize {
+    if intra {
+        INTRA_LUMA_MATRIX
+    } else {
+        INTER_LUMA_MATRIX
+    }
+}
+
+const INTRA_LUMA_MATRIX: usize = 0;
+const INTER_LUMA_MATRIX: usize = 3;
 
 /// The forward quantiser rounding offsets (`hevc.*_rounding`), intra and
 /// inter, for luma and for chroma.
@@ -615,6 +693,8 @@ pub struct HevcBackend {
     /// Boxed: a block QP swaps it with a parked one per CU
     /// (`block_qp.rs`), and by value each swap moved its 792 bytes.
     frame_quantization: Box<FrameQuantization>,
+    /// The default scaling lists' steps while `hevc.scaling_list` is on.
+    default_scaling: Option<Rc<DefaultScaling>>,
     /// Per-CU QPs (`cu_qp_delta`), once the engine enables block QP.
     block_qp: Option<BlockQp>,
     column_zero_scale: f32,
@@ -959,6 +1039,10 @@ nc_encoder::param_group! {
             "luma SAO on (1) or off (0)",
         sao_chroma: 1.0, [0.0, 1.0],
             "chroma SAO on (1) or off (0)",
+        /// The default scaling lists (Table 7-5, 7-6: two SPS bits,
+        /// `scaling_list_enabled_flag` 1 without list data).
+        scaling_list: 0.0, [0.0, 1.0],
+            "1 quantises with HEVC's default scaling lists (Table 7-6: 8x8 to 32x32 steps up to 7.2x coarser at high frequencies intra, 5.7x inter; 4x4 flat), signalled in the SPS",
         // Default 4 (as Fast): TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
         // +0.51% / +0.75% vs 2 for -2.7% instructions (crowd09 / city): J = -1.0.
         sao_stats_row_step: 4.0, [1.0, 4.0],
@@ -1161,6 +1245,7 @@ impl CodecBackend for HevcBackend {
     /// and deblocking offsets) and key-frame settings, read once.
     const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
         "hevc.max_transform_log2",
+        "hevc.scaling_list",
         "hevc.tu16_chroma_concentration",
         "hevc.chroma_qp_offset",
         "hevc.chroma_qp_offset_coarse",
@@ -1540,13 +1625,16 @@ impl CodecBackend for HevcBackend {
         let info = stream_info(config, &params);
         let (width, height) = (info.width, info.height);
         let rounding = rounding_of(&params);
+        let default_scaling = info.scaling_list.then(|| Rc::new(DefaultScaling::new()));
         let frame_quantization = Box::new(FrameQuantization::without_headroom(
             qp,
             info.chroma_qp_offset,
             rounding,
             &params,
+            default_scaling.as_deref(),
         ));
         Ok(Self {
+            default_scaling,
             info,
             slice: SliceKind::Intra,
             qp,
@@ -2208,6 +2296,7 @@ impl CodecBackend for HevcBackend {
             column_zero_scale: self.column_zero_scale * headroom_step,
             pre_transform_zero_scale: self.pre_transform_zero_scale * headroom_step,
             headroom_step,
+            scaling: self.default_scaling.clone(),
         };
         *self.frame_quantization = settings.at(self.qp);
         if let Some(block_qp) = self.block_qp.as_mut() {
@@ -3251,7 +3340,6 @@ impl HevcBackend {
         // 4x4 intra luma uses the DST (§8.6.4.2).
         let transform = crate::transform::kind(log2, intra && plane == PlaneIndex::Y)
             .expect("transform sizes 4..32");
-        let quantizer = &quantization.quantizer;
         let levels = &mut levels[..n * n];
         self.dsp
             .residual(size, &src_block, &pred_block, &mut residual[..], n);
@@ -3291,6 +3379,7 @@ impl HevcBackend {
                 (levels, sub_blocks),
                 self.scans.get(log2, scan),
                 qp,
+                quantization.scaling.as_deref(),
             );
         }
 
@@ -3298,7 +3387,7 @@ impl HevcBackend {
         if coded {
             let residual = self.decode_levels(
                 transform,
-                quantizer,
+                quantization,
                 levels,
                 dc_only,
                 (&mut scaled[..n * n], &mut decoded[..n * n]),
@@ -3348,13 +3437,26 @@ impl HevcBackend {
             .then(|| self.trellis_for(plane))
             .flatten();
         if let Some(trellis) = trellis {
-            nonzero = self.trellis_quantize(trellis, plane, coeffs, scan.log2, scan.kind, levels);
+            nonzero = self.trellis_quantize(
+                trellis,
+                plane,
+                coeffs,
+                scan.log2,
+                scan.kind,
+                quantization.scaling.as_deref(),
+                levels,
+            );
             sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
         } else if let Some(trim) = self
             .rd_trim_for(plane)
             .filter(|_| quantisation == Quantisation::Final)
         {
-            nonzero = self.rate_trim(trim, coeffs, scan, (levels, nonzero, sub_blocks));
+            nonzero = self.rate_trim(
+                trim,
+                coeffs,
+                (scan, quantization.scaling.as_deref()),
+                (levels, nonzero, sub_blocks),
+            );
             sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
         }
         (nonzero, sub_blocks)
@@ -3381,7 +3483,7 @@ impl HevcBackend {
         &self,
         trim: &nc_encoder::RateTrim,
         coeffs: &[i16],
-        scan: &Scan,
+        (scan, scaling): (&Scan, Option<&HevcScaling>),
         (levels, nonzero, sub_blocks): (&mut [i16], u32, CodedGroups),
     ) -> u32 {
         // A lone DC above one is untouched by the ±1 rules: only the
@@ -3405,7 +3507,10 @@ impl HevcBackend {
             last + 1,
             f64::from(self.lambda()),
             |p, magnitude| {
-                let value = (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 * unit;
+                // In the position's own steps under a scaling list, as
+                // `trellis_quantize` prices them (`quant.rs` module docs).
+                let ratio = scaling.map_or(1.0, |s| s.step_ratio(p));
+                let value = (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 * unit / ratio;
                 nc_encoder::level_removal_sse(value, magnitude, step_sse)
             },
         );
@@ -3425,17 +3530,17 @@ impl HevcBackend {
     fn decode_levels<'a>(
         &self,
         transform: HevcTransform,
-        quantizer: &HevcQuantizer,
+        quantization: &TransformQuantization,
         levels: &[i16],
         dc_only: bool,
         (scaled, decoded): (&mut [i16], &'a mut [i16]),
     ) -> Residual16<'a> {
         if dc_only {
             self.dsp
-                .hevc_dequantize(&levels[..1], quantizer, &mut scaled[..1]);
+                .hevc_dequantize(&levels[..1], &quantization.quantizer, &mut scaled[..1]);
             return Residual16::Constant(inverse_dc(scaled[0]));
         }
-        self.dsp.hevc_dequantize(levels, quantizer, scaled);
+        quantization.dequantize(&self.dsp, levels, scaled);
         self.dsp.hevc_inverse(transform, scaled, decoded);
         Residual16::Samples(decoded)
     }
@@ -3511,6 +3616,7 @@ impl HevcBackend {
     /// the plane's QP costs `Qstep² = 2^((qp − 4) / 3)` of it (HEVC
     /// scaling keeps transform coefficients orthonormal in step units), so
     /// chroma at its own QP is traded at its own step, as luma is.
+    #[allow(clippy::too_many_arguments)]
     fn trellis_quantize(
         &self,
         (trellis, lambda_scale): (&TrellisQuant, f32),
@@ -3518,6 +3624,7 @@ impl HevcBackend {
         coeffs: &[i16],
         log2: u8,
         scan: ScanKind,
+        scaling: Option<&HevcScaling>,
         levels: &mut [i16],
     ) -> u32 {
         let luma = plane == PlaneIndex::Y;
@@ -3527,6 +3634,7 @@ impl HevcBackend {
             step_sse: 2f32.powf((qp - QSTEP_UNIT_QP) as f32 / 3.0),
             scale,
             qbits,
+            scaling,
         };
         let scan = self.scans.get(log2, scan);
         let mut model = RateModel::new(&self.contexts, &self.bin_costs, scan, luma);
@@ -3538,6 +3646,7 @@ impl HevcBackend {
             (
                 lambda,
                 trellis.settings.states_for(self.slice == SliceKind::Intra),
+                trellis.settings.csf_tilt,
             ),
             levels,
         )
@@ -3895,6 +4004,7 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
         },
         block_qp: false,
         merge_candidates: params.merge_candidates.round() as usize,
+        scaling_list: params.scaling_list >= 0.5,
     }
 }
 
@@ -3938,9 +4048,10 @@ mod frame_quantization_tests {
     #[test]
     fn scaled_pre_transform_bound_changes_only_inter_threshold() {
         for qp in [0, 12, 28, 40, 51] {
-            let exact = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, 1.0, 1.0);
+            let exact = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, 1.0, 1.0, None);
             for scale in [1.5, 2.0, 3.0, 4.0] {
-                let scaled = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, scale, 1.0);
+                let scaled =
+                    FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, scale, 1.0, None);
                 for (a, b) in exact.planes.iter().zip(&scaled.planes) {
                     for intra in 0..2 {
                         for (index, (x, y)) in a.transforms[intra]
@@ -3982,8 +4093,16 @@ mod frame_quantization_tests {
             for offset in [-12, 0, 12] {
                 for rounding in [(0, 0), (171, 128), (256, 256)] {
                     for scale in [0.25, 1.0, 4.0] {
-                        let frame =
-                            FrameQuantization::new(qp, offset, [rounding; 2], scale, 1.0, 1.0, 1.0);
+                        let frame = FrameQuantization::new(
+                            qp,
+                            offset,
+                            [rounding; 2],
+                            scale,
+                            1.0,
+                            1.0,
+                            1.0,
+                            None,
+                        );
                         let lambda = scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
                         assert_eq!(frame.lambda.to_bits(), lambda.to_bits());
                         assert_eq!(frame.sqrt_lambda.to_bits(), lambda.sqrt().to_bits());

@@ -213,6 +213,8 @@ pub(crate) struct CoderOptions {
     pub rounding: PlaneRounding,
     /// The frame's quantizer offsets (header `quant_deltas`).
     pub quant_deltas: QuantDeltas,
+    /// Quantizer matrix levels `[qm_y, qm_uv]` (0..=15; 15 = flat/off).
+    pub qm_levels: [u8; 2],
     /// The frame codes superblock quantizer deltas (`delta_q_present`,
     /// [`crate::delta_q`]): blocks follow [`BlockCoder::set_block_offset`].
     pub delta_q: bool,
@@ -298,6 +300,7 @@ struct TrellisLambdas {
     /// `None` leaves chroma to the plain quantiser.
     chroma: Option<f32>,
     max_states: usize,
+    csf_tilt: f32,
 }
 
 /// Quantizer rounding offsets by transform size, for luma and for chroma.
@@ -628,6 +631,23 @@ fn quantizer_settings(options: &CoderOptions, qindex: u8) -> QuantizerSettings {
     }
 }
 
+/// Quantizer matrix weights for `(plane, tx, tx_type)` (`None` for flat 15,
+/// lossless, or `IDTX` where AV2 does not apply QM).
+fn qm_for(
+    qm_levels: [u8; 2],
+    plane: PlaneIndex,
+    tx: TxSize,
+    tx_type: TxType,
+    qindex: Qindices,
+) -> Option<&'static [u8]> {
+    if qindex.ac == 0 || tx_type == TxType::Idtx {
+        return None;
+    }
+    let chroma = plane != PlaneIndex::Y;
+    let level = qm_levels[usize::from(chroma)];
+    transform::qm_table(level, chroma, tx)
+}
+
 /// Forward and inverse transform of one transform block, with its scratch.
 #[derive(Debug)]
 struct Quantizer {
@@ -636,6 +656,8 @@ struct Quantizer {
     frame_qindex: u8,
     /// The quantizer of the block being coded, per plane.
     qindex: PlaneQindex,
+    /// Frame quantizer matrix levels `[qm_y, qm_uv]` (15 = flat/off).
+    qm_levels: [u8; 2],
     rounding: PlaneRounding,
     trim: Option<Trim>,
     trellis: Option<TrellisLambdas>,
@@ -679,11 +701,13 @@ impl Quantizer {
         settings: QuantizerSettings,
         zero_test: bool,
         texture_zero_scale: Option<f32>,
+        qm_levels: [u8; 2],
     ) -> Self {
         let mut quantizer = Self {
             dsp: Dsp::new(),
             frame_qindex,
             qindex: settings.qindex,
+            qm_levels,
             rounding,
             trim: None,
             trellis: None,
@@ -768,7 +792,11 @@ impl Quantizer {
             .filter(|state| state.tx_type() == Some(tx_type));
         let zero = match known {
             Some(state) => state == Forward::Zero(tx_type),
-            None if self.zero_test && tx_type == TxType::DctDct && qindex.ac != 0 => {
+            None if self.zero_test
+                && tx_type == TxType::DctDct
+                && qindex.ac != 0
+                && self.qm_levels[usize::from(plane != PlaneIndex::Y)] >= 15 =>
+            {
                 let sse = prediction_sse
                     .get_or_insert_with(|| self.dsp.variance(block, &source, prediction).sse);
                 u64::from(*sse) < self.zero_sse[plane as usize][tx.index()]
@@ -804,9 +832,20 @@ impl Quantizer {
             output.without_residual(&self.dsp, block, &source, prediction, prediction_sse);
             return Ok(LevelStats::EMPTY);
         }
+        let qm = qm_for(self.qm_levels, plane, tx, tx_type, qindex);
         // The trellis and trimming start from the plain end of block and
         // return their own if they alter the levels.
-        let plain_eob = if cfg!(target_arch = "aarch64") {
+        let plain_eob = if qm.is_some() {
+            let nonzero = transform::quantize_with_qm(
+                &self.dsp,
+                tx,
+                coefficients,
+                (qindex, rounding),
+                qm,
+                levels,
+            );
+            coeff::quantized_end_of_block(&self.dsp, levels, tx, nonzero)
+        } else if cfg!(target_arch = "aarch64") {
             transform::quantize_eob(&self.dsp, tx, coefficients, (qindex, rounding), levels)
         } else {
             let nonzero =
@@ -821,7 +860,7 @@ impl Quantizer {
         };
         let trellis = self
             .trellis
-            .and_then(|t| Some((t.of(plane)?, t.max_states)))
+            .and_then(|t| Some((t.of(plane)?, t.max_states, t.csf_tilt)))
             .zip(rate);
         let eob = if let Some((search, rate)) = tcq.zip(tcq_rate) {
             let block = CodedBlock {
@@ -866,6 +905,7 @@ impl Quantizer {
                 rate.writer,
                 block,
                 lambda_states,
+                qm,
                 coefficients,
                 (levels, plain_eob),
             );
@@ -969,9 +1009,13 @@ impl Quantizer {
         let side = tx.width();
         let block = BlockSize::new(side, side).expect("square transform sizes are block sizes");
         let qindex = self.qindex.of(plane);
-        if let Some(residual) =
-            transform::dc_only_residual((tx, tx_type), (levels, stats.eob(), dequantizer), qindex)
-        {
+        let qm = qm_for(self.qm_levels, plane, tx, tx_type, qindex);
+        if let Some(residual) = transform::dc_only_residual_with_qm(
+            (tx, tx_type),
+            (levels, stats.eob(), dequantizer),
+            qindex,
+            qm,
+        ) {
             self.dsp.reconstruct_i16(
                 block,
                 prediction,
@@ -981,11 +1025,12 @@ impl Quantizer {
             return Ok(());
         }
         let inverse = &mut self.inverse[..side * side];
-        transform::reconstruct_quantized(
+        transform::reconstruct_quantized_with_qm(
             &self.dsp,
             (tx, tx_type),
             (levels, stats, dequantizer),
             qindex,
+            qm,
             &mut self.dequantized,
             inverse,
         )?;
@@ -1175,6 +1220,7 @@ impl BlockCoder {
                 quantizer_settings(&options, qindex),
                 !key,
                 options.zero_test_texture_scale.filter(|_| !key),
+                options.qm_levels,
             ),
             prediction: Default::default(),
             skip_prediction: Default::default(),
@@ -4362,6 +4408,7 @@ fn trellis_lambdas(
             .chroma_scale
             .map(|scale| luma * scale / chroma_weight as f32),
         max_states: options.max_states,
+        csf_tilt: options.csf_tilt,
     }
 }
 

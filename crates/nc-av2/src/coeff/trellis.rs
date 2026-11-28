@@ -101,6 +101,8 @@ pub(crate) struct CodedBlock {
 pub(crate) struct TrellisQuantizer {
     search: Trellis<ContextState>,
     candidates: Vec<Candidates>,
+    /// The CSF weights of `quant.trellis_csf` (`nc_encoder::CsfWeights`).
+    csf: nc_encoder::CsfWeights,
     chosen: Vec<u32>,
     costs: CostCache,
 }
@@ -121,7 +123,8 @@ impl TrellisQuantizer {
         &mut self,
         writer: &mut Writer,
         block: CodedBlock,
-        (lambda, max_states): (f32, usize),
+        (lambda, max_states, csf_tilt): (f32, usize, f32),
+        qm: Option<&'static [u8]>,
         coefficients: &[i32],
         (levels, eob): (&mut [i32], usize),
     ) -> usize {
@@ -132,8 +135,12 @@ impl TrellisQuantizer {
         }
         let scan = &super::scan(tx)[..eob];
         let error_scale = transform::coefficient_error_scale(tx);
-        let distortion = |qindex: u8, magnitude: i64, level: u32| {
-            let error = magnitude - i64::from(transform::dequantized_magnitude(tx, qindex, level));
+        let distortion = |pos: usize, qindex: u8, magnitude: i64, level: u32| {
+            let deq = match qm {
+                Some(m) => transform::dequantized_magnitude_with_qm(tx, qindex, level, m[pos]),
+                None => transform::dequantized_magnitude(tx, qindex, level),
+            };
+            let error = magnitude - i64::from(deq);
             ((error * error) as f64 * error_scale) as f32
         };
         self.candidates.clear();
@@ -147,8 +154,8 @@ impl TrellisQuantizer {
             // nearest level is the plain one or the next. Their distortions
             // are kept for the candidates (one of them is the nearest, the
             // other often the level below it).
-            let at_plain = distortion(qindex, magnitude, plain);
-            let above = (plain < MAX_LEVEL).then(|| distortion(qindex, magnitude, plain + 1));
+            let at_plain = distortion(pos, qindex, magnitude, plain);
+            let above = (plain < MAX_LEVEL).then(|| distortion(pos, qindex, magnitude, plain + 1));
             let nearest = match above {
                 Some(above) if above < at_plain => plain + 1,
                 _ => plain,
@@ -157,9 +164,10 @@ impl TrellisQuantizer {
                 .push(Candidates::around(nearest, |level| match above {
                     _ if level == plain => at_plain,
                     Some(above) if level == plain + 1 => above,
-                    _ => distortion(qindex, magnitude, level),
+                    _ => distortion(pos, qindex, magnitude, level),
                 }));
         }
+        self.csf.weigh_candidates(csf_tilt, &mut self.candidates);
         self.chosen.resize(eob, 0);
         let mut model = RateModel::new(writer, &mut self.costs, block, coefficients[0] < 0);
         let coded = self.search.quantize(
@@ -865,7 +873,8 @@ mod tests {
         search.quantize(
             &mut writer,
             block,
-            (0.0, 1),
+            (0.0, 1, 0.0),
+            None,
             &coefficients,
             (&mut levels, eob),
         );
@@ -877,7 +886,8 @@ mod tests {
         search.quantize(
             &mut writer,
             block,
-            (huge_lambda, 1),
+            (huge_lambda, 1, 0.0),
+            None,
             &coefficients,
             (&mut levels, eob),
         );

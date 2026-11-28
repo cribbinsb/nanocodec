@@ -433,18 +433,24 @@ impl CoeffRateModel for RateModel<'_> {
 pub struct TrellisQuantizer {
     search: Trellis<ContextState>,
     candidates: Vec<Candidates>,
+    /// The CSF weights of `quant.trellis_csf` (`nc_encoder::CsfWeights`).
+    csf: nc_encoder::CsfWeights,
     chosen: Vec<u32>,
 }
 
 /// One block's quantiser, as the trellis needs it.
 #[derive(Debug, Clone, Copy)]
-pub struct BlockQuantizer {
+pub struct BlockQuantizer<'a> {
     /// Squared error of one quantisation step, in sample-SSE units.
     pub step_sse: f32,
     /// Forward scale and shift: `|c| * scale / 2^qbits` is a coefficient's
     /// magnitude in steps (`quant::quant_params`).
     pub scale: i64,
     pub qbits: i32,
+    /// The scaling list's steps (`None`: flat): a position's level step is
+    /// `step_ratio` flat steps. Its error is priced in its own steps at the
+    /// flat step's weight (`quant.rs` module docs).
+    pub scaling: Option<&'a nc_dsp::HevcScaling>,
 }
 
 impl TrellisQuantizer {
@@ -459,8 +465,8 @@ impl TrellisQuantizer {
         &mut self,
         model: &mut RateModel<'_>,
         coeffs: &[i16],
-        quantizer: BlockQuantizer,
-        (lambda, max_states): (f32, usize),
+        quantizer: BlockQuantizer<'_>,
+        (lambda, max_states, csf_tilt): (f32, usize, f32),
         levels: &mut [i16],
     ) -> u32 {
         let positions = &model.scan.positions;
@@ -472,7 +478,9 @@ impl TrellisQuantizer {
         self.candidates.clear();
         self.candidates.reserve(last + 1);
         for &p in &positions[..=last] {
-            let value = (i64::from(coeffs[p].unsigned_abs()) * quantizer.scale) as f64 * unit;
+            let ratio = quantizer.scaling.map_or(1.0, |s| s.step_ratio(p));
+            let value =
+                (i64::from(coeffs[p].unsigned_abs()) * quantizer.scale) as f64 * unit / ratio;
             let plain = u32::from(levels[p].unsigned_abs());
             if plain == 0 && value < 0.5 {
                 self.candidates.push(Candidates {
@@ -488,6 +496,7 @@ impl TrellisQuantizer {
                 (error * error) as f32 * quantizer.step_sse
             }));
         }
+        self.csf.weigh_candidates(csf_tilt, &mut self.candidates);
         self.chosen.resize(last + 1, 0);
         let coded = self.search.quantize(
             model,

@@ -11,14 +11,16 @@
 
 use std::mem;
 
-use super::{FrameQuantization, HevcBackend, QP_MAX, QP_MIN};
+use std::rc::Rc;
+
+use super::{DefaultScaling, FrameQuantization, HevcBackend, QP_MAX, QP_MIN};
 use crate::quant_group::QuantGroup;
 
 /// Quantizers a block may take: every HEVC QP.
 const QP_COUNT: usize = QP_MAX as usize + 1;
 
 /// What a [`FrameQuantization`] depends on besides its QP, for one frame.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct QuantizationSettings {
     pub chroma_offset: i32,
     pub rounding: [(i32, i32); 2],
@@ -26,6 +28,7 @@ pub(super) struct QuantizationSettings {
     pub column_zero_scale: f32,
     pub pre_transform_zero_scale: f32,
     pub headroom_step: f32,
+    pub scaling: Option<Rc<DefaultScaling>>,
 }
 
 impl QuantizationSettings {
@@ -39,6 +42,7 @@ impl QuantizationSettings {
             self.column_zero_scale,
             self.pre_transform_zero_scale,
             self.headroom_step,
+            self.scaling.as_deref(),
         )
     }
 }
@@ -93,6 +97,7 @@ impl HevcBackend {
         }
         let settings = block_qp
             .settings
+            .as_ref()
             .expect("begin_frame sets the quantisation settings");
         let quantization = block_qp.by_qp[qp as usize]
             .take()

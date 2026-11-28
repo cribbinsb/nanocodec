@@ -455,6 +455,8 @@ impl CoeffRateModel for RateModel<'_> {
 pub(crate) struct TrellisQuantizer {
     search: Trellis<ContextState>,
     candidates: Vec<Candidates>,
+    /// The CSF weights of `quant.trellis_csf` (`nc_encoder::CsfWeights`).
+    csf: nc_encoder::CsfWeights,
     chosen: Vec<u32>,
     decided: Decided,
 }
@@ -605,6 +607,8 @@ pub(crate) struct BlockTrellis<'a> {
     pub(crate) lambda: f32,
     /// Whether a level may rise above the dead-zone quantiser's.
     pub(crate) round_up: bool,
+    /// Psychovisual CSF frequency tilt (`quant.trellis_csf`, 0 = flat/off).
+    pub(crate) csf_tilt: f32,
 }
 
 impl TrellisQuantizer {
@@ -645,6 +649,8 @@ impl TrellisQuantizer {
                 (error * error) as f32 * step_sse
             })
         }));
+        self.csf
+            .weigh_candidates(block.csf_tilt, &mut self.candidates);
         self.chosen.resize(last + 1, 0);
         let mut model = RateModel::new(block.contexts, sides, block.ch, &self.decided);
         let coded = self.search.quantize(
@@ -722,6 +728,7 @@ impl TrellisQuant {
                 ch,
                 lambda: lambda * scale,
                 round_up: self.round_up,
+                csf_tilt: self.settings.csf_tilt,
             },
         })
     }
@@ -861,6 +868,7 @@ mod tests {
                 ch: 0,
                 lambda,
                 round_up: true,
+                csf_tilt: 0.0,
             };
             let positions = crate::scan::positions(8);
             let last = positions.iter().rposition(|&p| levels[p] != 0).unwrap();

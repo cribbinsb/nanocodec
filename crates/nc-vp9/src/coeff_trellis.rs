@@ -242,6 +242,8 @@ impl ForwardCoeffRateModel for RateModel<'_> {
 pub(crate) struct TrellisQuantizer {
     search: ForwardTrellis<TokenState>,
     candidates: Vec<Candidates>,
+    /// The CSF weights of `quant.trellis_csf` (`nc_encoder::CsfWeights`).
+    csf: nc_encoder::CsfWeights,
     chosen: Vec<u32>,
 }
 
@@ -259,7 +261,7 @@ impl TrellisQuantizer {
         model: &mut RateModel<'_>,
         coefficients: &[i16],
         steps: Steps,
-        (lambda, max_states): (f32, usize),
+        (lambda, max_states, csf_tilt): (f32, usize, f32),
         (levels, plain_eob): (&mut [i32], Option<usize>),
     ) -> usize {
         let tx = model.tx;
@@ -304,6 +306,7 @@ impl TrellisQuantizer {
                 }));
             }
         }
+        self.csf.weigh_candidates(csf_tilt, &mut self.candidates);
         self.chosen.resize(eob, 0);
         let coded = self.search.quantize(
             model,

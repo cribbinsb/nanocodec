@@ -723,6 +723,10 @@ pub struct FrameHeader {
     /// `DeltaQUDc` = `DeltaQUAc` (−64..=63), shared by U and V
     /// (`separate_uv_delta_q = 0`): chroma quantiser offset in qindex units.
     pub chroma_delta_q: i32,
+    /// `using_qmatrix`: `Some([qm_y, qm_u])` when non-flat quantisation
+    /// matrices are signalled (§5.9.12; `qm_v = qm_u` since
+    /// `separate_uv_delta_q = 0`).
+    pub qm: Option<[u8; 2]>,
     /// `delta_q_present`: superblocks code `delta_qindex` (§5.11.12).
     pub delta_q_present: bool,
     /// `delta_q_res` (0..=3): shift applied to coded `delta_qindex`.
@@ -993,18 +997,7 @@ impl FrameHeader {
             w.put_bit(false); // disable_frame_end_update_cdf
         }
         self.write_tile_info(w);
-        // quantization_params()
-        w.put_bits(self.base_q_idx, 8); // base_q_idx
-        w.put_bit(false); // DeltaQYDc: delta_coded
-        // DeltaQUDc, DeltaQUAc (diff_uv_delta not coded): delta_coded,
-        // then delta_q su(1+6).
-        for _ in 0..2 {
-            w.put_bit(self.chroma_delta_q != 0);
-            if self.chroma_delta_q != 0 {
-                w.put_bits((self.chroma_delta_q as u32) & 0x7f, 7);
-            }
-        }
-        w.put_bit(false); // using_qmatrix
+        self.write_quantization_params(w);
         self.write_segmentation(w, inter);
         // delta_q_params() (coded because base_q_idx > 0), §5.9.17.
         w.put_bit(self.delta_q_present);
@@ -1032,6 +1025,27 @@ impl FrameHeader {
             grain.write(w, inter); // film_grain_params()
         }
         w.byte_align_zero();
+    }
+
+    /// Write `quantization_params()` (AV1 §5.9.12).
+    fn write_quantization_params(&self, w: &mut BitWriter) {
+        w.put_bits(self.base_q_idx, 8); // base_q_idx
+        w.put_bit(false); // DeltaQYDc: delta_coded
+        // DeltaQUDc, DeltaQUAc (diff_uv_delta not coded): delta_coded,
+        // then delta_q su(1+6).
+        for _ in 0..2 {
+            w.put_bit(self.chroma_delta_q != 0);
+            if self.chroma_delta_q != 0 {
+                w.put_bits((self.chroma_delta_q as u32) & 0x7f, 7);
+            }
+        }
+        if let Some([qm_y, qm_u]) = self.qm {
+            w.put_bit(true); // using_qmatrix
+            w.put_bits(u32::from(qm_y), 4); // qm_y
+            w.put_bits(u32::from(qm_u), 4); // qm_u (qm_v implied = qm_u)
+        } else {
+            w.put_bit(false); // using_qmatrix
+        }
     }
 
     /// `segmentation_params()` (§5.9.14): off, or enabled with a fresh map

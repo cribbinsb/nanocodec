@@ -1244,3 +1244,26 @@ fn odd_upscaled_superres_width_is_rejected() {
         }
     }
 }
+
+#[test]
+fn quantizer_matrix_round_trips_exact_with_and_without_trellis() {
+    for trellis in [0.0, 1.0] {
+        for (qm_min, qm_max) in [(5.0, 15.0), (8.0, 15.0), (10.0, 10.0)] {
+            let mut cfg = config(128, 128, 120, 6);
+            cfg.params.set("av1.qm_min", qm_min);
+            cfg.params.set("av1.qm_max", qm_max);
+            cfg.params.set("av1.qm_chroma_min", qm_min);
+            cfg.params.set("av1.qm_chroma_max", qm_max);
+            cfg.params.set("quant.trellis", trellis);
+            cfg.params.set("quant.trellis_key", trellis);
+            let mut encoder = nc_encoder::Encoder::<Av1Backend>::new(cfg).unwrap();
+            let mut decoder = Decoder::new();
+            for i in 0..6 {
+                let frame = source(128, 128, i);
+                let packet = encoder.encode(&frame);
+                let decoded = decoder.decode(&packet.data).unwrap();
+                assert_picture(&decoded, encoder.reconstruction());
+            }
+        }
+    }
+}

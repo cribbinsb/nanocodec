@@ -65,8 +65,8 @@ use crate::tables::{
     UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
 };
 use crate::transform::{
-    ForwardPolicy, TxSize, dequantized_extent, forward_dct_with, forward_with, inverse_add,
-    inverse_dct_add, inverse_dct_dc_add, quantize_coded, quantize_coded_from,
+    ForwardPolicy, TxSize, dequantize_qm, dequantized_extent, forward_dct_with, forward_with,
+    inverse_add, inverse_dct_add, inverse_dct_dc_add, quantize_coded_from_qm, quantize_coded_qm,
 };
 use crate::tx_type::{chroma_tx_type, intra_luma_type_count, intra_luma_types};
 use crate::txsize::{self, TxSplit, TxfmContexts};
@@ -557,6 +557,9 @@ pub struct Av1Backend {
     segment_qp: bool,
     /// One offset shared by chroma quantization and the eventual frame header.
     frame_chroma_delta_q: i32,
+    /// Active frame quantisation matrix levels (`[qm_y, qm_u]`, `None` when
+    /// both planes are flat level 15).
+    frame_qm: Option<[u8; 2]>,
     /// Registered frame-kind rounding, converted once rather than per block.
     rounding_q7: i32,
     /// The same for chroma (`av1.inter_chroma_rounding_q7` on P frames).
@@ -689,6 +692,7 @@ struct CdefFrameChoice {
 struct TrellisBlock {
     lambda: f32,
     max_states: usize,
+    csf_tilt: f32,
     plane: PlaneType,
     syntax: TypeSyntax,
     /// Where the block's `TxbContext` comes from: plane, its 4x4 position
@@ -963,6 +967,17 @@ nc_encoder::param_group! {
             "frame qindex from which the whole av1.chroma_delta_q_coarse applies",
         chroma_noise_scale: 2.0, [0.0, 32.0],
             "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
+        // Built-in AV1 quantisation matrices (§7.12.3; SVT-AV1/libaom
+        // `aom_get_qmlevel`): 15 is flat (off), lower levels quantise high
+        // spatial frequencies more coarsely relative to low/mid frequencies.
+        qm_min: 15.0, [0.0, 15.0],
+            "minimum luma quantisation matrix level (at qindex 0; 15 = flat/off): lower steepens high-frequency quantisation",
+        qm_max: 15.0, [0.0, 15.0],
+            "maximum luma quantisation matrix level (at qindex 255; 15 = flat/off): interpolated linearly with base_q_idx from qm_min",
+        qm_chroma_min: 15.0, [0.0, 15.0],
+            "minimum chroma quantisation matrix level (at qindex 0; 15 = flat/off)",
+        qm_chroma_max: 15.0, [0.0, 15.0],
+            "maximum chroma quantisation matrix level (at qindex 255; 15 = flat/off)",
         // Default 1 with energy 0.25 (quality point, PROCEDURES "Preset
         // roles", k 0.1), after the RD costing fix (b41273d; the first
         // enabling grew homes390 P frames 4.45x). Proxy-6 + homes390 150f:
@@ -1628,6 +1643,7 @@ impl CodecBackend for Av1Backend {
                 0.0,
                 params.chroma_noise_scale,
             ),
+            frame_qm: None,
             rounding_q7: params.keyframe_rounding_q7.round() as i32,
             chroma_rounding_q7: params.keyframe_rounding_q7.round() as i32,
             cdef: CdefStrengthSets::default(),
@@ -2366,6 +2382,7 @@ impl CodecBackend for Av1Backend {
         if let Some(random) = self.random.as_mut() {
             self.frame_chroma_delta_q = random.chroma_delta_q();
         }
+        self.frame_qm = frame_qm_levels(self.frame_q_idx, &self.params);
         self.set_block_qindex(self.frame_q_idx);
         self.delta_q.start_frame(self.frame_q_idx, plan.block_qp);
         let size = (self.grids.width, self.grids.height);
@@ -2589,6 +2606,7 @@ impl CodecBackend for Av1Backend {
             height: self.grids.height,
             base_q_idx: self.frame_q_idx,
             chroma_delta_q: self.chroma_delta_q(),
+            qm: self.frame_qm,
             delta_q_present: self.delta_q.present(),
             delta_q_res: self.delta_q.res(),
             segmentation: self.segments.header(),
@@ -4029,8 +4047,16 @@ impl Av1Backend {
             Some((stride, offset)) => (&scratch.tree_residual[offset..], stride),
             None => (scratch.residual.as_slice(), n),
         };
+        let matrix = quantizer_matrix(
+            self.frame_qm,
+            plane,
+            tx,
+            Av1TxType::DctDct,
+            self.block_q_idx == 0,
+        );
         forward_dct_with(&self.dsp, policy, tx, residual, stride, original);
-        let mut nonzero = quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
+        let mut nonzero =
+            quantize_coded_from_qm(&self.dsp, policy, tx, original, &quantizer, matrix, levels);
         if let Some(min_level) = planned_min_level
             && nonzero > 0
         {
@@ -4074,8 +4100,13 @@ impl Av1Backend {
             0.0
         } else {
             let dequant = &mut scratch.dequant[..dequant_area];
-            self.dsp
-                .av1_dequantize(&levels[..dequant_area], &quantizer, dequant);
+            dequantize_qm(
+                &self.dsp,
+                &levels[..dequant_area],
+                &quantizer,
+                matrix,
+                dequant,
+            );
             crate::transform::coefficient_gain(&self.dsp, tx, &original[..dequant_area], dequant)
         };
         (
@@ -4516,6 +4547,13 @@ impl Av1Backend {
             let trellis = self.trellis_block(&leaf, PlaneIndex::Y, prediction, false);
             let scratch = &mut self.scratch;
             let quantizer = self.steps.quantizer(tx, self.rounding_q7);
+            let matrix = quantizer_matrix(
+                self.frame_qm,
+                PlaneIndex::Y,
+                tx,
+                Av1TxType::DctDct,
+                self.block_q_idx == 0,
+            );
             let mut eob = if let Some((_, counts, _)) = trial {
                 match trellis {
                     // The split decision's coefficients (a fresh transform
@@ -4529,6 +4567,7 @@ impl Av1Backend {
                         tx,
                         policy,
                         &quantizer,
+                        matrix,
                         &scratch.tree_originals[offset..offset + coded_area],
                         &mut scratch.tree_levels[offset..offset + coded_area],
                     ),
@@ -4558,12 +4597,14 @@ impl Av1Backend {
                         tx,
                         policy,
                         &quantizer,
+                        matrix,
                         original,
                         levels,
                     )
                 } else {
                     forward_dct_with(&self.dsp, policy, tx, &scratch.residual, t, levels);
-                    let nonzero = quantize_coded(&self.dsp, policy, tx, levels, &quantizer);
+                    let nonzero =
+                        quantize_coded_qm(&self.dsp, policy, tx, levels, &quantizer, matrix);
                     quantized_eob(&self.dsp, tx, levels, nonzero, policy)
                 }
             };
@@ -4587,8 +4628,13 @@ impl Av1Backend {
                     dequantized_extent(tx, eob)
                 };
                 let dequant = &mut scratch.dequant[..coded_area];
-                self.dsp
-                    .av1_dequantize(&levels[..area], &quantizer, &mut dequant[..area]);
+                dequantize_qm(
+                    &self.dsp,
+                    &levels[..area],
+                    &quantizer,
+                    matrix,
+                    &mut dequant[..area],
+                );
                 if eob == 1 {
                     inverse_dct_dc_add(&self.dsp, tx, dequant[0], &mut dst, &mut scratch.residual);
                 } else {
@@ -5208,7 +5254,9 @@ impl Av1Backend {
             width,
             original,
         );
-        let nonzero = quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
+        let matrix = quantizer_matrix(self.frame_qm, plane, tx, kind, self.block_q_idx == 0);
+        let nonzero =
+            quantize_coded_from_qm(&self.dsp, policy, tx, original, &quantizer, matrix, levels);
         let eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
         let syntax = TypeSyntax::Intra { dir, kind };
         let bits = self
@@ -5219,7 +5267,7 @@ impl Av1Backend {
             0.0
         } else {
             let dequant = &mut scratch.dequant[..coded_area];
-            self.dsp.av1_dequantize(levels, &quantizer, dequant);
+            dequantize_qm(&self.dsp, levels, &quantizer, matrix, dequant);
             crate::transform::coefficient_gain(&self.dsp, tx, original, dequant)
         };
         ((sse - gain).max(0.0) + lambda * f64::from(bits), eob)
@@ -6048,6 +6096,7 @@ impl Av1Backend {
             Some(c) => c.originals.then_some(true),
             None => Some(false),
         };
+        let matrix = quantizer_matrix(self.frame_qm, plane, tx, kind, self.block_q_idx == 0);
         let quantized = if let Some(cached) = cached {
             if let Some(t) = trellis {
                 // The trial's coefficients (a fresh transform: same
@@ -6060,6 +6109,7 @@ impl Av1Backend {
                     tx,
                     policy,
                     &quantizer,
+                    matrix,
                     &scratch.intra_originals[..coded_area],
                     levels,
                 ))
@@ -6120,11 +6170,12 @@ impl Av1Backend {
                         tx,
                         policy,
                         &quantizer,
+                        matrix,
                         original,
                         levels,
                     )),
-                    None => QuantizedBlock::Count(quantize_coded_from(
-                        &self.dsp, policy, tx, original, &quantizer, levels,
+                    None => QuantizedBlock::Count(quantize_coded_from_qm(
+                        &self.dsp, policy, tx, original, &quantizer, matrix, levels,
                     )),
                 }
             } else {
@@ -6140,7 +6191,9 @@ impl Av1Backend {
                 // Quantization already counts every nonzero level. Avoid
                 // walking the diagonal scan again for all-zero and DC-only
                 // blocks.
-                QuantizedBlock::Count(quantize_coded(&self.dsp, policy, tx, levels, &quantizer))
+                QuantizedBlock::Count(quantize_coded_qm(
+                    &self.dsp, policy, tx, levels, &quantizer, matrix,
+                ))
             }
         };
         let mut eob = if headroom {
@@ -6175,7 +6228,7 @@ impl Av1Backend {
                 &scratch.original_coefficients[..coded_area]
             };
             eob = crate::coeff::trellis::rate_trim(
-                &trim, lambda, tx, &quantizer, originals, levels, eob,
+                &trim, lambda, tx, &quantizer, matrix, originals, levels, eob,
             );
         }
         if eob == 0 {
@@ -6201,9 +6254,11 @@ impl Av1Backend {
         } else {
             dequantized_extent(tx, eob)
         };
-        self.dsp.av1_dequantize(
+        dequantize_qm(
+            &self.dsp,
             &levels[..dequant_area],
             &quantizer,
+            matrix,
             &mut dequant[..dequant_area],
         );
         let mut cached_coefficient_bits = None;
@@ -6418,6 +6473,7 @@ impl Av1Backend {
                 * settings.lambda_scale_for(self.kind == FrameKind::Key)
                 * plane_scale,
             max_states: settings.states_for(self.kind == FrameKind::Key),
+            csf_tilt: settings.csf_tilt,
             plane: plane_type,
             syntax: match prediction {
                 Prediction::Intra(luma) => TypeSyntax::Intra {
@@ -6877,6 +6933,59 @@ enum QuantizedBlock {
     EndOfBlock(usize),
 }
 
+/// Quantisation matrix weights for `plane`, `tx`, and `kind` (AV1 §7.12.3), or
+/// `None` when the frame or plane uses flat level 15, the block is lossless, or
+/// the transform type is not two-dimensional (`PlaneTxType >= IDTX`).
+fn quantizer_matrix(
+    frame_qm: Option<[u8; 2]>,
+    plane: PlaneIndex,
+    tx: TxSize,
+    kind: Av1TxType,
+    lossless: bool,
+) -> Option<&'static [u8]> {
+    if lossless || (kind as u8) >= (Av1TxType::Idtx as u8) {
+        return None;
+    }
+    let levels = frame_qm?;
+    let level = if plane == PlaneIndex::Y {
+        levels[0]
+    } else {
+        levels[1]
+    };
+    nc_dsp::quantizer_matrix::matrix(
+        level,
+        plane != PlaneIndex::Y,
+        (tx.width_log2() - 2, tx.height_log2() - 2),
+    )
+}
+
+/// Frame quantisation matrix levels `[qm_y, qm_u]` (AV1 §7.12.3), interpolated
+/// linearly with `q_idx` as SVT-AV1 / libaom `aom_get_qmlevel`; `None` when
+/// both planes resolve to flat level 15.
+fn frame_qm_levels(q_idx: u32, params: &Av1Params) -> Option<[u8; 2]> {
+    const FLAT_QM: u8 = 15;
+    let level = |v: f32| v.round() as u8;
+    let luma = (level(params.qm_min), level(params.qm_max));
+    let chroma = (level(params.qm_chroma_min), level(params.qm_chroma_max));
+    let pick = |(first, last): (u8, u8)| -> u8 {
+        let first = first.min(FLAT_QM);
+        let last = last.min(FLAT_QM);
+        if first == last {
+            return first;
+        }
+        let (lo, hi) = (u32::from(first.min(last)), u32::from(first.max(last)));
+        let step = (q_idx.min(255) * (hi + 1 - lo)) / 256;
+        if first < last {
+            (lo + step).min(u32::from(FLAT_QM)) as u8
+        } else {
+            (hi - step).min(u32::from(FLAT_QM)) as u8
+        }
+    };
+    let qm_y = pick(luma);
+    let qm_u = pick(chroma);
+    (qm_y < FLAT_QM || qm_u < FLAT_QM).then_some([qm_y, qm_u])
+}
+
 /// Trellis quantisation (`quant.trellis`) of one transform block's forward
 /// coefficients `coeffs` into `levels`, priced with `cdfs` as they stand.
 /// Returns the end of block.
@@ -6889,10 +6998,11 @@ fn trellis_quantize(
     tx: TxSize,
     policy: ForwardPolicy,
     quantizer: &Av1Quantizer,
+    matrix: Option<&[u8]>,
     coeffs: &[i16],
     levels: &mut [i16],
 ) -> usize {
-    let nonzero = dsp.av1_quantize_from(coeffs, quantizer, levels);
+    let nonzero = quantize_coded_from_qm(dsp, policy, tx, coeffs, quantizer, matrix, levels);
     let eob = quantized_eob(dsp, tx, levels, nonzero, policy);
     if eob == 0 {
         return 0;
@@ -6901,8 +7011,10 @@ fn trellis_quantize(
     let (above, left) = contexts.slices(p, span);
     let ctx = TxbContext::derive(block.plane, fills_block, above, left);
     let mut model = RateModel::new(cdfs, tx, block.plane, block.syntax, ctx, coeffs[0] < 0);
-    let (lambda, states) = (block.lambda, block.max_states);
-    trellis.quantize(&mut model, coeffs, quantizer, lambda, states, levels, eob)
+    let (lambda, states, csf_tilt) = (block.lambda, block.max_states, block.csf_tilt);
+    trellis.quantize(
+        &mut model, coeffs, quantizer, matrix, lambda, states, csf_tilt, levels, eob,
+    )
 }
 
 /// End of block of `levels` with `nonzero` nonzero levels, quantised from

@@ -867,6 +867,8 @@ param_group! {
             "mode decision measures whole-sample and exact-filter candidate distortion on every Nth luma row (1 or 2, rounded): 2 halves that work, coarser ranking",
         psy_strength: 0.0, [0.0, 2.0],
             "psychovisual term: inter candidates pay this multiple of the AC energy their prediction loses (or adds) against the source, DC intra its whole energy (x264/x265 psy-rd; exact-filter codecs; 0 = off): higher keeps texture",
+        ssim_rd_strength: 0.0, [0.0, 2.0],
+            "psychovisual spatial-activity λ modulation (libaom `--tune=ssim` / rav1e activity masking, 0 = off): scales per-block λ by minimum 8x8 cell variance relative to frame geometric mean with zero bitstream overhead; lower λ on flat/edge blocks preserves structure (MS-SSIM, VMAF)",
     }
 }
 
@@ -2018,6 +2020,8 @@ param_group! {
             "entropy-context states kept per scan position: higher searches more level combinations",
         trellis_key_states: 0.0, [0.0, 16.0],
             "entropy-context states kept per scan position on key frames (0: `quant.trellis_states`): a wider search on the one frame every later frame predicts from",
+        trellis_csf: 0.0, [0.0, 2.0],
+            "psychovisual frequency weighting (CSF tilt) in trellis quantisation (0 = off): weights low-frequency AC distortion higher and high-frequency diagonal distortion lower, preserving structure (MS-SSIM, VMAF) at equal bitrate with zero syntax overhead",
         // Off: the cheap trellis substitute for rungs without the trellis
         // (`rate_trim.rs`, docs/handoff/cheap-rdoq.md), adopted per preset.
         rd_trim: 0.0, [0.0, 1.0],
@@ -2036,6 +2040,8 @@ param_group! {
             "with `quant.rd_trim`, 1 also trims key frames (0: P frames only)",
         rd_trim_chroma: 0.0, [0.0, 4.0],
             "multiple of the mode-decision λ, over chroma error's PSNR-YUV worth (4/6 of the last frame's `MSE_Y` / `MSE_C`), at which the plain quantiser's inter chroma levels must pay for themselves (`rate_trim.rs` trailing and whole-block rules; 0 off, the default): higher drops more chroma residual",
+        rd_trim_csf: 0.0, [0.0, 2.0],
+            "with `quant.rd_trim`, psychovisual CSF frequency tilt (0 = flat/off): weights low-frequency AC distortion higher and high-frequency diagonal distortion lower (MS-SSIM, VMAF)",
     }
 }
 

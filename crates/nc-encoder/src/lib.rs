@@ -47,6 +47,7 @@ pub mod chroma_policy;
 mod coded_groups;
 mod config;
 mod constant_qp;
+mod csf;
 mod cu_pricing;
 mod decision;
 mod depth_context;
@@ -165,6 +166,7 @@ pub use coded_groups::CodedGroups;
 pub use config::{
     Codec, ConfigError, EncoderConfig, FrameRate, StreamRate, StreamSignal, TimingSignal,
 };
+pub use csf::{CsfWeights, csf_weight};
 pub use effort_class::LIGHT_PREFIX;
 pub use encoder::{
     EncodedFrame, Encoder, FrameMetadata, LayerFrameMetadata, SpatialReferenceStats,

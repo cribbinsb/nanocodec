@@ -87,7 +87,7 @@ impl ShortTermSet {
 
 /// `ScalingFactor` of every size and matrix (§7.4.5), row-major.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ScalingLists {
+pub(crate) struct ScalingLists {
     /// Index `[sizeId][matrixId]`: 4x4, 8x8, 16x16, 32x32. The 32x32
     /// chroma matrices (4:4:4 only) are the 16x16 ones upsampled
     /// (§7.4.5, equation 7-44 with `ChromaArrayType` 3).
