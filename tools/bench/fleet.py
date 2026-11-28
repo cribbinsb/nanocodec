@@ -943,7 +943,7 @@ UNIT_MIN_LIFETIME_MIN = 15
 #: Scoring pass directories: `score<tag>-box<slot>-<started>-<attempt>`, one per box, never reused
 #: (a restarted driver's first box used to reuse `score<tag><slot>`, and its checkpoint copy
 #: overwrote the earlier box's scores there once the new file grew past them). A directory is
-#: marked MERGED_MARK once its scores are in the series' scores.jsonl.
+#: removed once its scores are in the series' scores.jsonl (one merged before 2026-11-28 is marked MERGED_MARK).
 PASS_DIR = re.compile(r"^score(?P<tag>.*)-box(?P<slot>\d+)-(?P<started>\d{8}-\d{6})-(?P<attempt>\d+)$")
 MERGED_MARK = ".merged"
 #: The tools every scoring box runs (score.py: the primary and sized decoders and libvmaf), and
@@ -1330,13 +1330,15 @@ def score_slot(run: Path, series: str, index: int, started: str, queue: ScoreQue
 
 def merge_scores(dirs: list[Path], base: Path) -> None:
     """The pass directories' records appended to the series' (a later record for an id wins),
-    each marked merged."""
+    then each directory removed (owner, 2026-11-28: merged pass directories held GBs of
+    stream copies); one left by a crash between the two is merged again (harmless: the
+    later record wins)."""
     lines = [line for d in dirs if (d / "scores.jsonl").exists()
              for line in (d / "scores.jsonl").read_text().splitlines() if line.strip()]
     with open(base / "scores.jsonl", "a") as out:
         out.write("\n".join(lines) + "\n")
     for d in dirs:
-        (d / MERGED_MARK).write_text("")
+        shutil.rmtree(d, ignore_errors=True)
 
 
 #: BP-3.5 retention (coordinator, pending the owner): a Fixed QP stream is deleted from the PC

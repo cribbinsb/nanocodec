@@ -510,7 +510,8 @@ SCORE_INDEX_ENV = "NC_BENCH_SCORE_INDEX"
 
 
 def score_files(bench: Path) -> list[Path]:
-    # not the shards' files: they are merged into out/scores.jsonl and removed at a pass's end
+    # not the shards' files: they are merged into out/scores.jsonl and removed at a pass's end;
+    # a pass directory itself is removed once merged (score_local)
     pats = ("bp4-*/series/*/scores.jsonl", "bp4-*/series/*/score*local-*/out/scores.jsonl",
             "bp4-*/runs/*/series/*/scores.jsonl",
             "bp4-*/runs/*/series/*/score*local-*/out/scores.jsonl")
@@ -526,7 +527,12 @@ def refresh_index(index_dir: Path, bench: Path) -> dict[str, list]:
         fcntl.flock(lock, fcntl.LOCK_EX)
         path = index_dir / "index.json"
         state = json.loads(path.read_text()) if path.exists() else {"seen": {}, "sha": {}}
-        for f in score_files(bench):
+        files = score_files(bench)
+        gone = set(state["seen"]) - {str(f) for f in files}
+        if gone:  # a merged pass's directory, removed: its entries point nowhere
+            state["seen"] = {k: v for k, v in state["seen"].items() if k not in gone}
+            state["sha"] = {k: v for k, v in state["sha"].items() if v[0] not in gone}
+        for f in files:
             try:
                 size = f.stat().st_size
             except FileNotFoundError:
@@ -667,6 +673,9 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
                 return
             if not a.no_merge:
                 print(f"merged {merge_pass(base, scores)} records", flush=True)
+                # merged: the pass directory's stream links and score copy are dead weight
+                # (owner, 2026-11-28: 2.5-3 GB a pass were left behind, ~11 GB a series)
+                shutil.rmtree(work, ignore_errors=True)
             index += 1
             quiet_since = time.monotonic()
             if ids is not None:
