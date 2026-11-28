@@ -271,6 +271,11 @@ tools/  eval/  docs/
     the code that computes it.
 
 - **Bounded disk usage (hard rule).** Never fill the disk.
+  - **Retain only what is needed (owner, 2026-11-28, mandatory).** Every tool and agent
+    cleans up its own workspace (worktree, target, staging, scratch) when done. The
+    200 GiB floor is a hard stop, not a budget; caches get small caps sized to need.
+    The janitor timer (`tools/dev/janitor.py`) sweeps finished work's scratch every 6 h
+    and the watchdog alerts on growth over 20 GB a day (docs/PROCEDURES.md "Data retention").
   - The eval harness enforces a 100 GiB budget on `~/nanocodec-data/work` and
     stops a sweep if fewer than 200 GiB are free (`eval/nceval/diskguard.py`).
   - Keep only bitstreams; delete decoded and reconstructed YUVs as soon as they

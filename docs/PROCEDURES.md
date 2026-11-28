@@ -182,11 +182,25 @@ what regenerating it costs.
   - UNKNOWN.
 
   `retention.py sweep` lists the sweepable paths, and `sweep --apply` removes them
-  path by path. Git worktrees are never swept: review them, then `git worktree remove`. What may exist, and why, is
-  listed in `docs/handoff/branches-and-worktrees.md`; anything else is removed or added there.
+  path by path. `retention.py` never sweeps a git worktree; the janitor removes finished ones
+  (below). What may exist, and why, is listed in `docs/handoff/branches-and-worktrees.md`;
+  anything else is removed or added there.
+- **Every tool and agent cleans up its own workspace when done (owner, 2026-11-28).** Retain
+  only what is needed; the 200 GiB floor is a hard stop, not a budget. A cache's `cap_gb` is
+  sized to what its tool needs, never to the free space. The tools clean up at their end:
+  `aws_measure` its staging (a refused GPU command's streams wait `PREBUILT_KEEP_HOURS` for
+  the retry, within the stage cap), `aws_cpu_ab` its cut clips (`ClipLeases`), `fleet.py
+  score` / `localscore` each pass directory once merged, `land.sh` its shared targets inside
+  the slot lock (`janitor.py prune-target`: idle artifacts, then a 6 GB cap).
+- **The janitor** (`tools/dev/janitor.py`, the `nanocodec-janitor` user timer every 6 h,
+  `janitor.py install`) is the backstop: finished worktrees (clean, HEAD in main or an archive
+  ref, unused, idle 6 h: `git worktree remove`, never `--force`) and their targets, unused
+  idle targets, the shared pre-land targets, the tools' own prunes and `retention.py sweep`.
+  It records our data's size in `run/data-usage.jsonl`; the watchdog alerts (GROWTH) when it
+  grew more than 20 GB in a day. `janitor.py run` lists what it would remove.
 - **Tools evicting their own outputs** by exact identity call `retention.guard(path,
   owner)`. It refuses anything kept or marked, except inside an entry that names that
-  tool in `evicted_by`. The callers are `prune_targets.py`,
+  tool in `evicted_by`. The callers are `janitor.py`,
   `build_cache.prune_locked`, `aws_cpu_ab.prune`, `aws_measure.sweep_staging` and
   `nceval.sweep`'s old-version removal.
 - **Before a release:** `retention.py verify-release` fails loudly, naming each missing

@@ -17,7 +17,8 @@ alerts file and the user journal, never a window) on:
 
 With a 1-min timer every incident is alerted within STALL_SECONDS + 1 min = 9 min of its
 cause. An alert repeats every REALERT_SECONDS while the problem stays. Jobs not yet on
-heartbeats are covered by `legacy_checks` (their logs, the disk, the build box), the checks
+heartbeats are covered by `legacy_checks` (their logs, the disk and our data's daily growth
+(janitor.growth_problem), the build box), the checks
 of the earlier run/nanocodec-progress-check.py.
 
     tools/dev/watchdog.py check        # one pass: problems printed and alerted
@@ -41,6 +42,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval import heartbeat  # noqa: E402
+
+import janitor  # noqa: E402  (tools/dev: our data's measured growth)
 
 STALL_SECONDS = 8 * 60
 WAIT_SECONDS = 8 * 60
@@ -184,6 +187,10 @@ def legacy_checks(prev: dict, state: dict, now: float, data_root: Path) -> list[
     free = shutil.disk_usage(data_root).free / 2**30
     if free < DISK_WARN_GIB:
         found.append(Problem("DISK", "disk", f"{free:.0f} GiB free (floor 200): free space now"))
+    # the floor is a hard stop, not a budget (owner, 2026-11-28): growth alerts long before it
+    grown = janitor.growth_problem(data_root)
+    if grown:
+        found.append(Problem("GROWTH", "disk", grown))
     for path, (cmd, pid) in job_logs().items():
         name = Path(path).name
         cpu = tree_cpu(pid)
