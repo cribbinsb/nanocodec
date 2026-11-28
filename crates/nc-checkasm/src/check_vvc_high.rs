@@ -1081,32 +1081,35 @@ fn check_deblock_chroma(
 ) {
     let side = 32;
     for (large, boundary) in [(false, false), (true, false), (true, true)] {
-        for (lines, vertical) in [(2, false), (4, true), (6, false), (8, true)] {
+        for (lines, vertical, segment) in [
+            (2, false, 2),
+            (4, true, 2),
+            (6, false, 2),
+            (8, true, 2),
+            (4, false, 4),
+            (4, true, 4),
+            (8, false, 4),
+            (8, true, 4),
+        ] {
             let (mut c0, mut c1) = (base.to_vec(), base.to_vec());
-            cand.vvc_deblock_chroma_edge(
+            cand.vvc_deblock_chroma_edge_segments(
                 &mut PlaneViewMut::new(&mut c0, side, side, side).expect("chr"),
-                (8, 8),
-                vertical,
-                lines,
-                beta,
-                tc,
-                large,
-                boundary,
+                ((8, 8), vertical),
+                (lines, segment),
+                (beta, tc),
+                (large, boundary),
             );
-            refer.vvc_deblock_chroma_edge(
+            refer.vvc_deblock_chroma_edge_segments(
                 &mut PlaneViewMut::new(&mut c1, side, side, side).expect("chr"),
-                (8, 8),
-                vertical,
-                lines,
-                beta,
-                tc,
-                large,
-                boundary,
+                ((8, 8), vertical),
+                (lines, segment),
+                (beta, tc),
+                (large, boundary),
             );
             report.cases += 1;
             if c0 != c1 {
                 report.failures.push(format!(
-                    "u16 vvc_deblock_chroma_edge {depth:?} lines={lines} vert={vertical}"
+                    "u16 vvc_deblock_chroma_edge {depth:?} lines={lines} segment={segment} vert={vertical}"
                 ));
             }
         }

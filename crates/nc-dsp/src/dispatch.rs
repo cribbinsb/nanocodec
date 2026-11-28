@@ -7140,6 +7140,28 @@ impl Dsp {
             (self.vvc_deblock.chroma_edge)(dst.data_mut(), &edge);
         }
     }
+    /// Validated in-place four-line decisions for the depth-generic entry.
+    pub(crate) fn vvc_deblock_chroma_quad_edge(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (at, vertical): ((usize, usize), bool),
+        lines: usize,
+        (beta, tc): (i32, i32),
+        (large, boundary): (bool, bool),
+    ) {
+        assert!(crate::vvc_deblock::thresholds_fit(
+            beta,
+            tc,
+            BitDepth::EIGHT
+        ));
+        assert!(lines.is_multiple_of(crate::vvc_deblock::CHROMA_QUAD));
+        let edge = vvc_chroma_edge_at(dst, at, vertical, lines, beta, tc, (large, boundary));
+        if tc != 0 {
+            // SAFETY: the supported ISA table and full groups of four lines
+            // were checked before dispatch. The builder validated p3..q3.
+            unsafe { (self.vvc_deblock.chroma_quad_edge)(dst.data_mut(), &edge) };
+        }
+    }
     /// VVC chroma deblocking across two lines, each p3..p0,q0..q3.
     /// # Panics
     /// If beta/tc are outside 8-bit ranges.

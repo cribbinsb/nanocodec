@@ -91,6 +91,7 @@ pub(crate) struct VvcFilterFns {
     pub alf_clipped_row: AlfClippedRow16Fn,
     pub alf_chroma_row: AlfChromaRow16Fn,
     pub alf_cross_row: AlfCrossRow16Fn,
+    pub deblock_chroma_quad_edge: DeblockChromaEdge16Fn,
 }
 
 impl VvcFilterFns {
@@ -99,6 +100,7 @@ impl VvcFilterFns {
         deblock_luma_edge: vvc_deblock::luma_edge_at::<u16>,
         deblock_luma: vvc_deblock::luma_at::<u16>,
         deblock_chroma_edge: vvc_deblock::chroma_edge_at::<u16>,
+        deblock_chroma_quad_edge: vvc_deblock::chroma_edge_quads_at::<u16>,
         deblock_chroma: vvc_deblock::chroma_at::<u16, 2>,
         alf_filter_block_row: vvc_alf::filter_block_row_at::<u16>,
         alf_laplacians: vvc_alf::laplacians_at::<u16, u16>,
@@ -112,12 +114,18 @@ impl VvcFilterFns {
     /// The `u16` VVC filter table for `isa`.
     pub(crate) fn for_isa(isa: crate::Isa) -> Self {
         let mut fns = Self::SCALAR;
-        let (deblock_luma_edge, deblock_luma, deblock_chroma_edge, deblock_chroma) =
-            vvc_deblock::kernels_u16(isa);
+        let (
+            deblock_luma_edge,
+            deblock_luma,
+            deblock_chroma_edge,
+            deblock_chroma,
+            deblock_chroma_quad_edge,
+        ) = vvc_deblock::kernels_u16(isa);
         fns.deblock_luma_edge = deblock_luma_edge;
         fns.deblock_luma = deblock_luma;
         fns.deblock_chroma_edge = deblock_chroma_edge;
         fns.deblock_chroma = deblock_chroma;
+        fns.deblock_chroma_quad_edge = deblock_chroma_quad_edge;
         match isa {
             #[cfg(target_arch = "x86_64")]
             crate::Isa::Avx2 => {
@@ -224,6 +232,14 @@ pub trait VvcFilterPixel: Sample {
         tc: i32,
         large: bool,
         boundary: bool,
+    );
+    fn vvc_deblock_chroma_quad_edge(
+        kernels: DepthKernels<'_>,
+        dst: &mut PlaneViewMut<'_, Self>,
+        at: ((usize, usize), bool),
+        lines: usize,
+        thresholds: (i32, i32),
+        flags: (bool, bool),
     );
     fn vvc_deblock_chroma(
         kernels: DepthKernels<'_>,
@@ -333,6 +349,19 @@ impl VvcFilterPixel for u8 {
         kernels
             .dsp
             .vvc_deblock_chroma_edge(dst, at, vertical, lines, beta, tc, large, boundary);
+    }
+
+    fn vvc_deblock_chroma_quad_edge(
+        kernels: DepthKernels<'_>,
+        dst: &mut PlaneViewMut<'_, u8>,
+        at: ((usize, usize), bool),
+        lines: usize,
+        thresholds: (i32, i32),
+        flags: (bool, bool),
+    ) {
+        kernels
+            .dsp
+            .vvc_deblock_chroma_quad_edge(dst, at, lines, thresholds, flags);
     }
 
     fn vvc_deblock_chroma(
@@ -505,6 +534,30 @@ impl VvcFilterPixel for u16 {
         // inside `dst`; the table matches a supported ISA.
         unsafe {
             (kernels.dsp.high.vvc_filter.deblock_chroma_edge)(dst.data_mut(), &edge, kernels.depth);
+        }
+    }
+
+    fn vvc_deblock_chroma_quad_edge(
+        kernels: DepthKernels<'_>,
+        dst: &mut PlaneViewMut<'_, u16>,
+        (at, vertical): ((usize, usize), bool),
+        lines: usize,
+        (beta, tc): (i32, i32),
+        flags: (bool, bool),
+    ) {
+        check_thresholds(beta, tc, kernels.depth);
+        assert!(lines.is_multiple_of(vvc_deblock::CHROMA_QUAD));
+        let edge = vvc_chroma_edge_at(dst, at, vertical, lines, beta, tc, flags);
+        if tc != 0 {
+            // SAFETY: the table matches a supported ISA and all four-line
+            // groups have accessible p3..q3 in the plane.
+            unsafe {
+                (kernels.dsp.high.vvc_filter.deblock_chroma_quad_edge)(
+                    dst.data_mut(),
+                    &edge,
+                    kernels.depth,
+                );
+            }
         }
     }
 
@@ -722,9 +775,8 @@ impl DepthKernels<'_> {
 
     /// [`Self::vvc_deblock_chroma_edge`] of `lines` filtered in segments of
     /// `segment` lines, each decided on its first and last line: 2 where
-    /// chroma is subsampled along the edge (the SIMD tiers), 4 where it is
-    /// not (4:2:2 vertical and 4:4:4 edges; scalar, VTM
-    /// `xEdgeFilterChroma`).
+    /// chroma is subsampled along the edge and 4 where it is full resolution
+    /// (4:2:2 vertical and 4:4:4 edges).
     ///
     /// # Panics
     /// As [`Self::vvc_deblock_chroma_edge`], or for a segment other than 2
@@ -742,10 +794,15 @@ impl DepthKernels<'_> {
             T::vvc_deblock_chroma_edge(self, dst, at, vertical, lines, beta, tc, large, boundary);
             return;
         }
-        assert!(segment == vvc_deblock::CHROMA_QUAD && lines.is_multiple_of(segment));
-        check_thresholds(beta, tc, self.depth);
-        let edge = vvc_chroma_edge_at(dst, at, vertical, lines, beta, tc, (large, boundary));
-        vvc_deblock::chroma_edge_quads_at(dst.data_mut(), &edge, self.depth);
+        assert_eq!(segment, vvc_deblock::CHROMA_QUAD);
+        T::vvc_deblock_chroma_quad_edge(
+            self,
+            dst,
+            (at, vertical),
+            lines,
+            (beta, tc),
+            (large, boundary),
+        );
     }
 
     /// [`Self::vvc_deblock_chroma`] of four rows decided on rows 0 and 3

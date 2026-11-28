@@ -6,8 +6,8 @@
 //! The scalar references are generic over the sample type with a runtime
 //! [`BitDepth`] (`docs/handoff/high-bit-depth.md`): the 8-bit tables call
 //! them at `u8` and [`BitDepth::EIGHT`], the high-bit-depth table at `u16`.
-//! The SIMD kernels are 8-bit only. `β` and `tC` reach the kernels already
-//! scaled to the depth by [`vvc_deblock_beta`] and [`vvc_deblock_tc`].
+//! The SIMD in-place kernels cover samples through 12 bits. `β` and `tC`
+//! reach the kernels already scaled to the depth by [`vvc_deblock_beta`] and [`vvc_deblock_tc`].
 
 use nc_common::{BitDepth, Sample};
 
@@ -497,6 +497,7 @@ pub(crate) type Kernels16 = (
     unsafe fn(&mut [[u16; 16]; 4], i32, i32, [usize; 2], BitDepth),
     unsafe fn(&mut [u16], &ChromaEdge, BitDepth),
     unsafe fn(&mut [[u16; 8]; 2], i32, i32, bool, bool, BitDepth),
+    unsafe fn(&mut [u16], &ChromaEdge, BitDepth),
 );
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Kernels {
@@ -506,6 +507,7 @@ pub(crate) struct Kernels {
     pub luma_extended: LumaEdgeFn,
     pub chroma: ChromaFn,
     pub chroma_edge: ChromaEdgeFn,
+    pub chroma_quad_edge: ChromaEdgeFn,
 }
 pub(crate) fn kernels(isa: crate::Isa) -> Kernels {
     match isa {
@@ -516,6 +518,7 @@ pub(crate) fn kernels(isa: crate::Isa) -> Kernels {
             luma_extended: luma_edge,
             chroma: vvc_deblock_chroma,
             chroma_edge: chroma_edge::scalar,
+            chroma_quad_edge: |plane, e| chroma_edge_quads_at(plane, e, BitDepth::EIGHT),
         },
         #[cfg(target_arch = "x86_64")]
         crate::Isa::Avx2 => avx2::kernels(),
@@ -536,6 +539,7 @@ pub(crate) fn kernels_u16(isa: crate::Isa) -> Kernels16 {
             luma_at::<u16>,
             chroma_edge_at::<u16>,
             chroma_at::<u16, 2>,
+            chroma_edge_quads_at::<u16>,
         ),
         #[cfg(target_arch = "x86_64")]
         crate::Isa::Avx2 => avx2::kernels_u16(),

@@ -1,7 +1,7 @@
 //! H.266 §8.8.3.6.5 chroma deblocking in place, up to eight lines.
-//! Each adjacent pair independently chooses strong or weak filtering. Plane
+//! Each two- or four-line segment independently chooses strong or weak filtering. Plane
 //! access shares HEVC's row loads/transposes; every arithmetic intermediate
-//! fits i16 up to 10 bits (the largest weighted sum is `8 * 1023 + 4 = 8188`).
+//! fits i16 up to 12 bits (the largest rounded sum is `8 * 4095 + 4 = 32_764`).
 #![allow(unsafe_code, clippy::inline_always)]
 
 use nc_common::{BitDepth, Sample};
@@ -11,8 +11,14 @@ use crate::simd::{I16FilterLanes, I16x8Shuffles};
 
 /// Lines of a segment where chroma is subsampled along the edge.
 pub(crate) const SEGMENT: usize = 2;
+/// Lines of a segment where chroma is not subsampled along the edge.
+pub(crate) const QUAD: usize = 4;
 /// Exchange the two i16 lanes of each decision segment.
 const SWAP_PAIR: [u8; 16] = [2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13];
+/// Move each four-line segment's last lane to its first.
+const LAST_IN_QUAD: [u8; 16] = [6, 7, 6, 7, 6, 7, 6, 7, 14, 15, 14, 15, 14, 15, 14, 15];
+/// Replicate the decision from lane 0 or 4 into that segment.
+const FIRST_IN_QUAD: [u8; 16] = [0, 1, 0, 1, 0, 1, 0, 1, 8, 9, 8, 9, 8, 9, 8, 9];
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ChromaEdge {
@@ -23,7 +29,7 @@ pub(crate) struct ChromaEdge {
     pub boundary: bool,
 }
 
-/// Scalar reference: original two-line kernel, independently per segment.
+/// Scalar reference for 8-bit edges.
 pub(super) fn scalar(plane: &mut [u8], e: &ChromaEdge) {
     scalar_at(plane, e, BitDepth::EIGHT);
 }
@@ -33,14 +39,10 @@ pub(crate) fn scalar_at<T: Sample>(plane: &mut [T], e: &ChromaEdge, depth: BitDe
     segments_at::<T, SEGMENT>(plane, e, depth);
 }
 
-/// The edge in four-line segments, each decided on its lines 0 and 3
-/// (chroma not subsampled along the edge; scalar only).
+/// Four-line reference, decided on the first and fourth line.
 pub(crate) fn quads_at<T: Sample>(plane: &mut [T], e: &ChromaEdge, depth: BitDepth) {
     segments_at::<T, QUAD>(plane, e, depth);
 }
-
-/// Lines of a segment where chroma is not subsampled along the edge.
-pub(crate) const QUAD: usize = 4;
 
 /// The edge in `N`-line segments, each decided on its first and last line.
 fn segments_at<T: Sample, const N: usize>(plane: &mut [T], e: &ChromaEdge, depth: BitDepth) {
@@ -82,9 +84,13 @@ fn side_derivative<V: I16FilterLanes>(s: &[V; 4]) -> V {
     s[2].sub(times(s[1], 2)).add(s[0]).abs()
 }
 
-/// One all-ones/zero decision mask repeated across each two-line segment.
+/// Strong filtering is chosen on the two endpoints of each segment.
 #[inline(always)]
-fn strong_mask<V: I16x8Shuffles + I16FilterLanes>(p: &[V; 4], q: &[V; 4], e: &ChromaEdge) -> V {
+fn strong_mask<V: I16x8Shuffles + I16FilterLanes, const FOUR_LINE: bool>(
+    p: &[V; 4],
+    q: &[V; 4],
+    e: &ChromaEdge,
+) -> V {
     let activity = (if e.boundary {
         p[1].sub(p[0]).abs()
     } else {
@@ -99,9 +105,16 @@ fn strong_mask<V: I16x8Shuffles + I16FilterLanes>(p: &[V; 4], q: &[V; 4], e: &Ch
         .gt_mask(times(activity, 2))
         .and(V::splat(((5 * e.tc + 1) >> 1) as i16).gt_mask(p[0].sub(q[0]).abs()))
         .and(V::splat((e.beta >> 3) as i16).gt_mask(spread));
-    smooth
-        .and(smooth.shuffle_bytes(&SWAP_PAIR))
-        .and(V::splat(e.beta as i16).gt_mask(activity.add(activity.shuffle_bytes(&SWAP_PAIR))))
+    let partner = if FOUR_LINE { &LAST_IN_QUAD } else { &SWAP_PAIR };
+    let endpoints = activity.add(activity.shuffle_bytes(partner));
+    let mask = smooth
+        .and(smooth.shuffle_bytes(partner))
+        .and(V::splat(e.beta as i16).gt_mask(endpoints));
+    if FOUR_LINE {
+        mask.shuffle_bytes(&FIRST_IN_QUAD)
+    } else {
+        mask
+    }
 }
 
 #[inline(always)]
@@ -170,7 +183,7 @@ fn strong<V: I16FilterLanes>(
 }
 
 #[inline(always)]
-fn compute_chroma<V: I16x8Shuffles + I16FilterLanes>(
+fn compute_chroma<V: I16x8Shuffles + I16FilterLanes, const FOUR_LINE: bool>(
     values: [V; POSITIONS],
     e: &ChromaEdge,
 ) -> ([V; POSITIONS], (usize, usize)) {
@@ -185,7 +198,7 @@ fn compute_chroma<V: I16x8Shuffles + I16FilterLanes>(
     out[4] = q[0].sub(delta);
     let mut range = (3, 5);
     if e.large {
-        let mask = strong_mask(&p, &q, e);
+        let mask = strong_mask::<V, FOUR_LINE>(&p, &q, e);
         let mut lanes = [0; LANES];
         mask.store(&mut lanes);
         if lanes[..e.samples.lines].iter().any(|&lane| lane != 0) {
@@ -199,28 +212,88 @@ fn compute_chroma<V: I16x8Shuffles + I16FilterLanes>(
     (out, range)
 }
 
-/// # Safety
-/// The caller enables V's ISA and validates all p3..q3 samples.
+/// The two common short horizontal edges use fixed-width loads and stores.
+/// Passing their widths as constants eliminates a memcpy per position.
 #[inline(always)]
-pub(super) unsafe fn simd<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e: &ChromaEdge) {
+fn filter<V: I16x8Shuffles + I16FilterLanes, const FOUR_LINE: bool>(
+    plane: &mut [u8],
+    e: &ChromaEdge,
+) {
     let values = samples::load::<V>(plane, &e.samples);
-    let (out, range) = compute_chroma(values, e);
+    let (out, range) = compute_chroma::<V, FOUR_LINE>(values, e);
     samples::store(plane, &e.samples, out, range);
 }
 
-/// # Safety
-/// The caller enables V's ISA and validates all p3..q3 samples.
 #[inline(always)]
-pub(super) unsafe fn simd_u16<V: I16x8Shuffles + I16FilterLanes>(
+fn filter_u16<V: I16x8Shuffles + I16FilterLanes, const FOUR_LINE: bool>(
+    plane: &mut [u16],
+    e: &ChromaEdge,
+    max_val: i16,
+) {
+    let values = samples::load_u16::<V>(plane, &e.samples);
+    let (out, range) = compute_chroma::<V, FOUR_LINE>(values, e);
+    samples::store_u16(plane, &e.samples, out, range, max_val);
+}
+
+#[inline(always)]
+fn short_horizontal<const LINES: usize>(edge: ChromaEdge) -> ChromaEdge {
+    ChromaEdge {
+        samples: Edge {
+            lines: LINES,
+            along: 1,
+            ..edge.samples
+        },
+        ..edge
+    }
+}
+
+/// # Safety
+/// The caller enables V's ISA and validates all p3..q3 samples and segments.
+#[inline(always)]
+pub(super) unsafe fn simd<V: I16x8Shuffles + I16FilterLanes, const FOUR_LINE: bool>(
+    plane: &mut [u8],
+    e: &ChromaEdge,
+) {
+    if FOUR_LINE && e.samples.along == 1 && e.samples.lines == 4 {
+        filter::<V, FOUR_LINE>(plane, &short_horizontal::<4>(*e));
+    } else {
+        filter::<V, FOUR_LINE>(plane, e);
+    }
+}
+
+/// # Safety
+/// The caller enables V's ISA and validates all p3..q3 samples and segments.
+#[inline(always)]
+pub(super) unsafe fn simd_u16<
+    V: I16x8Shuffles + I16FilterLanes,
+    const FOUR_LINE: bool,
+    const SHORT_HORIZONTAL: bool,
+>(
     plane: &mut [u16],
     e: &ChromaEdge,
     depth: BitDepth,
 ) {
-    if depth.bits() > 10 {
-        scalar_at(plane, e, depth);
+    if depth.bits() > 12 {
+        if FOUR_LINE {
+            quads_at(plane, e, depth);
+        } else {
+            scalar_at(plane, e, depth);
+        }
         return;
     }
-    let values = samples::load_u16::<V>(plane, &e.samples);
-    let (out, range) = compute_chroma(values, e);
-    samples::store_u16(plane, &e.samples, out, range, depth.max() as i16);
+    let max_val = depth.max() as i16;
+    if SHORT_HORIZONTAL && e.samples.along == 1 {
+        match e.samples.lines {
+            2 if !FOUR_LINE => {
+                filter_u16::<V, FOUR_LINE>(plane, &short_horizontal::<2>(*e), max_val);
+                return;
+            }
+            4 => {
+                filter_u16::<V, FOUR_LINE>(plane, &short_horizontal::<4>(*e), max_val);
+                return;
+            }
+            _ => {}
+        }
+    }
+    filter_u16::<V, FOUR_LINE>(plane, e, max_val);
 }
