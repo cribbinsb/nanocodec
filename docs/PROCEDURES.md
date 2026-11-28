@@ -87,9 +87,15 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   <commit>)`, never a compile. Every landed head's gate CLI (and `nc-checkasm`) is
   copied by `land.sh --verify` into `~/nanocodec-data/charts/builds/<commit>/`
   (chart_refresh's layout; the newest 20 plus those the results records name are
-  kept, `tools/dev/build_cache.py`); a commit between verified heads takes a cached
-  build with the same sources, else it is built on the build box. Build your own
-  target dir only for code you have changed, and then on the build box.
+  kept, `tools/dev/build_cache.py`); a commit takes the oldest cached build among the
+  commits since its build inputs last changed (its canonical commit, so docs- and
+  Python-only heads share one build, its stream keys and its aarch64 twin), else a
+  cached build with the same sources, else the canonical commit is built on the build
+  box (`--exact`: the commit's own build, for a release). Concurrent requests for one
+  build share it. aarch64 boxes that only code streams (aws_measure, encode rounds) run
+  the gate-profile aarch64 build (~1 min warm on the build box, against 5-11 min for the
+  fat-LTO release build; identical streams); CPU timing keeps the release build. Build
+  your own target dir only for code you have changed, and then on the build box.
 - **Landing:** only through `tools/dev/land.sh` (below). Never `merge
   --ff-only` by hand, `update-ref`, `branch -f` or push to
   `main`.
@@ -483,22 +489,29 @@ arrivals touch your files. Nobody waits on anybody else's checks. The revert gua
 conflict or a failed pre-land check refuses (fix and rerun). The integration worktree is resynced
 after each landing when it is merely stale (`run/land-logs/integration-sync.log`).
 
-The pre-land cargo calls all build into one shared, warm target dir,
-`~/nanocodec-data/targets/land-shared`, never the lander's own: one lander at a time holds it
-(a flock on `locks/land-shared`; a second prints that it waits), with `CARGO_BUILD_JOBS=8`
-and each cargo call in a `systemd-run --user --scope` of `MemoryMax=8G`, `MemoryHigh=7G`
-(2026-11-27: several landers checking at once from cold target dirs, 4-6.6 GB of rustc each,
-ran the PC out of memory). The ~90 s budget counts from taking the lock.
+The pre-land cargo calls build into one of two shared, warm target dirs,
+`~/nanocodec-data/targets/land-shared-{1,2}`, never the lander's own: one lander at a time
+holds each (a flock on `locks/land-shared-N`; a third lander prints that it waits and takes
+whichever frees first), with `CARGO_BUILD_JOBS=8` and each cargo call in a
+`systemd-run --user --scope` of `MemoryMax=15G`, `MemoryHigh=13G` (2026-11-27: several
+landers checking at once from cold target dirs, 4-6.6 GB of rustc each, ran the PC out of
+memory). The ~90 s budget counts from taking the lock. A change to nc-dsp, nc-web or
+nc-checkasm is also linted for aarch64 and wasm32 (SIMD128), a few seconds incremental. A
+clippy failure whose diagnostics are all in files the candidate does not change, and that
+the base fails too (a direct merge), is printed loudly and does not refuse the landing; the
+verifier lists it for its owner.
 
 When a landing changes an input of the generated site data (`eval/nceval/site.py` `INPUTS`),
 land.sh regenerates `web/results/data/*.json` and the examples and commits them
 on top (author `land.sh`); nobody runs `nceval.site` by hand and nothing checks them for staleness.
 
 Everything else runs after landing in `tools/dev/land.sh --verify [streams|tests]` (the coordinator
-runs it; each part in its own worktree and target, skipped while already running). **streams**:
+runs it; each part in its own worktree and target, skipped while already running, except that
+one streams caller waits for the running one and then checks the newer head). **streams**:
 landing conformance alone, minutes; success writes `run/verified-streams-head`, which mirrors and
 publishing use; failure writes `run/verify-failed` and is the only failure that reverts.
-**tests**: fmt, clippy, workspace tests, checkasm, the browser module and page tests, the eval
+**tests**: fmt, clippy (host, aarch64 and wasm32 of the changed crates; until 2026-11-28 the
+cross-target lints ran nightly only), workspace tests, checkasm, the browser module and page tests, the eval
 suite; success writes `run/verified-head`; failure appends `head base log` to `run/fix-forward`,
 fixed forward by the change's owner, never reverted. `NC_LAND_MODE=full` runs the
 verifier's checks in your own tree before landing, for a change you consider risky.

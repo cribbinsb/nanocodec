@@ -35,9 +35,9 @@
 # to land; after a landing it is moved to the new head when it was clean at an
 # older commit (a stale index otherwise failed every later fast-forward).
 #
-# The pre-land cargo calls share one warm target dir, LAND_TARGET_NAME under
-# ~/nanocodec-data/targets, taken by one lander at a time (a flock; landers
-# already queue on the ref swap), at most LAND_BUILD_JOBS jobs, each cargo
+# The pre-land cargo calls share LAND_SLOTS warm target dirs, LAND_TARGET_NAME-N under
+# ~/nanocodec-data/targets, each taken by one lander at a time (a flock; a waiter takes
+# whichever frees first), at most LAND_BUILD_JOBS jobs, each cargo
 # call in a scope of LAND_MEM_MAX (throttled from LAND_MEM_HIGH). 2026-11-27:
 # landers checking from their own cold target dirs, several at once at 4-6.6 GB
 # of rustc each, ran the PC out of memory.
@@ -68,6 +68,8 @@ DEFAULT_CHECK_BUDGET=90
 DEFAULT_PYTEST_WORKERS=4
 #: Seconds the revert guard may take (git blame of the touched files).
 GUARD_TIMEOUT=60
+#: Seconds between a waiting lander's tries for a free shared target slot.
+SLOT_POLL_SECONDS=2
 #: Seconds a lander waits to resync the integration worktree (a few git calls).
 SYNC_LOCK_TIMEOUT=30
 #: First-parent commits searched for the one a stale integration index matches.
@@ -272,18 +274,19 @@ take_build_slot() {
     local slot
     mkdir -p "$data_root/locks"
     # LAND_SLOTS shared targets, each taken by one lander at a time: two landers check at once
-    # (2 x LAND_MEM_MAX stays well inside the PC), the rest wait for the first slot to free.
-    for ((slot = 1; slot <= LAND_SLOTS; slot++)); do
-        exec {lock_fd}>"$data_root/locks/$LAND_TARGET_NAME-$slot"
-        flock -n "$lock_fd" && break
-        exec {lock_fd}>&-
+    # (2 x LAND_MEM_MAX stays well inside the PC), the rest take whichever slot frees first
+    # (until 2026-11-28 a waiter queued on slot 1 alone while slot 2 sat free).
+    local waiting=0
+    while true; do
+        for ((slot = 1; slot <= LAND_SLOTS; slot++)); do
+            exec {lock_fd}>"$data_root/locks/$LAND_TARGET_NAME-$slot"
+            flock -n "$lock_fd" && break 2
+            exec {lock_fd}>&-
+        done
+        ((waiting)) || printf '== waiting for another lander'"'"'s checks (all %d shared target slots busy)\n' "$LAND_SLOTS"
+        waiting=1
+        sleep "$SLOT_POLL_SECONDS"
     done
-    if ((slot > LAND_SLOTS)); then
-        slot=1
-        exec {lock_fd}>"$data_root/locks/$LAND_TARGET_NAME-$slot"
-        printf '== waiting for another lander'"'"'s checks (shared target slot %d)\n' "$slot"
-        flock "$lock_fd"
-    fi
     export CARGO_TARGET_DIR=$data_root/targets/$LAND_TARGET_NAME-$slot
     # The shared target holds another worktree's builds of the same crates, and cargo's
     # freshness check compares source mtimes, not paths: a lander whose sources are older
@@ -291,6 +294,41 @@ take_build_slot() {
     # nc_encoder" in clippy after cargo check passed). Touching this tree's workspace
     # sources inside the lock rebuilds the workspace crates; dependencies stay warm.
     find crates -name '*.rs' -o -name Cargo.toml -o -name build.rs | xargs -r touch
+}
+
+# `lint NAME BASE CARGO-ARGS...`: a clippy call of the pre-land checks. A failure whose
+# diagnostics are all in files this candidate does not change, and that the base fails
+# too, is the integration branch's own (a direct merge, 2026-11-27/28: it refused every
+# lander of those crates until fixed): it is reported loudly and does not refuse the
+# landing; the verifier's clippy lists it for its owner. Anything else refuses.
+lint() {
+    local name=$1 base=$2 out flagged mine status=0
+    shift 2
+    out=$(mktemp "${TMPDIR:-/tmp}/nanocodec-land-lint-XXXXXX")
+    timed "$name" cargo "$@" --message-format=short -- -D warnings >"$out" 2>&1 || status=$?
+    cat "$out"
+    if ((status == 0)); then rm -f -- "$out"; return 0; fi
+    flagged=$(grep -oE '^[^ :]+\.rs:[0-9]+:[0-9]+: (error|warning)' "$out" | cut -d: -f1 | sort -u)
+    rm -f -- "$out"
+    mine=$(git diff --name-only "$base" HEAD | sort -u)
+    if [[ -z "$flagged" ]] || [[ -n "$(comm -12 <(printf '%s\n' "$flagged") <(printf '%s\n' "$mine"))" ]]; then
+        return 1
+    fi
+    printf '== %s failed only in files this change does not touch: checking the base %s\n' "$name" "${base:0:9}"
+    local tree base_fails=0
+    tree=$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-land-lintbase-XXXXXX")
+    git worktree add --quiet --detach "$tree" "$base"
+    (cd "$tree" && cargo "$@" --quiet -- -D warnings >/dev/null 2>&1) || base_fails=1
+    git worktree remove --force "$tree"
+    if ((base_fails)); then
+        printf '!!! %s FAILS ON %s %s ITSELF (not this change): %s\n' "$name" "$target" "${base:0:9}" \
+            "$(tr '\n' ' ' <<<"$flagged")"
+        printf '!!! landing anyway; fix it forward (the verifier lists it in run/fix-forward)\n'
+        # the shared target now holds the base's build: rebuild this tree's crates next
+        find crates -name '*.rs' -o -name Cargo.toml -o -name build.rs | xargs -r touch
+        return 0
+    fi
+    return 1
 }
 
 # What cannot wait (header, step 2), on HEAD against base $1.
@@ -325,8 +363,19 @@ pre_land_checks() {
     if ((${#tested[@]})); then
         timed "fmt ${tested[*]}" cargo fmt --check "${tested[@]}" ||
             die "cargo fmt --check failed (run cargo fmt): not landed"
-        timed "clippy (gate) ${tested[*]}" cargo clippy --profile gate --quiet --all-targets "${tested[@]}" -- -D warnings ||
+        lint "clippy (gate) ${tested[*]}" "$1" clippy --profile gate --quiet --all-targets "${tested[@]}" ||
             die "clippy failed: not landed"
+        # The NEON and SIMD128 kernels compile only for their own targets: a kernel change
+        # lints there too (a few seconds incremental), so a cross-target break never lands
+        # to stop the verifier (2026-11-28: these lints ran only nightly).
+        if [[ " ${plan[touched]:-} " =~ " "(nanocodec-dsp|nanocodec-web|nc-checkasm)" " ]]; then
+            lint "clippy (aarch64) ${tested[*]}" "$1" clippy --profile gate --quiet --all-targets \
+                --target aarch64-unknown-linux-gnu "${tested[@]}" ||
+                die "aarch64 clippy failed: not landed"
+            RUSTFLAGS="-C target-feature=+simd128" lint "clippy (wasm32) ${tested[*]}" "$1" clippy \
+                --profile gate --quiet --all-targets --target wasm32-wasip1 "${tested[@]}" ||
+                die "wasm32 clippy failed: not landed"
+        fi
         # Feature builds (`analysis`): code behind a feature broke the verifier's
         # web build twice on 2026-11-16 while the default build passed here.
         timed "cargo check --all-features ${tested[*]}" cargo check --profile gate --quiet --all-features "${tested[@]}" ||
@@ -433,7 +482,17 @@ verify_streams() {
     local state=$data_root/run/verified-streams-head failed=$data_root/run/verify-failed
     local head base log scope tree status=0
     exec 8>>"$data_root/run/verify-streams.lock"
-    flock -n 8 || { printf '== a streams verifier is already running\n'; return 0; }
+    if ! flock -n 8; then
+        # One caller waits for the running verifier and then checks the head as it is by
+        # then (2026-11-28: a skipped call left newer heads unverified, and mirrors and
+        # publishing waiting, until the next hourly run); any further caller is covered
+        # by that one and skips.
+        exec 6>>"$data_root/run/verify-streams.next.lock"
+        flock -n 6 || { printf '== a streams verifier is already running (and one waiting)\n'; return 0; }
+        printf '== another streams verifier is running: waiting to check the newer head after it\n'
+        flock 8
+        exec 6>&-
+    fi
     head=$(git rev-parse "$target")
     base=$(cat "$state" 2>/dev/null || cat "$data_root/run/verified-head" 2>/dev/null || git rev-parse "$target~1")
     if [[ "$head" == "$base" ]]; then

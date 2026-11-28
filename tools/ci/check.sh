@@ -69,6 +69,10 @@ need_target() {
     rustup target list --installed 2>/dev/null | grep -qx "$1" || missing+=("rust target $1")
 }
 command -v cargo >/dev/null || missing+=(cargo)
+if ! $full_only; then  # the quick steps' cross-target clippy
+    need_target aarch64-unknown-linux-gnu
+    need_target wasm32-wasip1
+fi
 if selected nc-web && [[ "${NC_BROWSER_TESTS:-1}" == 1 ]]; then
     command -v node >/dev/null || missing+=(node)
     need_target wasm32-unknown-unknown
@@ -83,7 +87,6 @@ if ! $quick; then
     command -v node >/dev/null || missing+=(node)
     need_target wasm32-wasip1
     need_target wasm32-unknown-unknown
-    need_target aarch64-unknown-linux-gnu
 fi
 if ((${#missing[@]})); then
     printf 'check.sh preflight: missing: %s\n' "${missing[*]}" >&2
@@ -102,6 +105,16 @@ quick_steps() {
 
     step "clippy (host): ${crates:-workspace}"
     cargo clippy "${selection[@]}" --all-targets -- -D warnings
+
+    # The NEON and SIMD128 kernels compile only for their targets: until 2026-11-28 these
+    # lints ran nightly alone, so a break landed in the day stayed until the next night.
+    # Incremental on the verifier's warm target they take ~6 s each (19 s and 18 s for the
+    # whole workspace, measured on the build box, 2026-11-28).
+    step "clippy (aarch64 cross-check): ${crates:-workspace}"
+    cargo clippy "${selection[@]}" --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
+    step "clippy (wasm32, SIMD128): ${crates:-workspace}"
+    RUSTFLAGS="-C target-feature=+simd128" \
+        cargo clippy "${selection[@]}" --all-targets --target wasm32-wasip1 -- -D warnings
 
     step "tests: ${crates:-workspace}"
     # gate-test (Cargo.toml): optimised like gate, with debug assertions and overflow
@@ -144,9 +157,8 @@ if ! $quick; then
     cargo build --release --quiet -p nanocodec-cli
     NC_NANOCODEC_BIN="$target_dir/release" python3 tools/ci/syntax_stress.py --quick
 
-    step "clippy + build (wasm32, SIMD128)"
+    step "build (wasm32, SIMD128)"
     export RUSTFLAGS="-C target-feature=+simd128"
-    cargo clippy --workspace --all-targets --target wasm32-wasip1 -- -D warnings
     cargo build --release --quiet -p nanocodec-dsp --target wasm32-unknown-unknown
     cargo build --release --quiet -p nc-checkasm --target wasm32-wasip1
     unset RUSTFLAGS
@@ -168,9 +180,6 @@ if ! $quick; then
     step "analysis feature (clippy + tests)"
     cargo clippy -p nanocodec-cli -p nanocodec-web --features analysis --all-targets -- -D warnings
     cargo test -p nanocodec-common -p nanocodec-hevc -p nanocodec-h264 -p nanocodec-av1 -p nanocodec-vp9 -p nanocodec-vvc -p nanocodec-av2 -p nanocodec-cli --features analysis --quiet
-
-    step "clippy (aarch64 cross-check)"
-    cargo clippy --workspace --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
 
     step "H.264 decoder conformance (fails without the downloaded streams)"
     tools/ci/h264_conformance.sh
