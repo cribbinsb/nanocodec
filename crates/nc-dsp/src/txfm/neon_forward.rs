@@ -102,6 +102,7 @@ macro_rules! column_lanes {
 
         impl ForwardWords for $column {
             const LANES: usize = 8;
+            const WIDE_32_ROWS: bool = true;
             type Norm = uint16x8_t;
             type Wide = I32x4;
 
@@ -781,12 +782,12 @@ mod tests {
                         "production dispatch equals measured91 narrow-helper oracle"
                     );
                     let all_batches = narrow_forward::kept(n) as u32 / 8;
-                    if n != 16 && pattern == 0 {
+                    if n == 64 && pattern == 0 {
                         assert!(
                             batches < all_batches,
                             "dense DC must exercise wide fallback"
                         );
-                    } else if n == 16 || pattern == 4 {
+                    } else if n < 64 || pattern == 4 {
                         assert_eq!(batches, all_batches, "every row batch stays in word lanes");
                     }
                 }

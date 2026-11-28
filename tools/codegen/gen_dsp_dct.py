@@ -300,34 +300,41 @@ def inverse32_half_schedule(full: str) -> str:
             + "\n".join(halves[1] + halves[0]) + "\n    // stage 9" + merge)
 
 
-def forward16_wide_dc(full: str) -> str:
-    """Widen the last DC and half-frequency rotations in word rows."""
-    declaration = "pub(crate) fn fdct16_with_sum<V: super::forward_lanes::ForwardLanes>("
-    implementation = "fn fdct16_impl<V: super::forward_lanes::ForwardLanes, const WIDE_DC: bool>("
-    assert full.count(declaration) == 1
-    full = full.replace(declaration, implementation)
+NARROW_FORWARD_CFG = """#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    test
+))]"""
+
+
+def widen_dc_rotations(full: str, dest: str, src: str) -> str:
+    """Widen the final DC and half-frequency rotation where requested."""
     pairs = [
-        "cospi[32], output[0], cospi[32], output[1], cos_bit",
-        "-cospi[32], output[1], cospi[32], output[0], cos_bit",
+        f"cospi[32], {src}[0], cospi[32], {src}[1], cos_bit",
+        f"-cospi[32], {src}[1], cospi[32], {src}[0], cos_bit",
     ]
     for index, args in enumerate(pairs):
-        old = f"step[{index}] = V::half_btf({args});"
+        old = f"{dest}[{index}] = V::half_btf({args});"
         assert full.count(old) == 1
         full = full.replace(
             old,
-            f"step[{index}] = if WIDE_DC {{\n"
+            f"{dest}[{index}] = if WIDE_DC {{\n"
             f"        V::half_btf_wide({args})\n"
             f"    }} else {{\n"
             f"        V::half_btf({args})\n"
             "    };",
         )
+    return full
+
+
+def forward16_wide_dc(full: str) -> str:
+    declaration = "pub(crate) fn fdct16_with_sum<V: super::forward_lanes::ForwardLanes>("
+    implementation = "fn fdct16_impl<V: super::forward_lanes::ForwardLanes, const WIDE_DC: bool>("
+    assert full.count(declaration) == 1
+    full = widen_dc_rotations(full.replace(declaration, implementation), "step", "output")
     wrappers = """/// 16-point word-row graph with the final DC pair multiplied at wider precision.
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128"),
-    test
-))]
+__NARROW_FORWARD_CFG__
 #[inline(always)]
 pub(crate) fn fdct16_wide_dc<V: super::forward_lanes::ForwardLanes>(
     input: &[V; 16],
@@ -349,8 +356,27 @@ pub(crate) fn fdct16_with_sum<V: super::forward_lanes::ForwardLanes>(
     fdct16_impl::<V, false>(input, output, cospi, cos_bit)
 }
 """
-    return wrappers + "\n" + full
+    return wrappers.replace("__NARROW_FORWARD_CFG__", NARROW_FORWARD_CFG) + "\n" + full
 
+
+def forward32_wide_dc(full: str) -> str:
+    full = full.replace("const LOW16: bool>(", "const LOW16: bool, const WIDE_DC: bool>(")
+    for low in ("true", "false"):
+        full = full.replace(f"fdct32_impl::<V, {low}>", f"fdct32_impl::<V, {low}, false>")
+    full = widen_dc_rotations(full, "output", "step")
+    wrapper = """/// 32-point word-row graph with the final DC pair multiplied at wider precision.
+__NARROW_FORWARD_CFG__
+#[inline(always)]
+pub(crate) fn fdct32_wide_dc<V: super::forward_lanes::ForwardLanes, const LOW16: bool>(
+    input: &[V; 32],
+    output: &mut [V; 32],
+    cospi: &[i32; 64],
+    cos_bit: u32,
+) {
+    fdct32_impl::<V, LOW16, true>(input, output, cospi, cos_bit);
+}
+"""
+    return wrapper.replace("__NARROW_FORWARD_CFG__", NARROW_FORWARD_CFG) + "\n" + full
 
 def main() -> None:
     libaom, out_path = Path(sys.argv[1]), Path(sys.argv[2])
@@ -376,6 +402,8 @@ def main() -> None:
             translated = forward16_wide_dc(translated)
         if rust_name in ("fdct32", "fdct64"):
             translated = forward_low_half_specialization(translated, size)
+        if rust_name == "fdct32":
+            translated = forward32_wide_dc(translated)
         parts.append(translated)
         parts.append("")
         if rust_name == "idct32":

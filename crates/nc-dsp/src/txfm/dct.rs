@@ -273,6 +273,23 @@ fn fdct16_impl<V: super::forward_lanes::ForwardLanes, const WIDE_DC: bool>(
     sum
 }
 
+/// 32-point word-row graph with the final DC pair multiplied at wider precision.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    test
+))]
+#[inline(always)]
+pub(crate) fn fdct32_wide_dc<V: super::forward_lanes::ForwardLanes, const LOW16: bool>(
+    input: &[V; 32],
+    output: &mut [V; 32],
+    cospi: &[i32; 64],
+    cos_bit: u32,
+) {
+    fdct32_impl::<V, LOW16, true>(input, output, cospi, cos_bit);
+}
+
 /// Full 32-point graph retained as the scalar/reference implementation.
 #[inline(always)]
 pub(crate) fn fdct32<V: super::forward_lanes::ForwardLanes>(
@@ -281,7 +298,7 @@ pub(crate) fn fdct32<V: super::forward_lanes::ForwardLanes>(
     cospi: &[i32; 64],
     cos_bit: u32,
 ) {
-    fdct32_impl::<V, false>(input, output, cospi, cos_bit);
+    fdct32_impl::<V, false, false>(input, output, cospi, cos_bit);
 }
 
 /// Exact low16 outputs; entries16..31 are scratch and must not be consumed.
@@ -292,7 +309,7 @@ pub(crate) fn fdct32_low16<V: super::forward_lanes::ForwardLanes>(
     cospi: &[i32; 64],
     cos_bit: u32,
 ) {
-    fdct32_impl::<V, true>(input, output, cospi, cos_bit);
+    fdct32_impl::<V, true, false>(input, output, cospi, cos_bit);
 }
 
 /// Full 32-point transform, returning the input sum before DC rounding.
@@ -303,12 +320,12 @@ pub(crate) fn fdct32_with_sum<V: super::forward_lanes::ForwardLanes>(
     cospi: &[i32; 64],
     cos_bit: u32,
 ) -> V {
-    fdct32_impl::<V, false>(input, output, cospi, cos_bit)
+    fdct32_impl::<V, false, false>(input, output, cospi, cos_bit)
 }
 
 /// libaom `av1_fdct32` on every lane (GENERATED; see module docs).
 #[inline(always)]
-fn fdct32_impl<V: super::forward_lanes::ForwardLanes, const LOW16: bool>(
+fn fdct32_impl<V: super::forward_lanes::ForwardLanes, const LOW16: bool, const WIDE_DC: bool>(
     input: &[V; 32],
     output: &mut [V; 32],
     cospi: &[i32; 64],
@@ -450,9 +467,17 @@ fn fdct32_impl<V: super::forward_lanes::ForwardLanes, const LOW16: bool>(
     step[31] = output[31];
     // stage 5
     let sum = step[0].add(step[1]);
-    output[0] = V::half_btf(cospi[32], step[0], cospi[32], step[1], cos_bit);
+    output[0] = if WIDE_DC {
+        V::half_btf_wide(cospi[32], step[0], cospi[32], step[1], cos_bit)
+    } else {
+        V::half_btf(cospi[32], step[0], cospi[32], step[1], cos_bit)
+    };
     if !LOW16 {
-        output[1] = V::half_btf(-cospi[32], step[1], cospi[32], step[0], cos_bit);
+        output[1] = if WIDE_DC {
+            V::half_btf_wide(-cospi[32], step[1], cospi[32], step[0], cos_bit)
+        } else {
+            V::half_btf(-cospi[32], step[1], cospi[32], step[0], cos_bit)
+        };
     }
     output[2] = V::half_btf(cospi[48], step[2], cospi[16], step[3], cos_bit);
     if !LOW16 {

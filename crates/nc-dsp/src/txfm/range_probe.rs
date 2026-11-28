@@ -336,6 +336,45 @@ fn forward_16_widened_dc_rows_fit_8bit_columns() {
     });
 }
 
+/// The full and low-frequency AV1/VP9 word rows fit after widening the
+/// final DC pair. The bounded transform's L1 sum also fits in `u16`.
+#[test]
+#[allow(
+    clippy::large_stack_arrays,
+    reason = "the range proof has a dedicated large stack"
+)]
+fn forward_32_widened_dc_rows_fit_8bit_columns() {
+    const INPUT_MAX: i128 = 255 << 2;
+    with_large_stack(|| {
+        let input = core::array::from_fn(Gain::input);
+        let mut columns = [Gain::zero(); 32];
+        dct::fdct32(&input, &mut columns, &COSPI_12, 12);
+        let row_input = columns
+            .iter()
+            .map(|value| {
+                let (_, gain) = value.gains();
+                let bound = (INPUT_MAX * gain + value.error + SCALE - 1) / SCALE;
+                // The rounded four-bit middle shift.
+                (bound + 8) >> 4
+            })
+            .max()
+            .unwrap();
+        let (_, full_limit) = output_limits::<32>(
+            |x, y| dct::fdct32_wide_dc::<_, false>(x, y, &COSPI_12, 12),
+            32,
+        );
+        let (_, low_limit) = output_limits::<32>(
+            |x, y| {
+                dct::fdct32_wide_dc::<_, true>(x, y, &COSPI_12, 12);
+                y[16..].fill(Gain::zero());
+            },
+            32,
+        );
+        assert!(row_input <= full_limit.min(low_limit));
+        assert!(32 * row_input <= i128::from(u16::MAX));
+    });
+}
+
 /// Bound the actual column outputs before checking the row graph, rather
 /// than assuming independent full-range i16 row inputs.
 #[test]

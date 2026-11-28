@@ -22,8 +22,10 @@
 //!   final pair of DC rotations, as in SVT-AV1's low-depth word rows (see
 //!   `THIRD_PARTY.md`). The widened products let it cover every legal
 //!   middle-shifted column. The bounded form checks the same L1 zero
-//!   threshold. For 32- and 64-point rows, [`NARROW_ROW_L1_LIMIT`] keeps
-//!   every node in `i16`. Larger batches take [`ForwardWords::wide_rows`].
+//!   threshold. Arm applies the same precision choice to 32-point rows.
+//!   Other 32-point word rows and the 64-point rows use the
+//!   [`NARROW_ROW_L1_LIMIT`] guard. Larger batches take
+//!   [`ForwardWords::wide_rows`] on the same input.
 //! - **Outputs.** The word-row outputs are graph nodes, so they
 //!   fit `i16` and equal libaom's (whose 16-bit store never saturates,
 //!   `generic::tests::forward_outputs_fit_i16_with_margin`); the 64-point
@@ -62,6 +64,10 @@ pub(super) const fn kept(n: usize) -> usize {
 pub(crate) trait ForwardWords: ForwardLanes {
     /// Lines per vector (8 or 16); also the side of the transposed tiles.
     const LANES: usize;
+    /// Use widened DC products in the 32-point word rows. The Arm
+    /// schedule drops the precision guard. The tested x86 variant
+    /// had more vector stack traffic on normal inputs.
+    const WIDE_32_ROWS: bool = false;
     /// Per-lane L1 norms, saturating.
     type Norm: Copy;
     /// libaom-exact 32-bit lanes of the fallback row graph.
@@ -165,6 +171,7 @@ fn mid_shift<V: ForwardWords, const N: usize>(column: V) -> V {
 fn row_dct<V: ForwardLanes, const N: usize, const KEEP: usize>(
     x: &[V; MAX_POINTS],
     y: &mut [V; MAX_POINTS],
+    wide_32_rows: bool,
 ) {
     match N {
         16 => dct::fdct16_wide_dc(
@@ -173,6 +180,15 @@ fn row_dct<V: ForwardLanes, const N: usize, const KEEP: usize>(
             cospi(12),
             12,
         ),
+        32 if wide_32_rows => {
+            let x = x[..32].try_into().unwrap();
+            let y = (&mut y[..32]).try_into().unwrap();
+            if KEEP == 16 {
+                dct::fdct32_wide_dc::<V, true>(x, y, cospi(12), 12);
+            } else {
+                dct::fdct32_wide_dc::<V, false>(x, y, cospi(12), 12);
+            }
+        }
         32 if KEEP == 16 => dct::fdct32_low16(
             x[..32].try_into().unwrap(),
             (&mut y[..32]).try_into().unwrap(),
@@ -377,6 +393,7 @@ unsafe fn row_pass<V: ForwardWords, const N: usize, const RASTER: bool, const KE
     out: &mut [i16],
 ) -> u32 {
     let coded = kept(N);
+    let check_word_range = !(N == 16 || (N == 32 && V::WIDE_32_ROWS));
     let mut input = [V::splat(0); MAX_POINTS];
     let mut output = input;
     let mut narrow_batches = 0;
@@ -385,16 +402,16 @@ unsafe fn row_pass<V: ForwardWords, const N: usize, const RASTER: bool, const KE
         for (c, column) in input[..N].iter_mut().enumerate() {
             let value = V::load(&buf[c * KEEP + r0..]);
             *column = value;
-            if N != 16 {
+            if check_word_range {
                 l1 = value.accumulate_l1(l1);
             }
         }
-        if N != 16 && !V::within_limit(l1, NARROW_ROW_L1_LIMIT as u16) {
+        if check_word_range && !V::within_limit(l1, NARROW_ROW_L1_LIMIT as u16) {
             V::wide_rows::<N, RASTER, KEEP>(buf, r0, out);
             continue;
         }
         narrow_batches += 1;
-        row_dct::<V, N, KEEP>(&input, &mut output);
+        row_dct::<V, N, KEEP>(&input, &mut output, V::WIDE_32_ROWS);
         if N == 64 {
             // libaom `fwd_shift_64x64[2]`; the smaller sizes have none.
             for value in &mut output[..KEEP] {
@@ -438,7 +455,7 @@ pub(super) fn wide_row_batch<W: I32Lanes, const N: usize, const RASTER: bool, co
         for (c, column) in x[..N].iter_mut().enumerate() {
             *column = W::load_i16(&buf[c * KEEP + first..]);
         }
-        row_dct::<W, N, KEEP>(&x, &mut y);
+        row_dct::<W, N, KEEP>(&x, &mut y, false);
         if N == 64 {
             // libaom `fwd_shift_64x64[2]`.
             for value in &mut y[..KEEP] {
