@@ -161,7 +161,9 @@ def heartbeat_problems(directory: Path, now: float, alive=pid_alive) -> list[Pro
         problem = judge(beat, now, alive)
         if problem is not None:
             found.append(problem)
-        found += over_plan(beat, now)
+        # A dead job is reported once as DIED; it is not also "over its plan" forever.
+        if problem is None or problem.kind != "DIED":
+            found += over_plan(beat, now)
     return found
 
 
