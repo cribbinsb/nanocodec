@@ -3,6 +3,7 @@ and a reclaim mid-round (nothing is rented, no GPU is used)."""
 import time
 import argparse
 import json
+import threading
 import sys
 from pathlib import Path
 
@@ -533,46 +534,6 @@ def test_a_26_command_round_is_one_box_job(tmp_path, monkeypatch):
     assert gpuscore.rounds_spent(tmp_path / "rounds.jsonl") == pytest.approx(0.02)
 
 
-def test_the_box_is_released_after_the_grace_and_its_idle_tail_counted(tmp_path):
-    """2026-11-24: the box's 10-min idle tail (~$0.03) cost more than a 6-quick batch's
-    round ($0.021); the broker stops it after the grace unless another job is on it."""
-    log, now, calls = tmp_path / "rounds.jsonl", [1000.0], []
-
-    def call(argv):
-        calls.append(argv)
-        if "--encode-rounds" in argv:
-            with log.open("a") as out:
-                out.write(json.dumps({"warm_box": "i-1", "spot_usd_per_hour": 0.18,
-                                      "estimated_usd": 0.021}) + "\n")
-        return 0
-    broker = gpuscore.RoundBroker(tmp_path, log, None, call, grace_s=120, clock=lambda: now[0])
-    broker.run_round([{"command": ["x"]}])
-    now[0] += 60
-    assert not broker.release()  # within the grace: a follow-up round may still come
-    now[0] += 61
-    assert broker.release()
-    assert calls[-1][-3:] == ["stop-if-idle", "--background", "i-1"]
-    tail = json.loads(log.read_text().splitlines()[-1])
-    assert tail["idle_tail_s"] == 121 and tail["estimated_usd"] == pytest.approx(0.18 * 121 / 3600, abs=1e-4)
-    assert gpuscore.rounds_spent(log) == pytest.approx(0.021 + tail["estimated_usd"])
-    assert not broker.release(force=True)  # released once
-
-
-def test_a_box_another_job_uses_is_left_to_its_idle_timer(tmp_path):
-    log = tmp_path / "rounds.jsonl"
-
-    def call(argv):
-        if "--encode-rounds" in argv:
-            log.write_text(json.dumps({"warm_box": "i-2", "spot_usd_per_hour": 0.18,
-                                       "estimated_usd": 0.02}) + "\n")
-            return 0
-        return 1  # stop-if-idle: a job is on it
-    broker = gpuscore.RoundBroker(tmp_path, log, None, call)
-    broker.run_round([{"command": ["x"]}])
-    assert not broker.release(force=True)
-    assert len(log.read_text().splitlines()) == 1  # no tail charged to this batch
-
-
 def test_stop_if_idle_stops_only_a_box_with_no_job(tmp_path, monkeypatch):
     import aws_warm
     monkeypatch.setattr(aws_warm, "REGISTRY", tmp_path / "warm")
@@ -647,10 +608,10 @@ def test_ledger_rows_say_where_they_were_scored(monkeypatch, tmp_path):
     assert seen[0]["source"] == f"quick.json; scored on {aws_measure.SCORED_GPU}"
 
 
-def test_the_box_is_held_while_commands_still_score(tmp_path):
-    """2026-11-25: a staged screen's box stopped 2 min into a 9.5-min scoring pass, and its
-    next level's round waited ~10 min for a fresh box. While a command runs, the broker
-    keeps the box (renewing its idle timer) and releases it only once none runs."""
+def test_the_box_is_held_while_commands_still_score_then_left_to_its_idle_timer(tmp_path):
+    """2026-11-25: a staged screen's box stopped 2 min into a 9.5-min scoring pass. While a
+    command runs, the broker renews the box's idle timer; after the run the box is left to
+    that timer for the next screen (coordinator, 2026-11-28), never stopped by the broker."""
     log, now, calls = tmp_path / "rounds.jsonl", [1000.0], []
 
     def call(argv):
@@ -660,14 +621,16 @@ def test_the_box_is_held_while_commands_still_score(tmp_path):
                 out.write(json.dumps({"warm_box": "i-3", "spot_usd_per_hour": 0.18,
                                       "estimated_usd": 0.02}) + "\n")
         return 0
-    broker = gpuscore.RoundBroker(tmp_path, log, None, call, grace_s=120, clock=lambda: now[0])
+    broker = gpuscore.RoundBroker(tmp_path, log, None, call, clock=lambda: now[0])
     broker.run_round([{"command": ["x"]}])
-    now[0] += 600  # past the grace, but a command still scores
-    assert not broker.release(running=1)
+    now[0] += 600
     assert broker.hold(running=1)
     assert calls[-1][-2:] == ["hold", "i-3"]
     now[0] += 10
     assert not broker.hold(running=1)  # renewed at most every HOLD_EVERY_SECONDS
     assert not broker.hold(running=0)  # nothing runs: nothing to hold for
-    assert broker.release(running=0)
-    assert calls[-1][-3:] == ["stop-if-idle", "--background", "i-3"]
+    done = threading.Event()
+    done.set()
+    broker.serve(lambda: 0, done)
+    assert not any("stop-if-idle" in argv for argv in calls)
+

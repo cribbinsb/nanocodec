@@ -1115,8 +1115,10 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     batch's first round (`nceval.quick.encode_ahead`: nothing is scored there, so L1 cannot
     stage the probes); the PC still scores the probes only when L1 does not kill. A landing
     that changes the build starts its aarch64 gate build in the background
-    (`aws_cpu_ab.py prebuild`), and a run's box is stopped in the background at its end
-    (`aws_warm.py stop-if-idle --background`).
+    (`aws_cpu_ab.py prebuild`). A run's box is left to its 10-min idle timer for the next
+    screen (coordinator: ~$0.03 against ~1.5 min for a fresh box), and a box job is polled
+    after a tenth of its time so far (1-20 s; every 20 s before, which made each short
+    stage take at least 20 s).
   - **Guards (all tested in `eval/tests/test_gpuscore.py`).** At least 8 GB of GPU memory
     free to start, and 4 GB before each batch (3 min wait), at any hour (no fixed window).
     The disk budget before every batch. A guard or round that fails mid-run exits 75, and

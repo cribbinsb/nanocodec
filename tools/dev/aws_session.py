@@ -134,8 +134,14 @@ PUBLIC_IPV4_USD_PER_HOUR = 0.005
 #: Data out of AWS to the internet (downloads); uploads are free.
 EGRESS_USD_PER_GB = 0.09
 HOURS_PER_MONTH = 730
-#: How often a detached remote job is polled, and SSH connection settings.
+#: How often a detached remote job is polled, and SSH connection settings: after a tenth
+#: of its time so far (`poll_delay`), between FIRST_POLL_SECONDS and POLL_SECONDS. Until
+#: 2026-11-28 every poll waited POLL_SECONDS, so each short stage reported at its next
+#: 20 s tick: an encode round's prepare (a few seconds of work) showed as 21 s every time,
+#: and its run's end came up to 20 s late, about 40 s of each quick's ~2-min round.
 POLL_SECONDS = 20
+FIRST_POLL_SECONDS = 1
+POLL_SHARE = 0.1
 #: How often `Session.pulling` brings a running job's finished files back.
 PULL_SECONDS = 60
 #: How often `Session.pulling` looks for the spot interruption notice (AWS gives two
@@ -1080,7 +1086,8 @@ class Session:
 
     def _watch(self, log: str, timeout_minutes: float, stall_minutes: float,
                max_errors: int) -> None:
-        deadline = time.monotonic() + timeout_minutes * 60
+        started = time.monotonic()
+        deadline = started + timeout_minutes * 60
         shown, errors, last_news = 0, 0, time.monotonic()
         tail: list[str] = []
         while True:
@@ -1090,7 +1097,7 @@ class Session:
                 raise RemoteFailure(f"no result in {timeout_minutes} min", tail)
             if time.monotonic() - last_news > stall_minutes * 60:
                 raise RemoteFailure(f"no progress for {stall_minutes} min", tail)
-            time.sleep(POLL_SECONDS)
+            time.sleep(poll_delay(time.monotonic() - started))
             probe = self.ssh(f"cat {log}.status 2>/dev/null; echo ---; tail -n +{shown + 1} {log}",
                              check=False, quiet=True)
             if probe.returncode != 0:
@@ -1118,6 +1125,13 @@ class Session:
                 if status.strip() != "0":
                     raise RemoteFailure(f"exit status {status.strip()}", tail)
                 return
+
+
+def poll_delay(elapsed_s: float) -> float:
+    """The wait before the next poll of a job `elapsed_s` old: a tenth of its time so far,
+    so a stage is seen to end at most ~10 % late (POLL_SECONDS at most, FIRST_POLL_SECONDS
+    at least: each poll is one SSH round trip)."""
+    return min(POLL_SECONDS, max(FIRST_POLL_SECONDS, POLL_SHARE * elapsed_s))
 
 
 #: try_zones outcomes.

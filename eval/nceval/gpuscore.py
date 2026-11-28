@@ -77,15 +77,10 @@ ROUNDS_BUDGET_ENV = "NC_GPU_ROUNDS_BUDGET"
 #: running command is already waiting.
 GATHER_SECONDS = 20
 BROKER_POLL_SECONDS = 2
-#: After a run's last round, its box stays this long for a follow-up round that scoring
-#: may ask for, then is stopped unless another job is on it (`RoundBroker.release`):
-#: its idle timer would keep it 10 min, ~$0.03 on a c8g.8xlarge, more than a 6-quick
-#: batch's round ($0.021, 2026-11-24). The grace starts only once no command is running:
-#: while any command still scores, its next level may ask for another round, and a box
-#: released mid-run costs a fresh box's launch and setup (2026-11-25: a staged screen's
-#: box stopped 2 min into a 9.5-min scoring pass; its L2/L3 round waited ~10 min for a
-#: new box, against ~$0.03 for keeping it).
-RELEASE_GRACE_SECONDS = 120
+#: After a run's last round its box is left to its own idle timer (aws_warm IDLE_MINUTES),
+#: for the next screen of any agent (coordinator, 2026-11-28: ~$0.03 of idle tail for the
+#: ~1.5 min a fresh box costs the next quick is the right trade at the owner's pace
+#: targets). From 2026-11-24 to 28 the broker stopped it 2 min after the run.
 #: While commands still score, the broker renews the last round's box's idle timer this
 #: often (`aws_warm.py hold`), well inside the box's own IDLE_MINUTES: the box survives a
 #: long scoring pass for the next level's round, and if this PC dies the box still idles
@@ -711,14 +706,12 @@ class RoundBroker:
 
     def __init__(self, directory: Path, rounds_log: Path, budget_usd: float | None,
                  call: Callable[[list[str]], int] = subprocess.call,
-                 gather_s: float = GATHER_SECONDS, grace_s: float = RELEASE_GRACE_SECONDS,
-                 clock: Callable[[], float] = time.time):
+                 gather_s: float = GATHER_SECONDS, clock: Callable[[], float] = time.time):
         self.directory, self.rounds_log, self.budget = directory, rounds_log, budget_usd
-        self._call, self.gather_s, self.grace_s, self._clock = call, gather_s, grace_s, clock
+        self._call, self.gather_s, self._clock = call, gather_s, clock
         self.rounds = 0
-        #: The box of the last round, its $/h, and when that round ended (None: released,
-        #: or no round yet).
-        self._box: tuple[str, float, float] | None = None
+        #: The last round's box (None: no round yet).
+        self._box: str | None = None
         #: When the box's idle timer was last renewed (`hold`).
         self._held_at = 0.0
 
@@ -737,37 +730,12 @@ class RoundBroker:
                              *(["--tree-commit", commit] if commit else [])])
         last = self.last_round()
         if last.get("warm_box"):
-            self._box = (last["warm_box"], last.get("spot_usd_per_hour") or 0.0, self._clock())
+            self._box = last["warm_box"]
         return status
 
     def last_round(self) -> dict:
         lines = self.rounds_log.read_text().splitlines() if self.rounds_log.exists() else []
         return json.loads(lines[-1]) if lines else {}
-
-    def release(self, force: bool = False, running: int = 0) -> bool:
-        """Stop the last round's box once no command is `running` and `grace_s` has passed
-        since that round (`force`: now, the run has no more rounds to ask for), unless
-        another job is on it; its idle time until then goes into the rounds log, so the
-        batch's cost is the real one. Returns whether it was stopped."""
-        if self._box is None:
-            return False
-        box, price, ended = self._box
-        idle_s = self._clock() - ended
-        if not force and (running or idle_s < self.grace_s):
-            return False
-        self._box = None
-        # the run waits only for the box to be taken, not for its termination
-        if self._call([sys.executable, str(AWS_WARM), "stop-if-idle", "--background",
-                       box]) != 0:
-            print(f"gpu-score: warm box {box} is in use: left to its idle timer", flush=True)
-            return False
-        tail = round(price * idle_s / 3600, 4)
-        with self.rounds_log.open("a") as log:
-            log.write(json.dumps({"warm_box": box, "idle_tail_s": round(idle_s),
-                                  "estimated_usd": tail}) + "\n")
-        print(f"gpu-score: warm box {box} stopped after {idle_s:.0f} s idle (${tail})",
-              flush=True)
-        return True
 
     def hold(self, running: int) -> bool:
         """Renew the last round's box's idle timer while commands still run (at most every
@@ -775,8 +743,8 @@ class RoundBroker:
         if self._box is None or not running or self._clock() - self._held_at < HOLD_EVERY_SECONDS:
             return False
         self._held_at = self._clock()
-        if self._call([sys.executable, str(AWS_WARM), "hold", self._box[0]]) != 0:
-            print(f"gpu-score: could not renew warm box {self._box[0]}'s idle timer", flush=True)
+        if self._call([sys.executable, str(AWS_WARM), "hold", self._box]) != 0:
+            print(f"gpu-score: could not renew warm box {self._box}'s idle timer", flush=True)
             return False
         return True
 
@@ -800,10 +768,8 @@ class RoundBroker:
 
     def serve(self, running: Callable[[], int], done: threading.Event) -> None:
         while not (done.is_set() and not self.pending()):
-            if not self.serve_once(running()) and not self.release(running=running()) \
-                    and not self.hold(running()):
+            if not self.serve_once(running()) and not self.hold(running()):
                 time.sleep(BROKER_POLL_SECONDS)
-        self.release(force=True)
 
 
 def first_requests(spec: list[dict], directory: Path) -> list[dict]:

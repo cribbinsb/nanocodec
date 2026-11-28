@@ -1796,11 +1796,9 @@ def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = N
     rounds = [json.loads(line) for line in rounds_log.read_text().splitlines()] \
         if rounds_log.exists() else []
     rounds_usd = round(sum(r.get("estimated_usd") or 0.0 for r in rounds), 3)
-    tails = [r for r in rounds if "idle_tail_s" in r]  # a released box's idle time
-    rounds = [r for r in rounds if "idle_tail_s" not in r]
     say(f"the batch's encode rounds: {len(rounds)} round(s), "
-        f"{len({r.get('warm_box') for r in rounds})} box(es), ${rounds_usd} with "
-        f"{sum(r['idle_tail_s'] for r in tails)} s of idle tail")
+        f"{len({r.get('warm_box') for r in rounds})} box(es), ${rounds_usd}; the box is "
+        f"left to its idle timer")
     round_s = sum(60 * sum(r.get("stage_minutes", {}).values()) for r in rounds)
     counts = [max(r.get("points_back", 0), r.get("points_planned", 0)) for r in rounds]
     scoring = max(SCORE_BUDGET_FLOOR_S, SCORE_BUDGET_S_PER_POINT * sum(counts))

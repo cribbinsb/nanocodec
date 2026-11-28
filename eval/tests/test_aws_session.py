@@ -507,3 +507,10 @@ def test_the_ledger_summary_books_ended_rows_by_purpose_in_the_window():
     assert text.endswith("$    0.60  total")  # yesterday's bench row is outside the window
     by_purpose = aws_session.ledger_summary(charges, "2026-11-24", "2026-11-24T08:30", "purpose")
     assert "astra18-sve2-g4" in by_purpose and "astra18-kernels" not in by_purpose
+
+
+def test_a_detached_job_is_polled_after_a_tenth_of_its_time_so_far():
+    """2026-11-28: every poll waited 20 s, so a few-second stage showed as 21 s."""
+    assert aws_session.poll_delay(0) == aws_session.FIRST_POLL_SECONDS
+    assert aws_session.poll_delay(50) == 5
+    assert aws_session.poll_delay(3600) == aws_session.POLL_SECONDS
