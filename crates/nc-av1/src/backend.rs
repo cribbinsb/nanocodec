@@ -614,6 +614,9 @@ pub struct Av1Backend {
     /// `quant.rd_trim`: rate-aware trimming of coded luma blocks' plain
     /// levels while the trellis is off.
     rd_trim: Option<nc_encoder::RateTrim>,
+    /// `quant.rd_trim_chroma`: the rate check on inter chroma's plain
+    /// levels, which no trellis prices while `quant.trellis_chroma` is 0.
+    chroma_trim: Option<nc_encoder::RateTrim>,
     /// While the frame has light superblocks (`set_light_params`), the
     /// per-block settings not in use.
     alternate: Option<Alternate>,
@@ -1633,6 +1636,9 @@ impl CodecBackend for Av1Backend {
             final_scratch: final_cost::FinalScratch::default(),
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
+            chroma_trim: nc_encoder::RateTrim::chroma_from_params(&QuantParams::from_overrides(
+                &config.params,
+            )),
             alternate: None,
             filter_effort: FilterEffort::FULL,
             r1_refine: false,
@@ -5962,7 +5968,9 @@ impl Av1Backend {
         let planned_min_level = self.planned_min_level(plane);
         let trellis = self.trellis_block(block, plane, prediction, true);
         // The rate trim is a square-transform tool.
-        let rd_trim = self.rd_trim_for(plane).filter(|_| tx.is_square());
+        let rd_trim = self
+            .rd_trim_for(plane, prediction)
+            .filter(|_| tx.is_square());
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let inter = matches!(
@@ -6286,14 +6294,25 @@ impl Av1Backend {
     /// earlier leaves of the same tree have written theirs (an
     /// approximation of the coded-block flag's price only).
     /// The rate-aware trimming of a transform block of `plane` and its λ:
-    /// luma only, while the trellis is off.
-    fn rd_trim_for(&self, plane: PlaneIndex) -> Option<(nc_encoder::RateTrim, f64)> {
-        if self.trellis.is_some() || plane != PlaneIndex::Y {
-            return None;
+    /// luma while the trellis is off (`quant.rd_trim`), inter chroma while
+    /// no chroma trellis prices it (`quant.rd_trim_chroma`).
+    fn rd_trim_for(
+        &self,
+        plane: PlaneIndex,
+        prediction: &Prediction<'_>,
+    ) -> Option<(nc_encoder::RateTrim, f64)> {
+        let trim = if plane == PlaneIndex::Y {
+            self.rd_trim.filter(|_| self.trellis.is_none())
+        } else {
+            // Inter chroma's plain levels, unless the trellis prices them.
+            let inter = matches!(
+                prediction,
+                Prediction::Inter { .. } | Prediction::Compound(_)
+            );
+            let chroma_trellis = self.trellis.is_some_and(|t| t.chroma_scale.is_some());
+            self.chroma_trim.filter(|_| inter && !chroma_trellis)
         }
-        let trim = self
-            .rd_trim
-            .filter(|t| t.covers(self.kind == FrameKind::Key))?;
+        .filter(|t| t.covers(self.kind == FrameKind::Key))?;
         Some((trim, f64::from(self.lambda())))
     }
 

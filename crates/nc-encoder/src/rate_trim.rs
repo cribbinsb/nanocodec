@@ -77,6 +77,22 @@ impl RateTrim {
         })
     }
 
+    /// The inter chroma rate check `quant.rd_trim_chroma` switches on, if
+    /// any: the trailing and whole-block rules at that multiple of λ, on P
+    /// frames, whatever the luma quantiser does. Chroma is otherwise left
+    /// to the plain quantiser (`quant.trellis_chroma` 0), whose dead zone
+    /// alone does not weigh a level's bits.
+    #[must_use]
+    pub fn chroma_from_params(quant: &QuantParams) -> Option<Self> {
+        (quant.rd_trim_chroma > 0.0).then(|| Self {
+            lambda_scale: f64::from(quant.rd_trim_chroma),
+            trailing: true,
+            interior_bits: None,
+            block: true,
+            key_frames: false,
+        })
+    }
+
     /// [`Self::from_params`] of an encode's parameter overrides.
     #[must_use]
     pub fn from_overrides(overrides: &ParamOverrides) -> Option<Self> {
@@ -233,6 +249,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chroma_check_is_off_by_default_and_prices_whole_blocks() {
+        let mut quant = QuantParams::default();
+        assert_eq!(RateTrim::chroma_from_params(&quant), None);
+        quant.rd_trim_chroma = 1.0;
+        let trim = RateTrim::chroma_from_params(&quant).expect("on above 0");
+        assert!(trim.block && trim.trailing && trim.interior_bits.is_none());
+        assert!(trim.covers(false) && !trim.covers(true));
+    }
 
     fn settings() -> RateTrim {
         RateTrim {
