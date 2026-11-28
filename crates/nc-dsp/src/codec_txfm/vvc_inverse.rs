@@ -269,7 +269,7 @@ pub(crate) fn inverse_with_matrix(
     assert!(kinds[0].valid(width) && kinds[1].valid(height) && length >= 4 && qp <= max_qp(depth));
     assert!(levels.len() >= length && matrix.len() >= length && out.len() >= length);
     let flat = scaling(size, qp, dependent, depth);
-    crate::vvc_mts::with_scratch(length, |scaled| {
+    super::generic::with_scratch::<_, _, { 64 * 64 }>(length, |scaled| {
         scale_with_matrix(&levels[..length], &flat, matrix, &mut scaled[..length]);
         if let Some(transform) = lfnst {
             super::vvc_lfnst::inverse(size, transform, &mut scaled[..length]);

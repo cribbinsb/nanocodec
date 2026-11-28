@@ -225,26 +225,6 @@ pub(crate) struct Kernels {
     pub forward: ForwardFn,
 }
 
-/// Run `f` on zeroed working memory of at least `area` values, on the
-/// stack: zeroing the largest block's (or a 64x64's) for every small one
-/// cost more than its transform (x86 callgrind, crowd key frame with
-/// implicit MTS: memset 43% of the instructions).
-pub(crate) fn with_scratch<T: Copy + Default, R>(area: usize, f: impl FnOnce(&mut [T]) -> R) -> R {
-    const SMALL: usize = 64;
-    const MEDIUM: usize = 256;
-    const LARGE: usize = MAX_SIDE * MAX_SIDE;
-    const LARGEST: usize = 4 * LARGE;
-    if area <= SMALL {
-        f(&mut [T::default(); SMALL])
-    } else if area <= MEDIUM {
-        f(&mut [T::default(); MEDIUM])
-    } else if area <= LARGE {
-        f(&mut [T::default(); LARGE])
-    } else {
-        f(&mut [T::default(); LARGEST])
-    }
-}
-
 /// The scalar reference: the passes as plain sums.
 mod scalar {
     use super::{DCT64, FORWARD_MATRIX_SHIFT, INVERSE_FIRST_SHIFT, MAX_INVERSE_SIDE, basis};
@@ -277,29 +257,32 @@ mod scalar {
         second_shift: u32,
     ) {
         let (fh, fv) = (horizontal.frequencies(width), vertical.frequencies(height));
-        super::with_scratch(fh * height, |columns: &mut [i16]| {
-            for c in 0..fh {
+        crate::codec_txfm::generic::with_scratch::<_, _, { 64 * 64 }>(
+            fh * height,
+            |columns: &mut [i16]| {
+                for c in 0..fh {
+                    for y in 0..height {
+                        let sum: i32 = (0..fv)
+                            .map(|k| {
+                                i32::from(coefficients[k * width + c])
+                                    * basis_val(vertical, height, k, y)
+                            })
+                            .sum();
+                        columns[y * fh + c] = clip16(round(sum, INVERSE_FIRST_SHIFT));
+                    }
+                }
                 for y in 0..height {
-                    let sum: i32 = (0..fv)
-                        .map(|k| {
-                            i32::from(coefficients[k * width + c])
-                                * basis_val(vertical, height, k, y)
-                        })
-                        .sum();
-                    columns[y * fh + c] = clip16(round(sum, INVERSE_FIRST_SHIFT));
+                    for x in 0..width {
+                        let sum: i32 = (0..fh)
+                            .map(|c| {
+                                i32::from(columns[y * fh + c]) * basis_val(horizontal, width, c, x)
+                            })
+                            .sum();
+                        out[y * width + x] = clip16(round(sum, second_shift));
+                    }
                 }
-            }
-            for y in 0..height {
-                for x in 0..width {
-                    let sum: i32 = (0..fh)
-                        .map(|c| {
-                            i32::from(columns[y * fh + c]) * basis_val(horizontal, width, c, x)
-                        })
-                        .sum();
-                    out[y * width + x] = clip16(round(sum, second_shift));
-                }
-            }
-        });
+            },
+        );
     }
 
     /// The forward: rows (shift log2(width) − 1), then columns (shift
@@ -312,25 +295,29 @@ mod scalar {
     ) {
         let (bh, bv) = (basis(horizontal, width), basis(vertical, height));
         let (fh, fv) = (horizontal.frequencies(width), vertical.frequencies(height));
-        super::with_scratch(width * height, |rows: &mut [i32]| {
-            for y in 0..height {
-                for k in 0..fh {
-                    let sum = (0..width)
-                        .map(|x| i32::from(residual[y * width + x]) * i32::from(bh[k][x]))
-                        .sum();
-                    rows[y * width + k] = round(sum, width.ilog2() - 1);
+        crate::codec_txfm::generic::with_scratch::<_, _, { 64 * 64 }>(
+            width * height,
+            |rows: &mut [i32]| {
+                for y in 0..height {
+                    for k in 0..fh {
+                        let sum = (0..width)
+                            .map(|x| i32::from(residual[y * width + x]) * i32::from(bh[k][x]))
+                            .sum();
+                        rows[y * width + k] = round(sum, width.ilog2() - 1);
+                    }
                 }
-            }
-            out[..width * height].fill(0);
-            for k in 0..fv {
-                for x in 0..fh {
-                    let sum = (0..height)
-                        .map(|y| rows[y * width + x] * i32::from(bv[k][y]))
-                        .sum();
-                    out[k * width + x] = clip16(round(sum, height.ilog2() + FORWARD_MATRIX_SHIFT));
+                out[..width * height].fill(0);
+                for k in 0..fv {
+                    for x in 0..fh {
+                        let sum = (0..height)
+                            .map(|y| rows[y * width + x] * i32::from(bv[k][y]))
+                            .sum();
+                        out[k * width + x] =
+                            clip16(round(sum, height.ilog2() + FORWARD_MATRIX_SHIFT));
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     pub(super) fn kernels() -> super::Kernels {

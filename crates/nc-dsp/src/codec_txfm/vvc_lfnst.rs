@@ -142,7 +142,7 @@ impl Dsp {
         let length = width * height;
         assert!(levels.len() >= length && out.len() >= length);
         let scaling = super::vvc_inverse::scaling(size, qp, dependent, depth);
-        crate::vvc_mts::with_scratch(length, |scaled| {
+        super::generic::with_scratch::<_, _, { 64 * 64 }>(length, |scaled| {
             self.vvc_scale(&levels[..length], &scaling, &mut scaled[..length]);
             inverse(size, transform, &mut scaled[..length]);
             let kinds = [VvcTransformKind::Dct2; 2];

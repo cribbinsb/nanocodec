@@ -759,6 +759,30 @@ fn inverse_2d_add<T: Av2Pixel>(
     eob: u16,
     depth: BitDepth,
 ) {
+    let area = size.coded_width() * size.coded_height();
+    crate::codec_txfm::generic::with_scratch::<_, _, { MAX_CODED * MAX_CODED }>(area, |scratch| {
+        inverse_2d_add_in(
+            block,
+            coeffs,
+            (size, tx_type),
+            eob,
+            depth,
+            &mut scratch[..area],
+        );
+    });
+}
+
+/// The fallback transform uses the selected scratch extent for both passes.
+/// Keep the pass code shared across the small and large scratch sizes.
+#[inline(never)]
+fn inverse_2d_add_in<T: Av2Pixel>(
+    block: Block<T>,
+    coeffs: &mut [T::Coefficient],
+    (size, tx_type): (RectTxSize, TxType),
+    eob: u16,
+    depth: BitDepth,
+    tmp: &mut [i32],
+) {
     let first = kernel(tx_type.horizontal(), size.log2_width4(), tx_type);
     let second = kernel(tx_type.vertical(), size.log2_height4(), tx_type);
     let (cw, ch) = (size.coded_width(), size.coded_height());
@@ -766,7 +790,6 @@ fn inverse_2d_add<T: Av2Pixel>(
     let [shift0, shift1] = size.info().shifts.map(u32::from);
 
     // The row pass's output, row-major `cw` wide; rows not computed stay 0.
-    let mut tmp = [0; MAX_CODED * MAX_CODED];
     let rows = first_pass_rows(size, tx_type.class(), eob);
     for (y, row) in tmp.chunks_exact_mut(cw).take(rows).enumerate() {
         for (x, c) in row.iter_mut().enumerate() {
