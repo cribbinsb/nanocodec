@@ -36,7 +36,7 @@ use nc_encoder::{
     FrameRate, MAX_REFERENCE_SLOTS, SlotMask, SpatialConfig, StreamSignal, TimingSignal,
 };
 
-use crate::cdef::CdefParams;
+use crate::cdef::CdefStrengthSets;
 use crate::grain::FrameGrain;
 use crate::loopfilter::LoopFilterParams;
 use crate::restoration::LrParams;
@@ -742,10 +742,9 @@ pub struct FrameHeader {
     /// `disable_cdf_update`: symbols do not adapt their CDFs within the
     /// frame, and the frame saves the CDFs it loaded (frame-end update off).
     pub disable_cdf_update: bool,
-    /// CDEF strengths of the frame.
-    pub cdef: CdefParams,
-    /// Optional second strength set, selected by one literal per filter block.
-    pub cdef_alternate: Option<CdefParams>,
+    /// CDEF strength sets of the frame, selected by a `cdef_bits` literal
+    /// per filter block.
+    pub cdef: CdefStrengthSets,
     /// `lr_params()` of a sequence with `enable_restoration`; `None` when
     /// the sequence header disables restoration.
     pub restoration: Option<LrParams>,
@@ -1125,7 +1124,7 @@ impl FrameHeader {
     /// (§5.9.11, §5.9.19, §5.9.20).
     fn write_in_loop_filters(&self, w: &mut BitWriter) {
         self.loop_filter.write(w);
-        self.cdef.write(w, self.cdef_alternate);
+        self.cdef.write(w);
         if let Some(restoration) = self.restoration {
             restoration.write(w);
         }

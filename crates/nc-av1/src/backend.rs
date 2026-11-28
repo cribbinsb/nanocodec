@@ -29,7 +29,7 @@ use nc_encoder::{
 };
 
 use crate::block_size::BlockSize as MiSize;
-use crate::cdef::{self, CdefParams};
+use crate::cdef::{self, CdefParams, CdefStrengthSets};
 use crate::cdef_map::{CdefMap, CdefScratch};
 use crate::cdf::{CdfContext, ResetCounters};
 use crate::cfl::ChromaFromLuma;
@@ -366,8 +366,12 @@ impl CoeffContexts {
 /// frames would pay the search on every frame.
 const RESTORATION_KEYS_ONLY: f32 = 2.0;
 
+/// The deferred `cdef_idx` literals of one 64x64 filter block, most
+/// significant first: as many as the frame may code (`CdefFrameChoice`).
+type CdefIndexSlots = [Option<LiteralSlot>; cdef::MAX_CDEF_BITS];
+
 /// One CDEF syntax slot per 64x64 filter block of a coded picture.
-fn cdef_slots(coded_width: usize, coded_height: usize) -> Vec<Option<LiteralSlot>> {
+fn cdef_slots(coded_width: usize, coded_height: usize) -> Vec<Option<CdefIndexSlots>> {
     vec![None; coded_width.div_ceil(64) * coded_height.div_ceil(64)]
 }
 
@@ -400,7 +404,7 @@ struct LayerGrids {
     contexts: CoeffContexts,
     /// Transform-size contexts of the coded neighbours.
     txfm: TxfmContexts,
-    cdef_slots: Vec<Option<LiteralSlot>>,
+    cdef_slots: Vec<Option<CdefIndexSlots>>,
     /// CDEF choices the current frame reuses from earlier frames and updates.
     cdef_memory: CdefMemory,
     /// `cdef_memory` as the last committed frame left it (the recode
@@ -553,13 +557,11 @@ pub struct Av1Backend {
     shave_min_zero_run: usize,
     chroma_skip_sad_num: u32,
     /// CDEF strengths of the frame being coded.
-    cdef: CdefParams,
+    cdef: CdefStrengthSets,
     /// Padded input retained across planes; every fill rewrites samples and borders.
     cdef_input: CdefSource,
     /// The line buffers and unit list of CDEF's band driver.
     cdef_scratch: CdefScratch<u8>,
-    /// A second strength and its deferred per-filter-block syntax slots.
-    cdef_alternate: Option<CdefParams>,
     cdef_frame: CdefFrameChoice,
     /// What this frame's per-superblock CDEF search changed against the
     /// choices it could have reused (`filter_search_evidence`).
@@ -666,6 +668,9 @@ struct CdefFrameChoice {
     /// The per-superblock search runs in full instead of reusing earlier
     /// frames' selection.
     search: bool,
+    /// `cdef_idx` literals reserved per filter block: 1 for the off/model
+    /// choice, `MAX_CDEF_BITS` for a multi-set key search.
+    index_bits: usize,
 }
 
 /// What the trellis needs to price one transform block's coefficients.
@@ -723,6 +728,9 @@ nc_encoder::param_group! {
         /// +5.9%. Evidence `docs/analysis/av1-heldout-gap.md`.
         cdef_per_superblock: 1.0, [0.0, 1.0],
             "CDEF luma off/model selection per 64x64 block: 1 spends filter search and literal bits for local distortion decisions",
+        /// Off (0) by default: docs/analysis/av1-key-intra-2026-11-28.md.
+        cdef_key_sets: 0.0, [0.0, 8.0],
+            "on key frames with per-superblock CDEF, search up to this many strength sets over the shared luma x chroma grid (AV2's multi-set search; 0 or 1: the luma off/model choice): more key-frame filter trials for strengths fitted per 64x64 block",
         cdef_local_search_period: 1.0, [1.0, 16.0],
             "local CDEF search period: higher reuses the previous block choices between searched frames to save work",
         cdef_local_noise_full_search_sigma: 0.0, [0.0, 32.0],
@@ -1580,13 +1588,13 @@ impl CodecBackend for Av1Backend {
             ),
             rounding_q7: params.keyframe_rounding_q7.round() as i32,
             chroma_rounding_q7: params.keyframe_rounding_q7.round() as i32,
-            cdef: CdefParams::default(),
+            cdef: CdefStrengthSets::default(),
             cdef_input: CdefSource::default(),
             cdef_scratch: CdefScratch::default(),
-            cdef_alternate: None,
             cdef_frame: CdefFrameChoice {
                 per_superblock: false,
                 search: true,
+                index_bits: 1,
             },
             cdef_search_evidence: None,
             cdef_outcome: nc_encoder::OutcomeTracker::default(),
@@ -2325,7 +2333,6 @@ impl CodecBackend for Av1Backend {
         }
         self.cdef_frame = self.cdef_frame_choice(plan.index, previous_was_key);
         self.cdef_search_evidence = None;
-        self.cdef_alternate = None;
         self.grids.cdef_slots.fill(None);
         self.restoration.frame = self.restoration_frame(plan);
         self.restoration.spans.clear();
@@ -2534,7 +2541,6 @@ impl CodecBackend for Av1Backend {
             disable_cdf_update: !self.adapts_cdfs(),
             reference_select: self.frame_reference_select(),
             cdef: self.cdef,
-            cdef_alternate: self.cdef_alternate,
             restoration: self.restoration.sequence.then(|| {
                 self.restoration
                     .chosen
@@ -3327,6 +3333,10 @@ impl Av1Backend {
                 luma_model
             };
             (params.y_pri, params.y_sec) = candidate;
+            if let Some(max_sets) = self.key_cdef_sets() {
+                self.key_cdef(source, recon, params, max_sets);
+                return;
+            }
             let must_search = self.cdef_frame.search
                 || (strong_enabled && !strong)
                 || self.grids.cdef_memory.previous_candidate != Some(candidate);
@@ -3357,19 +3367,7 @@ impl Av1Backend {
                 );
                 self.grids.cdef_memory.cached_selection.clone()
             };
-            // A filter block with no coded unit costs the search nothing:
-            // it is not counted as searched.
-            let coded = self.grids.cdef_map.block_coded_shares();
-            self.cdef_outcome.observe(
-                selected.clone(),
-                |block| must_search && coded.get(block).is_some_and(|&share| share > 0.0),
-                |&on| on,
-                |block| 1.0 - coded.get(block).copied().unwrap_or(0.0),
-            );
-            self.grids
-                .cdef_memory
-                .cached_selection
-                .clone_from(&selected);
+            self.record_cdef_selection(&selected, must_search);
             self.finish_cdef_indices(params, &selected);
             return;
         }
@@ -3398,7 +3396,90 @@ impl Av1Backend {
             search.as_ref(),
             &mut self.cdef_input,
         );
-        self.cdef = params;
+        self.cdef = CdefStrengthSets::one(params);
+    }
+
+    /// Note a per-superblock frame's luma choices (`selected`, per filter
+    /// block) for the filter-effort outcome and for later frames to reuse.
+    /// A filter block with no coded unit costs the search nothing: it is not
+    /// counted as searched.
+    fn record_cdef_selection(&mut self, selected: &[bool], searched: bool) {
+        let coded = self.grids.cdef_map.block_coded_shares();
+        self.cdef_outcome.observe(
+            selected.to_vec(),
+            |block| searched && coded.get(block).is_some_and(|&share| share > 0.0),
+            |&on| on,
+            |block| 1.0 - coded.get(block).copied().unwrap_or(0.0),
+        );
+        self.grids.cdef_memory.cached_selection.clear();
+        self.grids
+            .cdef_memory
+            .cached_selection
+            .extend_from_slice(selected);
+    }
+
+    /// The most strength sets this key frame's CDEF searches
+    /// (`av1.cdef_key_sets`), if it runs the multi-set search.
+    fn key_cdef_sets(&self) -> Option<usize> {
+        let sets = self.params.cdef_key_sets.round() as usize;
+        (self.kind == FrameKind::Key && self.random.is_none() && sets >= 2).then_some(sets)
+    }
+
+    /// The multi-set CDEF search of a key frame ([`cdef::search_sets`]),
+    /// from the quantiser model's strengths in `params`; its luma choices
+    /// (luma filtered or not, per filter block) are what the next frames
+    /// may reuse.
+    fn key_cdef(
+        &mut self,
+        source: &Picture,
+        recon: &mut Picture,
+        params: CdefParams,
+        max_sets: usize,
+    ) {
+        let search = cdef::SetSearch {
+            max_sets,
+            row_period: self.params.cdef_search_row_step.round() as usize,
+            lambda: f64::from(self.lambda()),
+        };
+        let blocks = self.grids.cdef_slots.len();
+        let choice = cdef::search_sets(
+            &self.dsp,
+            (source, recon),
+            &mut self.grids.cdef_map,
+            (
+                params.damping_minus_3,
+                (params.y_pri, params.y_sec),
+                (params.uv_pri, params.uv_sec),
+            ),
+            search,
+            (&mut self.cdef_input, &mut self.cdef_scratch),
+        );
+        let (sets, indices) = match choice {
+            Some(choice) => (choice.sets, choice.indices),
+            None => (CdefStrengthSets::one(params), vec![0; blocks]),
+        };
+        let selected: Vec<bool> = indices
+            .iter()
+            .map(|&index| {
+                let set = sets.sets()[usize::from(index)];
+                set.y_pri != 0 || set.y_sec != 0
+            })
+            .collect();
+        self.cdef_search_evidence = None;
+        self.record_cdef_selection(&selected, true);
+        for (slot, &index) in self.grids.cdef_slots.iter().zip(&indices) {
+            for (bit, literal) in slot.iter().flatten().enumerate() {
+                let Some(literal) = literal else { continue };
+                let coded = usize::from(sets.bits());
+                if bit < coded {
+                    self.writer
+                        .set_literal(*literal, (index >> (coded - 1 - bit)) & 1 == 1);
+                } else {
+                    self.writer.omit_literal(*literal);
+                }
+            }
+        }
+        self.cdef = sets;
     }
 
     /// The chroma CDEF strength of a per-superblock frame: the QP model, or
@@ -3445,11 +3526,11 @@ impl Av1Backend {
         let first = choices().next().unwrap_or(false);
         let uniform = choices().all(|choice| choice == first);
         for (slot, &choice) in self.grids.cdef_slots.iter().zip(selected) {
-            if let Some(slot) = slot {
+            if let Some([Some(literal), ..]) = slot {
                 if uniform {
-                    self.writer.omit_literal(*slot);
+                    self.writer.omit_literal(*literal);
                 } else {
-                    self.writer.set_literal(*slot, choice);
+                    self.writer.set_literal(*literal, choice);
                 }
             }
         }
@@ -3458,8 +3539,11 @@ impl Av1Backend {
             y_sec: 0,
             ..model
         };
-        self.cdef = if uniform && first { model } else { off };
-        self.cdef_alternate = (!uniform).then_some(model);
+        self.cdef = match (uniform, first) {
+            (true, true) => CdefStrengthSets::one(model),
+            (true, false) => CdefStrengthSets::one(off),
+            (false, _) => CdefStrengthSets::of(&[off, model]),
+        };
     }
 
     /// Reserve the filter index immediately after `skip_txfm` (AV1
@@ -3473,7 +3557,10 @@ impl Av1Backend {
         if self.cdef_frame.per_superblock && !skip {
             let index = block.y / 64 * self.grids.width.div_ceil(64) + block.x / 64;
             if self.grids.cdef_slots[index].is_none() {
-                self.grids.cdef_slots[index] = Some(self.writer.reserve_literal());
+                let bits = self.cdef_frame.index_bits;
+                self.grids.cdef_slots[index] = Some(std::array::from_fn(|bit| {
+                    (bit < bits).then(|| self.writer.reserve_literal())
+                }));
             }
         }
     }
@@ -3570,6 +3657,11 @@ impl Av1Backend {
         CdefFrameChoice {
             per_superblock,
             search,
+            index_bits: if self.key_cdef_sets().is_some() {
+                cdef::MAX_CDEF_BITS
+            } else {
+                1
+            },
         }
     }
 
@@ -6233,7 +6325,7 @@ impl Av1Backend {
             lambda: self.lambda()
                 * settings.lambda_scale_for(self.kind == FrameKind::Key)
                 * plane_scale,
-            max_states: settings.max_states,
+            max_states: settings.states_for(self.kind == FrameKind::Key),
             plane: plane_type,
             syntax: match prediction {
                 Prediction::Intra(luma) => TypeSyntax::Intra {

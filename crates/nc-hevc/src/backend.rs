@@ -3515,7 +3515,10 @@ impl HevcBackend {
             &mut model,
             coeffs,
             quantizer,
-            (lambda, trellis.settings.max_states),
+            (
+                lambda,
+                trellis.settings.states_for(self.slice == SliceKind::Intra),
+            ),
             levels,
         )
     }

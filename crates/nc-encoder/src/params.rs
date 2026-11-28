@@ -572,6 +572,10 @@ param_group! {
         /// docs/analysis/key-frame-rdo-2026-11-21.md section 11.
         key_rd_shapes: 0.0, [0.0, 1.0],
             "key frames, with the key RD partition search on: 1 also tries the backend's rectangular partitions wherever a leaf is a candidate (each coded by coded cost)",
+        /// Cheaper key rectangles (docs/analysis/av1-key-intra-2026-11-28.md
+        /// section 5): the full search by default.
+        key_rd_shape_leaves: 1.0, [0.0, 1.0],
+            "with `planner.key_rd_shapes`, 1 tries rectangles at every node where a leaf is tried, 0 only at the key plan's leaves: lower is faster",
         key_rd_deeper: 1.0, [0.0, 3.0],
             "with the key-frame RD partition search on, quad splits are tried up to this many levels below the planned leaves (rounded): higher is slower, finer key partitions on offer",
         key_rd_shallower: 1.0, [0.0, 3.0],
@@ -2012,6 +2016,8 @@ param_group! {
             "with `quant.trellis` and `quant.trellis_key`, further multiple of trellis λ on key frames (1 = same as inter; lower keeps more key levels for subsequent frames to inherit)",
         trellis_states: 1.0, [1.0, 16.0],
             "entropy-context states kept per scan position: higher searches more level combinations",
+        trellis_key_states: 0.0, [0.0, 16.0],
+            "entropy-context states kept per scan position on key frames (0: `quant.trellis_states`): a wider search on the one frame every later frame predicts from",
         // Off: the cheap trellis substitute for rungs without the trellis
         // (`rate_trim.rs`, docs/handoff/cheap-rdoq.md), adopted per preset.
         rd_trim: 0.0, [0.0, 1.0],

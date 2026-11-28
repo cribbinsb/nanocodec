@@ -958,7 +958,7 @@ impl H264Backend {
                         self.slice,
                         &self.tuning,
                     ),
-                    t.settings.max_states,
+                    t.settings.states_for(self.slice == SliceKind::I),
                 )
             });
             LumaTrellis {
@@ -1033,7 +1033,7 @@ impl H264Backend {
                         self.slice,
                         &self.tuning,
                     ),
-                    t.settings.max_states,
+                    t.settings.states_for(self.slice == SliceKind::I),
                 )
             });
         let candidates = self.tuning.intra8x8_rd_candidates.round() as usize;
@@ -1838,7 +1838,7 @@ impl H264Backend {
         let settings = |lambda| TrellisSettings {
             bins: &bins,
             lambda,
-            max_states: trellis.settings.max_states,
+            max_states: trellis.settings.states_for(self.slice == SliceKind::I),
         };
         if luma {
             let luma = LumaTrellis {
@@ -1989,7 +1989,7 @@ impl H264Backend {
                     self.slice,
                     &self.tuning,
                 ),
-                max_states: trellis.settings.max_states,
+                max_states: trellis.settings.states_for(self.slice == SliceKind::I),
             },
             left_coded: std::array::from_fn(|by| {
                 cond_term_flag(nb.left, false, |m| m.luma_block_coded(3, by))

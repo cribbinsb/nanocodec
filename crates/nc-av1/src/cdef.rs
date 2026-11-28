@@ -12,7 +12,9 @@
 //! and only when a primary strength is in use (they are unused otherwise).
 //!
 //! Frames default to one strength set (`cdef_bits = 0`); the optional
-//! two-set path selects luma off/model per 64x64 filter block.
+//! two-set path selects luma off/model per 64x64 filter block, and key
+//! frames may search up to eight sets ([`search_sets`], AV2's multi-set
+//! pattern: `nc_encoder::select_joint_strength_sets`).
 //! 8x8 blocks whose four 4x4 units are all `skip` are left unfiltered, as
 //! decoders do; the non-skipped ones are listed once per call, so a 64x64
 //! filter block with none (libaom `cdef_count == 0`) costs nothing.
@@ -55,20 +57,79 @@ fn secondary(coded: u8) -> i32 {
     i32::from(coded) + i32::from(coded == 3)
 }
 
-impl CdefParams {
-    /// Write one or two strength sets (AV1 §5.9.19).
-    pub fn write(self, w: &mut nc_common::BitWriter, alternate: Option<Self>) {
-        w.put_bits(u32::from(self.damping_minus_3), 2); // cdef_damping_minus_3
-        w.put_bits(u32::from(alternate.is_some()), 2); // cdef_bits
-        for strength in std::iter::once(self).chain(alternate) {
-            debug_assert_eq!(strength.damping_minus_3, self.damping_minus_3);
+/// Largest `cdef_bits` (AV1 §5.9.19: `f(2)`).
+pub const MAX_CDEF_BITS: usize = 3;
+/// Most strength sets a frame codes (`1 << cdef_bits`).
+pub const MAX_STRENGTH_SETS: usize = 1 << MAX_CDEF_BITS;
+/// Header bits of one strength set: two 4-bit primaries, two 2-bit
+/// secondaries.
+const SET_HEADER_BITS: f64 = 12.0;
+
+/// A frame's coded strength sets (AV1 §5.9.19): `1 << cdef_bits` of them,
+/// sharing the first set's damping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CdefStrengthSets {
+    sets: [CdefParams; MAX_STRENGTH_SETS],
+    bits: u8,
+}
+
+impl CdefStrengthSets {
+    /// One strength set for the whole frame (`cdef_bits = 0`).
+    #[must_use]
+    pub fn one(params: CdefParams) -> Self {
+        Self::of(&[params])
+    }
+
+    /// The sets `list` (1..=[`MAX_STRENGTH_SETS`]), padded to a power of two
+    /// with the last one (the padding is never indexed).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `list` is empty or longer than [`MAX_STRENGTH_SETS`].
+    #[must_use]
+    pub fn of(list: &[CdefParams]) -> Self {
+        assert!((1..=MAX_STRENGTH_SETS).contains(&list.len()));
+        let bits = index_bits(list.len());
+        let last = list[list.len() - 1];
+        Self {
+            sets: std::array::from_fn(|i| list.get(i).copied().unwrap_or(last)),
+            bits,
+        }
+    }
+
+    /// `cdef_bits`: the width of each filter block's `cdef_idx`.
+    #[must_use]
+    pub fn bits(&self) -> u8 {
+        self.bits
+    }
+
+    /// The coded sets, `cdef_idx` order.
+    #[must_use]
+    pub fn sets(&self) -> &[CdefParams] {
+        &self.sets[..1 << self.bits]
+    }
+
+    /// Write `cdef_params()`' strengths (AV1 §5.9.19).
+    pub fn write(&self, w: &mut nc_common::BitWriter) {
+        let first = self.sets[0];
+        w.put_bits(u32::from(first.damping_minus_3), 2); // cdef_damping_minus_3
+        w.put_bits(u32::from(self.bits), 2); // cdef_bits
+        for strength in self.sets() {
+            debug_assert_eq!(strength.damping_minus_3, first.damping_minus_3);
             w.put_bits(u32::from(strength.y_pri), 4);
             w.put_bits(u32::from(strength.y_sec), 2);
             w.put_bits(u32::from(strength.uv_pri), 4);
             w.put_bits(u32::from(strength.uv_sec), 2);
         }
     }
+}
 
+/// `cdef_bits` that indexes `count` sets.
+fn index_bits(count: usize) -> u8 {
+    count.next_power_of_two().trailing_zeros() as u8
+}
+
+impl CdefParams {
     fn luma_off(self) -> bool {
         self.y_pri == 0 && self.y_sec == 0
     }
@@ -358,6 +419,188 @@ pub fn apply_selected(
     map.set_block_indices(|block| i8::from(selected[block]));
     let damping = 3 + params.damping_minus_3;
     cdef_map::apply(dsp.at(BitDepth::EIGHT), recon, map, &sets, damping, scratch);
+}
+
+/// How [`search_sets`] searches.
+#[derive(Debug, Clone, Copy)]
+pub struct SetSearch {
+    /// Most strength sets the frame may code (1..=[`MAX_STRENGTH_SETS`]).
+    pub max_sets: usize,
+    /// Every `row_period`-th row of 8x8 units measures the candidates.
+    pub row_period: usize,
+    /// Squared error per bit of the sets' header and indices.
+    pub lambda: f64,
+}
+
+/// A multi-set choice: the frame's sets and each 64x64 filter block's
+/// `cdef_idx` among them (raster order; 0 where no unit is coded).
+#[derive(Debug, Clone)]
+pub struct SetChoice {
+    /// The frame's strength sets.
+    pub sets: CdefStrengthSets,
+    /// Each filter block's set.
+    pub indices: Vec<u8>,
+}
+
+/// Choose up to `search.max_sets` strength sets and each filter block's
+/// set, AV2's multi-set search on AV1's filter: every luma and chroma
+/// candidate of the shared grid around the quantiser model (`luma_model`,
+/// `chroma_model`; [`nc_encoder::cdef_set_candidates`]) is measured per
+/// filter block on the units of every `row_period`-th unit row, and
+/// [`nc_encoder::select_joint_strength_sets`] picks the sets by distortion
+/// plus λ times header and `cdef_idx` bits. Then filter `recon` with them
+/// through the decoder's band driver, setting `map`'s indices. `None` when
+/// no unit is coded.
+#[must_use]
+pub fn search_sets(
+    dsp: &Dsp,
+    (source, recon): (&Picture, &mut Picture),
+    map: &mut CdefMap,
+    (damping_minus_3, luma_model, chroma_model): (u8, (u8, u8), (u8, u8)),
+    search: SetSearch,
+    (storage, scratch): (&mut CdefSource, &mut CdefScratch<u8>),
+) -> Option<SetChoice> {
+    let unfiltered = recon.plane(PlaneIndex::Y).view();
+    let units = filtered_units(dsp, &unfiltered, map, true);
+    if units.is_empty() {
+        return None;
+    }
+    let columns = unfiltered.width().div_ceil(FILTER_BLOCK_SIZE);
+    let blocks = columns * unfiltered.height().div_ceil(FILTER_BLOCK_SIZE);
+    let block_of = |unit: &Unit| unit.y / FILTER_BLOCK_SIZE * columns + unit.x / FILTER_BLOCK_SIZE;
+    // One error-table row per filter block with a coded unit.
+    let mut rows = vec![usize::MAX; blocks];
+    let mut coded = Vec::new();
+    for unit in &units {
+        let block = block_of(unit);
+        if rows[block] == usize::MAX {
+            rows[block] = coded.len();
+            coded.push(block);
+        }
+    }
+    let period = search.row_period.max(1);
+    let sampled: Vec<Unit> = units
+        .iter()
+        .filter(|unit| (unit.y / FILTER_UNIT_SIZE).is_multiple_of(period))
+        .copied()
+        .collect();
+    let luma = nc_encoder::cdef_set_candidates(
+        luma_model,
+        &nc_encoder::CDEF_SET_LUMA_PRIMARIES,
+        &nc_encoder::CDEF_SET_LUMA_SECONDARIES,
+    );
+    let chroma = nc_encoder::cdef_set_candidates(
+        chroma_model,
+        &nc_encoder::CDEF_SET_CHROMA_PRIMARIES,
+        &nc_encoder::CDEF_SET_CHROMA_SECONDARIES,
+    );
+    let set = |y: (u8, u8), uv: (u8, u8)| CdefParams {
+        damping_minus_3,
+        y_pri: y.0,
+        y_sec: y.1,
+        uv_pri: uv.0,
+        uv_sec: uv.1,
+    };
+    let row = |unit: &Unit| rows[block_of(unit)];
+    let measure = |planes: &[PlaneIndex], candidates: &[(u8, u8)], storage: &mut CdefSource| {
+        let mut errors = vec![0; coded.len() * candidates.len()];
+        for &plane in planes {
+            let measured = PlaneErrors {
+                source: &source.plane(plane).view(),
+                unfiltered: &recon.plane(plane).view(),
+                plane,
+            };
+            storage.fill_from(measured.unfiltered);
+            for (index, &strength) in candidates.iter().enumerate() {
+                let params = if plane == PlaneIndex::Y {
+                    set(strength, (0, 0))
+                } else {
+                    set((0, 0), strength)
+                };
+                measured.add(dsp, storage, &sampled, params, |unit, error| {
+                    errors[row(unit) * candidates.len() + index] += error;
+                });
+            }
+        }
+        errors
+    };
+    let luma_errors = measure(&[PlaneIndex::Y], &luma, storage);
+    let chroma_errors = measure(&[PlaneIndex::U, PlaneIndex::V], &chroma, storage);
+    let selection = nc_encoder::select_joint_strength_sets(
+        (&luma_errors, luma.len()),
+        (&chroma_errors, chroma.len()),
+        period as u64,
+        search.max_sets.clamp(1, MAX_STRENGTH_SETS),
+        search.lambda,
+        |n| {
+            let bits = index_bits(n);
+            f64::from(1_u32 << bits) * SET_HEADER_BITS + f64::from(bits) * coded.len() as f64
+        },
+    );
+    let list: Vec<CdefParams> = selection
+        .sets
+        .iter()
+        .map(|&pair| set(luma[pair / chroma.len()], chroma[pair % chroma.len()]))
+        .collect();
+    let sets = CdefStrengthSets::of(&list);
+    let mut indices = vec![0_u8; blocks];
+    for (&block, &choice) in coded.iter().zip(&selection.choices) {
+        indices[block] = choice as u8;
+    }
+    map.set_block_indices(|block| indices[block] as i8);
+    let strengths: Vec<_> = sets.sets().iter().map(|&set| band_strengths(set)).collect();
+    cdef_map::apply(
+        dsp.at(BitDepth::EIGHT),
+        recon,
+        map,
+        &strengths,
+        3 + damping_minus_3,
+        scratch,
+    );
+    Some(SetChoice { sets, indices })
+}
+
+/// One plane's measurement for [`search_sets`]: its source and unfiltered
+/// reconstruction.
+struct PlaneErrors<'a> {
+    source: &'a PlaneView<'a>,
+    unfiltered: &'a PlaneView<'a>,
+    plane: PlaneIndex,
+}
+
+impl PlaneErrors<'_> {
+    /// Filter `units` of the plane with `params` from `storage` (its
+    /// unfiltered samples) and report each unit's squared error against
+    /// the source.
+    fn add(
+        &self,
+        dsp: &Dsp,
+        storage: &CdefSource,
+        units: &[Unit],
+        params: CdefParams,
+        mut report: impl FnMut(&Unit, u64),
+    ) {
+        let (width, height) = (self.unfiltered.width(), self.unfiltered.height());
+        let mut filtered = Vec::with_capacity(width * height);
+        for row in self.unfiltered.rows() {
+            filtered.extend_from_slice(row);
+        }
+        let mut out =
+            PlaneViewMut::new(&mut filtered, width, width, height).expect("a plane-sized buffer");
+        filter_plane(dsp, storage, &mut out, units, params, self.plane);
+        let filtered = out.as_view();
+        let shift = usize::from(self.plane != PlaneIndex::Y);
+        let side = FILTER_UNIT_SIZE >> shift;
+        let inside = "CDEF units start inside the plane";
+        for unit in units {
+            let (x, y) = (unit.x >> shift, unit.y >> shift);
+            // A unit at the right or bottom edge may be cut by the frame.
+            let (w, h) = (side.min(width - x), side.min(height - y));
+            let original = self.source.sub_view(x, y, w, h).expect(inside);
+            let measured = filtered.sub_view(x, y, w, h).expect(inside);
+            report(unit, dsp.sse(&original, &measured));
+        }
+    }
 }
 
 /// `params` as the band driver's strength set (decoded secondaries).
@@ -809,6 +1052,21 @@ mod tests {
     use super::*;
     use crate::modeinfo::{ModeInfo, ModeInfoGrid};
 
+    #[test]
+    fn strength_sets_pad_to_a_power_of_two() {
+        let set = |y_pri| CdefParams {
+            y_pri,
+            ..CdefParams::default()
+        };
+        let one = CdefStrengthSets::one(set(1));
+        assert_eq!((one.bits(), one.sets().len()), (0, 1));
+        let three = CdefStrengthSets::of(&[set(1), set(2), set(3)]);
+        assert_eq!(three.bits(), 2);
+        assert_eq!(three.sets(), &[set(1), set(2), set(3), set(3)]);
+        let eight = CdefStrengthSets::of(&[set(4); MAX_STRENGTH_SETS]);
+        assert_eq!(eight.bits() as usize, MAX_CDEF_BITS);
+    }
+
     /// The coded units of `grid` as the block layer records them: every
     /// 4x4 cell that is not `skip`.
     fn map_of(grid: &ModeInfoGrid) -> CdefMap {
@@ -1072,17 +1330,18 @@ mod tests {
             uv_sec: 1,
         };
         let mut one = BitWriter::new();
-        params.write(&mut one, None);
+        CdefStrengthSets::one(params).write(&mut one);
         assert_eq!(one.into_bytes(), [0x81, 0x8d]);
         let mut two = BitWriter::new();
-        params.write(
-            &mut two,
-            Some(CdefParams {
+        CdefStrengthSets::of(&[
+            params,
+            CdefParams {
                 y_pri: 0,
                 y_sec: 0,
                 ..params
-            }),
-        );
+            },
+        ])
+        .write(&mut two);
         two.byte_align_zero();
         assert_eq!(two.into_bytes(), [0x91, 0x8d, 0x00, 0xd0]);
     }

@@ -152,7 +152,11 @@ pub use cdef_model::{
     CDEF_MODEL_MAX_Q, CDEF_PROBE_CHROMA, CDEF_PROBE_LUMA, cdef_probe_candidates,
     cdef_probe_luma_refinement, cdef_strengths_from_q,
 };
-pub use cdef_search::{StrengthSelection, select_strength_sets};
+pub use cdef_search::{
+    CDEF_SET_CHROMA_PRIMARIES, CDEF_SET_CHROMA_SECONDARIES, CDEF_SET_LUMA_PRIMARIES,
+    CDEF_SET_LUMA_SECONDARIES, StrengthSelection, cdef_set_candidates, select_joint_strength_sets,
+    select_strength_sets,
+};
 pub use chroma_offset::{
     adaptive_error_weight, coarse_chroma_extra, error_gap_offset, noise_attenuated_chroma_offset,
     plane_error_ratio,

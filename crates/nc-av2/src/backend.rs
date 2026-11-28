@@ -1651,6 +1651,7 @@ impl CodecBackend for Av2Backend {
             trim: self.trim_options(),
             trellis: self.trellis.filter(|t| t.covers(self.key)).map(|mut t| {
                 t.lambda_scale = t.lambda_scale_for(self.key);
+                t.max_states = t.states_for(self.key);
                 t
             }),
             pre_tx_skip: (self.params.pre_tx_skip >= 0.5).then_some(PreTxSkip {

@@ -7,6 +7,82 @@
 //! `joint_strength_search` idea (BSD-2-Clause, Alliance for Open Media),
 //! reimplemented: the backend measures distortions with its own filter and
 //! supplies the rate of each set count.
+//!
+//! The multi-set search of AV2 (every frame) and AV1 (key frames,
+//! `av1.cdef_key_sets`) share one pattern: luma and chroma candidates from
+//! one grid around the quantiser model ([`cdef_set_candidates`]), each
+//! measured per filter block on sampled rows by the codec's filter, joined
+//! into (luma, chroma) pairs and selected here
+//! ([`select_joint_strength_sets`]).
+
+/// Luma primary strengths every multi-set search tries, with each of
+/// [`CDEF_SET_LUMA_SECONDARIES`], besides the quantiser model's set. A coarse
+/// grid over the whole 0..=15 range: the model alone is nearly off at high
+/// quality, where noise then builds up over P frames (see nc-av1's
+/// `cdef_local_strong_luma`).
+pub const CDEF_SET_LUMA_PRIMARIES: [u8; 5] = [0, 3, 6, 10, 15];
+/// Coded luma secondary strengths every multi-set search tries.
+pub const CDEF_SET_LUMA_SECONDARIES: [u8; 2] = [0, 2];
+/// Chroma primary strengths every multi-set search tries (secondary off),
+/// besides the model's.
+pub const CDEF_SET_CHROMA_PRIMARIES: [u8; 4] = [0, 2, 5, 9];
+/// Coded chroma secondary strengths every multi-set search tries.
+pub const CDEF_SET_CHROMA_SECONDARIES: [u8; 1] = [0];
+
+/// The candidate (primary, coded secondary) strengths of one plane type:
+/// the `primaries` x `secondaries` grid (off first, as both lists start at
+/// 0), then `model` if the grid lacks it.
+#[must_use]
+pub fn cdef_set_candidates(model: (u8, u8), primaries: &[u8], secondaries: &[u8]) -> Vec<(u8, u8)> {
+    let mut list: Vec<(u8, u8)> = primaries
+        .iter()
+        .flat_map(|&primary| {
+            secondaries
+                .iter()
+                .map(move |&secondary| (primary, secondary))
+        })
+        .collect();
+    if !list.contains(&model) {
+        list.push(model);
+    }
+    list
+}
+
+/// [`select_strength_sets`] over joint (luma, chroma) candidates: luma
+/// candidate `l` with chroma candidate `c` is candidate
+/// `l * chroma_count + c` of the selection. `luma_errors` and
+/// `chroma_errors` hold, block-major, each block's distortion under each
+/// luma (`luma_count` per block) and chroma (`chroma_count`) candidate, as
+/// measured on a sample that `scale` multiplies back to the whole block.
+///
+/// # Panics
+///
+/// Panics if either table is empty of candidates or the two tables differ
+/// in blocks.
+#[must_use]
+pub fn select_joint_strength_sets(
+    (luma_errors, luma_count): (&[u64], usize),
+    (chroma_errors, chroma_count): (&[u64], usize),
+    scale: u64,
+    max_sets: usize,
+    lambda: f64,
+    rate_bits: impl Fn(usize) -> f64,
+) -> StrengthSelection {
+    assert!(luma_count > 0 && chroma_count > 0);
+    let blocks = luma_errors.len() / luma_count;
+    assert_eq!(blocks * chroma_count, chroma_errors.len());
+    let pairs = luma_count * chroma_count;
+    let mut errors = Vec::with_capacity(blocks * pairs);
+    for (luma_row, chroma_row) in luma_errors
+        .chunks_exact(luma_count)
+        .zip(chroma_errors.chunks_exact(chroma_count))
+    {
+        for &l in luma_row {
+            errors.extend(chroma_row.iter().map(|&c| (l + c) * scale));
+        }
+    }
+    select_strength_sets(&errors, pairs, max_sets, lambda, rate_bits)
+}
 
 /// The selected strength sets and each block's choice among them.
 #[derive(Debug, Clone, PartialEq, Eq)]

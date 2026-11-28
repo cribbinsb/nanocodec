@@ -50,6 +50,9 @@ pub struct TrellisSettings {
     pub key_frames: bool,
     /// Survivors per scan position (`quant.trellis_states`).
     pub max_states: usize,
+    /// Survivors per scan position on key frames (`quant.trellis_key_states`,
+    /// or `max_states` while that is 0).
+    pub key_max_states: usize,
 }
 
 impl TrellisSettings {
@@ -62,6 +65,11 @@ impl TrellisSettings {
             chroma_scale: (quant.trellis_chroma > 0.0).then_some(quant.trellis_chroma),
             key_frames: quant.trellis_key >= 0.5,
             max_states: quant.trellis_states.round() as usize,
+            key_max_states: if quant.trellis_key_states >= 0.5 {
+                quant.trellis_key_states.round() as usize
+            } else {
+                quant.trellis_states.round() as usize
+            },
         })
     }
 
@@ -72,6 +80,19 @@ impl TrellisSettings {
             self.lambda_scale * self.key_lambda_scale
         } else {
             self.lambda_scale
+        }
+    }
+
+    /// Survivors per scan position for a key (`true`) or inter (`false`)
+    /// frame. A key frame is coded once and predicted from by every frame up
+    /// to the next key, so a wider search pays there for a cost that does not
+    /// recur on every P frame (docs/analysis/av1-key-intra-2026-11-28.md §5).
+    #[must_use]
+    pub fn states_for(&self, key: bool) -> usize {
+        if key {
+            self.key_max_states
+        } else {
+            self.max_states
         }
     }
 
@@ -1000,6 +1021,28 @@ impl<S: Clone + PartialEq> Trellis<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_states_fall_back_to_the_inter_count() {
+        let quant = QuantParams {
+            trellis_states: 2.0,
+            ..QuantParams::default()
+        };
+        let settings = TrellisSettings::from_params(&quant).expect("trellis on by default");
+        assert_eq!(
+            (settings.states_for(true), settings.states_for(false)),
+            (2, 2)
+        );
+        let quant = QuantParams {
+            trellis_key_states: 4.0,
+            ..quant
+        };
+        let settings = TrellisSettings::from_params(&quant).expect("trellis on by default");
+        assert_eq!(
+            (settings.states_for(true), settings.states_for(false)),
+            (4, 2)
+        );
+    }
 
     /// A toy codec: each level costs `1 + level` bits after a nonzero level
     /// and `2 + level` after a zero (the state is "previous level was
