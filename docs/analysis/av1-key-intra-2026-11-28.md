@@ -177,7 +177,7 @@ CPU within the rung's front slope k, net = L1 J + k x mean dCPU):
 | rung | L1 J | k x dCPU | net | decision |
 |---|---|---|---|---|
 | veryfast | -0.51 | 0.57 x 0.29 = +0.17 | -0.34 | adopted |
-| faster | -0.51 | 0.43 x 1.65 = +0.70 | +0.19 | pinned off (CPU) |
+| faster | -0.51 | 0.43 x 1.65 = +0.70 | +0.19 | pinned off at first; adopted after re-evaluation (below) |
 | fast | -0.97 | 0.15 x 1.49 = +0.23 | -0.74 | adopted (subsample BETTER) |
 | medium | -0.66 | 0.14 x 0.47 = +0.07 | -0.59 | adopted (subsample BETTER) |
 | slow | -0.88 | 0.08 x 3.07 = +0.25 | -0.63 | adopted |
@@ -199,6 +199,20 @@ Long windows after landing, same 12 clips and protocol:
 | slower (+ rectangles) | -0.81 [-1.20, -0.45] | 1 of 12 |
 
 Every adopted rung is BETTER on its long windows.
+
+**Faster, re-evaluated (owner: no ladder holes).** Long windows on the same clips at both key
+shares (1/300 on the 9 clips with 900 frames), the full bundle and a cheaper variant without the
+transform-type estimate (the piece that costs the key CPU at the speed rungs: 1.5x of their key in
+the loop):
+
+| faster | 1/150 long windows | 1/300 long windows | quick L1 | quick probes 1/150 / 1/300 |
+|---|---|---|---|---|
+| full bundle | -0.64 [-1.14, -0.17] | -0.14 [-0.61, +0.29] | -0.51 [-0.73, -0.21] | -0.26 / -0.11 |
+| without the type estimate | -0.48 [-0.84, -0.19] | -0.20 [-0.83, +0.24] | -0.48 [-0.69, -0.13] | +0.40 / -0.08 |
+
+The full bundle's net is marginal (+0.19 on L1 at k 0.43, within the +0.3 rule), its long windows
+are not WORSE, and the cheaper variant gains no quality over it: faster takes the full bundle, so
+every rung from veryfast to slower codes the same key tools.
 
 AWS: about $5 of the $20 cap (quick screens ~$0.4, the stopped train rounds' CPU boxes and warm
 boxes ~$3, build-box share ~$1).

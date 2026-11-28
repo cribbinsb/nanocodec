@@ -1523,8 +1523,9 @@ impl CodecBackend for Av1Backend {
         // veryfast -0.51, fast -0.97, slow -0.88, slower (+ rectangles) -0.75,
         // pulses <= +0.00 dB; whole-encode dCPU (aws_cpu_ab, both key shares)
         // medium +0.7 / +0.2 %, fast +1.8 / +1.2 %, slow +3.3 / +2.9 %, slower
-        // +7.1 / +4.8 %, veryfast -0.6 / +1.2 %, each within its front slope;
-        // faster (+1.2 / +2.1 % at k 0.43) is not, and pins the old values.
+        // +7.1 / +4.8 %, veryfast -0.6 / +1.2 %, faster +1.2 / +2.1 %; faster
+        // is marginal at its slope k 0.43 (net +0.19 on L1) and its long windows
+        // gain (-0.64 / -0.14 %), so the ladder keeps one bundle on every rung.
         ("av1.keyframe_tx_type_search", 1.0),
         ("av1.keyframe_chroma_modes", 2.0),
         ("av1.restoration", 2.0),
