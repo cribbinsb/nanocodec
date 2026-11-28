@@ -776,7 +776,14 @@ unsafe fn put_taps<
     // SAFETY: each path keeps to the window and destination `put` checked.
     unsafe {
         match (frac_x, frac_y, W <= HALF) {
-            (_, 0, true) => horizontal_narrow::<W, P, S, R, C>(window, lead, out, h, h_taps),
+            (_, 0, true) => {
+                if R::HALVED && W == 4 {
+                    // AV1's width-four table has four live taps at every phase.
+                    horizontal_narrow::<W, 2, S, R, C>(window, N / 2 - 2, out, h, h_taps);
+                } else {
+                    horizontal_narrow::<W, P, S, R, C>(window, lead, out, h, h_taps);
+                }
+            }
             (_, 0, false) => X::horizontal::<W, P, S, R, C>(window, lead, out, h, h_taps),
             (0, _, true) => vertical_narrow::<W, P, S, R, C>(window, lead, out, h, v_taps),
             (0, _, false) => X::vertical::<W, P, S, R, C>(window, lead, out, h, v_taps),
