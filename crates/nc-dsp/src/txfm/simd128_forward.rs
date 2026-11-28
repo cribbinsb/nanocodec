@@ -240,9 +240,10 @@ pub(crate) unsafe fn hevc_rows<const N: usize>(
     for r0 in (0..N).step_by(LANES) {
         for c0 in (0..N).step_by(LANES) {
             let rows = core::array::from_fn(|i| {
-                let row = &residual[(r0 + i) * stride + c0..][..LANES];
-                // SAFETY: `row` holds eight samples (16 bytes).
-                unsafe { v128_load(row.as_ptr().cast()) }
+                let start = (r0 + i) * stride + c0;
+                // SAFETY: the checked block covers every row and each tile
+                // holds eight samples within that row.
+                unsafe { v128_load(residual.as_ptr().add(start).cast()) }
             });
             for (i, column) in transpose8(rows).into_iter().enumerate() {
                 input[c0 + i] = Column(i16x8_shl(column, ROW_INPUT_SHIFT));

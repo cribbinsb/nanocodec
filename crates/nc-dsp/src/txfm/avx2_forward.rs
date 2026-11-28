@@ -349,9 +349,10 @@ pub(crate) unsafe fn hevc_rows<const N: usize>(
     for r0 in (0..N).step_by(LANES) {
         for c0 in (0..N).step_by(LANES) {
             let rows = core::array::from_fn(|i| {
-                let row = &residual[(r0 + i) * stride + c0..][..LANES];
-                // SAFETY: `row` holds sixteen samples (32 bytes).
-                unsafe { _mm256_loadu_si256(row.as_ptr().cast()) }
+                let start = (r0 + i) * stride + c0;
+                // SAFETY: the checked block covers every row and each tile
+                // holds sixteen samples within that row.
+                unsafe { _mm256_loadu_si256(residual.as_ptr().add(start).cast()) }
             });
             for (i, column) in transpose16(rows).into_iter().enumerate() {
                 input[c0 + i] = Column(_mm256_slli_epi16::<ROW_INPUT_SHIFT>(column));

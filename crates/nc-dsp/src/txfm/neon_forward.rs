@@ -242,9 +242,10 @@ pub(crate) unsafe fn hevc_rows<const N: usize>(
     for r0 in (0..N).step_by(8) {
         for c0 in (0..N).step_by(8) {
             let rows = core::array::from_fn(|i| {
-                let row = &residual[(r0 + i) * stride + c0..][..8];
-                // SAFETY: checked eight-sample slice.
-                unsafe { vld1q_s16(row.as_ptr()) }
+                let start = (r0 + i) * stride + c0;
+                // SAFETY: the checked block covers every row and each tile
+                // holds eight samples within that row.
+                unsafe { vld1q_s16(residual.as_ptr().add(start)) }
             });
             // SAFETY: NEON is enabled; transpose only uses registers.
             let tile = unsafe { transpose(rows) };
