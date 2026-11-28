@@ -8,8 +8,8 @@
 //! clipped to `±(tC >> 1)`. The strong filter differs only in its clip:
 //! HEVC keeps every output within `±2tC` of its input, H.266 within
 //! `±3tC`, `±2tC`, `±tC` (x0, x1, x2), so the caller passes the limit of each
-//! position. Every intermediate fits 16 bits (at most `12 * 255` before a
-//! shift; `tC` is at most 99 at 8 bits in either standard).
+//! position. Every intermediate fits signed
+//! 16 bits for samples up to 12 bits and normative thresholds.
 
 use crate::simd::I16FilterLanes;
 
@@ -82,12 +82,11 @@ pub(crate) fn normal<V: I16FilterLanes>(
     [q0, q1, q2]: [V; 3],
     tc: V,
 ) -> Normal<V> {
-    let raw = q0
-        .sub(p0)
-        .mul(V::splat(9))
-        .sub(q1.sub(p1).mul(V::splat(3)))
-        .add(V::splat(8))
-        .sra(4);
+    // Factor 3 out of the numerator. The difference fits signed i16 at
+    // 12 bits, and rounding Q15 by 3/16 computes (3 * difference + 8) >> 4
+    // without materializing the potentially overflowing product.
+    let difference = q0.sub(p0).mul(V::splat(3)).sub(q1.sub(p1));
+    let raw = difference.mul_q15_round(V::splat(3 << 11));
     let enabled = tc.mul(V::splat(10)).gt_mask(raw.abs());
     let delta = clip(raw, tc);
     let half = tc.sra(1);

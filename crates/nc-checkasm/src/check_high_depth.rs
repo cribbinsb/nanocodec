@@ -1432,7 +1432,7 @@ fn check_hevc_deblock_high(
         let mid = depth.max() / 2;
         let (w, h, stride) = (48usize, 48usize, 54usize);
         for vertical in [true, false] {
-            for pattern in 0..5 {
+            for pattern in 0..5 + usize::from(bits == 12) {
                 let mut init = vec![guard; stride * h + 8];
                 for y in 0..h {
                     for x in 0..w {
@@ -1459,19 +1459,35 @@ fn check_hevc_deblock_high(
                                     0
                                 }
                             }
-                            _ => ((x * 37 + y * 19) % (depth.max() as usize + 1)) as u16,
+                            4 => ((x * 37 + y * 19) % (depth.max() as usize + 1)) as u16,
+                            _ => {
+                                // Each side has zero curvature, but the raw
+                                // normal-filter numerator exceeds signed i16.
+                                let (across, along) = if vertical { (x, y) } else { (y, x) };
+                                let ramp = [4095, 2800, 1400, 0, 4095, 2695, 1295, 0];
+                                let value = ramp[(across + 4).saturating_sub(16).min(7)];
+                                if along.is_multiple_of(2) {
+                                    value
+                                } else {
+                                    4095 - value
+                                }
+                            }
                         };
                         init[4 + y * stride + x] = v;
                     }
                 }
-                let tc = [
-                    (rng.below(25) as i16) * scale,
-                    if pattern == 4 {
-                        0
-                    } else {
-                        (1 + rng.below(24) as i16) * scale
-                    },
-                ];
+                let tc = if pattern == 5 {
+                    [24 * scale; 2]
+                } else {
+                    [
+                        (rng.below(25) as i16) * scale,
+                        if pattern == 4 {
+                            0
+                        } else {
+                            (1 + rng.below(24) as i16) * scale
+                        },
+                    ]
+                };
                 let beta = (16 + rng.below(49) as i16) * scale;
                 let at = (16, 16);
                 let (mut a, mut b) = (init.clone(), init.clone());
