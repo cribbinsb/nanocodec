@@ -87,7 +87,8 @@ unsafe fn forward_wide<const N: usize, const C: usize>(
     let (first, second) = Av2TxSize::from_side(N).unwrap().forward_shifts();
     let mut x = [I16x8::splat(0); N];
     let mut y = [[I32x4::splat(0); 2]; N];
-    let mut g = [MaybeUninit::<i32>::uninit(); super::MAX_POINTS * super::MAX_CODED_SIDE];
+    let mut g = [[MaybeUninit::<i32>::uninit(); C]; N];
+    let g = g.as_flattened_mut();
 
     for x0 in (0..N).step_by(I16x8::LANES) {
         for (r, lane) in x.iter_mut().enumerate() {
@@ -104,11 +105,11 @@ unsafe fn forward_wide<const N: usize, const C: usize>(
         )]
         for half in 0..2 {
             let values: [I32x4; C] = core::array::from_fn(|i| y[i][half].round_shift(first));
-            store_pass::<I32x4>(&values, x0 + half * I32x4::LANES, C, &mut g);
+            store_pass::<I32x4>(&values, x0 + half * I32x4::LANES, C, g);
         }
     }
     // SAFETY: the exact 8-column tiles wrote every intermediate coefficient.
-    let g = unsafe { written(&g, N * C) };
+    let g = unsafe { written(g, N * C) };
     let mut x = [I32x4::splat(0); N];
     let mut y = [I32x4::splat(0); N];
     g::forward_rows::<I32x4, N, C>(g, &mut x, &mut y, second, out);

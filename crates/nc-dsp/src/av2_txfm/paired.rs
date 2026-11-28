@@ -352,8 +352,8 @@ pub(crate) unsafe fn inverse64<V: WordPairLanes>(
 mod forward_pass {
     use core::mem::MaybeUninit;
 
+    use super::super::DC_WEIGHT;
     use super::super::generic::Av2Basis;
-    use super::super::{DC_WEIGHT, MAX_CODED_SIDE, MAX_POINTS};
     use super::{
         NO_PAIRS, ODD2, ODD4, ODD8, ODD16, ODD32, add_pair_dot, pack, pair_up, paired_dot,
     };
@@ -478,7 +478,8 @@ mod forward_pass {
         let lanes = V::LANES;
         let mut x = [V::splat(0); N];
         let mut y = [V::splat(0); N];
-        let mut g = [MaybeUninit::<i32>::uninit(); MAX_POINTS * MAX_CODED_SIDE];
+        let mut g = [[MaybeUninit::<i32>::uninit(); C]; N];
+        let g = g.as_flattened_mut();
         for x0 in (0..N).step_by(lanes) {
             for (r, lane) in x.iter_mut().enumerate() {
                 let start = r * stride + x0;
@@ -490,10 +491,10 @@ mod forward_pass {
             for lane in &mut y[..C] {
                 *lane = lane.round_shift(shifts.0);
             }
-            store_pass::<V>(&y[..C], x0, C, &mut g);
+            store_pass::<V>(&y[..C], x0, C, g);
         }
         // SAFETY: rows x0..x0 + LANES of `g` were written for every x0.
-        let g = unsafe { written(&g, N * C) };
+        let g = unsafe { written(g, N * C) };
         let out = as_uninit(&mut out[..C * C]);
         for k0 in (0..C).step_by(lanes) {
             for (column, lane) in x.iter_mut().enumerate() {
