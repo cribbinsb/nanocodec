@@ -143,7 +143,7 @@ def test_overlay_names_check_against_their_registered_parameter():
 
 def screen_args(**kw):
     return argparse.Namespace(**{"arm": [], "plan": None, "param": [], "preset": None,
-                                 "base_param": [], **kw})
+                                 "base_param": [], "base_commit": None, **kw})
 
 
 def test_arms_come_from_arm_plan_and_param_each_on_the_base(tmp_path):
@@ -168,6 +168,28 @@ def test_a_chips_jobs_name_their_screen_and_build(tmp_path):
     assert job["id"] == f"s1/{BASE}|x|cbr300" and job["id"].split("|")[1] == "x"
     assert job["argv"] == ["{BIN}/nanocodec-abcdef123456", "encode"]
     assert job["binary_source"] == str(binary) and job["binary_sha256"] == fleet.sha256(binary)
+
+
+def test_a_code_change_arm_needs_no_parameters_and_runs_the_base_build(tmp_path):
+    arms = devscreen.arms_of(screen_args(arm=["fast:"], preset="medium", base_commit="p"))
+    assert arms == [devscreen.Arm("fast", ()), devscreen.Arm("medium", ())]
+    with pytest.raises(SystemExit):
+        devscreen.arms_of(screen_args(arm=["fast:"]))
+    after, before = tmp_path / "after", tmp_path / "before"
+    after.write_bytes(b"after")
+    before.write_bytes(b"before")
+    jobs = [{"id": f"{BASE}|x|cbr300", "family": BASE, "argv": ["{BIN}/nanocodec", "encode"]},
+            {"id": f"{BASE}~cand|x|cbr300", "family": BASE + devscreen.CAND_SUFFIX,
+             "argv": ["{BIN}/nanocodec", "encode"]}]
+    base, cand = devscreen.chip_jobs(jobs, "s1", "aaaaaaaaaaaaaaaa", after,
+                                     ("bbbbbbbbbbbbbbbb", before))
+    assert base["argv"][0] == "{BIN}/nanocodec-bbbbbbbbbbbb"
+    assert base["binary_sha256"] == fleet.sha256(before)
+    assert cand["argv"][0] == "{BIN}/nanocodec-aaaaaaaaaaaa"
+    assert cand["binary_sha256"] == fleet.sha256(after)
+    assert quick.code_change({"commit": "a" * 16, "base_commit": "b" * 16}) == \
+        "code bbbbbbbbbbbb..aaaaaaaaaaaa"
+    assert quick.code_change({"commit": "a" * 16}) is None
 
 
 def test_a_box_checks_a_jobs_own_build_once(tmp_path):

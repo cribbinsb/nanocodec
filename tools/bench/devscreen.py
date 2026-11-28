@@ -3,7 +3,9 @@
 
     python3 tools/bench/devscreen.py screen --codec av1 --preset faster --param a.b=1 \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
-        [--commit HEAD] [--k K] [--json OUT] [--pool-boxes 6] [--dry-run]
+        [--commit HEAD] [--base-commit SHA] [--k K] [--json OUT] [--pool-boxes 6] [--dry-run]
+    python3 tools/bench/devscreen.py screen --codec av1 --arm medium: --arm fast: \\
+        --base-commit PARENT --commit SHA      # a code change: the build before against after
     python3 tools/bench/devscreen.py select        # (re)write the DEV clip set, DEV_SET
     python3 tools/bench/devscreen.py clips         # its raw clips, DEV_CLIPS (once)
 
@@ -20,6 +22,9 @@ tools in a small configuration.
     gives one (D7/D8). Two families: the base (the commit at the rung, plus its base
     parameters) and the candidate (the same binary, plus the arm's, family `<base>~cand`). The
     commit's release builds come from aws_cpu_ab's build cache (built once per architecture).
+    `--base-commit` gives the base family that commit's build instead: a code change screened
+    as the build before against the build after, an arm then needing no parameters
+    (`--arm RUNG:`, or `--preset` alone).
   - **Timing** (`devpool.py`: fleet.py's boxes, `box.py`): the chips' warm pools of
     c8i.2xlarge and c8g.2xlarge spot boxes, started by the first screen and stopped when idle;
     one timed encode at a time on the timing CPU, V2/V4/V5/V7/V8/V9 checked, references and
@@ -259,23 +264,26 @@ class Arm:
     base_params: tuple[str, ...] = ()
 
     @staticmethod
-    def parse(spec: str, base_params: list[str]) -> "Arm":
-        """`RUNG:name=value,name=value` (`--arm`), on top of the global `--base-param`."""
+    def parse(spec: str, base_params: list[str], code_change: bool = False) -> "Arm":
+        """`RUNG:name=value,name=value` (`--arm`), on top of the global `--base-param`; with
+        `code_change` (`--base-commit`) `RUNG:` alone, the two builds at the same values."""
         preset, _, params = spec.partition(":")
-        if not preset or not params:
+        if not preset or not (params or code_change):
             raise SystemExit(f"--arm {spec!r}: give RUNG:name=value[,name=value...]")
-        return Arm(preset, tuple(params.split(",")), tuple(base_params))
+        return Arm(preset, tuple(params.split(",")) if params else (), tuple(base_params))
 
 
 def arms_of(a) -> list[Arm]:
     """The call's screens: `--arm` (repeated), `--plan` (a JSON list of {"preset", "params",
-    "base_params"}) and `--preset` with `--param`, each on top of `--base-param`."""
-    arms = [Arm.parse(spec, a.base_param) for spec in a.arm]
+    "base_params"}) and `--preset` with `--param` (with `--base-commit`, `--preset` alone),
+    each on top of `--base-param`."""
+    code_change = bool(a.base_commit)
+    arms = [Arm.parse(spec, a.base_param, code_change) for spec in a.arm]
     if a.plan:
         arms += [Arm(e["preset"], tuple(e["params"]), tuple([*a.base_param,
                                                              *e.get("base_params", [])]))
                  for e in json.loads(Path(a.plan).read_text())]
-    if a.param:
+    if a.param or (code_change and a.preset):
         if not a.preset:
             raise SystemExit("--param needs --preset (or give --arm RUNG:name=value)")
         arms.append(Arm(a.preset, tuple(a.param), tuple(a.base_param)))
@@ -284,8 +292,10 @@ def arms_of(a) -> list[Arm]:
     return arms
 
 
-def run_name(codec: str, arm: Arm, commit: str) -> str:
-    digest = hashlib.sha256(json.dumps([commit, arm.params, arm.base_params]).encode()
+def run_name(codec: str, arm: Arm, commit: str, base_commit: str | None = None) -> str:
+    digest = hashlib.sha256(json.dumps([commit, arm.params, arm.base_params, base_commit]
+                                       if base_commit else [commit, arm.params, arm.base_params]
+                                       ).encode()
                             ).hexdigest()[:8]
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     return f"{stamp}-{codec}-{arm.preset}-{digest}"
@@ -310,13 +320,20 @@ def binaries(commit: str) -> dict[str, Path]:
     return with_threads
 
 
-def chip_jobs(jobs: list[dict], name: str, commit: str, binary: Path) -> list[dict]:
+def chip_jobs(jobs: list[dict], name: str, commit: str, binary: Path,
+              base: tuple[str, Path] | None = None) -> list[dict]:
     """A screen's jobs on one chip: ids under the screen's name (a pool holds many screens),
-    and the chip's build of `commit`, which the pool sends to its boxes (devpool)."""
-    tool = f"{{BIN}}/nanocodec-{commit[:12]}"
-    digest = fleet.sha256(binary)
-    return [{**j, "id": f"{name}/{j['id']}", "argv": [tool, *j["argv"][1:]],
-             "binary_source": str(binary), "binary_sha256": digest} for j in jobs]
+    and the chip's build of `commit`, which the pool sends to its boxes (devpool); with `base`
+    (`--base-commit`: its commit and the chip's build of it) the base family's jobs run that."""
+    sides = {True: (commit, binary, fleet.sha256(binary))}
+    sides[False] = (*base, fleet.sha256(base[1])) if base else sides[True]
+    out = []
+    for j in jobs:
+        side_commit, side_binary, digest = sides[j.get("family", "").endswith(CAND_SUFFIX)]
+        out.append({**j, "id": f"{name}/{j['id']}",
+                    "argv": [f"{{BIN}}/nanocodec-{side_commit[:12]}", *j["argv"][1:]],
+                    "binary_source": str(side_binary), "binary_sha256": digest})
+    return out
 
 
 def make_run(name: str, series: str, jobs: list[dict]) -> Path:
@@ -534,7 +551,8 @@ def judge(a, arm: Arm, commit: str, runs: dict[str, Path], builds: dict[str, Pat
                      sorted(c["name"] for c in clips))
     result.update({"status": "done", "stage": "devscreen", "codec": a.codec,
                    "preset": arm.preset, "params": list(arm.params),
-                   "base_params": list(arm.base_params), "commit": commit, "k_source": k_source,
+                   "base_params": list(arm.base_params), "commit": commit,
+                   "base_commit": a.base_commit_canonical, "k_source": k_source,
                    "runs": {s: str(r) for s, r in runs.items()}, "failures": failures,
                    "wall_seconds": round(time.monotonic() - started)})
     for series, run in runs.items():  # a scored stream is not kept (the bench entry's rule)
@@ -549,6 +567,9 @@ def screen(a) -> dict:
     started = time.monotonic()
     # the commit whose sources the build is (a Python-only commit shares its parent's build)
     commit = build_cache.canonical(a.commit)
+    a.base_commit_canonical = build_cache.canonical(a.base_commit) if a.base_commit else None
+    if a.base_commit_canonical == commit:
+        raise SystemExit(f"--base-commit {a.base_commit} builds the same binary as --commit")
     arms = arms_of(a)
     for arm in arms:  # before any box or build: a rung without a front slope is refused
         front_k.resolve(a.codec, arm.preset, a.k)
@@ -564,19 +585,22 @@ def screen(a) -> dict:
                 f"warm pools ({a.pool_boxes} boxes per chip)", EXPECTED_MINUTES, EXPECTED_USD,
                 a.justify)
     builds = binaries(commit)
+    base_builds = binaries(a.base_commit_canonical) if a.base_commit_canonical else None
     # before any box (2026-11-28: an unknown parameter was refused only on the box)
     for arm in arms:
-        checkrun.check_known(builds["x86_64"], a.codec,
-                             levers.pairs_to_dict([*arm.base_params, *arm.params]))
+        for side in (builds, base_builds or builds):
+            checkrun.check_known(side["x86_64"], a.codec,
+                                 levers.pairs_to_dict([*arm.base_params, *arm.params]))
     RUNS.mkdir(parents=True, exist_ok=True)
     pool = {"boxes": a.pool_boxes, "fleet_budget": a.pool_budget,
             "idle_minutes": a.idle_minutes}
     submitted = []
     for arm, jobs in planned.items():
-        name = run_name(a.codec, arm, commit)
+        name = run_name(a.codec, arm, commit, a.base_commit_canonical)
         runs = {}
         for series, (machine, _) in SERIES.items():
-            chip = chip_jobs(jobs, name, commit, builds[machine])
+            base = (a.base_commit_canonical, base_builds[machine]) if base_builds else None
+            chip = chip_jobs(jobs, name, commit, builds[machine], base)
             runs[series] = make_run(name, series, chip)
             if not a.dry_run:
                 devpool.submit(series, runs[series], chip)
@@ -621,6 +645,8 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                    help="name=value on both sides of every arm: the change is judged on top of "
                         "it (a base not yet accepted: a speculative chain's next step)")
     p.add_argument("--commit", default="HEAD", help="the build both families run (default HEAD)")
+    p.add_argument("--base-commit", help="the base family's build instead (a code change: the "
+                                         "build before against --commit's, the same values)")
     p.add_argument("--k", type=float, help="CPU charge (default: each rung's front slope)")
     p.add_argument("--json", type=Path, help="write the result here")
     p.add_argument("--dry-run", action="store_true",

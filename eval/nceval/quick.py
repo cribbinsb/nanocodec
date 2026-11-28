@@ -2,7 +2,7 @@
 
     python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--param ...] \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
-        [--commit HEAD] [--k K] [--json OUT] [--pool-boxes 6] [--dry-run]
+        [--commit HEAD] [--base-commit SHA] [--k K] [--json OUT] [--pool-boxes 6] [--dry-run]
 
 The one acceptance path (owner, 2026-11-28: a dev screen IS a benchmark run). It runs
 `tools/bench/devscreen.py screen`, the benchmark's own tools in a small configuration:
@@ -78,6 +78,12 @@ def refuse_retired(argv: list[str]) -> None:
                              f"{RETIRED[name]} (python3 -m nceval.quick --help)")
 
 
+def code_change(arm: dict) -> str | None:
+    """A `--base-commit` arm's change: the code between the two builds."""
+    base = arm.get("base_commit")
+    return f"code {base[:12]}..{arm['commit'][:12]}" if base else None
+
+
 def ledger_rows(result: dict, source: str) -> list[dict]:
     """One row per arm: the candidate's dJ (the same streams on both chips) and its interval,
     each chip's dCPU (x86: c8i, the Arm field: c8g), and the verdict."""
@@ -97,14 +103,15 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
             overrides=levers.pairs_to_dict(arm["params"]), rate="cbr", level=LEVEL,
             draw="dev-screen", n=quality["clips"], j=quality["dj_pct"],
             lo=quality["dj_low"], hi=quality["dj_high"], **cpu, k=arm["k"],
-            verdict=arm["verdict"], commit=arm["commit"][:12], source=source, kind="live"))
+            change=code_change(arm), verdict=arm["verdict"], commit=arm["commit"][:12],
+            source=source, kind="live"))
     return rows
 
 
 def main(argv: list[str] | None = None) -> None:
     """Every option but --json goes to `devscreen.py screen` as given (its --help lists them:
     --preset with --param, repeated --arm RUNG:NAME=V,..., --plan, --base-param, --commit,
-    the pool's options)."""
+    --base-commit, the pool's options)."""
     argv = list(argv if argv is not None else sys.argv[1:])
     refuse_retired(argv)
     p = argparse.ArgumentParser(prog="python3 -m nceval.quick", description=__doc__,
