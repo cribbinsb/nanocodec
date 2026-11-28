@@ -68,19 +68,21 @@ use crate::transform::{
     ForwardPolicy, TxSize, dequantized_extent, forward_dct_with, forward_with, inverse_add,
     inverse_dct_add, inverse_dct_dc_add, quantize_coded, quantize_coded_from,
 };
-use crate::tx_type::{intra_luma_type_count, intra_luma_types};
+use crate::tx_type::{chroma_tx_type, intra_luma_type_count, intra_luma_types};
 use crate::txsize::{self, TxSplit, TxfmContexts};
 use nc_dsp::{Av1Quantizer, Av1TxType, BlockSize, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 
 mod delta_q;
 mod final_cost;
+mod key_chroma;
 mod node_trial;
 mod p_intra;
 mod segments;
 mod stress;
 use crate::segment_id::MAX_SEGMENTS;
 use delta_q::DeltaQ;
+use key_chroma::ChromaChoice;
 use p_intra::InterFrameIntra;
 use segments::SegmentCoding;
 use stress::RandomSyntax;
@@ -755,6 +757,9 @@ nc_encoder::param_group! {
             "minimum sampled source picture variance for strong local CDEF: higher restricts the strong candidate to more textured frames",
         keyframe_cfl: 0.0, [0.0, 1.0],
             "key-frame chroma from reconstructed luma: 1 searches signed slopes on blocks up to 32; extra key-frame work for chroma quality",
+        /// Off by default: docs/analysis/av1-key-intra-2026-11-28.md.
+        keyframe_chroma_modes: 0.0, [0.0, 2.0],
+            "key frames: chroma by estimated coded cost (prediction, transform, quantisation, coefficient and mode bits) among DC, CfL (with av1.keyframe_cfl) and the luma block's mode: 1 offers the luma mode only where it reads no samples past the block's edges (V, H, the smooth modes, Paeth), 2 every luma mode, with no angle delta and with luma's; 0 codes DC or CfL by CfL's prediction gain; rounded",
         /// TRAIN6 150f calibrated QPs vs 0: PSNR-YUV/V1 BD −0.01%/+0.26%
         /// (all within ±0.8%); high-quality grid (pp22_004) −0.57%/−0.52%.
         /// A consistency fix: 0 sent key chroma to qindex 0 at inter q108.
@@ -1149,6 +1154,7 @@ impl CodecBackend for Av1Backend {
         // them. (`keyframe_filter_intra` is not here: it also sets the
         // sequence header's `enable_filter_intra`.)
         "av1.keyframe_cfl",
+        "av1.keyframe_chroma_modes",
         "av1.keyframe_intra_modes",
         "av1.keyframe_directional",
         "av1.keyframe_angle_deltas",
@@ -2677,11 +2683,7 @@ impl Av1Backend {
         } else {
             self.code_luma(block, &prediction, is_inter, source, recon)
         };
-        let cfl = if compound.is_some() {
-            None
-        } else {
-            self.choose_cfl(block, intra_mode.mode, !is_inter, source, recon)
-        };
+        let cfl = self.choose_block_chroma(block, coded, intra_mode, is_inter, source, recon);
         let chroma_prediction = cfl.as_ref().map_or_else(
             || match *coded {
                 CodedPrediction::Intra(intra_mode) => Prediction::Intra(intra_mode),
@@ -2753,9 +2755,37 @@ impl Av1Backend {
             );
         }
         self.record_block(block, info, tx_split);
+        self.scratch.uv_mode = LumaIntra::DC;
         self.current = None;
         self.active_ref = ReferenceChoice::Primary;
         self.use_block_qindex(self.frame_q_idx);
+    }
+
+    /// The chroma of `block` coded with `coded`, its luma reconstructed:
+    /// `CfL`'s slopes, or `None` with the plain chroma mode in
+    /// `scratch.uv_mode` (DC unless [`Self::choose_key_chroma`] chose one).
+    fn choose_block_chroma(
+        &mut self,
+        block: &Block,
+        coded: &CodedPrediction<'_>,
+        intra_mode: LumaIntra,
+        is_inter: bool,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> Option<ChromaFromLuma> {
+        match *coded {
+            CodedPrediction::Intra(luma) if self.chooses_key_chroma() => {
+                match self.choose_key_chroma(block, luma, source, recon) {
+                    ChromaChoice::Cfl(cfl) => Some(*cfl),
+                    ChromaChoice::Mode(uv) => {
+                        self.scratch.uv_mode = uv;
+                        None
+                    }
+                }
+            }
+            CodedPrediction::Compound(_) => None,
+            _ => self.choose_cfl(block, intra_mode.mode, !is_inter, source, recon),
+        }
     }
 
     /// The mode syntax of a block coded with `coded` (intra modes, or its
@@ -2986,6 +3016,10 @@ struct Scratch {
     /// The transform type of the intra luma block being coded
     /// (`tx_type.rs`); `DCT_DCT` outside [`Av1Backend::code_block`].
     luma_tx_type: Av1TxType,
+    /// The chroma mode (`UVMode`) of the intra block being coded when it
+    /// is not `CfL` ([`Av1Backend::choose_key_chroma`]); DC outside
+    /// [`Av1Backend::code_block`].
+    uv_mode: LumaIntra,
     /// Luma prediction residual of a whole block, for the transform-split
     /// decision.
     tree_residual: Vec<i16>,
@@ -3084,6 +3118,7 @@ impl Scratch {
             key_luma_ranking: None,
             key_tx_ranking: None,
             luma_tx_type: Av1TxType::DctDct,
+            uv_mode: LumaIntra::DC,
             tree_residual: vec![0; MAX_BLOCK_AREA],
             tree_levels: vec![0; MAX_BLOCK_AREA],
             tree_originals: vec![0; MAX_BLOCK_AREA],
@@ -4702,16 +4737,23 @@ impl Av1Backend {
             return None;
         }
         let uv = &self.cdfs.uv_mode[CFL_ALLOWED][mode.symbol()];
-        let mut bits =
-            uv.bits(UV_CFL_PRED) - uv.bits(UV_DC_PRED) + self.cdfs.cfl_sign.bits(cfl.joint_sign());
+        let bits = self.cfl_bits(mode, &cfl) - uv.bits(UV_DC_PRED);
+        (cfl.improvement as f32 > self.lambda() * self.params.intra_rate_scale * bits)
+            .then_some(cfl)
+    }
+
+    /// The bits of `uv_mode` `UV_CFL_PRED` under luma mode `mode` and of
+    /// `cfl`'s sign and slopes (§5.11.45).
+    fn cfl_bits(&self, mode: IntraMode, cfl: &ChromaFromLuma) -> f32 {
+        let mut bits = self.cdfs.uv_mode[CFL_ALLOWED][mode.symbol()].bits(UV_CFL_PRED)
+            + self.cdfs.cfl_sign.bits(cfl.joint_sign());
         for (p, &alpha) in cfl.alpha.iter().enumerate() {
             if alpha != 0 {
                 bits += self.cdfs.cfl_alpha[cfl.alpha_context(p)]
                     .bits(usize::from(alpha.unsigned_abs() - 1));
             }
         }
-        (cfl.improvement as f32 > self.lambda() * self.params.intra_rate_scale * bits)
-            .then_some(cfl)
+        bits
     }
 
     /// Key-frame luma mode search: each candidate's prediction is costed by
@@ -4900,15 +4942,29 @@ impl Av1Backend {
     /// already in `recon`) into the scratch residual, row-major at the
     /// block's width; returns its energy.
     fn luma_residual_of(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f64 {
-        let (width, height) = (block.width(), block.height());
+        self.plane_residual_of(block, PlaneIndex::Y, source, recon)
+    }
+
+    /// [`Self::luma_residual_of`] for any plane of `block`, row-major at
+    /// the plane block's width.
+    fn plane_residual_of(
+        &mut self,
+        block: &Block,
+        plane: PlaneIndex,
+        source: &Picture,
+        recon: &Picture,
+    ) -> f64 {
+        let shift = usize::from(plane != PlaneIndex::Y);
+        let (x, y) = ((block.x >> shift) as isize, (block.y >> shift) as isize);
+        let (width, height) = (block.width() >> shift, block.height() >> shift);
         let size = BlockSize::new(width, height).expect("an AV1 block size");
         let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, width, height)
+            .plane(plane)
+            .region(x, y, width, height)
             .expect("blocks lie inside the picture");
         let pred = recon
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, width, height)
+            .plane(plane)
+            .region(x, y, width, height)
             .expect("blocks lie inside the picture");
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.residual, width);
@@ -4929,12 +4985,34 @@ impl Av1Backend {
         kind: Av1TxType,
         sse: f64,
     ) -> (f64, usize) {
-        let tx =
-            TxSize::new(block.log2_width, block.log2_height).expect("supported transform size");
+        self.plane_residual_rd(block, PlaneIndex::Y, luma.intra_dir(), kind, sse)
+    }
+
+    /// [`Self::luma_residual_rd`] for any plane of `block`: the scratch
+    /// residual ([`Self::plane_residual_of`]) coded as one `kind`
+    /// transform of the plane block, under the intra direction `dir`.
+    fn plane_residual_rd(
+        &mut self,
+        block: &Block,
+        plane: PlaneIndex,
+        dir: usize,
+        kind: Av1TxType,
+        sse: f64,
+    ) -> (f64, usize) {
+        let shift = u8::from(plane != PlaneIndex::Y);
+        let tx = TxSize::new(block.log2_width - shift, block.log2_height - shift)
+            .expect("supported transform size");
+        let width = block.width() >> shift;
         let coded_area = tx.coded_area();
-        let (above, left) = self.context_slices(0, Self::plane_units(block, 0));
-        let ctx = TxbContext::derive(PlaneType::Luma, true, above, left);
-        let quantizer = self.plane_quantizer(PlaneIndex::Y, tx);
+        let plane_type = if plane == PlaneIndex::Y {
+            PlaneType::Luma
+        } else {
+            PlaneType::Chroma
+        };
+        let p = plane as usize;
+        let (above, left) = self.context_slices(p, Self::plane_units(block, p));
+        let ctx = TxbContext::derive(plane_type, true, above, left);
+        let quantizer = self.plane_quantizer(plane, tx);
         let lambda = f64::from(self.lambda());
         let scratch = &mut self.scratch;
         if scratch.original_coefficients.is_empty() {
@@ -4942,26 +5020,25 @@ impl Av1Backend {
         }
         let policy = ForwardPolicy::default();
         let original = &mut scratch.original_coefficients[..coded_area];
-        let levels = &mut scratch.levels[0][..coded_area];
+        // The plane's own levels: an estimate made after luma is coded
+        // (chroma's) must not overwrite the luma levels still to be written.
+        let levels = &mut scratch.levels[p][..coded_area];
         forward_with(
             &self.dsp,
             policy,
             tx,
             kind,
             &scratch.residual,
-            block.width(),
+            width,
             original,
         );
         let nonzero = quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
         let eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
-        let syntax = TypeSyntax::Intra {
-            dir: luma.intra_dir(),
-            kind,
-        };
+        let syntax = TypeSyntax::Intra { dir, kind };
         let bits = self
             .cdfs
             .coeff
-            .cost(tx, PlaneType::Luma, syntax, ctx, levels, eob);
+            .cost(tx, plane_type, syntax, ctx, levels, eob);
         let gain = if eob == 0 {
             0.0
         } else {
@@ -5489,12 +5566,13 @@ impl Av1Backend {
                 let luma = if plane == PlaneIndex::Y {
                     *luma
                 } else {
-                    LumaIntra::DC
+                    self.scratch.uv_mode
                 };
                 if block.log2_width != block.log2_height {
                     // Rectangles take the any-shape path (`intra.rs`).
                     let size = (block.width() >> shift, block.height() >> shift);
-                    let edges = LumaIntra::block_edges(recon.plane(plane), (x, y), size);
+                    let edges =
+                        LumaIntra::subsampled_block_edges(recon.plane(plane), (x, y), size, shift);
                     let mut dst = recon
                         .plane_mut(plane)
                         .region_mut(x as isize, y as isize, size.0, size.1)
@@ -5508,7 +5586,7 @@ impl Av1Backend {
                         .expect("blocks lie inside the picture")
                         .fill(value);
                 } else {
-                    let edges = luma.edges(recon.plane(plane), x, y, n);
+                    let edges = luma.subsampled_edges(recon.plane(plane), (x, y), n, shift);
                     let mut dst = recon
                         .plane_mut(plane)
                         .region_mut(x as isize, y as isize, n, n)
@@ -5679,10 +5757,7 @@ impl Av1Backend {
             .expect("block sizes map to supported transforms");
         let coded_area = tx.coded_area();
         let size = BlockSize::new(width, height).expect("AV1 block size");
-        let kind = match (plane, prediction) {
-            (PlaneIndex::Y, Prediction::Intra(_)) => self.scratch.luma_tx_type,
-            _ => Av1TxType::DctDct,
-        };
+        let kind = self.intra_tx_type(plane, prediction, tx);
         // The low-frequency forward approximates the square DCT only.
         let policy = if kind == Av1TxType::DctDct && tx.is_square() {
             self.forward_policy(true)
@@ -6092,6 +6167,23 @@ impl Av1Backend {
         Some((trim, f64::from(self.lambda())))
     }
 
+    /// The transform type of `plane`'s transform `tx` of the block being
+    /// coded with `prediction`: intra luma's chosen type
+    /// (`scratch.luma_tx_type`), intra chroma's the one its mode implies
+    /// ([`chroma_tx_type`]: `DCT_DCT` under DC and `CfL`), `DCT_DCT` inter.
+    fn intra_tx_type(
+        &self,
+        plane: PlaneIndex,
+        prediction: &Prediction<'_>,
+        tx: TxSize,
+    ) -> Av1TxType {
+        match (plane, prediction) {
+            (PlaneIndex::Y, Prediction::Intra(_)) => self.scratch.luma_tx_type,
+            (_, Prediction::Intra(_)) => chroma_tx_type(tx, self.scratch.uv_mode.mode.symbol()),
+            _ => Av1TxType::DctDct,
+        }
+    }
+
     fn trellis_block(
         &self,
         block: &Block,
@@ -6130,10 +6222,11 @@ impl Av1Backend {
             syntax: match prediction {
                 Prediction::Intra(luma) => TypeSyntax::Intra {
                     dir: luma.intra_dir(),
-                    kind: if plane == PlaneIndex::Y {
-                        self.scratch.luma_tx_type
-                    } else {
-                        Av1TxType::DctDct
+                    kind: {
+                        let shift = u8::from(plane != PlaneIndex::Y);
+                        let tx = TxSize::new(block.log2_width - shift, block.log2_height - shift)
+                            .expect("supported transform size");
+                        self.intra_tx_type(plane, prediction, tx)
                     },
                 },
                 _ => TypeSyntax::Inter,
@@ -6300,8 +6393,8 @@ impl Av1Backend {
         self.write_angle_and_uv_modes(block, mode, cfl);
     }
 
-    /// `angle_delta_y` for directional luma modes, `uv_mode` (DC, or `CfL`
-    /// with its slopes; chroma angles are never coded for these), then
+    /// `angle_delta_y` for directional luma modes, `uv_mode` (the block's
+    /// chroma mode with its angle delta, or `CfL` with its slopes), then
     /// filter intra where the sequence enables it (AV1 §5.11.7: palette is
     /// off, so `filter_intra_mode_info` follows the chroma syntax).
     fn write_angle_and_uv_modes(
@@ -6318,15 +6411,23 @@ impl Av1Backend {
             );
         }
         let (allowed, nsyms) = uv_mode_alphabet(block);
+        let uv = self.scratch.uv_mode;
         self.writer.write_symbol(
             if cfl.is_some() {
                 UV_CFL_PRED
             } else {
-                UV_DC_PRED
+                uv.mode.symbol()
             },
             &mut self.cdfs.uv_mode[allowed][luma.mode.symbol()],
             nsyms,
         );
+        if let Some(ctx) = uv.mode.angle_context().filter(|_| cfl.is_none()) {
+            self.writer.write_symbol(
+                uv.angle_delta_symbol(),
+                &mut self.cdfs.angle_delta[ctx],
+                ANGLE_DELTA_SYMBOLS,
+            );
+        }
         if let Some(cfl) = cfl {
             self.writer
                 .write_symbol(cfl.joint_sign(), &mut self.cdfs.cfl_sign, 8);
