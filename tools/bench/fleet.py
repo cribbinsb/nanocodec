@@ -1187,7 +1187,8 @@ def score_on(spec: SessionSpec, staged: Path, work: Path, run: Path, name: str,
                 queue.finish(name, unit)
                 print(queue.progress(), flush=True)
                 number += 1
-                if left - LIFETIME_MARGIN_MIN < UNIT_MIN_LIFETIME_MIN:
+                if a.lifetime - utc_minutes_since(s.launched) - LIFETIME_MARGIN_MIN \
+                        < UNIT_MIN_LIFETIME_MIN:
                     break
                 unit = queue.take(name)
         finally:
