@@ -288,3 +288,36 @@ def test_an_arm_is_one_costed_ledger_row_with_both_chips():
     [row] = quick.ledger_rows(result, "test")
     assert (row["x86_pct"], row["jetson_pct"], row["j"], row["lo"]) == (1.0, 2.0, -0.5, -0.9)
     assert levers.costed(row) and row["level"] == quick.LEVEL
+
+
+def test_one_arm_whose_judgement_raises_leaves_the_others_judged(monkeypatch, capsys):
+    def judge(a, arm, commit, runs, builds, clips, pool):
+        if arm.preset == "slow":
+            raise FileNotFoundError("encodes.jsonl")
+        return {"verdict": devscreen.IMPROVES, "preset": arm.preset}
+    monkeypatch.setattr(devscreen, "judge", judge)
+    a = argparse.Namespace(codec="vp9", base_commit_canonical=None)
+    arms = [(devscreen.Arm("fast", ("a.b=1",)), {}), (devscreen.Arm("slow", ("a.b=1",)), {})]
+    results = devscreen.judge_all(a, arms, "c0ffee", {}, [], {})
+    assert [r["verdict"] for r in results] == [devscreen.IMPROVES, devscreen.NO_VERDICT]
+    assert "encodes.jsonl" in results[1]["missing"]["all"]
+
+
+def test_a_run_gives_back_its_arm_for_resume(tmp_path, monkeypatch):
+    clips = [{"name": "c1", "class": "static", "w": 640, "h": 360, "fps": "30/1",
+              "frames": 600}]
+    monkeypatch.setattr(devscreen, "dev_clips", lambda: clips)
+    monkeypatch.setattr(devscreen.plan, "plan", lambda *a, **k: [{
+        "id": "nanocodec-vp9@fast|c1|cbr300", "family": "nanocodec-vp9@fast", "input": "c1",
+        "codec": "vp9", "argv": ["nanocodec", "encode", "--preset", "fast"]}])
+    arm = devscreen.Arm("fast", ("x.y=2",), ("e.f=3",))
+    (tmp_path / "nanocodec").write_bytes(b"build")
+    jobs = devscreen.chip_jobs(devscreen.screen_jobs("vp9", "fast", list(arm.params),
+                                                     list(arm.base_params), clips),
+                               "run1", "d59c940fbd67aa", tmp_path / "nanocodec")
+    (tmp_path / "jobs.json").write_text(json.dumps(jobs))
+    assert devscreen.read_arm(tmp_path) == {
+        "codec": "vp9", "preset": "fast", "params": ["x.y=2"], "base_params": ["e.f=3"],
+        "commit": "d59c940fbd67", "base_commit": None}
+    devscreen.write_arm(tmp_path, "vp9", arm, "d59c940fbd67aa", None)
+    assert devscreen.read_arm(tmp_path)["commit"] == "d59c940fbd67aa"

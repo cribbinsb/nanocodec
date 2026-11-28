@@ -3,6 +3,7 @@
     python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--param ...] \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
         [--commit HEAD] [--base-commit SHA] [--k K] [--json OUT] [--pool-boxes 6] [--dry-run]
+    python3 -m nceval.quick --codec av1 --resume RUN [RUN ...] [--json OUT]
 
 The one acceptance path (owner, 2026-11-28: a dev screen IS a benchmark run). It runs
 `tools/bench/devscreen.py screen`, the benchmark's own tools in a small configuration:
@@ -22,6 +23,11 @@ The one acceptance path (owner, 2026-11-28: a dev screen IS a benchmark run). It
   - each arm's verdict, per chip, dJ + k dCPU from those same encodes, k the rung's front
     slope (nceval.front_k): IMPROVES THE FRONT when below 0 on both chips, DOES NOT IMPROVE
     otherwise, NO VERDICT when any clip lacks its quality or its CPU.
+
+`--resume` takes up screens already submitted whose calling process is gone (a crash, a timeout,
+a closed session): it waits for their pool requests to be routed into the named runs (names or
+directories under ~/nanocodec-data/bench/devscreen/runs, either chip's), then judges and records
+them as the screen would (`devscreen.py judge`). Resubmitting would code them again.
 
 Each arm is one lever-ledger row (quality and both chips' CPU, level "devscreen").
 The packed, untimed screen this replaced and its opt-in CPU step (--cpu-plan, --cpu-summary)
@@ -121,10 +127,16 @@ def main(argv: list[str] | None = None) -> None:
                    "~/nanocodec-data/bench/devscreen/results)")
     p.add_argument("--dry-run", action="store_true",
                    help="plan, build and write the runs; submit nothing, record nothing")
+    p.add_argument("--resume", nargs="+", metavar="RUN",
+                   help="judge screens already submitted (their runs) instead of a new screen")
     args, rest = p.parse_known_args(argv)
     out = Path(args.json) if args.json else default_json(args.codec)
-    command = [sys.executable, str(DEVSCREEN), "screen", "--codec", args.codec, *rest,
-               "--json", str(out), *(["--dry-run"] if args.dry_run else [])]
+    if args.resume:
+        command = [sys.executable, str(DEVSCREEN), "judge", *args.resume, *rest,
+                   "--json", str(out)]
+    else:
+        command = [sys.executable, str(DEVSCREEN), "screen", "--codec", args.codec, *rest,
+                   "--json", str(out), *(["--dry-run"] if args.dry_run else [])]
     status = subprocess.call(command)
     if status != 0:
         raise SystemExit(f"the dev screen failed (exit {status})")

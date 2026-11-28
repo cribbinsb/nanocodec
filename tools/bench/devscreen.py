@@ -352,6 +352,71 @@ def make_run(name: str, series: str, jobs: list[dict]) -> Path:
     return run
 
 
+
+#: Each run's arm, written beside its jobs so `judge` can take the run up again.
+ARM_FILE = "arm.json"
+
+
+def write_arm(run: Path, codec: str, arm: Arm, commit: str, base_commit: str | None) -> None:
+    (run / ARM_FILE).write_text(json.dumps({
+        "codec": codec, "preset": arm.preset, "params": list(arm.params),
+        "base_params": list(arm.base_params), "commit": commit, "base_commit": base_commit},
+        indent=1) + "\n")
+
+
+def tool_commit(job: dict) -> str:
+    """The commit a job's build is (chip_jobs names the tool `nanocodec-<commit[:12]>`)."""
+    return job["argv"][0].rsplit("nanocodec-", 1)[1]
+
+
+def read_arm(run: Path) -> dict:
+    """A run's arm: its `arm.json`, or for a run written before it existed, recovered from its
+    jobs: the candidate's argv is the base's plus the arm's parameters, and the base's is the
+    rung's plain benchmark argv plus the base parameters."""
+    if (run / ARM_FILE).exists():
+        return json.loads((run / ARM_FILE).read_text())
+    jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+    base = next(j for j in jobs.values() if not j["family"].endswith(CAND_SUFFIX))
+    cand = jobs[base["id"].replace(base["family"], base["family"] + CAND_SUFFIX, 1)]
+    codec, preset = base["codec"], base["family"].split("@", 1)[1]
+    plain = {j["id"]: j for j in screen_jobs(codec, preset, [], [], dev_clips())}
+    plain_argv = plain[base["id"].split("/", 1)[1]]["argv"]
+    base_tail, cand_tail = base["argv"][len(plain_argv):], cand["argv"][len(base["argv"]):]
+    if base["argv"][1:len(plain_argv)] != plain_argv[1:] or cand["argv"][1:len(base["argv"])] \
+            != base["argv"][1:]:
+        raise SystemExit(f"{run}: its jobs do not follow the screen's argv layout")
+    commit, base_commit = tool_commit(cand), tool_commit(base)
+    return {"codec": codec, "preset": preset, "params": cand_tail[1::2],
+            "base_params": base_tail[1::2], "commit": commit,
+            "base_commit": base_commit if base_commit != commit else None}
+
+
+def resume(a) -> dict:
+    """Take up screens already submitted (their pool requests still queued, the calling process
+    gone): wait for each arm's runs to be routed, then judge them as `screen` would."""
+    def screen_name(run: str) -> str:
+        name = Path(run).name
+        for series in SERIES:
+            name = name.removesuffix(f"-{series}")
+        return name
+    names = sorted({screen_name(r) for r in a.runs})
+    by_commit: dict[tuple, list] = {}
+    for name in names:
+        runs = {s: RUNS / f"{name}-{s}" for s in SERIES}
+        arm = read_arm(runs["c8i"])
+        a.codec = arm["codec"]
+        by_commit.setdefault((arm["commit"], arm["base_commit"]), []).append(
+            (Arm(arm["preset"], tuple(arm["params"]), tuple(arm["base_params"])), runs))
+    pool = {"boxes": a.pool_boxes, "fleet_budget": a.pool_budget,
+            "idle_minutes": a.idle_minutes}
+    clips, results = dev_clips(), []
+    for (commit, base_commit), submitted in by_commit.items():
+        commit = build_cache.canonical(commit)
+        a.base_commit_canonical = build_cache.canonical(base_commit) if base_commit else None
+        print(f"resuming {len(submitted)} arm(s) of {commit[:12]}", flush=True)
+        results += judge_all(a, submitted, commit, binaries(commit), clips, pool)
+    return {"status": "done", "stage": "devscreen", "codec": a.codec, "arms": results}
+
 # --- the stages ----------------------------------------------------------------------------
 
 def score_command(run: Path, series: str) -> list[str]:
@@ -406,12 +471,13 @@ def measure(runs: dict[str, Path], decoder: Path, pool: dict) -> dict[str, str]:
         log = run / "devscreen.log"
         try:
             why = wait_routed(run, series, pool)
-            if why:
+            if why:  # nothing routed to score: the arm has no verdict on this chip
                 failures[series] = why
+                return
             if series != "c8i":
                 scored_c8i.wait()
             if run_step(score_command(run, series), log, score_env(decoder)):
-                failures.setdefault(series, f"scoring failed ({log})")
+                failures[series] = f"scoring failed ({log})"
         finally:
             if series == "c8i":
                 scored_c8i.set()
@@ -558,10 +624,37 @@ def judge(a, arm: Arm, commit: str, runs: dict[str, Path], builds: dict[str, Pat
                    "base_commit": a.base_commit_canonical, "k_source": k_source,
                    "runs": {s: str(r) for s, r in runs.items()}, "failures": failures,
                    "wall_seconds": round(time.monotonic() - started)})
-    for series, run in runs.items():  # a scored stream is not kept (the bench entry's rule)
-        fleet.prune(run, series, modes=("cbr",))
     print(describe(result), flush=True)
+    for series, run in runs.items():  # a scored stream is not kept (the bench entry's rule)
+        if devpool.done(run, series):  # an unrouted run has no streams here yet
+            fleet.prune(run, series, modes=("cbr",))
     return result
+
+
+def judge_all(a, submitted: list[tuple[Arm, dict[str, Path]]], commit: str,
+              builds: dict[str, Path], clips: list[dict], pool: dict) -> list[dict]:
+    """Every arm judged in its own thread; an arm whose judgement raises is NO VERDICT with
+    the reason, and the other arms go on (2026-11-28: one timeout crashed a 12-arm call)."""
+    results: list[dict | None] = [None] * len(submitted)
+
+    def one(index: int) -> None:
+        arm, runs = submitted[index]
+        try:
+            results[index] = judge(a, arm, commit, runs, builds, clips, pool)
+        except (Exception, SystemExit) as why:  # noqa: BLE001 (reported in the result)
+            print(f"{arm.preset} {' '.join(arm.params)}: judgement failed: {why!r}", flush=True)
+            results[index] = {"status": "failed", "verdict": NO_VERDICT, "codec": a.codec,
+                              "preset": arm.preset, "params": list(arm.params),
+                              "base_params": list(arm.base_params), "commit": commit,
+                              "base_commit": a.base_commit_canonical, "chips": {},
+                              "missing": {"all": repr(why)},
+                              "runs": {s: str(r) for s, r in runs.items()}}
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(len(submitted))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return [r for r in results if r is not None]
 
 
 def screen(a) -> dict:
@@ -605,6 +698,7 @@ def screen(a) -> dict:
             base = (a.base_commit_canonical, base_builds[machine]) if base_builds else None
             chip = chip_jobs(jobs, name, commit, builds[machine], base)
             runs[series] = make_run(name, series, chip)
+            write_arm(runs[series], a.codec, arm, commit, a.base_commit_canonical)
             if not a.dry_run:
                 devpool.submit(series, runs[series], chip)
         submitted.append((arm, runs))
@@ -618,18 +712,7 @@ def screen(a) -> dict:
         devpool.stage(series, builds[machine], X264[machine],
                       sorted(DEV_CLIPS.glob("*.yuv.zst")))
         devpool.ensure(series, **pool)
-    results: list[dict | None] = [None] * len(submitted)
-
-    def one(index: int) -> None:
-        arm, runs = submitted[index]
-        results[index] = judge(a, arm, commit, runs, builds, clips, pool)
-    threads = [threading.Thread(target=one, args=(i,)) for i in range(len(submitted))]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    if None in results:
-        raise SystemExit("an arm's judgement failed (its log above)")
+    results = judge_all(a, submitted, commit, builds, clips, pool)
     wall = round(time.monotonic() - started)
     print(f"{len(arms)} arm(s) in {wall} s", flush=True)
     return {"status": "done", "stage": "devscreen", "codec": a.codec, "commit": commit,
@@ -667,6 +750,14 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="step", required=True)
     add_screen_arguments(sub.add_parser("screen"))
+    judge_p = sub.add_parser("judge", help="take up screens already submitted (resume)")
+    judge_p.add_argument("runs", nargs="+", help="run names or directories (either chip's, "
+                                                 "or the name without the chip)")
+    judge_p.add_argument("--k", type=float, help="CPU charge (default: each rung's front slope)")
+    judge_p.add_argument("--json", type=Path, help="write the result here")
+    judge_p.add_argument("--pool-boxes", type=int, default=devpool.DEFAULT_BOXES)
+    judge_p.add_argument("--pool-budget", type=float, default=devpool.FLEET_BUDGET_USD)
+    judge_p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES)
     sub.add_parser("select")
     sub.add_parser("clips")
     a = ap.parse_args(argv)
@@ -676,7 +767,7 @@ def main(argv: list[str] | None = None) -> None:
         make_clips()
     else:
         with heartbeat.current():
-            result = screen(a)
+            result = resume(a) if a.step == "judge" else screen(a)
         if a.json:
             a.json.write_text(json.dumps(result, indent=1) + "\n")
 
