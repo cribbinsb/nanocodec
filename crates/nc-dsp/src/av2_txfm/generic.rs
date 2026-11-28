@@ -95,7 +95,7 @@ pub(crate) unsafe fn inverse_rect_from_columns<
 }
 
 /// AV2's basis ([`DCT_BASIS`], up to 64 points) for the shared butterflies.
-pub(super) struct Av2Basis;
+pub(crate) struct Av2Basis;
 
 impl DctBasis for Av2Basis {
     const DC: i32 = DC_WEIGHT;
