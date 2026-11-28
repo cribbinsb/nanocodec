@@ -1040,8 +1040,16 @@ nc_encoder::param_group! {
         sao_chroma: 1.0, [0.0, 1.0],
             "chroma SAO on (1) or off (0)",
         /// The default scaling lists (Table 7-5, 7-6: two SPS bits,
-        /// `scaling_list_enabled_flag` 1 without list data).
-        scaling_list: 0.0, [0.0, 1.0],
+        /// `scaling_list_enabled_flag` 1 without list data), on every rung.
+        /// Quick (draw 2026-11-28, build 5d62070d; J net of rented-core CPU,
+        /// c8i and c8g): medium L1 -1.43 % [-1.86, -0.60], probe 1/150
+        /// -1.41 %, 1/300 -0.99 % (dCPU +1.2 %); 600-frame proportionate
+        /// check (12 clips, keys every 150) -2.54 % [-3.12, -1.82] BETTER, no
+        /// guard; faster quality L1 -2.41 %, check -2.88 % [-3.83, -1.80];
+        /// fast L1 -0.25 % [-0.93, +0.44] (dCPU +3.2 %: marginal, on so the
+        /// ladder has no hole). A perceptual trade: PSNR-YUV loses, VMAF v1
+        /// and MS-SSIM gain (medium L1 quality +2.7 / -3.9 / -3.4 %).
+        scaling_list: 1.0, [0.0, 1.0],
             "1 quantises with HEVC's default scaling lists (Table 7-6: 8x8 to 32x32 steps up to 7.2x coarser at high frequencies intra, 5.7x inter; 4x4 flat), signalled in the SPS",
         // Default 4 (as Fast): TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
         // +0.51% / +0.75% vs 2 for -2.7% instructions (crowd09 / city): J = -1.0.

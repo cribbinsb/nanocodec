@@ -300,10 +300,18 @@ nc_encoder::param_group! {
         cavlc: 0.0, [0.0, 1.0],
             "1 codes the slice data with CAVLC instead of CABAC: faster entropy coding, more bits",
         /// The encoder's 8x8 scaling lists (`nc_dsp::H264_PSY_8X8_ZIGZAG`,
-        /// coded in the SPS): H.264's own defaults (Table 7-4) were tried
-        /// first and lost (quick, draw 2026-11-28, medium: L1 +10.7 %),
-        /// their DC weight 6 being 2.7x finer than flat.
-        scaling_list: 0.0, [0.0, 1.0],
+        /// coded in the SPS), on every rung: H.264's own defaults (Table
+        /// 7-4) were tried first and lost (quick, draw 2026-11-28, medium: L1
+        /// +10.7 %), their DC weight 6 being 2.7x finer than flat. Quick
+        /// (draw 2026-11-28, build 5d62070d; J net of rented-core CPU, c8i
+        /// and c8g): medium L1 -0.77 % [-1.34, +0.19], probe 1/150 -2.15 %,
+        /// 1/300 -0.32 % (dCPU +2.7 % L1, -1.6 % / +1.6 % at the shares, as
+        /// rate control moves); 600-frame proportionate check (12 clips,
+        /// keys every 150) -1.70 % [-2.61, -1.29] BETTER, no guard; fast L1
+        /// -1.24 % [-1.66, -0.61]; faster quality L1 -2.63 %, check -3.40 %
+        /// [-4.92, -2.39]. A perceptual trade: PSNR-YUV loses, VMAF v1 and
+        /// MS-SSIM gain (medium L1 quality +1.6 / -2.5 / -3.2 %).
+        scaling_list: 1.0, [0.0, 1.0],
             "1 codes 8x8 scaling lists (flat DC and low frequencies, coarser high ones, 16..64 intra / 16..54 inter) and quantises with them; 0 flat",
         /// x264's `subme` 8/9: inter macroblocks decided by their coded cost
         /// (squared error of all three planes after quantisation plus λ

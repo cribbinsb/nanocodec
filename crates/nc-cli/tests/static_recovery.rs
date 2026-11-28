@@ -223,6 +223,23 @@ const FLAT_RECOVERY: Recovery = Recovery {
     frames: RECOVERY_FRAMES,
     shortfall_db: RECOVERED_DB,
 };
+/// HEVC's presets code the default scaling lists (`hevc.scaling_list`), whose
+/// coarser high-frequency steps trade PSNR for VMAF and MS-SSIM, and the lists
+/// lift the undisturbed stream's static half more than the refinement after a
+/// starved key: the trellis rungs' refined half holds 0.7-2.1 dB under it
+/// (Default 41.12 vs 41.83 dB, slow 40.03 vs 42.11), where without the lists
+/// it overshoots (42.62 vs 39.45, 43.07 vs 39.29). The refined half stays at or
+/// above the undisturbed stream without the lists (41.12 vs 39.45, 40.03 vs
+/// 39.29), and fast and faster recover past the undisturbed stream; as
+/// [`SVC_RECOVERED_DB`], the anchor stands above what a refinement reaches. On
+/// real keys the lists shrink the periodic-key pulse (600-frame proportionate
+/// check, medium, keys every 150: key-attributed pulse -0.09 dB;
+/// docs/handoff/psy-20261128.md).
+const HEVC_SCALED_RECOVERED_DB: f64 = 2.5;
+const HEVC_SCALED_RECOVERY: Recovery = Recovery {
+    frames: RECOVERY_FRAMES,
+    shortfall_db: HEVC_SCALED_RECOVERED_DB,
+};
 const LAYERED_RECOVERY: Recovery = Recovery {
     frames: LAYERED_RECOVERY_FRAMES,
     shortfall_db: LAYERED_RECOVERED_DB,
@@ -640,7 +657,7 @@ fn hevc_presets_recover() {
         // The slow rung: the Default plus the gated RD partition search.
         shipped(Codec::Hevc, 1, "slow"),
     ] {
-        check_preset::<nc_hevc::HevcBackend>(Codec::Hevc, &preset, &FLAT_RECOVERY);
+        check_preset::<nc_hevc::HevcBackend>(Codec::Hevc, &preset, &HEVC_SCALED_RECOVERY);
     }
 }
 
