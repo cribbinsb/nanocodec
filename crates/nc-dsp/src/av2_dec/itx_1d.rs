@@ -8,9 +8,9 @@
 //! here every kernel takes one contiguous line (the 2-D caller gathers and
 //! scatters columns), which keeps the arithmetic identical.
 //!
-//! All arithmetic is 32-bit, as dav2d's `int`: inputs are at most 16 bits
-//! (coefficients, or the clamped row output), so the largest sum, a 32-point
-//! DCT output, stays below `32 · 90 · 2^15 < 2^27`.
+//! All arithmetic is 32-bit, as dav2d's `int`. The 12-bit input and clamped
+//! row output have magnitude at most `2^19`. The largest sum, a 32-point
+//! DCT output, stays within `32 · 90 · 2^19 < 2^31`.
 
 use super::itx_kernels::{
     ADST4, ADST8, ADST16, DCT8_ODD, DCT16_ODD, DCT32_ODD, DDT8, DDT16, FLIPADST4, FLIPADST16,
@@ -22,9 +22,6 @@ pub(super) const MAX_POINTS: usize = 32;
 
 /// Largest half of a DCT ([`MAX_POINTS`] / 2): the even and odd parts.
 const MAX_HALF: usize = MAX_POINTS / 2;
-
-/// Largest dense (ADST, DDT) transform.
-const MAX_DENSE_POINTS: usize = 16;
 
 /// Weights of the 4-point DCT butterfly (dav2d `inv_dct4_1d_c`): the even
 /// pair's gain, then the odd pair's two weights.
@@ -91,63 +88,64 @@ fn dct4(c: &mut [i32]) {
     c[3] = a0 - b0;
 }
 
-/// A dense `n`-point transform (dav2d `inv_dst_1d_c`): output `i` is row `i`
-/// of `matrix` times the input; `flip` writes the outputs in reverse order,
-/// which is how dav2d derives the 8-point flipped ADST and the flipped DDTs
-/// from the unflipped matrices.
-fn dense(c: &mut [i32], matrix: &[i8], flip: bool) {
-    let n = c.len();
-    let mut sums = [0; MAX_DENSE_POINTS];
-    for (sum, weights) in sums.iter_mut().zip(matrix.chunks_exact(n)) {
+/// A dense inverse transform (dav2d `inv_dst_1d_c`). The dispatch knows
+/// the axis length, so each entry uses a fixed row and its constant matrix.
+/// Flipped eight-point ADST and the flipped DDTs reverse the output.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn dense<const N: usize>(c: &mut [i32], matrix: &[i8], flip: bool) {
+    let output: &mut [i32; N] = c.try_into().expect("dense inverse transform length");
+    let input = *output;
+    for (sum, weights) in output.iter_mut().zip(matrix.as_chunks::<N>().0) {
         *sum = weights
             .iter()
-            .zip(c.iter())
-            .map(|(&w, &v)| i32::from(w) * v)
+            .zip(input)
+            .map(|(&weight, value)| i32::from(weight) * value)
             .sum();
     }
-    for (i, &sum) in sums[..n].iter().enumerate() {
-        c[if flip { n - 1 - i } else { i }] = sum;
+    if flip {
+        output.reverse();
     }
 }
 
 fn adst4(c: &mut [i32]) {
-    dense(c, &ADST4, false);
+    dense::<4>(c, &ADST4, false);
 }
 
 fn adst8(c: &mut [i32]) {
-    dense(c, &ADST8, false);
+    dense::<8>(c, &ADST8, false);
 }
 
 fn adst16(c: &mut [i32]) {
-    dense(c, &ADST16, false);
+    dense::<16>(c, &ADST16, false);
 }
 
 fn flipadst4(c: &mut [i32]) {
-    dense(c, &FLIPADST4, false);
+    dense::<4>(c, &FLIPADST4, false);
 }
 
 fn flipadst8(c: &mut [i32]) {
-    dense(c, &ADST8, true);
+    dense::<8>(c, &ADST8, true);
 }
 
 fn flipadst16(c: &mut [i32]) {
-    dense(c, &FLIPADST16, false);
+    dense::<16>(c, &FLIPADST16, false);
 }
 
 fn ddt8(c: &mut [i32]) {
-    dense(c, &DDT8, false);
+    dense::<8>(c, &DDT8, false);
 }
 
 fn ddt16(c: &mut [i32]) {
-    dense(c, &DDT16, false);
+    dense::<16>(c, &DDT16, false);
 }
 
 fn flipddt8(c: &mut [i32]) {
-    dense(c, &DDT8, true);
+    dense::<8>(c, &DDT8, true);
 }
 
 fn flipddt16(c: &mut [i32]) {
-    dense(c, &DDT16, true);
+    dense::<16>(c, &DDT16, true);
 }
 
 /// The identity: a per-size gain (dav2d `inv_identity*_1d_c`).
