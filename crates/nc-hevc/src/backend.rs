@@ -3457,8 +3457,9 @@ impl HevcBackend {
             .as_ref()
             .filter(|t| t.settings.covers(self.slice == SliceKind::Intra))?;
         let settings = &trellis.settings;
+        let base_scale = settings.lambda_scale_for(self.slice == SliceKind::Intra);
         let scale = if plane == PlaneIndex::Y {
-            settings.lambda_scale
+            base_scale
         } else if self.info.chroma_policy.is_some() {
             // The policy weighs chroma error by the squared step ratio,
             // 2^((QPy - QPc)/3) (as HM): chroma λ is luma's over it.
@@ -3467,11 +3468,11 @@ impl HevcBackend {
                 .planes
                 .each_ref()
                 .map(|plane| plane.qp);
-            settings.lambda_scale
+            base_scale
                 * settings.chroma_scale?
                 * 2f32.powf((chroma - luma) as f32 / QP_PER_LAMBDA_DOUBLING)
         } else {
-            settings.lambda_scale * settings.chroma_scale?
+            base_scale * settings.chroma_scale?
         };
         Some((trellis, scale))
     }

@@ -884,6 +884,16 @@ fn shown_frames_equal_decoded_ones() {
 
 #[test]
 fn superblock_quantizer_deltas_roundtrip() {
+    superblock_quantizer_deltas_roundtrip_at(0);
+}
+
+/// `delta_q_res` 2 (`av1.delta_q_res`): deltas in steps of 4 qindex (§5.9.17).
+#[test]
+fn superblock_quantizer_deltas_roundtrip_coarse_res() {
+    superblock_quantizer_deltas_roundtrip_at(2);
+}
+
+fn superblock_quantizer_deltas_roundtrip_at(delta_q_res: u8) {
     // Two superblocks per frame: the first one whole, the second split into
     // four 32x32 blocks whose later offsets the superblock's first overrides.
     // Offsets cover the direct (|delta| < 3) and escaped `delta_q_abs` codes
@@ -891,6 +901,7 @@ fn superblock_quantizer_deltas_roundtrip() {
     // (a repeated frame) that code no delta.
     let mut cfg = config(128, 64, 140, 6);
     cfg.params.set("av1.cdef_per_superblock", 0.0);
+    cfg.params.set("av1.delta_q_res", f32::from(delta_q_res));
     let mut encoder = Av1Backend::new(&cfg).unwrap();
     encoder.enable_block_qp();
     let mut decoder = Decoder::new();
@@ -956,7 +967,7 @@ fn superblock_quantizer_deltas_roundtrip() {
         encoder.filter_frame(&input, &mut expected);
         let packet = encoder.end_frame();
         encoder.commit_frame();
-        assert_eq!(decoder.peek_header(&packet).delta_q_res, Some(0));
+        assert_eq!(decoder.peek_header(&packet).delta_q_res, Some(delta_q_res));
         let decoded = decoder.decode(&packet).unwrap();
         assert_picture(&decoded, &expected);
         expected.extend_borders();

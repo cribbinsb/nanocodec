@@ -985,6 +985,13 @@ nc_encoder::param_group! {
             "1 codes frame ids (frame_id_numbers_present_flag, AV1 §5.9.2) so a decoder can tell a lost reference from the stream alone (receivers without the RTP dependency descriptor); on anyway with ltr.interval; costs idLen + 7 delta lengths per inter frame (23 bits flat or layered, up to 65 with a long-term reference)",
         segment_qp: 0.0, [0.0, 1.0],
             "1 codes block quantizer offsets as 8x8 segment ids with up to seven quantizers a frame (AV1 §5.9.14, §5.11.9, `backend/segments.rs`) instead of one delta per 64x64 superblock: the reuse term's hold and refinements reach single cells; stream-fixed",
+        // 0 (deltas in qindex units) as before 2026-11-26: 2 (a step of 4
+        // qindex, about 1 QP, AV1 §5.9.17 / §5.11.12) codes small superblock
+        // deltas without escape bits but was screened only on 150-frame
+        // single-key windows (reverted 0a0db3584); it is re-screened as a
+        // parameter.
+        delta_q_res: 0.0, [0.0, 3.0],
+            "AV1 delta_q_res (0..3, §5.9.17): superblock delta_qindex step is 1 << delta_q_res qindex units (2 = 4 qindex ≈ 1 QP, avoiding escape bits on small deltas)",
         /// Super-resolution (`superres.rs`): fewer coded samples per frame
         /// at starved bitrates, upscaled normatively by the decoder.
         superres_denom: 8.0, [8.0, 16.0],
@@ -1560,7 +1567,7 @@ impl CodecBackend for Av1Backend {
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
             block_q_idx: config.quantizer,
-            delta_q: DeltaQ::default(),
+            delta_q: DeltaQ::with_res(params.delta_q_res.round() as u8),
             segments: SegmentCoding::default(),
             segment_qp: params.segment_qp >= 0.5,
             frame_chroma_delta_q: noise_adapted_chroma_delta(
@@ -2517,6 +2524,7 @@ impl CodecBackend for Av1Backend {
             base_q_idx: self.frame_q_idx,
             chroma_delta_q: self.chroma_delta_q(),
             delta_q_present: self.delta_q.present(),
+            delta_q_res: self.delta_q.res(),
             segmentation: self.segments.header(),
             loop_filter: self.loop_filter,
             tx_mode_select: self.tx_mode == TxMode::Select,
@@ -6219,7 +6227,9 @@ impl Av1Backend {
             }
         };
         Some(TrellisBlock {
-            lambda: self.lambda() * settings.lambda_scale * plane_scale,
+            lambda: self.lambda()
+                * settings.lambda_scale_for(self.kind == FrameKind::Key)
+                * plane_scale,
             max_states: settings.max_states,
             plane: plane_type,
             syntax: match prediction {
