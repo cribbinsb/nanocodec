@@ -327,7 +327,7 @@ class Arm:
     binary: Path
     presets: Path | None
     remote_dir: str
-    #: The same commit's aarch64 release build (aws_cpu_ab.release_build), for an aarch64 box.
+    #: The same commit's aarch64 gate build (aws_cpu_ab.release_build), for an aarch64 box.
     aarch64: Path | None = None
 
     def binary_for(self, machine: str) -> Path:
@@ -751,8 +751,9 @@ def arm_reason(runs: list[Plan], arms: list[Arm]) -> str | None:
             f"from the commit (NC_NANOCODEC_BIN=$(tools/dev/binary_for.sh COMMIT)), or pass "
             f"--arch {X86} to measure this build on an x86 box")
     import aws_cpu_ab
-    for arm in arms:
-        arm.aarch64 = aws_cpu_ab.release_build(commits[arm.binary], ARM)
+    for arm in arms:  # the box only codes streams (no timing): the fast gate build
+        arm.aarch64 = aws_cpu_ab.release_build(commits[arm.binary], ARM,
+                                               aws_cpu_ab.STREAMS_PROFILE)
     return None
 
 

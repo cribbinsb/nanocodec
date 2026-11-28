@@ -1038,7 +1038,7 @@ class Release:
             # build's streams), then every point of the chart, the references and zero
             # lines with ours (chart_refresh measures the main chart on boxes); the
             # refresh after the PGO builds finds them cached and only scans and times
-            commands = [("main-build", ["bash", "tools/dev/binary_for.sh", self.binary_short]),
+            commands = [("main-build", ["bash", "tools/dev/binary_for.sh", "--exact", self.binary_short]),
                         ("main-quality", [*main_refresh, "--families", families,
                                           "--metrics-only"])]
         commands.append(("chart-refresh", [*main_refresh, "--families", families, "--pgo"]))

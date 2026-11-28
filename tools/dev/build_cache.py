@@ -4,7 +4,8 @@ an existing commit never needs a cold compile (owner, 2026-11-18: agents spent 1
 minutes on fresh-target release builds just to measure a landed commit).
 
     build_cache.py store COMMIT GATE_DIR [--since EPOCH]   (land.sh --verify)
-    build_cache.py for COMMIT                               (tools/dev/binary_for.sh)
+    build_cache.py for [--exact] COMMIT                     (tools/dev/binary_for.sh)
+    build_cache.py canonical COMMIT
     build_cache.py prune
     build_cache.py pin COMMIT [COMMIT ...]                  (an open re-judge's builds)
 
@@ -18,10 +19,24 @@ A chart refresh of that commit then finds the build in place and only adds its
 timed release binary.
 
 `for` prints the directory of COMMIT's build (use it as NC_NANOCODEC_BIN): the
-cached one; else a cached build whose sources (crates, presets, manifests) equal
-COMMIT's (the same binary; its stamp names that build's commit); else it builds
-COMMIT on the remote build box (nc-remote, the `binary-for` worktree) and stores
-the result. Never a local compile.
+build of COMMIT's canonical commit (`canonical`: the commit where its sources, the
+crates, presets and manifests, last changed), when cached; else COMMIT's own; else a
+cached build whose sources equal COMMIT's (the same binary; its stamp names that
+build's commit); else it builds the canonical commit on the remote build box
+(nc-remote, the `binary-for` worktree) and stores the result. Never a local compile.
+Among the commits from the canonical one to COMMIT (all the same binary), the oldest
+cached build is used, so the answer does not change as newer heads are cached.
+`for --exact` skips the canonical commit (a release: its PGO build's streams are keyed
+on the release commit's own stamp).
+
+Why canonical first (2026-11-28): streams are keyed on the stamp's commit
+(nceval.buildinfo.stream_identity), and 12 of the last 59 cached builds were of heads
+that changed only docs or Python. Each such head re-keyed every anchor point of the
+screens run on it, and needed its own aarch64 release build on the build box (5-11 min,
+aws_cpu_ab.release_build) before an encode round could start. The canonical commit is
+the same for every head between two source changes, so their anchors and builds are
+shared. Concurrent requests for one missing build share it: the second finds it built
+once the first's lock is released.
 
 `prune` (also after every store) keeps the newest KEEP_NEWEST builds this cache made
 (marked CACHE_MARKER) and any build named in the integration branch's results
@@ -220,6 +235,19 @@ def same_sources_donor(commit: str) -> Path | None:
     return None
 
 
+def canonical(commit: str) -> str:
+    """The commit COMMIT's binary is named after: the newest first-parent commit at or
+    before COMMIT that changed a build input (BUILD_INPUTS), when the inputs there equal
+    COMMIT's; else COMMIT itself (both full hashes)."""
+    full = git("rev-parse", f"{commit}^{{commit}}")
+    changed = git("rev-list", "--first-parent", "-1", full, "--", *BUILD_INPUTS)
+    if changed and changed != full and subprocess.run(
+            ["git", "-C", str(REPO), "diff", "--quiet", changed, full, "--", *BUILD_INPUTS]
+    ).returncode == 0:
+        return changed
+    return full
+
+
 def remote_build(commit: str) -> Path:
     """COMMIT's gate CLI built on the build box, then stored in the cache."""
     full = git("rev-parse", f"{commit}^{{commit}}")
@@ -227,6 +255,8 @@ def remote_build(commit: str) -> Path:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one checkout of the shared binary-for tree at a time
+        if complete(CACHE / short(full)):  # a request before ours just built it
+            return CACHE / short(full)
         if not (REMOTE_TREE / ".git").exists():
             git("worktree", "add", "--detach", str(REMOTE_TREE), full)
         subprocess.run(["git", "-C", str(REMOTE_TREE), "checkout", "-q", "--force", "--detach",
@@ -245,16 +275,42 @@ def remote_build(commit: str) -> Path:
     return directory
 
 
-def binary_for(commit: str) -> Path:
-    directory = CACHE / short(commit)
-    if complete(directory):
-        return directory
-    donor = same_sources_donor(commit)
+def same_build_commits(commit: str) -> list[str]:
+    """COMMIT's canonical commit and every first-parent commit after it up to COMMIT,
+    oldest first: they all build COMMIT's binary."""
+    full = git("rev-parse", f"{commit}^{{commit}}")
+    named = canonical(full)
+    later = git("rev-list", "--first-parent", "--reverse", f"{named}..{full}").split() \
+        if named != full else []
+    return [named, *later]
+
+
+def resolve(commit: str, exact: bool = False) -> tuple[Path | None, str]:
+    """(the cached build `for` returns, or None when it must be built; the commit that
+    build is or will be named after: its stamp, which aws_measure's aarch64 twin needs). Not exact: the OLDEST cached build among
+    `same_build_commits`, so the answer stays the same as newer heads are cached (their
+    streams' keys and their aarch64 twins with it); else a same-sources donor; else the
+    canonical commit, to be built."""
+    full = git("rev-parse", f"{commit}^{{commit}}")
+    candidates = [full] if exact else same_build_commits(full)
+    for candidate in candidates:
+        if complete(CACHE / short(candidate)):
+            return CACHE / short(candidate), candidate
+    donor = None if exact else same_sources_donor(full)
     if donor is not None:
-        print(f"build cache: {short(commit)} builds the same binary as {donor.name}: using it",
-              file=sys.stderr)
-        return donor
-    return remote_build(commit)
+        return donor, git("rev-parse", f"{(donor / COMPLETE_MARKER).read_text().strip()}^{{commit}}")
+    return None, candidates[0]
+
+
+def binary_for(commit: str, exact: bool = False) -> Path:
+    """COMMIT's build directory (module doc: `for`)."""
+    directory, named = resolve(commit, exact)
+    if directory is None:
+        return remote_build(named)
+    if directory.name != short(commit):
+        print(f"build cache: {short(commit)} builds the same binary as {directory.name}: "
+              f"using it", file=sys.stderr)
+    return directory
 
 
 def main() -> None:
@@ -267,6 +323,10 @@ def main() -> None:
                         help="epoch: copy nc-checkasm only if built after it")
     found = sub.add_parser("for", help="print COMMIT's build directory (build on the box if missing)")
     found.add_argument("commit")
+    found.add_argument("--exact", action="store_true",
+                       help="COMMIT's own build, never its canonical commit's (a release)")
+    named = sub.add_parser("canonical", help="print the commit COMMIT's binary is named after")
+    named.add_argument("commit")
     sub.add_parser("prune", help="drop old cache-made builds")
     pins = sub.add_parser("pin", help="never prune these commits' builds (an open re-judge)")
     pins.add_argument("commit", nargs="+")
@@ -274,7 +334,9 @@ def main() -> None:
     if args.command == "store":
         store(args.commit, args.gate_dir, args.since)
     elif args.command == "for":
-        print(binary_for(args.commit))
+        print(binary_for(args.commit, args.exact))
+    elif args.command == "canonical":
+        print(canonical(args.commit))
     elif args.command == "pin":
         pin(args.commit)
     else:

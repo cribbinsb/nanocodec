@@ -33,7 +33,7 @@ aarch64 build for Graviton, x86_64 for zen5/intel). A COMMIT is built once per
 architecture on the build box (nc-remote: `cargo build --release`, aarch64 cross
 compiled with the Ubuntu cross linker; the Jetson's builds are native and use the same
 default target CPU, so the same code generation up to the toolchain version) and kept
-in BUILD_CACHE (by commit, architecture and the release profile). Builds of different
+in BUILD_CACHE (by commit, architecture and profile: release to time, gate for streams only). Builds of different
 commits run side by side in BUILD_DIRS warm target directories per architecture on the
 box; only requests for the same (commit, architecture) wait for each other. A pair that
 differs only in `--param` values needs one build.
@@ -356,9 +356,9 @@ def prune(now: float | None = None) -> int:
     now = time.time() if now is None else now
     old = lambda path: now - path.stat().st_mtime > KEEP_DAYS * 86400
     doomed: list[Path] = []
-    for machine in RUST_TRIPLES:
-        homes = [h for h in (BUILD_CACHE / machine).iterdir() if (h / COMMIT_MARKER).is_file()] \
-            if (BUILD_CACHE / machine).is_dir() else []
+    for root in (builds_of(m, p) for m in RUST_TRIPLES for p in (TIMING_PROFILE, STREAMS_PROFILE)):
+        homes = [h for h in root.iterdir() if (h / COMMIT_MARKER).is_file()] \
+            if root.is_dir() else []
         homes.sort(key=lambda h: (h / COMMIT_MARKER).stat().st_mtime, reverse=True)
         doomed += [h for h in homes[KEEP_BUILDS:] if not locked(h / "build.lock")]
     doomed += [c for c in CLIP_CACHE.glob("*.zst") if old(c)] if CLIP_CACHE.is_dir() else []
@@ -435,15 +435,28 @@ def build_for(build: str, machine: str) -> Path:
     return release_build(resolve_commit(build), machine)
 
 
-def release_build(commit: str, machine: str) -> Path:
-    """The commit's release build for `machine`, from BUILD_CACHE (by commit and
-    architecture, release profile) or built on the build box. Builds of different
+#: The cargo profile of a build for timing (fat LTO, as shipped) and of one for streams
+#: only: `gate` codes the same streams without whole-program LTO (Cargo.toml), and a warm
+#: incremental aarch64 build takes about a minute against the release build's 5-11 min
+#: (2026-11-27/28: GPU screens' encode rounds waited on it; aws_measure.arm_reason).
+TIMING_PROFILE, STREAMS_PROFILE = "release", "gate"
+
+
+def builds_of(machine: str, profile: str = TIMING_PROFILE) -> Path:
+    """BUILD_CACHE's directory of `machine`'s builds in `profile` (one per commit)."""
+    return BUILD_CACHE / (machine if profile == TIMING_PROFILE else f"{machine}-{profile}")
+
+
+def release_build(commit: str, machine: str, profile: str = TIMING_PROFILE) -> Path:
+    """The commit's build for `machine` in `profile` (TIMING_PROFILE unless only its
+    streams are used), from BUILD_CACHE (by commit, architecture and profile) or built
+    on the build box. Builds of different
     commits run side by side, each in one of BUILD_DIRS target directories per
     architecture on the box (kept warm, so incremental); only two requests for the same
     (commit, architecture) wait for each other, and the second then finds it built
     (owner, 2026-11-21: no serialisation that is not necessary; one lock per
     architecture had four agents' builds queue for 25 min)."""
-    home = BUILD_CACHE / machine / commit[:12]
+    home = builds_of(machine, profile) / commit[:12]
     binary = home / "nanocodec"
     if built(home, commit):
         (home / COMMIT_MARKER).touch()  # in use: prune keeps it
@@ -455,7 +468,7 @@ def release_build(commit: str, machine: str) -> Path:
         if built(home, commit):
             return binary
         with build_dir(machine) as name:
-            build_on_box(commit, machine, name, binary)
+            build_on_box(commit, machine, name, binary, profile)
         (home / COMMIT_MARKER).write_text(commit + "\n")
     return binary
 
@@ -504,19 +517,20 @@ def mark(lock, what: str) -> None:
     lock.flush()
 
 
-def build_on_box(commit: str, machine: str, name: str, binary: Path) -> None:
-    """Build `commit` for `machine` as build-box job `name` (its target directory);
-    the binary to `binary`."""
+def build_on_box(commit: str, machine: str, name: str, binary: Path,
+                 profile: str = TIMING_PROFILE) -> None:
+    """Build `commit` for `machine` in `profile` as build-box job `name` (its target
+    directory); the binary to `binary`."""
     tree = WORK / f"tree-{machine}-{commit[:12]}-{os.getpid()}"
     fetched = WORK / f"fetch-{machine}-{commit[:12]}-{os.getpid()}"
     subprocess.run(["git", "-C", str(REPO), "worktree", "add", "--detach", str(tree), commit],
                    check=True, capture_output=True)
     try:
-        path = f"target/{RUST_TRIPLES[machine]}/release/nanocodec"
-        what = f"building {commit[:12]} for {machine} on the build box ({name})"
+        path = f"target/{RUST_TRIPLES[machine]}/{profile}/nanocodec"
+        what = f"building {commit[:12]} for {machine} ({profile}) on the build box ({name})"
         say(what)
         run_watched([str(NC_REMOTE), "run", "--name", name, "--fetch", path,
-                     "--fetch-to", str(fetched), "--", build_command(machine)],
+                     "--fetch-to", str(fetched), "--", build_command(machine, profile)],
                     what, BUILD_TIMEOUT_S, cwd=tree)
         shutil.move(str(fetched / path), binary)
     finally:
@@ -570,10 +584,11 @@ def run_watched(argv: list[str], what: str, limit_s: float, **kwargs) -> None:
         raise SystemExit(f"!!! {what}: failed (exit {process.returncode})")
 
 
-def build_command(machine: str) -> str:
-    """The build box's release build for `machine` (aarch64: with the cross linker,
+def build_command(machine: str, profile: str = TIMING_PROFILE) -> str:
+    """The build box's `profile` build for `machine` (aarch64: with the cross linker,
     installed on the box by the first such build)."""
-    cargo = f"cargo build -q --release --target {RUST_TRIPLES[machine]} -p nanocodec-cli"
+    cargo = (f"cargo build -q --profile {profile} --target {RUST_TRIPLES[machine]} "
+             f"-p nanocodec-cli")
     if machine != "aarch64":
         return f"set -e; {cargo}"
     return ("set -e; dpkg -s gcc-aarch64-linux-gnu >/dev/null 2>&1 || sudo DEBIAN_FRONTEND="
