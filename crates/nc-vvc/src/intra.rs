@@ -143,14 +143,6 @@ const fn runs_len(edge: usize) -> usize {
     2 * (edge / (crate::motion::GRID_SIZE / 2)) + 1
 }
 
-/// Samples `start..start + len` of a reference chain, all available or not.
-#[derive(Clone, Copy, Default)]
-struct Run {
-    start: u16,
-    len: u8,
-    available: bool,
-}
-
 #[derive(Clone)]
 struct Edges<const EDGE: usize> {
     top: [i32; EDGE],
@@ -196,6 +188,139 @@ pub(crate) type References =
 /// The references of a 64x64 block (`vvc.tx64`).
 type LargeReferences = EdgeReferences<MAX_EDGE, { chain_len(MAX_EDGE) }, { runs_len(MAX_EDGE) }>;
 
+/// Whether `selected` on an `n`x`n` `luma` block uses the [1, 2, 1]-filtered
+/// reference edges (§8.4.5.2.8).
+#[inline]
+const fn needs_filtered_edges(luma: bool, n: usize, selected: u8) -> bool {
+    luma && n >= 8 && matches!(selected, PLANAR | 2 | 34 | 66)
+}
+
+/// The DSP mode of direction `selected` on a `luma` or chroma block.
+#[inline]
+const fn dsp_mode(selected: u8, luma: bool) -> nc_dsp::VvcIntraMode {
+    match selected {
+        PLANAR => nc_dsp::VvcIntraMode::Planar,
+        DC => nc_dsp::VvcIntraMode::Dc,
+        HORIZONTAL => nc_dsp::VvcIntraMode::Horizontal,
+        VERTICAL => nc_dsp::VvcIntraMode::Vertical,
+        _ => nc_dsp::VvcIntraMode::Angular {
+            direction: selected,
+            luma,
+        },
+    }
+}
+
+/// Gather and substitute the reference chain (bottom-left to top-right,
+/// `4n + 1` samples) of transform unit `tu` of `cu` in `plane`.
+fn gather_chain<const CHAIN: usize>(
+    picture: &Picture,
+    grid: Option<&MotionGrid>,
+    plane: PlaneIndex,
+    tu: &Block,
+    cu: &Block,
+) -> ([i32; CHAIN], usize) {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    let (x, y, n) = (tu.x >> shift, tu.y >> shift, tu.size() >> shift);
+    let view = picture.plane(plane).view();
+    let (width, height) = (view.width(), view.height());
+    let data = view.data();
+    let stride = view.stride();
+    let unit = crate::motion::GRID_SIZE >> shift;
+    debug_assert!(x.is_multiple_of(unit) && y.is_multiple_of(unit));
+    let mut chain = [0; CHAIN];
+    let corner = 2 * n;
+    let side_runs = corner / unit;
+    let mut known = 0u128;
+
+    if x > 0 {
+        let col = x - 1;
+        let luma_x = col << shift;
+        for r in 0..side_runs {
+            let start = r * unit;
+            let bottom = y + corner - 1 - start;
+            let avail = bottom < height
+                && grid.is_none_or(|g| {
+                    let luma_y = bottom << shift;
+                    g.available(luma_x as isize, luma_y as isize)
+                        || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
+                });
+            if avail {
+                let mut idx = bottom * stride + col;
+                for sample in &mut chain[start..start + unit] {
+                    *sample = i32::from(data[idx]);
+                    idx = idx.wrapping_sub(stride);
+                }
+                known |= 1u128 << r;
+            }
+        }
+        if y > 0 {
+            let luma_y = (y - 1) << shift;
+            let avail = grid.is_none_or(|g| {
+                g.available(luma_x as isize, luma_y as isize)
+                    || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
+            });
+            if avail {
+                chain[corner] = i32::from(data[(y - 1) * stride + col]);
+                known |= 1u128 << side_runs;
+            }
+        }
+    }
+
+    if y > 0 {
+        let top_row = view.row(y - 1);
+        let luma_y = (y - 1) << shift;
+        for r in 0..side_runs {
+            let left = x + r * unit;
+            let avail = left < width
+                && grid.is_none_or(|g| {
+                    let luma_x = left << shift;
+                    g.available(luma_x as isize, luma_y as isize)
+                        || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
+                });
+            if avail {
+                let start = corner + 1 + r * unit;
+                for (sample, &value) in chain[start..start + unit]
+                    .iter_mut()
+                    .zip(&top_row[left..left + unit])
+                {
+                    *sample = i32::from(value);
+                }
+                known |= 1u128 << (side_runs + 1 + r);
+            }
+        }
+    }
+
+    let total_runs = 2 * side_runs + 1;
+    let all_known = (1u128 << total_runs) - 1;
+    if known == all_known {
+        return (chain, n);
+    }
+    if known == 0 {
+        chain[..=(4 * n)].fill(SUBSTITUTE);
+        return (chain, n);
+    }
+    let run_span = |r: usize| match r.cmp(&side_runs) {
+        std::cmp::Ordering::Less => (r * unit, unit),
+        std::cmp::Ordering::Equal => (corner, 1),
+        std::cmp::Ordering::Greater => (corner + 1 + (r - side_runs - 1) * unit, unit),
+    };
+    let first_start = run_span(known.trailing_zeros() as usize).0;
+    let first_val = chain[first_start];
+    let mut missing = !known & all_known;
+    while missing != 0 {
+        let r = missing.trailing_zeros() as usize;
+        missing &= missing - 1;
+        let (start, len) = run_span(r);
+        let fill = if start == 0 {
+            first_val
+        } else {
+            chain[start - 1]
+        };
+        chain[start..start + len].fill(fill);
+    }
+    (chain, n)
+}
+
 impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<EDGE, CHAIN, RUNS> {
     /// The references of transform unit `tu` (luma coordinates) of coding
     /// unit `cu` in `plane`: samples of coded CUs (`grid`; `None`: every
@@ -209,87 +334,10 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
         cu: &Block,
     ) -> Self {
         let shift = usize::from(plane != PlaneIndex::Y);
-        let (x, y, n) = (tu.x >> shift, tu.y >> shift, tu.size() >> shift);
+        let n = tu.size() >> shift;
         debug_assert!(CHAIN == chain_len(EDGE) && RUNS == runs_len(EDGE));
         assert!(2 * n <= EDGE, "a {n}-sample block needs longer edges");
-        let view = picture.plane(plane).view();
-        let available = |px: isize, py: isize| {
-            let (luma_x, luma_y) = ((px as usize) << shift, (py as usize) << shift);
-            px >= 0
-                && py >= 0
-                && (px as usize) < view.width()
-                && (py as usize) < view.height()
-                && grid.is_none_or(|g| {
-                    g.available(luma_x as isize, luma_y as isize)
-                        || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
-                })
-        };
-        // Availability is decided per grid cell: coded blocks, transform
-        // units and the coded picture size are multiples of a cell, so it
-        // is the same for every sample of one. A run of `unit` samples on
-        // either edge lies in one cell (the block is cell aligned).
-        let unit = crate::motion::GRID_SIZE >> shift;
-        debug_assert!(x.is_multiple_of(unit) && y.is_multiple_of(unit));
-        // The reference chain from bottom-left (index 0) up the left
-        // column, through the corner (2n) and along the top row (4n), as
-        // runs of samples whose availability is decided together.
-        let mut chain = [0; CHAIN];
-        let mut runs = [Run::default(); RUNS];
-        let mut run_count = 0;
-        let mut push = |start: usize, len: usize, (px, py): (isize, isize)| {
-            let available = available(px, py);
-            runs[run_count] = Run {
-                start: start as u16,
-                len: len as u8,
-                available,
-            };
-            run_count += 1;
-            available
-        };
-        let data = view.data();
-        let stride = view.stride();
-        for start in (0..2 * n).step_by(unit) {
-            // Bottom-up: chain index `start` is row y + 2n - 1 - start.
-            let bottom = y + 2 * n - 1 - start;
-            if push(start, unit, (x as isize - 1, bottom as isize)) {
-                let mut idx = bottom * stride + (x - 1);
-                for sample in &mut chain[start..start + unit] {
-                    *sample = i32::from(data[idx]);
-                    idx = idx.wrapping_sub(stride);
-                }
-            }
-        }
-        let top_row = (y > 0).then(|| view.row(y - 1));
-        if push(2 * n, 1, (x as isize - 1, y as isize - 1)) {
-            chain[2 * n] = i32::from(top_row.expect("y > 0")[x - 1]);
-        }
-        for start in (2 * n + 1..=4 * n).step_by(unit) {
-            let left = x + start - 2 * n - 1;
-            if push(start, unit, (left as isize, y as isize - 1)) {
-                let row = &top_row.expect("y > 0")[left..left + unit];
-                for (sample, &value) in chain[start..start + unit].iter_mut().zip(row) {
-                    *sample = i32::from(value);
-                }
-            }
-        }
-        // Substitution (§8.4.5.2.8): an unavailable run takes the sample
-        // before it; leading ones take the first available sample, 128 when
-        // none is.
-        let runs = &runs[..run_count];
-        let mut last = runs
-            .iter()
-            .find(|run| run.available)
-            .map_or(SUBSTITUTE, |run| chain[usize::from(run.start)]);
-        for run in runs {
-            let start = usize::from(run.start);
-            let len = usize::from(run.len);
-            let samples = &mut chain[start..start + len];
-            if run.available {
-                last = samples[len - 1];
-            } else {
-                samples.fill(last);
-            }
-        }
+        let (chain, n) = gather_chain::<CHAIN>(picture, grid, plane, tu, cu);
         let raw = Edges::of(&chain, n);
         let luma = plane == PlaneIndex::Y;
         let smooth = (luma && n >= 8).then(|| {
@@ -340,22 +388,79 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
     fn mode(&self, selected: u8) -> (nc_dsp::VvcIntraMode, &Edges<EDGE>) {
         // Square-block integer diagonals exceed the normative filter threshold
         // from 8x8 upward. Fractional luma interpolation is handled by DSP.
-        let filtered = self.luma && self.side >= 8 && matches!(selected, PLANAR | 2 | 34 | 66);
+        let filtered = needs_filtered_edges(self.luma, self.side, selected);
         let edges = match &self.smooth {
             Some(smooth) if filtered => smooth,
             _ => &self.raw,
         };
-        let mode = match selected {
-            PLANAR => nc_dsp::VvcIntraMode::Planar,
-            DC => nc_dsp::VvcIntraMode::Dc,
-            HORIZONTAL => nc_dsp::VvcIntraMode::Horizontal,
-            VERTICAL => nc_dsp::VvcIntraMode::Vertical,
-            _ => nc_dsp::VvcIntraMode::Angular {
-                direction: selected,
-                luma: self.luma,
-            },
-        };
-        (mode, edges)
+        (dsp_mode(selected, self.luma), edges)
+    }
+}
+
+/// Predict one `tu` of `cu` into `out` using only the single edge set
+/// `selected` needs (skipping [1, 2, 1] smoothing when not used).
+fn predict_single<const EDGE: usize, const CHAIN: usize>(
+    dsp: &Dsp,
+    picture: &Picture,
+    grid: Option<&MotionGrid>,
+    plane: PlaneIndex,
+    (tu, cu): (&Block, &Block),
+    selected: u8,
+    out: &mut [u8],
+) {
+    let luma = plane == PlaneIndex::Y;
+    let (chain, n) = gather_chain::<CHAIN>(picture, grid, plane, tu, cu);
+    let edges = if needs_filtered_edges(luma, n, selected) {
+        let mut filtered = chain;
+        for i in 1..4 * n {
+            filtered[i] = (chain[i - 1] + 2 * chain[i] + chain[i + 1] + 2) >> 2;
+        }
+        Edges::<EDGE>::of(&filtered, n)
+    } else {
+        Edges::<EDGE>::of(&chain, n)
+    };
+    let mode = dsp_mode(selected, luma);
+    if EDGE > SMALL_EDGE && n > SQUARE_KERNEL_MAX_SIDE {
+        dsp.vvc_intra_predict_rect((n, n), mode, &edges.top, &edges.left, edges.corner, out);
+    } else {
+        dsp.vvc_intra_predict(n, mode, &edges.top, &edges.left, edges.corner, out);
+    }
+}
+
+/// The prediction of transform unit `tu` of `cu` (§8.4.5.1: intra
+/// prediction runs per transform block), written into `out` (resized to
+/// `side * side`).
+pub(crate) fn prediction_into(
+    dsp: &Dsp,
+    picture: &Picture,
+    grid: Option<&MotionGrid>,
+    plane: PlaneIndex,
+    (tu, cu): (&Block, &Block),
+    mode: u8,
+    out: &mut Vec<u8>,
+) {
+    let side = tu.size() >> usize::from(plane != PlaneIndex::Y);
+    out.resize(side * side, 0);
+    if side > SQUARE_KERNEL_MAX_SIDE {
+        predict_single::<MAX_EDGE, { chain_len(MAX_EDGE) }>(
+            dsp,
+            picture,
+            grid,
+            plane,
+            (tu, cu),
+            mode,
+            out,
+        );
+    } else {
+        predict_single::<SMALL_EDGE, { chain_len(SMALL_EDGE) }>(
+            dsp,
+            picture,
+            grid,
+            plane,
+            (tu, cu),
+            mode,
+            out,
+        );
     }
 }
 
@@ -369,13 +474,8 @@ pub(crate) fn prediction(
     (tu, cu): (&Block, &Block),
     mode: u8,
 ) -> Vec<u8> {
-    let side = tu.size() >> usize::from(plane != PlaneIndex::Y);
-    let mut out = vec![0; side * side];
-    if side > SQUARE_KERNEL_MAX_SIDE {
-        LargeReferences::new(picture, grid, plane, tu, cu).predict(dsp, mode, &mut out);
-    } else {
-        References::new(picture, grid, plane, tu, cu).predict(dsp, mode, &mut out);
-    }
+    let mut out = Vec::new();
+    prediction_into(dsp, picture, grid, plane, (tu, cu), mode, &mut out);
     out
 }
 

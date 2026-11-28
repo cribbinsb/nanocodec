@@ -51,22 +51,24 @@ pub(super) const CUBIC: [[i32; 4]; 32] = [
 /// Prepared rows include the corner at index zero and a negative main margin.
 /// The codec has already substituted unavailable references and smoothed any
 /// required integer-slope luma edges. Fractional filtering happens here.
-pub(super) struct Angular<T> {
+pub(super) struct Angular<'a, T> {
     pub angle: i32,
     pub vertical: bool,
     pub pdpc_scale: Option<u32>,
     pub inverse: i32,
     gaussian: bool,
     main: [T; MAIN_LEN],
-    side: [i32; 2 * MAX_SIDE + 1],
+    side_edge: &'a [i32],
+    side_max: usize,
 }
-impl<T: Copy> Angular<T> {
+impl<'a, T: Copy> Angular<'a, T> {
+    #[inline]
     pub fn new(
         n: usize,
         direction: u8,
         luma: bool,
-        top: &[i32],
-        left: &[i32],
+        top: &'a [i32],
+        left: &'a [i32],
         corner: i32,
         pixel: impl Fn(i32) -> T,
     ) -> Self {
@@ -96,13 +98,6 @@ impl<T: Copy> Angular<T> {
         {
             *sample = pixel(edge);
         }
-        let side_pad = if pdpc_scale.is_some() {
-            side_edge[2 * n - 1]
-        } else {
-            corner
-        };
-        let mut side = [side_pad; 2 * MAX_SIDE + 1];
-        side[0] = corner;
         if angle < 0 {
             for distance in 1..=n {
                 let index = ((distance as i32 * inverse + 256) >> 9).min(n as i32) as usize;
@@ -110,8 +105,6 @@ impl<T: Copy> Angular<T> {
                 // at one and the corner is never selected on this extension.
                 main[MAIN_ORIGIN - distance] = pixel(side_edge[index - 1]);
             }
-        } else if pdpc_scale.is_some() {
-            side[1..=2 * n].copy_from_slice(&side_edge[..2 * n]);
         }
         Self {
             angle,
@@ -120,7 +113,8 @@ impl<T: Copy> Angular<T> {
             inverse,
             gaussian,
             main,
-            side,
+            side_edge,
+            side_max: 2 * n - 1,
         }
     }
     pub fn row(&self, y: usize) -> &[T] {
@@ -147,13 +141,14 @@ impl<T: Copy> Angular<T> {
         }
     }
     pub fn side_value(&self, y: usize, x: usize) -> i32 {
-        self.side_row(y)[self.side_offset(x)]
+        self.side_at(y, self.side_offset(x))
     }
-    /// The side samples PDPC reads on row `y`, indexed by [`Self::side_offset`].
-    pub fn side_row(&self, y: usize) -> &[i32] {
-        &self.side[y + 1..]
+    /// The side sample PDPC reads on row `y` at precomputed [`Self::side_offset`].
+    #[inline]
+    pub fn side_at(&self, y: usize, offset: usize) -> i32 {
+        self.side_edge[(y + offset).min(self.side_max)]
     }
-    /// Where column `x`'s PDPC sample lies along [`Self::side_row`]: the
+    /// Where column `x`'s PDPC sample lies along the side edge: the
     /// same on every row, so kernels compute it once per block.
     pub fn side_offset(&self, x: usize) -> usize {
         ((256 + (x as i32 + 1) * self.inverse) >> 9) as usize

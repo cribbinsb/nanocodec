@@ -179,10 +179,11 @@ unsafe fn square_angular<V: I16Lanes>(
     for y in 0..n {
         let start = angular.row_start(y);
         let phase = angular.phase(y);
-        let side_row = angular.side_row(y);
         let mut side = [0i16; PDPC_SPAN];
-        for x in 0..pdpc_width {
-            side[x] = side_row[offsets[x]] as i16;
+        if pdpc_width > 0 {
+            for x in 0..pdpc_width {
+                side[x] = angular.side_at(y, offsets[x]) as i16;
+            }
         }
         let line = if in_place {
             &mut out[y * n..(y + 1) * n]

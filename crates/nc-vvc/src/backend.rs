@@ -417,6 +417,7 @@ pub struct VvcBackend {
     cached_luma_samples: Vec<u8>,
     /// Each plane's inter prediction of the CU being coded (kept allocated).
     inter_predictions: [Vec<u8>; 3],
+    unit_prediction: Vec<u8>,
     /// Luma predictions of the motion choice's candidates, which it
     /// prices through a shared reference (kept allocated): the one being
     /// ranked, and the cheapest off-grid merge candidate so far, which its
@@ -1183,6 +1184,7 @@ impl CodecBackend for VvcBackend {
             cached_luma: None,
             cached_luma_samples: Vec::new(),
             inter_predictions: Default::default(),
+            unit_prediction: Vec::new(),
             rd_prediction: std::cell::RefCell::default(),
             rd_best_prediction: std::cell::RefCell::default(),
             contexts: Contexts::new(config.quantizer, false),
@@ -1656,7 +1658,7 @@ impl CodecBackend for VvcBackend {
         let max_tb_log2 = self.tools.max_tb_log2();
         let count = transform_tree::count(block, max_tb_log2);
         let quantizers = self.quantizers();
-        let mut unit_prediction = Vec::new();
+        let mut unit_prediction = std::mem::take(&mut self.unit_prediction);
         let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
         let mut mts = 0;
         let search_mts = self
@@ -1702,13 +1704,14 @@ impl CodecBackend for VvcBackend {
                         &unit_prediction
                     }
                     None => {
-                        unit_prediction = crate::intra::prediction(
+                        crate::intra::prediction_into(
                             &self.dsp,
                             reconstruction,
                             Some(&self.motion),
                             plane,
                             (&tu, block),
                             direction,
+                            &mut unit_prediction,
                         );
                         &unit_prediction
                     }
@@ -1725,6 +1728,7 @@ impl CodecBackend for VvcBackend {
             }
             self.inter_predictions[plane as usize] = buffer;
         }
+        self.unit_prediction = unit_prediction;
         let residual =
             transform_tree::coded_units(block, isp, &levels, self.tools.max_tb_log2()).any();
         let qp_delta = self.end_block_qp(block, residual);
