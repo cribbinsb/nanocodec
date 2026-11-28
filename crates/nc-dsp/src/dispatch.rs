@@ -5105,6 +5105,18 @@ impl Dsp {
         }
     }
 
+    /// Quantize the sixteen H.264 luma 4×4 transforms into the final level
+    /// buffer, retaining the original coefficients for trellis and rate trimming.
+    pub fn h264_quantize_luma_from(
+        &self,
+        input: &[[i16; 16]; 16],
+        out: &mut [[i16; 16]; 16],
+        q: &H264Quantizer,
+    ) {
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.h264_quantize_luma_from)(input, out, q) }
+    }
+
     /// H.264 quantisation of a Hadamard-transformed DC block in place (luma
     /// after the caller's halving, at most 32640 for 8-bit residuals, or
     /// 2x2 chroma): one more bit than AC.

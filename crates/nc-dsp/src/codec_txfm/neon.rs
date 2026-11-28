@@ -63,6 +63,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.h264_forward_8x8 = h264_forward_8x8;
     table.h264_forward_4x4 = h264_forward_4x4;
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
+    table.h264_quantize_luma_from = h264_quantize_luma_from;
     table.h264_quantize_luma = h264_quantize_luma;
     table.h264_forward_quantize_chroma = h264_forward_quantize_chroma;
     table.h264_add_inverse_4x4 = h264_add_inverse_4x4;
@@ -668,28 +669,44 @@ fn h264_quantize_u16<const PERIOD: usize, const MAX_MF: u32>(
     offset: i32,
     qbits: u32,
 ) -> u32 {
+    let len = coeffs.len();
+    let data = coeffs.as_mut_ptr();
+    // SAFETY: both base pointers refer to the same exclusively borrowed
+    // coefficients, and the reused count contract is unchanged.
+    unsafe { h264_quantize_u16_into::<PERIOD, MAX_MF, true>(data, data, len, mf16, offset, qbits) }
+}
+
+/// The source and destination hold `len` words and are disjoint or identical.
+/// Only the complete `PERIOD` groups are written. Counting callers bound
+/// the lane totals by `u16::MAX` and select an available NEON table.
+#[inline(always)]
+unsafe fn h264_quantize_u16_into<const PERIOD: usize, const MAX_MF: u32, const COUNT: bool>(
+    source: *const i16,
+    output: *mut i16,
+    len: usize,
+    mf16: &[u16; PERIOD],
+    offset: i32,
+    qbits: u32,
+) -> u32 {
     let offset_u32 = offset as u32;
     let zero_limit = (1u32 << qbits)
         .checked_sub(offset_u32 + 1)
         .map_or(0, |rem| (rem / MAX_MF).min(u32::from(u16::MAX)) as u16);
-    // SAFETY: called only from `#[target_feature(enable = "neon")]` entries.
+    // SAFETY: callers validate the input and output spans and NEON availability.
     unsafe {
         let offset_v = vdupq_n_u32(offset_u32);
         let shift = vdupq_n_s32(-(qbits as i32));
         let maximum = vdupq_n_u16(H264_MAX_LEVEL as u16);
         let zero = vdupq_n_s16(0);
         let mut nonzero = vdupq_n_u16(0);
-        for block in coeffs.as_chunks_mut::<PERIOD>().0 {
-            for (chunk, m_chunk) in block
-                .as_chunks_mut::<QUANT_STEP>()
-                .0
-                .iter_mut()
-                .zip(mf16.as_chunks::<QUANT_STEP>().0)
-            {
-                let raw = vld1q_s16(chunk.as_ptr());
+        for block in 0..len / PERIOD {
+            for (chunk, m_chunk) in mf16.as_chunks::<QUANT_STEP>().0.iter().enumerate() {
+                let i = block * PERIOD + chunk * QUANT_STEP;
+                let raw = vld1q_s16(source.add(i));
+                let dst = output.add(i);
                 let mag = vreinterpretq_u16_s16(vabsq_s16(raw));
                 if vmaxvq_u16(mag) <= zero_limit {
-                    vst1q_s16(chunk.as_mut_ptr(), zero);
+                    vst1q_s16(dst, zero);
                     continue;
                 }
                 let m = vld1q_u16(m_chunk.as_ptr());
@@ -700,11 +717,13 @@ fn h264_quantize_u16<const PERIOD: usize, const MAX_MF: u32>(
                 let level = vreinterpretq_s16_u16(vminq_u16(narrowed, maximum));
                 let sign = vshrq_n_s16::<15>(raw);
                 let signed = vsubq_s16(veorq_s16(level, sign), sign);
-                vst1q_s16(chunk.as_mut_ptr(), signed);
-                nonzero = vsubq_u16(nonzero, vtstq_s16(signed, signed));
+                vst1q_s16(dst, signed);
+                if COUNT {
+                    nonzero = vsubq_u16(nonzero, vtstq_s16(signed, signed));
+                }
             }
         }
-        vaddlvq_u16(nonzero)
+        if COUNT { vaddlvq_u16(nonzero) } else { 0 }
     }
 }
 
@@ -722,6 +741,27 @@ unsafe fn h264_quantize_luma(blocks: &mut [[i16; 16]], q: &H264Quantizer) -> u32
         ));
     }
     count
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn h264_quantize_luma_from(
+    input: &[[i16; 16]; 16],
+    out: &mut [[i16; 16]; 16],
+    q: &H264Quantizer,
+) {
+    let (qbits, offset) = q.forward_terms(0);
+    // SAFETY: both arrays contain 256 coefficients and do not overlap.
+    // This caller uses the later scan for counting.
+    unsafe {
+        h264_quantize_u16_into::<16, { MF_4X4.1 }, false>(
+            input.as_flattened().as_ptr(),
+            out.as_flattened_mut().as_mut_ptr(),
+            256,
+            &MF_4X4.0[q.rem],
+            offset,
+            qbits,
+        );
+    }
 }
 
 /// `generic::h264_forward_quantize_mb` with [`h264_forward_8x8`] and 16-bit

@@ -648,7 +648,6 @@ pub fn transform_luma(
         nonzero
     } else {
         dsp.h264_forward_luma_pixels(&src, &pred, &mut out.luma_input);
-        out.luma = out.luma_input;
         [0; 4]
     };
 
@@ -660,14 +659,14 @@ pub fn transform_luma(
             // the halving, which must follow it for the reference
             // rounding); halved, it is at most 32640 and fits 16 bits.
             let luma = &mut out.luma;
-            let dc_in: [i32; 16] = core::array::from_fn(|blk| i32::from(luma[blk][0]));
+            let dc_in: [i32; 16] = core::array::from_fn(|blk| i32::from(out.luma_input[blk][0]));
             let mut dc = dsp
                 .h264_hadamard_4x4(&dc_in)
                 .map(|v| i16::try_from(v >> 1).expect("halved DC Hadamard of 8-bit residuals"));
             dsp.h264_quantize_dc(&mut dc, luma_q);
             apply_planned_dead_zone(&mut dc, min_level);
             out.luma_dc = dc;
-            dsp.h264_quantize_4x4(luma, luma_q);
+            dsp.h264_quantize_luma_from(&out.luma_input, luma, luma_q);
             for block in luma.iter_mut() {
                 block[0] = 0; // the DC is coded in Intra16x16DCLevel
             }
@@ -676,7 +675,7 @@ pub fn transform_luma(
             if any_ac { CBP_LUMA_ALL } else { 0 }
         }
         ResidualKind::Inter => {
-            dsp.h264_quantize_4x4(&mut out.luma, luma_q);
+            dsp.h264_quantize_luma_from(&out.luma_input, &mut out.luma, luma_q);
             apply_planned_dead_zone(out.luma.as_flattened_mut(), min_level);
             let limits = &quantizers.elimination;
             dsp.h264_eliminate_luma_4x4(&mut out.luma, (limits.luma_8x8, limits.luma_mb))

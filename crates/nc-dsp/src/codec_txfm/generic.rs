@@ -2026,6 +2026,43 @@ pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes, O: Element>(
     nonzero
 }
 
+/// Quantize a luma macroblock once, preserving the original coefficients for
+/// trellis and rate trimming. The caller's subsequent level scan counts them.
+///
+/// # Safety
+/// The ISA required by `V` must be available.
+#[inline(always)]
+pub(crate) unsafe fn h264_quantize_luma_from<V: I32Lanes>(
+    input: &[[i16; 16]; 16],
+    out: &mut [[i16; 16]; 16],
+    q: &H264Quantizer,
+) {
+    let (qbits, offset) = q.forward_terms(0);
+    let offset = V::splat(offset);
+    let factors = &QUANT_MF_4X4_POS[q.rem];
+    let step = 2 * V::LANES;
+    // qbits is at least 15 and all multipliers are below i16::MAX.
+    // Even a coefficient of -32768 and half a step round to a signed word.
+    let level = |v: V, factor: V| {
+        v.abs()
+            .mul(factor)
+            .add(offset)
+            .shr_logical(qbits)
+            .with_sign_of(v)
+    };
+    for (block, levels) in input.iter().zip(out) {
+        for ((src, dst), scales) in block
+            .chunks_exact(step)
+            .zip(levels.chunks_exact_mut(step))
+            .zip(factors.chunks_exact(step))
+        {
+            let (lo, hi) = i16::load_pair::<V>(src);
+            let (mlo, mhi) = i32::load_pair::<V>(scales);
+            i16::store_pair(level(lo, mlo), level(hi, mhi), dst);
+        }
+    }
+}
+
 /// Maximum lanes used by these quantisers (AVX2 `I32x8`). The AVX-512
 /// table retains these AVX2 entries; its wider transform lanes are separate.
 const MAX_I32_LANES: usize = 8;
@@ -2156,6 +2193,7 @@ macro_rules! codec_txfm_kernels {
                 h264_hadamard_4x4,
                 h264_forward_8x8,
                 h264_forward_quantize_mb,
+                h264_quantize_luma_from,
                 #[cfg(target_arch = "aarch64")]
                 h264_quantize_luma,
                 h264_eliminate_luma_8x8: $crate::codec_txfm::h264_levels8::scalar,
@@ -2336,6 +2374,16 @@ macro_rules! codec_txfm_kernels {
             let mf = &$crate::codec_txfm::QUANT_MF_4X4_POS[q.rem];
             // SAFETY: see the module docs.
             unsafe { g::quantize::<$v, i16>(blocks.as_flattened_mut(), mf, offset, qbits, g::H264_MAX_LEVEL) }
+        }
+
+        $(#[$attr])*
+        unsafe fn h264_quantize_luma_from(
+            input: &[[i16; 16]; 16],
+            out: &mut [[i16; 16]; 16],
+            q: &$crate::codec_txfm::H264Quantizer,
+        ) {
+            // SAFETY: see the module docs.
+            unsafe { g::h264_quantize_luma_from::<$v>(input, out, q) }
         }
 
         $(#[$attr])*
