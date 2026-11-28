@@ -348,8 +348,6 @@ mod tests {
         // Fast keeps the reuse offsets on keys (the Default's 0 is not
         // screened on it, 2026-11-27).
         expected.set("persist.reuse_keys", 2.0);
-        // Fast pins multi-set key CDEF off (the Default's 4, 2026-11-28: no gain here).
-        expected.set("av1.cdef_key_sets", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected
