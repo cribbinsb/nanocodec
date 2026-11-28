@@ -248,8 +248,9 @@ with "Cisco Systems" as the copyright holder.
 
 The planar chroma filter in `crates/nc-dsp/src/deblock/h264_bytes/chroma.rs`
 uses the separate strong and normal schedules of OpenH264's
-`codec/common/arm64/deblocking_aarch64_neon.S` as a guide. The Rust
-byte-lane implementation also supports mixed boundary strengths.
+`codec/common/arm64/deblocking_aarch64_neon.S` and the packed clip limits
+and combined beta test of `codec/common/x86/deblock.asm` as guides. The
+Rust byte-lane implementation also supports mixed boundary strengths.
 
 ## libavc — Apache-2.0
 

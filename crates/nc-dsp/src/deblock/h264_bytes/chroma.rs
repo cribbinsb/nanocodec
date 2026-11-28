@@ -8,11 +8,16 @@
 
 use super::{Edge, H264Bytes, LANES, PLANE_LANES, STRONG_BS, chroma_style, index};
 
-/// Chroma lines per bS / tC0 entry.
-const CHROMA_LINES_PER_ENTRY: usize = 2;
-
 /// The IO of a chroma pair beyond [`H264Bytes`].
 pub(crate) trait ChromaPairBytes: H264Bytes {
+    /// Expand four packed strengths, each covering two lines per plane.
+    fn strengths(packed: u32) -> Self;
+    /// Expand the low byte of each clip limit in the same lane order.
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "load the clip limits directly from the edge in one instruction"
+    )]
+    fn clip_limits(values: &[i16; 4]) -> Self;
     /// Bytes `0..8` from `lo`, `8..16` from `hi`; inverse of
     /// [`H264Bytes::store_halves`].
     unsafe fn load_halves(lo: *const u8, hi: *const u8) -> Self;
@@ -20,20 +25,6 @@ pub(crate) trait ChromaPairBytes: H264Bytes {
     unsafe fn load_rows_4(rows: [*const u8; LANES]) -> [Self; 4];
     /// Inverse of [`Self::load_rows_4`].
     unsafe fn store_rows_4(columns: [Self; 4], rows: [*mut u8; LANES]);
-}
-
-/// Multiplier copying a byte into the low 2 bytes of a word.
-const REPEAT_2: u64 = 0x0101;
-
-/// Per-lane bS and tC0 of a chroma edge in both planes: lane `i` takes
-/// entry `(i % 8) / 2`.
-#[allow(clippy::inline_always)]
-#[inline(always)]
-fn chroma_lanes<B: H264Bytes>(values: [i16; 4]) -> B {
-    const _: () = assert!(CHROMA_LINES_PER_ENTRY == 2);
-    let v = values.map(|x| u64::from(x as u8) * REPEAT_2);
-    let half = v[0] | (v[1] << 16) | (v[2] << 32) | (v[3] << 48);
-    B::from_halves(half, half)
 }
 
 /// The filterSamplesFlag mask (§8.7.2.2).
@@ -44,8 +35,7 @@ fn filter_flag<B: H264Bytes>(e: &Edge, bs: B, [p1, p0, q0, q1]: [B; 4]) -> B {
     let zero = B::splat(0);
     zero.less(bs)
         .and(p0.abs_diff(q0).less(alpha))
-        .and(p1.abs_diff(p0).less(beta))
-        .and(q1.abs_diff(q0).less(beta))
+        .and(p1.abs_diff(p0).max(q1.abs_diff(q0)).less(beta))
 }
 
 /// Filter one H.264 4:2:0 chroma edge in both planes (8 lines each): `u`
@@ -108,15 +98,15 @@ fn chroma_rows(u: *mut u8, v: *mut u8, e: &Edge) -> [*mut u8; LANES] {
 /// `None` when no line is filtered.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn chroma_filter<B: H264Bytes>(e: &Edge, [p1, p0, q0, q1]: [B; 4]) -> Option<[B; 2]> {
-    let bs = chroma_lanes::<B>(e.bs.map(i16::from));
+fn chroma_filter<B: ChromaPairBytes>(e: &Edge, [p1, p0, q0, q1]: [B; 4]) -> Option<[B; 2]> {
+    let strengths = u32::from_le_bytes(e.bs);
+    let bs = B::strengths(strengths);
     let flag = filter_flag(e, bs, [p1, p0, q0, q1]);
     if !flag.any() {
         return None;
     }
     // Uniform strength avoids running both schedules. Keep the existing
     // activity test first, so unchanged edges still return immediately.
-    let strengths = u32::from_le_bytes(e.bs);
     let strong = u32::from_le_bytes([STRONG_BS; 4]);
     if strengths == strong {
         return Some([
@@ -125,7 +115,7 @@ fn chroma_filter<B: H264Bytes>(e: &Edge, [p1, p0, q0, q1]: [B; 4]) -> Option<[B;
         ]);
     }
 
-    let tc = chroma_lanes::<B>(e.tc0).add_sat(B::splat(1));
+    let tc = B::clip_limits(&e.tc0).add_sat(B::splat(1));
     let delta = B::normal_delta(p1, p0, q0, q1).clip_signed(tc).and(flag);
     let normal = [p0.add_signed(delta), q0.sub_signed(delta)];
     // Every valid strength is 0–4. A set bit marks a strong segment.
