@@ -4,6 +4,8 @@
 
 mod narrow;
 
+pub(crate) use narrow::put8 as put8_word_dot;
+
 use super::vertical_icl::dot_word;
 use super::{
     AV1_FILTER_BEFORE, AV1_FILTER_TAPS, BitDepth, FILTER_BITS, av1_compound_bias, inter_round0,

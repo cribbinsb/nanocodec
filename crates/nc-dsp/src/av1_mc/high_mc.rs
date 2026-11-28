@@ -1853,6 +1853,9 @@ pub(crate) unsafe fn warp8x8_u16_lanes<V: I16x8Shuffles>(
 mod horizontal_icl;
 
 #[cfg(target_arch = "x86_64")]
+pub(crate) use horizontal_icl::put8_word_dot;
+
+#[cfg(target_arch = "x86_64")]
 mod separable_icl;
 
 #[cfg(target_arch = "x86_64")]

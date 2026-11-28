@@ -327,7 +327,7 @@ mod x86 {
     use super::{
         IDENTITY_TAPS, MAX_BLOCK_HEIGHT, MAX_SIMD_BITS, ROUND, VP9_TAPS, Vp9Mc16Fn, dispatch_avg,
     };
-    use crate::av1_mc::high_mc::mono_put_halves;
+    use crate::av1_mc::high_mc::{mono_put_halves, put8_word_dot};
     use crate::simd::avx2::{I16x4, I16x8, I16x16};
     use crate::simd::avx512_i16::I16x32;
 
@@ -433,6 +433,47 @@ mod x86 {
             }
         }
     }
+    #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
+    unsafe fn mc_w8_icl(
+        src: (&[u16], usize),
+        dst: (&mut [u16], usize),
+        height: usize,
+        (horizontal, vertical): (&[i16; VP9_TAPS], &[i16; VP9_TAPS]),
+        average: bool,
+        depth: BitDepth,
+    ) {
+        const WIDTH: usize = 8;
+        let full_horizontal =
+            *vertical == IDENTITY_TAPS && super::tap_pair_count(horizontal) == VP9_TAPS / 2;
+        if full_horizontal
+            && depth.bits() <= MAX_SIMD_BITS
+            && height > 0
+            && height <= MAX_BLOCK_HEIGHT
+            && height.is_multiple_of(2)
+        {
+            assert!(
+                src.0.len() >= (height + VP9_TAPS - 2) * src.1 + WIDTH + VP9_TAPS - 1
+                    && dst.0.len() >= (height - 1) * dst.1 + WIDTH,
+                "VP9 u16 MC window or destination too small"
+            );
+            if src.0.len() >= (height + super::VP9_TAPS_BEFORE - 1) * src.1 + 2 * WIDTH {
+                let src = (src.0.as_ptr(), src.1);
+                let dst = (dst.0.as_mut_ptr(), dst.1);
+                // SAFETY: the selected ICL dispatch and complete two-row windows were checked.
+                unsafe {
+                    if average {
+                        put8_word_dot::<true>(src, dst, height, horizontal, depth, ROUND);
+                    } else {
+                        put8_word_dot::<false>(src, dst, height, horizontal, depth, ROUND);
+                    }
+                }
+                return;
+            }
+        }
+        // SAFETY: ICL also enables AVX2 and that entry validates other paths.
+        unsafe { mc_w8(src, dst, height, (horizontal, vertical), average, depth) };
+    }
+
     x86_width!(mc_w16, "avx2", I16x16, 16);
     x86_width!(mc_w32, "avx2", I16x16, 32);
     x86_width!(mc_w64, "avx2", I16x16, 64);
@@ -440,7 +481,7 @@ mod x86 {
     x86_width!(mc_w64_512, "avx512f,avx512bw,avx512vl", I16x32, 64);
 
     pub(super) const AVX2: [Vp9Mc16Fn; 5] = [mc_w4, mc_w8, mc_w16, mc_w32, mc_w64];
-    pub(super) const AVX512: [Vp9Mc16Fn; 5] = [mc_w4, mc_w8, mc_w16, mc_w32_512, mc_w64_512];
+    pub(super) const AVX512: [Vp9Mc16Fn; 5] = [mc_w4, mc_w8_icl, mc_w16, mc_w32_512, mc_w64_512];
 }
 
 #[cfg(target_arch = "aarch64")]
