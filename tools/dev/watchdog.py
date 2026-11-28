@@ -67,7 +67,7 @@ TIMER_UNIT = "nanocodec-watchdog"
 SLOW_CHECK_SECONDS = 10 * 60
 #: Ledger levels whose rows are acceptance evidence: each must carry its CPU charge
 #: (2026-11-28: from 11-26 to 11-28 none did, nobody saw it, and the front regressed).
-ADOPTION_LEVELS = re.compile(r"^(L1|L2|L3|final-check|quick-probe|screen:|adopt|final)")
+ADOPTION_LEVELS = re.compile(r"^(L1|L2|L3|final-check|quick-probe|screen:|adopt|final|devscreen)")
 
 
 @dataclass(frozen=True)
@@ -266,16 +266,15 @@ def ledger_problems(now: float) -> list[Problem]:
         return []
     total, priced, unpriced = ledger_pricing(rows, day)
     try:
-        refused = sum(str(r.get("date", ""))[:10] == day
-                      for r in levers.read_rows(levers.unpriced_path()))
+        refused = ledger_pricing(levers.read_rows(levers.unpriced_path()), day)[0]
     except OSError:
         refused = 0
-    unpriced += refused
-    if not unpriced:
+    if not unpriced and not refused:
         return []
-    return [Problem("UNPRICED", "ledger", f"{unpriced} of today's {total} acceptance rows have "
-                                          f"no CPU charge ({priced} priced): their verdicts are "
-                                          f"quality only, never adoptions")]
+    return [Problem("UNPRICED", "ledger", f"{unpriced} of today's {total} ledger acceptance rows "
+                                          f"have no cost ({priced} priced), and {refused} rows were "
+                                          f"refused for no cost (levers-unpriced.jsonl): their "
+                                          f"verdicts are quality only, never adoptions")]
 
 
 def build_box_checks(now: float) -> list[Problem]:
