@@ -136,6 +136,11 @@ def minutes(cpu_seconds: float) -> float:
     return estimate_minutes(cpu_seconds)
 
 
+#: The exit status of a run its Deadline aborted (distinct from a test failure and from
+#: gpuscore.UNAVAILABLE_EXIT, so callers can tell an overrun from a refusal).
+DEADLINE_EXIT = 124
+
+
 class Deadline:
     """Abort the whole process, loudly, when a stage runs past `limit_minutes`.
 
