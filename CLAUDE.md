@@ -14,6 +14,11 @@
 > boxes, wall time and $. Tools refuse a job with no expected wall time, and alert when a
 > job runs past twice its expectation. Anything expected over 15 min or $2 gets a
 > one-line justification of why a smaller check will not do.
+>
+> **Pace targets (owner, 2026-11-28).** An idea's first answer comes in about 2 minutes
+> (direct build-box loop, small and parallel); a decision in about 15 minutes; a winner is
+> landed within about 30 minutes of the idea. A step that cannot meet these is a tooling
+> problem to fix, not a schedule to accept.
 
 Start here: `docs/STATUS.md` (where things stand), `docs/PROCEDURES.md` (how to
 build, measure, profile, and the multi-agent rules), `docs/handoff/` (per-area
