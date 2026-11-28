@@ -568,7 +568,10 @@ def test_a_final_check_alone_is_planned_at_its_own_floor_not_refused(monkeypatch
     final = [["python3", "-m", "nceval.levels", "final-check", "--old", "a", "--new", "b",
               "--json", "f"]]
     runs = fake_runs(final, 482, monkeypatch)
-    assert aws_measure.run_minutes(runs, 48) == aws_measure.COMMAND_FLOOR_MINUTES["final"]
+    assert aws_measure.run_minutes(runs, 48) == \
+        aws_measure.COMMAND_FLOOR_MINUTES["final-proportionate"]
+    full = fake_runs([final[0] + ["--long-scope", "full"]], 482, monkeypatch)
+    assert aws_measure.run_minutes(full, 48) == aws_measure.COMMAND_FLOOR_MINUTES["final"]
 
 
 def test_a_phase_over_its_budget_is_named_loudly(capsys):

@@ -1325,10 +1325,11 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   (`nceval.screen --clips adopt --levels final --final-frames 600`, the
   measurement of `nceval.levels final-check`; since 2026-11-28 (owner, proportionate
   checks) by default a stratified 12-clip subsample of L3's long clips, dealt round-robin
-  over the classes in the draw key's order (`levels.stratified_subsample`), at ONE key
-  share, 1 key in 150 f, with that share's CPU (`--long-scope proportionate`; `train run
-  --full` / `--long-scope full`, every long clip at every key share, "Key shares", is for
-  milestones and releases): ~350 long encodes for a 6-rung round instead of ~1,400) and L3
+  over the classes in the draw key's order (`levels.stratified_subsample`), at both key
+  shares (1 in 150 at 600 f and 1 in 300 at 900 f, the owner's 2026-11-22 rule) on the same
+  clips, each with its CPU (`--long-scope proportionate`; `train run --full` /
+  `--long-scope full`, every long clip at every key share, "Key shares", is for milestones
+  and releases): ~700 long encodes for a 6-rung round instead of ~1,400) and L3
   (`--levels final`, 150 f, the rung's front slope as k (see "Objective" under
   "Adoption rule: J_real")). Before its screens, every arm's CPU (bundles and
   leave-one-out arms included) is measured on each screen's own encodes

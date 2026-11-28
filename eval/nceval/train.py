@@ -37,7 +37,7 @@ Each arm is two standard screens on the day's draw, run side by side:
 
   final-check  `nceval.screen --clips adopt --levels final --final-frames 600`:
                by default (owner, 2026-11-28, proportionate checks) a stratified
-               12-clip subsample of the L3 families' long clips at one key share
+               12-clip subsample of the L3 families' long clips at both key shares
                (600 f with keys every 150 f; levels.long_shares); with `run --full`
                (milestones, releases) every long clip at every key share
                (nceval.key_shares: also 900 f with keys every 300 f); each
@@ -452,7 +452,7 @@ class Base:
     #: taken when the run starts); None for a run here.
     tree: str | None = None
     #: The final check's long window (levels.LONG_SCOPES): the proportionate subsample at
-    #: one key share by default, every long clip at every share with `run --full`.
+    #: both key shares on the same clips by default, every long clip at every share with `run --full`.
     long_scope: str = levels.PROPORTIONATE
 
 

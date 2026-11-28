@@ -34,7 +34,7 @@ the chart re-scores do: L3 is one long job that keeps the GPU busy).
 
 `python3 -m nceval.levels final-check --old A --new B --codecs h264,av1`
 compares two builds (commits or binaries) on the day's L3's long window: by
-default a stratified 12-clip subsample at one key share (`--long-scope
+default a stratified 12-clip subsample at both key shares (`--long-scope
 proportionate`, owner 2026-11-28); `--long-scope full`, every long clip at every
 key share, for milestones and releases.
 """
@@ -87,7 +87,7 @@ GPU_SLOTS_ENV = "NC_GPU_SLOTS"
 LONG_FRAMES = 600
 LONG_KEY_SECONDS = 10.0
 #: The long window's scope (owner, 2026-11-28, "proportionate checks"): by default a
-#: stratified subsample of the level's long clips at ONE key share; the whole level's long
+#: stratified subsample of the level's long clips at both key shares (the same clips); the whole level's long
 #: clips at every key share only for milestones and releases (`--long-scope full`).
 #: 2026-11-28: one AV1 key change ran ~850 long encodes per rung over 7 rungs (28 clips at
 #: 600 f and 21 at 900 f, both arms, four rungs each), most of a day's box spend.
@@ -95,9 +95,10 @@ PROPORTIONATE, FULL = "proportionate", "full"
 LONG_SCOPES = (PROPORTIONATE, FULL)
 #: The subsample's size (owner: ~10-12 clips, every pool class).
 LONG_SUBSAMPLE_CLIPS = 12
-#: The proportionate scope's one key share: 1 key in 150 frames (600 f), the denser key
-#: share, where a key change shows most, and the cheaper window.
-PROPORTIONATE_PERIODS = (key_shares.REQUIRED_PERIODS[0],)
+#: The proportionate scope's key shares: both (owner, 2026-11-22, still standing: key and
+#: rate changes are judged at 1 key in 150 and 1 in 300; coordinator 2026-11-28), on the
+#: same subsample clips, cheap at its size.
+PROPORTIONATE_PERIODS = key_shares.REQUIRED_PERIODS
 
 
 def usable(clip: Clip) -> bool:
@@ -264,7 +265,7 @@ def long_scope(args: argparse.Namespace) -> str:
 
 def long_shares(args: argparse.Namespace) -> list[key_shares.KeyShare]:
     """The long window's key shares: `--key-shares` when given (the owner minimum of both
-    shares is enforced only in the full scope), else every share (FULL) or the one share
+    shares is enforced only in the full scope), else every share (FULL) or the shares
     of PROPORTIONATE_PERIODS."""
     text = getattr(args, "key_shares", None)
     if long_scope(args) == FULL:
@@ -293,11 +294,13 @@ def stratified_subsample(clips: list[Clip], size: int, key: str) -> list[Clip]:
 def share_clips(drawn: list[Clip], share: key_shares.KeyShare, args: argparse.Namespace,
                 key: str) -> list[Clip]:
     """The clips the long window codes at `share`: the level's clips long enough for its
-    window (`long_clips`), all of them (FULL) or their stratified subsample."""
-    clips = long_clips(drawn, share.window)
+    window (`long_clips`), all of them (FULL), or one stratified subsample of the clips long
+    enough for every share's window, the same clips at each share (so the shares compare
+    the same content)."""
     if long_scope(args) == FULL:
-        return clips
-    return stratified_subsample(clips, LONG_SUBSAMPLE_CLIPS, key)
+        return long_clips(drawn, share.window)
+    longest = max(s.window for s in long_shares(args))
+    return stratified_subsample(long_clips(drawn, longest), LONG_SUBSAMPLE_CLIPS, key)
 
 
 def long_window_clips(drawn: list[Clip], args: argparse.Namespace, key: str) -> list[Clip]:
@@ -653,7 +656,7 @@ def add_long_scope(parser: argparse.ArgumentParser) -> None:
     """`--long-scope`, for every command that runs the long window."""
     parser.add_argument("--long-scope", choices=LONG_SCOPES, default=PROPORTIONATE,
                         help=f"the long window: {PROPORTIONATE} (default: a stratified "
-                             f"{LONG_SUBSAMPLE_CLIPS}-clip subsample at one key share, owner "
+                             f"{LONG_SUBSAMPLE_CLIPS}-clip subsample at both key shares, owner "
                              f"2026-11-28) or {FULL} (every long clip at every key share: "
                              f"milestones and releases only)")
 
@@ -723,7 +726,7 @@ def main(argv: list[str] | None = None) -> None:
                         "(nceval.key_shares; 0: --frames, "
                         "one key)")
     f.add_argument("--key-shares", help="key periods in frames of the long window "
-                   "(default: 150 in the proportionate scope; 150,300 in the full scope, "
+                   "(default: 150,300 in both scopes, "
                    "nceval.key_shares, which must include both)")
     add_long_scope(f)
     f.add_argument("--workers", type=int, default=DEFAULT_WORKERS)

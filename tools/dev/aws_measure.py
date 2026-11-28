@@ -628,7 +628,10 @@ def clip_files(clips: list[Clip]) -> list[Path]:
 #: work), and one command cannot run faster than its own critical path however big the box
 #: (a final-check: 26 min on 48 vCPU; a quick: 7.6 min on 32).
 BOX_VCPU_S_PER_POINT = 60.0
-COMMAND_FLOOR_MINUTES = {"final": 26.0, "quick": 8.0}
+COMMAND_FLOOR_MINUTES = {"final": 26.0, "quick": 8.0, "final-proportionate": 13.0}
+#: "final-proportionate" (2026-11-28): the default long window (levels.PROPORTIONATE: 12
+#: clips at 600 f and 900 f) holds half the clip-frames of the full check the 26 min was
+#: measured on (28 x 600 + 21 x 900 f): 13 min, by that ratio, until a measured run.
 #: A box's planned run must stay under this share of the run cap (--run-minutes).
 RUN_FILL = 0.8
 
@@ -639,7 +642,8 @@ def command_floor(command: Command) -> float:
     final = command.module == "nceval.levels" or command.get("--final-frames") or \
         "final" in (command.get("--levels") or "")
     if final:
-        return COMMAND_FLOOR_MINUTES["final"]
+        full = (command.get("--long-scope") or levels.PROPORTIONATE) == levels.FULL
+        return COMMAND_FLOOR_MINUTES["final" if full else "final-proportionate"]
     return COMMAND_FLOOR_MINUTES["quick"] if command.module == "nceval.quick" else 0.0
 
 

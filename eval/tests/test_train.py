@@ -350,9 +350,11 @@ def test_a_rounds_screens_are_spread_one_box_per_check_with_its_anchor_once(worl
     assert usd > 0
 
 
-def test_the_proportionate_long_window_is_a_stratified_rotating_subsample():
+def test_the_proportionate_long_window_is_a_stratified_rotating_subsample(monkeypatch):
     from types import SimpleNamespace
     from nceval import levels
+    monkeypatch.setattr(levels, "long_clips",
+                        lambda drawn, window: [c for c in drawn if c.frames >= window])
     clips = [SimpleNamespace(name=f"{c}{i}", content_class=c, frames=900, start_frame=5)
              for c, n in (("static", 13), ("crowd", 8), ("lowlight", 5), ("pan", 1),
                           ("drone", 1)) for i in range(n)]
@@ -362,7 +364,12 @@ def test_the_proportionate_long_window_is_a_stratified_rotating_subsample():
     assert chosen == levels.stratified_subsample(list(reversed(clips)), 12, "2026-11-28")
     assert chosen != levels.stratified_subsample(clips, 12, "2026-11-29")  # rotates
     scope = SimpleNamespace(long_scope=levels.PROPORTIONATE, key_shares=None)
-    assert [s.period for s in levels.long_shares(scope)] == [150]
+    assert [s.period for s in levels.long_shares(scope)] == [150, 300]  # owner, 11-22
+    short = [SimpleNamespace(name=f"short{i}", content_class="pan", frames=600, start_frame=0)
+             for i in range(3)]
+    at = [levels.share_clips(clips + short, share, scope, "2026-11-28")
+          for share in levels.long_shares(scope)]
+    assert at[0] == at[1] and not any(c.name.startswith("short") for c in at[0])  # same clips
     full = SimpleNamespace(long_scope=levels.FULL, key_shares=None)
     assert [s.period for s in levels.long_shares(full)] == [150, 300]
     assert levels.long_shares(SimpleNamespace()) == levels.long_shares(full)  # old callers
