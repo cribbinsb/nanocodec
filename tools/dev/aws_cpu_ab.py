@@ -628,8 +628,21 @@ class ClipLeases:
         if clip in self.held:
             return
         CLIP_CACHE.mkdir(parents=True, exist_ok=True)
-        handle = clip.with_suffix(".lease").open("a")
-        fcntl.flock(handle, fcntl.LOCK_SH)
+        lease = clip.with_suffix(".lease")
+        while True:
+            handle = lease.open("a")
+            fcntl.flock(handle, fcntl.LOCK_SH)
+            # A run ending meanwhile may have removed this lease file: a lock on the
+            # unlinked inode protects nothing (the next run's lease is a new file, so it
+            # would delete the clip under us: 2026-11-28, a 900f clip vanished mid-run).
+            # Hold only a lock on the file the path still names.
+            try:
+                current = os.stat(lease).st_ino
+            except FileNotFoundError:
+                current = None
+            if current == os.fstat(handle.fileno()).st_ino:
+                break
+            handle.close()
         self.held[clip] = handle
 
     def __exit__(self, *exc) -> None:
@@ -640,8 +653,10 @@ class ClipLeases:
                 handle.close()
                 continue
             if retention.guard(clip, "aws_cpu_ab") is None:
-                clip.unlink(missing_ok=True)
+                # the lease goes first, under our exclusive lock, so a run that locks it
+                # next sees it unlinked and takes a fresh one (take) before the clip goes
                 clip.with_suffix(".lease").unlink(missing_ok=True)
+                clip.unlink(missing_ok=True)
             handle.close()
         self.held.clear()
 
