@@ -685,7 +685,9 @@ Storsjo, Janne Grunau):
   narrow blocks), 8x8 affine warp, saturating `adds_i16` compound average, and
   shared `u8`/`u16` distance, difference-weighted mask, wedge/mask, inter-intra
   and OBMC blends (`src/mc_tmpl.c`, `src/x86/mc16_avx2.asm`,
-  `src/x86/mc16_avx512.asm`, `src/arm/64/mc16.S`). The SVE2 horizontal eight-tap
+  `src/x86/mc16_avx512.asm`, `src/arm/64/mc16.S`). The NEON 4x4 horizontal
+  path also uses the one-load four-tap schedule from `src/arm/64/mc16.S`.
+  The SVE2 horizontal eight-tap
   schedule uses halfword dot products following `src/arm/64/mc16_sve.S`.
   The vertical implementation in `src/av1_mc/high_mc/vertical_sve2.rs`
   reuses the four-row rolling transpose and indexed halfword dot products

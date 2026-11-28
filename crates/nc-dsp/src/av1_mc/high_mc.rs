@@ -1317,6 +1317,14 @@ pub(crate) unsafe fn unscaled_put_halves<
     let (zero, max_v) = (V::splat(0), V::splat(depth.max() as i16));
     let r0 = inter_round0(depth);
     if vy_id {
+        let pairs = tap_pair_count(fx);
+        #[cfg(target_arch = "aarch64")]
+        if W == 4 && h == 4 && pairs == 2 {
+            // SAFETY: the Arm width-four table enables NEON and the
+            // enclosing function validated the padded input and output.
+            unsafe { neon::put_horizontal_4x4((src_p, ss), (dst_p, ds), fx, depth) };
+            return;
+        }
         let sink = PutHalvesSink::<V, W, FILTER_BITS> {
             dst_p,
             ds,
@@ -1326,7 +1334,7 @@ pub(crate) unsafe fn unscaled_put_halves<
         };
         // SAFETY: window and even height `h` validated above.
         unsafe {
-            match tap_pair_count(fx) {
+            match pairs {
                 1 => h_pass_halves::<V, _, 1>(src_p, ss, fx, h, sink),
                 2 => h_pass_halves::<V, _, 2>(src_p, ss, fx, h, sink),
                 3 => h_pass_halves::<V, _, 3>(src_p, ss, fx, h, sink),
@@ -2112,6 +2120,50 @@ mod neon {
     #[cfg(target_os = "linux")]
     use crate::simd::neon::I16x8Sve2;
     use crate::simd::neon::{I16x4, I16x8};
+
+    /// 4x4 horizontal pass with the single-load lane multiply
+    /// schedule in dav1d 1.5.4 `src/arm/64/mc16.S` (BSD-2-Clause).
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn put_horizontal_4x4(
+        (src, ss): (*const u16, usize),
+        (dst, ds): (*mut u16, usize),
+        taps: &[i16; 8],
+        depth: BitDepth,
+    ) {
+        use core::arch::aarch64::{
+            vdup_n_u16, vdupq_n_s32, vextq_s16, vget_low_s16, vld1_s16, vld1q_s16, vmin_u16,
+            vmlal_lane_s16, vqrshrun_n_s32, vst1_u16,
+        };
+
+        let first = super::AV1_FILTER_BEFORE;
+        // SAFETY: the caller checked that its source and destination
+        // cover eight input words and four output words per row.
+        unsafe {
+            let coeff = vld1_s16(taps.as_ptr().add(2));
+            let limit = vdup_n_u16(depth.max() as u16);
+            let round = vdupq_n_s32(1 << (super::inter_round0(depth) - 1));
+            for y in 0..4 {
+                let mut samples = vld1q_s16(src.add((y + first) * ss + 2).cast());
+                // Retain the single vector load. The final halfword is
+                // padding, and LLVM otherwise splits the load into lanes.
+                core::arch::asm!(
+                    "// {samples:v}",
+                    samples = inout(vreg) samples,
+                    options(pure, nomem, nostack, preserves_flags),
+                );
+                let sum = vmlal_lane_s16::<0>(round, vget_low_s16(samples), coeff);
+                let sum =
+                    vmlal_lane_s16::<1>(sum, vget_low_s16(vextq_s16::<1>(samples, samples)), coeff);
+                let sum =
+                    vmlal_lane_s16::<2>(sum, vget_low_s16(vextq_s16::<2>(samples, samples)), coeff);
+                let sum =
+                    vmlal_lane_s16::<3>(sum, vget_low_s16(vextq_s16::<3>(samples, samples)), coeff);
+                let filtered = vmin_u16(vqrshrun_n_s32::<7>(sum), limit);
+                vst1_u16(dst.add(y * ds), filtered);
+            }
+        }
+    }
 
     #[target_feature(enable = "neon")]
     unsafe fn put_w4(
