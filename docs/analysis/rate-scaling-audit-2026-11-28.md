@@ -105,13 +105,15 @@ frame 0. Values are per frame: PSNR-Y and the frame QP.
 All of these are inert or nearly inert on the benchmark ladder (300-1200 kbit/s 720p), and
 gain where quantizers are fine.
 
-1. **H.264 sub-pel gate scaled by λ** (`h264.subpel_skip_lambda` 0 → 0.2, codec default).
+1. **H.264 sub-pel gate scaled by λ** (`h264.subpel_skip_lambda` 0 → 0.4, codec default).
    The bilinear ranking's winner refinement was skipped below a residual variance of 24 per
-   sample at every QP. Now the gate is at most 0.2 λ, so it is unchanged above QP ~33 and
+   sample at every QP. Now the gate is at most 0.4 λ, so it is unchanged above QP ~30 and
    refines more below.
-   - Faster: -14.4 % high, -1.2 % low (lowlight -27 %).
-   - Veryfast: -8.6 % high, -0.2 % low.
-   - 0.1 and 0.4 measured the same at high rate.
+   - Faster: -11.5 % high, -0.4 % low (lowlight -25 %).
+   - Veryfast: -8.8 % high, 0.0 % low.
+   - 0.2 gained more at high rate (Faster -14.4 %). In the pool's quick level it cost one
+     drone clip +4.5 % (L1 +0.50 % [-0.17, +0.64]); 0.4 gives L1 +0.19 % [-0.14, +0.33],
+     drone +1.7 %.
    - Inert on Fast and up, which rank with the exact filter.
    - This was rejected on 2026-11-18 only because Default chose exact ranking instead. The
      bilinear rungs never got it.
@@ -139,7 +141,48 @@ Bundles against the shipped presets: section 5 (exact presets, old binary agains
 
 ## 5. Verification of the landed presets
 
-VERIFY_TABLE
+Direct loop: the exact presets, old binary against new, with the sub-pel cap at 0.2. BD is
+4-9 Mbit/s | 300-800 kbit/s:
+
+| rung | BD high \| low |
+|---|---|
+| H.264 Veryfast | -10.2 \| -0.2 |
+| H.264 Faster | -17.8 \| -1.5 |
+| H.264 Fast | -5.4 \| -0.4 |
+| AV1 Faster | -15.5 \| -0.5 |
+| HEVC Faster | -6.7 \| -0.1 |
+| VP9 Veryfast | -8.7 \| -0.8 |
+| VP9 Faster | -4.4 \| -0.6 |
+
+H.264 Medium streams were identical. The cap was then raised to 0.4: H.264 Faster -11.5 |
+-0.4 and Veryfast -8.8 | 0.0 for the cap alone.
+
+Pool quick level (`nceval.quick`, draw 2026-11-28, L1 24 clips, plus probes at keys every 150
+and 300). Every rung gave CONTINUE:
+
+| rung (bundle) | L1 J | probe mean J |
+|---|---|---|
+| H.264 Veryfast (cap 0.4) | +0.19 % [-0.14, +0.33] | +0.03 % |
+| H.264 Faster (cap 0.4, split √λ 1.8, non-base 0.5) | -0.39 % [-0.59, -0.17] | +0.09 % |
+| H.264 Fast (split √λ 1.8, non-base 0.5) | -0.67 % [-1.02, -0.20] | -0.22 % |
+| AV1 Faster | -2.58 % [-3.16, -1.05] | -0.05 % |
+| HEVC Faster | -0.29 % [-0.70, +0.01] | +0.07 % |
+| VP9 Veryfast | -1.36 % [-1.78, -0.53] | -0.18 % |
+| VP9 Faster | -0.53 % [-0.94, -0.23] | -0.06 % |
+
+CPU was measured on the same build, with the old values pinned against the new ones:
+release callgrind, 40 frames, at the 800 kbit/s rung.
+
+- **Crowd (crosswalk, QP ~40):** -0.1..+0.8 %. The gates do not fire there.
+- **Lowlight (QP ~31, at the 0.5 floor):** +1.5 % (HEVC Faster), +3.0 % (H.264 Veryfast),
+  +4.0 % (VP9 Faster), +4.2 % (H.264 Faster), +6.7 % (VP9 Veryfast), +8.2 % (AV1 Faster).
+
+The extra work appears only where the frame quantizer is fine, which is the point of the
+fix. Across the pool it is limited to the top rungs of easy clips.
+
+`tools/dev/preset_identity.py` (old vs new, 387 streams): 351 identical. The 36 streams that
+change: AV1 faster 6, H.264 fast 7, faster 9, veryfast 6, VP9 faster 4, veryfast 4. HEVC
+Faster's three identity streams are unchanged; they code above the floor.
 
 ## 6. Not changed, queued
 

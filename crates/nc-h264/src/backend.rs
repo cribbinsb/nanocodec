@@ -135,12 +135,13 @@ nc_encoder::param_group! {
         /// equal PSNR. Positive values cap the gate at this multiple of λ
         /// per sample, so refinement widens at high rates only. It acts only
         /// where the bilinear ranking refines its winner (Faster, Veryfast;
-        /// the exact ranking of Fast and up has no such gate). 0.2 binds below
-        /// about QP 33 (λ < 120), so the benchmark ladder (QP 31-53) is almost
-        /// untouched; rate-scaling audit 2026-11-28 (5 clips, 150 f, CBR):
-        /// Faster -14.4 % / Veryfast -8.6 % BD at 4-9 Mbit/s 720p, -1.2 / -0.2 %
-        /// on the 300-800 kbit/s ladder, lowlight up to -27 %.
-        subpel_skip_lambda: 0.2, [0.0, 1.0],
+        /// the exact ranking of Fast and up has no such gate). 0.4 binds below
+        /// about QP 30 (λ < 60), under most of the benchmark ladder; rate-scaling
+        /// audit 2026-11-28 (5 clips, 150 f, CBR): Faster -11.5 % / Veryfast
+        /// -8.8 % BD at 4-9 Mbit/s 720p, -0.4 / 0.0 % at 300-800 kbit/s (lowlight
+        /// up to -25 %). 0.2 gained more at high rate (Faster -14.4 %) but cost
+        /// a drone clip +4.5 % in the pool's quick level (0.4: +1.7 %, L1 +0.19 %).
+        subpel_skip_lambda: 0.4, [0.0, 1.0],
             "if > 0, the sub-pel skip gate is at most this many lambda of residual variance/sample: lower refines more at fine QPs",
         /// Ranks candidate vectors with the exact H.264 6-tap prediction
         /// (the engine's SVT light-PD1 flow, as HEVC and AV1 do) instead of
