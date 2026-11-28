@@ -331,18 +331,41 @@ def test_each_screen_is_charged_the_cpu_of_its_own_encodes(world, monkeypatch):
     assert arm.cpu[train.FINAL_CHECK].dcpu(600, 150) == pytest.approx(3.0)
 
 
-def test_a_rounds_screens_are_packed_and_one_targets_anchor_counted_once(world):
+def test_a_rounds_screens_are_spread_one_box_per_check_with_its_anchor_once(world):
     tmp_path, _ = world
     a = queue(tmp_path, "idea-a", {"a.x": 2.0})
     b = queue(tmp_path, "idea-b", {"b.y": 1.0})
     arms = train.arms_of([a, b], cloud=True)  # full + two leave-one-out
     sizes = {train.FINAL_CHECK: (400, 100), train.L3: (300, 100)}
     boxes = train.pack(arms, sizes)
-    first = boxes[0]
-    assert first.points == 400 + 300 + 200 * (len(first.screens) // 2)
     assert sum(len(b.screens) for b in boxes) == 6
-    assert all(train.box_minutes(b.points) <= train.PACK_MINUTES or len(b.screens) == 2
-               for b in boxes)
+    by_check = {next(iter(b.kinds))[2]: b for b in boxes}
+    assert len(boxes) == 2 and all(len(b.kinds) == 1 for b in boxes)  # never back to back
+    assert by_check[train.FINAL_CHECK].points == 400 + 3 * 100  # the anchor once
+    assert by_check[train.L3].points == 300 + 3 * 100
+    merged = train.pack(arms, sizes, max_boxes=1)  # past the cap: merged, anchors kept
+    assert len(merged) == 1 and merged[0].points == 400 + 300 + 6 * 100
+    wall, usd = train.round_estimate(boxes)
+    assert wall == pytest.approx(train.CLOUD_FIXED_MINUTES + train.box_minutes(700))
+    assert usd > 0
+
+
+def test_the_proportionate_long_window_is_a_stratified_rotating_subsample():
+    from types import SimpleNamespace
+    from nceval import levels
+    clips = [SimpleNamespace(name=f"{c}{i}", content_class=c, frames=900, start_frame=5)
+             for c, n in (("static", 13), ("crowd", 8), ("lowlight", 5), ("pan", 1),
+                          ("drone", 1)) for i in range(n)]
+    chosen = levels.stratified_subsample(clips, 12, "2026-11-28")
+    assert len(chosen) == 12
+    assert {c.content_class for c in chosen} == {"static", "crowd", "lowlight", "pan", "drone"}
+    assert chosen == levels.stratified_subsample(list(reversed(clips)), 12, "2026-11-28")
+    assert chosen != levels.stratified_subsample(clips, 12, "2026-11-29")  # rotates
+    scope = SimpleNamespace(long_scope=levels.PROPORTIONATE, key_shares=None)
+    assert [s.period for s in levels.long_shares(scope)] == [150]
+    full = SimpleNamespace(long_scope=levels.FULL, key_shares=None)
+    assert [s.period for s in levels.long_shares(full)] == [150, 300]
+    assert levels.long_shares(SimpleNamespace()) == levels.long_shares(full)  # old callers
 
 
 def test_the_long_window_l3_is_a_final_check_row_not_a_duplicate_l3():
@@ -362,7 +385,7 @@ def test_a_failed_box_fails_only_its_units_after_one_retry(world, monkeypatch, c
     monkeypatch.setattr(train, "pack", lambda arms_, sizes: [
         train.Box(screens=[(arm, check) for check in (train.FINAL_CHECK, train.L3)])
         for arm in arms_])
-    monkeypatch.setattr(train, "screen_sizes", lambda base_: {})
+    monkeypatch.setattr(train, "screen_sizes", lambda base_, weighted=True: {})
     monkeypatch.setattr(train, "measure_cpu", lambda arms_, base_: None)
     runs = []
 

@@ -1294,8 +1294,12 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   guard, else keep the better half, up to `--max-rounds`). Each arm is two
   standard screens on the day's draw: the final check
   (`nceval.screen --clips adopt --levels final --final-frames 600`, the
-  measurement of `nceval.levels final-check`, at every key share with that share's
-  CPU, "Key shares") and L3
+  measurement of `nceval.levels final-check`; since 2026-11-28 (owner, proportionate
+  checks) by default a stratified 12-clip subsample of L3's long clips, dealt round-robin
+  over the classes in the draw key's order (`levels.stratified_subsample`), at ONE key
+  share, 1 key in 150 f, with that share's CPU (`--long-scope proportionate`; `train run
+  --full` / `--long-scope full`, every long clip at every key share, "Key shares", is for
+  milestones and releases): ~350 long encodes for a 6-rung round instead of ~1,400) and L3
   (`--levels final`, 150 f, the rung's front slope as k (see "Objective" under
   "Adoption rule: J_real")). Before its screens, every arm's CPU (bundles and
   leave-one-out arms included) is measured on each screen's own encodes
@@ -1309,10 +1313,15 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   veryfast 327c20052 landed on a single-point final check with its worst frames worse on
   27/36 clips and was reverted). By default the round's screens run on rented spot boxes through
   `tools/dev/aws_measure.py --batch` (CPU scoring; cloud points stay in the
-  cloud cache), all boxes at once: screens are packed onto as few boxes as
-  keep each run under ~20 min (one codec x preset's screens share a box, so
-  its anchor is measured once), and each box's type, minutes, CPU-busy share
-  and cost are printed.
+  cloud cache), all boxes at once: one box per codec x preset and check, whose screens
+  share one anchor (`train.pack`, up to `MAX_BOXES` = 12; since 2026-11-28: packing to
+  ~20 min a box ran a final check and an L3 back to back, ~60 min, for the box-minutes
+  of two ~30-min boxes); the round's encodes, boxes, wall time and $ are printed before it
+  starts (`round plan:`), its wall time and $ after, and each box's type, minutes, CPU-busy
+  share and cost as it ends. Only the long window's clips are staged for a final check
+  (`aws_measure.command_clips`). A GPU-scored run prices its local work as scoring only
+  (the box encodes), and a split to fit the 30-min budget is checked on the same slot
+  count it was split on, so a long window is split rather than refused late.
 - **Spot quota (coordinator, 2026-11-21):** the account has 512 standard spot
   vCPUs in each region, eu-north-1 for everyone first. A spot session whose region
   is full launches in eu-west-1, then eu-central-1, instead of waiting

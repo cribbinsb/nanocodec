@@ -36,10 +36,13 @@ landed-commit cache with the preset as it is:
 Each arm is two standard screens on the day's draw, run side by side:
 
   final-check  `nceval.screen --clips adopt --levels final --final-frames 600`:
-               the L3 families' long clips at every key share (nceval.key_shares:
-               600 f with keys every 150 f, 900 f with keys every 300 f), each
+               by default (owner, 2026-11-28, proportionate checks) a stratified
+               12-clip subsample of the L3 families' long clips at one key share
+               (600 f with keys every 150 f; levels.long_shares); with `run --full`
+               (milestones, releases) every long clip at every key share
+               (nceval.key_shares: also 900 f with keys every 300 f); each
                charged at the preset's k with the lone candidate's CPU at that
-               share, not WORSE at either; the periodic-key pulse passes; the
+               share, not WORSE at any; the periodic-key pulse passes; the
                measurement of `nceval.levels final-check`, as a screen so that
                any preset, medium included, runs as --param pairs and
                tools/dev/aws_measure.py can take it.
@@ -51,7 +54,10 @@ An arm passes when L3 is BETTER and the final check is not WORSE, or L3 is NEUTR
 (identical streams: the change touches only periodic keys) and the final check BETTER (a
 periodic-key pulse makes it WORSE). By default every screen runs on its own
 rented spot box (aws_measure.py: encoded there, scored on this PC's GPU,
-never on a box's CPU), all at once; --local runs them here through the slot engine.
+never on a box's CPU), all at once, one box per codec x preset and check up to
+MAX_BOXES (`pack`); the round's encodes, boxes, wall time and cost are printed
+before it starts and its wall time and cost after; --local runs them here through
+the slot engine.
 
 On a pass the unit's candidates are marked bundled-pass, the exact preset
 diff and a commit-message block are printed; nothing lands here: the caller
@@ -138,6 +144,15 @@ BOX_WORKERS = 16
 POINT_SECONDS = 18.0
 LONG_POINT_FACTOR = 4
 PACK_MINUTES = 20.0
+#: The most boxes one round rents at once. Screens of one target and check share their
+#: anchor, so they go together; every other screen gets its own box up to this cap, so
+#: no box runs screens back to back while another could run them alongside (2026-11-28:
+#: each box ran a final check and an L3, ~60 min, where two boxes would have taken ~30
+#: for about the same box-minutes: a box's fixed part is CLOUD_FIXED_MINUTES).
+MAX_BOXES = 12
+#: A round box's price for the estimate: c8g.12xlarge spot in eu-north-1 (2026-11-28 logs:
+#: $0.318/h; the 8xlarge it often falls back to is $0.197/h), so the estimate errs high.
+BOX_USD_PER_HOUR = 0.32
 AWS_MEASURE = checkrun.REPO / "tools" / "dev" / "aws_measure.py"
 #: Writing one screen's CPU plan (a draw and its job list, no encode; measure_cpu).
 PLAN_LIMIT_MINUTES = 5
@@ -436,6 +451,9 @@ class Base:
     #: The commit of this tree every box of the run stages (nceval.cloud.pinned_tree,
     #: taken when the run starts); None for a run here.
     tree: str | None = None
+    #: The final check's long window (levels.LONG_SCOPES): the proportionate subsample at
+    #: one key share by default, every long clip at every share with `run --full`.
+    long_scope: str = levels.PROPORTIONATE
 
 
 def screen_command(arm: Arm, base: Base, check: str, json_out: Path,
@@ -449,8 +467,8 @@ def screen_command(arm: Arm, base: Base, check: str, json_out: Path,
     base_params = checkrun.preset_params(base.presets, arm.codec, arm.preset)
     command += [x for p in checkrun.pairs(arm.params) for x in ("--param", p)]
     command += [x for p in checkrun.pairs(base_params) for x in ("--anchor-param", p)]
-    if check == FINAL_CHECK:  # at every key share (nceval.key_shares), CPU at each share
-        command += ["--final-frames", str(levels.LONG_FRAMES)]
+    if check == FINAL_CHECK:  # at its key shares (levels.long_shares), CPU at each share
+        command += ["--final-frames", str(levels.LONG_FRAMES), "--long-scope", base.long_scope]
     # the rung's values are in the --param / --anchor-param lists already
     command += [RUNG_PARAMS_FLAG]
     command += ["--preset", arm.preset] if base.k is None else ["--k", f"{base.k:g}"]
@@ -543,24 +561,42 @@ class Box:
     points: int = 0
 
 
-def pack(arms: list[Arm], sizes: dict[str, tuple[int, int]]) -> list[Box]:
-    """The round's screens on as few boxes as keep each box's estimated run under
-    PACK_MINUTES. `sizes[check]` is (anchor points, candidate points) of one screen; the
-    anchor of a codec x preset and check is measured once per box, which is why the
-    screens of one target go together."""
-    boxes: list[Box] = []
+def pack(arms: list[Arm], sizes: dict[str, tuple[int, int]],
+         max_boxes: int = MAX_BOXES) -> list[Box]:
+    """The round's screens spread over boxes, all run at once: one box per codec x preset
+    and check (its screens share one anchor, measured once per box), a kind whose screens
+    pass PACK_MINUTES split over more boxes; past `max_boxes`, the smallest boxes are
+    merged until the round fits. `sizes[check]` is (anchor points, candidate points) of
+    one screen."""
+    kinds: dict[tuple[str, str, str], list[Arm]] = {}
     for arm in sorted(arms, key=lambda a: (a.codec, a.preset)):
-        box = boxes[-1] if boxes else None
-        added = lambda b: sum(sizes[c][1] + (0 if (arm.codec, arm.preset, c) in b.kinds
-                                             else sizes[c][0]) for c in (FINAL_CHECK, L3))
-        if box is None or box_minutes(box.points + added(box)) > PACK_MINUTES:
-            box = Box()
-            boxes.append(box)
-        box.points += added(box)
         for check in (FINAL_CHECK, L3):
-            box.kinds.add((arm.codec, arm.preset, check))
+            kinds.setdefault((arm.codec, arm.preset, check), []).append(arm)
+    boxes: list[Box] = []
+    for (codec, preset, check), members in kinds.items():
+        anchor, candidate = sizes[check]
+        box = None
+        for arm in members:
+            if box is None or box_minutes(box.points + candidate) > PACK_MINUTES:
+                box = Box(kinds={(codec, preset, check)}, points=anchor)
+                boxes.append(box)
+            box.points += candidate
             box.screens.append((arm, check))
+    while len(boxes) > max_boxes:
+        boxes.sort(key=lambda b: b.points)
+        small, other = boxes.pop(0), boxes[0]
+        shared = sum(sizes[kind[2]][0] for kind in small.kinds & other.kinds)
+        other.screens += small.screens
+        other.kinds |= small.kinds
+        other.points += small.points - shared
     return boxes
+
+
+def round_estimate(boxes: list[Box]) -> tuple[float, float]:
+    """(wall minutes, USD) of a round's boxes run at once: the longest box, and every
+    box's fixed part and run at BOX_USD_PER_HOUR."""
+    minutes = [CLOUD_FIXED_MINUTES + box_minutes(b.points) for b in boxes]
+    return max(minutes, default=0.0), sum(minutes) * BOX_USD_PER_HOUR / 60
 
 
 def box_limit_minutes(box: Box) -> float:
@@ -573,23 +609,43 @@ def box_minutes(points: int) -> float:
     return points / BOX_WORKERS * POINT_SECONDS / 60
 
 
-def screen_sizes(base: Base) -> dict[str, tuple[int, int]]:
+def screen_sizes(base: Base, weighted: bool = True) -> dict[str, tuple[int, int]]:
     """(anchor points, candidate points) of a final-check and an L3 screen on the draw,
-    a long point counted LONG_POINT_FACTOR times per LONG_FRAMES of its key share's window."""
+    a long point counted LONG_POINT_FACTOR times per LONG_FRAMES of its key share's window
+    (`weighted`; else plain encode counts)."""
     from .cbr import clip_targets
     from .realuse import LADDER_KBPS
     final = level_clips(base)
     ladder = lambda clips: sum(len(clip_targets(c, LADDER_KBPS)) for c in clips)
-    weight = lambda share: LONG_POINT_FACTOR * share.window / levels.LONG_FRAMES
-    shares = share_clips(final)
+    weight = lambda share: (LONG_POINT_FACTOR * share.window / levels.LONG_FRAMES
+                            if weighted else 1)
+    shares = share_clips(final, base)
     return {FINAL_CHECK: (round(sum(weight(s) * ladder(c) for s, c in shares)),
                           round(sum(weight(s) * len(c) for s, c in shares))),
             L3: (ladder(final), len(final))}
 
 
-def share_clips(final: list) -> list[tuple[key_shares.KeyShare, list]]:
-    """Each key share of the final check with the L3 clips long enough for its window."""
-    return [(s, levels.long_clips(final, s.window)) for s in key_shares.shares()]
+def share_clips(final: list, base: Base) -> list[tuple[key_shares.KeyShare, list]]:
+    """Each key share of the final check with the clips it codes (levels.share_clips, in
+    the base's long-window scope)."""
+    scope = argparse.Namespace(long_scope=base.long_scope, key_shares=None)
+    return [(s, levels.share_clips(final, s, scope, base.rotation))
+            for s in levels.long_shares(scope)]
+
+
+def round_summary(arms: list[Arm], boxes: list[Box], base: Base) -> str:
+    """One line before a round on `boxes`: its encodes (an upper bound: cached anchors are
+    not coded again), boxes, expected wall time and cost (owner, 2026-11-28: every job
+    states its size before it starts)."""
+    counts = screen_sizes(base, weighted=False)
+    size = lambda check, part: counts.get(check, (0, 0))[part]
+    kinds = {(a.codec, a.preset) for a in arms}
+    long = size(FINAL_CHECK, 0) * len(kinds) + size(FINAL_CHECK, 1) * len(arms)
+    encodes = long + size(L3, 0) * len(kinds) + size(L3, 1) * len(arms)
+    wall, usd = round_estimate(boxes)
+    return (f"round plan: {len(arms)} arm(s), up to {encodes} encodes ({long} long-window, "
+            f"{base.long_scope} scope), {len(boxes)} box(es) at once, ~{wall:.0f} min wall, "
+            f"~${usd:.2f} (plus any wait for spot quota)")
 
 
 def level_clips(base: Base) -> list:
@@ -619,6 +675,7 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
             done = list(threads.map(one, jobs))
     else:
         boxes = pack(arms, screen_sizes(base))
+        print(f"  {round_summary(arms, boxes, base)}", flush=True)
         print(f"  {len(boxes)} box(es): " + "; ".join(
             f"{len(b.screens)} screens ~{box_minutes(b.points):.0f} min" for b in boxes),
               flush=True)
@@ -700,9 +757,7 @@ def plan_minutes(arms: list[Arm], base: Base, cloud: bool) -> str:
         lines = [f"  box {i}: " + ", ".join(f"{arm.role} {check}" for arm, check in b.screens)
                  + f" (~{b.points} point-equivalents, ~{box_minutes(b.points):.0f} min run)"
                  for i, b in enumerate(boxes)]
-        worst = CLOUD_FIXED_MINUTES + max(box_minutes(b.points) for b in boxes)
-        return "\n".join(lines + [f"  {len(boxes)} rented box(es) at once: ~{worst:.0f} min "
-                                  f"wall expected, plus any wait for spot quota"])
+        return "\n".join(lines + [f"  {round_summary(arms, boxes, base)}"])
     paths = load_paths()
     runner = Runner(paths, GatePolicy(EVALUATION_GATE.value), DEFAULT_WORKERS, False)
     final = level_clips(base)
@@ -712,14 +767,14 @@ def plan_minutes(arms: list[Arm], base: Base, cloud: bool) -> str:
                                          checkrun.preset_params(base.presets, arm.codec,
                                                                 arm.preset), arm.params)
         priced = [checkrun.price(runner, anchor, test, clips, s.window, key_frames=s.period)
-                  for s, clips in share_clips(final)]
+                  for s, clips in share_clips(final, base)]
         cost_fc, points_fc = sum(c for c, _ in priced), sum(n for _, n in priced)
         cost_l3, points_l3 = checkrun.price(runner, anchor, test, final, DEFAULT_FRAMES,
                                             test_ladder=checkrun.single_rung(final))
         fc, l3 = checkrun.minutes(cost_fc), checkrun.minutes(cost_l3)
         total += max(fc, l3)
         lines.append(f"  {arm.label()}: final-check at key shares "
-                     f"{', '.join(s.label for s in key_shares.shares())} "
+                     f"{', '.join(s.label for s, _ in share_clips(final, base))} "
                      f"({points_fc} new points) ~{fc:.0f} min; L3 {len(final)} clips "
                      f"({points_l3} new) ~{l3:.0f} min")
     return "\n".join(lines + [f"  here, two screens at a time: ~{total:.0f} min wall expected"])
@@ -1097,10 +1152,14 @@ def run(args: argparse.Namespace, measure: Measure | None = None) -> list[dict]:
     # refused here, in seconds, before anything is measured or rented
     tree = pinned_tree() if cloud and not args.plan else None
     base = Base(binary, buildinfo.info_of(binary).get("commit") or args.base,
-                checkrun.presets_beside(binary), pool.rotation_key(args.rotation), args.k, tree)
+                checkrun.presets_beside(binary), pool.rotation_key(args.rotation), args.k, tree,
+                levels.FULL if args.full else levels.PROPORTIONATE)
+    spent = [0.0]
     if measure is None:
         def measure(arms, base_):
-            return measure_arms(arms, base_, cloud, args.budget, args.workers)
+            measured = measure_arms(arms, base_, cloud, args.budget, args.workers)
+            spent[0] += sum(e.get("cost", 0.0) for e in measured.values())
+            return measured
     with ExitStack() as locks:
         for target in targets:
             locks.enter_context(target_lock(*target))
@@ -1108,7 +1167,10 @@ def run(args: argparse.Namespace, measure: Measure | None = None) -> list[dict]:
         if args.plan:
             print_plan(prepared, base, cloud)
             return []
+        started = time.monotonic()
         results = run_units(prepared, base, measure, cloud, args.max_rounds)
+    print(f"train run: {(time.monotonic() - started) / 60:.0f} min wall, "
+          f"${spent[0]:.2f} on boxes (the boxes' own estimates)", flush=True)
     passed = [r for r in results if r["passed"]]
     unjudged = [r for r in results if not r.get("judged", True)]
     if unjudged:
@@ -1174,6 +1236,11 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--k", type=float,
                    help="CPU charge for every target (default: each rung's front slope, "
                         "nceval.front_k; an explicit k is warned about loudly)")
+    r.add_argument("--full", action="store_true",
+                   help="milestones and releases only: the final check on every long clip of "
+                        "L3 at every key share (default: the proportionate scope, a "
+                        f"stratified {levels.LONG_SUBSAMPLE_CLIPS}-clip subsample at one key "
+                        "share; owner, 2026-11-28)")
     r.add_argument("--budget", type=float, default=4.0, help="USD cap per box (aws_measure)")
     r.add_argument("--max-rounds", type=int, default=DEFAULT_ROUNDS, help="--local rounds")
     r.add_argument("--workers", type=int, default=DEFAULT_WORKERS)

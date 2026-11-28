@@ -33,8 +33,10 @@ L3 runs with NC_GPU_SLOTS raised to FINAL_GPU_SLOTS unless already set (as
 the chart re-scores do: L3 is one long job that keeps the GPU busy).
 
 `python3 -m nceval.levels final-check --old A --new B --codecs h264,av1`
-compares two builds (commits or binaries) on the day's L3: after every
-preset bundle, and daily.
+compares two builds (commits or binaries) on the day's L3's long window: by
+default a stratified 12-clip subsample at one key share (`--long-scope
+proportionate`, owner 2026-11-28); `--long-scope full`, every long clip at every
+key share, for milestones and releases.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ import argparse
 import dataclasses
 import fcntl
 import filecmp
+import hashlib
 import json
 import os
 import shutil
@@ -83,6 +86,18 @@ GPU_SLOTS_ENV = "NC_GPU_SLOTS"
 #: LONG_KEY_SECONDS remain the tuner's long window and the stored results' protocol.
 LONG_FRAMES = 600
 LONG_KEY_SECONDS = 10.0
+#: The long window's scope (owner, 2026-11-28, "proportionate checks"): by default a
+#: stratified subsample of the level's long clips at ONE key share; the whole level's long
+#: clips at every key share only for milestones and releases (`--long-scope full`).
+#: 2026-11-28: one AV1 key change ran ~850 long encodes per rung over 7 rungs (28 clips at
+#: 600 f and 21 at 900 f, both arms, four rungs each), most of a day's box spend.
+PROPORTIONATE, FULL = "proportionate", "full"
+LONG_SCOPES = (PROPORTIONATE, FULL)
+#: The subsample's size (owner: ~10-12 clips, every pool class).
+LONG_SUBSAMPLE_CLIPS = 12
+#: The proportionate scope's one key share: 1 key in 150 frames (600 f), the denser key
+#: share, where a key change shows most, and the cheaper window.
+PROPORTIONATE_PERIODS = (key_shares.REQUIRED_PERIODS[0],)
 
 
 def usable(clip: Clip) -> bool:
@@ -115,7 +130,7 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
         started = time.monotonic()
         long_window = level == pool.FINAL and getattr(args, "final_frames", None)
         if long_window:
-            result = share_level(runner, families, draw.levels[level], level, args)
+            result = share_level(runner, families, draw.levels[level], level, args, draw.key)
             stats = result["interval"]
         else:
             level_args = with_dcpu(args, level_dcpu(args, frames, DEFAULT_INTRA_PERIOD))
@@ -242,6 +257,56 @@ def long_clips(clips: list[Clip], frames: int) -> list[Clip]:
     return [dataclasses.replace(c, start_frame=0) for c in clips if c.frames >= frames]
 
 
+def long_scope(args: argparse.Namespace) -> str:
+    """The long window's scope: `args.long_scope`; FULL for a caller that predates it."""
+    return getattr(args, "long_scope", None) or FULL
+
+
+def long_shares(args: argparse.Namespace) -> list[key_shares.KeyShare]:
+    """The long window's key shares: `--key-shares` when given (the owner minimum of both
+    shares is enforced only in the full scope), else every share (FULL) or the one share
+    of PROPORTIONATE_PERIODS."""
+    text = getattr(args, "key_shares", None)
+    if long_scope(args) == FULL:
+        return key_shares.parse_periods(text)
+    periods = [int(v) for v in text.split(",")] if text else PROPORTIONATE_PERIODS
+    return [key_shares.KeyShare(p) for p in sorted(set(periods))]
+
+
+def stratified_subsample(clips: list[Clip], size: int, key: str) -> list[Clip]:
+    """Up to `size` of `clips`, dealt round-robin over their content classes (every class
+    once before any twice), the classes and each class's members in an order drawn from the
+    rotation `key`: the day's rotating draw picks them, never an agent."""
+    rank = lambda name: hashlib.sha256(f"long-subsample\0{key}\0{name}".encode()).digest()
+    by_class: dict[str, list[Clip]] = {}
+    for clip in sorted(clips, key=lambda c: rank(c.name)):
+        by_class.setdefault(clip.content_class, []).append(clip)
+    order = sorted(by_class, key=rank)
+    chosen: list[Clip] = []
+    while len(chosen) < size and any(by_class.values()):
+        for name in order:
+            if by_class[name] and len(chosen) < size:
+                chosen.append(by_class[name].pop(0))
+    return sorted(chosen, key=lambda c: (c.content_class, c.name))
+
+
+def share_clips(drawn: list[Clip], share: key_shares.KeyShare, args: argparse.Namespace,
+                key: str) -> list[Clip]:
+    """The clips the long window codes at `share`: the level's clips long enough for its
+    window (`long_clips`), all of them (FULL) or their stratified subsample."""
+    clips = long_clips(drawn, share.window)
+    if long_scope(args) == FULL:
+        return clips
+    return stratified_subsample(clips, LONG_SUBSAMPLE_CLIPS, key)
+
+
+def long_window_clips(drawn: list[Clip], args: argparse.Namespace, key: str) -> list[Clip]:
+    """Every clip the long window codes over its key shares (its periodic-key pulse passes
+    take theirs from the same clips): what a box running it needs."""
+    chosen = {c.name: c for share in long_shares(args) for c in share_clips(drawn, share, args, key)}
+    return sorted(chosen.values(), key=lambda c: c.name)
+
+
 def estimator_of(level: str, args: argparse.Namespace) -> str:
     """L1 and L2 single-point; L3 as `args.final_estimator` (default ladder)."""
     if level in (pool.QUICK, pool.ADOPT):
@@ -270,15 +335,16 @@ def share_dcpu(args: argparse.Namespace, share: key_shares.KeyShare) -> float | 
 
 
 def share_level(runner: Runner, families: tuple[Family, Family], drawn: list[Clip],
-                level: str, args: argparse.Namespace) -> dict:
-    """The long-window level at every key share (nceval.key_shares): per share the
-    clips with its window from frame 0, a key every share period, its J + k dCPU at
+                level: str, args: argparse.Namespace, key: str) -> dict:
+    """The long-window level at its key shares (`long_shares`; nceval.key_shares): per
+    share the clips with its window from frame 0 (`share_clips`: by default the draw `key`'s
+    stratified subsample), a key every share period, its J + k dCPU at
     that share's CPU; decided WORSE if any share is, else on the shares' mean. Once a
     share settles the level WORSE (`settled_worse`) the later shares are not coded: a
     replay of the 106 stored train final checks with both shares (2026-11-24) found 5
     settled by the first share, each WORSE in the end, so this saves only the later
     shares' encodes and scores in those runs and never changes a decision."""
-    chosen = key_shares.parse_periods(getattr(args, "key_shares", None))
+    chosen = long_shares(args)
     per_share, results, skipped = {}, {}, []
     for share in chosen:
         if any(settled_worse(r, level) for r in results.values()):
@@ -289,9 +355,10 @@ def share_level(runner: Runner, families: tuple[Family, Family], drawn: list[Cli
             print(f"{level}: key share {share.describe()} not measured: the level is "
                   f"already WORSE", flush=True)
             continue
-        clips = long_clips(drawn, share.window)
-        print(f"{level}: key share {share.describe()} on the {len(clips)} of {len(drawn)} "
-              f"clips with {share.window} frames", flush=True)
+        clips = share_clips(drawn, share, args, key)
+        print(f"{level}: key share {share.describe()} on {len(clips)} of the {len(drawn)} "
+              f"clips ({long_scope(args)} scope: "
+              f"{len(long_clips(drawn, share.window))} have {share.window} frames)", flush=True)
         dcpu = share_dcpu(args, share)
         result = measure_level(runner, families, clips, share.window, level,
                                estimator_of(level, args), with_dcpu(args, dcpu),
@@ -367,8 +434,8 @@ def quality_jobs(runner: Runner, test: Family, draw: pool.Draw, chosen: tuple[st
         if not clips:
             continue
         if level == pool.FINAL and getattr(args, "final_frames", None):
-            for share in key_shares.parse_periods(getattr(args, "key_shares", None)):
-                jobs += level_points(runner, test, long_clips(clips, share.window),
+            for share in long_shares(args):
+                jobs += level_points(runner, test, share_clips(clips, share, args, draw.key),
                                      share.window, level, args, share.period)
         else:
             jobs += level_points(runner, test, clips, int(args.frames), level, args)
@@ -582,6 +649,15 @@ def preset_args(presets: Path | None, codec: Codec, preset: str | None) -> list[
     return [f"{k}={param_text(v)}" for k, v in sorted(values.items())]
 
 
+def add_long_scope(parser: argparse.ArgumentParser) -> None:
+    """`--long-scope`, for every command that runs the long window."""
+    parser.add_argument("--long-scope", choices=LONG_SCOPES, default=PROPORTIONATE,
+                        help=f"the long window: {PROPORTIONATE} (default: a stratified "
+                             f"{LONG_SUBSAMPLE_CLIPS}-clip subsample at one key share, owner "
+                             f"2026-11-28) or {FULL} (every long clip at every key share: "
+                             f"milestones and releases only)")
+
+
 def final_check(args: argparse.Namespace) -> dict:
     paths = load_paths()
     (old, old_commit), (new, new_commit) = arms = (build(args.old, paths, "old"),
@@ -622,7 +698,8 @@ def final_check(args: argparse.Namespace) -> dict:
                                          k=jreal.K_CPU, all_stages=False,
                                          final_estimator=estimator,
                                          final_frames=args.final_frames or None,
-                                         key_shares=args.key_shares)
+                                         key_shares=args.key_shares,
+                                         long_scope=args.long_scope)
         print(f"== {codec.value}: {args.old} -> {args.new}", flush=True)
         report["codecs"][codec.value] = run(runner, (anchor, test), paths, screen_args,
                                             (pool.FINAL,))
@@ -646,7 +723,9 @@ def main(argv: list[str] | None = None) -> None:
                         "(nceval.key_shares; 0: --frames, "
                         "one key)")
     f.add_argument("--key-shares", help="key periods in frames of the long window "
-                   "(default 150,300: nceval.key_shares, which must include both)")
+                   "(default: 150 in the proportionate scope; 150,300 in the full scope, "
+                   "nceval.key_shares, which must include both)")
+    add_long_scope(f)
     f.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     f.add_argument("--over-budget", action="store_true")
     f.add_argument("--estimator", choices=(AUTO, SINGLE, LADDER), default=AUTO,

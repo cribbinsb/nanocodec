@@ -536,6 +536,14 @@ def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
         wanted = tuple(level.strip() for level in command.get("--levels").split(","))
     else:
         wanted = pool.LEVELS[:int(command.get("--max-level") or len(pool.LEVELS))]
+    long_window = (command.get("--final-frames") or "0") != "0" or (
+        command.module == "nceval.levels" and command.get("--final-frames") is None)
+    if wanted == (pool.FINAL,) and long_window:
+        # only the long window's clips go up (by default its stratified subsample: about
+        # a tenth of L3's sources), which also sizes the box to the work
+        scope = argparse.Namespace(long_scope=command.get("--long-scope") or levels.PROPORTIONATE,
+                                   key_shares=command.get("--key-shares"))
+        return levels.long_window_clips(draw.levels[pool.FINAL], scope, draw.key)
     return [clip for level in wanted for clip in draw.levels[level]]
 
 

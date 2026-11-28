@@ -527,9 +527,9 @@ def main() -> None:
                         "full ladder (default: single for a parameter-only change, i.e. "
                         "one binary; ladder for code changes and anything reshaping the curve)")
     p.add_argument("--final-frames", type=int, nargs="?", const=600,
-                   help="--clips adopt: L3 on the long window at every key share "
-                        "(nceval.key_shares: 600 f with keys every 150, 900 f with keys every "
-                        "300): for changes to rate, keys, cadence or key-frame quality and a "
+                   help="--clips adopt: L3 on the long window (--long-scope: a stratified "
+                        "subsample at one key share by default; full: every long clip at every "
+                        "key share, nceval.key_shares): for changes to rate, keys, cadence or key-frame quality and a "
                         "preset bundle's final check")
     p.add_argument("--rotation",
                    help="--clips adopt: the pool rotation key (default: today's UTC date); "
@@ -565,8 +565,11 @@ def main() -> None:
                    help="this screen's decision name in a plan or summary of several "
                         f"(default {CPU_DECISION}; nceval.train names each arm's screens)")
     p.add_argument("--key-shares",
-                   help="key periods in frames of the long-window L3 (default 150,300: "
-                        "nceval.key_shares, which must include both)")
+                   help="key periods in frames of the long-window L3 (default: 150 in the "
+                        "proportionate scope; 150,300 in the full scope, nceval.key_shares, "
+                        "which must include both)")
+    from . import levels  # levels builds on realuse, which builds on this module
+    levels.add_long_scope(p)
     p.add_argument("--preset",
                    help="the rung screened: both sides encode its preset parameters (each "
                         "from the presets/ beside its binary, under --param / --anchor-param), "

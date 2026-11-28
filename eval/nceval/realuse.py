@@ -59,6 +59,7 @@ from pathlib import Path
 from . import fairness, gpuscore, jreal, rate_ladder, retention
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
+from .slots import available_slots
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
                   clip_targets, curve_points, overshoot, rate_scale)
 from .cachefile import get_or_create, read_json, sibling_temp, write_atomic
@@ -202,8 +203,12 @@ class Runner:
         return jobs
 
     def price(self, jobs: list[tuple[Bench, Point]]) -> float:
-        """CPU-seconds of the points not yet cached."""
-        return sum(point_cpu_seconds(p.clip.width, p.clip.height, bench.frames)
+        """CPU-seconds of the points not yet cached, here. In a GPU-scored run
+        (nceval.gpuscore) a box encodes them and this machine only scores them, which is
+        priced as a rescore (2026-11-28: a GPU-scored long window was refused at 38 min
+        for encodes it would never run here)."""
+        rescore = self.rounds is not None
+        return sum(point_cpu_seconds(p.clip.width, p.clip.height, bench.frames, rescore)
                    * REAL_COST_FACTOR for bench, p in jobs if not bench.cached(p))
 
     def measure(self, label: str, families: list[Family], clips: list[Clip], frames: int,
@@ -222,7 +227,8 @@ class Runner:
         the points not yet started, which are then missing from the curves.
         """
         jobs = self.points(families, clips, frames, indices, key_seconds, ladder, key_frames)
-        minutes = estimate_minutes(self.price(jobs)) if budgeted else 0.0
+        slots = available_slots()  # one count for the split and the check
+        minutes = estimate_minutes(self.price(jobs), slots) if budgeted else 0.0
         if len(clips) > 1 and minutes > MAX_MINUTES:
             count = min(len(clips), math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
             curves: dict = {}
@@ -242,7 +248,8 @@ class Runner:
             return curves
         if budgeted:
             check_budget(f"{label} ({len(clips)} clips, {len(jobs)} points)", self.price(jobs),
-                         "fewer --clips, --frames 60, or the staged screen", self.over_budget)
+                         "fewer --clips, --frames 60, or the staged screen", self.over_budget,
+                         slots)
         return self.curves(jobs, self.run_jobs(jobs, [on_clip] if on_clip else None))
 
     def measure_together(self, families: list[Family],
@@ -257,13 +264,13 @@ class Runner:
         """
         jobs = [self.points(families, r.clips, r.frames, r.indices) for r in requests]
         flat = [job for request_jobs in jobs for job in request_jobs]
-        cost = self.price(flat)
-        if estimate_minutes(cost) > MAX_MINUTES:
+        cost, slots = self.price(flat), available_slots()
+        if estimate_minutes(cost, slots) > MAX_MINUTES:
             return [self.measure(r.label, families, r.clips, r.frames, r.indices,
                                  on_clip=r.on_clip) for r in requests]
         labels = " + ".join(r.label for r in requests)
         check_budget(f"{labels} ({len(flat)} points)", cost,
-                     "fewer --clips, --frames 60, or the staged screen", self.over_budget)
+                     "fewer --clips, --frames 60, or the staged screen", self.over_budget, slots)
         offsets = [sum(len(j) for j in jobs[:i]) for i in range(len(jobs) + 1)]
         results = self.run_jobs(flat, [r.on_clip for r in requests], offsets)
         return [self.curves(jobs[i], results[offsets[i]:offsets[i + 1]])
