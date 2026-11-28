@@ -18,16 +18,13 @@
 //!   the rounding shift back to 16 bits.
 //! - **Middle shift** (2 for 16 and 64, 4 for 32): a rounding right shift
 //!   of an `i16`, exact in each lane type (no offset overflow).
-//! - **Row graph.** Its inputs can exceed the row graph's amplitude limit
-//!   (column outputs reach about 2886 against about 2047), so each batch of
-//!   lines checks its input L1 norms while loading them: at most
-//!   [`NARROW_ROW_L1_LIMIT`] (32000) keeps every node in `i16`
-//!   (`range_probe::forward_row_graphs_fit_i16_for_l1_at_most_the_row_limit`,
-//!   16-, 32- and pruned 64-point). A batch above it runs libaom's 32-bit
-//!   graph on the same 16-bit row inputs ([`ForwardWords::wide_rows`]), so
-//!   the result equals the reference for every input; real residuals are far
-//!   below the limit.
-//! - **Outputs.** Inside the guard the row outputs are graph nodes, so they
+//! - **Row graph.** The 16-point graph multiplies before adding in the
+//!   final pair of DC rotations, as in SVT-AV1's low-depth word rows (see
+//!   `THIRD_PARTY.md`). The widened products let it cover every legal
+//!   middle-shifted column. The bounded form checks the same L1 zero
+//!   threshold. For 32- and 64-point rows, [`NARROW_ROW_L1_LIMIT`] keeps
+//!   every node in `i16`. Larger batches take [`ForwardWords::wide_rows`].
+//! - **Outputs.** The word-row outputs are graph nodes, so they
 //!   fit `i16` and equal libaom's (whose 16-bit store never saturates,
 //!   `generic::tests::forward_outputs_fit_i16_with_margin`); the 64-point
 //!   final rounding shift by 2 only shrinks them.
@@ -170,7 +167,7 @@ fn row_dct<V: ForwardLanes, const N: usize, const KEEP: usize>(
     y: &mut [V; MAX_POINTS],
 ) {
     match N {
-        16 => dct::fdct16(
+        16 => dct::fdct16_wide_dc(
             x[..16].try_into().unwrap(),
             (&mut y[..16]).try_into().unwrap(),
             cospi(12),
@@ -229,7 +226,7 @@ pub(crate) unsafe fn forward<
     // SAFETY: forwarded contract.
     let columns = unsafe { column_pass::<V, N, KEEP>(residual, stride, &mut buf, None) };
     // SAFETY: forwarded contract.
-    unsafe { row_pass::<V, N, RASTER, KEEP>(columns, out, None) }
+    unsafe { row_pass::<V, N, RASTER, KEEP>(columns, out) }
 }
 
 /// The bounded raster forward (`generic::dct_bounded!`) of a full `N`x`N`
@@ -269,12 +266,12 @@ pub(crate) unsafe fn bounded<V: ForwardWords, const N: usize>(
         return false;
     }
     // SAFETY: forwarded contract.
-    unsafe { row_pass::<V, N, true, N>(columns, &mut out[..N * N], None) };
+    unsafe { row_pass::<V, N, true, N>(columns, &mut out[..N * N]) };
     true
 }
 
 /// The same bounded transform for the two eight-lane, 16-point column groups.
-/// Accumulate and reuse the L1 bounds while transposing their outputs.
+/// Accumulate the L1 bounds while transposing their outputs.
 ///
 /// # Safety
 ///
@@ -305,7 +302,7 @@ pub(crate) unsafe fn bounded_16<V: ForwardWords>(
         return false;
     }
     // SAFETY: forwarded contract.
-    unsafe { row_pass::<V, N, true, N>(columns, &mut out[..N * N], Some(norms)) };
+    unsafe { row_pass::<V, N, true, N>(columns, &mut out[..N * N]) };
     true
 }
 
@@ -368,8 +365,8 @@ unsafe fn column_pass<'buf, V: ForwardWords, const N: usize, const KEEP: usize>(
 }
 
 /// The row pass over [`column_pass`]'s buffer, each batch of `LANES` lines
-/// on 16-bit lanes inside the L1 guard (module docs), else on the wide
-/// fallback. Writes the `KEEP`-square of `out` (row stride `kept(N)`).
+/// on 16-bit lanes, with an L1 guard and fallback above 16 points. Writes
+/// the `KEEP`-square of `out` (row stride `kept(N)`).
 ///
 /// # Safety
 ///
@@ -378,7 +375,6 @@ unsafe fn column_pass<'buf, V: ForwardWords, const N: usize, const KEEP: usize>(
 unsafe fn row_pass<V: ForwardWords, const N: usize, const RASTER: bool, const KEEP: usize>(
     buf: &[i16],
     out: &mut [i16],
-    norms: Option<&[V::Norm]>,
 ) -> u32 {
     let coded = kept(N);
     let mut input = [V::splat(0); MAX_POINTS];
@@ -389,14 +385,11 @@ unsafe fn row_pass<V: ForwardWords, const N: usize, const RASTER: bool, const KE
         for (c, column) in input[..N].iter_mut().enumerate() {
             let value = V::load(&buf[c * KEEP + r0..]);
             *column = value;
-            if norms.is_none() {
+            if N != 16 {
                 l1 = value.accumulate_l1(l1);
             }
         }
-        if let Some(norms) = norms {
-            l1 = norms[r0 / V::LANES];
-        }
-        if !V::within_limit(l1, NARROW_ROW_L1_LIMIT as u16) {
+        if N != 16 && !V::within_limit(l1, NARROW_ROW_L1_LIMIT as u16) {
             V::wide_rows::<N, RASTER, KEEP>(buf, r0, out);
             continue;
         }

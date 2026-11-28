@@ -73,6 +73,10 @@ impl ForwardLanes for Column {
             };
             return Self(q15_mul_round(sum, i16x8_splat((w0 << (15 - bit)) as i16)));
         }
+        Self::half_btf_wide(w0, a, w1, b, bit)
+    }
+    #[inline(always)]
+    fn half_btf_wide(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
         let weights = i32x4_splat((w0 & 0xFFFF) | (w1 << 16));
         let low = i32x4_dot_i16x8(i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a.0, b.0), weights);
         let high = i32x4_dot_i16x8(

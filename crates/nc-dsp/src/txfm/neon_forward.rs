@@ -66,6 +66,15 @@ macro_rules! column_lanes {
                         };
                         return Self(vqrdmulhq_n_s16(sum, (w0 << (15 - bit)) as i16));
                     }
+                }
+                Self::half_btf_wide(w0, a, w1, b, bit)
+            }
+
+            #[inline(always)]
+            fn half_btf_wide(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+                // SAFETY: NEON is enabled. The lane pair's product sum fits
+                // i32 and the selected row graph keeps the result in i16.
+                unsafe {
                     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
                     if $sve2 {
                         let (w0, w1) = (vdupq_n_s16(w0 as i16), vdupq_n_s16(w1 as i16));
@@ -772,17 +781,13 @@ mod tests {
                         "production dispatch equals measured91 narrow-helper oracle"
                     );
                     let all_batches = narrow_forward::kept(n) as u32 / 8;
-                    if pattern == 0 {
+                    if n != 16 && pattern == 0 {
                         assert!(
                             batches < all_batches,
                             "dense DC must exercise wide fallback"
                         );
-                    }
-                    if pattern == 4 {
-                        assert_eq!(
-                            batches, all_batches,
-                            "low energy exercises every narrow row batch"
-                        );
+                    } else if n == 16 || pattern == 4 {
+                        assert_eq!(batches, all_batches, "every row batch stays in word lanes");
                     }
                 }
             }

@@ -88,10 +88,14 @@ impl ForwardLanes for Column {
                 let weight = _mm256_set1_epi16((w0 << (Q15_BITS - bit)) as i16);
                 return Self(_mm256_mulhrs_epi16(sum, weight));
             }
-            // Interleaved (a, b) pairs of lines 0-3 / 8-11 and 4-7 / 12-15
-            // (per 128-bit half); the saturating pack restores line order
-            // and never clamps: the graph keeps every rounded result in 16
-            // bits.
+        }
+        Self::half_btf_wide(w0, a, w1, b, bit)
+    }
+    #[inline(always)]
+    fn half_btf_wide(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        // SAFETY: as `splat`. Each rounded result fits a word. Packing the
+        // interleaved product sums restores the original lane order.
+        unsafe {
             let weights = _mm256_set1_epi32((w0 & 0xFFFF) | (w1 << 16));
             let round = _mm256_set1_epi32(1 << (bit - 1));
             let count = _mm_cvtsi32_si128(bit as i32);

@@ -410,8 +410,9 @@ SVT-AV1 v4.3.0 `Source/Lib/ASM_AVX512/lowbd_fwd_txfm2d_avx512.c` as a
 reference: thirty-two word lanes, packed rotations and a 32x32 unpack/lane
 transpose. That source credits Copyright 2026 Meta Platforms, Inc. and
 affiliates, under BSD-2-Clause and the AOM Patent License 1.0. nanocodec
-retains its existing libaom butterfly graphs, range checks and rounding;
-only the Rust ISA adapter/layout is added. Full notices: [BSD-2-Clause](docs/licenses/svt-av1-forward/LICENSE-BSD2.md)
+retains its existing libaom butterfly graphs and rounding. Its shared
+16-point word rows use the wider DC product precision from this
+schedule. Full notices: [BSD-2-Clause](docs/licenses/svt-av1-forward/LICENSE-BSD2.md)
 and [AOM Patent License](docs/licenses/svt-av1-forward/PATENTS.md).
 
 

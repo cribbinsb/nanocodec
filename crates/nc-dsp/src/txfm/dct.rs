@@ -93,6 +93,34 @@ pub(crate) fn fdct8<V: super::forward_lanes::ForwardLanes>(
     output[7] = step[7];
 }
 
+/// 16-point word-row graph with the final DC pair multiplied at wider precision.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    test
+))]
+#[inline(always)]
+pub(crate) fn fdct16_wide_dc<V: super::forward_lanes::ForwardLanes>(
+    input: &[V; 16],
+    output: &mut [V; 16],
+    cospi: &[i32; 64],
+    cos_bit: u32,
+) {
+    fdct16_impl::<V, true>(input, output, cospi, cos_bit);
+}
+
+/// Full 16-point transform, returning the input sum before DC rounding.
+#[inline(always)]
+pub(crate) fn fdct16_with_sum<V: super::forward_lanes::ForwardLanes>(
+    input: &[V; 16],
+    output: &mut [V; 16],
+    cospi: &[i32; 64],
+    cos_bit: u32,
+) -> V {
+    fdct16_impl::<V, false>(input, output, cospi, cos_bit)
+}
+
 /// Full 16-point transform.
 #[inline(always)]
 pub(crate) fn fdct16<V: super::forward_lanes::ForwardLanes>(
@@ -106,7 +134,7 @@ pub(crate) fn fdct16<V: super::forward_lanes::ForwardLanes>(
 
 /// libaom `av1_fdct16` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn fdct16_with_sum<V: super::forward_lanes::ForwardLanes>(
+fn fdct16_impl<V: super::forward_lanes::ForwardLanes, const WIDE_DC: bool>(
     input: &[V; 16],
     output: &mut [V; 16],
     cospi: &[i32; 64],
@@ -167,8 +195,16 @@ pub(crate) fn fdct16_with_sum<V: super::forward_lanes::ForwardLanes>(
     output[15] = step[15].add(step[12]);
     // stage 4
     let sum = output[0].add(output[1]);
-    step[0] = V::half_btf(cospi[32], output[0], cospi[32], output[1], cos_bit);
-    step[1] = V::half_btf(-cospi[32], output[1], cospi[32], output[0], cos_bit);
+    step[0] = if WIDE_DC {
+        V::half_btf_wide(cospi[32], output[0], cospi[32], output[1], cos_bit)
+    } else {
+        V::half_btf(cospi[32], output[0], cospi[32], output[1], cos_bit)
+    };
+    step[1] = if WIDE_DC {
+        V::half_btf_wide(-cospi[32], output[1], cospi[32], output[0], cos_bit)
+    } else {
+        V::half_btf(-cospi[32], output[1], cospi[32], output[0], cos_bit)
+    };
     step[2] = V::half_btf(cospi[48], output[2], cospi[16], output[3], cos_bit);
     step[3] = V::half_btf(cospi[48], output[3], -cospi[16], output[2], cos_bit);
     step[4] = output[4].add(output[5]);
