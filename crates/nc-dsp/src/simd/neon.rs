@@ -8,11 +8,11 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int16x4_t, int16x8_t, int32x4_t, vabs_s16, vabsq_s16, vabsq_s32, vadd_s16, vaddlvq_s32,
-    vaddq_s16, vaddq_s32, vaddvq_u32, vaddw_s16, vandq_s16, vbsl_s16, vbslq_s16, vbslq_s32,
-    vceqq_s16, vceqq_s32, vceqzq_s32, vcgtq_s16, vcgtq_s32, vcltz_s16, vcltzq_s16, vcombine_s16,
-    vcombine_s32, vcreate_u8, vdup_n_s16, vdup_n_u8, vdupq_n_s16, vdupq_n_s32, veorq_s32,
-    vextq_s16, vget_high_s16, vget_high_s32, vget_lane_u32, vget_low_s16, vget_low_s32,
+    int16x4_t, int16x8_t, int32x4_t, vabdq_s16, vabs_s16, vabsq_s16, vabsq_s32, vadd_s16,
+    vaddlvq_s32, vaddq_s16, vaddq_s32, vaddvq_u32, vaddw_s16, vandq_s16, vbsl_s16, vbslq_s16,
+    vbslq_s32, vceqq_s16, vceqq_s32, vceqzq_s32, vcgtq_s16, vcgtq_s32, vcltz_s16, vcltzq_s16,
+    vcombine_s16, vcombine_s32, vcreate_u8, vdup_n_s16, vdup_n_u8, vdupq_n_s16, vdupq_n_s32,
+    veorq_s32, vextq_s16, vget_high_s16, vget_high_s32, vget_lane_u32, vget_low_s16, vget_low_s32,
     vget_low_u16, vld1_s16, vld1_u8, vld1_u16, vld1q_s16, vld1q_s32, vld1q_u8, vld2_u8, vld2q_u16,
     vmax_s16, vmaxq_s16, vmaxq_s32, vmaxvq_u16, vmin_s16, vminq_s16, vminq_s32, vminq_u16,
     vmlal_high_n_s16, vmlal_high_s16, vmlal_n_s16, vmlal_s16, vmlal_u8, vmlaq_laneq_s32,
@@ -1035,6 +1035,12 @@ impl<const SVE2: bool> I16FilterLanes for I16x8Kernel<SVE2> {
     fn gt_mask(self, other: Self) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe { Self(vreinterpretq_s16_u16(vcgtq_s16(self.0, other.0))) }
+    }
+
+    #[inline(always)]
+    fn sample_abs_diff(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vabdq_s16(self.0, other.0)) }
     }
 
     #[inline(always)]

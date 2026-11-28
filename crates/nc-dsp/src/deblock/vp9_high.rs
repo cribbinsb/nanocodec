@@ -26,7 +26,7 @@
 use nc_common::BitDepth;
 
 use super::av1_high::{
-    abs_diff, le_mask, load_h, load_v_tile, narrow_lanes, smooth_lanes, store_h, store_v_tile,
+    abs_diff, le_mask, load_h, load_v_tile, narrow_lanes_at, smooth_lanes, store_h, store_v_tile,
 };
 use crate::high_depth::Vp9Filter16Fn;
 use crate::simd::{I16FilterLanes, I16x8Shuffles, I16x8Tiles};
@@ -52,57 +52,57 @@ pub(crate) fn vp9_filter(isa: Isa) -> Vp9Filter16Fn {
     }
 }
 
-/// [`narrow_lanes`] at a runtime depth shift (`depth - 8`): VP9 carries the
-/// shift as a value, while AV1 specialises its whole kernel per depth.
+/// VP9 carries the midpoint at runtime, while AV1 specializes per depth.
 #[inline(always)]
 fn narrow_at<V: I16FilterLanes>(taps: (V, V, V, V), mask: V, hev: V, shift: u32) -> [V; 4] {
     // `depth.bits() <= MAX_SIMD_BITS` (12) keeps the shift at most 4.
     debug_assert!(shift <= MAX_SIMD_BITS - 8);
-    match shift {
-        0 => narrow_lanes::<V, 0>(taps, mask, hev),
-        1 => narrow_lanes::<V, 1>(taps, mask, hev),
-        2 => narrow_lanes::<V, 2>(taps, mask, hev),
-        3 => narrow_lanes::<V, 3>(taps, mask, hev),
-        _ => narrow_lanes::<V, 4>(taps, mask, hev),
-    }
+    narrow_lanes_at(taps, mask, hev, 128_i16 << shift)
 }
 
 #[inline(always)]
 fn vp9_masks<V: I16FilterLanes>(
     p: &[V; INNER_REACH],
     q: &[V; INNER_REACH],
-    width: Vp9FilterWidth,
     scaled: Vp9FilterLimits,
-    shift: u32,
     active: V,
 ) -> (V, V, V) {
     let limit_p1 = V::splat(scaled.inside as i16 + 1);
     let blimit_p1 = V::splat(scaled.boundary as i16 + 1);
     let thresh = V::splat(scaled.variance as i16);
-    let flat_p1 = V::splat((1_i16 << shift) + 1);
 
-    let mut adj = abs_diff(p[1], p[0]).max(abs_diff(q[1], q[0]));
-    let hev = adj.gt_mask(thresh);
-    let mut flat_spread = adj;
+    let near = abs_diff(p[1], p[0]).max(abs_diff(q[1], q[0]));
+    let hev = near.gt_mask(thresh);
+    let mut adj = near;
     for i in 2..INNER_REACH {
         adj = adj
             .max(abs_diff(p[i], p[i - 1]))
             .max(abs_diff(q[i], q[i - 1]));
-        flat_spread = flat_spread
-            .max(abs_diff(p[i], p[0]))
-            .max(abs_diff(q[i], q[0]));
     }
     let d0 = abs_diff(p[0], q[0]);
     let across = d0.add(d0).add(abs_diff(p[1], q[1]).sra(1));
     let mask = le_mask(adj, limit_p1)
         .and(le_mask(across, blimit_p1))
         .and(active);
-    let flat = if width == Vp9FilterWidth::Four {
-        V::splat(0)
-    } else {
-        le_mask(flat_spread, flat_p1).and(mask)
-    };
-    (mask, hev, flat)
+    (mask, hev, near)
+}
+
+#[inline(always)]
+fn vp9_flat_mask<V: I16FilterLanes>(
+    p: &[V; INNER_REACH],
+    q: &[V; INNER_REACH],
+    width: Vp9FilterWidth,
+    shift: u32,
+    mask: V,
+    mut spread: V,
+) -> V {
+    if width == Vp9FilterWidth::Four {
+        return V::splat(0);
+    }
+    for i in 2..INNER_REACH {
+        spread = spread.max(abs_diff(p[i], p[0])).max(abs_diff(q[i], q[0]));
+    }
+    le_mask(spread, V::splat((1_i16 << shift) + 1)).and(mask)
 }
 
 #[inline(always)]
@@ -242,17 +242,13 @@ unsafe fn h_group<V: I16FilterLanes, const LINES: usize>(
         let q1 = load_h::<V, LINES>(ptr, edge, across, 1);
         let q2 = load_h::<V, LINES>(ptr, edge, across, 2);
         let q3 = load_h::<V, LINES>(ptr, edge, across, 3);
-        let (mask, hev, flat) = vp9_masks(
-            &[p0, p1, p2, p3],
-            &[q0, q1, q2, q3],
-            width,
-            scaled,
-            shift,
-            active,
-        );
+        let p = [p0, p1, p2, p3];
+        let q = [q0, q1, q2, q3];
+        let (mask, hev, near) = vp9_masks(&p, &q, scaled, active);
         if !mask.any_nonzero() {
             return;
         }
+        let flat = vp9_flat_mask(&p, &q, width, shift, mask, near);
         let [np1, np0, nq0, nq1] = narrow_at((p1, p0, q0, q1), mask, hev, shift);
         if !flat.any_nonzero() {
             store_h::<V, LINES>(np1, mptr, edge, across, -2);
@@ -307,10 +303,11 @@ unsafe fn v_wide_group<V: I16x8Tiles>(
     let inner = unsafe { load_v_wide::<V>(data.as_ptr(), edge - INNER_REACH, along) };
     let p = [inner[3], inner[2], inner[1], inner[0]];
     let q = [inner[4], inner[5], inner[6], inner[7]];
-    let (mask, hev, flat) = vp9_masks(&p, &q, width, scaled, shift, V::splat(-1));
+    let (mask, hev, near) = vp9_masks(&p, &q, scaled, V::splat(-1));
     if !mask.any_nonzero() {
         return;
     }
+    let flat = vp9_flat_mask(&p, &q, width, shift, mask, near);
     let [np1, np0, nq0, nq1] = narrow_at((p[1], p[0], q[0], q[1]), mask, hev, shift);
     let mut result = [inner[0], inner[1], np1, np0, nq0, nq1, inner[6], inner[7]];
     if flat.any_nonzero() {
@@ -366,10 +363,11 @@ unsafe fn v_short_four<V: I16x8Shuffles + I16FilterLanes>(
     let inner = unsafe { load_v_tile::<V, 4>(data.as_ptr(), edge - INNER_REACH, along) };
     let p = [inner[3], inner[2], inner[1], inner[0]];
     let q = [inner[4], inner[5], inner[6], inner[7]];
-    let (mask, hev, flat) = vp9_masks(&p, &q, width, scaled, shift, active);
+    let (mask, hev, near) = vp9_masks(&p, &q, scaled, active);
     if !mask.any_nonzero() {
         return;
     }
+    let flat = vp9_flat_mask(&p, &q, width, shift, mask, near);
     let [np1, np0, nq0, nq1] = narrow_at((p[1], p[0], q[0], q[1]), mask, hev, shift);
     let mut result = [inner[0], inner[1], np1, np0, nq0, nq1, inner[6], inner[7]];
     if flat.any_nonzero() {
@@ -430,19 +428,13 @@ unsafe fn vp9_filter_lanes<V8: I16x8Shuffles + I16x8Tiles, VWide: I16x8Tiles>(
         INNER_REACH
     };
     let independent = (along == 1 && step >= lines) || (step == 1 && along >= 2 * reach);
-    let scaled = limits.at(depth);
-    let thresholds_ok = scaled.inside >= 0
-        && scaled.boundary >= 0
-        && scaled.variance >= 0
-        && scaled.boundary < i32::from(i16::MAX);
-    if depth.bits() > MAX_SIMD_BITS
-        || !independent
-        || !thresholds_ok
-        || !crate::vp9_deblock::footprint_fits(data.len(), (edge, step, along), lines, width)
-    {
+    if depth.bits() > MAX_SIMD_BITS || !independent {
         vp9_filter_edge_at(data, (edge, step, along), lines, width, limits, depth);
         return;
     }
+    // The caller checked the footprint. The largest boundary for a u8 level
+    // is 769 before scaling, which fits signed lanes through depth 12.
+    let scaled = limits.at(depth);
     let shift = depth.above_eight();
     let mut done = 0;
     if along == 1 {

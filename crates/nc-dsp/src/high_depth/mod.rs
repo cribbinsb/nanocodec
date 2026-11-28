@@ -101,7 +101,7 @@ pub(crate) type Vp9Mc16Fn =
     unsafe fn((&[u16], usize), (&mut [u16], usize), usize, (&[i16; 8], &[i16; 8]), bool, BitDepth);
 /// VP9 deblocking of `lines` lines of one edge (`vp9_deblock::
 /// filter_lines_at`): samples, (edge, step, along), lines, width, limits at
-/// 8 bits, depth.
+/// 8 bits, depth. The caller validates the footprint at the selected width.
 pub(crate) type Vp9Filter16Fn = unsafe fn(
     &mut [u16],
     (usize, usize, usize),

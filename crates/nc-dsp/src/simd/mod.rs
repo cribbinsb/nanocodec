@@ -776,6 +776,12 @@ pub(crate) trait I16FilterLanes: I16Lanes {
     }
     /// Lane-wise minimum, comparing the lanes as unsigned 16-bit values.
     fn min_u16(self, other: Self) -> Self;
+    /// Absolute difference of two nonnegative samples in signed lane range.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn sample_abs_diff(self, other: Self) -> Self {
+        self.sub(other).abs()
+    }
     /// Lane-wise `max(self - other, 0)`, on the lanes as unsigned 16-bit
     /// values.
     fn sub_sat_u16(self, other: Self) -> Self;
