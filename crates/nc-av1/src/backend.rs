@@ -938,20 +938,28 @@ nc_encoder::param_group! {
             "biased skip on low-energy blocks: drop the residual if pct% of the skip distortion is below the coded RD cost (SVT lpd1_blk_skip_luma_rd); lower skips more",
         skip_bias_energy: 0.0625, [0.0, 1.0],
             "biased skip applies when the prediction error per sample is below this × λ: higher applies it to more blocks",
-        // Default -32 (was -24): staged TRAIN proxy-6 (150f, AV1 Fast)
-        // PSNR-YUV / VMAF v1 BD -2.10% / -1.50% (static_cam22 V1 +1.33%,
-        // others better); host instructions +0.36% (crowd09 q180): J = -1.58.
-        chroma_delta_q: -32.0, [-64.0, 63.0],
+        // Default 0 since 2026-11-28: the tuned -32 (was -24; staged TRAIN
+        // proxy-6, AV1 Fast, J -1.58) moved to `chroma_delta_q_coarse`,
+        // which ramps it in by quantiser.
+        chroma_delta_q: 0.0, [-64.0, 63.0],
             "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
         // As AV2's and VP9's (`nc_encoder::coarse_chroma_extra`): a qindex
         // offset is a step ratio that grows towards fine quantisers (-32 is
         // 1.6-1.8x on the ladder, 2.1x at qindex 55 and 5x at 33), so one
-        // value over-codes chroma at high rates. Off (0) by default.
-        chroma_delta_q_coarse: 0.0, [-64.0, 0.0],
+        // value over-codes chroma at high rates, where the inter chroma SAD
+        // skip (`chroma_skip_sad_num`) was all that kept it in check: chroma
+        // has no rate check of its own (docs/analysis/
+        // rate-scaling-audit-2026-11-28.md section 8). The ramp reads the
+        // frame's own qindex, keys included. -32 over qindex 60..120
+        // against -32 everywhere (2026-11-28, AV1 Medium): direct loop
+        // -0.1 % | -2.7 % BD (300-800 kbit/s | 4-9 Mbit/s; lowlight -5.8 %,
+        // vidyo1 -3.6 % at high rate); pool quick L1 J -0.54 % [-0.83,
+        // -0.24], probe mean +0.01 % [-0.16, +0.12]; 90..150 L1 -0.08 %.
+        chroma_delta_q_coarse: -32.0, [-64.0, 0.0],
             "extra chroma qindex offset reached at av1.chroma_delta_q_coarse_end, ramped linearly from zero at av1.chroma_delta_q_coarse_start (0 off): with av1.chroma_delta_q 0, chroma is finer only at coarse quantisers",
-        chroma_delta_q_coarse_start: 120.0, [0.0, 255.0],
+        chroma_delta_q_coarse_start: 60.0, [0.0, 255.0],
             "frame qindex at which av1.chroma_delta_q_coarse starts to apply",
-        chroma_delta_q_coarse_end: 180.0, [1.0, 255.0],
+        chroma_delta_q_coarse_end: 120.0, [1.0, 255.0],
             "frame qindex from which the whole av1.chroma_delta_q_coarse applies",
         chroma_noise_scale: 2.0, [0.0, 32.0],
             "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
@@ -7392,7 +7400,8 @@ mod parameter_tests {
 
     #[test]
     fn noise_chroma_defaults_and_scale_are_range_checked() {
-        assert_eq!(Av1Params::default().chroma_delta_q, -32.0);
+        assert_eq!(Av1Params::default().chroma_delta_q, 0.0);
+        assert_eq!(Av1Params::default().chroma_delta_q_coarse, -32.0);
         assert_eq!(Av1Params::default().chroma_noise_scale, 2.0);
         for value in [0.0, 0.125, 2.0, 32.0] {
             let mut overrides = ParamOverrides::default();
@@ -7449,6 +7458,8 @@ mod parameter_tests {
     fn chroma_quantization_and_header_keep_one_frame_offset() {
         let mut backend = prediction_backend();
         backend.params.chroma_delta_q = -24.0;
+        // A fixed offset: no quantiser ramp on top of the noise attenuation.
+        backend.params.chroma_delta_q_coarse = 0.0;
         // The unscaled key offset, so every frame carries the noise offset.
         backend.params.keyframe_chroma_scaled = 0.0;
         backend.params.chroma_noise_scale = 2.0;

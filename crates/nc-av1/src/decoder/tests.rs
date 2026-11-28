@@ -550,6 +550,8 @@ fn layered_streams_and_their_operating_points_decode_exactly() {
 fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
     let mut cfg = config(64, 64, 190, 6);
     cfg.params.set("av1.chroma_delta_q", -24.0);
+    // A fixed offset: no quantiser ramp on top of the noise attenuation.
+    cfg.params.set("av1.chroma_delta_q_coarse", 0.0);
     cfg.params.set("av1.chroma_noise_scale", 2.0);
     // The unscaled key offset, so the key frame carries the noise offset.
     cfg.params.set("av1.keyframe_chroma_scaled", 0.0);

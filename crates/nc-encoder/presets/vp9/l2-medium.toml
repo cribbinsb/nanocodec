@@ -27,6 +27,7 @@ vp9.lambda_per_step_squared = 0.09
 planner.lambda_scale = 3.1625
 vp9.filter_level_scale = 1
 vp9.chroma_delta_q = -8
+vp9.chroma_delta_q_coarse = 0
 # Mode 2 skips the 10-mode intra search on interior blocks of >=360p non-reset
 # inter frames while keeping directional intra on key/repair enhancement
 # pictures, refined blocks, sub-360p layers and blocks touching a frame edge

@@ -155,6 +155,7 @@ vp9.intra_rd_candidates = 1
 decision.intra_gate_variance = 6.857
 # -11 since the 2026-11-23 retune (end of file).
 vp9.chroma_delta_q = -11
+vp9.chroma_delta_q_coarse = 0
 vp9.chroma_delta_gap_slope = 3
 planner.lambda_scale = 2.379
 

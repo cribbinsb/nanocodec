@@ -27,6 +27,7 @@ planner.bias_base = 1129
 planner.bias_q_slope = 155.2
 av1.lambda_per_step_squared = 0.1265
 av1.chroma_delta_q = -34
+av1.chroma_delta_q_coarse = 0
 av1.chroma_noise_scale = 4.676
 av1.pre_tx_skip_score = 68.79
 av1.pre_tx_skip_energy = 15.18

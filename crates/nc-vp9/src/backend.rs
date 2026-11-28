@@ -979,7 +979,19 @@ impl CodecBackend for Vp9Backend {
         ("quant.trellis_lambda_scale", 1.139),
         ("decision.intra_gate_variance", 6.857),
         ("vp9.filter_level_scale", 0.6274),
-        ("vp9.chroma_delta_q", -14.0),
+        // The tuned -14, ramped in by quantiser over qindex 90..150 (AV1's
+        // and AV2's `coarse_chroma_extra`): a fixed qindex offset is a step
+        // ratio that grows towards fine quantisers and over-codes chroma at
+        // high rates. 2026-11-28, Medium: direct loop -0.3 % | -8.8 % BD
+        // (300-800 kbit/s | 4-9 Mbit/s, PSNR-YUV 6:1:1 and MS-SSIM; vidyo1
+        // -12.5 %, oldtown -11.6 %); pool quick L1 J -0.09 % [-0.47, +0.21],
+        // probe mean -0.22 % [-0.37, -0.03]; 60..120: L1 +0.04 %, -7.1 % high
+        // (docs/analysis/rate-scaling-audit-2026-11-28.md section 8). The
+        // presets that pin their own offset pin the ramp off.
+        ("vp9.chroma_delta_q", 0.0),
+        ("vp9.chroma_delta_q_coarse", -14.0),
+        ("vp9.chroma_delta_q_coarse_start", 90.0),
+        ("vp9.chroma_delta_q_coarse_end", 150.0),
         ("vp9.inter_intra_dc_only", 1.0),
         // Exact candidate ranking on VP9's own filter, and the winner walk
         // over the winners whose residual is at least 0.25 lambda per sample

@@ -29,6 +29,7 @@ decision.codec_subpel_seed_lambdas = 0.1
 decision.subpel_walk = 2
 decision.subpel_walk_max_noise_sigma = 1
 av1.chroma_delta_q = -24
+av1.chroma_delta_q_coarse = 0
 chroma.policy = 0
 av1.chroma_noise_scale = 2
 decision.codec_fullpel_probe = 1

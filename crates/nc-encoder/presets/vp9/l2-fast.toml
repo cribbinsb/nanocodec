@@ -36,6 +36,7 @@ rate.cadence_scale = 1.3021137320565115
 planner.depth_removal_th_32_16 = 44.603320351213426
 vp9.keyframe_step_permille = 277.3997809563062
 vp9.chroma_delta_q = -6
+vp9.chroma_delta_q_coarse = 0
 decision.intra_gate_variance = 49.0420171397338
 vp9.chroma_delta_gap_slope = 0
 spatial.layers = 2

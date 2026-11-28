@@ -254,7 +254,9 @@ mod tests {
             "historical AV1 fast",
         )
         .unwrap();
-        expected.set("av1.chroma_delta_q", -24.0);
+        // Fast's -24, ramped in by quantiser since 2026-11-28.
+        expected.set("av1.chroma_delta_q", 0.0);
+        expected.set("av1.chroma_delta_q_coarse", -24.0);
         expected.set("av1.chroma_noise_scale", 2.0);
         expected.set("decision.codec_subpel_seed_lambdas", 0.1);
         expected.set("decision.codec_fullpel_probe", 1.0);

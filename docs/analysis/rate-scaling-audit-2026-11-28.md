@@ -195,12 +195,7 @@ Faster's three identity streams are unchanged; they code above the floor.
 - **AV1 Veryfast depth-removal floor 0.5**: -12.5 % high but -4.4 % low at +5..13 % CPU. The
   static clips' ladder already reaches qindex 120-130 there, so it is a speed trade at
   benchmark rates and needs the pool and a CPU A/B.
-- **AV1 chroma skip**: with it off, AV1 Medium is +33 % worse at high rate. Inter chroma
-  residuals that pass the skip look uncosted, so this is worth a diagnosis (an RD check on
-  chroma), separately.
-- **AV2, VVC, spatial (l2/l3) presets**: run afterwards, section 7. AV2 Faster/Fast carry the
-  same `depth_removal_min_quantizer` 0. VVC keeps its 0.8 floor, which matches the
-  2026-11-23 finding that VVC held up best at high rate.
+- **AV1 chroma skip**: diagnosed and fixed in section 8.
 
 ## 7. AV2, VVC and the spatial (L2/L3) rungs
 
@@ -262,3 +257,104 @@ probe mean -0.46 % [-0.71, -0.10] (1/150 -0.75 %, 1/300 -0.16 %, pulse -0.01 dB)
 `tools/dev/preset_identity.py` (AV1, VP9, AV2; old vs new): 199/225 identical; the 26 that
 change are AV1 l2-fast 5, l3-fast 5, VP9 l2-fast 5, l3-fast 5, AV2 faster 6 (the spatial
 files' fixed-QP streams too: the floor and gate apply in both modes).
+
+## 8. AV1 inter chroma at high rate: diagnosis and fix
+
+Question: with `av1.chroma_skip_sad_num` off, AV1 Medium was +33 % worse at 4-9 Mbit/s
+(vidyo1 +98 %). Is inter chroma coded without a rate check, and does that cost us at the
+ladder's rates too? Method: the section 1 loop (5 clips, two 3-point ladders, build box), a
+temporary per-block log (not landed), then `nceval.quick` on the pool. Loop BD below is
+the mean of PSNR-YUV **6:1:1 in dB** (as `nceval.metrics`) and MS-SSIM. The loop has no
+VMAF, so the pool decides. Note: the SSE-pooled PSNR-YUV of `tab2.py` (sections 2-5)
+underweights chroma: a chroma trade that looks good there can lose in J.
+
+**The reading is right: chroma has no rate check.** Inter chroma is quantised by the
+plain quantiser (`quant.trellis_chroma` 0 everywhere since 2026-11-15) and is never
+priced. The SAD skip, an absolute threshold, was all that kept it in check. Per-block log,
+skip off, 60 frames:
+
+| clip, rate | blocks the skip would catch | blocks past the skip |
+|---|---|---|
+| vidyo1 9 Mbit/s (qindex 68, λ 11.9) | 143k blocks, 10.5 Mbit, 0.72 SSE/bit, 96 % RD-negative at λ | 2.6 SSE/bit, 74 % RD-negative |
+| lowlight 5.8 Mbit/s | 0.53 SSE/bit, 95 % | 2.7 SSE/bit, 76 % |
+| vidyo1 300 kbit/s (qindex 174, λ 327) | 25 SSE/bit, 82 % | 39 SSE/bit, 78 % |
+
+With the skip off, at equal rate, UV gains +1.3 dB, Y loses 1.5 dB and the frame qindex
+rises 33 -> 56: chroma takes the luma's bits.
+
+**Why it shows at high rate: a qindex offset is not a step ratio.** `av1.chroma_delta_q`
+-32 makes the chroma step 1.6-1.8x finer than luma's on the ladder (qindex 80-230), but
+2.1x at qindex 55 and 5x at qindex 33. The same holds in every codec with a fixed finer
+chroma offset. Coarser chroma (offset 0) in the loop, BD low | high:
+
+| codec | low ladder | high ladder |
+|---|---|---|
+| H.264 (`chroma_qp_offset` -3 -> 0) | -0.3 | -6.6 |
+| HEVC (-3 -> 0) | -0.6 | -5.4 |
+| VP9 (`chroma_delta_q` -14 -> 0) | -0.9 | -8.8 |
+| AV1 (-32 -> 0) | -0.7 | -2.9 |
+| AV2 (-16 and coarse -12 -> 0) | +0.5 | -1.3 |
+| VVC (`chroma_qp_offset` -1 -> +2) | -0.1 | -1.6 |
+
+The other codecs do have a chroma rate mechanism, which AV1 lacks:
+
+- VP9: the residual drop weighs chroma error (`vp9.chroma_sse_weight` 4);
+- AV2: the block skip decision and `coeff_trim_chroma`;
+- VVC: dependent quantisation of chroma at 0.25 λ;
+- H.264: `eliminate_chroma_ac`;
+- HEVC: a 0.25-step inter chroma rounding.
+
+**Rate check, tried, not adopted.** `quant.rd_trim_chroma` applies the shared rate trim's
+trailing and whole-block rules to inter chroma. It landed default off, in 6882adc1d and
+557d893eb.
+
+- **At luma λ:** loop -2.35 % high but +1.6 % low. Pool quick L1 J **+9.80 %**
+  [+7.44, +12.59], KILL. Under J, chroma error is worth about 4/6 x MSE_Y/MSE_C of luma's:
+  chroma is several dB cleaner on the ladder.
+- **At λ / `adaptive_error_weight(4/6, MSE_Y/MSE_C)`** (the shared `PSNR_YUV_CHROMA_GAIN`):
+  loop -0.5 % | -2.3 %, but L1 -0.15 % [-0.58, +0.22] and probe -0.14 %. Held: the ramp
+  below does the same job with no extra work.
+- **Skip off with the weighted check:** +6.3 % at high rate (vidyo1 +30 %). The check's
+  static bit model underprices chroma, so the SAD skip stays as the speed shortcut it is.
+
+**Fix (landed): the finer chroma offset ramps in by quantiser.** This is
+`nc_encoder::coarse_chroma_extra`, which AV2 and VP9 already use: no extra offset at or
+below the start qindex, all of it from the end qindex on.
+
+AV1 Medium (codec default), Slow and Slower: `chroma_delta_q` 0 and
+`chroma_delta_q_coarse` -32 over qindex 60..120.
+
+- Loop: -0.1 % low | -2.7 % high (lowlight -5.8 %, vidyo1 -3.6 %).
+- 90..150 and 120..180 gave -0.5 | -2.8 in the loop, but pool L1 -0.08 % (90..150).
+- Pool quick results:
+
+| rung | L1 J | probe mean |
+|---|---|---|
+| Medium | -0.54 % [-0.83, -0.24] | +0.01 % |
+| Slow | -0.36 % [-0.67, +0.01] | -0.24 % [-0.37, -0.10] |
+
+AV1 Fast, Faster and Veryfast: their -24, ramped the same way.
+
+| rung | L1 J | probe mean |
+|---|---|---|
+| Faster | -0.42 % [-0.66, -0.13] | +0.03 % |
+| Fast | +0.08 % | -0.30 % [-0.43, -0.10] |
+| Veryfast | -0.22 % | -0.06 % |
+
+VP9 Medium, Slow and Slower (codec default): -14 ramped over 90..150.
+
+- Loop: -0.3 % | -8.8 % (vidyo1 -12.5 %, oldtown -11.6 %).
+- Pool L1 -0.09 % [-0.47, +0.21], probe -0.22 % [-0.37, -0.03].
+- 60..120 gave -0.1 | -7.1, L1 +0.04 %.
+- The VP9 rungs that pin their own offset (Fast, Faster, Veryfast, L2/L3) pin the ramp off.
+
+Not changed:
+
+- **AV2** (-28 over 90..150 in place of -16 plus -12 over 120..180): loop -0.1 | -1.3,
+  but the probe is worse, +0.52 % [+0.25, +0.80].
+- **AV1 and VP9 L2/L3 rungs:** keep their fixed offsets, since `nceval.quick` has no
+  scalability mode.
+- **H.264, HEVC and VVC:** a QP offset is a fixed step ratio, so no ramp is needed for the
+  scaling itself. Their high-rate gain from coarser chroma (-1.6..-6.6 %) means their
+  finer-chroma offsets cost at high rate. A quantiser ramp of the PPS or slice chroma
+  offset is queued (ledger).
