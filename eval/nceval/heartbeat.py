@@ -231,3 +231,29 @@ def default_job_name() -> str:
         name = spec.name.removesuffix(".__main__")
     sub = next((a for a in argv[1:2] if a and not a.startswith("-")), "")
     return f"{name}-{sub}" if sub else name
+
+
+def main(argv: list[str]) -> int:
+    """For shell tools:
+
+        python3 -m nceval.heartbeat alert SOURCE MESSAGE...
+        python3 -m nceval.heartbeat run JOB -- COMMAND...   # COMMAND under a heartbeat:
+            # alive while it runs, failed (alerted) when it exits non-zero
+    """
+    if len(argv) >= 3 and argv[0] == "alert":
+        alert(argv[1], " ".join(argv[2:]))
+        return 0
+    if len(argv) >= 4 and argv[0] == "run" and argv[2] == "--":
+        beat = Heartbeat(argv[1])
+        status = subprocess.call(argv[3:])
+        if status:
+            beat.fail(f"exit status {status}: {' '.join(argv[3:])[:200]}")
+        else:
+            beat.finish()
+        return status
+    print(main.__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

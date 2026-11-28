@@ -163,3 +163,12 @@ def test_an_exception_in_the_job_is_a_failure(tmp_path, monkeypatch):
         with beat(tmp_path, clock):
             raise RuntimeError("conformance failed")
     assert watchdog.heartbeat_problems(tmp_path, clock.now)[0].kind == "FAILED"
+
+
+def test_the_shell_wrapper_fails_a_failing_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(heartbeat, "alert", lambda source, message: None)
+    monkeypatch.setenv(heartbeat.HEARTBEAT_DIR_ENV, str(tmp_path))
+    assert heartbeat.main(["run", "verify", "--", "false"]) == 1
+    assert heartbeat.main(["run", "ok", "--", "true"]) == 0
+    kinds = sorted(p.kind for p in watchdog.heartbeat_problems(tmp_path, 2e9 - 1e9))
+    assert kinds == ["FAILED"]
