@@ -931,42 +931,70 @@ fn walk_inner<B: Bins, V: LevelValues, const DEPENDENT: bool>(
         }
         // The nonzero levels so far are exactly the context-coded ones.
         if has_gt3 {
-            for &sp in nonzero.as_slice() {
-                let p = scan[usize::from(sp)];
-                if values.get(p) >= 4 {
-                    let rice_parameter = rice(values, p, 4);
-                    let rem = remainder(
-                        io,
-                        source[p].unsigned_abs().saturating_sub(4) >> 1,
-                        rice_parameter,
-                    )?;
-                    if B::READS || V::TRACKS_SIGN {
-                        values.set(p, values.get(p) + 2 * rem as i32);
-                    }
-                }
-            }
+            remainders(io, (source, scan), values, nonzero.as_slice())?;
         }
         if let Some(bypass_end) = bypass_end {
-            for sp in (first..=bypass_end).rev() {
-                let p = scan[sp];
-                let level = bypass_level(
-                    io,
-                    source[p].unsigned_abs(),
-                    rice(values, p, 0),
-                    if DEPENDENT { state } else { 0 },
-                )?;
-                values.set(p, level as i32);
-                if DEPENDENT {
-                    state = next_state(state, level);
-                }
-                if level != 0 {
-                    nonzero.push(sp);
-                }
-            }
+            let span = (source, scan, first..=bypass_end);
+            state = bypass_levels::<B, V, DEPENDENT>(io, span, values, state, &mut nonzero)?;
         }
         signs(io, source, values, scan, nonzero.as_slice(), !DEPENDENT)?;
     }
     Ok(())
+}
+
+/// The second pass of one group (VVC §7.3.11.11 `abs_remainder`): the
+/// remainder of each context-coded level whose flags reached 4, at scan
+/// positions `nonzero`.
+#[inline]
+fn remainders<B: Bins, V: LevelValues>(
+    io: &mut B,
+    (source, scan): (&[i32], &[usize]),
+    values: &mut V,
+    nonzero: &[u16],
+) -> Result<()> {
+    for &sp in nonzero {
+        let p = scan[usize::from(sp)];
+        if values.get(p) >= 4 {
+            let rice_parameter = rice(values, p, 4);
+            let value = source[p].unsigned_abs().saturating_sub(4) >> 1;
+            let rem = remainder(io, value, rice_parameter)?;
+            if B::READS || V::TRACKS_SIGN {
+                values.set(p, values.get(p) + 2 * rem as i32);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The bypass-coded levels of one group (VVC §7.3.11.11 `dec_abs_level`)
+/// once its context-coded bin budget ran out, over the scan positions
+/// `positions` in reverse; returns the `QState` after them and adds the
+/// nonzero ones to `nonzero`.
+#[inline]
+fn bypass_levels<B: Bins, V: LevelValues, const DEPENDENT: bool>(
+    io: &mut B,
+    (source, scan, positions): (&[i32], &[usize], core::ops::RangeInclusive<usize>),
+    values: &mut V,
+    mut state: u8,
+    nonzero: &mut GroupPositions,
+) -> Result<u8> {
+    for sp in positions.rev() {
+        let p = scan[sp];
+        let level = bypass_level(
+            io,
+            source[p].unsigned_abs(),
+            rice(values, p, 0),
+            if DEPENDENT { state } else { 0 },
+        )?;
+        values.set(p, level as i32);
+        if DEPENDENT {
+            state = next_state(state, level);
+        }
+        if level != 0 {
+            nonzero.push(sp);
+        }
+    }
+    Ok(state)
 }
 
 /// A private context snapshot lets the shared planner price a candidate without

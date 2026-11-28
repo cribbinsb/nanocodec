@@ -564,7 +564,7 @@ impl Decided {
 
     #[inline]
     fn window(&self, cell: usize) -> &[Cell<u16>] {
-        &self.cells[cell..][..2 * DECIDED_STRIDE + 1]
+        &self.cells[cell..][..=2 * DECIDED_STRIDE]
     }
 
     #[inline]

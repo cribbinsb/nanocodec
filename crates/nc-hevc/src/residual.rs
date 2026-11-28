@@ -174,24 +174,13 @@ pub fn write_residual(
         let (xs, ys) = scan.sub_blocks[i];
         let first = i * SUB_BLOCK_COEFFS;
         let sb_pos = ys * sub_side + xs;
-        let sb_bit = 1u64 << sb_pos;
 
         // coded_sub_block_flag: inferred 1 for the first and last sub-blocks.
         let is_coded = if i == last_sub_block || i == 0 {
-            coded |= sb_bit;
+            coded |= 1u64 << sb_pos;
             true
         } else {
-            let is_coded = coded & sb_bit != 0;
-            let right = xs + 1 < sub_side && (coded >> (sb_pos + 1)) & 1 != 0;
-            let below = ys + 1 < sub_side && (coded >> (sb_pos + sub_side)) & 1 != 0;
-            let csbf_ctx = usize::from(right || below);
-            let base = if luma {
-                0
-            } else {
-                CODED_SUB_BLOCK_CHROMA_OFFSET
-            };
-            w.encode_bin(&mut ctx.coded_sub_block_flag[base + csbf_ctx], is_coded);
-            is_coded
+            write_coded_sub_block_flag(w, ctx, coded, (xs, ys), sub_side, luma)
         };
 
         if !is_coded {
@@ -219,8 +208,7 @@ pub fn write_residual(
         let pattern = if sub_side == 1 {
             0
         } else {
-            let right = xs + 1 < sub_side && (coded >> (sb_pos + 1)) & 1 != 0;
-            let below = ys + 1 < sub_side && (coded >> (sb_pos + sub_side)) & 1 != 0;
+            let (right, below) = coded_neighbours(coded, (xs, ys), sub_side);
             usize::from(right) | (usize::from(below) << 1)
         };
         let sig_contexts = &sig_cases[usize::from(i == 0)][pattern];
@@ -269,6 +257,41 @@ pub fn write_residual(
             &mut greater1_state,
         );
     }
+}
+
+/// Whether the sub-blocks right of and below `(xs, ys)` are coded, in the
+/// raster bitmask `coded` (`csbfCtx` and `prevCsbf`, HEVC §9.3.4.2.4-5).
+#[inline]
+fn coded_neighbours(coded: u64, (xs, ys): (usize, usize), sub_side: usize) -> (bool, bool) {
+    let sb_pos = ys * sub_side + xs;
+    let right = xs + 1 < sub_side && (coded >> (sb_pos + 1)) & 1 != 0;
+    let below = ys + 1 < sub_side && (coded >> (sb_pos + sub_side)) & 1 != 0;
+    (right, below)
+}
+
+/// Code the `coded_sub_block_flag` of the sub-block at `(xs, ys)` (HEVC
+/// §7.3.8.11; context §9.3.4.2.4) and return it.
+#[inline]
+fn write_coded_sub_block_flag(
+    w: &mut impl BinSink,
+    ctx: &mut Contexts,
+    coded: u64,
+    (xs, ys): (usize, usize),
+    sub_side: usize,
+    luma: bool,
+) -> bool {
+    let is_coded = coded & (1u64 << (ys * sub_side + xs)) != 0;
+    let (right, below) = coded_neighbours(coded, (xs, ys), sub_side);
+    let base = if luma {
+        0
+    } else {
+        CODED_SUB_BLOCK_CHROMA_OFFSET
+    };
+    w.encode_bin(
+        &mut ctx.coded_sub_block_flag[base + usize::from(right || below)],
+        is_coded,
+    );
+    is_coded
 }
 
 /// Greater-1/greater-2 flags, signs and remaining levels of one sub-block.
