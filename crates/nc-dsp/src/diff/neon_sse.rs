@@ -24,6 +24,14 @@ pub(super) unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::Plan
     if width == 0 || height == 0 {
         return 0;
     }
+    if width < 8 {
+        // SAFETY: the dispatch checked the ISA and equal plane dimensions.
+        return unsafe { super::generic::plane_sse::<crate::simd::neon::I16x4>(a, b) };
+    }
+    if width < 16 {
+        // SAFETY: the dispatch checked the ISA and equal plane dimensions.
+        return unsafe { super::generic::plane_sse::<crate::simd::neon::I16x8>(a, b) };
+    }
     if width > MAX_SAMPLES {
         // SAFETY: the dispatch checked the ISA and equal plane dimensions.
         return unsafe { super::generic::plane_sse::<crate::simd::neon::I16x8>(a, b) };

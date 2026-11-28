@@ -587,8 +587,9 @@ fn bilinear_blend<V: I16Lanes>(a: V, b: V, w: V) -> V {
     a.add(b.sub(a).mul_q15_round(w))
 }
 
-/// Total squared error. Accumulate across a row before reducing, since
-/// callers of this entry need only the plane sum.
+/// Total squared error. Accumulates across rows before reducing, and steps
+/// pointers directly to avoid per-row iterator and reduction overhead on small
+/// blocks (such as 8x8/4x4 CDEF distortion checks).
 ///
 /// # Safety
 ///
@@ -598,39 +599,140 @@ pub(crate) unsafe fn plane_sse<V: I16Lanes>(
     a: &nc_common::PlaneView<'_>,
     b: &nc_common::PlaneView<'_>,
 ) -> u64 {
-    // Even the complete sum of this many largest differences is within i32.
+    // Even the complete sum of this many largest differences (255^2 = 65,025)
+    // stays within i32::MAX (2,147,483,647 / 65,025 = 33,025 > 32,768).
     const MAX_SAMPLES: usize = 32 * 1024;
-    let mut sum = 0;
-    for (a, b) in a.rows().zip(b.rows()) {
-        for (a, b) in a.chunks(MAX_SAMPLES).zip(b.chunks(MAX_SAMPLES)) {
-            let pairs = a.len() / (2 * V::LANES) * (2 * V::LANES);
+    let (width, height) = (a.width(), a.height());
+    if width == 0 || height == 0 {
+        return 0;
+    }
+    let a_base = a.data().as_ptr();
+    let b_base = b.data().as_ptr();
+    let a_stride = a.stride();
+    let b_stride = b.stride();
+    if width == V::LANES && height <= MAX_SAMPLES / V::LANES {
+        let mut acc = V::acc_zero();
+        for y in 0..height {
+            // SAFETY: `PlaneView` guarantees `y * stride + width <= data.len()`
+            // and `width == V::LANES`.
+            let (a0, b0) = unsafe {
+                (
+                    V::load_u8_at(a_base.add(y * a_stride)),
+                    V::load_u8_at(b_base.add(y * b_stride)),
+                )
+            };
+            acc = V::acc_add_sq(acc, a0.sub(b0));
+        }
+        return V::acc_sum(acc) as u64;
+    }
+    let mut sum = 0u64;
+    if width <= MAX_SAMPLES {
+        let rows_per_sum = MAX_SAMPLES / width;
+        let pairs = width / (2 * V::LANES) * (2 * V::LANES);
+        let has_single = width - pairs >= V::LANES;
+        let tail = pairs + usize::from(has_single) * V::LANES;
+        let mut top = 0;
+        while top < height {
+            let mut lo = V::acc_zero();
+            let mut hi = V::acc_zero();
+            let end = (top + rows_per_sum).min(height);
+            for y in top..end {
+                // SAFETY: `PlaneView` guarantees `y * stride + width <= data.len()`.
+                let (row_a, row_b) =
+                    unsafe { (a_base.add(y * a_stride), b_base.add(y * b_stride)) };
+                for x in (0..pairs).step_by(2 * V::LANES) {
+                    // SAFETY: `x + 2 * V::LANES <= pairs <= width`.
+                    let (a0, b0, a1, b1) = unsafe {
+                        (
+                            V::load_u8_at(row_a.add(x)),
+                            V::load_u8_at(row_b.add(x)),
+                            V::load_u8_at(row_a.add(x + V::LANES)),
+                            V::load_u8_at(row_b.add(x + V::LANES)),
+                        )
+                    };
+                    lo = V::acc_add_sq(lo, a0.sub(b0));
+                    hi = V::acc_add_sq(hi, a1.sub(b1));
+                }
+                if has_single {
+                    // SAFETY: `pairs + V::LANES <= width`.
+                    let (a0, b0) = unsafe {
+                        (
+                            V::load_u8_at(row_a.add(pairs)),
+                            V::load_u8_at(row_b.add(pairs)),
+                        )
+                    };
+                    lo = V::acc_add_sq(lo, a0.sub(b0));
+                }
+                for x in tail..width {
+                    // SAFETY: `x < width`.
+                    let (sa, sb) = unsafe { (*row_a.add(x), *row_b.add(x)) };
+                    let d = u64::from(sa.abs_diff(sb));
+                    sum += d * d;
+                }
+            }
+            sum += V::acc_sum(lo) as u64 + V::acc_sum(hi) as u64;
+            top = end;
+        }
+        return sum;
+    }
+    // SAFETY: the caller guarantees `a` and `b` have the same dimensions and `V`'s ISA.
+    unsafe { plane_sse_wide::<V>(a_base, a_stride, b_base, b_stride, width, height) }
+}
+
+/// [`plane_sse`] fallback for rows wider than `MAX_SAMPLES` (chunked within
+/// each row so 32-bit lane accumulators never overflow).
+#[inline(always)]
+unsafe fn plane_sse_wide<V: I16Lanes>(
+    a_base: *const u8,
+    a_stride: usize,
+    b_base: *const u8,
+    b_stride: usize,
+    width: usize,
+    height: usize,
+) -> u64 {
+    const MAX_SAMPLES: usize = 32 * 1024;
+    let mut sum = 0u64;
+    for y in 0..height {
+        // SAFETY: `PlaneView` guarantees `y * stride + width <= data.len()`.
+        let (row_a, row_b) = unsafe { (a_base.add(y * a_stride), b_base.add(y * b_stride)) };
+        for chunk_start in (0..width).step_by(MAX_SAMPLES) {
+            let chunk_len = (width - chunk_start).min(MAX_SAMPLES);
+            let pairs = chunk_len / (2 * V::LANES) * (2 * V::LANES);
             let mut lo = V::acc_zero();
             let mut hi = V::acc_zero();
             for x in (0..pairs).step_by(2 * V::LANES) {
-                // SAFETY: the loop covers complete pairs of vectors in both rows.
+                // SAFETY: `chunk_start + x + 2 * V::LANES <= width`.
                 let (a0, b0, a1, b1) = unsafe {
                     (
-                        V::load_u8_at(a.as_ptr().add(x)),
-                        V::load_u8_at(b.as_ptr().add(x)),
-                        V::load_u8_at(a.as_ptr().add(x + V::LANES)),
-                        V::load_u8_at(b.as_ptr().add(x + V::LANES)),
+                        V::load_u8_at(row_a.add(chunk_start + x)),
+                        V::load_u8_at(row_b.add(chunk_start + x)),
+                        V::load_u8_at(row_a.add(chunk_start + x + V::LANES)),
+                        V::load_u8_at(row_b.add(chunk_start + x + V::LANES)),
                     )
                 };
                 lo = V::acc_add_sq(lo, a0.sub(b0));
                 hi = V::acc_add_sq(hi, a1.sub(b1));
             }
             let mut tail = pairs;
-            if a.len() - tail >= V::LANES {
-                let difference = V::load_u8(&a[tail..]).sub(V::load_u8(&b[tail..]));
-                lo = V::acc_add_sq(lo, difference);
+            if chunk_len - tail >= V::LANES {
+                // SAFETY: `chunk_start + tail + V::LANES <= width`.
+                let (a0, b0) = unsafe {
+                    (
+                        V::load_u8_at(row_a.add(chunk_start + tail)),
+                        V::load_u8_at(row_b.add(chunk_start + tail)),
+                    )
+                };
+                lo = V::acc_add_sq(lo, a0.sub(b0));
                 tail += V::LANES;
             }
-            sum += (V::acc_sum(lo) + V::acc_sum(hi)) as u64;
-            sum += a[tail..]
-                .iter()
-                .zip(&b[tail..])
-                .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
-                .sum::<u64>();
+            sum += V::acc_sum(lo) as u64 + V::acc_sum(hi) as u64;
+            for x in tail..chunk_len {
+                // SAFETY: `chunk_start + x < width`.
+                let (sa, sb) =
+                    unsafe { (*row_a.add(chunk_start + x), *row_b.add(chunk_start + x)) };
+                let d = u64::from(sa.abs_diff(sb));
+                sum += d * d;
+            }
         }
     }
     sum

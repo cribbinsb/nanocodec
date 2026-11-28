@@ -330,5 +330,11 @@ unsafe fn sse_8x8_row(
 #[target_feature(enable = "neon")]
 unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) -> u64 {
     // SAFETY: the dispatch verifies the ISA and that both planes match.
-    unsafe { generic::plane_sse::<I16x8>(a, b) }
+    unsafe {
+        if a.width() < 8 {
+            generic::plane_sse::<I16x4>(a, b)
+        } else {
+            generic::plane_sse::<I16x8>(a, b)
+        }
+    }
 }

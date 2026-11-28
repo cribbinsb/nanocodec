@@ -21,6 +21,7 @@
 
 use super::generic::{self, covers};
 use super::{DiffFns, Variance, VarianceEnergy, bilinear_taps};
+use crate::simd::avx2::{I16x4, I16x8, I16x16};
 use crate::simd::avx512_i16::I16x32;
 use core::arch::x86_64::{
     __m256i, __m512i, _mm_loadu_si128, _mm256_avg_epu8, _mm256_castsi128_si256,
@@ -384,5 +385,16 @@ impl PairBlock<'_> {
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) -> u64 {
     // SAFETY: the dispatch verifies the ISA and that both planes match.
-    unsafe { generic::plane_sse::<I16x32>(a, b) }
+    unsafe {
+        let w = a.width();
+        if w < 8 {
+            generic::plane_sse::<I16x4>(a, b)
+        } else if w < 16 {
+            generic::plane_sse::<I16x8>(a, b)
+        } else if w < 32 {
+            generic::plane_sse::<I16x16>(a, b)
+        } else {
+            generic::plane_sse::<I16x32>(a, b)
+        }
+    }
 }

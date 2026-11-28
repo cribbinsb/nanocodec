@@ -438,5 +438,14 @@ unsafe fn sse_8x8(src: &[u8], src_stride: usize, pred: &[u8], pred_stride: usize
 #[target_feature(enable = "avx2")]
 unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) -> u64 {
     // SAFETY: the dispatch verifies the ISA and that both planes match.
-    unsafe { generic::plane_sse::<I16x16>(a, b) }
+    unsafe {
+        let w = a.width();
+        if w < 8 {
+            generic::plane_sse::<I16x4>(a, b)
+        } else if w < 16 {
+            generic::plane_sse::<I16x8>(a, b)
+        } else {
+            generic::plane_sse::<I16x16>(a, b)
+        }
+    }
 }
