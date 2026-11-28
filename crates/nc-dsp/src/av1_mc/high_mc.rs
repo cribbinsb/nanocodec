@@ -1318,13 +1318,6 @@ pub(crate) unsafe fn unscaled_put_halves<
     let r0 = inter_round0(depth);
     if vy_id {
         let pairs = tap_pair_count(fx);
-        #[cfg(target_arch = "aarch64")]
-        if W == 4 && h == 4 && pairs == 2 {
-            // SAFETY: the Arm width-four table enables NEON and the
-            // enclosing function validated the padded input and output.
-            unsafe { neon::put_horizontal_4x4((src_p, ss), (dst_p, ds), fx, depth) };
-            return;
-        }
         let sink = PutHalvesSink::<V, W, FILTER_BITS> {
             dst_p,
             ds,
@@ -2121,6 +2114,22 @@ mod neon {
     use crate::simd::neon::I16x8Sve2;
     use crate::simd::neon::{I16x4, I16x8};
 
+    #[inline(always)]
+    unsafe fn load_four_tap_row(src: *const u16) -> core::arch::aarch64::int16x8_t {
+        // SAFETY: the NEON caller checked the eight-word footprint.
+        unsafe {
+            let mut samples = core::arch::aarch64::vld1q_s16(src.cast());
+            // Read the row once. LLVM otherwise splits the load because
+            // the eighth word does not contribute to the four outputs.
+            core::arch::asm!(
+                "// {samples:v}",
+                samples = inout(vreg) samples,
+                options(pure, nomem, nostack, preserves_flags),
+            );
+            samples
+        }
+    }
+
     /// 4x4 horizontal pass with the single-load lane multiply
     /// schedule in dav1d 1.5.4 `src/arm/64/mc16.S` (BSD-2-Clause).
     #[inline]
@@ -2132,8 +2141,8 @@ mod neon {
         depth: BitDepth,
     ) {
         use core::arch::aarch64::{
-            vdup_n_u16, vdupq_n_s32, vextq_s16, vget_low_s16, vld1_s16, vld1q_s16, vmin_u16,
-            vmlal_lane_s16, vqrshrun_n_s32, vst1_u16,
+            vdup_n_u16, vdupq_n_s32, vextq_s16, vget_low_s16, vld1_s16, vmin_u16, vmlal_lane_s16,
+            vqrshrun_n_s32, vst1_u16,
         };
 
         let first = super::AV1_FILTER_BEFORE;
@@ -2144,14 +2153,7 @@ mod neon {
             let limit = vdup_n_u16(depth.max() as u16);
             let round = vdupq_n_s32(1 << (super::inter_round0(depth) - 1));
             for y in 0..4 {
-                let mut samples = vld1q_s16(src.add((y + first) * ss + 2).cast());
-                // Retain the single vector load. The final halfword is
-                // padding, and LLVM otherwise splits the load into lanes.
-                core::arch::asm!(
-                    "// {samples:v}",
-                    samples = inout(vreg) samples,
-                    options(pure, nomem, nostack, preserves_flags),
-                );
+                let samples = load_four_tap_row(src.add((y + first) * ss + 2));
                 let sum = vmlal_lane_s16::<0>(round, vget_low_s16(samples), coeff);
                 let sum =
                     vmlal_lane_s16::<1>(sum, vget_low_s16(vextq_s16::<1>(samples, samples)), coeff);
@@ -2165,8 +2167,161 @@ mod neon {
         }
     }
 
+    /// Four-tap vertical schedule from dav1d 1.5.4's 4x2/4x4
+    /// `src/arm/64/mc16.S` (BSD-2-Clause). The seven input rows stay in
+    /// registers and contribute to four adjacent output rows.
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn put_vertical_4x4(
+        (src, ss): (*const u16, usize),
+        (dst, ds): (*mut u16, usize),
+        taps: &[i16; 8],
+        depth: BitDepth,
+    ) {
+        use core::arch::aarch64::{
+            int16x4_t, vdupq_n_u16, vget_high_u16, vget_low_u16, vld1_s16, vminq_u16,
+            vqrshrun_high_n_s32, vqrshrun_n_s32, vst1_u16,
+        };
+
+        // SAFETY: the caller has NEON and validated all source and output rows.
+        unsafe {
+            let coeff = vld1_s16(taps.as_ptr().add(2));
+            let rows: [int16x4_t; 7] = std::array::from_fn(|r| {
+                vld1_s16(src.add((r + 2) * ss + super::AV1_FILTER_BEFORE).cast())
+            });
+            let limit = vdupq_n_u16(depth.max() as u16);
+            for r in [0, 2] {
+                let a = four_tap_sum(&rows[r..r + 4], coeff);
+                let b = four_tap_sum(&rows[r + 1..r + 5], coeff);
+                let narrowed = vqrshrun_high_n_s32::<7>(vqrshrun_n_s32::<7>(a), b);
+                let out = vminq_u16(narrowed, limit);
+                vst1_u16(dst.add(r * ds), vget_low_u16(out));
+                vst1_u16(dst.add((r + 1) * ds), vget_high_u16(out));
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn four_tap_sum(
+        rows: &[core::arch::aarch64::int16x4_t],
+        coeff: core::arch::aarch64::int16x4_t,
+    ) -> core::arch::aarch64::int32x4_t {
+        use core::arch::aarch64::{vmlal_lane_s16, vmull_lane_s16};
+        // SAFETY: the caller enables NEON.
+        unsafe {
+            let sum = vmull_lane_s16::<0>(rows[0], coeff);
+            let sum = vmlal_lane_s16::<1>(sum, rows[1], coeff);
+            let sum = vmlal_lane_s16::<2>(sum, rows[2], coeff);
+            vmlal_lane_s16::<3>(sum, rows[3], coeff)
+        }
+    }
+
+    /// dav1d 1.5.4's four-tap 4x4 two-axis schedule, with intermediate
+    /// four-word rows retained in NEON registers (`mc16.S`, BSD-2-Clause).
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn put_both_4x4<const R0: i32, const R1: i32>(
+        (src, ss): (*const u16, usize),
+        (dst, ds): (*mut u16, usize),
+        (fx, fy): Av1Taps<'_>,
+        depth: BitDepth,
+    ) {
+        use core::arch::aarch64::{
+            int16x4_t, vdupq_n_u16, vextq_s16, vget_high_u16, vget_low_s16, vget_low_u16, vld1_s16,
+            vminq_u16, vqrshrn_n_s32, vqrshrun_high_n_s32, vqrshrun_n_s32, vst1_u16,
+        };
+        // SAFETY: the fixed window includes seven rows and a full load per row.
+        unsafe {
+            let cx = vld1_s16(fx.as_ptr().add(2));
+            let cy = vld1_s16(fy.as_ptr().add(2));
+            let rows: [int16x4_t; 7] = std::array::from_fn(|r| {
+                let samples = load_four_tap_row(src.add((r + 2) * ss + 2));
+                let taps = [
+                    vget_low_s16(samples),
+                    vget_low_s16(vextq_s16::<1>(samples, samples)),
+                    vget_low_s16(vextq_s16::<2>(samples, samples)),
+                    vget_low_s16(vextq_s16::<3>(samples, samples)),
+                ];
+                vqrshrn_n_s32::<R0>(four_tap_sum(&taps, cx))
+            });
+            let limit = vdupq_n_u16(depth.max() as u16);
+            for r in [0, 2] {
+                let a = four_tap_sum(&rows[r..r + 4], cy);
+                let b = four_tap_sum(&rows[r + 1..r + 5], cy);
+                let words = vqrshrun_high_n_s32::<R1>(vqrshrun_n_s32::<R1>(a), b);
+                let out = vminq_u16(words, limit);
+                vst1_u16(dst.add(r * ds), vget_low_u16(out));
+                vst1_u16(dst.add((r + 1) * ds), vget_high_u16(out));
+            }
+        }
+    }
+
+    #[inline]
+    fn check_4x4_put(
+        (src, ss): (&[u16], usize),
+        (dst, ds): (&mut [u16], usize),
+    ) -> ((*const u16, usize), (*mut u16, usize)) {
+        assert!(
+            src.len() >= (4 + super::AV1_FILTER_TAPS - 2) * ss + 4 + super::AV1_FILTER_TAPS - 1
+                && dst.len() >= 3 * ds + 4,
+            "AV1 u16 put window or destination too small"
+        );
+        ((src.as_ptr(), ss), (dst.as_mut_ptr(), ds))
+    }
+
     #[target_feature(enable = "neon")]
     unsafe fn put_w4(
+        src: (&[u16], usize),
+        dst: (&mut [u16], usize),
+        h: usize,
+        taps: Av1Taps<'_>,
+        depth: BitDepth,
+    ) {
+        if h == 4 {
+            let (fx, fy) = taps;
+            let center = super::AV1_FILTER_BEFORE;
+            let can_be_identity = (fx[center] | fy[center]) & super::IDENTITY_TAPS[center] != 0;
+            if !can_be_identity {
+                if super::tap_pair_count(fx) <= 2 && super::tap_pair_count(fy) <= 2 {
+                    let (source, output) = check_4x4_put(src, dst);
+                    // SAFETY: the checked footprint includes every tap of both axes.
+                    unsafe {
+                        if depth.bits() == 12 {
+                            put_both_4x4::<5, 9>(source, output, taps, depth);
+                        } else {
+                            put_both_4x4::<3, 11>(source, output, taps, depth);
+                        }
+                    }
+                    return;
+                }
+            } else {
+                let horizontal_identity = *fx == super::IDENTITY_TAPS;
+                let vertical_identity = *fy == super::IDENTITY_TAPS;
+                if horizontal_identity != vertical_identity {
+                    let coefficients = if horizontal_identity { fy } else { fx };
+                    if super::tap_pair_count(coefficients) == 2 {
+                        let (source, output) = check_4x4_put(src, dst);
+                        // SAFETY: the one-axis width-four footprint was just checked.
+                        unsafe {
+                            if horizontal_identity {
+                                put_vertical_4x4(source, output, coefficients, depth);
+                            } else {
+                                put_horizontal_4x4(source, output, coefficients, depth);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        // SAFETY: NEON is enabled by this wrapper.
+        unsafe { put_w4_general(src, dst, h, taps, depth) }
+    }
+
+    // Keep general filter scheduling and its stack frame outside 4x4 edges.
+    #[inline(never)]
+    #[target_feature(enable = "neon")]
+    unsafe fn put_w4_general(
         src: (&[u16], usize),
         dst: (&mut [u16], usize),
         h: usize,
