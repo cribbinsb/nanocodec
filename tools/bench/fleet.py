@@ -227,13 +227,7 @@ def gate_refusal(tools: str, log: Path = GATE_LOG) -> str | None:
 
 def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path) -> None:
     jobs = json.loads(jobs_path.read_text())
-    out = run / "stage"
-    if out.exists():
-        raise SystemExit(f"refused: {out} exists (a staged run is frozen)")
-    (out / "nceval").mkdir(parents=True)
-    shutil.copytree(bin_dir, out / "bin", symlinks=False)
-    shutil.copytree(cfg_dir, out / "cfg", symlinks=False)
-    (out / "clips").mkdir()
+    out = stage_tools(run, bin_dir, cfg_dir)
     for name in sorted({j["input"] for j in jobs}):
         job = next(j for j in jobs if j["input"] == name)
         source = (clips / f"{name}.yuv.zst").resolve()  # zstd skips symbolic links
@@ -246,6 +240,21 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path)
             target.symlink_to(source)
         else:
             subprocess.run(["zstd", "-q", "-o", str(target)], input=raw[:frames_bytes], check=True)
+    shutil.copy(jobs_path, run / "jobs.json")
+    shutil.copy(jobs_path, out / "jobs.json")
+    say(f"staged {len(jobs)} jobs over {len(list((out / 'clips').iterdir()))} clips in {out}")
+
+
+def stage_tools(run: Path, bin_dir: Path, cfg_dir: Path) -> Path:
+    """A stage's tools, binaries and manifest, its clips directory empty (`stage` fills it from
+    the jobs; a warm pool links whole clips: tools/bench/devpool.py)."""
+    out = run / "stage"
+    if out.exists():
+        raise SystemExit(f"refused: {out} exists (a staged run is frozen)")
+    (out / "nceval").mkdir(parents=True)
+    shutil.copytree(bin_dir, out / "bin", symlinks=False)
+    shutil.copytree(cfg_dir, out / "cfg", symlinks=False)
+    (out / "clips").mkdir()
     for module in BOX_MODULES:
         target = out / "nceval" / module
         if module == "__init__.py":
@@ -254,8 +263,6 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path)
             shutil.copy(REPO / "eval" / "nceval" / module, target)
     for script in BOX_SCRIPTS:
         shutil.copy(REPO / "tools" / "bench" / script, out / script)
-    shutil.copy(jobs_path, run / "jobs.json")
-    shutil.copy(jobs_path, out / "jobs.json")
     manifest = {"procedure_commit": commit(),
                 "phase": {k: int(v) if v.isdigit() else v
                           for k, v in fairness.phase_values(fairness.load()).items()},
@@ -264,7 +271,7 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path)
                              if p.is_file()}}
     (run / "manifest.json").write_text(json.dumps(manifest, indent=1))
     shutil.copy(run / "manifest.json", out / "manifest.json")
-    say(f"staged {len(jobs)} jobs over {len(list((out / 'clips').iterdir()))} clips in {out}")
+    return out
 
 
 def prepare_command() -> str:
@@ -310,6 +317,20 @@ class WorkQueue:
         self.total = len(jobs)
         self.failures: dict[str, list[str]] = defaultdict(list)  # id -> one reason per box
         self.quarantined: dict[str, str] = {}
+
+    def add(self, jobs: list[dict]) -> None:
+        """More jobs, queued after those pending (a warm pool's later screens:
+        tools/bench/devpool.py)."""
+        with self.lock:
+            fresh = [j for j in jobs if j["id"] not in self.by_id]
+            self.by_id.update((j["id"], j) for j in fresh)
+            self.total += len(fresh)
+            self.pending = sorted(self.pending + fresh, key=lambda j: -j.get("expected_s", 1.0))
+
+    def idle(self) -> bool:
+        """Nothing pending and nothing in flight on any box."""
+        with self.lock:
+            return not self.pending and not any(self.inflight.values())
 
     def fail(self, box: str, job_id: str, reason: str) -> None:
         """A job failed on `box` (V9, V21, its timeout): back to pending, or quarantined once
@@ -509,8 +530,13 @@ class Fleet:
     """The shared state of one run's boxes: the queue, the costs and the stop."""
 
     def __init__(self, a, jobs: list[dict], stop: threading.Event,
-                 planned: list[dict] | None = None) -> None:
+                 planned: list[dict] | None = None, persistent: bool = False,
+                 inbox_units: int | None = None) -> None:
         self.a, self.queue, self.stop = a, WorkQueue(jobs, slots=a.boxes), stop
+        #: A warm pool (tools/bench/devpool.py): its boxes stay up when the queue is empty
+        #: (no END until the driver stops or a box nears its lifetime), and each holds at most
+        #: `inbox_units` units not yet coded, so a screen's units spread over the pool.
+        self.persistent, self.inbox_units = persistent, inbox_units
         self.planned = planned if planned is not None else jobs  # the canaries' pool
         self.base = a.run / "series" / a.series
         self.clients = SharedClients()
@@ -571,6 +597,7 @@ class BoxFeed:
     def __init__(self, fleet: Fleet, s: Session, name: str, pinned: str) -> None:
         self.fleet, self.s, self.name, self.pinned = fleet, s, name, pinned
         self.clips: dict[str, int] = {}  # name -> bytes, in use order
+        self.binaries: set[str] = set()  # the jobs' own builds sent to the box (`ensure_binary`)
         self.units, self.ended = 0, False
 
     def ensure_clip(self, job: dict) -> None:
@@ -588,8 +615,24 @@ class BoxFeed:
         put_clip(self.s, self.fleet.a.run, name)
         self.clips[name] = clip_bytes(job)
 
+    def ensure_binary(self, job: dict) -> None:
+        """A job's own build (`binary_source` on the PC, a warm pool's screens), onto the box's
+        bin/ once, under the name its argv uses; box.py checks its `binary_sha256` (V2)."""
+        source = job.get("binary_source")
+        if not source:
+            return
+        name = Path(job["argv"][0]).name
+        if name in self.binaries:
+            return
+        with open(source, "rb") as f:
+            self.s.ssh(f"cat > bench/bin/{name}.part && chmod +x bench/bin/{name}.part && "
+                       f"mv bench/bin/{name}.part bench/bin/{name}", stdin=f)
+        self.binaries.add(name)
+
     def send(self, unit: list[dict]) -> None:
         self.ensure_clip(unit[0])
+        for job in unit:
+            self.ensure_binary(job)
         self.write(f"bench/inbox/unit-{self.units:05d}.json", json.dumps(unit))
         self.units += 1
 
@@ -613,12 +656,19 @@ class BoxFeed:
             return sum(j.get("expected_s", 1.0) for j in self.fleet.queue.held(self.name)
                        if j["id"] not in recorded)
 
-        while not near_end and uncoded_s() < INBOX_SECONDS:
+        def room() -> bool:
+            if self.fleet.inbox_units is None:
+                return uncoded_s() < INBOX_SECONDS
+            units = {j.get("unit") for j in self.fleet.queue.held(self.name)
+                     if j["id"] not in recorded}
+            return len(units) < self.fleet.inbox_units
+
+        while not near_end and room():
             unit = self.fleet.queue.take(self.name, set(self.clips))
             if unit is None:
                 break
             self.send(unit)
-        if near_end or self.fleet.queue.pending_count() == 0:
+        if near_end or (self.fleet.queue.pending_count() == 0 and not self.fleet.persistent):
             self.write("bench/inbox/END", "")
             self.ended = True
 
@@ -854,8 +904,13 @@ def slot(fleet: Fleet, index: int) -> None:
     from botocore.exceptions import BotoCoreError, ClientError
     barren, attempt = 0, 0
     while barren < MAX_ATTEMPTS:
-        if fleet.stop.is_set() or fleet.queue.pending_count() == 0:
+        if fleet.stop.is_set():
             return
+        if fleet.queue.pending_count() == 0:
+            if not fleet.persistent:
+                return
+            fleet.stop.wait(POLL_S)  # a warm pool's slot launches again when work arrives
+            continue
         if not fleet.may_launch():
             print(f"slot {index}: the fleet budget ${fleet.a.fleet_budget:.2f} is reached")
             return

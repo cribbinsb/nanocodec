@@ -141,6 +141,19 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def job_binary(job: dict, box: dict) -> str | None:
+    """The SHA-256 of the job's binary: the manifest's, or (a warm pool's screens bring their
+    own builds, tools/bench/devpool.py) the job's `binary_sha256`, checked against the file
+    once (V2)."""
+    hashes = box.setdefault("hashes", {})
+    name = Path(job["argv"][0]).name
+    if name not in hashes and job.get("binary_sha256"):
+        if sha256(box["bin"] / name) != job["binary_sha256"]:
+            raise Refusal(f"V2: {name}'s SHA-256 is not the job's")
+        hashes[name] = job["binary_sha256"]
+    return hashes.get(name)
+
+
 def check_binaries(manifest: dict, bin_dir: Path) -> dict[str, str]:
     """V2: the binaries are the manifest's; their SHA-256 by name (each record carries its own
     binary's, V25)."""
@@ -449,7 +462,7 @@ def encode_job(job: dict, cpu: int, group: Path | None, box: dict, out: Path,
     paths = {"BIN": box["bin"], "CFG": box["cfg"], "INPUT": clip, "OUTPUT": stream}
     coded_frames_path(stream).unlink(missing_ok=True)
     rec = {"id": job["id"], "family": job["family"], "series": box["series"], "cpu": cpu,
-           "binary_sha256": box.get("hashes", {}).get(Path(job["argv"][0]).name),
+           "binary_sha256": job_binary(job, box),
            **timed_encode(job, cpu, group, paths, box["scratch"])}
     coded = take_coded_frames(stream)
     if rec["status"] or not stream.exists() or not stream.stat().st_size:

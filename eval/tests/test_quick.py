@@ -1,7 +1,10 @@
 """The acceptance screen (nceval.quick -> tools/bench/devscreen.py): its plan, its one
 verdict, and the retired packed screen's refusals."""
+import argparse
+import json
 import math
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -9,6 +12,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 sys.path.insert(0, str(REPO / "eval"))
+import box  # noqa: E402
+import devpool  # noqa: E402
 import devscreen  # noqa: E402
 import fleet  # noqa: E402
 from nceval import checkrun, levels, quick, screen  # noqa: E402
@@ -134,3 +139,130 @@ def test_overlay_names_check_against_their_registered_parameter():
     assert checkrun.base_name("nonbase.vp9.shave_gap") == "vp9.shave_gap"
     assert checkrun.base_name("key.h264.trellis_i8x8") == "h264.trellis_i8x8"
     assert checkrun.base_name("quant.trellis") == "quant.trellis"
+
+
+def screen_args(**kw):
+    return argparse.Namespace(**{"arm": [], "plan": None, "param": [], "preset": None,
+                                 "base_param": [], **kw})
+
+
+def test_arms_come_from_arm_plan_and_param_each_on_the_base(tmp_path):
+    plan = tmp_path / "arms.json"
+    plan.write_text(json.dumps([{"preset": "fast", "params": ["x=1"], "base_params": ["y=2"]}]))
+    arms = devscreen.arms_of(screen_args(arm=["faster:a=1,b=2"], plan=str(plan),
+                                         param=["c=3"], preset="medium", base_param=["s=9"]))
+    assert arms == [devscreen.Arm("faster", ("a=1", "b=2"), ("s=9",)),
+                    devscreen.Arm("fast", ("x=1",), ("s=9", "y=2")),
+                    devscreen.Arm("medium", ("c=3",), ("s=9",))]
+    with pytest.raises(SystemExit):
+        devscreen.arms_of(screen_args())
+    with pytest.raises(SystemExit):
+        devscreen.arms_of(screen_args(arm=["faster"]))
+
+
+def test_a_chips_jobs_name_their_screen_and_build(tmp_path):
+    binary = tmp_path / "nanocodec"
+    binary.write_bytes(b"build")
+    jobs = [{"id": f"{BASE}|x|cbr300", "argv": ["{BIN}/nanocodec", "encode"], "input": "x"}]
+    [job] = devscreen.chip_jobs(jobs, "s1", "abcdef1234567890", binary)
+    assert job["id"] == f"s1/{BASE}|x|cbr300" and job["id"].split("|")[1] == "x"
+    assert job["argv"] == ["{BIN}/nanocodec-abcdef123456", "encode"]
+    assert job["binary_source"] == str(binary) and job["binary_sha256"] == fleet.sha256(binary)
+
+
+def test_a_box_checks_a_jobs_own_build_once(tmp_path):
+    (tmp_path / "nanocodec-abc").write_bytes(b"build")
+    (tmp_path / "nanocodec-xyz").write_bytes(b"other")
+    job = {"argv": ["{BIN}/nanocodec-abc"],
+           "binary_sha256": fleet.sha256(tmp_path / "nanocodec-abc")}
+    state = {"bin": tmp_path, "hashes": {}}
+    assert box.job_binary(job, state) == job["binary_sha256"]
+    assert state["hashes"] == {"nanocodec-abc": job["binary_sha256"]}  # checked once
+    with pytest.raises(box.Refusal, match="V2"):
+        box.job_binary({"argv": ["{BIN}/nanocodec-xyz"], "binary_sha256": "0" * 64}, state)
+
+
+def test_the_queue_takes_later_screens_and_says_when_it_is_idle():
+    queue = fleet.WorkQueue([])
+    assert queue.idle()
+    queue.add([{"id": "s/a", "unit": "u1", "unit_order": 0, "input": "c"}])
+    queue.add([{"id": "s/a", "unit": "u1", "unit_order": 0, "input": "c"}])  # once only
+    assert queue.total == 1 and not queue.idle()
+    unit = queue.take("box", set())
+    assert [j["id"] for j in unit] == ["s/a"] and not queue.idle()
+    queue.settle("box", {"s/a"})
+    assert queue.idle()
+
+
+class FakePool:
+    def __init__(self):
+        self.queue, self.stop = fleet.WorkQueue([]), threading.Event()
+
+
+def test_the_pool_routes_a_finished_request_and_stops_when_idle(tmp_path, monkeypatch):
+    monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
+    home = devpool.pool_dir("c8i")
+    run = tmp_path / "runs" / "s1-c8i"
+    (run / "series" / "c8i").mkdir(parents=True)
+    jobs = [{"id": "s1/f|x|cbr300", "unit": "x", "input": "x"}]
+    devpool.submit("c8i", run, jobs)
+    boxdir = home / "series" / "c8i" / "box0-1-0"
+    (boxdir / "streams").mkdir(parents=True)
+    (boxdir / "streams" / "s.ivf").write_bytes(b"stream")
+    records = [{"box": {"layout": "queue"}}, {"id": "reference|r|0", "reference": True,
+                                              "stream_sha256": "r"},
+               {"id": "s1/f|x|cbr300", "stream_sha256": "h", "stream": "streams/s.ivf"},
+               {"id": "s2/f|x|cbr300", "stream_sha256": "h2", "stream": "streams/t.ivf"}]
+    (boxdir / "encodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    pool = FakePool()
+    driver = devpool.Driver("c8i", pool, idle_minutes=1)
+    driver.step(0.0)
+    assert pool.queue.total == 1 and not devpool.done(run, "c8i")
+    pool.queue.take("box0-1-0", set())
+    pool.queue.settle("box0-1-0", {"s1/f|x|cbr300"})
+    driver.step(1.0)
+    assert devpool.done(run, "c8i") and not driver.open
+    merged = [json.loads(line) for line in
+              (run / "series" / "c8i" / "encodes.jsonl").read_text().splitlines()]
+    assert [r.get("id") for r in merged] == [None, "reference|r|0", "s1/f|x|cbr300"]
+    assert (run / "series" / "c8i" / "streams" / "s.ivf").read_bytes() == b"stream"
+    assert not devpool.unrouted(home)
+    driver.step(30.0)
+    assert not pool.stop.is_set()
+    driver.step(62.0)  # idle for over a minute: the pool stops
+    assert pool.stop.is_set()
+
+
+def test_a_pool_box_holds_two_units_and_is_never_ended_by_an_empty_queue():
+    import datetime
+    import types
+    jobs = [{"id": f"s/{u}{i}", "unit": u, "unit_order": i, "input": u}
+            for u in "abcd" for i in range(2)]
+    queue = fleet.WorkQueue(jobs)
+    pool = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=180), queue=queue,
+                                 persistent=True, inbox_units=devpool.INBOX_UNITS)
+    session = types.SimpleNamespace(launched=datetime.datetime.now(datetime.timezone.utc))
+    feed = fleet.BoxFeed(pool, session, "box0", "a")
+    written = []
+    feed.ensure_clip = lambda job: None
+    feed.write = lambda path, text: written.append(path)
+    feed.top_up(recorded=set())
+    assert len(written) == devpool.INBOX_UNITS  # the rest stays for the pool's other boxes
+    feed.top_up(recorded={j["id"] for j in queue.held("box0")})
+    feed.top_up(recorded={j["id"] for j in queue.held("box0")})
+    assert queue.pending_count() == 0 and not any(p.endswith("END") for p in written)
+
+
+def test_an_arm_is_one_costed_ledger_row_with_both_chips():
+    from nceval import levers
+    chip = lambda cpu: {"clips": 12, "dj_pct": -0.5, "dj_low": -0.9, "dj_high": -0.1,
+                        "dcpu_pct": cpu, "score_low": -1, "score_high": 0}
+    result = {"arms": [{"codec": "av1", "preset": "fast", "params": ["a.b=1"],
+                        "base_params": [], "k": 0.2, "verdict": quick.IMPROVES, "commit": "c" * 40,
+                        "chips": {"c8i": chip(1.0), "c8g": chip(2.0)}},
+                       {"codec": "av1", "preset": "fast", "params": ["a.b=2"],
+                        "base_params": [], "k": 0.2, "verdict": quick.NO_VERDICT,
+                        "commit": "c" * 40, "chips": {}}]}
+    [row] = quick.ledger_rows(result, "test")
+    assert (row["x86_pct"], row["jetson_pct"], row["j"], row["lo"]) == (1.0, 2.0, -0.5, -0.9)
+    assert levers.costed(row) and row["level"] == quick.LEVEL

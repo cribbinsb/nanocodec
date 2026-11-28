@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""The dev screen: one change against its base, measured as a benchmark run on both chips.
+"""The dev screen: changes against their base, each measured as a benchmark run on both chips.
 
     python3 tools/bench/devscreen.py screen --codec av1 --preset faster --param a.b=1 \\
-        [--base-param c.d=2 ...] [--commit HEAD] [--k K] [--json OUT]
+        [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
+        [--commit HEAD] [--k K] [--json OUT] [--pool-boxes 6] [--dry-run]
     python3 tools/bench/devscreen.py select        # (re)write the DEV clip set, DEV_SET
     python3 tools/bench/devscreen.py clips         # its raw clips, DEV_CLIPS (once)
 
@@ -10,16 +11,21 @@
 IS a benchmark run). Nothing here times, decodes or scores on its own: it is the benchmark's
 tools in a small configuration.
 
+  - **Arms:** every `--arm RUNG:NAME=V,...`, every `--plan` entry and `--preset` with
+    `--param` is one screen, all submitted at once and judged as each comes back; each runs on
+    top of `--base-param` (a base not yet accepted is a speculative chain's next step).
   - **Plan** (`tools/bench/plan.py`): the rung's benchmark family on the DEV clip set, the full
     CBR ladder (`nceval.rate_ladder`) under the benchmark's conditions (`nceval.fairness`), the
     150-frame window on every clip and the 600-frame window with a key every 150 where the set
-    gives one (D7/D8). Two families: the base (the commit at the preset, plus `--base-param`)
-    and the candidate (the same binary, plus `--param`, family `<base>~cand`).
-  - **Timing** (`fleet.py run`, `box.py`): one c8i.2xlarge and one c8g.2xlarge spot box, one
-    timed encode at a time on the timing CPU, V2/V4/V5/V7/V8/V9 checked, references and canaries
-    as the benchmark has them. Each queue unit is one clip with both families' jobs, ordered
-    base, candidate on its first rung, then candidate, base on the next (A B, B A, ...), so
-    each pair runs on the same box and core, back to back (`fleet.WorkQueue`, `unit`).
+    gives one (D7/D8). Two families: the base (the commit at the rung, plus its base
+    parameters) and the candidate (the same binary, plus the arm's, family `<base>~cand`). The
+    commit's release builds come from aws_cpu_ab's build cache (built once per architecture).
+  - **Timing** (`devpool.py`: fleet.py's boxes, `box.py`): the chips' warm pools of
+    c8i.2xlarge and c8g.2xlarge spot boxes, started by the first screen and stopped when idle;
+    one timed encode at a time on the timing CPU, V2/V4/V5/V7/V8/V9 checked, references and
+    canaries as the benchmark has them. Each queue unit is one clip of one arm with both
+    families' jobs, ordered base, candidate on its first rung, then candidate, base on the next
+    (A B, B A, ...), so each pair runs on the same box and core, back to back.
   - **Quality** (`fleet.py score`, `score.py`): the stored streams, decoded by our own decoder
     (NC_SCORE_OURS_DECODER, the commit's x86 build) and scored on this PC's GPU. Our streams are
     bit-exact across the chips, so the c8g series copies the c8i scores by stream SHA-256.
@@ -43,6 +49,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -54,7 +61,8 @@ sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
 import aws_cpu_ab  # noqa: E402
 import build_cache  # noqa: E402
-import fleet  # noqa: E402  (beside this file)
+import devpool  # noqa: E402  (beside this file)
+import fleet  # noqa: E402
 import plan  # noqa: E402
 import report  # noqa: E402
 from nceval import bdj, checkrun, front_k, heartbeat, launch, levers, rate_ladder  # noqa: E402
@@ -83,14 +91,17 @@ SERIES = {"c8i": ("x86_64", "c8i.2xlarge"), "c8g": ("aarch64", "c8g.2xlarge")}
 X264 = {"x86_64": DATA / "anchors" / "x86_64-opt-bp4" / "bin" / "x264",
         "aarch64": DATA / "anchors" / "aarch64-graviton-opt-bp4" / "bin" / "x264"}
 CAND_SUFFIX = "~cand"
-#: Per box (2026-11-28 spot: c8i.2xlarge ~$0.06/h, c8g.2xlarge ~$0.05/h): a budget cap and a
-#: lifetime well over a screen's expected box time.
-BOX_BUDGET_USD = 0.3
-BOX_LIFETIME_MIN = 45
-#: The expected wall of a screen (launch and setup ~4 min, encodes ~2-6 min, scoring ~2 min);
-#: the launch gate's figure (nceval.launch).
-EXPECTED_MINUTES = 12.0
-EXPECTED_USD = 0.05
+#: A call's expected wall and spend (nceval.launch): on warm pools a few minutes and the
+#: boxes' share; a call that starts the pools adds their launch (~2 min) and, after the last
+#: screen, their idle stop (12 boxes x 20 min x ~$0.07/h ~ $0.28).
+EXPECTED_MINUTES = 8.0
+EXPECTED_USD = 0.5
+#: How long a screen waits for its pool to route its runs, and how often it looks.
+WAIT_MINUTES = 60
+POLL_S = 5
+#: Pool starts one screen may make while it waits (a driver that ends before routing it: an
+#: idle stop racing the request, or boxes that cannot launch).
+POOL_STARTS = 2
 #: The fleet drivers' memory cap (fleet.require_capped_scope).
 DRIVER_MEMORY = "2G"
 IMPROVES, DOES_NOT, NO_VERDICT = "IMPROVES THE FRONT", "DOES NOT IMPROVE", "NO VERDICT"
@@ -240,16 +251,49 @@ def screen_jobs(codec: str, preset: str, params: list[str], base_params: list[st
     return jobs
 
 
-def run_name(codec: str, preset: str, params: list[str], base_params: list[str],
-             commit: str) -> str:
-    digest = hashlib.sha256(json.dumps([commit, params, base_params]).encode()).hexdigest()[:8]
+@dataclass(frozen=True)
+class Arm:
+    """One screen: a candidate (`params`) against its base (`base_params`) at `preset`."""
+    preset: str
+    params: tuple[str, ...]
+    base_params: tuple[str, ...] = ()
+
+    @staticmethod
+    def parse(spec: str, base_params: list[str]) -> "Arm":
+        """`RUNG:name=value,name=value` (`--arm`), on top of the global `--base-param`."""
+        preset, _, params = spec.partition(":")
+        if not preset or not params:
+            raise SystemExit(f"--arm {spec!r}: give RUNG:name=value[,name=value...]")
+        return Arm(preset, tuple(params.split(",")), tuple(base_params))
+
+
+def arms_of(a) -> list[Arm]:
+    """The call's screens: `--arm` (repeated), `--plan` (a JSON list of {"preset", "params",
+    "base_params"}) and `--preset` with `--param`, each on top of `--base-param`."""
+    arms = [Arm.parse(spec, a.base_param) for spec in a.arm]
+    if a.plan:
+        arms += [Arm(e["preset"], tuple(e["params"]), tuple([*a.base_param,
+                                                             *e.get("base_params", [])]))
+                 for e in json.loads(Path(a.plan).read_text())]
+    if a.param:
+        if not a.preset:
+            raise SystemExit("--param needs --preset (or give --arm RUNG:name=value)")
+        arms.append(Arm(a.preset, tuple(a.param), tuple(a.base_param)))
+    if not arms:
+        raise SystemExit("nothing to screen: give --preset with --param, --arm or --plan")
+    return arms
+
+
+def run_name(codec: str, arm: Arm, commit: str) -> str:
+    digest = hashlib.sha256(json.dumps([commit, arm.params, arm.base_params]).encode()
+                            ).hexdigest()[:8]
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    return f"{stamp}-{codec}-{preset}-{digest}"
+    return f"{stamp}-{codec}-{arm.preset}-{digest}"
 
 
 def binaries(commit: str) -> dict[str, Path]:
-    """{machine: the commit's release build} (tools/dev/aws_cpu_ab.release_build: the landed
-    cache, else built on the build box; never a local compile)."""
+    """{machine: the commit's release build} (tools/dev/aws_cpu_ab.release_build: built once
+    per commit and architecture on the build box, then kept in its BUILD_CACHE)."""
     machines = sorted({machine for machine, _ in SERIES.values()})
     with_threads: dict[str, Path] = {}
 
@@ -266,33 +310,33 @@ def binaries(commit: str) -> dict[str, Path]:
     return with_threads
 
 
-def stage_series(name: str, series: str, jobs_path: Path, binary: Path) -> Path:
-    """One chip's run, staged by fleet.stage: its build as `nanocodec`, the reference x264."""
-    machine, _ = SERIES[series]
+def chip_jobs(jobs: list[dict], name: str, commit: str, binary: Path) -> list[dict]:
+    """A screen's jobs on one chip: ids under the screen's name (a pool holds many screens),
+    and the chip's build of `commit`, which the pool sends to its boxes (devpool)."""
+    tool = f"{{BIN}}/nanocodec-{commit[:12]}"
+    digest = fleet.sha256(binary)
+    return [{**j, "id": f"{name}/{j['id']}", "argv": [tool, *j["argv"][1:]],
+             "binary_source": str(binary), "binary_sha256": digest} for j in jobs]
+
+
+def make_run(name: str, series: str, jobs: list[dict]) -> Path:
+    """One chip's run directory, as the scoring pass and the report read it: its jobs and its
+    clips (links to the DEV set's)."""
     run = RUNS / f"{name}-{series}"
-    bins = RUNS / f"{name}-{series}.bin"
-    cfg = RUNS / f"{name}.cfg"
-    bins.mkdir(parents=True, exist_ok=True)
-    cfg.mkdir(parents=True, exist_ok=True)
-    for source, target in ((binary, "nanocodec"), (X264[machine], "x264")):
-        link = bins / target
-        if not link.exists():
-            link.symlink_to(source.resolve())
-    fleet.stage(run, jobs_path, bins, cfg, DEV_CLIPS)
+    (run / "stage" / "clips").mkdir(parents=True)
+    (run / "series" / series).mkdir(parents=True)
+    (run / "jobs.json").write_text(json.dumps(jobs, indent=0) + "\n")
+    for clip in sorted({j["input"] for j in jobs}):
+        (run / "stage" / "clips" / f"{clip}.yuv.zst").symlink_to(
+            (DEV_CLIPS / f"{clip}.yuv.zst").resolve())
     return run
 
 
 # --- the stages ----------------------------------------------------------------------------
 
-def fleet_command(step: str, run: Path, series: str) -> list[str]:
-    command = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={DRIVER_MEMORY}",
-               sys.executable, str(HERE / "fleet.py"), step, str(run), "--series", series]
-    if step == "run":
-        command += ["--type", SERIES[series][1], "--boxes", "1", "--budget", str(BOX_BUDGET_USD),
-                    "--fleet-budget", str(2 * BOX_BUDGET_USD), "--lifetime",
-                    str(BOX_LIFETIME_MIN), "--target-minutes", str(EXPECTED_MINUTES),
-                    "--plan", "devscreen", "--dev-screen"]
-    return command
+def score_command(run: Path, series: str) -> list[str]:
+    return ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={DRIVER_MEMORY}",
+            sys.executable, str(HERE / "fleet.py"), "score", str(run), "--series", series]
 
 
 def score_env(decoder: Path) -> dict[str, str]:
@@ -312,10 +356,28 @@ def run_step(command: list[str], log: Path, env: dict | None = None) -> int:
         return subprocess.call(command, stdout=out, stderr=subprocess.STDOUT, env=env)
 
 
-def measure(runs: dict[str, Path], decoder: Path) -> dict[str, str]:
-    """Both chips' fleets at once; each chip's streams scored as its fleet ends, c8i first (the
-    c8g pass then copies its scores by stream SHA-256). {series: failure} for steps that
-    failed."""
+def wait_routed(run: Path, series: str, pool: dict) -> str | None:
+    """Wait for the pool to route the run (devpool.POOL_DONE), restarting the chip's pool if
+    its driver ended first (an idle stop racing the request); a failure's reason, or None."""
+    deadline, starts = time.monotonic() + WAIT_MINUTES * 60, 0
+    while not devpool.done(run, series):
+        if time.monotonic() > deadline:
+            return f"the {series} pool did not finish in {WAIT_MINUTES} min"
+        if not devpool.running(series):
+            if starts == POOL_STARTS:  # its boxes cannot launch: no endless restarts
+                return (f"the {series} pool ended {starts} times without routing it (its log: "
+                        f"{devpool.pool_dir(series) / 'pool.log'})")
+            devpool.ensure(series, **pool)
+            starts += 1
+        time.sleep(POLL_S)
+    quarantined = json.loads((devpool.series_dir(run, series) / devpool.DONE_MARK).read_text()
+                             )["quarantined"]
+    return f"{len(quarantined)} jobs failed on two boxes" if quarantined else None
+
+
+def measure(runs: dict[str, Path], decoder: Path, pool: dict) -> dict[str, str]:
+    """One screen's two chips: each routed by its pool, then scored, c8i first (the c8g pass
+    then copies its scores by stream SHA-256). {series: failure} for steps that failed."""
     failures: dict[str, str] = {}
     scored_c8i = threading.Event()
 
@@ -323,11 +385,12 @@ def measure(runs: dict[str, Path], decoder: Path) -> dict[str, str]:
         run = runs[series]
         log = run / "devscreen.log"
         try:
-            if run_step(fleet_command("run", run, series), log):
-                failures[series] = f"fleet run failed ({log})"
+            why = wait_routed(run, series, pool)
+            if why:
+                failures[series] = why
             if series != "c8i":
                 scored_c8i.wait()
-            if run_step(fleet_command("score", run, series), log, score_env(decoder)):
+            if run_step(score_command(run, series), log, score_env(decoder)):
                 failures.setdefault(series, f"scoring failed ({log})")
         finally:
             if series == "c8i":
@@ -394,11 +457,14 @@ def chip_score(quality: dict, cpu: dict, clips: list[str], k: float) -> dict:
     t = np.array([cpu[c] for c in clips])
     combined = 100 * j + k * 100 * t
     rng = np.random.default_rng(BOOTSTRAP_SEED)
-    draws = combined[rng.integers(0, len(clips), size=(BOOTSTRAP_RESAMPLES, len(clips)))]
-    lo, hi = np.quantile(draws.mean(axis=1), [(1 - INTERVAL) / 2, (1 + INTERVAL) / 2])
+    resample = rng.integers(0, len(clips), size=(BOOTSTRAP_RESAMPLES, len(clips)))
+    bounds = [(1 - INTERVAL) / 2, (1 + INTERVAL) / 2]
+    lo, hi = np.quantile(combined[resample].mean(axis=1), bounds)
+    j_lo, j_hi = np.quantile((100 * j)[resample].mean(axis=1), bounds)
     d_j, d_cpu = pct(float(j.mean())), pct(float(t.mean()))
     return {"clips": len(clips), "dj_pct": d_j, "dcpu_pct": d_cpu, "score": d_j + k * d_cpu,
             "score_low": float(lo), "score_high": float(hi),
+            "dj_low": float(j_lo), "dj_high": float(j_hi),
             "per_clip": {c: {"dj_pct": pct(quality[c]), "dcpu_pct": pct(cpu[c])} for c in clips}}
 
 
@@ -442,18 +508,11 @@ def load_points(run: Path) -> dict[str, dict]:
         return {}
 
 
-def run_cost(run: Path) -> float:
-    """The boxes' cost estimate (fleet's boxes.jsonl; the AWS ledger books the exact cost)."""
-    total = 0.0
-    for path in (run / "series").glob("*/boxes.jsonl"):
-        total += sum(json.loads(line).get("cost_estimate", 0.0)
-                     for line in path.read_text().splitlines() if line.strip())
-    return total
-
-
 def describe(result: dict) -> str:
-    lines = [f"verdict: {result['verdict']} (k = {result['k']:.3f}; score = dJ + k dCPU, "
-             "below 0 on both chips improves the front)"]
+    lines = [f"{result['codec']}@{result['preset']} {' '.join(result['params'])}"
+             + (f" on {' '.join(result['base_params'])}" if result["base_params"] else "")
+             + f": {result['verdict']} (k = {result['k']:.3f}; score = dJ + k dCPU, below 0 "
+             "on both chips improves the front)"]
     for series, chip in result["chips"].items():
         lines.append(f"  {series}: dJ {chip['dj_pct']:+.2f}%  dCPU {chip['dcpu_pct']:+.2f}%  "
                      f"score {chip['score']:+.2f} [{chip['score_low']:+.2f}, "
@@ -464,64 +523,114 @@ def describe(result: dict) -> str:
     return "\n".join(lines)
 
 
+def judge(a, arm: Arm, commit: str, runs: dict[str, Path], builds: dict[str, Path],
+          clips: list[dict], pool: dict) -> dict:
+    """One arm, once its jobs are submitted: routed, scored, judged, its streams pruned."""
+    started = time.monotonic()
+    k, k_source = front_k.resolve(a.codec, arm.preset, a.k)
+    failures = measure(runs, builds["x86_64"], pool)
+    base = f"nanocodec-{a.codec}@{arm.preset}"
+    result = verdict({s: load_points(r) for s, r in runs.items()}, base, base + CAND_SUFFIX, k,
+                     sorted(c["name"] for c in clips))
+    result.update({"status": "done", "stage": "devscreen", "codec": a.codec,
+                   "preset": arm.preset, "params": list(arm.params),
+                   "base_params": list(arm.base_params), "commit": commit, "k_source": k_source,
+                   "runs": {s: str(r) for s, r in runs.items()}, "failures": failures,
+                   "wall_seconds": round(time.monotonic() - started)})
+    for series, run in runs.items():  # a scored stream is not kept (the bench entry's rule)
+        fleet.prune(run, series, modes=("cbr",))
+    print(describe(result), flush=True)
+    return result
+
+
 def screen(a) -> dict:
-    """Plan, stage, time and score both chips, then the verdict."""
+    """Every arm planned, submitted to both chips' pools at once, then each judged as its own
+    runs come back ({"arms": [result, ...]})."""
     started = time.monotonic()
     # the commit whose sources the build is (a Python-only commit shares its parent's build)
     commit = build_cache.canonical(a.commit)
-    k, k_source = front_k.resolve(a.codec, a.preset, a.k)
+    arms = arms_of(a)
+    for arm in arms:  # before any box or build: a rung without a front slope is refused
+        front_k.resolve(a.codec, arm.preset, a.k)
     clips = dev_clips()
     missing = [c["name"] for c in clips if not (DEV_CLIPS / f"{c['name']}.yuv.zst").exists()]
     if missing:
         raise SystemExit(f"the DEV set's clips are not prepared ({len(missing)} missing): "
                          f"python3 tools/bench/devscreen.py clips")
-    jobs = screen_jobs(a.codec, a.preset, a.param, a.base_param, clips)
-    launch.gate(f"dev screen {a.codec}@{a.preset} ({len(jobs)} encodes per chip, "
-                f"{len(SERIES)} boxes)", EXPECTED_MINUTES, EXPECTED_USD, a.justify)
+    planned = {arm: screen_jobs(a.codec, arm.preset, list(arm.params), list(arm.base_params),
+                                clips) for arm in arms}
+    encodes = sum(len(j) for j in planned.values())
+    launch.gate(f"dev screen {a.codec}: {len(arms)} arm(s), {encodes} encodes per chip on the "
+                f"warm pools ({a.pool_boxes} boxes per chip)", EXPECTED_MINUTES, EXPECTED_USD,
+                a.justify)
     builds = binaries(commit)
     # before any box (2026-11-28: an unknown parameter was refused only on the box)
-    checkrun.check_known(builds["x86_64"], a.codec,
-                         levers.pairs_to_dict([*a.base_param, *a.param]))
-    name = run_name(a.codec, a.preset, a.param, a.base_param, commit)
+    for arm in arms:
+        checkrun.check_known(builds["x86_64"], a.codec,
+                             levers.pairs_to_dict([*arm.base_params, *arm.params]))
     RUNS.mkdir(parents=True, exist_ok=True)
-    jobs_path = RUNS / f"{name}.jobs.json"
-    jobs_path.write_text(json.dumps(jobs, indent=0) + "\n")
-    runs = {s: stage_series(name, s, jobs_path, builds[SERIES[s][0]]) for s in SERIES}
-    print(f"dev screen {name}: {len(jobs)} encodes per chip over {len(clips)} clips; "
-          f"runs {', '.join(str(r) for r in runs.values())}", flush=True)
-    if a.dry_run:  # staged: the boxes' commands, nothing launched
-        for series, run in runs.items():
-            print("would run: " + " ".join(fleet_command("run", run, series)), flush=True)
-        return {"status": "staged", "runs": {s: str(r) for s, r in runs.items()},
-                "encodes_per_chip": len(jobs), "commit": commit}
-    failures = measure(runs, builds["x86_64"])
-    base, cand = f"nanocodec-{a.codec}@{a.preset}", f"nanocodec-{a.codec}@{a.preset}{CAND_SUFFIX}"
-    result = verdict({s: load_points(r) for s, r in runs.items()}, base, cand, k,
-                     sorted(c["name"] for c in clips))
-    result.update({"status": "done", "stage": "devscreen", "codec": a.codec, "preset": a.preset,
-                   "params": a.param, "base_params": a.base_param, "commit": commit,
-                   "k_source": k_source, "runs": {s: str(r) for s, r in runs.items()},
-                   "failures": failures, "encodes_per_chip": len(jobs),
-                   "wall_seconds": round(time.monotonic() - started),
-                   "cost_usd": round(sum(run_cost(r) for r in runs.values()), 4)})
-    for series, run in runs.items():  # a scored stream is not kept (the bench entry's rule)
-        fleet.prune(run, series, modes=("cbr",))
-    print(describe(result), flush=True)
-    print(f"wall {result['wall_seconds']} s, boxes about ${result['cost_usd']:.3f}", flush=True)
-    return result
+    pool = {"boxes": a.pool_boxes, "fleet_budget": a.pool_budget,
+            "idle_minutes": a.idle_minutes}
+    submitted = []
+    for arm, jobs in planned.items():
+        name = run_name(a.codec, arm, commit)
+        runs = {}
+        for series, (machine, _) in SERIES.items():
+            chip = chip_jobs(jobs, name, commit, builds[machine])
+            runs[series] = make_run(name, series, chip)
+            if not a.dry_run:
+                devpool.submit(series, runs[series], chip)
+        submitted.append((arm, runs))
+        print(f"dev screen {name}: {len(jobs)} encodes per chip over {len(clips)} clips",
+              flush=True)
+    if a.dry_run:  # planned and written: nothing submitted, no pool started
+        return {"status": "staged", "commit": commit, "arms": [
+            {"preset": arm.preset, "params": list(arm.params), "runs": {
+                s: str(r) for s, r in runs.items()}} for arm, runs in submitted]}
+    for series, (machine, _) in SERIES.items():
+        devpool.stage(series, builds[machine], X264[machine],
+                      sorted(DEV_CLIPS.glob("*.yuv.zst")))
+        devpool.ensure(series, **pool)
+    results: list[dict | None] = [None] * len(submitted)
+
+    def one(index: int) -> None:
+        arm, runs = submitted[index]
+        results[index] = judge(a, arm, commit, runs, builds, clips, pool)
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(len(submitted))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if None in results:
+        raise SystemExit("an arm's judgement failed (its log above)")
+    wall = round(time.monotonic() - started)
+    print(f"{len(arms)} arm(s) in {wall} s", flush=True)
+    return {"status": "done", "stage": "devscreen", "codec": a.codec, "commit": commit,
+            "wall_seconds": wall, "arms": results}
 
 
 def add_screen_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--codec", required=True)
-    p.add_argument("--preset", required=True)
-    p.add_argument("--param", action="append", required=True, help="the change, name=value")
+    p.add_argument("--preset", help="the rung of --param")
+    p.add_argument("--param", action="append", default=[], help="the change, name=value")
+    p.add_argument("--arm", action="append", default=[], metavar="RUNG:NAME=V[,NAME=V]",
+                   help="one more screen, at its own rung (repeatable; all run at once)")
+    p.add_argument("--plan", help="a JSON list of arms: {\"preset\", \"params\", "
+                                  "\"base_params\"}")
     p.add_argument("--base-param", action="append", default=[],
-                   help="name=value on both sides: the change is judged on top of it")
+                   help="name=value on both sides of every arm: the change is judged on top of "
+                        "it (a base not yet accepted: a speculative chain's next step)")
     p.add_argument("--commit", default="HEAD", help="the build both families run (default HEAD)")
-    p.add_argument("--k", type=float, help="CPU charge (default: the rung's front slope)")
+    p.add_argument("--k", type=float, help="CPU charge (default: each rung's front slope)")
     p.add_argument("--json", type=Path, help="write the result here")
     p.add_argument("--dry-run", action="store_true",
-                   help="plan, build and stage both chips' runs; launch nothing")
+                   help="plan, build and write the runs; submit nothing, start no pool")
+    p.add_argument("--pool-boxes", type=int, default=devpool.DEFAULT_BOXES,
+                   help="timing boxes per chip when this call starts a pool")
+    p.add_argument("--pool-budget", type=float, default=devpool.FLEET_BUDGET_USD,
+                   help="USD per chip for a pool this call starts (its boxes and replacements)")
+    p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES,
+                   help="a pool this call starts stops after this long with no work")
     launch.add_arguments(p)
 
 

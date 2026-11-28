@@ -1281,8 +1281,24 @@ screen`, the benchmark's own tools in a small configuration, and is the one acce
 
 ```sh
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param c.d=2] \
-    [--commit HEAD] [--json OUT] [--dry-run]
+    [--arm fast:a.b=1,e.f=2 ...] [--plan ARMS.json] [--commit HEAD] [--json OUT] \
+    [--pool-boxes 6] [--pool-budget 2.0] [--idle-minutes 20] [--dry-run]
+python3 tools/bench/devpool.py status | stop --series c8i
 ```
+
+- **Arms:** `--preset` with `--param`, every `--arm RUNG:NAME=V,...` and every `--plan` entry
+  (`{"preset", "params", "base_params"}`) is one screen; a call submits them all at once and
+  judges each as it comes back. `--base-param` is the base of every arm: a base not yet
+  accepted, so a chain can screen step n+1 on top of step n while n's verdict is pending.
+- **Warm pools (`tools/bench/devpool.py`):** the first screen starts one driver per chip with
+  up to `--pool-boxes` spot timing boxes (c8i.2xlarge, c8g.2xlarge; fleet.py's queue boxes),
+  staged once with the DEV clips; every screen of every call takes boxes from them. A box
+  holds at most two units not yet coded, so a screen's 12 units spread over the pool; each
+  job carries its own build, sent to a box once and checked by box.py (V2). A lost box gives
+  its unsettled units back (fleet's rule) and its slot launches a replacement within the
+  pool's budget (`--pool-budget` per chip, every running box's $0.32 cap counted). With
+  nothing queued for `--idle-minutes` (20) the pool stops its boxes and ends. Release builds
+  come from aws_cpu_ab's build cache, built once per commit and architecture.
 
 - **Clips:** the fixed DEV set, `eval/clipset/dev-screen.json` (`devscreen.py select`): 12
   clips of the dev pool in the fast subset's class mix (bodycam 2, static 2, videocall 2,
@@ -1295,10 +1311,10 @@ python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param 
   conditions, the full ladder); base = the commit's release build at the preset plus
   `--base-param`, candidate = the same plus `--param` (family `~cand`). AV1 faster: 96
   encodes per chip.
-- **Timing:** `tools/bench/fleet.py run` on one c8i.2xlarge and one c8g.2xlarge spot box
-  (`box.py`: one timed encode at a time on vCPU 1, V2/V4/V5/V7/V8/V9, references, canaries).
-  Each queue unit is one clip with both families' jobs in the order A B, B A, ... over its
-  rungs (`fleet.WorkQueue`, `unit`), so every pair runs back to back on one core.
+- **Timing:** the warm pools' boxes (`box.py`: one timed encode at a time on vCPU 1,
+  V2/V4/V5/V7/V8/V9, references, canaries). Each queue unit is one clip of one arm with both
+  families' jobs in the order A B, B A, ... over its rungs (`fleet.WorkQueue`, `unit`), so
+  every pair runs back to back on one core.
 - **Quality:** `fleet.py score` on this PC's GPU, the streams decoded by our own decoder
   (`NC_SCORE_OURS_DECODER`, the commit's x86 build); c8g copies c8i's scores by stream
   SHA-256 (our streams are bit-exact across chips). Scored streams are then pruned.

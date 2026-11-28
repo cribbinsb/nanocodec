@@ -113,7 +113,8 @@ def test_coded_jobs_waiting_for_references_do_not_stop_the_feed():
     import datetime
     import types
     q = fleet.WorkQueue(jobs({"a": 40}, seconds=15.0))
-    fake = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=60), queue=q)
+    fake = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=60), queue=q,
+                                 persistent=False, inbox_units=None)
     s = types.SimpleNamespace(launched=datetime.datetime.now(datetime.timezone.utc))
     feed = fleet.BoxFeed(fake, s, "box0-0", "a")
     sent = []
@@ -464,7 +465,7 @@ def fake_fleet(n_jobs: int = 10):
     q = fleet.WorkQueue(jobs({"a": n_jobs}))
     return types.SimpleNamespace(
         stop=threading.Event(), queue=q, may_launch=lambda: True, zones=["z1", "z2"],
-        started="150000", zone_fallback=False, failure=None,
+        started="150000", zone_fallback=False, failure=None, persistent=False,
         a=types.SimpleNamespace(fleet_budget=10.0))
 
 
