@@ -5083,11 +5083,25 @@ impl Dsp {
     /// [`Self::h264_quantize_dc`] and overwritten by the caller); returns
     /// the number of non-zero levels.
     pub fn h264_quantize_4x4(&self, blocks: &mut [[i16; 16]], q: &H264Quantizer) -> u32 {
-        let (qbits, offset) = q.forward_terms(0);
-        let mf = &QUANT_MF_4X4_POS[q.rem];
-        // SAFETY: as for `hevc_forward`.
-        unsafe {
-            (self.codec_txfm.quantize)(blocks.as_flattened_mut(), mf, offset, qbits, H264_MAX_LEVEL)
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: as for `hevc_forward`.
+            unsafe { (self.codec_txfm.h264_quantize_luma)(blocks, q) }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let (qbits, offset) = q.forward_terms(0);
+            let mf = &QUANT_MF_4X4_POS[q.rem];
+            // SAFETY: as for `hevc_forward`.
+            unsafe {
+                (self.codec_txfm.quantize)(
+                    blocks.as_flattened_mut(),
+                    mf,
+                    offset,
+                    qbits,
+                    H264_MAX_LEVEL,
+                )
+            }
         }
     }
 

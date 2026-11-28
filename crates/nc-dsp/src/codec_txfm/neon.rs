@@ -63,6 +63,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.h264_forward_8x8 = h264_forward_8x8;
     table.h264_forward_4x4 = h264_forward_4x4;
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
+    table.h264_quantize_luma = h264_quantize_luma;
     table.h264_forward_quantize_chroma = h264_forward_quantize_chroma;
     table.h264_add_inverse_4x4 = h264_add_inverse_4x4;
     table.h264_add_scaled_4x4 = h264_add_scaled_4x4;
@@ -705,6 +706,22 @@ fn h264_quantize_u16<const PERIOD: usize, const MAX_MF: u32>(
         }
         vaddlvq_u16(nonzero)
     }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn h264_quantize_luma(blocks: &mut [[i16; 16]], q: &H264Quantizer) -> u32 {
+    let (qbits, offset) = q.forward_terms(0);
+    let mut count = 0u32;
+    // Each block contributes twice to each of the kernel's eight u16 counters.
+    for batch in blocks.chunks_mut(usize::from(u16::MAX) / 2) {
+        count = count.wrapping_add(h264_quantize_u16::<16, { MF_4X4.1 }>(
+            batch.as_flattened_mut(),
+            &MF_4X4.0[q.rem],
+            offset,
+            qbits,
+        ));
+    }
+    count
 }
 
 /// `generic::h264_forward_quantize_mb` with [`h264_forward_8x8`] and 16-bit

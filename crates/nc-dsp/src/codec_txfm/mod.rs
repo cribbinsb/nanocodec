@@ -1082,6 +1082,9 @@ pub(crate) struct CodecTxfmFns {
     pub h264_hadamard_4x4: H264Blocks4Fn,
     pub h264_forward_8x8: H264Forward8Fn,
     pub h264_forward_quantize_mb: H264ForwardQuantizeMbFn,
+    /// Quantize raster-order H.264 4x4 blocks and count nonzero levels.
+    #[cfg(target_arch = "aarch64")]
+    pub h264_quantize_luma: unsafe fn(&mut [[i16; 16]], &H264Quantizer) -> u32,
     pub h264_eliminate_luma_8x8: H264EliminateLuma8x8Fn,
     pub h264_eliminate_luma_4x4: unsafe fn(&mut [[i16; 16]; 16], (u32, u32)) -> u8,
     pub h264_inverse_8x8: H264Inverse8Fn,

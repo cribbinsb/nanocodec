@@ -2156,6 +2156,8 @@ macro_rules! codec_txfm_kernels {
                 h264_hadamard_4x4,
                 h264_forward_8x8,
                 h264_forward_quantize_mb,
+                #[cfg(target_arch = "aarch64")]
+                h264_quantize_luma,
                 h264_eliminate_luma_8x8: $crate::codec_txfm::h264_levels8::scalar,
                 h264_eliminate_luma_4x4: $crate::codec_txfm::h264_levels::scalar,
                 h264_inverse_8x8,
@@ -2322,6 +2324,18 @@ macro_rules! codec_txfm_kernels {
         unsafe fn vvc_quantize_from(coeffs: &[i16], q: &HevcQuantizer, out: &mut [i32]) -> u32 {
             // SAFETY: see the module docs.
             unsafe { g::hevc_quantize_from::<$v, i32>(coeffs, q, out) }
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        $(#[$attr])*
+        unsafe fn h264_quantize_luma(
+            blocks: &mut [[i16; 16]],
+            q: &$crate::codec_txfm::H264Quantizer,
+        ) -> u32 {
+            let (qbits, offset) = q.forward_terms(0);
+            let mf = &$crate::codec_txfm::QUANT_MF_4X4_POS[q.rem];
+            // SAFETY: see the module docs.
+            unsafe { g::quantize::<$v, i16>(blocks.as_flattened_mut(), mf, offset, qbits, g::H264_MAX_LEVEL) }
         }
 
         $(#[$attr])*
