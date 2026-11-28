@@ -246,6 +246,11 @@ coefficient range.
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
 
+The planar chroma filter in `crates/nc-dsp/src/deblock/h264_bytes/chroma.rs`
+uses the separate strong and normal schedules of OpenH264's
+`codec/common/arm64/deblocking_aarch64_neon.S` as a guide. The Rust
+byte-lane implementation also supports mixed boundary strengths.
+
 ## libavc — Apache-2.0
 
 Copyright (C) 2015 The Android Open Source Project.

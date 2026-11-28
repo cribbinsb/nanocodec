@@ -114,13 +114,27 @@ fn chroma_filter<B: H264Bytes>(e: &Edge, [p1, p0, q0, q1]: [B; 4]) -> Option<[B;
     if !flag.any() {
         return None;
     }
-    let four = B::splat(STRONG_BS - 1).less(bs).and(flag);
+    // Uniform strength avoids running both schedules. Keep the existing
+    // activity test first, so unchanged edges still return immediately.
+    let strengths = u32::from_le_bytes(e.bs);
+    let strong = u32::from_le_bytes([STRONG_BS; 4]);
+    if strengths == strong {
+        return Some([
+            flag.select(chroma_style(p1, p0, q1), p0),
+            flag.select(chroma_style(q1, q0, p1), q0),
+        ]);
+    }
+
     let tc = chroma_lanes::<B>(e.tc0).add_sat(B::splat(1));
-    let delta = B::normal_delta(p1, p0, q0, q1)
-        .clip_signed(tc)
-        .and(flag.and_not(four));
+    let delta = B::normal_delta(p1, p0, q0, q1).clip_signed(tc).and(flag);
+    let normal = [p0.add_signed(delta), q0.sub_signed(delta)];
+    // Every valid strength is 0–4. A set bit marks a strong segment.
+    if strengths & strong == 0 {
+        return Some(normal);
+    }
+    let four = B::splat(STRONG_BS - 1).less(bs).and(flag);
     Some([
-        four.select(chroma_style(p1, p0, q1), p0.add_signed(delta)),
-        four.select(chroma_style(q1, q0, p1), q0.sub_signed(delta)),
+        four.select(chroma_style(p1, p0, q1), normal[0]),
+        four.select(chroma_style(q1, q0, p1), normal[1]),
     ])
 }
