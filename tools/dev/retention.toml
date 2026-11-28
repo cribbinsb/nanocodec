@@ -659,6 +659,13 @@ evicted_by = ["janitor"]  # its in-tree target/ once idle (tools/dev/janitor.py)
 marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
+path = "worktrees/janitor"
+class = "tool"
+reader = "the nanocodec-janitor timer (tools/dev/janitor.py install): main's janitor, detached at main"
+regen = "janitor.py install"
+marker = false  # a marker in a worktree is an untracked file
+
+[[keep]]
 path = "worktrees/final-check-*"
 class = "tool"
 reader = "nceval.levels final-check builds"

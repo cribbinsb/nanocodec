@@ -33,7 +33,6 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -73,6 +72,8 @@ DAY = 24 * HOUR
 MAIN_REFS = ("refs/heads/main", "refs/remotes/origin/main")
 ARCHIVE_REFS = ("refs/archive", "refs/tags/archive")
 TIMER_UNIT = "nanocodec-janitor"
+#: The timer's own worktree (retention.toml keeps it), detached at main.
+TOOL_TREE = "worktrees/janitor"
 
 
 def say(line: str) -> None:
@@ -310,19 +311,27 @@ def run(apply: bool) -> int:
 
 
 def install() -> None:
+    """The timer, running the janitor of main from its own detached worktree (TOOL_TREE),
+    moved to main's head before each run: the shared checkout and agents' trees sit on
+    other branches, and an agent's tree is itself swept once finished."""
+    tree = retention.data_root() / TOOL_TREE
+    if not tree.exists():
+        subprocess.run(["git", "-C", str(REPO), "worktree", "add", "--detach", str(tree),
+                        "main"], check=True)
     units = Path.home() / ".config" / "systemd" / "user"
     units.mkdir(parents=True, exist_ok=True)
     (units / f"{TIMER_UNIT}.service").write_text(
         "[Unit]\nDescription=nanocodec janitor: finished work's scratch, our data's growth\n\n"
         "[Service]\nType=oneshot\nNice=10\nIOSchedulingClass=idle\n"
-        f"ExecStart=-{sys.executable} {Path(__file__).resolve()} run --apply\n")
+        f"ExecStartPre={shutil.which('git')} -C {tree} checkout --quiet --detach main\n"
+        f"ExecStart=-{sys.executable} {tree}/tools/dev/janitor.py run --apply\n")
     (units / f"{TIMER_UNIT}.timer").write_text(
         f"[Unit]\nDescription=nanocodec janitor, every {JANITOR_HOURS} h\n\n"
         f"[Timer]\nOnBootSec=15min\nOnUnitActiveSec={JANITOR_HOURS}h\n\n"
         "[Install]\nWantedBy=timers.target\n")
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "--user", "enable", "--now", f"{TIMER_UNIT}.timer"], check=True)
-    say(f"installed {TIMER_UNIT}.timer (every {JANITOR_HOURS} h)")
+    say(f"installed {TIMER_UNIT}.timer (every {JANITOR_HOURS} h, from {tree})")
 
 
 def main(argv: list[str]) -> int:
