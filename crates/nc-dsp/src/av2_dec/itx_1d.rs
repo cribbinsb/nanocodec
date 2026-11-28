@@ -102,16 +102,10 @@ fn flipddt16(c: &mut [i32]) {
 }
 
 /// The identity: a per-size gain (dav2d `inv_identity*_1d_c`).
-fn identity(c: &mut [i32]) {
-    let gain = match c.len() {
-        4 => IDENTITY4_GAIN,
-        8 => IDENTITY8_GAIN,
-        16 => IDENTITY16_GAIN,
-        32 => IDENTITY32_GAIN,
-        n => panic!("no {n}-point AV2 identity"),
-    };
+fn identity<const N: usize, const GAIN: i32>(c: &mut [i32]) {
+    let c: &mut [i32; N] = c.try_into().expect("complete AV2 identity line");
     for v in c {
-        *v *= gain;
+        *v *= GAIN;
     }
 }
 
@@ -126,7 +120,10 @@ pub(super) fn transform(kind: super::itx::Tx1d, log2_side4: u8) -> Option<Transf
         (Dct, 1) => dct::<8>,
         (Dct, 2) => dct::<16>,
         (Dct, 3 | 4) => dct::<32>,
-        (Identity, 0..=3) => identity,
+        (Identity, 0) => identity::<4, IDENTITY4_GAIN>,
+        (Identity, 1) => identity::<8, IDENTITY8_GAIN>,
+        (Identity, 2) => identity::<16, IDENTITY16_GAIN>,
+        (Identity, 3) => identity::<32, IDENTITY32_GAIN>,
         (Adst, 0) => adst4,
         (Adst, 1) => adst8,
         (Adst, 2) => adst16,
