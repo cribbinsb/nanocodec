@@ -326,12 +326,17 @@ class WorkQueue:
                 self.pending = sorted(self.pending + [job], key=lambda j: -j.get("expected_s", 1.0))
 
     def take(self, box: str, resident: set[str]) -> list[dict] | None:
-        """The next unit for `box`, or None when nothing is pending."""
+        """The next unit for `box`, or None when nothing is pending. Jobs that name a `unit`
+        (a dev screen, tools/bench/devscreen.py) go out as that whole unit, in their
+        `unit_order`: base and candidate of one clip, interleaved on one box and core."""
         with self.lock:
             if not self.pending:
                 return None
             head = self.pending[0]
-            if head.get("expected_s", 1.0) >= UNIT_SECONDS:
+            if head.get("unit"):
+                unit = sorted((j for j in self.pending if j.get("unit") == head["unit"]),
+                              key=lambda j: j.get("unit_order", 0))
+            elif head.get("expected_s", 1.0) >= UNIT_SECONDS:
                 unit = [head]
             else:
                 left = sum(j.get("expected_s", 1.0) for j in self.pending)
@@ -1347,9 +1352,10 @@ def merge_scores(dirs: list[Path], base: Path) -> None:
 PRUNE_OWNER = "tools.bench.fleet"
 
 
-def prune(run: Path, series: str) -> tuple[int, int]:
-    """Delete the series' scored Fixed QP streams, path by path, each through the retention
-    guard; returns (files, bytes) removed."""
+def prune(run: Path, series: str, modes: tuple[str, ...] = ("qp",)) -> tuple[int, int]:
+    """Delete the series' scored streams of `modes` (default Fixed QP, BP-3.5; a dev screen
+    prunes all its streams once judged), path by path, each through the retention guard;
+    returns (files, bytes) removed."""
     sys.path.insert(0, str(REPO / "eval"))
     from nceval.retention import guard
     base = run / "series" / series
@@ -1364,7 +1370,7 @@ def prune(run: Path, series: str) -> tuple[int, int]:
     for job_id, enc in encodes.items():
         scored_hash = good.get(job_id)
         path = base / enc["stream"]
-        if jobs.get(job_id, {}).get("mode") != "qp" or not scored_hash or not path.exists():
+        if jobs.get(job_id, {}).get("mode") not in modes or not scored_hash or not path.exists():
             continue
         if scored_hash != enc["stream_sha256"] or enc.get("bytes") is None:
             continue
@@ -1607,6 +1613,11 @@ def check_gate(a) -> None:
     """RCA R1: a full launch needs a passed rehearsal and an approved envelope on the same tools
     version; `--ungated REASON` overrides, printed and recorded."""
     if getattr(a, "rehearsal", False):
+        return
+    if getattr(a, "dev_screen", False):
+        # a dev screen (tools/bench/devscreen.py) is planned and gated by its own launch plan
+        # (nceval.launch); it measures one change against its base, never a published figure
+        say("dev screen: no rehearsal gate (the screen's own launch plan bounds it)")
         return
     tools = tools_version()
     why = gate_refusal(tools)
@@ -2693,6 +2704,9 @@ def add_run_args(rn) -> None:
                     help="(run, half) the chip's other runs, in priority order: a machine "
                          "whose own run is done (or served elsewhere) takes the next unfinished, "
                          "unclaimed one instead of ending")
+    rn.add_argument("--dev-screen", action="store_true",
+                    help="(run) a dev screen's fleet (tools/bench/devscreen.py): gated by the "
+                         "screen's own launch plan, not by a benchmark rehearsal")
     rn.add_argument("--lifetime", type=int, default=90)
     rn.add_argument("--root-gb", type=int, default=16)
 

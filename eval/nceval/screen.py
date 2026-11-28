@@ -380,6 +380,24 @@ def run_stage(runner: "Screen", stage: Stage, chosen: list[tune.ClipRef], staged
     return runner.run(chosen, qps, stage.frames)
 
 
+#: The one acceptance path (owner, 2026-11-28): a dev screen, quality and CPU from the same
+#: timed encodes on both chips.
+ACCEPTANCE_POINTER = ("python3 -m nceval.quick --codec C --preset P --param a=1 "
+                      "(tools/bench/devscreen.py)")
+
+
+def refuse_acceptance(args: argparse.Namespace) -> None:
+    """The pool-level acceptance screen (real mode, `--clips adopt`) and its opt-in CPU step
+    are retired; the fixed sets and the fixed-QP proxy stay for ranking."""
+    if args.cpu_plan or args.cpu_summary or args.cpu_charge:
+        raise SystemExit("refused: the opt-in CPU step (--cpu-plan / --cpu-summary) is retired: "
+                         f"the acceptance screen times its own encodes: {ACCEPTANCE_POINTER}")
+    if args.mode == "real" and (args.clips or "adopt") == "adopt":
+        raise SystemExit("refused: the packed pool-level acceptance screen (--clips adopt) is "
+                         f"retired: {ACCEPTANCE_POINTER}. Ranking runs take --clips "
+                         "train|val|NAMES or --mode cqp")
+
+
 def screen(args: argparse.Namespace) -> dict:
     codec = Codec(args.codec)
     test = Side(Path(args.binary).resolve(), parse_params(args.param))
@@ -587,6 +605,7 @@ def main() -> None:
                         f"(also ${buildinfo.EXPECT_ENV}; nceval.buildinfo)")
     launch.add_arguments(p)
     args = p.parse_args()
+    refuse_acceptance(args)
     launch.adopt(args.justify)
     rung_argv = apply_rung(args)
     cpu_argv = resolve_cpu(args)

@@ -1275,6 +1275,45 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
 
 ### Three-stage checks (quick → queue → bundle)
 
+**The acceptance screen is a benchmark run (owner, 2026-11-28; replaces the packed screens
+below for every acceptance).** `python3 -m nceval.quick` runs `tools/bench/devscreen.py
+screen`, the benchmark's own tools in a small configuration, and is the one acceptance path:
+
+```sh
+python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param c.d=2] \
+    [--commit HEAD] [--json OUT] [--dry-run]
+```
+
+- **Clips:** the fixed DEV set, `eval/clipset/dev-screen.json` (`devscreen.py select`): 12
+  clips of the dev pool in the fast subset's class mix (bodycam 2, static 2, videocall 2,
+  drone 2, crowd 2, texture 1, lowlight 1), every ladder rung within the 50 % cap, one clip
+  per source family, never a sealed or held-out clip (checked against fast-subset,
+  history-set and heldout*). Five are coded at 600 frames with a key every 150 (both windows
+  scored), seven at 150. Raw clips: `~/nanocodec-data/bench/devscreen/clips`
+  (`devscreen.py clips`, once).
+- **Plan:** `tools/bench/plan.py` for the rung's benchmark family (the record's CBR
+  conditions, the full ladder); base = the commit's release build at the preset plus
+  `--base-param`, candidate = the same plus `--param` (family `~cand`). AV1 faster: 96
+  encodes per chip.
+- **Timing:** `tools/bench/fleet.py run` on one c8i.2xlarge and one c8g.2xlarge spot box
+  (`box.py`: one timed encode at a time on vCPU 1, V2/V4/V5/V7/V8/V9, references, canaries).
+  Each queue unit is one clip with both families' jobs in the order A B, B A, ... over its
+  rungs (`fleet.WorkQueue`, `unit`), so every pair runs back to back on one core.
+- **Quality:** `fleet.py score` on this PC's GPU, the streams decoded by our own decoder
+  (`NC_SCORE_OURS_DECODER`, the commit's x86 build); c8g copies c8i's scores by stream
+  SHA-256 (our streams are bit-exact across chips). Scored streams are then pruned.
+- **Verdict (`devscreen.verdict`):** per chip, score = dJ + k·dCPU, dJ the set mean of
+  per-clip BD-J (candidate against base, the mean of a clip's windows), dCPU the set mean of
+  per-clip log ratios of CPU-seconds over the clip's ladder, from the same timed encodes; k
+  the rung's front slope. **IMPROVES THE FRONT** when the score is below 0 on both chips;
+  **DOES NOT IMPROVE** otherwise; **NO VERDICT** when any clip lacks quality or CPU on either
+  chip. One ledger row per chip (level `devscreen-c8i` / `devscreen-c8g`, quality and CPU).
+- **Retired:** the packed, untimed quick (L1 + probes), its opt-in CPU step (`--cpu-plan`,
+  `--cpu-summary`, `aws_cpu_ab --decision-plan` for screens), `nceval.screen --clips adopt`
+  and `nceval.levels final-check`: each refuses with a pointer to `nceval.quick`. Ranking
+  runs (`nceval.screen --clips train|val|NAMES`, `--mode cqp`) and the tune searches stay.
+  The text below describes the retired path, kept until its code is removed.
+
 The default path for a preset change (owner, 2026-11-21), replacing the chain
 each lever used to run alone (final-check, L1/L2/L3, identity,
 static_recovery, conformance per lever and preset). Checks run in parallel

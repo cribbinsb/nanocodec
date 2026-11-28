@@ -521,7 +521,9 @@ def score_files(bench: Path) -> list[Path]:
     # a pass directory itself is removed once merged (score_local)
     pats = ("bp4-*/series/*/scores.jsonl", "bp4-*/series/*/score*local-*/out/scores.jsonl",
             "bp4-*/runs/*/series/*/scores.jsonl",
-            "bp4-*/runs/*/series/*/score*local-*/out/scores.jsonl")
+            "bp4-*/runs/*/series/*/score*local-*/out/scores.jsonl",
+            # the dev screens' runs (tools/bench/devscreen.py): a base stream scored once
+            "devscreen/runs/*/series/*/scores.jsonl")
     return sorted({p for pat in pats for p in bench.glob(pat)})
 
 

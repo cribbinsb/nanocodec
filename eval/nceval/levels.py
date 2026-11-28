@@ -742,6 +742,11 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--local", action="store_true",
                    help="measure here (default: a warm rented box, nceval.cloud)")
     launch.add_arguments(f)
+    parser.parse_args(argv)
+    raise SystemExit("refused: final-check judged bundles on the packed, untimed pool screens "
+                     "and is retired (owner, 2026-11-28: one acceptance path, quality and CPU "
+                     "from the same timed encodes on both chips): python3 -m nceval.quick "
+                     "--codec C --preset P --param a=1 ... (tools/bench/devscreen.py)")
     args = parser.parse_args(argv)
     launch.adopt(args.justify)
     if not cloud.runs_here(args.local):
