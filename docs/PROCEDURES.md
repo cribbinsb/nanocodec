@@ -123,6 +123,22 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 - **Load:** at most 8 workers per agent; nceval queues on shared CPU slots, so
   never sleep on `uptime`.
 
+### Heartbeats, the watchdog and alerts (owner, 2026-11-28)
+
+No silent failures: every long-running job writes a heartbeat (`eval/nceval/heartbeat.py`:
+planned and done items, state, last progress, what it waits on), and one watchdog
+(`tools/dev/watchdog.py`, the `nanocodec-watchdog` user timer, every minute) alerts on a
+job that FAILED (a refusal, a missing input, a guard, or "done" with fewer results than
+planned), STALLs (no progress for 8 min), WAITs past 8 min or 1.5x its stated time, DIED
+(process gone, or its file not updated: a box that shut itself down) or OVERRUNs its plan
+(done work redone). Alerts go to `~/nanocodec-data/run/heartbeats/alerts.log` (the
+coordinator reads it) and `journalctl --user -t nanocodec-alert`; never a window.
+`watchdog.py status` lists live jobs. The nceval entry points (quick, screen, levels,
+train, fixedqp, the GPU batch), aws_measure and the realuse Runner (every point) already
+report; a new long-running tool wraps its main in `with heartbeat.current():` and calls
+`plan`/`progress`/`skip`/`waiting`/`fail`. Done means every planned item has a result or a
+skip with its reason; anything less exits non-zero.
+
 ### Data retention
 
 Owner, 2026-11-21: "CLEARLY differentiate between files that are important to keep and

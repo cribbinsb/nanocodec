@@ -50,7 +50,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import bdj, buildinfo, cloud, interval, jreal, levers, plotted, pool
+from . import bdj, buildinfo, cloud, heartbeat, interval, jreal, levers, plotted, pool
 from .ctc.conditions import ours_points
 from .cbr import CQP_SPAN_MARGIN, Bench, Family, clip_targets, curve_points, preset_anchor
 from .clips import Clip
@@ -603,4 +603,5 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with heartbeat.current():
+        main()

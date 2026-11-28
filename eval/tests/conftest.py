@@ -45,3 +45,13 @@ def pinned_clip_decoder(monkeypatch):
 
     from nceval import clipframes
     monkeypatch.setattr(clipframes, "clip_decoder", lambda: Path("/usr/bin/ffmpeg"))
+
+
+@pytest.fixture(autouse=True)
+def private_heartbeats(monkeypatch, tmp_path):
+    """Jobs write heartbeats (nceval.heartbeat); tests never write the machine's, and each
+    test starts without the process's heartbeat."""
+    from nceval import heartbeat
+    monkeypatch.setenv(heartbeat.HEARTBEAT_DIR_ENV, str(tmp_path / "heartbeats"))
+    monkeypatch.setattr(heartbeat, "_CURRENT", None)
+    monkeypatch.setattr(heartbeat, "alert_journal", lambda line: None)

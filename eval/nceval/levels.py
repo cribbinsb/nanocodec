@@ -55,7 +55,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import (buildinfo, cloud, decision_cpu, interval, jreal, key_shares, levers, pool,
+from . import (buildinfo, cloud, decision_cpu, heartbeat, interval, jreal, key_shares, levers, pool,
                singlepoint)
 from .cbr import DEFAULT_INTRA_PERIOD, Bench, Family, Point, clip_targets
 from .clips import Clip
@@ -753,4 +753,5 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    with heartbeat.current():
+        main(sys.argv[1:])

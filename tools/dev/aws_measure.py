@@ -79,7 +79,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 import measure_image  # noqa: E402
 from aws_session import PULL_SECONDS, NoCapacity, RemoteFailure, fallbacks_after, say  # noqa: E402
-from nceval import fixedqp, gpuscore, levels, levers, pool, retention  # noqa: E402
+from nceval import fixedqp, gpuscore, heartbeat, levels, levers, pool, retention  # noqa: E402
 from nceval.clipframes import clip_decoder, decode_command, decoder_environment  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import load_paths  # noqa: E402
@@ -1880,19 +1880,33 @@ def run_stages(session, stages: list, expected: dict[str, str], back: Path,
     finished (2026-11-22: three jobs past the cap brought nothing back)."""
     failed, kept = None, 0
     pull = pull or Pull()
+    beat = heartbeat.current()
+    run_started = [time.monotonic()]
 
     def keep(_files: list[Path]) -> None:
+        # each pull: a progress line and the heartbeat (2026-11-28: driver logs were quiet
+        # for 30-60 min during remote rounds, so a stall looked like progress)
         nonlocal kept
-        kept += pull.merge(back)
+        new = pull.merge(back)
+        kept += new
+        if new:
+            beat.progress(new, f"{kept} points back from the box")
+        say(f"remote run: {kept} points back after "
+            f"{(time.monotonic() - run_started[0]) / 60:.1f} min"
+            + ("" if new else " (none new this pull)"))
     for name, command, minutes in stages:
         started = time.monotonic()
         say(f"remote: {name}")
         if name == "run":  # after prepare: the checkpoint marker is there
+            beat.waiting(None)  # the run reports progress as its points come back
+            run_started[0] = started
             with session.pulling(pull.remote(layout), back / pull.local, layout.marker,
                                  keep, PULL_SECONDS):
                 failed = run_stage(session, name, command, layout.log(name), minutes)
         else:
+            beat.waiting(f"the box's {name} stage", PHASE_BUDGET_S.get(name, minutes * 60))
             run_stage(session, name, command, layout.log(name), minutes)
+            beat.waiting(None)
         timings[name] = time.monotonic() - started
         if name == "prepare":
             check_decodes(session, expected, layout)
@@ -2004,6 +2018,8 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
     timings: dict[str, float] = {}
     started = time.monotonic()
     family = getattr(args, "instance_family", None) or (ARM_FAMILY if machine == ARM else None)
+    heartbeat.current().waiting("a warm box (launch, quota or a free slot)",
+                                PHASE_BUDGET_S["launch+setup"])
     box, session, fresh = aws_warm.acquire(layout.job, aws_warm.warm_spec(
         args.region, args.warm_budget, family, need_vcpus), setup,
         getattr(args, "warm_spend_cap", None) or aws_warm.SPEND_CAP_USD_PER_HOUR, avoid,
@@ -2205,5 +2221,15 @@ def main(argv: list[str]) -> None:
     measure(args)
 
 
+def job_name(argv: list[str]) -> str:
+    """The heartbeat's name: aws_measure and the command it runs (module and codec/preset)."""
+    after = argv[argv.index("--") + 1:] if "--" in argv else []
+    module = next((a for a in after if a.startswith("nceval.")), "")
+    tags = [after[i + 1] for i, a in enumerate(after[:-1]) if a in ("--codec", "--preset")]
+    return "-".join(filter(None, ["aws_measure", "round" if "--encode-round" in argv
+                                  or "--encode-rounds" in argv else "", module, *tags]))
+
+
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    with heartbeat.current(job_name(sys.argv[1:])):
+        main(sys.argv[1:])

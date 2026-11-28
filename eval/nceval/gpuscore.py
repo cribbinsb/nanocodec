@@ -56,6 +56,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import heartbeat
 from .diskguard import DiskBudgetExceeded, check_disk
 
 #: On the box: encode the points into the prebuilt layout, score nothing.
@@ -125,6 +126,10 @@ PLACE_WAIT_ENV = "NC_GPU_PLACE_WAIT_MINUTES"
 #: 2026-11-28, apart from the earlier whole-run "place-" files: commands of the earlier
 #: code still hold those through their rounds, and must not block the new ones.
 PLACE_PREFIX = "scoring-place-"
+#: What an encode round may take before the watchdog flags the wait (the box's run cap,
+#: nceval.cloud.RUN_CAP_MINUTES, plus its setup); the round's own aws_measure heartbeat
+#: reports its points as they come back, so a stalled box shows sooner there.
+ROUND_EXPECTED_SECONDS = 36 * 60
 #: A waiting command prints who holds the places this often.
 PLACE_PROGRESS_SECONDS = 60
 QUEUE_POLL_SECONDS = 15
@@ -429,6 +434,9 @@ class GpuUnavailable(SystemExit):
 
     def __init__(self, reason: str):
         print(f"gpu-score: {refusal(reason)}", flush=True)
+        # a refusal is a failure, never a quiet stop (2026-11-28: scoring refused by the
+        # disk floor while the batches just stopped)
+        heartbeat.current().fail(f"GPU scoring stopped: {reason}")
         path = os.environ.get(UNAVAILABLE_REASON_ENV)
         if path:
             Path(path).write_text(f"{reason}\n")
@@ -523,6 +531,8 @@ class EncodeRounds:
         wait_s = float(os.environ.get(PLACE_WAIT_ENV, QUEUE_WAIT_MINUTES)) * 60
         deadline = time.monotonic() + wait_s
         place = GpuQueue()
+        beat = heartbeat.current()
+        beat.waiting("a GPU scoring place")
         busy = place.acquire(wait_s=wait_s, progress=lambda line: print(
             f"gpu-score: {line}", flush=True))
         if busy:
@@ -532,6 +542,7 @@ class EncodeRounds:
         if short:
             place.release()
             raise GpuUnavailable(f"service memory: {short}")
+        beat.waiting(None)
         return place
 
     def prefetch(self) -> None:
@@ -555,8 +566,11 @@ class EncodeRounds:
     def _round(self) -> None:
         """One round (lock held), then its rate probes into the local cache."""
         broker = os.environ.get(BROKER_ENV)
+        beat = heartbeat.current()
+        beat.waiting(f"encode round {self.rounds + 1} on a box", ROUND_EXPECTED_SECONDS)
         status = (submit_request(Path(broker), self.round_request()) if broker
                   else self._run(self.round_argv()))
+        beat.waiting(None)
         self.rounds += 1
         if status != 0:
             raise GpuUnavailable(f"encode round {self.rounds} failed (status {status})")
@@ -788,4 +802,5 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    with heartbeat.current("gpuscore-batch"):
+        main(sys.argv[1:])

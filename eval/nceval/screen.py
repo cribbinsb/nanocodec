@@ -77,7 +77,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import baseline_state, buildinfo, checkrun, cloud, decision_cpu, front_k, levers, pool, tune
+from . import (baseline_state, buildinfo, checkrun, cloud, decision_cpu, front_k, heartbeat,
+               levers, pool, tune)
 from .bdrate import bd_rate
 from .codecs import Codec
 from .encoders.nanocodec import MEDIUM
@@ -623,4 +624,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with heartbeat.current():
+        main()

@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""The one watchdog over every long-running job: stalls, long waits, deaths and short runs.
+
+Owner, 2026-11-28 (must fix): silent failures stopped work for an hour at a time. Every
+long-running tool writes a heartbeat (eval/nceval/heartbeat.py); this reads them all, once a
+minute from a systemd user timer (`install`), and alerts (heartbeat.alert: the shared
+alerts file and the user journal, never a window) on:
+
+  - FAILED     a job reported a failure (a refusal, a missing input, a guard), or ended
+               with fewer results than planned ("done" means every planned item has one);
+  - STALL      a running job with no progress for STALL_SECONDS;
+  - WAITING    a wait (a box, a build, a scoring place) over WAIT_SECONDS, or over
+               1.5 x the time the tool said it should take;
+  - DIED       a job whose process is gone (or whose file stopped updating: a box that
+               shut itself down) before it finished;
+  - OVERRUN    more results than planned (done work being redone: a stale checkpoint).
+
+With a 1-min timer every incident is alerted within STALL_SECONDS + 1 min = 9 min of its
+cause. An alert repeats every REALERT_SECONDS while the problem stays. Jobs not yet on
+heartbeats are covered by `legacy_checks` (their logs, the disk, the build box), the checks
+of the earlier run/nanocodec-progress-check.py.
+
+    tools/dev/watchdog.py check        # one pass: problems printed and alerted
+    tools/dev/watchdog.py status       # every live job's heartbeat, one line each
+    tools/dev/watchdog.py install      # the systemd user timer (every minute)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
+from nceval import heartbeat  # noqa: E402
+
+STALL_SECONDS = 8 * 60
+WAIT_SECONDS = 8 * 60
+#: A tool's stated wait may run this much over before it is flagged.
+EXPECTED_SLACK = 1.5
+#: A live job's file is rewritten every heartbeat.BEAT_SECONDS: older than this, its
+#: process (or box) is taken to be gone.
+LOST_SECONDS = 5 * heartbeat.BEAT_SECONDS
+REALERT_SECONDS = 30 * 60
+#: Finished jobs are listed by `status` for this long, then ignored.
+RECENT_SECONDS = 24 * 3600
+STATE_NAME = "watchdog-state.json"
+TIMER_UNIT = "nanocodec-watchdog"
+#: The legacy checks that are slow (ssh, the build box) run this often, not every minute.
+SLOW_CHECK_SECONDS = 10 * 60
+
+
+@dataclass(frozen=True)
+class Problem:
+    kind: str
+    job: str
+    message: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.kind}:{self.job}"
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def judge(beat: dict, now: float, alive=pid_alive, host: str | None = None) -> Problem | None:
+    """The problem one heartbeat shows at `now`, or None."""
+    job = f"{beat.get('job')} (pid {beat.get('pid')})"
+    state = beat.get("state")
+    planned, done, skipped = beat.get("planned", 0), beat.get("done", 0), beat.get("skipped", 0)
+    if state == heartbeat.FAILED:
+        return Problem("FAILED", job, beat.get("reason") or "failed")
+    if planned and done > planned:
+        return Problem("OVERRUN", job, f"{done} results of {planned} planned: done work is "
+                                       f"being redone (a stale checkpoint?)")
+    if state == heartbeat.DONE:
+        if done + skipped < planned:
+            return Problem("FAILED", job, f"'done' with {done} results of {planned} planned")
+        return None
+    local = beat.get("host") == (host or socket.gethostname())
+    if (local and not alive(int(beat.get("pid", 0)))) or now - beat.get("updated", 0) > LOST_SECONDS:
+        return Problem("DIED", job, f"gone before finishing: {done} of {planned} done, "
+                                    f"last heard {(now - beat.get('updated', 0)) / 60:.0f} min ago "
+                                    f"({beat.get('detail') or state})")
+    if state == heartbeat.WAITING and beat.get("waiting_since"):
+        waited = now - beat["waiting_since"]
+        expected = beat.get("expected_seconds")
+        limit = max(WAIT_SECONDS, EXPECTED_SLACK * expected) if expected else WAIT_SECONDS
+        if waited > limit:
+            return Problem("WAITING", job, f"waiting {waited / 60:.0f} min on "
+                                           f"{beat.get('waiting_on')} (limit {limit / 60:.0f})")
+        return None
+    idle = now - beat.get("last_progress", now)
+    if idle > STALL_SECONDS:
+        return Problem("STALL", job, f"no progress for {idle / 60:.0f} min ({done} of {planned} "
+                                     f"done; {beat.get('detail') or 'no detail'})")
+    return None
+
+
+def read_beats(directory: Path) -> list[dict]:
+    beats = []
+    for path in sorted(directory.glob("*.json")):
+        try:
+            beats.append(json.loads(path.read_text()))
+        except (OSError, ValueError):
+            continue
+    return beats
+
+
+def heartbeat_problems(directory: Path, now: float, alive=pid_alive) -> list[Problem]:
+    """Every heartbeat's problem; finished jobs older than RECENT_SECONDS are skipped."""
+    found = []
+    for beat in read_beats(directory):
+        if now - beat.get("updated", 0) > RECENT_SECONDS:
+            continue
+        problem = judge(beat, now, alive)
+        if problem is not None:
+            found.append(problem)
+    return found
+
+
+# --- jobs not yet on heartbeats: the earlier progress check's probes -------------------
+
+LEGACY_JOB = re.compile(r"aws_measure\.py|fleet\.py|jetson_drive\.py|nceval\.(screen|quick|"
+                        r"train|levels|gpuscore)|bench/report\.py|preview\.py|dedupe")
+LEGACY_BAD = re.compile(r"refused|FAILED|Traceback|failed \(status|OVER BUDGET|No space|Killed")
+DISK_WARN_GIB = 240
+
+
+def job_logs() -> dict[str, tuple[str, str]]:
+    """{log file: (command, pid)} of the running jobs whose stdout is a file."""
+    logs = {}
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            cmd = Path("/proc", pid, "cmdline").read_bytes().replace(b"\0", b" ").decode(
+                errors="replace")
+            if "bash -c" in cmd or not LEGACY_JOB.search(cmd):
+                continue
+            out = os.readlink(f"/proc/{pid}/fd/1")
+        except OSError:
+            continue
+        if out.startswith("/") and os.path.isfile(out):
+            logs.setdefault(out, (cmd[:90], pid))
+    return logs
+
+
+def tree_cpu(pid: str) -> int:
+    """CPU ticks of pid and its descendants (a quiet log with busy children is progress)."""
+    total, todo = 0, [pid]
+    while todo:
+        current = todo.pop()
+        try:
+            fields = Path("/proc", current, "stat").read_text().rsplit(")", 1)[1].split()
+            total += int(fields[11]) + int(fields[12])
+            for task in Path("/proc", current, "task").iterdir():
+                children = task / "children"
+                if children.exists():
+                    todo += children.read_text().split()
+        except (OSError, IndexError, ValueError):
+            pass
+    return total
+
+
+def legacy_checks(prev: dict, state: dict, now: float, data_root: Path) -> list[Problem]:
+    """Logs that went quiet with an idle process tree, error lines, a low disk, and (every
+    SLOW_CHECK_SECONDS) a stuck Jetson counter or a build-box slot over an hour."""
+    found = []
+    free = shutil.disk_usage(data_root).free / 2**30
+    if free < DISK_WARN_GIB:
+        found.append(Problem("DISK", "disk", f"{free:.0f} GiB free (floor 200): free space now"))
+    for path, (cmd, pid) in job_logs().items():
+        name = Path(path).name
+        cpu = tree_cpu(pid)
+        state[f"cpu:{path}"] = cpu
+        busy = prev.get(f"cpu:{path}") is not None and cpu - prev[f"cpu:{path}"] > 100
+        age = now - os.path.getmtime(path)
+        try:
+            tail = Path(path).read_text(errors="replace").splitlines()[-4:]
+        except OSError:
+            tail = []
+        if age > STALL_SECONDS and not busy and "nc-remote run" not in cmd:
+            found.append(Problem("STALL", name, f"no output for {age / 60:.0f} min "
+                                                f"({cmd.strip()[:70]})"))
+        bad = [line for line in tail if LEGACY_BAD.search(line)]
+        if bad:
+            found.append(Problem("ERROR", name, bad[-1][:160]))
+    if now - prev.get("slow_checked", 0) >= SLOW_CHECK_SECONDS:
+        state["slow_checked"] = now
+        found += build_box_checks(now)
+    else:
+        state["slow_checked"] = prev.get("slow_checked", 0)
+    return found
+
+
+def build_box_checks(now: float) -> list[Problem]:
+    remote = Path.home() / "nanocodec-data" / "bin" / "nc-remote"
+    if not remote.exists():
+        return []
+    try:
+        shown = subprocess.run(["timeout", "60", str(remote), "status"], capture_output=True,
+                               text=True).stdout
+    except OSError:
+        return []
+    found = []
+    for match in re.finditer(r"slot (\d+): (\S+) since (\S+?)Z", shown):
+        started = time.mktime(time.strptime(match.group(3), "%Y-%m-%dT%H:%M:%S")) - time.timezone
+        if now - started > 3600:
+            found.append(Problem("LONG", f"build-box slot {match.group(1)}",
+                                 f"{match.group(2)}: {(now - started) / 60:.0f} min"))
+    return found
+
+
+# --- alerting ---------------------------------------------------------------------------
+
+def report(problems: list[Problem], prev: dict, state: dict, now: float, say=heartbeat.alert) -> int:
+    """Alert each problem new since the last pass, or again every REALERT_SECONDS; returns
+    how many were alerted."""
+    alerted = prev.get("alerted", {})
+    keep, count = {}, 0
+    for problem in problems:
+        last = alerted.get(problem.key)
+        if last is None or now - last >= REALERT_SECONDS:
+            say(f"watchdog {problem.kind}", f"{problem.job}: {problem.message}")
+            last, count = now, count + 1
+        keep[problem.key] = last
+    state["alerted"] = keep
+    return count
+
+
+def check(directory: Path, legacy: bool = True, now: float | None = None) -> list[Problem]:
+    now = now or time.time()
+    state_path = directory / STATE_NAME
+    try:
+        prev = json.loads(state_path.read_text())
+    except (OSError, ValueError):
+        prev = {}
+    state: dict = {}
+    problems = heartbeat_problems(directory, now)
+    if legacy:
+        problems += legacy_checks(prev, state, now, directory.parents[1])
+    report(problems, prev, state, now)
+    directory.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state))
+    return problems
+
+
+def status(directory: Path, now: float) -> None:
+    for beat in read_beats(directory):
+        if now - beat.get("updated", 0) > RECENT_SECONDS:
+            continue
+        waited = (f" waiting on {beat['waiting_on']} {(now - beat['waiting_since']) / 60:.0f} min"
+                  if beat.get("waiting_on") and beat.get("waiting_since") else "")
+        print(f"{beat.get('state'):8} {beat.get('job')} pid {beat.get('pid')}: "
+              f"{beat.get('done')} of {beat.get('planned')} done, last progress "
+              f"{(now - beat.get('last_progress', now)) / 60:.0f} min ago{waited}")
+
+
+def install() -> None:
+    units = Path.home() / ".config" / "systemd" / "user"
+    units.mkdir(parents=True, exist_ok=True)
+    (units / f"{TIMER_UNIT}.service").write_text(
+        "[Unit]\nDescription=nanocodec watchdog: stalled, waiting, dead or short jobs\n\n"
+        f"[Service]\nType=oneshot\nExecStart=-{sys.executable} {Path(__file__).resolve()} check\n")
+    (units / f"{TIMER_UNIT}.timer").write_text(
+        "[Unit]\nDescription=nanocodec watchdog, every minute\n\n"
+        "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=1min\nAccuracySec=10s\n\n"
+        "[Install]\nWantedBy=timers.target\n")
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "--user", "enable", "--now", f"{TIMER_UNIT}.timer"], check=True)
+    print(f"installed {TIMER_UNIT}.timer; alerts go to {heartbeat.alerts_file()} and "
+          f"`journalctl --user -t {heartbeat.JOURNAL_TAG}`")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("action", choices=("check", "status", "install"), nargs="?",
+                        default="check")
+    parser.add_argument("--no-legacy", action="store_true",
+                        help="heartbeats only (no log, disk, Jetson or build-box probes)")
+    args = parser.parse_args(argv)
+    directory = heartbeat.heartbeat_dir()
+    if args.action == "install":
+        install()
+        return 0
+    if args.action == "status":
+        status(directory, time.time())
+        return 0
+    problems = check(directory, legacy=not args.no_legacy)
+    for problem in problems:
+        print(f"{problem.kind} {problem.job}: {problem.message}")
+    if not problems:
+        print("OK")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

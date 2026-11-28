@@ -56,7 +56,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import fairness, gpuscore, jreal, rate_ladder, retention
+from . import fairness, gpuscore, heartbeat, jreal, rate_ladder, retention
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
 from .slots import available_slots
@@ -311,16 +311,29 @@ class Runner:
         lock = threading.Lock()
         stop = threading.Event()
 
+        # the job's heartbeat (nceval.heartbeat): every point has a result or a reason
+        beat = heartbeat.current()
+        beat.plan(len(jobs))
+        if skip:
+            beat.skip(len(skip), "not in the store (cached-only)")
+
         def measure(index: int) -> None:
             # encode-only (on a box): every point of the batch, whatever the early
             # stops on its missing results say (the PC decides; gpuscore)
             if stop.is_set() and not self.encode_only:
+                beat.skip(1, "stopped early (the run's verdict, or its failure)")
                 return
             try:
                 result = None if index in skip else self._measure_one(jobs[index])
             except BaseException:
                 stop.set()  # the run fails: start nothing more
                 raise
+            if index not in skip:
+                point = jobs[index][1]
+                if result is None:
+                    beat.skip(1, f"{point.clip.name}: refused or encoded only")
+                else:
+                    beat.progress(1, f"{point.clip.name} {getattr(point, 'kbps', '')}")
             with lock:
                 results[index] = result
                 done = key(index)

@@ -55,7 +55,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import checkrun, cloud, decision_cpu, interval, jreal, key_shares, levels, levers, pool
+from . import (checkrun, cloud, decision_cpu, heartbeat, interval, jreal, key_shares, levels,
+               levers, pool)
 from .cbr import DEFAULT_INTRA_PERIOD, Bench, Family, Point
 from .clips import Clip
 from .config import load_paths
@@ -449,4 +450,5 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with heartbeat.current():
+        main()

@@ -90,8 +90,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .screen import RUNG_PARAMS_FLAG
-from . import (checkrun, cloud, decision_cpu, interval, jreal, key_shares, levels, levers,
-               levers_ideas, pool)
+from . import (checkrun, cloud, decision_cpu, heartbeat, interval, jreal, key_shares, levels,
+               levers, levers_ideas, pool)
 from .cbr import DEFAULT_INTRA_PERIOD
 from .budget import MAX_MINUTES
 from .cloud import RUN_CAP_MINUTES, pinned_tree
@@ -1254,4 +1254,5 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    with heartbeat.current():
+        main(sys.argv[1:])
