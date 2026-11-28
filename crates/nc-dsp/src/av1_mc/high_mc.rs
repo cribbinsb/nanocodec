@@ -2228,7 +2228,8 @@ mod neon {
                 unsafe {
                     if taps.0[0] != 0 || taps.0[7] != 0 {
                         put_full_taps_sve2::<$w>(src, dst, h, taps, depth)
-                    } else if (taps.1[0] != 0 || taps.1[7] != 0) && *taps.0 == super::IDENTITY_TAPS
+                    } else if (taps.1[0] | taps.1[1] | taps.1[6] | taps.1[7]) != 0
+                        && *taps.0 == super::IDENTITY_TAPS
                     {
                         check_vertical_sve2::<$w>(src, (dst.0.len(), dst.1), h);
                         super::vertical_sve2::filter::<true, 7>(
