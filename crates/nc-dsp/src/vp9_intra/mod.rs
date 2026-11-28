@@ -8,7 +8,7 @@
 //! [`rows`] computes the same predictions as every directional mode really
 //! is: a short smoothed border (2- and 3-tap averages of the edges), of
 //! which every output row is a contiguous slice at a fixed offset. Its
-//! loops are over byte arrays, so each ISA's instantiation vectorises them.
+//! byte and word instances share the row layout and border arithmetic.
 
 mod reference;
 #[cfg(any(
@@ -28,11 +28,9 @@ mod neon;
 #[allow(unsafe_code)]
 mod simd128;
 
-use nc_common::BitDepth;
+use nc_common::{BitDepth, Sample};
 
 use crate::Isa;
-
-pub(crate) use reference::predict_at;
 
 /// Largest transform side.
 pub(crate) const MAX_SIDE: usize = 32;
@@ -84,9 +82,9 @@ impl Vp9IntraMode {
 /// VP9's fixed values (127 and 129 at 8 bits, `mid − 1` and `mid + 1` at
 /// any depth). `has_above`/`has_left` select the DC average.
 ///
-/// Contract: for sides above 4 the above-right samples repeat the last
-/// above one (`above[side + 1..=2 · side] == above[side]`), as VP9's
-/// `have_right` rule makes them; [`rows`] relies on it.
+/// VP9's `have_right` rule makes the above-right samples repeat the
+/// last above one when the side exceeds 4. The byte SIMD predictor
+/// expects that layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Vp9IntraEdges<T = u8> {
     /// Above-left, then the row above (twice the side).
@@ -117,16 +115,42 @@ pub(crate) fn kernel(isa: Isa) -> PredictFn {
     }
 }
 
+/// Word intra prediction at the coded depth.
+pub(crate) type PredictHighFn =
+    unsafe fn(Vp9IntraMode, usize, &Vp9IntraEdges<u16>, &mut [u16], BitDepth);
+
+/// The word kernel for a checked ISA.
+pub(crate) fn kernel_high(isa: Isa) -> PredictHighFn {
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 | Isa::Avx512 => avx2::predict_high,
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon | Isa::Sve2 => neon::predict_high,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => simd128::predict_high,
+        _ => reference::predict_at::<u16>,
+    }
+}
+
 /// The rounded 2-tap average.
 #[inline]
-fn avg2(a: u8, b: u8) -> u8 {
-    ((u16::from(a) + u16::from(b) + 1) >> 1) as u8
+fn avg2<T: Sample>(a: T, b: T) -> T {
+    if T::BYTES == 1 {
+        T::from_i32(i32::from((a.to_i32() as u16 + b.to_i32() as u16 + 1) >> 1))
+    } else {
+        T::from_i32((a.to_i32() + b.to_i32() + 1) >> 1)
+    }
 }
 
 /// The rounded [1, 2, 1] average.
 #[inline]
-fn avg3(a: u8, b: u8, c: u8) -> u8 {
-    ((u16::from(a) + 2 * u16::from(b) + u16::from(c) + 2) >> 2) as u8
+fn avg3<T: Sample>(a: T, b: T, c: T) -> T {
+    if T::BYTES == 1 {
+        let sum = a.to_i32() as u16 + 2 * b.to_i32() as u16 + c.to_i32() as u16;
+        T::from_i32(i32::from((sum + 2) >> 2))
+    } else {
+        T::from_i32((a.to_i32() + 2 * b.to_i32() + c.to_i32() + 2) >> 2)
+    }
 }
 
 /// The DC value: the rounded mean of the available edges, `mid` (128 at 8
