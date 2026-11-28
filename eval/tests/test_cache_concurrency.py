@@ -175,3 +175,11 @@ def test_a_result_without_xpsnr_serves_j_and_is_remeasured_only_for_xpsnr(tmp_pa
     stored.write_text(json.dumps({**without, "xpsnr_yuv": 38.0,
                                   "xpsnr_revision": REAL_XPSNR_REVISION}))
     assert bench._reusable(point, stored) is not None
+
+
+def test_an_empty_entry_left_by_a_restart_reads_as_not_written(tmp_path):
+    entry = tmp_path / "point.json"
+    entry.write_text("")
+    assert cachefile.read_json(entry) is None
+    cachefile.write_atomic(entry, '{"a": 1}')
+    assert cachefile.read_json(entry, "a") == 1
