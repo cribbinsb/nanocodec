@@ -229,6 +229,21 @@ tools/  eval/  docs/
   rows). The ledger is the one record: never a parallel markdown table
   (docs/PROCEDURES.md "Idea records").
 
+- **THE INCLUSION GATE: IMPROVES THE PARETO FRONT (owner, 2026-11-28, overrides every
+  other acceptance wording).** A stream- or speed-changing change is included only if it
+  moves its rung's measured speed-quality front forward: dJ + k·dCPU < 0 at the rung's
+  measured front slope k (`eval/configs/front_k.json`), on BOTH chips (c8i and c8g), with
+  quality and CPU from the SAME pinned, timed encodes, exactly as the benchmark times them.
+  Neutral or marginal is out: no "+0.3 %" allowance, no "no ladder holes" exception (a
+  failing rung is pinned off and goes on the remediation list). A missing quality or CPU
+  figure means no verdict, never "0 % CPU". (2026-11-24..28: the CPU half silently scored
+  0 % and three days of adoptions moved the front backwards:
+  docs/analysis/front-regression-rca-2026-11-28.md.)
+- **Every ledger row has quality AND cost (owner, 2026-11-28).** Each attempted or
+  adopted change in the ledger carries its quality figure and its CPU cost on both chips,
+  or a written reason why a cost is not needed (e.g. "exact: streams identical"). A row
+  with neither is an error, alerted by the watchdog.
+
 - **Speed and common sense (owner, 2026-11-11).** Check the one thing that
   covers this change's risk, first, then stop:
   - **Exact speed-ups need no speed proof (owner, 2026-11-16).** Proof is not needed
@@ -250,7 +265,7 @@ tools/  eval/  docs/
     preset bundle"):** size the check to the risk, never run the whole pool on every
     rung by default. Land on: a confident quick-screen win, no WORSE on the long windows
     run on a stratified ~10-12-clip subsample (one per pool class) at ONE key share on
-    the main rungs (medium + one fast), and dCPU within the rung's front slope. Changes
+    the main rungs (medium + one fast), and the inclusion gate above (priced). Changes
     that touch keys, RC or long-run behaviour need those long windows (a 150-frame screen
     has one key); others do not. Other rungs' long windows run after landing; pin off any
     that come out WORSE. Full-pool final checks are for milestones and releases only.
