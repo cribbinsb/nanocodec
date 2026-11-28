@@ -6,7 +6,7 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm_loadu_si128, _mm_storeu_si128, _mm256_add_epi32, _mm256_avg_epu16,
+    __m256i, _mm_loadu_si128, _mm_storeu_si128, _mm256_add_epi32, _mm256_avg_epu16,
     _mm256_castsi128_si256, _mm256_castsi256_si128, _mm256_extracti128_si256,
     _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_min_epu16,
     _mm256_packus_epi32, _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_set1_epi16,
@@ -119,8 +119,8 @@ pub(super) unsafe fn horizontal<const AVG: bool>(
                 let prior = if ds == WIDTH {
                     _mm256_loadu_si256(top_dst.cast())
                 } else {
-                    let top = _mm_loadu_si128(top_dst.cast::<__m128i>());
-                    let bottom = _mm_loadu_si128(top_dst.add(ds).cast::<__m128i>());
+                    let top = _mm_loadu_si128(top_dst.cast());
+                    let bottom = _mm_loadu_si128(top_dst.add(ds).cast());
                     _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(top), bottom)
                 };
                 _mm256_avg_epu16(prediction, prior)

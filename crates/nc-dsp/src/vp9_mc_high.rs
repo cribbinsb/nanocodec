@@ -383,8 +383,8 @@ mod x86 {
                     (horizontal, vertical),
                     average,
                     depth,
-                )
-            };
+                );
+            }
             return;
         }
         assert!(
