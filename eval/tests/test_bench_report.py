@@ -520,3 +520,49 @@ def test_a_long_window_serves_both_windows_and_counts_each_clip_once(tmp_path):
     assert set(ours["bd_by_window"]) == {30, 60}
     assert ours["bd_by_window"][60]["j"]["mean"] == pytest.approx(-30, abs=0.5)
     assert ours["compliance"]["points"] == 3 * len(RUNGS)   # whole encodes only
+
+
+def windowed_run(tmp_path):
+    """make_run with clip "a" coded at 60 frames serving windows 30 and 60, its per-frame
+    scores varying from frame to frame."""
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "ours": 0.3, "other": 0.1})
+
+    def lengthen(r):
+        if "|a|" in r["id"] and "frame_bytes" in r:
+            r["frame_bytes"] = r["frame_bytes"] * 2
+            r["per_frame"] = {k: [v * (1 + 0.01 * math.sin(i)) for i in range(60)]
+                              for k, v in r["pooled"].items()}
+        return r
+    rewrite_scores(run, lengthen)
+    jobs = json.loads((run / "jobs.json").read_text())
+    for j in jobs:
+        if j["input"] == "a":
+            j["frames"], j["windows"] = 60, [30, 60]
+    (run / "jobs.json").write_text(json.dumps(jobs))
+    return run
+
+
+def test_stored_window_means_give_the_report_of_the_per_frame_scores(tmp_path):
+    """score.py's `window_pooled` (stored, or added by backfill_window_means) and the report's
+    own means from the per-frame scores give the same report, and a record with them is read
+    without its per-frame arrays."""
+    import backfill_window_means
+    run = windowed_run(tmp_path)
+    before = json.dumps(report.report(run)["series"])
+    scores = run / "series" / "c8a" / "scores.jsonl"
+    scores.write_text(scores.read_text() + "\n")  # whole lines, as score.py writes them
+    jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+    changed, _ = backfill_window_means.backfill(scores, jobs)
+    assert changed == len(ZEROS + ("ours", "other")) * len(RUNGS)  # clip "a"'s records
+    line = next(raw for raw in scores.read_bytes().splitlines(keepends=True) if b"|a|" in raw)
+    full, trimmed = json.loads(line), json.loads(report.without_per_frame(line))
+    assert trimmed == {**full, "per_frame": None} and set(full["window_pooled"]) == {"30"}
+    assert json.dumps(report.report(run)["series"]) == before
+
+
+def test_the_bd_table_is_the_same_in_one_process_and_in_several(tmp_path, monkeypatch):
+    run = windowed_run(tmp_path)
+    monkeypatch.setattr(report, "WORKERS", 1)
+    one = json.dumps(report.report(run)["series"])
+    monkeypatch.setattr(report, "WORKERS", 3)
+    assert json.dumps(report.report(run)["series"]) == one

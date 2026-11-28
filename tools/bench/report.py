@@ -29,8 +29,11 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import gc
 import json
 import math
+import mmap
+import multiprocessing
 import sys
 from collections import defaultdict
 from collections.abc import Callable
@@ -47,6 +50,7 @@ import wholebox  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 from nceval import bdj  # noqa: E402
+import score  # noqa: E402  (after eval: score.py imports nceval)
 from nceval.metrics import weighted_yuv  # noqa: E402
 
 #: Section 9: curve rules (nceval.bdj, the one definition the dev screens share).
@@ -157,15 +161,32 @@ def check_structure(points: dict[str, dict[str, dict]]) -> dict:
             "unchecked_points": unchecked}
 
 
-def read_jsonl(path: Path, keep: Callable[[bytes], bool] = lambda line: True) -> list[dict]:
+def read_jsonl(path: Path, keep: Callable[[bytes], bool] = lambda line: True,
+               trim: Callable[[bytes], bytes] = lambda line: line) -> list[dict]:
     """A records file; a missing one is no records (V13 then names what is incomplete,
     rather than the report failing on a path). `keep` sees each raw line first: a line it
-    rejects is never decoded or parsed (the score records' per-frame arrays are most of the
-    report's input, and most of it is records the report does not use)."""
+    rejects is never decoded or parsed (most of the input is records the report does not
+    use). `trim` cuts what is not needed from a kept line before it is parsed."""
     if not path.exists():
         return []
     with path.open("rb") as f:
-        return [parse(line) for line in f if line.strip() and keep(line)]
+        return [parse(trim(line)) for line in f if line.strip() and keep(line)]
+
+
+#: A score record's per-frame arrays as score.py writes them (`json.dumps`): an object of
+#: number lists, so the first closing brace after its start closes it.
+PER_FRAME_START = b'"per_frame": {'
+
+
+def without_per_frame(line: bytes) -> bytes:
+    """A score record's line with its per-frame arrays replaced by null, when the record also
+    holds its windows' means (`window_pooled`, score.py): those arrays are nine tenths of a
+    record, and the report reads nothing else from them."""
+    start = line.find(PER_FRAME_START)
+    if start < 0 or b'"window_pooled"' not in line:
+        return line
+    end = line.index(b"}", start + len(PER_FRAME_START))
+    return line[:start] + b'"per_frame": null' + line[end + 1:]
 
 
 def parse(line: bytes) -> dict:
@@ -177,6 +198,23 @@ def parse(line: bytes) -> dict:
         return orjson.loads(line)
     except orjson.JSONDecodeError:
         return json.loads(line)
+
+
+def records_containing(path: Path, needle: bytes) -> list[dict]:
+    """The records of a records file whose line holds `needle`, in file order, found by
+    searching the whole file rather than reading it line by line (a few refusals among
+    gigabytes of scores)."""
+    if not path.exists() or not path.stat().st_size:
+        return []
+    out = []
+    with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        at = m.find(needle)
+        while at >= 0:
+            start, end = m.rfind(b"\n", 0, at) + 1, m.find(b"\n", at)
+            end = len(m) if end < 0 else end
+            out.append(parse(m[start:end]))
+            at = m.find(needle, end)
+    return out
 
 
 #: How box.py and score.py start every job record's line (`json.dumps` keeps the id first).
@@ -249,7 +287,7 @@ def load_series(run: Path, jobs: dict[str, dict],
         else:
             encodes = [r for r in records if is_job(r)]
         scores: dict[str, dict] = {}
-        for r in read_jsonl(series_dir / "scores.jsonl", with_id_in(jobs)):
+        for r in read_jsonl(series_dir / "scores.jsonl", with_id_in(jobs), without_per_frame):
             # a later record wins, but a refusal never displaces a valid score of the same id
             # (2026-11-26: a pass that raced a merge found the stream moved and recorded it
             # refused after another pass had scored it)
@@ -640,9 +678,6 @@ def fraction(fps: str) -> float:
 #: BP-4.0 windows (D7): a point coded at a long window also serves the short window, its first
 #: frames. Its curve on a clip is then keyed `clip@frames` (WINDOW_SEP); `base_clip` undoes it.
 WINDOW_SEP = "@"
-#: The pooled metrics a window recomputes from the per-frame scores: libvmaf's pooled value is
-#: the per-frame mean (score.py), so the mean of a window's first frames is its pooled value.
-POOLED_KEYS = ("psnr_y", "psnr_u", "psnr_v", "vmaf_v1", "ms_ssim")
 
 
 def base_clip(name: str) -> str:
@@ -655,15 +690,14 @@ def served_windows(p: dict) -> list[int]:
 
 
 def with_window_pooled(p: dict) -> dict:
-    """The point with its per-frame scores replaced by what the report reads of them: the
-    pooled metrics of each shorter window it serves (`window_pooled`, {frames: pooled}). The
-    per-frame arrays are most of a point's memory and are not needed past this."""
+    """The point with the pooled metrics of each shorter window it serves (`window_pooled`,
+    {frames: pooled}) and without its per-frame scores: the means score.py stored, or, for a
+    record scored before it stored them, the same means computed here (score.window_pooled).
+    The per-frame arrays are most of a point's memory and are not needed past this."""
     per_frame = p.pop("per_frame", None)
-    p["window_pooled"] = {
-        frames: {k: float(np.mean(per_frame[k][:frames])) for k in POOLED_KEYS
-                 if per_frame.get(k)}
-        for frames in served_windows(p)
-        if frames != p["frames"] and per_frame and len(p["frame_bytes"]) >= frames}
+    stored = score.window_pooled({**p, "per_frame": per_frame}, p) if per_frame else \
+        p.get("window_pooled", {})
+    p["window_pooled"] = {int(frames): pooled for frames, pooled in stored.items()}
     return p
 
 
@@ -829,14 +863,82 @@ def clip_table(fam: dict[str, dict[str, list[dict]]],
             table.view.append(clip)
         except bdj.CurveRefusal as refusal:
             table.out_of_view[clip] = str(refusal)
-    for family in fam:
-        for clip in table.view:
-            try:
-                table.logs[family][clip], table.overlaps[family][clip] = clip_logs(
-                    fam, zero, family, clip)
-            except CurveRefusal as why:
-                table.missing[family][clip] = str(why)
+    families = list(fam)
+    rows = per_family(_family_rows, families, fam, zero, table.view)
+    # filled in the serial order (family, then clip), so every later iteration is the same
+    for family, (logs, overlaps, missing, dropped) in zip(families, rows):
+        if logs:
+            table.logs[family], table.overlaps[family] = logs, overlaps
+        if missing:
+            table.missing[family] = missing
+        DROPPED.update(dropped)
     return table
+
+
+#: `--workers`: the processes the per-family work runs in (the BD table and the compliance
+#: figures: each family's are independent; ~145,000 BDs over ~1,000 families in the history
+#: report). At most 8, the shared machine's limit for one agent's job beside others
+#: (CLAUDE.md "Load"). The bootstrap stays in the report's process: its seeded draws are
+#: one sequence.
+WORKERS = 8
+#: Families per task handed to a worker: few enough tasks to keep the hand-over cheap, enough
+#: to balance families of very different clip counts.
+FAMILIES_PER_TASK = 8
+#: What `per_family`'s function reads (its `inputs`), inherited by the forked workers.
+_WORKER_INPUT: tuple = ()
+
+
+def _set_worker_input(*inputs) -> None:
+    global _WORKER_INPUT
+    _WORKER_INPUT = inputs
+
+
+def per_family(work: Callable, families: list[str], *inputs) -> list:
+    """[work(family) for family in families], in WORKERS forked processes that share `inputs`
+    (read by `work` from _WORKER_INPUT), or in this process with one worker."""
+    try:
+        if WORKERS > 1 and len(families) > 1:
+            # gc.freeze keeps each worker's collector from touching (and so copying) every
+            # object it inherits
+            gc.freeze()
+            context = multiprocessing.get_context("fork")
+            with context.Pool(WORKERS, _set_worker_input, inputs) as pool:
+                return pool.map(work, families, chunksize=FAMILIES_PER_TASK)
+        _set_worker_input(*inputs)
+        return [work(family) for family in families]
+    finally:
+        gc.unfreeze()
+        _set_worker_input()
+
+
+def _family_rows(family: str) -> tuple[dict, dict, dict, set]:
+    """One family's clip logs, overlaps and missing clips over the view (`clip_logs`), and the
+    envelope points it dropped."""
+    global DROPPED
+    fam, zero, view = _WORKER_INPUT
+    logs, overlaps, missing = {}, {}, {}
+    outer, DROPPED = DROPPED, set()  # `envelope` counts this family's drops here
+    try:
+        for clip in view:
+            try:
+                logs[clip], overlaps[clip] = clip_logs(fam, zero, family, clip)
+            except CurveRefusal as why:
+                missing[clip] = str(why)
+        return logs, overlaps, missing, DROPPED
+    finally:
+        DROPPED = outer
+
+
+def _family_compliance(family: str) -> tuple[dict | None, dict | None]:
+    """A CBR family's compliance on its own clips (whole encodes only) and, when it lost
+    clips, its exclusion check; None for each otherwise."""
+    fam, logs, missing, init_s = _WORKER_INPUT
+    own = sorted(logs.get(family, {}))
+    if not own or fam[family][own[0]][0]["mode"] != "cbr":
+        return None, None
+    lost = missing.get(family, {})
+    return (compliance([p for c in own for p in fam[family][c] if not p.get("prefix")], init_s),
+            exclusion_check(fam, family, lost, logs, init_s) if lost else None)
 
 
 def overlap_figures(overlaps: dict[str, float], clips: list[str]) -> dict:
@@ -997,7 +1099,7 @@ def encoder_failures(runs: list[Path], keep=lambda job_id: True) -> dict[str, di
     hashes: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for run in runs:
         for series_dir in (run / "series").iterdir():
-            for r in read_jsonl(series_dir / "scores.jsonl", lambda line: b'"refused"' in line):
+            for r in records_containing(series_dir / "scores.jsonl", b'"refused"'):
                 if str(r.get("refused", "")).startswith("V9") \
                         and not infrastructure_failure(str(r["refused"])):
                     refusals[r["id"]] = r["refused"]
@@ -1229,6 +1331,8 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
         common = common_clips(view, logs, sorted(fam))
         if not common:
             raise ReportRefusal(f"V14: {series}: the common set is empty (a finding: report it)")
+        figures = dict(zip(fam, per_family(_family_compliance, list(fam), fam, logs, missing,
+                                           init_s)))
         rng = np.random.default_rng(BOOTSTRAP_SEED)
         rows = {}
         for family in sorted(fam):
@@ -1236,7 +1340,6 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
             if not own:
                 rows[family] = {"clips": 0, "missing": missing[family]}
                 continue
-            mode = fam[family][own[0]][0]["mode"]
             label = own_clip_row(family)
             # BP-3.3: the headline averages every family over the SAME clips, the common set;
             # an own-clips row, which does not define that set, is shown on its own clips,
@@ -1260,11 +1363,8 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
                 "speed_mpix_per_cpu_s": speed(fam[family], head) if head else None,
                 "speed_clips": sum(any(not p.get("untimed") for p in fam[family][c]) for c in head),
                 "speed_raw_mpix_per_cpu_s": speed(fam[family], head, "cpu_s") if head else None,
-                "compliance": compliance([p for c in own for p in fam[family][c]
-                                          if not p.get("prefix")], init_s)
-                if mode == "cbr" else None,
-                "exclusion_check": exclusion_check(fam, family, missing[family], logs, init_s)
-                if missing[family] and mode == "cbr" else None}
+                "compliance": figures[family][0],
+                "exclusion_check": figures[family][1]}
         out["series"][series] = {"view_clips": len(view), "common_clips": len(common),
                                  "curve_rules": {"min_points": MIN_POINTS,
                                                  "thin_overlap_under": THIN_OVERLAP},
@@ -1294,6 +1394,7 @@ def lost_clips(s: dict) -> None:
 
 
 def main() -> int:
+    global SPEED_UNCHECKED, ENVELOPE, WORKERS
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("runs", type=Path, nargs="*")
     ap.add_argument("--parts", type=Path,
@@ -1313,10 +1414,12 @@ def main() -> int:
     ap.add_argument("--subset", type=Path,
                     help="only the clips of this clip-set file, in every run and part (e.g. "
                          "eval/clipset/fast-subset.json; procedure section 14)")
+    ap.add_argument("--workers", type=int, default=WORKERS,
+                    help=f"processes for the BD table (default {WORKERS}; 1: in this process)")
     ap.add_argument("--speed-unchecked", action="store_true",
                     help="V6 failures label speed provisional instead of refusing")
     a = ap.parse_args()
-    global SPEED_UNCHECKED, ENVELOPE
+    WORKERS = a.workers
     SPEED_UNCHECKED = a.speed_unchecked
     ENVELOPE = not a.no_envelope
     try:
