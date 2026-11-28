@@ -74,6 +74,12 @@ pub fn error_gap_offset(error_ratio: Option<f64>, slope: f32, pivot_db: f32) -> 
     })
 }
 
+/// What a unit of chroma squared error is worth against luma's under
+/// PSNR-YUV (6:1:1 in dB) per unit of `MSE_Y / MSE_C`, for 4:2:0: a plane's
+/// PSNR moves by its SSE change over its own MSE, chroma weighs 1/6 of luma
+/// per plane and has a quarter of its samples, so 4/6.
+pub const PSNR_YUV_CHROMA_GAIN: f32 = 4.0 / 6.0;
+
 /// Chroma's squared-error weight against luma's for a frame whose last
 /// measured luma/chroma error ratio is `error_ratio`: the ratio times
 /// `gain` (PSNR-YUV values chroma error at about 4/6 of it), within

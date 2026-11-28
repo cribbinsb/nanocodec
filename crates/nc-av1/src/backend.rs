@@ -412,6 +412,12 @@ struct LayerGrids {
     committed_cdef_memory: CdefMemory,
     /// The kind of the last committed frame.
     committed_kind: FrameKind,
+    /// `MSE_Y / MSE_C` of the last committed frame of this layer
+    /// (`nc_encoder::plane_error_ratio`), measured while
+    /// `quant.rd_trim_chroma` prices chroma by it.
+    chroma_error_ratio: Option<f64>,
+    /// The ratio of the frame being coded, kept once it is committed.
+    frame_chroma_error_ratio: Option<f64>,
 }
 
 impl LayerGrids {
@@ -432,6 +438,8 @@ impl LayerGrids {
             cdef_memory: CdefMemory::default(),
             committed_cdef_memory: CdefMemory::default(),
             committed_kind: FrameKind::Key,
+            chroma_error_ratio: None,
+            frame_chroma_error_ratio: None,
         }
     }
 }
@@ -935,6 +943,16 @@ nc_encoder::param_group! {
         // others better); host instructions +0.36% (crowd09 q180): J = -1.58.
         chroma_delta_q: -32.0, [-64.0, 63.0],
             "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
+        // As AV2's and VP9's (`nc_encoder::coarse_chroma_extra`): a qindex
+        // offset is a step ratio that grows towards fine quantisers (-32 is
+        // 1.6-1.8x on the ladder, 2.1x at qindex 55 and 5x at 33), so one
+        // value over-codes chroma at high rates. Off (0) by default.
+        chroma_delta_q_coarse: 0.0, [-64.0, 0.0],
+            "extra chroma qindex offset reached at av1.chroma_delta_q_coarse_end, ramped linearly from zero at av1.chroma_delta_q_coarse_start (0 off): with av1.chroma_delta_q 0, chroma is finer only at coarse quantisers",
+        chroma_delta_q_coarse_start: 120.0, [0.0, 255.0],
+            "frame qindex at which av1.chroma_delta_q_coarse starts to apply",
+        chroma_delta_q_coarse_end: 180.0, [1.0, 255.0],
+            "frame qindex from which the whole av1.chroma_delta_q_coarse applies",
         chroma_noise_scale: 2.0, [0.0, 32.0],
             "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
         // Default 1 with energy 0.25 (quality point, PROCEDURES "Preset
@@ -2308,8 +2326,15 @@ impl CodecBackend for Av1Backend {
                     .is_some_and(|link| held(link.slot)));
         self.set_rounding();
 
+        let p = &self.params;
+        let coarse = nc_encoder::coarse_chroma_extra(
+            self.frame_q_idx as f32,
+            p.chroma_delta_q_coarse,
+            p.chroma_delta_q_coarse_start,
+            p.chroma_delta_q_coarse_end,
+        );
         self.frame_chroma_delta_q = noise_adapted_chroma_delta(
-            self.params.chroma_delta_q,
+            self.params.chroma_delta_q + coarse,
             self.noise_sigma,
             self.params.chroma_noise_scale,
         );
@@ -2520,6 +2545,10 @@ impl CodecBackend for Av1Backend {
         if (recon.width(), recon.height()) != (self.grids.width, self.grids.height) {
             recon.replicate_beyond(self.grids.width, self.grids.height);
         }
+        if self.chroma_trim.is_some() {
+            self.grids.frame_chroma_error_ratio =
+                nc_encoder::plane_error_ratio(&self.dsp, source, recon);
+        }
         if let Some(grain) = &mut self.grain {
             let reference =
                 (self.kind == FrameKind::Inter).then_some(self.references.reference.slot as u8);
@@ -2629,6 +2658,9 @@ impl CodecBackend for Av1Backend {
 
     fn commit_frame(&mut self) {
         self.cdef_outcome.commit();
+        if let Some(ratio) = self.grids.frame_chroma_error_ratio.take() {
+            self.grids.chroma_error_ratio = Some(ratio);
+        }
         // A key unit carried the message (`write_encoder_info`): a re-coded
         // key writes it again, only a committed one counts.
         if self.kind == FrameKind::Key {
@@ -6295,25 +6327,36 @@ impl Av1Backend {
     /// approximation of the coded-block flag's price only).
     /// The rate-aware trimming of a transform block of `plane` and its λ:
     /// luma while the trellis is off (`quant.rd_trim`), inter chroma while
-    /// no chroma trellis prices it (`quant.rd_trim_chroma`).
+    /// no chroma trellis prices it (`quant.rd_trim_chroma`). Chroma's λ is
+    /// divided by what its squared error is worth against luma's under
+    /// PSNR-YUV at the last frame's plane errors
+    /// (`nc_encoder::adaptive_error_weight`): at the ladder's rates chroma
+    /// is far cleaner than luma and each unit of its error is worth several
+    /// of luma's, at fine quantisers the two approach each other.
     fn rd_trim_for(
         &self,
         plane: PlaneIndex,
         prediction: &Prediction<'_>,
     ) -> Option<(nc_encoder::RateTrim, f64)> {
-        let trim = if plane == PlaneIndex::Y {
-            self.rd_trim.filter(|_| self.trellis.is_none())
-        } else {
-            // Inter chroma's plain levels, unless the trellis prices them.
-            let inter = matches!(
-                prediction,
-                Prediction::Inter { .. } | Prediction::Compound(_)
-            );
-            let chroma_trellis = self.trellis.is_some_and(|t| t.chroma_scale.is_some());
-            self.chroma_trim.filter(|_| inter && !chroma_trellis)
+        let key = self.kind == FrameKind::Key;
+        let lambda = f64::from(self.lambda());
+        if plane == PlaneIndex::Y {
+            let trim = self
+                .rd_trim
+                .filter(|t| self.trellis.is_none() && t.covers(key))?;
+            return Some((trim, lambda));
         }
-        .filter(|t| t.covers(self.kind == FrameKind::Key))?;
-        Some((trim, f64::from(self.lambda())))
+        let inter = matches!(
+            prediction,
+            Prediction::Inter { .. } | Prediction::Compound(_)
+        );
+        let chroma_trellis = self.trellis.is_some_and(|t| t.chroma_scale.is_some());
+        let trim = self
+            .chroma_trim
+            .filter(|t| inter && !chroma_trellis && t.covers(key))?;
+        let ratio = self.grids.chroma_error_ratio?;
+        let weight = nc_encoder::adaptive_error_weight(nc_encoder::PSNR_YUV_CHROMA_GAIN, ratio);
+        Some((trim, lambda / weight))
     }
 
     /// The transform type of `plane`'s transform `tx` of the block being

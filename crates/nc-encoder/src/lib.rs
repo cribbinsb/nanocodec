@@ -158,8 +158,8 @@ pub use cdef_search::{
     select_strength_sets,
 };
 pub use chroma_offset::{
-    adaptive_error_weight, coarse_chroma_extra, error_gap_offset, noise_attenuated_chroma_offset,
-    plane_error_ratio,
+    PSNR_YUV_CHROMA_GAIN, adaptive_error_weight, coarse_chroma_extra, error_gap_offset,
+    noise_attenuated_chroma_offset, plane_error_ratio,
 };
 pub use coded_groups::CodedGroups;
 pub use config::{
