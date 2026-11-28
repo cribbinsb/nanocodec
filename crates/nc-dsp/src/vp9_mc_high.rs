@@ -39,6 +39,9 @@ mod neon4;
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 mod sve2;
 
+#[cfg(target_arch = "x86_64")]
+mod x86_h8;
+
 const IDENTITY_TAPS: [i16; VP9_TAPS] = [0, 0, 0, 128, 0, 0, 0, 0];
 /// Index of the tap that multiplies the predicted sample itself.
 const FILTER_CENTER: usize = VP9_TAPS_BEFORE + 1;
@@ -396,11 +399,20 @@ mod x86 {
         } else {
             vertical
         };
+        let full_horizontal = vertical_identity
+            && super::tap_pair_count(taps) == 4
+            && src.len() >= (height + super::VP9_TAPS_BEFORE - 1) * ss + 2 * WIDTH;
         let src = (src.as_ptr(), ss);
         let dst = (dst.as_mut_ptr(), ds);
         // SAFETY: the ISA, complete tap footprint and even height are checked.
         unsafe {
-            if average {
+            if full_horizontal {
+                if average {
+                    super::x86_h8::horizontal::<true>(src, dst, height, taps, depth);
+                } else {
+                    super::x86_h8::horizontal::<false>(src, dst, height, taps, depth);
+                }
+            } else if average {
                 mono_put_halves::<I16x16, WIDTH, true>(
                     src,
                     dst,
