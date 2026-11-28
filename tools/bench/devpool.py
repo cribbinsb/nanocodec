@@ -54,9 +54,11 @@ DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 POOL = DATA / "bench" / "devscreen" / "pool"
 #: The chips' timing boxes (the benchmark's two series).
 TYPES = {"c8i": "c8i.2xlarge", "c8g": "c8g.2xlarge"}
-DEFAULT_BOXES = 6
-#: aws_warm.py's idle stop.
-IDLE_MINUTES = 20
+#: 12 a chip: 192 spot vCPU over both chips, under the 200-vCPU run cap (cpu_ab_shard.MAX_RUN_VCPUS);
+#: cost is set by the work, not the box count, while boxes idle-stop quickly (2026-11-28).
+DEFAULT_BOXES = 12
+#: Idle stop: half aws_warm.py's 20 min, so a large pool never sits idle.
+IDLE_MINUTES = 10
 #: Per box: a spend cap and a lifetime; its slot replaces it when it ends. The session refuses
 #: a cap under its worst case, the spot price cap times the lifetime (2026-11-28 21:03:
 #: c8i.2xlarge $0.106/h, c8g.2xlarge $0.125/h: $0.21 and $0.25 for 2 h; a $0.25 cap refused
@@ -65,7 +67,7 @@ BOX_BUDGET_USD = 0.32
 BOX_LIFETIME_MIN = 120
 #: The pool's fleet budget per chip by default (replacements included): every running box's
 #: cap is counted (fleet.Fleet.may_launch), so it must hold DEFAULT_BOXES caps.
-FLEET_BUDGET_USD = 2.0
+FLEET_BUDGET_USD = 8.0
 #: Units a box holds not yet coded: the one it codes and the next, so a screen's 12 units
 #: spread over the pool instead of filling the first box's inbox.
 INBOX_UNITS = 2
