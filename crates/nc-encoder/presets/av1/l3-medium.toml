@@ -72,3 +72,9 @@ rate.cadence_leaf_penalty = 1
 rate.in_frame = 0
 # The split override (2026-11-27) is not screened on this layered preset: the old value.
 planner.split_override = 0
+# The key-frame intra bundle of 2026-11-28 (docs/analysis/av1-key-intra-2026-11-28.md)
+# is not screened on this layered preset: the old values.
+av1.keyframe_tx_type_search = 0
+av1.keyframe_chroma_modes = 0
+av1.restoration = 0
+av1.restoration_luma_taps = 7

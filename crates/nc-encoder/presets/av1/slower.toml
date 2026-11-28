@@ -78,3 +78,7 @@ rate.in_frame = 0
 persist.reuse_keys = 2
 # The split override (2026-11-27) is off here: final 600f +0.11 % J [+0.03, +0.20] (1/150).
 planner.split_override = 0
+# Key-frame rectangles with the key RD search, part of the 2026-11-28 key-frame intra
+# bundle (docs/analysis/av1-key-intra-2026-11-28.md): quick L1 J -0.75 % with the bundle.
+planner.key_rd_shapes = 1
+av1.key_rect_partitions = 1

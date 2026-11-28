@@ -308,3 +308,9 @@ fixed_qp.light.planner.depth_removal_min_quantizer = 0.8
 rate.in_frame = 0
 # The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
 persist.reuse_keys = 2
+# The key-frame intra bundle of 2026-11-28 (docs/analysis/av1-key-intra-2026-11-28.md)
+# is not adopted on this rung (whole-encode CPU +1.2 / +2.1 % against its front slope k 0.43): the old values.
+av1.keyframe_tx_type_search = 0
+av1.keyframe_chroma_modes = 0
+av1.restoration = 0
+av1.restoration_luma_taps = 7

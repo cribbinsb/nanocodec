@@ -1,5 +1,27 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Key frames against SVT-AV1 v4.3: chroma modes, key restoration (2026-11-28, av1-key-intra)
+
+Full record: `docs/analysis/av1-key-intra-2026-11-28.md`.
+
+- **The fast key loop** (`~/nanocodec-data/scratch/av1-key-intra/`: `kloop.py`, `krep.py`,
+  `kstat.py`, `run.sh N`): ten clips' key frames coded alone at nine quantizers on the build box,
+  J of PSNR-YUV / VMAF v1 / MS-SSIM, key CPU, SVT-AV1 v4.3.0 (the benchmark's `SvtAv1EncApp`) and
+  optionally a dav1d decode check; 10-60 s an iteration. Use it before any pool screen of a key
+  idea. SVT v4.3 p8's key is level with our medium on J; its lead is at 1.4-3x our key CPU, in luma.
+- **`nanocodec stat` tallies AV1 tools** (`decoder/tile/analysis.rs`): y/uv modes, angle deltas,
+  filter intra, palette, CfL, block and transform sizes and types, coefficient bits per plane,
+  header tool flags, area-weighted: compare two encoders' keys tool by tool.
+- **`av1.keyframe_chroma_modes`** (`backend/key_chroma.rs`, default 0): key chroma among DC, CfL
+  and the luma mode, by the transform-domain estimate (`plane_residual_rd`, any plane); 2 offers
+  every luma mode (chroma edges take the luma block's availability,
+  `LumaIntra::subsampled_edges`). CfL then competes on coded cost, not prediction gain.
+- **`av1.restoration` 2**: Wiener restoration on key frames only; 5 luma taps
+  (`restoration_luma_taps` 5) beat 7 on keys.
+- Candidate bundle (stage 3 at the time of writing): `keyframe_tx_type_search` 1,
+  `restoration` 2, `restoration_luma_taps` 5, `keyframe_chroma_modes` 2 on every rung, slower also
+  key rectangles.
+
 ## RD partition search: node trials (2026-11-21, `rd-split-carry`)
 
 The engine's RD partition search (`planner.rd_split`, `nc-encoder/src/rd_split.rs`; VVC Slow

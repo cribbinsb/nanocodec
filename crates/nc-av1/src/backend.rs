@@ -1506,6 +1506,20 @@ impl CodecBackend for Av1Backend {
         // [-0.49, -0.11] BETTER, no guards.
         ("av1.cdef_search_row_step", 1.0),
         ("av1.keyframe_cfl", 1.0),
+        // Key-frame intra bundle (docs/analysis/av1-key-intra-2026-11-28.md):
+        // the transform-type estimate, chroma modes by coded cost, Wiener
+        // restoration on keys only with 5 luma taps (SVT's key filter). Fast
+        // key loop (one key, 10 clips) medium J -2.1 at 1.24x key CPU;
+        // nceval.quick L1 (draw 2026-11-28) medium -0.66 [-1.07, -0.29],
+        // veryfast -0.51, fast -0.97, slow -0.88, slower (+ rectangles) -0.75,
+        // pulses <= +0.00 dB; whole-encode dCPU (aws_cpu_ab, both key shares)
+        // medium +0.7 / +0.2 %, fast +1.8 / +1.2 %, slow +3.3 / +2.9 %, slower
+        // +7.1 / +4.8 %, veryfast -0.6 / +1.2 %, each within its front slope;
+        // faster (+1.2 / +2.1 % at k 0.43) is not, and pins the old values.
+        ("av1.keyframe_tx_type_search", 1.0),
+        ("av1.keyframe_chroma_modes", 2.0),
+        ("av1.restoration", 2.0),
+        ("av1.restoration_luma_taps", 5.0),
         // Periodic keys planned 3 QP units finer than the inter level, adopted
         // with the key-frame RD partition search (3ebca4466). The search itself
         // is off at medium (reverted 2026-11-22): on the published front's chart
