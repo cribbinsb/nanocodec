@@ -409,3 +409,80 @@ high ladder (4-9 Mbit/s at 720p) lies above the pool's rates, and its metric has
 even the 14..22 ramp, which leaves QP 22 and above unchanged, loses on L1. Why J prefers
 the finer offset at fine QPs is not measured here. Unlike AV1, these codecs already have a
 chroma rate mechanism (section 8). Streams unchanged; box time about 25 min, under $0.10.
+
+## 10. The H.264, HEVC and VVC chroma "overspend": a metric artefact
+
+Question: why does coarser chroma (offset 0) win the section 8 loop at high rate
+(BD -6.6 / -5.4 / -1.6 %) but every quantiser ramp of it lose on the pool (section 9)?
+Is it the offset, or chroma's rate-distortion handling?
+
+**Method.** The same loop (section 1 clips and ladders, benchmark CBR conditions, one key
+per 150 frames), plus three box-resident clips from the classes that lost on the pool,
+coded on the pool ladder: drone (roundabout c001, 212-849 kbit/s), static (otw homes390)
+and crowd (MOT17-09), both at 300-1200 kbit/s. Every frame is scored with the full J set:
+libvmaf VMAF v1.0.16_3d0h with its four features and float_ms_ssim, plus PSNR-YUV 6:1:1
+in dB from the encoder's SSE log, as `nceval.metrics` computes them. J is the mean of the
+three BDs. Arms: H.264 and HEVC Medium `chroma_qp_offset` 0, VVC Medium +2, each against
+main at ab0a8aac1. 252 encodes, 6.5 min of build-box time, about $0.10. Scripts:
+`~/nanocodec-data/scratch/chroma-cause/` (`loopj.py`, `tabj.py`, `e1-out.json`; scratch).
+
+**VMAF v1 is not luma-only.** The pinned model's four features are CAMBI,
+`Speed_chroma_uv`, ADM3 and motion3. One of the four is a chroma feature, and the section 8
+loop dropped VMAF. Coarser chroma raises `speed_chroma_uv` by +0.5 to +1.7 at the low and
+pool rates, and VMAF falls by 0.3-1.1 points.
+
+**Offset 0 against the shipped offset, BD % (+ is worse):**
+
+| codec | ladder | J | PSNR-YUV | VMAF v1 | MS-SSIM |
+|---|---|---|---|---|---|
+| H.264 | low (268-800) | **+1.03** | +2.10 | +4.36 | -3.38 |
+| H.264 | pool clips | **+4.83** | +7.06 | +10.31 | -2.86 |
+| H.264 | high (2.7-9 M) | -7.04 | -3.97 | -2.92 | -14.22 |
+| HEVC | low | **+1.09** | +2.97 | +4.29 | -3.97 |
+| HEVC | pool clips | **+4.68** | +7.44 | +9.40 | -2.80 |
+| HEVC | high | -2.39 | -0.67 | +3.07 | -9.56 |
+| VVC (+2) | low | **+1.10** | +1.86 | +3.82 | -2.36 |
+| VVC (+2) | pool clips | **+3.94** | +4.85 | +8.27 | -1.31 |
+| VVC (+2) | high | -0.50 | +0.18 | +1.49 | -3.17 |
+
+Pool clips per codec, H.264 | HEVC | VVC: static +12.5 | +9.7 | +6.1, drone +2.1 | +3.9 | +4.9,
+crowd -0.1 | +0.4 | +0.9. These match the pool's losing classes in section 9.
+
+**What decides the sign: saturation, not QP.** Offset 0 wins in J only where the base point
+is already near the top of VMAF (94.3-99.1) and chroma is within about 4-6 dB of luma. That
+covers every high-ladder clip except crosswalk on HEVC and VVC, which are neutral. Every
+point with VMAF at or below 93.3 loses. Only the high-rate gains are driven by MS-SSIM:
+there, its curve is so flat that a +0.3 dB luma gain is worth 10-21 % of rate. VMAF has
+saturated, so neither it nor its chroma feature moves. QP does not index this regime. Drone
+on the pool ladder codes P frames at QP 16-30, and 7-13 % of them are below QP 22 at its top
+two rungs, at VMAF 93: offset 0 loses there. Oldtown at QP 25 sits at VMAF 95.4 and gains
+11.8 %. This is why even the 14..22 ramp changed pool streams and lost.
+
+**Offset or RD handling.** The finer offsets are what J wants at the benchmark's rates in
+all three codecs. Their RD weights do not misprice chroma in the direction of overspend;
+if anything they undervalue it:
+
+- **What J values.** The PSNR-YUV third alone values a unit of chroma SSE at
+  (4/6)·MSE_Y/MSE_C of luma's (`nc_encoder::PSNR_YUV_CHROMA_GAIN`): 3.3-6.7 at the pool's
+  7-10 dB chroma-luma gaps. VMAF's chroma feature adds to that.
+- **What the codecs use.** HEVC and VVC weigh chroma at 2^((QpY - QpC)/3), about 2 at
+  offset -3 (HM's weight). H.264 Medium decides modes on luma alone (`h264.final_chroma` 0)
+  and handles chroma with `eliminate_chroma_ac`.
+- At high rate the gap shrinks to 4-6 dB, so chroma's PSNR-YUV worth falls to about 1.7-2.7
+  and VMAF stops responding. Only then is the fixed finer offset more than J pays for.
+
+**Not changed.**
+
+- **The high-rate regime lies above the benchmark ladder:** 4-9 Mbit/s at 720p,
+  VMAF 94-99. There, the gain is MS-SSIM's flat slope. A mechanism tuned to it would be
+  tuned to a metric artefact outside the ladder.
+- **The section 8/9 loop's high-ladder BDs overstate the case:** HEVC -5.4 is -2.4 under
+  full J, VVC -1.6 is -0.5. They should not be quoted as an overspend.
+- **A properly keyed version would need a saturation signal, not QP.** The previous
+  frame's chroma-luma gap (`nc_encoder::error_gap_offset`, as AV2 uses) separates the two
+  regimes only roughly here: losses at gaps of 5.9-10.9 dB, wins at 4.1-6.2 dB. It also
+  feeds back on itself, since coarser chroma shrinks the gap. It is queued in the ideas
+  ledger, not built.
+- **AV1 and VP9 keep their ramps** (section 8). They were pool winners on a different
+  cause: AV1's inter chroma had no rate check, and a qindex offset's step ratio grows at
+  fine quantisers.
