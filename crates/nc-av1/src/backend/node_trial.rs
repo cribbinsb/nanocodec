@@ -56,7 +56,7 @@ use super::delta_q::DeltaQ;
 use super::{CurrentBlock, MI_LOG2};
 use crate::cdf::CdfState;
 use crate::modeinfo::SavedCells;
-use crate::range_coder::{LiteralSlot, SymbolTail};
+use crate::range_coder::SymbolTail;
 
 /// The coded state of one node (buffers reused trial to trial).
 #[derive(Debug, Default)]
@@ -68,7 +68,7 @@ struct Snapshot {
     coeff_contexts: [Vec<u8>; 3],
     txfm_contexts: Vec<u8>,
     cdef_coded: Vec<u8>,
-    cdef_slot: Option<LiteralSlot>,
+    cdef_slot: Option<super::CdefIndexSlots>,
     segment_ids: Vec<u8>,
     delta_q: DeltaQ,
     /// The symbol log's length at the trial's start.

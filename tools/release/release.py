@@ -112,6 +112,10 @@ VERIFY_HEADS = {"streams": RUN / "verified-streams-head", "tests": RUN / "verifi
 VERIFY_LOGS = RUN / "land-logs"
 VERIFIED_LINE = re.compile(r"^== (streams|tests) verified: \S+ ([0-9a-f]{7,40})$")
 NC_REMOTE = DATA / "bin" / "nc-remote"
+#: A release stage's build-box job plan (nceval.launch): 4 release jobs to 2026-11-28 took
+#: 24-32 min.
+RELEASE_REMOTE_PLAN = ("--expect-minutes", "35", "--justify",
+                       "a release stage: the published build and its checks, once per release")
 CARGO = Path.home() / ".cargo" / "bin" / "cargo"
 MEMORY_SCOPE = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G",
                 "-p", "MemorySwapMax=0"]
@@ -762,7 +766,8 @@ class Release:
                 f"{REMOTE_OUT}/pgo/nanocodec && "
                 f"CARGO_TARGET_DIR=target/release-plain cargo build -q --release --bin nanocodec && "
                 f"cp target/release-plain/release/nanocodec {REMOTE_OUT}/plain/nanocodec")
-            run([str(NC_REMOTE), "run", "--worktree", str(self.tree), "--name", REMOTE_JOB,
+            run([str(NC_REMOTE), "run", *RELEASE_REMOTE_PLAN, "--worktree", str(self.tree),
+                 "--name", REMOTE_JOB,
                  "--sync", str(TRAIN_ZST_DIR), "--sync", str(tool), "--fetch", REMOTE_OUT,
                  "--", command],
                 log=self.log("pgo-x86_64"))
@@ -1038,7 +1043,7 @@ class Release:
             # build's streams), then every point of the chart, the references and zero
             # lines with ours (chart_refresh measures the main chart on boxes); the
             # refresh after the PGO builds finds them cached and only scans and times
-            commands = [("main-build", ["bash", "tools/dev/binary_for.sh", self.binary_short]),
+            commands = [("main-build", ["bash", "tools/dev/binary_for.sh", "--exact", self.binary_short]),
                         ("main-quality", [*main_refresh, "--families", families,
                                           "--metrics-only"])]
         commands.append(("chart-refresh", [*main_refresh, "--families", families, "--pgo"]))
@@ -1109,7 +1114,8 @@ class Release:
                     "--label", run_spec["label"],
                     *(a for param in run_spec["params"] for a in ("--param", param)),
                     "--workers", str(LENS_BOX_WORKERS)]) + ")")
-            jobs.append(shlex.join([str(NC_REMOTE), "run", "--worktree", str(self.tree),
+            jobs.append(shlex.join([str(NC_REMOTE), "run", *RELEASE_REMOTE_PLAN,
+                                    "--worktree", str(self.tree),
                                     "--name", f"release-lens-{index + 1}",
                                     "--sync", str(binaries), *fetch, "--",
                                     " && ".join(steps)]))
@@ -1383,7 +1389,8 @@ class Release:
             return {"published": True}
         # the dry run packages and builds every crate: on the build box (no .git there,
         # so cargo sees no dirty files)
-        run([str(NC_REMOTE), "run", "--worktree", str(self.tree), "--name", REMOTE_JOB,
+        run([str(NC_REMOTE), "run", *RELEASE_REMOTE_PLAN, "--worktree", str(self.tree),
+             "--name", REMOTE_JOB,
              "--", f"bash {script}"], log=self.log("crates-dry-run"))
         return {"published": False, "dry_run": "passed"}
 

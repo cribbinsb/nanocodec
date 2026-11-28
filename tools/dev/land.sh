@@ -35,9 +35,9 @@
 # to land; after a landing it is moved to the new head when it was clean at an
 # older commit (a stale index otherwise failed every later fast-forward).
 #
-# The pre-land cargo calls share one warm target dir, LAND_TARGET_NAME under
-# ~/nanocodec-data/targets, taken by one lander at a time (a flock; landers
-# already queue on the ref swap), at most LAND_BUILD_JOBS jobs, each cargo
+# The pre-land cargo calls share LAND_SLOTS warm target dirs, LAND_TARGET_NAME-N under
+# ~/nanocodec-data/targets, each taken by one lander at a time (a flock; a waiter takes
+# whichever frees first), at most LAND_BUILD_JOBS jobs, each cargo
 # call in a scope of LAND_MEM_MAX (throttled from LAND_MEM_HIGH). 2026-11-27:
 # landers checking from their own cold target dirs, several at once at 4-6.6 GB
 # of rustc each, ran the PC out of memory.
@@ -58,13 +58,18 @@ MAX_ATTEMPTS=20
 DEFAULT_BUILD_JOBS=8  # the per-agent cap (CLAUDE.md "Working in parallel")
 #: The pre-land checks' shared target dir (under targets/), jobs and memory (header).
 LAND_TARGET_NAME=land-shared
+LAND_SLOTS=2
 LAND_BUILD_JOBS=8
-LAND_MEM_MAX=8G
-LAND_MEM_HIGH=7G
+# nc-dsp's test build needs about 8-10 GB; at 8G/7G it crawled in reclaim (14+ min per lander,
+# 2026-11-27). Landers run one at a time, so 15G stays well inside the PC's 60 GB.
+LAND_MEM_MAX=15G
+LAND_MEM_HIGH=13G
 DEFAULT_CHECK_BUDGET=90
 DEFAULT_PYTEST_WORKERS=4
 #: Seconds the revert guard may take (git blame of the touched files).
 GUARD_TIMEOUT=60
+#: Seconds between a waiting lander's tries for a free shared target slot.
+SLOT_POLL_SECONDS=2
 #: Seconds a lander waits to resync the integration worktree (a few git calls).
 SYNC_LOCK_TIMEOUT=30
 #: First-parent commits searched for the one a stale integration index matches.
@@ -76,6 +81,8 @@ LOG_DAYS=3
 
 main() {
     data_root=${NC_DATA_ROOT:-$HOME/nanocodec-data}
+    # this tree (its eval package: nceval.heartbeat); the build box's copy has no git
+    repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
     mode=${NC_LAND_MODE:-fast}
     target=${NC_LAND_TARGET:-main}
     logs=$data_root/run/land-logs
@@ -137,11 +144,25 @@ main() {
                 "$(git log --oneline -1 HEAD)" "$target" $((SECONDS - began))
             conditions_notice "$base"
             sync_integration_tree
+            prebuild_stream_build "$base"
             exit 0
         fi
         printf '== %s moved (attempt %d): rebasing again\n' "$target" "$attempt"
     done
     die "$target kept moving: gave up after $MAX_ATTEMPTS attempts"
+}
+
+# A landing that changes the build: its aarch64 gate build is made now, in the background
+# on the build box (aws_cpu_ab.py prebuild), not by the first GPU-scored screen's encode
+# round, which waited 3-6 min for it (2026-11-28). Detached: landing never waits for it.
+prebuild_stream_build() {
+    git diff --quiet "$1" HEAD -- $(python3 -c 'import sys; sys.path.insert(0, "tools/dev")
+import chart_refresh; print(" ".join(chart_refresh.BUILD_INPUTS))') && return 0
+    mkdir -p "$data_root/run"
+    setsid nohup python3 tools/dev/aws_cpu_ab.py prebuild "$(git rev-parse HEAD)" \
+        >>"$data_root/run/prebuild.log" 2>&1 </dev/null &
+    printf '== aarch64 gate build of %s started in the background (%s)\n' \
+        "$(git rev-parse --short=9 HEAD)" "$data_root/run/prebuild.log"
 }
 
 # Our benchmark conditions changed (the lock moved): every dev baseline point is stale.
@@ -264,20 +285,85 @@ drop_site_commit() {
     git reset --quiet --hard HEAD~1
 }
 
+# One of the LAND_SLOTS shared pre-land targets for this lander's cargo checks.
+take_build_slot() {
+    local slot
+    mkdir -p "$data_root/locks"
+    # LAND_SLOTS shared targets, each taken by one lander at a time: two landers check at once
+    # (2 x LAND_MEM_MAX stays well inside the PC), the rest take whichever slot frees first
+    # (until 2026-11-28 a waiter queued on slot 1 alone while slot 2 sat free).
+    local waiting=0
+    while true; do
+        for ((slot = 1; slot <= LAND_SLOTS; slot++)); do
+            exec {lock_fd}>"$data_root/locks/$LAND_TARGET_NAME-$slot"
+            flock -n "$lock_fd" && break 2
+            exec {lock_fd}>&-
+        done
+        ((waiting)) || printf '== waiting for another lander'"'"'s checks (all %d shared target slots busy)\n' "$LAND_SLOTS"
+        waiting=1
+        sleep "$SLOT_POLL_SECONDS"
+    done
+    export CARGO_TARGET_DIR=$data_root/targets/$LAND_TARGET_NAME-$slot
+    # The shared target holds another worktree's builds of the same crates, and cargo's
+    # freshness check compares source mtimes, not paths: a lander whose sources are older
+    # than the last build would reuse that tree's artifacts (2026-11-27: "no StreamRate in
+    # nc_encoder" in clippy after cargo check passed). Touching this tree's workspace
+    # sources inside the lock rebuilds the workspace crates; dependencies stay warm.
+    find crates -name '*.rs' -o -name Cargo.toml -o -name build.rs | xargs -r touch
+    # Inside the lock no other lander builds here: other worktrees' copies of the workspace
+    # crates and their incremental sessions go (each worktree's path gives new hashes;
+    # 2026-11-28: 16 GB a slot, 15 of it incremental). Capped at janitor.LAND_TARGET_CAP_GB.
+    python3 tools/dev/janitor.py prune-target "$CARGO_TARGET_DIR" ||
+        echo "== (pruning $CARGO_TARGET_DIR failed; the build goes on)"
+}
+
+# `lint NAME BASE CARGO-ARGS...`: a clippy call of the pre-land checks. A failure whose
+# diagnostics are all in files this candidate does not change, and that the base fails
+# too, is the integration branch's own (a direct merge, 2026-11-27/28: it refused every
+# lander of those crates until fixed): it is reported loudly and does not refuse the
+# landing; the verifier's clippy lists it for its owner. Anything else refuses.
+lint() {
+    local name=$1 base=$2 out flagged mine status=0
+    shift 2
+    out=$(mktemp "${TMPDIR:-/tmp}/nanocodec-land-lint-XXXXXX")
+    timed "$name" cargo "$@" --message-format=short -- -D warnings >"$out" 2>&1 || status=$?
+    cat "$out"
+    if ((status == 0)); then rm -f -- "$out"; return 0; fi
+    flagged=$(grep -oE '^[^ :]+\.rs:[0-9]+:[0-9]+: (error|warning)' "$out" | cut -d: -f1 | sort -u)
+    rm -f -- "$out"
+    mine=$(git diff --name-only "$base" HEAD | sort -u)
+    if [[ -z "$flagged" ]] || [[ -n "$(comm -12 <(printf '%s\n' "$flagged") <(printf '%s\n' "$mine"))" ]]; then
+        return 1
+    fi
+    printf '== %s failed only in files this change does not touch: checking the base %s\n' "$name" "${base:0:9}"
+    local tree base_fails=0
+    tree=$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-land-lintbase-XXXXXX")
+    git worktree add --quiet --detach "$tree" "$base"
+    (cd "$tree" && cargo "$@" --quiet -- -D warnings >/dev/null 2>&1) || base_fails=1
+    git worktree remove --force "$tree"
+    if ((base_fails)); then
+        printf '!!! %s FAILS ON %s %s ITSELF (not this change): %s\n' "$name" "$target" "${base:0:9}" \
+            "$(tr '\n' ' ' <<<"$flagged")"
+        printf '!!! landing anyway; fix it forward (the verifier lists it in run/fix-forward)\n'
+        # the shared target now holds the base's build: rebuild this tree's crates next
+        find crates -name '*.rs' -o -name Cargo.toml -o -name build.rs | xargs -r touch
+        return 0
+    fi
+    return 1
+}
+
 # What cannot wait (header, step 2), on HEAD against base $1.
 pre_land_checks() {
-    local lock_fd
-    mkdir -p "$data_root/locks"
-    exec {lock_fd}>"$data_root/locks/$LAND_TARGET_NAME"
-    if ! flock -n "$lock_fd"; then
-        printf '== waiting for another lander'"'"'s checks (shared target %s)\n' "$CARGO_TARGET_DIR"
-        flock "$lock_fd"
-    fi
-    local began=$SECONDS key values budget=${NC_LAND_CHECK_BUDGET:-$DEFAULT_CHECK_BUDGET}
     local -A plan=()
     local scope
     scope=$(python3 tools/dev/land_scope.py "$1" 2>/dev/null) || die "tools/dev/land_scope.py failed: not landed"
     while read -r key values; do plan[$key]=$values; done <<<"$scope"
+    # A change with no Rust to check (Python, docs, pages) takes no build slot (2026-11-27: a
+    # Python-only landing waited 15 min behind Rust landers).
+    if [[ ${plan[rust]:-none} != none || -n "${plan[touched]:-}" ]]; then
+        take_build_slot
+    fi
+    local began=$SECONDS key values budget=${NC_LAND_CHECK_BUDGET:-$DEFAULT_CHECK_BUDGET}
     [[ -z "${plan[python]:-}" ]] || timed "python byte-compile" python3 -m py_compile ${plan[python]} ||
         die "python byte-compile failed: not landed"
     local file
@@ -298,8 +384,19 @@ pre_land_checks() {
     if ((${#tested[@]})); then
         timed "fmt ${tested[*]}" cargo fmt --check "${tested[@]}" ||
             die "cargo fmt --check failed (run cargo fmt): not landed"
-        timed "clippy (gate) ${tested[*]}" cargo clippy --profile gate --quiet --all-targets "${tested[@]}" -- -D warnings ||
+        lint "clippy (gate) ${tested[*]}" "$1" clippy --profile gate --quiet --all-targets "${tested[@]}" ||
             die "clippy failed: not landed"
+        # The NEON and SIMD128 kernels compile only for their own targets: a kernel change
+        # lints there too (a few seconds incremental), so a cross-target break never lands
+        # to stop the verifier (2026-11-28: these lints ran only nightly).
+        if [[ " ${plan[touched]:-} " =~ " "(nanocodec-dsp|nanocodec-web|nc-checkasm)" " ]]; then
+            lint "clippy (aarch64) ${tested[*]}" "$1" clippy --profile gate --quiet --all-targets \
+                --target aarch64-unknown-linux-gnu "${tested[@]}" ||
+                die "aarch64 clippy failed: not landed"
+            RUSTFLAGS="-C target-feature=+simd128" lint "clippy (wasm32) ${tested[*]}" "$1" clippy \
+                --profile gate --quiet --all-targets --target wasm32-wasip1 "${tested[@]}" ||
+                die "wasm32 clippy failed: not landed"
+        fi
         # Feature builds (`analysis`): code behind a feature broke the verifier's
         # web build twice on 2026-11-16 while the default build passed here.
         timed "cargo check --all-features ${tested[*]}" cargo check --profile gate --quiet --all-features "${tested[@]}" ||
@@ -331,7 +428,8 @@ pre_land_checks() {
         printf '== NC_LAND_MODE=full: every check, in this tree (target %s)\n' "$CARGO_TARGET_DIR"
         run_checks "$scope" || die "full checks failed: not landed"
     fi
-    exec {lock_fd}>&-
+    # no slot taken (nothing to build): no lock to release
+    if [[ -n ${lock_fd:-} ]]; then exec {lock_fd}>&-; fi
     printf -- '-- pre-land checks: %ds\n' $((SECONDS - began))
     (((SECONDS - began) <= budget)) ||
         printf '== note: the pre-land checks took over the %ds budget\n' "$budget"
@@ -405,7 +503,17 @@ verify_streams() {
     local state=$data_root/run/verified-streams-head failed=$data_root/run/verify-failed
     local head base log scope tree status=0
     exec 8>>"$data_root/run/verify-streams.lock"
-    flock -n 8 || { printf '== a streams verifier is already running\n'; return 0; }
+    if ! flock -n 8; then
+        # One caller waits for the running verifier and then checks the head as it is by
+        # then (2026-11-28: a skipped call left newer heads unverified, and mirrors and
+        # publishing waiting, until the next hourly run); any further caller is covered
+        # by that one and skips.
+        exec 6>>"$data_root/run/verify-streams.next.lock"
+        flock -n 6 || { printf '== a streams verifier is already running (and one waiting)\n'; return 0; }
+        printf '== another streams verifier is running: waiting to check the newer head after it\n'
+        flock 8
+        exec 6>&-
+    fi
     head=$(git rev-parse "$target")
     base=$(cat "$state" 2>/dev/null || cat "$data_root/run/verified-head" 2>/dev/null || git rev-parse "$target~1")
     if [[ "$head" == "$base" ]]; then
@@ -423,6 +531,8 @@ verify_streams() {
         record_verified streams "$head"
         rm -f "$failed"
         printf '== streams verified: %s %s\n' "$target" "${head:0:9}"
+    elif environment_incomplete streams "$head" "$base" "$log"; then
+        :
     else
         printf '%s %s %s\n' "$head" "$base" "$log" >"$failed"
         report_failure "STREAMS FAILED (revert or fix at once)" "$head" "$base" "$log"
@@ -464,6 +574,8 @@ verify_tests() {
             mv "$list.new" "$list"
         fi
         printf '== tests verified: %s %s\n' "$target" "${head:0:9}"
+    elif environment_incomplete tests "$head" "$base" "$log"; then
+        :
     else
         printf '%s %s %s\n' "$head" "$base" "$log" >>"$list"
         report_failure "TESTS FAILED (fix forward; listed in $list)" "$head" "$base" "$log"
@@ -488,9 +600,10 @@ verify_part() {
     fi
     local fetched=$tree/remote-out/verify-target clips=() clip binaries=(--fetch target/gate/nanocodec)
     [[ "$part" == tests ]] && binaries+=(--fetch target/gate/nc-checkasm)
-    # The browser smoke decodes every conformance corpus, and the box's AMI has all but
-    # H.264's (fetched on the PC): sent each time, only changes go up (2026-11-27: the
-    # box held partial H.264 folders and 216 decodes failed on missing streams).
+    # The browser smoke decodes every conformance corpus; nc-remote --require-data
+    # restores the others and the anchors (tools/dev/nc_remote_data.py), and H.264's
+    # (fetched on the PC) is sent each time, only changes go up (2026-11-27: the box
+    # held partial H.264 folders and 216 decodes failed on missing streams).
     local corpora=() corpus
     if [[ "$part" == tests ]]; then
         for corpus in streams supplementary jm; do
@@ -508,9 +621,15 @@ verify_part() {
     done
     rm -rf "$fetched"
     mkdir -p "$verified"
-    "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" \
+    # the part's launch plan (eval/nceval/launch.py), from the box's job records to
+    # 2026-11-28: streams p90 3.9 min (max 8.2), tests p90 22 (max 39)
+    local plan=(--expect-minutes 6)
+    if [[ "$part" == tests ]]; then
+        plan=(--expect-minutes 22 --justify "the landing's Rust and conformance tests: the required post-landing verify")
+    fi
+    "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" "${plan[@]}" \
         --env "NC_VERIFY_SCOPE=$(base64 -w0 <<<"$scope")" \
-        "${changed[@]}" --env NC_CHECK_STRICT=1 --env NC_CHECKASM_REQUIRE=avx2,avx512 \
+        --require-data "${changed[@]}" --env NC_CHECK_STRICT=1 --env NC_CHECKASM_REQUIRE=avx2,avx512 \
         --sync "$verified" --fetch "~/$cache" "${corpora[@]}" \
         "${clips[@]}" "${binaries[@]}" \
         --fetch-to "$fetched" -- "NC_VERIFIED_DIR=\$HOME/$cache NC_CHECK_GROUPS='rust conformance' \
@@ -560,10 +679,36 @@ verifier_tree() {
     git -C "$tree" checkout --quiet --force --detach "$2"
 }
 
+# `environment_incomplete PART HEAD BASE LOG`: when nc-remote --require-data stopped the
+# part before any check ran (its "ENVIRONMENT INCOMPLETE on the build box" report,
+# tools/dev/nc_remote_data.py: the box lacks anchors or corpora and the PC copy did not
+# restore them), report it as such and record it in run/verify-environment, not as a
+# stream mismatch to revert or a test to fix forward; the head stays unverified, so the
+# next verify retries it. 2026-11-25..27: a box without the corpora failed every tests
+# verify as "rust checks FAILED", and nobody acted on it.
+environment_incomplete() {
+    grep -q 'ENVIRONMENT INCOMPLETE on the build box' "$4" || return 1
+    printf '%s %s %s %s\n' "$1" "$2" "$3" "$4" >>"$data_root/run/verify-environment"
+    # Loud, not only a record: a missing corpus failed every verify from 2026-11-25 to 28
+    # with nobody alerted (nceval.heartbeat: alerts.log and the journal; the exit stays
+    # non-zero).
+    PYTHONPATH=$repo_root/eval python3 -m nceval.heartbeat alert "land.sh-verify-$1" \
+        "${1} NOT VERIFIED at ${2:0:9}: ENVIRONMENT INCOMPLETE on the build box (log $4)" || true
+    printf '== %s NOT VERIFIED at %s (since %s): ENVIRONMENT INCOMPLETE, not a test failure; the box lacks:\n' \
+        "${1^^}" "${2:0:9}" "${3:0:9}" >&2
+    sed -n '/ENVIRONMENT INCOMPLETE on the build box/,/^\[/p' "$4" >&2
+}
+
+# A check that ran but lacked data (a corpus check's "ENVIRONMENT INCOMPLETE" line, e.g.
+# tools/ci/wasm_conformance.sh run here) is named in the summary line, beside whatever
+# else failed.
 report_failure() {  # report_failure WHAT HEAD BASE LOG
+    local what=$1
+    grep -q 'ENVIRONMENT INCOMPLETE' "$4" && what+=" [ENVIRONMENT INCOMPLETE too: listed last]"
     printf '== %s at %s (since %s): the last %d lines of %s\n' \
-        "$1" "${2:0:9}" "${3:0:9}" "$FAILURE_TAIL" "$4" >&2
+        "$what" "${2:0:9}" "${3:0:9}" "$FAILURE_TAIL" "$4" >&2
     tail -n "$FAILURE_TAIL" "$4" >&2
+    grep 'ENVIRONMENT INCOMPLETE' "$4" | sort -u >&2 || true
 }
 
 # The conformance check for the plan in $1 (land_scope.py output).

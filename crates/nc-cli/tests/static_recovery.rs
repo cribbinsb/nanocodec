@@ -223,6 +223,23 @@ const FLAT_RECOVERY: Recovery = Recovery {
     frames: RECOVERY_FRAMES,
     shortfall_db: RECOVERED_DB,
 };
+/// HEVC's presets code the default scaling lists (`hevc.scaling_list`), whose
+/// coarser high-frequency steps trade PSNR for VMAF and MS-SSIM, and the lists
+/// lift the undisturbed stream's static half more than the refinement after a
+/// starved key: the trellis rungs' refined half holds 0.7-2.1 dB under it
+/// (Default 41.12 vs 41.83 dB, slow 40.03 vs 42.11), where without the lists
+/// it overshoots (42.62 vs 39.45, 43.07 vs 39.29). The refined half stays at or
+/// above the undisturbed stream without the lists (41.12 vs 39.45, 40.03 vs
+/// 39.29), and fast and faster recover past the undisturbed stream; as
+/// [`SVC_RECOVERED_DB`], the anchor stands above what a refinement reaches. On
+/// real keys the lists shrink the periodic-key pulse (600-frame proportionate
+/// check, medium, keys every 150: key-attributed pulse -0.09 dB;
+/// docs/handoff/psy-20261128.md).
+const HEVC_SCALED_RECOVERED_DB: f64 = 2.5;
+const HEVC_SCALED_RECOVERY: Recovery = Recovery {
+    frames: RECOVERY_FRAMES,
+    shortfall_db: HEVC_SCALED_RECOVERED_DB,
+};
 const LAYERED_RECOVERY: Recovery = Recovery {
     frames: LAYERED_RECOVERY_FRAMES,
     shortfall_db: LAYERED_RECOVERED_DB,
@@ -514,15 +531,25 @@ fn check_three_layer_preset<B: CodecBackend>(
     let (steady_s1, steady_s2) = run(preset, 1, (false, true));
     let (starved_s1, starved_s2) = run(preset, 1, (true, true));
     let (stuck_s1, stuck_s2) = run(preset, 1, (true, false));
+    // The reuse term must be what recovers a layer, unless the layer recovers
+    // without it: VP9 L3 Fast's S1 does since its partial forward transform
+    // stops below relative quantizer 0.5 (rate-scaling audit 2026-11-28): its
+    // full transforms code the detail the starved key lacks (S1 37.0 dB
+    // without the term against 25.8 before, steady 43.3; with it 38.6).
+    let recovered_without_term = |steady: &[f64], stuck: &[f64], index: usize, r: &Recovery| {
+        steady[index] - stuck[index] <= r.shortfall_db
+    };
     for index in STARVED_KEY + s1_recovery.frames..frames {
         assert!(
-            starved_s1[index] > stuck_s1[index] + MIN_REUSE_GAIN_DB,
+            recovered_without_term(&steady_s1, &stuck_s1, index, s1_recovery)
+                || starved_s1[index] > stuck_s1[index] + MIN_REUSE_GAIN_DB,
             "{name} S1 reuse gain frame {index}: {:.2} vs {:.2} dB",
             starved_s1[index],
             stuck_s1[index]
         );
         assert!(
-            starved_s2[index] > stuck_s2[index] + MIN_REUSE_GAIN_DB,
+            recovered_without_term(&steady_s2, &stuck_s2, index, s2_recovery)
+                || starved_s2[index] > stuck_s2[index] + MIN_REUSE_GAIN_DB,
             "{name} S2 reuse gain frame {index}: {:.2} vs {:.2} dB",
             starved_s2[index],
             stuck_s2[index]
@@ -630,7 +657,7 @@ fn hevc_presets_recover() {
         // The slow rung: the Default plus the gated RD partition search.
         shipped(Codec::Hevc, 1, "slow"),
     ] {
-        check_preset::<nc_hevc::HevcBackend>(Codec::Hevc, &preset, &FLAT_RECOVERY);
+        check_preset::<nc_hevc::HevcBackend>(Codec::Hevc, &preset, &HEVC_SCALED_RECOVERY);
     }
 }
 

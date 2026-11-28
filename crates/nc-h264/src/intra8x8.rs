@@ -138,9 +138,9 @@ pub(crate) fn code_block(
 pub struct Intra8x8Rdo<'a, 'b> {
     pub bins: &'a BitCounter<'b>,
     pub search: &'a mut TrellisQuantizer,
-    /// The trellis's λ (sample squared error per bit) and survivors per
-    /// position, if the levels are trellis-quantised.
-    pub trellis: Option<(f32, usize)>,
+    /// The trellis's λ (sample squared error per bit), survivors per
+    /// position and CSF tilt, if the levels are trellis-quantised.
+    pub trellis: Option<(f32, usize, f32)>,
     /// The mode choice's λ (squared error per bit) and how many of the modes
     /// with the lowest SATD cost are coded and priced, if modes are chosen
     /// by coded cost.
@@ -157,13 +157,13 @@ impl Intra8x8Rdo<'_, '_> {
         quantizer: &H264Quantizer,
         levels: &mut [i16; AREA],
     ) {
-        if let Some((lambda, max_states)) = self.trellis {
+        if let Some((lambda, max_states, csf_tilt)) = self.trellis {
             let mut model = RateModel::new(self.bins, TrellisBlock::Luma8x8);
             self.search.quantize(
                 &mut model,
                 coeffs,
                 &ZIGZAG_8X8,
-                (scale_8x8(quantizer), lambda, max_states),
+                (scale_8x8(quantizer), lambda, max_states, csf_tilt),
                 levels,
             );
         }

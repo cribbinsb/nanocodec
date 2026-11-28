@@ -146,6 +146,18 @@ fn validate(seq: &SequenceHeader, frame: &KeyframeHeader) -> Result<()> {
 /// # Errors
 /// Rejects invalid sequence parameters, order hints and oversized single tiles.
 pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec<u8>> {
+    write_keyframe_with_qm(seq, frame, [15, 15])
+}
+
+/// Like [`write_keyframe`], coding quantizer matrix levels `[qm_y, qm_uv]`
+/// (`15` = flat/off).
+/// # Errors
+/// Rejects invalid sequence parameters, order hints and oversized single tiles.
+pub fn write_keyframe_with_qm(
+    seq: &SequenceHeader,
+    frame: KeyframeHeader,
+    qm_levels: [u8; 2],
+) -> Result<Vec<u8>> {
     validate(seq, &frame)?;
     let mut bits = BitWriter::new();
     bits.put_bit(true); // first tile group in frame
@@ -171,7 +183,7 @@ pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec
     bits.put_bits(u32::from(frame.quantizer), 8);
     write_quant_deltas(&mut bits, seq, frame.quant_deltas);
     bits.put_bit(false); // segmentation_enabled
-    bits.put_bit(false); // using_qmatrix
+    write_qmatrix(&mut bits, qm_levels);
     if frame.quantizer != 0 {
         write_delta_q_present(&mut bits, frame.delta_q);
         write_level_coding(&mut bits, seq, frame.levels);
@@ -333,6 +345,18 @@ fn write_primary_reference(bits: &mut BitWriter, cross_frame_context: bool) {
 /// # Errors
 /// Rejects unsupported reference refresh, still sequences and invalid frame fields.
 pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> {
+    write_inter_with_qm(seq, frame, [15, 15])
+}
+
+/// Like [`write_inter`], coding quantizer matrix levels `[qm_y, qm_uv]`
+/// (`15` = flat/off).
+/// # Errors
+/// Rejects invalid sequence parameters, order hints and oversized single tiles.
+pub fn write_inter_with_qm(
+    seq: &SequenceHeader,
+    frame: InterHeader,
+    qm_levels: [u8; 2],
+) -> Result<Vec<u8>> {
     validate_inter(seq, &frame)?;
     // What the writer has no syntax for (the parser takes them from other
     // encoders): implicit references with several distinct pictures in the
@@ -379,7 +403,7 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     bits.put_bits(u32::from(frame.quantizer), 8);
     write_quant_deltas(&mut bits, seq, frame.quant_deltas);
     bits.put_bit(false); // segmentation
-    bits.put_bit(false); // quantization matrix
+    write_qmatrix(&mut bits, qm_levels);
     if frame.quantizer != 0 {
         write_delta_q_present(&mut bits, frame.delta_q);
         write_level_coding(&mut bits, seq, frame.levels);
@@ -397,6 +421,23 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     bits.put_bits(frame.tx_set.header_value(), tx_type::HEADER_BITS);
     bits.byte_align_zero();
     Ok(bits.into_bytes())
+}
+
+/// `using_qmatrix` and, when enabled, `[qm_y, qm_uv]` (4-bit levels, 0..=15).
+fn write_qmatrix(bits: &mut BitWriter, qm_levels: [u8; 2]) {
+    let [y, uv] = [qm_levels[0].min(15), qm_levels[1].min(15)];
+    if y >= 15 && uv >= 15 {
+        bits.put_bit(false);
+        return;
+    }
+    bits.put_bit(true); // using_qmatrix (count=1 when segmentation is off)
+    bits.put_bits(u32::from(y), 4);
+    if uv == y {
+        bits.put_bit(true); // same_qm_uv
+    } else {
+        bits.put_bit(false);
+        bits.put_bits(u32::from(uv), 4); // separate_uv_delta_q is off -> v = u
+    }
 }
 
 /// `delta_q_present`, then `log2(delta_q_res)` when present (AVM

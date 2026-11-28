@@ -45,10 +45,14 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         BitDepth::EIGHT,
         BitDepth::new(9).expect("9b"),
         BitDepth::TEN,
+        BitDepth::new(12).expect("12b"),
     ] {
         let (cand, refer) = (candidate.at(depth), reference.at(depth));
         check_alf_filters(depth, (cand, refer), rng, report);
-        check_alf_laplacians_and_classify(depth, (cand, refer), rng, report);
+        // 16-bit Laplacian sums hold samples of at most 10 bits.
+        if depth.bits() <= nc_dsp::VVC_ALF_MAX_BIT_DEPTH {
+            check_alf_laplacians_and_classify(depth, (cand, refer), rng, report);
+        }
         check_high_precision(depth, (cand, refer), rng, report);
         check_weight(depth, (cand, refer), rng, report);
         check_refinement_and_gpm(depth, (cand, refer), rng, report);
@@ -60,9 +64,6 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         check_vvc_intra(depth, (cand, refer), rng, report);
         check_hevc_intra(depth, (cand, refer), rng, report);
     }
-    let d12 = BitDepth::new(12).expect("12b");
-    check_sao(d12, (candidate.at(d12), reference.at(d12)), rng, report);
-    check_hevc_intra(d12, (candidate.at(d12), reference.at(d12)), rng, report);
 }
 
 #[allow(clippy::too_many_lines)]
@@ -615,9 +616,8 @@ fn check_refinement_and_gpm(
         }
     }
     for &(cu_w, cu_h) in &[(8, 8), (16, 8), (16, 16), (32, 16), (64, 32)] {
-        for chroma in [false, true] {
-            let sub = usize::from(chroma);
-            let (w, h) = (cu_w >> sub, cu_h >> sub);
+        for subsampling in [(0, 0), (1, 0), (1, 1)] {
+            let (w, h) = (cu_w >> subsampling.0, cu_h >> subsampling.1);
             let a: Vec<i16> = (0..w * h)
                 .map(|_| (rng.below(36000) as i32 - 6000) as i16)
                 .collect();
@@ -628,12 +628,26 @@ fn check_refinement_and_gpm(
                 let mask = VvcGeometric::new((cu_w, cu_h), split);
                 for origin in [(0, 0), (4, 8), (600, 12)] {
                     let mut out = [vec![0u16; w * h], vec![0u16; w * h]];
-                    cand.vvc_geometric_blend(mask, origin, (w, h), chroma, (&a, &b), &mut out[0]);
-                    refer.vvc_geometric_blend(mask, origin, (w, h), chroma, (&a, &b), &mut out[1]);
+                    cand.vvc_geometric_blend(
+                        mask,
+                        origin,
+                        (w, h),
+                        subsampling,
+                        (&a, &b),
+                        &mut out[0],
+                    );
+                    refer.vvc_geometric_blend(
+                        mask,
+                        origin,
+                        (w, h),
+                        subsampling,
+                        (&a, &b),
+                        &mut out[1],
+                    );
                     report.cases += 1;
                     if out[0] != out[1] {
                         report.failures.push(format!(
-                            "u16 vvc_geometric_blend {depth:?} cu={cu_w}x{cu_h} chroma={chroma} split={split} origin={origin:?}"
+                            "u16 vvc_geometric_blend {depth:?} cu={cu_w}x{cu_h} subsampling={subsampling:?} split={split} origin={origin:?}"
                         ));
                     }
                 }
@@ -988,8 +1002,16 @@ fn check_deblock(
     let side = 32;
     for (bp, tcp) in [(18, 12), (52, 95), (88, 395)] {
         let (beta, tc) = (vvc_deblock_beta(bp, depth), vvc_deblock_tc(tcp, depth));
-        for mode in 0..2 {
-            let base = deblock_plane(rng, depth, mode, side * side);
+        for mode in 0..2 + usize::from(depth.bits() == 12) {
+            let base = if mode == 2 {
+                // The smooth bright sides select long filtering. Their
+                // weighted middle numerator exceeds signed i16.
+                (0..side * side)
+                    .map(|i| 3840 + (((i / side / 8) + (i % side / 8)) % 2) as u16 * 9)
+                    .collect()
+            } else {
+                deblock_plane(rng, depth, mode, side * side)
+            };
             for lengths in DEBLOCK_REACHES {
                 for vertical in [false, true] {
                     let (mut p0, mut p1) = (base.clone(), base.clone());
@@ -1059,32 +1081,35 @@ fn check_deblock_chroma(
 ) {
     let side = 32;
     for (large, boundary) in [(false, false), (true, false), (true, true)] {
-        for (lines, vertical) in [(2, false), (4, true), (6, false), (8, true)] {
+        for (lines, vertical, segment) in [
+            (2, false, 2),
+            (4, true, 2),
+            (6, false, 2),
+            (8, true, 2),
+            (4, false, 4),
+            (4, true, 4),
+            (8, false, 4),
+            (8, true, 4),
+        ] {
             let (mut c0, mut c1) = (base.to_vec(), base.to_vec());
-            cand.vvc_deblock_chroma_edge(
+            cand.vvc_deblock_chroma_edge_segments(
                 &mut PlaneViewMut::new(&mut c0, side, side, side).expect("chr"),
-                (8, 8),
-                vertical,
-                lines,
-                beta,
-                tc,
-                large,
-                boundary,
+                ((8, 8), vertical),
+                (lines, segment),
+                (beta, tc),
+                (large, boundary),
             );
-            refer.vvc_deblock_chroma_edge(
+            refer.vvc_deblock_chroma_edge_segments(
                 &mut PlaneViewMut::new(&mut c1, side, side, side).expect("chr"),
-                (8, 8),
-                vertical,
-                lines,
-                beta,
-                tc,
-                large,
-                boundary,
+                ((8, 8), vertical),
+                (lines, segment),
+                (beta, tc),
+                (large, boundary),
             );
             report.cases += 1;
             if c0 != c1 {
                 report.failures.push(format!(
-                    "u16 vvc_deblock_chroma_edge {depth:?} lines={lines} vert={vertical}"
+                    "u16 vvc_deblock_chroma_edge {depth:?} lines={lines} segment={segment} vert={vertical}"
                 ));
             }
         }

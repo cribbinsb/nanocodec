@@ -68,7 +68,10 @@ quant.trellis = 0
 # engine values.
 quant.trellis_key = 0
 vp9.shave_gap = 8
-planner.depth_removal_min_quantizer = 0
+# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md): depth removal and the non-base shortcuts stop
+# below relative quantizer 0.5 (qindex 128): 4-9 Mbit/s 720p BD -4.4 %, 300-800 kbit/s -0.6 %.
+planner.depth_removal_min_quantizer = 0.5
+decision.nonbase_min_quantizer = 0.5
 # QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real
 # (k 0.6) vs 1, TRAIN -1.9%, VAL -1.7%, no guard.
 rate.cadence_scale = 1.4
@@ -158,6 +161,7 @@ vp9.intra_rd_candidates = 1
 decision.intra_gate_variance = 6.857
 vp9.intra_mode_estimate = 1
 vp9.chroma_delta_q = -7
+vp9.chroma_delta_q_coarse = 0
 vp9.chroma_delta_gap_slope = 3
 rate.prekey_quiet = 1
 rate.period_ceiling = 1
@@ -224,3 +228,7 @@ fixed_qp.rate.cadence_base_boost = 4
 fixed_qp.rate.cadence_startup_period = 0
 fixed_qp.rate.fixed_qp_moving_key = 6
 fixed_qp.planner.depth_removal_min_quantizer = 0.86
+# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
+persist.reuse_keys = 2
+# The split override (2026-11-27) is off here: final 600f +0.17 % J [+0.06, +0.27] (1/150).
+planner.split_override = 0

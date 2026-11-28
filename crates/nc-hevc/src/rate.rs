@@ -46,6 +46,7 @@ impl BinCosts {
     }
 
     /// Bits of `bin` in `ctx`.
+    #[inline]
     #[must_use]
     pub fn bin(&self, ctx: Context, bin: bool) -> f32 {
         self.priced_bin(ctx, bin).bits
@@ -81,12 +82,14 @@ impl<'a> BitEstimator<'a> {
 }
 
 impl BinSink for BitEstimator<'_> {
+    #[inline]
     fn encode_bin(&mut self, ctx: &mut Context, bin: bool) {
         let priced = self.costs.priced_bin(*ctx, bin);
         self.bits += priced.bits;
         *ctx = priced.next;
     }
 
+    #[inline]
     fn encode_bypass(&mut self, _value: u32, count: u32) {
         self.bits += count as f32;
     }

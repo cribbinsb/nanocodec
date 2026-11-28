@@ -81,8 +81,25 @@ impl LumaIntra {
     /// this prediction reads.
     #[must_use]
     pub fn edges(self, plane: &Plane, x: usize, y: usize, size: usize) -> IntraEdges {
+        self.subsampled_edges(plane, (x, y), size, 0)
+    }
+
+    /// [`Self::edges`] of a square in a plane subsampled by `shift` (1:
+    /// 4:2:0 chroma). Its samples beyond the edges are decoded exactly when
+    /// the luma block's are: our blocks are at least 8x8 luma and aligned
+    /// to 8, so each chroma 4x4 unit lies inside one luma block, decoded
+    /// with it (AV1 §5.11.35, `BlockDecoded` per plane).
+    #[must_use]
+    pub fn subsampled_edges(
+        self,
+        plane: &Plane,
+        (x, y): (usize, usize),
+        size: usize,
+        shift: usize,
+    ) -> IntraEdges {
         let extension = if self.needs_extension() {
-            edge_extension(x, y, (size, size))
+            let luma_size = size << shift;
+            edge_extension(x << shift, y << shift, (luma_size, luma_size))
         } else {
             EdgeExtension::default()
         };
@@ -108,7 +125,19 @@ impl LumaIntra {
     /// [`edge_extension`].
     #[must_use]
     pub fn block_edges(plane: &Plane, (x, y): (usize, usize), size: (usize, usize)) -> BlockEdges {
-        let extension = edge_extension(x, y, size);
+        Self::subsampled_block_edges(plane, (x, y), size, 0)
+    }
+
+    /// [`Self::block_edges`] of a block in a plane subsampled by `shift`,
+    /// availability as the luma block's ([`Self::subsampled_edges`]).
+    #[must_use]
+    pub fn subsampled_block_edges(
+        plane: &Plane,
+        (x, y): (usize, usize),
+        size: (usize, usize),
+        shift: usize,
+    ) -> BlockEdges {
+        let extension = edge_extension(x << shift, y << shift, (size.0 << shift, size.1 << shift));
         let avail = EdgeAvail {
             have_above: y > 0,
             have_left: x > 0,

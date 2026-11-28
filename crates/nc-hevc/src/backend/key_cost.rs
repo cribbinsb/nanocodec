@@ -96,7 +96,6 @@ impl HevcBackend {
         let size = BlockSize::new(n, n).expect("transform sizes 8..32");
         let quantization = &self.frame_quantization.planes[0].transforms
             [usize::from(mode.is_some())][usize::from(log2 - 2)];
-        let quantizer = &quantization.quantizer;
         let transform = HevcTransform::dct(log2).expect("transform sizes 8..32");
         let mut scratch = self.scratch.borrow_mut();
         let Scratch {
@@ -134,8 +133,7 @@ impl HevcBackend {
             });
             let sub_blocks = coded_sub_blocks(&levels[..area], self.scans.get(log2, scan));
             bits += self.levels_bits((&levels[..area], sub_blocks), log2, scan, true);
-            self.dsp
-                .hevc_dequantize(&levels[..area], quantizer, &mut scaled[..area]);
+            quantization.dequantize(&self.dsp, &levels[..area], &mut scaled[..area]);
             coeffs[..area]
                 .iter()
                 .zip(&scaled[..area])

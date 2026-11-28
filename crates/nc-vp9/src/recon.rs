@@ -67,6 +67,18 @@ pub(crate) fn tx_blocks(
     })
 }
 
+/// Run `f` with a stack prediction buffer sized to `side * side` so small
+/// intra blocks do not zero 1,024 bytes.
+#[inline]
+fn with_prediction_buf<R>(side: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
+    match side {
+        4 => f(&mut [0u8; 4 * 4]),
+        8 => f(&mut [0u8; 8 * 8]),
+        16 => f(&mut [0u8; 16 * 16]),
+        _ => f(&mut [0u8; 32 * 32]),
+    }
+}
+
 /// Intra prediction of one transform block into `recon`. `top`/`left`
 /// say whether the coded block has a neighbour above/left in the frame;
 /// inner transform blocks always do.
@@ -79,25 +91,19 @@ pub(crate) fn predict_intra(
     left: bool,
 ) {
     let side = block.tx.side();
-    let mut prediction = [0u8; 32 * 32];
     let edges = block.edges(top, left);
-    intra_pred::predict(
-        dsp,
-        &recon.plane(block.plane).view(),
-        (block.x, block.y),
-        side,
-        mode,
-        edges,
-        &mut prediction,
-    );
-    write_block(
-        recon,
-        block.plane,
-        block.x,
-        block.y,
-        side,
-        &prediction[..side * side],
-    );
+    with_prediction_buf(side, |prediction| {
+        intra_pred::predict(
+            dsp,
+            &recon.plane(block.plane).view(),
+            (block.x, block.y),
+            side,
+            mode,
+            edges,
+            prediction,
+        );
+        write_block(recon, block.plane, block.x, block.y, side, prediction);
+    });
 }
 
 /// How the intra mode search measures a prediction against the source.
@@ -122,28 +128,30 @@ pub(crate) fn intra_prediction_cost(
     left: bool,
 ) -> u64 {
     let side = block.tx.side();
-    let mut prediction = [0u8; 32 * 32];
     let edges = block.edges(top, left);
-    intra_pred::predict(
-        dsp,
-        &recon.plane(block.plane).view(),
-        (block.x, block.y),
-        side,
-        mode,
-        edges,
-        &mut prediction,
-    );
-    let (x, y) = (block.x as isize, block.y as isize);
-    let src = source
-        .plane(block.plane)
-        .region(x, y, side, side)
-        .expect("transform block inside the source");
-    let pred = PlaneView::new(&prediction, side, side, side).expect("prediction covers the block");
-    let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
-    match metric {
-        IntraMetric::Sse => u64::from(dsp.variance(size, &src, &pred).sse),
-        IntraMetric::Satd => u64::from(dsp.satd(size, &src, &pred)),
-    }
+    with_prediction_buf(side, |prediction| {
+        intra_pred::predict(
+            dsp,
+            &recon.plane(block.plane).view(),
+            (block.x, block.y),
+            side,
+            mode,
+            edges,
+            prediction,
+        );
+        let (x, y) = (block.x as isize, block.y as isize);
+        let src = source
+            .plane(block.plane)
+            .region(x, y, side, side)
+            .expect("transform block inside the source");
+        let pred =
+            PlaneView::new(prediction, side, side, side).expect("prediction covers the block");
+        let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
+        match metric {
+            IntraMetric::Sse => u64::from(dsp.variance(size, &src, &pred).sse),
+            IntraMetric::Satd => u64::from(dsp.satd(size, &src, &pred)),
+        }
+    })
 }
 
 /// Scratch of inter prediction, reused across blocks (zeroing a fresh

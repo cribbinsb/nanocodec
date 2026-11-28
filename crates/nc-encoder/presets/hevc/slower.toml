@@ -72,3 +72,13 @@ decision.subpel_seed_shift_zero_mv = 0
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.19 / -0.53 %).
 rate.key_cap_buffer_first = 0.8
+# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
+persist.reuse_keys = 2
+# Psychovisual quantisation (docs/handoff/psy-20261128.md): the CSF-weighted trellis
+# (`quant.trellis_csf`, nc-encoder `csf.rs`) and the spatial-activity λ map
+# (`decision.ssim_rd_strength`, `psy.rs`), on top of the scaling lists every HEVC rung
+# codes. Quick (draw 2026-11-28, build 5d62070d, J net of rented-core CPU, c8i and
+# c8g, dCPU +8.8 %), lists and psy together: L1 -1.41 % [-2.00, -0.67], probe 1/150
+# -0.48 %, 1/300 -1.22 %.
+quant.trellis_csf = 0.5
+decision.ssim_rd_strength = 0.5

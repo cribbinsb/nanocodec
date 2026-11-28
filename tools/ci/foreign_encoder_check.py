@@ -23,6 +23,7 @@ A stream's verdict:
     timeout         our decoder ran past --decode-timeout
     encoder-error   the encoder refused the setting (nothing to judge)
     reference-error a reference decoder failed, or the two disagree
+    missing         a tool or the source clip is not there (the case did not run)
 
 Sources: `--clips DIR` holds raw 4:2:0 clips named
 `{name}_{W}x{H}_{depth}.yuv` (depth 8: bytes; 10: 16-bit little-endian),
@@ -38,7 +39,8 @@ Usage:
         [--tools DIR ...] [--codecs h264,hevc,...] [--only SUBSTRING]
         [--jobs 16] [--json OUT] [--markdown OUT] [--keep-failing DIR]
 
-Exit status 0 when every judged stream passes.
+Exit status 0 when every stream passes, the encoder refused it, or our decoder
+rejected it as a known gap (the case's `expect`): a check that did not run fails.
 """
 
 from __future__ import annotations
@@ -684,13 +686,20 @@ def run_case(case, args, tools):
     with tempfile.TemporaryDirectory(prefix="nanocodec-foreign-") as work:
         stream = Path(work) / f"stream.{extension}"
         start = time.monotonic()
+        source = size.path(args.clips, case.depth)
         try:
-            argv = builder(case, tools, size.path(args.clips, case.depth), size, stream)
+            if not source.is_file():
+                raise FileNotFoundError(f"no source clip {source}")
+            argv = builder(case, tools, source, size, stream)
+        except FileNotFoundError as err:
+            outcome.verdict, outcome.detail = "missing", str(err)
+            return outcome
+        try:
             encoded = subprocess.run(argv, cwd=work, stdin=subprocess.DEVNULL,
                                      capture_output=True, timeout=ENCODE_TIMEOUT_SECONDS)
             failed = encoded.returncode != 0 or not stream.is_file() or not stream.stat().st_size
             message = encoded.stderr.decode(errors="replace").strip()[-ERROR_TAIL:]
-        except (subprocess.TimeoutExpired, FileNotFoundError) as err:
+        except subprocess.TimeoutExpired as err:
             failed, message = True, str(err)
         outcome.encode_seconds = round(time.monotonic() - start, 2)
         if failed:
@@ -777,7 +786,7 @@ def markdown(outcomes, header):
         if not rows:
             continue
         counts = {v: sum(o.verdict == v for o in rows) for v in dict.fromkeys(
-            [*JUDGED, "encoder-error", "reference-error"])}
+            [*JUDGED, "encoder-error", "reference-error", "missing"])}
         summary = ", ".join(f"{n} {v}" for v, n in counts.items() if n)
         lines += [f"## {title}", "", summary, "",
                   "| encoder | setting | size | bits | verdict | detail |",
@@ -842,7 +851,13 @@ def main() -> int:
             "streams": [asdict(o) for o in outcomes],
         }
         args.json.write_text(json.dumps(record, indent=1) + "\n")
-    return 0 if all(o.verdict in ("pass", "encoder-error") for o in outcomes) else 1
+    return 0 if all(accepted(o) for o in outcomes) else 1
+
+
+def accepted(outcome) -> bool:
+    """Whether OUTCOME leaves the check passing (see the module docs)."""
+    return (outcome.verdict in ("pass", "encoder-error")
+            or (outcome.verdict == "rejected" and bool(outcome.expect)))
 
 
 if __name__ == "__main__":

@@ -8,8 +8,8 @@
     reason = "keep register shuffles in the ISA loop"
 )]
 
-use super::{Output, TAP_CENTRE};
-use crate::mc::neon_dotprod::{DOT_PIXEL_BIAS, dot_lane, transpose_four_rows};
+use super::{Output, TAP_CENTRE, short_dot_taps};
+use crate::mc::neon_dotprod::{DOT_PIXEL_BIAS, dot_lane, transpose_four_rows, unsigned_dot_lane};
 use core::arch::aarch64::{
     uint8x16_t, uint8x16x2_t, vcombine_u8, vcreate_u8, vdupq_n_s32, vdupq_n_u8, veorq_u8, vld1_u8,
     vld1q_s16, vld1q_u8, vmovn_s16, vqtbl2q_u8, vreinterpretq_s8_u8, vreinterpretq_s16_s32,
@@ -107,6 +107,122 @@ pub(super) unsafe fn filter<const W: usize, O: Output>(
                         last[g] = vqtbl2q_u8(uint8x16x2_t(last[g], next), append[g]);
                     }
                 }
+            }
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn transposed_4x4<const I8MM: bool>(origin: *const u8, ss: usize) -> uint8x16_t {
+    // SAFETY: the caller validated four input rows and enables NEON.
+    unsafe {
+        let rows = [
+            load::<4>(origin),
+            load::<4>(origin.add(ss)),
+            load::<4>(origin.add(2 * ss)),
+            load::<4>(origin.add(3 * ss)),
+        ];
+        if I8MM {
+            transpose_four_rows::<false>(rows)[0]
+        } else {
+            transpose_four_rows::<true>(rows)[0]
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn dot_group<const I8MM: bool, const LANE: usize>(
+    sum: core::arch::aarch64::int32x4_t,
+    pixels: uint8x16_t,
+    coeff: core::arch::aarch64::int8x8_t,
+) -> core::arch::aarch64::int32x4_t {
+    // SAFETY: the caller enables the selected dot instruction.
+    unsafe {
+        if I8MM {
+            unsigned_dot_lane::<LANE>(sum, pixels, coeff)
+        } else {
+            dot_lane::<LANE>(sum, vreinterpretq_s8_u8(pixels), coeff)
+        }
+    }
+}
+
+/// The four-line AV1 filter uses only the middle four taps. Transpose the
+/// first four rows once, append three rows, and dot one group per output.
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn short_4x4<O: Output, const I8MM: bool>(
+    src: *const u8,
+    ss: usize,
+    taps: &[i16; 8],
+    out: &mut O,
+) {
+    let sign = vdupq_n_u8(128);
+    let bias = vdupq_n_s32(O::VERTICAL_PAIR_BIAS + if I8MM { 0 } else { DOT_PIXEL_BIAS });
+    // SAFETY: the caller validated all seven input and four output rows,
+    // and selected the dot-product ISA.
+    unsafe {
+        let coeff = short_dot_taps(taps);
+        let append = vld1q_u8(APPEND[0].as_ptr());
+        let origin = src.add(2 * ss + TAP_CENTRE);
+        let mut window = transposed_4x4::<I8MM>(origin, ss);
+        let sums: [_; 4] = std::array::from_fn(|row| {
+            if row != 0 {
+                let last = load::<4>(origin.add((row + 3) * ss));
+                let last = if I8MM { last } else { veorq_u8(last, sign) };
+                window = vqtbl2q_u8(uint8x16x2_t(window, last), append);
+            }
+            dot_group::<I8MM, 0>(bias, window, coeff)
+        });
+        for row in [0, 2] {
+            let packed = vuzp1q_s16(
+                vreinterpretq_s16_s32(sums[row]),
+                vreinterpretq_s16_s32(sums[row + 1]),
+            );
+            out.short_pair(row, packed);
+        }
+    }
+}
+
+/// Four-wide rolling dot pairs follow the four-wide vertical loop in dav1d's
+/// `mc_dotprod.S`. The last pair reads only the row it needs.
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn paired_4x_n<O: Output, const I8MM: bool>(
+    src: *const u8,
+    ss: usize,
+    h: usize,
+    taps: &[i16; 8],
+    out: &mut O,
+) {
+    use core::arch::aarch64::vshrn_n_s16;
+    let sign = vdupq_n_u8(128);
+    let bias = vdupq_n_s32(O::VERTICAL_PAIR_BIAS + if I8MM { 0 } else { DOT_PIXEL_BIAS });
+    // SAFETY: the caller validated the h+7 rows and width-four output.
+    // Any new byte row comes from exactly four source samples.
+    unsafe {
+        let coeff = vshrn_n_s16::<1>(vld1q_s16(taps.as_ptr()));
+        let shift = vld1q_u8(SHIFT.as_ptr());
+        let append = vld1q_u8(APPEND[0].as_ptr());
+        let origin = src.add(TAP_CENTRE);
+        let mut first = transposed_4x4::<I8MM>(origin, ss);
+        let mut last = transposed_4x4::<I8MM>(origin.add(4 * ss), ss);
+        for row in (0..h).step_by(2) {
+            let next = origin.add((row + 8) * ss);
+            let a = dot_group::<I8MM, 0>(bias, first, coeff);
+            let a = dot_group::<I8MM, 1>(a, last, coeff);
+            let extra = load::<4>(next);
+            let extra = if I8MM { extra } else { veorq_u8(extra, sign) };
+            let second = vqtbl2q_u8(uint8x16x2_t(first, last), shift);
+            let penultimate = vqtbl2q_u8(uint8x16x2_t(last, extra), append);
+            let b = dot_group::<I8MM, 0>(bias, second, coeff);
+            let b = dot_group::<I8MM, 1>(b, penultimate, coeff);
+            let packed = vuzp1q_s16(vreinterpretq_s16_s32(a), vreinterpretq_s16_s32(b));
+            out.short_pair(row, packed);
+            if row + 2 < h {
+                let extra = load::<4>(next.add(ss));
+                let extra = if I8MM { extra } else { veorq_u8(extra, sign) };
+                first = vqtbl2q_u8(uint8x16x2_t(second, penultimate), shift);
+                last = vqtbl2q_u8(uint8x16x2_t(penultimate, extra), append);
             }
         }
     }

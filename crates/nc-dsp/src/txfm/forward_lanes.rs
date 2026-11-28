@@ -26,6 +26,13 @@ pub(crate) trait ForwardLanes: Copy {
     fn add(self, other: Self) -> Self;
     fn sub(self, other: Self) -> Self;
     fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self;
+
+    /// Combine the inputs in the widened products when using a word row
+    /// adapter that supports a DC rotation beyond the signed pre-add range.
+    #[inline(always)]
+    fn half_btf_wide(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        Self::half_btf(w0, a, w1, b, bit)
+    }
 }
 
 impl<V: I32Lanes> ForwardLanes for V {

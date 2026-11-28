@@ -3,11 +3,10 @@
 //! [`I16x8Shuffles`].
 //!
 //! Luma decisions and short filters reuse [`super::batch::filter`] (shared
-//! with VVC through [`super::short_luma`]) and [`super::samples`]: up to 11
-//! bits every intermediate (`12 * 2047 + 8 = 24_572`) fits signed `i16`
-//! without overflow; deeper streams fall back to [`super::scalar`]. Chroma
-//! (`4 * (q0 - p0) + p1 - q1 + 4 <= 20_479` at 12 bits) runs in signed `i16`
-//! up to 12 bits.
+//! with VVC through [`super::short_luma`]) and [`super::samples`]. At 12
+//! bits, curvature and strong sums are at most `8 * 4095 + 4 = 32_764`,
+//! and the normal filter factors its sum before rounding. Luma and chroma
+//! use signed `i16` up to 12 bits. Deeper streams use [`super::scalar`].
 
 #![allow(clippy::inline_always)]
 
@@ -20,7 +19,7 @@ use crate::simd::{I16FilterLanes, I16x8Shuffles, I16x8Tiles};
 use crate::{Dsp, Isa};
 
 /// Maximum bit depth whose luma deblocking intermediates fit signed `i16`.
-const MAX_LUMA_SIMD_BITS: u32 = 11;
+const MAX_LUMA_SIMD_BITS: u32 = 12;
 /// Maximum bit depth whose chroma deblocking intermediates fit signed `i16`.
 const MAX_CHROMA_SIMD_BITS: u32 = 12;
 /// Samples read on each side of a chroma edge (`p1, p0, q0, q1`).
@@ -52,12 +51,13 @@ pub struct HevcLumaPiece {
 }
 
 #[inline(always)]
-fn sample_edge(e: &HevcEdge) -> samples::Edge {
+fn luma_sample_edge(e: &HevcEdge) -> samples::Edge {
+    debug_assert_eq!(e.lines, HEVC_LINES);
     samples::Edge {
         base: e.base,
         across: e.across,
         along: e.along,
-        lines: e.lines,
+        lines: HEVC_LINES,
     }
 }
 
@@ -71,11 +71,34 @@ unsafe fn luma_edge_lanes<V: I16x8Tiles + I16x8Shuffles>(
     edge: &HevcEdge,
     max_val: i16,
 ) {
-    let se = sample_edge(edge);
-    let values = samples::load_u16::<V>(plane, &se);
-    let tc = V::splat_segments(&[edge.tc[0], edge.tc[1], 0, 0, 0, 0, 0, 0]);
-    if let Some(out) = batch::filter::<V, false>(values, V::splat(edge.beta), tc) {
-        samples::store_u16(plane, &se, out, (1, LUMA_POSITIONS - 1), max_val);
+    let samples = luma_sample_edge(edge);
+    let [first, last, ..] = edge.tc;
+    #[cfg(target_arch = "aarch64")]
+    if samples.along != 1 && (first == 0) != (last == 0) {
+        let offset = usize::from(first == 0) * super::HEVC_SEGMENT * samples.along;
+        let active = samples::Edge {
+            base: samples.base + offset,
+            lines: super::HEVC_SEGMENT,
+            ..samples
+        };
+        filter_luma_samples::<V>(plane, &active, [first | last, 0], edge.beta, max_val);
+        return;
+    }
+    filter_luma_samples::<V>(plane, &samples, [first, last], edge.beta, max_val);
+}
+
+#[inline(always)]
+fn filter_luma_samples<V: I16x8Tiles + I16x8Shuffles>(
+    plane: &mut [u16],
+    edge: &samples::Edge,
+    [first, last]: [i16; 2],
+    beta: i16,
+    max_val: i16,
+) {
+    let values = samples::load_u16::<V>(plane, edge);
+    let tc = V::splat_segments(&[first, last, 0, 0, 0, 0, 0, 0]);
+    if let Some(out) = batch::filter::<V, false>(values, V::splat(beta), tc) {
+        samples::store_u16(plane, edge, out, (1, LUMA_POSITIONS - 1), max_val);
     }
 }
 

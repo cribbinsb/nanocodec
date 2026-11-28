@@ -10,10 +10,10 @@ use crate::high_depth::Convolve16Fn;
 use crate::high_depth::vector;
 use crate::mc::{HEVC_LUMA, HevcLumaTaps, SeparableTaps, VVC_LUMA, VvcLumaTaps};
 use core::arch::aarch64::{
-    int16x8_t, uint16x4_t, uint16x8_t, vdup_n_u16, vdupq_n_u16, veorq_u16, vext_u16, vextq_u16,
-    vld1_u16, vld1q_s16, vld1q_u16, vmin_u16, vminq_u16, vmlal_laneq_s16, vmlaq_laneq_u16,
-    vmull_laneq_s16, vqaddq_s16, vqrshrun_n_s32, vreinterpret_s16_u16, vreinterpretq_s16_u16,
-    vreinterpretq_u16_s16, vrshrq_n_u16, vst1_u16, vst1q_u16,
+    int16x8_t, uint16x4_t, uint16x8_t, vdup_n_u16, vdupq_n_u16, veorq_u16, vext_u16, vld1_u16,
+    vld1q_s16, vld1q_u16, vmin_u16, vminq_u16, vmlal_laneq_s16, vmlaq_laneq_u16, vmull_laneq_s16,
+    vqaddq_s16, vqrshrun_n_s32, vreinterpret_s16_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16,
+    vrshrq_n_u16, vst1_u16, vst1q_u16,
 };
 
 const HEVC_PHASES: u16 = narrow_phases(&HEVC_LUMA);
@@ -190,48 +190,27 @@ unsafe fn vertical<const W: usize>(
 
 #[target_feature(enable = "neon")]
 #[inline]
-fn align8(a: uint16x8_t, b: uint16x8_t) -> [uint16x8_t; 8] {
-    [
-        a,
-        vextq_u16::<1>(a, b),
-        vextq_u16::<2>(a, b),
-        vextq_u16::<3>(a, b),
-        vextq_u16::<4>(a, b),
-        vextq_u16::<5>(a, b),
-        vextq_u16::<6>(a, b),
-        vextq_u16::<7>(a, b),
-    ]
-}
-
-#[target_feature(enable = "neon")]
-#[inline]
 unsafe fn horizontal<const W: usize, const ROWS: usize>(
     (source, ss): (*const u16, usize),
     (output, ds): (*mut u16, usize),
     height: usize,
     filter: LumaFilter,
 ) {
-    // SAFETY: each vector uses the W+7 checked words of its row. The last
-    // unused word of the second load may reach into the next checked
-    // padding row. Horizontal output stops four rows before the end.
+    // SAFETY: for the last eight outputs, the last tap vector ends
+    // within the W+7 checked words. ROWS divides the checked height.
     unsafe {
         for y in (0..height).step_by(ROWS) {
             let p = source.add(y * ss);
             let q = p.add(ss);
             let out = output.add(y * ds);
-            let mut top = vld1q_u16(p);
-            let mut bottom = if ROWS == 2 { vld1q_u16(q) } else { top };
+            // The libhevc schedule uses overlapping loads for the tap
+            // vectors so the arithmetic does not wait on lane permutes.
             for x in (0..W).step_by(8) {
-                let next_top = vld1q_u16(p.add(x + 8));
-                vst1q_u16(out.add(x), filter8(align8(top, next_top), filter));
-                top = next_top;
+                let top = core::array::from_fn(|tap| vld1q_u16(p.add(x + tap)));
+                vst1q_u16(out.add(x), filter8(top, filter));
                 if ROWS == 2 {
-                    let next_bottom = vld1q_u16(q.add(x + 8));
-                    vst1q_u16(
-                        out.add(x + ds),
-                        filter8(align8(bottom, next_bottom), filter),
-                    );
-                    bottom = next_bottom;
+                    let bottom = core::array::from_fn(|tap| vld1q_u16(q.add(x + tap)));
+                    vst1q_u16(out.add(x + ds), filter8(bottom, filter));
                 }
             }
         }

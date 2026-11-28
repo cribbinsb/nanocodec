@@ -2,8 +2,9 @@
 # nc-remote build box: one-time setup, run as the ubuntu user over SSH by
 # tools/dev/nc_remote.py when the box has no current marker (a fresh Ubuntu
 # image; the baked AMI already has it). Installs what builds, tests, clippy,
-# callgrind, fuzzing and the conformance runs need. Conformance streams are
-# public and fetched on the box by a job (docs/PROCEDURES.md "Remote build box").
+# callgrind, fuzzing and the conformance runs need. The anchors and conformance
+# corpora are not installed here: every run checks and restores them from the PC
+# (tools/dev/nc_remote_data.py).
 #
 # The Rust toolchains are the PC's exactly (nc_remote.py reads them there):
 # stable @RUST_STABLE@ as the default, and the nightly of commit

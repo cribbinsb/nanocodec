@@ -9,6 +9,7 @@
 //! unsigned saturation (one of them is zero). Rows transpose with the
 //! unpack ladder (bytes, words, doublewords, quadwords).
 
+use super::chroma::ChromaPairBytes;
 use super::{H264Bytes, H264Math};
 use core::arch::x86_64::{
     __m128i, _mm_add_epi16, _mm_adds_epu8, _mm_and_si128, _mm_andnot_si128, _mm_avg_epu8,
@@ -16,10 +17,11 @@ use core::arch::x86_64::{
     _mm_cvtsi128_si32, _mm_extract_epi32, _mm_insert_epi32, _mm_loadh_pd, _mm_loadl_epi64,
     _mm_loadu_si128, _mm_max_epi8, _mm_max_epu8, _mm_min_epi8, _mm_min_epu8, _mm_movemask_epi8,
     _mm_or_si128, _mm_packs_epi16, _mm_packus_epi16, _mm_set_epi64x, _mm_set1_epi8, _mm_set1_epi16,
-    _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_epi16, _mm_srai_epi16,
-    _mm_srli_epi16, _mm_storeh_pd, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi8, _mm_sub_epi16,
-    _mm_subs_epu8, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
-    _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm_xor_si128,
+    _mm_set1_epi64x, _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_epi16,
+    _mm_srai_epi16, _mm_srli_epi16, _mm_storeh_pd, _mm_storel_epi64, _mm_storeu_si128,
+    _mm_sub_epi8, _mm_sub_epi16, _mm_subs_epu8, _mm_unpackhi_epi8, _mm_unpackhi_epi16,
+    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
+    _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm_xor_si128,
 };
 
 /// Sixteen byte lanes in one SSE register.
@@ -178,14 +180,6 @@ impl H264Bytes for B {
         unsafe { _mm_storeu_si128(p.cast(), self.0) }
     }
     #[inline(always)]
-    unsafe fn load_halves(lo: *const u8, hi: *const u8) -> Self {
-        // SAFETY: the caller provides 8 readable bytes at each pointer.
-        unsafe {
-            let low = _mm_castsi128_pd(_mm_loadl_epi64(lo.cast()));
-            Self(_mm_castpd_si128(_mm_loadh_pd(low, hi.cast())))
-        }
-    }
-    #[inline(always)]
     unsafe fn store_halves(self, lo: *mut u8, hi: *mut u8) {
         // SAFETY: the caller provides 8 writable bytes at each pointer.
         unsafe {
@@ -268,6 +262,37 @@ impl H264Bytes for B {
         for (k, pair) in rows_pairs.into_iter().enumerate() {
             // SAFETY: the caller provides 8 writable bytes at each row.
             unsafe { Self(pair).store_halves(rows[2 * k], rows[2 * k + 1]) };
+        }
+    }
+}
+
+impl ChromaPairBytes for B {
+    #[inline(always)]
+    fn strengths(packed: u32) -> Self {
+        // SAFETY: register-only.
+        unsafe {
+            let bytes = _mm_cvtsi32_si128(packed as i32);
+            let lanes = _mm_setr_epi8(0, 0, 1, 1, 2, 2, 3, 3, 0, 0, 1, 1, 2, 2, 3, 3);
+            Self(_mm_shuffle_epi8(bytes, lanes))
+        }
+    }
+    #[inline(always)]
+    fn clip_limits(values: &[i16; 4]) -> Self {
+        // SAFETY: the array provides eight readable bytes. The load is unaligned.
+        unsafe {
+            // Read just the clip limits so the load can forward from their
+            // store when the caller has just built the Edge.
+            let words = _mm_set1_epi64x(values.as_ptr().cast::<i64>().read_unaligned());
+            let lanes = _mm_setr_epi8(0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14);
+            Self(_mm_shuffle_epi8(words, lanes))
+        }
+    }
+    #[inline(always)]
+    unsafe fn load_halves(lo: *const u8, hi: *const u8) -> Self {
+        // SAFETY: the caller provides 8 readable bytes at each pointer.
+        unsafe {
+            let low = _mm_castsi128_pd(_mm_loadl_epi64(lo.cast()));
+            Self(_mm_castpd_si128(_mm_loadh_pd(low, hi.cast())))
         }
     }
     #[inline(always)]

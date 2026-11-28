@@ -14,8 +14,10 @@
 //! make a requested rate unattainable; counters expose that fact. With
 //! [`RateControlConfig::frame_drop`] the encoder skips inter frames that would
 //! overflow the buffer even at the maximum quantizer ([`RateController::should_drop`]).
-use crate::FrameRate;
+//! With `rate.loss_aware` (default off), loss-aware CBR (`loss_rate.rs`) caps
+//! frame sizes for arrival over a lossy packet link.
 use crate::layer::LayerPosition;
+use crate::loss_rate::LossRateControl;
 use crate::moving_camera::camera_motion_share;
 use crate::params::RateParams;
 use crate::period_ledger::fixed_camera;
@@ -29,6 +31,7 @@ use crate::refinement_gain::RefinementGain;
 use crate::skip_budget::{self, SkipBudget};
 use crate::still_rate::StillRate;
 use crate::still_refine::{KEY_RUN_UP_FRAMES, KeyQuality, RefineCost};
+use crate::{FrameRate, StreamRate};
 use std::fmt;
 
 /// Runtime target and low-delay controller tuning; quantizer bounds are actual QP/qindex.
@@ -115,6 +118,25 @@ impl RateControlConfig {
             frame_drop: false,
             strict_buffer: false,
             temporal_noise_stat: false,
+        }
+    }
+
+    /// The peak drain rate: `peak_bps`, else twice the target.
+    #[must_use]
+    pub const fn peak_rate_bps(&self) -> u64 {
+        match self.peak_bps {
+            Some(peak) => peak,
+            None => self.target_bps.saturating_mul(2),
+        }
+    }
+
+    /// The peak rate and buffer size the stream's level must allow (the
+    /// buffer at the target rate, as rate control sizes it).
+    #[must_use]
+    pub const fn stream_rate(&self) -> StreamRate {
+        StreamRate {
+            peak_bps: self.peak_rate_bps(),
+            buffer_bits: self.target_bps.saturating_mul(self.buffer_ms as u64) / 1000,
         }
     }
 }
@@ -481,9 +503,7 @@ impl Settings {
         {
             return Err(RateControlError("invalid bootstrap bits/pixel"));
         }
-        let peak = config
-            .peak_bps
-            .unwrap_or(config.target_bps.saturating_mul(2));
+        let peak = config.peak_rate_bps();
         if peak < config.target_bps || peak > 100_000_000_000 {
             return Err(RateControlError("peak bitrate must cover target"));
         }
@@ -832,6 +852,7 @@ pub(crate) struct RateController {
     /// `rate.key_cap_buffer`, `rate.key_cap_buffer_first` and
     /// `rate.key_cap_gop` (`key_bits_cap`).
     key_caps: KeyCaps,
+    key_cap_buffer_still: f64,
     /// `rate.key_level_mean`: share of `level_mean_offset` a key takes.
     key_level_mean: f64,
     /// The key settings that follow the key interval (`rate.key_level_finer`,
@@ -905,6 +926,8 @@ pub(crate) struct RateController {
     last_budget: f64,
     /// `rate.level_step_scale`.
     level_step_scale: f64,
+    /// Loss-aware CBR state (`rate.loss_aware`, `loss_rate.rs`).
+    loss: LossRateControl,
     /// `rate.still_level_damping`.
     still_level_damping: f64,
     /// The complexity hint inter levels are planned from (`rate.level_hint_weight`).
@@ -1035,6 +1058,7 @@ impl RateController {
             phase_repay_seconds: f64::from(params.key_repay_seconds),
             first_key_replan_at: None,
             key_caps: KeyCaps::of(params),
+            key_cap_buffer_still: f64::from(params.key_cap_buffer_still),
             key_level_mean: f64::from(params.key_level_mean),
             key_interval: KeyIntervalTerms::of(params),
             key_quality_match: f64::from(params.key_quality_match),
@@ -1082,6 +1106,7 @@ impl RateController {
             last_inter_hint: None,
             last_budget: 1.,
             level_step_scale: f64::from(params.level_step_scale),
+            loss: LossRateControl::of(params),
             still_level_damping: f64::from(params.still_level_damping),
             level_hint: LevelHint::new(f64::from(params.level_hint_weight)),
             last_peak: 1.,
@@ -1302,11 +1327,21 @@ impl RateController {
     /// (`rate.key_cap_buffer_first`) before any frame, every later key's
     /// (`rate.key_cap_buffer`) after.
     fn key_cap_buffer(&self) -> f64 {
-        self.key_caps.buffer(self.stats.frames == 0)
+        if self.stats.frames == 0 {
+            self.key_caps.buffer(true)
+        } else {
+            let base = self.key_caps.buffer(false);
+            if base > 0. && self.key_cap_buffer_still > base && self.still_frames > 0 {
+                base + (self.key_cap_buffer_still - base) * fixed_camera(self.still_share)
+            } else {
+                base
+            }
+        }
     }
     /// Most bits a key may take (`rate.key_cap_buffer`: a share of the
     /// buffer; `rate.key_cap_gop`: a share of its repayment phase's bits);
-    /// unbounded when both are off. Keys plan within it (`key_boost`), and
+    /// unbounded when both are off; within loss-aware CBR's key cap
+    /// (`rate.loss_aware`). Keys plan within it (`key_boost`), and
     /// the key-level floor may not push a key past it (`key_step_floor`).
     fn key_bits_cap(&self) -> f64 {
         self.key_bits_cap_with(
@@ -1314,6 +1349,7 @@ impl RateController {
             self.first_key_cap_buffer,
             self.stats.frames == 0,
         )
+        .min(self.loss.budget_cap(true, self.uniform_budget()))
     }
     fn key_bits_cap_with(
         &self,
@@ -1400,6 +1436,9 @@ impl RateController {
         if !key && self.share.reallocated_bits > 0. {
             scheduled += self.share.reallocated_bits;
         }
+        if !key {
+            scheduled += self.loss.inter_refine_bonus();
+        }
         let excess = self.excess() + self.debit.unwrap_or(0.);
         let correction =
             (1. - excess / s.capacity).clamp(MIN_BUDGET_CORRECTION, MAX_BUDGET_CORRECTION);
@@ -1414,6 +1453,7 @@ impl RateController {
             .min(s.peak / self.frame_fps + (s.capacity - self.occupancy))
             .min(self.strict_room(key))
             .min(external_cap)
+            .min(self.loss.budget_cap(key, self.uniform_budget()))
             .max(1.)
     }
     /// Debt beyond the scheduled key loan: what the correction repays.
@@ -1492,6 +1532,7 @@ impl RateController {
             .min(self.window_room(key))
             .min(self.ledger_room(key))
             .min(self.key_reserve_room(key))
+            .min(self.loss.recode_room(key, self.uniform_budget()))
     }
     /// The room an inter frame leaves the next scheduled key
     /// (`rate.key_reserve`; unbounded for keys, without periodic keys and
@@ -2512,6 +2553,10 @@ impl RateController {
         let q = q.max(frame_min_q);
         self.last_refine_applied = false;
         self.last_refine_mean_qp = 0.;
+        if self.loss.is_enabled() {
+            let uncapped_key_bits = key.then(|| self.uncapped_key_plan()).flatten();
+            self.loss.on_plan(key, uncapped_key_bits);
+        }
         if key {
             self.startup_max_cam = 0.;
             let base_boost = self.key_boost();
@@ -3055,11 +3100,8 @@ impl RateController {
             let extra = (bits as f64 - uniform).max(0.);
             let net_extra = (extra - std::mem::take(&mut self.first_key_loan_credit)).max(0.);
             self.scheduled_key_debt = (self.scheduled_key_debt + net_extra - (uniform - p)).max(0.);
-            let frames = f64::from(self.repay_frames());
-            let remaining = (frames - f64::from(self.frames_since_key)).max(1.);
-            let repayment = self.scheduled_key_debt / remaining;
-            if net_extra > 0. && repayment < uniform {
-                self.loan_boost = (uniform + repayment * (frames - 1.)) / (uniform - repayment);
+            if net_extra > 0. {
+                self.reschedule_key_loan(uniform);
             }
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
@@ -3114,6 +3156,59 @@ impl RateController {
         if self.last_key {
             self.first_key_model.features = None;
         }
+        self.record_loss_coded(bits, uniform, refined);
+    }
+    /// Spread the key loan left (`scheduled_key_debt`) over the rest of the
+    /// key's repayment phase, when its frames can still repay it.
+    fn reschedule_key_loan(&mut self, uniform: f64) {
+        let frames = f64::from(self.repay_frames());
+        let remaining = (frames - f64::from(self.frames_since_key)).max(1.);
+        let repayment = self.scheduled_key_debt / remaining;
+        if repayment < uniform {
+            self.loan_boost = (uniform + repayment * (frames - 1.)) / (uniform - repayment);
+        }
+    }
+    /// The key budget the loss cap took from the key being planned, or
+    /// `None` when no loss cap applies: what loss-aware CBR reinvests.
+    fn uncapped_key_plan(&self) -> Option<f64> {
+        self.loss.key_cap_bits(self.uniform_budget())?;
+        let cap = self.key_bits_cap_with(
+            self.key_cap_buffer(),
+            self.first_key_cap_buffer,
+            self.stats.frames == 0,
+        );
+        let boost = self.key_boost_for_cap(cap);
+        Some((self.phase_inter_budget(boost) * boost).min(self.settings.capacity))
+    }
+    /// Loss-aware CBR's view of the coded frame: refinement bits it spent
+    /// from a capped key's savings join that key's loan, repaid on schedule.
+    /// A first-key refinement frame (`refined`) has already scheduled all
+    /// its bits beyond uniform, so they are not counted twice.
+    fn record_loss_coded(&mut self, bits: u64, uniform: f64, refined: bool) {
+        let spent = self
+            .loss
+            .on_coded(self.last_index, self.last_key, bits, uniform);
+        if spent > 0. && !refined {
+            self.scheduled_key_debt += spent;
+            self.reschedule_key_loan(uniform);
+        }
+    }
+    /// Update the explicit transport packet-loss rate hint (`0.0..=0.5`) for
+    /// loss-aware CBR (`rate.loss_aware`).
+    pub(crate) fn set_packet_loss_rate(&mut self, loss_rate: f64) {
+        self.loss.set_hinted_loss_rate(loss_rate);
+    }
+    /// Record that the receiver decoded frame `index`, for loss-aware CBR.
+    pub(crate) fn acknowledge_frame(&mut self, index: u64) {
+        self.loss.acknowledge(index);
+    }
+    /// Record that the receiver reported frame `index` lost, for loss-aware CBR.
+    pub(crate) fn report_frame_loss(&mut self, index: u64) {
+        self.loss.report_loss(index);
+    }
+    /// Record a bare key-frame request (PLI), for loss-aware CBR backoff.
+    pub(crate) fn note_keyframe_requested(&mut self) {
+        self.loss.note_keyframe_requested();
     }
     pub const fn stats(&self) -> RateControlStats {
         self.stats
@@ -3313,6 +3408,7 @@ mod tests {
         params.set("rate.first_key_boost_scale", 1.);
         params.set("rate.recode_overflow", 0.);
         params.set("rate.key_cap_buffer", 0.);
+        params.set("rate.key_cap_buffer_first", 0.);
         params.set("rate.debit", 0.);
         for &(name, value) in overrides {
             params.set(name, value);
@@ -4433,6 +4529,121 @@ mod tests {
         assert!(
             q_tref > q_base,
             "high t/s must start coarser: {q_tref} vs {q_base}"
+        );
+    }
+
+    #[test]
+    fn periodic_key_cap_lifts_on_fixed_camera() {
+        let mut r = controller_with(
+            500_000,
+            &[
+                ("rate.key_cap_buffer", 0.4),
+                ("rate.key_cap_buffer_first", 1.0),
+                ("rate.key_cap_buffer_still", 1.0),
+            ],
+        );
+        // Frame 0 uses key_cap_buffer_first (1.0), unaffected by periodic cap.
+        assert!((r.key_cap_buffer() - 1.0).abs() < 1e-6);
+        r.stats.frames = 100;
+        r.still_frames = 100;
+        // Moving / crowd scene (still_share <= 0.80) keeps the tight 0.40 cap.
+        r.still_share = 0.50;
+        assert!((r.key_cap_buffer() - 0.4).abs() < 1e-6);
+        r.still_share = 0.80;
+        assert!((r.key_cap_buffer() - 0.4).abs() < 1e-6);
+        // Seated talking head (still_share = 0.85 -> fixed_camera = 0.25) lifts to 0.55.
+        r.still_share = 0.85;
+        assert!((r.key_cap_buffer() - 0.55).abs() < 1e-6);
+        // Frozen static camera (still_share = 1.0 -> fixed_camera = 1.0) lifts to 1.0.
+        r.still_share = 1.0;
+        assert!((r.key_cap_buffer() - 1.0).abs() < 1e-6);
+    }
+
+    /// A controller with the engine's defaults and `overrides`, at `target`.
+    fn engine_controller(target: u64, overrides: &[(&str, f32)]) -> RateController {
+        let mut params = crate::ParamOverrides::default();
+        for &(name, value) in overrides {
+            params.set(name, value);
+        }
+        RateController::new(
+            RateControlConfig::new(target),
+            RateModel::QP,
+            FrameRate { num: 30, den: 1 },
+            30,
+            32,
+            (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
+            640 * 360,
+            &RateParams::from_overrides(&params),
+            crate::LayerParams::default().rate_control_ladder(1),
+        )
+        .unwrap()
+    }
+    /// Code `frames` frames of a synthetic source (bits inversely
+    /// proportional to the quantizer step, keys eight times an inter frame)
+    /// with keys at `keys`, acknowledging each frame; per frame, the
+    /// quantizer, the planned budget and the bits.
+    fn synthetic_run(r: &mut RateController, frames: u64, keys: &[u64]) -> Vec<(u32, f64, u64)> {
+        const INTER_BITS_AT_UNIT_STEP: f64 = 1.0e6;
+        const KEY_TO_INTER: f64 = 8.;
+        (0..frames)
+            .map(|i| {
+                let key = keys.contains(&i);
+                let q = r.select(key, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+                let planned = r.last_budget;
+                let scale = if key { KEY_TO_INTER } else { 1. };
+                let bits = (INTER_BITS_AT_UNIT_STEP * scale / r.steps[q as usize]).round() as u64;
+                r.feedback(bits);
+                r.acknowledge_frame(i);
+                (q, planned, bits)
+            })
+            .collect()
+    }
+    #[test]
+    fn loss_aware_without_loss_codes_as_off() {
+        let keys = [0, 300, 301, 450];
+        let off = synthetic_run(&mut engine_controller(1_000_000, &[]), 600, &keys);
+        let mut on = engine_controller(1_000_000, &[("rate.loss_aware", 1.)]);
+        let on = synthetic_run(&mut on, 600, &keys);
+        assert_eq!(off, on);
+    }
+    #[test]
+    fn loss_aware_caps_keys_and_holds_the_rate_over_a_long_run() {
+        const TARGET: u64 = 1_000_000;
+        const FRAMES: u64 = 900;
+        let keys = [0, 450];
+        let mut off = engine_controller(TARGET, &[]);
+        let off_bits: u64 = synthetic_run(&mut off, FRAMES, &keys)
+            .iter()
+            .map(|f| f.2)
+            .sum();
+        let mut on = engine_controller(TARGET, &[("rate.loss_aware", 1.), ("rate.loss_rate", 0.1)]);
+        let run = synthetic_run(&mut on, FRAMES, &keys);
+        let cap = on
+            .loss
+            .key_cap_bits(on.uniform_budget())
+            .expect("capped at 10% loss");
+        for &k in &keys {
+            assert!(
+                run[k as usize].1 <= cap + 1.,
+                "key {k} planned {} over {cap}",
+                run[k as usize].1
+            );
+        }
+        let on_bits: u64 = run.iter().map(|f| f.2).sum();
+        let seconds = FRAMES as f64 / 30.;
+        let on_kbps = on_bits as f64 / seconds / 1000.;
+        let off_kbps = off_bits as f64 / seconds / 1000.;
+        // The capped keys' savings are spent, not lost; nothing is overspent.
+        assert!(on_kbps <= TARGET as f64 / 1000. * 1.02, "{on_kbps} kbps");
+        assert!(
+            (on_kbps / off_kbps - 1.).abs() < 0.03,
+            "{on_kbps} vs {off_kbps} kbps"
+        );
+        // The key loans are repaid by the end of the run.
+        assert!(
+            on.scheduled_key_debt < on.uniform_budget(),
+            "{}",
+            on.scheduled_key_debt
         );
     }
 }

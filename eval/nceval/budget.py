@@ -6,7 +6,9 @@ can expect right now (nceval.slots.available_slots: its fair share among the
 processes currently holding or queued for slots, capped by the idle cores),
 so contention is priced in. A run estimated over `MAX_MINUTES` is
 refused with suggested cuts unless `--over-budget` is given, which is logged
-to ~/nanocodec-data/run/over-budget.log.
+to ~/nanocodec-data/run/over-budget.log. The estimate is also the job's launch plan
+(nceval.launch.gate): recorded in its heartbeat, and past launch.JUSTIFY_MINUTES it
+needs a justification (`--justify` / NC_JUSTIFY).
 
 Cost model: `CPU_SECONDS_PER_MEGAPIXEL_FRAME` per megapixel-frame of a
 gated, natively scored point. Measured per process on streamed 720p
@@ -26,6 +28,7 @@ import datetime
 import os
 from pathlib import Path
 
+from . import launch
 from .slots import available_slots
 
 MAX_MINUTES = 30.0
@@ -47,15 +50,20 @@ def estimate_minutes(cpu_seconds: float, slots: float | None = None) -> float:
     return cpu_seconds / (slots or available_slots()) / 60.0
 
 
-def check(label: str, cpu_seconds: float, cuts: str, force: bool) -> float:
-    """Print the estimate; refuse (with `cuts`) above MAX_MINUTES unless forced."""
-    slots = available_slots()
+def check(label: str, cpu_seconds: float, cuts: str, force: bool,
+          slots: float | None = None) -> float:
+    """Print the estimate; refuse (with `cuts`) above MAX_MINUTES unless forced. `slots`:
+    the slots the caller already priced with (default: available now), so a caller that
+    split its work to fit is judged on the same estimate it split on (2026-11-28: a long
+    window split at one count of free slots was refused at 38 min on a second count)."""
+    slots = slots or available_slots()
     minutes = estimate_minutes(cpu_seconds, slots)
     print(f"budget: {label}: ~{minutes:.1f} min wall ({cpu_seconds / 60:.0f} CPU-min over "
           f"{slots:.1f} available slots)", flush=True)
     if minutes <= MAX_MINUTES:
         if minutes > TARGET_MINUTES:
             print(f"budget: over the {TARGET_MINUTES:g}-min target; consider: {cuts}", flush=True)
+        launch.gate(label, minutes)
         return minutes
     if not force:
         raise OverBudget(f"refused: {label} is estimated at {minutes:.0f} min, over the "
@@ -67,4 +75,5 @@ def check(label: str, cpu_seconds: float, cuts: str, force: bool) -> float:
         out.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} pid={os.getpid()} "
                   f"{label}: {minutes:.0f} min forced\n")
     print(f"budget: OVER BUDGET ({minutes:.0f} min) forced with --over-budget; logged", flush=True)
+    launch.gate(label, minutes)
     return minutes

@@ -62,10 +62,17 @@ pub(crate) mod generic;
 #[allow(unsafe_code)]
 pub(crate) mod h264_inverse8;
 #[allow(unsafe_code)]
+mod h264_levels;
+#[allow(unsafe_code)]
+mod h264_levels8;
+pub use h264_levels::{H264_ZIGZAG_4X4, h264_blocks_of_8x8, h264_coefficient_cost};
+pub use h264_levels8::H264_ZIGZAG_8X8;
+#[allow(unsafe_code)]
 pub(crate) mod inverse_add;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
 mod scaling_matrix;
+mod vvc_extended;
 pub(crate) mod vvc_forward;
 #[cfg(any(
     target_arch = "x86_64",
@@ -82,6 +89,7 @@ mod vvc_forward_narrow;
 mod vvc_forward_simd;
 pub(crate) mod vvc_inverse;
 pub use scaling_matrix::scale_coefficient;
+pub use vvc_extended::VvcExtendedBlock;
 mod vvc_lfnst;
 pub(crate) mod vvc_primary;
 pub(crate) use generic::{H264_MAX_LEVEL, scale_level as h264_scale_level};
@@ -285,6 +293,73 @@ impl HevcQuantizer {
     }
 }
 
+/// A [`HevcQuantizer`] under a scaling list (H.265 §8.6.3 with
+/// `scaling_list_enabled_flag`): per-position forward multipliers and
+/// scaling factors for one transform size, QP and prediction, so that the
+/// shared per-position kernels (the H.264 quantiser and scaling,
+/// `ScaleQuantizeFn`, `H264ScaleFn`) quantise and scale it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HevcScaling {
+    /// The scaling factors `m[p]` (row-major, 16..=255; 16 is flat).
+    weights: Box<[u8]>,
+    /// `quantScale · 16 / m[p]`, rounded: the flat multiplier over the
+    /// step ratio `m[p] / 16` (at most the flat one, as `m >= 16`, so the
+    /// forward products keep the flat quantiser's 32-bit bound).
+    forward: Box<[i32]>,
+    /// `m[p] · levelScale[qP % 6]` (at most 255 · 72, 15 bits).
+    inverse: Box<[i32]>,
+}
+
+impl HevcScaling {
+    /// The scaling of `q` by `weights` (row-major, its block's area).
+    ///
+    /// # Panics
+    ///
+    /// If a weight is below 16: the zero-coefficient bounds of the flat
+    /// quantiser, which callers keep, hold only for steps at least as large.
+    #[must_use]
+    pub fn new(q: &HevcQuantizer, weights: &[u8]) -> Self {
+        assert!(
+            weights.iter().all(|&m| m >= FLAT_WEIGHT),
+            "scaling factors below the flat 16"
+        );
+        let flat = i32::from(FLAT_WEIGHT);
+        let level_scale = q.level_scale / flat;
+        Self {
+            weights: weights.into(),
+            forward: weights
+                .iter()
+                .map(|&m| (q.scale * flat + i32::from(m) / 2) / i32::from(m))
+                .collect(),
+            inverse: weights
+                .iter()
+                .map(|&m| i32::from(m) * level_scale)
+                .collect(),
+        }
+    }
+
+    /// The ratio of position `p`'s level step to the flat step, `m[p] / 16`.
+    #[inline]
+    #[must_use]
+    pub fn step_ratio(&self, p: usize) -> f64 {
+        f64::from(self.weights[p]) / f64::from(FLAT_WEIGHT)
+    }
+
+    /// The scaling factors `m[p]`, row-major.
+    #[must_use]
+    pub fn weights(&self) -> &[u8] {
+        &self.weights
+    }
+
+    pub(crate) fn forward(&self) -> &[i32] {
+        &self.forward
+    }
+
+    pub(crate) fn inverse(&self) -> &[i32] {
+        &self.inverse
+    }
+}
+
 impl HevcQuantizer {
     /// Parameters for inverse scaling only (`level_scale`, `per`,
     /// `bd_shift`; the forward fields are unused and zero), for scalings
@@ -427,16 +502,36 @@ impl VvcQuantizer {
     }
 }
 
+/// The 8x8 scaling lists of an [`H264Quantizer`] (4x4 blocks are always
+/// flat: the encoder codes its 4x4 lists as flat 16, keeping the 4x4 and
+/// chroma kernels and zero-SAD bounds as they are).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum H264Scaling {
+    /// Flat 16 (`seq_scaling_matrix_present_flag = 0`).
+    #[default]
+    Flat = 0,
+    /// [`H264_PSY_8X8_ZIGZAG`]'s intra list.
+    PsyIntra = 1,
+    /// [`H264_PSY_8X8_ZIGZAG`]'s inter list.
+    PsyInter = 2,
+}
+
+/// Number of [`H264Scaling`] variants (the scaled tables' first index).
+const H264_SCALINGS: usize = 3;
+
 /// H.264 quantiser and scaling parameters for one QP and prediction type
 /// (default rounding offset 1/3 of a step intra, 1/6 inter: the reference
 /// encoder's dead zones). [`Self::with_rounding_divisor`] allows tuning
 /// the dead zone while keeping the zero-SAD bounds consistent.
+/// The 8x8 blocks take [`Self::scaling`]'s list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct H264Quantizer {
     /// `qP / 6`.
     pub(crate) per: u32,
     /// `qP % 6`.
     pub(crate) rem: usize,
+    /// The 8x8 blocks' scaling lists.
+    pub(crate) scaling: H264Scaling,
     /// Forward rounding at 4x4-AC and DC/8x8 precision. Compute division
     /// once per QP, rather than at every quantisation and zero-SAD test.
     offsets: [i32; 2],
@@ -464,6 +559,18 @@ impl H264Quantizer {
     /// If `qp > 51` or `divisor` is outside 2..=16.
     #[must_use]
     pub fn with_rounding_divisor(qp: u8, divisor: u8) -> Self {
+        Self::with_scaling(qp, divisor, H264Scaling::Flat)
+    }
+
+    /// [`Self::with_rounding_divisor`] with `scaling`'s 8x8 lists. The
+    /// zero-SAD bounds are those of the flat 4x4 blocks, which `scaling`
+    /// leaves flat.
+    ///
+    /// # Panics
+    ///
+    /// If `qp > 51` or `divisor` is outside 2..=16.
+    #[must_use]
+    pub fn with_scaling(qp: u8, divisor: u8, scaling: H264Scaling) -> Self {
         assert!(qp <= 51, "H.264 qp {qp} out of range");
         assert!(
             (2..=16).contains(&divisor),
@@ -481,12 +588,25 @@ impl H264Quantizer {
         Self {
             per: u32::from(qp / 6),
             rem: usize::from(qp % 6),
+            scaling,
             offsets,
             zero_sad_limits: [
                 ((ac_limit - 1) / i64::from(worst)) as u32,
                 ((dc_limit - 1) / i64::from(mf[0])) as u32,
             ],
         }
+    }
+
+    /// The 8x8 forward multipliers of [`Self::scaling`] (raster order).
+    #[inline]
+    pub(crate) fn quant_mf_8x8(&self) -> &'static [i32; 64] {
+        &QUANT_MF_8X8_SCALED[self.scaling as usize][self.rem]
+    }
+
+    /// The 8x8 `LevelScale8x8` of [`Self::scaling`] (§8.5.9, raster order).
+    #[inline]
+    pub(crate) fn level_scale_8x8(&self) -> &'static [i32; 64] {
+        &LEVEL_SCALE_8X8_SCALED[self.scaling as usize][self.rem]
     }
 
     /// The largest SAD of a 4x4 residual block whose 4x4 core transform
@@ -523,7 +643,7 @@ impl H264Quantizer {
     /// [`Self::forward_scale_4x4`] for 8x8 blocks.
     #[must_use]
     pub fn forward_scale_8x8(&self) -> (&'static [i32; 64], u32) {
-        (&QUANT_MF_8X8_POS[self.rem], self.forward_terms(1).0)
+        (self.quant_mf_8x8(), self.forward_terms(1).0)
     }
 
     /// `Qstep`: the change of an orthonormal transform coefficient per
@@ -667,6 +787,89 @@ pub(crate) const QUANT_MF_8X8_POS: [[i32; 64]; 6] = {
     out
 };
 
+/// The encoder's 8x8 scaling lists (§7.3.2.1.1.1, zig-zag order; intra,
+/// inter), coded in the SPS by `h264.scaling_list`: flat 16 on DC and the
+/// first ten positions, rising to 64 (intra) and 54 (inter) at the last,
+/// the shape of HEVC's default 8x8 lists (H.265 Table 7-6, 16..115 / 16..91)
+/// at about half their slope. Unlike H.264's own defaults (Table 7-4, DC 6
+/// and 9) they keep the DC and low frequencies at the flat step, so λ and
+/// the rate control's QP keep their meaning; only the high-frequency steps
+/// grow.
+pub const H264_PSY_8X8_ZIGZAG: [[u8; 64]; 2] = [
+    [
+        16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18, 20, 20,
+        20, 20, 20, 20, 20, 22, 22, 22, 22, 22, 22, 22, 22, 25, 25, 25, 25, 25, 25, 25, 28, 28, 28,
+        28, 28, 28, 32, 32, 32, 32, 32, 38, 38, 38, 38, 46, 46, 46, 55, 55, 64,
+    ],
+    [
+        16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18, 19, 19,
+        19, 19, 19, 19, 19, 21, 21, 21, 21, 21, 21, 21, 21, 23, 23, 23, 23, 23, 23, 23, 26, 26, 26,
+        26, 26, 26, 30, 30, 30, 30, 30, 35, 35, 35, 35, 42, 42, 42, 48, 48, 54,
+    ],
+];
+
+/// The flat weight of a scaling list (H.264 §8.5.6, H.265 §7.4.5): one
+/// step of the unscaled quantiser.
+pub const FLAT_WEIGHT: u8 = 16;
+
+/// The 8x8 weights of each [`H264Scaling`] in raster order.
+const H264_PSY_8X8_RASTER: [[u8; 64]; H264_SCALINGS] = {
+    let mut out = [[FLAT_WEIGHT; 64]; H264_SCALINGS];
+    let mut kind = 0;
+    while kind < 2 {
+        let mut k = 0;
+        while k < 64 {
+            out[kind + 1][H264_ZIGZAG_8X8[k]] = H264_PSY_8X8_ZIGZAG[kind][k];
+            k += 1;
+        }
+        kind += 1;
+    }
+    out
+};
+
+/// `LevelScale8x8` (§8.5.9, eq. 8-317: `weightScale8x8 · normAdjust8x8`)
+/// by [`H264Scaling`], `qP % 6` and raster position.
+const LEVEL_SCALE_8X8_SCALED: [[[i32; 64]; 6]; H264_SCALINGS] = {
+    let mut out = [LEVEL_SCALE_8X8; H264_SCALINGS];
+    let mut kind = 1;
+    while kind < H264_SCALINGS {
+        let mut m = 0;
+        while m < 6 {
+            let mut pos = 0;
+            while pos < 64 {
+                out[kind][m][pos] =
+                    H264_PSY_8X8_RASTER[kind][pos] as i32 * NORM_ADJUST_8X8[m][class_8x8(pos)];
+                pos += 1;
+            }
+            m += 1;
+        }
+        kind += 1;
+    }
+    out
+};
+
+/// The forward 8x8 multipliers matching [`LEVEL_SCALE_8X8_SCALED`]: the
+/// flat ones times `16 / weight`, rounded (flat: unchanged).
+const QUANT_MF_8X8_SCALED: [[[i32; 64]; 6]; H264_SCALINGS] = {
+    let mut out = [QUANT_MF_8X8_POS; H264_SCALINGS];
+    let mut kind = 1;
+    while kind < H264_SCALINGS {
+        let mut m = 0;
+        while m < 6 {
+            let mut pos = 0;
+            while pos < 64 {
+                let weight = H264_PSY_8X8_RASTER[kind][pos] as i64;
+                let flat = QUANT_MF_8X8_POS[m][pos] as i64 * FLAT_WEIGHT as i64;
+                out[kind][m][pos] = ((flat + weight / 2) / weight) as i32;
+                pos += 1;
+            }
+            m += 1;
+        }
+        kind += 1;
+    }
+    out
+};
+
 /// The 32-point HEVC DCT matrix, `transMatrix` of HEVC §8.6.4.2 (the same
 /// specification values as `nc-hevc`'s table, which took them from
 /// kvazaar: see `THIRD_PARTY.md`). The `N`-point basis vector
@@ -791,6 +994,8 @@ pub(crate) type H264ForwardQuantizeMbFn = unsafe fn(
     q: &H264Quantizer,
     out: &mut [[i16; 64]; 4],
 ) -> [u32; 4];
+/// Drop sparse H.264 inter luma in one macroblock of four 8x8 transforms.
+type H264EliminateLuma8x8Fn = unsafe fn(&mut [[i16; 64]; 4], [u32; 4], (u32, u32)) -> u8;
 /// Inverse H.264 8x8 transform.
 pub(crate) type H264Inverse8Fn = unsafe fn(coeffs: &[i32; 64], out: &mut [i32; 64]);
 /// H.264 reconstruction of 4x4 blocks in place: scaling (`ls`, `shift`),
@@ -877,6 +1082,8 @@ pub(crate) struct CodecTxfmFns {
     pub h264_hadamard_4x4: H264Blocks4Fn,
     pub h264_forward_8x8: H264Forward8Fn,
     pub h264_forward_quantize_mb: H264ForwardQuantizeMbFn,
+    pub h264_eliminate_luma_8x8: H264EliminateLuma8x8Fn,
+    pub h264_eliminate_luma_4x4: unsafe fn(&mut [[i16; 16]; 16], (u32, u32)) -> u8,
     pub h264_inverse_8x8: H264Inverse8Fn,
     pub h264_dequantize: H264ScaleFn,
     pub h264_add_inverse_4x4: H264AddInverse4Fn,

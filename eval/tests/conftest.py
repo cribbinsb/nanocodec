@@ -45,3 +45,23 @@ def pinned_clip_decoder(monkeypatch):
 
     from nceval import clipframes
     monkeypatch.setattr(clipframes, "clip_decoder", lambda: Path("/usr/bin/ffmpeg"))
+
+
+@pytest.fixture(autouse=True)
+def private_heartbeats(monkeypatch, tmp_path):
+    """Jobs write heartbeats (nceval.heartbeat); tests never write the machine's, and each
+    test starts without the process's heartbeat."""
+    from nceval import heartbeat
+    monkeypatch.setenv(heartbeat.HEARTBEAT_DIR_ENV, str(tmp_path / "heartbeats"))
+    monkeypatch.setattr(heartbeat, "_CURRENT", None)
+    monkeypatch.setattr(heartbeat, "alert_journal", lambda line: None)
+
+
+@pytest.fixture(autouse=True)
+def fresh_launch_plan(monkeypatch):
+    """A test starts with no launch plan in its environment (nceval.launch): a gate passed
+    in one test exports its justification and mark, which must not reach the next."""
+    from nceval import launch
+    for name in (launch.EXPECT_ENV, launch.JUSTIFY_ENV, launch.PLANNED_ENV):
+        monkeypatch.setenv(name, "")  # recorded first, so the delete is undone after the test
+        monkeypatch.delenv(name)

@@ -132,7 +132,14 @@ unsafe fn inverse_large(
 ) {
     // SAFETY: the caller checked the coded area and the row bound.
     unsafe {
-        paired::inverse_from_columns::<I32x8, 32>(coefficients, rows, narrow, shifts, residual);
+        paired::inverse_from_columns::<I32x8, 32>(
+            coefficients,
+            rows,
+            narrow,
+            shifts,
+            residual,
+            paired::add_pair_dot::<I32x8>,
+        );
     }
 }
 

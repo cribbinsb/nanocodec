@@ -253,7 +253,7 @@ def test_builds_of_different_commits_run_side_by_side_and_one_commit_builds_once
     (tmp_path / "x86_64").mkdir()
     made, lock = [], threading.Lock()
 
-    def fake_build(commit, machine, name, binary):
+    def fake_build(commit, machine, name, binary, profile=aws_cpu_ab.TIMING_PROFILE):
         with lock:
             made.append((commit, name))
         time.sleep(0.5)

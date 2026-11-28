@@ -106,6 +106,17 @@ impl EncoderKind {
         }
     }
 
+    fn set_packet_loss_rate(&mut self, loss_rate: f32) {
+        match self {
+            Self::H264(e) => e.set_packet_loss_rate(loss_rate),
+            Self::Hevc(e) => e.set_packet_loss_rate(loss_rate),
+            Self::Av1(e) => e.set_packet_loss_rate(loss_rate),
+            Self::Vp9(e) => e.set_packet_loss_rate(loss_rate),
+            Self::Av2(e) => e.set_packet_loss_rate(loss_rate),
+            Self::Vvc(e) => e.set_packet_loss_rate(loss_rate),
+        }
+    }
+
     fn disable_rate_control(&mut self) {
         match self {
             Self::H264(e) => e.disable_rate_control(),
@@ -467,6 +478,12 @@ impl BrowserEncoder {
     /// Request a keyframe on the next input, preserving rate-control history.
     pub fn request_keyframe(&mut self) {
         self.inner.request_keyframe();
+    }
+
+    /// Supply an explicit transport packet-loss rate hint (`0.0..=0.5`) for
+    /// loss-aware CBR (`rate.loss_aware=1`).
+    pub fn set_packet_loss_rate(&mut self, loss_rate: f32) {
+        self.inner.set_packet_loss_rate(loss_rate);
     }
 
     /// Return to the fixed quantizer supplied at construction.
@@ -1404,7 +1421,9 @@ mod preset_tests {
     fn av1_fast_uses_adaptive_chroma_and_residual_rejection() {
         let fast = nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap();
         for (name, expected) in [
-            ("av1.chroma_delta_q", -24.0),
+            // the finer offset ramps in by quantiser (83bb61993): 0 plus -24 coarse
+            ("av1.chroma_delta_q", 0.0),
+            ("av1.chroma_delta_q_coarse", -24.0),
             ("av1.chroma_noise_scale", 2.0),
             ("av1.transform_rd_skip", 2.0),
             ("av1.pre_tx_skip", 1.0),

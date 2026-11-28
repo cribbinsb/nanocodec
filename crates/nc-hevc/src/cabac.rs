@@ -107,12 +107,14 @@ impl Context {
 
     /// Estimated cost in bits of coding `bin` in this context, from the
     /// state's LPS probability (see [`BITS`]). For rate estimation only.
+    #[inline]
     #[must_use]
     pub fn bits(self, bin: bool) -> f32 {
         BITS[self.state()][usize::from(bin == self.mps())]
     }
 
     /// Adapt to a coded `bin` (the state transition of §9.3.4.3.2.2).
+    #[inline]
     pub(crate) fn update(&mut self, bin: bool) {
         self.0 = if bin == self.mps() {
             NEXT_STATE_MPS[usize::from(self.0)]
@@ -121,10 +123,12 @@ impl Context {
         };
     }
 
+    #[inline]
     pub(crate) fn state(self) -> usize {
         usize::from(self.0 >> 1)
     }
 
+    #[inline]
     pub(crate) fn mps(self) -> bool {
         self.0 & 1 == 1
     }
@@ -144,10 +148,12 @@ pub trait BinSink {
 }
 
 impl BinSink for CabacWriter {
+    #[inline]
     fn encode_bin(&mut self, ctx: &mut Context, bin: bool) {
         CabacWriter::encode_bin(self, ctx, bin);
     }
 
+    #[inline]
     fn encode_bypass(&mut self, value: u32, count: u32) {
         CabacWriter::encode_bypass(self, value, count);
     }

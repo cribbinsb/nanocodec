@@ -34,7 +34,7 @@ for suite in "${SUITES[@]}"; do
             --streams "$DATA/$codec/streams"; then
         intact[$codec]=1
     else
-        echo "FAILED $codec: corpus incomplete in $DATA/$codec/streams" >&2
+        echo "FAILED $codec: ENVIRONMENT INCOMPLETE: corpus incomplete in $DATA/$codec/streams" >&2
         status=1
     fi
 done

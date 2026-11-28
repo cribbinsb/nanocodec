@@ -15,6 +15,10 @@ spec.loader.exec_module(nc_remote)
 NOW = nc_remote.parse("2026-11-20T09:50:00Z")
 
 
+#: The main pool's two types (whatever size it is configured at).
+C6I = next(t for t in nc_remote.INSTANCE_TYPES if t.startswith("c6i"))
+C7I = next(t for t in nc_remote.INSTANCE_TYPES if t.startswith("c7i"))
+
 def box(instance_type, ended, reclaimed=True, zone="eu-north-1b", market=nc_remote.SPOT):
     return nc_remote.Box(instance_id=f"i-{instance_type}-{ended}", instance_type=instance_type,
                          zone=zone, price=0.5, launched="2026-11-20T00:00:00Z",
@@ -56,6 +60,16 @@ def test_reclaimed_types_never_send_the_box_on_demand():
         == nc_remote.SPOT
 
 
+def test_reclaims_of_every_type_never_leave_the_fleet_empty():
+    """2026-11-27: c7i and c6i, the fleet's two types, were both reclaimed within the
+    window, and the build box could not launch until the window ran out."""
+    both = [box(t, "2026-11-20T09:40:00Z") for t in nc_remote.INSTANCE_TYPES]
+    plan = nc_remote.plan_market(both, NOW)
+    assert plan.market == nc_remote.SPOT and plan.types == nc_remote.INSTANCE_TYPES
+    assert "every type again" in plan.reason
+    assert nc_remote.RECLAIM_WINDOW <= datetime.timedelta(hours=1)
+
+
 class FakeEc2:
     """create_fleet's EC2 calls: two zones; each request answered from `capacity`
     (market -> types that launch)."""
@@ -88,20 +102,20 @@ def fake_aws(capacity):
 
 
 def spot_without_c7i():
-    return nc_remote.plan_market([box("c7i.24xlarge", "2026-11-20T09:36:10Z")], NOW)
+    return nc_remote.plan_market([box(C7I, "2026-11-20T09:36:10Z")], NOW)
 
 
 def test_the_spot_fleet_offers_no_pool_of_a_reclaimed_type():
-    aws = fake_aws({nc_remote.SPOT: {"c7i.24xlarge", "c6i.24xlarge"}})
+    aws = fake_aws({nc_remote.SPOT: {C7I, C6I}})
     instance, market = aws.fleet_instance("lt-1", spot_without_c7i(), "end")
-    assert (instance, market) == ("i-spot-c6i.24xlarge", nc_remote.SPOT)
+    assert (instance, market) == (f"i-spot-{C6I}", nc_remote.SPOT)
     [(_, offered)] = aws.ec2.requests
-    assert "c7i.24xlarge" not in offered
+    assert C7I not in offered
     assert len(offered) == 2 * (len(nc_remote.INSTANCE_TYPES) - 1)  # every zone
 
 
 def test_no_spot_capacity_in_any_remaining_pool_falls_back_to_on_demand():
-    aws = fake_aws({nc_remote.SPOT: {"c7i.24xlarge"},
+    aws = fake_aws({nc_remote.SPOT: {C7I},
                     nc_remote.ON_DEMAND: set(nc_remote.INSTANCE_TYPES)})
     instance, market = aws.fleet_instance("lt-1", spot_without_c7i(), "end")
     assert market == nc_remote.ON_DEMAND
@@ -128,7 +142,7 @@ def test_the_fleet_weighs_each_type_by_its_vcpus_so_it_compares_price_per_vcpu()
     assert request["TargetCapacitySpecification"]["TotalTargetCapacity"] == nc_remote.MIN_VCPUS
     weights = {o["InstanceType"]: o["WeightedCapacity"]
                for o in request["LaunchTemplateConfigs"][0]["Overrides"]}
-    assert set(weights.values()) == {96.0}
+    assert set(weights.values()) == {float(nc_remote.MIN_VCPUS)}
     assert all(nc_remote.TYPE_VCPUS[t] >= nc_remote.MIN_VCPUS for t in weights)
 
 
@@ -170,11 +184,11 @@ def test_a_pool_above_the_price_cap_is_not_offered_and_the_fleet_is_capped():
     assert subnets == {"subnet-a"} and seen[0]["SpotOptions"]["MaxTotalPrice"] == "1.5000"
 
 
-def test_a_delisted_box_is_never_replaced_under_running_jobs():
-    """2026-11-24: the build box relaunched as c7a after c7a left the list; it serves its
-    jobs and ends once idle, while other reasons still replace a busy box."""
+def test_a_busy_delisted_box_is_replaced_make_before_break():
+    """2026-11-28: a busy build box never idles, so a delisted type is replaced while busy
+    (its running jobs drain on it); idle, it simply ends."""
     act = nc_remote.reap_action
-    assert act("c7a.24xlarge is no longer a build box type", True, idle=False) == ""
+    assert act("c7a.24xlarge is no longer a build box type", True, idle=False) == nc_remote.REPLACE
     assert act("c7a.24xlarge is no longer a build box type", True, idle=True) == nc_remote.END
     assert act("on-demand while spot is allowed", False, idle=False) == nc_remote.REPLACE
     assert act("", False, idle=True) == ""

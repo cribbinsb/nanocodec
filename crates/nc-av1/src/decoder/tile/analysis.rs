@@ -10,20 +10,29 @@
 //! difference) and the other inter modes `Merge`; `mode` holds the y mode
 //! (intra, `IntraMode` symbol order) or the inter mode (`InterMode`
 //! order); reference indices are reference names (`LAST_FRAME` = 1).
+//!
+//! AV1's own intra and transform tools have no neutral record field, so
+//! they are tallied as `av1_*` facts, weighted by luma area (block or
+//! transform) unless named otherwise: the y and uv modes, angle deltas,
+//! filter intra, palette sizes, block and transform sizes, transform types,
+//! coefficient bits per plane, and the frame header's tool flags. They let
+//! two encoders' key frames be compared tool by tool
+//! (docs/analysis/av1-key-intra-2026-11-28.md).
 
 use nc_common::stream_stats::{
-    BlockRecord, IntraClass, Pred, RecordKind, Shape, StreamStats, facts, flags,
+    BlockRecord, IntraClass, Pred, RecordKind, SIZE_CODE_SCALE, Shape, StreamStats, facts, flags,
 };
-use nc_dsp::Pixel;
+use nc_dsp::{Av1TxType, Pixel};
 
 use super::super::subset::FrameParameters;
 use super::super::transform::TxSize;
 use super::inter::InterModes;
 use super::intra::IntraModes;
 use super::{BlockPos, FrameDecoder};
-use crate::backend::FrameKind;
+use crate::backend::{FrameKind, UV_CFL_PRED};
 use crate::decoder_range::SymbolReader;
 use crate::modeinfo::Av1Mv;
+use crate::predict::IntraMode;
 use crate::tables::Partition;
 
 /// `YMode` symbols (§6.10.22): `DC_PRED`, the directional `V_PRED` ..
@@ -65,6 +74,39 @@ pub(super) fn frame_facts(s: &mut StreamStats, params: &FrameParameters, tiles: 
     s.fact("slice_qp", i64::from(params.base_q_idx), 0);
     let bytes: usize = tiles.iter().map(|t| t.len()).sum();
     s.fact("slice_bytes", 0, bytes as u64);
+    s.fact("av1_reduced_tx_set", i64::from(params.reduced_tx_set), 0);
+    s.fact("av1_tx_mode_select", i64::from(params.tx_mode_select), 0);
+    s.fact("av1_qm_y", params.qm.map_or(-1, |qm| i64::from(qm[0])), 0);
+    s.fact(
+        "av1_delta_q_res",
+        params.delta_q_res.map_or(-1, i64::from),
+        0,
+    );
+    s.fact("av1_segmentation", i64::from(params.segments.is_some()), 0);
+    s.fact("av1_screen_content", i64::from(params.screen_content), 0);
+    s.fact("av1_u_dc_delta", i64::from(params.quant_deltas[1].0), 0);
+    s.fact("av1_u_ac_delta", i64::from(params.quant_deltas[1].1), 0);
+    s.fact("av1_v_dc_delta", i64::from(params.quant_deltas[2].0), 0);
+    s.fact("av1_v_ac_delta", i64::from(params.quant_deltas[2].1), 0);
+    s.fact("av1_cdef_bits", i64::from(params.cdef.bits), 0);
+    for (plane, kind) in params.restoration.kind.iter().enumerate() {
+        s.fact("av1_lr_plane_type", (plane * 10) as i64 + *kind as i64, 0);
+    }
+}
+
+/// The sequence's intra tools (§5.5.2) the frame decodes with.
+pub(super) fn sequence_facts(s: &mut StreamStats, filter_intra: bool, intra_edge_filter: bool) {
+    s.fact("av1_enable_filter_intra", i64::from(filter_intra), 0);
+    s.fact(
+        "av1_enable_intra_edge_filter",
+        i64::from(intra_edge_filter),
+        0,
+    );
+}
+
+/// A block or transform size as one value (`SIZE_CODE_SCALE`).
+fn size_value(width: usize, height: usize) -> i64 {
+    width as i64 * SIZE_CODE_SCALE + height as i64
 }
 
 /// The neutral shape of a partition type (§6.10.4).
@@ -152,6 +194,30 @@ impl<T: Pixel> FrameDecoder<'_, T> {
     ) {
         self.coding_record(reader, block, Pred::Intra, skip);
         let mode = modes.luma.mode.symbol() as u8;
+        let palette_y = self.palette.as_ref().map_or(0, |p| p.block.y.size);
+        if let Some(s) = &mut self.maps.stats {
+            let area = (block.size.width() * block.size.height()) as u64;
+            let bits = (reader.bits_consumed() - self.maps.analysis.start) as u64;
+            s.fact("av1_y_mode", i64::from(mode), area);
+            s.fact("av1_uv_mode", modes.uv as i64, area);
+            s.fact(
+                "av1_intra_bsize",
+                size_value(block.size.width(), block.size.height()),
+                area,
+            );
+            s.fact("av1_intra_block_bits", 0, bits);
+            if modes.luma.mode.angle_context().is_some() {
+                s.fact("av1_angle_delta", i64::from(modes.luma.angle_delta), area);
+            }
+            if modes.luma.mode == IntraMode::Dc {
+                let filter = modes.luma.filter.map_or(-1, |f| f as i64);
+                s.fact("av1_filter_intra", filter, area);
+            }
+            s.fact("av1_palette_y", i64::from(palette_y), area);
+            if modes.uv == UV_CFL_PRED {
+                s.fact("av1_cfl_alpha_u", i64::from(modes.alpha[0]), area);
+            }
+        }
         let record = BlockRecord {
             pred: Pred::Intra,
             mode,
@@ -193,6 +259,24 @@ impl<T: Pixel> FrameDecoder<'_, T> {
         };
         if let Some(s) = &mut self.maps.stats {
             s.push(record);
+        }
+    }
+
+    /// A transform block's coefficient bits, per plane; luma's type and size.
+    pub(super) fn transform_facts(
+        &mut self,
+        plane: usize,
+        tx: TxSize,
+        kind: Av1TxType,
+        bits: usize,
+    ) {
+        if let Some(s) = &mut self.maps.stats {
+            s.fact("av1_coef_bits_plane", plane as i64, bits as u64);
+            if plane == 0 {
+                let area = (tx.width() * tx.height()) as u64;
+                s.fact("av1_tx_type", kind as i64, area);
+                s.fact("av1_tx_size", size_value(tx.width(), tx.height()), area);
+            }
         }
     }
 

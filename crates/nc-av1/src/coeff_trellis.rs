@@ -35,6 +35,8 @@ const COEFFICIENT_GAIN_LOG2: u32 = 6;
 pub struct TrellisQuantizer {
     search: Trellis<ContextState>,
     candidates: Vec<Candidates>,
+    /// The CSF weights of `quant.trellis_csf` (`nc_encoder::CsfWeights`).
+    csf: nc_encoder::CsfWeights,
     chosen: Vec<u32>,
 }
 
@@ -57,8 +59,10 @@ impl TrellisQuantizer {
         model: &mut RateModel<'_>,
         coeffs: &[i16],
         quantizer: &Av1Quantizer,
+        matrix: Option<&[u8]>,
         lambda: f32,
         max_states: usize,
+        csf_tilt: f32,
         levels: &mut [i16],
         eob: usize,
     ) -> usize {
@@ -67,27 +71,57 @@ impl TrellisQuantizer {
         // Coefficient-domain squared error to sample SSE.
         let to_sse = 1.0 / f64::from(1_u32 << (COEFFICIENT_GAIN_LOG2 - 2 * log_scale));
         model.beam_rates = None;
+        let dc_step = i64::from(matrix.map_or(quantizer.dc_step, |w| {
+            crate::transform::weighted_quant_step(quantizer, w, 0)
+        }));
+        let base_ac_step = i64::from(quantizer.ac_step);
+        let max_level = quantizer.max_level;
         self.candidates.clear();
-        self.candidates.extend(scan.iter().map(|&p| {
-            let pos = usize::from(p);
-            let step = i64::from(if pos == 0 {
-                quantizer.dc_step
-            } else {
-                quantizer.ac_step
-            });
+        self.candidates.reserve(eob);
+        if let Some((&dc_p, ac_scan)) = scan.split_first() {
+            let pos = usize::from(dc_p);
             let magnitude = i64::from(coeffs[pos].unsigned_abs());
             let plain = u32::from(levels[pos].unsigned_abs());
-            let past_half = 2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * step;
-            let nearest = if past_half && (plain as i32) < quantizer.max_level {
+            let past_half = 2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * dc_step;
+            let nearest = if past_half && (plain as i32) < max_level {
                 plain + 1
             } else {
                 plain
             };
-            Candidates::around(nearest, |level| {
-                let error = (magnitude - ((i64::from(level) * step) >> log_scale)) as f64;
+            self.candidates.push(Candidates::around(nearest, |level| {
+                let error = (magnitude - ((i64::from(level) * dc_step) >> log_scale)) as f64;
                 (error * error * to_sse) as f32
-            })
-        }));
+            }));
+            for &p in ac_scan {
+                let pos = usize::from(p);
+                let ac_step = matrix.map_or(base_ac_step, |w| {
+                    i64::from(crate::transform::weighted_quant_step(quantizer, w, pos))
+                });
+                let magnitude = i64::from(coeffs[pos].unsigned_abs());
+                let plain = u32::from(levels[pos].unsigned_abs());
+                if plain == 0 && (magnitude << (log_scale + 1)) < ac_step {
+                    let error = magnitude as f64;
+                    self.candidates.push(Candidates {
+                        levels: [0, 0, 0],
+                        distortion: [(error * error * to_sse) as f32, 0.0, 0.0],
+                        count: 1,
+                    });
+                    continue;
+                }
+                let past_half =
+                    2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * ac_step;
+                let nearest = if past_half && (plain as i32) < max_level {
+                    plain + 1
+                } else {
+                    plain
+                };
+                self.candidates.push(Candidates::around(nearest, |level| {
+                    let error = (magnitude - ((i64::from(level) * ac_step) >> log_scale)) as f64;
+                    (error * error * to_sse) as f32
+                }));
+            }
+        }
+        self.csf.weigh_candidates(csf_tilt, &mut self.candidates);
         self.chosen.resize(eob, 0);
         let coded = self.search.quantize(
             model,
@@ -178,6 +212,18 @@ pub struct ContextState {
 const _: () = assert!(MAX_BASE_BR_RANGE <= 15);
 
 impl ContextState {
+    /// `coeff_base` sum only (for [`RateModel::zero_step`], which needs no `br`).
+    #[inline(always)]
+    fn base_sum(&self, at: Position) -> u32 {
+        const _: () = assert!(super::BASE_CONTEXT_LEVEL_MAX == 3);
+        let next = self.magnitudes[usize::from(at.slots[1])].window(at.shift) & 0xFF;
+        let after = self.magnitudes[usize::from(at.slots[2])].window(at.shift);
+        let five = next | ((after & 0xFFF) << 8);
+        let above_three = ((five >> 2) | (five >> 3)) & 0x11111;
+        let saturated = (five | (above_three * 3)) & 0x33333;
+        (saturated.wrapping_mul(0x11111) >> 16) & 15
+    }
+
     /// `(coeff_base sum, coeff_br sum)` of the coefficient at `row` on
     /// `diagonal`, as `LevelMap::base_sum` and
     /// `LevelMap::range_sum`.
@@ -421,9 +467,10 @@ impl CoeffRateModel for RateModel<'_> {
     /// [`Self::level_rates`] of a zero (only its `coeff_base` symbol, under
     /// the survivor's context: a survivor has coded a level, so its state is
     /// never the initial one), then [`Self::advance`].
+    #[inline]
     fn zero_step(&mut self, state: &mut ContextState, scan_pos: usize) -> f32 {
         let at = self.positions[scan_pos];
-        let (base_sum, _) = state.neighbour_sums(at);
+        let base_sum = state.base_sum(at);
         let ctx = base_context(scan_pos, base_sum, at.base_offset);
         let cost = self.cdfs.base[self.context][self.plane as usize][ctx].cost_q9(0);
         // A scan visits a row only once per diagonal. This nibble is
@@ -449,11 +496,13 @@ impl CoeffRateModel for RateModel<'_> {
 /// `coeffs` (libaom layout), at `lambda` (sample SSE per bit), with
 /// distortion in coefficient units as [`TrellisQuantizer::quantize`] prices
 /// it. Returns the new end of block.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn rate_trim(
     trim: &nc_encoder::RateTrim,
     lambda: f64,
     tx: TxSize,
     quantizer: &Av1Quantizer,
+    matrix: Option<&[u8]>,
     coeffs: &[i16],
     levels: &mut [i16],
     eob: usize,
@@ -461,10 +510,10 @@ pub(crate) fn rate_trim(
     let log_scale = quantizer.log_scale;
     let to_sse = 1.0 / f64::from(1_u32 << (COEFFICIENT_GAIN_LOG2 - 2 * log_scale));
     nc_encoder::trim_levels(trim, levels, scan(tx), eob, lambda, |pos, magnitude| {
-        let step = i64::from(if pos == 0 {
-            quantizer.dc_step
-        } else {
-            quantizer.ac_step
+        let step = i64::from(match matrix {
+            Some(w) => crate::transform::weighted_quant_step(quantizer, w, pos),
+            None if pos == 0 => quantizer.dc_step,
+            None => quantizer.ac_step,
         });
         let dequantized = (i64::from(magnitude) * step) >> log_scale;
         nc_encoder::dequantized_removal_sse(

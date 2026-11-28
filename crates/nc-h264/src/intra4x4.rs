@@ -207,7 +207,12 @@ impl Intra4x4Rdo<'_, '_> {
             &mut model,
             coeffs,
             &ZIGZAG_4X4,
-            (scale_4x4(quantizer), settings.lambda, settings.max_states),
+            (
+                scale_4x4(quantizer),
+                settings.lambda,
+                settings.max_states,
+                settings.csf_tilt,
+            ),
             levels,
         );
     }
@@ -307,20 +312,7 @@ impl Intra4x4Rdo<'_, '_> {
                 self.quantize(cbf_ctx_inc, coeffs, quantizer, levels);
             }
         });
-        // One source row slice per four samples, not a row lookup per
-        // sample: Intra_4x4 coding 731M -> 633M instructions over 60
-        // frames of crowd 720p (-2.2% of the encode; streams identical).
-        let distortion: u32 = recon
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .flat_map(|(r, recon_row)| src.row(r)[..4].iter().zip(recon_row))
-            .map(|(&s, &p)| {
-                let d = i32::from(s) - i32::from(p);
-                (d * d) as u32
-            })
-            .sum();
+        let distortion = dsp.sse_4x4_packed(src, &recon);
         let mut counter = self.luma.settings.bins.fresh();
         write_intra_4x4_mode(&mut counter, m, predicted);
         write_residual_block(
@@ -355,12 +347,8 @@ fn code_block(
     quantizer: &H264Quantizer,
     requantize: impl FnOnce(&[i16; 16], &mut [i16; 16]),
 ) -> CodedBlock {
-    let block4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
-    let pred_view = PlaneView::new(pred, 4, 4, 4).expect("prediction covers the block");
-    let mut residual = [0i16; 16];
-    dsp.residual(block4, src, &pred_view, &mut residual, 4);
     let mut coeffs = [[0i16; 16]; 1];
-    dsp.h264_forward_4x4(&residual, 4, 1, &mut coeffs);
+    dsp.h264_forward_4x4_pixels(src, pred, &mut coeffs[0]);
     let transformed = coeffs[0];
     dsp.h264_quantize_4x4(&mut coeffs, quantizer);
     requantize(&transformed, &mut coeffs[0]);

@@ -64,10 +64,14 @@ WARM_SIZES = ("24xlarge", "16xlarge", "12xlarge")
 FAMILY_TYPES = {"c8g": ("c8g.16xlarge", "c8g.8xlarge", "c8g.12xlarge")}
 WARM_ROOT_GB = 120
 LIFETIME_MINUTES = 240
-#: The orphan guard only: a run's broker holds its box between rounds and stops it at the run's
-#: end (gpuscore.RoundBroker.serve). 30 min covers a PC scoring pass (10-15 min) between rounds
-#: (owner, 2026-11-25: a box dying mid-run cost ~7 min of setup per round; was 10, 20 before).
-IDLE_MINUTES = 30
+#: The orphan guard only: a GPU run's broker renews its box's timer every
+#: gpuscore.HOLD_EVERY_SECONDS (4 min) while any of its commands still scores, so a scoring pass
+#: between rounds never idles it out, and stops it at the run's end (gpuscore.RoundBroker.serve).
+#: What this timer still decides is how long a box with no job and no holder costs: a dead
+#: driver's box, or the end of a CPU-path job. 10 min (2026-11-28; 30 since 2026-11-25, when
+#: there was no hold): 2.5 hold intervals, and each such end costs 20 min less (c8g.8xlarge spot
+#: $0.22/h: $0.07 a box; 61 warm boxes ended on 2026-11-27/28, $8.50 of warm spend).
+IDLE_MINUTES = 10
 #: The CPU one job is counted as (a box of V vCPUs takes V // JOB_CPUS jobs at once).
 JOB_CPUS = 32
 #: A box with less lifetime left than this takes no new job (a job's 30-min budget,

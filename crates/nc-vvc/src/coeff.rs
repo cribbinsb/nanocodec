@@ -14,8 +14,17 @@ pub(crate) trait Bins {
     /// Whether the bins are read (decoding): the walk then skips what only
     /// writing or pricing needs, finding the coded values in the source.
     const READS: bool = false;
+    /// Whether `bypass` inspects the bit value (false for `BitCost`).
+    const NEEDS_BYPASS_VALUE: bool = true;
     fn bin(&mut self, c: &mut Context, value: bool) -> Result<bool>;
     fn bypass(&mut self, value: u32, bits: u32) -> Result<u32>;
+    #[inline]
+    fn with_local<R>(&mut self, code: impl FnOnce(&mut Self) -> R) -> R
+    where
+        Self: Sized,
+    {
+        code(self)
+    }
 }
 #[allow(
     clippy::inline_always,
@@ -32,6 +41,10 @@ impl Bins for CabacWriter {
     fn bypass(&mut self, value: u32, bits: u32) -> Result<u32> {
         self.encode_bypass(value, bits);
         Ok(value)
+    }
+    #[inline]
+    fn with_local<R>(&mut self, code: impl FnOnce(&mut Self) -> R) -> R {
+        CabacWriter::with_local(self, code)
     }
 }
 #[allow(
@@ -245,16 +258,13 @@ impl<const SIDE: usize, const AREA: usize> Levels<SIDE, AREA> {
 
 /// Storage needed by the shared syntax walk. Pricing has no reconstructed output.
 trait LevelValues {
+    const TRACKS_SIGN: bool = true;
     fn get(&self, pos: usize) -> i32;
     fn set(&mut self, pos: usize, value: i32);
-    fn template(&self, pos: usize) -> [u32; TEMPLATE.len()];
+    fn template_sum(&self, pos: usize) -> u32;
     /// The sum of `pos`'s [`TEMPLATE`] first-pass magnitudes
     /// ([`pass_one_magnitude`]) and how many of them are nonzero.
-    fn pass_one_template(&self, pos: usize) -> (u32, u32) {
-        self.template(pos).iter().fold((0, 0), |(sum, count), &a| {
-            (sum + pass_one_magnitude(a), count + u32::from(a != 0))
-        })
-    }
+    fn pass_one_template(&self, pos: usize) -> (u32, u32);
 }
 
 impl<const SIDE: usize, const AREA: usize> LevelValues for Levels<SIDE, AREA> {
@@ -268,10 +278,16 @@ impl<const SIDE: usize, const AREA: usize> LevelValues for Levels<SIDE, AREA> {
         self.first_pass[index] = packed_first_pass(value.unsigned_abs());
     }
 
-    /// The magnitudes at `pos`'s [`TEMPLATE`] positions (zero outside).
-    fn template(&self, pos: usize) -> [u32; TEMPLATE.len()] {
+    /// The sum of magnitudes at `pos`'s [`TEMPLATE`] positions (zero outside).
+    #[inline]
+    fn template_sum(&self, pos: usize) -> u32 {
         let reach = template_span::<SIDE, _>(&self.values, self.index(pos));
-        TEMPLATE.map(|(dx, dy)| reach[dy * (SIDE + PAD) + dx].unsigned_abs())
+        let stride = SIDE + PAD;
+        reach[1].unsigned_abs()
+            + reach[2].unsigned_abs()
+            + reach[stride + 1].unsigned_abs()
+            + reach[stride].unsigned_abs()
+            + reach[2 * stride].unsigned_abs()
     }
 
     fn pass_one_template(&self, pos: usize) -> (u32, u32) {
@@ -339,33 +355,52 @@ impl<'a, const SIDE: usize, const AREA: usize> SourceLevels<'a, SIDE, AREA> {
     }
 
     /// The grid index of raster position `pos` of the block.
+    #[inline]
     fn index(&self, pos: usize) -> usize {
         (pos >> self.log2) * Self::STRIDE + (pos & (self.width - 1))
     }
 }
 
 impl<const SIDE: usize, const AREA: usize> LevelValues for SourceLevels<'_, SIDE, AREA> {
+    const TRACKS_SIGN: bool = false;
+
+    #[inline]
     fn get(&self, pos: usize) -> i32 {
         self.source[pos].unsigned_abs() as i32
     }
 
+    #[inline]
     fn set(&mut self, pos: usize, value: i32) {
         let magnitude = value.unsigned_abs();
         let index = self.index(pos);
         self.first_pass[index] = packed_first_pass(magnitude);
     }
 
-    fn template(&self, pos: usize) -> [u32; TEMPLATE.len()] {
+    #[inline]
+    fn template_sum(&self, pos: usize) -> u32 {
         let (x, y) = (pos & (self.width - 1), pos >> self.log2);
-        TEMPLATE.map(|(dx, dy)| {
-            if x + dx < self.width && y + dy < self.height {
-                self.source[pos + dy * self.width + dx].unsigned_abs()
-            } else {
-                0
+        let w = self.width;
+        let h = self.height;
+        let mut sum = 0u32;
+        if x + 1 < w {
+            sum += self.source[pos + 1].unsigned_abs();
+            if x + 2 < w {
+                sum += self.source[pos + 2].unsigned_abs();
             }
-        })
+            if y + 1 < h {
+                sum += self.source[pos + w + 1].unsigned_abs();
+            }
+        }
+        if y + 1 < h {
+            sum += self.source[pos + w].unsigned_abs();
+            if y + 2 < h {
+                sum += self.source[pos + 2 * w].unsigned_abs();
+            }
+        }
+        sum
     }
 
+    #[inline]
     fn pass_one_template(&self, pos: usize) -> (u32, u32) {
         first_pass_template::<SIDE>(&self.first_pass, self.index(pos))
     }
@@ -378,33 +413,31 @@ fn template_span<const SIDE: usize, T>(grid: &[T], index: usize) -> &[T] {
     &grid[index..][..span]
 }
 
+#[inline]
 fn packed_first_pass(magnitude: u32) -> u8 {
     (pass_one_magnitude(magnitude) | u32::from(magnitude != 0) << NONZERO_SHIFT) as u8
 }
 
 #[inline]
 fn first_pass_template<const SIDE: usize>(grid: &[u8], index: usize) -> (u32, u32) {
+    const { assert!(TEMPLATE.len() == 5) };
     let reach = template_span::<SIDE, _>(grid, index);
+    let stride = SIDE + PAD;
+    // TEMPLATE: (1, 0), (2, 0), (1, 1), (0, 1), (0, 2).
     // At most 5 x 5 below the shift, 5 above it.
-    let packed: u32 = TEMPLATE
-        .iter()
-        .map(|&(dx, dy)| u32::from(reach[dy * (SIDE + PAD) + dx]))
-        .sum();
+    let packed = u32::from(reach[1])
+        + u32::from(reach[2])
+        + u32::from(reach[stride + 1])
+        + u32::from(reach[stride])
+        + u32::from(reach[2 * stride]);
     (packed & PASS_ONE_MASK, packed >> NONZERO_SHIFT)
 }
 
 /// A neighbour's magnitude as the first pass knows it: its flags imply at
 /// most 4 or 5 (`sumAbsPass1`, §9.3.4.2.8).
+#[inline]
 pub(crate) fn pass_one_magnitude(magnitude: u32) -> u32 {
     magnitude.min(4 + (magnitude & 1))
-}
-
-/// [`template_contexts`] of raster position `pos` of a block `1 << log2`
-/// wide.
-fn contexts(values: &impl LevelValues, pos: usize, log2: u32, ch: usize) -> (usize, usize) {
-    let (sum, count) = values.pass_one_template(pos);
-    let diag = (pos & ((1 << log2) - 1)) + (pos >> log2);
-    template_contexts(sum, count, diag, ch)
 }
 
 /// Anti-diagonals past which a position's context offsets no longer change.
@@ -421,6 +454,7 @@ pub(crate) const DIAGONAL_OFFSETS: [[(u8, u8); DIAGONAL_CLASSES]; 2] = [
 /// The `sig_coeff_flag` and greater-than/parity context offsets of a
 /// position on anti-diagonal `diag` whose template holds `count` nonzero
 /// levels summing to `sum` in first-pass magnitudes (§9.3.4.2.8).
+#[inline]
 pub(crate) fn template_contexts(sum: u32, count: u32, diag: usize, ch: usize) -> (usize, usize) {
     let (sig_offset, level_offset) =
         DIAGONAL_OFFSETS[usize::from(ch != 0)][diag.min(DIAGONAL_CLASSES - 1)];
@@ -428,8 +462,9 @@ pub(crate) fn template_contexts(sum: u32, count: u32, diag: usize, ch: usize) ->
     let level = (sum - count).min(4) as usize + 1 + usize::from(level_offset);
     (sig, level)
 }
+#[inline]
 fn rice(values: &impl LevelValues, pos: usize, base: u32) -> u32 {
-    rice_parameter(values.template(pos).iter().sum(), base)
+    rice_parameter(values.template_sum(pos), base)
 }
 
 /// The Rice parameter of a remainder whose template magnitudes sum to
@@ -444,10 +479,24 @@ pub(crate) fn rice_parameter(sum: u32, base: u32) -> u32 {
 }
 /// Bits of [`remainder`] coding `value` with Rice parameter `rice` (all
 /// bypass bins).
+#[inline]
 pub(crate) fn remainder_bits(value: u32, rice: u32) -> f32 {
-    let mut cost = BitCost::default();
-    remainder(&mut cost, value, rice).expect("pricing a remainder cannot fail");
-    cost.0
+    const CUTOFF: u32 = 5;
+    const MAX_PREFIX: u32 = 12;
+    let quotient = value >> rice;
+    let bits = if quotient < CUTOFF {
+        quotient + 1 + rice
+    } else {
+        let escape = (quotient - CUTOFF + 1).ilog2().min(MAX_PREFIX);
+        let prefix_bins = CUTOFF + escape + u32::from(escape < MAX_PREFIX);
+        let suffix_bits = if escape == MAX_PREFIX {
+            15
+        } else {
+            escape + rice
+        };
+        prefix_bins + suffix_bits
+    };
+    bits as f32
 }
 
 /// Limited Rice/escape code, cutoff five and 15-bit transform dynamic range.
@@ -541,10 +590,10 @@ pub(crate) fn next_state(state: u8, level: u32) -> u8 {
 /// from the group's last significant one). The group's first significant
 /// position hides its sign in the parity of the group's level sum when the
 /// group spans more than [`SIGN_HIDING_THRESHOLD`] positions (§7.3.11.11).
-fn signs(
-    io: &mut impl Bins,
+fn signs<B: Bins, V: LevelValues>(
+    io: &mut B,
     source: &[i32],
-    values: &mut impl LevelValues,
+    values: &mut V,
     scan: &[usize],
     nonzero: &[u16],
     hiding: bool,
@@ -553,6 +602,20 @@ fn signs(
         return Ok(());
     };
     let sign_hidden = hiding && usize::from(last_sig - first_sig) > SIGN_HIDING_THRESHOLD;
+    if !B::READS && !V::TRACKS_SIGN {
+        let count = nonzero.len() - usize::from(sign_hidden);
+        if B::NEEDS_BYPASS_VALUE {
+            for &sp in &nonzero[..count] {
+                let p = scan[usize::from(sp)];
+                io.bypass(u32::from(source[p] < 0), 1)?;
+            }
+        } else {
+            for _ in 0..count {
+                io.bypass(0, 1)?;
+            }
+        }
+        return Ok(());
+    }
     let mut sum = 0u32;
     for (i, &sp) in nonzero.iter().enumerate() {
         let p = scan[usize::from(sp)];
@@ -752,19 +815,34 @@ fn walk_source<const SIDE: usize, const AREA: usize, B: Bins>(
     block: (usize, (usize, usize)),
 ) -> Result<()> {
     let mut values = SourceLevels::<SIDE, AREA>::new(source.0, coded.0, coded.1);
-    walk(io, c, source, coded, block, &mut values)
+    io.with_local(|io| walk(io, c, source, coded, block, &mut values))
 }
 
 /// The syntax walk of [`code`] over reconstructed or already-known magnitudes: the
 /// coded region `width` x `height` of channel `ch`'s transform block of
 /// `sides`.
-fn walk<B: Bins>(
+fn walk<B: Bins, V: LevelValues>(
+    io: &mut B,
+    c: &mut CoeffContexts,
+    source: (&[i32], usize),
+    coded: (usize, usize),
+    block: (usize, (usize, usize)),
+    values: &mut V,
+) -> Result<()> {
+    if c.dependent {
+        walk_inner::<B, V, true>(io, c, source, coded, block, values)
+    } else {
+        walk_inner::<B, V, false>(io, c, source, coded, block, values)
+    }
+}
+
+fn walk_inner<B: Bins, V: LevelValues, const DEPENDENT: bool>(
     io: &mut B,
     c: &mut CoeffContexts,
     (source, last): (&[i32], usize),
     (width, height): (usize, usize),
     (ch, sides): (usize, (usize, usize)),
-    values: &mut impl LevelValues,
+    values: &mut V,
 ) -> Result<()> {
     let scan = crate::scan::rect_positions(width, height);
     let last = last_position(io, c, (width, height), (ch, sides), (scan, last))?;
@@ -780,13 +858,8 @@ fn walk<B: Bins>(
     // state to itself).
     let mut state = 0u8;
     let log2 = width.ilog2();
-    let dependent = c.dependent;
+    let width_mask = width - 1;
     let mut c = c.channel(ch);
-    let step = |state: &mut u8, level: u32| {
-        if dependent {
-            *state = next_state(*state, level);
-        }
-    };
     for g in (0..=last_group).rev() {
         let first = g * GROUP_SIZE;
         let end = (first + GROUP_SIZE - 1).min(last);
@@ -807,31 +880,39 @@ fn walk<B: Bins>(
         }
         significant |= 1 << gp;
         let mut nonzero = GroupPositions::default();
-        let mut bypass = GroupPositions::default();
+        let mut bypass_end = None;
+        let mut has_gt3 = false;
         for sp in (first..=end).rev() {
-            let p = scan[sp];
             if budget < MIN_REGULAR_BUDGET {
-                bypass.push(sp);
-                continue;
+                bypass_end = Some(sp);
+                break;
             }
+            let p = scan[sp];
             // The last level has inferred significance and level context 0:
             // neither is derived from its (zero) template.
-            let (sig_ctx, level_ctx) = if sp == last {
-                (0, 0)
+            let level_ctx = if sp == last {
+                0
             } else {
-                contexts(values, p, log2, ch)
+                let (sum, count) = values.pass_one_template(p);
+                let diag = (p & width_mask) + (p >> log2);
+                let (sig_offset, level_offset) =
+                    DIAGONAL_OFFSETS[usize::from(ch != 0)][diag.min(DIAGONAL_CLASSES - 1)];
+                if !(sp == first && g != 0 && nonzero.is_empty()) {
+                    let sig_ctx = ((sum + 1) >> 1).min(3) as usize + usize::from(sig_offset);
+                    budget -= 1;
+                    let sig = io.bin(
+                        c.significance(if DEPENDENT { state } else { 0 }, sig_ctx),
+                        source[p] != 0,
+                    )?;
+                    if !sig {
+                        if DEPENDENT {
+                            state = next_state(state, 0);
+                        }
+                        continue;
+                    }
+                }
+                (sum - count).min(4) as usize + 1 + usize::from(level_offset)
             };
-            let inferred = sp == last || (sp == first && g != 0 && nonzero.is_empty());
-            let sig = if inferred {
-                true
-            } else {
-                budget -= 1;
-                io.bin(c.significance(state, sig_ctx), source[p] != 0)?
-            };
-            if !sig {
-                step(&mut state, 0);
-                continue;
-            }
             let abs = source[p].unsigned_abs();
             budget -= 1;
             let mut level = 1;
@@ -839,36 +920,81 @@ fn walk<B: Bins>(
                 let parity = io.bin(&mut c.parity[level_ctx], abs & 1 != 0)?;
                 let gt2 = io.bin(&mut c.gt2[level_ctx], abs > 3)?;
                 budget -= 2;
+                has_gt3 |= gt2;
                 level = 2 + u32::from(parity) + 2 * u32::from(gt2);
             }
             values.set(p, level as i32);
-            step(&mut state, level);
+            if DEPENDENT {
+                state = next_state(state, level);
+            }
             nonzero.push(sp);
         }
         // The nonzero levels so far are exactly the context-coded ones.
-        for p in nonzero.as_slice().iter().map(|&sp| scan[usize::from(sp)]) {
-            if values.get(p) >= 4 {
-                let rice_parameter = rice(values, p, 4);
-                let rem = remainder(
-                    io,
-                    source[p].unsigned_abs().saturating_sub(4) >> 1,
-                    rice_parameter,
-                )?;
+        if has_gt3 {
+            remainders(io, (source, scan), values, nonzero.as_slice())?;
+        }
+        if let Some(bypass_end) = bypass_end {
+            let span = (source, scan, first..=bypass_end);
+            state = bypass_levels::<B, V, DEPENDENT>(io, span, values, state, &mut nonzero)?;
+        }
+        signs(io, source, values, scan, nonzero.as_slice(), !DEPENDENT)?;
+    }
+    Ok(())
+}
+
+/// The second pass of one group (VVC §7.3.11.11 `abs_remainder`): the
+/// remainder of each context-coded level whose flags reached 4, at scan
+/// positions `nonzero`.
+#[inline]
+fn remainders<B: Bins, V: LevelValues>(
+    io: &mut B,
+    (source, scan): (&[i32], &[usize]),
+    values: &mut V,
+    nonzero: &[u16],
+) -> Result<()> {
+    for &sp in nonzero {
+        let p = scan[usize::from(sp)];
+        if values.get(p) >= 4 {
+            let rice_parameter = rice(values, p, 4);
+            let value = source[p].unsigned_abs().saturating_sub(4) >> 1;
+            let rem = remainder(io, value, rice_parameter)?;
+            if B::READS || V::TRACKS_SIGN {
                 values.set(p, values.get(p) + 2 * rem as i32);
             }
         }
-        for sp in bypass.as_slice().iter().map(|&sp| usize::from(sp)) {
-            let p = scan[sp];
-            let level = bypass_level(io, source[p].unsigned_abs(), rice(values, p, 0), state)?;
-            values.set(p, level as i32);
-            step(&mut state, level);
-            if level != 0 {
-                nonzero.push(sp);
-            }
-        }
-        signs(io, source, values, scan, nonzero.as_slice(), !dependent)?;
     }
     Ok(())
+}
+
+/// The bypass-coded levels of one group (VVC §7.3.11.11 `dec_abs_level`)
+/// once its context-coded bin budget ran out, over the scan positions
+/// `positions` in reverse; returns the `QState` after them and adds the
+/// nonzero ones to `nonzero`.
+#[inline]
+fn bypass_levels<B: Bins, V: LevelValues, const DEPENDENT: bool>(
+    io: &mut B,
+    (source, scan, positions): (&[i32], &[usize], core::ops::RangeInclusive<usize>),
+    values: &mut V,
+    mut state: u8,
+    nonzero: &mut GroupPositions,
+) -> Result<u8> {
+    for sp in positions.rev() {
+        let p = scan[sp];
+        let level = bypass_level(
+            io,
+            source[p].unsigned_abs(),
+            rice(values, p, 0),
+            if DEPENDENT { state } else { 0 },
+        )?;
+        values.set(p, level as i32);
+        if DEPENDENT {
+            state = next_state(state, level);
+        }
+        if level != 0 {
+            nonzero.push(sp);
+        }
+    }
+    Ok(state)
 }
 
 /// A private context snapshot lets the shared planner price a candidate without
@@ -876,11 +1002,13 @@ fn walk<B: Bins>(
 #[derive(Default)]
 pub(crate) struct BitCost(pub f32);
 impl Bins for BitCost {
+    const NEEDS_BYPASS_VALUE: bool = false;
+    #[inline]
     fn bin(&mut self, c: &mut Context, value: bool) -> Result<bool> {
-        self.0 += c.bits(value);
-        c.update(value);
+        self.0 += c.price_and_update(value);
         Ok(value)
     }
+    #[inline]
     fn bypass(&mut self, value: u32, bits: u32) -> Result<u32> {
         self.0 += bits as f32;
         Ok(value)

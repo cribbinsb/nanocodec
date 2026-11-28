@@ -1,0 +1,117 @@
+pass     12b400P12_A_2                               0.31s
+pass     12b400P12_B_2                              10.63s
+pass     12b400P12_C_2                              39.50s
+pass     12b400P12_D_2                              16.42s
+pass     12b400P12_E_2                              65.47s
+pass     12b400P16_A_2                               0.30s
+pass     12b400P16_B_2                              10.82s
+pass     12b400P16_C_2                              50.34s
+pass     12b400P16_D_2                              19.31s
+pass     12b400P16_E_2                              66.46s
+pass     12b420Ivvc1_A_2                             0.18s
+pass     12b420P12_A_2                               0.29s
+pass     12b420P12_B_2                              11.46s
+pass     12b420P12_C_2                              54.95s
+pass     12b420P12_D_2                              20.58s
+pass     12b420P12_E_2                              69.92s
+pass     12b420P16_A_2                               0.35s
+pass     12b420P16_B_2                              14.02s
+pass     12b420P16_C_2                              75.30s
+pass     12b420P16_D_2                              22.98s
+pass     12b420P16_E_2                              74.67s
+pass     12b420SPvvc1_A_2                            0.02s
+pass     12b420vvc1_A_2                              4.75s
+pass     12b422P12_A_2                               0.37s
+pass     12b422P12_B_2                              14.89s
+pass     12b422P12_C_2                              97.07s
+pass     12b422P12_D_2                              19.46s
+pass     12b422P12_E_2                              89.23s
+pass     12b422P16_A_2                               0.41s
+pass     12b422P16_B_2                              18.71s
+pass     12b422P16_C_2                              93.67s
+pass     12b422P16_D_2                              23.67s
+pass     12b422P16_E_2                              94.99s
+pass     12b444epp_A_2                               4.73s
+pass     12b444errc_A_2                              0.17s
+pass     12b444errc_B_2                              0.26s
+pass     12b444errc_C_2                              1.96s
+pass     12b444etsrc_A_2                             4.08s
+pass     12b444Iepp_A_2                              4.91s
+pass     12b444Ierrc_A_2                             1.59s
+pass     12b444Ierrc_B_2                             1.58s
+pass     12b444Ietsrc_A_2                            5.73s
+pass     12b444Iprrc_A_2                             1.58s
+pass     12b444Irlscp_A_2                            1.82s
+pass     12b444Ivvc1_A_2                             3.78s
+pass     12b444Iwpp_A_1                              1.95s
+pass     12b444P16_A_2                               0.43s
+pass     12b444P16_B_2                              32.67s
+pass     12b444P16_C_2                              85.99s
+pass     12b444P16_D_2                              31.04s
+pass     12b444prrc_A_2                              1.51s
+pass     12b444rlscp_A_2                             3.07s
+pass     12b444SPepp_A_2                             0.98s
+pass     12b444SPerrc_A_2                            1.04s
+pass     12b444SPetsrc_A_2                           0.50s
+pass     12b444SPetsrc_B_2                           0.61s
+pass     12b444SPetsrc_C_2                           0.54s
+pass     12b444SPetsrc_D_2                           0.67s
+pass     12b444SPetsrc_E_2                           0.84s
+pass     12b444SPetsrc_F_2                           0.93s
+pass     12b444SPetsrc_G_2                           0.93s
+pass     12b444SPetsrc_H_2                           0.83s
+pass     12b444SPprrc_A_2                            1.05s
+pass     12b444SPrlscp_A_2                           0.91s
+pass     12b444SPvvc1_A_2                            0.29s
+pass     12b444SPwpp_A_1                             0.97s
+pass     12b444vvc1_A_2                              0.35s
+pass     12b444vvc1_B_2                             14.93s
+pass     12b444vvc1_C_2                             45.18s
+pass     12b444vvc1_D_2                             17.32s
+pass     12b444vvc1_E_2                             73.19s
+pass     12b444wpp_A_1                               1.95s
+error    16b400P16_A_2                               0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b400P16_B_2                               0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b400P16_C_2                               0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b400P16_D_2                               0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b400P16_E_2                               0.01s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b420P16_A_2                               0.00s  first wrong picture 0 (0/50 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b420P16_B_2                               0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b420P16_C_2                               0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b420P16_D_2                               0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b420P16_E_2                               0.01s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b422P16_A_2                               0.00s  first wrong picture 0 (0/50 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b422P16_B_2                               0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b422P16_C_2                               0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b422P16_D_2                               0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b422P16_E_2                               0.01s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444epp_A_3                               0.01s  first wrong picture 0 (0/5 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444errc_A_2                              0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444errc_B_2                              0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444errc_C_2                              0.02s  first wrong picture 0 (0/2 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444etsrc_A_2                             0.01s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444Iepp_A_3                              0.01s  first wrong picture 0 (0/5 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444Ierrc_A_2                             0.02s  first wrong picture 0 (0/2 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444Ietsrc_A_2                            0.02s  first wrong picture 0 (0/8 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444Iprrc_A_2                             0.02s  first wrong picture 0 (0/2 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444Irlscp_A_2                            0.01s  first wrong picture 0 (0/2 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444Iwpp_A_1                              0.01s  first wrong picture 0 (0/2 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444prrc_A_2                              0.02s  first wrong picture 0 (0/2 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444rlscp_A_2                             0.01s  first wrong picture 0 (0/4 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPepp_A_3                             0.01s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPerrc_A_2                            0.02s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPetsrc_A_2                           0.01s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPetsrc_B_2                           0.01s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPetsrc_C_2                           0.01s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPetsrc_D_2                           0.01s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPetsrc_E_2                           0.01s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPetsrc_F_2                           0.02s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPetsrc_G_2                           0.02s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPetsrc_H_2                           0.02s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPprrc_A_2                            0.00s  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPrlscp_A_2                           0.00s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPvvc1_A_2                            0.01s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444SPwpp_A_1                             0.00s  first wrong picture 0 (0/1 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444vvc1_A_2                              0.01s  first wrong picture 0 (0/9 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+error    16b444wpp_A_1                               0.01s  first wrong picture 0 (0/2 decoded)  nanocodec: unsupported bitstream: VVC bit depth above 12
+vvc-rext: 72/116 streams match the reference decoder (12-bit 72/72, 16-bit 0/44) [Main 12 1/1; Main 12 4:4:4 28/28; Main 12 4:4:4 Intra 8/8; Main 12 4:4:4 Still Picture 14/14; Main 12 Intra 1/1; Main 12 Still Picture 1/1; Main 16 4:4:4 19/43; Main 16 4:4:4 Intra 0/6; Main 16 4:4:4 Still Picture 0/14]

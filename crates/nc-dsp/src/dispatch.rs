@@ -10,7 +10,7 @@
 
 #![allow(unsafe_code)]
 
-use nc_common::{BitDepth, PlaneView, PlaneViewMut};
+use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
 
 use crate::av1_inverse::{Av1TxSize, Av1TxType};
 use crate::av1_mc::filter::Av1Filters;
@@ -20,9 +20,9 @@ use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
 use crate::block::BlockSize;
 use crate::cdef::{self, CdefArgs, CdefBlock, CdefFns, CdefSource};
 use crate::codec_txfm::{
-    self, CodecTxfmFns, H264_MAX_LEVEL, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode,
-    HevcQuantizer, HevcTransform, LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, MAX_MASK_LEVELS,
-    QUANT_MF_4X4_POS, QUANT_MF_8X8_POS, h264_scale_level,
+    self, CodecTxfmFns, H264_MAX_LEVEL, H264Quantizer, H264Scaling, HEVC_MAX_LEVEL,
+    HevcForwardMode, HevcQuantizer, HevcTransform, LEVEL_SCALE_4X4, MAX_MASK_LEVELS,
+    QUANT_MF_4X4_POS, h264_scale_level,
 };
 use crate::convert::{self, ConvertFns, DisplayMatrix};
 use crate::cpu::Isa;
@@ -2013,9 +2013,12 @@ impl Dsp {
             "{filter:?} is not an H.264 filter"
         );
         let shape = (size.width(), size.height());
+        // By reference: by value, the `Option` copied the whole 760-byte
+        // phase table on every call (H.264 Default: 0.65 % of instructions).
         let kernels = self
             .mc
             .h264_phases
+            .as_ref()
             .and_then(|phases| phases.slots(filter, shape))
             .unwrap_or([self.mc.table(filter)[size.width_class()]; mc::H264_PHASE_SLOTS]);
         H264Predictor {
@@ -3115,6 +3118,36 @@ impl Dsp {
         }
     }
 
+    /// [`Dsp::av2_deblock_edge_keeping`] for samples of `depth` (the
+    /// general AV2 decoder's 10- and 12-bit pictures): the scalar reference,
+    /// clipping to the depth.
+    ///
+    /// # Panics
+    ///
+    /// As [`Dsp::av2_deblock_edge`].
+    pub fn av2_deblock_edge_at<T: Sample>(
+        dst: &mut PlaneViewMut<'_, T>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        (filter, keep): (Av2EdgeFilter, (bool, bool)),
+        depth: BitDepth,
+    ) {
+        let (q0, across, along) = av2_edge_steps(dst, (x, y), vertical, filter);
+        let plane = dst.data_mut();
+        if let Some(mut ramps) = deblock::av2::segment_ramps(plane, q0, across, along, filter) {
+            // A zero scaled step moves no sample of its side.
+            for (neg, pos) in &mut ramps.scaled {
+                if keep.0 {
+                    *neg = 0;
+                }
+                if keep.1 {
+                    *pos = 0;
+                }
+            }
+            deblock::av2::apply_ramps_at(plane, &ramps, depth);
+        }
+    }
+
     /// Filter every segment of one AV2 edge line of `dst`: the vertical edge
     /// with q0 in column `coordinate` (`vertical`), or the horizontal edge
     /// with q0 in row `coordinate`. Segment `k` covers the
@@ -3804,7 +3837,7 @@ impl Dsp {
     pub fn av1_forward_dct(&self, size: DctSize, residual: &[i16], stride: usize, out: &mut [i16]) {
         let n = size.side();
         assert!(
-            stride >= n && residual.len() >= (n - 1) * stride + n,
+            square_i16_covers(n, residual.len(), stride),
             "residual of {} values at stride {stride} does not cover {n}x{n}",
             residual.len()
         );
@@ -3813,8 +3846,8 @@ impl Dsp {
             "{} coefficients for a {n}x{n} block",
             out.len()
         );
-        // SAFETY: the table matches a supported ISA (checked in `with_isa`);
-        // the kernel bounds-checks its slices.
+        // SAFETY: the table matches a supported ISA and the slices cover
+        // every residual row and the coefficient block.
         unsafe { (self.txfm.forward_dct[size as usize])(residual, stride, out) }
     }
 
@@ -3843,9 +3876,7 @@ impl Dsp {
         };
         let coded = side.min(32);
         assert!(
-            stride >= side
-                && residual.len() >= (side - 1) * stride + side
-                && out.len() >= coded * coded,
+            square_i16_covers(side, residual.len(), stride) && out.len() >= coded * coded,
             "AV1 forward DCT slices do not cover {side}x{side}"
         );
         if let Some(low) = self.txfm.forward_dct_low[index] {
@@ -3885,7 +3916,7 @@ impl Dsp {
         };
         let n = size.side();
         assert!(
-            stride >= n && residual.len() >= (n - 1) * stride + n && out.len() >= n * n,
+            square_i16_covers(n, residual.len(), stride) && out.len() >= n * n,
             "AV1 forward DCT slices do not cover {n}x{n}"
         );
         // SAFETY: the table matches a supported ISA; the slices cover the
@@ -3912,9 +3943,7 @@ impl Dsp {
             _ => panic!("raster low-frequency forward of a {side}x{side} block"),
         };
         assert!(
-            stride >= side
-                && residual.len() >= (side - 1) * stride + side
-                && out.len() >= side * side,
+            square_i16_covers(side, residual.len(), stride) && out.len() >= side * side,
             "AV1 forward DCT slices do not cover {side}x{side}"
         );
         if let Some(low) = self.txfm.forward_dct_raster_low[index] {
@@ -3942,7 +3971,7 @@ impl Dsp {
     ) {
         let n = size.side();
         assert!(
-            stride >= n && residual.len() >= (n - 1) * stride + n && out.len() >= n * n,
+            square_i16_covers(n, residual.len(), stride) && out.len() >= n * n,
             "AV1 forward DCT slices do not cover {n}x{n}"
         );
         // SAFETY: the table matches a supported ISA; the slices cover the
@@ -4255,7 +4284,7 @@ impl Dsp {
     /// than 1024.
     pub fn av1_forward_dct_64(&self, residual: &[i16], stride: usize, out: &mut [i16]) {
         assert!(
-            stride >= 64 && residual.len() >= 63 * stride + 64,
+            square_i16_covers(64, residual.len(), stride),
             "residual of {} values at stride {stride} does not cover 64x64",
             residual.len()
         );
@@ -4470,8 +4499,8 @@ impl Dsp {
     pub fn av2_forward(&self, size: Av2TxSize, residual: &[i16], stride: usize, out: &mut [i32]) {
         check_square_i16(size.side(), residual.len(), stride);
         check_coeffs(size.coded_side(), out.len());
-        // SAFETY: the table matches a supported ISA (checked in `with_isa`);
-        // the kernel bounds-checks its slices.
+        // SAFETY: the table matches a supported ISA. The checked span covers
+        // every input row and the output covers the coded square.
         unsafe { (self.av2_txfm.forward[size as usize])(residual, stride, out) }
     }
 
@@ -4837,6 +4866,61 @@ impl Dsp {
         unsafe { (self.codec_txfm.hevc_dequantize)(levels, q, out) }
     }
 
+    /// HEVC quantisation of 16-bit `coeffs` into `out` under a scaling list
+    /// (`scaling`, made for `q`), by the shared per-position quantiser:
+    /// `(|c| · forward[p] + offset) >> qbits`. Returns the number of
+    /// non-zero levels.
+    ///
+    /// # Panics
+    ///
+    /// If `coeffs`, `out` and `scaling` differ in length.
+    pub fn hevc_quantize_scaled(
+        &self,
+        coeffs: &[i16],
+        q: &HevcQuantizer,
+        scaling: &codec_txfm::HevcScaling,
+        out: &mut [i16],
+    ) -> u32 {
+        let forward = scaling.forward();
+        assert!(
+            coeffs.len() == forward.len() && out.len() == forward.len(),
+            "scaled quantisation of a block of another size"
+        );
+        out.copy_from_slice(coeffs);
+        // SAFETY: as for `hevc_forward`; one period of factors covers the
+        // block, and the factors are at most the flat multiplier, so the
+        // products keep `hevc_quantize`'s bound.
+        unsafe { (self.codec_txfm.quantize)(out, forward, q.offset, q.qbits, HEVC_MAX_LEVEL) }
+    }
+
+    /// HEVC scaling (§8.6.3, eq. 8-309) of `levels` into `out` under a
+    /// scaling list (`scaling`, made for `q`), by the shared per-position
+    /// scaling: `level · m[p] · levelScale` shifted by `qP / 6 − bdShift`
+    /// (left, or right with rounding: equal to eq. 8-309's shift left by
+    /// `qP / 6` then rounded right by `bdShift`), clamped to 16 bits. The
+    /// 32-bit product holds for the encoder's levels, which are those of
+    /// 16-bit coefficients (their scaled values come back near them).
+    ///
+    /// # Panics
+    ///
+    /// If `levels`, `out` and `scaling` differ in length.
+    pub fn hevc_dequantize_scaled(
+        &self,
+        levels: &[i16],
+        q: &HevcQuantizer,
+        scaling: &codec_txfm::HevcScaling,
+        out: &mut [i16],
+    ) {
+        let inverse = scaling.inverse();
+        assert!(
+            levels.len() == inverse.len() && out.len() == inverse.len(),
+            "scaled dequantisation of a block of another size"
+        );
+        let shift = q.per as i32 - q.bd_shift as i32;
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.h264_dequantize)(levels, inverse, shift, out) }
+    }
+
     /// VVC independent quantization with nearest rounding of 16-bit
     /// coefficients in place. Returns nonzero count.
     pub fn vvc_quantize(&self, coeffs: &mut [i16], q: &crate::VvcQuantizer) -> u32 {
@@ -5022,6 +5106,33 @@ impl Dsp {
         unsafe { (self.codec_txfm.quantize)(coeffs, &mf[..period], offset, qbits, H264_MAX_LEVEL) }
     }
 
+    /// Eliminate sparse H.264 inter luma levels in 4×4 transform blocks.
+    /// Limits apply per 8×8 quadrant and then to the whole macroblock.
+    /// Returns the coded quadrant pattern of the retained levels.
+    #[must_use]
+    pub fn h264_eliminate_luma_4x4(&self, levels: &mut [[i16; 16]; 16], limits: (u32, u32)) -> u8 {
+        // SAFETY: the fixed array covers the macroblock and this instance
+        // only installs kernels for instructions its CPU supports.
+        unsafe { (self.codec_txfm.h264_eliminate_luma_4x4)(levels, limits) }
+    }
+
+    /// Eliminate sparse H.264 inter luma levels in 8×8 transform blocks.
+    /// Positive counts must match the quantized nonzero levels. A zero count
+    /// skips the quadrant even if its storage still holds old levels.
+    /// Limits apply per quadrant and then to the whole macroblock.
+    /// Returns the coded quadrant pattern of the retained levels.
+    #[must_use]
+    pub fn h264_eliminate_luma_8x8(
+        &self,
+        levels: &mut [[i16; 64]; 4],
+        counts: [u32; 4],
+        limits: (u32, u32),
+    ) -> u8 {
+        // SAFETY: the fixed array covers the macroblock and this instance
+        // only installs kernels for instructions its CPU supports.
+        unsafe { (self.codec_txfm.h264_eliminate_luma_8x8)(levels, counts, limits) }
+    }
+
     /// Bit `i` set where `levels[i]` is non-zero.
     ///
     /// # Panics
@@ -5042,7 +5153,7 @@ impl Dsp {
     /// H.264 quantisation of an 8x8 block in place (`qbits = 16 + qP / 6`).
     pub fn h264_quantize_8x8(&self, coeffs: &mut [i16; 64], q: &H264Quantizer) -> u32 {
         let (qbits, offset) = q.forward_terms(1);
-        let mf = &QUANT_MF_8X8_POS[q.rem];
+        let mf = q.quant_mf_8x8();
         // SAFETY: as for `hevc_forward`.
         unsafe { (self.codec_txfm.quantize)(coeffs, mf, offset, qbits, H264_MAX_LEVEL) }
     }
@@ -5063,6 +5174,21 @@ impl Dsp {
         out: &mut [[i16; 64]; 4],
     ) -> [u32; 4] {
         check_square_i16(16, residual.len(), stride);
+        if q.scaling != H264Scaling::Flat {
+            // The fused kernels pack the flat multipliers; a scaling list's
+            // blocks take the separate transform and quantiser.
+            let mut counts = [0; 4];
+            for (i, block) in out.iter_mut().enumerate() {
+                if zero_mask & (1 << i) != 0 {
+                    block.fill(0);
+                    continue;
+                }
+                let start = (i / 2) * 8 * stride + (i % 2) * 8;
+                self.h264_forward_8x8(&residual[start..], stride, block);
+                counts[i] = self.h264_quantize_8x8(block, q);
+            }
+            return counts;
+        }
         // SAFETY: the complete macroblock is checked above, and dispatch
         // selects kernels only for an available ISA.
         unsafe { (self.codec_txfm.h264_forward_quantize_mb)(residual, stride, zero_mask, q, out) }
@@ -5089,6 +5215,54 @@ impl Dsp {
         // SAFETY: the 8x8 block is checked above; the table matches a
         // supported ISA.
         unsafe { (self.codec_txfm.h264_forward_quantize_chroma)(residual, stride, q, ac) }
+    }
+
+    /// Subtract a raster-packed 4x4 predictor and transform the difference.
+    ///
+    /// # Panics
+    /// If the source view is smaller than 4x4.
+    pub fn h264_forward_4x4_pixels(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &[u8; 16],
+        out: &mut [i16; 16],
+    ) {
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+            assert!(
+                src.width() >= 4 && src.height() >= 4,
+                "short H.264 4x4 source"
+            );
+            // SAFETY: the source region and the ISA are checked above.
+            unsafe { crate::codec_txfm::avx2_h264::h264_forward_4x4_pixels(src, pred, out) };
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+            assert!(
+                src.width() >= 4 && src.height() >= 4,
+                "short H.264 4x4 source"
+            );
+            // SAFETY: the source region and the ISA are checked above.
+            unsafe { crate::codec_txfm::neon::h264_forward_4x4_pixels(src, pred, out) };
+            return;
+        }
+        self.h264_forward_4x4_pixels_split(src, pred, out);
+    }
+
+    /// Keep the fallback's residual scratch out of the fused path's frame.
+    #[inline(never)]
+    fn h264_forward_4x4_pixels_split(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &[u8; 16],
+        out: &mut [i16; 16],
+    ) {
+        let size = BlockSize::new(4, 4).expect("valid H.264 transform size");
+        let pred = PlaneView::new(pred, 4, 4, 4).expect("4x4 predictor");
+        let mut residual = [0_i16; 16];
+        self.residual(size, src, &pred, &mut residual, 4);
+        self.h264_forward_4x4(&residual, 4, 1, core::slice::from_mut(out));
     }
 
     /// Transform the sixteen raster-order 4x4 blocks of a luma macroblock.
@@ -5419,12 +5593,7 @@ impl Dsp {
     pub fn h264_dequantize_8x8(&self, levels: &[i16; 64], q: &H264Quantizer, out: &mut [i16; 64]) {
         // SAFETY: as for `hevc_forward`.
         unsafe {
-            (self.codec_txfm.h264_dequantize)(
-                levels,
-                &LEVEL_SCALE_8X8[q.rem],
-                q.per as i32 - 6,
-                out,
-            );
+            (self.codec_txfm.h264_dequantize)(levels, q.level_scale_8x8(), q.per as i32 - 6, out);
         }
     }
 }
@@ -5432,9 +5601,18 @@ impl Dsp {
 /// Panics unless an `i16` slice of `len` covers `n` rows of `n` at `stride`.
 fn check_square_i16(n: usize, len: usize, stride: usize) {
     assert!(
-        stride >= n && len >= (n - 1) * stride + n,
+        square_i16_covers(n, len, stride),
         "residual of {len} values at stride {stride} does not cover {n}x{n}"
     );
+}
+
+/// Whether a residual slice covers a nonempty square at the given stride.
+fn square_i16_covers(n: usize, len: usize, stride: usize) -> bool {
+    stride >= n
+        && (n - 1)
+            .checked_mul(stride)
+            .and_then(|last| last.checked_add(n))
+            .is_some_and(|span| span <= len)
 }
 
 /// Panics unless `len` holds an `n`x`n` block of coefficients.
@@ -5685,7 +5863,15 @@ pub(crate) fn deblock_edge<T: nc_common::Sample>(
     tc0: [u8; 4],
     (alpha, beta): (u8, u8),
 ) -> Edge {
-    assert!(bs.iter().fold(0, |max, &b| max.max(b)) <= 4, "bS above 4");
+    const HIGH_BITS: u32 = u32::from_ne_bytes([0xf8; 4]);
+    const STRENGTH_BIAS: u32 = u32::from_ne_bytes([3; 4]);
+    let packed = u32::from_ne_bytes(bs);
+    // An input byte >= 8 already has a high bit. Otherwise adding three
+    // to each byte never carries and sets a high bit exactly at 5..=7.
+    assert!(
+        (packed | packed.wrapping_add(STRENGTH_BIAS)) & HIGH_BITS == 0,
+        "bS above 4"
+    );
     // Selects and non-short-circuit tests: callers alternate vertical and
     // horizontal edges, which made the direction a mispredicted branch.
     let (w, h) = (dst.width(), dst.height());
@@ -5824,8 +6010,8 @@ pub(crate) fn sao_offsets(class: u8, stride: usize) -> (isize, isize) {
 ///
 /// If a sample `filter` reads ([`Av2EdgeFilter::reach`]) lies outside the
 /// plane.
-fn av2_edge_steps(
-    dst: &PlaneViewMut<'_>,
+fn av2_edge_steps<T: Sample>(
+    dst: &PlaneViewMut<'_, T>,
     (x, y): (usize, usize),
     vertical: bool,
     filter: Av2EdgeFilter,
@@ -5933,6 +6119,17 @@ mod tests {
                 super::check_covers_i16(size, 3, usize::MAX / 3, "compound");
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "does not cover 16x16")]
+    fn av2_forward_rejects_overflowing_row_span() {
+        super::Dsp::new().av2_forward(
+            super::Av2TxSize::Tx16,
+            &[0; 16 * 16],
+            usize::MAX,
+            &mut [0; 16 * 16],
         );
     }
 
@@ -6461,6 +6658,20 @@ impl Dsp {
 }
 
 impl Dsp {
+    /// Sum of squared differences of a 4×4 source and a raster-order predictor.
+    ///
+    /// # Panics
+    /// If the source has fewer than four columns or rows.
+    #[must_use]
+    pub fn sse_4x4_packed(&self, src: &PlaneView<'_>, pred: &[u8; 16]) -> u32 {
+        assert!(
+            src.width() >= 4 && src.height() >= 4,
+            "short 4x4 SSE source"
+        );
+        // SAFETY: the source dimensions and the dispatch ISA were checked.
+        unsafe { (self.diff.sse_4x4_packed)(src, pred) }
+    }
+
     /// Sum of squared differences between two equally sized planes.
     ///
     /// # Panics
@@ -7016,6 +7227,28 @@ impl Dsp {
         // index slices.
         unsafe {
             (self.vvc_deblock.chroma_edge)(dst.data_mut(), &edge);
+        }
+    }
+    /// Validated in-place four-line decisions for the depth-generic entry.
+    pub(crate) fn vvc_deblock_chroma_quad_edge(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (at, vertical): ((usize, usize), bool),
+        lines: usize,
+        (beta, tc): (i32, i32),
+        (large, boundary): (bool, bool),
+    ) {
+        assert!(crate::vvc_deblock::thresholds_fit(
+            beta,
+            tc,
+            BitDepth::EIGHT
+        ));
+        assert!(lines.is_multiple_of(crate::vvc_deblock::CHROMA_QUAD));
+        let edge = vvc_chroma_edge_at(dst, at, vertical, lines, beta, tc, (large, boundary));
+        if tc != 0 {
+            // SAFETY: the supported ISA table and full groups of four lines
+            // were checked before dispatch. The builder validated p3..q3.
+            unsafe { (self.vvc_deblock.chroma_quad_edge)(dst.data_mut(), &edge) };
         }
     }
     /// VVC chroma deblocking across two lines, each p3..p0,q0..q3.

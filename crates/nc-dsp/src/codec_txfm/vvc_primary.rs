@@ -49,7 +49,7 @@ impl VvcTransformKind {
             size.min(MAX_FREQUENCIES)
         }
     }
-    fn basis(self, size: usize, frequency: usize, sample: usize) -> i32 {
+    pub(crate) fn basis(self, size: usize, frequency: usize, sample: usize) -> i32 {
         if self == Self::Dct2 {
             return if size == 64 {
                 i32::from(tables::DCT64[frequency][sample])
@@ -116,35 +116,38 @@ pub(crate) fn inverse(
     let [horizontal, vertical] = kinds;
     let horizontal_count = horizontal.frequencies(width);
     let vertical_count = vertical.frequencies(height);
-    crate::vvc_mts::with_scratch(height * horizontal_count, |intermediate: &mut [i16]| {
-        let mut weights = [0; MAX_FREQUENCIES];
-        for y in 0..height {
-            for (k, weight) in weights[..vertical_count].iter_mut().enumerate() {
-                *weight = vertical.basis(height, k, y);
-            }
-            for x in 0..horizontal_count {
-                let sum = weights[..vertical_count]
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &weight)| weight * i32::from(coefficients[k * width + x]))
-                    .sum();
-                intermediate[y * horizontal_count + x] = rounded(sum, FIRST_SHIFT);
-            }
-        }
-        for x in 0..width {
-            for (k, weight) in weights[..horizontal_count].iter_mut().enumerate() {
-                *weight = horizontal.basis(width, k, x);
-            }
+    super::generic::with_scratch::<_, _, { 64 * 64 }>(
+        height * horizontal_count,
+        |intermediate: &mut [i16]| {
+            let mut weights = [0; MAX_FREQUENCIES];
             for y in 0..height {
-                let sum = weights[..horizontal_count]
-                    .iter()
-                    .zip(&intermediate[y * horizontal_count..(y + 1) * horizontal_count])
-                    .map(|(&weight, &coefficient)| weight * i32::from(coefficient))
-                    .sum();
-                out[y * width + x] = rounded(sum, second_shift);
+                for (k, weight) in weights[..vertical_count].iter_mut().enumerate() {
+                    *weight = vertical.basis(height, k, y);
+                }
+                for x in 0..horizontal_count {
+                    let sum = weights[..vertical_count]
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &weight)| weight * i32::from(coefficients[k * width + x]))
+                        .sum();
+                    intermediate[y * horizontal_count + x] = rounded(sum, FIRST_SHIFT);
+                }
             }
-        }
-    });
+            for x in 0..width {
+                for (k, weight) in weights[..horizontal_count].iter_mut().enumerate() {
+                    *weight = horizontal.basis(width, k, x);
+                }
+                for y in 0..height {
+                    let sum = weights[..horizontal_count]
+                        .iter()
+                        .zip(&intermediate[y * horizontal_count..(y + 1) * horizontal_count])
+                        .map(|(&weight, &coefficient)| weight * i32::from(coefficient))
+                        .sum();
+                    out[y * width + x] = rounded(sum, second_shift);
+                }
+            }
+        },
+    );
 }
 
 impl Dsp {
@@ -195,7 +198,7 @@ impl Dsp {
         }
         let length = width * height;
         let scaling = super::vvc_inverse::scaling(size, qp, dependent, depth);
-        crate::vvc_mts::with_scratch(length, |scaled| {
+        super::generic::with_scratch::<_, _, { 64 * 64 }>(length, |scaled| {
             self.vvc_scale(&levels[..length], &scaling, &mut scaled[..length]);
             if (4..=64).contains(&width) && (4..=64).contains(&height) {
                 self.vvc_inverse_kinds_at(size, kinds, &scaled[..length], out, depth);

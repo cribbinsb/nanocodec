@@ -9,13 +9,13 @@
 
 use nc_common::BitWriter;
 use nc_common::colour::write_video_signal_type;
-use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
+use nc_encoder::{FrameRate, StreamRate, StreamSignal, TimingSignal};
 
 use crate::deblock::DeblockControl;
 use crate::references::{
     LONG_TERM_EXTRA_FRAMES, LONG_TERM_FRAME_INDICES, ListModification, Marking, PictureReferences,
 };
-use crate::tables::LEVELS;
+use crate::tables::{HIGH_CPB_BR_VCL_FACTOR, LEVELS};
 
 /// High profile (H.264 §A.2.4): CABAC plus 8x8 transforms.
 const PROFILE_IDC_HIGH: u32 = 100;
@@ -76,8 +76,13 @@ pub struct StreamParams {
     pub mb_rows: usize,
     /// Signalled in the VUI timing information.
     pub frame_rate: FrameRate,
-    /// `level_idc` (Table A-1).
+    /// `level_idc` (Table A-1): of the picture size and rate, raised for
+    /// the delivery rate under rate control ([`StreamParams::with_rate`]).
     pub level_idc: u8,
+    /// The vectors the size level allows: a level raised for the bit rate
+    /// allows at least these, and the coded vectors must not depend on the
+    /// rate.
+    mv_range: MvRange,
     /// `max_num_ref_frames`: the engine's reference slot count (§7.4.2.1.1).
     pub max_num_ref_frames: u32,
     /// `gaps_in_frame_num_value_allowed_flag`: set for three-layer streams
@@ -93,6 +98,10 @@ pub struct StreamParams {
     /// `seq_parameter_set_id` and `pic_parameter_set_id` (0, or 1 after an
     /// odd number of resolution changes; see the module notes).
     pub parameter_set_id: u32,
+    /// Whether the SPS codes the encoder's 8x8 scaling lists
+    /// (`nc_dsp::H264_PSY_8X8_ZIGZAG`, `h264.scaling_list`) and flat 4x4
+    /// ones; otherwise no scaling matrix (flat 16 everywhere).
+    pub scaling_lists: bool,
 }
 
 /// The motion vectors a level allows, in quarter luma samples: Table A-1
@@ -135,27 +144,30 @@ impl MvRange {
 }
 
 impl StreamParams {
-    /// The vectors this stream's level allows.
+    /// The vectors this stream codes: those its size level allows.
     pub fn mv_range(&self) -> MvRange {
-        MvRange::of_level(self.level_idc)
+        self.mv_range
     }
 
     /// Parameters for a `width` x `height` stream at `frame_rate`.
     pub fn new(width: usize, height: usize, frame_rate: FrameRate) -> Self {
         let mb_cols = width.div_ceil(16);
         let mb_rows = height.div_ceil(16);
+        let level_idc = level_for(mb_cols, mb_rows, frame_rate, None);
         Self {
             width,
             height,
             mb_cols,
             mb_rows,
             frame_rate,
-            level_idc: level_for(mb_cols, mb_rows, frame_rate),
+            level_idc,
+            mv_range: MvRange::of_level(level_idc),
             max_num_ref_frames: 1,
             frame_num_gaps: false,
             signal: StreamSignal::default(),
             fixed_frame_rate: true,
             parameter_set_id: 0,
+            scaling_lists: false,
         }
     }
 
@@ -191,6 +203,16 @@ impl StreamParams {
         }
     }
 
+    /// These parameters with the level covering delivery at `rate` (`None`:
+    /// a fixed quantizer, the size level).
+    #[must_use]
+    pub fn with_rate(self, rate: Option<StreamRate>) -> Self {
+        Self {
+            level_idc: level_for(self.mb_cols, self.mb_rows, self.frame_rate, rate),
+            ..self
+        }
+    }
+
     /// Number of macroblocks in a picture.
     pub fn mb_count(&self) -> usize {
         self.mb_cols * self.mb_rows
@@ -198,8 +220,15 @@ impl StreamParams {
 }
 
 /// The lowest level whose frame size and macroblock rate limits hold
-/// (Table A-1); level 6 if none does (bring-up: never refuse a size).
-fn level_for(mb_cols: usize, mb_rows: usize, frame_rate: FrameRate) -> u8 {
+/// (Table A-1), and whose High-profile `MaxBR` and `MaxCPB` hold `rate`
+/// when given (§A.3.1 j, x264 raises its level for the VBV likewise); the
+/// highest level if none does (never refuse a size).
+fn level_for(
+    mb_cols: usize,
+    mb_rows: usize,
+    frame_rate: FrameRate,
+    rate: Option<StreamRate>,
+) -> u8 {
     let frame_mbs = (mb_cols * mb_rows) as u64;
     let mbs_per_second =
         (frame_mbs * u64::from(frame_rate.num)).div_ceil(u64::from(frame_rate.den));
@@ -212,6 +241,10 @@ fn level_for(mb_cols: usize, mb_rows: usize, frame_rate: FrameRate) -> u8 {
             frame_mbs <= max_fs
                 && longest_side * longest_side <= 8 * max_fs
                 && mbs_per_second <= u64::from(l.max_mbs_per_second)
+                && rate.is_none_or(|r| {
+                    r.peak_bps <= u64::from(l.max_br) * HIGH_CPB_BR_VCL_FACTOR
+                        && r.buffer_bits <= u64::from(l.max_cpb) * HIGH_CPB_BR_VCL_FACTOR
+                })
         })
         .map_or(LEVELS[LEVELS.len() - 1].level_idc, |l| l.level_idc)
 }
@@ -228,7 +261,10 @@ pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
     w.put_ue(0); // bit_depth_luma_minus8
     w.put_ue(0); // bit_depth_chroma_minus8
     w.put_bit(false); // qpprime_y_zero_transform_bypass_flag
-    w.put_bit(false); // seq_scaling_matrix_present_flag
+    w.put_bit(p.scaling_lists); // seq_scaling_matrix_present_flag
+    if p.scaling_lists {
+        write_psy_scaling_lists(&mut w);
+    }
     w.put_ue(LOG2_MAX_FRAME_NUM_MINUS4);
     w.put_ue(PIC_ORDER_CNT_TYPE);
     w.put_ue(p.max_num_ref_frames);
@@ -251,6 +287,53 @@ pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
     write_vui(&mut w, p);
     w.trailing_bits();
     w.into_bytes()
+}
+
+/// The `seq_scaling_list_present_flag`s and `scaling_list()`s of a 4:2:0
+/// SPS (§7.3.2.1.1): the 4x4 lists flat, the 8x8 ones the encoder's. Only
+/// the luma 4x4 lists are coded (intra list 0 and inter list 3); the chroma
+/// ones are absent and so copy them (fall-back rule A, Table 7-2), whereas
+/// an absent list 0 or 3 would take Table 7-3's default instead.
+fn write_psy_scaling_lists(w: &mut BitWriter) {
+    for list in 0..SCALING_LISTS_4X4 {
+        let coded = list == INTRA_Y_4X4_LIST || list == INTER_Y_4X4_LIST;
+        w.put_bit(coded); // seq_scaling_list_present_flag
+        if coded {
+            write_flat_scaling_list(w);
+        }
+    }
+    for list in &nc_dsp::H264_PSY_8X8_ZIGZAG {
+        w.put_bit(true); // seq_scaling_list_present_flag
+        write_scaling_list(w, list);
+    }
+}
+
+/// 4x4 scaling lists of a 4:2:0 SPS: intra Y, Cb, Cr, then inter Y, Cb, Cr.
+const SCALING_LISTS_4X4: usize = 6;
+const INTRA_Y_4X4_LIST: usize = 0;
+const INTER_Y_4X4_LIST: usize = 3;
+/// `lastScale` before a list's first `delta_scale` (§7.3.2.1.1.1).
+const SCALING_LIST_START: i32 = 8;
+/// The flat weight (§8.5.6: 16 is the unscaled step).
+const FLAT_WEIGHT: i32 = 16;
+
+/// A flat `scaling_list()` (§7.3.2.1.1.1): `delta_scale` 8 makes the first
+/// weight 16, then a delta to `nextScale` 0 repeats it to the end.
+fn write_flat_scaling_list(w: &mut BitWriter) {
+    w.put_se(FLAT_WEIGHT - SCALING_LIST_START);
+    w.put_se(-FLAT_WEIGHT);
+}
+
+/// `scaling_list()` (§7.3.2.1.1.1) of `list`'s weights (zig-zag order,
+/// each 1..=255): each `delta_scale` is the change from the previous
+/// weight, wrapped into -128..=127 as `nextScale` wraps modulo 256.
+fn write_scaling_list(w: &mut BitWriter, list: &[u8]) {
+    let mut last = SCALING_LIST_START;
+    for &weight in list {
+        let delta = (i32::from(weight) - last + 128).rem_euclid(256) - 128;
+        w.put_se(delta);
+        last = i32::from(weight);
+    }
 }
 
 /// `vui_parameters()` (§E.1.1): colour signalling when configured, timing
@@ -468,6 +551,26 @@ mod tests {
         assert_eq!(StreamParams::new(640, 360, FPS30).level_idc, 30);
         assert_eq!(StreamParams::new(1280, 720, FPS30).level_idc, 31);
         assert_eq!(StreamParams::new(1920, 1080, FPS30).level_idc, 40);
+    }
+
+    #[test]
+    fn the_delivery_rate_raises_the_level_not_the_vectors() {
+        let size = StreamParams::new(320, 180, FPS30);
+        let rate = |peak_bps, buffer_bits| {
+            Some(StreamRate {
+                peak_bps,
+                buffer_bits,
+            })
+        };
+        assert_eq!(size.with_rate(rate(600_000, 300_000)).level_idc, 13);
+        // 1.3 allows 960 kbit/s at High (768 x 1250 bits); 2 allows 2.5 Mbit/s.
+        assert_eq!(size.with_rate(rate(2_000_000, 1_000_000)).level_idc, 20);
+        let fast = StreamParams::new(1920, 1080, FPS30).with_rate(rate(40_000_000, 20_000_000));
+        assert_eq!(fast.level_idc, 41);
+        assert_eq!(
+            fast.mv_range(),
+            StreamParams::new(1920, 1080, FPS30).mv_range()
+        );
     }
 
     #[test]

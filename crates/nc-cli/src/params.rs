@@ -254,7 +254,9 @@ mod tests {
             "historical AV1 fast",
         )
         .unwrap();
-        expected.set("av1.chroma_delta_q", -24.0);
+        // Fast's -24, ramped in by quantiser since 2026-11-28.
+        expected.set("av1.chroma_delta_q", 0.0);
+        expected.set("av1.chroma_delta_q_coarse", -24.0);
         expected.set("av1.chroma_noise_scale", 2.0);
         expected.set("decision.codec_subpel_seed_lambdas", 0.1);
         expected.set("decision.codec_fullpel_probe", 1.0);
@@ -345,6 +347,9 @@ mod tests {
         expected.set("rate.first_key_model", 2.0);
         // Fast pins in-frame steering off (medium adopted it in Brief 21, 2026-11-24).
         expected.set("rate.in_frame", 0.0);
+        // Fast keeps the reuse offsets on keys (the Default's 0 is not
+        // screened on it, 2026-11-27).
+        expected.set("persist.reuse_keys", 2.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

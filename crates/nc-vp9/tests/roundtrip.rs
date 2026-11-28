@@ -494,6 +494,112 @@ fn verify_vp9_svc_mode_views(layers: u8, temporal_layers: u8, inter_layer: u8) {
     }
 }
 
+/// Independent layers (`spatial.inter_layer = 0`): a VP9 enhancement frame of a
+/// key unit cannot be a key frame (which refreshes all eight slots, VP9 §7.2)
+/// nor a shown intra-only one (`intra_only` needs `show_frame = 0`, VP9 §6.2),
+/// so it is an inter frame on the slots the base key filled, and every view's
+/// extraction forwards that key with it (shown too: `FFmpeg` outputs both).
+/// Elsewhere the view's layer goes alone, and a sparse enhancement view shows
+/// the base between enhancement frames only until the first one coded without
+/// it. The 2026-11-27 syntax-stress failures were the gate expecting the key
+/// unit's enhancement frame alone.
+#[test]
+fn independent_layer_views_forward_the_base_key_on_key_units() {
+    use nc_vp9::Vp9StreamExtractor;
+
+    const UNITS: usize = 12;
+    const KEY_PERIOD: usize = 8;
+    const SPARSE_INTERVAL: usize = 4;
+    /// The spatial ids view `op` forwards in unit `tu` (none: no packet).
+    type Forwarded = fn(usize, u8) -> Vec<u8>;
+    // Three layers, every unit: op 0 forwards S0 + S2 on key units, S2 alone else.
+    let l3t1: Forwarded = |tu, op| {
+        let target = 2 - op;
+        if tu.is_multiple_of(KEY_PERIOD) && target > 0 {
+            vec![0, target]
+        } else {
+            vec![target]
+        }
+    };
+    // Two layers, S1 every fourth unit: the top view falls back to S0 after a
+    // key unit (nothing stripped yet) and shows nothing after a later S1.
+    let sparse: Forwarded = |tu, op| match (op, tu % KEY_PERIOD) {
+        (1, _) => vec![0],
+        (_, 0) => vec![0, 1],
+        (_, phase) if phase < SPARSE_INTERVAL => vec![0],
+        (_, SPARSE_INTERVAL) => vec![1],
+        _ => vec![],
+    };
+    let cases = [
+        (3u8, 0.5f32, 1usize, l3t1),
+        (2, 2.0 / 3.0, SPARSE_INTERVAL, sparse),
+    ];
+    for (layers, scale, interval, expected) in cases {
+        let (full_w, full_h) = (128, 96);
+        let mut cfg = config(full_w, full_h, 110);
+        cfg.intra_period = KEY_PERIOD as u32;
+        cfg.params.set("spatial.layers", f32::from(layers));
+        cfg.params.set("spatial.inter_layer", 0.0);
+        if layers == 2 {
+            cfg.params.set("spatial.base_scale", scale);
+            cfg.params
+                .set("spatial.enhancement_interval", interval as f32);
+        }
+        let mut encoder = Encoder::<Vp9Backend>::new(cfg).unwrap();
+        let mut extractors: Vec<Vp9StreamExtractor> = (0..layers)
+            .map(|op| Vp9StreamExtractor::new(op).unwrap())
+            .collect();
+        let mut ext_decs: Vec<Decoder> = (0..layers).map(|_| Decoder::new()).collect();
+        let mut op_decs: Vec<Decoder> = (0..layers)
+            .map(|op| {
+                let mut d = Decoder::new();
+                d.set_operating_point(op).unwrap();
+                d
+            })
+            .collect();
+        let mut layer_sizes = Vec::new();
+        for tu in 0..UNITS {
+            let encoded = encoder.encode(&moving(full_w, full_h, tu * 2));
+            if tu == 0 {
+                layer_sizes = encoded.layers.iter().map(|l| (l.width, l.height)).collect();
+            }
+            for op in 0..layers {
+                let case = format!("L{layers} interval {interval} tu {tu} op {op}");
+                let want = expected(tu, op);
+                let i = usize::from(op);
+                let forwarded = extractors[i].extract_packet(&encoded.data).unwrap();
+                let view = op_decs[i].decode_with_layer(&encoded.data).unwrap();
+                let Some((packet, _)) = forwarded else {
+                    assert!(want.is_empty() && view.is_none(), "{case}");
+                    continue;
+                };
+                let frames = ext_decs[i].decode_all_layers(&packet).unwrap();
+                let sids: Vec<u8> = frames
+                    .iter()
+                    .map(|f| {
+                        layer_sizes
+                            .iter()
+                            .position(|&s| s == (f.width, f.height))
+                            .unwrap() as u8
+                    })
+                    .collect();
+                assert_eq!(sids, want, "{case}");
+                for (frame, &sid) in frames.iter().zip(&sids) {
+                    let recon = encoder.layer_reconstruction(sid).unwrap();
+                    assert_eq!(bytes(&frame.picture), bytes(recon), "{case}");
+                }
+                let (pic, sid) = view.unwrap();
+                assert_eq!(sid, *want.last().unwrap(), "{case}");
+                assert_eq!(
+                    bytes(&pic),
+                    bytes(&frames.last().unwrap().picture),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
 /// Standalone K-SVC loss recovery on `L3T1_KEY`: drop `S1` on TU 1 and `S2` on
 /// TU 3; `S0` never resets, `S1` repairs standalone on TU 2 without `S0`
 /// resending, and `S2` repairs standalone on TU 4 without `S0` or `S1` resending.

@@ -20,6 +20,7 @@ pub struct BlockSize {
 impl BlockSize {
     /// The block size `width` x `height`, or `None` if either edge is not one of
     /// 4, 8, 16, 32 or 64.
+    #[inline]
     #[must_use]
     pub const fn new(width: usize, height: usize) -> Option<Self> {
         match (edge_class(width), edge_class(height)) {
@@ -32,18 +33,21 @@ impl BlockSize {
     }
 
     /// Width in samples.
+    #[inline]
     #[must_use]
     pub const fn width(self) -> usize {
         MIN_EDGE << self.width_class
     }
 
     /// Height in samples.
+    #[inline]
     #[must_use]
     pub const fn height(self) -> usize {
         MIN_EDGE << self.height_class
     }
 
     /// Index of the width in 4, 8, 16, 32, 64; kernels are dispatched per width.
+    #[inline]
     pub(crate) const fn width_class(self) -> usize {
         self.width_class as usize
     }
@@ -62,6 +66,7 @@ impl BlockSize {
     clippy::manual_is_power_of_two,
     reason = "`is_power_of_two` is a population count: ~30 instructions without `popcnt`"
 )]
+#[inline]
 const fn edge_class(edge: usize) -> Option<u8> {
     // A power of two from 4 to 64: its class is the shift above 4. One set
     // bit is tested as `edge & (edge - 1)` (`edge` is at least 4 there):

@@ -261,6 +261,29 @@ open(dst, "wb").write(out)
 PY
 }
 
+# VVdeC (as VTM) withholds the output of the first GDR picture's recovering pictures
+# (18ce67ee9: our VVC intra refresh starts each sweep with a GDR picture), so for
+# decoder $1 on a stream $2 with a GDR picture, its frames $4 may be the
+# reconstruction's $3 with one contiguous run left out, as the conformance gate
+# allows (nceval.conformance.withheld_sweep, has_gdr_picture).
+withheld_sweep_ok() {
+  [[ $1 == vvdec ]] || return 1
+  python3 - "$2" "$3" "$4" "$W" "$H" "$REPO/eval" <<'PY'
+import hashlib, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[6])
+from nceval.codecs import Codec
+from nceval.conformance import has_gdr_picture, withheld_sweep
+stream, recon, got, w, h = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+size = w * h * 3 // 2
+def frames(path):
+    data = Path(path).read_bytes()
+    return [hashlib.md5(data[i:i + size]).hexdigest() for i in range(0, len(data), size)]
+ok = has_gdr_picture(Path(stream), Codec.VVC) and withheld_sweep(frames(recon), frames(got))
+sys.exit(0 if ok else 1)
+PY
+}
+
 # Where the stream of codec $1 is written.
 stream_path() {
   case $1 in
@@ -283,7 +306,8 @@ encode_and_check() {
   local want status=PASS
   want=$(md5 "$WORK/recon.yuv")
   for dec in $(standard_decode "$codec" "$stream"); do
-    [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
+    [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || withheld_sweep_ok "$dec" "$stream" \
+      "$WORK/recon.yuv" "$WORK/$dec.yuv" || status="FAIL($dec)"
   done
   "$NANOCODEC" decode --codec "$codec" --input "$stream" --output "$WORK/own.yuv"
   [[ $(md5 "$WORK/own.yuv") == "$want" ]] || status="FAIL(own)"

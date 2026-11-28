@@ -47,6 +47,14 @@ pub(crate) const RECT2_SHIFT: u32 = 8;
 #[allow(unsafe_code)]
 mod rect_simd;
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod mixed8_x86;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod mixed8_neon;
+
 /// The DC-only shortcut folds the two DCT passes' DC gain, `64 · 64 =
 /// 2^12`, into one shift (dav2d `inv_txfm_add_c`).
 const DC_GAIN_LOG2: u32 = 12;
@@ -520,7 +528,42 @@ pub(super) fn inverse_transform_add_simd(
     (size, tx_type): (RectTxSize, TxType),
     eob: u16,
 ) -> bool {
-    if tx_type != TxType::DCT_DCT || dsp.isa() == Isa::Scalar {
+    if dsp.isa() == Isa::Scalar {
+        return false;
+    }
+    if tx_type != TxType::DCT_DCT {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            #[cfg(target_arch = "x86_64")]
+            let (supports_mixed, add_mixed) = (
+                matches!(dsp.isa(), Isa::Avx2 | Isa::Avx512),
+                mixed8_x86::try_add,
+            );
+            #[cfg(target_arch = "aarch64")]
+            let (supports_mixed, add_mixed) = (
+                matches!(dsp.isa(), Isa::Neon | Isa::Sve2),
+                mixed8_neon::try_add,
+            );
+
+            if size == RectTxSize::Tx8x8
+                && supports_mixed
+                && tx_type.class() == TxClass::TwoD
+                && tx_type.dpcm() == Dpcm::None
+            {
+                let block = Block::new(dst, offset, stride, 8, 8);
+                // SAFETY: the selected table enables the kernel's ISA
+                // and the 8×8 scan supplies four or eight active rows.
+                #[allow(unsafe_code)]
+                return unsafe {
+                    add_mixed(
+                        block,
+                        coeffs,
+                        (tx_type.horizontal(), tx_type.vertical()),
+                        size.rows_2d(eob),
+                    )
+                };
+            }
+        }
         return false;
     }
     let square = match size {
@@ -623,6 +666,22 @@ impl<'a, T: Av2Pixel> Block<'a, T> {
         }
     }
 
+    /// Fixed row widths let the rounded clipping loop use short vectors.
+    #[inline(never)]
+    fn add_rounded_rows<const W: usize>(self, residual: &[i32], shift: u32, depth: BitDepth) {
+        let rows = residual.as_chunks::<W>().0;
+        debug_assert_eq!(W, self.width);
+        for (y, row) in rows.iter().enumerate() {
+            let start = self.offset + y * self.stride;
+            let dst = self.dst[start..]
+                .first_chunk_mut::<W>()
+                .expect("validated row");
+            for (pixel, &value) in dst.iter_mut().zip(row) {
+                *pixel = depth.clip_to(pixel.to_i32() + round_shift(value, shift));
+            }
+        }
+    }
+
     /// Adds `residual(x, y)` to every pixel, clipping to `depth` (dav2d
     /// `residual_add` and the upsampling loops); with DPCM the residual
     /// accumulates along rows or columns first.
@@ -702,6 +761,7 @@ fn rect2_scale(c: i32) -> i32 {
 }
 
 /// AVM's pass rounding: add half (none for a zero shift), shift right.
+#[inline]
 fn round_shift(v: i32, shift: u32) -> i32 {
     (v + ((1 << shift) >> 1)) >> shift
 }
@@ -716,6 +776,30 @@ fn inverse_2d_add<T: Av2Pixel>(
     eob: u16,
     depth: BitDepth,
 ) {
+    let area = size.coded_width() * size.coded_height();
+    crate::codec_txfm::generic::with_scratch::<_, _, { MAX_CODED * MAX_CODED }>(area, |scratch| {
+        inverse_2d_add_in(
+            block,
+            coeffs,
+            (size, tx_type),
+            eob,
+            depth,
+            &mut scratch[..area],
+        );
+    });
+}
+
+/// The fallback transform uses the selected scratch extent for both passes.
+/// Keep the pass code shared across the small and large scratch sizes.
+#[inline(never)]
+fn inverse_2d_add_in<T: Av2Pixel>(
+    block: Block<T>,
+    coeffs: &mut [T::Coefficient],
+    (size, tx_type): (RectTxSize, TxType),
+    eob: u16,
+    depth: BitDepth,
+    tmp: &mut [i32],
+) {
     let first = kernel(tx_type.horizontal(), size.log2_width4(), tx_type);
     let second = kernel(tx_type.vertical(), size.log2_height4(), tx_type);
     let (cw, ch) = (size.coded_width(), size.coded_height());
@@ -723,7 +807,6 @@ fn inverse_2d_add<T: Av2Pixel>(
     let [shift0, shift1] = size.info().shifts.map(u32::from);
 
     // The row pass's output, row-major `cw` wide; rows not computed stay 0.
-    let mut tmp = [0; MAX_CODED * MAX_CODED];
     let rows = first_pass_rows(size, tx_type.class(), eob);
     for (y, row) in tmp.chunks_exact_mut(cw).take(rows).enumerate() {
         for (x, c) in row.iter_mut().enumerate() {
@@ -758,9 +841,21 @@ fn inverse_2d_add<T: Av2Pixel>(
     // A 64-point side holds 32 residual samples, each covering 2 pixels.
     let x_up = u32::from(size.width() > cw);
     let y_up = u32::from(size.height() > ch);
-    block.add(tx_type.dpcm(), depth, |x, y| {
-        round_shift(tmp[(y >> y_up) * cw + (x >> x_up)], shift1)
-    });
+    let dpcm = tx_type.dpcm();
+    if dpcm == Dpcm::None && x_up == 0 && y_up == 0 {
+        let residual = &tmp[..cw * ch];
+        match cw {
+            4 => block.add_rounded_rows::<4>(residual, shift1, depth),
+            8 => block.add_rounded_rows::<8>(residual, shift1, depth),
+            16 => block.add_rounded_rows::<16>(residual, shift1, depth),
+            32 => block.add_rounded_rows::<32>(residual, shift1, depth),
+            _ => unreachable!("coded AV2 inverse width"),
+        }
+    } else {
+        block.add(dpcm, depth, |x, y| {
+            round_shift(tmp[(y >> y_up) * cw + (x >> x_up)], shift1)
+        });
+    }
 }
 
 /// The rows of the first pass that can be nonzero (dav2d's loop bounds).

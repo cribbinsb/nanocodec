@@ -277,10 +277,13 @@ impl RdSplit {
         (params.key_rd_split >= 0.5).then(|| Self {
             deeper: params.key_rd_deeper.round() as u8,
             shallower: params.key_rd_shallower.round() as u8,
-            shapes: if params.key_rd_shapes >= 0.5 {
-                ShapeReach::Leaves
-            } else {
-                ShapeReach::Planned
+            shapes: match (
+                params.key_rd_shapes >= 0.5,
+                params.key_rd_shape_leaves >= 0.5,
+            ) {
+                (false, _) => ShapeReach::Planned,
+                (true, false) => ShapeReach::PlannedLeaves,
+                (true, true) => ShapeReach::Leaves,
             },
             shape_gate: 0.0,
             skip_exit: false,

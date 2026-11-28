@@ -27,6 +27,7 @@
 //! Each codec supplies its scan, λ and the distortion a level's removal adds
 //! ([`trim_levels`]'s `added`), in sample-SSE units.
 
+use crate::csf::csf_weight;
 use crate::params::{ParamOverrides, QuantParams};
 
 /// Estimated bits of a trailing level of one: its sign plus its
@@ -57,6 +58,9 @@ pub struct RateTrim {
     pub block: bool,
     /// Whether key frames are trimmed too.
     pub key_frames: bool,
+    /// The CSF tilt weighing each scan position's added distortion
+    /// (`quant.rd_trim_csf`, `csf.rs`; 0: every weight 1).
+    pub csf_tilt: f32,
 }
 
 impl RateTrim {
@@ -74,6 +78,24 @@ impl RateTrim {
                 )),
             block: quant.rd_trim_block >= 0.5,
             key_frames: quant.rd_trim_key >= 0.5,
+            csf_tilt: quant.rd_trim_csf,
+        })
+    }
+
+    /// The inter chroma rate check `quant.rd_trim_chroma` switches on, if
+    /// any: the trailing and whole-block rules at that multiple of λ, on P
+    /// frames, whatever the luma quantiser does. Chroma is otherwise left
+    /// to the plain quantiser (`quant.trellis_chroma` 0), whose dead zone
+    /// alone does not weigh a level's bits.
+    #[must_use]
+    pub fn chroma_from_params(quant: &QuantParams) -> Option<Self> {
+        (quant.rd_trim_chroma > 0.0).then(|| Self {
+            lambda_scale: f64::from(quant.rd_trim_chroma),
+            trailing: true,
+            interior_bits: None,
+            block: true,
+            key_frames: false,
+            csf_tilt: 0.0,
         })
     }
 
@@ -119,15 +141,16 @@ fn eob_offset_bits(eob: usize) -> f64 {
 }
 
 /// Drop trailing ±1 `levels` (raster, coded in `scan` order up to `eob`)
-/// last first, while the distortion each adds (`added(raster)`, sample-SSE
-/// units) is below `lambda` times its estimated bits (AV2's `coeff_trim`).
+/// last first, while the distortion each adds (`added(scan_index, raster)`,
+/// sample-SSE units) is below `lambda` times its estimated bits (AV2's
+/// `coeff_trim`).
 /// Returns the new end of block.
 pub fn trim_trailing_ones<L, P>(
     levels: &mut [L],
     scan: &[P],
     eob: usize,
     lambda: f64,
-    mut added: impl FnMut(usize) -> f64,
+    mut added: impl FnMut(usize, usize) -> f64,
 ) -> usize
 where
     L: Copy + Default + PartialEq + Into<i32>,
@@ -151,7 +174,7 @@ where
                 Some(p) => eob_offset_bits(last + 1) - eob_offset_bits(p + 1),
                 None => EMPTY_BITS + eob_offset_bits(last + 1),
             };
-        if added(pos) >= lambda * bits {
+        if added(last, pos) >= lambda * bits {
             return last + 1;
         }
         levels[pos] = L::default();
@@ -180,9 +203,12 @@ where
     P: Copy + Into<usize>,
 {
     let lambda = lambda * trim.lambda_scale;
+    let weight = |scan_index: usize| f64::from(csf_weight(trim.csf_tilt, scan_index));
     let mut eob = eob;
     if trim.trailing {
-        eob = trim_trailing_ones(levels, scan, eob, lambda, |pos| added(pos, 1));
+        eob = trim_trailing_ones(levels, scan, eob, lambda, |scan_index, pos| {
+            added(pos, 1) * weight(scan_index)
+        });
     }
     if let Some((low, high)) = trim.interior_bits
         && eob > 1
@@ -195,7 +221,7 @@ where
                 continue;
             }
             let bits = low + (high - low) * (i as f64 / span);
-            if added(pos, 1) < lambda * bits {
+            if added(pos, 1) * weight(i) < lambda * bits {
                 levels[pos] = L::default();
             }
         }
@@ -234,6 +260,16 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn chroma_check_is_off_by_default_and_prices_whole_blocks() {
+        let mut quant = QuantParams::default();
+        assert_eq!(RateTrim::chroma_from_params(&quant), None);
+        quant.rd_trim_chroma = 1.0;
+        let trim = RateTrim::chroma_from_params(&quant).expect("on above 0");
+        assert!(trim.block && trim.trailing && trim.interior_bits.is_none());
+        assert!(trim.covers(false) && !trim.covers(true));
+    }
+
     fn settings() -> RateTrim {
         RateTrim {
             lambda_scale: 1.0,
@@ -241,6 +277,7 @@ mod tests {
             interior_bits: None,
             block: false,
             key_frames: false,
+            csf_tilt: 0.0,
         }
     }
 

@@ -161,11 +161,11 @@ unsafe fn store_wide(value: __m512i, out: &mut [MaybeUninit<i32>]) {
 unsafe fn column_values<const LOW16: bool>(src: &[i16], stride: usize) -> [Column; SIDE] {
     let mut x = [Column::splat(0); SIDE];
     for (r, value) in x.iter_mut().enumerate() {
-        let row = &src[r * stride..][..SIDE];
-        // SAFETY: checked complete row; ICL wrapper is the only caller.
+        // SAFETY: every Ice Lake entry has the complete square checked by
+        // dispatch. The load takes exactly one 32-sample row.
         *value = unsafe {
             Column(_mm512_slli_epi16::<{ INPUT_SHIFT as u32 }>(
-                _mm512_loadu_si512(row.as_ptr().cast()),
+                _mm512_loadu_si512(src.as_ptr().add(r * stride).cast()),
             ))
         };
     }
@@ -401,9 +401,8 @@ pub(super) unsafe fn bounded32(src: &[i16], stride: usize, limit: u32, out: &mut
 pub(crate) unsafe fn hevc_rows32(src: &[i16], stride: usize, out: &mut [MaybeUninit<i32>]) {
     let mut loaded = [Column::splat(0); SIDE];
     for (r, value) in loaded.iter_mut().enumerate() {
-        let row = &src[r * stride..][..SIDE];
-        // SAFETY: one complete checked row, with the ISA enabled.
-        *value = unsafe { Column(_mm512_loadu_si512(row.as_ptr().cast())) };
+        // SAFETY: the checked block covers the full 32 samples in every row.
+        *value = unsafe { Column(_mm512_loadu_si512(src.as_ptr().add(r * stride).cast())) };
     }
     let mut input = transpose(loaded);
     for value in &mut input {

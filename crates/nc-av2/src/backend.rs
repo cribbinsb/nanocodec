@@ -111,7 +111,37 @@ nc_encoder::param_group! {
         skip_mode_candidates: 2.0, [1.0, 6.0], "leading skip-mode list entries each block ranks (av2.skip_mode); rounded",
         drl_ranked_entries: 6.0, [1.0, 6.0], "leading DRL entries mode decision ranks with the exact filter as candidate vectors; later entries only seed sub-sample refinement (bilinear-measured, nc_encoder mv_seeds) and are coded when refinement keeps them; 6: all ranked; rounded",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
+        qm_min: 15.0, [0.0, 15.0], "minimum luma quantizer matrix level (at qindex 0; 15 = flat/off): interpolated linearly with base_q_idx to qm_max",
+        qm_max: 15.0, [0.0, 15.0], "maximum luma quantizer matrix level (at qindex 255; 15 = flat/off): interpolated linearly with base_q_idx from qm_min",
+        qm_chroma_min: 15.0, [0.0, 15.0], "minimum chroma quantizer matrix level (at qindex 0; 15 = flat/off): interpolated linearly with base_q_idx to qm_chroma_max",
+        qm_chroma_max: 15.0, [0.0, 15.0], "maximum chroma quantizer matrix level (at qindex 255; 15 = flat/off): interpolated linearly with base_q_idx from qm_chroma_min",
     }
+}
+
+/// Frame quantizer matrix levels `[qm_y, qm_uv]` (0..=15; 15 = flat),
+/// interpolated linearly with `qindex` (as SVT-AV1 / libaom `aom_get_qmlevel`).
+fn frame_qm_levels(qindex: u8, params: &ToolParams) -> [u8; 2] {
+    const FLAT: u8 = 15;
+    let luma = (params.qm_min.round() as u8, params.qm_max.round() as u8);
+    let chroma = (
+        params.qm_chroma_min.round() as u8,
+        params.qm_chroma_max.round() as u8,
+    );
+    let pick = |(first, last): (u8, u8)| -> u8 {
+        let first = first.min(FLAT);
+        let last = last.min(FLAT);
+        if first == last {
+            return first;
+        }
+        let (lo, hi) = (u32::from(first.min(last)), u32::from(first.max(last)));
+        let step = (u32::from(qindex) * (hi + 1 - lo)) / 256;
+        if first < last {
+            (lo + step).min(u32::from(FLAT)) as u8
+        } else {
+            (hi - step).min(u32::from(FLAT)) as u8
+        }
+    };
+    [pick(luma), pick(chroma)]
 }
 
 /// `intra_modes` values from which every direction is ranked rather than
@@ -219,6 +249,34 @@ impl InterTxTypes {
     }
 }
 
+/// What an AV2 key frame signals besides its sequence header: the content
+/// interpretation OBU (colour, range, timing) and what its level covers.
+#[derive(Debug, Clone)]
+struct KeySignalling {
+    /// The content interpretation OBU payload
+    /// (`packet::content_interpretation`).
+    content: Vec<u8>,
+    /// The nominal frame rate, which the level covers.
+    frame_rate: nc_encoder::FrameRate,
+    /// The peak rate under rate control, which the level covers
+    /// (`CodecBackend::set_stream_rate`).
+    max_bitrate_bps: Option<u64>,
+}
+
+impl KeySignalling {
+    fn new(config: &EncoderConfig) -> Self {
+        Self {
+            content: packet::content_interpretation(
+                config.signal.colour,
+                config.frame_rate,
+                config.signal.timing == nc_encoder::TimingSignal::Constant,
+            ),
+            frame_rate: config.frame_rate,
+            max_bitrate_bps: None,
+        }
+    }
+}
+
 /// Native AV2 backend on the shared engine.
 #[derive(Debug)]
 #[allow(
@@ -226,9 +284,12 @@ impl InterTxTypes {
     reason = "independent per-stream and per-frame switches"
 )]
 pub struct Av2Backend {
-    /// The encoder information message written after every sequence
-    /// header (`CodecBackend::set_encoder_info`).
+    /// The encoder information message still to write after the next key
+    /// frame's sequence header (`CodecBackend::set_encoder_info`); a
+    /// committed key frame clears it.
     encoder_info: Option<Vec<u8>>,
+    /// What every key frame signals besides its sequence header.
+    signalling: KeySignalling,
     /// Coded picture size: the visible size padded to whole 8x8 blocks.
     coded_width: usize,
     coded_height: usize,
@@ -1113,9 +1174,9 @@ impl CodecBackend for Av2Backend {
         if config.codec != Codec::Av2 {
             return Err(ConfigError::Unsupported("AV2 backend requires AV2 codec"));
         }
-        if config.signal.colour != nc_common::ColourInfo::default() {
+        if !config.signal.colour.is_valid_for_420() {
             return Err(ConfigError::Unsupported(
-                "AV2 colour metadata overrides are not yet supported",
+                "the identity matrix needs 4:4:4; AV2 codes 4:2:0",
             ));
         }
         let (coded_width, coded_height) = packet::coded_size(config.width, config.height);
@@ -1150,6 +1211,7 @@ impl CodecBackend for Av2Backend {
             .map_err(ConfigError::Param)?;
         Ok(Self {
             encoder_info: None,
+            signalling: KeySignalling::new(config),
             coded_width,
             coded_height,
             params: ToolParams::from_overrides(&config.params),
@@ -1530,6 +1592,12 @@ impl CodecBackend for Av2Backend {
         self.encoder_info = payload;
     }
 
+    /// The sequence header's level from the next key frame on covers
+    /// `rate`'s peak (`level.rs`).
+    fn set_stream_rate(&mut self, rate: Option<nc_encoder::StreamRate>) {
+        self.signalling.max_bitrate_bps = rate.map(|rate| rate.peak_bps);
+    }
+
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = ToolParams::from_overrides(params);
         self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
@@ -1572,6 +1640,7 @@ impl CodecBackend for Av2Backend {
                 self.params.p_intra_type_retry >= 0.5,
             )
         };
+        let qm_levels = frame_qm_levels(self.qindex, &self.params);
         let options = CoderOptions {
             adaptive_cdf: self.params.cdf_adaptation >= 0.5,
             split,
@@ -1587,6 +1656,7 @@ impl CodecBackend for Av2Backend {
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
             rounding: self.rounding(),
             quant_deltas: self.quant_deltas,
+            qm_levels,
             delta_q: self.frame_delta_q().is_some(),
             filter: self.frame_filter,
             skip_mode: self
@@ -1613,6 +1683,7 @@ impl CodecBackend for Av2Backend {
             trim: self.trim_options(),
             trellis: self.trellis.filter(|t| t.covers(self.key)).map(|mut t| {
                 t.lambda_scale = t.lambda_scale_for(self.key);
+                t.max_states = t.states_for(self.key);
                 t
             }),
             pre_tx_skip: (self.params.pre_tx_skip >= 0.5).then_some(PreTxSkip {
@@ -1764,7 +1835,7 @@ impl CodecBackend for Av2Backend {
         };
         self.ccso = if ccso {
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
-            coder.ccso(source, recon, &self.ccso_source)
+            coder.ccso(source, recon, &self.ccso_source, &self.dsp)
         } else {
             CcsoParams::OFF
         };
@@ -1793,8 +1864,19 @@ impl CodecBackend for Av2Backend {
             Rc::from(models)
         });
         let adaptive_cdf = self.params.cdf_adaptation >= 0.5;
+        let qm_levels = frame_qm_levels(self.qindex, &self.params);
         let packet = if self.key {
-            packet::key(
+            self.sequence.level = crate::level::seq_level_idx(crate::level::LevelBasis {
+                size: (
+                    self.sequence.max_width as usize,
+                    self.sequence.max_height as usize,
+                ),
+                frame_rate: self.signalling.frame_rate,
+                fixed_qindex: (!self.rate_control).then_some(u32::from(self.qindex)),
+                max_bitrate_bps: self.signalling.max_bitrate_bps,
+                random_decisions: self.random.is_some(),
+            });
+            packet::key_with_qm(
                 &self.sequence,
                 KeyframeHeader {
                     order_hint: 0,
@@ -1810,8 +1892,9 @@ impl CodecBackend for Av2Backend {
                     ccso: self.ccso,
                     delta_q: self.frame_delta_q(),
                 },
+                qm_levels,
                 &tile,
-                self.encoder_info.as_deref(),
+                (&self.signalling.content, self.encoder_info.as_deref()),
             )
         } else {
             let (reference, refresh_flags) = self.slot_signalling();
@@ -1836,10 +1919,11 @@ impl CodecBackend for Av2Backend {
                 skip_mode: self.skip_mode_enabled(),
                 delta_q: self.frame_delta_q(),
             };
-            packet::inter(
+            packet::inter_with_qm(
                 &self.sequence,
                 self.references.position.layer,
                 header,
+                qm_levels,
                 &tile,
             )
         };
@@ -1848,6 +1932,11 @@ impl CodecBackend for Av2Backend {
 
     fn commit_frame(&mut self) {
         self.cdef_outcome.commit();
+        if self.key {
+            // Written once per setting, as AV1's (decoders log metadata
+            // types they do not know).
+            self.encoder_info = None;
+        }
         if let Some(ratio) = self.frame_chroma_error_ratio.take() {
             self.chroma_error_ratio = Some(ratio);
         }
@@ -1981,6 +2070,43 @@ mod tests {
                     if quantizer == 0 {
                         assert_eq!(decoded, bytes(&source));
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quantizer_matrix_round_trips_exact_with_and_without_trellis() {
+        for trellis in [0.0, 1.0] {
+            for (qm_min, qm_max) in [(5.0, 15.0), (8.0, 15.0), (10.0, 10.0)] {
+                let mut cfg = config();
+                cfg.width = 64;
+                cfg.height = 64;
+                cfg.quantizer = 140;
+                cfg.intra_period = 3;
+                cfg.params.set("av2.qm_min", qm_min);
+                cfg.params.set("av2.qm_max", qm_max);
+                cfg.params.set("av2.qm_chroma_min", qm_min);
+                cfg.params.set("av2.qm_chroma_max", qm_max);
+                cfg.params.set("quant.trellis", trellis);
+                let mut encoder = Encoder::<Av2Backend>::new(cfg).unwrap();
+                let mut decoder = crate::Decoder::default();
+                for frame in 0..5 {
+                    let mut source = Picture::new(64, 64, 0).unwrap();
+                    for plane in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(plane).view_mut();
+                        for y in 0..v.height() {
+                            for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                                *s = ((x * 17 + y * 29 + x * y + frame * 7 + plane as usize * 31)
+                                    % 256) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source);
+                    let decoded = decoder.decode_ref(&packet.data).unwrap_or_else(|e| {
+                        panic!("trellis={trellis} qm=({qm_min},{qm_max}) frame={frame}: {e}")
+                    });
+                    assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
                 }
             }
         }

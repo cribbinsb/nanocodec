@@ -172,6 +172,28 @@ pub(crate) unsafe fn written<T>(buf: &[MaybeUninit<T>], len: usize) -> &[T] {
     unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<T>(), len) }
 }
 
+/// Run `f` on zeroed stack memory of at least `area` values. The caller
+/// supplies its maximum transform area so small transforms can skip the
+/// largest clear and codecs with fewer coded coefficients use a smaller frame.
+pub(crate) fn with_scratch<T: Copy + Default, R, const MAX_AREA: usize>(
+    area: usize,
+    f: impl FnOnce(&mut [T]) -> R,
+) -> R {
+    const SMALL: usize = 64;
+    const MEDIUM: usize = 256;
+    const LARGE: usize = 1024;
+    debug_assert!(area <= MAX_AREA);
+    if area <= SMALL {
+        f(&mut [T::default(); SMALL])
+    } else if area <= MEDIUM {
+        f(&mut [T::default(); MEDIUM])
+    } else if MAX_AREA <= LARGE || area > LARGE {
+        f(&mut [T::default(); MAX_AREA])
+    } else {
+        f(&mut [T::default(); LARGE])
+    }
+}
+
 /// An initialised output slice viewed as possibly-uninitialised storage, so
 /// `store_transposed` (or its 16-bit form) can write into it. Sound: writes
 /// through the view only ever store initialised values.
@@ -1588,16 +1610,7 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
 /// §8.5.13.2 with all other inputs zero).
 #[inline(always)]
 pub(super) fn add_constant<V: I32Lanes>(value: i32, n: usize, dst: &mut [u8], stride: usize) {
-    if n >= 8 {
-        V::add_constant_u8(value, n, dst, stride);
-        return;
-    }
-    let lanes = V::splat(value);
-    for r in 0..n {
-        for c in (0..n).step_by(V::LANES) {
-            lanes.add_to_u8(&mut dst[r * stride + c..]);
-        }
-    }
+    V::add_constant_u8(value, n, dst, stride);
 }
 
 /// Add the `n` x `n` residual `block` (raster) to the block of `dst`,
@@ -2143,6 +2156,8 @@ macro_rules! codec_txfm_kernels {
                 h264_hadamard_4x4,
                 h264_forward_8x8,
                 h264_forward_quantize_mb,
+                h264_eliminate_luma_8x8: $crate::codec_txfm::h264_levels8::scalar,
+                h264_eliminate_luma_4x4: $crate::codec_txfm::h264_levels::scalar,
                 h264_inverse_8x8,
                 h264_dequantize,
                 h264_add_inverse_4x4,

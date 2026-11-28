@@ -26,11 +26,14 @@
 //! with each CTU's SAO parameters in front of it.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{
-    BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform, Residual16,
+    BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcScaling, HevcTransform,
+    Residual16,
 };
+use nc_encoder::ChromaRamp;
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, CodedGroups, ConfigError, EncoderConfig, FramePlan,
@@ -43,6 +46,7 @@ use nc_encoder::{
 use crate::collocated::MotionStore;
 use crate::contexts::{Contexts, SliceKind};
 use crate::deblock::{Strength, deblock};
+use crate::dec::params::ScalingLists;
 use crate::grid::{Cell, Grid};
 use crate::headers::ReferenceSet;
 use crate::headers::{
@@ -50,7 +54,7 @@ use crate::headers::{
     NalType, POC_LSB_BITS, SIGN_DATA_HIDING, SliceDeblocking, SliceQp, SliceReferenceSet,
     StreamInfo, inter_slice_header, irap_slice_header, nal_header, pps, sps, vps,
 };
-use crate::inter::{predict_bi_into, predict_chroma, predict_luma, predict_samples};
+use crate::inter::{Component, predict_bi_into, predict_chroma, predict_luma, predict_samples};
 use crate::mvpred::{
     AMVP_CANDIDATES, DEFAULT_MERGE_CANDIDATES, List, ListMotion, MAX_MERGE_CANDIDATES, MergeList,
     Motion, ReferenceDistances, SliceLists, amvp_candidates, candidate_lists,
@@ -64,7 +68,7 @@ use crate::quant::{
 use crate::rate::BinCosts;
 use crate::residual_trellis::{BlockQuantizer, RateModel, TrellisQuantizer};
 use crate::sao::{self, Candidates, CtbTypes, PictureSao};
-use crate::scan::{Scan, ScanKind, Scans, coded_sub_blocks};
+use crate::scan::{Scan, ScanKind, Scans, coded_sub_blocks_counted};
 use crate::syntax::{
     AmvpList, CuKind, CuRecord, Item, LevelStore, MAX_TUS, MVD_EG_ORDER, PlaneResidual,
     TransformSyntax, TransformUnit, TransformUnits, TuRange, split_ctx_inc, split_flag_present,
@@ -246,9 +250,12 @@ struct PlaneQuantization {
     inter_zero_limit: f32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct TransformQuantization {
     quantizer: HevcQuantizer,
+    /// The default scaling list's steps (`hevc.scaling_list`), `None` while
+    /// flat (also for 4x4 blocks, whose default list is flat, Table 7-5).
+    scaling: Option<Rc<HevcScaling>>,
     zero_limit: u64,
     pre_transform_sad_limit: u32,
     column_zero_limit: u32,
@@ -265,11 +272,22 @@ impl TransformQuantization {
     /// path and the key-frame cost estimate share it, so decisions are
     /// priced as blocks are coded.
     fn quantize(&self, dsp: &Dsp, coeffs: &[i16], levels: &mut [i16]) -> u32 {
-        let nonzero = dsp.hevc_quantize_from(coeffs, &self.quantizer, levels);
+        let nonzero = match self.scaling.as_deref() {
+            Some(scaling) => dsp.hevc_quantize_scaled(coeffs, &self.quantizer, scaling, levels),
+            None => dsp.hevc_quantize_from(coeffs, &self.quantizer, levels),
+        };
         if self.planned_min_level > 1 && nonzero > 0 {
             nc_encoder::apply_planned_dead_zone(levels, self.planned_min_level) as u32
         } else {
             nonzero
+        }
+    }
+
+    /// Scale `levels` into `scaled` (§8.6.3), under the scaling list if any.
+    fn dequantize(&self, dsp: &Dsp, levels: &[i16], scaled: &mut [i16]) {
+        match self.scaling.as_deref() {
+            Some(scaling) => dsp.hevc_dequantize_scaled(levels, &self.quantizer, scaling, scaled),
+            None => dsp.hevc_dequantize(levels, &self.quantizer, scaled),
         }
     }
 }
@@ -282,6 +300,7 @@ impl FrameQuantization {
         chroma_offset: i32,
         rounding: [(i32, i32); 2],
         params: &HevcParams,
+        scaling: Option<&DefaultScaling>,
     ) -> Self {
         Self::new(
             qp,
@@ -291,9 +310,11 @@ impl FrameQuantization {
             params.column_zero_scale,
             params.pre_transform_zero_scale,
             1.0,
+            scaling,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new(
         qp: i32,
         chroma_offset: i32,
@@ -302,6 +323,7 @@ impl FrameQuantization {
         column_zero_scale: f32,
         pre_transform_zero_scale: f32,
         headroom_step: f32,
+        scaling: Option<&DefaultScaling>,
     ) -> Self {
         let lambda = lambda_scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
         Self {
@@ -320,10 +342,12 @@ impl FrameQuantization {
                         let log2 = index as u8 + 2;
                         let zero_limit = largest_zero_coefficient(qp, log2, rounding);
                         let keep = 1.0 - rounding as f32 / ROUNDING_UNITS_PER_STEP;
+                        let quantizer = HevcQuantizer::with_rounding(qp as u8, log2, rounding);
                         TransformQuantization {
                             planned_min_level: nc_encoder::planned_min_level(keep, headroom_step),
                             column_zero_limit: (zero_limit as f32 * column_zero_scale) as u32,
-                            quantizer: HevcQuantizer::with_rounding(qp as u8, log2, rounding),
+                            scaling: scaling.and_then(|s| s.at(qp, intra != 0, log2)),
+                            quantizer,
                             zero_limit,
                             pre_transform_sad_limit: crate::transform::forward_zero_sad_limit(
                                 log2,
@@ -340,6 +364,61 @@ impl FrameQuantization {
         }
     }
 }
+
+/// The default scaling lists' steps (`hevc.scaling_list`) of every
+/// `qP % 6`, prediction and transform size, built once per stream: a
+/// step depends on the QP only through `qP % 6` (`quantScale`,
+/// `levelScale`).
+#[derive(Debug)]
+struct DefaultScaling {
+    /// By `qP % 6`, intra (0 inter, 1 intra) and `log2 − 2`; `None` where
+    /// the list is flat (4x4, Table 7-5).
+    steps: [[[Option<Rc<HevcScaling>>; 4]; 2]; QP_PERIOD],
+}
+
+/// QPs over which the quantiser step doubles (§8.6.3: `levelScale[qP % 6]`).
+const QP_PERIOD: usize = 6;
+
+impl DefaultScaling {
+    fn new() -> Self {
+        let lists = ScalingLists::default_lists();
+        Self {
+            steps: std::array::from_fn(|rem| {
+                std::array::from_fn(|intra| {
+                    std::array::from_fn(|index| {
+                        let log2 = index as u8 + 2;
+                        let weights = lists.factors(log2, default_matrix(intra != 0));
+                        weights.iter().any(|&m| m != nc_dsp::FLAT_WEIGHT).then(|| {
+                            // Only `qP % 6` matters to the steps; the
+                            // rounding is the caller's.
+                            let q = HevcQuantizer::new(rem as u8, log2, intra != 0);
+                            Rc::new(HevcScaling::new(&q, weights))
+                        })
+                    })
+                })
+            }),
+        }
+    }
+
+    /// The steps at `qp` of a `2^log2` block, if its list is not flat.
+    fn at(&self, qp: i32, intra: bool, log2: u8) -> Option<Rc<HevcScaling>> {
+        self.steps[qp as usize % QP_PERIOD][usize::from(intra)][usize::from(log2 - 2)].clone()
+    }
+}
+
+/// The `matrixId` of a default scaling list (§7.3.4: 0 intra luma, 3 inter
+/// luma). The default chroma lists equal the luma ones (Table 7-6 gives one
+/// list per prediction), so both planes take these.
+fn default_matrix(intra: bool) -> usize {
+    if intra {
+        INTRA_LUMA_MATRIX
+    } else {
+        INTER_LUMA_MATRIX
+    }
+}
+
+const INTRA_LUMA_MATRIX: usize = 0;
+const INTER_LUMA_MATRIX: usize = 3;
 
 /// The forward quantiser rounding offsets (`hevc.*_rounding`), intra and
 /// inter, for luma and for chroma.
@@ -611,7 +690,11 @@ pub struct HevcBackend {
     rounding: [(i32, i32); 2],
     /// Multiple of HM's λ (`hevc.lambda_scale`).
     lambda_scale: f32,
-    frame_quantization: FrameQuantization,
+    /// Boxed: a block QP swaps it with a parked one per CU
+    /// (`block_qp.rs`), and by value each swap moved its 792 bytes.
+    frame_quantization: Box<FrameQuantization>,
+    /// The default scaling lists' steps while `hevc.scaling_list` is on.
+    default_scaling: Option<Rc<DefaultScaling>>,
     /// Per-CU QPs (`cu_qp_delta`), once the engine enables block QP.
     block_qp: Option<BlockQp>,
     column_zero_scale: f32,
@@ -927,6 +1010,18 @@ nc_encoder::param_group! {
         // per-class loss), so -6 is not the default.
         chroma_qp_offset: -3.0, [-12.0, 12.0],
             "pps_cb/cr_qp_offset: higher spends fewer bits on chroma, more on luma",
+        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
+        // chroma offset fades out at fine quantisers, where it cost the
+        // direct loop at high rates. Off (0): not adopted, 2026-11-28,
+        // HEVC Medium 26..34: loop -5.4 % BD at 4-9 Mbit/s, but pool quick
+        // L1 J +1.21 %; 14..22 +0.15 % (docs/analysis/
+        // rate-scaling-audit-2026-11-28.md section 9).
+        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
+            "extra chroma QP offset reached at hevc.chroma_qp_offset_coarse_end, ramped linearly from zero at hevc.chroma_qp_offset_coarse_start (slice_cb/cr_qp_offset; 0 off): with hevc.chroma_qp_offset 0, chroma is finer only at coarse QPs",
+        chroma_qp_offset_coarse_start: 26.0, [0.0, 51.0],
+            "picture QP at which hevc.chroma_qp_offset_coarse starts to apply",
+        chroma_qp_offset_coarse_end: 34.0, [1.0, 51.0],
+            "picture QP from which the whole hevc.chroma_qp_offset_coarse applies",
         intra_rounding: INTRA_ROUNDING_512THS as f32, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171): lower widens the dead zone",
         inter_rounding: INTER_ROUNDING_512THS as f32, [0.0, 256.0],
@@ -944,6 +1039,18 @@ nc_encoder::param_group! {
             "luma SAO on (1) or off (0)",
         sao_chroma: 1.0, [0.0, 1.0],
             "chroma SAO on (1) or off (0)",
+        /// The default scaling lists (Table 7-5, 7-6: two SPS bits,
+        /// `scaling_list_enabled_flag` 1 without list data), on every rung.
+        /// Quick (draw 2026-11-28, build 5d62070d; J net of rented-core CPU,
+        /// c8i and c8g): medium L1 -1.43 % [-1.86, -0.60], probe 1/150
+        /// -1.41 %, 1/300 -0.99 % (dCPU +1.2 %); 600-frame proportionate
+        /// check (12 clips, keys every 150) -2.54 % [-3.12, -1.82] BETTER, no
+        /// guard; faster quality L1 -2.41 %, check -2.88 % [-3.83, -1.80];
+        /// fast L1 -0.25 % [-0.93, +0.44] (dCPU +3.2 %: marginal, on so the
+        /// ladder has no hole). A perceptual trade: PSNR-YUV loses, VMAF v1
+        /// and MS-SSIM gain (medium L1 quality +2.7 / -3.9 / -3.4 %).
+        scaling_list: 1.0, [0.0, 1.0],
+            "1 quantises with HEVC's default scaling lists (Table 7-6: 8x8 to 32x32 steps up to 7.2x coarser at high frequencies intra, 5.7x inter; 4x4 flat), signalled in the SPS",
         // Default 4 (as Fast): TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
         // +0.51% / +0.75% vs 2 for -2.7% instructions (crowd09 / city): J = -1.0.
         sao_stats_row_step: 4.0, [1.0, 4.0],
@@ -1146,8 +1253,12 @@ impl CodecBackend for HevcBackend {
     /// and deblocking offsets) and key-frame settings, read once.
     const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
         "hevc.max_transform_log2",
+        "hevc.scaling_list",
         "hevc.tu16_chroma_concentration",
         "hevc.chroma_qp_offset",
+        "hevc.chroma_qp_offset_coarse",
+        "hevc.chroma_qp_offset_coarse_start",
+        "hevc.chroma_qp_offset_coarse_end",
         "hevc.deblock_beta_offset",
         "hevc.deblock_tc_offset",
         "hevc.key_qp_offset_delta",
@@ -1251,6 +1362,13 @@ impl CodecBackend for HevcBackend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Periodic keys at their own quantizer, without the reuse term's finer
+        // still cells (`reuse.rs`; owner, 2026-11-27: smaller periodic keys at
+        // neutral J). Final check (medium, 600 f keys every 150 and 900 f keys
+        // every 300, draw 2026-11-27, --strict-buffer): J -0.03% [-0.13, +0.06],
+        // no guard; FourPeople 854x480 400 kbps, keys every 150: 26.8 -> 19.4 KB.
+        // The other presets pin 2 until screened.
+        ("persist.reuse_keys", 0.0),
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
@@ -1292,24 +1410,12 @@ impl CodecBackend for HevcBackend {
         // after the final-check showed HEVC keys pulsing at +1.61 dB).
         // The other HEVC presets pin it off.
         ("rate.key_still_boost", 4.0),
-        // Variance AQ (`rate.aq_strength`, `nc-encoder` `aq.rs`): gentle
-        // 0.25 QP/octave per-64x64-CTU redistribution from detailed to flat
-        // blocks. HEVC CABAC-codes `cu_qp_delta` only on non-zero-CBF blocks
-        // and adapts deblocking per CU. Pool draw 2026-11-26 (`--local`,
-        // `--strict-buffer`): L1 (n=24) J -1.30% [-1.73, -0.57], 0 guards;
-        // formal L3 (n=98, 150 f) J -0.40% [-0.76, -0.03] BETTER, unweighted
-        // -0.54%, 0 guards (drone -2.03%, pan -1.86%, static -0.98%, crowd
-        // -0.89%, bodycam +0.29%, videocall +0.29%); periodic-key pulse 2 s
-        // -0.20 dB, 10 s +0.14 dB; ~0% extra CPU.
-        ("rate.aq_strength", 0.25),
-        // Key-frame trellis λ scaling (`quant.trellis_key_lambda_scale`, as
-        // VVC's `vvc.trellis_key_lambda_scale = 0.5`): keeps more key-frame
-        // detail for subsequent inter frames to inherit. Pool draw 2026-11-27
-        // (`--local`, `--strict-buffer`): L1 (n=24) J -0.22% [-0.47, +0.02],
-        // 0 guards; formal L3 (n=98, 150 f) J -0.22% [-0.58, +0.16],
-        // unweighted -0.29%, 0 guards (static -1.28%, drone -0.26%, lowlight
-        // -0.19%, pan -0.14%); periodic-key pulse 2 s -0.01 dB, 10 s +0.00 dB;
-        // ~0% extra CPU.
+        // Key-frame trellis λ at half the inter one (`quant.trellis_key_lambda_scale`, as
+        // VVC's `vvc.trellis_key_lambda_scale`): keys keep more levels for the frames that
+        // predict from them. Re-landed 2026-11-28 after 0a0db3584 removed it: without it
+        // static_recovery::hevc_presets_recover fails (frame 17 41.93 vs 42.68 dB); quick
+        // (draw 2026-11-28, medium) L1 J -0.57 % [-1.07, +0.37] n=24, long-window probe
+        // +0.00 % [-0.21, +0.24] n=12 (1/150 and 1/300 keys); no CPU change (λ only).
         ("quant.trellis_key_lambda_scale", 0.5),
         // The unified structure's reference plan (`structure.unified`,
         // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
@@ -1527,9 +1633,16 @@ impl CodecBackend for HevcBackend {
         let info = stream_info(config, &params);
         let (width, height) = (info.width, info.height);
         let rounding = rounding_of(&params);
-        let frame_quantization =
-            FrameQuantization::without_headroom(qp, info.chroma_qp_offset, rounding, &params);
+        let default_scaling = info.scaling_list.then(|| Rc::new(DefaultScaling::new()));
+        let frame_quantization = Box::new(FrameQuantization::without_headroom(
+            qp,
+            info.chroma_qp_offset,
+            rounding,
+            &params,
+            default_scaling.as_deref(),
+        ));
         Ok(Self {
+            default_scaling,
             info,
             slice: SliceKind::Intra,
             qp,
@@ -2142,6 +2255,12 @@ impl CodecBackend for HevcBackend {
             payload.map(|payload| nal::sei_rbsp(nal::SEI_USER_DATA_UNREGISTERED, &payload));
     }
 
+    /// The VPS and SPS level from the next IRAP picture on covers `rate`.
+    fn set_stream_rate(&mut self, rate: Option<nc_encoder::StreamRate>) {
+        let info = &mut self.info;
+        info.level_idc = luma_level(info.width, info.height, info.frame_rate, rate).hevc_idc();
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.pending_sao_classes = None;
         self.sao_outcome.begin_picture();
@@ -2185,8 +2304,9 @@ impl CodecBackend for HevcBackend {
             column_zero_scale: self.column_zero_scale * headroom_step,
             pre_transform_zero_scale: self.pre_transform_zero_scale * headroom_step,
             headroom_step,
+            scaling: self.default_scaling.clone(),
         };
-        self.frame_quantization = settings.at(self.qp);
+        *self.frame_quantization = settings.at(self.qp);
         if let Some(block_qp) = self.block_qp.as_mut() {
             block_qp.begin_frame(self.qp, settings);
         }
@@ -2379,7 +2499,10 @@ impl CodecBackend for HevcBackend {
 
         let qp = SliceQp {
             delta: self.qp - self.info.init_qp,
-            chroma_offset: self.info.chroma_policy.map(|_| self.chroma_offset()),
+            chroma_offset: self
+                .info
+                .slice_chroma_offsets()
+                .then(|| self.chroma_offset() - self.info.chroma_qp_offset),
         };
         let mut header = BitWriter::new();
         let nal_type = match self.slice {
@@ -2451,6 +2574,12 @@ impl CodecBackend for HevcBackend {
             if let Some(sei) = &self.encoder_info {
                 nal::write_nal_unit(&nal_header(NalType::PrefixSei, 0), sei, &mut unit);
             }
+        } else if let Some(sei) = self.recovery_point() {
+            nal::write_nal_unit(
+                &nal_header(NalType::PrefixSei, temporal_id),
+                &sei,
+                &mut unit,
+            );
         }
         nal::write_nal_unit(&nal_header(nal_type, temporal_id), &rbsp, &mut unit);
         unit
@@ -2491,6 +2620,27 @@ impl CodecBackend for HevcBackend {
 }
 
 impl HevcBackend {
+    /// The recovery point SEI (§D.2.8) of a picture starting an intra-refresh
+    /// sweep: decoding from it, pictures are exact from the one the sweep
+    /// completes on, `recovery_poc_cnt` pictures later (POC follows the
+    /// frame index, as the sweep's count does). None past the POC LSB range
+    /// the count must stay within (§D.3.8).
+    fn recovery_point(&self) -> Option<Vec<u8>> {
+        let window = self.refresh.as_ref().filter(|w| w.sweep_start)?;
+        let frames = i32::try_from(window.recovery_frames).ok()?;
+        if frames >= 1 << (self.info.poc_lsb_bits - 1) {
+            return None;
+        }
+        let mut w = BitWriter::new();
+        w.put_se(frames); // recovery_poc_cnt
+        w.put_bit(true); // exact_match_flag: clean blocks never read dirty samples
+        w.put_bit(false); // broken_link_flag
+        Some(nal::sei_rbsp(
+            nal::SEI_RECOVERY_POINT,
+            &nal::sei_payload_bytes(w),
+        ))
+    }
+
     /// The VPS and SPS this picture's coded video sequence needs.
     fn sequence_set_bytes(&self) -> Vec<u8> {
         [vps(&self.info), sps(&self.info)].concat()
@@ -3198,7 +3348,6 @@ impl HevcBackend {
         // 4x4 intra luma uses the DST (§8.6.4.2).
         let transform = crate::transform::kind(log2, intra && plane == PlaneIndex::Y)
             .expect("transform sizes 4..32");
-        let quantizer = &quantization.quantizer;
         let levels = &mut levels[..n * n];
         self.dsp
             .residual(size, &src_block, &pred_block, &mut residual[..], n);
@@ -3238,6 +3387,7 @@ impl HevcBackend {
                 (levels, sub_blocks),
                 self.scans.get(log2, scan),
                 qp,
+                quantization.scaling.as_deref(),
             );
         }
 
@@ -3245,7 +3395,7 @@ impl HevcBackend {
         if coded {
             let residual = self.decode_levels(
                 transform,
-                quantizer,
+                quantization,
                 levels,
                 dc_only,
                 (&mut scaled[..n * n], &mut decoded[..n * n]),
@@ -3295,13 +3445,26 @@ impl HevcBackend {
             .then(|| self.trellis_for(plane))
             .flatten();
         if let Some(trellis) = trellis {
-            nonzero = self.trellis_quantize(trellis, plane, coeffs, scan.log2, scan.kind, levels);
+            nonzero = self.trellis_quantize(
+                trellis,
+                plane,
+                coeffs,
+                scan.log2,
+                scan.kind,
+                quantization.scaling.as_deref(),
+                levels,
+            );
             sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
         } else if let Some(trim) = self
             .rd_trim_for(plane)
             .filter(|_| quantisation == Quantisation::Final)
         {
-            nonzero = self.rate_trim(trim, coeffs, scan, (levels, nonzero, sub_blocks));
+            nonzero = self.rate_trim(
+                trim,
+                coeffs,
+                (scan, quantization.scaling.as_deref()),
+                (levels, nonzero, sub_blocks),
+            );
             sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
         }
         (nonzero, sub_blocks)
@@ -3328,7 +3491,7 @@ impl HevcBackend {
         &self,
         trim: &nc_encoder::RateTrim,
         coeffs: &[i16],
-        scan: &Scan,
+        (scan, scaling): (&Scan, Option<&HevcScaling>),
         (levels, nonzero, sub_blocks): (&mut [i16], u32, CodedGroups),
     ) -> u32 {
         // A lone DC above one is untouched by the ±1 rules: only the
@@ -3352,7 +3515,10 @@ impl HevcBackend {
             last + 1,
             f64::from(self.lambda()),
             |p, magnitude| {
-                let value = (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 * unit;
+                // In the position's own steps under a scaling list, as
+                // `trellis_quantize` prices them (`quant.rs` module docs).
+                let ratio = scaling.map_or(1.0, |s| s.step_ratio(p));
+                let value = (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 * unit / ratio;
                 nc_encoder::level_removal_sse(value, magnitude, step_sse)
             },
         );
@@ -3372,17 +3538,17 @@ impl HevcBackend {
     fn decode_levels<'a>(
         &self,
         transform: HevcTransform,
-        quantizer: &HevcQuantizer,
+        quantization: &TransformQuantization,
         levels: &[i16],
         dc_only: bool,
         (scaled, decoded): (&mut [i16], &'a mut [i16]),
     ) -> Residual16<'a> {
         if dc_only {
             self.dsp
-                .hevc_dequantize(&levels[..1], quantizer, &mut scaled[..1]);
+                .hevc_dequantize(&levels[..1], &quantization.quantizer, &mut scaled[..1]);
             return Residual16::Constant(inverse_dc(scaled[0]));
         }
-        self.dsp.hevc_dequantize(levels, quantizer, scaled);
+        quantization.dequantize(&self.dsp, levels, scaled);
         self.dsp.hevc_inverse(transform, scaled, decoded);
         Residual16::Samples(decoded)
     }
@@ -3405,12 +3571,13 @@ impl HevcBackend {
     }
 
     /// The current picture's chroma QP offset (`qPiCb` − `QpY`): the PPS
-    /// offset, or the engine chroma policy's for the picture QP (PPS 0
-    /// plus the slice offset).
+    /// offset, or the engine chroma policy's or the ramp's for the picture
+    /// QP (the PPS offset plus the slice offset).
     fn chroma_offset(&self) -> i32 {
-        match self.info.chroma_policy {
-            Some(policy) => policy_chroma_offset(policy, self.qp),
-            None => self.info.chroma_qp_offset,
+        match (self.info.chroma_policy, self.info.chroma_ramp) {
+            (Some(policy), _) => policy_chroma_offset(policy, self.qp),
+            (None, Some(ramp)) => ramp_chroma_offset(ramp, self.info.chroma_qp_offset, self.qp),
+            (None, None) => self.info.chroma_qp_offset,
         }
     }
 
@@ -3457,6 +3624,7 @@ impl HevcBackend {
     /// the plane's QP costs `Qstep² = 2^((qp − 4) / 3)` of it (HEVC
     /// scaling keeps transform coefficients orthonormal in step units), so
     /// chroma at its own QP is traded at its own step, as luma is.
+    #[allow(clippy::too_many_arguments)]
     fn trellis_quantize(
         &self,
         (trellis, lambda_scale): (&TrellisQuant, f32),
@@ -3464,6 +3632,7 @@ impl HevcBackend {
         coeffs: &[i16],
         log2: u8,
         scan: ScanKind,
+        scaling: Option<&HevcScaling>,
         levels: &mut [i16],
     ) -> u32 {
         let luma = plane == PlaneIndex::Y;
@@ -3473,6 +3642,7 @@ impl HevcBackend {
             step_sse: 2f32.powf((qp - QSTEP_UNIT_QP) as f32 / 3.0),
             scale,
             qbits,
+            scaling,
         };
         let scan = self.scans.get(log2, scan);
         let mut model = RateModel::new(&self.contexts, &self.bin_costs, scan, luma);
@@ -3481,7 +3651,11 @@ impl HevcBackend {
             &mut model,
             coeffs,
             quantizer,
-            (lambda, trellis.settings.max_states),
+            (
+                lambda,
+                trellis.settings.states_for(self.slice == SliceKind::Intra),
+                trellis.settings.csf_tilt,
+            ),
             levels,
         )
     }
@@ -3544,7 +3718,7 @@ fn quantised_sub_blocks(levels: &[i16], nonzero: u32, scan: &Scan) -> CodedGroup
     match nonzero {
         0 => CodedGroups::default(),
         1 if levels[0] != 0 => CodedGroups::FIRST,
-        _ => coded_sub_blocks(levels, scan),
+        _ => coded_sub_blocks_counted(levels, scan, nonzero),
     }
 }
 
@@ -3720,14 +3894,18 @@ fn predict_bi_cu(
     let kernels = dsp.at(nc_common::BitDepth::EIGHT);
     for (plane, pred) in PlaneIndex::ALL.into_iter().zip(planes) {
         let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
-        let chroma = plane != PlaneIndex::Y;
+        let component = if plane == PlaneIndex::Y {
+            Component::Luma
+        } else {
+            Component::CHROMA_420
+        };
         predict_samples(
             kernels,
             references[0].plane(plane),
             (x, y),
             (n, n),
             motion.mv,
-            chroma,
+            component,
             first,
         );
         let mut dst = PlaneViewMut::new(&mut pred[..n * n], n, n, n).expect("CU prediction");
@@ -3736,7 +3914,7 @@ fn predict_bi_cu(
             references[1].plane(plane),
             (x, y),
             l1.mv,
-            chroma,
+            component,
             &first[..n * n],
             &mut dst,
         );
@@ -3760,8 +3938,25 @@ fn policy_chroma_offset(policy: ChromaPolicy, qp: i32) -> i32 {
     )
 }
 
+/// The ramp's chroma QP offset at picture QP `qp`, within HEVC's range for
+/// the total and for the slice offset on top of `pps_offset` (§7.4.7.1).
+fn ramp_chroma_offset(ramp: ChromaRamp, pps_offset: i32, qp: i32) -> i32 {
+    (ramp.offset(qp as f32).round() as i32)
+        .clamp(-CHROMA_OFFSET_LIMIT, CHROMA_OFFSET_LIMIT)
+        .clamp(
+            pps_offset - CHROMA_OFFSET_LIMIT,
+            pps_offset + CHROMA_OFFSET_LIMIT,
+        )
+}
+
 fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
     let policy = ChromaPolicy::from_params(&config.params);
+    let ramp = ChromaRamp {
+        base: params.chroma_qp_offset,
+        extra: params.chroma_qp_offset_coarse,
+        start: params.chroma_qp_offset_coarse_start,
+        end: params.chroma_qp_offset_coarse_end,
+    };
     // Pictures are coded in whole minimum CUs; a conformance window
     // crops the visible size back out (§7.4.3.2.1).
     let (width, height) = coded_picture_size(config.width, config.height);
@@ -3769,7 +3964,7 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
         width,
         height,
         crop: (width - config.width, height - config.height),
-        level_idc: luma_level(width, height, config.frame_rate).hevc_idc(),
+        level_idc: luma_level(width, height, config.frame_rate, None).hevc_idc(),
         init_qp: config.quantizer as i32,
         max_transform_log2: params.max_transform_log2.round() as u8,
         inter_transform_depth: if params.inter_tu_split >= 0.5
@@ -3782,13 +3977,15 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
         },
         // With the engine chroma policy the PPS offset is 0 and each slice
         // carries its picture's offset; deblocking reads the PPS offset
-        // alone (§8.7.2.5.5), as the policy's map intends.
+        // alone (§8.7.2.5.5), as the policy's map intends. The ramp keeps
+        // `hevc.chroma_qp_offset` in the PPS, its slices the ramp on top.
         chroma_qp_offset: if policy.is_some() {
             0
         } else {
             params.chroma_qp_offset.round() as i32
         },
         chroma_policy: policy,
+        chroma_ramp: (policy.is_none() && ramp.is_ramped()).then_some(ramp),
         deblock_offsets_div2: (
             params.deblock_beta_offset.round() as i32,
             params.deblock_tc_offset.round() as i32,
@@ -3815,6 +4012,7 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
         },
         block_qp: false,
         merge_candidates: params.merge_candidates.round() as usize,
+        scaling_list: params.scaling_list >= 0.5,
     }
 }
 
@@ -3858,9 +4056,10 @@ mod frame_quantization_tests {
     #[test]
     fn scaled_pre_transform_bound_changes_only_inter_threshold() {
         for qp in [0, 12, 28, 40, 51] {
-            let exact = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, 1.0, 1.0);
+            let exact = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, 1.0, 1.0, None);
             for scale in [1.5, 2.0, 3.0, 4.0] {
-                let scaled = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, scale, 1.0);
+                let scaled =
+                    FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, scale, 1.0, None);
                 for (a, b) in exact.planes.iter().zip(&scaled.planes) {
                     for intra in 0..2 {
                         for (index, (x, y)) in a.transforms[intra]
@@ -3902,8 +4101,16 @@ mod frame_quantization_tests {
             for offset in [-12, 0, 12] {
                 for rounding in [(0, 0), (171, 128), (256, 256)] {
                     for scale in [0.25, 1.0, 4.0] {
-                        let frame =
-                            FrameQuantization::new(qp, offset, [rounding; 2], scale, 1.0, 1.0, 1.0);
+                        let frame = FrameQuantization::new(
+                            qp,
+                            offset,
+                            [rounding; 2],
+                            scale,
+                            1.0,
+                            1.0,
+                            1.0,
+                            None,
+                        );
                         let lambda = scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
                         assert_eq!(frame.lambda.to_bits(), lambda.to_bits());
                         assert_eq!(frame.sqrt_lambda.to_bits(), lambda.sqrt().to_bits());

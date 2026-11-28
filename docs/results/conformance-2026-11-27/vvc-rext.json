@@ -1,0 +1,866 @@
+{
+ "12b400P12_A_2": {
+  "bytes": 3686400,
+  "error": "",
+  "md5": "9507ea6baddf338f5598f55c08129079",
+  "seconds": 0.31,
+  "status": "pass"
+ },
+ "12b400P12_B_2": {
+  "bytes": 207360000,
+  "error": "",
+  "md5": "5fc7c4edcf270551bf28788fc5b98bf9",
+  "seconds": 10.63,
+  "status": "pass"
+ },
+ "12b400P12_C_2": {
+  "bytes": 829440000,
+  "error": "",
+  "md5": "e750e0d5ad37dc2872695afe7f91f64c",
+  "seconds": 39.5,
+  "status": "pass"
+ },
+ "12b400P12_D_2": {
+  "bytes": 207360000,
+  "error": "",
+  "md5": "9c2946a08da803deb724c18312a7aec6",
+  "seconds": 16.42,
+  "status": "pass"
+ },
+ "12b400P12_E_2": {
+  "bytes": 829440000,
+  "error": "",
+  "md5": "ea7daafdd1b1fcf20cf700024ec96e9b",
+  "seconds": 65.47,
+  "status": "pass"
+ },
+ "12b400P16_A_2": {
+  "bytes": 3686400,
+  "error": "",
+  "md5": "1976c231f6235928da7ae89bb80d431a",
+  "seconds": 0.3,
+  "status": "pass"
+ },
+ "12b400P16_B_2": {
+  "bytes": 207360000,
+  "error": "",
+  "md5": "5fc7c4edcf270551bf28788fc5b98bf9",
+  "seconds": 10.82,
+  "status": "pass"
+ },
+ "12b400P16_C_2": {
+  "bytes": 829440000,
+  "error": "",
+  "md5": "5f3302e6621551f65216c5a55fbf06eb",
+  "seconds": 50.34,
+  "status": "pass"
+ },
+ "12b400P16_D_2": {
+  "bytes": 207360000,
+  "error": "",
+  "md5": "376c764c55f52d4bd3521eb5a7474834",
+  "seconds": 19.31,
+  "status": "pass"
+ },
+ "12b400P16_E_2": {
+  "bytes": 829440000,
+  "error": "",
+  "md5": "ea7daafdd1b1fcf20cf700024ec96e9b",
+  "seconds": 66.46,
+  "status": "pass"
+ },
+ "12b420Ivvc1_A_2": {
+  "bytes": 6220800,
+  "error": "",
+  "md5": "ca7772c78a2e0f001549426b1f14f9eb",
+  "seconds": 0.18,
+  "status": "pass"
+ },
+ "12b420P12_A_2": {
+  "bytes": 5529600,
+  "error": "",
+  "md5": "b5dc475cf9a2488ce0ba70c5a6654516",
+  "seconds": 0.29,
+  "status": "pass"
+ },
+ "12b420P12_B_2": {
+  "bytes": 311040000,
+  "error": "",
+  "md5": "bb605426e80b12605a11632ac132e374",
+  "seconds": 11.46,
+  "status": "pass"
+ },
+ "12b420P12_C_2": {
+  "bytes": 1244160000,
+  "error": "",
+  "md5": "314a6cfb58b1e3994159f9d42c478ccd",
+  "seconds": 54.95,
+  "status": "pass"
+ },
+ "12b420P12_D_2": {
+  "bytes": 311040000,
+  "error": "",
+  "md5": "9953fa967802b86e259073a46b6ec9fc",
+  "seconds": 20.58,
+  "status": "pass"
+ },
+ "12b420P12_E_2": {
+  "bytes": 1244160000,
+  "error": "",
+  "md5": "dbf2271e655d5abc1e09843bdd469549",
+  "seconds": 69.92,
+  "status": "pass"
+ },
+ "12b420P16_A_2": {
+  "bytes": 5529600,
+  "error": "",
+  "md5": "0cace3a1f49f510f8eb6be1635f5a3fa",
+  "seconds": 0.35,
+  "status": "pass"
+ },
+ "12b420P16_B_2": {
+  "bytes": 311040000,
+  "error": "",
+  "md5": "58dce0e5db40dcbdc6a98147bd089c02",
+  "seconds": 14.02,
+  "status": "pass"
+ },
+ "12b420P16_C_2": {
+  "bytes": 1244160000,
+  "error": "",
+  "md5": "d47b9904ad62fd3ce858ed365fce0869",
+  "seconds": 75.3,
+  "status": "pass"
+ },
+ "12b420P16_D_2": {
+  "bytes": 311040000,
+  "error": "",
+  "md5": "377294b241da2df8075cce1d8ff0947f",
+  "seconds": 22.98,
+  "status": "pass"
+ },
+ "12b420P16_E_2": {
+  "bytes": 1244160000,
+  "error": "",
+  "md5": "82ef668f0cc80dc2a909fe9e48fda803",
+  "seconds": 74.67,
+  "status": "pass"
+ },
+ "12b420SPvvc1_A_2": {
+  "bytes": 299520,
+  "error": "",
+  "md5": "e1bb7717efa415de81eded94ace5485e",
+  "seconds": 0.02,
+  "status": "pass"
+ },
+ "12b420vvc1_A_2": {
+  "bytes": 205286400,
+  "error": "",
+  "md5": "dd95543931c4163e0bcd558eeeb34cda",
+  "seconds": 4.75,
+  "status": "pass"
+ },
+ "12b422P12_A_2": {
+  "bytes": 7372800,
+  "error": "",
+  "md5": "027c3462f66fc54db1201a52ff08a516",
+  "seconds": 0.37,
+  "status": "pass"
+ },
+ "12b422P12_B_2": {
+  "bytes": 414720000,
+  "error": "",
+  "md5": "3a4e8497fc935933271d6e145b4406a7",
+  "seconds": 14.89,
+  "status": "pass"
+ },
+ "12b422P12_C_2": {
+  "bytes": 1658880000,
+  "error": "",
+  "md5": "fd8bb8944b97529c66e871227d334434",
+  "seconds": 97.07,
+  "status": "pass"
+ },
+ "12b422P12_D_2": {
+  "bytes": 414720000,
+  "error": "",
+  "md5": "cbdb8c05a53146287a60f994f17f44f8",
+  "seconds": 19.46,
+  "status": "pass"
+ },
+ "12b422P12_E_2": {
+  "bytes": 1658880000,
+  "error": "",
+  "md5": "71af681c126cef162a6ef72e1d149019",
+  "seconds": 89.23,
+  "status": "pass"
+ },
+ "12b422P16_A_2": {
+  "bytes": 7372800,
+  "error": "",
+  "md5": "fd6778f56b319951453645f704adb5fe",
+  "seconds": 0.41,
+  "status": "pass"
+ },
+ "12b422P16_B_2": {
+  "bytes": 414720000,
+  "error": "",
+  "md5": "82ae1602fc0fb6e6fa94d9a0953cd92e",
+  "seconds": 18.71,
+  "status": "pass"
+ },
+ "12b422P16_C_2": {
+  "bytes": 1658880000,
+  "error": "",
+  "md5": "736b569b02406a7cdafc5a757f7183da",
+  "seconds": 93.67,
+  "status": "pass"
+ },
+ "12b422P16_D_2": {
+  "bytes": 414720000,
+  "error": "",
+  "md5": "1b0de8b7204b59ed5538101635d4d3e7",
+  "seconds": 23.67,
+  "status": "pass"
+ },
+ "12b422P16_E_2": {
+  "bytes": 1658880000,
+  "error": "",
+  "md5": "a74a14ed327133cf40fb39a2f86eb93b",
+  "seconds": 94.99,
+  "status": "pass"
+ },
+ "12b444Iepp_A_2": {
+  "bytes": 62208000,
+  "error": "",
+  "md5": "88d72068f5d376c30a1f269dab127df1",
+  "seconds": 4.91,
+  "status": "pass"
+ },
+ "12b444Ierrc_A_2": {
+  "bytes": 24883200,
+  "error": "",
+  "md5": "d271b7fb0f38a1b844f5eabb78194e01",
+  "seconds": 1.59,
+  "status": "pass"
+ },
+ "12b444Ierrc_B_2": {
+  "bytes": 24883200,
+  "error": "",
+  "md5": "9fba1349affe89ec2ac77829ab82b2e0",
+  "seconds": 1.58,
+  "status": "pass"
+ },
+ "12b444Ietsrc_A_2": {
+  "bytes": 99532800,
+  "error": "",
+  "md5": "9de549f7be840677463310bb620f06a5",
+  "seconds": 5.73,
+  "status": "pass"
+ },
+ "12b444Iprrc_A_2": {
+  "bytes": 24883200,
+  "error": "",
+  "md5": "c59cd801a863c407d9f557ed0f6fc1c8",
+  "seconds": 1.58,
+  "status": "pass"
+ },
+ "12b444Irlscp_A_2": {
+  "bytes": 24883200,
+  "error": "",
+  "md5": "1ef6259be5c7a330e5b886a3e10777fe",
+  "seconds": 1.82,
+  "status": "pass"
+ },
+ "12b444Ivvc1_A_2": {
+  "bytes": 161740800,
+  "error": "",
+  "md5": "e6896f5f0f561e281fb939a9624dafbc",
+  "seconds": 3.78,
+  "status": "pass"
+ },
+ "12b444Iwpp_A_1": {
+  "bytes": 24883200,
+  "error": "",
+  "md5": "8336ddbc25649bc0e7dd144d642c0605",
+  "seconds": 1.95,
+  "status": "pass"
+ },
+ "12b444P16_A_2": {
+  "bytes": 11059200,
+  "error": "",
+  "md5": "7583792ae646c779c5a42efbf71e4968",
+  "seconds": 0.43,
+  "status": "pass"
+ },
+ "12b444P16_B_2": {
+  "bytes": 622080000,
+  "error": "",
+  "md5": "02ffcff2ed9b8cce37444f9d654eb7cc",
+  "seconds": 32.67,
+  "status": "pass"
+ },
+ "12b444P16_C_2": {
+  "bytes": 2488320000,
+  "error": "",
+  "md5": "113d83c6683bb536bdd5cdf46ddea2a6",
+  "seconds": 85.99,
+  "status": "pass"
+ },
+ "12b444P16_D_2": {
+  "bytes": 622080000,
+  "error": "",
+  "md5": "37b94ba57a0c58152e39d573f3160ed4",
+  "seconds": 31.04,
+  "status": "pass"
+ },
+ "12b444SPepp_A_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "fa7259e4ac49d6c67d212dc4785c154d",
+  "seconds": 0.98,
+  "status": "pass"
+ },
+ "12b444SPerrc_A_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "40e76751ed28df1737bc09f234f9be65",
+  "seconds": 1.04,
+  "status": "pass"
+ },
+ "12b444SPetsrc_A_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "4c7b729f3fbe9e62267932e701a6b537",
+  "seconds": 0.5,
+  "status": "pass"
+ },
+ "12b444SPetsrc_B_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "55505aad403609fd6f20501700314a53",
+  "seconds": 0.61,
+  "status": "pass"
+ },
+ "12b444SPetsrc_C_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "c7273c68060e937717f7ca401fa1dbe1",
+  "seconds": 0.54,
+  "status": "pass"
+ },
+ "12b444SPetsrc_D_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "0cbd242dcd13a80c9f107d1596cdf293",
+  "seconds": 0.67,
+  "status": "pass"
+ },
+ "12b444SPetsrc_E_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "164e56fb346de4bb08d07edf6d47680f",
+  "seconds": 0.84,
+  "status": "pass"
+ },
+ "12b444SPetsrc_F_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "4b913185d65006335e869d45c1198389",
+  "seconds": 0.93,
+  "status": "pass"
+ },
+ "12b444SPetsrc_G_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "25747c2aeafc7b3ebb5cbdab0accd07b",
+  "seconds": 0.93,
+  "status": "pass"
+ },
+ "12b444SPetsrc_H_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "de3dda36b2f978c1d8c7d83ad87bb4ef",
+  "seconds": 0.83,
+  "status": "pass"
+ },
+ "12b444SPprrc_A_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "2f2705d0d7e52322a86792ef54881ad4",
+  "seconds": 1.05,
+  "status": "pass"
+ },
+ "12b444SPrlscp_A_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "7fd044181ae96daab14720cf74b2f46a",
+  "seconds": 0.91,
+  "status": "pass"
+ },
+ "12b444SPvvc1_A_2": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "03a4ef831700ebd51fd19714fec3268f",
+  "seconds": 0.29,
+  "status": "pass"
+ },
+ "12b444SPwpp_A_1": {
+  "bytes": 12441600,
+  "error": "",
+  "md5": "919390752070fa8336bbf58f1667e2f3",
+  "seconds": 0.97,
+  "status": "pass"
+ },
+ "12b444epp_A_2": {
+  "bytes": 62208000,
+  "error": "",
+  "md5": "592ae95b419fcf8587b6457ebca6f8f1",
+  "seconds": 4.73,
+  "status": "pass"
+ },
+ "12b444errc_A_2": {
+  "bytes": 3244032,
+  "error": "",
+  "md5": "1cea440bba42488867f6e455ac80b5bc",
+  "seconds": 0.17,
+  "status": "pass"
+ },
+ "12b444errc_B_2": {
+  "bytes": 3244032,
+  "error": "",
+  "md5": "24d715b77497e6ffecb4e939b428707f",
+  "seconds": 0.26,
+  "status": "pass"
+ },
+ "12b444errc_C_2": {
+  "bytes": 24883200,
+  "error": "",
+  "md5": "11e6208af9d0de841cac86118bc0439a",
+  "seconds": 1.96,
+  "status": "pass"
+ },
+ "12b444etsrc_A_2": {
+  "bytes": 99532800,
+  "error": "",
+  "md5": "b8ffc3e80f7679f1f8c065fb37034abd",
+  "seconds": 4.08,
+  "status": "pass"
+ },
+ "12b444prrc_A_2": {
+  "bytes": 24883200,
+  "error": "",
+  "md5": "c70069a65ad17b3b56bf9daa0cbf26fa",
+  "seconds": 1.51,
+  "status": "pass"
+ },
+ "12b444rlscp_A_2": {
+  "bytes": 49766400,
+  "error": "",
+  "md5": "12c9bedbb786fe5161b35174fc1d685c",
+  "seconds": 3.07,
+  "status": "pass"
+ },
+ "12b444vvc1_A_2": {
+  "bytes": 11059200,
+  "error": "",
+  "md5": "2fbee5976e3c7574a4382da9d15b40f4",
+  "seconds": 0.35,
+  "status": "pass"
+ },
+ "12b444vvc1_B_2": {
+  "bytes": 622080000,
+  "error": "",
+  "md5": "f47928dd385eca70c8cce81ae494e4fa",
+  "seconds": 14.93,
+  "status": "pass"
+ },
+ "12b444vvc1_C_2": {
+  "bytes": 2488320000,
+  "error": "",
+  "md5": "a14f28b57fccbc4205298becf1a3fafc",
+  "seconds": 45.18,
+  "status": "pass"
+ },
+ "12b444vvc1_D_2": {
+  "bytes": 622080000,
+  "error": "",
+  "md5": "b792b7bbd09486ffddb415f185bcea67",
+  "seconds": 17.32,
+  "status": "pass"
+ },
+ "12b444vvc1_E_2": {
+  "bytes": 2488320000,
+  "error": "",
+  "md5": "af4b8fc31198e63c6d8fba5d3ddfb5a4",
+  "seconds": 73.19,
+  "status": "pass"
+ },
+ "12b444wpp_A_1": {
+  "bytes": 24883200,
+  "error": "",
+  "md5": "42978a63a04ebafcbbf69053afca15e3",
+  "seconds": 1.95,
+  "status": "pass"
+ },
+ "16b400P16_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b400P16_B_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b400P16_C_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b400P16_D_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b400P16_E_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b420P16_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/50",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b420P16_B_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b420P16_C_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b420P16_D_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b420P16_E_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b422P16_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/50",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b422P16_B_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b422P16_C_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b422P16_D_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b422P16_E_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444Iepp_A_3": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/5",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444Ierrc_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/2",
+  "seconds": 0.02,
+  "status": "error"
+ },
+ "16b444Ietsrc_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/8",
+  "seconds": 0.02,
+  "status": "error"
+ },
+ "16b444Iprrc_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/2",
+  "seconds": 0.02,
+  "status": "error"
+ },
+ "16b444Irlscp_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/2",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444Iwpp_A_1": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/2",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444SPepp_A_3": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444SPerrc_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.02,
+  "status": "error"
+ },
+ "16b444SPetsrc_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444SPetsrc_B_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444SPetsrc_C_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444SPetsrc_D_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444SPetsrc_E_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444SPetsrc_F_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.02,
+  "status": "error"
+ },
+ "16b444SPetsrc_G_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.02,
+  "status": "error"
+ },
+ "16b444SPetsrc_H_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.02,
+  "status": "error"
+ },
+ "16b444SPprrc_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b444SPrlscp_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b444SPvvc1_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444SPwpp_A_1": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/1",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b444epp_A_3": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/5",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444errc_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b444errc_B_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "16b444errc_C_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/2",
+  "seconds": 0.02,
+  "status": "error"
+ },
+ "16b444etsrc_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444prrc_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/2",
+  "seconds": 0.02,
+  "status": "error"
+ },
+ "16b444rlscp_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/4",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444vvc1_A_2": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/9",
+  "seconds": 0.01,
+  "status": "error"
+ },
+ "16b444wpp_A_1": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: VVC bit depth above 12",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/2",
+  "seconds": 0.01,
+  "status": "error"
+ }
+}

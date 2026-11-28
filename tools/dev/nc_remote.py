@@ -2,8 +2,10 @@
 """nc-remote: run heavy agent work (builds, tests, clippy, callgrind, conformance,
 fuzzing) on one shared AWS build box instead of the PC.
 
-    nc-remote run [--worktree DIR] [--name NAME] [--sync PATH ...] [--data PATH ...]
+    nc-remote run --expect-minutes N [--justify REASON] [--worktree DIR] [--name NAME]
+                  [--sync PATH ...] [--data PATH ...]
                   [--fetch PATH ...] [--fetch-to DIR] [--env KEY=VALUE ...] [--jobs N]
+                  [--require-data]
                   -- COMMAND ...
     nc-remote status | stop | reap | bake | ssh
 
@@ -25,12 +27,20 @@ under the box's home; `--fetch` the same path to bring it back. A command
 that names a path the sync left out gets a warning. NAME defaults to the
 worktree's directory name.
 
+Plan before launch (owner, 2026-11-28; eval/nceval/launch.py): `run` refuses a command
+without an expected wall time (--expect-minutes, or NC_EXPECT_MINUTES from a wrapper),
+except cargo build/check/clippy/fmt and a filtered cargo test (10 min); over 15 min it
+also needs --justify. The run keeps a heartbeat on the PC (job `nc-remote-NAME`, owner
+NAME) with that expectation, and the watchdog alerts NAME's owner past twice it.
+
 Lifecycle (see also docs/PROCEDURES.md "Remote build box"):
 - One persistent box from an instant EC2 Fleet over INSTANCE_TYPES x every zone of
   REGION (spot, price-capacity-optimized, without the types spot reclaimed
   lately; on-demand only after reclaims of several types or no spot capacity),
   from the newest baked AMI (`nc-remote bake`) or plain Ubuntu, provisioned
-  by nc_remote_provision.sh on first boot.
+  by nc_remote_provision.sh on first boot. Every `run` then checks the anchors
+  and corpora the checks need (nc_remote_data.py) and copies what is missing
+  from the PC; `--require-data` stops with status 75 when that fails.
 - Its user-data (nc_remote_box.sh) sets the hard lifetime and an idle
   watchdog on the box itself: terminate after IDLE_MINUTES without a job or
   a sync, so nothing outlives the PC. `nc-remote reap` (run from cron on the
@@ -78,11 +88,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
+from nceval import heartbeat, launch  # noqa: E402
 from aws_session import (  # noqa: E402
     GP3_USD_PER_GB_MONTH, HOURS_PER_MONTH, PROJECT_TAG, PUBLIC_IPV4_USD_PER_HOUR, OWNER_TAG,
     WORK_DIR, AMI_PARAMETER, UBUNTU_RELEASE, SessionSpec, iso, ledger_row, public_ip, say,
     utc_now)
 from build_stamp import diff_identity  # noqa: E402
+import nc_remote_data as box_data  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REGION = "eu-north-1"
@@ -110,9 +123,11 @@ MAX_USD_PER_HOUR = 1.50
 #: The cost guide's x86 pair, cheapest per vCPU first (docs/aws-cost-guide.md; coordinator,
 #: 2026-11-24: the box relaunched as c7a.24xlarge at $0.63/h, $6.54 per 1000 vCPU-h, against
 #: c6i $4.55 and c7i $5.85; m7a/m7i $9.79-10.74). No c7a (owner: double-pumped AVX-512).
-TYPE_VCPUS = {"c6i.24xlarge": 96, "c7i.24xlarge": 96}
-INSTANCE_TYPES = tuple(TYPE_VCPUS)
-MIN_VCPUS = 96
+#: 48 vCPU for the main box since 2026-11-28 (owner: right-size; 48 h of occupancy showed
+#: 0 jobs 34 % of the time, <= 3 of 12 slots 75 %, <= 6 slots ~90 %); the overflow box
+#: (started when every slot has been busy OVERFLOW_AFTER_SECONDS) stays 96 vCPU for peaks.
+MAIN_TYPE_VCPUS = {"c6i.12xlarge": 48, "c7i.12xlarge": 48}
+OVERFLOW_TYPE_VCPUS = {"c6i.24xlarge": 96, "c7i.24xlarge": 96}
 #: One heavy job per 8 vCPU (the box makes nproc / JOBS_PER_SLOT slots); each job gets
 #: cargo -j JOBS_PER_SLOT.
 JOBS_PER_SLOT = 8
@@ -125,12 +140,19 @@ LIFETIME_MINUTES = 12 * 60
 POOL_ENV = "NC_REMOTE_POOL"
 OVERFLOW = "overflow"
 POOL = os.environ.get(POOL_ENV, "")
+TYPE_VCPUS = OVERFLOW_TYPE_VCPUS if POOL == OVERFLOW else MAIN_TYPE_VCPUS
+INSTANCE_TYPES = tuple(TYPE_VCPUS)
+MIN_VCPUS = min(TYPE_VCPUS.values())
 OVERFLOW_AFTER_SECONDS = 120
 OVERFLOW_POLL_SECONDS = 10
 #: 30 min (time audit, 2026-11-25): at 10, 42 of 124 relaunches in 10 days came 2-30 min
 #: after an idle end, each paying ~1-3 min to start plus cold builds from the baked image;
 #: the 20 extra idle minutes cost ~$0.15-0.20 an end (c6i/c7i.24xlarge spot, ~$0.44-0.56/h).
 IDLE_MINUTES = 30
+#: The overflow box (96 vCPU, for peaks only) ends sooner once idle (owner 2026-11-28: it
+#: sat idle 11+ min after a short peak at about twice the main box's price).
+if POOL == OVERFLOW:
+    IDLE_MINUTES = 10
 #: A busy box this close to its hard lifetime is replaced (make before break),
 #: so jobs started from then on do not die with it at the hard end; the jobs
 #: already on it have this long to finish.
@@ -147,8 +169,12 @@ DAILY_BUDGET_USD = 40.0
 #: On-demand only when RECLAIMED_TYPES_FOR_ON_DEMAND distinct types were
 #: reclaimed within the window, or when no remaining spot pool has capacity
 #: (owner, 2026-11-17: never pay on-demand longer than needed).
+#: The window is 1 h since 2026-11-27 (2 h before), and the exclusion never leaves the
+#: fleet without a type: with every type reclaimed in the window, all are offered again
+#: (2026-11-27: c7i at 11:05 and c6i at 11:34 left the two-type fleet empty, and the build
+#: box could not launch for two hours).
 SPOT, ON_DEMAND = "spot", "on-demand"
-RECLAIM_WINDOW = datetime.timedelta(hours=2)
+RECLAIM_WINDOW = datetime.timedelta(hours=1)
 RECLAIMED_TYPES_FOR_ON_DEMAND = 3
 #: Owner, 2026-11-26: spot only, never on-demand ("don't spend 10x more"). With no spot
 #: capacity anywhere, the launch fails and is retried later; the rules above that would
@@ -851,9 +877,11 @@ UPLOAD_MODE = ("-rlpD", "--checksum")
 SYNC_MODE = ("-rLpD", "--checksum")
 
 
-def rsync(box: Box, mode: tuple[str, ...], *args: str) -> None:
+def rsync(box: Box, mode: tuple[str, ...], *args: str, check: bool = True,
+          input: bytes | None = None) -> subprocess.CompletedProcess:
     shell = shlex.join(["ssh", *ssh_options(box)])
-    subprocess.run(["rsync", *mode, "--mkpath", "-e", shell, *args], check=True)
+    return subprocess.run(["rsync", *mode, "--mkpath", "-e", shell, *args], check=check,
+                          input=input)
 
 
 def remote(box: Box, path: str) -> str:
@@ -910,6 +938,49 @@ def provision(box: Box) -> None:
     ssh(box, "bash -s", input=script.encode(), check=True)
 
 
+def check_data(box: Box, files: list[box_data.Expected], full: bool) -> list[list[str]]:
+    """The box's [path, reason] for each expected file it lacks or holds wrong."""
+    out = ssh(box, shlex.join(["python3", "-c", box_data.check_script()]),
+              input=box_data.check_request(files, full), capture_output=True, check=True)
+    return json.loads(out.stdout)["problems"]
+
+
+def ensure_data(box: Box) -> list[str]:
+    """Make the box hold the anchors and corpora its checks need (nc_remote_data.py):
+    a stat of each file when the box has checked the set in full before, else a full
+    SHA-256 check; what is missing or wrong is copied from the PC (as `--sync` does) and
+    checked in full again. Returns what is still missing (the PC lacks it too, or the copy
+    failed), one line per file naming what restores it; empty when all is present."""
+    files, absent = box_data.expected_files()
+    problems = check_data(box, files, full=False)
+    if problems:
+        started = time.monotonic()
+        say(f"box data: {len(problems)} files the checks need are missing or wrong (first: "
+            f"~/{problems[0][0]}, {problems[0][1]}); copying them from the PC")
+        listed = "\n".join(sorted(path for path, _ in problems)) + "\n"
+        rsync(box, SYNC_MODE, "-z", "--files-from=-", f"{Path.home()}/", remote(box, ""),
+              check=False, input=listed.encode())
+        problems = check_data(box, files, full=True)
+        if not problems:
+            say(f"box data restored and checked in {time.monotonic() - started:.0f} s")
+    source = {f.path: f.source for f in files}
+    return absent + [f"~/{path}: {reason} (restore: {source[path]})" for path, reason in problems]
+
+
+def require_data(box: Box, required: bool) -> None:
+    """Restore the box's data (ensure_data); when it stays incomplete, stop with
+    INCOMPLETE_EXIT if the run `required` it (a verify), else warn and go on (a build
+    needs none of it)."""
+    problems = ensure_data(box)
+    if not problems:
+        return
+    print(f"[nc-remote] {box_data.report(problems)}", file=sys.stderr, flush=True)
+    if required:
+        raise SystemExit(box_data.INCOMPLETE_EXIT)
+    print("[nc-remote] WARNING: running anyway (no --require-data); checks that read "
+          "these files will fail", file=sys.stderr, flush=True)
+
+
 # --- lifecycle ---------------------------------------------------------------------------
 
 def close_out(aws: Aws, box: Box, ended: datetime.datetime) -> None:
@@ -945,6 +1016,11 @@ def plan_market(boxes: list[Box], now: datetime.datetime) -> MarketPlan:
                           f"on-demand: spot reclaimed {len(excluded)} types within "
                           f"{WINDOW_TEXT} ({', '.join(sorted(excluded))})")
     types = tuple(t for t in INSTANCE_TYPES if t not in excluded)
+    if not types:
+        return MarketPlan(SPOT, INSTANCE_TYPES,
+                          f"spot, every type again: all of {', '.join(sorted(excluded))} were "
+                          f"reclaimed within {WINDOW_TEXT}, and leaving them all out would "
+                          f"launch nothing")
     reason = "spot"
     if excluded:
         reason += f" without {', '.join(sorted(excluded))} (reclaimed within {WINDOW_TEXT})"
@@ -1088,14 +1164,16 @@ END, REPLACE = "end", "replace"
 
 def reap_action(reason: str, delisted: bool, idle: bool) -> str:
     """What reap does to the current box given its replacement reason: END it when idle (the
-    next run launches a listed type); REPLACE it (make before break) when busy, except a
-    delisted type, which keeps serving its jobs until it idles (coordinator, 2026-11-24: a
-    type change never replaces a box under running jobs); "" otherwise."""
+    next run launches a listed type); REPLACE it (make before break) when busy, a delisted
+    type included; "" otherwise."""
     if not reason:
         return ""
     if idle:
         return END
-    return "" if delisted else REPLACE
+    # A delisted type is replaced too (make before break: its running jobs drain on it, new
+    # jobs go to the listed type); owner 2026-11-28: a busy build box never idles, so waiting
+    # for idle kept a delisted 96-vCPU box up to its 12 h lifetime.
+    return REPLACE
 
 
 def delisted_reason(box: Box) -> str:
@@ -1351,6 +1429,7 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
     # A finished job of this name whose caller went away: its outputs come back before this
     # job's sync and run can overwrite them.
     fetch_unfetched(box, name)
+    require_data(box, args.require_data)
     data = tuple(checked_data_path(p, worktree) for p in args.data)
     warn_excluded(job_command(args.command), worktree, list(data))
     sync(box, worktree, name, [checked_sync_path(p) for p in args.sync],
@@ -1384,6 +1463,7 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
 def cmd_run(args) -> int:
     if not args.command:
         raise SystemExit("nc-remote run: no command (put it after --)")
+    minutes = launch.expected_minutes(args.expect_minutes, job_command(args.command))
     worktree = Path(args.worktree).expanduser().resolve()
     name = args.name or worktree.name
     commit = subprocess.run(["git", "-C", str(worktree), "rev-parse", "HEAD"],
@@ -1397,6 +1477,19 @@ def cmd_run(args) -> int:
             f"running on the overflow box")
         return subprocess.call([sys.executable, __file__, *sys.argv[1:]],
                                env={**os.environ, POOL_ENV: OVERFLOW})
+    beat = heartbeat.Heartbeat(f"nc-remote-{name}", tracks_progress=False)
+    try:
+        launch.gate(f"nc-remote {name}: {job_command(args.command)[:80]}", minutes,
+                    justify=args.justify, beat=beat, job_owner=name)
+        return run_retrying(aws, args, worktree, name, commit, dirty)
+    finally:
+        # the command's own status is the caller's to judge; the heartbeat carries the
+        # run's life and its time against the plan
+        beat.finish()
+
+
+def run_retrying(aws: Aws, args, worktree: Path, name: str, commit: str, dirty: str) -> int:
+    """The run, once more on a new box when its box went away under it (retry_after)."""
     status, box = run_once(aws, args, worktree, name, commit, dirty)
 
     def state() -> str:
@@ -1688,6 +1781,12 @@ def main() -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="cmd", required=True)
     run = commands.add_parser("run", help="run a command on the build box")
+    run.add_argument("--expect-minutes", type=float, metavar="N",
+                     help=f"the expected wall time (required, or {launch.EXPECT_ENV}; "
+                          f"cargo build/check/clippy/fmt and a filtered cargo test default to "
+                          f"{launch.SHORT_MINUTES:g}); the watchdog alerts past "
+                          f"{launch.OVERRUN_FACTOR:g}x it")
+    launch.add_arguments(run)
     run.add_argument("--worktree", default=".", help="the agent's worktree (default: cwd)")
     run.add_argument("--name", help="job directory on the box (default: the worktree's name)")
     run.add_argument("--sync", action="append", default=[], help="extra path under ~ to mirror")
@@ -1702,6 +1801,9 @@ def main() -> int:
     run.add_argument("--fetch-to", type=Path, help="local root for --fetch (default: worktree)")
     run.add_argument("--env", action="append", default=[], help="KEY=VALUE for the command")
     run.add_argument("--jobs", type=int, default=JOBS_PER_SLOT, help="CARGO_BUILD_JOBS")
+    run.add_argument("--require-data", action="store_true",
+                     help=f"stop with status {box_data.INCOMPLETE_EXIT} unless the box holds "
+                          "the anchors and corpora (restored from the PC when missing)")
     run.add_argument("command", nargs=argparse.REMAINDER)
     run.set_defaults(handler=cmd_run)
     stop = commands.add_parser("stop", help="terminate the box when no job runs on it")

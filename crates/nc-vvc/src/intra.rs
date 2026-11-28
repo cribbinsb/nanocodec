@@ -19,6 +19,14 @@ pub(crate) const HORIZONTAL: u8 = 18;
 pub(crate) const VERTICAL: u8 = 50;
 const CORE_MODES: [u8; 4] = [PLANAR, DC, HORIZONTAL, VERTICAL];
 
+/// The 4:2:2 chroma intra mode of each mode 0 to 66 (H.266 §8.4.3,
+/// Table 20): directions re-spaced for chroma's halved width.
+pub(crate) const CHROMA_422_MODES: [u8; 67] = [
+    0, 1, 61, 62, 63, 64, 65, 66, 2, 3, 5, 6, 8, 10, 12, 13, 14, 16, 18, 20, 22, 23, 24, 26, 28,
+    30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 41, 42, 43, 43, 44, 44, 45, 45, 46, 47, 48, 48, 49,
+    49, 50, 51, 51, 52, 52, 53, 54, 55, 55, 56, 56, 57, 57, 58, 59, 59, 60,
+];
+
 pub(crate) fn mpm(left: u8, above: u8) -> [u8; 6] {
     if left <= DC && above <= DC {
         return [PLANAR, DC, VERTICAL, HORIZONTAL, 46, 54];
@@ -138,8 +146,8 @@ const fn runs_len(edge: usize) -> usize {
 /// Samples `start..start + len` of a reference chain, all available or not.
 #[derive(Clone, Copy, Default)]
 struct Run {
-    start: usize,
-    len: usize,
+    start: u16,
+    len: u8,
     available: bool,
 }
 
@@ -231,29 +239,34 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
         let mut push = |start: usize, len: usize, (px, py): (isize, isize)| {
             let available = available(px, py);
             runs[run_count] = Run {
-                start,
-                len,
+                start: start as u16,
+                len: len as u8,
                 available,
             };
             run_count += 1;
             available
         };
+        let data = view.data();
+        let stride = view.stride();
         for start in (0..2 * n).step_by(unit) {
             // Bottom-up: chain index `start` is row y + 2n - 1 - start.
             let bottom = y + 2 * n - 1 - start;
             if push(start, unit, (x as isize - 1, bottom as isize)) {
-                for (i, sample) in chain[start..start + unit].iter_mut().enumerate() {
-                    *sample = i32::from(view.row(bottom - i)[x - 1]);
+                let mut idx = bottom * stride + (x - 1);
+                for sample in &mut chain[start..start + unit] {
+                    *sample = i32::from(data[idx]);
+                    idx = idx.wrapping_sub(stride);
                 }
             }
         }
+        let top_row = (y > 0).then(|| view.row(y - 1));
         if push(2 * n, 1, (x as isize - 1, y as isize - 1)) {
-            chain[2 * n] = i32::from(view.row(y - 1)[x - 1]);
+            chain[2 * n] = i32::from(top_row.expect("y > 0")[x - 1]);
         }
         for start in (2 * n + 1..=4 * n).step_by(unit) {
             let left = x + start - 2 * n - 1;
             if push(start, unit, (left as isize, y as isize - 1)) {
-                let row = &view.row(y - 1)[left..left + unit];
+                let row = &top_row.expect("y > 0")[left..left + unit];
                 for (sample, &value) in chain[start..start + unit].iter_mut().zip(row) {
                     *sample = i32::from(value);
                 }
@@ -266,11 +279,13 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
         let mut last = runs
             .iter()
             .find(|run| run.available)
-            .map_or(SUBSTITUTE, |run| chain[run.start]);
+            .map_or(SUBSTITUTE, |run| chain[usize::from(run.start)]);
         for run in runs {
-            let samples = &mut chain[run.start..run.start + run.len];
+            let start = usize::from(run.start);
+            let len = usize::from(run.len);
+            let samples = &mut chain[start..start + len];
             if run.available {
-                last = samples[run.len - 1];
+                last = samples[len - 1];
             } else {
                 samples.fill(last);
             }

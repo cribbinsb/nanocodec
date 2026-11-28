@@ -64,9 +64,20 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 # recovery (a decoded picture after every freeze); loss in enhancement layers only must
 # not freeze the picture (temporal layers: the receiver drops what is lost; spatial
 # layers: the base layer is shown). The loss is seeded, so every run loses the same packets.
+# Loss-aware CBR (rate.loss_aware) is off by default and the rate line says so; checked,
+# the encoder gets it with the network's loss as its hint, and a live loss change reaches
+# the running encoder (encode-worker.js 'loss-rate').
 RTP_CODECS = ('h264', 'hevc', 'vvc', 'av1', 'vp9')
 # [codec, temporal layers, spatial layers]: layered loss, enhancement layers only.
 RTP_LAYERED = (('h264', 2, 1), ('av1', 3, 1), ('vp9', 2, 1), ('av1', 1, 2))
+# Loss (%) on every packet, and on enhancement packets only: there only the
+# few small enhancement packets draw losses.
+LOSS_PERCENT = {'all': '5', 'enhancement': '20'}
+# The waits are bounded in frames, not time: a loaded page runs slowly, not
+# wrongly. Each must be met within this many frames past the receiver...
+WAIT_FRAMES = 400
+# ...and the wall clock only catches a hung page.
+HUNG_PAGE_MS = 600000
 
 
 def rtp_scenarios(p):
@@ -76,12 +87,13 @@ def rtp_scenarios(p):
     page.on('pageerror', lambda error: page_errors.append(str(error)))
     # Each decode worker's newest link state, by the worker's serial, and every encoder
     # config with the serial of the decode worker started with it (pipeline.js LiveView).
-    page.add_init_script('''window.links = {}; window.configs = []; let serial = 0, decoder = 0;
+    page.add_init_script('''window.links = {}; window.configs = []; window.lossRates = []; let serial = 0, decoder = 0;
       const Original = Worker; window.Worker = class extends Original {
         constructor(url, ...args) { super(url, ...args);
           if (String(url).endsWith('decode-worker.js')) this.serial = decoder = ++serial;
           this.addEventListener('message', e => { if (e.data.link) window.links[this.serial] = e.data.link; }); }
-        postMessage(d, ...rest) { if (d && d.config) window.configs.push({ config: d.config, decoder }); super.postMessage(d, ...rest); } };''')
+        postMessage(d, ...rest) { if (d && d.config) window.configs.push({ config: d.config, decoder });
+          if (d && d.type === 'loss-rate') window.lossRates.push(d.lossRate); super.postMessage(d, ...rest); } };''')
     page.goto(f'http://127.0.0.1:{server.server_port}/?views=live')
     page.locator('[data-source="scene"]').click()
     page.locator('.view-source [data-view-source="original"]').nth(1).click()
@@ -93,7 +105,7 @@ def rtp_scenarios(p):
     assert 'no RTP payload format' in page.locator('[data-link="rtp"]').first.get_attribute('title')
     results = {}
 
-    def run(codec, temporal=1, spatial=1, scope='all'):
+    def run(codec, temporal=1, spatial=1, scope='all', loss_aware=False):
         page.locator('.codec-picker').nth(0).select_option(codec)
         if page.locator('.spatial-layers').nth(0).is_enabled():
             page.locator('.spatial-layers').nth(0).select_option(str(spatial))
@@ -104,25 +116,49 @@ def rtp_scenarios(p):
             details.locator('summary').click()
         for selector, value in (('.loss-model', 'burst'), ('.loss-scope', scope)):
             page.locator(selector).first.select_option(value)
-        for selector, value in (('.loss-percent', '5'), ('.burst-length', '2'), ('.delay', '20'), ('.jitter', '5'), ('.seed', '3')):
+        for selector, value in (('.loss-percent', LOSS_PERCENT[scope]), ('.burst-length', '2'), ('.delay', '20'), ('.jitter', '5'), ('.seed', '3')):
             page.locator(selector).first.fill(value)
             page.locator(selector).first.dispatch_event('change')
+        page.locator('.loss-aware').first.set_checked(loss_aware)
         # The run with these settings: its decode worker's link state.
         wanted = (f"c.config.codec === '{codec}' && c.config.spatialLayers === {spatial} && c.config.temporalLayers === {temporal}"
-                  " && c.config.link.mode === 'lossy'")
+                  f" && c.config.link.mode === 'lossy' && c.config.link.resilience.lossAwareRc === {str(loss_aware).lower()}")
         page.wait_for_function(f"window.configs.some(c => {wanted})", timeout=60000)
         LINK_STATE = f"window.links[window.configs.findLast(c => {wanted}).decoder]"
+        frames_past = f"({LINK_STATE}.framesDecoded + {LINK_STATE}.framesDropped)"
+
+        def wait_frames(condition, what, start=0):
+            # `condition` within WAIT_FRAMES frames past the receiver after `start`.
+            page.wait_for_function(f"{LINK_STATE} && (({condition}) || {frames_past} >= {start + WAIT_FRAMES})",
+                                   timeout=HUNG_PAGE_MS, polling=200)
+            assert page.evaluate(condition), (codec, temporal, spatial, scope, what, page.evaluate(LINK_STATE))
+            return page.evaluate(frames_past)
+
         # Frames are lost (the receiver dropped at least one), then the stream recovers:
-        # 15 more pictures decoded after that, and the picture is not frozen.
-        page.wait_for_function(f"{LINK_STATE} && {LINK_STATE}.packetsLost > 0 && {LINK_STATE}.framesDropped > 0", timeout=120000, polling=200)
+        # 15 more pictures decoded after that, and the picture is not frozen. With
+        # enhancement loss only, a lost packet is the loss: a one-packet top-layer frame
+        # lost whole never reaches the receiver to be counted dropped (VP9 L1T2 lost 28
+        # packets in 385 frames for one drop, 2026-11-28; at 5 % H.264 L1T2 took 393
+        # frames and VP9 781 to the first drop, past a wall-clock wait on a loaded box).
+        lost = f"{LINK_STATE}.packetsLost > 0" + ("" if scope == 'enhancement' else f" && {LINK_STATE}.framesDropped > 0")
+        page.wait_for_function(f"{LINK_STATE}", timeout=HUNG_PAGE_MS, polling=200)
+        start = page.evaluate(frames_past)
+        dropped = wait_frames(lost, 'no frame lost', start)
         dropped_at = page.evaluate(f"{LINK_STATE}.framesDecoded")
-        page.wait_for_function(f"{LINK_STATE}.framesDecoded >= {dropped_at + 15} && !{LINK_STATE}.frozen", timeout=120000, polling=200)
+        wait_frames(f"{LINK_STATE}.framesDecoded >= {dropped_at + 15} && !{LINK_STATE}.frozen", 'no recovery', dropped)
         state = page.evaluate(LINK_STATE)
         badge = page.locator('.frame-badge').first.inner_text()
         assert badge.startswith('RTP · RECEIVED'), badge
+        overrides = page.evaluate(f"window.configs.findLast(c => {wanted}).config.overrides").split('\n')
+        assert ('rate.loss_aware=1' in overrides) == loss_aware, overrides
+        assert ('rate.loss_rate=0.050' in overrides) == loss_aware, overrides
+        status = page.locator('.rate-status').first.inner_text()
+        assert f"loss-aware CBR {'on' if loss_aware else 'off'}" in status, status
         assert not page_errors, page_errors
         return {key: state[key] for key in ('packetsSent', 'packetsLost', 'framesDecoded', 'framesFrozen', 'framesDropped', 'keyRequests', 'lossReports', 'recoveries')}
 
+    # Off until the visitor checks it.
+    assert not page.locator('.loss-aware').first.is_checked()
     for codec in RTP_CODECS:
         results[codec] = run(codec)
         assert results[codec]['framesDecoded'] > results[codec]['framesFrozen'], results[codec]
@@ -133,6 +169,12 @@ def rtp_scenarios(p):
         assert state['framesFrozen'] == 0, (name, state)
         if spatial > 1:
             page.wait_for_function("document.querySelector('.frame-badge').textContent.includes('BASE LAYER')", timeout=60000, polling=100)
+    results['h264-loss-aware'] = run('h264', loss_aware=True)
+    page.locator('.loss-percent').first.fill('8')
+    page.locator('.loss-percent').first.dispatch_event('change')
+    page.wait_for_function("window.lossRates.includes(0.08)", timeout=30000, polling=100)
+    assert not page_errors, page_errors
+    page.locator('.loss-aware').first.set_checked(False)
     page.locator('[data-link="bitstream"]').first.click()
     browser.close()
     return results
@@ -298,7 +340,9 @@ try:
         page.wait_for_function("[...document.querySelectorAll('.advanced-toggles')].every(t => !t.hidden)", timeout=30000)
         offered = page.evaluate("""[...document.querySelectorAll('.advanced')].map(a =>
           [...a.querySelectorAll('[data-option]')].filter(l => !l.hidden).map(l => l.dataset.option))""")
-        assert offered == [['blockQp', 'temporalLayers', 'secondReference'], ['filmGrain', 'blockQp', 'temporalLayers', 'secondReference']], offered
+        assert offered == [['blockQp', 'secondReference'], ['filmGrain', 'blockQp', 'secondReference']], offered
+        # The temporal-layer control lives with the link's resilience options (fd7f51e0b).
+        assert page.evaluate("[...document.querySelectorAll('.resilience')].map(r => r.querySelectorAll('[data-option=\"temporalLayers\"]').length)") == [1, 1]
         # Film grain and one parameter override on B: a bad line shows an inline error and
         # is not applied; a good one restarts B with it over the preset.
         page.evaluate('window.workerConfigs.length = 0')

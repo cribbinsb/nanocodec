@@ -209,7 +209,9 @@ pub fn write_residual_block(
         level: COEFF_ABS_LEVEL_OFFSET + cat.level_offset(),
         gt1_cap: if cat == BlockCat::ChromaDc { 3 } else { 4 },
     };
-    let inc = move |i: usize| significance_ctx_inc(cat, i);
+    // For ChromaDc (`scan.len() == 4`, NumC8x8 = 1), every coded flag index
+    // satisfies `i < 3`, so `i.min(2) == i` for every block category here.
+    let inc = |i: usize| i;
     cabac.code_run(SignificanceAndLevels {
         levels,
         scan,
@@ -313,23 +315,29 @@ impl<F: Fn(usize) -> usize, G: Fn(usize) -> usize> BinRun for SignificanceAndLev
             rest ^= 1 << i;
             let c = levels[scan.position(i)];
             let abs_minus1 = u32::from(c.unsigned_abs()) - 1;
-            let prefix = abs_minus1.min(LEVEL_PREFIX_MAX);
-            cabac.encode_decision(contexts.level + first_inc, prefix > 0);
-            if prefix > 0 {
-                cabac.encode_repeated_decision(contexts.level + rest_inc, true, prefix - 1);
-                if prefix < LEVEL_PREFIX_MAX {
-                    cabac.encode_decision(contexts.level + rest_inc, false);
-                }
-            }
-            if abs_minus1 >= LEVEL_PREFIX_MAX {
-                encode_signed_ueg_suffix(cabac, (abs_minus1 - LEVEL_PREFIX_MAX) as u16, 0, c < 0);
-            } else {
+            if abs_minus1 == 0 {
+                cabac.encode_decision(contexts.level + first_inc, false);
                 cabac.encode_bypass(c < 0);
-            }
-
-            if prefix == 0 {
                 first_inc = (first_inc + usize::from(first_inc != 0)).min(4);
             } else {
+                cabac.encode_decision(contexts.level + first_inc, true);
+                if abs_minus1 < LEVEL_PREFIX_MAX {
+                    cabac.encode_repeated_decision(contexts.level + rest_inc, true, abs_minus1 - 1);
+                    cabac.encode_decision(contexts.level + rest_inc, false);
+                    cabac.encode_bypass(c < 0);
+                } else {
+                    cabac.encode_repeated_decision(
+                        contexts.level + rest_inc,
+                        true,
+                        LEVEL_PREFIX_MAX - 1,
+                    );
+                    encode_signed_ueg_suffix(
+                        cabac,
+                        (abs_minus1 - LEVEL_PREFIX_MAX) as u16,
+                        0,
+                        c < 0,
+                    );
+                }
                 first_inc = 0;
                 rest_inc = (rest_inc + 1).min(rest_cap);
             }

@@ -1,8 +1,8 @@
-//! H.264 `Intra_8x8` prediction against the scalar reference: every mode
-//! the neighbours allow, every availability combination, random, extreme
-//! and alternating neighbours.
+//! H.264 intra prediction against scalar, with availability combinations,
+//! random and extreme neighbours, and guarded strided output.
 use crate::{check::CheckReport, rng::Rng};
-use nc_common::{BitDepth, Sample};
+use nc_common::{BitDepth, PlaneViewMut, Sample};
+use nc_dsp::intra_prediction::fill_left_16x16;
 use nc_dsp::{Dsp, H264Intra4x4Edges, H264Intra8x8Edges, h264_intra_8x8_mode, h264_plane};
 
 /// Random neighbour sets per availability combination.
@@ -83,32 +83,77 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         }
     }
     let rng = &mut rng.clone();
-    check_plane::<u8, 8>(BitDepth::EIGHT, rng, report);
-    check_plane::<u8, 16>(BitDepth::EIGHT, rng, report);
-    check_plane::<u16, 8>(BitDepth::TEN, rng, report);
-    check_plane::<u16, 16>(BitDepth::TEN, rng, report);
-    check_plane::<u16, 8>(BitDepth::new(12).unwrap(), rng, report);
-    check_plane::<u16, 16>(BitDepth::new(12).unwrap(), rng, report);
+    check_plane::<u8, 8, 8>(BitDepth::EIGHT, rng, report);
+    check_plane::<u8, 16, 16>(BitDepth::EIGHT, rng, report);
+    check_plane::<u8, 8, 16>(BitDepth::EIGHT, rng, report);
+    check_plane::<u16, 8, 8>(BitDepth::TEN, rng, report);
+    check_plane::<u16, 16, 16>(BitDepth::TEN, rng, report);
+    check_plane::<u16, 8, 16>(BitDepth::TEN, rng, report);
+    check_plane::<u16, 8, 8>(BitDepth::new(12).unwrap(), rng, report);
+    check_plane::<u16, 16, 16>(BitDepth::new(12).unwrap(), rng, report);
+    check_plane::<u16, 8, 16>(BitDepth::new(14).unwrap(), rng, report);
+    check_plane::<u16, 16, 16>(BitDepth::new(14).unwrap(), rng, report);
+    check_horizontal_16::<u8>(BitDepth::EIGHT, rng, report);
+    check_horizontal_16::<u16>(BitDepth::TEN, rng, report);
 }
 
-fn check_plane<T: Sample, const N: usize>(
+/// Both edge orders must produce the same 16×16 block without touching
+/// the surrounding plane, including the padding after each output row.
+fn check_horizontal_16<T: Sample>(depth: BitDepth, rng: &mut Rng, report: &mut CheckReport) {
+    const SIDE: usize = 16;
+    for stride in [SIDE, 29] {
+        for _ in 0..RANDOM_EDGES {
+            let left: [T; SIDE] =
+                core::array::from_fn(|_| T::from_i32(rng.below(depth.max() as usize + 1) as i32));
+            let guard = vec![T::from_i32(123); stride * SIDE + 2];
+            let mut expected = guard.clone();
+            for (row, sample) in left.iter().enumerate() {
+                let at = row * stride + 1;
+                expected[at..at + SIDE].fill(*sample);
+            }
+            for reversed in [false, true] {
+                let mut actual = guard.clone();
+                let mut view =
+                    PlaneViewMut::new(&mut actual[1..], stride, SIDE, SIDE).expect("test block");
+                if reversed {
+                    let mut reversed_edge = left;
+                    reversed_edge.reverse();
+                    fill_left_16x16::<T, true>(&mut view, &reversed_edge);
+                } else {
+                    fill_left_16x16::<T, false>(&mut view, &left);
+                }
+                report.cases += 1;
+                if actual != expected {
+                    report.failures.push(format!(
+                        "h264_intra_16x16_horizontal depth={depth:?} stride={stride} reversed={reversed}"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// The `W`x`H` plane kernel (16x16 luma, 8x8 4:2:0 and 8x16 4:2:2 chroma)
+/// against H.264 §8.3.3.4 / §8.3.4.4 written out: each side's slope from
+/// its own length (`xCF`, `yCF` and the scales 5 and 34).
+fn check_plane<T: Sample, const W: usize, const H: usize>(
     depth: BitDepth,
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
-    let stride = N + 5;
+    let stride = W + 5;
     for pattern in 0..16 {
-        let mut edge = |index: usize| {
+        let mut edge = |index: usize, n: usize| {
             T::from_i32(match pattern {
                 0 => {
-                    if index < N / 2 {
+                    if index < n / 2 {
                         0
                     } else {
                         depth.max()
                     }
                 }
                 1 => {
-                    if index < N / 2 {
+                    if index < n / 2 {
                         depth.max()
                     } else {
                         0
@@ -124,12 +169,13 @@ fn check_plane<T: Sample, const N: usize>(
                 _ => rng.below(depth.max() as usize + 1) as i32,
             })
         };
-        let above: [T; N] = core::array::from_fn(&mut edge);
-        let left: [T; N] = core::array::from_fn(|i| edge(N - i));
-        let corner = edge(N);
-        let half = N / 2;
-        let k = if N == 16 { 5 } else { 34 };
-        let slope = |values: &[T; N]| {
+        let above: [T; W] = core::array::from_fn(|i| edge(i, W));
+        let left: [T; H] = core::array::from_fn(|i| edge(H - i, H));
+        let corner = edge(W, W);
+        let slope = |values: &[T]| {
+            let n = values.len();
+            let half = n / 2;
+            let k = if n == 16 { 5 } else { 34 };
             let at = |i| if i == 0 { corner } else { values[i - 1] };
             let sum: i32 = (1..=half)
                 .map(|i| i as i32 * (at(half + i).to_i32() - at(half - i).to_i32()))
@@ -137,13 +183,13 @@ fn check_plane<T: Sample, const N: usize>(
             (k * sum + 32) >> 6
         };
         let (dx, dy) = (slope(&above), slope(&left));
-        let base = 16 * (above[N - 1].to_i32() + left[N - 1].to_i32());
-        let centre = half as i32 - 1;
-        let mut expected = vec![T::from_i32(123); stride * (N + 1)];
+        let base = 16 * (above[W - 1].to_i32() + left[H - 1].to_i32());
+        let (x_centre, y_centre) = (W as i32 / 2 - 1, H as i32 / 2 - 1);
+        let mut expected = vec![T::from_i32(123); stride * (H + 1)];
         let mut actual = expected.clone();
-        for y in 0..N {
-            for x in 0..N {
-                let value = base + dx * (x as i32 - centre) + dy * (y as i32 - centre);
+        for y in 0..H {
+            for x in 0..W {
+                let value = base + dx * (x as i32 - x_centre) + dy * (y as i32 - y_centre);
                 expected[y * stride + x + 1] = depth.clip_to((value + 16) >> 5);
             }
         }
@@ -151,7 +197,7 @@ fn check_plane<T: Sample, const N: usize>(
         report.cases += 1;
         if actual != expected {
             report.failures.push(format!(
-                "H.264 plane {N}x{N} depth {} pattern {pattern}",
+                "H.264 plane {W}x{H} depth {} pattern {pattern}",
                 depth.bits()
             ));
         }

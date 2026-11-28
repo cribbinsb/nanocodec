@@ -8,18 +8,19 @@
 
 use core::arch::aarch64::{
     int16x4_t, int16x8_t, int32x4_t, uint16x8_t, uint32x4_t, vabsq_s16, vaddl_s16, vaddlvq_u16,
-    vaddq_s16, vaddq_s32, vaddq_u16, vaddv_u8, vandq_u8, vceqzq_s16, vcombine_s16, vcombine_u8,
-    vcreate_u8, vdupq_n_s16, vdupq_n_s32, vdupq_n_u16, vdupq_n_u32, veorq_s16, vget_high_s16,
-    vget_high_u8, vget_lane_u32, vget_low_s16, vget_low_u8, vget_low_u16, vld1_u8, vld1q_s16,
-    vld1q_u8, vld1q_u16, vld4_s16, vmaxq_s32, vmaxvq_u16, vminq_s32, vminq_u16, vmlal_high_n_u16,
-    vmlal_high_u16, vmlal_n_s16, vmlal_n_u16, vmlal_u16, vmlaq_n_s16, vmovl_high_s16, vmovl_s16,
-    vmovl_u8, vmovn_u16, vmull_n_s16, vmulq_n_s16, vmulq_s32, vqmovn_high_u32, vqmovn_s32,
-    vqmovn_u32, vqmovun_s16, vqshlq_s32, vreinterpret_u32_u8, vreinterpretq_s16_s32,
+    vaddq_s16, vaddq_s32, vaddq_u16, vaddv_u8, vaddw_u8, vandq_u8, vceqzq_s16, vcombine_s16,
+    vcombine_u8, vdup_n_u32, vdupq_n_s16, vdupq_n_s32, vdupq_n_u16, vdupq_n_u32, veorq_s16,
+    vget_high_s16, vget_high_u8, vget_lane_u32, vget_low_s16, vget_low_u8, vget_low_u16, vld1_u8,
+    vld1q_s16, vld1q_u8, vld1q_u16, vld4_s16, vmaxq_s32, vmaxvq_u16, vminq_s32, vminq_u16,
+    vmlal_high_n_u16, vmlal_high_u16, vmlal_laneq_s16, vmlal_n_u16, vmlal_u16, vmlaq_laneq_s16,
+    vmovl_high_s16, vmovl_s16, vmovl_u8, vmovn_u16, vmull_laneq_s16, vmulq_laneq_s16, vmulq_s32,
+    vqmovn_high_u32, vqmovn_s32, vqmovn_u32, vqmovun_s16, vqrshrn_high_n_s32, vqrshrn_n_s32,
+    vqshlq_s32, vreinterpret_u8_u32, vreinterpret_u32_u8, vreinterpretq_s16_s32,
     vreinterpretq_s16_s64, vreinterpretq_s16_u16, vreinterpretq_s32_s16, vreinterpretq_s64_s16,
-    vreinterpretq_u16_s16, vrshlq_s32, vrshrn_high_n_s32, vrshrn_n_s32, vrshrq_n_s32, vshlq_n_s16,
-    vshlq_n_s32, vshlq_u32, vshrq_n_s16, vshrq_n_s32, vst1q_s16, vst1q_s32, vsubl_s16, vsubl_u8,
-    vsubq_s16, vsubq_s32, vsubq_u16, vtrn1q_s16, vtrn1q_s32, vtrn2q_s16, vtrn2q_s32, vtstq_s16,
-    vzip1q_s64, vzip2q_s64,
+    vreinterpretq_u16_s16, vrshlq_s32, vrshrn_high_n_s32, vrshrn_n_s32, vset_lane_u32, vshlq_n_s16,
+    vshlq_n_s32, vshlq_u32, vshr_n_s16, vshrq_n_s16, vshrq_n_s32, vst1_u8, vst1q_s16, vst1q_s32,
+    vsubl_s16, vsubl_u8, vsubq_s16, vsubq_s32, vsubq_u16, vtrn1q_s16, vtrn1q_s32, vtrn2q_s16,
+    vtrn2q_s32, vtstq_s16, vzip1q_s64, vzip2q_s64,
 };
 
 use super::generic::{Element, H264AddAc4, HEVC_DEQUANT_LEVEL_LIMIT};
@@ -68,6 +69,8 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.h264_add_scaled_mb = h264_add_scaled_mb;
     table.h264_add_scaled_8x8 = h264_add_scaled_8x8;
     table.nonzero_mask = nonzero_mask;
+    table.h264_eliminate_luma_4x4 = super::h264_levels::neon;
+    table.h264_eliminate_luma_8x8 = super::h264_levels8::neon;
     table
 }
 
@@ -127,7 +130,10 @@ unsafe fn h264_add_scaled_mb(
             masks,
             dst,
             stride,
-            H264AddAc4::single(h264_inverse_add_ac),
+            H264AddAc4 {
+                single: h264_inverse_add_ac,
+                pair: Some(h264_inverse_add_pair),
+            },
         );
     }
 }
@@ -148,6 +154,29 @@ fn h264_idct4(c: [int32x4_t; 4]) -> [int32x4_t; 4] {
     ]
 }
 
+/// Full-range inverse transform before its final rounding and add.
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_inverse_rows(coeffs: &[i16; 16]) -> [int32x4_t; 4] {
+    use crate::simd::neon::transpose_i32x4_vectors;
+
+    // SAFETY: LD4 reads all 16 coefficients into four column vectors.
+    let c = unsafe { vld4_s16(coeffs.as_ptr()) };
+    // The half shifts fit signed words. The first additions and
+    // subtractions widen before any two coefficients are combined.
+    let e0 = vaddl_s16(c.0, c.2);
+    let e1 = vsubl_s16(c.0, c.2);
+    let e2 = vsubl_s16(vshr_n_s16::<1>(c.1), c.3);
+    let e3 = vaddl_s16(c.1, vshr_n_s16::<1>(c.3));
+    let first = [
+        vaddq_s32(e0, e3),
+        vaddq_s32(e1, e2),
+        vsubq_s32(e1, e2),
+        vsubq_s32(e0, e3),
+    ];
+    h264_idct4(transpose_i32x4_vectors(first))
+}
+
 /// Keep the two H.264 inverse passes and predictor addition in registers.
 /// Fused reconstruction follows `OpenH264`'s `WelsIDctT4Rec_AArch64_neon`
 /// (BSD-2-Clause, see `THIRD_PARTY.md`). Wide butterflies preserve the full
@@ -158,33 +187,47 @@ fn h264_idct4(c: [int32x4_t; 4]) -> [int32x4_t; 4] {
 #[inline]
 #[target_feature(enable = "neon")]
 unsafe fn h264_inverse_add_ac(coeffs: &[i16; 16], dst: &mut [u8], stride: usize) {
-    use crate::simd::neon::transpose_i32x4_vectors;
-
-    // SAFETY: LD4 reads all 16 coefficients into four column vectors.
-    let c = unsafe { vld4_s16(coeffs.as_ptr()) };
-    let columns = [
-        vmovl_s16(c.0),
-        vmovl_s16(c.1),
-        vmovl_s16(c.2),
-        vmovl_s16(c.3),
-    ];
-    let residual = h264_idct4(transpose_i32x4_vectors(h264_idct4(columns)));
+    let residual = h264_inverse_rows(coeffs);
     let dst = dst.as_mut_ptr();
     for (r, [upper, lower]) in residual.as_chunks::<2>().0.iter().enumerate() {
         // SAFETY: the checked destination has four readable and writable bytes
-        // in each row. Byte arrays have alignment one.
+        // in each row, including when the rows are unaligned.
         unsafe {
-            let top = dst.add(2 * r * stride).cast::<[u8; 4]>();
-            let bottom = dst.add((2 * r + 1) * stride).cast::<[u8; 4]>();
-            let a = u64::from(u32::from_le_bytes(top.read()));
-            let b = u64::from(u32::from_le_bytes(bottom.read()));
-            let samples = vreinterpretq_s16_u16(vmovl_u8(vcreate_u8(a | (b << 32))));
-            // Each butterfly expands magnitudes by at most 4. The shift
-            // brings every residual back within +/-8192 before adding u8.
+            // Only read and written unaligned.
+            #[allow(clippy::cast_ptr_alignment)]
+            let [top, bottom] = [2 * r, 2 * r + 1].map(|row| dst.add(row * stride).cast::<u32>());
+            let samples = vset_lane_u32::<0>(top.read_unaligned(), vdup_n_u32(0));
+            let samples = vreinterpret_u8_u32(vset_lane_u32::<1>(bottom.read_unaligned(), samples));
+            // The rounded result plus a byte fits i16. Widening the bytes
+            // on addition preserves the bit pattern of the signed sum.
             let delta = vrshrn_high_n_s32::<6>(vrshrn_n_s32::<6>(*upper), *lower);
-            let clipped = vreinterpret_u32_u8(vqmovun_s16(vaddq_s16(samples, delta)));
-            top.write(vget_lane_u32::<0>(clipped).to_le_bytes());
-            bottom.write(vget_lane_u32::<1>(clipped).to_le_bytes());
+            let sum = vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(delta), samples));
+            let clipped = vreinterpret_u32_u8(vqmovun_s16(sum));
+            top.write_unaligned(vget_lane_u32::<0>(clipped));
+            bottom.write_unaligned(vget_lane_u32::<1>(clipped));
+        }
+    }
+}
+
+/// Round and join the rows of two adjacent AC blocks for eight-byte
+/// prediction loads and stores. The transforms keep their full range.
+///
+/// # Safety
+/// NEON is enabled and the destination covers an 8x4 block at `stride`.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn h264_inverse_add_pair([left, right]: [&[i16; 16]; 2], dst: &mut [u8], stride: usize) {
+    let left = h264_inverse_rows(left);
+    let right = h264_inverse_rows(right);
+    let dst = dst.as_mut_ptr();
+    for row in 0..4 {
+        let delta = vrshrn_high_n_s32::<6>(vrshrn_n_s32::<6>(left[row]), right[row]);
+        // SAFETY: each joined row has eight readable and writable bytes.
+        unsafe {
+            let dst = dst.add(row * stride);
+            let samples = vld1_u8(dst);
+            let sum = vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(delta), samples));
+            vst1_u8(dst, vqmovun_s16(sum));
         }
     }
 }
@@ -232,43 +275,72 @@ unsafe fn nonzero_mask(levels: &[i16]) -> u64 {
 }
 
 /// H.264 forward 8x8, as `generic::h264_forward_8x8`. With `|r| <= 255`
-/// (module docs) every row-pass output stays within ±16320 (DC: 64 · 255),
-/// so the row pass runs on eight 16-bit lanes between two in-register
-/// transposes; the column pass (outputs up to 64 times larger) widens to 32
-/// bits after its first butterfly ([`h264_fdct8_columns`]).
+/// the row-pass values stay within ±16320, so the row pass and the first
+/// column butterfly fit in 16 bits. Widen the remaining column arithmetic
+/// before the final rounded narrow.
 #[target_feature(enable = "neon")]
 unsafe fn h264_forward_8x8(residual: &[i16], stride: usize, out: &mut [i16; 64]) {
+    assert!(
+        stride
+            .checked_mul(7)
+            .and_then(|offset| offset.checked_add(8))
+            .is_some_and(|len| residual.len() >= len),
+        "H.264 8x8 forward source window is too small",
+    );
     let rows: [int16x8_t; 8] = core::array::from_fn(|r| {
-        let row = &residual[r * stride..][..8];
-        // SAFETY: NEON is enabled here; `row` holds 8 values.
-        unsafe { vld1q_s16(row.as_ptr()) }
+        // SAFETY: the last row bound covers each eight-sample load.
+        unsafe { vld1q_s16(residual.as_ptr().add(r * stride)) }
     });
     // SAFETY: NEON is enabled here.
     unsafe {
         // Lane r of columns[c] is residual (r, c); lane j of coefficients[r]
         // is row r's coefficient j.
+        // Keep the coefficients in one vector for both passes. LLVM otherwise
+        // duplicates each constant and uses separate whole-vector multiplies.
+        let mut weights = vld1q_s16([12, 10, 6, 3, -3, -12, -6, -10].as_ptr());
+        core::arch::asm!("// {weights:v}", weights = inout(vreg_low16) weights,
+                         options(pure, nomem, nostack, preserves_flags));
         let columns = transpose(rows);
-        let coefficients = transpose(h264_fdct8_rows(columns));
-        // Each row narrows (saturating; outputs are at most 16320) into one
-        // 128-bit store.
-        for (u, [low, high]) in h264_fdct8_columns(coefficients).into_iter().enumerate() {
-            vst1q_s16(
-                out[u * 8..][..8].as_mut_ptr(),
-                vcombine_s16(vqmovn_s32(low), vqmovn_s32(high)),
-            );
+        let coefficients = transpose(h264_fdct8_rows(columns, weights));
+        for (u, block) in h264_fdct8_columns(coefficients, weights)
+            .into_iter()
+            .enumerate()
+        {
+            vst1q_s16(out.as_mut_ptr().add(u * 8), block);
         }
     }
 }
 
-/// The column pass of the H.264 forward 8x8 (`generic::H264Fdct8`, then
-/// the `(x + 32) >> 6` rounding): `x[r]` holds row `r`'s eight row-pass
-/// coefficients, output `u` coefficient row `u` as two halves. The first
-/// butterfly stays in 16 bits (`|x| <= 16320`, so `x[i] ± x[7 − i]` fits);
-/// everything after it widens: the even half with widening adds, the odd
-/// half with widening multiply-adds straight from the 16-bit differences.
 #[inline]
 #[target_feature(enable = "neon")]
-fn h264_fdct8_columns(x: [int16x8_t; 8]) -> [[int32x4_t; 2]; 8] {
+fn h264_fdct8_dot4<const A: i32, const B: i32, const C: i32, const D: i32>(
+    x: [int16x8_t; 4],
+    w: int16x8_t,
+) -> int16x8_t {
+    let sum = vmulq_laneq_s16::<A>(x[0], w);
+    let sum = vmlaq_laneq_s16::<B>(sum, x[1], w);
+    let sum = vmlaq_laneq_s16::<C>(sum, x[2], w);
+    vmlaq_laneq_s16::<D>(sum, x[3], w)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_fdct8_widening_dot4<const A: i32, const B: i32, const C: i32, const D: i32>(
+    x: [int16x4_t; 4],
+    w: int16x8_t,
+) -> int32x4_t {
+    let sum = vmull_laneq_s16::<A>(x[0], w);
+    let sum = vmlal_laneq_s16::<B>(sum, x[1], w);
+    let sum = vmlal_laneq_s16::<C>(sum, x[2], w);
+    vmlal_laneq_s16::<D>(sum, x[3], w)
+}
+
+/// The first column butterfly fits in i16. Accumulate the remaining terms in
+/// i32 and fold the common factors of eight or four in the even coefficients
+/// into their rounding shifts.
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_fdct8_columns(x: [int16x8_t; 8], weights: int16x8_t) -> [int16x8_t; 8] {
     let s = [
         vaddq_s16(x[0], x[7]),
         vaddq_s16(x[1], x[6]),
@@ -296,52 +368,49 @@ fn h264_fdct8_columns(x: [int16x8_t; 8]) -> [[int32x4_t; 2]; 8] {
         );
         let (e0, e1) = (vaddl_s16(s[0], s[3]), vaddl_s16(s[1], s[2]));
         let (e2, e3) = (vsubl_s16(s[0], s[3]), vsubl_s16(s[1], s[2]));
-        let dot4 = |w: [i16; 4]| {
-            let sum = vmlal_n_s16(vmull_n_s16(d[0], w[0]), d[1], w[1]);
-            vmlal_n_s16(vmlal_n_s16(sum, d[2], w[2]), d[3], w[3])
-        };
+
         let coefficients = [
-            vshlq_n_s32::<3>(vaddq_s32(e0, e1)),
-            dot4([12, 10, 6, 3]),
-            vaddq_s32(vshlq_n_s32::<3>(e2), vshlq_n_s32::<2>(e3)),
-            dot4([10, -3, -12, -6]),
-            vshlq_n_s32::<3>(vsubq_s32(e0, e1)),
-            dot4([6, -12, 3, 10]),
-            vsubq_s32(vshlq_n_s32::<2>(e2), vshlq_n_s32::<3>(e3)),
-            dot4([3, -6, 10, -12]),
+            vaddq_s32(e0, e1),
+            h264_fdct8_widening_dot4::<0, 1, 2, 3>(d, weights),
+            vaddq_s32(vshlq_n_s32::<1>(e2), e3),
+            h264_fdct8_widening_dot4::<1, 4, 5, 6>(d, weights),
+            vsubq_s32(e0, e1),
+            h264_fdct8_widening_dot4::<2, 5, 3, 1>(d, weights),
+            vsubq_s32(e2, vshlq_n_s32::<1>(e3)),
+            h264_fdct8_widening_dot4::<3, 6, 1, 5>(d, weights),
         ];
         for (row, value) in y.iter_mut().zip(coefficients) {
-            row[half] = vrshrq_n_s32::<6>(value);
+            row[half] = value;
         }
     }
-    y
+    core::array::from_fn(|row| {
+        let [low, high] = y[row];
+        match row {
+            0 | 4 => vqrshrn_high_n_s32::<3>(vqrshrn_n_s32::<3>(low), high),
+            2 | 6 => vqrshrn_high_n_s32::<4>(vqrshrn_n_s32::<4>(low), high),
+            _ => vqrshrn_high_n_s32::<6>(vqrshrn_n_s32::<6>(low), high),
+        }
+    })
 }
 
-/// `generic::H264Fdct8` on eight 16-bit lanes: `x[c]` holds sample `c` of
-/// eight lines, the result holds their coefficients `0..8`.
+/// Row pass on eight i16 lanes, with one independent row per lane.
 #[inline]
 #[target_feature(enable = "neon")]
-fn h264_fdct8_rows(x: [int16x8_t; 8]) -> [int16x8_t; 8] {
+fn h264_fdct8_rows(x: [int16x8_t; 8], weights: int16x8_t) -> [int16x8_t; 8] {
     let s = [0, 1, 2, 3].map(|i| vaddq_s16(x[i], x[7 - i]));
     let d = [0, 1, 2, 3].map(|i| vsubq_s16(x[i], x[7 - i]));
     let (e0, e1) = (vaddq_s16(s[0], s[3]), vaddq_s16(s[1], s[2]));
     let (e2, e3) = (vsubq_s16(s[0], s[3]), vsubq_s16(s[1], s[2]));
-    let dot4 = |w: [i16; 4]| {
-        let mut sum = vmulq_n_s16(d[0], w[0]);
-        for k in 1..4 {
-            sum = vmlaq_n_s16(sum, d[k], w[k]);
-        }
-        sum
-    };
+
     [
         vshlq_n_s16::<3>(vaddq_s16(e0, e1)),
-        dot4([12, 10, 6, 3]),
+        h264_fdct8_dot4::<0, 1, 2, 3>(d, weights),
         vaddq_s16(vshlq_n_s16::<3>(e2), vshlq_n_s16::<2>(e3)),
-        dot4([10, -3, -12, -6]),
+        h264_fdct8_dot4::<1, 4, 5, 6>(d, weights),
         vshlq_n_s16::<3>(vsubq_s16(e0, e1)),
-        dot4([6, -12, 3, 10]),
+        h264_fdct8_dot4::<2, 5, 3, 1>(d, weights),
         vsubq_s16(vshlq_n_s16::<2>(e2), vshlq_n_s16::<3>(e3)),
-        dot4([3, -6, 10, -12]),
+        h264_fdct8_dot4::<3, 6, 1, 5>(d, weights),
     ]
 }
 
@@ -462,17 +531,90 @@ unsafe fn forward_four_pixels(
     }
 }
 
+/// One block's packed pixel loads and 16-bit forward butterfly. The
+/// `OpenH264` `WelsDctT4_AArch64_neon` schedule packs four source rows
+/// before widening. Our predictor can already be loaded as one vector.
+///
+/// # Safety
+/// NEON is available and `src` covers 4x4.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn h264_forward_4x4_pixels(
+    src: &nc_common::PlaneView<'_>,
+    pred: &[u8; 16],
+    out: &mut [i16; 16],
+) {
+    use crate::simd::neon::{I16x4, load_u8_4x4};
+    use core::arch::aarch64::{
+        vget_high_s16, vget_low_s16, vget_low_u8, vld1q_u8, vreinterpret_s16_s32,
+        vreinterpret_s32_s16, vst1_s16, vsubl_high_u8, vtrn1_s16, vtrn1_s32, vtrn2_s16, vtrn2_s32,
+        vuzp1q_s16, vuzp2q_s16,
+    };
+
+    // SAFETY: the source covers four readable bytes in each of four rows,
+    // including unaligned rows, and the packed predictor holds one vector.
+    let (source, pred) = unsafe {
+        (
+            load_u8_4x4(src.data().as_ptr(), src.stride()),
+            vld1q_u8(pred.as_ptr()),
+        )
+    };
+    let low = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(source), vget_low_u8(pred)));
+    let high = vreinterpretq_s16_u16(vsubl_high_u8(source, pred));
+
+    // Deinterleave the raster residual into the four columns. The
+    // horizontal butterfly then operates on four independent rows.
+    let even = vuzp1q_s16(low, high);
+    let odd = vuzp2q_s16(low, high);
+    let [c01, c23] = [vuzp1q_s16(even, odd), vuzp2q_s16(even, odd)];
+    let columns = [
+        vget_low_s16(c01),
+        vget_high_s16(c01),
+        vget_low_s16(c23),
+        vget_high_s16(c23),
+    ];
+    let [a, b, c, d] = h264_fdct4_words(columns.map(I16x4)).map(|v| v.0);
+    let [even01, odd01, even23, odd23] = [
+        vtrn1_s16(a, b),
+        vtrn2_s16(a, b),
+        vtrn1_s16(c, d),
+        vtrn2_s16(c, d),
+    ]
+    .map(|row| vreinterpret_s32_s16(row));
+    let rows = [
+        vtrn1_s32(even01, even23),
+        vtrn1_s32(odd01, odd23),
+        vtrn2_s32(even01, even23),
+        vtrn2_s32(odd01, odd23),
+    ]
+    .map(|row| I16x4(vreinterpret_s16_s32(row)));
+    // Direct row stores let the compiler pair the completed butterfly rows.
+    for (i, row) in h264_fdct4_words(rows).into_iter().enumerate() {
+        // SAFETY: the output holds all four rows.
+        unsafe { vst1_s16(out.as_mut_ptr().add(i * BLOCK4), row.0) };
+    }
+}
+
 /// `generic::H264Fdct4` across four vectors.
 #[inline]
 #[target_feature(enable = "neon")]
-fn h264_fdct4(x: [int16x8_t; 4]) -> [int16x8_t; 4] {
-    let (s03, d03) = (vaddq_s16(x[0], x[3]), vsubq_s16(x[0], x[3]));
-    let (s12, d12) = (vaddq_s16(x[1], x[2]), vsubq_s16(x[1], x[2]));
+fn h264_fdct4(rows: [int16x8_t; 4]) -> [int16x8_t; 4] {
+    use crate::simd::neon::I16x8Kernel;
+
+    h264_fdct4_words(rows.map(I16x8Kernel::<false>)).map(|v| v.0)
+}
+
+/// The same H.264 butterfly for one or two adjacent blocks. The input
+/// difference is bounded by ±255, and both passes fit in signed words.
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_fdct4_words<V: crate::simd::I16Lanes>([a, b, c, d]: [V; 4]) -> [V; 4] {
+    let (s03, d03) = (a.add(d), a.sub(d));
+    let (s12, d12) = (b.add(c), b.sub(c));
     [
-        vaddq_s16(s03, s12),
-        vaddq_s16(vshlq_n_s16::<1>(d03), d12),
-        vsubq_s16(s03, s12),
-        vsubq_s16(d03, vshlq_n_s16::<1>(d12)),
+        s03.add(s12),
+        d03.add(d03).add(d12),
+        s03.sub(s12),
+        d03.sub(d12.add(d12)),
     ]
 }
 

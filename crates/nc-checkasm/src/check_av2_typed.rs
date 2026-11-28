@@ -110,19 +110,44 @@ fn check_type(
 /// The decoder uses column order, keeps unused coefficients outside the
 /// transform, and clears the input as part of reconstruction.
 fn check_decoder_square(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
-    for size in [
+    let shapes = [
         RectTxSize::Tx4x4,
         RectTxSize::Tx8x8,
         RectTxSize::Tx16x16,
         RectTxSize::Tx32x32,
         RectTxSize::Tx64x64,
-    ] {
+    ];
+    let mixed = [
+        TxType::ADST_DCT,
+        TxType::DCT_ADST,
+        TxType::FLIPADST_DCT,
+        TxType::DCT_FLIPADST,
+        TxType::ADST_ADST,
+        TxType::FLIPADST_ADST,
+        TxType::ADST_FLIPADST,
+        TxType::FLIPADST_FLIPADST,
+        TxType::DDT_DCT,
+        TxType::DCT_DDT,
+        TxType::FLIPDDT_DCT,
+        TxType::DCT_FLIPDDT,
+        TxType::DDT_DDT,
+        TxType::FLIPDDT_DDT,
+        TxType::DDT_FLIPDDT,
+        TxType::FLIPDDT_FLIPDDT,
+        TxType::DDT_ADST,
+        TxType::ADST_DDT,
+    ];
+    let dct = shapes.into_iter().map(|size| (size, TxType::DCT_DCT));
+    let mixed = mixed
+        .into_iter()
+        .map(|tx_type| (RectTxSize::Tx8x8, tx_type));
+    for (size, tx_type) in dct.chain(mixed) {
         let side = size.width();
         let coded = size.coded_width();
         let area = coded * coded;
         let stride = side + 7;
         let offset = stride + 1;
-        for eob in [0, 1, (area - 1) as u16] {
+        for eob in [0, 1, 9, 10, (area - 1) as u16] {
             let coeffs: Vec<i16> = (0..area + 2).map(|_| rng.next_u64() as i16).collect();
             let pixels: Vec<u8> = (0..(side + 2) * stride).map(|_| rng.byte()).collect();
             let run = |dsp: &Dsp| {
@@ -133,7 +158,7 @@ fn check_decoder_square(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report:
                     &mut pixels,
                     (offset, stride),
                     &mut coeffs[1..],
-                    (size, TxType::DCT_DCT),
+                    (size, tx_type),
                     eob,
                     BitDepth::EIGHT,
                 );
@@ -142,7 +167,7 @@ fn check_decoder_square(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report:
             report.cases += 1;
             if run(candidate) != run(reference) {
                 report.failures.push(format!(
-                    "{} AV2 decoder square {size:?}, eob {eob} and stride {stride}",
+                    "{} AV2 decoder square {size:?}, {tx_type:?}, eob {eob} and stride {stride}",
                     candidate.isa()
                 ));
             }

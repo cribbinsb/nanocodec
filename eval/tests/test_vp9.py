@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nceval.clips import Clip
 from nceval.codecs import Codec
-from nceval.conformance import DECODERS
+from nceval.conformance import DECODERS, vp9_forwarded_layers
 from nceval.encoders.anchors import LibvpxRealtime
 from nceval.encoders.base import CodingStructure, EncodeJob
 from nceval.sweep import payload_bytes
@@ -45,3 +45,22 @@ def test_vp9_bitrate_excludes_ivf_container(tmp_path):
     frame = (22).to_bytes(4, "little") + bytes(8 + 22)
     packet.write_bytes(bytes(32) + 2 * frame)
     assert payload_bytes(packet, Codec.VP9, 2) == 100 - 32 - 24
+
+
+def _row(sid: int, inter_layer_ref: int, frame_type: str):
+    return (sid, 0, 32 << sid, 24 << sid, f"md5-s{sid}", 1, inter_layer_ref, frame_type)
+
+
+def test_vp9_key_unit_enhancement_keeps_the_base_key():
+    """Independent layers: a key unit's enhancement frame refers to the base
+    key's slots (a shown VP9 frame cannot be intra-only), so the extractor
+    forwards S0 with it; a later unit's goes alone, and predicted layers keep
+    their chain (the 2026-11-27 syntax-stress L3T1-indep and sparse il0 cases)."""
+    key = [_row(0, 0, "Key"), _row(1, 0, "Key"), _row(2, 0, "Key")]
+    assert [e[0] for e in vp9_forwarded_layers(key[2], key, True)] == [0, 2]
+    assert [e[0] for e in vp9_forwarded_layers(key[1], key[:2], True)] == [0, 1]
+    assert [e[0] for e in vp9_forwarded_layers(key[0], key[:1], True)] == [0]
+    inter = [_row(0, 0, "Inter"), _row(1, 0, "Inter"), _row(2, 0, "Inter")]
+    assert [e[0] for e in vp9_forwarded_layers(inter[2], inter, False)] == [2]
+    chained = [_row(0, 0, "Inter"), _row(1, 1, "Inter"), _row(2, 1, "Inter")]
+    assert [e[0] for e in vp9_forwarded_layers(chained[2], chained, False)] == [0, 1, 2]
