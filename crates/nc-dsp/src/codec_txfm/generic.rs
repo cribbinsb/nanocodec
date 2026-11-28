@@ -2008,25 +2008,64 @@ pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes, O: Element>(
     out: &mut [O],
 ) -> u32 {
     let scale = V::splat(q.scale);
+    quantize_from_factors(coeffs, q, out, core::iter::repeat((scale, scale)), |_| {
+        q.scale
+    })
+}
+
+/// Quantise one HEVC block with one multiplier per input coefficient.
+///
+/// The caller validated that the input, factors and output have the same
+/// length. The scalar tail covers a factor span shorter than one vector pair.
+///
+/// # Safety
+/// The ISA required by `V` must be available.
+#[inline(always)]
+pub(crate) unsafe fn hevc_quantize_scaled_from<V: I32Lanes>(
+    coeffs: &[i16],
+    q: &HevcQuantizer,
+    factors: &[i32],
+    out: &mut [i16],
+) -> u32 {
+    quantize_from_factors(
+        coeffs,
+        q,
+        out,
+        factors.chunks_exact(2 * V::LANES).map(i32::load_pair::<V>),
+        |i| factors[i],
+    )
+}
+
+#[inline(always)]
+fn quantize_from_factors<V: I32Lanes, O: Element>(
+    coeffs: &[i16],
+    q: &HevcQuantizer,
+    out: &mut [O],
+    factors: impl Iterator<Item = (V, V)>,
+    scalar_factor: impl Fn(usize) -> i32,
+) -> u32 {
     let offset = V::splat(q.offset);
-    let maximum = V::splat(super::HEVC_MAX_LEVEL);
-    let level = |raw: V| {
+    // HEVC and VVC forward quantizers shift at least 15 bits. The
+    // multipliers, including scaling-list entries, are at most 26214
+    // and the offset is smaller than a step. Even |i16::MIN| stays
+    // below the signed 16-bit level limit.
+    let level = |raw: V, scale: V| {
         raw.abs()
             .mul(scale)
             .add(offset)
             .shr_logical(q.qbits)
-            .min(maximum)
             .with_sign_of(raw)
     };
     let mut zeros = V::splat(0);
     let step = 2 * V::LANES;
     let done = coeffs.len() / step * step;
-    for (input, output) in coeffs[..done]
+    for ((input, output), (low_factor, high_factor)) in coeffs[..done]
         .chunks_exact(step)
         .zip(out[..done].chunks_exact_mut(step))
+        .zip(factors)
     {
         let (low, high) = i16::load_pair::<V>(input);
-        let (low, high) = (level(low), level(high));
+        let (low, high) = (level(low, low_factor), level(high, high_factor));
         O::store_pair(low, high, output);
         zeros = count_zero_lanes(count_zero_lanes(zeros, low), high);
     }
@@ -2035,11 +2074,11 @@ pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes, O: Element>(
         let raw = i32::from(coeffs[i]);
         let magnitude = I32Lanes::shr_logical(
             raw.wrapping_abs()
-                .wrapping_mul(q.scale)
+                .wrapping_mul(scalar_factor(i))
                 .wrapping_add(q.offset),
             q.qbits,
         );
-        let level = I32Lanes::with_sign_of(Ord::min(magnitude, super::HEVC_MAX_LEVEL), raw);
+        let level = I32Lanes::with_sign_of(magnitude, raw);
         out[i] = O::saturate(level);
         nonzero += u32::from(level != 0);
     }
@@ -2206,6 +2245,7 @@ macro_rules! codec_txfm_kernels {
                 hevc_dequantize,
                 vvc_dequantize,
                 hevc_quantize_from,
+                hevc_quantize_scaled_from,
                 vvc_quantize_from,
                 hevc_forward_bounded: [hevc_forward4_bounded, hevc_forward8_bounded, hevc_forward16_bounded, hevc_forward32_bounded],
                 h264_forward_4x4,
@@ -2376,6 +2416,14 @@ macro_rules! codec_txfm_kernels {
         unsafe fn hevc_quantize_from(coeffs: &[i16], q: &HevcQuantizer, out: &mut [i16]) -> u32 {
             // SAFETY: see the module docs.
             unsafe { g::hevc_quantize_from::<$v, i16>(coeffs, q, out) }
+        }
+
+        $(#[$attr])*
+        unsafe fn hevc_quantize_scaled_from(
+            coeffs: &[i16], q: &HevcQuantizer, factors: &[i32], out: &mut [i16],
+        ) -> u32 {
+            // SAFETY: see the module docs.
+            unsafe { g::hevc_quantize_scaled_from::<$v>(coeffs, q, factors, out) }
         }
 
         $(#[$attr])*

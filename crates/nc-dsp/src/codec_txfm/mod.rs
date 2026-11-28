@@ -1054,6 +1054,10 @@ pub(crate) type HevcScaleFn<L> = unsafe fn(levels: &[L], q: &HevcQuantizer, out:
 pub(crate) type HevcQuantizeFromFn<L> =
     unsafe fn(coeffs: &[i16], q: &HevcQuantizer, out: &mut [L]) -> u32;
 
+/// HEVC quantisation of signed coefficients with one factor per coefficient.
+pub(crate) type HevcQuantizeScaledFromFn =
+    unsafe fn(coeffs: &[i16], q: &HevcQuantizer, factors: &[i32], out: &mut [i16]) -> u32;
+
 /// Fused HEVC inverse of 16-bit coefficients (the scaling process's range,
 /// §8.6.3), added into an 8-bit picture. The `(rows, columns)` extent
 /// covers every nonzero coefficient (see `Dsp::hevc_inverse_add`).
@@ -1077,6 +1081,7 @@ pub(crate) struct CodecTxfmFns {
     pub vvc_dequantize: HevcScaleFn<i32>,
     /// HEVC quantisation into 16-bit levels.
     pub hevc_quantize_from: HevcQuantizeFromFn<i16>,
+    pub hevc_quantize_scaled_from: HevcQuantizeScaledFromFn,
     /// The same quantisation into VVC's 32-bit levels.
     pub vvc_quantize_from: HevcQuantizeFromFn<i32>,
     pub h264_forward_4x4: H264Forward4Fn,

@@ -2,7 +2,7 @@
 //! against scalar, on random, extreme and sparse inputs.
 
 use nc_dsp::{
-    Av2TxSize, Dsp, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
+    Av2TxSize, Dsp, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcScaling,
     HevcTransform, VvcQuantizer,
 };
 
@@ -445,6 +445,20 @@ fn check_hevc_quant(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     let same = quantize(candidate) == quantize(reference);
     record(report, isa, same, || {
         format!("hevc_quantize qp={qp} log2={log2} intra={intra} mode={mode}")
+    });
+    // Non-flat scaling lists, including unequal last vector spans.
+    let length = 1 + rng.below(n * n);
+    let weights: Vec<u8> = (0..length).map(|_| 16 + rng.below(240) as u8).collect();
+    let scaling = HevcScaling::new(&q, &weights);
+    let scaled = |dsp: &Dsp| {
+        let mut levels = vec![i16::MIN; length];
+        let nonzero = dsp.hevc_quantize_scaled(&coeffs[..length], &q, &scaling, &mut levels);
+        let mut out = vec![i16::MAX; length];
+        dsp.hevc_dequantize_scaled(&levels, &q, &scaling, &mut out);
+        (levels, nonzero, out)
+    };
+    record(report, isa, scaled(candidate) == scaled(reference), || {
+        format!("HEVC scaling list qp={qp} log2={log2} len={length} mode={mode}")
     });
     // VVC's rectangular quantisers (QP up to 63, the sqrt(2) scale row) on a
     // ragged length, so the vector loop's tail is exercised too.

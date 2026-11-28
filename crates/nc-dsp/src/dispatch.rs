@@ -4886,11 +4886,9 @@ impl Dsp {
             coeffs.len() == forward.len() && out.len() == forward.len(),
             "scaled quantisation of a block of another size"
         );
-        out.copy_from_slice(coeffs);
-        // SAFETY: as for `hevc_forward`; one period of factors covers the
-        // block, and the factors are at most the flat multiplier, so the
-        // products keep `hevc_quantize`'s bound.
-        unsafe { (self.codec_txfm.quantize)(out, forward, q.offset, q.qbits, HEVC_MAX_LEVEL) }
+        // SAFETY: as for `hevc_forward`. The factors cover the block and are at
+        // most the flat multiplier, so the products keep `hevc_quantize`'s bound.
+        unsafe { (self.codec_txfm.hevc_quantize_scaled_from)(coeffs, q, forward, out) }
     }
 
     /// HEVC scaling (§8.6.3, eq. 8-309) of `levels` into `out` under a
