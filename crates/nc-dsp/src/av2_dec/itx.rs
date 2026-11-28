@@ -666,6 +666,22 @@ impl<'a, T: Av2Pixel> Block<'a, T> {
         }
     }
 
+    /// Fixed row widths let the rounded clipping loop use short vectors.
+    #[inline(never)]
+    fn add_rounded_rows<const W: usize>(self, residual: &[i32], shift: u32, depth: BitDepth) {
+        let rows = residual.as_chunks::<W>().0;
+        debug_assert_eq!(W, self.width);
+        for (y, row) in rows.iter().enumerate() {
+            let start = self.offset + y * self.stride;
+            let dst = self.dst[start..]
+                .first_chunk_mut::<W>()
+                .expect("validated row");
+            for (pixel, &value) in dst.iter_mut().zip(row) {
+                *pixel = depth.clip_to(pixel.to_i32() + round_shift(value, shift));
+            }
+        }
+    }
+
     /// Adds `residual(x, y)` to every pixel, clipping to `depth` (dav2d
     /// `residual_add` and the upsampling loops); with DPCM the residual
     /// accumulates along rows or columns first.
@@ -745,6 +761,7 @@ fn rect2_scale(c: i32) -> i32 {
 }
 
 /// AVM's pass rounding: add half (none for a zero shift), shift right.
+#[inline]
 fn round_shift(v: i32, shift: u32) -> i32 {
     (v + ((1 << shift) >> 1)) >> shift
 }
@@ -824,9 +841,21 @@ fn inverse_2d_add_in<T: Av2Pixel>(
     // A 64-point side holds 32 residual samples, each covering 2 pixels.
     let x_up = u32::from(size.width() > cw);
     let y_up = u32::from(size.height() > ch);
-    block.add(tx_type.dpcm(), depth, |x, y| {
-        round_shift(tmp[(y >> y_up) * cw + (x >> x_up)], shift1)
-    });
+    let dpcm = tx_type.dpcm();
+    if dpcm == Dpcm::None && x_up == 0 && y_up == 0 {
+        let residual = &tmp[..cw * ch];
+        match cw {
+            4 => block.add_rounded_rows::<4>(residual, shift1, depth),
+            8 => block.add_rounded_rows::<8>(residual, shift1, depth),
+            16 => block.add_rounded_rows::<16>(residual, shift1, depth),
+            32 => block.add_rounded_rows::<32>(residual, shift1, depth),
+            _ => unreachable!("coded AV2 inverse width"),
+        }
+    } else {
+        block.add(dpcm, depth, |x, y| {
+            round_shift(tmp[(y >> y_up) * cw + (x >> x_up)], shift1)
+        });
+    }
 }
 
 /// The rows of the first pass that can be nonzero (dav2d's loop bounds).
