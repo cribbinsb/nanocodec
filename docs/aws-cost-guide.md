@@ -89,6 +89,7 @@ then names the pick.
   - at most 7 of 10 agent slots were busy, and 3 or fewer 78 % of the time;
   - a 64-vCPU box (6 agent slots) would have been full 0.8 % of the time, a 48-vCPU box 11.7 %.
 - **Proposal:** the x86 box at 64 vCPU, plus a c8g.8xlarge pool for the Arm-able jobs (`nc-remote run --arch`), decided on the full 24 h log.
+- **Decided (owner, 2026-11-28):** main box 48 vCPU (c6i/c7i.12xlarge), the overflow box stays 96 vCPU for peaks. 48 h log: 0 jobs 34 % of the time, <= 3 of 12 slots 75 %, <= 6 slots ~90 %; about $6-8/day saved, occasional overflow starts accepted.
 
 ## Spot reclaims: every tool is designed for them (owner, 2026-11-24)
 

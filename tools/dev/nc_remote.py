@@ -114,9 +114,11 @@ MAX_USD_PER_HOUR = 1.50
 #: The cost guide's x86 pair, cheapest per vCPU first (docs/aws-cost-guide.md; coordinator,
 #: 2026-11-24: the box relaunched as c7a.24xlarge at $0.63/h, $6.54 per 1000 vCPU-h, against
 #: c6i $4.55 and c7i $5.85; m7a/m7i $9.79-10.74). No c7a (owner: double-pumped AVX-512).
-TYPE_VCPUS = {"c6i.24xlarge": 96, "c7i.24xlarge": 96}
-INSTANCE_TYPES = tuple(TYPE_VCPUS)
-MIN_VCPUS = 96
+#: 48 vCPU for the main box since 2026-11-28 (owner: right-size; 48 h of occupancy showed
+#: 0 jobs 34 % of the time, <= 3 of 12 slots 75 %, <= 6 slots ~90 %); the overflow box
+#: (started when every slot has been busy OVERFLOW_AFTER_SECONDS) stays 96 vCPU for peaks.
+MAIN_TYPE_VCPUS = {"c6i.12xlarge": 48, "c7i.12xlarge": 48}
+OVERFLOW_TYPE_VCPUS = {"c6i.24xlarge": 96, "c7i.24xlarge": 96}
 #: One heavy job per 8 vCPU (the box makes nproc / JOBS_PER_SLOT slots); each job gets
 #: cargo -j JOBS_PER_SLOT.
 JOBS_PER_SLOT = 8
@@ -129,6 +131,9 @@ LIFETIME_MINUTES = 12 * 60
 POOL_ENV = "NC_REMOTE_POOL"
 OVERFLOW = "overflow"
 POOL = os.environ.get(POOL_ENV, "")
+TYPE_VCPUS = OVERFLOW_TYPE_VCPUS if POOL == OVERFLOW else MAIN_TYPE_VCPUS
+INSTANCE_TYPES = tuple(TYPE_VCPUS)
+MIN_VCPUS = min(TYPE_VCPUS.values())
 OVERFLOW_AFTER_SECONDS = 120
 OVERFLOW_POLL_SECONDS = 10
 #: 30 min (time audit, 2026-11-25): at 10, 42 of 124 relaunches in 10 days came 2-30 min
