@@ -43,6 +43,12 @@ ANCHOR_DIRS = (Path.home() / "nanocodec-data/anchors/x86_64/bin",
                Path.home() / "nanocodec-data/anchors/vp9-av2/bin")
 #: The foreign-encoder check's source clips (tools/ci/nightly_checks.sh passes --clips).
 FOREIGN_CLIPS = Path.home() / "nanocodec-data/clips/foreign-encoders"
+#: The AV2 foreign-stream test's corpus (crates/nc-cli/tests/av2_foreign.rs): the streams its
+#: hash list names, looked up in its STREAM_DIRS (2026-11-28: a replaced box lacked one and
+#: the tests verify failed, "avm-v15.0.0-bus...partial_lossless.obu is missing").
+AV2_FOREIGN = Path.home() / "nanocodec-data/work/av2-foreign"
+AV2_FOREIGN_DIRS = ("streams", "vectors/dav2d-test-data/avm", "vectors/dav2d-test-data/avm-10bit")
+AV2_FOREIGN_LIST = HERE.parents[1] / "crates/nc-cli/tests/data/av2-foreign.md5"
 #: The corpora wasm_conformance.sh requires besides H.264 (conformance.py SUITES names).
 CORPUS_SUITES = ("hevc-v1", "vvc-v1", "av1-libaom", "vp9-libvpx")
 #: The line that marks a missing environment, not a failing check (tools/dev/land.sh
@@ -95,6 +101,26 @@ def foreign_clip_files() -> tuple[list[Expected], list[str]]:
             for path in sorted(FOREIGN_CLIPS.glob("*.yuv"))], []
 
 
+def av2_foreign_files() -> tuple[list[Expected], list[str]]:
+    """The AV2 foreign-stream test's streams, or the ones the PC lacks as well."""
+    hint = "the AV2 foreign corpus in work/av2-foreign on the PC (docs/handoff/vp9-av2.md)"
+    if not AV2_FOREIGN.is_dir():
+        return [], []  # the test skips itself when the corpus is absent everywhere
+    files, absent = [], []
+    for line in AV2_FOREIGN_LIST.read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        name = line.split()[0]
+        found = [AV2_FOREIGN / d / name for d in AV2_FOREIGN_DIRS
+                 if (AV2_FOREIGN / d / name).is_file()]
+        if not found:
+            absent.append(f"{home_relative(AV2_FOREIGN)}/{name}: missing on the PC too ({hint})")
+            continue
+        files.append(Expected(home_relative(found[0]), found[0].stat().st_size,
+                              sha256(found[0]), hint))
+    return files, absent
+
+
 def corpus_files() -> tuple[list[Expected], list[str]]:
     """Every manifest stream of CORPUS_SUITES, and the ones the PC lacks as well."""
     files, absent = [], []
@@ -116,7 +142,8 @@ def expected_files() -> tuple[list[Expected], list[str]]:
     """What the box must hold, and what of it cannot be restored (missing on the PC)."""
     corpora, absent = corpus_files()
     clips, clips_absent = foreign_clip_files()
-    return anchor_files() + clips + corpora, absent + clips_absent
+    av2, av2_absent = av2_foreign_files()
+    return anchor_files() + clips + corpora + av2, absent + clips_absent + av2_absent
 
 
 def digest(files: list[Expected]) -> str:
