@@ -156,6 +156,19 @@ nc_encoder::param_group! {
             "added to the intra-period-derived fixed-QP key-frame QP offset (HEVC's hevc.key_qp_offset_delta): higher spends more on key frames",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
+        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
+        // chroma offset fades out at fine quantisers, where it cost the
+        // direct loop at high rates. VVC folds it into the SPS table, by
+        // luma QP. Off (0): not adopted, 2026-11-28,
+        // VVC Medium +2 with -3 over 26..34: loop -1.6 % BD at 4-9 Mbit/s,
+        // but pool quick L1 J +0.77 % (docs/analysis/
+        // rate-scaling-audit-2026-11-28.md section 9).
+        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
+            "extra chroma QP offset folded into the SPS chroma QP table, reached at vvc.chroma_qp_offset_coarse_end, ramped linearly from zero at vvc.chroma_qp_offset_coarse_start (by luma QP; 0 off): with vvc.chroma_qp_offset 2, chroma follows luma at fine QPs",
+        chroma_qp_offset_coarse_start: 26.0, [0.0, 63.0],
+            "luma QP at which vvc.chroma_qp_offset_coarse starts to apply",
+        chroma_qp_offset_coarse_end: 34.0, [1.0, 63.0],
+            "luma QP from which the whole vvc.chroma_qp_offset_coarse applies",
         trial_full_intra: 0.0, [0.0, 1.0],
             "1 gives intra CUs coded while a whole-CU pricing trial is open (decision.cu_price_*) the key pictures' direction search instead of the P-picture one (HEVC's hevc.trial_full_intra): slower trials, better intra alternatives",
         deblock_beta_offset: 0.0, [-6.0, 6.0],
@@ -240,6 +253,21 @@ const DEFAULT_CTU_SIZE: f32 = 64.;
 /// guards (proxy-6: Y +4.1%, NEG +4.3%). Earlier, before SAO merges and sign
 /// hiding, +3 had won over the identity (6) and over 0.
 const CHROMA_QP_OFFSET: f32 = 0.;
+
+/// The SPS chroma QP table of `vvc.chroma_qp_offset` and its ramp.
+fn chroma_qp_table(params: &VvcParams) -> ChromaQpTable {
+    let ramp = nc_encoder::ChromaRamp {
+        base: params.chroma_qp_offset,
+        extra: params.chroma_qp_offset_coarse,
+        start: params.chroma_qp_offset_coarse_start,
+        end: params.chroma_qp_offset_coarse_end,
+    };
+    if ramp.is_ramped() {
+        ChromaQpTable::hevc_ramped(ramp)
+    } else {
+        ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32)
+    }
+}
 
 /// Conventional QP-domain Lagrangian (the HM/VTM model also used by the HEVC
 /// backend): λ = 0.57 · 2^((QP − 12) / 3), doubling every 3 QP.
@@ -1111,7 +1139,7 @@ impl CodecBackend for VvcBackend {
             rounding: Rounding::of(&params),
             chroma_qp: match nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params) {
                 Some(policy) => ChromaQpTable::policy(policy),
-                None => ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32),
+                None => chroma_qp_table(&params),
             },
             colour: config.signal.colour,
             timing: headers::Timing::from_signal(config.signal.timing, config.frame_rate),

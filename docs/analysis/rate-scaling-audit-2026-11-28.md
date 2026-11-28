@@ -356,5 +356,56 @@ Not changed:
   scalability mode.
 - **H.264, HEVC and VVC:** a QP offset is a fixed step ratio, so no ramp is needed for the
   scaling itself. Their high-rate gain from coarser chroma (-1.6..-6.6 %) means their
-  finer-chroma offsets cost at high rate. A quantiser ramp of the PPS or slice chroma
-  offset is queued (ledger).
+  finer-chroma offsets cost at high rate. The quantiser ramp of their chroma offset was
+  tried and not adopted (section 9).
+
+## 9. H.264, HEVC and VVC: chroma offset quantiser ramp, not adopted
+
+Question: does ramping the finer chroma offset in by QP (as AV1 and VP9 in section 8) keep
+the high-rate gain of a coarser chroma offset without losing at the pool's rates?
+
+**Mechanism (landed, off by default).** `nc_encoder::ChromaRamp` (the codec offset plus
+`coarse_chroma_extra`), realised per codec:
+
+- H.264: one PPS per offset, as the engine chroma policy (`chroma_offsets.rs`, §7.4.2.2);
+- HEVC: `pps_slice_chroma_qp_offsets_present_flag` and `slice_cb/cr_qp_offset` (§7.4.7.1);
+- VVC: folded into the SPS chroma QP table, by luma QP (§7.4.3.4).
+
+Parameters `h264|hevc|vvc.chroma_qp_offset_coarse{,_start,_end}`; 0 (off) keeps every
+stream identical. Arms: offset 0 plus -3 ramped over QP start..start+8 (VVC: +2 plus -3,
+so -1 at coarse QPs as now).
+
+**Loop** (section 1 clips and ladders; base QPs about 18-30 high, 30-52 low), BD low | high:
+
+| ramp (QP) | H.264 | HEVC | VVC |
+|---|---|---|---|
+| 14..22 | +0.0 \| -3.1 | -0.1 \| -1.4 | |
+| 18..26 | -0.0 \| -5.3 | -0.1 \| -3.2 | |
+| 22..30 | +0.0 \| -6.5 | +0.0 \| -4.4 | -0.0 \| -1.6 |
+| 26..34 | +0.0 \| -6.7 | +0.0 \| -5.4 | -0.0 \| -1.6 |
+| 30..38 | -0.0 \| -6.7 | -0.3 \| -5.4 | -0.0 \| -1.6 |
+
+**Pool quick** (`nceval.quick`, draw 2026-11-28; L1 J, probe mean of the 1/150 and 1/300
+shares): every arm is worse.
+
+| rung, ramp | L1 J | probe |
+|---|---|---|
+| H.264 Medium 14..22 | +0.17 % [+0.01, +0.24] | +0.10 % |
+| H.264 Medium 18..26 | +0.20 % | -0.01 % |
+| H.264 Medium 26..34 | +1.02 % [+0.40, +1.32] | +0.34 % |
+| H.264 Medium 30..38 | +1.08 %, KILL | |
+| H.264 Fast 26..34 | +0.88 % | +0.54 % |
+| HEVC Medium 14..22 | +0.15 % [-0.37, +0.59] | -0.08 % |
+| HEVC Medium 18..26 | +0.29 % | -0.14 % |
+| HEVC Medium 26..34 | +1.21 % | +0.52 % |
+| HEVC Medium 30..38 | +1.11 %, KILL (probe) | +0.72 % |
+| HEVC Fast 26..34 | +0.56 % | +0.63 % |
+| VVC Medium 26..34 | +0.77 % [+0.45, +1.00] | +0.09 % |
+| VVC Medium 30..38 | +0.72 % | +0.48 % |
+| VVC Fast 26..34 | +0.39 % | +0.14 % |
+
+The losses are concentrated in drone, static and crowd (up to +5.8 % class J). The loop's
+high ladder (4-9 Mbit/s at 720p) lies above the pool's rates, and its metric has no VMAF;
+even the 14..22 ramp, which leaves QP 22 and above unchanged, loses on L1. Why J prefers
+the finer offset at fine QPs is not measured here. Unlike AV1, these codecs already have a
+chroma rate mechanism (section 8). Streams unchanged; box time about 25 min, under $0.10.

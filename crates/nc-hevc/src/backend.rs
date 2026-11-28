@@ -31,6 +31,7 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{
     BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform, Residual16,
 };
+use nc_encoder::ChromaRamp;
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, CodedGroups, ConfigError, EncoderConfig, FramePlan,
@@ -929,6 +930,18 @@ nc_encoder::param_group! {
         // per-class loss), so -6 is not the default.
         chroma_qp_offset: -3.0, [-12.0, 12.0],
             "pps_cb/cr_qp_offset: higher spends fewer bits on chroma, more on luma",
+        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
+        // chroma offset fades out at fine quantisers, where it cost the
+        // direct loop at high rates. Off (0): not adopted, 2026-11-28,
+        // HEVC Medium 26..34: loop -5.4 % BD at 4-9 Mbit/s, but pool quick
+        // L1 J +1.21 %; 14..22 +0.15 % (docs/analysis/
+        // rate-scaling-audit-2026-11-28.md section 9).
+        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
+            "extra chroma QP offset reached at hevc.chroma_qp_offset_coarse_end, ramped linearly from zero at hevc.chroma_qp_offset_coarse_start (slice_cb/cr_qp_offset; 0 off): with hevc.chroma_qp_offset 0, chroma is finer only at coarse QPs",
+        chroma_qp_offset_coarse_start: 26.0, [0.0, 51.0],
+            "picture QP at which hevc.chroma_qp_offset_coarse starts to apply",
+        chroma_qp_offset_coarse_end: 34.0, [1.0, 51.0],
+            "picture QP from which the whole hevc.chroma_qp_offset_coarse applies",
         intra_rounding: INTRA_ROUNDING_512THS as f32, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171): lower widens the dead zone",
         inter_rounding: INTER_ROUNDING_512THS as f32, [0.0, 256.0],
@@ -1150,6 +1163,9 @@ impl CodecBackend for HevcBackend {
         "hevc.max_transform_log2",
         "hevc.tu16_chroma_concentration",
         "hevc.chroma_qp_offset",
+        "hevc.chroma_qp_offset_coarse",
+        "hevc.chroma_qp_offset_coarse_start",
+        "hevc.chroma_qp_offset_coarse_end",
         "hevc.deblock_beta_offset",
         "hevc.deblock_tc_offset",
         "hevc.key_qp_offset_delta",
@@ -2386,7 +2402,10 @@ impl CodecBackend for HevcBackend {
 
         let qp = SliceQp {
             delta: self.qp - self.info.init_qp,
-            chroma_offset: self.info.chroma_policy.map(|_| self.chroma_offset()),
+            chroma_offset: self
+                .info
+                .slice_chroma_offsets()
+                .then(|| self.chroma_offset() - self.info.chroma_qp_offset),
         };
         let mut header = BitWriter::new();
         let nal_type = match self.slice {
@@ -3439,12 +3458,13 @@ impl HevcBackend {
     }
 
     /// The current picture's chroma QP offset (`qPiCb` − `QpY`): the PPS
-    /// offset, or the engine chroma policy's for the picture QP (PPS 0
-    /// plus the slice offset).
+    /// offset, or the engine chroma policy's or the ramp's for the picture
+    /// QP (the PPS offset plus the slice offset).
     fn chroma_offset(&self) -> i32 {
-        match self.info.chroma_policy {
-            Some(policy) => policy_chroma_offset(policy, self.qp),
-            None => self.info.chroma_qp_offset,
+        match (self.info.chroma_policy, self.info.chroma_ramp) {
+            (Some(policy), _) => policy_chroma_offset(policy, self.qp),
+            (None, Some(ramp)) => ramp_chroma_offset(ramp, self.info.chroma_qp_offset, self.qp),
+            (None, None) => self.info.chroma_qp_offset,
         }
     }
 
@@ -3801,8 +3821,25 @@ fn policy_chroma_offset(policy: ChromaPolicy, qp: i32) -> i32 {
     )
 }
 
+/// The ramp's chroma QP offset at picture QP `qp`, within HEVC's range for
+/// the total and for the slice offset on top of `pps_offset` (§7.4.7.1).
+fn ramp_chroma_offset(ramp: ChromaRamp, pps_offset: i32, qp: i32) -> i32 {
+    (ramp.offset(qp as f32).round() as i32)
+        .clamp(-CHROMA_OFFSET_LIMIT, CHROMA_OFFSET_LIMIT)
+        .clamp(
+            pps_offset - CHROMA_OFFSET_LIMIT,
+            pps_offset + CHROMA_OFFSET_LIMIT,
+        )
+}
+
 fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
     let policy = ChromaPolicy::from_params(&config.params);
+    let ramp = ChromaRamp {
+        base: params.chroma_qp_offset,
+        extra: params.chroma_qp_offset_coarse,
+        start: params.chroma_qp_offset_coarse_start,
+        end: params.chroma_qp_offset_coarse_end,
+    };
     // Pictures are coded in whole minimum CUs; a conformance window
     // crops the visible size back out (§7.4.3.2.1).
     let (width, height) = coded_picture_size(config.width, config.height);
@@ -3823,13 +3860,15 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
         },
         // With the engine chroma policy the PPS offset is 0 and each slice
         // carries its picture's offset; deblocking reads the PPS offset
-        // alone (§8.7.2.5.5), as the policy's map intends.
+        // alone (§8.7.2.5.5), as the policy's map intends. The ramp keeps
+        // `hevc.chroma_qp_offset` in the PPS, its slices the ramp on top.
         chroma_qp_offset: if policy.is_some() {
             0
         } else {
             params.chroma_qp_offset.round() as i32
         },
         chroma_policy: policy,
+        chroma_ramp: (policy.is_none() && ramp.is_ramped()).then_some(ramp),
         deblock_offsets_div2: (
             params.deblock_beta_offset.round() as i32,
             params.deblock_tc_offset.round() as i32,

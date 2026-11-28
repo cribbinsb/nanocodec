@@ -17,9 +17,10 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PredictionMode, QuantParams, RdWalk, ReferenceChoice, RefreshWindow, StaticSkipTest,
-    long_term_slot, rd_refine_vector, reference_slots, uses_long_term_slot,
+    Block, BlockDecision, ChromaRamp, CodecBackend, ConfigError, EncoderConfig, FramePlan,
+    FrameType, Mv, ParamOverrides, PredictionMode, QuantParams, RdWalk, ReferenceChoice,
+    RefreshWindow, StaticSkipTest, long_term_slot, rd_refine_vector, reference_slots,
+    uses_long_term_slot,
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
@@ -163,6 +164,18 @@ nc_encoder::param_group! {
         // instructions +1.15% (crowd09 QP36): J = -1.68.
         chroma_qp_offset: -3.0, [-12.0, 12.0],
             "PPS chroma_qp_index_offset (both components): negative spends more bits on chroma",
+        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
+        // chroma offset fades out at fine quantisers, where it cost the
+        // direct loop at high rates. Off (0): not adopted, 2026-11-28,
+        // H.264 Medium 26..34: loop -6.7 % BD at 4-9 Mbit/s, but pool quick
+        // L1 J +1.02 %; 14..22 +0.17 % (docs/analysis/
+        // rate-scaling-audit-2026-11-28.md section 9).
+        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
+            "extra chroma_qp_index_offset reached at h264.chroma_qp_offset_coarse_end, ramped linearly from zero at h264.chroma_qp_offset_coarse_start (one PPS per offset; 0 off): with h264.chroma_qp_offset 0, chroma is finer only at coarse QPs",
+        chroma_qp_offset_coarse_start: 26.0, [0.0, 51.0],
+            "picture QP at which h264.chroma_qp_offset_coarse starts to apply",
+        chroma_qp_offset_coarse_end: 34.0, [1.0, 51.0],
+            "picture QP from which the whole h264.chroma_qp_offset_coarse applies",
         inter_zero_chroma_scale: 1.0, [1.0, 4.0],
             "inter chroma SAD zero-bound multiplier: higher skips more chroma residual work",
         inter_rounding_divisor: 5.602_792_3, [2.0, 16.0],
@@ -398,8 +411,9 @@ pub struct H264Backend {
     /// Quantisers of every QP used so far at `chroma_offset` (the tuning
     /// never changes).
     quantizer_cache: Vec<Option<MbQuantizers>>,
-    /// The engine chroma policy's offsets, one PPS each (`chroma.policy`
-    /// 1); `None` keeps the single PPS of `h264.chroma_qp_offset`.
+    /// The engine chroma policy's offsets (`chroma.policy` 1) or the
+    /// chroma offset ramp's, one PPS each; `None` keeps the single PPS of
+    /// `h264.chroma_qp_offset`.
     chroma_offsets: Option<ChromaOffsets>,
     /// The current picture's `chroma_qp_index_offset`.
     chroma_offset: i8,
@@ -2450,6 +2464,25 @@ impl H264Params {
         self.chroma_qp_offset.round() as i8
     }
 
+    /// The chroma offset with its quantiser ramp (`h264.chroma_qp_offset_coarse*`).
+    fn chroma_ramp(&self) -> ChromaRamp {
+        ChromaRamp {
+            base: self.chroma_qp_offset,
+            extra: self.chroma_qp_offset_coarse,
+            start: self.chroma_qp_offset_coarse_start,
+            end: self.chroma_qp_offset_coarse_end,
+        }
+    }
+
+    /// The QP-dependent offsets, one PPS each: the engine chroma policy's
+    /// or the ramp's; `None` keeps the single PPS of `h264.chroma_qp_offset`.
+    fn chroma_offsets(&self, params: &ParamOverrides) -> Option<ChromaOffsets> {
+        let ramp = self.chroma_ramp();
+        ChromaPolicy::from_params(params)
+            .map(ChromaOffsets::policy)
+            .or_else(|| ramp.is_ramped().then(|| ChromaOffsets::ramp(ramp)))
+    }
+
     /// The slice deblocking control of a `frame_type` frame.
     fn deblock_control(&self, frame_type: FrameType) -> DeblockControl {
         match frame_type {
@@ -2490,8 +2523,14 @@ impl CodecBackend for H264Backend {
     /// Every `h264.*` heuristic is re-read per frame (`set_frame_params`),
     /// so disposable frames can run cheaper ones (`nonbase.h264.*`).
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
-    /// The chroma QP offset is PPS syntax.
-    const STREAM_FIXED_PARAMS: &'static [&'static str] = &["h264.chroma_qp_offset", "h264.cavlc"];
+    /// The chroma QP offsets are PPS syntax.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
+        "h264.chroma_qp_offset",
+        "h264.chroma_qp_offset_coarse",
+        "h264.chroma_qp_offset_coarse_start",
+        "h264.chroma_qp_offset_coarse_end",
+        "h264.cavlc",
+    ];
     /// Read per macroblock ([`H264Params::with_macroblock_settings`]).
     const SUPERBLOCK_PARAMS: &'static [&'static str] = H264Params::MACROBLOCK_SETTINGS;
 
@@ -2834,7 +2873,7 @@ impl CodecBackend for H264Backend {
             satd_lambda,
             lambda_scale: 1.0,
             mb_qp: qp,
-            chroma_offsets: ChromaPolicy::from_params(&config.params).map(ChromaOffsets::new),
+            chroma_offsets: tuning.chroma_offsets(&config.params),
             chroma_offset,
             quantizer_cache: vec![None; QP_MAX as usize + 1],
             qp_tracker: QpTracker::new(qp),
