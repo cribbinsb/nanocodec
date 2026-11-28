@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -192,19 +193,24 @@ def shown_frames(decoded: list[str], shown: list[str]) -> list[bool] | None:
     return coded + [False] * len(rest)
 
 
-class HeldFrameSink:
+class HeldFrameSink(FrameHashSink):
     """Feeds `sinks` the picture shown at every input frame, from a decoder's
     frames: each frame our encoder held (`shown` repeats the previous
     picture's hash there, see `shown_frames`) is filled in as a repeat of the
-    last decoded frame, so metrics see one picture per input frame."""
+    last decoded frame, so metrics see one picture per input frame.
+
+    It is also the decoder's FrameHashSink: `digests` are the decoded frames'
+    (each frame is hashed once, not once here and once for the gate)."""
 
     def __init__(self, sinks: list[FrameSink], shown: list[str]):
+        super().__init__()
         self._sinks, self._shown = sinks, shown
         self._at = 0
         self._last: bytes | None = None
 
     def consume(self, frame: bytes) -> None:
-        digest = frame_digest(frame)
+        super().consume(frame)
+        digest = self.digests[-1]
         while self._at < len(self._shown) and self._shown[self._at] != digest:
             self._repeat()
         if self._at == len(self._shown):
@@ -226,12 +232,28 @@ class HeldFrameSink:
     def _forward(self, frame: bytes) -> None:
         for sink in self._sinks:
             sink.consume(frame)
-        self._last = frame
         self._at += 1
+        # The frame is only lent (pump_frames): a copy is kept only when the next shown
+        # picture may repeat it (a held frame).
+        repeats = self._at < len(self._shown) and self._shown[self._at] == self._shown[self._at - 1]
+        self._last = bytes(frame) if repeats else None
+
+
+#: References to the frame buffer once no sink holds a view of it: pump_frames'
+#: own and sys.getrefcount's argument.
+_LENDER_REFERENCES = 2
 
 
 def pump_frames(source: BinaryIO, fmt: YuvFormat, sinks: list[FrameSink]) -> int:
     """Hand every whole frame of `source` to each sink; return the frame count.
+
+    Each frame is lent, not given: a read-only view of one buffer that the next
+    frame is read into, valid only during `consume` (a sink that keeps a frame
+    keeps `bytes(frame)`). A new 1-3 MB buffer, and a copy of it, per frame cost
+    more CPU than all the rest of the fan-out (page faults on every fresh
+    allocation; 2026-11-28 profile of GPU scoring). The view is released after
+    each frame, so a sink that kept the view itself fails loudly, never seeing
+    the next frame's bytes.
 
     A sink that raises is detached (its error is re-raised after the stream
     ends) so the remaining sinks and, above all, the producer keep going: a
@@ -240,10 +262,12 @@ def pump_frames(source: BinaryIO, fmt: YuvFormat, sinks: list[FrameSink]) -> int
     live = list(sinks)
     errors: list[BaseException] = []
     frames = 0
+    buffer = bytearray()
     while True:
         # A switched stream (SwitchedFormat) changes frame size mid-stream.
         size = frame_format_at(fmt, frames).frame_size
-        buffer = bytearray(size)
+        if len(buffer) != size:
+            buffer = bytearray(size)
         filled = _read_full(source, memoryview(buffer))
         if filled == 0:
             break
@@ -251,8 +275,8 @@ def pump_frames(source: BinaryIO, fmt: YuvFormat, sinks: list[FrameSink]) -> int
             errors.append(FrameStreamError(
                 f"stream ends with a partial frame ({filled} of {size} bytes)"))
             break
-        frame = bytes(buffer)
         frames += 1
+        frame = memoryview(buffer).toreadonly()
         for sink in list(live):
             try:
                 sink.consume(frame)
@@ -260,6 +284,16 @@ def pump_frames(source: BinaryIO, fmt: YuvFormat, sinks: list[FrameSink]) -> int
                 errors.append(err)
                 live.remove(sink)
                 _finish_quietly(sink)
+        try:
+            frame.release()  # a sink that kept the view itself can no longer read it
+            kept = sys.getrefcount(buffer) > _LENDER_REFERENCES
+        except BufferError:
+            kept = True
+        if kept:
+            # A sink kept a view of the bytes (an array made from the frame): it keeps
+            # this buffer, and the next frame goes into a new one, so they never change.
+            errors.append(FrameStreamError("a frame sink kept a lent frame"))
+            buffer = bytearray()
     for sink in live:
         try:
             sink.finish()

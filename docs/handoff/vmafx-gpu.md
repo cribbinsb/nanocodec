@@ -53,8 +53,10 @@ pipe with splice(), so the frames are still not copied in user space.
 
 - **Server name.** NAME is `nc-vmafx-<uid>-<dev>-<inode>-<mtime>-<k>`, so a
   rebuilt binary never reaches an old server. `k` is chosen at random from
-  `NC_VMAFX_SERVERS` (default 4): several servers spread the CUDA driver's
-  per-context launch lock, which is the limit of a single server.
+  `NC_VMAFX_SERVERS` (default 1 since 2026-11-28). Several servers once
+  spread the CUDA driver's per-context launch lock; with today's kernels the
+  card time-slices the servers' contexts instead, and one server scores the
+  most (see "Server count, 2026-11-28").
 - **Server lifetime and limits.** A server holds the device's primary
   context and caches device and pinned buffers, streams, events and modules
   across runs (`VMAFX_CUDA_RESOURCE_CACHE`). It runs at most 8 runs at once
@@ -453,3 +455,33 @@ N/M clips"); BD-J stays over all its clips.
    machine-wide state, so it was left off.
 4. **Fuse the MS-SSIM reduction into `ms_ssim_vert_lcs`.** This drops the term
    planes altogether.
+
+## Server count and the frame fan-out, 2026-11-28
+
+**One server beats several.** VMAFx alone (720p VMAF v1 + MS-SSIM, 900-frame
+runs through `--via-server`, idle card): 1 run 697 frames/s; 4-6 runs on one
+server 1464-1487; 24 runs on one 1498, on three 1275, on eight 1193. At 540p
+(600 frames): 24 runs on one 1628, on eight 1412. The card saturates at
+about 4-6 concurrent runs of one context; more contexts only time-slice.
+End to end, `tools/bench/score.py` direct mode on 180 bench streams (540p,
+six codecs, 24 workers, our decoder): 8 servers 997-1001 frames/s (108 s),
+1 server 1344 (80 s), every score identical. `gpuserve.POOL_SIZE` is now 1,
+and `fleet.py score` (localscore) always runs the service's server count
+(`gpuscore.VMAFX_SERVERS`), not an inherited `NC_VMAFX_SERVERS`.
+
+**Frame fan-out (eval/nceval/framepipe.py).** Scoring prebuilt streams pumps
+each decoded frame through Python. A fresh 1-3 MB buffer per frame plus a
+`bytes()` copy (page faults on every allocation) and a second xxh3 of each
+frame in `HeldFrameSink` were most of the Python CPU. Frames are now lent
+(one reused buffer, a read-only view released after each frame; a sink that
+keeps one copies it), `HeldFrameSink` is the gate's hash sink, and a raw clip
+from a rotated start reaches its FIFO by `sendfile`. 164-point VVC quick
+batch (53,300 frames, 4 points at once): Python 174 -> 116 CPU-s, wall
+113 -> 102 s, every per-frame score identical.
+
+**What bounds a quick now.** One point runs at about 90 frames/s (median):
+its single-thread decode (ffmpeg VVC ~200 frames/s alone), its window's
+shared source decode and the fan-out, while the card can take ~1500. Four
+GPU slots therefore use ~35 % of the card; eight points in one process gave
+595 frames/s against 520 (GIL and CPU contention). The remaining levers are
+CPU per point (decoder threads, a native fan-out), not the GPU.

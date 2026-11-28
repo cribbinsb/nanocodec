@@ -53,8 +53,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-#: Servers per build (NC_VMAFX_SERVERS overrides).
-POOL_SIZE = 3
+#: Servers per build (NC_VMAFX_SERVERS overrides). 1 since 2026-11-28 (3 before): each
+#: server is a CUDA context, and the card time-slices contexts, so more servers score
+#: fewer frames per second (VMAFx alone, 720p VMAF v1 + MS-SSIM: 24 runs 1498 frames/s
+#: on one server, 1275 on three, 1193 on eight; 6 runs 1487 on one, 1235 on two).
+POOL_SIZE = 1
 POOL_SIZE_ENV = "NC_VMAFX_SERVERS"
 #: Where servers publish their state and log (vmaf_serve.cpp).
 STATE_DIR = Path("/tmp")

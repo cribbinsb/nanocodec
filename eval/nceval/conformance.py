@@ -288,8 +288,7 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
              GateLevel.CACHED if cached is not None else
              GateLevel.OWN_DECODER if own_decoder is not None else GateLevel.UNCHECKED)
 
-    if expected_hashes is not None and extra_sinks:
-        extra_sinks = [HeldFrameSink(list(extra_sinks), expected_hashes)]
+    held = expected_hashes is not None and bool(extra_sinks)
     decoders: list[tuple[str, object, list[FrameSink]]] = []
     hashes: dict[str, FrameHashSink] = {}
     coded_hashes: dict[str, FrameHashSink] = {}
@@ -302,8 +301,12 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
 
     for index, decoder in enumerate(DECODERS[codec]):
         if run_standard or (index == 0 and extra_sinks):
-            hashes[decoder.name] = FrameHashSink()
-            sinks = [hashes[decoder.name], *(extra_sinks if index == 0 else ())]
+            if index == 0 and held:  # hashes the frames it fills the held ones in from
+                hashes[decoder.name] = HeldFrameSink(list(extra_sinks), expected_hashes)
+                sinks = [hashes[decoder.name]]
+            else:
+                hashes[decoder.name] = FrameHashSink()
+                sinks = [hashes[decoder.name], *(extra_sinks if index == 0 else ())]
             decoders.append((decoder.name, decoder, sinks_of(decoder.name, sinks)))
     if own_decoder is not None:
         hashes[OWN_DECODER_NAME] = FrameHashSink()

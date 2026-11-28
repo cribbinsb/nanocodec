@@ -485,8 +485,11 @@ class HeldRepeatSink:
 
     def consume(self, frame: bytes) -> None:
         self._fill_held()
-        self._last = frame
         self._forward(frame)
+        # The frame is only lent (framepipe.pump_frames): a copy is kept only when the
+        # next input frame was held and repeats it.
+        held_next = self._at < len(self._coded) and not self._coded[self._at]
+        self._last = bytes(frame) if held_next else None
 
     def finish(self) -> None:
         self._fill_held()

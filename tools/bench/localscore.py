@@ -41,6 +41,7 @@ from typing import Callable
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 from nceval import gpuscore  # noqa: E402
+from nceval.gpuserve import POOL_SIZE_ENV  # noqa: E402
 
 #: The pinned decoder build (procedure section 7: ffmpeg 8.0.1, with dav1d for AV1).
 PINNED_FFMPEG_DIR = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data")) / \
@@ -246,6 +247,12 @@ def score_command(run: Path, out: Path, clips: Path, workers: int) -> list[str]:
 def local_env() -> dict[str, str]:
     env = dict(os.environ)
     env["PATH"] = f"{PINNED_FFMPEG_DIR}{os.pathsep}{env.get('PATH', '')}"
+    # The scoring service's VMAFx server count (one; NC_GPU_SCORE_SERVERS overrides), not
+    # an inherited NC_VMAFX_SERVERS: every server is a CUDA context of its own, and the
+    # card time-slices contexts. 180 bench streams (540p, 6 codecs, 24 workers,
+    # 2026-11-28): 8 servers 997-1001 frames/s, 1 server 1344 (scores identical); VMAFx
+    # alone at 720p, 24 runs: 1193 over 8 servers, 1498 on one.
+    env[POOL_SIZE_ENV] = str(gpuscore.VMAFX_SERVERS)
     env["PYTHONPATH"] = str(REPO / "eval")
     return env
 
