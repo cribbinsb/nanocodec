@@ -38,13 +38,25 @@ fn clear_samples<T: Copy>(row: &mut [T], step: usize, invalid: T) {
 /// Where a trajectory continues: the offset from one end to the other in
 /// field units (dav2d `refmvs_traj_map`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TrajectoryLink {
-    y: i8,
-    x: i8,
-}
+struct TrajectoryLink(i16);
 
 impl TrajectoryLink {
-    const INVALID: Self = Self { y: -128, x: -128 };
+    const INVALID: Self = Self::new(-128, -128);
+
+    #[inline]
+    const fn new(y: i8, x: i8) -> Self {
+        Self(i16::from_le_bytes([y as u8, x as u8]))
+    }
+
+    #[inline]
+    fn y(self) -> i8 {
+        self.0 as i8
+    }
+
+    #[inline]
+    fn x(self) -> i8 {
+        (self.0 >> 8) as i8
+    }
 }
 
 /// The projected field, trajectories and maps.
@@ -421,10 +433,7 @@ impl Projected {
     fn link(&mut self, rank: usize, (y1, x1): (i32, i32), (y2, x2): (i32, i32)) {
         let k = self.group(x1) - self.group(x2) + 1;
         let at = self.unit(y2, x2);
-        self.links[rank][at][k as usize] = TrajectoryLink {
-            y: (y1 - y2) as i8,
-            x: (x1 - x2) as i8,
-        };
+        self.links[rank][at][k as usize] = TrajectoryLink::new((y1 - y2) as i8, (x1 - x2) as i8);
     }
 }
 
@@ -458,12 +467,12 @@ fn intersect_forward(
         if link == TrajectoryLink::INVALID {
             continue;
         }
-        let x1 = x + i32::from(link.x);
+        let x1 = x + i32::from(link.x());
         if field.group(x1) - field.group(x) + 1 != k {
             continue;
         }
         let xr = field.x_reach(x1);
-        let y1 = y + i32::from(link.y);
+        let y1 = y + i32::from(link.y());
         let yr = field.y_reach(y1);
         if !within(x, xr) || !within(y, yr) {
             continue;
@@ -508,12 +517,12 @@ fn intersect_backward(
         if link == TrajectoryLink::INVALID {
             continue;
         }
-        let x2 = x1 + i32::from(link.x);
+        let x2 = x1 + i32::from(link.x());
         if field.group(x2) - field.group(x1) + 1 != k {
             continue;
         }
         let xr = field.x_reach(x2);
-        let y2 = y1 + i32::from(link.y);
+        let y2 = y1 + i32::from(link.y());
         let yr = field.y_reach(y2);
         if !within(x, xr) || !within(x1, xr) || !within(y, yr) || !within(y1, yr) {
             continue;
