@@ -228,7 +228,7 @@ us-west-2, ca-central-1, ap-northeast-1, ap-southeast-2, ap-south-1.
 | 1b. Graviton timing on c8g.medium | **Not for absolute timing** (confirmed on 3 boxes) | Per box quiet (sd 0.4-0.9 %, drift ≤0.4 %), but the boxes differ: AV1 1.549 / 1.553 / 1.620 s (4.6 % apart), x264 1.6 % apart; c8g.2xlarge pair 0.2 % | c8g.2xlarge (unchanged) | - |
 | 2. Paired CPU A/B (aws_cpu_ab) | **c8i.2xlarge + c8g.2xlarge spot, eu-north-1** (current default) | as row 1 | `--targets graviton4medium` (c8g.medium, vCPU 0, harness sharing it): A/A +0.21 % [-0.17, +0.59], round sd 0.80 %, $0.0057/h; box bias cancels in a pair | zen5 (c8a.2xlarge, on demand, eu-west-1, $0.46/h): only when x86 AMD is the question |
 | 3. Metric scoring (CPU libvmaf), packed: **the fallback** for dev measurement (row 3b is the default) | **Graviton4 (c8g, 29.6k points/$) via `--arch auto`**; else c7i.24xlarge or c6i.24xlarge spot, eu-north-1, whichever is cheaper per vCPU at launch | c7i: 7,294 points/h, **13.0k points/$** at $0.562/h. c6i: 6,149 points/h, **11.7k/$** at $0.526/h (14.1k/$ at its $0.437 best-zone price) | c8i.4xlarge: 1,787/h, 10.5k/$ | Quota: wait. Spill only if needed now (rule 3). |
-| 3b. Metric scoring for dev measurement: **the local GPU scoring service, the default** | **`aws_measure` for quick, screen, final-check and train batches: encoded on warm c8g boxes, scored by VMAFx CUDA in the PC's scoring service (3 commands at once, CPUQuota 1600 %, MemoryMax 10G)**; no CPU fallback (2026-11-27): a full service or a tripped guard refuses the measurement | quick: $0.006 against $0.035 on the CPU path; final-check: $0.015 against $0.146, 16.7 against 30 min; decisions equal, scores within 4.6e-7 (MS-SSIM) (section "Scoring on the PC's GPU") | row 3 | Any guard (section "Scoring on the PC's GPU") |
+| 3b. Metric scoring for dev measurement: **the local GPU scoring service, the default** | **`aws_measure` for quick, screen, final-check and train batches: encoded on warm c8g boxes, scored by VMAFx CUDA in the PC's scoring service (3 commands at once, CPUQuota 1600 %, MemoryMax 20G)**; no CPU fallback (2026-11-27): a full service or a tripped guard refuses the measurement | quick: $0.006 against $0.035 on the CPU path; final-check: $0.015 against $0.146, 16.7 against 30 min; decisions equal, scores within 4.6e-7 (MS-SSIM) (section "Scoring on the PC's GPU") | row 3 | Any guard (section "Scoring on the PC's GPU") |
 | 4. Untimed packed encodes | **Graviton4 (c8g) via `--arch auto`**, else the row 3 pair | Our AV1 medium, 720p, 150 frames. c7i: 92,790 encodes/h, **165k/$**. c6i: 94,245/h, 179k/$ (216k/$ at best-zone price) | **c8g.8xlarge (Graviton4): 71,068/h at $0.164/h = 434k/$, 2.6x cheaper**. Needs aarch64 builds and tools, see "Not yet possible" | Same as row 3 |
 | 5. Builds and tests (nc-remote) | c7i/c6i .24xlarge spot (current), **recommend 48 vCPU, below** | Cold `cargo build --release -p nanocodec-cli`: c7i.24xlarge 369 s ($0.058); c8i.4xlarge 359 s ($0.017); c8g.8xlarge 243 s ($0.011, aarch64) | c8g.8xlarge for aarch64 work | Reclaim rule (nc-remote) |
 | 6. History, retime, other occasional runs | Packed: as row 3. Timed: as row 1. | - | - | - |
@@ -408,7 +408,7 @@ keys.
 **Guards** (unit-tested; each falls back to the Graviton CPU path, mid-run by exit 75):
 **one scoring service** for every agent: up to 3 commands score at once (places under
 `~/nanocodec-data/run/gpu-score/`), all in one systemd slice (`nanocodec-gpu-score.slice`:
-CPUQuota 1600 %, MemoryMax 10G for them all), on one VMAFx server and 4 machine-wide GPU
+CPUQuota 1600 %, MemoryMax 20G for them all), on one VMAFx server and 4 machine-wide GPU
 slots, each command with an equal share of the workers; a command waits for a place up to
 10 min (`--gpu-wait`), then scores on a box's CPU. (Until 2026-11-24 one run at a time:
 other agents' quicks held it most of the time and fell back to paid CPU scoring.)
@@ -467,7 +467,7 @@ before every batch.
 
 - **Scoring for dev measurement (quick, screen, final-check, train):** the local GPU scoring
   service, always (`aws_measure`: encodes on warm c8g boxes, VMAFx CUDA here,
-  3 commands at once in `nanocodec-gpu-score.slice`, CPUQuota 1600 %, MemoryMax 10G); no CPU
+  3 commands at once in `nanocodec-gpu-score.slice`, CPUQuota 1600 %, MemoryMax 20G); no CPU
   fallback: a full service for 10 min, or any guard, refuses the measurement.
 - **Packed x86 boxes** use the c7i/c6i pair; no c7a, m-family, 48xlarge or metal:
   - `aws_session.THROUGHPUT_X86_TYPES` = c7i.24xlarge, c6i.24xlarge.

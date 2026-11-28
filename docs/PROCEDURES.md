@@ -1101,7 +1101,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   standard decoder, checks it against the digests, and scores it. A point a round did not
   bring back is encoded here, and counted.
   - **One scoring service, shared by every agent.** Up to 3 commands score at once, in
-    one systemd slice (`nanocodec-gpu-score.slice`: CPUQuota 1600 %, MemoryMax 10G for them
+    one systemd slice (`nanocodec-gpu-score.slice`: CPUQuota 1600 %, MemoryMax 20G for them
     all), on one VMAFx server (`NC_VMAFX_SERVERS=1`) and 4 machine-wide GPU slots, each
     with an equal share of the workers; a batch runs 3 of its commands at once. A command
     starts only with 3 GiB of memory headroom per command in the slice (else it waits, then

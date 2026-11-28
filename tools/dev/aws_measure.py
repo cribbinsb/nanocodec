@@ -1582,7 +1582,11 @@ def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict 
     wait_s = (gpuscore.QUEUE_WAIT_MINUTES if wait is None else wait) * 60
     deadline = time.monotonic() + wait_s
     # memory in the slice for this command or batch to start
+    told = 0.0
     while (short := gpuscore.memory_reason(len(commands))) and time.monotonic() < deadline:
+        if time.monotonic() - told >= gpuscore.PLACE_PROGRESS_SECONDS:
+            told = time.monotonic()
+            say(f"waiting for memory in the scoring service: {short}")
         time.sleep(gpuscore.QUEUE_POLL_SECONDS)
     if short:
         return every(f"service memory: {short}")

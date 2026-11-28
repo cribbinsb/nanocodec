@@ -171,8 +171,10 @@ VRAM_POLL_SECONDS = 15
 #: and frame plumbing of scoring are CPU; 16 of the PC's 26 CPUs still leave 10 for agents.
 SCOPE_CPU_QUOTA = os.environ.get("NC_GPU_SCORE_CPU_QUOTA", "1600%")
 #: 10G since 2026-11-24 (coordinator: a 26-screen batch and other commands took the
-#: slice to 6.33 of its 6.44 GB).
-SCOPE_MEMORY_MAX = os.environ.get("NC_GPU_SCORE_MEMORY_MAX", "10G")
+#: slice to 6.33 of its 6.44 GB). 20G since 2026-11-28: with each command filling every GPU
+#: slot (worker_share) the slice held 8.5 of 10 GB and new commands waited, silently, for
+#: its headroom, while the PC had 53 GB available.
+SCOPE_MEMORY_MAX = os.environ.get("NC_GPU_SCORE_MEMORY_MAX", "20G")
 #: Memory a command may need in the slice (measured peaks 2026-11-24: a quick 1.25 GB, a
 #: final-check 3.0 GB, page cache included), and how many of a batch's commands run at
 #: once: a command or batch is admitted only while the slice has that much headroom for
