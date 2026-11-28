@@ -90,8 +90,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .screen import RUNG_PARAMS_FLAG
-from . import (checkrun, cloud, decision_cpu, heartbeat, interval, jreal, key_shares, levels,
-               levers, levers_ideas, pool)
+from . import (checkrun, cloud, decision_cpu, heartbeat, interval, jreal, key_shares, launch,
+               levels, levers, levers_ideas, pool)
 from .cbr import DEFAULT_INTRA_PERIOD
 from .budget import MAX_MINUTES
 from .cloud import RUN_CAP_MINUTES, pinned_tree
@@ -676,6 +676,8 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
     else:
         boxes = pack(arms, screen_sizes(base))
         print(f"  {round_summary(arms, boxes, base)}", flush=True)
+        launch.gate(f"train round: {len(arms)} arm(s) on {len(boxes)} box(es)",
+                    *round_estimate(boxes))
         print(f"  {len(boxes)} box(es): " + "; ".join(
             f"{len(b.screens)} screens ~{box_minutes(b.points):.0f} min" for b in boxes),
               flush=True)
@@ -1244,8 +1246,10 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--budget", type=float, default=4.0, help="USD cap per box (aws_measure)")
     r.add_argument("--max-rounds", type=int, default=DEFAULT_ROUNDS, help="--local rounds")
     r.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+    launch.add_arguments(r)
     r.set_defaults(run=run)
     args = p.parse_args(argv)
+    launch.adopt(getattr(args, "justify", None))
     cloud.check_fresh()
     results = args.run(args)
     # every finished unit is reported above; a unit left unjudged fails the run, last

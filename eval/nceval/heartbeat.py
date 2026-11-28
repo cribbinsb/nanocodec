@@ -88,8 +88,11 @@ class Heartbeat:
     """One job's heartbeat file (module doc). Thread-safe."""
 
     def __init__(self, job: str, planned: int = 0, directory: Path | None = None,
-                 clock=time.time, beat_seconds: float | None = BEAT_SECONDS):
-        """`beat_seconds` None: no background thread (tests write by hand)."""
+                 clock=time.time, beat_seconds: float | None = BEAT_SECONDS,
+                 tracks_progress: bool = True):
+        """`beat_seconds` None: no background thread (tests write by hand).
+        `tracks_progress` False: a job with no countable items (a remote command, a rented
+        box's session); the watchdog judges its life, time and spend, never a stall."""
         self.job, self._clock = job, clock
         safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in job)[:80]
         now = clock()
@@ -100,7 +103,15 @@ class Heartbeat:
                        "cmd": " ".join(sys.argv)[:300], "started": now, "updated": now,
                        "last_progress": now, "planned": planned, "done": 0, "skipped": 0,
                        "state": RUNNING, "detail": "", "waiting_on": None,
-                       "waiting_since": None, "expected_seconds": None, "reason": None}
+                       "waiting_since": None, "expected_seconds": None, "reason": None,
+                       "tracks_progress": tracks_progress,
+                       # the launch plan (nceval.launch): expected wall from the start,
+                       # USD, why it is that big, and who to tell when it overruns
+                       "expected_wall_seconds": None, "expected_usd": None,
+                       "justify": None, "owner": None,
+                       # spend so far: settled USD plus a running meter (USD/h since then)
+                       "spent_usd": 0.0, "spend_rate_usd_per_hour": 0.0,
+                       "spend_since": None}
         self._stop = threading.Event()
         self._write()
         if beat_seconds:
@@ -146,6 +157,44 @@ class Heartbeat:
                                    waiting_since=self._clock(),
                                    expected_seconds=expected_seconds)
             self._write()
+
+    def expect(self, minutes: float | None, usd: float | None = None,
+               justify: str | None = None, owner: str | None = None) -> dict:
+        """A launch plan (nceval.launch.gate): `minutes` more from now and `usd` more.
+        Plans of one job add up: a later stage's minutes extend the expected end (its
+        stages run in turn; sub-batches side by side only push it to the longest), its USD
+        adds. Returns the job's whole expectation."""
+        with self._lock:
+            if minutes is not None:
+                end = self._clock() - self._state["started"] + 60.0 * minutes
+                self._state["expected_wall_seconds"] = max(
+                    end, self._state["expected_wall_seconds"] or 0.0)
+            if usd is not None:
+                self._state["expected_usd"] = (self._state["expected_usd"] or 0.0) + usd
+            self._state["justify"] = justify or self._state["justify"]
+            self._state["owner"] = owner or self._state["owner"]
+            self._write()
+            return dict(self._state)
+
+    def spending(self, usd_per_hour: float) -> None:
+        """A meter from now (a box just launched at this price); 0 stops it."""
+        with self._lock:
+            self._settle()
+            self._state.update(spend_rate_usd_per_hour=usd_per_hour,
+                               spend_since=self._clock() if usd_per_hour else None)
+            self._write()
+
+    def spent(self, usd: float) -> None:
+        """The exact spend, once known (a session's billed cost): replaces the meter."""
+        with self._lock:
+            self._state.update(spent_usd=usd, spend_rate_usd_per_hour=0.0, spend_since=None)
+            self._write()
+
+    def _settle(self) -> None:
+        since = self._state["spend_since"]
+        if since is not None:
+            self._state["spent_usd"] += (self._state["spend_rate_usd_per_hour"]
+                                         * (self._clock() - since) / 3600)
 
     def fail(self, reason: str) -> None:
         """The job cannot go on: state failed, and an alert."""
@@ -210,6 +259,18 @@ class Heartbeat:
 
 _CURRENT: Heartbeat | None = None
 _CURRENT_LOCK = threading.Lock()
+
+
+def spent_so_far(beat: dict, now: float) -> float:
+    """A heartbeat record's USD so far: settled plus its running meter."""
+    since = beat.get("spend_since")
+    running = (beat.get("spend_rate_usd_per_hour") or 0.0) * (now - since) / 3600 if since else 0.0
+    return (beat.get("spent_usd") or 0.0) + running
+
+
+def existing() -> Heartbeat | None:
+    """The process's heartbeat if it has one (never makes one)."""
+    return _CURRENT
 
 
 def current(job: str | None = None) -> Heartbeat:

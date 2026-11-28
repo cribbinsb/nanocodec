@@ -55,8 +55,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import (checkrun, cloud, decision_cpu, heartbeat, interval, jreal, key_shares, levels,
-               levers, pool)
+from . import (checkrun, cloud, decision_cpu, heartbeat, interval, jreal, key_shares, launch,
+               levels, levers, pool)
 from .cbr import DEFAULT_INTRA_PERIOD, Bench, Family, Point
 from .clips import Clip
 from .config import load_paths
@@ -310,6 +310,8 @@ def quick(args: argparse.Namespace) -> dict:
           f"{checkrun.minutes(l1_cost[0] + sum(c[0] for c in probe_costs.values())):.1f}"
           f" min wall expected; abort after {DEADLINE_MINUTES:g} min",
           flush=True)
+    launch.gate(f"quick {args.codec}@{args.preset}", checkrun.minutes(
+        l1_cost[0] + sum(c[0] for c in probe_costs.values())))
     screen_args = l1_args(draw, cpu, k)
     started = time.monotonic()
     with checkrun.Deadline("nceval.quick", DEADLINE_MINUTES):
@@ -421,7 +423,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--json", help="write the report here (train add --quick-json reads it)")
     p.add_argument("--local", action="store_true",
                    help="measure here (default: a warm rented box, nceval.cloud)")
+    launch.add_arguments(p)
     args = p.parse_args(argv)
+    launch.adopt(args.justify)
     cloud.check_fresh()
     if not args.binary:  # the plan, the check and the box measure this one build
         args.binary = str(checkrun.landed_binary())

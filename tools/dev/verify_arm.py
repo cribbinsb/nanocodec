@@ -69,6 +69,10 @@ BOX_ROOT = "nightly"
 #: Boxes tried per run: a reclaimed box loses the run, which then starts again whole.
 ATTEMPTS = 2
 
+#: The cross build's expected wall time on the build box (nceval.launch): 4 runs to
+#: 2026-11-28 took 5.7 min.
+BUILD_EXPECT_MINUTES = 8
+
 
 def cross_build(tree: Path, stage: Path) -> None:
     """The aarch64 release CLI and nc-checkasm, built on the x86 build box, into stage/bin."""
@@ -79,6 +83,7 @@ def cross_build(tree: Path, stage: Path) -> None:
                f">/dev/null; {CROSS_LINKER_ENV} {cargo}")
     fetched = stage / "build"
     subprocess.run([str(NC_REMOTE), "run", "--worktree", str(tree), "--name", "verifier-arm",
+                    "--expect-minutes", str(BUILD_EXPECT_MINUTES),
                     "--fetch", f"target/{triple}/release/nanocodec",
                     "--fetch", f"target/{triple}/release/nc-checkasm",
                     "--fetch-to", str(fetched), "--", command], check=True)

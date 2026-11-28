@@ -13,7 +13,11 @@ alerts file and the user journal, never a window) on:
                1.5 x the time the tool said it should take;
   - DIED       a job whose process is gone (or whose file stopped updating: a box that
                shut itself down) before it finished;
-  - OVERRUN    more results than planned (done work being redone: a stale checkpoint).
+  - OVERRUN    more results than planned (done work being redone: a stale checkpoint);
+  - OVERTIME   a live job past launch.OVERRUN_FACTOR x the wall time its launch plan
+               expected (nceval.launch: every launch states one), and
+  - OVERSPEND  past that multiple of its expected USD; both name the job's owner (the
+               agent to tell) and its justification.
 
 With a 1-min timer every incident is alerted within STALL_SECONDS + 1 min = 9 min of its
 cause. An alert repeats every REALERT_SECONDS while the problem stays. Jobs not yet on
@@ -41,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
-from nceval import heartbeat  # noqa: E402
+from nceval import heartbeat, launch  # noqa: E402
 
 import janitor  # noqa: E402  (tools/dev: our data's measured growth)
 
@@ -110,10 +114,30 @@ def judge(beat: dict, now: float, alive=pid_alive, host: str | None = None) -> P
                                            f"{beat.get('waiting_on')} (limit {limit / 60:.0f})")
         return None
     idle = now - beat.get("last_progress", now)
-    if idle > STALL_SECONDS:
+    if beat.get("tracks_progress", True) and idle > STALL_SECONDS:
         return Problem("STALL", job, f"no progress for {idle / 60:.0f} min ({done} of {planned} "
                                      f"done; {beat.get('detail') or 'no detail'})")
     return None
+
+
+def over_plan(beat: dict, now: float) -> list[Problem]:
+    """A live job past OVERRUN_FACTOR x its launch plan's minutes or USD (nceval.launch)."""
+    if beat.get("state") in (heartbeat.DONE, heartbeat.FAILED):
+        return []
+    job = f"{beat.get('job')} (pid {beat.get('pid')})"
+    tell = (f"; owner {beat.get('owner') or 'unknown'}"
+            + (f"; justified: {beat['justify']}" if beat.get("justify") else ""))
+    factor, found = launch.OVERRUN_FACTOR, []
+    expected = beat.get("expected_wall_seconds")
+    ran = now - beat.get("started", now)
+    if expected and ran > factor * expected:
+        found.append(Problem("OVERTIME", job, f"running {ran / 60:.0f} min, over {factor:g}x "
+                                              f"its expected {expected / 60:.0f} min{tell}"))
+    usd, spent = beat.get("expected_usd"), heartbeat.spent_so_far(beat, now)
+    if usd and spent > factor * usd:
+        found.append(Problem("OVERSPEND", job, f"${spent:.2f} spent, over {factor:g}x its "
+                                               f"expected ${usd:.2f}{tell}"))
+    return found
 
 
 def read_beats(directory: Path) -> list[dict]:
@@ -135,6 +159,7 @@ def heartbeat_problems(directory: Path, now: float, alive=pid_alive) -> list[Pro
         problem = judge(beat, now, alive)
         if problem is not None:
             found.append(problem)
+        found += over_plan(beat, now)
     return found
 
 

@@ -209,12 +209,19 @@ def checkout(tree: Path, commit: str) -> None:
                    check=True)
 
 
+#: The nightly x86 checks' plan (nceval.launch): two runs to 2026-11-28 took 106 min.
+NIGHTLY_EXPECT_MINUTES = 110
+NIGHTLY_JUSTIFY = "the nightly full check set, once a day by design (no smaller check covers it)"
+
+
 def run_x86(tree: Path, out: Path) -> int:
     clips = [x for c in IDENTITY_CLIPS
              for x in ("--clip", str(DATA / f"clips/main/{c}.yuv"))]
     syncs = [x for s in X86_SYNC for x in ("--sync", str(DATA / s))]
     with out.with_name(f"{out.name}-run.log").open("w") as log:
         return subprocess.run([str(NC_REMOTE), "run", "--worktree", str(tree),
+                               "--expect-minutes", str(NIGHTLY_EXPECT_MINUTES),
+                               "--justify", NIGHTLY_JUSTIFY,
                                "--name", "verifier-nightly", "--require-data", *syncs, *clips,
                                "--fetch", "remote-out/nightly", "--fetch-to", str(out / "fetch"),
                                "--", "rm -rf remote-out/nightly; bash tools/ci/nightly_checks.sh x86"],

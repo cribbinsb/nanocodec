@@ -6,7 +6,9 @@ can expect right now (nceval.slots.available_slots: its fair share among the
 processes currently holding or queued for slots, capped by the idle cores),
 so contention is priced in. A run estimated over `MAX_MINUTES` is
 refused with suggested cuts unless `--over-budget` is given, which is logged
-to ~/nanocodec-data/run/over-budget.log.
+to ~/nanocodec-data/run/over-budget.log. The estimate is also the job's launch plan
+(nceval.launch.gate): recorded in its heartbeat, and past launch.JUSTIFY_MINUTES it
+needs a justification (`--justify` / NC_JUSTIFY).
 
 Cost model: `CPU_SECONDS_PER_MEGAPIXEL_FRAME` per megapixel-frame of a
 gated, natively scored point. Measured per process on streamed 720p
@@ -26,6 +28,7 @@ import datetime
 import os
 from pathlib import Path
 
+from . import launch
 from .slots import available_slots
 
 MAX_MINUTES = 30.0
@@ -60,6 +63,7 @@ def check(label: str, cpu_seconds: float, cuts: str, force: bool,
     if minutes <= MAX_MINUTES:
         if minutes > TARGET_MINUTES:
             print(f"budget: over the {TARGET_MINUTES:g}-min target; consider: {cuts}", flush=True)
+        launch.gate(label, minutes)
         return minutes
     if not force:
         raise OverBudget(f"refused: {label} is estimated at {minutes:.0f} min, over the "
@@ -71,4 +75,5 @@ def check(label: str, cpu_seconds: float, cuts: str, force: bool,
         out.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} pid={os.getpid()} "
                   f"{label}: {minutes:.0f} min forced\n")
     print(f"budget: OVER BUDGET ({minutes:.0f} min) forced with --over-budget; logged", flush=True)
+    launch.gate(label, minutes)
     return minutes

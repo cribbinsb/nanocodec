@@ -79,7 +79,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 import measure_image  # noqa: E402
 from aws_session import PULL_SECONDS, NoCapacity, RemoteFailure, fallbacks_after, say  # noqa: E402
-from nceval import fixedqp, gpuscore, heartbeat, levels, levers, pool, retention  # noqa: E402
+from nceval import fixedqp, gpuscore, heartbeat, launch, levels, levers, pool, retention  # noqa: E402
 from nceval.clipframes import clip_decoder, decode_command, decoder_environment  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import load_paths  # noqa: E402
@@ -1325,6 +1325,9 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     fitted, types = fit_to_run_cap(args, runs, commands, types, machine, session_factory)
     if fitted is not None:  # split across boxes
         return fitted
+    if not args.dry_run:
+        launch.gate(f"aws_measure {len(runs)} command(s) on {types[0]}",
+                    *box_plan(args, runs, types[0]))
     say(f"{' + '.join(f'{r.command.module} {r.command.sub or ""}'.strip() for r in runs)}: "
         f"{len(run.clips)} clips ({sum(p.stat().st_size for p in files) / 1e9:.1f} GB), "
         f"{len(run.arms)} builds, rotation {run.rotation}, ~{points} points: "
@@ -1417,6 +1420,18 @@ def fit_to_run_cap(args: argparse.Namespace, runs: list[Plan], commands: list[li
                                for g in groups))
     return run_sub_batches(args, [[commands[i] for i in g] for g in groups],
                            session_factory), largest_types
+
+
+def box_plan(args: argparse.Namespace, runs: list[Plan], instance_type: str
+             ) -> tuple[float, float]:
+    """(wall minutes, USD) a box job should take: its prepare and its planned run
+    (run_minutes) on the box's vCPUs; a command without a plan (a study's slices) its run
+    cap. USD at the home price per vCPU-hour (aws_warm.HOME_USD_PER_VCPU_HOUR)."""
+    import aws_warm
+    vcpus = aws_warm.type_vcpus(instance_type)
+    planned = all((r.command.module, r.command.sub) in GPU_COMMANDS for r in runs)
+    minutes = PREPARE_MINUTES + (run_minutes(runs, vcpus) if planned else args.run_minutes)
+    return minutes, minutes / 60 * vcpus * aws_warm.HOME_USD_PER_VCPU_HOUR
 
 
 def run_sub_batches(args: argparse.Namespace, groups: list[list[list[str]]],
@@ -1551,12 +1566,13 @@ def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict 
     prune_prebuilt()
     entries = [scoring_entry(argv) for argv in commands]
     budget = getattr(args, "budget", None)
-    planned = planned_rounds_usd([command for command, _, _ in entries])
+    minutes, planned = planned_rounds([command for command, _, _ in entries])
     say(f"planned encode rounds: one warm {ARM_FAMILY} box at a time, a first round of "
-        f"{len(entries)} command(s) ~${planned:.3f} (budget ${budget})")
+        f"{len(entries)} command(s) ~{minutes:.0f} min, ~${planned:.3f} (budget ${budget})")
     if budget is not None and planned > budget:
         raise SystemExit(f"the planned encode rounds (~${planned:.3f}) pass --budget "
                          f"${budget:g}: nothing launched")
+    launch.gate(f"aws_measure GPU-scored batch of {len(entries)}", minutes, planned)
     facts = run_scoring([(command, home) for command, home, _ in entries],
                         getattr(args, "tree_commit", None), budget, wait)
     results = []
@@ -1581,7 +1597,7 @@ def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict 
     return results
 
 
-#: The planned cost of a GPU batch's first round (`planned_rounds_usd`): a warm c8g box's
+#: The planned cost of a GPU batch's first round (`planned_rounds`): a warm c8g box's
 #: price with its root volume and IPv4 (docs/aws-cost-guide.md), a new box's launch and
 #: setup, and encodes per box-minute (c8g.8xlarge: 71,068 150-frame encodes an hour,
 #: 2026-11-24), at the points the commands plan (job_points) and their frames.
@@ -1623,12 +1639,15 @@ def report_phases(seconds: dict[str, float], budgets: dict[str, float]) -> list[
     return over
 
 
-def planned_rounds_usd(commands: list[Command]) -> float:
-    """What the first encode round of these commands should cost: one box, set up anew,
-    for their planned points (an upper estimate: a warm box needs no setup)."""
+def planned_rounds(commands: list[Command]) -> tuple[float, float]:
+    """(wall minutes, USD) the first encode round of these commands should take: one box,
+    set up anew, for their planned points, or the longest command's own critical path
+    (command_floor) when that is longer (an upper estimate: a warm box needs no setup)."""
     runs = [plan(Command.parse(c.argv()), i) for i, c in enumerate(commands)]
-    minutes = ROUND_SETUP_MINUTES + job_points(runs) / ROUND_ENCODES_PER_MINUTE
-    return ROUND_BOX_USD_PER_HOUR * minutes / 60
+    encoding = ROUND_SETUP_MINUTES + job_points(runs) / ROUND_ENCODES_PER_MINUTE
+    minutes = max(encoding, ROUND_SETUP_MINUTES + max(
+        (command_floor(r.command) for r in runs), default=0.0))
+    return minutes, ROUND_BOX_USD_PER_HOUR * encoding / 60
 
 
 def scoring_entry(argv: list[str]) -> tuple[Command, Path, dict]:

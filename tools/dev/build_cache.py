@@ -301,7 +301,8 @@ def remote_build(commit: str) -> Path:
             heartbeat.current().waiting(f"the build box gate build of {full[:SHORT]}",
                                         BUILD_EXPECTED_S)
             subprocess.run([str(NC_REMOTE), "run", "--worktree", str(REMOTE_TREE), "--name",
-                            "binary-for", "--fetch", f"target/gate/{SCORING_BINARY}",
+                            "binary-for", "--expect-minutes", str(BUILD_EXPECTED_S / 60),
+                            "--fetch", f"target/gate/{SCORING_BINARY}",
                             "--fetch-to", fetched, "--", "cargo", "build", "--profile", "gate",
                             "--quiet", "-p", "nanocodec-cli"],
                            check=True, stdout=sys.stderr)

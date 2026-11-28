@@ -536,7 +536,8 @@ def build_on_box(commit: str, machine: str, name: str, binary: Path,
         what = f"building {commit[:12]} for {machine} ({profile}) on the build box ({name})"
         say(what)
         heartbeat.current().waiting(what, BUILD_EXPECTED_S)
-        run_watched([str(NC_REMOTE), "run", "--name", name, "--fetch", path,
+        run_watched([str(NC_REMOTE), "run", "--name", name,
+                     "--expect-minutes", str(BUILD_EXPECTED_S / 60), "--fetch", path,
                      "--fetch-to", str(fetched), "--", build_command(machine, profile)],
                     what, BUILD_TIMEOUT_S, cwd=tree)
         heartbeat.current().waiting(None)

@@ -78,7 +78,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import (baseline_state, buildinfo, checkrun, cloud, decision_cpu, front_k, heartbeat,
-               levers, pool, tune)
+               launch, levers, pool, tune)
 from .bdrate import bd_rate
 from .codecs import Codec
 from .encoders.nanocodec import MEDIUM
@@ -585,7 +585,9 @@ def main() -> None:
     p.add_argument("--expect-commit",
                    help="fail at once unless --binary was built from this commit "
                         f"(also ${buildinfo.EXPECT_ENV}; nceval.buildinfo)")
+    launch.add_arguments(p)
     args = p.parse_args()
+    launch.adopt(args.justify)
     rung_argv = apply_rung(args)
     cpu_argv = resolve_cpu(args)
     args.k, args.k_source = cpu_charge(args)

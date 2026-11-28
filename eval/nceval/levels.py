@@ -55,8 +55,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import (buildinfo, cloud, decision_cpu, heartbeat, interval, jreal, key_shares, levers, pool,
-               singlepoint)
+from . import (buildinfo, cloud, decision_cpu, heartbeat, interval, jreal, key_shares, launch,
+               levers, pool, singlepoint)
 from .cbr import DEFAULT_INTRA_PERIOD, Bench, Family, Point, clip_targets
 from .clips import Clip
 from .codecs import Codec
@@ -741,7 +741,9 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--json", help="also write the report here")
     f.add_argument("--local", action="store_true",
                    help="measure here (default: a warm rented box, nceval.cloud)")
+    launch.add_arguments(f)
     args = parser.parse_args(argv)
+    launch.adopt(args.justify)
     if not cloud.runs_here(args.local):
         cloud.offload("nceval.levels", list(argv if argv is not None else sys.argv[1:]),
                       args.json, cloud.default_json("final-check"))

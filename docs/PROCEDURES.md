@@ -145,6 +145,30 @@ report; a new long-running tool wraps its main in `with heartbeat.current():` an
 `plan`/`progress`/`skip`/`waiting`/`fail`. Done means every planned item has a result or a
 skip with its reason; anything less exits non-zero.
 
+### Plan before launch: launch gates (owner, 2026-11-28)
+
+Every launch states its plan, and the shared tools enforce it (`eval/nceval/launch.py`):
+
+- **No expected wall time, no launch.** `nc-remote run` needs `--expect-minutes N` (or
+  `NC_EXPECT_MINUTES=N` from a wrapper); only `cargo build|check|clippy|fmt` and a
+  filtered `cargo test` (a test name or `--test NAME`) default, to 10 min. aws_measure,
+  `nceval.quick` / `screen` / `levels` (their budget estimate), `nceval.train run` (the
+  round's wall and $) and `fleet.py run` (`--target-minutes` and the approved envelope, or
+  a half-load plan's longest machine) take their printed estimate as the expectation.
+- **Over 15 min or $2, say why:** `--justify "why a smaller check will not do"` (or
+  `NC_JUSTIFY`); the job's estimates add up over its stages. A passed gate covers the jobs
+  it starts (a train's boxes, an offloaded screen's aws_measure, the command on the box):
+  they record their own estimate but are not refused again.
+- **Recorded and watched.** The plan (minutes, $, justification, owner: `NC_AGENT` or the
+  worktree's name; for nc-remote the job NAME) goes into the job's heartbeat and a line of
+  `run/heartbeats/launches.jsonl`; the watchdog alerts **OVERTIME** past 2x the minutes and
+  **OVERSPEND** past 2x the $, naming the owner. Each `aws_session` session meters its box
+  from launch against `SessionSpec.expected_usd`, else `NC_EXPECT_USD`, else its launching
+  job's planned wall time at the box's price.
+- **In a brief:** state the question, the smallest check that answers it, and its encodes,
+  boxes, wall time and $; pass the same numbers to the tools (`--expect-minutes`,
+  `--justify`). Calibrate from `nc-remote occupancy` and `launches.jsonl`, not guesses.
+
 ### Data retention
 
 Owner, 2026-11-21: "CLEARLY differentiate between files that are important to keep and
@@ -269,7 +293,9 @@ agent's ad-hoc job (builds, tests, clippy, callgrind, diagnostic encode loops,
 node dumps, model fits, conformance, fuzzing), goes through **`nc-remote run`**,
 THE way to run a heavy command: one command, this worktree synced, the clips it
 names sent with `--clip` (deleted on the box before it stops), results back with
-`--fetch`. `tools/dev/preset_identity.py` and `tools/dev/static_recovery.sh` run
+`--fetch`, and its expected wall time with `--expect-minutes` (refused without one, except
+the short cargo commands; "Plan before launch" above). `tools/dev/preset_identity.py` and
+`tools/dev/static_recovery.sh` run
 there by default (`--local` / `NC_LOCAL=1` here), and so does `land.sh --verify`:
 the verifier tree, landing conformance's clips and the verified-stream cache go
 up, the checks run on the box (JM, HM, VVdeC, aomdec, dav1d, vpxdec, avmdec,

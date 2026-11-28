@@ -445,10 +445,12 @@ def test_the_default_fleet_budget_follows_the_sized_fleet(tmp_path, monkeypatch)
     monkeypatch.setattr(fleet, "check_gate", lambda a: None)
     monkeypatch.setattr(fleet, "check_free_disk", lambda p: None)
     monkeypatch.setattr(fleet, "measured_durations", lambda b: {str(i): 600.0 for i in range(30)})
+    monkeypatch.setattr(fleet, "tools_version", lambda: "tools")
     monkeypatch.setattr(fleet, "Fleet", lambda a, todo, stop, planned=None:
                         (_ for _ in ()).throw(SystemExit(seen.update(a=a))))
     a = types.SimpleNamespace(run=run, series="c8i", boxes=0, target_minutes=30, vcpu_cap=1000,
-                              types=("c8i.2xlarge",), fleet_budget=None, budget=0.3)
+                              types=("c8i.2xlarge",), fleet_budget=None, budget=0.3,
+                              justify=None)
     try:
         fleet.run(a)
     except SystemExit:

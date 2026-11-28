@@ -75,6 +75,11 @@ LOAN_COLUMN = "key_loan_bits"
 FLEET_BOXES = 4
 TIMING_SESSIONS = 6
 TIMING_MACHINE = "c8a.large"
+#: The box plan job's launch plan (nceval.launch): no measured runs on record by
+#: 2026-11-28, so the run cap (nceval.cloud.RUN_CAP_MINUTES is 35); the launch ledger
+#: (heartbeats/launches.jsonl) and the watchdog's OVERTIME alerts will correct it.
+PLAN_REMOTE_PLAN = ("--expect-minutes", "35", "--justify",
+                    "a history chart plan: every encode of the plan, which a smaller run cannot stand in for")
 
 
 def frame_record(day: str) -> Path:
@@ -290,7 +295,7 @@ def plan_cmd(args: argparse.Namespace) -> None:
     clips = [c.yuv for c in chart.chart_clips(clipset)]
     box_clipset = "$HOME/" + str(Path(clipset).relative_to(Path.home()))
     command = [str(DATA / "bin/nc-remote"), "run", "--worktree", str(REPO),
-               "--name", f"history-plan-{args.day}", "--data", remote_store, "--fetch", remote_store,
+               *PLAN_REMOTE_PLAN, "--name", f"history-plan-{args.day}", "--data", remote_store, "--fetch", remote_store,
                "--data", str(sizes), "--fetch", f"~/{relative}",
                *(a for b in {base, *builds["families"].values()}
                  for a in ("--sync", str(BUILDS_ROOT / b))),

@@ -55,3 +55,13 @@ def private_heartbeats(monkeypatch, tmp_path):
     monkeypatch.setenv(heartbeat.HEARTBEAT_DIR_ENV, str(tmp_path / "heartbeats"))
     monkeypatch.setattr(heartbeat, "_CURRENT", None)
     monkeypatch.setattr(heartbeat, "alert_journal", lambda line: None)
+
+
+@pytest.fixture(autouse=True)
+def fresh_launch_plan(monkeypatch):
+    """A test starts with no launch plan in its environment (nceval.launch): a gate passed
+    in one test exports its justification and mark, which must not reach the next."""
+    from nceval import launch
+    for name in (launch.EXPECT_ENV, launch.JUSTIFY_ENV, launch.PLANNED_ENV):
+        monkeypatch.setenv(name, "")  # recorded first, so the delete is undone after the test
+        monkeypatch.delenv(name)

@@ -2,7 +2,8 @@
 """nc-remote: run heavy agent work (builds, tests, clippy, callgrind, conformance,
 fuzzing) on one shared AWS build box instead of the PC.
 
-    nc-remote run [--worktree DIR] [--name NAME] [--sync PATH ...] [--data PATH ...]
+    nc-remote run --expect-minutes N [--justify REASON] [--worktree DIR] [--name NAME]
+                  [--sync PATH ...] [--data PATH ...]
                   [--fetch PATH ...] [--fetch-to DIR] [--env KEY=VALUE ...] [--jobs N]
                   [--require-data]
                   -- COMMAND ...
@@ -25,6 +26,12 @@ the same place in the job's tree, any other path under ~ at the same place
 under the box's home; `--fetch` the same path to bring it back. A command
 that names a path the sync left out gets a warning. NAME defaults to the
 worktree's directory name.
+
+Plan before launch (owner, 2026-11-28; eval/nceval/launch.py): `run` refuses a command
+without an expected wall time (--expect-minutes, or NC_EXPECT_MINUTES from a wrapper),
+except cargo build/check/clippy/fmt and a filtered cargo test (10 min); over 15 min it
+also needs --justify. The run keeps a heartbeat on the PC (job `nc-remote-NAME`, owner
+NAME) with that expectation, and the watchdog alerts NAME's owner past twice it.
 
 Lifecycle (see also docs/PROCEDURES.md "Remote build box"):
 - One persistent box from an instant EC2 Fleet over INSTANCE_TYPES x every zone of
@@ -81,6 +88,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
+from nceval import heartbeat, launch  # noqa: E402
 from aws_session import (  # noqa: E402
     GP3_USD_PER_GB_MONTH, HOURS_PER_MONTH, PROJECT_TAG, PUBLIC_IPV4_USD_PER_HOUR, OWNER_TAG,
     WORK_DIR, AMI_PARAMETER, UBUNTU_RELEASE, SessionSpec, iso, ledger_row, public_ip, say,
@@ -1454,6 +1463,7 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
 def cmd_run(args) -> int:
     if not args.command:
         raise SystemExit("nc-remote run: no command (put it after --)")
+    minutes = launch.expected_minutes(args.expect_minutes, job_command(args.command))
     worktree = Path(args.worktree).expanduser().resolve()
     name = args.name or worktree.name
     commit = subprocess.run(["git", "-C", str(worktree), "rev-parse", "HEAD"],
@@ -1467,6 +1477,19 @@ def cmd_run(args) -> int:
             f"running on the overflow box")
         return subprocess.call([sys.executable, __file__, *sys.argv[1:]],
                                env={**os.environ, POOL_ENV: OVERFLOW})
+    beat = heartbeat.Heartbeat(f"nc-remote-{name}", tracks_progress=False)
+    try:
+        launch.gate(f"nc-remote {name}: {job_command(args.command)[:80]}", minutes,
+                    justify=args.justify, beat=beat, job_owner=name)
+        return run_retrying(aws, args, worktree, name, commit, dirty)
+    finally:
+        # the command's own status is the caller's to judge; the heartbeat carries the
+        # run's life and its time against the plan
+        beat.finish()
+
+
+def run_retrying(aws: Aws, args, worktree: Path, name: str, commit: str, dirty: str) -> int:
+    """The run, once more on a new box when its box went away under it (retry_after)."""
     status, box = run_once(aws, args, worktree, name, commit, dirty)
 
     def state() -> str:
@@ -1758,6 +1781,12 @@ def main() -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="cmd", required=True)
     run = commands.add_parser("run", help="run a command on the build box")
+    run.add_argument("--expect-minutes", type=float, metavar="N",
+                     help=f"the expected wall time (required, or {launch.EXPECT_ENV}; "
+                          f"cargo build/check/clippy/fmt and a filtered cargo test default to "
+                          f"{launch.SHORT_MINUTES:g}); the watchdog alerts past "
+                          f"{launch.OVERRUN_FACTOR:g}x it")
+    launch.add_arguments(run)
     run.add_argument("--worktree", default=".", help="the agent's worktree (default: cwd)")
     run.add_argument("--name", help="job directory on the box (default: the worktree's name)")
     run.add_argument("--sync", action="append", default=[], help="extra path under ~ to mirror")

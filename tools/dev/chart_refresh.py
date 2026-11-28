@@ -146,6 +146,11 @@ BUILDS_ROOT = "nanocodec-data/charts/builds"
 #: timing steps check every timed stream against the plan's bytes).
 BUILD_TREE = DATA / "worktrees" / "chart-build"
 BUILD_TARGET = DATA / "targets" / "chart-build"
+#: The box plan job's launch plan (nceval.launch): no measured runs on record by
+#: 2026-11-28, so the run cap (nceval.cloud.RUN_CAP_MINUTES is 35); the launch ledger
+#: (heartbeats/launches.jsonl) and the watchdog's OVERTIME alerts will correct it.
+PLAN_REMOTE_PLAN = ("--expect-minutes", "35", "--justify",
+                    "a chart refresh plan: every encode of the plan, which a smaller run cannot stand in for")
 SCORING_TREE = DATA / "worktrees" / "chart-build-gate"
 SCORING_TARGET = DATA / "targets" / "chart-build-gate"
 #: The gate build the landing verifier keeps warm (land.sh --verify): a clean one of COMMIT codes the same streams as our own scoring
@@ -697,7 +702,7 @@ class Refresh:
         # entries); the repository keeps the plan's record
         PLAN_STORE.mkdir(parents=True, exist_ok=True)
         store = f"~/{PLAN_STORE.relative_to(Path.home())}"
-        return [str(NC_REMOTE), "run", "--worktree", str(REPO), "--name",
+        return [str(NC_REMOTE), "run", "--worktree", str(REPO), *PLAN_REMOTE_PLAN, "--name",
                 f"chart-plan-{self.commit}", "--sync", str(build), "--data", store,
                 "--fetch", store,
                 *(a for tools in PLAN_TOOLS for a in ("--sync", str(tools))),

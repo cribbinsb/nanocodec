@@ -28,6 +28,12 @@ A session (`with Session(spec) as s:`):
      the cost (billed seconds x the AZ's spot price + root volume + public
      IPv4) and updates "Spent so far".
 
+Spend against the plan (owner, 2026-11-28; eval/nceval/launch.py): each session keeps a
+heartbeat (`aws-session-PURPOSE`) with its $ expectation (`SessionSpec.expected_usd`,
+else NC_EXPECT_USD, else the launching job's planned wall time at the box's price) and a
+meter at the box's price from launch; the watchdog alerts the job's owner once the spend
+passes twice the expectation. The exact cost replaces the meter at cleanup.
+
 Remote work runs detached (nohup) and is polled, so a dropped SSH link does
 not lose it; files move as tar streams over SSH.
 """
@@ -46,6 +52,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -205,6 +212,13 @@ class SessionSpec:
     #: when the region has one; else the stock Ubuntu image (measure_image: the baked
     #: measurement image).
     image_tags: dict[str, str] = field(default_factory=dict)
+    #: What this session should cost (USD): the watchdog alerts past twice it. None: from
+    #: EXPECT_USD_ENV, else the launching job's plan (Session.expected_usd).
+    expected_usd: float | None = None
+
+
+#: A wrapper's per-session $ expectation for the sessions it starts.
+EXPECT_USD_ENV = "NC_EXPECT_USD"
 
 
 def fallbacks_after(instance_type: str, ladder: tuple[str, ...] = THROUGHPUT_X86_TYPES
@@ -299,6 +313,7 @@ class Session:
                        f"cap ${max(c.cap for c in candidates):.2f}",
                        replace(self.spec, instance_type=names))
             self.launch(candidates)
+            self.start_meter()
             release_launch_lock(getattr(self, "_launch_lock", None))
             self.wait_for_ssh()
         except BaseException:
@@ -319,6 +334,44 @@ class Session:
             for sig, handler in getattr(self, "_previous_handlers", {}).items():
                 signal.signal(sig, handler)
 
+    # --- spend against the plan (module doc) -----------------------------------------
+
+    def start_meter(self) -> None:
+        """This session's heartbeat: its $ expectation and a meter at the box's price."""
+        # here: a box imports this module without eval/
+        eval_dir = str(Path(__file__).resolve().parents[2] / "eval")
+        if eval_dir not in sys.path:
+            sys.path.insert(0, eval_dir)
+        from nceval import heartbeat
+        job = heartbeat.existing()
+        self.beat = heartbeat.Heartbeat(f"aws-session-{self.spec.purpose}",
+                                        tracks_progress=False)
+        expected = self.expected_usd(job.snapshot() if job else {})
+        if expected is None:
+            say("no $ expectation for this session (SessionSpec.expected_usd, "
+                f"{EXPECT_USD_ENV} or a launch plan): no overspend alert")
+        self.beat.expect(None, expected, owner=job.snapshot().get("owner") if job else None)
+        self.beat.spending(self.cost(self.price or 0.0, 1.0))
+
+    def expected_usd(self, plan: dict) -> float | None:
+        """The spec's, else EXPECT_USD_ENV, else the launching job's planned wall time
+        (`plan`: its heartbeat record) at this box's price."""
+        if self.spec.expected_usd is not None:
+            return self.spec.expected_usd
+        if os.environ.get(EXPECT_USD_ENV):
+            return float(os.environ[EXPECT_USD_ENV])
+        wall = plan.get("expected_wall_seconds")
+        return self.cost(self.price or 0.0, wall / 3600) if wall else None
+
+    def stop_meter(self, cost: float | None = None) -> None:
+        beat = getattr(self, "beat", None)
+        if beat is None:
+            return
+        if cost is not None:
+            beat.spent(cost)
+        beat.finish()
+        self.beat = None
+
     # --- a session that outlives its process (aws_warm: a warm measurement box) -----
 
     #: What `detach` keeps: enough for `attach` to ssh to the box and to clean it up.
@@ -328,6 +381,7 @@ class Session:
     def detach(self) -> dict:
         """Leave the box running past this process: its record (see `attach`). The
         caller owns it from here (aws_warm: an idle timer on the box, a reap here)."""
+        self.stop_meter()  # the warm box's spend is the registry's, not this job's
         release_launch_lock(getattr(self, "_launch_lock", None))
         for sig, handler in getattr(self, "_previous_handlers", {}).items():
             signal.signal(sig, handler)
@@ -789,6 +843,7 @@ class Session:
                 self.egress_bytes / 1e9 * EGRESS_USD_PER_GB
             ledger_row(self.row_resources(), "ended", iso(start), iso(ended), f"${cost:.2f}",
                        self.spec, spent=cost)
+            self.stop_meter(cost)
             say(f"session cost ${cost:.2f} ({(ended - start).total_seconds() / 60:.1f} min "
                 f"at ${self.price:.4f}/h)")
         elif self.group_id or self.key_name:
@@ -1458,5 +1513,4 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    import sys
     main(sys.argv[1:])

@@ -607,7 +607,13 @@ verify_part() {
     done
     rm -rf "$fetched"
     mkdir -p "$verified"
-    "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" \
+    # the part's launch plan (eval/nceval/launch.py), from the box's job records to
+    # 2026-11-28: streams p90 3.9 min (max 8.2), tests p90 22 (max 39)
+    local plan=(--expect-minutes 6)
+    if [[ "$part" == tests ]]; then
+        plan=(--expect-minutes 22 --justify "the landing's Rust and conformance tests: the required post-landing verify")
+    fi
+    "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" "${plan[@]}" \
         --env "NC_VERIFY_SCOPE=$(base64 -w0 <<<"$scope")" \
         --require-data "${changed[@]}" --env NC_CHECK_STRICT=1 --env NC_CHECKASM_REQUIRE=avx2,avx512 \
         --sync "$verified" --fetch "~/$cache" "${corpora[@]}" \

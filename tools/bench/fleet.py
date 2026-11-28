@@ -55,7 +55,7 @@ from typing import Callable
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
-from nceval import fairness, heartbeat  # noqa: E402
+from nceval import fairness, heartbeat, launch  # noqa: E402
 import localscore  # noqa: E402  (beside this file)
 from aws_session import (BudgetExceeded, NoCapacity, RemoteFailure, Session,  # noqa: E402
                          SessionSpec, SharedClients, say)
@@ -1618,6 +1618,27 @@ def check_gate(a) -> None:
     record_gate("ungated", run=str(a.run), reason=a.ungated, refusal=why)
 
 
+def approved_envelope(tools: str, log: Path = GATE_LOG) -> float | None:
+    """The latest approved preflight envelope (USD) for tools version `tools`, if any."""
+    records = [json.loads(line) for line in (log.read_text().splitlines() if log.exists()
+                                             else []) if line.strip()]
+    envelopes = [r["envelope"] for r in records
+                 if r.get("kind") == "approval" and r.get("tools") == tools]
+    return envelopes[-1] if envelopes else None
+
+
+def plan_launch(a, minutes: float, usd: float) -> heartbeat.Heartbeat | None:
+    """The run's launch plan (nceval.launch): the wall time it is sized for and its approved
+    envelope (else its fleet budget), binding: over the gate's limits it needs --justify,
+    and the watchdog alerts past twice either. A rehearsal is planned by the run it
+    rehearses (check_gate)."""
+    if getattr(a, "rehearsal", False):
+        return None
+    beat = heartbeat.Heartbeat(f"fleet-run-{a.series}-{a.run.name}", tracks_progress=False)
+    launch.gate(f"fleet run {a.run.name} ({a.series})", minutes, usd, a.justify, beat)
+    return beat
+
+
 def run(a) -> None:
     """BP-3.11: `--boxes` slots as threads of this process, each serving queue units and
     replacing its lost boxes; then the merge. Jobs left unsettled (budget reached, a refusal)
@@ -1636,6 +1657,8 @@ def run(a) -> None:
                              BOX_VCPUS.get(a.types[0], 8))
     if a.fleet_budget is None:  # after sizing (review #9: before it, 0 boxes gave $0)
         a.fleet_budget = 1.5 * a.boxes * a.budget
+    beat = plan_launch(a, a.target_minutes,
+                       approved_envelope(tools_version()) or a.fleet_budget)
     say(f"{len(todo)} jobs, {sum(j['expected_s'] for j in todo) / 3600:.1f} expected encode-hours "
         f"(longest {max((j['expected_s'] for j in todo), default=0):.0f} s) on {a.boxes} boxes")
     stop = threading.Event()
@@ -1648,6 +1671,9 @@ def run(a) -> None:
     left = len(missing([a.run], a.series))
     say(f"{a.series}: {len(jobs) - left} of {len(jobs)} jobs valid; fleet spend about "
         f"${fleet.spent:.2f} (the ledger books the exact cost); records in {base}")
+    if beat:
+        beat.spent(fleet.spent)
+        beat.finish()
     if fleet.failure:
         raise SystemExit(f"refused: {fleet.failure}")
     if failed_slots:
@@ -2083,6 +2109,8 @@ def run_half(a) -> None:
             for j in json.loads((a.run / "jobs.json").read_text()) if j["id"] in plan["jobs"]}
     checks = wholebox.check_jobs(list(jobs.values()))
     work = wholebox.Assignments(plan)
+    beat = plan_launch(a, (wholebox.SETUP_S + longest) / 60, approved_envelope(tools_version())
+                       or len(plan["machines"]) * a.budget)
     started = datetime.datetime.now(datetime.timezone.utc).strftime("%H%M%S")
     base = a.run / "series" / a.series
     base.mkdir(parents=True, exist_ok=True)
@@ -2126,12 +2154,16 @@ def run_half(a) -> None:
     failed = drive(logs, machine_slot)
     if claimed_elsewhere(a.run, a.series):
         say(f"{a.run.name}: served by another machine's chain ({run_claim(a.run, a.series)})")
+        if beat:
+            beat.finish()
         return
     merge(a.run, a.series)
     left = {i: work.remaining(i) for i in logs if work.remaining(i)}
     if failed or left:
         raise SystemExit(f"refused: machines {failed} failed; unsettled families {left}")
     say(f"{a.series}: every planned family settled; records in {base}")
+    if beat:
+        beat.finish()
 
 
 #: `status` measures each stage's rate over this window.
@@ -2609,6 +2641,7 @@ def add_run_args(rn) -> None:
     rn.add_argument("--ungated", metavar="REASON",
                     help="(run) launch without a rehearsal and approval for this tools commit; "
                          "printed and recorded (RCA R1)")
+    launch.add_arguments(rn)
     rn.add_argument("--plan", help="the plan's name: boxes are tagged Purpose bench-<plan>, so "
                                    "its spend is its own ledger rows (RCA R6)")
     rn.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP,
