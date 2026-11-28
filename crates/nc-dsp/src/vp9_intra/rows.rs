@@ -23,13 +23,13 @@
 
 use nc_common::{BitDepth, Sample};
 
-use super::{MAX_SIDE, Vp9IntraEdges, Vp9IntraMode, avg2, avg3, dc_value};
+use super::{Vp9IntraEdges, Vp9IntraMode, avg2, avg3, dc_value};
 
 /// Longest border: D153's `2s` interleaved left averages plus `s − 2`.
 const BORDER_STRIPS: usize = 3;
-const MAX_BORDER: usize = BORDER_STRIPS * MAX_SIDE;
 
-/// Predict into `out` (row stride `side`).
+/// Predict into `out` (row stride `side`), dispatching `side` to a compile-time
+/// constant so row copies, fills, and border buffers specialize cleanly.
 #[inline(always)]
 pub(super) fn predict<T: Sample>(
     mode: Vp9IntraMode,
@@ -38,7 +38,13 @@ pub(super) fn predict<T: Sample>(
     out: &mut [T],
     depth: BitDepth,
 ) {
-    predict_rows::<T, MAX_BORDER>(mode, side, n, out, depth);
+    match side {
+        4 => predict_rows::<T, { BORDER_STRIPS * 4 }>(mode, 4, n, out, depth),
+        8 => predict_rows::<T, { BORDER_STRIPS * 8 }>(mode, 8, n, out, depth),
+        16 => predict_rows::<T, { BORDER_STRIPS * 16 }>(mode, 16, n, out, depth),
+        32 => predict_rows::<T, { BORDER_STRIPS * 32 }>(mode, 32, n, out, depth),
+        _ => unreachable!("validated VP9 intra side"),
+    }
 }
 
 #[inline(always)]
@@ -81,13 +87,7 @@ pub(super) fn predict_high(
     out: &mut [u16],
     depth: BitDepth,
 ) {
-    match side {
-        4 => predict_rows::<_, { BORDER_STRIPS * 4 }>(mode, 4, edges, out, depth),
-        8 => predict_rows::<_, { BORDER_STRIPS * 8 }>(mode, 8, edges, out, depth),
-        16 => predict_rows::<_, { BORDER_STRIPS * 16 }>(mode, 16, edges, out, depth),
-        32 => predict_rows::<_, { BORDER_STRIPS * 32 }>(mode, 32, edges, out, depth),
-        _ => unreachable!("validated VP9 intra side"),
-    }
+    predict(mode, side, edges, out, depth);
 }
 
 /// Row `r` is `border[start(r)..start(r) + side]`.

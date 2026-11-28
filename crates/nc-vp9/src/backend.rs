@@ -2665,15 +2665,25 @@ impl Vp9Backend {
                 let first = recon::tx_blocks(plane, block.x, block.y, block.size(), estimate_tx)
                     .next()
                     .expect("a block has transform blocks");
+                let side = first.tx.side();
+                let neighbours = crate::intra_pred::gather(
+                    &recon.plane(first.plane).view(),
+                    first.x,
+                    first.y,
+                    side,
+                    first.edges(row > 0, col > 0),
+                );
+                let src = source
+                    .plane(first.plane)
+                    .region(first.x as isize, first.y as isize, side, side)
+                    .expect("transform block inside the source");
                 let cost = |mode: IntraMode| {
-                    let distortion = recon::intra_prediction_cost(
+                    let distortion = recon::intra_prediction_cost_with_edges(
                         &self.dsp,
-                        recon,
-                        source,
-                        &first,
+                        &neighbours,
+                        &src,
+                        side,
                         (mode, metric),
-                        row > 0,
-                        col > 0,
                     );
                     distortion as f32 + bit_weight * costs[mode as usize]
                 };

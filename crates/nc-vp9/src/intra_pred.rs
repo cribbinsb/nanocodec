@@ -36,7 +36,13 @@ pub(crate) struct Edges {
 
 /// The edge samples of the `side`x`side` block at `(x, y)`: above-left,
 /// the row above extended to twice the side, and the left column.
-fn gather(recon: &PlaneView<'_>, x: usize, y: usize, side: usize, edges: Edges) -> Vp9IntraEdges {
+pub(crate) fn gather(
+    recon: &PlaneView<'_>,
+    x: usize,
+    y: usize,
+    side: usize,
+    edges: Edges,
+) -> Vp9IntraEdges {
     let mut above = [BASE_ABOVE; 2 * MAX_SIDE + 1];
     let mut left = [BASE_LEFT; MAX_SIDE];
     if edges.top {
@@ -52,8 +58,15 @@ fn gather(recon: &PlaneView<'_>, x: usize, y: usize, side: usize, edges: Edges) 
         above[0] = if edges.left { row[x - 1] } else { BASE_LEFT };
     }
     if edges.left {
-        for (i, sample) in left[..side].iter_mut().enumerate() {
-            *sample = recon.row(y + i)[x - 1];
+        let data = recon.data();
+        let stride = recon.stride();
+        let col = x - 1;
+        let end = (y + side - 1) * stride + col + 1;
+        let data = &data[..end];
+        let mut offset = y * stride + col;
+        for sample in &mut left[..side] {
+            *sample = data[offset];
+            offset += stride;
         }
     }
     Vp9IntraEdges {
