@@ -1404,7 +1404,9 @@ mod preset_tests {
     fn av1_fast_uses_adaptive_chroma_and_residual_rejection() {
         let fast = nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap();
         for (name, expected) in [
-            ("av1.chroma_delta_q", -24.0),
+            // the finer offset ramps in by quantiser (83bb61993): 0 plus -24 coarse
+            ("av1.chroma_delta_q", 0.0),
+            ("av1.chroma_delta_q_coarse", -24.0),
             ("av1.chroma_noise_scale", 2.0),
             ("av1.transform_rd_skip", 2.0),
             ("av1.pre_tx_skip", 1.0),
