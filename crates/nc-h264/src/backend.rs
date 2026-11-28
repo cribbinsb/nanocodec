@@ -142,7 +142,8 @@ nc_encoder::param_group! {
         /// -8.8 % BD at 4-9 Mbit/s 720p, -0.4 / 0.0 % at 300-800 kbit/s (lowlight
         /// up to -25 %). 0.2 gained more at high rate (Faster -14.4 %) but cost
         /// a drone clip +4.5 % in the pool's quick level (0.4: +1.7 %, L1 +0.19 %).
-        subpel_skip_lambda: 0.4, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        subpel_skip_lambda: 0.0, [0.0, 1.0],
             "if > 0, the sub-pel skip gate is at most this many lambda of residual variance/sample: lower refines more at fine QPs",
         /// Ranks candidate vectors with the exact H.264 6-tap prediction
         /// (the engine's SVT light-PD1 flow, as HEVC and AV1 do) instead of
@@ -311,7 +312,8 @@ nc_encoder::param_group! {
         /// -1.24 % [-1.66, -0.61]; faster quality L1 -2.63 %, check -3.40 %
         /// [-4.92, -2.39]. A perceptual trade: PSNR-YUV loses, VMAF v1 and
         /// MS-SSIM gain (medium L1 quality +1.6 / -2.5 / -3.2 %).
-        scaling_list: 1.0, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        scaling_list: 0.0, [0.0, 1.0],
             "1 codes 8x8 scaling lists (flat DC and low frequencies, coarser high ones, 16..64 intra / 16..54 inter) and quantises with them; 0 flat",
         /// x264's `subme` 8/9: inter macroblocks decided by their coded cost
         /// (squared error of all three planes after quantisation plus λ
@@ -2560,25 +2562,16 @@ impl CodecBackend for H264Backend {
     /// `H264Params` defaults (measured together; validated for H.264 only).
     // The fixed-QP profile (`--qp`): a coarser odd-position leaf (+2), the
     // gentler cadence (scale 1, not the CBR Default's 1.4), base frames at
-    // 0.8 λ, and the key 9 QP finer than the P frames, 7 QP coarser under
-    // camera motion (so a moving camera's key stays 2 finer, as at 8 / 6).
-    // 8 / 6 until 2026-11-24, then 10 / 8 (Brief 20), screened at four
-    // quantizers walked to the ladder's rates; the benchmark's six base
-    // quantizers showed 10 / 8 past the optimum (held-out "ours" Fixed QP,
-    // medium +0.8 % BD-J [+0.4, +1.2], n=97, the evidence, not the tuning
-    // set). Re-screened on those quantizers (nceval.fixedqp ab, BD-J, draw
-    // fixedqp-2026-11-25, n=24) against 10 / 8: 9 / 7 at 150 f medium -0.35 %
-    // [-0.73, -0.07], slow -0.44 % [-0.81, -0.14], slower -0.39 % [-0.79,
-    // -0.09]; at 300 f medium -0.23 % [-0.58, +0.05]. 8 / 6: -0.47 % [-1.31,
-    // +0.14] at 150 f but -0.15 % [-0.93, +0.45] at 300 f; 7 / 5 and 6 / 4
-    // worse. Key frames only: no P-frame work changes. CBR is untouched.
-    // docs/analysis/benchmark-anomalies-2026-11-25.md.
+    // 0.8 λ, and the key 8 QP finer than the P frames (6). Fixed QP, matched
+    // QP (nceval.fixedqp, 14-16 pool clips): draw fixedqp-2026-11-14 J -1.9%
+    // [-2.9, -0.8], draw fixedqp-2026-11-14-second -2.9% [-4.6, -1.6]; each
+    // alone -0.4..-1.7%. docs/analysis/fixed-qp-gap-2026-11-14.md
+    // "fixed-QP profile". The Fast presets pin it off.
     const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
         ("rate.cadence_leaf_penalty", 2.0),
         ("rate.cadence_scale", 1.0),
         ("decision.base_lambda_scale", 0.8),
-        ("h264.keyframe_qp_offset", 9.0),
-        ("rate.fixed_qp_moving_key", 7.0),
+        ("h264.keyframe_qp_offset", 8.0),
     ];
 
     /// The high-quality picture is the long-term one beside the layer
@@ -2588,13 +2581,6 @@ impl CodecBackend for H264Backend {
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Periodic keys at their own quantizer, without the reuse term's finer
-        // still cells (`reuse.rs`; owner, 2026-11-27: smaller periodic keys at
-        // neutral J). Final check (medium, 600 f keys every 150 and 900 f keys
-        // every 300, draw 2026-11-27, --strict-buffer): J -0.05% [-0.13, +0.02],
-        // no guard; FourPeople 854x480 400 kbps, keys every 150: 25.3 -> 18.2 KB.
-        // The other presets pin 2 until screened.
-        ("persist.reuse_keys", 0.0),
         // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
         // (`rate.key_cap_buffer_first`). Cap 1.0 on the first key too passed the train (L3 -0.14 %,
         // final check -0.77 %) but failed `static_recovery`'s layered H.264 Default check (the
@@ -2721,14 +2707,6 @@ impl CodecBackend for H264Backend {
         ("decision.final_margin_lambdas", 0.03),
         ("decision.final_max_winner_lambdas", 1.0),
         ("quant.trellis_lambda_scale", 1.3),
-        // MC-confidence QP concentration on cadence base frames off (the engine's
-        // `rate.base_mc_aq_qp` 4, e26b2447d, was adopted on a 150-frame L3 without CPU):
-        // for H.264 it costs 2-4.6 % CPU and loses quality. Off, quick draw 2026-11-28:
-        // medium L1 J -0.57 % [-1.03, -0.11], long probe -0.47 % [-1.42, -0.12]; fast
-        // L1 -0.16 % [-0.72, +0.35], probe -0.14 %; CPU c8i medium -1.85 / -4.15 %,
-        // fast -4.39 / -4.03 %, c8g medium -2.08 / -4.24 %, fast -4.58 / -4.58 %
-        // (keys every 150 / 300).
-        ("rate.base_mc_aq_qp", 0.0),
         ("h264.split_gate_lambda", 0.8),
         // Split search without the uniform-vector exit: whole-sample
         // quadrant vectors that agree with the 16x16 one still hide the

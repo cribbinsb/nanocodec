@@ -192,7 +192,12 @@ mod tests {
     use super::*;
     use crate::config::{FrameRate, StreamSignal};
 
-    fn config(codec: Codec, params: ParamOverrides) -> EncoderConfig {
+    /// An encoder configuration that writes the message unless the test sets
+    /// `stream.encoder_info`.
+    fn config(codec: Codec, mut params: ParamOverrides) -> EncoderConfig {
+        if !params.contains("stream.encoder_info") {
+            params.set("stream.encoder_info", 1.0);
+        }
         EncoderConfig {
             codec,
             width: 64,

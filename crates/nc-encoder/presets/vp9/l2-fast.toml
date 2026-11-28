@@ -19,11 +19,7 @@ vp9.partial_forward = 1
 quant.trellis = 0
 quant.trellis_key = 0
 vp9.shave_gap = 8
-# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md section 7): depth removal and the partial forward transform
-# stop below relative quantizer 0.5 (qindex 128) as on the single-layer rungs: at every quantizer
-# they capped high-rate quality. L2T1 4-9 Mbit/s 720p BD -14 % (partial forward) and -3 % (depth removal), 300-800 kbit/s -0.5 %.
-planner.depth_removal_min_quantizer = 0.5
-gate.partial_transform_min_quantizer = 0.5
+planner.depth_removal_min_quantizer = 0
 vp9.intra_mode_estimate = 0
 vp9.inter_tx_split_spread = 1.531264569929075
 vp9.inter_rounding_divisor = 4.501006167285609
@@ -36,7 +32,6 @@ rate.cadence_scale = 1.3021137320565115
 planner.depth_removal_th_32_16 = 44.603320351213426
 vp9.keyframe_step_permille = 277.3997809563062
 vp9.chroma_delta_q = -6
-vp9.chroma_delta_q_coarse = 0
 decision.intra_gate_variance = 49.0420171397338
 vp9.chroma_delta_gap_slope = 0
 spatial.layers = 2
@@ -96,8 +91,5 @@ analysis.zero_gate_cell = 64
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# Periodic keys at the engine's stillness-adaptive cap (`rate.key_cap_buffer` 0.4 to
-# `rate.key_cap_buffer_still` 1.0, owner 2026-11-27); the first key keeps this rung's 0.8.
-rate.key_cap_buffer_first = 0.8
-# The split override (2026-11-27) is not screened on this layered preset: the old value.
-planner.split_override = 0
+# rate.key_cap_buffer 1.0 for periodic keys (VP9 / AV2 default since 2026-11-22) not screened on this rung.
+rate.key_cap_buffer = 0.8

@@ -366,7 +366,8 @@ param_group! {
         /// H.264's partition gates. On for every codec and preset: the demo's
         /// scrolling-text scene gained 5-10 dB luma on every rung with an
         /// inter floor (ledger `shared-split-override-past-early-no-split-exits`).
-        split_override: 1.0, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        split_override: 0.0, [0.0, 1.0],
             "1 splits any block whose quadrants' motion-search vectors differ by `planner.split_override_samples` whole samples and whose quadrants at their own vectors have at most `planner.split_override_sad_share` of its SAD, past the inter floor, depth removal, the split decision and H.264's partition gates (`split_override.rs`): screen text whose rows snap apart; 0 leaves those exits as they are",
         split_override_samples: 1.0, [1.0, 16.0],
             "with `planner.split_override`: whole samples two quadrant vectors must differ by: higher opens only on larger relative motion",
@@ -1398,7 +1399,8 @@ param_group! {
         // DEFAULT_PARAMS).
         // Long single-key runs (1200 f, 3 clips x 4 rungs): AV1 J -1.10 %,
         // H.264 -1.44 %, peak <= 1.15 buffers, no drift.
-        key_cap_buffer: 0.4, [0.0, 4.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        key_cap_buffer: 1.0, [0.0, 4.0],
             "rate control: most bits any periodic key may take, as a multiple of the buffer (0 = none): lower keeps mid-stream keys from filling the receiver's buffer",
         /// The first key apart (1.0 by default; 0 falls back to `key_cap_buffer`).
         /// Why the first key and not a key-distance term: the first key has no
@@ -1407,18 +1409,21 @@ param_group! {
         /// causal R2 refinement; keeping `key_cap_buffer_first = 1.0` leaves
         /// single-key 150-frame streams unchanged while periodic keys use the
         /// tighter `key_cap_buffer` -> `key_cap_buffer_still` schedule.
-        key_cap_buffer_first: 1.0, [0.0, 4.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        key_cap_buffer_first: 0.0, [0.0, 4.0],
             "rate control: most bits the stream's first key may take, as a multiple of the buffer (0 = `rate.key_cap_buffer`): lower starts coarser and quicker, apart from the periodic keys' cap",
         // Stillness-adaptive periodic-key cap (600f 1/150+1/300, n=24, --strict-buffer, 2026-11-27):
         // 0.40 -> 1.00 via fixed_camera(still_share) vs flat 1.0: AV1 J -0.29% [-0.76, +0.13],
         // AV2 -0.12% [-0.32, +0.09], HEVC +0.02% [-0.40, +0.43], H.264 +0.15% [-0.25, +0.64],
         // VVC +0.35% [-0.09, +0.78], VP9 +0.42% [+0.12, +0.75] (0 guards on all 6 codecs).
-        key_cap_buffer_still: 1.0, [0.0, 4.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        key_cap_buffer_still: 0.0, [0.0, 4.0],
             "rate control: periodic-key buffer cap lifted linearly toward this multiple on fixed-camera scenes (`still_share > 0.8`, via `fixed_camera(still_share)`) so static GOPs avoid the two-stage re-quantization tax while moving/talking-head scenes keep the tighter `rate.key_cap_buffer` (0 = off)",
         // Causal R2 first-key refinement (L3 n=98, 150f, --strict-buffer, 2026-11-26):
         // H.264 J -1.15% [-1.40, -0.33], VVC -0.83% [-1.15, -0.27], AV1 -0.50% [-0.84, -0.10]
         // (0 guards); HEVC -0.97% [-1.37, -0.28] (1-clip 10s pulse f=450 1-QP boundary flip).
-        key_cap_frames_first: 12.0, [0.0, 60.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        key_cap_frames_first: 0.0, [0.0, 60.0],
             "rate control: most bits the stream's first key may take, in mean frames (0 = off)",
         // Off: CBR GOP 60 (2 s), 150 f, 6 TRAIN clips, 0.3 vs off,
         // PSNR/VMAF BD: H.264 +1.8/+1.4% (overrun frames 7 -> 17), VP9
@@ -1489,47 +1494,60 @@ param_group! {
             "rate control, with `rate.key_repay_still_seconds`: share of unchanged 8x8 blocks below which a key repays over `rate.key_repay_seconds`",
         key_repay_still_full: 0.9, [0.0, 1.0],
             "rate control, with `rate.key_repay_still_seconds`: share of unchanged 8x8 blocks from which a key repays over the still horizon",
-        first_key_keep_loan: 1.0, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        first_key_keep_loan: 0.0, [0.0, 1.0],
             "rate control, with `rate.key_cap_frames_first`: share of uncapped first-key loan to keep scheduled so saved frame-0 bits flow to early inter frames",
-        first_key_refine_qp: 9.0, [0.0, 18.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        first_key_refine_qp: 0.0, [0.0, 18.0],
             "rate control: causal frame-1 per-block MC refinement QP budget relative to capped frame 0 (0 = off)",
-        first_key_refine_frame: 2.0, [1.0, 4.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        first_key_refine_frame: 1.0, [1.0, 4.0],
             "rate control, with `rate.first_key_refine_qp`: refinement schedule (1 = R1 only, 2 = R2 only after normal P1, 3 = split: certain blocks in R1, remaining consistent blocks in R2)",
         first_key_refine_from: 0.5, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness below which refinement weight is 0",
         first_key_refine_full: 0.85, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness at which refinement weight reaches 1",
-        first_key_refine_mv_shoulder: 1.0, [0.0, 16.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        first_key_refine_mv_shoulder: 1.5, [0.0, 16.0],
             "rate control, with `rate.first_key_refine_qp`: per-block `|mv|` (px) below which no displacement decay is applied",
         first_key_refine_mv_scale: 3.0, [0.0, 32.0],
             "rate control, with `rate.first_key_refine_qp`: exponential decay scale (px) for `|mv|` above shoulder (0 = off)",
-        first_key_refine_cam_shoulder: 1.0, [0.0, 16.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        first_key_refine_cam_shoulder: 1.5, [0.0, 16.0],
             "rate control, with `rate.first_key_refine_qp`: `camera_motion` (px/frame) below which no global decay is applied",
-        first_key_refine_cam_scale: 2.0, [0.0, 32.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        first_key_refine_cam_scale: 4.0, [0.0, 32.0],
             "rate control, with `rate.first_key_refine_qp`: exponential decay scale (px/frame) for `camera_motion` above shoulder (0 = off)",
-        first_key_cold_learn_damp: 0.7, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        first_key_cold_learn_damp: 0.0, [0.0, 1.0],
             "rate control, with `rate.key_cap_frames_first`: damp cold-start inter model `learn()` weight on frames 2..4 when bits overshoot prediction after a capped first key",
-        r1_inter_min_3: 1.0, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        r1_inter_min_3: 0.0, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: when 1, allow 8x8 inter partitions (`planner.inter_min_log2=3`) on frame 1 when refining",
-        r1_rd_split: 1.0, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        r1_rd_split: 0.0, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: when 1, enable RD partition search (`planner.rd_split=1`) on frame 1 when refining",
-        r1_lambda_scale: 0.7, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        r1_lambda_scale: 0.0, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: multiply frame 1 decision/planner `lambda_scale` by this when refining (0 = off)",
         // Upward-only cold-start temporal scaling (L3 n=98, 150f, --strict-buffer, 2026-11-26):
         // H.264 J -0.28% [-0.47, -0.10], AV1 -0.32% [-0.55, -0.13],
         // HEVC -0.24% [-0.43, -0.11], VVC -0.18% [-0.35, -0.03] (0 guards on all 4).
-        startup_temporal_ref: 0.18, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        startup_temporal_ref: 0.0, [0.0, 1.0],
             "rate control: when > 0, scale frame-1 inter `bootstrap_step` `reference_bits` upward by `(temporal_hint / spatial_hint / this).clamp(1.0, 4.0)` so high-motion starts do not overshoot",
         // Zero-centered MC-confidence concentration on cadence base frames (L3 n=98,
         // 150f, --strict-buffer, 2026-11-26): HEVC -0.82%, VP9 -0.69%, AV1 -0.45%,
         // AV2 -0.30%, H.264 -0.27%, VVC -0.09% (0 guards on 5/6; HEVC 1-clip 10s pulse).
-        base_mc_aq_qp: 4.0, [0.0, 12.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        base_mc_aq_qp: 0.0, [0.0, 12.0],
             "rate control: zero-centered per-block MC-confidence QP concentration on cadence base frames (f > 2, 0 = off)",
         // Zero-centered temporal-persistence QP concentration on non-initial keys
         // (2s periodic keys, 180f, --strict-buffer, 2026-11-26): improves quality
         // (+0.004..+0.020 dB) and cuts periodic-key pulse (-0.03..-0.08 dB) across
         // all 6 codecs at ~0% CPU and zero extra key bits.
-        key_aq_qp: 4.0, [0.0, 12.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        key_aq_qp: 0.0, [0.0, 12.0],
             "rate control: zero-centered per-block temporal-persistence QP concentration on non-initial key frames (key && f > 0, 0 = off)",
         loss_aware: 0.0, [0.0, 1.0],
             "rate control: 1 enables loss-aware CBR — tracks packet loss from receiver feedback (or `rate.loss_rate` / `set_packet_loss_rate`), caps key and inter frame sizes for high whole-frame arrival probability, backs off exponentially on consecutive lost keys, and reinvests saved key bits into following inter frames (0 = off)",
@@ -2161,7 +2179,8 @@ param_group! {
     /// Informative stream content (`encoder_info.rs`): never changes the
     /// decoded pictures.
     pub struct StreamParams ("stream") {
-        encoder_info: 1.0, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        encoder_info: 0.0, [0.0, 1.0],
             "1 writes the encoder information message (name, release and settings: H.264/HEVC/VVC `user_data_unregistered` SEI, AV1/AV2 metadata OBU; VP9 has no syntax for it) with the sequence headers of every key frame; 0 writes none",
     }
 }

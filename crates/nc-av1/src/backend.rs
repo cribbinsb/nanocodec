@@ -945,7 +945,8 @@ nc_encoder::param_group! {
         // Default 0 since 2026-11-28: the tuned -32 (was -24; staged TRAIN
         // proxy-6, AV1 Fast, J -1.58) moved to `chroma_delta_q_coarse`,
         // which ramps it in by quantiser.
-        chroma_delta_q: 0.0, [-64.0, 63.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        chroma_delta_q: -32.0, [-64.0, 63.0],
             "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
         // As AV2's and VP9's (`nc_encoder::coarse_chroma_extra`): a qindex
         // offset is a step ratio that grows towards fine quantisers (-32 is
@@ -959,7 +960,8 @@ nc_encoder::param_group! {
         // -0.1 % | -2.7 % BD (300-800 kbit/s | 4-9 Mbit/s; lowlight -5.8 %,
         // vidyo1 -3.6 % at high rate); pool quick L1 J -0.54 % [-0.83,
         // -0.24], probe mean +0.01 % [-0.16, +0.12]; 90..150 L1 -0.08 %.
-        chroma_delta_q_coarse: -32.0, [-64.0, 0.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        chroma_delta_q_coarse: 0.0, [-64.0, 0.0],
             "extra chroma qindex offset reached at av1.chroma_delta_q_coarse_end, ramped linearly from zero at av1.chroma_delta_q_coarse_start (0 off): with av1.chroma_delta_q 0, chroma is finer only at coarse quantisers",
         chroma_delta_q_coarse_start: 60.0, [0.0, 255.0],
             "frame qindex at which av1.chroma_delta_q_coarse starts to apply",
@@ -1048,7 +1050,8 @@ nc_encoder::param_group! {
         // probe -0.28 % [-0.58, -0.04] n=12 (600 f keys every 150: -0.27 %,
         // 900 f keys every 300: -0.28 %), pulse +0.04 / -0.03 dB. Entropy
         // syntax only: no CPU change.
-        delta_q_res: 2.0, [0.0, 3.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        delta_q_res: 0.0, [0.0, 3.0],
             "AV1 delta_q_res (0..3, §5.9.17): superblock delta_qindex step is 1 << delta_q_res qindex units (2 = 4 qindex ≈ 1 QP, avoiding escape bits on small deltas)",
         /// Super-resolution (`superres.rs`): fewer coded samples per frame
         /// at starved bitrates, upscaled normatively by the decoder.
@@ -1381,19 +1384,9 @@ impl CodecBackend for Av1Backend {
         ("rate.cadence_period", 8.0),
         ("rate.cadence_base_boost", 4.0),
         ("rate.cadence_startup_period", 0.0),
-        // Leaf penalty 2 at fixed QP (600 f J -0.33% [-0.54, -0.12]); the rate-controlled
-        // Default went back to 1 (2026-11-24, benchmark conditions: quick screen vs head, L1 +0.77% [+0.22, +1.22] static +6.1% (deep) and +0.61% [+0.20, +0.86] static +3.0% (leaf 2); coordinator's decision).
-        ("rate.cadence_leaf_penalty", 2.0),
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Periodic keys at their own quantizer, without the reuse term's finer
-        // still cells (`reuse.rs`; owner, 2026-11-27: smaller periodic keys at
-        // neutral J). Final check (medium, 600 f keys every 150 and 900 f keys
-        // every 300, draw 2026-11-27, --strict-buffer): J +0.07% [-0.05, +0.21],
-        // no guard; FourPeople 854x480 400 kbps, keys every 150: 30.0 -> 19.9 KB.
-        // The other presets pin 2 until screened.
-        ("persist.reuse_keys", 0.0),
         // Where the winner walk runs (Slow), it also walks a winner at the
         // skip vector (NEARESTMV, `decision.winner_walk_keeps_skip` 0).
         // Codec reason: H.264 P_Skip and
@@ -1482,27 +1475,6 @@ impl CodecBackend for Av1Backend {
         ("rate.cadence_startup_period", 8.0),
         ("rate.cadence_startup_base_boost", 4.0),
         ("rate.cadence_motion_gate", 1.0),
-        // Period-8 QP cadence under rate control too (fixed QP had it already,
-        // `FIXED_QP_PARAMS`): half as many base frames, each inherited by 7
-        // frames. nceval.train against ef812fa30 (draw 2026-11-24, k 0.1412,
-        // c8i front): L3 J -0.51% [-0.79, -0.31], final check (600/900 f)
-        // -0.50% [-1.00, -0.27], both BETTER, no guard; c8i / c8g cycles L3
-        // -0.47 / -0.63%, 1/150 +0.49 / +0.35%, 1/300 -2.13 / -2.43%. Slow and
-        // slower take it unpinned: quick screens J (L1 / 1/150 / 1/300) slow
-        // -0.34 / -1.66 / -0.11%, slower -0.55 / -1.18 / -1.20%; faster,
-        // veryfast and the layered files pin period 4 (veryfast's quick was
-        // +0.19% at 1/300).
-        ("rate.cadence_period", 8.0),
-        // Proactive in-frame rate steering under the strict 1.0-buffer benchmark
-        // conditions (Brief 21, 2026-11-24; docs/analysis/rate-control-bp-conditions-2026-11-24.md):
-        // prevents whole-frame re-codes under --strict-buffer while improving quality
-        // and speed. Draw 2026-11-24 (k 0.1412, c8i/c8g CPU -0.78% / -0.88%, mean -0.83%):
-        // L3 (n=98) quality -0.34% [-0.55, +0.06] -> net J -0.46% [-0.67, -0.06] BETTER,
-        // 0 guards; final check (600 f, 1/150 & 1/300, n=55) quality -0.20% [-0.33, +0.15]
-        // -> net J -0.32%, 0 guards. AV1-only: HEVC and H.264 medium were neutral/pulse-guarded
-        // at L3/FC. Other AV1 presets pin rate.in_frame = 0 (not screened at L3/FC).
-        ("rate.in_frame", 1.0),
-        ("rate.in_frame_proactive", 1.0),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         // The zero-trial split selector at half its fitted shift (engine
@@ -1571,30 +1543,6 @@ impl CodecBackend for Av1Backend {
         // [-0.49, -0.11] BETTER, no guards.
         ("av1.cdef_search_row_step", 1.0),
         ("av1.keyframe_cfl", 1.0),
-        // Key-frame intra bundle (docs/analysis/av1-key-intra-2026-11-28.md):
-        // the transform-type estimate, chroma modes by coded cost, Wiener
-        // restoration on keys only with 5 luma taps (SVT's key filter). Fast
-        // key loop (one key, 10 clips) medium J -2.1 at 1.24x key CPU;
-        // nceval.quick L1 (draw 2026-11-28) medium -0.66 [-1.07, -0.29],
-        // veryfast -0.51, fast -0.97, slow -0.88, slower (+ rectangles) -0.75,
-        // pulses <= +0.00 dB; whole-encode dCPU (aws_cpu_ab, both key shares)
-        // medium +0.7 / +0.2 %, fast +1.8 / +1.2 %, slow +3.3 / +2.9 %, slower
-        // +7.1 / +4.8 %, veryfast -0.6 / +1.2 %, faster +1.2 / +2.1 %; faster
-        // is marginal at its slope k 0.43 (net +0.19 on L1) and its long windows
-        // gain (-0.64 / -0.14 %), so the ladder keeps one bundle on every rung.
-        ("av1.keyframe_tx_type_search", 1.0),
-        ("av1.keyframe_chroma_modes", 2.0),
-        ("av1.restoration", 2.0),
-        ("av1.restoration_luma_taps", 5.0),
-        // Up to four CDEF strength sets on keys (AV2's multi-set search,
-        // docs/analysis/av1-key-intra-2026-11-28.md section 6): key loop J
-        // -0.68 at 1.09x key CPU; nceval.quick (draw 2026-11-28) L1 -0.26
-        // [-0.48, +0.05], probe -0.39 [-0.63, -0.03]; long windows (12
-        // clips) medium -0.03 / -0.58, slow -0.32 / -0.15 at 1 in 150 / 300,
-        // none worse. Marginal on the speed rungs (fast L1 -0.04, probe
-        // +0.12; key CPU 1.03-1.06x, whole encode about +0.4 %) and slower
-        // (key loop -0.63 at 1.03x): on for one ladder (owner, 2026-11-28).
-        ("av1.cdef_key_sets", 4.0),
         // Periodic keys planned 3 QP units finer than the inter level, adopted
         // with the key-frame RD partition search (3ebca4466). The search itself
         // is off at medium (reverted 2026-11-22): on the published front's chart
@@ -7512,8 +7460,8 @@ mod parameter_tests {
 
     #[test]
     fn noise_chroma_defaults_and_scale_are_range_checked() {
-        assert_eq!(Av1Params::default().chroma_delta_q, 0.0);
-        assert_eq!(Av1Params::default().chroma_delta_q_coarse, -32.0);
+        assert_eq!(Av1Params::default().chroma_delta_q, -32.0);
+        assert_eq!(Av1Params::default().chroma_delta_q_coarse, 0.0);
         assert_eq!(Av1Params::default().chroma_noise_scale, 2.0);
         for value in [0.0, 0.125, 2.0, 32.0] {
             let mut overrides = ParamOverrides::default();

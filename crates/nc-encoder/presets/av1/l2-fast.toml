@@ -29,7 +29,6 @@ decision.codec_subpel_seed_lambdas = 0.1
 decision.subpel_walk = 2
 decision.subpel_walk_max_noise_sigma = 1
 av1.chroma_delta_q = -24
-av1.chroma_delta_q_coarse = 0
 chroma.policy = 0
 av1.chroma_noise_scale = 2
 decision.codec_fullpel_probe = 1
@@ -41,11 +40,7 @@ av1.cdef_local_strong_variance_min = 0
 av1.cdef_local_noise_full_search_sigma = 1
 av1.cdef_local_strong_model_scale = 3
 av1.loop_filter = 0
-# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md section 7): depth removal and the partial forward transform
-# stop below relative quantizer 0.5 (qindex 128) as on the single-layer rungs: at every quantizer
-# they capped high-rate quality. L2T1 4-9 Mbit/s 720p: PSNR-YUV +1.3..2.4 dB at equal rate (BD not defined), 300-800 kbit/s BD -1.3 %.
-planner.depth_removal_min_quantizer = 0.5
-gate.partial_transform_min_quantizer = 0.5
+planner.depth_removal_min_quantizer = 0
 quant.trellis = 0
 av1.keyframe_directional = 0
 av1.keyframe_angle_deltas = 0
@@ -116,25 +111,5 @@ analysis.zero_gate_cell = 64
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# Periodic keys at the engine's stillness-adaptive cap (`rate.key_cap_buffer` 0.4 to
-# `rate.key_cap_buffer_still` 1.0, owner 2026-11-27); the first key keeps this rung's 0.8.
-rate.key_cap_buffer_first = 0.8
-# Leaf penalty 1 in both modes: the fixed-QP profile codes leaf 2 (screened on medium's
-# fixed QP only, 2026-11-24).
-rate.cadence_leaf_penalty = 1
-
-# Pinned before AV1 medium adopted proactive in-frame steering (Brief 21, 2026-11-24):
-# not screened at L3/FC on this rung.
-rate.in_frame = 0
-# The split override (2026-11-27) is not screened on this layered preset: the old value.
-planner.split_override = 0
-# The key-frame intra bundle of 2026-11-28 (docs/analysis/av1-key-intra-2026-11-28.md)
-# is not screened on this layered preset: the old values.
-av1.keyframe_tx_type_search = 0
-av1.keyframe_chroma_modes = 0
-av1.restoration = 0
-av1.restoration_luma_taps = 7
-
-# Multi-set key CDEF (the Default's `av1.cdef_key_sets` 4, 2026-11-28): no gain at the
-# speed rungs (fast quick L1 -0.04 %, probe +0.12 %); off here.
-av1.cdef_key_sets = 0
+# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
+rate.key_cap_buffer = 0.8

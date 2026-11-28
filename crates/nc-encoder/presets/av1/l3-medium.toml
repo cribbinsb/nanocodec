@@ -49,10 +49,6 @@ quant.trellis_key = 0
 # The inter-chroma skip's zero-residual veto (Default since 2026-11-22) is
 # not screened on this rung yet: off, as before.
 av1.chroma_skip_zero_scale = 0
-# The chroma offset's quantiser ramp (Medium since 2026-11-28) is not
-# screened on this rung: the old fixed offset.
-av1.chroma_delta_q = -32
-av1.chroma_delta_q_coarse = 0
 
 # The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
 # default 0 since the 2026-11-22 bundle): not screened on this rung.
@@ -62,27 +58,7 @@ analysis.zero_gate_cell = 64
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# Periodic keys at the engine's stillness-adaptive cap (`rate.key_cap_buffer` 0.4 to
-# `rate.key_cap_buffer_still` 1.0, owner 2026-11-27); the first key keeps this rung's 0.8.
-rate.key_cap_buffer_first = 0.8
+# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
+rate.key_cap_buffer = 0.8
 # quant.trellis_lambda_scale 0.8 (AV1 default since 2026-11-23, medium) not yet screened on this rung.
 quant.trellis_lambda_scale = 0.6
-# Leaf penalty 1 in both modes: the fixed-QP profile codes leaf 2 (screened on medium's
-# fixed QP only, 2026-11-24).
-rate.cadence_leaf_penalty = 1
-
-# Pinned before AV1 medium adopted proactive in-frame steering (Brief 21, 2026-11-24):
-# not screened at L3/FC on this rung.
-rate.in_frame = 0
-# The split override (2026-11-27) is not screened on this layered preset: the old value.
-planner.split_override = 0
-# The key-frame intra bundle of 2026-11-28 (docs/analysis/av1-key-intra-2026-11-28.md)
-# is not screened on this layered preset: the old values.
-av1.keyframe_tx_type_search = 0
-av1.keyframe_chroma_modes = 0
-av1.restoration = 0
-av1.restoration_luma_taps = 7
-
-# Multi-set key CDEF (the Default's `av1.cdef_key_sets` 4, 2026-11-28): not screened on the
-# layered presets; off here.
-av1.cdef_key_sets = 0

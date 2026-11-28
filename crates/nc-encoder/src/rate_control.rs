@@ -4456,9 +4456,25 @@ mod tests {
         assert!(room > 12_000., "expected uncrushed ledger room, got {room}");
     }
 
+    /// The first-key cap and causal R2 refinement on (their defaults are off at the
+    /// 11-23 baseline).
+    const R2_ON: &[(&str, f32)] = &[
+        ("rate.key_cap_frames_first", 12.0),
+        ("rate.first_key_keep_loan", 1.0),
+        ("rate.first_key_refine_qp", 9.0),
+        ("rate.first_key_refine_frame", 2.0),
+        ("rate.first_key_refine_mv_shoulder", 1.0),
+        ("rate.first_key_refine_cam_shoulder", 1.0),
+        ("rate.first_key_refine_cam_scale", 2.0),
+        ("rate.first_key_cold_learn_damp", 0.7),
+        ("rate.r1_inter_min_3", 1.0),
+        ("rate.r1_rd_split", 1.0),
+        ("rate.r1_lambda_scale", 0.7),
+    ];
+
     #[test]
     fn r2_respects_spatial_min_inter_quantizer_and_skips_recode_learning() {
-        let mut r = controller_with(500_000, &[]);
+        let mut r = controller_with(500_000, R2_ON);
         r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(120_000);
         r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
@@ -4478,7 +4494,7 @@ mod tests {
         }
 
         // Discarded overflow recode of an R2 frame must not train the inter model.
-        let mut r2 = controller_with(500_000, &[]);
+        let mut r2 = controller_with(500_000, R2_ON);
         r2.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r2.feedback(120_000);
         r2.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);

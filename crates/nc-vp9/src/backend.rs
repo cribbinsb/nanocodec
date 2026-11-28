@@ -843,13 +843,6 @@ impl CodecBackend for Vp9Backend {
     /// 720p 20 f CBR 400, callgrind): +1.7%, +0.1%, +0.8%. VP9 Fast keeps
     /// the engine values.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Periodic keys at their own quantizer, without the reuse term's finer
-        // still cells (`reuse.rs`; owner, 2026-11-27: smaller periodic keys at
-        // neutral J). Final check (medium, 600 f keys every 150 and 900 f keys
-        // every 300, draw 2026-11-27, --strict-buffer): J +0.04% [-0.07, +0.15],
-        // no guard; FourPeople 854x480 400 kbps, keys every 150: 26.4 -> 18.0 KB.
-        // The other presets pin 2 until screened.
-        ("persist.reuse_keys", 0.0),
         // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
         // (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium
         // and faster (+0.10 / +0.23 %, the larger first key at 150 f with one key). nceval.train at
@@ -983,19 +976,7 @@ impl CodecBackend for Vp9Backend {
         ("quant.trellis_lambda_scale", 1.139),
         ("decision.intra_gate_variance", 6.857),
         ("vp9.filter_level_scale", 0.6274),
-        // The tuned -14, ramped in by quantiser over qindex 90..150 (AV1's
-        // and AV2's `coarse_chroma_extra`): a fixed qindex offset is a step
-        // ratio that grows towards fine quantisers and over-codes chroma at
-        // high rates. 2026-11-28, Medium: direct loop -0.3 % | -8.8 % BD
-        // (300-800 kbit/s | 4-9 Mbit/s, PSNR-YUV 6:1:1 and MS-SSIM; vidyo1
-        // -12.5 %, oldtown -11.6 %); pool quick L1 J -0.09 % [-0.47, +0.21],
-        // probe mean -0.22 % [-0.37, -0.03]; 60..120: L1 +0.04 %, -7.1 % high
-        // (docs/analysis/rate-scaling-audit-2026-11-28.md section 8). The
-        // presets that pin their own offset pin the ramp off.
-        ("vp9.chroma_delta_q", 0.0),
-        ("vp9.chroma_delta_q_coarse", -14.0),
-        ("vp9.chroma_delta_q_coarse_start", 90.0),
-        ("vp9.chroma_delta_q_coarse_end", 150.0),
+        ("vp9.chroma_delta_q", -14.0),
         ("vp9.inter_intra_dc_only", 1.0),
         // Exact candidate ranking on VP9's own filter, and the winner walk
         // over the winners whose residual is at least 0.25 lambda per sample

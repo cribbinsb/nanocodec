@@ -122,7 +122,8 @@ light.planner.split_rate_factor = 2.53
 nonbase.hevc.merge_candidates = 4
 planner.depth_removal_th_32_16 = 0
 planner.depth_removal_th_16_8 = 0
-# HEVC Default's fixed-QP profile is unpinned (2026-11-24, Brief 19 Step 4; CBR stays byte-identical).
+# HEVC Default's fixed-QP profile (2026-11-14) stays off here: pinned, byte-identical.
+rate.fixed_qp_profile = 0
 # The Default's sub-sample refinement gates before 2026-11-15, pinned so this
 # preset's streams do not move with the Default.
 light.decision.skip_no_refine_lambdas = 0.27
@@ -246,25 +247,3 @@ rate.key_cap_buffer_first = 0.8
 # the split selector, non-base merge 4). nceval.train vs 43033f9ee, k 0.2589: L3 J -1.18 % [-1.54, -0.84] n=108,
 # final check 1/150 -1.29 % [-1.93, -0.69], 1/300 -1.49 % [-2.10, -0.88], mean -1.39 % [-1.83, -0.96], no guard;
 # cycles +11.8 / +8.6 % Zen 5, +12.3 / +9.6 % Graviton 3+4 (1/150 / 1/300).
-
-# The quarter-sample stage only after a half-sample move, and where it is skipped the
-# predicted quarter step taken unmeasured, as HEVC faster does (2026-11-23, carried from
-# VP9 veryfast's retune). nceval.train vs 1faf4f741, CBR front k 0.2341, CPU timed on the
-# screens' own encodes (Zen 5 + Graviton 3/4): L3 dCPU -2.63 %, J -0.71 % [-0.89, -0.50]
-# n=108; final check (full ladder) dCPU -2.48 / -2.96 % (1/150 / 1/300), J -0.89 %
-# [-1.07, -0.71] n=64; no guard; first-key pulse at most +0.16 dB.
-decision.subpel_quarter_needs_half_move = 1
-decision.subpel_quarter_predict = 2
-
-# Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 19 Step 4; docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
-# unpinning `rate.fixed_qp_profile` (with `refs.second_full = 0` so second-ref stays off),
-# `cadence_static_scaling = 0`, coarser moving keys (`rate.fixed_qp_moving_key = 6`), and
-# `nonbase.hevc.pre_transform_zero_scale = 2`. nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24):
-# 150 f J -2.3% [-3.5, -1.3], 600 f J -1.9% [-2.9, -1.3]; fixed-QP CPU (aws_cpu_ab, c8i / c8g):
-# +4.91% / +5.17% (mean +5.04%; -0.38% J / 1% CPU vs front slope -0.091). CBR streams are byte-identical.
-fixed_qp.refs.second_full = 0
-fixed_qp.rate.cadence_static_scaling = 0
-fixed_qp.rate.fixed_qp_moving_key = 6
-fixed_qp.nonbase.hevc.pre_transform_zero_scale = 2
-# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
-persist.reuse_keys = 2

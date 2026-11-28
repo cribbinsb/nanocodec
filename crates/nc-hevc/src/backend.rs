@@ -1049,7 +1049,8 @@ nc_encoder::param_group! {
         /// fast L1 -0.25 % [-0.93, +0.44] (dCPU +3.2 %: marginal, on so the
         /// ladder has no hole). A perceptual trade: PSNR-YUV loses, VMAF v1
         /// and MS-SSIM gain (medium L1 quality +2.7 / -3.9 / -3.4 %).
-        scaling_list: 1.0, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        scaling_list: 0.0, [0.0, 1.0],
             "1 quantises with HEVC's default scaling lists (Table 7-6: 8x8 to 32x32 steps up to 7.2x coarser at high frequencies intra, 5.7x inter; 4x4 flat), signalled in the SPS",
         // Default 4 (as Fast): TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
         // +0.51% / +0.75% vs 2 for -2.7% instructions (crowd09 / city): J = -1.0.
@@ -1362,13 +1363,6 @@ impl CodecBackend for HevcBackend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Periodic keys at their own quantizer, without the reuse term's finer
-        // still cells (`reuse.rs`; owner, 2026-11-27: smaller periodic keys at
-        // neutral J). Final check (medium, 600 f keys every 150 and 900 f keys
-        // every 300, draw 2026-11-27, --strict-buffer): J -0.03% [-0.13, +0.06],
-        // no guard; FourPeople 854x480 400 kbps, keys every 150: 26.8 -> 19.4 KB.
-        // The other presets pin 2 until screened.
-        ("persist.reuse_keys", 0.0),
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
@@ -1410,13 +1404,6 @@ impl CodecBackend for HevcBackend {
         // after the final-check showed HEVC keys pulsing at +1.61 dB).
         // The other HEVC presets pin it off.
         ("rate.key_still_boost", 4.0),
-        // Key-frame trellis λ at half the inter one (`quant.trellis_key_lambda_scale`, as
-        // VVC's `vvc.trellis_key_lambda_scale`): keys keep more levels for the frames that
-        // predict from them. Re-landed 2026-11-28 after 0a0db3584 removed it: without it
-        // static_recovery::hevc_presets_recover fails (frame 17 41.93 vs 42.68 dB); quick
-        // (draw 2026-11-28, medium) L1 J -0.57 % [-1.07, +0.37] n=24, long-window probe
-        // +0.00 % [-0.21, +0.24] n=12 (1/150 and 1/300 keys); no CPU change (λ only).
-        ("quant.trellis_key_lambda_scale", 0.5),
         // The unified structure's reference plan (`structure.unified`,
         // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
         // (key, cadence base) also predict from the high-quality frame before
@@ -1581,6 +1568,17 @@ impl CodecBackend for HevcBackend {
         // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
         // and stays (coordinator decision); a screen of it alone is queued.
         ("rate.key_level_finer", 2.0),
+        // The key-frame RD partition search in its cheap form: only nodes whose
+        // key-plan margin is under 1.85 try the alternative (margin gate,
+        // depths one level either way). Found by a long-window tune study at
+        // two key shares (hevc-medium-keyrd-w2 trial 2: 600 f, keys every 10 s with CPU at 1 in 300,
+        // keys every 5 s at 1 in 150; front k), judged held out (long-window L3
+        // at 1 key in 150 and in 300 frames, CPU per share on Graviton 3/4 and
+        // Zen 5 at the rung's front k): J -0.68 % [-1.26, -0.10] at 1/150, -0.25 % [-0.64, +0.25] at 1/300, mean -0.47 % [-0.82, -0.08] BETTER (n 68), CPU +1.89 / +0.93 %. Fast and faster pin it off;
+        // slow and slower search more (margins 1.1-1.5), so the ladder stays
+        // monotonic.
+        ("planner.key_rd_split", 1.0),
+        ("planner.key_rd_margin", 1.8474),
         // Motion and sub-pel exits as linear threshold shifts (G2,
         // `linear_threshold.rs`; docs/analysis/g2-motion-thresholds-2026-11-22.md):
         // exits looser on non-base frames, zero-vector seeds and noisy

@@ -391,7 +391,7 @@ fn write_inputs(dir: &Path) {
     // Uneven capture times: frame 5 comes late.
     let mut times = String::from("# timestamp format v2\n");
     for i in 0..FRAMES {
-        let late = if i >= 5 { 200 } else { 0 };
+        let late = if i >= 5 { 1000 } else { 0 };
         writeln!(times, "{}", i * 33 + late).unwrap();
     }
     fs::write(dir.join("timestamps.txt"), times).unwrap();

@@ -60,19 +60,26 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
+# The context gate's thresholds as linear functions of the node's features
+# (planner.rd_split_{deepen,merge}_shift_*, rd_split.rs ContextShift), tuned on
+# 600 f encodes (study hevc-slow-ctxshift-w2, trial 4). Held out (long-window L3 at
+# 1 key in 150 / 300 frames, front k 0.0697, CPU per share charged): J -0.12 %
+# [-0.45, +0.20] / -0.13 % [-0.35, +0.32], mean -0.13 % [-0.33, +0.15] BETTER (n 68);
+# CPU -3.28 / -2.67 % (Graviton 3/4 + Zen 5): a speed gain at equal quality (raw
+# quality about +0.1 % before the CPU credit). Ladder: slow J -49.57 vs medium
+# -47.31 (history frame), so it stays well above medium at its lower CPU.
+planner.rd_split_deepen_shift_bias = -0.681686
+planner.rd_split_deepen_shift_co_located = -0.305481
+planner.rd_split_deepen_shift_margin = 0.637392
+planner.rd_split_deepen_shift_neighbours = -0.556825
+planner.rd_split_deepen_shift_residual = -0.0616649
+planner.rd_split_deepen_shift_size = 0.838462
+planner.rd_split_merge_shift_bias = 0.289517
+planner.rd_split_merge_shift_co_located = -0.763382
+planner.rd_split_merge_shift_margin = 1.5
+planner.rd_split_merge_shift_neighbours = 0.209015
+planner.rd_split_merge_shift_size = -0.754855
 # Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.22 / -0.35 %).
 rate.key_cap_buffer_first = 0.8
-# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
-persist.reuse_keys = 2
-# The split override (2026-11-27) is off here: final 600f +0.14 % J [+0.02, +0.28] (1/150), pulse guard +0.77 dB.
-planner.split_override = 0
-# Psychovisual quantisation (docs/handoff/psy-20261128.md): the CSF-weighted trellis
-# (`quant.trellis_csf`, nc-encoder `csf.rs`) and the spatial-activity λ map
-# (`decision.ssim_rd_strength`, `psy.rs`), on top of the scaling lists every HEVC rung
-# codes. Quick (draw 2026-11-28, build 5d62070d, J net of rented-core
-# CPU, c8i and c8g, dCPU +6.8 %): L1 -1.81 % [-2.80, -0.90], probe 1/150 -1.81 %,
-# 1/300 -0.87 %. Without the lists (Gemini's build 1016165f): L1 -1.64 %.
-quant.trellis_csf = 0.5
-decision.ssim_rd_strength = 0.5
