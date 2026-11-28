@@ -19,7 +19,11 @@ vp9.partial_forward = 1
 quant.trellis = 0
 quant.trellis_key = 0
 vp9.shave_gap = 8
-planner.depth_removal_min_quantizer = 0
+# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md section 7): depth removal and the partial forward transform
+# stop below relative quantizer 0.5 (qindex 128) as on the single-layer rungs: at every quantizer
+# they capped high-rate quality. L2T1 4-9 Mbit/s 720p BD -14 % (partial forward) and -3 % (depth removal), 300-800 kbit/s -0.5 %.
+planner.depth_removal_min_quantizer = 0.5
+gate.partial_transform_min_quantizer = 0.5
 vp9.intra_mode_estimate = 0
 vp9.inter_tx_split_spread = 1.531264569929075
 vp9.inter_rounding_divisor = 4.501006167285609

@@ -198,6 +198,67 @@ Faster's three identity streams are unchanged; they code above the floor.
 - **AV1 chroma skip**: with it off, AV1 Medium is +33 % worse at high rate. Inter chroma
   residuals that pass the skip look uncosted, so this is worth a diagnosis (an RD check on
   chroma), separately.
-- **AV2, VVC, spatial (l2/l3) presets**: not run in this pass. AV2 Faster/Fast carry the
+- **AV2, VVC, spatial (l2/l3) presets**: run afterwards, section 7. AV2 Faster/Fast carry the
   same `depth_removal_min_quantizer` 0. VVC keeps its 0.8 floor, which matches the
   2026-11-23 finding that VVC held up best at high rate.
+
+## 7. AV2, VVC and the spatial (L2/L3) rungs
+
+Same loop, clips and ladders as section 1; spatial rungs coded with `--scalability L2T1` /
+`L3T1` (the `l2-`/`l3-` preset files, whole access units in the rate log, the 720p layer
+scored). Two runs, about 960 encodes, 20 min of box time (one cold build included), under
+$0.20; scripts in `~/nanocodec-data/scratch/rate-audit2/` (scratch).
+
+**Static pass.** VVC keeps its codec floor `planner.depth_removal_min_quantizer` 0.8 on every
+rung and has no partial forward transform or `nonbase.*` shortcuts; its zero-vector gates are
+already ln-λ shifted. AV2 has no floor (codec value 0): Faster removes depth on light frames
+(`light.planner.depth_removal_th_*` 25/50) and both Fast and Faster carry `nonbase.*`
+shortcuts. The AV1 and VP9 `l2-fast`/`l3-fast` files pin the floor to 0 (both modes) and keep
+the partial forward transform (`av1.partial_forward` 2, `vp9.partial_forward` 1) ungated.
+The Medium spatial files inherit the codecs' floors and no partial forward.
+
+**Arms** (BD 4-9 Mbit/s | 300-800 kbit/s, as section 1):
+
+| rung | arm | high \| low | verdict |
+|---|---|---|---|
+| AV2 Medium | intra gate 0 | -1.65 \| -0.47 | gains at both ends: a pool lever, not a scaling fix (as AV1's, section 6) |
+| AV2 Medium | zero-vector gates off | -0.05 \| -0.20 | fine |
+| AV2 Fast | non-base floor 0.5 | -0.20 \| +0.04 | inert |
+| AV2 Faster | light depth-removal floor 0.5 | -5.29 \| -0.26 | **misbehaves**; fixed |
+| AV2 Faster | non-base floor 0.5 | -7.02 \| -0.10 | **misbehaves**; fixed |
+| VVC Medium | intra gate 0 | -0.82 \| -0.01 | small |
+| VVC Faster | intra gate 0 | -0.97 \| -0.70 | small at both ends |
+| AV1 Fast L2T1 / L3T1 | depth-removal floor 0.5 | BD undefined (curves do not overlap: up to +2.3 dB at equal rate) \| -1.33 / -1.08 | **misbehaves**; fixed |
+| AV1 Fast L2T1 | partial-transform gate 0.5 | crosswalk -4.9, tree -24.5, others undefined \| -0.03 | **misbehaves**; fixed |
+| VP9 Fast L2T1 | partial-transform gate 0.5 | -14.25 \| -0.47 | **misbehaves**; fixed |
+| VP9 Fast L2T1 / L3T1 | depth-removal floor 0.5 | -3.05 / -3.11 \| -0.19 / -0.07 | fixed |
+
+The spatial Fast rungs saturated worst: AV1 L2T1 at 9 Mbit/s gained 1.4 dB (tree) to 2.4 dB
+(vidyo1) PSNR-YUV from these two gates, at the same rate.
+
+**Fixes (landed, preset files).** `planner.depth_removal_min_quantizer` 0 → 0.5 and
+`gate.partial_transform_min_quantizer` 0.5 on AV1 and VP9 `l2-fast`/`l3-fast`;
+`light.planner.depth_removal_min_quantizer` 0.5 and `decision.nonbase_min_quantizer` 0.5 on
+AV2 Faster.
+
+**Verification** (exact new presets against the new binary with the old values pinned):
+
+| rung | BD high \| low | PSNR-YUV at 4-9 Mbit/s (mean, max) | CPU low \| high |
+|---|---|---|---|
+| AV1 Fast L2T1 | undefined \| -1.44 (lowlight -4.5) | +2.01, +3.47 dB | x1.02 \| x1.39 |
+| AV1 Fast L3T1 | undefined \| -1.31 | +1.93, +3.30 dB | x1.01 \| x1.34 |
+| VP9 Fast L2T1 | -15.75 \| -0.49 | +0.55, +1.17 dB | x1.00 \| x1.06 |
+| VP9 Fast L3T1 | -14.72 \| -0.29 | +0.51, +1.10 dB | x0.95 \| x0.93 |
+| AV2 Faster | -7.29 \| -0.20 | +0.25, +0.33 dB | x1.01 \| x1.09 |
+
+CPU is the shared box's user+sys (±10 % noise, section 1). AV1 spatial's extra work is all
+at fine quantizers, where the small blocks and full transforms are the point.
+
+Pool quick level (`nceval.quick`, draw 2026-11-28): AV2 Faster L1 J -1.93 % [-2.54, -0.99],
+probe mean -0.46 % [-0.71, -0.10] (1/150 -0.75 %, 1/300 -0.16 %, pulse -0.01 dB): CONTINUE.
+`nceval.quick` has no scalability mode, so the spatial rungs' ladder-rate evidence is the
+300-800 kbit/s loop above (inert to -1.4 %, no clip worse than +0.3 %).
+
+`tools/dev/preset_identity.py` (AV1, VP9, AV2; old vs new): 199/225 identical; the 26 that
+change are AV1 l2-fast 5, l3-fast 5, VP9 l2-fast 5, l3-fast 5, AV2 faster 6 (the spatial
+files' fixed-QP streams too: the floor and gate apply in both modes).
