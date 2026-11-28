@@ -5793,7 +5793,15 @@ pub(crate) fn deblock_edge<T: nc_common::Sample>(
     tc0: [u8; 4],
     (alpha, beta): (u8, u8),
 ) -> Edge {
-    assert!(bs.iter().fold(0, |max, &b| max.max(b)) <= 4, "bS above 4");
+    const HIGH_BITS: u32 = u32::from_ne_bytes([0xf8; 4]);
+    const STRENGTH_BIAS: u32 = u32::from_ne_bytes([3; 4]);
+    let packed = u32::from_ne_bytes(bs);
+    // An input byte >= 8 already has a high bit. Otherwise adding three
+    // to each byte never carries and sets a high bit exactly at 5..=7.
+    assert!(
+        (packed | packed.wrapping_add(STRENGTH_BIAS)) & HIGH_BITS == 0,
+        "bS above 4"
+    );
     // Selects and non-short-circuit tests: callers alternate vertical and
     // horizontal edges, which made the direction a mispredicted branch.
     let (w, h) = (dst.width(), dst.height());
