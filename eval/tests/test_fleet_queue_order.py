@@ -23,3 +23,12 @@ def test_without_a_request_number_the_longest_goes_first():
     queue = fleet.WorkQueue([{"id": "a", "input": "c", "expected_s": 1.0},
                              {"id": "b", "input": "c", "expected_s": 900.0}])
     assert queue.take("box", set())[0]["id"] == "b"
+
+
+def test_jobs_an_earlier_driver_settled_are_never_handed_out_again():
+    queue = fleet.WorkQueue([])
+    queue.add([job("new", 1, 1.0, "u1")])
+    queue.adopt_settled([job("kept", 1, 1.0, "u0")])
+    assert "kept" in queue.settled and queue.total == 2
+    assert [j["id"] for j in queue.take("box", set())] == ["new"]
+    assert queue.take("box", set()) is None

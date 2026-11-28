@@ -338,6 +338,17 @@ class WorkQueue:
             self.total += len(fresh)
             self.pending = sorted(self.pending + fresh, key=queue_order)
 
+    def adopt_settled(self, jobs: list[dict]) -> None:
+        """Jobs an earlier driver of the same pool already settled (their records and streams
+        on the PC, tools/bench/devpool.py): known and settled, never handed out again."""
+        with self.lock:
+            fresh = [j for j in jobs if j["id"] not in self.by_id]
+            self.by_id.update((j["id"], j) for j in fresh)
+            self.total += len(fresh)
+            ids = {j["id"] for j in jobs}
+            self.settled |= ids
+            self.pending = [j for j in self.pending if j["id"] not in ids]
+
     def idle(self) -> bool:
         """Nothing pending and nothing in flight on any box."""
         with self.lock:

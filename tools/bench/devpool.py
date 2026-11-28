@@ -30,7 +30,8 @@ references and canaries), staged once, and every screen's units go to whichever 
     or on `stop`, every box is stopped as fleet stops boxes (references first), the pool's own
     copies of routed streams are removed and the driver ends. A request it never routed is
     taken up by the next pool (`unrouted`) while its screen still runs; devscreen starts one
-    when none runs.
+    when none runs. The streams of unrouted requests stay, and the next driver adopts the
+    jobs they settle (`earlier_settled`), so a restart loses only the work in flight.
 """
 
 from __future__ import annotations
@@ -209,13 +210,32 @@ def route(home: Path, series: str, request: dict, settled: set[str],
         "quarantined": {i: why for i, why in quarantined.items() if i in ids}}) + "\n")
 
 
-def remove_streams(home: Path, series: str) -> int:
+def earlier_settled(home: Path, series: str, started: str) -> set[str]:
+    """The job ids earlier drivers' boxes settled (fleet.settled_ids: bracketed by references,
+    their streams on the PC), from every box directory but this driver's own."""
+    ids: set[str] = set()
+    for box in sorted((home / "series" / series).glob("box*")):
+        if f"-{started}-" in box.name:
+            continue
+        settled = fleet.settled_ids(box, keep_streams=True)
+        # a removed stream keeps its verified mark: count only streams still on the PC
+        ids |= {r["id"] for r in fleet.box_records(box)
+                if r.get("id") in settled and r.get("stream") and (box / r["stream"]).exists()}
+    return ids
+
+
+def remove_streams(home: Path, series: str, keep: set[str]) -> int:
     """The pool's own copies of its streams (the routed runs keep theirs), path by path,
-    through the retention guard (fleet's PRUNE_OWNER: a scored stream is not kept)."""
+    through the retention guard (fleet's PRUNE_OWNER: a scored stream is not kept). The
+    streams of `keep` (jobs of requests not yet routed) stay, for the next driver to adopt."""
     sys.path.insert(0, str(HERE.parents[1] / "eval"))
     from nceval.retention import guard
+    kept_streams = {r["stream"] for box in (home / "series" / series).glob("box*")
+                    for r in fleet.box_records(box) if r.get("id") in keep and r.get("stream")}
     removed = 0
     for stream in sorted((home / "series" / series).glob("box*/streams/*")):
+        if f"streams/{stream.name}" in kept_streams or stream.name in kept_streams:
+            continue
         refused = guard(stream, owner=fleet.PRUNE_OWNER)
         if refused:
             raise SystemExit(f"refused by retention: {refused}")
@@ -247,14 +267,22 @@ class Driver:
         self.open: dict[str, dict] = {}
         self.idle_since: float | None = None
         self.seq = 0  # requests in arrival order: the queue codes the oldest first (fleet.queue_order)
+        # jobs earlier drivers of this pool settled (records and streams kept on the PC): a
+        # restart keeps them instead of coding them again (2026-11-28: a restart's end deleted
+        # 15226 coded streams and the next driver coded them all again)
+        self.earlier = earlier_settled(self.home, series, pool.started)
 
     def step(self, now: float) -> None:
         for name, request in unrouted(self.home).items():
             if name not in self.open:
                 self.open[name] = request
                 self.seq += 1
-                self.pool.queue.add([{**job, "queue_seq": self.seq} for job in request["jobs"]])
-                print(f"request {name}: {len(request['jobs'])} jobs", flush=True)
+                jobs = [{**job, "queue_seq": self.seq} for job in request["jobs"]]
+                kept = [j for j in jobs if j["id"] in self.earlier]
+                self.pool.queue.add([j for j in jobs if j["id"] not in self.earlier])
+                self.pool.queue.adopt_settled(kept)
+                print(f"request {name}: {len(jobs)} jobs ({len(kept)} settled by an earlier "
+                      f"driver)", flush=True)
         queue = self.pool.queue
         for name, request in list(self.open.items()):
             ids = {j["id"] for j in request["jobs"]}
@@ -302,8 +330,11 @@ def serve(a) -> None:
         stop.set()
         router.join()
         driver.step(time.monotonic())  # route what the boxes' last records settled
-        print(f"{a.series} pool ended: about ${pool.spent:.2f}; {remove_streams(home, a.series)} "
-              f"stream copies removed; slots failed: {failed or 'none'}", flush=True)
+        keep = {j["id"] for request in driver.open.values() for j in request["jobs"]}
+        print(f"{a.series} pool ended: about ${pool.spent:.2f}; "
+              f"{remove_streams(home, a.series, keep)} stream copies removed, those of "
+              f"{len(driver.open)} unrouted requests kept; slots failed: {failed or 'none'}",
+              flush=True)
 
 
 def status() -> None:
