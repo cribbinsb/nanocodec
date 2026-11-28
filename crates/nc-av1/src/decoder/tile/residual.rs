@@ -365,6 +365,8 @@ impl<T: Pixel> FrameDecoder<'_, T> {
         let (w4, h4) = (tx.width() / 4, tx.height() / 4);
         let (x4, y4) = (x / 4, y / 4);
         let row = y4 % (self.superblock.height_mi() >> shift);
+        #[cfg(feature = "analysis")]
+        let start_bits = reader.bits_consumed();
         let coded = if skip {
             Coded::NONE
         } else {
@@ -394,8 +396,12 @@ impl<T: Pixel> FrameDecoder<'_, T> {
         };
         self.set_contexts(plane, (x4, y4), (w4, h4), coded.context);
         #[cfg(feature = "analysis")]
-        if plane == PlaneIndex::Y && self.maps.stats.is_some() {
-            self.transform_record((x, y), tx, coded.eob);
+        if self.maps.stats.is_some() {
+            let bits = reader.bits_consumed() - start_bits;
+            self.transform_facts(plane_index, tx, coded.kind, bits);
+            if plane == PlaneIndex::Y {
+                self.transform_record((x, y), tx, coded.eob);
+            }
         }
         if coded.eob > 0 {
             let kernels = self.kernels();

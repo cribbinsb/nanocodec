@@ -359,6 +359,11 @@ impl CoeffContexts {
     }
 }
 
+/// `av1.restoration` value that restores key frames only: the key's bits
+/// are the scarcest and every later frame inherits its quality, while inter
+/// frames would pay the search on every frame.
+const RESTORATION_KEYS_ONLY: f32 = 2.0;
+
 /// One CDEF syntax slot per 64x64 filter block of a coded picture.
 fn cdef_slots(coded_width: usize, coded_height: usize) -> Vec<Option<LiteralSlot>> {
     vec![None; coded_width.div_ceil(64) * coded_height.div_ceil(64)]
@@ -994,8 +999,8 @@ nc_encoder::param_group! {
         /// J +0.37% [-0.48, +1.25] at L3 (PSNR-YUV better, VMAF v1 and
         /// MS-SSIM worse) for +9% encode and +13% decode instructions
         /// (`docs/handoff/av1.md`, loop restoration).
-        restoration: 0.0, [0.0, 1.0],
-            "AV1 loop restoration (§7.17): 1 fits a least-squares Wiener filter per restoration unit after CDEF and codes it where its error saving pays for its bits",
+        restoration: 0.0, [0.0, 2.0],
+            "AV1 loop restoration (§7.17): 1 fits a least-squares Wiener filter per restoration unit after CDEF and codes it where its error saving pays for its bits, 2 does so on key frames only (inter frames code no restoration); rounded",
         restoration_luma_taps: 7.0, [3.0, 7.0],
             "Wiener taps of luma restoration filters (3, 5 or 7; chroma at most 5): fewer taps cut the search's statistics roughly quadratically and fit less",
         restoration_chroma: 1.0, [0.0, 1.0],
@@ -3187,6 +3192,8 @@ impl Av1Backend {
             && self.random.is_none()
             && self.params.restoration >= 0.5
             && (self.params.restoration_top_layer >= 0.5 || !top_layer)
+            && (self.params.restoration.round() < RESTORATION_KEYS_ONLY
+                || self.kind == FrameKind::Key)
     }
 
     /// Choose this frame's restoration on `recon` (after CDEF), filter

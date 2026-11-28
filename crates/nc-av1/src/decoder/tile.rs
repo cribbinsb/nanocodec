@@ -551,6 +551,7 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
         #[cfg(feature = "analysis")]
         if let Some(s) = &mut self.maps.stats {
             analysis::frame_facts(s, &self.header, data);
+            analysis::sequence_facts(s, self.filter_intra, self.intra_edge_filter);
         }
         // One tile (our own streams) adapts the frame's set in place.
         let start = (data.len() > 1).then(|| self.cdfs.clone());
