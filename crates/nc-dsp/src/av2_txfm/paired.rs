@@ -361,7 +361,7 @@ mod forward_pass {
 
     /// The 64-point level's odd matrix.
     const ODD64: [[i32; 32]; 32] = Av2Basis::ODD64.unwrap();
-    use crate::codec_txfm::generic::{as_uninit, written};
+    use crate::codec_txfm::generic::written;
     use crate::simd::WordPairLanes;
     use crate::txfm::generic::store_pass;
 
@@ -495,16 +495,54 @@ mod forward_pass {
         }
         // SAFETY: rows x0..x0 + LANES of `g` were written for every x0.
         let g = unsafe { written(g, N * C) };
+        forward_rows::<V, N, C>(g, shifts.1, out);
+    }
+
+    /// The row pass of [`forward`], from the column pass's column-major
+    /// coded outputs: paired when the row values fit words
+    /// ([`WordPairLanes::checked_word_pairs`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(always)]
+    fn forward_rows<V: WordPairLanes, const N: usize, const C: usize>(
+        columns: &[i32],
+        shift: u32,
+        out: &mut [i32],
+    ) {
+        use crate::codec_txfm::generic::as_uninit;
+
+        let mut x = [V::splat(0); N];
+        let mut y = [V::splat(0); N];
         let out = as_uninit(&mut out[..C * C]);
-        for k0 in (0..C).step_by(lanes) {
+        for k0 in (0..C).step_by(V::LANES) {
             for (column, lane) in x.iter_mut().enumerate() {
-                *lane = V::load(&g[column * C + k0..]);
+                *lane = V::load(&columns[column * C + k0..]);
             }
             forward_dct::<V, N, false>(&x, &mut y, C);
             for lane in &mut y[..C] {
-                *lane = lane.round_shift(shifts.1);
+                *lane = lane.round_shift(shift);
             }
             store_pass::<V>(&y[..C], k0, C, out);
         }
+    }
+
+    /// The row pass of [`forward`] on SIMD128, which has no checked word
+    /// pairs: exactly the wide row pass of `generic::forward`.
+    ///
+    /// It is a separate function, and not this module's copy of the row
+    /// loop, to avoid an LLVM 23 crash (rustc 1.99.1, 1.100.1 and 1.102
+    /// nightly, 2026-11-28): with the row loop here, inlined or not, `EarlyCSE`
+    /// crashes with SIGSEGV on the 16x16 instance, at random under parallel
+    /// code generation and always with one codegen thread. SIMD128 is enabled
+    /// for the whole wasm build, so the call boundary costs one call per block.
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn forward_rows<V: WordPairLanes, const N: usize, const C: usize>(
+        columns: &[i32],
+        shift: u32,
+        out: &mut [i32],
+    ) {
+        let mut x = [V::splat(0); N];
+        let mut y = [V::splat(0); N];
+        super::super::generic::forward_rows::<V, N, C>(columns, &mut x, &mut y, shift, out);
     }
 }
