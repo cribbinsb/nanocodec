@@ -650,3 +650,16 @@ def test_box_stage_replaces_a_dangling_link(tmp_path):
     (target / "score.py").symlink_to(tmp_path / "removed-worktree" / "score.py")
     staged = fleet.box_stage(run, "score0")
     assert (staged / "score.py").read_text() == "current"
+
+
+def test_the_scoring_queue_reports_every_scored_stream_to_its_heartbeat(tmp_path):
+    from nceval import heartbeat
+    encodes, jobs = score_records({"x": 3, "y": 3})
+    beat = heartbeat.Heartbeat("t", len(encodes), directory=tmp_path, beat_seconds=None)
+    q = fleet.ScoreQueue(encodes, jobs, slots=1, beat=beat)
+    unit = q.take("b0")
+    q.give_back("b0", {unit[0]["id"]})  # a lost box: its scored stream counts
+    while (unit := q.take("b1")) is not None:
+        q.finish("b1", unit)
+    assert beat.snapshot()["done"] == len(encodes)
+    beat.finish()  # every planned stream has its result: done, not IncompleteRun

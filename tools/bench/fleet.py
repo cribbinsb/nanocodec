@@ -55,7 +55,7 @@ from typing import Callable
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
-from nceval import fairness  # noqa: E402
+from nceval import fairness, heartbeat  # noqa: E402
 import localscore  # noqa: E402  (beside this file)
 from aws_session import (BudgetExceeded, NoCapacity, RemoteFailure, Session,  # noqa: E402
                          SessionSpec, SharedClients, say)
@@ -967,7 +967,10 @@ class ScoreQueue:
     launch leaves its work to the others. A lost box gives back its units less the streams its
     checkpoint already holds. Thread-safe."""
 
-    def __init__(self, encodes: list[dict], jobs: dict[str, dict], slots: int) -> None:
+    def __init__(self, encodes: list[dict], jobs: dict[str, dict], slots: int,
+                 beat: heartbeat.Heartbeat | None = None) -> None:
+        """`beat`: the pass's heartbeat, told of every stream with its score."""
+        self.beat = beat
         by_clip: dict[str, list[dict]] = defaultdict(list)
         for r in encodes:
             by_clip[r["id"].split("|")[1]].append(r)
@@ -999,6 +1002,8 @@ class ScoreQueue:
         with self.lock:
             self.inflight[box].remove(unit)
             self.done += len(unit)
+        if self.beat:
+            self.beat.progress(len(unit), self.progress())
 
     def give_back(self, box: str, scored_ids: set[str]) -> int:
         """A lost box's units back to the front of the queue, without the streams it scored;
@@ -1011,6 +1016,9 @@ class ScoreQueue:
                 if left:
                     self.pending.insert(0, left)
                     back += len(left)
+                scored_here = len(unit) - len(left)
+                if self.beat and scored_here:
+                    self.beat.progress(scored_here)
             return back
 
     def busy(self) -> bool:
@@ -1314,8 +1322,10 @@ def score_slot(run: Path, series: str, index: int, started: str, queue: ScoreQue
                 print(f"scoring box {name}: {back} unscored streams back in the queue")
         barren = 0 if queue.done > before else barren + 1
     if barren >= MAX_ATTEMPTS:
-        print(f"scoring slot {index}: {MAX_ATTEMPTS} boxes in a row scored nothing; giving up "
-              f"(the other slots take its units)")
+        why = (f"scoring slot {index}: {MAX_ATTEMPTS} boxes in a row scored nothing; giving up "
+               f"(the other slots take its units)")
+        print(why)
+        heartbeat.alert(f"fleet-score-{series}", why)
 
 
 def merge_scores(dirs: list[Path], base: Path) -> None:
@@ -1559,7 +1569,16 @@ def score(a) -> None:
         done = scored(base) | {i for d in unmerged for i in ids_in(d / "scores.jsonl")}
         encodes = [r for r in encodes if needs_score(r, done, a.rescore)]
     jobs = {j["id"]: j for j in json.loads((a.run / "jobs.json").read_text())}
-    queue = ScoreQueue(encodes, jobs, a.boxes)
+    # its own heartbeat, not the process's: V27's sample runs a cloud pass inside a local one
+    with heartbeat.Heartbeat(f"fleet-score-{a.series}-{a.tag or 'cloud'}", len(encodes)) as beat:
+        cloud_pass(a, base, encodes, unmerged, jobs, beat)
+
+
+def cloud_pass(a, base: Path, encodes: list[dict], unmerged: list[Path], jobs: dict[str, dict],
+               beat: heartbeat.Heartbeat) -> None:
+    """The cloud scoring pass proper (`score`): the queue, its boxes, the merge; non-zero
+    (and the heartbeat failed, alerted) while any stream is left unscored."""
+    queue = ScoreQueue(encodes, jobs, a.boxes, beat)
     say(f"{len(encodes)} streams to score in {len(queue.pending)} units, pulled by {a.boxes} "
         f"box(es)" + (f"; {len(unmerged)} earlier unmerged pass dirs are merged too"
                       if unmerged else ""))
