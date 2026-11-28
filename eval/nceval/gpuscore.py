@@ -73,6 +73,13 @@ BROKER_ENV = "NC_GPU_ROUND_BROKER"
 PREFETCHED_ENV = "NC_GPU_PREFETCHED"
 #: Here: the most the batch's rounds may cost together (USD; aws_measure --budget).
 ROUNDS_BUDGET_ENV = "NC_GPU_ROUNDS_BUDGET"
+#: Beside a command's prebuilt directory while a round codes its points (`round_marker`):
+#: the command scores each point as its stream comes back instead of after the round
+#: (`EncodeRounds.ready_order`), so scoring overlaps encoding (owner, 2026-11-28: "reduce
+#: overhead rather than actual useful encode time").
+ROUND_MARKER_SUFFIX = ".encoding"
+#: How often a command looks for the streams of a round in flight.
+STREAM_POLL_SECONDS = 1.0
 #: A request waits this long for the batch's other commands to ask too, unless every
 #: running command is already waiting.
 GATHER_SECONDS = 20
@@ -533,13 +540,18 @@ class EncodeRounds:
     def note(self, result_path: Path) -> None:
         self.used.add(result_path)
 
+    def in_flight(self) -> bool:
+        """Whether a round is coding into this command's prebuilt directory now."""
+        return round_marker(self.prebuilt).exists()
+
     def ensure(self, jobs: list, missing_of: Callable[[list], list]) -> None:
-        """Before a batch: the GPU guards, then one round for the points it lacks.
+        """Before a batch: the GPU guards, then one round for the points it lacks, unless
+        a round is in flight (its streams are scored as they come: `ready_order`).
         `missing_of(jobs)`: the jobs neither cached nor prebuilt."""
         reason = self._gpu_check()
         if reason:
             raise GpuUnavailable(reason)
-        if not missing_of(jobs):
+        if self.in_flight() or not missing_of(jobs):
             return
         with self._lock:  # concurrent batches (quick's L1 and probe) share one round
             missing = missing_of(jobs)
@@ -553,6 +565,22 @@ class EncodeRounds:
                   f"{len(missing)} points encoded on the box"
                   + (f"; {len(still)} are encoded here" if still else "")
                   + f" (rounds' CPU here so far {self.round_cpu_s:.1f} s)", flush=True)
+
+    def ready_order(self, jobs: list, missing_of: Callable[[list], list]) -> Iterator[int]:
+        """The batch's job indices as their streams arrive while a round is in flight, so
+        each is scored while the box still codes the rest; once none is, one round
+        (`ensure`) for what is still missing, then the rest."""
+        pending = list(range(len(jobs)))
+        while pending and self.in_flight():
+            missing = set(map(id, missing_of([jobs[i] for i in pending])))
+            ready = [i for i in pending if id(jobs[i]) not in missing]
+            yield from ready
+            pending = [i for i in pending if id(jobs[i]) in missing]
+            if pending and not ready:
+                time.sleep(STREAM_POLL_SECONDS)
+        if pending:
+            self.ensure([jobs[i] for i in pending], missing_of)
+            yield from pending
 
     @contextmanager
     def scoring(self) -> Iterator[None]:
@@ -618,6 +646,8 @@ class EncodeRounds:
         if reason:
             raise GpuUnavailable(reason)
         if os.environ.get(PREFETCHED_ENV):
+            while self.in_flight():  # the rate probes come with the round's end
+                time.sleep(STREAM_POLL_SECONDS)
             imported = import_rate_probes(self.prebuilt / RATE_PROBES, self.work)
             print(f"gpu-score: the batch's first round brought {len(done_keys(self.prebuilt))}"
                   f" streams and {imported} rate probes", flush=True)
@@ -731,9 +761,16 @@ class RoundBroker:
         listing = self.directory / f"round-{self.rounds}.json"
         listing.write_text(json.dumps(requests))
         commit = os.environ.get(TREE_COMMIT_ENV)
-        status = self._call([sys.executable, str(AWS_MEASURE), "--encode-rounds", str(listing),
-                             "--rounds-log", str(self.rounds_log),
-                             *(["--tree-commit", commit] if commit else [])])
+        markers = [round_marker(Path(r["prebuilt"])) for r in requests if "prebuilt" in r]
+        for marker in markers:
+            marker.touch()
+        try:
+            status = self._call([sys.executable, str(AWS_MEASURE), "--encode-rounds",
+                                 str(listing), "--rounds-log", str(self.rounds_log),
+                                 *(["--tree-commit", commit] if commit else [])])
+        finally:
+            for marker in markers:
+                marker.unlink(missing_ok=True)
         last = self.last_round()
         if last.get("warm_box"):
             self._box = last["warm_box"]
@@ -772,10 +809,23 @@ class RoundBroker:
             Path(f"{path}.status").write_text(f"{status}\n")
         return len(pending)
 
-    def serve(self, running: Callable[[], int], done: threading.Event) -> None:
+    def serve(self, running: Callable[[], int], done: threading.Event,
+              first: list[dict] | None = None) -> None:
+        """Serve the commands' round requests until `done`, after the batch's `first`
+        round (its commands already running, scoring what it brings as it comes)."""
+        if first:
+            status = self.run_round(first)
+            if status:
+                print(f"gpu-score: the batch's first round failed (status {status}); each "
+                      f"command asks for its own", flush=True)
         while not (done.is_set() and not self.pending()):
             if not self.serve_once(running()) and not self.hold(running()):
                 time.sleep(BROKER_POLL_SECONDS)
+
+
+def round_marker(prebuilt: Path) -> Path:
+    """The file that says a round is coding into `prebuilt` (ROUND_MARKER_SUFFIX)."""
+    return prebuilt.with_name(prebuilt.name + ROUND_MARKER_SUFFIX)
 
 
 def first_requests(spec: list[dict], directory: Path) -> list[dict]:
@@ -797,18 +847,18 @@ def run_batch(spec_path: Path, call: Callable[[list[str]], int] = subprocess.cal
     """The commands of a GPU-scored batch, BATCH_PARALLEL side by side (aws_measure.
     run_scoring starts this as its scope's main process), each with its own environment
     additions; each one's exit status goes to its "status" file. Their rounds go through
-    one RoundBroker, whose first round codes every command's first work at once."""
+    one RoundBroker, whose first round codes every command's first work at once, while
+    the commands already run and score its streams as they come back."""
     spec = json.loads(spec_path.read_text())
     directory = spec_path.parent / "broker"
     directory.mkdir(exist_ok=True)
     budget = os.environ.get(ROUNDS_BUDGET_ENV)
     broker = RoundBroker(directory, spec_path.parent / "rounds.jsonl",
                          float(budget) if budget else None, call)
-    first = broker.run_round(first_requests(spec, directory))
-    prefetched = {PREFETCHED_ENV: "1"} if first == 0 else {}
-    if first:
-        print(f"gpu-score: the batch's first round failed (status {first}); each command "
-              f"asks for its own", flush=True)
+    first = first_requests(spec, directory)
+    for request in first:  # before any command starts: each sees its round in flight
+        round_marker(Path(request["prebuilt"])).touch()
+    prefetched = {PREFETCHED_ENV: "1"}
     running, lock, done = [0], threading.Lock(), threading.Event()
 
     def run(entry: dict) -> None:
@@ -822,7 +872,7 @@ def run_batch(spec_path: Path, call: Callable[[list[str]], int] = subprocess.cal
         finally:
             with lock:
                 running[0] -= 1
-    server = threading.Thread(target=broker.serve, args=(lambda: running[0], done),
+    server = threading.Thread(target=broker.serve, args=(lambda: running[0], done, first),
                               daemon=True)
     server.start()
     # BATCH_PARALLEL at once: the memory the batch was admitted with (memory_reason)

@@ -1118,7 +1118,11 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     (`aws_cpu_ab.py prebuild`). A run's box is left to its 10-min idle timer for the next
     screen (coordinator: ~$0.03 against ~1.5 min for a fresh box), and a box job is polled
     after a tenth of its time so far (1-20 s; every 20 s before, which made each short
-    stage take at least 20 s).
+    stage take at least 20 s). Scoring overlaps encoding: the batch's commands start with
+    its first round, whose streams come back every 5 s, and each point is scored as its
+    stream lands (`EncodeRounds.ready_order`, the round's `prebuilt.encoding` marker).
+    Each command may fill every GPU slot (`worker_share`); the machine-wide slots share
+    them.
   - **Guards (all tested in `eval/tests/test_gpuscore.py`).** At least 8 GB of GPU memory
     free to start, and 4 GB before each batch (3 min wait), at any hour (no fixed window).
     The disk budget before every batch. A guard or round that fails mid-run exits 75, and

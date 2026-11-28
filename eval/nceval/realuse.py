@@ -300,9 +300,10 @@ class Runner:
             if skip and not self.skip_missing:
                 raise MissingPoints([jobs[i] for i in sorted(skip)])
             self.skipped += len(skip)
+        missing = lambda batch: [(b, p) for b, p in batch
+                                 if not b.cached(p) and not b.has_prebuilt(p)]
         if self.rounds is not None:
-            self.rounds.ensure(jobs, lambda batch: [
-                (b, p) for b, p in batch if not b.cached(p) and not b.has_prebuilt(p)])
+            self.rounds.ensure(jobs, missing)
         offsets = offsets or [0, len(jobs)]
         group = lambda index: next(g for g in range(len(offsets) - 1) if index < offsets[g + 1])
         key = lambda index: (group(index), jobs[index][1].clip.name)
@@ -346,11 +347,14 @@ class Runner:
                                                  [results[i] for i in members])):
                     stop.set()
 
-        # GPU-scored: a scoring place only now, with the batch's streams here
+        # GPU-scored: a scoring place only now, with the batch's streams here or coming
+        # (a round in flight: each point is scored as its stream arrives)
         scoring = self.rounds.scoring() if self.rounds is not None else nullcontext()
+        order = (self.rounds.ready_order(jobs, missing) if self.rounds is not None
+                 else range(len(jobs)))
         try:
             with scoring, ThreadPoolExecutor(self.workers) as pool:
-                list(pool.map(measure, range(len(jobs))))
+                list(pool.map(measure, order))
         except DiskBudgetExceeded as error:
             if self.rounds is None:
                 raise

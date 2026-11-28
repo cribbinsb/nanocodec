@@ -633,3 +633,28 @@ def test_the_box_is_held_while_commands_still_score_then_left_to_its_idle_timer(
     broker.serve(lambda: 0, done)
     assert not any("stop-if-idle" in argv for argv in calls)
 
+
+
+def test_points_are_scored_as_their_streams_arrive_while_a_round_is_in_flight(tmp_path,
+                                                                              monkeypatch):
+    """Owner, 2026-11-28: overlap scoring with encoding. While the round's marker is there,
+    each job comes out as soon as its stream is here; after it, what is still missing gets
+    one round (ensure), then comes out too."""
+    monkeypatch.setattr(gpuscore, "STREAM_POLL_SECONDS", 0)
+    rounds = gpuscore.EncodeRounds(["python3"], tmp_path / "prebuilt", tmp_path,
+                                   runner_round=lambda argv: 0, gpu_check=lambda: None)
+    marker = gpuscore.round_marker(rounds.prebuilt)
+    marker.touch()
+    jobs = [("bench", "a"), ("bench", "b"), ("bench", "c")]
+    here, polls = {"b"}, []
+
+    def missing_of(batch):
+        polls.append(1)
+        if len(polls) == 2:
+            here.add("a")
+            marker.unlink()  # the round ends with "c" still missing
+        return [j for j in batch if j[1] not in here]
+    rounded = []
+    monkeypatch.setattr(rounds, "_round", lambda: rounded.append(1) or here.add("c"))
+    assert list(rounds.ready_order(jobs, missing_of)) == [1, 0, 2]
+    assert rounded == [1]

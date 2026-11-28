@@ -1981,7 +1981,7 @@ def run_stages(session, stages: list, expected: dict[str, str], back: Path,
             beat.waiting(None)  # the run reports progress as its points come back
             run_started[0] = started
             with session.pulling(pull.remote(layout), back / pull.local, layout.marker,
-                                 keep, PULL_SECONDS):
+                                 keep, STREAM_PULL_SECONDS if pull.targets else PULL_SECONDS):
                 failed = run_stage(session, name, command, layout.log(name), minutes)
         else:
             beat.waiting(f"the box's {name} stage", PHASE_BUDGET_S.get(name, minutes * 60))
@@ -1991,6 +1991,11 @@ def run_stages(session, stages: list, expected: dict[str, str], back: Path,
         if name == "prepare":
             check_decodes(session, expected, layout)
     return failed, kept
+
+
+#: An encode round's streams come back this often (PULL_SECONDS for other jobs): the PC
+#: scores each as it lands (nceval.gpuscore.EncodeRounds.ready_order).
+STREAM_PULL_SECONDS = 5
 
 
 @dataclass(frozen=True)
