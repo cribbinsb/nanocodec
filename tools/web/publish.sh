@@ -73,7 +73,11 @@ if [[ $smoke == 1 ]]; then
 fi
 
 stage "pushing to gh-pages"
-rsync -a --delete --exclude .git --exclude .nojekyll --exclude tests "$tree/web/" "$pages/"
+# results/ is the benchmark site, published on its own from the BP-4 reports (its "Site:"
+# commits on gh-pages); main's web/results is the older generator's. A demo publish must
+# never touch it: 2026-11-28's demo publishes replaced the BP-4 pages with Zen 3 ones.
+rsync -a --delete --exclude .git --exclude .nojekyll --exclude tests --exclude /results/ \
+  "$tree/web/" "$pages/"
 cd "$pages"
 git add -A
 git commit -q -m "Browser demo build from $head${message:+: $message}"

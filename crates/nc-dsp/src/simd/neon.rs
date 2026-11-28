@@ -41,7 +41,7 @@ use super::{I16FilterLanes, I16Lanes, I16Pairs, I16x8Shuffles, I32Lanes, packed_
 
 /// Four `i32` lanes.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct I32x4(int32x4_t);
+pub(crate) struct I32x4(pub(crate) int32x4_t);
 
 /// Eight `i16` lanes.
 #[derive(Debug, Clone, Copy)]
@@ -1462,5 +1462,26 @@ impl crate::sao::high_simd::SaoWordLanes for I16x8 {
                 vreinterpretq_u8_s16(index),
             )))
         }
+    }
+}
+
+/// Load exactly four bytes from each of four rows in raster order.
+///
+/// # Safety
+/// The address of each row, starting at `src + y * stride`, covers four
+/// readable bytes. The caller enables NEON.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn load_u8_4x4(src: *const u8, stride: usize) -> core::arch::aarch64::uint8x16_t {
+    use core::arch::aarch64::{vdupq_n_u32, vld1q_lane_u32, vreinterpretq_u8_u32};
+    // SAFETY: each load has the checked four-byte extent. NEON lane
+    // loads accept unaligned memory and update only the selected lane.
+    unsafe {
+        let second = src.add(stride);
+        let third = second.add(stride);
+        let fourth = third.add(stride);
+        let packed = vld1q_lane_u32::<0>(src.cast(), vdupq_n_u32(0));
+        let packed = vld1q_lane_u32::<1>(second.cast(), packed);
+        let packed = vld1q_lane_u32::<2>(third.cast(), packed);
+        vreinterpretq_u8_u32(vld1q_lane_u32::<3>(fourth.cast(), packed))
     }
 }

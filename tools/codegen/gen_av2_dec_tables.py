@@ -29,12 +29,6 @@ DAV2D_COMMIT = '237229e'
 # shape's product must equal the C array's; it flattens trailing C axes
 # where the kernels index them as one row-major matrix.
 ITX_TABLES = [
-    ('src/itx_1d.c', 'dct8_kernel', 'DCT8_ODD', 'i8', [4 * 4],
-     'Odd half of the 8-point DCT: row `i` weights inputs 1, 3, 5, 7 for outputs `i` and `7 - i`.'),
-    ('src/itx_1d.c', 'dct16_kernel', 'DCT16_ODD', 'i8', [8 * 8],
-     'Odd half of the 16-point DCT (as [`DCT8_ODD`]).'),
-    ('src/itx_1d.c', 'dct32_kernel', 'DCT32_ODD', 'i8', [16 * 16],
-     'Odd half of the 32-point DCT (as [`DCT8_ODD`]).'),
     ('src/itx_1d.c', 'adst4_kernel', 'ADST4', 'i8', [4 * 4],
      '4-point ADST: row `i` weights every input for output `i`.'),
     ('src/itx_1d.c', 'adst8_kernel', 'ADST8', 'i8', [8 * 8],

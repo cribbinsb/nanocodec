@@ -64,3 +64,17 @@ def test_probes_run_only_when_l1_does_not_kill():
     assert rows == {} and calls == []
     _, rows = quick.staged(l1("neutral"), {150: probe(150), 300: probe(300)})
     assert rows == {150: {"c": 150}, 300: {"c": 300}} and sorted(calls) == [150, 300]
+
+
+def test_a_box_encode_round_codes_l1_and_every_probe_at_once(capsys):
+    """On the box nothing is scored, so L1 cannot stage the probes there: every stage is
+    encoded in the one round, and L1's refusal of its unscored set is only printed."""
+    calls = []
+
+    def unscored():
+        calls.append("L1")
+        raise ValueError("nanocodec-av1@candidate: no point on a, b")
+
+    quick.encode_ahead(unscored, {150: lambda: calls.append(150), 300: lambda: calls.append(300)})
+    assert sorted(map(str, calls)) == ["150", "300", "L1"]
+    assert "encode-only: L1 encoded, ends unscored (ValueError" in capsys.readouterr().out

@@ -60,6 +60,7 @@ rate.cadence_scale = 1.3021137320565115
 light.planner.depth_removal_th_32_16 = 44.603320351213426
 vp9.keyframe_step_permille = 277.3997809563062
 vp9.chroma_delta_q = -6
+vp9.chroma_delta_q_coarse = 0
 light.decision.intra_gate_variance = 49.0420171397338
 # The Default's error-gap chroma offset (2026-11-12) is not screened for this
 # preset.
@@ -188,3 +189,5 @@ rate.key_cap_buffer_first = 1.0
 # +5.61% / +4.77% (mean +5.19%; -0.40% J / 1% CPU vs front slope -0.160). CBR streams are byte-identical.
 fixed_qp.rate.fixed_qp_moving_key = 6
 fixed_qp.light.planner.depth_removal_min_quantizer = 0.86
+# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
+persist.reuse_keys = 2

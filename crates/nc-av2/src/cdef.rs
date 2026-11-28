@@ -40,8 +40,11 @@
 //! off, the model's strength and a short shared ladder on sparser rows.
 
 use nc_common::decode::{BitReader, DecodeError, Result};
-use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, CdefBlock, CdefLines, CdefSets, CdefSource, CdefStrengths, CdefUnit, Dsp};
+use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, Sample};
+use nc_dsp::{
+    BlockSize, CdefBlock, CdefLines, CdefSets, CdefSource, CdefStrengths, CdefUnit, DepthKernels,
+    Dsp, Pixel,
+};
 
 use crate::block_state::BlockState;
 use crate::cdf_models::TileCdfs;
@@ -626,8 +629,8 @@ fn filtered_units(
 /// The reusable buffers of [`filter_picture`]: nc-dsp's staged band state
 /// and one band's unit list.
 #[derive(Debug, Default)]
-pub(crate) struct PictureFilterScratch {
-    lines: CdefLines,
+pub(crate) struct PictureFilterScratch<T: Sample = u8> {
+    lines: CdefLines<T>,
     units: Vec<CdefUnit>,
 }
 
@@ -637,12 +640,16 @@ pub(crate) struct PictureFilterScratch {
 /// strength set of the 8×8 unit at a luma position, or `None` where the
 /// unit is left alone ([`skipped_or_set`] for our block layer: the
 /// selection of [`filtered_units`], directions found by the driver).
-pub(crate) fn filter_picture(
-    picture: &mut Picture,
+///
+/// Deeper pictures (the general decoder's) filter at `kernels`' depth:
+/// strengths and damping scale with it there (dav2d `cdef_slice`'s
+/// `bitdepth_min_8`).
+pub(crate) fn filter_picture<T: Pixel>(
+    picture: &mut Picture<T>,
     unit_set: impl Fn(usize, usize) -> Option<u8>,
     params: CdefParams,
-    dsp: &Dsp,
-    scratch: &mut PictureFilterScratch,
+    kernels: DepthKernels<'_>,
+    scratch: &mut PictureFilterScratch<T>,
 ) {
     if !params.filters() {
         return;
@@ -671,7 +678,7 @@ pub(crate) fn filter_picture(
                 }
             }
         }
-        dsp.cdef_filter_band(lines, picture, rows, units, &sets);
+        kernels.cdef_filter_band(lines, picture, rows, units, &sets);
     }
 }
 
@@ -930,38 +937,16 @@ pub(crate) fn choose_and_filter(
     params
 }
 
-/// Luma primary strengths every search tries, with each of
-/// [`LUMA_SECONDARIES`], besides the quantiser model's set. A coarse grid
-/// over the whole 0..=15 range: the model alone is nearly off at high
-/// quality, where noise then builds up over P frames (see nc-av1's
-/// `cdef_local_strong_luma`).
-const LUMA_PRIMARIES: [u8; 5] = [0, 3, 6, 10, 15];
-/// Coded luma secondary strengths every search tries.
-const LUMA_SECONDARIES: [u8; 2] = [0, 2];
-/// Chroma primary strengths every search tries (secondary off), besides the
-/// model's.
-const CHROMA_PRIMARIES: [u8; 4] = [0, 2, 5, 9];
-/// Coded chroma secondary strengths every search tries.
-const CHROMA_SECONDARIES: [u8; 1] = [0];
 /// Header bits of one strength set, at most (two long-form strengths).
 const SET_HEADER_BITS: f64 = 2.0 * (1 + STRENGTH_BITS) as f64;
 
-/// The candidate strengths of one plane type: the `primaries` x
-/// `secondaries` grid (off first, as both lists start at 0), then `model`
-/// if the grid lacks it.
+/// The candidate strengths of one plane type around `model`
+/// ([`nc_encoder::cdef_set_candidates`]).
 fn candidates(model: Strength, primaries: &[u8], secondaries: &[u8]) -> Vec<Strength> {
-    let mut list: Vec<Strength> = primaries
-        .iter()
-        .flat_map(|&primary| {
-            secondaries
-                .iter()
-                .map(move |&secondary| Strength { primary, secondary })
-        })
-        .collect();
-    if !list.contains(&model) {
-        list.push(model);
-    }
-    list
+    nc_encoder::cdef_set_candidates((model.primary, model.secondary), primaries, secondaries)
+        .into_iter()
+        .map(|(primary, secondary)| Strength { primary, secondary })
+        .collect()
 }
 
 /// Approximate bits of one filter block's index with `count` sets: the
@@ -1059,8 +1044,16 @@ pub(crate) fn search_and_filter(
 ) -> CdefParams {
     let (model, damping) = model_strengths(step, intra);
     scratch.unfiltered.start();
-    let luma = candidates(model.luma, &LUMA_PRIMARIES, &LUMA_SECONDARIES);
-    let chroma = candidates(model.chroma, &CHROMA_PRIMARIES, &CHROMA_SECONDARIES);
+    let luma = candidates(
+        model.luma,
+        &nc_encoder::CDEF_SET_LUMA_PRIMARIES,
+        &nc_encoder::CDEF_SET_LUMA_SECONDARIES,
+    );
+    let chroma = candidates(
+        model.chroma,
+        &nc_encoder::CDEF_SET_CHROMA_PRIMARIES,
+        &nc_encoder::CDEF_SET_CHROMA_SECONDARIES,
+    );
     let mut units = filtered_units(
         dsp,
         &picture.plane(PlaneIndex::Y).view(),
@@ -1099,21 +1092,14 @@ pub(crate) fn search_and_filter(
         )
     });
     let [luma_errors, chroma_errors] = &tables;
-    // Joint candidates: luma `l` with chroma `c` is `l * chroma.len() + c`.
-    let pairs = luma.len() * chroma.len();
-    let scale = options.row_period as u64;
-    let mut errors = Vec::with_capacity(coded.len() * pairs);
-    for block in 0..coded.len() {
-        let luma_row = &luma_errors[block * luma.len()..(block + 1) * luma.len()];
-        let chroma_row = &chroma_errors[block * chroma.len()..(block + 1) * chroma.len()];
-        for &l in luma_row {
-            errors.extend(chroma_row.iter().map(|&c| (l + c) * scale));
-        }
-    }
-    let selection =
-        nc_encoder::select_strength_sets(&errors, pairs, options.max_sets, lambda, |n| {
-            n as f64 * SET_HEADER_BITS + index_bits(n) * coded.len() as f64
-        });
+    let selection = nc_encoder::select_joint_strength_sets(
+        (luma_errors, luma.len()),
+        (chroma_errors, chroma.len()),
+        options.row_period as u64,
+        options.max_sets,
+        lambda,
+        |n| n as f64 * SET_HEADER_BITS + index_bits(n) * coded.len() as f64,
+    );
     let sets: Vec<StrengthSet> = selection
         .sets
         .iter()

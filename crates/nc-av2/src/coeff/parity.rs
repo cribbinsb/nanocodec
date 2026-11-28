@@ -222,33 +222,38 @@ pub(crate) fn conform(
     let shift = transform::dequant_shift(tx) as usize;
     let dequant = &AC_DEQUANT[shift][usize::from(qindices.1)];
     let first_level = i32::from(dequant[1]);
+    let half_first = (first_level as u32).div_ceil(2);
     let step = f64::from(first_level);
     let step_squared = step * step;
     let twice_step = 2.0 * step;
     for at in &positions[1..] {
         let pos = at.pos();
         let level = levels[pos].unsigned_abs();
+        if level == 0 {
+            let magnitude = coefficients[pos].unsigned_abs();
+            if magnitude < half_first {
+                continue;
+            }
+            let shift_error = twice_step * f64::from(magnitude);
+            let added = (step_squared - shift_error) * error_scale + cross_zero_cost;
+            retain_move(&mut best, added, pos, 1);
+            continue;
+        }
         let Some(&reconstructed) = dequant.get(level as usize) else {
             continue;
         };
         let magnitude = coefficients[pos].unsigned_abs();
-        if level == 0 && 2 * i64::from(magnitude) < i64::from(first_level) {
-            continue;
-        }
         let error = f64::from(magnitude) - f64::from(reconstructed);
         let shift_error = twice_step * error;
-        if level != 0 {
-            let rate = if level == 1 {
-                -cross_zero_cost
-            } else {
-                -lambda
-            };
-            let added = (step_squared + shift_error) * error_scale + rate;
-            retain_move(&mut best, added, pos, level - 1);
-        }
+        let rate = if level == 1 {
+            -cross_zero_cost
+        } else {
+            -lambda
+        };
+        let added = (step_squared + shift_error) * error_scale + rate;
+        retain_move(&mut best, added, pos, level - 1);
         if level < SUM_CAP {
-            let rate = if level == 0 { cross_zero_cost } else { lambda };
-            let added = (step_squared - shift_error) * error_scale + rate;
+            let added = (step_squared - shift_error) * error_scale + lambda;
             retain_move(&mut best, added, pos, level + 1);
         }
     }

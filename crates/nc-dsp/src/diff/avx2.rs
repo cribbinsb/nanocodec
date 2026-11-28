@@ -78,6 +78,7 @@ pub(crate) unsafe fn diff_fns() -> DiffFns {
             sub_pixel_variance_w32,
             sub_pixel_variance_w64,
         ],
+        sse_4x4_packed: super::packed_sse::avx2,
         sse_8x8_row,
         plane_sse,
         variance_8x8_row: Some(super::x86_variance_row::avx2),

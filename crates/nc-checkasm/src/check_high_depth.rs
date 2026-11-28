@@ -9,7 +9,7 @@
 //! Samples are random and extreme (0 and 1023 runs, the filters' largest
 //! overshoot).
 use crate::{check::CheckReport, rng::Rng};
-use nc_common::{BitDepth, Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{BitDepth, ChromaFormat, Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
 use nc_dsp::av1_mc::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge, av1_distance_weights};
 use nc_dsp::av1_mc::convolve::Av1McAxis;
@@ -1079,7 +1079,7 @@ fn check_av1_intra_high(
                     let mut out = [vec![0u16; w * h], vec![0u16; w * h]];
                     for (k, kernels) in [cand, refer].into_iter().enumerate() {
                         let mut view = PlaneViewMut::new(&mut out[k], w, w, h).expect("dst");
-                        kernels.av1_cfl_predict(&luma, extent, dc, alpha, &mut view);
+                        kernels.av1_cfl_predict(&luma, extent, (1, 1), dc, alpha, &mut view);
                     }
                     report.cases += 1;
                     if out[0] != out[1] {
@@ -1126,7 +1126,7 @@ fn check_av1_intra_u8_rect_and_cfl(
                 let mut out = [vec![0u8; w * h], vec![0u8; w * h]];
                 for (k, kernels) in [cand, refer].into_iter().enumerate() {
                     let mut view = PlaneViewMut::new(&mut out[k], w, w, h).expect("dst");
-                    kernels.av1_cfl_predict(&luma, extent, dc, alpha, &mut view);
+                    kernels.av1_cfl_predict(&luma, extent, (1, 1), dc, alpha, &mut view);
                 }
                 report.cases += 1;
                 if out[0] != out[1] {
@@ -1145,9 +1145,17 @@ fn check_av1_grain_high(
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
+    // Each round's chroma format (the synthesis driver's per-axis layout
+    // over the same row kernels).
+    const FORMATS: [ChromaFormat; 4] = [
+        ChromaFormat::Yuv420,
+        ChromaFormat::Yuv422,
+        ChromaFormat::Yuv444,
+        ChromaFormat::Yuv420,
+    ];
     for &(w, h) in &[(64, 64), (70, 38), (98, 66)] {
-        for round in 0..4 {
-            let mut src = Picture::<u16>::new(128, 96, 0).expect("src");
+        for (round, &format) in FORMATS.iter().enumerate() {
+            let mut src = Picture::<u16>::with_format(128, 96, format, 0).expect("src");
             for plane in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V] {
                 let len = src.plane(plane).view().data().len();
                 let vals = samples_at(depth, len, round, rng);
@@ -1208,8 +1216,8 @@ fn check_av1_grain_high(
                 mc_identity: false,
             };
             let mut out = [
-                Picture::<u16>::new(128, 96, 0).expect("out0"),
-                Picture::<u16>::new(128, 96, 0).expect("out1"),
+                Picture::<u16>::with_format(128, 96, format, 0).expect("out0"),
+                Picture::<u16>::with_format(128, 96, format, 0).expect("out1"),
             ];
             let (sy, su, sv) = (
                 src.plane(PlaneIndex::Y).view(),
@@ -1220,7 +1228,7 @@ fn check_av1_grain_high(
                 let [oy, ou, ov] = out[k].planes_mut();
                 let (mut vy, mut vu, mut vv) = (oy.view_mut(), ou.view_mut(), ov.view_mut());
                 kernels.av1_add_film_grain(
-                    &params,
+                    (&params, format),
                     [&sy, &su, &sv],
                     (w, h),
                     [&mut vy, &mut vu, &mut vv],
@@ -1230,7 +1238,7 @@ fn check_av1_grain_high(
             for p in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V] {
                 if out[0].plane(p).view().data() != out[1].plane(p).view().data() {
                     report.failures.push(format!(
-                        "u16 AV1 film grain {depth:?} {w}x{h} round={round} plane={p:?}: differs"
+                        "u16 AV1 film grain {depth:?} {format:?} {w}x{h} round={round} plane={p:?}: differs"
                     ));
                 }
             }
@@ -1424,7 +1432,7 @@ fn check_hevc_deblock_high(
         let mid = depth.max() / 2;
         let (w, h, stride) = (48usize, 48usize, 54usize);
         for vertical in [true, false] {
-            for pattern in 0..5 {
+            for pattern in 0..5 + usize::from(bits == 12) {
                 let mut init = vec![guard; stride * h + 8];
                 for y in 0..h {
                     for x in 0..w {
@@ -1451,19 +1459,35 @@ fn check_hevc_deblock_high(
                                     0
                                 }
                             }
-                            _ => ((x * 37 + y * 19) % (depth.max() as usize + 1)) as u16,
+                            4 => ((x * 37 + y * 19) % (depth.max() as usize + 1)) as u16,
+                            _ => {
+                                // Each side has zero curvature, but the raw
+                                // normal-filter numerator exceeds signed i16.
+                                let (across, along) = if vertical { (x, y) } else { (y, x) };
+                                let ramp = [4095, 2800, 1400, 0, 4095, 2695, 1295, 0];
+                                let value = ramp[(across + 4).saturating_sub(16).min(7)];
+                                if along.is_multiple_of(2) {
+                                    value
+                                } else {
+                                    4095 - value
+                                }
+                            }
                         };
                         init[4 + y * stride + x] = v;
                     }
                 }
-                let tc = [
-                    (rng.below(25) as i16) * scale,
-                    if pattern == 4 {
-                        0
-                    } else {
-                        (1 + rng.below(24) as i16) * scale
-                    },
-                ];
+                let tc = if pattern == 5 {
+                    [24 * scale; 2]
+                } else {
+                    [
+                        (rng.below(25) as i16) * scale,
+                        if pattern == 4 {
+                            0
+                        } else {
+                            (1 + rng.below(24) as i16) * scale
+                        },
+                    ]
+                };
                 let beta = (16 + rng.below(49) as i16) * scale;
                 let at = (16, 16);
                 let (mut a, mut b) = (init.clone(), init.clone());

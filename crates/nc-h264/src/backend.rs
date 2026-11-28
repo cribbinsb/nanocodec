@@ -10,14 +10,17 @@
 
 use core::cell::Cell;
 
-use nc_common::nal::{SEI_USER_DATA_UNREGISTERED, sei_rbsp, write_nal_unit};
+use nc_common::nal::{
+    SEI_RECOVERY_POINT, SEI_USER_DATA_UNREGISTERED, sei_payload_bytes, sei_rbsp, write_nal_unit,
+};
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PredictionMode, QuantParams, RdWalk, ReferenceChoice, RefreshWindow, StaticSkipTest,
-    long_term_slot, rd_refine_vector, reference_slots, uses_long_term_slot,
+    Block, BlockDecision, ChromaRamp, CodecBackend, ConfigError, EncoderConfig, FramePlan,
+    FrameType, Mv, ParamOverrides, PredictionMode, QuantParams, RdWalk, ReferenceChoice,
+    RefreshWindow, StaticSkipTest, long_term_slot, rd_refine_vector, reference_slots,
+    uses_long_term_slot,
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
@@ -39,7 +42,7 @@ use crate::mbqp::QpTracker;
 use crate::mc::{MacroblockViews, McKernels, whole_sample_macroblock};
 use crate::mvpred::{predict_16x16, skip_mv_from};
 use crate::params::{
-    Entropy, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
+    Entropy, MAX_FRAME_NUM, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
     sequence_parameter_set,
 };
 use crate::partition::{Motion, SplitSearch, choose_partition, mvd_bits};
@@ -131,8 +134,15 @@ nc_encoder::param_group! {
         /// vector removes is worth far more bits: on grainy high-rate crowd
         /// content (crowd_pp22_027, QP 25) the fixed gate costs ~16% rate at
         /// equal PSNR. Positive values cap the gate at this multiple of λ
-        /// per sample, so refinement widens at high rates only.
-        subpel_skip_lambda: 0.0, [0.0, 1.0],
+        /// per sample, so refinement widens at high rates only. It acts only
+        /// where the bilinear ranking refines its winner (Faster, Veryfast;
+        /// the exact ranking of Fast and up has no such gate). 0.4 binds below
+        /// about QP 30 (λ < 60), under most of the benchmark ladder; rate-scaling
+        /// audit 2026-11-28 (5 clips, 150 f, CBR): Faster -11.5 % / Veryfast
+        /// -8.8 % BD at 4-9 Mbit/s 720p, -0.4 / 0.0 % at 300-800 kbit/s (lowlight
+        /// up to -25 %). 0.2 gained more at high rate (Faster -14.4 %) but cost
+        /// a drone clip +4.5 % in the pool's quick level (0.4: +1.7 %, L1 +0.19 %).
+        subpel_skip_lambda: 0.4, [0.0, 1.0],
             "if > 0, the sub-pel skip gate is at most this many lambda of residual variance/sample: lower refines more at fine QPs",
         /// Ranks candidate vectors with the exact H.264 6-tap prediction
         /// (the engine's SVT light-PD1 flow, as HEVC and AV1 do) instead of
@@ -154,6 +164,18 @@ nc_encoder::param_group! {
         // instructions +1.15% (crowd09 QP36): J = -1.68.
         chroma_qp_offset: -3.0, [-12.0, 12.0],
             "PPS chroma_qp_index_offset (both components): negative spends more bits on chroma",
+        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
+        // chroma offset fades out at fine quantisers, where it cost the
+        // direct loop at high rates. Off (0): not adopted, 2026-11-28,
+        // H.264 Medium 26..34: loop -6.7 % BD at 4-9 Mbit/s, but pool quick
+        // L1 J +1.02 %; 14..22 +0.17 % (docs/analysis/
+        // rate-scaling-audit-2026-11-28.md section 9).
+        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
+            "extra chroma_qp_index_offset reached at h264.chroma_qp_offset_coarse_end, ramped linearly from zero at h264.chroma_qp_offset_coarse_start (one PPS per offset; 0 off): with h264.chroma_qp_offset 0, chroma is finer only at coarse QPs",
+        chroma_qp_offset_coarse_start: 26.0, [0.0, 51.0],
+            "picture QP at which h264.chroma_qp_offset_coarse starts to apply",
+        chroma_qp_offset_coarse_end: 34.0, [1.0, 51.0],
+            "picture QP from which the whole h264.chroma_qp_offset_coarse applies",
         inter_zero_chroma_scale: 1.0, [1.0, 4.0],
             "inter chroma SAD zero-bound multiplier: higher skips more chroma residual work",
         inter_rounding_divisor: 5.602_792_3, [2.0, 16.0],
@@ -277,6 +299,20 @@ nc_encoder::param_group! {
         /// CABAC model (its contexts at their slice-initial state).
         cavlc: 0.0, [0.0, 1.0],
             "1 codes the slice data with CAVLC instead of CABAC: faster entropy coding, more bits",
+        /// The encoder's 8x8 scaling lists (`nc_dsp::H264_PSY_8X8_ZIGZAG`,
+        /// coded in the SPS), on every rung: H.264's own defaults (Table
+        /// 7-4) were tried first and lost (quick, draw 2026-11-28, medium: L1
+        /// +10.7 %), their DC weight 6 being 2.7x finer than flat. Quick
+        /// (draw 2026-11-28, build 5d62070d; J net of rented-core CPU, c8i
+        /// and c8g): medium L1 -0.77 % [-1.34, +0.19], probe 1/150 -2.15 %,
+        /// 1/300 -0.32 % (dCPU +2.7 % L1, -1.6 % / +1.6 % at the shares, as
+        /// rate control moves); 600-frame proportionate check (12 clips,
+        /// keys every 150) -1.70 % [-2.61, -1.29] BETTER, no guard; fast L1
+        /// -1.24 % [-1.66, -0.61]; faster quality L1 -2.63 %, check -3.40 %
+        /// [-4.92, -2.39]. A perceptual trade: PSNR-YUV loses, VMAF v1 and
+        /// MS-SSIM gain (medium L1 quality +1.6 / -2.5 / -3.2 %).
+        scaling_list: 1.0, [0.0, 1.0],
+            "1 codes 8x8 scaling lists (flat DC and low frequencies, coarser high ones, 16..64 intra / 16..54 inter) and quantises with them; 0 flat",
         /// x264's `subme` 8/9: inter macroblocks decided by their coded cost
         /// (squared error of all three planes after quantisation plus λ
         /// times the macroblock's CABAC bits) instead of SATD + λ·vector
@@ -389,8 +425,9 @@ pub struct H264Backend {
     /// Quantisers of every QP used so far at `chroma_offset` (the tuning
     /// never changes).
     quantizer_cache: Vec<Option<MbQuantizers>>,
-    /// The engine chroma policy's offsets, one PPS each (`chroma.policy`
-    /// 1); `None` keeps the single PPS of `h264.chroma_qp_offset`.
+    /// The engine chroma policy's offsets (`chroma.policy` 1) or the
+    /// chroma offset ramp's, one PPS each; `None` keeps the single PPS of
+    /// `h264.chroma_qp_offset`.
     chroma_offsets: Option<ChromaOffsets>,
     /// The current picture's `chroma_qp_index_offset`.
     chroma_offset: i8,
@@ -430,6 +467,9 @@ pub struct H264Backend {
     /// The motion search's 8x8 vectors of the macroblock about to be coded
     /// (`sub_block_motion`).
     sub_vectors: Option<[Mv; 4]>,
+    /// The engine's split override opens the macroblock about to be coded
+    /// (`sub_block_motion`).
+    split_forced: bool,
     /// Predicted vectors of the macroblock being decided; cleared when a
     /// macroblock is coded (its neighbours' state changes).
     predicted: Cell<Option<PredictionCache>>,
@@ -945,22 +985,25 @@ impl H264Backend {
             let coded = |m: Option<&MbInfo>, bx: usize, by: usize| {
                 cond_term_flag(m, true, |m| m.luma_block_coded(bx, by))
             };
-            let (lambda, max_states) = self.trellis.as_ref().map_or((self.rd_lambda, 1), |t| {
-                (
-                    t.lambda(
-                        self.rd_lambda,
-                        ResidualKind::Intra4x4,
-                        self.slice,
-                        &self.tuning,
-                    ),
-                    t.settings.max_states,
-                )
-            });
+            let (lambda, max_states, csf_tilt) =
+                self.trellis.as_ref().map_or((self.rd_lambda, 1, 0.0), |t| {
+                    (
+                        t.lambda(
+                            self.rd_lambda,
+                            ResidualKind::Intra4x4,
+                            self.slice,
+                            &self.tuning,
+                        ),
+                        t.settings.states_for(self.slice == SliceKind::I),
+                        t.settings.csf_tilt,
+                    )
+                });
             LumaTrellis {
                 settings: TrellisSettings {
                     bins,
                     lambda,
                     max_states,
+                    csf_tilt,
                 },
                 left_coded: std::array::from_fn(|by| coded(nb.left, 3, by)),
                 above_coded: std::array::from_fn(|bx| coded(nb.above, bx, 3)),
@@ -1028,7 +1071,8 @@ impl H264Backend {
                         self.slice,
                         &self.tuning,
                     ),
-                    t.settings.max_states,
+                    t.settings.states_for(self.slice == SliceKind::I),
+                    t.settings.csf_tilt,
                 )
             });
         let candidates = self.tuning.intra8x8_rd_candidates.round() as usize;
@@ -1211,6 +1255,7 @@ impl H264Backend {
                 refine_steps: self.tuning.split_refine_steps.round() as usize,
                 refine_mv16: self.tuning.split_refine_mv16 >= 0.5,
                 range: self.params.mv_range(),
+                forced: self.split_forced,
             },
         );
         let best_split = best_split.filter(|(_, mvs)| self.refresh_allows_quadrants(x, mvs));
@@ -1832,7 +1877,8 @@ impl H264Backend {
         let settings = |lambda| TrellisSettings {
             bins: &bins,
             lambda,
-            max_states: trellis.settings.max_states,
+            max_states: trellis.settings.states_for(self.slice == SliceKind::I),
+            csf_tilt: trellis.settings.csf_tilt,
         };
         if luma {
             let luma = LumaTrellis {
@@ -1983,7 +2029,8 @@ impl H264Backend {
                     self.slice,
                     &self.tuning,
                 ),
-                max_states: trellis.settings.max_states,
+                max_states: trellis.settings.states_for(self.slice == SliceKind::I),
+                csf_tilt: trellis.settings.csf_tilt,
             },
             left_coded: std::array::from_fn(|by| {
                 cond_term_flag(nb.left, false, |m| m.luma_block_coded(3, by))
@@ -2141,6 +2188,25 @@ impl H264Backend {
         }
     }
 
+    /// The recovery point SEI (§D.1.8) of a frame starting an intra-refresh
+    /// sweep: decoding from it, pictures are exact from the one the sweep
+    /// completes on. `recovery_frame_cnt` counts `frame_num`, which advances
+    /// at most once a frame, so the sweep's frame count reaches that picture
+    /// or a later one; none when it passes `MaxFrameNum`.
+    fn recovery_point(&self) -> Option<Vec<u8>> {
+        let window = self.refresh.as_ref().filter(|w| w.sweep_start)?;
+        let frames = window.recovery_frames;
+        if frames >= MAX_FRAME_NUM {
+            return None;
+        }
+        let mut w = BitWriter::new();
+        w.put_ue(frames); // recovery_frame_cnt
+        w.put_bit(true); // exact_match_flag: clean blocks never read dirty samples
+        w.put_bit(false); // broken_link_flag
+        w.put_bits(0, 2); // changing_slice_group_idc
+        Some(sei_rbsp(SEI_RECOVERY_POINT, &sei_payload_bytes(w)))
+    }
+
     /// The squared-error and SATD weights at `qp`, with the frame's λ scale.
     fn weights_at(&self, qp: u8) -> (f32, f32) {
         let (rd, satd) = frame_weights(qp);
@@ -2158,6 +2224,7 @@ impl H264Backend {
                 tuning.inter_zero_luma_scale * zero_scale,
                 tuning.inter_zero_chroma_scale * zero_scale,
                 chroma_offset,
+                tuning.scaling_list >= 0.5,
             )
         };
         if self.lambda_scale > 1.0 {
@@ -2418,6 +2485,25 @@ impl H264Params {
         self.chroma_qp_offset.round() as i8
     }
 
+    /// The chroma offset with its quantiser ramp (`h264.chroma_qp_offset_coarse*`).
+    fn chroma_ramp(&self) -> ChromaRamp {
+        ChromaRamp {
+            base: self.chroma_qp_offset,
+            extra: self.chroma_qp_offset_coarse,
+            start: self.chroma_qp_offset_coarse_start,
+            end: self.chroma_qp_offset_coarse_end,
+        }
+    }
+
+    /// The QP-dependent offsets, one PPS each: the engine chroma policy's
+    /// or the ramp's; `None` keeps the single PPS of `h264.chroma_qp_offset`.
+    fn chroma_offsets(&self, params: &ParamOverrides) -> Option<ChromaOffsets> {
+        let ramp = self.chroma_ramp();
+        ChromaPolicy::from_params(params)
+            .map(ChromaOffsets::policy)
+            .or_else(|| ramp.is_ramped().then(|| ChromaOffsets::ramp(ramp)))
+    }
+
     /// The slice deblocking control of a `frame_type` frame.
     fn deblock_control(&self, frame_type: FrameType) -> DeblockControl {
         match frame_type {
@@ -2458,8 +2544,15 @@ impl CodecBackend for H264Backend {
     /// Every `h264.*` heuristic is re-read per frame (`set_frame_params`),
     /// so disposable frames can run cheaper ones (`nonbase.h264.*`).
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
-    /// The chroma QP offset is PPS syntax.
-    const STREAM_FIXED_PARAMS: &'static [&'static str] = &["h264.chroma_qp_offset", "h264.cavlc"];
+    /// The chroma QP offsets are PPS syntax; the scaling lists SPS syntax.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
+        "h264.chroma_qp_offset",
+        "h264.chroma_qp_offset_coarse",
+        "h264.chroma_qp_offset_coarse_start",
+        "h264.chroma_qp_offset_coarse_end",
+        "h264.cavlc",
+        "h264.scaling_list",
+    ];
     /// Read per macroblock ([`H264Params::with_macroblock_settings`]).
     const SUPERBLOCK_PARAMS: &'static [&'static str] = H264Params::MACROBLOCK_SETTINGS;
 
@@ -2495,6 +2588,13 @@ impl CodecBackend for H264Backend {
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Periodic keys at their own quantizer, without the reuse term's finer
+        // still cells (`reuse.rs`; owner, 2026-11-27: smaller periodic keys at
+        // neutral J). Final check (medium, 600 f keys every 150 and 900 f keys
+        // every 300, draw 2026-11-27, --strict-buffer): J -0.05% [-0.13, +0.02],
+        // no guard; FourPeople 854x480 400 kbps, keys every 150: 25.3 -> 18.2 KB.
+        // The other presets pin 2 until screened.
+        ("persist.reuse_keys", 0.0),
         // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
         // (`rate.key_cap_buffer_first`). Cap 1.0 on the first key too passed the train (L3 -0.14 %,
         // final check -0.77 %) but failed `static_recovery`'s layered H.264 Default check (the
@@ -2621,19 +2721,14 @@ impl CodecBackend for H264Backend {
         ("decision.final_margin_lambdas", 0.03),
         ("decision.final_max_winner_lambdas", 1.0),
         ("quant.trellis_lambda_scale", 1.3),
-        // Key-frame-only intra trellis with 0.5x trellis λ on keys: keeps more
-        // key-frame detail for subsequent P frames to inherit. Pool draw
-        // 2026-11-27 (`--local`, `--strict-buffer`): L1 (n=24) J -0.42%
-        // [-0.77, -0.09], 0 guards; formal L3 (n=98, 150 f) J -0.56%
-        // [-0.92, -0.20] BETTER, 0 guards, periodic-key pulse 2 s -0.03 dB,
-        // 10 s -0.67 dB; pinned single-core ABBA CPU (6 x 720p 150 f CBR 600k)
-        // mean -0.95%, median -0.76% (strictly faster and better). Fast pins
-        // them off; slow/slower pin `quant.trellis_key_lambda_scale = 1`
-        // (they already apply `key.h264.trellis_intra_lambda_ratio = 0.4`).
-        ("key.h264.trellis_i16x16", 1.0),
-        ("key.h264.trellis_i8x8", 1.0),
-        ("key.h264.trellis_i4x4", 1.0),
-        ("quant.trellis_key_lambda_scale", 0.5),
+        // MC-confidence QP concentration on cadence base frames off (the engine's
+        // `rate.base_mc_aq_qp` 4, e26b2447d, was adopted on a 150-frame L3 without CPU):
+        // for H.264 it costs 2-4.6 % CPU and loses quality. Off, quick draw 2026-11-28:
+        // medium L1 J -0.57 % [-1.03, -0.11], long probe -0.47 % [-1.42, -0.12]; fast
+        // L1 -0.16 % [-0.72, +0.35], probe -0.14 %; CPU c8i medium -1.85 / -4.15 %,
+        // fast -4.39 / -4.03 %, c8g medium -2.08 / -4.24 %, fast -4.58 / -4.58 %
+        // (keys every 150 / 300).
+        ("rate.base_mc_aq_qp", 0.0),
         ("h264.split_gate_lambda", 0.8),
         // Split search without the uniform-vector exit: whole-sample
         // quadrant vectors that agree with the 16x16 one still hide the
@@ -2781,6 +2876,7 @@ impl CodecBackend for H264Backend {
         if long_term {
             params = params.with_long_term_reference();
         }
+        params.scaling_lists = tuning.scaling_list >= 0.5;
         let dsp = Dsp::new();
         let chroma_offset = tuning.chroma_qp_offset();
         Ok(Self {
@@ -2800,7 +2896,7 @@ impl CodecBackend for H264Backend {
             satd_lambda,
             lambda_scale: 1.0,
             mb_qp: qp,
-            chroma_offsets: ChromaPolicy::from_params(&config.params).map(ChromaOffsets::new),
+            chroma_offsets: tuning.chroma_offsets(&config.params),
             chroma_offset,
             quantizer_cache: vec![None; QP_MAX as usize + 1],
             qp_tracker: QpTracker::new(qp),
@@ -2811,6 +2907,7 @@ impl CodecBackend for H264Backend {
                 tuning.inter_zero_luma_scale,
                 tuning.inter_zero_chroma_scale,
                 tuning.chroma_qp_offset(),
+                tuning.scaling_list >= 0.5,
             ),
             slice: SliceKind::I,
             references: ReferenceTracker::new(
@@ -2828,6 +2925,7 @@ impl CodecBackend for H264Backend {
             access_unit: Vec::new(),
             encoder_info: None,
             sub_vectors: None,
+            split_forced: false,
             predicted: Cell::new(None),
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
             alt_residual: None,
@@ -3095,9 +3193,10 @@ impl CodecBackend for H264Backend {
             })
     }
 
-    fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv]) {
+    fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv], split: bool) {
         // A macroblock has four 8x8 sub-blocks.
         self.sub_vectors = vectors.try_into().ok();
+        self.split_forced = split;
     }
 
     fn wants_sub_block_motion(&self) -> bool {
@@ -3184,6 +3283,12 @@ impl CodecBackend for H264Backend {
     /// parameter sets.
     fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
         self.encoder_info = payload.map(|payload| sei_rbsp(SEI_USER_DATA_UNREGISTERED, &payload));
+    }
+
+    /// The SPS level from the next IDR picture on covers `rate`
+    /// (`StreamParams::with_rate`; the vectors keep the size level's range).
+    fn set_stream_rate(&mut self, rate: Option<nc_encoder::StreamRate>) {
+        self.params = self.params.with_rate(rate);
     }
 
     fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
@@ -3330,6 +3435,9 @@ impl CodecBackend for H264Backend {
             NAL_TYPE_NON_IDR_SLICE
         };
         let nal = (self.nal_ref_idc << NAL_REF_IDC_SHIFT) | nal_type;
+        if let Some(sei) = self.recovery_point() {
+            write_nal_unit(&[NAL_SEI], &sei, &mut self.access_unit);
+        }
         write_nal_unit(&[nal], &slice_data, &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
     }

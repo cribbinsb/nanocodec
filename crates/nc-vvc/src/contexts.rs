@@ -100,20 +100,6 @@ impl Context {
         BITS[usize::from(if bin { p } else { u8::MAX - p })]
     }
     #[inline(always)]
-    pub(crate) fn mps(self) -> bool {
-        u32::from(self.probability()) >= MPS_THRESHOLD
-    }
-    #[inline(always)]
-    pub(crate) fn lps(self, range: u32) -> u32 {
-        let p = u32::from(self.probability());
-        let q = if p >= MPS_THRESHOLD {
-            p ^ PROB_BYTE_MASK
-        } else {
-            p
-        };
-        (((q >> 2) * (range >> 5)) >> 1) + LPS_BASE
-    }
-    #[inline(always)]
     pub(crate) fn update(&mut self, bin: bool) {
         let (s0, s1) = (u32::from(self.state[0]), u32::from(self.state[1]));
         self.update_from(bin, s0, s1);
@@ -126,6 +112,27 @@ impl Context {
             s0.wrapping_add((target >> m0).wrapping_sub(s0 >> m0) << FAST_ALIGN_BITS) as u16;
         self.state[1] =
             s1.wrapping_add((target >> m1).wrapping_sub(s1 >> m1) << SLOW_ALIGN_BITS) as u16;
+    }
+    /// Price `bin` and adapt both windows from one load of `self.state`.
+    #[inline(always)]
+    pub(crate) fn price_and_update(&mut self, bin: bool) -> f32 {
+        let (s0, s1) = (u32::from(self.state[0]), u32::from(self.state[1]));
+        let p = ((s0 + s1) >> 8) as u8;
+        let bits = BITS[usize::from(if bin { p } else { u8::MAX - p })];
+        self.update_from(bin, s0, s1);
+        bits
+    }
+    /// Derive `(lps, is_mps)` for `range` and adapt both windows from one load
+    /// of `self.state`.
+    #[inline(always)]
+    pub(crate) fn encode_bin(&mut self, range: u32, bin: bool) -> (u32, bool) {
+        let (s0, s1) = (u32::from(self.state[0]), u32::from(self.state[1]));
+        let p = (s0 + s1) >> 8;
+        let mps = p >= MPS_THRESHOLD;
+        let q = if mps { p ^ PROB_BYTE_MASK } else { p };
+        let lps = (((q >> 2) * (range >> 5)) >> 1) + LPS_BASE;
+        self.update_from(bin, s0, s1);
+        (lps, bin == mps)
     }
     /// Decode one context-coded bin on `engine` and adapt both windows
     /// without reloading `self.state` across `decide_lps` (`VVdeC`

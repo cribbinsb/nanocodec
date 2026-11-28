@@ -12,9 +12,8 @@ use core::arch::wasm32::{
     i16x8_extend_high_u8x16, i16x8_extend_low_u8x16, i16x8_shl, i16x8_shr, i16x8_shuffle,
     i16x8_splat, i16x8_sub, i32x4_shuffle, i64x2_shuffle, u8x16_add_sat, u8x16_avgr, u8x16_lt,
     u8x16_max, u8x16_min, u8x16_narrow_i16x8, u8x16_splat, u8x16_sub, u8x16_sub_sat, u16x8_shr,
-    u64x2, v128, v128_and, v128_andnot, v128_any_true, v128_bitselect, v128_load, v128_load32_lane,
-    v128_load64_lane, v128_load64_zero, v128_or, v128_store, v128_store32_lane, v128_store64_lane,
-    v128_xor,
+    u64x2, v128, v128_and, v128_andnot, v128_any_true, v128_bitselect, v128_load, v128_load64_zero,
+    v128_or, v128_store, v128_store64_lane, v128_xor,
 };
 
 /// Sixteen byte lanes in one SIMD128 register.
@@ -164,16 +163,6 @@ impl H264Bytes for B {
         unsafe { v128_store(p.cast(), self.0) }
     }
     #[inline(always)]
-    unsafe fn load_halves(lo: *const u8, hi: *const u8) -> Self {
-        // SAFETY: the caller provides 8 readable bytes at each pointer.
-        unsafe {
-            Self(v128_load64_lane::<1>(
-                v128_load64_zero(lo.cast()),
-                hi.cast(),
-            ))
-        }
-    }
-    #[inline(always)]
     unsafe fn store_halves(self, lo: *mut u8, hi: *mut u8) {
         // SAFETY: the caller provides 8 writable bytes at each pointer.
         unsafe {
@@ -247,42 +236,6 @@ impl H264Bytes for B {
             }
         }
     }
-    #[inline(always)]
-    unsafe fn load_rows_4(rows: [*const u8; 16]) -> [Self; 4] {
-        let mut quads = [u8x16_splat(0); 4];
-        for (k, quad) in quads.iter_mut().enumerate() {
-            // SAFETY: the caller provides 4 readable bytes at each row.
-            *quad = unsafe {
-                let mut v = u8x16_splat(0);
-                v = v128_load32_lane::<0>(v, rows[4 * k].cast());
-                v = v128_load32_lane::<1>(v, rows[4 * k + 1].cast());
-                v = v128_load32_lane::<2>(v, rows[4 * k + 2].cast());
-                v128_load32_lane::<3>(v, rows[4 * k + 3].cast())
-            };
-        }
-        let [a, b, c, d] = transpose_4x4_dwords([
-            transpose_4x4_bytes(quads[0]),
-            transpose_4x4_bytes(quads[1]),
-            transpose_4x4_bytes(quads[2]),
-            transpose_4x4_bytes(quads[3]),
-        ]);
-        [Self(a), Self(b), Self(c), Self(d)]
-    }
-    #[inline(always)]
-    unsafe fn store_rows_4(columns: [Self; 4], rows: [*mut u8; 16]) {
-        // Both 4x4 transposes are their own inverses.
-        let dwords = transpose_4x4_dwords([columns[0].0, columns[1].0, columns[2].0, columns[3].0]);
-        for (k, &dword) in dwords.iter().enumerate() {
-            let quad = transpose_4x4_bytes(dword);
-            // SAFETY: the caller provides 4 writable bytes at each row.
-            unsafe {
-                v128_store32_lane::<0>(quad, rows[4 * k].cast());
-                v128_store32_lane::<1>(quad, rows[4 * k + 1].cast());
-                v128_store32_lane::<2>(quad, rows[4 * k + 2].cast());
-                v128_store32_lane::<3>(quad, rows[4 * k + 3].cast());
-            }
-        }
-    }
 }
 
 #[inline(always)]
@@ -323,23 +276,4 @@ fn unpack_lo64(a: v128, b: v128) -> v128 {
 #[inline(always)]
 fn unpack_hi64(a: v128, b: v128) -> v128 {
     i64x2_shuffle::<1, 3>(a, b)
-}
-
-/// Transpose of each 4x4 byte matrix (four rows of four bytes) in place.
-#[inline(always)]
-fn transpose_4x4_bytes(v: v128) -> v128 {
-    i8x16_shuffle::<0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15>(v, v)
-}
-
-/// Transpose of the 4x4 matrix of 32-bit elements (vector `i`, element `j`).
-#[inline(always)]
-fn transpose_4x4_dwords(v: [v128; 4]) -> [v128; 4] {
-    let (lo01, hi01) = (unpack_lo32(v[0], v[1]), unpack_hi32(v[0], v[1]));
-    let (lo23, hi23) = (unpack_lo32(v[2], v[3]), unpack_hi32(v[2], v[3]));
-    [
-        unpack_lo64(lo01, lo23),
-        unpack_hi64(lo01, lo23),
-        unpack_lo64(hi01, hi23),
-        unpack_hi64(hi01, hi23),
-    ]
 }

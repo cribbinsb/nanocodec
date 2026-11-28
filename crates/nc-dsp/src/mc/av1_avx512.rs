@@ -29,7 +29,7 @@
 
 use super::av1_avx2::{Avx2Wide, Sink, WidePasses, Window, Words, tap_pairs};
 use super::avx2_byte_dot::span;
-use super::{PREP_LAST_ROUND, PREP_LAST_SHIFT, ROUND_2, ROUND_6, Rounding, TAPS};
+use super::{PREP_LAST_ROUND, PREP_LAST_SHIFT, ROUND_2, ROUND_6, Rounding, TAPS, TapPair};
 use core::arch::x86_64::{
     __m256i, __m512i, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_maskz_loadu_epi8,
     _mm256_broadcastsi128_si256, _mm256_castsi128_si256, _mm256_dpbusd_epi32, _mm256_dpwssds_epi32,
@@ -94,6 +94,9 @@ impl WidePasses for Avx512Narrow {
         taps: (&[i16], &[i16]),
     ) {
         debug_assert!(matches!(W, 4 | 8 | 16) && R::HALVED && lead == TAPS / 2 - P);
+        // Only AV1 narrow blocks use these passes. Keep the fixed tap
+        // extent through the outlined horizontal/vertical pair kernel.
+        let taps = (taps.0.try_into().unwrap(), taps.1.try_into().unwrap());
         // SAFETY: only the checked narrow AV1 paths install these passes.
         unsafe {
             if W == 16 && h == 4 {
@@ -201,11 +204,9 @@ unsafe fn both_narrow<const W: usize, const H: usize, const V: usize, S: Sink, R
     window: Window,
     out: S,
     h: usize,
-    (h_taps, v_taps): (&[i16], &[i16]),
+    (h_taps, v_taps): TapPair<'_>,
 ) {
     // All AV1 four-wide families use only taps 2 through 5 horizontally.
-    let h_taps = <&[i16; TAPS]>::try_from(h_taps).unwrap();
-    let v_taps = <&[i16; TAPS]>::try_from(v_taps).unwrap();
     let first = if W == 4 { 2 } else { TAPS / 2 - H };
     let v_lead = TAPS / 2 - V;
     let horizontal = &h_taps[first..first + if W == 4 { 4 } else { 2 * H }];
@@ -345,7 +346,7 @@ unsafe fn both_sixteen<const H: usize, const V: usize, S: Sink, R: Rounding>(
     window: Window,
     out: S,
     h: usize,
-    (h_taps, v_taps): (&[i16], &[i16]),
+    (h_taps, v_taps): TapPair<'_>,
 ) {
     const GATHER: [[u8; 64]; 2] = [sixteen_gather(0), sixteen_gather(4)];
     const PAIRS: [[i16; 32]; 2] = sixteen_pairs();

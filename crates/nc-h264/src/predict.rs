@@ -5,7 +5,7 @@
 //! slice and no constrained intra prediction, a neighbour is available
 //! exactly when it lies inside the (coded) picture.
 
-use nc_common::PlaneView;
+use nc_common::{PlaneView, PlaneViewMut};
 
 /// Value used when no neighbour is available: `1 << (BitDepth - 1)`.
 const NO_NEIGHBOUR_DC: u8 = 128;
@@ -222,7 +222,12 @@ pub fn luma_16x16(edges: &Edges<16>, mode: Intra16x16Mode) -> [u8; 256] {
     match mode {
         Intra16x16Mode::Dc => [luma_dc_16x16(edges); 256],
         Intra16x16Mode::Vertical => directional::<16, 256>(edges, true),
-        Intra16x16Mode::Horizontal => directional::<16, 256>(edges, false),
+        Intra16x16Mode::Horizontal => {
+            let mut out = [0; 256];
+            let mut view = PlaneViewMut::new(&mut out, 16, 16, 16).expect("16x16 prediction block");
+            nc_dsp::intra_prediction::fill_left_16x16::<u8, false>(&mut view, &edges.left);
+            out
+        }
         Intra16x16Mode::Plane => plane::<16, 256>(edges),
     }
 }

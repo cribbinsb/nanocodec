@@ -14,7 +14,8 @@ the jobs' frames, `box.py`, `score.py` and the `nceval` modules they import).
 must run in a memory-capped scope). The jobs wait in one queue (`WorkQueue`); each slot
 launches a box (c8i.2xlarge spot by default, its zones taken in turn), which takes small
 units of one clip's jobs from its inbox. Every POLL_S the driver checkpoints the box's new
-records and streams to the PC and tops up its inbox with about INBOX_SECONDS of work. A job is
+records and streams to the PC (`Session.download_new`: tar batches over parallel ssh links)
+and tops up its inbox with about INBOX_SECONDS of work. A job is
 settled only when its record, with its stream's SHA-256 (and the stream itself, unless a
 re-timing), is on the PC and a timing reference follows it on the same box, so a double run
 is harmless. A box that is reclaimed, stalls, gets a spot notice (box.py then stops and codes
@@ -22,9 +23,11 @@ its references) or is refused on timing gives its unsettled jobs back to the que
 slot launches a replacement while the fleet budget allows. Any other refusal stops the run.
 Each box's pool and outcome go to `boxes.jsonl`; `missing` is the last resort.
 
-`score` (after `run`) shards the stored streams over K spot scoring boxes (many workers each;
-not timed), copies each box's scores to the PC every POLL_S, and merges them into the series'
-`scores.jsonl`; each score record keeps its encode's series and stream hash (V23).
+`score --cloud` (after `run`) puts the stored streams in one queue of whole-clip units
+(`ScoreQueue`) that K spot scoring boxes pull from until it is empty (many workers each; not
+timed), copies each box's scores to the PC every POLL_S, gives a lost box's unscored streams
+back to the queue, and merges the scores into the series' `scores.jsonl`; each score record
+keeps its encode's series and stream hash (V23).
 """
 
 from __future__ import annotations
@@ -52,7 +55,7 @@ from typing import Callable
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
-from nceval import fairness  # noqa: E402
+from nceval import fairness, heartbeat, launch  # noqa: E402
 import localscore  # noqa: E402  (beside this file)
 from aws_session import (BudgetExceeded, NoCapacity, RemoteFailure, Session,  # noqa: E402
                          SessionSpec, SharedClients, say)
@@ -928,48 +931,229 @@ def drive(logs: dict[int, Path], work: Callable[[int, threading.Event], None],
     return sorted(failed)
 
 
-def score_box(run: Path, series: str, index: int, a, stop: threading.Event | None = None,
-              clients: SharedClients | None = None, attempt: int = 0) -> None:
-    """One spot scoring box: the stage (decoders, clips, scripts), this shard's encode records
-    and their streams; score.py with many workers; the scores back."""
-    base = run / "series" / series
+#: The cloud scoring pass's units (`ScoreQueue`): about 1 / (boxes x UNITS_PER_SCORE_BOX) of the
+#: pass's work each, so every box pulls several and the last units even out the finish. Until
+#: 2026-11-28 each slot had a static shard (every boxes-th clip): on 2026-11-27 22:09 (fasthist
+#: c8g, 5 slots) two slots never launched and their 2,205 of 5,810 streams stayed unscored while
+#: the three live boxes ended at 22:18, 22:21 and 22:31 and terminated.
+UNITS_PER_SCORE_BOX = 4
+#: A scoring box takes no new unit with less than this left of its lifetime: it ends, and its
+#: slot launches a fresh box while units remain.
+UNIT_MIN_LIFETIME_MIN = 15
+#: Scoring pass directories: `score<tag>-box<slot>-<started>-<attempt>`, one per box, never reused
+#: (a restarted driver's first box used to reuse `score<tag><slot>`, and its checkpoint copy
+#: overwrote the earlier box's scores there once the new file grew past them). A directory is
+#: removed once its scores are in the series' scores.jsonl (one merged before 2026-11-28 is marked MERGED_MARK).
+PASS_DIR = re.compile(r"^score(?P<tag>.*)-box(?P<slot>\d+)-(?P<started>\d{8}-\d{6})-(?P<attempt>\d+)$")
+MERGED_MARK = ".merged"
+#: The tools every scoring box runs (score.py: the primary and sized decoders and libvmaf), and
+#: the ELF machine of each box architecture, checked on the PC before any box launches
+#: (`check_score_tools`; 2026-11-27: a scoring box got tools without vmaf and failed mid-job).
+SCORE_TOOLS = ("vmaf", "aomdec", "vpxdec", "avmdec")
+ELF_MACHINE = {"arm64": 0xB7, "amd64": 0x3E}
+#: The x86-64 decoders and libvmaf 3.2.1 (tools/anchors/build_anchors.sh), for the x86 fallback.
+X86_TOOLS = Path.home() / "nanocodec-data" / "anchors" / "x86_64"
+
+
+def stream_cost(job: dict) -> float:
+    """A stream's scoring work, in decoded pixels (1 when the job does not say)."""
+    return float(job.get("w", 1) * job.get("h", 1) * job.get("frames", 1))
+
+
+class ScoreQueue:
+    """A cloud scoring pass's streams as units of whole clips (a box uploads only the clips of
+    the units it takes), pulled by every scoring box, the costliest first, until none is left:
+    a box that finishes early takes the next unit instead of ending, and a slot that cannot
+    launch leaves its work to the others. A lost box gives back its units less the streams its
+    checkpoint already holds. Thread-safe."""
+
+    def __init__(self, encodes: list[dict], jobs: dict[str, dict], slots: int,
+                 beat: heartbeat.Heartbeat | None = None) -> None:
+        """`beat`: the pass's heartbeat, told of every stream with its score."""
+        self.beat = beat
+        by_clip: dict[str, list[dict]] = defaultdict(list)
+        for r in encodes:
+            by_clip[r["id"].split("|")[1]].append(r)
+        cost = lambda records: sum(stream_cost(jobs.get(r["id"], {})) for r in records)  # noqa: E731
+        clips = sorted(by_clip.values(), key=lambda records: -cost(records))
+        target = sum(map(cost, clips)) / max(1, slots * UNITS_PER_SCORE_BOX)
+        self.pending: list[list[dict]] = []
+        unit: list[dict] = []
+        for records in clips:  # the large clips alone, the small ones filling units together
+            unit = unit + records
+            if cost(unit) >= target:
+                self.pending.append(unit)
+                unit = []
+        if unit:
+            self.pending.append(unit)
+        self.lock = threading.Lock()
+        self.inflight: dict[str, list[list[dict]]] = defaultdict(list)
+        self.total, self.done = len(encodes), 0
+
+    def take(self, box: str) -> list[dict] | None:
+        with self.lock:
+            if not self.pending:
+                return None
+            unit = self.pending.pop(0)
+            self.inflight[box].append(unit)
+            return unit
+
+    def finish(self, box: str, unit: list[dict]) -> None:
+        with self.lock:
+            self.inflight[box].remove(unit)
+            self.done += len(unit)
+        if self.beat:
+            self.beat.progress(len(unit), self.progress())
+
+    def give_back(self, box: str, scored_ids: set[str]) -> int:
+        """A lost box's units back to the front of the queue, without the streams it scored;
+        returns how many streams went back."""
+        with self.lock:
+            back = 0
+            for unit in self.inflight.pop(box, []):
+                left = [r for r in unit if r["id"] not in scored_ids]
+                self.done += len(unit) - len(left)
+                if left:
+                    self.pending.insert(0, left)
+                    back += len(left)
+                scored_here = len(unit) - len(left)
+                if self.beat and scored_here:
+                    self.beat.progress(scored_here)
+            return back
+
+    def busy(self) -> bool:
+        """Whether a unit is pending or in flight (one in flight may still come back)."""
+        with self.lock:
+            return bool(self.pending) or any(self.inflight.values())
+
+    def progress(self) -> str:
+        with self.lock:
+            flying = sum(len(u) for units in self.inflight.values() for u in units)
+            return (f"scoring: {self.done} of {self.total} streams done, {flying} in flight, "
+                    f"{len(self.pending)} units pending")
+
+
+def pass_records(base: Path, tag: str) -> tuple[list[dict], list[Path]]:
+    """This scoring pass's encode records to score (one per id, as the series holds them), and
+    the earlier pass directories of this tag whose scores are not merged yet (a driver that
+    died): their streams count as scored and their scores are merged at this pass's end."""
     # one record per id: a job coded twice (re-coded after a refused time) has two records with
     # the same stream (V11), and scoring both at once made two workers share one work dir
     # (2026-11-24: score.py crashed on every attempt of one slot)
     encodes = list({r["id"]: r for r in map(json.loads,
                                             (base / "encodes.jsonl").read_text().splitlines())
                     if "stream" in r and "canary" not in r and "reference" not in r}.values())
-    if a.ids:  # exactly these streams, scored or not (an Arm parity check)
-        wanted = set(json.loads(a.ids.read_text()))
-        encodes = [r for r in encodes if r["id"] in wanted]
-    else:
-        done = scored(base)
-        encodes = [r for r in encodes if needs_score(r, done, a.rescore)]
-    clips = sorted({r["id"].split("|")[1] for r in encodes})
-    mine = set(clips[index::a.boxes])  # whole clips per box: only its clips are uploaded
-    # a replacement box skips what this slot's earlier boxes already scored (checkpointed)
-    earlier = pass_scored(base, a.tag, index)
-    shard = [r for r in encodes if r["id"].split("|")[1] in mine and r["id"] not in earlier]
-    if not shard:
-        return
-    work = base / f"score{a.tag}{index}" if attempt == 0 else \
-        base / f"score{a.tag}{index}-{attempt}"
-    (work / "out" / "streams").mkdir(parents=True, exist_ok=True)
-    (work / "out" / "encodes.jsonl").write_text("\n".join(map(json.dumps, shard)) + "\n")
-    for r in shard:
-        target = work / "out" / r["stream"]
-        if not target.exists():
-            target.symlink_to((base / r["stream"]).resolve())
-    staged = box_stage(run, f"score{index}", mine)
+    # timing check jobs (`check-...|family|clip|rate`) are timed, never scored: their id has the
+    # family where a clip belongs, and a box staged them as clips (2026-11-27)
+    encodes = [r for r in encodes if not r["id"].startswith("check")]
+    unmerged = [d for d in pass_dirs(base, tag) if not (d / MERGED_MARK).exists()]
+    return encodes, unmerged
+
+
+def pass_dirs(base: Path, tag: str) -> list[Path]:
+    """Every box directory of the scoring passes tagged `tag`."""
+    return [d for d in sorted(base.iterdir()) if d.is_dir()
+            and (m := PASS_DIR.match(d.name)) and m["tag"] == tag]
+
+
+def ids_in(path: Path) -> set[str]:
+    """The ids of a pass directory's scores.jsonl (a line cut short is skipped: rescored)."""
+    ids = set()
+    for line in (path.read_text().splitlines() if path.exists() else []):
+        try:
+            ids.add(json.loads(line)["id"])
+        except (json.JSONDecodeError, KeyError):
+            continue
+    return ids
+
+
+def score_tool_sources(run: Path, arch: str) -> dict[str, Path]:
+    """The scoring tools a box of `arch` gets: the anchors' decoders and libvmaf 3.2.1 for that
+    architecture (scores identical per frame on both, arm-parity.json) and our decoder when one
+    of that architecture is at hand (only V10's cross-decodes run it)."""
+    root = ARM_TOOLS if arch == "arm64" else X86_TOOLS
+    sources = {**{t: root / "bin" / t for t in SCORE_TOOLS},
+               VMAF_MODEL_NAME: root / "share" / "vmaf" / "model" / "vmaf_v1.0.16" /
+               VMAF_MODEL_NAME}
+    ours = ARM_NANOCODEC if arch == "arm64" else run / "stage" / "bin" / "nanocodec"
+    if ours.exists() and elf_machine(ours) == ELF_MACHINE[arch]:
+        sources["nanocodec"] = ours
+    return sources
+
+
+def elf_machine(path: Path) -> int | None:
+    """An ELF file's e_machine, or None when it is not ELF."""
+    with open(path, "rb") as f:
+        header = f.read(20)
+    return int.from_bytes(header[18:20], "little") if header[:4] == b"\x7fELF" else None
+
+
+def check_score_tools(tools: Path, arch: str) -> None:
+    """Refuse, before any box launches, a scoring tool directory a box of `arch` cannot score
+    with: a tool missing, or built for another architecture (2026-11-27: a wrong --score-bin
+    left vmaf off the Arm boxes, found only mid-job)."""
+    problems = []
+    for name in SCORE_TOOLS:
+        path = tools / name
+        if not path.exists():
+            problems.append(f"{name} missing")
+        elif elf_machine(path) != ELF_MACHINE[arch]:
+            problems.append(f"{name} is not an {arch} executable")
+    if not (tools / VMAF_MODEL_NAME).exists():
+        problems.append(f"{VMAF_MODEL_NAME} missing")
+    if problems:
+        raise SystemExit(f"refused: the scoring tools {tools} for {arch} boxes: "
+                         + "; ".join(problems))
+
+
+def link_score_tools(run: Path, staged: Path, arch: str, given: Path | None) -> None:
+    """The scoring tools for the box's architecture, checked (`check_score_tools`): as given,
+    else the architecture's anchors (`score_bin`). Not the run's stage/bin: it holds the timing
+    machine's encoders, no libvmaf and no reference decoders (an x86 fallback box got it until
+    2026-11-28 and could score nothing)."""
+    tools = staged / "bin"
+    if tools.is_symlink() or tools.exists():
+        tools.unlink()
+    source = given.resolve() if given else score_bin(run, arch).resolve()
+    check_score_tools(source, arch)
+    tools.symlink_to(source)
+
+
+def score_bin(run: Path, arch: str) -> Path:
+    """A box architecture's scoring tools as one directory (links), beside the run's stages."""
+    target = run / "boxstage" / f"scorebin-{'aarch64' if arch == 'arm64' else 'x86_64'}"
+    target.mkdir(parents=True, exist_ok=True)
+    for name, source in score_tool_sources(run, arch).items():
+        if not source.exists():
+            raise SystemExit(f"refused: the {arch} scoring tool {source} is missing")
+        link = target / name
+        try:  # scoring slots make these links at once: the first wins
+            link.symlink_to(source)
+        except FileExistsError:
+            pass
+    return target
+
+
+def score_box(run: Path, series: str, name: str, queue: ScoreQueue, first: list[dict], a,
+              stop: threading.Event | None = None, clients: SharedClients | None = None) -> None:
+    """One spot scoring box (Arm first, x86 when no Graviton room): the stage without clips,
+    then unit after unit from the queue (`score_unit`), its scores copied back every POLL_S."""
+    base = run / "series" / series
+    work = base / f"score{a.tag}-{name}"
+    work.mkdir(parents=True)
+    staged = box_stage(run, f"score-{name}")
     # scoring runs the current score.py, not the run's frozen copy: it does not change a
     # score (the same decoders, metrics and checks), only how a box does the work (BP-3.11:
     # decodes in memory, workers capped by it); each pass records its commit
-    for name in ("score.py", "streamcheck.py"):  # streamcheck: new in BP-4 (V29, V30)
-        current = staged / name
+    for script in ("score.py", "streamcheck.py"):  # streamcheck: new in BP-4 (V29, V30)
+        current = staged / script
         if current.is_symlink() or current.exists():
             current.unlink()
-        current.symlink_to(REPO / "tools" / "bench" / name)
+        current.symlink_to(REPO / "tools" / "bench" / script)
     choices = [a.types] if a.type_given else [ARM_SCORE_TYPES, UNTIMED_TYPES]
+    if a.score_bin:  # given tools fit one architecture: only its boxes (else refused below)
+        machine = elf_machine(a.score_bin / "vmaf") if (a.score_bin / "vmaf").exists() else None
+        choices = [t for t in choices if ELF_MACHINE[image_arch(t[0])] == machine] or choices
     for i, types in enumerate(choices):
         spec = SessionSpec(region=a.region, instance_type=types[0], fallback_types=types[1:],
                            purpose=plan_purpose(a), lifetime_minutes=a.lifetime,
@@ -981,59 +1165,70 @@ def score_box(run: Path, series: str, index: int, a, stop: threading.Event | Non
                            tags={"Owner": "bench", "Series": series})
         link_score_tools(run, staged, spec.arch, a.score_bin)
         try:
-            return score_on(spec, staged, work, a, stop, clients)
+            return score_on(spec, staged, work, run, name, queue, first, a, stop, clients)
         except (NoCapacity, BudgetExceeded) as why:  # no Graviton room, or none in budget
             if i + 1 == len(choices):
                 raise
             print(f"no {types[0]} capacity ({str(why).splitlines()[0]}): x86 fallback")
 
 
-def link_score_tools(run: Path, staged: Path, arch: str, given: Path | None) -> None:
-    """The scoring tools for the box's architecture: an Arm box gets the aarch64 decoders and
-    libvmaf (scores identical to x86 per frame), an x86 box the run's stage/bin."""
-    tools = staged / "bin"
-    if tools.is_symlink() or tools.exists():
-        tools.unlink()
-    if given:
-        tools.symlink_to(given.resolve())
-    elif arch == "arm64":
-        tools.symlink_to(arm_score_bin(run).resolve())
-    else:
-        tools.symlink_to((run / "stage" / "bin").resolve())
+#: The box's readiness, after its setup and before any unit: every scoring tool loads (no
+#: shared library missing) and libvmaf runs, so a box that cannot score fails in seconds.
+SCORE_READY_COMMAND = ("cd bench && ! ldd bin/* 2>/dev/null | grep 'not found' && "
+                       "bin/vmaf --version >/dev/null && echo scoring tools ready")
 
 
-def arm_score_bin(run: Path) -> Path:
-    """The aarch64 scoring tools as one directory (links), beside the run's box stages."""
-    target = run / "boxstage" / "scorebin-aarch64"
-    target.mkdir(parents=True, exist_ok=True)
-    sources = {**{t: ARM_TOOLS / "bin" / t for t in ARM_SCORE_TOOLS},
-               "nanocodec": ARM_NANOCODEC,
-               VMAF_MODEL_NAME: ARM_TOOLS / "share" / "vmaf" / "model" / "vmaf_v1.0.16" /
-               VMAF_MODEL_NAME}
-    for name, source in sources.items():
-        if not source.exists():
-            raise SystemExit(f"refused: the Arm scoring tool {source} is missing")
-        link = target / name
-        try:  # scoring slots make these links at once: the first wins
-            link.symlink_to(source)
-        except FileExistsError:
-            pass
-    return target
-
-
-def score_on(spec: SessionSpec, staged: Path, work: Path, a, stop, clients) -> None:
-    """One scoring box: upload, prepare, score.py with many workers, scores checkpointed."""
+def score_on(spec: SessionSpec, staged: Path, work: Path, run: Path, name: str,
+             queue: ScoreQueue, unit: list[dict] | None, a, stop, clients) -> None:
+    """One scoring box: upload, prepare, the readiness check, then units until the queue is
+    empty or the box's lifetime is nearly used."""
     with Session(spec, stop, clients) as s:
         s.upload(staged, "bench")
-        s.upload(work / "out", "bench/out")
         s.run_detached(prepare_command(), "bench/prepare.log", 15, max_errors=0)
+        s.run_detached(SCORE_READY_COMMAND, "bench/ready.log", 2, max_errors=0)
         checkpoint = ScoreCheckpoint(s, work / "scores.jsonl")
         try:
-            s.run_detached(f"(cd bench && python3 -I score.py --encodes out/encodes.jsonl "
-                           f"--jobs jobs.json --clips {TMPFS} --out out --workers {a.score_workers})",
-                           "bench/score.log", a.lifetime - 10, max_errors=0)
+            number = 0
+            while unit is not None:
+                left = a.lifetime - utc_minutes_since(s.launched) - LIFETIME_MARGIN_MIN
+                score_unit(s, run, work, unit, number, a, left)
+                queue.finish(name, unit)
+                print(queue.progress(), flush=True)
+                number += 1
+                if a.lifetime - utc_minutes_since(s.launched) - LIFETIME_MARGIN_MIN \
+                        < UNIT_MIN_LIFETIME_MIN:
+                    break
+                unit = queue.take(name)
         finally:
             checkpoint.close()
+
+
+def score_unit(s: Session, run: Path, work: Path, unit: list[dict], number: int, a,
+               minutes_left: float) -> None:
+    """One unit on a box: its streams and clips up (the clips decompressed on the tmpfs),
+    score.py over its records (appending to the box's out/scores.jsonl), then its clips and
+    streams removed so the tmpfs holds one unit at a time."""
+    base = run / "series" / a.series
+    local = work / f"unit{number}"
+    records = local / f"unit{number}.jsonl"
+    local.mkdir()
+    records.write_text("\n".join(map(json.dumps, unit)) + "\n")
+    (local / f"unit{number}.files").write_text("".join(f"{r['stream']}\n" for r in unit))
+    for r in unit:
+        target = local / r["stream"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.symlink_to((base / r["stream"]).resolve())
+    s.upload(local, "bench/out")
+    clips = sorted({r["id"].split("|")[1] for r in unit})
+    for clip in clips:
+        put_clip(s, run, clip)
+    s.run_detached(f"(cd bench && python3 -I score.py --encodes out/{records.name} "
+                   f"--jobs jobs.json --clips {TMPFS} --out out --workers {a.score_workers})",
+                   f"bench/score-unit{number}.log", max(minutes_left, 5), max_errors=0)
+    s.ssh(f"cd bench/out && xargs -a unit{number}.files rm -f && cd {TMPFS} && rm -f "
+          + " ".join(shlex.quote(f"{c}.yuv") for c in clips))
+    shutil.rmtree(local)
 
 
 class ScoreCheckpoint:
@@ -1099,43 +1294,51 @@ def scored(base: Path) -> set[str]:
     return done
 
 
-def pass_scored(base: Path, tag: str, index: int) -> set[str]:
-    """The ids a scoring slot's boxes (the first and its replacements) have scored so far."""
-    ids = set()
-    for d in [base / f"score{tag}{index}", *base.glob(f"score{tag}{index}-*")]:
-        path = d / "scores.jsonl"
-        for line in (path.read_text().splitlines() if path.exists() else []):
-            try:
-                ids.add(json.loads(line)["id"])
-            except json.JSONDecodeError:
-                continue
-    return ids
-
-
-def score_slot(run: Path, series: str, index: int, a, stop: threading.Event,
-               clients: SharedClients) -> None:
-    """A scoring slot: its box, and a replacement for each box lost (spot reclaim, stall) while
-    its streams are unscored (BP-3.11, as for the encode fleets)."""
-    for attempt in range(MAX_ATTEMPTS):
-        if stop.is_set():
-            return
+def score_slot(run: Path, series: str, index: int, started: str, queue: ScoreQueue, a,
+               stop: threading.Event, clients: SharedClients) -> None:
+    """A scoring slot: a box while units are left, and a replacement for each box lost (spot
+    reclaim, stall), its unscored streams back in the queue (BP-3.11, as for the encode
+    fleets). A slot that cannot launch gives up after MAX_ATTEMPTS boxes in a row that scored
+    nothing; the other slots take its units."""
+    barren, attempt = 0, 0
+    while barren < MAX_ATTEMPTS and not stop.is_set():
+        name = f"box{index}-{started}-{attempt}"
+        first = queue.take(name)
+        if first is None:
+            if not queue.busy():
+                return
+            stop.wait(POLL_S)  # a box in flight may still give units back
+            continue
+        attempt += 1
+        before = queue.done
         try:
-            score_box(run, series, index, a, stop, clients, attempt)
-            return
-        except (RemoteFailure, NoCapacity) as why:
-            print(f"scoring box {index}-{attempt}: {str(why).splitlines()[0]}; replacing")
-    raise RuntimeError(f"scoring slot {index}: {MAX_ATTEMPTS} attempts used")
+            score_box(run, series, name, queue, first, a, stop, clients)
+        except (RemoteFailure, NoCapacity, BudgetExceeded) as why:
+            print(f"scoring box {name}: {str(why).splitlines()[0]}; replacing")
+        finally:
+            scored_here = ids_in(run / "series" / series / f"score{a.tag}-{name}" / "scores.jsonl")
+            back = queue.give_back(name, scored_here)
+            if back:
+                print(f"scoring box {name}: {back} unscored streams back in the queue")
+        barren = 0 if queue.done > before else barren + 1
+    if barren >= MAX_ATTEMPTS:
+        why = (f"scoring slot {index}: {MAX_ATTEMPTS} boxes in a row scored nothing; giving up "
+               f"(the other slots take its units)")
+        print(why)
+        heartbeat.alert(f"fleet-score-{series}", why)
 
 
-def merge_scores(run: Path, series: str, tag: str, boxes: int) -> None:
-    """This scoring pass's records appended to the series' (a later record for an id wins)."""
-    base = run / "series" / series
-    dirs = [d for i in range(boxes)
-            for d in [base / f"score{tag}{i}", *sorted(base.glob(f"score{tag}{i}-*"))]]
+def merge_scores(dirs: list[Path], base: Path) -> None:
+    """The pass directories' records appended to the series' (a later record for an id wins),
+    then each directory removed (owner, 2026-11-28: merged pass directories held GBs of
+    stream copies); one left by a crash between the two is merged again (harmless: the
+    later record wins)."""
     lines = [line for d in dirs if (d / "scores.jsonl").exists()
              for line in (d / "scores.jsonl").read_text().splitlines() if line.strip()]
     with open(base / "scores.jsonl", "a") as out:
         out.write("\n".join(lines) + "\n")
+    for d in dirs:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 #: BP-3.5 retention (coordinator, pending the owner): a Fixed QP stream is deleted from the PC
@@ -1344,32 +1547,60 @@ def require_capped_scope() -> None:
 
 
 def score(a) -> None:
-    """Spot scoring boxes as threads of this process, then the scores merged; with `--local`,
-    this PC's GPU scoring service instead (`localscore`, BP-4.0 D16)."""
+    """This PC's GPU scoring service (`localscore`, BP-4.0 D16), by default; with `--cloud`
+    (an explicit choice, never a fallback: D16's labelled cloud CPU scoring, and V27's parity
+    sample), spot scoring boxes as threads of this process, then the scores merged."""
     require_capped_scope()
     check_free_disk(a.run)
     base = a.run / "series" / a.series
     with open(base / "score-passes.jsonl", "a") as f:
         f.write(json.dumps({"tag": a.tag, "commit": commit(),
-                            "backend": "vmafx" if a.local else "libvmaf",
-                            "types": None if a.local else a.types,
-                            "score_bin": str(a.score_bin or "stage/bin")}) + "\n")
-    if a.local:
+                            "backend": "libvmaf" if a.cloud else "vmafx",
+                            "types": a.types if a.cloud else None,
+                            "score_bin": str(a.score_bin or "anchors")}) + "\n")
+    if not a.cloud:
         localscore.score_local(a, scored, needs_score, score)
         return
+    first_arch = image_arch((a.types if a.type_given else ARM_SCORE_TYPES)[0])
+    check_score_tools(a.score_bin or score_bin(a.run, first_arch), first_arch)  # before any launch
+    encodes, unmerged = pass_records(base, a.tag)
+    if a.ids:  # exactly these streams, scored or not (an Arm parity check)
+        wanted = set(json.loads(a.ids.read_text()))
+        encodes = [r for r in encodes if r["id"] in wanted]
+    else:  # never a stream the series, or an unmerged earlier pass, already scored
+        done = scored(base) | {i for d in unmerged for i in ids_in(d / "scores.jsonl")}
+        encodes = [r for r in encodes if needs_score(r, done, a.rescore)]
+    jobs = {j["id"]: j for j in json.loads((a.run / "jobs.json").read_text())}
+    # its own heartbeat, not the process's: V27's sample runs a cloud pass inside a local one
+    with heartbeat.Heartbeat(f"fleet-score-{a.series}-{a.tag or 'cloud'}", len(encodes)) as beat:
+        cloud_pass(a, base, encodes, unmerged, jobs, beat)
+
+
+def cloud_pass(a, base: Path, encodes: list[dict], unmerged: list[Path], jobs: dict[str, dict],
+               beat: heartbeat.Heartbeat) -> None:
+    """The cloud scoring pass proper (`score`): the queue, its boxes, the merge; non-zero
+    (and the heartbeat failed, alerted) while any stream is left unscored."""
+    queue = ScoreQueue(encodes, jobs, a.boxes, beat)
+    say(f"{len(encodes)} streams to score in {len(queue.pending)} units, pulled by {a.boxes} "
+        f"box(es)" + (f"; {len(unmerged)} earlier unmerged pass dirs are merged too"
+                      if unmerged else ""))
+    started = time.strftime("%Y%m%d-%H%M%S")
     logs = {i: base / f"score{a.tag}{i}.log" for i in range(a.boxes)}
     clients = SharedClients()
-    failed = drive(logs, lambda index, stop: score_slot(a.run, a.series, index, a, stop, clients))
+    failed = drive(logs, lambda index, stop: score_slot(a.run, a.series, index, started, queue,
+                                                        a, stop, clients))
+    say(queue.progress())
     if not a.no_merge:
-        merge_scores(a.run, a.series, a.tag, a.boxes)
+        merge_scores(unmerged + [d for d in pass_dirs(base, a.tag) if f"-{started}-" in d.name],
+                     base)
         # BP-3.5: a scored Fixed QP stream is not kept (its hash and size are): pruned as each
         # pass ends, so a long series of runs stays above the disk floor (2026-11-24: the
         # AOM-CTC Fixed QP runs held 90 GB of scored streams and took the PC under it)
         files, size = prune(a.run, a.series)
         print(f"pruned {files} scored Fixed QP streams, {size / 1e9:.1f} GB (BP-3.5)")
-    if failed:
-        raise SystemExit(f"refused: {len(failed)} of {a.boxes} scoring boxes failed "
-                         "(their unscored streams are picked up by the next `score`)")
+    if failed or queue.busy():
+        raise SystemExit(f"refused: {queue.progress()}; {len(failed)} of {a.boxes} scoring "
+                         "slots failed (their unscored streams are picked up by the next `score`)")
 
 
 def check_gate(a) -> None:
@@ -1385,6 +1616,27 @@ def check_gate(a) -> None:
         raise SystemExit(f"refused: {why}. Rehearse and approve first, or pass --ungated REASON")
     say(f"UNGATED LAUNCH ({why}): {a.ungated}")
     record_gate("ungated", run=str(a.run), reason=a.ungated, refusal=why)
+
+
+def approved_envelope(tools: str, log: Path = GATE_LOG) -> float | None:
+    """The latest approved preflight envelope (USD) for tools version `tools`, if any."""
+    records = [json.loads(line) for line in (log.read_text().splitlines() if log.exists()
+                                             else []) if line.strip()]
+    envelopes = [r["envelope"] for r in records
+                 if r.get("kind") == "approval" and r.get("tools") == tools]
+    return envelopes[-1] if envelopes else None
+
+
+def plan_launch(a, minutes: float, usd: float) -> heartbeat.Heartbeat | None:
+    """The run's launch plan (nceval.launch): the wall time it is sized for and its approved
+    envelope (else its fleet budget), binding: over the gate's limits it needs --justify,
+    and the watchdog alerts past twice either. A rehearsal is planned by the run it
+    rehearses (check_gate)."""
+    if getattr(a, "rehearsal", False):
+        return None
+    beat = heartbeat.Heartbeat(f"fleet-run-{a.series}-{a.run.name}", tracks_progress=False)
+    launch.gate(f"fleet run {a.run.name} ({a.series})", minutes, usd, a.justify, beat)
+    return beat
 
 
 def run(a) -> None:
@@ -1405,6 +1657,8 @@ def run(a) -> None:
                              BOX_VCPUS.get(a.types[0], 8))
     if a.fleet_budget is None:  # after sizing (review #9: before it, 0 boxes gave $0)
         a.fleet_budget = 1.5 * a.boxes * a.budget
+    beat = plan_launch(a, a.target_minutes,
+                       approved_envelope(tools_version()) or a.fleet_budget)
     say(f"{len(todo)} jobs, {sum(j['expected_s'] for j in todo) / 3600:.1f} expected encode-hours "
         f"(longest {max((j['expected_s'] for j in todo), default=0):.0f} s) on {a.boxes} boxes")
     stop = threading.Event()
@@ -1417,6 +1671,9 @@ def run(a) -> None:
     left = len(missing([a.run], a.series))
     say(f"{a.series}: {len(jobs) - left} of {len(jobs)} jobs valid; fleet spend about "
         f"${fleet.spent:.2f} (the ledger books the exact cost); records in {base}")
+    if beat:
+        beat.spent(fleet.spent)
+        beat.finish()
     if fleet.failure:
         raise SystemExit(f"refused: {fleet.failure}")
     if failed_slots:
@@ -1852,6 +2109,8 @@ def run_half(a) -> None:
             for j in json.loads((a.run / "jobs.json").read_text()) if j["id"] in plan["jobs"]}
     checks = wholebox.check_jobs(list(jobs.values()))
     work = wholebox.Assignments(plan)
+    beat = plan_launch(a, (wholebox.SETUP_S + longest) / 60, approved_envelope(tools_version())
+                       or len(plan["machines"]) * a.budget)
     started = datetime.datetime.now(datetime.timezone.utc).strftime("%H%M%S")
     base = a.run / "series" / a.series
     base.mkdir(parents=True, exist_ok=True)
@@ -1895,12 +2154,16 @@ def run_half(a) -> None:
     failed = drive(logs, machine_slot)
     if claimed_elsewhere(a.run, a.series):
         say(f"{a.run.name}: served by another machine's chain ({run_claim(a.run, a.series)})")
+        if beat:
+            beat.finish()
         return
     merge(a.run, a.series)
     left = {i: work.remaining(i) for i in logs if work.remaining(i)}
     if failed or left:
         raise SystemExit(f"refused: machines {failed} failed; unsettled families {left}")
     say(f"{a.series}: every planned family settled; records in {base}")
+    if beat:
+        beat.finish()
 
 
 #: `status` measures each stage's rate over this window.
@@ -2378,6 +2641,7 @@ def add_run_args(rn) -> None:
     rn.add_argument("--ungated", metavar="REASON",
                     help="(run) launch without a rehearsal and approval for this tools commit; "
                          "printed and recorded (RCA R1)")
+    launch.add_arguments(rn)
     rn.add_argument("--plan", help="the plan's name: boxes are tagged Purpose bench-<plan>, so "
                                    "its spend is its own ledger rows (RCA R6)")
     rn.add_argument("--vcpu-cap", type=int, default=BENCH_VCPU_CAP,
@@ -2395,11 +2659,13 @@ def add_run_args(rn) -> None:
     rn.add_argument("--discard-streams", action="store_true",
                     help="(run) a re-timing run: hashes and sizes only, no streams kept")
     rn.add_argument("--rescore", help="(score) score these families again (fnmatch)")
-    rn.add_argument("--local", action="store_true",
-                    help="(score) on this PC's GPU scoring service (BP-4.0 D16); refuses a "
-                         "scorer build not verified by tools/bench/verify_scorer.py (D19)")
+    rn.add_argument("--cloud", action="store_true",
+                    help="(score) on spot cloud CPU boxes (libvmaf), an explicit choice only "
+                         "(BP-4.0 D16's labelled fallback). Default: this PC's GPU scoring "
+                         "service, which refuses a scorer build not verified by "
+                         "tools/bench/verify_scorer.py (D19) and never falls back to the cloud")
     rn.add_argument("--follow", type=float, default=0, metavar="MINUTES",
-                    help="(score --local) repeat passes while streams arrive; stop after this "
+                    help="(score on the PC) repeat passes while streams arrive; stop after this "
                          "many minutes with nothing new")
     rn.add_argument("--verify-scorer", action="store_true", help=argparse.SUPPRESS)
     rn.add_argument("--tag", default="", help="(score) a name for this scoring pass's dirs")

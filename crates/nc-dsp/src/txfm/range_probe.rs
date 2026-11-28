@@ -127,6 +127,9 @@ impl ForwardLanes for Gain {
     fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
         Gain::half_btf(w0, a, w1, b, bit)
     }
+    fn half_btf_wide(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        Self::combine(a, i128::from(w0), b, i128::from(w1), bit)
+    }
 }
 
 impl InverseLanes for Gain {
@@ -302,6 +305,73 @@ fn forward_32_64_columns_fit_i16_for_8bit_residuals() {
         assert!(limit32 >= RESIDUAL_MAX << 2 && low16 >= RESIDUAL_MAX << 2);
         assert!(limit64 >= RESIDUAL_MAX);
         assert!(low16_l1 >= i128::from(super::forward_lanes::NARROW_ROW_L1_LIMIT));
+    });
+}
+
+/// The wide-DC 16-point word rows fit after the Q13 column pass.
+#[test]
+#[allow(
+    clippy::large_stack_arrays,
+    reason = "the range proof has a dedicated large stack"
+)]
+fn forward_16_widened_dc_rows_fit_8bit_columns() {
+    const INPUT_MAX: i128 = 255 << 2;
+    with_large_stack(|| {
+        let input = core::array::from_fn(Gain::input);
+        let mut columns = [Gain::zero(); 16];
+        dct::fdct16(&input, &mut columns, cospi(13), 13);
+        let row_input = columns
+            .iter()
+            .map(|value| {
+                let (_, gain) = value.gains();
+                let bound = (INPUT_MAX * gain + value.error + SCALE - 1) / SCALE;
+                (bound + 2) >> 2
+            })
+            .max()
+            .unwrap();
+        let (_, row_limit) =
+            output_limits::<16>(|x, y| dct::fdct16_wide_dc(x, y, &COSPI_12, 12), 16);
+        assert!(row_input <= row_limit);
+        assert!(16 * row_input <= i128::from(u16::MAX));
+    });
+}
+
+/// The full and low-frequency AV1/VP9 word rows fit after widening the
+/// final DC pair. The bounded transform's L1 sum also fits in `u16`.
+#[test]
+#[allow(
+    clippy::large_stack_arrays,
+    reason = "the range proof has a dedicated large stack"
+)]
+fn forward_32_widened_dc_rows_fit_8bit_columns() {
+    const INPUT_MAX: i128 = 255 << 2;
+    with_large_stack(|| {
+        let input = core::array::from_fn(Gain::input);
+        let mut columns = [Gain::zero(); 32];
+        dct::fdct32(&input, &mut columns, &COSPI_12, 12);
+        let row_input = columns
+            .iter()
+            .map(|value| {
+                let (_, gain) = value.gains();
+                let bound = (INPUT_MAX * gain + value.error + SCALE - 1) / SCALE;
+                // The rounded four-bit middle shift.
+                (bound + 8) >> 4
+            })
+            .max()
+            .unwrap();
+        let (_, full_limit) = output_limits::<32>(
+            |x, y| dct::fdct32_wide_dc::<_, false>(x, y, &COSPI_12, 12),
+            32,
+        );
+        let (_, low_limit) = output_limits::<32>(
+            |x, y| {
+                dct::fdct32_wide_dc::<_, true>(x, y, &COSPI_12, 12);
+                y[16..].fill(Gain::zero());
+            },
+            32,
+        );
+        assert!(row_input <= full_limit.min(low_limit));
+        assert!(32 * row_input <= i128::from(u16::MAX));
     });
 }
 

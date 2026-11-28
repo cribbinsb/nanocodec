@@ -366,6 +366,12 @@ impl Session {
         Ok(())
     }
 
+    /// The transport's packet loss rate, a hint for loss-aware CBR
+    /// (`rate.loss_aware`).
+    pub fn set_packet_loss_rate(&mut self, loss_rate: f32) {
+        dispatch!(&mut self.encoder, e => e.set_packet_loss_rate(loss_rate));
+    }
+
     /// The receiver decoded coded frame `index`.
     pub fn acknowledge(&mut self, index: u64) {
         dispatch!(&mut self.encoder, e => e.acknowledge(index));

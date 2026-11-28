@@ -204,21 +204,25 @@ impl ScanPosition {
     };
 
     /// Raster position in the coded region.
+    #[inline]
     pub(super) fn pos(self) -> usize {
         usize::from(self.pos)
     }
 
     /// The position's coding region in `plane`.
+    #[inline]
     pub(super) fn region(self, plane: u8) -> Region {
         Region::of_diagonal(usize::from(self.diagonal), plane)
     }
 
     /// Anti-diagonal (row + column).
+    #[inline]
     pub(super) fn diagonal(self) -> usize {
         usize::from(self.diagonal)
     }
 
     /// Row in the coded region.
+    #[inline]
     pub(super) fn row(self) -> usize {
         usize::from(self.row)
     }
@@ -279,6 +283,7 @@ impl Region {
     pub(super) const COUNT: usize = 4;
 
     /// The region's index in per-region tables.
+    #[inline]
     pub(super) fn index(self) -> usize {
         self as usize
     }
@@ -290,6 +295,7 @@ impl Region {
     }
 
     /// Region of a position on anti-diagonal `diagonal` (row + column).
+    #[inline]
     fn of_diagonal(diagonal: usize, plane: u8) -> Self {
         match (plane == PLANE_Y, diagonal) {
             (true, d) if d < LUMA_LOW_FREQUENCY_DIAGONALS => Self::LumaLow,
@@ -322,6 +328,7 @@ impl Region {
     }
 
     /// Levels coded by the base symbol before the low range takes over.
+    #[inline]
     pub(super) fn base_levels(self) -> u32 {
         match self {
             Self::LumaLow | Self::ChromaLow => LOW_FREQUENCY_BASE_LEVELS,
@@ -330,12 +337,14 @@ impl Region {
     }
 
     /// Chroma DC has no low-range symbol: its base symbol saturates directly.
+    #[inline]
     pub(super) fn has_low_range(self) -> bool {
         self != Self::ChromaLow
     }
 
     /// Largest level carried by base and low-range symbols; a coefficient at
     /// this level continues with a high-range remainder (AVM `read_high_range`).
+    #[inline]
     pub(super) fn saturation(self) -> u32 {
         self.base_levels()
             + 1
@@ -447,44 +456,29 @@ impl LevelMap {
     }
 }
 
-/// AVM `clip_max3`/`clip_max5`: a level uses one context-limit lookup
-/// independently of the full magnitude stored in the padded map.
-const fn clip_table(cap: u32) -> [u8; 256] {
-    let mut clip = [0; 256];
-    let mut level = 0;
-    while level < clip.len() {
-        clip[level] = if level as u32 > cap {
-            cap as u8
-        } else {
-            level as u8
-        };
-        level += 1;
-    }
-    clip
-}
-
-static DEFAULT_LEVELS: [u8; 256] = clip_table(DEFAULT_CLIP);
-static LOW_FREQUENCY_LEVELS: [u8; 256] = clip_table(LOW_FREQUENCY_CLIP);
-static LOW_RANGE_LEVELS: [u8; 256] = clip_table(LOW_RANGE_CLIP);
-
 /// Half the sum of the first `N` clipped neighbours, rounded up.
-fn magnitude<const N: usize>(neighbours: Neighbours, clips: &[u8; 256]) -> usize {
-    let sum: u32 = neighbours[..N]
-        .iter()
-        .map(|&level| u32::from(clips[usize::from(level)]))
-        .sum();
-    sum.div_ceil(2) as usize
+#[inline]
+fn magnitude<const N: usize>(neighbours: Neighbours, cap: u8) -> usize {
+    let mut sum = 0u32;
+    let mut i = 0;
+    while i < N {
+        sum += u32::from(neighbours[i].min(cap));
+        i += 1;
+    }
+    ((sum + 1) >> 1) as usize
 }
 
 /// Context of a hidden-parity DC level (AVM `get_base_ctx_ph`): half the
 /// sum of its five template neighbours clipped at three, rounded up, at
 /// most four.
+#[inline]
 pub(super) fn hidden_dc_context(neighbours: Neighbours) -> usize {
-    magnitude::<LUMA_TEMPLATE>(neighbours, &DEFAULT_LEVELS).min(HIDDEN_DC_MAX)
+    magnitude::<LUMA_TEMPLATE>(neighbours, DEFAULT_CLIP as u8).min(HIDDEN_DC_MAX)
 }
 
 /// Base-symbol context of a coefficient other than the last one at `at`, in
 /// its `region` of `plane`, from its template `neighbours`.
+#[inline]
 pub(super) fn base_context(
     neighbours: Neighbours,
     at: ScanPosition,
@@ -493,12 +487,12 @@ pub(super) fn base_context(
 ) -> usize {
     match region {
         Region::ChromaLow | Region::ChromaDefault => {
-            let clip = if region == Region::ChromaLow {
-                &LOW_FREQUENCY_LEVELS
+            let cap = if region == Region::ChromaLow {
+                LOW_FREQUENCY_CLIP as u8
             } else {
-                &DEFAULT_LEVELS
+                DEFAULT_CLIP as u8
             };
-            magnitude::<SMALL_TEMPLATE>(neighbours, clip).min(CHROMA_MAX)
+            magnitude::<SMALL_TEMPLATE>(neighbours, cap).min(CHROMA_MAX)
                 + usize::from(plane == PLANE_V) * CHROMA_V_OFFSET
         }
         Region::LumaLow | Region::LumaDefault => {
@@ -512,23 +506,25 @@ pub(super) fn base_context(
 /// magnitude, capped for the position. [`base_context`] adds
 /// [`luma_base_offset`], so equal magnitudes give equal contexts at a
 /// position.
+#[inline]
 pub(super) fn luma_base_magnitude(
     neighbours: Neighbours,
     at: ScanPosition,
     region: Region,
 ) -> usize {
-    let clip = if region == Region::LumaLow {
-        &LOW_FREQUENCY_LEVELS
+    let cap = if region == Region::LumaLow {
+        LOW_FREQUENCY_CLIP as u8
     } else {
-        &DEFAULT_LEVELS
+        DEFAULT_CLIP as u8
     };
-    magnitude::<LUMA_TEMPLATE>(neighbours, clip).min(usize::from(at.luma_base_cap))
+    magnitude::<LUMA_TEMPLATE>(neighbours, cap).min(usize::from(at.luma_base_cap))
 }
 
 /// Largest [`luma_base_magnitude`] (the DC's cap).
 pub(super) const MAX_LUMA_BASE_MAGNITUDE: usize = LF_DC_MAX;
 
 /// The luma base context of `at` at magnitude zero.
+#[inline]
 pub(super) fn luma_base_offset(at: ScanPosition) -> usize {
     usize::from(at.luma_base_offset)
 }
@@ -558,8 +554,9 @@ const fn luma_base_layout(pos: usize, diagonal: usize) -> (usize, usize) {
 
 /// Low-range context of the coefficient at `at` in its `region`, from its
 /// template `neighbours`.
+#[inline]
 pub(super) fn low_range_context(neighbours: Neighbours, at: ScanPosition, region: Region) -> usize {
-    let magnitude = magnitude::<SMALL_TEMPLATE>(neighbours, &LOW_RANGE_LEVELS);
+    let magnitude = magnitude::<SMALL_TEMPLATE>(neighbours, LOW_RANGE_CLIP as u8);
     match region {
         Region::LumaLow if at.pos != 0 => {
             magnitude.min(LOW_RANGE_MAX) + LOW_FREQUENCY_AC_LOW_RANGE_OFFSET

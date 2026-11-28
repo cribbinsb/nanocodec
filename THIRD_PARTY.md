@@ -72,6 +72,10 @@ Used in `crates/nc-dsp`:
   with its per-size row shifts (`av1/common/av1_inv_txfm2d.c`). Golden
   hashes in `crates/nc-checkasm/tests/av1_inverse_golden.rs` come from
   libaom's `av1_inv_txfm2d_add_*_c` and `av1_highbd_iwht4x4_16_add_c`.
+- `src/txfm/avx2.rs`: word-lane absolute value, reciprocal multiplication
+  and sign restoration following libaom v3.15.3's
+  `av1/encoder/x86/av1_quantize_avx2.c`. The shared exact quantizer
+  chooses its own reciprocal for the coefficient range.
 - `src/av1_forward.rs`: the forward ADST4/8/16 butterflies and identity
   scales (`av1/encoder/av1_fwd_txfm1d.c`), the 2-D column/row driver with its
   flips, rectangular scale and per-size shifts and cosine precisions
@@ -219,6 +223,8 @@ Used in `crates/nc-h264`:
 In `crates/nc-dsp/src/codec_txfm/neon.rs`, the H.264 chroma forward path
 uses the fused pixel subtraction and four 4x4 transforms of
 `WelsDctFourT4_AArch64_neon`, implemented with the existing Rust butterfly.
+The single-block intra kernel uses the packed loads of
+`WelsDctT4_AArch64_neon` and the same narrow butterfly.
 
 The same module's NEON inverse-add uses the fused predictor addition and
 clipping of `WelsIDctT4Rec_AArch64_neon` with wide intermediate arithmetic.
@@ -226,6 +232,8 @@ clipping of `WelsIDctT4Rec_AArch64_neon` with wide intermediate arithmetic.
 The four-block x86 chroma forward kernel in
 `crates/nc-dsp/src/codec_txfm/avx2_h264.rs` uses the packed AVX2 schedule of
 `WelsDctFourT4_avx2` from `codec/common/x86/dct.asm`.
+The single-block intra kernel uses `WelsDctT4_avx2` from the same file,
+with a single load of the encoder's packed predictor.
 The same module uses the sixteen-word coefficient layout of
 `WelsQuantFour4x4_avx2` in `codec/encoder/core/x86/quant.asm` for 8×8
 macroblock quantisation, with nanocodec's post-product rounding retained.
@@ -237,6 +245,12 @@ coefficient range.
 
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
+
+The planar chroma filter in `crates/nc-dsp/src/deblock/h264_bytes/chroma.rs`
+uses the separate strong and normal schedules of OpenH264's
+`codec/common/arm64/deblocking_aarch64_neon.S` and the packed clip limits
+and combined beta test of `codec/common/x86/deblock.asm` as guides. The
+Rust byte-lane implementation also supports mixed boundary strengths.
 
 ## libavc — Apache-2.0
 
@@ -279,6 +293,9 @@ H.264 8×8 intra prediction in `crates/nc-dsp/src/h264_intra/` adapts
 libavc's packed reference averages and row-window selection from
 `common/x86/ih264_luma_intra_pred_filters_ssse3.c` and
 `common/armv8/ih264_intra_pred_luma_8x8_av8.s`.
+
+The H.264 16×16 horizontal predictor loads the left edge once and
+broadcasts its lanes, as in `common/armv8/ih264_intra_pred_luma_16x16_av8.s`.
 
 ## libhevc — Apache-2.0
 
@@ -393,8 +410,9 @@ SVT-AV1 v4.3.0 `Source/Lib/ASM_AVX512/lowbd_fwd_txfm2d_avx512.c` as a
 reference: thirty-two word lanes, packed rotations and a 32x32 unpack/lane
 transpose. That source credits Copyright 2026 Meta Platforms, Inc. and
 affiliates, under BSD-2-Clause and the AOM Patent License 1.0. nanocodec
-retains its existing libaom butterfly graphs, range checks and rounding;
-only the Rust ISA adapter/layout is added. Full notices: [BSD-2-Clause](docs/licenses/svt-av1-forward/LICENSE-BSD2.md)
+retains its existing libaom butterfly graphs and rounding. Its shared
+16-point word rows use the wider DC product precision from this
+schedule. Full notices: [BSD-2-Clause](docs/licenses/svt-av1-forward/LICENSE-BSD2.md)
 and [AOM Patent License](docs/licenses/svt-av1-forward/PATENTS.md).
 
 
@@ -677,8 +695,13 @@ Storsjo, Janne Grunau):
   narrow blocks), 8x8 affine warp, saturating `adds_i16` compound average, and
   shared `u8`/`u16` distance, difference-weighted mask, wedge/mask, inter-intra
   and OBMC blends (`src/mc_tmpl.c`, `src/x86/mc16_avx2.asm`,
-  `src/x86/mc16_avx512.asm`, `src/arm/64/mc16.S`). The SVE2 horizontal eight-tap
+  `src/x86/mc16_avx512.asm`, `src/arm/64/mc16.S`). The NEON 4x4 horizontal
+  path also uses the one-load four-tap schedule from `src/arm/64/mc16.S`.
+  The SVE2 horizontal eight-tap
   schedule uses halfword dot products following `src/arm/64/mc16_sve.S`.
+  The vertical implementation in `src/av1_mc/high_mc/vertical_sve2.rs`
+  reuses the four-row rolling transpose and indexed halfword dot products
+  from that file.
 - `src/av1_inverse/high_simd.rs` and `src/av1_inverse/generic.rs`: 10- and
   12-bit SIMD inverse transforms (`I32Lanes` and guarded 10-bit `NarrowPixel`),
   DC-only `eob == 1` fast paths and EOB-bounded row/column sub-band pruning
@@ -777,6 +800,10 @@ The encoder and decoder algorithms remain in the nanocodec Rust crates.
 Copyright (c) 2010 The WebM Project authors. All rights reserved.
 Source: https://github.com/webmproject/libvpx, v1.16.0,
 commit `1024874c5919305883187e2953de8fcb4c3d7fa6`.
+
+`crates/nc-dsp/src/diff/packed_sse.rs` uses the 4×4 byte absolute
+difference and dot-product sequence from
+`vpx_dsp/arm/variance_neon_dotprod.c` for packed reconstruction error.
 
 `crates/nc-vp9/src/bool_coder.rs` reimplements the byte-emission algorithm
 from `vpx_dsp/bitwriter.h` and `bitwriter.c`. Its bounded reader follows the
@@ -1029,6 +1056,9 @@ Reimplemented in Rust from dav2d (licence text checked at the pin above,
 - `crates/nc-dsp/src/av2_dec/mc.rs` (intra block copy's bilinear
   prediction and block-adaptive scaling): from `src/mc_tmpl.c`
   (`put_bilin_c`, `morph_c`).
+- `crates/nc-dsp/src/av2_dec/mc_8tap.rs` and the 4×4 extended-warp
+  SIMD kernels in `av2_dec/mc_8tap/` and `mc/av1_avx2/extended_warp.rs`
+  adapt dav2d's scalar, AVX2 and NEON `ext_warp4x4` schedules.
 - The general decoder's in-loop filters: `crates/nc-av2/src/general/filters/`
   (`edges.rs` from `src/lf_mask.c`, `deblock.rs` from
   `src/db_apply_tmpl.c` and `src/deblock_tmpl.c`'s threshold set-up,
@@ -1040,7 +1070,11 @@ Reimplemented in Rust from dav2d (licence text checked at the pin above,
   (`gdf_prep_c`, `gdf_add_c`), and its AVX2 preparation kernel in
   `av2_dec/gdf/avx2.rs` from `src/x86/looprestoration_avx2.asm`
   (`gdf_prep_8bpc_avx2`, Copyright © 2026, VideoLAN and dav2d authors
-  and Two Orioles, LLC). `av2_dec/gdf/vector8.rs` adapts that schedule to
+  and Two Orioles, LLC). The shared CCSO byte classifier and nibble
+  lookup in `crates/nc-dsp/src/av2_dec/ccso/avx2.rs` adapt
+  `src/x86/ccso_avx2.asm` (`ccso_prep_*` and `ccso_add_8bpc_avx2`,
+  Copyright © 2025–2026, VideoLAN and dav2d authors and Two Orioles, LLC).
+  `av2_dec/gdf/vector8.rs` adapts that schedule to
   the shared eight-lane kernels. `gdf_tables.rs` is generated from
   `src/gdf_tables.c` by `tools/codegen/gen_av2_gdf_tables.py`;
   `filters/restoration.rs` from `src/lr_apply_tmpl.c`, and
@@ -1132,7 +1166,11 @@ and subpicture layout of H.266 §6.5.1 and §7.3.2.4/7.3.2.5 in our own Rust, ch
 against VTM's `PPS::initRectSliceMap`, `PPS::initSubPic` and `HLSyntaxReader` (the same
 inferences and slice ordering).
 `crates/nc-dsp/src/mc/rpr.rs` takes the reference-picture-resampling filter coefficients
-(RPR luma, affine luma and chroma sets) from VTM's `InterpolationFilter`. No other VTM code is linked or copied; its decoder is the
+(RPR luma, affine luma and chroma sets) from VTM's `InterpolationFilter`.
+`crates/nc-vvc/src/decoder_blocks/palette.rs` reimplements palette mode (H.266 §7.3.11.13,
+§8.4.5.3) in our own Rust following the structure of VTM's `CABACReader::cu_palette_info`,
+`CodingStructure::reorderPrevPLT` and `DecCu::xReconPLT`, with VTM's palette context
+initialisation values. No other VTM code is linked or copied; its decoder is the
 reference our foreign-corpus streams are compared with.
 
 ## VVdeC — BSD-3-Clause-Clear
@@ -1341,7 +1379,11 @@ HM and VTM are distributed under the BSD-3-Clause licence (copyright the
 ITU-T/ISO/IEC and their contributors): HM's text is
 [docs/licenses/hm/COPYING](docs/licenses/hm/COPYING), and VTM's is reproduced in the
 VTM section above. JM is distributed under the copyright notice in its own
-distribution; from JM only the published λ formula is used, no code. Sources: https://vcgit.hhi.fraunhofer.de/jvet/HM,
+distribution; from JM only the published λ formula is used, no code (the H.264
+decoder's 4:2:2 chroma DC code tables, `crates/nc-h264/src/tables/cavlc_422.rs`, and
+its 4:4:4 CABAC context initialisation are the Recommendation's values, checked
+against JM's tables; JM's output order of GBR pictures is undone in
+`tools/dev/conformance_manifest.py`). Sources: https://vcgit.hhi.fraunhofer.de/jvet/HM,
 https://vcgit.hhi.fraunhofer.de/jvet/VVCSoftware_VTM,
 https://vcgit.hhi.fraunhofer.de/jvet/JM.
 

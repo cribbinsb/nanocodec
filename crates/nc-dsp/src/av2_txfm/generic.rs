@@ -95,7 +95,7 @@ pub(crate) unsafe fn inverse_rect_from_columns<
 }
 
 /// AV2's basis ([`DCT_BASIS`], up to 64 points) for the shared butterflies.
-pub(super) struct Av2Basis;
+pub(crate) struct Av2Basis;
 
 impl DctBasis for Av2Basis {
     const DC: i32 = DC_WEIGHT;
@@ -286,7 +286,8 @@ pub(crate) unsafe fn forward<V: I32Lanes, const N: usize, const C: usize>(
     let mut x = [V::splat(0); N];
     let mut y = [V::splat(0); N];
     // The column pass's coded outputs, column-major: `g[col * C + k]`.
-    let mut g = [MaybeUninit::<i32>::uninit(); MAX_POINTS * MAX_CODED_SIDE];
+    let mut g = [[MaybeUninit::<i32>::uninit(); C]; N];
+    let g = g.as_flattened_mut();
     for x0 in (0..N).step_by(lanes) {
         for (r, lane) in x.iter_mut().enumerate() {
             *lane = V::load_i16(&residual[r * stride + x0..]);
@@ -295,10 +296,10 @@ pub(crate) unsafe fn forward<V: I32Lanes, const N: usize, const C: usize>(
         for lane in &mut y[..C] {
             *lane = lane.round_shift(shifts.0);
         }
-        store_pass::<V>(&y[..C], x0, C, &mut g);
+        store_pass::<V>(&y[..C], x0, C, g);
     }
     // SAFETY: rows x0..x0 + LANES of `g` were written for every x0.
-    let g = unsafe { written(&g, N * C) };
+    let g = unsafe { written(g, N * C) };
     forward_rows::<V, N, C>(g, &mut x, &mut y, shifts.1, out);
 }
 

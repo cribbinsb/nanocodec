@@ -78,6 +78,27 @@ fn roundtrip_default_flat_and_textured_frames() {
         }
     }
 }
+
+#[test]
+fn scaling_list_roundtrip_exact_with_and_without_trellis() {
+    for trellis in [0.0, 1.0] {
+        for qp in [14, 28, 42] {
+            let mut params = ParamOverrides::default();
+            params.set("h264.scaling_list", 1.0);
+            params.set("quant.trellis", trellis);
+            let mut enc = Encoder::<crate::H264Backend>::new(config(64, 64, qp, params)).unwrap();
+            let mut dec = Decoder::new();
+            for index in 0..6 {
+                let frame = enc.encode(&panning(64, 64, index));
+                let pic = dec
+                    .decode(&frame.data)
+                    .unwrap_or_else(|e| panic!("trellis={trellis} qp={qp} frame={index}: {e}"));
+                equal(&pic, enc.reconstruction());
+            }
+        }
+    }
+}
+
 /// The RBSP of `write` with its trailing bits (§7.3.2.11).
 fn rbsp(write: impl FnOnce(&mut nc_common::BitWriter)) -> Vec<u8> {
     let mut w = nc_common::BitWriter::new();
@@ -389,7 +410,7 @@ fn independent_cabac_decodes_decisions_bypass_and_termination() {
             encoder.encode_terminate(true);
             let bytes = encoder.finish();
             let mut decoder =
-                cabac::Cabac::new(&bytes, slice_type, init_idc, i32::from(qp)).unwrap();
+                cabac::Cabac::new(&bytes, (slice_type, init_idc), i32::from(qp), false).unwrap();
             for (context, value) in bins {
                 let actual = if let Some(context) = context {
                     decoder.decision(context)

@@ -8,7 +8,7 @@
 //! decide each leaf's mode, and keep the reconstruction in the slots it
 //! refreshes.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use nc_analysis::motion::{SbSearch, SearchConfig};
 use nc_analysis::preanalysis::PreAnalysis;
@@ -62,6 +62,7 @@ use crate::params::{
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, NodeMargins, NoiseTest, Partition, Planner};
+use crate::psy::ActivityMap;
 use crate::qp_cadence::{
     CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
     step_ratio,
@@ -87,6 +88,7 @@ use crate::second_reference::{
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use crate::source_scale::{SourceScaler, scale_source_picture};
 use crate::spatial::SpatialConfig;
+use crate::split_override::{Opening, SplitOverride};
 use crate::startup_lookahead::{StartupLookahead, startup_scene_profile};
 use crate::still_plan::StillPlan;
 use crate::still_skip::StaticSkipTest;
@@ -332,6 +334,9 @@ pub struct Encoder<B: CodecBackend> {
     ltr: Option<LongTermReference>,
     /// Receiver feedback: slot contents and repairs (`feedback.rs`).
     feedback: LossFeedback,
+    /// The transport's packet loss hint for loss-aware CBR, kept for rate
+    /// controllers created later (`Encoder::set_packet_loss_rate`).
+    packet_loss_rate: Option<f64>,
     /// Intra-refresh sweep, when enabled ([`Encoder::set_intra_refresh`]).
     refresh: Option<RefreshSweep>,
     /// The refresh window of the frame being coded.
@@ -367,6 +372,8 @@ pub struct Encoder<B: CodecBackend> {
     decision_params: DecisionParams,
     /// `decision_params` as adjusted for the frame being coded (cadence).
     frame_decision_params: DecisionParams,
+    /// Per-frame spatial-activity λ map (`decision.ssim_rd_strength`).
+    activity_map: ActivityMap,
     /// Cheaper settings for non-base frames (`nonbase.*`, `frame_role.rs`);
     /// `None` without such settings.
     effort_overlay: Option<EffortOverlay>,
@@ -681,6 +688,7 @@ impl<B: CodecBackend> Encoder<B> {
             key_search_ratio,
             hold: FrameHold::new(&config),
             repeating: false,
+            packet_loss_rate: None,
             config,
             backend,
             layer,
@@ -730,6 +738,7 @@ impl<B: CodecBackend> Encoder<B> {
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
+            activity_map: ActivityMap::default(),
             effort_overlay,
             light_overlay,
             frame_light: None,
@@ -861,7 +870,7 @@ impl<B: CodecBackend> Encoder<B> {
                 max_quantizer: model.max_quantizer + headroom,
                 ..model
             };
-            self.layer.rate_control = Some(RateController::new(
+            let mut controller = RateController::new(
                 config,
                 model,
                 self.config.frame_rate,
@@ -871,7 +880,11 @@ impl<B: CodecBackend> Encoder<B> {
                 self.layer.width * self.layer.height,
                 &RateParams::from_overrides(&self.config.params),
                 self.layer.rate_control_ladder,
-            )?);
+            )?;
+            if let Some(loss_rate) = self.packet_loss_rate {
+                controller.set_packet_loss_rate(loss_rate);
+            }
+            self.layer.rate_control = Some(controller);
         }
         self.backend.set_rate_control_enabled(true);
         Ok(())
@@ -894,6 +907,7 @@ impl<B: CodecBackend> Encoder<B> {
     fn send_encoder_info(&mut self) {
         self.backend
             .set_encoder_info(self.info.payload(self.config.quantizer));
+        self.backend.set_stream_rate(self.info.stream_rate());
     }
 
     /// What the frame-level filter searches decided on the committed
@@ -1010,6 +1024,22 @@ impl<B: CodecBackend> Encoder<B> {
     /// Request an intra refresh on the next input frame, without resetting RC history.
     pub fn request_keyframe(&mut self) {
         self.force_keyframe = true;
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.note_keyframe_requested();
+        }
+    }
+
+    /// The transport's packet loss rate, a hint for loss-aware CBR
+    /// (`rate.loss_aware=1`, `loss_rate.rs`), clamped to
+    /// `0..=`[`MAX_PACKET_LOSS_RATE`](crate::MAX_PACKET_LOSS_RATE). It takes
+    /// effect from the next frame and holds across later
+    /// [`Self::set_rate_control`] calls; ignored when loss-aware CBR is off.
+    pub fn set_packet_loss_rate(&mut self, loss_rate: f32) {
+        let rate = f64::from(loss_rate);
+        self.packet_loss_rate = Some(rate);
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.set_packet_loss_rate(rate);
+        }
     }
 
     /// `motion`: the frame's analysis, whose temporal noise only rate
@@ -2338,6 +2368,10 @@ impl<B: CodecBackend> Encoder<B> {
                     .frames_to_next_key(index)
                     .is_some_and(|frames| frames as f64 <= window);
             let (layer, top_offset) = self.propagation_role(index, &references, depth);
+            if self.decision_params.ssim_rd_strength > 0.0 {
+                self.activity_map
+                    .plan(&analysis.pre, self.decision_params.ssim_rd_strength);
+            }
             if let Some(aq) = self.layer.aq.as_mut() {
                 aq.plan_layer(&LayerFrame {
                     index,
@@ -3158,6 +3192,9 @@ impl<B: CodecBackend> Encoder<B> {
                         || (planner_params.rd_split >= 0.5
                             && rd_split::stop_reads_inputs(planner_params)),
                     selector_terms: crate::split_selector::selector_terms(planner_params),
+                    split_override: SplitOverride::of(planner_params),
+                    owed: None,
+                    survey: Cell::new(None),
                 };
                 let key_mode = KeyPlanMode::resolve(planner_params.intra_plan, &self.backend);
                 let plan = match inter {
@@ -3608,6 +3645,9 @@ impl<B: CodecBackend> Encoder<B> {
     /// long-term reference (`ltr.interval`), a marked frame becomes the
     /// one recovery can predict from. Ignored otherwise.
     pub fn acknowledge(&mut self, index: u64) {
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.acknowledge_frame(index);
+        }
         if let Some(ltr) = self.ltr.as_mut() {
             ltr.acknowledge(index);
         }
@@ -3640,6 +3680,9 @@ impl<B: CodecBackend> Encoder<B> {
                 self.report_layer_loss(index, sid);
             }
             return;
+        }
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.report_frame_loss(index);
         }
         if !self.feedback.needs_repair(index) {
             return;
@@ -3908,6 +3951,18 @@ impl<B: CodecBackend> Encoder<B> {
             .fold(ShapeSet::EMPTY, ShapeSet::with)
     }
 
+    /// Whether the split override (`split_override.rs`) opens the leaf
+    /// `node`, for the backend's own partition search
+    /// ([`CodecBackend::sub_block_motion`]).
+    fn override_opens_leaf(&self, frame: &FrameInputs<'_>, node: &Block) -> bool {
+        SplitOverride::of(&self.planner_params).is_some_and(|split| {
+            let step = self.sample_step(self.frame_quantizer) as f32;
+            let square = (node.x, node.y, node.log2_size());
+            let survey = split.survey(frame.motion, square, step);
+            survey.opening(square, false) != Opening::Closed
+        })
+    }
+
     /// The mode of inter-frame leaf `node` and the reference it predicts
     /// from, or
     /// `None` when the backend accepted it as a static skip and has already
@@ -4013,7 +4068,12 @@ impl<B: CodecBackend> Encoder<B> {
                 if let Some(window) = refresh {
                     forbid_sub_block_vectors(window, node, &mut vectors[..count]);
                 }
-                self.backend.sub_block_motion(node, &vectors[..count]);
+                // The split override also opens the backend's own partition
+                // search (H.264's 8x8), on the primary reference it measured.
+                let split =
+                    chosen == ReferenceChoice::Primary && self.override_opens_leaf(frame, node);
+                self.backend
+                    .sub_block_motion(node, &vectors[..count], split);
             }
             // No pricing against the secondary reference (no hint), nor on
             // blocks pre-analysis marks static: there an intra leaf
@@ -4557,6 +4617,9 @@ impl<B: CodecBackend> Encoder<B> {
                 let frame_lambda_scale = self.frame_decision_params.lambda_scale;
                 if qp_offset != 0 {
                     self.frame_decision_params.lambda_scale *= self.block_lambda_ratio(qp_offset);
+                }
+                if self.decision_params.ssim_rd_strength > 0.0 {
+                    self.frame_decision_params.lambda_scale *= self.activity_map.block_scale(&node);
                 }
                 let decided =
                     self.decide_inter_leaf(&node, planned, frame, pictures, clean, qp_offset < 0);
@@ -5188,7 +5251,7 @@ fn random_inter_leaf<B: CodecBackend>(
         if let Some(window) = refresh {
             forbid_sub_block_vectors(window, node, &mut vectors[..count]);
         }
-        backend.sub_block_motion(node, &vectors[..count]);
+        backend.sub_block_motion(node, &vectors[..count], false);
     }
     mode
 }

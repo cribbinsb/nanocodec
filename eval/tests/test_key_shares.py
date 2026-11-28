@@ -91,7 +91,7 @@ def long_window(monkeypatch, loss_at, guards=()):
         measured = decision_cpu.Charge("d", {"f600-k150": dcpu_150, "f900-k300": 0.0}, "test")
         args = argparse.Namespace(frames="150", final_estimator=levels.SINGLE, k=0.5,
                                   dcpu=None, cpu=measured, key_shares=None)
-        return levels.share_level(None, (None, None), drawn, "final", args)
+        return levels.share_level(None, (None, None), drawn, "final", args, "r1")
     return calls, run
 
 

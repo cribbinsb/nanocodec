@@ -57,6 +57,49 @@ mod round_trips {
         }
     }
 
+    #[test]
+    fn scaling_list_roundtrip_exact_with_and_without_trellis() {
+        for trellis in [0.0, 1.0] {
+            for qp in [18, 30, 42] {
+                let mut params = ParamOverrides::default();
+                params.set("hevc.scaling_list", 1.0);
+                params.set("quant.trellis", trellis);
+                let config = EncoderConfig {
+                    codec: Codec::Hevc,
+                    width: 64,
+                    height: 64,
+                    frame_rate: FrameRate { num: 30, den: 1 },
+                    quantizer: qp,
+                    intra_period: 3,
+                    block_log2: 6,
+                    key_qp_offset: None,
+                    temporal_layers: 1,
+                    signal: nc_encoder::StreamSignal::default(),
+                    params,
+                };
+                let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+                let mut decoder = Decoder::new();
+                for frame in 0..5 {
+                    let mut source = Picture::new(64, 64, 0).unwrap();
+                    for p in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(p).view_mut();
+                        for y in 0..v.height() {
+                            for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                                *s = ((x * 17 + y * 29 + x * y + frame * 7 + p as usize * 31) % 256)
+                                    as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source);
+                    let decoded = decoder
+                        .decode(&packet.data)
+                        .unwrap_or_else(|e| panic!("trellis={trellis} qp={qp} frame={frame}: {e}"));
+                    compare(&decoded, encoder.reconstruction());
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "analysis")]
     #[test]
     fn analysis_leaves_decoding_unchanged_and_tiles_each_picture() {
@@ -184,6 +227,10 @@ mod round_trips {
                 params.set("planner.inter_min_log2", 3.0);
                 params.set("rate.aq_strength", 3.0);
                 params.set("decision.cu_price_error_lambdas", 0.5);
+                // Flat quantisation, as when this test was written: with the
+                // default scaling lists (c2d47c6f5) the 72x40 search keeps
+                // every split, so the streams would not differ.
+                params.set("hevc.scaling_list", 0.0);
                 let config = EncoderConfig {
                     codec: Codec::Hevc,
                     width,

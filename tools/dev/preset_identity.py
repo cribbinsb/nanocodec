@@ -86,6 +86,10 @@ OLD_RUNG_NAMES = {"fast": "fast", "faster": "faster", "veryfast": "fastest"}
 OLD_LAYERED_NAMES = {"l2-medium": "svc", "l2-fast": "svc-fast", "l3-medium": "svc3",
                      "l3-fast": "svc3-fast"}
 
+#: Its expected wall time on the build box (nceval.launch): 82 runs to 2026-11-28 took
+#: p90 5.2 min, max 14.7.
+REMOTE_EXPECT_MINUTES = 8
+
 
 def preset_args(stem: str | None) -> list[str]:
     """The CLI arguments of one preset file (None: medium, the Default)."""
@@ -173,6 +177,7 @@ def on_build_box(a: argparse.Namespace) -> int:
                *(["--strip-metadata"] if a.strip_metadata else [])]
     print("preset_identity on the build box (nc-remote; --local runs it here)", flush=True)
     return subprocess.call([str(NC_REMOTE), "run", "--worktree", str(REPO),
+                            "--expect-minutes", str(REMOTE_EXPECT_MINUTES),
                             "--name", f"preset-identity-{REPO.name}",
                             *[x for b in builds for x in ("--sync", str(b))],
                             *[x for c in clips if c.is_file() for x in ("--clip", str(c))],

@@ -5,8 +5,17 @@
 //! are their test-only reference. What stays in use is what the kernels do
 //! not cover: chroma QP mapping, the all-zero bound and sign hiding.
 //!
-//! Scaling lists are off, so the scaling factor `m` is 16 everywhere. The
-//! forward quantiser is the HM dead-zone quantiser: the rounding offset is
+//! Scaling lists are off by default, so the scaling factor `m` is 16
+//! everywhere; with `hevc.scaling_list` the default lists (Table 7-5, 7-6)
+//! scale each position's step by `m / 16` (`nc_dsp::HevcScaling`). The
+//! encoder's level decisions (trellis, rate trim, sign hiding) then price a
+//! level's error in its own position's steps at the flat step's weight: the
+//! list is a perceptual weighting, and its high frequencies' errors count
+//! `(16 / m)²` as much as a coefficient-domain error would. Pricing the
+//! coefficient-domain error instead (HM's RDOQ) undid most of the list's
+//! gain (quick, draw 2026-11-28, medium: L1 J -0.41 % against -1.58 %,
+//! long-window probe -0.86 % against -1.51 %; H.264's 8x8 lists alike,
+//! -0.51 % against -1.36 %). The forward quantiser is the HM dead-zone quantiser: the rounding offset is
 //! 171/512 of a step for intra blocks and 128/512 for inter blocks (both
 //! tunable, `hevc.intra_rounding` / `hevc.inter_rounding`).
 
@@ -16,7 +25,7 @@ use crate::residual::SIGN_HIDING_THRESHOLD;
 use crate::scan::{SUB_BLOCK_COEFFS, Scan, trim_sub_blocks};
 #[cfg(test)]
 use crate::transform::{COEFF_MAX, COEFF_MIN};
-use nc_dsp::HevcQuantizer;
+use nc_dsp::{HevcQuantizer, HevcScaling};
 
 /// Bit depth of every sample (Main profile).
 const BIT_DEPTH: i32 = 8;
@@ -176,11 +185,15 @@ pub fn hide_signs(
     (levels, sub_blocks): (&mut [i16], CodedGroups),
     scan: &Scan,
     qp: i32,
+    scaling: Option<&HevcScaling>,
 ) {
     let (qbits, scale, _) = quant_params(qp, scan.log2, 0);
-    // Unquantised magnitude in quantisation steps.
-    let value =
-        |p: usize| (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 / (1i64 << qbits) as f64;
+    let ratio = |p: usize| scaling.map_or(1.0, |s| s.step_ratio(p));
+    // Unquantised magnitude in quantisation steps (of the position's own
+    // step under a scaling list).
+    let value = |p: usize| {
+        (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 / (1i64 << qbits) as f64 / ratio(p)
+    };
     let spans = scan.positions.as_chunks::<SUB_BLOCK_COEFFS>().0;
     for span in sub_blocks.iter().map(|i| &spans[i]) {
         let nonzero = |n: &usize| levels[span[*n]] != 0;
@@ -307,7 +320,7 @@ mod tests {
             quantize(&mut wide, 22, 3, false);
             let mut levels: Vec<i16> = wide.iter().map(|&l| l as i16).collect();
             let sub_blocks = coded_sub_blocks(&levels, &scan);
-            hide_signs(&coeffs, (&mut levels, sub_blocks), &scan, 22);
+            hide_signs(&coeffs, (&mut levels, sub_blocks), &scan, 22, None);
             for span in scan.positions.as_chunks::<SUB_BLOCK_COEFFS>().0 {
                 let nz: Vec<usize> = (0..SUB_BLOCK_COEFFS)
                     .filter(|&n| levels[span[n]] != 0)

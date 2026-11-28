@@ -413,7 +413,7 @@ macro_rules! dct_low {
         /// # Safety
         ///
         /// `V`'s ISA must be available (module docs); `V::LANES` divides
-        /// `KEEP`.
+        /// `KEEP`, and `residual` covers all `N` rows at `stride`.
         #[cfg(target_arch = "x86_64")]
         #[inline(always)]
         pub(crate) unsafe fn $name<V: I32Lanes, const KEEP: usize, const RASTER: bool>(
@@ -436,7 +436,11 @@ macro_rules! dct_low {
             let mut y = [V::splat(0); N];
             for c0 in lane_groups::<V>(N) {
                 for (r, lane) in x.iter_mut().enumerate() {
-                    *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
+                    let start = r * stride + c0;
+                    // SAFETY: dispatch checked all N rows, which are
+                    // divided into complete lane groups.
+                    let row = unsafe { residual.get_unchecked(start..start + V::LANES) };
+                    *lane = V::load_i16(row).shl(cfg.input_shift);
                 }
                 dct::$fdct(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
                 for lane in &mut y[..KEEP] {

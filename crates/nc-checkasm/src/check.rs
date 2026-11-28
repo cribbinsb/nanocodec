@@ -128,6 +128,7 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
     crate::check_av1_grain::check(&candidate, &reference, &mut rng, &mut report);
     crate::check_av1_scaled::check(&candidate, &reference, iterations, &mut rng, &mut report);
     crate::check_av1_restoration::check(&candidate, &reference, &mut rng, &mut report);
+    crate::check_av2_ccso::check(&candidate, &reference, &mut rng.clone(), &mut report);
     crate::check_av2_gdf::check(&candidate, &mut rng, &mut report);
     crate::check_av2_warp::check(&candidate, &mut rng.clone(), &mut report);
     crate::check_av1_warp::check(&candidate, &reference, &mut rng, &mut report);
@@ -167,6 +168,14 @@ fn check_case(
         }
     };
 
+    if (w, h) == (4, 4) {
+        let packed = std::array::from_fn(|i| ref_views[0].row(i / 4)[i % 4]);
+        compare(
+            "sse_4x4_packed",
+            &[candidate.sse_4x4_packed(&src_view, &packed)],
+            &[reference.sse_4x4_packed(&src_view, &packed)],
+        );
+    }
     compare(
         "sad",
         &[candidate.sad(size, &src_view, &ref_views[0])],

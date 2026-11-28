@@ -52,12 +52,14 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import fairness, gpuscore, jreal, rate_ladder, retention
+from . import fairness, gpuscore, heartbeat, jreal, rate_ladder, retention
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
+from .slots import available_slots
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
                   clip_targets, curve_points, overshoot, rate_scale)
 from .cachefile import get_or_create, read_json, sibling_temp, write_atomic
@@ -201,8 +203,12 @@ class Runner:
         return jobs
 
     def price(self, jobs: list[tuple[Bench, Point]]) -> float:
-        """CPU-seconds of the points not yet cached."""
-        return sum(point_cpu_seconds(p.clip.width, p.clip.height, bench.frames)
+        """CPU-seconds of the points not yet cached, here. In a GPU-scored run
+        (nceval.gpuscore) a box encodes them and this machine only scores them, which is
+        priced as a rescore (2026-11-28: a GPU-scored long window was refused at 38 min
+        for encodes it would never run here)."""
+        rescore = self.rounds is not None
+        return sum(point_cpu_seconds(p.clip.width, p.clip.height, bench.frames, rescore)
                    * REAL_COST_FACTOR for bench, p in jobs if not bench.cached(p))
 
     def measure(self, label: str, families: list[Family], clips: list[Clip], frames: int,
@@ -221,7 +227,8 @@ class Runner:
         the points not yet started, which are then missing from the curves.
         """
         jobs = self.points(families, clips, frames, indices, key_seconds, ladder, key_frames)
-        minutes = estimate_minutes(self.price(jobs)) if budgeted else 0.0
+        slots = available_slots()  # one count for the split and the check
+        minutes = estimate_minutes(self.price(jobs), slots) if budgeted else 0.0
         if len(clips) > 1 and minutes > MAX_MINUTES:
             count = min(len(clips), math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
             curves: dict = {}
@@ -241,7 +248,8 @@ class Runner:
             return curves
         if budgeted:
             check_budget(f"{label} ({len(clips)} clips, {len(jobs)} points)", self.price(jobs),
-                         "fewer --clips, --frames 60, or the staged screen", self.over_budget)
+                         "fewer --clips, --frames 60, or the staged screen", self.over_budget,
+                         slots)
         return self.curves(jobs, self.run_jobs(jobs, [on_clip] if on_clip else None))
 
     def measure_together(self, families: list[Family],
@@ -256,13 +264,13 @@ class Runner:
         """
         jobs = [self.points(families, r.clips, r.frames, r.indices) for r in requests]
         flat = [job for request_jobs in jobs for job in request_jobs]
-        cost = self.price(flat)
-        if estimate_minutes(cost) > MAX_MINUTES:
+        cost, slots = self.price(flat), available_slots()
+        if estimate_minutes(cost, slots) > MAX_MINUTES:
             return [self.measure(r.label, families, r.clips, r.frames, r.indices,
                                  on_clip=r.on_clip) for r in requests]
         labels = " + ".join(r.label for r in requests)
         check_budget(f"{labels} ({len(flat)} points)", cost,
-                     "fewer --clips, --frames 60, or the staged screen", self.over_budget)
+                     "fewer --clips, --frames 60, or the staged screen", self.over_budget, slots)
         offsets = [sum(len(j) for j in jobs[:i]) for i in range(len(jobs) + 1)]
         results = self.run_jobs(flat, [r.on_clip for r in requests], offsets)
         return [self.curves(jobs[i], results[offsets[i]:offsets[i + 1]])
@@ -292,9 +300,10 @@ class Runner:
             if skip and not self.skip_missing:
                 raise MissingPoints([jobs[i] for i in sorted(skip)])
             self.skipped += len(skip)
+        missing = lambda batch: [(b, p) for b, p in batch
+                                 if not b.cached(p) and not b.has_prebuilt(p)]
         if self.rounds is not None:
-            self.rounds.ensure(jobs, lambda batch: [
-                (b, p) for b, p in batch if not b.cached(p) and not b.has_prebuilt(p)])
+            self.rounds.ensure(jobs, missing)
         offsets = offsets or [0, len(jobs)]
         group = lambda index: next(g for g in range(len(offsets) - 1) if index < offsets[g + 1])
         key = lambda index: (group(index), jobs[index][1].clip.name)
@@ -303,16 +312,29 @@ class Runner:
         lock = threading.Lock()
         stop = threading.Event()
 
+        # the job's heartbeat (nceval.heartbeat): every point has a result or a reason
+        beat = heartbeat.current()
+        beat.plan(len(jobs))
+        if skip:
+            beat.skip(len(skip), "not in the store (cached-only)")
+
         def measure(index: int) -> None:
             # encode-only (on a box): every point of the batch, whatever the early
             # stops on its missing results say (the PC decides; gpuscore)
             if stop.is_set() and not self.encode_only:
+                beat.skip(1, "stopped early (the run's verdict, or its failure)")
                 return
             try:
                 result = None if index in skip else self._measure_one(jobs[index])
             except BaseException:
                 stop.set()  # the run fails: start nothing more
                 raise
+            if index not in skip:
+                point = jobs[index][1]
+                if result is None:
+                    beat.skip(1, f"{point.clip.name}: refused or encoded only")
+                else:
+                    beat.progress(1, f"{point.clip.name} {getattr(point, 'kbps', '')}")
             with lock:
                 results[index] = result
                 done = key(index)
@@ -325,14 +347,19 @@ class Runner:
                                                  [results[i] for i in members])):
                     stop.set()
 
+        # GPU-scored: a scoring place only now, with the batch's streams here or coming
+        # (a round in flight: each point is scored as its stream arrives)
+        scoring = self.rounds.scoring() if self.rounds is not None else nullcontext()
+        order = (self.rounds.ready_order(jobs, missing) if self.rounds is not None
+                 else range(len(jobs)))
         try:
-            with ThreadPoolExecutor(self.workers) as pool:
-                list(pool.map(measure, range(len(jobs))))
+            with scoring, ThreadPoolExecutor(self.workers) as pool:
+                list(pool.map(measure, order))
         except DiskBudgetExceeded as error:
             if self.rounds is None:
                 raise
-            # GPU-scored (nceval.gpuscore): a local guard, so the command goes to the
-            # CPU path instead of failing (its encoded streams are kept for a retry)
+            # GPU-scored (nceval.gpuscore): a local guard, so the measurement is refused
+            # with how to fix it (its encoded streams are kept for a retry)
             raise gpuscore.GpuUnavailable(f"disk floor: {error}") from error
         return results
 

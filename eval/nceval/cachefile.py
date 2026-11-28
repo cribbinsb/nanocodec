@@ -98,18 +98,28 @@ def publish(temporary: Path, entry: Path) -> None:
 
 
 def write_atomic(entry: Path, text: str) -> None:
-    """Write a cache file whole or not at all, safe against concurrent writers."""
+    """Write a cache file whole or not at all, safe against concurrent writers and a
+    machine restart: the data reaches the disk before the rename, so a crash cannot
+    publish an empty entry (2026-11-28: the PC's restart left 184 zero-length points)."""
     with sibling_temp(entry) as temporary:
-        temporary.write_text(text)
+        with open(temporary, "w") as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
         publish(temporary, entry)
 
 
 def read_json(entry: Path, field: str | None = None):
-    """A cache file's JSON (or one field of it); None when it is not written yet."""
+    """A cache file's JSON (or one field of it); None when it is not written yet. A
+    zero-length entry counts as not written: a restart before `write_atomic` synced its
+    data leaves one (the rename reached the disk, the contents did not)."""
     try:
-        value = json.loads(entry.read_text())
+        text = entry.read_text()
     except FileNotFoundError:
         return None
+    if not text:
+        return None
+    value = json.loads(text)
     return value[field] if field else value
 
 

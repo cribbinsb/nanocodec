@@ -15,7 +15,8 @@
 //!   folds sums of `N / (2H)` residuals, so its differences are at most
 //!   `255 · N / H <= 255 · 64 = 16320`.
 //! - Forward row pass: its inputs reach `255 · 5760 >> 3` (module docs of
-//!   `av2_txfm`), beyond `i16`, so it uses 32-bit products.
+//!   `av2_txfm`). Large odd levels check their folded differences before
+//!   packing, with 32-bit products when a difference exceeds `i16`.
 //!
 //! Matrix entries are at most 90 in magnitude, so every weight fits `i16`.
 
@@ -74,17 +75,19 @@ const INVERSE8: [[i32; 4]; 4] = inverse_weights(&ODD8);
 const INVERSE16: [[i32; 8]; 8] = inverse_weights(&ODD16);
 const INVERSE32: [[i32; 16]; 16] = inverse_weights(&ODD32);
 
-/// `Σ_p pairs[p] · weights[p]` over the first `live` pairs (at most
-/// `H / 2`).
+/// `Σ_p pairs[p] · weights[p]` over the first `live` pairs, with
+/// `1 <= live <= H / 2`. Seed with the first product so a single
+/// live pair needs no zero accumulator or fused dot.
 #[inline(always)]
 fn paired_dot<V: WordPairLanes, const H: usize>(
     pairs: &[V::Pairs; H],
     weights: &[i32; H],
     live: usize,
+    dot_add: impl Fn(V, V::Pairs, i32) -> V,
 ) -> V {
-    let mut acc = V::splat(0);
-    for p in 0..live {
-        acc = acc.add(V::pair_dot(pairs[p], weights[p]));
+    let mut acc = V::pair_dot(pairs[0], weights[0]);
+    for p in 1..live {
+        acc = dot_add(acc, pairs[p], weights[p]);
     }
     acc
 }
@@ -117,6 +120,7 @@ fn inverse_level<V: WordPairLanes, const H: usize>(
     step: usize,
     live: usize,
     y: &mut [V],
+    dot_add: impl Fn(V, V::Pairs, i32) -> V,
 ) {
     let odd_inputs: [V; H] = core::array::from_fn(|r| c[(2 * r + 1) * step]);
     let pairs = pair_up(&odd_inputs);
@@ -126,7 +130,7 @@ fn inverse_level<V: WordPairLanes, const H: usize>(
         } else if H == 1 {
             odd_inputs[0].mul_scalar(odd_matrix[0][i])
         } else {
-            paired_dot::<V, H>(&pairs, &packed[i], live.div_ceil(2))
+            paired_dot::<V, H>(&pairs, &packed[i], live.div_ceil(2), &dot_add)
         };
         let even = y[i];
         y[i] = even.add(odd);
@@ -136,22 +140,33 @@ fn inverse_level<V: WordPairLanes, const H: usize>(
 
 /// `butterfly::inverse_dct` on paired levels, inputs from `inputs` on zero.
 #[inline(always)]
-fn inverse_dct<V: WordPairLanes, const N: usize>(c: &[V; N], inputs: usize, y: &mut [V; N]) {
+pub(crate) fn inverse_dct<V: WordPairLanes, const N: usize>(
+    c: &[V; N],
+    inputs: usize,
+    y: &mut [V; N],
+    dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
+) {
     y[0] = c[0].mul_scalar(DC_WEIGHT);
     let live = |h, step| live_odd_inputs(h, step, inputs);
-    inverse_level(&ODD2, &NO_PAIRS, c, N / 2, live(1, N / 2), y);
+    inverse_level(&ODD2, &NO_PAIRS, c, N / 2, live(1, N / 2), y, dot_add);
     if N >= 4 {
-        inverse_level(&ODD4, &INVERSE4, c, N / 4, live(2, N / 4), y);
+        inverse_level(&ODD4, &INVERSE4, c, N / 4, live(2, N / 4), y, dot_add);
     }
     if N >= 8 {
-        inverse_level(&ODD8, &INVERSE8, c, N / 8, live(4, N / 8), y);
+        inverse_level(&ODD8, &INVERSE8, c, N / 8, live(4, N / 8), y, dot_add);
     }
     if N >= 16 {
-        inverse_level(&ODD16, &INVERSE16, c, N / 16, live(8, N / 16), y);
+        inverse_level(&ODD16, &INVERSE16, c, N / 16, live(8, N / 16), y, dot_add);
     }
     if N >= 32 {
-        inverse_level(&ODD32, &INVERSE32, c, N / 32, live(16, N / 32), y);
+        inverse_level(&ODD32, &INVERSE32, c, N / 32, live(16, N / 32), y, dot_add);
     }
+}
+
+/// Ordinary word-pair product and add, inlined into each ISA's inverse.
+#[inline(always)]
+pub(crate) fn add_pair_dot<V: WordPairLanes>(acc: V, pairs: V::Pairs, weight: i32) -> V {
+    acc.add(V::pair_dot(pairs, weight))
 }
 
 /// `generic::inverse` on paired butterflies, skipping as it does the row
@@ -172,13 +187,34 @@ pub(crate) unsafe fn inverse<V: WordPairLanes, const C: usize>(
     unsafe {
         match corner_bound::<C>(nonzero) {
             CornerBound::Quarter => {
-                inverse_within::<V, C, false>(coeffs, nonzero, (C / 4, C / 4), shifts, out);
+                inverse_within::<V, C, false>(
+                    coeffs,
+                    nonzero,
+                    (C / 4, C / 4),
+                    shifts,
+                    out,
+                    add_pair_dot::<V>,
+                );
             }
             CornerBound::Half => {
-                inverse_within::<V, C, false>(coeffs, nonzero, (C / 2, C / 2), shifts, out);
+                inverse_within::<V, C, false>(
+                    coeffs,
+                    nonzero,
+                    (C / 2, C / 2),
+                    shifts,
+                    out,
+                    add_pair_dot::<V>,
+                );
             }
             CornerBound::Full => {
-                inverse_within::<V, C, false>(coeffs, nonzero, (C, C), shifts, out);
+                inverse_within::<V, C, false>(
+                    coeffs,
+                    nonzero,
+                    (C, C),
+                    shifts,
+                    out,
+                    add_pair_dot::<V>,
+                );
             }
         }
     }
@@ -198,24 +234,25 @@ pub(super) unsafe fn inverse_from_columns<V: WordPairLanes, const C: usize>(
     narrow: bool,
     shifts: (u32, u32),
     out: &mut [i16],
+    dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
 ) {
     // SAFETY: forwarded contract.
     unsafe {
         match (narrow, corner_bound::<C>(rows)) {
             (true, CornerBound::Quarter) => {
-                inverse_within::<V, C, true>(coeffs, rows, (C / 4, C / 4), shifts, out);
+                inverse_within::<V, C, true>(coeffs, rows, (C / 4, C / 4), shifts, out, dot_add);
             }
             (true, CornerBound::Half) => {
-                inverse_within::<V, C, true>(coeffs, rows, (C / 4, C / 2), shifts, out);
+                inverse_within::<V, C, true>(coeffs, rows, (C / 4, C / 2), shifts, out, dot_add);
             }
             (false, CornerBound::Quarter) => {
-                inverse_within::<V, C, true>(coeffs, rows, (C, C / 4), shifts, out);
+                inverse_within::<V, C, true>(coeffs, rows, (C, C / 4), shifts, out, dot_add);
             }
             (false, CornerBound::Half) => {
-                inverse_within::<V, C, true>(coeffs, rows, (C, C / 2), shifts, out);
+                inverse_within::<V, C, true>(coeffs, rows, (C, C / 2), shifts, out, dot_add);
             }
             (_, CornerBound::Full) => {
-                inverse_within::<V, C, true>(coeffs, rows, (C, C), shifts, out);
+                inverse_within::<V, C, true>(coeffs, rows, (C, C), shifts, out, dot_add);
             }
         }
     }
@@ -233,6 +270,7 @@ unsafe fn inverse_within<V: WordPairLanes, const C: usize, const COLUMN_MAJOR: b
     (horizontal, vertical): (usize, usize),
     shifts: (u32, u32),
     out: &mut [i16],
+    dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
 ) {
     debug_assert!(nonzero <= vertical);
     let lanes = V::LANES;
@@ -258,7 +296,7 @@ unsafe fn inverse_within<V: WordPairLanes, const C: usize, const COLUMN_MAJOR: b
                     V::transpose_registers(tile, &mut x[k0..k0 + lanes]);
                 }
             }
-            inverse_dct(&x, horizontal, &mut y);
+            inverse_dct(&x, horizontal, &mut y, dot_add);
             for lane in &mut y {
                 *lane = lane.round_shift(shifts.0);
             }
@@ -280,7 +318,7 @@ unsafe fn inverse_within<V: WordPairLanes, const C: usize, const COLUMN_MAJOR: b
         for (r, lane) in x[..rows].iter_mut().enumerate() {
             *lane = V::load_i16(&m[r * C + x0..]);
         }
-        inverse_dct(&x, vertical, &mut y);
+        inverse_dct(&x, vertical, &mut y, dot_add);
         for (r, lane) in y.iter().enumerate() {
             let sample = lane.round_shift(shifts.1).max(low).min(high);
             sample.store_sat16(&mut out[r * C + x0..]);
@@ -314,14 +352,16 @@ pub(crate) unsafe fn inverse64<V: WordPairLanes>(
 mod forward_pass {
     use core::mem::MaybeUninit;
 
+    use super::super::DC_WEIGHT;
     use super::super::generic::Av2Basis;
-    use super::super::{DC_WEIGHT, MAX_CODED_SIDE, MAX_POINTS};
-    use super::{NO_PAIRS, ODD2, ODD4, ODD8, ODD16, ODD32, pack, pair_up, paired_dot};
+    use super::{
+        NO_PAIRS, ODD2, ODD4, ODD8, ODD16, ODD32, add_pair_dot, pack, pair_up, paired_dot,
+    };
     use crate::codec_txfm::butterfly::DctBasis;
 
     /// The 64-point level's odd matrix.
     const ODD64: [[i32; 32]; 32] = Av2Basis::ODD64.unwrap();
-    use crate::codec_txfm::generic::{as_uninit, written};
+    use crate::codec_txfm::generic::written;
     use crate::simd::WordPairLanes;
     use crate::txfm::generic::store_pass;
 
@@ -364,22 +404,33 @@ mod forward_pass {
             sums[i] = a.add(b);
             *difference = a.sub(b);
         }
-        let paired = PAIRED && H >= 2;
-        let pairs = pair_up(&differences);
+        let pairs = if PAIRED && H >= 2 {
+            Some(pair_up(&differences))
+        } else if H == 8 || H == 16 {
+            V::checked_word_pairs(&differences)
+        } else {
+            None
+        };
+        if let Some(pairs) = pairs {
+            for (r, weights) in packed.iter().enumerate() {
+                let k = (2 * r + 1) * step;
+                if k >= outputs {
+                    break;
+                }
+                y[k] = paired_dot::<V, H>(&pairs, weights, H / 2, add_pair_dot::<V>);
+            }
+            return;
+        }
         for (r, row) in odd_matrix.iter().enumerate() {
             let k = (2 * r + 1) * step;
             if k >= outputs {
                 break;
             }
-            y[k] = if paired {
-                paired_dot::<V, H>(&pairs, &packed[r], H / 2)
-            } else {
-                let mut acc = differences[0].mul_scalar(row[0]);
-                for j in 1..H {
-                    acc = acc.add(differences[j].mul_scalar(row[j]));
-                }
-                acc
-            };
+            let mut acc = differences[0].mul_scalar(row[0]);
+            for j in 1..H {
+                acc = acc.add(differences[j].mul_scalar(row[j]));
+            }
+            y[k] = acc;
         }
     }
 
@@ -410,11 +461,12 @@ mod forward_pass {
         y[0] = sums[0].mul_scalar(DC_WEIGHT);
     }
 
-    /// `generic::forward`: paired column pass, 32-bit row pass.
+    /// `generic::forward`: paired columns and checked row products.
     ///
     /// # Safety
     ///
-    /// `V`'s ISA must be available; `V::LANES <= C`.
+    /// `V`'s ISA must be available. The caller checked the complete
+    /// `N`×`N` residual block at `stride` and the `C`×`C` output.
     #[inline(always)]
     pub(crate) unsafe fn forward<V: WordPairLanes, const N: usize, const C: usize>(
         residual: &[i16],
@@ -422,32 +474,75 @@ mod forward_pass {
         shifts: (u32, u32),
         out: &mut [i32],
     ) {
+        const { assert!(V::LANES <= C && N.is_multiple_of(V::LANES)) };
         let lanes = V::LANES;
         let mut x = [V::splat(0); N];
         let mut y = [V::splat(0); N];
-        let mut g = [MaybeUninit::<i32>::uninit(); MAX_POINTS * MAX_CODED_SIDE];
+        let mut g = [[MaybeUninit::<i32>::uninit(); C]; N];
+        let g = g.as_flattened_mut();
         for x0 in (0..N).step_by(lanes) {
             for (r, lane) in x.iter_mut().enumerate() {
-                *lane = V::load_i16(&residual[r * stride + x0..]);
+                let start = r * stride + x0;
+                // SAFETY: x0..x0 + LANES is within row r of the checked block.
+                let row = unsafe { residual.get_unchecked(start..start + lanes) };
+                *lane = V::load_i16(row);
             }
             forward_dct::<V, N, true>(&x, &mut y, C);
             for lane in &mut y[..C] {
                 *lane = lane.round_shift(shifts.0);
             }
-            store_pass::<V>(&y[..C], x0, C, &mut g);
+            store_pass::<V>(&y[..C], x0, C, g);
         }
         // SAFETY: rows x0..x0 + LANES of `g` were written for every x0.
-        let g = unsafe { written(&g, N * C) };
+        let g = unsafe { written(g, N * C) };
+        forward_rows::<V, N, C>(g, shifts.1, out);
+    }
+
+    /// The row pass of [`forward`], from the column pass's column-major
+    /// coded outputs: paired when the row values fit words
+    /// ([`WordPairLanes::checked_word_pairs`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(always)]
+    fn forward_rows<V: WordPairLanes, const N: usize, const C: usize>(
+        columns: &[i32],
+        shift: u32,
+        out: &mut [i32],
+    ) {
+        use crate::codec_txfm::generic::as_uninit;
+
+        let mut x = [V::splat(0); N];
+        let mut y = [V::splat(0); N];
         let out = as_uninit(&mut out[..C * C]);
-        for k0 in (0..C).step_by(lanes) {
+        for k0 in (0..C).step_by(V::LANES) {
             for (column, lane) in x.iter_mut().enumerate() {
-                *lane = V::load(&g[column * C + k0..]);
+                *lane = V::load(&columns[column * C + k0..]);
             }
             forward_dct::<V, N, false>(&x, &mut y, C);
             for lane in &mut y[..C] {
-                *lane = lane.round_shift(shifts.1);
+                *lane = lane.round_shift(shift);
             }
             store_pass::<V>(&y[..C], k0, C, out);
         }
+    }
+
+    /// The row pass of [`forward`] on SIMD128, which has no checked word
+    /// pairs: exactly the wide row pass of `generic::forward`.
+    ///
+    /// It is a separate function, and not this module's copy of the row
+    /// loop, to avoid an LLVM 23 crash (rustc 1.99.1, 1.100.1 and 1.102
+    /// nightly, 2026-11-28): with the row loop here, inlined or not, `EarlyCSE`
+    /// crashes with SIGSEGV on the 16x16 instance, at random under parallel
+    /// code generation and always with one codegen thread. SIMD128 is enabled
+    /// for the whole wasm build, so the call boundary costs one call per block.
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn forward_rows<V: WordPairLanes, const N: usize, const C: usize>(
+        columns: &[i32],
+        shift: u32,
+        out: &mut [i32],
+    ) {
+        let mut x = [V::splat(0); N];
+        let mut y = [V::splat(0); N];
+        super::super::generic::forward_rows::<V, N, C>(columns, &mut x, &mut y, shift, out);
     }
 }

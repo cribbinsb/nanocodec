@@ -9,6 +9,7 @@
         [--key-shares [150,300]]
     python3 tools/dev/aws_cpu_ab.py --plan PAIRS.json ...     # several pairs in one run
     python3 tools/dev/aws_cpu_ab.py summarize --runs DIR [--json OUT]
+    python3 tools/dev/aws_cpu_ab.py prebuild COMMIT    # its aarch64 gate build, ahead
 
 The CPU targets are the benchmark's timing machines (BP-3.10, docs/benchmark-procedure.md
 section 2; tools/dev/cpu_ab_shard.py TARGETS): c8i.2xlarge (Granite Rapids) and c8g.2xlarge
@@ -33,7 +34,7 @@ aarch64 build for Graviton, x86_64 for zen5/intel). A COMMIT is built once per
 architecture on the build box (nc-remote: `cargo build --release`, aarch64 cross
 compiled with the Ubuntu cross linker; the Jetson's builds are native and use the same
 default target CPU, so the same code generation up to the toolchain version) and kept
-in BUILD_CACHE (by commit, architecture and the release profile). Builds of different
+in BUILD_CACHE (by commit, architecture and profile: release to time, gate for streams only). Builds of different
 commits run side by side in BUILD_DIRS warm target directories per architecture on the
 box; only requests for the same (commit, architecture) wait for each other. A pair that
 differs only in `--param` values needs one build.
@@ -76,7 +77,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import say  # noqa: E402
 from cpu_ab_shard import (DONE_FILE, BOX_BUDGET_USD, DEFAULT_TARGETS, MAX_RUN_VCPUS, TARGET_VCPUS, TARGETS,  # noqa: E402
                           box_command, prepare_command)
-from nceval import decision_cpu, key_shares, retention  # noqa: E402
+from nceval import decision_cpu, heartbeat, key_shares, retention  # noqa: E402
 from nceval.clipframes import ClipFrames  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 
@@ -114,6 +115,9 @@ CROSS_LINKER_ENV = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-
 #: A/B sat 30 min silent before its aarch64 build, queued behind other agents' builds on
 #: the per-architecture lock). A build is ~3 min warm; the lock waits for at most a few.
 BUILD_TIMEOUT_S = 20 * 60
+#: What a build (or a wait for one) should take, for the heartbeat (the watchdog flags 1.5x):
+#: a release build was 5-11 min on 2026-11-21..28, a gate build ~1 min.
+BUILD_EXPECTED_S = 12 * 60
 LOCK_WAIT_S = 45 * 60
 #: Build-box target directories per architecture: builds of this many commits run at
 #: once (each a slot of the 96-vCPU box), each directory kept warm for the next.
@@ -287,7 +291,7 @@ def decision_clip_file(job: "decision_cpu.CpuJob") -> str:
     return f"{job.clip}-s{job.start_frame}-{job.frames}f.yuv"
 
 
-def decision_clips(plan: dict) -> dict[str, Path]:
+def decision_clips(plan: dict, leases: ClipLeases | None = None) -> dict[str, Path]:
     """{clip file: its compressed frames} for every job of a --decision-plan."""
     files = {}
     for decision in plan["decisions"]:
@@ -296,7 +300,7 @@ def decision_clips(plan: dict) -> dict[str, Path]:
             source = decision["clips"][job.clip]
             files[decision_clip_file(job)] = cached_frames(
                 Clip(**{**source, "yuv": Path(source["yuv"])}, start_frame=job.start_frame),
-                job.frames, decision_clip_file(job))
+                job.frames, decision_clip_file(job), leases)
     return files
 
 
@@ -356,9 +360,9 @@ def prune(now: float | None = None) -> int:
     now = time.time() if now is None else now
     old = lambda path: now - path.stat().st_mtime > KEEP_DAYS * 86400
     doomed: list[Path] = []
-    for machine in RUST_TRIPLES:
-        homes = [h for h in (BUILD_CACHE / machine).iterdir() if (h / COMMIT_MARKER).is_file()] \
-            if (BUILD_CACHE / machine).is_dir() else []
+    for root in (builds_of(m, p) for m in RUST_TRIPLES for p in (TIMING_PROFILE, STREAMS_PROFILE)):
+        homes = [h for h in root.iterdir() if (h / COMMIT_MARKER).is_file()] \
+            if root.is_dir() else []
         homes.sort(key=lambda h: (h / COMMIT_MARKER).stat().st_mtime, reverse=True)
         doomed += [h for h in homes[KEEP_BUILDS:] if not locked(h / "build.lock")]
     doomed += [c for c in CLIP_CACHE.glob("*.zst") if old(c)] if CLIP_CACHE.is_dir() else []
@@ -435,15 +439,28 @@ def build_for(build: str, machine: str) -> Path:
     return release_build(resolve_commit(build), machine)
 
 
-def release_build(commit: str, machine: str) -> Path:
-    """The commit's release build for `machine`, from BUILD_CACHE (by commit and
-    architecture, release profile) or built on the build box. Builds of different
+#: The cargo profile of a build for timing (fat LTO, as shipped) and of one for streams
+#: only: `gate` codes the same streams without whole-program LTO (Cargo.toml), and a warm
+#: incremental aarch64 build takes about a minute against the release build's 5-11 min
+#: (2026-11-27/28: GPU screens' encode rounds waited on it; aws_measure.arm_reason).
+TIMING_PROFILE, STREAMS_PROFILE = "release", "gate"
+
+
+def builds_of(machine: str, profile: str = TIMING_PROFILE) -> Path:
+    """BUILD_CACHE's directory of `machine`'s builds in `profile` (one per commit)."""
+    return BUILD_CACHE / (machine if profile == TIMING_PROFILE else f"{machine}-{profile}")
+
+
+def release_build(commit: str, machine: str, profile: str = TIMING_PROFILE) -> Path:
+    """The commit's build for `machine` in `profile` (TIMING_PROFILE unless only its
+    streams are used), from BUILD_CACHE (by commit, architecture and profile) or built
+    on the build box. Builds of different
     commits run side by side, each in one of BUILD_DIRS target directories per
     architecture on the box (kept warm, so incremental); only two requests for the same
     (commit, architecture) wait for each other, and the second then finds it built
     (owner, 2026-11-21: no serialisation that is not necessary; one lock per
     architecture had four agents' builds queue for 25 min)."""
-    home = BUILD_CACHE / machine / commit[:12]
+    home = builds_of(machine, profile) / commit[:12]
     binary = home / "nanocodec"
     if built(home, commit):
         (home / COMMIT_MARKER).touch()  # in use: prune keeps it
@@ -455,7 +472,7 @@ def release_build(commit: str, machine: str) -> Path:
         if built(home, commit):
             return binary
         with build_dir(machine) as name:
-            build_on_box(commit, machine, name, binary)
+            build_on_box(commit, machine, name, binary, profile)
         (home / COMMIT_MARKER).write_text(commit + "\n")
     return binary
 
@@ -479,9 +496,12 @@ def build_dir(machine: str):
                 except BlockingIOError:
                     continue
                 mark(lock, "building")
+                heartbeat.current().waiting(None)
                 # the first keeps the name (and the warm target) of the one directory before
                 yield f"cpuab-{machine}" + (f"-{k}" if k else "")
                 return
+            heartbeat.current().waiting(f"a free {machine} build directory on the build box",
+                                        BUILD_EXPECTED_S)
             waited = time.monotonic() - started
             if waited > LOCK_WAIT_S:
                 raise SystemExit(f"!!! all {BUILD_DIRS} {machine} build directories busy for "
@@ -504,20 +524,24 @@ def mark(lock, what: str) -> None:
     lock.flush()
 
 
-def build_on_box(commit: str, machine: str, name: str, binary: Path) -> None:
-    """Build `commit` for `machine` as build-box job `name` (its target directory);
-    the binary to `binary`."""
+def build_on_box(commit: str, machine: str, name: str, binary: Path,
+                 profile: str = TIMING_PROFILE) -> None:
+    """Build `commit` for `machine` in `profile` as build-box job `name` (its target
+    directory); the binary to `binary`."""
     tree = WORK / f"tree-{machine}-{commit[:12]}-{os.getpid()}"
     fetched = WORK / f"fetch-{machine}-{commit[:12]}-{os.getpid()}"
     subprocess.run(["git", "-C", str(REPO), "worktree", "add", "--detach", str(tree), commit],
                    check=True, capture_output=True)
     try:
-        path = f"target/{RUST_TRIPLES[machine]}/release/nanocodec"
-        what = f"building {commit[:12]} for {machine} on the build box ({name})"
+        path = f"target/{RUST_TRIPLES[machine]}/{profile}/nanocodec"
+        what = f"building {commit[:12]} for {machine} ({profile}) on the build box ({name})"
         say(what)
-        run_watched([str(NC_REMOTE), "run", "--name", name, "--fetch", path,
-                     "--fetch-to", str(fetched), "--", build_command(machine)],
+        heartbeat.current().waiting(what, BUILD_EXPECTED_S)
+        run_watched([str(NC_REMOTE), "run", "--name", name,
+                     "--expect-minutes", str(BUILD_EXPECTED_S / 60), "--fetch", path,
+                     "--fetch-to", str(fetched), "--", build_command(machine, profile)],
                     what, BUILD_TIMEOUT_S, cwd=tree)
+        heartbeat.current().waiting(None)
         shutil.move(str(fetched / path), binary)
     finally:
         # --force: the build leaves untracked files (the target link) that a plain remove
@@ -533,9 +557,10 @@ def wait_for_lock(lock, what: str, limit_s: float = LOCK_WAIT_S) -> None:
     while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            heartbeat.current().waiting(None)
             return
         except BlockingIOError:
-            pass
+            heartbeat.current().waiting(what, BUILD_EXPECTED_S)
         waited = time.monotonic() - started
         if waited > limit_s:
             raise SystemExit(f"!!! waited {waited / 60:.0f} min for {what} "
@@ -570,10 +595,11 @@ def run_watched(argv: list[str], what: str, limit_s: float, **kwargs) -> None:
         raise SystemExit(f"!!! {what}: failed (exit {process.returncode})")
 
 
-def build_command(machine: str) -> str:
-    """The build box's release build for `machine` (aarch64: with the cross linker,
+def build_command(machine: str, profile: str = TIMING_PROFILE) -> str:
+    """The build box's `profile` build for `machine` (aarch64: with the cross linker,
     installed on the box by the first such build)."""
-    cargo = f"cargo build -q --release --target {RUST_TRIPLES[machine]} -p nanocodec-cli"
+    cargo = (f"cargo build -q --profile {profile} --target {RUST_TRIPLES[machine]} "
+             f"-p nanocodec-cli")
     if machine != "aarch64":
         return f"set -e; {cargo}"
     return ("set -e; dpkg -s gcc-aarch64-linux-gnu >/dev/null 2>&1 || sudo DEBIAN_FRONTEND="
@@ -585,9 +611,61 @@ def clip_file(name: str, frames: int) -> str:
     return f"{name}-{frames}f.yuv"
 
 
-def cached_clip(clip: dict, frames: int) -> Path:
-    """The clip's first `frames` frames, zstd-compressed, made once."""
+class ClipLeases:
+    """The cut clips a run uses, each under a shared lock (`<clip>.lease`) taken before the
+    clip is looked up and held for the run; at its end each clip no other run holds goes
+    (owner, 2026-11-28: clips were re-cut every run and kept until the cache cap, 9 GB; one
+    is re-cut in seconds). A run that opened a lease just before its removal finds the clip
+    gone and cuts it again."""
+
+    def __init__(self) -> None:
+        self.held: dict[Path, object] = {}
+
+    def __enter__(self) -> "ClipLeases":
+        return self
+
+    def take(self, clip: Path) -> None:
+        if clip in self.held:
+            return
+        CLIP_CACHE.mkdir(parents=True, exist_ok=True)
+        lease = clip.with_suffix(".lease")
+        while True:
+            handle = lease.open("a")
+            fcntl.flock(handle, fcntl.LOCK_SH)
+            # A run ending meanwhile may have removed this lease file: a lock on the
+            # unlinked inode protects nothing (the next run's lease is a new file, so it
+            # would delete the clip under us: 2026-11-28, a 900f clip vanished mid-run).
+            # Hold only a lock on the file the path still names.
+            try:
+                current = os.stat(lease).st_ino
+            except FileNotFoundError:
+                current = None
+            if current == os.fstat(handle.fileno()).st_ino:
+                break
+            handle.close()
+        self.held[clip] = handle
+
+    def __exit__(self, *exc) -> None:
+        for clip, handle in self.held.items():
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # no other run holds it
+            except BlockingIOError:
+                handle.close()
+                continue
+            if retention.guard(clip, "aws_cpu_ab") is None:
+                # the lease goes first, under our exclusive lock, so a run that locks it
+                # next sees it unlinked and takes a fresh one (take) before the clip goes
+                clip.with_suffix(".lease").unlink(missing_ok=True)
+                clip.unlink(missing_ok=True)
+            handle.close()
+        self.held.clear()
+
+
+def cached_clip(clip: dict, frames: int, leases: ClipLeases | None = None) -> Path:
+    """The clip's first `frames` frames, zstd-compressed, made once (leased for the run)."""
     out = CLIP_CACHE / f"{clip_file(clip['name'], frames)}.zst"
+    if leases is not None:
+        leases.take(out)
     if out.is_file():
         out.touch()  # in use: prune keeps it
         return out
@@ -599,10 +677,12 @@ def cached_clip(clip: dict, frames: int) -> Path:
         return compressed(raw.read(frames * frame_bytes), out)
 
 
-def cached_frames(clip: Clip, frames: int, file: str) -> Path:
+def cached_frames(clip: Clip, frames: int, file: str, leases: ClipLeases | None = None) -> Path:
     """`frames` frames of a decision's clip from its start frame, as its quality encodes
-    read them (nceval.clipframes: raw or decoded), zstd-compressed, made once."""
+    read them (nceval.clipframes: raw or decoded), zstd-compressed, made once (leased)."""
     out = CLIP_CACHE / f"{file}.zst"
+    if leases is not None:
+        leases.take(out)
     if out.is_file():
         out.touch()
         return out
@@ -640,8 +720,12 @@ def stage(stage_dir: Path, jobs: list[dict], binaries: dict[str, Path],
         for argv in job["variants"].values():
             file = argv[argv.index("--input") + 1].removeprefix("clips/")
             link = stage_dir / "clips" / f"{file}.zst"
-            if not link.exists():
-                link.symlink_to(clip_files[file])
+            if link.is_symlink():  # a later variant of a clip already linked (exists()
+                continue           # is False for a link whose cut was swept meanwhile)
+            if not Path(clip_files[file]).exists():
+                raise SystemExit(f"refused: the cut clip {clip_files[file]} is gone (swept by "
+                                 "another run's cleanup?); rerun to cut it again")
+            link.symlink_to(clip_files[file])
     (stage_dir / "plan.json").write_text(json.dumps({"jobs": jobs}, indent=1) + "\n")
     for path in BOX_FILES:
         (stage_dir / path.name).symlink_to(path)
@@ -671,9 +755,10 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
         "spot in its region, every zone"
     running = {label: (start(label, 1, on_demand), 1) for label in stage_dirs}
     started = {label: time.monotonic() for label in stage_dirs}
-    failed, last = [], time.monotonic()
+    failed, last, counted = [], time.monotonic(), 0
     while running:
         time.sleep(10)
+        counted = beat_progress(run_dir, rounds, counted)
         if time.monotonic() - last >= 5 * PROGRESS_SECONDS:
             for label in running:
                 say(f"{label}: {time.monotonic() - started[label]:.0f} s, "
@@ -708,6 +793,23 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
                                     "the spot price), only with a stated reason"))
                 failed.append(label)
     return failed
+
+
+def beat_progress(run_dir: Path, rounds: int, counted: int) -> int:
+    """Count the jobs finished so far (every shard's pulled records) into the heartbeat, so
+    the watchdog sees a slow run advance instead of flagging a STALL (2026-11-28: two
+    40-min A/Bs looked stalled at "0 of 0 done"). A retried shard's kept jobs were counted
+    while its first box ran, so the count never goes back. Returns the new count."""
+    done = 0
+    for path in run_dir.glob("*/runs.jsonl"):
+        try:
+            records = [json.loads(line) for line in path.read_text().splitlines() if line]
+        except (OSError, ValueError):
+            continue  # a pull mid-write: counted on the next pass
+        done += len(finished_jobs(records, rounds))
+    if done > counted:
+        heartbeat.current().progress(done - counted, f"{done} jobs finished")
+    return max(done, counted)
 
 
 def keep_finished(out: Path, stage_dir: Path, attempt: int, rounds: int) -> int:
@@ -875,60 +977,76 @@ def main_ab(args) -> None:
     if args.key_shares and args.clips is None:
         args.clips = ",".join(KEY_SHARE_CLIPS)
         args.clipset = args.clipset or KEY_SHARE_CLIPSET
-    if args.decision_plan:
-        plan = json.loads(args.decision_plan.read_text())
-        jobs, clip_files = decision_jobs(plan), decision_clips(plan)
-        builds = sorted({d[s]["build"] for d in plan["decisions"] for s in ("base", "cand")})
-        described = {"decision_plan": str(args.decision_plan), **plan}
-    else:
-        args.clips = args.clips or ",".join(DEFAULT_CLIPS)
-        pairs = pairs_from_args(args)
-        clips = load_clips({c for p in pairs for c in p.clips}, args.clipset)
-        jobs = jobs_for(pairs, clips)
-        clip_files = {clip_file(n, p.frames): cached_clip(clips[n], p.frames)
-                      for p in pairs for n in p.clips}
-        builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
-        described = {"pairs": [dataclasses.asdict(p) for p in pairs]}
-    spot_vcpus = TARGET_VCPUS * args.boxes * sum(not TARGETS[t].on_demand for t in targets)
-    if spot_vcpus > MAX_RUN_VCPUS and not args.on_demand:
-        raise SystemExit(f"{spot_vcpus} spot vCPUs asked for, over the run cap {MAX_RUN_VCPUS} "
-                         f"(the region's quota is shared with the benchmark): fewer --boxes")
-    machines = sorted({TARGETS[t].machine for t in targets})
-    binaries = all_builds(builds, machines)
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    run_dir = args.out or WORK / f"run-{stamp}-{os.getpid()}"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "pairs.json").write_text(json.dumps(described, indent=1) + "\n")
-    stage_dirs = {}
-    for target in targets:
-        for index, part in enumerate(shards(jobs, args.boxes), 1):
-            label = f"{target}-{index}"
-            stage_dirs[label] = run_dir / "stage" / label
-            stage(stage_dirs[label], part, binaries[TARGETS[target].machine], clip_files)
-    say(f"{len(jobs)} jobs x {args.rounds} rounds on {len(stage_dirs)} boxes "
-        f"({', '.join(f'{t} {TARGETS[t].instance_type}' for t in targets)}); results in {run_dir}")
-    if args.dry_run:
-        for label, path in stage_dirs.items():
-            subprocess.run(["du", "-shL", str(path)], check=True)
-        print(prepare_command(1))
-        print(box_command(1, args.rounds, "out/runs.jsonl"))
-        return
-    try:
-        failed = launch_shards(stage_dirs, run_dir, args.rounds, args.on_demand, args.purpose,
-                               args.box_budget, retry_on_demand=args.retry_on_demand)
-    finally:
-        shutil.rmtree(run_dir / "stage", ignore_errors=True)
-    summary = summarize(run_dir)
-    summary["failed_shards"] = failed
-    if args.decision_plan:
-        summary["decisions"] = decisions_record(plan)
-    (args.json or run_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
-    print_summary(summary)
-    if failed:
-        raise SystemExit(f"shards failed: {failed} (their rows are missing)")
+    with ClipLeases() as leases:  # this run's cut clips go at its end
+        if args.decision_plan:
+            plan = json.loads(args.decision_plan.read_text())
+            jobs, clip_files = decision_jobs(plan), decision_clips(plan, leases)
+            builds = sorted({d[s]["build"] for d in plan["decisions"] for s in ("base", "cand")})
+            described = {"decision_plan": str(args.decision_plan), **plan}
+        else:
+            args.clips = args.clips or ",".join(DEFAULT_CLIPS)
+            pairs = pairs_from_args(args)
+            clips = load_clips({c for p in pairs for c in p.clips}, args.clipset)
+            jobs = jobs_for(pairs, clips)
+            clip_files = {clip_file(n, p.frames): cached_clip(clips[n], p.frames, leases)
+                          for p in pairs for n in p.clips}
+            builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
+            described = {"pairs": [dataclasses.asdict(p) for p in pairs]}
+        spot_vcpus = TARGET_VCPUS * args.boxes * sum(not TARGETS[t].on_demand for t in targets)
+        if spot_vcpus > MAX_RUN_VCPUS and not args.on_demand:
+            raise SystemExit(f"{spot_vcpus} spot vCPUs asked for, over the run cap {MAX_RUN_VCPUS} "
+                             f"(the region's quota is shared with the benchmark): fewer --boxes")
+        machines = sorted({TARGETS[t].machine for t in targets})
+        binaries = all_builds(builds, machines)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+        run_dir = args.out or WORK / f"run-{stamp}-{os.getpid()}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "pairs.json").write_text(json.dumps(described, indent=1) + "\n")
+        stage_dirs = {}
+        for target in targets:
+            for index, part in enumerate(shards(jobs, args.boxes), 1):
+                label = f"{target}-{index}"
+                stage_dirs[label] = run_dir / "stage" / label
+                stage(stage_dirs[label], part, binaries[TARGETS[target].machine], clip_files)
+        say(f"{len(jobs)} jobs x {args.rounds} rounds on {len(stage_dirs)} boxes "
+            f"({', '.join(f'{t} {TARGETS[t].instance_type}' for t in targets)}); "
+            f"results in {run_dir}")
+        if args.dry_run:
+            for label, path in stage_dirs.items():
+                subprocess.run(["du", "-shL", str(path)], check=True)
+            print(prepare_command(1))
+            print(box_command(1, args.rounds, "out/runs.jsonl"))
+            return
+        heartbeat.current().plan(len(jobs) * len(targets))
+        try:
+            failed = launch_shards(stage_dirs, run_dir, args.rounds, args.on_demand, args.purpose,
+                                   args.box_budget, retry_on_demand=args.retry_on_demand)
+        finally:
+            shutil.rmtree(run_dir / "stage", ignore_errors=True)
+        summary = summarize(run_dir)
+        summary["failed_shards"] = failed
+        if args.decision_plan:
+            summary["decisions"] = decisions_record(plan)
+        (args.json or run_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+        print_summary(summary)
+        if failed:
+            raise SystemExit(f"shards failed: {failed} (their rows are missing)")
+
+
+def prebuild(commit: str) -> Path:
+    """`commit`'s aarch64 gate build, made ahead of need: land.sh starts this in the
+    background after a landing that changes the build. Every GPU-scored screen's encode
+    round codes on a Graviton box with the head's gate build (aws_measure.arm_reason), and
+    the first screen after a landing waited for it: 3.4 and 5.5 min of an 11.6- and a
+    21.4-min quick (2026-11-28). A screen that starts while this runs waits on the same
+    build lock and then finds the build (release_build: never a second build)."""
+    return release_build(resolve_commit(commit), "aarch64", STREAMS_PROFILE)
 
 
 def main(argv: list[str]) -> None:
+    if argv[:1] == ["prebuild"] and len(argv) == 2:
+        say(f"aarch64 gate build ready: {prebuild(argv[1])}")
+        return
     if argv[:1] == ["summarize"]:
         p = argparse.ArgumentParser()
         p.add_argument("--runs", type=Path, required=True)
@@ -979,4 +1097,5 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    with heartbeat.current():  # its build and lock waits show (watchdog), a failure alerts
+        main(sys.argv[1:])

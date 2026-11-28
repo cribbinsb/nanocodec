@@ -35,6 +35,18 @@ pub(crate) fn intra_mode_tx_type(mode: usize) -> Av1TxType {
     BY_MODE.get(mode).copied().unwrap_or(DctDct)
 }
 
+/// The transform type of an intra block's chroma transform `tx` predicted
+/// with `UVMode` `uv` (§5.11.47 `compute_tx_type`, chroma): the mode's own
+/// type where the intra set of `tx` holds it (sides up to 16), `DCT_DCT`
+/// above, as the decoder derives it.
+pub(crate) fn chroma_tx_type(tx: TxSize, uv: usize) -> Av1TxType {
+    if tx.square_up_log2() > MAX_TYPED_LOG2 {
+        Av1TxType::DctDct
+    } else {
+        intra_mode_tx_type(uv)
+    }
+}
+
 /// The luma types an intra block of mode `mode` (its `YMode` symbol) may
 /// code at `tx`, in the encoder's order: its own choice first (`DCT_DCT`,
 /// or with `mode_default` the type `mode` implies), then the type the mode

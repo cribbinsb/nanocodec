@@ -20,6 +20,7 @@ def test_over_budget_is_refused_with_cuts_unless_forced(tmp_path, monkeypatch, c
     assert budget.check("small", 60 * 4 * 5, "cut", False) == pytest.approx(5)
     with pytest.raises(budget.OverBudget, match="estimated at 40 min.*Cut it: fewer clips"):
         budget.check("big", 60 * 4 * 40, "fewer clips", False)
+    monkeypatch.setenv("NC_JUSTIFY", "the test of a forced run")
     assert budget.check("big", 60 * 4 * 40, "fewer clips", True) == pytest.approx(40)
     assert "big: 40 min forced" in (tmp_path / "run" / "over-budget.log").read_text()
 

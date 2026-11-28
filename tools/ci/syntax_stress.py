@@ -171,9 +171,13 @@ def run_case(case: StressCase, clip: Path, binary: Path, paths: Paths, work: Pat
     repro = " ".join(command("recon.yuv"))
     spec = StreamSpec(reference=clip, fmt=case.frame_format,
                       frames=case.coded_frames, fps=case.fps, paths=None)
+    # A VP9 spatial stream shows every layer's frame (ffmpeg outputs them all, vpxdec a
+    # unit's last; 3e951f329): the standard decoders check it in gate_vp9_operating_points
+    # below, as tools/ci/landing_conformance.py does; here ours alone.
+    vp9_spatial = case.is_spatial and case.codec is Codec.VP9
     try:
         result = run_point(command, stream, case.codec, spec, paths, own_decoder=binary,
-                           layer_md5=layer_md5)
+                           layer_md5=layer_md5, standard=not vp9_spatial)
     except ProcessFailed as err:
         if layer_md5 is not None:
             layer_md5.unlink(missing_ok=True)

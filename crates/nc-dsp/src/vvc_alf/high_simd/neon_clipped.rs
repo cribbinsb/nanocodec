@@ -1,7 +1,12 @@
 //! Four-row nonlinear luma ALF using the coefficient lane scheduling of
-//! Clear BSD VVdeC `AdaptiveLoopFilter_neon.cpp`. See `THIRD_PARTY.md`.
+//! Clear BSD `VVdeC` `AdaptiveLoopFilter_neon.cpp`. See `THIRD_PARTY.md`.
 
-use core::arch::aarch64::*;
+use core::arch::aarch64::{
+    int16x4_t, int16x8_t, vaddq_s16, vcombine_s16, vdup_lane_s16, vdupq_n_s16, vget_high_s16,
+    vget_low_s16, vld1_s16, vld1q_s16, vmaxq_s16, vminq_s16, vmlal_high_lane_s16, vmlal_lane_s16,
+    vmull_high_lane_s16, vmull_lane_s16, vnegq_s16, vqaddq_s16, vrshrn_high_n_s32, vrshrn_n_s32,
+    vsubq_s16,
+};
 
 use nc_common::BitDepth;
 
@@ -104,13 +109,13 @@ pub(super) unsafe fn filter_vectors<S: SimdSample>(
 ) {
     let max_value = I16x8::splat(depth.max() as i16);
     let blocks = start / VVC_ALF_BLOCK..end / VVC_ALF_BLOCK;
-    let coefficients = coefficients[blocks.clone()].chunks_exact(2);
-    let limits = limits[blocks].chunks_exact(2);
+    let coefficients = coefficients[blocks.clone()].as_chunks::<2>().0.iter();
+    let limits = limits[blocks].as_chunks::<2>().0.iter();
     for (step, (coefficients, limits)) in coefficients.zip(limits).enumerate() {
         let x = start + 8 * step;
-        let pair = |rows: &[[i16; VVC_ALF_TAPS]]| {
-            // SAFETY: each group has two blocks of twelve words.
+        let pair = |rows: &[[i16; VVC_ALF_TAPS]; 2]| {
             let [left, right] = [rows[0].as_ptr(), rows[1].as_ptr()];
+            // SAFETY: each group has two blocks of twelve words.
             unsafe {
                 let a = vld1q_s16(left);
                 let b = vld1q_s16(right);

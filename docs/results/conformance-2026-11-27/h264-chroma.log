@@ -1,0 +1,52 @@
+pass     Hi422FR10_SONY_A                            0.03s
+pass     Hi422FR11_SONY_A                            0.02s
+pass     Hi422FR12_SONY_A                            0.02s
+pass     Hi422FR13_SONY_A                            0.02s
+pass     Hi422FR14_SONY_A                            0.02s
+pass     Hi422FR15_SONY_A                            0.02s
+pass     Hi422FR1_SONY_A                             0.02s
+pass     Hi422FR2_SONY_A                             0.01s
+pass     Hi422FR3_SONY_A                             0.01s
+pass     Hi422FR4_SONY_A                             0.01s
+pass     Hi422FR6_SONY_A                             0.02s
+pass     Hi422FR7_SONY_A                             0.02s
+pass     Hi422FR8_SONY_A                             0.02s
+pass     Hi422FR9_SONY_A                             0.02s
+pass     Hi422FREXT16_SONY_A                         0.33s
+error    Hi422FREXT17_SONY_A                         0.00s  first wrong picture 0 (0/5 decoded)  nanocodec: unsupported bitstream: H264 MBAFF frames in 4:2:2 or 4:4:4
+pass     Hi422FREXT18_SONY_A                         1.09s
+error    Hi422FREXT19_SONY_A                         0.00s  first wrong picture 0 (0/103 decoded)  nanocodec: unsupported bitstream: H264 MBAFF frames in 4:2:2 or 4:4:4
+pass     PPCV444I4_Mitsubishi_A                      3.67s
+pass     PPCV444I5_Mitsubishi_A                      3.75s
+pass     PPCV444I6_Mitsubishi_A                      3.78s
+pass     PPCV444I7_SejongUniv_A                      0.16s
+pass     PPH422I1_Panasonic_A                        0.40s
+pass     PPH422I2_Panasonic_A                        0.48s
+pass     PPH422I3_Panasonic_A                        0.42s
+pass     PPH422I4_Panasonic_A                        0.76s
+pass     PPH422I5_Panasonic_A                        0.87s
+error    PPH422I6_Panasonic_A                        0.00s  first wrong picture 0 (0/10 decoded)  nanocodec: unsupported bitstream: H264 MBAFF frames in 4:2:2 or 4:4:4
+error    PPH422I7_Panasonic_A                        0.00s  first wrong picture 0 (0/10 decoded)  nanocodec: unsupported bitstream: H264 MBAFF frames in 4:2:2 or 4:4:4
+pass     PPH444I4_Mitsubishi_A                       4.53s
+pass     PPH444I5_Mitsubishi_A                       4.30s
+pass     PPH444I6_Mitsubishi_A                       4.49s
+pass     PPH444I7_SejongUniv_A                       0.54s
+pass     PPH444P10_SejongUniv_A                      0.57s
+pass     PPH444P6_Mitsubishi_A                       4.94s
+pass     PPH444P7_Mitsubishi_A                       5.48s
+pass     PPH444P8_Mitsubishi_A                       5.28s
+pass     PPH444P9_Mitsubishi_A                       4.33s
+
+CAVLC 4:4:4 Intra        progressive  4/4
+High 4:2:2 Intra         interlaced   0/2
+High 4:2:2 Intra         progressive  5/5
+High 4:2:2               interlaced   2/4
+High 4:2:2               progressive  14/14
+High 4:4:4 Intra         progressive  3/3
+High 4:4:4 Predictive    progressive  6/6
+
+failing, by the tools they use:
+   2  B slices (spatial direct), MBAFF, bit depth above 8: Hi422FREXT17_SONY_A Hi422FREXT19_SONY_A
+   2  MBAFF, bit depth above 8: PPH422I6_Panasonic_A PPH422I7_Panasonic_A
+
+h264-chroma: 34/38 streams match the reference decoder (8-bit 7/7, 10-bit 14/18, 14-bit 13/13) [CAVLC 4:4:4 Intra 4/4; High 4:2:2 16/18; High 4:2:2 Intra 5/7; High 4:4:4 Intra 3/3; High 4:4:4 Predictive 6/6]

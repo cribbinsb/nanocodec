@@ -47,6 +47,7 @@ pub mod chroma_policy;
 mod coded_groups;
 mod config;
 mod constant_qp;
+mod csf;
 mod cu_pricing;
 mod decision;
 mod depth_context;
@@ -79,6 +80,7 @@ pub mod labels;
 mod layer;
 mod layer_propagation;
 mod level_shave;
+mod loss_rate;
 mod ltr;
 mod luma_level;
 mod moving_camera;
@@ -118,6 +120,7 @@ mod shape;
 mod skip_budget;
 mod source_scale;
 pub mod spatial;
+mod split_override;
 mod split_selector;
 mod startup_lookahead;
 mod still_camera;
@@ -151,13 +154,20 @@ pub use cdef_model::{
     CDEF_MODEL_MAX_Q, CDEF_PROBE_CHROMA, CDEF_PROBE_LUMA, cdef_probe_candidates,
     cdef_probe_luma_refinement, cdef_strengths_from_q,
 };
-pub use cdef_search::{StrengthSelection, select_strength_sets};
+pub use cdef_search::{
+    CDEF_SET_CHROMA_PRIMARIES, CDEF_SET_CHROMA_SECONDARIES, CDEF_SET_LUMA_PRIMARIES,
+    CDEF_SET_LUMA_SECONDARIES, StrengthSelection, cdef_set_candidates, select_joint_strength_sets,
+    select_strength_sets,
+};
 pub use chroma_offset::{
-    adaptive_error_weight, coarse_chroma_extra, error_gap_offset, noise_attenuated_chroma_offset,
-    plane_error_ratio,
+    ChromaRamp, PSNR_YUV_CHROMA_GAIN, adaptive_error_weight, coarse_chroma_extra, error_gap_offset,
+    noise_attenuated_chroma_offset, plane_error_ratio,
 };
 pub use coded_groups::CodedGroups;
-pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
+pub use config::{
+    Codec, ConfigError, EncoderConfig, FrameRate, StreamRate, StreamSignal, TimingSignal,
+};
+pub use csf::{CsfWeights, csf_weight};
 pub use effort_class::LIGHT_PREFIX;
 pub use encoder::{
     EncodedFrame, Encoder, FrameMetadata, LayerFrameMetadata, SpatialReferenceStats,
@@ -184,6 +194,7 @@ pub use key_qp::{
 };
 pub use layer::LayerPosition;
 pub use level_shave::shave_isolated_ones;
+pub use loss_rate::MAX_PACKET_LOSS_RATE;
 pub use ltr::{MAX_REFERENCE_AGE, long_term_requested, long_term_slot, reference_reach};
 pub use luma_level::{LumaLevel, luma_level};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};

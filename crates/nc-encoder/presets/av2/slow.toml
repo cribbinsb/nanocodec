@@ -12,10 +12,10 @@
 planner.rd_split = 1
 planner.rd_split_context = 1
 
-# Inherits layers.propagation = 1 (flat-stream form) from AV2 Default
-# (draw 2026-11-27, L1 n=24 J -1.14% [-2.47, +0.06], formal L3 n=98 J -0.28%
-# [-0.65, +0.08], unweighted -0.33%, 46/98 worse, 0 guards, periodic-key pulse
-# 2 s -0.02 dB / 10 s -0.05 dB; ~0% extra CPU).
+# Inherits layers.propagation = 1 (the codec Default's flat-stream form,
+# docs/handoff/temporal-lambda.md). Re-screen of Gemini R7 (2ba71ce99, reverted in
+# 0a0db3584), nceval.quick draw 2026-11-28: L1 J -0.44 % [-0.82, -0.19] n=24,
+# long-window probe -0.69 % [-0.92, -0.33] n=12 (keys every 150 and 300).
 # Slow takes the Default's key search and key trellis (2026-11-22, see the AV2
 # backend's DEFAULT_PARAMS).
 # The key-frame searches medium had (2026-11-22) stay on this rung, which

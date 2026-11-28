@@ -172,6 +172,28 @@ pub(crate) unsafe fn written<T>(buf: &[MaybeUninit<T>], len: usize) -> &[T] {
     unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<T>(), len) }
 }
 
+/// Run `f` on zeroed stack memory of at least `area` values. The caller
+/// supplies its maximum transform area so small transforms can skip the
+/// largest clear and codecs with fewer coded coefficients use a smaller frame.
+pub(crate) fn with_scratch<T: Copy + Default, R, const MAX_AREA: usize>(
+    area: usize,
+    f: impl FnOnce(&mut [T]) -> R,
+) -> R {
+    const SMALL: usize = 64;
+    const MEDIUM: usize = 256;
+    const LARGE: usize = 1024;
+    debug_assert!(area <= MAX_AREA);
+    if area <= SMALL {
+        f(&mut [T::default(); SMALL])
+    } else if area <= MEDIUM {
+        f(&mut [T::default(); MEDIUM])
+    } else if MAX_AREA <= LARGE || area > LARGE {
+        f(&mut [T::default(); MAX_AREA])
+    } else {
+        f(&mut [T::default(); LARGE])
+    }
+}
+
 /// An initialised output slice viewed as possibly-uninitialised storage, so
 /// `store_transposed` (or its 16-bit form) can write into it. Sound: writes
 /// through the view only ever store initialised values.
@@ -1571,10 +1593,30 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
             d.round_shift(shift.unsigned_abs())
         }
     };
-    for i in (0..done).step_by(step) {
-        let (low, high) = V::load_i16_pair(&levels[i..]);
-        let (ls_low, ls_high) = i32::load_pair::<V>(&ls[i % period..]);
-        V::store_sat16_pair(scale(low, ls_low), scale(high, ls_high), &mut out[i..]);
+    // The wide AVX2 tables benefit from eliminating per-vector division.
+    if V::LANES == 8 {
+        let blocks = levels[..done].chunks_exact(step);
+        let output = out[..done].chunks_exact_mut(step);
+        if period == step && done != 0 {
+            let (ls_low, ls_high) = i32::load_pair::<V>(ls);
+            for (levels, out) in blocks.zip(output) {
+                let (low, high) = V::load_i16_pair(levels);
+                V::store_sat16_pair(scale(low, ls_low), scale(high, ls_high), out);
+            }
+        } else {
+            let factors = ls.chunks_exact(step).cycle();
+            for ((levels, ls), out) in blocks.zip(factors).zip(output) {
+                let (low, high) = V::load_i16_pair(levels);
+                let (ls_low, ls_high) = i32::load_pair::<V>(ls);
+                V::store_sat16_pair(scale(low, ls_low), scale(high, ls_high), out);
+            }
+        }
+    } else {
+        for i in (0..done).step_by(step) {
+            let (low, high) = V::load_i16_pair(&levels[i..]);
+            let (ls_low, ls_high) = i32::load_pair::<V>(&ls[i % period..]);
+            V::store_sat16_pair(scale(low, ls_low), scale(high, ls_high), &mut out[i..]);
+        }
     }
     for i in done..levels.len() {
         out[i] = i16::saturate(scale_level(i32::from(levels[i]), ls[i % period], shift));
@@ -1588,16 +1630,7 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
 /// §8.5.13.2 with all other inputs zero).
 #[inline(always)]
 pub(super) fn add_constant<V: I32Lanes>(value: i32, n: usize, dst: &mut [u8], stride: usize) {
-    if n >= 8 {
-        V::add_constant_u8(value, n, dst, stride);
-        return;
-    }
-    let lanes = V::splat(value);
-    for r in 0..n {
-        for c in (0..n).step_by(V::LANES) {
-            lanes.add_to_u8(&mut dst[r * stride + c..]);
-        }
-    }
+    V::add_constant_u8(value, n, dst, stride);
 }
 
 /// Add the `n` x `n` residual `block` (raster) to the block of `dst`,
@@ -2013,6 +2046,43 @@ pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes, O: Element>(
     nonzero
 }
 
+/// Quantize a luma macroblock once, preserving the original coefficients for
+/// trellis and rate trimming. The caller's subsequent level scan counts them.
+///
+/// # Safety
+/// The ISA required by `V` must be available.
+#[inline(always)]
+pub(crate) unsafe fn h264_quantize_luma_from<V: I32Lanes>(
+    input: &[[i16; 16]; 16],
+    out: &mut [[i16; 16]; 16],
+    q: &H264Quantizer,
+) {
+    let (qbits, offset) = q.forward_terms(0);
+    let offset = V::splat(offset);
+    let factors = &QUANT_MF_4X4_POS[q.rem];
+    let step = 2 * V::LANES;
+    // qbits is at least 15 and all multipliers are below i16::MAX.
+    // Even a coefficient of -32768 and half a step round to a signed word.
+    let level = |v: V, factor: V| {
+        v.abs()
+            .mul(factor)
+            .add(offset)
+            .shr_logical(qbits)
+            .with_sign_of(v)
+    };
+    for (block, levels) in input.iter().zip(out) {
+        for ((src, dst), scales) in block
+            .chunks_exact(step)
+            .zip(levels.chunks_exact_mut(step))
+            .zip(factors.chunks_exact(step))
+        {
+            let (lo, hi) = i16::load_pair::<V>(src);
+            let (mlo, mhi) = i32::load_pair::<V>(scales);
+            i16::store_pair(level(lo, mlo), level(hi, mhi), dst);
+        }
+    }
+}
+
 /// Maximum lanes used by these quantisers (AVX2 `I32x8`). The AVX-512
 /// table retains these AVX2 entries; its wider transform lanes are separate.
 const MAX_I32_LANES: usize = 8;
@@ -2143,6 +2213,11 @@ macro_rules! codec_txfm_kernels {
                 h264_hadamard_4x4,
                 h264_forward_8x8,
                 h264_forward_quantize_mb,
+                h264_quantize_luma_from,
+                #[cfg(target_arch = "aarch64")]
+                h264_quantize_luma,
+                h264_eliminate_luma_8x8: $crate::codec_txfm::h264_levels8::scalar,
+                h264_eliminate_luma_4x4: $crate::codec_txfm::h264_levels::scalar,
                 h264_inverse_8x8,
                 h264_dequantize,
                 h264_add_inverse_4x4,
@@ -2307,6 +2382,28 @@ macro_rules! codec_txfm_kernels {
         unsafe fn vvc_quantize_from(coeffs: &[i16], q: &HevcQuantizer, out: &mut [i32]) -> u32 {
             // SAFETY: see the module docs.
             unsafe { g::hevc_quantize_from::<$v, i32>(coeffs, q, out) }
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        $(#[$attr])*
+        unsafe fn h264_quantize_luma(
+            blocks: &mut [[i16; 16]],
+            q: &$crate::codec_txfm::H264Quantizer,
+        ) -> u32 {
+            let (qbits, offset) = q.forward_terms(0);
+            let mf = &$crate::codec_txfm::QUANT_MF_4X4_POS[q.rem];
+            // SAFETY: see the module docs.
+            unsafe { g::quantize::<$v, i16>(blocks.as_flattened_mut(), mf, offset, qbits, g::H264_MAX_LEVEL) }
+        }
+
+        $(#[$attr])*
+        unsafe fn h264_quantize_luma_from(
+            input: &[[i16; 16]; 16],
+            out: &mut [[i16; 16]; 16],
+            q: &$crate::codec_txfm::H264Quantizer,
+        ) {
+            // SAFETY: see the module docs.
+            unsafe { g::h264_quantize_luma_from::<$v>(input, out, q) }
         }
 
         $(#[$attr])*

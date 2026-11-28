@@ -175,12 +175,29 @@ impl<S> UndoJournal<S> {
     #[inline]
     pub fn record<C>(&mut self, cdf: &C, state: impl FnOnce() -> S) {
         let offset = address(cdf).wrapping_sub(self.base);
-        if offset < self.len {
+        if offset >= self.len {
+            return;
+        }
+        let offset = offset as u32;
+        if self.entries.len() < self.entries.capacity() {
             self.entries.push(Entry {
-                offset: offset as u32,
+                offset,
                 state: state(),
             });
+        } else {
+            self.record_growing(offset, state);
         }
+    }
+
+    /// A trial usually reuses the journal's existing capacity. Keep the
+    /// saved state and registers needed across allocation off that path.
+    #[cold]
+    #[inline(never)]
+    fn record_growing(&mut self, offset: u32, state: impl FnOnce() -> S) {
+        self.entries.push(Entry {
+            offset,
+            state: state(),
+        });
     }
 
     /// A mark: the writes after it can be undone.

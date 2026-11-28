@@ -25,7 +25,6 @@ key.h264.intra8x8_rd_candidates = 3
 key.h264.intra8x8_gate_satd = 4
 key.h264.trellis_i8x8 = 1
 key.h264.trellis_intra_lambda_ratio = 0.4
-quant.trellis_key_lambda_scale = 1
 # Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.22 / -0.45 %).
@@ -52,3 +51,7 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
+persist.reuse_keys = 2
+# The split override (2026-11-27) is off here: final 600f +0.15 % J [+0.05, +0.24] (1/150).
+planner.split_override = 0

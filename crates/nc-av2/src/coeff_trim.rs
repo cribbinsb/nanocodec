@@ -85,7 +85,7 @@ impl Trim {
                 nc_encoder::dequantized_removal_sse(magnitude, dequantized, error_scale)
             });
         }
-        nc_encoder::trim_trailing_ones(levels, scan, eob, lambda, |pos| {
+        nc_encoder::trim_trailing_ones(levels, scan, eob, lambda, |_, pos| {
             let magnitude = i64::from(coefficients[pos].unsigned_abs());
             let one = i64::from(transform::level_one_magnitude(tx, qindex.at(pos)));
             nc_encoder::dequantized_removal_sse(magnitude, one, error_scale)

@@ -317,7 +317,10 @@ fn seg_mask<V: I16x8Shuffles>(seg0: bool, seg1: bool) -> V {
 
 #[inline(always)]
 fn round<V: I16FilterLanes>(value: V, bits: u32) -> V {
-    value.add(V::splat(1 << (bits - 1))).sra(bits)
+    // Means and long-filter sums are nonnegative. At 12 bits the largest
+    // rounded numerator is 16 * 4095 + 8 = 65_528, so shift the unsigned
+    // lane without widening.
+    value.add(V::splat(1 << (bits - 1))).srl(bits)
 }
 
 #[inline(always)]
@@ -512,7 +515,7 @@ pub(super) unsafe fn luma_u16<
     e: &VvcLumaEdge,
     depth: BitDepth,
 ) {
-    if depth.bits() > 10 {
+    if depth.bits() > 12 {
         super::luma_edge_at(plane, e, depth);
         return;
     }

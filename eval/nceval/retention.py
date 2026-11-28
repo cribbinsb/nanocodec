@@ -26,6 +26,7 @@ main chart's point store (1,554 points) and the history page's points with it, w
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import fnmatch
 import functools
@@ -304,6 +305,35 @@ def _process_dirs() -> list[Path]:
             except OSError:
                 pass
     return found
+
+
+def in_use(path: Path) -> str | None:
+    """Which process uses `path` or anything under it (None: none does): its working
+    directory, an open file, or an argument or environment value naming it (a GPU
+    batch names its streams' home in its scorers' environment). Processes of other users
+    are not readable and so not seen; ours all run as this user."""
+    prefix = os.path.abspath(path)
+    inside = lambda text: text == prefix or text.startswith(prefix + os.sep)
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        if int(pid) == os.getpid():
+            continue
+        base = f"/proc/{pid}"
+        try:
+            if inside(os.readlink(f"{base}/cwd")):
+                return f"pid {pid} works in it"
+            for fd in os.listdir(f"{base}/fd"):
+                with contextlib.suppress(OSError):
+                    if inside(os.readlink(f"{base}/fd/{fd}")):
+                        return f"pid {pid} has it open"
+            for name in ("cmdline", "environ"):
+                with open(f"{base}/{name}", "rb") as handle:
+                    for field in handle.read().split(b"\0"):
+                        value = field.decode(errors="replace").split("=", 1)[-1]
+                        if any(inside(part) for part in value.split(os.pathsep)):
+                            return f"pid {pid} names it in its {name}"
+        except OSError:
+            continue  # gone, or not ours
+    return None
 
 
 def _walk(path: Path) -> tuple[int, float]:

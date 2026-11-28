@@ -77,7 +77,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import baseline_state, buildinfo, checkrun, cloud, decision_cpu, front_k, levers, pool, tune
+from . import (baseline_state, buildinfo, checkrun, cloud, decision_cpu, front_k, heartbeat,
+               launch, levers, pool, tune)
 from .bdrate import bd_rate
 from .codecs import Codec
 from .encoders.nanocodec import MEDIUM
@@ -527,9 +528,9 @@ def main() -> None:
                         "full ladder (default: single for a parameter-only change, i.e. "
                         "one binary; ladder for code changes and anything reshaping the curve)")
     p.add_argument("--final-frames", type=int, nargs="?", const=600,
-                   help="--clips adopt: L3 on the long window at every key share "
-                        "(nceval.key_shares: 600 f with keys every 150, 900 f with keys every "
-                        "300): for changes to rate, keys, cadence or key-frame quality and a "
+                   help="--clips adopt: L3 on the long window (--long-scope: a stratified "
+                        "subsample at both key shares by default; full: every long clip at every "
+                        "key share, nceval.key_shares): for changes to rate, keys, cadence or key-frame quality and a "
                         "preset bundle's final check")
     p.add_argument("--rotation",
                    help="--clips adopt: the pool rotation key (default: today's UTC date); "
@@ -565,8 +566,11 @@ def main() -> None:
                    help="this screen's decision name in a plan or summary of several "
                         f"(default {CPU_DECISION}; nceval.train names each arm's screens)")
     p.add_argument("--key-shares",
-                   help="key periods in frames of the long-window L3 (default 150,300: "
-                        "nceval.key_shares, which must include both)")
+                   help="key periods in frames of the long-window L3 (default: 150,300 in both "
+                        "scopes, nceval.key_shares, "
+                        "which must include both)")
+    from . import levels  # levels builds on realuse, which builds on this module
+    levels.add_long_scope(p)
     p.add_argument("--preset",
                    help="the rung screened: both sides encode its preset parameters (each "
                         "from the presets/ beside its binary, under --param / --anchor-param), "
@@ -581,7 +585,9 @@ def main() -> None:
     p.add_argument("--expect-commit",
                    help="fail at once unless --binary was built from this commit "
                         f"(also ${buildinfo.EXPECT_ENV}; nceval.buildinfo)")
+    launch.add_arguments(p)
     args = p.parse_args()
+    launch.adopt(args.justify)
     rung_argv = apply_rung(args)
     cpu_argv = resolve_cpu(args)
     args.k, args.k_source = cpu_charge(args)
@@ -589,6 +595,11 @@ def main() -> None:
     if args.mode == "real" and (cold := baseline_state.notice()):
         print(cold, flush=True)
     if args.mode == "real" and not cloud.runs_here(args.local):
+        # the parameters are checked here, before any box (as nceval.quick)
+        checkrun.check_known(Path(args.binary), args.codec, parse_params(args.param))
+        if args.anchor_binary or args.anchor_param:
+            checkrun.check_known(Path(args.anchor_binary or args.binary), args.codec,
+                                 parse_params(args.anchor_param))
         argv = decision_cpu.without_local_cpu(sys.argv[1:]) if cpu_argv else sys.argv[1:]
         cloud.offload("nceval.screen", argv + rung_argv + cpu_argv, args.json,
                       cloud.default_json("screen"))
@@ -620,4 +631,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with heartbeat.current():
+        main()

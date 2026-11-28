@@ -96,6 +96,8 @@ pub(crate) fn mc_fns() -> McFns {
             (functions.av1, functions.compound.prep[0]) = super::av1_neon::i8mm_fns::<Regular>();
             (functions.av1_smooth, functions.compound.prep[1]) =
                 super::av1_neon::i8mm_fns::<Smooth>();
+            functions.av1_sharp[0] = super::av1_neon::put_short::<Sharp, true>;
+            functions.compound.prep[2][0] = super::av1_neon::prep_short::<Sharp, true>;
         }
     }
     functions

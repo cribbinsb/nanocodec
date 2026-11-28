@@ -14,6 +14,11 @@ h264.intra4x4_all_modes = 0
 analysis.mixed_motion = 0
 quant.trellis_lambda_scale = 1
 h264.split_gate_lambda = 0
+# High-rate floor for the non-base shortcuts (rate-scaling audit 2026-11-28, docs/analysis/rate-scaling-audit-2026-11-28.md):
+# below relative quantizer 0.5 non-base frames take the base settings. 0.5 sits under the
+# benchmark ladder, so it acts only at high rates.
+# 4-9 Mbit/s BD -1.5 %, ladder 0.0 %.
+decision.nonbase_min_quantizer = 0.5
 h264.split_gate_satd = 96
 h264.split_refine_steps = 1
 h264.intra4x4_gate_satd = 64
@@ -183,3 +188,5 @@ fixed_qp.nonbase.h264.inter_zero_luma_scale = 2
 # The fixed-QP profile's key offset as screened here (8): the profile's 9 (2026-11-25;
 # 10 on 2026-11-24, Brief 20) was screened on medium/slow/slower only.
 fixed_qp.h264.keyframe_qp_offset = 8
+# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
+persist.reuse_keys = 2

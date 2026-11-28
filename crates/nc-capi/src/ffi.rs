@@ -15,7 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use nc_common::outcome::{FrameOutcome, FreezeReason};
 use nc_common::{NV12_CHROMA_BYTES, PlaneIndex, PlaneView, RawFrame, chroma_len};
-use nc_encoder::{Codec, FrameRate, FrameType, ParamOverrides, StreamSignal};
+use nc_encoder::{Codec, FrameRate, FrameType, MAX_PACKET_LOSS_RATE, ParamOverrides, StreamSignal};
 
 use crate::receiver::Receiver;
 use crate::session::{
@@ -908,6 +908,28 @@ pub unsafe extern "C" fn nc_encoder_set_rate(
     // SAFETY: the caller guarantees `encoder` is null or valid.
     with_session(unsafe { encoder.as_mut() }, |session| {
         status_of(session.set_rate(target_kbps, peak_kbps, buffer_ms))
+    })
+}
+
+/// The transport's packet loss rate (`0.0..=0.5`), a hint for loss-aware
+/// CBR (`rate.loss_aware=1`), taken from the next frame on; ignored when
+/// loss-aware CBR is off.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_set_packet_loss_rate(
+    encoder: *mut NcEncoder,
+    loss_rate: f32,
+) -> NcStatus {
+    if !(0.0..=MAX_PACKET_LOSS_RATE).contains(&loss_rate) {
+        return NcStatus::InvalidArgument;
+    }
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    with_session(unsafe { encoder.as_mut() }, |session| {
+        session.set_packet_loss_rate(loss_rate);
+        NcStatus::Ok
     })
 }
 

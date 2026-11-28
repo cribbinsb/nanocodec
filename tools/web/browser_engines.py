@@ -61,6 +61,20 @@ SUITES = {
 }
 #: One stream's decode in a page, at most (the largest H.264 vectors take ~1 min scalar).
 STREAM_TIMEOUT_S = 600
+#: One engine launch's whole conformance run, at most: a hung page or a slow engine
+#: fails its launch instead of holding the nightly (2026-11-28: the longest launch,
+#: Firefox, took 929 s of the check's 2261 s).
+ENGINE_TIMEOUT_S = 1200
+#: One product smoke, at most (they took 26 to 56 s on 2026-11-28).
+SMOKE_TIMEOUT_S = 300
+#: Engine bugs, not ours: (engine, build, codec) -> why. Those streams are still decoded and
+#: reported, but are not required. The module's output for them is checked exactly in
+#: the other engines and under node (tools/ci/wasm_conformance.sh).
+KNOWN_ENGINE_GAPS = {
+    ("webkit", "simd128", "vvc"): "JavaScriptCore's optimizing tier miscompiles the SIMD128 VVC "
+                       "module (nc_dsp::vvc_intra::high_simd::simd128::predict_rect; exact "
+                       "with JSC_useOMGJIT=0; docs/results/browser-engines-2026-11-27)",
+}
 WEBKIT_LIBS = DATA / "tools/webkit-noble-libs/root/usr/lib/x86_64-linux-gnu"
 
 
@@ -152,6 +166,14 @@ async def engine_conformance(p, engine: str, simd: bool, builds: list[str], code
     WebAssembly SIMD switched off when not SIMD)."""
     browser_type = getattr(p, engine)
     browser = await browser_type.launch(**launch_options(browser_type, engine, simd=simd))
+    try:
+        return await browser_conformance(browser, engine, simd, builds, codecs, only, jobs, port)
+    finally:
+        await browser.close()
+
+
+async def browser_conformance(browser, engine: str, simd: bool, builds: list[str], codecs: list[str],
+                              only: set[str], jobs: int, port: int) -> dict:
     page = await browser.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -173,27 +195,36 @@ async def engine_conformance(p, engine: str, simd: bool, builds: list[str], code
                 suites[codec] = {"skipped": f"no corpus in {CORPORA / codec / 'streams'}"}
                 print(f"{engine} {codec}: SKIPPED, {suites[codec]['skipped']}", flush=True)
                 continue
-            suites[codec] = await corpus(page, pkg, codec, only, port)
+            suites[codec] = await corpus(page, pkg, codec, only, port, jobs,
+                                         KNOWN_ENGINE_GAPS.get((engine, name, codec)))
             s = suites[codec]
             print(f"{engine} {browser.version} {name}{' (picked)' if build == 'auto' else ''} {codec}: "
                   f"{s['passed']}/{s['compared']} match, {s['required_failing']} required failing "
                   f"({s['seconds']:.0f} s)", flush=True)
         record["builds"][f"{build}:{name}" if build in ("auto", "scalar-forced") else name] = suites
     record["page_errors"] = errors
-    await browser.close()
     return record
 
 
-async def corpus(page, pkg: str, codec: str, only: set[str], port: int) -> dict:
+async def corpus(page, pkg: str, codec: str, only: set[str], port: int, jobs: int,
+                 known_gap: str | None) -> dict:
+    """The corpus decoded in PAGE by its JOBS workers; with a KNOWN_GAP (an engine bug)
+    no stream is required."""
     entries, must = comparable(codec, only)
     began = time.monotonic()
+    # At most one stream per page worker in flight, so STREAM_TIMEOUT_S times the decode,
+    # not the wait for a worker (2026-11-28: Firefox's two largest VVC streams, last in
+    # the queue, "timed out" at 600 s and decode in 349 s on their own).
+    slots = asyncio.Semaphore(jobs)
 
     async def one(entry):
         job = {"pkg": f"http://127.0.0.1:{port}/{pkg}", "codec": codec,
                "url": f"http://127.0.0.1:{port}/streams/{codec}/{entry['bitstream']}",
                "deep": any(d > 8 for d in entry.get("bit_depth") or [])}
         try:
-            result = await asyncio.wait_for(page.evaluate("job => window.conformance.decode(job)", job), STREAM_TIMEOUT_S)
+            async with slots:
+                result = await asyncio.wait_for(page.evaluate("job => window.conformance.decode(job)", job),
+                                                STREAM_TIMEOUT_S)
         except asyncio.TimeoutError:
             return f"timed out after {STREAM_TIMEOUT_S} s"
         if "error" in result:
@@ -201,14 +232,30 @@ async def corpus(page, pkg: str, codec: str, only: set[str], port: int) -> dict:
         return None if result["md5"] == entry["md5"] else f"the {result['pictures']} pictures differ from the reference's output"
 
     problems = await asyncio.gather(*(one(e) for e in entries))
-    streams = {e["name"]: {"required": must is None or e["name"] in must, "problem": problem}
+    streams = {e["name"]: {"required": not known_gap and (must is None or e["name"] in must), "problem": problem}
                for e, problem in zip(entries, problems)}
-    for name, s in streams.items():
-        if s["problem"]:
+    failing = [name for name, s in streams.items() if s["problem"]]
+    if known_gap and failing:
+        print(f"  known engine gap, {len(failing)} streams not required: {known_gap}", flush=True)
+    else:
+        for name in failing:
+            s = streams[name]
             print(f"  {'FAIL' if s['required'] else 'fail (not required)'} {name}: {s['problem']}", flush=True)
-    return {"compared": len(entries), "passed": sum(not s["problem"] for s in streams.values()),
+    return {"known_gap": known_gap, "compared": len(entries), "passed": sum(not s["problem"] for s in streams.values()),
             "required_failing": sum(bool(s["problem"]) and s["required"] for s in streams.values()),
             "seconds": round(time.monotonic() - began, 1), "streams": streams}
+
+
+async def bounded_engine_conformance(p, engine: str, simd: bool, builds: list[str], codecs: list[str],
+                                     only: set[str], jobs: int, port: int) -> dict:
+    """engine_conformance within ENGINE_TIMEOUT_S; past it, a failing record that says so."""
+    try:
+        return await asyncio.wait_for(engine_conformance(p, engine, simd, builds, codecs, only, jobs, port),
+                                      ENGINE_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        message = f"{engine} launch timed out after {ENGINE_TIMEOUT_S} s"
+        print(f"{engine}: FAIL, {message}", flush=True)
+        return {"engine": engine, "simd_switched_off": not simd, "builds": {}, "page_errors": [message]}
 
 
 async def conformance(engines, builds, codecs, only, jobs) -> list[dict]:
@@ -224,8 +271,8 @@ async def conformance(engines, builds, codecs, only, jobs) -> list[dict]:
                     runs.append((False, ["scalar-forced"]))
                 for simd, chosen in runs:
                     if chosen:
-                        records.append(await engine_conformance(p, engine, simd, chosen, codecs, only, jobs,
-                                                                server.server_port))
+                        records.append(await bounded_engine_conformance(p, engine, simd, chosen, codecs, only,
+                                                                        jobs, server.server_port))
             return records
     finally:
         server.shutdown()
@@ -242,8 +289,12 @@ def conformance_passed(records: list[dict]) -> bool:
 def smoke(engine: str, no_simd: bool = False) -> dict:
     """The product smoke in ENGINE; its summary line, or the failure's tail."""
     began = time.monotonic()
-    run = subprocess.run([sys.executable, REPO / "web/tests/browser-product-smoke.py", "--engine", engine,
-                          *(["--no-simd"] if no_simd else [])], capture_output=True, text=True)
+    try:
+        run = subprocess.run([sys.executable, REPO / "web/tests/browser-product-smoke.py", "--engine", engine,
+                              *(["--no-simd"] if no_simd else [])], capture_output=True, text=True,
+                             timeout=SMOKE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return {"status": "fail", "seconds": SMOKE_TIMEOUT_S, "error": f"timed out after {SMOKE_TIMEOUT_S} s"}
     seconds = round(time.monotonic() - began, 1)
     if run.returncode == 0:
         return {"status": "pass", "seconds": seconds, "summary": json.loads(run.stdout.strip().splitlines()[-1])}

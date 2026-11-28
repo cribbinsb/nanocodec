@@ -104,6 +104,121 @@ pub fn quantize_coded_from(
     dsp.av1_quantize_from(&coeffs[..prefix], quantizer, &mut levels[..prefix])
 }
 
+/// Magnitude at which an 8-bit dequantised coefficient saturates (AV1 §7.12.3).
+const DEQUANT_SATURATION: i32 = 1 << (7 + 8);
+/// 24-bit wrap mask on `level * step` in AV1 §7.12.3 dequantisation.
+const DEQUANT_MASK: u64 = (1 << 24) - 1;
+
+/// Weighted step at coefficient `pos` under quantisation matrix `weights`
+/// (AV1 §7.12.3 `Round2(q * Quantizer_Matrix[..], AOM_QM_BITS)`).
+#[inline]
+#[must_use]
+pub fn weighted_quant_step(quantizer: &Av1Quantizer, weights: &[u8], pos: usize) -> i32 {
+    let base = if pos == 0 {
+        quantizer.dc_step
+    } else {
+        quantizer.ac_step
+    };
+    nc_dsp::quantizer_matrix::weighted_step(base as u32, weights[pos]) as i32
+}
+
+/// Forward quantise one coefficient with weighted step `step`.
+#[inline]
+fn quantize_weighted_coeff(coeff: i16, step: i32, rounding_q7: i32, log_scale: u32) -> i16 {
+    if coeff == 0 {
+        return 0;
+    }
+    let abs_c = i32::from(coeff.unsigned_abs());
+    let scaled = abs_c << log_scale;
+    let round = (step * rounding_q7) >> 7;
+    let saturating = DEQUANT_SATURATION << log_scale;
+    let max_level = ((saturating + step - 1) / step).min(i32::from(i16::MAX));
+    let level = ((scaled + round) / step).min(max_level) as i16;
+    if coeff < 0 { -level } else { level }
+}
+
+/// Quantise `tx`'s forward coefficients in place (`levels`), with optional
+/// quantisation matrix `matrix` (AV1 §7.12.3). Returns nonzero count.
+pub fn quantize_coded_qm(
+    dsp: &Dsp,
+    policy: ForwardPolicy,
+    tx: TxSize,
+    levels: &mut [i16],
+    quantizer: &Av1Quantizer,
+    matrix: Option<&[u8]>,
+) -> u32 {
+    let Some(weights) = matrix else {
+        return quantize_coded(dsp, policy, tx, levels, quantizer);
+    };
+    let prefix = policy.coded_prefix(tx);
+    let mut nonzero = 0u32;
+    for (pos, level) in levels[..prefix].iter_mut().enumerate() {
+        let step = weighted_quant_step(quantizer, weights, pos);
+        let q = quantize_weighted_coeff(*level, step, quantizer.rounding_q7, quantizer.log_scale);
+        *level = q;
+        nonzero += u32::from(q != 0);
+    }
+    nonzero
+}
+
+/// [`quantize_coded_qm`] out of place: `coeffs` into `levels`.
+pub fn quantize_coded_from_qm(
+    dsp: &Dsp,
+    policy: ForwardPolicy,
+    tx: TxSize,
+    coeffs: &[i16],
+    quantizer: &Av1Quantizer,
+    matrix: Option<&[u8]>,
+    levels: &mut [i16],
+) -> u32 {
+    let Some(weights) = matrix else {
+        return quantize_coded_from(dsp, policy, tx, coeffs, quantizer, levels);
+    };
+    let prefix = policy.coded_prefix(tx);
+    levels[prefix..coeffs.len()].fill(0);
+    let mut nonzero = 0u32;
+    for pos in 0..prefix {
+        let step = weighted_quant_step(quantizer, weights, pos);
+        let q = quantize_weighted_coeff(
+            coeffs[pos],
+            step,
+            quantizer.rounding_q7,
+            quantizer.log_scale,
+        );
+        levels[pos] = q;
+        nonzero += u32::from(q != 0);
+    }
+    nonzero
+}
+
+/// Dequantise `levels` into `out`, with optional quantisation matrix `matrix`
+/// (AV1 §7.12.3 exact wrap and clamp).
+pub fn dequantize_qm(
+    dsp: &Dsp,
+    levels: &[i16],
+    quantizer: &Av1Quantizer,
+    matrix: Option<&[u8]>,
+    out: &mut [i16],
+) {
+    let Some(weights) = matrix else {
+        dsp.av1_dequantize(levels, quantizer, out);
+        return;
+    };
+    let shift = quantizer.log_scale;
+    let max = DEQUANT_SATURATION - 1;
+    for (pos, (&level, dst)) in levels.iter().zip(out.iter_mut()).enumerate() {
+        if level == 0 {
+            *dst = 0;
+            continue;
+        }
+        let step = weighted_quant_step(quantizer, weights, pos);
+        let mag =
+            (((u64::from(level.unsigned_abs()) * step as u64) & DEQUANT_MASK) >> shift) as i32;
+        let val = if level < 0 { -mag } else { mag };
+        *dst = val.clamp(-max - 1, max) as i16;
+    }
+}
+
 /// Leading dequantised coefficients [`inverse_dct_add`] reads for a
 /// block with end of block `eob` (at least 1): the lines of the EOB-bounded
 /// square for 32x32 and 64x64, else the whole coded block. Every later

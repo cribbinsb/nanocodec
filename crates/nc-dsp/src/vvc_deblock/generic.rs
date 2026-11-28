@@ -395,10 +395,10 @@ pub(super) unsafe fn chroma_u16<V: I32Lanes>(
 macro_rules! kernels {
     ($(#[$attr:meta])*; $lanes:ty, $edge_lanes:ty) => {
         pub(super) fn kernels() -> super::Kernels {
-            super::Kernels { luma, luma_edge, luma_segment, luma_extended, chroma, chroma_edge }
+            super::Kernels { luma, luma_edge, luma_segment, luma_extended, chroma, chroma_edge, chroma_quad_edge }
         }
         pub(super) fn kernels_u16() -> super::Kernels16 {
-            (luma_edge_u16, luma_u16, chroma_edge_u16, chroma_u16)
+            (luma_edge_u16, luma_u16, chroma_edge_u16, chroma_u16, chroma_quad_edge_u16)
         }
         $(#[$attr])*
         unsafe fn luma_edge(plane: &mut [u8], edge: &super::VvcLumaEdge) {
@@ -423,7 +423,12 @@ macro_rules! kernels {
         $(#[$attr])*
         unsafe fn chroma_edge(plane: &mut [u8], edge: &super::ChromaEdge) {
             // SAFETY: target feature enabled; the API validated all samples.
-            unsafe { super::chroma_edge::simd::<$edge_lanes>(plane, edge); }
+            unsafe { super::chroma_edge::simd::<$edge_lanes, false>(plane, edge); }
+        }
+        $(#[$attr])*
+        unsafe fn chroma_quad_edge(plane: &mut [u8], edge: &super::ChromaEdge) {
+            // SAFETY: target feature enabled; the API validated all samples.
+            unsafe { super::chroma_edge::simd::<$edge_lanes, true>(plane, edge); }
         }
         $(#[$attr])*
         unsafe fn chroma(edge: &mut [[u8; 8]; 2], beta: i32, tc: i32, large: bool, boundary: bool) {
@@ -463,7 +468,32 @@ macro_rules! kernels {
             depth: nc_common::BitDepth,
         ) {
             // SAFETY: target feature enabled; the API validated all samples.
-            unsafe { super::chroma_edge::simd_u16::<$edge_lanes>(plane, edge, depth); }
+            unsafe {
+                if depth.bits() <= 10 {
+                    super::chroma_edge::simd_u16::<$edge_lanes, false, false>(plane, edge, depth);
+                } else {
+                    chroma_edge_deep_u16(plane, edge, depth);
+                }
+            }
+        }
+        $(#[$attr])*
+        #[inline(never)]
+        unsafe fn chroma_edge_deep_u16(
+            plane: &mut [u16],
+            edge: &super::ChromaEdge,
+            depth: nc_common::BitDepth,
+        ) {
+            // SAFETY: target feature enabled and caller validated the footprint.
+            unsafe { super::chroma_edge::simd_u16::<$edge_lanes, false, true>(plane, edge, depth); }
+        }
+        $(#[$attr])*
+        unsafe fn chroma_quad_edge_u16(
+            plane: &mut [u16],
+            edge: &super::ChromaEdge,
+            depth: nc_common::BitDepth,
+        ) {
+            // SAFETY: target feature enabled; the API validated all samples.
+            unsafe { super::chroma_edge::simd_u16::<$edge_lanes, true, true>(plane, edge, depth); }
         }
         $(#[$attr])*
         unsafe fn chroma_u16(

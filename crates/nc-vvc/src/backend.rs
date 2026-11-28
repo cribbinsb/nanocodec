@@ -156,6 +156,19 @@ nc_encoder::param_group! {
             "added to the intra-period-derived fixed-QP key-frame QP offset (HEVC's hevc.key_qp_offset_delta): higher spends more on key frames",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
+        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
+        // chroma offset fades out at fine quantisers, where it cost the
+        // direct loop at high rates. VVC folds it into the SPS table, by
+        // luma QP. Off (0): not adopted, 2026-11-28,
+        // VVC Medium +2 with -3 over 26..34: loop -1.6 % BD at 4-9 Mbit/s,
+        // but pool quick L1 J +0.77 % (docs/analysis/
+        // rate-scaling-audit-2026-11-28.md section 9).
+        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
+            "extra chroma QP offset folded into the SPS chroma QP table, reached at vvc.chroma_qp_offset_coarse_end, ramped linearly from zero at vvc.chroma_qp_offset_coarse_start (by luma QP; 0 off): with vvc.chroma_qp_offset 2, chroma follows luma at fine QPs",
+        chroma_qp_offset_coarse_start: 26.0, [0.0, 63.0],
+            "luma QP at which vvc.chroma_qp_offset_coarse starts to apply",
+        chroma_qp_offset_coarse_end: 34.0, [1.0, 63.0],
+            "luma QP from which the whole vvc.chroma_qp_offset_coarse applies",
         trial_full_intra: 0.0, [0.0, 1.0],
             "1 gives intra CUs coded while a whole-CU pricing trial is open (decision.cu_price_*) the key pictures' direction search instead of the P-picture one (HEVC's hevc.trial_full_intra): slower trials, better intra alternatives",
         deblock_beta_offset: 0.0, [-6.0, 6.0],
@@ -240,6 +253,21 @@ const DEFAULT_CTU_SIZE: f32 = 64.;
 /// guards (proxy-6: Y +4.1%, NEG +4.3%). Earlier, before SAO merges and sign
 /// hiding, +3 had won over the identity (6) and over 0.
 const CHROMA_QP_OFFSET: f32 = 0.;
+
+/// The SPS chroma QP table of `vvc.chroma_qp_offset` and its ramp.
+fn chroma_qp_table(params: &VvcParams) -> ChromaQpTable {
+    let ramp = nc_encoder::ChromaRamp {
+        base: params.chroma_qp_offset,
+        extra: params.chroma_qp_offset_coarse,
+        start: params.chroma_qp_offset_coarse_start,
+        end: params.chroma_qp_offset_coarse_end,
+    };
+    if ramp.is_ramped() {
+        ChromaQpTable::hevc_ramped(ramp)
+    } else {
+        ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32)
+    }
+}
 
 /// Conventional QP-domain Lagrangian (the HM/VTM model also used by the HEVC
 /// backend): λ = 0.57 · 2^((QP − 12) / 3), doubling every 3 QP.
@@ -341,6 +369,11 @@ pub struct VvcBackend {
     colour: nc_common::ColourInfo,
     /// The SPS's stream timing.
     timing: headers::Timing,
+    /// The SPS's `general_level_idc` (`headers::level_idc`), for the rate
+    /// in force.
+    level_idc: u32,
+    /// The nominal frame rate, which the level covers.
+    frame_rate: nc_encoder::FrameRate,
     key_qp_offset: i32,
     rate_control: bool,
     /// The intra-refresh window of the current frame (`set_refresh`), if
@@ -495,6 +528,7 @@ impl VvcParams {
             long_term_slot: false,
             poc_bits: headers::POC_BITS,
             long_term_refs: false,
+            gdr: false,
         }
     }
 
@@ -612,6 +646,10 @@ fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (bool, headers:
         || (nc_encoder::uses_long_term_slot(&config.params) && config.temporal_layers == 1);
     let tools = headers::Tools {
         long_term_refs: long_term,
+        // GDR pictures start the sweeps of an encoder created with intra
+        // refresh; one switched on later codes trailing pictures until the
+        // next key's SPS (`VvcBackend::picture_kind`).
+        gdr: nc_encoder::RefreshParams::from_overrides(&config.params).period > 0.0,
         ..params
             .tools()
             .with_long_term_slot(long_term_slot, holds_second_reference(&config.params))
@@ -1101,10 +1139,12 @@ impl CodecBackend for VvcBackend {
             rounding: Rounding::of(&params),
             chroma_qp: match nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params) {
                 Some(policy) => ChromaQpTable::policy(policy),
-                None => ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32),
+                None => chroma_qp_table(&params),
             },
             colour: config.signal.colour,
             timing: headers::Timing::from_signal(config.signal.timing, config.frame_rate),
+            level_idc: headers::level_idc(&geometry, config.frame_rate, None),
+            frame_rate: config.frame_rate,
             key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
                 nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
                     + params.key_qp_offset_delta.round() as i32
@@ -1506,6 +1546,11 @@ impl CodecBackend for VvcBackend {
         });
     }
 
+    /// The SPS level from the next IRAP picture on covers `rate`.
+    fn set_stream_rate(&mut self, rate: Option<nc_encoder::StreamRate>) {
+        self.level_idc = headers::level_idc(&self.geometry, self.frame_rate, rate);
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.qp = if plan.frame_type == FrameType::Key && !self.rate_control {
             nc_encoder::offset_key_quantizer(plan.quantizer, self.key_qp_offset, 0, headers::MAX_QP)
@@ -1863,11 +1908,7 @@ impl CodecBackend for VvcBackend {
             );
         }
         headers::temporal_nal(
-            if self.inter {
-                headers::TRAIL_NUT
-            } else {
-                headers::IDR_N_LP
-            },
+            self.picture_kind().nal_type(),
             self.references.plan.position.layer,
             &slice,
             &mut out,
@@ -2378,6 +2419,7 @@ impl VvcBackend {
                 &self.chroma_qp,
                 self.tools,
                 Some(self.timing),
+                self.level_idc,
                 self.temporal_layers,
             ),
             out,
@@ -2395,11 +2437,28 @@ impl VvcBackend {
         );
     }
 
+    /// How the current picture is coded: an inter picture starting an
+    /// intra-refresh sweep is a GDR picture when the SPS enables them and
+    /// the POC distance to its recovery fits the POC LSBs (§7.4.3.8).
+    fn picture_kind(&self) -> headers::PictureKind {
+        if !self.inter {
+            return headers::PictureKind::Idr;
+        }
+        self.refresh
+            .as_ref()
+            .filter(|w| w.sweep_start && self.tools.gdr)
+            .map(|w| w.recovery_frames)
+            .filter(|&frames| frames < 1 << self.tools.poc_bits)
+            .map_or(headers::PictureKind::Trailing, |recovery_poc_cnt| {
+                headers::PictureKind::Gdr { recovery_poc_cnt }
+            })
+    }
+
     /// The current picture's slice header (with its picture header).
     fn slice_header(&self) -> Vec<u8> {
         headers::slice_layered(
             self.qp,
-            self.inter,
+            self.picture_kind(),
             self.poc,
             self.tools.alf.then(|| self.alf.slice_syntax(ALF_APS_ID)),
             self.block_qp.is_some(),

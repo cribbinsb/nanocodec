@@ -30,8 +30,8 @@ use nc_dsp::VvcQuantizer;
 use nc_encoder::{Candidates, CoeffRateModel, QuantParams, Trellis};
 
 use crate::coeff::{
-    MIN_REGULAR_BUDGET, TEMPLATE, context_bin_budget, last_coordinate_bits, pass_one_magnitude,
-    remainder_bits, rice_parameter, template_contexts,
+    DIAGONAL_CLASSES, DIAGONAL_OFFSETS, MIN_REGULAR_BUDGET, context_bin_budget,
+    last_coordinate_bits, pass_one_magnitude, remainder_bits, rice_parameter, template_contexts,
 };
 use crate::coeff_contexts::CoeffContexts;
 use crate::scan::GROUP_SIZE;
@@ -77,12 +77,10 @@ struct Position {
 #[derive(Debug, Clone, Copy)]
 enum Coding {
     /// Context-coded flags: the significance context (`None` where the flag
-    /// is implied or inferred), the level context and the Rice parameter of
-    /// a remainder above the flags.
+    /// is implied or inferred) and the level context.
     Regular {
         significance: Option<usize>,
         level: usize,
-        rice: u32,
     },
     /// The budget is spent: the whole magnitude is a bypass remainder.
     Bypass { rice: u32 },
@@ -139,21 +137,43 @@ impl<'a> RateModel<'a> {
         }
     }
 
-    /// The template of raster position `raster` on `state`'s path: the
-    /// sum of its first-pass magnitudes, its nonzero count and the sum of
-    /// its whole magnitudes.
-    fn template(&self, state: &ContextState, cell: usize) -> (u32, u32, u32) {
+    /// The template of raster position `cell` on `state`'s path: the
+    /// sum of its first-pass magnitudes and its nonzero count.
+    #[inline]
+    fn pass_one_template(&self, state: &ContextState, cell: usize) -> (u32, u32) {
         if state.last.is_none() {
-            return (0, 0, 0);
+            return (0, 0);
         }
-        let (mut pass_one, mut count, mut whole) = (0, 0, 0);
-        for (dx, dy) in TEMPLATE {
-            let magnitude = self.decided.get(cell + dy * DECIDED_STRIDE + dx);
-            pass_one += pass_one_magnitude(magnitude);
-            count += u32::from(magnitude != 0);
-            whole += magnitude;
+        let reach = self.decided.window(cell);
+        let m0 = u32::from(reach[1].get());
+        let m1 = u32::from(reach[2].get());
+        let m2 = u32::from(reach[DECIDED_STRIDE + 1].get());
+        let m3 = u32::from(reach[DECIDED_STRIDE].get());
+        let m4 = u32::from(reach[2 * DECIDED_STRIDE].get());
+        let pass_one = pass_one_magnitude(m0)
+            + pass_one_magnitude(m1)
+            + pass_one_magnitude(m2)
+            + pass_one_magnitude(m3)
+            + pass_one_magnitude(m4);
+        let count = u32::from(m0 != 0)
+            + u32::from(m1 != 0)
+            + u32::from(m2 != 0)
+            + u32::from(m3 != 0)
+            + u32::from(m4 != 0);
+        (pass_one, count)
+    }
+
+    #[inline]
+    fn whole_template(&self, state: &ContextState, cell: usize) -> u32 {
+        if state.last.is_none() {
+            return 0;
         }
-        (pass_one, count, whole)
+        let reach = self.decided.window(cell);
+        u32::from(reach[1].get())
+            + u32::from(reach[2].get())
+            + u32::from(reach[DECIDED_STRIDE + 1].get())
+            + u32::from(reach[DECIDED_STRIDE].get())
+            + u32::from(reach[2 * DECIDED_STRIDE].get())
     }
 
     /// The block's coefficient-group grid: columns and rows.
@@ -198,6 +218,7 @@ impl<'a> RateModel<'a> {
     /// Move `state` to `scan_pos` before its level is chosen: close the
     /// previous group on entering a new one, and find the contexts every
     /// candidate level shares.
+    #[inline]
     fn enter(&self, state: &mut ContextState, scan_pos: usize) -> Position {
         let mut bits = 0.;
         if state.last.is_some() && scan_pos % GROUP_SIZE == GROUP_SIZE - 1 {
@@ -205,12 +226,12 @@ impl<'a> RateModel<'a> {
         }
         let place = self.places[scan_pos];
         let cell = usize::from(place.cell);
-        let (pass_one, count, whole) = self.template(state, cell);
         let coding = if usize::from(state.budget) < MIN_REGULAR_BUDGET {
             Coding::Bypass {
-                rice: rice_parameter(whole, 0),
+                rice: rice_parameter(self.whole_template(state, cell), 0),
             }
         } else {
+            let (pass_one, count) = self.pass_one_template(state, cell);
             let is_last = state.last.is_none();
             let group = scan_pos / GROUP_SIZE;
             let inferred = is_last
@@ -220,15 +241,14 @@ impl<'a> RateModel<'a> {
             Coding::Regular {
                 significance: (!inferred).then_some(significance),
                 level: if is_last { 0 } else { level },
-                rice: rice_parameter(whole, PASS_ONE_LIMIT),
             }
         };
         Position { bits, cell, coding }
     }
 
-    /// Code `level` at the position `state` has entered: its bits after
-    /// the transition's, and `state` moved past it.
-    fn code_level(&self, state: &mut ContextState, position: &Position, level: u32) -> f32 {
+    /// Price `level` at the position `state` has entered without mutating `state`.
+    #[inline]
+    fn price_level(&self, state: &ContextState, position: &Position, level: u32) -> f32 {
         let c = self.contexts;
         let ch = self.ch;
         let mut bits = 0.;
@@ -236,33 +256,26 @@ impl<'a> RateModel<'a> {
             Coding::Regular {
                 significance,
                 level: ctx,
-                rice,
             } => {
                 if let Some(sig) = significance {
-                    let flag = c.sig[ch][sig].bits(level != 0);
-                    bits += flag;
-                    state.budget -= 1;
-                    if level == 0 {
-                        state.zero_bits += flag;
-                        state.zero_bins += 1;
-                    }
+                    bits += c.sig[ch][sig].bits(level != 0);
                 }
                 if level == 0 {
                     return bits;
                 }
                 bits += c.gt1[ch][ctx].bits(level > 1);
-                state.budget -= 1;
                 if level > 1 {
                     bits += c.parity[ch][ctx].bits(level & 1 != 0) + c.gt2[ch][ctx].bits(level > 3);
-                    state.budget -= 2;
-                }
-                if level >= PASS_ONE_LIMIT {
-                    bits += remainder_bits((level - PASS_ONE_LIMIT) >> 1, rice);
+                    if level >= PASS_ONE_LIMIT {
+                        let rice = rice_parameter(
+                            self.whole_template(state, position.cell),
+                            PASS_ONE_LIMIT,
+                        );
+                        bits += remainder_bits((level - PASS_ONE_LIMIT) >> 1, rice);
+                    }
                 }
             }
             Coding::Bypass { rice } => {
-                // dec_abs_level: zero maps to 1 << rice (dependent
-                // quantisation off), the levels at or below it one down.
                 let zero = 1 << rice;
                 let value = match level {
                     0 => zero,
@@ -272,36 +285,58 @@ impl<'a> RateModel<'a> {
                 let remainder = remainder_bits(value, rice);
                 bits += remainder;
                 if level == 0 {
-                    state.zero_bits += remainder;
                     return bits;
                 }
             }
         }
-        state.group_levels += 1;
         bits + 1. // the sign
+    }
+
+    /// Update `state` after coding `level` at `position` (skipping nonzero bit lookups).
+    #[inline]
+    fn advance_level(&self, state: &mut ContextState, position: &Position, level: u32) {
+        match position.coding {
+            Coding::Regular { significance, .. } => {
+                if let Some(sig) = significance {
+                    state.budget -= 1;
+                    if level == 0 {
+                        state.zero_bits += self.contexts.sig[self.ch][sig].bits(false);
+                        state.zero_bins += 1;
+                        return;
+                    }
+                } else if level == 0 {
+                    return;
+                }
+                state.budget -= if level > 1 { 3 } else { 1 };
+                state.group_levels += 1;
+            }
+            Coding::Bypass { rice } => {
+                if level == 0 {
+                    state.zero_bits += remainder_bits(1 << rice, rice);
+                } else {
+                    state.group_levels += 1;
+                }
+            }
+        }
     }
 
     fn step(&self, state: &mut ContextState, scan_pos: usize, level: u32) -> f32 {
         let position = self.enter(state, scan_pos);
-        position.bits + self.record(state, &position, scan_pos, level)
+        let bits = self.price_level(state, &position, level);
+        self.record(state, &position, scan_pos, level);
+        position.bits + bits
     }
 
-    /// [`Self::code_level`], keeping `level` as the survivor's decision.
-    fn record(
-        &self,
-        state: &mut ContextState,
-        position: &Position,
-        scan_pos: usize,
-        level: u32,
-    ) -> f32 {
-        let bits = self.code_level(state, position, level);
+    /// Update `state` and record `level` as the survivor's decision.
+    #[inline]
+    fn record(&self, state: &mut ContextState, position: &Position, scan_pos: usize, level: u32) {
+        self.advance_level(state, position, level);
         if state.last.is_none() {
             // A new path starts here: what an older one decided past it is gone.
             self.decided.restart(scan_pos, self.places);
             state.last = Some(scan_pos as u16);
         }
         self.decided.set(position.cell, scan_pos, level);
-        bits
     }
 }
 
@@ -347,7 +382,7 @@ impl CoeffRateModel for RateModel<'_> {
         let mut entered = *state;
         let position = self.enter(&mut entered, scan_pos);
         for (bits, &level) in bits.iter_mut().zip(levels) {
-            *bits = position.bits + self.code_level(&mut { entered }, &position, level);
+            *bits = position.bits + self.price_level(&entered, &position, level);
         }
         self.entered = Some(Entered {
             scan_pos,
@@ -370,7 +405,44 @@ impl CoeffRateModel for RateModel<'_> {
     }
 
     fn zero_step(&mut self, state: &mut ContextState, scan_pos: usize) -> f32 {
-        self.step(state, scan_pos, 0)
+        if state.last.is_none() {
+            return self.step(state, scan_pos, 0);
+        }
+        let mut bits = 0.;
+        if scan_pos % GROUP_SIZE == GROUP_SIZE - 1 {
+            bits += self.close_group(state, (scan_pos + 1) / GROUP_SIZE);
+        }
+        if usize::from(state.budget) < MIN_REGULAR_BUDGET {
+            let place = self.places[scan_pos];
+            let cell = usize::from(place.cell);
+            let whole = self.whole_template(state, cell);
+            let rice = rice_parameter(whole, 0);
+            let remainder = remainder_bits(1 << rice, rice);
+            state.zero_bits += remainder;
+            return bits + remainder;
+        }
+        let group = scan_pos / GROUP_SIZE;
+        let inferred = scan_pos.is_multiple_of(GROUP_SIZE) && group != 0 && state.group_levels == 0;
+        if inferred {
+            return bits;
+        }
+        let place = self.places[scan_pos];
+        let cell = usize::from(place.cell);
+        let reach = self.decided.window(cell);
+        let pass_one = pass_one_magnitude(u32::from(reach[1].get()))
+            + pass_one_magnitude(u32::from(reach[2].get()))
+            + pass_one_magnitude(u32::from(reach[DECIDED_STRIDE + 1].get()))
+            + pass_one_magnitude(u32::from(reach[DECIDED_STRIDE].get()))
+            + pass_one_magnitude(u32::from(reach[2 * DECIDED_STRIDE].get()));
+        let sig_offset = DIAGONAL_OFFSETS[usize::from(self.ch != 0)]
+            [usize::from(place.diag).min(DIAGONAL_CLASSES - 1)]
+        .0;
+        let sig = ((pass_one + 1) >> 1).min(3) as usize + usize::from(sig_offset);
+        let flag = self.contexts.sig[self.ch][sig].bits(false);
+        state.budget -= 1;
+        state.zero_bits += flag;
+        state.zero_bins += 1;
+        bits + flag
     }
 
     fn empty_rate(&mut self) -> f32 {
@@ -383,6 +455,8 @@ impl CoeffRateModel for RateModel<'_> {
 pub(crate) struct TrellisQuantizer {
     search: Trellis<ContextState>,
     candidates: Vec<Candidates>,
+    /// The CSF weights of `quant.trellis_csf` (`nc_encoder::CsfWeights`).
+    csf: nc_encoder::CsfWeights,
     chosen: Vec<u32>,
     decided: Decided,
 }
@@ -490,10 +564,12 @@ impl Decided {
         y * DECIDED_STRIDE + x
     }
 
-    fn get(&self, cell: usize) -> u32 {
-        u32::from(self.cells[cell].get())
+    #[inline]
+    fn window(&self, cell: usize) -> &[Cell<u16>] {
+        &self.cells[cell..][..=2 * DECIDED_STRIDE]
     }
 
+    #[inline]
     fn set(&self, cell: usize, scan_pos: usize, level: u32) {
         self.cells[cell].set(u16::try_from(level).unwrap_or(u16::MAX));
         if self.highest.get().is_none_or(|h| h < scan_pos) {
@@ -531,6 +607,8 @@ pub(crate) struct BlockTrellis<'a> {
     pub(crate) lambda: f32,
     /// Whether a level may rise above the dead-zone quantiser's.
     pub(crate) round_up: bool,
+    /// Psychovisual CSF frequency tilt (`quant.trellis_csf`, 0 = flat/off).
+    pub(crate) csf_tilt: f32,
 }
 
 impl TrellisQuantizer {
@@ -571,6 +649,8 @@ impl TrellisQuantizer {
                 (error * error) as f32 * step_sse
             })
         }));
+        self.csf
+            .weigh_candidates(block.csf_tilt, &mut self.candidates);
         self.chosen.resize(last + 1, 0);
         let mut model = RateModel::new(block.contexts, sides, block.ch, &self.decided);
         let coded = self.search.quantize(
@@ -648,6 +728,7 @@ impl TrellisQuant {
                 ch,
                 lambda: lambda * scale,
                 round_up: self.round_up,
+                csf_tilt: self.settings.csf_tilt,
             },
         })
     }
@@ -787,6 +868,7 @@ mod tests {
                 ch: 0,
                 lambda,
                 round_up: true,
+                csf_tilt: 0.0,
             };
             let positions = crate::scan::positions(8);
             let last = positions.iter().rposition(|&p| levels[p] != 0).unwrap();

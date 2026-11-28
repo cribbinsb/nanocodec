@@ -180,11 +180,12 @@ pub(crate) fn read_annex_b<R: BufRead>(
                 if nal.len() < 2 {
                     return Err("truncated VVC NAL header".into());
                 }
-                // H.266 Table 5 NAL unit types: TRAIL_NUT 0 and IDR_N_LP 8
+                // H.266 Table 5 NAL unit types: TRAIL_NUT 0, IDR_N_LP 8 and
+                // GDR_NUT 10 (the first picture of each intra refresh sweep)
                 // carry a picture; SPS/PPS, prefix APS and the encoder
                 // information prefix SEI precede it.
                 match nal[1] >> 3 {
-                    0 | 8 => true,
+                    0 | 8 | 10 => true,
                     15..=17 | 23 => false,
                     _ => return Err("unsupported VVC NAL type outside emitted subset".into()),
                 }

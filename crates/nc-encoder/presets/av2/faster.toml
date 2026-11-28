@@ -31,6 +31,11 @@ structure.inherited_depth = 0
 nonbase.av2.parity_hiding = 0
 light.planner.depth_removal_th_32_16 = 25
 light.planner.depth_removal_th_16_8 = 50
+# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md section 7): light frames' depth removal and the non-base shortcuts
+# stop below relative quantizer 0.5 (qindex 128) as on the single-layer rungs: at every quantizer
+# they capped high-rate quality. 4-9 Mbit/s 720p BD -5.3 % (depth removal) and -7.0 % (non-base), 300-800 kbit/s -0.3 / -0.1 %.
+light.planner.depth_removal_min_quantizer = 0.5
+decision.nonbase_min_quantizer = 0.5
 structure.unified = 0
 av2.lambda_per_step_squared = 0.125
 av2.parity_hiding = 1
@@ -151,3 +156,5 @@ quant.trellis_key = 0
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
+# The split override (2026-11-27) is off here: final 600f +0.18 % J [+0.02, +0.36] (1/150).
+planner.split_override = 0

@@ -39,6 +39,8 @@
 
 #[allow(unsafe_code)]
 pub(crate) mod generic;
+#[allow(unsafe_code)]
+mod packed_sse;
 pub(crate) mod scalar;
 
 #[cfg(target_arch = "x86_64")]
@@ -211,6 +213,9 @@ pub(crate) type HalfpelCrossFn = unsafe fn(
 pub(crate) type Sse8x8RowFn =
     unsafe fn(src: &[u8], src_stride: usize, pred: &[u8], pred_stride: usize, out: &mut [u32]);
 
+/// Squared error between a strided 4×4 region and a packed predictor.
+pub(crate) type PackedSse4x4Fn = unsafe fn(&nc_common::PlaneView<'_>, &[u8; 16]) -> u32;
+
 /// Total squared error over two planes of the same size.
 pub(crate) type PlaneSseFn = unsafe fn(&nc_common::PlaneView<'_>, &nc_common::PlaneView<'_>) -> u64;
 
@@ -229,6 +234,7 @@ pub(crate) struct DiffFns {
     pub block_sums: [BlockSumsFn; 5],
     pub sub_pixel_variance: [SubpelVarianceFn; 5],
     pub halfpel_cross: Option<[HalfpelCrossFn; 3]>,
+    pub sse_4x4_packed: PackedSse4x4Fn,
     pub sse_8x8_row: Sse8x8RowFn,
     pub plane_sse: PlaneSseFn,
     pub variance_8x8_row: Option<Variance8x8RowFn>,

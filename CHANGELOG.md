@@ -1,5 +1,114 @@
 # Changelog
 
+## 0.9.0 (2026-11-28)
+
+Builds published on crates.io carry source only; no PGO.
+
+### Results
+
+- The BP-4 benchmark pages (CBR, low delay, one thread) still measure development build 23c962d8b. The
+  history page adds this release's PGO build as its 2026-11-28 point, on the 30-clip fast subset, on Arm
+  (AWS Graviton 4) and x86 (Intel Granite Rapids): https://cribbinsb.github.io/nanocodec/results/.
+- Figures below are from our development checks (the day's rotating clip draw, J = PSNR-YUV, VMAF v1
+  and MS-SSIM in equal thirds, CBR benchmark conditions), against the previous build of the same preset;
+  negative is better. They are not the benchmark pages' results.
+
+### Encoders
+
+- **Psychovisual tools:** HEVC default scaling lists and H.264 8x8 psychovisual lists on every rung
+  (medium: J -1.4 % HEVC, -0.8 % H.264 on the quick check; 600-frame check on 12 clips -2.5 % and -1.7 %);
+  a contrast-sensitivity-weighted trellis with SSIM-weighted RD on HEVC slow, slower and veryslow and on
+  VVC slow, slower and veryslow (HEVC -1.4 to -1.8 %, VVC -0.5 to -0.8 %, at +5 to +9 % CPU). This is a
+  perceptual trade: PSNR is worse on every rung (HEVC medium +2.7 %, H.264 medium +1.6 % BD-rate on
+  PSNR-YUV), VMAF and MS-SSIM better.
+- **High rates on the fast rungs** (rate-scaling audit, `docs/analysis/rate-scaling-audit-2026-11-28.md`):
+  speed shortcuts on H.264 Veryfast, Faster and Fast, HEVC Faster, AV1 Faster, VP9 Veryfast and Faster,
+  AV1/VP9 two- and three-layer Fast and AV2 Faster stop below half the quantiser range, where they capped
+  quality. At 4-9 Mbit/s on five 720p clips, BD-rate (PSNR-YUV and MS-SSIM) improves by 4 to 16 % on these
+  rungs; at 300-800 kbit/s by 0 to 1.5 %.
+- **AV1 and VP9 chroma:** the finer chroma quantiser offset now ramps in with the quantiser, so chroma no
+  longer takes luma's bits at high rates (AV1 medium J -0.5 %; BD-rate at 4-9 Mbit/s -2.7 % AV1, -8.8 %
+  VP9).
+- **AV1 key frames:** a key-frame intra bundle (transform-type search, chroma modes by coded cost,
+  key-only loop restoration) on veryfast to slower (J -0.5 to -1.0 % on the quick check), and up to four
+  CDEF strength sets per block on key frames on every single-layer rung.
+- **H.264:** base-frame motion-confidence AQ off on every preset: 1.9 to 4.6 % less CPU on c8i and c8g, J
+  -0.6 % (medium) and -0.2 % (fast).
+- **Loss-aware CBR** (`rate.loss_aware`, off by default): frame caps from the packet-loss estimate,
+  backoff of lost key frames and reinvestment of their saved bits; in the CLI session, the C API
+  (`nc_encoder_set_packet_loss_rate`), the browser module and the demo. In our loss simulator (1000 kbit/s,
+  10 % uniform loss, 3 clips x 2 seeds, loss feedback only): at 200 ms round trip, H.264 +1.08 dB PSNR-YUV
+  and first picture 924 to 508 ms, AV1 +0.41 dB and 728 to 488 ms; at 50 ms round trip H.264 is 0.69 dB
+  worse (+0.32 dB with the transport's loss hint).
+- **Speed:** further exact hot-path speed-ups (streams unchanged) across the six codecs.
+
+### Decoders
+
+- **AV2:** faster inverse transforms (packed word paths on x86 and NEON, shared fixed butterflies,
+  reused transform scratch) and a fix to the inverse DST's dimensions at dispatch.
+
+### Platforms
+
+- The browser module's SIMD128 build no longer crashes rustc (an LLVM fault in one AV2 forward-transform
+  kernel, avoided by moving its row pass into its own function; output unchanged).
+
+### Tooling
+
+- Every measurement job states its expected wall time and cost before launch; heartbeats and one watchdog
+  report failed or stalled jobs; GPU scoring overlaps encoding; data retention and cleanup are automatic.
+
+## 0.8.0 (2026-11-27)
+
+Builds published on crates.io carry source only; no PGO.
+
+### Results
+
+- The BP-4 benchmark pages (CBR, low delay, one thread) still measure development build 23c962d8b, as
+  for 0.7.0. The history page adds this release's PGO build as its 2026-11-27 point, on the 30-clip fast
+  subset, on Arm (AWS Graviton 4) and x86 (Intel Granite Rapids): https://cribbinsb.github.io/nanocodec/results/.
+
+### Encoders
+
+- **Rate control:** a stillness-adaptive cap on periodic key frames on every codec and preset
+  (`rate.key_cap_buffer` 1.0, was 0.4): a key frame in still content may take more of the buffer;
+  periodic keys of H.264, HEVC, AV1 and VP9 Default without the reuse offsets (`persist.reuse_keys` 0).
+- **Mode decision:** one shared split test past every early no-split exit (`planner.split_override`, on by
+  default; off on the presets where the final check found it worse).
+- **Presets:** VVC variance AQ (`rate.aq_strength` 0.25), H.264 key-frame intra trellis and a leaner
+  Slower, H.264 Fast key trellis, HEVC Slow with four intra RD candidates.
+- **Transport and output:** RTP payload formats for H.264, HEVC, VVC, AV1 (with the Dependency
+  Descriptor) and VP9 (`encode --rtp`, the C API and the browser module); VP9 spatial SVC in libvpx's
+  layout; MP4, MKV and WebM output; levels chosen from picture size and bit rate; frame timing in every
+  codec's headers; a recovery-point SEI; VVC long-term references and intra refresh starting with a GDR
+  picture.
+- **CLI:** options that would do nothing are refused.
+- **Speed:** many exact hot-path speed-ups across all six codecs (streams unchanged): trellis and
+  coefficient coding, candidate searches, packed H.264 8x8 luma elimination (AVX2, NEON, SIMD128), AV2
+  CCSO search, NEON / SVE2 quantisation.
+
+### Decoders
+
+- **H.264:** interlaced coding (field pictures and MBAFF), High 4:2:2 and High 4:4:4 Predictive (up to
+  14 bits, separate colour planes, lossless), Extended profile (slice data partitioning, SP and SI slices),
+  slice groups (FMO), arbitrary slice order and redundant pictures.
+- **HEVC:** range extensions (4:0:0, 4:2:2 and 4:4:4 at 8 to 16 bits); screen content coding is refused
+  rather than misdecoded.
+- **VVC:** 4:2:2 and 4:4:4, palette mode, adaptive colour transform, the 12-bit range extension profiles.
+- **AV1:** every Main-profile frame tool, High and Professional profiles (4:4:4, 4:2:2, 12-bit, RGB, film
+  grain of every format); `--unbounded 1` lifts the level 6.3 frame-size guard.
+- **VP9:** profiles 1 and 3 (4:2:2, 4:4:0, 4:4:4).
+- **AV2:** 10- and 12-bit streams, monochrome, references of another size, several tiles, bridge frames,
+  multi-frame headers and layer syntax, and fixes from upstream dav2d.
+- Faster decoding: high-bit-depth AV1 loop filters on Ice Lake, VVC ALF, AV2 CCSO and warp.
+- The suites each decoder passes, and the valid streams not decoded yet, are listed per suite in the
+  decoder compliance register (`docs/decoder-compliance.md`).
+
+### Platforms
+
+- The browser module in Chromium, Firefox and WebKit, with a scalar (no SIMD) build for engines without
+  SIMD128.
+- The C API catches panics (its build profile unwinds).
+
 ## 0.7.0 (2026-11-27)
 
 ### Corrections

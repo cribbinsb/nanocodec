@@ -94,6 +94,25 @@ pub const fn quantizer_step_q3(qindex: u8) -> i32 {
     QUANTIZER_STEPS_Q3[qindex as usize]
 }
 
+/// The dequantizer step of any quantizer index, in Q3 like
+/// [`quantizer_step_q3`] (dav2d `dav2d_dq_lookup`): 64 for lossless, else a
+/// 24-entry mantissa table doubling every 24 indices, so it extends past
+/// 255 for deeper sequences.
+#[must_use]
+pub const fn dequantizer_step(qindex: i32) -> u32 {
+    const LOSSLESS_STEP: u32 = 64;
+    const OCTAVE: i32 = 24;
+    const MANTISSAS: [u32; 24] = [
+        40, 41, 43, 44, 45, 47, 48, 49, 51, 52, 54, 55, 57, 59, 60, 62, 64, 66, 68, 70, 72, 74, 76,
+        78,
+    ];
+    if qindex == 0 {
+        return LOSSLESS_STEP;
+    }
+    let index = qindex - 1;
+    MANTISSAS[(index % OCTAVE) as usize] << (index / OCTAVE)
+}
+
 /// Smallest frame-level quantizer delta (AVM `read_delta_q`: a present
 /// flag, then a 7-bit two's-complement value).
 pub const MIN_DELTA_Q: i8 = -64;
@@ -386,6 +405,168 @@ pub fn quantize(
         rounding.dc_q7,
         &mut levels[..area],
     )
+}
+
+/// Quantizer matrix weights for `level` (0..=15; 15 = flat/off), `chroma`, and
+/// `size` (AV2 / dav2d `qm_tbl`, column-major over the coded area; square
+/// matrices are symmetric).
+#[must_use]
+pub(crate) fn qm_table(level: u8, chroma: bool, size: TxSize) -> Option<&'static [u8]> {
+    let unit_log2 = (size.log2() - 2) as u8;
+    nc_dsp::quantizer_matrix::matrix(level, chroma, (unit_log2, unit_log2))
+}
+
+/// Forward quantise `coefficients` into `levels` with optional quantizer matrix
+/// `qm` (`None` uses the flat SIMD path). Returns nonzero count.
+pub(crate) fn quantize_with_qm(
+    dsp: &Dsp,
+    size: TxSize,
+    coefficients: &[i32],
+    (qindex, rounding): (Qindices, Rounding),
+    qm: Option<&[u8]>,
+    levels: &mut [i32],
+) -> u32 {
+    let Some(weights) = qm else {
+        return quantize(dsp, size, coefficients, (qindex, rounding), levels);
+    };
+    let area = size.coded_len();
+    let log_scale = QUANT_BITS + dequant_shift(size);
+    let dc_step = quantizer_step_q3(qindex.dc).unsigned_abs();
+    let ac_step = quantizer_step_q3(qindex.ac).unsigned_abs();
+    let mut nonzero = 0u32;
+    for pos in 0..area {
+        let c = coefficients[pos];
+        if c == 0 {
+            levels[pos] = 0;
+            continue;
+        }
+        let base = if pos == 0 { dc_step } else { ac_step };
+        let wstep = nc_dsp::quantizer_matrix::weighted_step(base, weights[pos]).max(1);
+        let round_q7 = if pos == 0 {
+            rounding.dc_q7
+        } else {
+            rounding.ac_q7
+        };
+        let round = (i64::from(wstep) * i64::from(round_q7)) >> 7;
+        let mag = i64::from(c.unsigned_abs());
+        let level =
+            (((mag << log_scale) + round) / i64::from(wstep)).min(i64::from(MAX_LEVEL)) as i32;
+        levels[pos] = if c < 0 { -level } else { level };
+        nonzero += u32::from(level != 0);
+    }
+    nonzero
+}
+
+/// Dequantized magnitude of `level` at `qindex` weighted by `qm_weight` (1/32 units).
+#[must_use]
+pub(crate) fn dequantized_magnitude_with_qm(
+    size: TxSize,
+    qindex: u8,
+    level: u32,
+    qm_weight: u8,
+) -> i32 {
+    let step = nc_dsp::quantizer_matrix::weighted_step(
+        quantizer_step_q3(qindex).unsigned_abs(),
+        qm_weight,
+    );
+    let product = level.wrapping_mul(step) & DEQUANT_MASK;
+    (((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32
+}
+
+/// Dequantize `levels` with quantizer matrix `weights` (dav2d exact).
+fn dequantize_levels_with_qm(
+    size: TxSize,
+    levels: &[i32],
+    qindex: Qindices,
+    weights: &[u8],
+    out: &mut [i16],
+) {
+    let area = size.coded_len();
+    let dc_step = quantizer_step_q3(qindex.dc).unsigned_abs();
+    let ac_step = quantizer_step_q3(qindex.ac).unsigned_abs();
+    let shift = dequant_shift(size);
+    for pos in 0..area {
+        let value = levels[pos];
+        if value == 0 {
+            out[pos] = 0;
+            continue;
+        }
+        let base = if pos == 0 { dc_step } else { ac_step };
+        let wstep = nc_dsp::quantizer_matrix::weighted_step(base, weights[pos]);
+        out[pos] = dequantize_level(value, wstep, shift);
+    }
+}
+
+/// Like [`reconstruct_quantized`], with optional quantizer matrix `qm`.
+pub(crate) fn reconstruct_quantized_with_qm(
+    dsp: &Dsp,
+    (size, tx_type): (TxSize, TxType),
+    (levels, stats, dequantizer): (&[i32], crate::coeff::LevelStats, Dequantizer),
+    qindex: Qindices,
+    qm: Option<&[u8]>,
+    coefficients: &mut [i16],
+    residual: &mut [i16],
+) -> Result<()> {
+    let Some(weights) = qm else {
+        return reconstruct_quantized(
+            dsp,
+            (size, tx_type),
+            (levels, stats, dequantizer),
+            qindex,
+            coefficients,
+            residual,
+        );
+    };
+    let lossless = is_lossless(size, tx_type, qindex.ac)?;
+    if lossless {
+        return reconstruct_quantized(
+            dsp,
+            (size, tx_type),
+            (levels, stats, dequantizer),
+            qindex,
+            coefficients,
+            residual,
+        );
+    }
+    let coefficients = &mut coefficients[..size.coded_len()];
+    let corner = nonzero_corner(size, stats.eob());
+    dequantize_levels_with_qm(size, levels, qindex, weights, coefficients);
+    dsp.av2_inverse_typed_corner(
+        kernel_size(size),
+        tx_type.kernels(),
+        coefficients,
+        corner,
+        residual,
+    );
+    Ok(())
+}
+
+/// Like [`dc_only_residual`], with optional quantizer matrix `qm`.
+#[must_use]
+pub(crate) fn dc_only_residual_with_qm(
+    (size, tx_type): (TxSize, TxType),
+    (levels, eob, dequantizer): (&[i32], usize, Dequantizer),
+    qindex: Qindices,
+    qm: Option<&[u8]>,
+) -> Option<i16> {
+    let Some(weights) = qm else {
+        return dc_only_residual((size, tx_type), (levels, eob, dequantizer), qindex);
+    };
+    let level = levels[0];
+    let applies = eob == 1
+        && tx_type == TxType::DctDct
+        && dequantizer == Dequantizer::Plain
+        && level.unsigned_abs() <= MAX_LEVEL.unsigned_abs()
+        && matches!(is_lossless(size, tx_type, qindex.ac), Ok(false));
+    if !applies {
+        return None;
+    }
+    let wstep = nc_dsp::quantizer_matrix::weighted_step(
+        quantizer_step_q3(qindex.dc).unsigned_abs(),
+        weights[0],
+    );
+    let dc = dequantize_level(level, wstep, dequant_shift(size));
+    Some(kernel_size(size).inverse_dc_residual(dc))
 }
 
 /// Quantize the levels and return their end of block.

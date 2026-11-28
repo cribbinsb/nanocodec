@@ -25,7 +25,10 @@ decision.codec_fullpel_probe = 0
 decision.subpel_move_bias = 1.1
 decision.subpel_move_bias_nonzero = 1.1
 decision.subpel_fractional_bias = 1.1
-planner.depth_removal_min_quantizer = 0
+# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md): depth removal stops below relative quantizer 0.5
+# (QP 25): 4-9 Mbit/s 720p BD -6.7 %, 300-800 kbit/s -0.1 %. The non-base floor lost on HEVC
+# (+1.3 %), so it is not set.
+planner.depth_removal_min_quantizer = 0.5
 hevc.early_merge_lambdas = 0.03
 hevc.chroma_qp_offset = -3
 hevc.intra_leaf_cost = 0
@@ -195,3 +198,5 @@ fixed_qp.refs.second_full = 0
 fixed_qp.rate.cadence_static_scaling = 0
 fixed_qp.rate.fixed_qp_moving_key = 6
 fixed_qp.planner.depth_removal_min_quantizer = 0.86
+# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
+persist.reuse_keys = 2

@@ -65,7 +65,6 @@ import contextlib
 import datetime
 import hashlib
 import json
-import math
 import os
 import shlex
 import shutil
@@ -80,7 +79,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 import measure_image  # noqa: E402
 from aws_session import PULL_SECONDS, NoCapacity, RemoteFailure, fallbacks_after, say  # noqa: E402
-from nceval import fixedqp, gpuscore, levels, levers, pool, retention  # noqa: E402
+from nceval import fixedqp, gpuscore, heartbeat, launch, levels, levers, pool, retention  # noqa: E402
 from nceval.clipframes import clip_decoder, decode_command, decoder_environment  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import load_paths  # noqa: E402
@@ -117,27 +116,21 @@ ROUNDS_LOG = "rounds.jsonl"
 #: A GPU-scored command's kept streams (prebuilt_home) and how long they stay.
 GPU_PREBUILT_PREFIX = "gpu-prebuilt-"
 #: Where a result was scored (its `scored_on`, and its ledger rows' source), and the file a
-#: GPU-scored command that falls back leaves its reason in (gpuscore.GpuUnavailable).
+#: GPU-scored command that cannot go on leaves its reason in (gpuscore.GpuUnavailable).
 SCORED_GPU = "GPU (VMAFx CUDA on the PC)"
 SCORED_CPU = "CPU (libvmaf on a box)"
-FALLBACK_REASON = "fallback-reason.txt"
-PREBUILT_KEEP_HOURS = 24
+UNAVAILABLE_REASON = "unavailable-reason.txt"
+#: A refused or failed command's streams wait this long for its retry (agents retry within
+#: minutes; 2026-11-28: a 24 h keep held 67 homes, 15 GB, all within the day).
+PREBUILT_KEEP_HOURS = 4
 #: The commands (module, sub-command) GPU scoring here (nceval.gpuscore) can run: their
 #: points go through nceval.realuse.Runner's rounds (fixedqp ab: the A/B of two builds of
 #: our encoder; `gap` and `cost` stay on boxes, gap's reference encoders run x86 quality
-#: builds). `--score auto` takes GPU_DEFAULT_COMMANDS there when the GPU may be used,
-#: else CPU scoring on a box.
+#: builds). These are always scored on this PC's GPU: when it cannot score them the
+#: measurement is refused, never sent to a box's CPU (owner, 2026-11-27: no cloud scoring,
+#: no silent fallbacks; `--score cpu` and the automatic fallback are gone).
 GPU_COMMANDS = (("nceval.quick", None), ("nceval.screen", None),
                 ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab"))
-#: All of them since 2026-11-24 (coordinator; fixedqp ab after its own equality run,
-#: docs/aws-cost-guide.md "Scoring on the PC's GPU").
-GPU_DEFAULT_COMMANDS = GPU_COMMANDS
-#: Whether `--score auto` also takes a --batch (train) to the GPU path.
-GPU_DEFAULT_BATCH = True
-SCORE_CHOICES = ("auto", "gpu", "cpu")
-#: auto since 2026-11-24 (coordinator: quick first, after its pipe-clean and equality
-#: check against the Graviton CPU path, docs/aws-cost-guide.md "Scoring on the PC's GPU").
-DEFAULT_SCORE = "auto"
 #: Python packages nceval imports that Ubuntu does not package, installed in a venv over
 #: the system's (apt's numpy, scipy, opencv, xxhash): measure_image owns the package list.
 REMOTE_VENV = measure_image.REMOTE_VENV
@@ -336,7 +329,7 @@ class Arm:
     binary: Path
     presets: Path | None
     remote_dir: str
-    #: The same commit's aarch64 release build (aws_cpu_ab.release_build), for an aarch64 box.
+    #: The same commit's aarch64 gate build (aws_cpu_ab.release_build), for an aarch64 box.
     aarch64: Path | None = None
 
     def binary_for(self, machine: str) -> Path:
@@ -545,6 +538,14 @@ def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
         wanted = tuple(level.strip() for level in command.get("--levels").split(","))
     else:
         wanted = pool.LEVELS[:int(command.get("--max-level") or len(pool.LEVELS))]
+    long_window = (command.get("--final-frames") or "0") != "0" or (
+        command.module == "nceval.levels" and command.get("--final-frames") is None)
+    if wanted == (pool.FINAL,) and long_window:
+        # only the long window's clips go up (by default its stratified subsample: about
+        # a tenth of L3's sources), which also sizes the box to the work
+        scope = argparse.Namespace(long_scope=command.get("--long-scope") or levels.PROPORTIONATE,
+                                   key_shares=command.get("--key-shares"))
+        return levels.long_window_clips(draw.levels[pool.FINAL], scope, draw.key)
     return [clip for level in wanted for clip in draw.levels[level]]
 
 
@@ -629,7 +630,10 @@ def clip_files(clips: list[Clip]) -> list[Path]:
 #: work), and one command cannot run faster than its own critical path however big the box
 #: (a final-check: 26 min on 48 vCPU; a quick: 7.6 min on 32).
 BOX_VCPU_S_PER_POINT = 60.0
-COMMAND_FLOOR_MINUTES = {"final": 26.0, "quick": 8.0}
+COMMAND_FLOOR_MINUTES = {"final": 26.0, "quick": 8.0, "final-proportionate": 13.0}
+#: "final-proportionate" (2026-11-28): the default long window (levels.PROPORTIONATE: 12
+#: clips at 600 f and 900 f) holds half the clip-frames of the full check the 26 min was
+#: measured on (28 x 600 + 21 x 900 f): 13 min, by that ratio, until a measured run.
 #: A box's planned run must stay under this share of the run cap (--run-minutes).
 RUN_FILL = 0.8
 
@@ -640,7 +644,8 @@ def command_floor(command: Command) -> float:
     final = command.module == "nceval.levels" or command.get("--final-frames") or \
         "final" in (command.get("--levels") or "")
     if final:
-        return COMMAND_FLOOR_MINUTES["final"]
+        full = (command.get("--long-scope") or levels.PROPORTIONATE) == levels.FULL
+        return COMMAND_FLOOR_MINUTES["final" if full else "final-proportionate"]
     return COMMAND_FLOOR_MINUTES["quick"] if command.module == "nceval.quick" else 0.0
 
 
@@ -752,8 +757,9 @@ def arm_reason(runs: list[Plan], arms: list[Arm]) -> str | None:
             f"from the commit (NC_NANOCODEC_BIN=$(tools/dev/binary_for.sh COMMIT)), or pass "
             f"--arch {X86} to measure this build on an x86 box")
     import aws_cpu_ab
-    for arm in arms:
-        arm.aarch64 = aws_cpu_ab.release_build(commits[arm.binary], ARM)
+    for arm in arms:  # the box only codes streams (no timing): the fast gate build
+        arm.aarch64 = aws_cpu_ab.release_build(commits[arm.binary], ARM,
+                                               aws_cpu_ab.STREAMS_PROFILE)
     return None
 
 
@@ -852,12 +858,18 @@ def reseed(stage_dir: Path, names: set[str]) -> int:
     return len(added)
 
 
+#: The tree's site directory, which a box never reads (`archive_tree`).
+SITE_TREE = "web"
+
+
 def archive_tree(archive: Path, commit: str | None = None) -> None:
     """The tree the box runs: `commit` (a job's pinned tree, `--tree-commit`), else HEAD,
     refusing uncommitted eval/, tools/ or presets (nceval.cloud.pinned_tree)."""
     from nceval.cloud import pinned_tree
+    # web/ (the site's clips and pages, 187 of the tree's 270 MB, 2026-11-28) is never read
+    # on a box: left out, each job's sync carries a third of the bytes
     subprocess.run(["git", "-C", str(REPO), "archive", "-o", str(archive),
-                    commit or pinned_tree()], check=True)
+                    commit or pinned_tree(), "--", ".", f":(exclude){SITE_TREE}"], check=True)
 
 
 def unstage(stage_dir: Path) -> None:
@@ -888,6 +900,27 @@ def prune_cloud_points() -> int:
     others = retention.entry_bytes(CLOUD_WORK) - sum(retention.entry_bytes(c) for c in clips)
     return retention.prune_to_cap(clips, cap, "aws_measure", fixed_bytes=others,
                                   min_idle_s=CLOUD_SEED_FRESH_S)[0]
+
+
+#: The prune walks every file of the cache (2.2 M files, ~20 s, 2026-11-28) and ran at the
+#: start of every aws_measure call: twice per quick (its offload and its encode round),
+#: and once per call of each of the day's ~15 concurrent screens. The cache grows only on
+#: box-scored runs (none since GPU scoring, 2026-11-27), so it is pruned at most this often
+#: (`prune_cloud_points_due`), by the first call after it falls due.
+PRUNE_EVERY_S = 30 * 60
+PRUNE_STAMP = ".pruned"
+
+
+def prune_cloud_points_due(now: float | None = None) -> int:
+    """`prune_cloud_points` once PRUNE_EVERY_S has passed since the last (the stamp, set
+    before the walk, so concurrent calls do not all walk); returns bytes freed."""
+    stamp = CLOUD_WORK / PRUNE_STAMP
+    now = time.time() if now is None else now
+    if stamp.exists() and now - stamp.stat().st_mtime < PRUNE_EVERY_S:
+        return 0
+    CLOUD_WORK.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    return prune_cloud_points()
 
 
 def sweep_staging(root: Path = None) -> int:
@@ -1193,18 +1226,14 @@ def result_name(run: Plan) -> str:
     return Path(run.remote_json).name
 
 
-def finish(run: Plan, back: Path, cloud: dict, runs: list[Plan] | None = None,
-           fallback_reason: str = "") -> dict:
+def finish(run: Plan, back: Path, cloud: dict, runs: list[Plan] | None = None) -> dict:
     """The result JSON here (localised, with the session's facts and the final-check
-    fields decided here, where it was scored and why it fell back from the GPU path);
-    returns it. `runs`: the batch whose lever rows (one spool on the box) are recorded
+    fields decided here, and where it was scored); returns it. `runs`: the batch whose lever rows (one spool on the box) are recorded
     here with it, each localised by its own run."""
     result = json.loads(localise((back / result_name(run)).read_text(), run))
     result.update(run.report_fields)
     result["cloud"] = cloud
     result["scored_on"] = SCORED_CPU
-    if fallback_reason:
-        result["fallback_reason"] = fallback_reason
     run.local_json.parent.mkdir(parents=True, exist_ok=True)
     run.local_json.write_text(json.dumps(result, indent=2, default=str) + "\n")
     spool = back / "levers.jsonl"
@@ -1215,8 +1244,7 @@ def finish(run: Plan, back: Path, cloud: dict, runs: list[Plan] | None = None,
         rows = [{f: stored.get(f) for f in levers.FIELDS}
                 for stored in map(json.loads, text.splitlines())]
         for row in rows:
-            row["source"] = f"{run.local_json} (aws {cloud['instance_type']}, CPU metrics" + (
-                f"; scored on CPU because: {fallback_reason})" if fallback_reason else ")")
+            row["source"] = f"{run.local_json} (aws {cloud['instance_type']}, CPU metrics)"
         levers.record(rows, f"{ROW_SOURCES.get(run.command.module, run.command.module)} on aws")
     say(f"result: {run.local_json}")
     return result
@@ -1296,20 +1324,16 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
                                   / ROUNDS_LOG)
         return encode_rounds(args, round_requests(args), session_factory)
     commands = json.loads(Path(batch).read_text()) if batch else [args.command]
-    score = getattr(args, "score", DEFAULT_SCORE)
-    if score != "cpu" and not args.dry_run and session_factory is None and \
-            gpu_scored(commands, score, bool(batch)):
+    # session_factory: the tests drive the box path with fake sessions; a dry run rents
+    # nothing and scores nothing
+    if gpu_scored(commands) and not args.dry_run and session_factory is None:
         outcomes = gpu_score(args, commands)
         done = [r for r in outcomes if isinstance(r, dict)]
-        left = [(c, r) for c, r in zip(commands, outcomes) if isinstance(r, str)]
-        if not left:
-            return done[0] if not batch else {"results": done}
-        reason = "; ".join(sorted({r for _, r in left}))
-        announce_fallback(args, [c for c, _ in left], reason)
-        rest = measure(cpu_rest(args, [c for c, _ in left], reason), session_factory)
-        if not batch:
-            return rest
-        return {"results": done + rest["results"]}
+        left = sorted({r for r in outcomes if isinstance(r, str)})
+        if left:
+            raise SystemExit(f"{len(done)} of {len(commands)} command(s) scored (their --json "
+                             f"written); the rest: " + gpuscore.refusal("; ".join(left)))
+        return done[0] if not batch else {"results": done}
     warm = session_factory is None and not getattr(args, "cold", False)
     stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     layout = warm_layout(stamp) if warm else Layout()
@@ -1328,6 +1352,9 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     fitted, types = fit_to_run_cap(args, runs, commands, types, machine, session_factory)
     if fitted is not None:  # split across boxes
         return fitted
+    if not args.dry_run:
+        launch.gate(f"aws_measure {len(runs)} command(s) on {types[0]}",
+                    *box_plan(args, runs, types[0]))
     say(f"{' + '.join(f'{r.command.module} {r.command.sub or ""}'.strip() for r in runs)}: "
         f"{len(run.clips)} clips ({sum(p.stat().st_size for p in files) / 1e9:.1f} GB), "
         f"{len(run.arms)} builds, rotation {run.rotation}, ~{points} points: "
@@ -1361,8 +1388,7 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
             phase_budgets(cloud.get("points_kept", 0) or job_points(runs)))
         kept = cloud.pop("points_kept", 0)  # merged as they came back (run_stages)
         good = [r for r in runs if result_status(back / result_name(r)) == "done"]
-        results = [finish(r, back, cloud, runs if r is good[0] else None,
-                          getattr(args, "fallback_reason", "")) for r in good]
+        results = [finish(r, back, cloud, runs if r is good[0] else None) for r in good]
         failures = [r for r in runs if r not in good]
         added = kept + merge_points(back)
         say(f"{added} cloud points kept in {CLOUD_WORK / WORK_SUBDIR}")
@@ -1421,6 +1447,18 @@ def fit_to_run_cap(args: argparse.Namespace, runs: list[Plan], commands: list[li
                                for g in groups))
     return run_sub_batches(args, [[commands[i] for i in g] for g in groups],
                            session_factory), largest_types
+
+
+def box_plan(args: argparse.Namespace, runs: list[Plan], instance_type: str
+             ) -> tuple[float, float]:
+    """(wall minutes, USD) a box job should take: its prepare and its planned run
+    (run_minutes) on the box's vCPUs; a command without a plan (a study's slices) its run
+    cap. USD at the home price per vCPU-hour (aws_warm.HOME_USD_PER_VCPU_HOUR)."""
+    import aws_warm
+    vcpus = aws_warm.type_vcpus(instance_type)
+    planned = all((r.command.module, r.command.sub) in GPU_COMMANDS for r in runs)
+    minutes = PREPARE_MINUTES + (run_minutes(runs, vcpus) if planned else args.run_minutes)
+    return minutes, minutes / 60 * vcpus * aws_warm.HOME_USD_PER_VCPU_HOUR
 
 
 def run_sub_batches(args: argparse.Namespace, groups: list[list[list[str]]],
@@ -1518,118 +1556,79 @@ def round_requests(args: argparse.Namespace) -> list[dict]:
              "have": args.have}]
 
 
-def gpu_scored(commands: list[list[str]], score: str, batch: bool) -> bool:
-    """Whether `--score` sends these commands to the GPU path: `gpu` for GPU_COMMANDS,
-    `auto` for GPU_DEFAULT_COMMANDS (a batch, train's screens: when GPU_DEFAULT_BATCH)."""
-    kinds = {(parsed.module, parsed.sub) for parsed in map(Command.parse, map(list, commands))}
-    if score == "gpu":
-        return kinds <= set(GPU_COMMANDS)
-    return (GPU_DEFAULT_BATCH or not batch) and kinds <= set(GPU_DEFAULT_COMMANDS)
-
-
-def announce_fallback(args: argparse.Namespace, commands: list[list[str]], reason: str) -> None:
-    """One loud line when GPU-path commands go to CPU scoring, with what that costs more;
-    refuses (SystemExit, nothing launched) when the CPU path's planned cost passes
-    --budget."""
-    gpu_usd, cpu_usd = planned_rounds_usd([Command.parse(list(c)) for c in commands]), \
-        planned_cpu_usd(commands)
-    print(f"\n!!! {len(commands)} command(s) scored on CPU because: {reason}\n"
-          f"!!! planned ~${cpu_usd:.3f} on the CPU path against ~${gpu_usd:.3f} on the GPU path "
-          f"(+${cpu_usd - gpu_usd:.3f})\n", file=sys.stderr, flush=True)
-    budget = getattr(args, "budget", None)
-    if budget is not None and cpu_usd > budget:
-        raise SystemExit(f"the CPU path's planned ~${cpu_usd:.3f} passes --budget ${budget:g}: "
-                         f"nothing launched (fix the cause: {reason})")
-
-
-#: The CPU path's planned cost (`planned_cpu_usd`): a Graviton box of CPU_PLAN_VCPUS at
-#: its spot price with root volume and IPv4 (c8g.12xlarge, docs/aws-cost-guide.md), set
-#: up anew, for the run's planned minutes (run_minutes).
-CPU_PLAN_VCPUS = 48
-CPU_BOX_USD_PER_HOUR = 0.28
-
-
-def planned_cpu_usd(commands: list[list[str]]) -> float:
-    runs = [plan(Command.parse(list(c)), i) for i, c in enumerate(commands)]
-    minutes = run_minutes(runs, CPU_PLAN_VCPUS)
-    boxes = max(1, math.ceil(minutes / (RUN_CAP_MINUTES * RUN_FILL)))
-    return CPU_BOX_USD_PER_HOUR * (minutes + boxes * ROUND_SETUP_MINUTES) / 60
-
-
-def cpu_rest(args: argparse.Namespace, commands: list[list[str]],
-             reason: str = "") -> argparse.Namespace:
-    """`args` for the commands that fell back, on the CPU path (a batch file of them), with
-    why (recorded in their results and ledger rows)."""
-    if len(commands) == 1 and not getattr(args, "batch", None):
-        return argparse.Namespace(**{**vars(args), "score": "cpu", "fallback_reason": reason})
-    # swept with this job's other staging once its process is gone (sweep_staging)
-    rest = STAGE_ROOT / f"back-fallback-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}" \
-        / "batch.json"
-    rest.parent.mkdir(parents=True, exist_ok=True)
-    rest.write_text(json.dumps(commands))
-    return argparse.Namespace(**{**vars(args), "score": "cpu", "batch": str(rest),
-                                 "fallback_reason": reason})
+def gpu_scored(commands: list[list[str]]) -> bool:
+    """Whether these commands are scored on the GPU (GPU_COMMANDS); refuses a batch that
+    mixes them with commands only a box can run (it would score the GPU commands on a
+    box's CPU)."""
+    gpu = [(parsed.module, parsed.sub) in GPU_COMMANDS
+           for parsed in map(Command.parse, map(list, commands))]
+    if any(gpu) and not all(gpu):
+        raise SystemExit("refused: the batch mixes commands scored on this PC's GPU ("
+                         + ", ".join(" ".join(filter(None, c)) for c in GPU_COMMANDS)
+                         + ") with commands only a box runs; split it into two batches")
+    return all(gpu)
 
 
 def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict | str]:
     """The commands scored here on the GPU, their points encoded on boxes (nceval.gpuscore),
-    all in one bounded scope; per command its result, or why it fell back (the caller
-    scores it on a box's CPU): every command's, when the GPU may not be used now at all."""
+    all in one bounded scope; per command its result, or why the GPU could not score it (the
+    caller refuses): every command's, when the GPU may not be used now at all."""
     every = lambda reason: [reason] * len(commands)
-    lock = gpuscore.GpuQueue()
     wait = getattr(args, "gpu_wait", None)
-    say("waiting for a place in the GPU scoring service")
+    # No scoring place is taken here: each command takes one only while a batch scores
+    # (gpuscore.EncodeRounds.scoring), so its arm builds' lookup and its encode rounds
+    # never hold the GPU from other commands (2026-11-27: 8 places held by commands waiting
+    # on one aarch64 build and their boxes, the card at 25-55 %).
     wait_s = (gpuscore.QUEUE_WAIT_MINUTES if wait is None else wait) * 60
     deadline = time.monotonic() + wait_s
-    busy = lock.acquire(wait_s=wait_s)
-    if busy:
-        return every(f"queue wait: the GPU scoring service was full for {wait_s / 60:g} min")
-    try:
-        # memory in the slice for this command or batch, within the same wait
-        while (short := gpuscore.memory_reason(len(commands))) and time.monotonic() < deadline:
-            time.sleep(gpuscore.QUEUE_POLL_SECONDS)
-        if short:
-            return every(f"service memory: {short}")
-        reason = gpuscore.local_reason(load_paths().work, lambda: gpuscore.gate_reason(
-            gpuscore.START_FREE_MIB))
-        if reason:
-            return every(reason)
-        prune_prebuilt()
-        entries = [scoring_entry(argv) for argv in commands]
-        budget = getattr(args, "budget", None)
-        planned = planned_rounds_usd([command for command, _, _ in entries])
-        say(f"planned encode rounds: one warm {ARM_FAMILY} box at a time, a first round of "
-            f"{len(entries)} command(s) ~${planned:.3f} (budget ${budget})")
-        if budget is not None and planned > budget:
-            raise SystemExit(f"the planned encode rounds (~${planned:.3f}) pass --budget "
-                             f"${budget:g}: nothing launched")
-        facts = run_scoring([(command, home) for command, home, _ in entries],
-                            getattr(args, "tree_commit", None), budget)
-        results = []
-        for (command, home, fields), fact in zip(entries, facts):
-            if isinstance(fact, str):  # fell back (why): its streams are kept for a retry
-                results.append(fact)
-                continue
-            shutil.rmtree(home, ignore_errors=True)
-            out = Path(command.get("--json"))
-            result = json.loads(out.read_text())
-            result.update(fields)
-            result["gpu_score"] = fact
-            result["scored_on"] = SCORED_GPU
-            # what train and the ledger read of a box run: this run's own box cost
-            result["cloud"] = {"instance_type": f"{ARM_FAMILY} encode rounds + local GPU",
-                               "estimated_usd": fact["rounds_usd"],
-                               "stage_minutes": {"run": round(fact["wall_s"] / 60, 2)},
-                               "metrics_backend": VMAFX_CUDA_BACKEND}
-            out.write_text(json.dumps(result, indent=2, default=str) + "\n")
-            say(f"result: {out}")
-            results.append(result)
-        return results
-    finally:
-        lock.release()
+    # memory in the slice for this command or batch to start
+    told = 0.0
+    while (short := gpuscore.memory_reason(len(commands))) and time.monotonic() < deadline:
+        if time.monotonic() - told >= gpuscore.PLACE_PROGRESS_SECONDS:
+            told = time.monotonic()
+            say(f"waiting for memory in the scoring service: {short}")
+        time.sleep(gpuscore.QUEUE_POLL_SECONDS)
+    if short:
+        return every(f"service memory: {short}")
+    reason = gpuscore.local_reason(load_paths().work, lambda: gpuscore.gate_reason(
+        gpuscore.START_FREE_MIB))
+    if reason:
+        return every(reason)
+    prune_prebuilt()
+    entries = [scoring_entry(argv) for argv in commands]
+    budget = getattr(args, "budget", None)
+    minutes, planned = planned_rounds([command for command, _, _ in entries])
+    say(f"planned encode rounds: one warm {ARM_FAMILY} box at a time, a first round of "
+        f"{len(entries)} command(s) ~{minutes:.0f} min, ~${planned:.3f} (budget ${budget})")
+    if budget is not None and planned > budget:
+        raise SystemExit(f"the planned encode rounds (~${planned:.3f}) pass --budget "
+                         f"${budget:g}: nothing launched")
+    launch.gate(f"aws_measure GPU-scored batch of {len(entries)}", minutes, planned)
+    facts = run_scoring([(command, home) for command, home, _ in entries],
+                        getattr(args, "tree_commit", None), budget, wait)
+    results = []
+    for (command, home, fields), fact in zip(entries, facts):
+        if isinstance(fact, str):  # refused (why): its streams are kept for a retry
+            results.append(fact)
+            continue
+        shutil.rmtree(home, ignore_errors=True)
+        out = Path(command.get("--json"))
+        result = json.loads(out.read_text())
+        result.update(fields)
+        result["gpu_score"] = fact
+        result["scored_on"] = SCORED_GPU
+        # what train and the ledger read of a box run: this run's own box cost
+        result["cloud"] = {"instance_type": f"{ARM_FAMILY} encode rounds + local GPU",
+                           "estimated_usd": fact["rounds_usd"],
+                           "stage_minutes": {"run": round(fact["wall_s"] / 60, 2)},
+                           "metrics_backend": VMAFX_CUDA_BACKEND}
+        out.write_text(json.dumps(result, indent=2, default=str) + "\n")
+        say(f"result: {out}")
+        results.append(result)
+    return results
 
 
-#: The planned cost of a GPU batch's first round (`planned_rounds_usd`): a warm c8g box's
+#: The planned cost of a GPU batch's first round (`planned_rounds`): a warm c8g box's
 #: price with its root volume and IPv4 (docs/aws-cost-guide.md), a new box's launch and
 #: setup, and encodes per box-minute (c8g.8xlarge: 71,068 150-frame encodes an hour,
 #: 2026-11-24), at the points the commands plan (job_points) and their frames.
@@ -1671,12 +1670,15 @@ def report_phases(seconds: dict[str, float], budgets: dict[str, float]) -> list[
     return over
 
 
-def planned_rounds_usd(commands: list[Command]) -> float:
-    """What the first encode round of these commands should cost: one box, set up anew,
-    for their planned points (an upper estimate: a warm box needs no setup)."""
+def planned_rounds(commands: list[Command]) -> tuple[float, float]:
+    """(wall minutes, USD) the first encode round of these commands should take: one box,
+    set up anew, for their planned points, or the longest command's own critical path
+    (command_floor) when that is longer (an upper estimate: a warm box needs no setup)."""
     runs = [plan(Command.parse(c.argv()), i) for i, c in enumerate(commands)]
-    minutes = ROUND_SETUP_MINUTES + job_points(runs) / ROUND_ENCODES_PER_MINUTE
-    return ROUND_BOX_USD_PER_HOUR * minutes / 60
+    encoding = ROUND_SETUP_MINUTES + job_points(runs) / ROUND_ENCODES_PER_MINUTE
+    minutes = max(encoding, ROUND_SETUP_MINUTES + max(
+        (command_floor(r.command) for r in runs), default=0.0))
+    return minutes, ROUND_BOX_USD_PER_HOUR * encoding / 60
 
 
 def scoring_entry(argv: list[str]) -> tuple[Command, Path, dict]:
@@ -1696,6 +1698,10 @@ def scoring_entry(argv: list[str]) -> tuple[Command, Path, dict]:
         raise SystemExit("give the command --json OUT: the result is written there")
     home = prebuilt_home(command)
     (home / PREBUILT).mkdir(parents=True, exist_ok=True)
+    # A retry reuses an earlier attempt's home, whose mtime is that attempt's: refresh it, or
+    # another run's prune_prebuilt can take it as older than PREBUILT_KEEP_HOURS and remove
+    # it before this command's batch names it (2026-11-28 14:51: a quick's home vanished).
+    os.utime(home)
     kept = len(gpuscore.done_keys(home / PREBUILT))
     if kept:
         say(f"{kept} streams encoded by an earlier attempt of this command are reused")
@@ -1712,26 +1718,52 @@ def prebuilt_home(command: Command) -> Path:
 
 
 def prune_prebuilt(root: Path | None = None, now: float | None = None) -> int:
-    """Remove kept GPU streams older than PREBUILT_KEEP_HOURS (no retry comes that late);
-    returns how many directories went."""
+    """Remove kept GPU streams older than PREBUILT_KEEP_HOURS (no retry comes that late),
+    then the least recently used until STAGE_ROOT is within its retention cap; a home a live
+    batch names (`live_prebuilt`) or a process uses is never removed. Returns how many
+    directories went."""
     root = root or STAGE_ROOT
     cutoff = (now or time.time()) - PREBUILT_KEEP_HOURS * 3600
+    live = live_prebuilt(root)
+    homes = [e for e in sorted(root.glob(f"{GPU_PREBUILT_PREFIX}*")) if root.is_dir()
+             and e.resolve() not in live and retention.in_use(e) is None]
     gone = 0
-    for entry in sorted(root.glob(f"{GPU_PREBUILT_PREFIX}*")) if root.is_dir() else ():
+    for entry in homes:
         if entry.stat().st_mtime < cutoff and retention.guard(entry, "aws_measure") is None:
             shutil.rmtree(entry, ignore_errors=True)
             gone += 1
+    cap = retention.cap_bytes(STAGE_ROOT, DATA) if root == STAGE_ROOT else None
+    left = [e for e in homes if e.exists()]
+    if cap is not None and left:
+        others = retention.entry_bytes(root) - sum(retention.entry_bytes(e) for e in left)
+        gone += retention.prune_to_cap(left, cap, "aws_measure", fixed_bytes=others)[1]
     return gone
 
 
+def live_prebuilt(root: Path) -> set[Path]:
+    """The streams' homes named by the spec of a GPU batch whose process is alive
+    (`run_scoring`'s back-gpubatch-STAMP-PID/batch.json): its scorers may not have started,
+    so nothing has them open yet."""
+    live = set()
+    for spec in root.glob("back-gpubatch-*/batch.json") if root.is_dir() else ():
+        pid = spec.parent.name.rsplit("-", 1)[-1]
+        if not (pid.isdigit() and Path(f"/proc/{pid}").exists()):
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            for command in json.loads(spec.read_text()):
+                live.add(Path(command["env"][gpuscore.PREBUILT_ENV]).resolve().parent)
+    return live
+
+
 def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = None,
-                budget_usd: float | None = None) -> list[dict | str]:
+                budget_usd: float | None = None,
+                place_wait_minutes: float | None = None) -> list[dict | str]:
     """The commands here, side by side in one scope in the scoring service's slice
     (gpuscore.SERVICE_SLICE: one CPU quota and memory cap with every other GPU-scored
     command), scoring with VMAFx CUDA on one server; their encode rounds go to boxes. The
     machine-wide GPU slots (LOCAL_SLOTS) queue their points for the server. Returns each command's facts (the
     scope's PC CPU and memory, which also hold the VMAFx server it starts; its rounds and
-    their cost), or why one fell back (gpuscore.FALLBACK_EXIT)."""
+    their cost), or why the GPU could not score one (gpuscore.UNAVAILABLE_EXIT)."""
     unit = f"nanocodec-gpu-score-{os.getpid()}"
     slots = str(gpuscore.LOCAL_SLOTS)
     common = {**os.environ, METRICS_BACKEND_ENV: VMAFX_CUDA_BACKEND,
@@ -1742,11 +1774,13 @@ def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = N
     common[gpuscore.TREE_COMMIT_ENV] = tree_commit or pinned_tree()
     if budget_usd is not None:
         common[gpuscore.ROUNDS_BUDGET_ENV] = str(budget_usd)
+    if place_wait_minutes is not None:
+        common[gpuscore.PLACE_WAIT_ENV] = str(place_wait_minutes)
     spec = [{"argv": [sys.executable, "-m", command.module,
                       *([command.sub] if command.sub else []), *command.args, LOCAL_FLAG],
              "env": {gpuscore.PREBUILT_ENV: str(home / PREBUILT),
                      gpuscore.ROUND_COMMAND_ENV: json.dumps(command.argv()),
-                     gpuscore.FALLBACK_REASON_ENV: str(home / FALLBACK_REASON),
+                     gpuscore.UNAVAILABLE_REASON_ENV: str(home / UNAVAILABLE_REASON),
                      levers.SCORED_ON_ENV: SCORED_GPU},
              "status": str(home / "status")}
             for command, home in entries]
@@ -1776,11 +1810,9 @@ def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = N
     rounds = [json.loads(line) for line in rounds_log.read_text().splitlines()] \
         if rounds_log.exists() else []
     rounds_usd = round(sum(r.get("estimated_usd") or 0.0 for r in rounds), 3)
-    tails = [r for r in rounds if "idle_tail_s" in r]  # a released box's idle time
-    rounds = [r for r in rounds if "idle_tail_s" not in r]
     say(f"the batch's encode rounds: {len(rounds)} round(s), "
-        f"{len({r.get('warm_box') for r in rounds})} box(es), ${rounds_usd} with "
-        f"{sum(r['idle_tail_s'] for r in tails)} s of idle tail")
+        f"{len({r.get('warm_box') for r in rounds})} box(es), ${rounds_usd}; the box is "
+        f"left to its idle timer")
     round_s = sum(60 * sum(r.get("stage_minutes", {}).values()) for r in rounds)
     counts = [max(r.get("points_back", 0), r.get("points_planned", 0)) for r in rounds]
     scoring = max(SCORE_BUDGET_FLOOR_S, SCORE_BUDGET_S_PER_POINT * sum(counts))
@@ -1794,8 +1826,8 @@ def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = N
         status_file = home / "status"
         status = int(status_file.read_text()) if status_file.exists() else 1
         status_file.unlink(missing_ok=True)
-        if status == gpuscore.FALLBACK_EXIT:
-            why = home / FALLBACK_REASON
+        if status == gpuscore.UNAVAILABLE_EXIT:
+            why = home / UNAVAILABLE_REASON
             out.append(why.read_text().strip() if why.exists() else "guard: during the run")
             why.unlink(missing_ok=True)
             continue
@@ -1932,23 +1964,42 @@ def run_stages(session, stages: list, expected: dict[str, str], back: Path,
     finished (2026-11-22: three jobs past the cap brought nothing back)."""
     failed, kept = None, 0
     pull = pull or Pull()
+    beat = heartbeat.current()
+    run_started = [time.monotonic()]
 
     def keep(_files: list[Path]) -> None:
+        # each pull: a progress line and the heartbeat (2026-11-28: driver logs were quiet
+        # for 30-60 min during remote rounds, so a stall looked like progress)
         nonlocal kept
-        kept += pull.merge(back)
+        new = pull.merge(back)
+        kept += new
+        if new:
+            beat.progress(new, f"{kept} points back from the box")
+        say(f"remote run: {kept} points back after "
+            f"{(time.monotonic() - run_started[0]) / 60:.1f} min"
+            + ("" if new else " (none new this pull)"))
     for name, command, minutes in stages:
         started = time.monotonic()
         say(f"remote: {name}")
         if name == "run":  # after prepare: the checkpoint marker is there
+            beat.waiting(None)  # the run reports progress as its points come back
+            run_started[0] = started
             with session.pulling(pull.remote(layout), back / pull.local, layout.marker,
-                                 keep, PULL_SECONDS):
+                                 keep, STREAM_PULL_SECONDS if pull.targets else PULL_SECONDS):
                 failed = run_stage(session, name, command, layout.log(name), minutes)
         else:
+            beat.waiting(f"the box's {name} stage", PHASE_BUDGET_S.get(name, minutes * 60))
             run_stage(session, name, command, layout.log(name), minutes)
+            beat.waiting(None)
         timings[name] = time.monotonic() - started
         if name == "prepare":
             check_decodes(session, expected, layout)
     return failed, kept
+
+
+#: An encode round's streams come back this often (PULL_SECONDS for other jobs): the PC
+#: scores each as it lands (nceval.gpuscore.EncodeRounds.ready_order).
+STREAM_PULL_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -1980,8 +2031,12 @@ class Pull:
 
 
 def merge_prebuilt(source: Path, target: Path) -> int:
-    """An encode round's streams into `target`, each point's `.done` last (a point is
-    complete there only with all its files); returns the points completed."""
+    """An encode round's streams into `target`, each point's `.done` last and only once the
+    files it records are there whole (gpuscore.point_whole: a point is complete there only
+    with all its files); returns the points completed. A `.done` whose files have not all
+    come back stays in `source` for a later pull to complete; when the box is gone first,
+    the point is not in `target`'s done keys, so the next box codes it again (the reclaim
+    rules, docs/aws-cost-guide.md: retry only what is missing)."""
     if not source.is_dir():
         return 0
     files = sorted((f for f in source.rglob("*") if f.is_file()
@@ -1990,6 +2045,10 @@ def merge_prebuilt(source: Path, target: Path) -> int:
     done = 0
     for file in files:
         destination = target / file.relative_to(source)
+        if file.suffix == ".done" and not gpuscore.point_whole(
+                file, Path(str(destination)[:-len(".done")])):
+            say(f"{destination.name}: held back, its files are not all here whole yet")
+            continue
         destination.parent.mkdir(parents=True, exist_ok=True)
         os.replace(file, destination)
         done += file.suffix in (".done", ".failed")
@@ -2048,6 +2107,8 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
     timings: dict[str, float] = {}
     started = time.monotonic()
     family = getattr(args, "instance_family", None) or (ARM_FAMILY if machine == ARM else None)
+    heartbeat.current().waiting("a warm box (launch, quota or a free slot)",
+                                PHASE_BUDGET_S["launch+setup"])
     box, session, fresh = aws_warm.acquire(layout.job, aws_warm.warm_spec(
         args.region, args.warm_budget, family, need_vcpus), setup,
         getattr(args, "warm_spend_cap", None) or aws_warm.SPEND_CAP_USD_PER_HOUR, avoid,
@@ -2193,7 +2254,7 @@ def main(argv: list[str]) -> None:
     freed = sweep_staging()
     if freed:
         say(f"removed the staging of finished jobs: {freed / 1e9:.1f} GB")
-    freed = prune_cloud_points()
+    freed = prune_cloud_points_due()
     if freed:
         say(f"cloud point cache over its cap: {freed / 1e9:.1f} GB of the least recently "
             f"written clips freed")
@@ -2233,17 +2294,10 @@ def main(argv: list[str]) -> None:
     p.add_argument("--dry-run", action="store_true", help="stage and print, rent nothing")
     p.add_argument("--tree-commit", help="the commit the box runs (a long job's pinned tree, "
                    "nceval.cloud.pinned_tree; default: HEAD, refused when uncommitted)")
-    p.add_argument("--score", choices=SCORE_CHOICES, default=DEFAULT_SCORE,
-                   help=f"where the points are scored (default {DEFAULT_SCORE}): gpu = encoded "
-                        f"on boxes, scored on this PC's GPU (nceval.gpuscore), falling back to "
-                        f"cpu when the GPU may not be used; auto = gpu for "
-                        f"{', '.join(' '.join(filter(None, c)) for c in GPU_DEFAULT_COMMANDS)} "
-                        f"(gpu: also {', '.join(' '.join(filter(None, c)) for c in GPU_COMMANDS)});"
-                        f" cpu = encoded and scored on a box")
     p.add_argument("--gpu-wait", type=float, metavar="MINUTES",
-                   help="with --score gpu|auto: wait up to this long for a place in the GPU "
-                        f"scoring service (default {gpuscore.QUEUE_WAIT_MINUTES}), then score "
-                        "on a box's CPU")
+                   help="wait up to this long for a place in the GPU scoring service, taken "
+                        "only while a batch scores (default "
+                        f"{gpuscore.QUEUE_WAIT_MINUTES}), then refuse (never scored on a box)")
     p.add_argument("--encode-round", metavar="DIR", help=argparse.SUPPRESS)  # nceval.gpuscore
     p.add_argument("--encode-rounds", metavar="FILE", help=argparse.SUPPRESS)  # requests
     p.add_argument("--rounds-log", help=argparse.SUPPRESS)
@@ -2256,5 +2310,15 @@ def main(argv: list[str]) -> None:
     measure(args)
 
 
+def job_name(argv: list[str]) -> str:
+    """The heartbeat's name: aws_measure and the command it runs (module and codec/preset)."""
+    after = argv[argv.index("--") + 1:] if "--" in argv else []
+    module = next((a for a in after if a.startswith("nceval.")), "")
+    tags = [after[i + 1] for i, a in enumerate(after[:-1]) if a in ("--codec", "--preset")]
+    return "-".join(filter(None, ["aws_measure", "round" if "--encode-round" in argv
+                                  or "--encode-rounds" in argv else "", module, *tags]))
+
+
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    with heartbeat.current(job_name(sys.argv[1:])):
+        main(sys.argv[1:])

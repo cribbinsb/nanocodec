@@ -20,15 +20,25 @@ impl CabacWriter {
     }
 
     /// Encode one context-coded bin (`EncodeDecision`, H.266 §9.3.4.3.2).
+    #[inline]
     pub fn encode_bin(&mut self, ctx: &mut Context, bin: bool) {
-        let lps = ctx.lps(self.0.range());
-        let mps = bin == ctx.mps();
-        ctx.update(bin);
+        let (lps, mps) = ctx.encode_bin(self.0.range(), bin);
         self.0.encode_decision(lps, mps);
+    }
+
+    /// Run `code` on a local copy of the coder, then store it back so its
+    /// registers stay in CPU registers during coefficient walks.
+    #[inline]
+    pub fn with_local<R>(&mut self, code: impl FnOnce(&mut Self) -> R) -> R {
+        let mut local = Self(self.0.take());
+        let output = code(&mut local);
+        *self = local;
+        output
     }
 
     /// Encode equiprobable bins (`EncodeBypass`, H.266 §9.3.4.3.4): the
     /// `count` low bits of `value`, most significant first.
+    #[inline]
     pub fn encode_bypass(&mut self, value: u32, count: u32) {
         self.0.encode_bypass(value, count);
     }
