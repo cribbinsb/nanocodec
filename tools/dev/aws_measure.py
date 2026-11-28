@@ -120,7 +120,9 @@ GPU_PREBUILT_PREFIX = "gpu-prebuilt-"
 SCORED_GPU = "GPU (VMAFx CUDA on the PC)"
 SCORED_CPU = "CPU (libvmaf on a box)"
 UNAVAILABLE_REASON = "unavailable-reason.txt"
-PREBUILT_KEEP_HOURS = 24
+#: A refused or failed command's streams wait this long for its retry (agents retry within
+#: minutes; 2026-11-28: a 24 h keep held 67 homes, 15 GB, all within the day).
+PREBUILT_KEEP_HOURS = 4
 #: The commands (module, sub-command) GPU scoring here (nceval.gpuscore) can run: their
 #: points go through nceval.realuse.Runner's rounds (fixedqp ab: the A/B of two builds of
 #: our encoder; `gap` and `cost` stay on boxes, gap's reference encoders run x86 quality
@@ -1662,16 +1664,41 @@ def prebuilt_home(command: Command) -> Path:
 
 
 def prune_prebuilt(root: Path | None = None, now: float | None = None) -> int:
-    """Remove kept GPU streams older than PREBUILT_KEEP_HOURS (no retry comes that late);
-    returns how many directories went."""
+    """Remove kept GPU streams older than PREBUILT_KEEP_HOURS (no retry comes that late),
+    then the least recently used until STAGE_ROOT is within its retention cap; a home a live
+    batch names (`live_prebuilt`) or a process uses is never removed. Returns how many
+    directories went."""
     root = root or STAGE_ROOT
     cutoff = (now or time.time()) - PREBUILT_KEEP_HOURS * 3600
+    live = live_prebuilt(root)
+    homes = [e for e in sorted(root.glob(f"{GPU_PREBUILT_PREFIX}*")) if root.is_dir()
+             and e.resolve() not in live and retention.in_use(e) is None]
     gone = 0
-    for entry in sorted(root.glob(f"{GPU_PREBUILT_PREFIX}*")) if root.is_dir() else ():
+    for entry in homes:
         if entry.stat().st_mtime < cutoff and retention.guard(entry, "aws_measure") is None:
             shutil.rmtree(entry, ignore_errors=True)
             gone += 1
+    cap = retention.cap_bytes(STAGE_ROOT, DATA) if root == STAGE_ROOT else None
+    left = [e for e in homes if e.exists()]
+    if cap is not None and left:
+        others = retention.entry_bytes(root) - sum(retention.entry_bytes(e) for e in left)
+        gone += retention.prune_to_cap(left, cap, "aws_measure", fixed_bytes=others)[1]
     return gone
+
+
+def live_prebuilt(root: Path) -> set[Path]:
+    """The streams' homes named by the spec of a GPU batch whose process is alive
+    (`run_scoring`'s back-gpubatch-STAMP-PID/batch.json): its scorers may not have started,
+    so nothing has them open yet."""
+    live = set()
+    for spec in root.glob("back-gpubatch-*/batch.json") if root.is_dir() else ():
+        pid = spec.parent.name.rsplit("-", 1)[-1]
+        if not (pid.isdigit() and Path(f"/proc/{pid}").exists()):
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            for command in json.loads(spec.read_text()):
+                live.add(Path(command["env"][gpuscore.PREBUILT_ENV]).resolve().parent)
+    return live
 
 
 def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = None,
