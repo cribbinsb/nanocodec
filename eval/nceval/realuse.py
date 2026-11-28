@@ -52,6 +52,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -325,8 +326,10 @@ class Runner:
                                                  [results[i] for i in members])):
                     stop.set()
 
+        # GPU-scored: a scoring place only now, with the batch's streams here
+        scoring = self.rounds.scoring() if self.rounds is not None else nullcontext()
         try:
-            with ThreadPoolExecutor(self.workers) as pool:
+            with scoring, ThreadPoolExecutor(self.workers) as pool:
                 list(pool.map(measure, range(len(jobs))))
         except DiskBudgetExceeded as error:
             if self.rounds is None:

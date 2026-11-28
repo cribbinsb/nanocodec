@@ -45,6 +45,7 @@ import json
 import math
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -236,8 +237,9 @@ def measure(benches: Benches, families: list[Family], clips: list[Clip],
         if rounds is not None:  # GPU-scored: the streams this PC lacks, from a box
             rounds.ensure(points, lambda jobs: [(b, p) for b, p in jobs
                                                 if not b.cached(p) and not b.has_prebuilt(p)])
-        results = collect({(p.family.name, p.clip.name, p.qp): executor.submit(bench.measure, p)
-                           for bench, p in points})
+        with rounds.scoring() if rounds is not None else nullcontext():
+            results = collect({(p.family.name, p.clip.name, p.qp):
+                               executor.submit(bench.measure, p) for bench, p in points})
     for (family, clip), reason in sorted(failed.items()):
         print(f"failed: {family} {clip}: {reason}", flush=True)
     curves: dict[tuple[str, str], list[dict]] = {}

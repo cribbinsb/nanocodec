@@ -163,18 +163,40 @@ def test_the_box_runs_the_command_encode_only_in_its_own_cache():
     assert f"{layout.root}/seed/1/." in setup and f"{layout.root}/have-1.txt" in setup
 
 
-def test_a_full_service_scores_on_a_box_instead(tmp_path, monkeypatch):
+def test_a_full_service_does_not_refuse_at_the_start(tmp_path, monkeypatch):
+    """Places are taken only while scoring: a full service never refuses a command before
+    its rounds; a GPU guard still does."""
     monkeypatch.setattr(gpuscore, "queue_dir", lambda: tmp_path / "queue")
-    monkeypatch.setattr(gpuscore, "QUEUE_WAIT_MINUTES", 0)
+    monkeypatch.setattr(gpuscore, "memory_reason", lambda commands: None)
     holders = [gpuscore.GpuQueue() for _ in range(gpuscore.SERVICE_COMMANDS)]
     assert all(h.acquire(wait_s=0) is None for h in holders)
     commands = [["python3", "-m", "nceval.quick", "--json", "x"]]
-    assert aws_measure.gpu_score(None, commands)[0].startswith("queue wait")
-    holders[0].release()
     monkeypatch.setattr(gpuscore, "gate_reason", lambda minimum: "GPU memory: 7000 MiB free")
     assert aws_measure.gpu_score(None, commands) == ["GPU memory: 7000 MiB free"]
-    for holder in holders[1:]:
+    for holder in holders:
         holder.release()
+
+
+def test_scoring_holds_one_place_only_while_inside(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpuscore, "queue_dir", lambda: tmp_path / "queue")
+    monkeypatch.setattr(gpuscore, "memory_reason", lambda commands: None)
+    rounds = gpuscore.EncodeRounds(["python3"], tmp_path / "prebuilt", tmp_path)
+    others = []
+    with rounds.scoring(), rounds.scoring():  # two concurrent batches share one place
+        probe = [gpuscore.GpuQueue() for _ in range(gpuscore.SERVICE_COMMANDS)]
+        taken = [q for q in probe if q.acquire(wait_s=0) is None]
+        assert len(taken) == gpuscore.SERVICE_COMMANDS - 1
+        others.extend(taken)
+    for queue in others:
+        queue.release()
+    held = [gpuscore.GpuQueue() for _ in range(gpuscore.SERVICE_COMMANDS)]
+    assert all(q.acquire(wait_s=0) is None for q in held)  # all free again after
+    monkeypatch.setenv(gpuscore.PLACE_WAIT_ENV, "0")
+    with pytest.raises(SystemExit) as stop, rounds.scoring():
+        pass
+    assert stop.value.code == gpuscore.UNAVAILABLE_EXIT
+    for queue in held:
+        queue.release()
 
 
 def test_have_keys_reads_the_pc_s_list(tmp_path):
@@ -213,6 +235,8 @@ def test_the_disk_budget_is_a_guard_before_every_round(tmp_path, monkeypatch):
 
 def test_a_budget_hit_while_scoring_stops_the_gpu_run(tmp_path, monkeypatch):
     from nceval import realuse
+    monkeypatch.setattr(gpuscore, "queue_dir", lambda: tmp_path / "queue")
+    monkeypatch.setattr(gpuscore, "memory_reason", lambda commands: None)
     runner = realuse.Runner.__new__(realuse.Runner)
     runner.cached_only, runner.skip_missing, runner.skipped = False, False, 0
     runner.encode_only, runner.workers = False, 1

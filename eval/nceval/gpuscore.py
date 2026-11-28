@@ -24,7 +24,8 @@ how to fix it (`refusal`), and never oversubscribes. Nothing falls back to scori
 cloud CPU (owner, 2026-11-27: quality is scored on the local GPU only; no silent
 fallbacks; until then a guard sent the command to a Graviton CPU box, and a quick did so
 unnoticed when this PC's free disk reached diskguard's floor):
-  - one scoring service (`GpuQueue`, SERVICE_SLICE): at most SERVICE_COMMANDS commands,
+  - one scoring service (`GpuQueue`, SERVICE_SLICE): at most SERVICE_COMMANDS commands
+    scoring at once (a place is held only while a batch scores, not through rounds),
     one VMAFx server, one CPU quota and memory cap for them all;
   - at least START_FREE_MIB of free GPU memory (nvidia-smi) to start, and at least
     BATCH_FREE_MIB before each batch (our own server's ~1.3 GB is in use by then),
@@ -50,8 +51,9 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from .diskguard import DiskBudgetExceeded, check_disk
@@ -99,18 +101,32 @@ HAVE_FILE = "have.txt"
 #: directory holds them (aws_measure copies them there after an encode round's command).
 RATE_PROBES = "rate-probes"
 #: The scoring service (owner/coordinator, 2026-11-24: one run at a time sent most
-#: quicks to paid CPU scoring while the card had room): up to SERVICE_COMMANDS commands
-#: score at once, every one in SERVICE_SLICE (one CPU quota and memory cap for them all),
-#: on one VMAFx server, through the machine-wide GPU slots; each gets an equal share of
-#: the workers. A command waits for a place up to QUEUE_WAIT_MINUTES (`--gpu-wait`
-#: overrides), then is refused.
+#: quicks to paid CPU scoring while the card had room): commands run side by side in
+#: SERVICE_SLICE (one CPU quota and memory cap for them all), on one VMAFx server, through
+#: the machine-wide GPU slots; each gets an equal share of the workers. A command holds
+#: one of SERVICE_COMMANDS places only while it scores (`EncodeRounds.scoring`: a batch
+#: after its round is back), never through its build lookups or its encode rounds; it
+#: waits for one up to QUEUE_WAIT_MINUTES (`--gpu-wait` overrides, PLACE_WAIT_ENV), then
+#: stops with its streams kept for the retry.
 SERVICE_SLICE = "nanocodec-gpu-score.slice"
-# 16 since 2026-11-28 07:15 (8 from 11-27 18:00, 6 from 15:00, 3 before): a command
-# holds its place through its cloud encode rounds, so 8 places left the card at ~6 % while
-# a ninth command waited; memory_reason still bounds how many score at once. Stopgap until
-# a place is held only while scoring.
-SERVICE_COMMANDS = 16
-QUEUE_WAIT_MINUTES = 10
+# 4 since 2026-11-28: places are held only while scoring. Until then a command held its
+# place from its start, through its arm builds' lookup and every cloud encode round, so
+# places were raised 3 -> 6 -> 8 -> 16 (2026-11-27/28) while the card ran at 6-55 %: every
+# place held by commands waiting on one aarch64 build or on their boxes. Four scoring commands
+# at 2 workers each keep the LOCAL_SLOTS GPU slots full (the card saturates at ~4 VMAFx
+# processes, nceval.slots) with each command's scoring pass finishing sooner than at 8 x 1.
+SERVICE_COMMANDS = 4
+#: A place is waited for mid-run, after the command's first round is paid for: long
+#: enough for the other commands' scoring passes (a final-check's alone ~17 min).
+QUEUE_WAIT_MINUTES = 60
+#: Here: how long a command waits for a scoring place (minutes; aws_measure --gpu-wait).
+PLACE_WAIT_ENV = "NC_GPU_PLACE_WAIT_MINUTES"
+#: The places' lock files (`<prefix><n>.lock` under queue_dir). "scoring-place-" since
+#: 2026-11-28, apart from the earlier whole-run "place-" files: commands of the earlier
+#: code still hold those through their rounds, and must not block the new ones.
+PLACE_PREFIX = "scoring-place-"
+#: A waiting command prints who holds the places this often.
+PLACE_PROGRESS_SECONDS = 60
 QUEUE_POLL_SECONDS = 15
 #: Where a GPU-scored command that cannot go on writes why (aws_measure reports it).
 UNAVAILABLE_REASON_ENV = "NC_GPU_UNAVAILABLE_REASON"
@@ -217,14 +233,17 @@ class GpuQueue:
         self._file = None
 
     def acquire(self, wait_s: float = QUEUE_WAIT_MINUTES * 60,
-                sleep: Callable[[float], None] = time.sleep) -> str | None:
-        """None once a place is held, else why not (who holds them all)."""
+                sleep: Callable[[float], None] = time.sleep,
+                progress: Callable[[str], None] | None = None) -> str | None:
+        """None once a place is held, else why not (who holds them all). `progress(line)`
+        hears who holds them every PLACE_PROGRESS_SECONDS while it waits."""
         self.directory.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + wait_s
+        start = time.monotonic()
+        deadline, told = start + wait_s, start
         while True:
             holders = []
             for place in range(self.places):
-                handle = (self.directory / f"place-{place}.lock").open("a+")
+                handle = (self.directory / f"{PLACE_PREFIX}{place}.lock").open("a+")
                 try:
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
@@ -238,9 +257,14 @@ class GpuQueue:
                 handle.flush()
                 self._file = handle
                 return None
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 return (f"all {self.places} places busy for {wait_s / 60:g} min ("
                         + "; ".join(holders) + ")")
+            if progress is not None and now - told >= PLACE_PROGRESS_SECONDS:
+                told = now
+                progress(f"waiting {(now - start) / 60:.0f} of {wait_s / 60:g} min for a "
+                         f"scoring place: " + "; ".join(holders))
             sleep(QUEUE_POLL_SECONDS)
 
     def release(self) -> None:
@@ -431,6 +455,10 @@ class EncodeRounds:
         self.round_cpu_s = 0.0
         #: The result files this run has used (cached or measured): the next round's seed.
         self.used: set[Path] = set()
+        #: The scoring place (`scoring`), shared by the process's concurrent batches.
+        self._place: GpuQueue | None = None
+        self._scorers = 0
+        self._place_lock = threading.Lock()
 
     @classmethod
     def from_env(cls, work: Path) -> "EncodeRounds | None":
@@ -468,6 +496,43 @@ class EncodeRounds:
                   f"{len(missing)} points encoded on the box"
                   + (f"; {len(still)} are encoded here" if still else "")
                   + f" (rounds' CPU here so far {self.round_cpu_s:.1f} s)", flush=True)
+
+    @contextmanager
+    def scoring(self) -> Iterator[None]:
+        """Hold a place in the scoring service while inside: around a batch's scoring,
+        after `ensure` brought its streams. The process's concurrent batches (quick's L1
+        and probe) share one place; it is released as the last one ends, so a command
+        waiting on its next round holds none."""
+        with self._place_lock:
+            if self._scorers == 0:
+                self._place = self._take_place()
+            self._scorers += 1
+        try:
+            yield
+        finally:
+            with self._place_lock:
+                self._scorers -= 1
+                if self._scorers == 0 and self._place is not None:
+                    self._place.release()
+                    self._place = None
+
+    def _take_place(self) -> GpuQueue:
+        """A place (waiting up to PLACE_WAIT_ENV or QUEUE_WAIT_MINUTES), then memory in
+        the slice for one more scoring command within the same wait; GpuUnavailable when
+        either does not come."""
+        wait_s = float(os.environ.get(PLACE_WAIT_ENV, QUEUE_WAIT_MINUTES)) * 60
+        deadline = time.monotonic() + wait_s
+        place = GpuQueue()
+        busy = place.acquire(wait_s=wait_s, progress=lambda line: print(
+            f"gpu-score: {line}", flush=True))
+        if busy:
+            raise GpuUnavailable(f"queue wait: {busy}")
+        while (short := memory_reason(1)) and time.monotonic() < deadline:
+            time.sleep(QUEUE_POLL_SECONDS)
+        if short:
+            place.release()
+            raise GpuUnavailable(f"service memory: {short}")
+        return place
 
     def prefetch(self) -> None:
         """One round before any batch (the GPU guards first): a command whose first work

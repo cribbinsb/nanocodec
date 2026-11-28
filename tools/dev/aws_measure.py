@@ -1517,57 +1517,53 @@ def gpu_score(args: argparse.Namespace, commands: list[list[str]]) -> list[dict 
     all in one bounded scope; per command its result, or why the GPU could not score it (the
     caller refuses): every command's, when the GPU may not be used now at all."""
     every = lambda reason: [reason] * len(commands)
-    lock = gpuscore.GpuQueue()
     wait = getattr(args, "gpu_wait", None)
-    say("waiting for a place in the GPU scoring service")
+    # No scoring place is taken here: each command takes one only while a batch scores
+    # (gpuscore.EncodeRounds.scoring), so its arm builds' lookup and its encode rounds
+    # never hold the GPU from other commands (2026-11-27: 8 places held by commands waiting
+    # on one aarch64 build and their boxes, the card at 25-55 %).
     wait_s = (gpuscore.QUEUE_WAIT_MINUTES if wait is None else wait) * 60
     deadline = time.monotonic() + wait_s
-    busy = lock.acquire(wait_s=wait_s)
-    if busy:
-        return every(f"queue wait: the GPU scoring service was full for {wait_s / 60:g} min")
-    try:
-        # memory in the slice for this command or batch, within the same wait
-        while (short := gpuscore.memory_reason(len(commands))) and time.monotonic() < deadline:
-            time.sleep(gpuscore.QUEUE_POLL_SECONDS)
-        if short:
-            return every(f"service memory: {short}")
-        reason = gpuscore.local_reason(load_paths().work, lambda: gpuscore.gate_reason(
-            gpuscore.START_FREE_MIB))
-        if reason:
-            return every(reason)
-        prune_prebuilt()
-        entries = [scoring_entry(argv) for argv in commands]
-        budget = getattr(args, "budget", None)
-        planned = planned_rounds_usd([command for command, _, _ in entries])
-        say(f"planned encode rounds: one warm {ARM_FAMILY} box at a time, a first round of "
-            f"{len(entries)} command(s) ~${planned:.3f} (budget ${budget})")
-        if budget is not None and planned > budget:
-            raise SystemExit(f"the planned encode rounds (~${planned:.3f}) pass --budget "
-                             f"${budget:g}: nothing launched")
-        facts = run_scoring([(command, home) for command, home, _ in entries],
-                            getattr(args, "tree_commit", None), budget)
-        results = []
-        for (command, home, fields), fact in zip(entries, facts):
-            if isinstance(fact, str):  # refused (why): its streams are kept for a retry
-                results.append(fact)
-                continue
-            shutil.rmtree(home, ignore_errors=True)
-            out = Path(command.get("--json"))
-            result = json.loads(out.read_text())
-            result.update(fields)
-            result["gpu_score"] = fact
-            result["scored_on"] = SCORED_GPU
-            # what train and the ledger read of a box run: this run's own box cost
-            result["cloud"] = {"instance_type": f"{ARM_FAMILY} encode rounds + local GPU",
-                               "estimated_usd": fact["rounds_usd"],
-                               "stage_minutes": {"run": round(fact["wall_s"] / 60, 2)},
-                               "metrics_backend": VMAFX_CUDA_BACKEND}
-            out.write_text(json.dumps(result, indent=2, default=str) + "\n")
-            say(f"result: {out}")
-            results.append(result)
-        return results
-    finally:
-        lock.release()
+    # memory in the slice for this command or batch to start
+    while (short := gpuscore.memory_reason(len(commands))) and time.monotonic() < deadline:
+        time.sleep(gpuscore.QUEUE_POLL_SECONDS)
+    if short:
+        return every(f"service memory: {short}")
+    reason = gpuscore.local_reason(load_paths().work, lambda: gpuscore.gate_reason(
+        gpuscore.START_FREE_MIB))
+    if reason:
+        return every(reason)
+    prune_prebuilt()
+    entries = [scoring_entry(argv) for argv in commands]
+    budget = getattr(args, "budget", None)
+    planned = planned_rounds_usd([command for command, _, _ in entries])
+    say(f"planned encode rounds: one warm {ARM_FAMILY} box at a time, a first round of "
+        f"{len(entries)} command(s) ~${planned:.3f} (budget ${budget})")
+    if budget is not None and planned > budget:
+        raise SystemExit(f"the planned encode rounds (~${planned:.3f}) pass --budget "
+                         f"${budget:g}: nothing launched")
+    facts = run_scoring([(command, home) for command, home, _ in entries],
+                        getattr(args, "tree_commit", None), budget, wait)
+    results = []
+    for (command, home, fields), fact in zip(entries, facts):
+        if isinstance(fact, str):  # refused (why): its streams are kept for a retry
+            results.append(fact)
+            continue
+        shutil.rmtree(home, ignore_errors=True)
+        out = Path(command.get("--json"))
+        result = json.loads(out.read_text())
+        result.update(fields)
+        result["gpu_score"] = fact
+        result["scored_on"] = SCORED_GPU
+        # what train and the ledger read of a box run: this run's own box cost
+        result["cloud"] = {"instance_type": f"{ARM_FAMILY} encode rounds + local GPU",
+                           "estimated_usd": fact["rounds_usd"],
+                           "stage_minutes": {"run": round(fact["wall_s"] / 60, 2)},
+                           "metrics_backend": VMAFX_CUDA_BACKEND}
+        out.write_text(json.dumps(result, indent=2, default=str) + "\n")
+        say(f"result: {out}")
+        results.append(result)
+    return results
 
 
 #: The planned cost of a GPU batch's first round (`planned_rounds_usd`): a warm c8g box's
@@ -1666,7 +1662,8 @@ def prune_prebuilt(root: Path | None = None, now: float | None = None) -> int:
 
 
 def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = None,
-                budget_usd: float | None = None) -> list[dict | str]:
+                budget_usd: float | None = None,
+                place_wait_minutes: float | None = None) -> list[dict | str]:
     """The commands here, side by side in one scope in the scoring service's slice
     (gpuscore.SERVICE_SLICE: one CPU quota and memory cap with every other GPU-scored
     command), scoring with VMAFx CUDA on one server; their encode rounds go to boxes. The
@@ -1683,6 +1680,8 @@ def run_scoring(entries: list[tuple[Command, Path]], tree_commit: str | None = N
     common[gpuscore.TREE_COMMIT_ENV] = tree_commit or pinned_tree()
     if budget_usd is not None:
         common[gpuscore.ROUNDS_BUDGET_ENV] = str(budget_usd)
+    if place_wait_minutes is not None:
+        common[gpuscore.PLACE_WAIT_ENV] = str(place_wait_minutes)
     spec = [{"argv": [sys.executable, "-m", command.module,
                       *([command.sub] if command.sub else []), *command.args, LOCAL_FLAG],
              "env": {gpuscore.PREBUILT_ENV: str(home / PREBUILT),
@@ -2183,7 +2182,8 @@ def main(argv: list[str]) -> None:
     p.add_argument("--tree-commit", help="the commit the box runs (a long job's pinned tree, "
                    "nceval.cloud.pinned_tree; default: HEAD, refused when uncommitted)")
     p.add_argument("--gpu-wait", type=float, metavar="MINUTES",
-                   help="wait up to this long for a place in the GPU scoring service (default "
+                   help="wait up to this long for a place in the GPU scoring service, taken "
+                        "only while a batch scores (default "
                         f"{gpuscore.QUEUE_WAIT_MINUTES}), then refuse (never scored on a box)")
     p.add_argument("--encode-round", metavar="DIR", help=argparse.SUPPRESS)  # nceval.gpuscore
     p.add_argument("--encode-rounds", metavar="FILE", help=argparse.SUPPRESS)  # requests
