@@ -1151,14 +1151,16 @@ END, REPLACE = "end", "replace"
 
 def reap_action(reason: str, delisted: bool, idle: bool) -> str:
     """What reap does to the current box given its replacement reason: END it when idle (the
-    next run launches a listed type); REPLACE it (make before break) when busy, except a
-    delisted type, which keeps serving its jobs until it idles (coordinator, 2026-11-24: a
-    type change never replaces a box under running jobs); "" otherwise."""
+    next run launches a listed type); REPLACE it (make before break) when busy, a delisted
+    type included; "" otherwise."""
     if not reason:
         return ""
     if idle:
         return END
-    return "" if delisted else REPLACE
+    # A delisted type is replaced too (make before break: its running jobs drain on it, new
+    # jobs go to the listed type); owner 2026-11-28: a busy build box never idles, so waiting
+    # for idle kept a delisted 96-vCPU box up to its 12 h lifetime.
+    return REPLACE
 
 
 def delisted_reason(box: Box) -> str:
