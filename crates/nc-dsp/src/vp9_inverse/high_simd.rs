@@ -6,12 +6,12 @@
 //! [`Wide32`], and shares constant block addition with
 //! [`crate::av1_inverse::high_simd::HighAv1InverseFns`].
 //!
-//! Stage range proof: across `idct{8,16,32}` and `iadst{8,16}`, the largest
-//! unrounded `i32` sum has L1 operator gain `166_955.4` over its 1-D input.
-//! Bounding 1-D inputs by `SAFE_BOUND = 12_000` keeps every intermediate below
-//! `2.004e9 < i32::MAX` (covering all normal 10-bit blocks and almost all
-//! 12-bit blocks); extreme blocks fall back before touching `dst` to the
-//! 64-bit scalar reference [`crate::vp9_txfm::vp9_inverse_add_high`].
+//! Stage range proof: the largest safe input amplitudes for the full
+//! 8/16/32-point DCT graphs are 51,142/25,693/12,861. The 8/16-point ADST
+//! limits are 25,694/12,862. These bounds include all unrounded sums and
+//! the x86 rounding bias. The per-axis checks use rounded-down limits
+//! and fall back before touching `dst` to the 64-bit scalar reference
+//! [`crate::vp9_txfm::vp9_inverse_add_high`].
 //!
 //! Attribution: EOB corner classes and DC-only shortcut follow libvpx
 //! (`vpx_dsp/x86/highbd_idct*_avx2.c`, BSD-3-Clause; see `THIRD_PARTY.md`).
@@ -87,9 +87,18 @@ mod simd {
     };
 
     const MAX_LANES: usize = 16;
-    const SAFE_BOUND: i32 = 12_000;
     const SAFE_BOUND_4X4: i32 = 24_000;
     const MAX_SIMD_BITS: u32 = 12;
+
+    /// An input amplitude that keeps this whole axis in signed dwords.
+    #[inline(always)]
+    const fn safe_amplitude<const N: usize>(pass: Vp9Pass) -> i32 {
+        match (N, pass) {
+            (8, Vp9Pass::Dct) => 51_000,
+            (8, Vp9Pass::Adst) | (16, Vp9Pass::Dct) => 25_000,
+            _ => 12_000,
+        }
+    }
 
     /// 32-bit transform stage lanes without 16-bit stage wrapping.
     #[repr(transparent)]
@@ -329,7 +338,8 @@ mod simd {
         let nz_c = nz_cols.clamp(1, N);
         let active_rows = nz_r.div_ceil(lanes) * lanes;
         let active_cols = nz_c.div_ceil(lanes) * lanes;
-        let bound = V::splat(SAFE_BOUND);
+        let input_bound = V::splat(safe_amplitude::<N>(passes.1));
+        let row_bound = V::splat(safe_amplitude::<N>(passes.0));
         let mut temp_grid = [[MaybeUninit::<i32>::uninit(); N]; N];
         let temp = temp_grid.as_flattened_mut();
         let mut tile_buf = [MaybeUninit::<i32>::uninit(); MAX_LANES * MAX_LANES];
@@ -354,7 +364,7 @@ mod simd {
                     x[c0 + j] = Wide32(V::load(&s[j * lanes..]));
                 }
             }
-            if in_max.gt(bound).count_nonzero() != 0 {
+            if in_max.gt(input_bound).count_nonzero() != 0 {
                 vp9_inverse_add_high(log2, passes, input, (dst, dst_stride), depth);
                 return;
             }
@@ -369,7 +379,7 @@ mod simd {
                 V::store_transposed(&cols_out[..lanes], &mut temp[r0 * N + c0..], N);
             }
         }
-        if row_max.gt(bound).count_nonzero() != 0 {
+        if row_max.gt(row_bound).count_nonzero() != 0 {
             vp9_inverse_add_high(log2, passes, input, (dst, dst_stride), depth);
             return;
         }
