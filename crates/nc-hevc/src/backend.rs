@@ -1301,25 +1301,6 @@ impl CodecBackend for HevcBackend {
         // after the final-check showed HEVC keys pulsing at +1.61 dB).
         // The other HEVC presets pin it off.
         ("rate.key_still_boost", 4.0),
-        // Variance AQ (`rate.aq_strength`, `nc-encoder` `aq.rs`): gentle
-        // 0.25 QP/octave per-64x64-CTU redistribution from detailed to flat
-        // blocks. HEVC CABAC-codes `cu_qp_delta` only on non-zero-CBF blocks
-        // and adapts deblocking per CU. Pool draw 2026-11-26 (`--local`,
-        // `--strict-buffer`): L1 (n=24) J -1.30% [-1.73, -0.57], 0 guards;
-        // formal L3 (n=98, 150 f) J -0.40% [-0.76, -0.03] BETTER, unweighted
-        // -0.54%, 0 guards (drone -2.03%, pan -1.86%, static -0.98%, crowd
-        // -0.89%, bodycam +0.29%, videocall +0.29%); periodic-key pulse 2 s
-        // -0.20 dB, 10 s +0.14 dB; ~0% extra CPU.
-        ("rate.aq_strength", 0.25),
-        // Key-frame trellis λ scaling (`quant.trellis_key_lambda_scale`, as
-        // VVC's `vvc.trellis_key_lambda_scale = 0.5`): keeps more key-frame
-        // detail for subsequent inter frames to inherit. Pool draw 2026-11-27
-        // (`--local`, `--strict-buffer`): L1 (n=24) J -0.22% [-0.47, +0.02],
-        // 0 guards; formal L3 (n=98, 150 f) J -0.22% [-0.58, +0.16],
-        // unweighted -0.29%, 0 guards (static -1.28%, drone -0.26%, lowlight
-        // -0.19%, pan -0.14%); periodic-key pulse 2 s -0.01 dB, 10 s +0.00 dB;
-        // ~0% extra CPU.
-        ("quant.trellis_key_lambda_scale", 0.5),
         // The unified structure's reference plan (`structure.unified`,
         // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
         // (key, cadence base) also predict from the high-quality frame before
@@ -3476,9 +3457,8 @@ impl HevcBackend {
             .as_ref()
             .filter(|t| t.settings.covers(self.slice == SliceKind::Intra))?;
         let settings = &trellis.settings;
-        let base_scale = settings.lambda_scale_for(self.slice == SliceKind::Intra);
         let scale = if plane == PlaneIndex::Y {
-            base_scale
+            settings.lambda_scale
         } else if self.info.chroma_policy.is_some() {
             // The policy weighs chroma error by the squared step ratio,
             // 2^((QPy - QPc)/3) (as HM): chroma λ is luma's over it.
@@ -3487,11 +3467,11 @@ impl HevcBackend {
                 .planes
                 .each_ref()
                 .map(|plane| plane.qp);
-            base_scale
+            settings.lambda_scale
                 * settings.chroma_scale?
                 * 2f32.powf((chroma - luma) as f32 / QP_PER_LAMBDA_DOUBLING)
         } else {
-            base_scale * settings.chroma_scale?
+            settings.lambda_scale * settings.chroma_scale?
         };
         Some((trellis, scale))
     }

@@ -41,8 +41,6 @@ use crate::params::QuantParams;
 pub struct TrellisSettings {
     /// Multiple of the mode-decision λ (`quant.trellis_lambda_scale`).
     pub lambda_scale: f32,
-    /// Further multiple of λ on key frames (`quant.trellis_key_lambda_scale`).
-    pub key_lambda_scale: f32,
     /// Further multiple of λ for chroma (`quant.trellis_chroma`); `None`
     /// leaves chroma to the plain quantiser.
     pub chroma_scale: Option<f32>,
@@ -58,21 +56,10 @@ impl TrellisSettings {
     pub fn from_params(quant: &QuantParams) -> Option<Self> {
         (quant.trellis >= 0.5).then(|| Self {
             lambda_scale: quant.trellis_lambda_scale,
-            key_lambda_scale: quant.trellis_key_lambda_scale,
             chroma_scale: (quant.trellis_chroma > 0.0).then_some(quant.trellis_chroma),
             key_frames: quant.trellis_key >= 0.5,
             max_states: quant.trellis_states.round() as usize,
         })
-    }
-
-    /// Effective λ multiple for a key (`true`) or inter (`false`) frame.
-    #[must_use]
-    pub fn lambda_scale_for(&self, key: bool) -> f32 {
-        if key {
-            self.lambda_scale * self.key_lambda_scale
-        } else {
-            self.lambda_scale
-        }
     }
 
     /// Whether a frame that is a key frame (`key`) or not is trellised.
