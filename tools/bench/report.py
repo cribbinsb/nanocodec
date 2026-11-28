@@ -33,10 +33,12 @@ import json
 import math
 import sys
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
+import orjson
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provenance  # noqa: E402
@@ -155,12 +157,45 @@ def check_structure(points: dict[str, dict[str, dict]]) -> dict:
             "unchecked_points": unchecked}
 
 
-def read_jsonl(path: Path) -> list[dict]:
+def read_jsonl(path: Path, keep: Callable[[bytes], bool] = lambda line: True) -> list[dict]:
     """A records file; a missing one is no records (V13 then names what is incomplete,
-    rather than the report failing on a path)."""
+    rather than the report failing on a path). `keep` sees each raw line first: a line it
+    rejects is never decoded or parsed (the score records' per-frame arrays are most of the
+    report's input, and most of it is records the report does not use)."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    with path.open("rb") as f:
+        return [parse(line) for line in f if line.strip() and keep(line)]
+
+
+def parse(line: bytes) -> dict:
+    """One record. orjson parses the score records three times as fast as `json` and to the
+    same values (every float correctly rounded; checked on the BP-4 records, 2026-11-28); a
+    line it refuses (`json`'s NaN and Infinity literals, which orjson does not take) is
+    parsed by `json`."""
+    try:
+        return orjson.loads(line)
+    except orjson.JSONDecodeError:
+        return json.loads(line)
+
+
+#: How box.py and score.py start every job record's line (`json.dumps` keeps the id first).
+ID_PREFIX = b'{"id": "'
+
+
+def line_id(line: bytes) -> str | None:
+    """A record's id read from the start of its line without parsing the rest; None when the
+    line does not start with one, or the id holds an escape (the line is then parsed)."""
+    if not line.startswith(ID_PREFIX):
+        return None
+    raw = line[len(ID_PREFIX):line.find(b'"', len(ID_PREFIX))]
+    return None if b"\\" in raw else raw.decode()
+
+
+def with_id_in(ids) -> Callable[[bytes], bool]:
+    """A `read_jsonl` filter: the lines of records whose id is in `ids`, and every line whose
+    id is not at its start."""
+    return lambda line: (i := line_id(line)) is None or i in ids
 
 
 def chained_check_sets(run: Path, series: str, records: list[dict]) -> list[dict]:
@@ -182,7 +217,8 @@ def chained_check_sets(run: Path, series: str, records: list[dict]) -> list[dict
         for f in files:
             if not f.exists():
                 continue
-            for r in read_jsonl(f):
+            # only check-set records are taken (a line without the key has none)
+            for r in read_jsonl(f, lambda line: b'"check' in line):
                 box = r.get("box") if isinstance(r.get("box"), str) else None
                 box = box or (f.parent.name if f.parent.name in lacking else None)
                 if box in lacking and ("check" in r or "check_done" in r) \
@@ -213,7 +249,7 @@ def load_series(run: Path, jobs: dict[str, dict],
         else:
             encodes = [r for r in records if is_job(r)]
         scores: dict[str, dict] = {}
-        for r in read_jsonl(series_dir / "scores.jsonl"):
+        for r in read_jsonl(series_dir / "scores.jsonl", with_id_in(jobs)):
             # a later record wins, but a refusal never displaces a valid score of the same id
             # (2026-11-26: a pass that raced a merge found the stream moved and recorded it
             # refused after another pass had scored it)
@@ -241,7 +277,7 @@ def load_series(run: Path, jobs: dict[str, dict],
                 continue
             if score["series"] != series or score["stream_sha256"] not in hashes:
                 raise ReportRefusal(f"V23: {series}: {job_id} was scored from another stream")
-            points[job_id] = {**jobs[job_id], **enc, **score}
+            points[job_id] = with_window_pooled({**jobs[job_id], **enc, **score})
             if enc.get("untimed"):
                 UNTIMED_POINTS.append({"series": series, "id": job_id,
                                        "reason": str(enc["untimed_reason"])[:200]})
@@ -496,11 +532,12 @@ def replay(frame_bytes: list[int], kbps: float, fps: float, init_s: float) -> di
     """Section 7's bucket: 1 s at the target, starting `init_s` full on the decoder's side."""
     size, drain = kbps * 1000 * BUCKET_S, kbps * 1000 / fps
     level, peak, over = (BUCKET_S - init_s) * kbps * 1000, 0.0, 0
-    for b in frame_bytes:
+    for b in frame_bytes:  # plain comparisons: the same values as max(), at a third the time
         level += 8 * b
-        peak = max(peak, level)
+        if level > peak:
+            peak = level
         over += level > size
-        level = max(0.0, level - drain)
+        level = level - drain if level > drain else 0.0
     seconds = len(frame_bytes) / fps
     return {"frames_over": over, "frames": len(frame_bytes), "peak_buffers": peak / size,
             "rate_over_target": 8 * sum(frame_bytes) / (kbps * 1000 * seconds)}
@@ -537,16 +574,27 @@ def bucket_figures(peaks: list[float], frames_over: int, frames: int) -> dict:
             "share_frames_over_1": frames_over / frames}
 
 
-def compliance_figures(points: list[dict], init_s: float) -> dict:
-    """Both buckets and the worse of the two per point (section 8), the rate over target, and
-    the first key's size in seconds of the stream's own rate."""
-    rows = []
-    for p in points:
+#: The point's key holding its `stream_buckets` (a point is replayed once, though it is in
+#: several compliance views: overall, its class, its frame-rate band, the exclusion check).
+BUCKETS = "buckets"
+
+
+def stream_buckets(p: dict, init_s: float) -> tuple[dict, dict, float]:
+    """A point's bucket at its own rate and at the target, and its first key's bits in seconds
+    of its own rate; replayed on the first call and kept on the point."""
+    if BUCKETS not in p:
         fps = fraction(p["fps"])
         own = replay_own_rate(p["frame_bytes"], fps, init_s)
         target = replay(p["frame_bytes"], p["kbps"], fps, init_s)
         achieved_bps = 8 * sum(p["frame_bytes"]) * fps / len(p["frame_bytes"])
-        rows.append((own, target, 8 * p["frame_bytes"][0] / achieved_bps))
+        p[BUCKETS] = (own, target, 8 * p["frame_bytes"][0] / achieved_bps)
+    return p[BUCKETS]
+
+
+def compliance_figures(points: list[dict], init_s: float) -> dict:
+    """Both buckets and the worse of the two per point (section 8), the rate over target, and
+    the first key's size in seconds of the stream's own rate."""
+    rows = [stream_buckets(p, init_s) for p in points]
     frames = sum(t["frames"] for _, t, _ in rows)
     ratios = [t["rate_over_target"] for _, t, _ in rows]
     keys = sorted(k for _, _, k in rows)
@@ -601,14 +649,31 @@ def base_clip(name: str) -> str:
     return name.split(WINDOW_SEP)[0]
 
 
+def served_windows(p: dict) -> list[int]:
+    """The window lengths a point serves (the job's `windows`; its own length without them)."""
+    return p.get("windows") or [p["frames"]]
+
+
+def with_window_pooled(p: dict) -> dict:
+    """The point with its per-frame scores replaced by what the report reads of them: the
+    pooled metrics of each shorter window it serves (`window_pooled`, {frames: pooled}). The
+    per-frame arrays are most of a point's memory and are not needed past this."""
+    per_frame = p.pop("per_frame", None)
+    p["window_pooled"] = {
+        frames: {k: float(np.mean(per_frame[k][:frames])) for k in POOLED_KEYS
+                 if per_frame.get(k)}
+        for frames in served_windows(p)
+        if frames != p["frames"] and per_frame and len(p["frame_bytes"]) >= frames}
+    return p
+
+
 def window_point(p: dict, frames: int) -> dict:
     """The point as its first `frames` frames: their bytes and the per-frame mean of each
-    metric. Untimed (its time belongs to the whole encode) and out of compliance, which takes
-    the whole encode."""
-    per_frame = p.get("per_frame")
-    if not per_frame or len(p["frame_bytes"]) < frames:
+    metric (`with_window_pooled`). Untimed (its time belongs to the whole encode) and out of
+    compliance, which takes the whole encode."""
+    pooled = p["window_pooled"].get(frames)
+    if pooled is None:
         raise ReportRefusal(f"{p['id']}: no per-frame scores for its {frames}-frame window")
-    pooled = {k: float(np.mean(per_frame[k][:frames])) for k in POOLED_KEYS if per_frame.get(k)}
     return {**p, "frame_bytes": p["frame_bytes"][:frames], "frames": frames, "pooled": pooled,
             "untimed": True, "prefix": True}
 
@@ -616,7 +681,7 @@ def window_point(p: dict, frames: int) -> dict:
 def with_windows(points: dict[str, dict]) -> dict[str, dict]:
     """Each point once per window it serves (the job's `windows`), keyed `clip@frames`. A run
     in which no point serves more than its own length (BP-3) is returned as it is."""
-    served = {pid: p.get("windows") or [p["frames"]] for pid, p in points.items()}
+    served = {pid: served_windows(p) for pid, p in points.items()}
     if all(len(w) == 1 for w in served.values()):
         return points
     out = {}
@@ -802,18 +867,20 @@ def exclusion_check(fam, family: str, missing: dict, logs: dict, init_s: float) 
     # only clips the family coded: a history family was never coded on the clips outside the
     # history subset that the zero line's run covers, so those "missing" clips have no points
     coded = lambda clips: [c for c in clips if fam[family].get(c)]  # noqa: E731
-    overshoot = lambda clips: float(np.mean([  # noqa: E731
-        compliance_figures(fam[family][c], init_s)["mean_rate_over_target"]
-        for c in coded(clips)])) if coded(clips) else None
+    # each clip's mean rate over target, as its compliance figures give it
+    clip_over = lambda c: float(np.mean([  # noqa: E731
+        stream_buckets(p, init_s)[1]["rate_over_target"] for p in fam[family][c]]))
+    overshoot = lambda clips: float(np.mean(  # noqa: E731
+        [clip_over(c) for c in coded(clips)])) if coded(clips) else None
     ours = [f for f in logs if f.startswith(OURS_PREFIX)]
     ours_j = lambda clips: [logs[f][c]["j"] for f in ours for c in clips  # noqa: E731
                             if c in logs[f]]
     # None where none of ours has a BD on those clips either (nothing to average)
-    on = lambda clips: float(np.mean(ours_j(clips))) if ours_j(clips) else None  # noqa: E731
+    on = lambda js: float(np.mean(js)) if js else None  # noqa: E731
     pct = lambda v: None if v is None else 100 * math.expm1(v)  # noqa: E731
     return {"missing_clips": len(gone), "rate_over_target_missing": overshoot(gone),
-            "rate_over_target_kept": overshoot(kept), "ours_bd_j_on_missing": pct(on(gone)),
-            "ours_bd_j_on_kept": pct(on(kept))}
+            "rate_over_target_kept": overshoot(kept),
+            "ours_bd_j_on_missing": pct(on(ours_j(gone))), "ours_bd_j_on_kept": pct(on(ours_j(kept)))}
 
 
 def mean_interval(logs: list[float], rng: np.random.Generator) -> dict:
@@ -930,11 +997,13 @@ def encoder_failures(runs: list[Path], keep=lambda job_id: True) -> dict[str, di
     hashes: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for run in runs:
         for series_dir in (run / "series").iterdir():
-            for r in read_jsonl(series_dir / "scores.jsonl"):
+            for r in read_jsonl(series_dir / "scores.jsonl", lambda line: b'"refused"' in line):
                 if str(r.get("refused", "")).startswith("V9") \
                         and not infrastructure_failure(str(r["refused"])):
                     refusals[r["id"]] = r["refused"]
-            for r in read_jsonl(series_dir / "encodes.jsonl"):
+            if not refusals:
+                continue
+            for r in read_jsonl(series_dir / "encodes.jsonl", with_id_in(refusals)):
                 if is_job(r) and r["id"] in refusals:
                     hashes[r["id"]].append((r["stream_sha256"], r.get("bytes", 0)))
     out = {}
@@ -1206,7 +1275,7 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for family, metric, _ in DROPPED:
         counts[family][metric] += 1
-    out["envelope_dropped"] = {f: dict(m) for f, m in sorted(counts.items())}
+    out["envelope_dropped"] = {f: dict(sorted(m.items())) for f, m in sorted(counts.items())}
     return out
 
 

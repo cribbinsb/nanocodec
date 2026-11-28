@@ -26,6 +26,7 @@ Negative means the test codec needs fewer bits.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Sequence
 
 import numpy as np
@@ -75,7 +76,7 @@ def bd_rate(anchor_kbps: Sequence[float], anchor_quality: Sequence[float],
         return BdResult(bd_rate_percent=None, overlap_fraction=0.0, reliable=False)
     overlap = (hi - lo) / smaller_span
 
-    anchor = PchipInterpolator(a_q, a_lr)
+    anchor = _anchor_curve(a_q.tobytes(), a_lr.tobytes())
     test = PchipInterpolator(t_q, t_lr)
     if low_half:
         hi = _low_half_ceiling(anchor, lo, hi)
@@ -89,6 +90,19 @@ def bd_rate(anchor_kbps: Sequence[float], anchor_quality: Sequence[float],
     percent = (10.0 ** mean_log_diff - 1.0) * 100.0
     return BdResult(bd_rate_percent=float(percent), overlap_fraction=float(overlap),
                     reliable=overlap >= MIN_OVERLAP_FRACTION)
+
+
+#: Anchor curves kept: a report compares every encoder on a clip with the same anchor curve
+#: (the benchmark's ~1000 history families on each clip: building its interpolator once per
+#: clip and metric, not once per family, was a third of the report's time, 2026-11-28).
+_ANCHOR_CURVES = 4096
+
+
+@lru_cache(maxsize=_ANCHOR_CURVES)
+def _anchor_curve(quality: bytes, log_rate: bytes) -> PchipInterpolator:
+    """The anchor's interpolator for its sorted points (as raw float64 bytes, a cache key).
+    Callers only evaluate and integrate it, never change it."""
+    return PchipInterpolator(np.frombuffer(quality), np.frombuffer(log_rate))
 
 
 # Samples used to invert the anchor's quality -> log-rate curve.
