@@ -91,6 +91,12 @@ now runs them in Playwright's headless Chromium, Firefox and WebKit (Safari's en
   windows stole his focus); headless Firefox then has no WebGL2 and the smoke checks the
   CPU display path there.
   The nightly verifier calls it (`tools/ci/nightly_checks.sh`, check `browser-engines`).
+  Bounds: one stream's decode `STREAM_TIMEOUT_S` (timed from when a page worker takes it:
+  until 2026-11-28 the clock included the wait for a worker, so Firefox's two largest VVC
+  streams, last in the queue, "timed out"), one engine launch `ENGINE_TIMEOUT_S` (past it the
+  launch fails with a page error instead of holding the nightly), one smoke `SMOKE_TIMEOUT_S`. Known engine bugs are
+  listed in `KNOWN_ENGINE_GAPS` by (engine, build, codec): those streams are still decoded
+  and counted, but not required (since 2026-11-28: WebKit's SIMD128 VVC, below).
 
 Host setup: Playwright 1.60 has only Ubuntu 24.04 builds for our 26.04 hosts
 (`PLAYWRIGHT_HOST_PLATFORM_OVERRIDE`, set by the script); WebKit also lacks five 24.04
@@ -119,8 +125,10 @@ What broke and was fixed:
   of its lane loads did not help. The SIMD128 table now filters the two planes one after the
   other with the single-plane kernel; WebKit then matched on the failing set twice. The
   exact instruction JSC gets wrong is not known; worth a WebKit bug report with the module.
-- NOT FIXED, WebKit: 203 of 221 VVC streams (the 10-bit ones) decode wrong, deterministically;
-  same method named `nc_dsp::vvc_intra::high_simd::simd128::predict_rect` (index 29 of the
+- NOT FIXED, WebKit (a known gap of the check since 2026-11-28): about 205 of 222 VVC
+  streams decode wrong: most 10-bit ones (13 to 16 of them pass, varying by run) and five
+  8-bit ones (8b420_A_2, 8b420_B_2, LOSSLESS_A_3, QUANT_C_2, QUANT_D_4; the same five on
+  11-27 and 11-28, all exact with `JSC_useOMGJIT=0` on 11-28). The same method named `nc_dsp::vvc_intra::high_simd::simd128::predict_rect` (index 29 of the
   stripped module; matched by size to a named build). `JSC_useOMGJIT=0` and the scalar build
   decode them exactly. Next: an alternative path for that kernel in the SIMD128 table (as
   for chroma_pair), checked with `browser_engines.py conformance --engine webkit --codec vvc`.
