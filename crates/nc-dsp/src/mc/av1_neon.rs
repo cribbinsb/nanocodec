@@ -105,6 +105,8 @@ trait Output {
     unsafe fn vertical(&mut self, row: usize, col: usize, sum: int16x8_t);
     /// The vertical accumulators (outputs 0..4, 4..8) of a 2-D filter.
     unsafe fn both(&mut self, row: usize, col: usize, low: int32x4_t, high: int32x4_t);
+    /// Two adjacent rows of width-four two-axis accumulators.
+    unsafe fn both_pair(&mut self, row: usize, first: int32x4_t, second: int32x4_t);
 }
 
 /// Final 8-bit samples.
@@ -127,6 +129,20 @@ impl<const W: usize, const AV1: bool> Put<'_, W, AV1> {
             } else {
                 vst1_u8(out, bytes);
             }
+        }
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon,dotprod")]
+    unsafe fn store_byte_pair(&mut self, row: usize, bytes: core::arch::aarch64::uint8x8_t) {
+        let bytes = vreinterpret_u32_u8(bytes);
+        // SAFETY: the short filter validated these two four-byte rows.
+        unsafe {
+            let dst = self.dst.as_mut_ptr().add(row * self.stride);
+            dst.cast::<u32>().write_unaligned(vget_lane_u32::<0>(bytes));
+            dst.add(self.stride)
+                .cast::<u32>()
+                .write_unaligned(vget_lane_u32::<1>(bytes));
         }
     }
 }
@@ -152,15 +168,20 @@ impl<const W: usize, const AV1: bool> Output for Put<'_, W, AV1> {
     #[target_feature(enable = "neon,dotprod")]
     unsafe fn short_pair(&mut self, row: usize, sum: int16x8_t) {
         use core::arch::aarch64::vqshrun_n_s16;
-        let bytes = vreinterpret_u32_u8(vqshrun_n_s16::<6>(sum));
-        // SAFETY: the short filter validated these two four-byte rows.
-        unsafe {
-            let dst = self.dst.as_mut_ptr().add(row * self.stride);
-            dst.cast::<u32>().write_unaligned(vget_lane_u32::<0>(bytes));
-            dst.add(self.stride)
-                .cast::<u32>()
-                .write_unaligned(vget_lane_u32::<1>(bytes));
-        }
+        // SAFETY: forwarded from the narrow filter.
+        unsafe { self.store_byte_pair(row, vqshrun_n_s16::<6>(sum)) }
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon,dotprod")]
+    unsafe fn both_pair(&mut self, row: usize, first: int32x4_t, second: int32x4_t) {
+        let words = if AV1 {
+            vcombine_s16(vrshrn_n_s32::<10>(first), vrshrn_n_s32::<10>(second))
+        } else {
+            vcombine_s16(vrshrn_n_s32::<12>(first), vrshrn_n_s32::<12>(second))
+        };
+        // SAFETY: forwarded from the narrow filter.
+        unsafe { self.store_byte_pair(row, vqmovun_s16(words)) }
     }
 
     #[inline]
@@ -202,6 +223,21 @@ impl<const W: usize, const AV1: bool> Prep<'_, W, AV1> {
             }
         }
     }
+
+    #[inline]
+    #[target_feature(enable = "neon,dotprod")]
+    unsafe fn store_word_pair(&mut self, row: usize, words: int16x8_t) {
+        // SAFETY: the short filter validated these two four-word rows.
+        unsafe {
+            let dst = self.dst.as_mut_ptr().add(row * self.stride);
+            if self.stride == 4 {
+                vst1q_s16(dst, words);
+            } else {
+                vst1_s16(dst, vget_low_s16(words));
+                vst1_s16(dst.add(self.stride), vget_high_s16(words));
+            }
+        }
+    }
 }
 
 impl<const W: usize, const AV1: bool> Output for Prep<'_, W, AV1> {
@@ -225,16 +261,23 @@ impl<const W: usize, const AV1: bool> Output for Prep<'_, W, AV1> {
     #[target_feature(enable = "neon,dotprod")]
     unsafe fn short_pair(&mut self, row: usize, sum: int16x8_t) {
         let words = if AV1 { vshrq_n_s16::<2>(sum) } else { sum };
-        // SAFETY: the short filter validated these two four-word rows.
-        unsafe {
-            let dst = self.dst.as_mut_ptr().add(row * self.stride);
-            if self.stride == 4 {
-                vst1q_s16(dst, words);
-            } else {
-                vst1_s16(dst, vget_low_s16(words));
-                vst1_s16(dst.add(self.stride), vget_high_s16(words));
-            }
-        }
+        // SAFETY: forwarded from the narrow filter.
+        unsafe { self.store_word_pair(row, words) }
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon,dotprod")]
+    unsafe fn both_pair(&mut self, row: usize, first: int32x4_t, second: int32x4_t) {
+        let words = if AV1 {
+            vcombine_s16(vrshrn_n_s32::<6>(first), vrshrn_n_s32::<6>(second))
+        } else {
+            vsubq_s16(
+                vcombine_s16(vshrn_n_s32::<6>(first), vshrn_n_s32::<6>(second)),
+                vdupq_n_s16(super::HEVC_PREP_OFFSET),
+            )
+        };
+        // SAFETY: forwarded from the narrow filter.
+        unsafe { self.store_word_pair(row, words) }
     }
 
     #[inline]
@@ -453,8 +496,18 @@ unsafe fn filter_short<F: Av1Family, O: Output, const I8MM: bool>(
             horizontal_short_dot::<O, I8MM>(src, ss, h, F::taps(4, fx), out);
         } else if fx == 0 && (1..AV1_POSITIONS).contains(&fy) && h >= 4 && h.is_multiple_of(2) {
             vertical_short_dot::<O, I8MM>(src, ss, h, F::taps(h, fy), out);
-        } else if h == 4 && (1..AV1_POSITIONS).contains(&fx) && (1..AV1_POSITIONS).contains(&fy) {
-            both_short_4x4::<O, I8MM>(src, ss, (F::taps(4, fx), F::taps(4, fy)), out);
+        } else if (h == 4 || h >= 8 && h.is_multiple_of(2))
+            && (1..AV1_POSITIONS).contains(&fx)
+            && (1..AV1_POSITIONS).contains(&fy)
+        {
+            let taps = (F::taps(4, fx), F::taps(h, fy));
+            if h == 4 {
+                both_short_4x4::<O, I8MM>(src, ss, taps, out);
+            } else if F::OUTER_ZERO {
+                both_short_tall::<O, I8MM, 6>(src, ss, h, taps, out);
+            } else {
+                both_short_tall::<O, I8MM, 8>(src, ss, h, taps, out);
+            }
         } else {
             return false;
         }
@@ -563,6 +616,82 @@ unsafe fn both_short_4x4<O: Output, const I8MM: bool>(
             let sum = vmlal_lane_s16::<2>(sum, horizontal[r + 2], coeff);
             let sum = vmlal_lane_s16::<3>(sum, horizontal[r + 3], coeff);
             out.both(r, 0, sum, vdupq_n_s32(0));
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn tall_vertical_sum<const N: usize>(
+    rows: &[core::arch::aarch64::int16x4_t; N],
+    low: core::arch::aarch64::int16x4_t,
+    high: core::arch::aarch64::int16x4_t,
+) -> int32x4_t {
+    use core::arch::aarch64::{vmlal_lane_s16, vmull_lane_s16};
+    // SAFETY: the caller enables NEON and supplies six or eight rows.
+    unsafe {
+        let sum = vmull_lane_s16::<0>(rows[0], low);
+        let sum = vmlal_lane_s16::<1>(sum, rows[1], low);
+        let sum = vmlal_lane_s16::<2>(sum, rows[2], low);
+        let sum = vmlal_lane_s16::<3>(sum, rows[3], low);
+        let sum = vmlal_lane_s16::<0>(sum, rows[4], high);
+        let sum = vmlal_lane_s16::<1>(sum, rows[5], high);
+        if N == 8 {
+            let sum = vmlal_lane_s16::<2>(sum, rows[6], high);
+            vmlal_lane_s16::<3>(sum, rows[7], high)
+        } else {
+            sum
+        }
+    }
+}
+
+/// dav1d's width-four horizontal dots with six or eight live vertical
+/// rows. The last call leaves the unused bottom padding unread.
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn both_short_tall<O: Output, const I8MM: bool, const N: usize>(
+    src: &[u8],
+    ss: usize,
+    h: usize,
+    (fx, fy): TapPair<'_>,
+    out: &mut O,
+) {
+    use core::arch::aarch64::{int16x4_t, vextq_s16, vld1q_s16, vld1q_u8, vshrq_n_s16};
+    const { assert!(N == 6 || N == 8) };
+    #[cfg(debug_assertions)]
+    {
+        check_window::<4>(src, ss, h);
+        out.check(4, h);
+    }
+    // SAFETY: the table caller validated all source/output rows and the ISA.
+    // Each dot reads eight bytes from an eleven-byte source row.
+    unsafe {
+        let origin = src.as_ptr().add(((TAPS - N) / 2) * ss + 2);
+        let taps = short_dot_taps(fx);
+        let gather = vld1q_u8(GATHER[0].as_ptr());
+        let rounding = vdupq_n_s32(if I8MM { 2 } else { DOT_PIXEL_BIAS + 2 });
+        let load_row = |r| {
+            let sum = short_dot4::<I8MM>(origin.add(r * ss), gather, rounding, taps);
+            vshrn_n_s32::<2>(sum)
+        };
+        let mut horizontal: [int16x4_t; N] = std::array::from_fn(load_row);
+        let coeff = vshrq_n_s16::<1>(vld1q_s16(fy.as_ptr()));
+        let coeff = if N == 6 {
+            vextq_s16::<1>(coeff, coeff)
+        } else {
+            coeff
+        };
+        let low = vget_low_s16(coeff);
+        let high = vget_high_s16(coeff);
+        for row in (0..h).step_by(2) {
+            let first = tall_vertical_sum(&horizontal, low, high);
+            slide(&mut horizontal, 1, N - 1);
+            horizontal[N - 1] = load_row(row + N);
+            let second = tall_vertical_sum(&horizontal, low, high);
+            out.both_pair(row, first, second);
+            if row + 2 < h {
+                slide(&mut horizontal, 1, N - 1);
+                horizontal[N - 1] = load_row(row + N + 1);
+            }
         }
     }
 }
