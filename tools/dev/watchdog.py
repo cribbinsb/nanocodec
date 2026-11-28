@@ -57,6 +57,8 @@ EXPECTED_SLACK = 1.5
 #: process (or box) is taken to be gone.
 LOST_SECONDS = 5 * heartbeat.BEAT_SECONDS
 REALERT_SECONDS = 30 * 60
+#: Problems of jobs that have ended: alerted once, never repeated.
+ONCE_KINDS = frozenset({"FAILED", "DIED"})
 #: Finished jobs are listed by `status` for this long, then ignored.
 RECENT_SECONDS = 24 * 3600
 STATE_NAME = "watchdog-state.json"
@@ -267,7 +269,9 @@ def report(problems: list[Problem], prev: dict, state: dict, now: float, say=hea
     keep, count = {}, 0
     for problem in problems:
         last = alerted.get(problem.key)
-        if last is None or now - last >= REALERT_SECONDS:
+        # A finished job's FAILED or DIED does not change, so it is alerted once; only a
+        # live problem (STALL, WAIT, OVERTIME, DISK...) repeats every REALERT_SECONDS.
+        if last is None or (problem.kind not in ONCE_KINDS and now - last >= REALERT_SECONDS):
             say(f"watchdog {problem.kind}", f"{problem.job}: {problem.message}")
             last, count = now, count + 1
         keep[problem.key] = last
