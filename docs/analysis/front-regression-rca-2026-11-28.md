@@ -212,7 +212,28 @@ quick JSONs under `work/{av1-key-intra,gaudit,psy-rd}` and `scratch/gemini-psy`)
 `aws_cpu_ab.py --plan plan-loo.json`: b1641c918 against itself with one lever set back, on the
 same three history-subset clips, 150 f, 380 kbps, 3 rounds; about $0.3.
 
-Running at the time of writing; the results are added here when the summary lands.
+Change in cycles when the lever is set back on the head (negative: the lever costs that much
+CPU), c8i / c8g, 3 rounds (`~/nanocodec-data/scratch/front-regress/loo-380.log`, with 95 % intervals):
+
+| lever | AV1 veryfast | AV1 faster | AV2 faster | VP9 veryfast |
+|---|---|---|---|---|
+| rate gates (c59f979bc; AV2: b8fff441f) | - | −8.5 / −7.7 | −9.0 / −8.5 | −9.7 / −8.7 |
+| first-key refine (e16600efe) | −7.3 / −7.3 | −5.9 / −5.0 | −3.7 / −2.5 | +0.2 / −0.6 |
+| rate.base_mc_aq_qp (e26b2447d) | −2.1 / −1.8 | −2.2 / −2.2 | −2.4 / −2.2 | +0.6 / −0.5 |
+| key-frame bundle (519034459 / bb38ddb86) | −2.0 / −2.3 | −1.6 / −1.9 | - | - |
+| split_override (c1c8f9d27) | −1.2 / −0.7 | −1.2 / −0.6 | - | - |
+| multi-set key CDEF (c477cd5ac) | −0.7 / −0.3 | −0.1 / +0.4 | - | - |
+| key AQ (ec23bf15f) | +0.1 / 0.0 | −0.1 / −0.8 | 0.0 / −0.2 | +0.1 / −0.5 |
+
+- The rate gates and first-key refinement cost 10 to 22 % on the videocall clip alone (round 1).
+- First-key refinement and base_mc_aq landed on 11-26, so they are in 0.8.0. They belong to the 11-25 → 11-27 loss (§2), not to the 0.8.0 → 0.9.0 slowdown.
+- The 0.9.0-only levers measured here (the gates, the key bundle, multi-set CDEF) come to about +10 % on AV1 faster and VP9 veryfast and +9 % on AV2 faster at 380 kbit/s. That is close to the +10 to 15 % of §3 at 500 kbit/s. This is not an exact decomposition: the levers were measured singly, on 3 clips.
+- The actions are in docs/analysis/remediation-2026-11-28.md.
+
+**The unpriced period was biased against speed.** With a missing dCPU scored as 0 %, a speed-up
+at equal or slightly lower quality scored as neutral or WORSE, and was rejected or killed. So
+the re-pricing covers the rejected and killed rows of 11-24 to 11-28 too. Those that improve the
+front once priced go on the remediation list's "wrongly rejected" section.
 
 ## 8. Root causes, and the process changes that block each
 

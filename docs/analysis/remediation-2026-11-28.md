@@ -1,0 +1,47 @@
+# Remediation list (2026-11-28)
+
+Changes taken out of the default presets because, once priced, they do not improve the
+speed–quality front at their rung. None is discarded. Each has its measured cost and a fix
+candidate, so it can be fixed and brought back through the gate (CLAUDE.md: improves the
+Pareto front, priced on both chips). The ledger records each with the outcome "remediate".
+Background: docs/analysis/front-regression-rca-2026-11-28.md.
+
+**CPU.** Rented leave-one-out on b1641c918 (`aws_cpu_ab.py --plan plan-loo.json`). Each lever is
+set back on the head and timed against the head: c8i.2xlarge and c8g.2xlarge, three clips of the
+history's fast subset (videocall `ho_vcd2_38ab…`, drone `ho_wm_drone_deutsche…`, crowd
+`ho_wm_music_earth…`), 150 frames, 380 kbit/s, under the benchmark's conditions. Run:
+`~/nanocodec-data/work/cpu-ab/run-20261128-194823-1390108`, 3 interleaved rounds. The figures
+are the summary's change in cycles (the mean of the paired log ratios over the clips; the 95 %
+intervals are in `~/nanocodec-data/scratch/front-regress/loo-380.log`). The videocall figure is the
+clip's own round-1 change, given alone because that clip carries most of the cost.
+
+**Quality.** The adoption's own unpriced screen. The full-J leave-one-out on the history protocol
+is pending: it runs through the timed screen path, which is being built.
+
+## Removed from the defaults
+
+| change (commit) | rung | CPU it cost, c8i / c8g (videocall c8i) | its quality evidence | why it fails the gate | where the CPU goes | fix candidate |
+|---|---|---|---|---|---|---|
+| Rate-scaling gates: depth removal, partial forward, non-base shortcuts stop below relative quantizer 0.5 (c59f979bc) | AV1 faster | +8.5 / +7.7 % (+16.9 %) | quick L1 −2.58 %, probe −0.05 % (unpriced) | k 0.43 × 8.1 % ≈ 3.5 points against at most 2.6 | The full partition and transform search runs on every P-frame block once the frame quantizer is fine, on easy content at the upper rungs (rate-scaling audit §5). Callgrind attribution: pending | Open the gates only where refinement pays: per block (textured or high-residual blocks), or a λ-scaled floor in place of the 0.5 step; or open them on keys and the base layer only |
+| Rate-scaling gates (c59f979bc) | VP9 veryfast | +9.7 / +8.7 % (+22.3 %) | quick L1 −1.36 %, probe −0.18 % (unpriced) | k 0.41 × 9.2 % ≈ 3.8 points against at most 1.4 | as above | as above. Pinning streams equal 0.8.0's VP9 veryfast exactly (local check, videocall clip) |
+| First-key refinement, rate.first_key_refine_qp (e16600efe, 11-26) | AV1 veryfast | +7.3 / +7.3 % (+15.4 %) | L3 n=98, 150 f, 4 codecs (unpriced) | k 0.57 × 7.3 % ≈ 4.2 points; its L3 gain is not stated per rung | The first key is coded twice (refined against per-block MC). On a 150-frame window that is one of 150 frames, but a key at veryfast is a large share of the encode | Refine only when the first key's predicted gain is high (a pre-analysis test), or refine at a cheaper analysis level; on keys after a scene cut only |
+| First-key refinement (e16600efe) | AV1 faster | +5.9 / +5.0 % (+12.1 %) | as above | k 0.43 × 5.4 % ≈ 2.3 points | as above | as above |
+| First-key refinement (e16600efe) | AV2 faster | +3.7 / +2.5 % (+10.1 %) | as above | k 0.17 × 3.1 % ≈ 0.5 points; quality at this rung not measured | as above | as above |
+
+## Measured, kept for now (the gate is not yet applied)
+
+| change (commit) | rung | CPU it costs, c8i / c8g | note |
+|---|---|---|---|
+| AV2 faster gates (b8fff441f) | AV2 faster | +9.0 / +8.5 % (+19.2 % videocall) | Kept (coordinator, 2026-11-28). The history's own 27→28 move at AV2 faster, which is b8fff441f plus small changes (30 clips, every rung, both chips), is dJ −1.05 for +4.5 % (c8i) / +5.4 % (c8g) CPU: −0.30 / −0.15 at k 0.166, so it improves the front. That is a larger measurement than these 3 clips; to be re-judged on the timed screen |
+| rate.base_mc_aq_qp 4 (e26b2447d) | AV1 veryfast / faster, AV2 faster | +2.1 / +1.8, +2.2 / +2.2, +2.4 / +2.2 %; VP9 veryfast about 0 | adopted on L3 without CPU; its quality off is +0.29 to +0.62 % worse on AV1 fast/medium (quick, unpriced). Next to price on the timed screen |
+| AV1 key-frame bundle (519034459, bb38ddb86) | AV1 veryfast / faster | +2.0 / +2.3, +1.6 / +1.9 % | bb38ddb86 was adopted at net +0.19 (losing): to be re-judged on the timed screen |
+| planner.split_override (c1c8f9d27) | AV1 veryfast / faster | +1.2 / +0.7, +1.2 / +0.6 % | to be re-judged |
+| multi-set key CDEF (c477cd5ac) | AV1 veryfast / faster | +0.7 / +0.3, about 0 % | to be re-judged |
+| key AQ, rate.key_aq_qp (ec23bf15f) | the four rungs | about 0 % | CPU-neutral here |
+
+## Wrongly rejected: candidates to adopt
+
+From 11-24 to 11-28 a missing dCPU was scored as 0 %, so a speed-up at equal or slightly lower
+quality read as neutral or WORSE and was rejected. Every rejected or killed row of those days
+is being re-priced (a separate agent prices all 2197 unpriced rows). Any that improves the front
+once priced is listed here. Pending.

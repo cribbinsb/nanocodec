@@ -158,3 +158,10 @@ rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
 # The split override (2026-11-27) is off here: final 600f +0.18 % J [+0.02, +0.36] (1/150).
 planner.split_override = 0
+
+# First-key refinement (rate.first_key_refine_qp, e16600efe, 11-26, adopted on a 150-frame L3
+# without a CPU charge) pinned off 2026-11-28: +3.9 % / +2.1 % CPU (c8i / c8g) (rented leave-one-out on b1641c918, c8i/c8g, 3 history-subset clips at 380 kbit/s,
+# ~/nanocodec-data/work/cpu-ab/run-20261128-194823-1390108; docs/analysis/front-regression-rca-2026-11-28.md §7);
+# +10.1 % on a videocall clip. At this rung's k 0.17 that is more than its unpriced L3 gain could
+# pay for. On the remediation list.
+rate.first_key_refine_qp = 0

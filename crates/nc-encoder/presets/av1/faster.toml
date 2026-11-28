@@ -51,9 +51,14 @@ nonbase.av1.loop_filter = 0
 # the non-base shortcuts stop below relative quantizer 0.5 (qindex 128), as Veryfast's partial
 # forward gate: at every quantizer they capped high-rate quality (P frames could not refine).
 # 4-9 Mbit/s 720p BD -15.5 %, 300-800 kbit/s -0.5 %.
-light.planner.depth_removal_min_quantizer = 0.5
-gate.partial_transform_min_quantizer = 0.5
-decision.nonbase_min_quantizer = 0.5
+# Pinned off 2026-11-28: they cost +8.7 % / +7.4 % CPU (c8i / c8g) on the history's content
+# (rented leave-one-out on b1641c918, c8i/c8g, 3 history-subset clips at 380 kbit/s,
+# ~/nanocodec-data/work/cpu-ab/run-20261128-194823-1390108; docs/analysis/front-regression-rca-2026-11-28.md §7); +16.9 % on a videocall clip.
+# At k 0.43 that is about 3.5 J points against a pool L1 gain of -2.58 % (probe -0.05 %):
+# it does not improve the front. On the remediation list (docs/analysis/remediation-2026-11-28.md).
+light.planner.depth_removal_min_quantizer = 0
+gate.partial_transform_min_quantizer = 0
+decision.nonbase_min_quantizer = 0
 quant.trellis = 0
 av1.keyframe_directional = 0
 av1.keyframe_angle_deltas = 0
@@ -318,3 +323,9 @@ rate.in_frame = 0
 # The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
 persist.reuse_keys = 2
 
+# First-key refinement (rate.first_key_refine_qp, e16600efe, 11-26, adopted on a 150-frame L3
+# without a CPU charge) pinned off 2026-11-28: +5.9 % / +5.2 % CPU (c8i / c8g) (rented leave-one-out on b1641c918, c8i/c8g, 3 history-subset clips at 380 kbit/s,
+# ~/nanocodec-data/work/cpu-ab/run-20261128-194823-1390108; docs/analysis/front-regression-rca-2026-11-28.md §7);
+# +12.1 % on a videocall clip. At this rung's k 0.43 that is more than its unpriced L3 gain could
+# pay for. On the remediation list.
+rate.first_key_refine_qp = 0

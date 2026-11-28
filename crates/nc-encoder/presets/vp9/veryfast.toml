@@ -55,8 +55,12 @@ quant.trellis_key = 0
 vp9.shave_gap = 8
 # Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md): depth removal and the non-base shortcuts stop
 # below relative quantizer 0.5 (qindex 128): 4-9 Mbit/s 720p BD -8.7 %, 300-800 kbit/s -0.8 %.
-planner.depth_removal_min_quantizer = 0.5
-decision.nonbase_min_quantizer = 0.5
+# Pinned off 2026-11-28: +9.7 % / +9.0 % CPU (c8i / c8g) (rented leave-one-out on b1641c918, c8i/c8g, 3 history-subset clips at 380 kbit/s,
+# ~/nanocodec-data/work/cpu-ab/run-20261128-194823-1390108; docs/analysis/front-regression-rca-2026-11-28.md §7); +22 % on a videocall clip.
+# At k 0.41 that is about 3.8 J points against a pool L1 gain of -1.36 % (probe -0.18 %).
+# On the remediation list.
+planner.depth_removal_min_quantizer = 0
+decision.nonbase_min_quantizer = 0
 # The P-frame intra mode estimate is on (2026-11-23 retune, end of file).
 vp9.intra_mode_estimate = 1
 # QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real
