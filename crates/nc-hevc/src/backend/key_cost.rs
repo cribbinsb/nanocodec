@@ -109,10 +109,7 @@ impl HevcBackend {
         let abs_sum = self.dsp.residual_sad(size, src, pred, &mut residual[..], n);
         if mode.is_none() && abs_sum < quantization.pre_transform_sad_limit {
             return LumaCost {
-                distortion: residual[..area]
-                    .iter()
-                    .map(|&r| i64::from(r).pow(2) as u64)
-                    .sum(),
+                distortion: i16_energy(&residual[..area]),
                 bits: self.bin_bits(self.contexts.cbf_luma[1], false),
                 coded: false,
             };
@@ -123,10 +120,7 @@ impl HevcBackend {
         let mut bits = self.bin_bits(self.contexts.cbf_luma[1], nonzero > 0);
         let gain_shift = 2 * (FORWARD_GAIN_LOG2 - u32::from(log2));
         let error = if nonzero == 0 {
-            coeffs[..area]
-                .iter()
-                .map(|&c| i64::from(c).pow(2) as u64)
-                .sum::<u64>()
+            i16_energy(&coeffs[..area])
         } else {
             let scan = mode.map_or(ScanKind::Diagonal, |mode| {
                 ScanKind::for_intra(mode, log2, true)
@@ -134,11 +128,7 @@ impl HevcBackend {
             let sub_blocks = coded_sub_blocks(&levels[..area], self.scans.get(log2, scan));
             bits += self.levels_bits((&levels[..area], sub_blocks), log2, scan, true);
             quantization.dequantize(&self.dsp, &levels[..area], &mut scaled[..area]);
-            coeffs[..area]
-                .iter()
-                .zip(&scaled[..area])
-                .map(|(&c, &d)| (i64::from(c) - i64::from(d)).pow(2) as u64)
-                .sum::<u64>()
+            i16_diff_sse(&coeffs[..area], &scaled[..area])
         };
         LumaCost {
             distortion: error >> gain_shift,
@@ -146,6 +136,39 @@ impl HevcBackend {
             coded: nonzero > 0,
         }
     }
+}
+
+/// Sum of squared `i16` values over a block (multiple of 8 samples).
+/// Uses `u32` products widened to `u64` in 8-element arrays so LLVM
+/// auto-vectorizes with `vpmuludq` / `vmull_u32` instead of scalar `i64`.
+fn i16_energy(values: &[i16]) -> u64 {
+    let mut sum = 0u64;
+    for chunk in values.as_chunks::<8>().0 {
+        let mut acc = 0u64;
+        for &v in chunk {
+            let u = u64::from(v.unsigned_abs());
+            acc += u * u;
+        }
+        sum += acc;
+    }
+    sum
+}
+
+/// Sum of squared differences `Σ (a[i] - b[i])^2` over two `i16` coefficient
+/// blocks (multiple of 8 samples). `|a - b| <= 65535` fits in `u32`, so
+/// widening `u32` to `u64` lets LLVM auto-vectorize cleanly.
+fn i16_diff_sse(a: &[i16], b: &[i16]) -> u64 {
+    let mut sum = 0u64;
+    for (ca, cb) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+        let mut acc = 0u64;
+        for i in 0..8 {
+            let d = (i32::from(ca[i]) - i32::from(cb[i])).unsigned_abs();
+            let u = u64::from(d);
+            acc += u * u;
+        }
+        sum += acc;
+    }
+    sum
 }
 
 /// [`HevcBackend::luma_residual_cost`] of one transform block.

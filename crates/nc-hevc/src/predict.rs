@@ -157,6 +157,7 @@ impl Refs {
     /// for positions inside the picture. With [`Sides::Uniform`] it is
     /// asked once for the runs beside the block's own rows (left) and
     /// once for those above its own columns.
+    #[cfg(test)]
     pub fn gather(
         plane: &Plane,
         (x, y): (usize, usize),
@@ -168,6 +169,101 @@ impl Refs {
         let mut refs = Self::default();
         refs.gather_into(plane, (x, y), n, unit, sides, BitDepth::EIGHT, available);
         refs
+    }
+
+    /// Fast path for [`Refs::gather`] when the block's own left and above
+    /// neighbours are always available inside the picture and each extension
+    /// (below-left, above-right) is uniformly available or not (single-slice
+    /// encoder z-scan order, §6.4.1 / §8.4.4.2.2).
+    pub fn gather_regions(
+        plane: &Plane,
+        (x, y): (usize, usize),
+        n: usize,
+        below_left: bool,
+        above_right: bool,
+    ) -> Self {
+        let view = plane.view();
+        let (width, height) = (plane.width(), plane.height());
+        let (data, stride) = (view.data(), view.stride());
+        let mut samples = [0u8; MAX_REFS];
+        let corner = 2 * n;
+        let count = 4 * n + 1;
+        match (x > 0, y > 0) {
+            (false, false) => {
+                samples[..count].fill(128);
+            }
+            (true, false) => {
+                let bl_len = if below_left {
+                    height.saturating_sub(y + n).min(n)
+                } else {
+                    0
+                };
+                copy_left_column(data, stride, x - 1, y, &mut samples[n - bl_len..corner]);
+                if bl_len < n {
+                    let pad = samples[n - bl_len];
+                    samples[..n - bl_len].fill(pad);
+                }
+                let pad = samples[corner - 1];
+                samples[corner..count].fill(pad);
+            }
+            (false, true) => {
+                let ar_len = if above_right {
+                    width.saturating_sub(x + n).min(n)
+                } else {
+                    0
+                };
+                let row = &data[(y - 1) * stride..];
+                let top_len = n + ar_len;
+                samples[corner + 1..corner + 1 + top_len].copy_from_slice(&row[x..x + top_len]);
+                let pad = samples[corner + 1];
+                samples[..=corner].fill(pad);
+                if ar_len < n {
+                    let pad = samples[corner + top_len];
+                    samples[corner + 1 + top_len..count].fill(pad);
+                }
+            }
+            (true, true) => {
+                let bl_len = if below_left {
+                    height.saturating_sub(y + n).min(n)
+                } else {
+                    0
+                };
+                let ar_len = if above_right {
+                    width.saturating_sub(x + n).min(n)
+                } else {
+                    0
+                };
+                copy_left_column(data, stride, x - 1, y, &mut samples[n - bl_len..corner]);
+                if bl_len < n {
+                    let pad = samples[n - bl_len];
+                    samples[..n - bl_len].fill(pad);
+                }
+                let row_start = (y - 1) * stride;
+                samples[corner] = data[row_start + x - 1];
+                let top_len = n + ar_len;
+                samples[corner + 1..corner + 1 + top_len]
+                    .copy_from_slice(&data[row_start + x..row_start + x + top_len]);
+                if ar_len < n {
+                    let pad = samples[corner + top_len];
+                    samples[corner + 1 + top_len..count].fill(pad);
+                }
+            }
+        }
+        Self { n, samples }
+    }
+}
+
+/// Copy `dst.len()` samples down column `col` starting at row `top_row` into
+/// `dst` in reverse order (bottom-up), with a single slice bound check.
+#[inline]
+fn copy_left_column(data: &[u8], stride: usize, col: usize, top_row: usize, dst: &mut [u8]) {
+    let len = dst.len();
+    let end = (top_row + len - 1) * stride + col + 1;
+    let data = &data[..end];
+    let mut offset = top_row * stride + col;
+    for sample in dst.iter_mut().rev() {
+        *sample = data[offset];
+        offset += stride;
     }
 }
 
@@ -754,5 +850,36 @@ mod tests {
         assert_eq!(most_probable(Some(2), Some(2)), [2, 33, 3]);
         assert_eq!(most_probable(Some(34), None.or(Some(34))), [34, 33, 3]);
         assert_eq!(most_probable(None, None), [PLANAR, DC, VERTICAL]);
+    }
+
+    #[test]
+    fn gather_regions_matches_gather_for_all_positions_and_flags() {
+        let plane = ramp_plane();
+        for n in [4usize, 8, 16, 32] {
+            let coords = [0usize, n, 64 - n];
+            for &x in &coords {
+                for &y in &coords {
+                    for below_left in [false, true] {
+                        for above_right in [false, true] {
+                            let expected =
+                                Refs::gather(&plane, (x, y), n, 4, Sides::Uniform, |xn, yn| {
+                                    if xn < x {
+                                        yn < y + n || below_left
+                                    } else {
+                                        xn < x + n || above_right
+                                    }
+                                });
+                            let actual =
+                                Refs::gather_regions(&plane, (x, y), n, below_left, above_right);
+                            assert_eq!(
+                                actual.samples[..=(4 * n)],
+                                expected.samples[..=(4 * n)],
+                                "mismatch at n={n} ({x},{y}) bl={below_left} ar={above_right}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

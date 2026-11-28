@@ -59,7 +59,7 @@ use crate::mvpred::{
     AMVP_CANDIDATES, DEFAULT_MERGE_CANDIDATES, List, ListMotion, MAX_MERGE_CANDIDATES, MergeList,
     Motion, ReferenceDistances, SliceLists, amvp_candidates, candidate_lists,
 };
-use crate::predict::{Refs, Sides, most_probable};
+use crate::predict::{Refs, most_probable};
 use crate::quant;
 use crate::quant::{
     INTER_ROUNDING_512THS, INTRA_ROUNDING_512THS, chroma_qp, hide_signs, largest_zero_coefficient,
@@ -92,7 +92,6 @@ use stress::RandomSyntax;
 
 /// Side of the minimum (4x4) luma transform block: the unit of z-scan
 /// availability (§6.4.1).
-const MIN_TB_SIDE: usize = 4;
 /// `max_transform_hierarchy_depth_inter` when inter CUs may split their
 /// transforms: two levels keep every CU within `syntax::MAX_TUS` units.
 const MAX_INTER_TRANSFORM_DEPTH: u8 = 2;
@@ -2886,22 +2885,19 @@ impl HevcBackend {
         // Chroma positions map to luma at twice the coordinates (4:2:0).
         let scale = usize::from(plane != PlaneIndex::Y);
         let (lx, ly) = (x << scale, y << scale);
-        // Availability is per 4x4 luma block: 4 luma or 2 chroma samples.
-        let unit = MIN_TB_SIDE >> scale;
         // One z-scan test per neighbouring region instead of one per unit:
         // exact; Fast instructions fall 1.0% per P frame and 3.8% per key
         // frame (callgrind, crowd09 QP 47).
         // The block's own left and above neighbours always precede it
         // ([`ReferenceAvailability`]), so one answer covers each of those
-        // sides: exact.
+        // sides and each extension (below-left, above-right) is uniform: exact.
         let availability = self.grid.reference_availability(lx, ly, n << scale);
-        Refs::gather(
+        Refs::gather_regions(
             recon.plane(plane),
             (x, y),
             n,
-            unit,
-            Sides::Uniform,
-            |xn, yn| availability.at(xn << scale, yn << scale),
+            availability.below_left(),
+            availability.above_right(),
         )
     }
 
