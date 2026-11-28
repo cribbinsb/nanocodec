@@ -66,6 +66,10 @@ Used in `crates/nc-dsp`:
   (`av1/common/cfl.{c,h}`). Golden hashes in
   `crates/nc-checkasm/tests/av1_block_intra_golden.rs` come from libaom's
   `reconintra.c` builders and `cfl.c`.
+- `src/cfl_sse/mod.rs`: rounded absolute-value multiply for AV1 CfL
+  scaling, following `av1/common/x86/cfl_avx2.c` and
+  `av1/common/arm/cfl_neon.c`. The encoder's SSE search shares one
+  scaled delta for both signs of a slope.
 - `src/av1_inverse/`: the inverse ADST4/8/16 butterflies, identity scales,
   sine constants (`av1/common/av1_inv_txfm1d.c`, `av1_txfm.c`) and the 2-D
   rounding, clamping, flips and 64-point zero-out of `inv_txfm2d_add_c`

@@ -158,7 +158,7 @@ crates, scalar.
 | VP9 D45..D207, TM | `vp9_intra/rows.rs`, `reference.rs` | S A2 N W (autovec) | border + rows | VP9 0.9 / 0.6 | fixed 8 angles; D45 tail and above-right padding differ from H.264 | **Merge with H.264** (padding rule parameter) |
 | H.264 plane, VP9 TM | `nc-h264/src/predict.rs:183`, `vp9_intra/rows.rs:66` | S | | small | unique | Keep |
 | [1 2 1] reference filter | `nc-hevc/src/predict.rs:241`, `nc-vvc/src/intra.rs:280` | S (codec crates) | | in HEVC `intra_refs` 1.6 / 1.8 | identical HEVC/VVC | **Move to nc-dsp, share** |
-| AV1 CfL | `nc-av1/src/cfl.rs` | S | | small | AV1 model | Keep (VVC CCLM is decoder-only) |
+| AV1 CfL | `nc-dsp/src/cfl_sse/mod.rs` | S A2 A5 N W | Shared Q15 delta and error-domain clipping for both slope signs | Measured on AV1 key search | AV1's exhaustive SSE order | VVC CCLM has no matching encoder search |
 
 ## 5. Motion compensation
 
