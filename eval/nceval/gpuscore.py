@@ -829,12 +829,16 @@ def round_marker(prebuilt: Path) -> Path:
 
 
 def first_requests(spec: list[dict], directory: Path) -> list[dict]:
-    """The batch's first round: every command, unseeded, skipping the streams its prebuilt
-    directory already holds (a retry)."""
+    """The batch's first round: every command, unseeded, but a retry: a command whose
+    prebuilt directory already holds an earlier attempt's streams is left out, and asks
+    for a round of its own only for points still missing (`ensure`). Until 2026-11-28 a
+    retry holding all its streams still ran a whole round (3 min) to code nothing."""
     requests = []
     for index, entry in enumerate(spec):
         prebuilt = Path(entry["env"][PREBUILT_ENV])
         prebuilt.mkdir(parents=True, exist_ok=True)
+        if done_keys(prebuilt):
+            continue
         seed, have = directory / f"seed-{index}", directory / f"have-{index}.txt"
         seed.mkdir(exist_ok=True)
         have.write_text("".join(f"{k}\n" for k in done_keys(prebuilt)))

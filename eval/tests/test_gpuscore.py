@@ -658,3 +658,15 @@ def test_points_are_scored_as_their_streams_arrive_while_a_round_is_in_flight(tm
     monkeypatch.setattr(rounds, "_round", lambda: rounded.append(1) or here.add("c"))
     assert list(rounds.ready_order(jobs, missing_of)) == [1, 0, 2]
     assert rounded == [1]
+
+
+def test_a_retry_holding_its_streams_runs_no_first_round(tmp_path):
+    """2026-11-28: a retry with all 164 of its streams kept still ran a 3-min round."""
+    def entry(name):
+        return {"env": {gpuscore.PREBUILT_ENV: str(tmp_path / name / "prebuilt"),
+                        gpuscore.ROUND_COMMAND_ENV: json.dumps(["python3", name])}}
+    kept = tmp_path / "retry" / "prebuilt" / "k"
+    kept.mkdir(parents=True)
+    (kept / "point.done").write_text("")
+    requests = gpuscore.first_requests([entry("retry"), entry("fresh")], tmp_path)
+    assert [r["command"] for r in requests] == [["python3", "fresh"]]
