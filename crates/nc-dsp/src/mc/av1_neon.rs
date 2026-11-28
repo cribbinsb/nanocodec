@@ -32,10 +32,10 @@ mod horizontal_dot;
 use super::horizontal_i8mm;
 mod vertical_dot;
 
-use super::neon_dotprod::{DOT_PIXEL_BIAS, DotFilter};
+use super::neon_dotprod::{DOT_PIXEL_BIAS, DotFilter, GATHER, dot_lane, unsigned_dot_lane};
 use super::{
-    AnyTaps, Av1Family, Av1MixedFns, ConvolveFn, OuterTaps, PrepFn, SeparableTaps, TAP_CENTRE,
-    TAPS, TapPair, halved, slide,
+    AV1_POSITIONS, AnyTaps, Av1Family, Av1MixedFns, ConvolveFn, OuterTaps, PrepFn, SeparableTaps,
+    TAP_CENTRE, TAPS, TapPair, halved, slide,
 };
 use core::arch::aarch64::{
     int16x8_t, int32x4_t, vcombine_s16, vdupq_n_s16, vdupq_n_s32, vget_high_s16, vget_lane_u32,
@@ -49,7 +49,7 @@ const LANES: usize = 8;
 /// The `put` kernels of family `F` by width class (4 to 64).
 pub(crate) fn put_fns<F: Av1Family>() -> [ConvolveFn; 5] {
     [
-        put::<F, 4>,
+        put_short::<F, false>,
         put::<F, 8>,
         put::<F, 16>,
         put::<F, 32>,
@@ -60,7 +60,7 @@ pub(crate) fn put_fns<F: Av1Family>() -> [ConvolveFn; 5] {
 /// The `prep` kernels of family `F` by width class (4 to 64).
 pub(crate) fn prep_fns<F: Av1Family>() -> [PrepFn; 5] {
     [
-        prep::<F, 4>,
+        prep_short::<F, false>,
         prep::<F, 8>,
         prep::<F, 16>,
         prep::<F, 32>,
@@ -73,14 +73,14 @@ pub(super) fn i8mm_fns<F: Av1Family>() -> ([ConvolveFn; 5], [PrepFn; 5]) {
     debug_assert!(F::OUTER_ZERO);
     (
         [
-            put::<F, 4>,
+            put_short::<F, true>,
             put_i8mm::<F, 8>,
             put_i8mm::<F, 16>,
             put_i8mm::<F, 32>,
             put_i8mm::<F, 64>,
         ],
         [
-            prep::<F, 4>,
+            prep_short::<F, true>,
             prep_i8mm::<F, 8>,
             prep_i8mm::<F, 16>,
             prep_i8mm::<F, 32>,
@@ -97,6 +97,10 @@ trait Output {
     fn check(&self, width: usize, height: usize);
     /// The horizontal dot sum including its pixel and rounding biases.
     unsafe fn horizontal(&mut self, row: usize, col: usize, t: int16x8_t);
+    /// The vertical-only rounding carried in the four-wide dot accumulators.
+    const VERTICAL_PAIR_BIAS: i32;
+    /// Two four-wide rows, packed after adding the rounding bias.
+    unsafe fn short_pair(&mut self, row: usize, sum: int16x8_t);
     /// The unrounded sum of a vertical-only filter.
     unsafe fn vertical(&mut self, row: usize, col: usize, sum: int16x8_t);
     /// The vertical accumulators (outputs 0..4, 4..8) of a 2-D filter.
@@ -129,6 +133,7 @@ impl<const W: usize, const AV1: bool> Put<'_, W, AV1> {
 
 impl<const W: usize, const AV1: bool> Output for Put<'_, W, AV1> {
     const HORIZONTAL_BIAS: i32 = DOT_PIXEL_BIAS + if AV1 { 34 } else { 32 };
+    const VERTICAL_PAIR_BIAS: i32 = 32;
     #[inline]
     fn check(&self, width: usize, height: usize) {
         assert!(
@@ -143,6 +148,21 @@ impl<const W: usize, const AV1: bool> Output for Put<'_, W, AV1> {
         // SAFETY: forwarded from the caller.
         unsafe { self.store(row, col, vshrq_n_s16::<6>(t)) };
     }
+    #[inline]
+    #[target_feature(enable = "neon,dotprod")]
+    unsafe fn short_pair(&mut self, row: usize, sum: int16x8_t) {
+        use core::arch::aarch64::vqshrun_n_s16;
+        let bytes = vreinterpret_u32_u8(vqshrun_n_s16::<6>(sum));
+        // SAFETY: the short filter validated these two four-byte rows.
+        unsafe {
+            let dst = self.dst.as_mut_ptr().add(row * self.stride);
+            dst.cast::<u32>().write_unaligned(vget_lane_u32::<0>(bytes));
+            dst.add(self.stride)
+                .cast::<u32>()
+                .write_unaligned(vget_lane_u32::<1>(bytes));
+        }
+    }
+
     #[inline]
     #[target_feature(enable = "neon,dotprod")]
     unsafe fn vertical(&mut self, row: usize, col: usize, sum: int16x8_t) {
@@ -186,6 +206,7 @@ impl<const W: usize, const AV1: bool> Prep<'_, W, AV1> {
 
 impl<const W: usize, const AV1: bool> Output for Prep<'_, W, AV1> {
     const HORIZONTAL_BIAS: i32 = if AV1 { DOT_PIXEL_BIAS + 2 } else { 0 };
+    const VERTICAL_PAIR_BIAS: i32 = 2;
     #[inline]
     fn check(&self, width: usize, height: usize) {
         assert!(
@@ -200,6 +221,22 @@ impl<const W: usize, const AV1: bool> Output for Prep<'_, W, AV1> {
         // SAFETY: forwarded from the caller.
         unsafe { self.store(row, col, if AV1 { vshrq_n_s16::<2>(t) } else { t }) };
     }
+    #[inline]
+    #[target_feature(enable = "neon,dotprod")]
+    unsafe fn short_pair(&mut self, row: usize, sum: int16x8_t) {
+        let words = if AV1 { vshrq_n_s16::<2>(sum) } else { sum };
+        // SAFETY: the short filter validated these two four-word rows.
+        unsafe {
+            let dst = self.dst.as_mut_ptr().add(row * self.stride);
+            if self.stride == 4 {
+                vst1q_s16(dst, words);
+            } else {
+                vst1_s16(dst, vget_low_s16(words));
+                vst1_s16(dst.add(self.stride), vget_high_s16(words));
+            }
+        }
+    }
+
     #[inline]
     #[target_feature(enable = "neon,dotprod")]
     unsafe fn vertical(&mut self, row: usize, col: usize, sum: int16x8_t) {
@@ -349,6 +386,177 @@ unsafe fn prep_i8mm<F: Av1Family, const W: usize>(
         } else {
             let mut out = Prep::<W> { dst, stride: ds };
             filter_i8mm::<F, W, _>(src, ss, h, (fx, fy), &mut out);
+        }
+    }
+}
+
+/// # Safety
+/// The dispatch table checked the ISA. Prediction views or sample-buffer
+/// validation cover the source window, output and fractional positions.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn put_short<F: Av1Family, const I8MM: bool>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    fx: usize,
+    fy: usize,
+) {
+    let mut output = Put::<4> {
+        dst: &mut *dst,
+        stride: ds,
+    };
+    // SAFETY: both routes receive the same checked table inputs.
+    unsafe {
+        if !filter_short::<F, _, I8MM>((src, ss), h, (fx, fy), &mut output) {
+            put::<F, 4>(src, ss, dst, ds, h, fx, fy);
+        }
+    }
+}
+
+/// # Safety
+/// As for `put_short`, with an i16 destination.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn prep_short<F: Av1Family, const I8MM: bool>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [i16],
+    ds: usize,
+    h: usize,
+    fx: usize,
+    fy: usize,
+) {
+    let mut output = Prep::<4> {
+        dst: &mut *dst,
+        stride: ds,
+    };
+    // SAFETY: both routes receive the same checked table inputs.
+    unsafe {
+        if !filter_short::<F, _, I8MM>((src, ss), h, (fx, fy), &mut output) {
+            prep::<F, 4>(src, ss, dst, ds, h, fx, fy);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn filter_short<F: Av1Family, O: Output, const I8MM: bool>(
+    (src, ss): (&[u8], usize),
+    h: usize,
+    (fx, fy): (usize, usize),
+    out: &mut O,
+) -> bool {
+    // SAFETY: the dispatch caller checked the complete width-four footprints.
+    unsafe {
+        if fy == 0 && (1..AV1_POSITIONS).contains(&fx) && h != 0 && h.is_multiple_of(2) {
+            horizontal_short_dot::<O, I8MM>(src, ss, h, F::taps(4, fx), out);
+        } else if fx == 0 && (1..AV1_POSITIONS).contains(&fy) && h >= 4 && h.is_multiple_of(2) {
+            vertical_short_dot::<O, I8MM>(src, ss, h, F::taps(h, fy), out);
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn vertical_short_dot<O: Output, const I8MM: bool>(
+    src: &[u8],
+    ss: usize,
+    h: usize,
+    taps: &[i16; 8],
+    out: &mut O,
+) {
+    #[cfg(debug_assertions)]
+    {
+        check_window::<4>(src, ss, h);
+        out.check(4, h);
+    }
+    // SAFETY: the checked source and destination cover all rows. Height is
+    // even and at least four; four-row filters use the short coefficient set.
+    unsafe {
+        if h == 4 {
+            vertical_dot::short_4x4::<O, I8MM>(src.as_ptr(), ss, taps, out);
+        } else {
+            vertical_dot::paired_4x_n::<O, I8MM>(src.as_ptr(), ss, h, taps, out);
+        }
+    }
+}
+
+/// dav1d's packed four-wide horizontal dot schedule. I8MM consumes the
+/// unsigned source directly. SDOT restores the 128×64 pixel bias.
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn horizontal_short_dot<O: Output, const I8MM: bool>(
+    src: &[u8],
+    ss: usize,
+    h: usize,
+    taps: &[i16; 8],
+    out: &mut O,
+) {
+    use core::arch::aarch64::{vld1q_u8, vreinterpretq_s16_s32, vuzp1q_s16};
+    #[cfg(debug_assertions)]
+    {
+        check_window::<4>(src, ss, h);
+        out.check(4, h);
+    }
+    // SAFETY: the eight-byte inputs and both output rows were checked.
+    // The caller supplies dotprod and, when selected, I8MM.
+    unsafe {
+        let taps = short_dot_taps(taps);
+        let gather = vld1q_u8(GATHER[0].as_ptr());
+        let bias = if I8MM {
+            O::HORIZONTAL_BIAS - DOT_PIXEL_BIAS
+        } else {
+            O::HORIZONTAL_BIAS
+        };
+        let sum = vdupq_n_s32(bias);
+        let first = src.as_ptr().add(TAP_CENTRE * ss + 2);
+        for row in (0..h).step_by(2) {
+            let source = first.add(row * ss);
+            let a = short_dot4::<I8MM>(source, gather, sum, taps);
+            let b = short_dot4::<I8MM>(source.add(ss), gather, sum, taps);
+            let both = vuzp1q_s16(vreinterpretq_s16_s32(a), vreinterpretq_s16_s32(b));
+            out.short_pair(row, both);
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn short_dot_taps(taps: &[i16; 8]) -> core::arch::aarch64::int8x8_t {
+    use core::arch::aarch64::{vext_s8, vld1q_s16, vshrn_n_s16};
+    // SAFETY: the tap array contains eight signed words and the caller has NEON.
+    unsafe {
+        let bytes = vshrn_n_s16::<1>(vld1q_s16(taps.as_ptr()));
+        vext_s8::<2>(bytes, bytes)
+    }
+}
+
+#[inline(always)]
+unsafe fn short_dot4<const I8MM: bool>(
+    source: *const u8,
+    gather: core::arch::aarch64::uint8x16_t,
+    sum: int32x4_t,
+    taps: core::arch::aarch64::int8x8_t,
+) -> int32x4_t {
+    use core::arch::aarch64::{
+        vcombine_u8, vdup_n_u8, vdupq_n_u8, veorq_u8, vld1_u8, vqtbl1q_u8, vreinterpretq_s8_u8,
+    };
+    // SAFETY: four outputs use seven of the eight checked bytes. The selected
+    // dot-product ISA is enabled by the caller.
+    unsafe {
+        let bytes = vcombine_u8(vld1_u8(source), vdup_n_u8(0));
+        let rows = vqtbl1q_u8(bytes, gather);
+        if I8MM {
+            unsigned_dot_lane::<0>(sum, rows, taps)
+        } else {
+            dot_lane::<0>(
+                sum,
+                vreinterpretq_s8_u8(veorq_u8(rows, vdupq_n_u8(128))),
+                taps,
+            )
         }
     }
 }
