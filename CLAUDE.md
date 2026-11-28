@@ -7,6 +7,13 @@
 > same question. If it does, do that instead. Never run a check because a rule names
 > it when common sense says it is oversized, redundant or not needed. Where a rule
 > below conflicts with this, this wins.
+>
+> **Plan before launch, not after (owner, 2026-11-28).** Efficiency is designed in up front,
+> never chased afterwards. Every brief and every job launch states its plan first: what
+> question it answers, the smallest check that answers it, and its expected encodes,
+> boxes, wall time and $. Tools refuse a job with no expected wall time, and alert when a
+> job runs past twice its expectation. Anything expected over 15 min or $2 gets a
+> one-line justification of why a smaller check will not do.
 
 Start here: `docs/STATUS.md` (where things stand), `docs/PROCEDURES.md` (how to
 build, measure, profile, and the multi-agent rules), `docs/handoff/` (per-area
