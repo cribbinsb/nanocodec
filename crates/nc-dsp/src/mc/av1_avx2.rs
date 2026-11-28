@@ -444,32 +444,23 @@ unsafe fn put_with<'t, const W: usize, Z: OuterTaps, X: WidePasses>(
     // taps use 3 pairs from tap 1, others 4 from tap 0.
     unsafe {
         if Z::OUTER_ZERO {
-            put_taps::<X, W, 3, _, Av1Rounding, TAP_CENTRE>(
+            put_taps::<X, W, 3, _, Av1Rounding, TAP_CENTRE, TAPS>(
                 window,
-                1,
                 out,
                 h,
                 (frac_x, frac_y),
-                av1_taps(taps()),
+                taps(),
             );
         } else {
-            put_taps::<X, W, 4, _, Av1Rounding, TAP_CENTRE>(
+            put_taps::<X, W, 4, _, Av1Rounding, TAP_CENTRE, TAPS>(
                 window,
-                0,
                 out,
                 h,
                 (frac_x, frac_y),
-                av1_taps(taps()),
+                taps(),
             );
         }
     }
-}
-
-/// The AV1 taps of both directions as slices ([`put_taps`] takes any
-/// filter length).
-#[inline]
-fn av1_taps((h_taps, v_taps): TapPair<'_>) -> (&[i16], &[i16]) {
-    (h_taps, v_taps)
 }
 
 /// The HEVC/VVC separable prediction (`T`'s `N`-tap table, `N` 8 or 4) of
@@ -512,7 +503,7 @@ pub(super) unsafe fn separable<
         dst: dst.as_mut_ptr(),
         stride: dst_stride,
     };
-    let taps = (&T::TABLE[frac_x][..], &T::TABLE[frac_y][..]);
+    let taps = (&T::TABLE[frac_x], &T::TABLE[frac_y]);
     // SAFETY: AVX2 is enabled; the window covers h + N - 1 rows of W + N -
     // 1 samples and the destination h rows of W (checked above); every
     // path reads rows and columns 0..h + N - 1 / 0..W + N - 1 of the
@@ -529,18 +520,16 @@ pub(super) unsafe fn separable<
                 h,
             );
         } else if N == TAPS {
-            put_taps::<X, W, 4, _, SeparableRounding, TAP_CENTRE>(
+            put_taps::<X, W, 4, _, SeparableRounding, TAP_CENTRE, N>(
                 window,
-                0,
                 out,
                 h,
                 (frac_x, frac_y),
                 taps,
             );
         } else {
-            put_taps::<X, W, 2, _, SeparableRounding, SHORT_CENTRE>(
+            put_taps::<X, W, 2, _, SeparableRounding, SHORT_CENTRE, N>(
                 window,
-                0,
                 out,
                 h,
                 (frac_x, frac_y),
@@ -630,22 +619,20 @@ unsafe fn prep_with<'t, const W: usize, Z: OuterTaps, X: WidePasses>(
                 (W, h),
             );
         } else if Z::OUTER_ZERO {
-            put_taps::<X, W, 3, _, Av1Rounding, TAP_CENTRE>(
+            put_taps::<X, W, 3, _, Av1Rounding, TAP_CENTRE, TAPS>(
                 window,
-                1,
                 out,
                 h,
                 (frac_x, frac_y),
-                av1_taps(taps()),
+                taps(),
             );
         } else {
-            put_taps::<X, W, 4, _, Av1Rounding, TAP_CENTRE>(
+            put_taps::<X, W, 4, _, Av1Rounding, TAP_CENTRE, TAPS>(
                 window,
-                0,
                 out,
                 h,
                 (frac_x, frac_y),
-                av1_taps(taps()),
+                taps(),
             );
         }
     }
@@ -766,8 +753,8 @@ impl Sink for PrepOut {
     }
 }
 
-/// [`put`] with `P` tap pairs, the first tap `lead` samples into the
-/// window.
+/// [`put`] with the middle `P` pairs of an `N`-tap filter. The table
+/// extent and first active tap are fixed for each kernel.
 #[target_feature(enable = "avx2")]
 #[inline]
 unsafe fn put_taps<
@@ -777,14 +764,15 @@ unsafe fn put_taps<
     S: Sink,
     R: Rounding,
     const C: usize,
+    const N: usize,
 >(
     window: Window,
-    lead: usize,
     out: S,
     h: usize,
     (frac_x, frac_y): (usize, usize),
-    (h_taps, v_taps): (&[i16], &[i16]),
+    (h_taps, v_taps): (&[i16; N], &[i16; N]),
 ) {
+    let lead = N / 2 - P;
     // SAFETY: each path keeps to the window and destination `put` checked.
     unsafe {
         match (frac_x, frac_y, W <= HALF) {
