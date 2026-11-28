@@ -183,8 +183,25 @@ CPU within the rung's front slope k, net = L1 J + k x mean dCPU):
 | slow | -0.88 | 0.08 x 3.07 = +0.25 | -0.63 | adopted |
 | slower (+ rectangles) | -0.75 | 0.08 x 5.9 = +0.47 | -0.28 | adopted |
 
-The layered presets (l2/l3) pin the old values (not screened). The long windows of veryfast, slow
-and slower run after landing.
+The layered presets (l2/l3) pin the old values (not screened). Landed 519034459 (07:20);
+`preset_identity` against 8afabe626: veryfast, fast, medium, slow, slower change, faster and the
+layered presets identical (45/90). Landing conformance at 2c49590c4: 725/725 streams bit-exact in
+every decoder (the first verify at 519034459 failed 17 streams on "Disk quota exceeded": this
+study's long-window runs had filled the build box's /tmp tmpfs; `kwin.py` now writes under the
+job's own directory).
+
+Long windows after landing, same 12 clips and protocol:
+
+| rung | J % [90 % CI] | clips worse |
+|---|---|---|
+| veryfast | -0.72 [-1.06, -0.40] | 1 of 12 |
+| slow | -0.46 [-0.78, -0.17] | 2 of 12 |
+| slower (+ rectangles) | -0.81 [-1.20, -0.45] | 1 of 12 |
+
+Every adopted rung is BETTER on its long windows.
+
+AWS: about $5 of the $20 cap (quick screens ~$0.4, the stopped train rounds' CPU boxes and warm
+boxes ~$3, build-box share ~$1).
 
 ## 5. Not done, next
 
