@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import cbr, jreal, pool, realuse, screen, stages, tune  # noqa: E402
+from nceval import interval, cbr, jreal, pool, realuse, screen, stages, tune  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import Paths  # noqa: E402
 from nceval.gatepolicy import PointCheck  # noqa: E402
@@ -123,7 +123,9 @@ def test_adopt_runs_the_three_levels_on_disjoint_draws_without_decoding(pool_wor
     fake = FakeMeasure({"nanocodec-h264@candidate": 0.85})
     result = run(world, fake, clips="adopt")
     assert [s["stage"] for s in result["stages"]] == ["quick", "adopt", "final"]
-    assert result["decision"] == "better"
+    # no CPU charge: every level runs, but a quality gain alone is never adopted
+    assert result["levels"]["final"]["decision"] == interval.QUALITY_ONLY
+    assert result["decision"].startswith("not adopted")
     assert result["levels"]["final"]["hi"] < 0 and result["levels"]["quick"]["n"] == 24
     assert result["draw"]["rotation"] == "test-day"
     measured = {c for _, c, *_ in main_calls(fake)}

@@ -78,6 +78,8 @@ from .interval import ADOPT_MIN_GAIN_PCT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEDGER = REPO_ROOT / "eval" / "results" / "levers.jsonl"
+#: x86_how of a screen row whose CPU was not charged (kept, so the ledger shows it).
+CPU_MISSING = "missing: no CPU charge (quality only)"
 SPOOL_ENV = "NC_LEVERS_SPOOL"
 FIELDS = ("id", "codec", "base", "base_params", "base_values", "rate", "overrides", "change",
           "level", "draw", "n", "frames", "j", "lo", "hi", "psnr", "vmaf", "msssim", "xpsnr",
@@ -372,7 +374,7 @@ def stage_row(stage: dict, rate: str, clips, common: dict) -> dict:
                     f"{stage['stage']}", draw=clips, n=n or len(stage.get("per_clip") or {}),
                     frames=stage.get("frames"), j=j, **metrics, guards=verdict.get("guards"),
                     x86_pct=dcpu, x86_how="--dcpu given to the screen" if dcpu is not None
-                    else None, k=verdict.get("k_cpu"), verdict=stage.get("decision"))
+                    else CPU_MISSING, k=verdict.get("k_cpu"), verdict=stage.get("decision"))
 
 
 def levels_rows(result: dict, common: dict) -> list[dict]:
@@ -392,7 +394,7 @@ def levels_rows(result: dict, common: dict) -> list[dict]:
             n=stats.get("n"), frames=frames,
             j=unshift(stats.get("mean")), lo=unshift(stats.get("lo")), hi=unshift(stats.get("hi")),
             **metrics_of(stage.get("summary") or {}), guards=stats.get("guards"),
-            x86_pct=dcpu, x86_how="--dcpu given to the screen" if dcpu is not None else None,
+            x86_pct=dcpu, x86_how="--dcpu given to the screen" if dcpu is not None else CPU_MISSING,
             k=k, verdict=stats.get("decision")))
     return rows
 

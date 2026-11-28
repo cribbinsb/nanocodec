@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-SCRIPTS = ("tools/dev/land.sh", "tools/dev/cargo-capped.sh")
+SCRIPTS = ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/land_priced.py")
 #: The plan every candidate gets (land_scope.py format): no Rust, nothing to compile.
 PLAN = "rust none\\ntouched\\npython\\nshell"
 LAND_TIMEOUT_SECONDS = 25

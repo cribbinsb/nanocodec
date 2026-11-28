@@ -133,6 +133,7 @@ main() {
             printf '== land %s on %s %s\n' "$branch" "$target" "${base:0:9}"
             revert_guard "$base"
             train_guard "$base"
+            priced_guard "$base"
             pre_land_checks "$base"
         elif touches_same_files "$checked_base" "$base"; then
             printf '== %s moved in files %s changes: checking again\n' "$target" "$branch"
@@ -255,6 +256,17 @@ train_guard() {
     fi
     printf '%s\n' "$found" >&2
     die "refused: nceval.train guards tripped without a justification (above)"
+}
+
+# A preset or parameter-default change lands only with a `Priced:` (its CPU charge) or
+# `Exact:` (identical streams) line (tools/dev/land_priced.py; 2026-11-28: changes
+# adopted on quality alone, with a missing CPU charge scored as 0 %, slowed the front).
+priced_guard() {
+    local found status=0
+    found=$(python3 tools/dev/land_priced.py "$1" 2>&1 >/dev/null) || status=$?
+    ((status == 0)) && return 0
+    printf '%s\n' "$found" >&2
+    die "refused: a preset or default change without a priced verdict (above)"
 }
 
 #: Author of the commits land.sh makes on a lander's branch (regenerated files).

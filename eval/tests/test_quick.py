@@ -19,6 +19,15 @@ def test_quick_verdict_kills_on_the_probe_pulse_and_class():
     assert all(r.startswith("1/300: ") for r in reasons)  # a loss at either share kills
 
 
+def test_quick_without_a_cpu_charge_is_quality_only():
+    l1 = {"decision": "continue", "mean": -0.5, "lo": -0.8, "hi": -0.2, "n": 24,
+          "confidence": 0.9, "priced": False}
+    probe = {"mean": -0.4, "lo": -0.7, "hi": -0.1, "n": 6, "confidence": 0.9, "pulse": 0.0,
+             "pulse_max": 0.1, "classes": {"static": -0.4}, "priced": False}
+    decision, reasons = quick.verdict(l1, {150: probe, 300: probe})
+    assert decision == quick.QUALITY_ONLY and "no CPU charge" in reasons[0]
+
+
 def test_overlay_names_check_against_their_registered_parameter():
     # light.* (light superblocks) is an overlay like nonbase.* and key.*: tuned fast-rung
     # points set it, and stage 1 refused them as unknown until 2026-11-23

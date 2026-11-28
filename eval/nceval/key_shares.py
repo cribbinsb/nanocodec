@@ -137,7 +137,8 @@ def combined_stats(per_share: dict[int, dict]) -> dict:
     stats = [s for s in per_share.values() if s.get("mean") is not None]
     result = {"n": sum(s.get("n", 0) for s in per_share.values()),
               "confidence": interval.CONFIDENCE, "mean": None, "lo": None, "hi": None,
-              "shares": len(per_share)}
+              "shares": len(per_share),
+              "priced": all(s.get("priced", True) for s in per_share.values())}
     if len(stats) != len(per_share) or not stats:
         return result
     mean = sum(s["mean"] for s in stats) / len(stats)

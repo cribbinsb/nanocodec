@@ -41,6 +41,13 @@ ADOPT_MIN_GAIN_PCT = 0.05
 #: the J deltas of identical points are 0 up to summation rounding (about 1e-14).
 IDENTICAL_PCT = 1e-9
 WORSE, BETTER, AMBIGUOUS, CONTINUE = "worse", "better", "ambiguous", "continue"
+#: The decision of a screen whose CPU was not charged at a non-zero k (owner, 2026-11-28:
+#: from 11-24 to 11-28 every quick ran without a charge, a missing dCPU scored as 0 %, and
+#: CPU-costly changes were adopted on quality alone; docs/analysis/front-regression-rca-
+#: 2026-11-28.md). It ranks; it never adopts or continues. WORSE still stops.
+QUALITY_ONLY = "quality-only (unpriced: no CPU charge, not an adoption verdict)"
+#: Printed beside a J that carries no CPU charge.
+UNPRICED_LABEL = "UNPRICED"
 NEUTRAL = "neutral"
 
 
@@ -57,7 +64,16 @@ def clip_j(row: dict, dcpu_pct: float | None, k_cpu: float,
     else:
         full, low = row.get("quality"), row.get("quality_low")
         quality = None if full is None or low is None else (full + low) / 2
-    return None if quality is None else quality + k_cpu * (dcpu_pct or 0.0)
+    if quality is None:
+        return None
+    # A missing dCPU is not 0 %: the value is then the quality alone, and `interval`
+    # marks the result unpriced (`priced`), which `decide` never adopts.
+    return quality if dcpu_pct is None else quality + k_cpu * dcpu_pct
+
+
+def priced(dcpu_pct: float | None, k_cpu: float) -> bool:
+    """Whether a J carries its CPU charge: measured, or nothing to charge (k = 0)."""
+    return dcpu_pct is not None or k_cpu == 0
 
 
 def balanced_mean(values: list[tuple[str, float]]) -> float:
@@ -73,7 +89,8 @@ def interval(per_clip: dict[str, dict], dcpu_pct: float | None, k_cpu: float) ->
     scored = sorted((name, row["class"], clip_j(row, dcpu_pct, k_cpu))
                     for name, row in per_clip.items())
     scored = [(name, cls, j) for name, cls, j in scored if j is not None]
-    result = {"n": len(scored), "confidence": CONFIDENCE, "mean": None, "lo": None, "hi": None}
+    result = {"n": len(scored), "confidence": CONFIDENCE, "mean": None, "lo": None, "hi": None,
+              "priced": priced(dcpu_pct, k_cpu)}
     if not scored:
         return result
     groups = resampling_groups([(cls, j) for _, cls, j in scored])
@@ -128,6 +145,8 @@ def decide(stats: dict, final: bool) -> str:
         return NEUTRAL if final else CONTINUE
     if stats["lo"] > STOP_LOWER_PCT:
         return WORSE
+    if not stats.get("priced", True):
+        return QUALITY_ONLY
     if not final:
         return CONTINUE
     if stats["mean"] < -ADOPT_MIN_GAIN_PCT and stats["hi"] < 0:
@@ -139,8 +158,9 @@ def decide(stats: dict, final: bool) -> str:
 def describe(stats: dict) -> str:
     if stats["mean"] is None:
         return f"J n/a (n={stats['n']})"
+    unpriced = "" if stats.get("priced", True) else f" {UNPRICED_LABEL} (no CPU charge)"
     return (f"J {stats['mean']:+.2f}% [{stats['lo']:+.2f}, {stats['hi']:+.2f}] "
-            f"{stats['confidence']:.0%} CI, n={stats['n']}")
+            f"{stats['confidence']:.0%} CI, n={stats['n']}{unpriced}")
 
 
 def _stratum(content_class: str) -> str:

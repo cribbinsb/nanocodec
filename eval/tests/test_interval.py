@@ -26,3 +26,21 @@ def test_an_interval_that_crosses_zero_is_not_better_at_l3():
     assert interval.decide(touching, final=True) == interval.AMBIGUOUS
     below = {"mean": -0.08, "lo": -0.15, "hi": -0.01}
     assert interval.decide(below, final=True) == interval.BETTER
+
+
+def test_a_missing_cpu_charge_is_unpriced_not_zero():
+    rows = {f"c{i}": {"class": "static", "bd_j": -1.0 - i / 10} for i in range(6)}
+    unpriced = interval.interval(rows, None, 0.4)
+    assert not unpriced["priced"] and "UNPRICED" in interval.describe(unpriced)
+    # a confident quality gain without its CPU is never adopted or continued
+    assert interval.decide(unpriced, final=True) == interval.QUALITY_ONLY
+    assert interval.decide(unpriced, final=False) == interval.QUALITY_ONLY
+    priced = interval.interval(rows, 1.0, 0.4)
+    assert priced["priced"] and interval.decide(priced, final=True) == interval.BETTER
+    # k = 0 has nothing to charge, so quality alone is the whole verdict
+    assert interval.interval(rows, None, 0.0)["priced"]
+
+
+def test_an_unpriced_screen_still_stops_when_worse():
+    rows = {f"c{i}": {"class": "static", "bd_j": 3.0 + i / 10} for i in range(6)}
+    assert interval.decide(interval.interval(rows, None, 0.4), final=True) == interval.WORSE

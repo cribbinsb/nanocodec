@@ -76,6 +76,9 @@ PROBE_CLASSES = ("static", "lowlight", "bodycam", "drone", "videocall")
 PROBE_PULSE_WORST_DB = 2 * jreal.PULSE_WORST_CLIP_DB
 PROBE_CLASS_KILL_PCT = 2 * jreal.CLASS_GUARD_PCT
 KILL, CONTINUE = "KILL", "CONTINUE"
+#: The verdict of a screen run without --cpu-summary (interval.QUALITY_ONLY): it ranks only;
+#: `nceval.train add` refuses it like a KILL.
+QUALITY_ONLY = "QUALITY-ONLY"
 #: The stage's wall-time limit (minutes): its target is 5, so this is a stall.
 DEADLINE_MINUTES = 20.0
 
@@ -177,7 +180,15 @@ def verdict(l1: dict, probes: dict[int, dict]) -> tuple[str, list[str]]:
         reasons.append(f"L1 confidently worse: {interval.describe(l1)}")
     for period, probe in sorted(probes.items()):
         reasons += [f"1/{period}: {r}" for r in probe_reasons(probe)]
-    return (KILL if reasons else CONTINUE), reasons
+    if reasons:
+        return KILL, reasons
+    unpriced = [name for name, stats in (("L1", l1), *((f"probe 1/{p}", s)
+                                                       for p, s in sorted(probes.items())))
+                if not stats.get("priced", True)]
+    if unpriced:
+        return QUALITY_ONLY, [f"no CPU charge on {', '.join(unpriced)} (--cpu-summary): "
+                              f"{interval.QUALITY_ONLY}"]
+    return CONTINUE, reasons
 
 
 def probe_reasons(probe: dict) -> list[str]:
@@ -418,7 +429,7 @@ def probe_ledger_row(report: dict, common: dict, period, probe: dict, source: st
         n=probe["n"], frames=probe["frames"], j=probe["quality"],
         lo=unshift(probe["lo"]), hi=unshift(probe["hi"]),
         guards=report["reasons"], x86_pct=probe["dcpu"],
-        x86_how=decision_cpu.LEDGER_HOW if probe["dcpu"] is not None else None,
+        x86_how=decision_cpu.LEDGER_HOW if probe["dcpu"] is not None else levers.CPU_MISSING,
         k=report["k"], verdict=report["verdict"], source=source, kind="live")
 
 
