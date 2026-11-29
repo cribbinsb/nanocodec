@@ -1,5 +1,13 @@
 # nanocodec — working rules
 
+> **ABOVE EVERYTHING (owner, 2026-11-29): the end goal and common sense.** The goal is the
+> shipped encoder's measured speed-quality front (and correct, fast decoders) getting better.
+> Keep asking whether the whole effort is actually moving that, end to end, measured the way
+> the benchmark measures it; never lose the wood for the trees by perfecting a step, a tool or
+> a rule while the result is failing. Rules here are aids, not substitutes for judgement: when
+> one does not fit the situation, do the sensible thing and say why. Do not add a new rule
+> for every incident; fix the cause and keep looking at the big picture.
+
 > **OVERRIDING RULE (owner, 2026-11-28): use common sense; time and money are the
 > cost.** Every rule below is a default, not a law. Before launching any job, and while
 > it runs, check that it is an efficient use of time and money: state its size (encodes,
