@@ -38,6 +38,9 @@ const SIDE: usize = 32;
 const INPUT_SHIFT: i32 = crate::codec_txfm::generic::ROW_INPUT_SHIFT;
 const COS_BITS: u32 = 12;
 const Q15_BITS: u32 = 15;
+const RECT_SCALE_FRACTION: i16 = ((crate::av1_forward::SQRT2
+    - (1 << crate::av1_forward::SQRT2_BITS))
+    << (Q15_BITS - crate::av1_forward::SQRT2_BITS)) as i16;
 const HEVC_OUTPUT_SCALE: i32 = 181;
 
 #[derive(Clone, Copy)]
@@ -282,9 +285,6 @@ unsafe fn word_rows<const RASTER: bool>(words: &[Column; SIDE], out: &mut [i16])
 /// its signed word output exactly as the dword driver does.
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
 pub(crate) unsafe fn av1_rect<const WIDTH: usize>(src: &[i16], stride: usize, out: &mut [i16]) {
-    const RECT_SCALE_FRACTION: i16 = ((crate::av1_forward::SQRT2
-        - (1 << crate::av1_forward::SQRT2_BITS))
-        << (Q15_BITS - crate::av1_forward::SQRT2_BITS)) as i16;
     const NARROW: usize = SIDE / 2;
     const { assert!(WIDTH == 16 || WIDTH == 32) };
     let input = src.as_ptr();
@@ -339,6 +339,89 @@ pub(crate) unsafe fn av1_rect<const WIDTH: usize>(src: &[i16], stride: usize, ou
                 let frac = _mm256_mulhrs_epi16(value.0, factor);
                 let scaled = _mm256_adds_epi16(value.0, frac);
                 _mm256_storeu_si256(output.add(c * NARROW).cast(), scaled);
+            }
+        }
+    }
+}
+
+/// 32×64 and 64×32 forward DCTs. The columns use word lanes and retain
+/// their 32 frequencies. Widen the transposed rows before their Q11
+/// graph and its two-bit final shift.
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
+pub(crate) unsafe fn av1_rect64<const WIDTH: usize>(src: &[i16], stride: usize, out: &mut [i16]) {
+    const LONG: usize = 64;
+    const { assert!(WIDTH == SIDE || WIDTH == LONG) };
+    let input = src.as_ptr();
+    let output = out.as_mut_ptr();
+    // SAFETY: the caller checked the complete byte residual block and
+    // supplies the 32×32 kept coefficients. Each word column fits.
+    unsafe {
+        let transposed: [Column; WIDTH] = if WIDTH == SIDE {
+            let columns: [Column; LONG] = core::array::from_fn(|row| {
+                Column(_mm512_loadu_si512(input.add(row * stride).cast()))
+            });
+            let mut first = columns;
+            dct::fdct64_low32(&columns, &mut first, cospi(13), 13);
+            let shifted = core::array::from_fn(|r| {
+                Column(_mm512_mulhrs_epi16(first[r].0, _mm512_set1_epi16(1 << 13)))
+            });
+            let low = transpose(shifted);
+            core::array::from_fn(|r| low[r])
+        } else {
+            let tile = |x| {
+                let columns: [Column; SIDE] = core::array::from_fn(|r| {
+                    Column(_mm512_slli_epi16::<2>(_mm512_loadu_si512(
+                        input.add(r * stride + x).cast(),
+                    )))
+                });
+                let mut first = columns;
+                dct::fdct32(&columns, &mut first, cospi(12), 12);
+                let shifted =
+                    first.map(|v| Column(_mm512_mulhrs_epi16(v.0, _mm512_set1_epi16(1 << 11))));
+                transpose(shifted)
+            };
+            let low = tile(0);
+            let high = tile(SIDE);
+            core::array::from_fn(|r| if r < SIDE { low[r] } else { high[r - SIDE] })
+        };
+        let factor = _mm256_set1_epi16(RECT_SCALE_FRACTION);
+        for row in [0, SIDE / 2] {
+            let line = transposed.map(|v| {
+                let half = if row == 0 {
+                    _mm512_castsi512_si256(v.0)
+                } else {
+                    _mm512_extracti64x4_epi64::<1>(v.0)
+                };
+                I32x16::widen_i16(half)
+            });
+            let mut transformed = line;
+            if WIDTH == SIDE {
+                dct::fdct32(
+                    line.as_slice().try_into().expect("32-point row"),
+                    transformed
+                        .as_mut_slice()
+                        .try_into()
+                        .expect("32-point result"),
+                    cospi(11),
+                    11,
+                );
+            } else {
+                dct::fdct64_low32(
+                    line.as_slice().try_into().expect("64-point row"),
+                    transformed
+                        .as_mut_slice()
+                        .try_into()
+                        .expect("64-point result"),
+                    cospi(11),
+                    11,
+                );
+            }
+            for (col, &v) in transformed[..SIDE].iter().enumerate() {
+                // The positive scale is greater than one. Clipping values
+                // already beyond i16 before applying it preserves saturation.
+                let word = v.round_shift(2).to_sat16();
+                let scaled = _mm256_adds_epi16(word, _mm256_mulhrs_epi16(word, factor));
+                _mm256_storeu_si256(output.add(col * SIDE + row).cast(), scaled);
             }
         }
     }

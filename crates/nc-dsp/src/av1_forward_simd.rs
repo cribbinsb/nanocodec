@@ -331,6 +331,12 @@ pub(crate) unsafe fn avx512(
                 (32, 16) => {
                     return crate::txfm::avx512_forward::av1_rect::<32>(residual, stride, out);
                 }
+                (32, 64) => {
+                    return crate::txfm::avx512_forward::av1_rect64::<32>(residual, stride, out);
+                }
+                (64, 32) => {
+                    return crate::txfm::avx512_forward::av1_rect64::<64>(residual, stride, out);
+                }
                 _ => {}
             }
         }

@@ -490,6 +490,11 @@ fn av1_rect_words_fit_8bit_inputs() {
     }
 
     with_large_stack(|| {
+        let columns64 = |x: &[Gain; 64], y: &mut [Gain; 64]| {
+            dct::fdct64_low32(x, y, cospi(13), 13);
+            y[32..].fill(Gain::zero());
+        };
+        assert!(output_limits(columns64, 64).1 >= 255);
         let columns16 = |x: &[Gain; 16], y: &mut [Gain; 16]| dct::fdct16(x, y, cospi(13), 13);
         let columns32 = |x: &[Gain; 32], y: &mut [Gain; 32]| dct::fdct32(x, y, cospi(12), 12);
         let rows32 = |x: &[Gain; 32], y: &mut [Gain; 32]| dct::fdct32(x, y, cospi(13), 13);

@@ -29,6 +29,14 @@ use core::mem::MaybeUninit;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct I32x16(pub(super) __m512i);
 
+impl I32x16 {
+    #[inline(always)]
+    pub(crate) fn to_sat16(self) -> core::arch::x86_64::__m256i {
+        // SAFETY: these lane values are used only in AVX-512F/BW/VL kernels.
+        unsafe { _mm512_cvtsepi32_epi16(self.0) }
+    }
+}
+
 impl WordPairLanes for I32x16 {
     type Pairs = WordPairs16;
 
@@ -307,7 +315,7 @@ impl I32Lanes for I32x16 {
     fn store_sat16(self, dst: &mut [i16]) {
         let dst = &mut dst[..16];
         // SAFETY: sixteen writable i16 values; this ISA is available.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), _mm512_cvtsepi32_epi16(self.0)) }
+        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), self.to_sat16()) }
     }
 
     #[inline(always)]
@@ -408,6 +416,16 @@ impl I32Lanes for I32x16 {
 pub(crate) struct WordPairs16(__m512i);
 
 impl I32x16 {
+    /// Sign-extend sixteen packed words to the dword transform lanes.
+    ///
+    /// # Safety
+    /// The caller must support AVX-512F.
+    #[target_feature(enable = "avx512f")]
+    #[inline]
+    pub(crate) unsafe fn widen_i16(words: core::arch::x86_64::__m256i) -> Self {
+        Self(_mm512_cvtepi16_epi32(words))
+    }
+
     /// Pair lane values that the HEVC forward range proof keeps in i16.
     #[inline(always)]
     pub(crate) fn word_pairs(self, high: Self) -> WordPairs16 {
