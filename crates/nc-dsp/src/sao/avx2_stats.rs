@@ -97,7 +97,11 @@ pub(super) unsafe fn stats(
     // unusually large checked rectangles so u32 counters cannot wrap.
     let max_samples = u32::MAX as usize;
     let rows = rect.y1 - rect.y0;
-    if width < SMALL_HALF || rows > max_samples / width {
+    if width < SMALL_HALF
+        || rows
+            .checked_mul(width)
+            .is_none_or(|samples| samples > max_samples)
+    {
         // SAFETY: the dispatcher validated the same rectangle and CPU.
         return unsafe {
             super::avx2::stats(src, src_stride, rec, rec_stride, (off_a, off_b), rect)

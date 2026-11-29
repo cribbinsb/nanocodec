@@ -17,6 +17,8 @@ pub(crate) unsafe fn sao_fns() -> SaoFns {
     SaoFns { stats, apply, band }
 }
 
+// Keep the generic fallback out of the packed kernel's LTO stack frame.
+#[inline(never)]
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn stats(
     src: &[u8],
