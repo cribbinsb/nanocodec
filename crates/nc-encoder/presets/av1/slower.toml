@@ -62,5 +62,6 @@ rate.key_level_finer = 3
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-0.78 / -0.37 %).
 rate.key_cap_buffer_first = 0.8
-# quant.trellis_lambda_scale 0.8 (AV1 default since 2026-11-23, medium) not yet screened on this rung.
-quant.trellis_lambda_scale = 0.6
+# quant.trellis_lambda_scale: the AV1 default 0.8 (6da497969, replayed 2026-11-29 on the 11-23
+# baseline; timed dev screen, c8i / c8g: dJ -1.21 / -1.21 %, dCPU +3.50 / +3.22 %,
+# score -0.94 / -0.96).
