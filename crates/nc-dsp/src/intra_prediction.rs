@@ -307,8 +307,8 @@ impl IntraEdges {
         assert!(x + size <= view.width() && y + size <= view.height());
         let (have_above, have_left) = (y > 0, x > 0);
         let mut edges = Self {
-            above: [0; EDGE_LEN],
-            left: [0; EDGE_LEN],
+            above: [DC_NO_NEIGHBOURS - 1; EDGE_LEN],
+            left: [DC_NO_NEIGHBOURS + 1; EDGE_LEN],
             corner: DC_NO_NEIGHBOURS,
             // Directional and smooth predictors never read the DC value.
             dc: IntraDc::Gathered {
@@ -317,54 +317,33 @@ impl IntraEdges {
             },
             size,
         };
-        let edge_len = 2 * size;
-        let reach = |extended: bool| if extended { edge_len } else { size };
-        let data = view.data();
-        let stride = view.stride();
+        let reach = |extended: bool| if extended { 2 * size } else { size };
         if have_above {
-            let row = (y - 1) * stride;
+            let row = view.row(y - 1);
             let limit = (x + reach(extension.above_right) - 1).min(view.width() - 1);
             // The row up to `limit`, then its last sample repeated: a copy
             // and a fill rather than a clamp per sample (the clamped loop
             // was ~0.2% of AV1 Default's instructions, crowd 720p).
-            let (inside, beyond) = edges.above[..edge_len].split_at_mut(limit + 1 - x);
-            inside.copy_from_slice(&data[row + x..=row + limit]);
-            beyond.fill(data[row + limit]);
-        } else {
-            let fill = if have_left {
-                data[y * stride + (x - 1)]
-            } else {
-                DC_NO_NEIGHBOURS - 1
-            };
-            edges.above[..edge_len].fill(fill);
+            let (inside, beyond) = edges.above[..2 * size].split_at_mut(limit + 1 - x);
+            inside.copy_from_slice(&row[x..=limit]);
+            beyond.fill(row[limit]);
         }
         if have_left {
             let limit = (y + reach(extension.below_left) - 1).min(view.height() - 1);
-            let count = limit + 1 - y;
-            let (inside, beyond) = edges.left[..edge_len].split_at_mut(count);
-            // Single slice walk over rows y..=limit at column x - 1, then
-            // repeat the last sample.
-            let first = y * stride + (x - 1);
-            let last = limit * stride + (x - 1);
-            let col = &data[first..=last];
-            let mut at = 0;
-            for sample in inside {
-                *sample = col[at];
-                at += stride;
+            for (i, sample) in edges.left[..2 * size].iter_mut().enumerate() {
+                *sample = view.row((y + i).min(limit))[x - 1];
             }
-            beyond.fill(data[last]);
-        } else {
-            let fill = if have_above {
-                data[(y - 1) * stride + x]
-            } else {
-                DC_NO_NEIGHBOURS + 1
-            };
-            edges.left[..edge_len].fill(fill);
+        }
+        if !have_above && have_left {
+            edges.above.fill(view.row(y)[x - 1]);
+        }
+        if !have_left && have_above {
+            edges.left.fill(view.row(y - 1)[x]);
         }
         edges.corner = match (have_above, have_left) {
-            (true, true) => data[(y - 1) * stride + (x - 1)],
-            (true, false) => data[(y - 1) * stride + x],
-            (false, true) => data[y * stride + (x - 1)],
+            (true, true) => view.row(y - 1)[x - 1],
+            (true, false) => view.row(y - 1)[x],
+            (false, true) => view.row(y)[x - 1],
             (false, false) => DC_NO_NEIGHBOURS,
         };
         edges

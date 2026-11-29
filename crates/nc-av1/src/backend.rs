@@ -4935,8 +4935,7 @@ impl Av1Backend {
         if set == IntraModeSet::DcOnly && self.params.keyframe_satd_modes >= 0.5 {
             return self.choose_key_intra_by_satd(block, source, recon);
         }
-        let mut edges = crate::intra::CachedIntraEdges::default();
-        let candidates = self.key_luma_candidates(block, source, recon, set, &mut edges);
+        let candidates = self.key_luma_candidates(block, source, recon, set);
         match candidates.as_slice() {
             // A single candidate needs no pricing (the staged cut may leave
             // one, as SVT-AV1 M8 codes its one SATD winner).
@@ -4944,15 +4943,8 @@ impl Av1Backend {
                 *only
             }
             _ => {
-                self.rd_best_luma(
-                    block,
-                    source,
-                    recon,
-                    &candidates,
-                    &mut edges,
-                    Self::key_mode_bits,
-                )
-                .1
+                self.rd_best_luma(block, source, recon, &candidates, Self::key_mode_bits)
+                    .1
             }
         }
     }
@@ -4968,9 +4960,8 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
         set: IntraModeSet,
-        edges: &mut crate::intra::CachedIntraEdges,
     ) -> Vec<LumaIntra> {
-        let shortlist = self.key_intra_shortlist(block, source, recon, set.modes(), edges);
+        let shortlist = self.key_intra_shortlist(block, source, recon, set.modes());
         let candidates: Vec<LumaIntra> = set
             .modes()
             .iter()
@@ -4983,12 +4974,7 @@ impl Av1Backend {
         }
         let ranked = candidates
             .into_iter()
-            .map(|luma| {
-                (
-                    luma,
-                    self.key_intra_satd_cost_cached(block, source, recon, luma, edges),
-                )
-            })
+            .map(|luma| (luma, self.key_intra_satd_cost(block, source, recon, luma)))
             .collect();
         cut.survivors(ranked)
             .into_iter()
@@ -5011,20 +4997,12 @@ impl Av1Backend {
             // One candidate: its estimate is never compared.
             return vec![(0.0, self.choose_key_intra_by_satd(block, source, recon))];
         }
-        let mut edges = crate::intra::CachedIntraEdges::default();
         let mut ranked: Vec<(f32, LumaIntra)> = self
-            .key_luma_candidates(block, source, recon, set, &mut edges)
+            .key_luma_candidates(block, source, recon, set)
             .into_iter()
             .map(|luma| {
                 let cost = self
-                    .rd_best_luma(
-                        block,
-                        source,
-                        recon,
-                        &[luma],
-                        &mut edges,
-                        Self::key_mode_bits,
-                    )
+                    .rd_best_luma(block, source, recon, &[luma], Self::key_mode_bits)
                     .0;
                 (cost, luma)
             })
@@ -5293,14 +5271,13 @@ impl Av1Backend {
             .collect();
         let keep = self.params.keyframe_intra_rd_candidates.round().max(1.0) as usize;
         let modelled = self.params.keyframe_model_candidates.round() as usize;
-        let mut edges = crate::intra::CachedIntraEdges::default();
         let this = &*self;
         let by_satd = shortlist_intra(std::iter::empty(), pool, modelled.max(keep), |luma| {
-            this.key_intra_satd_cost_cached(block, source, recon, luma, &mut edges)
+            this.key_intra_satd_cost(block, source, recon, luma)
         });
         let winners = if modelled > keep {
             shortlist_intra(std::iter::empty(), by_satd, keep, |luma| {
-                self.key_intra_model_cost(block, source, recon, luma, &mut edges)
+                self.key_intra_model_cost(block, source, recon, luma)
             })
         } else {
             by_satd
@@ -5308,15 +5285,8 @@ impl Av1Backend {
         match winners.as_slice() {
             [only] => *only,
             _ => {
-                self.rd_best_luma(
-                    block,
-                    source,
-                    recon,
-                    &winners,
-                    &mut edges,
-                    Self::key_mode_bits,
-                )
-                .1
+                self.rd_best_luma(block, source, recon, &winners, Self::key_mode_bits)
+                    .1
             }
         }
     }
@@ -5330,14 +5300,13 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
         candidates: &[LumaIntra],
-        edges: &mut crate::intra::CachedIntraEdges,
         mode_bits: impl Fn(&Self, &Block, LumaIntra) -> f32,
     ) -> (f32, LumaIntra) {
         let lambda = self.lambda() * self.params.intra_rate_scale;
         let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
         let mut best = (f32::INFINITY, LumaIntra::DC);
         for &luma in candidates {
-            self.predict_square_luma_intra_cached(block, luma, recon, edges);
+            self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
             let n = block.size();
             let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
             let src = source
@@ -5392,7 +5361,6 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
         base: &[IntraMode],
-        edges: &mut crate::intra::CachedIntraEdges,
     ) -> Vec<LumaIntra> {
         let directional = self.params.keyframe_directional >= 0.5;
         let delta_search = AngleDeltaSearch::from_param(self.params.keyframe_angle_deltas);
@@ -5402,7 +5370,7 @@ impl Av1Backend {
         }
         let mut ranked: Vec<(f32, LumaIntra)> = Vec::new();
         let mut score = |this: &mut Self, luma: LumaIntra| {
-            let cost = this.key_intra_satd_cost_cached(block, source, recon, luma, edges);
+            let cost = this.key_intra_satd_cost(block, source, recon, luma);
             ranked.push((cost, luma));
             cost
         };
@@ -5484,16 +5452,15 @@ impl Av1Backend {
 
     /// Prediction SATD of `luma` on the block plus √λ · its mode bits (the
     /// prediction is written into `recon`, which coding overwrites).
-    fn key_intra_satd_cost_cached(
+    fn key_intra_satd_cost(
         &self,
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
         luma: LumaIntra,
-        edges: &mut crate::intra::CachedIntraEdges,
     ) -> f32 {
         let bit_cost = (self.lambda() * self.params.intra_rate_scale).sqrt();
-        self.intra_prediction_satd_cached(block, source, recon, luma, edges)
+        self.intra_prediction_satd(block, source, recon, luma)
             + bit_cost * self.key_mode_bits(block, luma)
     }
 
@@ -5507,9 +5474,8 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
         luma: LumaIntra,
-        edges: &mut crate::intra::CachedIntraEdges,
     ) -> f32 {
-        self.predict_square_luma_intra_cached(block, luma, recon, edges);
+        self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
         let n = block.size();
         let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
         let src = source
@@ -5550,55 +5516,18 @@ impl Av1Backend {
         })
     }
 
-    /// Prediction SATD of `luma` on the block using cached intra edges (the
-    /// prediction is written into `recon`, which coding overwrites).
-    fn intra_prediction_satd_cached(
+    /// Prediction SATD of `luma` on the block (the prediction is written
+    /// into `recon`, which coding overwrites).
+    fn intra_prediction_satd(
         &self,
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
         luma: LumaIntra,
-        edges: &mut crate::intra::CachedIntraEdges,
     ) -> f32 {
-        self.predict_square_luma_intra_cached(block, luma, recon, edges);
-        let n = block.size();
-        let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
-        let pred = recon
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside reconstruction");
-        self.dsp.satd(size, &src, &pred) as f32
-    }
-
-    /// Predict square luma intra `luma` for `block` into `recon`, reusing
-    /// `edges` across all candidate modes evaluated on the same block.
-    fn predict_square_luma_intra_cached(
-        &self,
-        block: &Block,
-        luma: LumaIntra,
-        recon: &mut Picture,
-        edges: &mut crate::intra::CachedIntraEdges,
-    ) {
-        let (x, y, n) = (block.x, block.y, block.size());
-        if luma == LumaIntra::DC {
-            let value = dc_value(recon.plane(PlaneIndex::Y), x, y, n, y > 0, x > 0);
-            recon
-                .plane_mut(PlaneIndex::Y)
-                .region_mut(x as isize, y as isize, n, n)
-                .expect("blocks lie inside the picture")
-                .fill(value);
-            return;
-        }
-        let cached = edges.get(luma, recon.plane(PlaneIndex::Y), x, y, n);
-        let mut dst = recon
-            .plane_mut(PlaneIndex::Y)
-            .region_mut(x as isize, y as isize, n, n)
-            .expect("blocks lie inside the picture");
-        luma.predict(&self.dsp, cached, &mut dst);
+        self.measure_intra_prediction(block, source, recon, luma, |dsp, size, src, pred| {
+            dsp.satd(size, src, pred) as f32
+        })
     }
 
     /// `measure` of the block's source luma against `luma`'s prediction,

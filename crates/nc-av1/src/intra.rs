@@ -34,37 +34,6 @@ pub struct LumaIntra {
     pub filter: Option<FilterIntraMode>,
 }
 
-/// Per-block cache of the up to two [`IntraEdges`] variants (plain and
-/// extended) shared across all square luma intra modes evaluated on one block.
-#[derive(Default)]
-pub(crate) struct CachedIntraEdges {
-    plain: Option<IntraEdges>,
-    extended: Option<IntraEdges>,
-}
-
-impl CachedIntraEdges {
-    /// Return the cached [`IntraEdges`] for `luma` at `(x, y, size)` in `plane`,
-    /// gathering it at most once per extension kind (`plain` vs `extended`).
-    pub(crate) fn get(
-        &mut self,
-        luma: LumaIntra,
-        plane: &Plane,
-        x: usize,
-        y: usize,
-        size: usize,
-    ) -> &IntraEdges {
-        if luma.needs_extension() {
-            self.extended.get_or_insert_with(|| {
-                let extension = edge_extension(x, y, (size, size));
-                IntraEdges::extended(plane, x, y, size, extension)
-            })
-        } else {
-            self.plain
-                .get_or_insert_with(|| IntraEdges::new(plane, x, y, size))
-        }
-    }
-}
-
 impl LumaIntra {
     /// DC prediction without filter intra.
     pub const DC: Self = Self::plain(IntraMode::Dc);
@@ -110,7 +79,6 @@ impl LumaIntra {
 
     /// The edges of the `size` square at (`x`, `y`) of the luma `plane`
     /// this prediction reads.
-    #[cfg(test)]
     #[must_use]
     pub fn edges(self, plane: &Plane, x: usize, y: usize, size: usize) -> IntraEdges {
         self.subsampled_edges(plane, (x, y), size, 0)

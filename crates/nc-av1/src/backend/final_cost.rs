@@ -33,7 +33,7 @@ use super::p_intra::InterIntraSearch;
 use super::{Av1Backend, Prediction, skip_context, to_av1_mv, to_engine_mv};
 use crate::inter;
 use crate::intra::LumaIntra;
-use crate::predict::{IntraEdges, IntraMode, dc_value};
+use crate::predict::{IntraMode, dc_value};
 use crate::tables::DC_PRED;
 use crate::transform::TxSize;
 
@@ -104,31 +104,9 @@ impl Av1Backend {
         trial.resize(n * n, 0);
         screened.prediction.resize(n * n, 0);
         let mut best = u64::MAX;
-        // All non-DC screened modes (Vertical, Horizontal, Smooth, Paeth) share
-        // the same unextended `IntraEdges`, so gather them once per block.
-        let edges = (modes.len() > 1)
-            .then(|| IntraEdges::new(recon.plane(PlaneIndex::Y), block.x, block.y, n));
         for &mode in modes {
             let luma = LumaIntra::plain(mode);
-            if luma == LumaIntra::DC {
-                let plane = recon.plane(PlaneIndex::Y);
-                trial.fill(dc_value(
-                    plane,
-                    block.x,
-                    block.y,
-                    n,
-                    block.y > 0,
-                    block.x > 0,
-                ));
-            } else {
-                let mut dst =
-                    PlaneViewMut::new(&mut trial, n, n, n).expect("buffer covers the block");
-                luma.predict(
-                    &self.dsp,
-                    edges.as_ref().expect("edges gathered for non-DC modes"),
-                    &mut dst,
-                );
-            }
+            self.predict_intra_luma(recon, block, luma, &mut trial);
             let sse = self.luma_sse(source, block, &trial);
             if sse < best {
                 best = sse;
@@ -231,6 +209,27 @@ impl Av1Backend {
             .expect("block inside source");
         let pred = PlaneView::new(prediction, n, n, n).expect("prediction covers the block");
         u64::from(self.dsp.variance(size, &src, &pred).sse)
+    }
+
+    /// `block`'s luma intra prediction `luma` from `recon` into `out`
+    /// (row-major), as `predict_plane` makes it.
+    fn predict_intra_luma(&self, recon: &Picture, block: &Block, luma: LumaIntra, out: &mut [u8]) {
+        let n = block.size();
+        let plane = recon.plane(PlaneIndex::Y);
+        if luma == LumaIntra::DC {
+            out.fill(dc_value(
+                plane,
+                block.x,
+                block.y,
+                n,
+                block.y > 0,
+                block.x > 0,
+            ));
+            return;
+        }
+        let edges = luma.edges(plane, block.x, block.y, n);
+        let mut dst = PlaneViewMut::new(out, n, n, n).expect("buffer covers the block");
+        luma.predict(&self.dsp, &edges, &mut dst);
     }
 
     /// `block`'s luma prediction from `reference` at `mv` into `out`

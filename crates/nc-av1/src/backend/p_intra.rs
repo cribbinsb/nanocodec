@@ -91,14 +91,12 @@ impl Av1Backend {
         if !searched {
             return InterFrameIntra::Intra(LumaIntra::DC);
         }
-        let mut edges = crate::intra::CachedIntraEdges::default();
-        let shortlist = self.inter_frame_shortlist(block, source, recon, &mut edges);
+        let shortlist = self.inter_frame_shortlist(block, source, recon);
         let (intra_cost, luma) = self.rd_best_luma(
             block,
             source,
             recon,
             &shortlist,
-            &mut edges,
             Self::inter_frame_intra_bits,
         );
         match marked.zip(reference) {
@@ -120,7 +118,6 @@ impl Av1Backend {
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
-        edges: &mut crate::intra::CachedIntraEdges,
     ) -> Vec<LumaIntra> {
         let bit_cost = (self.lambda() * self.params.intra_rate_scale).sqrt();
         let cut = self.intra_stage.cut(false);
@@ -131,7 +128,7 @@ impl Av1Backend {
         };
         let candidates = CANDIDATES.iter().map(|&mode| LumaIntra::plain(mode));
         let ranked = nc_encoder::rank_intra(candidates, keep, |luma| {
-            self.intra_prediction_satd_cached(block, source, recon, luma, edges)
+            self.intra_prediction_satd(block, source, recon, luma)
                 + bit_cost * self.inter_frame_intra_bits(block, luma)
         });
         let ranked = if cut.is_active() {
