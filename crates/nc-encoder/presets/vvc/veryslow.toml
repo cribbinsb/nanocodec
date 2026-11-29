@@ -114,3 +114,8 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+
+# The VVC Default's cold-start temporal scaling and base-frame MC AQ (2026-11-29 replay
+# chain, docs/analysis/remediation-2026-11-28.md) are not yet screened on this rung.
+rate.startup_temporal_ref = 0
+rate.base_mc_aq_qp = 0

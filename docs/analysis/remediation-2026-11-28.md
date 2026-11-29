@@ -128,3 +128,27 @@ B = rate.base_mc_aq_qp 4 (e26b2447d).
 
 Results: `~/nanocodec-data/bench/devscreen/results/chain-av2-batch1.json`,
 `chain-av2-batch1-rejudge.json`, `chain-av2-batch2-fast.json` (same directory).
+
+## VVC replay chain (2026-11-29)
+
+Each VVC adoption since 1f425f5ef, replayed in landing order on the 11-23 baseline (d59c940fb)
+through the timed dev screen (`nceval.quick`, 12 DEV clips, c8i and c8g, k the rung's front
+slope; score = dJ + k dCPU; kept only when, on both chips, the score's 95 % interval lies below
+0 or the score is at most -0.10). Main rungs (medium, fast) first. Figures are c8i / c8g.
+
+| change (commit) | rung | dJ | dCPU | score | decision |
+|---|---|---|---|---|---|
+| R2 first-key refinement set (e16600efe) | fast | +0.50 % | +3.34 / +3.52 % | +1.07 / +1.10 | rejected |
+| R2 first-key refinement set | medium | +0.00 % | +2.14 / +2.21 % | +0.39 / +0.41 | rejected |
+| R2 repair 1: the first-key cap alone (key_cap_frames_first 12, keep_loan 1, cold_learn_damp 0.7) | medium | +1.48 % | +0.41 / +0.43 % | +1.56 / +1.56 | rejected: the cap is the quality loss |
+| R2 repair 2: the refinement alone (refine_qp 9, frame 2, shoulders, r1_*), no cap | medium | -0.78 % | +2.75 / +2.48 % | -0.27 [-0.92, +0.26] / -0.32 [-0.97, +0.20] | passes on the baseline; re-screening on the accepted state |
+| rate.startup_temporal_ref 0.18 (5f6676444) | fast | -0.31 % | -0.80 / -1.00 % | -0.45 / -0.48 | kept |
+| rate.startup_temporal_ref 0.18 | medium | -0.34 % | -0.69 / -0.61 % | -0.47 [-1.29, -0.01] / -0.45 | kept |
+| rate.base_mc_aq_qp 4 (e26b2447d), on the above | fast | -0.32 % | +1.33 / +1.41 % | -0.10 [-0.56, +0.36] / -0.08 [-0.55, +0.37] | rejected; repair (qp 6) on screen |
+| rate.base_mc_aq_qp 4, on the above | medium | -0.34 % | +0.50 / +0.46 % | -0.25 / -0.26 | kept |
+
+Not replayed (no VVC CBR stream change): constant_qp, the default-off engine additions, the
+fixed-QP profile commits (d0bf64eb4, 6b6450187, a36a0a583), e726dcb16 (first_key_model 2 only;
+VVC runs 0), 2ba71ce99 (HEVC key trellis), 1a1495f6a (reverted by 5f48a1c4c); stream.encoder_info
+is metadata, decided outside the gate.
+Results: `~/nanocodec-data/bench/devscreen/results/20261129-vvc-chain-*.json`.
