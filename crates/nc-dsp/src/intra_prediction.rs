@@ -371,6 +371,24 @@ impl IntraEdges {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+impl IntraEdges {
+    /// The caller selects a basic prediction on a checked AVX2 or Ice Lake table.
+    #[inline]
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn predict_byte_axis(&self, mode: IntraMode, dst: &mut PlaneViewMut<'_>) {
+        use row_fill::ByteRows;
+        let rows = match mode {
+            IntraMode::Dc => ByteRows::Constant(self.gathered_dc()),
+            IntraMode::Vertical => ByteRows::Above(&self.above),
+            IntraMode::Horizontal => ByteRows::Left(&self.left),
+            _ => unreachable!("basic AV1 intra mode"),
+        };
+        // SAFETY: the prepared square has legal sides and the caller selected AVX2.
+        unsafe { row_fill::predict_byte_rows(rows, (self.size, self.size), dst) };
+    }
+}
+
 impl<T: Sample> IntraEdges<T> {
     /// Fill a square destination using the selected mode (no clip: every
     /// mode here interpolates or copies edge samples, so it holds at any

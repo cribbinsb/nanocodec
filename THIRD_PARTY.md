@@ -495,6 +495,10 @@ The high-depth luma block application in
 template addressing and overlap schedule in dav1d 1.5.4
 `src/x86/filmgrain16_avx2.asm` and `src/x86/filmgrain16_avx512.asm`.
 
+The byte DC and axial intra stores in
+`crates/nc-dsp/src/intra_prediction/row_fill.rs` use the four-row grouping
+of dav1d 1.5.4's `src/x86/ipred_avx2.asm`.
+
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d
 The wide H-only AV1-family AVX-512 ICL interpolation in

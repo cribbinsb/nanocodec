@@ -185,6 +185,31 @@ pub struct BlockEdges<T: Sample = u8> {
     left_inside: usize,
 }
 
+#[cfg(target_arch = "x86_64")]
+impl BlockEdges {
+    /// The caller selects a checked AVX2 or Ice Lake table.
+    #[inline]
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn try_byte_axis(&self, kind: IntraKind, dst: &mut PlaneViewMut<'_>) -> bool {
+        use super::row_fill::{ByteRows, predict_byte_rows};
+        let rows = match kind {
+            IntraKind::Dc => ByteRows::Constant(self.dc()),
+            IntraKind::Directional {
+                angle: directional::VERTICAL,
+                ..
+            } => ByteRows::Above(&self.square.above),
+            IntraKind::Directional {
+                angle: directional::HORIZONTAL,
+                ..
+            } => ByteRows::Left(&self.square.left),
+            _ => return false,
+        };
+        // SAFETY: prepared dimensions are legal and the caller selected AVX2.
+        unsafe { predict_byte_rows(rows, (self.width, self.height), dst) };
+        true
+    }
+}
+
 impl<T: Sample> BlockEdges<T> {
     /// Read the edges of the `width`x`height` block at `(x, y)` of `plane`
     /// as §7.11.2 forms them: reads beyond the block's own sides only where

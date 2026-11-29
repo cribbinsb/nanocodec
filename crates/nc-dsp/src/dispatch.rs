@@ -462,6 +462,24 @@ impl Dsp {
         angle: u16,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use crate::intra_prediction::{
+                IntraMode,
+                directional::{HORIZONTAL, VERTICAL},
+            };
+            if matches!(self.isa, Isa::Avx2 | Isa::Avx512) && matches!(angle, VERTICAL | HORIZONTAL)
+            {
+                let mode = if angle == VERTICAL {
+                    IntraMode::Vertical
+                } else {
+                    IntraMode::Horizontal
+                };
+                // SAFETY: this is an axial mode and the checked table supports AVX2.
+                unsafe { edges.predict_byte_axis(mode, dst) };
+                return;
+            }
+        }
         // SAFETY: the table was built for a supported ISA; the kernel
         // checks the angle and the destination as the scalar code does.
         unsafe { (self.av1_directional)(edges, angle, dst) }
@@ -500,6 +518,12 @@ impl Dsp {
                 self.av1_intra_predict_angle(edges, angle, dst);
             }
             IntraMode::Dc | IntraMode::Vertical | IntraMode::Horizontal => {
+                #[cfg(target_arch = "x86_64")]
+                if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+                    // SAFETY: the match picked an axial mode and the table supports AVX2.
+                    unsafe { edges.predict_byte_axis(mode, dst) };
+                    return;
+                }
                 edges.predict(mode, dst);
             }
         }
@@ -519,6 +543,13 @@ impl Dsp {
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
         use crate::intra_prediction::av1_block::{Square, ZoneBlock};
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.isa, Isa::Avx2 | Isa::Avx512)
+            // SAFETY: the checked table supports AVX2.
+            && unsafe { edges.try_byte_axis(kind, dst) }
+        {
+            return;
+        }
         let intra = &self.high.av1_intra;
         let zones = intra.zones_u8.map(|kernel| {
             move |block: &ZoneBlock<'_, u8>, dst: &mut nc_common::PlaneViewMut<'_>| {
