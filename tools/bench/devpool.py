@@ -329,6 +329,18 @@ class Driver:
         cancelled = self.home / CANCELLED
         for mark in sorted(cancelled.glob("*")) if cancelled.exists() else []:
             request = self.open.get(mark.name)
+            if request is None:
+                # not taken up yet (a driver's first step): keep the mark for when it is, unless
+                # the request is gone or routed
+                path = self.home / "requests" / f"{mark.name}.json"
+                waiting = path.exists() and not done(
+                    Path(json.loads(path.read_text())["run"]), self.series)
+                if waiting:
+                    request = json.loads(path.read_text())
+                    self.open[mark.name] = request
+                else:
+                    mark.unlink()
+                    continue
             if request is not None:
                 ids = {j["id"] for j in request["jobs"]}
                 dropped = self.pool.queue.cancel(ids)
