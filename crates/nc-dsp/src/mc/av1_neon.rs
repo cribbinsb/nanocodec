@@ -216,10 +216,11 @@ impl<const W: usize, const AV1: bool> Output for Put<'_, W, AV1> {
             vreinterpretq_u8_s32,
         };
 
-        debug_assert!(AV1 && W >= LANES);
         // dav1d 1.5.4 mc_dotprod.S packs bits 8..23 before the remaining
         // two-bit rounding. The AV1 byte sum fits signed 24 bits.
         const PACK: [u8; 16] = [1, 2, 5, 6, 9, 10, 13, 14, 17, 18, 21, 22, 25, 26, 29, 30];
+
+        debug_assert!(AV1 && W >= LANES);
         let pair = uint8x16x2_t(vreinterpretq_u8_s32(low), vreinterpretq_u8_s32(high));
         // SAFETY: the two-axis driver validated these eight output columns.
         unsafe {
