@@ -1362,6 +1362,27 @@ impl CodecBackend for HevcBackend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Causal R2 first-key refinement (e16600efe) and upward-only cold-start
+        // temporal scaling (5f6676444), replayed through the timed front gate
+        // (2026-11-29; dev screen, 12 clips, CBR ladder, 150 f and 600 f, paired
+        // timed encodes; score dJ + k dCPU, c8i / c8g). R2: medium -0.14 / -0.16,
+        // faster -0.44 / -0.28, slow -0.41 / -0.41, slower -0.47 / -0.46,
+        // veryslow -1.50 / -1.51; fast -0.07 / -0.09 short of the gate, pinned off
+        // there. Start-up scaling, on R2 where it is on: faster -0.37 / -0.43,
+        // fast -0.52 / -0.59, medium -0.43 / -0.42, slow -0.40 / -0.39,
+        // slower -0.50 / -0.52, veryslow -0.39 / -0.41.
+        ("rate.key_cap_frames_first", 12.0),
+        ("rate.first_key_keep_loan", 1.0),
+        ("rate.first_key_refine_qp", 9.0),
+        ("rate.first_key_refine_frame", 2.0),
+        ("rate.first_key_refine_mv_shoulder", 1.0),
+        ("rate.first_key_refine_cam_shoulder", 1.0),
+        ("rate.first_key_refine_cam_scale", 2.0),
+        ("rate.first_key_cold_learn_damp", 0.7),
+        ("rate.r1_inter_min_3", 1.0),
+        ("rate.r1_rd_split", 1.0),
+        ("rate.r1_lambda_scale", 0.7),
+        ("rate.startup_temporal_ref", 0.18),
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,

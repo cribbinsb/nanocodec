@@ -69,18 +69,3 @@ decision.subpel_seed_shift_zero_mv = 0
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.22 / -0.35 %).
 rate.key_cap_buffer_first = 0.8
-
-# Timed front gate replay (2026-11-29; dev screen on d59c940fb, 12 clips, CBR ladder, 150 f and 600 f).
-# Causal R2 first-key refinement (e16600efe; the engine default stays off: HEVC fast
-# did not pass): c8i dJ -0.48 % dCPU +1.07 %, score -0.41 [-1.34, +0.32]; c8g dCPU +1.05 %, -0.41 [-1.33, +0.31] (k 0.064).
-rate.key_cap_frames_first = 12
-rate.first_key_keep_loan = 1
-rate.first_key_refine_qp = 9
-rate.first_key_refine_frame = 2
-rate.first_key_refine_mv_shoulder = 1
-rate.first_key_refine_cam_shoulder = 1
-rate.first_key_refine_cam_scale = 2
-rate.first_key_cold_learn_damp = 0.7
-rate.r1_inter_min_3 = 1
-rate.r1_rd_split = 1
-rate.r1_lambda_scale = 0.7
