@@ -34,7 +34,7 @@ use crate::simd::avx2::{I16x8, I16x16};
 
 use super::{
     BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, MacroblockSad, PairwiseU16, PixelFns,
-    normalise_satd_8x8,
+    ac_energy_8x8, normalise_satd_8x8,
 };
 
 /// The AVX2 kernel table.
@@ -63,6 +63,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
         satd_8x8_quads: None,
+        ac_energy_8x8: ac_energy_8x8_tiles,
     }
 }
 
@@ -916,6 +917,85 @@ pub(super) unsafe fn satd_8x8_tiles(
         }
     }
     total
+}
+
+/// AC energy of each 8x8 tile (`ac_energy_8x8`): pairs of horizontally
+/// adjacent tiles share a 256-bit register, one per 128-bit lane, as in
+/// [`satd_8x8_tiles`]; an odd last column takes one 128-bit tile. The DC of
+/// each tile is its `vpsadbw` sum against zero.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn ac_energy_8x8_tiles(
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    out: &mut [u32],
+) {
+    let columns = w / 8;
+    for ty in 0..h / 8 {
+        let row = &mut out[ty * columns..(ty + 1) * columns];
+        let origin = ty * 8 * stride;
+        let mut tx = 0;
+        while tx + 2 <= columns {
+            // SAFETY: the 16x8 region at (8 tx, 8 ty) is inside the block.
+            let pair = unsafe { ac_energy_8x8_pair(src.as_ptr().add(origin + tx * 8), stride) };
+            row[tx..tx + 2].copy_from_slice(&pair);
+            tx += 2;
+        }
+        if tx < columns {
+            // SAFETY: the 8x8 tile at (8 tx, 8 ty) is inside the block.
+            row[tx] = unsafe { ac_energy_8x8_tile(src.as_ptr().add(origin + tx * 8), stride) };
+        }
+    }
+}
+
+/// AC energies of two horizontally adjacent 8x8 tiles.
+///
+/// # Safety
+///
+/// Eight rows of sixteen bytes must be readable at `src`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn ac_energy_8x8_pair(src: *const u8, stride: usize) -> [u32; 2] {
+    let mut rows = [_mm256_setzero_si256(); 8];
+    let mut dc = _mm_setzero_si128();
+    for (y, row) in rows.iter_mut().enumerate() {
+        // SAFETY: row y of both tiles is readable (caller contract).
+        let samples = unsafe { _mm_loadu_si128(src.add(y * stride).cast()) };
+        dc = _mm_add_epi64(dc, _mm_sad_epu8(samples, _mm_setzero_si128()));
+        *row = _mm256_cvtepu8_epi16(samples);
+    }
+    let half = super::satd_x86::satd_half(rows.map(I16x16)).0;
+    let sum = _mm256_madd_epi16(half, _mm256_set1_epi16(2));
+    let dc = [
+        _mm_cvtsi128_si64(dc) as u32,
+        _mm_cvtsi128_si64(_mm_unpackhi_epi64(dc, dc)) as u32,
+    ];
+    [
+        ac_energy_8x8(sum_i32_lanes(_mm256_castsi256_si128(sum)), dc[0]),
+        ac_energy_8x8(sum_i32_lanes(_mm256_extracti128_si256::<1>(sum)), dc[1]),
+    ]
+}
+
+/// AC energy of one 8x8 tile.
+///
+/// # Safety
+///
+/// Eight rows of eight bytes must be readable at `src`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn ac_energy_8x8_tile(src: *const u8, stride: usize) -> u32 {
+    let mut rows = [_mm_setzero_si128(); 8];
+    let mut dc = _mm_setzero_si128();
+    for (y, row) in rows.iter_mut().enumerate() {
+        // SAFETY: row y of the tile is readable (caller contract).
+        let samples = unsafe { _mm_loadl_epi64(src.add(y * stride).cast()) };
+        dc = _mm_add_epi64(dc, _mm_sad_epu8(samples, _mm_setzero_si128()));
+        *row = _mm_cvtepu8_epi16(samples);
+    }
+    let half = super::satd_x86::satd_half(rows.map(I16x8)).0;
+    let sum = sum_i32_lanes(_mm_madd_epi16(half, _mm_set1_epi16(2)));
+    ac_energy_8x8(sum, _mm_cvtsi128_si64(dc) as u32)
 }
 
 /// Normalised Hadamard absolute sum of one 4x4 difference tile.

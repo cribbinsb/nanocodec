@@ -1314,6 +1314,28 @@ impl Dsp {
         unsafe { kernel(src.data(), src.stride(), rf.data(), rf.stride(), w, h) }
     }
 
+    /// The AC energy of each 8x8 tile of `src` into `out`, in raster order:
+    /// its normalised Hadamard absolute sum less its normalised DC (its
+    /// SATD minus its SAD against a zero block, on one scale; the `pixel`
+    /// module docs). The psychovisual RD term's texture measure.
+    ///
+    /// # Panics
+    ///
+    /// If an edge of `src` is not a multiple of 8, or `out` does not hold
+    /// one entry per tile.
+    pub fn ac_energy_8x8_tiles(&self, src: &PlaneView<'_>, out: &mut [u32]) {
+        let (w, h) = (src.width(), src.height());
+        assert!(
+            w.is_multiple_of(8) && h.is_multiple_of(8),
+            "AC energy tiles: {w}x{h} is not whole 8x8 tiles"
+        );
+        assert_eq!(out.len(), (w / 8) * (h / 8), "one AC energy per tile");
+        // SAFETY: the view covers `w` x `h` samples, whole 8x8 tiles, with
+        // one output per tile (checked above), and the table matches a
+        // supported ISA (checked in `with_isa`).
+        unsafe { (self.pixel.ac_energy_8x8)(src.data(), src.stride(), w, h, out) }
+    }
+
     /// Four independently normalized 8x8 SATDs of a 16x16 block, ordered
     /// top-left, top-right, bottom-left, bottom-right.
     ///

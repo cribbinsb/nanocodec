@@ -204,6 +204,7 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
             bench_size_specific(&dsp, (w, h), &s, &refs, &rf, &mut record);
         }
         bench_satd_quads(&dsp, &src, &rf, &mut results);
+        bench_ac_energy(&dsp, &src, &mut results);
         let eight = BlockSize::new(8, 8).expect("8x8 is valid");
         let block = PlaneView::new(&src, STRIDE, 8, 8).expect("plane covers block");
         let mut out = [Moments::default(); 1];
@@ -1109,6 +1110,46 @@ fn bench_av1_wide(dsp: &Dsp, results: &mut Vec<BenchResult>) {
                     );
                     u32::from(output[0])
                 }),
+            });
+        }
+    }
+}
+
+/// The AC energy kernel on a 16x16 macroblock and a 64x64 block, beside the
+/// SATD and SAD calls against zero per tile it replaces (`_split`).
+fn bench_ac_energy(dsp: &Dsp, src: &[u8], results: &mut Vec<BenchResult>) {
+    let zeros = [0u8; 64];
+    for (side, names) in [
+        (16, ["ac_energy_8x8_tiles", "ac_energy_split"]),
+        (64, ["ac_energy_8x8_tiles", "ac_energy_split"]),
+    ] {
+        let block = PlaneView::new(src, STRIDE, side, side).unwrap();
+        let tiles = (side / 8) * (side / 8);
+        let mut out = vec![0u32; tiles];
+        for (index, kernel) in names.into_iter().enumerate() {
+            let ns_per_call = time(|| {
+                if index == 0 {
+                    dsp.ac_energy_8x8_tiles(&block, &mut out);
+                    black_box(out[0])
+                } else {
+                    let eight = BlockSize::new(8, 8).unwrap();
+                    let zero = PlaneView::new(&zeros, 8, 8, 8).unwrap();
+                    (0..tiles)
+                        .map(|t| {
+                            let tile = block
+                                .sub_view(8 * (t % (side / 8)), 8 * (t / (side / 8)), 8, 8)
+                                .unwrap();
+                            dsp.satd(eight, &tile, &zero)
+                                .saturating_sub((dsp.sad(eight, &tile, &zero) + 2) >> 2)
+                        })
+                        .sum()
+                }
+            });
+            results.push(BenchResult {
+                kernel,
+                size: (side, side),
+                isa: dsp.isa(),
+                ns_per_call,
             });
         }
     }

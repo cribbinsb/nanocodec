@@ -5,8 +5,8 @@
 //! `unsafe fn` kernel pointer types.
 
 use super::{
-    GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, narrow_sad_4x4, narrow_sad_8x8,
-    normalise_satd_4x4, normalise_satd_8x8,
+    GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, ac_energy_8x8, narrow_sad_4x4,
+    narrow_sad_8x8, normalise_satd_4x4, normalise_satd_8x8,
 };
 
 /// The scalar kernel table.
@@ -31,6 +31,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         satd_4x4: satd_tiled::<4>,
         satd_8x8: satd_tiled::<8>,
         satd_8x8_quads: None,
+        ac_energy_8x8: ac_energy_8x8_tiles,
     }
 }
 
@@ -205,6 +206,22 @@ fn satd_tiled<const T: usize>(
     total
 }
 
+/// The AC energy of each 8x8 tile of a `w` x `h` block, in raster order:
+/// the Hadamard absolute sum of its samples (against a zero block) and its
+/// sum, the DC coefficient ([`ac_energy_8x8`]).
+fn ac_energy_8x8_tiles(src: &[u8], stride: usize, w: usize, _h: usize, out: &mut [u32]) {
+    const ZEROS: [u8; 64] = [0; 64];
+    let columns = w / 8;
+    for (i, energy) in out.iter_mut().enumerate() {
+        let tile = &src[(i / columns) * 8 * stride + (i % columns) * 8..];
+        let dc: u32 = (0..8)
+            .flat_map(|y| &tile[y * stride..y * stride + 8])
+            .map(|&v| u32::from(v))
+            .sum();
+        *energy = ac_energy_8x8(hadamard_abs_sum::<8, 64>(tile, stride, &ZEROS, 8), dc);
+    }
+}
+
 /// Sum of absolute values of the 2-D Walsh-Hadamard transform of the
 /// `N` x `N` difference block (`NN` = `N * N`).
 fn hadamard_abs_sum<const N: usize, const NN: usize>(
@@ -270,7 +287,7 @@ fn sad_4x4_macroblock(
 
 #[cfg(test)]
 mod tests {
-    use super::{hadamard_abs_sum, sad};
+    use super::{ac_energy_8x8_tiles, hadamard_abs_sum, normalise_satd_8x8, sad, satd_tiled};
 
     #[test]
     fn sad_of_known_blocks() {
@@ -314,5 +331,24 @@ mod tests {
             i64::from(hadamard_abs_sum::<4, 16>(&src, 4, &rf, 4)),
             abs_sum
         );
+    }
+
+    #[test]
+    fn ac_energy_is_satd_minus_sad_against_zero() {
+        // Two tiles side by side: a flat one (no AC energy) and a texture.
+        let samples: Vec<u8> = (0..128usize)
+            .map(|i| if i % 16 < 8 { 77 } else { (i * 53 % 251) as u8 })
+            .collect();
+        let zeros = [0u8; 128];
+        let mut energies = [0u32; 2];
+        ac_energy_8x8_tiles(&samples, 16, 16, 8, &mut energies);
+        assert_eq!(energies[0], 0);
+        let texture = &samples[8..];
+        let satd = satd_tiled::<8>(texture, 16, &zeros, 16, 8, 8);
+        let sum: u32 = (0..8)
+            .flat_map(|y| &texture[y * 16..y * 16 + 8])
+            .map(|&v| u32::from(v))
+            .sum();
+        assert_eq!(energies[1], satd - normalise_satd_8x8(sum));
     }
 }
