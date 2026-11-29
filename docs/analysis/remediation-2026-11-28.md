@@ -104,7 +104,7 @@ below), score [95 % interval]:
 | h264@veryfast `decision.exact_finalists=2` | -2.63 % | +4.40 % | -1.10 [-2.40, -0.21] | landed; confirmed on the adoption screen (draw 2026-11-29, 16 clips, both chips): taking it out again scores +1.46 / +1.61 (dJ +3.26 %, dCPU -5.2 / -4.7 %) |
 | h264@veryfast `adapt.refine=1` (target 0.02) | -0.29 % | -0.12 % | -0.33 [-0.89, +0.07] | not significant; left |
 | h264@veryfast 11-25 pin set | -2.64 % | +4.55 % | -1.05 [-2.27, -0.26] | the finalists carry it |
-| av1@veryfast `gate.partial_transform_min_quantizer=0.5` | -1.14 % | +0.69 % | -0.75 [-2.06, +0.32] | see below |
+| av1@veryfast `gate.partial_transform_min_quantizer=0.5` | -1.14 % | +0.69 % | -0.75 [-2.06, +0.32] | landed (9d383c2a4) on its adoption screen: 61 clips, both chips, -0.88 [-1.70, -0.19] / -0.88 [-1.71, -0.17] |
 | av1@veryfast 11-25 pin set | -2.70 % | +1.88 % | -1.62 [-2.69, -0.61] | dev 12: +1.32 / +1.53; not landed |
 | av1@faster gate 0.5 | -0.22 % | +0.17 % | -0.15 [-0.77, +0.29] | neutral; left |
 | h264@slower `refs.second=2, second_full=1` | +0.86 % | +22.98 % | +1.14 [+0.56, +1.71] | BACK: main's slower kept |
@@ -147,7 +147,7 @@ negative = better) c8i / c8g.
 | combined | -0.66 [-1.06, +0.24] / -0.28 [-0.86, +0.91] neutral | -0.85 [-1.39, -0.32] / -0.65 [-1.26, -0.01] FORWARD |
 
 Still BACK against 11-25 per preset: av1@veryfast +5.88 / +3.52 (dJ +5.9 / +5.2 %; the partial
-transform gate is on its adoption screen) and h264@slower +1.77 / +1.75 (dJ +2.3 %, CPU -42 %;
+transform gate since landed, 9d383c2a4) and h264@slower +1.77 / +1.75 (dJ +2.3 %, CPU -42 %;
 its restore was BACK on the wide dev clips, +1.14 to +1.53: the history clips and the dev pool
 disagree at this rung's tiny k).
 
