@@ -843,13 +843,6 @@ impl CodecBackend for Vp9Backend {
     /// 720p 20 f CBR 400, callgrind): +1.7%, +0.1%, +0.8%. VP9 Fast keeps
     /// the engine values.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Upward-only cold-start temporal scaling (5f6676444, inherited by VP9 in 4c5f3b587),
-        // replayed 2026-11-29 on the 11-23 baseline through the timed front gate on every
-        // single-layer rung (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"): score
-        // c8i / c8g veryfast -0.80 / -0.77, faster -0.84 / -0.80, fast -0.56 / -0.59, medium
-        // -0.72 / -0.73, slow -0.59 / -0.57, slower -0.57 / -0.55 (dJ -0.39 to -0.51 %, CPU -0.9
-        // to -1.6 %). Every rung passes, so it is the codec default (the layered rungs follow).
-        ("rate.startup_temporal_ref", 0.18),
         // The first key at 0.8
         // (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium
         // and faster (+0.10 / +0.23 %, the larger first key at 150 f with one key). nceval.train at

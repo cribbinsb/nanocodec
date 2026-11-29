@@ -1373,7 +1373,8 @@ impl CodecBackend for HevcBackend {
         // +0.74 / +0.78, slow +0.03 / +0.03, slower +0.39 / +0.36, veryslow
         // +0.56 / +0.53, so those four pin the cap part on. Start-up scaling, on R2 where it is on: faster -0.37 / -0.43,
         // fast -0.52 / -0.59, medium -0.43 / -0.42, slow -0.40 / -0.39,
-        // slower -0.50 / -0.52, veryslow -0.39 / -0.41.
+        // slower -0.50 / -0.52, veryslow -0.39 / -0.41 (taken out again on 16 fresh clips:
+        // `rate.startup_temporal_ref` in nc-encoder params.rs).
         ("rate.first_key_refine_qp", 9.0),
         ("rate.first_key_refine_frame", 2.0),
         ("rate.first_key_refine_mv_shoulder", 1.0),
@@ -1382,7 +1383,6 @@ impl CodecBackend for HevcBackend {
         ("rate.r1_inter_min_3", 1.0),
         ("rate.r1_rd_split", 1.0),
         ("rate.r1_lambda_scale", 0.7),
-        ("rate.startup_temporal_ref", 0.18),
         // MC-confidence QP concentration on cadence base frames (e26b2447d), on
         // R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %,
         // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.

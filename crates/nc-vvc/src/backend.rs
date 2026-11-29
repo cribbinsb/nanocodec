@@ -1052,12 +1052,6 @@ impl CodecBackend for VvcBackend {
         ("decision.subpel_seed_shift_nonbase", 0.046_694_7),
         ("decision.subpel_seed_shift_size", -0.005_502_83),
         ("decision.subpel_seed_shift_zero_mv", 0.041_685_9),
-        // Upward-only cold-start temporal scaling (5f6676444), replayed on the 11-23
-        // baseline through the timed dev screen (12 DEV clips, c8i / c8g, front k):
-        // medium dJ -0.34 %, dCPU -0.69 / -0.61 %, score -0.47 [-1.29, -0.01] /
-        // -0.45 [-1.29, +0.03]; fast (pinned there too) score -0.45 / -0.48.
-        // Faster, Slow, Slower and Veryslow pin 0 (not yet screened).
-        ("rate.startup_temporal_ref", 0.18),
         // MC-confidence QP concentration on cadence base frames (e26b2447d), on the
         // above: medium dJ -0.34 %, dCPU +0.50 / +0.46 %, score -0.25 [-0.58, +0.04] /
         // -0.26 [-0.57, +0.02]. Fast fails the gate (score -0.10 / -0.08) and pins 0,

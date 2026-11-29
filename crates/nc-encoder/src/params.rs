@@ -1533,7 +1533,13 @@ param_group! {
         // Upward-only cold-start temporal scaling (L3 n=98, 150f, --strict-buffer, 2026-11-26):
         // H.264 J -0.28% [-0.47, -0.10], AV1 -0.32% [-0.55, -0.13],
         // HEVC -0.24% [-0.43, -0.11], VVC -0.18% [-0.35, -0.03] (0 guards on all 4).
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        // Off in every codec (2026-11-29 remediation): the replay's 12-clip dev screens passed it
+        // on 32 rungs with 83 % of the gain from one clip (pool_bodycam_knife_drawn_04;
+        // docs/analysis/screen-reliability-2026-11-29.md section 8). On 16 fresh dev-pool clips
+        // at each codec's medium, taking it out scored (chip mean) AV1 -0.48, AV2 -0.12,
+        // H.264 -0.74, VVC -0.53 (HEVC, VP9 below in the remediation doc), the clips within
+        // about +-0.6 but one 10 fps dark start at about -12: a heavy-tailed coin flip, not a
+        // front gain (docs/analysis/remediation-2026-11-28.md "Wide re-check").
         startup_temporal_ref: 0.0, [0.0, 1.0],
             "rate control: when > 0, scale frame-1 inter `bootstrap_step` `reference_bits` upward by `(temporal_hint / spatial_hint / this).clamp(1.0, 4.0)` so high-motion starts do not overshoot",
         // Zero-centered MC-confidence concentration on cadence base frames (L3 n=98,

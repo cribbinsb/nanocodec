@@ -1434,8 +1434,6 @@ impl CodecBackend for Av1Backend {
         // dCPU +0.79 / +0.86 %, score -1.34 [-2.58, -0.22] / -1.33 [-2.55, -0.24]. The other
         // single-layer rungs and the layered Fast files pin the 11-23 values (faster has its own
         // start-up and key cap), the layered Medium files follow.
-        // Cold-start temporal scaling (5f6676444): alone score -0.40 / -0.42.
-        ("rate.startup_temporal_ref", 0.18),
         // First-key refinement without the first-key cap part (e16600efe less
         // key_cap_frames_first, first_key_keep_loan and first_key_cold_learn_damp; the full set
         // scored +0.13 / +0.08): alone score -1.13 / -1.18.

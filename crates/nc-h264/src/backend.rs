@@ -2616,7 +2616,8 @@ impl CodecBackend for H264Backend {
         // flat-default scaling lists (4c5f3b587 and the 11-23..28 H.264 landings, replayed
         // 2026-11-29 through the timed front gate on the 11-23 baseline d59c940fb,
         // docs/analysis/remediation-2026-11-28.md "H.264 replay chain"), score c8i / c8g at
-        // medium: R2 -1.30 / -1.30, startup -0.49 / -0.57, scaling lists -1.51 / -1.83.
+        // medium: R2 -1.30 / -1.30, startup -0.49 / -0.57 (taken out again on 16 fresh clips:
+        // `rate.startup_temporal_ref` in nc-encoder params.rs), scaling lists -1.51 / -1.83.
         // Non-monotone (owner, 2026-11-29): the R2 first-key cap parts
         // (rate.key_cap_frames_first, first_key_keep_loan, first_key_cold_learn_damp) stay on
         // here, where dropping them scored +0.20 / +0.24 and +0.09 / +0.05; faster, fast and
@@ -2634,7 +2635,6 @@ impl CodecBackend for H264Backend {
         ("rate.r1_inter_min_3", 1.0),
         ("rate.r1_rd_split", 1.0),
         ("rate.r1_lambda_scale", 0.7),
-        ("rate.startup_temporal_ref", 0.18),
         ("h264.scaling_list", 1.0),
         // The residual DC error in the inter vector ranking. Codec reason:
         // H.264 inter luma codes each 4x4 / 8x8 block's DC as an ordinary

@@ -995,6 +995,8 @@ impl CodecBackend for Av2Backend {
         // docs/analysis/remediation-2026-11-28.md "AV2 chain"): medium score -0.74 / -0.76
         // (c8i / c8g; dJ -0.97 %, dCPU +1.84 / +1.66 %), slow -0.84 / -0.84, slower
         // -1.06 / -1.07. Fast and faster pin the engine's old values (they do not pay there).
+        // The start-up scaling was taken out again on 16 fresh clips (`rate.startup_temporal_ref`
+        // in nc-encoder params.rs).
         ("rate.key_cap_frames_first", 12.0),
         ("rate.first_key_keep_loan", 1.0),
         ("rate.first_key_refine_qp", 9.0),
@@ -1006,7 +1008,6 @@ impl CodecBackend for Av2Backend {
         ("rate.r1_inter_min_3", 1.0),
         ("rate.r1_rd_split", 1.0),
         ("rate.r1_lambda_scale", 0.7),
-        ("rate.startup_temporal_ref", 0.18),
         // Where the winner walk runs (Slow), it also walks a winner at the
         // skip vector (the first reference vector,
         // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip
