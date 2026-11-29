@@ -255,3 +255,12 @@ structure.depth_deep_max_noise = 1.5
 rate.key_cap_buffer_first = 0
 rate.key_cap_buffer_still = 0
 adapt.depth = 1
+
+# The partial forward transform only at coarse quantizers (the shared gate, 11-25's value,
+# dropped by the 11-23 baseline reset and the 2026-11-29 replay): with av1.partial_forward 2
+# and av1.inter_tx_split 0, large inter blocks code no high frequencies at any quantizer, so
+# fine textures stay blurred however much rate is spent (first-key study, 2026-11-25). The
+# fast front's worst clips lost 18.6 and 39.2 % PSNR-YUV BD without it (bisect, 2026-11-29).
+# Adoption screen (draw 2026-11-29-av1gate, 61 clips, both chips): dJ -0.84 %, dCPU -0.06 /
+# -0.07 %, score -0.88 [-1.70, -0.19] / -0.88 [-1.71, -0.17], IMPROVES THE FRONT.
+gate.partial_transform_min_quantizer = 0.5
