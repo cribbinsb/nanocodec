@@ -1402,15 +1402,18 @@ impl CodecBackend for HevcBackend {
         ("rate.key_aq_qp", 4.0),
         // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in
         // place of its 0.4, rising to 1.0 on fixed-camera scenes; the first key
-        // at 0.8 as on every other rung (monotone ladder; medium screened with 1.0,
-        // 0.8 on screen). Timed front gate on the state above: medium dJ +0.34 %,
+        // at 1.0. Timed front gate on the state above: medium dJ +0.34 %,
         // dCPU -0.60 / -0.46 %, score +0.28 [+0.07, +0.52] / +0.29 [+0.10,
         // +0.53] (0.4: +0.61 / +0.61); fast +0.18 / +0.14; faster +0.06 /
         // +0.14 (0.4: +0.30 / +0.34): kept under the owner's key-frame
         // allowance (smaller keys, at most +0.3). Slow, slower and veryslow take
         // 0.85.
         ("rate.key_cap_buffer", 0.7),
-        ("rate.key_cap_buffer_first", 0.8),
+        // Non-monotone: rate.key_cap_buffer_first 1.0 here against the other
+        // rungs' 0.8: at medium the cap with the first key at 0.8 scored +0.72
+        // [-0.02, +1.73] / +0.74 [-0.02, +1.76], against +0.28 / +0.29 at 1.0
+        // (0.44 / 0.45 apart on both chips; dev screen 2026-11-29).
+        ("rate.key_cap_buffer_first", 1.0),
         ("rate.key_cap_buffer_still", 1.0),
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
