@@ -863,8 +863,8 @@ impl CodecBackend for Vp9Backend {
         // makes keys smaller may cost up to +0.3; docs/analysis/remediation-2026-11-28.md "VP9
         // replay chain"), score c8i / c8g: faster +0.05 / +0.11, fast +0.28 / +0.29, medium +0.20
         // / +0.22, slow +0.19 / +0.20, slower +0.17 / +0.18 (J +0.17 to +0.33 %, CPU -0.08 to
-        // -0.83 %). The original 0.4 cost +0.35 to +0.88. VP9 veryfast (+0.33 / +0.49) and the
-        // layered rungs (not screened) pin their own caps.
+        // -0.83 %). The original 0.4 cost +0.35 to +0.88. VP9 veryfast (+0.33 / +0.49; it takes 0.95) and
+        // the layered rungs (not screened) pin their own caps.
         ("rate.key_cap_buffer", 0.85),
         ("rate.key_cap_buffer_still", 1.0),
         // Key intra modes by coded cost among the SATD-best three, trials

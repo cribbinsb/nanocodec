@@ -203,10 +203,12 @@ rate.cadence_startup_period = 8
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.04 / -0.66 %).
 rate.key_cap_buffer_first = 0.8
-# VP9's stillness-adaptive periodic-key cap (0.85, still 1.0; backend DEFAULT_PARAMS) does not fit
-# this rung even under the key-frame exception: timed front gate 2026-11-29, k 0.412, J +0.38 %,
-# score +0.33 / +0.49 (docs/analysis/remediation-2026-11-28.md "VP9 replay chain").
-rate.key_cap_buffer = 1.0
+# Periodic keys at a looser stillness-adaptive cap than VP9's 0.85 (backend DEFAULT_PARAMS; still
+# 1.0 from there), kept 2026-11-29 under the replay chain's key-frame exception (a change that only
+# makes keys smaller may cost up to +0.3; docs/analysis/remediation-2026-11-28.md "VP9 replay
+# chain"): k 0.412, J +0.19 %, CPU -0.15 % (c8i) / -0.27 % (c8g), score +0.13 [-0.04, +0.31] /
+# +0.08 [-0.09, +0.27]. 0.85 cost +0.33 / +0.49.
+rate.key_cap_buffer = 0.95
 
 # Joint retune at the rung's front slope without its key moves (bce151b85, 2026-11-23): HME
 # level 1, the P-frame intra mode estimate, the quarter step predicted from the half stage,

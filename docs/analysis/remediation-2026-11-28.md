@@ -122,9 +122,15 @@ interval lies below 0 or the score is at most -0.10). Figures are c8i / c8g.
 | chroma ramp repair 120..180 | medium | +0.02 % | +0.21 / +0.20 % | +0.05 / +0.05 | rejected: remediate |
 | rate-scaling gates | veryfast | -0.40 % | +3.18 / +3.04 % | +0.91 / +0.85 | rejected |
 | planner.split_override 1 | slow (on mcaq) | -0.01 % | +0.61 / +0.78 % | +0.05 / +0.06 | rejected |
+| stillness key cap repair 0.95 / still 1.0 | veryfast | +0.19 % | -0.15 / -0.27 % | +0.13 [-0.04, +0.31] / +0.08 [-0.09, +0.27] | kept under the key-frame exception |
+| chroma ramp repair 120..180 | slow (on mcaq + key cap) | -0.21 % | -0.16 / -0.24 % | -0.22 [-0.51, +0.07] / -0.23 [-0.51, +0.06] | kept (pinned in slow) |
+| chroma ramp repair 120..180 | slower (on mcaq + key cap) | -0.00 % | +0.40 / +0.33 % | +0.03 / +0.02 | rejected: remediate |
+| split_override repair, samples 2 | slower (on mcaq + key cap) | -0.01 % | +0.42 / +0.28 % | +0.02 / +0.01 | rejected: remediate (every rung) |
+| gates repair: depth removal 0.5 only | veryfast | -0.28 % | +1.64 / +1.10 % | +0.40 / +0.17 | rejected |
+| gates repair: non-base 0.5 only | veryfast | -0.12 % | +1.31 / +1.56 % | +0.42 / +0.52 | rejected: remediate |
 
 Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`,
-`chain-vp9-keycap-rungs.json`, `20261129-vp9-chain-r1-faster-veryfast.json` (same directory).
+`chain-vp9-keycap-rungs.json`, `chain-vp9-r32-repairs.json`, `20261129-vp9-chain-r1-faster-veryfast.json` (same directory).
 
 ## AV2 replay chain (2026-11-29)
 
