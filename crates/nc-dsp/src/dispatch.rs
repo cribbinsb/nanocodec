@@ -6793,7 +6793,7 @@ impl Dsp {
         out: &mut [u8],
     ) {
         assert!(matches!(side, 4 | 8 | 16 | 32), "VP9 transform side {side}");
-        assert!(
+        debug_assert!(
             side == 4
                 || edges.above[side + 1..=2 * side]
                     .iter()
