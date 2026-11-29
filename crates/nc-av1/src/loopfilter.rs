@@ -130,7 +130,6 @@ pub fn level_from_q(ac_q: i32, key: bool) -> u8 {
 #[derive(Debug, Default)]
 pub struct FilterScratch {
     runs: Vec<EdgeRun<Av1EdgeFilter>>,
-    vertical_runs: Vec<usize>,
     lanes: LoopFilterLanes,
 }
 
@@ -231,16 +230,8 @@ fn filter_plane_edges(
     if level == 0 {
         return;
     }
-    // Level and sharpness are fixed for the plane and orientation.
-    let thresholds = params.thresholds(level, Av1FilterLength::Four);
     let mut view = recon.plane_mut(plane).view_mut_to_end();
     scratch.runs.clear();
-    if vertical {
-        scratch.vertical_runs.clear();
-        scratch
-            .vertical_runs
-            .resize(plane_width.div_ceil(EDGE_STEP), usize::MAX);
-    }
     for &TransformStart { x, y, w, h } in starts {
         let on_edge = if vertical { x > 0 } else { y > 0 };
         if !on_edge {
@@ -263,86 +254,67 @@ fn filter_plane_edges(
             let (pw, ph) = transform_dims(previous, ss);
             if vertical { (pw, ph) } else { (ph, pw) }
         };
-        // Vertical runs from different columns are interleaved. Track
-        // the last run at each column. Horizontal runs arrive in order.
-        let mut previous_horizontal = scratch.runs.len().wrapping_sub(1);
-        let last = if vertical {
-            &mut scratch.vertical_runs[x / EDGE_STEP]
-        } else {
-            &mut previous_horizontal
-        };
-        for (run_start, run_end, length) in filter_runs(start..end, across, plane, neighbour) {
-            let lines = (run_end - run_start).next_multiple_of(EDGE_STEP);
-            if let Some(previous) = scratch.runs.get_mut(*last)
-                && previous.filter.length == length
-                && if vertical {
-                    previous.y + previous.lines == run_start
-                } else {
-                    previous.y == y && previous.x + previous.lines == run_start
-                }
-            {
-                previous.lines += lines;
-                continue;
-            }
-
-            let (x, y) = if vertical {
+        let mut filter_run = |run_start: usize, run_end: usize, length| {
+            let origin = if vertical {
                 (x, run_start)
             } else {
                 (run_start, y)
             };
-            *last = scratch.runs.len();
-            scratch.runs.push(EdgeRun {
-                x,
-                y,
-                lines,
-                filter: Av1EdgeFilter {
-                    length,
-                    ..thresholds
-                },
-            });
-        }
+            let run = EdgeRun {
+                x: origin.0,
+                y: origin.1,
+                lines: (run_end - run_start).next_multiple_of(EDGE_STEP),
+                filter: params.thresholds(level, length),
+            };
+            // Starts in a horizontal stripe already arrive in x order.
+            // Merge equal neighbors so dispatch validates their combined span.
+            if !vertical
+                && let Some(previous) = scratch.runs.last_mut()
+                && previous.y == run.y
+                && previous.x + previous.lines == run.x
+                && previous.filter == run.filter
+            {
+                previous.lines += run.lines;
+            } else {
+                scratch.runs.push(run);
+            }
+        };
+        for_each_run(start..end, across, plane, neighbour, &mut filter_run);
     }
     dsp.av1_loop_filter_runs(&mut view, vertical, &scratch.runs, &mut scratch.lanes);
 }
 
-/// Runs of equal filter length along a transform edge. A neighbouring
-/// transform's aligned end is the only position where the length can
-/// change, so the walk makes one lookup per neighbour.
-#[inline]
-fn filter_runs(
+/// Call `filter_run(start, end, length)` for each run of equal filter
+/// length along the edge `span` of a transform of side `side`. The length
+/// depends on the smaller transform side across the edge, and neighbouring
+/// transforms are aligned to their size, so it can only change where a
+/// neighbour ends: one lookup per neighbouring transform, not per 4 lines.
+fn for_each_run(
     span: core::ops::Range<usize>,
     across: usize,
     plane: PlaneIndex,
     neighbour: impl Fn(usize) -> (usize, usize),
-) -> impl Iterator<Item = (usize, usize, Av1FilterLength)> {
-    let length_of = move |previous: usize| filter_length(plane, across.min(previous));
-    let (previous, mut extent) = neighbour(span.start);
-    let mut run_length = length_of(previous);
+    filter_run: &mut impl FnMut(usize, usize, Av1FilterLength),
+) {
+    let length_of = |previous: usize| filter_length(plane, across.min(previous));
+    let (mut previous, mut extent) = neighbour(span.start);
+    let (mut run_start, mut run_length) = (span.start, length_of(previous));
     let mut along = span.start;
-    core::iter::from_fn(move || {
-        if along == span.end {
-            return None;
+    loop {
+        // The end of the neighbouring transform covering `along`.
+        let next = ((along / extent + 1) * extent).min(span.end);
+        if next == span.end {
+            filter_run(run_start, span.end, run_length);
+            return;
         }
-
-        let start = along;
-        let length = run_length;
-        loop {
-            // Transform extents are powers of two. Set the low bits
-            // before advancing to the next aligned sample.
-            let next = ((along | (extent - 1)) + 1).min(span.end);
-            along = next;
-            if next == span.end {
-                return Some((start, next, length));
-            }
-
-            let (previous, next_extent) = neighbour(next);
-            extent = next_extent;
-            run_length = length_of(previous);
-            if run_length != length {
-                return Some((start, next, length));
-            }
+        (previous, extent) = neighbour(next);
+        let length = length_of(previous);
+        if length != run_length {
+            filter_run(run_start, next, run_length);
+            (run_start, run_length) = (next, length);
         }
-    })
+        along = next;
+    }
 }
 
 /// The mode info covering plane sample (`x`, `y`). Chroma reads the
