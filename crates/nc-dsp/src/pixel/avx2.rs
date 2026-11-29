@@ -34,7 +34,7 @@ use crate::simd::avx2::{I16x8, I16x16};
 
 use super::{
     BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, MacroblockSad, PairwiseU16, PixelFns,
-    normalise_satd_4x4, normalise_satd_8x8,
+    normalise_satd_8x8,
 };
 
 /// The AVX2 kernel table.
@@ -832,23 +832,35 @@ unsafe fn satd_4x4_tiles(
 ) -> u32 {
     if w == 4 && h == 4 {
         // SAFETY: the checked source and reference cover one full tile.
-        let sum =
-            unsafe { hadamard_4x4_abs_sum(src.as_ptr(), src_stride, rf.as_ptr(), ref_stride) };
-        return normalise_satd_4x4(sum);
+        return unsafe { satd_4x4_tile(src.as_ptr(), src_stride, rf.as_ptr(), ref_stride) };
     }
+    // SAFETY: the checked source and reference cover the tiled block.
+    unsafe { satd_4x4_multi_tiles(src, src_stride, rf, ref_stride, w, h) }
+}
+
+// Keep the tile-loop register saves off the single-tile path.
+#[target_feature(enable = "avx2")]
+#[inline(never)]
+unsafe fn satd_4x4_multi_tiles(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    w: usize,
+    h: usize,
+) -> u32 {
     let mut total = 0;
     for ty in (0..h).step_by(4) {
         for tx in (0..w).step_by(4) {
             // SAFETY: the 4x4 tile at (tx, ty) is inside the block.
-            let sum = unsafe {
-                hadamard_4x4_abs_sum(
+            total += unsafe {
+                satd_4x4_tile(
                     src.as_ptr().add(ty * src_stride + tx),
                     src_stride,
                     rf.as_ptr().add(ty * ref_stride + tx),
                     ref_stride,
                 )
             };
-            total += normalise_satd_4x4(sum);
         }
     }
     total
@@ -906,14 +918,14 @@ pub(super) unsafe fn satd_8x8_tiles(
     total
 }
 
-/// Unnormalised Hadamard absolute sum of one 4x4 difference tile.
+/// Normalised Hadamard absolute sum of one 4x4 difference tile.
 ///
 /// # Safety
 ///
 /// Four rows of four bytes must be readable at `src` and `rf`.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn hadamard_4x4_abs_sum(
+unsafe fn satd_4x4_tile(
     src: *const u8,
     src_stride: usize,
     rf: *const u8,
@@ -947,8 +959,10 @@ unsafe fn hadamard_4x4_abs_sum(
     let diff = _mm_sub_epi16(lo, hi);
     let even = _mm_unpacklo_epi64(sum, diff);
     let odd = _mm_unpackhi_epi64(sum, diff);
+    // Each last-stage pair contributes |a+b| + |a-b| = 2*max(|a|, |b|).
+    // The 4x4 normalisation divides that even sum by two.
     let half = _mm_max_epi16(_mm_abs_epi16(even), _mm_abs_epi16(odd));
-    sum_i32_lanes(_mm_madd_epi16(half, _mm_set1_epi16(2)))
+    sum_i32_lanes(_mm_madd_epi16(half, _mm_set1_epi16(1)))
 }
 
 /// Unnormalised Hadamard absolute sum of one 8x8 difference tile.
