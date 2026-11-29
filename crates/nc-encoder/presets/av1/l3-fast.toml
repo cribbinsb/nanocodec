@@ -110,3 +110,5 @@ rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
 # rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
 rate.key_cap_buffer = 0.8
+# In-frame rate steering (the Default's since its 2026-11-29 replay) off: not screened here.
+rate.in_frame = 0

@@ -1422,6 +1422,13 @@ impl CodecBackend for Av1Backend {
         // per 1000 frames. Inert within one key period (150-frame levels and
         // single-key streams unchanged). The other AV1 presets pin it off.
         ("rate.period_ceiling", 1.0),
+        // Proactive in-frame rate steering under strict CBR (504d4ebfa, Brief 21), replayed
+        // 2026-11-29 on the 11-23 baseline: timed dev screen (12 clips, CBR ladder, c8i / c8g,
+        // k 0.1412) dJ +0.06 / +0.06 %, dCPU -1.80 / -1.86 %, score -0.20 / -0.21. The other
+        // single-layer rungs and the layered Fast files pin rate.in_frame 0 until screened; the
+        // layered Medium files follow Medium.
+        ("rate.in_frame", 1.0),
+        ("rate.in_frame_proactive", 1.0),
         // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
         // times how still the scene is): its later frames inherit it. Pool
         // levels, draw 2026-11-14: L1 -0.57% [-1.24, -0.03]; L2 -1.87%

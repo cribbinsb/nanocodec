@@ -329,6 +329,9 @@ mod tests {
         expected.set("rate.cadence_period", 4.0);
         expected.set("rate.cadence_base_boost", 3.0);
         expected.set("rate.cadence_startup_period", 8.0);
+        // Fast keeps whole-frame rate control when the Default adopted in-frame
+        // steering (2026-11-29 replay; not screened here).
+        expected.set("rate.in_frame", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected
