@@ -1387,7 +1387,11 @@ The one intended difference: dev scores our encoder's reconstruction and compare
 candidate against its base, both ours, on the same encodes and box, so the benchmark's
 anchor, zero line, fairness record and timing references do not apply. Base and candidate
 interleaved on one core cancel the box's level and drift, which the references exist to
-correct across jobs.
+correct across jobs. So a dev screen does not refuse jobs on V6's reference divergence (the
+benchmark's 2 % limit, `report.REFERENCE_DIVERGENCE`); it refuses only past
+`report.DEV_REFERENCE_DIVERGENCE` (10 %, a broken box), owner 2026-11-29. V6 stays a refusal
+for benchmark runs. A pool job handed back unsettled three times is quarantined with its
+reason (`fleet.RELEASE_LIMIT`), so its screen gives NO VERDICT rather than looping.
 
 ```sh
 # 1. per idea, here (~5 min target): L1 + a mini long-window probe -> KILL / CONTINUE

@@ -262,7 +262,8 @@ def earlier_settled(home: Path, series: str, started: str) -> set[str]:
     for box in box_dirs(home, series):
         if f"-{started}-" in box.name:
             continue
-        settled = fleet.settled_ids(box, keep_streams=True)
+        settled = fleet.settled_ids(box, keep_streams=True,
+                                    divergence=report.DEV_REFERENCE_DIVERGENCE)
         # a removed stream keeps its verified mark: count only streams still on the PC
         ids |= {r["id"] for r in fleet.box_records(box)
                 if r.get("id") in settled and r.get("stream") and (box / r["stream"]).exists()}

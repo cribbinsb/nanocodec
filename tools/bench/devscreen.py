@@ -596,7 +596,7 @@ def load_points(run: Path) -> dict[str, dict]:
     the references and canaries, V7); empty when the report refuses the series."""
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
     try:
-        return next(iter(report.load_series(run, jobs).values()), {})
+        return next(iter(report.load_series(run, jobs, divergence=report.DEV_REFERENCE_DIVERGENCE).values()), {})
     except report.ReportRefusal as why:
         print(f"{run.name}: refused by the report's checks: {why}", flush=True)
         return {}

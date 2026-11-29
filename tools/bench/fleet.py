@@ -531,7 +531,7 @@ def box_records(box_dir: Path) -> list[dict]:
     return records
 
 
-def settled_ids(box_dir: Path, keep_streams: bool) -> set[str]:
+def settled_ids(box_dir: Path, keep_streams: bool, divergence: float | None = None) -> set[str]:
     """The jobs a box's downloaded records settle: valid by the report's own rule, checked as
     the records arrive (BP-3.11: bracketed by references, outside V6-refused windows, not
     V7-slow, the box's canaries in line), with the stream itself on the PC when the run keeps
@@ -542,7 +542,8 @@ def settled_ids(box_dir: Path, keep_streams: bool) -> set[str]:
     if not records:
         return set()
     try:
-        valid, _ = report.timed_records(box_dir.name, records)
+        valid, _ = report.timed_records(box_dir.name, records,
+                                        divergence or report.REFERENCE_DIVERGENCE)
     except report.ReportRefusal:  # not judgeable yet (e.g. before its canaries are in)
         return set()
     return {r["id"] for r in valid if not keep_streams or stream_arrived(box_dir, r)}
@@ -580,6 +581,11 @@ class Fleet:
         #: (no END until the driver stops or a box nears its lifetime), and each holds at most
         #: `inbox_units` units not yet coded, so a screen's units spread over the pool.
         self.persistent, self.inbox_units = persistent, inbox_units
+        # a warm pool serves dev screens: V6's divergence bound is the dev one (report)
+        self.divergence = None
+        if persistent:
+            import report
+            self.divergence = report.DEV_REFERENCE_DIVERGENCE
         self.planned = planned if planned is not None else jobs  # the canaries' pool
         self.base = a.run / "series" / a.series
         self.clients = SharedClients()
@@ -824,7 +830,7 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
         s = session[0] if session else None
         cost = (s.price or 0.0) * utc_minutes_since(s.launched) / 60 \
             if s is not None and s.launched else 0.0  # the ledger books the exact cost
-        final = settled_ids(local, keep)
+        final = settled_ids(local, keep, fleet.divergence)
         fleet.queue.settle(name, final)
         coded = {r["id"] for r in box_records(local) if "stream_sha256" in r
                  and "canary" not in r and "reference" not in r}
@@ -853,7 +859,7 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
             s.follow_host_address()
             continue
         s.download_new("bench/out", local, CHECKPOINT)
-        settled = settled_ids(local, keep)
+        settled = settled_ids(local, keep, fleet.divergence)
         fleet.queue.settle(name, settled)
         for r in box_records(local):
             if "failed" in r:
@@ -892,7 +898,7 @@ def close_box(s: Session, local: Path, keep: bool, fleet: Fleet, name: str) -> N
                 break
             time.sleep(POLL_S / 3)
         s.download_new("bench/out", local, CHECKPOINT)
-        fleet.queue.settle(name, settled_ids(local, keep))
+        fleet.queue.settle(name, settled_ids(local, keep, fleet.divergence))
     except (subprocess.SubprocessError, RuntimeError, OSError) as error:
         print(f"{name}: closing failed ({error}); its unsettled jobs go back to the queue")
 

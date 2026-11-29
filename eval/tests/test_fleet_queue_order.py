@@ -51,3 +51,8 @@ def test_a_job_that_never_settles_is_quarantined_not_looped():
     assert queue.take("box", set())
     assert queue.release("box") == 0 and "x" in queue.quarantined
     assert queue.take("box", set()) is None
+
+
+def test_a_dev_screen_takes_v6_divergence_up_to_its_own_bound():
+    import report
+    assert report.REFERENCE_DIVERGENCE < report.DEV_REFERENCE_DIVERGENCE <= 0.10

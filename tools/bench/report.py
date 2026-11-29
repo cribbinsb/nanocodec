@@ -93,6 +93,10 @@ RAW = {"psnr_yuv": psnr_yuv, "vmaf_v1": lambda p: p.get("vmaf_v1"),
 #: BP-3.6: a box whose two timing references disagree on its speed by more than this at any
 #: reference point cannot be normalised, and is refused (V6).
 REFERENCE_DIVERGENCE = 0.02
+#: A dev screen's bound (owner, 2026-11-29): its candidate and base are interleaved on one core,
+#: which cancels the box's level and drift (docs/PROCEDURES.md "Three-stage checks"), so V6's
+#: divergence is recorded, not refused, up to this sanity bound for a broken box.
+DEV_REFERENCE_DIVERGENCE = 0.10
 #: V6 (section 10): canary drift limits.
 CANARY_SET, CANARY_ONE = 0.02, 0.04
 BUCKET_S = 1.0
@@ -265,8 +269,8 @@ def chained_check_sets(run: Path, series: str, records: list[dict]) -> list[dict
     return found
 
 
-def load_series(run: Path, jobs: dict[str, dict],
-                check_speed: bool = True) -> dict[str, dict[str, dict]]:
+def load_series(run: Path, jobs: dict[str, dict], check_speed: bool = True,
+                divergence: float = REFERENCE_DIVERGENCE) -> dict[str, dict[str, dict]]:
     """{series: {job id: point}} after V23 and V6; V13 (every planned point present) is
     checked by `report` over all the runs together, since a later run may code the points an
     earlier run's refused boxes lost."""
@@ -281,7 +285,7 @@ def load_series(run: Path, jobs: dict[str, dict],
         # a point needs a valid time from these records unless a re-timing gives it (then any
         # coded stream serves)
         if check_speed:
-            encodes, refused = timed_records(series, records)
+            encodes, refused = timed_records(series, records, divergence)
             REFUSED_BOXES.update({f"{series}/{refusal_name(b)}": why
                                   for b, why in refused.items()})
         else:
@@ -354,7 +358,8 @@ def bracketed(records: list[dict]) -> list[dict]:
             (r.get("box", "") not in last or r.get("seq", 0) < last[r.get("box", "")])]
 
 
-def reference_factors(records: list[dict]) -> tuple[dict, dict[str, str]]:
+def reference_factors(records: list[dict], divergence: float = REFERENCE_DIVERGENCE
+                      ) -> tuple[dict, dict[str, str]]:
     """BP-3.6: per box, the box's relative speed at each reference point (seq, factor): the
     geometric mean over the two references of its time there over its median time on the
     box; and V6's refusals, keyed by box (references missing: the whole box) or by
@@ -375,7 +380,7 @@ def reference_factors(records: list[dict]) -> tuple[dict, dict[str, str]]:
         ra = [ta[q] / float(np.median(list(ta.values()))) for q in seqs]
         rb = [tb[q] / float(np.median(list(tb.values()))) for q in seqs]
         for q, x, y in zip(seqs, moving_median(ra), moving_median(rb)):
-            if abs(x / y - 1) > REFERENCE_DIVERGENCE:
+            if abs(x / y - 1) > divergence:
                 refused[box, q] = (f"V6: {box} at job {q}: its references {a} and {b} diverge "
                                    f"by {abs(x / y - 1):.3f}")
         factors[box] = (seqs, [math.sqrt(x * y) for x, y in zip(ra, rb)])
@@ -480,7 +485,8 @@ def half_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
     return valid, refused
 
 
-def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
+def timed_records(series: str, records: list[dict], divergence: float = REFERENCE_DIVERGENCE
+                  ) -> tuple[list[dict], dict]:
     """The job records whose times are valid, normalised (BP-3.6), and the refused boxes:
     a box whose references diverge or whose canaries drift is refused (V6), and so is every
     time after a box's last references (V24); their jobs are coded again (`fleet.py
@@ -489,7 +495,7 @@ def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
     series (whole machines at half load) is judged by `half_records`."""
     if half_layout(records):
         return half_records(series, records)
-    factors, refused = reference_factors(records)
+    factors, refused = reference_factors(records, divergence)
     canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
     if factors and not canaries:
         raise ReportRefusal(f"V6: {series} has no canary records")
