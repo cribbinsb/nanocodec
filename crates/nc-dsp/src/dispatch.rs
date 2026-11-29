@@ -4601,6 +4601,11 @@ impl Dsp {
             // SAFETY: the ISA and every slice's extent were checked above.
             return unsafe { txfm::neon::quantize_wide_eob(coeffs, &q, out, scan) };
         }
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx512 && coeffs.len() >= 64 && coeffs.len().is_multiple_of(16) {
+            // SAFETY: the slices hold the same whole packets and the ISA is checked.
+            return unsafe { txfm::avx512_quant::quantize_wide_eob(coeffs, &q, out, scan) };
+        }
         if self.isa == Isa::Scalar {
             return txfm::scalar::quantize_wide_eob(coeffs, &q, out, scan);
         }

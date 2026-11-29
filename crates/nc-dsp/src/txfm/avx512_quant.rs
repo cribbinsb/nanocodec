@@ -14,17 +14,18 @@ use super::avx2::Lanes8;
 use super::scalar::{fix_dc, quantize_tail};
 use super::{Av1Quantizer, QuantTerms, Reciprocal, TxfmFns, WordQuant};
 use core::arch::x86_64::{
-    __m512i, _mm_cvtsi32_si128, _mm256_maskz_loadu_epi16, _mm512_abs_epi16, _mm512_abs_epi32,
-    _mm512_add_epi16, _mm512_add_epi32, _mm512_add_epi64, _mm512_castsi512_si256,
-    _mm512_cmpge_epu32_mask, _mm512_cmplt_epi32_mask, _mm512_cmpneq_epi32_mask,
-    _mm512_cvtepi16_epi32, _mm512_extracti64x4_epi64, _mm512_mask_add_epi32,
-    _mm512_mask_blend_epi32, _mm512_mask_cvtepi32_storeu_epi16, _mm512_mask_storeu_epi16,
-    _mm512_mask_storeu_epi32, _mm512_mask_sub_epi16, _mm512_mask_sub_epi32,
-    _mm512_maskz_loadu_epi16, _mm512_maskz_loadu_epi32, _mm512_min_epi32, _mm512_min_epu16,
-    _mm512_movepi16_mask, _mm512_mul_epi32, _mm512_mul_epu32, _mm512_reduce_add_epi32,
-    _mm512_reduce_add_epi64, _mm512_set1_epi16, _mm512_set1_epi32, _mm512_set1_epi64,
-    _mm512_setzero_si512, _mm512_sll_epi32, _mm512_slli_epi32, _mm512_slli_epi64, _mm512_srl_epi16,
-    _mm512_srl_epi64, _mm512_srli_epi64, _mm512_sub_epi32, _mm512_test_epi16_mask,
+    __m512i, _mm_cvtsi32_si128, _mm256_maskz_loadu_epi16, _mm256_max_epu16, _mm256_setzero_si256,
+    _mm512_abs_epi16, _mm512_abs_epi32, _mm512_add_epi16, _mm512_add_epi32, _mm512_add_epi64,
+    _mm512_castsi512_si256, _mm512_cmpge_epu32_mask, _mm512_cmplt_epi32_mask,
+    _mm512_cmpneq_epi32_mask, _mm512_cvtepi16_epi32, _mm512_extracti64x4_epi64,
+    _mm512_mask_add_epi32, _mm512_mask_blend_epi32, _mm512_mask_cvtepi32_storeu_epi16,
+    _mm512_mask_storeu_epi16, _mm512_mask_storeu_epi32, _mm512_mask_sub_epi16,
+    _mm512_mask_sub_epi32, _mm512_maskz_loadu_epi16, _mm512_maskz_loadu_epi32, _mm512_min_epi32,
+    _mm512_min_epu16, _mm512_movepi16_mask, _mm512_mul_epi32, _mm512_mul_epu32,
+    _mm512_reduce_add_epi32, _mm512_reduce_add_epi64, _mm512_set1_epi16, _mm512_set1_epi32,
+    _mm512_set1_epi64, _mm512_setzero_si512, _mm512_sll_epi32, _mm512_slli_epi32,
+    _mm512_slli_epi64, _mm512_srl_epi16, _mm512_srl_epi64, _mm512_srli_epi64, _mm512_sub_epi32,
+    _mm512_test_epi16_mask,
 };
 
 pub(super) fn install(table: &mut TxfmFns) {
@@ -132,7 +133,7 @@ unsafe fn quantize_words<D: Words32>(
 ) -> u32 {
     let Some(terms) = WordQuant::new(len, q) else {
         // SAFETY: forwarded contract.
-        return unsafe { levels(src, dst, len, q) };
+        return unsafe { levels::<i16, D, false>(src, dst, len, q, &[]) };
     };
     // SAFETY: the certificate requires at least sixteen coefficients.
     let dc = i32::from(unsafe { *src });
@@ -180,17 +181,30 @@ unsafe fn quantize_words<D: Words32>(
 
 /// Masked vectors of 16 from coefficient 0 at the AC step, then the DC
 /// fix-up (`fix_dc`). Source and destination hold len values and are equal
-/// or disjoint.
+/// or disjoint. In scan mode len is a multiple of sixteen and scan maps
+/// every coefficient to its end position, with DC at one.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn levels<S: Lanes16, D: Lanes16>(
+unsafe fn levels<S: Lanes16, D: Lanes16, const FIND_END: bool>(
     src: *const S,
     dst: *mut D,
     len: usize,
     q: &QuantTerms,
+    scan: &[u16],
 ) -> u32 {
     let Some(reciprocal) = Reciprocal::new(q.ac.divisor) else {
         // SAFETY: forwarded contract.
-        return unsafe { quantize_tail(src, dst, 0, len, q) };
+        let count = unsafe { quantize_tail(src, dst, 0, len, q) };
+        return if FIND_END {
+            scan.iter()
+                .enumerate()
+                // SAFETY: the tail wrote every level described by the scan.
+                .filter(|&(i, _)| unsafe { (*dst.add(i)).widen() } != 0)
+                .map(|(_, &end)| u32::from(end))
+                .max()
+                .unwrap_or(0)
+        } else {
+            count
+        };
     };
     if len == 0 {
         return 0;
@@ -199,12 +213,17 @@ unsafe fn levels<S: Lanes16, D: Lanes16>(
     let dc = unsafe { (*src).widen() };
     let zero = _mm512_setzero_si512();
     let mut counts = zero;
+    let mut largest = _mm256_setzero_si256();
     let divisor = _mm512_set1_epi32(q.ac.divisor as i32);
     let input_shift = _mm_cvtsi32_si128(q.input_shift as i32);
     let result_shift = _mm_cvtsi32_si128(reciprocal.shift as i32);
     let multiplier = _mm512_set1_epi64(i64::from(reciprocal.multiplier));
     for i in (0..len).step_by(16) {
-        let mask = (u32::MAX >> (32 - (len - i).min(16))) as u16;
+        let mask = if FIND_END {
+            u16::MAX
+        } else {
+            (u32::MAX >> (32 - (len - i).min(16))) as u16
+        };
         // SAFETY: only valid lanes are read; input and output may alias.
         let c = unsafe { S::load16(mask, src.add(i)) };
         let numerator = _mm512_add_epi32(
@@ -213,7 +232,8 @@ unsafe fn levels<S: Lanes16, D: Lanes16>(
         );
         // An AC group below one step divides to zero. Coefficient zero
         // still receives its independent DC rule after the vector loop.
-        if _mm512_cmpge_epu32_mask(numerator, divisor) & mask == 0 {
+        let active = _mm512_cmpge_epu32_mask(numerator, divisor) & mask;
+        if active == 0 {
             // SAFETY: the same mask bounds the store as on the nonzero path.
             unsafe { D::store16(dst.add(i), mask, zero) };
             continue;
@@ -231,15 +251,29 @@ unsafe fn levels<S: Lanes16, D: Lanes16>(
         unsafe {
             D::store16(dst.add(i), mask, signed);
         }
-        counts = _mm512_mask_add_epi32(
-            counts,
-            _mm512_cmpneq_epi32_mask(signed, zero) & mask,
-            counts,
-            _mm512_set1_epi32(1),
-        );
+        if FIND_END {
+            // A positive cap preserves the nonzero predicate of exact
+            // division. Keep the predicate already used to skip zero packets.
+            // DC is handled with its own quantizer after the loop.
+            let coded = active & !u16::from(i == 0);
+            // SAFETY: the scan contains the same complete packets as the levels.
+            let ends = unsafe { _mm256_maskz_loadu_epi16(coded, scan.as_ptr().add(i).cast()) };
+            largest = _mm256_max_epu16(largest, ends);
+        } else {
+            let coded = _mm512_cmpneq_epi32_mask(signed, zero) & mask;
+            counts = _mm512_mask_add_epi32(counts, coded, counts, _mm512_set1_epi32(1));
+        }
     }
     // SAFETY: the vector pass wrote `dst[0]` (len >= 1).
-    unsafe { fix_dc(dst, dc, _mm512_reduce_add_epi32(counts) as u32, q) }
+    unsafe {
+        if FIND_END {
+            let dc_level = q.level(dc, 0);
+            *dst = D::narrow(dc_level);
+            u32::from(crate::end_of_block::horizontal_max(largest)).max(u32::from(dc_level != 0))
+        } else {
+            fix_dc(dst, dc, _mm512_reduce_add_epi32(counts) as u32, q)
+        }
+    }
 }
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 unsafe fn quantize(coeffs: &mut [i16], q: &QuantTerms) -> u32 {
@@ -278,7 +312,27 @@ unsafe fn quantize_from<S: Lanes16, D: Lanes16>(
     }
     let out = &mut out[..coeffs.len()];
     // SAFETY: equal-sized disjoint slices and this ISA is available.
-    unsafe { levels(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q) }
+    unsafe { levels::<S, D, false>(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q, &[]) }
+}
+
+/// Quantize wide coefficients and use the same nonzero mask to track EOB.
+/// # Safety
+/// The Ice Lake tier is available. All slices cover the same whole
+/// sixteen-coefficient packets and the scan starts with DC at one.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+pub(crate) unsafe fn quantize_wide_eob(
+    coeffs: &[i32],
+    q: &QuantTerms,
+    out: &mut [i32],
+    scan: &[u16],
+) -> usize {
+    if q.ac.cap <= 0 {
+        return super::scalar::quantize_wide_eob(coeffs, q, out, scan);
+    }
+    // SAFETY: the dispatch validates all slice lengths and the ISA.
+    unsafe {
+        levels::<i32, i32, true>(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q, scan) as usize
+    }
 }
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 unsafe fn dequantize(levels: &[i16], q: &Av1Quantizer, out: &mut [i16]) {

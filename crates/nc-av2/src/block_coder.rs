@@ -852,7 +852,9 @@ impl Quantizer {
                 levels,
             );
             coeff::quantized_end_of_block(&self.dsp, levels, tx, nonzero)
-        } else if cfg!(target_arch = "aarch64") {
+        } else if cfg!(target_arch = "aarch64")
+            || (self.dsp.isa() == nc_dsp::Isa::Avx512 && tx.coded_len() >= 64)
+        {
             transform::quantize_eob(&self.dsp, tx, coefficients, (qindex, rounding), levels)
         } else {
             let nonzero =
