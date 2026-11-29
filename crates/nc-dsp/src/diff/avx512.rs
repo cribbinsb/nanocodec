@@ -26,10 +26,12 @@ use crate::simd::avx512_i16::I16x32;
 use core::arch::x86_64::{
     __m256i, __m512i, _mm_loadu_si128, _mm256_add_epi32, _mm256_avg_epu8, _mm256_castsi128_si256,
     _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maskz_loadu_epi8, _mm256_zextsi128_si256,
-    _mm512_add_epi16, _mm512_add_epi32, _mm512_castsi512_si256, _mm512_cvtepu8_epi16,
-    _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_madd_epi16, _mm512_mulhrs_epi16,
+    _mm512_add_epi16, _mm512_add_epi32, _mm512_castsi256_si512, _mm512_castsi512_si256,
+    _mm512_cvtepu8_epi16, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_inserti64x4,
+    _mm512_loadu_si512, _mm512_madd_epi16, _mm512_maddubs_epi16, _mm512_mulhrs_epi16,
     _mm512_reduce_add_epi32, _mm512_set1_epi16, _mm512_setzero_si512, _mm512_shuffle_i64x2,
-    _mm512_sub_epi16, _mm512_unpackhi_epi32, _mm512_unpacklo_epi32,
+    _mm512_sub_epi16, _mm512_unpackhi_epi8, _mm512_unpackhi_epi32, _mm512_unpacklo_epi8,
+    _mm512_unpacklo_epi32,
 };
 
 /// Word lanes per vector.
@@ -43,7 +45,7 @@ pub(crate) fn install(table: &mut DiffFns) {
         halfpel_cross::<32>,
         halfpel_cross::<64>,
     ]);
-    table.variance[2..].copy_from_slice(&[variance16, variance::<32>, variance::<64>]);
+    table.variance[2..].copy_from_slice(&[variance16, variance_wide::<32>, variance_wide::<64>]);
     table.variance_energy[2..].copy_from_slice(&[energy::<16>, energy::<32>, energy::<64>]);
     table.sub_pixel_variance[2..].copy_from_slice(&[
         sub_pixel_variance_w16,
@@ -116,18 +118,6 @@ impl<const W: usize> super::halfpel_cross::Cross for HalfpelCross<W> {
     }
 }
 
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn variance<const W: usize>(
-    src: &[u8],
-    ss: usize,
-    pred: &[u8],
-    ps: usize,
-    h: usize,
-) -> Variance {
-    // SAFETY: the dispatcher's validated block contract is forwarded.
-    unsafe { accumulate::<W, false>(src, ss, pred, ps, h).residual }
-}
-
 /// Square four rows in independent VNNI accumulators. Alternating them
 /// keeps the dot-product latency off the loop-carried accumulation path.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
@@ -153,6 +143,58 @@ unsafe fn variance16(src: &[u8], ss: usize, pred: &[u8], ps: usize, h: usize) ->
             second = _mm512_dpwssd_epi32(second, b, b);
         }
     }
+    finish_variance(sum, first, second)
+}
+
+/// Two rows of 32 bytes or one 64-byte row. libaom's Highway
+/// `variance_hwy.h` (BSD-2-Clause, `8f87187`) interleaves byte pairs
+/// before widening their differences. Square each half with its own
+/// word-dot accumulator and reduce the sum and SSE together.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn variance_wide<const W: usize>(
+    src: &[u8],
+    ss: usize,
+    pred: &[u8],
+    ps: usize,
+    h: usize,
+) -> Variance {
+    const { assert!(W == 32 || W == 64) };
+    let rows = 64 / W;
+    debug_assert!(
+        h.is_multiple_of(rows) && covers(src.len(), ss, h, W) && covers(pred.len(), ps, h, W)
+    );
+    let zero = _mm512_setzero_si512();
+    let (mut sum, mut first, mut second) = (zero, zero, zero);
+    let subtract = _mm512_set1_epi16(i16::from_le_bytes([1, u8::MAX]));
+    for y in (0..h).step_by(rows) {
+        let load = |base: *const u8, stride| {
+            // SAFETY: the checked block covers the one or two input rows.
+            unsafe {
+                let top = base.add(y * stride);
+                if W == 64 {
+                    _mm512_loadu_si512(top.cast())
+                } else {
+                    _mm512_inserti64x4::<1>(
+                        _mm512_castsi256_si512(_mm256_loadu_si256(top.cast())),
+                        _mm256_loadu_si256(top.add(stride).cast()),
+                    )
+                }
+            }
+        };
+        let a = load(src.as_ptr(), ss);
+        let b = load(pred.as_ptr(), ps);
+        let lo = _mm512_maddubs_epi16(_mm512_unpacklo_epi8(a, b), subtract);
+        let hi = _mm512_maddubs_epi16(_mm512_unpackhi_epi8(a, b), subtract);
+        // Each lane sums at most 128 differences of magnitude at most 255.
+        sum = _mm512_add_epi16(sum, _mm512_add_epi16(lo, hi));
+        first = _mm512_dpwssd_epi32(first, lo, lo);
+        second = _mm512_dpwssd_epi32(second, hi, hi);
+    }
+    finish_variance(sum, first, second)
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+fn finish_variance(sum: __m512i, first: __m512i, second: __m512i) -> Variance {
     let squares = _mm512_add_epi32(first, second);
     let sum = _mm512_madd_epi16(sum, _mm512_set1_epi16(1));
     // Finish both statistics together using the shared alternating lanes.
@@ -177,7 +219,7 @@ unsafe fn energy<const W: usize>(
     h: usize,
 ) -> VarianceEnergy {
     // SAFETY: the dispatcher's validated block contract is forwarded.
-    unsafe { accumulate::<W, true>(src, ss, pred, ps, h) }
+    unsafe { accumulate::<W>(src, ss, pred, ps, h) }
 }
 
 /// Rows of a `W`-wide block packed into one vector (1 from width 32 up).
@@ -223,7 +265,7 @@ unsafe fn load_pair(data: &[u8], stride: usize, y0: usize, y1: usize, x: usize) 
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn accumulate<const W: usize, const ENERGY: bool>(
+unsafe fn accumulate<const W: usize>(
     src: &[u8],
     ss: usize,
     pred: &[u8],
@@ -248,10 +290,8 @@ unsafe fn accumulate<const W: usize, const ENERGY: bool>(
             let d = _mm512_sub_epi16(a, b);
             sum = _mm512_add_epi16(sum, d);
             squared = _mm512_add_epi32(squared, _mm512_madd_epi16(d, d));
-            if ENERGY {
-                psum = _mm512_add_epi16(psum, b);
-                psquared = _mm512_add_epi32(psquared, _mm512_madd_epi16(b, b));
-            }
+            psum = _mm512_add_epi16(psum, b);
+            psquared = _mm512_add_epi32(psquared, _mm512_madd_epi16(b, b));
         }
     }
     VarianceEnergy {
