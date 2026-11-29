@@ -396,5 +396,24 @@ first_key_cold_learn_damp.
 | recode_overflow 0.95 | medium | baseline | +0.16 % | +0.30 / +0.28 | remediate |
 | split_gate_lambda 1.8 + nonbase_min_quantizer 0.5 | fast | baseline | +0.07 % | +0.12 / +0.21 | remediate |
 
-Landed: medium takes R2 + startup + scaling lists (DEFAULT_PARAMS), fast the same without the
-cap parts; veryfast, faster, slow and slower pin the 11-23 values until their screens.
+First landing (3bb19893f): medium R2 + startup + scaling lists, fast the same without the
+cap parts. Then every change was screened at the ends of its range and medium, the passers
+confirmed per rung and mechanism group on each rung's 11-23 state, and the ladder made
+monotone (CLAUDE.md "Monotone ladder"):
+
+| change | veryfast | faster | fast | medium | slow | slower |
+|---|---|---|---|---|---|---|
+| R2 refinement (refine-only) | +0.01 / +0.01 off | -1.47 / -1.58 on | on | on | -1.61 / -1.61 on | on (full R2 -1.66 / -1.66) |
+| R2 cap parts | off (+0.28 / +0.30 for them) | off (-0.62 / -0.61 without) | off (-0.82 / -0.93) | off (+0.20 / +0.24, +0.09 / +0.05 for them: below the 0.3 bar for a checkerboard) | off (-0.69 / -0.67) | on (+0.61 / +0.61 without) |
+| startup_temporal_ref 0.18 | -0.72 / -0.68 on | -0.67 / -0.61 on | on | on | -0.60 / -0.60 on | -0.40 / -0.41 on |
+| scaling lists | -0.17 / +0.12 off | -1.62 / -1.96 on | on | on | -0.91 / -1.02 on | +0.58 / +0.57 off (`Non-monotone:`, slow -1.28 / -1.37) |
+| split_gate 1.8 + nonbase_min_quantizer 0.5 | +0.03 / +0.09 off | -0.22 / -0.22 on (`Non-monotone:`) | +0.12 / +0.21 off | off | off | off |
+
+Off everywhere (ends and medium all fail): key_aq_qp 4, base_mc_aq_qp 4, split_override 1,
+subpel_skip_lambda 0.4, key cap 0.4 + still 1 (over +0.3 at every rung), reuse_keys 0,
+recode_overflow 0.95, the key-frame intra trellis (two repairs at medium), exact_finalists 2
+(veryfast, faster), adapt.refine (veryfast), intra8x8 0 (faster), the slower intra RD bundle.
+
+Front checks (main 3bb19893f, score c8i / c8g): medium vs 11-25 -4.52 / -4.41, vs 0.9.0
+-0.70 / -0.97; fast vs 11-25 -5.47 / -5.17, vs 0.9.0 -1.34 / -1.66 (fast is unchanged by the
+rung landing).

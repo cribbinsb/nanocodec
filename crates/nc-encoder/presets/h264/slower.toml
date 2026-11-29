@@ -79,18 +79,13 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
-# The Default's R2 first-key refinement, cold-start temporal scaling and scaling lists
-# (front replay 2026-11-29) are not yet screened at this rung; the 11-23 values.
-rate.key_cap_frames_first = 0
-rate.first_key_keep_loan = 0
-rate.first_key_refine_qp = 0
-rate.first_key_refine_frame = 1
-rate.first_key_refine_mv_shoulder = 1.5
-rate.first_key_refine_cam_shoulder = 1.5
-rate.first_key_refine_cam_scale = 4
-rate.first_key_cold_learn_damp = 0
-rate.r1_inter_min_3 = 0
-rate.r1_rd_split = 0
-rate.r1_lambda_scale = 0
-rate.startup_temporal_ref = 0
+# Front replay 2026-11-29 (timed gate, c8i / c8g, each group on the 11-23 state): the full
+# R2 first-key set -1.66 / -1.66 (its cap parts pay here: dropping them +0.61 / +0.61) and
+# cold-start temporal scaling -0.40 / -0.41; the refinement and the scaling come from the
+# Default.
+rate.key_cap_frames_first = 12
+rate.first_key_keep_loan = 1
+rate.first_key_cold_learn_damp = 0.7
+# Non-monotone: h264.scaling_list off at slower while on from faster to slow: +0.58 / +0.57 here
+# (on R2 + startup) against -1.28 / -1.37 at slow, so 1.86 / 1.94 apart on both chips.
 h264.scaling_list = 0

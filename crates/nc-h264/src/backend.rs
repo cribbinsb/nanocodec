@@ -2589,22 +2589,21 @@ impl CodecBackend for H264Backend {
         // byte-identical (one-key streams keep their first key), final check BETTER at 1/150 and
         // 1/300 (-1.19 / -0.25 %). Fast and faster set the first key at 1.0 (passed with it).
         ("rate.key_cap_buffer_first", 0.8),
-        // Causal R2 first-key refinement, upward-only cold-start temporal scaling and the
-        // flat-default scaling lists (4c5f3b587 and the 11-23..28 H.264 landings, replayed
-        // 2026-11-29 through the timed front gate on the 11-23 baseline d59c940fb,
-        // docs/analysis/remediation-2026-11-28.md "H.264 chain"), one step at a time, score
-        // c8i / c8g: R2 -1.30 / -1.30, then startup -0.49 / -0.57, then scaling lists
-        // -1.51 / -1.83. Dropping R2's first-key cap parts loses here (+0.20 / +0.24); fast
-        // drops them (it gains there). Faster, veryfast, slow and slower pin the old values
-        // until their own screens.
-        ("rate.key_cap_frames_first", 12.0),
-        ("rate.first_key_keep_loan", 1.0),
+        // Causal R2 first-key refinement (without its first-key cap parts), upward-only
+        // cold-start temporal scaling and the flat-default scaling lists (4c5f3b587 and the
+        // 11-23..28 H.264 landings, replayed 2026-11-29 through the timed front gate on the
+        // 11-23 baseline d59c940fb, docs/analysis/remediation-2026-11-28.md "H.264 replay
+        // chain"), score c8i / c8g at medium: R2 -1.30 / -1.30, startup -0.49 / -0.57, scaling
+        // lists -1.51 / -1.83. The cap parts (rate.key_cap_frames_first, first_key_keep_loan,
+        // first_key_cold_learn_damp) stay at the engine's off: dropping them scored
+        // +0.20 / +0.24 and +0.09 / +0.05 here but -0.62..-0.82 at faster, fast and slow, so
+        // the monotone ladder keeps them on only at slower (+0.61 / +0.61 there). Veryfast
+        // pins the refinement and the scaling lists off; slower pins the scaling lists off.
         ("rate.first_key_refine_qp", 9.0),
         ("rate.first_key_refine_frame", 2.0),
         ("rate.first_key_refine_mv_shoulder", 1.0),
         ("rate.first_key_refine_cam_shoulder", 1.0),
         ("rate.first_key_refine_cam_scale", 2.0),
-        ("rate.first_key_cold_learn_damp", 0.7),
         ("rate.r1_inter_min_3", 1.0),
         ("rate.r1_rd_split", 1.0),
         ("rate.r1_lambda_scale", 0.7),

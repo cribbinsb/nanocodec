@@ -17,7 +17,6 @@ decision.subpel_walk = 0
 h264.intra4x4_all_modes = 0
 analysis.window_half_width = 3
 quant.trellis_lambda_scale = 1
-h264.split_gate_lambda = 0
 # Fast keeps Default's start-up QP cadence (base boost 4) and cadence motion
 # gate: proxy-6 J_real (k 0.6) vs both off BETTER -0.4% (crowd -2.4%), no
 # guard, pulse -0.04 dB; CPU-neutral (docs/handoff/vvc.md, qp-cascade).
@@ -117,18 +116,12 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
-# The Default's R2 first-key refinement, cold-start temporal scaling and scaling lists
-# (front replay 2026-11-29) are not yet screened at this rung; the 11-23 values.
-rate.key_cap_frames_first = 0
-rate.first_key_keep_loan = 0
-rate.first_key_refine_qp = 0
-rate.first_key_refine_frame = 1
-rate.first_key_refine_mv_shoulder = 1.5
-rate.first_key_refine_cam_shoulder = 1.5
-rate.first_key_refine_cam_scale = 4
-rate.first_key_cold_learn_damp = 0
-rate.r1_inter_min_3 = 0
-rate.r1_rd_split = 0
-rate.r1_lambda_scale = 0
-rate.startup_temporal_ref = 0
-h264.scaling_list = 0
+# Front replay 2026-11-29 (timed gate, c8i / c8g, each group on the 11-23 state): R2
+# first-key refinement without its cap parts -1.47 / -1.58, cold-start temporal scaling
+# -0.67 / -0.61 and the scaling lists -1.62 / -1.96 come from the Default, as does the cap
+# parts' off (dropping them -0.62 / -0.61 here).
+# Non-monotone: h264.split_gate_lambda and decision.nonbase_min_quantizer on at faster only:
+# -0.22 / -0.22 here (and -0.34 / -0.40 on the replay chain) against +0.12 / +0.21 at fast and
+# +0.03 / +0.09 at veryfast, so 0.34 / 0.43 apart at the neighbour on both chips.
+h264.split_gate_lambda = 1.8
+decision.nonbase_min_quantizer = 0.5
