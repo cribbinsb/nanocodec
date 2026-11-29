@@ -176,7 +176,7 @@ macro_rules! width_kernels {
             out_stride: usize,
             h: usize,
         ) -> u32 {
-            // SAFETY: AVX2 is enabled for this function.
+            // SAFETY: AVX2 is enabled and dispatch validated the buffers.
             unsafe {
                 generic::residual::<$lanes, $width, SUM_ABS>(
                     src,

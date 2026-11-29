@@ -16,15 +16,12 @@ use crate::simd::I16Lanes;
 const MAX_CHUNKS: usize = 8;
 
 /// `src - pred` into `out`, over a `W`-wide block of `h` rows (width a
-/// constant and the buffers checked once, as for [`variance`]).
+/// constant).
 ///
 /// # Safety
 ///
-/// `V`'s ISA must be available.
-///
-/// # Panics
-///
-/// If a buffer does not hold `h` rows of `W` values at its stride.
+/// `V`'s ISA must be available and every buffer must hold `h` rows of
+/// `W` samples at its stride. The DSP entry points validate these spans.
 #[inline(always)]
 pub(crate) unsafe fn residual<V: I16Lanes, const W: usize, const SUM_ABS: bool>(
     src: &[u8],
@@ -35,7 +32,7 @@ pub(crate) unsafe fn residual<V: I16Lanes, const W: usize, const SUM_ABS: bool>(
     out_stride: usize,
     h: usize,
 ) -> u32 {
-    assert!(
+    debug_assert!(
         covers(src.len(), src_stride, h, W)
             && covers(pred.len(), pred_stride, h, W)
             && covers(out.len(), out_stride, h, W)
@@ -45,7 +42,7 @@ pub(crate) unsafe fn residual<V: I16Lanes, const W: usize, const SUM_ABS: bool>(
     // 32 wide (`rows_per_widen`), so only wider blocks loop over spans.
     let span = rows_per_widen(W, V::LANES);
     if !SUM_ABS || span >= MAX_BLOCK_HEIGHT {
-        // SAFETY: the assertion above covers rows `0..h` of `W` values.
+        // SAFETY: the caller guarantees that the buffers cover these rows.
         let narrow = unsafe {
             residual_rows::<V, W, SUM_ABS>(
                 src,
