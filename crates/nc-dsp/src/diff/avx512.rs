@@ -17,7 +17,8 @@
 //! Sub-pixel variance at widths 32 and 64 runs the shared bilinear graph
 //! (`generic::sub_pixel_variance`) on 32 word lanes; width 16 packs two rows
 //! per vector and shares each first-pass row between the two output rows
-//! that use it.
+//! that use it. Its horizontal pass applies the packed byte dot used in
+//! SVT-AV1 v4.3.0 `variance_impl_avx2.c` (BSD-2-Clause).
 
 use super::generic::{self, covers};
 use super::{DiffFns, Variance, VarianceEnergy, bilinear_taps};
@@ -29,9 +30,9 @@ use core::arch::x86_64::{
     _mm512_add_epi16, _mm512_add_epi32, _mm512_castsi256_si512, _mm512_castsi512_si256,
     _mm512_cvtepu8_epi16, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_inserti64x4,
     _mm512_loadu_si512, _mm512_madd_epi16, _mm512_maddubs_epi16, _mm512_mulhrs_epi16,
-    _mm512_reduce_add_epi32, _mm512_set1_epi16, _mm512_setzero_si512, _mm512_shuffle_i64x2,
-    _mm512_sub_epi16, _mm512_unpackhi_epi8, _mm512_unpackhi_epi32, _mm512_unpacklo_epi8,
-    _mm512_unpacklo_epi32,
+    _mm512_permutex2var_epi8, _mm512_reduce_add_epi32, _mm512_set1_epi16, _mm512_setzero_si512,
+    _mm512_shuffle_i64x2, _mm512_sub_epi16, _mm512_unpackhi_epi8, _mm512_unpackhi_epi32,
+    _mm512_unpacklo_epi8, _mm512_unpacklo_epi32,
 };
 
 /// Word lanes per vector.
@@ -132,8 +133,8 @@ unsafe fn variance16(src: &[u8], ss: usize, pred: &[u8], ps: usize, h: usize) ->
     unsafe {
         let difference = |row| {
             _mm512_sub_epi16(
-                load_pair(src, ss, row, row + 1, 0),
-                load_pair(pred, ps, row, row + 1, 0),
+                _mm512_cvtepu8_epi16(load_byte_pair(src, ss, row, row + 1, 0)),
+                _mm512_cvtepu8_epi16(load_byte_pair(pred, ps, row, row + 1, 0)),
             )
         };
         for y in (0..h).step_by(4) {
@@ -239,29 +240,28 @@ unsafe fn load_rows<const W: usize>(data: &[u8], stride: usize, y: usize, x: usi
     // SAFETY: the caller guarantees every row read is inside `data`.
     let bytes = unsafe {
         if W == 16 {
-            return load_pair(data, stride, y, y + 1, x);
+            return _mm512_cvtepu8_epi16(load_byte_pair(data, stride, y, y + 1, x));
         }
         _mm256_maskz_loadu_epi8(u32::MAX >> (LANES - W.min(LANES)), at(y).cast())
     };
     _mm512_cvtepu8_epi16(bytes)
 }
 
-/// Samples `x..x + 16` of rows `y0` and `y1` side by side, widened to words.
+/// Samples `x..x + 16` of rows `y0` and `y1` side by side in bytes.
 ///
 /// # Safety
 ///
 /// AVX-512F/BW/VL available; both rows' 16 samples lie inside `data`.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn load_pair(data: &[u8], stride: usize, y0: usize, y1: usize, x: usize) -> __m512i {
+unsafe fn load_byte_pair(data: &[u8], stride: usize, y0: usize, y1: usize, x: usize) -> __m256i {
     let at = |r: usize| data.as_ptr().wrapping_add(r * stride + x);
     // SAFETY: the caller guarantees both rows are inside `data`.
-    let bytes = unsafe {
+    unsafe {
         _mm256_inserti128_si256::<1>(
             _mm256_castsi128_si256(_mm_loadu_si128(at(y0).cast())),
             _mm_loadu_si128(at(y1).cast()),
         )
-    };
-    _mm512_cvtepu8_epi16(bytes)
+    }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
@@ -330,10 +330,9 @@ unsafe fn sub_pixel_variance_wide<const W: usize>(
 }
 
 /// Sub-pixel variance of a 16-wide block, two rows per vector. The
-/// arithmetic is the shared graph's (`generic::sub_pixel_variance`): a
-/// zero offset skips its pass, and each bilinear tap is the exact
-/// `a + mulhrs(b - a, f1 << 8)`.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+/// two separable passes keep the original rounding. The two-axis case
+/// uses byte-pair horizontal dots followed by the exact word blend.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
 unsafe fn sub_pixel_variance_w16(
     rf: &[u8],
     ref_stride: usize,
@@ -346,22 +345,29 @@ unsafe fn sub_pixel_variance_w16(
     const W: usize = 16;
     // Checked once, so the row loop's raw loads need no bounds checks.
     assert!(
-        h.is_multiple_of(2)
+        h >= 2
+            && h.is_multiple_of(2)
             && covers(rf.len(), ref_stride, h + 1, W + 1)
             && covers(src.len(), src_stride, h, W)
     );
+    let (left, right) = bilinear_taps(x_offset);
     let block = PairBlock {
         rf,
         ref_stride,
         src,
         src_stride,
         h,
-        fx: q15_weight(x_offset),
+        fx: _mm512_set1_epi16(if y_offset == 0 {
+            right << 8
+        } else {
+            (right << 8) | left
+        }),
         fy: q15_weight(y_offset),
     };
     // SAFETY: the assertion above covers every row the passes read.
     unsafe {
         match (x_offset, y_offset) {
+            (0, 0) => block.variance::<false, false>(),
             (_, 0) => block.variance::<true, false>(),
             (0, _) => block.variance::<false, true>(),
             _ => block.variance::<true, true>(),
@@ -403,16 +409,40 @@ impl PairBlock<'_> {
     ///
     /// AVX-512F/BW/VL available; rows `y` and `second` (17 samples each)
     /// inside the reference window.
-    #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-    unsafe fn first_pass<const H: bool>(&self, y: usize, second: usize) -> __m512i {
+    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
+    unsafe fn first_pass<const H: bool, const V: bool>(&self, y: usize, second: usize) -> __m512i {
         let (rf, stride) = (self.rf, self.ref_stride);
         // SAFETY: the caller guarantees both rows, 17 samples each.
         unsafe {
-            let left = load_pair(rf, stride, y, second, 0);
-            if H {
-                blend(left, load_pair(rf, stride, y, second, 1), self.fx)
+            if H && V {
+                // For each output word, select [ref[x], ref[x + 1]].
+                // Indices 64 and above select the second row.
+                const PAIRS: [u8; 64] = [
+                    0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+                    12, 13, 13, 14, 14, 15, 15, 16, 64, 65, 65, 66, 66, 67, 67, 68, 68, 69, 69, 70,
+                    70, 71, 71, 72, 72, 73, 73, 74, 74, 75, 75, 76, 76, 77, 77, 78, 78, 79, 79, 80,
+                ];
+                const ROW_MASK: u32 = (1 << 17) - 1;
+                let row = |index| {
+                    _mm256_maskz_loadu_epi8(ROW_MASK, rf.as_ptr().add(index * stride).cast())
+                };
+                let pairs = _mm512_permutex2var_epi8(
+                    _mm512_castsi256_si512(row(y)),
+                    _mm512_loadu_si512(PAIRS.as_ptr().cast()),
+                    _mm512_castsi256_si512(row(second)),
+                );
+                // Each signed tap is at most 112 when the offset is nonzero.
+                // A zero offset instead uses [128, 0], handled by the caller.
+                // Products sum to at most 255 * 128, so no word saturates.
+                _mm512_mulhrs_epi16(_mm512_maddubs_epi16(pairs, self.fx), _mm512_set1_epi16(256))
             } else {
-                left
+                let left = _mm512_cvtepu8_epi16(load_byte_pair(rf, stride, y, second, 0));
+                if H {
+                    let right = _mm512_cvtepu8_epi16(load_byte_pair(rf, stride, y, second, 1));
+                    blend(left, right, self.fx)
+                } else {
+                    left
+                }
             }
         }
     }
@@ -424,42 +454,41 @@ impl PairBlock<'_> {
     ///
     /// AVX-512F/BW/VL available; `rf` holds `h + 1` rows of 17 samples and
     /// `src` `h` rows of 16 (`h` even).
-    #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
     unsafe fn variance<const H: bool, const V: bool>(&self) -> Variance {
         let h = self.h;
         let zero = _mm512_setzero_si512();
         let (mut sum, mut squared) = (zero, zero);
-        // First-pass rows (y, y + 1) of the pair being predicted.
-        // SAFETY: rows 0 and 1 are inside the window (h >= 2).
-        let mut upper = unsafe { self.first_pass::<H>(0, 1) };
-        for y in (0..h).step_by(2) {
-            let pred = if V {
-                // Rows y + 2 and y + 3; the window ends at row h.
-                // SAFETY: both rows are at most h, inside the window.
-                let next = unsafe { self.first_pass::<H>(y + 2, (y + 3).min(h)) };
-                // Rows (y + 1, y + 2): the high half of `upper`, the low of
-                // `next` (128-bit groups 2, 3 of the first, 0, 1 of the second).
-                let lower = _mm512_shuffle_i64x2::<0b01_00_11_10>(upper, next);
-                let pred = blend(upper, lower, self.fy);
-                upper = next;
-                pred
-            } else {
-                let pred = upper;
-                if y + 2 < h {
-                    // SAFETY: rows y + 2 and y + 3 are inside the block.
-                    upper = unsafe { self.first_pass::<H>(y + 2, y + 3) };
-                }
-                pred
-            };
+        let mut accumulate = |y, pred| {
             // SAFETY: source rows y and y + 1 are inside the block.
             let source = unsafe { load_rows::<16>(self.src, self.src_stride, y, 0) };
-            // A prediction of 8-bit samples, so |diff| <= 255 and each word
-            // lane's sum over h / 2 <= 32 rows stays within i16.
+            // Each lane sums at most 32 differences of magnitude 255.
             let diff = _mm512_sub_epi16(source, pred);
             sum = _mm512_add_epi16(sum, diff);
-            squared = _mm512_add_epi32(squared, _mm512_madd_epi16(diff, diff));
+            squared = _mm512_dpwssd_epi32(squared, diff, diff);
+        };
+        if V {
+            // SAFETY: rows 0 through h are inside the reference window.
+            unsafe {
+                let mut upper = self.first_pass::<H, V>(0, 1);
+                for y in (0..h - 2).step_by(2) {
+                    let next = self.first_pass::<H, V>(y + 2, y + 3);
+                    // From (y, y + 1) and (y + 2, y + 3), take (y + 1, y + 2).
+                    let lower = _mm512_shuffle_i64x2::<0b01_00_11_10>(upper, next);
+                    accumulate(y, blend(upper, lower, self.fy));
+                    upper = next;
+                }
+                let edge = self.first_pass::<H, V>(h, h);
+                let lower = _mm512_shuffle_i64x2::<0b01_00_11_10>(upper, edge);
+                accumulate(h - 2, blend(upper, lower, self.fy));
+            }
+        } else {
+            for y in (0..h).step_by(2) {
+                // SAFETY: both rows are inside the reference window.
+                accumulate(y, unsafe { self.first_pass::<H, V>(y, y + 1) });
+            }
         }
-        reduce(sum, squared)
+        finish_variance(sum, squared, zero)
     }
 }
 
