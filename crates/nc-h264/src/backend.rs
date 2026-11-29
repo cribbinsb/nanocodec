@@ -2602,6 +2602,16 @@ impl CodecBackend for H264Backend {
         // byte-identical (one-key streams keep their first key), final check BETTER at 1/150 and
         // 1/300 (-1.19 / -0.25 %). Fast and faster set the first key at 1.0 (passed with it).
         ("rate.key_cap_buffer_first", 0.8),
+        // Stillness-adaptive periodic-key cap at 0.85 buffers, lifted to 1.0 on fixed-camera
+        // scenes (the shared mechanism, e0b983f17; VP9 holds 0.85 too): a key-size repair under
+        // the owner's key-frame allowance (a change that only makes keys smaller may score up to
+        // +0.3; docs/analysis/remediation-2026-11-28.md "High priority: key-frame size repairs").
+        // Timed screens on eed4ca3f7, score c8i / c8g: veryfast +0.21 / +0.12, fast +0.09 /
+        // +0.11, medium +0.08 / +0.08, slower +0.27 / +0.27. 0.7 holds at fast and medium
+        // (+0.15 / +0.12, +0.17 / +0.19) but not at the ends (veryfast +0.24 / +0.39, slower
+        // +0.36 / +0.36); 0.4 failed at every rung (medium +0.55 / +0.57).
+        ("rate.key_cap_buffer", 0.85),
+        ("rate.key_cap_buffer_still", 1.0),
         // Causal R2 first-key refinement, upward-only cold-start temporal scaling and the
         // flat-default scaling lists (4c5f3b587 and the 11-23..28 H.264 landings, replayed
         // 2026-11-29 through the timed front gate on the 11-23 baseline d59c940fb,
