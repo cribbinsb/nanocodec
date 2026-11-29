@@ -20,9 +20,9 @@ use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
 use crate::block::BlockSize;
 use crate::cdef::{self, CdefArgs, CdefBlock, CdefFns, CdefSource};
 use crate::codec_txfm::{
-    self, CodecTxfmFns, H264_MAX_LEVEL, H264Quantizer, H264Scaling, HEVC_MAX_LEVEL,
-    HevcForwardMode, HevcQuantizer, HevcTransform, LEVEL_SCALE_4X4, MAX_MASK_LEVELS,
-    QUANT_MF_4X4_POS, h264_scale_level,
+    self, CodecTxfmFns, H264_MAX_LEVEL, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode,
+    HevcQuantizer, HevcTransform, LEVEL_SCALE_4X4, MAX_MASK_LEVELS, QUANT_MF_4X4_POS,
+    h264_scale_level,
 };
 use crate::convert::{self, ConvertFns, DisplayMatrix};
 use crate::cpu::Isa;
@@ -5213,21 +5213,6 @@ impl Dsp {
         out: &mut [[i16; 64]; 4],
     ) -> [u32; 4] {
         check_square_i16(16, residual.len(), stride);
-        if q.scaling != H264Scaling::Flat {
-            // The fused kernels pack the flat multipliers; a scaling list's
-            // blocks take the separate transform and quantiser.
-            let mut counts = [0; 4];
-            for (i, block) in out.iter_mut().enumerate() {
-                if zero_mask & (1 << i) != 0 {
-                    block.fill(0);
-                    continue;
-                }
-                let start = (i / 2) * 8 * stride + (i % 2) * 8;
-                self.h264_forward_8x8(&residual[start..], stride, block);
-                counts[i] = self.h264_quantize_8x8(block, q);
-            }
-            return counts;
-        }
         // SAFETY: the complete macroblock is checked above, and dispatch
         // selects kernels only for an available ISA.
         unsafe { (self.codec_txfm.h264_forward_quantize_mb)(residual, stride, zero_mask, q, out) }

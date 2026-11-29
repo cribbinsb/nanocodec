@@ -2,7 +2,7 @@
 //! transform lines. Row-before-column order and the final inverse rounding
 //! are preserved. Short batches retain the existing four-lane driver.
 use super::generic::{self as g, H264Fdct4, H264Fdct8Paired, H264Idct4, Line};
-use super::{CodecTxfmFns, H264Quantizer, QUANT_MF_8X8_POS};
+use super::{CodecTxfmFns, H264Quantizer};
 use crate::simd::{
     I32Lanes,
     avx2::{I32x4, I32x8},
@@ -167,7 +167,7 @@ unsafe fn forward_quantize_mb(
         };
     }
     let (qbits, offset) = q.forward_terms(1);
-    let (mf, _) = QUANT_MF_8X8_POS[q.rem].as_chunks::<8>();
+    let (mf, _) = q.quant_mf_8x8().as_chunks::<8>();
     let mf: &[[i32; 8]; 8] = mf
         .try_into()
         .expect("one quantiser row per coefficient row");

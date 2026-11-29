@@ -1576,7 +1576,7 @@ impl H264Backend {
                         .random
                         .as_ref()
                         .map_or_else(|| inter_residual_kind(zero), RandomSyntax::inter_kind);
-                    // Scaling lists already use separate transform and quantisation.
+                    // Preserve the raw transform for scaled blocks that need refinement.
                     let retain_coefficients = kind == ResidualKind::Inter8x8
                         && self.params.scaling_lists
                         && self.lambda_scale <= 1.0

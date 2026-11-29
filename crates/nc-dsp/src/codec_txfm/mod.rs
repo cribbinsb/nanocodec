@@ -603,6 +603,13 @@ impl H264Quantizer {
         &QUANT_MF_8X8_SCALED[self.scaling as usize][self.rem]
     }
 
+    /// The same multipliers in words for the packed macroblock kernels.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[inline]
+    fn quant_mf_8x8_words(&self) -> &'static [u16; 64] {
+        &QUANT_MF_8X8_WORDS.0[self.scaling as usize][self.rem]
+    }
+
     /// The 8x8 `LevelScale8x8` of [`Self::scaling`] (§8.5.9, raster order).
     #[inline]
     pub(crate) fn level_scale_8x8(&self) -> &'static [i32; 64] {
@@ -896,6 +903,32 @@ const QUANT_MF_8X8_SCALED: [[[i32; 64]; 6]; H264_SCALINGS] = {
         kind += 1;
     }
     out
+};
+
+/// Packed forms of the exact 8x8 scaling-list factors and their upper bound.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const QUANT_MF_8X8_WORDS: ([[[u16; 64]; 6]; H264_SCALINGS], u32) = {
+    let mut words = [[[0; 64]; 6]; H264_SCALINGS];
+    let mut max = 0;
+    let mut scaling = 0;
+    while scaling < H264_SCALINGS {
+        let mut rem = 0;
+        while rem < 6 {
+            let mut i = 0;
+            while i < 64 {
+                let factor = QUANT_MF_8X8_SCALED[scaling][rem][i];
+                assert!(factor > 0 && factor <= i16::MAX as i32);
+                words[scaling][rem][i] = factor as u16;
+                if factor as u32 > max {
+                    max = factor as u32;
+                }
+                i += 1;
+            }
+            rem += 1;
+        }
+        scaling += 1;
+    }
+    (words, max)
 };
 
 /// The 32-point HEVC DCT matrix, `transMatrix` of HEVC §8.6.4.2 (the same

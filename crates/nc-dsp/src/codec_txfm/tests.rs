@@ -833,9 +833,13 @@ fn h264_macroblock_quantisation_matches_separate_blocks() {
         for (row, output) in rows.iter_mut().enumerate() {
             output.copy_from_slice(&residual[row * stride..][..16]);
         }
-        for qp in [0, 26, 51] {
+        for qp in [0, 1, 2, 3, 4, 5, 26, 51] {
             for divisor in [3, 4, 6] {
-                for scaling in [H264Scaling::Flat, H264Scaling::PsyInter] {
+                for scaling in [
+                    H264Scaling::Flat,
+                    H264Scaling::PsyIntra,
+                    H264Scaling::PsyInter,
+                ] {
                     let q = H264Quantizer::with_scaling(qp, divisor, scaling);
                     for zero_mask in 0..16 {
                         let mut want = [[0; 64]; 4];

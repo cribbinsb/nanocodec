@@ -3,7 +3,7 @@
 //! `WelsDctT4_avx2` and `WelsDctFourT4_avx2` (BSD-2-Clause, see `THIRD_PARTY.md`).
 
 use super::generic::{H264Fdct8Paired, Line};
-use super::{CodecTxfmFns, H264Quantizer, QUANT_MF_8X8_POS};
+use super::{CodecTxfmFns, H264Quantizer};
 use crate::simd::I32Lanes;
 use crate::simd::avx2::{I32x8, transpose_i32x8};
 use core::arch::x86_64::{
@@ -227,22 +227,6 @@ pub(super) fn install(table: &mut CodecTxfmFns) {
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
 }
 
-const QUANT_WORDS_8X8: [[i16; 64]; 6] = {
-    let mut out = [[0; 64]; 6];
-    let mut q = 0;
-    while q < 6 {
-        let mut i = 0;
-        while i < 64 {
-            let factor = QUANT_MF_8X8_POS[q][i];
-            assert!(factor <= i16::MAX as i32);
-            out[q][i] = factor as i16;
-            i += 1;
-        }
-        q += 1;
-    }
-    out
-};
-
 /// `OpenH264`'s `WelsQuantFour4x4_avx2` keeps 16 coefficients in words.
 /// Preserve this encoder's post-multiply offset by carrying from the low
 /// product explicitly before shifting the high product. At 8×8 precision
@@ -260,7 +244,7 @@ unsafe fn quantize8_words(block: &mut [i16; 64], q: &H264Quantizer) -> u32 {
         .as_chunks_mut::<16>()
         .0
         .iter_mut()
-        .zip(QUANT_WORDS_8X8[q.rem].as_chunks::<16>().0)
+        .zip(q.quant_mf_8x8_words().as_chunks::<16>().0)
     {
         // SAFETY: both chunks are one full vector.
         let (raw, scale) = unsafe {

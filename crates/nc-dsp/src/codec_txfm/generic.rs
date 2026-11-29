@@ -36,7 +36,7 @@ use core::mem::MaybeUninit;
 use super::butterfly::{self, DctBasis, odd_matrix};
 use super::{
     DCT32, DST4, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
-    QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
+    QUANT_MF_4X4_POS,
 };
 use crate::simd::I32Lanes;
 use crate::txfm::generic::{store_pass, store_pass_sat16};
@@ -1976,7 +1976,7 @@ pub(crate) unsafe fn h264_forward_quantize_mb<F: H264Forward8x8, Q: I32Lanes>(
     out: &mut [[i16; 64]; 4],
 ) -> [u32; 4] {
     let (qbits, offset) = q.forward_terms(1);
-    let mf = &QUANT_MF_8X8_POS[q.rem];
+    let mf = q.quant_mf_8x8();
     let mut counts = [0; 4];
     for (i, block) in out.iter_mut().enumerate() {
         if zero_mask & (1 << i) != 0 {

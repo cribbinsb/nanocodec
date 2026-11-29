@@ -2,8 +2,8 @@
 //! against scalar, on random, extreme and sparse inputs.
 
 use nc_dsp::{
-    Av2TxSize, Dsp, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcScaling,
-    HevcTransform, VvcQuantizer,
+    Av2TxSize, Dsp, H264Quantizer, H264Scaling, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
+    HevcScaling, HevcTransform, VvcQuantizer,
 };
 
 use nc_common::{PlaneView, PlaneViewMut};
@@ -573,29 +573,36 @@ fn check_h264_mb(
     });
 
     let zero_mask = rng.below(16) as u8;
-    let q_mb = H264Quantizer::with_rounding_divisor(qp, 2 + rng.below(15) as u8);
-    let mut fused = [[99; 64]; 4];
-    let fused_counts =
-        candidate.h264_forward_quantize_mb(&input_mb, stride_mb, zero_mask, &q_mb, &mut fused);
-    let mut separate = [[0; 64]; 4];
-    let mut separate_counts = [0; 4];
-    for (i, block) in separate.iter_mut().enumerate() {
-        if zero_mask & (1 << i) == 0 {
-            let start = (i / 2) * 8 * stride_mb + (i % 2) * 8;
-            reference.h264_forward_8x8(&input_mb[start..], stride_mb, block);
-            separate_counts[i] = reference.h264_quantize_8x8(block, &q_mb);
+    let divisor = 2 + rng.below(15) as u8;
+    for scaling in [
+        H264Scaling::Flat,
+        H264Scaling::PsyIntra,
+        H264Scaling::PsyInter,
+    ] {
+        let q_mb = H264Quantizer::with_scaling(qp, divisor, scaling);
+        let mut fused = [[99; 64]; 4];
+        let fused_counts =
+            candidate.h264_forward_quantize_mb(&input_mb, stride_mb, zero_mask, &q_mb, &mut fused);
+        let mut separate = [[0; 64]; 4];
+        let mut separate_counts = [0; 4];
+        for (i, block) in separate.iter_mut().enumerate() {
+            if zero_mask & (1 << i) == 0 {
+                let start = (i / 2) * 8 * stride_mb + (i % 2) * 8;
+                reference.h264_forward_8x8(&input_mb[start..], stride_mb, block);
+                separate_counts[i] = reference.h264_quantize_8x8(block, &q_mb);
+            }
         }
+        record(
+            report,
+            isa,
+            fused == separate && fused_counts == separate_counts,
+            || {
+                format!(
+                    "h264_forward_quantize_mb qp={qp} scaling={scaling:?} zero={zero_mask} mode={mode} stride={stride_mb}"
+                )
+            },
+        );
     }
-    record(
-        report,
-        isa,
-        fused == separate && fused_counts == separate_counts,
-        || {
-            format!(
-                "h264_forward_quantize_mb qp={qp} zero={zero_mask} mode={mode} stride={stride_mb}"
-            )
-        },
-    );
 }
 
 fn check_h264(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {

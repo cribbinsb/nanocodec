@@ -26,7 +26,7 @@ use core::arch::aarch64::{
 use super::generic::{Element, H264AddAc4, HEVC_DEQUANT_LEVEL_LIMIT};
 use super::{
     H264_MAX_LEVEL, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode, HevcForwardStaging,
-    HevcQuantizer, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
+    HevcQuantizer, QUANT_MF_4X4_POS, QUANT_MF_8X8_WORDS,
 };
 use crate::simd::neon::I32x4;
 use crate::txfm::neon::Lanes;
@@ -703,7 +703,6 @@ const fn pack_mf_u16<const N: usize>(src: &[[i32; N]; 6]) -> ([[u16; N]; 6], u32
 }
 
 const MF_4X4: ([[u16; 16]; 6], u32) = pack_mf_u16(&QUANT_MF_4X4_POS);
-const MF_8X8: ([[u16; 64]; 6], u32) = pack_mf_u16(&QUANT_MF_8X8_POS);
 
 /// Quantise `coeffs` (length a multiple of `mf16.len()`, which is 16 or 64)
 /// in place on eight 16-bit lanes using `umlal` and an all-zero group skip.
@@ -820,7 +819,7 @@ unsafe fn h264_forward_quantize_mb(
     out: &mut [[i16; 64]; 4],
 ) -> [u32; 4] {
     let (qbits, offset) = q.forward_terms(1);
-    let mf16 = &MF_8X8.0[q.rem];
+    let mf16 = q.quant_mf_8x8_words();
     let mut counts = [0; 4];
     for (i, block) in out.iter_mut().enumerate() {
         if zero_mask & (1 << i) != 0 {
@@ -830,7 +829,7 @@ unsafe fn h264_forward_quantize_mb(
         let start = (i / 2) * 8 * stride + (i % 2) * 8;
         // SAFETY: NEON is enabled; caller covers all four quadrants.
         unsafe { h264_forward_8x8(&residual[start..], stride, block) };
-        counts[i] = h264_quantize_u16::<64, { MF_8X8.1 }>(block, mf16, offset, qbits);
+        counts[i] = h264_quantize_u16::<64, { QUANT_MF_8X8_WORDS.1 }>(block, mf16, offset, qbits);
     }
     counts
 }
