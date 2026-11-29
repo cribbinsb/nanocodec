@@ -91,3 +91,10 @@ rate.r1_lambda_scale = 0.7
 # keeps 0.8, above) passes here under the key-frame allowance (2026-11-29 replay chain, timed
 # dev screen, c8i / c8g):
 # score +0.26 / +0.25 (dJ +0.33 %, dCPU -0.72 / -0.81 %; 0.4 scored +0.56 / +0.55).
+
+# Psychovisual quantisation (c2d47c6f5, bc65f21c4): the CSF-weighted trellis (`quant.trellis_csf`)
+# and the spatial-activity λ map (`decision.ssim_rd_strength`). Timed dev screen on this rung's
+# accepted state (2026-11-29 replay chain, c8i / c8g): dJ -1.29 %, dCPU +4.67 / +4.33 %, score -0.82 [-1.78, -0.07] / -0.86 [-1.83, -0.08].
+# It fails at medium (+1.09 / +1.01) and faster (+0.43 / +0.43): on from slow down.
+quant.trellis_csf = 0.5
+decision.ssim_rd_strength = 0.5

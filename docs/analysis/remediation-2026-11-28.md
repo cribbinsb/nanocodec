@@ -321,7 +321,10 @@ slope; score = dJ + k dCPU; kept only when, on both chips, the score's 95 % inte
 | planner.split_override 1, on startup_temporal_ref + R2 refinement + VAQ | veryslow | +0.07 % | +0.34 / +0.21 % | +0.10 / +0.09 | rejected: off on every rung |
 | CSF trellis 0.5 + SSIM-RD 0.5 (c2d47c6f5, bc65f21c4), on the accepted state | slow | -2.01 % | +6.26 / +5.85 % | -1.33 [-2.38, -0.46] / -1.38 [-2.44, -0.49] | passes |
 | CSF trellis + SSIM-RD, on startup_temporal_ref + R2 refinement | slower | -1.29 % | +4.67 / +4.33 % | -0.82 [-1.78, -0.07] / -0.86 [-1.83, -0.08] | passes |
-| CSF trellis + SSIM-RD, on startup_temporal_ref + R2 refinement + VAQ | veryslow | -0.34 % | +4.06 / +3.83 % | +0.00 / -0.02 | fails on top of variance AQ; repair (without VAQ) on screen |
+| CSF trellis + SSIM-RD, on startup_temporal_ref + R2 refinement + VAQ | veryslow | -0.34 % | +4.06 / +3.83 % | +0.00 / -0.02 | fails on top of variance AQ |
+| CSF trellis + SSIM-RD repair: without variance AQ, on startup_temporal_ref + R2 refinement + key cap | veryslow | -1.66 % | +3.39 / +3.34 % | -1.38 [-2.63, -0.26] / -1.38 [-2.65, -0.24] | kept; replaces variance AQ (-0.40 / -0.38), which goes off |
+| CSF trellis + SSIM-RD, on startup_temporal_ref + base_mc_aq + key cap | medium | -0.25 % | +7.32 / +6.88 % | +1.09 / +1.01 | rejected: on from slow down |
+| CSF trellis + SSIM-RD, on the same | faster | +0.23 % | +2.00 / +1.99 % | +0.43 / +0.43 | rejected |
 
 Monotone ladder clean-up (owner rule 2026-11-29, from the scores above; no re-screens):
 rate.base_mc_aq_qp 4 goes on at fast (-0.10 / -0.08, at the threshold between passing faster
