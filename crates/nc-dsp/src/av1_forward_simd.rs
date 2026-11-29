@@ -22,6 +22,9 @@
 
 #![allow(clippy::inline_always)]
 
+#[cfg(target_arch = "x86_64")]
+mod identity;
+
 use core::mem::MaybeUninit;
 
 use crate::av1_forward::{
@@ -294,6 +297,10 @@ pub(crate) unsafe fn avx512(
     stride: usize,
     out: &mut [i16],
 ) {
+    // SAFETY: this entry guarantees the ISA and checked footprints.
+    if kind == Av1TxType::Idtx && unsafe { identity::try_icl(tx, residual, stride, out) } {
+        return;
+    }
     if tx.width() >= 16 && tx.coded_height() >= 16 {
         // SAFETY: AVX-512 is enabled and 16 divides both `width` and `coded_height`.
         unsafe { forward_sized::<crate::simd::avx512::I32x16>(tx, kind, residual, stride, out) };
@@ -322,11 +329,8 @@ pub(crate) unsafe fn avx512_granite(
     const fn shape_bit(width_log2: u8, height_log2: u8) -> u32 {
         1 << ((width_log2 - 2) * 5 + (height_log2 - 2))
     }
-    const IDTX_AVX2: u32 =
-        shape_bit(3, 5) | shape_bit(2, 4) | shape_bit(2, 3) | shape_bit(4, 2) | shape_bit(5, 3);
     const ADST_AVX2: u32 = shape_bit(3, 2) | shape_bit(2, 3);
     let shapes = match kind {
-        Av1TxType::Idtx => IDTX_AVX2,
         Av1TxType::AdstAdst | Av1TxType::FlipadstAdst => ADST_AVX2,
         _ => 0,
     };
