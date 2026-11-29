@@ -568,5 +568,9 @@ fn av1_small_rect_words_fit_8bit_inputs() {
         let limit8 = output_limits(dct8, 8).1.min(output_limits(adst8, 8).1);
         let limit16 = output_limits(dct16, 16).1.min(output_limits(adst16, 16).1);
         assert!(worst8 <= limit16 && worst16 <= limit8);
+        let adst_q12 = output_limits::<16>(|x, y| crate::av1_forward::fadst16(x, y, 12), 16).1;
+        let wide_dc_q12 =
+            output_limits::<16>(|x, y| dct::fdct16_wide_dc(x, y, cospi(12), 12), 16).1;
+        assert!(worst16 <= adst_q12 && mid(adst16) <= wide_dc_q12);
     });
 }

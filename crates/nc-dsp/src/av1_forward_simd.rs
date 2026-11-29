@@ -311,6 +311,7 @@ pub(crate) unsafe fn avx512(
     // signed input range is the same byte residual contract as 8×8.
     let handled = unsafe {
         match (tx.width(), tx.height()) {
+            (16, 16) => crate::txfm::avx512_typed8::square16(kind, residual, stride, out),
             (8, 16) => crate::txfm::avx512_typed8::rect::<8>(kind, residual, stride, out),
             (16, 8) => crate::txfm::avx512_typed8::rect::<16>(kind, residual, stride, out),
             _ => false,
