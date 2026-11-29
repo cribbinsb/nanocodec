@@ -174,6 +174,8 @@ UNIT_SECONDS = 120
 BOX_BUSY_SHARE = 0.77
 INBOX_SECONDS = 120
 POLL_S = 30
+#: How often a warm pool's slot refused at the spend limits looks again.
+BUDGET_WAIT_S = 120
 LIFETIME_MARGIN_MIN = 10
 #: A box whose log (box.py prints a heartbeat every minute) stops growing this long is given
 #: up and replaced. Not its records: a 1080p encode can take longer than this (2026-11-24: the
@@ -1039,8 +1041,14 @@ def slot(fleet: Fleet, index: int) -> None:
             fleet.stop.wait(POLL_S)
             continue
         if not fleet.may_launch():
-            print(f"slot {index}: the fleet budget ${fleet.a.fleet_budget:.2f} is reached")
-            return
+            if not fleet.persistent:
+                print(f"slot {index}: the fleet budget ${fleet.a.fleet_budget:.2f} is reached")
+                return
+            # a warm pool's slot waits for room (a raised stop line, a ledger correction or
+            # boxes ending): 2026-11-29, slots that ended at the line left a pool with a target
+            # of 25 and no box once the line had room again
+            fleet.stop.wait(BUDGET_WAIT_S)
+            continue
         name = f"box{index}-{fleet.started}-{attempt}"
         zone = fleet.zones[(index + attempt) % len(fleet.zones)]
         attempt += 1

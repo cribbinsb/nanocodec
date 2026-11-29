@@ -686,3 +686,30 @@ def test_record_count_counts_every_record(tmp_path):
     assert fleet.record_count(tmp_path) == 0
     (tmp_path / "encodes.jsonl").write_text('{"id": "a"}\n{"reference": 1}\n')
     assert fleet.record_count(tmp_path) == 2
+
+
+def test_a_pool_slot_refused_at_the_stop_line_waits_instead_of_ending(monkeypatch):
+    """2026-11-29: pool slots that ended at the stop line left a pool with no box after a
+    ledger correction gave room again. A persistent fleet's slot waits and looks again."""
+    import types
+
+    class Stop:
+        def __init__(self):
+            self.waits = 0
+
+        def is_set(self):
+            return self.waits >= 2
+
+        def wait(self, seconds):
+            self.waits += 1
+            return self.is_set()
+
+    queue = types.SimpleNamespace(pending_count=lambda: 1, settled=[])
+    pool = types.SimpleNamespace(stop=Stop(), queue=queue, persistent=True,
+                                 wanted=lambda index: True, may_launch=lambda: False,
+                                 a=types.SimpleNamespace(fleet_budget=float("inf")))
+    fleet.slot(pool, 0)
+    assert pool.stop.waits == 2
+    once = types.SimpleNamespace(**{**vars(pool), "persistent": False, "stop": Stop()})
+    fleet.slot(once, 0)
+    assert once.stop.waits == 0
