@@ -40,4 +40,13 @@ rate.key_cap_buffer_first = 0.8
 # timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"); it does not pay
 # at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.091, J -0.19 %, CPU +0.51 % (c8i) / +0.23 % (c8g), score -0.15 [-0.28, -0.03] / -0.17 [-0.31, -0.06].
 rate.base_mc_aq_qp = 4
-
+# 8x8 inter blocks where finer motion pays (`fine_floor.rs`), HEVC's and VVC's gate with their
+# values (docs/analysis/salvage-review-2026-11-29.md, L1): per superblock the floor is 8x8 where
+# the 8x8 motion-search SAD is at least 5 % under the 16x16's, less the camera's motion, else
+# 16x16. Adoption screen on families the design clips did not come from (draw 2026-11-29, 61
+# clips, both chips, k 0.091): dJ -0.87 %, dCPU +3.79 / +3.10 %, score -0.52 / -0.58, upper
+# bound -0.24. The faster rungs are not screened and keep 16x16; slower codes 8x8 ungated.
+planner.inter_min_log2 = 3
+planner.fine_floor_bias = -0.05
+planner.fine_floor_motion_gain = 1
+planner.fine_floor_camera = -1
