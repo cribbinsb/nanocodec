@@ -203,6 +203,59 @@ Chain complete (2026-11-29 07:30): every AV2 step is judged on every rung. Remed
 faster's 0.4 / slow (both caps), G2 (nonbase_min_quantizer) at faster, A's first-key cap, loan
 and damping at fast and faster.
 
+## HEVC replay chain (2026-11-29)
+
+Each HEVC adoption since 1f425f5ef, replayed in landing order on the 11-23 baseline (d59c940fb)
+through the timed dev screen (`nceval.quick`, 12 DEV clips, c8i and c8g, k the rung's front
+slope; score = dJ + k dCPU; kept only when, on both chips, the score's 95 % interval lies below
+0 or the score is at most -0.10; changes that make keys smaller up to +0.3). Main rungs (medium,
+fast) first. Figures are c8i / c8g; each row is on its rung's accepted state at the time.
+Kept steps are in the landings 79d0e1b48, 37afa02fe, d9ba1fa6e, 9a573a9ea, 6f344d471,
+36358da60, 37bfaef4d and the final landing named below; only the rejected and repaired steps
+are listed here.
+
+| change (commit) | rung | dJ | dCPU | score | decision |
+|---|---|---|---|---|---|
+| planner.key_rd_split 0 (3d8150112) | medium | +0.38 % | -3.39 / -3.24 % | rejected | repaired: planner.key_rd_margin 1.3, kept (9a573a9ea) |
+| R2 first-key cap part (key_cap_frames_first 12, keep_loan 1, cold_learn_damp 0.7) | medium, fast | | | rejected on fast (-0.07 / -0.09) | repaired: the refinement alone kept on medium and fast (37bfaef4d, 6f344d471) |
+| rate.base_mc_aq_qp 4 (e26b2447d) | fast | +0.07 % | +1.54 / +1.28 % | +0.45 / +0.39 | rejected: remediate |
+| rate.base_mc_aq_qp 4 | slow / veryslow | | | +0.06 / +0.05, +0.24 / +0.21 | rejected: remediate |
+| rate.key_aq_qp 4 (ec23bf15f) | fast / faster / slower | +0.01 / -0.03 / +0.03 % | about 0 | +0.03 / +0.02, -0.06 / +0.01, +0.01 / +0.01 | rejected (neutral): remediate |
+| rate.key_aq_qp 4 | slow | -0.07 % | -0.06 / -0.11 % | -0.07 [-0.15, +0.00] / -0.07 [-0.16, +0.00] | rejected (short of -0.10, interval touches 0): remediate |
+| rate.aq_strength 0.25 (d2c1b41f5) | fast / faster | +0.38 / +0.21 % | +6.1 / +6.5, +6.6 / +7.7 % | +1.92 / +2.02, +2.23 / +2.57 | rejected: remediate (the variance map's CPU) |
+| rate.aq_strength 0.25 | medium | -0.27 % | +3.77 / +4.08 % | +0.13 / +0.16 | rejected; repair 0.125: -0.23 %, +3.51 / +3.71 %, +0.14 / +0.16, rejected: remediate |
+| rate.aq_strength 0.25 | slower / veryslow | -0.07 / +0.46 % | +2.49 / +2.35, +1.64 / +1.57 % | +0.17 / +0.16, +0.70 / +0.69 | rejected: remediate |
+| quant.trellis_key_lambda_scale 0.5 (2ba71ce99/9b6370d53) | medium / slow / slower / veryslow | +0.30 / +0.44 / +0.57 / +0.18 % | -0.0 to -1.1 % | +0.30 / +0.30, +0.37 / +0.37, +0.51 / +0.52, +0.12 / +0.12 | rejected at every rung: remediate |
+| hevc.intra_rd_candidates 4 (6cf95ddcb) | slow | -0.12 % | +4.75 / +5.70 % | +0.18 / +0.24 | rejected: remediate |
+| persist.reuse_keys 0 (fe264a625) | medium | +0.00 % | +0.06 / -0.05 % | +0.01 / -0.00 | rejected (neutral) |
+| planner.split_override 1 (c1c8f9d27) | every rung | -0.07 to +0.24 % | +0.2 to +1.6 % | faster +0.41 / +0.29, fast +0.34 / +0.34, medium +0.10 / +0.12, slow +0.01 / +0.01, slower +0.03 / +0.05, veryslow +0.30 / +0.27 | rejected; fast repair split_override_min_gain 2: +0.26 / +0.20, rejected: remediate |
+| planner.depth_removal_min_quantizer 0.5 (c59f979bc) | faster | -0.15 % | +0.47 / +0.49 % | -0.00 / +0.01 | rejected (neutral): remediate |
+| stillness key cap 0.4, still 1 (e0b983f17) | faster / fast / slow / slower / veryslow | +0.48 / +0.62 / +1.15 / +1.04 / +1.14 % | -0.1 to -0.6 % | +0.30 / +0.34, +0.60 / +0.59, +1.11 / +1.13, +0.98 / +0.98, +1.08 / +1.08 | rejected (past +0.3); repairs below |
+| stillness key cap 0.4, first 1, still 1 | medium | +0.66 % | -0.51 / -0.47 % | +0.61 / +0.61 | rejected; repair 0.7 below |
+| stillness key cap 0.7, first 1, still 1 (repair 1) | medium | +0.34 % | -0.60 / -0.46 % | +0.28 [+0.07, +0.52] / +0.29 [+0.10, +0.53] | kept under the key-frame allowance (<= +0.3) |
+| stillness key cap 0.7, still 1 (repair 1) | faster / fast | +0.25 / +0.26 % | -0.60 / -0.34, -0.34 / -0.50 % | +0.06 [-0.18, +0.40] / +0.14 [-0.14, +0.59], +0.18 [+0.05, +0.36] / +0.14 [+0.01, +0.31] | kept under the key-frame allowance (Default value; first key stays 0.8) |
+| stillness key cap 0.85, still 1 (repair 1) | slow / slower / veryslow | +0.18 / -0.06 / +0.05 % | -0.30 / -0.51, -1.04 / -0.95, -0.72 / -0.78 % | +0.16 / +0.14, -0.16 / -0.15, -0.05 / -0.06 | kept under the key-frame allowance |
+| rate.base_mc_aq_qp 4, rescreen (the first had no c8g figure) | faster | -0.28 % | +1.55 / +1.63 % | +0.20 / +0.22 | rejected: remediate |
+
+Monotone clean-up (owner, 2026-11-29: a feature's on/off pattern runs monotone along the
+ladder; checkerboards with near-threshold scores are made monotone from the scores above):
+- rate.key_aq_qp 4: was on at medium and veryslow only; now on from medium to veryslow (slow
+  -0.07 / -0.07 and slower +0.01 / +0.01 near 0), off at faster and fast.
+- rate.base_mc_aq_qp 4: was on at medium and slower; now on from medium to slower (slow +0.06 /
+  +0.05 near 0); veryslow stays off (+0.24 / +0.21 against slower's -0.45 / -0.44: both chips
+  differ by over 0.3), faster and fast off.
+- rate.aq_strength 0.25: passed at slow alone (-0.30 [-1.33, +0.65] / -0.31, wide intervals)
+  between failing medium (+0.13 / +0.16) and slower (+0.17 / +0.16): off everywhere.
+- The R2 first-key cap part stays on at faster (+0.74 / +0.78 taking it off) beside fast and
+  medium off: the owner's named exception.
+
+Remediation list (HEVC): the variance AQ map's CPU (+2.5 to +7.7 % at every rung) is what
+fails it; base_mc_aq's CPU on the fast rungs (+1.3 to +1.6 %); the key trellis lambda scale
+loses quality at every rung (+0.2 to +0.6 % J); planner.split_override and
+hevc.intra_rd_candidates 4 cost CPU for no J on the DEV set; key_aq, reuse_keys and
+depth_removal_min_quantizer are neutral (|score| < 0.1).
+Results: `~/nanocodec-data/bench/devscreen/results/2026112*-hevc.json`, `chain-hevc-*.json`.
+
 ## VVC replay chain (2026-11-29)
 
 Each VVC adoption since 1f425f5ef, replayed in landing order on the 11-23 baseline (d59c940fb)

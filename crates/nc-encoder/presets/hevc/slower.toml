@@ -66,15 +66,25 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
+# The first key at rate.key_cap_buffer_first 0.8 (periodic keys: the stillness cap at the end):
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.19 / -0.53 %).
 rate.key_cap_buffer_first = 0.8
-# Temporal-persistence AQ on later keys (the Default's rate.key_aq_qp 4, ec23bf15f) is off
-# here: timed front gate (2026-11-29) score +0.01 [-0.01, +0.04] / +0.01 [-0.01, +0.04], short of the gate.
-rate.key_aq_qp = 0
 # The R2 first key keeps its cap part here (e16600efe; the Default codes the refinement
 # alone): taking it off scored +0.39 [-0.81, +1.55] / +0.36 [-0.84, +1.52] (timed front gate, 2026-11-29).
 rate.key_cap_frames_first = 12
 rate.first_key_keep_loan = 1
 rate.first_key_cold_learn_damp = 0.7
+# Psychovisual quantisation (c2d47c6f5; docs/handoff/psy-20261128.md): the CSF-weighted
+# trellis (`quant.trellis_csf`, nc-encoder `csf.rs`) and the spatial-activity λ map
+# (`decision.ssim_rd_strength`, `psy.rs`), on top of the scaling lists every HEVC rung
+# codes. Lists and psy together, timed front gate (2026-11-29): dJ -2.10 %, dCPU +5.20 /
+# +7.60 %, score -1.60 [-2.87, -0.64] / -1.36 [-2.65, -0.43] (k 0.097).
+quant.trellis_csf = 0.5
+decision.ssim_rd_strength = 0.5
+# The stillness-adaptive periodic-key cap (e0b983f17) at 0.85 buffers, rising to the
+# Default's 1.0 on fixed-camera scenes; the first key keeps 0.8. Timed front gate
+# (2026-11-29, on the above; 0.4 scored +1.0 to +1.1): slow dJ +0.18 %, score +0.16 [+0.05,
+# +0.31] / +0.14 [+0.04, +0.30]; slower -0.16 / -0.15; veryslow -0.05 / -0.06: kept under
+# the owner's key-frame allowance (smaller keys, at most +0.3).
+rate.key_cap_buffer = 0.85

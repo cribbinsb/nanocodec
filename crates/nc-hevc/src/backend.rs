@@ -1039,17 +1039,16 @@ nc_encoder::param_group! {
         sao_chroma: 1.0, [0.0, 1.0],
             "chroma SAO on (1) or off (0)",
         /// The default scaling lists (Table 7-5, 7-6: two SPS bits,
-        /// `scaling_list_enabled_flag` 1 without list data), on every rung.
-        /// Quick (draw 2026-11-28, build 5d62070d; J net of rented-core CPU,
-        /// c8i and c8g): medium L1 -1.43 % [-1.86, -0.60], probe 1/150
-        /// -1.41 %, 1/300 -0.99 % (dCPU +1.2 %); 600-frame proportionate
-        /// check (12 clips, keys every 150) -2.54 % [-3.12, -1.82] BETTER, no
-        /// guard; faster quality L1 -2.41 %, check -2.88 % [-3.83, -1.80];
-        /// fast L1 -0.25 % [-0.93, +0.44] (dCPU +3.2 %: marginal, on so the
-        /// ladder has no hole). A perceptual trade: PSNR-YUV loses, VMAF v1
-        /// and MS-SSIM gain (medium L1 quality +2.7 / -3.9 / -3.4 %).
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        scaling_list: 0.0, [0.0, 1.0],
+        /// `scaling_list_enabled_flag` 1 without list data), on every rung:
+        /// c2d47c6f5 replayed through the timed front gate (2026-11-29, dev
+        /// screen on d59c940fb, 12 clips, CBR ladder, 150 f and 600 f; score
+        /// dJ + k dCPU, c8i / c8g, on each rung's accepted state): medium dJ
+        /// -2.04 %, -2.09 [-3.07, -1.24] / -1.94 [-2.94, -1.07]; fast -1.88 %,
+        /// -1.38 [-3.06, -0.35] / -0.66 [-2.32, +0.32]; faster -1.53 %, -1.02
+        /// [-1.84, -0.19] / -0.18 [-1.07, +0.74]; slow, slower and veryslow with
+        /// their psychovisual quantisation (preset comments). A perceptual
+        /// trade: PSNR-YUV loses, VMAF v1 and MS-SSIM gain.
+        scaling_list: 1.0, [0.0, 1.0],
             "1 quantises with HEVC's default scaling lists (Table 7-6: 8x8 to 32x32 steps up to 7.2x coarser at high frequencies intra, 5.7x inter; 4x4 flat), signalled in the SPS",
         // Default 4 (as Fast): TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
         // +0.51% / +0.75% vs 2 for -2.7% instructions (crowd09 / city): J = -1.0.
@@ -1387,13 +1386,32 @@ impl CodecBackend for HevcBackend {
         // MC-confidence QP concentration on cadence base frames (e26b2447d), on
         // R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %,
         // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.
-        // faster, fast, slow and veryslow did not pass and pin it off.
+        // faster (+0.20 / +0.22), fast (+0.45 / +0.39) and veryslow (+0.24 /
+        // +0.21) fail and pin it off. Slow (+0.06 / +0.05, near the threshold)
+        // takes it so the ladder has one band, medium to slower (owner,
+        // 2026-11-29: monotone on/off patterns; veryslow's break holds on both
+        // chips by over 0.3 against slower).
         ("rate.base_mc_aq_qp", 4.0),
         // Temporal-persistence QP concentration on non-initial keys (ec23bf15f),
         // on the state above: medium dJ -0.07 %, dCPU -0.15 / -0.26 %, score
         // -0.09 [-0.19, -0.01] / -0.10 [-0.19, -0.03]; veryslow -0.07 [-0.15,
-        // -0.01] / -0.09 [-0.18, -0.02]. faster, fast, slow and slower pin it off.
+        // -0.01] / -0.09 [-0.18, -0.02]. Every other rung is near 0 (faster
+        // -0.06 / +0.01, fast +0.03 / +0.02, slow -0.07 / -0.07, slower +0.01 /
+        // +0.01): one switch point (owner, 2026-11-29: monotone on/off
+        // patterns), on from medium to veryslow; faster and fast pin it off.
         ("rate.key_aq_qp", 4.0),
+        // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in
+        // place of its 0.4, rising to 1.0 on fixed-camera scenes; the first key
+        // at 0.8 as on every other rung (monotone ladder; medium screened with 1.0,
+        // 0.8 on screen). Timed front gate on the state above: medium dJ +0.34 %,
+        // dCPU -0.60 / -0.46 %, score +0.28 [+0.07, +0.52] / +0.29 [+0.10,
+        // +0.53] (0.4: +0.61 / +0.61); fast +0.18 / +0.14; faster +0.06 /
+        // +0.14 (0.4: +0.30 / +0.34): kept under the owner's key-frame
+        // allowance (smaller keys, at most +0.3). Slow, slower and veryslow take
+        // 0.85.
+        ("rate.key_cap_buffer", 0.7),
+        ("rate.key_cap_buffer_first", 0.8),
+        ("rate.key_cap_buffer_still", 1.0),
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
