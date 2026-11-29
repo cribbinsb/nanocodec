@@ -922,7 +922,7 @@ pub(super) unsafe fn satd_8x8_tiles(
 /// AC energy of each 8x8 tile (`ac_energy_8x8`): pairs of horizontally
 /// adjacent tiles share a 256-bit register, one per 128-bit lane, as in
 /// [`satd_8x8_tiles`]; an odd last column takes one 128-bit tile. The DC of
-/// each tile is its `vpsadbw` sum against zero.
+/// each tile is the sum of its widened rows.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn ac_energy_8x8_tiles(
     src: &[u8],
@@ -958,19 +958,23 @@ pub(super) unsafe fn ac_energy_8x8_tiles(
 #[inline]
 unsafe fn ac_energy_8x8_pair(src: *const u8, stride: usize) -> [u32; 2] {
     let mut rows = [_mm256_setzero_si256(); 8];
-    let mut dc = _mm_setzero_si128();
     for (y, row) in rows.iter_mut().enumerate() {
         // SAFETY: row y of both tiles is readable (caller contract).
-        let samples = unsafe { _mm_loadu_si128(src.add(y * stride).cast()) };
-        dc = _mm_add_epi64(dc, _mm_sad_epu8(samples, _mm_setzero_si128()));
-        *row = _mm256_cvtepu8_epi16(samples);
+        *row = _mm256_cvtepu8_epi16(unsafe { _mm_loadu_si128(src.add(y * stride).cast()) });
     }
+    // The DC from the widened rows (eight of at most 255 per word: 2040),
+    // so no loaded row outlives the transform (a `vpsadbw` per loaded row
+    // was scheduled after it, the rows spilled).
+    let column_sums = rows[1..]
+        .iter()
+        .fold(rows[0], |a, &b| _mm256_add_epi16(a, b));
+    let dc = _mm256_madd_epi16(column_sums, _mm256_set1_epi16(1));
+    let dc = [
+        sum_i32_lanes(_mm256_castsi256_si128(dc)),
+        sum_i32_lanes(_mm256_extracti128_si256::<1>(dc)),
+    ];
     let half = super::satd_x86::satd_half(rows.map(I16x16)).0;
     let sum = _mm256_madd_epi16(half, _mm256_set1_epi16(2));
-    let dc = [
-        _mm_cvtsi128_si64(dc) as u32,
-        _mm_cvtsi128_si64(_mm_unpackhi_epi64(dc, dc)) as u32,
-    ];
     [
         ac_energy_8x8(sum_i32_lanes(_mm256_castsi256_si128(sum)), dc[0]),
         ac_energy_8x8(sum_i32_lanes(_mm256_extracti128_si256::<1>(sum)), dc[1]),
@@ -986,16 +990,16 @@ unsafe fn ac_energy_8x8_pair(src: *const u8, stride: usize) -> [u32; 2] {
 #[inline]
 unsafe fn ac_energy_8x8_tile(src: *const u8, stride: usize) -> u32 {
     let mut rows = [_mm_setzero_si128(); 8];
-    let mut dc = _mm_setzero_si128();
     for (y, row) in rows.iter_mut().enumerate() {
         // SAFETY: row y of the tile is readable (caller contract).
-        let samples = unsafe { _mm_loadl_epi64(src.add(y * stride).cast()) };
-        dc = _mm_add_epi64(dc, _mm_sad_epu8(samples, _mm_setzero_si128()));
-        *row = _mm_cvtepu8_epi16(samples);
+        *row = _mm_cvtepu8_epi16(unsafe { _mm_loadl_epi64(src.add(y * stride).cast()) });
     }
+    // The DC from the widened rows, as in `ac_energy_8x8_pair`.
+    let column_sums = rows[1..].iter().fold(rows[0], |a, &b| _mm_add_epi16(a, b));
+    let dc = sum_i32_lanes(_mm_madd_epi16(column_sums, _mm_set1_epi16(1)));
     let half = super::satd_x86::satd_half(rows.map(I16x8)).0;
     let sum = sum_i32_lanes(_mm_madd_epi16(half, _mm_set1_epi16(2)));
-    ac_energy_8x8(sum, _mm_cvtsi128_si64(dc) as u32)
+    ac_energy_8x8(sum, dc)
 }
 
 /// Normalised Hadamard absolute sum of one 4x4 difference tile.

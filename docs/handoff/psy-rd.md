@@ -40,7 +40,10 @@ on frames others predict from (SVT's factors: key 0.3, layer 0 0.6, 1 0.8, 2 0.9
   the old SATD-minus-SAD value: psy-on streams are byte-identical before and after the
   kernel, and across tiers (avx2 = avx512 md5 on the three test streams). checkasm
   (10 shapes x 6 patterns): avx2, avx512 (SPR), simd128 (node), neon (Jetson) all ok.
-  4x4 tiles keep the SATD and SAD kernels per tile.
+  4x4 tiles keep the SATD and SAD kernels per tile. Assembly (release, x86): the AVX-512
+  body has no spills; AVX2 takes the DC from the widened rows (a `vpsadbw` per loaded
+  row was scheduled after the transform and spilled seven rows) and keeps five ymm
+  spills, the shared 8x8 graph's register pressure with 16 registers.
 - **Options**: CLI `--psy-rd STRENGTH` (0-8), C API `nc_encoder_config.psy_rd`
   (float, 0 = off; appended to the struct like `still_camera`), browser encoder
   constructor's last argument `psyRd`, all through `nc_encoder::SessionSwitches`
