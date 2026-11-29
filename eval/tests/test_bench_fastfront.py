@@ -87,6 +87,8 @@ def test_auto_measures_a_moved_main_against_its_last_build_and_alerts_on_back(tm
     monkeypatch.setattr(fastfront, "run", lambda a: runs.append(list(a.against or [])) or {})
     monkeypatch.setattr(fastfront, "back_calls", lambda result: ["c8i: av1 BACK"])
     monkeypatch.setattr(fastfront.heartbeat, "alert", lambda source, msg: alerts.append(msg))
+    monkeypatch.setattr(fastfront, "other_runs_alive", lambda: [])
+    monkeypatch.setattr(fastfront, "last_measured", lambda head: None)
     a = lambda commit: argparse.Namespace(commit=commit, against=None, justify=None)
     assert fastfront.auto(a("b" * 40)) == 1  # first run: against the default reference
     assert runs == [[]] and alerts and json.loads(state.read_text())["commit"] == "b" * 40
@@ -97,3 +99,35 @@ def test_auto_measures_a_moved_main_against_its_last_build_and_alerts_on_back(tm
     state.write_text(json.dumps(stored))
     fastfront.auto(a("c" * 40))
     assert runs[-1] == ["b" * 40]  # paired against the last build it measured
+
+
+def test_auto_defers_to_manual_runs_in_flight_or_recent_and_pairs_with_their_build(
+        tmp_path, monkeypatch):
+    import argparse
+    import json
+    monkeypatch.setattr(fastfront, "AUTO_STATE", tmp_path / "auto.json")
+    monkeypatch.setattr(fastfront, "RESULTS", tmp_path / "results")
+    monkeypatch.setattr(fastfront.build_cache, "canonical", lambda c: c)
+    monkeypatch.setattr(fastfront, "in_lineage", lambda commit, head: commit != "x" * 40)
+    monkeypatch.setattr(fastfront, "save", lambda result: tmp_path / "r.json")
+    monkeypatch.setattr(fastfront, "describe", lambda result: "")
+    monkeypatch.setattr(fastfront, "back_calls", lambda result: [])
+    runs = []
+    monkeypatch.setattr(fastfront, "run", lambda a: runs.append(list(a.against or [])) or {})
+    a = argparse.Namespace(commit="h" * 40, against=None, justify=None)
+    monkeypatch.setattr(fastfront, "other_runs_alive", lambda: ["python3 fastfront.py --commit m"])
+    assert fastfront.auto(a) == 0 and not runs  # a manual run in flight
+    monkeypatch.setattr(fastfront, "other_runs_alive", lambda: [])
+    (tmp_path / "results").mkdir()
+
+    def result(name, commit, date, codecs="all"):
+        (tmp_path / "results" / f"{name}.json").write_text(json.dumps(
+            {"commit": commit, "date": date, "codecs": codecs}))
+    now = fastfront.datetime.datetime.now(fastfront.datetime.timezone.utc)
+    result("recent", "m" * 40, now.isoformat(timespec="seconds"))
+    result("partial", "p" * 40, "2026-12-31T00:00:00+00:00", codecs=["h264"])
+    result("other-line", "x" * 40, "2026-12-30T00:00:00+00:00")
+    assert fastfront.auto(a) == 0 and not runs  # a manual whole-front run within 20 h
+    result("recent", "m" * 40, "2026-01-01T00:00:00+00:00")
+    fastfront.auto(a)
+    assert runs == [["m" * 40]]  # paired against the manual run's build, not a partial one

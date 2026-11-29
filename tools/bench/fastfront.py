@@ -766,24 +766,79 @@ def back_calls(result: dict) -> list[str]:
             if group != "front" and g["call"] == BACK]
 
 
+def other_runs_alive() -> list[str]:
+    """The command lines of other live fast-front processes (manual or auto, from building to
+    scoring), this process and its parents left out."""
+    own, pid = set(), os.getpid()
+    while pid > 1:
+        own.add(pid)
+        try:
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    found = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit() or int(proc.name) in own:
+            continue
+        try:
+            argv = (proc / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        words = [w.decode(errors="replace") for w in argv if w]
+        if any(w.endswith("fastfront.py") or w == "nceval.fastfront" for w in words) \
+                and "validate" not in words:
+            found.append(" ".join(words))
+    return found
+
+
+def in_lineage(commit: str, head: str) -> bool:
+    return subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", commit, head],
+                          capture_output=True).returncode == 0
+
+
+def last_measured(head: str) -> tuple[str, str] | None:
+    """(commit, date) of the newest whole-front result (every codec, the build's own
+    settings) of a build in main's lineage, manual or auto."""
+    best = None
+    for path in RESULTS.glob("*.json"):
+        try:
+            result = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        commit, date = result.get("commit", ""), result.get("date", "")
+        if result.get("codecs") != "all" or SETTINGS_SEP in commit or not commit or not date:
+            continue
+        if (best is None or date > best[1]) and in_lineage(commit, head):
+            best = (commit, date)
+    return best
+
+
 def auto(a) -> int:
-    """The scheduler's run: main's head, paired against the last build `auto` measured (else
-    DEFAULT_AGAINST), at most every AUTO_MIN_HOURS and only when main moved; an alert on any
-    BACK call."""
+    """The scheduler's run: main's head, paired against the last whole-front build measured
+    in main's lineage (any run, manual or auto; else DEFAULT_AGAINST); skipped while another
+    fast front runs, when main has not moved since, or when the last one started under
+    AUTO_MIN_HOURS ago; an alert on any BACK call."""
     state = json.loads(AUTO_STATE.read_text()) if AUTO_STATE.exists() else {}
     head = build_cache.canonical(a.commit)
-    if state.get("commit") == head:
+    alive = other_runs_alive()
+    if alive:
+        print(f"fast front: another run is in flight ({alive[0][:120]})")
+        return 0
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    last = last_measured(head)
+    candidates = [x for x in (last, (state.get("commit"), state.get("started"))) if x and x[0]]
+    reference = max(candidates, key=lambda x: x[1] or "")[0] if candidates else None
+    if reference == head:
         print(f"fast front: {head[:9]} already measured")
         return 0
-    started = state.get("started")
-    if started and (datetime.datetime.now(datetime.timezone.utc)
-                    - datetime.datetime.fromisoformat(started)).total_seconds() \
-            < AUTO_MIN_HOURS * 3600:
-        print(f"fast front: the last run started {started}, under {AUTO_MIN_HOURS:g} h ago")
-        return 0
-    a.commit, a.against = head, [state["commit"]] if state.get("commit") else None
+    for _, started in candidates:
+        if started and (now_dt - datetime.datetime.fromisoformat(started)).total_seconds() \
+                < AUTO_MIN_HOURS * 3600:
+            print(f"fast front: the last run started {started}, under {AUTO_MIN_HOURS:g} h ago")
+            return 0
+    a.commit, a.against = head, [reference] if reference else None
     a.justify = a.justify or AUTO_JUSTIFY
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    now = now_dt.isoformat(timespec="seconds")
     AUTO_STATE.parent.mkdir(parents=True, exist_ok=True)
     AUTO_STATE.write_text(json.dumps({**state, "started": now, "running": head}, indent=1) + "\n")
     result = run(a)

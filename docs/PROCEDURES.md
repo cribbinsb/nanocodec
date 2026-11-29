@@ -1522,8 +1522,9 @@ python3 tools/bench/fastfront.py auto      # the scheduler's run: main against i
   bootstrap interval over clips, called FORWARD or BACK only when the interval excludes 0.
 - **Automatic (`auto`):** `tools/dev/verify_schedule.py tick` (the hourly verifier timer)
   starts `fastfront.py auto --commit <main>` as the `nanocodec-fastfront` unit. It measures
-  main's head paired against the last build it measured (the first time, 0.9.0), at most once
-  in 20 h and only when main moved, and raises a watchdog alert (`alerts.log`, journal tag
+  main's head paired against the last whole-front build measured in main's lineage (by any
+  run, manual or auto; the first time, 0.9.0). It skips while another fast front runs, when
+  main has not moved since, and within 20 h of the last one; it raises a watchdog alert (`alerts.log`, journal tag
   `nanocodec-alert`) on any BACK call, so a regression shows within a day. Its record:
   `~/nanocodec-data/bench/fastfront/auto.json`.
 - **Size:** two builds (the build and its reference) are 17,640 encodes over both chips:
