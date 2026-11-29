@@ -1728,6 +1728,20 @@ param_group! {
             "rate control: weight of each inter frame's complexity hint in the running (geometric) mean the inter level is planned from; the frame's own size is still predicted from its own hint (1 = plan from the frame's own hint): lower keeps the level steady through frame-to-frame complexity noise, which the buffer absorbs as fixed QP would",
         level_step_scale: 0.5, [0.05, 2.0],
             "rate control: the per-frame limit on inter-level changes is the codec's step limit times this: lower smooths frame-to-frame quality, higher reacts faster",
+        // A fade-in at CBR (H.264 Default, `wm_music_lightning_safety`, 325
+        // kbps): the level, held to +2 QP a frame, coded frames the model
+        // already priced at 4-15x their budget, filled the buffer to 0.97
+        // and starved the next 70 frames at QP 45-55 (PSNR-Y 23-29 dB against
+        // HEVC's 31-33); docs/analysis/worst-clip-hunt-2026-11-29.md.
+        level_step_overshoot: 0.0, [0.0, 64.0],
+            "rate control: an inter frame whose bits at the step-limited level the model predicts at more than this multiple of its budget takes the level it solved for, past `rate.level_step_scale`'s upward limit (0 = off): a fade or a cut coded as an inter frame raises its quantizer at once instead of filling the buffer",
+        // A still picture's bits jump 100-500x as its level crosses the
+        // quality it holds (`still_level_damping` below), which reads as an
+        // overshoot: unguarded, `ucf_crimes_shooting053` (HEVC Default, a
+        // fixed CCTV camera) lost +19..+34 % BD-rate to quantizers raised
+        // past that cliff.
+        level_step_overshoot_max_still: 0.25, [0.0, 1.0],
+            "with `rate.level_step_overshoot`: only frames whose unchanged-block share is below this lift the limit (1 = every frame)",
         // Still-picture perturbation test (8 still / still-ish clips x 3
         // rates, 150 f, single key; 5 near-no-op perturbations each): H.264
         // byte spread 6.0 -> 3.1 % on the still clips, PSNR-Y BD-rate -2.3 %;

@@ -930,6 +930,10 @@ pub(crate) struct RateController {
     loss: LossRateControl,
     /// `rate.still_level_damping`.
     still_level_damping: f64,
+    /// `rate.level_step_overshoot`.
+    level_step_overshoot: f64,
+    /// `rate.level_step_overshoot_max_still`.
+    level_step_overshoot_max_still: f64,
     /// The complexity hint inter levels are planned from (`rate.level_hint_weight`).
     level_hint: LevelHint,
     last_peak: f64,
@@ -1108,6 +1112,8 @@ impl RateController {
             level_step_scale: f64::from(params.level_step_scale),
             loss: LossRateControl::of(params),
             still_level_damping: f64::from(params.still_level_damping),
+            level_step_overshoot: f64::from(params.level_step_overshoot),
+            level_step_overshoot_max_still: f64::from(params.level_step_overshoot_max_still),
             level_hint: LevelHint::new(f64::from(params.level_hint_weight)),
             last_peak: 1.,
             last_key: false,
@@ -2415,6 +2421,31 @@ impl RateController {
         ((f64::from(self.settings.step) * self.level_step_scale * damped).round() as u32).max(1)
     }
 
+    /// The upward part of the inter-level limit from `previous` towards
+    /// `goal`: `step`, or the whole way when the model prices the frame at
+    /// the limited level past `rate.level_step_overshoot` times its budget
+    /// and the frame is mostly changing (`rate.level_step_overshoot_max_still`).
+    /// The limit exists against flicker from noisy complexity hints; a frame
+    /// predicted at several times its budget is a fade or an uncoded cut,
+    /// not noise, and holding its level fills the buffer for the frames
+    /// after it.
+    fn upward_level_step(&self, previous: u32, goal: u32, step: u32) -> u32 {
+        let limited = previous.saturating_add(step).min(self.settings.max);
+        if self.level_step_overshoot <= 0.
+            || goal <= limited
+            || self.frame_still_share >= self.level_step_overshoot_max_still
+        {
+            return step;
+        }
+        let overshoot = (self.steps[goal as usize] / self.steps[limited as usize])
+            .powf(self.settings.config.rate_exponent);
+        if overshoot > self.level_step_overshoot {
+            goal - previous
+        } else {
+            step
+        }
+    }
+
     /// `level`, raised to `floor`, within the bounds `share` sets the frame
     /// (an inter frame's finest quantizer, a key's anchor), and whether the
     /// share capped it (its budget scale or its quantizer floor). The frame's
@@ -2519,15 +2550,22 @@ impl RateController {
         // Smooth comparable frames, not the deliberately different I/P budget.
         // Cross-class limits otherwise force a low-QP key's following P frames
         // to overspend for several frames and then visibly over-correct.
-        let level = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
-            goal.clamp(
-                previous.saturating_sub(self.level_step()),
-                previous.saturating_add(self.level_step()),
+        // `limited`: the step-limited level a lifted frame leaves for the next.
+        let (level, limited) = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
+            let step = self.level_step();
+            let up = self.upward_level_step(previous, goal, step);
+            let limited = (up > step).then(|| {
+                goal.clamp(previous.saturating_sub(step), previous.saturating_add(step))
+                    .clamp(self.settings.min, self.settings.max)
+            });
+            (
+                goal.clamp(previous.saturating_sub(step), previous.saturating_add(up)),
+                limited,
             )
         } else {
-            goal
-        }
-        .clamp(self.settings.min, self.settings.max);
+            (goal, None)
+        };
+        let level = level.clamp(self.settings.min, self.settings.max);
         if let Some(sigma) = hint.residual_sigma {
             self.stats.residual_sigma +=
                 RESIDUAL_SIGMA_SMOOTHING * (sigma - self.stats.residual_sigma);
@@ -2580,7 +2618,11 @@ impl RateController {
                     .startup_max_cam
                     .max(hint.motion.map_or(0., |m| m.camera_motion));
             }
-            self.last_inter_quantizer = Some(level);
+            // A lifted level (`upward_level_step`) codes this frame only: the
+            // next frame steps from the limited level, so one overshooting
+            // frame does not hold its successors coarse while the level
+            // descends at the step limit.
+            self.last_inter_quantizer = Some(limited.unwrap_or(level));
             self.last_level_mean_offset = self.level_mean_offset(layer);
             self.last_inter_hint = Some(h);
         }
@@ -3806,6 +3848,42 @@ mod tests {
             "key budget must not wait for inter-QP ramps"
         );
         assert_eq!(r.last_inter_quantizer, Some(inter));
+    }
+
+    /// An inter frame the model prices far past its budget (a fade) codes at
+    /// the level it solved for under `rate.level_step_overshoot`, but leaves
+    /// the step-limited level for the next frame; without the parameter the
+    /// step limit holds.
+    #[test]
+    fn overshooting_inter_frame_lifts_the_step_limit_for_itself_only() {
+        let frame_at_goal = |overrides: &[(&str, f32)]| {
+            let mut r = controller_with(500_000, overrides);
+            r.last_inter_quantizer = Some(20);
+            r.current = 20;
+            // A model that, on budget alone, codes the frame at QP 44.
+            r.model[INTER_MODEL] = Some(
+                r.steps[44].powf(r.settings.config.rate_exponent) * r.budget(false) / HINT.temporal,
+            );
+            let limited = 20 + r.level_step();
+            let q = r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+            (q, limited, r.last_inter_quantizer)
+        };
+        let (held, limited, memory) = frame_at_goal(&[]);
+        assert!(
+            held <= limited + 1,
+            "step limit holds by default: {held} vs {limited}"
+        );
+        assert_eq!(memory, Some(limited));
+        let (lifted, limited, memory) = frame_at_goal(&[("rate.level_step_overshoot", 4.)]);
+        assert!(
+            lifted >= 40,
+            "an overshoot past 4x lifts the limit: {lifted}"
+        );
+        assert_eq!(
+            memory,
+            Some(limited),
+            "the next frame steps from the limited level"
+        );
     }
 
     #[test]
