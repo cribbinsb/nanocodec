@@ -107,15 +107,18 @@ B = rate.base_mc_aq_qp 4 (e26b2447d).
 | change (commit) | rung | dJ | dCPU | score | decision |
 |---|---|---|---|---|---|
 | A (4c5f3b587) | faster | +0.29 % | +1.75 / +1.74 % | +0.58 / +0.58 | rejected, pinned off |
-| A | fast | -0.37 % | +2.41 / +2.57 % | +0.08 / +0.11 | rejected, pinned off; repairs on screen |
+| A | fast | -0.37 % | +2.41 / +2.57 % | +0.08 / +0.11 | rejected, pinned off |
+| repair: A with first_key_refine_qp 0 | fast | +0.56 % | +0.53 / +0.32 % | +0.66 / +0.62 | rejected |
+| repair: rate.startup_temporal_ref 0.18 alone | fast | -0.21 % | -0.33 / -0.54 % | -0.27 / -0.31 | kept |
 | A | medium | -0.97 % | +1.84 / +1.66 % | -0.74 / -0.76 | kept |
 | A | slow | -0.87 % | +0.67 / +0.70 % | -0.84 / -0.84 | kept |
 | A | slower | -1.22 % | +2.74 / +2.53 % | -1.06 / -1.07 | kept |
 | B on A | faster | -0.18 % | +1.31 / +1.80 % | +0.04 / +0.12 | rejected |
 | B on A | fast | -0.09 % | +1.11 / +1.25 % | +0.12 / +0.15 | moot (A rejected at fast); B on the baseline on screen |
+| B on the baseline | fast | -0.24 % | +1.13 / +1.33 % | -0.03 / +0.01 | rejected |
 | B on A | medium | -0.14 % | +0.54 / +0.68 % | -0.07 [-0.58, +0.30] / -0.05 [-0.58, +0.32] | rejected under the 2026-11-29 threshold; strength 2 on screen |
 | B on A | slow | +0.05 % (c8i) | +0.60 % (c8i) | +0.08 [-0.11, +0.25] (c8i) | rejected on c8i (c8g lacked 2 clips' CPU) |
 | B on A | slower | -0.02 % | +0.63 / +0.61 % | +0.02 / +0.02 | rejected |
 
 Results: `~/nanocodec-data/bench/devscreen/results/chain-av2-batch1.json`,
-`chain-av2-batch1-rejudge.json` (same directory).
+`chain-av2-batch1-rejudge.json`, `chain-av2-batch2-fast.json` (same directory).
