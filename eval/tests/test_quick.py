@@ -380,9 +380,12 @@ def test_a_request_whose_routing_raises_leaves_the_router_running(tmp_path, monk
         raise FileNotFoundError("a removed stream")
     monkeypatch.setattr(devpool, "route", broken)
     driver.step(1.0)
-    driver.step(2.0)  # logged once, not retried
+    driver.step(2.0)  # logged once, not tried again at once
     assert capsys.readouterr().out.count("routing failed") == 1
     assert driver.open and not devpool.done(run, "c8i")
+    monkeypatch.setattr(devpool, "route", lambda *args: None)
+    driver.step(1.0 + devpool.ROUTE_RETRY_S)  # retried once the wait is over
+    assert not driver.open and not driver.unroutable
 
 
 def test_a_screen_waits_through_pool_restarts_by_others(tmp_path, monkeypatch):

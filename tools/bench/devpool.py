@@ -81,6 +81,8 @@ FLEET_BUDGET_USD = 8.0
 INBOX_UNITS = 2
 POLL_S = 10
 DONE_MARK = "POOL_DONE"
+#: How long a request whose routing raised waits before it is tried again.
+ROUTE_RETRY_S = 300
 LOCK = "pool.lock"
 STOP = "STOP"
 DRIVER_MEMORY = "2G"
@@ -309,7 +311,9 @@ class Driver:
         self.home = pool_dir(series)
         self.open: dict[str, dict] = {}
         self.idle_since: float | None = None
-        self.unroutable: set[str] = set()  # requests whose routing raised (logged once)
+        # requests whose routing raised, and when: retried every ROUTE_RETRY_S (a transient
+        # failure must not park a finished request for the driver's whole life)
+        self.unroutable: dict[str, float] = {}
         self.seq = 0  # requests in arrival order: the queue codes the oldest first (fleet.queue_order)
         # jobs earlier drivers of this pool settled (records and streams kept on the PC): a
         # restart keeps them instead of coding them again (2026-11-28: a restart's end deleted
@@ -330,16 +334,20 @@ class Driver:
         queue = self.pool.queue
         for name, request in list(self.open.items()):
             ids = {j["id"] for j in request["jobs"]}
-            if name in self.unroutable or not ids <= queue.settled | set(queue.quarantined):
+            failed_at = self.unroutable.get(name)
+            if failed_at is not None and now - failed_at < ROUTE_RETRY_S:
+                continue
+            if not ids <= queue.settled | set(queue.quarantined):
                 continue
             try:
                 route(self.home, self.series, request, queue.settled, queue.quarantined)
             except Exception:  # noqa: BLE001 (one request's failure must not stop the router)
-                self.unroutable.add(name)
-                print(f"request {name}: routing failed, left open:\n{traceback.format_exc()}",
-                      flush=True)
+                self.unroutable[name] = now
+                print(f"request {name}: routing failed, retried in {ROUTE_RETRY_S} s:\n"
+                      f"{traceback.format_exc()}", flush=True)
                 continue
             del self.open[name]
+            self.unroutable.pop(name, None)
             print(f"request {name}: routed", flush=True)
         if (self.home / STOP).exists():
             print("stopped (STOP)", flush=True)
