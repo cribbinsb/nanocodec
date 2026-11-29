@@ -547,6 +547,10 @@ the pair gathered by `tbl` from two registers and blended by
 
 Full notice: [COPYING](docs/licenses/dav1d/COPYING).
 
+The sparse Main10 AV1 NEON inverse in
+`crates/nc-dsp/src/txfm/neon_inverse.rs` follows the four-row first
+pass and word column pass of dav1d 1.5.4 `src/arm/64/itx16.S`.
+
 The AV1 decoder's coefficient level pass
 (`crates/nc-av1/src/decoder/coefficients/levels.rs`) is a port, in Rust, of
 the level loop of dav1d 1.5.4 `src/recon_tmpl.c` (`decode_coefs`,

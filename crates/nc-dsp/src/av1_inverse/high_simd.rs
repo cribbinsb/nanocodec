@@ -542,7 +542,48 @@ mod neon {
         crate::simd::neon::I16x8,
         crate::simd::neon::I16x8
     );
-    pub(super) use neon_impl::neon_fns;
+    pub(super) fn neon_fns() -> super::HighAv1InverseFns {
+        const INDEX_8X8: usize = 1;
+        let mut table = neon_impl::neon_fns();
+        table.add_10[INDEX_8X8] = add_10_sparse8;
+        table
+    }
+
+    #[target_feature(enable = "neon")]
+    unsafe fn add_10_sparse8(
+        vertical: super::Kernel1d,
+        horizontal: super::Kernel1d,
+        coeffs: &[i32],
+        nonzero_rows: usize,
+        dst: &mut [u16],
+        stride: usize,
+        depth: nc_common::BitDepth,
+    ) {
+        // SAFETY: NEON, the coefficient extent and the destination bound
+        // are checked by the dispatch caller.
+        unsafe {
+            if (1..=4).contains(&nonzero_rows) {
+                crate::txfm::neon_inverse::inverse_8_sparse_rows_u16(
+                    [vertical, horizontal],
+                    coeffs,
+                    nonzero_rows,
+                    dst,
+                    stride,
+                    depth.max(),
+                );
+            } else {
+                neon_impl::add_10_narrow::<8, 8>(
+                    vertical,
+                    horizontal,
+                    coeffs,
+                    nonzero_rows,
+                    dst,
+                    stride,
+                    depth,
+                );
+            }
+        }
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

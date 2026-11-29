@@ -319,7 +319,7 @@ fn idct<V: InverseLanes, const N: usize>(x: &[V; N], y: &mut [V; N], live: usize
 /// The `N`-point 1-D inverse `kind` of every lane (inputs `live..` zero),
 /// with a flipped ADST's outputs reversed.
 #[inline(always)]
-fn transform<V: InverseLanes, const N: usize>(
+pub(super) fn transform<V: InverseLanes, const N: usize>(
     kind: Kernel1d,
     x: &[V; N],
     y: &mut [V; N],
