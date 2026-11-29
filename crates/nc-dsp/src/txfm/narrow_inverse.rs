@@ -459,12 +459,17 @@ fn inverse_in_registers<
     }
     let mut y = [V::splat(0); H];
     transform(inverse.vertical, &columns, &mut y, H);
+    assert!(stride >= W);
+    let span = (H - 1)
+        .checked_mul(stride)
+        .and_then(|last| last.checked_add(W))
+        .expect("inverse destination span");
+    let dst = &mut dst[..span];
     for (r, value) in y.iter().enumerate() {
-        S::add_narrow(
-            value.round_shift::<COLUMN_SHIFT>(),
-            &mut dst[r * stride..][..V::LANES],
-            max_val,
-        );
+        // SAFETY: the checked destination covers all H rows of W samples.
+        // The register path has W == V::LANES.
+        let row = unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(r * stride), W) };
+        S::add_narrow(value.round_shift::<COLUMN_SHIFT>(), row, max_val);
     }
     true
 }
@@ -511,10 +516,16 @@ fn row_batch<
 ) -> [V; W] {
     let coded_h = H.min(CODED_MAX);
     let two_to_one = const { size::<W, H>().is_two_to_one() };
+    let coeffs = &coeffs[..inverse.columns * coded_h];
+    assert!(r0 + V::LANES <= coded_h);
     let mut x = [V::splat(0); W];
     let mut norm = V::norm_zero();
     for (c, lane) in x[..inverse.columns].iter_mut().enumerate() {
-        let v = C::narrow::<V>(&coeffs[c * coded_h + r0..][..V::LANES]);
+        // SAFETY: the checked coefficient prefix contains every active
+        // column. The checked row interval stays within each column.
+        let column =
+            unsafe { core::slice::from_raw_parts(coeffs.as_ptr().add(c * coded_h + r0), V::LANES) };
+        let v = C::narrow::<V>(column);
         norm = v.accumulate_l1(norm);
         // The 16-bit clamp after the scaling (libaom `clamp_buf`) is the
         // identity: the scale shrinks.
