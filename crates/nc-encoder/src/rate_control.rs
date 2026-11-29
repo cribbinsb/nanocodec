@@ -934,6 +934,10 @@ pub(crate) struct RateController {
     level_step_overshoot: f64,
     /// `rate.level_step_overshoot_max_still`.
     level_step_overshoot_max_still: f64,
+    /// `rate.level_step_overshoot_max_compensable`.
+    level_step_overshoot_max_compensable: f64,
+    /// The current frame's compensable share (`MotionHint`; 0 without motion analysis).
+    frame_compensable: f64,
     /// The complexity hint inter levels are planned from (`rate.level_hint_weight`).
     level_hint: LevelHint,
     last_peak: f64,
@@ -1114,6 +1118,10 @@ impl RateController {
             still_level_damping: f64::from(params.still_level_damping),
             level_step_overshoot: f64::from(params.level_step_overshoot),
             level_step_overshoot_max_still: f64::from(params.level_step_overshoot_max_still),
+            level_step_overshoot_max_compensable: f64::from(
+                params.level_step_overshoot_max_compensable,
+            ),
+            frame_compensable: 0.,
             level_hint: LevelHint::new(f64::from(params.level_hint_weight)),
             last_peak: 1.,
             last_key: false,
@@ -2424,7 +2432,8 @@ impl RateController {
     /// The upward part of the inter-level limit from `previous` towards
     /// `goal`: `step`, or the whole way when the model prices the frame at
     /// the limited level past `rate.level_step_overshoot` times its budget
-    /// and the frame is mostly changing (`rate.level_step_overshoot_max_still`).
+    /// and the frame is mostly changing and not motion the search predicts
+    /// (`rate.level_step_overshoot_max_still`, `_max_compensable`).
     /// The limit exists against flicker from noisy complexity hints; a frame
     /// predicted at several times its budget is a fade or an uncoded cut,
     /// not noise, and holding its level fills the buffer for the frames
@@ -2434,6 +2443,7 @@ impl RateController {
         if self.level_step_overshoot <= 0.
             || goal <= limited
             || self.frame_still_share >= self.level_step_overshoot_max_still
+            || self.frame_compensable >= self.level_step_overshoot_max_compensable
         {
             return step;
         }
@@ -2520,6 +2530,7 @@ impl RateController {
         }
         let h = hint.value(key);
         self.frame_still_share = hint.static_fraction;
+        self.frame_compensable = hint.motion.map_or(0., |m| m.compensable);
         let held = std::mem::take(&mut self.held_pending);
         self.held_per_frame += (held - self.held_per_frame) / HELD_TIME_FRAMES;
         self.held_spent = if key { 0. } else { self.held_budget() };

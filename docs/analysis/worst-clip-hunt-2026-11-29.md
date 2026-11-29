@@ -173,6 +173,43 @@ is not explained. x264 (the zero line) also wins there, so it is an H.264 encode
 HEVC tool gap. The next step is a mode and partition statistics comparison against x264 on
 drone_deutsche. That needs a bisect of x264's options, which is outside this hunt's budget.
 
+## Follow-up: the screens (2026-11-29 evening)
+
+Spend about $1.8 of the $15 the owner added (ledger $950.17 before, $950.24 just after; the
+pools' charges arrive later).
+
+**Before screening.** `static_recovery` passed 13/13 with the lift on as the default. Long
+single-key runs (600 frames, 4 clips per codec at H.264 and AV1) showed lightning -5.1 % (H.264)
+and -3.0 % (AV1), the rest between 0 and -0.2 %, and no drift.
+
+**D1 at H.264 medium (63 clips): DOES NOT IMPROVE.**
+
+- Score +0.26 [-0.11, +0.89] on c8i and +0.25 on c8g; dJ +0.28 %, dCPU -0.10 / -0.14 %.
+- Only 7 of the 63 clips changed at all. One carried the whole loss:
+  `pool_external_antare_intruder_bwc` (a shaking bodycam at 10 fps), dJ +20.5 %.
+- The other six moved -1.33..+0.23 %.
+
+**Why the bodycam lost.** In the build-box rate log, frames 9-20 have camera motion of 11-44
+samples per frame, and motion compensation predicts 86-89 % of their difference. The
+complexity hint priced them at 4x+ their budget anyway. The lift took them to QP 58-69, and
+they were dropped to 25 bytes.
+
+**Guard: `rate.level_step_overshoot_max_compensable` (0.68).** The fade frames it is for are
+0-57 % compensable.
+
+- With it, the bodycam is bit-identical to the base at every rung.
+- Lightning keeps +0.5..+0.8 dB (about -15 %).
+
+**Not re-screened, on cost.** The screen's other six changed clips sum to -1.05 points over 63.
+With the bodycam fixed, the expected screen mean is about -0.02 %, which cannot pass the rule's
+upper bound. Fades are too rare in the pool for this to move the front measurably. It stays
+off, as a correct mechanism for the clips it fixes.
+
+**D3 at HEVC medium, stage 1 (16 clips): DOES NOT IMPROVE.** The 11-23 hand gate
+(`inter_min_log2` 3, `fine_floor_bias` 1, `fine_floor_camera` -1) gave dJ -0.57 % at dCPU
++13.65 / +13.24 %, score +0.88 / +0.83 at k 0.106. The fixed-camera wins are too rare in the
+pool to pay the CPU. VVC, with the steeper slope (k 0.18), was not run.
+
 ## Expected front gain
 
 | fix | gain | CPU | status |

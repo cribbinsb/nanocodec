@@ -1742,6 +1742,14 @@ param_group! {
         // past that cliff.
         level_step_overshoot_max_still: 0.25, [0.0, 1.0],
             "with `rate.level_step_overshoot`: only frames whose unchanged-block share is below this lift the limit (1 = every frame)",
+        // A shaking bodycam (`pool_external_antare_intruder_bwc`, H.264
+        // Default, 10 fps) has frames the complexity hint prices at 4x+ their
+        // budget while motion compensation predicts 86-89 % of their
+        // difference: unguarded, they were lifted to QP 58-69 and dropped to
+        // 25 bytes (adoption screen 2026-11-29: dJ +20.5 % on the clip). The
+        // fade frames it is for are 0-57 % compensable.
+        level_step_overshoot_max_compensable: 0.68, [0.0, 1.0],
+            "with `rate.level_step_overshoot`: only frames whose compensable share of the frame difference (motion analysis) is below this lift the limit (1 = every frame): motion the search predicts is not a fade",
         // Still-picture perturbation test (8 still / still-ish clips x 3
         // rates, 150 f, single key; 5 near-no-op perturbations each): H.264
         // byte spread 6.0 -> 3.1 % on the still clips, PSNR-Y BD-rate -2.3 %;
