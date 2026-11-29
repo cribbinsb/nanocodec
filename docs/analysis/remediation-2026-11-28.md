@@ -193,6 +193,10 @@ B = rate.base_mc_aq_qp 4 (e26b2447d).
 | repair: B at strength 2 (rate.base_mc_aq_qp 2) on A | medium | +0.13 % | +0.84 / +0.71 % | +0.23 / +0.21 | rejected: remediate |
 | B on A | slow | +0.05 % (c8i) | +0.60 % (c8i) | +0.08 [-0.11, +0.25] (c8i) | rejected on c8i (c8g lacked 2 clips' CPU) |
 | B on A | slower | -0.02 % | +0.63 / +0.61 % | +0.02 / +0.02 | rejected |
+| monotone: rate.startup_temporal_ref 0.18 alone | faster | -0.33 % | -0.38 / -0.54 % | -0.39 / -0.42 | kept (c0b1e3357): on at every rung |
+| monotone: F layers.propagation 1 | fast | -0.31 % | +3.57 / +3.10 % | +0.36 / +0.27 | rejected: off at the fast end |
+| monotone: F layers.propagation 1 | faster | -0.29 % | +3.50 / +3.21 % | +0.29 / +0.24 | rejected: off at the fast end |
+| monotone: F layers.propagation 1 | slower | +0.00 % | +0.05 / +0.10 % | +0.00 / +0.01 | inert; pin dropped so medium to slower are on (monotone) |
 | repair: E with key_cap_buffer 0.6 | slow | +0.75 % | -1.30 / -1.18 % | +0.69 / +0.69 | rejected (no better than 0.4): remediate, slow keeps the old cap |
 
 Results: `~/nanocodec-data/bench/devscreen/results/chain-av2-batch1.json`,
