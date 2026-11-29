@@ -173,14 +173,29 @@ B = rate.base_mc_aq_qp 4 (e26b2447d).
 | C key_aq_qp 4 | slower | -0.02 % | +0.76 / +0.55 % | +0.02 / +0.01 | rejected |
 | D split_override 1 | slower | +0.00 % | -0.25 / -0.16 % | -0.01 / -0.01 | rejected (threshold) |
 | E key cap | slower | +0.25 % | -0.93 / -1.01 % | +0.19 / +0.19 | kept under the key-frame exception (C, D rejected: measured on the accepted state) |
-| G rate gates (b8fff441f) | faster | -1.18 % | +6.09 / +6.72 % | -0.18 / -0.07 | rejected on c8g; single-gate repairs on screen |
-| B on A | medium | -0.14 % | +0.54 / +0.68 % | -0.07 [-0.58, +0.30] / -0.05 [-0.58, +0.32] | rejected under the 2026-11-29 threshold; strength 2 on screen |
+| G rate gates (b8fff441f) | faster | -1.18 % | +6.09 / +6.72 % | -0.18 / -0.07 | rejected on c8g |
+| repair: G1 light.planner.depth_removal_min_quantizer 0.5 alone | faster | -0.54 % | +1.33 / +0.57 % | -0.32 / -0.44 | passes (on the old state) |
+| repair: G2 decision.nonbase_min_quantizer 0.5 alone | faster | -1.24 % | +5.90 / +6.67 % | -0.27 / -0.14 | passes alone; judged on G1 below |
+| repair: E with key_cap_buffer 0.6 | faster | +0.40 % | -0.97 / -0.83 % | +0.24 / +0.26 | kept under the key-frame exception (7199cf411) |
+| G1 on E 0.6 | faster | -0.57 % | +1.35 / +0.62 % | -0.35 [-0.67, -0.08] / -0.47 [-0.83, -0.16] | kept (7199cf411) |
+| G2 on E 0.6 + G1 | faster | -0.68 % | +4.79 / +6.00 % | +0.11 / +0.32 | rejected: remediate (the non-base shortcut gate costs ~5-6 % CPU for -0.7 % J at faster's k 0.166) |
+| B on E 0.6 + G1 (accepted state) | faster | +0.05 % | +1.44 / +1.49 % | +0.29 / +0.30 | rejected |
+| B on the accepted state (startup_temporal_ref, cap 0.6) | fast | -0.26 % | +1.63 / +1.51 % | +0.05 / +0.03 | rejected |
+| B on A | medium | -0.14 % | +0.54 / +0.68 % | -0.07 [-0.58, +0.30] / -0.05 [-0.58, +0.32] | rejected under the 2026-11-29 threshold |
+| repair: B at strength 2 (rate.base_mc_aq_qp 2) on A | medium | +0.13 % | +0.84 / +0.71 % | +0.23 / +0.21 | rejected: remediate |
 | B on A | slow | +0.05 % (c8i) | +0.60 % (c8i) | +0.08 [-0.11, +0.25] (c8i) | rejected on c8i (c8g lacked 2 clips' CPU) |
 | B on A | slower | -0.02 % | +0.63 / +0.61 % | +0.02 / +0.02 | rejected |
+| repair: E with key_cap_buffer 0.6 | slow | +0.75 % | -1.30 / -1.18 % | +0.69 / +0.69 | rejected (no better than 0.4): remediate, slow keeps the old cap |
 
 Results: `~/nanocodec-data/bench/devscreen/results/chain-av2-batch1.json`,
 `chain-av2-batch1-rejudge.json`, `chain-av2-batch2-fast.json`, `chain-av2-batch3-medium.json`, `chain-av2-batch4-fast.json`,
-`chain-av2-batch5-medium.json`, `chain-av2-batch6-refine.json` (same directory).
+`chain-av2-batch5-medium.json`, `chain-av2-batch6-refine.json`, `chain-av2-batch7-fast.json` .. `chain-av2-batch13-last.json`
+(same directory).
+
+Chain complete (2026-11-29 07:30): every AV2 step is judged on every rung. Remediate: B
+(base_mc_aq_qp, every rung), C (key_aq_qp, every rung), D (split_override, every rung), E at
+faster's 0.4 / slow (both caps), G2 (nonbase_min_quantizer) at faster, A's first-key cap, loan
+and damping at fast and faster.
 
 ## VVC replay chain (2026-11-29)
 
