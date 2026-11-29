@@ -60,25 +60,11 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
-# The context gate's thresholds as linear functions of the node's features
-# (planner.rd_split_{deepen,merge}_shift_*, rd_split.rs ContextShift), tuned on
-# 600 f encodes (study hevc-slow-ctxshift-w2, trial 4). Held out (long-window L3 at
-# 1 key in 150 / 300 frames, front k 0.0697, CPU per share charged): J -0.12 %
-# [-0.45, +0.20] / -0.13 % [-0.35, +0.32], mean -0.13 % [-0.33, +0.15] BETTER (n 68);
-# CPU -3.28 / -2.67 % (Graviton 3/4 + Zen 5): a speed gain at equal quality (raw
-# quality about +0.1 % before the CPU credit). Ladder: slow J -49.57 vs medium
-# -47.31 (history frame), so it stays well above medium at its lower CPU.
-planner.rd_split_deepen_shift_bias = -0.681686
-planner.rd_split_deepen_shift_co_located = -0.305481
-planner.rd_split_deepen_shift_margin = 0.637392
-planner.rd_split_deepen_shift_neighbours = -0.556825
-planner.rd_split_deepen_shift_residual = -0.0616649
-planner.rd_split_deepen_shift_size = 0.838462
-planner.rd_split_merge_shift_bias = 0.289517
-planner.rd_split_merge_shift_co_located = -0.763382
-planner.rd_split_merge_shift_margin = 1.5
-planner.rd_split_merge_shift_neighbours = 0.209015
-planner.rd_split_merge_shift_size = -0.754855
+# The context gate's thresholds at their fixed values (no planner.rd_split_*_shift_* terms):
+# the 2026-11-23 shift set (4f832f6d4) replayed through the timed front gate on 2026-11-29
+# (dev screen, 12 clips, CBR ladder, 150 f and 600 f, k 0.064): removing it scores
+# c8i dJ -0.37 % dCPU +2.59 %, -0.20 [-0.45, +0.06]; c8g dJ -0.37 % dCPU +2.51 %, -0.21 [-0.46, +0.06].
+
 # Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.22 / -0.35 %).
