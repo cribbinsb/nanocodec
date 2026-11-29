@@ -85,6 +85,12 @@ interval lies below 0 or the score is at most -0.10). Figures are c8i / c8g.
 | adapt.refine 1, refine_target 0.02 (ee61d9e89) | faster | +0.09 % | -0.65 / -0.59 % | -0.096 [-0.26, +0.05] / -0.079 [-0.24, +0.06] | rejected under the 2026-11-29 threshold (interval below 0 or score <= -0.10 on both chips); landed in 726f37ce1, taken out again |
 | veryfast retune without key moves (bce151b85) | veryfast | -1.47 % | -2.58 / -1.59 % | -2.54 / -2.13 | kept |
 | decision.exact_finalists 2 (96363bc76) | veryfast (on the retune) | -2.79 % | +4.28 / +5.11 % | -1.02 [-2.31, -0.03] / -0.68 [-1.71, +0.08] | kept |
+| rate.startup_temporal_ref 0.18 (5f6676444) | every rung (codec default) | -0.39 to -0.51 % | -0.9 to -1.6 % | veryfast -0.80 / -0.77, faster -0.84 / -0.80, fast -0.56 / -0.59, medium -0.72 / -0.73, slow -0.59 / -0.57, slower -0.57 / -0.55 | kept |
+| R2 first-key refinement set | veryfast (on retune + exact_finalists) | +1.16 % | +0.29 / +0.24 % | +1.28 / +1.26 | rejected |
+| R2 first-key refinement set | slow / slower | +0.23 / +0.20 % | +1.93 / +1.73, +0.76 / +0.90 % | +0.41 / +0.39, +0.26 / +0.27 | rejected |
+| R2 repair: cap only (key_cap_frames_first 12, keep_loan, cold damp) | fast (on unified) | +1.12 % | -0.54 / -0.36 % | +1.03 / +1.06 | rejected |
+| R2 repair: refinement only | fast (on unified) | -0.08 % | +2.24 / +2.36 % | +0.31 / +0.33 | rejected |
+| base_mc_aq_qp 4 (e26b2447d) | fast (on unified + startup_temporal_ref) | -0.18 % | +0.86 / +0.89 % | -0.03 / -0.02 | rejected (threshold); repair at strength 2 on screen |
 | R2 first-key refinement set | faster (on adapt.refine) | +0.32 % | -0.83 / -0.53 % | +0.09 / +0.17 | rejected |
 
 Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`,
