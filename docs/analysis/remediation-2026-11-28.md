@@ -151,6 +151,9 @@ B = rate.base_mc_aq_qp 4 (e26b2447d).
 | E key cap | fast | +0.57 % | -0.91 / -0.74 % | +0.40 / +0.43 | rejected (over +0.3); repair 0.6 on screen |
 | D split_override 1 | fast | +0.13 % | +1.05 / +0.61 % | +0.32 / +0.24 | rejected |
 | F layers.propagation 1 (8eab1b1c7) | slow | -0.27 % | +1.45 / +1.13 % | -0.20 / -0.22 | kept (first passer at slow: C, D, E rejected, so measured on the accepted state) |
+| C key_aq_qp 4 | slower | -0.02 % | +0.76 / +0.55 % | +0.02 / +0.01 | rejected |
+| D split_override 1 | slower | +0.00 % | -0.25 / -0.16 % | -0.01 / -0.01 | rejected (threshold) |
+| E key cap | slower | +0.25 % | -0.93 / -1.01 % | +0.19 / +0.19 | kept under the key-frame exception (C, D rejected: measured on the accepted state) |
 | G rate gates (b8fff441f) | faster | -1.18 % | +6.09 / +6.72 % | -0.18 / -0.07 | rejected on c8g; single-gate repairs on screen |
 | B on A | medium | -0.14 % | +0.54 / +0.68 % | -0.07 [-0.58, +0.30] / -0.05 [-0.58, +0.32] | rejected under the 2026-11-29 threshold; strength 2 on screen |
 | B on A | slow | +0.05 % (c8i) | +0.60 % (c8i) | +0.08 [-0.11, +0.25] (c8i) | rejected on c8i (c8g lacked 2 clips' CPU) |
