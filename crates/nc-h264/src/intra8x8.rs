@@ -111,12 +111,8 @@ pub(crate) fn code_block(
     quantizer: &H264Quantizer,
     requantize: impl FnOnce(&[i16; AREA], &mut [i16; AREA]),
 ) -> CodedBlock {
-    let size = BlockSize::new(SIDE, SIDE).expect("8x8 is a kernel size");
-    let pred_view = PlaneView::new(pred, SIDE, SIDE, SIDE).expect("prediction covers the block");
-    let mut residual = [0i16; AREA];
-    dsp.residual(size, src, &pred_view, &mut residual, SIDE);
     let mut levels = [0i16; AREA];
-    dsp.h264_forward_8x8(&residual, SIDE, &mut levels);
+    dsp.h264_forward_8x8_pixels(src, pred, &mut levels);
     let transformed = levels;
     let mut recon = *pred;
     if dsp.h264_quantize_8x8(&mut levels, quantizer) == 0 {

@@ -5085,6 +5085,46 @@ impl Dsp {
         unsafe { (self.codec_txfm.h264_forward_8x8)(residual, stride, out) }
     }
 
+    /// Transform the difference between the top-left 8x8 source block and
+    /// its raster-order predictor.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 8x8.
+    pub fn h264_forward_8x8_pixels(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &[u8; 64],
+        out: &mut [i16; 64],
+    ) {
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+            assert!(
+                src.width() >= 8 && src.height() >= 8,
+                "short H.264 8x8 source"
+            );
+            // SAFETY: the source extent and the ISA have been checked.
+            unsafe { codec_txfm::avx2_h264::h264_forward_8x8_pixels(src, pred, out) };
+            return;
+        }
+        self.h264_forward_8x8_pixels_split(src, pred, out);
+    }
+
+    /// Keep the portable residual scratch outside the SIMD path.
+    #[inline(never)]
+    fn h264_forward_8x8_pixels_split(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &[u8; 64],
+        out: &mut [i16; 64],
+    ) {
+        let size = BlockSize::new(8, 8).expect("valid H.264 transform size");
+        let pred = PlaneView::new(pred, 8, 8, 8).expect("8x8 predictor");
+        let mut residual = [0; 64];
+        self.residual(size, src, &pred, &mut residual, 8);
+        self.h264_forward_8x8(&residual, 8, out);
+    }
+
     /// H.264 inverse 8x8 transform (§8.5.13.2, including `(x + 32) >> 6`).
     pub fn h264_inverse_8x8(&self, coeffs: &[i32; 64], out: &mut [i32; 64]) {
         // SAFETY: as for `hevc_forward`.

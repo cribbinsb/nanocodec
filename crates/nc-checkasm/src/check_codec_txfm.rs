@@ -572,6 +572,20 @@ fn check_h264_mb(
         format!("h264_forward_4x4_pixels mode={mode} stride={stride_mb}")
     });
 
+    let tile = src.sub_view(8, 8, 8, 8).unwrap();
+    let predictor = core::array::from_fn(|i| pred.row(8 + i / 8)[8 + i % 8]);
+    let mut pixel_coeffs = [99; 64];
+    let mut reference_coeffs = [0; 64];
+    reference.h264_forward_8x8(
+        &input_mb[8 * stride_mb + 8..],
+        stride_mb,
+        &mut reference_coeffs,
+    );
+    candidate.h264_forward_8x8_pixels(&tile, &predictor, &mut pixel_coeffs);
+    record(report, isa, pixel_coeffs == reference_coeffs, || {
+        format!("h264_forward_8x8_pixels mode={mode} stride={stride_mb}")
+    });
+
     let zero_mask = rng.below(16) as u8;
     let divisor = 2 + rng.below(15) as u8;
     for scaling in [
