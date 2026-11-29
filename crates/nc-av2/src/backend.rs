@@ -984,6 +984,12 @@ impl CodecBackend for Av2Backend {
         // identical (one-key streams keep their first key), final check BETTER at 1/150 and 1/300:
         // medium -1.34 / -0.31 %, fast -0.98 / -0.40 %, faster -1.05 / -0.34 %.
         ("rate.key_cap_buffer_first", 0.8),
+        // Stillness-adaptive periodic-key cap (e0b983f17, replayed 2026-11-29 through the timed
+        // front gate; key-frame exception up to +0.3): periodic keys take 0.4 of the buffer,
+        // lifted to 1.0 on still scenes. Medium score +0.26 / +0.26 (c8i / c8g; dJ +0.33 %,
+        // dCPU -0.55 %). The other rungs pin the old cap 1.0 until screened.
+        ("rate.key_cap_buffer", 0.4),
+        ("rate.key_cap_buffer_still", 1.0),
         // Causal R2 first-key refinement and upward-only cold-start temporal scaling
         // (4c5f3b587, replayed 2026-11-29 through the timed front gate on the 11-23 baseline,
         // docs/analysis/remediation-2026-11-28.md "AV2 chain"): medium score -0.74 / -0.76

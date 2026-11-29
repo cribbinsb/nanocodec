@@ -213,3 +213,8 @@ rate.first_key_cold_learn_damp = 0
 rate.r1_inter_min_3 = 0
 rate.r1_rd_split = 0
 rate.r1_lambda_scale = 0
+
+# The Default's stillness-adaptive periodic-key cap (e0b983f17: rate.key_cap_buffer 0.4,
+# key_cap_buffer_still 1) is not yet screened at this rung: the old cap.
+rate.key_cap_buffer = 1
+rate.key_cap_buffer_still = 0

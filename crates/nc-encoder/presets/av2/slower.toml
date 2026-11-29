@@ -85,3 +85,8 @@ rate.key_level_finer = 2
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-0.81 / -0.35 %).
 rate.key_cap_buffer_first = 0.8
+
+# The Default's stillness-adaptive periodic-key cap (e0b983f17: rate.key_cap_buffer 0.4,
+# key_cap_buffer_still 1) is not yet screened at this rung: the old cap.
+rate.key_cap_buffer = 1
+rate.key_cap_buffer_still = 0

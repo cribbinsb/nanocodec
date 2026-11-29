@@ -122,12 +122,20 @@ B = rate.base_mc_aq_qp 4 (e26b2447d).
 | B on A | faster | -0.18 % | +1.31 / +1.80 % | +0.04 / +0.12 | rejected |
 | B on A | fast | -0.09 % | +1.11 / +1.25 % | +0.12 / +0.15 | moot (A rejected at fast); B on the baseline on screen |
 | B on the baseline | fast | -0.24 % | +1.13 / +1.33 % | -0.03 / +0.01 | rejected |
+| C rate.key_aq_qp 4 (ec23bf15f) on startup_temporal_ref | fast | +0.03 % | -0.01 / +0.09 % | +0.03 / +0.05 | rejected |
+| C on A | medium | -0.00 % (c8i) | +0.18 % (c8i) | +0.02 [-0.03, +0.08] (c8i) | rejected on c8i (c8g lacked 2 clips' CPU) |
+| D planner.split_override 1 (c1c8f9d27) on A + C | medium | -0.02 % (c8i) | +0.82 % (c8i) | +0.08 (c8i) | rejected (C left J unchanged, so taken as D's verdict on A) |
+| E key_cap_buffer 0.4, key_cap_buffer_still 1 (e0b983f17) on A | medium | +0.33 % | -0.55 / -0.55 % | +0.26 / +0.26 | kept under the key-frame exception (at most +0.3); other rungs pin the old cap until screened |
+| E on A + C | medium | +0.42 % | -0.67 / -0.66 % | +0.34 / +0.34 | moot (C rejected) |
+| refine-only R2 (e16600efe without cap, loan, damping) | faster | -0.75 % | +2.30 / +2.60 % | -0.37 / -0.32 | kept |
+| refine-only R2 on startup_temporal_ref | fast | -0.01 % | +3.12 / +3.09 % | +0.57 / +0.57 | rejected |
 | B on A | medium | -0.14 % | +0.54 / +0.68 % | -0.07 [-0.58, +0.30] / -0.05 [-0.58, +0.32] | rejected under the 2026-11-29 threshold; strength 2 on screen |
 | B on A | slow | +0.05 % (c8i) | +0.60 % (c8i) | +0.08 [-0.11, +0.25] (c8i) | rejected on c8i (c8g lacked 2 clips' CPU) |
 | B on A | slower | -0.02 % | +0.63 / +0.61 % | +0.02 / +0.02 | rejected |
 
 Results: `~/nanocodec-data/bench/devscreen/results/chain-av2-batch1.json`,
-`chain-av2-batch1-rejudge.json`, `chain-av2-batch2-fast.json` (same directory).
+`chain-av2-batch1-rejudge.json`, `chain-av2-batch2-fast.json`, `chain-av2-batch3-medium.json`, `chain-av2-batch4-fast.json`,
+`chain-av2-batch5-medium.json`, `chain-av2-batch6-refine.json` (same directory).
 
 ## VVC replay chain (2026-11-29)
 
