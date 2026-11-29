@@ -117,7 +117,9 @@ decision.subpel_seed_shift_zero_mv = 0
 
 # The VVC Default's cold-start temporal scaling (rate.startup_temporal_ref 0.18) passes the
 # timed dev screen here (2026-11-29 replay chain, docs/analysis/remediation-2026-11-28.md):
-# dJ -0.34 %, dCPU -0.70 / -0.56 %, score -0.40 / -0.39. Its base-frame MC AQ is not yet screened on this rung.
+# dJ -0.34 %, dCPU -0.70 / -0.56 %, score -0.40 / -0.39. Its base-frame MC AQ fails here (on
+# startup_temporal_ref + the R2 refinement below: dJ +0.03 %, dCPU +1.15 / +1.18 %, score
+# +0.13 / +0.13), so it stays off.
 rate.base_mc_aq_qp = 0
 # Causal R2 first-key refinement (e16600efe) without its first-key cap, as on fast: on
 # startup_temporal_ref, dJ -1.08 %, dCPU +0.46 / +0.47 %, score -1.05 / -1.05 (c8i / c8g).
@@ -134,3 +136,9 @@ rate.r1_lambda_scale = 0.7
 # not yet screened on this rung: periodic keys keep the flat 1.0 cap.
 rate.key_cap_buffer = 1
 rate.key_cap_buffer_still = 0
+
+# Variance AQ (aec8a7737, rate.aq_strength 0.25), on startup_temporal_ref + the R2 refinement:
+# dJ -0.55 %, dCPU +1.77 / +1.95 %, score -0.40 / -0.38 (c8i / c8g, timed dev screen,
+# 2026-11-29 replay chain). It fails on fast, faster, medium, slow and slower, where the CPU
+# outweighs the gain; VVC's DEFAULT_PARAMS keep it off.
+rate.aq_strength = 0.25
