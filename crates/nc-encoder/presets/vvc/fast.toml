@@ -105,3 +105,9 @@ decision.subpel_seed_shift_zero_mv = 0
 #   difference is under the rule's 0.3. It is on from slow down.
 # - the stillness key cap (0.7, first 1, still 1) is VVC's DEFAULT_PARAMS value: +0.23 / +0.23
 #   here, under the key-frame allowance.
+# The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
+# medium only; this rung keeps the plain 16x16 floor.
+planner.inter_min_log2 = 4
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0

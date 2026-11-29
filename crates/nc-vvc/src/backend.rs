@@ -1069,6 +1069,19 @@ impl CodecBackend for VvcBackend {
         ("rate.key_cap_buffer", 0.7),
         ("rate.key_cap_buffer_first", 1.0),
         ("rate.key_cap_buffer_still", 1.0),
+        // 8x8 inter CUs where finer motion pays (`fine_floor.rs`), HEVC's gate
+        // (docs/analysis/salvage-review-2026-11-29.md): per superblock the floor is 8x8 where
+        // the 8x8 vectors' SAD is at least 5 % under the 16x16 vectors' (motion gain 1, bias
+        // -0.05), less the camera's motion (camera -1), else 16x16; the shared engine gate, the
+        // values as HEVC's (no VVC syntax reason to differ). Adoption screen on families the
+        // design clips did not come from (draw 2026-11-29, 61 clips, both chips, k 0.184):
+        // dJ -1.59 %, dCPU +4.19 / +3.49 %, score -0.82 / -0.95, upper bound -0.33. Slow takes
+        // it unscreened (between medium and slower's ungated 8x8 floor); faster and fast pin the
+        // plain 16x16 floor (unscreened); slower and veryslow keep their ungated 8x8 floor.
+        ("planner.inter_min_log2", 3.0),
+        ("planner.fine_floor_bias", -0.05),
+        ("planner.fine_floor_motion_gain", 1.0),
+        ("planner.fine_floor_camera", -1.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[
         VvcParams::SPECS,

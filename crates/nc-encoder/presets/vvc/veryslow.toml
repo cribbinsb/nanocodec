@@ -44,6 +44,13 @@ vvc.fast_forward = 0
 vvc.pre_transform_zero_scale = 1
 # 8x8 inter CUs, rectangular shapes confirmed by coded cost.
 planner.inter_min_log2 = 3
+# Non-monotone: planner.fine_floor_bias, planner.fine_floor_motion_gain, planner.fine_floor_camera
+# (the gate on at medium and slow, off here): this rung codes 8x8 inter CUs on every superblock,
+# the ungated, stronger form of the same feature, so the 8x8 share is monotone along the ladder;
+# gating an 8x8 rung only takes 8x8 away (11-23, gff-fine-floor-carry: HEVC veryslow +0.65 % J).
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0
 planner.rect_rd = 1
 # The Default's final decision stage at the engine's margin (0.1 λ per
 # sample) and no winner limit (k 0: the Default's 0.03 / 1 λ gave fixed QP

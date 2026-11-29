@@ -22,6 +22,13 @@ decision.intra_gate_variance = 59
 decision.subpel_walk = 1
 decision.winner_walk_steps = 0
 planner.inter_min_log2 = 3
+# Non-monotone: planner.fine_floor_bias, planner.fine_floor_motion_gain, planner.fine_floor_camera
+# (the gate on at medium and slow, off here): this rung codes 8x8 inter CUs on every superblock,
+# the ungated, stronger form of the same feature, so the 8x8 share is monotone along the ladder;
+# gating an 8x8 rung only takes 8x8 away (11-23, gff-fine-floor-carry: HEVC veryslow +0.65 % J).
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0
 planner.rd_split_merge_context = -4
 planner.split_selector = 1
 planner.split_selector_scale = 0.4525
