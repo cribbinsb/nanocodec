@@ -63,6 +63,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.h264_forward_8x8 = h264_forward_8x8;
     table.h264_forward_4x4 = h264_forward_4x4;
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
+    table.h264_quantize_8x8 = h264_quantize_8x8_words;
     table.h264_quantize_luma_from = h264_quantize_luma_from;
     table.h264_quantize_luma = h264_quantize_luma;
     table.h264_forward_quantize_chroma = h264_forward_quantize_chroma;
@@ -703,6 +704,12 @@ const fn pack_mf_u16<const N: usize>(src: &[[i32; N]; 6]) -> ([[u16; N]; 6], u32
 }
 
 const MF_4X4: ([[u16; 16]; 6], u32) = pack_mf_u16(&QUANT_MF_4X4_POS);
+
+#[target_feature(enable = "neon")]
+unsafe fn h264_quantize_8x8_words(block: &mut [i16; 64], q: &H264Quantizer) -> u32 {
+    let (qbits, offset) = q.forward_terms(1);
+    h264_quantize_u16::<64, { QUANT_MF_8X8_WORDS.1 }>(block, q.quant_mf_8x8_words(), offset, qbits)
+}
 
 /// Quantise `coeffs` (length a multiple of `mf16.len()`, which is 16 or 64)
 /// in place on eight 16-bit lanes using `umlal` and an all-zero group skip.

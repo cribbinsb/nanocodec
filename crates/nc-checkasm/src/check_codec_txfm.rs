@@ -580,6 +580,21 @@ fn check_h264_mb(
         H264Scaling::PsyInter,
     ] {
         let q_mb = H264Quantizer::with_scaling(qp, divisor, scaling);
+        let mut packed = core::array::from_fn(|i| match i % 4 {
+            0 => i16::MIN,
+            1 => i16::MAX,
+            2 => input_mb[i],
+            _ => input_mb[i] * 97,
+        });
+        let mut scalar = packed;
+        let packed_count = candidate.h264_quantize_8x8(&mut packed, &q_mb);
+        let scalar_count = reference.h264_quantize_8x8(&mut scalar, &q_mb);
+        record(
+            report,
+            isa,
+            packed == scalar && packed_count == scalar_count,
+            || format!("h264_quantize_8x8 qp={qp} scaling={scaling:?} divisor={divisor}"),
+        );
         let mut fused = [[99; 64]; 4];
         let fused_counts =
             candidate.h264_forward_quantize_mb(&input_mb, stride_mb, zero_mask, &q_mb, &mut fused);

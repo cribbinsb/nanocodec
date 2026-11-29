@@ -225,6 +225,7 @@ pub(crate) unsafe fn h264_forward_quantize_chroma_pixels(
 pub(super) fn install(table: &mut CodecTxfmFns) {
     table.h264_forward_8x8 = h264_forward_8x8;
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
+    table.h264_quantize_8x8 = quantize8_words;
 }
 
 /// `OpenH264`'s `WelsQuantFour4x4_avx2` keeps 16 coefficients in words.

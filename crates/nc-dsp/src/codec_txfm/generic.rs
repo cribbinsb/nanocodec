@@ -2257,6 +2257,7 @@ macro_rules! codec_txfm_kernels {
                 h264_hadamard_4x4,
                 h264_forward_8x8,
                 h264_forward_quantize_mb,
+                h264_quantize_8x8,
                 h264_quantize_luma_from,
                 #[cfg(target_arch = "aarch64")]
                 h264_quantize_luma,
@@ -2355,6 +2356,20 @@ macro_rules! codec_txfm_kernels {
             unsafe {
                 g::h264_forward_quantize_mb::<g::LanesForward8x8<$v8>, $v>(
                     residual, stride, zero_mask, q, out,
+                )
+            }
+        }
+
+        $(#[$attr])*
+        unsafe fn h264_quantize_8x8(
+            coeffs: &mut [i16; 64],
+            q: &$crate::codec_txfm::H264Quantizer,
+        ) -> u32 {
+            let (qbits, offset) = q.forward_terms(1);
+            // SAFETY: see the module docs.
+            unsafe {
+                g::quantize::<$v, i16>(
+                    coeffs, q.quant_mf_8x8(), offset, qbits, g::H264_MAX_LEVEL,
                 )
             }
         }

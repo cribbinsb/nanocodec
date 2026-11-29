@@ -5191,10 +5191,8 @@ impl Dsp {
 
     /// H.264 quantisation of an 8x8 block in place (`qbits = 16 + qP / 6`).
     pub fn h264_quantize_8x8(&self, coeffs: &mut [i16; 64], q: &H264Quantizer) -> u32 {
-        let (qbits, offset) = q.forward_terms(1);
-        let mf = q.quant_mf_8x8();
         // SAFETY: as for `hevc_forward`.
-        unsafe { (self.codec_txfm.quantize)(coeffs, mf, offset, qbits, H264_MAX_LEVEL) }
+        unsafe { (self.codec_txfm.h264_quantize_8x8)(coeffs, q) }
     }
 
     /// Transform and quantise the four raster-order 8x8 blocks of a 16x16

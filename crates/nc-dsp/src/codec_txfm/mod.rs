@@ -1153,6 +1153,7 @@ pub(crate) struct CodecTxfmFns {
     pub h264_hadamard_4x4: H264Blocks4Fn,
     pub h264_forward_8x8: H264Forward8Fn,
     pub h264_forward_quantize_mb: H264ForwardQuantizeMbFn,
+    pub h264_quantize_8x8: unsafe fn(&mut [i16; 64], &H264Quantizer) -> u32,
     /// Quantize a luma macroblock from its retained transform coefficients.
     pub h264_quantize_luma_from: H264QuantizeLumaFromFn,
     /// Quantize raster-order H.264 4x4 blocks and count nonzero levels.
