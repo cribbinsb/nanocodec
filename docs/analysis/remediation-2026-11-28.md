@@ -67,14 +67,15 @@ claimed to be exact. Each is screened as a code change: `nceval.quick --arm RUNG
 
 Each VP9 adoption since 1f425f5ef, replayed in landing order on the 11-23 baseline (d59c940fb)
 through the timed dev screen (`nceval.quick`, 12 DEV clips, c8i and c8g, k the rung's front
-slope; score = dJ + k dCPU, kept only when below 0 on both chips). Figures are c8i / c8g.
+slope; score = dJ + k dCPU; since 2026-11-29 kept only when, on both chips, the score's 95 %
+interval lies below 0 or the score is at most -0.10). Figures are c8i / c8g.
 
 | change (commit) | rung | dJ | dCPU | score | decision |
 |---|---|---|---|---|---|
 | structure.unified 1 (614de0397) | fast | -0.69 % | +1.53 / +1.04 % | -0.42 / -0.51 | kept |
 | R2 first-key refinement set (e16600efe, 4c5f3b587) | fast | +1.02 % | +1.39 / +1.70 % | +1.26 / +1.32 | rejected; repairs on screen |
 | R2 first-key refinement set | medium | +0.36 % | +3.40 / +3.01 % | +0.92 / +0.86 | rejected; repairs on screen |
-| adapt.refine 1, refine_target 0.02 (ee61d9e89) | faster | +0.09 % | -0.65 / -0.59 % | -0.10 / -0.08 | kept |
+| adapt.refine 1, refine_target 0.02 (ee61d9e89) | faster | +0.09 % | -0.65 / -0.59 % | -0.096 [-0.26, +0.05] / -0.079 [-0.24, +0.06] | rejected under the 2026-11-29 threshold (interval below 0 or score <= -0.10 on both chips); landed in 726f37ce1, taken out again |
 | veryfast retune without key moves (bce151b85) | veryfast | -1.47 % | -2.58 / -1.59 % | -2.54 / -2.13 | kept |
 | R2 first-key refinement set | faster (on adapt.refine) | +0.32 % | -0.83 / -0.53 % | +0.09 / +0.17 | rejected |
 
