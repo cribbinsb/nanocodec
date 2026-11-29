@@ -500,6 +500,9 @@ The byte DC and axial intra stores in
 of dav1d 1.5.4's `src/x86/ipred_avx2.asm`.
 The narrow byte smooth predictor in `crates/nc-dsp/src/intra_prediction/smooth_avx2.rs`
 uses the grouped byte pairs and biased word average from the same source.
+The grouped word Paeth predictor in `crates/nc-dsp/src/intra_prediction/paeth_word_x86.rs`
+uses the packed distances and grouped rows from dav1d 1.5.4's
+`src/x86/ipred16_avx2.asm` and `src/x86/ipred16_avx512.asm`.
 
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d

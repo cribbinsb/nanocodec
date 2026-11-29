@@ -388,6 +388,11 @@ impl<T: Sample> BlockEdges<T> {
         self.left_inside = height.min(max_y + 1 - y);
     }
 
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) const fn depth(&self) -> BitDepth {
+        self.depth
+    }
+
     /// The block's DC prediction value (§7.11.2.5).
     #[must_use]
     pub fn dc_value(&self) -> T {

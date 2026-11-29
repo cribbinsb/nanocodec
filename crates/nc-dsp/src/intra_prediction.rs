@@ -14,6 +14,9 @@ pub mod av1_block;
 pub mod av2;
 pub mod directional;
 pub mod filter;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod paeth_word_x86;
 mod row_fill;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]

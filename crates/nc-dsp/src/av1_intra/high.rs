@@ -45,6 +45,8 @@ pub(crate) type Directional16Fn =
     unsafe fn(edges: &IntraEdges<u16>, angle: u16, dst: &mut PlaneViewMut<'_, u16>);
 pub(crate) type RunFn<T> = unsafe fn(window: &[T], weight: usize, out: &mut [T]);
 pub(crate) type PaethBlockFn<T> = unsafe fn(edges: &BlockEdges<T>, dst: &mut PlaneViewMut<'_, T>);
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+type TryPaethWordFn = unsafe fn(&BlockEdges<u16>, &mut PlaneViewMut<'_, u16>) -> bool;
 pub(crate) type SmoothBlockFn<T> =
     unsafe fn(edges: &BlockEdges<T>, kind: IntraKind, dst: &mut PlaneViewMut<'_, T>);
 /// Whole-block directional prediction of a block that
@@ -599,7 +601,7 @@ unsafe fn cfl_predict_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: I
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! high_intra_isa {
-    ($mod_name:ident, $(#[$feature:meta])*, $v4:ty, $v8:ty, $vwide:ty, $run_u8:path, $zones_u8:expr, $smooth_narrow:expr) => {
+    ($mod_name:ident, $(#[$feature:meta])*, $v4:ty, $v8:ty, $vwide:ty, $run_u8:path, $zones_u8:expr, $smooth_narrow:expr, $paeth_word:expr) => {
         mod $mod_name {
             use nc_common::{BitDepth, PlaneView, PlaneViewMut};
 
@@ -658,6 +660,13 @@ macro_rules! high_intra_isa {
 
             $(#[$feature])*
             unsafe fn paeth_u16(edges: &BlockEdges<u16>, dst: &mut PlaneViewMut<'_, u16>) {
+                let packed: Option<super::TryPaethWordFn> = $paeth_word;
+                if let Some(packed) = packed
+                    // SAFETY: the wrapper's table supplies the selected instruction set.
+                    && unsafe { packed(edges, dst) }
+                {
+                    return;
+                }
                 // SAFETY: target_feature enabled by wrapper.
                 unsafe { paeth_block_lanes::<u16, $v8, $vwide>(edges, dst) };
             }
@@ -766,7 +775,8 @@ high_intra_isa!(
     crate::simd::avx2::I16x16,
     super::super::avx2::run_u8,
     Some(super::super::zones_avx2::zones),
-    Some(crate::intra_prediction::smooth_avx2::block)
+    Some(crate::intra_prediction::smooth_avx2::block),
+    Some(crate::intra_prediction::paeth_word_x86::try_block::<false>)
 );
 
 #[cfg(target_arch = "x86_64")]
@@ -778,7 +788,8 @@ high_intra_isa!(
     crate::simd::avx512_i16::I16x32,
     super::super::avx2::run_u8,
     Some(super::super::zones_avx2::zones),
-    Some(crate::intra_prediction::smooth_avx2::block)
+    Some(crate::intra_prediction::smooth_avx2::block),
+    Some(crate::intra_prediction::paeth_word_x86::try_block::<true>)
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -790,5 +801,6 @@ high_intra_isa!(
     crate::simd::neon::I16x8,
     super::super::neon::run_u8,
     Some(super::super::zones_neon::zones),
+    None,
     None
 );
