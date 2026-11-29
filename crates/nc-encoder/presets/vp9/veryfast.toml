@@ -209,6 +209,9 @@ rate.key_cap_buffer_first = 0.8
 # chain"): k 0.412, J +0.19 %, CPU -0.15 % (c8i) / -0.27 % (c8g), score +0.13 [-0.04, +0.31] /
 # +0.08 [-0.09, +0.27]. 0.85 cost +0.33 / +0.49.
 rate.key_cap_buffer = 0.95
+# VP9's non-base quantizer gate (0.5, backend DEFAULT_PARAMS) costs this rung CPU it does not buy
+# back: timed front gate 2026-11-29, k 0.412, J -0.12 %, CPU +1.3 / +1.6 %, score +0.42 / +0.52.
+decision.nonbase_min_quantizer = 0
 
 # Joint retune at the rung's front slope without its key moves (bce151b85, 2026-11-23): HME
 # level 1, the P-frame intra mode estimate, the quarter step predicted from the half stage,

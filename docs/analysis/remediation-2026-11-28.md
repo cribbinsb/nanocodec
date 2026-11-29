@@ -128,9 +128,11 @@ interval lies below 0 or the score is at most -0.10). Figures are c8i / c8g.
 | split_override repair, samples 2 | slower (on mcaq + key cap) | -0.01 % | +0.42 / +0.28 % | +0.02 / +0.01 | rejected: remediate (every rung) |
 | gates repair: depth removal 0.5 only | veryfast | -0.28 % | +1.64 / +1.10 % | +0.40 / +0.17 | rejected |
 | gates repair: non-base 0.5 only | veryfast | -0.12 % | +1.31 / +1.56 % | +0.42 / +0.52 | rejected: remediate |
+| non-base gate 0.5 (monotone screen) | fast / medium / slower | -0.59 / +0.00 / +0.00 % | +1.78 / +1.91, -0.23 / -0.07, +0.02 / +0.02 % | -0.28 / -0.26, -0.04 / -0.01, 0.00 / 0.00 | kept: VP9 default from faster to slower (inert at medium and slower), veryfast pins 0 |
+| structure.unified 1 (monotone screen) | slow / slower (second reference on every frame today) | +0.50 / +0.62 % | -5.51 / -5.83, -13.26 / -14.91 % | -0.00 / -0.03, -0.49 / -0.63 | not landed: changes the slow rungs' reference design and their ladder spacing; owner question |
 
 Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`,
-`chain-vp9-keycap-rungs.json`, `chain-vp9-r32-repairs.json`, `20261129-vp9-chain-r1-faster-veryfast.json` (same directory).
+`chain-vp9-keycap-rungs.json`, `chain-vp9-r32-repairs.json`, `chain-vp9-r33-monotone.json`, `20261129-vp9-chain-r1-faster-veryfast.json` (same directory).
 
 ## AV2 replay chain (2026-11-29)
 

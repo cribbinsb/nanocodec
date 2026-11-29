@@ -98,3 +98,5 @@ rate.cadence_startup_period = 8
 rate.key_cap_buffer = 0.8
 # VP9's stillness lift of the periodic-key cap (2026-11-29) is not screened on this rung.
 rate.key_cap_buffer_still = 0
+# VP9's non-base quantizer gate (2026-11-29) is not screened on this rung.
+decision.nonbase_min_quantizer = 0

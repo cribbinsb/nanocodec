@@ -865,6 +865,13 @@ impl CodecBackend for Vp9Backend {
         // / +0.22, slow +0.19 / +0.20, slower +0.17 / +0.18 (J +0.17 to +0.33 %, CPU -0.08 to
         // -0.83 %). The original 0.4 cost +0.35 to +0.88. VP9 veryfast (+0.33 / +0.49; it takes 0.95) and
         // the layered rungs (not screened) pin their own caps.
+        // The non-base cheap settings stop below relative quantizer 0.5 (qindex 128; c59f979bc's
+        // second gate). Timed front gate 2026-11-29 on each rung's replay state, score c8i / c8g:
+        // fast -0.28 / -0.26 (J -0.59 %, CPU +1.8 / +1.9 %), faster (with the depth-removal
+        // gate) -0.24 / -0.28, medium -0.04 / -0.01 and slower 0.00 / 0.00 (inert there),
+        // veryfast +0.42 / +0.52 (it pins 0). On from faster to slower keeps the ladder monotone
+        // (docs/analysis/remediation-2026-11-28.md "VP9 replay chain").
+        ("decision.nonbase_min_quantizer", 0.5),
         ("rate.key_cap_buffer", 0.85),
         ("rate.key_cap_buffer_still", 1.0),
         // Key intra modes by coded cost among the SATD-best three, trials

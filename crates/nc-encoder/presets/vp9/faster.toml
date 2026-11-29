@@ -68,13 +68,12 @@ quant.trellis = 0
 # engine values.
 quant.trellis_key = 0
 vp9.shave_gap = 8
-# Rate-scaling gates (c59f979bc): depth removal and the non-base shortcuts stop below relative
-# quantizer 0.5 (qindex 128). Replayed 2026-11-29 on the 11-23 baseline plus
+# Rate-scaling gates (c59f979bc): depth removal (here) and the non-base shortcuts (VP9's
+# default since 2026-11-29, backend DEFAULT_PARAMS) stop below relative quantizer 0.5 (qindex 128). Replayed 2026-11-29 on the 11-23 baseline plus
 # startup_temporal_ref through the timed front gate (docs/analysis/remediation-2026-11-28.md
 # "VP9 replay chain"): k 0.279, J -0.46 %, CPU +0.77 % (c8i) / +0.62 % (c8g), score -0.24
 # [-0.61, +0.04] / -0.28 [-0.66, +0.01], IMPROVES THE FRONT.
 planner.depth_removal_min_quantizer = 0.5
-decision.nonbase_min_quantizer = 0.5
 # QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real
 # (k 0.6) vs 1, TRAIN -1.9%, VAL -1.7%, no guard.
 rate.cadence_scale = 1.4
