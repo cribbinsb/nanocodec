@@ -709,7 +709,7 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
 
 /// HEVC's basis ([`DCT32`], up to 32 points) for the partial butterflies
 /// shared with AV2 ([`butterfly`]).
-struct HevcBasis;
+pub(super) struct HevcBasis;
 
 impl DctBasis for HevcBasis {
     const DC: i32 = DCT32[0][0] as i32;
@@ -2508,9 +2508,9 @@ macro_rules! codec_txfm_kernels {
 pub(crate) use codec_txfm_kernels;
 
 /// Defines `install_bounded_inverse`, which puts this ISA's
-/// [`hevc_inverse_bounded`] kernels (8, 16 and 32 points on `$v` lanes) in
-/// a table. The scalar table keeps the plain [`hevc_inverse`]: it is the
-/// oracle the bounded kernels are checked against.
+/// [`hevc_inverse_bounded`] kernels (8 and 32 points on `$v` lanes) in
+/// a table. Each ISA installs its own 16-point kernel. The scalar table
+/// keeps the plain [`hevc_inverse`] as the oracle.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! hevc_bounded_inverse_kernels {
     ($(#[$attr:meta])*; $v:ty) => {
@@ -2522,24 +2522,15 @@ macro_rules! hevc_bounded_inverse_kernels {
         }
 
         $(#[$attr])*
-        unsafe fn hevc_idct16_bounded(coeffs: &[i16], out: &mut [i16]) {
-            use $crate::codec_txfm::generic as g;
-            // SAFETY: see the module docs.
-            unsafe { g::hevc_inverse_bounded::<$v, g::HevcIdct16, 16>(coeffs, out) }
-        }
-
-        $(#[$attr])*
         unsafe fn hevc_idct32_bounded(coeffs: &[i16], out: &mut [i16]) {
             use $crate::codec_txfm::generic as g;
             // SAFETY: see the module docs.
             unsafe { g::hevc_inverse_bounded::<$v, g::HevcIdct32, 32>(coeffs, out) }
         }
 
-        /// Install the bounded HEVC inverses (table indices 2..=4: 8, 16
-        /// and 32 points).
+        /// Install the bounded 8- and 32-point HEVC inverses.
         pub(crate) fn install_bounded_inverse(table: &mut $crate::codec_txfm::CodecTxfmFns) {
             table.hevc_inverse[2] = hevc_idct8_bounded;
-            table.hevc_inverse[3] = hevc_idct16_bounded;
             table.hevc_inverse[4] = hevc_idct32_bounded;
         }
     };
