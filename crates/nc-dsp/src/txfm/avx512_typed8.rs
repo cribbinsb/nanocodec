@@ -14,13 +14,11 @@ use crate::av1_forward::{SQRT2, SQRT2_BITS, fadst8, fadst16};
 use crate::av1_inverse::{Av1TxType, Kernel1d};
 use crate::simd::{I16FilterLanes, avx2::I16x8};
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm_add_epi16, _mm_adds_epi16, _mm_cvtsi32_si128, _mm_loadu_si128,
-    _mm_mulhrs_epi16, _mm_set1_epi16, _mm_setzero_si128, _mm_slli_epi16, _mm_storeu_si128,
-    _mm_sub_epi16, _mm256_add_epi16, _mm256_adds_epi16, _mm256_castsi256_si128,
-    _mm256_dpwssd_epi32, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_mulhrs_epi16,
-    _mm256_packs_epi32, _mm256_set_m128i, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_slli_epi16,
-    _mm256_sra_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_unpackhi_epi16,
-    _mm256_unpacklo_epi16,
+    __m128i, __m256i, _mm_add_epi16, _mm_adds_epi16, _mm_loadu_si128, _mm_mulhrs_epi16,
+    _mm_set1_epi16, _mm_setzero_si128, _mm_slli_epi16, _mm_storeu_si128, _mm_sub_epi16,
+    _mm256_add_epi16, _mm256_adds_epi16, _mm256_castsi256_si128, _mm256_extracti128_si256,
+    _mm256_loadu_si256, _mm256_mulhrs_epi16, _mm256_set_m128i, _mm256_set1_epi16,
+    _mm256_slli_epi16, _mm256_storeu_si256, _mm256_sub_epi16,
 };
 
 const SIDE: usize = 8;
@@ -321,14 +319,8 @@ impl ForwardLanes for Vnni16 {
     fn half_btf_wide(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
         // SAFETY: the leaf enables VNNI and each dot fits in signed dwords.
         unsafe {
-            let weights = _mm256_set1_epi32((w0 & 0xffff) | (w1 << 16));
-            let round = _mm256_set1_epi32(1 << (bit - 1));
-            let low = _mm256_dpwssd_epi32(round, _mm256_unpacklo_epi16(a.0, b.0), weights);
-            let high = _mm256_dpwssd_epi32(round, _mm256_unpackhi_epi16(a.0, b.0), weights);
-            let shift = _mm_cvtsi32_si128(bit as i32);
-            Self(_mm256_packs_epi32(
-                _mm256_sra_epi32(low, shift),
-                _mm256_sra_epi32(high, shift),
+            Self(crate::simd::avx512::round_word_pairs16(
+                a.0, b.0, w0, w1, bit,
             ))
         }
     }

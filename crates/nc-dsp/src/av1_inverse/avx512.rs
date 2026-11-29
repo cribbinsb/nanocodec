@@ -1,12 +1,5 @@
-//! The AVX-512 tier's AV1 decoder inverses. Byte 8×8 transforms use the
-//! shared guarded word graphs with Ice Lake dots. Other sizes keep the
-//! AVX2 guarded graphs, except 16x16 transforms
-//! with ADST (or flipped ADST) on both sides, which run the generic driver
-//! on sixteen 32-bit lanes. On Zen 5 (c8a, `nc-checkasm --bench`,
-//! 2026-11-17) the 32-bit lanes ran 16x16 `ADST_ADST` in 82.5 ns against
-//! 95.0 ns, but every DCT and identity shape from 16x16 to 64x64 1.1-1.8x
-//! slower than the 16-bit graphs. Mixed DCT/ADST pairs were not measured
-//! and keep the 16-bit graphs.
+//! Ice Lake AV1 byte inverses. The shared guarded word graphs use
+//! rounded VNNI dots for the typed 8×8 route and paired ADST 16×16 modes.
 use super::{Av1InverseFns, Kernel1d};
 use crate::simd::avx512::I32x16;
 use crate::txfm::avx2_inverse;
@@ -22,12 +15,12 @@ pub(crate) fn install(table: &mut Av1InverseFns) {
     table.add_i16[TX_16X16] = add_16x16::<i16>;
 }
 
-/// ADST or flipped ADST: the kernels sixteen 32-bit lanes run faster.
+/// The ADST modes that use both packed rotation stages.
 const fn is_adst(kernel: Kernel1d) -> bool {
     matches!(kernel, Kernel1d::Adst | Kernel1d::FlipAdst)
 }
 
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
 unsafe fn add_16x16<C: NarrowCoefficient>(
     vertical: Kernel1d,
     horizontal: Kernel1d,
@@ -40,14 +33,20 @@ unsafe fn add_16x16<C: NarrowCoefficient>(
     // sixteen lanes divide both sides.
     unsafe {
         if is_adst(vertical) && is_adst(horizontal) {
-            super::generic::inverse_add::<I32x16, C, 16, 16>(
-                vertical,
-                horizontal,
-                coeffs,
-                nonzero_rows,
-                dst,
-                stride,
+            let flips = (
+                vertical == Kernel1d::FlipAdst,
+                horizontal == Kernel1d::FlipAdst,
             );
+            if !avx2_inverse::try_av1_inverse_adst16_icl(flips, coeffs, dst, stride) {
+                super::generic::inverse_add::<I32x16, C, 16, 16>(
+                    vertical,
+                    horizontal,
+                    coeffs,
+                    nonzero_rows,
+                    dst,
+                    stride,
+                );
+            }
         } else {
             avx2_inverse::av1_inverse_add::<C, 16, 16>(
                 (vertical, horizontal),

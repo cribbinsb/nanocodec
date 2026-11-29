@@ -308,12 +308,12 @@ fn transpose8(rows: [__m128i; GROUP]) -> [__m128i; GROUP] {
 /// per 128-bit half), valid only inside the L1 limit: the 16x16 and larger
 /// drivers run sixteen transforms per batch, as dav1d's AVX2 inverses do.
 #[derive(Clone, Copy)]
-pub(super) struct Narrow16(__m256i);
+pub(super) struct Narrow16<const VNNI: bool = false>(__m256i);
 
 /// [`round_narrow`] on sixteen lanes: the in-lane pack restores the order
 /// that the in-lane unpacks of the products took apart.
 #[inline(always)]
-fn round_narrow16(low: __m256i, high: __m256i) -> Narrow16 {
+fn round_narrow16<const VNNI: bool>(low: __m256i, high: __m256i) -> Narrow16<VNNI> {
     // SAFETY: AVX2 entry points only (module docs); register arithmetic.
     unsafe {
         let round = _mm256_set1_epi32(COS_ROUND);
@@ -324,7 +324,7 @@ fn round_narrow16(low: __m256i, high: __m256i) -> Narrow16 {
     }
 }
 
-impl InverseLanes for Narrow16 {
+impl<const VNNI: bool> InverseLanes for Narrow16<VNNI> {
     /// Complete the independent odd/even halves separately to shorten live
     /// ranges. Existing row/column guards and wide fallbacks are unchanged.
     #[inline(always)]
@@ -365,6 +365,12 @@ impl InverseLanes for Narrow16 {
         }
         // SAFETY: AVX2 entry points only; exact 32-bit sums of Q12 products.
         unsafe {
+            if VNNI {
+                // The Ice Lake caller enables all features for the rounded dot.
+                return Self(crate::simd::avx512::round_word_pairs16(
+                    a.0, b.0, w0, w1, bit,
+                ));
+            }
             let weights = _mm256_set1_epi32((w1 << 16) | (w0 & 0xffff));
             round_narrow16(
                 _mm256_madd_epi16(_mm256_unpacklo_epi16(a.0, b.0), weights),
@@ -402,7 +408,7 @@ impl InverseLanes for Narrow16 {
     }
 }
 
-impl NarrowLanes for Narrow16 {
+impl<const VNNI: bool> NarrowLanes for Narrow16<VNNI> {
     const LANES: usize = 2 * GROUP;
     type Norm = __m256i;
     type Wide = I32x8;
@@ -787,6 +793,69 @@ pub(crate) unsafe fn av1_inverse_add<C: NarrowCoefficient, const W: usize, const
             stride,
         );
     }
+}
+
+/// Two ADST16 passes on the checked coefficient tile. The guard is
+/// applied before each pass, since the rounded row output is its own input.
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+pub(crate) unsafe fn try_av1_inverse_adst16_icl<C: NarrowCoefficient>(
+    (vertical_flip, horizontal_flip): (bool, bool),
+    coeffs: &[C],
+    dst: &mut [u8],
+    stride: usize,
+) -> bool {
+    const SIDE: usize = 16;
+    type Words = Narrow16<true>;
+    let coefficients = &coeffs[..SIDE * SIDE];
+    let first: [Words; SIDE] =
+        core::array::from_fn(|col| C::narrow::<Words>(&coefficients[col * SIDE..]));
+    let within_limit = |values: &[Words; SIDE]| {
+        let norm = values
+            .iter()
+            .fold(Words::norm_zero(), |sum, &v| v.accumulate_l1(sum));
+        Words::within_limit(norm, narrow_inverse::ADST_L1_LIMIT)
+    };
+    if !within_limit(&first) {
+        return false;
+    }
+    let mut rows = first;
+    narrow_inverse::transform(Kernel1d::Adst, &first, &mut rows, SIDE);
+    if horizontal_flip {
+        rows.reverse();
+    }
+    let shifted = rows.map(Words::round_shift::<{ narrow_inverse::ROW_SHIFT_2 }>);
+    let left = Words::transpose(core::array::from_fn(|i| shifted[i]));
+    let right = Words::transpose(core::array::from_fn(|i| shifted[i + GROUP]));
+    let mut columns = shifted;
+    for i in 0..GROUP {
+        (columns[i], columns[i + GROUP]) = Words::join_groups(left[i], right[i]);
+    }
+    if !within_limit(&columns) {
+        return false;
+    }
+    let mut result = columns;
+    narrow_inverse::transform(Kernel1d::Adst, &columns, &mut result, SIDE);
+    let span = (SIDE - 1)
+        .checked_mul(stride)
+        .and_then(|last| last.checked_add(SIDE))
+        .expect("inverse destination span");
+    let dst = &mut dst[..span];
+    let (start, step) = if vertical_flip {
+        ((SIDE - 1) * stride, -(stride as isize))
+    } else {
+        (0, stride as isize)
+    };
+    for (row, value) in result.into_iter().enumerate() {
+        // SAFETY: the checked span covers all the sixteen-byte rows.
+        let pixels = unsafe {
+            let cells = dst.as_mut_ptr().add(start).offset(row as isize * step);
+            core::slice::from_raw_parts_mut(cells, SIDE)
+        };
+        value
+            .round_shift::<{ narrow_inverse::COLUMN_SHIFT }>()
+            .add_to_pixels(pixels);
+    }
+    true
 }
 
 /// 10-bit `u16` counterpart of [`av1_inverse_add`] (`W >= 8 && H >= 8`).

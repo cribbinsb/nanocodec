@@ -51,6 +51,35 @@ pub(crate) unsafe fn round_word_pairs8<const BITS: i32>(
     }
 }
 
+/// Round sixteen signed word-pair products and saturate to words.
+///
+/// # Safety
+///
+/// The caller must enable AVX2 and AVX-512BW/VL/VNNI. Each dot with
+/// its rounding constant must fit a dword.
+#[inline(always)]
+pub(crate) unsafe fn round_word_pairs16(
+    a: core::arch::x86_64::__m256i,
+    b: core::arch::x86_64::__m256i,
+    wa: i32,
+    wb: i32,
+    bit: u32,
+) -> core::arch::x86_64::__m256i {
+    use core::arch::x86_64::{
+        _mm256_dpwssd_epi32, _mm256_packs_epi32, _mm256_set1_epi32, _mm256_sra_epi32,
+        _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
+    };
+    // SAFETY: the caller guarantees the ISA and the two exact word dots.
+    unsafe {
+        let weights = _mm256_set1_epi32((wa & 0xffff) | (wb << 16));
+        let round = _mm256_set1_epi32(1 << (bit - 1));
+        let low = _mm256_dpwssd_epi32(round, _mm256_unpacklo_epi16(a, b), weights);
+        let high = _mm256_dpwssd_epi32(round, _mm256_unpackhi_epi16(a, b), weights);
+        let shift = _mm_cvtsi32_si128(bit as i32);
+        _mm256_packs_epi32(_mm256_sra_epi32(low, shift), _mm256_sra_epi32(high, shift))
+    }
+}
+
 /// Sixteen signed 32-bit transform lanes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct I32x16(pub(super) __m512i);
