@@ -79,7 +79,9 @@ TYPES = {"c8i": "c8i.2xlarge", "c8g": "c8g.2xlarge"}
 #: starting `bench`, these pools included, holds at most fleet.BENCH_VCPU_CAP (1000) of it.
 #: There is no 200-vCPU cap on the pools: that is cpu_ab_shard.MAX_RUN_VCPUS, the cap of one
 #: CPU A/B run (2026-11-29: the pools ran all night at 9 + 9 boxes under it, by mistake).
-MAX_BOXES = 48
+#: 80 per chip (coordinator, 2026-11-29 08:20: c8g held at 48 with 94 requests waiting while
+#: the quota had room); a driver's slots are made at its start, so a new cap needs a restart.
+MAX_BOXES = 80
 #: Demand: the boxes that code a chip's queued jobs in about this long.
 DEMAND_MINUTES = 10
 #: Jobs one box codes in DEMAND_MINUTES when the pool has no recent records of its own
