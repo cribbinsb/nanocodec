@@ -160,12 +160,13 @@ rate.cadence_startup_period = 8
 # Of the Default's R2 first-key set (4c5f3b587) this rung takes the refinement only (timed
 # front gate 2026-11-29, c8i / c8g; the VVC chain's finding): refinement without the first-key
 # cap, loan and cold-start damping dJ -0.75 %, dCPU +2.30 / +2.60 %, score -0.37 / -0.32; the
-# whole set with startup_temporal_ref was +0.29 % dJ, score +0.58 / +0.58. The cap, loan,
-# damping and cold-start temporal scaling keep the engine's old values.
+# whole set with startup_temporal_ref was +0.29 % dJ, score +0.58 / +0.58. The cap, loan and
+# damping keep the engine's old values. Cold-start temporal scaling (the Default's
+# rate.startup_temporal_ref 0.18) is inherited, as on every rung: screened alone on the accepted
+# faster state (7199cf411), dJ -0.33 %, dCPU -0.38 / -0.54 %, score -0.39 / -0.42.
 rate.key_cap_frames_first = 0
 rate.first_key_keep_loan = 0
 rate.first_key_cold_learn_damp = 0
-rate.startup_temporal_ref = 0
 
 # The Default's stillness-adaptive periodic-key cap (e0b983f17) at a looser cap, as at fast:
 # periodic keys take 0.6 of the buffer (the Default's 0.4 was +0.72 % dJ, score +0.56 / +0.57,

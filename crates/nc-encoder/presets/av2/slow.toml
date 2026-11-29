@@ -28,7 +28,11 @@ planner.key_rd_shallower = 1
 # streams), final check BETTER at 1/150 and 1/300 (-0.84 / -0.38 %).
 rate.key_cap_buffer_first = 0.8
 
-# The Default's stillness-adaptive periodic-key cap (e0b983f17: rate.key_cap_buffer 0.4,
-# key_cap_buffer_still 1) is not yet screened at this rung: the old cap.
+# The Default's stillness-adaptive periodic-key cap (e0b983f17) does not pay here: the old cap.
+# Non-monotone: rate.key_cap_buffer and rate.key_cap_buffer_still are on (cap 0.4 or 0.6 with
+# the stillness lift) at every other rung, off here: timed front gate 2026-11-29, c8i / c8g,
+# cap 0.4 dJ +0.73 %, score +0.69 / +0.68, cap 0.6 on the accepted slow state (with layer
+# propagation) dJ +0.75 %, score +0.69 / +0.69, both well over the key-frame exception's +0.3
+# (medium +0.26 / +0.26, slower +0.19 / +0.19).
 rate.key_cap_buffer = 1
 rate.key_cap_buffer_still = 0

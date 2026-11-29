@@ -202,6 +202,12 @@ rate.cadence_startup_period = 8
 # engine's old values. Cold-start temporal scaling alone (the Default's
 # rate.startup_temporal_ref 0.18) is inherited: dJ -0.21 %, dCPU -0.33 / -0.54 %, score
 # -0.27 / -0.31.
+# Non-monotone: rate.first_key_refine_qp, rate.first_key_refine_frame,
+# rate.first_key_refine_mv_shoulder, rate.first_key_refine_cam_shoulder,
+# rate.first_key_refine_cam_scale, rate.r1_inter_min_3, rate.r1_rd_split, rate.r1_lambda_scale
+# are on at faster and from medium on, off here: the refinement alone on the accepted fast
+# state scored +0.57 / +0.57 (c8i / c8g; dJ -0.01 %, dCPU +3.12 / +3.09 %) against -0.37 / -0.32
+# at faster and -0.74 / -0.76 (with the cap, loan and damping) at medium.
 rate.key_cap_frames_first = 0
 rate.first_key_keep_loan = 0
 rate.first_key_refine_qp = 0
