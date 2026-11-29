@@ -437,18 +437,23 @@ class WorkQueue:
             self.pending = sorted(self.pending + back, key=queue_order)
             return len(back)
 
-    def release(self, box: str) -> int:
+    def release(self, box: str, refused: set[str]) -> int:
         """`box`'s unsettled jobs back to pending, in their longest-first place; how many. A
-        job released RELEASE_LIMIT times is quarantined instead (it never settles)."""
+        job whose record was refused (`refused`: coded on the box but not settled, e.g. by V6's
+        reference divergence) RELEASE_LIMIT times is quarantined instead (it never settles).
+        A job the box never coded (its inbox when the box ended: a stop, a resize, a reclaim)
+        is not counted (2026-11-29: the pools' restarts and live resizing ended boxes holding
+        units, and whole clips of good screens were quarantined after three such ends)."""
         with self.lock:
             jobs = [j for j in self.inflight.pop(box, {}).values() if j["id"] not in self.settled]
             back = []
             for job in jobs:
-                self.releases[job["id"]] = self.releases.get(job["id"], 0) + 1
-                if self.releases[job["id"]] >= RELEASE_LIMIT:
+                if job["id"] in refused:
+                    self.releases[job["id"]] = self.releases.get(job["id"], 0) + 1
+                if self.releases.get(job["id"], 0) >= RELEASE_LIMIT:
                     self.quarantined[job["id"]] = (
-                        f"handed back unsettled by {RELEASE_LIMIT} boxes (its timing refused, "
-                        f"e.g. V6 reference divergence, or never coded): not coded again")
+                        f"its timing refused on {RELEASE_LIMIT} boxes (e.g. V6 reference "
+                        f"divergence): not coded again")
                 else:
                     back.append(job)
             self.pending = sorted(self.pending + back, key=queue_order)
@@ -866,7 +871,7 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
         coded = {r["id"] for r in box_records(local) if "stream_sha256" in r
                  and "canary" not in r and "reference" not in r}
         row["unsettled"] = fleet.queue.unsettle(coded - final)
-        row["released"] = fleet.queue.release(name)
+        row["released"] = fleet.queue.release(name, coded - final)
         row["cost_estimate"] = round(cost, 4)
         fleet.record(row)
         fleet.ended(cost)

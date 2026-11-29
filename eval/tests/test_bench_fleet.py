@@ -33,7 +33,7 @@ def test_a_lost_box_gives_back_only_its_unsettled_jobs():
     q = fleet.WorkQueue(jobs({"a": 10}))
     unit = q.take("box0", set())
     q.settle("box0", {unit[0]["id"], unit[1]["id"]})
-    assert q.release("box0") == 4
+    assert q.release("box0", set()) == 4
     assert q.pending_count() == 8  # four back beside the four never taken
     assert not q.finished()
 
