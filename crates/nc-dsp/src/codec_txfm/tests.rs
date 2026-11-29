@@ -4,8 +4,8 @@
 //! many more inputs.
 
 use super::{
-    DCT32, DST4, H264_MAX_LEVEL, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
-    HevcTransform, LEVEL_SCALE_8X8, QUANT_MF_8X8_POS, h264_scale_level,
+    DCT32, DST4, H264_MAX_LEVEL, H264Quantizer, H264Scaling, HevcForwardMode, HevcForwardStaging,
+    HevcQuantizer, HevcTransform, LEVEL_SCALE_8X8, QUANT_MF_8X8_POS, h264_scale_level,
 };
 use crate::{Dsp, Isa};
 
@@ -828,25 +828,46 @@ fn h264_macroblock_quantisation_matches_separate_blocks() {
         let residual: Vec<i16> = (0..15 * stride + 16)
             .map(|_| rng.next(amplitude) as i16)
             .collect();
+        let mut packed = [[0; 64]; 4];
+        let (rows, _) = packed.as_flattened_mut().as_chunks_mut::<16>();
+        for (row, output) in rows.iter_mut().enumerate() {
+            output.copy_from_slice(&residual[row * stride..][..16]);
+        }
         for qp in [0, 26, 51] {
             for divisor in [3, 4, 6] {
-                let q = H264Quantizer::with_rounding_divisor(qp, divisor);
-                for zero_mask in 0..16 {
-                    let mut want = [[0; 64]; 4];
-                    let mut want_counts = [0; 4];
-                    for (i, block) in want.iter_mut().enumerate() {
-                        if zero_mask & (1 << i) == 0 {
-                            let start = (i / 2) * 8 * stride + (i % 2) * 8;
-                            reference.h264_forward_8x8(&residual[start..], stride, block);
-                            want_counts[i] = reference.h264_quantize_8x8(block, &q);
+                for scaling in [H264Scaling::Flat, H264Scaling::PsyInter] {
+                    let q = H264Quantizer::with_scaling(qp, divisor, scaling);
+                    for zero_mask in 0..16 {
+                        let mut want = [[0; 64]; 4];
+                        let mut want_coefficients = [[0; 64]; 4];
+                        let mut want_counts = [0; 4];
+                        for (i, block) in want.iter_mut().enumerate() {
+                            if zero_mask & (1 << i) == 0 {
+                                let start = (i / 2) * 8 * stride + (i % 2) * 8;
+                                reference.h264_forward_8x8(&residual[start..], stride, block);
+                                want_coefficients[i] = *block;
+                                want_counts[i] = reference.h264_quantize_8x8(block, &q);
+                            }
                         }
-                    }
-                    for dsp in dsps() {
-                        let mut got = [[12345; 64]; 4];
-                        let counts = dsp
-                            .h264_forward_quantize_mb(&residual, stride, zero_mask, &q, &mut got);
-                        assert_eq!(got, want, "qp {qp} divisor {divisor} zero {zero_mask}");
-                        assert_eq!(counts, want_counts);
+                        for dsp in dsps() {
+                            let mut got = [[12345; 64]; 4];
+                            let counts = dsp.h264_forward_quantize_mb(
+                                &residual, stride, zero_mask, &q, &mut got,
+                            );
+                            assert_eq!(got, want, "qp {qp} divisor {divisor} zero {zero_mask}");
+                            assert_eq!(counts, want_counts);
+                            let mut coefficients = packed;
+                            got.fill([12345; 64]);
+                            let counts = dsp.h264_forward_quantize_mb_retaining(
+                                &mut coefficients,
+                                zero_mask,
+                                &q,
+                                &mut got,
+                            );
+                            assert_eq!(coefficients, want_coefficients);
+                            assert_eq!(got, want);
+                            assert_eq!(counts, want_counts);
+                        }
                     }
                 }
             }

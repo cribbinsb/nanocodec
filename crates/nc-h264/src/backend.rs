@@ -1481,7 +1481,7 @@ impl H264Backend {
                 trial,
                 x,
                 y,
-                inter_residual_kind(zero),
+                (inter_residual_kind(zero), false),
                 &self.quantizers,
                 zero,
                 &mut residual,
@@ -1563,7 +1563,7 @@ impl H264Backend {
                 pred,
                 x,
                 y,
-                ResidualKind::Intra16x16,
+                (ResidualKind::Intra16x16, false),
                 &self.quantizers,
                 ResidualSkip::NONE,
                 residual,
@@ -1572,15 +1572,28 @@ impl H264Backend {
                 if zero.all() {
                     residual.reset(ResidualKind::Inter);
                 } else {
+                    let kind = self
+                        .random
+                        .as_ref()
+                        .map_or_else(|| inter_residual_kind(zero), RandomSyntax::inter_kind);
+                    // Scaling lists already use separate transform and quantisation.
+                    let retain_coefficients = kind == ResidualKind::Inter8x8
+                        && self.params.scaling_lists
+                        && self.lambda_scale <= 1.0
+                        && self.random.is_none()
+                        && match &self.trellis {
+                            Some(trellis) => trellis.covers(kind, self.slice, &self.tuning),
+                            None => self
+                                .rd_trim
+                                .is_some_and(|trim| trim.covers(self.slice == SliceKind::I)),
+                        };
                     transform_macroblock(
                         &self.dsp,
                         source,
                         pred,
                         x,
                         y,
-                        self.random
-                            .as_ref()
-                            .map_or_else(|| inter_residual_kind(zero), RandomSyntax::inter_kind),
+                        (kind, retain_coefficients),
                         &self.quantizers,
                         zero,
                         residual,
@@ -1978,7 +1991,7 @@ impl H264Backend {
             pred,
             x,
             y,
-            ResidualKind::Inter,
+            (ResidualKind::Inter, false),
             &self.quantizers,
             ResidualSkip {
                 chroma: [true; 2],

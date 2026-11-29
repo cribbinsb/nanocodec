@@ -5233,6 +5233,36 @@ impl Dsp {
         unsafe { (self.codec_txfm.h264_forward_quantize_mb)(residual, stride, zero_mask, q, out) }
     }
 
+    /// Quantize a 16x16 raster residual and replace it with the unquantized
+    /// coefficients in raster 8x8 quadrant order. Masked quadrants are zero
+    /// in both outputs. All transforms read the residual before it is reused.
+    pub fn h264_forward_quantize_mb_retaining(
+        &self,
+        input: &mut [[i16; 64]; 4],
+        zero_mask: u8,
+        q: &H264Quantizer,
+        out: &mut [[i16; 64]; 4],
+    ) -> [u32; 4] {
+        const STRIDE: usize = 16;
+        let residual = input.as_flattened();
+        for (i, block) in out.iter_mut().enumerate() {
+            if zero_mask & (1 << i) != 0 {
+                block.fill(0);
+                continue;
+            }
+            let start = (i / 2) * 8 * STRIDE + (i % 2) * 8;
+            self.h264_forward_8x8(&residual[start..], STRIDE, block);
+        }
+        *input = *out;
+        let mut counts = [0; 4];
+        for (i, block) in out.iter_mut().enumerate() {
+            if zero_mask & (1 << i) == 0 {
+                counts[i] = self.h264_quantize_8x8(block, q);
+            }
+        }
+        counts
+    }
+
     /// H.264 transform and quantisation of one 4:2:0 chroma component's 8x8
     /// residual (at `stride`): the four 4x4 forward transforms, the 2x2
     /// Hadamard of their DCs quantised as [`Self::h264_quantize_dc`], and the
