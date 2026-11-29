@@ -116,3 +116,11 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+
+# R2 first-key refinement without its first-key cap parts (front replay 2026-11-29, timed
+# gate c8i / c8g on the 11-23 baseline: full R2 -1.46 / -1.43, then startup -0.59 / -0.61,
+# then scaling lists -1.53 / -1.71, then dropping the cap parts -0.82 / -0.93). The rest of
+# the set comes from the Default.
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_cold_learn_damp = 0

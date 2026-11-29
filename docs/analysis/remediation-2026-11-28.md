@@ -241,3 +241,39 @@ fixed-QP profile commits (d0bf64eb4, 6b6450187, a36a0a583), e726dcb16 (first_key
 VVC runs 0), 2ba71ce99 (HEVC key trellis), 1a1495f6a (reverted by 5f48a1c4c); stream.encoder_info
 is metadata, decided outside the gate.
 Results: `~/nanocodec-data/bench/devscreen/results/20261129-vvc-chain-*.json`.
+
+## H.264 replay chain (2026-11-29)
+
+Each H.264 adoption since 1f425f5ef, replayed in landing order on the 11-23 baseline
+(d59c940fb) through the timed dev screen (`nceval.quick`, 12 DEV clips, c8i and c8g, k the
+rung's front slope; kept only when, on both chips, the score's 95 % interval lies below 0 or the
+score is at most -0.10). Figures are c8i / c8g; dJ is shared (bit-exact streams).
+
+R2 = rate.key_cap_frames_first 12, first_key_keep_loan 1, first_key_refine_qp 9,
+first_key_refine_frame 2, first_key_refine_mv_shoulder 1, first_key_refine_cam_shoulder 1,
+first_key_refine_cam_scale 2, first_key_cold_learn_damp 0.7, r1_inter_min_3 1, r1_rd_split 1,
+r1_lambda_scale 0.7. "cap parts" = key_cap_frames_first, first_key_keep_loan,
+first_key_cold_learn_damp.
+
+| change | rung | on | dJ | score | decision |
+|---|---|---|---|---|---|
+| R2 | medium | baseline | -1.59 % | -1.30 / -1.30 | kept |
+| R2 | fast | baseline | -1.82 % | -1.46 / -1.43 | kept |
+| startup_temporal_ref 0.18 | medium | R2 | -0.44 % | -0.49 / -0.57 | kept |
+| startup_temporal_ref 0.18 | fast | R2 | -0.40 % | -0.59 / -0.61 | kept |
+| scaling_list 1 | medium | R2 + startup | -1.91 % | -1.51 / -1.83 | kept |
+| scaling_list 1 | fast | R2 + startup | -1.70 % | -1.53 / -1.71 | kept |
+| drop R2's cap parts (refine-only R2) | medium | R2 + startup + SL | +0.18 % | +0.20 / +0.24 | rejected: medium keeps full R2 |
+| drop R2's cap parts (refine-only R2) | fast | R2 + startup + SL | -0.93 % | -0.82 / -0.93 | kept: fast runs refine-only R2 |
+| key-frame intra trellis (i16x16, i8x8, i4x4, key lambda 0.5) | medium | R2 + startup | -0.31 % | +0.10 / +0.05 | rejected (alone on the baseline -0.11 / -0.24); repairs on screen |
+| key_aq_qp 4 | medium / fast | baseline | -0.01 / +0.07 % | -0.13 / -0.03; +0.21 / +0.11 | remediate (c8g not below the bar at medium) |
+| base_mc_aq_qp 4 | medium | baseline | +0.12 % | +0.55 / +0.67 | remediate |
+| planner.split_override 1 | medium / fast | baseline | +0.02 / +0.08 % | +0.30 / +0.28; +0.49 / +0.41 | remediate |
+| subpel_skip_lambda 0.4 | medium / fast | baseline | 0.00 % | +0.04 / -0.01; +0.06 / -0.06 | remediate (CPU-only, no gain) |
+| key_cap_buffer 0.4 + still 1 | medium / fast | baseline | +0.62 / +0.54 % | +0.55 / +0.57; +0.51 / +0.41 | remediate (over the +0.3 key-frame allowance) |
+| persist.reuse_keys 0 | medium | baseline | -0.00 % | -0.01 / +0.00 | remediate |
+| recode_overflow 0.95 | medium | baseline | +0.16 % | +0.30 / +0.28 | remediate |
+| split_gate_lambda 1.8 + nonbase_min_quantizer 0.5 | fast | baseline | +0.07 % | +0.12 / +0.21 | remediate |
+
+Landed: medium takes R2 + startup + scaling lists (DEFAULT_PARAMS), fast the same without the
+cap parts; veryfast, faster, slow and slower pin the 11-23 values until their screens.

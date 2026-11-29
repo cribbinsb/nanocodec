@@ -155,3 +155,19 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+
+# The Default's R2 first-key refinement, cold-start temporal scaling and scaling lists
+# (front replay 2026-11-29) are not yet screened at this rung; the 11-23 values.
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_refine_qp = 0
+rate.first_key_refine_frame = 1
+rate.first_key_refine_mv_shoulder = 1.5
+rate.first_key_refine_cam_shoulder = 1.5
+rate.first_key_refine_cam_scale = 4
+rate.first_key_cold_learn_damp = 0
+rate.r1_inter_min_3 = 0
+rate.r1_rd_split = 0
+rate.r1_lambda_scale = 0
+rate.startup_temporal_ref = 0
+h264.scaling_list = 0
