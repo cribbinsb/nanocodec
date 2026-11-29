@@ -148,7 +148,9 @@ B = rate.base_mc_aq_qp 4 (e26b2447d).
 | D split_override 1 | slow | -0.02 % | +0.70 / +0.66 % | +0.01 / +0.01 | rejected |
 | E key cap | slow | +0.73 % | -0.78 / -0.93 % | +0.69 / +0.68 | rejected (over +0.3) |
 | E key cap | faster | +0.72 % | -0.95 / -0.86 % | +0.56 / +0.57 | rejected (over +0.3) |
-| E key cap | fast | +0.57 % | -0.91 / -0.74 % | +0.40 / +0.43 | rejected (over +0.3); repair 0.6 on screen |
+| E key cap | fast | +0.57 % | -0.91 / -0.74 % | +0.40 / +0.43 | rejected (over +0.3) |
+| repair: E with key_cap_buffer 0.6 | fast | +0.35 % | -0.89 / -0.97 % | +0.19 / +0.17 | kept under the key-frame exception (C, D rejected: measured on the accepted state) |
+| D split_override 1 | faster | -0.01 % | +0.97 / +0.75 % | +0.15 / +0.11 | rejected |
 | D split_override 1 | fast | +0.13 % | +1.05 / +0.61 % | +0.32 / +0.24 | rejected |
 | F layers.propagation 1 (8eab1b1c7) | slow | -0.27 % | +1.45 / +1.13 % | -0.20 / -0.22 | kept (first passer at slow: C, D, E rejected, so measured on the accepted state) |
 | C key_aq_qp 4 | slower | -0.02 % | +0.76 / +0.55 % | +0.02 / +0.01 | rejected |

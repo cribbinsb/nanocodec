@@ -214,7 +214,9 @@ rate.r1_inter_min_3 = 0
 rate.r1_rd_split = 0
 rate.r1_lambda_scale = 0
 
-# The Default's stillness-adaptive periodic-key cap (e0b983f17: rate.key_cap_buffer 0.4,
-# key_cap_buffer_still 1) is not yet screened at this rung: the old cap.
-rate.key_cap_buffer = 1
-rate.key_cap_buffer_still = 0
+# The Default's stillness-adaptive periodic-key cap (e0b983f17) at a looser cap: periodic keys
+# take 0.6 of the buffer (the Default's 0.4 was +0.57 % dJ, score +0.40 / +0.43, over the
+# key-frame exception's +0.3), lifted to the Default's key_cap_buffer_still 1 on still scenes.
+# Timed front gate 2026-11-29 on the accepted fast state, c8i / c8g: dJ +0.35 %, dCPU -0.89 /
+# -0.97 %, score +0.19 / +0.17 (the key-frame exception, at most +0.3).
+rate.key_cap_buffer = 0.6
