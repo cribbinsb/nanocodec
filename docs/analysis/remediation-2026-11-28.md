@@ -23,12 +23,12 @@ rung's accepted state, and land it. Scores c8i / c8g; details in each codec's se
 
 | codec | rung(s) | key-size change still off | best score measured | state now |
 |---|---|---|---|---|
-| H.264 | every rung | stillness periodic-key cap (0.4, still 1) | 0.4: medium +0.55 / +0.57, fast +0.51 / +0.41, veryfast +1.09 / +1.04, slower +0.33 / +0.33. 2026-11-29 repairs (on eed4ca3f7): 0.7 medium +0.17 / +0.19, fast +0.15 / +0.12; 0.85 medium +0.08 / +0.08, fast +0.09 / +0.11 (all within the allowance) | no stillness cap yet; the end rungs (veryfast, slower) at 0.7 and 0.85 are queued but stalled at the account stop line (c8i coded, c8g not; `20261129-h264-stillcap-repair-ends.json`); land 0.7 on every rung if both ends hold |
+| H.264 | every rung | stillness periodic-key cap (0.4, still 1) | 0.4: medium +0.55 / +0.57, fast +0.51 / +0.41, veryfast +1.09 / +1.04, slower +0.33 / +0.33. 2026-11-29 repairs (on eed4ca3f7): 0.85 veryfast +0.21 / +0.12, fast +0.09 / +0.11, medium +0.08 / +0.08, slower +0.27 / +0.27; 0.7 fast +0.15 / +0.12, medium +0.17 / +0.19, veryfast +0.24 / +0.39, slower +0.36 / +0.36 | 0.85 landed on every rung (b05800b92, H.264 DEFAULT_PARAMS) |
 | H.264 | veryfast, faster, fast, slow | R2 first-key cap parts (key_cap_frames_first 12, keep_loan, cold damp) | veryfast +0.28 / +0.30 for them (the others gain without them) | on at medium and slower only |
 | AV1 | veryfast | stillness key cap 0.7 | +0.20 / +0.28 (passes the screen) | fails static_recovery's layered Veryfast (frame 28 47.81 against 51.27 dB): find a cap that passes both |
 | AV1 | veryfast, faster | R2 first-key cap parts | veryfast full R2 +1.88 (c8i only); faster full R2 and refine-only fail | off |
 | AV1 | fast | R2 first-key cap part (fast takes the refinement only) | see the AV1 section | off at fast, on at slow and slower |
-| AV2 | slow | stillness key cap | 0.4: +0.69 / +0.68; 0.6: +0.69 / +0.69; 0.9 (2026-11-29): +0.30 [-0.02, +0.83] / +0.31 [-0.01, +0.83] | off (a `Non-monotone:` exception); 0.9 is at the allowance's edge (c8g 0.01 over), 0.8 queued but stalled at the account stop line (c8g not coded; `20261129-av2-slow-stillcap-repair.json`) |
+| AV2 | slow | stillness key cap | 0.4: +0.69 / +0.68; 0.6: +0.69 / +0.69; 0.8: +0.36 / +0.38; 0.9: +0.30 / +0.31 (2026-11-29) | off (a `Non-monotone:` exception): no cap value holds at slow |
 | AV2 | fast, faster | R2 first-key cap, loan and damping | fast +0.57 / +0.57 (with the refinement) | off |
 | VP9 | every rung | R2 first-key cap (cap only at fast: +1.03 / +1.06) | fast +1.03 / +1.06 | off everywhere |
 | VP9 | veryfast | stillness key cap 0.85 | +0.33 / +0.49; 0.9 (2026-11-29): -0.05 / +0.12 | 0.9 landed (3c0c6608a) |
