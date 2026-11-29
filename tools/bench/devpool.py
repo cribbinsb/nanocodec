@@ -58,7 +58,9 @@ POOL = DATA / "bench" / "devscreen" / "pool"
 #: c8g.xlarge was tried in place of the .2xlarge (2026-11-29 A/A, docs/aws-cost-guide.md): round
 #: sd 0.6-2.8 % and means -0.1 to -1.5 %, too noisy for the gate's dCPU; the .2xlarge stays.
 TYPES = {"c8i": "c8i.2xlarge", "c8g": "c8g.2xlarge"}
-#: Boxes per chip: 12 c8i + 6 c8g 2xlarge = 144 spot vCPU (at 02:12 c8g had 0 waiting on 12 boxes,
+#: Boxes per chip: 9 + 9 2xlarge = 144 spot vCPU, held (coordinator 02:42: the queues swing
+#: between chips and chasing them costs more than it saves; self-balancing is later work.
+#: At 02:12 c8g had 0 waiting on 12 boxes,
 #: c8i 36 on 6; earlier 6 + 12 overshot: at 02:02 c8i had 38
 #: requests waiting against c8g 8; 9 + 9 had c8g behind; Graviton codes our encodes slower,
 #: so the chips drain together: 2026-11-29 01:00, c8i 78 -> 74 waiting while c8g held 93-94),
@@ -66,7 +68,7 @@ TYPES = {"c8i": "c8i.2xlarge", "c8g": "c8g.2xlarge"}
 #: (cpu_ab_shard.MAX_RUN_VCPUS) leaves beside the build box (48; the overflow box is paused
 #: overnight, nc_remote.OVERFLOW_PAUSE); cost is set by the work, not the box count, while
 #: boxes idle-stop quickly (2026-11-28).
-DEFAULT_BOXES = {"c8i": 12, "c8g": 6}
+DEFAULT_BOXES = {"c8i": 9, "c8g": 9}
 #: Idle stop: half aws_warm.py's 20 min, so a large pool never sits idle.
 IDLE_MINUTES = 10
 #: Per box: a spend cap and a lifetime; its slot replaces it when it ends. The session refuses
