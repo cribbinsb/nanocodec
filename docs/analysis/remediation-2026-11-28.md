@@ -58,10 +58,17 @@ claimed to be exact. Each is screened as a code change: `nceval.quick --arm RUNG
 | commit | change | streams it changes | screen | verdict |
 |---|---|---|---|---|
 | 6efa4646a | the inheritance measure reads the quantizer the blocks were coded at | HEVC slow, veryslow; VVC medium, slow; AV1 slow, slower; AV2 medium (CBR) | HEVC slow, run 20261128-232358-hevc-slow-b06ae3a2 | IMPROVES THE FRONT, kept: dJ −0.28 %; dCPU c8i −0.13 / c8g −0.48 %; score −0.29 [−0.57, −0.06] / −0.31 [−0.59, −0.08] (k 0.064) |
-| 9d4a3d34b | stream headers: frame timing in every codec, levels from size and rate | AV1 every rung, VVC veryslow and medium (CBR): picture data identical until mid-stream, fixed QP identical | AV1 medium, run 20261128-234705-av1-medium-d00c27c8 | DOES NOT IMPROVE: dJ +0.10 %; dCPU c8i +0.18 / c8g −0.06 %; score +0.12 [−0.02, +0.30] / +0.09 [−0.04, +0.23] (k 0.141). Remediate. Fix candidate: code the timing information only where it is asked for (`--timing`) or keep it as small as the syntax allows, and keep the levels; or charge the header bytes to rate control as a fixed overhead so they stop moving later frames |
-| 8c8c4732d | AV2 colour, timing and levels; bit-rate-aware levels | AV2 fast, faster, slow, slower (CBR) | AV2 fast, run 20261128-235423-av2-fast-31691442 | Fails the threshold (interval wholly below 0, or a point score of −0.10 or lower, on both chips): dJ −0.07 %; dCPU c8i +0.25 / c8g +0.14 %; score −0.02 [−0.12, +0.07] / −0.04 [−0.16, +0.07] (k 0.187). Remediate. Fix candidate: as for 9d4a3d34b, the AV2 colour and timing units only when asked for |
-| 3e951f329 | VP9 spatial SVC in libvpx's layout (every layer shown, error resilient) | VP9 l2-fast, l2-medium, l3-fast, l3-medium (every stream) | unscreened: the SVC rungs have no front slope (`vp9@l2-*` and `vp9@l3-*` are not in eval/configs/front_k.json), so the screen refuses them | none |
-| b1cea6354 | VP9 forward updates of the coefficient pivot on error-resilient frames | VP9 l2-fast, l2-medium, l3-fast, l3-medium | unscreened, as above | none |
+| 9d4a3d34b | stream headers: frame timing in every codec, levels from size and rate | AV1 every rung, VVC veryslow and medium (CBR): picture data identical until mid-stream, fixed QP identical | AV1 medium, run 20261128-234705-av1-medium-d00c27c8 | Kept, outside the gate (coordinator, 2026-11-29): conformance and product signalling (levels, frame timing), as `stream.encoder_info`. Screen: dJ +0.10 %; dCPU c8i +0.18 / c8g −0.06 %; score +0.12 [−0.02, +0.30] / +0.09 [−0.04, +0.23] (k 0.141): its byte cost is a cost-reduction item (below) |
+| 8c8c4732d | AV2 colour, timing and levels; bit-rate-aware levels | AV2 fast, faster, slow, slower (CBR) | AV2 fast, run 20261128-235423-av2-fast-31691442 | Kept, outside the gate (coordinator, 2026-11-29): conformance and product signalling (levels, colour and timing). Screen: dJ −0.07 %; dCPU c8i +0.25 / c8g +0.14 %; score −0.02 [−0.12, +0.07] / −0.04 [−0.16, +0.07] (k 0.187): a cost-reduction item (below) |
+| 3e951f329 | VP9 spatial SVC in libvpx's layout (every layer shown, error resilient) | VP9 l2-fast, l2-medium, l3-fast, l3-medium (every stream) | unscreened: no front slope exists for the SVC rungs (`vp9@l2-*`, `vp9@l3-*` are not in eval/configs/front_k.json) | Kept |
+| b1cea6354 | VP9 forward updates of the coefficient pivot on error-resilient frames | VP9 l2-fast, l2-medium, l3-fast, l3-medium | unscreened: no front slope exists for the SVC rungs (`vp9@l2-*`, `vp9@l3-*` are not in eval/configs/front_k.json) | Kept |
+
+**Cost reduction: header bytes.** 9d4a3d34b and 8c8c4732d stay, but the bytes their headers add
+reach the coded frames through rate control: AV1 medium score +0.12 (c8i) / +0.09 (c8g), AV2
+fast −0.02 / −0.04 (numbers above; stripped header bytes over preset_identity's 387 encodes:
+AV1 10350 → 11550, AV2 5745 → 6621, HEVC 6660 → 7740, VVC 6030 → 6930). Fix candidates: the
+timing information only on keys or sequence headers; and the header bits pre-charged to rate
+control as a fixed overhead, so the coded frames do not absorb them.
 
 ## VP9 replay chain (2026-11-29)
 
