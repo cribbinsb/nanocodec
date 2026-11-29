@@ -6,7 +6,7 @@
 //! 85 / 1715 ns on the sixteen 32-bit lanes installed here before; at
 //! 32x32 this tier's thirty-two word lanes stay ahead (284 against 368 ns).
 //!
-//! Every inverse keeps the AVX2 tier's guarded 16-bit graphs
+//! Every square DCT inverse keeps the AVX2 tier's guarded 16-bit graphs
 //! (`avx2_inverse`): on Zen 5 (c8a, `nc-checkasm --bench`, 2026-11-17) the
 //! sixteen 32-bit lanes installed here before were up to 1.65x slower than
 //! them (sparse low-8 32x32: 235 vs 142 ns) and never faster on coefficients

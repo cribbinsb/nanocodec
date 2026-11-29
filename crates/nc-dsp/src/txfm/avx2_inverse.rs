@@ -46,12 +46,12 @@ const COS_ROUND: i32 = 1 << (INVERSE_COS_BIT - 1);
 
 /// Eight 16-bit lanes of one inverse pass, valid only inside the L1 limit.
 #[derive(Clone, Copy)]
-pub(super) struct Narrow(__m128i);
+pub(super) struct Narrow<const VNNI: bool = false>(__m128i);
 
 /// `round_shift(x, COS_BIT)` of two `i32x4` halves, narrowed (the guard
 /// keeps the results in 16 bits, so the saturating pack is exact).
 #[inline(always)]
-fn round_narrow(low: __m128i, high: __m128i) -> Narrow {
+fn round_narrow<const VNNI: bool>(low: __m128i, high: __m128i) -> Narrow<VNNI> {
     // SAFETY: AVX2 entry points only (module docs); register arithmetic.
     unsafe {
         let round = _mm_set1_epi32(COS_ROUND);
@@ -62,7 +62,7 @@ fn round_narrow(low: __m128i, high: __m128i) -> Narrow {
     }
 }
 
-impl InverseLanes for Narrow {
+impl<const VNNI: bool> InverseLanes for Narrow<VNNI> {
     #[inline(always)]
     fn splat(value: i32) -> Self {
         // SAFETY: AVX2 entry points only; the graphs splat only zero.
@@ -98,6 +98,12 @@ impl InverseLanes for Narrow {
         // SAFETY: AVX2 entry points only. Lanes (a_i, b_i) dotted with
         // (w0, w1): exact 32-bit sums of Q12 products (weights fit 16 bits).
         unsafe {
+            if VNNI {
+                // The Ice Lake entry uses one rounded dot for both halves.
+                return Self(crate::simd::avx512::round_word_pairs8::<
+                    { INVERSE_COS_BIT as i32 },
+                >(a.0, b.0, w0, w1));
+            }
             let weights = _mm_set1_epi32((w1 << 16) | (w0 & 0xffff));
             round_narrow(
                 _mm_madd_epi16(_mm_unpacklo_epi16(a.0, b.0), weights),
@@ -138,7 +144,7 @@ impl InverseLanes for Narrow {
     }
 }
 
-impl NarrowLanes for Narrow {
+impl<const VNNI: bool> NarrowLanes for Narrow<VNNI> {
     const LANES: usize = GROUP;
     type Norm = __m128i;
     type Wide = I32x8;
@@ -620,6 +626,84 @@ unsafe fn wide_columns<V: NarrowLanes, S: NarrowPixel, const W: usize, const H: 
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn inverse_8(coeffs: &[i16], dst: &mut [u8], stride: usize) {
     narrow_inverse::inverse_dct::<Narrow, i16, 8>(coeffs, dst, stride, 8);
+}
+
+/// Keep the complete 8×8 tile in registers and take the old guarded
+/// driver only when either pass needs a wider coefficient graph.
+#[inline(always)]
+fn try_inverse_8_icl(
+    (vertical, horizontal): (Kernel1d, Kernel1d),
+    coeffs: &[i16],
+    dst: &mut [u8],
+    stride: usize,
+) -> bool {
+    type Words = Narrow<true>;
+    let coefficients = &coeffs[..GROUP * GROUP];
+    let rows: [Words; GROUP] = core::array::from_fn(|column| {
+        // SAFETY: the complete column-major square is checked above.
+        unsafe {
+            Narrow(_mm_loadu_si128(
+                coefficients.as_ptr().add(column * GROUP).cast(),
+            ))
+        }
+    });
+    let within_limit = |values: &[Words; GROUP], kind| {
+        let norm = values
+            .iter()
+            .fold(Words::norm_zero(), |sum, &v| v.accumulate_l1(sum));
+        Words::within_limit(norm, narrow_inverse::l1_limit(kind, GROUP))
+    };
+    if !within_limit(&rows, horizontal) {
+        return false;
+    }
+    let mut first = rows;
+    narrow_inverse::transform(horizontal, &rows, &mut first, GROUP);
+    let columns =
+        Words::transpose(first.map(Words::round_shift::<{ narrow_inverse::ROW_SHIFT_1 }>));
+    if !within_limit(&columns, vertical) {
+        return false;
+    }
+    let mut second = columns;
+    narrow_inverse::transform(vertical, &columns, &mut second, GROUP);
+    let span = (GROUP - 1)
+        .checked_mul(stride)
+        .and_then(|last| last.checked_add(GROUP))
+        .expect("inverse destination span");
+    let dst = &mut dst[..span];
+    for (row, value) in second.into_iter().enumerate() {
+        // SAFETY: the checked span covers every eight-byte row.
+        let pixels =
+            unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(row * stride), GROUP) };
+        value
+            .round_shift::<{ narrow_inverse::COLUMN_SHIFT }>()
+            .add_to_pixels(pixels);
+    }
+    true
+}
+
+/// Use the same guarded 8×8 graph for typed byte reconstruction.
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+pub(crate) unsafe fn av1_inverse_8_icl(
+    vertical: Kernel1d,
+    horizontal: Kernel1d,
+    coeffs: &[i16],
+    nonzero_rows: usize,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    if !try_inverse_8_icl((vertical, horizontal), coeffs, dst, stride) {
+        // SAFETY: the Ice Lake tier includes AVX2, with the same validated
+        // coefficient layout, extent and destination.
+        unsafe {
+            av1_inverse_add::<i16, GROUP, GROUP>(
+                (vertical, horizontal),
+                coeffs,
+                nonzero_rows,
+                dst,
+                stride,
+            );
+        }
+    }
 }
 
 #[target_feature(enable = "avx2")]

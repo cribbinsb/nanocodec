@@ -25,6 +25,32 @@ use core::arch::x86_64::{
 };
 use core::mem::MaybeUninit;
 
+/// Round eight signed word-pair products and saturate to words.
+///
+/// # Safety
+///
+/// The caller must enable AVX2 and AVX-512BW/VL/VNNI. The sum of
+/// each pair including the rounding constant must fit i32.
+#[inline(always)]
+pub(crate) unsafe fn round_word_pairs8<const BITS: i32>(
+    a: core::arch::x86_64::__m128i,
+    b: core::arch::x86_64::__m128i,
+    wa: i32,
+    wb: i32,
+) -> core::arch::x86_64::__m128i {
+    use core::arch::x86_64::{
+        _mm_unpackhi_epi16, _mm_unpacklo_epi16, _mm256_cvtsepi32_epi16, _mm256_dpwssd_epi32,
+        _mm256_set_m128i, _mm256_set1_epi32, _mm256_srai_epi32,
+    };
+    // SAFETY: the caller enables the required features and guarantees an exact dword dot.
+    unsafe {
+        let pair = _mm256_set_m128i(_mm_unpackhi_epi16(a, b), _mm_unpacklo_epi16(a, b));
+        let weights = _mm256_set1_epi32((wa & 0xffff) | (wb << 16));
+        let sum = _mm256_dpwssd_epi32(_mm256_set1_epi32(1 << (BITS - 1)), pair, weights);
+        _mm256_cvtsepi32_epi16(_mm256_srai_epi32::<BITS>(sum))
+    }
+}
+
 /// Sixteen signed 32-bit transform lanes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct I32x16(pub(super) __m512i);
