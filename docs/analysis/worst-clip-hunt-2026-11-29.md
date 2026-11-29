@@ -244,6 +244,16 @@ The other 54 lose, and the videocall, lowlight and static classes lose +10..+72 
 If H.264 behaves as AV1 on the pool, flat H.264 could gain. The free check: the same 62 clips at
 H.264 medium, flat against the current gated L1T3 (496 build-box encodes).
 
+**Result: no.** Flat against gated is +0.44 % mean (median 0, 40 of 62 clips change), at CPU
+x1.019, worst +28.0 % (otw_homes_00015).
+
+- Flat wins on low light: -5..-14 % (vc1k darklight -13.8, bdd lowlight -8.6, waterfall -8.2).
+- Gated layering wins on pans and fixed cameras: +8..+28 % for flat (otw_homes, in_to_tree,
+  pp22_detail_crowd, pp22_068, jaad 0223).
+
+H.264's gate already takes most of what layering offers. The low-light losses are a narrower
+lever (a low-light or noise term in the gate) for later.
+
 ## Expected front gain
 
 | fix | gain | CPU | status |
