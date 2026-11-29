@@ -64,3 +64,12 @@ rate.first_key_refine_cam_scale = 2
 rate.r1_inter_min_3 = 1
 rate.r1_rd_split = 1
 rate.r1_lambda_scale = 0.7
+
+# The VVC Default's stillness-adaptive key cap (0.7 / still 1.0, 2026-11-29 replay chain) is
+# not yet screened on this rung: periodic keys keep the flat 1.0 cap.
+rate.key_cap_buffer = 1
+rate.key_cap_buffer_still = 0
+# Key-frame temporal-persistence AQ (ec23bf15f), on the above with base_mc_aq: dJ -0.03 %,
+# dCPU -0.12 / -0.19 %, score -0.044 [-0.097, -0.0001] / -0.052 [-0.103, -0.010]: both
+# intervals below 0 (the gate's rule), a marginal gain.
+rate.key_aq_qp = 4

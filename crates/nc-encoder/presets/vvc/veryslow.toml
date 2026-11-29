@@ -129,3 +129,8 @@ rate.first_key_refine_cam_scale = 2
 rate.r1_inter_min_3 = 1
 rate.r1_rd_split = 1
 rate.r1_lambda_scale = 0.7
+
+# The VVC Default's stillness-adaptive key cap (0.7 / still 1.0, 2026-11-29 replay chain) is
+# not yet screened on this rung: periodic keys keep the flat 1.0 cap.
+rate.key_cap_buffer = 1
+rate.key_cap_buffer_still = 0

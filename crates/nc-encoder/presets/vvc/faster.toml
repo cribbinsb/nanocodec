@@ -221,3 +221,9 @@ decision.subpel_seed_shift_zero_mv = 0
 # dJ -0.22 %, dCPU -0.93 / -0.74 %, score -0.31 / -0.29. Its base-frame MC AQ
 # (rate.base_mc_aq_qp 4) passes too, on the above: dJ -0.22 %, dCPU +1.02 / +1.01 %,
 # score -0.12 / -0.12.
+
+# The VVC Default's stillness-adaptive key cap (0.7 / still 1.0, 2026-11-29 replay chain) is
+# not yet screened on this rung: every key keeps the flat 1.0 cap.
+rate.key_cap_buffer = 1
+rate.key_cap_buffer_still = 0
+rate.key_cap_buffer_first = 0

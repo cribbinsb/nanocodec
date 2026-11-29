@@ -1063,6 +1063,14 @@ impl CodecBackend for VvcBackend {
         // -0.26 [-0.57, +0.02]. Fast fails the gate (score -0.10 / -0.08) and pins 0,
         // as do the unscreened Faster, Slow, Slower and Veryslow.
         ("rate.base_mc_aq_qp", 4.0),
+        // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in place of its
+        // 0.4, rising to 1.0 on fixed-camera scenes; the first key keeps 1.0. Timed dev screen
+        // on the above: medium dJ +0.34 %, dCPU -0.44 / -0.44 %, score +0.26 / +0.26 (0.4:
+        // +0.53 / +0.56), kept under the owner's key-frame allowance (smaller keys, at most
+        // +0.3). Fast sets the same; Faster, Slow, Slower and Veryslow pin the old cap.
+        ("rate.key_cap_buffer", 0.7),
+        ("rate.key_cap_buffer_first", 1.0),
+        ("rate.key_cap_buffer_still", 1.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[
         VvcParams::SPECS,
